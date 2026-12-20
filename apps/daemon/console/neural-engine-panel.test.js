@@ -172,3 +172,44 @@ test("should_never_write_markup_from_status_values", () => {
     assert.equal(panelScript.includes("innerHTML"), false);
     assert.equal(panelScript.includes("insertAdjacentHTML"), false);
 });
+
+function pureAnePrefill() {
+    return {
+        state: "active",
+        layer_program_count: 24,
+        neural_engine_tokens_per_chunk: 128,
+        chunk_token_count: 128,
+        measured_memory_bytes: 2.62 * GIGABYTE,
+        measured_speed_percent: null,
+    };
+}
+
+test("should_present_pure_ane_models_without_hybrid_gpu_comparison_copy", () => {
+    const content = call("neuralEnginePanelContent", statusDocument(pureAnePrefill(), {
+        prompt_token_count: 8192,
+        neural_engine_token_count: 8192,
+    }));
+
+    assert.equal(content.isVisible, true);
+    assert.equal(content.tiles.speed.value, "Pure ANE");
+    assert.match(content.tiles.speed.detail, /100% Neural Engine, 0% GPU/);
+    assert.equal(content.tiles.work.value, "100%");
+    assert.equal(content.tiles.saved.value, "0% GPU");
+    assert.match(content.note, /about 3 GB of memory on the Apple Neural Engine.*GPU stays completely free/);
+    assert.equal(call("neuralEnginePhaseSuffix", statusDocument(pureAnePrefill(), {})), " · Neural Engine");
+});
+
+test("should_explain_empty_work_tile_for_pure_ane_before_first_prompt", () => {
+    const content = call("neuralEnginePanelContent", statusDocument(pureAnePrefill(), {}));
+
+    assert.equal(content.tiles.work.value, "—");
+    assert.match(content.tiles.work.detail, /every prompt runs on Neural Engine/);
+});
+
+test("should_not_treat_zero_chunk_token_count_as_pure_ane", () => {
+    const degeneratePrefill = { ...pureAnePrefill(), neural_engine_tokens_per_chunk: 0, chunk_token_count: 0 };
+    const content = call("neuralEnginePanelContent", statusDocument(degeneratePrefill, {}));
+
+    assert.equal(content.tiles.speed.value, "Measuring");
+    assert.equal(call("neuralEnginePhaseSuffix", statusDocument(degeneratePrefill, {})), " · comparing engines");
+});

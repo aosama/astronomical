@@ -1,179 +1,108 @@
 //! Stateful multifunction Neural Engine decoder runner with zero-copy
-//! IOSurface chaining between chunks and into the vocabulary output head.
+//! IOSurface chaining between chunks, into the vocabulary output head, and
+//! across banked long-context tiers (`8K -> 16K -> 32K -> 64K -> 128K`).
 //!
-//! Each chunk holds one shared [`CoreMlState`] and a set of width-specialized
-//! functions (`prompt_128`, `prompt_64`, `prompt_16`, `reply_1`). Adjacent
-//! chunks alias `layer_outputs` directly onto the next chunk's `hidden_states`,
-//! and the final chunk's `reply_1` aliases directly onto the vocabulary head's
-//! `final_hidden_states`, eliminating host memory copies across the stack.
+//! Each chunk holds one persistent [`CoreMlState`] sized for the active
+//! request's context tier and a matrix of `(tier_slots, token_count)`
+//! functions sharing one deduplicated `weights/weight.bin`. Adjacent chunks
+//! alias `layer_outputs` directly onto the next chunk's `hidden_states`, and
+//! the final chunk's active-tier `reply_1` aliases directly onto the
+//! vocabulary head's `final_hidden_states`.
 
-use std::path::PathBuf;
-
+use super::context_tier_plan::ContextTierLayout;
 use super::locked_surface_sampling::{SamplingParameters, sample_from_output_head};
 use super::packed_ternary_lexicon::PackedTernaryLexicon;
 use super::run_error::DecoderRunError;
+pub use super::stateful_chunk_wiring::{
+    LazyChunkBucketSpec, StatefulChunk, StatefulChunkBucket, VisualTokenSplice,
+    load_lazy_chunk_bucket_spec,
+};
+use super::stateful_chunk_wiring::{
+    alias_chunk_surfaces, alias_chunk_surfaces_for_bucket,
+    collect_active_and_populated_state_names, collect_lazy_bucket_specs,
+    copy_live_state_to_promoted_tier, is_bucket_loaded_across_chunks,
+    load_bucket_specs_in_parallel, overwrite_visual_columns, validate_chunk_tiers_and_widths,
+};
 use super::token_sampling::SeededDraws;
-use crate::core_ml::{CoreMlComputeUnits, CoreMlGraphProgram, CoreMlState};
+use crate::core_ml::CoreMlGraphProgram;
 use crate::documents::decoder_layer::attention_layer::{ROTARY_COSINES_NAME, ROTARY_SINES_NAME};
 use crate::documents::decoder_layer::causal_attention::{CONTEXT_MASK_NAME, MASKED_SCORE};
 use crate::documents::decoder_layer::deltanet_layer::{HIDDEN_STATES_NAME, LAYER_OUTPUTS_NAME};
+use crate::documents::decoder_layer::feature_names::layer_feature_name;
 use crate::documents::decoder_layer::rotary_position::rotary_tables;
-use crate::documents::decoder_layer::stateful_decoder::SLOT_START_NAME;
+use crate::documents::decoder_layer::stateful_decoder::{
+    ARCHIVE_BANK_MASK_NAME, KEY_VALUE_STATE_PREFIX, SLOT_START_NAME, archive_kv_bank_location,
+};
 use crate::documents::vocabulary_head::{FINAL_HIDDEN_STATES_NAME, logits_slice_name};
-use crate::graph_interface::GraphInterface;
 use crate::weights::half_precision::{
     f16_bits_slice_to_f32, f32_slice_to_f16_bits, f32_to_f16_bits,
 };
 
-/// Shape and rotary parameters shared across every chunk in a stateful stack.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// Shape, rotary, and context-tier parameters shared across every chunk in a
+/// stateful decoder stack.
+#[derive(Clone, Debug, PartialEq)]
 pub struct StatefulStackConfig {
     pub hidden_channels: usize,
     pub lexicon_slice_count: usize,
     pub context_slots: usize,
+    pub bank_slots: usize,
+    pub context_tiers: Vec<usize>,
     pub rotary_pair_count: usize,
     pub rotary_base: f32,
 }
 
-/// Deferred descriptor for loading a multi-token prefill bucket on first use.
-#[derive(Clone, Debug)]
-pub struct LazyChunkBucketSpec {
-    pub chunk_path: PathBuf,
-    pub function_name: String,
-    pub interface: GraphInterface,
-    pub compute_units: CoreMlComputeUnits,
-}
-
-/// One width-specialized function in a chunk's multifunction package, either
-/// already loaded (`reply_1`) or deferred until first use (`prompt_128`, ...).
-pub struct StatefulChunkBucket {
-    pub token_count: usize,
-    program: Option<CoreMlGraphProgram>,
-    lazy_spec: Option<LazyChunkBucketSpec>,
-}
-
-impl StatefulChunkBucket {
-    #[must_use]
-    pub fn loaded(token_count: usize, program: CoreMlGraphProgram) -> Self {
-        Self {
-            token_count,
-            program: Some(program),
-            lazy_spec: None,
-        }
-    }
-
-    #[must_use]
-    pub fn lazy(token_count: usize, spec: LazyChunkBucketSpec) -> Self {
-        Self {
-            token_count,
-            program: None,
-            lazy_spec: Some(spec),
-        }
-    }
-
-    #[must_use]
-    pub fn is_loaded(&self) -> bool {
-        self.program.is_some()
-    }
-
-    fn program(&self) -> Result<&CoreMlGraphProgram, DecoderRunError> {
-        self.program
-            .as_ref()
-            .ok_or(DecoderRunError::MissingSingleTokenFunction)
-    }
-
-    fn program_mut(&mut self) -> Result<&mut CoreMlGraphProgram, DecoderRunError> {
-        self.program
-            .as_mut()
-            .ok_or(DecoderRunError::MissingSingleTokenFunction)
-    }
-}
-
-/// One stacked chunk of decoder layers sharing a single persistent `MLState`.
-pub struct StatefulChunk {
-    buckets: Vec<StatefulChunkBucket>,
-    state: CoreMlState,
-    has_attention: bool,
-}
-
-impl StatefulChunk {
-    /// Wraps `buckets` (one per supported token width) and allocates their
-    /// shared zero-initialized [`CoreMlState`] from the eagerly loaded
-    /// single-token (`reply_1`) bucket.
-    pub fn new(mut buckets: Vec<StatefulChunkBucket>) -> Result<Self, DecoderRunError> {
-        if buckets.is_empty() {
-            return Err(DecoderRunError::MissingSingleTokenFunction);
-        }
-        buckets.sort_by_key(|bucket| std::cmp::Reverse(bucket.token_count));
-        let Some(reply_bucket) = buckets.iter().find(|bucket| bucket.token_count == 1) else {
-            return Err(DecoderRunError::MissingSingleTokenFunction);
+impl StatefulStackConfig {
+    fn tier_layout(&self) -> Result<ContextTierLayout, DecoderRunError> {
+        let tiers = if self.context_tiers.is_empty() {
+            vec![self.bank_slots]
+        } else {
+            self.context_tiers.clone()
         };
-        let reply_program = reply_bucket.program()?;
-        let state = reply_program.new_state()?;
-        let has_attention = reply_program
-            .interface()
-            .input_index(ROTARY_COSINES_NAME)
-            .is_some();
-        Ok(Self {
-            buckets,
-            state,
-            has_attention,
-        })
-    }
-
-    #[must_use]
-    pub fn widths(&self) -> Vec<usize> {
-        let mut widths = Vec::with_capacity(self.buckets.len());
-        for bucket in &self.buckets {
-            widths.push(bucket.token_count);
+        let layout = ContextTierLayout::new(self.bank_slots, tiers)?;
+        if layout.max_context_slots() != self.context_slots {
+            return Err(DecoderRunError::InvalidContextTierLayout {
+                reason: "largest context tier must equal context_slots",
+            });
         }
-        widths
+        Ok(layout)
     }
-
-    #[must_use]
-    pub fn bucket_index(&self, token_count: usize) -> Option<usize> {
-        for (bucket_index, bucket) in self.buckets.iter().enumerate() {
-            if bucket.token_count == token_count {
-                return Some(bucket_index);
-            }
-        }
-        None
-    }
-}
-
-/// Row-major fp16 visual embeddings spliced into `<|image_pad|>` columns of
-/// the first decoder chunk's input surface during prompt prefill.
-pub struct VisualTokenSplice<'a> {
-    pub image_pad_token_id: u32,
-    pub visual_embeddings_fp16: &'a [u16],
-    pub consumed_visual_tokens: usize,
 }
 
 /// Pure Neural Engine autoregressive decoder runner: stacked stateful chunks
-/// chained zero-copy into the vocabulary output head.
+/// chained zero-copy into the vocabulary output head with banked multi-tier
+/// long-context attention (`8K -> 16K -> 32K -> 64K -> 128K`).
 pub struct StatefulDecoderStack {
     chunks: Vec<StatefulChunk>,
     output_head: CoreMlGraphProgram,
     config: StatefulStackConfig,
+    tier_layout: ContextTierLayout,
     widths_descending: Vec<usize>,
     position: usize,
+    active_slot: usize,
+    filled_archive_banks: usize,
+    last_step_tier_slots: usize,
+    aliased_output_head_tier_slots: usize,
     context_mask_fp16: Vec<u16>,
+    archive_bank_mask_fp16: Vec<u16>,
     prompt_scratch_fp16: Vec<u16>,
     single_hidden_scratch_fp16: Vec<u16>,
 }
 
 impl StatefulDecoderStack {
-    /// Validates chunk width consistency, binds zero-copy IOSurface aliases
-    /// between adjacent chunks and from the final chunk into `output_head`,
-    /// and pre-allocates reusable host scratch buffers.
+    /// Validates chunk tier/width consistency, binds zero-copy IOSurface
+    /// aliases between adjacent chunks and from the final chunk into
+    /// `output_head`, and pre-allocates reusable host scratch buffers.
     pub fn new(
         mut chunks: Vec<StatefulChunk>,
         mut output_head: CoreMlGraphProgram,
         config: StatefulStackConfig,
     ) -> Result<Self, DecoderRunError> {
-        let widths_descending = validate_chunk_widths(&chunks)?;
-        alias_chunk_surfaces(&mut chunks, &mut output_head)?;
+        let tier_layout = config.tier_layout()?;
+        let widths_descending = validate_chunk_tiers_and_widths(&chunks, &tier_layout)?;
+        let base_tier = tier_layout.base_tier_slots();
+        alias_chunk_surfaces(&mut chunks, &mut output_head, base_tier)?;
         let max_width = widths_descending[0];
+        let hidden_channels = config.hidden_channels;
         let masked_bits = f32_to_f16_bits(MASKED_SCORE);
         Ok(Self {
             chunks,
@@ -181,9 +110,15 @@ impl StatefulDecoderStack {
             config,
             widths_descending,
             position: 0,
-            context_mask_fp16: vec![masked_bits; config.context_slots],
-            prompt_scratch_fp16: vec![0_u16; config.hidden_channels * max_width],
-            single_hidden_scratch_fp16: vec![0_u16; config.hidden_channels],
+            active_slot: 0,
+            filled_archive_banks: 0,
+            last_step_tier_slots: base_tier,
+            aliased_output_head_tier_slots: base_tier,
+            context_mask_fp16: vec![masked_bits; tier_layout.bank_slots()],
+            archive_bank_mask_fp16: vec![masked_bits; tier_layout.max_archive_banks()],
+            prompt_scratch_fp16: vec![0_u16; hidden_channels * max_width],
+            single_hidden_scratch_fp16: vec![0_u16; hidden_channels],
+            tier_layout,
         })
     }
 
@@ -194,7 +129,17 @@ impl StatefulDecoderStack {
 
     #[must_use]
     pub fn context_slots(&self) -> usize {
-        self.config.context_slots
+        self.tier_layout.max_context_slots()
+    }
+
+    #[must_use]
+    pub fn bank_slots(&self) -> usize {
+        self.tier_layout.bank_slots()
+    }
+
+    #[must_use]
+    pub fn context_tiers(&self) -> &[usize] {
+        self.tier_layout.tiers_ascending()
     }
 
     #[must_use]
@@ -202,21 +147,80 @@ impl StatefulDecoderStack {
         &self.widths_descending
     }
 
-    /// Zeroes every chunk's `MLState` and resets the context mask and position
-    /// to 0 so the next conversation starts clean with zero reallocation.
-    pub fn restart(&mut self) -> Result<(), DecoderRunError> {
+    #[must_use]
+    pub fn next_prefill_step_width(&self, remaining_tokens: usize) -> usize {
+        self.tier_layout.next_prefill_step_width(
+            &self.widths_descending,
+            self.active_slot,
+            remaining_tokens,
+        )
+    }
+
+    #[must_use]
+    pub fn required_buckets_for_prompt(&self, prompt_len: usize) -> Vec<(usize, usize)> {
+        self.tier_layout
+            .required_buckets_for_prompt(&self.widths_descending, prompt_len)
+    }
+
+    /// Pre-sizes every chunk's `MLState` for an incoming request of
+    /// `target_tokens` tokens (typically `prompt_len + 1`) at `position == 0`.
+    ///
+    /// For long prompts (`> bank_slots`), allocating the target tier's `MLState`
+    /// upfront lets progressive prefill (`8K -> 16K -> 32K -> ...`) share one
+    /// `MLState` zero-copy with zero state-to-state copying across tiers. When
+    /// a short prompt follows a long prompt, this shrinks `MLState` back to the
+    /// lightweight base tier so idle KV RAM is reclaimed immediately.
+    pub fn prepare_for_target_context(
+        &mut self,
+        target_tokens: usize,
+    ) -> Result<(), DecoderRunError> {
+        if self.position != 0 {
+            return Ok(());
+        }
+        let desired_tier = self.tier_layout.tier_for_token_count(target_tokens);
+        if self.chunks[0].state_tier_slots == desired_tier {
+            return Ok(());
+        }
+        let reply_bucket_index = self.bucket_index_or_error(desired_tier, 1)?;
+        self.ensure_bucket_loaded(reply_bucket_index)?;
         for chunk in &mut self.chunks {
-            chunk.state.zero_all()?;
+            let reply_program = chunk.buckets[reply_bucket_index].program()?;
+            chunk.state = reply_program.new_state()?;
+            chunk.state_tier_slots = desired_tier;
+        }
+        Ok(())
+    }
+
+    /// Zeroes every active and populated archive state in-place and resets
+    /// position and masks to 0 so the next conversation starts clean.
+    pub fn restart(&mut self) -> Result<(), DecoderRunError> {
+        let bank_slots = self.tier_layout.bank_slots();
+        let populated_archives = self.filled_archive_banks;
+        for chunk in &mut self.chunks {
+            let state_archives = self
+                .tier_layout
+                .archive_banks_for_tier(chunk.state_tier_slots);
+            let names_to_zero = collect_active_and_populated_state_names(
+                chunk,
+                populated_archives,
+                state_archives,
+                bank_slots,
+            );
+            let name_refs: Vec<&str> = names_to_zero.iter().map(String::as_str).collect();
+            chunk.state.zero_named(&name_refs)?;
         }
         self.position = 0;
-        self.context_mask_fp16.fill(f32_to_f16_bits(MASKED_SCORE));
+        self.active_slot = 0;
+        self.filled_archive_banks = 0;
+        let masked_bits = f32_to_f16_bits(MASKED_SCORE);
+        self.context_mask_fp16.fill(masked_bits);
+        self.archive_bank_mask_fp16.fill(masked_bits);
         Ok(())
     }
 
     /// Runs `token_ids` through the decoder stack using the largest supported
-    /// prompt buckets first (`128`, `64`, `16`, `1`), returning the token width
-    /// of the final step so [`Self::predict_head_from_last_step`] knows where
-    /// the last token's hidden state resides.
+    /// prompt buckets first without straddling bank boundaries, returning the
+    /// token width of the final step for [`Self::predict_head_from_last_step`].
     pub fn ingest_prompt_tokens(
         &mut self,
         token_ids: &[u32],
@@ -242,7 +246,7 @@ impl StatefulDecoderStack {
         let mut last_width = 0_usize;
         while cursor < token_ids.len() {
             let remaining = token_ids.len() - cursor;
-            let step_width = largest_fitting_width(&self.widths_descending, remaining);
+            let step_width = self.next_prefill_step_width(remaining);
             let element_count = self.config.hidden_channels * step_width;
             let step_tokens = &token_ids[cursor..cursor + step_width];
             lexicon.write_channel_major_meanings(
@@ -266,9 +270,9 @@ impl StatefulDecoderStack {
 
     /// Runs the vocabulary output head on the last token produced by
     /// [`Self::ingest_prompt_tokens`]. When `last_step_width == 1`, the final
-    /// chunk's `reply_1` surface is already aliased into `output_head` with
-    /// zero host copy; for wider buckets only the single final column (4 KB)
-    /// is read from the locked output surface.
+    /// chunk's active-tier `reply_1` surface is already aliased into
+    /// `output_head` with zero host copy; for wider buckets only the single
+    /// final column (4 KiB) is read from the locked output surface.
     pub fn predict_head_from_last_step(
         &mut self,
         last_step_width: usize,
@@ -276,8 +280,11 @@ impl StatefulDecoderStack {
         if last_step_width > 1 {
             let last_chunk = self.chunks.last().ok_or(DecoderRunError::EmptyChunkStack)?;
             let bucket_index = last_chunk
-                .bucket_index(last_step_width)
-                .ok_or(DecoderRunError::MissingSingleTokenFunction)?;
+                .bucket_index_for_tier(self.last_step_tier_slots, last_step_width)
+                .ok_or(DecoderRunError::MissingTierBucket {
+                    tier_slots: self.last_step_tier_slots,
+                    token_count: last_step_width,
+                })?;
             let locked = last_chunk.buckets[bucket_index]
                 .program()?
                 .lock_output_surface(LAYER_OUTPUTS_NAME)?;
@@ -361,27 +368,54 @@ impl StatefulDecoderStack {
         Ok(all_logits)
     }
 
+    /// Checks `output_head` and returns the count of operations placed off the
+    /// Neural Engine.
+    pub fn output_head_operations_off_neural_engine(&mut self) -> Result<usize, DecoderRunError> {
+        Ok(self
+            .output_head
+            .placement_report()?
+            .operations_off_neural_engine()
+            .len())
+    }
+
+    /// Loads (if deferred) and checks `(tier_slots, token_count)` across every
+    /// chunk in parallel, returning the total count of operations placed off
+    /// the Neural Engine.
+    pub fn bucket_operations_off_neural_engine(
+        &mut self,
+        tier_slots: usize,
+        token_count: usize,
+    ) -> Result<usize, DecoderRunError> {
+        let bucket_index = self.bucket_index_or_error(tier_slots, token_count)?;
+        self.ensure_bucket_loaded(bucket_index)?;
+        let mut programs: Vec<&mut CoreMlGraphProgram> = Vec::with_capacity(self.chunks.len());
+        for chunk in &mut self.chunks {
+            programs.push(chunk.buckets[bucket_index].program_mut()?);
+        }
+        std::thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(programs.len());
+            for program in programs {
+                handles.push(scope.spawn(move || {
+                    let report = program.placement_report()?;
+                    Ok::<usize, DecoderRunError>(report.operations_off_neural_engine().len())
+                }));
+            }
+            let mut off_count = 0_usize;
+            for handle in handles {
+                off_count += handle.join().expect("placement check thread panicked")?;
+            }
+            Ok(off_count)
+        })
+    }
+
     /// Checks every declared function in every chunk (loading any deferred
     /// buckets first) plus `output_head` and returns the total count of
     /// operations placed off the Neural Engine.
     pub fn total_operations_off_neural_engine(&mut self) -> Result<usize, DecoderRunError> {
-        let bucket_count = self.widths_descending.len();
-        for bucket_index in 0..bucket_count {
-            self.ensure_bucket_loaded(bucket_index)?;
-        }
-        let mut off_count = self
-            .output_head
-            .placement_report()?
-            .operations_off_neural_engine()
-            .len();
-        for chunk in &mut self.chunks {
-            for bucket in &mut chunk.buckets {
-                off_count += bucket
-                    .program_mut()?
-                    .placement_report()?
-                    .operations_off_neural_engine()
-                    .len();
-            }
+        let mut off_count = self.output_head_operations_off_neural_engine()?;
+        let bucket_keys = self.chunks[0].bucket_keys();
+        for (tier_slots, token_count) in bucket_keys {
+            off_count += self.bucket_operations_off_neural_engine(tier_slots, token_count)?;
         }
         Ok(off_count)
     }
@@ -389,7 +423,7 @@ impl StatefulDecoderStack {
     /// Loads and zero-copy-aliases `bucket_index` across every chunk in
     /// parallel on first use, returning immediately once already resident.
     pub fn ensure_bucket_loaded(&mut self, bucket_index: usize) -> Result<(), DecoderRunError> {
-        if self.chunks[0].buckets[bucket_index].is_loaded() {
+        if is_bucket_loaded_across_chunks(&self.chunks, bucket_index) {
             return Ok(());
         }
         let specs = collect_lazy_bucket_specs(&self.chunks, bucket_index)?;
@@ -397,19 +431,19 @@ impl StatefulDecoderStack {
         self.install_loaded_bucket(bucket_index, loaded_programs)
     }
 
-    /// Collects lazy load descriptors for every distinct requested width whose
-    /// bucket is not yet resident, so callers can compile multiple buckets (and
-    /// a vision tower) concurrently in one thread scope.
-    pub fn unloaded_bucket_specs_for_widths(
+    /// Collects lazy load descriptors for every distinct requested
+    /// `(tier_slots, token_count)` bucket that is not yet resident, so callers
+    /// can compile multiple buckets (and a vision tower) concurrently.
+    pub fn unloaded_bucket_specs_for_tier_widths(
         &self,
-        widths: &[usize],
+        tier_widths: &[(usize, usize)],
     ) -> Result<Vec<(usize, Vec<LazyChunkBucketSpec>)>, DecoderRunError> {
         let mut pending = Vec::new();
-        for &width in widths {
-            let Some(bucket_index) = self.chunks[0].bucket_index(width) else {
+        for &(tier_slots, width) in tier_widths {
+            let Some(bucket_index) = self.chunks[0].bucket_index_for_tier(tier_slots, width) else {
                 continue;
             };
-            if self.chunks[0].buckets[bucket_index].is_loaded() {
+            if is_bucket_loaded_across_chunks(&self.chunks, bucket_index) {
                 continue;
             }
             if pending
@@ -424,35 +458,107 @@ impl StatefulDecoderStack {
         Ok(pending)
     }
 
-    /// Installs programs loaded from [`Self::unloaded_bucket_specs_for_widths`]
+    /// Installs programs loaded from [`Self::unloaded_bucket_specs_for_tier_widths`]
     /// into `bucket_index` and binds their zero-copy IOSurface aliases.
     pub fn install_loaded_bucket(
         &mut self,
         bucket_index: usize,
         loaded_programs: Vec<CoreMlGraphProgram>,
     ) -> Result<(), DecoderRunError> {
+        if loaded_programs.len() != self.chunks.len() {
+            return Err(DecoderRunError::BucketInstallChunkCountMismatch {
+                expected_chunks: self.chunks.len(),
+                actual_programs: loaded_programs.len(),
+            });
+        }
         for (chunk, program) in self.chunks.iter_mut().zip(loaded_programs) {
             chunk.buckets[bucket_index].program = Some(program);
         }
         alias_chunk_surfaces_for_bucket(&mut self.chunks, bucket_index)
     }
 
+    fn bucket_index_or_error(
+        &self,
+        tier_slots: usize,
+        token_count: usize,
+    ) -> Result<usize, DecoderRunError> {
+        self.chunks[0]
+            .bucket_index_for_tier(tier_slots, token_count)
+            .ok_or(DecoderRunError::MissingTierBucket {
+                tier_slots,
+                token_count,
+            })
+    }
+
     fn check_capacity(&self, add_tokens: usize) -> Result<(), DecoderRunError> {
-        if self.position + add_tokens > self.config.context_slots {
+        let max_slots = self.tier_layout.max_context_slots();
+        if self.position.saturating_add(add_tokens) > max_slots {
             return Err(DecoderRunError::ContextFull {
                 held_token_count: self.position,
                 read_token_count: add_tokens,
-                slot_count: self.config.context_slots,
+                slot_count: max_slots,
             });
         }
         Ok(())
     }
 
+    fn ensure_state_supports_tier(&mut self, required_tier: usize) -> Result<(), DecoderRunError> {
+        if self.chunks[0].state_tier_slots >= required_tier {
+            return Ok(());
+        }
+        let reply_bucket_index = self.bucket_index_or_error(required_tier, 1)?;
+        self.ensure_bucket_loaded(reply_bucket_index)?;
+        let bank_slots = self.tier_layout.bank_slots();
+        let populated_archives = self.filled_archive_banks;
+        let new_archive_capacity = self.tier_layout.archive_banks_for_tier(required_tier);
+        for chunk in &mut self.chunks {
+            let old_archive_capacity = self
+                .tier_layout
+                .archive_banks_for_tier(chunk.state_tier_slots);
+            let mut promoted_state = chunk.buckets[reply_bucket_index].program()?.new_state()?;
+            copy_live_state_to_promoted_tier(
+                chunk,
+                &mut promoted_state,
+                populated_archives,
+                old_archive_capacity,
+                new_archive_capacity,
+                bank_slots,
+            )?;
+            chunk.state = promoted_state;
+            chunk.state_tier_slots = required_tier;
+        }
+        Ok(())
+    }
+
+    fn ensure_output_head_aliased_to_tier(
+        &mut self,
+        tier_slots: usize,
+        reply_bucket_index: usize,
+    ) -> Result<(), DecoderRunError> {
+        if self.aliased_output_head_tier_slots == tier_slots {
+            return Ok(());
+        }
+        let last_chunk = self.chunks.last().ok_or(DecoderRunError::EmptyChunkStack)?;
+        let last_reply_program = last_chunk.buckets[reply_bucket_index].program()?;
+        self.output_head.alias_input_to_output(
+            FINAL_HIDDEN_STATES_NAME,
+            last_reply_program,
+            LAYER_OUTPUTS_NAME,
+        )?;
+        self.aliased_output_head_tier_slots = tier_slots;
+        Ok(())
+    }
+
     fn run_width_step(&mut self, step_width: usize) -> Result<(), DecoderRunError> {
-        let bucket_index = self.chunks[0]
-            .bucket_index(step_width)
-            .ok_or(DecoderRunError::MissingSingleTokenFunction)?;
+        let active_tier = self
+            .tier_layout
+            .tier_for_filled_archives(self.filled_archive_banks);
+        self.ensure_state_supports_tier(active_tier)?;
+        let bucket_index = self.bucket_index_or_error(active_tier, step_width)?;
         self.ensure_bucket_loaded(bucket_index)?;
+        if step_width == 1 {
+            self.ensure_output_head_aliased_to_tier(active_tier, bucket_index)?;
+        }
         let element_count = self.config.hidden_channels * step_width;
         self.chunks[0].buckets[bucket_index]
             .program_mut()?
@@ -468,170 +574,94 @@ impl StatefulDecoderStack {
         );
         let cosines_fp16 = f32_slice_to_f16_bits(&tables.cosines);
         let sines_fp16 = f32_slice_to_f16_bits(&tables.sines);
-        let slot_start = [self.position as i32];
+        let slot_start = [self.active_slot as i32];
+        let tier_archive_count = self.tier_layout.archive_banks_for_tier(active_tier);
+        let active_archive_mask = &self.archive_bank_mask_fp16[..tier_archive_count];
         for chunk in &mut self.chunks {
             let has_attention = chunk.has_attention;
             let program = chunk.buckets[bucket_index].program_mut()?;
             if has_attention {
-                program.write_input(ROTARY_COSINES_NAME, &cosines_fp16)?;
-                program.write_input(ROTARY_SINES_NAME, &sines_fp16)?;
-                program.write_input(CONTEXT_MASK_NAME, &self.context_mask_fp16)?;
-                program.write_int32_input(SLOT_START_NAME, &slot_start)?;
+                write_attention_step_inputs(
+                    program,
+                    &cosines_fp16,
+                    &sines_fp16,
+                    &self.context_mask_fp16,
+                    active_archive_mask,
+                    &slot_start,
+                )?;
             }
             program.predict_with_state(&mut chunk.state)?;
         }
-        for slot in &mut self.context_mask_fp16[self.position..self.position + step_width] {
+        for slot in &mut self.context_mask_fp16[self.active_slot..self.active_slot + step_width] {
             *slot = 0;
         }
         self.position += step_width;
+        self.active_slot += step_width;
+        self.last_step_tier_slots = active_tier;
+        self.roll_over_active_bank_if_full()
+    }
+
+    fn roll_over_active_bank_if_full(&mut self) -> Result<(), DecoderRunError> {
+        let bank_slots = self.tier_layout.bank_slots();
+        if self.active_slot < bank_slots
+            || self.filled_archive_banks >= self.tier_layout.max_archive_banks()
+        {
+            return Ok(());
+        }
+        let target_archive_index = self.filled_archive_banks;
+        let next_tier = self
+            .tier_layout
+            .tier_for_filled_archives(target_archive_index + 1);
+        self.ensure_state_supports_tier(next_tier)?;
+        let state_archive_capacity = self
+            .tier_layout
+            .archive_banks_for_tier(self.chunks[0].state_tier_slots);
+        for chunk in &mut self.chunks {
+            if !chunk.has_attention {
+                continue;
+            }
+            for &layer_index in &chunk.attention_layer_indices {
+                let active_kv_name = layer_feature_name(KEY_VALUE_STATE_PREFIX, layer_index);
+                let (archive_state_name, destination_row_offset) = archive_kv_bank_location(
+                    layer_index,
+                    target_archive_index,
+                    state_archive_capacity,
+                    bank_slots,
+                );
+                chunk.state.copy_rows_within(
+                    &active_kv_name,
+                    0,
+                    &archive_state_name,
+                    destination_row_offset,
+                    bank_slots,
+                )?;
+                chunk.state.zero_named(&[active_kv_name.as_str()])?;
+            }
+        }
+        self.archive_bank_mask_fp16[target_archive_index] = 0;
+        self.filled_archive_banks += 1;
+        self.active_slot = 0;
+        self.context_mask_fp16.fill(f32_to_f16_bits(MASKED_SCORE));
         Ok(())
     }
 }
 
-fn validate_chunk_widths(chunks: &[StatefulChunk]) -> Result<Vec<usize>, DecoderRunError> {
-    let Some(first_chunk) = chunks.first() else {
-        return Err(DecoderRunError::EmptyChunkStack);
-    };
-    let expected_widths = first_chunk.widths();
-    if !expected_widths.contains(&1) {
-        return Err(DecoderRunError::MissingSingleTokenFunction);
-    }
-    for (chunk_index, chunk) in chunks.iter().enumerate().skip(1) {
-        let actual_widths = chunk.widths();
-        if actual_widths != expected_widths {
-            return Err(DecoderRunError::MismatchedChunkWidths {
-                chunk_index,
-                expected_widths,
-                actual_widths,
-            });
-        }
-    }
-    Ok(expected_widths)
-}
-
-fn collect_lazy_bucket_specs(
-    chunks: &[StatefulChunk],
-    bucket_index: usize,
-) -> Result<Vec<LazyChunkBucketSpec>, DecoderRunError> {
-    let mut specs = Vec::with_capacity(chunks.len());
-    for chunk in chunks {
-        let spec = chunk.buckets[bucket_index]
-            .lazy_spec
-            .clone()
-            .ok_or(DecoderRunError::MissingSingleTokenFunction)?;
-        specs.push(spec);
-    }
-    Ok(specs)
-}
-
-/// Loads one deferred chunk bucket program from its descriptor.
-pub fn load_lazy_chunk_bucket_spec(
-    spec: &LazyChunkBucketSpec,
-) -> Result<CoreMlGraphProgram, DecoderRunError> {
-    Ok(CoreMlGraphProgram::load_function(
-        &spec.chunk_path,
-        Some(&spec.function_name),
-        spec.interface.clone(),
-        spec.compute_units,
-    )?)
-}
-
-fn load_bucket_specs_in_parallel(
-    specs: &[LazyChunkBucketSpec],
-) -> Result<Vec<CoreMlGraphProgram>, DecoderRunError> {
-    std::thread::scope(|scope| {
-        let mut handles = Vec::with_capacity(specs.len());
-        for spec in specs {
-            handles.push(scope.spawn(move || load_lazy_chunk_bucket_spec(spec)));
-        }
-        let mut loaded = Vec::with_capacity(handles.len());
-        for handle in handles {
-            let program = handle
-                .join()
-                .expect("lazy chunk bucket loader thread panicked")?;
-            loaded.push(program);
-        }
-        Ok(loaded)
-    })
-}
-
-fn alias_chunk_surfaces_for_bucket(
-    chunks: &mut [StatefulChunk],
-    bucket_index: usize,
+fn write_attention_step_inputs(
+    program: &mut CoreMlGraphProgram,
+    cosines_fp16: &[u16],
+    sines_fp16: &[u16],
+    context_mask_fp16: &[u16],
+    active_archive_mask: &[u16],
+    slot_start: &[i32; 1],
 ) -> Result<(), DecoderRunError> {
-    for chunk_index in 1..chunks.len() {
-        let (earlier, later) = chunks.split_at_mut(chunk_index);
-        let producer_program = earlier[chunk_index - 1].buckets[bucket_index].program()?;
-        let consumer_program = later[0].buckets[bucket_index].program_mut()?;
-        consumer_program.alias_input_to_output(
-            HIDDEN_STATES_NAME,
-            producer_program,
-            LAYER_OUTPUTS_NAME,
-        )?;
+    program.write_input(ROTARY_COSINES_NAME, cosines_fp16)?;
+    program.write_input(ROTARY_SINES_NAME, sines_fp16)?;
+    program.write_input(CONTEXT_MASK_NAME, context_mask_fp16)?;
+    if !active_archive_mask.is_empty() {
+        program.write_input(ARCHIVE_BANK_MASK_NAME, active_archive_mask)?;
     }
+    program.write_int32_input(SLOT_START_NAME, slot_start)?;
     Ok(())
-}
-
-fn alias_chunk_surfaces(
-    chunks: &mut [StatefulChunk],
-    output_head: &mut CoreMlGraphProgram,
-) -> Result<(), DecoderRunError> {
-    let bucket_count = chunks[0].buckets.len();
-    for bucket_index in 0..bucket_count {
-        if chunks[0].buckets[bucket_index].is_loaded() {
-            alias_chunk_surfaces_for_bucket(chunks, bucket_index)?;
-        }
-    }
-    let last_chunk = &chunks[chunks.len() - 1];
-    let reply_bucket_index = last_chunk
-        .bucket_index(1)
-        .ok_or(DecoderRunError::MissingSingleTokenFunction)?;
-    let last_reply_program = last_chunk.buckets[reply_bucket_index].program()?;
-    output_head.alias_input_to_output(
-        FINAL_HIDDEN_STATES_NAME,
-        last_reply_program,
-        LAYER_OUTPUTS_NAME,
-    )?;
-    Ok(())
-}
-
-fn overwrite_visual_columns(
-    step_tokens: &[u32],
-    hidden_channels: usize,
-    channel_major_scratch: &mut [u16],
-    splice: &mut VisualTokenSplice<'_>,
-) -> Result<(), DecoderRunError> {
-    let step_width = step_tokens.len();
-    let available_tokens = splice.visual_embeddings_fp16.len() / hidden_channels;
-    for (column_index, &token_id) in step_tokens.iter().enumerate() {
-        if token_id != splice.image_pad_token_id {
-            continue;
-        }
-        if splice.consumed_visual_tokens >= available_tokens {
-            return Err(DecoderRunError::VisualEmbeddingCountMismatch {
-                consumed: splice.consumed_visual_tokens + 1,
-                available: available_tokens,
-            });
-        }
-        let row_start = splice.consumed_visual_tokens * hidden_channels;
-        let visual_row = &splice.visual_embeddings_fp16[row_start..row_start + hidden_channels];
-        for (channel_index, &half_bits) in visual_row.iter().enumerate() {
-            channel_major_scratch[channel_index * step_width + column_index] = half_bits;
-        }
-        splice.consumed_visual_tokens += 1;
-    }
-    Ok(())
-}
-
-/// Picks the largest supported bucket width `<= remaining_tokens` (assuming
-/// `widths_descending` is sorted largest-first and ends with `1`).
-pub(crate) fn largest_fitting_width(widths_descending: &[usize], remaining_tokens: usize) -> usize {
-    for &width in widths_descending {
-        if width <= remaining_tokens {
-            return width;
-        }
-    }
-    1
 }
 
 #[cfg(test)]

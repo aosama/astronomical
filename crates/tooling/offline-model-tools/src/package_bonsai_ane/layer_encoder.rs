@@ -3,10 +3,11 @@
 
 use std::path::Path;
 
-use bonsai_ane_discovery::{BonsaiAneLayerKind, function_name_for_width};
+use bonsai_ane_discovery::{BonsaiAneLayerKind, function_name_for_width_and_tier};
 use neural_engine::core_ml::compile_model_to;
 use neural_engine::documents::decoder_layer::attention_layer::AttentionLayerWeights;
 use neural_engine::documents::decoder_layer::attention_mixer::AttentionMixerWeights;
+use neural_engine::documents::decoder_layer::banked_attention::OnlineMergeMode;
 use neural_engine::documents::decoder_layer::decoder_mlp::DecoderMlpWeights;
 use neural_engine::documents::decoder_layer::deltanet_layer::{
     DeltaNetLayerWeights, LayerStageOutputs,
@@ -19,7 +20,7 @@ use neural_engine::documents::decoder_layer::stacked_decoder::{
     StackedAttentionLayer, StackedDecoderLayer, StackedDeltaNetLayer,
 };
 use neural_engine::documents::decoder_layer::stateful_decoder::{
-    ChunkFunctionSpec, StatefulChunkOptions, stateful_multifunction_chunk,
+    ChunkFunctionWithOptions, StatefulChunkOptions, stateful_multifunction_chunk_with_options,
 };
 use neural_engine::documents::gated_delta_layout::GatedDeltaHeads;
 use neural_engine::documents::package_layout::write_named_ml_package;
@@ -267,11 +268,13 @@ pub(crate) fn decoder_layer_shape(
 }
 
 /// Builds a multifunction stateful `.mlpackage` for one chunk of decoder layers
-/// and compiles it directly into `compiled_output_path` (`.mlmodelc`).
+/// across every `(context_tier, function_width)` pair sharing one deduplicated
+/// `weights/weight.bin`, and compiles it directly into `compiled_output_path`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn compile_stateful_chunk(
     model_config: &SourceModelConfig,
-    context_slots: usize,
+    bank_slots: usize,
+    context_tiers: &[usize],
     function_widths: &[usize],
     use_matmul_hadamard: bool,
     encoded_layers: &[EncodedLayer],
@@ -280,30 +283,28 @@ pub(crate) fn compile_stateful_chunk(
     compiled_output_path: &Path,
 ) -> Result<(), String> {
     let deltanet_shape = deltanet_mixer_shape(model_config);
-    let attention_shape = attention_mixer_shape(model_config, context_slots);
+    let attention_shape = attention_mixer_shape(model_config, bank_slots);
     let stacked_layers = build_stacked_layers(encoded_layers, deltanet_shape, attention_shape);
-    let mut function_names = Vec::with_capacity(function_widths.len());
-    for &width in function_widths {
-        function_names.push(function_name_for_width(width));
-    }
-    let mut specs = Vec::with_capacity(function_widths.len());
-    for (&token_count, name) in function_widths.iter().zip(&function_names) {
-        specs.push(ChunkFunctionSpec {
+    let function_entries = build_tiered_function_entries(
+        bank_slots,
+        context_tiers,
+        function_widths,
+        use_matmul_hadamard,
+    );
+    let mut specs = Vec::with_capacity(function_entries.len());
+    for (name, token_count, options) in &function_entries {
+        specs.push(ChunkFunctionWithOptions {
             name: name.as_str(),
-            token_count,
+            token_count: *token_count,
+            options: *options,
         });
     }
     let base_layer_shape = decoder_layer_shape(model_config, 1);
-    let chunk_options = StatefulChunkOptions {
-        use_matmul_hadamard,
-        ..StatefulChunkOptions::default()
-    };
-    let (_, contents) = stateful_multifunction_chunk(
+    let (_, contents) = stateful_multifunction_chunk_with_options(
         base_layer_shape,
         &specs,
         "reply_1",
         &stacked_layers,
-        chunk_options,
     )
     .map_err(|error| format!("failed to build MIL chunk {chunk_stem}: {error}"))?;
     let package_path = write_named_ml_package(staging_directory, chunk_stem, &contents)
@@ -311,6 +312,37 @@ pub(crate) fn compile_stateful_chunk(
     compile_model_to(&package_path, compiled_output_path)
         .map_err(|error| format!("Core ML failed to compile {chunk_stem}: {error}"))?;
     Ok(())
+}
+
+fn build_tiered_function_entries(
+    bank_slots: usize,
+    context_tiers: &[usize],
+    function_widths: &[usize],
+    use_matmul_hadamard: bool,
+) -> Vec<(String, usize, StatefulChunkOptions)> {
+    let mut entries = Vec::with_capacity(context_tiers.len() * function_widths.len());
+    for &tier_slots in context_tiers {
+        let archive_bank_count = (tier_slots / bank_slots).saturating_sub(1);
+        // Base tier keeps standard single-bank softmax for peak <= 8K speed;
+        // multi-bank tiers use LogSumExp online FlashAttention, which beat
+        // DirectExp by +3.3-3.8 tok/s on Apple Silicon 12-layer chunks.
+        let online_merge_mode = (archive_bank_count > 0).then_some(OnlineMergeMode::LogSumExp);
+        let options = StatefulChunkOptions {
+            use_matmul_hadamard,
+            archive_bank_count,
+            declared_archive_bank_count: archive_bank_count,
+            online_merge_mode,
+            ..StatefulChunkOptions::default()
+        };
+        for &token_count in function_widths {
+            entries.push((
+                function_name_for_width_and_tier(token_count, tier_slots, bank_slots),
+                token_count,
+                options,
+            ));
+        }
+    }
+    entries
 }
 
 fn build_stacked_layers<'layers>(

@@ -4,24 +4,7 @@ use engine_core::inference_engine::MlxInferenceExecution;
 use ipc_protocol::RequestId;
 use text_generation::TextInferenceRequest;
 
-use super::{BonsaiAneInferenceExecution, required_multi_token_widths};
-
-#[test]
-fn should_compute_required_multi_token_widths_across_prompt_boundaries() {
-    let widths = [128, 32, 1];
-    assert_eq!(required_multi_token_widths(&widths, 0), Vec::<usize>::new());
-    assert_eq!(required_multi_token_widths(&widths, 1), Vec::<usize>::new());
-    assert_eq!(
-        required_multi_token_widths(&widths, 31),
-        Vec::<usize>::new()
-    );
-    assert_eq!(required_multi_token_widths(&widths, 32), vec![32]);
-    assert_eq!(required_multi_token_widths(&widths, 128), vec![128]);
-    assert_eq!(required_multi_token_widths(&widths, 159), vec![128]);
-    assert_eq!(required_multi_token_widths(&widths, 160), vec![128, 32]);
-    assert_eq!(required_multi_token_widths(&widths, 358), vec![128, 32]);
-    assert_eq!(required_multi_token_widths(&[1], 500), Vec::<usize>::new());
-}
+use super::BonsaiAneInferenceExecution;
 
 #[test]
 fn should_reject_empty_prompt_and_unloaded_requests_in_bonsai_ane_execution() {
@@ -43,4 +26,21 @@ fn should_acknowledge_mlx_memory_limit_updates_without_requiring_mlx() {
     let adjustment = execution.update_mlx_memory_limit(4_096).unwrap();
     assert_eq!(adjustment.effective_mlx_memory_ceiling_bytes(), 4_096);
     assert_eq!(adjustment.minimum_mlx_memory_ceiling_bytes(), 1);
+    let residency = adjustment
+        .expert_residency_telemetry()
+        .expect("pure-ANE dense models report zero-expert residency telemetry");
+    assert_eq!(residency.total_layer_count, 0);
+    assert_eq!(residency.expert_capacity, 0);
+    assert_eq!(residency.complete_expert_payload_byte_count, 0);
+}
+
+#[test]
+fn should_report_zero_expert_residency_when_cancelling_unloaded_execution() {
+    let mut execution = BonsaiAneInferenceExecution::new(PathBuf::from("bundle"), vec![1]);
+    let finalization = execution.cancel_generation(RequestId::new(7)).unwrap();
+    let residency = finalization
+        .expert_residency_telemetry()
+        .expect("finalization should carry dense residency telemetry");
+    assert_eq!(residency.total_layer_count, 0);
+    assert_eq!(residency.expert_capacity, 0);
 }

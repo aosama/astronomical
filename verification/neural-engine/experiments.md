@@ -477,3 +477,54 @@ Takeaways:
 - `ANECompilerService` specialization time scales near-linearly with total model layer volume rather than super-linearly with chunk depth: splitting into 4 or 6 chunks trims total cold compile by only 6–7% while adding chunk-dispatch overhead (`-1.5%` to `-3%` decode tok/s).
 - Replacing the `reply_1` Walsh–Hadamard butterfly with batched matmul saves ~8–9 s one-time cold compile (~11–14% total) at a permanent `-18.5%` decode penalty (`44.8` -> `36.6 tok/s`).
 - Keep `2 × 12L` butterfly as the shipping packaging default and eliminate user-facing cold-compile wait via automatic background pre-specialization after model download and macOS OS updates.
+
+### 5. Long-context banked FlashAttention up to 128K (`131,072` tokens)
+
+To overcome the single-bank `8,192`-slot ceiling without sacrificing `<= 8K` decode speed or adding disk bloat, attention KV memory is organized as one mutable active bank (`kv_state_<L>`, `[1, 8192, 1, 1024]`) plus read-only frozen archive banks merged via online FlashAttention (`LogSumExp`), paired with a power-of-2 context-tier ladder (`8K -> 16K -> 32K -> 64K -> 128K`) inside the same multifunction `.mlmodelc` packages.
+
+#### 12-layer chunk hardware probes (M5 Pro, layers `0..12`, 9 DeltaNet + 3 Attention)
+
+Two one-off probes settled every architectural parameter before wiring production serving:
+
+- **Core ML's 64-`MLState` per-function ceiling:** an unpacked 16-bank 12-layer chunk (`9 × 2` DeltaNet + `3 × 16` KV = `66` states) fails Core ML load (`MLModelConfiguration.functionName must be nil` / error `-14`), whereas `42` states (`8 × 8K = 64K`) and `45` states (packed pairs up to `128K`) pass with `off_ane = 0`.
+- **Packed-pair archive state layout:** keeping archive bank `0` as `[1, 8192, 1, 1024]` (`kv_archive_<L>_b0`) and packing pairs `(1, 2), (3, 4), ..., (13, 14)` into `[1, 16384, 1, 1024]` (`kv_archive_<L>_p1..p7`, sliced in-graph into `8,192`-slot SRAM tiles) hits every power-of-2 tier (`0, 1, 3, 7, 15` archive banks) with zero wasted slots, cuts 128K state count from `66` to `45` (`<= 64`), and preserves strict prefix-subset `MLState` sharing (`ctx8k ⊂ ctx16k ⊂ ctx32k ⊂ ctx64k ⊂ ctx128k`).
+- **Online merge algorithm & bank size:** `LogSumExp` beat `DirectExp` by `+3.3–3.8 tok/s` on 12-layer chunks, and `8K` banks beat `16K` banks by `1.37×–1.47×` by keeping attention score tiles inside on-chip ANE SRAM.
+- **Zero-copy weight sharing:** 13–15 multifunction graphs in one chunk share one deduplicated `weights/weight.bin` (`698.9 MiB`, `+0.00 GB` over 8K).
+
+| 12-layer chunk function | States | `off_ane` | Cold load | Median latency | Projected 24L rate | `MLState` alloc |
+| --- | ---: | :---: | ---: | ---: | ---: | ---: |
+| `reply_1_ctx8k` (standard softmax) | 21 | 0 | 13.70 s | 8.79 ms | 52.4 tok/s | +53 MiB |
+| `reply_1_ctx16k` (`LogSumExp`) | 24 | 0 | 15.50 s | 10.11 ms | 46.0 tok/s | +101 MiB |
+| `reply_1_ctx32k` (`LogSumExp`) | 27 | 0 | 15.74 s | 13.45 ms | 35.2 tok/s | +197 MiB |
+| `reply_1_ctx64k` (`LogSumExp`) | 33 | 0 | ~17 s | 19.92 ms | 24.2 tok/s | +389 MiB |
+| `reply_1_ctx128k` (`LogSumExp`) | 45 | 0 | 16.26 s | 32.82 ms | 14.9 tok/s | +773 MiB |
+| `prompt_128_ctx8k` | 21 | 0 | — | 30.58 ms | 2,093 tok/s | shared |
+| `prompt_128_ctx32k` (`LogSumExp`) | 27 | 0 | — | 54.57 ms | 1,173 tok/s | shared |
+| `prompt_128_ctx64k` (`LogSumExp`) | 33 | 0 | — | 85.67 ms | 747 tok/s | shared |
+| `prompt_128_ctx128k` (`LogSumExp`) | 45 | 0 | — | 149.67 ms | 428 tok/s | shared |
+
+Running `reply_1_ctx8k` against a `ctx128k` `MLState` measured `8.80 ms` (identical to `8.79 ms`), confirming zero overhead from prefix-subset progressive prefill.
+
+#### Whole-model 24-layer + vision `131,072`-token pure-ANE bundle
+
+Packaged with `cargo xtask package-bonsai-ane` (default `--context-slots 131072 --bank-slots 8192`, `41.2 s` total, **`2.60 GB`** on disk vs `2.58 GB` for 8K) and verified end-to-end with zero GPU usage by `should_benchmark_and_verify_long_context_bonsai_ane_bundle`:
+
+- **Placement:** `off_ane = 0` across all `15` tier×width buckets (`2 × 15 = 30` chunk functions) plus `output_head`.
+- **Startup load (base-tier `reply_1` + `output_head` only):** `33.30 s` cold (`+639 MiB`), **`1.13 s`** warm (`+464 MiB`). Cold pre-specialization of all `28` lazy tier×width programs took `505.0 s`; warm load of all `28` took `15.8 s`.
+- **Progressive prefill & verbatim Bank-0 needle-in-a-haystack recall (`ASTRO-NEURAL-9472`):**
+
+| Case | Tier | Prompt tokens | Prefill speed | Prefill time | Decode speed | Decode latency | Bank-0 needle recall |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | :---: |
+| `short_64` | `8K` | 65 | 852 tok/s | 0.08 s | 45.5 tok/s | 21.97 ms/tok | n/a (code reply) |
+| `prompt_5k` | `8K` | 4,725 | 1,731 tok/s | 2.73 s | 45.4 tok/s | 22.04 ms/tok | Exact match |
+| `needle_12k` | `16K` | 11,743 | 1,620 tok/s | 7.25 s | 40.7 tok/s | 24.58 ms/tok | Exact match |
+| `needle_24k` | `32K` | 23,943 | 1,487 tok/s | 16.10 s | 32.0 tok/s | 31.22 ms/tok | Exact match |
+| `needle_48k` | `64K` | 47,875 | 1,086 tok/s | 44.08 s | 22.6 tok/s | 44.23 ms/tok | Exact match |
+| `needle_72k` | `128K` | 71,772 | 848 tok/s | 84.68 s | 14.3 tok/s | 70.14 ms/tok | Exact match |
+| `mid_decode_8190` | `8K -> 16K` live | 8,190 (to `8,209`) | 1,746 tok/s | 4.69 s | 36.7 tok/s | 27.24 ms/tok | Exact match across slot `8,192` |
+| `post_shrink_64` | `8K` reclaimed | 65 | 827 tok/s | 0.08 s | 45.6 tok/s | 21.95 ms/tok | Parity (`45.5` vs `45.6 tok/s`) |
+
+Takeaways:
+
+- Progressive tier stepping (`8K -> 16K -> 32K -> 64K -> 128K`) nearly doubles long-prompt prefill throughput over flat `128K` execution (`848 tok/s` at 72K vs `428 tok/s` flat `128K`).
+- Pre-sizing `MLState` for `prompt_len + 1` (never `prompt_len + max_output_tokens`) keeps `<= 8K` chats at `ctx8k` RAM (`~106 MiB` KV) and full `45.5–45.6 tok/s` decode, while dynamically promoting mid-decode if a reply crosses slot `8,192` and reclaiming memory on the next short request.

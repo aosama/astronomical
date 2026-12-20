@@ -83,6 +83,51 @@ impl BonsaiTokenizer {
         panic!("the coding fixture is shorter than {minimum_token_count} tokens");
     }
 
+    /// Builds a long-context prompt of at least `target_token_count` tokens by
+    /// placing `opening_fact` at the start (Bank 0), padding with numbered
+    /// copies of `synthetic_coding_fixture.txt`, and asking `question` at the end.
+    pub(crate) fn long_needle_prompt_tokens(
+        &self,
+        opening_fact: &str,
+        question: &str,
+        target_token_count: usize,
+    ) -> Vec<u32> {
+        let single_copy_tokens = self
+            .tokenizer
+            .encode_prompt(CODING_FIXTURE)
+            .expect("the coding fixture encodes")
+            .len()
+            .max(1);
+        let copies_needed = target_token_count.div_ceil(single_copy_tokens);
+        let mut body = String::with_capacity(copies_needed * (CODING_FIXTURE.len() + 32) + 512);
+        body.push_str(opening_fact);
+        body.push_str("\n\n");
+        for copy_index in 0..copies_needed {
+            body.push_str(&format!(
+                "# === Synthetic Module Copy {} ===\n",
+                copy_index + 1
+            ));
+            body.push_str(CODING_FIXTURE);
+            body.push('\n');
+        }
+        // Trim whole lines from the end if the final copy overshot significantly.
+        let mut tokens = self.chat_prompt_tokens(&format!("{body}\n{question}"));
+        if tokens.len() > target_token_count + 512 {
+            let excess_ratio = (tokens.len() - target_token_count) as f64 / tokens.len() as f64;
+            let keep_bytes = ((body.len() as f64) * (1.0 - excess_ratio)).max(256.0) as usize;
+            let cut_at = body
+                .char_indices()
+                .take_while(|&(byte_idx, _)| byte_idx <= keep_bytes)
+                .filter(|&(_, ch)| ch == '\n')
+                .map(|(byte_idx, _)| byte_idx)
+                .last()
+                .unwrap_or(body.len());
+            body.truncate(cut_at);
+            tokens = self.chat_prompt_tokens(&format!("{body}\n{question}"));
+        }
+        tokens
+    }
+
     /// `user_message` as the one user turn of a chat with thinking off,
     /// rendered and tokenized the way serving does.
     pub(crate) fn chat_prompt_tokens(&self, user_message: &str) -> Vec<u32> {

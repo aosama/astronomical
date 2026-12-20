@@ -15,13 +15,32 @@ pub const BONSAI_ANE_MANIFEST_FILE_NAME: &str = "astronomical-ane-model.json";
 pub const BONSAI_ANE_FORMAT_VERSION: u32 = 1;
 pub const BONSAI_ANE_ARCHITECTURE: &str = "bonsai_ane";
 
-/// Canonical MIL function name for a chunk's token width.
+/// Canonical MIL function name for a chunk's base-tier token width.
 #[must_use]
 pub fn function_name_for_width(token_count: usize) -> String {
     if token_count == 1 {
         "reply_1".to_owned()
     } else {
         format!("prompt_{token_count}")
+    }
+}
+
+/// Canonical MIL function name for a chunk's `(token_count, tier_slots)` pair.
+///
+/// The base tier (`tier_slots == bank_slots`) keeps the unadorned legacy names
+/// (`reply_1`, `prompt_128`, ...) so existing 8K bundles stay compatible; each
+/// multi-bank long-context tier appends `_ctx<tier_slots>`.
+#[must_use]
+pub fn function_name_for_width_and_tier(
+    token_count: usize,
+    tier_slots: usize,
+    bank_slots: usize,
+) -> String {
+    let base_name = function_name_for_width(token_count);
+    if tier_slots == bank_slots {
+        base_name
+    } else {
+        format!("{base_name}_ctx{tier_slots}")
     }
 }
 
@@ -79,6 +98,10 @@ pub struct BonsaiAneManifest {
     pub vocabulary_size: usize,
     pub lexicon_slice_count: usize,
     pub context_slots: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bank_slots: Option<usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub context_tiers: Vec<usize>,
     pub rms_norm_epsilon: f32,
     pub rotation_block_size: usize,
     pub rotary_pair_count: usize,
@@ -150,6 +173,34 @@ impl BonsaiAneManifest {
         count
     }
 
+    /// Slot count of a single active or frozen archive KV bank. Defaults to
+    /// `context_slots` for legacy single-tier bundles.
+    #[must_use]
+    pub fn effective_bank_slots(&self) -> usize {
+        self.bank_slots.unwrap_or(self.context_slots)
+    }
+
+    /// Ascending context tier capacities compiled into each chunk. Defaults to
+    /// `[context_slots]` for legacy single-tier bundles.
+    #[must_use]
+    pub fn effective_context_tiers(&self) -> Vec<usize> {
+        if self.context_tiers.is_empty() {
+            vec![self.context_slots]
+        } else {
+            self.context_tiers.clone()
+        }
+    }
+
+    /// Number of frozen archive KV banks read by `tier_slots`.
+    #[must_use]
+    pub fn archive_banks_for_tier(&self, tier_slots: usize) -> usize {
+        let bank_slots = self.effective_bank_slots();
+        if bank_slots == 0 {
+            return 0;
+        }
+        (tier_slots / bank_slots).saturating_sub(1)
+    }
+
     /// Checks every numeric invariant and rejects any path traversal or nested
     /// directory reference inside manifest file names.
     pub fn validate(&self) -> Result<(), BonsaiAneManifestError> {
@@ -209,6 +260,37 @@ impl BonsaiAneManifest {
         if self.chunks.is_empty() {
             return Err(BonsaiAneManifestError::InvalidField {
                 reason: "chunks must contain at least one pre-compiled chunk",
+            });
+        }
+        self.validate_context_tiers()?;
+        Ok(())
+    }
+
+    fn validate_context_tiers(&self) -> Result<(), BonsaiAneManifestError> {
+        let bank_slots = self.effective_bank_slots();
+        if bank_slots == 0 || bank_slots > 16_384 {
+            return Err(BonsaiAneManifestError::InvalidField {
+                reason: "bank_slots must be in 1..=16384 for ANE tensor axis limits",
+            });
+        }
+        let tiers = self.effective_context_tiers();
+        if tiers[0] != bank_slots {
+            return Err(BonsaiAneManifestError::InvalidField {
+                reason: "first context tier must equal bank_slots",
+            });
+        }
+        let mut previous_tier = 0_usize;
+        for &tier_slots in &tiers {
+            if tier_slots <= previous_tier || !tier_slots.is_multiple_of(bank_slots) {
+                return Err(BonsaiAneManifestError::InvalidField {
+                    reason: "context_tiers must be strictly ascending multiples of bank_slots",
+                });
+            }
+            previous_tier = tier_slots;
+        }
+        if previous_tier != self.context_slots {
+            return Err(BonsaiAneManifestError::InvalidField {
+                reason: "largest context tier must equal context_slots",
             });
         }
         Ok(())

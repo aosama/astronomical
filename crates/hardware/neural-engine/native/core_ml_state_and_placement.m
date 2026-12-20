@@ -3,6 +3,7 @@
 
 #import "core_ml_graph_internal.h"
 
+#import <stdlib.h>
 #import <string.h>
 
 void *astronomical_core_ml_state_create(const void *program_handle, char *error_message,
@@ -162,6 +163,159 @@ int32_t astronomical_core_ml_state_write_fp16(void *state_handle, const char *st
                                     }
                                   }];
                                 }];
+      return status;
+    }
+    return -1;
+  }
+}
+
+// Copies `row_count` fp16 rows from `src_array` starting at `source_row_offset`
+// into a packed staging buffer of `row_count * width` uint16_t elements.
+static int32_t stage_fp16_state_rows(MLMultiArray *src_array, int32_t source_row_offset,
+                                     int32_t row_count, uint16_t **staged_out,
+                                     int32_t *width_out) {
+  if (src_array.shape.count != 4 || src_array.shape[0].intValue != 1
+      || src_array.shape[2].intValue != 1
+      || src_array.dataType != MLMultiArrayDataTypeFloat16) {
+    return -1;
+  }
+  int32_t total_rows = src_array.shape[1].intValue;
+  int32_t width = src_array.shape[3].intValue;
+  if (source_row_offset < 0 || row_count <= 0 || width <= 0 || row_count > total_rows
+      || source_row_offset > total_rows - row_count) {
+    return -1;
+  }
+  size_t total_elements = (size_t)row_count * (size_t)width;
+  uint16_t *staging = (uint16_t *)malloc(total_elements * sizeof(uint16_t));
+  if (staging == NULL) {
+    return -1;
+  }
+  NSInteger row_stride = src_array.strides[1].integerValue;
+  NSInteger column_stride = src_array.strides[3].integerValue;
+  __block int32_t status = 0;
+  [src_array getBytesWithHandler:^(const void *bytes, NSInteger size) {
+    (void)size;
+    if (bytes == NULL) {
+      status = -1;
+      return;
+    }
+    const uint16_t *source = (const uint16_t *)bytes;
+    if (column_stride == 1 && row_stride == width) {
+      const uint16_t *start = source + (size_t)source_row_offset * (size_t)row_stride;
+      memcpy(staging, start, total_elements * sizeof(uint16_t));
+      return;
+    }
+    for (int32_t row = 0; row < row_count; row++) {
+      const uint16_t *source_row =
+          source + (size_t)(source_row_offset + row) * (size_t)row_stride;
+      uint16_t *dest_row = staging + (size_t)row * (size_t)width;
+      if (column_stride == 1) {
+        memcpy(dest_row, source_row, (size_t)width * sizeof(uint16_t));
+      } else {
+        for (int32_t col = 0; col < width; col++) {
+          dest_row[col] = source_row[(size_t)col * (size_t)column_stride];
+        }
+      }
+    }
+  }];
+  if (status != 0) {
+    free(staging);
+    return -1;
+  }
+  *staged_out = staging;
+  *width_out = width;
+  return 0;
+}
+
+// Writes `row_count * expected_width` packed fp16 values from `staged` into
+// `dst_array` starting at `destination_row_offset`.
+static int32_t write_staged_fp16_state_rows(MLMultiArray *dst_array, int32_t destination_row_offset,
+                                            int32_t row_count, int32_t expected_width,
+                                            const uint16_t *staged) {
+  if (dst_array.shape.count != 4 || dst_array.shape[0].intValue != 1
+      || dst_array.shape[2].intValue != 1
+      || dst_array.dataType != MLMultiArrayDataTypeFloat16) {
+    return -1;
+  }
+  int32_t total_rows = dst_array.shape[1].intValue;
+  int32_t width = dst_array.shape[3].intValue;
+  if (width != expected_width || destination_row_offset < 0 || row_count <= 0
+      || row_count > total_rows || destination_row_offset > total_rows - row_count) {
+    return -1;
+  }
+  __block int32_t status = 0;
+  [dst_array getMutableBytesWithHandler:^(void *mutable_bytes, NSInteger dst_size,
+                                          NSArray<NSNumber *> *dst_strides) {
+    (void)dst_size;
+    if (mutable_bytes == NULL) {
+      status = -1;
+      return;
+    }
+    NSInteger row_stride = dst_strides[1].integerValue;
+    NSInteger column_stride = dst_strides[3].integerValue;
+    uint16_t *destination = (uint16_t *)mutable_bytes;
+    if (column_stride == 1 && row_stride == width) {
+      uint16_t *start = destination + (size_t)destination_row_offset * (size_t)row_stride;
+      memcpy(start, staged, (size_t)row_count * (size_t)width * sizeof(uint16_t));
+      return;
+    }
+    for (int32_t row = 0; row < row_count; row++) {
+      uint16_t *dest_row =
+          destination + (size_t)(destination_row_offset + row) * (size_t)row_stride;
+      const uint16_t *source_row = staged + (size_t)row * (size_t)width;
+      if (column_stride == 1) {
+        memcpy(dest_row, source_row, (size_t)width * sizeof(uint16_t));
+      } else {
+        for (int32_t col = 0; col < width; col++) {
+          dest_row[(size_t)col * (size_t)column_stride] = source_row[col];
+        }
+      }
+    }
+  }];
+  return status;
+}
+
+// Copies `row_count` fp16 rows between two `MLState` buffers (either inside the
+// same `MLState` for KV bank rollover into single/packed-pair archive banks or
+// across two `MLState`s during dynamic tier promotion) without nesting
+// `getMultiArrayForStateNamed:` handlers.
+int32_t astronomical_core_ml_state_copy_rows(const void *source_state_handle,
+                                             const char *source_name, int32_t source_row_offset,
+                                             void *destination_state_handle,
+                                             const char *destination_name,
+                                             int32_t destination_row_offset, int32_t row_count) {
+  if (source_state_handle == NULL || source_name == NULL || destination_state_handle == NULL
+      || destination_name == NULL || row_count <= 0) {
+    return -1;
+  }
+  @autoreleasepool {
+    if (@available(macOS 15.0, *)) {
+      MLState *src_state = (__bridge MLState *)source_state_handle;
+      MLState *dst_state = (__bridge MLState *)destination_state_handle;
+      NSString *src_key = [NSString stringWithUTF8String:source_name];
+      NSString *dst_key = [NSString stringWithUTF8String:destination_name];
+      if (src_key == nil || dst_key == nil) {
+        return -1;
+      }
+      __block int32_t status = 0;
+      __block uint16_t *staged = NULL;
+      __block int32_t width = 0;
+      [src_state getMultiArrayForStateNamed:src_key
+                                    handler:^(MLMultiArray *src_array) {
+                                      status = stage_fp16_state_rows(src_array, source_row_offset,
+                                                                     row_count, &staged, &width);
+                                    }];
+      if (status != 0 || staged == NULL) {
+        free(staged);
+        return -1;
+      }
+      [dst_state
+          getMultiArrayForStateNamed:dst_key
+                             handler:^(MLMultiArray *dst_array) {
+                               status = write_staged_fp16_state_rows(
+                                   dst_array, destination_row_offset, row_count, width, staged);
+                             }];
+      free(staged);
       return status;
     }
     return -1;

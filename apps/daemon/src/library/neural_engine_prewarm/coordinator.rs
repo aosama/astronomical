@@ -28,9 +28,10 @@ use crate::{
 /// Must stay identical to `PREWARM_NEURAL_ENGINE_FLAG` in
 /// `apps/inference-worker/src/worker_arguments.rs`.
 const PREWARM_NEURAL_ENGINE_FLAG: &str = "--prewarm-neural-engine";
-/// Generous ceiling for a cold full-bundle (decoder + vision) specialization
-/// on slower Apple Silicon Macs before a wedged helper is terminated.
-const PREWARM_SUBPROCESS_TIMEOUT: Duration = Duration::from_secs(600);
+/// Generous ceiling for a cold full-bundle (5 context tiers + vision = 34
+/// Core ML specializations) pass on slower Apple Silicon Macs before a wedged
+/// helper is terminated.
+const PREWARM_SUBPROCESS_TIMEOUT: Duration = Duration::from_secs(1_200);
 /// Wait interval before retrying a model that was actively loading or serving
 /// when the background pass inspected it.
 const ACTIVE_MODEL_DEFER_INTERVAL: Duration = Duration::from_secs(5);

@@ -78,8 +78,9 @@ fn prewarm_bonsai_ane_bundle_with_concurrency(
 }
 
 /// Builds every Core ML program load needed to make `bundle_directory` 100%
-/// warm across startup (`output_head` + `reply_1`), multi-token prefill
-/// (`prompt_128`, `prompt_32`, ...), and optional vision buckets.
+/// warm across startup (`output_head` + base-tier `reply_1`), base-tier
+/// multi-token prefill (`prompt_128`, `prompt_32`, ...), optional vision
+/// buckets, and ascending long-context tiers (`16K -> 32K -> 64K -> 128K`).
 pub(crate) fn collect_prewarm_program_tasks(
     bundle_directory: &Path,
     manifest: &BonsaiAneManifest,
@@ -89,32 +90,79 @@ pub(crate) fn collect_prewarm_program_tasks(
         head_path: bundle_directory.join(&manifest.output_head_file),
         interface: output_head_interface_from_manifest(manifest)?,
     });
-    // Order `reply_1` ahead of multi-token widths so even a partial prewarm
-    // interrupted by an immediate user request already warmed startup load.
-    for token_count in ordered_prewarm_widths(&manifest.function_widths) {
+    let ordered_widths = ordered_prewarm_widths(&manifest.function_widths);
+    let context_tiers = manifest.effective_context_tiers();
+    let base_tier_slots = manifest.effective_bank_slots();
+    // Warm the base 8K tier (`reply_1`, `prompt_128`, `prompt_32`) and vision
+    // ahead of higher context tiers so even an interrupted background prewarm
+    // leaves standard <= 8K chat and image requests instant.
+    append_decoder_tier_tasks(
+        &mut tasks,
+        bundle_directory,
+        manifest,
+        base_tier_slots,
+        &ordered_widths,
+    )?;
+    if let Some(vision) = &manifest.vision {
+        append_vision_tasks(&mut tasks, bundle_directory, vision)?;
+    }
+    for &tier_slots in &context_tiers {
+        if tier_slots == base_tier_slots {
+            continue;
+        }
+        append_decoder_tier_tasks(
+            &mut tasks,
+            bundle_directory,
+            manifest,
+            tier_slots,
+            &ordered_widths,
+        )?;
+    }
+    Ok(tasks)
+}
+
+fn append_decoder_tier_tasks(
+    tasks: &mut Vec<PrewarmProgramTask>,
+    bundle_directory: &Path,
+    manifest: &BonsaiAneManifest,
+    tier_slots: usize,
+    ordered_widths: &[usize],
+) -> Result<(), BonsaiAneLoadError> {
+    for &token_count in ordered_widths {
         for chunk_entry in &manifest.chunks {
-            let bucket_spec =
-                build_bucket_spec(bundle_directory, manifest, chunk_entry, token_count)?;
+            let bucket_spec = build_bucket_spec(
+                bundle_directory,
+                manifest,
+                chunk_entry,
+                tier_slots,
+                token_count,
+            )?;
             tasks.push(PrewarmProgramTask::DecoderBucket(bucket_spec));
         }
     }
-    if let Some(vision) = &manifest.vision {
-        let vision_path = bundle_directory.join(&vision.vision_tower_file);
-        let vision_shape = vision_tower_shape_from_manifest(vision);
-        for &patch_count in &vision.patch_buckets {
-            let interface =
-                vision_tower_function_interface(vision_shape, patch_count).map_err(|error| {
-                    BonsaiAneLoadError::DecoderRun(DecoderRunError::Vision(error.to_string()))
-                })?;
-            tasks.push(PrewarmProgramTask::VisionBucket(LazyVisionBucketSpec {
-                vision_tower_path: vision_path.clone(),
-                function_name: vision_function_name_for_patches(patch_count),
-                interface,
-                compute_units: CoreMlComputeUnits::CpuAndNeuralEngine,
-            }));
-        }
+    Ok(())
+}
+
+fn append_vision_tasks(
+    tasks: &mut Vec<PrewarmProgramTask>,
+    bundle_directory: &Path,
+    vision: &bonsai_ane_discovery::BonsaiAneVisionManifest,
+) -> Result<(), BonsaiAneLoadError> {
+    let vision_path = bundle_directory.join(&vision.vision_tower_file);
+    let vision_shape = vision_tower_shape_from_manifest(vision);
+    for &patch_count in &vision.patch_buckets {
+        let interface =
+            vision_tower_function_interface(vision_shape, patch_count).map_err(|error| {
+                BonsaiAneLoadError::DecoderRun(DecoderRunError::Vision(error.to_string()))
+            })?;
+        tasks.push(PrewarmProgramTask::VisionBucket(LazyVisionBucketSpec {
+            vision_tower_path: vision_path.clone(),
+            function_name: vision_function_name_for_patches(patch_count),
+            interface,
+            compute_units: CoreMlComputeUnits::CpuAndNeuralEngine,
+        }));
     }
-    Ok(tasks)
+    Ok(())
 }
 
 fn ordered_prewarm_widths(function_widths: &[usize]) -> Vec<usize> {

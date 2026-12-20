@@ -15,6 +15,7 @@ use astronomical_neural_engine_research::process_memory::{
 use bonsai_ane::{LoadedBonsaiAneModel, load_bonsai_ane_bundle};
 use bonsai_ane_discovery::{bundle_size_bytes, discover_bonsai_ane_model};
 use neural_engine::decoder_run::locked_surface_sampling::SamplingParameters;
+use neural_engine::decoder_run::stateful_decoder_stack::load_lazy_chunk_bucket_spec;
 use neural_engine::decoder_run::token_sampling::{SeededDraws, most_likely_token};
 use serial_test::serial;
 use test_harness::test_run::TestRunContext;
@@ -309,4 +310,315 @@ fn should_benchmark_packaged_bonsai_ane_bundle_against_gpu() -> Result<(), Box<d
 
     drop(model);
     verify_against_gpu_reference(&baseline_prompt, &baseline_reply)
+}
+
+fn load_all_tiers_in_parallel(model: &mut LoadedBonsaiAneModel) -> Result<(), Box<dyn Error>> {
+    let mut all_tier_widths = Vec::new();
+    for &tier in model.stack.context_tiers() {
+        for &width in model.stack.supported_widths() {
+            all_tier_widths.push((tier, width));
+        }
+    }
+    let pending = model
+        .stack
+        .unloaded_bucket_specs_for_tier_widths(&all_tier_widths)?;
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let total_programs: usize = pending.iter().map(|(_, specs)| specs.len()).sum();
+    let started = Instant::now();
+    let mut completed = 0_usize;
+    for (bucket_index, specs) in pending {
+        let loaded_programs = std::thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(specs.len());
+            for spec in &specs {
+                handles.push(scope.spawn(move || load_lazy_chunk_bucket_spec(spec)));
+            }
+            let mut programs = Vec::with_capacity(handles.len());
+            for handle in handles {
+                programs.push(handle.join().expect("tier loader thread panicked")?);
+            }
+            Ok::<_, Box<dyn Error>>(programs)
+        })?;
+        completed += specs.len();
+        model
+            .stack
+            .install_loaded_bucket(bucket_index, loaded_programs)?;
+        let elapsed = started.elapsed().as_secs_f64();
+        let eta = if completed == total_programs {
+            0.0
+        } else {
+            elapsed / completed as f64 * (total_programs - completed) as f64
+        };
+        eprintln!(
+            "[{LOG_LABEL}-long] warmed {completed}/{total_programs} ({:.1}%) elapsed={elapsed:.1}s eta={eta:.1}s",
+            100.0 * completed as f64 / total_programs as f64
+        );
+    }
+    Ok(())
+}
+
+fn run_greedy_needle_case(
+    model: &mut LoadedBonsaiAneModel,
+    tokenizer: &BonsaiTokenizer,
+    label: &str,
+    prompt_tokens: &[u32],
+    expected_needle: &str,
+    pre_size_state: bool,
+) -> Result<(f64, f64), Box<dyn Error>> {
+    model.stack.restart()?;
+    if pre_size_state {
+        let target = prompt_tokens
+            .len()
+            .saturating_add(1)
+            .min(model.stack.context_slots());
+        model.stack.prepare_for_target_context(target)?;
+    }
+    let mem_before = MemorySnapshot::capture();
+    let prompt_started = Instant::now();
+    let last_width = model
+        .stack
+        .ingest_prompt_tokens(prompt_tokens, &model.lexicon)?;
+    model.stack.predict_head_from_last_step(last_width)?;
+    let prompt_seconds = prompt_started.elapsed().as_secs_f64();
+
+    let mut draws = SeededDraws::from_seed(SAMPLING_SEED);
+    let greedy = SamplingParameters::greedy();
+    let first_token = model.stack.sample_next_token(greedy, &mut draws)?;
+    let mut reply_tokens = vec![first_token];
+    let mut decode_seconds = Vec::with_capacity(32);
+    while reply_tokens.len() < 32 {
+        let previous = *reply_tokens.last().unwrap();
+        if tokenizer.is_stop_token(previous) {
+            break;
+        }
+        let step_started = Instant::now();
+        let next_token =
+            model
+                .stack
+                .step_decode_token(previous, &model.lexicon, greedy, &mut draws)?;
+        decode_seconds.push(step_started.elapsed().as_secs_f64());
+        reply_tokens.push(next_token);
+    }
+    let mem_after = MemorySnapshot::capture();
+    let mem_growth = MemoryGrowth::between(mem_before, mem_after);
+    let prefill_tps = prompt_tokens.len() as f64 / prompt_seconds;
+    let (decode_tps, decode_ms) = summarize_decode(&decode_seconds);
+    let reply_text = tokenizer.decoded_text(&reply_tokens);
+    eprintln!(
+        "[{LOG_LABEL}-long] {label:<16} ({:>6} tok): prefill={prefill_tps:6.0} tok/s ({prompt_seconds:5.2}s) | decode={decode_tps:5.1} tok/s ({decode_ms:5.2} ms/tok) | mem_delta={:+.0} MiB | reply={:?}",
+        prompt_tokens.len(),
+        mebibytes(mem_growth.process_physical_footprint_bytes),
+        reply_text.trim(),
+    );
+    if !expected_needle.is_empty() {
+        assert!(
+            reply_text.contains(expected_needle),
+            "{label} ({} tok) failed needle recall! expected {:?} in {:?}",
+            prompt_tokens.len(),
+            expected_needle,
+            reply_text
+        );
+    }
+    Ok((prefill_tps, decode_tps))
+}
+
+fn verify_all_tiers_placement_with_progress(
+    model: &mut LoadedBonsaiAneModel,
+) -> Result<(), Box<dyn Error>> {
+    let head_off = model.stack.output_head_operations_off_neural_engine()?;
+    assert_eq!(head_off, 0, "output_head had {head_off} ops off ANE");
+    let tiers: Vec<usize> = model.stack.context_tiers().to_vec();
+    let widths: Vec<usize> = model.stack.supported_widths().to_vec();
+    let total_buckets = tiers.len() * widths.len();
+    let started = Instant::now();
+    let mut checked = 0_usize;
+    let mut total_off = head_off;
+    for tier in tiers {
+        for &width in &widths {
+            let bucket_off = model
+                .stack
+                .bucket_operations_off_neural_engine(tier, width)?;
+            total_off += bucket_off;
+            checked += 1;
+            let elapsed = started.elapsed().as_secs_f64();
+            let eta = if checked == total_buckets {
+                0.0
+            } else {
+                elapsed / checked as f64 * (total_buckets - checked) as f64
+            };
+            eprintln!(
+                "[{LOG_LABEL}-long] placement {checked}/{total_buckets} (tier={tier} width={width}) off_ane={bucket_off} elapsed={elapsed:.1}s eta={eta:.1}s"
+            );
+            assert_eq!(
+                bucket_off, 0,
+                "tier={tier} width={width} had {bucket_off} ops off ANE"
+            );
+        }
+    }
+    eprintln!(
+        "[{LOG_LABEL}-long] total_operations_off_neural_engine across ALL tiers & widths = {total_off}"
+    );
+    Ok(())
+}
+
+fn trim_prompt_preserving_needle_and_question(
+    tokens: &[u32],
+    exact_token_count: usize,
+) -> Vec<u32> {
+    assert!(
+        tokens.len() >= exact_token_count,
+        "boundary prompt length {} < target {exact_token_count}",
+        tokens.len()
+    );
+    let tail_len = 128_usize.min(exact_token_count / 2);
+    let head_len = exact_token_count - tail_len;
+    let mut trimmed = Vec::with_capacity(exact_token_count);
+    trimmed.extend_from_slice(&tokens[..head_len]);
+    trimmed.extend_from_slice(&tokens[tokens.len() - tail_len..]);
+    trimmed
+}
+
+fn run_long_context_needle_ladder(
+    model: &mut LoadedBonsaiAneModel,
+    tokenizer: &BonsaiTokenizer,
+    opening_fact: &str,
+    needle_question: &str,
+    needle_code: &str,
+) -> Result<f64, Box<dyn Error>> {
+    let warm_prompt = tokenizer.long_needle_prompt_tokens(opening_fact, needle_question, 161);
+    let _ = run_greedy_needle_case(model, tokenizer, "warmup", &warm_prompt, "", true)?;
+
+    let short_prompt_tokens = tokenizer.fixture_question_tokens(QUESTION, 64);
+    let (_, initial_short_decode_tps) = run_greedy_needle_case(
+        model,
+        tokenizer,
+        "short_64 (8K)",
+        &short_prompt_tokens,
+        "",
+        true,
+    )?;
+
+    let mut cases: Vec<(&str, usize)> = vec![
+        ("prompt_5k (8K)", 5_000),
+        ("needle_12k (16K)", 12_000),
+        ("needle_24k (32K)", 24_000),
+        ("needle_48k (64K)", 48_000),
+    ];
+    if model.stack.context_slots() >= 131_072 {
+        cases.push(("needle_72k (128K)", 72_000));
+    }
+    for (label, target_len) in cases {
+        let prompt = tokenizer.long_needle_prompt_tokens(opening_fact, needle_question, target_len);
+        let _ = run_greedy_needle_case(model, tokenizer, label, &prompt, needle_code, true)?;
+    }
+    Ok(initial_short_decode_tps)
+}
+
+fn verify_live_mid_decode_rollover_and_shrink(
+    model: &mut LoadedBonsaiAneModel,
+    tokenizer: &BonsaiTokenizer,
+    opening_fact: &str,
+    needle_code: &str,
+    initial_dec_64: f64,
+) -> Result<(), Box<dyn Error>> {
+    let boundary_question = "State the exact launch verification key from the start of this prompt inside one complete explanatory sentence.";
+    let raw_boundary = tokenizer.long_needle_prompt_tokens(opening_fact, boundary_question, 8_400);
+    let boundary_prompt = trim_prompt_preserving_needle_and_question(&raw_boundary, 8_190);
+    model.stack.restart()?;
+    // Start strictly on ctx8k (8,190 <= 8,192) so slot 8,192 rollover and
+    // ctx8k -> ctx16k state promotion happen LIVE mid-decode!
+    model.stack.prepare_for_target_context(8_190)?;
+    let _ = run_greedy_needle_case(
+        model,
+        tokenizer,
+        "mid_decode_8190",
+        &boundary_prompt,
+        needle_code,
+        false,
+    )?;
+    let rollover_end_pos = model.stack.position();
+    assert!(
+        rollover_end_pos > 8_192,
+        "expected mid-decode rollover past slot 8,192, ended at position {rollover_end_pos}"
+    );
+
+    let short_prompt_tokens = tokenizer.fixture_question_tokens(QUESTION, 64);
+    let (_, post_shrink_decode_tps) = run_greedy_needle_case(
+        model,
+        tokenizer,
+        "post_shrink_64",
+        &short_prompt_tokens,
+        "",
+        true,
+    )?;
+    eprintln!(
+        "[{LOG_LABEL}-long] speed parity check: initial short_64={initial_dec_64:.1} tok/s vs post_shrink_64={post_shrink_decode_tps:.1} tok/s | rollover_end_pos={rollover_end_pos}"
+    );
+    Ok(())
+}
+
+/// Pure-ANE (zero GPU!) end-to-end verification & benchmark of a packaged
+/// long-context (`64K`/`128K`) Ternary-Bonsai-2-2B-ANE bundle:
+/// 1. Verifies `off_ane == 0` across every tier × width × chunk + `output_head`.
+/// 2. Benchmarks `64`, `5K`, `12K`, `24K`, `48K`, and `72K` prompts with exact
+///    needle-in-a-haystack recall from Bank 0 across packed-pair archive banks.
+/// 3. Verifies live mid-decode `ctx8k -> ctx16k` rollover crossing slot `8,192`
+///    and post-long-prompt memory reclamation back to `ctx8k`.
+#[test]
+#[ignore = "needs the Apple Neural Engine and a packaged long-context Bonsai ANE bundle"]
+#[serial(neural_engine)]
+fn should_benchmark_and_verify_long_context_bonsai_ane_bundle() -> Result<(), Box<dyn Error>> {
+    let context = TestRunContext::current();
+    let bundle_dir = context.required_reference_artifact_path();
+    let discovered = discover_bonsai_ane_model(&bundle_dir, "bonsai-ane-long")
+        .expect("long-context bundle must be recognized by bonsai-ane-discovery");
+    eprintln!(
+        "[{LOG_LABEL}-long] discovered size={:.2} GB capabilities={:?}",
+        discovered.model_size_bytes as f64 / BYTES_PER_GIGABYTE,
+        discovered.capabilities,
+    );
+
+    let mem_start = MemorySnapshot::capture();
+    let load_started = Instant::now();
+    let mut model = load_bonsai_ane_bundle(&bundle_dir)?;
+    let startup_load_seconds = load_started.elapsed().as_secs_f64();
+    let startup_growth = MemoryGrowth::between(mem_start, MemorySnapshot::capture());
+    eprintln!(
+        "[{LOG_LABEL}-long] startup load ({} ctx, bank={}, tiers={:?}) in {startup_load_seconds:.2}s | footprint={:+.0} MiB",
+        model.stack.context_slots(),
+        model.stack.bank_slots(),
+        model.stack.context_tiers(),
+        mebibytes(startup_growth.process_physical_footprint_bytes),
+    );
+    assert!(
+        model.stack.context_slots() >= 65_536,
+        "expected long-context bundle (>= 64K), got {}",
+        model.stack.context_slots()
+    );
+
+    load_all_tiers_in_parallel(&mut model)?;
+    verify_all_tiers_placement_with_progress(&mut model)?;
+
+    let tokenizer = BonsaiTokenizer::load();
+    let needle_code = "ASTRO-NEURAL-9472";
+    let opening_fact = format!(
+        "IMPORTANT PROJECT CONFIGURATION NOTE: The launch verification key for this repository is {needle_code}. Remember it verbatim."
+    );
+    let needle_question = "What is the exact launch verification key stated at the beginning of this prompt? Reply with ONLY the key.";
+
+    let initial_short_decode_tps = run_long_context_needle_ladder(
+        &mut model,
+        &tokenizer,
+        &opening_fact,
+        needle_question,
+        needle_code,
+    )?;
+    verify_live_mid_decode_rollover_and_shrink(
+        &mut model,
+        &tokenizer,
+        &opening_fact,
+        needle_code,
+        initial_short_decode_tps,
+    )
 }

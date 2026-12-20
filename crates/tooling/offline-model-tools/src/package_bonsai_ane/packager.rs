@@ -8,19 +8,20 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use bonsai_ane_discovery::{
-    BONSAI_ANE_ARCHITECTURE, BONSAI_ANE_FORMAT_VERSION, BonsaiAneChunkEntry, BonsaiAneLayerKind,
-    BonsaiAneManifest, BonsaiAneVisionManifest, bundle_size_bytes, function_name_for_width,
+    BONSAI_ANE_ARCHITECTURE, BONSAI_ANE_FORMAT_VERSION, BonsaiAneChunkEntry, BonsaiAneManifest,
+    BonsaiAneVisionManifest, bundle_size_bytes, function_name_for_width_and_tier,
 };
 use neural_engine::core_ml::{CoreMlComputeUnits, CoreMlGraphProgram};
 use neural_engine::decoder_run::packed_ternary_lexicon::{
     PackedTernaryLexicon, PackedTernaryLexiconShape,
 };
 use neural_engine::documents::decoder_layer::stateful_decoder::{
-    DecoderLayerKind, stateful_chunk_function_interface,
+    StatefulChunkInterfaceOptions, stateful_chunk_function_interface_with_options,
 };
 use neural_engine::documents::vocabulary_head::vocabulary_head_interface;
-use neural_engine::weights::shared_lookup_tables::LookupTableBits;
 
+pub(crate) use super::arguments::PackageBonsaiAneInvocation;
+use super::arguments::{chunk_decoder_layer_kinds, validate_chunk_ane_state_budget};
 use super::checkpoint_reader::{BLOCK_INPUT_COLUMNS, SourceCheckpoint, SourceModelConfig};
 use super::layer_encoder::{
     LEXICON_SLICE_COUNT, RECURRENCE_CHUNK_TOKENS, attention_mixer_shape, compile_output_head,
@@ -28,10 +29,6 @@ use super::layer_encoder::{
 };
 use super::vision_encoder::{package_vision_tower, verify_vision_placement};
 
-const USAGE: &str = "usage: cargo xtask package-bonsai-ane --source DIRECTORY --output DIRECTORY [--context-slots N] [--layers-per-chunk N] [--widths 128,1] [--lut-bits 8|6|4] [--matmul-hadamard] [--verify-placement]";
-const DEFAULT_CONTEXT_SLOTS: usize = 8192;
-const DEFAULT_LAYERS_PER_CHUNK: usize = 12;
-const DEFAULT_FUNCTION_WIDTHS: [usize; 3] = [128, 32, 1];
 const BYTES_PER_GIGABYTE: f64 = 1_073_741_824.0;
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
 const LEXICON_TENSOR_PREFIX: &str = "language_model.model.embed_tokens";
@@ -46,114 +43,6 @@ const COPIED_SOURCE_FILES: [&str; 7] = [
     "NOTICE.txt",
 ];
 
-/// Parsed arguments for `cargo xtask package-bonsai-ane`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct PackageBonsaiAneInvocation {
-    pub(crate) source_directory: PathBuf,
-    pub(crate) output_directory: PathBuf,
-    pub(crate) context_slots: usize,
-    pub(crate) layers_per_chunk: usize,
-    pub(crate) function_widths: Vec<usize>,
-    pub(crate) lut_bits: LookupTableBits,
-    pub(crate) use_matmul_hadamard: bool,
-    pub(crate) verify_placement: bool,
-}
-
-struct ParsedInvocationBuilder {
-    source_directory: Option<PathBuf>,
-    output_directory: Option<PathBuf>,
-    context_slots: usize,
-    layers_per_chunk: usize,
-    function_widths: Vec<usize>,
-    lut_bits: LookupTableBits,
-    use_matmul_hadamard: bool,
-    verify_placement: bool,
-}
-
-impl ParsedInvocationBuilder {
-    fn default_values() -> Self {
-        Self {
-            source_directory: None,
-            output_directory: None,
-            context_slots: DEFAULT_CONTEXT_SLOTS,
-            layers_per_chunk: DEFAULT_LAYERS_PER_CHUNK,
-            function_widths: DEFAULT_FUNCTION_WIDTHS.to_vec(),
-            lut_bits: LookupTableBits::Bits8,
-            use_matmul_hadamard: false,
-            verify_placement: false,
-        }
-    }
-
-    fn apply_flag(
-        &mut self,
-        flag: &str,
-        arg_iter: &mut std::slice::Iter<'_, String>,
-    ) -> Result<(), String> {
-        match flag {
-            "--verify-placement" => self.verify_placement = true,
-            "--matmul-hadamard" => self.use_matmul_hadamard = true,
-            "--source" => self.source_directory = Some(PathBuf::from(next_value(arg_iter, flag)?)),
-            "--output" => self.output_directory = Some(PathBuf::from(next_value(arg_iter, flag)?)),
-            other => self.apply_tuning_flag(other, arg_iter)?,
-        }
-        Ok(())
-    }
-
-    fn apply_tuning_flag(
-        &mut self,
-        flag: &str,
-        arg_iter: &mut std::slice::Iter<'_, String>,
-    ) -> Result<(), String> {
-        match flag {
-            "--context-slots" => {
-                self.context_slots = parse_positive_usize(next_value(arg_iter, flag)?, flag)?
-            }
-            "--layers-per-chunk" => {
-                self.layers_per_chunk = parse_positive_usize(next_value(arg_iter, flag)?, flag)?
-            }
-            "--widths" => self.function_widths = parse_widths(next_value(arg_iter, flag)?)?,
-            "--lut-bits" => self.lut_bits = parse_lut_bits(next_value(arg_iter, flag)?)?,
-            other => return Err(format!("unknown argument {other}\n{USAGE}")),
-        }
-        Ok(())
-    }
-
-    fn build(self) -> Result<PackageBonsaiAneInvocation, String> {
-        let Some(source_directory) = self.source_directory else {
-            return Err(format!("--source is required\n{USAGE}"));
-        };
-        let Some(output_directory) = self.output_directory else {
-            return Err(format!("--output is required\n{USAGE}"));
-        };
-        if !self.context_slots.is_multiple_of(32) {
-            return Err(format!(
-                "--context-slots must be a multiple of 32 for ANE state alignment\n{USAGE}"
-            ));
-        }
-        Ok(PackageBonsaiAneInvocation {
-            source_directory,
-            output_directory,
-            context_slots: self.context_slots,
-            layers_per_chunk: self.layers_per_chunk,
-            function_widths: self.function_widths,
-            lut_bits: self.lut_bits,
-            use_matmul_hadamard: self.use_matmul_hadamard,
-            verify_placement: self.verify_placement,
-        })
-    }
-}
-
-impl PackageBonsaiAneInvocation {
-    pub(crate) fn parse(arguments: &[String]) -> Result<Self, String> {
-        let mut builder = ParsedInvocationBuilder::default_values();
-        let mut arg_iter = arguments.iter();
-        while let Some(flag) = arg_iter.next() {
-            builder.apply_flag(flag.as_str(), &mut arg_iter)?;
-        }
-        builder.build()
-    }
-}
-
 pub fn run(arguments: &[String]) -> Result<(), String> {
     let invocation = PackageBonsaiAneInvocation::parse(arguments)?;
     package_bundle(&invocation)
@@ -162,6 +51,7 @@ pub fn run(arguments: &[String]) -> Result<(), String> {
 fn package_bundle(invocation: &PackageBonsaiAneInvocation) -> Result<(), String> {
     let started = Instant::now();
     let model_config = SourceModelConfig::read(&invocation.source_directory)?;
+    validate_chunk_ane_state_budget(&model_config, invocation)?;
     let total_layers = model_config.layer_kinds.len();
     let chunk_count = total_layers.div_ceil(invocation.layers_per_chunk);
     let mut checkpoint = SourceCheckpoint::open(&invocation.source_directory)?;
@@ -204,13 +94,7 @@ fn package_bundle(invocation: &PackageBonsaiAneInvocation) -> Result<(), String>
 
     let _ = fs::remove_dir_all(&staging_directory);
     copy_source_metadata_files(&invocation.source_directory, &invocation.output_directory)?;
-    let manifest = build_manifest(
-        &model_config,
-        invocation.context_slots,
-        &invocation.function_widths,
-        chunk_entries,
-        vision_manifest,
-    );
+    let manifest = build_manifest(&model_config, invocation, chunk_entries, vision_manifest);
     manifest
         .write_to_directory(&invocation.output_directory)
         .map_err(|error| format!("failed to write astronomical-ane-model.json: {error}"))?;
@@ -390,7 +274,8 @@ fn package_all_chunks(
             || {
                 compile_stateful_chunk(
                     model_config,
-                    invocation.context_slots,
+                    invocation.bank_slots,
+                    &invocation.context_tiers,
                     &invocation.function_widths,
                     invocation.use_matmul_hadamard,
                     &encoded_layers,
@@ -417,11 +302,12 @@ fn package_all_chunks(
 
 fn build_manifest(
     model_config: &SourceModelConfig,
-    context_slots: usize,
-    function_widths: &[usize],
+    invocation: &PackageBonsaiAneInvocation,
     chunks: Vec<BonsaiAneChunkEntry>,
     vision: Option<BonsaiAneVisionManifest>,
 ) -> BonsaiAneManifest {
+    let is_tiered =
+        invocation.context_tiers.len() > 1 || invocation.bank_slots != invocation.context_slots;
     BonsaiAneManifest {
         format_version: BONSAI_ANE_FORMAT_VERSION,
         architecture: BONSAI_ANE_ARCHITECTURE.to_owned(),
@@ -430,7 +316,13 @@ fn build_manifest(
         intermediate_channels: model_config.intermediate_channels,
         vocabulary_size: model_config.vocabulary_size,
         lexicon_slice_count: LEXICON_SLICE_COUNT,
-        context_slots,
+        context_slots: invocation.context_slots,
+        bank_slots: is_tiered.then_some(invocation.bank_slots),
+        context_tiers: if is_tiered {
+            invocation.context_tiers.clone()
+        } else {
+            Vec::new()
+        },
         rms_norm_epsilon: model_config.rms_norm_epsilon,
         rotation_block_size: model_config.rotation_block_size,
         rotary_pair_count: model_config.attention_rotary_dimension / 2,
@@ -444,7 +336,7 @@ fn build_manifest(
         attention_key_value_heads: model_config.attention_key_value_heads,
         attention_head_dimension: model_config.attention_head_dimension,
         attention_rotary_dimension: model_config.attention_rotary_dimension,
-        function_widths: function_widths.to_vec(),
+        function_widths: invocation.function_widths.clone(),
         publish_recurrence_output_for_multi_token: true,
         output_head_file: "output_head.mlmodelc".to_owned(),
         embed_tokens_file: "embed_tokens.bin".to_owned(),
@@ -524,62 +416,86 @@ fn verify_chunk_placement(
     chunk: &BonsaiAneChunkEntry,
     started: Instant,
 ) -> Result<(), String> {
+    let bank_slots = manifest.effective_bank_slots();
     let deltanet_shape = deltanet_mixer_shape(model_config);
-    let attention_shape = attention_mixer_shape(model_config, manifest.context_slots);
+    let attention_shape = attention_mixer_shape(model_config, bank_slots);
     let layer_kinds = chunk_decoder_layer_kinds(&chunk.layer_kinds);
-    for &width in &manifest.function_widths {
-        let fn_name = function_name_for_width(width);
-        let layer_shape = decoder_layer_shape(model_config, width);
-        let publish_recurrence = manifest.publish_recurrence_output_for_multi_token;
-        let interface = stateful_chunk_function_interface(
-            layer_shape,
-            deltanet_shape,
-            attention_shape,
-            &layer_kinds,
-            publish_recurrence,
-        )
-        .map_err(|error| format!("chunk interface failed: {error}"))?;
-        let mut program = CoreMlGraphProgram::load_function(
-            &bundle_directory.join(&chunk.file_name),
-            Some(&fn_name),
-            interface,
-            CoreMlComputeUnits::CpuAndNeuralEngine,
-        )
-        .map_err(|error| format!("failed to load {}:{fn_name}: {error}", chunk.file_name))?;
-        let off_count = program
-            .placement_report()
-            .map_err(|error| {
-                format!(
-                    "placement report failed for {}:{fn_name}: {error}",
-                    chunk.file_name
-                )
-            })?
-            .operations_off_neural_engine()
-            .len();
-        if off_count != 0 {
-            return Err(format!(
-                "{}:{fn_name} placed {off_count} operations off the Neural Engine",
-                chunk.file_name
-            ));
+    for &tier_slots in &manifest.effective_context_tiers() {
+        let archive_bank_count = manifest.archive_banks_for_tier(tier_slots);
+        for &width in &manifest.function_widths {
+            verify_chunk_bucket_placement(
+                bundle_directory,
+                model_config,
+                manifest,
+                chunk,
+                (&deltanet_shape, &attention_shape, &layer_kinds),
+                (tier_slots, archive_bank_count, width, bank_slots),
+                started,
+            )?;
         }
-        println!(
-            "[package-bonsai-ane] verified={}:{fn_name} off_ane=0 elapsed_seconds={:.1}",
-            chunk.file_name,
-            started.elapsed().as_secs_f64()
-        );
     }
     Ok(())
 }
 
-fn to_decoder_layer_kind(kind: &BonsaiAneLayerKind) -> DecoderLayerKind {
-    match kind {
-        BonsaiAneLayerKind::Deltanet => DecoderLayerKind::DeltaNet,
-        BonsaiAneLayerKind::Attention => DecoderLayerKind::Attention,
+fn verify_chunk_bucket_placement(
+    bundle_directory: &Path,
+    model_config: &SourceModelConfig,
+    manifest: &BonsaiAneManifest,
+    chunk: &BonsaiAneChunkEntry,
+    shapes: (
+        &neural_engine::documents::decoder_layer::layer_shape::DeltaNetMixerShape,
+        &neural_engine::documents::decoder_layer::layer_shape::AttentionMixerShape,
+        &[neural_engine::documents::decoder_layer::stateful_decoder::DecoderLayerKind],
+    ),
+    bucket: (usize, usize, usize, usize),
+    started: Instant,
+) -> Result<(), String> {
+    let (deltanet_shape, attention_shape, layer_kinds) = shapes;
+    let (tier_slots, archive_bank_count, width, bank_slots) = bucket;
+    let fn_name = function_name_for_width_and_tier(width, tier_slots, bank_slots);
+    let layer_shape = decoder_layer_shape(model_config, width);
+    let interface = stateful_chunk_function_interface_with_options(
+        layer_shape,
+        *deltanet_shape,
+        *attention_shape,
+        layer_kinds,
+        StatefulChunkInterfaceOptions {
+            publish_recurrence_output_for_multi_token: manifest
+                .publish_recurrence_output_for_multi_token,
+            archive_bank_count,
+            declared_archive_bank_count: archive_bank_count,
+        },
+    )
+    .map_err(|error| format!("chunk interface failed: {error}"))?;
+    let mut program = CoreMlGraphProgram::load_function(
+        &bundle_directory.join(&chunk.file_name),
+        Some(&fn_name),
+        interface,
+        CoreMlComputeUnits::CpuAndNeuralEngine,
+    )
+    .map_err(|error| format!("failed to load {}:{fn_name}: {error}", chunk.file_name))?;
+    let off_count = program
+        .placement_report()
+        .map_err(|error| {
+            format!(
+                "placement report failed for {}:{fn_name}: {error}",
+                chunk.file_name
+            )
+        })?
+        .operations_off_neural_engine()
+        .len();
+    if off_count != 0 {
+        return Err(format!(
+            "{}:{fn_name} placed {off_count} operations off the Neural Engine",
+            chunk.file_name
+        ));
     }
-}
-
-fn chunk_decoder_layer_kinds(manifest_kinds: &[BonsaiAneLayerKind]) -> Vec<DecoderLayerKind> {
-    manifest_kinds.iter().map(to_decoder_layer_kind).collect()
+    println!(
+        "[package-bonsai-ane] verified={}:{fn_name} off_ane=0 elapsed_seconds={:.1}",
+        chunk.file_name,
+        started.elapsed().as_secs_f64()
+    );
+    Ok(())
 }
 
 fn with_heartbeat<T>(
@@ -624,50 +540,4 @@ fn report_progress(stage: &str, completed_units: usize, total_units: usize, star
     println!(
         "[package-bonsai-ane] stage={stage} progress={completed_units}/{total_units} ({percent:.1}%) elapsed={elapsed_seconds:.1}s eta={eta_text}"
     );
-}
-
-fn next_value<'args>(
-    arg_iter: &mut std::slice::Iter<'args, String>,
-    flag: &str,
-) -> Result<&'args str, String> {
-    arg_iter
-        .next()
-        .map(String::as_str)
-        .ok_or_else(|| format!("{flag} requires a value\n{USAGE}"))
-}
-
-fn parse_positive_usize(raw: &str, flag: &str) -> Result<usize, String> {
-    let parsed: usize = raw
-        .parse()
-        .map_err(|_| format!("{flag} expects a positive integer, got {raw:?}\n{USAGE}"))?;
-    if parsed == 0 {
-        return Err(format!("{flag} must be greater than zero\n{USAGE}"));
-    }
-    Ok(parsed)
-}
-
-fn parse_widths(raw: &str) -> Result<Vec<usize>, String> {
-    let mut widths = Vec::new();
-    for segment in raw.split(',') {
-        let parsed = parse_positive_usize(segment.trim(), "--widths")?;
-        if !widths.contains(&parsed) {
-            widths.push(parsed);
-        }
-    }
-    widths.sort_by_key(|&width| std::cmp::Reverse(width));
-    if !widths.contains(&1) {
-        return Err(format!("--widths must include 1\n{USAGE}"));
-    }
-    Ok(widths)
-}
-
-fn parse_lut_bits(raw: &str) -> Result<LookupTableBits, String> {
-    match raw {
-        "8" => Ok(LookupTableBits::Bits8),
-        "6" => Ok(LookupTableBits::Bits6),
-        "4" => Ok(LookupTableBits::Bits4),
-        other => Err(format!(
-            "--lut-bits must be 8, 6, or 4, got {other:?}\n{USAGE}"
-        )),
-    }
 }

@@ -11,6 +11,7 @@ fn rotary_inputs(graph: &mut MilGraph, token_count: usize) -> AttentionMixerInpu
         rotary_cosines: graph.input(GraphFeature::new("cosines", 1, token_count).expect("feature")),
         rotary_sines: graph.input(GraphFeature::new("sines", 1, token_count).expect("feature")),
         context: None,
+        banked_context: None,
     }
 }
 

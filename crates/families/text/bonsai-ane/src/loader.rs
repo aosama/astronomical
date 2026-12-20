@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use bonsai_ane_discovery::{
     BonsaiAneChunkEntry, BonsaiAneLayerKind, BonsaiAneManifest, BonsaiAneManifestError,
-    BonsaiAneVisionManifest, function_name_for_width,
+    BonsaiAneVisionManifest, function_name_for_width_and_tier,
 };
 use engine_core::inference_engine::LoadProgressReporter;
 use ipc_protocol::ModelLoadStage;
@@ -26,7 +26,7 @@ use neural_engine::documents::decoder_layer::layer_shape::{
     AttentionMixerShape, DecoderLayerShape, DeltaNetMixerShape,
 };
 use neural_engine::documents::decoder_layer::stateful_decoder::{
-    DecoderLayerKind, stateful_chunk_function_interface,
+    DecoderLayerKind, StatefulChunkInterfaceOptions, stateful_chunk_function_interface_with_options,
 };
 use neural_engine::documents::gated_delta_layout::GatedDeltaHeads;
 use neural_engine::documents::vision_tower::VisionTowerShape;
@@ -128,6 +128,8 @@ pub fn load_bonsai_ane_bundle_with_progress(
         hidden_channels: manifest.hidden_channels,
         lexicon_slice_count: manifest.lexicon_slice_count,
         context_slots: manifest.context_slots,
+        bank_slots: manifest.effective_bank_slots(),
+        context_tiers: manifest.effective_context_tiers(),
         rotary_pair_count: manifest.rotary_pair_count,
         rotary_base: manifest.rotary_base,
     };
@@ -191,20 +193,25 @@ fn assemble_stateful_chunk(
     chunk_entry: &BonsaiAneChunkEntry,
     reply_bucket: StatefulChunkBucket,
 ) -> Result<StatefulChunk, BonsaiAneLoadError> {
-    let mut buckets = Vec::with_capacity(manifest.function_widths.len());
+    let base_tier_slots = manifest.effective_bank_slots();
+    let context_tiers = manifest.effective_context_tiers();
+    let mut buckets = Vec::with_capacity(context_tiers.len() * manifest.function_widths.len());
     buckets.push(reply_bucket);
-    for &token_count in &manifest.function_widths {
-        if token_count == 1 {
-            continue;
+    for &tier_slots in &context_tiers {
+        for &token_count in &manifest.function_widths {
+            if tier_slots == base_tier_slots && token_count == 1 {
+                continue;
+            }
+            buckets.push(build_lazy_bucket(
+                bundle_directory,
+                manifest,
+                chunk_entry,
+                tier_slots,
+                token_count,
+            )?);
         }
-        buckets.push(build_lazy_bucket(
-            bundle_directory,
-            manifest,
-            chunk_entry,
-            token_count,
-        )?);
     }
-    Ok(StatefulChunk::new(buckets)?)
+    Ok(StatefulChunk::new(buckets, base_tier_slots)?)
 }
 
 fn open_vision_encoder(
@@ -226,30 +233,47 @@ fn load_reply_bucket(
     manifest: &BonsaiAneManifest,
     chunk_entry: &BonsaiAneChunkEntry,
 ) -> Result<StatefulChunkBucket, BonsaiAneLoadError> {
-    let spec = build_bucket_spec(bundle_directory, manifest, chunk_entry, 1)?;
+    let base_tier_slots = manifest.effective_bank_slots();
+    let spec = build_bucket_spec(bundle_directory, manifest, chunk_entry, base_tier_slots, 1)?;
     let program = CoreMlGraphProgram::load_function(
         &spec.chunk_path,
         Some(&spec.function_name),
         spec.interface,
         spec.compute_units,
     )?;
-    Ok(StatefulChunkBucket::loaded(1, program))
+    Ok(StatefulChunkBucket::loaded_for_tier(
+        base_tier_slots,
+        1,
+        program,
+    ))
 }
 
 fn build_lazy_bucket(
     bundle_directory: &Path,
     manifest: &BonsaiAneManifest,
     chunk_entry: &BonsaiAneChunkEntry,
+    tier_slots: usize,
     token_count: usize,
 ) -> Result<StatefulChunkBucket, BonsaiAneLoadError> {
-    let spec = build_bucket_spec(bundle_directory, manifest, chunk_entry, token_count)?;
-    Ok(StatefulChunkBucket::lazy(token_count, spec))
+    let spec = build_bucket_spec(
+        bundle_directory,
+        manifest,
+        chunk_entry,
+        tier_slots,
+        token_count,
+    )?;
+    Ok(StatefulChunkBucket::lazy_for_tier(
+        tier_slots,
+        token_count,
+        spec,
+    ))
 }
 
 pub(crate) fn build_bucket_spec(
     bundle_directory: &Path,
     manifest: &BonsaiAneManifest,
     chunk_entry: &BonsaiAneChunkEntry,
+    tier_slots: usize,
     token_count: usize,
 ) -> Result<LazyChunkBucketSpec, BonsaiAneLoadError> {
     let chunk_path = bundle_directory.join(&chunk_entry.file_name);
@@ -257,16 +281,23 @@ pub(crate) fn build_bucket_spec(
     let deltanet_shape = deltanet_shape_from_manifest(manifest);
     let attention_shape = attention_shape_from_manifest(manifest);
     let layer_shape = decoder_layer_shape_from_manifest(manifest, token_count);
-    let interface = stateful_chunk_function_interface(
+    let archive_bank_count = manifest.archive_banks_for_tier(tier_slots);
+    let interface = stateful_chunk_function_interface_with_options(
         layer_shape,
         deltanet_shape,
         attention_shape,
         &layer_kinds,
-        manifest.publish_recurrence_output_for_multi_token,
+        StatefulChunkInterfaceOptions {
+            publish_recurrence_output_for_multi_token: manifest
+                .publish_recurrence_output_for_multi_token,
+            archive_bank_count,
+            declared_archive_bank_count: archive_bank_count,
+        },
     )?;
+    let bank_slots = manifest.effective_bank_slots();
     Ok(LazyChunkBucketSpec {
         chunk_path,
-        function_name: function_name_for_width(token_count),
+        function_name: function_name_for_width_and_tier(token_count, tier_slots, bank_slots),
         interface,
         compute_units: CoreMlComputeUnits::CpuAndNeuralEngine,
     })
@@ -352,7 +383,7 @@ fn attention_shape_from_manifest(manifest: &BonsaiAneManifest) -> AttentionMixer
         key_value_head_count: manifest.attention_key_value_heads,
         head_dimension: manifest.attention_head_dimension,
         rotary_dimension: manifest.attention_rotary_dimension,
-        context_token_count: manifest.context_slots,
+        context_token_count: manifest.effective_bank_slots(),
     }
 }
 

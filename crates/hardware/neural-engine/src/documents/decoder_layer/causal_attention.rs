@@ -14,6 +14,7 @@
 //! The tokens stay on the last axis throughout and the softmax runs over
 //! axis 1, the layout the Neural Engine's own operations use.
 
+use super::banked_attention::{BankedAttentionContext, attended_with_banked_context};
 use super::layer_error::DecoderLayerError;
 use super::layer_shape::AttentionMixerShape;
 use crate::documents::mil_graph::{GraphValue, MilGraph};
@@ -149,18 +150,60 @@ pub fn attended_values(
     head_major_channels(graph, &attended, sizes)
 }
 
+/// The attended values, `[1, query channels, 1, tokens]`, using online banked
+/// FlashAttention across active + archive KV banks.
+pub fn attended_values_banked(
+    graph: &mut MilGraph,
+    operands: AttentionOperands<'_>,
+    context: &BankedAttentionContext,
+    mixer_shape: AttentionMixerShape,
+) -> Result<GraphValue, DecoderLayerError> {
+    let group_count = mixer_shape.key_value_head_count;
+    if group_count == 0 || !mixer_shape.query_head_count.is_multiple_of(group_count) {
+        return Err(DecoderLayerError::UnevenQueryGroups {
+            query_head_count: mixer_shape.query_head_count,
+            key_value_head_count: group_count,
+        });
+    }
+    let sizes = AttentionSizes {
+        group_count,
+        queries_per_group: mixer_shape.queries_per_key_value_head(),
+        head_dimension: mixer_shape.head_dimension,
+        token_count: operands.queries.dimensions()[3],
+    };
+    let query_columns = query_columns(graph, operands.queries, sizes)?;
+    let new_keys = graph.reshape(
+        operands.keys,
+        &[group_count, sizes.head_dimension, sizes.token_count],
+    )?;
+    let new_values = graph.reshape(
+        operands.values,
+        &[group_count, sizes.head_dimension, sizes.token_count],
+    )?;
+    let new_scores = scores(graph, &new_keys, &query_columns, sizes)?;
+    let new_scores = causally_masked(graph, &new_scores, sizes.token_count)?;
+    let attended = attended_with_banked_context(
+        graph,
+        context,
+        (&new_scores, &new_values),
+        &query_columns,
+        sizes,
+    )?;
+    head_major_channels(graph, &attended, sizes)
+}
+
 #[derive(Clone, Copy)]
-struct AttentionSizes {
+pub(super) struct AttentionSizes {
     /// Key-value heads, each serving `queries_per_group` query heads.
-    group_count: usize,
-    queries_per_group: usize,
-    head_dimension: usize,
-    token_count: usize,
+    pub(super) group_count: usize,
+    pub(super) queries_per_group: usize,
+    pub(super) head_dimension: usize,
+    pub(super) token_count: usize,
 }
 
 impl AttentionSizes {
     /// One column a query head and token.
-    fn query_column_count(&self) -> usize {
+    pub(super) fn query_column_count(&self) -> usize {
         self.queries_per_group * self.token_count
     }
 }
@@ -308,7 +351,7 @@ fn weighted_values_slot_major(
 
 /// `v w` as `[groups, D, queries per group · tokens]`, from `[groups, D, keys]`
 /// values and `[groups, keys, queries per group, tokens]` weights.
-fn weighted_values(
+pub(super) fn weighted_values(
     graph: &mut MilGraph,
     values: &GraphValue,
     weights: &GraphValue,
