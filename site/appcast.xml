@@ -4,32 +4,45 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>Astronomical</title>
         <item>
-            <title>0.2.168</title>
-            <pubDate>Sun, 20 Dec 2026 00:16:06 -0500</pubDate>
-            <sparkle:version>3006</sparkle:version>
-            <sparkle:shortVersionString>0.2.168</sparkle:shortVersionString>
+            <title>0.2.169</title>
+            <pubDate>Sun, 20 Dec 2026 13:58:25 -0500</pubDate>
+            <sparkle:version>3010</sparkle:version>
+            <sparkle:shortVersionString>0.2.169</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
             <description sparkle:format="markdown"><![CDATA[## Speed
 
-How fast each measured model runs, against the previous release, is in the table on the [release page](https://github.com/aosama/astronomical/releases/tag/v0.2.168).
+How fast each measured model runs, against the previous release, is in the table on the [release page](https://github.com/aosama/astronomical/releases/tag/v0.2.169).
 
-## What's New
+## What's changed
 
-- **Live Local Voice Mode in Thin Talk** (#3295, #3298): Start a hands-free spoken conversation directly from the composer waveform button. Speech is transcribed locally by Whisper, answered by your active local chat model (with full reasoning, tools, and Canvas support), and spoken back sentence by sentence through Kokoro or Phonon—then returns automatically to listening.
-- **Co-resident Speech and Transcription Models** (#3296): Whisper speech-to-text and Kokoro/Phonon text-to-speech stay co-resident alongside your loaded chat model when memory allows, avoiding chat model eviction between spoken turns.
-- **Native macOS Audio Capture, Echo Cancellation, Adaptive VAD, and Barge-In** (#3297, #3302): Continuous 16 kHz mono microphone capture with Apple Voice Processing I/O echo cancellation, multi-microphone channel isolation, automatic recovery across CoreAudio device/route changes, adaptive noise tracking with 300 ms pre-roll, spoken barge-in interruption, and a 350 ms post-speech room-reverb guard.
+### Qwen4 DFlash2 architecture decoupling and decode optimizations (#3310, #3313)
 
-## Compatibility & Distribution
+- Decoupled dense 16-row branching draft trees from sparse-MoE linear causal chains so dense and sparse-MoE targets optimize independently.
+- Moved sparse-MoE DFlash2 candidate-selector codebooks to host-resident 8-bit quantization and packed already-4-bit `DraftVocabulary` tables in register order while preserving native 6-bit heads, freeing ~159 MiB of wired GPU memory per loaded drafter.
+- Optimized the drafter and verifier hot paths with single-write drafter KV slab updates, mask-free unmasked/causal drafter attention paths, zero-copy contiguous-prefix slices on DeltaNet/PLE/tap commits, native BF16 unconstrained verify logits, vectorized 32-bit 4-bit MoE decode loads with `gate_up` `RPS = 4` for `M >= 8`, and calibrated `DraftPolicy` priors with Winsorized latency updates.
+- Reset `draft_round_costs` and `DraftPolicy` state across live MLX memory-ceiling transitions and preserved warm `mlx_buffer_cache` allocations across mismatched retained sessions (#3313).
 
-- Requires macOS 14.0 or later on Apple silicon (`arm64`).
-- Preserves your existing configuration, downloaded models, and Thin Talk conversations.
-- Distributed as a Developer ID signed, Apple notarized and stapled disk image (`Astronomical-0.2.168-macOS-arm64.dmg`) with an Ed25519-signed Sparkle update feed.
+### Agent-aware `astro_ssd_prompt_cache` checkpoints and live rewind (#3310, #3094)
+
+- Added turn-boundary and near-tail checkpoints together with retained live `astro_decoder_state_cache` prefix adoption so multi-turn coding agents (including strip-thinking turns and block-crossing prompts) rewind in place instead of re-prefilling unchanged prompt prefixes.
+- Replaced flat compaction with geometric interior boundary thinning and added support for client-supplied `cache_control: {"type": "ephemeral", ...}` prefix-pinning hints on Anthropic Messages and OpenAI-compatible chat endpoints.
+
+### Bug fixes
+
+- Fixed `astro_ssd_prompt_cache` global quota eviction stranding compacted parent blocks without `boundary.safetensors` (#3308).
+- Fixed lenient `cache_control` parsing for fields such as `ttl` on OpenAI tool definitions and top-level Anthropic Messages requests (#3309).
+
+## Compatibility and distribution
+
+- **Platform:** macOS 14.0+ on Apple Silicon (`arm64`).
+- **User state:** Existing configuration, installed models, conversation history, and `astro_ssd_prompt_cache` data remain compatible and are preserved across updates.
+- **Distribution:** Signed with Developer ID Application (Hardened Runtime and secure timestamps), notarized and stapled by Apple, and delivered through the signed Sparkle Stable update feed and direct `Astronomical-0.2.169-macOS-arm64.dmg` download.
 ]]></description>
-            <enclosure url="https://github.com/aosama/astronomical/releases/download/v0.2.168/Astronomical-0.2.168-macOS-arm64.dmg" length="31805948" type="application/octet-stream" sparkle:edSignature="Q1U6G/6ED2D7KBO8xIxAIfR01tmK9nLQIb541xwTE4rA1C6//EClD413synWirlfV/hllxNyITRkPSg2ZECnAQ=="></enclosure>
+            <enclosure url="https://github.com/aosama/astronomical/releases/download/v0.2.169/Astronomical-0.2.169-macOS-arm64.dmg" length="31913023" type="application/octet-stream" sparkle:edSignature="TOCrPYVxJ9qR0wiAwPUVWWbikJymF4eHqXVy/Z8bxRAmG7vzs1bt8hAXW/6dAtUx0vv19PR4VuOYbwCbQYU3Aw=="></enclosure>
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: NqTx0+FCuZY/8wsHWRhpK18XxFjB49a7AwwLKWNMNtN4h0zLGdSc5gc/zCsAffHAFJe5kqWAo3r+nGZdL2kpDw==
-length: 2787
+edSignature: Ol6kXUNo8Gcs24WL3m1optqxduJCSoTqTFtWW1wBmZCAI+3BduTpTZ7dy7EH2gmDHDkQ/45HeBzb1cNXLKOZDw==
+length: 3883
 -->
