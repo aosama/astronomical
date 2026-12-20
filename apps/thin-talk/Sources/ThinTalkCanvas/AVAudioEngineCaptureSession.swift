@@ -17,7 +17,7 @@ public protocol MicrophonePermissionChecking: Sendable {
 }
 
 /// Production macOS TCC microphone permission checker. Permission is queried or
-/// requested only when the person activates dictation, never at app launch.
+/// requested only when the person activates dictation or Voice Mode, never at app launch.
 public struct SystemMicrophonePermissionChecker: MicrophonePermissionChecking {
   public init() {}
 
@@ -44,7 +44,22 @@ public struct SystemMicrophonePermissionChecker: MicrophonePermissionChecking {
 /// Testable seam for an active audio input tap that delivers 16 kHz mono samples.
 public protocol AudioCaptureSessionRunning: AnyObject {
   func start(onMono16kHzSamples: @escaping @Sendable ([Float]) -> Void) throws
+  func start(
+    enableVoiceProcessing: Bool,
+    onConfigurationInterrupted: (@Sendable () -> Void)?,
+    onMono16kHzSamples: @escaping @Sendable ([Float]) -> Void
+  ) throws
   func stop()
+}
+
+public extension AudioCaptureSessionRunning {
+  func start(
+    enableVoiceProcessing: Bool,
+    onConfigurationInterrupted: (@Sendable () -> Void)? = nil,
+    onMono16kHzSamples: @escaping @Sendable ([Float]) -> Void
+  ) throws {
+    try start(onMono16kHzSamples: onMono16kHzSamples)
+  }
 }
 
 /// Production `AVAudioEngine` microphone session converting hardware input to
@@ -56,15 +71,102 @@ final class AVAudioEngineCaptureSession: AudioCaptureSessionRunning {
   }
 
   private var activeAudioEngine: AVAudioEngine?
+  private var voiceProcessingEnabledOnInput = false
+  private var configurationObserver: (any NSObjectProtocol)?
 
   deinit {
     stop()
   }
 
   func start(onMono16kHzSamples: @escaping @Sendable ([Float]) -> Void) throws {
+    try start(
+      enableVoiceProcessing: false,
+      onConfigurationInterrupted: nil,
+      onMono16kHzSamples: onMono16kHzSamples)
+  }
+
+  func start(
+    enableVoiceProcessing: Bool,
+    onConfigurationInterrupted: (@Sendable () -> Void)?,
+    onMono16kHzSamples: @escaping @Sendable ([Float]) -> Void
+  ) throws {
     stop()
+    if enableVoiceProcessing {
+      do {
+        try startEngineAttempt(
+          enableVoiceProcessing: true,
+          onConfigurationInterrupted: onConfigurationInterrupted,
+          onMono16kHzSamples: onMono16kHzSamples)
+        return
+      } catch {
+        // Bluetooth HFP and virtual audio devices often fail VPIO at format
+        // query or engine start rather than at `setVoiceProcessingEnabled`.
+        NSLog("ThinTalk audio capture: voice processing startup failed, retrying without AEC: \(error.localizedDescription)")
+      }
+    }
+    try startEngineAttempt(
+      enableVoiceProcessing: false,
+      onConfigurationInterrupted: onConfigurationInterrupted,
+      onMono16kHzSamples: onMono16kHzSamples)
+  }
+
+  private func startEngineAttempt(
+    enableVoiceProcessing: Bool,
+    onConfigurationInterrupted: (@Sendable () -> Void)?,
+    onMono16kHzSamples: @escaping @Sendable ([Float]) -> Void
+  ) throws {
     let audioEngine = AVAudioEngine()
     let inputNode = audioEngine.inputNode
+    let vpioEnabled = configureVoiceProcessingIfRequested(
+      enableVoiceProcessing,
+      on: inputNode)
+    do {
+      let (hardwareFormat, targetFormat) = try resolveAudioFormats(for: inputNode)
+      let converter = AVAudioConverter(from: hardwareFormat, to: targetFormat)
+      let resampleRateRatio = targetFormat.sampleRate / hardwareFormat.sampleRate
+      inputNode.installTap(onBus: 0, bufferSize: 2048, format: hardwareFormat) { pcmTapBuffer, _ in
+        let convertedSamples = Self.convertBuffer(
+          pcmTapBuffer,
+          using: converter,
+          targetFormat: targetFormat,
+          resampleRateRatio: resampleRateRatio)
+        if !convertedSamples.isEmpty {
+          onMono16kHzSamples(convertedSamples)
+        }
+      }
+      audioEngine.prepare()
+      try audioEngine.start()
+      self.activeAudioEngine = audioEngine
+      self.voiceProcessingEnabledOnInput = vpioEnabled
+      installConfigurationObserver(for: audioEngine, onInterrupted: onConfigurationInterrupted)
+    } catch {
+      teardownFailedEngine(audioEngine, disableVoiceProcessing: vpioEnabled)
+      if error is CaptureError {
+        throw error
+      }
+      throw CaptureError(message: "Could not start microphone capture: \(error.localizedDescription)")
+    }
+  }
+
+  private func configureVoiceProcessingIfRequested(
+    _ enableVoiceProcessing: Bool,
+    on inputNode: AVAudioInputNode
+  ) -> Bool {
+    guard enableVoiceProcessing else { return false }
+    // Apple hardware Acoustic Echo Cancellation changes the input node's
+    // aggregate bus format, so it must be enabled before querying outputFormat.
+    do {
+      try inputNode.setVoiceProcessingEnabled(true)
+      return true
+    } catch {
+      NSLog("ThinTalk audio capture: hardware voice processing unavailable: \(error.localizedDescription)")
+      return false
+    }
+  }
+
+  private func resolveAudioFormats(
+    for inputNode: AVAudioInputNode
+  ) throws -> (hardwareFormat: AVAudioFormat, targetFormat: AVAudioFormat) {
     let hardwareFormat = inputNode.outputFormat(forBus: 0)
     // Guard before installing a tap: Macs with no connected audio input report
     // 0 Hz or 0 channels, and `installTap` throws an Objective-C exception there.
@@ -79,34 +181,48 @@ final class AVAudioEngineCaptureSession: AudioCaptureSessionRunning {
     else {
       throw CaptureError(message: "Could not initialize 16 kHz mono audio format.")
     }
-    let converter = AVAudioConverter(from: hardwareFormat, to: targetFormat)
-    let resampleRateRatio = targetFormat.sampleRate / hardwareFormat.sampleRate
+    return (hardwareFormat, targetFormat)
+  }
 
-    inputNode.installTap(onBus: 0, bufferSize: 2048, format: hardwareFormat) { pcmTapBuffer, _ in
-      let convertedSamples = Self.convertBuffer(
-        pcmTapBuffer,
-        using: converter,
-        targetFormat: targetFormat,
-        resampleRateRatio: resampleRateRatio)
-      if !convertedSamples.isEmpty {
-        onMono16kHzSamples(convertedSamples)
-      }
-    }
-    do {
-      audioEngine.prepare()
-      try audioEngine.start()
-      self.activeAudioEngine = audioEngine
-    } catch {
-      inputNode.removeTap(onBus: 0)
-      throw CaptureError(message: "Could not start microphone capture: \(error.localizedDescription)")
+  private func installConfigurationObserver(
+    for audioEngine: AVAudioEngine,
+    onInterrupted: (@Sendable () -> Void)?
+  ) {
+    guard let onInterrupted else { return }
+    configurationObserver = NotificationCenter.default.addObserver(
+      forName: .AVAudioEngineConfigurationChange,
+      object: audioEngine,
+      queue: nil
+    ) { _ in
+      onInterrupted()
     }
   }
 
+  private func teardownFailedEngine(_ audioEngine: AVAudioEngine, disableVoiceProcessing: Bool) {
+    audioEngine.inputNode.removeTap(onBus: 0)
+    audioEngine.stop()
+    if disableVoiceProcessing {
+      try? audioEngine.inputNode.setVoiceProcessingEnabled(false)
+    }
+    voiceProcessingEnabledOnInput = false
+  }
+
   func stop() {
-    guard let runningEngine = activeAudioEngine else { return }
+    if let observer = configurationObserver {
+      NotificationCenter.default.removeObserver(observer)
+      configurationObserver = nil
+    }
+    guard let runningEngine = activeAudioEngine else {
+      voiceProcessingEnabledOnInput = false
+      return
+    }
     activeAudioEngine = nil
     runningEngine.inputNode.removeTap(onBus: 0)
     runningEngine.stop()
+    if voiceProcessingEnabledOnInput {
+      try? runningEngine.inputNode.setVoiceProcessingEnabled(false)
+      voiceProcessingEnabledOnInput = false
+    }
   }
 
   private static func convertBuffer(
