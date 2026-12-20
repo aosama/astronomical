@@ -71,6 +71,7 @@ final class CanvasCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDel
   private lazy var toolHost = ThinTalkToolHost(approvalSheets: approvalSheets, windowProvider: { [weak self] in self?.webViewProvider()?.window })
   private let conversationContextMenu = ConversationContextMenu()
   let microphoneRecorder = MicrophoneRecorder()
+  let voiceConversationSession = VoiceConversationSession()
 
   init(
     sessionFileStore: SessionFileStore,
@@ -108,6 +109,7 @@ final class CanvasCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDel
   /// without instantiating hosts that were never used.
   func cancelTransientActivity() {
     microphoneRecorder.cancelRecording()
+    voiceConversationSession.stopSession(notifyReason: "cancelled")
     createdBrowserToolHost?.stopCurrentCall()
     createdWorkFolderToolHost?.stopAllWork()
     approvalSheets.stopAll()
@@ -166,6 +168,10 @@ final class CanvasCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDel
     }
     if Self.dictationCallOps.contains(op) {
       handleDictationCall(callID: callID, op: op)
+      return
+    }
+    if Self.voiceCallOps.contains(op) {
+      handleVoiceCall(callID: callID, op: op, payloadObject: envelope["payload"] as? [String: Any])
       return
     }
     if Self.documentTextCallOps.contains(op) {
@@ -411,7 +417,7 @@ final class CanvasCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDel
   /// A JSON string literal for embedding in generated JavaScript. JSON escaping
   /// is also valid JavaScript string escaping for every character this bridge
   /// can produce.
-  private func javaScriptString(_ rawText: String) -> String {
+  func javaScriptString(_ rawText: String) -> String {
     guard let encodedBytes = try? JSONSerialization.data(withJSONObject: rawText, options: [.fragmentsAllowed]),
           let literal = String(data: encodedBytes, encoding: .utf8)
     else {
