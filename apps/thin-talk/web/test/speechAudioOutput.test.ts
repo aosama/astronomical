@@ -215,3 +215,37 @@ test("should_report_failure_when_resuming_after_pause_is_rejected", async () => 
   assert.equal(failures, 1);
   assert.ok(context.sources.every((source) => source.stopped));
 });
+
+test("should_reuse_in_flight_resume_when_keeping_context_running_and_report_failure_if_wake_resume_rejects", async () => {
+  let resumeCallCount = 0;
+  let resolveSlowResume: (() => void) | null = null;
+  const slowContext = new FakeContext();
+  slowContext.resume = () =>
+    new Promise<void>((resolve) => {
+      resumeCallCount += 1;
+      resolveSlowResume = () => {
+        slowContext.state = "running";
+        resolve();
+      };
+    });
+
+  const output = new SpeechAudioOutput(() => slowContext);
+  let turnSoundStarted = 0;
+  output.wake(callbacks({}), { keepContextRunning: true });
+  // Second wake while Bluetooth speaker resume is still pending must NOT call resume() a second time.
+  output.wake(callbacks({ onFirstSound: () => { turnSoundStarted += 1; } }), { keepContextRunning: true });
+  assert.equal(resumeCallCount, 1);
+  output.enqueue(new ArrayBuffer(3));
+  resolveSlowResume?.();
+  await settle();
+  assert.equal(turnSoundStarted, 1);
+
+  const rejectingContext = new FakeContext();
+  rejectingContext.resumeFails = true;
+  const failingOutput = new SpeechAudioOutput(() => rejectingContext);
+  let wakeFailures = 0;
+  failingOutput.wake(callbacks({ onFailed: () => { wakeFailures += 1; } }), { keepContextRunning: true });
+  failingOutput.enqueue(new ArrayBuffer(3));
+  await settle();
+  assert.equal(wakeFailures, 1);
+});

@@ -82,10 +82,10 @@ private final class LockedVoiceDetectorState: @unchecked Sendable {
     }
   }
 
-  func setMuted(_ muted: Bool) -> UInt64 {
+  func setMuted(_ isMuted: Bool) -> UInt64 {
     lock.withLock {
-      detector.setMuted(muted)
-      if muted {
+      detector.setMuted(isMuted)
+      if isMuted {
         muteGeneration &+= 1
       }
       // Clear throttle so the immediate muted `0` level reaches the UI without delay.
@@ -94,15 +94,36 @@ private final class LockedVoiceDetectorState: @unchecked Sendable {
     }
   }
 
-  func setAssistantSpeaking(_ speaking: Bool) {
+  func setAssistantSpeaking(_ isSpeaking: Bool) {
     lock.withLock {
-      detector.setAssistantSpeaking(speaking)
+      detector.setAssistantSpeaking(isSpeaking)
     }
   }
 
   func commitCurrentUtterance() -> (samples: [Float]?, muteGeneration: UInt64) {
     lock.withLock {
       (detector.commitCurrentUtterance(), muteGeneration)
+    }
+  }
+}
+
+/// Distinguishes web-initiated stops (which need no `.ended` callback) from
+/// silent host preemption (such as switching to Dictation or closing the window,
+/// where the web controller must tear down its `AudioContext` without showing an
+/// error banner) and user-facing hardware disconnect notices.
+public enum VoiceSessionStopNotification: Equatable, Sendable {
+  case none
+  case silentEnd
+  case userNotice(String)
+
+  fileprivate var wireEndedReason: String? {
+    switch self {
+    case .none:
+      return nil
+    case .silentEnd:
+      return ""
+    case .userNotice(let message):
+      return message
     }
   }
 }
@@ -114,6 +135,8 @@ private final class LockedVoiceDetectorState: @unchecked Sendable {
 @MainActor
 public final class VoiceConversationSession {
   public static let defaultLevelThrottleSeconds: TimeInterval = 0.05
+  public static let audioInputDisconnectedNotice =
+    "The microphone disconnected or changed and could not be resumed. Click the waveform button to start Voice Mode again."
 
   private let permissionChecker: any MicrophonePermissionChecking
   private let makeCaptureSession: () -> any AudioCaptureSessionRunning
@@ -183,10 +206,9 @@ public final class VoiceConversationSession {
   }
 
   /// Stops active microphone capture and invalidates any pending start or packaging work.
-  /// When `notifyReason` is provided for a host-initiated stop (e.g. Dictation started or
-  /// audio route changed), emits `.ended(reason:)` before clearing the handler.
-  public func stopSession(notifyReason: String? = nil) {
-    let handlerToNotify = (isActive && notifyReason != nil) ? activeEventHandler : nil
+  public func stopSession(notification: VoiceSessionStopNotification = .none) {
+    let endedReason = notification.wireEndedReason
+    let handlerToNotify = (isActive && endedReason != nil) ? activeEventHandler : nil
     sessionAttemptID &+= 1
     activeMuteGeneration = 0
     activeCaptureSession?.stop()
@@ -194,21 +216,21 @@ public final class VoiceConversationSession {
     activeDetectorState = nil
     activeEventHandler = nil
     isActive = false
-    if let reason = notifyReason {
-      handlerToNotify?(.ended(reason: reason))
+    if let endedReason {
+      handlerToNotify?(.ended(reason: endedReason))
     }
   }
 
-  public func setMuted(_ muted: Bool) {
+  public func setMuted(_ isMuted: Bool) {
     guard let detectorState = activeDetectorState else { return }
-    activeMuteGeneration = detectorState.setMuted(muted)
-    if muted, isActive {
+    activeMuteGeneration = detectorState.setMuted(isMuted)
+    if isMuted, isActive {
       activeEventHandler?(.level(0))
     }
   }
 
-  public func setAssistantSpeaking(_ speaking: Bool) {
-    activeDetectorState?.setAssistantSpeaking(speaking)
+  public func setAssistantSpeaking(_ isSpeaking: Bool) {
+    activeDetectorState?.setAssistantSpeaking(isSpeaking)
   }
 
   /// Flushes an in-progress utterance immediately (`Send now`), packaging WAV off-main-actor.
@@ -235,7 +257,7 @@ public final class VoiceConversationSession {
           DispatchQueue.main.async {
             MainActor.assumeIsolated {
               guard let self, self.isActive, attemptID == self.sessionAttemptID else { return }
-              self.stopSession(notifyReason: "audioConfigurationChanged")
+              self.stopSession(notification: .userNotice(Self.audioInputDisconnectedNotice))
             }
           }
         }
