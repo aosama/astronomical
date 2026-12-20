@@ -11,7 +11,8 @@ use super::build_identity::BuildIdentity;
 use super::bundle_check::plist_identity_problems;
 use super::channel_profile::{Channel, ChannelProfile};
 use super::code_signing::{
-    APPLICATION_ENTITLEMENTS_PATH, INHERITED_ENTITLEMENTS_PATH, SigningRequest, signing_plan,
+    APPLICATION_ENTITLEMENTS_PATH, DIRECT_APPLICATION_ENTITLEMENTS_PATH,
+    INHERITED_ENTITLEMENTS_PATH, SigningRequest, signing_plan,
 };
 use super::command::{AppCommand, parse_app_command};
 use super::info_plist::EXPORT_DECLARATION_KEY;
@@ -77,6 +78,8 @@ fn invocation_arguments_for(
 fn should_sign_stable_with_developer_id_hardened_runtime_and_timestamp() {
     let signing_invocations =
         plan_for(Channel::Stable, Some(DEVELOPER_ID)).expect("a Developer ID plan is valid");
+    let direct_application_entitlements =
+        format!("--entitlements /repository/{DIRECT_APPLICATION_ENTITLEMENTS_PATH}");
 
     assert_eq!(
         signing_invocations.len(),
@@ -84,20 +87,32 @@ fn should_sign_stable_with_developer_id_hardened_runtime_and_timestamp() {
         "Sparkle code, the agent and its bundle, four executables, and the bundle"
     );
     for signing_invocation in &signing_invocations {
+        let joined_arguments = signing_invocation.codesign_arguments.join(" ");
         assert!(
-            signing_invocation
-                .codesign_arguments
-                .join(" ")
-                .starts_with(&format!(
-                    "--force --sign {DEVELOPER_ID} --options runtime --timestamp"
-                )),
+            joined_arguments.starts_with(&format!(
+                "--force --sign {DEVELOPER_ID} --options runtime --timestamp"
+            )),
             "{signing_invocation:?}"
         );
-        assert!(
-            !signing_invocation
-                .codesign_arguments
-                .contains(&"--entitlements".to_owned())
-        );
+        let is_main_chat_app = signing_invocation
+            .code_object_path
+            .ends_with("MacOS/astronomical-app")
+            || signing_invocation
+                .code_object_path
+                .ends_with("Astronomical.app");
+        if is_main_chat_app {
+            assert!(
+                joined_arguments.ends_with(&direct_application_entitlements),
+                "Stable main app must carry direct audio-input entitlements: {signing_invocation:?}"
+            );
+        } else {
+            assert!(
+                !signing_invocation
+                    .codesign_arguments
+                    .contains(&"--entitlements".to_owned()),
+                "only the main chat app carries direct entitlements: {signing_invocation:?}"
+            );
+        }
     }
 }
 
@@ -649,4 +664,24 @@ fn should_let_the_store_applications_use_files_the_person_selects_and_not_the_he
     let audio_input_entitlement_key = "<key>com.apple.security.device.audio-input</key>";
     assert!(application_entitlements_text.contains(audio_input_entitlement_key));
     assert!(!inherited_entitlements_text.contains(audio_input_entitlement_key));
+}
+
+/// Under macOS Hardened Runtime (`--options runtime`), Stable silently denies
+/// `AVCaptureDevice.requestAccess(for: .audio)` without showing a prompt or
+/// adding Astronomical to System Settings unless the main app carries
+/// `com.apple.security.device.audio-input` (issue #3290). Direct builds stay
+/// unsandboxed, so this profile must declare only audio-input.
+#[test]
+fn should_grant_only_audio_input_entitlement_to_direct_applications() {
+    let repository_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("the xtask crate sits in the repository root");
+    let direct_entitlements_text =
+        std::fs::read_to_string(repository_root.join(DIRECT_APPLICATION_ENTITLEMENTS_PATH))
+            .expect("the direct application entitlements file is checked in");
+
+    assert!(direct_entitlements_text.contains("<key>com.apple.security.device.audio-input</key>"));
+    assert!(!direct_entitlements_text.contains("com.apple.security.app-sandbox"));
+    assert_eq!(direct_entitlements_text.matches("<key>").count(), 1);
+    assert_eq!(direct_entitlements_text.matches("<true/>").count(), 1);
 }

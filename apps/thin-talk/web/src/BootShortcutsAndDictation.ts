@@ -44,6 +44,9 @@ export function wireShortcutsAndDictation(
     startDictation: () => wiring.bridge.startDictation(),
     stopDictation: () => wiring.bridge.stopDictation(),
     cancelDictation: () => wiring.bridge.cancelDictation(),
+    openMicrophoneSettings: () => {
+      void wiring.bridge.openMicrophoneSettings().catch(() => undefined);
+    },
     transcribeWavBase64: (audioBase64) => transcriptionClient.transcribeWavBase64(audioBase64),
     followDownload: (huggingfaceID, onProgress) =>
       wiring.astroLibrary.followDownload(huggingfaceID, onProgress),

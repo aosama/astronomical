@@ -23,6 +23,7 @@ function makeControlFixture(overrides?: {
     onProgress: (progress: ModelDownloadProgress) => void,
   ) => () => void;
   openModelsPage?: () => void;
+  openMicrophoneSettings?: () => void;
   now?: () => number;
 }) {
   installDom();
@@ -30,6 +31,7 @@ function makeControlFixture(overrides?: {
   const field = document.querySelector<HTMLTextAreaElement>("#composer-input")!;
   let cancelCount = 0;
   let modelsOpened = 0;
+  let micSettingsOpened = 0;
   let inputEvents = 0;
   field.addEventListener("input", () => {
     inputEvents += 1;
@@ -60,6 +62,12 @@ function makeControlFixture(overrides?: {
       (() => {
         modelsOpened += 1;
       }),
+    openMicrophoneSettings:
+      overrides && "openMicrophoneSettings" in overrides
+        ? overrides.openMicrophoneSettings
+        : () => {
+            micSettingsOpened += 1;
+          },
     now: overrides?.now,
   });
 
@@ -72,6 +80,7 @@ function makeControlFixture(overrides?: {
     noticeText: document.querySelector<HTMLElement>('[data-testid="composer-dictation-notice-text"]')!,
     getCancelCount: () => cancelCount,
     getModelsOpened: () => modelsOpened,
+    getMicSettingsOpened: () => micSettingsOpened,
     getInputEvents: () => inputEvents,
   };
 }
@@ -198,14 +207,31 @@ test("should_cancel_active_recording_via_cancel_button_or_escape_without_alterin
   assert.equal(field.value, "Keep my draft");
 });
 
-test("should_show_system_settings_guidance_when_microphone_permission_is_denied", async () => {
-  const { control, dictateButton, noticeBar, noticeText } = makeControlFixture({
+test("should_show_open_microphone_settings_button_when_microphone_permission_is_denied", async () => {
+  const { control, dictateButton, noticeBar, noticeText, getMicSettingsOpened } = makeControlFixture({
     startDictation: async () => ({ outcome: "permissionDenied" }),
   });
 
   dictateButton.click();
   await waitFor(() => !noticeBar.hidden && control.currentPhase === "idle", "permission denied notice");
-  assert.match(noticeText.textContent ?? "", /System Settings → Privacy & Security → Microphone/);
+  assert.match(noticeText.textContent ?? "", /Microphone access is turned off/);
+
+  const openSettingsButton = document.querySelector<HTMLButtonElement>("#composer-dictation-open-settings");
+  assert.ok(openSettingsButton, "Open Microphone Settings button must be rendered");
+  assert.equal(openSettingsButton.textContent, "Open Microphone Settings");
+  openSettingsButton.click();
+  assert.equal(getMicSettingsOpened(), 1);
+});
+
+test("should_omit_open_microphone_settings_button_when_host_callback_is_absent", async () => {
+  const { control, dictateButton, noticeBar } = makeControlFixture({
+    startDictation: async () => ({ outcome: "permissionDenied" }),
+    openMicrophoneSettings: undefined,
+  });
+
+  dictateButton.click();
+  await waitFor(() => !noticeBar.hidden && control.currentPhase === "idle", "permission denied notice");
+  assert.equal(document.querySelector("#composer-dictation-open-settings"), null);
 });
 
 test("should_offer_one_click_whisper_install_and_transcribe_recorded_clip_once_ready", async () => {

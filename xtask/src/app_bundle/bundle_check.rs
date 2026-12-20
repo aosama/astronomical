@@ -530,8 +530,9 @@ fn registered_url_schemes(plist_document: &serde_json::Value) -> Vec<&str> {
     registered_schemes
 }
 
-/// Strict seal verification, plus for the App Store the sandbox
-/// entitlements on every executable that must run sandboxed, and proof that
+/// Strict seal verification, audio-input entitlement verification on the main
+/// chat executable for every channel, plus for the App Store the sandbox
+/// entitlements on every executable that must run sandboxed and proof that
 /// neither Swift executable links Sparkle.
 fn check_signatures(bundle_path: &Path, channel_profile: &ChannelProfile) -> Result<(), String> {
     run_quiet_tool(
@@ -539,11 +540,19 @@ fn check_signatures(bundle_path: &Path, channel_profile: &ChannelProfile) -> Res
             .args(["--verify", "--deep", "--strict"])
             .arg(bundle_path),
     )?;
+    let macos_directory = bundle_path.join("Contents/MacOS");
+    let application_executable = macos_directory.join(APPLICATION_EXECUTABLE_NAME);
+    // Every channel's main chat executable must carry `device.audio-input`:
+    // under Hardened Runtime (Stable) and App Sandbox (App Store), macOS
+    // silently denies microphone permission without showing a dialog or
+    // registering the app in System Settings when this key is missing (#3290).
+    check_entitlements(&[(
+        application_executable.clone(),
+        vec!["com.apple.security.device.audio-input"],
+    )])?;
     if channel_profile.sandbox_policy != SandboxPolicy::AppStoreSandbox {
         return Ok(());
     }
-    let macos_directory = bundle_path.join("Contents/MacOS");
-    let application_executable = macos_directory.join(APPLICATION_EXECUTABLE_NAME);
     let agent_executable = bundle_path.join(channel_profile.agent_executable_relative_path());
     // Both applications must belong to the app group, or the sandbox would
     // refuse one of them the container their shared state lives in.
@@ -555,6 +564,7 @@ fn check_signatures(bundle_path: &Path, channel_profile: &ChannelProfile) -> Res
         // a photo or a file, saving a picture and exporting a conversation
         // did nothing in the first store build (issue #2198).
         "com.apple.security.files.user-selected.read-write",
+        "com.apple.security.device.audio-input",
         APPLICATION_GROUPS_ENTITLEMENT_KEY,
     ];
     check_entitlements(&[
@@ -593,7 +603,7 @@ fn check_entitlements(
         for entitlement_key in entitlement_keys {
             if !entitlements_text.contains(entitlement_key) {
                 return Err(format!(
-                    "App Store executable {} is missing the {entitlement_key} entitlement",
+                    "executable {} is missing the {entitlement_key} entitlement",
                     executable_path.display()
                 ));
             }

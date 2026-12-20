@@ -27,6 +27,14 @@ const SPARKLE_NESTED_CODE_PATHS: [&str; 4] = [
     "Versions/B/XPCServices/Installer.xpc",
 ];
 
+/// The checked-in Hardened Runtime entitlements of the unsandboxed main chat
+/// application (`Stable` and `Development`). Without `device.audio-input`,
+/// macOS Hardened Runtime silently denies `AVCaptureDevice.requestAccess`
+/// without showing a permission dialog or listing Astronomical in
+/// System Settings -> Privacy & Security -> Microphone (issue #3290).
+pub(crate) const DIRECT_APPLICATION_ENTITLEMENTS_PATH: &str =
+    "scripts/internal/entitlements/direct-application.entitlements";
+
 /// The checked-in sandbox profile of the two applications. It is a template:
 /// each signing adds membership of the app group, which is named after the
 /// signing team and so cannot be checked in.
@@ -38,8 +46,11 @@ pub(crate) const INHERITED_ENTITLEMENTS_PATH: &str =
 /// The entitlements one code object is signed with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SignedEntitlements {
-    /// Unsandboxed code keeps whatever its build gave it.
+    /// Unsandboxed helper code keeps whatever its build gave it.
     Preserved,
+    /// The unsandboxed main chat app (`Stable` / `Development`), which needs
+    /// `com.apple.security.device.audio-input` under Hardened Runtime.
+    DirectApplication,
     /// A sandboxed application: the main app, the agent, or their bundles.
     SandboxedApplication,
     /// Code a sandboxed application spawns, which joins its sandbox.
@@ -79,11 +90,16 @@ pub(crate) fn signing_plan(
 ) -> Result<Vec<SigningInvocation>, String> {
     let application_entitlements = application_entitlements_for(signing_request)?;
     let is_app_store = application_entitlements == SignedEntitlements::SandboxedApplication;
+    let agent_entitlements = if is_app_store {
+        SignedEntitlements::SandboxedApplication
+    } else {
+        SignedEntitlements::Preserved
+    };
     let contents_path = signing_request.bundle_path.join("Contents");
     let mut signing_invocations = sparkle_signing_invocations(signing_request);
     signing_invocations.extend(agent_signing_invocations(
         signing_request,
-        application_entitlements,
+        agent_entitlements,
     ));
     for (executable_name, executable_entitlements) in
         executable_entitlements(signing_request.channel_profile, is_app_store)
@@ -111,7 +127,7 @@ fn application_entitlements_for(
     signing_request: &SigningRequest<'_>,
 ) -> Result<SignedEntitlements, String> {
     if signing_request.channel_profile.sandbox_policy != SandboxPolicy::AppStoreSandbox {
-        return Ok(SignedEntitlements::Preserved);
+        return Ok(SignedEntitlements::DirectApplication);
     }
     if signing_request.signing_identity.is_none() {
         return Err(
@@ -188,7 +204,7 @@ fn executable_entitlements(
         if is_app_store {
             SignedEntitlements::SandboxedApplication
         } else {
-            SignedEntitlements::Preserved
+            SignedEntitlements::DirectApplication
         },
     )];
     for executable_name in channel_profile.bundled_rust_executable_names() {
@@ -243,6 +259,11 @@ fn entitlements_path_for(
 ) -> Option<PathBuf> {
     match signed_entitlements {
         SignedEntitlements::Preserved => None,
+        SignedEntitlements::DirectApplication => Some(
+            signing_request
+                .repository_root
+                .join(DIRECT_APPLICATION_ENTITLEMENTS_PATH),
+        ),
         SignedEntitlements::SandboxedApplication => Some(rendered_application_entitlements_path(
             signing_request.bundle_path,
         )),

@@ -1,5 +1,5 @@
 import Foundation
-import ThinTalkCanvas
+@testable import ThinTalkCanvas
 import ThinTalkCore
 import XCTest
 
@@ -237,5 +237,13 @@ final class MicrophoneRecorderTests: XCTestCase {
     XCTAssertEqual(payload.durationMs, 500)
     XCTAssertNotNil(payload.audioBase64)
     XCTAssertFalse(recorder.isRecording)
+  }
+
+  func test_should_route_open_microphone_settings_to_system_privacy_pane() {
+    XCTAssertTrue(CanvasCoordinator.dictationCallOps.contains("openMicrophoneSettings"))
+    XCTAssertEqual(
+      CanvasCoordinator.microphonePrivacySettingsURL.absoluteString,
+      "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
+    )
   }
 }

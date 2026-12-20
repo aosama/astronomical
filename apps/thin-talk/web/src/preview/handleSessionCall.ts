@@ -209,6 +209,8 @@ export function handleSessionCall(op: string, payload: unknown, adapter: Session
     }
     case SessionBridgeOp.CANCEL_DICTATION:
       return null;
+    case SessionBridgeOp.OPEN_MICROPHONE_SETTINGS:
+      return null;
     case SessionBridgeOp.EXTRACT_DOCUMENT_TEXT:
       // The browser preview has no macOS document readers; it answers with a
       // short sample so the chip and the inline prompt can be inspected.
