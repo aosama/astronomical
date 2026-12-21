@@ -10,36 +10,34 @@ use std::path::Path;
 use std::rc::Rc;
 
 use decision_contract::calibration_file::CalibrationOverride;
-use decision_contract::decision_training_job::TrainingExample;
 use decision_contract::head_tuning_file::TunableHeadFamily;
 use decision_contract::kev_answers::kev_answer_from_probabilities;
 use decision_contract::{
     DecisionFailure, DecisionQuestion, FloatVector, HeadInputRequest, HeadInputs, OrderedJsonValue,
     QuestionInputCoverage, QuestionOutcome, calibrated_probabilities,
 };
-use decision_training::head_parameters::ParameterLayout;
-use runtime_integration::{MlxMemoryLimits, MlxRuntime};
+use runtime_integration::MlxMemoryLimits;
 
 use super::pointer_head::{KevPointerHead, kev_probabilities};
 use super::sequence::{KEV_MAXIMUM_ROW_TOKENS, KevQuestionRow, KevRowLayout, build_kev_sequence};
 use super::settings::KevSettings;
 use super::tokenizer::KevTokenizer;
-use super::whole_model_scorer::KevWholeModelScorer;
+use super::whole_model_scorer::KevWholeModelSpec;
 use crate::RequestDecoderStateStack;
 use crate::decision_models::calibration_override::read_calibration_override;
-use crate::decision_models::decision_engine_shell::{
-    AdmittedDecision, DecisionEngineShell, DecisionFamily, LoadedDecisionModel, PreparedFolder,
-    admit_questions_then_load, safetensors_bytes_in,
-};
+use crate::decision_models::decision_engine_shell::{DecisionEngineShell, LoadedDecisionModel};
 use crate::decision_models::head_tuning::read_head_tuning;
-use crate::decision_models::training::question_selection::RowSource;
-use crate::decision_models::training::training_session::WholeModelScorer;
 use crate::qwen_backbone::{HoldsDecisionBackbone, QwenDecisionBackbone};
+use crate::qwen_family_shell::{
+    QwenDecisionFamilyAdapter, QwenDecisionFamilySpec, require_loaded_qwen_state,
+};
+
+pub struct KevFamilySpec;
+
+pub type KevDecisionFamily = QwenDecisionFamilyAdapter<KevFamilySpec>;
 
 /// Kev behind the shared decision engine, bound to one converted folder.
 pub type KevDecisionEngine = DecisionEngineShell<KevDecisionFamily>;
-
-pub struct KevDecisionFamily;
 
 pub struct LoadedKevState {
     pub(super) backbone: QwenDecisionBackbone,
@@ -54,29 +52,25 @@ impl HoldsDecisionBackbone for LoadedKevState {
     fn decision_backbone(&self) -> &QwenDecisionBackbone {
         &self.backbone
     }
+
+    fn decision_backbone_mut(&mut self) -> &mut QwenDecisionBackbone {
+        &mut self.backbone
+    }
 }
 
-impl DecisionFamily for KevDecisionFamily {
-    type Prepared = ();
+impl QwenDecisionFamilySpec for KevFamilySpec {
     type LoadedState = LoadedKevState;
-    type RequestPlan = ();
+    type WholeModel = KevWholeModelSpec;
+
+    const FAMILY_NAME: &'static str = "Kev";
     const TUNABLE_FAMILY: TunableHeadFamily = TunableHeadFamily::Kev;
 
-    fn prepare(model_directory: &Path) -> Result<PreparedFolder<()>, DecisionFailure> {
-        KevSettings::read(model_directory)?;
-        // Read here as well as at load so an unusable file is refused before
-        // any weights are loaded.
-        read_calibration_override(model_directory)?;
-        read_head_tuning(model_directory, TunableHeadFamily::Kev)?;
-        Ok(PreparedFolder {
-            prepared: (),
-            resident_weight_bytes: safetensors_bytes_in(model_directory),
-        })
+    fn validate_folder_settings(model_directory: &Path) -> Result<(), DecisionFailure> {
+        KevSettings::read(model_directory).map(|_| ())
     }
 
-    fn load_state(
+    fn load_qwen_state(
         model_directory: &Path,
-        _prepared: &mut Option<()>,
         memory_limits: MlxMemoryLimits,
     ) -> Result<LoadedDecisionModel<LoadedKevState>, DecisionFailure> {
         let settings = KevSettings::read(model_directory)?;
@@ -106,67 +100,27 @@ impl DecisionFamily for KevDecisionFamily {
         })
     }
 
-    fn runtime(loaded_state: &LoadedKevState) -> &MlxRuntime {
-        loaded_state.backbone.model.runtime()
-    }
-
-    fn runtime_mut(loaded_state: &mut LoadedKevState) -> &mut MlxRuntime {
-        &mut loaded_state.backbone.model.base.runtime
-    }
-
-    fn admit_decision<'loaded>(
-        loaded_state: Option<&'loaded Rc<LoadedKevState>>,
-        _state: &OrderedJsonValue,
-        questions: &[DecisionQuestion],
-    ) -> Result<AdmittedDecision<'loaded, LoadedKevState, ()>, DecisionFailure> {
-        admit_questions_then_load("Kev", loaded_state, questions)
-    }
-
-    fn answer_questions(
+    fn answer_every_question(
         loaded_state: &Rc<LoadedKevState>,
-        _request_plan: (),
         state: &OrderedJsonValue,
         questions: &[DecisionQuestion],
         head_input_request: HeadInputRequest,
     ) -> Result<(Vec<QuestionOutcome>, u32), DecisionFailure> {
         answer_every_question(loaded_state, state, questions, head_input_request)
     }
-
-    fn whole_model_scorer(
-        loaded_state: &Rc<LoadedKevState>,
-        examples: &[TrainingExample],
-        row_sources: &[RowSource],
-        scorer_layout: &ParameterLayout,
-    ) -> Result<WholeModelScorer, DecisionFailure> {
-        KevWholeModelScorer::for_rows(loaded_state, examples, row_sources, scorer_layout)
-    }
 }
 
 /// Each question's row as the backbone would read it, without running it.
-///
-/// Exposed so the layout on the real tokenizer can be compared with the
-/// reference implementation's; serving does not call it.
-/// A free function rather than a method because the engine type is the
-/// decision shell, which this family crate does not own.
 #[doc(hidden)]
 pub fn kev_question_row_layouts(
     decision_engine: &KevDecisionEngine,
     state: &OrderedJsonValue,
     questions: &[DecisionQuestion],
 ) -> Result<Vec<KevRowLayout>, DecisionFailure> {
-    let Some(loaded_state) = decision_engine.loaded_state() else {
-        return Err(DecisionFailure::fatal_execution(
-            "the Kev engine was asked to decide before load",
-        ));
-    };
+    let loaded_state = require_loaded_qwen_state(decision_engine)?;
     Ok(build_kev_sequence(&loaded_state.tokenizer, state, questions)?.row_layouts())
 }
 
-/// One question's probabilities and the temperature they were taken at.
-///
-/// A kind the folder's calibration names uses the shared, clamped softmax
-/// every family applies to fitted temperatures. Any other kind keeps Kev's
-/// own behaviour: its shipped temperature, used as the checkpoint gives it.
 fn kev_calibrated_probabilities(
     loaded_state: &LoadedKevState,
     question: &DecisionQuestion,
@@ -190,7 +144,6 @@ fn kev_calibrated_probabilities(
     }
 }
 
-/// Prefills the state once and answers each question from it.
 fn answer_every_question(
     loaded_state: &LoadedKevState,
     state: &OrderedJsonValue,
@@ -243,17 +196,11 @@ fn answer_every_question(
     ))
 }
 
-/// One question's option logits and, when asked, what the pointer head read.
 pub(super) struct QuestionScores {
     pub(super) option_logits: Vec<f32>,
     head_inputs: Option<HeadInputs>,
 }
 
-/// Runs one question's row from the shared state and scores its options
-/// with `pointer_head`; the state is restored afterwards, whatever the
-/// outcome. A whole-model training scores with this very function, its
-/// add-ons in force and its head's current weights, so what it judges is
-/// what the trained folder serves.
 pub(super) fn question_scores(
     backbone: &QwenDecisionBackbone,
     pointer_head: &KevPointerHead,
@@ -303,7 +250,6 @@ pub(super) fn question_scores(
     })
 }
 
-/// The exact vectors the pointer head read, copied out for training.
 fn kev_head_inputs(decision_hidden_state: &[f32], option_hidden_states: &[&[f32]]) -> HeadInputs {
     let mut option_states = Vec::with_capacity(option_hidden_states.len());
     for option_hidden_state in option_hidden_states {
@@ -315,7 +261,6 @@ fn kev_head_inputs(decision_hidden_state: &[f32], option_hidden_states: &[&[f32]
     }
 }
 
-/// The hidden state of the row's token at `row_offset`.
 fn hidden_state_at(row_hidden_states: &[f32], row_offset: usize, hidden_size: usize) -> &[f32] {
     &row_hidden_states[row_offset * hidden_size..(row_offset + 1) * hidden_size]
 }

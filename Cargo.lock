@@ -2183,11 +2183,15 @@ version = "0.2.173"
 dependencies = [
  "decision-contract",
  "decision-models",
+ "decision-training",
  "mlx-bridge",
  "model-primitives",
  "qwen35",
  "runtime-integration",
+ "serde_json",
  "serial_test",
+ "tempfile",
+ "tokenizers",
 ]
 
 [[package]]

@@ -58,6 +58,7 @@ pub struct QwenDecisionBackbone {
 /// the backward pass, reaches it.
 pub trait HoldsDecisionBackbone {
     fn decision_backbone(&self) -> &QwenDecisionBackbone;
+    fn decision_backbone_mut(&mut self) -> &mut QwenDecisionBackbone;
 }
 
 impl QwenDecisionBackbone {

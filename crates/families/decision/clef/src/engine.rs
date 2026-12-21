@@ -14,15 +14,13 @@ use std::rc::Rc;
 
 use decision_contract::calibration_file::CalibrationOverride;
 use decision_contract::clef_answers::clef_answer_from_scored_probabilities;
-use decision_contract::decision_training_job::TrainingExample;
 use decision_contract::head_tuning_file::TunableHeadFamily;
 use decision_contract::{
     DecisionFailure, DecisionQuestion, FloatVector, HeadInputRequest, HeadInputs, OrderedJsonValue,
     QuestionInputCoverage, QuestionOutcome,
 };
-use decision_training::head_parameters::ParameterLayout;
 use mlx_bridge::MlxArray;
-use runtime_integration::{MlxMemoryLimits, MlxRuntime};
+use runtime_integration::MlxMemoryLimits;
 
 use super::head_layers::{ClefAttentionRoute, ClefHeadLayers, head_math};
 use super::head_settings::ClefHeadSettings;
@@ -32,25 +30,25 @@ use super::prompt::{
     CLEF_MAXIMUM_SEQUENCE_TOKENS, ClefQuestionLayout, ClefSequence, build_clef_sequence,
 };
 use super::tokenizer::ClefTokenizer;
-use super::whole_model_scorer::ClefWholeModelScorer;
+use super::whole_model_scorer::ClefWholeModelSpec;
 use crate::decision_models::calibration_override::read_calibration_override;
-use crate::decision_models::decision_engine_shell::{
-    AdmittedDecision, DecisionEngineShell, DecisionFamily, LoadedDecisionModel, PreparedFolder,
-    admit_questions_then_load, safetensors_bytes_in,
-};
+use crate::decision_models::decision_engine_shell::{DecisionEngineShell, LoadedDecisionModel};
 use crate::decision_models::head_tuning::read_head_tuning;
-use crate::decision_models::training::question_selection::RowSource;
-use crate::decision_models::training::training_session::WholeModelScorer;
 use crate::qwen_backbone::{HoldsDecisionBackbone, PREFILL_CHUNK_TOKENS, QwenDecisionBackbone};
+use crate::qwen_family_shell::{
+    QwenDecisionFamilyAdapter, QwenDecisionFamilySpec, require_loaded_qwen_state,
+};
 
 /// The temperature a Clef logit is used at unless the folder's calibration
 /// names its kind: the reference applies none.
 const CLEF_TEMPERATURE: f64 = 1.0;
 
+pub struct ClefFamilySpec;
+
+pub type ClefDecisionFamily = QwenDecisionFamilyAdapter<ClefFamilySpec>;
+
 /// Clef behind the shared decision engine, bound to one model folder.
 pub type ClefDecisionEngine = DecisionEngineShell<ClefDecisionFamily>;
-
-pub struct ClefDecisionFamily;
 
 pub struct LoadedClefState {
     pub(super) backbone: QwenDecisionBackbone,
@@ -65,29 +63,25 @@ impl HoldsDecisionBackbone for LoadedClefState {
     fn decision_backbone(&self) -> &QwenDecisionBackbone {
         &self.backbone
     }
+
+    fn decision_backbone_mut(&mut self) -> &mut QwenDecisionBackbone {
+        &mut self.backbone
+    }
 }
 
-impl DecisionFamily for ClefDecisionFamily {
-    type Prepared = ();
+impl QwenDecisionFamilySpec for ClefFamilySpec {
     type LoadedState = LoadedClefState;
-    type RequestPlan = ();
+    type WholeModel = ClefWholeModelSpec;
+
+    const FAMILY_NAME: &'static str = "Clef";
     const TUNABLE_FAMILY: TunableHeadFamily = TunableHeadFamily::Clef;
 
-    fn prepare(model_directory: &Path) -> Result<PreparedFolder<()>, DecisionFailure> {
-        ClefHeadSettings::read(model_directory)?;
-        // Read here as well as at load so an unusable file is refused before
-        // any weights are loaded.
-        read_calibration_override(model_directory)?;
-        read_head_tuning(model_directory, TunableHeadFamily::Clef)?;
-        Ok(PreparedFolder {
-            prepared: (),
-            resident_weight_bytes: safetensors_bytes_in(model_directory),
-        })
+    fn validate_folder_settings(model_directory: &Path) -> Result<(), DecisionFailure> {
+        ClefHeadSettings::read(model_directory).map(|_| ())
     }
 
-    fn load_state(
+    fn load_qwen_state(
         model_directory: &Path,
-        _prepared: &mut Option<()>,
         memory_limits: MlxMemoryLimits,
     ) -> Result<LoadedDecisionModel<LoadedClefState>, DecisionFailure> {
         let head_settings = ClefHeadSettings::read(model_directory)?;
@@ -114,25 +108,8 @@ impl DecisionFamily for ClefDecisionFamily {
         })
     }
 
-    fn runtime(loaded_state: &LoadedClefState) -> &MlxRuntime {
-        loaded_state.backbone.model.runtime()
-    }
-
-    fn runtime_mut(loaded_state: &mut LoadedClefState) -> &mut MlxRuntime {
-        &mut loaded_state.backbone.model.base.runtime
-    }
-
-    fn admit_decision<'loaded>(
-        loaded_state: Option<&'loaded Rc<LoadedClefState>>,
-        _state: &OrderedJsonValue,
-        questions: &[DecisionQuestion],
-    ) -> Result<AdmittedDecision<'loaded, LoadedClefState, ()>, DecisionFailure> {
-        admit_questions_then_load("Clef", loaded_state, questions)
-    }
-
-    fn answer_questions(
+    fn answer_every_question(
         loaded_state: &Rc<LoadedClefState>,
-        _request_plan: (),
         state: &OrderedJsonValue,
         questions: &[DecisionQuestion],
         head_input_request: HeadInputRequest,
@@ -145,42 +122,25 @@ impl DecisionFamily for ClefDecisionFamily {
             head_input_request,
         )
     }
-
-    fn whole_model_scorer(
-        loaded_state: &Rc<LoadedClefState>,
-        examples: &[TrainingExample],
-        row_sources: &[RowSource],
-        scorer_layout: &ParameterLayout,
-    ) -> Result<WholeModelScorer, DecisionFailure> {
-        ClefWholeModelScorer::for_rows(loaded_state, examples, row_sources, scorer_layout)
-    }
 }
 
 /// The token identifiers of a request's sequence, without running the model.
 ///
 /// Exposed so the layout on the real tokenizer can be compared with the
 /// reference implementation's; serving does not call it.
-/// A free function rather than a method because the engine type is the
-/// decision shell, which this family crate does not own.
 #[doc(hidden)]
 pub fn clef_sequence_token_ids(
     decision_engine: &ClefDecisionEngine,
     state: &OrderedJsonValue,
     questions: &[DecisionQuestion],
 ) -> Result<Vec<u32>, DecisionFailure> {
-    let Some(loaded_state) = decision_engine.loaded_state() else {
-        return Err(DecisionFailure::fatal_execution(
-            "the Clef engine was asked to decide before load",
-        ));
-    };
+    let loaded_state = require_loaded_qwen_state(decision_engine)?;
     Ok(build_clef_sequence(&loaded_state.tokenizer, state, questions)?.token_ids)
 }
 
-/// Runs the sequence once and answers every question from the joint head.
-/// Every question's answer, the head scoring with `head_weights`. A
-/// whole-model training scores with this very function, its add-ons in
-/// force and its head's current weights, so what it judges is what the
-/// trained folder serves.
+/// Runs the sequence once and answers every question from the joint head,
+/// scoring with `head_weights`. Whole-model training scores with this exact
+/// function while its add-ons are in force so what it judges matches serving.
 pub(super) fn answer_every_question(
     loaded_state: &LoadedClefState,
     head_weights: &ClefHeadWeights,
@@ -246,9 +206,6 @@ pub(super) fn answer_every_question(
     ))
 }
 
-/// One question's head inputs moved from scoring order to canonical order,
-/// by the same `canonical_index` the logits are moved by: Clef scores choice
-/// options alphabetically, and training reads them in the caller's order.
 fn canonical_head_inputs(
     question_layout: &ClefQuestionLayout,
     question_readout: &ClefQuestionReadout,
@@ -275,7 +232,6 @@ fn canonical_head_inputs(
     }
 }
 
-/// One question's answer from its logits, in the order Clef scored them.
 fn question_outcome(
     question: &DecisionQuestion,
     question_layout: &ClefQuestionLayout,
@@ -283,11 +239,9 @@ fn question_outcome(
     sequence: &ClefSequence,
     calibration_override: &CalibrationOverride,
 ) -> Result<QuestionOutcome, DecisionFailure> {
-    let applied_temperature =
-        match calibration_override.temperature_for(question.kind(), scored_logits.len()) {
-            Some(calibrated_temperature) => calibrated_temperature,
-            None => CLEF_TEMPERATURE,
-        };
+    let applied_temperature = calibration_override
+        .temperature_for(question.kind(), scored_logits.len())
+        .unwrap_or(CLEF_TEMPERATURE);
     // Dividing by the default temperature of exactly 1 leaves every logit
     // bit-identical, so an uncalibrated folder serves as it always has.
     let mut tempered_logits = Vec::with_capacity(scored_logits.len());
@@ -328,8 +282,6 @@ fn question_outcome(
     })
 }
 
-/// The final normalized states of every position, `[length, hidden]`, read
-/// in standard prefill runs so no one graph spans the whole sequence.
 fn whole_sequence_hidden_states(
     backbone: &QwenDecisionBackbone,
     token_ids: &[u32],
@@ -348,10 +300,7 @@ fn whole_sequence_hidden_states(
     if run_hidden_states.len() == 1 {
         return Ok(run_hidden_states.remove(0));
     }
-    let mut run_references = Vec::with_capacity(run_hidden_states.len());
-    for run_hidden_state in &run_hidden_states {
-        run_references.push(run_hidden_state);
-    }
+    let run_references: Vec<&MlxArray> = run_hidden_states.iter().collect();
     backbone
         .model
         .runtime()
@@ -359,7 +308,6 @@ fn whole_sequence_hidden_states(
         .map_err(head_math)
 }
 
-/// `softmax(logits)` in double precision.
 fn plain_softmax(option_logits: &[f64]) -> Vec<f64> {
     let largest_logit = option_logits
         .iter()
