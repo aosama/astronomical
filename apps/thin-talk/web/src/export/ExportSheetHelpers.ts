@@ -1,3 +1,4 @@
+import type { BookletPreviewMode } from "./BookletOptions";
 import { ExportFormat } from "./ExportFormat";
 import type { ExportPaperPreset } from "./PaperSize";
 
@@ -9,10 +10,98 @@ export interface ExportPaperOption {
 
 export const EXPORT_PAPER_OPTIONS: readonly ExportPaperOption[] = [
   { id: "letter", label: "Letter", hint: "8.5 × 11″" },
+  { id: "booklet", label: "Booklet", hint: "Letter fold" },
   { id: "a5", label: "A5", hint: "148 × 210 mm" },
   { id: "statement", label: "Statement", hint: "Half Letter" },
   { id: "legal", label: "Legal", hint: "8.5 × 14″" },
 ];
+
+export function makeExportElement<K extends keyof HTMLElementTagNameMap>(
+  tagName: K,
+  className: string,
+  text?: string,
+): HTMLElementTagNameMap[K] {
+  const createdElement = document.createElement(tagName);
+  createdElement.className = className;
+  if (text !== undefined) {
+    createdElement.textContent = text;
+  }
+  return createdElement;
+}
+
+/** A button with an id equal to its test id, as every Thin Talk control has. */
+export function makeExportButton(testID: string, className: string, text: string = ""): HTMLButtonElement {
+  const createdButton = makeExportElement("button", className, text);
+  createdButton.type = "button";
+  createdButton.id = testID;
+  createdButton.dataset.testid = testID;
+  return createdButton;
+}
+
+export function populateExportSubtitle(subtitleElement: HTMLElement, subtitleText: string): void {
+  const separator = " · ";
+  const splitIndex = subtitleText.lastIndexOf(separator);
+  if (splitIndex <= 0) {
+    subtitleElement.textContent = subtitleText;
+    return;
+  }
+  const titleSpan = makeExportElement("span", "export-sheet__subtitle-name", subtitleText.slice(0, splitIndex));
+  const separatorSpan = makeExportElement("span", "export-sheet__subtitle-sep", separator);
+  const badgeSpan = makeExportElement("span", "export-sheet__subtitle-badge", subtitleText.slice(splitIndex + separator.length));
+  subtitleElement.replaceChildren(titleSpan, separatorSpan, badgeSpan);
+}
+
+/** Builds the `Print sheets | Book view` toggle track shown in booklet mode. */
+export function buildBookletPreviewModeTrack(
+  onSelectMode: (mode: BookletPreviewMode) => void,
+): { track: HTMLElement; buttons: Map<BookletPreviewMode, HTMLButtonElement> } {
+  const track = makeExportElement("div", "export-sheet__preview-mode");
+  track.setAttribute("role", "radiogroup");
+  track.setAttribute("aria-label", "Booklet preview view");
+  const buttons = new Map<BookletPreviewMode, HTMLButtonElement>();
+  const modes: readonly { id: BookletPreviewMode; label: string }[] = [
+    { id: "sheets", label: "Print sheets" },
+    { id: "book", label: "Book view" },
+  ];
+  for (const mode of modes) {
+    const button = makeExportButton(`export-booklet-view-${mode.id}`, "export-sheet__preview-mode-btn", mode.label);
+    button.setAttribute("role", "radio");
+    button.addEventListener("click", () => onSelectMode(mode.id));
+    buttons.set(mode.id, button);
+    track.appendChild(button);
+  }
+  enableRadioArrowKeys(track);
+  return { track, buttons };
+}
+
+/** Builds paginated PDF figure cards and captions for the export preview stage. */
+export function buildPdfPreviewSheetNodes(
+  pageDataURLs: readonly string[],
+  totalPageCount: number,
+  pageWidthPixels: string,
+  aspectRatio: string,
+  pageLabels?: readonly string[],
+): Node[] {
+  const nodes: Node[] = [];
+  for (let pageIndex = 0; pageIndex < pageDataURLs.length; pageIndex += 1) {
+    const sheet = makeExportElement("figure", "export-sheet__pdf-sheet");
+    const card = makeExportElement("div", "export-sheet__pdf-card");
+    card.style.width = pageWidthPixels;
+    card.style.aspectRatio = aspectRatio;
+    const labelText = pageLabels?.[pageIndex] ?? `Page ${pageIndex + 1} of ${totalPageCount}`;
+    const image = makeExportElement("img", "export-sheet__pdf-img");
+    image.src = pageDataURLs[pageIndex]!;
+    image.alt = labelText;
+    card.appendChild(image);
+    const caption = makeExportElement("figcaption", "export-sheet__pdf-caption", labelText);
+    sheet.append(card, caption);
+    nodes.push(sheet);
+  }
+  if (totalPageCount > pageDataURLs.length) {
+    nodes.push(makeExportElement("p", "export-sheet__pdf-more", `Showing first ${pageDataURLs.length} of ${totalPageCount} pages`));
+  }
+  return nodes;
+}
 
 const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
 const NEXT_RADIO_KEYS = ["ArrowRight", "ArrowDown"];

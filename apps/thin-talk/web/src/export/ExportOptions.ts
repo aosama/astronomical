@@ -1,3 +1,5 @@
+import { DEFAULT_BOOKLET_OPTIONS, parseBookletOptions } from "./BookletOptions";
+import type { BookletOptions } from "./BookletOptions";
 import { ExportFormat } from "./ExportFormat";
 import { parseExportPaperPreset } from "./PaperSize";
 import type { ExportPaperPreset } from "./PaperSize";
@@ -28,6 +30,8 @@ export interface ExportOptions {
   readonly typography: ExportTypography;
   /** Explicit PDF paper size preset; defaults to the Mac's system paper when unset. */
   readonly paperSize?: ExportPaperPreset;
+  /** US Letter booklet & signature imposition settings when `paperSize === "booklet"`. */
+  readonly booklet: BookletOptions;
 }
 
 /** The choices worth keeping from one export to the next. Someone who hands
@@ -38,6 +42,7 @@ export interface ExportChoices {
   readonly includesPictures: boolean;
   readonly typography?: ExportTypography;
   readonly paperSize?: ExportPaperPreset;
+  readonly booklet?: BookletOptions;
 }
 
 /** Reads saved choices, or null when they are missing or not ones this
@@ -58,11 +63,13 @@ export function parseExportChoices(plain: unknown): ExportChoices | null {
       : null;
   const typography = rawTypography !== null ? parseExportTypography(rawTypography) : undefined;
   const paperSize = parseExportPaperPreset(record["paperSize"]);
+  const booklet = parseBookletOptions(record["booklet"]);
   return {
     format,
     includesPictures: record["includesPictures"],
     ...(typography !== undefined ? { typography } : {}),
     ...(paperSize !== undefined ? { paperSize } : {}),
+    ...(booklet !== undefined ? { booklet } : {}),
   };
 }
 
@@ -74,5 +81,6 @@ export function defaultExportOptions(scope: ExportScope, rememberedChoices: Expo
     includesPictures: rememberedChoices?.includesPictures ?? true,
     typography: rememberedChoices?.typography ?? DEFAULT_EXPORT_TYPOGRAPHY,
     ...(rememberedChoices?.paperSize !== undefined ? { paperSize: rememberedChoices.paperSize } : {}),
+    booklet: rememberedChoices?.booklet ?? DEFAULT_BOOKLET_OPTIONS,
   };
 }

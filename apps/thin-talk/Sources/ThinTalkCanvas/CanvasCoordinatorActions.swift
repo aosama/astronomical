@@ -128,7 +128,7 @@ extension CanvasCoordinator {
       do {
         let paperSize = exportRequest.paperSizePoints ?? NSPrintInfo.shared.paperSize
         let preview = try await ExportPDFPreviewRenderer.render(
-          html: exportRequest.html ?? "", paperSize: paperSize, singlePageIndex: singlePageIndex)
+          html: exportRequest.html ?? "", paperSize: paperSize, booklet: exportRequest.booklet, singlePageIndex: singlePageIndex)
         encodedOutcome = .success(try self.encodedJSONString(preview))
       } catch {
         NSLog("ThinTalk canvas: the export preview could not be rendered: \(error)")

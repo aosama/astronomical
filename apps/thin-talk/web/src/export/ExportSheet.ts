@@ -1,3 +1,11 @@
+import {
+  EMPTY_BOOKLET_INTERIOR_STATUS,
+  bookletPrintButtonLabel,
+  bookletSaveButtonLabel,
+  isBookletPassEmpty,
+  normalizeBookletOptions,
+} from "./BookletOptions";
+import type { BookletOptions, BookletPreviewSummary } from "./BookletOptions";
 import { exportPreviewMarkup } from "./ExportArticle";
 import { ExportContentBuilder, messagesInScope } from "./ExportContentBuilder";
 import type { ExportContent } from "./ExportContentBuilder";
@@ -63,6 +71,7 @@ export class ExportSheet {
   private openedAnswerID: string | null = null;
   private pickedMessageIDs: readonly string[] = [];
   private latestContent: ExportContent | null = null;
+  private latestBookletSummary: BookletPreviewSummary | null = null;
   /** Rebuilding is asynchronous (pictures are fetched), so only the newest
    * rebuild may draw; an older one finishing late would show stale choices. */
   private previewGeneration = 0;
@@ -76,6 +85,8 @@ export class ExportSheet {
       chooseScope: (scopeKind) => void this.chooseScope(scopeKind),
       chooseFormat: (format) => this.update({ ...this.options, format }),
       choosePaperSize: (paperSize) => this.update({ ...this.options, paperSize }),
+      changeBooklet: (patch) =>
+        this.update({ ...this.options, booklet: normalizeBookletOptions({ ...this.options.booklet, ...patch }) }),
       changeTypography: (patch) => this.update({ ...this.options, typography: { ...this.options.typography, ...patch } }),
       toggle: (toggle, isOn) => this.toggle(toggle, isOn),
       print: () => void this.print(),
@@ -101,6 +112,7 @@ export class ExportSheet {
     this.builder = this.freshBuilder();
     this.openedAnswerID = scope.kind === "oneAnswer" ? scope.messageID : null;
     this.pickedMessageIDs = scope.kind === "pickedMessages" ? scope.messageIDs : [];
+    this.latestBookletSummary = null;
     this.view.setStatus("");
     this.cancelPendingPdfPreview();
     this.view.clearPdfPages();
@@ -126,6 +138,24 @@ export class ExportSheet {
     };
   }
 
+  private isBookletMode(): boolean {
+    return this.options.format === ExportFormat.PDF && this.options.paperSize === "booklet";
+  }
+
+  private activeBooklet(): BookletOptions | undefined {
+    return this.isBookletMode() ? this.options.booklet : undefined;
+  }
+
+  private activeSaveLabel(): string {
+    const booklet = this.activeBooklet();
+    return booklet !== undefined ? bookletSaveButtonLabel(booklet) : exportFormatOffer(this.options.format).saveLabel;
+  }
+
+  private activePrintLabel(): string {
+    const booklet = this.activeBooklet();
+    return booklet !== undefined ? bookletPrintButtonLabel(booklet) : "Print…";
+  }
+
   private activePaper(): PaperSize {
     if (this.options.format === ExportFormat.PDF && this.options.paperSize !== undefined) {
       return paperSizeForPreset(this.options.paperSize);
@@ -135,8 +165,11 @@ export class ExportSheet {
 
   private update(options: ExportOptions): void {
     this.options = options;
+    if (!this.isBookletMode()) {
+      this.latestBookletSummary = null;
+    }
     this.view.setPaper(this.activePaper());
-    this.view.render(options, this.facts());
+    this.view.render(options, this.facts(), this.latestBookletSummary);
     void this.refreshPreview();
   }
 
@@ -202,7 +235,8 @@ export class ExportSheet {
     if (!this.view.isShowingPdfPages) {
       this.view.setPageCount(pageCountText(this.options.format, this.measuredTextHeightPixels(), paper));
     }
-    const runRender = () => void this.renderNativePdfPages(content, paper, generation, renderPdfPreview);
+    const booklet = this.activeBooklet();
+    const runRender = () => void this.renderNativePdfPages(content, paper, booklet, generation, renderPdfPreview);
     if (this.view.isShowingPdfPages) {
       this.view.setPdfPagesUpdating(true);
       this.pdfPreviewTimer = setTimeout(runRender, 150);
@@ -221,17 +255,29 @@ export class ExportSheet {
   private async renderNativePdfPages(
     content: ExportContent,
     paper: PaperSize,
+    booklet: BookletOptions | undefined,
     generation: number,
     renderPdfPreview: NonNullable<ExportEnvironment["renderPdfPreview"]>,
   ): Promise<void> {
     try {
-      const request = await exportSaveRequest(content, ExportFormat.PDF, this.rasteriseDiagram, paper);
+      const request = await exportSaveRequest(content, ExportFormat.PDF, this.rasteriseDiagram, paper, booklet);
       const rendered = await renderPdfPreview(request);
       if (generation !== this.previewGeneration) {
         return;
       }
+      this.latestBookletSummary = rendered?.bookletSummary ?? null;
+      this.view.render(this.options, this.facts(), this.latestBookletSummary);
+      if (booklet !== undefined && isBookletPassEmpty(booklet, this.latestBookletSummary)) {
+        this.view.clearPdfPages();
+        this.view.setPageCount("0 sheets");
+        this.view.setCanSave(false);
+        this.view.setStatus(EMPTY_BOOKLET_INTERIOR_STATUS);
+        return;
+      }
       if (rendered !== null && rendered.pages.length > 0) {
-        this.view.showPdfPages(rendered.pages, rendered.pageCount);
+        this.view.setCanSave(true);
+        this.view.setStatus("");
+        this.view.showPdfPages(rendered.pages, rendered.pageCount, rendered.pageLabels, rendered.bookletSummary);
       } else {
         this.view.clearPdfPages();
       }
@@ -263,11 +309,12 @@ export class ExportSheet {
     if (content === null || content.entries.length === 0) {
       return;
     }
-    const saveLabel = exportFormatOffer(this.options.format).saveLabel;
+    const saveLabel = this.activeSaveLabel();
     this.view.setSaving(true, saveLabel);
     this.view.setStatus("");
     try {
-      const saveRequest = await exportSaveRequest(content, this.options.format, this.rasteriseDiagram, this.activePaper());
+      const saveRequest = await exportSaveRequest(
+        content, this.options.format, this.rasteriseDiagram, this.activePaper(), this.activeBooklet());
       const saveOutcome = await this.environment.saveDocument(saveRequest);
       if (saveOutcome.outcome === "saved") {
         // Kept only once a file was really saved: choices tried and
@@ -289,10 +336,12 @@ export class ExportSheet {
     if (content === null || content.entries.length === 0 || printDocument === undefined || this.options.format !== ExportFormat.PDF) {
       return;
     }
-    this.view.setPrinting(true);
+    const printLabel = this.activePrintLabel();
+    this.view.setPrinting(true, printLabel);
     this.view.setStatus("");
     try {
-      const printRequest = await exportSaveRequest(content, ExportFormat.PDF, this.rasteriseDiagram, this.activePaper());
+      const printRequest = await exportSaveRequest(
+        content, ExportFormat.PDF, this.rasteriseDiagram, this.activePaper(), this.activeBooklet());
       const printOutcome = await printDocument(printRequest);
       if (printOutcome === "printed") {
         this.rememberCurrentChoices();
@@ -300,23 +349,27 @@ export class ExportSheet {
     } catch {
       this.view.setStatus(PRINT_FAILED_STATUS);
     } finally {
-      this.view.setPrinting(false);
+      this.view.setPrinting(false, printLabel);
     }
   }
 
   private rememberCurrentChoices(): void {
-    const { format, includesPictures, typography, paperSize } = this.options;
+    const { format, includesPictures, typography, paperSize, booklet } = this.options;
     const isDefaultTypography =
       typography.fontFamily === DEFAULT_EXPORT_TYPOGRAPHY.fontFamily &&
       typography.fontSizePt === DEFAULT_EXPORT_TYPOGRAPHY.fontSizePt &&
       typography.lineSpacing === DEFAULT_EXPORT_TYPOGRAPHY.lineSpacing;
     const hostPreset = paperPresetFor(this.environment.printedPaper);
     const keepPaperSize = paperSize !== undefined && paperSize !== hostPreset;
+    const keepBooklet = format === ExportFormat.PDF && paperSize === "booklet";
     this.environment.rememberChoices({
       format,
       includesPictures,
       ...(!isDefaultTypography ? { typography } : {}),
       ...(keepPaperSize ? { paperSize } : {}),
+      // Reset single-run sheetPass (cover/fronts/backs) back to "all" so a new
+      // export session never opens stuck on an earlier partial pass.
+      ...(keepBooklet ? { booklet: { ...booklet, sheetPass: "all" } } : {}),
     });
   }
 }

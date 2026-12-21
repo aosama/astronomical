@@ -56,6 +56,10 @@ enum ExportedFileSaver {
 
   static func print(_ request: ExportedFileRequest, from window: NSWindow?) async throws -> Bool {
     guard request.format == .pdf, let window else { return false }
+    if let booklet = request.booklet {
+      return try await ExportPDFPrinter.showBookletPrintPanel(
+        html: request.html ?? "", jobTitle: request.suggestedName, booklet: booklet, from: window)
+    }
     let paperSize = request.paperSizePoints ?? NSPrintInfo.shared.paperSize
     return try await ExportPDFPrinter(paperSize: paperSize).showPrintPanel(
       html: request.html ?? "", jobTitle: request.suggestedName, from: window)
@@ -63,8 +67,12 @@ enum ExportedFileSaver {
 
   private static func write(_ request: ExportedFileRequest, to destinationURL: URL) async throws -> ExportedFileSaveOutcome {
     if request.format == .pdf {
-      let paperSize = request.paperSizePoints ?? NSPrintInfo.shared.paperSize
-      try await ExportPDFPrinter(paperSize: paperSize).printPDF(html: request.html ?? "", to: destinationURL)
+      if let booklet = request.booklet {
+        try await ExportPDFPrinter.printBookletPDF(html: request.html ?? "", booklet: booklet, to: destinationURL)
+      } else {
+        let paperSize = request.paperSizePoints ?? NSPrintInfo.shared.paperSize
+        try await ExportPDFPrinter(paperSize: paperSize).printPDF(html: request.html ?? "", to: destinationURL)
+      }
     } else {
       try ExportedFileWriter.write(request, to: destinationURL)
     }

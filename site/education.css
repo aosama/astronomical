@@ -659,13 +659,6 @@ section[id],
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .edu-story-steps li::before,
-  .edu-start-steps li::before {
-    border: 1px solid CanvasText;
-    background: Canvas;
-    color: CanvasText;
-  }
-
   .edu-accordion > details > summary::before {
     transition: rotate 200ms ease;
   }

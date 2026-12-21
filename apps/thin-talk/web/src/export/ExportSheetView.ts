@@ -1,7 +1,26 @@
+import {
+  bookletPrintButtonLabel,
+  bookletSaveButtonLabel,
+  bookletSummaryText,
+} from "./BookletOptions";
+import type { BookletOptions, BookletPreviewMode, BookletPreviewSummary } from "./BookletOptions";
+import { ExportBookletControls } from "./ExportBookletControls";
 import { ExportFormat, EXPORT_FORMAT_OFFERS, exportFormatOffer } from "./ExportFormat";
 import type { ExportOptions, ExportScope } from "./ExportOptions";
 import type { ExportTypography } from "./ExportTypography";
-import { EXPORT_PAPER_OPTIONS, enableRadioArrowKeys, makeCloseIcon, makeFormatIcon, makePrinterIcon, syncRadioTabStop } from "./ExportSheetHelpers";
+import {
+  EXPORT_PAPER_OPTIONS,
+  buildBookletPreviewModeTrack,
+  buildPdfPreviewSheetNodes,
+  enableRadioArrowKeys,
+  makeCloseIcon,
+  makeExportButton,
+  makeExportElement,
+  makeFormatIcon,
+  makePrinterIcon,
+  populateExportSubtitle,
+  syncRadioTabStop,
+} from "./ExportSheetHelpers";
 import { ExportTypographyControls } from "./ExportTypographyControls";
 import { PREVIEW_FRAME_CLASS, PREVIEW_SCALE, WHOLE_BLOCK_SELECTOR } from "./ExportArticle";
 import { wholeBlocksIn } from "./PageEstimate";
@@ -33,6 +52,7 @@ export interface ExportSheetCallbacks {
   chooseScope(scopeKind: ExportScopeKind): void;
   chooseFormat(format: ExportFormat): void;
   choosePaperSize(paperPreset: ExportPaperPreset): void;
+  changeBooklet(patch: Partial<BookletOptions>): void;
   changeTypography(patch: Partial<ExportTypography>): void;
   toggle(toggle: ExportToggle, isOn: boolean): void;
   print(): void;
@@ -60,28 +80,6 @@ const MIN_ZOOM_MULTIPLIER = 0.75;
 const MAX_ZOOM_MULTIPLIER = 1.5;
 const ZOOM_STEP = 0.15;
 
-function makeElement<K extends keyof HTMLElementTagNameMap>(
-  tagName: K,
-  className: string,
-  text?: string,
-): HTMLElementTagNameMap[K] {
-  const createdElement = document.createElement(tagName);
-  createdElement.className = className;
-  if (text !== undefined) {
-    createdElement.textContent = text;
-  }
-  return createdElement;
-}
-
-/** A button with an id equal to its test id, as every Thin Talk control has. */
-function makeButton(testID: string, className: string, text: string): HTMLButtonElement {
-  const createdButton = makeElement("button", className, text);
-  createdButton.type = "button";
-  createdButton.id = testID;
-  createdButton.dataset.testid = testID;
-  return createdButton;
-}
-
 /** One side of the paper as the preview draws it, in whole pixels. */
 export function previewSidePixels(sideInches: number, scale: number = PREVIEW_SCALE): number {
   return Math.round(sideInches * CSS_PIXELS_PER_INCH * scale);
@@ -98,19 +96,6 @@ export function computePreviewScale(paperWidthInches: number, stageWidthPixels: 
   return Math.min(MAX_FIT_PREVIEW_SCALE, Math.max(MIN_FIT_PREVIEW_SCALE, fittedScale));
 }
 
-function populateSubtitle(subtitleElement: HTMLElement, subtitleText: string): void {
-  const separator = " · ";
-  const splitIndex = subtitleText.lastIndexOf(separator);
-  if (splitIndex <= 0) {
-    subtitleElement.textContent = subtitleText;
-    return;
-  }
-  const titleSpan = makeElement("span", "export-sheet__subtitle-name", subtitleText.slice(0, splitIndex));
-  const separatorSpan = makeElement("span", "export-sheet__subtitle-sep", separator);
-  const badgeSpan = makeElement("span", "export-sheet__subtitle-badge", subtitleText.slice(splitIndex + separator.length));
-  subtitleElement.replaceChildren(titleSpan, separatorSpan, badgeSpan);
-}
-
 /**
  * Draws the export sheet: an elevated live paper stage with zoom controls on
  * the left, and a tactile inspector for scope, format, typography, and content
@@ -121,9 +106,12 @@ export class ExportSheetView {
   private readonly callbacks: ExportSheetCallbacks;
   private paper: PaperSize;
   private readonly previewStage: HTMLElement;
+  private readonly bookletSummaryBanner: HTMLElement;
   private readonly previewPaper: HTMLElement;
   private readonly pdfPagesContainer: HTMLElement;
   private readonly previewRoot: ShadowRoot;
+  private readonly previewModeTrack: HTMLElement;
+  private readonly previewModeButtons: Map<BookletPreviewMode, HTMLButtonElement>;
   private readonly pagePrevButton: HTMLButtonElement;
   private readonly pageCount: HTMLElement;
   private readonly pageNextButton: HTMLButtonElement;
@@ -139,6 +127,8 @@ export class ExportSheetView {
   private readonly scopeSectionElement: HTMLElement;
   private readonly scopeGroupElement: HTMLElement;
   private readonly paperSectionElement: HTMLElement;
+  private readonly bookletSectionElement: HTMLElement;
+  private readonly bookletControls: ExportBookletControls;
   private readonly includeSectionElement: HTMLElement;
   private readonly typographyControls: ExportTypographyControls;
   private readonly scopeButtons = new Map<ExportScopeKind, HTMLButtonElement>();
@@ -155,54 +145,65 @@ export class ExportSheetView {
     this.sheetElement = sheetElement;
     this.callbacks = callbacks;
     this.paper = paper;
-    this.previewStage = makeElement("div", "export-sheet__preview-stage");
+    this.previewStage = makeExportElement("div", "export-sheet__preview-stage");
+    this.bookletSummaryBanner = makeExportElement("p", "export-sheet__booklet-summary");
+    this.bookletSummaryBanner.dataset.testid = "export-booklet-summary";
+    this.bookletSummaryBanner.hidden = true;
     this.previewPaper = this.buildPreviewPaper(paper);
-    this.pdfPagesContainer = makeElement("div", "export-sheet__pdf-pages");
+    this.pdfPagesContainer = makeExportElement("div", "export-sheet__pdf-pages");
     this.pdfPagesContainer.dataset.testid = "export-pdf-pages";
     this.pdfPagesContainer.hidden = true;
     this.previewRoot = this.previewPaper.attachShadow({ mode: "open" });
-    this.pagePrevButton = makeButton("export-page-prev", "export-sheet__zoom-btn", "‹");
+    const previewMode = buildBookletPreviewModeTrack((mode) => this.callbacks.changeBooklet({ previewMode: mode }));
+    this.previewModeTrack = previewMode.track;
+    this.previewModeButtons = previewMode.buttons;
+    this.previewModeTrack.hidden = true;
+    this.pagePrevButton = makeExportButton("export-page-prev", "export-sheet__zoom-btn", "‹");
     this.pagePrevButton.setAttribute("aria-label", "Previous page");
     this.pagePrevButton.hidden = true;
-    this.pageCount = makeElement("p", "export-sheet__pages");
+    this.pageCount = makeExportElement("p", "export-sheet__pages");
     this.pageCount.dataset.testid = "export-page-count";
-    this.pageNextButton = makeButton("export-page-next", "export-sheet__zoom-btn", "›");
+    this.pageNextButton = makeExportButton("export-page-next", "export-sheet__zoom-btn", "›");
     this.pageNextButton.setAttribute("aria-label", "Next page");
     this.pageNextButton.hidden = true;
-    this.zoomOutButton = makeButton("export-zoom-out", "export-sheet__zoom-btn", "−");
+    this.zoomOutButton = makeExportButton("export-zoom-out", "export-sheet__zoom-btn", "−");
     this.zoomOutButton.setAttribute("aria-label", "Zoom out preview");
-    this.zoomResetButton = makeButton("export-zoom-reset", "export-sheet__zoom-readout", "100%");
+    this.zoomResetButton = makeExportButton("export-zoom-reset", "export-sheet__zoom-readout", "100%");
     this.zoomResetButton.setAttribute("aria-label", "Reset preview zoom");
-    this.zoomInButton = makeButton("export-zoom-in", "export-sheet__zoom-btn", "+");
+    this.zoomInButton = makeExportButton("export-zoom-in", "export-sheet__zoom-btn", "+");
     this.zoomInButton.setAttribute("aria-label", "Zoom in preview");
-    this.headingElement = makeElement("h2", "export-sheet__title", "Export");
+    this.headingElement = makeExportElement("h2", "export-sheet__title", "Export");
     this.headingElement.id = "export-sheet-title";
     this.headingElement.dataset.testid = "export-sheet-title";
     this.sheetElement.setAttribute("aria-labelledby", this.headingElement.id);
-    this.subtitleElement = makeElement("p", "export-sheet__subtitle");
+    this.subtitleElement = makeExportElement("p", "export-sheet__subtitle");
     this.subtitleElement.dataset.testid = "export-sheet-subtitle";
     this.subtitleElement.hidden = true;
     this.scopeGroupElement = this.buildScopeGroup();
     this.scopeSectionElement = this.wrapSection("What", this.scopeGroupElement);
     this.paperSectionElement = this.wrapSection("Paper size", this.buildPaperGroup());
+    this.bookletControls = new ExportBookletControls((patch) => this.callbacks.changeBooklet(patch));
+    this.bookletSectionElement = this.wrapSection("Booklet setup", this.bookletControls.element);
+    this.bookletSectionElement.dataset.testid = "export-booklet-section";
+    this.bookletSectionElement.hidden = true;
     this.typographyControls = new ExportTypographyControls((patch) => this.callbacks.changeTypography(patch));
     this.includeSectionElement = this.wrapSection("Include", this.buildToggleGroup());
-    this.status = makeElement("p", "export-sheet__status");
+    this.status = makeExportElement("p", "export-sheet__status");
     this.status.setAttribute("role", "status");
     this.status.dataset.testid = "export-status";
-    this.printButton = makeButton("export-print", "export-sheet__print", "");
-    this.printButtonLabel = makeElement("span", "export-sheet__print-label", "Print…");
+    this.printButton = makeExportButton("export-print", "export-sheet__print");
+    this.printButtonLabel = makeExportElement("span", "export-sheet__print-label", "Print…");
     this.printButton.append(makePrinterIcon(), this.printButtonLabel);
-    this.saveButton = makeButton("export-save", "export-sheet__save", "");
-    this.cancelButton = makeButton("export-cancel", "export-sheet__cancel", "Cancel");
-    const panel = makeElement("div", "export-sheet__panel");
+    this.saveButton = makeExportButton("export-save", "export-sheet__save");
+    this.cancelButton = makeExportButton("export-cancel", "export-sheet__cancel", "Cancel");
+    const panel = makeExportElement("div", "export-sheet__panel");
     panel.append(this.buildPreviewColumn(), this.buildControlsColumn());
     this.sheetElement.replaceChildren(panel);
     this.bindGlobalEvents();
   }
 
   private buildPreviewPaper(paper: PaperSize): HTMLElement {
-    const previewPaper = makeElement("div", "export-sheet__paper");
+    const previewPaper = makeExportElement("div", "export-sheet__paper");
     previewPaper.dataset.testid = "export-preview";
     previewPaper.setAttribute("role", "img");
     previewPaper.setAttribute("aria-label", "Preview of the exported file");
@@ -212,46 +213,47 @@ export class ExportSheetView {
   }
 
   private buildPreviewColumn(): HTMLElement {
-    const previewColumn = makeElement("div", "export-sheet__preview-column");
-    this.previewStage.append(this.previewPaper, this.pdfPagesContainer);
+    const previewColumn = makeExportElement("div", "export-sheet__preview-column");
+    this.previewStage.append(this.bookletSummaryBanner, this.previewPaper, this.pdfPagesContainer);
     this.previewStage.addEventListener("scroll", () => this.updateCurrentPageFromScroll(), { passive: true });
-    const previewBar = makeElement("div", "export-sheet__preview-bar");
-    const pageCluster = makeElement("div", "export-sheet__page-nav");
+    const previewBar = makeExportElement("div", "export-sheet__preview-bar");
+    const pageCluster = makeExportElement("div", "export-sheet__page-nav");
     this.pagePrevButton.addEventListener("click", () => this.jumpToPdfPage(this.currentPdfPageIndex - 1));
     this.pageNextButton.addEventListener("click", () => this.jumpToPdfPage(this.currentPdfPageIndex + 1));
     pageCluster.append(this.pagePrevButton, this.pageCount, this.pageNextButton);
-    const zoomCluster = makeElement("div", "export-sheet__zoom");
+    const zoomCluster = makeExportElement("div", "export-sheet__zoom");
     this.zoomOutButton.addEventListener("click", () => this.adjustZoom(-ZOOM_STEP));
     this.zoomResetButton.addEventListener("click", () => this.resetZoom());
     this.zoomInButton.addEventListener("click", () => this.adjustZoom(ZOOM_STEP));
     zoomCluster.append(this.zoomOutButton, this.zoomResetButton, this.zoomInButton);
-    previewBar.append(pageCluster, zoomCluster);
+    previewBar.append(this.previewModeTrack, pageCluster, zoomCluster);
     previewColumn.append(this.previewStage, previewBar);
     return previewColumn;
   }
 
   private buildControlsColumn(): HTMLElement {
-    const controls = makeElement("div", "export-sheet__controls");
-    const header = makeElement("header", "export-sheet__header");
-    const titleRow = makeElement("div", "export-sheet__title-row");
-    const closeButton = makeButton("export-close", "export-sheet__close", "");
+    const controls = makeExportElement("div", "export-sheet__controls");
+    const header = makeExportElement("header", "export-sheet__header");
+    const titleRow = makeExportElement("div", "export-sheet__title-row");
+    const closeButton = makeExportButton("export-close", "export-sheet__close");
     closeButton.setAttribute("aria-label", "Close");
     closeButton.appendChild(makeCloseIcon());
     closeButton.addEventListener("click", () => this.callbacks.cancel());
     titleRow.append(this.headingElement, closeButton);
     header.append(titleRow, this.subtitleElement);
 
-    const body = makeElement("div", "export-sheet__body");
+    const body = makeExportElement("div", "export-sheet__body");
     body.append(
       this.scopeSectionElement,
       this.wrapSection("Format", this.buildFormatGroup()),
       this.paperSectionElement,
+      this.bookletSectionElement,
       this.wrapSection("Typography", this.typographyControls.element),
       this.includeSectionElement,
     );
 
-    const footer = makeElement("footer", "export-sheet__footer");
-    const actions = makeElement("div", "export-sheet__actions");
+    const footer = makeExportElement("footer", "export-sheet__footer");
+    const actions = makeExportElement("div", "export-sheet__actions");
     this.printButton.addEventListener("click", () => this.callbacks.print());
     this.cancelButton.addEventListener("click", () => this.callbacks.cancel());
     this.saveButton.addEventListener("click", () => this.callbacks.save());
@@ -263,17 +265,17 @@ export class ExportSheetView {
   }
 
   private wrapSection(labelText: string, contentElement: HTMLElement): HTMLElement {
-    const section = makeElement("section", "export-sheet__section");
-    section.append(makeElement("p", "export-sheet__label", labelText), contentElement);
+    const section = makeExportElement("section", "export-sheet__section");
+    section.append(makeExportElement("p", "export-sheet__label", labelText), contentElement);
     return section;
   }
 
   private buildScopeGroup(): HTMLElement {
-    const scopeGroup = makeElement("div", "export-sheet__choices");
+    const scopeGroup = makeExportElement("div", "export-sheet__choices");
     scopeGroup.setAttribute("role", "radiogroup");
     scopeGroup.setAttribute("aria-label", "What to export");
     for (const scopeKind of Object.keys(SCOPE_LABELS) as ExportScopeKind[]) {
-      const scopeButton = makeButton(`export-scope-${scopeKind}`, "export-sheet__choice", SCOPE_LABELS[scopeKind]);
+      const scopeButton = makeExportButton(`export-scope-${scopeKind}`, "export-sheet__choice", SCOPE_LABELS[scopeKind]);
       scopeButton.setAttribute("role", "radio");
       scopeButton.addEventListener("click", () => this.callbacks.chooseScope(scopeKind));
       this.scopeButtons.set(scopeKind, scopeButton);
@@ -284,18 +286,18 @@ export class ExportSheetView {
   }
 
   private buildFormatGroup(): HTMLElement {
-    const formatGroup = makeElement("div", "export-sheet__formats");
+    const formatGroup = makeExportElement("div", "export-sheet__formats");
     formatGroup.setAttribute("role", "radiogroup");
     formatGroup.setAttribute("aria-label", "File type");
     for (const offer of EXPORT_FORMAT_OFFERS) {
-      const formatButton = makeButton(`export-format-${offer.format}`, "export-sheet__format", "");
+      const formatButton = makeExportButton(`export-format-${offer.format}`, "export-sheet__format");
       formatButton.setAttribute("role", "radio");
-      const iconBadge = makeElement("span", "export-sheet__format-icon");
+      const iconBadge = makeExportElement("span", "export-sheet__format-icon");
       iconBadge.appendChild(makeFormatIcon(offer.format));
-      const textStack = makeElement("span", "export-sheet__format-meta");
+      const textStack = makeExportElement("span", "export-sheet__format-meta");
       textStack.append(
-        makeElement("span", "export-sheet__format-name", offer.label),
-        makeElement("span", "export-sheet__format-hint", offer.hint),
+        makeExportElement("span", "export-sheet__format-name", offer.label),
+        makeExportElement("span", "export-sheet__format-hint", offer.hint),
       );
       formatButton.append(iconBadge, textStack);
       formatButton.addEventListener("click", () => this.callbacks.chooseFormat(offer.format));
@@ -307,15 +309,15 @@ export class ExportSheetView {
   }
 
   private buildPaperGroup(): HTMLElement {
-    const paperTrack = makeElement("div", "export-typo__segment-track export-typo__segment-track--tall");
+    const paperTrack = makeExportElement("div", "export-typo__segment-track export-typo__segment-track--tall");
     paperTrack.setAttribute("role", "radiogroup");
     paperTrack.setAttribute("aria-label", "Paper size");
     for (const option of EXPORT_PAPER_OPTIONS) {
-      const pill = makeButton(`export-paper-${option.id}`, "export-typo__segment export-typo__segment--stacked", "");
+      const pill = makeExportButton(`export-paper-${option.id}`, "export-typo__segment export-typo__segment--stacked");
       pill.setAttribute("role", "radio");
       pill.append(
-        makeElement("span", "export-typo__segment-main", option.label),
-        makeElement("span", "export-typo__segment-sub", option.hint),
+        makeExportElement("span", "export-typo__segment-main", option.label),
+        makeExportElement("span", "export-typo__segment-sub", option.hint),
       );
       pill.addEventListener("click", () => this.callbacks.choosePaperSize(option.id));
       this.paperButtons.set(option.id, pill);
@@ -326,10 +328,10 @@ export class ExportSheetView {
   }
 
   private buildToggleGroup(): HTMLElement {
-    const toggleGroup = makeElement("div", "export-sheet__toggles");
+    const toggleGroup = makeExportElement("div", "export-sheet__toggles");
     for (const toggle of Object.keys(TOGGLE_LABELS) as ExportToggle[]) {
-      const row = makeElement("label", "export-sheet__toggle");
-      const textSpan = makeElement("span", "export-sheet__toggle-label", TOGGLE_LABELS[toggle]);
+      const row = makeExportElement("label", "export-sheet__toggle");
+      const textSpan = makeExportElement("span", "export-sheet__toggle-label", TOGGLE_LABELS[toggle]);
       const checkbox = document.createElement("input");
       checkbox.type = "checkbox";
       checkbox.className = "export-sheet__switch";
@@ -403,10 +405,10 @@ export class ExportSheetView {
     return !this.sheetElement.hidden;
   }
 
-  public render(options: ExportOptions, facts: ExportSheetFacts): void {
+  public render(options: ExportOptions, facts: ExportSheetFacts, bookletSummary: BookletPreviewSummary | null = null): void {
     this.headingElement.textContent = facts.heading ?? "Export";
     const subtitleText = facts.subtitle ?? "";
-    populateSubtitle(this.subtitleElement, subtitleText);
+    populateExportSubtitle(this.subtitleElement, subtitleText);
     this.subtitleElement.hidden = subtitleText.length === 0;
     const hideScope = facts.hideScopePicker === true;
     this.scopeSectionElement.hidden = hideScope;
@@ -437,12 +439,35 @@ export class ExportSheetView {
       paperButton.setAttribute("aria-checked", String(activePreset === preset));
     }
     syncRadioTabStop(this.paperButtons.values());
+    const isBooklet = isPdf && activePreset === "booklet";
+    this.renderBookletState(options, isBooklet, bookletSummary);
     this.printButton.hidden = !isPdf || facts.canPrint !== true;
+    this.printButtonLabel.textContent = isBooklet ? bookletPrintButtonLabel(options.booklet) : "Print…";
     this.renderToggle("includesQuestions", options.includesQuestions, facts.hasQuestions);
     this.renderToggle("includesPictures", options.includesPictures, facts.hasPictures);
     this.includeSectionElement.hidden = !facts.hasQuestions && !facts.hasPictures;
     this.typographyControls.render(options.typography);
-    this.saveButton.textContent = exportFormatOffer(options.format).saveLabel;
+    this.saveButton.textContent = isBooklet ? bookletSaveButtonLabel(options.booklet) : exportFormatOffer(options.format).saveLabel;
+  }
+
+  private renderBookletState(
+    options: ExportOptions,
+    isBooklet: boolean,
+    bookletSummary: BookletPreviewSummary | null,
+  ): void {
+    this.bookletSectionElement.hidden = !isBooklet;
+    this.previewModeTrack.hidden = !isBooklet;
+    if (!isBooklet) {
+      this.bookletSummaryBanner.hidden = true;
+      return;
+    }
+    this.bookletControls.render(options.booklet, bookletSummary);
+    for (const [mode, button] of this.previewModeButtons) {
+      button.setAttribute("aria-checked", String(options.booklet.previewMode === mode));
+    }
+    syncRadioTabStop(this.previewModeButtons.values());
+    this.bookletSummaryBanner.textContent = bookletSummary !== null ? bookletSummaryText(bookletSummary) : "";
+    this.bookletSummaryBanner.hidden = bookletSummary === null;
   }
 
   private renderToggle(toggle: ExportToggle, isOn: boolean, isRelevant: boolean): void {
@@ -505,30 +530,23 @@ export class ExportSheetView {
     this.pdfPagesContainer.classList.toggle("export-sheet__pdf-pages--updating", isUpdating);
   }
 
-  public showPdfPages(pageDataURLs: readonly string[], totalPageCount: number): void {
+  public showPdfPages(
+    pageDataURLs: readonly string[],
+    totalPageCount: number,
+    pageLabels?: readonly string[],
+    bookletSummary?: BookletPreviewSummary,
+  ): void {
     const pageWidthPixels = `${previewSidePixels(this.paper.widthInches, this.currentScale)}px`;
     const aspectRatio = `${this.paper.widthInches} / ${this.paper.heightInches}`;
-    const nodes: Node[] = [];
-    for (let pageIndex = 0; pageIndex < pageDataURLs.length; pageIndex += 1) {
-      const sheet = makeElement("figure", "export-sheet__pdf-sheet");
-      const card = makeElement("div", "export-sheet__pdf-card");
-      card.style.width = pageWidthPixels;
-      card.style.aspectRatio = aspectRatio;
-      const image = makeElement("img", "export-sheet__pdf-img");
-      image.src = pageDataURLs[pageIndex]!;
-      image.alt = `Page ${pageIndex + 1} of ${totalPageCount}`;
-      card.appendChild(image);
-      const caption = makeElement("figcaption", "export-sheet__pdf-caption", `Page ${pageIndex + 1} of ${totalPageCount}`);
-      sheet.append(card, caption);
-      nodes.push(sheet);
-    }
-    if (totalPageCount > pageDataURLs.length) {
-      nodes.push(makeElement("p", "export-sheet__pdf-more", `Showing first ${pageDataURLs.length} of ${totalPageCount} pages`));
-    }
+    const nodes = buildPdfPreviewSheetNodes(pageDataURLs, totalPageCount, pageWidthPixels, aspectRatio, pageLabels);
     this.pdfPagesContainer.replaceChildren(...nodes);
     this.pdfPagesContainer.classList.remove("export-sheet__pdf-pages--updating");
     this.pdfPagesContainer.hidden = false;
     this.previewPaper.hidden = true;
+    if (bookletSummary !== undefined) {
+      this.bookletSummaryBanner.textContent = bookletSummaryText(bookletSummary);
+      this.bookletSummaryBanner.hidden = false;
+    }
     this.pdfTotalPages = totalPageCount;
     this.currentPdfPageIndex = Math.min(this.currentPdfPageIndex, Math.max(0, pageDataURLs.length - 1));
     this.syncPreviewScale();
@@ -631,11 +649,11 @@ export class ExportSheetView {
     this.saveButton.textContent = isSaving ? "Saving…" : idleLabel;
   }
 
-  public setPrinting(isPrinting: boolean): void {
+  public setPrinting(isPrinting: boolean, idleLabel: string = "Print…"): void {
     this.saveButton.disabled = isPrinting;
     this.cancelButton.disabled = isPrinting;
     this.printButton.disabled = isPrinting;
-    this.printButtonLabel.textContent = isPrinting ? "Opening print…" : "Print…";
+    this.printButtonLabel.textContent = isPrinting ? "Opening print…" : idleLabel;
   }
 
   public setCanSave(canSave: boolean): void {

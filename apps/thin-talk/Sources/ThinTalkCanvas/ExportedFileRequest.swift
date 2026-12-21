@@ -40,6 +40,8 @@ public struct ExportedFileRequest: Sendable, Equatable {
   public let documentData: Data?
   /// Optional PDF paper size in points; defaults to the Mac's paper when nil.
   public let paperSizePoints: CGSize?
+  /// Optional Letter booklet & signature imposition settings (PDF only).
+  public let booklet: BookletOptions?
 
   /// Reads the page's `saveExport` payload, or nil when it does not carry
   /// what its format needs.
@@ -49,14 +51,19 @@ public struct ExportedFileRequest: Sendable, Equatable {
     }
     let rawSuggestedName = payload["suggestedName"] as? String ?? ""
     let paperSizePoints = Self.parsedPaperSize(from: payload)
+    let booklet = format == .pdf ? BookletOptions.parse(from: payload["booklet"]) : nil
     switch format {
     case .pdf, .html:
       guard let html = payload["html"] as? String, !html.isEmpty else { return nil }
-      self.init(format: format, suggestedName: rawSuggestedName, html: html, documentData: nil, paperSizePoints: paperSizePoints)
+      self.init(
+        format: format, suggestedName: rawSuggestedName, html: html, documentData: nil,
+        paperSizePoints: paperSizePoints, booklet: booklet)
     case .docx:
       guard let base64 = payload["base64"] as? String, let documentData = Data(base64Encoded: base64), !documentData.isEmpty
       else { return nil }
-      self.init(format: format, suggestedName: rawSuggestedName, html: nil, documentData: documentData, paperSizePoints: nil)
+      self.init(
+        format: format, suggestedName: rawSuggestedName, html: nil, documentData: documentData,
+        paperSizePoints: nil, booklet: nil)
     }
   }
 
@@ -73,17 +80,26 @@ public struct ExportedFileRequest: Sendable, Equatable {
     return CGSize(width: width, height: height)
   }
 
-  init(format: ExportedFileFormat, suggestedName: String, html: String?, documentData: Data?, paperSizePoints: CGSize? = nil) {
+  init(
+    format: ExportedFileFormat,
+    suggestedName: String,
+    html: String?,
+    documentData: Data?,
+    paperSizePoints: CGSize? = nil,
+    booklet: BookletOptions? = nil
+  ) {
     self.format = format
     self.suggestedName = Self.cleanedName(suggestedName)
     self.html = html
     self.documentData = documentData
     self.paperSizePoints = paperSizePoints
+    self.booklet = booklet
   }
 
   /// The name the save panel offers, with its extension.
   public var suggestedFileName: String {
-    "\(suggestedName).\(format.rawValue)"
+    let suffix = (format == .pdf) ? (booklet?.suggestedFileNameSuffix ?? "") : ""
+    return "\(suggestedName)\(suffix).\(format.rawValue)"
   }
 
   /// A name that is only a name: no folder separators, no colon (Finder's

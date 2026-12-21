@@ -1,3 +1,4 @@
+import type { BookletBridgePayload, BookletPreviewSummary } from "./BookletOptions";
 import type { ExportFormat } from "./ExportFormat";
 import type { ExportChoices, ExportOptions, ExportScope } from "./ExportOptions";
 import type { PaperSize } from "./PaperSize";
@@ -43,6 +44,8 @@ export interface ExportSaveRequest {
   /** Optional PDF paper size in points; defaults to the Mac's paper when omitted. */
   readonly paperWidthPoints?: number;
   readonly paperHeightPoints?: number;
+  /** Optional Letter booklet & signature imposition settings (PDF only). */
+  readonly booklet?: BookletBridgePayload;
 }
 
 /** How a save ended. The page never learns where the file went. */
@@ -54,6 +57,8 @@ export type ExportSaveOutcome =
 export interface RenderedExportPreview {
   readonly pageCount: number;
   readonly pages: readonly string[];
+  readonly pageLabels?: readonly string[];
+  readonly bookletSummary?: BookletPreviewSummary;
 }
 
 /** A raster snapshot of a visible rectangle captured from the native web view. */
