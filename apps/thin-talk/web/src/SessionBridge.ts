@@ -371,7 +371,22 @@ export class SessionBridge {
     if (typeof pageCount !== "number" || !Array.isArray(pages) || !pages.every((entry) => typeof entry === "string")) {
       return null;
     }
-    return { pageCount, pages };
+    const rawPageLabels = answerRecord["pageLabels"];
+    const pageLabels =
+      Array.isArray(rawPageLabels) && rawPageLabels.every((entry) => typeof entry === "string")
+        ? rawPageLabels
+        : undefined;
+    const rawBookletSummary = answerRecord["bookletSummary"];
+    const bookletSummary =
+      typeof rawBookletSummary === "object" && rawBookletSummary !== null && !Array.isArray(rawBookletSummary)
+        ? (rawBookletSummary as RenderedExportPreview["bookletSummary"])
+        : undefined;
+    return {
+      pageCount,
+      pages,
+      ...(pageLabels !== undefined ? { pageLabels } : {}),
+      ...(bookletSummary !== undefined ? { bookletSummary } : {}),
+    };
   }
 
   /** Captures a raster JPEG snapshot of a visible rect (DOM top-left points)

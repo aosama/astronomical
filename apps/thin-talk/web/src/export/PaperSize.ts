@@ -12,9 +12,11 @@ export interface PaperSize {
   readonly heightInches: number;
 }
 
-export type ExportPaperPreset = "letter" | "a5" | "statement" | "legal";
+export type ExportPaperPreset = "letter" | "booklet" | "a5" | "statement" | "legal";
 
 export const LETTER_PAPER: PaperSize = { widthInches: 8.5, heightInches: 11 };
+/** Landscape US Letter sheet used for 2-up saddle-stitch and signature booklets. */
+export const LETTER_LANDSCAPE_PAPER: PaperSize = { widthInches: 11, heightInches: 8.5 };
 export const A4_PAPER: PaperSize = { widthInches: 8.27, heightInches: 11.69 };
 /** ISO 216 A5 (148 × 210 mm). */
 export const A5_PAPER: PaperSize = { widthInches: 5.83, heightInches: 8.27 };
@@ -22,10 +24,13 @@ export const A5_PAPER: PaperSize = { widthInches: 5.83, heightInches: 8.27 };
 export const STATEMENT_PAPER: PaperSize = { widthInches: 5.5, heightInches: 8.5 };
 export const LEGAL_PAPER: PaperSize = { widthInches: 8.5, heightInches: 14 };
 
-export const EXPORT_PAPER_PRESETS: readonly ExportPaperPreset[] = ["letter", "a5", "statement", "legal"];
+export const EXPORT_PAPER_PRESETS: readonly ExportPaperPreset[] = ["letter", "booklet", "a5", "statement", "legal"];
+
+const STANDARD_PAPER_PRESETS: readonly ExportPaperPreset[] = ["letter", "a5", "statement", "legal"];
 
 const PAPER_BY_PRESET: Readonly<Record<ExportPaperPreset, PaperSize>> = {
   letter: LETTER_PAPER,
+  booklet: LETTER_LANDSCAPE_PAPER,
   a5: A5_PAPER,
   statement: STATEMENT_PAPER,
   legal: LEGAL_PAPER,
@@ -68,7 +73,7 @@ export function paperSizeForPreset(preset: ExportPaperPreset): PaperSize {
 
 /** Matches a host paper size to the closest standard preset, or null if custom. */
 export function paperPresetFor(paper: PaperSize): ExportPaperPreset | null {
-  for (const preset of EXPORT_PAPER_PRESETS) {
+  for (const preset of STANDARD_PAPER_PRESETS) {
     const candidate = PAPER_BY_PRESET[preset];
     if (
       Math.abs(candidate.widthInches - paper.widthInches) <= PRESET_MATCH_TOLERANCE_INCHES &&

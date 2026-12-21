@@ -1,3 +1,5 @@
+import { bookletRequestPayload } from "./BookletOptions";
+import type { BookletOptions } from "./BookletOptions";
 import { hostPrintedExportPage, standaloneExportPage } from "./ExportArticle";
 import type { ExportContent } from "./ExportContentBuilder";
 import { suggestedExportName } from "./ExportContentBuilder";
@@ -20,6 +22,7 @@ export async function exportSaveRequest(
   format: ExportFormat,
   rasteriseDiagram: DiagramRasteriser,
   paper: PaperSize,
+  booklet?: BookletOptions,
 ): Promise<ExportSaveRequest> {
   const suggestedName = suggestedExportName(content.title);
   if (format === ExportFormat.WORD) {
@@ -33,6 +36,7 @@ export async function exportSaveRequest(
       base64: null,
       paperWidthPoints: roundPoints(paper.widthInches),
       paperHeightPoints: roundPoints(paper.heightInches),
+      ...(booklet !== undefined ? { booklet: bookletRequestPayload(booklet) } : {}),
     };
   }
   return { format, suggestedName, html: standaloneExportPage(content), base64: null };

@@ -26,7 +26,8 @@ export function createExportFeature(): ExportFeature {
       const isDarkAppearance = typeof window.matchMedia === "function" && window.matchMedia("(prefers-color-scheme: dark)").matches;
       const content = await new ExportContentBuilder(environment, isDarkAppearance).build(options);
       const paper = options.paperSize !== undefined ? paperSizeForPreset(options.paperSize) : environment.printedPaper;
-      return exportSaveRequest(content, ExportFormat.PDF, rasteriseDiagramOnCanvas, paper);
+      const booklet = options.paperSize === "booklet" ? options.booklet : undefined;
+      return exportSaveRequest(content, ExportFormat.PDF, rasteriseDiagramOnCanvas, paper, booklet);
     },
   };
 }

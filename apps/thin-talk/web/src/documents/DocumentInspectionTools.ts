@@ -127,6 +127,7 @@ function standaloneArtifactPrintRequest(targetDocument: CanvasDocument, paper: P
 
 function describePaper(preset: ExportPaperPreset | undefined, fallbackPaper: PaperSize): string {
   const resolvedPreset = preset ?? paperPresetFor(fallbackPaper);
+  if (resolvedPreset === "booklet") return "Booklet (Letter fold)";
   if (resolvedPreset === "a5") return "A5";
   if (resolvedPreset === "statement") return "Statement (Half Letter)";
   if (resolvedPreset === "legal") return "Legal";

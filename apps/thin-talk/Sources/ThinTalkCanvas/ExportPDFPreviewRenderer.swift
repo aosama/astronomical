@@ -6,10 +6,25 @@ import PDFKit
 import UniformTypeIdentifiers
 
 /// Rendered bitmap pages of a PDF export, matching the exact pagination and
-/// margins produced by `ExportPDFPrinter`.
+/// margins produced by `ExportPDFPrinter` (or imposed Landscape Letter sheets /
+/// book spreads when booklet mode is active).
 public struct RenderedPDFPreview: Encodable, Equatable, Sendable {
   public let pageCount: Int
   public let pages: [String]
+  public let pageLabels: [String]?
+  public let bookletSummary: BookletSummary?
+
+  public init(
+    pageCount: Int,
+    pages: [String],
+    pageLabels: [String]? = nil,
+    bookletSummary: BookletSummary? = nil
+  ) {
+    self.pageCount = pageCount
+    self.pages = pages
+    self.pageLabels = pageLabels
+    self.bookletSummary = bookletSummary
+  }
 }
 
 /// Prints an export HTML document through `ExportPDFPrinter` to a temporary PDF
@@ -25,41 +40,111 @@ public enum ExportPDFPreviewRenderer {
   public static func render(
     html: String,
     paperSize: NSSize,
+    booklet: BookletOptions? = nil,
     targetWidthPixels: CGFloat = defaultTargetWidthPixels,
     singlePageIndex: Int? = nil
   ) async throws -> RenderedPDFPreview {
+    if let booklet {
+      return try await renderBooklet(
+        html: html, booklet: booklet, targetWidthPixels: targetWidthPixels, singlePageIndex: singlePageIndex)
+    }
     let tempURL = FileManager.default.temporaryDirectory
       .appendingPathComponent("thintalk-export-preview-\(UUID().uuidString).pdf")
     try await ExportPDFPrinter(paperSize: paperSize).printPDF(html: html, to: tempURL)
     return await Task.detached(priority: .userInitiated) {
       defer { try? FileManager.default.removeItem(at: tempURL) }
-      return rasterizePDF(at: tempURL, targetWidthPixels: targetWidthPixels, singlePageIndex: singlePageIndex)
+      return rasterizePDF(
+        at: tempURL, targetWidthPixels: targetWidthPixels, singlePageIndex: singlePageIndex,
+        allLabels: nil, bookletSummary: nil)
     }.value
   }
 
-  private static func rasterizePDF(at pdfURL: URL, targetWidthPixels: CGFloat, singlePageIndex: Int?) -> RenderedPDFPreview {
+  @MainActor
+  private static func renderBooklet(
+    html: String,
+    booklet: BookletOptions,
+    targetWidthPixels: CGFloat,
+    singlePageIndex: Int?
+  ) async throws -> RenderedPDFPreview {
+    let logicalURL = FileManager.default.temporaryDirectory
+      .appendingPathComponent("thintalk-booklet-preview-logical-\(UUID().uuidString).pdf")
+    let outputURL = FileManager.default.temporaryDirectory
+      .appendingPathComponent("thintalk-booklet-preview-output-\(UUID().uuidString).pdf")
+    try await ExportPDFPrinter(
+      paperSize: BookletOptions.halfLetterLogicalPageSize,
+      marginPoints: BookletOptions.logicalPageMarginPoints
+    ).printPDF(html: html, to: logicalURL)
+    return await Task.detached(priority: .userInitiated) {
+      defer {
+        try? FileManager.default.removeItem(at: logicalURL)
+        try? FileManager.default.removeItem(at: outputURL)
+      }
+      guard let logicalDocument = PDFDocument(url: logicalURL), logicalDocument.pageCount > 0 else {
+        return RenderedPDFPreview(pageCount: 0, pages: [])
+      }
+      let plan = BookletImpositionPlanner.plan(logicalPageCount: logicalDocument.pageCount, options: booklet)
+      guard let labels = writeBookletPreviewPDF(from: logicalDocument, plan: plan, booklet: booklet, to: outputURL) else {
+        return RenderedPDFPreview(pageCount: 0, pages: [], pageLabels: [], bookletSummary: plan.summary)
+      }
+      return rasterizePDF(
+        at: outputURL, targetWidthPixels: targetWidthPixels, singlePageIndex: singlePageIndex,
+        allLabels: labels, bookletSummary: plan.summary)
+    }.value
+  }
+
+  private static func writeBookletPreviewPDF(
+    from logicalDocument: PDFDocument,
+    plan: BookletImpositionPlan,
+    booklet: BookletOptions,
+    to outputURL: URL
+  ) -> [String]? {
+    do {
+      if booklet.previewMode == .book {
+        try BookletPDFImposer.writeReadingSpreadsPDF(from: logicalDocument, plan: plan, to: outputURL)
+        return plan.readingSpreads.map(\.label)
+      }
+      guard !plan.emittedSides.isEmpty else { return nil }
+      try BookletPDFImposer.writeImposedPDF(from: logicalDocument, options: booklet, to: outputURL)
+      return plan.emittedSides.map(\.label)
+    } catch {
+      return nil
+    }
+  }
+
+  private static func rasterizePDF(
+    at pdfURL: URL,
+    targetWidthPixels: CGFloat,
+    singlePageIndex: Int?,
+    allLabels: [String]?,
+    bookletSummary: BookletSummary?
+  ) -> RenderedPDFPreview {
     guard let document = PDFDocument(url: pdfURL), document.pageCount > 0 else {
-      return RenderedPDFPreview(pageCount: 0, pages: [])
+      return RenderedPDFPreview(pageCount: 0, pages: [], pageLabels: allLabels.map { _ in [] }, bookletSummary: bookletSummary)
     }
     let totalPages = document.pageCount
     let pageIndices: [Int]
     if let singlePageIndex {
       guard singlePageIndex >= 0, singlePageIndex < totalPages else {
-        return RenderedPDFPreview(pageCount: totalPages, pages: [])
+        return RenderedPDFPreview(pageCount: totalPages, pages: [], pageLabels: allLabels.map { _ in [] }, bookletSummary: bookletSummary)
       }
       pageIndices = [singlePageIndex]
     } else {
       pageIndices = Array(0..<min(totalPages, maximumRenderedPages))
     }
     var dataURLs: [String] = []
+    var renderedLabels: [String]? = allLabels != nil ? [] : nil
     dataURLs.reserveCapacity(pageIndices.count)
     for pageIndex in pageIndices {
       guard let page = document.page(at: pageIndex),
             let encodedPage = encodePageAsJPEGDataURL(page, targetWidthPixels: targetWidthPixels)
       else { continue }
       dataURLs.append(encodedPage)
+      if let allLabels, pageIndex < allLabels.count {
+        renderedLabels?.append(allLabels[pageIndex])
+      }
     }
-    return RenderedPDFPreview(pageCount: totalPages, pages: dataURLs)
+    return RenderedPDFPreview(
+      pageCount: totalPages, pages: dataURLs, pageLabels: renderedLabels, bookletSummary: bookletSummary)
   }
 
   private static func encodePageAsJPEGDataURL(_ page: PDFPage, targetWidthPixels: CGFloat) -> String? {

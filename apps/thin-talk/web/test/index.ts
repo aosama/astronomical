@@ -128,6 +128,7 @@ import "./pageEstimate.test";
 import "./paperSize.test";
 import "./wordDocumentWriter.test";
 import "./exportSheet.test";
+import "./exportBooklet.test";
 import "./messagePicker.test";
 import "./exportLauncher.test";
 import "./exportSource.test";

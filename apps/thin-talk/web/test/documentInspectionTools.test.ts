@@ -158,6 +158,13 @@ test("should_render_single_print_preview_page_with_paper_size_and_wrap_svg_artif
   assert.equal(harness.requestedPages[1]?.widthPoints, 396);
   assert.equal(harness.requestedPages[1]?.heightPoints, 612);
   assert.match(svgOutput.text, /Statement \(Half Letter\)/);
+
+  const bookletOutput = (await inspectPrint.execute(
+    { document_id: storyID, page: 1, paper_size: "booklet" },
+    new AbortController().signal,
+    VISION_CONTEXT,
+  )) as ToolOutput;
+  assert.match(bookletOutput.text, /Booklet \(Letter fold\)/);
 });
 
 test("should_reject_invalid_inspection_arguments_and_handle_out_of_range_or_unavailable_preview", async () => {
@@ -171,7 +178,7 @@ test("should_reject_invalid_inspection_arguments_and_handle_out_of_range_or_unav
   harness.documentStore.createDocument("Spec", "Body");
   await assert.rejects(() => inspectPrint.execute({ page: 0 }, new AbortController().signal, VISION_CONTEXT), /positive integer/);
   await assert.rejects(() => inspectPrint.execute({ page: 1.5 }, new AbortController().signal, VISION_CONTEXT), /positive integer/);
-  await assert.rejects(() => inspectPrint.execute({ paper_size: "a4" }, new AbortController().signal, VISION_CONTEXT), /letter, a5, statement, legal/);
+  await assert.rejects(() => inspectPrint.execute({ paper_size: "a4" }, new AbortController().signal, VISION_CONTEXT), /letter, booklet, a5, statement, legal/);
   await assert.rejects(() => inspectCanvas.execute({ scroll_percent: Number.NaN }, new AbortController().signal, VISION_CONTEXT), /scroll_percent/);
 
   const aborted = new AbortController();
