@@ -32,7 +32,8 @@ function streamingStatusDocument() {
         ready_model_id: "Ornith-1.5-35B-A3B-OptiQ-4bit-vision-DFLASH2",
         ready_model_size_bytes: 22.9 * GIGABYTE,
         mlx_memory_ceiling_bytes: 8 * GIGABYTE,
-        serving_session: { average_generation_tok_per_second: 37.2 },
+        last_reply_generation_tok_per_second: 37.2,
+        serving_session: { average_generation_tok_per_second: 94.0 },
         application: { version: "0.2.138" }
     };
 }
@@ -89,7 +90,12 @@ test("should_show_the_speed_the_share_in_memory_and_no_cloud_accounts", () => {
 });
 
 test("should_show_a_dash_for_a_figure_not_known_yet", () => {
-    const figures = evaluate("memoryPageImageFigures({}, null)", {});
+    const figures = evaluate("memoryPageImageFigures(statusDocument, null)", {
+        statusDocument: {
+            last_reply_generation_tok_per_second: null,
+            serving_session: { average_generation_tok_per_second: 94.0 }
+        }
+    });
 
     assert.deepEqual(figures.map((figure) => figure.value), ["—", "—", "0"]);
 });

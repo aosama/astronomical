@@ -20,7 +20,8 @@ function overviewRightNowPresentation(statusDocument, expertStatsDocument) {
 }
 
 // The speed shown and whether a reply is being written now: a reply in
-// progress reports its own pace, otherwise the session's average does.
+// progress reports its own pace, otherwise this loaded model's last reply
+// does (never the multi-model daemon session average, #3340).
 function overviewRightNowSpeed(statusDocument) {
     const progress = statusDocument.progress;
     const isWriting = Boolean(statusDocument.activity) && statusDocument.activity !== "idle"
@@ -28,7 +29,7 @@ function overviewRightNowSpeed(statusDocument) {
     if (isWriting) {
         return { isWriting: true, tokensPerSecond: ((progress.processed_tokens || 0) / progress.elapsed_ms) * 1000 };
     }
-    return { isWriting: false, tokensPerSecond: statusDocument.serving_session?.average_generation_tok_per_second || 0 };
+    return { isWriting: false, tokensPerSecond: memoryPageLastReplyTokensPerSecond(statusDocument) };
 }
 
 function overviewRightNowHeadline(statusDocument, modelSizeText, limitGigabytes) {

@@ -377,6 +377,8 @@ pub(crate) fn record_serving_session(
     completed_request_work: crate::serving::serving_session_snapshot::CompletedRequestWork,
 ) {
     if let Ok(mut worker_health_snapshot) = health_snapshot.write() {
+        worker_health_snapshot.last_reply_generation_tok_per_second =
+            completed_request_work.generation_tok_per_second();
         worker_health_snapshot
             .serving_session
             .record_completed_request(completed_request_work);

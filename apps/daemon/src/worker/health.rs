@@ -28,6 +28,9 @@ mod prompt_processing_chunk_tests;
 #[cfg(test)]
 mod reply_drafting_tests;
 #[cfg(test)]
+#[path = "health/reply_generation_speed_tests.rs"]
+mod reply_generation_speed_tests;
+#[cfg(test)]
 #[path = "health/reply_peak_memory_tests.rs"]
 mod reply_peak_memory_tests;
 #[cfg(test)]
@@ -335,6 +338,11 @@ pub struct WorkerHealthSnapshot {
     /// prompt reading included; `None` before a reply finishes or when the
     /// engine sent no memory reading during it.
     pub last_reply_peak_mlx_memory_bytes: Option<u64>,
+    /// Writing speed of the last finished reply from the currently loaded
+    /// model, in tokens per second; `None` before this loaded model has
+    /// finished a reply, so Observatory never attributes a previous model's
+    /// speed or a multi-model session average to the loaded model (#3340).
+    pub last_reply_generation_tok_per_second: Option<f64>,
     /// Which model is loading. Every wholesale health replacement (ready, idle,
     /// unavailable) rebuilds this as `None`, so a finished or failed load never leaves
     /// a stale report behind.
@@ -397,6 +405,7 @@ impl WorkerHealthSnapshot {
             last_reply_drafting: None,
             session_drafting: ipc_protocol::RequestDraftingStatistics::NONE,
             last_reply_peak_mlx_memory_bytes: None,
+            last_reply_generation_tok_per_second: None,
             model_load_in_flight: None,
             request_progress_count: 0,
             expert_residency: None,
@@ -480,6 +489,7 @@ impl WorkerHealthSnapshot {
             last_reply_drafting: None,
             session_drafting: ipc_protocol::RequestDraftingStatistics::NONE,
             last_reply_peak_mlx_memory_bytes: None,
+            last_reply_generation_tok_per_second: None,
             model_load_in_flight: None,
             request_progress_count: 0,
             expert_residency: None,
@@ -516,6 +526,7 @@ impl WorkerHealthSnapshot {
             last_reply_drafting: None,
             session_drafting: ipc_protocol::RequestDraftingStatistics::NONE,
             last_reply_peak_mlx_memory_bytes: None,
+            last_reply_generation_tok_per_second: None,
             model_load_in_flight: None,
             request_progress_count: 0,
             expert_residency: None,
@@ -573,6 +584,7 @@ impl WorkerHealthSnapshot {
             last_reply_drafting: None,
             session_drafting: ipc_protocol::RequestDraftingStatistics::NONE,
             last_reply_peak_mlx_memory_bytes: None,
+            last_reply_generation_tok_per_second: None,
             model_load_in_flight: None,
             request_progress_count: 0,
             expert_residency: None,
