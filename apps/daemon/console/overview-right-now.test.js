@@ -30,7 +30,8 @@ function streamingStatusDocument() {
         ready_model_size_bytes: 22.9 * GIGABYTE,
         mlx_memory_ceiling_bytes: 8 * GIGABYTE,
         activity: "idle",
-        serving_session: { average_generation_tok_per_second: 37.4 },
+        last_reply_generation_tok_per_second: 37.4,
+        serving_session: { average_generation_tok_per_second: 19.2 },
         mlx_memory_snapshot: { memory_ledger: { core_weight_bytes: 2.4 * GIGABYTE } }
     };
 }
@@ -53,16 +54,16 @@ test("should_say_the_model_is_answering_at_the_live_speed_while_a_reply_is_writt
     assert.equal(presentation.modelLine, "Ornith-1.5-35B-A3B-OptiQ-4bit-vision-DFLASH2");
 });
 
-test("should_say_the_model_last_answered_at_the_session_speed_when_idle", () => {
+test("should_say_the_model_last_answered_at_its_own_last_reply_speed_when_idle", () => {
     const presentation = presentationFor(streamingStatusDocument(), streamingExpertStatsDocument());
 
     assert.equal(presentation.headline, "This 22.9 GB model last answered inside your 8 GB limit, at 37 tokens a second.");
     assert.equal(presentation.detail, "80% of what each word needs is already in memory. The rest is read from your SSD as it goes.");
 });
 
-test("should_say_the_model_is_loaded_before_its_first_reply", () => {
+test("should_say_the_model_is_loaded_before_its_first_reply_even_when_prior_models_ran_in_the_session", () => {
     const statusDocument = streamingStatusDocument();
-    statusDocument.serving_session = null;
+    statusDocument.last_reply_generation_tok_per_second = null;
 
     const presentation = presentationFor(statusDocument, { residency: streamingExpertStatsDocument().residency });
 

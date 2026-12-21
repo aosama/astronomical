@@ -42,7 +42,7 @@ function memoryPageImageHeadline(statusDocument, pageHeadline) {
 
 // The three large figures. A figure the app does not know yet reads "—".
 function memoryPageImageFigures(statusDocument, expertStatsDocument) {
-    const tokensPerSecond = statusDocument?.serving_session?.average_generation_tok_per_second || 0;
+    const tokensPerSecond = memoryPageLastReplyTokensPerSecond(statusDocument);
     const memoryServedPercent = memoryPageMemoryServedPercent(expertStatsDocument?.last_reply);
     return [
         { value: tokensPerSecond > 0 ? String(Math.round(tokensPerSecond)) : "—", label: "tokens a second", isAccent: true },

@@ -482,4 +482,8 @@ fn assert_serving_session_reports_nothing_served_yet(status_document: &serde_jso
         status_document["serving_session"]["average_generation_tok_per_second"],
         0.0
     );
+    assert_eq!(
+        status_document["last_reply_generation_tok_per_second"],
+        serde_json::Value::Null
+    );
 }

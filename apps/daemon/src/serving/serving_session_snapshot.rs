@@ -17,6 +17,21 @@ pub struct CompletedRequestWork {
     pub generation_elapsed_millis: u64,
 }
 
+impl CompletedRequestWork {
+    /// Writing speed of this completed reply alone, or `None` when no tokens
+    /// or writing time were measured.
+    #[must_use]
+    pub fn generation_tok_per_second(self) -> Option<f64> {
+        if self.generated_token_count == 0 || self.generation_elapsed_millis == 0 {
+            return None;
+        }
+        Some(
+            f64::from(self.generated_token_count)
+                / (self.generation_elapsed_millis as f64 / 1000.0),
+        )
+    }
+}
+
 /// One phase's work so far: tokens and the time they took.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct PhaseWork {

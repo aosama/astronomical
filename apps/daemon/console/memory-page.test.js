@@ -32,7 +32,8 @@ function streamingStatusDocument() {
         ready_model_size_bytes: 37.8 * GIGABYTE,
         machine_mlx_memory_ceiling_bytes: 48 * GIGABYTE,
         mlx_memory_ceiling_bytes: 10 * GIGABYTE,
-        serving_session: { average_generation_tok_per_second: 36.4 },
+        last_reply_generation_tok_per_second: 36.4,
+        serving_session: { average_generation_tok_per_second: 88.9 },
         mlx_memory_snapshot: {
             active_memory_bytes: 30 * GIGABYTE,
             mlx_buffer_cache_bytes: GIGABYTE,
@@ -66,11 +67,19 @@ test("should_state_the_model_the_limit_and_the_speed_in_the_headline", () => {
     assert.equal(presentation.modelLine, "sparse-122b");
 });
 
-test("should_leave_out_the_speed_before_the_first_reply", () => {
+test("should_leave_out_the_speed_before_the_loaded_models_first_reply_even_with_prior_session_speed", () => {
     const statusDocument = streamingStatusDocument();
-    statusDocument.serving_session = null;
+    statusDocument.last_reply_generation_tok_per_second = null;
 
     assert.equal(presentationFor(statusDocument, null).headline, "37.8 GB model, 10 GB limit");
+});
+
+test("should_ignore_zero_or_non_finite_last_reply_speed_values", () => {
+    for (const invalidSpeed of [0, -5, Number.NaN, Number.POSITIVE_INFINITY, "42"]) {
+        const statusDocument = streamingStatusDocument();
+        statusDocument.last_reply_generation_tok_per_second = invalidSpeed;
+        assert.equal(presentationFor(statusDocument, null).headline, "37.8 GB model, 10 GB limit");
+    }
 });
 
 test("should_report_the_three_plain_facts", () => {

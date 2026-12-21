@@ -33,6 +33,16 @@ function memoryPageLimitGigabytes(statusDocument) {
     return limitBytes > 0 ? Math.round(limitBytes / MEMORY_PAGE_BYTES_PER_GIGABYTE) : 0;
 }
 
+// Writing speed of the loaded model's own last finished reply, or 0 before
+// it has answered. Never falls back to serving_session's daemon-wide average,
+// which blends speeds from earlier models loaded in the same session (#3340).
+function memoryPageLastReplyTokensPerSecond(statusDocument) {
+    const tokensPerSecond = statusDocument?.last_reply_generation_tok_per_second;
+    return typeof tokensPerSecond === "number" && Number.isFinite(tokensPerSecond) && tokensPerSecond > 0
+        ? tokensPerSecond
+        : 0;
+}
+
 // The claim at the top, built only from what is known: a part with no
 // figure behind it is left out, never shown as zero. Without a model there is
 // no claim, and the page shows its invitation instead of a bare "8 GB limit".
@@ -43,7 +53,7 @@ function memoryPageHeadline(statusDocument) {
     if (limitGigabytes > 0) {
         headlineParts.push(limitGigabytes + " GB limit");
     }
-    const tokensPerSecond = statusDocument.serving_session?.average_generation_tok_per_second || 0;
+    const tokensPerSecond = memoryPageLastReplyTokensPerSecond(statusDocument);
     if (tokensPerSecond > 0) {
         headlineParts.push(Math.round(tokensPerSecond) + " tokens a second");
     }
