@@ -46,12 +46,11 @@
 
 #pragma clang loop unroll(full)
     for (short read_step = 0; read_step < max_radix / read_width; read_step++) {
-        short element_index = read_step * read_width * num_threads + thread_index * read_width;
-#pragma clang loop unroll(full)
-        for (short lane = 0; lane < read_width; lane++) {
-            block_values[element_index + lane] =
-                float(activations[block_offset + element_index + lane]) * signs[sign_offset + element_index + lane];
-        }
+        const short element_index = read_step * read_width * num_threads + thread_index * read_width;
+        const vec<T, 4> activation_quad =
+            *(const device vec<T, 4>*)(activations + block_offset + element_index);
+        const float4 sign_quad = *(const device float4*)(signs + sign_offset + element_index);
+        *(threadgroup float4*)(block_values + element_index) = float4(activation_quad) * sign_quad;
     }
 
     threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -59,9 +58,8 @@
 
 #pragma clang loop unroll(full)
     for (short read_step = 0; read_step < max_radix / read_width; read_step++) {
-        short element_index = read_step * read_width * num_threads + thread_index * read_width;
-#pragma clang loop unroll(full)
-        for (short lane = 0; lane < read_width; lane++) {
-            rotated[block_offset + element_index + lane] = T(block_values[element_index + lane] * SIGNED_ROTATION_SCALE);
-        }
+        const short element_index = read_step * read_width * num_threads + thread_index * read_width;
+        const float4 transformed_quad = *(const threadgroup float4*)(block_values + element_index);
+        *(device vec<T, 4>*)(rotated + block_offset + element_index) =
+            vec<T, 4>(transformed_quad * SIGNED_ROTATION_SCALE);
     }

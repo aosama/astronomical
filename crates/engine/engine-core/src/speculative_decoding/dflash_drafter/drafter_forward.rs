@@ -2,7 +2,7 @@
 //! through every layer beside the fused target context, and the rows after the
 //! anchor come out normalized, ready for the target's head.
 
-use mlx_bridge::{MlxArray, MlxDtype};
+use mlx_bridge::{MlxArray, MlxCompiledSwiGlu, MlxDtype};
 use model_primitives::grouped_dynamic_convolution::GroupedDynamicConvolutionKernel;
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
@@ -125,6 +125,7 @@ fn run_drafter_pass(
             runtime,
             layer,
             inputs.convolution_kernel,
+            &inputs.weights.compiled_swiglu,
             attention_inputs,
             &block_rows,
         )?;
@@ -224,6 +225,7 @@ fn drafter_layer(
     runtime: &MlxRuntime,
     layer: &DrafterLayerWeights,
     convolution_kernel: Option<&GroupedDynamicConvolutionKernel>,
+    compiled_swiglu: &MlxCompiledSwiGlu,
     attention_inputs: LayerAttentionInputs<'_>,
     layer_input: &MlxArray,
 ) -> Result<MlxArray, MlxRuntimeError> {
@@ -233,10 +235,17 @@ fn drafter_layer(
             layer,
             convolutions,
             convolution_kernel,
+            compiled_swiglu,
             attention_inputs,
             layer_input,
         ),
-        None => plain_drafter_layer(runtime, layer, attention_inputs, layer_input),
+        None => plain_drafter_layer(
+            runtime,
+            layer,
+            compiled_swiglu,
+            attention_inputs,
+            layer_input,
+        ),
     }
 }
 
@@ -244,6 +253,7 @@ fn drafter_layer(
 fn plain_drafter_layer(
     runtime: &MlxRuntime,
     layer: &DrafterLayerWeights,
+    compiled_swiglu: &MlxCompiledSwiGlu,
     attention_inputs: LayerAttentionInputs<'_>,
     layer_input: &MlxArray,
 ) -> Result<MlxArray, MlxRuntimeError> {
@@ -256,7 +266,10 @@ fn plain_drafter_layer(
         &layer.post_attention_normalization,
         epsilon,
     )?;
-    Ok(runtime.add(&after_attention, &swiglu(runtime, layer, &mlp_input)?)?)
+    Ok(runtime.add(
+        &after_attention,
+        &swiglu(runtime, layer, compiled_swiglu, &mlp_input)?,
+    )?)
 }
 
 /// DFlash2: convolution, attention, convolution around the first residual;
@@ -266,6 +279,7 @@ fn convolved_drafter_layer(
     layer: &DrafterLayerWeights,
     convolutions: &LayerConvolutionWeights,
     convolution_kernel: Option<&GroupedDynamicConvolutionKernel>,
+    compiled_swiglu: &MlxCompiledSwiGlu,
     attention_inputs: LayerAttentionInputs<'_>,
     layer_input: &MlxArray,
 ) -> Result<MlxArray, MlxRuntimeError> {
@@ -302,7 +316,7 @@ fn convolved_drafter_layer(
             epsilon,
         )?,
     )?;
-    let mlp_output = swiglu(runtime, layer, &mlp_input.convolved_rows)?;
+    let mlp_output = swiglu(runtime, layer, compiled_swiglu, &mlp_input.convolved_rows)?;
     Ok(runtime.add(
         &after_attention,
         &convolve_sublayer_output(
@@ -338,11 +352,11 @@ fn attend(
 fn swiglu(
     runtime: &MlxRuntime,
     layer: &DrafterLayerWeights,
+    compiled_swiglu: &MlxCompiledSwiGlu,
     rows: &MlxArray,
 ) -> Result<MlxArray, MlxRuntimeError> {
     let (gate_raw, up) = project_gate_and_up(runtime, layer, rows)?;
-    let gate = runtime.silu(&gate_raw)?;
-    let gated = runtime.multiply(&gate, &up)?;
+    let gated = runtime.apply_compiled_swiglu(compiled_swiglu, &gate_raw, &up)?;
     layer.down_projection.forward(runtime, &gated)
 }
 

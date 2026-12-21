@@ -221,6 +221,22 @@ async fn should_match_composed_tree_prework_bit_for_bit_at_sixteen_rows_far_from
 }
 
 #[tokio::test]
+async fn should_match_composed_tree_prework_and_one_row_decode_bit_for_bit_in_float16() {
+    timeout(TEST_TIMEOUT, async {
+        let parent_rows: Vec<Option<usize>> = (0..16)
+            .map(|row| if row == 0 { None } else { Some((row - 1) / 2) })
+            .collect();
+        verify_tree_parity_with_dtype(&[None, Some(0), Some(0), Some(1)], 1.5, MlxDtype::Float16)
+            .await;
+        for magnitude in [0.05_f32, 0.5, 3.0, 20.0] {
+            verify_tree_parity_with_dtype(&parent_rows, magnitude, MlxDtype::Float16).await;
+        }
+    })
+    .await
+    .expect("float16 tree prework parity must complete within 115 seconds");
+}
+
+#[tokio::test]
 async fn should_pass_the_load_time_capability_probe_on_the_gpu() {
     let (runtime, _graphs, _tree_kernel, _decode_kernel) = prepare_runtime_and_kernels().await;
     GdnTreePreworkProbe::new(&runtime)
@@ -232,13 +248,15 @@ async fn should_pass_the_load_time_capability_probe_on_the_gpu() {
 async fn should_enforce_eligibility_boundaries_for_row_counts_dtypes_and_geometry() {
     let (_runtime, _graphs, tree_kernel, _decode_kernel) = prepare_runtime_and_kernels().await;
     for accepted_row_count in [1, 4, MAX_SUPPORTED_TREE_ROWS] {
-        assert!(is_gdn_tree_prework_eligible(
-            Some(&tree_kernel),
-            accepted_row_count,
-            MlxDtype::BFloat16,
-            HEAD_DIMENSION,
-            CONVOLUTION_WINDOW,
-        ));
+        for accepted_dtype in [MlxDtype::BFloat16, MlxDtype::Float16] {
+            assert!(is_gdn_tree_prework_eligible(
+                Some(&tree_kernel),
+                accepted_row_count,
+                accepted_dtype,
+                HEAD_DIMENSION,
+                CONVOLUTION_WINDOW,
+            ));
+        }
     }
     for (row_count, dtype, head_dimension, window_width) in [
         (0, MlxDtype::BFloat16, HEAD_DIMENSION, CONVOLUTION_WINDOW),
@@ -248,7 +266,7 @@ async fn should_enforce_eligibility_boundaries_for_row_counts_dtypes_and_geometr
             HEAD_DIMENSION,
             CONVOLUTION_WINDOW,
         ),
-        (4, MlxDtype::Float16, HEAD_DIMENSION, CONVOLUTION_WINDOW),
+        (4, MlxDtype::Float32, HEAD_DIMENSION, CONVOLUTION_WINDOW),
         (4, MlxDtype::BFloat16, 64, CONVOLUTION_WINDOW),
         (4, MlxDtype::BFloat16, HEAD_DIMENSION, 3),
     ] {
@@ -339,35 +357,62 @@ async fn should_reject_malformed_convolution_windows_and_mismatched_scale_dtypes
 }
 
 async fn verify_tree_parity(parent_rows: &[Option<usize>], magnitude: f32) {
-    let (runtime, graphs, tree_kernel, decode_kernel) = prepare_runtime_and_kernels().await;
+    verify_tree_parity_with_dtype(parent_rows, magnitude, MlxDtype::BFloat16).await;
+}
+
+struct TreeParityArrays {
+    mixed: MlxArray,
+    state: MlxArray,
+    weight: MlxArray,
+    windows: MlxArray,
+    query_scale: MlxArray,
+    key_scale: MlxArray,
+}
+
+fn build_tree_parity_arrays(
+    runtime: &MlxRuntime,
+    parent_rows: &[Option<usize>],
+    magnitude: f32,
+    dtype: MlxDtype,
+) -> TreeParityArrays {
     let row_count = parent_rows.len() as i32;
     let mut random_generator_state =
         0x2545_F491_4F6C_DD1D_u64 ^ (row_count as u64).wrapping_mul(0x9E37_79B9);
-    let mixed = swept_bf16(
-        &runtime,
-        &mut random_generator_state,
-        &[1, row_count, CONVOLUTION_DIMENSION],
-        magnitude,
-    );
-    let state = swept_bf16(
-        &runtime,
-        &mut random_generator_state,
+    let mut swept = SweptInputs {
+        runtime,
+        generator_state: &mut random_generator_state,
+    };
+    let mixed = swept.typed_array(&[1, row_count, CONVOLUTION_DIMENSION], magnitude, dtype);
+    let state = swept.typed_array(
         &[1, KEPT_STATE_ROW_COUNT, CONVOLUTION_DIMENSION],
         magnitude,
+        dtype,
     );
-    let weight = swept_bf16(
-        &runtime,
-        &mut random_generator_state,
-        &[CONVOLUTION_DIMENSION, CONVOLUTION_WINDOW, 1],
-        1.0,
-    );
+    let weight = swept.typed_array(&[CONVOLUTION_DIMENSION, CONVOLUTION_WINDOW, 1], 1.0, dtype);
     let window_indices = build_window_sources(parent_rows);
     let windows = runtime
         .array_from_i32(&window_indices, &[window_indices.len() as i32])
         .expect("windows upload");
-    let query_scale = scale_array(&runtime, HEAD_DIMENSION as f32, MlxDtype::BFloat16);
-    let key_scale = scale_array(&runtime, (HEAD_DIMENSION as f32).sqrt(), MlxDtype::BFloat16);
+    let query_scale = scale_array(runtime, HEAD_DIMENSION as f32, dtype);
+    let key_scale = scale_array(runtime, (HEAD_DIMENSION as f32).sqrt(), dtype);
+    TreeParityArrays {
+        mixed,
+        state,
+        weight,
+        windows,
+        query_scale,
+        key_scale,
+    }
+}
 
+async fn verify_tree_parity_with_dtype(
+    parent_rows: &[Option<usize>],
+    magnitude: f32,
+    dtype: MlxDtype,
+) {
+    let (runtime, graphs, tree_kernel, decode_kernel) = prepare_runtime_and_kernels().await;
+    let row_count = parent_rows.len() as i32;
+    let arrays = build_tree_parity_arrays(&runtime, parent_rows, magnitude, dtype);
     let fused = qwen3_5_gdn_tree_prework(
         &runtime,
         &tree_kernel,
@@ -375,26 +420,25 @@ async fn verify_tree_parity(parent_rows: &[Option<usize>], magnitude: f32) {
             key_head_count: KEY_HEAD_COUNT,
             value_head_count: VALUE_HEAD_COUNT,
             head_dimension: HEAD_DIMENSION,
-            mixed_queries_keys_values: &mixed,
-            convolution_state: &state,
-            convolution_weight: &weight,
-            convolution_windows: &windows,
-            query_scale: &query_scale,
-            key_scale: &key_scale,
+            mixed_queries_keys_values: &arrays.mixed,
+            convolution_state: &arrays.state,
+            convolution_weight: &arrays.weight,
+            convolution_windows: &arrays.windows,
+            query_scale: &arrays.query_scale,
+            key_scale: &arrays.key_scale,
         },
     )
     .expect("fused tree prework succeeds");
-
     let (composed_queries, composed_keys, composed_values) = composed_tree_reference(
         &runtime,
         &graphs,
         row_count,
-        &mixed,
-        &state,
-        &weight,
-        &windows,
-        &query_scale,
-        &key_scale,
+        &arrays.mixed,
+        &arrays.state,
+        &arrays.weight,
+        &arrays.windows,
+        &arrays.query_scale,
+        &arrays.key_scale,
     );
     assert_bitwise_equal(
         &runtime,
@@ -404,17 +448,16 @@ async fn verify_tree_parity(parent_rows: &[Option<usize>], magnitude: f32) {
     );
     assert_bitwise_equal(&runtime, &fused.keys, &composed_keys, "composed keys");
     assert_bitwise_equal(&runtime, &fused.values, &composed_values, "composed values");
-
     if row_count <= 8 {
         verify_against_one_row_decode(
             &runtime,
             &decode_kernel,
             parent_rows,
-            &mixed,
-            &state,
-            &weight,
-            &query_scale,
-            &key_scale,
+            &arrays.mixed,
+            &arrays.state,
+            &arrays.weight,
+            &arrays.query_scale,
+            &arrays.key_scale,
             &fused,
         );
     }
@@ -641,9 +684,9 @@ fn swept_bf16(
     shape: &[i32],
     magnitude: f32,
 ) -> MlxArray {
-    let mut swept = SweptInputs {
+    SweptInputs {
         runtime,
         generator_state: random_generator_state,
-    };
-    swept.array(shape, magnitude)
+    }
+    .array(shape, magnitude)
 }

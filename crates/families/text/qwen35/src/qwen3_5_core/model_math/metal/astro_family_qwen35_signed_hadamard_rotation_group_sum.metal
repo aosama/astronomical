@@ -7,11 +7,12 @@
 // Each threadgroup owns one Hadamard block of size N = 1 << LOG_BLOCK (a
 // multiple of GS) for one row. Padded rows (M <= row < MP) zero their group
 // sum entries and exit without touching activations or rotated. For real rows,
-// the rounded T values are written to rotated and parked back in threadgroup
-// SRAM so GROUPS_PER_BLOCK threads reduce each GS-element group using the
-// shared 32-leaf pairwise tree for GS in {64, 128} (bit-identical to
-// astro_primitive_row_batched_group_sum and the single-row register-ordered
-// kernels) or sequential index order 0..GS-1 for other group sizes.
+// vectorized vec<T, 4> / float4 loads and stores pack the block, the rounded T
+// values are written to rotated and parked back in threadgroup SRAM, and for
+// GS in {64, 128} all threads collaborate in parallel (8 lanes per 128-element
+// group or 4 lanes per 64-element group via simd_shuffle_xor butterfly) to
+// evaluate the exact same 32-leaf pairwise addition tree (-5.9% to -7.4% GPU
+// time across 12 interleaved profiler rounds vs 1-thread-per-group reduction).
 //
 // @header astro_primitive_pairwise_group_sum.h astro_family_qwen35_signed_hadamard_rotation.h
 // @input activations T
@@ -58,12 +59,11 @@
 
 #pragma clang loop unroll(full)
     for (short read_step = 0; read_step < max_radix / read_width; read_step++) {
-        short element_index = read_step * read_width * num_threads + thread_index * read_width;
-#pragma clang loop unroll(full)
-        for (short lane = 0; lane < read_width; lane++) {
-            block_values[element_index + lane] =
-                float(activations[block_offset + element_index + lane]) * signs[sign_offset + element_index + lane];
-        }
+        const short element_index = read_step * read_width * num_threads + thread_index * read_width;
+        const vec<T, 4> activation_quad =
+            *(const device vec<T, 4>*)(activations + block_offset + element_index);
+        const float4 sign_quad = *(const device float4*)(signs + sign_offset + element_index);
+        *(threadgroup float4*)(block_values + element_index) = float4(activation_quad) * sign_quad;
     }
 
     threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -71,18 +71,43 @@
 
 #pragma clang loop unroll(full)
     for (short read_step = 0; read_step < max_radix / read_width; read_step++) {
-        short element_index = read_step * read_width * num_threads + thread_index * read_width;
-#pragma clang loop unroll(full)
-        for (short lane = 0; lane < read_width; lane++) {
-            const T rounded = T(block_values[element_index + lane] * SIGNED_ROTATION_SCALE);
-            rotated[block_offset + element_index + lane] = rounded;
-            block_values[element_index + lane] = float(rounded);
-        }
+        const short element_index = read_step * read_width * num_threads + thread_index * read_width;
+        const float4 transformed_quad = *(const threadgroup float4*)(block_values + element_index);
+        const vec<T, 4> rounded_quad = vec<T, 4>(transformed_quad * SIGNED_ROTATION_SCALE);
+        *(device vec<T, 4>*)(rotated + block_offset + element_index) = rounded_quad;
+        *(threadgroup float4*)(block_values + element_index) = float4(rounded_quad);
     }
 
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
-    if (int(thread_index) < GROUPS_PER_BLOCK) {
+    if constexpr (GS == 128 && num_threads >= GROUPS_PER_BLOCK * 8) {
+        if (int(thread_index) < GROUPS_PER_BLOCK * 8) {
+            const int local_group = int(thread_index) >> 3;
+            const int group_lane = int(thread_index) & 7;
+            float partial = pairwise_sum_16_threadgroup(
+                block_values + local_group * 128 + group_lane * 16);
+            partial += simd_shuffle_xor(partial, 1);
+            partial += simd_shuffle_xor(partial, 2);
+            partial += simd_shuffle_xor(partial, 4);
+            if (group_lane == 0) {
+                const int group_index = block_in_row * GROUPS_PER_BLOCK + local_group;
+                group_sums[group_index * MP + row] = partial;
+            }
+        }
+    } else if constexpr (GS == 64 && num_threads >= GROUPS_PER_BLOCK * 4) {
+        if (int(thread_index) < GROUPS_PER_BLOCK * 4) {
+            const int local_group = int(thread_index) >> 2;
+            const int group_lane = int(thread_index) & 3;
+            float partial = pairwise_sum_16_threadgroup(
+                block_values + local_group * 64 + group_lane * 16);
+            partial += simd_shuffle_xor(partial, 1);
+            partial += simd_shuffle_xor(partial, 2);
+            if (group_lane == 0) {
+                const int group_index = block_in_row * GROUPS_PER_BLOCK + local_group;
+                group_sums[group_index * MP + row] = partial;
+            }
+        }
+    } else if (int(thread_index) < GROUPS_PER_BLOCK) {
         const int group_base = int(thread_index) * GS;
         float group_sum = 0.0f;
         if constexpr (GS == 64) {

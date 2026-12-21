@@ -16,6 +16,8 @@
 //! once, and replaces the original constituent handles with
 //! `Qwen3_5ProjectionStorage::FusedIntoParent` so peak memory stays unchanged.
 
+use std::rc::Rc;
+
 use mlx_bridge::{MlxArray, MlxDtype};
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
@@ -23,7 +25,10 @@ use super::decoder_layer_weights::{
     Qwen3_5AffineWeights, Qwen3_5AttentionWeights, Qwen3_5DecoderFeedForwardWeights,
     Qwen3_5DecoderLayerWeights, Qwen3_5FullAttentionWeights, Qwen3_5LinearAttentionWeights,
 };
-use super::dense_projection::{Qwen3_5DenseProjection, Qwen3_5ProjectionStorage};
+use super::dense_projection::{
+    HadamardRotatedWeights, Qwen3_5DenseProjection, Qwen3_5ProjectionStorage,
+};
+use super::hadamard_rotation::HadamardRotation;
 use crate::qwen3_5_core::dense::mlp::Qwen3_5DenseMlpWeights;
 use crate::qwen4_exp::hyper_connection::HyperConnectionWeights;
 
@@ -35,10 +40,15 @@ pub struct FusedDownAndWriteBack {
     pub write_back_width: i32,
 }
 
-/// Concatenated `[in_proj_qkv; in_proj_z; in_proj_b; in_proj_a]` projection.
+/// Concatenated `[in_proj_qkv; in_proj_z; in_proj_b; in_proj_a]` projection,
+/// or split `[in_proj_qkv; in_proj_z]` paired with `combined_rates` holding
+/// `[in_proj_b; in_proj_a]` when the two pairs differ in quantization or
+/// Hadamard rotation (for example, 2-bit rotated `qkv`/`z` beside unquantized
+/// float16 `b`/`a` on folded ternary models).
 #[derive(Debug)]
 pub struct FusedLinearAttentionInputs {
     pub combined: Qwen3_5DenseProjection,
+    pub combined_rates: Option<Qwen3_5DenseProjection>,
     pub qkv_width: i32,
     pub output_gate_width: i32,
     pub update_rate_width: i32,
@@ -94,34 +104,91 @@ impl FusedProjectionCounts {
     }
 }
 
-/// Concatenates two or more bound dense projections along output axis 0 when
-/// every projection shares the same quantization layout and input width.
-/// Returns `Ok(None)` when any projection is converted, rotated, codebook-backed,
-/// already fused, or differs in quantization parameters or input width.
+/// Concatenates two or more bound or Hadamard-rotated dense projections along
+/// output axis 0 when every projection shares the same quantization layout,
+/// input width, and (when rotated) identical `Rc<HadamardRotation>`.
+/// Returns `Ok(None)` when any projection is already register-ordered,
+/// codebook-backed, already fused, mixes rotated and unrotated storage, or
+/// differs in quantization parameters, rotation, or input width.
 pub fn concatenate_bound_projections(
     runtime: &MlxRuntime,
     fused_module_name: &str,
     projections: &[&Qwen3_5DenseProjection],
 ) -> Result<Option<(Qwen3_5DenseProjection, Vec<i32>, u64)>, MlxRuntimeError> {
-    if projections.len() < 2 {
+    let Some((bound_weights, shared_rotation)) = extract_matching_affine_weights(projections)
+    else {
         return Ok(None);
-    }
-    let mut bound_weights = Vec::with_capacity(projections.len());
-    for projection in projections {
-        let Some(bound) = projection.bound() else {
-            return Ok(None);
-        };
-        bound_weights.push(bound);
-    }
-    match bound_weights[0] {
+    };
+    let fused_result = match bound_weights[0] {
         Qwen3_5AffineWeights::Quantized { .. } => {
-            concatenate_quantized_weights(runtime, fused_module_name, &bound_weights)
+            concatenate_quantized_weights(runtime, fused_module_name, &bound_weights)?
         }
         Qwen3_5AffineWeights::Unquantized { .. } => {
-            concatenate_unquantized_weights(runtime, fused_module_name, &bound_weights)
+            concatenate_unquantized_weights(runtime, fused_module_name, &bound_weights)?
         }
-        Qwen3_5AffineWeights::Jangtq2Codebook { .. } => Ok(None),
+        Qwen3_5AffineWeights::Jangtq2Codebook { .. } => None,
+    };
+    Ok(
+        fused_result.map(|(fused_projection, widths, added_padding_bytes)| {
+            let wrapped_projection = wrap_with_shared_rotation(fused_projection, shared_rotation);
+            (wrapped_projection, widths, added_padding_bytes)
+        }),
+    )
+}
+
+fn extract_matching_affine_weights<'weights>(
+    projections: &[&'weights Qwen3_5DenseProjection],
+) -> Option<(
+    Vec<&'weights Qwen3_5AffineWeights>,
+    Option<Rc<HadamardRotation>>,
+)> {
+    if projections.len() < 2 {
+        return None;
     }
+    let mut bound_weights = Vec::with_capacity(projections.len());
+    match &projections[0].storage {
+        Qwen3_5ProjectionStorage::Bound(first_weights) => {
+            bound_weights.push(first_weights);
+            for projection in &projections[1..] {
+                bound_weights.push(projection.bound()?);
+            }
+            Some((bound_weights, None))
+        }
+        Qwen3_5ProjectionStorage::HadamardRotated(first_rotated) => {
+            bound_weights.push(&first_rotated.weights);
+            for projection in &projections[1..] {
+                let Qwen3_5ProjectionStorage::HadamardRotated(rotated) = &projection.storage else {
+                    return None;
+                };
+                // Pointer equality guarantees identical sign vector and block
+                // size without a GPU readback; FoldedTernaryRotations shares
+                // one Rc<HadamardRotation> across every projection of a width.
+                if !Rc::ptr_eq(&rotated.rotation, &first_rotated.rotation) {
+                    return None;
+                }
+                bound_weights.push(&rotated.weights);
+            }
+            Some((bound_weights, Some(Rc::clone(&first_rotated.rotation))))
+        }
+        Qwen3_5ProjectionStorage::RegisterOrdered(_)
+        | Qwen3_5ProjectionStorage::HadamardRotatedRegisterOrdered(_)
+        | Qwen3_5ProjectionStorage::FusedIntoParent => None,
+    }
+}
+
+fn wrap_with_shared_rotation(
+    mut projection: Qwen3_5DenseProjection,
+    shared_rotation: Option<Rc<HadamardRotation>>,
+) -> Qwen3_5DenseProjection {
+    let Some(rotation) = shared_rotation else {
+        return projection;
+    };
+    let Qwen3_5ProjectionStorage::Bound(weights) = projection.storage else {
+        return projection;
+    };
+    projection.storage =
+        Qwen3_5ProjectionStorage::HadamardRotated(HadamardRotatedWeights { weights, rotation });
+    projection
 }
 
 struct MatchingQuantizedParts<'weights> {
@@ -422,7 +489,7 @@ fn fuse_linear_attention_inputs(
         "{}+z+b+a",
         linear.input_queries_keys_values_projection.module_name
     );
-    let Some((combined, widths, added_padding_bytes)) = concatenate_bound_projections(
+    if let Some((combined, widths, added_padding_bytes)) = concatenate_bound_projections(
         runtime,
         &fused_name,
         &[
@@ -431,22 +498,71 @@ fn fuse_linear_attention_inputs(
             &linear.update_rate_projection,
             &linear.decay_interval_projection,
         ],
+    )? {
+        mark_linear_attention_inputs_fused(linear);
+        linear.fused_input_projections = Some(FusedLinearAttentionInputs {
+            combined,
+            combined_rates: None,
+            qkv_width: widths[0],
+            output_gate_width: widths[1],
+            update_rate_width: widths[2],
+            decay_interval_width: widths[3],
+        });
+        return Ok(Some(added_padding_bytes));
+    }
+    fuse_split_linear_attention_inputs(runtime, linear)
+}
+
+fn fuse_split_linear_attention_inputs(
+    runtime: &MlxRuntime,
+    linear: &mut Qwen3_5LinearAttentionWeights,
+) -> Result<Option<u64>, MlxRuntimeError> {
+    let qkv_gate_name = format!(
+        "{}+z",
+        linear.input_queries_keys_values_projection.module_name
+    );
+    let Some((combined, qkv_gate_widths, qkv_gate_padding_bytes)) = concatenate_bound_projections(
+        runtime,
+        &qkv_gate_name,
+        &[
+            &linear.input_queries_keys_values_projection,
+            &linear.output_gate_projection,
+        ],
     )?
     else {
         return Ok(None);
     };
+    let rates_name = format!("{}+a", linear.update_rate_projection.module_name);
+    let Some((combined_rates, rate_widths, rate_padding_bytes)) = concatenate_bound_projections(
+        runtime,
+        &rates_name,
+        &[
+            &linear.update_rate_projection,
+            &linear.decay_interval_projection,
+        ],
+    )?
+    else {
+        return Ok(None);
+    };
+    mark_linear_attention_inputs_fused(linear);
+    linear.fused_input_projections = Some(FusedLinearAttentionInputs {
+        combined,
+        combined_rates: Some(combined_rates),
+        qkv_width: qkv_gate_widths[0],
+        output_gate_width: qkv_gate_widths[1],
+        update_rate_width: rate_widths[0],
+        decay_interval_width: rate_widths[1],
+    });
+    Ok(Some(
+        qkv_gate_padding_bytes.saturating_add(rate_padding_bytes),
+    ))
+}
+
+fn mark_linear_attention_inputs_fused(linear: &mut Qwen3_5LinearAttentionWeights) {
     linear.input_queries_keys_values_projection.storage = Qwen3_5ProjectionStorage::FusedIntoParent;
     linear.output_gate_projection.storage = Qwen3_5ProjectionStorage::FusedIntoParent;
     linear.update_rate_projection.storage = Qwen3_5ProjectionStorage::FusedIntoParent;
     linear.decay_interval_projection.storage = Qwen3_5ProjectionStorage::FusedIntoParent;
-    linear.fused_input_projections = Some(FusedLinearAttentionInputs {
-        combined,
-        qkv_width: widths[0],
-        output_gate_width: widths[1],
-        update_rate_width: widths[2],
-        decay_interval_width: widths[3],
-    });
-    Ok(Some(added_padding_bytes))
 }
 
 fn fuse_full_attention_qkv(

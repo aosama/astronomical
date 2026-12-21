@@ -407,6 +407,9 @@ pub(crate) fn layer_projections<'layer>(
             ];
             if let Some(fused) = &mut linear.fused_input_projections {
                 list.push(&mut fused.combined);
+                if let Some(combined_rates) = &mut fused.combined_rates {
+                    list.push(combined_rates);
+                }
             }
             list
         }
@@ -439,6 +442,14 @@ pub(crate) fn layer_projections<'layer>(
 /// including Hadamard-rotated folded ternary projections: 1 when converted,
 /// 0 when left as it was. A projection narrower than a 32-column tile, such
 /// as the 27B's 48-wide DeltaNet gates, converts padded with zero columns.
+pub(crate) fn convert_projection_to_register_order(
+    runtime: &runtime_integration::MlxRuntime,
+    kernels: &RowBatchedMatmulKernels,
+    projection: &mut Qwen3_5DenseProjection,
+) -> Result<usize, TextExecutionError> {
+    convert_one(runtime, kernels, projection)
+}
+
 fn extract_convertible_weights(
     storage: &Qwen3_5ProjectionStorage,
 ) -> Option<(

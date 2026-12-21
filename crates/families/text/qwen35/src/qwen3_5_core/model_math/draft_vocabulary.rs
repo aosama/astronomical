@@ -21,6 +21,7 @@
 //! its whole output head as before.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use engine_core::speculative_decoding::dflash_drafter::StaticShortlistLookup;
@@ -28,10 +29,12 @@ use mlx_bridge::MlxArray;
 use model_primitives::row_batched_matmul::{RegisterOrderedWeight, RowBatchedMatmulKernels};
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
+use crate::qwen3_5_core::model::register_ordered_projections::convert_projection_to_register_order;
 use crate::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5AffineWeights;
 use crate::qwen3_5_core::model_math::dense_projection::{
-    Qwen3_5DenseProjection, Qwen3_5ProjectionStorage,
+    HadamardRotatedWeights, Qwen3_5DenseProjection, Qwen3_5ProjectionStorage,
 };
+use crate::qwen3_5_core::model_math::hadamard_rotation::HadamardRotation;
 
 /// The ranked token strings, most frequent first.
 const RANKED_CODE_TOKENS_DOCUMENT: &str = include_str!(concat!(
@@ -139,11 +142,10 @@ pub fn expand_shortlist_with_bpe_base_tokens(
     token_ids
 }
 
-/// The rows of `output_head` for `token_ids`, gathered from either a bound
-/// affine head or a register-ordered head (converting the narrowed head back
-/// to register order when `register_ordered_kernels` is supplied so 15-row
-/// dense DFlash2 passes stay on the matrix-unit kernel); `None` for a rotated
-/// or codebook output head.
+/// The rows of `output_head` for `token_ids`, gathered from a bound,
+/// register-ordered, or Hadamard-rotated output head (converting narrowed
+/// 4-bit group-64 or 2-bit group-128 heads back to register order when
+/// `register_ordered_kernels` is supplied); `None` for a codebook output head.
 pub fn gather_draft_vocabulary(
     runtime: &MlxRuntime,
     output_head: &Qwen3_5DenseProjection,
@@ -169,7 +171,15 @@ pub fn gather_draft_vocabulary(
         return Ok(None);
     };
     if let Some(kernels) = register_ordered_kernels {
-        convert_narrowed_projection_to_register_order(runtime, kernels, &mut narrowed_projection)?;
+        // Only converts heads that are already 4-bit group-64 or 2-bit
+        // group-128 (`Ok(0)` leaves wider 6-bit/8-bit heads untouched, since
+        // requantizing them degraded drafter logit ranking and acceptance).
+        convert_projection_to_register_order(runtime, kernels, &mut narrowed_projection).map_err(
+            |conversion_error| MlxRuntimeError::RuntimeOperation {
+                operation: "convert draft vocabulary output head to register order",
+                description: conversion_error.to_string(),
+            },
+        )?;
     }
     let device_token_ids = runtime.array_from_u32(&token_ids, &[token_ids.len() as i32])?;
     let mut tracked_arrays = Vec::new();
@@ -204,33 +214,53 @@ fn gather_narrowed_projection(
 ) -> Result<Option<Qwen3_5DenseProjection>, MlxRuntimeError> {
     match &output_head.storage {
         Qwen3_5ProjectionStorage::Bound(bound_weights) => {
-            gather_from_bound(runtime, bound_weights, signed_token_ids)
+            gather_from_bound(runtime, bound_weights, signed_token_ids, None)
         }
         Qwen3_5ProjectionStorage::RegisterOrdered(converted) => {
-            let restored = converted
-                .restored_rows(runtime, signed_token_ids)
-                .map_err(restoration_failure)?;
-            Ok(Some(Qwen3_5DenseProjection::named(
-                DRAFT_OUTPUT_HEAD_MODULE_NAME,
-                Qwen3_5AffineWeights::Quantized {
-                    packed_weight: restored.packed_weight,
-                    quantization_scales: restored.scales,
-                    quantization_biases: restored.biases,
-                    quantization_bits: converted.format.bits(),
-                    quantization_group_size: converted.format.group_size(),
-                },
-            )))
+            gather_from_register_ordered(runtime, converted, signed_token_ids, None)
         }
-        Qwen3_5ProjectionStorage::HadamardRotated(_)
-        | Qwen3_5ProjectionStorage::HadamardRotatedRegisterOrdered(_)
-        | Qwen3_5ProjectionStorage::FusedIntoParent => Ok(None),
+        Qwen3_5ProjectionStorage::HadamardRotated(rotated) => gather_from_bound(
+            runtime,
+            &rotated.weights,
+            signed_token_ids,
+            Some(Rc::clone(&rotated.rotation)),
+        ),
+        Qwen3_5ProjectionStorage::HadamardRotatedRegisterOrdered(rotated) => {
+            gather_from_register_ordered(
+                runtime,
+                &rotated.weight,
+                signed_token_ids,
+                Some(Rc::clone(&rotated.rotation)),
+            )
+        }
+        Qwen3_5ProjectionStorage::FusedIntoParent => Ok(None),
     }
+}
+
+fn gather_from_register_ordered(
+    runtime: &MlxRuntime,
+    converted: &RegisterOrderedWeight,
+    signed_token_ids: &[i32],
+    rotation: Option<Rc<HadamardRotation>>,
+) -> Result<Option<Qwen3_5DenseProjection>, MlxRuntimeError> {
+    let restored = converted
+        .restored_rows(runtime, signed_token_ids)
+        .map_err(restoration_failure)?;
+    let gathered_weights = Qwen3_5AffineWeights::Quantized {
+        packed_weight: restored.packed_weight,
+        quantization_scales: restored.scales,
+        quantization_biases: restored.biases,
+        quantization_bits: converted.format.bits(),
+        quantization_group_size: converted.format.group_size(),
+    };
+    Ok(Some(wrap_draft_head_projection(gathered_weights, rotation)))
 }
 
 fn gather_from_bound(
     runtime: &MlxRuntime,
     bound_weights: &Qwen3_5AffineWeights,
     signed_token_ids: &[i32],
+    rotation: Option<Rc<HadamardRotation>>,
 ) -> Result<Option<Qwen3_5DenseProjection>, MlxRuntimeError> {
     let row_indices = runtime.array_from_i32(signed_token_ids, &[signed_token_ids.len() as i32])?;
     let gathered_weights = match bound_weights {
@@ -252,45 +282,23 @@ fn gather_from_bound(
         },
         Qwen3_5AffineWeights::Jangtq2Codebook { .. } => return Ok(None),
     };
-    Ok(Some(Qwen3_5DenseProjection::named(
-        DRAFT_OUTPUT_HEAD_MODULE_NAME,
-        gathered_weights,
-    )))
+    Ok(Some(wrap_draft_head_projection(gathered_weights, rotation)))
 }
 
-fn convert_narrowed_projection_to_register_order(
-    runtime: &MlxRuntime,
-    kernels: &RowBatchedMatmulKernels,
-    projection: &mut Qwen3_5DenseProjection,
-) -> Result<(), MlxRuntimeError> {
-    // Only convert heads that are already 4-bit group-64. Requantizing a wider
-    // 6-bit or 8-bit `lm_head` (such as Qwen 4 oQ4e's 6-bit head) down to 4-bit
-    // saved ~0.1 ms/round while degrading drafter logit ranking and dropping
-    // acceptance by ~0.7 tokens/round on 5,000-token code prompts.
-    let Some(Qwen3_5AffineWeights::Quantized {
-        packed_weight,
-        quantization_scales,
-        quantization_biases,
-        quantization_bits,
-        quantization_group_size,
-    }) = projection.bound()
-    else {
-        return Ok(());
-    };
-    if *quantization_bits == 4
-        && *quantization_group_size == 64
-        && let Ok(converted) = RegisterOrderedWeight::convert(
-            runtime,
-            kernels,
-            packed_weight,
-            quantization_scales,
-            quantization_biases,
-        )
-    {
-        runtime.evaluate_arrays(&[&converted.codes, &converted.scale_bias_words])?;
-        projection.storage = Qwen3_5ProjectionStorage::RegisterOrdered(converted);
+fn wrap_draft_head_projection(
+    weights: Qwen3_5AffineWeights,
+    rotation: Option<Rc<HadamardRotation>>,
+) -> Qwen3_5DenseProjection {
+    match rotation {
+        Some(rotation) => Qwen3_5DenseProjection {
+            module_name: DRAFT_OUTPUT_HEAD_MODULE_NAME.to_owned(),
+            storage: Qwen3_5ProjectionStorage::HadamardRotated(HadamardRotatedWeights {
+                weights,
+                rotation,
+            }),
+        },
+        None => Qwen3_5DenseProjection::named(DRAFT_OUTPUT_HEAD_MODULE_NAME, weights),
     }
-    Ok(())
 }
 
 fn restoration_failure(

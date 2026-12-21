@@ -156,12 +156,41 @@ pub fn register_ordered_slice_count(output_width: i32, input_width: i32) -> i32 
     input_slice_count(output_width, input_width)
 }
 
+/// Input slices measured fastest in `mlx-performance-profiler` (12 interleaved
+/// rounds over rotated weight copies) for fused 2-bit group-128 dense 27B
+/// shapes:
+/// - `34816x5120` (`[gate; up]`): `SK = 4` beat `SK = 1` by `-5.8%` (10/12 at
+///   M=16, 9/12 at M=8) while avoiding `SK = 8`'s higher threadgroup SRAM.
+/// - `16384x5120` (`[qkv; z]`): `SK = 5` beat `SK = 2` by `-5.5%` (10/12 at
+///   M=16, parity at M=8).
+/// - `14336x5120` (`[q; k; v]`): `SK = 2` beat `SK = 4` by `-2.8%` (12/12 at
+///   M=8, `-1.2%` at M=16).
+/// - `5120x6144` (`o_proj` / `out_proj`): `SK = 3` beat `SK = 4` by `-7.3%`
+///   at M=8 (12/12 rounds, 16 groups/slice with 4 KiB SRAM for higher TG
+///   occupancy) while staying at parity at M=16 (`1.91 vs 1.93 ms`) and M=1.
+/// - `248320x5120` (`lm_head`): `SK = 2` beat `SK = 1` by `-6.5%` at M=16 and
+///   `-6.9%` at M=8 (`SK >= 4` regressed `+20%..+70%`).
+///   (`5120x17408` stays at `SK = 8`, which beat `SK in {2, 4, 6, 12, 16}` by
+///   `+4.1%..+41.6%` across M=16, M=8, and M=1.)
+const MEASURED_SLICE_COUNTS_2BIT: [(i32, i32, i32); 5] = [
+    (34816, 5120, 4),
+    (16384, 5120, 5),
+    (14336, 5120, 2),
+    (5120, 6144, 3),
+    (248320, 5120, 2),
+];
+
+/// Minimum group count at which an unlisted wide 2-bit projection (such as a
+/// narrowed ~41K-row draft-vocabulary head) takes at least two slices so each
+/// threadgroup keeps two simdgroups in flight rather than dropping to `SK = 1`.
+const TWO_BIT_MINIMUM_TWO_SLICE_GROUPS: i32 = 16;
+
 /// The input slices a register-ordered weight of `format` and shape always
 /// takes. 2-bit group-128 has half as many groups per input width as 4-bit
-/// group-64, so `input_slice_count_for_group_size` already selects the fastest
-/// measured splits on M5 Pro across all seven dense 27B shapes (`17408x5120 -> 2`,
-/// `5120x17408 -> 8`, `10240x5120 -> 4`, `6144x5120 -> 4`, `5120x6144 -> 4`,
-/// `12288x5120 -> 4`, `1024x5120 -> 4`).
+/// group-64; listed fused 27B shapes use their profiler-measured splits, while
+/// other shapes fall back to `input_slice_count_for_group_size` (with at least
+/// `SK = 2` when `K / 128 >= 16` so wide output heads keep two simdgroups per
+/// threadgroup).
 pub fn register_ordered_slice_count_for_format(
     output_width: i32,
     input_width: i32,
@@ -172,7 +201,19 @@ pub fn register_ordered_slice_count_for_format(
             register_ordered_slice_count(output_width, input_width)
         }
         RegisterOrderedFormat::TwoBitGroup128 => {
-            input_slice_count_for_group_size(output_width, input_width, format.group_size())
+            for (measured_output, measured_input, slice_count) in MEASURED_SLICE_COUNTS_2BIT {
+                if measured_output == output_width && measured_input == input_width {
+                    return slice_count;
+                }
+            }
+            let base =
+                input_slice_count_for_group_size(output_width, input_width, format.group_size());
+            let group_count = input_width / format.group_size();
+            if base == 1 && group_count >= TWO_BIT_MINIMUM_TWO_SLICE_GROUPS {
+                2
+            } else {
+                base
+            }
         }
     }
 }

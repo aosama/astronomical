@@ -11,7 +11,7 @@ use runtime_integration::{MlxRuntime, MlxRuntimeError};
 use super::gated_delta_probes::{
     PREWORK_PROBE_HEAD_DIMENSION, PREWORK_PROBE_KEY_HEAD_COUNT, PREWORK_PROBE_RMS_NORM_EPSILON,
     PREWORK_PROBE_VALUE_HEAD_COUNT, PreworkProbeArrays, assert_probe_values_match, execution_error,
-    float32_values, prework_probe_arrays, split_and_normalize_prework_probe_heads,
+    float32_values, prework_probe_arrays_for_dtype, split_and_normalize_prework_probe_heads,
 };
 use super::{CustomMetalKernelFamily, CustomMetalKernelProbe, KernelCapabilityError};
 use crate::qwen3_5_core::model_math::gdn_tree_prework_kernel::{
@@ -61,41 +61,48 @@ impl CustomMetalKernelProbe for GdnTreePreworkProbe<'_> {
                     description: error.to_string(),
                 }
             })?;
-        let (probe_arrays, convolution_windows) =
-            build_tree_probe_arrays(self.runtime).map_err(execution_error)?;
-        let fused = qwen3_5_gdn_tree_prework(
-            self.runtime,
-            &kernel,
-            &GdnTreePreworkInputs {
-                key_head_count: PREWORK_PROBE_KEY_HEAD_COUNT,
-                value_head_count: PREWORK_PROBE_VALUE_HEAD_COUNT,
-                head_dimension: PREWORK_PROBE_HEAD_DIMENSION,
-                mixed_queries_keys_values: &probe_arrays.mixed_queries_keys_values,
-                convolution_state: &probe_arrays.convolution_state,
-                convolution_weight: &probe_arrays.convolution_weight,
-                convolution_windows: &convolution_windows,
-                query_scale: &probe_arrays.query_scale,
-                key_scale: &probe_arrays.key_scale,
-            },
-        )
-        .map_err(execution_error)?;
-        let (reference_queries, reference_keys, reference_values) =
-            composed_tree_probe_reference(self.runtime, &probe_arrays, &convolution_windows)
-                .map_err(execution_error)?;
-        for (probe_array, reference_array, description) in [
-            (
-                &fused.queries,
-                &reference_queries,
-                "tree prework normalized queries",
-            ),
-            (&fused.keys, &reference_keys, "tree prework normalized keys"),
-            (
-                &fused.values,
-                &reference_values,
-                "tree prework split values",
-            ),
-        ] {
-            assert_probe_bitwise_equal(self.runtime, probe_array, reference_array, description)?;
+        for dtype in [MlxDtype::BFloat16, MlxDtype::Float16] {
+            let (probe_arrays, convolution_windows) =
+                build_tree_probe_arrays(self.runtime, dtype).map_err(execution_error)?;
+            let fused = qwen3_5_gdn_tree_prework(
+                self.runtime,
+                &kernel,
+                &GdnTreePreworkInputs {
+                    key_head_count: PREWORK_PROBE_KEY_HEAD_COUNT,
+                    value_head_count: PREWORK_PROBE_VALUE_HEAD_COUNT,
+                    head_dimension: PREWORK_PROBE_HEAD_DIMENSION,
+                    mixed_queries_keys_values: &probe_arrays.mixed_queries_keys_values,
+                    convolution_state: &probe_arrays.convolution_state,
+                    convolution_weight: &probe_arrays.convolution_weight,
+                    convolution_windows: &convolution_windows,
+                    query_scale: &probe_arrays.query_scale,
+                    key_scale: &probe_arrays.key_scale,
+                },
+            )
+            .map_err(execution_error)?;
+            let (reference_queries, reference_keys, reference_values) =
+                composed_tree_probe_reference(self.runtime, &probe_arrays, &convolution_windows)
+                    .map_err(execution_error)?;
+            for (probe_array, reference_array, description) in [
+                (
+                    &fused.queries,
+                    &reference_queries,
+                    "tree prework normalized queries",
+                ),
+                (&fused.keys, &reference_keys, "tree prework normalized keys"),
+                (
+                    &fused.values,
+                    &reference_values,
+                    "tree prework split values",
+                ),
+            ] {
+                assert_probe_bitwise_equal(
+                    self.runtime,
+                    probe_array,
+                    reference_array,
+                    description,
+                )?;
+            }
         }
         Ok(())
     }
@@ -103,6 +110,7 @@ impl CustomMetalKernelProbe for GdnTreePreworkProbe<'_> {
 
 fn build_tree_probe_arrays(
     runtime: &MlxRuntime,
+    dtype: MlxDtype,
 ) -> Result<(PreworkProbeArrays, MlxArray), MlxRuntimeError> {
     let key_block = PREWORK_PROBE_KEY_HEAD_COUNT * PREWORK_PROBE_HEAD_DIMENSION;
     let convolution_dimension =
@@ -112,8 +120,8 @@ fn build_tree_probe_arrays(
         .collect::<Vec<_>>();
     let mixed_queries_keys_values = runtime
         .array_from_f32(&mixed_values, &[1, PROBE_ROW_COUNT, convolution_dimension])
-        .and_then(|array| runtime.astype(&array, MlxDtype::BFloat16))?;
-    let base_arrays = prework_probe_arrays(runtime)?;
+        .and_then(|array| runtime.astype(&array, dtype))?;
+    let base_arrays = prework_probe_arrays_for_dtype(runtime, dtype)?;
     let convolution_windows = runtime.array_from_i32(
         &PROBE_CONVOLUTION_WINDOWS,
         &[PROBE_CONVOLUTION_WINDOWS.len() as i32],

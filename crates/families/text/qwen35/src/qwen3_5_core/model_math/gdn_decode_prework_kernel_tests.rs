@@ -182,7 +182,7 @@ fn should_decline_decode_prework_eligibility_when_kernel_absent_or_parameters_ou
     assert!(!is_gdn_decode_prework_eligible(
         None,
         1,
-        MlxDtype::Float16,
+        MlxDtype::Float32,
         HEAD_DIMENSION,
     ));
     assert!(!is_gdn_decode_prework_eligible(

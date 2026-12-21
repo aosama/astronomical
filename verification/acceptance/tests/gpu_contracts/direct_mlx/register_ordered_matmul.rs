@@ -523,13 +523,29 @@ fn assert_two_bit_shape_parity(
         .expect("single row slices");
     let single_output =
         register_ordered_matmul(runtime, kernels, &single_row, &weight).expect("single row runs");
+    let prepared_single = ProjectionInput::prepare_for_format(
+        runtime,
+        kernels,
+        &single_row,
+        RegisterOrderedFormat::TwoBitGroup128,
+    )
+    .expect("2-bit single-row input prepares");
+    let precomputed_single_output =
+        register_ordered_projection(runtime, kernels, &prepared_single, &weight)
+            .expect("2-bit precomputed single row runs");
     let row_slice = runtime
         .slice(&own_output, &[3, 0], &[4, output_width], &[1, 1])
         .expect("batch row slices");
+    let expected_row_bits = bf16_bits(runtime, &row_slice);
     assert_eq!(
         bf16_bits(runtime, &single_output),
-        bf16_bits(runtime, &row_slice),
+        expected_row_bits,
         "2-bit row 3 must be bit-identical between 1-row and 16-row calls"
+    );
+    assert_eq!(
+        bf16_bits(runtime, &precomputed_single_output),
+        expected_row_bits,
+        "2-bit precomputed-XS 1-row kernel must be bit-identical to 16-row call"
     );
 }
 

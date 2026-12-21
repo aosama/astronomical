@@ -4,13 +4,9 @@ use super::base::Qwen3_5ModelBase;
 use crate::astro_decoder_state_cache::{ConvolutionState, GatedDeltaRecurrentState};
 use crate::performance_attribution::{PerformanceAttribution, PerformanceOperation};
 use crate::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5LinearAttentionWeights;
-use crate::qwen3_5_core::model_math::gated_delta_boundary_checkpoints;
 use crate::qwen3_5_core::model_math::gated_delta_inputs::GatedDeltaInputs;
-use crate::qwen3_5_core::model_math::gated_delta_sequence;
+use crate::qwen3_5_core::model_math::gated_delta_step::evaluate_linear_attention_section;
 pub(super) use crate::qwen3_5_core::model_math::gated_delta_step::normalize_linear_attention_convolution_weight;
-use crate::qwen3_5_core::model_math::gated_delta_step::{
-    evaluate_linear_attention_section, gated_delta_error,
-};
 use crate::qwen3_5_core::model_math::gdn_decode_prework_kernel::{
     is_gdn_decode_prework_eligible, qwen3_5_gdn_decode_prework,
 };
@@ -340,16 +336,36 @@ impl Qwen3_5ModelBase {
         let combined = self.quantized_linear(hidden_states, &fused.combined)?;
         let qkv_end = fused.qkv_width;
         let gate_end = qkv_end + fused.output_gate_width;
-        let update_end = gate_end + fused.update_rate_width;
-        let decay_end = update_end + fused.decay_interval_width;
         let mixed_queries_keys_values =
             tensor_slicing::slice_last_dimension(&self.runtime, &combined, 0, qkv_end)?;
         let output_gate =
             tensor_slicing::slice_last_dimension(&self.runtime, &combined, qkv_end, gate_end)?;
-        let update_logits =
-            tensor_slicing::slice_last_dimension(&self.runtime, &combined, gate_end, update_end)?;
-        let decay_inputs =
-            tensor_slicing::slice_last_dimension(&self.runtime, &combined, update_end, decay_end)?;
+        let (update_logits, decay_inputs) = if let Some(combined_rates) = &fused.combined_rates {
+            let rates = self.quantized_linear(hidden_states, combined_rates)?;
+            let update_end = fused.update_rate_width;
+            let decay_end = update_end + fused.decay_interval_width;
+            (
+                tensor_slicing::slice_last_dimension(&self.runtime, &rates, 0, update_end)?,
+                tensor_slicing::slice_last_dimension(&self.runtime, &rates, update_end, decay_end)?,
+            )
+        } else {
+            let update_end = gate_end + fused.update_rate_width;
+            let decay_end = update_end + fused.decay_interval_width;
+            (
+                tensor_slicing::slice_last_dimension(
+                    &self.runtime,
+                    &combined,
+                    gate_end,
+                    update_end,
+                )?,
+                tensor_slicing::slice_last_dimension(
+                    &self.runtime,
+                    &combined,
+                    update_end,
+                    decay_end,
+                )?,
+            )
+        };
         Ok(ProjectedLinearAttentionInputs {
             mixed_queries_keys_values,
             fused_combined_source: Some((combined, qkv_end)),
@@ -622,65 +638,5 @@ impl Qwen3_5ModelBase {
         )?;
         convolution_state.replace_state(fused.next_convolution_state)?;
         Ok((fused.queries, fused.keys, fused.values))
-    }
-
-    /// Runs the gated-delta recurrence: the checkpoint path snapshots
-    /// recurrent states at their intervals; the plain path runs the
-    /// sequence with capability-routed kernels.
-    fn run_recurrence_phase(
-        &self,
-        boundary_checkpoint_collector: Option<&AstroSsdPromptCacheBoundaryCheckpointCollector>,
-        inputs: &GatedDeltaInputs<'_>,
-        completed_prefill_chunk_tokens: Option<&[i32]>,
-    ) -> Result<(MlxArray, MlxArray, Vec<MlxArray>), TextExecutionError> {
-        match completed_prefill_chunk_tokens {
-            Some(completed_prefill_chunk_tokens) => {
-                let checkpoint_interval_token_count = boundary_checkpoint_collector
-                    .map(|collector| collector.checkpoint_interval_token_count())
-                    .ok_or_else(|| {
-                        gated_delta_error("gated-delta checkpoint collector disappeared")
-                    })?;
-                let checkpoint_result = gated_delta_boundary_checkpoints::qwen3_5_gated_delta_sequence_with_boundary_checkpoints(
-                    &self.runtime,
-                    self.gated_delta_checkpoint_kernel.as_ref(),
-                    inputs,
-                    completed_prefill_chunk_tokens,
-                    checkpoint_interval_token_count,
-                )?;
-                Ok((
-                    checkpoint_result.sequence_outputs,
-                    checkpoint_result.next_recurrent_state,
-                    checkpoint_result.recurrent_boundary_states,
-                ))
-            }
-            None => self.run_uncheckpointed_recurrence(inputs),
-        }
-    }
-
-    fn run_uncheckpointed_recurrence(
-        &self,
-        inputs: &GatedDeltaInputs<'_>,
-    ) -> Result<(MlxArray, MlxArray, Vec<MlxArray>), TextExecutionError> {
-        let chunkwise_result = match self
-            .optional_accelerators
-            .gated_delta_chunkwise_nax_kernels
-            .as_ref()
-        {
-            Some(chunkwise_kernels) => chunkwise_kernels.run_if_supported(
-                &self.runtime,
-                self.gated_delta_kernel.as_ref(),
-                inputs,
-            )?,
-            None => None,
-        };
-        let (recurrent_output, next_recurrent_state) = match chunkwise_result {
-            Some(output_pair) => output_pair,
-            None => gated_delta_sequence::qwen3_5_gated_delta_sequence(
-                &self.runtime,
-                self.gated_delta_kernel.as_ref(),
-                inputs,
-            )?,
-        };
-        Ok((recurrent_output, next_recurrent_state, Vec::new()))
     }
 }

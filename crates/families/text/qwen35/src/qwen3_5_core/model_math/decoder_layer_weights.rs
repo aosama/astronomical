@@ -332,6 +332,9 @@ impl Qwen3_5LinearAttentionWeights {
         arrays.push(&self.convolution_weight);
         if let Some(fused) = &self.fused_input_projections {
             fused.combined.append_array_references(arrays);
+            if let Some(combined_rates) = &fused.combined_rates {
+                combined_rates.append_array_references(arrays);
+            }
         } else {
             self.input_queries_keys_values_projection
                 .append_array_references(arrays);

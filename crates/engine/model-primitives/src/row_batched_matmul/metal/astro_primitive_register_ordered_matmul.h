@@ -49,6 +49,15 @@ inline OneRowRegisterGroupLoad fetch_one_row_register_group_2bit(
           simd_pairwise_group_sum_128(input_row + (size_t)group * 128, lane)};
 }
 
+inline OneRowRegisterGroupLoad fetch_one_row_precomputed_register_group(
+    const device uint4* lane_codes, const device uint4* pair_quads, const device float* row_sums,
+    int group, int output_width, int column, int row_stride) {
+  return {lane_codes[(size_t)group * 64], lane_codes[(size_t)group * 64 + 32],
+          pair_quads[((size_t)group * output_width + column) / 4],
+          pair_quads[((size_t)group * output_width + column + 16) / 4],
+          row_sums[group * row_stride]};
+}
+
 // Unpacks one lane's uint4 of 64 two-bit codes (four 8-column quadrants, 16
 // codes per word) into the 32 half2 pairs a matmul2d(16, 32, 64) right-input
 // cooperative tensor expects. Placing a 2-bit code c at bit positions 0, 2, 4,

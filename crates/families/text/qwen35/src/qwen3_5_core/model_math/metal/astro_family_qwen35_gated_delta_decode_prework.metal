@@ -47,6 +47,8 @@
 // @template TILE_ROWS int
 // @define RMS_NORM_EPSILON
 // @compile-with T=bfloat16_t HK=16 HV=48 DK=128 DV=128 NKEEP=3 C=10240 TILE_ROWS=1 RMS_NORM_EPSILON=9.999999975e-7f
+// @compile-with T=float16_t HK=16 HV=48 DK=128 DV=128 NKEEP=3 C=10240 TILE_ROWS=1 RMS_NORM_EPSILON=9.999999975e-7f
+// @compile-with T=float16_t HK=16 HV=48 DK=128 DV=128 NKEEP=3 C=10240 TILE_ROWS=32 RMS_NORM_EPSILON=9.999999975e-7f
 // @compile-with T=bfloat16_t HK=16 HV=32 DK=128 DV=128 NKEEP=3 C=8192 TILE_ROWS=32 RMS_NORM_EPSILON=9.999999975e-7f
 // @compile-with T=bfloat16_t HK=1 HV=2 DK=128 DV=128 NKEEP=3 C=512 TILE_ROWS=1 RMS_NORM_EPSILON=9.999999975e-7f
 // @contract verification/acceptance/tests/gpu_contracts/direct_mlx/qwen3_5/gdn_decode_prework_numerics.rs
@@ -150,9 +152,12 @@
             tap_accumulator += float(window_row_2[lane_channel]) * tap_weight_2[lane_channel];
             tap_accumulator += float(window_row_3[lane_channel]) * tap_weight_3[lane_channel];
             const T convolved = T(tap_accumulator);
-            const T sigmoid_branch = T(1) / (T(1) + metal::precise::exp(metal::abs(convolved)));
-            const T silu_value =
-                convolved * ((convolved < T(0)) ? sigmoid_branch : T(1) - sigmoid_branch);
+            // Match MLX unary_ops.h Sigmoid bit-for-bit for both bfloat16 and
+            // float16: `metal::precise::exp` returns `float`, so `y` and `1 - y`
+            // stay float32 and round to `T` once before multiplying by `convolved`.
+            const auto sigmoid_branch = 1 / (1 + metal::precise::exp(metal::abs(convolved)));
+            const T sigmoid_value = T((convolved < T(0)) ? sigmoid_branch : 1 - sigmoid_branch);
+            const T silu_value = convolved * sigmoid_value;
             activated[lane_channel] = silu_value;
             const float activated_value = float(silu_value);
             sum_of_squares += activated_value * activated_value;

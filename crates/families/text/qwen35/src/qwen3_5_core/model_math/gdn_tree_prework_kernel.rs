@@ -39,9 +39,9 @@ pub const LANE_COUNT: i32 = 32;
 const CHANNELS_PER_LANE: i32 = 4;
 /// The head dimension served by the 32-lane x 4-channel layout.
 const SUPPORTED_HEAD_DIMENSION: i32 = LANE_COUNT * CHANNELS_PER_LANE;
-/// Only bfloat16 has proven bit-for-bit parity with the composed MLX fallback
-/// (see `gdn_decode_prework_kernel` for why float16 falls back).
-const SUPPORTED_ACTIVATION_DTYPES: [MlxDtype; 1] = [MlxDtype::BFloat16];
+/// Activation dtypes with proven bit-for-bit parity against the composed MLX
+/// fallback.
+const SUPPORTED_ACTIVATION_DTYPES: [MlxDtype; 2] = [MlxDtype::BFloat16, MlxDtype::Float16];
 /// Upper bound on draft-tree rows served in one launch (covers 1..=16-row
 /// trees and leaves headroom for wider research trees).
 const MAX_FUSED_TREE_ROW_COUNT: i32 = 64;

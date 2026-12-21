@@ -37,6 +37,8 @@ pub mod gated_delta;
 #[cfg(feature = "direct-mlx")]
 mod gated_delta_convolution;
 #[cfg(feature = "direct-mlx")]
+mod gated_delta_recurrence;
+#[cfg(feature = "direct-mlx")]
 pub mod layer_additions;
 #[cfg(feature = "direct-mlx")]
 pub mod live_memory_observation;

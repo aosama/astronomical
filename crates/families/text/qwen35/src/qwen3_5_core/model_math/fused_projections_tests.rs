@@ -1,13 +1,18 @@
+use std::rc::Rc;
+
 use mlx_bridge::{MlxArray, MlxDtype};
 use model_primitives::synthetic_weights_test_support::initialize_test_runtime as test_runtime;
 use runtime_integration::MlxRuntime;
 use serial_test::file_serial;
 
-use super::concatenate_bound_projections;
-use crate::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5AffineWeights;
-use crate::qwen3_5_core::model_math::dense_projection::{
-    Qwen3_5DenseProjection, Qwen3_5ProjectionStorage,
+use super::{concatenate_bound_projections, fuse_linear_attention_inputs};
+use crate::qwen3_5_core::model_math::decoder_layer_weights::{
+    Qwen3_5AffineWeights, Qwen3_5LinearAttentionWeights,
 };
+use crate::qwen3_5_core::model_math::dense_projection::{
+    HadamardRotatedWeights, Qwen3_5DenseProjection, Qwen3_5ProjectionStorage,
+};
+use crate::qwen3_5_core::model_math::hadamard_rotation::HadamardRotation;
 
 fn project_bound(
     runtime: &MlxRuntime,
@@ -315,4 +320,229 @@ fn should_fuse_four_way_full_attention_qkv_and_indexer_with_zero_padding_and_bit
         to_f32_vec(&runtime, &sliced_indexer),
         to_f32_vec(&runtime, &expected_indexer)
     );
+}
+
+fn rotated_2bit_projection(
+    runtime: &MlxRuntime,
+    module_name: &str,
+    output_rows: i32,
+    input_width: i32,
+    rotation: &Rc<HadamardRotation>,
+    seed: u64,
+) -> Qwen3_5DenseProjection {
+    let key = runtime.random_key(seed).expect("key");
+    let float_weight = runtime
+        .random_normal(
+            &[output_rows, input_width],
+            MlxDtype::Float16,
+            0.0,
+            0.2,
+            &key,
+        )
+        .expect("fp16 weight");
+    let (packed_weight, quantization_scales, quantization_biases) = runtime
+        .quantize_affine(&float_weight, 128, 2)
+        .expect("quantize 2-bit");
+    runtime
+        .evaluate_arrays(&[&packed_weight, &quantization_scales, &quantization_biases])
+        .expect("eval 2-bit");
+    Qwen3_5DenseProjection {
+        module_name: module_name.to_owned(),
+        storage: Qwen3_5ProjectionStorage::HadamardRotated(HadamardRotatedWeights {
+            weights: Qwen3_5AffineWeights::Quantized {
+                packed_weight,
+                quantization_scales,
+                quantization_biases,
+                quantization_group_size: 128,
+                quantization_bits: 2,
+            },
+            rotation: Rc::clone(rotation),
+        }),
+    }
+}
+
+#[test]
+#[file_serial]
+fn should_concatenate_hadamard_rotated_projections_sharing_rotation_and_refuse_mismatched() {
+    let runtime = test_runtime();
+    let signs = vec![1_i8; 256];
+    let shared_rotation =
+        Rc::new(HadamardRotation::new(&runtime, 256, 128, &signs).expect("shared rotation"));
+    let other_rotation =
+        Rc::new(HadamardRotation::new(&runtime, 256, 128, &signs).expect("other rotation"));
+    let gate = rotated_2bit_projection(&runtime, "mlp.gate", 64, 256, &shared_rotation, 701);
+    let up = rotated_2bit_projection(&runtime, "mlp.up", 64, 256, &shared_rotation, 702);
+    let different_rot =
+        rotated_2bit_projection(&runtime, "mlp.other", 64, 256, &other_rotation, 703);
+    let unrotated = quantized_projection(&runtime, "mlp.plain", 64, 256, 128, 2, 704);
+
+    let (fused, widths, added_padding_bytes) =
+        concatenate_bound_projections(&runtime, "mlp.gate+up", &[&gate, &up])
+            .expect("concatenate rotated")
+            .expect("shared-rotation 2-bit siblings should fuse");
+    assert_eq!(widths, vec![64, 64]);
+    assert_eq!(added_padding_bytes, 0);
+    let Qwen3_5ProjectionStorage::HadamardRotated(fused_rotated) = &fused.storage else {
+        panic!("expected HadamardRotated fused storage");
+    };
+    assert!(Rc::ptr_eq(&fused_rotated.rotation, &shared_rotation));
+
+    // Negative: distinct Rc<HadamardRotation> instances and mixed rotated/bound refuse fusion.
+    assert!(
+        concatenate_bound_projections(&runtime, "mismatch_rot", &[&gate, &different_rot])
+            .expect("distinct rotation")
+            .is_none()
+    );
+    assert!(
+        concatenate_bound_projections(&runtime, "mixed_rot", &[&gate, &unrotated])
+            .expect("mixed rotated/bound")
+            .is_none()
+    );
+}
+
+#[test]
+#[file_serial]
+fn should_split_fuse_rotated_qkv_gate_and_unquantized_rates_for_linear_attention() {
+    let runtime = test_runtime();
+    let signs = vec![1_i8; 256];
+    let rotation = Rc::new(HadamardRotation::new(&runtime, 256, 128, &signs).expect("rotation"));
+    let zeros_f16 = runtime.zeros(&[16], MlxDtype::Float16).expect("zeros");
+    let conv_weight = runtime.zeros(&[64, 4, 1], MlxDtype::Float16).expect("conv");
+    let mut linear = Qwen3_5LinearAttentionWeights {
+        input_queries_keys_values_projection: rotated_2bit_projection(
+            &runtime,
+            "lin.in_proj_qkv",
+            64,
+            256,
+            &rotation,
+            801,
+        ),
+        output_gate_projection: rotated_2bit_projection(
+            &runtime,
+            "lin.in_proj_z",
+            64,
+            256,
+            &rotation,
+            802,
+        ),
+        update_rate_projection: unquantized_projection(&runtime, "lin.in_proj_b", 16, 256, 803),
+        decay_interval_projection: unquantized_projection(&runtime, "lin.in_proj_a", 16, 256, 804),
+        convolution_weight: conv_weight,
+        decay_interval_bias: zeros_f16.retain().expect("bias"),
+        decay_rate_logarithm: zeros_f16.retain().expect("log"),
+        normalization_weight: zeros_f16,
+        output_projection: rotated_2bit_projection(
+            &runtime,
+            "lin.out_proj",
+            64,
+            256,
+            &rotation,
+            805,
+        ),
+        fused_input_projections: None,
+    };
+
+    let added_bytes = fuse_linear_attention_inputs(&runtime, &mut linear)
+        .expect("split linear fusion")
+        .expect("rotated qkv+z and unquantized b+a should split-fuse");
+    assert_eq!(added_bytes, 0);
+    assert!(matches!(
+        linear.input_queries_keys_values_projection.storage,
+        Qwen3_5ProjectionStorage::FusedIntoParent
+    ));
+    assert!(matches!(
+        linear.output_gate_projection.storage,
+        Qwen3_5ProjectionStorage::FusedIntoParent
+    ));
+    assert!(matches!(
+        linear.update_rate_projection.storage,
+        Qwen3_5ProjectionStorage::FusedIntoParent
+    ));
+    assert!(matches!(
+        linear.decay_interval_projection.storage,
+        Qwen3_5ProjectionStorage::FusedIntoParent
+    ));
+    let fused = linear
+        .fused_input_projections
+        .as_ref()
+        .expect("fused_input_projections set");
+    assert_eq!(
+        (
+            fused.qkv_width,
+            fused.output_gate_width,
+            fused.update_rate_width,
+            fused.decay_interval_width,
+        ),
+        (64, 64, 16, 16)
+    );
+    assert!(matches!(
+        fused.combined.storage,
+        Qwen3_5ProjectionStorage::HadamardRotated(_)
+    ));
+    let combined_rates = fused
+        .combined_rates
+        .as_ref()
+        .expect("combined_rates populated for split fusion");
+    assert!(matches!(
+        combined_rates.storage,
+        Qwen3_5ProjectionStorage::Bound(Qwen3_5AffineWeights::Unquantized { .. })
+    ));
+
+    // Negative: when the rate pair cannot fuse (mixed quantized and unquantized),
+    // split fusion declines cleanly and leaves all four projections intact.
+    let zeros_f16_neg = runtime.zeros(&[16], MlxDtype::Float16).expect("zeros");
+    let conv_weight_neg = runtime.zeros(&[64, 4, 1], MlxDtype::Float16).expect("conv");
+    let mut mixed_rates_linear = Qwen3_5LinearAttentionWeights {
+        input_queries_keys_values_projection: rotated_2bit_projection(
+            &runtime,
+            "lin.in_proj_qkv",
+            64,
+            256,
+            &rotation,
+            811,
+        ),
+        output_gate_projection: rotated_2bit_projection(
+            &runtime,
+            "lin.in_proj_z",
+            64,
+            256,
+            &rotation,
+            812,
+        ),
+        update_rate_projection: unquantized_projection(&runtime, "lin.in_proj_b", 16, 256, 813),
+        decay_interval_projection: quantized_projection(
+            &runtime,
+            "lin.in_proj_a",
+            16,
+            256,
+            128,
+            2,
+            814,
+        ),
+        convolution_weight: conv_weight_neg,
+        decay_interval_bias: zeros_f16_neg.retain().expect("bias"),
+        decay_rate_logarithm: zeros_f16_neg.retain().expect("log"),
+        normalization_weight: zeros_f16_neg,
+        output_projection: rotated_2bit_projection(
+            &runtime,
+            "lin.out_proj",
+            64,
+            256,
+            &rotation,
+            815,
+        ),
+        fused_input_projections: None,
+    };
+    assert!(
+        fuse_linear_attention_inputs(&runtime, &mut mixed_rates_linear)
+            .expect("mixed rate pair declines without error")
+            .is_none()
+    );
+    assert!(mixed_rates_linear.fused_input_projections.is_none());
+    assert!(matches!(
+        mixed_rates_linear
+            .input_queries_keys_values_projection
+            .storage,
+        Qwen3_5ProjectionStorage::HadamardRotated(_)
+    ));
 }

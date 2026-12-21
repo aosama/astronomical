@@ -44,6 +44,10 @@ pub mod gated_delta_boundary_checkpoints;
 #[cfg(feature = "direct-mlx")]
 pub mod gated_delta_chunkwise_nax;
 #[cfg(feature = "direct-mlx")]
+mod gated_delta_chunkwise_nax_checkpoints;
+#[cfg(feature = "direct-mlx")]
+pub mod gated_delta_chunkwise_nax_proof;
+#[cfg(feature = "direct-mlx")]
 pub mod gated_delta_input_rules;
 #[cfg(feature = "direct-mlx")]
 pub mod gated_delta_inputs;

@@ -12,7 +12,10 @@ use model_primitives::metal_kernel_declaration::declare_metal_kernel;
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
 use super::gated_delta_inputs::GatedDeltaInputs;
-use super::gated_delta_launch_geometry::{THREADGROUP_THREAD_COUNT, VALUE_ROW_BLOCK_SIZE};
+use super::gated_delta_launch_geometry::{
+    THREADGROUP_THREAD_COUNT, TREE_THREADGROUP_THREAD_COUNT, TREE_VALUE_ROW_BLOCK_SIZE,
+    VALUE_ROW_BLOCK_SIZE,
+};
 use super::gated_delta_sequence_contract::{
     template_arguments, validate_gated_delta_sequence_shapes,
 };
@@ -75,12 +78,144 @@ pub fn qwen3_5_gated_delta_tree_kernel() -> Result<MlxMetalKernel, MlxRuntimeErr
     declare_metal_kernel(&ASTRO_FAMILY_QWEN35_GATED_DELTA_TREE, &[])
 }
 
-/// Each tree row's chain from the anchor, padded to one width: the
-/// `row_chains` and `chain_lengths` the kernel reads.
+/// Maximum threadgroup SRAM slots the DFS draft-tree kernel can allocate
+/// within Metal's 32 KiB per-threadgroup memory budget (16 slots x 2 KiB/slot).
+pub const MAX_DFS_SAVED_SLOT_CAPACITY: i32 = 16;
+
+/// Host-planned DFS execution schedule for `qwen3_5_gated_delta_tree`: visits
+/// each tree row once, saving only branching nodes into reusable SRAM slots.
+pub struct DfsTreeSchedule {
+    pub dfs_rows: Vec<i32>,
+    /// `-1` continues from registers, `-2` reloads the initial state (multi-root),
+    /// and `>= 0` restores from that threadgroup SRAM slot.
+    pub load_slots: Vec<i32>,
+    /// `-1` skips saving (leaf or single-child node); `>= 0` saves into that slot.
+    pub save_slots: Vec<i32>,
+    /// Template-bucketed slot capacity (`0` or power-of-two) to limit `metal_kernel_cache` variants.
+    pub saved_slot_capacity: i32,
+}
+
+impl DfsTreeSchedule {
+    pub fn from_parent_rows(parent_rows: &[Option<usize>]) -> Self {
+        let node_count = parent_rows.len();
+        let mut children_by_node: Vec<Vec<usize>> = vec![Vec::new(); node_count];
+        let mut roots = Vec::new();
+        for (node, parent_row) in parent_rows.iter().enumerate() {
+            match parent_row {
+                Some(parent) => children_by_node[*parent].push(node),
+                None => roots.push(node),
+            }
+        }
+        // Visit the largest subtree last at every branch: `release_after_load`
+        // frees the parent's slot before recursing into its last child, bounding
+        // peak SRAM slots to `floor(log2(node_count))` instead of tree depth.
+        let subtree_sizes = compute_subtree_sizes(&roots, &children_by_node);
+        for children in &mut children_by_node {
+            if children.len() > 1 {
+                children.sort_by_key(|&child| subtree_sizes[child]);
+            }
+        }
+        let mut state = DfsPlanState::with_capacity(node_count);
+        for (root_index, &root) in roots.iter().enumerate() {
+            let root_load = if root_index == 0 { -1 } else { -2 };
+            state.visit(root, root_load, false, &children_by_node);
+        }
+        let saved_slot_capacity = if state.peak_slots == 0 {
+            0
+        } else {
+            (state.peak_slots as usize).next_power_of_two() as i32
+        };
+        Self {
+            dfs_rows: state.dfs_rows,
+            load_slots: state.load_slots,
+            save_slots: state.save_slots,
+            saved_slot_capacity,
+        }
+    }
+}
+
+fn compute_subtree_sizes(roots: &[usize], children_by_node: &[Vec<usize>]) -> Vec<usize> {
+    let mut subtree_sizes = vec![0_usize; children_by_node.len()];
+    let mut stack: Vec<(usize, bool)> = roots.iter().map(|&root| (root, false)).collect();
+    while let Some((node, children_visited)) = stack.pop() {
+        if children_visited {
+            subtree_sizes[node] = 1 + children_by_node[node]
+                .iter()
+                .map(|&child| subtree_sizes[child])
+                .sum::<usize>();
+        } else {
+            stack.push((node, true));
+            for &child in &children_by_node[node] {
+                stack.push((child, false));
+            }
+        }
+    }
+    subtree_sizes
+}
+
+struct DfsPlanState {
+    dfs_rows: Vec<i32>,
+    load_slots: Vec<i32>,
+    save_slots: Vec<i32>,
+    free_slots: Vec<i32>,
+    next_slot: i32,
+    peak_slots: i32,
+}
+
+impl DfsPlanState {
+    fn with_capacity(node_count: usize) -> Self {
+        Self {
+            dfs_rows: Vec::with_capacity(node_count),
+            load_slots: Vec::with_capacity(node_count),
+            save_slots: Vec::with_capacity(node_count),
+            free_slots: Vec::new(),
+            next_slot: 0,
+            peak_slots: 0,
+        }
+    }
+
+    fn visit(
+        &mut self,
+        node: usize,
+        load_slot: i32,
+        release_after_load: bool,
+        children_by_node: &[Vec<usize>],
+    ) {
+        if release_after_load && load_slot >= 0 {
+            self.free_slots.push(load_slot);
+        }
+        let children = &children_by_node[node];
+        let save_slot = if children.len() > 1 {
+            let allocated = self.free_slots.pop().unwrap_or_else(|| {
+                let slot = self.next_slot;
+                self.next_slot += 1;
+                slot
+            });
+            self.peak_slots = self.peak_slots.max(allocated + 1);
+            allocated
+        } else {
+            -1
+        };
+        self.dfs_rows.push(node as i32);
+        self.load_slots.push(load_slot);
+        self.save_slots.push(save_slot);
+        for (child_index, &child) in children.iter().enumerate() {
+            let is_first = child_index == 0;
+            let is_last = child_index + 1 == children.len();
+            let child_load = if is_first { -1 } else { save_slot };
+            self.visit(child, child_load, !is_first && is_last, children_by_node);
+        }
+    }
+}
+
+/// Each tree row's chain from the anchor, padded to one width (`row_chains` and
+/// `chain_lengths` for tree attention), plus the DFS parent-state schedule for
+/// the gated-delta tree recurrence.
 pub struct TreeRowChains {
     pub row_chains: Vec<i32>,
     pub chain_lengths: Vec<i32>,
     pub maximum_chain: i32,
+    pub dfs_schedule: DfsTreeSchedule,
 }
 
 impl TreeRowChains {
@@ -110,18 +245,25 @@ impl TreeRowChains {
             row_chains.extend_from_slice(chain);
             row_chains.resize(row_chains.len() + maximum_chain - chain.len(), 0);
         }
+        let dfs_schedule = DfsTreeSchedule::from_parent_rows(parent_rows);
         Self {
             row_chains,
             chain_lengths,
             maximum_chain: maximum_chain as i32,
+            dfs_schedule,
         }
     }
 }
 
-/// A tree's chains on the GPU, uploaded once for every layer of a pass.
+/// A tree's chains and DFS schedule on the GPU, uploaded once for every layer
+/// of a pass.
 pub struct UploadedTreeRowChains {
     row_chains: MlxArray,
     chain_lengths: MlxArray,
+    dfs_rows: MlxArray,
+    dfs_load_slots: MlxArray,
+    dfs_save_slots: MlxArray,
+    dfs_saved_slot_capacity: i32,
     /// The same lengths as the GPU array, kept on the host so a verify round
     /// can pick each row's chunk width without reading device memory back.
     host_chain_lengths: Vec<i32>,
@@ -161,6 +303,10 @@ impl TreeRowChains {
             row_chains: runtime
                 .array_from_i32(&self.row_chains, &[row_count, self.maximum_chain])?,
             chain_lengths: runtime.array_from_i32(&self.chain_lengths, &[row_count])?,
+            dfs_rows: runtime.array_from_i32(&self.dfs_schedule.dfs_rows, &[row_count])?,
+            dfs_load_slots: runtime.array_from_i32(&self.dfs_schedule.load_slots, &[row_count])?,
+            dfs_save_slots: runtime.array_from_i32(&self.dfs_schedule.save_slots, &[row_count])?,
+            dfs_saved_slot_capacity: self.dfs_schedule.saved_slot_capacity,
             host_chain_lengths: self.chain_lengths.clone(),
             maximum_chain: self.maximum_chain,
             row_count,
@@ -170,7 +316,7 @@ impl TreeRowChains {
 
 /// The recurrence's output for every tree row, `[1, rows, Hv, Dv]`. The
 /// starting `recurrent_state` is only read: the round commits the kept chain
-/// separately, through the sequence kernel over that chain's rows.
+/// separately, through the replay kernel over that chain's rows.
 pub fn qwen3_5_gated_delta_tree(
     runtime: &MlxRuntime,
     tree_kernel: &MlxMetalKernel,
@@ -178,6 +324,15 @@ pub fn qwen3_5_gated_delta_tree(
     row_chains: &UploadedTreeRowChains,
 ) -> Result<MlxArray, MlxRuntimeError> {
     let sequence_shape = validate_gated_delta_sequence_shapes(inputs)?;
+    if row_chains.dfs_saved_slot_capacity > MAX_DFS_SAVED_SLOT_CAPACITY {
+        return Err(MlxRuntimeError::RuntimeOperation {
+            operation: "run the gated-delta recurrence over a draft tree",
+            description: format!(
+                "draft tree requires {} saved SRAM slots, exceeding the {MAX_DFS_SAVED_SLOT_CAPACITY}-slot Metal threadgroup limit",
+                row_chains.dfs_saved_slot_capacity
+            ),
+        });
+    }
     let GatedDeltaInputs {
         queries,
         keys,
@@ -190,8 +345,8 @@ pub fn qwen3_5_gated_delta_tree(
     let mut template =
         template_arguments(sequence_shape, queries.dtype(), recurrent_state.dtype()).to_vec();
     template.push(MlxMetalKernelTemplateArgument::Integer {
-        name: "MAXIMUM_CHAIN",
-        integer_template_argument: row_chains.maximum_chain,
+        name: "SAVED_SLOTS",
+        integer_template_argument: row_chains.dfs_saved_slot_capacity,
     });
     let mut outputs = runtime.apply_metal_kernel(
         tree_kernel,
@@ -202,8 +357,9 @@ pub fn qwen3_5_gated_delta_tree(
             decays,
             update_rates,
             recurrent_state,
-            &row_chains.row_chains,
-            &row_chains.chain_lengths,
+            &row_chains.dfs_rows,
+            &row_chains.dfs_load_slots,
+            &row_chains.dfs_save_slots,
         ],
         &[MlxMetalKernelOutput::new(
             vec![
@@ -215,12 +371,12 @@ pub fn qwen3_5_gated_delta_tree(
             queries.dtype(),
         )],
         [
-            THREADGROUP_THREAD_COUNT as i32
-                * (sequence_shape.value_head_dimension / VALUE_ROW_BLOCK_SIZE as i32),
+            TREE_THREADGROUP_THREAD_COUNT as i32
+                * (sequence_shape.value_head_dimension / TREE_VALUE_ROW_BLOCK_SIZE as i32),
             sequence_shape.value_head_count,
             1,
         ],
-        [THREADGROUP_THREAD_COUNT as i32, 1, 1],
+        [TREE_THREADGROUP_THREAD_COUNT as i32, 1, 1],
         &template,
     )?;
     outputs
