@@ -1,0 +1,578 @@
+/* Education page styles: extends `styles.css`, `home.css`, and
+   `home-blueprint.css` with educator-specific components (sample PDF spread
+   card, starter prompt cards with accessible copy buttons, clearly separated
+   roadmap callout, and native `<details>` FAQ accordion). */
+
+/* ---- Storybook 3-Step Walkthrough & Sample PDF Spread ---- */
+
+section[id],
+.edu-faq-wrap[id] {
+  scroll-margin-top: 92px;
+}
+
+.edu-walkthrough {
+  padding-block: 88px;
+}
+
+.edu-story-steps {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 22px;
+  margin: 0 0 40px;
+  padding: 0;
+  list-style: none;
+  counter-reset: story-step;
+}
+
+.edu-story-steps li {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 28px;
+  border: 1px solid var(--line);
+  border-radius: 22px;
+  background: var(--ground-lifted);
+  box-shadow: var(--shadow-card);
+  counter-increment: story-step;
+}
+
+.edu-story-steps li::before {
+  display: inline-flex;
+  width: 34px;
+  height: 34px;
+  margin-bottom: 4px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: var(--accent-wash);
+  color: var(--accent);
+  content: counter(story-step);
+  font-family: var(--display);
+  font-size: 0.95rem;
+  font-weight: 750;
+}
+
+.edu-story-steps h3 {
+  font-size: 1.28rem;
+  font-weight: 700;
+}
+
+.edu-story-steps p {
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: 1rem;
+  line-height: 1.55;
+}
+
+.edu-prompt-quote {
+  margin: 4px 0 0;
+  padding: 12px 14px;
+  border-inline-start: 3px solid var(--accent);
+  border-radius: 0 12px 12px 0;
+  background: var(--accent-wash);
+  color: var(--ink);
+  font-size: 0.94rem;
+  font-style: italic;
+  line-height: 1.5;
+}
+
+.edu-sample-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  align-items: center;
+  gap: 40px;
+  padding: clamp(24px, 3.2vw, 40px);
+  border: 1px solid var(--violet-border);
+  border-radius: 28px;
+  background:
+    radial-gradient(circle at 14% 18%, light-dark(rgba(255, 240, 223, 0.72), rgba(180, 83, 9, 0.14)), transparent 52%),
+    linear-gradient(
+      135deg,
+      light-dark(#f8f5ff, #201a36) 0%,
+      var(--ground-lifted) 55%,
+      light-dark(#eef6ff, #182338) 100%
+    );
+  box-shadow: var(--shadow-card);
+}
+
+.edu-sample-spread {
+  overflow: hidden;
+  border-radius: 18px;
+  border: 1px solid var(--line-strong);
+  background: var(--ground-lifted);
+  box-shadow: var(--shadow-window);
+}
+
+.edu-sample-spread img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.edu-sample-copy h3 {
+  font-size: clamp(1.65rem, 2.7vw, 2.2rem);
+  line-height: 1.12;
+  text-wrap: balance;
+}
+
+.edu-sample-copy > p:not(.eyebrow-pill) {
+  margin: 14px 0 0;
+  color: var(--ink-soft);
+  font-size: 1.05rem;
+  line-height: 1.56;
+}
+
+.edu-sample-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 18px;
+}
+
+.edu-sample-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-top: 22px;
+}
+
+.edu-print-tip {
+  margin: 16px 0 0 !important;
+  padding: 12px 15px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: color-mix(in oklab, var(--ground-lifted) 86%, transparent);
+  color: var(--muted) !important;
+  font-size: 0.9rem !important;
+  line-height: 1.5 !important;
+}
+
+/* ---- Educator Use-Case Grid & Future Roadmap Callout ---- */
+
+.edu-use-cases {
+  padding-block: 80px;
+  border-top: 1px solid var(--line);
+  background: var(--ground-raised);
+}
+
+.edu-bento-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 20px;
+}
+
+.edu-bento-grid .bento-card {
+  padding: 26px;
+}
+
+.edu-bento-grid .bento-card h3 {
+  font-size: 1.2rem;
+}
+
+.edu-bento-grid .bento-card p {
+  font-size: 0.96rem;
+}
+
+.edu-card-note {
+  margin-top: auto !important;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  color: var(--muted) !important;
+  font-size: 0.86rem !important;
+  line-height: 1.48 !important;
+}
+
+.edu-roadmap-box {
+  margin-top: 36px;
+  padding: 26px 30px;
+  border: 1.5px dashed var(--line-strong);
+  border-radius: 20px;
+  background: color-mix(in oklab, var(--ground-lifted) 72%, transparent);
+}
+
+.edu-roadmap-box__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  margin-bottom: 10px;
+}
+
+.edu-roadmap-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 980px;
+  background: var(--ground-raised);
+  color: var(--muted);
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+
+.edu-roadmap-box h3 {
+  font-size: 1.15rem;
+  font-weight: 700;
+}
+
+.edu-roadmap-box p {
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: 0.96rem;
+  line-height: 1.56;
+}
+
+/* ---- Starter Prompts with Accessible Copy Buttons ---- */
+
+.edu-prompts {
+  padding-block: 88px;
+}
+
+.edu-prompt-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+}
+
+.edu-prompt-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 24px 26px;
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  background: var(--ground-lifted);
+  box-shadow: var(--shadow-card);
+}
+
+.edu-prompt-card__top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.edu-prompt-card__title {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.edu-prompt-card__title h3 {
+  font-size: 1.14rem;
+  font-weight: 700;
+}
+
+.edu-prompt-card__hint {
+  color: var(--muted);
+  font-size: 0.85rem;
+  font-weight: 550;
+}
+
+.edu-prompt-text {
+  margin: 0;
+  padding: 16px 18px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--ground-raised);
+  color: var(--ink);
+  font-size: 0.98rem;
+  line-height: 1.55;
+  flex-grow: 1;
+}
+
+/* Accessible copy-button wrapper and status live-region bubble.
+   Bubble stays in the accessibility tree and toggles via opacity only. */
+.copy-control {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.copy-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-inline-size: 40px;
+  min-block-size: 38px;
+  padding-inline: 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: 980px;
+  background: var(--ground-lifted);
+  color: var(--ink);
+  font-family: var(--body);
+  font-size: 0.86rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 150ms ease, border-color 150ms ease, color 150ms ease;
+}
+
+.copy-button:hover {
+  border-color: var(--accent);
+  background: var(--accent-wash);
+  color: var(--accent);
+}
+
+.copy-button[data-copied] {
+  border-color: var(--emerald);
+  background: var(--emerald-soft);
+  color: var(--emerald);
+}
+
+.copy-button[data-failed] {
+  border-color: var(--amber);
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+
+.copy-button__icon--check {
+  display: none;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+.copy-button[data-copied] .copy-button__icon--copy {
+  display: none;
+}
+
+.copy-button[data-copied] .copy-button__icon--check {
+  display: inline-block;
+}
+
+.copy-tip {
+  position: absolute;
+  inset-block-end: calc(100% + 8px);
+  inset-inline-end: 0;
+  padding: 4px 10px;
+  border-radius: 8px;
+  background: var(--ink);
+  color: var(--ground);
+  font-size: 0.78rem;
+  font-weight: 650;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(4px);
+  transition: opacity 150ms ease, transform 150ms ease;
+}
+
+.copy-button[data-copied] + .copy-tip,
+.copy-button[data-failed] + .copy-tip {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .copy-tip {
+    transform: none;
+    transition: opacity 150ms ease;
+  }
+}
+
+/* ---- Why Local AI 4-Card Band ---- */
+
+.edu-why {
+  padding-block: 80px;
+  border-block: 1px solid var(--line);
+  background:
+    radial-gradient(ellipse 56% 44% at 84% 12%, light-dark(rgba(219, 234, 254, 0.65), rgba(29, 95, 214, 0.14)), transparent 70%),
+    radial-gradient(ellipse 48% 40% at 14% 86%, light-dark(rgba(237, 233, 254, 0.65), rgba(112, 72, 232, 0.14)), transparent 70%),
+    var(--paper-blueprint);
+}
+
+.edu-why-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 20px;
+}
+
+.edu-policy-note {
+  margin: 28px 0 0;
+  padding: 16px 20px;
+  border: 1px solid var(--line-strong);
+  border-radius: 16px;
+  background: color-mix(in oklab, var(--ground-lifted) 88%, transparent);
+  color: var(--ink-soft);
+  font-size: 0.94rem;
+  line-height: 1.55;
+}
+
+/* ---- Education FAQ Accordion (`<details>` + `::details-content`) ---- */
+
+.edu-faq-wrap {
+  margin-top: 56px;
+  padding-top: 44px;
+  border-top: 1px solid var(--line-strong);
+}
+
+.edu-faq-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 24px;
+}
+
+.edu-faq-head h3 {
+  font-size: clamp(1.55rem, 2.6vw, 2.05rem);
+  line-height: 1.15;
+}
+
+.edu-toggle-all {
+  min-height: 38px;
+  padding: 0 16px;
+  font-size: 0.88rem;
+}
+
+.edu-toggle-all[aria-expanded="true"] .edu-toggle-all__expand,
+.edu-toggle-all[aria-expanded="false"] .edu-toggle-all__collapse {
+  display: none;
+}
+
+.edu-accordion {
+  display: grid;
+  gap: 12px;
+}
+
+.edu-accordion > details {
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: var(--ground-lifted);
+  box-shadow: var(--shadow-card);
+  overflow: hidden;
+}
+
+.edu-accordion > details > summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 20px 24px;
+  color: var(--ink);
+  font-family: var(--display);
+  font-size: 1.1rem;
+  font-weight: 680;
+  line-height: 1.35;
+  cursor: pointer;
+}
+
+.edu-accordion > details > summary::-webkit-details-marker {
+  display: none;
+}
+
+.edu-accordion > details > summary::before {
+  content: "";
+  inline-size: 1.1em;
+  block-size: 1.1em;
+  flex-shrink: 0;
+  background-color: var(--accent);
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") no-repeat center / contain;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") no-repeat center / contain;
+  rotate: -90deg;
+}
+
+.edu-accordion > details[open] > summary::before {
+  rotate: 0deg;
+}
+
+.edu-accordion > details > summary:hover {
+  background: color-mix(in oklab, var(--accent-wash) 45%, transparent);
+}
+
+.edu-accordion__body {
+  padding: 0 24px 22px 50px;
+  color: var(--ink-soft);
+  font-size: 0.98rem;
+  line-height: 1.6;
+}
+
+.edu-accordion__body p {
+  margin: 0;
+}
+
+.edu-accordion__body p + p {
+  margin-top: 10px;
+}
+
+.edu-accordion > details::details-content {
+  interpolate-size: allow-keywords;
+  overflow: clip;
+  contain: layout;
+}
+
+.edu-accordion > details:not([open])::details-content {
+  block-size: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .edu-accordion > details > summary::before {
+    transition: rotate 200ms ease;
+  }
+
+  .edu-accordion > details::details-content {
+    transition: block-size 260ms ease, content-visibility 260ms ease, display 260ms ease;
+    transition-behavior: allow-discrete;
+  }
+}
+
+.edu-closing {
+  padding-top: 84px;
+}
+
+@media (forced-colors: active) {
+  .edu-story-steps li,
+  .edu-sample-card,
+  .edu-prompt-card,
+  .edu-roadmap-box,
+  .edu-policy-note,
+  .edu-accordion > details {
+    border: 1px solid CanvasText;
+  }
+
+  .edu-accordion > details > summary::before {
+    forced-color-adjust: none;
+    background-color: CanvasText;
+  }
+}
+
+@media (max-width: 1100px) {
+  .edu-bento-grid,
+  .edu-why-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 960px) {
+  .edu-story-steps,
+  .edu-sample-card,
+  .edu-prompt-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 640px) {
+  .edu-bento-grid,
+  .edu-why-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .edu-accordion__body {
+    padding-inline: 20px;
+  }
+}

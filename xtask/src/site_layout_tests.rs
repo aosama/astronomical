@@ -50,6 +50,40 @@ fn should_mark_field_notes_as_the_current_section_on_a_report_page() {
 }
 
 #[test]
+fn should_mark_education_as_the_current_page_on_its_index() {
+    let education_index = "education/index.html";
+    assert_eq!(
+        current_marker(site_link_named("Education"), education_index),
+        Some("page")
+    );
+    let header_markup = render_site_header(education_index, "");
+    assert!(
+        header_markup.contains("<a href=\"../education/\" aria-current=\"page\">Education</a>")
+    );
+    assert_eq!(header_markup.matches("aria-current").count(), 1);
+}
+
+#[test]
+fn should_mark_education_as_the_current_section_on_a_nested_education_page() {
+    let nested_page = "education/guide/index.html";
+    assert_eq!(
+        current_marker(site_link_named("Education"), nested_page),
+        Some("true")
+    );
+    assert!(
+        render_site_header(nested_page, "")
+            .contains("<a href=\"../../education/\" aria-current=\"true\">Education</a>")
+    );
+}
+
+#[test]
+fn should_not_mark_education_current_on_unrelated_or_similarly_prefixed_pages() {
+    let education_link = site_link_named("Education");
+    assert_eq!(current_marker(education_link, "education-notes.html"), None);
+    assert_eq!(current_marker(education_link, "models.html"), None);
+}
+
+#[test]
 fn should_mark_no_link_current_on_the_home_page() {
     assert!(!render_site_header("index.html", "").contains("aria-current"));
 }
