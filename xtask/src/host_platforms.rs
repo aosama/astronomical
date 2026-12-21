@@ -128,3 +128,34 @@ fn package_name(workspace_package: &Value) -> Result<&str, String> {
         .as_str()
         .ok_or_else(|| "cargo metadata listed a package without a name".to_owned())
 }
+
+/// Every package under `<workspace_root>/crates/` that is not in
+/// `packages_left_out`, in `cargo metadata` order, paired with its JSON node.
+pub(crate) fn buildable_crates_under_crates_folder<'metadata>(
+    workspace_metadata: &'metadata Value,
+    packages_left_out: &[String],
+) -> Result<Vec<(&'metadata str, &'metadata Value)>, String> {
+    let Some(workspace_root) = workspace_metadata["workspace_root"].as_str() else {
+        return Err("cargo metadata named no workspace root".to_owned());
+    };
+    let Some(workspace_packages) = workspace_metadata["packages"].as_array() else {
+        return Err("cargo metadata listed no packages".to_owned());
+    };
+    let crates_folder = Path::new(workspace_root).join("crates");
+    let mut matching_packages = Vec::new();
+    for workspace_package in workspace_packages {
+        let (Some(crate_name), Some(manifest_path)) = (
+            workspace_package["name"].as_str(),
+            workspace_package["manifest_path"].as_str(),
+        ) else {
+            return Err("cargo metadata listed a package without a name or manifest".to_owned());
+        };
+        let is_left_out = packages_left_out
+            .iter()
+            .any(|left_out| left_out == crate_name);
+        if !is_left_out && Path::new(manifest_path).starts_with(&crates_folder) {
+            matching_packages.push((crate_name, workspace_package));
+        }
+    }
+    Ok(matching_packages)
+}

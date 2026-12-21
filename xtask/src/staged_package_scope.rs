@@ -48,6 +48,19 @@ const WORKSPACE_WIDE_FILE_NAMES: [&str; 5] = [
 /// staged Rust file at all keeps the whole workspace, so a run outside a
 /// commit lints everything as it always did.
 pub(crate) fn clippy_scope(staged_paths: &[String], members: &[WorkspaceMember]) -> ClippyScope {
+    match explicit_staged_scope(staged_paths, members) {
+        ClippyScope::Packages(package_names) if package_names.is_empty() => ClippyScope::Workspace,
+        non_empty_scope => non_empty_scope,
+    }
+}
+
+/// The scope for `staged_paths` when `--staged` is requested explicitly:
+/// returns an empty package list when nothing staged touches Rust source or
+/// workspace-wide configuration so hook checks can skip cleanly.
+pub(crate) fn explicit_staged_scope(
+    staged_paths: &[String],
+    members: &[WorkspaceMember],
+) -> ClippyScope {
     let mut package_names = Vec::new();
     for staged_path in staged_paths {
         if changes_every_package(staged_path) {
@@ -60,9 +73,6 @@ pub(crate) fn clippy_scope(staged_paths: &[String], members: &[WorkspaceMember])
             Some(member) => package_names.push(member.name.clone()),
             None => return ClippyScope::Workspace,
         }
-    }
-    if package_names.is_empty() {
-        return ClippyScope::Workspace;
     }
     package_names.sort();
     package_names.dedup();

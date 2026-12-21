@@ -363,44 +363,43 @@ fn install_pinned_binary(
     Ok(())
 }
 
-pub fn run(mut arguments: impl Iterator<Item = String>) -> Result<(), String> {
-    let started_at = std::time::Instant::now();
-    let mut install_prefix: Option<PathBuf> = None;
-    while let Some(argument) = arguments.next() {
+enum InstallerArguments {
+    Help,
+    Install { explicit_prefix: Option<PathBuf> },
+}
+
+fn parse_installer_arguments(arguments: &[String]) -> Result<InstallerArguments, String> {
+    let mut argument_iterator = arguments.iter();
+    let mut explicit_prefix: Option<PathBuf> = None;
+    while let Some(argument) = argument_iterator.next() {
         match argument.as_str() {
             "--prefix" => {
-                install_prefix = Some(PathBuf::from(
-                    arguments
-                        .next()
-                        .ok_or("--prefix requires a directory".to_owned())?,
-                ));
+                let prefix_value = argument_iterator
+                    .next()
+                    .ok_or_else(|| "--prefix requires a directory".to_owned())?;
+                explicit_prefix = Some(PathBuf::from(prefix_value));
             }
-            "--help" | "-h" => {
-                eprintln!("usage: cargo xtask install-verification-tools [--prefix DIR]");
-                return Ok(());
+            "--help" | "-h" => return Ok(InstallerArguments::Help),
+            unrecognized_argument => {
+                return Err(format!("unrecognized argument: {unrecognized_argument}"));
             }
-            other => return Err(format!("unrecognized argument: {other}")),
         }
     }
-    eprintln!("[verification-tools] status=start");
-    let repository_root = crate::workspace_root_from_manifest_directory();
-    let install_prefix = install_prefix.unwrap_or_else(|| {
-        let cargo_home = std::env::var_os("CARGO_HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                PathBuf::from(
-                    std::env::var_os("HOME").expect("HOME selects the cargo bin directory"),
-                )
-                .join(".cargo")
-            });
-        cargo_home.join("bin")
-    });
-    std::fs::create_dir_all(&install_prefix)
-        .map_err(|error| format!("install prefix failed: {error}"))?;
-    let scratch_directory = tempfile_directory()?;
-    for tool_plan in tool_plans(&repository_root)? {
-        install_pinned_binary(&tool_plan, &install_prefix, &scratch_directory)?;
+    Ok(InstallerArguments::Install { explicit_prefix })
+}
+
+fn resolve_install_prefix(explicit_prefix: Option<PathBuf>) -> PathBuf {
+    if let Some(prefix_directory) = explicit_prefix {
+        return prefix_directory;
     }
+    if let Some(cargo_home) = std::env::var_os("CARGO_HOME") {
+        return PathBuf::from(cargo_home).join("bin");
+    }
+    let home_directory = std::env::var_os("HOME").expect("HOME selects the cargo bin directory");
+    PathBuf::from(home_directory).join(".cargo/bin")
+}
+
+fn append_prefix_to_github_path(install_prefix: &Path) {
     if let Ok(github_path) = std::env::var("GITHUB_PATH") {
         use std::io::Write;
         if let Ok(mut github_path_file) =
@@ -409,6 +408,26 @@ pub fn run(mut arguments: impl Iterator<Item = String>) -> Result<(), String> {
             let _ = writeln!(github_path_file, "{}", install_prefix.display());
         }
     }
+}
+
+pub fn run(repository_root: &Path, arguments: &[String]) -> Result<(), String> {
+    let started_at = std::time::Instant::now();
+    let explicit_prefix = match parse_installer_arguments(arguments)? {
+        InstallerArguments::Help => {
+            eprintln!("usage: cargo xtask install-verification-tools [--prefix DIR]");
+            return Ok(());
+        }
+        InstallerArguments::Install { explicit_prefix } => explicit_prefix,
+    };
+    eprintln!("[verification-tools] status=start");
+    let install_prefix = resolve_install_prefix(explicit_prefix);
+    std::fs::create_dir_all(&install_prefix)
+        .map_err(|create_error| format!("install prefix failed: {create_error}"))?;
+    let scratch_directory = tempfile_directory()?;
+    for tool_plan in tool_plans(repository_root)? {
+        install_pinned_binary(&tool_plan, &install_prefix, &scratch_directory)?;
+    }
+    append_prefix_to_github_path(&install_prefix);
     let _ = std::fs::remove_dir_all(&scratch_directory);
     eprintln!(
         "[verification-tools] status=success elapsed_seconds={} prefix={}",

@@ -22,7 +22,9 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use crate::host_platforms::{packages_unbuildable_on_host, read_workspace_metadata};
+use crate::host_platforms::{
+    buildable_crates_under_crates_folder, packages_unbuildable_on_host, read_workspace_metadata,
+};
 use crate::step_log::log_line;
 
 /// The feature that switches a crate's direct MLX engine code on.
@@ -78,27 +80,10 @@ pub(crate) fn crate_checks_to_run(
     workspace_metadata: &Value,
     packages_left_out: &[String],
 ) -> Result<Vec<CrateCheck>, String> {
-    let Some(workspace_root) = workspace_metadata["workspace_root"].as_str() else {
-        return Err("cargo metadata named no workspace root".to_owned());
-    };
-    let Some(workspace_packages) = workspace_metadata["packages"].as_array() else {
-        return Err("cargo metadata listed no packages".to_owned());
-    };
-    let crates_folder = Path::new(workspace_root).join("crates");
     let mut crate_checks = Vec::new();
-    for workspace_package in workspace_packages {
-        let (Some(package_name), Some(manifest_path)) = (
-            workspace_package["name"].as_str(),
-            workspace_package["manifest_path"].as_str(),
-        ) else {
-            return Err("cargo metadata listed a package without a name or manifest".to_owned());
-        };
-        let is_left_out = packages_left_out
-            .iter()
-            .any(|left_out| left_out == package_name);
-        if is_left_out || !Path::new(manifest_path).starts_with(&crates_folder) {
-            continue;
-        }
+    for (package_name, workspace_package) in
+        buildable_crates_under_crates_folder(workspace_metadata, packages_left_out)?
+    {
         crate_checks.push(CrateCheck {
             package_name: package_name.to_owned(),
             added_feature: None,
