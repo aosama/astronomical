@@ -17,6 +17,7 @@ use crate::library::DownloadPublicationRefresh;
 use crate::library::download::publication::provenance::write_publication_provenance;
 use crate::library::download::transfer::payload_verification::verify_download_job_at_directory;
 use crate::library::download::transfer::staged_file::create_descendant_directories;
+use crate::library::model_folder_trash::ModelFolderTrash;
 
 impl DownloadJobStore {
     /// Persists publication intent after preparing new staging or digest-matching prior output.
@@ -30,15 +31,7 @@ impl DownloadJobStore {
         let current_job = self
             .load_unlocked()?
             .ok_or(DownloadJobStoreError::JobNotFound)?;
-        if current_job.state() != DownloadJobState::Verifying
-            || replacement_job.state() != DownloadJobState::Publishing
-            || current_job.huggingface_id() != replacement_job.huggingface_id()
-            || current_job.revision() != replacement_job.revision()
-            || replacement_job.updated_at_unix_millis() < current_job.updated_at_unix_millis()
-            || replacement_job.bytes_completed() != current_job.bytes_completed()
-        {
-            return Err(DownloadJobStoreError::InvalidJobReplacement);
-        }
+        validate_publication_replacement(&current_job, replacement_job)?;
         let published_directory = self.published_directory(replacement_job);
         ensure_descendant_directory_or_absent(&self.models_directory, &published_directory)?;
         let staging_directory = replacement_job.staging_directory(&self.models_directory);
@@ -47,34 +40,17 @@ impl DownloadJobStore {
         {
             return Err(DownloadJobStoreError::InconsistentPublicationState);
         }
-        match metadata_without_symlink(&published_directory)? {
-            Some(metadata)
-                if metadata.is_dir()
-                    && verify_download_job_at_directory(&published_directory, replacement_job)
-                        .is_ok() =>
-            {
-                // Exact provider digests make adopting an interrupted prior publication safe;
-                // names, sizes, or structural discovery alone are insufficient evidence.
-                write_publication_provenance(
-                    &published_directory,
-                    replacement_job.huggingface_id(),
-                    replacement_job.revision(),
-                )?;
-            }
-            Some(_) => return Err(DownloadJobStoreError::PublishedModelAlreadyExists),
-            None => write_publication_provenance(
-                &staging_directory,
-                replacement_job.huggingface_id(),
-                replacement_job.revision(),
-            )?,
-        }
+        write_replacement_provenance(&staging_directory, &published_directory, replacement_job)?;
         self.save_unlocked(replacement_job)
     }
 
-    /// Atomically publishes verified staging and completes only after discovery refresh succeeds.
-    pub(crate) fn publish_current_job(
+    /// Atomically publishes verified staging, moving an older copy in
+    /// Astronomical's models directory to the Trash when `replace_existing` is
+    /// set on the verified job.
+    pub(crate) fn publish_current_job_with_trash(
         &self,
         discovery_refresh: &dyn DownloadPublicationRefresh,
+        model_folder_trash: Option<&dyn ModelFolderTrash>,
     ) -> Result<PathBuf, DownloadJobStoreError> {
         let _operation_guard = self.lock_operations()?;
         let _transaction_lock = acquire_existing_store_transaction_lock(&self.models_directory)?
@@ -89,33 +65,67 @@ impl DownloadJobStore {
         ensure_descendant_directory_or_absent(&self.models_directory, &staging_directory)?;
         let published_directory = self.published_directory(&download_job);
         ensure_descendant_directory_or_absent(&self.models_directory, &published_directory)?;
-        match (
-            metadata_without_symlink(&staging_directory)?,
-            metadata_without_symlink(&published_directory)?,
-        ) {
-            (Some(staging), None) if staging.is_dir() => {
-                self.move_staging_into_place(&staging_directory, &published_directory)?;
-            }
-            (None, Some(published)) if published.is_dir() => {}
-            (Some(staging), Some(published)) if staging.is_dir() && published.is_dir() => {
-                if verify_download_job_at_directory(&published_directory, &download_job).is_err() {
-                    return Err(DownloadJobStoreError::PublishedModelAlreadyExists);
-                }
-                write_publication_provenance(
-                    &published_directory,
-                    download_job.huggingface_id(),
-                    download_job.revision(),
-                )?;
-                self.remove_staging_directory_if_present(&staging_directory)?;
-            }
-            _ => return Err(DownloadJobStoreError::InconsistentPublicationState),
-        }
+        self.publish_staged_files(
+            &staging_directory,
+            &published_directory,
+            &download_job,
+            model_folder_trash,
+        )?;
         discovery_refresh
             .refresh(&published_directory)
             .map_err(|source| DownloadJobStoreError::DiscoveryRefresh { source })?;
         remove_file_if_present(&self.job_file_path())?;
         synchronize_directory(&self.models_directory)?;
         Ok(published_directory)
+    }
+
+    fn publish_staged_files(
+        &self,
+        staging_directory: &Path,
+        published_directory: &Path,
+        download_job: &DownloadJob,
+        model_folder_trash: Option<&dyn ModelFolderTrash>,
+    ) -> Result<(), DownloadJobStoreError> {
+        match (
+            metadata_without_symlink(staging_directory)?,
+            metadata_without_symlink(published_directory)?,
+        ) {
+            (Some(staging), None) if staging.is_dir() => {
+                self.move_staging_into_place(staging_directory, published_directory)
+            }
+            (None, Some(published)) if published.is_dir() => Ok(()),
+            (Some(staging), Some(published)) if staging.is_dir() && published.is_dir() => self
+                .adopt_or_replace_published_directory(
+                    staging_directory,
+                    published_directory,
+                    download_job,
+                    model_folder_trash,
+                ),
+            _ => Err(DownloadJobStoreError::InconsistentPublicationState),
+        }
+    }
+
+    fn adopt_or_replace_published_directory(
+        &self,
+        staging_directory: &Path,
+        published_directory: &Path,
+        download_job: &DownloadJob,
+        model_folder_trash: Option<&dyn ModelFolderTrash>,
+    ) -> Result<(), DownloadJobStoreError> {
+        if verify_download_job_at_directory(published_directory, download_job).is_ok() {
+            write_publication_provenance(
+                published_directory,
+                download_job.huggingface_id(),
+                download_job.revision(),
+            )?;
+            return self.remove_staging_directory_if_present(staging_directory);
+        }
+        if !download_job.replace_existing() {
+            return Err(DownloadJobStoreError::PublishedModelAlreadyExists);
+        }
+        let trash = model_folder_trash.ok_or(DownloadJobStoreError::PublishedModelAlreadyExists)?;
+        trash.move_to_trash(published_directory)?;
+        self.move_staging_into_place(staging_directory, published_directory)
     }
 
     /// Renames verified staging into the published location, then removes the emptied staging
@@ -146,5 +156,59 @@ impl DownloadJobStore {
         let organization = identity_components.next().unwrap_or_default();
         let model_name = identity_components.next().unwrap_or_default();
         self.models_directory.join(organization).join(model_name)
+    }
+}
+
+fn validate_publication_replacement(
+    current_job: &DownloadJob,
+    replacement_job: &DownloadJob,
+) -> Result<(), DownloadJobStoreError> {
+    if current_job.state() != DownloadJobState::Verifying
+        || replacement_job.state() != DownloadJobState::Publishing
+        || current_job.huggingface_id() != replacement_job.huggingface_id()
+        || current_job.revision() != replacement_job.revision()
+        || replacement_job.updated_at_unix_millis() < current_job.updated_at_unix_millis()
+        || replacement_job.bytes_completed() != current_job.bytes_completed()
+    {
+        return Err(DownloadJobStoreError::InvalidJobReplacement);
+    }
+    Ok(())
+}
+
+fn write_replacement_provenance(
+    staging_directory: &Path,
+    published_directory: &Path,
+    replacement_job: &DownloadJob,
+) -> Result<(), DownloadJobStoreError> {
+    match metadata_without_symlink(published_directory)? {
+        Some(metadata)
+            if metadata.is_dir()
+                && verify_download_job_at_directory(published_directory, replacement_job)
+                    .is_ok() =>
+        {
+            // Exact provider digests make adopting an interrupted prior publication safe;
+            // names, sizes, or structural discovery alone are insufficient evidence.
+            write_publication_provenance(
+                published_directory,
+                replacement_job.huggingface_id(),
+                replacement_job.revision(),
+            )
+        }
+        Some(metadata) if replacement_job.replace_existing() && metadata.is_dir() => {
+            // Keep the existing model intact on disk while preparing provenance
+            // inside staging; the old copy moves to the Trash only at the atomic
+            // publish swap boundary.
+            write_publication_provenance(
+                staging_directory,
+                replacement_job.huggingface_id(),
+                replacement_job.revision(),
+            )
+        }
+        Some(_) => Err(DownloadJobStoreError::PublishedModelAlreadyExists),
+        None => write_publication_provenance(
+            staging_directory,
+            replacement_job.huggingface_id(),
+            replacement_job.revision(),
+        ),
     }
 }

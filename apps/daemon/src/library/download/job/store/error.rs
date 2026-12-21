@@ -111,6 +111,8 @@ pub enum DownloadJobStoreError {
     InconsistentPublicationState,
     #[error("the model publication destination already exists")]
     PublishedModelAlreadyExists,
+    #[error("failed to move the previous model folder to the Trash before replacing it: {0}")]
+    TrashReplacedModel(#[from] crate::library::model_folder_trash::ModelFolderTrashError),
     #[error("failed to serialize immutable publication provenance: {0}")]
     SerializePublicationProvenance(#[source] serde_json::Error),
     #[error("failed to write immutable publication provenance at {path:?}: {source}")]

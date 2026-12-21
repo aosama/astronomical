@@ -212,17 +212,34 @@ function downloadModelsDrafterLine(installedRow) {
 
 function createDownloadModelsInstalledStatus(installedRow) {
     const status = createDownloadModelsElement("span", "download-models-installed-status");
+    const statusBadges = [];
     if (isDownloadModelsRowInMemory(installedRow)) {
         const inMemoryBadge = createDownloadModelsElement("span", "download-models-in-memory", "In memory");
         inMemoryBadge.title = "Loaded in memory right now";
-        status.replaceChildren(inMemoryBadge);
+        statusBadges.push(inMemoryBadge);
     }
+    if (typeof isDownloadModelsRowUpdating === "function" && isDownloadModelsRowUpdating(installedRow)) {
+        statusBadges.push(createDownloadModelsElement("span", "models-update-pill", "Updating…"));
+    } else if (typeof downloadModelsRowAvailableUpdate === "function" && downloadModelsRowAvailableUpdate(installedRow)) {
+        statusBadges.push(createDownloadModelsElement("span", "models-update-pill", "Update available"));
+    }
+    if (statusBadges.length > 0) status.replaceChildren(...statusBadges);
     return status;
 }
 
 function createDownloadModelsInstalledActions(installedRow) {
     const actions = createDownloadModelsElement("div", "download-models-installed-actions");
     const actionControls = [];
+    if (typeof downloadModelsRowAvailableUpdate === "function"
+        && downloadModelsRowAvailableUpdate(installedRow)
+        && !(typeof isDownloadModelsRowUpdating === "function" && isDownloadModelsRowUpdating(installedRow))) {
+        const updateButton = createDownloadModelsElement(
+            "button", "button button-primary download-models-update-button", "Update…"
+        );
+        updateButton.type = "button";
+        updateButton.addEventListener("click", () => openDownloadModelsUpdateDialog(installedRow));
+        actionControls.push(updateButton);
+    }
     if (canChatWithCatalogModel(installedRow)) actionControls.push(createDownloadModelsOpenInChatButton(installedRow));
     actionControls.push(createDownloadModelsMenuButton(installedRow));
     actions.replaceChildren(...actionControls);

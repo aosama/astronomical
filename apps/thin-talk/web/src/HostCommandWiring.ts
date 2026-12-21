@@ -25,6 +25,7 @@ export interface HostCommandTargets {
   speakLastAnswer?: () => void;
   searchConversations?: () => void;
   editLastMessage?: () => void;
+  openModelUpdates?: () => void;
 }
 
 /** The id of the newest assistant message, or null before the first answer. */
@@ -78,6 +79,7 @@ export function hostCommandHandlers(targets: HostCommandTargets): HostCommandHan
     },
     selectChatModel: (modelID) => void targets.controller.chooseModelFromHost(modelID),
     openSettings: () => targets.astro.openSettings(),
+    openModelUpdates: () => targets.openModelUpdates?.(),
     toggleAstro: () => targets.astro.toggleShown(),
     closeDocumentPane: () => targets.closeDocumentPane?.(),
     toggleDocumentPane: () => targets.toggleDocumentPane?.(),

@@ -39,7 +39,7 @@ export function installDom(): Window {
   defineGlobal("window", domWindow);
   defineGlobal("document", domWindow.document);
   for (const key of [
-    "HTMLElement", "HTMLTextAreaElement", "HTMLButtonElement", "HTMLInputElement",
+    "HTMLElement", "HTMLDialogElement", "HTMLTextAreaElement", "HTMLButtonElement", "HTMLInputElement",
     "HTMLDetailsElement", "Element", "Node", "Event", "CustomEvent", "KeyboardEvent",
     "MouseEvent", "MutationObserver", "getComputedStyle", "navigator", "location", "CSS",
   ]) {

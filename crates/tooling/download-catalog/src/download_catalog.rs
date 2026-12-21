@@ -516,6 +516,29 @@ impl DownloadCatalogEntry {
         &self.revision
     }
 
+    /// Returns a copy of this catalog entry pinned to another validated
+    /// immutable commit SHA (for example, a newer verified revision discovered
+    /// on Hugging Face for the same repository).
+    pub fn with_revision(&self, revision: String) -> Result<Self, DownloadCatalogError> {
+        if !is_valid_immutable_revision(&revision) {
+            return Err(DownloadCatalogError::InvalidRevision { entry_index: 0 });
+        }
+        let mut updated_entry = self.clone();
+        updated_entry.revision = revision;
+        Ok(updated_entry)
+    }
+
+    /// Returns a copy of this catalog entry whose approximate download size
+    /// reflects a verified manifest byte count when non-zero and JavaScript-safe.
+    #[must_use]
+    pub fn with_approximate_size_bytes(&self, approximate_size_bytes: u64) -> Self {
+        let mut updated_entry = self.clone();
+        if (1..=MAXIMUM_JAVASCRIPT_SAFE_INTEGER).contains(&approximate_size_bytes) {
+            updated_entry.approximate_size_bytes = approximate_size_bytes;
+        }
+        updated_entry
+    }
+
     /// The model's one name, shown everywhere and accepted by the terminal and
     /// the API: the leaf of its Hugging Face identity, which is also the folder
     /// discovery publishes a downloaded copy under.

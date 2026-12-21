@@ -10,7 +10,8 @@ mod transport;
 mod hugging_face_tests;
 
 pub use hugging_face::{
-    HubManifestFile, HuggingFaceHub, HuggingFaceHubError, HuggingFaceHubLimits, HuggingFaceManifest,
+    HubLatestModelRevision, HubManifestFile, HuggingFaceHub, HuggingFaceHubError,
+    HuggingFaceHubLimits, HuggingFaceManifest,
 };
 pub use payload_transport::{
     HubPayloadByteStream, HubPayloadFuture, HubPayloadRequest, HubPayloadResponse,

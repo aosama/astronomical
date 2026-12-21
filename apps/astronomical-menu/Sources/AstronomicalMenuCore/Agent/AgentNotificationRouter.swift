@@ -9,14 +9,19 @@ import UserNotifications
 
 @MainActor
 final class AgentNotificationRouter: NSObject, UNUserNotificationCenterDelegate {
-  /// Runs when someone clicks the "update available" notification.
+  /// Runs when someone clicks the app "update available" notification.
   var onUpdateNoticeOpened: (@MainActor () -> Void)?
+  /// Runs when someone clicks the Hugging Face model update notification.
+  var onModelUpdateNoticeOpened: (@MainActor () -> Void)?
 
-  override init() {
+  init(registerWithNotificationCenter: Bool = true) {
     super.init()
-    // The center requires an app bundle and stops the process without one,
-    // which is what a test or a bare executable runs as.
-    guard Bundle.main.bundleIdentifier != nil else { return }
+    // The center requires a real .app bundle proxy and throws under xctest or
+    // bare executables even when Bundle.main.bundleIdentifier is populated.
+    guard registerWithNotificationCenter,
+      Bundle.main.bundleIdentifier != nil,
+      Bundle.main.bundleURL.pathExtension == "app"
+    else { return }
     UNUserNotificationCenter.current().delegate = self
   }
 
@@ -33,11 +38,17 @@ final class AgentNotificationRouter: NSObject, UNUserNotificationCenterDelegate 
     _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse
   ) async {
     let openedNotificationIdentifier = response.notification.request.identifier
-    guard openedNotificationIdentifier == UpdateNoticePresenter.notificationIdentifier else { return }
-    await openUpdateNotice()
+    await routeOpenedNotification(identifier: openedNotificationIdentifier)
   }
 
-  private func openUpdateNotice() {
-    onUpdateNoticeOpened?()
+  func routeOpenedNotification(identifier: String) {
+    switch identifier {
+    case UpdateNoticePresenter.notificationIdentifier:
+      onUpdateNoticeOpened?()
+    case ModelUpdateNoticePresenter.notificationIdentifier:
+      onModelUpdateNoticeOpened?()
+    default:
+      break
+    }
   }
 }

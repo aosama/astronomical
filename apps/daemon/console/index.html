@@ -400,6 +400,7 @@
                                 <p id="models-page-summary" class="models-page-summary"></p>
                             </div>
                             <div class="models-page-heading-actions">
+                                <button id="models-check-updates-button" class="button button-secondary" type="button">Check for updates</button>
                                 <button id="models-defaults-button" class="button button-secondary" type="button">Default settings</button>
                                 <button class="button button-primary" type="button" data-observatory-opens="download-models">Download models</button>
                                 <div class="configuration-menu-wrap">
@@ -463,6 +464,7 @@
                     <div class="configuration-preview-heading"><h3>config.json</h3><button id="configuration-preview-close" class="button button-secondary" type="button">Close</button></div>
                     <pre id="configuration-preview"></pre>
                 </dialog>
+                <dialog id="model-update-permission-dialog" class="model-update-dialog"></dialog>
             </main>
             <footer class="observatory-footer">
                 <span>Astronomical Observatory · <span id="footer-application-identity">Local console</span></span>
@@ -492,6 +494,7 @@
     <script src="/download-models-installed-rows.js" defer></script>
     <script src="/download-models-voice-sample.js" defer></script>
     <script src="/download-models-removal.js" defer></script>
+    <script src="/download-models-updates.js" defer></script>
     <script src="/download-models-queue.js" defer></script>
     <script src="/download-models-selection.js" defer></script>
     <script src="/configuration-model.js" defer></script>

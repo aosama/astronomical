@@ -141,8 +141,19 @@ function renderModelsPageRemovalNotice() {
     const removalNotice = Array.isArray(catalogRows) && typeof createDownloadModelsRemovalNotice === "function"
         ? createDownloadModelsRemovalNotice(catalogRows)
         : null;
-    if (removalNotice) {
-        noticeElement.replaceChildren(removalNotice);
+    const updateFeedbackText = typeof downloadModelsUpdateCheckFeedbackText === "function"
+        ? downloadModelsUpdateCheckFeedbackText()
+        : "";
+    const noticeChildren = [];
+    if (removalNotice) { noticeChildren.push(removalNotice); }
+    if (updateFeedbackText && typeof createDownloadModelsNotice === "function") {
+        noticeChildren.push(createDownloadModelsNotice(
+            updateFeedbackText,
+            "download-models-notice download-models-notice-page"
+        ));
+    }
+    if (noticeChildren.length > 0) {
+        noticeElement.replaceChildren(...noticeChildren);
         noticeElement.hidden = false;
     } else {
         noticeElement.replaceChildren();
@@ -305,6 +316,12 @@ function createInstalledModelNameCell(entry, catalogRow) {
     if (isInstalledEntryLoaded(entry)) {
         titleLine.append(configurationElement("span", "download-models-in-memory", "In memory"));
     }
+    if (catalogRow && typeof isDownloadModelsRowUpdating === "function" && isDownloadModelsRowUpdating(catalogRow)) {
+        titleLine.append(configurationElement("span", "models-update-pill", "Updating…"));
+    } else if (catalogRow && typeof downloadModelsRowAvailableUpdate === "function"
+        && downloadModelsRowAvailableUpdate(catalogRow)) {
+        titleLine.append(configurationElement("span", "models-update-pill", "Update available"));
+    }
     if (isInstalledEntryEdited(entry)) {
         const editDot = configurationElement("i", "tuning-list-edit-dot");
         editDot.title = "Unsaved changes";
@@ -379,6 +396,13 @@ function createInstalledModelRamCell(catalogRow) {
 function createInstalledModelRowActions(entry, catalogRow) {
     const actionCell = configurationElement("td", "models-col-actions");
     const actionGroup = configurationElement("div", "models-row-actions");
+    if (catalogRow && typeof downloadModelsRowAvailableUpdate === "function"
+        && downloadModelsRowAvailableUpdate(catalogRow)
+        && !(typeof isDownloadModelsRowUpdating === "function" && isDownloadModelsRowUpdating(catalogRow))
+        && typeof openDownloadModelsUpdateDialog === "function") {
+        actionGroup.append(configurationButton("Update…", "button-primary models-row-btn models-row-update",
+            () => openDownloadModelsUpdateDialog(catalogRow)));
+    }
     if (entry.servesChat && typeof openThinTalkFromDownloadModels === "function") {
         actionGroup.append(configurationButton("Chat", "button-secondary models-row-btn",
             () => openThinTalkFromDownloadModels(entry.id)));

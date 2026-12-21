@@ -4,7 +4,7 @@
 //! the same question — "is this catalog entry installed on this Mac, and under
 //! which requestable ID?" — so the join logic lives here once.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 use config::DiscoveredModel;
 
@@ -37,7 +37,7 @@ pub(crate) struct CatalogEntryProjection<'a> {
 pub(crate) fn project_catalog_entries<'a>(
     download_catalog: &'a DownloadCatalog,
     discovered_models: &[DiscoveredModel],
-    validated_publications: &BTreeSet<String>,
+    validated_publications: &BTreeMap<String, String>,
     current_job: Option<&DownloadJob>,
 ) -> Vec<CatalogEntryProjection<'a>> {
     let mut projections = Vec::with_capacity(download_catalog.entry_count());
@@ -57,7 +57,7 @@ pub(crate) fn project_catalog_entries<'a>(
 fn project_catalog_entry<'a>(
     catalog_entry: &'a DownloadCatalogEntry,
     discovered_models: &[DiscoveredModel],
-    validated_publications: &BTreeSet<String>,
+    validated_publications: &BTreeMap<String, String>,
     current_job: Option<&DownloadJob>,
 ) -> CatalogEntryProjection<'a> {
     let huggingface_id = catalog_entry.huggingface_id();
@@ -72,7 +72,7 @@ fn project_catalog_entry<'a>(
         catalog_entry.revision(),
         discovered_models,
     );
-    let has_validated_publication = validated_publications.contains(huggingface_id);
+    let has_validated_publication = validated_publications.contains_key(huggingface_id);
     let is_ready = exact_copy.is_some() || has_validated_publication;
     let is_served = is_ready || served_copy.is_some();
     let requestable_model_id = is_served.then(|| {

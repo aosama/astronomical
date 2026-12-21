@@ -99,4 +99,10 @@ final class ChatWindowController {
     showChatWindow()
     conversationActions.openSettings(nil)
   }
+
+  /// Brings the chat window forward and opens the model update permission prompt.
+  func showModelUpdates() {
+    showChatWindow()
+    conversationActions.openModelUpdates(nil)
+  }
 }

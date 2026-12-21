@@ -93,15 +93,22 @@ pub(super) fn probe_restorable_partial_tail_block_with_candidates(
             }
             let tail_tokens =
                 &prompt_tokens[tail_start_tokens..tail_start_tokens + tail_candidate_token_count];
+            // A shorter partial tail only consumed non-token inputs strictly
+            // inside `0..tail_candidate_token_count`; inputs appended later in
+            // the same block must not alter the candidate's identity.
+            let candidate_tail_causal_input =
+                tail_block_causal_input.for_prefix_token_count(tail_candidate_token_count);
             let tail_block_key = match parent_astro_ssd_prompt_cache_block_key {
                 None => AstroSsdPromptCacheBlockKey::for_root_block_with_causal_input(
                     astro_ssd_prompt_cache_model_contract,
                     tail_tokens,
-                    tail_block_causal_input,
+                    &candidate_tail_causal_input,
                 ),
                 Some(parent_astro_ssd_prompt_cache_block_key) => {
-                    parent_astro_ssd_prompt_cache_block_key
-                        .for_child_block_with_causal_input(tail_tokens, tail_block_causal_input)
+                    parent_astro_ssd_prompt_cache_block_key.for_child_block_with_causal_input(
+                        tail_tokens,
+                        &candidate_tail_causal_input,
+                    )
                 }
             }
             .ok()?;

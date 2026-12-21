@@ -310,6 +310,9 @@ function downloadModelsCatalogRowFromEntry(catalogEntry) {
         bundledDrafter: catalogEntry.bundled_drafter === "dflash" || catalogEntry.bundled_drafter === "dflash2"
             ? catalogEntry.bundled_drafter
             : null,
+        availableUpdate: typeof parseDownloadModelsAvailableUpdate === "function"
+            ? parseDownloadModelsAvailableUpdate(catalogEntry.available_update)
+            : null,
         supportsReasoning: capabilities.supports_reasoning === true,
         supportsVision: capabilities.supports_vision === true,
         supportsToolCalls: capabilities.supports_tool_calls === true,
@@ -535,9 +538,13 @@ const DOWNLOAD_MODELS_CANCEL_ONLY_ERROR_CODES = ["model_already_present", "model
 // The controls for the one download in flight: what the person can do next and
 // nothing else. A finished transfer that is being checked offers no control.
 function downloadModelsActionButtons(catalogRow) {
-    if (catalogRow.readyOnThisMac) return [];
     const isCurrentDownload = downloadModelsCurrentDownload.huggingface_id === catalogRow.huggingfaceId;
+    const isUpdatingExistingModel = Boolean(catalogRow.availableUpdate) && isCurrentDownload;
     const state = downloadModelsRowDownloadState(catalogRow);
+    // A live Hugging Face update can download while the older copy on disk still
+    // matches the release catalog pin, so keep transfer controls visible when
+    // that update owns the active download slot.
+    if (catalogRow.readyOnThisMac && !isUpdatingExistingModel) return [];
     if (!state || state === "idle" || state === "verifying" || state === "publishing") return [];
     if (isCurrentDownload && state === "failed"
         && DOWNLOAD_MODELS_CANCEL_ONLY_ERROR_CODES.includes(downloadModelsCurrentDownload.error_code)) {

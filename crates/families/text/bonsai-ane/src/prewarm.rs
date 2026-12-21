@@ -30,10 +30,16 @@ use crate::loader::{
     vision_tower_shape_from_manifest,
 };
 
-/// Two concurrent Core ML specialization threads keep background prewarm
-/// unobtrusive on laptops while still overlapping chunk compilation across
-/// `ANECompilerService` requests.
-const DEFAULT_PREWARM_CONCURRENCY: usize = 2;
+/// A single background Core ML specialization thread keeps prewarm quiet on
+/// laptops and avoids saturating macOS's single `ANECompilerService` when a
+/// live request arrives.
+const DEFAULT_PREWARM_CONCURRENCY: usize = 1;
+/// Highest context tier pre-specialized eagerly in the background. Warming the
+/// base 8K tier plus 16K covers standard chats and multi-turn tool sessions
+/// without spending 6+ minutes compiling rarely-used 32K/64K/128K tiers on
+/// startup (higher tiers still specialize on demand the first time a prompt
+/// exceeds 16K tokens).
+pub const DEFAULT_PREWARM_MAX_CONTEXT_TIER: usize = 16_384;
 
 /// Summary returned once every Core ML program in a pure-ANE bundle has been
 /// specialized into `coreml_model_cache`.
@@ -77,13 +83,25 @@ fn prewarm_bonsai_ane_bundle_with_concurrency(
     })
 }
 
-/// Builds every Core ML program load needed to make `bundle_directory` 100%
-/// warm across startup (`output_head` + base-tier `reply_1`), base-tier
-/// multi-token prefill (`prompt_128`, `prompt_32`, ...), optional vision
-/// buckets, and ascending long-context tiers (`16K -> 32K -> 64K -> 128K`).
+/// Builds every Core ML program load needed to make `bundle_directory` warm
+/// across startup (`output_head` + base-tier `reply_1`), base-tier multi-token
+/// prefill (`prompt_128`, `prompt_32`, ...), optional vision buckets, and any
+/// higher context tiers up to `DEFAULT_PREWARM_MAX_CONTEXT_TIER` (16K).
 pub(crate) fn collect_prewarm_program_tasks(
     bundle_directory: &Path,
     manifest: &BonsaiAneManifest,
+) -> Result<Vec<PrewarmProgramTask>, BonsaiAneLoadError> {
+    collect_prewarm_program_tasks_up_to_tier(
+        bundle_directory,
+        manifest,
+        DEFAULT_PREWARM_MAX_CONTEXT_TIER,
+    )
+}
+
+pub(crate) fn collect_prewarm_program_tasks_up_to_tier(
+    bundle_directory: &Path,
+    manifest: &BonsaiAneManifest,
+    max_context_tier: usize,
 ) -> Result<Vec<PrewarmProgramTask>, BonsaiAneLoadError> {
     let mut tasks = Vec::new();
     tasks.push(PrewarmProgramTask::OutputHead {
@@ -107,7 +125,7 @@ pub(crate) fn collect_prewarm_program_tasks(
         append_vision_tasks(&mut tasks, bundle_directory, vision)?;
     }
     for &tier_slots in &context_tiers {
-        if tier_slots == base_tier_slots {
+        if tier_slots == base_tier_slots || tier_slots > max_context_tier {
             continue;
         }
         append_decoder_tier_tasks(

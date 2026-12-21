@@ -51,6 +51,9 @@ document.addEventListener("DOMContentLoaded", () => {
     // included), and the configuration editor loads only when its view is shown.
     wireObservatoryNavigation();
     wireDownloadModelsCatalog();
+    if (typeof wireDownloadModelsUpdates === "function") {
+        wireDownloadModelsUpdates();
+    }
     wireConnectMaterial();
     wireExpertObservatory();
     wireMemoryPage();

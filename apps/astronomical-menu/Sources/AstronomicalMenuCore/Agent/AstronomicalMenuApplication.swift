@@ -28,6 +28,11 @@ public final class AstronomicalMenuApplication: NSObject, NSApplicationDelegate,
     mainApplicationPresence: RunningMainApplicationPresence(
       mainApplicationBundleIdentifier: applicationIdentity.channel.applicationBundleIdentifier),
     activityIdentifier: "\(applicationIdentity.channel.agentBundleIdentifier).update-notice")
+  private lazy var modelUpdateNoticeCoordinator = ModelUpdateNoticeCoordinator(
+    presenter: ModelUpdateNoticePresenter(),
+    announcementRecord: ModelUpdateAnnouncementRecord(userDefaults: .standard),
+    mainApplicationPresence: RunningMainApplicationPresence(
+      mainApplicationBundleIdentifier: applicationIdentity.channel.applicationBundleIdentifier))
   private lazy var cliLinkInstaller = CliLinkInstaller(channel: applicationIdentity.channel)
   private lazy var commandChannel = ProcessCommandChannel(channel: applicationIdentity.channel)
   private var commandObservations: [NSObjectProtocol] = []
@@ -73,6 +78,7 @@ public final class AstronomicalMenuApplication: NSObject, NSApplicationDelegate,
         restartServer: { [weak self] in self?.restartServer() },
         updateCheckSupported: updateCheckSupported(applicationChannel: applicationIdentity.channel),
         checkForUpdates: { [weak self] in self?.openInMainApplication(.checkForUpdates) },
+        openModelUpdates: { [weak self] in self?.openInMainApplication(.modelUpdates) },
         terminalCommandSupported: cliLinkInstaller.isSupportedForChannel,
         installTerminalCommand: { [weak self] in self?.installTerminalCommand() },
         removeTerminalCommand: { [weak self] in self?.removeTerminalCommand() },
@@ -87,6 +93,15 @@ public final class AstronomicalMenuApplication: NSObject, NSApplicationDelegate,
     }
     telemetryStore.onMenuBarPresentationChanged = { [weak self] menuBarPresentation in
       self?.showMenuBarPresentation(menuBarPresentation)
+    }
+    notificationRouter.onModelUpdateNoticeOpened = { [weak self] in
+      self?.openInMainApplication(.modelUpdates)
+    }
+    telemetryStore.onAvailableModelUpdatesChanged = { [weak self] availableModelUpdates in
+      guard let self else { return }
+      Task { @MainActor [weak self] in
+        await self?.modelUpdateNoticeCoordinator.handleAvailableModelUpdates(availableModelUpdates)
+      }
     }
     daemonMaintenanceTask = Task { [weak self] in
       guard let self else { return }

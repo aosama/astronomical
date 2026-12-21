@@ -28,6 +28,15 @@ async fn get_library_catalog(
         &validated_publications,
         current_job.as_ref(),
     );
+    let available_updates =
+        crate::library::model_updates::collect_available_model_updates(&application_state).await;
+    let updates_by_id: std::collections::BTreeMap<
+        &str,
+        &crate::library::model_updates::AvailableModelUpdate,
+    > = available_updates
+        .iter()
+        .map(|update| (update.huggingface_id.as_str(), update))
+        .collect();
     let mut entries = Vec::with_capacity(projections.len());
     for projection in &projections {
         let destination_directory = projection.discovered_model_directory.clone().or_else(|| {
@@ -41,10 +50,15 @@ async fn get_library_catalog(
                         .to_string()
                 })
         });
+        let available_update = updates_by_id
+            .get(projection.catalog_entry.huggingface_id())
+            .copied()
+            .map(LibraryCatalogUpdateResponse::from);
         entries.push(LibraryCatalogEntryResponse::from_entry(
             projection,
             destination_directory,
             is_removable_from_disk(&application_state, projection),
+            available_update,
         ));
     }
     let models_download_directory =
@@ -151,7 +165,34 @@ struct LibraryCatalogEntryResponse {
     /// one says nothing even when the catalog entry ships one.
     #[serde(skip_serializing_if = "Option::is_none")]
     bundled_drafter: Option<ipc_protocol::DraftModelGeneration>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    available_update: Option<LibraryCatalogUpdateResponse>,
     capabilities: LibraryCatalogCapabilitiesResponse,
+}
+
+#[derive(Debug, Serialize)]
+struct LibraryCatalogUpdateResponse {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    installed_revision: Option<String>,
+    available_revision: String,
+    source: crate::library::model_updates::ModelUpdateSource,
+    approximate_size_bytes: u64,
+    replaces_existing_in_place: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reminder_deferred_until_unix_millis: Option<u64>,
+}
+
+impl From<&crate::library::model_updates::AvailableModelUpdate> for LibraryCatalogUpdateResponse {
+    fn from(update: &crate::library::model_updates::AvailableModelUpdate) -> Self {
+        Self {
+            installed_revision: update.installed_revision.clone(),
+            available_revision: update.available_revision.clone(),
+            source: update.source,
+            approximate_size_bytes: update.approximate_size_bytes,
+            replaces_existing_in_place: update.replaces_existing_in_place,
+            reminder_deferred_until_unix_millis: update.reminder_deferred_until_unix_millis,
+        }
+    }
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -175,6 +216,7 @@ impl LibraryCatalogEntryResponse {
         projection: &super::CatalogEntryProjection,
         destination_directory: Option<String>,
         removable_from_disk: bool,
+        available_update: Option<LibraryCatalogUpdateResponse>,
     ) -> Self {
         let catalog_entry = projection.catalog_entry;
         let capabilities = &projection.capabilities;
@@ -211,6 +253,7 @@ impl LibraryCatalogEntryResponse {
                     ))
                 },
             ),
+            available_update,
             capabilities: LibraryCatalogCapabilitiesResponse {
                 supports_reasoning: capabilities.supports_reasoning,
                 supports_vision: capabilities.supports_vision,

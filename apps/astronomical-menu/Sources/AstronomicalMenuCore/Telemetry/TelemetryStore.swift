@@ -59,6 +59,7 @@ final class TelemetryStore: ObservableObject {
   private var neuralEngineBannerPolicy = NeuralEngineBannerPolicy()
   private var engineDowntimePolicy = EngineDowntimePolicy()
   var onNeuralEngineBannerDue: ((NeuralEngineBanner) -> Void)?
+  var onAvailableModelUpdatesChanged: (([DaemonStatusDocument.AvailableModelUpdateSummary]) -> Void)?
   private var latestStatusRefreshSequence = 0
   private var controlActionFeedbackDismissalTask: Task<Void, Never>?
   private var controlActionFeedbackGeneration = 0
@@ -318,6 +319,7 @@ final class TelemetryStore: ObservableObject {
 
   private func apply(_ nextStatusDocument: DaemonStatusDocument) {
     let previouslyAppliedWholeGigabytes = appliedMaximumMlxMemoryWholeGigabytes(for: statusDocument)
+    let previousAvailableModelUpdates = statusDocument.availableModelUpdates
     statusDocument = nextStatusDocument
     updateSessionSpeedTiles(for: nextStatusDocument, showsAtOnce: false)
     editableMaximumMlxMemoryGigabytes = maximumModelMemoryThumbAfterStatusPoll(
@@ -338,6 +340,9 @@ final class TelemetryStore: ObservableObject {
       for: nextStatusDocument, at: Date())
     {
       onNeuralEngineBannerDue?(neuralEngineBanner)
+    }
+    if nextStatusDocument.availableModelUpdates != previousAvailableModelUpdates {
+      onAvailableModelUpdatesChanged?(nextStatusDocument.availableModelUpdates)
     }
     resolveMaximumMlxMemoryFeedbackIfReady()
   }

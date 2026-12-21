@@ -10,8 +10,13 @@ const DOWNLOAD_MODELS_ACTIVE_STATES = [
 // is the live truth; a catalog row's own state is only a fallback from before
 // the first poll (see downloadModelsRowDownloadState).
 function downloadModelsActiveDownloadRow(catalogRows) {
-    return catalogRows.find((catalogRow) => !catalogRow.readyOnThisMac
-        && DOWNLOAD_MODELS_ACTIVE_STATES.includes(downloadModelsRowDownloadState(catalogRow))) || null;
+    return catalogRows.find((catalogRow) => {
+        const state = downloadModelsRowDownloadState(catalogRow);
+        if (!DOWNLOAD_MODELS_ACTIVE_STATES.includes(state)) return false;
+        const isUpdatingExistingModel = Boolean(catalogRow.availableUpdate)
+            && downloadModelsCurrentDownload.huggingface_id === catalogRow.huggingfaceId;
+        return !catalogRow.readyOnThisMac || isUpdatingExistingModel;
+    }) || null;
 }
 
 function createDownloadModelsInstalledSection(installedRows, activeDownloadRow, catalogRows = []) {

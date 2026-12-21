@@ -1,7 +1,6 @@
 //! Daemon IPC handlers for the model-lifecycle CLI verbs: installed model
 //! listing, catalog projection, download control, and default-model setting.
 
-use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use config::{
@@ -613,7 +612,7 @@ async fn active_download_job(
 
 async fn active_validated_publications(
     generation_context: &DaemonIpcGenerationContext,
-) -> BTreeSet<String> {
+) -> std::collections::BTreeMap<String, String> {
     match &generation_context.library_download_coordinator {
         Some(download_coordinator) => download_coordinator.validated_publications_snapshot().await,
         None => Default::default(),

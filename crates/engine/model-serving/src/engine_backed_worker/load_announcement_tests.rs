@@ -191,9 +191,15 @@ async fn should_forward_discrete_load_progress_updates_to_the_daemon() {
                 stage: Some(ModelLoadStage::CompilingNeuralEngine),
             },
             LoadProgressUpdate {
+                completed_units: 3,
+                total_units: 4,
+                elapsed_millis: 3_500,
+                stage: Some(ModelLoadStage::CompilingNeuralEngine),
+            },
+            LoadProgressUpdate {
                 completed_units: 4,
                 total_units: 4,
-                elapsed_millis: 3_000,
+                elapsed_millis: 4_000,
                 stage: None,
             },
         ],
@@ -207,13 +213,14 @@ async fn should_forward_discrete_load_progress_updates_to_the_daemon() {
         reports,
         vec![
             ModelLoadInFlight::for_model(LOADING_MODEL_ID),
+            // Warm progress ticks under 3 s remain generic "Loading" rather than
+            // falsely claiming Neural Engine compilation on cached reloads.
+            ModelLoadInFlight::for_model(LOADING_MODEL_ID).with_progress(0, 4, 0),
+            ModelLoadInFlight::for_model(LOADING_MODEL_ID).with_progress(2, 4, 1_500),
             ModelLoadInFlight::for_model(LOADING_MODEL_ID)
                 .with_stage(ModelLoadStage::CompilingNeuralEngine)
-                .with_progress(0, 4, 0),
-            ModelLoadInFlight::for_model(LOADING_MODEL_ID)
-                .with_stage(ModelLoadStage::CompilingNeuralEngine)
-                .with_progress(2, 4, 1_500),
-            ModelLoadInFlight::for_model(LOADING_MODEL_ID).with_progress(4, 4, 3_000),
+                .with_progress(3, 4, 3_500),
+            ModelLoadInFlight::for_model(LOADING_MODEL_ID).with_progress(4, 4, 4_000),
         ]
     );
 }
@@ -321,13 +328,63 @@ async fn should_forward_lazy_compilation_progress_during_start_generation() {
     assert_eq!(
         reports,
         vec![
-            ModelLoadInFlight::for_model(LOADING_MODEL_ID)
-                .with_stage(ModelLoadStage::CompilingNeuralEngine)
-                .with_progress(0, 5, 0),
+            ModelLoadInFlight::for_model(LOADING_MODEL_ID).with_progress(0, 5, 0),
             ModelLoadInFlight::for_model(LOADING_MODEL_ID)
                 .with_stage(ModelLoadStage::CompilingNeuralEngine)
                 .with_progress(5, 5, 12_000),
         ]
+    );
+}
+
+#[tokio::test]
+async fn should_escalate_to_compiling_neural_engine_on_heartbeat_after_threshold() {
+    let (event_writer_transport, event_reader_transport) = duplex(64 * 1024);
+    let mut event_writer = ProtocolWriter::new(event_writer_transport);
+    let (progress_sender, progress_receiver) = tokio::sync::mpsc::unbounded_channel();
+    progress_sender
+        .send(LoadProgressUpdate {
+            completed_units: 0,
+            total_units: 4,
+            elapsed_millis: 0,
+            stage: Some(ModelLoadStage::CompilingNeuralEngine),
+        })
+        .expect("opening progress sends");
+
+    let operation = async move {
+        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        drop(progress_sender);
+        Ok::<(), InferenceEngineError>(())
+    };
+    let outcome = super::drive_future_reporting_progress_with_intervals(
+        operation,
+        Some(LOADING_MODEL_ID),
+        progress_receiver,
+        &mut event_writer,
+        std::time::Duration::from_millis(15),
+        std::time::Duration::from_millis(35),
+    )
+    .await
+    .expect("transport stays open");
+    assert!(outcome.is_ok());
+    drop(event_writer);
+
+    let mut event_reader = ProtocolReader::new(event_reader_transport);
+    let mut reports = Vec::new();
+    while let Some(WorkerEvent::ModelLoadInFlight {
+        model_load_in_flight,
+    }) = event_reader.next_event().await.expect("events decode")
+    {
+        reports.push(model_load_in_flight);
+    }
+    assert!(
+        reports.first().is_some_and(|report| report.stage.is_none()),
+        "initial update below threshold must report generic Loading: {reports:?}"
+    );
+    assert!(
+        reports
+            .iter()
+            .any(|report| report.stage == Some(ModelLoadStage::CompilingNeuralEngine)),
+        "heartbeat after compile threshold must escalate to CompilingNeuralEngine: {reports:?}"
     );
 }
 

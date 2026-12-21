@@ -42,6 +42,9 @@ struct OrbitalTelemetryPopover: View {
   /// Opens the main app's updater. The overflow menu's "Check for Updates…"
   /// and the row about an available version both lead there.
   let checkForUpdates: () -> Void
+  /// Opens the main app's model-update permission prompt when a newer model
+  /// version is available on Hugging Face.
+  let openModelUpdates: () -> Void
   let terminalCommandSupported: Bool
   let installTerminalCommand: () -> Void
   let removeTerminalCommand: () -> Void
@@ -96,6 +99,11 @@ struct OrbitalTelemetryPopover: View {
     }
     if let availableUpdate = updateNoticeStore.availableUpdate {
       UpdateAvailableRow(availableUpdate: availableUpdate, openUpdater: checkForUpdates)
+    }
+    if !statusDocument.availableModelUpdates.isEmpty {
+      ModelUpdateAvailableRow(
+        availableModelUpdates: statusDocument.availableModelUpdates,
+        openModelUpdates: openModelUpdates)
     }
   }
 

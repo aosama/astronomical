@@ -15,6 +15,10 @@ public enum ApplicationLink: String, CaseIterable, Sendable {
   /// asks for a check this way. The link only ever shows the updater's own
   /// prompt, which is why it is safe for anything on the Mac to open it.
   case checkForUpdates = "check-for-updates"
+  /// The conversation window, opened on the Hugging Face model update prompt.
+  /// Safe for any caller because the dialog always asks the person for
+  /// permission before downloading or replacing any model.
+  case modelUpdates = "model-updates"
 
   public func url(channel: ApplicationChannel) -> URL? {
     URL(string: "\(channel.chatURLScheme)://\(rawValue)")

@@ -29,6 +29,8 @@ pub struct DownloadJob {
     current_file_relative_path: Option<String>,
     files: Vec<DownloadJobFile>,
     error_code: Option<DownloadJobPublicErrorCode>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    replace_existing: bool,
     #[serde(rename = "updated_at")]
     updated_at_unix_millis: u64,
 }
@@ -139,6 +141,7 @@ impl DownloadJob {
             current_file_relative_path: None,
             files: Vec::new(),
             error_code: None,
+            replace_existing: false,
             updated_at_unix_millis,
         };
         download_job.validate()?;
@@ -169,10 +172,25 @@ impl DownloadJob {
             current_file_relative_path: None,
             files,
             error_code: None,
+            replace_existing: false,
             updated_at_unix_millis,
         };
         download_job.validate()?;
         Ok(download_job)
+    }
+
+    /// Marks whether this download is approved to replace an existing model
+    /// folder in Astronomical's models directory by moving the older copy to
+    /// the Trash only after the new download verifies.
+    #[must_use]
+    pub const fn with_replace_existing(mut self, replace_existing: bool) -> Self {
+        self.replace_existing = replace_existing;
+        self
+    }
+
+    #[must_use]
+    pub const fn replace_existing(&self) -> bool {
+        self.replace_existing
     }
 
     /// Marks the persisted boundary immediately before immutable Hub metadata retrieval.

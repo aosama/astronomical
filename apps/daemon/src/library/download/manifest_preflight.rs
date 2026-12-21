@@ -70,8 +70,32 @@ where
         fetching_manifest_at_unix_millis: u64,
         manifest_ready_at_unix_millis: u64,
     ) -> Result<DownloadJob, DownloadManifestPreflightError> {
+        self.prepare_with_replacement(
+            catalog_entry,
+            checking_disk_at_unix_millis,
+            fetching_manifest_at_unix_millis,
+            manifest_ready_at_unix_millis,
+            false,
+        )
+        .await
+    }
+
+    /// Persists each restart boundary, optionally authorizing atomic Trash-backed
+    /// replacement of an existing managed model folder once the new download verifies.
+    pub async fn prepare_with_replacement(
+        &self,
+        catalog_entry: &DownloadCatalogEntry,
+        checking_disk_at_unix_millis: u64,
+        fetching_manifest_at_unix_millis: u64,
+        manifest_ready_at_unix_millis: u64,
+        replace_existing: bool,
+    ) -> Result<DownloadJob, DownloadManifestPreflightError> {
         let mut premanifest_job = self
-            .recovered_or_new_premanifest_job(catalog_entry, checking_disk_at_unix_millis)
+            .recovered_or_new_premanifest_job(
+                catalog_entry,
+                checking_disk_at_unix_millis,
+                replace_existing,
+            )
             .await?;
         let models_directory = self.job_store.models_directory();
 
@@ -90,7 +114,8 @@ where
         self.validate_executable_identity(catalog_entry, &manifest_outcome)
             .await?;
         let exact_job =
-            DownloadJob::from_manifest(&manifest_outcome, manifest_ready_at_unix_millis)?;
+            DownloadJob::from_manifest(&manifest_outcome, manifest_ready_at_unix_millis)?
+                .with_replace_existing(premanifest_job.replace_existing() || replace_existing);
         self.replace_job(&exact_job).await?;
         let reconciled_exact_job = self
             .recover_job(manifest_ready_at_unix_millis)
@@ -109,29 +134,48 @@ where
         &self,
         catalog_entry: &DownloadCatalogEntry,
         checking_disk_at_unix_millis: u64,
+        replace_existing: bool,
     ) -> Result<DownloadJob, DownloadManifestPreflightError> {
-        Ok(
-            match self.recover_job(checking_disk_at_unix_millis).await? {
-                Some(existing_job) => {
-                    if existing_job.huggingface_id() != catalog_entry.huggingface_id()
-                        || existing_job.revision() != catalog_entry.revision()
-                    {
-                        return Err(DownloadJobStoreError::JobIdentityMismatch.into());
-                    }
-                    existing_job
-                }
-                None => {
-                    let new_job = DownloadJob::new_checking_disk(
-                        catalog_entry.huggingface_id(),
-                        catalog_entry.revision(),
-                        catalog_entry.approximate_size_bytes(),
-                        checking_disk_at_unix_millis,
-                    )?;
-                    self.create_job(&new_job).await?;
-                    new_job
-                }
-            },
-        )
+        match self.recover_job(checking_disk_at_unix_millis).await? {
+            Some(existing_job) => {
+                self.reconcile_recovered_premanifest_job(
+                    existing_job,
+                    catalog_entry,
+                    replace_existing,
+                )
+                .await
+            }
+            None => {
+                let new_job = DownloadJob::new_checking_disk(
+                    catalog_entry.huggingface_id(),
+                    catalog_entry.revision(),
+                    catalog_entry.approximate_size_bytes(),
+                    checking_disk_at_unix_millis,
+                )?
+                .with_replace_existing(replace_existing);
+                self.create_job(&new_job).await?;
+                Ok(new_job)
+            }
+        }
+    }
+
+    async fn reconcile_recovered_premanifest_job(
+        &self,
+        existing_job: DownloadJob,
+        catalog_entry: &DownloadCatalogEntry,
+        replace_existing: bool,
+    ) -> Result<DownloadJob, DownloadManifestPreflightError> {
+        if existing_job.huggingface_id() != catalog_entry.huggingface_id()
+            || existing_job.revision() != catalog_entry.revision()
+        {
+            return Err(DownloadJobStoreError::JobIdentityMismatch.into());
+        }
+        if !replace_existing || existing_job.replace_existing() {
+            return Ok(existing_job);
+        }
+        let updated_job = existing_job.with_replace_existing(true);
+        self.replace_job(&updated_job).await?;
+        Ok(updated_job)
     }
 
     /// Runs the measured initial disk-capacity check. Two failure layers:

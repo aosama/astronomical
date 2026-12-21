@@ -11,6 +11,16 @@ import { ModelCatalogEntry } from "./ModelCatalogEntry";
 import { DaemonStatus } from "./DaemonStatus";
 import { parseLibraryDownloadStatus, refusalCodeFromErrorDocument } from "./LibraryDownloadStatus";
 import type { LibraryDownloadStatus } from "./LibraryDownloadStatus";
+import {
+  ModelUpdateRefusal,
+  parseModelUpdateError,
+  parseModelUpdatesResponse,
+} from "./ModelUpdateTypes";
+import type {
+  ApplyModelUpdateResult,
+  DeferModelUpdateResult,
+  ModelUpdatesResponse,
+} from "./ModelUpdateTypes";
 
 /** The daemon refused to start a Library download; `refusalCode` is its
  * reason (`library_busy`, `catalog_entry_not_found` or `download_failed`) or
@@ -29,6 +39,9 @@ export class LibraryDownloadRefusal extends Error {
 /** How long a readiness, model-list or Library control request may take
  * before the page gives up: each one is a quick local answer. */
 const REQUEST_TIMEOUT_MILLISECONDS = 2_000;
+/** On-demand Hugging Face checks verify manifests over the network before
+ * answering, so they need a wider timeout than local status reads. */
+const MODEL_UPDATE_CHECK_TIMEOUT_MILLISECONDS = 30_000;
 /** The largest status/models body the page will read, matching the Swift client. */
 const MAXIMUM_RESPONSE_BYTE_COUNT = 1_048_576;
 /** The largest image response the page will read: the host keeps images of
@@ -144,6 +157,86 @@ export class DaemonClient {
   /** The daemon's current Library download. */
   public async fetchLibraryDownloadStatus(signal?: AbortSignal): Promise<LibraryDownloadStatus> {
     return parseLibraryDownloadStatus(await this.requestText("/v1/library/download", signal));
+  }
+
+  /** Installed catalog models that have a verified newer revision available. */
+  public async fetchModelUpdates(signal?: AbortSignal): Promise<ModelUpdatesResponse> {
+    return parseModelUpdatesResponse(await this.requestText("/v1/library/updates", signal));
+  }
+
+  /** Runs an on-demand Hugging Face check for newer revisions of installed models. */
+  public async checkModelUpdates(callerSignal?: AbortSignal): Promise<ModelUpdatesResponse> {
+    const timeoutSignal = AbortSignal.timeout(MODEL_UPDATE_CHECK_TIMEOUT_MILLISECONDS);
+    let response: Response;
+    try {
+      response = await fetch(`${this.config.daemonBaseURL}/v1/library/updates/check`, {
+        method: "POST",
+        signal: callerSignal != null ? AbortSignal.any([callerSignal, timeoutSignal]) : timeoutSignal,
+      });
+    } catch {
+      throw new ModelUpdateRefusal(null);
+    }
+    const bodyText = await response.text();
+    if (!response.ok) {
+      const { code, message } = parseModelUpdateError(bodyText);
+      throw new ModelUpdateRefusal(code, message);
+    }
+    return parseModelUpdatesResponse(bodyText);
+  }
+
+  /** Starts a user-approved re-download and safe Trash replacement for a verified model revision. */
+  public async applyModelUpdate(huggingfaceID: string, revision: string): Promise<ApplyModelUpdateResult> {
+    const bodyText = await this.postModelUpdateControl("/v1/library/updates/apply", {
+      huggingface_id: huggingfaceID,
+      revision,
+    });
+    const parsed = JSON.parse(bodyText) as Record<string, unknown>;
+    const rawStatus = parsed["status"];
+    const status = rawStatus === "queued" || rawStatus === "current" ? rawStatus : "starting";
+    return {
+      status,
+      huggingfaceID: typeof parsed["huggingface_id"] === "string" ? parsed["huggingface_id"] : huggingfaceID,
+      revision: typeof parsed["revision"] === "string" ? parsed["revision"] : revision,
+    };
+  }
+
+  /** Temporarily defers reminders for one verified model revision ("Not now") so Astronomical asks again later. */
+  public async deferModelUpdate(huggingfaceID: string, revision: string): Promise<DeferModelUpdateResult> {
+    const bodyText = await this.postModelUpdateControl("/v1/library/updates/defer", {
+      huggingface_id: huggingfaceID,
+      revision,
+    });
+    const parsed = JSON.parse(bodyText) as Record<string, unknown>;
+    const rawRemindAfter = parsed["remind_after_unix_millis"];
+    return {
+      deferred: parsed["deferred"] === true,
+      huggingfaceID: typeof parsed["huggingface_id"] === "string" ? parsed["huggingface_id"] : huggingfaceID,
+      revision: typeof parsed["revision"] === "string" ? parsed["revision"] : revision,
+      remindAfterUnixMillis:
+        typeof rawRemindAfter === "number" && Number.isFinite(rawRemindAfter)
+          ? rawRemindAfter
+          : Date.now() + 4 * 60 * 60 * 1_000,
+    };
+  }
+
+  private async postModelUpdateControl(path: string, payload: Record<string, string>): Promise<string> {
+    let response: Response;
+    try {
+      response = await fetch(`${this.config.daemonBaseURL}${path}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MILLISECONDS),
+      });
+    } catch {
+      throw new ModelUpdateRefusal(null);
+    }
+    const bodyText = await response.text();
+    if (!response.ok) {
+      const { code, message } = parseModelUpdateError(bodyText);
+      throw new ModelUpdateRefusal(code, message);
+    }
+    return bodyText;
   }
 
   /**

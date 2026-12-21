@@ -187,7 +187,7 @@ impl LibraryDownloadCoordinator {
         }
         download_queue.remove(catalog_entry.huggingface_id());
         self.make_room_for(catalog_entry.huggingface_id()).await?;
-        self.spawn_download_task(catalog_entry).await;
+        self.spawn_download_task(catalog_entry, false).await;
         Ok(())
     }
 

@@ -9,6 +9,7 @@
     "state_directory": "~/.astronomical-dev",
     "version": "0.3.0"
   },
+  "available_model_updates": [],
   "configuration": {
     "configured_generation": null,
     "effective_generation": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",

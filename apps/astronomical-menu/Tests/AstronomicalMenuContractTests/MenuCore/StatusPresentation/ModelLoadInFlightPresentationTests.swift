@@ -47,6 +47,22 @@ final class ModelLoadInFlightPresentationTests: XCTestCase {
     XCTAssertEqual(statusDocument.modelDiskSizeTitle, "Being prepared")
   }
 
+  func test_should_keep_loaded_size_and_residency_when_preparing_buckets_for_same_model() throws {
+    let statusDocument = try JSONDecoder().decode(
+      DaemonStatusDocument.self,
+      from: Data(
+        #"""
+        {"status":"ready","activity":"prompt_processing","ready_model_id":"Ternary-Bonsai-2-2B-ANE",
+        "ready_model_size_bytes":2770253905,
+        "model_load_in_flight":{"model_id":"Ternary-Bonsai-2-2B-ANE","stage":"compiling_neural_engine","completed_units":2,"total_units":4,"elapsed_millis":7000}}
+        """#.utf8)
+    )
+
+    XCTAssertEqual(statusDocument.modelLoadInFlight?.headlineTitle, "Compiling Ternary-Bonsai-2-2B-ANE")
+    XCTAssertEqual(statusDocument.modelFootprintTitle, "All in RAM")
+    XCTAssertEqual(statusDocument.modelDiskSizeTitle, "2.58 GB")
+  }
+
   func test_should_name_a_load_generically_when_the_model_is_not_reported() throws {
     let statusDocument = try statusDocument(modelLoadInFlightJSON: unnamedLoadJSON)
 

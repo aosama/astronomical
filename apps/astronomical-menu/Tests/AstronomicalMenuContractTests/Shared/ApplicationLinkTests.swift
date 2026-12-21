@@ -36,6 +36,15 @@ final class ApplicationLinkTests: XCTestCase {
     XCTAssertNil(ApplicationLink.parse(developmentUpdateCheckURL, channel: .stable))
   }
 
+  func test_should_open_model_updates_from_its_own_link_and_refuse_other_channels() throws {
+    let modelUpdatesURL = try XCTUnwrap(URL(string: "astronomical://model-updates"))
+    let developmentModelUpdatesURL = try XCTUnwrap(ApplicationLink.modelUpdates.url(channel: .development))
+
+    XCTAssertEqual(ApplicationLink.parse(modelUpdatesURL, channel: .stable), .modelUpdates)
+    XCTAssertFalse(isThinTalkChatOpenRequest(modelUpdatesURL, channel: .stable))
+    XCTAssertNil(ApplicationLink.parse(developmentModelUpdatesURL, channel: .stable))
+  }
+
   func test_should_refuse_a_link_of_another_channel() throws {
     let stableSettingsURL = try XCTUnwrap(ApplicationLink.settings.url(channel: .stable))
 

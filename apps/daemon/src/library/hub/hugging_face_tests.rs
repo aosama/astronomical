@@ -485,3 +485,68 @@ async fn bounded<T>(operation: impl Future<Output = T>) -> T {
         .await
         .expect("the scripted Hub operation should finish within two seconds")
 }
+
+#[tokio::test]
+async fn should_resolve_latest_public_revision_from_model_metadata_endpoint() {
+    let latest_url = format!("https://huggingface.co/api/models/{REPOSITORY_ID}");
+    let hub = HuggingFaceHub::new(scripted_transport([ScriptedExchange::json(
+        latest_url,
+        200,
+        serde_json::json!({
+            "id": REPOSITORY_ID,
+            "sha": REVISION,
+            "private": false,
+            "gated": false,
+            "lastModified": "2026-12-20T18:00:00.000Z"
+        }),
+    )]));
+
+    let latest = bounded(hub.fetch_latest_revision(REPOSITORY_ID))
+        .await
+        .expect("public model latest revision should resolve");
+
+    assert_eq!(latest.repository_id(), REPOSITORY_ID);
+    assert_eq!(latest.revision(), REVISION);
+    assert_eq!(latest.last_modified(), Some("2026-12-20T18:00:00.000Z"));
+}
+
+#[tokio::test]
+async fn should_reject_gated_private_or_malformed_latest_revision_responses() {
+    let latest_url = format!("https://huggingface.co/api/models/{REPOSITORY_ID}");
+    let cases = [
+        (
+            serde_json::json!({"id": REPOSITORY_ID, "sha": REVISION, "private": true, "gated": false}),
+            "private",
+        ),
+        (
+            serde_json::json!({"id": REPOSITORY_ID, "sha": REVISION, "private": false, "gated": "auto"}),
+            "gated",
+        ),
+        (
+            serde_json::json!({"id": "other-org/other-model", "sha": REVISION, "private": false, "gated": false}),
+            "repo mismatch",
+        ),
+        (
+            serde_json::json!({"id": REPOSITORY_ID, "sha": "main", "private": false, "gated": false}),
+            "non-commit sha",
+        ),
+    ];
+    for (body, label) in cases {
+        let hub = HuggingFaceHub::new(scripted_transport([ScriptedExchange::json(
+            latest_url.clone(),
+            200,
+            body,
+        )]));
+        assert!(
+            bounded(hub.fetch_latest_revision(REPOSITORY_ID))
+                .await
+                .is_err(),
+            "case {label} must fail closed"
+        );
+    }
+    let hub = HuggingFaceHub::new(scripted_transport([]));
+    assert!(matches!(
+        bounded(hub.fetch_latest_revision("invalid-repo")).await,
+        Err(HuggingFaceHubError::InvalidRepositoryId)
+    ));
+}

@@ -10,7 +10,9 @@
 
 use thiserror::Error;
 
-use engine_core::astro_ssd_prompt_cache::block_causal_input::AstroSsdPromptCacheBlockCausalInput;
+use engine_core::astro_ssd_prompt_cache::block_causal_input::{
+    AstroSsdPromptCacheBlockCausalInput, AstroSsdPromptCacheBlockCausalSpan,
+};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct VisualBlockSegment {
@@ -213,22 +215,16 @@ fn canonical_block_causal_input(
     family_domain: &[u8],
     visual_block_segments: Vec<VisualBlockSegment>,
 ) -> AstroSsdPromptCacheBlockCausalInput {
-    if visual_block_segments.is_empty() {
-        return AstroSsdPromptCacheBlockCausalInput::empty();
-    }
-    let mut canonical_bytes =
-        Vec::with_capacity(family_domain.len() + 8 + visual_block_segments.len() * 56);
-    canonical_bytes.extend_from_slice(family_domain);
-    canonical_bytes.extend_from_slice(&(visual_block_segments.len() as u64).to_be_bytes());
-    for visual_block_segment in visual_block_segments {
-        canonical_bytes.extend_from_slice(&visual_block_segment.image_sha256_digest);
-        canonical_bytes
-            .extend_from_slice(&(visual_block_segment.block_token_offset as u64).to_be_bytes());
-        canonical_bytes
-            .extend_from_slice(&(visual_block_segment.image_row_start as u64).to_be_bytes());
-        canonical_bytes.extend_from_slice(&(visual_block_segment.row_count as u64).to_be_bytes());
-    }
-    AstroSsdPromptCacheBlockCausalInput::from_canonical_bytes(&canonical_bytes)
+    let spans = visual_block_segments
+        .into_iter()
+        .map(|visual_block_segment| AstroSsdPromptCacheBlockCausalSpan {
+            source_digest: visual_block_segment.image_sha256_digest,
+            block_token_offset: visual_block_segment.block_token_offset,
+            source_item_start: visual_block_segment.image_row_start,
+            item_count: visual_block_segment.row_count,
+        })
+        .collect();
+    AstroSsdPromptCacheBlockCausalInput::from_positioned_spans(family_domain, spans)
 }
 
 /// Visual prompt geometry cannot produce safe per-block astro SSD prompt cache identity.
