@@ -32,6 +32,7 @@ import "./sidebarSessionMore.test";
 import "./settingsSharing.test";
 import "./composerStylesheet.test";
 import "./paletteContrast.test";
+import "./styleTheme.test";
 import "./diagramTheme.test";
 import "./imageModelDirectory.test";
 import "./imageModelCatalog.test";

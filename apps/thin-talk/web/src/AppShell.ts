@@ -6,6 +6,7 @@ import { ChatSurfaceState } from "./ChatSurfaceState";
 import { HostChannel } from "./HostChannel";
 import type { SidebarResizer } from "./SidebarResizer";
 import type { DocumentPaneResizer } from "./documents/DocumentPaneResizer";
+import { applyStyleTheme } from "./StyleTheme";
 
 
 /**
@@ -59,6 +60,7 @@ export class AppShell {
   }
 
   private render(state: ChatSurfaceState): void {
+    applyStyleTheme(document.documentElement, state.styleTheme);
     this.sidebarResizer.applyWidth(state.sidebarWidthPixels);
     this.documentPaneResizer?.applyWidth(state.documentPaneWidthPixels);
     this.transcript.render(state.transcript);

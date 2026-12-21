@@ -1,0 +1,205 @@
+/*
+ * Selectable Style Themes — layered directly after tokens.css.
+ *
+ * tokens.css owns the flagship Celestial Observatory default palette (synced
+ * with Observatory via apps/shared-palette.yaml). This file adds the display
+ * typography, warm secondary accent, and surface craft for Celestial
+ * Observatory, plus the complete Light and Dark overrides for Warm Atelier
+ * (`data-style="atelier"`) and Storybook Studio (`data-style="storybook"`).
+ *
+ * Every palette here is verified by test/paletteContrast.test.ts to hold at
+ * least 4.5:1 contrast for every text token on every ground token in both
+ * Daylight and Night appearances.
+ */
+
+/* ---------- Celestial Observatory (Default) ---------- */
+:root,
+:root[data-style="observatory"] {
+  --font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif;
+  --warm: #1f648e;
+  --warm-soft: #e6f2fa;
+  --card-radius: 15px;
+  --surface-shadow: 0 2px 12px rgb(20 22 54 / 6%);
+  --main-atmosphere:
+    radial-gradient(circle at 86% 10%, rgb(106 63 196 / 6%), transparent 42%),
+    radial-gradient(circle at 14% 88%, rgb(31 100 142 / 4%), transparent 42%);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root,
+  :root[data-style="observatory"] {
+    --warm: #6cc4f2;
+    --warm-soft: #14273a;
+    --surface-shadow: 0 6px 20px rgb(3 5 16 / 38%);
+    --main-atmosphere:
+      radial-gradient(circle at 86% 10%, rgb(166 140 255 / 10%), transparent 46%),
+      radial-gradient(circle at 14% 88%, rgb(108 196 242 / 6%), transparent 44%);
+  }
+}
+
+/* ---------- Warm Atelier (Editorial Paper & Craft Bookbinding) ---------- */
+:root[data-style="atelier"] {
+  --ground: #faf7f0;
+  --surface: #fffdf9;
+  --sunk: #efe9dc;
+  --sidebar: #f3ede1;
+  --hover: rgb(31 27 22 / 5%);
+  --active: rgb(31 27 22 / 9%);
+  --ink: #1f1b16;
+  --ink-2: #4f473d;
+  --ink-3: #665d51;
+  --accent: #6a3fc4;
+  --accent-ink: #ffffff;
+  --accent-soft: #efe9fa;
+  --accent-text: #5630ae;
+  --danger: #b3261e;
+  --danger-soft: #fbedeb;
+  --line: rgb(31 27 22 / 12%);
+  --line-strong: rgb(31 27 22 / 23%);
+  --fill: rgb(31 27 22 / 5%);
+  --bubble-user: #ede6d8;
+  --popover-shadow: 0 10px 30px rgb(31 27 22 / 14%);
+  --font-display: "New York", ui-serif, Georgia, serif;
+  --warm: #8f4e0e;
+  --warm-soft: #f9eedf;
+  --card-radius: 14px;
+  --surface-shadow: 0 2px 10px rgb(31 27 22 / 6%);
+  --main-atmosphere:
+    radial-gradient(circle at 82% 14%, rgb(184 107 31 / 6%), transparent 45%);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-style="atelier"] {
+    --ground: #151310;
+    --surface: #221e19;
+    --sunk: #0f0d0b;
+    --sidebar: #1b1814;
+    --hover: rgb(242 236 225 / 6%);
+    --active: rgb(242 236 225 / 11%);
+    --ink: #f2ece1;
+    --ink-2: #c4baaa;
+    --ink-3: #9e9383;
+    --accent: #b394ff;
+    --accent-ink: #171127;
+    --accent-soft: #2c2342;
+    --accent-text: #c4abff;
+    --danger: #ff9087;
+    --danger-soft: #3a1d1a;
+    --line: rgb(242 236 225 / 12%);
+    --line-strong: rgb(242 236 225 / 24%);
+    --fill: rgb(242 236 225 / 7%);
+    --bubble-user: #2b261f;
+    --popover-shadow: 0 10px 30px rgb(0 0 0 / 50%);
+    --warm: #e5a657;
+    --warm-soft: #312516;
+    --surface-shadow: 0 6px 20px rgb(0 0 0 / 32%);
+    --main-atmosphere:
+      radial-gradient(circle at 82% 14%, rgb(229 166 87 / 8%), transparent 45%);
+  }
+}
+
+/* ---------- Storybook Studio (Tactile Native Companion) ---------- */
+:root[data-style="storybook"] {
+  --ground: #fcfbf8;
+  --surface: #ffffff;
+  --sunk: #f0eaf7;
+  --sidebar: #f5f1fa;
+  --hover: rgb(32 28 41 / 5%);
+  --active: rgb(32 28 41 / 9%);
+  --ink: #201c29;
+  --ink-2: #4e475e;
+  --ink-3: #645c76;
+  --accent: #6c42cc;
+  --accent-ink: #ffffff;
+  --accent-soft: #efe8fc;
+  --accent-text: #5631b3;
+  --danger: #b3261e;
+  --danger-soft: #fbedeb;
+  --line: rgb(32 28 41 / 11%);
+  --line-strong: rgb(32 28 41 / 21%);
+  --fill: rgb(32 28 41 / 5%);
+  --bubble-user: #eee6fa;
+  --popover-shadow: 0 10px 30px rgb(68 44 128 / 13%);
+  --font-display: ui-rounded, "SF Pro Rounded", -apple-system, system-ui, sans-serif;
+  --warm: #944e0f;
+  --warm-soft: #fef1e2;
+  --card-radius: 18px;
+  --surface-shadow: 0 3px 14px rgb(68 44 128 / 7%);
+  --main-atmosphere:
+    radial-gradient(circle at 80% 14%, rgb(108 66 204 / 6%), transparent 46%),
+    radial-gradient(circle at 20% 84%, rgb(196 109 38 / 5%), transparent 44%);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-style="storybook"] {
+    --ground: #15121f;
+    --surface: #221d31;
+    --sunk: #100d18;
+    --sidebar: #1c1829;
+    --hover: rgb(245 241 252 / 6%);
+    --active: rgb(245 241 252 / 12%);
+    --ink: #f5f1fc;
+    --ink-2: #c6bed8;
+    --ink-3: #a096b6;
+    --accent: #b396ff;
+    --accent-ink: #18102d;
+    --accent-soft: #312650;
+    --accent-text: #c6b0ff;
+    --danger: #ff9087;
+    --danger-soft: #3a1d24;
+    --line: rgb(235 226 255 / 13%);
+    --line-strong: rgb(235 226 255 / 24%);
+    --fill: rgb(235 226 255 / 7%);
+    --bubble-user: #2c2640;
+    --popover-shadow: 0 10px 30px rgb(8 5 18 / 58%);
+    --warm: #f0ad62;
+    --warm-soft: #362717;
+    --surface-shadow: 0 6px 20px rgb(8 5 18 / 38%);
+    --main-atmosphere:
+      radial-gradient(circle at 80% 14%, rgb(179 150 255 / 9%), transparent 46%),
+      radial-gradient(circle at 20% 84%, rgb(240 173 98 / 6%), transparent 44%);
+  }
+}
+
+/* ---------- Cross-theme surface & typography craft ---------- */
+#main {
+  background-color: var(--ground);
+  background-image: var(--main-atmosphere, none);
+}
+
+.empty-state__title,
+.message__body h1,
+.message__body h2,
+.canvas-pane__header-title {
+  font-family: var(--font-display);
+}
+
+/* Editorial Warm Atelier slightly refines heading letter-spacing for New York serif. */
+:root[data-style="atelier"] .astro-home__greeting,
+:root[data-style="atelier"] .settings__title,
+:root[data-style="atelier"] .get-started__headline,
+:root[data-style="atelier"] .message__body h1,
+:root[data-style="atelier"] .message__body h2 {
+  letter-spacing: -0.015em;
+}
+
+/* Storybook Studio uses softer, friendlier card and composer corners. */
+:root[data-style="storybook"] .settings__section,
+:root[data-style="storybook"] .astro-idea {
+  border-radius: var(--card-radius);
+}
+
+.settings__section {
+  box-shadow: var(--surface-shadow);
+}
+
+/* Respect High Contrast / Forced Colors Mode: strip atmospheric gradients so
+   system Canvas and CanvasText stay crisp. */
+@media (forced-colors: active) {
+  #main {
+    background-image: none;
+  }
+  .settings__section {
+    box-shadow: none;
+  }
+}

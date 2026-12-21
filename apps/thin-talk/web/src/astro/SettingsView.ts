@@ -11,6 +11,8 @@ import { SettingsVoice } from "./SettingsVoice";
 import type { VoiceSettingsHost } from "./SettingsVoice";
 import { SettingsInstructions } from "./SettingsInstructions";
 import type { GlobalInstructionsHost } from "./SettingsInstructions";
+import type { AppearanceSettingsHost } from "./SettingsAppearance";
+import type { StyleTheme } from "../StyleTheme";
 import type { ProblemReportClient } from "../ProblemReportClient";
 import type { ReportActions } from "../ProblemReportCard";
 import { buildAboutYouSection, buildAppearanceSection, buildPrivacySection } from "./SettingsSections";
@@ -48,6 +50,7 @@ export class SettingsView {
   private readonly sharing: SettingsSharing;
   private readonly voice: SettingsVoice;
   private readonly instructions: SettingsInstructions | null;
+  private readonly appearanceSettings: AppearanceSettingsHost | null;
   private readonly journey = new SettingsJourney();
   private answers: HTMLElement | null = null;
   private saveAlert: HTMLElement | null = null;
@@ -60,6 +63,7 @@ export class SettingsView {
     reportActions: ReportActions;
     voiceSettings: VoiceSettingsHost;
     globalInstructions?: GlobalInstructionsHost;
+    appearanceSettings?: AppearanceSettingsHost;
     callbacks: SettingsCallbacks;
   }) {
     this.overlay = init.overlay;
@@ -76,6 +80,7 @@ export class SettingsView {
     this.sharing = new SettingsSharing(this.document, init.problemReports, init.reportActions);
     this.voice = new SettingsVoice(this.document, init.voiceSettings);
     this.instructions = init.globalInstructions ? new SettingsInstructions(this.document, init.globalInstructions) : null;
+    this.appearanceSettings = init.appearanceSettings ?? null;
     this.overlay.addEventListener("keydown", (keyEvent) => {
       if (keyEvent.key === "Escape") {
         this.escape();
@@ -195,18 +200,29 @@ export class SettingsView {
     const focusedID = this.document.activeElement instanceof HTMLElement ? this.document.activeElement.id : "";
     const profile = this.profile();
     const rowActions = this.rowActions();
+    const appearance =
+      this.appearanceSettings !== null
+        ? {
+            host: this.appearanceSettings,
+            onStyleThemeSelected: (styleTheme: StyleTheme) => this.selectStyleTheme(styleTheme),
+          }
+        : undefined;
     answers.replaceChildren(
       buildAboutYouSection(this.document, profile, rowActions),
       this.models.element,
       this.voice.element,
       ...(this.instructions !== null ? [this.instructions.element] : []),
-      buildAppearanceSection(this.document, profile, rowActions),
+      buildAppearanceSection(this.document, profile, rowActions, appearance),
       this.sharing.element,
       buildPrivacySection(this.document, rowActions),
     );
     if (focusedID.length > 0) {
       this.document.getElementById(focusedID)?.focus();
     }
+  }
+
+  private selectStyleTheme(styleTheme: StyleTheme): void {
+    this.appearanceSettings?.setStyleTheme(styleTheme);
   }
 
   private rowActions(): SettingsRowActions {

@@ -4,20 +4,21 @@ import path from "node:path";
 import { test } from "node:test";
 
 /**
- * tokens.css promises that text holds at least 4.5:1 on every ground in both
- * appearances. These tests hold the stylesheet to that, so a later colour
- * tweak that breaks reading contrast fails here instead of on someone's screen.
+ * tokens.css and themes.css promise that every text colour holds at least
+ * 4.5:1 on every ground across all three Style Themes (Celestial Observatory,
+ * Warm Atelier, Storybook Studio) in both Daylight and Night appearances.
  */
 
 const MINIMUM_TEXT_CONTRAST = 4.5;
 const DARK_APPEARANCE_MARKER = "@media (prefers-color-scheme: dark)";
-const TEXT_TOKENS = ["--ink", "--ink-2", "--ink-3", "--accent-text", "--danger"];
+const TEXT_TOKENS = ["--ink", "--ink-2", "--ink-3", "--accent-text", "--danger", "--warm"];
 const GROUND_TOKENS = ["--ground", "--sidebar", "--surface", "--sunk"];
 
 const tokensStylesheet = fs.readFileSync(path.join(__dirname, "..", "src", "tokens.css"), "utf8");
+const themesStylesheet = fs.readFileSync(path.join(__dirname, "..", "src", "themes.css"), "utf8");
 const darkAppearanceStart = tokensStylesheet.indexOf(DARK_APPEARANCE_MARKER);
-const lightPalette = hexTokensIn(tokensStylesheet.slice(0, darkAppearanceStart));
-const darkPalette = hexTokensIn(tokensStylesheet.slice(darkAppearanceStart));
+const baseLightPalette = hexTokensIn(tokensStylesheet.slice(0, darkAppearanceStart));
+const baseDarkPalette = hexTokensIn(tokensStylesheet.slice(darkAppearanceStart));
 
 function hexTokensIn(stylesheetPart: string): Map<string, string> {
   const hexByToken = new Map<string, string>();
@@ -25,6 +26,24 @@ function hexTokensIn(stylesheetPart: string): Map<string, string> {
     hexByToken.set(declaration[1]!, declaration[2]!);
   }
   return hexByToken;
+}
+
+/** Extracts the CSS declarations inside a selector block for a given theme in
+ * either the Daylight (top-level) or Night (`prefers-color-scheme: dark`) slice
+ * of themes.css, merged over the base default palette. */
+function themePalette(themeID: "observatory" | "atelier" | "storybook", appearance: "light" | "dark"): Map<string, string> {
+  const base = new Map(appearance === "light" ? baseLightPalette : baseDarkPalette);
+  const selectorPattern =
+    themeID === "observatory"
+      ? /:root,\s*:root\[data-style="observatory"\]\s*\{([^}]*)\}/g
+      : new RegExp(`:root\\[data-style="${themeID}"\\]\\s*\\{([^}]*)\\}`, "g");
+  const matches = [...themesStylesheet.matchAll(selectorPattern)];
+  assert.equal(matches.length, 2, `themes.css must declare both light and dark blocks for ${themeID}`);
+  const blockBody = appearance === "light" ? matches[0]![1]! : matches[1]![1]!;
+  for (const [token, hex] of hexTokensIn(blockBody)) {
+    base.set(token, hex);
+  }
+  return base;
 }
 
 function relativeLuminance(hexColour: string): number {
@@ -42,7 +61,13 @@ function contrastRatio(firstHexColour: string, secondHexColour: string): number 
 
 function pairsBelowMinimum(palette: Map<string, string>): string[] {
   const failingPairs: string[] = [];
-  const checkedPairs: Array<[string, string]> = [["--accent-ink", "--accent"], ["--ink", "--bubble-user"]];
+  const checkedPairs: Array<[string, string]> = [
+    ["--accent-ink", "--accent"],
+    ["--ink", "--bubble-user"],
+    ["--ink", "--accent-soft"],
+    ["--ink-2", "--accent-soft"],
+    ["--accent-text", "--accent-soft"],
+  ];
   for (const textToken of TEXT_TOKENS) {
     for (const groundToken of GROUND_TOKENS) {
       checkedPairs.push([textToken, groundToken]);
@@ -60,17 +85,21 @@ function pairsBelowMinimum(palette: Map<string, string>): string[] {
   return failingPairs;
 }
 
-test("should_keep_every_text_colour_readable_on_every_ground_in_light_appearance", () => {
-  assert.deepEqual(pairsBelowMinimum(lightPalette), []);
-});
-
-test("should_keep_every_text_colour_readable_on_every_ground_in_dark_appearance", () => {
-  assert.deepEqual(pairsBelowMinimum(darkPalette), []);
+test("should_keep_every_text_colour_readable_on_every_ground_in_all_six_theme_palettes", () => {
+  for (const themeID of ["observatory", "atelier", "storybook"] as const) {
+    for (const appearance of ["light", "dark"] as const) {
+      assert.deepEqual(
+        pairsBelowMinimum(themePalette(themeID, appearance)),
+        [],
+        `${themeID} (${appearance}) must keep >= 4.5:1 contrast across every text/ground pair`,
+      );
+    }
+  }
 });
 
 test("should_report_the_icon_violet_as_too_weak_for_text_on_the_dark_ground", () => {
   // The reason dark appearance has its own lifted accent.
-  const iconVioletOnDarkGround = contrastRatio(lightPalette.get("--accent")!, darkPalette.get("--ground")!);
+  const iconVioletOnDarkGround = contrastRatio(baseLightPalette.get("--accent")!, baseDarkPalette.get("--ground")!);
   assert.ok(iconVioletOnDarkGround < MINIMUM_TEXT_CONTRAST);
 });
 

@@ -128,6 +128,156 @@
   border-top: 1px solid var(--line);
 }
 
+.settings__row--stacked {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 12px;
+  padding: 12px 0 14px;
+}
+
+.settings__row--stacked .settings__row-label {
+  flex: none;
+}
+
+.settings__theme-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.settings__theme-card {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  min-width: 0;
+  padding: 10px;
+  border-radius: 14px;
+  border: 1.5px solid var(--line);
+  background: var(--ground);
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.settings__theme-card:hover {
+  border-color: var(--line-strong);
+  background: var(--surface);
+}
+
+.settings__theme-card[aria-checked="true"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+.settings__theme-card:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Color swatch preview where the swatch colors themselves are the semantic
+   sample; forced-color-adjust applies only to the decorative swatch tile, never
+   to the text labels below it. */
+.settings__theme-swatch {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  height: 44px;
+  border-radius: 9px;
+  overflow: hidden;
+  border: 1px solid var(--line-strong);
+  forced-color-adjust: none;
+}
+
+.settings__theme-half {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 7px 8px;
+  gap: 6px;
+}
+
+.settings__theme-half--light {
+  background: var(--swatch-light-ground);
+}
+
+.settings__theme-half--dark {
+  background: var(--swatch-dark-ground);
+}
+
+.settings__theme-mini-card {
+  flex: 1 1 auto;
+  height: 22px;
+  border-radius: 5px;
+  border: 1px solid rgb(128 128 128 / 22%);
+}
+
+.settings__theme-half--light .settings__theme-mini-card {
+  background: var(--swatch-light-surface);
+}
+
+.settings__theme-half--dark .settings__theme-mini-card {
+  background: var(--swatch-dark-surface);
+}
+
+.settings__theme-mini-dot {
+  flex: none;
+  width: 11px;
+  height: 11px;
+  border-radius: 999px;
+}
+
+.settings__theme-half--light .settings__theme-mini-dot {
+  background: var(--swatch-light-accent);
+}
+
+.settings__theme-half--dark .settings__theme-mini-dot {
+  background: var(--swatch-dark-accent);
+}
+
+.settings__theme-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.settings__theme-name {
+  font-size: 14px;
+  font-weight: 650;
+  line-height: 1.25;
+  color: var(--ink);
+}
+
+.settings__theme-name[data-style-preview="observatory"] {
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif;
+}
+
+.settings__theme-name[data-style-preview="atelier"] {
+  font-family: "New York", ui-serif, Georgia, serif;
+}
+
+.settings__theme-name[data-style-preview="storybook"] {
+  font-family: ui-rounded, "SF Pro Rounded", -apple-system, system-ui, sans-serif;
+}
+
+.settings__theme-check {
+  flex: none;
+  min-width: 16px;
+  font-size: 13px;
+  font-weight: 700;
+  text-align: right;
+  color: var(--accent-text);
+}
+
+.settings__theme-subtitle {
+  font-size: 12.5px;
+  line-height: 1.35;
+  color: var(--ink-2);
+}
+
 /* Wide enough for "Chats, files and images" on one line. */
 .settings__row-label {
   flex: 0 0 190px;
@@ -342,7 +492,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .settings__switch-knob {
+  .settings__switch-knob,
+  .settings__theme-card {
     transition: none;
   }
 }
