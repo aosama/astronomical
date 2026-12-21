@@ -1,6 +1,7 @@
 import { ComposerAction } from "./ComposerAction";
 import { ComposerPopoverCoordinator, wireMenuKeyboardNavigation } from "./ComposerPopoverCoordinator";
 import type { ComposerState } from "./ComposerState";
+import { friendlyModelLabel } from "./DeskMode";
 
 /** A picture choice only helps when there is something to pick: with one
  * image model installed the Pictures section stays out and that model is used. */
@@ -100,14 +101,19 @@ export class ModelPanelView {
   public render(state: ComposerState): void {
     const hasModels = state.models.length > 0;
     this.trigger.hidden = !hasModels;
-    if (!hasModels || !state.isReady) {
+    if (!hasModels || !state.isReady || state.deskMode === "reading-corner") {
       this.close();
     }
     const selectedModel = state.models.find((model) => model.id === state.selectedModelID);
-    const selectedName = selectedModel != null ? selectedModel.id : "Model";
-    this.label.textContent = selectedName;
+    const displayedName =
+      selectedModel != null
+        ? state.deskMode === "everyday"
+          ? friendlyModelLabel(selectedModel.id)
+          : selectedModel.id
+        : "Model";
+    this.label.textContent = displayedName;
     this.trigger.title = selectedModel != null ? selectedModel.id : "";
-    this.trigger.setAttribute("aria-label", selectedModel != null ? `Model: ${selectedName}` : "Model");
+    this.trigger.setAttribute("aria-label", selectedModel != null ? `Model: ${displayedName}` : "Model");
     this.rebuildPanelIfChanged(state);
   }
 

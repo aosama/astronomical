@@ -4,6 +4,8 @@ import type { ConversationTuning } from "./ConversationTuning";
 import { ImageModel } from "./ImageModel";
 import type { ModelDescription } from "./ModelDescription";
 import type { ContextUsageSnapshot } from "./ReplyMetrics";
+import { DEFAULT_DESK_MODE } from "./DeskMode";
+import type { DeskMode } from "./DeskMode";
 
 /** The failure banner's content, or null when no failure is showing. */
 export interface ComposerFailure {
@@ -44,6 +46,8 @@ export class ComposerState {
   public readonly hasGlobalInstructions: boolean;
   /** Latest real context-window usage from daemon token counts, or null. */
   public readonly contextUsage: ContextUsageSnapshot | null;
+  /** Active workflow density mode for composer label formatting and popover cleanup. */
+  public readonly deskMode: DeskMode;
 
   public constructor(init: {
     isStreaming: boolean;
@@ -60,6 +64,7 @@ export class ComposerState {
     conversationTuning?: ConversationTuning;
     hasGlobalInstructions?: boolean;
     contextUsage?: ContextUsageSnapshot | null;
+    deskMode?: DeskMode;
   }) {
     this.isStreaming = init.isStreaming;
     this.acceptsInput = init.acceptsInput;
@@ -76,5 +81,6 @@ export class ComposerState {
     this.conversationTuning = init.conversationTuning != null ? init.conversationTuning : DEFAULT_CONVERSATION_TUNING;
     this.hasGlobalInstructions = init.hasGlobalInstructions === true;
     this.contextUsage = init.contextUsage ?? null;
+    this.deskMode = init.deskMode ?? DEFAULT_DESK_MODE;
   }
 }

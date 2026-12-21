@@ -149,6 +149,10 @@ export class ComposerView {
     this.attachments?.syncState(state);
     this.tuningControls?.syncState(state);
     this.contextRing?.sync(state.contextUsage);
+    if (state.deskMode !== "studio") {
+      this.tuningControls?.closePopovers();
+      this.contextRing?.close();
+    }
     this.refreshControls();
   }
 

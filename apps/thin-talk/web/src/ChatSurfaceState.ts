@@ -14,6 +14,8 @@ import type { LoadPhase } from "./LoadNotice";
 import type { ConversationTuning } from "./ConversationTuning";
 import { DEFAULT_STYLE_THEME } from "./StyleTheme";
 import type { StyleTheme } from "./StyleTheme";
+import { DEFAULT_DESK_MODE } from "./DeskMode";
+import type { DeskMode } from "./DeskMode";
 
 /**
  * The complete surface state one controller refresh publishes: the transcript
@@ -31,6 +33,8 @@ export class ChatSurfaceState {
   public readonly documentPaneWidthPixels: number | null;
   /** The chosen visual design language applied to the document root. */
   public readonly styleTheme: StyleTheme;
+  /** The chosen workflow density mode applied to the document root. */
+  public readonly deskMode: DeskMode;
 
   public constructor(init: {
     transcript: TranscriptSnapshot;
@@ -40,6 +44,7 @@ export class ChatSurfaceState {
     sidebarWidthPixels: number | null;
     documentPaneWidthPixels?: number | null;
     styleTheme?: StyleTheme;
+    deskMode?: DeskMode;
   }) {
     this.transcript = init.transcript;
     this.composer = init.composer;
@@ -48,6 +53,7 @@ export class ChatSurfaceState {
     this.sidebarWidthPixels = init.sidebarWidthPixels;
     this.documentPaneWidthPixels = init.documentPaneWidthPixels ?? null;
     this.styleTheme = init.styleTheme ?? DEFAULT_STYLE_THEME;
+    this.deskMode = init.deskMode ?? DEFAULT_DESK_MODE;
   }
 }
 
@@ -73,6 +79,7 @@ export interface ChatSurfaceSnapshotInputs {
   readonly conversationTuning?: ConversationTuning;
   readonly hasGlobalInstructions?: boolean;
   readonly styleTheme?: StyleTheme;
+  readonly deskMode?: DeskMode;
 }
 
 /** Projects the controller's live fields into one immutable surface snapshot. */
@@ -132,6 +139,7 @@ export function buildChatSurfaceState(inputs: ChatSurfaceSnapshotInputs): ChatSu
     conversationTuning: inputs.conversationTuning,
     hasGlobalInstructions: inputs.hasGlobalInstructions,
     contextUsage,
+    deskMode: inputs.deskMode ?? DEFAULT_DESK_MODE,
     failure: inputs.failure
       ? {
           message: inputs.failure.headline,
@@ -148,5 +156,6 @@ export function buildChatSurfaceState(inputs: ChatSurfaceSnapshotInputs): ChatSu
     sidebarWidthPixels: inputs.sidebarWidthPixels,
     documentPaneWidthPixels: inputs.documentPaneWidthPixels,
     styleTheme: inputs.styleTheme ?? DEFAULT_STYLE_THEME,
+    deskMode: inputs.deskMode ?? DEFAULT_DESK_MODE,
   });
 }
