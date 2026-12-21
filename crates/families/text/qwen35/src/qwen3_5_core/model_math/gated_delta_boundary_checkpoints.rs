@@ -277,7 +277,7 @@ fn sliced_recurrent_boundary_states(
     Ok(recurrent_boundary_states)
 }
 
-fn validate_boundary_checkpoint_positions(
+pub(super) fn validate_boundary_checkpoint_positions(
     completed_prefill_chunk_tokens: &[i32],
     checkpoint_interval_token_count: i32,
     token_count: i32,

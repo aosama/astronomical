@@ -9,7 +9,8 @@
 //!    `W`, `U` in parallel across all `(chunk, value_head)` tiles.
 //! 2. `astro_family_qwen35_gated_delta_chunk_scan_nax`: keeps each `[16, 128]`
 //!    float32 state tile resident in registers across chunks, scanning `S` and
-//!    emitting incoming BF16 chunk states `H_c` and corrected values `V'_c`.
+//!    emitting incoming low-precision (`InT`) chunk states `H_c` and corrected
+//!    values `V'_c`.
 //! 3. `astro_family_qwen35_gated_delta_chunk_output_nax`: computes
 //!    `O_c = (gamma_c * Q_c) @ H_c^T + P_c @ V'_c` 100% in parallel across all
 //!    `(row_block, chunk, value_head)` tiles using `execution_simdgroup`.
@@ -21,7 +22,7 @@ use model_primitives::{
         dtype as dtype_template_argument, integer as integer_template_argument,
     },
 };
-use runtime_integration::{MlxRuntime, MlxRuntimeError};
+use runtime_integration::MlxRuntimeError;
 
 use crate::metal_kernels::{
     ASTRO_FAMILY_QWEN35_GATED_DELTA_CHUNK_OUTPUT_NAX,
@@ -85,7 +86,7 @@ impl GatedDeltaChunkwiseNaxKernels {
 
     /// Runs chunkwise M5 NAX Gated DeltaNet prefill when enabled and inputs
     /// match the supported contract (`T >= 64`, `Dk = Dv = 128`, `Hk = 16`,
-    /// `Hv in {32, 48}`, `bfloat16` activations, `float32` state).
+    /// `Hv in {32, 48}`, `bfloat16` or `float16` activations, `float32` state).
     pub fn run_if_supported(
         &self,
         runtime: &MlxBindingsContext,
@@ -138,13 +139,30 @@ impl GatedDeltaChunkwiseNaxKernels {
     ) -> Result<(MlxArray, MlxArray), MlxRuntimeError> {
         let decays_f32 = ensure_float32(runtime, inputs.decays)?;
         let update_rates_f32 = ensure_float32(runtime, inputs.update_rates)?;
+        self.run_aligned_chunks_with_f32_controls(
+            runtime,
+            inputs,
+            &decays_f32,
+            &update_rates_f32,
+            shape,
+        )
+    }
+
+    pub(super) fn run_aligned_chunks_with_f32_controls(
+        &self,
+        runtime: &MlxBindingsContext,
+        inputs: &GatedDeltaInputs<'_>,
+        decays_f32: &MlxArray,
+        update_rates_f32: &MlxArray,
+        shape: GatedDeltaSequenceShape,
+    ) -> Result<(MlxArray, MlxArray), MlxRuntimeError> {
         let token_count_scalar = runtime.array_from_i32(&[shape.token_count], &[])?;
         let chunk_count = shape.token_count / CHUNKWISE_GDN_NAX_CHUNK_SIZE;
         let wy_outputs = self.launch_chunk_wy(
             runtime,
             inputs,
-            &decays_f32,
-            &update_rates_f32,
+            decays_f32,
+            update_rates_f32,
             &token_count_scalar,
             shape,
             chunk_count,
@@ -160,7 +178,7 @@ impl GatedDeltaChunkwiseNaxKernels {
         let outputs = self.launch_chunk_output(
             runtime,
             inputs,
-            &decays_f32,
+            decays_f32,
             &chunk_states,
             &corrected_values,
             &wy_outputs[2],
@@ -171,7 +189,7 @@ impl GatedDeltaChunkwiseNaxKernels {
         Ok((outputs, next_state))
     }
 
-    fn run_aligned_prefix_with_sequential_tail(
+    pub(super) fn run_aligned_prefix_with_sequential_tail(
         &self,
         runtime: &MlxBindingsContext,
         sequential_kernel: Option<&MlxMetalKernel>,
@@ -392,55 +410,14 @@ impl GatedDeltaChunkwiseNaxKernels {
     }
 }
 
-/// Verifies chunkwise M5 NAX GDN parity against the sequential GDN kernel on
-/// the active GPU at an unaligned length (`T = 129`, covering 2 full 64-token
-/// chunks for inter-chunk state carry-over plus 1 sequential tail token)
-/// before model loading enables it.
-pub fn prove_gated_delta_chunkwise_nax_kernels(
-    runtime: &MlxRuntime,
-    chunkwise_kernels: &GatedDeltaChunkwiseNaxKernels,
-    sequential_kernel: &MlxMetalKernel,
-    value_head_count: i32,
-) -> Result<bool, MlxRuntimeError> {
-    let token_count = 129_i32;
-    let queries = deterministic_bf16(runtime, &[1, token_count, 16, 128], 0.3, 0.25)?;
-    let keys = deterministic_l2_normalized_bf16(runtime, &[1, token_count, 16, 128], 1.1)?;
-    let values = deterministic_bf16(runtime, &[1, token_count, value_head_count, 128], 2.1, 0.35)?;
-    let decays = deterministic_unit_f32(runtime, &[1, token_count, value_head_count], 0.7, true)?;
-    let update_rates =
-        deterministic_unit_f32(runtime, &[1, token_count, value_head_count], 1.9, false)?;
-    let initial_state = deterministic_f32(runtime, &[1, value_head_count, 128, 128], 3.1, 0.15)?;
-    let inputs = GatedDeltaInputs {
-        queries: &queries,
-        keys: &keys,
-        values: &values,
-        decays: &decays,
-        update_rates: &update_rates,
-        recurrent_state: &initial_state,
-    };
-    let Some((chunkwise_out, chunkwise_state)) =
-        chunkwise_kernels.run_unchecked_enabled(runtime, Some(sequential_kernel), &inputs)?
-    else {
-        return Ok(false);
-    };
-    let (seq_out, seq_state) = super::gated_delta_sequence::qwen3_5_gated_delta_sequence(
-        runtime,
-        Some(sequential_kernel),
-        &inputs,
-    )?;
-    let chunkwise_out_f32 = runtime.astype(&chunkwise_out, MlxDtype::Float32)?;
-    let seq_out_f32 = runtime.astype(&seq_out, MlxDtype::Float32)?;
-    runtime.evaluate_arrays(&[
-        &chunkwise_out_f32,
-        &seq_out_f32,
-        &chunkwise_state,
-        &seq_state,
-    ])?;
-    Ok(arrays_agree_within(&chunkwise_out_f32, &seq_out_f32, 2e-2)?
-        && arrays_agree_within(&chunkwise_state, &seq_state, 2e-2)?)
-}
+pub use super::gated_delta_chunkwise_nax_proof::prove_gated_delta_chunkwise_nax_kernels;
+#[cfg(test)]
+use super::gated_delta_chunkwise_nax_proof::{
+    arrays_agree_within, deterministic_f32, deterministic_l2_normalized_typed, deterministic_typed,
+    deterministic_unit_f32,
+};
 
-fn supports_chunkwise_nax_geometry(
+pub(super) fn supports_chunkwise_nax_geometry(
     inputs: &GatedDeltaInputs<'_>,
     shape: GatedDeltaSequenceShape,
 ) -> bool {
@@ -449,7 +426,10 @@ fn supports_chunkwise_nax_geometry(
         && shape.value_head_dimension == CHUNKWISE_GDN_NAX_HEAD_DIMENSION
         && shape.key_head_count == CHUNKWISE_GDN_NAX_KEY_HEAD_COUNT
         && matches!(shape.value_head_count, 32 | 48)
-        && inputs.queries.dtype() == MlxDtype::BFloat16
+        && matches!(
+            inputs.queries.dtype(),
+            MlxDtype::BFloat16 | MlxDtype::Float16
+        )
         && inputs.recurrent_state.dtype() == MlxDtype::Float32
 }
 
@@ -466,7 +446,7 @@ fn chunkwise_template_arguments(
     ]
 }
 
-fn ensure_float32(
+pub(super) fn ensure_float32(
     runtime: &MlxBindingsContext,
     array: &MlxArray,
 ) -> Result<MlxArray, MlxRuntimeError> {
@@ -476,16 +456,16 @@ fn ensure_float32(
     }
 }
 
-struct SlicedGatedDeltaInputs {
-    queries: MlxArray,
-    keys: MlxArray,
-    values: MlxArray,
-    decays: MlxArray,
-    update_rates: MlxArray,
+pub(super) struct SlicedGatedDeltaInputs {
+    pub(super) queries: MlxArray,
+    pub(super) keys: MlxArray,
+    pub(super) values: MlxArray,
+    pub(super) decays: MlxArray,
+    pub(super) update_rates: MlxArray,
 }
 
 impl SlicedGatedDeltaInputs {
-    fn as_inputs<'a>(&'a self, recurrent_state: &'a MlxArray) -> GatedDeltaInputs<'a> {
+    pub(super) fn as_inputs<'a>(&'a self, recurrent_state: &'a MlxArray) -> GatedDeltaInputs<'a> {
         GatedDeltaInputs {
             queries: &self.queries,
             keys: &self.keys,
@@ -497,9 +477,27 @@ impl SlicedGatedDeltaInputs {
     }
 }
 
-fn slice_gated_delta_inputs(
+pub(super) fn slice_gated_delta_inputs(
     runtime: &MlxBindingsContext,
     inputs: &GatedDeltaInputs<'_>,
+    start_token: i32,
+    stop_token: i32,
+) -> Result<SlicedGatedDeltaInputs, MlxRuntimeError> {
+    slice_gated_delta_inputs_with_controls(
+        runtime,
+        inputs,
+        inputs.decays,
+        inputs.update_rates,
+        start_token,
+        stop_token,
+    )
+}
+
+pub(super) fn slice_gated_delta_inputs_with_controls(
+    runtime: &MlxBindingsContext,
+    inputs: &GatedDeltaInputs<'_>,
+    decays: &MlxArray,
+    update_rates: &MlxArray,
     start_token: i32,
     stop_token: i32,
 ) -> Result<SlicedGatedDeltaInputs, MlxRuntimeError> {
@@ -507,8 +505,8 @@ fn slice_gated_delta_inputs(
         queries: slice_token_axis(runtime, inputs.queries, start_token, stop_token)?,
         keys: slice_token_axis(runtime, inputs.keys, start_token, stop_token)?,
         values: slice_token_axis(runtime, inputs.values, start_token, stop_token)?,
-        decays: slice_token_axis(runtime, inputs.decays, start_token, stop_token)?,
-        update_rates: slice_token_axis(runtime, inputs.update_rates, start_token, stop_token)?,
+        decays: slice_token_axis(runtime, decays, start_token, stop_token)?,
+        update_rates: slice_token_axis(runtime, update_rates, start_token, stop_token)?,
     })
 }
 
@@ -525,91 +523,6 @@ fn slice_token_axis(
     stops[1] = stop_token;
     let strides = vec![1_i32; starts.len()];
     Ok(runtime.slice(array, &starts, &stops, &strides)?)
-}
-
-fn deterministic_f32(
-    runtime: &MlxRuntime,
-    shape: &[i32],
-    seed: f32,
-    scale: f32,
-) -> Result<MlxArray, MlxRuntimeError> {
-    let count: usize = shape.iter().map(|dim| *dim as usize).product();
-    let values: Vec<f32> = (0..count)
-        .map(|index| ((index as f32) * 0.041 + seed).sin() * scale)
-        .collect();
-    Ok(runtime.array_from_f32(&values, shape)?)
-}
-
-fn deterministic_bf16(
-    runtime: &MlxRuntime,
-    shape: &[i32],
-    seed: f32,
-    scale: f32,
-) -> Result<MlxArray, MlxRuntimeError> {
-    let f32_array = deterministic_f32(runtime, shape, seed, scale)?;
-    Ok(runtime.astype(&f32_array, MlxDtype::BFloat16)?)
-}
-
-fn deterministic_l2_normalized_bf16(
-    runtime: &MlxRuntime,
-    shape: &[i32],
-    seed: f32,
-) -> Result<MlxArray, MlxRuntimeError> {
-    let head_dimension = *shape.last().unwrap_or(&1) as usize;
-    let total_elements: usize = shape.iter().map(|dimension| *dimension as usize).product();
-    let row_count = total_elements / head_dimension;
-    let mut normalized_values = Vec::with_capacity(total_elements);
-    for row_index in 0..row_count {
-        let mut squared_norm = 0.0_f32;
-        let row_start = normalized_values.len();
-        for column_index in 0..head_dimension {
-            let element_value =
-                (((row_index * head_dimension + column_index) as f32) * 0.053 + seed).sin();
-            squared_norm += element_value * element_value;
-            normalized_values.push(element_value);
-        }
-        let inverse_norm = squared_norm.sqrt().max(1e-6).recip();
-        for element_value in &mut normalized_values[row_start..] {
-            *element_value *= inverse_norm;
-        }
-    }
-    let f32_array = runtime.array_from_f32(&normalized_values, shape)?;
-    Ok(runtime.astype(&f32_array, MlxDtype::BFloat16)?)
-}
-
-fn deterministic_unit_f32(
-    runtime: &MlxRuntime,
-    shape: &[i32],
-    seed: f32,
-    include_exact_zero: bool,
-) -> Result<MlxArray, MlxRuntimeError> {
-    let count: usize = shape.iter().map(|dim| *dim as usize).product();
-    let values: Vec<f32> = (0..count)
-        .map(|index| {
-            if include_exact_zero && index % 97 == 13 {
-                0.0_f32
-            } else {
-                0.55 + 0.4 * ((index as f32) * 0.071 + seed).sin()
-            }
-        })
-        .collect();
-    Ok(runtime.array_from_f32(&values, shape)?)
-}
-
-fn arrays_agree_within(
-    actual: &MlxArray,
-    expected: &MlxArray,
-    tolerance: f32,
-) -> Result<bool, MlxRuntimeError> {
-    let left = actual.to_vec_f32()?;
-    let right = expected.to_vec_f32()?;
-    if left.len() != right.len() {
-        return Ok(false);
-    }
-    Ok(left
-        .iter()
-        .zip(right.iter())
-        .all(|(a, b)| a.is_finite() && b.is_finite() && (a - b).abs() <= tolerance))
 }
 
 #[cfg(test)]

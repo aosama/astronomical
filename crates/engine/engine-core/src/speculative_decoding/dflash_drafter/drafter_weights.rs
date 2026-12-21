@@ -1,7 +1,7 @@
 //! The DFlash2 drafter's tensors, bound by their checkpoint names with every
 //! shape checked against the configuration before any is used.
 
-use mlx_bridge::{MlxArray, MlxDtype};
+use mlx_bridge::{MlxArray, MlxCompiledSwiGlu, MlxDtype};
 use model_primitives::dflash_bilinear_lattice::{
     BILINEAR_LATTICE_Q8_BITS, BILINEAR_LATTICE_Q8_GROUP_SIZE, DFlashBilinearLatticeKernels,
 };
@@ -102,6 +102,10 @@ pub struct DFlashDrafterWeights {
     /// layer and stage (issue #2656); `None` for plain DFlash drafters or
     /// non-Metal runtimes where the composed fallback runs instead.
     pub grouped_dynamic_convolution_kernel: Option<GroupedDynamicConvolutionKernel>,
+    /// Shapeless compiled `silu(gate) * up` graph so drafter MLPs run one fused
+    /// kernel instead of separate `Sigmoid` + `Multiply` + `Multiply` launches
+    /// (which cost ~0.64 ms per 5-layer pass in `mlx-performance-profiler`).
+    pub compiled_swiglu: MlxCompiledSwiGlu,
 }
 
 /// Binds every tensor of the drafter from an opened checkpoint.
@@ -117,6 +121,7 @@ pub fn bind_drafter_weights(
     let hidden = configuration.hidden_size;
     let layers = bind_drafter_layers(&binder, configuration)?;
     let grouped_dynamic_convolution_kernel = declare_convolution_kernel(&layers)?;
+    let compiled_swiglu = MlxCompiledSwiGlu::new().map_err(MlxRuntimeError::from)?;
     Ok(DFlashDrafterWeights {
         tap_fusion: binder.linear("fc.weight", &[hidden, configuration.tap_width()])?,
         tap_fusion_normalization: binder.tensor("hidden_norm.weight", &[hidden])?,
@@ -124,6 +129,7 @@ pub fn bind_drafter_weights(
         final_normalization: binder.tensor("norm.weight", &[hidden])?,
         candidate_selector: bind_optional_candidate_selector(&binder, configuration)?,
         grouped_dynamic_convolution_kernel,
+        compiled_swiglu,
     })
 }
 

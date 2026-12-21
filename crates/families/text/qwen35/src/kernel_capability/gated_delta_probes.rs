@@ -22,7 +22,7 @@ use crate::qwen3_5_core::model_math::gated_delta_sequence::{
 use crate::qwen3_5_core::model_math::gdn_decode_prework_kernel::{
     qwen3_5_gdn_decode_prework, qwen3_5_gdn_decode_prework_kernel,
 };
-use mlx_bridge::{MlxArray, MlxDtype};
+use mlx_bridge::{MlxArray, MlxDtype, MlxMetalKernel};
 
 const PROBE_TOKEN_COUNT: i32 = 3;
 const PROBE_KEY_HEAD_COUNT: i32 = 1;
@@ -368,8 +368,9 @@ pub(super) struct PreworkProbeArrays {
     pub(super) key_scale: MlxArray,
 }
 
-pub(super) fn prework_probe_arrays(
+pub(super) fn prework_probe_arrays_for_dtype(
     runtime: &MlxRuntime,
+    dtype: MlxDtype,
 ) -> Result<PreworkProbeArrays, MlxRuntimeError> {
     let key_block = PREWORK_PROBE_KEY_HEAD_COUNT * PREWORK_PROBE_HEAD_DIMENSION;
     let convolution_dimension =
@@ -382,7 +383,7 @@ pub(super) fn prework_probe_arrays(
             &mixed_values,
             &[1, PREWORK_PROBE_TOKEN_COUNT, convolution_dimension],
         )
-        .and_then(|array| runtime.astype(&array, MlxDtype::BFloat16))?;
+        .and_then(|array| runtime.astype(&array, dtype))?;
     let state_values = (0..(PREWORK_PROBE_KEPT_STATE_ROW_COUNT * convolution_dimension) as usize)
         .map(|value_index| ((value_index % 23) as f32 - 11.0) / 40.0)
         .collect::<Vec<_>>();
@@ -391,15 +392,15 @@ pub(super) fn prework_probe_arrays(
             &state_values,
             &[1, PREWORK_PROBE_KEPT_STATE_ROW_COUNT, convolution_dimension],
         )
-        .and_then(|array| runtime.astype(&array, MlxDtype::BFloat16))?;
+        .and_then(|array| runtime.astype(&array, dtype))?;
     let weight_values = (0..(convolution_dimension * 4) as usize)
         .map(|value_index| ((value_index % 17) as f32 - 8.0) / 20.0)
         .collect::<Vec<_>>();
     let convolution_weight = runtime
         .array_from_f32(&weight_values, &[convolution_dimension, 4, 1])
-        .and_then(|array| runtime.astype(&array, MlxDtype::BFloat16))?;
-    let query_scale = scale_scalar(runtime, PREWORK_PROBE_HEAD_DIMENSION as f32)?;
-    let key_scale = scale_scalar(runtime, (PREWORK_PROBE_HEAD_DIMENSION as f32).sqrt())?;
+        .and_then(|array| runtime.astype(&array, dtype))?;
+    let query_scale = scale_scalar(runtime, PREWORK_PROBE_HEAD_DIMENSION as f32, dtype)?;
+    let key_scale = scale_scalar(runtime, (PREWORK_PROBE_HEAD_DIMENSION as f32).sqrt(), dtype)?;
     Ok(PreworkProbeArrays {
         mixed_queries_keys_values,
         convolution_state,
@@ -409,10 +410,14 @@ pub(super) fn prework_probe_arrays(
     })
 }
 
-fn scale_scalar(runtime: &MlxRuntime, scale_divisor: f32) -> Result<MlxArray, MlxRuntimeError> {
+fn scale_scalar(
+    runtime: &MlxRuntime,
+    scale_divisor: f32,
+    dtype: MlxDtype,
+) -> Result<MlxArray, MlxRuntimeError> {
     runtime
         .array_from_f32(&[scale_divisor.recip()], &[])
-        .and_then(|array| runtime.astype(&array, MlxDtype::BFloat16))
+        .and_then(|array| runtime.astype(&array, dtype))
         .map_err(MlxRuntimeError::from)
 }
 
@@ -548,43 +553,51 @@ impl CustomMetalKernelProbe for GdnDecodePreworkProbe<'_> {
                     description: error.to_string(),
                 }
             })?;
-        let probe_arrays = prework_probe_arrays(self.runtime).map_err(execution_error)?;
-        let prework = qwen3_5_gdn_decode_prework(
-            self.runtime,
-            &kernel,
-            PREWORK_PROBE_KEY_HEAD_COUNT,
-            PREWORK_PROBE_VALUE_HEAD_COUNT,
-            PREWORK_PROBE_HEAD_DIMENSION,
-            &probe_arrays.mixed_queries_keys_values,
-            &probe_arrays.convolution_state,
-            &probe_arrays.convolution_weight,
-            &probe_arrays.query_scale,
-            &probe_arrays.key_scale,
-        )
-        .map_err(execution_error)?;
-        let (reference_queries, reference_keys, reference_values, reference_next_state) =
-            composed_prework_probe_reference(self.runtime, &probe_arrays)
-                .map_err(execution_error)?;
-        for (probe_array, reference_array, description) in [
-            (
-                &prework.queries,
-                &reference_queries,
-                "probe normalized queries",
-            ),
-            (&prework.keys, &reference_keys, "probe normalized keys"),
-            (&prework.values, &reference_values, "probe split values"),
-            (
-                &prework.next_convolution_state,
-                &reference_next_state,
-                "probe next convolution state",
-            ),
-        ] {
-            let probe_values =
-                float32_values(self.runtime, probe_array).map_err(execution_error)?;
-            let reference_values =
-                float32_values(self.runtime, reference_array).map_err(execution_error)?;
-            assert_probe_close(&probe_values, &reference_values, description)?;
+        for dtype in [MlxDtype::BFloat16, MlxDtype::Float16] {
+            probe_decode_prework_for_dtype(self.runtime, &kernel, dtype)?;
         }
         Ok(())
     }
+}
+
+fn probe_decode_prework_for_dtype(
+    runtime: &MlxRuntime,
+    kernel: &MlxMetalKernel,
+    dtype: MlxDtype,
+) -> Result<(), KernelCapabilityError> {
+    let probe_arrays = prework_probe_arrays_for_dtype(runtime, dtype).map_err(execution_error)?;
+    let prework = qwen3_5_gdn_decode_prework(
+        runtime,
+        kernel,
+        PREWORK_PROBE_KEY_HEAD_COUNT,
+        PREWORK_PROBE_VALUE_HEAD_COUNT,
+        PREWORK_PROBE_HEAD_DIMENSION,
+        &probe_arrays.mixed_queries_keys_values,
+        &probe_arrays.convolution_state,
+        &probe_arrays.convolution_weight,
+        &probe_arrays.query_scale,
+        &probe_arrays.key_scale,
+    )
+    .map_err(execution_error)?;
+    let (reference_queries, reference_keys, reference_values, reference_next_state) =
+        composed_prework_probe_reference(runtime, &probe_arrays).map_err(execution_error)?;
+    for (probe_array, reference_array, description) in [
+        (
+            &prework.queries,
+            &reference_queries,
+            "probe normalized queries",
+        ),
+        (&prework.keys, &reference_keys, "probe normalized keys"),
+        (&prework.values, &reference_values, "probe split values"),
+        (
+            &prework.next_convolution_state,
+            &reference_next_state,
+            "probe next convolution state",
+        ),
+    ] {
+        let probe_values = float32_values(runtime, probe_array).map_err(execution_error)?;
+        let reference_values = float32_values(runtime, reference_array).map_err(execution_error)?;
+        assert_probe_close(&probe_values, &reference_values, description)?;
+    }
+    Ok(())
 }

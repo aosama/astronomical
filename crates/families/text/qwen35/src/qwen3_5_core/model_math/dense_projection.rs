@@ -56,6 +56,13 @@ pub struct HadamardRotatedWeights {
     pub rotation: Rc<HadamardRotation>,
 }
 
+/// Dequantized output-head rows paired with their optional input-side
+/// `HadamardRotation` when the projection is stored in a rotated basis.
+pub struct DequantizedProjectionRows {
+    pub rows: MlxArray,
+    pub rotation: Option<Rc<HadamardRotation>>,
+}
+
 /// A rotated module whose quantized weights have been converted into register
 /// order, retaining the shared input rotation.
 #[derive(Debug)]
@@ -167,6 +174,51 @@ impl Qwen3_5DenseProjection {
             return Some(converted_rows_dequantized(runtime, converted, row_ids));
         }
         bound_rows_dequantized(runtime, self.bound()?, row_ids)
+    }
+
+    /// The output rows `row_ids`, dequantized, `[row_ids.len(), input]`, paired
+    /// with the input-side `Rc<HadamardRotation>` whenever the rows live in a
+    /// rotated basis (callers must rotate activations before multiplying).
+    pub fn dequantized_rows_with_rotation(
+        &self,
+        runtime: &MlxRuntime,
+        row_ids: &[i32],
+    ) -> Option<Result<DequantizedProjectionRows, MlxRuntimeError>> {
+        match &self.storage {
+            Qwen3_5ProjectionStorage::Bound(bound_weights) => Some(
+                bound_rows_dequantized(runtime, bound_weights, row_ids)?.map(|rows| {
+                    DequantizedProjectionRows {
+                        rows,
+                        rotation: None,
+                    }
+                }),
+            ),
+            Qwen3_5ProjectionStorage::RegisterOrdered(converted) => Some(
+                converted_rows_dequantized(runtime, converted, row_ids).map(|rows| {
+                    DequantizedProjectionRows {
+                        rows,
+                        rotation: None,
+                    }
+                }),
+            ),
+            Qwen3_5ProjectionStorage::HadamardRotated(rotated) => Some(
+                bound_rows_dequantized(runtime, &rotated.weights, row_ids)?.map(|rows| {
+                    DequantizedProjectionRows {
+                        rows,
+                        rotation: Some(Rc::clone(&rotated.rotation)),
+                    }
+                }),
+            ),
+            Qwen3_5ProjectionStorage::HadamardRotatedRegisterOrdered(rotated) => Some(
+                converted_rows_dequantized(runtime, &rotated.weight, row_ids).map(|rows| {
+                    DequantizedProjectionRows {
+                        rows,
+                        rotation: Some(Rc::clone(&rotated.rotation)),
+                    }
+                }),
+            ),
+            Qwen3_5ProjectionStorage::FusedIntoParent => None,
+        }
     }
 }
 

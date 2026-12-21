@@ -19,6 +19,7 @@ use crate::metal_kernels::{
     ASTRO_PRIMITIVE_REGISTER_ORDER_RESTORATION_2BIT,
     ASTRO_PRIMITIVE_REGISTER_ORDER_RESTORATION_4BIT, ASTRO_PRIMITIVE_REGISTER_ORDERED_MATMUL_2BIT,
     ASTRO_PRIMITIVE_REGISTER_ORDERED_MATMUL_2BIT_ONE_ROW,
+    ASTRO_PRIMITIVE_REGISTER_ORDERED_MATMUL_2BIT_ONE_ROW_PRECOMPUTED,
     ASTRO_PRIMITIVE_REGISTER_ORDERED_MATMUL_4BIT,
     ASTRO_PRIMITIVE_REGISTER_ORDERED_MATMUL_4BIT_ONE_ROW,
     ASTRO_PRIMITIVE_REGISTER_ORDERED_PREFILL_MATMUL_2BIT,
@@ -37,6 +38,7 @@ pub struct RowBatchedMatmulKernels {
     pub register_order_conversion_2bit: MlxMetalKernel,
     pub register_ordered_matmul_2bit: MlxMetalKernel,
     pub register_ordered_matmul_2bit_one_row: MlxMetalKernel,
+    pub register_ordered_matmul_2bit_one_row_precomputed: MlxMetalKernel,
     pub register_ordered_prefill_matmul_4bit: MlxMetalKernel,
     pub register_ordered_prefill_matmul_2bit: MlxMetalKernel,
     pub register_order_restoration_4bit: MlxMetalKernel,
@@ -77,6 +79,8 @@ impl RowBatchedMatmulKernels {
             register_ordered_matmul_2bit: two_bit_and_restoration.register_ordered_matmul_2bit,
             register_ordered_matmul_2bit_one_row: two_bit_and_restoration
                 .register_ordered_matmul_2bit_one_row,
+            register_ordered_matmul_2bit_one_row_precomputed: two_bit_and_restoration
+                .register_ordered_matmul_2bit_one_row_precomputed,
             register_ordered_prefill_matmul_4bit: four_bit.register_ordered_prefill_matmul_4bit,
             register_ordered_prefill_matmul_2bit: two_bit_and_restoration
                 .register_ordered_prefill_matmul_2bit,
@@ -162,6 +166,7 @@ struct TwoBitAndRestorationKernels {
     register_order_conversion_2bit: MlxMetalKernel,
     register_ordered_matmul_2bit: MlxMetalKernel,
     register_ordered_matmul_2bit_one_row: MlxMetalKernel,
+    register_ordered_matmul_2bit_one_row_precomputed: MlxMetalKernel,
     register_ordered_prefill_matmul_2bit: MlxMetalKernel,
     register_order_restoration_4bit: MlxMetalKernel,
     register_order_restoration_2bit: MlxMetalKernel,
@@ -180,6 +185,10 @@ impl TwoBitAndRestorationKernels {
             )?,
             register_ordered_matmul_2bit_one_row: declare_metal_kernel(
                 &ASTRO_PRIMITIVE_REGISTER_ORDERED_MATMUL_2BIT_ONE_ROW,
+                &[],
+            )?,
+            register_ordered_matmul_2bit_one_row_precomputed: declare_metal_kernel(
+                &ASTRO_PRIMITIVE_REGISTER_ORDERED_MATMUL_2BIT_ONE_ROW_PRECOMPUTED,
                 &[],
             )?,
             register_ordered_prefill_matmul_2bit: declare_metal_kernel(

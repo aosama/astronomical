@@ -1,7 +1,7 @@
 //! The pipelined gated-delta kernels hard-code the launch geometry the
 //! launchers dispatch with; these tests keep the two in step without a GPU.
 
-use super::{THREADGROUP_THREAD_COUNT, VALUE_ROW_BLOCK_SIZE};
+use super::{THREADGROUP_THREAD_COUNT, TREE_VALUE_ROW_BLOCK_SIZE, VALUE_ROW_BLOCK_SIZE};
 use crate::metal_kernels::{
     ASTRO_FAMILY_QWEN35_GATED_DELTA_REPLAY, ASTRO_FAMILY_QWEN35_GATED_DELTA_SEQUENCE,
     ASTRO_FAMILY_QWEN35_GATED_DELTA_SEQUENCE_CHECKPOINTS, ASTRO_FAMILY_QWEN35_GATED_DELTA_TREE,
@@ -20,19 +20,31 @@ fn declares_constant(source_text: &str, constant_name: &str, constant_value: usi
 
 #[test]
 fn should_declare_the_value_row_block_every_gated_delta_kernel_launches_with() {
-    for kernel in [
-        &ASTRO_FAMILY_QWEN35_GATED_DELTA_SEQUENCE,
-        &ASTRO_FAMILY_QWEN35_GATED_DELTA_SEQUENCE_CHECKPOINTS,
-        &ASTRO_FAMILY_QWEN35_GATED_DELTA_TREE,
-        &ASTRO_FAMILY_QWEN35_GATED_DELTA_REPLAY,
+    for (kernel, expected_block_size) in [
+        (
+            &ASTRO_FAMILY_QWEN35_GATED_DELTA_SEQUENCE,
+            VALUE_ROW_BLOCK_SIZE,
+        ),
+        (
+            &ASTRO_FAMILY_QWEN35_GATED_DELTA_SEQUENCE_CHECKPOINTS,
+            VALUE_ROW_BLOCK_SIZE,
+        ),
+        (
+            &ASTRO_FAMILY_QWEN35_GATED_DELTA_TREE,
+            TREE_VALUE_ROW_BLOCK_SIZE,
+        ),
+        (
+            &ASTRO_FAMILY_QWEN35_GATED_DELTA_REPLAY,
+            VALUE_ROW_BLOCK_SIZE,
+        ),
     ] {
         assert!(
             declares_constant(
                 &kernel_source_text(kernel),
                 "value_row_block_size",
-                VALUE_ROW_BLOCK_SIZE
+                expected_block_size
             ),
-            "{} must declare value_row_block_size = {VALUE_ROW_BLOCK_SIZE}",
+            "{} must declare value_row_block_size = {expected_block_size}",
             kernel.name
         );
     }

@@ -10,6 +10,8 @@
 //! across every round: `vocabulary_top_k` never recompiles Metal templates as
 //! unlisted tokens arrive, and `mlx_buffer_cache` reuses one fixed buffer shape.
 
+use std::rc::Rc;
+
 use engine_core::speculative_decoding::dflash_drafter::{
     DEFAULT_DYNAMIC_CONTEXT_RING_CAPACITY, DynamicContextShortlist, SlotCandidates,
 };
@@ -20,6 +22,7 @@ use text_generation::execution_error::TextExecutionError;
 
 use crate::qwen3_5_core::model::Qwen3_5ModelBase;
 use crate::qwen3_5_core::model_math::draft_vocabulary::DraftVocabulary;
+use crate::qwen3_5_core::model_math::hadamard_rotation::HadamardRotation;
 
 /// Memoizes the dynamic context ring's gathered output-head rows and fixed-width
 /// `[N_base + 1024]` device token-id map across draft rounds, refreshing lazily
@@ -30,6 +33,7 @@ pub(super) struct DynamicShortlistDeviceMemo {
     memoized_dtype: Option<MlxDtype>,
     active_token_ids: Option<MlxArray>,
     dynamic_rows_transposed: Option<MlxArray>,
+    dynamic_rows_rotation: Option<Rc<HadamardRotation>>,
     dynamic_row_count: i32,
 }
 
@@ -40,6 +44,7 @@ impl DynamicShortlistDeviceMemo {
             memoized_dtype: None,
             active_token_ids: None,
             dynamic_rows_transposed: None,
+            dynamic_rows_rotation: None,
             dynamic_row_count: 0,
         }
     }
@@ -109,9 +114,17 @@ fn shortlist_logits_and_token_ids<'memo>(
         dynamic_shortlist_memo,
         hidden_rows.dtype(),
     )?;
+    let rotated_dynamic_input;
+    let dynamic_hidden_rows = match dynamic_shortlist_memo.dynamic_rows_rotation.as_ref() {
+        Some(rotation) => {
+            rotated_dynamic_input = model_base.rotate_activations(rotation, hidden_rows)?;
+            rotated_dynamic_input.activations()
+        }
+        None => hidden_rows,
+    };
     let combined_logits = combine_static_and_padded_dynamic_logits(
         runtime,
-        hidden_rows,
+        dynamic_hidden_rows,
         &static_logits,
         dynamic_shortlist_memo.dynamic_rows_transposed.as_ref(),
         dynamic_shortlist_memo.dynamic_row_count,
@@ -173,20 +186,21 @@ fn refresh_dynamic_shortlist_memo_if_dirty(
     let Some(dequantized_rows_outcome) = model_base
         .weights
         .language_model_head_weights
-        .dequantized_rows(runtime, &signed_dynamic_ids)
+        .dequantized_rows_with_rotation(runtime, &signed_dynamic_ids)
     else {
         dynamic_shortlist_memo.memoized_generation = Some(generation);
         dynamic_shortlist_memo.memoized_dtype = Some(activation_dtype);
         dynamic_shortlist_memo.active_token_ids = None;
         dynamic_shortlist_memo.dynamic_rows_transposed = None;
+        dynamic_shortlist_memo.dynamic_rows_rotation = None;
         dynamic_shortlist_memo.dynamic_row_count = 0;
         return Ok(());
     };
-    let dynamic_rows = dequantized_rows_outcome?;
-    let matched_rows = if dynamic_rows.dtype() == activation_dtype {
-        dynamic_rows
+    let dequantized = dequantized_rows_outcome?;
+    let matched_rows = if dequantized.rows.dtype() == activation_dtype {
+        dequantized.rows
     } else {
-        runtime.astype(&dynamic_rows, activation_dtype)?
+        runtime.astype(&dequantized.rows, activation_dtype)?
     };
     let dynamic_rows_transposed = runtime.transpose_axes(&matched_rows, &[1, 0])?;
     let active_token_ids = build_padded_active_token_ids(
@@ -200,6 +214,7 @@ fn refresh_dynamic_shortlist_memo_if_dirty(
     dynamic_shortlist_memo.memoized_dtype = Some(activation_dtype);
     dynamic_shortlist_memo.active_token_ids = Some(active_token_ids);
     dynamic_shortlist_memo.dynamic_rows_transposed = Some(dynamic_rows_transposed);
+    dynamic_shortlist_memo.dynamic_rows_rotation = dequantized.rotation;
     dynamic_shortlist_memo.dynamic_row_count = active_dynamic_ids.len() as i32;
     Ok(())
 }

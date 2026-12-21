@@ -38,66 +38,87 @@ const KEPT_STATE_ROW_COUNT: i32 = CONVOLUTION_KERNEL_DIMENSION - 1;
 const RMS_NORM_EPSILON: f32 = 1e-6;
 const TEST_TIMEOUT: Duration = Duration::from_secs(115);
 
+async fn run_bounded<F: std::future::Future<Output = ()>>(label: &str, task: F) {
+    timeout(TEST_TIMEOUT, task)
+        .await
+        .unwrap_or_else(|_| panic!("{label} must finish within 115 seconds"));
+}
+
 #[tokio::test]
 async fn should_match_the_composed_decode_path_bit_for_bit_at_one_token() {
-    timeout(
-        TEST_TIMEOUT,
+    run_bounded(
+        "the one-token prework numerics test",
         compare_fused_prework_with_composed_path(1, MlxDtype::BFloat16),
     )
-    .await
-    .expect("the one-token prework numerics test must finish within 115 seconds");
+    .await;
 }
 
 #[tokio::test]
 async fn should_match_the_composed_verify_path_bit_for_bit_at_two_tokens() {
-    timeout(
-        TEST_TIMEOUT,
+    run_bounded(
+        "the two-token prework numerics test",
         compare_fused_prework_with_composed_path(2, MlxDtype::BFloat16),
     )
-    .await
-    .expect("the two-token prework numerics test must finish within 115 seconds");
+    .await;
 }
 
 #[tokio::test]
 async fn should_match_the_composed_verify_path_bit_for_bit_at_four_tokens() {
-    timeout(
-        TEST_TIMEOUT,
+    run_bounded(
+        "the four-token prework numerics test",
         compare_fused_prework_with_composed_path(4, MlxDtype::BFloat16),
     )
-    .await
-    .expect("the four-token prework numerics test must finish within 115 seconds");
+    .await;
 }
 
-/// The fused kernel engages only where bit parity is proven. bfloat16 (the
-/// production dtype) has no native Metal arithmetic and is verified bit-exact;
-/// float16 uses native half arithmetic whose `exp` intrinsic a separate fused
-/// launch does not reproduce, so it must fall back to the composed path.
+#[tokio::test]
+async fn should_match_the_composed_decode_path_bit_for_bit_in_float16_across_decode_and_prefill() {
+    run_bounded("the float16 prework numerics test", async {
+        for token_count in [1, 4, 35] {
+            compare_fused_prework_with_composed_path(token_count, MlxDtype::Float16).await;
+        }
+    })
+    .await;
+}
+
+/// The fused kernel engages for verified half-precision dtypes (bfloat16 and
+/// float16) and falls back to the composed path for float32.
 #[tokio::test]
 async fn should_only_engage_the_fused_prework_for_the_verified_dtype() {
     let kernel = qwen3_5_gdn_decode_prework_kernel(RMS_NORM_EPSILON)
         .expect("the fused decode prework kernel should compile");
-    assert!(
-        is_gdn_decode_prework_eligible(Some(&kernel), 1, MlxDtype::BFloat16, HEAD_DIMENSION),
-        "bfloat16 is the production dtype and must engage the fused prework"
-    );
-    assert!(
-        !is_gdn_decode_prework_eligible(Some(&kernel), 1, MlxDtype::Float16, HEAD_DIMENSION),
-        "float16 lacks proven bit parity and must fall back to the composed path"
-    );
+    for dtype in [MlxDtype::BFloat16, MlxDtype::Float16] {
+        assert!(is_gdn_decode_prework_eligible(
+            Some(&kernel),
+            1,
+            dtype,
+            HEAD_DIMENSION
+        ));
+    }
+    assert!(!is_gdn_decode_prework_eligible(
+        Some(&kernel),
+        1,
+        MlxDtype::Float32,
+        HEAD_DIMENSION
+    ));
 }
 
 #[tokio::test]
 async fn should_roll_two_consecutive_one_token_steps_like_the_composed_path() {
-    timeout(TEST_TIMEOUT, compare_two_consecutive_decode_steps())
-        .await
-        .expect("the consecutive-step prework numerics test must finish within 115 seconds");
+    run_bounded(
+        "the consecutive-step prework numerics test",
+        compare_two_consecutive_decode_steps(),
+    )
+    .await;
 }
 
 #[tokio::test]
 async fn should_match_the_composed_decay_chain_bit_for_bit_at_one_token() {
-    timeout(TEST_TIMEOUT, compare_compiled_decay_with_composed_chain())
-        .await
-        .expect("the one-token decay numerics test must finish within 115 seconds");
+    run_bounded(
+        "the one-token decay numerics test",
+        compare_compiled_decay_with_composed_chain(),
+    )
+    .await;
 }
 
 pub(super) async fn compare_fused_prework_with_composed_path(token_count: i32, dtype: MlxDtype) {
@@ -663,35 +684,4 @@ async fn should_match_the_composed_path_bit_for_bit_on_inputs_far_from_zero() {
     );
 }
 
-/// Pseudo-random bf16 arrays from one xorshift state, so a failure repeats.
-pub(super) struct SweptInputs<'sweep> {
-    pub(super) runtime: &'sweep MlxRuntime,
-    pub(super) generator_state: &'sweep mut u64,
-}
-
-impl SweptInputs<'_> {
-    /// Values spread evenly over `-magnitude..magnitude`.
-    pub(super) fn array(&mut self, shape: &[i32], magnitude: f32) -> MlxArray {
-        let mut element_count = 1_usize;
-        for dimension in shape {
-            element_count *= *dimension as usize;
-        }
-        let mut sample_values = Vec::with_capacity(element_count);
-        for _ in 0..element_count {
-            *self.generator_state ^= *self.generator_state << 13;
-            *self.generator_state ^= *self.generator_state >> 7;
-            *self.generator_state ^= *self.generator_state << 17;
-            let unit_interval_value = (*self.generator_state >> 40) as f32 / (1_u64 << 24) as f32;
-            sample_values.push((unit_interval_value * 2.0 - 1.0) * magnitude);
-        }
-        self.runtime
-            .astype(
-                &self
-                    .runtime
-                    .array_from_f32(&sample_values, shape)
-                    .expect("the swept array should be valid"),
-                MlxDtype::BFloat16,
-            )
-            .expect("the swept array should cast to bf16")
-    }
-}
+pub(super) use super::gdn_prework_swept_inputs::SweptInputs;

@@ -450,10 +450,16 @@ pub fn register_ordered_projection(
     weight: &RegisterOrderedWeight,
 ) -> Result<MlxArray, RowBatchedProjectionError> {
     validate_projection_input(input, weight)?;
-    // The single-row kernel computes the bit-identical pairwise group sum
-    // inline to shrink slice_partials threadgroup SRAM 16x and halve registers,
-    // so precomputed group_sums are not needed when projecting a single row.
     if input.row_count == 1 {
+        // When group_sums are already materialized (for example from fused
+        // signed Hadamard rotation + group sums), reading XS from L1 avoids
+        // repeating the 32-lane pairwise butterfly on every 32-column tile
+        // (-9% to -13% GPU time across 12 interleaved rounds on 2-bit shapes).
+        if weight.format == RegisterOrderedFormat::TwoBitGroup128 {
+            return register_ordered_one_row_precomputed_projection(
+                runtime, kernels, input, weight,
+            );
+        }
         return register_ordered_one_row_projection(
             runtime,
             kernels,
@@ -473,6 +479,37 @@ pub fn register_ordered_projection(
     dispatch_register_ordered_kernel(
         runtime,
         kernel,
+        &[
+            &input.flat_rows,
+            &input.group_sums,
+            &weight.codes,
+            &weight.scale_bias_words,
+            &input.row_dimensions,
+        ],
+        &input.leading_shape,
+        dispatch_plan,
+        &template_arguments,
+        weight,
+    )
+}
+
+fn register_ordered_one_row_precomputed_projection(
+    runtime: &MlxRuntime,
+    kernels: &RowBatchedMatmulKernels,
+    input: &ProjectionInput,
+    weight: &RegisterOrderedWeight,
+) -> Result<MlxArray, RowBatchedProjectionError> {
+    let dispatch_plan = RegisterOrderedDispatchPlan::plan_for_format(
+        1,
+        weight.output_width,
+        weight.input_width,
+        weight.input_slice_count,
+        weight.format,
+    )?;
+    let template_arguments = projection_template_arguments(weight);
+    dispatch_register_ordered_kernel(
+        runtime,
+        &kernels.register_ordered_matmul_2bit_one_row_precomputed,
         &[
             &input.flat_rows,
             &input.group_sums,

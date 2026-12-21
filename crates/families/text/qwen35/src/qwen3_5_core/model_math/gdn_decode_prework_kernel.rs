@@ -15,12 +15,10 @@
 //! dimension must equal the thirty-two-lane times four-element window, and
 //! the rolling buffer keeps `kernel_dimension - 1` rows.
 //!
-//! The fused path engages only for bfloat16 activations: bfloat16 has no
-//! native Metal arithmetic, so both the fused launch and MLX's composed path
-//! round through float32 identically, and the direct-MLX numerics contract
-//! proves bit-for-bit parity. float16 uses native half arithmetic whose
-//! `exp` intrinsic a separately-compiled launch does not reproduce bit-for-bit,
-//! so float16 falls back to the composed path rather than risk diverging bits.
+//! The fused path engages for bfloat16 and float16 activations, both proven
+//! bit-for-bit identical against MLX's composed path by the direct-MLX
+//! numerics contract (using `metal::precise::exp` in SiLU to match MLX's
+//! unary sigmoid implementation across all finite inputs).
 
 use crate::metal_kernels::ASTRO_FAMILY_QWEN35_GATED_DELTA_DECODE_PREWORK;
 use mlx_bridge::{
@@ -36,13 +34,9 @@ pub const LANE_COUNT: i32 = 32;
 const CHANNELS_PER_LANE: i32 = 4;
 /// The only head dimension this kernel serves: `LANE_COUNT * CHANNELS_PER_LANE`.
 const SUPPORTED_HEAD_DIMENSION: i32 = LANE_COUNT * CHANNELS_PER_LANE;
-/// The only activation dtype with verified bit-exact parity. bfloat16 has no
-/// native Metal arithmetic (it emulates through float32), so the fused kernel
-/// and MLX's composed path round identically. float16 has native half
-/// arithmetic, and Metal's `exp(half)` is a distinct lower-precision intrinsic
-/// that a separately-compiled fused launch does not reproduce bit-for-bit;
-/// float16 therefore falls back to the composed path.
-const SUPPORTED_ACTIVATION_DTYPES: [MlxDtype; 1] = [MlxDtype::BFloat16];
+/// Activation dtypes with verified bit-exact parity against MLX's composed
+/// depthwise conv1d + SiLU + RMSNorm fallback.
+const SUPPORTED_ACTIVATION_DTYPES: [MlxDtype; 2] = [MlxDtype::BFloat16, MlxDtype::Float16];
 /// The most rows one launch takes: a whole prompt span. The kernel was
 /// written for decode steps and verification rows, but it convolves each row
 /// from its own window, so a prompt span is the same arithmetic over more
@@ -331,7 +325,7 @@ fn validate_prework_ranks_and_dtypes(
     {
         return Err(prework_operand_error(
             operation,
-            "prework operands and scales must share the bfloat16 activation dtype",
+            "prework operands and scales must share a supported half-precision activation dtype",
         ));
     }
     Ok(())

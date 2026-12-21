@@ -139,4 +139,42 @@ fn should_plan_two_bit_group_128_grids_and_reject_unaligned_input_widths() {
         register_ordered_slice_count_for_format(5120, 17408, RegisterOrderedFormat::TwoBitGroup128)
             >= 4
     );
+    // Measured fused 2-bit dense 27B splits, wide shortlist floor (SK >= 2),
+    // and narrow short-K boundary (SK = 1).
+    assert_eq!(
+        register_ordered_slice_count_for_format(34816, 5120, RegisterOrderedFormat::TwoBitGroup128),
+        4
+    );
+    assert_eq!(
+        register_ordered_slice_count_for_format(16384, 5120, RegisterOrderedFormat::TwoBitGroup128),
+        5
+    );
+    assert_eq!(
+        register_ordered_slice_count_for_format(14336, 5120, RegisterOrderedFormat::TwoBitGroup128),
+        2
+    );
+    assert_eq!(
+        register_ordered_slice_count_for_format(5120, 6144, RegisterOrderedFormat::TwoBitGroup128),
+        3
+    );
+    assert_eq!(
+        register_ordered_slice_count_for_format(5120, 17408, RegisterOrderedFormat::TwoBitGroup128),
+        8
+    );
+    assert_eq!(
+        register_ordered_slice_count_for_format(
+            248320,
+            5120,
+            RegisterOrderedFormat::TwoBitGroup128
+        ),
+        2
+    );
+    assert_eq!(
+        register_ordered_slice_count_for_format(41984, 5120, RegisterOrderedFormat::TwoBitGroup128),
+        2
+    );
+    assert_eq!(
+        register_ordered_slice_count_for_format(34816, 1024, RegisterOrderedFormat::TwoBitGroup128),
+        1
+    );
 }

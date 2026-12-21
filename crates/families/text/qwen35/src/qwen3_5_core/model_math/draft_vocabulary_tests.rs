@@ -88,3 +88,129 @@ fn should_expand_shortlist_with_bpe_base_tokens_aligned_to_64_without_duplicates
         already_aligned
     );
 }
+
+#[test]
+#[serial_test::file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
+fn should_gather_draft_vocabulary_and_dequantize_rows_for_hadamard_rotated_heads() {
+    use std::rc::Rc;
+
+    use mlx_bridge::MlxDtype;
+    use model_primitives::row_batched_matmul::{
+        RegisterOrderedFormat, RegisterOrderedWeight, RowBatchedMatmulKernels,
+    };
+    use model_primitives::synthetic_weights_test_support::initialize_test_runtime as test_runtime;
+
+    use crate::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5AffineWeights;
+    use crate::qwen3_5_core::model_math::dense_projection::{
+        HadamardRotatedRegisterOrderedWeights, HadamardRotatedWeights, Qwen3_5DenseProjection,
+        Qwen3_5ProjectionStorage,
+    };
+    use crate::qwen3_5_core::model_math::hadamard_rotation::HadamardRotation;
+
+    let runtime = test_runtime();
+    let kernels = RowBatchedMatmulKernels::declare().expect("kernels declare");
+    let key = runtime.random_key(919).expect("key");
+    let dense = runtime
+        .random_normal(&[128, 256], MlxDtype::Float16, 0.0, 0.25, &key)
+        .expect("dense");
+    let (packed, scales, biases) = runtime.quantize_affine(&dense, 128, 2).expect("quantize");
+    runtime
+        .evaluate_arrays(&[&packed, &scales, &biases])
+        .expect("eval");
+    let rotation =
+        Rc::new(HadamardRotation::new(&runtime, 256, 128, &vec![1_i8; 256]).expect("rotation"));
+    let bound_head = Qwen3_5DenseProjection {
+        module_name: "lm_head".to_owned(),
+        storage: Qwen3_5ProjectionStorage::HadamardRotated(HadamardRotatedWeights {
+            weights: Qwen3_5AffineWeights::Quantized {
+                packed_weight: packed.retain().expect("p"),
+                quantization_scales: scales.retain().expect("s"),
+                quantization_biases: biases.retain().expect("b"),
+                quantization_bits: 2,
+                quantization_group_size: 128,
+            },
+            rotation: Rc::clone(&rotation),
+        }),
+    };
+    let converted = RegisterOrderedWeight::convert_with_format(
+        &runtime,
+        &kernels,
+        &packed,
+        &scales,
+        &biases,
+        RegisterOrderedFormat::TwoBitGroup128,
+    )
+    .expect("convert");
+    runtime
+        .evaluate_arrays(&[&converted.codes, &converted.scale_bias_words])
+        .expect("eval converted");
+    let register_ordered_head = Qwen3_5DenseProjection {
+        module_name: "lm_head".to_owned(),
+        storage: Qwen3_5ProjectionStorage::HadamardRotatedRegisterOrdered(
+            HadamardRotatedRegisterOrderedWeights {
+                weight: converted,
+                rotation: Rc::clone(&rotation),
+            },
+        ),
+    };
+
+    let shortlist_ids: Vec<u32> = (0_u32..64).map(|index| (index * 2) % 128).collect();
+    let gathered_bound =
+        super::gather_draft_vocabulary(&runtime, &bound_head, shortlist_ids.clone(), 128, None)
+            .expect("gather bound")
+            .expect("rotated bound produces shortlist");
+    assert!(matches!(
+        &gathered_bound.output_head.storage,
+        Qwen3_5ProjectionStorage::HadamardRotated(rotated) if Rc::ptr_eq(&rotated.rotation, &rotation)
+    ));
+    let gathered_ro = super::gather_draft_vocabulary(
+        &runtime,
+        &register_ordered_head,
+        shortlist_ids,
+        128,
+        Some(&kernels),
+    )
+    .expect("gather register-ordered")
+    .expect("rotated register-ordered produces shortlist");
+    assert!(matches!(
+        &gathered_ro.output_head.storage,
+        Qwen3_5ProjectionStorage::HadamardRotatedRegisterOrdered(rotated)
+            if Rc::ptr_eq(&rotated.rotation, &rotation)
+    ));
+
+    // Verify dynamic row dequantization preserves the shared rotation and matches bit-for-bit.
+    let dynamic_ids = [0_i32, 31, 64, 127];
+    let bound_dequantized = bound_head
+        .dequantized_rows_with_rotation(&runtime, &dynamic_ids)
+        .expect("dequant bound")
+        .expect("rows returned");
+    let ro_dequantized = register_ordered_head
+        .dequantized_rows_with_rotation(&runtime, &dynamic_ids)
+        .expect("dequant ro")
+        .expect("rows returned");
+    assert!(Rc::ptr_eq(
+        bound_dequantized.rotation.as_ref().expect("bound rot"),
+        &rotation
+    ));
+    assert!(Rc::ptr_eq(
+        ro_dequantized.rotation.as_ref().expect("ro rot"),
+        &rotation
+    ));
+    assert_eq!(
+        runtime
+            .astype(&bound_dequantized.rows, MlxDtype::Float32)
+            .expect("f32")
+            .to_vec_f32()
+            .expect("vec"),
+        runtime
+            .astype(&ro_dequantized.rows, MlxDtype::Float32)
+            .expect("f32")
+            .to_vec_f32()
+            .expect("vec")
+    );
+
+    // Negative: empty or out-of-range token IDs must be rejected cleanly.
+    assert!(super::gather_draft_vocabulary(&runtime, &bound_head, Vec::new(), 128, None).is_err());
+    assert!(super::gather_draft_vocabulary(&runtime, &bound_head, vec![128], 128, None).is_err());
+}

@@ -297,3 +297,140 @@ fn should_keep_the_row_step_identical_in_the_tree_and_replay_kernels() {
     // A step that lost its decay would still be identical in both kernels.
     assert!(tree_step.contains("state_fragment[fragment_index] *= current_decay;"));
 }
+
+#[test]
+fn should_plan_dfs_schedule_with_zero_slots_for_chains_and_minimal_slots_for_trees() {
+    let chain = TreeRowChains::from_parent_rows(&[None, Some(0), Some(1), Some(2)]);
+    assert_eq!(chain.dfs_schedule.saved_slot_capacity, 0);
+    assert_eq!(chain.dfs_schedule.dfs_rows, vec![0, 1, 2, 3]);
+    assert_eq!(chain.dfs_schedule.load_slots, vec![-1, -1, -1, -1]);
+    assert_eq!(chain.dfs_schedule.save_slots, vec![-1, -1, -1, -1]);
+
+    // Branching 16-node tree: every node appears exactly once in DFS order,
+    // and reusable SRAM slots stay bounded well below node count.
+    let parents: [Option<usize>; 16] = [
+        None,
+        Some(0),
+        Some(0),
+        Some(0),
+        Some(1),
+        Some(1),
+        Some(2),
+        Some(2),
+        Some(3),
+        Some(4),
+        Some(4),
+        Some(5),
+        Some(6),
+        Some(7),
+        Some(9),
+        Some(12),
+    ];
+    let tree = TreeRowChains::from_parent_rows(&parents);
+    assert_eq!(tree.dfs_schedule.dfs_rows.len(), 16);
+    assert!(
+        tree.dfs_schedule.saved_slot_capacity <= 2,
+        "heavy-child-last DFS must bound peak SRAM slots logarithmically, got {}",
+        tree.dfs_schedule.saved_slot_capacity
+    );
+    let mut visited = tree.dfs_schedule.dfs_rows.clone();
+    visited.sort_unstable();
+    assert_eq!(visited, (0..16).collect::<Vec<i32>>());
+
+    // Deep spine with a leaf hanging off every node: heavy-child-last ordering
+    // visits each leaf first and frees the slot before descending the spine,
+    // keeping peak SRAM to 1 slot instead of growing linearly with depth.
+    let mut spine_parents: Vec<Option<usize>> = vec![None];
+    let mut spine_tip = 0_usize;
+    for _ in 0..20 {
+        let next_spine = spine_parents.len();
+        spine_parents.push(Some(spine_tip));
+        spine_parents.push(Some(spine_tip));
+        spine_tip = next_spine;
+    }
+    let spine = TreeRowChains::from_parent_rows(&spine_parents);
+    assert_eq!(spine.dfs_schedule.saved_slot_capacity, 1);
+
+    // Multi-root boundary: second root reloads initial state (-2).
+    let forest = TreeRowChains::from_parent_rows(&[None, Some(0), None, Some(2)]);
+    assert_eq!(forest.dfs_schedule.dfs_rows, vec![0, 1, 2, 3]);
+    assert_eq!(forest.dfs_schedule.load_slots, vec![-1, -1, -2, -1]);
+}
+
+#[test]
+#[file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
+fn should_match_sequence_kernel_bit_for_bit_on_float16_16_row_branching_tree() {
+    let runtime = test_runtime();
+    let key = runtime.random_key(79).expect("key");
+    let normal_f16 = |shape: &[i32], scale: f32| {
+        runtime
+            .random_normal(shape, MlxDtype::Float16, 0.0, scale, &key)
+            .expect("f16 normal")
+    };
+    let unit = |shape: &[i32]| {
+        runtime
+            .random_normal(shape, MlxDtype::Float32, 0.0, 1.0, &key)
+            .and_then(|logits| runtime.sigmoid(&logits))
+            .expect("unit")
+    };
+    let inputs = RecurrenceInputs {
+        queries: normal_f16(&[1, 16, KEY_HEAD_COUNT, KEY_HEAD_DIMENSION], 0.2),
+        keys: normal_f16(&[1, 16, KEY_HEAD_COUNT, KEY_HEAD_DIMENSION], 0.2),
+        values: normal_f16(&[1, 16, VALUE_HEAD_COUNT, VALUE_HEAD_DIMENSION], 1.5),
+        decays: unit(&[1, 16, VALUE_HEAD_COUNT]),
+        update_rates: unit(&[1, 16, VALUE_HEAD_COUNT]),
+        recurrent_state: runtime
+            .random_normal(
+                &[
+                    1,
+                    VALUE_HEAD_COUNT,
+                    VALUE_HEAD_DIMENSION,
+                    KEY_HEAD_DIMENSION,
+                ],
+                MlxDtype::Float32,
+                0.0,
+                0.5,
+                &key,
+            )
+            .expect("state"),
+    };
+    let parents: [Option<usize>; 16] = [
+        None,
+        Some(0),
+        Some(0),
+        Some(0),
+        Some(1),
+        Some(1),
+        Some(2),
+        Some(2),
+        Some(3),
+        Some(4),
+        Some(4),
+        Some(5),
+        Some(6),
+        Some(7),
+        Some(9),
+        Some(12),
+    ];
+    let tree = bits(&runtime, &tree_outputs(&runtime, &inputs, &parents));
+    let row_width = (VALUE_HEAD_COUNT * VALUE_HEAD_DIMENSION) as usize;
+    let chains: [(usize, &[i32]); 5] = [
+        (0, &[0]),
+        (8, &[0, 3, 8]),
+        (11, &[0, 1, 5, 11]),
+        (14, &[0, 1, 4, 9, 14]),
+        (15, &[0, 2, 6, 12, 15]),
+    ];
+    for (row, chain) in chains {
+        let alone = bits(
+            &runtime,
+            &sequence_outputs(&runtime, &gathered(&runtime, &inputs, chain)),
+        );
+        assert_eq!(
+            &tree[row * row_width..(row + 1) * row_width],
+            &alone[(chain.len() - 1) * row_width..],
+            "float16 16-row tree row {row}"
+        );
+    }
+}
