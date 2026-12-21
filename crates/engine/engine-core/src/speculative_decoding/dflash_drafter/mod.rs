@@ -52,7 +52,7 @@ mod draft_tree_tests;
 #[cfg(test)]
 mod drafter_checkpoint_format_tests;
 #[cfg(test)]
-mod drafter_configuration_tests;
+pub(super) mod drafter_configuration_tests;
 #[cfg(test)]
 mod dynamic_context_shortlist_tests;
 

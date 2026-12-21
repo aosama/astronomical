@@ -19,9 +19,14 @@ use super::engine_request::Qwen3_5EngineRequest;
 /// `mlx_buffer_cache` shape churn while scaling up to 8 rows).
 const MOE_CANDIDATE_VERIFY_WIDTHS: [usize; 4] = [1, 4, 6, 8];
 
-/// Discrete verify-row buckets for dense targets (`DenseBlockWidener` selects
-/// 8 vs 16 rows; `1` provides automatic plain-decode fallback).
+/// Discrete verify-row buckets for large dense targets (`DenseBlockWidener`
+/// selects 8 vs 16 rows; `1` provides automatic plain-decode fallback).
 const DENSE_CANDIDATE_VERIFY_WIDTHS: [usize; 3] = [1, 8, 16];
+
+/// Discrete verify-row buckets for compact dense targets (`hidden_size < 4096`,
+/// e.g. 2B/4B) whose tree caps at 8 verify rows: `4` wins long-context 2B and
+/// `8` wins 4B and high-acceptance 2B.
+const COMPACT_DENSE_CANDIDATE_VERIFY_WIDTHS: [usize; 3] = [1, 4, 8];
 
 /// Conservative transient working-set allowance per extra verify row on
 /// streamed MoE targets (64 MiB), ensuring active-memory headroom caps `T`
@@ -60,11 +65,14 @@ pub(super) fn ensure_model_draft_policy(model: &Qwen3_5Model) {
 }
 
 /// Discrete candidate verify widths for `model` (`&[1, 4, 6, 8]` for MoE,
-/// `&[1, 8, 16]` for dense).
+/// `&[1, 4, 8]` for compact dense targets capped at 8 rows, `&[1, 8, 16]` for
+/// larger dense targets).
 #[must_use]
 pub(super) fn candidate_verify_widths_for_model(model: &Qwen3_5Model) -> &'static [usize] {
     if model.config.expert_count() > 0 {
         &MOE_CANDIDATE_VERIFY_WIDTHS
+    } else if max_verify_rows_for_model(model) <= 8 {
+        &COMPACT_DENSE_CANDIDATE_VERIFY_WIDTHS
     } else {
         &DENSE_CANDIDATE_VERIFY_WIDTHS
     }

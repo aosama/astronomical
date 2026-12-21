@@ -386,3 +386,30 @@ fn should_pair_null_target_layer_count_drafter_with_supported_multi_lane_target_
             .is_none()
     );
 }
+
+#[test]
+fn should_discover_speculators_dflash2_drafter_and_ignore_non_dflash_speculators() {
+    let library_root = tempfile::tempdir().expect("a temporary directory");
+    let target = library_root.path().join("acme").join("target-27b");
+    write_config(&target, &json!({"model_type": "qwen3_5"}));
+
+    let speculators_drafter = target.join(BUNDLED_DRAFTER_DIRECTORY_NAME);
+    let speculators_document =
+        super::dflash_drafter::drafter_configuration_tests::speculators_27b_dflash2_document();
+    write_config(&speculators_drafter, &speculators_document);
+
+    let found = paired_drafter_directory(&target, &TARGET_27B)
+        .expect("the library lists")
+        .expect("the speculators drafter pairs");
+    assert_eq!(found.0, speculators_drafter);
+    assert_eq!(found.1.head_dimension, 256);
+
+    let mut dspark_document = speculators_document;
+    dspark_document["speculators_config"]["algorithm"] = json!("dspark");
+    write_config(&speculators_drafter, &dspark_document);
+    assert!(
+        paired_drafter_directory(&target, &TARGET_27B)
+            .expect("the library lists")
+            .is_none()
+    );
+}

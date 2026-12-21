@@ -92,8 +92,16 @@ impl DraftTreeOptions {
     /// rows share one weight read (`children_per_node = 16`).
     #[must_use]
     pub const fn dense_branching_tree() -> Self {
+        Self::dense_branching_tree_with_budget(15)
+    }
+
+    /// Branching-tree selector settings with an explicit proposal budget, used
+    /// by compact dense targets (e.g. 2B/4B) where 16-row verification costs
+    /// substantially more than 8-row verification relative to a plain step.
+    #[must_use]
+    pub const fn dense_branching_tree_with_budget(node_budget: usize) -> Self {
         Self {
-            node_budget: 15,
+            node_budget,
             children_per_node: 16,
             score_temperature: DENSE_BRANCHING_TREE_SCORE_TEMPERATURE,
             edge_weight: DENSE_BRANCHING_TREE_EDGE_WEIGHT,

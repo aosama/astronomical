@@ -76,3 +76,25 @@ fn should_find_a_community_pack_drafter_in_its_dflash_folder() {
     );
     let _ = std::fs::remove_dir_all(&model_directory);
 }
+
+#[test]
+fn should_recognize_speculators_dflash_drafters_and_reject_other_algorithms() {
+    assert_eq!(
+        drafter_generation_of_configuration(
+            r#"{"architectures":["DFlash2DraftModel"],"speculators_config":{"algorithm":"dflash2"}}"#
+        ),
+        Some(DraftModelGeneration::Dflash2)
+    );
+    assert_eq!(
+        drafter_generation_of_configuration(
+            r#"{"architectures":["DFlashDraftModel"],"speculators_config":{"algorithm":"dflash"}}"#
+        ),
+        Some(DraftModelGeneration::Dflash)
+    );
+    assert_eq!(
+        drafter_generation_of_configuration(
+            r#"{"architectures":["DFlash2DraftModel"],"speculators_config":{"algorithm":"dspark"}}"#
+        ),
+        None
+    );
+}

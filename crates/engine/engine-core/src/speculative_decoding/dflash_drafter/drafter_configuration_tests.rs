@@ -299,3 +299,198 @@ fn should_refuse_malformed_or_negative_num_target_layers_and_negative_tap_ids() 
         Err(DFlashDrafterConfigurationError::Inconsistent { .. })
     ));
 }
+
+pub(crate) fn speculators_27b_dflash2_document() -> Value {
+    json!({
+        "architectures": ["DFlash2DraftModel"],
+        "aux_hidden_state_layer_ids": [5, 19, 33, 47, 61],
+        "block_size": 8,
+        "conv_group_size": 16,
+        "conv_kernel_size": 2,
+        "draft_vocab_size": 248320,
+        "mask_token_id": 248077,
+        "selector_rank": 256,
+        "selector_top_k": 16,
+        "sliding_window_non_causal": true,
+        "speculators_config": {
+            "algorithm": "dflash2",
+            "verifier": { "architectures": ["Qwen3_5ForConditionalGeneration"] }
+        },
+        "target_hidden_size": null,
+        "transformer_layer_config": {
+            "head_dim": 256, "hidden_size": 5120, "intermediate_size": 17408,
+            "layer_types": ["sliding_attention", "sliding_attention", "sliding_attention",
+                            "sliding_attention", "sliding_attention"],
+            "num_attention_heads": 20, "num_hidden_layers": 5, "num_key_value_heads": 4,
+            "rms_norm_eps": 1e-6,
+            "rope_parameters": {
+                "mrope_section": [44, 44, 40],
+                "partial_rotary_factor": 1.0,
+                "rope_theta": 10000000,
+                "rope_type": "default"
+            },
+            "sliding_window": 2048, "vocab_size": 248320
+        }
+    })
+}
+
+#[test]
+fn should_read_all_full_attention_dflash_drafter_with_null_sliding_window() {
+    let mut document = ornith_35b_dflash_drafter_document();
+    document["num_hidden_layers"] = json!(5);
+    document["layer_types"] = json!([
+        "full_attention",
+        "full_attention",
+        "full_attention",
+        "full_attention",
+        "full_attention"
+    ]);
+    document["sliding_window"] = Value::Null;
+    let configuration = DFlashDrafterConfiguration::from_config_document(&document)
+        .expect("all-full-attention drafter with null sliding_window reads");
+    assert_eq!(configuration.sliding_window, None);
+    assert_eq!(configuration.context_row_limit(), None);
+    for layer_index in 0..5 {
+        assert!(!configuration.layer_block_is_causal(layer_index));
+    }
+}
+
+#[test]
+fn should_read_speculators_dflash2_configurations_across_sliding_and_full_layouts() {
+    let redhat_configuration =
+        DFlashDrafterConfiguration::from_config_document(&speculators_27b_dflash2_document())
+            .expect("RedHatAI speculators DFlash2 config reads");
+    assert_eq!(redhat_configuration.generation, DrafterGeneration::DFlash2);
+    assert_eq!(redhat_configuration.head_dimension, 256);
+    assert_eq!(redhat_configuration.attention_head_count, 20);
+    assert_eq!(redhat_configuration.key_value_head_count, 4);
+    assert_eq!(redhat_configuration.sliding_window, Some(2048));
+    assert_eq!(redhat_configuration.context_row_limit(), Some(2047));
+    assert_eq!(redhat_configuration.target_layer_count, None);
+    assert_eq!(
+        redhat_configuration.target_tap_layer_ids,
+        vec![5, 19, 33, 47, 61]
+    );
+    assert!(!redhat_configuration.layer_block_is_causal(0));
+
+    let mut full_attention_speculator = speculators_27b_dflash2_document();
+    full_attention_speculator["block_size"] = json!(16);
+    full_attention_speculator["transformer_layer_config"]["layer_types"] = json!([
+        "full_attention",
+        "full_attention",
+        "full_attention",
+        "full_attention",
+        "full_attention"
+    ]);
+    full_attention_speculator["transformer_layer_config"]["sliding_window"] = Value::Null;
+    full_attention_speculator["transformer_layer_config"]["rope_parameters"] =
+        json!({"rope_theta": 10000.0, "rope_type": "default"});
+    let full_configuration =
+        DFlashDrafterConfiguration::from_config_document(&full_attention_speculator)
+            .expect("full-attention speculators DFlash2 config reads");
+    assert_eq!(full_configuration.block_size, 16);
+    assert_eq!(full_configuration.sliding_window, None);
+    assert_eq!(full_configuration.context_row_limit(), None);
+    assert_eq!(full_configuration.rope_theta, 10_000.0);
+
+    let mut causal_sliding_speculator = speculators_27b_dflash2_document();
+    causal_sliding_speculator["sliding_window_non_causal"] = json!(false);
+    causal_sliding_speculator["transformer_layer_config"]["layer_types"][4] =
+        json!("full_attention");
+    let causal_configuration =
+        DFlashDrafterConfiguration::from_config_document(&causal_sliding_speculator)
+            .expect("mixed sliding/full speculators config reads");
+    assert!(causal_configuration.layer_block_is_causal(0));
+    assert!(!causal_configuration.layer_block_is_causal(4));
+
+    let mut omitted_non_causal_speculator = speculators_27b_dflash2_document();
+    omitted_non_causal_speculator
+        .as_object_mut()
+        .expect("an object")
+        .remove("sliding_window_non_causal");
+    omitted_non_causal_speculator["target_hidden_size"] = json!(5120);
+    let omitted_configuration =
+        DFlashDrafterConfiguration::from_config_document(&omitted_non_causal_speculator)
+            .expect("omitted sliding_window_non_causal and matching target_hidden_size read");
+    assert!(!omitted_configuration.layer_block_is_causal(0));
+}
+
+#[test]
+fn should_read_speculators_first_generation_dflash_configuration() {
+    let mut document = speculators_27b_dflash2_document();
+    document["architectures"] = json!(["DFlashDraftModel"]);
+    document["speculators_config"]["algorithm"] = json!("dflash");
+    let object = document.as_object_mut().expect("an object");
+    object.remove("sliding_window_non_causal");
+    object.remove("conv_group_size");
+    object.remove("conv_kernel_size");
+    object.remove("selector_rank");
+    object.remove("selector_top_k");
+    let configuration = DFlashDrafterConfiguration::from_config_document(&document)
+        .expect("speculators v1 DFlash config reads");
+    assert_eq!(configuration.generation, DrafterGeneration::DFlash);
+    assert_eq!(configuration.convolution, None);
+    assert_eq!(configuration.candidate_selector, None);
+    assert_eq!(configuration.head_dimension, 256);
+    assert_eq!(configuration.target_tap_layer_ids, vec![5, 19, 33, 47, 61]);
+    assert!(configuration.layer_block_is_causal(0));
+}
+
+#[test]
+fn should_refuse_null_sliding_window_when_any_layer_slides() {
+    let mut document = ornith_35b_dflash_drafter_document();
+    document["sliding_window"] = Value::Null;
+    assert_eq!(
+        DFlashDrafterConfiguration::from_config_document(&document),
+        Err(DFlashDrafterConfigurationError::Field {
+            field: "sliding_window"
+        })
+    );
+}
+
+#[test]
+fn should_refuse_unsupported_speculators_algorithms_and_overrides() {
+    let mut dspark = speculators_27b_dflash2_document();
+    dspark["speculators_config"]["algorithm"] = json!("dspark");
+    assert_eq!(
+        DFlashDrafterConfiguration::from_config_document(&dspark),
+        Err(DFlashDrafterConfigurationError::Unsupported {
+            field: "speculators_config.algorithm"
+        })
+    );
+
+    let mut algorithm_mismatch = speculators_27b_dflash2_document();
+    algorithm_mismatch["speculators_config"]["algorithm"] = json!("dflash");
+    assert!(matches!(
+        DFlashDrafterConfiguration::from_config_document(&algorithm_mismatch),
+        Err(DFlashDrafterConfigurationError::Inconsistent { .. })
+    ));
+
+    let mut partial_rope = speculators_27b_dflash2_document();
+    partial_rope["transformer_layer_config"]["rope_parameters"]["partial_rotary_factor"] =
+        json!(0.5);
+    assert_eq!(
+        DFlashDrafterConfiguration::from_config_document(&partial_rope),
+        Err(DFlashDrafterConfigurationError::Unsupported {
+            field: "rope_parameters.partial_rotary_factor"
+        })
+    );
+
+    let mut reduced_vocab = speculators_27b_dflash2_document();
+    reduced_vocab["draft_vocab_size"] = json!(32768);
+    assert_eq!(
+        DFlashDrafterConfiguration::from_config_document(&reduced_vocab),
+        Err(DFlashDrafterConfigurationError::Unsupported {
+            field: "draft_vocab_size"
+        })
+    );
+
+    let mut mismatched_target_hidden = speculators_27b_dflash2_document();
+    mismatched_target_hidden["target_hidden_size"] = json!(4096);
+    assert_eq!(
+        DFlashDrafterConfiguration::from_config_document(&mismatched_target_hidden),
+        Err(DFlashDrafterConfigurationError::Unsupported {
+            field: "target_hidden_size"
+        })
+    );
+}

@@ -1,5 +1,6 @@
 use super::draft_tree_size::{
-    DraftTreeTargetShape, MIXTURE_OF_EXPERTS_CHILDREN_PER_NODE, MIXTURE_OF_EXPERTS_NODE_BUDGET,
+    COMPACT_DENSE_HIDDEN_SIZE_THRESHOLD, COMPACT_DENSE_NODE_BUDGET, DraftTreeTargetShape,
+    MIXTURE_OF_EXPERTS_CHILDREN_PER_NODE, MIXTURE_OF_EXPERTS_NODE_BUDGET,
     draft_tree_options_for_target, query_heads_per_key_value_head,
 };
 use engine_core::speculative_decoding::dflash_drafter::DraftTreeOptions;
@@ -11,6 +12,7 @@ fn shape(
 ) -> DraftTreeTargetShape {
     DraftTreeTargetShape {
         expert_count,
+        hidden_size: 5_120,
         query_heads_per_key_value_head,
         drafter_block_size,
     }
@@ -70,4 +72,40 @@ fn should_select_linear_causal_chain_profile_for_a_mixture_of_experts_target() {
     assert_eq!(options.node_budget, 7);
     assert_eq!(options.children_per_node, 1);
     assert!(options.is_linear_chain());
+}
+
+#[test]
+fn should_cap_compact_dense_targets_to_eight_verify_rows_and_preserve_large_dense_targets() {
+    let compact_2b = DraftTreeTargetShape {
+        hidden_size: 2_048,
+        ..shape(0, 4, 8)
+    };
+    let compact_4b = DraftTreeTargetShape {
+        hidden_size: 2_560,
+        ..shape(0, 4, 16)
+    };
+    let boundary_9b = DraftTreeTargetShape {
+        hidden_size: COMPACT_DENSE_HIDDEN_SIZE_THRESHOLD,
+        ..shape(0, 4, 8)
+    };
+    let unspecified_hidden = DraftTreeTargetShape {
+        hidden_size: 0,
+        ..shape(0, 4, 8)
+    };
+    assert_eq!(
+        draft_tree_options_for_target(compact_2b),
+        DraftTreeOptions::dense_branching_tree_with_budget(COMPACT_DENSE_NODE_BUDGET)
+    );
+    assert_eq!(
+        draft_tree_options_for_target(compact_4b),
+        DraftTreeOptions::dense_branching_tree_with_budget(COMPACT_DENSE_NODE_BUDGET)
+    );
+    assert_eq!(
+        draft_tree_options_for_target(boundary_9b),
+        DraftTreeOptions::dense_branching_tree()
+    );
+    assert_eq!(
+        draft_tree_options_for_target(unspecified_hidden),
+        DraftTreeOptions::dense_branching_tree()
+    );
 }
