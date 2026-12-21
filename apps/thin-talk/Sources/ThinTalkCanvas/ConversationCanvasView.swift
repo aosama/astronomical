@@ -52,6 +52,15 @@ public final class ConversationCanvasView: NSView {
   /// The native title bar's reach into the page, in points; nil for a plain
   /// title bar. Kept so every zoom change can re-send it in CSS pixels.
   private var titlebarInsetPoints: Int?
+  /// Width in points reserved on the trailing edge of the title bar for native
+  /// toolbar controls; nil for hosts without a trailing toolbar pill.
+  private var toolbarTrailingInsetPoints: Int?
+  /// True while the native side browser sits to the right of this canvas, so
+  /// the trailing toolbar pill sits above the browser instead of the canvas.
+  private var isBrowserPaneVisible = false
+  /// Page-reported interactive regions in CSS pixels, scaled by `pageZoom`
+  /// whenever zoom or regions change.
+  private var titlebarInteractiveCSSRects: [NSRect] = []
   // WebKit does not retain scheme handlers, so the view owns this one for as
   // long as the web view lives.
   private var assetSchemeHandler: CanvasAssetSchemeHandler?
@@ -85,6 +94,7 @@ public final class ConversationCanvasView: NSView {
     self.restartEngine = restartEngine
     self.browserPaneController = browserPaneController
     self.titlebarInsetPoints = runtimeConfig.titlebarInset
+    self.toolbarTrailingInsetPoints = runtimeConfig.toolbarTrailingInset
     super.init(frame: NSRect(x: 0, y: 0, width: 1080, height: 720))
   }
 
@@ -130,6 +140,8 @@ public final class ConversationCanvasView: NSView {
     assetSchemeHandler = nil
     artifactSchemeHandler = nil
     isPageLoaded = false
+    titlebarInteractiveCSSRects = []
+    titlebarStrip.interactiveRects = []
   }
 
   private func installWebView() {
@@ -164,6 +176,7 @@ public final class ConversationCanvasView: NSView {
       artifactSchemeHandler: artifactSchemeHandler,
       onWillOpenBrowserPane: { [weak self] in self?.runPageCommand(.closeDocumentPane) },
       onCommandAvailabilityChanged: { [weak self] availability in self?.commandController?.updateAvailability(availability) },
+      onTitlebarInteractiveRegionsChanged: { [weak self] cssRects in self?.applyTitlebarInteractiveCSSRects(cssRects) },
       takeFolderForNextExport: { [weak self] in self?.takeFolderForNextExport() },
       onPageLoaded: { [weak self] in self?.pageDidLoad() }
     )
@@ -223,11 +236,48 @@ public final class ConversationCanvasView: NSView {
 
   // MARK: - Title bar inset
 
-  /// Records a new title bar height and passes it to the page.
-  public func applyTitlebarInset(points insetPoints: Int) {
+  /// Records a new title bar height (and optional trailing toolbar width) and
+  /// passes both to the page.
+  public func applyTitlebarInset(points insetPoints: Int, trailingPoints: Int? = nil) {
     titlebarInsetPoints = insetPoints
+    if let trailingPoints {
+      toolbarTrailingInsetPoints = trailingPoints
+    }
     layoutTitlebarStrip()
     resendTitlebarInset()
+  }
+
+  /// Updates whether the side browser sits to the right of this canvas, freeing
+  /// the canvas tab strip from reserving trailing toolbar space while it does.
+  public func setBrowserPaneVisible(_ isVisible: Bool) {
+    guard isBrowserPaneVisible != isVisible else { return }
+    isBrowserPaneVisible = isVisible
+    resendTitlebarInset()
+  }
+
+  private var effectiveTrailingToolbarInsetPoints: Int? {
+    guard let toolbarTrailingInsetPoints else { return nil }
+    if isBrowserPaneVisible || (titlebarInsetPoints ?? 0) <= 0 {
+      return 0
+    }
+    return toolbarTrailingInsetPoints
+  }
+
+  private func applyTitlebarInteractiveCSSRects(_ cssRects: [NSRect]) {
+    titlebarInteractiveCSSRects = cssRects
+    syncTitlebarInteractiveRects()
+  }
+
+  private func syncTitlebarInteractiveRects() {
+    let pageZoom = webView?.pageZoom ?? 1
+    let effectiveZoom = pageZoom > 0 ? pageZoom : 1
+    titlebarStrip.interactiveRects = titlebarInteractiveCSSRects.map { cssRect in
+      NSRect(
+        x: cssRect.origin.x * effectiveZoom,
+        y: cssRect.origin.y * effectiveZoom,
+        width: cssRect.size.width * effectiveZoom,
+        height: cssRect.size.height * effectiveZoom)
+    }
   }
 
   /// Pins the strip to the top edge at the title bar's height in points: the
@@ -248,9 +298,12 @@ public final class ConversationCanvasView: NSView {
   /// Zoom scales the page's CSS pixels but not the native strip, so the page's
   /// inset is restated at the new zoom; a plain title bar has nothing to send.
   private func resendTitlebarInset() {
+    syncTitlebarInteractiveRects()
     guard let webView, let titlebarInsetPoints else { return }
     webView.evaluateJavaScript(
-      CanvasPageCommand.titlebarInsetScript(insetPoints: titlebarInsetPoints, pageZoom: webView.pageZoom),
+      CanvasPageCommand.titlebarInsetScript(
+        insetPoints: titlebarInsetPoints, pageZoom: webView.pageZoom,
+        trailingPoints: effectiveTrailingToolbarInsetPoints),
       completionHandler: nil)
   }
 

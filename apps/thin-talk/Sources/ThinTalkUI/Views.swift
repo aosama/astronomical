@@ -11,6 +11,7 @@ public struct RootView: View {
   private let zoomController: CanvasZoomController?
   private let commandController: CanvasCommandController?
   private let titlebarInset: Int?
+  private let toolbarTrailingInset: Int?
   private let restartEngine: (@MainActor () -> Void)?
   private let browserController: BrowserPaneController?
   @ObservedObject private var browserModel: BrowserPaneModel
@@ -20,6 +21,7 @@ public struct RootView: View {
     zoomController: CanvasZoomController? = nil,
     commandController: CanvasCommandController? = nil,
     titlebarInset: Int? = nil,
+    toolbarTrailingInset: Int? = nil,
     restartEngine: (@MainActor () -> Void)? = nil,
     browserController: BrowserPaneController? = nil
   ) {
@@ -27,6 +29,7 @@ public struct RootView: View {
     self.zoomController = zoomController
     self.commandController = commandController
     self.titlebarInset = titlebarInset
+    self.toolbarTrailingInset = toolbarTrailingInset
     self.restartEngine = restartEngine
     self.browserController = browserController
     self.browserModel = browserController?.model ?? BrowserPaneModel()
@@ -41,6 +44,8 @@ public struct RootView: View {
           zoomController: zoomController,
           commandController: commandController,
           titlebarInset: titlebarInset,
+          toolbarTrailingInset: toolbarTrailingInset,
+          isBrowserPaneVisible: browserModel.isVisible,
           restartEngine: restartEngine,
           browserController: browserController
         )
@@ -67,6 +72,8 @@ private struct CanvasWebView: NSViewRepresentable {
   let zoomController: CanvasZoomController?
   let commandController: CanvasCommandController?
   let titlebarInset: Int?
+  let toolbarTrailingInset: Int?
+  let isBrowserPaneVisible: Bool
   let restartEngine: (@MainActor () -> Void)?
   let browserController: BrowserPaneController?
 
@@ -84,16 +91,20 @@ private struct CanvasWebView: NSViewRepresentable {
       sessionFileStore: SessionFileStore(directory: Self.stateDirectory(for: applicationIdentity)),
       runtimeConfig: CanvasRuntimeConfig(
         applicationIdentity: applicationIdentity, titlebarInset: titlebarInset,
+        toolbarTrailingInset: toolbarTrailingInset,
         canRestartEngine: restartEngine != nil, printedPaper: Self.macPrintedPaper()),
       restartEngine: restartEngine,
       browserPaneController: browserController
     )
     canvas.zoomController = zoomController
     canvas.commandController = commandController
+    canvas.setBrowserPaneVisible(isBrowserPaneVisible)
     return canvas
   }
 
-  func updateNSView(_ nsView: ConversationCanvasView, context: Context) {}
+  func updateNSView(_ nsView: ConversationCanvasView, context: Context) {
+    nsView.setBrowserPaneVisible(isBrowserPaneVisible)
+  }
 
   /// The channel's thin-talk state directory, derived from the identity's state
   /// directory name so Stable and Development never share session files.

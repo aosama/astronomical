@@ -1,0 +1,45 @@
+/*
+ * Unified macOS titlebar tab strip for the right-hand canvas pane.
+ *
+ * When a native macOS unified toolbar is active (`#app.app--native-titlebar`),
+ * the document tabs lift into the top `--titlebar-inset` band on the exact same
+ * horizontal baseline as the top-right `[Document] [Web] [Export]` pill.
+ * `--toolbar-trailing-inset` reserves clear space for that native pill (and
+ * drops to 0px automatically when the side Browser pane opens to the right or
+ * in full screen), while `TitlebarInteractiveRegions` lets clicks on tabs, `+`,
+ * and `×` pass through `TitlebarStripView` and leaves empty gaps draggable.
+ */
+
+#app.app--native-titlebar #canvas-pane {
+  padding-top: 0;
+}
+
+#app.app--native-titlebar .canvas-pane__tabs-bar {
+  height: var(--titlebar-inset);
+  min-height: 44px;
+  padding: 0 var(--toolbar-trailing-inset, 0px) 0 12px;
+  gap: 6px;
+}
+
+#app.app--native-titlebar .canvas-pane__tablist {
+  padding: 0;
+}
+
+#app.app--native-titlebar .canvas-pane__tab {
+  height: 34px;
+  padding: 0 13px;
+  gap: 7px;
+  min-inline-size: 72px;
+  max-inline-size: 210px;
+  font-size: 13.5px;
+}
+
+#app.app--native-titlebar .canvas-pane__tab[aria-selected="true"] {
+  min-inline-size: min(max-content, 110px);
+  max-inline-size: 250px;
+}
+
+#app.app--native-titlebar .canvas-pane__tab-action {
+  width: 32px;
+  height: 32px;
+}

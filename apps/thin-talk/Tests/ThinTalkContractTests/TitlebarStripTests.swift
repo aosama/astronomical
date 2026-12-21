@@ -60,4 +60,44 @@ final class TitlebarStripTests: XCTestCase {
   func test_should_take_the_first_click_so_it_never_reaches_the_page() {
     XCTAssertTrue(TitlebarStripView().acceptsFirstMouse(for: nil))
   }
+
+  @MainActor
+  func test_should_pass_hits_through_interactive_titlebar_regions_and_keep_empty_gaps_draggable() {
+    let hostView = NSView(frame: NSRect(x: 0, y: 0, width: 1080, height: 720))
+    let strip = TitlebarStripView(frame: NSRect(x: 0, y: 668, width: 1080, height: 52))
+    // Top-down interactive tab pill at x=700..880, y=9..43 inside the 52pt strip.
+    strip.interactiveRects = [NSRect(x: 700, y: 9, width: 180, height: 34)]
+    hostView.addSubview(strip)
+
+    // In unflipped coordinates, top-down y=26 corresponds to local y=26 -> host y=694.
+    XCTAssertNil(strip.hitTest(NSPoint(x: 760, y: 694)), "click on tab pill passes through to WKWebView")
+    XCTAssertTrue(strip.hitTest(NSPoint(x: 920, y: 694)) === strip, "empty gap to the right of tabs stays draggable")
+    XCTAssertTrue(strip.hitTest(NSPoint(x: 200, y: 694)) === strip, "titlebar above chat stays draggable")
+    XCTAssertNil(strip.hitTest(NSPoint(x: 200, y: 500)), "points below the strip never match")
+
+    // Flipped coordinate parity check.
+    let stripBounds = NSRect(x: 0, y: 0, width: 1080, height: 52)
+    XCTAssertTrue(
+      TitlebarStripView.isInteractivePoint(
+        NSPoint(x: 760, y: 12), in: stripBounds, interactiveRects: strip.interactiveRects, isFlipped: true))
+    XCTAssertFalse(
+      TitlebarStripView.isInteractivePoint(
+        NSPoint(x: 760, y: 12), in: stripBounds, interactiveRects: [NSRect(x: 700, y: 30, width: 180, height: 15)], isFlipped: true))
+  }
+
+  func test_should_parse_and_scale_interactive_rects_while_dropping_malformed_entries() {
+    let raw: [[String: Any]] = [
+      ["x": 600, "y": 8, "width": 140, "height": 34],
+      ["x": 10, "y": 10, "width": 0, "height": 20],
+      ["x": 10, "y": 10, "width": 20, "height": -5],
+      ["x": Double.nan, "y": 10, "width": 20, "height": 20],
+      ["x": "bad", "y": 10, "width": 20, "height": 20],
+    ]
+    let scaled = TitlebarStripView.parseInteractiveRects(from: raw, pageZoom: 1.5)
+    XCTAssertEqual(scaled, [NSRect(x: 900, y: 12, width: 210, height: 51)])
+    XCTAssertEqual(TitlebarStripView.parseInteractiveRects(from: "not-an-array"), [])
+    // Non-positive zoom falls back to 1.0, and excessive region counts are bounded.
+    let oversized = (0..<80).map { index -> [String: Any] in ["x": index * 10, "y": 0, "width": 8, "height": 20] }
+    XCTAssertEqual(TitlebarStripView.parseInteractiveRects(from: oversized, pageZoom: 0).count, 64)
+  }
 }

@@ -55,6 +55,8 @@ declare global {
     /** Points of native title bar and toolbar drawn over the top of the page;
      * absent for hosts with an ordinary title bar. */
     titlebarInset?: number;
+    /** Points reserved at the trailing edge of the native title bar for toolbar buttons. */
+    toolbarTrailingInset?: number;
   }
 
   /** The entry point the native menu bar and toolbar call (HostCommandRouter). */

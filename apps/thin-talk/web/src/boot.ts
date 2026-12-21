@@ -27,6 +27,7 @@ import { reportActionsFor, wireGroundControl, wireProblemReports, wireSidebarCor
 import { WorkFolderControl } from "./workfolder/WorkFolderControl";
 import { ProblemReportClient } from "./ProblemReportClient";
 import { WindowChrome } from "./WindowChrome";
+import { TitlebarInteractiveRegionsObserver } from "./TitlebarInteractiveRegions";
 import { refreshOnReturnToWindow } from "./WindowReturnRefresh";
 import { HostCommandRouter } from "./HostCommandRouter";
 import { hostCommandHandlers } from "./HostCommandWiring";
@@ -233,8 +234,11 @@ export function bootChatClient(): AppShell {
   const config = AppConfig.fromWindow(window.__thintalkConfig);
   showApplicationTitle(config);
   const windowChrome = new WindowChrome(requireElement<HTMLElement>("#app"));
-  windowChrome.applyTitlebarInset(config.titlebarInset);
+  windowChrome.applyTitlebarInset(config.titlebarInset, config.toolbarTrailingInset);
   const host = new HostChannel();
+  const titlebarRegionsObserver = new TitlebarInteractiveRegionsObserver(document, window, (rects) =>
+    host.postTitlebarInteractiveRegions(rects),
+  );
   // Every way into the Models page (the composer's panel, the speech
   // controller, Astro and the sidebar's corner menu) opens it through this
   // one function, so its address has one owner: `config.modelsPageURL`.
@@ -648,9 +652,11 @@ export function bootChatClient(): AppShell {
     transcriptFindBar.dispose();
     sidebarSearch.dispose();
     modelUpdatePrompt.dispose();
+    titlebarRegionsObserver.dispose();
     disposeShortcutsAndDictation();
     composerField.removeEventListener("input", syncCommandAvailability);
   });
+  titlebarRegionsObserver.start();
   new HostCommandRouter(
     hostCommandHandlers({
       controller,

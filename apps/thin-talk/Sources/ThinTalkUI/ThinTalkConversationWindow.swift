@@ -65,6 +65,7 @@ public final class ThinTalkConversationWindow {
         zoomController: zoomController,
         commandController: commandController,
         titlebarInset: Self.titlebarInset(of: window),
+        toolbarTrailingInset: Self.trailingToolbarInset(of: window),
         restartEngine: restartEngine,
         browserController: browserController))
     window.center()
@@ -94,7 +95,8 @@ public final class ThinTalkConversationWindow {
   }
 
   private func remeasureTitlebarInset() {
-    commandController.applyTitlebarInset(points: Self.titlebarInset(of: window))
+    commandController.applyTitlebarInset(
+      points: Self.titlebarInset(of: window), trailingPoints: Self.trailingToolbarInset(of: window))
   }
 
   static func makeFramedWindow(title: String, toolbar: NSToolbar) -> NSWindow {
@@ -120,5 +122,16 @@ public final class ThinTalkConversationWindow {
   static func titlebarInset(of window: NSWindow) -> Int {
     let titlebarHeight = window.frame.height - window.contentLayoutRect.height
     return max(0, Int(titlebarHeight.rounded(.up)))
+  }
+
+  /// Width in points reserved on the right of the unified title bar for the
+  /// trailing toolbar controls after `.flexibleSpace`, so unified canvas tabs
+  /// align cleanly beside them without overlapping.
+  static func trailingToolbarInset(of window: NSWindow) -> Int {
+    guard titlebarInset(of: window) > 0, let items = window.toolbar?.items else { return 0 }
+    guard let flexibleSpaceIndex = items.lastIndex(where: { $0.itemIdentifier == .flexibleSpace }) else { return 0 }
+    let trailingControlCount = items[(flexibleSpaceIndex + 1)...].count
+    guard trailingControlCount > 0 else { return 0 }
+    return min(320, 24 + trailingControlCount * 40)
   }
 }

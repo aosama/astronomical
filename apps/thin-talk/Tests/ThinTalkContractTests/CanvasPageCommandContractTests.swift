@@ -93,8 +93,25 @@ final class CanvasPageCommandContractTests: XCTestCase {
     let insetScript = try CanvasRuntimeConfig(applicationIdentity: identity, titlebarInset: 52)
       .userScriptSource()
     XCTAssertTrue(insetScript.contains("\"titlebarInset\":52"), insetScript)
+    XCTAssertFalse(insetScript.contains("toolbarTrailingInset"), insetScript)
+    let trailingScript = try CanvasRuntimeConfig(
+      applicationIdentity: identity, titlebarInset: 52, toolbarTrailingInset: 144
+    ).userScriptSource()
+    XCTAssertTrue(trailingScript.contains("\"toolbarTrailingInset\":144"), trailingScript)
     let plainScript = try CanvasRuntimeConfig(applicationIdentity: identity).userScriptSource()
     XCTAssertFalse(plainScript.contains("titlebarInset"), plainScript)
+  }
+
+  func test_should_include_zoom_scaled_trailing_toolbar_inset_when_provided() {
+    XCTAssertEqual(
+      CanvasPageCommand.titlebarInsetScript(insetPoints: 52, pageZoom: 1.0, trailingPoints: 144),
+      "window.__thintalkCommands?.run({\"name\": \"setTitlebarInset\", \"points\": 52.0, \"trailingPoints\": 144.0});")
+    XCTAssertEqual(
+      CanvasPageCommand.titlebarInsetScript(insetPoints: 52, pageZoom: 2.0, trailingPoints: 144),
+      "window.__thintalkCommands?.run({\"name\": \"setTitlebarInset\", \"points\": 26.0, \"trailingPoints\": 72.0});")
+    XCTAssertTrue(
+      CanvasPageCommand.titlebarInsetScript(insetPoints: 52, pageZoom: 1.0, trailingPoints: -10)
+        .contains("\"trailingPoints\": 0.0"))
   }
 
   func test_should_tell_the_page_whether_the_host_can_restart_the_engine() throws {
