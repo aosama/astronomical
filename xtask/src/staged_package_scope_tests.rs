@@ -1,4 +1,6 @@
-use crate::staged_package_scope::{ClippyScope, WorkspaceMember, clippy_scope};
+use crate::staged_package_scope::{
+    ClippyScope, WorkspaceMember, clippy_scope, explicit_staged_scope,
+};
 
 fn member(name: &str, directory: &str) -> WorkspaceMember {
     WorkspaceMember {
@@ -109,4 +111,21 @@ fn should_lint_the_whole_workspace_when_a_manifest_or_lint_setting_changes() {
 fn should_lint_the_whole_workspace_for_a_rust_file_outside_every_package() {
     let scope = clippy_scope(&paths(&["scripts/release/tool.rs"]), &members());
     assert_eq!(scope, ClippyScope::Workspace);
+}
+
+#[test]
+fn should_return_an_empty_package_list_from_explicit_staged_scope_when_no_rust_or_config_is_staged()
+{
+    assert_eq!(
+        explicit_staged_scope(&[], &members()),
+        ClippyScope::Packages(Vec::new())
+    );
+    assert_eq!(
+        explicit_staged_scope(&paths(&["README.md", "docs/glossary.md"]), &members()),
+        ClippyScope::Packages(Vec::new())
+    );
+    assert_eq!(
+        explicit_staged_scope(&paths(&["Cargo.toml"]), &members()),
+        ClippyScope::Workspace
+    );
 }

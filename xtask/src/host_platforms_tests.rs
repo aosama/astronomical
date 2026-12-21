@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 
-use crate::host_platforms::packages_unbuildable_on_host;
+use crate::host_platforms::{buildable_crates_under_crates_folder, packages_unbuildable_on_host};
 
 /// A `cargo metadata --no-deps` package with the given path dependencies and
 /// host-platforms declaration.
@@ -100,4 +100,37 @@ fn should_refuse_a_declaration_that_is_not_a_list() {
 #[test]
 fn should_refuse_metadata_without_packages() {
     assert!(packages_unbuildable_on_host(&json!({}), "linux").is_err());
+}
+
+#[test]
+fn should_list_only_host_buildable_packages_under_crates_directory() {
+    let metadata = json!({
+        "workspace_root": "/workspace",
+        "packages": [
+            { "name": "engine-a", "manifest_path": "/workspace/crates/engine/engine-a/Cargo.toml" },
+            { "name": "skipped-b", "manifest_path": "/workspace/crates/engine/skipped-b/Cargo.toml" },
+            { "name": "sibling-prefix", "manifest_path": "/workspace/crates-extra/sibling/Cargo.toml" },
+            { "name": "daemon-app", "manifest_path": "/workspace/apps/daemon/Cargo.toml" }
+        ]
+    });
+    let buildable =
+        buildable_crates_under_crates_folder(&metadata, &["skipped-b".to_owned()]).unwrap();
+    let names: Vec<&str> = buildable
+        .into_iter()
+        .map(|(crate_name, _)| crate_name)
+        .collect();
+    assert_eq!(names, vec!["engine-a"]);
+
+    assert!(buildable_crates_under_crates_folder(&json!({ "packages": [] }), &[]).is_err());
+    assert!(
+        buildable_crates_under_crates_folder(&json!({ "workspace_root": "/workspace" }), &[])
+            .is_err()
+    );
+    assert!(
+        buildable_crates_under_crates_folder(
+            &json!({ "workspace_root": "/workspace", "packages": [{ "name": "no-manifest" }] }),
+            &[],
+        )
+        .is_err()
+    );
 }
