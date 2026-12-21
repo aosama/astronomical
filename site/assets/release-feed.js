@@ -1,7 +1,7 @@
 // Self-updating release feed for the public Pages site.
 //
-// Reads the signed Sparkle appcast (same-origin source of truth at
-// ./appcast.xml) and renders:
+// Reads the signed Sparkle appcast (same-origin source of truth resolved from
+// this script's own URL at ../appcast.xml) and renders:
 //   - the current "Latest Stable" version line
 //   - a derived "What's New" changelog from the appcast release notes
 //   - the "Download for Mac" buttons, pointed at the newest disk image
@@ -14,7 +14,21 @@
 (function () {
   'use strict';
 
-  var APPCAST_URL = './appcast.xml';
+  function resolveAppcastUrl() {
+    var activeScript = document.currentScript;
+    if (activeScript && activeScript.src) {
+      try {
+        // Resolve from `site/assets/release-feed.js` -> `site/appcast.xml` so
+        // nested pages such as `/education/` reach the same signed feed.
+        return new URL('../appcast.xml', activeScript.src).href;
+      } catch (_urlError) {
+        // Fall back to the site-root relative path if URL resolution fails.
+      }
+    }
+    return './appcast.xml';
+  }
+
+  var APPCAST_URL = resolveAppcastUrl();
   var MAX_RELEASE_NOTES = 6;
   // A download button may only ever lead to this project's own release files.
   // The feed is same-origin, but the check keeps a malformed enclosure from
