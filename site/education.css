@@ -1,7 +1,9 @@
 /* Education page styles: extends `styles.css`, `home.css`, and
-   `home-blueprint.css` with educator-specific components (sample PDF spread
-   card, starter prompt cards with accessible copy buttons, clearly separated
-   roadmap callout, and native `<details>` FAQ accordion). */
+   `home-blueprint.css` with educator-specific components (illustrated step
+   cards, sample PDF spread card, visual use-case and why-local cards,
+   starter prompt cards with thumbnails and accessible copy buttons, clearly
+   separated roadmap callout, sticky FAQ artwork + native `<details>`
+   accordion, and split illustrated closing CTA). */
 
 /* ---- Storybook 3-Step Walkthrough & Sample PDF Spread ---- */
 
@@ -14,6 +16,31 @@ section[id],
   padding-block: 88px;
 }
 
+/* Shared editorial artwork styling for Education cards and figures.
+   `aspect-ratio` + `object-fit: cover` keep every 16:10 illustration aligned
+   with zero layout shift across Daylight and Dark themes. */
+.edu-card-art {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 10;
+  object-fit: cover;
+  border-bottom: 1px solid var(--line);
+  background: light-dark(#faf5ec, #1d1e2a);
+}
+
+.edu-card-art--ui {
+  object-position: top center;
+}
+
+:root[data-theme="dark"] .edu-card-art:not(.edu-card-art--ui),
+:root[data-theme="dark"] .edu-prompt-thumb,
+:root[data-theme="dark"] .edu-faq-figure img,
+:root[data-theme="dark"] .edu-closing-art {
+  /* Gently soften bright cream watercolor paper on dark surfaces. */
+  filter: brightness(0.93) contrast(1.03);
+}
+
 .edu-story-steps {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -24,11 +51,17 @@ section[id],
   counter-reset: story-step;
 }
 
-.edu-story-steps li {
+.edu-story-steps li,
+.edu-start-steps li {
+  position: relative;
   display: flex;
   flex-direction: column;
+  padding: 0 0 26px;
+  overflow: hidden;
+}
+
+.edu-story-steps li {
   gap: 10px;
-  padding: 28px;
   border: 1px solid var(--line);
   border-radius: 22px;
   background: var(--ground-lifted);
@@ -36,15 +69,35 @@ section[id],
   counter-increment: story-step;
 }
 
+.edu-story-steps li > :not(img),
+.edu-start-steps li > :not(img) {
+  margin-inline: 24px;
+}
+
+.edu-story-steps li > h3 {
+  margin-top: 12px;
+}
+
+.edu-story-steps li::before,
+.edu-start-steps li::before {
+  position: absolute;
+  inset-block-start: 14px;
+  inset-inline-start: 14px;
+  z-index: 2;
+  margin-bottom: 0;
+  border: 1px solid light-dark(rgba(20, 24, 38, 0.10), rgba(255, 255, 255, 0.16));
+  background: light-dark(rgba(255, 253, 249, 0.92), rgba(20, 20, 29, 0.86));
+  backdrop-filter: blur(8px);
+  box-shadow: 0 4px 12px rgba(20, 24, 38, 0.14);
+}
+
 .edu-story-steps li::before {
   display: inline-flex;
   width: 34px;
   height: 34px;
-  margin-bottom: 4px;
   align-items: center;
   justify-content: center;
   border-radius: 50%;
-  background: var(--accent-wash);
   color: var(--accent);
   content: counter(story-step);
   font-family: var(--display);
@@ -162,16 +215,29 @@ section[id],
   gap: 20px;
 }
 
-.edu-bento-grid .bento-card {
-  padding: 26px;
+.edu-bento-grid .bento-card.edu-visual-card,
+.edu-why-grid .bento-card.edu-visual-card {
+  gap: 10px;
+  padding: 0 0 24px;
+  overflow: hidden;
 }
 
-.edu-bento-grid .bento-card h3 {
-  font-size: 1.2rem;
+.edu-visual-card > :not(img) {
+  margin-inline: 22px;
 }
 
-.edu-bento-grid .bento-card p {
-  font-size: 0.96rem;
+.edu-visual-card > h3 {
+  margin-top: 10px;
+}
+
+.edu-bento-grid .bento-card h3,
+.edu-why-grid .bento-card h3 {
+  font-size: 1.18rem;
+}
+
+.edu-bento-grid .bento-card p,
+.edu-why-grid .bento-card p {
+  font-size: 0.95rem;
 }
 
 .edu-card-note {
@@ -238,14 +304,45 @@ section[id],
 }
 
 .edu-prompt-card {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 14px;
-  padding: 24px 26px;
+  padding: 20px 22px;
   border: 1px solid var(--line);
   border-radius: 20px;
   background: var(--ground-lifted);
   box-shadow: var(--shadow-card);
+}
+
+.edu-prompt-thumb {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 10;
+  object-fit: cover;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: light-dark(#faf5ec, #1d1e2a);
+}
+
+.edu-prompt-card:has(> .edu-prompt-thumb) {
+  grid-template-columns: 168px minmax(0, 1fr);
+  column-gap: 18px;
+  row-gap: 12px;
+  align-items: start;
+}
+
+.edu-prompt-card:has(> .edu-prompt-thumb) > .edu-prompt-thumb {
+  grid-column: 1;
+  grid-row: 1 / span 2;
+  align-self: stretch;
+  height: 100%;
+  min-height: 112px;
+}
+
+.edu-prompt-card:has(> .edu-prompt-thumb) > .edu-prompt-card__top,
+.edu-prompt-card:has(> .edu-prompt-thumb) > .edu-prompt-text {
+  grid-column: 2;
 }
 
 .edu-prompt-card__top {
@@ -281,7 +378,6 @@ section[id],
   color: var(--ink);
   font-size: 0.98rem;
   line-height: 1.55;
-  flex-grow: 1;
 }
 
 /* Accessible copy-button wrapper and status live-region bubble.
@@ -412,12 +508,54 @@ section[id],
   line-height: 1.55;
 }
 
-/* ---- Education FAQ Accordion (`<details>` + `::details-content`) ---- */
+/* ---- Getting Started Visual Steps & Education FAQ Layout ---- */
+
+.edu-start-steps li > h3 {
+  margin-top: 20px;
+}
 
 .edu-faq-wrap {
   margin-top: 56px;
   padding-top: 44px;
   border-top: 1px solid var(--line-strong);
+}
+
+.edu-faq-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 0.82fr) minmax(0, 1.38fr);
+  gap: 32px;
+  align-items: start;
+}
+
+.edu-faq-figure {
+  position: sticky;
+  top: 96px;
+  margin: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 22px;
+  background: var(--ground-lifted);
+  box-shadow: var(--shadow-card);
+}
+
+.edu-faq-figure img {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 10;
+  object-fit: cover;
+  border-bottom: 1px solid var(--line);
+}
+
+.edu-faq-figure figcaption {
+  padding: 18px 20px;
+  color: var(--ink-soft);
+  font-size: 0.92rem;
+  line-height: 1.55;
+}
+
+.edu-faq-figure figcaption strong {
+  color: var(--ink);
 }
 
 .edu-faq-head {
@@ -521,6 +659,13 @@ section[id],
 }
 
 @media (prefers-reduced-motion: no-preference) {
+  .edu-story-steps li::before,
+  .edu-start-steps li::before {
+    border: 1px solid CanvasText;
+    background: Canvas;
+    color: CanvasText;
+  }
+
   .edu-accordion > details > summary::before {
     transition: rotate 200ms ease;
   }
@@ -535,14 +680,53 @@ section[id],
   padding-top: 84px;
 }
 
+.edu-closing-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+  align-items: center;
+  gap: clamp(28px, 3.6vw, 48px);
+  padding: clamp(32px, 4vw, 52px);
+  text-align: left;
+}
+
+.edu-closing-copy {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.edu-closing-card .hero-actions {
+  justify-content: flex-start;
+}
+
+.edu-closing-art {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 10;
+  object-fit: cover;
+  border: 1px solid var(--line-strong);
+  border-radius: 22px;
+  box-shadow: var(--shadow-window);
+}
+
 @media (forced-colors: active) {
   .edu-story-steps li,
+  .edu-start-steps li,
   .edu-sample-card,
   .edu-prompt-card,
   .edu-roadmap-box,
   .edu-policy-note,
+  .edu-faq-figure,
   .edu-accordion > details {
     border: 1px solid CanvasText;
+  }
+
+  .edu-story-steps li::before,
+  .edu-start-steps li::before {
+    border: 1px solid CanvasText;
+    background: Canvas;
+    color: CanvasText;
   }
 
   .edu-accordion > details > summary::before {
@@ -561,15 +745,42 @@ section[id],
 @media (max-width: 960px) {
   .edu-story-steps,
   .edu-sample-card,
-  .edu-prompt-grid {
+  .edu-prompt-grid,
+  .edu-faq-layout,
+  .edu-closing-card {
     grid-template-columns: 1fr;
+  }
+
+  .edu-faq-figure {
+    position: static;
+  }
+
+  .edu-closing-card {
+    text-align: center;
+  }
+
+  .edu-closing-copy {
+    align-items: center;
+  }
+
+  .edu-closing-card .hero-actions {
+    justify-content: center;
   }
 }
 
 @media (max-width: 640px) {
   .edu-bento-grid,
-  .edu-why-grid {
+  .edu-why-grid,
+  .edu-prompt-card:has(> .edu-prompt-thumb) {
     grid-template-columns: 1fr;
+  }
+
+  .edu-prompt-card:has(> .edu-prompt-thumb) > .edu-prompt-thumb,
+  .edu-prompt-card:has(> .edu-prompt-thumb) > .edu-prompt-card__top,
+  .edu-prompt-card:has(> .edu-prompt-thumb) > .edu-prompt-text {
+    grid-column: 1;
+    grid-row: auto;
+    height: auto;
   }
 
   .edu-accordion__body {
