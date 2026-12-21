@@ -1,4 +1,5 @@
 const TITLEBAR_INSET_VARIABLE = "--titlebar-inset";
+const TOOLBAR_TRAILING_INSET_VARIABLE = "--toolbar-trailing-inset";
 const NATIVE_TITLEBAR_CLASS = "app--native-titlebar";
 const SIDEBAR_HIDDEN_CLASS = "app--sidebar-hidden";
 
@@ -6,6 +7,8 @@ const SIDEBAR_HIDDEN_CLASS = "app--sidebar-hidden";
  * page zoom, stays far below this; anything beyond it is a host bug that would
  * hide the conversation, so it is refused instead of applied. */
 const MAXIMUM_TITLEBAR_INSET_PIXELS = 200;
+/** Upper bound on trailing toolbar width in CSS pixels (including low page zoom). */
+const MAXIMUM_TOOLBAR_TRAILING_INSET_PIXELS = 640;
 
 /** A usable inset in CSS pixels, or null for anything that is not a finite,
  * non-negative number within the bound above. */
@@ -15,6 +18,19 @@ export function validTitlebarInset(candidate: unknown): number | null {
     !Number.isFinite(candidate) ||
     candidate < 0 ||
     candidate > MAXIMUM_TITLEBAR_INSET_PIXELS
+  ) {
+    return null;
+  }
+  return candidate;
+}
+
+/** A usable trailing toolbar width in CSS pixels, or null when malformed. */
+export function validToolbarTrailingInset(candidate: unknown): number | null {
+  if (
+    typeof candidate !== "number" ||
+    !Number.isFinite(candidate) ||
+    candidate < 0 ||
+    candidate > MAXIMUM_TOOLBAR_TRAILING_INSET_PIXELS
   ) {
     return null;
   }
@@ -40,9 +56,14 @@ export class WindowChrome {
     this.appRoot = appRoot;
   }
 
-  public applyTitlebarInset(titlebarInsetPixels: number): void {
+  public applyTitlebarInset(titlebarInsetPixels: number, toolbarTrailingInsetPixels?: number): void {
     this.appRoot.style.setProperty(TITLEBAR_INSET_VARIABLE, `${titlebarInsetPixels}px`);
     this.appRoot.classList.toggle(NATIVE_TITLEBAR_CLASS, titlebarInsetPixels > 0);
+    if (titlebarInsetPixels <= 0) {
+      this.appRoot.style.setProperty(TOOLBAR_TRAILING_INSET_VARIABLE, "0px");
+    } else if (toolbarTrailingInsetPixels !== undefined) {
+      this.appRoot.style.setProperty(TOOLBAR_TRAILING_INSET_VARIABLE, `${toolbarTrailingInsetPixels}px`);
+    }
   }
 
   public toggleSidebar(): void {

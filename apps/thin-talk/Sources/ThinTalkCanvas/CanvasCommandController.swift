@@ -46,8 +46,8 @@ public final class CanvasCommandController {
   /// Tells the page how far the native title bar reaches into it, in points.
   /// The window calls this after the title bar changes height (entering or
   /// leaving full screen); the canvas re-sends it after every zoom change.
-  public func applyTitlebarInset(points insetPoints: Int) {
-    canvas?.applyTitlebarInset(points: insetPoints)
+  public func applyTitlebarInset(points insetPoints: Int, trailingPoints: Int? = nil) {
+    canvas?.applyTitlebarInset(points: insetPoints, trailingPoints: trailingPoints)
   }
 
   /// Switches the page's chat to `modelID`.

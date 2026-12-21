@@ -1,5 +1,5 @@
 import { HostCommand, parseHostCommand, validChatModelID, validDraftText } from "./HostCommand";
-import { validTitlebarInset } from "./WindowChrome";
+import { validTitlebarInset, validToolbarTrailingInset } from "./WindowChrome";
 
 /** What each host command does; boot.ts supplies these from the controller and
  * views, so the router owns dispatch and nothing else. */
@@ -24,7 +24,7 @@ export interface HostCommandHandlers {
   editLastMessage?(): void;
   fillDraft(draftText: string): void;
   selectChatModel(modelID: string): void;
-  setTitlebarInset(titlebarInsetPixels: number): void;
+  setTitlebarInset(titlebarInsetPixels: number, toolbarTrailingInsetPixels?: number): void;
 }
 
 /**
@@ -51,11 +51,21 @@ export class HostCommandRouter {
       return false;
     }
     if (hostCommand === HostCommand.SET_TITLEBAR_INSET) {
-      const titlebarInsetPixels = validTitlebarInset((payload as Record<string, unknown>)["points"]);
+      const commandRecord = payload as Record<string, unknown>;
+      const titlebarInsetPixels = validTitlebarInset(commandRecord["points"]);
       if (titlebarInsetPixels === null) {
         return false;
       }
-      this.handlers.setTitlebarInset(titlebarInsetPixels);
+      const rawTrailingPoints = commandRecord["trailingPoints"];
+      let trailingInsetPixels: number | undefined;
+      if (rawTrailingPoints !== undefined) {
+        const parsedTrailing = validToolbarTrailingInset(rawTrailingPoints);
+        if (parsedTrailing === null) {
+          return false;
+        }
+        trailingInsetPixels = parsedTrailing;
+      }
+      this.handlers.setTitlebarInset(titlebarInsetPixels, trailingInsetPixels);
       return true;
     }
     if (hostCommand === HostCommand.FILL_DRAFT) {

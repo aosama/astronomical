@@ -89,6 +89,7 @@ export function hostCommandHandlers(targets: HostCommandTargets): HostCommandHan
     speakLastAnswer: () => targets.speakLastAnswer?.(),
     searchConversations: () => targets.searchConversations?.(),
     editLastMessage: () => targets.editLastMessage?.(),
-    setTitlebarInset: (titlebarInsetPixels) => targets.windowChrome.applyTitlebarInset(titlebarInsetPixels),
+    setTitlebarInset: (titlebarInsetPixels, toolbarTrailingInsetPixels) =>
+      targets.windowChrome.applyTitlebarInset(titlebarInsetPixels, toolbarTrailingInsetPixels),
   };
 }

@@ -1,6 +1,6 @@
 import { LETTER_PAPER, paperSizeFromHost } from "./export/PaperSize";
 import type { PaperSize } from "./export/PaperSize";
-import { validTitlebarInset } from "./WindowChrome";
+import { validTitlebarInset, validToolbarTrailingInset } from "./WindowChrome";
 
 /**
  * The runtime configuration the Swift host injects before the bundle runs: where
@@ -16,6 +16,9 @@ export class AppConfig {
    * page. Content starts below it, because the native strip takes the clicks
    * that land there (it is what drags the window). Zero for a plain title bar. */
   public readonly titlebarInset: number;
+  /** Width reserved at the trailing end of the unified title bar for native
+   * toolbar controls so document tabs stay clear of them. Zero when absent. */
+  public readonly toolbarTrailingInset: number;
   /** Whether the host restarts the local engine when asked. Only a host that
    * says so gets a restart button, so the button always does something. */
   public readonly canRestartEngine: boolean;
@@ -28,6 +31,7 @@ export class AppConfig {
     expectedChannel: string;
     expectedStateDirectory: string;
     titlebarInset?: number;
+    toolbarTrailingInset?: number;
     canRestartEngine?: boolean;
     printedPaper?: PaperSize;
   }) {
@@ -35,6 +39,7 @@ export class AppConfig {
     this.expectedChannel = init.expectedChannel;
     this.expectedStateDirectory = init.expectedStateDirectory;
     this.titlebarInset = init.titlebarInset ?? 0;
+    this.toolbarTrailingInset = init.toolbarTrailingInset ?? 0;
     this.canRestartEngine = init.canRestartEngine === true;
     this.printedPaper = init.printedPaper ?? LETTER_PAPER;
   }
@@ -71,9 +76,18 @@ export class AppConfig {
       throw new Error("the injected configuration has no state directory");
     }
     const titlebarInset = AppConfig.titlebarInsetFrom(record["titlebarInset"]);
+    const toolbarTrailingInset = AppConfig.toolbarTrailingInsetFrom(record["toolbarTrailingInset"]);
     const canRestartEngine = record["canRestartEngine"] === true;
     const printedPaper = paperSizeFromHost(record["printedPaper"]);
-    return new AppConfig({ daemonBaseURL, expectedChannel, expectedStateDirectory, titlebarInset, canRestartEngine, printedPaper });
+    return new AppConfig({
+      daemonBaseURL,
+      expectedChannel,
+      expectedStateDirectory,
+      titlebarInset,
+      toolbarTrailingInset,
+      canRestartEngine,
+      printedPaper,
+    });
   }
 
   /** An absent inset means a plain title bar (zero); a present one must pass
@@ -87,6 +101,17 @@ export class AppConfig {
       throw new Error("the injected title bar inset is not a valid number of points");
     }
     return titlebarInset;
+  }
+
+  private static toolbarTrailingInsetFrom(candidate: unknown): number {
+    if (candidate === undefined) {
+      return 0;
+    }
+    const trailingInset = validToolbarTrailingInset(candidate);
+    if (trailingInset === null) {
+      throw new Error("the injected toolbar trailing inset is not a valid number of points");
+    }
+    return trailingInset;
   }
 
   private static isLoopbackHTTP(candidate: string): boolean {

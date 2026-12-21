@@ -75,10 +75,15 @@ extension CanvasPageCommand {
   /// Page zoom scales CSS pixels but not the native strip, so the inset is
   /// divided by the zoom: at 50% zoom the page needs twice the CSS pixels to
   /// clear the same strip. A non-positive zoom is treated as 100%.
-  public static func titlebarInsetScript(insetPoints: Int, pageZoom: CGFloat) -> String {
+  public static func titlebarInsetScript(
+    insetPoints: Int, pageZoom: CGFloat, trailingPoints: Int? = nil
+  ) -> String {
     let effectivePageZoom = pageZoom > 0 ? pageZoom : 1
-    let insetPixels = Double(insetPoints) / Double(effectivePageZoom)
-    let roundedInsetPixels = (insetPixels * 100).rounded() / 100
-    return "window.__thintalkCommands?.run({\"name\": \"\(titlebarInsetCommandName)\", \"points\": \(roundedInsetPixels)});"
+    let roundedInsetPixels = ((Double(insetPoints) / Double(effectivePageZoom)) * 100).rounded() / 100
+    guard let trailingPoints else {
+      return "window.__thintalkCommands?.run({\"name\": \"\(titlebarInsetCommandName)\", \"points\": \(roundedInsetPixels)});"
+    }
+    let roundedTrailingPixels = ((Double(max(0, trailingPoints)) / Double(effectivePageZoom)) * 100).rounded() / 100
+    return "window.__thintalkCommands?.run({\"name\": \"\(titlebarInsetCommandName)\", \"points\": \(roundedInsetPixels), \"trailingPoints\": \(roundedTrailingPixels)});"
   }
 }

@@ -33,6 +33,15 @@ export class HostChannel {
     this.deliver({ kind: "commandAvailability", availability });
   }
 
+  /** Reports interactive viewport rectangles inside the native titlebar band
+   * (such as unified canvas tabs) so clicks and wheel scrolls pass through
+   * TitlebarStripView to the web view while empty titlebar space still drags. */
+  public postTitlebarInteractiveRegions(
+    rects: readonly { readonly x: number; readonly y: number; readonly width: number; readonly height: number }[],
+  ): void {
+    this.deliver({ kind: "titlebarInteractiveRegions", rects });
+  }
+
   /** Asks the host to restart the local engine. Sent only when the host's
    * configuration says it can (AppConfig.canRestartEngine). */
   public requestEngineRestart(): void {

@@ -44,6 +44,7 @@ final class CanvasCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDel
   }
   private let onWillOpenBrowserPane: () -> Void
   let onCommandAvailabilityChanged: (ConversationCommandAvailability) -> Void
+  private let onTitlebarInteractiveRegionsChanged: ([NSRect]) -> Void
   /// Hands over, once, the folder a Development export-folder link named.
   let takeFolderForNextExport: () -> URL?
   private let onPageLoaded: () -> Void
@@ -86,6 +87,7 @@ final class CanvasCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDel
     artifactSchemeHandler: ArtifactSchemeHandler? = nil,
     onWillOpenBrowserPane: @escaping () -> Void = {},
     onCommandAvailabilityChanged: @escaping (ConversationCommandAvailability) -> Void = { _ in },
+    onTitlebarInteractiveRegionsChanged: @escaping ([NSRect]) -> Void = { _ in },
     takeFolderForNextExport: @escaping () -> URL?,
     onPageLoaded: @escaping () -> Void
   ) {
@@ -101,6 +103,7 @@ final class CanvasCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDel
     self.artifactSchemeHandler = artifactSchemeHandler
     self.onWillOpenBrowserPane = onWillOpenBrowserPane
     self.onCommandAvailabilityChanged = onCommandAvailabilityChanged
+    self.onTitlebarInteractiveRegionsChanged = onTitlebarInteractiveRegionsChanged
     self.takeFolderForNextExport = takeFolderForNextExport
     self.onPageLoaded = onPageLoaded
   }
@@ -136,6 +139,8 @@ final class CanvasCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDel
       handleAction(envelope)
     case "commandAvailability":
       handleCommandAvailability(envelope)
+    case "titlebarInteractiveRegions":
+      onTitlebarInteractiveRegionsChanged(TitlebarStripView.parseInteractiveRects(from: envelope["rects"]))
     case "error":
       let errorDetail: String
       if let storedDetail = envelope["detail"] as? String {

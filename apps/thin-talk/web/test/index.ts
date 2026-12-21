@@ -35,6 +35,7 @@ import "./paletteContrast.test";
 import "./styleTheme.test";
 import "./deskMode.test";
 import "./notebookSidebarAndRibbons.test";
+import "./titlebarTabs.test";
 import "./diagramTheme.test";
 import "./imageModelDirectory.test";
 import "./imageModelCatalog.test";

@@ -66,6 +66,14 @@ final class ThinTalkConversationWindowTests: XCTestCase {
       contentRect: NSRect(x: 0, y: 0, width: 400, height: 300), styleMask: [.borderless],
       backing: .buffered, defer: true)
     XCTAssertEqual(ThinTalkConversationWindow.titlebarInset(of: plainWindow), 0)
+    XCTAssertEqual(ThinTalkConversationWindow.trailingToolbarInset(of: plainWindow), 0)
+  }
+
+  func test_should_reserve_trailing_toolbar_inset_for_unified_window_controls() {
+    let window = conversationWindow().window
+    let trailingInset = ThinTalkConversationWindow.trailingToolbarInset(of: window)
+    XCTAssertGreaterThanOrEqual(trailingInset, 120, "must clear the three trailing toolbar buttons")
+    XCTAssertLessThanOrEqual(trailingInset, 220, "must leave room for canvas tabs")
   }
 
   func test_should_never_shrink_below_the_size_the_layout_needs() {

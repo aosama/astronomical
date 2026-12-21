@@ -10,6 +10,7 @@ public struct CanvasRuntimeConfig: Equatable, Sendable, Encodable {
     case expectedChannel
     case expectedStateDirectory
     case titlebarInset
+    case toolbarTrailingInset
     case canRestartEngine
     case printedPaper
   }
@@ -33,6 +34,9 @@ public struct CanvasRuntimeConfig: Equatable, Sendable, Encodable {
   /// below this strip because the strip takes the clicks there (it drags the
   /// window). Encoded only when present, so the key stays optional for the page.
   public let titlebarInset: Int?
+  /// Width in points reserved on the trailing edge of the title bar for native
+  /// toolbar controls so unified canvas tabs never overlap them. Nil when none.
+  public let toolbarTrailingInset: Int?
   /// Whether the host can restart the local engine when the page asks
   /// (the Astronomical main app can; the standalone development app cannot), so
   /// the page offers a restart only where pressing it does something.
@@ -51,6 +55,7 @@ public struct CanvasRuntimeConfig: Equatable, Sendable, Encodable {
     expectedChannel: String,
     expectedStateDirectory: String,
     titlebarInset: Int? = nil,
+    toolbarTrailingInset: Int? = nil,
     canRestartEngine: Bool = false,
     printedPaper: PrintedPaper? = nil,
     isSandboxed: Bool = CanvasRuntimeConfig.isCurrentProcessSandboxed()
@@ -59,6 +64,7 @@ public struct CanvasRuntimeConfig: Equatable, Sendable, Encodable {
     self.expectedChannel = expectedChannel
     self.expectedStateDirectory = expectedStateDirectory
     self.titlebarInset = titlebarInset
+    self.toolbarTrailingInset = toolbarTrailingInset
     self.canRestartEngine = canRestartEngine
     self.printedPaper = printedPaper
     self.isSandboxed = isSandboxed
@@ -66,7 +72,8 @@ public struct CanvasRuntimeConfig: Equatable, Sendable, Encodable {
 
   /// Builds the configuration for one application identity.
   public init(
-    applicationIdentity: ThinTalkApplicationIdentity, titlebarInset: Int? = nil, canRestartEngine: Bool = false,
+    applicationIdentity: ThinTalkApplicationIdentity, titlebarInset: Int? = nil,
+    toolbarTrailingInset: Int? = nil, canRestartEngine: Bool = false,
     printedPaper: PrintedPaper? = nil, isSandboxed: Bool = CanvasRuntimeConfig.isCurrentProcessSandboxed()
   ) {
     self.init(
@@ -74,6 +81,7 @@ public struct CanvasRuntimeConfig: Equatable, Sendable, Encodable {
       expectedChannel: applicationIdentity.channel.rawValue,
       expectedStateDirectory: applicationIdentity.expectedServerStateDirectory,
       titlebarInset: titlebarInset,
+      toolbarTrailingInset: toolbarTrailingInset,
       canRestartEngine: canRestartEngine,
       printedPaper: printedPaper,
       isSandboxed: isSandboxed
