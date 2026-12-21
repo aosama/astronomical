@@ -4,39 +4,35 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>Astronomical</title>
         <item>
-            <title>0.2.171</title>
-            <pubDate>Mon, 21 Dec 2026 01:03:30 -0500</pubDate>
-            <sparkle:version>3024</sparkle:version>
-            <sparkle:shortVersionString>0.2.171</sparkle:shortVersionString>
+            <title>0.2.172</title>
+            <pubDate>Mon, 21 Dec 2026 07:08:06 -0500</pubDate>
+            <sparkle:version>3028</sparkle:version>
+            <sparkle:shortVersionString>0.2.172</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
             <description sparkle:format="markdown"><![CDATA[## Speed
 
-How fast each measured model runs, against the previous release, is in the table on the [release page](https://github.com/aosama/astronomical/releases/tag/v0.2.171).
+How fast each measured model runs, against the previous release, is in the table on the [release page](https://github.com/aosama/astronomical/releases/tag/v0.2.172).
 
-## Highlights
+## What's New
 
-- **In-app Hugging Face model update prompts (`#3329`, `#3342`, `#3343`):** Astronomical now checks installed catalog models for verified newer Hugging Face commits (ignoring documentation-only edits), alerts you in Chat, Observatory, and the Menu Bar with **Download** or **Not now**, verifies updates in staging while keeping your current model usable, and safely swaps the old copy to Trash. Manually placed model folders inside Astronomical's models folder are verified against the target manifest and silently adopted in place when already current, avoiding false prompts and redundant multi-gigabyte transfers.
-- **Faster 2-bit dense serving, prefill, and DFlash2 draft-tree decode (`#3330`, `#3335`):** New precomputed 2-bit float16 register-ordered matmul kernel, NAX chunkwise gated-delta prefill checkpoints, fused projections, and faster DFlash2 draft-tree verification kernels.
-- **vLLM Speculators DFlash/DFlash2 loader & new Ternary Bonsai DFlash2 packs (`#3336`, `#3337`, `#3338`, `#3339`):** Added native vLLM `speculators_config` DFlash/DFlash2 support, `sliding_window: null` handling, and compact dense draft-tree sizing. Upgraded `Ternary-Bonsai-2.5-27B-MLX-2bit-vision-DFLASH2` to the RedHatAI DFlash2 build and added `Ternary-Bonsai-2-9B`, `4B`, and `2B` DFlash2 packs to Observatory's Download catalog.
+- **`astro_ssd_prompt_cache` for Pure Apple Neural Engine (`Ternary-Bonsai-2-2B-ANE`)** (#3348, #3349): Adds full `astro_ssd_prompt_cache` persistence and restore for pure-ANE models with zero GPU / MLX dependency (`0.0 GB` GPU memory). Persists and restores single-bank and packed-pair archive-bank KV and DeltaNet states across context tiers up to 128K, resolves OpenAI and Anthropic `cache_control` breakpoints, isolates multimodal visual identities with interior causal clipping so text prefixes reuse cleanly without image aliasing, and exposes live cache telemetry and deletion through `/v1/status`, `/v1/ssd-prompt-cache/stats`, and `DELETE /v1/ssd-prompt-cache`.
 
 ## Bug Fixes
 
-- **Neural Engine reload and prewarm (`#3329`):** Fixed ANE warm reload and background prewarm so compiled ANE models stay warm across chats without recompiling.
-- **`astro_ssd_prompt_cache` replay (`#3329`):** Fixed block-causal prefix replay and visual-identity matching for `astro_ssd_prompt_cache`.
-- **Observatory model speed cards (`#3340`, `#3341`):** Observatory cards now display the currently loaded model's last-reply generation speed instead of a multi-model session average.
-- **No downgrade loops after Hugging Face updates (`#3342`, `#3343`):** Persisted catalog-supersession records so models updated to a verified Hugging Face commit ahead of the bundled catalog pin stay current across restarts.
+- **`cache_control` Breakpoint Alignment With Synthetic System Prompts** (#3349): Fixes an off-by-one `MessageEnd` breakpoint offset when `skill.declare_to_models` or structured-output guidance prepends a synthetic system prompt ahead of caller messages across OpenAI and Anthropic requests.
+- **Attention-Only Partial-Tail Prefix Restore** (#3349): Fixes partial-tail prefix probing so full-attention checkpoints can restore cleanly even when recurrent layer slots are absent.
 
-## Compatibility & Installation
+## Compatibility & Distribution
 
-- Requires Apple Silicon (`arm64`) running macOS 14.0 or later.
-- Existing settings, conversations, downloaded models, and `astro_ssd_prompt_cache` state are preserved across upgrades.
-- Distributed as a Developer ID signed and Apple notarized macOS disk image (`Astronomical-0.2.171-macOS-arm64.dmg`) with Ed25519-signed Sparkle update metadata.
+- **Requirements:** macOS 14.0+ on Apple Silicon (`arm64`); pure-ANE `MLState` bundles (`Ternary-Bonsai-2-2B-ANE`) require macOS 15.0+.
+- **Preserved State:** Existing settings (`config.json`), downloaded models, conversation history, and `astro_ssd_prompt_cache` state are preserved across upgrades.
+- **Signed & Notarized:** Distributed as a Developer ID signed, Apple-notarized, and Sparkle Ed25519-verified disk image (`Astronomical-0.2.172-macOS-arm64.dmg`).
 ]]></description>
-            <enclosure url="https://github.com/aosama/astronomical/releases/download/v0.2.171/Astronomical-0.2.171-macOS-arm64.dmg" length="32209638" type="application/octet-stream" sparkle:edSignature="hYQqzhRlYjndCspzQzuYoiJZunTzW17E14UGY8FlEiGsoO5mo93+PLPdcK5PfE7YRVJCUUY7cLpRnK+R9RJsCw=="></enclosure>
+            <enclosure url="https://github.com/aosama/astronomical/releases/download/v0.2.172/Astronomical-0.2.172-macOS-arm64.dmg" length="32268434" type="application/octet-stream" sparkle:edSignature="bISfU2NUmINbFV38k2xBnKHvg/al5ijHVse/Vuh5HqxFlrw3ccXZSdZQ9J7nWoYwlXTWOrI5dGqGyrI2upSwAg=="></enclosure>
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: 0iYgT/GuhYD9Z4h8m8nshw4Jfkq3s/NeX7nscZPbfc+yic8UN0KKFo9iKI+DPIcMxlp067iF8YR7EYEq1wvUAw==
-length: 3860
+edSignature: cKT3xO3652XkOAIunZVih/A4+i/cyT2NdM/X41RkCVmBEIyIvqlFfzVhnyT+Th/RKZspsCr/UmvyqmyE68OkBg==
+length: 3086
 -->
