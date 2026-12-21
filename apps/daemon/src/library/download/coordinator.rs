@@ -167,6 +167,11 @@ impl LibraryDownloadCoordinator {
         self.job_store.models_directory()
     }
 
+    #[must_use]
+    pub fn discovery_refresh(&self) -> Arc<dyn DownloadPublicationRefresh> {
+        Arc::clone(&self.discovery_refresh)
+    }
+
     /// Free bytes on the disk holding the models folder, from the same reading
     /// the download list admits models against, or `None` when it cannot be
     /// read. The Models page shows it beside the memory figure.
@@ -392,6 +397,12 @@ impl LibraryDownloadCoordinator {
         let transfer_control = DownloadTransferControl::new();
         *self.active_control.lock().await = Some(transfer_control.clone());
         *self.active_huggingface_id.lock().await = Some(catalog_entry.huggingface_id().to_owned());
+        let catalog_revision = self
+            .download_catalog
+            .entries()
+            .iter()
+            .find(|entry| entry.huggingface_id() == catalog_entry.huggingface_id())
+            .map(|entry| entry.revision().to_owned());
         let task_dependencies = DownloadTaskDependencies {
             job_store: self.job_store.clone(),
             capacity_query: self.capacity_query.clone(),
@@ -404,6 +415,7 @@ impl LibraryDownloadCoordinator {
             model_folder_trash: Arc::clone(&self.model_folder_trash),
             worker_control: self.worker_control.clone(),
             model_update_store: self.model_update_store.clone(),
+            catalog_revision,
             progress_snapshot: self.progress_snapshot.clone(),
         };
         let queue_wakeup = Arc::clone(&self.queue_wakeup);
@@ -437,6 +449,12 @@ impl LibraryDownloadCoordinator {
         let model_folder_trash = Arc::clone(&self.model_folder_trash);
         let worker_control = self.worker_control.clone();
         let model_update_store = self.model_update_store.clone();
+        let catalog_revision = self
+            .download_catalog
+            .entries()
+            .iter()
+            .find(|entry| entry.huggingface_id() == huggingface_id)
+            .map(|entry| entry.revision().to_owned());
         let queue_wakeup = Arc::clone(&self.queue_wakeup);
         *self.active_task.lock().await = Some(tokio::spawn(async move {
             if replace_existing
@@ -459,9 +477,13 @@ impl LibraryDownloadCoordinator {
                     validated_publications
                         .lock()
                         .await
-                        .insert(huggingface_id.clone(), revision);
+                        .insert(huggingface_id.clone(), revision.clone());
                     if let Some(update_store) = model_update_store {
-                        update_store.clear_deferral(&huggingface_id);
+                        update_store.clear_after_publication(
+                            &huggingface_id,
+                            &revision,
+                            catalog_revision.as_deref(),
+                        );
                     }
                 }
                 Err(publication_error) => {
@@ -523,6 +545,7 @@ struct DownloadTaskDependencies {
     model_folder_trash: Arc<dyn ModelFolderTrash>,
     worker_control: Option<WorkerHandle>,
     model_update_store: Option<ModelUpdateStore>,
+    catalog_revision: Option<String>,
     progress_snapshot: DownloadProgressSnapshot,
 }
 
@@ -534,8 +557,8 @@ async fn run_download(
     let timestamp = current_unix_millis();
     let preflight = DownloadManifestPreflight::new(
         dependencies.job_store.clone(),
-        DownloadDiskPreflight::new(dependencies.capacity_query),
-        HuggingFaceHub::new(dependencies.metadata_transport),
+        DownloadDiskPreflight::new(dependencies.capacity_query.clone()),
+        HuggingFaceHub::new(Arc::clone(&dependencies.metadata_transport)),
         dependencies.attribution_log.clone(),
     );
     if let Err(preflight_error) = preflight
@@ -554,6 +577,19 @@ async fn run_download(
         )
         .await;
         return Err(preflight_error.to_string());
+    }
+    if approved_update_replacement::try_adopt_matching_published_directory_before_transfer(
+        &catalog_entry,
+        dependencies.job_store.clone(),
+        Arc::clone(&dependencies.discovery_refresh),
+        &dependencies.validated_publications,
+        dependencies.model_update_store.as_ref(),
+        dependencies.catalog_revision.as_deref(),
+        &dependencies.progress_snapshot,
+    )
+    .await?
+    {
+        return Ok(());
     }
     let transfer = DownloadPayloadTransfer::with_progress_snapshot(
         dependencies.job_store.clone(),
@@ -576,6 +612,7 @@ async fn run_download(
                     model_folder_trash: dependencies.model_folder_trash,
                     worker_control: dependencies.worker_control,
                     model_update_store: dependencies.model_update_store,
+                    catalog_revision: dependencies.catalog_revision,
                     progress_snapshot: dependencies.progress_snapshot,
                 },
             )

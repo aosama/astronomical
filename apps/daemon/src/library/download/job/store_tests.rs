@@ -378,6 +378,71 @@ fn should_replace_existing_model_folder_via_trash_only_when_replace_existing_is_
     assert!(!staging_dir.exists());
 }
 
+#[test]
+fn should_adopt_matching_published_directory_before_transfer_and_ignore_mismatched_folder() {
+    let temp = TempDir::new().expect("temp dir should create");
+    let models_dir = temp.path().join("models");
+    let job_store = DownloadJobStore::new(models_dir.clone());
+    let published_dir = models_dir.join("astronomical-test/example-adopt");
+    let matching_bytes = b"exact-v1-txt";
+    let digest = {
+        use sha2::{Digest, Sha256};
+        lowercase_hex::encode_lowercase_hex(Sha256::digest(matching_bytes).as_ref())
+    };
+    let job = DownloadJob::parse_json(&format!(
+        "{{\
+            \"huggingface_id\":\"astronomical-test/example-adopt\",\
+            \"revision\":\"{REVISION}\",\
+            \"state\":\"paused\",\
+            \"bytes_completed\":0,\
+            \"bytes_total\":12,\
+            \"current_file_relative_path\":null,\
+            \"files\":[{{\
+                \"relative_path\":\"weights/model.safetensors\",\
+                \"expected_bytes\":12,\
+                \"expected_digest\":{{\"algorithm\":\"sha256\",\"hex\":\"{digest}\"}},\
+                \"bytes_on_disk\":0\
+            }}],\
+            \"error_code\":null,\
+            \"updated_at\":100\
+        }}"
+    ))
+    .expect("fixture job should parse");
+    job_store.create(&job).expect("job should persist");
+
+    // Negative: stale bytes in published_dir must NOT be adopted.
+    fs::create_dir_all(published_dir.join("weights")).expect("weights dir");
+    fs::write(
+        published_dir.join("weights/model.safetensors"),
+        b"stale-v0-txt",
+    )
+    .expect("stale payload");
+    assert_eq!(
+        job_store
+            .try_adopt_matching_published_directory(&NoOpRefresh)
+            .expect("mismatch check should succeed"),
+        None
+    );
+    assert!(job_store.load().expect("load").is_some());
+
+    // Positive: exact matching bytes adopt in place, write provenance, and clear job.
+    fs::write(
+        published_dir.join("weights/model.safetensors"),
+        matching_bytes,
+    )
+    .expect("matching payload");
+    let adopted = job_store
+        .try_adopt_matching_published_directory(&NoOpRefresh)
+        .expect("exact match adoption should succeed");
+    assert_eq!(adopted, Some(published_dir.clone()));
+    assert!(
+        published_dir
+            .join(".astronomical-library-provenance.json")
+            .is_file()
+    );
+    assert!(job_store.load().expect("load after adoption").is_none());
+}
+
 fn parse_job(model_name: &str, state: &str) -> DownloadJob {
     let is_complete = matches!(state, "verifying" | "publishing");
     let bytes_completed = if is_complete { 12 } else { 0 };

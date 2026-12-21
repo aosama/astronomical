@@ -79,6 +79,50 @@ impl DownloadJobStore {
         Ok(published_directory)
     }
 
+    /// Adopts an existing managed model folder whose files already match every
+    /// expected size and cryptographic digest in the current job, avoiding a
+    /// redundant multi-gigabyte transfer over the network.
+    pub(crate) fn try_adopt_matching_published_directory(
+        &self,
+        discovery_refresh: &dyn DownloadPublicationRefresh,
+    ) -> Result<Option<PathBuf>, DownloadJobStoreError> {
+        let _operation_guard = self.lock_operations()?;
+        let Some(_transaction_lock) =
+            acquire_existing_store_transaction_lock(&self.models_directory)?
+        else {
+            return Ok(None);
+        };
+        let Some(download_job) = self.load_unlocked()? else {
+            return Ok(None);
+        };
+        if !download_job.has_exact_manifest() {
+            return Ok(None);
+        }
+        let published_directory = self.published_directory(&download_job);
+        ensure_descendant_directory_or_absent(&self.models_directory, &published_directory)?;
+        if !metadata_without_symlink(&published_directory)?
+            .is_some_and(|metadata| metadata.is_dir())
+        {
+            return Ok(None);
+        }
+        if verify_download_job_at_directory(&published_directory, &download_job).is_err() {
+            return Ok(None);
+        }
+        write_publication_provenance(
+            &published_directory,
+            download_job.huggingface_id(),
+            download_job.revision(),
+        )?;
+        let staging_directory = download_job.staging_directory(&self.models_directory);
+        let _ = self.remove_staging_directory_if_present(&staging_directory);
+        discovery_refresh
+            .refresh(&published_directory)
+            .map_err(|source| DownloadJobStoreError::DiscoveryRefresh { source })?;
+        remove_file_if_present(&self.job_file_path())?;
+        synchronize_directory(&self.models_directory)?;
+        Ok(Some(published_directory))
+    }
+
     fn publish_staged_files(
         &self,
         staging_directory: &Path,

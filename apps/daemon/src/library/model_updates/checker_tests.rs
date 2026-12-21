@@ -1,15 +1,15 @@
-use std::collections::{BTreeMap, VecDeque};
-use std::sync::{Arc, Mutex};
+use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 
+use super::super::test_support::{
+    ScriptedHubTransport, latest_revision_exchange,
+    revision_metadata_exchange as metadata_exchange, sample_catalog_for_family,
+};
 use super::check_installed_catalog_models_for_updates;
 use crate::library::discovered_model_test_support::discovered_chat_model;
 use crate::library::model_updates::{ModelUpdateSource, ModelUpdateStore};
-use crate::library::{
-    DownloadCatalog, HubHttpRequest, HubHttpResponse, HubTransport, HubTransportError,
-    HubTransportFuture, HuggingFaceHub,
-};
+use crate::library::{DownloadCatalog, HuggingFaceHub};
 
 const REPO_ID: &str = "astronomical-test/example-bonsai";
 const CATALOG_REV: &str = "1111111111111111111111111111111111111111";
@@ -17,36 +17,8 @@ const NEWER_REV: &str = "2222222222222222222222222222222222222222";
 const GIT_SHA1: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const UPDATED_GIT_SHA1: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
-struct ScriptedHubTransport {
-    exchanges: Mutex<VecDeque<(String, u16, Vec<u8>)>>,
-}
-
-impl ScriptedHubTransport {
-    fn new(items: impl IntoIterator<Item = (String, u16, Vec<u8>)>) -> Arc<Self> {
-        Arc::new(Self {
-            exchanges: Mutex::new(items.into_iter().collect()),
-        })
-    }
-}
-
-impl HubTransport for ScriptedHubTransport {
-    fn execute(&self, request: HubHttpRequest) -> HubTransportFuture<'_> {
-        let next = self.exchanges.lock().expect("lock").pop_front();
-        Box::pin(async move {
-            let (expected_url, status, body) =
-                next.expect("scripted exchange missing for Hub request");
-            assert_eq!(request.url(), expected_url);
-            HubHttpResponse::try_new(status, Vec::new(), [body])
-                .map_err(|error| HubTransportError::new(error.to_string()))
-        })
-    }
-}
-
 fn sample_catalog() -> DownloadCatalog {
-    DownloadCatalog::parse_json(&format!(
-        r#"{{"schema_version":7,"entries":[{{"huggingface_id":"{REPO_ID}","revision":"{CATALOG_REV}","family":"bonsai_ane","approximate_memory_bytes":4096,"role":"chat","approximate_size_bytes":2048,"public":true}}]}}"#
-    ))
-    .expect("catalog should parse")
+    sample_catalog_for_family(REPO_ID, CATALOG_REV, "bonsai_ane")
 }
 
 fn valid_bonsai_manifest_bytes() -> Vec<u8> {
@@ -63,32 +35,11 @@ fn valid_bonsai_manifest_bytes() -> Vec<u8> {
 }
 
 fn latest_exchange(revision: &str) -> (String, u16, Vec<u8>) {
-    (
-        format!("https://huggingface.co/api/models/{REPO_ID}"),
-        200,
-        serde_json::to_vec(&json!({
-            "id": REPO_ID,
-            "sha": revision,
-            "private": false,
-            "gated": false,
-            "lastModified": "2026-12-20T12:00:00Z"
-        }))
-        .unwrap(),
-    )
+    latest_revision_exchange(REPO_ID, revision)
 }
 
 fn revision_metadata_exchange(revision: &str) -> (String, u16, Vec<u8>) {
-    (
-        format!("https://huggingface.co/api/models/{REPO_ID}/revision/{revision}"),
-        200,
-        serde_json::to_vec(&json!({
-            "id": REPO_ID,
-            "sha": revision,
-            "private": false,
-            "gated": false
-        }))
-        .unwrap(),
-    )
+    metadata_exchange(REPO_ID, revision)
 }
 
 fn tree_exchange(revision: &str, entries: Value) -> (String, u16, Vec<u8>) {

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use super::error::DownloadJobStoreError;
 
-pub(in crate::library::download) fn metadata_without_symlink(
+pub(in crate::library) fn metadata_without_symlink(
     path: &Path,
 ) -> Result<Option<fs::Metadata>, DownloadJobStoreError> {
     match fs::symlink_metadata(path) {
@@ -23,7 +23,7 @@ pub(in crate::library::download) fn metadata_without_symlink(
     }
 }
 
-pub(in crate::library::download) fn ensure_descendant_directory_or_absent(
+pub(in crate::library) fn ensure_descendant_directory_or_absent(
     base_directory: &Path,
     directory_path: &Path,
 ) -> Result<(), DownloadJobStoreError> {

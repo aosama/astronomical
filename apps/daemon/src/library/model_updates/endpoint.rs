@@ -10,7 +10,7 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::checker::check_installed_catalog_models_for_updates;
+use super::checker::check_installed_catalog_models_for_updates_with_adoption;
 use super::store::{AvailableModelUpdate, current_unix_millis};
 use crate::application::ApplicationState;
 use crate::library::{DownloadEnqueueOutcome, LibraryDownloadCoordinatorError};
@@ -82,9 +82,19 @@ async fn check_model_updates(
 ) -> Json<LibraryModelUpdatesResponse> {
     if let Some(hub) = application_state.model_update_hub.as_ref() {
         let discovered_models = application_state.discovered_models_snapshot();
-        let _ = check_installed_catalog_models_for_updates(
+        let managed_models_directory = application_state
+            .library_download_coordinator
+            .as_ref()
+            .map(|coordinator| coordinator.models_directory());
+        let discovery_refresh = application_state
+            .library_download_coordinator
+            .as_ref()
+            .map(|coordinator| coordinator.discovery_refresh());
+        let _ = check_installed_catalog_models_for_updates_with_adoption(
             &application_state.download_catalog,
             &discovered_models,
+            managed_models_directory,
+            discovery_refresh.as_ref(),
             hub,
             &application_state.model_update_store,
             current_unix_millis(),

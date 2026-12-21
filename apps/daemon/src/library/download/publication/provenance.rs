@@ -18,7 +18,7 @@ const CONFIG_REVISION_METADATA_PATH: &str = ".cache/huggingface/download/config.
 const LIBRARY_PROVENANCE_FILE_NAME: &str = ".astronomical-library-provenance.json";
 static NEXT_PROVENANCE_FILE_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
-pub(in crate::library::download) fn write_publication_provenance(
+pub(in crate::library) fn write_publication_provenance(
     model_directory: &Path,
     provider_model_id: &str,
     revision: &str,

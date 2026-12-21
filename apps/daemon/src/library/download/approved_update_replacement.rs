@@ -123,6 +123,7 @@ pub(super) struct ReadyPublicationContext {
     pub(super) model_folder_trash: Arc<dyn ModelFolderTrash>,
     pub(super) worker_control: Option<WorkerHandle>,
     pub(super) model_update_store: Option<ModelUpdateStore>,
+    pub(super) catalog_revision: Option<String>,
     pub(super) progress_snapshot: DownloadProgressSnapshot,
 }
 
@@ -155,7 +156,53 @@ pub(super) async fn publish_ready_download(
         catalog_entry.revision().to_owned(),
     );
     if let Some(update_store) = context.model_update_store {
-        update_store.clear_deferral(catalog_entry.huggingface_id());
+        update_store.clear_after_publication(
+            catalog_entry.huggingface_id(),
+            catalog_entry.revision(),
+            context.catalog_revision.as_deref(),
+        );
     }
     Ok(())
+}
+
+/// Adopts an existing managed model folder whose files already match every
+/// size and cryptographic digest in the prepared manifest before any HTTP
+/// payload transfer begins.
+pub(super) async fn try_adopt_matching_published_directory_before_transfer(
+    catalog_entry: &DownloadCatalogEntry,
+    job_store: DownloadJobStore,
+    discovery_refresh: Arc<dyn DownloadPublicationRefresh>,
+    validated_publications: &Arc<Mutex<BTreeMap<String, String>>>,
+    model_update_store: Option<&ModelUpdateStore>,
+    catalog_revision: Option<&str>,
+    progress_snapshot: &DownloadProgressSnapshot,
+) -> Result<bool, String> {
+    let adopted_directory = tokio::task::spawn_blocking(move || {
+        job_store.try_adopt_matching_published_directory(discovery_refresh.as_ref())
+    })
+    .await
+    .map_err(|join_error| join_error.to_string())?
+    .map_err(|store_error| store_error.to_string())?;
+    let Some(_) = adopted_directory else {
+        return Ok(false);
+    };
+    progress_snapshot.clear();
+    validated_publications.lock().await.insert(
+        catalog_entry.huggingface_id().to_owned(),
+        catalog_entry.revision().to_owned(),
+    );
+    if let Some(update_store) = model_update_store {
+        update_store.clear_after_publication(
+            catalog_entry.huggingface_id(),
+            catalog_entry.revision(),
+            catalog_revision,
+        );
+        update_store.clear_remote_revision(catalog_entry.huggingface_id());
+    }
+    tracing::info!(
+        huggingface_id = catalog_entry.huggingface_id(),
+        revision = catalog_entry.revision(),
+        "adopted existing managed model folder matching manifest before payload transfer"
+    );
+    Ok(true)
 }

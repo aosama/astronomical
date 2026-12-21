@@ -3,8 +3,11 @@
 
 pub(crate) mod checker;
 pub(crate) mod endpoint;
+pub(crate) mod managed_adoption;
 pub(crate) mod reminder_store;
 pub(crate) mod store;
+#[cfg(test)]
+mod test_support;
 
 pub use checker::{
     ModelUpdateCheckSummary, ModelUpdateCheckTarget, check_installed_catalog_models_for_updates,
