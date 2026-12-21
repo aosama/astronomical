@@ -33,6 +33,17 @@ export interface ToolOutput {
   readonly ranUnsuccessfully?: boolean;
 }
 
+/** Snapshot of one attached file whose extracted text is already held in the
+ * conversation, allowing the `read` tool to serve it seamlessly if a small
+ * model reflexively calls `read` on an inline-only attachment. */
+export interface InlineAttachedFile {
+  readonly label: string;
+  readonly workFolderPath: string | null;
+  readonly handedOverPath: string | null;
+  readonly inlineText: string;
+  readonly isInlineTextTruncated: boolean;
+}
+
 /** What a tool knows about the turn that called it. */
 export interface ToolCallContext {
   /** The conversation being answered, or null when none is open; approvals
@@ -42,6 +53,8 @@ export interface ToolCallContext {
   readonly modelID: string;
   /** The selected model's context window in tokens, when the daemon reports it. */
   readonly contextWindowTokens?: number | null;
+  /** Attached files carrying inline text in the active conversation, newest first. */
+  readonly attachedFiles?: readonly InlineAttachedFile[];
 }
 
 /**

@@ -1,4 +1,4 @@
-import type { ConversationTool, ImageForModel } from "./ConversationTool";
+import type { ConversationTool, ImageForModel, InlineAttachedFile } from "./ConversationTool";
 import { Agent, type AgentEvent, type AgentMessage, type AgentTurnContext, type AgentTurnDecision, type BeforeToolCallResult } from "@earendil-works/pi-agent-core";
 import type { Message } from "@earendil-works/pi-ai";
 import { trimToContextBudget } from "./AgentContextTrimmer";
@@ -13,6 +13,7 @@ import {
 } from "./AgentToolAdapter";
 import { ChatFailure } from "./ChatFailure";
 import { ChatFailureKind } from "./ChatFailureKind";
+import type { ChatMessage } from "./ChatMessage";
 import { ChatRole } from "./ChatRole";
 import type { ChatStreamer, ChatStreamRequest } from "./ChatStreamer";
 import { DaemonClient } from "./DaemonClient";
@@ -228,6 +229,7 @@ export class AgentTurnRunner implements ChatStreamer {
         )
       : assembleSystemInstructions(baseSystemPrompt, "", "", request.turnInstructions ?? "");
     const offersFileTools = offeredTools.some((offeredTool) => offeredTool.name === READ_FILE_TOOL_NAME);
+    const attachedFiles = AgentTurnRunner.inlineAttachedFiles(request.messages);
     return new Agent({
       initialState: {
         systemPrompt,
@@ -237,6 +239,7 @@ export class AgentTurnRunner implements ChatStreamer {
             conversationID: request.conversationID,
             modelID: request.modelID,
             contextWindowTokens: request.contextWindowTokens,
+            attachedFiles,
           }),
         ),
         messages: agentHistory(request.messages.slice(0, -1), model, offeredTools.length > 0, recalledImagesByName, offersFileTools),
@@ -246,6 +249,31 @@ export class AgentTurnRunner implements ChatStreamer {
       beforeToolCall: refuseCallsPastTheLimit,
       finishTurn: countRoundsAndStopAfterARefusedOne,
     });
+  }
+
+  /** Collects file attachments with inline text across the conversation, newest
+   * first so re-attaching an updated copy with the same filename wins. */
+  private static inlineAttachedFiles(messages: readonly ChatMessage[]): InlineAttachedFile[] {
+    const collected: InlineAttachedFile[] = [];
+    for (let messageIndex = messages.length - 1; messageIndex >= 0; messageIndex -= 1) {
+      const candidateMessage = messages[messageIndex];
+      if (candidateMessage === undefined) {
+        continue;
+      }
+      for (let attachmentIndex = candidateMessage.attachments.length - 1; attachmentIndex >= 0; attachmentIndex -= 1) {
+        const attachment = candidateMessage.attachments[attachmentIndex];
+        if (attachment !== undefined && attachment.kind === "file" && attachment.inlineText !== null) {
+          collected.push({
+            label: attachment.label,
+            workFolderPath: attachment.workFolderPath,
+            handedOverPath: attachment.handedOverPath,
+            inlineText: attachment.inlineText,
+            isInlineTextTruncated: attachment.isInlineTextTruncated,
+          });
+        }
+      }
+    }
+    return collected;
   }
 
   /** The images generated earlier in this conversation that a model able to

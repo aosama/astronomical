@@ -40,7 +40,7 @@ const SIDE_BROWSER_GUIDANCE =
 
 /** Guidance appended whenever the conversation offers the file-reading tool. */
 const COMPLETE_FILE_READING_GUIDANCE =
-  `When an attached file or a ${READ_FILE_TOOL_NAME} result is marked INCOMPLETE (showing only part of its lines), you MUST keep calling ${READ_FILE_TOOL_NAME} with the given path and next offset until you reach the final line before summarizing, analyzing, or answering. Never summarize only an opening excerpt or claim you read parts you did not read.`;
+  `When a user message already includes an <attached_file> block, its extracted text is already provided directly — answer from it without calling ${READ_FILE_TOOL_NAME} unless an [INCOMPLETE FILE] notice gives you a path and offset. When an attached file or a ${READ_FILE_TOOL_NAME} result is marked INCOMPLETE (showing only part of its lines), you MUST keep calling ${READ_FILE_TOOL_NAME} with the given path and next offset until you reach the final line before summarizing, analyzing, or answering. Never summarize only an opening excerpt or claim you read parts you did not read.`;
 
 /** Guidance appended whenever the conversation offers the YouTube transcript tool. */
 const YOUTUBE_TRANSCRIPT_GUIDANCE =
