@@ -11,8 +11,9 @@ use super::error::{CoreMlProgramError, NATIVE_ERROR_CAPACITY, nul_terminated_tex
 use super::graph_program::CoreMlGraphProgram;
 use crate::core_ml::ffi::{
     NativeCoreMlState, astronomical_core_ml_state_copy_rows, astronomical_core_ml_state_create,
-    astronomical_core_ml_state_read_fp16, astronomical_core_ml_state_release,
-    astronomical_core_ml_state_write_fp16, astronomical_core_ml_state_zero,
+    astronomical_core_ml_state_read_fp16, astronomical_core_ml_state_read_fp16_rows,
+    astronomical_core_ml_state_release, astronomical_core_ml_state_write_fp16,
+    astronomical_core_ml_state_write_fp16_rows, astronomical_core_ml_state_zero,
 };
 use crate::graph_interface::GraphState;
 
@@ -191,33 +192,18 @@ impl CoreMlState {
         state_name: &str,
         fp16_values: &mut [u16],
     ) -> Result<(), CoreMlProgramError> {
-        let state_spec = self.find_state(state_name)?;
-        if fp16_values.len() != state_spec.element_count() {
-            return Err(CoreMlProgramError::ElementCountMismatch {
-                expected: state_spec.element_count(),
-                actual: fp16_values.len(),
-            });
-        }
-        let Ok(name_text) = CString::new(state_name) else {
-            return Err(CoreMlProgramError::FeatureName(state_name.to_owned()));
-        };
-        let native_channels = checked_native_i32(state_spec.channel_count(), state_name)?;
-        let native_width = checked_native_i32(state_spec.width(), state_name)?;
+        let ffi_args = self.prepare_full_state_ffi_args(state_name, fp16_values.len())?;
         // SAFETY: `native_state` is live and `fp16_values` holds `channel_count * width` entries.
         let status = unsafe {
             astronomical_core_ml_state_read_fp16(
                 self.native_state.as_ptr().cast_const(),
-                name_text.as_ptr(),
+                ffi_args.name_text.as_ptr(),
                 fp16_values.as_mut_ptr(),
-                native_channels,
-                native_width,
+                ffi_args.row_count,
+                ffi_args.width,
             )
         };
-        if status == 0 {
-            Ok(())
-        } else {
-            Err(CoreMlProgramError::StateAccess(state_name.to_owned()))
-        }
+        check_native_state_status(status, state_name)
     }
 
     /// Writes channel-major fp16 values into `state_name`.
@@ -226,33 +212,113 @@ impl CoreMlState {
         state_name: &str,
         fp16_values: &[u16],
     ) -> Result<(), CoreMlProgramError> {
-        let state_spec = self.find_state(state_name)?;
-        if fp16_values.len() != state_spec.element_count() {
-            return Err(CoreMlProgramError::ElementCountMismatch {
-                expected: state_spec.element_count(),
-                actual: fp16_values.len(),
-            });
-        }
-        let Ok(name_text) = CString::new(state_name) else {
-            return Err(CoreMlProgramError::FeatureName(state_name.to_owned()));
-        };
-        let native_channels = checked_native_i32(state_spec.channel_count(), state_name)?;
-        let native_width = checked_native_i32(state_spec.width(), state_name)?;
+        let ffi_args = self.prepare_full_state_ffi_args(state_name, fp16_values.len())?;
         // SAFETY: `native_state` is live and `fp16_values` holds `channel_count * width` entries.
         let status = unsafe {
             astronomical_core_ml_state_write_fp16(
                 self.native_state.as_ptr(),
-                name_text.as_ptr(),
+                ffi_args.name_text.as_ptr(),
                 fp16_values.as_ptr(),
-                native_channels,
-                native_width,
+                ffi_args.row_count,
+                ffi_args.width,
             )
         };
-        if status == 0 {
-            Ok(())
-        } else {
-            Err(CoreMlProgramError::StateAccess(state_name.to_owned()))
+        check_native_state_status(status, state_name)
+    }
+
+    fn prepare_full_state_ffi_args(
+        &self,
+        state_name: &str,
+        buffer_elements: usize,
+    ) -> Result<RowSliceFfiArgs, CoreMlProgramError> {
+        let state_spec = self.find_state(state_name)?;
+        if buffer_elements != state_spec.element_count() {
+            return Err(CoreMlProgramError::ElementCountMismatch {
+                expected: state_spec.element_count(),
+                actual: buffer_elements,
+            });
         }
+        let name_text = CString::new(state_name)
+            .map_err(|_| CoreMlProgramError::FeatureName(state_name.to_owned()))?;
+        Ok(RowSliceFfiArgs {
+            name_text,
+            row_offset: 0,
+            row_count: checked_native_i32(state_spec.channel_count(), state_name)?,
+            width: checked_native_i32(state_spec.width(), state_name)?,
+        })
+    }
+
+    /// Reads `row_count` channel-major fp16 rows starting at `row_offset` from `state_name`.
+    pub fn read_fp16_rows(
+        &self,
+        state_name: &str,
+        row_offset: usize,
+        row_count: usize,
+        fp16_values: &mut [u16],
+    ) -> Result<(), CoreMlProgramError> {
+        let ffi_args =
+            self.prepare_row_slice_ffi_args(state_name, row_offset, row_count, fp16_values.len())?;
+        // SAFETY: `native_state` is live and bounds validation guarantees `fp16_values`
+        // holds exactly `row_count * width` elements inside `state_name`.
+        let status = unsafe {
+            astronomical_core_ml_state_read_fp16_rows(
+                self.native_state.as_ptr().cast_const(),
+                ffi_args.name_text.as_ptr(),
+                ffi_args.row_offset,
+                ffi_args.row_count,
+                fp16_values.as_mut_ptr(),
+                ffi_args.width,
+            )
+        };
+        check_native_state_status(status, state_name)
+    }
+
+    /// Writes `row_count` channel-major fp16 rows starting at `row_offset` into `state_name`.
+    pub fn write_fp16_rows(
+        &mut self,
+        state_name: &str,
+        row_offset: usize,
+        row_count: usize,
+        fp16_values: &[u16],
+    ) -> Result<(), CoreMlProgramError> {
+        let ffi_args =
+            self.prepare_row_slice_ffi_args(state_name, row_offset, row_count, fp16_values.len())?;
+        // SAFETY: `native_state` is live and bounds validation guarantees `fp16_values`
+        // holds exactly `row_count * width` elements inside `state_name`.
+        let status = unsafe {
+            astronomical_core_ml_state_write_fp16_rows(
+                self.native_state.as_ptr(),
+                ffi_args.name_text.as_ptr(),
+                ffi_args.row_offset,
+                ffi_args.row_count,
+                fp16_values.as_ptr(),
+                ffi_args.width,
+            )
+        };
+        check_native_state_status(status, state_name)
+    }
+
+    fn prepare_row_slice_ffi_args(
+        &self,
+        state_name: &str,
+        row_offset: usize,
+        row_count: usize,
+        buffer_elements: usize,
+    ) -> Result<RowSliceFfiArgs, CoreMlProgramError> {
+        let state_spec = self.find_state(state_name)?;
+        validate_row_slice_bounds(state_spec, row_offset, row_count, buffer_elements)?;
+        let name_text = CString::new(state_name)
+            .map_err(|_| CoreMlProgramError::FeatureName(state_name.to_owned()))?;
+        Ok(RowSliceFfiArgs {
+            name_text,
+            row_offset: checked_native_i32(row_offset, state_name)?,
+            row_count: checked_native_i32(row_count, state_name)?,
+            width: checked_native_i32(state_spec.width(), state_name)?,
+        })
+    }
+
+    pub(crate) fn state_spec(&self, state_name: &str) -> Result<&GraphState, CoreMlProgramError> {
+        self.find_state(state_name)
     }
 
     fn find_state(&self, state_name: &str) -> Result<&GraphState, CoreMlProgramError> {
@@ -263,6 +329,48 @@ impl CoreMlState {
         }
         Err(CoreMlProgramError::UnknownFeature(state_name.to_owned()))
     }
+}
+
+struct RowSliceFfiArgs {
+    name_text: CString,
+    row_offset: i32,
+    row_count: i32,
+    width: i32,
+}
+
+fn check_native_state_status(status: i32, state_name: &str) -> Result<(), CoreMlProgramError> {
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(CoreMlProgramError::StateAccess(state_name.to_owned()))
+    }
+}
+
+fn validate_row_slice_bounds(
+    state_spec: &GraphState,
+    row_offset: usize,
+    row_count: usize,
+    buffer_elements: usize,
+) -> Result<(), CoreMlProgramError> {
+    if row_count == 0 || row_offset.saturating_add(row_count) > state_spec.channel_count() {
+        return Err(CoreMlProgramError::StateAccess(format!(
+            "invalid row slice {}[{}..+{}] (total rows {})",
+            state_spec.name(),
+            row_offset,
+            row_count,
+            state_spec.channel_count()
+        )));
+    }
+    let expected_elements = row_count
+        .checked_mul(state_spec.width())
+        .ok_or_else(|| CoreMlProgramError::StateAccess(state_spec.name().to_owned()))?;
+    if buffer_elements != expected_elements {
+        return Err(CoreMlProgramError::ElementCountMismatch {
+            expected: expected_elements,
+            actual: buffer_elements,
+        });
+    }
+    Ok(())
 }
 
 fn validate_row_copy_bounds(

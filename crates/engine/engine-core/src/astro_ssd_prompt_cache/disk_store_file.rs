@@ -10,6 +10,7 @@ use std::fs::{self, File, OpenOptions};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
+#[cfg(feature = "direct-mlx")]
 use runtime_integration::MlxSafetensorsWriterError;
 
 use model_primitives::performance_attribution::{PerformanceAttribution, PerformanceOperation};
@@ -306,6 +307,7 @@ fn confirm_written_file_size_bytes(
     Ok(actual_file_size_bytes)
 }
 
+#[cfg(feature = "direct-mlx")]
 pub fn map_safetensors_writer_error(
     writer_error: MlxSafetensorsWriterError,
 ) -> AstroSsdPromptCacheDiskStoreError {

@@ -43,23 +43,18 @@ pub use astro_ssd_prompt_cache::visual_embedding_format::PersistentVisualEmbeddi
 pub use astro_ssd_prompt_cache::visual_embedding_key::PERSISTENT_VISUAL_EMBEDDING_FORMAT_VERSION;
 
 pub use astro_ssd_prompt_cache::{
-    AstroSsdPromptCacheBlockKey, AstroSsdPromptCacheBlockKeyError,
-    AstroSsdPromptCacheLookupDiagnostics, AstroSsdPromptCacheMissReason,
-    AstroSsdPromptCacheModelContract, AstroSsdPromptCacheModelContractError,
-    AstroSsdPromptCachePrefixLookupResult, PersistentVisualEmbeddingFileError,
+    AstroSsdPromptCacheBlockKey, AstroSsdPromptCacheBlockKeyError, AstroSsdPromptCacheClearOutcome,
+    AstroSsdPromptCacheDiskStore, AstroSsdPromptCacheDiskStoreConfig,
+    AstroSsdPromptCacheDiskStoreError, AstroSsdPromptCacheLookupDiagnostics,
+    AstroSsdPromptCacheMissReason, AstroSsdPromptCacheModelContract,
+    AstroSsdPromptCacheModelContractError, AstroSsdPromptCachePrefixLookupResult,
+    AstroSsdPromptCachePublicationOutcome, AstroSsdPromptCacheStartupCleanupCategory,
+    AstroSsdPromptCacheStartupCleanupEvidence, PersistentVisualEmbeddingFileError,
     PersistentVisualEmbeddingKey, PersistentVisualEmbeddingModelContract,
     astro_ssd_prompt_cache_boundary_clamped_prefill_chunk_end,
     astro_ssd_prompt_cache_boundary_completed_prefill_chunk_tokens,
     astro_ssd_prompt_cache_clamped_prefill_chunk_end,
-    astro_ssd_prompt_cache_partial_tail_capture_end,
-};
-
-#[cfg(feature = "direct-mlx")]
-pub use astro_ssd_prompt_cache::{
-    AstroSsdPromptCacheClearOutcome, AstroSsdPromptCacheDiskStore,
-    AstroSsdPromptCacheDiskStoreConfig, AstroSsdPromptCacheDiskStoreError,
-    AstroSsdPromptCachePublicationOutcome, AstroSsdPromptCacheStartupCleanupCategory,
-    AstroSsdPromptCacheStartupCleanupEvidence, build_astro_ssd_prompt_cache_stats_event,
+    astro_ssd_prompt_cache_partial_tail_capture_end, build_astro_ssd_prompt_cache_stats_event,
     clear_astro_ssd_prompt_cache_directory,
 };
 

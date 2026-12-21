@@ -9,7 +9,6 @@
 #[cfg(test)]
 mod tests;
 
-#[cfg(feature = "direct-mlx")]
 use ipc_protocol::WorkerEvent;
 
 /// Cumulative persistent astro SSD prompt cache hit/miss/token-saved counters.
@@ -32,7 +31,6 @@ pub struct AstroSsdPromptCacheCounters {
 }
 
 impl AstroSsdPromptCacheCounters {
-    #[cfg(any(test, feature = "direct-mlx"))]
     /// Records one successful persistent astro SSD prompt cache prefix restore.
     ///
     /// `restored_token_count` is the number of prompt tokens the astro SSD prompt cache supplied,
@@ -44,8 +42,6 @@ impl AstroSsdPromptCacheCounters {
             .saturating_add(u64::try_from(restored_token_count).unwrap_or(u64::MAX));
     }
 
-    #[cfg(feature = "direct-mlx")]
-    /// Records one persistent astro SSD prompt cache miss (cold prefill fallback).
     /// Records one request that adopted the retained live state.
     pub fn record_in_memory_prefix_adoption_hit(&mut self) {
         self.astro_ssd_prompt_cache_in_memory_prefix_adoption_hits = self
@@ -145,13 +141,11 @@ impl AstroSsdPromptCacheCounters {
 }
 
 #[allow(clippy::too_many_arguments)]
-#[cfg(feature = "direct-mlx")]
 /// Builds the IPC event carrying persistent astro SSD prompt cache observability data.
 ///
 /// Combines cumulative counters and active-model file counts with global-root
 /// byte totals in the `WorkerEvent::AstroSsdPromptCacheStats` variant emitted
 /// after `Ready` and after each `Completed`.
-#[cfg(any(test, feature = "direct-mlx"))]
 #[must_use]
 pub fn build_astro_ssd_prompt_cache_stats_event(
     astro_ssd_prompt_cache_counters: &AstroSsdPromptCacheCounters,

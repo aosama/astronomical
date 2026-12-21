@@ -496,3 +496,42 @@ fn should_not_restore_a_partial_tail_when_an_earlier_causal_span_in_the_prefix_c
     assert_eq!(lookup_result.restored_token_count(), 0);
     assert!(lookup_result.restored_partial_tail_block_key().is_none());
 }
+
+#[test]
+fn should_restore_partial_tail_without_boundary_snapshot_for_attention_only_models() {
+    use crate::astro_ssd_prompt_cache::synthetic_contract_test_support::synthetic_attention_model_contract;
+
+    let attention_only_contract = synthetic_attention_model_contract("attn-only", "rev-1", 4);
+    assert!(!attention_only_contract.has_boundary_state());
+    let block_tokens = attention_only_contract.block_token_count();
+    let prompt_tokens: Vec<u32> = (0..(block_tokens + 3) as u32).collect();
+    let block_0_key = AstroSsdPromptCacheBlockKey::for_root_block(
+        &attention_only_contract,
+        &prompt_tokens[..block_tokens],
+    )
+    .expect("root block key should hash");
+    let tail_key = block_0_key
+        .for_child_block(&prompt_tokens[block_tokens..block_tokens + 2])
+        .expect("partial tail key should hash");
+
+    let lookup_result =
+        AstroSsdPromptCachePrefixLookup::for_prompt_with_indexed_partial_tail_recovery(
+            &attention_only_contract,
+            &prompt_tokens,
+            &[],
+            |_parent, _block_index, _max| vec![2],
+            |block_hash| {
+                *block_hash == block_0_key.block_hash() || *block_hash == tail_key.block_hash()
+            },
+            |_block_hash| false,
+        );
+
+    assert_eq!(lookup_result.restored_token_count(), block_tokens + 2);
+    assert_eq!(
+        lookup_result
+            .restored_partial_tail_block_key()
+            .expect("attention-only model must restore partial tail without boundary snapshot")
+            .block_hash(),
+        tail_key.block_hash()
+    );
+}

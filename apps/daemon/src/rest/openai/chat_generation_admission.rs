@@ -138,6 +138,7 @@ pub(crate) fn apply_configured_generation_settings(
     declare_astronomical_skill(
         application_state.reloadable_config.as_ref(),
         &mut chat_generation_command.messages,
+        &mut chat_generation_command.settings.pinned_prefix_breakpoints,
         skill_note_reader,
     );
 }

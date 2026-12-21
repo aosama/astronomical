@@ -45,7 +45,6 @@ pub fn synthetic_attention_model_contract(
     .expect("the synthetic storage contract should resolve")
 }
 
-#[cfg(feature = "direct-mlx")]
 pub(crate) fn fixture_sequence_tensors_for_contract(
     model_contract: &AstroSsdPromptCacheModelContract,
     token_count: usize,

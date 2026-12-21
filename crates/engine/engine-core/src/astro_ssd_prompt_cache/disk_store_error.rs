@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+#[cfg(feature = "direct-mlx")]
 use runtime_integration::MlxRuntimeError;
 
 use super::block_format_error::AstroSsdPromptCacheBlockError;
@@ -70,6 +71,7 @@ pub enum AstroSsdPromptCacheDiskStoreError {
         #[source]
         source: std::io::Error,
     },
+    #[cfg(feature = "direct-mlx")]
     #[error("failed to save safetensors block")]
     SaveSafetensors {
         #[source]
@@ -94,6 +96,7 @@ pub enum AstroSsdPromptCacheDiskStoreError {
     },
     #[error("the background astro_ssd_prompt_cache writer has stopped")]
     PublicationWriterStopped,
+    #[cfg(feature = "direct-mlx")]
     #[error("failed to read MLX memory for persistent model-state admission")]
     ReadMlxMemorySnapshot {
         #[source]
@@ -172,10 +175,16 @@ pub enum AstroSsdPromptCacheDiskStoreError {
         #[source]
         source: Box<dyn std::error::Error + Send + Sync>,
     },
+    #[cfg(feature = "direct-mlx")]
     #[error("failed to load safetensors block")]
     LoadSafetensors {
         #[source]
         source: MlxRuntimeError,
+    },
+    #[error("failed to read host safetensors block at {block_file_path:?}: {reason}")]
+    ReadSafetensorsHost {
+        block_file_path: PathBuf,
+        reason: String,
     },
     #[error(
         "persistent astro-ssd-prompt-cache size bound {maximum_size_bytes} bytes cannot fit a new block of {estimated_block_bytes} bytes"
@@ -243,6 +252,7 @@ impl AstroSsdPromptCacheDiskStoreError {
         }
     }
 
+    #[cfg(feature = "direct-mlx")]
     #[must_use]
     pub fn active_memory_deficit_bytes(&self) -> Option<usize> {
         let Self::SaveSafetensors {

@@ -470,3 +470,31 @@ fn should_translate_openai_cache_control_hints_into_pinned_prefix_breakpoints() 
         ]
     );
 }
+
+#[test]
+fn should_shift_openai_cache_control_breakpoints_when_structured_output_inserts_system_message() {
+    use crate::translate_openai_chat_completion_request;
+    use serde_json::json;
+
+    let request: OpenAiChatCompletionRequest = serde_json::from_value(json!({
+        "model": "local-model",
+        "response_format": { "type": "json_object" },
+        "messages": [
+            {"role": "user", "content": "u0", "cache_control": {"type": "ephemeral"}}
+        ]
+    }))
+    .expect("OpenAI structured request with cache_control should parse");
+
+    let command = translate_openai_chat_completion_request(RequestId::new(43), request)
+        .expect("OpenAI structured request with cache_control should translate");
+
+    assert_eq!(command.messages.len(), 2);
+    assert!(matches!(
+        command.messages[0],
+        ipc_protocol::ChatMessage::System { .. }
+    ));
+    assert_eq!(
+        command.settings.pinned_prefix_breakpoints,
+        vec![ipc_protocol::ChatPinnedPrefixBreakpoint::MessageEnd { message_index: 1 }]
+    );
+}

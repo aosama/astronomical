@@ -13,6 +13,7 @@ pub mod packed_ternary_lexicon;
 pub mod run_error;
 pub mod stacked_layer_run;
 pub mod stateful_chunk_wiring;
+pub mod stateful_decoder_snapshot;
 pub mod stateful_decoder_stack;
 #[cfg(test)]
 mod tiny_layer_programs;

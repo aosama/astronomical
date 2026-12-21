@@ -10,9 +10,12 @@
 
 use std::collections::HashMap;
 
+#[cfg(feature = "direct-mlx")]
 use mlx_bridge::{MlxArray, MlxDtype};
+#[cfg(feature = "direct-mlx")]
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
+#[cfg(feature = "direct-mlx")]
 use super::disk_store_error::AstroSsdPromptCacheDiskStoreError;
 
 /// The elements of one host tensor, kept at their stored width so the copy
@@ -104,6 +107,7 @@ pub fn host_tensors_payload_byte_count(host_tensors: &AstroSsdPromptCacheHostTen
 /// error the publication retry recognizes, and with
 /// [`AstroSsdPromptCacheDiskStoreError::UnsupportedHostTensorDtype`] for a
 /// dtype no decoder-state layout stores.
+#[cfg(feature = "direct-mlx")]
 pub fn copy_state_tensors_to_host(
     runtime: &MlxRuntime,
     tensors: &HashMap<String, MlxArray>,
@@ -126,6 +130,7 @@ pub fn copy_state_tensors_to_host(
     Ok(host_tensors)
 }
 
+#[cfg(feature = "direct-mlx")]
 fn copy_tensor_to_host(
     tensor_name: &str,
     tensor: &MlxArray,

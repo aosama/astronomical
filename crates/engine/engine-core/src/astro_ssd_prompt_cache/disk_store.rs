@@ -20,12 +20,18 @@ use super::disk_store_global_quota::{
 };
 use super::disk_store_index::AstroSsdPromptCacheDiskStoreIndex;
 use super::disk_store_scan;
+use super::host_safetensors_reader::read_host_safetensors;
+use super::host_state_tensor::AstroSsdPromptCacheHostTensors;
 use super::model_contract::AstroSsdPromptCacheModelContract;
 use super::pending_publications::AstroSsdPromptCachePendingPublications;
 use super::startup_cleanup_evidence::AstroSsdPromptCacheStartupCleanupEvidence;
+#[cfg(feature = "direct-mlx")]
 use mlx_bridge::MlxArray;
+#[cfg(feature = "direct-mlx")]
 use runtime_integration::{MlxRuntime, PositionalFileReadMetrics};
+#[cfg(feature = "direct-mlx")]
 use std::collections::HashMap;
+use std::fs::File;
 
 const BLOCKS_DIRECTORY_NAME: &str = "blocks";
 const VISUAL_EMBEDDINGS_DIRECTORY_NAME: &str = "visual_embeddings";
@@ -325,6 +331,7 @@ impl AstroSsdPromptCacheDiskStore {
         )
     }
 
+    #[cfg(feature = "direct-mlx")]
     pub fn load_kv_block(
         &self,
         runtime: &MlxRuntime,
@@ -339,6 +346,7 @@ impl AstroSsdPromptCacheDiskStore {
         )
     }
 
+    #[cfg(feature = "direct-mlx")]
     pub fn load_recurrent_snapshot(
         &self,
         runtime: &MlxRuntime,
@@ -353,6 +361,44 @@ impl AstroSsdPromptCacheDiskStore {
         )
     }
 
+    /// Loads one sequence-state block directly into host memory without MLX.
+    pub fn load_kv_block_to_host(
+        &self,
+        astro_ssd_prompt_cache_block_key: &AstroSsdPromptCacheBlockKey,
+    ) -> Result<Option<AstroSsdPromptCacheHostTensors>, AstroSsdPromptCacheDiskStoreError> {
+        self.load_file_kind_to_host(
+            astro_ssd_prompt_cache_block_key,
+            AstroSsdPromptCacheFileKind::SequenceStateBlock,
+        )
+    }
+
+    /// Loads one boundary-state snapshot directly into host memory without MLX.
+    pub fn load_recurrent_snapshot_to_host(
+        &self,
+        astro_ssd_prompt_cache_block_key: &AstroSsdPromptCacheBlockKey,
+    ) -> Result<Option<AstroSsdPromptCacheHostTensors>, AstroSsdPromptCacheDiskStoreError> {
+        self.load_file_kind_to_host(
+            astro_ssd_prompt_cache_block_key,
+            AstroSsdPromptCacheFileKind::BoundaryStateSnapshot,
+        )
+    }
+
+    fn load_file_kind_to_host(
+        &self,
+        astro_ssd_prompt_cache_block_key: &AstroSsdPromptCacheBlockKey,
+        file_kind: AstroSsdPromptCacheFileKind,
+    ) -> Result<Option<AstroSsdPromptCacheHostTensors>, AstroSsdPromptCacheDiskStoreError> {
+        let Some((block_file, block_file_path)) =
+            self.open_and_validate_block_file(astro_ssd_prompt_cache_block_key, file_kind)?
+        else {
+            return Ok(None);
+        };
+        let tensor_names = expected_tensor_names(file_kind, &self.model_contract);
+        let tensors = read_host_safetensors(&block_file, &block_file_path, &tensor_names)?;
+        Ok(Some(tensors))
+    }
+
+    #[cfg(feature = "direct-mlx")]
     fn load_file_kind(
         &self,
         runtime: &MlxRuntime,
@@ -360,10 +406,35 @@ impl AstroSsdPromptCacheDiskStore {
         file_kind: AstroSsdPromptCacheFileKind,
         positional_file_read_metrics: Option<Arc<PositionalFileReadMetrics>>,
     ) -> Result<Option<HashMap<String, MlxArray>>, AstroSsdPromptCacheDiskStoreError> {
+        let Some((block_file, _block_file_path)) =
+            self.open_and_validate_block_file(astro_ssd_prompt_cache_block_key, file_kind)?
+        else {
+            return Ok(None);
+        };
+        // Header validation happens before MLX maps payloads. This rejects wrong
+        // model geometry and malformed offsets without allocating decoder arrays.
+        let loaded_safetensors = runtime
+            .load_safetensors(block_file, positional_file_read_metrics)
+            .map_err(|source| AstroSsdPromptCacheDiskStoreError::LoadSafetensors { source })?;
+        let mut tensors = HashMap::new();
+        for tensor_name in expected_tensor_names(file_kind, &self.model_contract) {
+            let tensor = loaded_safetensors
+                .tensor(&tensor_name)
+                .map_err(|source| AstroSsdPromptCacheDiskStoreError::LoadSafetensors { source })?;
+            tensors.insert(tensor_name, tensor);
+        }
+        Ok(Some(tensors))
+    }
+
+    fn open_and_validate_block_file(
+        &self,
+        astro_ssd_prompt_cache_block_key: &AstroSsdPromptCacheBlockKey,
+        file_kind: AstroSsdPromptCacheFileKind,
+    ) -> Result<Option<(File, PathBuf)>, AstroSsdPromptCacheDiskStoreError> {
         // A block still queued for the background writer is not on disk yet.
         self.wait_for_queued_publications();
         // Clone the path while holding the short index lock, then perform disk
-        // and MLX work unlocked so unrelated astro SSD prompt cache lookups are not serialized.
+        // work unlocked so unrelated astro SSD prompt cache lookups are not serialized.
         let block_file_path = {
             let tracked_files = self.lock_tracked_files();
             let tracked_file =
@@ -424,18 +495,6 @@ impl AstroSsdPromptCacheDiskStore {
                 source: validation_error,
             });
         }
-        // Header validation happens before MLX maps payloads. This rejects wrong
-        // model geometry and malformed offsets without allocating decoder arrays.
-        let loaded_safetensors = runtime
-            .load_safetensors(block_file, positional_file_read_metrics)
-            .map_err(|source| AstroSsdPromptCacheDiskStoreError::LoadSafetensors { source })?;
-        let mut tensors = HashMap::new();
-        for tensor_name in expected_tensor_names(file_kind, &self.model_contract) {
-            let tensor = loaded_safetensors
-                .tensor(&tensor_name)
-                .map_err(|source| AstroSsdPromptCacheDiskStoreError::LoadSafetensors { source })?;
-            tensors.insert(tensor_name, tensor);
-        }
-        Ok(Some(tensors))
+        Ok(Some((block_file, block_file_path)))
     }
 }

@@ -72,18 +72,18 @@ impl StatefulStackConfig {
 /// chained zero-copy into the vocabulary output head with banked multi-tier
 /// long-context attention (`8K -> 16K -> 32K -> 64K -> 128K`).
 pub struct StatefulDecoderStack {
-    chunks: Vec<StatefulChunk>,
+    pub(super) chunks: Vec<StatefulChunk>,
     output_head: CoreMlGraphProgram,
     config: StatefulStackConfig,
-    tier_layout: ContextTierLayout,
-    widths_descending: Vec<usize>,
-    position: usize,
-    active_slot: usize,
-    filled_archive_banks: usize,
+    pub(super) tier_layout: ContextTierLayout,
+    pub(super) widths_descending: Vec<usize>,
+    pub(super) position: usize,
+    pub(super) active_slot: usize,
+    pub(super) filled_archive_banks: usize,
     last_step_tier_slots: usize,
     aliased_output_head_tier_slots: usize,
-    context_mask_fp16: Vec<u16>,
-    archive_bank_mask_fp16: Vec<u16>,
+    pub(super) context_mask_fp16: Vec<u16>,
+    pub(super) archive_bank_mask_fp16: Vec<u16>,
     prompt_scratch_fp16: Vec<u16>,
     single_hidden_scratch_fp16: Vec<u16>,
 }
@@ -181,6 +181,13 @@ impl StatefulDecoderStack {
         if self.chunks[0].state_tier_slots == desired_tier {
             return Ok(());
         }
+        self.allocate_fresh_state_for_tier(desired_tier)
+    }
+
+    pub(super) fn allocate_fresh_state_for_tier(
+        &mut self,
+        desired_tier: usize,
+    ) -> Result<(), DecoderRunError> {
         let reply_bucket_index = self.bucket_index_or_error(desired_tier, 1)?;
         self.ensure_bucket_loaded(reply_bucket_index)?;
         for chunk in &mut self.chunks {
@@ -477,7 +484,7 @@ impl StatefulDecoderStack {
         alias_chunk_surfaces_for_bucket(&mut self.chunks, bucket_index)
     }
 
-    fn bucket_index_or_error(
+    pub(super) fn bucket_index_or_error(
         &self,
         tier_slots: usize,
         token_count: usize,

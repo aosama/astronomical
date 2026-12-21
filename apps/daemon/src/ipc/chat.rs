@@ -62,26 +62,7 @@ pub(super) async fn stream_chat_generation(
             return reject_generation(streaming_response_writer, schema_rejection_reason).await;
         }
     };
-    // The token mask clamps the visible channel but never tells the model
-    // what shape to plan, so the enforced schema constraint pairs with a
-    // system instruction (observed live: masking alone made the model answer
-    // `{"error": "Invalid JSON"}` once the brace was forced). The validated
-    // constraint above exists exactly when the schema text does, so the
-    // schema text drives the injection.
-    let mut messages = messages;
-    if let Some(schema_text) = schema_json.as_deref() {
-        insert_json_output_instruction(
-            &mut messages,
-            enforced_schema_output_instruction(schema_text),
-        );
-    }
-    crate::serving::skill_declaration::declare_astronomical_skill(
-        generation_context.reloadable_config.as_ref(),
-        &mut messages,
-        // The command line's own chat is a terminal client, which an agent
-        // drives and which can read the skill.
-        crate::serving::skill_declaration::SkillNoteReader::Agent,
-    );
+    let messages = prepare_ipc_chat_messages(generation_context, messages, schema_json.as_deref());
     let health_snapshot = generation_context.executor.worker_health_snapshot();
     let dispatched_model_id = match admitted_catalog_model_id(
         &health_snapshot,
@@ -132,6 +113,34 @@ pub(super) async fn stream_chat_generation(
         }
     };
     relay_stream_events(stream_event_receiver, streaming_response_writer).await
+}
+
+/// Injects any enforced schema instruction and the configured Astronomical
+/// skill declaration into the IPC chat messages before dispatch.
+fn prepare_ipc_chat_messages(
+    generation_context: &DaemonIpcGenerationContext,
+    mut messages: Vec<ipc_protocol::ChatMessage>,
+    schema_json: Option<&str>,
+) -> Vec<ipc_protocol::ChatMessage> {
+    // The token mask clamps the visible channel but never tells the model
+    // what shape to plan, so the enforced schema constraint pairs with a
+    // system instruction (observed live: masking alone made the model answer
+    // `{"error": "Invalid JSON"}` once the brace was forced).
+    if let Some(schema_text) = schema_json {
+        insert_json_output_instruction(
+            &mut messages,
+            enforced_schema_output_instruction(schema_text),
+        );
+    }
+    crate::serving::skill_declaration::declare_astronomical_skill(
+        generation_context.reloadable_config.as_ref(),
+        &mut messages,
+        &mut [],
+        // The command line's own chat is a terminal client, which an agent
+        // drives and which can read the skill.
+        crate::serving::skill_declaration::SkillNoteReader::Agent,
+    );
+    messages
 }
 
 /// Answers the client with a terminal rejection frame.
