@@ -4,35 +4,36 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>Astronomical</title>
         <item>
-            <title>0.2.172</title>
-            <pubDate>Mon, 21 Dec 2026 07:08:06 -0500</pubDate>
-            <sparkle:version>3028</sparkle:version>
-            <sparkle:shortVersionString>0.2.172</sparkle:shortVersionString>
+            <title>0.2.173</title>
+            <pubDate>Mon, 21 Dec 2026 12:41:25 -0500</pubDate>
+            <sparkle:version>3034</sparkle:version>
+            <sparkle:shortVersionString>0.2.173</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
             <description sparkle:format="markdown"><![CDATA[## Speed
 
-How fast each measured model runs, against the previous release, is in the table on the [release page](https://github.com/aosama/astronomical/releases/tag/v0.2.172).
+How fast each measured model runs, against the previous release, is in the table on the [release page](https://github.com/aosama/astronomical/releases/tag/v0.2.173).
 
 ## What's New
 
-- **`astro_ssd_prompt_cache` for Pure Apple Neural Engine (`Ternary-Bonsai-2-2B-ANE`)** (#3348, #3349): Adds full `astro_ssd_prompt_cache` persistence and restore for pure-ANE models with zero GPU / MLX dependency (`0.0 GB` GPU memory). Persists and restores single-bank and packed-pair archive-bank KV and DeltaNet states across context tiers up to 128K, resolves OpenAI and Anthropic `cache_control` breakpoints, isolates multimodal visual identities with interior causal clipping so text prefixes reuse cleanly without image aliasing, and exposes live cache telemetry and deletion through `/v1/status`, `/v1/ssd-prompt-cache/stats`, and `DELETE /v1/ssd-prompt-cache`.
+- **US Letter Booklet & Signature Printing in Print & PDF Studio** (#3356, #3358): Adds native US Letter (`8.5 × 11 in`) saddle-stitch and multi-signature ("folding pack") booklet imposition directly inside the Export & Print Studio (`Booklet (Letter fold)`). Imposes Half-Letter (`5.5 × 8.5 in`) logical pages 1:1 onto Landscape US Letter (`11 × 8.5 in`) vector PDFs with `±9 pt` inner spine gutter shifts, unobtrusive center fold ticks and 25%/75% staple marks, optional `4`-, `5`-, or `8`-sheet folding packs (`16`, `20`, or `32` pages per pack), a **Separate cardstock cover** wrap, automatic Short-Edge duplex configuration (`PMSetDuplex`), a **Flip backs 180°** switch for long-edge copiers, single-sided **Fronts** / **Backs** print passes, live sheet and pack counts, and a **Print sheets | Book view** spread preview.
+- **Astronomical for Education Showcase** (#3317, #3353, #3355, #3358): Adds `/education/` on the website with plain-English classroom workflows, tested starter prompts, local illustrations across every section, and a ready-to-fold US Letter sample booklet PDF (`Captain Zoe and the Cosmic Cookie Trail`).
 
 ## Bug Fixes
 
-- **`cache_control` Breakpoint Alignment With Synthetic System Prompts** (#3349): Fixes an off-by-one `MessageEnd` breakpoint offset when `skill.declare_to_models` or structured-output guidance prepends a synthetic system prompt ahead of caller messages across OpenAI and Anthropic requests.
-- **Attention-Only Partial-Tail Prefix Restore** (#3349): Fixes partial-tail prefix probing so full-attention checkpoints can restore cleanly even when recurrent layer slots are absent.
+- **Nested Page Download Feed Resolution** (#3354): Fixes `site/assets/release-feed.js` so nested website pages (such as `/education/` and `/reports/*/`) resolve `appcast.xml` relative to the script location and populate live latest-release disk image links.
+- **Education Step Badge Styling** (#3358): Removes a misplaced `forced-colors` (`CanvasText`/`Canvas`) override inside `@media (prefers-reduced-motion: no-preference)` in `site/education.css` so numbered step badges retain their translucent styling on standard displays.
 
 ## Compatibility & Distribution
 
 - **Requirements:** macOS 14.0+ on Apple Silicon (`arm64`); pure-ANE `MLState` bundles (`Ternary-Bonsai-2-2B-ANE`) require macOS 15.0+.
 - **Preserved State:** Existing settings (`config.json`), downloaded models, conversation history, and `astro_ssd_prompt_cache` state are preserved across upgrades.
-- **Signed & Notarized:** Distributed as a Developer ID signed, Apple-notarized, and Sparkle Ed25519-verified disk image (`Astronomical-0.2.172-macOS-arm64.dmg`).
+- **Signed & Notarized:** Distributed as a Developer ID signed, Apple-notarized, and Sparkle Ed25519-verified disk image (`Astronomical-0.2.173-macOS-arm64.dmg`).
 ]]></description>
-            <enclosure url="https://github.com/aosama/astronomical/releases/download/v0.2.172/Astronomical-0.2.172-macOS-arm64.dmg" length="32268434" type="application/octet-stream" sparkle:edSignature="bISfU2NUmINbFV38k2xBnKHvg/al5ijHVse/Vuh5HqxFlrw3ccXZSdZQ9J7nWoYwlXTWOrI5dGqGyrI2upSwAg=="></enclosure>
+            <enclosure url="https://github.com/aosama/astronomical/releases/download/v0.2.173/Astronomical-0.2.173-macOS-arm64.dmg" length="32310084" type="application/octet-stream" sparkle:edSignature="t/pTAanMt/r4eTVAznUSBKe6luzxVX9esHDCJiAH25pF9uf0viPPfZixuZv9JmL1iUZZIgMqrkC8Z9kEoiH9Dw=="></enclosure>
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: cKT3xO3652XkOAIunZVih/A4+i/cyT2NdM/X41RkCVmBEIyIvqlFfzVhnyT+Th/RKZspsCr/UmvyqmyE68OkBg==
-length: 3086
+edSignature: 4w4lqytTTdQ3wXfIIintxMVAtrEi0j1SuKURzHILR65OvIsvwvmS3+viT/DeSPoKutG1Ke1L9Mln9ws5203HDA==
+length: 3606
 -->
