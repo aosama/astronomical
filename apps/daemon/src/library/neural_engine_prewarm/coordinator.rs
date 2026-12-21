@@ -30,9 +30,9 @@ use crate::{
 /// Must stay identical to `PREWARM_NEURAL_ENGINE_FLAG` in
 /// `apps/inference-worker/src/worker_arguments.rs`.
 const PREWARM_NEURAL_ENGINE_FLAG: &str = "--prewarm-neural-engine";
-/// Generous ceiling for a cold background prewarm pass (8K + 16K context tiers
-/// and vision buckets) on slower Apple Silicon Macs before a wedged helper is
-/// terminated.
+/// Generous ceiling for a cold background prewarm pass (8K + 16K + 32K context
+/// tiers and vision buckets) on slower Apple Silicon Macs before a wedged
+/// helper is terminated.
 const PREWARM_SUBPROCESS_TIMEOUT: Duration = Duration::from_secs(1_200);
 /// Wait interval before retrying a model that was actively loading or serving
 /// when the background pass inspected it.
@@ -255,6 +255,7 @@ async fn prewarm_candidate_if_needed(
         manifest_sha256: manifest_sha256.clone(),
         worker_executable_path: pass_context.worker_executable_identity.to_owned(),
         worker_signing_identity: pass_context.worker_signing_identity.map(str::to_owned),
+        prewarm_max_context_tier: config::BONSAI_ANE_DEFAULT_PREWARM_MAX_CONTEXT_TIER,
         completed_at_unix_millis: 0,
     };
     if pass_context
@@ -274,6 +275,7 @@ async fn prewarm_candidate_if_needed(
     tracing::info!(
         model_id = %candidate.model_id,
         os_build_version = pass_context.os_build_version,
+        prewarm_max_context_tier = expected_stamp.prewarm_max_context_tier,
         "starting background Neural Engine pre-specialization"
     );
     let prewarm_outcome = pass_context
@@ -305,6 +307,7 @@ fn record_prewarm_outcome(
 ) -> CandidatePrewarmStatus {
     match prewarm_outcome {
         Ok(()) => {
+            let prewarm_max_context_tier = expected_stamp.prewarm_max_context_tier;
             let completed_stamp = NeuralEnginePrewarmStamp {
                 completed_at_unix_millis: current_unix_millis(),
                 ..expected_stamp
@@ -322,6 +325,7 @@ fn record_prewarm_outcome(
             tracing::info!(
                 model_id = %candidate.model_id,
                 os_build_version = pass_context.os_build_version,
+                prewarm_max_context_tier,
                 elapsed_millis = started_at.elapsed().as_millis(),
                 "completed background Neural Engine pre-specialization"
             );

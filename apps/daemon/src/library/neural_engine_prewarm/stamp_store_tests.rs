@@ -15,6 +15,7 @@ fn sample_stamp(os_build: &str, manifest_sha256: &str) -> NeuralEnginePrewarmSta
         worker_executable_path:
             "/Applications/Astronomical.app/Contents/MacOS/astronomical-inference-worker".to_owned(),
         worker_signing_identity: Some("astronomical-inference-worker|ABCDE12345".to_owned()),
+        prewarm_max_context_tier: config::BONSAI_ANE_DEFAULT_PREWARM_MAX_CONTEXT_TIER,
         completed_at_unix_millis: 1_700_000_000_000,
     }
 }
@@ -46,6 +47,14 @@ fn should_record_verify_invalidate_on_os_or_manifest_change_and_prune_stamps() {
     re_signed_stamp.worker_signing_identity =
         Some("dev.astronomical.app.development.astronomical-inference-worker|not set".to_owned());
     assert!(!store.is_stamped_current("/models/bonsai", &re_signed_stamp));
+    // Raising the target context tier invalidates a stamp warmed to a narrower tier,
+    // whereas a lower target tier stays satisfied by the wider prefix-subset stamp.
+    let mut higher_tier_stamp = stamp.clone();
+    higher_tier_stamp.prewarm_max_context_tier = 65_536;
+    assert!(!store.is_stamped_current("/models/bonsai", &higher_tier_stamp));
+    let mut lower_tier_stamp = stamp.clone();
+    lower_tier_stamp.prewarm_max_context_tier = 16_384;
+    assert!(store.is_stamped_current("/models/bonsai", &lower_tier_stamp));
 
     // Pruning drops removed models while keeping live ones.
     store
@@ -78,7 +87,7 @@ fn should_recover_cleanly_from_corrupt_or_future_version_stamp_ledger() {
 }
 
 #[test]
-fn should_invalidate_legacy_stamp_without_signing_identity_against_signed_worker() {
+fn should_invalidate_legacy_stamp_missing_signing_identity_or_context_tier() {
     let state_dir = TempDir::new().expect("temp state dir should create");
     let stamp_path = state_dir
         .path()
@@ -99,8 +108,13 @@ fn should_invalidate_legacy_stamp_without_signing_identity_against_signed_worker
     let store = NeuralEnginePrewarmStampStore::in_state_directory(state_dir.path());
     assert!(!store.is_stamped_current("/models/bonsai", &sample_stamp("26B131", "abc123")));
 
+    // Legacy stamps without `prewarm_max_context_tier` deserialize as `0`, so they
+    // must re-prewarm even when signing identity is absent.
     let mut unsigned_expected = sample_stamp("26B131", "abc123");
     unsigned_expected.worker_signing_identity = None;
+    assert!(!store.is_stamped_current("/models/bonsai", &unsigned_expected));
+
+    unsigned_expected.prewarm_max_context_tier = 0;
     assert!(store.is_stamped_current("/models/bonsai", &unsigned_expected));
 }
 

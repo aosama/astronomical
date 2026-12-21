@@ -154,6 +154,7 @@ fn expected_stamp_for(
         manifest_sha256: compute_manifest_sha256(model_dir).expect("manifest sha256"),
         worker_executable_path: canonical_path_key(Path::new(TEST_WORKER_PATH)),
         worker_signing_identity: None,
+        prewarm_max_context_tier: config::BONSAI_ANE_DEFAULT_PREWARM_MAX_CONTEXT_TIER,
         completed_at_unix_millis,
     }
 }
@@ -489,6 +490,37 @@ async fn should_re_prewarm_when_worker_signing_identity_changes_at_same_path() {
     assert!(
         stamp_store.is_stamped_current(&canonical_path_key(&model_dir), &expected_stable_stamp,)
     );
+}
+
+#[tokio::test]
+async fn should_re_prewarm_when_default_max_context_tier_rises_above_existing_stamp() {
+    let temp = TempDir::new().expect("temp dir should create");
+    let model_dir = temp.path().join("bonsai-16k-stamped");
+    write_manifest(&model_dir, r#"{"format_version":1}"#);
+    let mut prior_16k_stamp = expected_stamp_for(&model_dir, "26B131", 1_700_000_000_000);
+    prior_16k_stamp.prewarm_max_context_tier = 16_384;
+
+    let runner = Arc::new(RecordingRunner::new());
+    let harness = SpawnedPrewarmHarness::start(
+        temp,
+        vec![discovered_bonsai_ane("bonsai-16k-stamped", &model_dir)],
+        "26B131",
+        Arc::clone(&runner) as Arc<dyn NeuralEnginePrewarmRunner>,
+        Some((&model_dir, prior_16k_stamp)),
+    );
+
+    runner.wait_for_invocations(1).await;
+    // Once upgraded to 32K, subsequent wakeups must skip prewarm cleanly.
+    harness.wakeup_notify.notify_one();
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert_eq!(runner.invocation_count(), 1);
+
+    let stamp_store = harness.stamp_store.clone();
+    let _temp = harness.shutdown().await;
+    assert!(stamp_store.is_stamped_current(
+        &canonical_path_key(&model_dir),
+        &expected_stamp_for(&model_dir, "26B131", 0),
+    ));
 }
 
 #[tokio::test]

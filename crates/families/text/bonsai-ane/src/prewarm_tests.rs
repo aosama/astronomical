@@ -116,7 +116,7 @@ fn should_deduplicate_and_prioritize_unsorted_function_widths() {
 }
 
 #[test]
-fn should_cap_default_background_prewarm_at_16k_and_defer_higher_tiers() {
+fn should_cap_default_background_prewarm_at_32k_and_defer_higher_tiers() {
     let mut manifest = sample_manifest(true);
     manifest.context_slots = 131_072;
     manifest.bank_slots = Some(8_192);
@@ -126,8 +126,8 @@ fn should_cap_default_background_prewarm_at_16k_and_defer_higher_tiers() {
     let default_tasks = collect_prewarm_program_tasks(Path::new("/bundle"), &manifest)
         .expect("tiered manifest should plan cleanly");
 
-    // 1 head + 4 base 8K + 3 vision + 4 16K = 12 programs (32K/64K/128K deferred).
-    assert_eq!(default_tasks.len(), 12);
+    // 1 head + 4 base 8K + 3 vision + 4 16K + 4 32K = 16 programs (64K/128K deferred).
+    assert_eq!(default_tasks.len(), 16);
     assert!(matches!(
         default_tasks[0],
         PrewarmProgramTask::OutputHead { .. }
@@ -155,13 +155,22 @@ fn should_cap_default_background_prewarm_at_16k_and_defer_higher_tiers() {
             "reply_1_ctx16384",
             "prompt_128_ctx16384",
             "prompt_128_ctx16384",
+            "reply_1_ctx32768",
+            "reply_1_ctx32768",
+            "prompt_128_ctx32768",
+            "prompt_128_ctx32768",
         ]
     );
 
-    let full_tasks =
-        super::collect_prewarm_program_tasks_up_to_tier(Path::new("/bundle"), &manifest, 32_768)
-            .expect("explicit tier ceiling should include 32K");
-    assert_eq!(full_tasks.len(), 16);
+    let lower_tier_tasks =
+        super::collect_prewarm_program_tasks_up_to_tier(Path::new("/bundle"), &manifest, 16_384)
+            .expect("explicit 16K ceiling should exclude 32K");
+    assert_eq!(lower_tier_tasks.len(), 12);
+
+    let extended_tasks =
+        super::collect_prewarm_program_tasks_up_to_tier(Path::new("/bundle"), &manifest, 65_536)
+            .expect("explicit 64K ceiling should include 64K");
+    assert_eq!(extended_tasks.len(), 20);
 }
 
 #[test]
