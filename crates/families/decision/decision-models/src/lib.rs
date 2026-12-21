@@ -6,10 +6,12 @@
 //! shell free of `qwen35`. Each family is a crate of its own beside this one:
 //! `laya`, `kev`, `clef` and `modernbert`.
 //!
-//! It is the one consumer of `decision-training` among the model crates. The
-//! edge to the serving crate is one way, which `cargo xtask check-architecture`
-//! enforces. The serving crate re-exports this crate's root with a glob, so
-//! every name at this root stays unique across the crates it re-exports.
+//! It owns the optimizer and head-fitting integration with `decision-training`
+//! (sibling decision crates depend on `decision-training` only for
+//! `ParameterLayout`). The edge to the serving crate is one way, which
+//! `cargo xtask check-architecture` enforces. The serving crate re-exports this
+//! crate's root with a glob, so every name at this root stays unique across the
+//! crates it re-exports.
 
 pub mod decision_engine;
 

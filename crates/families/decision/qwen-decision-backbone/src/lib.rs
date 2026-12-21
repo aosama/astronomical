@@ -8,6 +8,8 @@
 
 pub mod adapter_training;
 pub mod qwen_backbone;
+pub mod qwen_family_shell;
+pub mod qwen_tokenizer;
 
 pub use ::qwen35::RequestDecoderStateStack;
 pub use ::qwen35::qwen3_5_core::model::layer_additions::Qwen3_5LayerAdditions;
