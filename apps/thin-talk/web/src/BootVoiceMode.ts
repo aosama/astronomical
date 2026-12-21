@@ -41,6 +41,9 @@ export function wireVoiceMode(wiring: VoiceModeWiring): VoiceConversationControl
     voiceSessionSetAssistantSpeaking: (speaking) =>
       wiring.bridge.voiceSessionSetAssistantSpeaking(speaking),
     voiceSessionCommitUtterance: () => wiring.bridge.voiceSessionCommitUtterance(),
+    voiceSessionPlayAudio: (audioBase64, generation) =>
+      wiring.bridge.voiceSessionPlayAudio(audioBase64, generation),
+    voiceSessionStopAudio: (generation) => wiring.bridge.voiceSessionStopAudio(generation),
     subscribeVoiceEvents: (listener) => wiring.bridge.subscribeVoiceEvents(listener),
     sendVoiceTurn: (spokenText, callbacks) =>
       wiring.controller.sendVoiceTurn(spokenText, callbacks),

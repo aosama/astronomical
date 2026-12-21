@@ -9,6 +9,10 @@ import { SessionPreferences } from "./SessionPreferences";
 import { parseConversationSkill } from "./ConversationSkill";
 import { isGeneratedImageName } from "./ToolStep";
 import type { CanvasSnapshotResult, ExportSaveOutcome, ExportSaveRequest, RenderedExportPreview } from "./export/ExportEnvironment";
+import { parseVoiceSessionEvent } from "./speech/VoiceBridgeEventParser";
+import type { VoiceSessionEvent } from "./speech/VoiceBridgeEventParser";
+
+export type { VoiceSessionEvent };
 
 /** Result of storing a generated image on the host. */
 export interface StoredGeneratedImage {
@@ -46,7 +50,7 @@ export type HostToolUse =
   | { readonly outcome: "unavailable"; readonly reason: string };
 
 export type DictationStartResult =
-  | { readonly outcome: "started" }
+  | { readonly outcome: "started"; readonly handlesPlayback?: boolean }
   | { readonly outcome: "permissionDenied" }
   | { readonly outcome: "unavailable"; readonly reason: string };
 
@@ -58,18 +62,6 @@ export type DictationStopResult =
       readonly durationMs: number;
     }
   | { readonly outcome: "empty" };
-
-export type VoiceSessionEvent =
-  | { readonly type: "level"; readonly level: number }
-  | { readonly type: "speechStarted" }
-  | { readonly type: "bargeIn" }
-  | {
-      readonly type: "utterance";
-      readonly audioBase64: string;
-      readonly mimeType: string;
-      readonly durationMilliseconds: number;
-    }
-  | { readonly type: "ended"; readonly reason: string };
 
 /**
  * The typed client side of the session file bridge. Every durable read and write
@@ -483,7 +475,11 @@ export class SessionBridge {
     const hostAnswer = await this.call(SessionBridgeOp.VOICE_SESSION_START, null, USER_CHOICE_TIMEOUT_MILLISECONDS);
     const startReplyFields = SessionBridge.textFieldsOf(hostAnswer);
     if (startReplyFields["outcome"] === "started") {
-      return { outcome: "started" };
+      const handlesPlayback =
+        typeof hostAnswer === "object" &&
+        hostAnswer !== null &&
+        (hostAnswer as Record<string, unknown>)["handlesPlayback"] === true;
+      return handlesPlayback ? { outcome: "started", handlesPlayback: true } : { outcome: "started" };
     }
     if (startReplyFields["outcome"] === "permissionDenied") {
       return { outcome: "permissionDenied" };
@@ -515,50 +511,32 @@ export class SessionBridge {
     return this.call(SessionBridgeOp.VOICE_SESSION_COMMIT_UTTERANCE, null).then(() => undefined);
   }
 
+  /** Schedules one synthesized WAV piece onto the native Voice Mode AVAudioEngine downlink. */
+  public async voiceSessionPlayAudio(audioBase64: string, generation: number): Promise<boolean> {
+    const hostAnswer = await this.call(
+      SessionBridgeOp.VOICE_SESSION_PLAY_AUDIO,
+      { audioBase64, generation },
+      STORE_IMAGE_TIMEOUT_MILLISECONDS,
+    );
+    return (
+      typeof hostAnswer === "object" &&
+      hostAnswer !== null &&
+      (hostAnswer as Record<string, unknown>)["scheduled"] === true
+    );
+  }
+
+  /** Stops native Voice Mode downlink TTS playback immediately. */
+  public voiceSessionStopAudio(generation: number): Promise<void> {
+    return this.call(SessionBridgeOp.VOICE_SESSION_STOP_AUDIO, { generation }).then(() => undefined);
+  }
+
   private dispatchVoiceEvent(rawEvent: unknown): void {
-    const parsedEvent = SessionBridge.parseVoiceEvent(rawEvent);
+    const parsedEvent = parseVoiceSessionEvent(rawEvent);
     if (parsedEvent === null) {
       return;
     }
     for (const listener of this.voiceEventListeners) {
       listener(parsedEvent);
-    }
-  }
-
-  private static parseVoiceEvent(rawEvent: unknown): VoiceSessionEvent | null {
-    if (typeof rawEvent !== "object" || rawEvent === null) {
-      return null;
-    }
-    const voiceEventRecord = rawEvent as Record<string, unknown>;
-    switch (voiceEventRecord["type"]) {
-      case "level":
-        return typeof voiceEventRecord["level"] === "number" && Number.isFinite(voiceEventRecord["level"])
-          ? { type: "level", level: Math.max(0, Math.min(1, voiceEventRecord["level"])) }
-          : null;
-      case "speechStarted":
-        return { type: "speechStarted" };
-      case "bargeIn":
-        return { type: "bargeIn" };
-      case "utterance":
-        if (typeof voiceEventRecord["audioBase64"] !== "string" || voiceEventRecord["audioBase64"].length === 0) {
-          return null;
-        }
-        return {
-          type: "utterance",
-          audioBase64: voiceEventRecord["audioBase64"],
-          mimeType: typeof voiceEventRecord["mimeType"] === "string" ? voiceEventRecord["mimeType"] : "audio/wav",
-          durationMilliseconds:
-            typeof voiceEventRecord["durationMilliseconds"] === "number"
-              ? voiceEventRecord["durationMilliseconds"]
-              : 0,
-        };
-      case "ended":
-        return {
-          type: "ended",
-          reason: typeof voiceEventRecord["reason"] === "string" ? voiceEventRecord["reason"] : "ended",
-        };
-      default:
-        return null;
     }
   }
 

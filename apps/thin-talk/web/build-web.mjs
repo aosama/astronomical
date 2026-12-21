@@ -91,9 +91,10 @@ async function bundleScript() {
 // of such an SDK, so the app can grow without hiding one.
 // First-party canvas tabs, visual inspection tools, sandbox guidance, and
 // usability controls (ordered timeline, voice settings, search, branching,
-// attachments, tuning, in-conversation find, shortcuts, and dictation) live
-// here; the export/Word pipeline stays in lazy-loaded export.js.
-const MAXIMUM_MINIFIED_BUNDLE_BYTES = 840 * 1024;
+// attachments, tuning, in-conversation find, shortcuts, dictation, hands-free
+// voice mode, booklet printing, and appearance themes) live here; the
+// export/Word pipeline stays in lazy-loaded export.js.
+const MAXIMUM_MINIFIED_BUNDLE_BYTES = 880 * 1024;
 const MAXIMUM_MINIFIED_STYLESHEET_BYTES = 160 * 1024;
 
 function formatTopBundleContributors(metafile, limit = 10) {

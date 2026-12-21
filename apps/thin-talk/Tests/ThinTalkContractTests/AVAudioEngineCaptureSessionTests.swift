@@ -20,6 +20,11 @@ private final class FakeManagedAudioInputEngine: ManagedAudioInputEngine, @unche
 
   private(set) var isRunning = false
   private(set) var isVoiceProcessingEnabled = false
+  private(set) var configuredPlaybackSampleRate: Double?
+  private(set) var didConfigurePlaybackBeforeVoiceProcessing = false
+  private(set) var scheduledPlaybackBuffers: [AVAudioPCMBuffer] = []
+  private(set) var stopPlaybackCallCount = 0
+  private var pendingPlaybackCompletions: [@Sendable () -> Void] = []
   private var tapHandler: (@Sendable (AVAudioPCMBuffer) -> Void)?
 
   init(sampleRate: Double = 48_000, channelCount: UInt32 = 9) {
@@ -29,6 +34,15 @@ private final class FakeManagedAudioInputEngine: ManagedAudioInputEngine, @unche
 
   var notificationObject: AnyObject {
     token
+  }
+
+  func configureAudioPlayback(sampleRate: Double) throws {
+    lock.withLock {
+      configuredPlaybackSampleRate = sampleRate
+      if !isVoiceProcessingEnabled {
+        didConfigurePlaybackBeforeVoiceProcessing = true
+      }
+    }
   }
 
   func enableVoiceProcessing() throws {
@@ -72,7 +86,49 @@ private final class FakeManagedAudioInputEngine: ManagedAudioInputEngine, @unche
     }
   }
 
+  func schedulePlaybackBuffer(
+    _ pcmBuffer: AVAudioPCMBuffer,
+    onPlayedBack: @escaping @Sendable () -> Void
+  ) -> Bool {
+    lock.withLock {
+      guard isRunning, configuredPlaybackSampleRate != nil else { return false }
+      scheduledPlaybackBuffers.append(pcmBuffer)
+      pendingPlaybackCompletions.append(onPlayedBack)
+      return true
+    }
+  }
+
+  func stopPlayback() {
+    let flushedCompletions = lock.withLock { () -> [@Sendable () -> Void] in
+      stopPlaybackCallCount += 1
+      let queued = pendingPlaybackCompletions
+      pendingPlaybackCompletions.removeAll()
+      return queued
+    }
+    // Mirror AVAudioPlayerNode.stop(), which invokes flushed buffer callbacks.
+    for completion in flushedCompletions {
+      completion()
+    }
+  }
+
+  func finishNextPlaybackBuffer() {
+    let nextCompletion = lock.withLock { () -> (@Sendable () -> Void)? in
+      guard !pendingPlaybackCompletions.isEmpty else { return nil }
+      return pendingPlaybackCompletions.removeFirst()
+    }
+    nextCompletion?()
+  }
+
   func stop() {
+    stopPlayback()
+    lock.withLock {
+      isRunning = false
+    }
+  }
+
+  /// Simulates CoreAudio halting IO on a hardware route change before posting
+  /// `.AVAudioEngineConfigurationChange` (without firing `.dataPlayedBack`).
+  func simulateHardwareRouteDrop() {
     lock.withLock {
       isRunning = false
     }
@@ -324,5 +380,54 @@ final class AVAudioEngineCaptureSessionTests: XCTestCase {
     liveEngine.channelCount = 0
     notificationCenter.post(name: .AVAudioEngineConfigurationChange, object: liveEngine.notificationObject)
     wait(for: [interruptedExpectation], timeout: 1.0)
+  }
+
+  func test_should_configure_playback_before_vpio_and_filter_flushed_and_interrupted_callbacks() throws {
+    let notificationCenter = NotificationCenter()
+    let harness = LockedEngineTestHarness()
+    let captureSession = AVAudioEngineCaptureSession(
+      makeEngine: {
+        let engine = FakeManagedAudioInputEngine(sampleRate: 48_000, channelCount: 9)
+        harness.appendEngine(engine)
+        return engine
+      },
+      notificationCenter: notificationCenter,
+      recoveryDebounceSeconds: 0.01,
+      recoveryRetrySeconds: 0.02)
+
+    let playbackInterruptedExpectation = expectation(description: "playback interrupted on route change")
+    try captureSession.start(
+      enableVoiceProcessing: true,
+      enableAudioPlayback: true,
+      onConfigurationInterrupted: { XCTFail("expected clean recovery") },
+      onPlaybackInterrupted: { playbackInterruptedExpectation.fulfill() },
+      onMono16kHzSamples: { _ in })
+
+    let engine = try XCTUnwrap(harness.firstEngine)
+    XCTAssertEqual(engine.configuredPlaybackSampleRate, 24_000)
+    XCTAssertTrue(engine.didConfigurePlaybackBeforeVoiceProcessing)
+
+    let wavData = AudioPCMPackaging.encodeMono16BitPCMToWAV(samples: [0.1, -0.1, 0.2, -0.2], sampleRate: 24_000)
+    let firstDone = expectation(description: "first buffer played back")
+    XCTAssertTrue(captureSession.enqueuePlaybackWAV(wavData) { firstDone.fulfill() })
+    XCTAssertFalse(captureSession.enqueuePlaybackWAV(Data("bad".utf8)) { XCTFail("invalid wav must not fire") })
+    engine.finishNextPlaybackBuffer()
+    wait(for: [firstDone], timeout: 1.0)
+
+    // Stopping playback must suppress completions triggered by flushed buffers.
+    XCTAssertTrue(captureSession.enqueuePlaybackWAV(wavData) {
+      XCTFail("flushed callback after stopPlayback must be ignored")
+    })
+    captureSession.stopPlayback()
+
+    // Route change mid-playback must notify onPlaybackInterrupted cleanly and
+    // ignore any flushed callbacks triggered while restarting the engine.
+    XCTAssertTrue(captureSession.enqueuePlaybackWAV(wavData) {
+      XCTFail("callback from pre-recovery buffer must be ignored")
+    })
+    engine.simulateHardwareRouteDrop()
+    notificationCenter.post(name: .AVAudioEngineConfigurationChange, object: engine.notificationObject)
+    wait(for: [playbackInterruptedExpectation], timeout: 1.0)
+    captureSession.stop()
   }
 }

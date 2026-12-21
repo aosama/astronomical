@@ -171,10 +171,11 @@ final class Mono16kHzAudioResampler: @unchecked Sendable {
     return Self.linearInterpolateFallback(monoSamples, resampleRateRatio: resampleRateRatio)
   }
 
-  private static func makeMonoInputPCMBuffer(
+  static func makeMonoFloatPCMBuffer(
     _ monoSamples: [Float],
     format: AVAudioFormat
   ) -> AVAudioPCMBuffer? {
+    guard !monoSamples.isEmpty else { return nil }
     let inputFrameCapacity = AVAudioFrameCount(monoSamples.count)
     guard let monoInputBuffer = AVAudioPCMBuffer(
       pcmFormat: format,
@@ -199,7 +200,7 @@ final class Mono16kHzAudioResampler: @unchecked Sendable {
     converter: AVAudioConverter,
     resampleRateRatio: Double
   ) -> [Float]? {
-    guard let monoInputBuffer = makeMonoInputPCMBuffer(monoSamples, format: monoSourceFormat) else {
+    guard let monoInputBuffer = makeMonoFloatPCMBuffer(monoSamples, format: monoSourceFormat) else {
       return nil
     }
     let outputFrameCapacity = AVAudioFrameCount(

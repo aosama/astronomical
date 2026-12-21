@@ -1,4 +1,5 @@
 import { speakableTextOf } from "./SpeakableText";
+import type { VoiceSpeechOutputSink } from "./NativeVoiceAudioOutput";
 import { createWebAudioContext, SpeechAudioOutput } from "./SpeechAudioOutput";
 import type { SpeechAudioCallbacks, SpeechAudioContext } from "./SpeechAudioOutput";
 import type { SpeechClient } from "./SpeechClient";
@@ -25,16 +26,22 @@ export interface StreamingSentenceSpeakerDependencies {
   readonly onSpeakingChanged: (isSpeaking: boolean) => void;
   readonly onVoiceUnavailable?: (reason: "no_voice" | "failed", message: string) => void;
   readonly createAudioContext?: () => SpeechAudioContext;
+  /** Optional native macOS playback sink sharing `AUVoiceIO`'s `AVAudioEngine`
+   * so Voice Mode speaks at full un-ducked volume when the host supports it. */
+  readonly nativeAudioOutput?: VoiceSpeechOutputSink;
 }
 
 /**
  * Streams assistant markdown deltas into sentence-level TTS requests over a
- * dedicated `SpeechAudioOutput` (separate from manual message Speak playback,
- * which silences itself during LLM generation).
+ * dedicated audio output sink (native `AVAudioEngine` downlink when the host
+ * supports it, otherwise Web Audio `SpeechAudioOutput` — separate from manual
+ * message Speak playback, which silences itself during LLM generation).
  */
 export class StreamingSentenceSpeaker {
   private readonly dependencies: StreamingSentenceSpeakerDependencies;
-  private readonly audioOutput: SpeechAudioOutput;
+  private readonly webAudioOutput: SpeechAudioOutput;
+  private readonly nativeAudioOutput: VoiceSpeechOutputSink | null;
+  private useNativePlayback = false;
   private turnGeneration = 0;
   private turnSeed = 1;
   private isSpeaking = false;
@@ -53,22 +60,38 @@ export class StreamingSentenceSpeaker {
 
   public constructor(dependencies: StreamingSentenceSpeakerDependencies) {
     this.dependencies = dependencies;
-    this.audioOutput = new SpeechAudioOutput(
+    this.webAudioOutput = new SpeechAudioOutput(
       dependencies.createAudioContext ?? createWebAudioContext,
     );
+    this.nativeAudioOutput = dependencies.nativeAudioOutput ?? null;
   }
 
   public get speaking(): boolean {
     return this.isSpeaking;
   }
 
+  /** Selects native host playback (`AVAudioEngine` downlink) when the host
+   * reports `handlesPlayback: true`, immediately suspending any Web Audio
+   * context opened during the start gesture so WebKit releases audio hardware. */
+  public setNativePlaybackEnabled(enabled: boolean): void {
+    const shouldUseNative = enabled && this.nativeAudioOutput !== null;
+    this.useNativePlayback = shouldUseNative;
+    if (shouldUseNative) {
+      this.shouldKeepAudioContextAlive = false;
+      this.webAudioOutput.silence({ keepContextRunning: false });
+    }
+  }
+
   /** Unlocks WebKit's `AudioContext` synchronously inside the user gesture
    * that starts Voice Mode and keeps it warm across hands-free turns so later
    * replies never re-suspend or lose gesture activation. */
   public wakeFromUserGesture(): boolean {
+    if (this.useNativePlayback) {
+      return true;
+    }
     try {
       this.shouldKeepAudioContextAlive = true;
-      this.audioOutput.wake(this.makeAudioCallbacks(this.turnGeneration), {
+      this.webAudioOutput.wake(this.makeAudioCallbacks(this.turnGeneration), {
         keepContextRunning: true,
       });
       return true;
@@ -96,7 +119,7 @@ export class StreamingSentenceSpeaker {
     this.resolveTurnWaiters();
     this.notifySpeaking(false);
     try {
-      this.audioOutput.wake(this.makeAudioCallbacks(this.turnGeneration), {
+      this.activeAudioOutput().wake(this.makeAudioCallbacks(this.turnGeneration), {
         keepContextRunning: this.shouldKeepAudioContextAlive,
       });
     } catch {
@@ -152,16 +175,25 @@ export class StreamingSentenceSpeaker {
     this.hasQueuedAnySpeech = false;
     this.isTurnFinished = true;
     this.isFetchingQueue = false;
-    this.audioOutput.silence({ keepContextRunning: this.shouldKeepAudioContextAlive });
+    this.activeAudioOutput().silence({ keepContextRunning: this.shouldKeepAudioContextAlive });
     this.notifySpeaking(false);
     this.resolveTurnWaiters();
   }
 
-  /** Ends the Voice Mode speaker session and suspends WebKit's `AudioContext`
+  /** Ends the Voice Mode speaker session, silencing the active playback sink
+   * (native downlink or WebKit's `AudioContext`) and resetting native routing
    * so macOS speaker hardware is released immediately on `End` or teardown. */
   public stopSession(): void {
     this.shouldKeepAudioContextAlive = false;
     this.interrupt();
+    this.useNativePlayback = false;
+  }
+
+  private activeAudioOutput(): VoiceSpeechOutputSink {
+    if (this.useNativePlayback && this.nativeAudioOutput !== null) {
+      return this.nativeAudioOutput;
+    }
+    return this.webAudioOutput;
   }
 
   private enqueueSpeakableUnits(
@@ -237,11 +269,11 @@ export class StreamingSentenceSpeaker {
           return;
         }
         this.hasQueuedAnySpeech = true;
-        this.audioOutput.enqueue(audioBytes);
+        this.activeAudioOutput().enqueue(audioBytes);
       }
       if (generation === this.turnGeneration && this.isTurnFinished) {
         if (this.hasQueuedAnySpeech) {
-          this.audioOutput.markComplete();
+          this.activeAudioOutput().markComplete();
         } else {
           this.notifySpeaking(false);
           this.resolveTurnWaiters();
@@ -369,7 +401,7 @@ export class StreamingSentenceSpeaker {
     this.pendingOpeningFragment = "";
     this.pendingSentences = [];
     this.hasQueuedAnySpeech = false;
-    this.audioOutput.silence({ keepContextRunning: this.shouldKeepAudioContextAlive });
+    this.activeAudioOutput().silence({ keepContextRunning: this.shouldKeepAudioContextAlive });
     this.notifySpeaking(false);
     this.resolveTurnWaiters();
     if (error instanceof SpeechFetchFailure && error.kind === SpeechFetchFailureKind.NO_VOICE) {

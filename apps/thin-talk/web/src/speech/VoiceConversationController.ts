@@ -1,5 +1,6 @@
 import type { ModelDownloadProgress } from "../astro/ModelDownload";
 import type { DictationStartResult, VoiceSessionEvent } from "../SessionBridge";
+import { NativeVoiceAudioOutput } from "./NativeVoiceAudioOutput";
 import { StreamingSentenceSpeaker } from "./StreamingSentenceSpeaker";
 import type { SpeechAudioContext } from "./SpeechAudioOutput";
 import type { SpeechClient } from "./SpeechClient";
@@ -29,6 +30,8 @@ export interface VoiceConversationControllerDependencies {
   readonly voiceSessionSetMuted: (muted: boolean) => Promise<void>;
   readonly voiceSessionSetAssistantSpeaking: (speaking: boolean) => Promise<void>;
   readonly voiceSessionCommitUtterance: () => Promise<void>;
+  readonly voiceSessionPlayAudio?: (audioBase64: string, generation: number) => Promise<boolean>;
+  readonly voiceSessionStopAudio?: (generation: number) => Promise<void>;
   readonly subscribeVoiceEvents: (listener: (event: VoiceSessionEvent) => void) => () => void;
   readonly sendVoiceTurn: (spokenText: string, callbacks: VoiceTurnCallbacks) => boolean;
   readonly stopChatStream: () => Promise<void>;
@@ -52,6 +55,7 @@ export class VoiceConversationController {
   private readonly dependencies: VoiceConversationControllerDependencies;
   private readonly bar: VoiceConversationBar;
   private readonly notices: VoiceModeNoticePresenter;
+  private readonly nativeAudioOutput: NativeVoiceAudioOutput | null;
   private readonly speaker: StreamingSentenceSpeaker;
   private readonly unsubscribeVoiceEvents: () => void;
   private readonly removeKeyListener: () => void;
@@ -87,10 +91,19 @@ export class VoiceConversationController {
       followDownload: dependencies.followDownload,
       openModelsPage: dependencies.openModelsPage,
     });
+    this.nativeAudioOutput =
+      dependencies.voiceSessionPlayAudio !== undefined &&
+      dependencies.voiceSessionStopAudio !== undefined
+        ? new NativeVoiceAudioOutput({
+            playAudio: dependencies.voiceSessionPlayAudio,
+            stopAudio: dependencies.voiceSessionStopAudio,
+          })
+        : null;
     this.speaker = new StreamingSentenceSpeaker({
       speechClient: dependencies.speechClient,
       getVoiceChoice: dependencies.getVoiceChoice,
       createAudioContext: dependencies.createAudioContext,
+      nativeAudioOutput: this.nativeAudioOutput ?? undefined,
       onSpeakingChanged: (isSpeaking) => this.handleSpeakingChanged(isSpeaking),
       onVoiceUnavailable: (reason, message) => this.handleSpeakerUnavailable(reason, message),
     });
@@ -338,6 +351,7 @@ export class VoiceConversationController {
       return;
     }
 
+    this.speaker.setNativePlaybackEnabled(startOutcome.handlesPlayback === true);
     this.phase = "listening";
     this.render();
   }
@@ -392,6 +406,12 @@ export class VoiceConversationController {
         if (!this.isMuted && event.audioBase64.length > 0) {
           void this.runVoiceTurn(event.audioBase64, this.sessionGeneration);
         }
+        return;
+      case "speechAudioFinished":
+        this.nativeAudioOutput?.handlePieceFinished(event.generation);
+        return;
+      case "speechAudioInterrupted":
+        this.nativeAudioOutput?.handlePlaybackInterrupted(event.generation);
         return;
     }
   }

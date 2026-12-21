@@ -8,6 +8,8 @@ public enum VoiceSessionBridgeEvent: Equatable, Sendable, Encodable {
   case speechStarted
   case bargeIn
   case utterance(audioBase64: String, mimeType: String, durationMilliseconds: Int)
+  case speechAudioFinished(generation: Int)
+  case speechAudioInterrupted(generation: Int)
   case ended(reason: String)
 
   private enum CodingKeys: String, CodingKey {
@@ -16,6 +18,7 @@ public enum VoiceSessionBridgeEvent: Equatable, Sendable, Encodable {
     case audioBase64
     case mimeType
     case durationMilliseconds
+    case generation
     case reason
   }
 
@@ -34,6 +37,12 @@ public enum VoiceSessionBridgeEvent: Equatable, Sendable, Encodable {
       try container.encode(audioBase64, forKey: .audioBase64)
       try container.encode(mimeType, forKey: .mimeType)
       try container.encode(durationMilliseconds, forKey: .durationMilliseconds)
+    case .speechAudioFinished(let generation):
+      try container.encode("speechAudioFinished", forKey: .type)
+      try container.encode(generation, forKey: .generation)
+    case .speechAudioInterrupted(let generation):
+      try container.encode("speechAudioInterrupted", forKey: .type)
+      try container.encode(generation, forKey: .generation)
     case .ended(let reason):
       try container.encode("ended", forKey: .type)
       try container.encode(reason, forKey: .reason)
@@ -128,10 +137,11 @@ public enum VoiceSessionStopNotification: Equatable, Sendable {
   }
 }
 
-/// Owns a continuous hands-free Speech-to-Speech microphone session with
-/// hardware AEC (falling back cleanly on unsupported devices), adaptive VAD,
-/// 20 Hz level throttling, barge-in detection, and serialized off-main-actor
-/// 16 kHz WAV packaging.
+/// Owns a continuous hands-free Speech-to-Speech session with hardware AEC
+/// (falling back cleanly on unsupported devices), adaptive VAD, 20 Hz level
+/// throttling, barge-in detection with immediate downlink cutoff, full-volume
+/// native TTS downlink playback on the same `AVAudioEngine`, and serialized
+/// off-main-actor 16 kHz WAV packaging.
 @MainActor
 public final class VoiceConversationSession {
   public static let defaultLevelThrottleSeconds: TimeInterval = 0.05
@@ -152,6 +162,8 @@ public final class VoiceConversationSession {
   private var activeEventHandler: (@MainActor (VoiceSessionBridgeEvent) -> Void)?
   private var sessionAttemptID: UInt64 = 0
   private var activeMuteGeneration: UInt64 = 0
+  private var activePlaybackGeneration: Int = 0
+  private var rejectedPlaybackGeneration: Int = 0
 
   public private(set) var isActive = false
 
@@ -211,6 +223,8 @@ public final class VoiceConversationSession {
     let handlerToNotify = (isActive && endedReason != nil) ? activeEventHandler : nil
     sessionAttemptID &+= 1
     activeMuteGeneration = 0
+    activePlaybackGeneration = 0
+    rejectedPlaybackGeneration = 0
     activeCaptureSession?.stop()
     activeCaptureSession = nil
     activeDetectorState = nil
@@ -233,6 +247,44 @@ public final class VoiceConversationSession {
     activeDetectorState?.setAssistantSpeaking(isSpeaking)
   }
 
+  /// Schedules one synthesized TTS WAV piece onto the active Voice Mode
+  /// `AVAudioEngine` downlink so playback runs at full volume inside `AUVoiceIO`
+  /// without macOS "other audio" ducking and feeds hardware AEC directly.
+  public func enqueueSpeechAudio(audioBase64: String, generation: Int) -> Bool {
+    guard isActive,
+          generation >= activePlaybackGeneration,
+          generation > rejectedPlaybackGeneration,
+          let captureSession = activeCaptureSession,
+          let wavData = Data(base64Encoded: audioBase64),
+          !wavData.isEmpty
+    else {
+      return false
+    }
+    activePlaybackGeneration = generation
+    let attemptID = sessionAttemptID
+    return captureSession.enqueuePlaybackWAV(wavData) { [weak self] in
+      DispatchQueue.main.async {
+        MainActor.assumeIsolated {
+          guard let self,
+                self.isActive,
+                attemptID == self.sessionAttemptID,
+                generation == self.activePlaybackGeneration
+          else {
+            return
+          }
+          self.activeEventHandler?(.speechAudioFinished(generation: generation))
+        }
+      }
+    }
+  }
+
+  /// Stops native assistant TTS playback immediately (barge-in or turn reset).
+  public func stopSpeechAudio(generation: Int) {
+    guard generation >= activePlaybackGeneration else { return }
+    activePlaybackGeneration = generation
+    activeCaptureSession?.stopPlayback()
+  }
+
   /// Flushes an in-progress utterance immediately (`Send now`), packaging WAV off-main-actor.
   public func commitCurrentUtterance() {
     guard isActive, let detectorState = activeDetectorState else { return }
@@ -253,11 +305,20 @@ public final class VoiceConversationSession {
     do {
       try captureSession.start(
         enableVoiceProcessing: true,
+        enableAudioPlayback: true,
         onConfigurationInterrupted: { [weak self] in
           DispatchQueue.main.async {
             MainActor.assumeIsolated {
               guard let self, self.isActive, attemptID == self.sessionAttemptID else { return }
               self.stopSession(notification: .userNotice(Self.audioInputDisconnectedNotice))
+            }
+          }
+        },
+        onPlaybackInterrupted: { [weak self] in
+          DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+              guard let self, self.isActive, attemptID == self.sessionAttemptID else { return }
+              self.activeEventHandler?(.speechAudioInterrupted(generation: self.activePlaybackGeneration))
             }
           }
         }
@@ -302,6 +363,11 @@ public final class VoiceConversationSession {
       case .speechStarted:
         eventHandler(.speechStarted)
       case .bargeInDetected:
+        // Cut off native downlink audio immediately on barge-in without waiting
+        // for the web round-trip, and reject any in-flight pieces from the cut
+        // generation so a racing bridge message cannot restart stopped speech.
+        rejectedPlaybackGeneration = max(rejectedPlaybackGeneration, activePlaybackGeneration)
+        activeCaptureSession?.stopPlayback()
         eventHandler(.bargeIn)
       case .utteranceCommitted(let samples):
         packageAndDeliverUtterance(samples, attemptID: attemptID, muteGeneration: muteGeneration)
