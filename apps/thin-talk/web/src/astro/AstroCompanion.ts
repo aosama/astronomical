@@ -13,6 +13,7 @@ import type { AppearanceSettingsHost } from "./SettingsAppearance";
 import type { VoiceSettingsHost } from "./SettingsVoice";
 import { AstroComposerChrome } from "./AstroComposerChrome";
 import { TranscriptPersona } from "../TranscriptPersona";
+import type { DeskMode } from "../DeskMode";
 
 /**
  * Astro's place in Thin Talk: loads what Astro remembers, opens the
@@ -216,6 +217,16 @@ export class AstroCompanion {
    * (such as preferences finishing initial load while Settings is open). */
   public refreshSettings(): void {
     this.settings.refresh();
+  }
+
+  /** Updates Astro's home ideas and prompt when the active Desk Mode changes. */
+  public setDeskMode(deskMode: DeskMode): void {
+    this.home.setDeskMode(deskMode);
+  }
+
+  /** Places a suggested follow-up prompt into the composer field and focuses it. */
+  public fillStarterPrompt(prompt: string): void {
+    this.prepareMessage(prompt);
   }
 
   private makeSettings(

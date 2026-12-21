@@ -8,7 +8,7 @@ import { parseValidTimestamp } from "./MessageTimestamp";
 import { replyMetricsFromPlain, replyMetricsToPlain } from "./ReplyMetrics";
 import { DEFAULT_CONVERSATION_TUNING, tuningFromPlain } from "./ConversationTuning";
 import type { ConversationTuning } from "./ConversationTuning";
-import { dominantSkill } from "./ConversationSkill";
+import { ConversationSkill, dominantSkill } from "./ConversationSkill";
 import { CanvasDocument } from "./documents/CanvasDocument";
 
 /** The schema version this client writes. Bump when the document shape changes.
@@ -120,16 +120,35 @@ export class SessionDocument {
     return persistable;
   }
 
-  /** Derives the session title from the first user message, trimmed to a
-   * readable length so the sidebar stays scannable. */
+  /** Conversational lead-ins stripped from auto-derived sidebar titles when
+   * substantial content follows, so the sidebar reads like a clean notebook
+   * instead of repeating "can you create a...". */
+  private static readonly AUTO_TITLE_LEAD_IN_PATTERN =
+    /^(?:(?:hey|hi)\s+astro[,!]?\s+|(?:can|could|would)\s+you\s+(?:please\s+)?(?:help\s+me\s+)?|please\s+(?:help\s+me\s+)?|help\s+me\s+|i\s+(?:want|need)\s+you\s+to\s+)/i;
+
+  /** Derives a scannable notebook title from the first user message. */
   public static titleFromFirstUserMessage(messages: ChatMessage[]): string {
     const firstUserMessage = messages.find((message) => message.role === ChatRole.USER);
     const source = firstUserMessage ? firstUserMessage.content : "";
     const collapsed = source.replace(/\s+/g, " ").trim();
-    if (collapsed.length <= MAX_TITLE_LENGTH) {
-      return collapsed;
+    const cleaned = SessionDocument.cleanAutoTitle(collapsed);
+    if (cleaned.length <= MAX_TITLE_LENGTH) {
+      return cleaned;
     }
-    return `${collapsed.slice(0, MAX_TITLE_LENGTH)}…`;
+    return `${cleaned.slice(0, MAX_TITLE_LENGTH)}…`;
+  }
+
+  private static cleanAutoTitle(collapsed: string): string {
+    if (collapsed.length === 0) {
+      return "";
+    }
+    const stripped = collapsed.replace(SessionDocument.AUTO_TITLE_LEAD_IN_PATTERN, "").trim();
+    const candidate = stripped.length >= 6 ? stripped : collapsed;
+    const firstCharacter = Array.from(candidate)[0];
+    if (firstCharacter !== undefined && firstCharacter === firstCharacter.toLowerCase() && firstCharacter !== firstCharacter.toUpperCase()) {
+      return firstCharacter.toUpperCase() + candidate.slice(firstCharacter.length);
+    }
+    return candidate;
   }
 
   public toPlain(): unknown {
@@ -188,6 +207,9 @@ export class SessionDocument {
   }
 
   private mainSkill(): string {
+    if (this.documents.length > 0) {
+      return ConversationSkill.DOCUMENT;
+    }
     const answers = this.messages
       .filter((message) => message.role === ChatRole.ASSISTANT)
       .map((message) => ({ markdown: message.content, toolNames: message.toolSteps.map((toolStep) => toolStep.toolName) }));

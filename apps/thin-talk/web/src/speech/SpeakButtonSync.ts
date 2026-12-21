@@ -26,7 +26,10 @@ export function applySpeechToButtons(
     const isActiveReply = speechState !== null && speechState.messageID === buttonMessageID;
     const phase = isActiveReply ? speechState.phase : SpeakPhase.RESTING;
     speakButton.dataset.speakPhase = phase;
-    speakButton.textContent = SPEAK_LABELS[phase];
+    speakButton.textContent =
+      phase === SpeakPhase.RESTING && speakButton.dataset.restingLabel
+        ? speakButton.dataset.restingLabel
+        : SPEAK_LABELS[phase];
     speakButton.disabled = isGenerating && phase === SpeakPhase.RESTING;
     const pieceCount = isActiveReply ? (speechState.pieceCount ?? 0) : 0;
     const pieceIndex = isActiveReply ? (speechState.currentPieceIndex ?? 0) : 0;

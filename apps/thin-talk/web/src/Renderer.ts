@@ -20,6 +20,13 @@ import { AstroMessageChrome } from "./astro/AstroMessageChrome";
 import { hasSpeakableText } from "./speech/SpeakableText";
 import { formatMessageFullTimestamp, formatMessageTimestamp } from "./MessageTimestamp";
 import { formatReplyMetrics } from "./ReplyMetrics";
+import { DEFAULT_DESK_MODE } from "./DeskMode";
+import type { DeskMode } from "./DeskMode";
+import {
+  PRINT_BOOKLET_ACTION,
+  readingCornerFollowUpChipsHtml,
+  summarizeToolSteps,
+} from "./CraftRibbon";
 
 /** The `data-action` of a code block's Copy button, read by the transcript. */
 export const COPY_CODE_ACTION = "copy-code";
@@ -102,6 +109,7 @@ export class Renderer {
   private readonly math: MathPipeline;
   private readonly diagrams: DiagramPipeline;
   private persona = TranscriptPersona.classic();
+  private deskMode: DeskMode = DEFAULT_DESK_MODE;
   private chrome: MessageChrome;
 
   public constructor(init: {
@@ -129,6 +137,16 @@ export class Renderer {
     return this.persona;
   }
 
+  /** Switches tool presentation between Studio's inline rows and Everyday /
+   * Reading Corner's humanized craft summary ribbon. */
+  public setDeskMode(deskMode: DeskMode): void {
+    this.deskMode = deskMode;
+  }
+
+  public get currentDeskMode(): DeskMode {
+    return this.deskMode;
+  }
+
   public messageHtml(message: TranscriptMessage): string {
     const attachments = this.attachmentStripHtml(message.attachments);
     if (message.role === ChatRole.USER) {
@@ -150,7 +168,10 @@ export class Renderer {
       this.timelineHtml(message) +
       attachments +
       `</div>` +
-      this.actionsHtml(message)
+      this.actionsHtml(message) +
+      (this.deskMode === "reading-corner"
+        ? readingCornerFollowUpChipsHtml(message, SPEAK_ANSWER_ACTION, (text) => this.trust.escapeHtml(text))
+        : "")
     );
   }
 
@@ -247,12 +268,22 @@ export class Renderer {
    * every turn has had; later runs add their position. */
   private toolGroupHtml(messageID: string, toolGroupOrdinal: number, toolSteps: readonly ToolStep[]): string {
     const groupIdentifier = toolGroupOrdinal === 0 ? `tool-steps:${messageID}` : `tool-steps:${messageID}:${toolGroupOrdinal}`;
+    const escapedGroupID = this.trust.escapeHtml(groupIdentifier);
     const toolStepRows = toolSteps.map((toolStep) => this.toolStepHtml(messageID, toolStep)).join("");
-    return (
-      `<div class="tool-steps" data-testid="${this.trust.escapeHtml(groupIdentifier)}">${toolStepRows}</div>` +
-      this.documentCardsHtml(toolSteps) +
-      this.generatedImagesHtml(toolSteps)
-    );
+    const stepsMarkup = `<div class="tool-steps" data-testid="${escapedGroupID}">${toolStepRows}</div>`;
+    const assistantName = this.persona.helperName ?? (this.persona.isAstroShown ? "Astro" : "Assistant");
+    const groupedMarkup =
+      this.deskMode === "studio"
+        ? stepsMarkup
+        : `<details class="craft-ribbon" id="craft-ribbon:${escapedGroupID}" data-testid="craft-ribbon:${escapedGroupID}">` +
+          `<summary class="craft-ribbon__summary">` +
+          `<span class="craft-ribbon__dot" aria-hidden="true"></span>` +
+          `<span class="craft-ribbon__text">${this.trust.escapeHtml(summarizeToolSteps(toolSteps, assistantName))}</span>` +
+          `<span class="craft-ribbon__toggle">Details</span>` +
+          `</summary>` +
+          stepsMarkup +
+          `</details>`;
+    return groupedMarkup + this.documentCardsHtml(toolSteps) + this.generatedImagesHtml(toolSteps);
   }
 
   /** Clickable cards for canvas documents these calls created or updated,
@@ -270,11 +301,14 @@ export class Renderer {
     const escapedCallID = this.trust.escapeHtml(toolStep.toolCallID);
     const subtitle = toolStep.toolName === "update_document" ? "Updated document" : "Document";
     return (
+      `<div class="document-card-row">` +
       `<button type="button" class="document-card" data-action="${OPEN_DOCUMENT_ACTION}" data-document-id="${escapedID}" data-testid="document-card:${escapedCallID}">` +
       `<span class="document-card__icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5"/><path d="M9 13h6M9 17h4"/></svg></span>` +
       `<span class="document-card__text"><span class="document-card__title">${escapedTitle}</span><span class="document-card__subtitle">${subtitle}</span></span>` +
       `<span class="document-card__open">Open</span>` +
-      `</button>`
+      `</button>` +
+      `<button type="button" class="document-card__booklet" data-action="${PRINT_BOOKLET_ACTION}" data-document-id="${escapedID}" data-testid="document-card-booklet:${escapedCallID}" aria-label="Print Booklet for ${escapedTitle}">Print Booklet…</button>` +
+      `</div>`
     );
   }
 

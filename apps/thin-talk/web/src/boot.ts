@@ -310,6 +310,19 @@ export function bootChatClient(): AppShell {
         documentStore.openDocument(action.detail);
         return;
       }
+      if (action.kind === "printBooklet") {
+        const targetDocument = documentStore.snapshot().documents.find((canvasDoc) => canvasDoc.id === action.detail);
+        if (targetDocument !== undefined) {
+          documentStore.openDocument(targetDocument.id);
+          const kindLabel = targetDocument.kind === "code" ? "Code" : "Markdown";
+          void exportLauncher.openDocumentBooklet(targetDocument.title, exportableBodyFor(targetDocument), kindLabel);
+        }
+        return;
+      }
+      if (action.kind === "starterPrompt") {
+        astro.fillStarterPrompt(action.detail);
+        return;
+      }
       if (action.kind === "saveImage" || action.kind === "copyImage") {
         host.postAction(action.kind === "saveImage" ? "saveGeneratedImage" : "copyGeneratedImage", "", action.detail);
         return;
@@ -599,6 +612,7 @@ export function bootChatClient(): AppShell {
     if (publishedState.styleTheme !== lastAppliedStyleTheme || publishedState.deskMode !== lastAppliedDeskMode) {
       lastAppliedStyleTheme = publishedState.styleTheme;
       lastAppliedDeskMode = publishedState.deskMode;
+      astro.setDeskMode(publishedState.deskMode);
       astro.refreshSettings();
     }
     const isStreamingNow = publishedState.composer.isStreaming;

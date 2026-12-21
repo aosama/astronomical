@@ -10,6 +10,7 @@ import {
   SPEAK_ANSWER_ACTION,
 } from "./Renderer";
 import { STOP_SPEAK_ACTION } from "./speech/SpeakButtonSync";
+import { PRINT_BOOKLET_ACTION, STARTER_PROMPT_ACTION } from "./CraftRibbon";
 import { TranscriptAction } from "./TranscriptAction";
 
 /** Long enough to read, short enough that a second copy is not held up. */
@@ -84,10 +85,21 @@ function dispatchActionButton(actionButton: Element, handlers: TranscriptClickHa
     handlers.onEditMessage(messageID);
   } else if (kind === BRANCH_PREV_ACTION || kind === BRANCH_NEXT_ACTION) {
     handlers.onAction(new TranscriptAction({ kind: "switchAlternate", messageID, detail: kind === BRANCH_PREV_ACTION ? "-1" : "1" }));
-  } else if (kind === OPEN_DOCUMENT_ACTION) {
+  } else if (kind === OPEN_DOCUMENT_ACTION || kind === PRINT_BOOKLET_ACTION) {
     const documentID = actionButton.getAttribute("data-document-id") ?? "";
     if (documentID.length > 0) {
-      handlers.onAction(new TranscriptAction({ kind: "openDocument", messageID: "", detail: documentID }));
+      handlers.onAction(
+        new TranscriptAction({
+          kind: kind === PRINT_BOOKLET_ACTION ? "printBooklet" : "openDocument",
+          messageID: "",
+          detail: documentID,
+        }),
+      );
+    }
+  } else if (kind === STARTER_PROMPT_ACTION) {
+    const prompt = actionButton.getAttribute("data-prompt") ?? "";
+    if (prompt.length > 0) {
+      handlers.onAction(new TranscriptAction({ kind: "starterPrompt", messageID: "", detail: prompt }));
     }
   } else if (kind === COPY_CODE_ACTION) {
     const copiedCode = actionButton.closest(".code-block")?.querySelector("pre > code")?.textContent ?? "";

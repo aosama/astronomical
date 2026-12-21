@@ -8,6 +8,8 @@ export type TranscriptActionKind =
   | "speakAnswer"
   | "stopSpeakAnswer"
   | "openDocument"
+  | "printBooklet"
+  | "starterPrompt"
   | "editMessage"
   | "switchAlternate";
 

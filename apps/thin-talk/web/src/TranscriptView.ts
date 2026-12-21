@@ -6,6 +6,7 @@ import { ChatMessageState } from "./ChatMessageState";
 import { InlineMessageEditor } from "./InlineMessageEditor";
 import { ReasoningDisclosureTracker } from "./ReasoningDisclosureTracker";
 import type { TranscriptPersona } from "./TranscriptPersona";
+import type { DeskMode } from "./DeskMode";
 import { applySpeechToButtons } from "./speech/SpeakButtonSync";
 import type { SpeechState } from "./speech/SpeechState";
 import { isWithinFollowThreshold, preferredScrollBehavior } from "./JumpToLatestButton";
@@ -175,6 +176,18 @@ export class TranscriptView {
     }
   }
 
+  /** Switches tool presentation between Studio's inline rows and Everyday /
+   * Reading Corner's craft ribbons, repainting rendered messages once. */
+  public setDeskMode(deskMode: DeskMode): void {
+    if (this.renderer.currentDeskMode === deskMode) {
+      return;
+    }
+    this.renderer.setDeskMode(deskMode);
+    if (this.latestSnapshot !== null) {
+      this.render(this.latestSnapshot);
+    }
+  }
+
   private markLatestAssistantMessage(snapshot: TranscriptSnapshot): void {
     const assistantMessages = snapshot.messages.filter((message) => message.role === ChatRole.ASSISTANT);
     const newestAssistantMessage = assistantMessages[assistantMessages.length - 1];
@@ -219,6 +232,7 @@ export class TranscriptView {
   private messageSignature(message: TranscriptMessage): string {
     return JSON.stringify([
       this.renderer.currentPersona.signature(),
+      this.renderer.currentDeskMode,
       message.role,
       message.markdown,
       message.reasoning,
@@ -574,10 +588,14 @@ export class TranscriptView {
     }
   }
 
-  /** A tool-step row arrives collapsed from the template on every patch; the
-   * reader's expand or collapse is carried over so it survives streaming. */
+  /** Tool-step and craft-ribbon disclosures arrive collapsed from the template
+   * on every patch; the reader's expand or collapse survives streaming. */
   private static keepToolStepOpenState(fromElement: Element, toElement: Element): void {
-    if (fromElement instanceof HTMLDetailsElement && toElement instanceof HTMLDetailsElement && fromElement.classList.contains("tool-step")) {
+    if (
+      fromElement instanceof HTMLDetailsElement &&
+      toElement instanceof HTMLDetailsElement &&
+      (fromElement.classList.contains("tool-step") || fromElement.classList.contains("craft-ribbon"))
+    ) {
       toElement.open = fromElement.open;
     }
   }

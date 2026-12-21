@@ -1,6 +1,5 @@
 @import "./tokens.css";
 @import "./themes.css";
-@import "./desk-modes.css";
 @import "./layout.css";
 @import "./sidebar.css";
 @import "./transcript.css";
@@ -19,3 +18,4 @@
 @import "./settings.css";
 @import "./astro-conversation.css";
 @import "./model-update-dialog.css";
+@import "./desk-modes.css";

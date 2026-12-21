@@ -1,8 +1,10 @@
 import { makeElement } from "./AstroDom";
 import type { AstroLibrary } from "./AstroLibrary";
-import { AstroMoment, HomeIdeaKind, astroLine, homeIdeasFor } from "./AstroLines";
+import { AstroMoment, HomeIdeaKind, astroLine, homeIdeasForDeskMode, homePromptForDeskMode } from "./AstroLines";
 import type { HomeIdea } from "./AstroLines";
 import type { AstroProfile } from "./AstroProfile";
+import { DEFAULT_DESK_MODE } from "../DeskMode";
+import type { DeskMode } from "../DeskMode";
 import { ChatModelDownloadPanel } from "./ChatModelDownloadPanel";
 import { ImageModelOffer } from "./ImageModelOffer";
 import { SkillCardKind } from "./SkillCard";
@@ -56,6 +58,8 @@ export class AstroHomeView {
   private readonly ideas: HTMLElement;
   private readonly followUp: HTMLElement;
   private profile: AstroProfile | null = null;
+  private deskMode: DeskMode = DEFAULT_DESK_MODE;
+  private isShowingHelper = false;
   /** The download panel in the follow-up area, stopped when it is replaced. */
   private followUpPanel: { dispose(): void } | null = null;
 
@@ -70,6 +74,7 @@ export class AstroHomeView {
     this.home.hidden = true;
     this.greeting = makeElement(this.document, "h1", "astro-home__greeting");
     this.prompt = makeElement(this.document, "p", "astro-home__prompt");
+    this.prompt.dataset.testid = "astro-home-prompt";
     this.ideas = makeElement(this.document, "div", "astro-home__ideas");
     this.ideas.setAttribute("role", "group");
     this.ideas.setAttribute("aria-label", "Ideas to try");
@@ -82,14 +87,26 @@ export class AstroHomeView {
     this.belowComposer.hidden = true;
   }
 
+  public setDeskMode(deskMode: DeskMode): void {
+    if (deskMode === this.deskMode) {
+      return;
+    }
+    this.deskMode = deskMode;
+    if (this.profile !== null && !this.home.hidden && !this.isShowingHelper) {
+      this.prompt.textContent = homePromptForDeskMode(this.deskMode);
+      this.renderIdeas(homeIdeasForDeskMode(this.deskMode, new Date()));
+    }
+  }
+
   public show(profile: AstroProfile): void {
     this.profile = profile;
+    this.isShowingHelper = false;
     this.emptyState.classList.add("empty-state--astro");
     this.home.hidden = false;
     this.belowComposer.hidden = false;
     this.greeting.textContent = astroLine(AstroMoment.HOME_GREETING, profile.nickname);
-    this.prompt.textContent = astroLine(AstroMoment.HOME_PROMPT, profile.nickname);
-    this.renderIdeas(homeIdeasFor(new Date()));
+    this.prompt.textContent = homePromptForDeskMode(this.deskMode);
+    this.renderIdeas(homeIdeasForDeskMode(this.deskMode, new Date()));
     this.replaceFollowUp(null);
     void this.offerChatModelIfMissing(profile);
   }
@@ -98,6 +115,7 @@ export class AstroHomeView {
    * is and offers the things people most often need help with. */
   public showHelper(profile: AstroProfile, helperName: string): void {
     this.profile = profile;
+    this.isShowingHelper = true;
     this.emptyState.classList.add("empty-state--astro");
     this.home.hidden = false;
     this.belowComposer.hidden = false;
@@ -110,6 +128,7 @@ export class AstroHomeView {
 
   public hide(): void {
     this.profile = null;
+    this.isShowingHelper = false;
     this.replaceFollowUp(null);
     this.emptyState.classList.remove("empty-state--astro");
     this.home.hidden = true;
@@ -128,14 +147,15 @@ export class AstroHomeView {
   }
 
   private renderIdeas(ideas: readonly HomeIdea[]): void {
-    this.ideas.replaceChildren(...ideas.map((idea) => this.ideaChip(idea)));
+    this.ideas.replaceChildren(...ideas.map((idea, ideaIndex) => this.ideaChip(idea, ideaIndex)));
   }
 
   /** A quiet chip: the kind's glyph in the secondary ink, then the request in
    * plain words. The glyph path is a fixed constant from SkillGlyphs, never
    * model or user text, and the words go in through textContent. */
-  private ideaChip(idea: HomeIdea): HTMLButtonElement {
-    const testID = `${ID_PREFIX}-idea-${idea.kind}`;
+  private ideaChip(idea: HomeIdea, ideaIndex: number): HTMLButtonElement {
+    const usesIndexedTestID = !this.isShowingHelper && this.deskMode !== "studio";
+    const testID = usesIndexedTestID ? `${ID_PREFIX}-idea-${idea.kind}-${ideaIndex}` : `${ID_PREFIX}-idea-${idea.kind}`;
     const chip = makeElement(this.document, "button", "astro-idea");
     chip.type = "button";
     chip.id = testID;

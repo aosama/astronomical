@@ -63,6 +63,7 @@ export class AppShell {
   private render(state: ChatSurfaceState): void {
     applyStyleTheme(document.documentElement, state.styleTheme);
     applyDeskMode(document.documentElement, state.deskMode);
+    this.transcript.setDeskMode(state.deskMode);
     this.sidebarResizer.applyWidth(state.sidebarWidthPixels);
     this.documentPaneResizer?.applyWidth(state.documentPaneWidthPixels);
     this.transcript.render(state.transcript);
