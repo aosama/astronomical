@@ -328,6 +328,10 @@ async fn start_daemon_surfaces(
     .map_err(DaemonError::StartDaemonIpc)?;
     let prewarm_shutdown_receiver = shutdown_controller.subscribe();
     let model_updates_shutdown_receiver = shutdown_controller.subscribe();
+    let managed_models_directory = library_download_coordinator
+        .models_directory()
+        .to_path_buf();
+    let model_update_discovery_refresh = library_download_coordinator.discovery_refresh();
     let application = build_application_with_full_control_and_library_download(
         ProductionLibraryApplicationServices {
             worker_handle: worker_handle.clone(),
@@ -350,6 +354,8 @@ async fn start_daemon_surfaces(
         neural_engine_prewarm_wakeup,
         prewarm_shutdown_receiver,
         download_catalog,
+        managed_models_directory,
+        model_update_discovery_refresh,
         model_update_store,
         model_update_hub,
         model_updates_shutdown_receiver,
@@ -364,6 +370,8 @@ struct BackgroundUpkeepContext<'a> {
     neural_engine_prewarm_wakeup: Arc<tokio::sync::Notify>,
     prewarm_shutdown_receiver: tokio::sync::watch::Receiver<bool>,
     download_catalog: Arc<DownloadCatalog>,
+    managed_models_directory: PathBuf,
+    model_update_discovery_refresh: Arc<dyn astronomical_daemon::DownloadPublicationRefresh>,
     model_update_store: astronomical_daemon::ModelUpdateStore,
     model_update_hub: astronomical_daemon::HuggingFaceHub,
     model_updates_shutdown_receiver: tokio::sync::watch::Receiver<bool>,
@@ -390,6 +398,8 @@ fn spawn_background_upkeep_tasks(upkeep: BackgroundUpkeepContext<'_>) {
         astronomical_daemon::ModelUpdateCheckTarget {
             download_catalog: upkeep.download_catalog,
             reloadable_config: Arc::clone(upkeep.reloadable_config),
+            managed_models_directory: Some(upkeep.managed_models_directory),
+            discovery_refresh: Some(upkeep.model_update_discovery_refresh),
             hub: upkeep.model_update_hub,
             update_store: upkeep.model_update_store,
             wakeup_notify: Arc::new(tokio::sync::Notify::new()),

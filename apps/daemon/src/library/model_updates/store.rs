@@ -12,6 +12,7 @@ use serde::Serialize;
 
 use super::reminder_store::{
     DeferredModelUpdateRecord, MODEL_UPDATE_REMINDER_COOLDOWN_MILLIS, ModelUpdateReminderStore,
+    SupersededCatalogRecord,
 };
 use crate::library::catalog::catalog_copy_match::{find_discovered_copy, find_exact_copy};
 use crate::library::{
@@ -76,6 +77,10 @@ pub struct StatusModelUpdateSummary {
 struct ModelUpdateMemoryState {
     remote_revisions: BTreeMap<String, VerifiedRemoteRevision>,
     deferred_reminders: BTreeMap<String, DeferredModelUpdateRecord>,
+    superseded_catalog: BTreeMap<String, SupersededCatalogRecord>,
+    /// Unprovenanced folders inside the managed models directory whose files
+    /// were verified against the target Hugging Face manifest and found stale.
+    unprovenanced_managed_mismatches: BTreeMap<String, String>,
     last_checked_at_unix_millis: Option<u64>,
 }
 
@@ -105,10 +110,11 @@ impl ModelUpdateStore {
     #[must_use]
     pub fn in_state_directory(state_directory: &Path) -> Self {
         let reminder_store = ModelUpdateReminderStore::in_state_directory(state_directory);
-        let deferred_reminders = reminder_store.load();
+        let loaded_state = reminder_store.load_state();
         Self {
             memory_state: Arc::new(RwLock::new(ModelUpdateMemoryState {
-                deferred_reminders,
+                deferred_reminders: loaded_state.deferred,
+                superseded_catalog: loaded_state.superseded_catalog,
                 ..ModelUpdateMemoryState::default()
             })),
             reminder_store: Some(reminder_store),
@@ -195,6 +201,91 @@ impl ModelUpdateStore {
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         state.deferred_reminders.remove(huggingface_id);
+    }
+
+    pub fn record_unprovenanced_managed_mismatch(
+        &self,
+        huggingface_id: &str,
+        target_revision: &str,
+    ) {
+        if !is_valid_immutable_revision(target_revision) {
+            return;
+        }
+        let mut state = self
+            .memory_state
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state
+            .unprovenanced_managed_mismatches
+            .insert(huggingface_id.to_owned(), target_revision.to_owned());
+    }
+
+    pub fn clear_unprovenanced_managed_mismatch(&self, huggingface_id: &str) {
+        let mut state = self
+            .memory_state
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state
+            .unprovenanced_managed_mismatches
+            .remove(huggingface_id);
+    }
+
+    /// Persists that `installed_revision` supersedes `catalog_revision` so
+    /// restarting after a Hugging Face update never offers to downgrade back
+    /// to an older catalog pin.
+    pub fn record_installed_remote_revision(
+        &self,
+        huggingface_id: &str,
+        installed_revision: &str,
+        catalog_revision: &str,
+    ) {
+        if !is_valid_immutable_revision(installed_revision)
+            || !is_valid_immutable_revision(catalog_revision)
+        {
+            return;
+        }
+        if let Some(reminder_store) = &self.reminder_store {
+            let _ = reminder_store.record_superseded_catalog(
+                huggingface_id,
+                installed_revision,
+                catalog_revision,
+            );
+        }
+        let mut state = self
+            .memory_state
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if installed_revision == catalog_revision {
+            state.superseded_catalog.remove(huggingface_id);
+        } else {
+            state.superseded_catalog.insert(
+                huggingface_id.to_owned(),
+                SupersededCatalogRecord {
+                    installed_revision: installed_revision.to_owned(),
+                    superseded_catalog_revision: catalog_revision.to_owned(),
+                },
+            );
+        }
+    }
+
+    /// Cleans up temporary update state once `published_revision` is installed
+    /// or adopted, and records catalog supersession when the published commit
+    /// came from Hugging Face ahead of the bundled catalog pin.
+    pub fn clear_after_publication(
+        &self,
+        huggingface_id: &str,
+        published_revision: &str,
+        catalog_revision: Option<&str>,
+    ) {
+        self.clear_deferral(huggingface_id);
+        self.clear_unprovenanced_managed_mismatch(huggingface_id);
+        if let Some(catalog_revision) = catalog_revision {
+            self.record_installed_remote_revision(
+                huggingface_id,
+                published_revision,
+                catalog_revision,
+            );
+        }
     }
 
     /// Computes every installed catalog model whose active on-disk copy is
@@ -317,6 +408,17 @@ fn project_model_update(
     if installed_copy.revision == available_revision {
         return None;
     }
+    if source == ModelUpdateSource::Catalog
+        && state
+            .superseded_catalog
+            .get(huggingface_id)
+            .is_some_and(|record| {
+                record.installed_revision == installed_copy.revision
+                    && record.superseded_catalog_revision == catalog_entry.revision()
+            })
+    {
+        return None;
+    }
 
     let replaces_existing_in_place = is_inside_managed_models_directory(
         &installed_copy.model_directory,
@@ -324,11 +426,20 @@ fn project_model_update(
         huggingface_id,
     );
     let installed_has_immutable_revision = is_valid_immutable_revision(&installed_copy.revision);
-    // External folders without an immutable commit SHA (for example a custom
-    // local export outside Astronomical's models folder) cannot be compared
-    // reliably against Hugging Face commits, so avoid false update prompts.
-    if !replaces_existing_in_place && !installed_has_immutable_revision {
-        return None;
+    // Copies without an immutable commit SHA (manual copies or external CLI
+    // downloads) cannot be assumed outdated without comparing against the
+    // target manifest: external folders stay untouched, and managed folders
+    // only prompt once manifest verification proves a runtime file differs.
+    if !installed_has_immutable_revision {
+        let has_verified_managed_mismatch = replaces_existing_in_place
+            && state
+                .unprovenanced_managed_mismatches
+                .get(huggingface_id)
+                .map(String::as_str)
+                == Some(available_revision);
+        if !has_verified_managed_mismatch {
+            return None;
+        }
     }
 
     let reminder_deferred_until_unix_millis = state
@@ -358,7 +469,7 @@ fn project_model_update(
     })
 }
 
-fn find_active_installed_copy<'a>(
+pub(super) fn find_active_installed_copy<'a>(
     catalog_entry_names: &[&str],
     catalog_revision: &str,
     discovered_models: &'a [DiscoveredModel],

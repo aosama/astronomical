@@ -262,3 +262,53 @@ fn should_resolve_only_catalog_or_verified_remote_revisions() {
     assert_eq!(resolved_remote.revision(), REMOTE_REV);
     assert_eq!(resolved_remote.approximate_size_bytes(), 3_333);
 }
+
+#[test]
+fn should_suppress_downgrade_to_superseded_catalog_pin_but_prompt_when_catalog_moves_on() {
+    let temp = TempDir::new().expect("temp dir");
+    let models_dir = temp.path().join("models");
+    let state_dir = temp.path().join("state");
+    let installed_dir = models_dir.join(REPO_ID);
+    let installed_at_remote = discovered_chat_model(
+        "example-qwen",
+        Some(REPO_ID),
+        REMOTE_REV,
+        &installed_dir.to_string_lossy(),
+    );
+
+    let store = ModelUpdateStore::in_state_directory(&state_dir);
+    store.clear_after_publication(REPO_ID, REMOTE_REV, Some(CATALOG_REV));
+
+    // Same catalog pin after restart must not prompt a downgrade.
+    let restarted = ModelUpdateStore::in_state_directory(&state_dir);
+    let same_catalog_updates = restarted.available_updates_at(
+        &sample_catalog(),
+        std::slice::from_ref(&installed_at_remote),
+        &BTreeMap::new(),
+        Some(&models_dir),
+        None,
+        2_000,
+    );
+    assert!(same_catalog_updates.is_empty());
+
+    // When a later release moves the catalog pin to a brand-new commit, prompt again.
+    let newer_catalog_rev = "3333333333333333333333333333333333333333";
+    let newer_catalog = DownloadCatalog::parse_json(&format!(
+        r#"{{"schema_version":7,"entries":[{{"huggingface_id":"{REPO_ID}","revision":"{newer_catalog_rev}","family":"qwen3_5","approximate_memory_bytes":2000,"role":"chat","approximate_size_bytes":1000,"public":true}}]}}"#
+    ))
+    .expect("newer catalog parses");
+    let newer_catalog_updates = restarted.available_updates_at(
+        &newer_catalog,
+        &[installed_at_remote],
+        &BTreeMap::new(),
+        Some(&models_dir),
+        None,
+        2_000,
+    );
+    assert_eq!(newer_catalog_updates.len(), 1);
+    assert_eq!(
+        newer_catalog_updates[0].available_revision,
+        newer_catalog_rev
+    );
+    assert_eq!(newer_catalog_updates[0].source, ModelUpdateSource::Catalog);
+}
