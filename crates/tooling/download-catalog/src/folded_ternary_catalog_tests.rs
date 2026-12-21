@@ -67,6 +67,9 @@ fn should_offer_only_the_shipped_bonsai_packs() {
         bonsai_ids,
         [
             "ahmedihamdy/Ternary-Bonsai-2-2B-ANE",
+            "ahmedihamdy/Ternary-Bonsai-2-2B-MLX-2bit-vision-DFLASH2",
+            "ahmedihamdy/Ternary-Bonsai-2-4B-MLX-2bit-vision-DFLASH2",
+            "ahmedihamdy/Ternary-Bonsai-2-9B-MLX-2bit-vision-DFLASH2",
             "ahmedihamdy/Ternary-Bonsai-2.5-27B-MLX-2bit-vision-DFLASH2",
             "prism-ml/Ternary-Bonsai-2-2B-mlx-2bit",
             "prism-ml/Ternary-Bonsai-2-4B-mlx-2bit",
@@ -205,4 +208,56 @@ fn assert_prediction_head_download(selection: &crate::DownloadPathSelection) {
     ] {
         assert!(selection.includes(packed_file), "{packed_file}");
     }
+}
+
+/// The 2B, 4B, and 9B Bonsai 2 DFlash2 packs each bundle a pre-quantized
+/// 4-bit DFlash2 drafter beside the base vision pack and scale monotonically.
+#[test]
+fn should_offer_the_small_bonsai_2_dflash2_packages_with_vision_and_bundled_drafters() {
+    let download_catalog =
+        DownloadCatalog::load_bundled().expect("the shipped bundled catalog should parse");
+    let mut dflash2_memory_bytes = Vec::new();
+    for (dflash2_id, plain_id) in [
+        (
+            "ahmedihamdy/Ternary-Bonsai-2-2B-MLX-2bit-vision-DFLASH2",
+            "prism-ml/Ternary-Bonsai-2-2B-mlx-2bit",
+        ),
+        (
+            "ahmedihamdy/Ternary-Bonsai-2-4B-MLX-2bit-vision-DFLASH2",
+            "prism-ml/Ternary-Bonsai-2-4B-mlx-2bit",
+        ),
+        (
+            "ahmedihamdy/Ternary-Bonsai-2-9B-MLX-2bit-vision-DFLASH2",
+            "prism-ml/Ternary-Bonsai-2-9B-mlx-2bit",
+        ),
+    ] {
+        let dflash2_entry = shipped_entry(&download_catalog, dflash2_id);
+        let plain_entry = shipped_entry(&download_catalog, plain_id);
+        assert_eq!(dflash2_entry.family().as_str(), FOLDED_TERNARY_FAMILY);
+        assert_eq!(dflash2_entry.revision().len(), 40);
+        assert!(dflash2_entry.capabilities().supports_vision);
+        assert!(dflash2_entry.capabilities().supports_reasoning);
+        assert!(dflash2_entry.capabilities().supports_tool_calls);
+        assert_eq!(dflash2_entry.capabilities().context_window, Some(262_144));
+        assert_eq!(dflash2_entry.upstream_license(), Some("Apache-2.0"));
+        assert!(dflash2_entry.approximate_size_bytes() > plain_entry.approximate_size_bytes());
+        assert!(dflash2_entry.approximate_memory_bytes() > plain_entry.approximate_memory_bytes());
+        let selection = dflash2_entry.download_path_selection();
+        for required_path in [
+            "drafter/model.safetensors",
+            "drafter/config.json",
+            "hadamard.json",
+            "model.safetensors",
+        ] {
+            assert!(
+                selection.includes(required_path),
+                "{dflash2_id} missing {required_path}"
+            );
+        }
+        dflash2_memory_bytes.push(dflash2_entry.approximate_memory_bytes());
+    }
+    assert!(
+        dflash2_memory_bytes[0] < dflash2_memory_bytes[1]
+            && dflash2_memory_bytes[1] < dflash2_memory_bytes[2]
+    );
 }

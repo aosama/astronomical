@@ -343,10 +343,58 @@
         },
         {
             "huggingface_id": "ahmedihamdy/Ternary-Bonsai-2.5-27B-MLX-2bit-vision-DFLASH2",
-            "revision": "281b55883c801633002c9d7c6fdee17cf4c7c547",
+            "revision": "24320e04d51c58f8ef52c647a763bcc3a3e50694",
             "family": "prism_hadamard_qwen35",
-            "approximate_size_bytes": 10147395527,
-            "approximate_memory_bytes": 9824737690,
+            "approximate_size_bytes": 10180860160,
+            "approximate_memory_bytes": 9854231395,
+            "role": "chat",
+            "public": true,
+            "capabilities": {
+                "supports_reasoning": true,
+                "supports_vision": true,
+                "supports_tool_calls": true,
+                "context_window": 262144
+            },
+            "upstream_license": "Apache-2.0"
+        },
+        {
+            "huggingface_id": "ahmedihamdy/Ternary-Bonsai-2-2B-MLX-2bit-vision-DFLASH2",
+            "revision": "288c087489eaf77489331dd75c00986a75919405",
+            "family": "prism_hadamard_qwen35",
+            "approximate_size_bytes": 1598669269,
+            "approximate_memory_bytes": 1761384719,
+            "role": "chat",
+            "public": true,
+            "capabilities": {
+                "supports_reasoning": true,
+                "supports_vision": true,
+                "supports_tool_calls": true,
+                "context_window": 262144
+            },
+            "upstream_license": "Apache-2.0"
+        },
+        {
+            "huggingface_id": "ahmedihamdy/Ternary-Bonsai-2-4B-MLX-2bit-vision-DFLASH2",
+            "revision": "eab8d981633c92afbd1d3575572dd79750120f4a",
+            "family": "prism_hadamard_qwen35",
+            "approximate_size_bytes": 2578493295,
+            "approximate_memory_bytes": 2765070500,
+            "role": "chat",
+            "public": true,
+            "capabilities": {
+                "supports_reasoning": true,
+                "supports_vision": true,
+                "supports_tool_calls": true,
+                "context_window": 262144
+            },
+            "upstream_license": "Apache-2.0"
+        },
+        {
+            "huggingface_id": "ahmedihamdy/Ternary-Bonsai-2-9B-MLX-2bit-vision-DFLASH2",
+            "revision": "91feea6514b6b1cd7b099fd5dbfc3a788b3c366d",
+            "family": "prism_hadamard_qwen35",
+            "approximate_size_bytes": 4625710266,
+            "approximate_memory_bytes": 4960906845,
             "role": "chat",
             "public": true,
             "capabilities": {
