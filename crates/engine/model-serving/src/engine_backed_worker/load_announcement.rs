@@ -14,6 +14,12 @@ use super::support::WorkerRuntimeError;
 use crate::{InferenceEngine, InferenceEngineError};
 
 const LOAD_ELAPSED_HEARTBEAT: Duration = Duration::from_secs(1);
+/// A warm Neural Engine `.mlmodelc` load from `coreml_model_cache` finishes
+/// in ~1–2 seconds; withholding `CompilingNeuralEngine` until this threshold
+/// elapses prevents warm reloads (for example after an image swap or idle
+/// unload) from falsely flashing "Compiling" while still granting the extended
+/// compile stall window and honest UI copy on genuine cold compilations.
+const WARM_NEURAL_ENGINE_COMPILE_THRESHOLD: Duration = Duration::from_secs(3);
 
 /// Tells the daemon a load has begun, before the first byte is read, so the
 /// status surface shows the model as loading at once.
@@ -72,17 +78,46 @@ where
 async fn drive_future_reporting_progress<Output, Operation, WriteTransport>(
     operation: Operation,
     model_id: Option<&str>,
-    mut progress_receiver: UnboundedReceiver<LoadProgressUpdate>,
+    progress_receiver: UnboundedReceiver<LoadProgressUpdate>,
     event_writer: &mut ProtocolWriter<WriteTransport>,
 ) -> Result<Output, WorkerRuntimeError>
 where
     Operation: Future<Output = Output>,
     WriteTransport: AsyncWrite + Unpin,
 {
+    drive_future_reporting_progress_with_intervals(
+        operation,
+        model_id,
+        progress_receiver,
+        event_writer,
+        LOAD_ELAPSED_HEARTBEAT,
+        WARM_NEURAL_ENGINE_COMPILE_THRESHOLD,
+    )
+    .await
+}
+
+pub(super) async fn drive_future_reporting_progress_with_intervals<
+    Output,
+    Operation,
+    WriteTransport,
+>(
+    operation: Operation,
+    model_id: Option<&str>,
+    mut progress_receiver: UnboundedReceiver<LoadProgressUpdate>,
+    event_writer: &mut ProtocolWriter<WriteTransport>,
+    heartbeat_interval: Duration,
+    compile_stage_threshold: Duration,
+) -> Result<Output, WorkerRuntimeError>
+where
+    Operation: Future<Output = Output>,
+    WriteTransport: AsyncWrite + Unpin,
+{
     let started_at = Instant::now();
+    let compile_stage_threshold_millis =
+        u64::try_from(compile_stage_threshold.as_millis()).unwrap_or(u64::MAX);
     tokio::pin!(operation);
 
-    let mut heartbeat = tokio::time::interval(LOAD_ELAPSED_HEARTBEAT);
+    let mut heartbeat = tokio::time::interval(heartbeat_interval);
     heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let _ = heartbeat.tick().await;
     let mut latest_progress: Option<LoadProgressUpdate> = None;
@@ -95,14 +130,26 @@ where
                 match maybe_progress_update {
                     Some(progress_update) => {
                         latest_progress = Some(progress_update);
-                        send_progress_report(model_id, progress_update, event_writer).await?;
+                        send_progress_report(
+                            model_id,
+                            progress_update,
+                            compile_stage_threshold_millis,
+                            event_writer,
+                        )
+                        .await?;
                     }
                     None => progress_channel_closed = true,
                 }
             }
             operation_outcome = &mut operation => {
                 while let Ok(progress_update) = progress_receiver.try_recv() {
-                    send_progress_report(model_id, progress_update, event_writer).await?;
+                    send_progress_report(
+                        model_id,
+                        progress_update,
+                        compile_stage_threshold_millis,
+                        event_writer,
+                    )
+                    .await?;
                 }
                 return Ok(operation_outcome);
             }
@@ -110,7 +157,13 @@ where
                 if let Some(mut progress_update) = latest_progress {
                     progress_update.elapsed_millis =
                         u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
-                    send_progress_report(model_id, progress_update, event_writer).await?;
+                    send_progress_report(
+                        model_id,
+                        progress_update,
+                        compile_stage_threshold_millis,
+                        event_writer,
+                    )
+                    .await?;
                 }
             }
         }
@@ -120,6 +173,7 @@ where
 async fn send_progress_report<WriteTransport>(
     model_id: Option<&str>,
     progress_update: LoadProgressUpdate,
+    compile_stage_threshold_millis: u64,
     event_writer: &mut ProtocolWriter<WriteTransport>,
 ) -> Result<(), WorkerRuntimeError>
 where
@@ -130,7 +184,11 @@ where
         progress_update.total_units,
         progress_update.elapsed_millis,
     );
-    if let Some(stage) = progress_update.stage {
+    if let Some(stage) = effective_load_stage(
+        progress_update.stage,
+        progress_update.elapsed_millis,
+        compile_stage_threshold_millis,
+    ) {
         progress_report = progress_report.with_stage(stage);
     }
     event_writer
@@ -139,6 +197,21 @@ where
         })
         .await?;
     Ok(())
+}
+
+fn effective_load_stage(
+    reported_stage: Option<ipc_protocol::ModelLoadStage>,
+    elapsed_millis: u64,
+    compile_stage_threshold_millis: u64,
+) -> Option<ipc_protocol::ModelLoadStage> {
+    match reported_stage {
+        Some(ipc_protocol::ModelLoadStage::CompilingNeuralEngine)
+            if elapsed_millis < compile_stage_threshold_millis =>
+        {
+            None
+        }
+        other_stage => other_stage,
+    }
 }
 
 fn base_load_report(model_id: Option<&str>) -> ModelLoadInFlight {

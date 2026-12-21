@@ -207,3 +207,44 @@ fn should_report_the_models_page_marker_refusal_when_parsing_a_whole_entry() {
         Err(DownloadCatalogError::InvalidModelsPageSuggestion { entry_index: 4 })
     ));
 }
+
+#[test]
+fn should_override_revision_only_with_valid_immutable_commit_sha() {
+    let entry = parse_catalog_entry(
+        entry_document_with(&[]),
+        0,
+        &mut empty_seen_identities(),
+        &mut empty_get_started_role_names(),
+    )
+    .expect("baseline entry should parse");
+    let valid_sha = "abcdef0123456789abcdef0123456789abcdef01".to_owned();
+
+    let updated = entry
+        .with_revision(valid_sha.clone())
+        .expect("40-char lowercase hex sha should succeed")
+        .with_approximate_size_bytes(42_000);
+    assert_eq!(updated.revision(), valid_sha);
+    assert_eq!(updated.approximate_size_bytes(), 42_000);
+    // Zero size leaves existing approximate size unchanged.
+    assert_eq!(
+        updated
+            .with_approximate_size_bytes(0)
+            .approximate_size_bytes(),
+        42_000
+    );
+
+    for invalid_revision in [
+        "main",
+        "ABCDEF0123456789ABCDEF0123456789ABCDEF01",
+        "1234",
+        "",
+    ] {
+        assert!(
+            matches!(
+                entry.with_revision(invalid_revision.to_owned()),
+                Err(DownloadCatalogError::InvalidRevision { .. })
+            ),
+            "invalid revision {invalid_revision:?} must be rejected"
+        );
+    }
+}

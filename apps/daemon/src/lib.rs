@@ -49,7 +49,7 @@ pub use application::{
 };
 pub use application_build_identity::ApplicationBuildIdentity;
 pub use library::application::{
-    build_application_with_full_control_and_library_download,
+    ProductionLibraryApplicationServices, build_application_with_full_control_and_library_download,
     build_application_with_library_download, build_application_with_library_download_and_trash,
 };
 pub use library::model_folder_trash::{MacTrashCommand, ModelFolderTrash, ModelFolderTrashError};
@@ -73,6 +73,11 @@ pub use instance_lock::{AstronomicalInstanceLock, AstronomicalInstanceLockError}
 pub use ipc::service::{DaemonIpcGenerationContext, DaemonIpcService, start_daemon_ipc_service};
 pub use library::model_discovery_refresh::{LibraryModelDiscoveryRefresh, ModelLibraryChange};
 pub use library::model_folder_watch::{ModelFolderWatch, spawn_model_folder_watch};
+pub use library::model_updates::{
+    AvailableModelUpdate, ModelUpdateCheckSummary, ModelUpdateCheckTarget, ModelUpdateSource,
+    ModelUpdateStore, StatusModelUpdateSummary, VerifiedRemoteRevision,
+    check_installed_catalog_models_for_updates, keep_model_updates_checked,
+};
 pub use library::neural_engine_prewarm::{
     NeuralEnginePrewarmTarget, keep_neural_engine_models_prewarmed,
 };
@@ -85,12 +90,12 @@ pub use library::{
     DownloadPayloadTransferError, DownloadPayloadTransferOutcome, DownloadProgressSnapshot,
     DownloadPublication, DownloadPublicationError, DownloadPublicationRefresh,
     DownloadTransferControl, Fs4DiskCapacityQuery, HubHttpMethod, HubHttpRequest, HubHttpResponse,
-    HubHttpResponseError, HubManifestFile, HubPayloadByteStream, HubPayloadFuture,
-    HubPayloadRequest, HubPayloadResponse, HubPayloadTransport, HubTransport, HubTransportError,
-    HubTransportFuture, HuggingFaceHub, HuggingFaceHubError, HuggingFaceHubLimits,
-    HuggingFaceManifest, LibraryDownloadCoordinator, LibraryDownloadCoordinatorError,
-    MAXIMUM_CONCURRENT_PAYLOAD_TRANSFERS, PAYLOAD_TRANSFER_SEGMENT_BYTES, ReqwestHubTransport,
-    ReqwestHubTransportBuildError,
+    HubHttpResponseError, HubLatestModelRevision, HubManifestFile, HubPayloadByteStream,
+    HubPayloadFuture, HubPayloadRequest, HubPayloadResponse, HubPayloadTransport, HubTransport,
+    HubTransportError, HubTransportFuture, HuggingFaceHub, HuggingFaceHubError,
+    HuggingFaceHubLimits, HuggingFaceManifest, LibraryDownloadCoordinator,
+    LibraryDownloadCoordinatorError, MAXIMUM_CONCURRENT_PAYLOAD_TRANSFERS,
+    PAYLOAD_TRANSFER_SEGMENT_BYTES, ReqwestHubTransport, ReqwestHubTransportBuildError,
 };
 pub use performance::attribution::{
     DaemonPerformanceAttributionLog, DaemonPerformanceMeasurement, DaemonPerformanceOperation,

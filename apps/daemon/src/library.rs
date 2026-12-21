@@ -11,6 +11,7 @@ pub(crate) mod model_discovery_refresh;
 pub(crate) mod model_folder_busy;
 pub(crate) mod model_folder_trash;
 pub(crate) mod model_folder_watch;
+pub(crate) mod model_updates;
 pub(crate) mod neural_engine_prewarm;
 mod removal_endpoint;
 mod reveal_endpoint;
@@ -43,8 +44,8 @@ pub use download::{
     LibraryDownloadCoordinatorError,
 };
 pub use hub::{
-    HubHttpMethod, HubHttpRequest, HubHttpResponse, HubHttpResponseError, HubManifestFile,
-    HubPayloadByteStream, HubPayloadFuture, HubPayloadRequest, HubPayloadResponse,
+    HubHttpMethod, HubHttpRequest, HubHttpResponse, HubHttpResponseError, HubLatestModelRevision,
+    HubManifestFile, HubPayloadByteStream, HubPayloadFuture, HubPayloadRequest, HubPayloadResponse,
     HubPayloadTransport, HubTransport, HubTransportError, HubTransportFuture, HuggingFaceHub,
     HuggingFaceHubError, HuggingFaceHubLimits, HuggingFaceManifest,
 };

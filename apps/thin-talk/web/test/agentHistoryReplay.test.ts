@@ -4,7 +4,10 @@ import { agentHistory } from "../src/AgentHistoryReplay";
 import { ChatMessage } from "../src/ChatMessage";
 import { ChatRole } from "../src/ChatRole";
 import { daemonModel } from "../src/DaemonModelDescription";
+import { DaemonStreamFunction } from "../src/DaemonStreamFunction";
 import { ToolStep, ToolStepState } from "../src/ToolStep";
+import { TurnSegment } from "../src/TurnSegment";
+import type { Message } from "@earendil-works/pi-ai";
 
 const MODEL = daemonModel("fake-chat-model");
 
@@ -56,4 +59,83 @@ test("should_replay_damaged_saved_arguments_as_none", () => {
   const history = agentHistory([QUESTION, damagedStep], MODEL, true);
   const toolCallMessage = history[1] as { content: { arguments: unknown }[] };
   assert.deepEqual(toolCallMessage.content[0]?.arguments, {});
+});
+
+test("should_replay_interleaved_tool_round_text_verbatim_for_prompt_cache_prefix_stability", () => {
+  const roundZeroStep = new ToolStep({
+    toolCallID: "call-1",
+    toolName: "read_file",
+    label: "Read file",
+    argumentsJSON: '{"path":"a.txt"}',
+    resultText: "contents of a",
+    state: ToolStepState.SUCCEEDED,
+    roundIndex: 0,
+  });
+  const roundOneStep = new ToolStep({
+    toolCallID: "call-2",
+    toolName: "create_document",
+    label: "Create document",
+    argumentsJSON: '{"title":"Summary"}',
+    resultText: "created",
+    state: ToolStepState.SUCCEEDED,
+    roundIndex: 1,
+  });
+  const multiRoundAnswer = new ChatMessage({
+    id: "answer-multi",
+    role: ChatRole.ASSISTANT,
+    content: "Checking file.\n\nWriting summary.\n\nAll done!",
+    toolSteps: [roundZeroStep, roundOneStep],
+    segments: [
+      TurnSegment.reasoning("let me inspect"),
+      TurnSegment.text("Checking file."),
+      TurnSegment.toolCall("call-1"),
+      TurnSegment.reasoning("now create doc"),
+      TurnSegment.text("\n\nWriting summary."),
+      TurnSegment.toolCall("call-2"),
+      TurnSegment.text("\n\nAll done!"),
+    ],
+  });
+
+  const replayed = agentHistory([QUESTION, multiRoundAnswer], MODEL, true) as Message[];
+  const wireMessages = DaemonStreamFunction.requestMessages(replayed);
+  assert.deepEqual(wireMessages, [
+    { role: "user", content: "What time is it?" },
+    {
+      role: "assistant",
+      content: "Checking file.",
+      tool_calls: [{ id: "call-1", type: "function", function: { name: "read_file", arguments: '{"path":"a.txt"}' } }],
+    },
+    { role: "tool", tool_call_id: "call-1", content: "contents of a" },
+    {
+      role: "assistant",
+      content: "Writing summary.",
+      tool_calls: [{ id: "call-2", type: "function", function: { name: "create_document", arguments: '{"title":"Summary"}' } }],
+    },
+    { role: "tool", tool_call_id: "call-2", content: "created" },
+    { role: "assistant", content: "All done!" },
+  ]);
+});
+
+test("should_not_strip_leading_newlines_when_no_text_preceded_earlier_tool_round", () => {
+  const step = new ToolStep({
+    toolCallID: "call-1",
+    toolName: "get_current_time",
+    label: "Current time",
+    argumentsJSON: "{}",
+    resultText: "2 PM",
+    state: ToolStepState.SUCCEEDED,
+    roundIndex: 0,
+  });
+  const answerWithNoPreToolText = new ChatMessage({
+    id: "answer-2",
+    role: ChatRole.ASSISTANT,
+    content: "\n\nIt is 2 PM.",
+    toolSteps: [step],
+    segments: [TurnSegment.toolCall("call-1"), TurnSegment.text("\n\nIt is 2 PM.")],
+  });
+
+  const replayed = agentHistory([QUESTION, answerWithNoPreToolText], MODEL, true) as Message[];
+  const wireMessages = DaemonStreamFunction.requestMessages(replayed);
+  assert.equal(wireMessages[1]?.content, "");
+  assert.equal(wireMessages[3]?.content, "\n\nIt is 2 PM.");
 });

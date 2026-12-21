@@ -233,7 +233,27 @@ function createDownloadModelsTableRowElements(catalogRow) {
 }
 
 function createDownloadModelsCatalogTableAction(catalogRow) {
+    const isUpdating = typeof isDownloadModelsRowUpdating === "function" && isDownloadModelsRowUpdating(catalogRow);
+    if (isUpdating) {
+        const downloadState = downloadModelsRowDownloadState(catalogRow);
+        return createDownloadModelsElement(
+            "span", "download-models-row-status", downloadModelsRowStatusText(catalogRow, downloadState)
+        );
+    }
     if (isDownloadModelsRowOnThisMac(catalogRow)) {
+        const availableUpdate = typeof downloadModelsRowAvailableUpdate === "function"
+            ? downloadModelsRowAvailableUpdate(catalogRow)
+            : null;
+        if (availableUpdate && typeof openDownloadModelsUpdateDialog === "function") {
+            const updateButton = createDownloadModelsElement(
+                "button",
+                "button button-primary download-models-update-button",
+                "Update…"
+            );
+            updateButton.type = "button";
+            updateButton.addEventListener("click", () => openDownloadModelsUpdateDialog(catalogRow));
+            return updateButton;
+        }
         const configureButton = createDownloadModelsElement(
             "button",
             "button button-secondary download-models-configure-link",

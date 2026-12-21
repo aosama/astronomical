@@ -90,8 +90,16 @@ extension DaemonStatusDocument {
     }
   }
 
+  /// True when the worker is loading or compiling lazy buckets for the model
+  /// that is already loaded (rather than swapping to a different model), so its
+  /// disk size and residency stay accurate instead of reverting to "Being prepared".
+  private var isPreparingSameLoadedModel: Bool {
+    guard let readyModelIdentifier, let modelLoadInFlight else { return false }
+    return modelLoadInFlight.modelIdentifier == readyModelIdentifier
+  }
+
   var modelFootprintTitle: String {
-    if isLoadingModel { return "Being prepared" }
+    if isLoadingModel && !isPreparingSameLoadedModel { return "Being prepared" }
     // The daemon owns this label so the menu and Observatory cannot drift.
     // An older daemon omits expert_placement. A loaded model then stays fully
     // in memory, and an unloaded one says no model is loaded.
@@ -105,7 +113,7 @@ extension DaemonStatusDocument {
   }
 
   var modelDiskSizeTitle: String {
-    if isLoadingModel { return "Being prepared" }
+    if isLoadingModel && !isPreparingSameLoadedModel { return "Being prepared" }
     if let readyModelSizeBytes {
       return gigabyteText(byteCount: readyModelSizeBytes)
     }

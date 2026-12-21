@@ -141,6 +141,11 @@ pub fn capture_astro_ssd_prompt_cache_partial_tail_block<
     };
     let tail_tokens = &active_request.input_token_ids
         [tail_capture_span.tail_block_start..tail_capture_span.tail_capture_end];
+    // Interior pinned breakpoints can capture a partial tail before later
+    // non-token inputs in the same block; clip to the captured prefix length so
+    // the stored key reflects only what was actually evaluated.
+    let clipped_tail_block_causal_input =
+        tail_block_causal_input.for_prefix_token_count(tail_tokens.len());
     // The parent key is cloned so the chain ancestry outlives the mutable
     // request borrows taken by the extraction and publication steps below.
     let parent_block_key = active_request
@@ -149,7 +154,7 @@ pub fn capture_astro_ssd_prompt_cache_partial_tail_block<
     let Ok(tail_block_key) = build_tail_block_key(
         &astro_ssd_prompt_cache.model_contract,
         tail_tokens,
-        tail_block_causal_input,
+        &clipped_tail_block_causal_input,
         parent_block_key.as_ref(),
     ) else {
         tracing::warn!(

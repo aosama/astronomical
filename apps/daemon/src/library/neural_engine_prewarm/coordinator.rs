@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::Stdio;
 use std::sync::{Arc, RwLock};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use thiserror::Error;
 use tokio::io::AsyncReadExt;
@@ -20,6 +20,7 @@ use super::stamp_store::{
     NeuralEnginePrewarmStamp, NeuralEnginePrewarmStampStore, canonical_path_key,
     compute_manifest_sha256,
 };
+use crate::library::model_updates::store::current_unix_millis;
 use crate::{
     ChatGenerationExecutor, ResolvedRuntimeConfig, WorkerActivity, WorkerHandle,
     WorkerHealthSnapshot,
@@ -28,13 +29,16 @@ use crate::{
 /// Must stay identical to `PREWARM_NEURAL_ENGINE_FLAG` in
 /// `apps/inference-worker/src/worker_arguments.rs`.
 const PREWARM_NEURAL_ENGINE_FLAG: &str = "--prewarm-neural-engine";
-/// Generous ceiling for a cold full-bundle (5 context tiers + vision = 34
-/// Core ML specializations) pass on slower Apple Silicon Macs before a wedged
-/// helper is terminated.
+/// Generous ceiling for a cold background prewarm pass (8K + 16K context tiers
+/// and vision buckets) on slower Apple Silicon Macs before a wedged helper is
+/// terminated.
 const PREWARM_SUBPROCESS_TIMEOUT: Duration = Duration::from_secs(1_200);
 /// Wait interval before retrying a model that was actively loading or serving
 /// when the background pass inspected it.
 const ACTIVE_MODEL_DEFER_INTERVAL: Duration = Duration::from_secs(5);
+/// How often an active background prewarm checks whether a live user request
+/// started so it can yield `ANECompilerService` immediately.
+const PREWARM_YIELD_POLL_INTERVAL: Duration = Duration::from_millis(150);
 const MAX_CAPTURED_STDERR_BYTES: usize = 4_096;
 
 /// Live dependencies for the background Neural Engine pre-specialization loop.
@@ -50,6 +54,8 @@ pub struct NeuralEnginePrewarmTarget {
 pub(super) enum NeuralEnginePrewarmError {
     #[error("background Neural Engine prewarm cancelled by daemon shutdown")]
     ShutdownRequested,
+    #[error("background Neural Engine prewarm yielded to a live worker request")]
+    YieldedToLiveRequest,
     #[error("failed to launch inference worker for Neural Engine prewarm: {0}")]
     LaunchFailed(std::io::Error),
     #[error("Neural Engine prewarm timed out after {timeout_seconds}s")]
@@ -69,6 +75,7 @@ pub(super) trait NeuralEnginePrewarmRunner: Send + Sync {
         &self,
         worker_executable_path: PathBuf,
         model_directory: PathBuf,
+        worker_handle: WorkerHandle,
         shutdown_receiver: watch::Receiver<bool>,
     ) -> PrewarmFuture;
 }
@@ -83,11 +90,13 @@ impl NeuralEnginePrewarmRunner for WorkerBinaryPrewarmRunner {
         &self,
         worker_executable_path: PathBuf,
         model_directory: PathBuf,
+        worker_handle: WorkerHandle,
         shutdown_receiver: watch::Receiver<bool>,
     ) -> PrewarmFuture {
         Box::pin(run_worker_prewarm_subprocess(
             worker_executable_path,
             model_directory,
+            worker_handle,
             shutdown_receiver,
             PREWARM_SUBPROCESS_TIMEOUT,
         ))
@@ -243,7 +252,7 @@ async fn prewarm_candidate_if_needed(
         return CandidatePrewarmStatus::Handled;
     }
     let health_snapshot = pass_context.worker_handle.worker_health_snapshot();
-    if should_defer_for_active_model(&health_snapshot, &candidate.model_id) {
+    if should_defer_for_active_worker(&health_snapshot) {
         return CandidatePrewarmStatus::Deferred;
     }
     let started_at = Instant::now();
@@ -257,6 +266,7 @@ async fn prewarm_candidate_if_needed(
         .prewarm_model(
             pass_context.worker_executable_path.to_path_buf(),
             candidate.model_directory.clone(),
+            pass_context.worker_handle.clone(),
             shutdown_receiver.clone(),
         )
         .await;
@@ -304,6 +314,14 @@ fn record_prewarm_outcome(
         }
         Err(NeuralEnginePrewarmError::ShutdownRequested) => {
             CandidatePrewarmStatus::ShutdownRequested
+        }
+        Err(NeuralEnginePrewarmError::YieldedToLiveRequest) => {
+            tracing::info!(
+                model_id = %candidate.model_id,
+                elapsed_millis = started_at.elapsed().as_millis(),
+                "paused background Neural Engine pre-specialization to yield to live request"
+            );
+            CandidatePrewarmStatus::Deferred
         }
         Err(prewarm_error) => {
             pass_context
@@ -372,31 +390,26 @@ fn prune_removed_stamps(
     }
 }
 
-/// Defers background prewarm while the live serving worker is already loading
-/// or actively serving `model_id`, avoiding duplicate concurrent compilation of
-/// the same `.mlmodelc` bundle.
-pub(super) fn should_defer_for_active_model(
-    health_snapshot: &WorkerHealthSnapshot,
-    model_id: &str,
-) -> bool {
-    let is_loading_same_model = health_snapshot
-        .model_load_in_flight
-        .as_ref()
-        .and_then(|load| load.model_id.as_deref())
-        == Some(model_id);
-    let is_serving_same_model = health_snapshot.ready_model_id.as_deref() == Some(model_id)
-        && health_snapshot.activity != WorkerActivity::Idle;
-    is_loading_same_model || is_serving_same_model
+/// Defers or pauses background prewarm whenever the live serving worker is
+/// loading a model or running a request, so foreground inference never contends
+/// with background compilation inside macOS's single `ANECompilerService`.
+pub(super) fn should_defer_for_active_worker(health_snapshot: &WorkerHealthSnapshot) -> bool {
+    health_snapshot.model_load_in_flight.is_some()
+        || health_snapshot.activity != WorkerActivity::Idle
 }
 
 async fn run_worker_prewarm_subprocess(
     worker_executable_path: PathBuf,
     model_directory: PathBuf,
+    worker_handle: WorkerHandle,
     mut shutdown_receiver: watch::Receiver<bool>,
     subprocess_timeout: Duration,
 ) -> Result<(), NeuralEnginePrewarmError> {
     if *shutdown_receiver.borrow() {
         return Err(NeuralEnginePrewarmError::ShutdownRequested);
+    }
+    if should_defer_for_active_worker(&worker_handle.worker_health_snapshot()) {
+        return Err(NeuralEnginePrewarmError::YieldedToLiveRequest);
     }
     let mut child = Command::new(&worker_executable_path)
         .arg(PREWARM_NEURAL_ENGINE_FLAG)
@@ -420,6 +433,10 @@ async fn run_worker_prewarm_subprocess(
         wait_outcome = child.wait() => {
             wait_outcome.map_err(NeuralEnginePrewarmError::LaunchFailed)?
         }
+        () = wait_for_active_worker(&worker_handle) => {
+            terminate_prewarm_child(&mut child).await;
+            return Err(NeuralEnginePrewarmError::YieldedToLiveRequest);
+        }
         () = &mut deadline => {
             terminate_prewarm_child(&mut child).await;
             return Err(NeuralEnginePrewarmError::TimedOut {
@@ -442,6 +459,15 @@ async fn run_worker_prewarm_subprocess(
         exit_status: exit_status.to_string(),
         stderr_tail,
     })
+}
+
+async fn wait_for_active_worker(worker_handle: &WorkerHandle) {
+    loop {
+        if should_defer_for_active_worker(&worker_handle.worker_health_snapshot()) {
+            return;
+        }
+        tokio::time::sleep(PREWARM_YIELD_POLL_INTERVAL).await;
+    }
 }
 
 /// Resolves once `shutdown_receiver` observes `true` or the sender closes,
@@ -478,13 +504,6 @@ async fn drain_bounded_stderr(mut stderr_pipe: tokio::process::ChildStderr) -> S
         }
     }
     String::from_utf8_lossy(&captured_bytes).trim().to_owned()
-}
-
-fn current_unix_millis() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX))
-        .unwrap_or_default()
 }
 
 #[cfg(test)]

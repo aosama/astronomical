@@ -17,6 +17,7 @@ public enum CanvasPageCommand: String, CaseIterable, Sendable {
   case exportConversation
   case focusComposer
   case openSettings
+  case openModelUpdates
   case toggleAstro
   case closeDocumentPane
   case toggleDocumentPane

@@ -3,11 +3,11 @@
 //! list that `queue_controls` keeps.
 
 use std::{
-    collections::BTreeSet,
+    collections::BTreeMap,
     io,
     path::{Path, PathBuf},
     sync::Arc,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 
 use thiserror::Error;
@@ -17,9 +17,12 @@ use tokio::{
 };
 
 use crate::DaemonPerformanceAttributionLog;
+use crate::WorkerHandle;
 use crate::library::download::queue::{
     DownloadQueueStore, DownloadQueueStoreError, QueueDiskShortfall,
 };
+use crate::library::model_folder_trash::{MacTrashCommand, ModelFolderTrash};
+use crate::library::model_updates::{ModelUpdateStore, store::current_unix_millis};
 use crate::library::{
     DiskCapacityQuery, DownloadCatalog, DownloadCatalogEntry, DownloadDiskPreflight,
     DownloadExecutablePreflightError, DownloadJob, DownloadJobPublicErrorCode, DownloadJobState,
@@ -28,6 +31,7 @@ use crate::library::{
     DownloadProgressSnapshot, DownloadPublication, DownloadPublicationRefresh,
     DownloadTransferControl, HubPayloadTransport, HubTransport, HuggingFaceHub, yields_library_to,
 };
+use approved_update_replacement::unload_idle_target_model_before_replace;
 
 #[derive(Clone)]
 struct SharedDiskCapacityQuery(Arc<dyn DiskCapacityQuery>);
@@ -77,7 +81,10 @@ pub struct LibraryDownloadCoordinator {
     /// model holds the Library.
     active_huggingface_id: Mutex<Option<String>>,
     command_lock: Mutex<()>,
-    validated_publications: Arc<Mutex<BTreeSet<String>>>,
+    validated_publications: Arc<Mutex<BTreeMap<String, String>>>,
+    model_folder_trash: Arc<dyn ModelFolderTrash>,
+    worker_control: Option<WorkerHandle>,
+    model_update_store: Option<ModelUpdateStore>,
     progress_snapshot: DownloadProgressSnapshot,
     queue_store: DownloadQueueStore,
     /// Woken whenever a download ends or the list gains a model while the
@@ -132,9 +139,27 @@ impl LibraryDownloadCoordinator {
             active_control: Mutex::new(None),
             active_huggingface_id: Mutex::new(None),
             command_lock: Mutex::new(()),
-            validated_publications: Arc::new(Mutex::new(BTreeSet::new())),
+            validated_publications: Arc::new(Mutex::new(BTreeMap::new())),
+            model_folder_trash: Arc::new(MacTrashCommand::new()),
+            worker_control: None,
+            model_update_store: None,
             progress_snapshot: DownloadProgressSnapshot::new(),
         }
+    }
+
+    /// Configures Trash-backed replacement, idle model unloading before swap,
+    /// and post-update reminder cleanup for approved Hugging Face updates.
+    #[must_use]
+    pub fn with_replacement_support(
+        mut self,
+        model_folder_trash: Arc<dyn ModelFolderTrash>,
+        worker_control: Option<WorkerHandle>,
+        model_update_store: Option<ModelUpdateStore>,
+    ) -> Self {
+        self.model_folder_trash = model_folder_trash;
+        self.worker_control = worker_control;
+        self.model_update_store = model_update_store;
+        self
     }
 
     #[must_use]
@@ -219,7 +244,7 @@ impl LibraryDownloadCoordinator {
         Ok(load_outcome?)
     }
 
-    pub async fn validated_publications_snapshot(&self) -> BTreeSet<String> {
+    pub async fn validated_publications_snapshot(&self) -> BTreeMap<String, String> {
         self.validated_publications.lock().await.clone()
     }
 
@@ -247,18 +272,34 @@ impl LibraryDownloadCoordinator {
         ) {
             return Err(LibraryDownloadCoordinatorError::LibraryBusy);
         }
+        let catalog_entry = self.resolve_entry_for_job(&download_job)?;
+        let replace_existing = download_job.replace_existing();
+        self.spawn_download_task(catalog_entry, replace_existing)
+            .await;
+        Ok(())
+    }
+
+    fn resolve_entry_for_job(
+        &self,
+        download_job: &DownloadJob,
+    ) -> Result<DownloadCatalogEntry, LibraryDownloadCoordinatorError> {
         let catalog_entry = self
             .download_catalog
             .entries()
             .iter()
-            .find(|catalog_entry| {
-                catalog_entry.huggingface_id() == download_job.huggingface_id()
-                    && catalog_entry.revision() == download_job.revision()
-            })
+            .find(|catalog_entry| catalog_entry.huggingface_id() == download_job.huggingface_id())
             .cloned()
             .ok_or(LibraryDownloadCoordinatorError::CatalogEntryNotFound)?;
-        self.spawn_download_task(catalog_entry).await;
-        Ok(())
+        if catalog_entry.revision() == download_job.revision() {
+            return Ok(catalog_entry);
+        }
+        if download_job.replace_existing() {
+            return catalog_entry
+                .with_revision(download_job.revision().to_owned())
+                .map(|entry| entry.with_approximate_size_bytes(download_job.bytes_total()))
+                .map_err(|_| LibraryDownloadCoordinatorError::CatalogEntryNotFound);
+        }
+        Err(LibraryDownloadCoordinatorError::CatalogEntryNotFound)
     }
 
     pub async fn pause(&self) -> Result<DownloadJob, LibraryDownloadCoordinatorError> {
@@ -342,7 +383,11 @@ impl LibraryDownloadCoordinator {
         Ok(())
     }
 
-    async fn spawn_download_task(&self, catalog_entry: DownloadCatalogEntry) {
+    pub(super) async fn spawn_download_task(
+        &self,
+        catalog_entry: DownloadCatalogEntry,
+        replace_existing: bool,
+    ) {
         self.progress_snapshot.clear();
         let transfer_control = DownloadTransferControl::new();
         *self.active_control.lock().await = Some(transfer_control.clone());
@@ -356,11 +401,16 @@ impl LibraryDownloadCoordinator {
             attribution_log: self.attribution_log.clone(),
             transfer_control,
             validated_publications: Arc::clone(&self.validated_publications),
+            model_folder_trash: Arc::clone(&self.model_folder_trash),
+            worker_control: self.worker_control.clone(),
+            model_update_store: self.model_update_store.clone(),
             progress_snapshot: self.progress_snapshot.clone(),
         };
         let queue_wakeup = Arc::clone(&self.queue_wakeup);
         *self.active_task.lock().await = Some(tokio::spawn(async move {
-            if let Err(download_error) = run_download(catalog_entry, task_dependencies).await {
+            if let Err(download_error) =
+                run_download(catalog_entry, replace_existing, task_dependencies).await
+            {
                 tracing::warn!(error = %download_error, "Library download stopped");
             }
             queue_wakeup.notify_one();
@@ -373,6 +423,8 @@ impl LibraryDownloadCoordinator {
             .await?
             .ok_or(LibraryDownloadCoordinatorError::JobNotFound)?;
         let huggingface_id = publishing_job.huggingface_id().to_owned();
+        let revision = publishing_job.revision().to_owned();
+        let replace_existing = publishing_job.replace_existing();
         *self.active_huggingface_id.lock().await = Some(huggingface_id.clone());
         let publication =
             DownloadPublication::new(self.job_store.clone(), self.attribution_log.clone());
@@ -382,11 +434,35 @@ impl LibraryDownloadCoordinator {
             publishing_job,
         });
         let validated_publications = Arc::clone(&self.validated_publications);
+        let model_folder_trash = Arc::clone(&self.model_folder_trash);
+        let worker_control = self.worker_control.clone();
+        let model_update_store = self.model_update_store.clone();
         let queue_wakeup = Arc::clone(&self.queue_wakeup);
         *self.active_task.lock().await = Some(tokio::spawn(async move {
-            match publication.publish(discovery_refresh).await {
+            if replace_existing
+                && let Err(busy_error) = unload_idle_target_model_before_replace(
+                    worker_control.as_ref(),
+                    &huggingface_id,
+                )
+                .await
+            {
+                tracing::warn!(error = %busy_error, "Library replacement deferred while model is active");
+                queue_wakeup.notify_one();
+                return;
+            }
+            let trash_for_publish = replace_existing.then_some(model_folder_trash);
+            match publication
+                .publish_with_trash(discovery_refresh, trash_for_publish)
+                .await
+            {
                 Ok(_) => {
-                    validated_publications.lock().await.insert(huggingface_id);
+                    validated_publications
+                        .lock()
+                        .await
+                        .insert(huggingface_id.clone(), revision);
+                    if let Some(update_store) = model_update_store {
+                        update_store.clear_deferral(&huggingface_id);
+                    }
                 }
                 Err(publication_error) => {
                     tracing::warn!(error = %publication_error, "Library publication recovery stopped");
@@ -443,12 +519,16 @@ struct DownloadTaskDependencies {
     discovery_refresh: Arc<dyn DownloadPublicationRefresh>,
     attribution_log: DaemonPerformanceAttributionLog,
     transfer_control: DownloadTransferControl,
-    validated_publications: Arc<Mutex<BTreeSet<String>>>,
+    validated_publications: Arc<Mutex<BTreeMap<String, String>>>,
+    model_folder_trash: Arc<dyn ModelFolderTrash>,
+    worker_control: Option<WorkerHandle>,
+    model_update_store: Option<ModelUpdateStore>,
     progress_snapshot: DownloadProgressSnapshot,
 }
 
 async fn run_download(
     catalog_entry: DownloadCatalogEntry,
+    replace_existing: bool,
     dependencies: DownloadTaskDependencies,
 ) -> Result<(), String> {
     let timestamp = current_unix_millis();
@@ -459,7 +539,13 @@ async fn run_download(
         dependencies.attribution_log.clone(),
     );
     if let Err(preflight_error) = preflight
-        .prepare(&catalog_entry, timestamp, timestamp, timestamp)
+        .prepare_with_replacement(
+            &catalog_entry,
+            timestamp,
+            timestamp,
+            timestamp,
+            replace_existing,
+        )
         .await
     {
         persist_preflight_failure(
@@ -479,21 +565,21 @@ async fn run_download(
     match transfer.resume(current_unix_millis()).await {
         Ok(DownloadPayloadTransferOutcome::Paused(_)) => Ok(()),
         Ok(DownloadPayloadTransferOutcome::ReadyToPublish(publishing_job)) => {
-            let discovery_refresh = Arc::new(ProgressPublishingRefresh {
-                discovery_refresh: dependencies.discovery_refresh,
-                progress_snapshot: dependencies.progress_snapshot,
+            approved_update_replacement::publish_ready_download(
+                &catalog_entry,
                 publishing_job,
-            });
-            DownloadPublication::new(dependencies.job_store, dependencies.attribution_log)
-                .publish(discovery_refresh)
-                .await
-                .map_err(|error| error.to_string())?;
-            dependencies
-                .validated_publications
-                .lock()
-                .await
-                .insert(catalog_entry.huggingface_id().to_owned());
-            Ok(())
+                approved_update_replacement::ReadyPublicationContext {
+                    job_store: dependencies.job_store,
+                    discovery_refresh: dependencies.discovery_refresh,
+                    attribution_log: dependencies.attribution_log,
+                    validated_publications: dependencies.validated_publications,
+                    model_folder_trash: dependencies.model_folder_trash,
+                    worker_control: dependencies.worker_control,
+                    model_update_store: dependencies.model_update_store,
+                    progress_snapshot: dependencies.progress_snapshot,
+                },
+            )
+            .await
         }
         Err(transfer_error) => Err(transfer_error.to_string()),
     }
@@ -551,16 +637,12 @@ async fn persist_preflight_failure(
     }
 }
 
-fn current_unix_millis() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX))
-        .unwrap_or_default()
-}
-
 // A child of the coordinator rather than its own module under `download/`:
-// removal must share the coordinator's private command lock, job store and
-// validated publications, which a sibling module could not reach.
+// removal and update replacement must share the coordinator's private command
+// lock, job store and validated publications, which a sibling module could not
+// reach.
+#[path = "approved_update_replacement.rs"]
+pub(crate) mod approved_update_replacement;
 #[path = "installed_model_removal.rs"]
 pub(crate) mod installed_model_removal;
 #[path = "queue_controls.rs"]

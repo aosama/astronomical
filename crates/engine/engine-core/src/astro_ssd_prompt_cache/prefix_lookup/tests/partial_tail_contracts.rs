@@ -342,3 +342,157 @@ fn chain_tip_block_key(
         .for_child_block(&prompt_tokens[tail_start..tail_start + tail_token_count])
         .expect("the tail block key should hash")
 }
+
+#[test]
+fn should_restore_a_partial_tail_when_a_later_causal_span_is_appended_in_the_same_block() {
+    use crate::astro_ssd_prompt_cache::block_causal_input::{
+        AstroSsdPromptCacheBlockCausalInput, AstroSsdPromptCacheBlockCausalSpan,
+    };
+
+    let domain = b"test-visual-block-v1";
+    let turn_1_tokens: Vec<u32> = (0..120_u32).collect();
+    let turn_2_tokens: Vec<u32> = (0..180_u32).collect();
+    let first_span = AstroSsdPromptCacheBlockCausalSpan {
+        source_digest: [1_u8; 32],
+        block_token_offset: 40,
+        source_item_start: 0,
+        item_count: 16,
+    };
+    let second_span = AstroSsdPromptCacheBlockCausalSpan {
+        source_digest: [2_u8; 32],
+        block_token_offset: 130,
+        source_item_start: 0,
+        item_count: 16,
+    };
+    let turn_1_causal_input = AstroSsdPromptCacheBlockCausalInput::from_positioned_spans(
+        domain,
+        vec![first_span.clone()],
+    );
+    let turn_2_causal_input = AstroSsdPromptCacheBlockCausalInput::from_positioned_spans(
+        domain,
+        vec![first_span, second_span],
+    );
+    let stored_tail_key = AstroSsdPromptCacheBlockKey::for_root_block_with_causal_input(
+        astro_ssd_prompt_cache_model_contract_ref(),
+        &turn_1_tokens[..119],
+        &turn_1_causal_input,
+    )
+    .expect("turn 1 root tail should hash");
+
+    let lookup_result =
+        AstroSsdPromptCachePrefixLookup::for_prompt_with_partial_tail_block_recovery(
+            astro_ssd_prompt_cache_model_contract_ref(),
+            &turn_2_tokens,
+            &[turn_2_causal_input],
+            |block_hash| *block_hash == stored_tail_key.block_hash(),
+            |block_hash| *block_hash == stored_tail_key.block_hash(),
+        );
+
+    assert_eq!(lookup_result.restored_token_count(), 119);
+    assert_eq!(
+        lookup_result
+            .restored_partial_tail_block_key()
+            .expect(
+                "turn 2 should restore turn 1's partial tail despite a new span later in block 0"
+            )
+            .block_hash(),
+        stored_tail_key.block_hash()
+    );
+}
+
+#[test]
+fn should_restore_a_text_only_partial_tail_when_a_later_turn_adds_the_first_causal_span() {
+    use crate::astro_ssd_prompt_cache::block_causal_input::{
+        AstroSsdPromptCacheBlockCausalInput, AstroSsdPromptCacheBlockCausalSpan,
+    };
+
+    let turn_1_tokens: Vec<u32> = (0..120_u32).collect();
+    let turn_2_tokens: Vec<u32> = (0..180_u32).collect();
+    let stored_text_tail_key = AstroSsdPromptCacheBlockKey::for_root_block(
+        astro_ssd_prompt_cache_model_contract_ref(),
+        &turn_1_tokens[..119],
+    )
+    .expect("turn 1 text tail should hash");
+    let turn_2_causal_input = AstroSsdPromptCacheBlockCausalInput::from_positioned_spans(
+        b"test-visual-block-v1",
+        vec![AstroSsdPromptCacheBlockCausalSpan {
+            source_digest: [9_u8; 32],
+            block_token_offset: 130,
+            source_item_start: 0,
+            item_count: 16,
+        }],
+    );
+
+    let lookup_result =
+        AstroSsdPromptCachePrefixLookup::for_prompt_with_partial_tail_block_recovery(
+            astro_ssd_prompt_cache_model_contract_ref(),
+            &turn_2_tokens,
+            &[turn_2_causal_input],
+            |block_hash| *block_hash == stored_text_tail_key.block_hash(),
+            |block_hash| *block_hash == stored_text_tail_key.block_hash(),
+        );
+
+    assert_eq!(lookup_result.restored_token_count(), 119);
+    assert_eq!(
+        lookup_result
+            .restored_partial_tail_block_key()
+            .expect("text-only partial tail must restore when an image arrives after it")
+            .block_hash(),
+        stored_text_tail_key.block_hash()
+    );
+}
+
+#[test]
+fn should_not_restore_a_partial_tail_when_an_earlier_causal_span_in_the_prefix_changes() {
+    use crate::astro_ssd_prompt_cache::block_causal_input::{
+        AstroSsdPromptCacheBlockCausalInput, AstroSsdPromptCacheBlockCausalSpan,
+    };
+
+    let domain = b"test-visual-block-v1";
+    let turn_1_tokens: Vec<u32> = (0..120_u32).collect();
+    let turn_2_tokens: Vec<u32> = (0..180_u32).collect();
+    let stored_causal_input = AstroSsdPromptCacheBlockCausalInput::from_positioned_spans(
+        domain,
+        vec![AstroSsdPromptCacheBlockCausalSpan {
+            source_digest: [1_u8; 32],
+            block_token_offset: 40,
+            source_item_start: 0,
+            item_count: 16,
+        }],
+    );
+    let stored_tail_key = AstroSsdPromptCacheBlockKey::for_root_block_with_causal_input(
+        astro_ssd_prompt_cache_model_contract_ref(),
+        &turn_1_tokens[..119],
+        &stored_causal_input,
+    )
+    .expect("stored tail should hash");
+    let modified_causal_input = AstroSsdPromptCacheBlockCausalInput::from_positioned_spans(
+        domain,
+        vec![
+            AstroSsdPromptCacheBlockCausalSpan {
+                source_digest: [99_u8; 32],
+                block_token_offset: 40,
+                source_item_start: 0,
+                item_count: 16,
+            },
+            AstroSsdPromptCacheBlockCausalSpan {
+                source_digest: [2_u8; 32],
+                block_token_offset: 130,
+                source_item_start: 0,
+                item_count: 16,
+            },
+        ],
+    );
+
+    let lookup_result =
+        AstroSsdPromptCachePrefixLookup::for_prompt_with_partial_tail_block_recovery(
+            astro_ssd_prompt_cache_model_contract_ref(),
+            &turn_2_tokens,
+            &[modified_causal_input],
+            |block_hash| *block_hash == stored_tail_key.block_hash(),
+            |block_hash| *block_hash == stored_tail_key.block_hash(),
+        );
+
+    assert_eq!(lookup_result.restored_token_count(), 0);
+    assert!(lookup_result.restored_partial_tail_block_key().is_none());
+}

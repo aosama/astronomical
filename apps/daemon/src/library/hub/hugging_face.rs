@@ -45,6 +45,13 @@ pub struct HuggingFaceManifest {
     files: Vec<HubManifestFile>,
     total_bytes: u64,
 }
+/// Latest verified public commit resolved for one Hugging Face repository.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HubLatestModelRevision {
+    repository_id: String,
+    revision: String,
+    last_modified: Option<String>,
+}
 /// One downloadable regular file with an independently verifiable digest.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HubManifestFile {
@@ -111,11 +118,13 @@ pub enum HuggingFaceHubError {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ModelMetadataDocument {
     id: Option<String>,
     sha: String,
     private: Option<bool>,
     gated: Option<GatedStatus>,
+    last_modified: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -204,6 +213,31 @@ impl HuggingFaceHub {
             .await
     }
 
+    /// Resolves the latest public commit SHA on `repository_id`'s default
+    /// branch from Hugging Face metadata without pulling repository payloads.
+    pub async fn fetch_latest_revision(
+        &self,
+        repository_id: &str,
+    ) -> Result<HubLatestModelRevision, HuggingFaceHubError> {
+        if !is_valid_huggingface_id(repository_id) {
+            return Err(HuggingFaceHubError::InvalidRepositoryId);
+        }
+        let metadata_url = format!("{HUGGING_FACE_ORIGIN}/api/models/{repository_id}");
+        let metadata_response = self.execute_metadata_get(metadata_url).await?;
+        let metadata_document: ModelMetadataDocument =
+            serde_json::from_slice(&metadata_response.body_bytes())
+                .map_err(HuggingFaceHubError::InvalidMetadataJson)?;
+        validate_public_metadata_document(&metadata_document, repository_id)?;
+        if !is_valid_immutable_revision(&metadata_document.sha) {
+            return Err(HuggingFaceHubError::InvalidRevision);
+        }
+        Ok(HubLatestModelRevision {
+            repository_id: repository_id.to_owned(),
+            revision: metadata_document.sha,
+            last_modified: metadata_document.last_modified,
+        })
+    }
+
     async fn fetch_and_validate_metadata(
         &self,
         repository_id: &str,
@@ -219,23 +253,7 @@ impl HuggingFaceHub {
         if metadata_document.sha != revision {
             return Err(HuggingFaceHubError::RevisionMismatch);
         }
-        if metadata_document.id.as_deref() != Some(repository_id) {
-            return Err(HuggingFaceHubError::RepositoryMismatch);
-        }
-        if metadata_document.private == Some(true) {
-            return Err(HuggingFaceHubError::DownloadGated);
-        }
-        if metadata_document.private != Some(false) {
-            return Err(HuggingFaceHubError::InvalidVisibility);
-        }
-        match metadata_document.gated {
-            Some(GatedStatus::Boolean(false)) => Ok(()),
-            Some(GatedStatus::Boolean(true)) => Err(HuggingFaceHubError::DownloadGated),
-            Some(GatedStatus::Mode(gating_mode)) if !gating_mode.is_empty() => {
-                Err(HuggingFaceHubError::DownloadGated)
-            }
-            Some(GatedStatus::Mode(_)) | None => Err(HuggingFaceHubError::InvalidVisibility),
-        }
+        validate_public_metadata_document(&metadata_document, repository_id)
     }
 
     /// Walks every page of the recursive tree. Each page's entries are
@@ -318,6 +336,46 @@ impl HuggingFaceHub {
         }
         let file_response = self.execute_metadata_get(file_url.to_string()).await?;
         Ok(file_response.body_bytes())
+    }
+}
+
+impl HubLatestModelRevision {
+    #[must_use]
+    pub fn repository_id(&self) -> &str {
+        &self.repository_id
+    }
+
+    #[must_use]
+    pub fn revision(&self) -> &str {
+        &self.revision
+    }
+
+    #[must_use]
+    pub fn last_modified(&self) -> Option<&str> {
+        self.last_modified.as_deref()
+    }
+}
+
+fn validate_public_metadata_document(
+    metadata_document: &ModelMetadataDocument,
+    repository_id: &str,
+) -> Result<(), HuggingFaceHubError> {
+    if metadata_document.id.as_deref() != Some(repository_id) {
+        return Err(HuggingFaceHubError::RepositoryMismatch);
+    }
+    if metadata_document.private == Some(true) {
+        return Err(HuggingFaceHubError::DownloadGated);
+    }
+    if metadata_document.private != Some(false) {
+        return Err(HuggingFaceHubError::InvalidVisibility);
+    }
+    match &metadata_document.gated {
+        Some(GatedStatus::Boolean(false)) => Ok(()),
+        Some(GatedStatus::Boolean(true)) => Err(HuggingFaceHubError::DownloadGated),
+        Some(GatedStatus::Mode(gating_mode)) if !gating_mode.is_empty() => {
+            Err(HuggingFaceHubError::DownloadGated)
+        }
+        Some(GatedStatus::Mode(_)) | None => Err(HuggingFaceHubError::InvalidVisibility),
     }
 }
 

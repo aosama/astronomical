@@ -15,6 +15,8 @@ export enum HostCommand {
   FOCUS_COMPOSER = "focusComposer",
   /** Settings (⌘,): opens the Settings page. */
   OPEN_SETTINGS = "openSettings",
+  /** Opens the Hugging Face model update permission dialog. */
+  OPEN_MODEL_UPDATES = "openModelUpdates",
   /** The Focus switch: hides or shows Astro. */
   TOGGLE_ASTRO = "toggleAstro",
   /** Closes the right-hand web document pane when the native side browser opens. */

@@ -252,9 +252,135 @@ fn should_preserve_the_io_cause_when_the_models_parent_is_missing() {
     }
 }
 
+struct RecordingMockTrash {
+    trashed_paths: std::sync::Mutex<Vec<std::path::PathBuf>>,
+    should_fail: bool,
+}
+
+impl crate::library::model_folder_trash::ModelFolderTrash for RecordingMockTrash {
+    fn is_available(&self) -> bool {
+        !self.should_fail
+    }
+
+    fn move_to_trash(
+        &self,
+        folder: &std::path::Path,
+    ) -> Result<(), crate::library::model_folder_trash::ModelFolderTrashError> {
+        if self.should_fail {
+            return Err(crate::library::model_folder_trash::ModelFolderTrashError::Failed);
+        }
+        self.trashed_paths
+            .lock()
+            .expect("lock")
+            .push(folder.to_path_buf());
+        fs::remove_dir_all(folder)
+            .map_err(|_| crate::library::model_folder_trash::ModelFolderTrashError::Failed)
+    }
+}
+
+struct NoOpRefresh;
+
+impl crate::library::DownloadPublicationRefresh for NoOpRefresh {
+    fn refresh(
+        &self,
+        _published_directory: &std::path::Path,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        Ok(())
+    }
+
+    fn refresh_after_removal(&self) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        Ok(())
+    }
+}
+
+#[test]
+fn should_replace_existing_model_folder_via_trash_only_when_replace_existing_is_set() {
+    let test_directory = TempDir::new().expect("temporary directory should be available");
+    let models_directory = test_directory.path().join("models");
+    let job_store = DownloadJobStore::new(models_directory.clone());
+
+    // Pre-existing older copy at the published destination.
+    let published_dir = models_directory.join("astronomical-test/example-qwen");
+    fs::create_dir_all(&published_dir).expect("old published dir");
+    fs::write(published_dir.join("old-marker.txt"), b"old-v1").expect("old marker");
+
+    // Stage a verified newer revision.
+    let verifying_job = parse_job("example-qwen", "verifying").with_replace_existing(true);
+    let staging_dir = verifying_job.staging_directory(&models_directory);
+    fs::create_dir_all(staging_dir.join("weights")).expect("staging weights dir");
+    fs::write(
+        staging_dir.join("weights/model.safetensors"),
+        b"new-v2-bytes",
+    )
+    .expect("new payload");
+    job_store
+        .create(&verifying_job)
+        .expect("verifying job should persist");
+
+    // Without replace_existing, reconciliation must still refuse.
+    let non_replacing_publishing = parse_job("example-qwen", "publishing");
+    assert!(matches!(
+        job_store.replace_current_for_publication(&non_replacing_publishing),
+        Err(DownloadJobStoreError::PublishedModelAlreadyExists)
+    ));
+    assert!(published_dir.join("old-marker.txt").exists());
+
+    // With replace_existing, reconciliation writes provenance into staging and keeps old intact.
+    let replacing_publishing = non_replacing_publishing.with_replace_existing(true);
+    job_store
+        .replace_current_for_publication(&replacing_publishing)
+        .expect("replace_existing reconciliation should succeed");
+    assert!(
+        published_dir.join("old-marker.txt").exists(),
+        "old model must remain usable until final publish swap"
+    );
+    assert!(
+        staging_dir
+            .join(".astronomical-library-provenance.json")
+            .is_file()
+    );
+
+    // If Trash fails, BOTH old folder and verified staging remain untouched.
+    let failing_trash = RecordingMockTrash {
+        trashed_paths: std::sync::Mutex::new(Vec::new()),
+        should_fail: true,
+    };
+    assert!(matches!(
+        job_store.publish_current_job_with_trash(&NoOpRefresh, Some(&failing_trash)),
+        Err(DownloadJobStoreError::TrashReplacedModel(_))
+    ));
+    assert!(published_dir.join("old-marker.txt").exists());
+    assert!(staging_dir.join("weights/model.safetensors").exists());
+
+    // When Trash succeeds, old moves to Trash and new staged folder swaps in atomically.
+    let working_trash = RecordingMockTrash {
+        trashed_paths: std::sync::Mutex::new(Vec::new()),
+        should_fail: false,
+    };
+    let final_dir = job_store
+        .publish_current_job_with_trash(&NoOpRefresh, Some(&working_trash))
+        .expect("Trash-backed replacement should publish atomically");
+    assert_eq!(final_dir, published_dir);
+    assert_eq!(
+        *working_trash.trashed_paths.lock().expect("lock"),
+        vec![published_dir.clone()]
+    );
+    assert!(!published_dir.join("old-marker.txt").exists());
+    assert_eq!(
+        fs::read(published_dir.join("weights/model.safetensors")).expect("new payload published"),
+        b"new-v2-bytes"
+    );
+    assert!(
+        published_dir
+            .join(".astronomical-library-provenance.json")
+            .is_file()
+    );
+    assert!(!staging_dir.exists());
+}
+
 fn parse_job(model_name: &str, state: &str) -> DownloadJob {
-    let is_publishing = state == "publishing";
-    let bytes_completed = if is_publishing { 12 } else { 0 };
+    let is_complete = matches!(state, "verifying" | "publishing");
+    let bytes_completed = if is_complete { 12 } else { 0 };
     let bytes_on_disk = bytes_completed;
     DownloadJob::parse_json(&format!(
         "{{\

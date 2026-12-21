@@ -27,6 +27,7 @@ const DOWNLOAD_MODELS_INSTALLED_ROWS_JS: &str =
 const DOWNLOAD_MODELS_VOICE_SAMPLE_JS: &str =
     include_str!("../../console/download-models-voice-sample.js");
 const DOWNLOAD_MODELS_REMOVAL_JS: &str = include_str!("../../console/download-models-removal.js");
+const DOWNLOAD_MODELS_UPDATES_JS: &str = include_str!("../../console/download-models-updates.js");
 const DOWNLOAD_MODELS_QUEUE_JS: &str = include_str!("../../console/download-models-queue.js");
 const DOWNLOAD_MODELS_SELECTION_JS: &str =
     include_str!("../../console/download-models-selection.js");
@@ -147,6 +148,10 @@ where
             get(download_models_removal_script),
         )
         .route(
+            "/download-models-updates.js",
+            get(download_models_updates_script),
+        )
+        .route(
             "/download-models-queue.js",
             get(download_models_queue_script),
         )
@@ -221,6 +226,12 @@ pub(crate) async fn download_models_installed_script() -> Response {
 
 pub(crate) async fn download_models_removal_script() -> Response {
     embedded_text_response(DOWNLOAD_MODELS_REMOVAL_JS, JAVASCRIPT_CONTENT_TYPE)
+}
+
+/// `GET /download-models-updates.js` — Hugging Face model update checks and
+/// permission dialog for the Models and Download pages.
+pub(crate) async fn download_models_updates_script() -> Response {
+    embedded_text_response(DOWNLOAD_MODELS_UPDATES_JS, JAVASCRIPT_CONTENT_TYPE)
 }
 
 /// `GET /download-models-selection.js` — keeps the Models page's text

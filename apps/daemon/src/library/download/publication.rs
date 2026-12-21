@@ -11,6 +11,7 @@ use std::{
 
 use thiserror::Error;
 
+use crate::library::model_folder_trash::ModelFolderTrash;
 use crate::library::{DownloadJobStore, DownloadJobStoreError};
 use crate::{
     DaemonPerformanceAttributionLog, DaemonPerformanceMeasurement, DaemonPerformanceOperation,
@@ -57,6 +58,14 @@ impl DownloadPublication {
         &self,
         discovery_refresh: Arc<dyn DownloadPublicationRefresh>,
     ) -> Result<PathBuf, DownloadPublicationError> {
+        self.publish_with_trash(discovery_refresh, None).await
+    }
+
+    pub async fn publish_with_trash(
+        &self,
+        discovery_refresh: Arc<dyn DownloadPublicationRefresh>,
+        model_folder_trash: Option<Arc<dyn ModelFolderTrash>>,
+    ) -> Result<PathBuf, DownloadPublicationError> {
         let download_job = self
             .job_store
             .load()?
@@ -76,7 +85,12 @@ impl DownloadPublication {
             .attribution_log
             .measure_blocking_operation(
                 DaemonPerformanceOperation::Publication,
-                move || job_store.publish_current_job(&measured_refresh),
+                move || {
+                    job_store.publish_current_job_with_trash(
+                        &measured_refresh,
+                        model_folder_trash.as_deref(),
+                    )
+                },
                 |publication_outcome| {
                     let measurement = if publication_outcome.is_ok() {
                         DaemonPerformanceMeasurement::success()

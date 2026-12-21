@@ -116,23 +116,32 @@ fn should_deduplicate_and_prioritize_unsorted_function_widths() {
 }
 
 #[test]
-fn should_schedule_long_context_tiers_after_base_tier_and_vision() {
+fn should_cap_default_background_prewarm_at_16k_and_defer_higher_tiers() {
     let mut manifest = sample_manifest(true);
-    manifest.context_slots = 32_768;
+    manifest.context_slots = 131_072;
     manifest.bank_slots = Some(8_192);
-    manifest.context_tiers = vec![8_192, 16_384, 32_768];
+    manifest.context_tiers = vec![8_192, 16_384, 32_768, 65_536, 131_072];
     manifest.function_widths = vec![128, 1];
 
-    let tasks = collect_prewarm_program_tasks(Path::new("/bundle"), &manifest)
+    let default_tasks = collect_prewarm_program_tasks(Path::new("/bundle"), &manifest)
         .expect("tiered manifest should plan cleanly");
 
-    // 1 head + 4 base 8K + 3 vision + 4 16K + 4 32K = 16 programs.
-    assert_eq!(tasks.len(), 16);
-    assert!(matches!(tasks[0], PrewarmProgramTask::OutputHead { .. }));
-    assert!(matches!(tasks[5], PrewarmProgramTask::VisionBucket(_)));
-    assert!(matches!(tasks[7], PrewarmProgramTask::VisionBucket(_)));
+    // 1 head + 4 base 8K + 3 vision + 4 16K = 12 programs (32K/64K/128K deferred).
+    assert_eq!(default_tasks.len(), 12);
+    assert!(matches!(
+        default_tasks[0],
+        PrewarmProgramTask::OutputHead { .. }
+    ));
+    assert!(matches!(
+        default_tasks[5],
+        PrewarmProgramTask::VisionBucket(_)
+    ));
+    assert!(matches!(
+        default_tasks[7],
+        PrewarmProgramTask::VisionBucket(_)
+    ));
 
-    let long_context_functions: Vec<&str> = tasks[8..]
+    let long_context_functions: Vec<&str> = default_tasks[8..]
         .iter()
         .map(|task| match task {
             PrewarmProgramTask::DecoderBucket(spec) => spec.function_name.as_str(),
@@ -146,12 +155,13 @@ fn should_schedule_long_context_tiers_after_base_tier_and_vision() {
             "reply_1_ctx16384",
             "prompt_128_ctx16384",
             "prompt_128_ctx16384",
-            "reply_1_ctx32768",
-            "reply_1_ctx32768",
-            "prompt_128_ctx32768",
-            "prompt_128_ctx32768",
         ]
     );
+
+    let full_tasks =
+        super::collect_prewarm_program_tasks_up_to_tier(Path::new("/bundle"), &manifest, 32_768)
+            .expect("explicit tier ceiling should include 32K");
+    assert_eq!(full_tasks.len(), 16);
 }
 
 #[test]

@@ -10,7 +10,7 @@ use tokio::sync::{Notify, watch};
 
 use super::{
     NeuralEnginePrewarmError, NeuralEnginePrewarmRunner, PrewarmFuture, run_prewarm_coordinator,
-    should_defer_for_active_model, wait_for_shutdown,
+    should_defer_for_active_worker, wait_for_shutdown,
 };
 use crate::library::neural_engine_prewarm::stamp_store::{
     NeuralEnginePrewarmStamp, NeuralEnginePrewarmStampStore, canonical_path_key,
@@ -64,6 +64,7 @@ impl NeuralEnginePrewarmRunner for RecordingRunner {
         &self,
         _worker_executable_path: PathBuf,
         model_directory: PathBuf,
+        _worker_handle: WorkerHandle,
         _shutdown_receiver: watch::Receiver<bool>,
     ) -> PrewarmFuture {
         self.invocations
@@ -281,22 +282,83 @@ async fn should_not_spin_in_a_retry_loop_when_a_model_prewarm_fails() {
 }
 
 #[test]
-fn should_defer_only_when_the_same_model_is_actively_loading_or_serving() {
+fn should_defer_whenever_the_live_worker_is_loading_or_active() {
     let mut snapshot = WorkerHealthSnapshot::ready_without_model(0);
     snapshot.ready_model_id = Some("bonsai-a".to_owned());
     // Idle loaded model does not block prewarming its remaining lazy buckets.
-    assert!(!should_defer_for_active_model(&snapshot, "bonsai-a"));
+    assert!(!should_defer_for_active_worker(&snapshot));
 
-    // Active generation on the same model defers prewarm; another model does not.
+    // Any active generation defers background prewarm so live requests never wait on ANECompilerService.
     snapshot.activity = WorkerActivity::Generating;
-    assert!(should_defer_for_active_model(&snapshot, "bonsai-a"));
-    assert!(!should_defer_for_active_model(&snapshot, "bonsai-b"));
+    assert!(should_defer_for_active_worker(&snapshot));
 
-    // Loading the same model defers prewarm even while idle.
+    // Any model load in flight defers background prewarm even while idle.
     snapshot.activity = WorkerActivity::Idle;
     snapshot.model_load_in_flight = Some(ModelLoadInFlight::for_model("bonsai-b"));
-    assert!(should_defer_for_active_model(&snapshot, "bonsai-b"));
-    assert!(!should_defer_for_active_model(&snapshot, "bonsai-a"));
+    assert!(should_defer_for_active_worker(&snapshot));
+}
+
+struct YieldOnceThenSucceedRunner {
+    attempts: std::sync::atomic::AtomicUsize,
+}
+
+impl NeuralEnginePrewarmRunner for YieldOnceThenSucceedRunner {
+    fn prewarm_model(
+        &self,
+        _worker_executable_path: PathBuf,
+        _model_directory: PathBuf,
+        _worker_handle: WorkerHandle,
+        _shutdown_receiver: watch::Receiver<bool>,
+    ) -> PrewarmFuture {
+        let attempt = self
+            .attempts
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async move {
+            if attempt == 0 {
+                Err(NeuralEnginePrewarmError::YieldedToLiveRequest)
+            } else {
+                Ok(())
+            }
+        })
+    }
+}
+
+#[tokio::test]
+async fn should_defer_and_retry_without_recording_failure_when_prewarm_yields_to_live_request() {
+    let temp = TempDir::new().expect("temp dir should create");
+    let model_dir = temp.path().join("bonsai-yielded");
+    write_manifest(&model_dir, r#"{"format_version":1}"#);
+    let runner = Arc::new(YieldOnceThenSucceedRunner {
+        attempts: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let harness = SpawnedPrewarmHarness::start(
+        temp,
+        vec![discovered_bonsai_ane("bonsai-yielded", &model_dir)],
+        "26B131",
+        Arc::clone(&runner) as Arc<dyn NeuralEnginePrewarmRunner>,
+        None,
+    );
+
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while runner.attempts.load(std::sync::atomic::Ordering::SeqCst) < 2 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("yielded prewarm should defer and retry cleanly once idle");
+
+    let expected_stamp = expected_stamp_for(&model_dir, "26B131", 0);
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !harness
+            .stamp_store
+            .is_stamped_current(&canonical_path_key(&model_dir), &expected_stamp)
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("retried prewarm should record completion stamp");
+    harness.shutdown().await;
 }
 
 struct ShutdownCancellingRunner {
@@ -308,6 +370,7 @@ impl NeuralEnginePrewarmRunner for ShutdownCancellingRunner {
         &self,
         _worker_executable_path: PathBuf,
         _model_directory: PathBuf,
+        _worker_handle: WorkerHandle,
         mut shutdown_receiver: watch::Receiver<bool>,
     ) -> PrewarmFuture {
         let started = Arc::clone(&self.started);

@@ -141,6 +141,11 @@ public final class ThinTalkConversationActions: NSObject, NSMenuItemValidation {
     commandController.run(.openSettings)
   }
 
+  /// Opens the Hugging Face model update permission dialog in the chat window.
+  @objc public func openModelUpdates(_ sender: Any?) {
+    commandController.run(.openModelUpdates)
+  }
+
   /// The Focus switch: hides Astro for a plain chat window, or brings Astro back.
   @objc public func toggleAstro(_ sender: Any?) {
     commandController.run(.toggleAstro)

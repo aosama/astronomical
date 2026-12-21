@@ -63,6 +63,7 @@ pub(crate) async fn status_check(State(application_state): State<ApplicationStat
         &worker_health_snapshot,
         &application_state,
     );
+    attach_available_model_updates(&mut status_json, &application_state).await;
     Json(status_json).into_response()
 }
 
@@ -247,6 +248,23 @@ fn neural_engine_session_facts(
         "estimated_saved_ms": totals.estimated_saved_millis,
         "last_chunk_placement": totals.last_chunk_placement,
     })
+}
+
+/// Verified Hugging Face model updates waiting for user permission, projected
+/// onto `/v1/status` so the Menu Bar, Chat app, and Observatory learn about
+/// them through the existing status poll.
+async fn attach_available_model_updates(
+    status_json: &mut serde_json::Value,
+    application_state: &ApplicationState,
+) {
+    let available_updates =
+        crate::library::model_updates::collect_available_model_updates(application_state).await;
+    let pending_summaries: Vec<crate::library::model_updates::StatusModelUpdateSummary> =
+        available_updates
+            .iter()
+            .map(crate::library::model_updates::StatusModelUpdateSummary::from)
+            .collect();
+    status_json["available_model_updates"] = serde_json::json!(pending_summaries);
 }
 
 /// Attaches the astro SSD prompt cache hit summary derived from the worker's stats

@@ -210,10 +210,30 @@ struct DaemonStatusDocument: Codable, Equatable {
   /// The person's choice from config.json: whether the popover shows its technical rows.
   let menuBarShowsTechnicalDetails: Bool
   let astroSsdPromptCache: AstroSsdPromptCache?
+  let availableModelUpdates: [AvailableModelUpdateSummary]
   let servingSession: ServingSession
 
   struct AstroSsdPromptCache: Codable, Equatable {
     let active: Bool?
+  }
+
+  /// One verified Hugging Face model update projected on `GET /v1/status`.
+  struct AvailableModelUpdateSummary: Codable, Equatable, Sendable {
+    let huggingfaceIdentifier: String
+    let modelIdentifier: String
+    let availableRevision: String
+    let source: String
+    let approximateSizeBytes: UInt64
+    let reminderDeferredUntilUnixMillis: UInt64?
+
+    enum CodingKeys: String, CodingKey {
+      case huggingfaceIdentifier = "huggingface_id"
+      case modelIdentifier = "model_id"
+      case availableRevision = "available_revision"
+      case source
+      case approximateSizeBytes = "approximate_size_bytes"
+      case reminderDeferredUntilUnixMillis = "reminder_deferred_until_unix_millis"
+    }
   }
 
   struct ExpertPlacementCopy: Codable, Equatable {
@@ -246,6 +266,7 @@ struct DaemonStatusDocument: Codable, Equatable {
     case menuBarShowsProgressAndSpeed = "menu_bar_shows_progress_and_speed"
     case menuBarShowsTechnicalDetails = "menu_bar_shows_technical_details"
     case astroSsdPromptCache = "astro_ssd_prompt_cache"
+    case availableModelUpdates = "available_model_updates"
     case servingSession = "serving_session"
   }
 
@@ -314,6 +335,9 @@ struct DaemonStatusDocument: Codable, Equatable {
       try container.decodeIfPresent(Bool.self, forKey: .menuBarShowsTechnicalDetails) ?? false
     astroSsdPromptCache = try container.decodeIfPresent(
       AstroSsdPromptCache.self, forKey: .astroSsdPromptCache)
+    availableModelUpdates =
+      try container.decodeIfPresent(
+        [AvailableModelUpdateSummary].self, forKey: .availableModelUpdates) ?? []
     let decodedServingSession = try container.decodeIfPresent(
       ServingSession.self, forKey: .servingSession)
     if let decodedServingSession {
@@ -349,6 +373,7 @@ struct DaemonStatusDocument: Codable, Equatable {
     menuBarShowsProgressAndSpeed: Bool = false,
     menuBarShowsTechnicalDetails: Bool = false,
     astroSsdPromptCache: AstroSsdPromptCache? = nil,
+    availableModelUpdates: [AvailableModelUpdateSummary] = [],
     servingSession: ServingSession
   ) {
     self.application = application
@@ -376,6 +401,7 @@ struct DaemonStatusDocument: Codable, Equatable {
     self.menuBarShowsProgressAndSpeed = menuBarShowsProgressAndSpeed
     self.menuBarShowsTechnicalDetails = menuBarShowsTechnicalDetails
     self.astroSsdPromptCache = astroSsdPromptCache
+    self.availableModelUpdates = availableModelUpdates
     self.servingSession = servingSession
   }
 

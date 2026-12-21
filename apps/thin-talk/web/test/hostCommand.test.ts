@@ -24,6 +24,7 @@ function recordingHandlers(calledCommands: string[]): HostCommandHandlers {
     fillDraft: (draftText) => calledCommands.push(`fillDraft:${draftText}`),
     selectChatModel: (modelID) => calledCommands.push(`selectChatModel:${modelID}`),
     openSettings: () => calledCommands.push("openSettings"),
+    openModelUpdates: () => calledCommands.push("openModelUpdates"),
     toggleAstro: () => calledCommands.push("toggleAstro"),
     closeDocumentPane: () => calledCommands.push("closeDocumentPane"),
     toggleDocumentPane: () => calledCommands.push("toggleDocumentPane"),

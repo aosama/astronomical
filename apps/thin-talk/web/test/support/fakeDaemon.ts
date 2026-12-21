@@ -119,6 +119,9 @@ export class FakeDaemon {
     if (url.endsWith("/v1/library/catalog") && this.options.libraryCatalog !== undefined) {
       return Response.json(this.catalogWithReadyModels());
     }
+    if (url.endsWith("/v1/library/updates")) {
+      return Response.json({ updates: [] });
+    }
     if (url.endsWith("/v1/library/download")) {
       return requestMethod === "POST" ? this.startLibraryDownload(init) : this.nextLibraryDownloadStatus();
     }

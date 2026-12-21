@@ -167,6 +167,12 @@
         which the page loads the first time someone exports.
       -->
       <section id="export-sheet" class="export-sheet" role="dialog" aria-modal="true" data-testid="export-sheet" hidden></section>
+      <!--
+        Native modal permission dialog for verified Hugging Face model updates
+        (src/ModelUpdatePrompt.ts). Opened with showModal() so browser top-layer
+        modality, Escape dismissal, and focus restoration work natively.
+      -->
+      <dialog id="model-update-dialog" class="model-update-dialog" data-testid="model-update-dialog"></dialog>
     </div>
     <!--
       KaTeX and mermaid stay as vendored globals because they are large, slow to

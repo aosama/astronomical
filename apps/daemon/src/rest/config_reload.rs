@@ -269,6 +269,8 @@ async fn respond_to_reload_decision(
                 .write()
                 .unwrap_or_else(|poisoned_lock| poisoned_lock.into_inner());
             *live_config = candidate_resolved;
+            drop(live_config);
+            notify_neural_engine_prewarm_wakeup(application_state);
             (
                 StatusCode::OK,
                 Json(
@@ -294,6 +296,8 @@ async fn respond_to_reload_decision(
                 memory_limit_changed.then_some(memory_effective_generation),
             );
             apply_idle_model_unload_span(application_state, &candidate_resolved);
+            drop(live_config);
+            notify_neural_engine_prewarm_wakeup(application_state);
             (
                 StatusCode::OK,
                 Json(
@@ -362,6 +366,8 @@ async fn restart_worker(
                 .write()
                 .unwrap_or_else(|poisoned_lock| poisoned_lock.into_inner());
             *live_config = candidate_resolved;
+            drop(live_config);
+            notify_neural_engine_prewarm_wakeup(application_state);
             (
                 StatusCode::OK,
                 Json(
@@ -408,6 +414,15 @@ fn apply_idle_model_unload_span(
 ) {
     if let Some(worker_handle) = application_state.worker_control.as_ref() {
         worker_handle.set_idle_model_unload_seconds(candidate_resolved.idle_model_unload_seconds);
+    }
+}
+
+/// Wakes background Neural Engine pre-specialization after a committed config
+/// reload so replaced or newly discovered bundles prewarm without waiting for a
+/// daemon restart.
+fn notify_neural_engine_prewarm_wakeup(application_state: &ApplicationState) {
+    if let Some(wakeup) = application_state.neural_engine_prewarm_wakeup.as_ref() {
+        wakeup.notify_one();
     }
 }
 

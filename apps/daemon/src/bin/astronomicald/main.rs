@@ -14,11 +14,11 @@ use astronomical_daemon::{
     DaemonIpcGenerationContext, DaemonPerformanceAttributionLog, DaemonPerformanceMeasurement,
     DaemonPerformanceOperation, DownloadCatalog, DownloadCatalogError, GenerationPerformanceLog,
     ImageGenerationTimeouts, LibraryDownloadCoordinator, LibraryDownloadCoordinatorError,
-    LibraryModelDiscoveryRefresh, ReqwestHubTransportBuildError, ResolvedRuntimeConfig,
-    ResolvedRuntimeConfigError, ResolvedRuntimeConfigResolver, ShutdownController,
-    StartupFailureStage, WorkerControlError, WorkerHandle,
-    build_application_with_full_control_and_library_download, read_instance_lock_holder,
-    record_startup_failure, start_daemon_ipc_service,
+    LibraryModelDiscoveryRefresh, ProductionLibraryApplicationServices,
+    ReqwestHubTransportBuildError, ResolvedRuntimeConfig, ResolvedRuntimeConfigError,
+    ResolvedRuntimeConfigResolver, ShutdownController, StartupFailureStage, WorkerControlError,
+    WorkerHandle, build_application_with_full_control_and_library_download,
+    read_instance_lock_holder, record_startup_failure, start_daemon_ipc_service,
 };
 use config::{
     AstronomicalConfig, AstronomicalConfigError, AstronomicalInstancePaths, LoggingConfig,
@@ -203,6 +203,8 @@ struct DaemonServices {
     download_catalog: Arc<DownloadCatalog>,
     library_download_coordinator: Arc<LibraryDownloadCoordinator>,
     neural_engine_prewarm_wakeup: Arc<tokio::sync::Notify>,
+    model_update_store: astronomical_daemon::ModelUpdateStore,
+    model_update_hub: astronomical_daemon::HuggingFaceHub,
 }
 
 /// Inputs for building the shared daemon services; owned fields are consumed.
@@ -214,6 +216,13 @@ struct DaemonServiceAssembly<'a> {
     resolved_runtime_config: ResolvedRuntimeConfig,
     download_catalog: DownloadCatalog,
     daemon_attribution_log: &'a DaemonPerformanceAttributionLog,
+}
+
+struct DaemonSurfaceStartup {
+    instance_paths: AstronomicalInstancePaths,
+    worker_handle: WorkerHandle,
+    runtime_config_resolver: ResolvedRuntimeConfigResolver,
+    services: DaemonServices,
 }
 
 async fn run_daemon(
@@ -233,15 +242,7 @@ async fn run_daemon(
     } = bind_daemon_listener(&instance_paths, &user_config).await?;
     let worker_handle =
         launch_daemon_worker(&resolved_runtime_config, &logging_config, &user_config).await?;
-    let DaemonServices {
-        reloadable_config,
-        next_chat_request_id,
-        shutdown_controller,
-        internal_shutdown_receiver,
-        download_catalog,
-        library_download_coordinator,
-        neural_engine_prewarm_wakeup,
-    } = assemble_daemon_services(DaemonServiceAssembly {
+    let services = assemble_daemon_services(DaemonServiceAssembly {
         instance_paths: &instance_paths,
         user_config: &user_config,
         worker_handle: &worker_handle,
@@ -252,42 +253,16 @@ async fn run_daemon(
     })
     .await?;
 
-    // The daemon IPC service must start before the builder consumes the
-    // worker handle: the CLI socket shares the worker and the request-id
-    // counter with the REST surface, so both must exist first.
-    let daemon_ipc_service = start_daemon_ipc_service(
-        &instance_paths,
-        DaemonIpcGenerationContext {
-            executor: Arc::new(worker_handle.clone()),
-            reloadable_config: Some(Arc::clone(&reloadable_config)),
-            next_chat_request_id: Arc::clone(&next_chat_request_id),
-            download_catalog: Arc::clone(&download_catalog),
-            library_download_coordinator: Some(Arc::clone(&library_download_coordinator)),
-            instance_paths: instance_paths.clone(),
-            worker_control: Some(worker_handle.clone()),
+    let (application, daemon_ipc_service, internal_shutdown_receiver) = start_daemon_surfaces(
+        DaemonSurfaceStartup {
+            instance_paths,
+            worker_handle: worker_handle.clone(),
+            runtime_config_resolver,
+            services,
         },
         &daemon_attribution_log,
     )
-    .await
-    .map_err(DaemonError::StartDaemonIpc)?;
-    let prewarm_shutdown_receiver = shutdown_controller.subscribe();
-    let application = build_application_with_full_control_and_library_download(
-        worker_handle.clone(),
-        next_chat_request_id,
-        Arc::clone(&reloadable_config),
-        runtime_config_resolver,
-        shutdown_controller,
-        download_catalog,
-        library_download_coordinator,
-    );
-
-    spawn_background_upkeep_tasks(
-        &reloadable_config,
-        &worker_handle,
-        &instance_paths,
-        neural_engine_prewarm_wakeup,
-        prewarm_shutdown_receiver,
-    );
+    .await?;
 
     // Listening starts before the address is printed, so a stop sent the
     // moment that line appears is still an orderly exit.
@@ -304,27 +279,121 @@ async fn run_daemon(
     .await
 }
 
-/// Starts the work that runs beside serving and ends with the process.
-fn spawn_background_upkeep_tasks(
-    reloadable_config: &Arc<RwLock<ResolvedRuntimeConfig>>,
-    worker_handle: &WorkerHandle,
-    instance_paths: &AstronomicalInstancePaths,
+async fn start_daemon_surfaces(
+    startup: DaemonSurfaceStartup,
+    daemon_attribution_log: &DaemonPerformanceAttributionLog,
+) -> Result<
+    (
+        axum::Router,
+        astronomical_daemon::DaemonIpcService,
+        tokio::sync::watch::Receiver<bool>,
+    ),
+    DaemonError,
+> {
+    let DaemonSurfaceStartup {
+        instance_paths,
+        worker_handle,
+        runtime_config_resolver,
+        services:
+            DaemonServices {
+                reloadable_config,
+                next_chat_request_id,
+                shutdown_controller,
+                internal_shutdown_receiver,
+                download_catalog,
+                library_download_coordinator,
+                neural_engine_prewarm_wakeup,
+                model_update_store,
+                model_update_hub,
+            },
+    } = startup;
+
+    // The daemon IPC service must start before the builder consumes the
+    // worker handle: the CLI socket shares the worker and the request-id
+    // counter with the REST surface, so both must exist first.
+    let daemon_ipc_service = start_daemon_ipc_service(
+        &instance_paths,
+        DaemonIpcGenerationContext {
+            executor: Arc::new(worker_handle.clone()),
+            reloadable_config: Some(Arc::clone(&reloadable_config)),
+            next_chat_request_id: Arc::clone(&next_chat_request_id),
+            download_catalog: Arc::clone(&download_catalog),
+            library_download_coordinator: Some(Arc::clone(&library_download_coordinator)),
+            instance_paths: instance_paths.clone(),
+            worker_control: Some(worker_handle.clone()),
+        },
+        daemon_attribution_log,
+    )
+    .await
+    .map_err(DaemonError::StartDaemonIpc)?;
+    let prewarm_shutdown_receiver = shutdown_controller.subscribe();
+    let model_updates_shutdown_receiver = shutdown_controller.subscribe();
+    let application = build_application_with_full_control_and_library_download(
+        ProductionLibraryApplicationServices {
+            worker_handle: worker_handle.clone(),
+            next_chat_request_id,
+            reloadable_config: Arc::clone(&reloadable_config),
+            runtime_config_resolver,
+            shutdown_controller,
+            download_catalog: Arc::clone(&download_catalog),
+            library_download_coordinator,
+            neural_engine_prewarm_wakeup: Arc::clone(&neural_engine_prewarm_wakeup),
+            model_update_store: model_update_store.clone(),
+            model_update_hub: model_update_hub.clone(),
+        },
+    );
+
+    spawn_background_upkeep_tasks(BackgroundUpkeepContext {
+        reloadable_config: &reloadable_config,
+        worker_handle: &worker_handle,
+        instance_paths: &instance_paths,
+        neural_engine_prewarm_wakeup,
+        prewarm_shutdown_receiver,
+        download_catalog,
+        model_update_store,
+        model_update_hub,
+        model_updates_shutdown_receiver,
+    });
+    Ok((application, daemon_ipc_service, internal_shutdown_receiver))
+}
+
+struct BackgroundUpkeepContext<'a> {
+    reloadable_config: &'a Arc<RwLock<ResolvedRuntimeConfig>>,
+    worker_handle: &'a WorkerHandle,
+    instance_paths: &'a AstronomicalInstancePaths,
     neural_engine_prewarm_wakeup: Arc<tokio::sync::Notify>,
     prewarm_shutdown_receiver: tokio::sync::watch::Receiver<bool>,
-) {
+    download_catalog: Arc<DownloadCatalog>,
+    model_update_store: astronomical_daemon::ModelUpdateStore,
+    model_update_hub: astronomical_daemon::HuggingFaceHub,
+    model_updates_shutdown_receiver: tokio::sync::watch::Receiver<bool>,
+}
+
+/// Starts the work that runs beside serving and ends with the process.
+fn spawn_background_upkeep_tasks(upkeep: BackgroundUpkeepContext<'_>) {
     // The look for a newer skill runs beside serving and ends with the process.
     tokio::spawn(astronomical_daemon::keep_skill_current(
-        Arc::clone(reloadable_config),
-        instance_paths.skill_directory(),
+        Arc::clone(upkeep.reloadable_config),
+        upkeep.instance_paths.skill_directory(),
         ApplicationBuildIdentity::current().version,
     ));
     tokio::spawn(astronomical_daemon::keep_neural_engine_models_prewarmed(
         astronomical_daemon::NeuralEnginePrewarmTarget {
-            reloadable_config: Arc::clone(reloadable_config),
-            worker_handle: worker_handle.clone(),
-            state_directory: instance_paths.state_directory().to_path_buf(),
-            wakeup_notify: neural_engine_prewarm_wakeup,
-            shutdown_receiver: prewarm_shutdown_receiver,
+            reloadable_config: Arc::clone(upkeep.reloadable_config),
+            worker_handle: upkeep.worker_handle.clone(),
+            state_directory: upkeep.instance_paths.state_directory().to_path_buf(),
+            wakeup_notify: upkeep.neural_engine_prewarm_wakeup,
+            shutdown_receiver: upkeep.prewarm_shutdown_receiver,
+        },
+    ));
+    tokio::spawn(astronomical_daemon::keep_model_updates_checked(
+        astronomical_daemon::ModelUpdateCheckTarget {
+            download_catalog: upkeep.download_catalog,
+            reloadable_config: Arc::clone(upkeep.reloadable_config),
+            hub: upkeep.model_update_hub,
+            update_store: upkeep.model_update_store,
+            wakeup_notify: Arc::new(tokio::sync::Notify::new()),
+            shutdown_receiver: upkeep.model_updates_shutdown_receiver,
         },
     ));
 }
@@ -460,6 +529,9 @@ async fn assemble_daemon_services(
         astronomical_daemon::ReqwestHubTransport::production()
             .map_err(DaemonError::BuildHubTransport)?,
     );
+    let model_update_hub = astronomical_daemon::HuggingFaceHub::new(hub_transport.clone());
+    let model_update_store =
+        astronomical_daemon::ModelUpdateStore::in_state_directory(instance_paths.state_directory());
     let neural_engine_prewarm_wakeup = Arc::new(tokio::sync::Notify::new());
     let discovery_refresh = Arc::new(
         LibraryModelDiscoveryRefresh::new(
@@ -475,8 +547,8 @@ async fn assemble_daemon_services(
         .model_download_directory()
         .cloned()
         .unwrap_or_else(|| instance_paths.models_directory());
-    let library_download_coordinator =
-        Arc::new(astronomical_daemon::LibraryDownloadCoordinator::new(
+    let library_download_coordinator = Arc::new(
+        astronomical_daemon::LibraryDownloadCoordinator::new(
             Arc::clone(&download_catalog),
             models_download_directory,
             Arc::new(astronomical_daemon::Fs4DiskCapacityQuery),
@@ -485,7 +557,13 @@ async fn assemble_daemon_services(
             Arc::clone(&discovery_refresh)
                 as Arc<dyn astronomical_daemon::DownloadPublicationRefresh>,
             daemon_attribution_log.clone(),
-        ));
+        )
+        .with_replacement_support(
+            Arc::new(astronomical_daemon::MacTrashCommand::new()),
+            Some(worker_handle.clone()),
+            Some(model_update_store.clone()),
+        ),
+    );
     // Not joined at shutdown: it holds no state worth finishing, and the
     // shutdown signal ends its loop before the runtime stops.
     let _model_folder_watch_task = astronomical_daemon::spawn_model_folder_watch(
@@ -511,6 +589,8 @@ async fn assemble_daemon_services(
         download_catalog,
         library_download_coordinator,
         neural_engine_prewarm_wakeup,
+        model_update_store,
+        model_update_hub,
     })
 }
 

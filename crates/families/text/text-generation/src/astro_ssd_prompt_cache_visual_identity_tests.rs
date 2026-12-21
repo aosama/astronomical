@@ -243,3 +243,35 @@ fn should_start_a_segment_at_offset_zero_when_an_image_begins_on_a_block_boundar
     assert_eq!(block_segments[1][0].block_token_offset, 0);
     assert_eq!(block_segments[1][0].row_count, 4);
 }
+
+#[test]
+fn should_match_the_previous_turns_prefix_causal_input_when_a_second_image_is_appended_in_the_same_block()
+ {
+    let turn_1_prompt = vec![1, 2, IMAGE, IMAGE, 3, 4];
+    let turn_2_prompt = vec![1, 2, IMAGE, IMAGE, 3, 4, 5, IMAGE, IMAGE, 6];
+    let turn_1_plan =
+        plan_visual_block_causal_inputs(FAMILY, &turn_1_prompt, 16, &[[1; 32]], &[2], IMAGE)
+            .expect("turn 1 planned");
+    let turn_2_plan = plan_visual_block_causal_inputs(
+        FAMILY,
+        &turn_2_prompt,
+        16,
+        &[[1; 32], [2; 32]],
+        &[2, 2],
+        IMAGE,
+    )
+    .expect("turn 2 planned");
+
+    assert_ne!(
+        turn_1_plan.block_causal_inputs()[0],
+        turn_2_plan.block_causal_inputs()[0]
+    );
+    assert_eq!(
+        turn_2_plan.block_causal_inputs()[0].for_prefix_token_count(5),
+        turn_1_plan.block_causal_inputs()[0]
+    );
+    assert_eq!(
+        turn_2_plan.block_causal_inputs()[0].for_prefix_token_count(2),
+        AstroSsdPromptCacheBlockCausalInput::empty()
+    );
+}

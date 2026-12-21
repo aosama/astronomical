@@ -133,6 +133,7 @@ import "./exportLauncher.test";
 import "./exportSource.test";
 import "./briefNotice.test";
 import "./modelLoadNotice.test";
+import "./modelUpdatePrompt.test";
 import "./taskList.test";
 import "./huggingfaceModelName.test";
 import "./domAssertions.test";

@@ -28,6 +28,8 @@ const downloadModelsInstalledScriptPath = path.join(__dirname, "download-models-
 const downloadModelsInstalledScript = fs.readFileSync(downloadModelsInstalledScriptPath, "utf8");
 const downloadModelsRemovalScriptPath = path.join(__dirname, "download-models-removal.js");
 const downloadModelsRemovalScript = fs.readFileSync(downloadModelsRemovalScriptPath, "utf8");
+const downloadModelsUpdatesScriptPath = path.join(__dirname, "download-models-updates.js");
+const downloadModelsUpdatesScript = fs.readFileSync(downloadModelsUpdatesScriptPath, "utf8");
 const downloadModelsQueueScriptPath = path.join(__dirname, "download-models-queue.js");
 const downloadModelsQueueScript = fs.readFileSync(downloadModelsQueueScriptPath, "utf8");
 const downloadModelsSelectionScriptPath = path.join(__dirname, "download-models-selection.js");
@@ -55,6 +57,7 @@ function createDownloadModelsContext() {
     vm.runInContext(downloadModelsInstalledRowsScript, scriptContext, { filename: downloadModelsInstalledRowsScriptPath });
     vm.runInContext(downloadModelsVoiceSampleScript, scriptContext, { filename: downloadModelsVoiceSampleScriptPath });
     vm.runInContext(downloadModelsRemovalScript, scriptContext, { filename: downloadModelsRemovalScriptPath });
+    vm.runInContext(downloadModelsUpdatesScript, scriptContext, { filename: downloadModelsUpdatesScriptPath });
     vm.runInContext(downloadModelsQueueScript, scriptContext, { filename: downloadModelsQueueScriptPath });
     vm.runInContext(downloadModelsSelectionScript, scriptContext, { filename: downloadModelsSelectionScriptPath });
     return scriptContext;

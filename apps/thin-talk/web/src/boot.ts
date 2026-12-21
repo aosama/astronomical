@@ -41,6 +41,7 @@ import type { ExportableCanvasDocument, ExportSaveRequest } from "./export/Expor
 import { MessagePicker } from "./MessagePicker";
 import { BriefNotice } from "./BriefNotice";
 import { ModelLoadNotice, isWaitingForFirstWords } from "./ModelLoadNotice";
+import { ModelUpdatePrompt } from "./ModelUpdatePrompt";
 import { SpeechClient } from "./speech/SpeechClient";
 import { SelectionSpeakMenu } from "./speech/SelectionSpeakMenu";
 import { SpeechAudioOutput, createWebAudioContext } from "./speech/SpeechAudioOutput";
@@ -527,6 +528,18 @@ export function bootChatClient(): AppShell {
   });
   let shownConversationID: string | null = null;
   const astroLibrary = new AstroLibrary(client);
+  const getStartedOverlay = requireElement<HTMLElement>("#get-started");
+  const settingsOverlay = requireElement<HTMLElement>("#settings");
+  const exportSheetOverlay = requireElement<HTMLElement>("#export-sheet");
+  const modelUpdatePrompt = new ModelUpdatePrompt({
+    dialogElement: requireElement<HTMLDialogElement>("#model-update-dialog"),
+    client,
+    onModelUpdated: () => {
+      void controller.refreshInstalledModels();
+    },
+    isAnotherOverlayOpen: () =>
+      !getStartedOverlay.hidden || !settingsOverlay.hidden || !exportSheetOverlay.hidden,
+  });
   const astro = new AstroCompanion({
     bridge,
     library: astroLibrary,
@@ -545,8 +558,8 @@ export function bootChatClient(): AppShell {
       currentGlobalInstructions: () => controller.globalInstructions,
       setGlobalInstructions: (instructions) => controller.setGlobalInstructions(instructions),
     },
-    getStartedOverlay: requireElement<HTMLElement>("#get-started"),
-    settingsOverlay: requireElement<HTMLElement>("#settings"),
+    getStartedOverlay,
+    settingsOverlay,
     emptyState: requireElement<HTMLElement>("#empty-state"),
     homeBelowComposer: requireElement<HTMLElement>("#astro-home-below"),
     composerField,
@@ -603,6 +616,7 @@ export function bootChatClient(): AppShell {
     selectionSpeakMenu.dispose();
     transcriptFindBar.dispose();
     sidebarSearch.dispose();
+    modelUpdatePrompt.dispose();
     disposeShortcutsAndDictation();
     composerField.removeEventListener("input", syncCommandAvailability);
   });
@@ -623,13 +637,15 @@ export function bootChatClient(): AppShell {
       speakLastAnswer: speakLatestAnswer,
       searchConversations: () => sidebar.focusSearch(),
       editLastMessage: editLastUserMessage,
+      openModelUpdates: () => void modelUpdatePrompt.openFromHost(),
     }),
   ).install(window);
   refreshOnReturnToWindow(window, document, () => {
     void controller.refreshInstalledModels();
     astro.personReturned();
+    void modelUpdatePrompt.checkAndPromptIfIdle();
   });
-  void controller.load();
+  void controller.load().then(() => modelUpdatePrompt.checkAndPromptIfIdle());
   void astro.start();
   return shell;
 }

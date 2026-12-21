@@ -72,6 +72,14 @@ pub(crate) struct ApplicationState {
     /// Problem reports waiting for the person to read. Every application has
     /// one: it holds a few reports in memory and sends nothing.
     pub(crate) problem_report_desk: Arc<crate::problem_reports::ProblemReportDesk>,
+    /// Optional wakeup signaled after a committed config reload so background
+    /// Neural Engine pre-specialization picks up newly added or replaced bundles.
+    pub(crate) neural_engine_prewarm_wakeup: Option<Arc<tokio::sync::Notify>>,
+    /// Tracks verified Hugging Face model updates and temporary "Not now" reminder deferrals.
+    pub(crate) model_update_store: crate::library::model_updates::ModelUpdateStore,
+    /// Optional Hub client used by `POST /v1/library/updates/check` for on-demand
+    /// Hugging Face revision checks.
+    pub(crate) model_update_hub: Option<crate::library::HuggingFaceHub>,
 }
 
 impl ApplicationState {
@@ -124,6 +132,9 @@ impl ApplicationState {
             configuration_transition_lock: Arc::new(AsyncMutex::new(())),
             shutdown_controller: None,
             problem_report_desk: Arc::default(),
+            neural_engine_prewarm_wakeup: None,
+            model_update_store: crate::library::model_updates::ModelUpdateStore::in_memory(),
+            model_update_hub: None,
         }
     }
 }
@@ -331,6 +342,9 @@ pub fn build_application_with_full_control_and_download_catalog(
         configuration_transition_lock: Arc::new(AsyncMutex::new(())),
         shutdown_controller: Some(shutdown_controller),
         problem_report_desk,
+        neural_engine_prewarm_wakeup: None,
+        model_update_store: crate::library::model_updates::ModelUpdateStore::in_memory(),
+        model_update_hub: None,
     };
 
     application_router(application_state)
@@ -369,6 +383,7 @@ fn core_api_routes() -> Router<ApplicationState> {
         .merge(crate::library::library_reveal_routes())
         .merge(crate::library::library_removal_routes())
         .merge(library_download_routes())
+        .merge(crate::library::model_updates::library_model_update_routes())
         .merge(crate::rest::config_reveal::config_reveal_routes())
         .merge(system_telemetry_routes())
         .route("/health", get(health_check))

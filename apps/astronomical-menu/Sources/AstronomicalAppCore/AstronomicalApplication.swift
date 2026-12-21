@@ -152,6 +152,7 @@ public final class AstronomicalApplication: NSObject, NSApplicationDelegate {
       }
     case .settings: chatWindowController.showSettings()
     case .checkForUpdates: updateCheckFromLink.request()
+    case .modelUpdates: chatWindowController.showModelUpdates()
     }
   }
 

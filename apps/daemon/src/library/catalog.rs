@@ -2,7 +2,7 @@
 //! The catalog itself and its parser live in `download-catalog`.
 
 mod bundled_drafter;
-mod catalog_copy_match;
+pub(crate) mod catalog_copy_match;
 mod catalog_endpoint;
 mod catalog_projection;
 mod catalog_suggestions;

@@ -12,6 +12,7 @@ export interface HostCommandHandlers {
   exportConversation(): void;
   focusComposer(): void;
   openSettings(): void;
+  openModelUpdates?(): void;
   toggleAstro(): void;
   closeDocumentPane?(): void;
   toggleDocumentPane?(): void;
@@ -102,6 +103,9 @@ export class HostCommandRouter {
         return;
       case HostCommand.OPEN_SETTINGS:
         this.handlers.openSettings();
+        return;
+      case HostCommand.OPEN_MODEL_UPDATES:
+        this.handlers.openModelUpdates?.();
         return;
       case HostCommand.TOGGLE_ASTRO:
         this.handlers.toggleAstro();
