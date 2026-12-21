@@ -50,18 +50,35 @@ function runningAction(toolName: string): string {
       return "is drafting your document…";
     case "update_document":
       return "is updating your document…";
+    case "inspect_document_canvas":
+    case "inspect_document_print_preview":
     case "inspect_canvas":
     case "inspect_print_preview":
       return "is checking the layout…";
+    case "fetch":
     case "browser_open":
+    case "browser_read":
+    case "browser_click":
+    case "browser_type":
+    case "browser_scroll":
+    case "browser_back":
     case "browser_navigate":
     case "browser_fetch":
     case "browser_search":
       return "is looking that up…";
+    case "read":
     case "choose_file":
     case "read_file":
     case "get_youtube_transcript":
       return "is reading your file…";
+    case "bash":
+    case "write":
+    case "edit":
+    case "ls":
+    case "grep":
+    case "run_command":
+    case "write_file":
+      return "is working in your folder…";
     default:
       return "is working…";
   }
@@ -89,21 +106,35 @@ function countStepCategories(toolSteps: readonly ToolStep[]): StepCategoryCounts
       case "update_document":
         counts.updatedDocuments += 1;
         break;
+      case "inspect_document_canvas":
+      case "inspect_document_print_preview":
       case "inspect_canvas":
       case "inspect_print_preview":
         counts.inspectedCanvas += 1;
         break;
+      case "fetch":
       case "browser_open":
+      case "browser_read":
+      case "browser_click":
+      case "browser_type":
+      case "browser_scroll":
+      case "browser_back":
       case "browser_navigate":
       case "browser_fetch":
       case "browser_search":
         counts.browsedWeb += 1;
         break;
+      case "read":
       case "choose_file":
       case "read_file":
       case "get_youtube_transcript":
         counts.readFiles += 1;
         break;
+      case "bash":
+      case "write":
+      case "edit":
+      case "ls":
+      case "grep":
       case "run_command":
       case "write_file":
         counts.ranCommands += 1;

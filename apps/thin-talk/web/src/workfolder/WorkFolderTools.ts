@@ -1,4 +1,4 @@
-import type { ConversationTool, ToolCallContext, ToolOutput, ToolParametersSchema } from "../ConversationTool";
+import type { ConversationTool, InlineAttachedFile, ToolCallContext, ToolOutput, ToolParametersSchema } from "../ConversationTool";
 import type { SessionBridge } from "../SessionBridge";
 import { errorForUnfinishedToolUse } from "../roles/HostAnswer";
 import { ChooseFileTool } from "./ChooseFileTool";
@@ -35,7 +35,7 @@ const WORK_FOLDER_TOOL_DEFINITIONS: readonly WorkFolderToolDefinition[] = [
     name: "read",
     label: "Reading a file",
     description:
-      "Read a file inside the work folder (or one handed over via choose_file or attached by the user). Supports text files, images (jpg, png), PDF and Word documents (.docx, .doc, .rtf, .odt). PDF and Word documents come back as plain text: use this tool for them, never unzip them or install a library. Output is paged at 4000 lines or 60KB; whenever lines remain, keep calling read with the returned offset until you reach the final line before summarizing.",
+      "Read a file inside the work folder (or one handed over via choose_file). If an attached file's complete text is already shown inside an <attached_file> block in the user's message, answer directly from it without calling read unless an [INCOMPLETE FILE] notice gives a path and offset. Supports text files, images (jpg, png), PDF and Word documents (.docx, .doc, .rtf, .odt). PDF and Word documents come back as plain text: use this tool for them, never unzip them or install a library. Output is paged at 4000 lines or 60KB; whenever lines remain, keep calling read with the returned offset until you reach the final line before summarizing.",
     parameters: {
       type: "object",
       properties: {
@@ -189,13 +189,70 @@ class WorkFolderTool implements ConversationTool {
     if (context.conversationID == null) {
       throw new Error(`"${this.name}" is not available because no conversation is open. Continue without it.`);
     }
+    const requestedPath = typeof toolArguments["path"] === "string" ? toolArguments["path"] : "";
+    const matchedAttachment =
+      this.name === READ_FILE_TOOL_NAME ? findMatchingInlineAttachment(requestedPath, context.attachedFiles) : null;
+    if (
+      matchedAttachment !== null &&
+      matchedAttachment.workFolderPath === null &&
+      matchedAttachment.handedOverPath === null &&
+      !matchedAttachment.isInlineTextTruncated
+    ) {
+      return formatInlineAttachmentPage(matchedAttachment, toolArguments);
+    }
     const hostAnswer = await this.bridge.useWorkFolderTool(this.name, toolArguments, context.conversationID, signal);
     if (hostAnswer["outcome"] === "done") {
-      const placeName = typeof toolArguments["path"] === "string" ? toolArguments["path"] : "the file";
+      const placeName = requestedPath.length > 0 ? requestedPath : "the file";
       return workFolderToolOutput(hostAnswer, { imageDescriber: this.imageDescriber, placeName, question: "" }, context, signal);
+    }
+    if (matchedAttachment !== null && hostAnswer["outcome"] === "failed") {
+      return formatInlineAttachmentPage(matchedAttachment, toolArguments);
     }
     throw errorForUnfinishedToolUse(this.label, { outcome: hostAnswer["outcome"] ?? "failed", reason: hostAnswer["reason"] }) ?? new Error(`"${this.label}" did not work.`);
   }
+}
+
+function normalizeRequestedPath(rawPath: string): string {
+  return rawPath.trim().replace(/^\.\//, "").replace(/^attachments\//, "");
+}
+
+function findMatchingInlineAttachment(
+  requestedPath: string,
+  attachedFiles: readonly InlineAttachedFile[] | undefined,
+): InlineAttachedFile | null {
+  const trimmedPath = requestedPath.trim();
+  if (trimmedPath.length === 0 || attachedFiles === undefined || attachedFiles.length === 0) {
+    return null;
+  }
+  const normalizedTarget = normalizeRequestedPath(trimmedPath);
+  for (const attachment of attachedFiles) {
+    const candidates = [
+      attachment.label,
+      attachment.workFolderPath ?? "",
+      attachment.handedOverPath ?? "",
+    ];
+    if (
+      candidates.some(
+        (candidate) => candidate.length > 0 && (candidate === trimmedPath || normalizeRequestedPath(candidate) === normalizedTarget),
+      )
+    ) {
+      return attachment;
+    }
+  }
+  return null;
+}
+
+function formatInlineAttachmentPage(
+  attachment: InlineAttachedFile,
+  toolArguments: Record<string, unknown>,
+): string {
+  const lines = attachment.inlineText.split("\n");
+  const rawOffset = typeof toolArguments["offset"] === "number" && Number.isFinite(toolArguments["offset"]) ? Math.floor(toolArguments["offset"]) : 1;
+  const startLine = Math.max(1, rawOffset);
+  const rawLimit = typeof toolArguments["limit"] === "number" && Number.isFinite(toolArguments["limit"]) ? Math.floor(toolArguments["limit"]) : lines.length;
+  const effectiveLimit = rawLimit > 0 ? rawLimit : lines.length;
+  const startIndex = startLine > lines.length ? 0 : startLine - 1;
+  return lines.slice(startIndex, startIndex + effectiveLimit).join("\n");
 }
 
 /** Every work folder tool, for the conversation's catalog. */

@@ -51,8 +51,12 @@ test("should_map_conversation_skills_to_subtle_sidebar_artifact_badges_and_skip_
     assert.equal(sidebarArtifactBadge(plainSkill), null);
   }
   assert.equal(skillForToolName("create_document"), ConversationSkill.DOCUMENT);
-  assert.equal(skillForToolName("run_command"), ConversationSkill.CODE);
+  assert.equal(skillForToolName("read"), ConversationSkill.READ);
+  assert.equal(skillForToolName("bash"), ConversationSkill.CODE);
+  assert.equal(skillForToolName("write"), ConversationSkill.CODE);
+  assert.equal(skillForToolName("fetch"), ConversationSkill.WEB);
   assert.equal(skillForToolName("browser_open"), ConversationSkill.WEB);
+  assert.equal(skillForToolName("browser_read"), ConversationSkill.WEB);
   assert.equal(skillForToolName("unknown_tool"), null);
 
   // Canvas documents prioritize the "document" skill ("Book" badge) even when
@@ -105,6 +109,11 @@ test("should_summarize_tool_steps_into_human_craft_narratives_for_running_comple
     summarizeToolSteps([step("d1", "create_document", { documentID: "doc-1" }), step("d2", "update_document", { documentID: "doc-1" })]),
     "Astro drafted your document and refined it",
   );
+  assert.equal(summarizeToolSteps([step("r1", "read")]), "Astro read your file");
+  assert.equal(summarizeToolSteps([step("r1", "read", { state: ToolStepState.RUNNING })]), "Astro is reading your file…");
+  assert.equal(summarizeToolSteps([step("b1", "bash")]), "Astro ran your folder tools");
+  assert.equal(summarizeToolSteps([step("f1", "fetch")]), "Astro checked the web");
+  assert.equal(summarizeToolSteps([step("i1", "inspect_document_canvas")]), "Astro checked the layout");
   assert.equal(summarizeToolSteps([step("x1", "custom_a"), step("x2", "custom_b")]), "Astro completed 2 steps");
   assert.equal(summarizeToolSteps([step("p1", "generate_image")], "Assistant"), "Assistant painted a picture");
 

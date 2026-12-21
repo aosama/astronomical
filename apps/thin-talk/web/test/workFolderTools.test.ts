@@ -102,10 +102,76 @@ test("should_tell_astro_about_the_work_folder_only_when_the_turn_has_its_tools",
   assert.match(withWorkFolder, /has a work folder on this Mac.*read, write and edit files/s);
   assert.match(withWorkFolder, /strictly sandboxed.*choose_file.*read-only/s);
   assert.match(withWorkFolder, /Protected locations.*blocked by design/s);
+  assert.match(withWorkFolder, /<attached_file>.*without calling read/s);
   assert.match(withWorkFolder, /INCOMPLETE.*keep calling read.*before summarizing/s);
   assert.doesNotMatch(astroInstructions(["get_current_time", "bash"]), /You cannot run code/);
   assert.match(astroInstructions(["get_current_time"]), /You cannot run code/);
   assert.doesNotMatch(astroInstructions([]), /Your only tools/);
+});
+
+test("should_serve_complete_inline_attachment_from_read_tool_without_hitting_work_folder", async () => {
+  const { bridge, sentToolUses } = answeringBridge({ outcome: "failed", reason: "There is no file at label.pdf." });
+  const readTool = toolNamed("read", bridge);
+  const context = {
+    conversationID: "c1",
+    modelID: "Ternary-Bonsai-2-2B-ANE",
+    attachedFiles: [
+      {
+        label: "shipping-label.pdf",
+        workFolderPath: null,
+        handedOverPath: null,
+        inlineText: "Line 1: USPS Ground Advantage\nLine 2: 0 lb 3 oz\nLine 3: Mailed from 21704",
+        isInlineTextTruncated: false,
+      },
+    ],
+  };
+  assert.equal(
+    await readTool.execute({ path: "shipping-label.pdf" }, NO_STOP, context),
+    "Line 1: USPS Ground Advantage\nLine 2: 0 lb 3 oz\nLine 3: Mailed from 21704",
+  );
+  assert.equal(
+    await readTool.execute({ path: "./attachments/shipping-label.pdf", offset: 2, limit: 1 }, NO_STOP, context),
+    "Line 2: 0 lb 3 oz",
+  );
+  // Boundary: offset past EOF falls back to full content so small models still see the file.
+  assert.equal(
+    await readTool.execute({ path: "shipping-label.pdf", offset: 999 }, NO_STOP, context),
+    "Line 1: USPS Ground Advantage\nLine 2: 0 lb 3 oz\nLine 3: Mailed from 21704",
+  );
+  assert.deepEqual(sentToolUses, [], "complete inline PDF never misses in the work folder");
+  // Negative: subdirectory or traversal paths with the same basename are never shadowed by an inline attachment.
+  await assert.rejects(readTool.execute({ path: "subdir/shipping-label.pdf" }, NO_STOP, context), /There is no file/);
+  await assert.rejects(readTool.execute({ path: "../shipping-label.pdf" }, NO_STOP, context), /There is no file/);
+  assert.equal(sentToolUses.length, 2);
+});
+
+test("should_still_read_truncated_attachments_from_work_folder_and_respect_user_refusal", async () => {
+  const { bridge, sentToolUses } = answeringBridge({ outcome: "done", text: "full 200-page text from work folder" });
+  const context = {
+    conversationID: "c1",
+    modelID: "m",
+    attachedFiles: [
+      {
+        label: "book.pdf",
+        workFolderPath: "attachments/book.pdf.txt",
+        handedOverPath: null,
+        inlineText: "opening excerpt only",
+        isInlineTextTruncated: true,
+      },
+    ],
+  };
+  assert.equal(
+    await toolNamed("read", bridge).execute({ path: "attachments/book.pdf.txt", offset: 10 }, NO_STOP, context),
+    "full 200-page text from work folder",
+  );
+  assert.equal(sentToolUses.length, 1);
+
+  // If the host fails to find the file, fall back to the inline text; if the user refused, never bypass refusal.
+  const failingBridge = answeringBridge({ outcome: "failed", reason: "There is no file at attachments/book.pdf.txt." }).bridge;
+  assert.equal(await toolNamed("read", failingBridge).execute({ path: "book.pdf" }, NO_STOP, context), "opening excerpt only");
+
+  const refusedBridge = answeringBridge({ outcome: "refused" }).bridge;
+  await assert.rejects(toolNamed("read", refusedBridge).execute({ path: "book.pdf" }, NO_STOP, context), /chose not to allow/);
 });
 
 /** The two elements the control drives, as plain stand-ins. */
