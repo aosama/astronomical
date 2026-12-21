@@ -9,7 +9,8 @@ pub use family_description::{
     discover_bonsai_ane_model, recognizes_bonsai_ane_directory,
 };
 pub use manifest::{
-    BONSAI_ANE_ARCHITECTURE, BONSAI_ANE_FORMAT_VERSION, BONSAI_ANE_MANIFEST_FILE_NAME,
-    BonsaiAneChunkEntry, BonsaiAneLayerKind, BonsaiAneManifest, BonsaiAneManifestError,
-    BonsaiAneVisionManifest, function_name_for_width, function_name_for_width_and_tier,
+    BONSAI_ANE_ARCHITECTURE, BONSAI_ANE_DEFAULT_PREWARM_MAX_CONTEXT_TIER,
+    BONSAI_ANE_FORMAT_VERSION, BONSAI_ANE_MANIFEST_FILE_NAME, BonsaiAneChunkEntry,
+    BonsaiAneLayerKind, BonsaiAneManifest, BonsaiAneManifestError, BonsaiAneVisionManifest,
+    function_name_for_width, function_name_for_width_and_tier,
 };

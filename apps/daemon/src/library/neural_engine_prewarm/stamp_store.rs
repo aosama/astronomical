@@ -1,6 +1,6 @@
 //! Durable ledger recording which `bonsai_ane` bundles have already been
-//! pre-specialized for the current macOS build, bundle manifest, and worker
-//! executable identity.
+//! pre-specialized for the current macOS build, bundle manifest, worker
+//! executable and signing identity, and default prewarm context tier.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -17,9 +17,9 @@ pub(super) const NEURAL_ENGINE_PREWARM_STAMPS_FILE_NAME: &str = "neural-engine-p
 ///
 /// Any change to `os_build_version` (macOS update), `manifest_sha256`
 /// (re-packaged or replaced bundle), `worker_executable_path` (different
-/// app bundle / `coreml_model_cache` namespace), or `worker_signing_identity`
-/// (code-signing identifier or team governing `aned` / `coreml_model_cache`)
-/// invalidates the stamp.
+/// app bundle / `coreml_model_cache` namespace), `worker_signing_identity`
+/// (code-signing identifier or team governing `aned` / `coreml_model_cache`),
+/// or a higher required `prewarm_max_context_tier` invalidates the stamp.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub(super) struct NeuralEnginePrewarmStamp {
     pub os_build_version: String,
@@ -27,15 +27,25 @@ pub(super) struct NeuralEnginePrewarmStamp {
     pub worker_executable_path: String,
     #[serde(default)]
     pub worker_signing_identity: Option<String>,
+    /// Highest context tier pre-specialized by this pass (`0` for legacy stamps
+    /// written before tier tracking, which forces one incremental pass to warm
+    /// newly added default tiers such as `ctx32768`).
+    #[serde(default)]
+    pub prewarm_max_context_tier: usize,
     pub completed_at_unix_millis: u64,
 }
 
 impl NeuralEnginePrewarmStamp {
     pub(super) fn matches_expected(&self, expected: &Self) -> bool {
+        // Context tiers are strict prefix subsets (`8K ⊂ 16K ⊂ 32K ⊂ ...`), so
+        // a stored pass that already warmed at least `expected`'s ceiling keeps
+        // every lower tier warm while raising the default ceiling invalidates
+        // legacy (`0`) and narrower stamps.
         self.os_build_version == expected.os_build_version
             && self.manifest_sha256 == expected.manifest_sha256
             && self.worker_executable_path == expected.worker_executable_path
             && self.worker_signing_identity == expected.worker_signing_identity
+            && self.prewarm_max_context_tier >= expected.prewarm_max_context_tier
     }
 }
 

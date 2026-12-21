@@ -11,7 +11,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Instant;
 
-use bonsai_ane_discovery::BonsaiAneManifest;
+use bonsai_ane_discovery::{BONSAI_ANE_DEFAULT_PREWARM_MAX_CONTEXT_TIER, BonsaiAneManifest};
 use neural_engine::core_ml::{CoreMlComputeUnits, CoreMlGraphProgram};
 use neural_engine::decoder_run::run_error::DecoderRunError;
 use neural_engine::decoder_run::stateful_decoder_stack::{
@@ -34,12 +34,11 @@ use crate::loader::{
 /// laptops and avoids saturating macOS's single `ANECompilerService` when a
 /// live request arrives.
 const DEFAULT_PREWARM_CONCURRENCY: usize = 1;
-/// Highest context tier pre-specialized eagerly in the background. Warming the
-/// base 8K tier plus 16K covers standard chats and multi-turn tool sessions
-/// without spending 6+ minutes compiling rarely-used 32K/64K/128K tiers on
-/// startup (higher tiers still specialize on demand the first time a prompt
-/// exceeds 16K tokens).
-pub const DEFAULT_PREWARM_MAX_CONTEXT_TIER: usize = 16_384;
+/// Highest context tier pre-specialized eagerly in the background. Shared via
+/// `bonsai_ane_discovery` so the worker prewarm planner and daemon stamp
+/// ledger stay locked to the exact same 32K tier ceiling.
+pub(crate) const DEFAULT_PREWARM_MAX_CONTEXT_TIER: usize =
+    BONSAI_ANE_DEFAULT_PREWARM_MAX_CONTEXT_TIER;
 
 /// Summary returned once every Core ML program in a pure-ANE bundle has been
 /// specialized into `coreml_model_cache`.
@@ -59,9 +58,11 @@ pub(crate) enum PrewarmProgramTask {
     VisionBucket(LazyVisionBucketSpec),
 }
 
-/// Pre-specializes every Core ML program in `bundle_directory` (`output_head`,
-/// every chunk × width bucket, and every vision-tower patch bucket) into
-/// macOS's `coreml_model_cache`, dropping each program immediately after load.
+/// Pre-specializes Core ML programs in `bundle_directory` (`output_head`, base
+/// and long-context chunk × width buckets up to
+/// `DEFAULT_PREWARM_MAX_CONTEXT_TIER`, and every vision-tower patch bucket)
+/// into macOS's `coreml_model_cache`, dropping each program immediately after
+/// load.
 pub fn prewarm_bonsai_ane_bundle(
     bundle_directory: &Path,
 ) -> Result<BonsaiAnePrewarmSummary, BonsaiAneLoadError> {
@@ -86,7 +87,7 @@ fn prewarm_bonsai_ane_bundle_with_concurrency(
 /// Builds every Core ML program load needed to make `bundle_directory` warm
 /// across startup (`output_head` + base-tier `reply_1`), base-tier multi-token
 /// prefill (`prompt_128`, `prompt_32`, ...), optional vision buckets, and any
-/// higher context tiers up to `DEFAULT_PREWARM_MAX_CONTEXT_TIER` (16K).
+/// higher context tiers up to `DEFAULT_PREWARM_MAX_CONTEXT_TIER` (32K).
 pub(crate) fn collect_prewarm_program_tasks(
     bundle_directory: &Path,
     manifest: &BonsaiAneManifest,
