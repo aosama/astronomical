@@ -19,6 +19,7 @@ use text_generation::{ProcessedImage, TextInferenceRequest};
 use thiserror::Error;
 use tokenizers::Tokenizer;
 
+use crate::pinned_breakpoints::{PinnedBreakpointInputs, resolve_pinned_prefix_token_offsets};
 use crate::reply_reader::BonsaiAneReplyReader;
 use crate::tool_calls::{
     DeclaredToolSchemas, build_template_assistant_tool_calls, build_template_tools,
@@ -51,14 +52,26 @@ pub struct BonsaiAneRequestLimits {
     pub max_output_tokens: u32,
 }
 
-#[derive(Serialize)]
-struct TemplateMessage {
-    role: &'static str,
-    content: serde_json::Value,
+#[derive(Clone, Serialize)]
+pub(crate) struct TemplateMessage {
+    pub role: &'static str,
+    pub content: serde_json::Value,
     #[serde(skip_serializing_if = "Option::is_none")]
-    reasoning_content: Option<String>,
+    pub reasoning_content: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    tool_calls: Vec<serde_json::Value>,
+    pub tool_calls: Vec<serde_json::Value>,
+}
+
+struct EncodedChatPrompt {
+    token_ids: Vec<u32>,
+    processed_images: Vec<ProcessedImage>,
+    pinned_prefix_token_offsets: Vec<usize>,
+}
+
+struct ConvertedChatMessages {
+    template_messages: Vec<TemplateMessage>,
+    processed_images: Vec<ProcessedImage>,
+    image_counts_per_message: Vec<usize>,
 }
 
 struct VisionProcessorConfig {
@@ -113,9 +126,8 @@ impl BonsaiAneGenerationProcessor {
         &self,
         command: &ChatGenerationCommand,
         enable_thinking: bool,
-    ) -> Result<(Vec<u32>, Vec<ProcessedImage>), ChatGenerationFailureReason> {
-        let (messages, processed_images) =
-            convert_messages(&command.messages, self.vision.as_ref())?;
+    ) -> Result<EncodedChatPrompt, ChatGenerationFailureReason> {
+        let converted = convert_messages(&command.messages, self.vision.as_ref())?;
         let template_tools = build_template_tools(&command.tools, &command.tool_choice)?;
         let mut variables = vec![
             ("add_generation_prompt".to_owned(), Value::from(true)),
@@ -124,12 +136,12 @@ impl BonsaiAneGenerationProcessor {
         if !template_tools.is_empty() {
             variables.push((
                 "tools".to_owned(),
-                Value::from(minijinja::value::Serde(template_tools)),
+                Value::from(minijinja::value::Serde(&template_tools)),
             ));
         }
         let prompt_text = self
             .chat_template
-            .render_with_variables(&messages, variables)
+            .render_with_variables(&converted.template_messages, variables)
             .map_err(|failure| {
                 ChatGenerationFailureReason::invalid_request(
                     BonsaiAneChatError::TemplateRender(failure).to_string(),
@@ -137,18 +149,37 @@ impl BonsaiAneGenerationProcessor {
             })?;
         let encoding = self
             .tokenizer
-            .encode(prompt_text, false)
+            .encode(prompt_text.as_str(), false)
             .map_err(|failure| {
                 ChatGenerationFailureReason::invalid_request(
                     BonsaiAneChatError::Encode(failure.to_string()).to_string(),
                 )
             })?;
+        let image_pad_token_id = self.vision.as_ref().map(|cfg| cfg.image_pad_token_id);
         let token_ids = expand_image_pad_tokens(
             encoding.get_ids(),
-            &processed_images,
-            self.vision.as_ref().map(|cfg| cfg.image_pad_token_id),
+            &converted.processed_images,
+            image_pad_token_id,
         )?;
-        Ok((token_ids, processed_images))
+        let pinned_prefix_token_offsets = resolve_pinned_prefix_token_offsets(
+            &PinnedBreakpointInputs {
+                chat_template: &self.chat_template,
+                tokenizer: &self.tokenizer,
+                messages: &converted.template_messages,
+                image_counts_per_message: &converted.image_counts_per_message,
+                processed_images: &converted.processed_images,
+                image_pad_token_id,
+                template_tools: &template_tools,
+                full_prompt_text: &prompt_text,
+                full_token_ids: &token_ids,
+            },
+            &command.settings.pinned_prefix_breakpoints,
+        );
+        Ok(EncodedChatPrompt {
+            token_ids,
+            processed_images: converted.processed_images,
+            pinned_prefix_token_offsets,
+        })
     }
 
     fn validate_request(
@@ -213,7 +244,11 @@ impl ModelGenerationProcessor for BonsaiAneGenerationProcessor {
     > {
         let enable_thinking = command.settings.thinking_budget != Some(0);
         let declared_tools = DeclaredToolSchemas::from_definitions(&command.tools)?;
-        let (prompt_tokens, processed_images) = self.render_and_encode(command, enable_thinking)?;
+        let EncodedChatPrompt {
+            token_ids: prompt_tokens,
+            processed_images,
+            pinned_prefix_token_offsets,
+        } = self.render_and_encode(command, enable_thinking)?;
         self.validate_request(command, prompt_tokens.len())?;
         let settings = &command.settings;
         let mut inference_request = TextInferenceRequest::new_sampling_with_top_k(
@@ -229,6 +264,10 @@ impl ModelGenerationProcessor for BonsaiAneGenerationProcessor {
                 .unwrap_or(DEFAULT_TOP_P_THOUSANDTHS),
             settings.seed,
         );
+        if !pinned_prefix_token_offsets.is_empty() {
+            inference_request =
+                inference_request.with_pinned_prefix_token_offsets(pinned_prefix_token_offsets);
+        }
         if !processed_images.is_empty()
             && let Some(vision) = &self.vision
         {
@@ -280,12 +319,14 @@ impl ModelGenerationProcessor for BonsaiAneGenerationProcessor {
 fn convert_messages(
     messages: &[ChatMessage],
     vision: Option<&VisionProcessorConfig>,
-) -> Result<(Vec<TemplateMessage>, Vec<ProcessedImage>), ChatGenerationFailureReason> {
-    let mut converted = Vec::with_capacity(messages.len());
+) -> Result<ConvertedChatMessages, ChatGenerationFailureReason> {
+    let mut template_messages = Vec::with_capacity(messages.len());
     let mut processed_images = Vec::new();
+    let mut image_counts_per_message = Vec::with_capacity(messages.len());
     for message in messages {
+        let images_before = processed_images.len();
         match message {
-            ChatMessage::System { content } => converted.push(TemplateMessage {
+            ChatMessage::System { content } => template_messages.push(TemplateMessage {
                 role: "system",
                 content: serde_json::Value::String(content.clone()),
                 reasoning_content: None,
@@ -294,7 +335,7 @@ fn convert_messages(
             ChatMessage::User { content, images } => {
                 let template_content =
                     build_user_content(content, images, vision, &mut processed_images)?;
-                converted.push(TemplateMessage {
+                template_messages.push(TemplateMessage {
                     role: "user",
                     content: template_content,
                     reasoning_content: None,
@@ -305,21 +346,26 @@ fn convert_messages(
                 content,
                 reasoning_content,
                 tool_calls,
-            } => converted.push(TemplateMessage {
+            } => template_messages.push(TemplateMessage {
                 role: "assistant",
                 content: serde_json::Value::String(content.clone().unwrap_or_default()),
                 reasoning_content: reasoning_content.clone(),
                 tool_calls: build_template_assistant_tool_calls(tool_calls)?,
             }),
-            ChatMessage::Tool { content, .. } => converted.push(TemplateMessage {
+            ChatMessage::Tool { content, .. } => template_messages.push(TemplateMessage {
                 role: "tool",
                 content: serde_json::Value::String(content.clone()),
                 reasoning_content: None,
                 tool_calls: Vec::new(),
             }),
         }
+        image_counts_per_message.push(processed_images.len() - images_before);
     }
-    Ok((converted, processed_images))
+    Ok(ConvertedChatMessages {
+        template_messages,
+        processed_images,
+        image_counts_per_message,
+    })
 }
 
 fn build_user_content(
@@ -355,7 +401,7 @@ fn build_user_content(
     Ok(serde_json::Value::Array(parts))
 }
 
-fn expand_image_pad_tokens(
+pub(crate) fn expand_image_pad_tokens(
     encoded_tokens: &[u32],
     processed_images: &[ProcessedImage],
     image_pad_token_id: Option<u32>,

@@ -147,6 +147,31 @@ int32_t astronomical_core_ml_state_write_fp16(void *state, const char *state_nam
   return -1;
 }
 
+int32_t astronomical_core_ml_state_read_fp16_rows(const void *state, const char *state_name,
+                                                  int32_t row_offset, int32_t row_count,
+                                                  uint16_t *fp16_values, int32_t expected_width) {
+  (void)state;
+  (void)state_name;
+  (void)row_offset;
+  (void)row_count;
+  (void)fp16_values;
+  (void)expected_width;
+  return -1;
+}
+
+int32_t astronomical_core_ml_state_write_fp16_rows(void *state, const char *state_name,
+                                                   int32_t row_offset, int32_t row_count,
+                                                   const uint16_t *fp16_values,
+                                                   int32_t expected_width) {
+  (void)state;
+  (void)state_name;
+  (void)row_offset;
+  (void)row_count;
+  (void)fp16_values;
+  (void)expected_width;
+  return -1;
+}
+
 int32_t astronomical_core_ml_state_copy_rows(const void *source_state, const char *source_name,
                                              int32_t source_row_offset, void *destination_state,
                                              const char *destination_name,

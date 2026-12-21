@@ -136,6 +136,16 @@ impl ContextTierLayout {
         largest_fitting_width(widths_descending, max_step)
     }
 
+    /// Maps an absolute token position `0..=max_context_slots()` to its
+    /// `(filled_archive_banks, active_slot)` coordinates after bank rollover.
+    #[must_use]
+    pub fn position_to_bank_coordinates(&self, position: usize) -> (usize, usize) {
+        let clamped_position = position.min(self.max_context_slots());
+        let filled_archives = (clamped_position / self.bank_slots).min(self.max_archive_banks());
+        let active_slot = clamped_position.saturating_sub(filled_archives * self.bank_slots);
+        (filled_archives, active_slot)
+    }
+
     /// Returns the deduplicated `(tier_slots, token_count)` buckets executed
     /// while progressively prefilling `prompt_len` tokens from position 0 and
     /// preparing the single-token decode bucket for the first reply token.
@@ -149,34 +159,60 @@ impl ContextTierLayout {
         widths_descending: &[usize],
         prompt_len: usize,
     ) -> Vec<(usize, usize)> {
-        let mut required = Vec::new();
-        let clamped_prompt = prompt_len.min(self.max_context_slots());
-        let mut remaining = clamped_prompt;
-        let mut active_slot = 0_usize;
-        let mut filled_archives = 0_usize;
-        let max_archives = self.max_archive_banks();
+        self.required_buckets_for_prompt_stops(widths_descending, 0, &[prompt_len])
+    }
 
-        while remaining > 0 {
-            let tier_slots = self.tier_for_filled_archives(filled_archives);
-            let step_width =
-                self.next_prefill_step_width(widths_descending, active_slot, remaining);
-            push_unique_bucket(&mut required, (tier_slots, step_width));
-            remaining -= step_width;
-            active_slot += step_width;
-            if active_slot == self.bank_slots && filled_archives < max_archives {
-                filled_archives += 1;
-                active_slot = 0;
+    /// Returns the deduplicated `(tier_slots, token_count)` buckets executed
+    /// while prefilling from `start_position` across each ascending checkpoint
+    /// in `stop_positions` (e.g. `astro_ssd_prompt_cache` block boundaries and
+    /// partial-tail stops), plus the single-token decode bucket at the final
+    /// target tier.
+    ///
+    /// Starting from `start_position` (the prefix restored from
+    /// `astro_ssd_prompt_cache`) avoids compiling skipped lower context tiers.
+    #[must_use]
+    pub fn required_buckets_for_prompt_stops(
+        &self,
+        widths_descending: &[usize],
+        start_position: usize,
+        stop_positions: &[usize],
+    ) -> Vec<(usize, usize)> {
+        let mut required = Vec::new();
+        let max_slots = self.max_context_slots();
+        let clamped_start = start_position.min(max_slots);
+        let (mut filled_archives, mut active_slot) =
+            self.position_to_bank_coordinates(clamped_start);
+        let max_archives = self.max_archive_banks();
+        let mut cursor = clamped_start;
+
+        for &raw_stop in stop_positions {
+            let stop_position = raw_stop.min(max_slots);
+            if stop_position <= cursor {
+                continue;
+            }
+            let mut remaining_in_segment = stop_position - cursor;
+            while remaining_in_segment > 0 {
+                let tier_slots = self.tier_for_filled_archives(filled_archives);
+                let step_width = self.next_prefill_step_width(
+                    widths_descending,
+                    active_slot,
+                    remaining_in_segment,
+                );
+                push_unique_bucket(&mut required, (tier_slots, step_width));
+                remaining_in_segment -= step_width;
+                cursor += step_width;
+                active_slot += step_width;
+                if active_slot == self.bank_slots && filled_archives < max_archives {
+                    filled_archives += 1;
+                    active_slot = 0;
+                }
             }
         }
 
         // Ensure the single-token bucket for the target post-prompt tier is
         // compiled in parallel so `MLState` allocation and token #1 decode stay
         // instant even when `prompt_len` lands right on a bank boundary.
-        let target_decode_tier = self.tier_for_token_count(
-            clamped_prompt
-                .saturating_add(1)
-                .min(self.max_context_slots()),
-        );
+        let target_decode_tier = self.tier_for_token_count(cursor.saturating_add(1).min(max_slots));
         push_unique_bucket(&mut required, (target_decode_tier, 1));
         required
     }

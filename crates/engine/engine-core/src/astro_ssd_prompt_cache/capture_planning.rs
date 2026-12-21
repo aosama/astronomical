@@ -7,13 +7,9 @@
 //! measurement, and publication plumbing.
 
 use crate::astro_ssd_prompt_cache::block_causal_input::AstroSsdPromptCacheBlockCausalInput;
-// Block-key parents exist only for the direct-MLX engines' capture helper
-// below, so the imports ride its feature gate.
-#[cfg(feature = "direct-mlx")]
 use crate::astro_ssd_prompt_cache::block_key::{
     AstroSsdPromptCacheBlockKey, AstroSsdPromptCacheBlockKeyError,
 };
-#[cfg(feature = "direct-mlx")]
 use crate::astro_ssd_prompt_cache::model_contract::AstroSsdPromptCacheModelContract;
 
 /// Comfort margin below the active-memory ceiling at which block publication
@@ -135,9 +131,6 @@ pub fn select_block_causal_input(
 
 /// Builds the identity key of one captured block: the root key for the first
 /// captured block, chained from the restored parent for every later one.
-/// Only the direct-MLX text engine drives block capture, so the helper is
-/// gated with it.
-#[cfg(feature = "direct-mlx")]
 pub fn block_key_for_captured_block(
     parent_astro_ssd_prompt_cache_block_key: Option<&AstroSsdPromptCacheBlockKey>,
     astro_ssd_prompt_cache_model_contract: &AstroSsdPromptCacheModelContract,

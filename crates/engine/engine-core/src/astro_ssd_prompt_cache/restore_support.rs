@@ -6,6 +6,7 @@
 //! Everything here takes the disk store and runtime by reference and holds no
 //! engine state.
 
+#[cfg(feature = "direct-mlx")]
 use std::collections::HashMap;
 
 use ipc_protocol::{
@@ -14,7 +15,9 @@ use ipc_protocol::{
     WorkerAstroSsdPromptCacheRequestDiagnostics, WorkerAstroSsdPromptCacheStartupCleanupCategory,
     WorkerAstroSsdPromptCacheStartupCleanupEvidence,
 };
+#[cfg(feature = "direct-mlx")]
 use mlx_bridge::MlxArray;
+#[cfg(feature = "direct-mlx")]
 use runtime_integration::MlxRuntime;
 
 use crate::astro_ssd_prompt_cache::block_causal_input::AstroSsdPromptCacheBlockCausalInput;
@@ -24,6 +27,7 @@ use crate::{
     AstroSsdPromptCacheDiskStore, AstroSsdPromptCacheLookupDiagnostics,
     AstroSsdPromptCacheMissReason, AstroSsdPromptCacheStartupCleanupEvidence, InferenceEngineError,
 };
+#[cfg(feature = "direct-mlx")]
 use model_primitives::performance_attribution::{PerformanceAttribution, PerformanceOperation};
 
 /// Builds the bounded, IPC-safe request diagnostics for one restore lookup.
@@ -331,6 +335,7 @@ pub fn restored_astro_ssd_prompt_cache_block_key(
         })
 }
 
+#[cfg(feature = "direct-mlx")]
 /// The loaded KV tensors of a restorable prefix together with the
 /// capture-parent chain head the load pass re-derived.
 pub struct RestoredKvBlockLoad {
@@ -338,6 +343,7 @@ pub struct RestoredKvBlockLoad {
     pub last_restored_astro_ssd_prompt_cache_block_key: Option<AstroSsdPromptCacheBlockKey>,
 }
 
+#[cfg(feature = "direct-mlx")]
 /// Loads every restored block's KV tensors under per-block read attribution
 /// and returns the capture-parent chain head alongside them.
 pub fn load_restored_kv_blocks(

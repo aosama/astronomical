@@ -4,7 +4,10 @@
 //! MLX or GPU allocations. Prompt prefill advances one width bucket per
 //! `decode_next_token` tick so callers receive streaming progress and can
 //! cancel mid-prompt; decode emits one token per tick via zero-copy aliased
-//! IOSurfaces and locked-surface sampling.
+//! IOSurfaces and locked-surface sampling. When `astro_ssd_prompt_cache` is
+//! enabled, prefixes are restored directly into `MLState` across single-bank
+//! and multi-bank tiers and newly computed blocks are published in the
+//! background.
 
 use std::path::PathBuf;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -19,20 +22,21 @@ use engine_core::memory::telemetry::MlxMemoryLimitAdjustment;
 use engine_core::mlx_inference_engine::MlxInferenceEngine;
 use ipc_protocol::{
     ExpertMemoryMode, NeuralEngineChunkPlacement, NeuralEngineChunkReport,
-    NeuralEnginePrefillStatus, RequestId, WorkerDenseLayerResidency, WorkerPromptWorkReuse,
+    NeuralEnginePrefillStatus, RequestId, WorkerDenseLayerResidency, WorkerEvent,
+    WorkerPromptWorkReuse,
 };
 use neural_engine::decoder_run::locked_surface_sampling::SamplingParameters;
-use neural_engine::decoder_run::stateful_decoder_stack::{
-    LazyChunkBucketSpec, VisualTokenSplice, load_lazy_chunk_bucket_spec,
-};
+use neural_engine::decoder_run::stateful_decoder_stack::VisualTokenSplice;
 use neural_engine::decoder_run::token_sampling::SeededDraws;
-use neural_engine::decoder_run::vision_encoder_runner::{
-    LazyVisionBucketSpec, load_lazy_vision_bucket_spec,
-};
 use text_generation::{TextInferenceRequest, TextSamplingStrategy};
 
-use crate::loader::{
-    BundleLoadProgress, LoadedBonsaiAneModel, load_bonsai_ane_bundle_with_progress,
+use crate::bucket_preparation::{
+    encode_request_images, prepare_state_and_buckets_for_request, run_error_to_fatal,
+};
+use crate::loader::{LoadedBonsaiAneModel, load_bonsai_ane_bundle_with_progress};
+use crate::prompt_cache_layout::{count_image_pad_tokens, next_prefill_stop_position};
+use crate::prompt_cache_session::{
+    BonsaiAnePromptCacheConfig, BonsaiAnePromptCacheSession, BonsaiAneRequestCacheState,
 };
 
 /// The engine handle held by the worker.
@@ -42,6 +46,7 @@ struct ActiveAneRequest {
     request_id: RequestId,
     prompt_tokens: Vec<u32>,
     prompt_cursor: usize,
+    stop_positions: Vec<usize>,
     visual_embeddings_fp16: Vec<u16>,
     visual_token_cursor: usize,
     image_pad_token_id: Option<u32>,
@@ -53,12 +58,15 @@ struct ActiveAneRequest {
     sampling: SamplingParameters,
     draws: SeededDraws,
     emitted_first_decode_latency: bool,
+    cache_state: Option<BonsaiAneRequestCacheState>,
 }
 
 /// Synchronous owner-thread execution state for a pure-ANE Ternary-Bonsai model.
 pub struct BonsaiAneInferenceExecution {
     model_directory: PathBuf,
     eos_token_ids: Vec<u32>,
+    prompt_cache_config: Option<BonsaiAnePromptCacheConfig>,
+    prompt_cache: Option<BonsaiAnePromptCacheSession>,
     loaded: Option<LoadedBonsaiAneModel>,
     active_request: Option<ActiveAneRequest>,
 }
@@ -69,17 +77,19 @@ impl BonsaiAneInferenceExecution {
         Self {
             model_directory,
             eos_token_ids,
+            prompt_cache_config: None,
+            prompt_cache: None,
             loaded: None,
             active_request: None,
         }
     }
 
-    fn loaded_mut(&mut self) -> Result<&mut LoadedBonsaiAneModel, InferenceEngineError> {
-        self.loaded
-            .as_mut()
-            .ok_or_else(|| InferenceEngineError::Fatal {
-                reason: "pure Neural Engine model is not loaded".to_owned(),
-            })
+    /// Attaches an `astro_ssd_prompt_cache` configuration to open once the
+    /// bundle finishes loading.
+    #[must_use]
+    pub fn with_astro_ssd_prompt_cache(mut self, config: BonsaiAnePromptCacheConfig) -> Self {
+        self.prompt_cache_config = Some(config);
+        self
     }
 
     fn advance_one_prefill_step(
@@ -87,52 +97,29 @@ impl BonsaiAneInferenceExecution {
         request_id: RequestId,
     ) -> Result<GeneratedToken, InferenceEngineError> {
         let started = Instant::now();
-        let loaded = self
-            .loaded
-            .as_mut()
-            .ok_or_else(|| InferenceEngineError::Fatal {
-                reason: "pure Neural Engine model is not loaded".to_owned(),
-            })?;
-        let active = self
-            .active_request
-            .as_mut()
-            .ok_or_else(|| InferenceEngineError::Fatal {
-                reason: "no active pure Neural Engine request".to_owned(),
-            })?;
-        if active.request_id != request_id {
-            return Err(InferenceEngineError::Fatal {
-                reason: "request id does not match active pure Neural Engine request".to_owned(),
-            });
-        }
-        let remaining = active.prompt_tokens.len() - active.prompt_cursor;
-        let step_len = loaded.stack.next_prefill_step_width(remaining);
+        let loaded = require_loaded_mut(&mut self.loaded)?;
+        let active = require_active_request_mut(&mut self.active_request, request_id)?;
+        let next_stop = next_prefill_stop_position(
+            active.prompt_cursor,
+            &active.stop_positions,
+            active.prompt_tokens.len(),
+        );
+        let step_len = loaded
+            .stack
+            .next_prefill_step_width(next_stop - active.prompt_cursor);
         let is_final_prompt_chunk = active.prompt_cursor + step_len == active.prompt_tokens.len();
-        let prompt_slice =
-            &active.prompt_tokens[active.prompt_cursor..active.prompt_cursor + step_len];
-        let last_width = if let Some(image_pad_token_id) = active.image_pad_token_id
-            && !active.visual_embeddings_fp16.is_empty()
+        let last_width = ingest_prompt_slice(loaded, active, step_len)?;
+        active.prompt_cursor += step_len;
+        if let (Some(cache_session), Some(cache_state)) =
+            (self.prompt_cache.as_ref(), active.cache_state.as_mut())
         {
-            let mut splice = VisualTokenSplice {
-                image_pad_token_id,
-                visual_embeddings_fp16: &active.visual_embeddings_fp16,
-                consumed_visual_tokens: active.visual_token_cursor,
-            };
-            let width = loaded
-                .stack
-                .ingest_prompt_tokens_with_visual_splice(
-                    prompt_slice,
-                    &loaded.lexicon,
-                    Some(&mut splice),
-                )
-                .map_err(run_error_to_fatal)?;
-            active.visual_token_cursor = splice.consumed_visual_tokens;
-            width
-        } else {
-            loaded
-                .stack
-                .ingest_prompt_tokens(prompt_slice, &loaded.lexicon)
-                .map_err(run_error_to_fatal)?
-        };
+            cache_session.capture_after_prefill_step(
+                &loaded.stack,
+                &active.prompt_tokens,
+                cache_state,
+                active.prompt_cursor,
+            );
+        }
         if is_final_prompt_chunk {
             loaded
                 .stack
@@ -145,27 +132,8 @@ impl BonsaiAneInferenceExecution {
             active.prefill_finished = true;
             active.pending_first_token = Some(first_token);
         }
-        active.prompt_cursor += step_len;
         let elapsed_ms = started.elapsed().as_millis() as u64;
-        Ok(GeneratedToken::PrefillProgress {
-            processed_token_count: step_len as u32,
-            elapsed_millis: elapsed_ms,
-            forward_prefill_chunk_elapsed_millis: elapsed_ms,
-            completed_prefill_chunk_tokens: step_len as u32,
-            mlx_memory_telemetry: None,
-            expert_residency_telemetry: None,
-            expert_memory_mode: None,
-            prompt_work_reuse: WorkerPromptWorkReuse::default(),
-            astro_ssd_prompt_cache_diagnostics: None,
-            neural_engine_chunk: Some(NeuralEngineChunkReport {
-                placement: NeuralEngineChunkPlacement::BothEngines,
-                chunk_token_count: step_len as u32,
-                neural_engine_token_count: step_len as u32,
-                elapsed_millis: elapsed_ms,
-                is_prompt_warm: true,
-            }),
-            prompt_layer_progress: None,
-        })
+        Ok(build_prefill_progress_event(active, step_len, elapsed_ms))
     }
 
     fn advance_one_decode_token(
@@ -195,12 +163,7 @@ impl BonsaiAneInferenceExecution {
                             reason: "decode requested before prompt produced an initial token"
                                 .to_owned(),
                         })?;
-                let loaded = self
-                    .loaded
-                    .as_mut()
-                    .ok_or_else(|| InferenceEngineError::Fatal {
-                        reason: "pure Neural Engine model is not loaded".to_owned(),
-                    })?;
+                let loaded = require_loaded_mut(&mut self.loaded)?;
                 loaded
                     .stack
                     .step_decode_token(
@@ -249,18 +212,7 @@ impl BonsaiAneInferenceExecution {
         &mut self,
         request_id: RequestId,
     ) -> Result<&mut ActiveAneRequest, InferenceEngineError> {
-        let active = self
-            .active_request
-            .as_mut()
-            .ok_or_else(|| InferenceEngineError::Fatal {
-                reason: "no active pure Neural Engine request".to_owned(),
-            })?;
-        if active.request_id != request_id {
-            return Err(InferenceEngineError::Fatal {
-                reason: "request id does not match active pure Neural Engine request".to_owned(),
-            });
-        }
-        Ok(active)
+        require_active_request_mut(&mut self.active_request, request_id)
     }
 
     /// Reports dense layer residency so Observatory never labels this dense
@@ -302,6 +254,13 @@ impl MlxInferenceExecution for BonsaiAneInferenceExecution {
             .map_err(|failure| InferenceEngineError::Fatal {
                 reason: format!("failed to load pure Neural Engine bundle: {failure}"),
             })?;
+        if let Some(cache_config) = self.prompt_cache_config.as_ref() {
+            self.prompt_cache = Some(BonsaiAnePromptCacheSession::open(
+                cache_config,
+                &model.manifest,
+                &model.stack,
+            )?);
+        }
         let layer_count = model.manifest.total_layer_count() as u32;
         let max_width = model.stack.supported_widths().first().copied().unwrap_or(1) as u32;
         let bundle_bytes = bundle_size_bytes(&self.model_directory, &model.manifest);
@@ -334,38 +293,50 @@ impl MlxInferenceExecution for BonsaiAneInferenceExecution {
                 reason: "prompt must contain at least one token".to_owned(),
             });
         }
-        let loaded = self.loaded_mut()?;
-        loaded.stack.restart().map_err(run_error_to_fatal)?;
-        prepare_cold_buckets_in_parallel(loaded, &inference_request, Some(progress))?;
-        let target_context_tokens = inference_request
-            .input_token_ids()
+        let loaded = require_loaded_mut(&mut self.loaded)?;
+        let prompt_tokens = inference_request.input_token_ids();
+        let target_context_tokens = prompt_tokens
             .len()
             .saturating_add(1)
             .min(loaded.stack.context_slots());
-        loaded
-            .stack
-            .prepare_for_target_context(target_context_tokens)
-            .map_err(run_error_to_fatal)?;
-        let visual_embeddings_fp16 = encode_request_images(loaded, &inference_request)?;
         let image_pad_token_id = inference_request.image_pad_token_id();
+        let total_image_pad_tokens = count_image_pad_tokens(prompt_tokens, image_pad_token_id);
+
+        let (cache_state, restored_token_count, stop_positions) =
+            prepare_state_and_buckets_for_request(
+                self.prompt_cache.as_mut(),
+                loaded,
+                &inference_request,
+                target_context_tokens,
+                total_image_pad_tokens,
+                Some(progress),
+            )?;
+        let restored_image_pad_tokens =
+            count_image_pad_tokens(&prompt_tokens[..restored_token_count], image_pad_token_id);
+        let needs_vision_encoding = inference_request.has_processed_visual_images()
+            && restored_image_pad_tokens < total_image_pad_tokens;
+        let visual_embeddings_fp16 = if needs_vision_encoding {
+            encode_request_images(loaded, &inference_request)?
+        } else {
+            Vec::new()
+        };
         let (sampling, seed) = sampling_from_strategy(inference_request.sampling_strategy());
-        self.active_request = Some(ActiveAneRequest {
-            request_id: inference_request.request_id(),
-            prompt_tokens: inference_request.input_token_ids().to_vec(),
-            prompt_cursor: 0,
+        let start_diagnostics = cache_state
+            .as_ref()
+            .and_then(|state| state.diagnostics.clone());
+        self.active_request = Some(build_active_request(
+            &inference_request,
+            restored_token_count,
+            stop_positions,
             visual_embeddings_fp16,
-            visual_token_cursor: 0,
-            image_pad_token_id,
-            prefill_finished: false,
-            pending_first_token: None,
-            last_emitted_token: None,
-            generated_count: 0,
-            max_output_tokens: inference_request.max_output_tokens(),
+            restored_image_pad_tokens,
             sampling,
-            draws: SeededDraws::from_seed(seed),
-            emitted_first_decode_latency: false,
-        });
-        Ok(EngineGenerationStart::new(0))
+            seed,
+            cache_state,
+        ));
+        let restored_u32 = u32::try_from(restored_token_count).unwrap_or(u32::MAX);
+        Ok(EngineGenerationStart::new(restored_u32)
+            .with_astro_ssd_prompt_cache_diagnostics(start_diagnostics))
     }
 
     fn decode_next_token(
@@ -384,23 +355,8 @@ impl MlxInferenceExecution for BonsaiAneInferenceExecution {
         request_id: RequestId,
         input_token_ids: Vec<u32>,
     ) -> Result<(), InferenceEngineError> {
-        let active = self
-            .active_request
-            .as_mut()
-            .ok_or_else(|| InferenceEngineError::Fatal {
-                reason: "no active pure Neural Engine request".to_owned(),
-            })?;
-        if active.request_id != request_id {
-            return Err(InferenceEngineError::Fatal {
-                reason: "request id does not match active pure Neural Engine request".to_owned(),
-            });
-        }
-        let loaded = self
-            .loaded
-            .as_mut()
-            .ok_or_else(|| InferenceEngineError::Fatal {
-                reason: "pure Neural Engine model is not loaded".to_owned(),
-            })?;
+        let active = require_active_request_mut(&mut self.active_request, request_id)?;
+        let loaded = require_loaded_mut(&mut self.loaded)?;
         let last_width = loaded
             .stack
             .ingest_prompt_tokens(&input_token_ids, &loaded.lexicon)
@@ -434,6 +390,25 @@ impl MlxInferenceExecution for BonsaiAneInferenceExecution {
         Ok(self.generation_finalization())
     }
 
+    fn collect_astro_ssd_prompt_cache_stats(
+        &self,
+    ) -> Result<Option<WorkerEvent>, InferenceEngineError> {
+        Ok(self
+            .prompt_cache
+            .as_ref()
+            .map(BonsaiAnePromptCacheSession::stats_event))
+    }
+
+    fn clear_astro_ssd_prompt_cache(
+        &mut self,
+        model_id: Option<String>,
+    ) -> Result<Option<WorkerEvent>, InferenceEngineError> {
+        let Some(cache_session) = self.prompt_cache.as_mut() else {
+            return Ok(None);
+        };
+        cache_session.clear(model_id.as_deref()).map(Some)
+    }
+
     fn update_mlx_memory_limit(
         &mut self,
         requested_mlx_memory_ceiling_bytes: u64,
@@ -449,185 +424,128 @@ impl MlxInferenceExecution for BonsaiAneInferenceExecution {
     }
 }
 
-/// Compiles every unloaded ANE bucket required by `inference_request`
-/// (multi-token prefill buckets across all chunks plus any cold vision-tower
-/// patch buckets) concurrently in one thread scope. Serial lazy loading across
-/// vision + `prompt_128` + `prompt_32` took ~60s on a cold `coreml_model_cache`;
-/// running them in parallel cuts cold first-prompt specialization by > 2x while
-/// doing zero work when all needed buckets are already resident.
-fn prepare_cold_buckets_in_parallel(
-    loaded: &mut LoadedBonsaiAneModel,
-    inference_request: &TextInferenceRequest,
-    progress: Option<&LoadProgressReporter>,
-) -> Result<(), InferenceEngineError> {
-    let needed_tier_buckets = loaded
-        .stack
-        .required_buckets_for_prompt(inference_request.input_token_ids().len());
-    let pending_decoder_buckets = loaded
-        .stack
-        .unloaded_bucket_specs_for_tier_widths(&needed_tier_buckets)
-        .map_err(run_error_to_fatal)?;
-    let pending_vision_buckets = collect_pending_vision_buckets(loaded, inference_request)?;
-    let total_pending_units =
-        count_pending_compilation_units(&pending_decoder_buckets, &pending_vision_buckets);
-    if total_pending_units == 0 {
-        return Ok(());
-    }
-    let compilation_progress = BundleLoadProgress::new(progress, total_pending_units);
-    compilation_progress.emit_started();
-    let (loaded_decoder_buckets, loaded_vision_buckets) = load_pending_buckets_in_parallel(
-        &pending_decoder_buckets,
-        &pending_vision_buckets,
-        &compilation_progress,
-    )?;
-    for (bucket_index, programs) in loaded_decoder_buckets {
-        loaded
-            .stack
-            .install_loaded_bucket(bucket_index, programs)
-            .map_err(run_error_to_fatal)?;
-    }
-    if let Some(vision_encoder) = loaded.vision_encoder.as_mut() {
-        for (slot_index, program) in loaded_vision_buckets {
-            vision_encoder.install_loaded_bucket(slot_index, program);
-        }
-    }
-    Ok(())
-}
-
-fn count_pending_compilation_units(
-    pending_decoder_buckets: &[(usize, Vec<LazyChunkBucketSpec>)],
-    pending_vision_buckets: &[(usize, LazyVisionBucketSpec)],
-) -> u32 {
-    let mut decoder_unit_count = 0usize;
-    for (_, chunk_specs) in pending_decoder_buckets {
-        decoder_unit_count = decoder_unit_count.saturating_add(chunk_specs.len());
-    }
-    u32::try_from(decoder_unit_count.saturating_add(pending_vision_buckets.len()))
-        .unwrap_or(u32::MAX)
-}
-
-fn collect_pending_vision_buckets(
-    loaded: &LoadedBonsaiAneModel,
-    inference_request: &TextInferenceRequest,
-) -> Result<Vec<(usize, LazyVisionBucketSpec)>, InferenceEngineError> {
-    if !inference_request.has_processed_visual_images() {
-        return Ok(Vec::new());
-    }
-    let Some(vision_encoder) = loaded.vision_encoder.as_ref() else {
-        return Ok(Vec::new());
-    };
-    let mut patch_counts = Vec::with_capacity(inference_request.processed_visual_images().len());
-    for processed_image in inference_request.processed_visual_images() {
-        let grid = processed_image.image_grid;
-        patch_counts.push((grid.height_patch_count as usize) * (grid.width_patch_count as usize));
-    }
-    vision_encoder
-        .unloaded_bucket_specs_for_patch_counts(&patch_counts)
-        .map_err(run_error_to_fatal)
-}
-
-type LoadedDecoderBucket = (usize, Vec<neural_engine::core_ml::CoreMlGraphProgram>);
-type LoadedVisionBucket = (usize, neural_engine::core_ml::CoreMlGraphProgram);
-
-fn load_pending_buckets_in_parallel(
-    pending_decoder_buckets: &[(usize, Vec<LazyChunkBucketSpec>)],
-    pending_vision_buckets: &[(usize, LazyVisionBucketSpec)],
-    compilation_progress: &BundleLoadProgress<'_>,
-) -> Result<(Vec<LoadedDecoderBucket>, Vec<LoadedVisionBucket>), InferenceEngineError> {
-    std::thread::scope(|scope| {
-        let mut decoder_handles = Vec::with_capacity(pending_decoder_buckets.len());
-        for (bucket_index, chunk_specs) in pending_decoder_buckets {
-            let mut chunk_handles = Vec::with_capacity(chunk_specs.len());
-            for spec in chunk_specs {
-                chunk_handles.push(scope.spawn(move || {
-                    let program = load_lazy_chunk_bucket_spec(spec)?;
-                    compilation_progress.mark_unit_completed();
-                    Ok(program)
-                }));
-            }
-            decoder_handles.push((*bucket_index, chunk_handles));
-        }
-        let mut vision_handles = Vec::with_capacity(pending_vision_buckets.len());
-        for (slot_index, spec) in pending_vision_buckets {
-            vision_handles.push((
-                *slot_index,
-                scope.spawn(move || {
-                    let program = load_lazy_vision_bucket_spec(spec)?;
-                    compilation_progress.mark_unit_completed();
-                    Ok(program)
-                }),
-            ));
-        }
-        let loaded_decoder = join_decoder_bucket_handles(decoder_handles)?;
-        let loaded_vision = join_vision_bucket_handles(vision_handles)?;
-        Ok((loaded_decoder, loaded_vision))
+fn require_loaded_mut(
+    loaded: &mut Option<LoadedBonsaiAneModel>,
+) -> Result<&mut LoadedBonsaiAneModel, InferenceEngineError> {
+    loaded.as_mut().ok_or_else(|| InferenceEngineError::Fatal {
+        reason: "pure Neural Engine model is not loaded".to_owned(),
     })
 }
 
-type ScopedProgramHandle<'scope> = std::thread::ScopedJoinHandle<
-    'scope,
-    Result<
-        neural_engine::core_ml::CoreMlGraphProgram,
-        neural_engine::decoder_run::run_error::DecoderRunError,
-    >,
->;
-
-fn join_decoder_bucket_handles<'scope>(
-    decoder_handles: Vec<(usize, Vec<ScopedProgramHandle<'scope>>)>,
-) -> Result<Vec<LoadedDecoderBucket>, InferenceEngineError> {
-    let mut loaded_decoder = Vec::with_capacity(decoder_handles.len());
-    for (bucket_index, chunk_handles) in decoder_handles {
-        let mut programs = Vec::with_capacity(chunk_handles.len());
-        for handle in chunk_handles {
-            let program = handle
-                .join()
-                .expect("parallel ANE prefill loader thread panicked")
-                .map_err(run_error_to_fatal)?;
-            programs.push(program);
-        }
-        loaded_decoder.push((bucket_index, programs));
-    }
-    Ok(loaded_decoder)
-}
-
-fn join_vision_bucket_handles<'scope>(
-    vision_handles: Vec<(usize, ScopedProgramHandle<'scope>)>,
-) -> Result<Vec<LoadedVisionBucket>, InferenceEngineError> {
-    let mut loaded_vision = Vec::with_capacity(vision_handles.len());
-    for (slot_index, handle) in vision_handles {
-        let program = handle
-            .join()
-            .expect("parallel ANE vision loader thread panicked")
-            .map_err(run_error_to_fatal)?;
-        loaded_vision.push((slot_index, program));
-    }
-    Ok(loaded_vision)
-}
-
-fn encode_request_images(
-    loaded: &mut LoadedBonsaiAneModel,
-    inference_request: &TextInferenceRequest,
-) -> Result<Vec<u16>, InferenceEngineError> {
-    if !inference_request.has_processed_visual_images() {
-        return Ok(Vec::new());
-    }
-    let Some(vision_encoder) = loaded.vision_encoder.as_mut() else {
+fn require_active_request_mut(
+    active_request: &mut Option<ActiveAneRequest>,
+    request_id: RequestId,
+) -> Result<&mut ActiveAneRequest, InferenceEngineError> {
+    let active = active_request
+        .as_mut()
+        .ok_or_else(|| InferenceEngineError::Fatal {
+            reason: "no active pure Neural Engine request".to_owned(),
+        })?;
+    if active.request_id != request_id {
         return Err(InferenceEngineError::Fatal {
-            reason: "pure Neural Engine bundle does not include a compiled vision tower".to_owned(),
+            reason: "request id does not match active pure Neural Engine request".to_owned(),
         });
-    };
-    let mut combined_fp16 = Vec::new();
-    for processed_image in inference_request.processed_visual_images() {
-        let encoded = vision_encoder
-            .encode_image_patches(
-                &processed_image.pixel_values,
-                processed_image.image_grid.height_patch_count as usize,
-                processed_image.image_grid.width_patch_count as usize,
+    }
+    Ok(active)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_active_request(
+    inference_request: &TextInferenceRequest,
+    restored_token_count: usize,
+    stop_positions: Vec<usize>,
+    visual_embeddings_fp16: Vec<u16>,
+    restored_image_pad_tokens: usize,
+    sampling: SamplingParameters,
+    seed: u64,
+    cache_state: Option<BonsaiAneRequestCacheState>,
+) -> ActiveAneRequest {
+    ActiveAneRequest {
+        request_id: inference_request.request_id(),
+        prompt_tokens: inference_request.input_token_ids().to_vec(),
+        prompt_cursor: restored_token_count,
+        stop_positions,
+        visual_embeddings_fp16,
+        visual_token_cursor: restored_image_pad_tokens,
+        image_pad_token_id: inference_request.image_pad_token_id(),
+        prefill_finished: false,
+        pending_first_token: None,
+        last_emitted_token: None,
+        generated_count: 0,
+        max_output_tokens: inference_request.max_output_tokens(),
+        sampling,
+        draws: SeededDraws::from_seed(seed),
+        emitted_first_decode_latency: false,
+        cache_state,
+    }
+}
+
+fn build_prefill_progress_event(
+    active: &ActiveAneRequest,
+    step_len: usize,
+    elapsed_ms: u64,
+) -> GeneratedToken {
+    let (prompt_work_reuse, astro_ssd_prompt_cache_diagnostics) =
+        active.cache_state.as_ref().map_or_else(
+            || (WorkerPromptWorkReuse::default(), None),
+            |cache_state| {
+                (
+                    cache_state.prompt_work_reuse,
+                    cache_state.diagnostics.clone(),
+                )
+            },
+        );
+    GeneratedToken::PrefillProgress {
+        processed_token_count: step_len as u32,
+        elapsed_millis: elapsed_ms,
+        forward_prefill_chunk_elapsed_millis: elapsed_ms,
+        completed_prefill_chunk_tokens: step_len as u32,
+        mlx_memory_telemetry: None,
+        expert_residency_telemetry: None,
+        expert_memory_mode: None,
+        prompt_work_reuse,
+        astro_ssd_prompt_cache_diagnostics,
+        neural_engine_chunk: Some(NeuralEngineChunkReport {
+            placement: NeuralEngineChunkPlacement::BothEngines,
+            chunk_token_count: step_len as u32,
+            neural_engine_token_count: step_len as u32,
+            elapsed_millis: elapsed_ms,
+            is_prompt_warm: true,
+        }),
+        prompt_layer_progress: None,
+    }
+}
+
+fn ingest_prompt_slice(
+    loaded: &mut LoadedBonsaiAneModel,
+    active: &mut ActiveAneRequest,
+    step_len: usize,
+) -> Result<usize, InferenceEngineError> {
+    let prompt_slice = &active.prompt_tokens[active.prompt_cursor..active.prompt_cursor + step_len];
+    if let Some(image_pad_token_id) = active.image_pad_token_id
+        && !active.visual_embeddings_fp16.is_empty()
+    {
+        let mut splice = VisualTokenSplice {
+            image_pad_token_id,
+            visual_embeddings_fp16: &active.visual_embeddings_fp16,
+            consumed_visual_tokens: active.visual_token_cursor,
+        };
+        let width = loaded
+            .stack
+            .ingest_prompt_tokens_with_visual_splice(
+                prompt_slice,
+                &loaded.lexicon,
+                Some(&mut splice),
             )
             .map_err(run_error_to_fatal)?;
-        combined_fp16.extend_from_slice(&encoded);
+        active.visual_token_cursor = splice.consumed_visual_tokens;
+        Ok(width)
+    } else {
+        loaded
+            .stack
+            .ingest_prompt_tokens(prompt_slice, &loaded.lexicon)
+            .map_err(run_error_to_fatal)
     }
-    Ok(combined_fp16)
 }
 
 fn sampling_from_strategy(strategy: TextSamplingStrategy) -> (SamplingParameters, u64) {
@@ -656,14 +574,6 @@ fn default_time_seed() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(1, |elapsed| elapsed.as_nanos() as u64)
-}
-
-fn run_error_to_fatal(
-    error: neural_engine::decoder_run::run_error::DecoderRunError,
-) -> InferenceEngineError {
-    InferenceEngineError::Fatal {
-        reason: error.to_string(),
-    }
 }
 
 #[cfg(test)]

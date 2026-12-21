@@ -6,11 +6,14 @@
 //! entry point. The caller may advance its parent cursor for both `Published`
 //! and `AlreadyPublished`.
 
+#[cfg(feature = "direct-mlx")]
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+#[cfg(feature = "direct-mlx")]
 use mlx_bridge::MlxArray;
 use model_primitives::performance_attribution::{PerformanceAttribution, PerformanceOperation};
+#[cfg(feature = "direct-mlx")]
 use runtime_integration::MlxRuntime;
 
 use super::block_key::AstroSsdPromptCacheBlockKey;
@@ -22,7 +25,9 @@ use super::disk_store_file::{
     remove_astro_ssd_prompt_cache_owned_directory_or_confirm_absent, validate_current_file_header,
 };
 use super::disk_store_index::{TrackedAstroSsdPromptCacheBlock, TrackedAstroSsdPromptCacheFile};
-use super::host_state_tensor::{AstroSsdPromptCacheHostTensors, copy_state_tensors_to_host};
+use super::host_state_tensor::AstroSsdPromptCacheHostTensors;
+#[cfg(feature = "direct-mlx")]
+use super::host_state_tensor::copy_state_tensors_to_host;
 
 /// A missing path is a deleted file. `None` means the index does not claim
 /// that file, which completeness already judged.
@@ -55,6 +60,7 @@ pub enum AstroSsdPromptCachePublicationOutcome {
 }
 
 impl AstroSsdPromptCacheDiskStore {
+    #[cfg(feature = "direct-mlx")]
     pub fn publish_block(
         &self,
         runtime: &MlxRuntime,
@@ -74,6 +80,7 @@ impl AstroSsdPromptCacheDiskStore {
         )
     }
 
+    #[cfg(feature = "direct-mlx")]
     /// Copies the block's MLX tensors to the host on the calling thread, then
     /// publishes them synchronously through the one host write path.
     pub fn publish_block_with_performance_attribution(
@@ -115,6 +122,27 @@ impl AstroSsdPromptCacheDiskStore {
             boundary_state_tensors,
             false,
             performance_attribution,
+        )
+    }
+
+    /// Publishes a block from host copies with an explicit pin marker without
+    /// requiring a caller-owned performance attribution handle.
+    pub fn publish_host_block_with_pin(
+        &self,
+        block_key: &AstroSsdPromptCacheBlockKey,
+        parent_block_key: Option<&AstroSsdPromptCacheBlockKey>,
+        sequence_state_tensors: &AstroSsdPromptCacheHostTensors,
+        boundary_state_tensors: &AstroSsdPromptCacheHostTensors,
+        is_pinned: bool,
+    ) -> Result<AstroSsdPromptCachePublicationOutcome, AstroSsdPromptCacheDiskStoreError> {
+        let mut performance_attribution = PerformanceAttribution::disabled();
+        self.publish_host_block_with_pin_and_performance_attribution(
+            block_key,
+            parent_block_key,
+            sequence_state_tensors,
+            boundary_state_tensors,
+            is_pinned,
+            &mut performance_attribution,
         )
     }
 

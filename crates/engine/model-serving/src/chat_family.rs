@@ -155,11 +155,12 @@ impl ChatFamilyConstruction for BonsaiAneChatFamily {
         model_configuration: WorkerAutoregressiveModelConfiguration,
     ) -> Result<ChatRuntimeParts, String> {
         let ChatFamilySettings {
-            // Pure ANE bundles do not allocate MLX buffers or GPU experts.
-            effective_mlx_memory_ceiling_bytes: _,
+            // Pure ANE bundles do not allocate MLX buffers or GPU experts; the
+            // memory ceiling still bounds host astro_ssd_prompt_cache contract sizing.
+            effective_mlx_memory_ceiling_bytes,
             mlx_buffer_cache_limit_bytes: _,
-            astro_ssd_prompt_cache_config: _,
-            astro_ssd_prompt_cache_enabled: _,
+            astro_ssd_prompt_cache_config,
+            astro_ssd_prompt_cache_enabled,
             neural_engine_program_directory: _,
             performance_attribution_enabled: _,
             decode_astro_expert_cache_policy: _,
@@ -168,8 +169,22 @@ impl ChatFamilyConstruction for BonsaiAneChatFamily {
         ::bonsai_ane::start_bonsai_ane_chat(::bonsai_ane::BonsaiAneChatStart {
             model_directory: model_directory_path,
             model_id: model_configuration.model_id,
+            active_memory_limit_bytes: effective_mlx_memory_ceiling_bytes,
             maximum_context_tokens: model_configuration.maximum_context_tokens,
             maximum_output_tokens: model_configuration.maximum_output_tokens,
+            chunking: model_configuration.chunking,
+            astro_ssd_prompt_cache: astro_ssd_prompt_cache_enabled.then(|| {
+                engine_core::AstroSsdPromptCacheDiskStoreConfig::new(
+                    astro_ssd_prompt_cache_config
+                        .active_model_astro_ssd_prompt_cache_directory()
+                        .clone(),
+                    astro_ssd_prompt_cache_config
+                        .global_astro_ssd_prompt_cache_root_directory()
+                        .clone(),
+                    astro_ssd_prompt_cache_config
+                        .global_astro_ssd_prompt_cache_maximum_size_bytes(),
+                )
+            }),
         })
         .map(bonsai_ane_runtime_parts)
         .map_err(bonsai_ane_failure_reason)

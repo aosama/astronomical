@@ -113,9 +113,12 @@ pub(super) fn probe_restorable_partial_tail_block_with_candidates(
             }
             .ok()?;
             let tail_block_hash = tail_block_key.block_hash();
+            let boundary_snapshot_satisfied = !astro_ssd_prompt_cache_model_contract
+                .has_boundary_state()
+                || astro_ssd_prompt_cache_recurrent_snapshot_exists(&tail_block_hash);
             (astro_ssd_prompt_cache_kv_block_exists(&tail_block_hash)
-                && astro_ssd_prompt_cache_recurrent_snapshot_exists(&tail_block_hash))
-            .then_some(tail_block_key)
+                && boundary_snapshot_satisfied)
+                .then_some(tail_block_key)
         };
     match candidate_tail_token_counts {
         Some(candidates) => candidates.iter().copied().find_map(probe_candidate),

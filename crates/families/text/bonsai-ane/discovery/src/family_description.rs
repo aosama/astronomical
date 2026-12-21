@@ -34,6 +34,15 @@ pub fn recognizes_bonsai_ane_directory(model_directory: &Path) -> bool {
         .is_file()
 }
 
+/// Stable revision string for a pure-ANE Bonsai bundle, matching discovery so
+/// `astro_ssd_prompt_cache` namespaces isolate every published bundle update.
+#[must_use]
+pub fn bundle_revision(model_directory: &Path) -> String {
+    let manifest_bytes =
+        fs::read(model_directory.join(BONSAI_ANE_MANIFEST_FILE_NAME)).unwrap_or_default();
+    provenance_or_config_revision(model_directory, &manifest_bytes).1
+}
+
 /// Projects a pre-compiled pure-ANE Ternary-Bonsai folder into the neutral
 /// discovery contract.
 pub fn discover_bonsai_ane_model(

@@ -81,4 +81,13 @@ pub enum DecoderRunError {
         layer_count: usize,
         state_count: usize,
     },
+    #[error("chunk index {chunk_index} is out of range for a stack of {chunk_count} chunks")]
+    ChunkIndexOutOfBounds {
+        chunk_index: usize,
+        chunk_count: usize,
+    },
+    #[error("invalid decoder state snapshot or restore span: {reason}")]
+    InvalidStateSpan { reason: &'static str },
+    #[error("decoder state payload has {actual} fp16 elements, expected {expected}")]
+    StateElementCountMismatch { expected: usize, actual: usize },
 }

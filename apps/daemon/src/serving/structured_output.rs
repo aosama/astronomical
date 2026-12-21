@@ -19,21 +19,11 @@ use rest_contract::{EnforcedStructuredGeneration, OpenAiStructuredOutput};
 pub(crate) fn insert_json_output_instruction(
     chat_messages: &mut Vec<ChatMessage>,
     json_output_instruction: String,
-) {
-    match chat_messages.first_mut() {
-        Some(ChatMessage::System { content }) => {
-            // Templates treat the first system message as root instruction. A later
-            // system turn is lowered to a chronological user update and can be ignored.
-            content.push_str("\n\n");
-            content.push_str(&json_output_instruction);
-        }
-        _ => chat_messages.insert(
-            0,
-            ChatMessage::System {
-                content: json_output_instruction,
-            },
-        ),
-    }
+) -> bool {
+    crate::serving::skill_declaration::append_or_insert_leading_system_prompt(
+        chat_messages,
+        &json_output_instruction,
+    )
 }
 
 pub(crate) fn ipc_constraint_from_enforced(
@@ -74,9 +64,13 @@ pub(crate) fn enforced_schema_output_instruction(schema_json: &str) -> String {
 pub(crate) fn apply_structured_output_instruction(
     chat_messages: &mut Vec<ChatMessage>,
     structured_output: Option<&OpenAiStructuredOutput>,
-) {
-    if let Some(structured_output) = structured_output {
-        insert_json_output_instruction(chat_messages, structured_output.json_output_instruction());
+) -> bool {
+    match structured_output {
+        Some(structured_output) => insert_json_output_instruction(
+            chat_messages,
+            structured_output.json_output_instruction(),
+        ),
+        None => false,
     }
 }
 
@@ -89,7 +83,12 @@ pub(crate) fn finalize_structured_chat_command(
 ) -> Result<ChatGenerationCommand, ChatGenerationValidationError> {
     chat_generation_command.structured_generation =
         ipc_constraint_from_enforced(enforced_structured_generation);
-    apply_structured_output_instruction(&mut chat_generation_command.messages, structured_output);
+    if apply_structured_output_instruction(&mut chat_generation_command.messages, structured_output)
+    {
+        crate::serving::skill_declaration::shift_message_end_breakpoints_for_inserted_leading_system(
+            &mut chat_generation_command.settings.pinned_prefix_breakpoints,
+        );
+    }
     chat_generation_command.validate()?;
     Ok(chat_generation_command)
 }

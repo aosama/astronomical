@@ -169,11 +169,11 @@ int32_t astronomical_core_ml_state_write_fp16(void *state_handle, const char *st
   }
 }
 
-// Copies `row_count` fp16 rows from `src_array` starting at `source_row_offset`
-// into a packed staging buffer of `row_count * width` uint16_t elements.
-static int32_t stage_fp16_state_rows(MLMultiArray *src_array, int32_t source_row_offset,
-                                     int32_t row_count, uint16_t **staged_out,
-                                     int32_t *width_out) {
+// Reads `row_count` fp16 rows starting at `source_row_offset` from `src_array`
+// into caller-allocated `destination_fp16` (`row_count * width` elements).
+static int32_t read_fp16_state_rows_into(MLMultiArray *src_array, int32_t source_row_offset,
+                                         int32_t row_count, int32_t expected_width,
+                                         uint16_t *destination_fp16) {
   if (src_array.shape.count != 4 || src_array.shape[0].intValue != 1
       || src_array.shape[2].intValue != 1
       || src_array.dataType != MLMultiArrayDataTypeFloat16) {
@@ -181,13 +181,8 @@ static int32_t stage_fp16_state_rows(MLMultiArray *src_array, int32_t source_row
   }
   int32_t total_rows = src_array.shape[1].intValue;
   int32_t width = src_array.shape[3].intValue;
-  if (source_row_offset < 0 || row_count <= 0 || width <= 0 || row_count > total_rows
-      || source_row_offset > total_rows - row_count) {
-    return -1;
-  }
-  size_t total_elements = (size_t)row_count * (size_t)width;
-  uint16_t *staging = (uint16_t *)malloc(total_elements * sizeof(uint16_t));
-  if (staging == NULL) {
+  if (width != expected_width || source_row_offset < 0 || row_count <= 0
+      || row_count > total_rows || source_row_offset > total_rows - row_count) {
     return -1;
   }
   NSInteger row_stride = src_array.strides[1].integerValue;
@@ -202,13 +197,13 @@ static int32_t stage_fp16_state_rows(MLMultiArray *src_array, int32_t source_row
     const uint16_t *source = (const uint16_t *)bytes;
     if (column_stride == 1 && row_stride == width) {
       const uint16_t *start = source + (size_t)source_row_offset * (size_t)row_stride;
-      memcpy(staging, start, total_elements * sizeof(uint16_t));
+      memcpy(destination_fp16, start, (size_t)row_count * (size_t)width * sizeof(uint16_t));
       return;
     }
     for (int32_t row = 0; row < row_count; row++) {
       const uint16_t *source_row =
           source + (size_t)(source_row_offset + row) * (size_t)row_stride;
-      uint16_t *dest_row = staging + (size_t)row * (size_t)width;
+      uint16_t *dest_row = destination_fp16 + (size_t)row * (size_t)width;
       if (column_stride == 1) {
         memcpy(dest_row, source_row, (size_t)width * sizeof(uint16_t));
       } else {
@@ -218,7 +213,27 @@ static int32_t stage_fp16_state_rows(MLMultiArray *src_array, int32_t source_row
       }
     }
   }];
-  if (status != 0) {
+  return status;
+}
+
+// Copies `row_count` fp16 rows from `src_array` starting at `source_row_offset`
+// into a packed staging buffer of `row_count * width` uint16_t elements.
+static int32_t stage_fp16_state_rows(MLMultiArray *src_array, int32_t source_row_offset,
+                                     int32_t row_count, uint16_t **staged_out,
+                                     int32_t *width_out) {
+  if (src_array.shape.count != 4 || row_count <= 0) {
+    return -1;
+  }
+  int32_t width = src_array.shape[3].intValue;
+  if (width <= 0) {
+    return -1;
+  }
+  size_t total_elements = (size_t)row_count * (size_t)width;
+  uint16_t *staging = (uint16_t *)malloc(total_elements * sizeof(uint16_t));
+  if (staging == NULL) {
+    return -1;
+  }
+  if (read_fp16_state_rows_into(src_array, source_row_offset, row_count, width, staging) != 0) {
     free(staging);
     return -1;
   }
@@ -273,6 +288,67 @@ static int32_t write_staged_fp16_state_rows(MLMultiArray *dst_array, int32_t des
     }
   }];
   return status;
+}
+
+// Copies `row_count` fp16 rows from `state_name` starting at `row_offset` directly
+// into caller-owned `fp16_values` (`row_count * expected_width` elements), avoiding
+// full-buffer reads when capturing a single `astro_ssd_prompt_cache` block or tail.
+int32_t astronomical_core_ml_state_read_fp16_rows(const void *state_handle, const char *state_name,
+                                                  int32_t row_offset, int32_t row_count,
+                                                  uint16_t *fp16_values, int32_t expected_width) {
+  if (state_handle == NULL || state_name == NULL || fp16_values == NULL || row_offset < 0
+      || row_count <= 0 || expected_width <= 0) {
+    return -1;
+  }
+  @autoreleasepool {
+    if (@available(macOS 15.0, *)) {
+      MLState *state = (__bridge MLState *)state_handle;
+      NSString *name = [NSString stringWithUTF8String:state_name];
+      if (name == nil) {
+        return -1;
+      }
+      __block int32_t status = 0;
+      [state
+          getMultiArrayForStateNamed:name
+                             handler:^(MLMultiArray *src_array) {
+                               status = read_fp16_state_rows_into(
+                                   src_array, row_offset, row_count, expected_width, fp16_values);
+                             }];
+      return status;
+    }
+    return -1;
+  }
+}
+
+// Writes `row_count * expected_width` packed fp16 values from `fp16_values` directly
+// into `state_name` starting at `row_offset`, enabling direct restore into active and
+// packed-pair archive KV banks without staging a whole 16K-row archive pair.
+int32_t astronomical_core_ml_state_write_fp16_rows(void *state_handle, const char *state_name,
+                                                   int32_t row_offset, int32_t row_count,
+                                                   const uint16_t *fp16_values,
+                                                   int32_t expected_width) {
+  if (state_handle == NULL || state_name == NULL || fp16_values == NULL || row_offset < 0
+      || row_count <= 0 || expected_width <= 0) {
+    return -1;
+  }
+  @autoreleasepool {
+    if (@available(macOS 15.0, *)) {
+      MLState *state = (__bridge MLState *)state_handle;
+      NSString *name = [NSString stringWithUTF8String:state_name];
+      if (name == nil) {
+        return -1;
+      }
+      __block int32_t status = 0;
+      [state getMultiArrayForStateNamed:name
+                                handler:^(MLMultiArray *dst_array) {
+                                  status = write_staged_fp16_state_rows(
+                                      dst_array, row_offset, row_count, expected_width,
+                                      fp16_values);
+                                }];
+      return status;
+    }
+    return -1;
+  }
 }
 
 // Copies `row_count` fp16 rows between two `MLState` buffers (either inside the

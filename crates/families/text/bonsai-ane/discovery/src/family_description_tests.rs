@@ -1,6 +1,9 @@
 use std::fs;
 
-use super::{BONSAI_ANE_MODEL_FAMILY, discover_bonsai_ane_model, recognizes_bonsai_ane_directory};
+use super::{
+    BONSAI_ANE_MODEL_FAMILY, bundle_revision, discover_bonsai_ane_model,
+    recognizes_bonsai_ane_directory,
+};
 use crate::manifest::sample_manifest_for_tests;
 
 fn write_bundle_fixture(directory: &std::path::Path) {
@@ -28,6 +31,7 @@ fn should_discover_complete_bonsai_ane_bundle_and_measure_size() {
     write_bundle_fixture(directory.path());
     assert!(recognizes_bonsai_ane_directory(directory.path()));
     let discovered = discover_bonsai_ane_model(directory.path(), "bonsai-ane-test").unwrap();
+    assert_eq!(discovered.revision, bundle_revision(directory.path()));
     assert_eq!(discovered.model_family, BONSAI_ANE_MODEL_FAMILY);
     assert_eq!(discovered.model_size_bytes, 64 + 128 + 256);
     assert!(matches!(

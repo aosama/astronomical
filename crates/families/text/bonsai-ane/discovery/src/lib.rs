@@ -5,7 +5,7 @@ mod family_description;
 mod manifest;
 
 pub use family_description::{
-    BONSAI_ANE_FAMILY_DESCRIPTION, BONSAI_ANE_MODEL_FAMILY, bundle_size_bytes,
+    BONSAI_ANE_FAMILY_DESCRIPTION, BONSAI_ANE_MODEL_FAMILY, bundle_revision, bundle_size_bytes,
     discover_bonsai_ane_model, recognizes_bonsai_ane_directory,
 };
 pub use manifest::{

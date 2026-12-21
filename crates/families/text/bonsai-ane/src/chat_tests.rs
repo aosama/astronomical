@@ -137,13 +137,17 @@ fn should_convert_assistant_tool_calls_and_tool_result_messages() {
             content: r#"{"saved":"lighthouse.png"}"#.to_owned(),
         },
     ];
-    let (converted, images) = convert_messages(&messages, None).unwrap();
-    assert!(images.is_empty());
-    assert_eq!(converted.len(), 3);
-    assert_eq!(converted[1].role, "assistant");
-    assert_eq!(converted[1].tool_calls.len(), 1);
-    assert_eq!(converted[2].role, "tool");
-    assert_eq!(converted[2].content, r#"{"saved":"lighthouse.png"}"#);
+    let converted = convert_messages(&messages, None).unwrap();
+    assert!(converted.processed_images.is_empty());
+    assert_eq!(converted.image_counts_per_message, vec![0, 0, 0]);
+    assert_eq!(converted.template_messages.len(), 3);
+    assert_eq!(converted.template_messages[1].role, "assistant");
+    assert_eq!(converted.template_messages[1].tool_calls.len(), 1);
+    assert_eq!(converted.template_messages[2].role, "tool");
+    assert_eq!(
+        converted.template_messages[2].content,
+        r#"{"saved":"lighthouse.png"}"#
+    );
 }
 
 #[test]

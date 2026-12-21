@@ -97,3 +97,53 @@ fn should_copy_state_rows_within_packed_pairs_and_across_states_on_cpu() {
         Err(CoreMlProgramError::StateAccess(_))
     ));
 }
+
+#[test]
+fn should_read_and_write_fp16_row_slices_without_disturbing_neighbor_rows() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let pair_prog = load_single_state_program(temp_dir.path(), "slice_pair", "archive_pair", 32);
+    let mut pair_state = pair_prog.new_state().unwrap();
+
+    let middle_slice_f32: Vec<f32> = (0..6 * 64)
+        .map(|element_index| 2.0 + (element_index % 19) as f32 * 0.5)
+        .collect();
+    let middle_slice_fp16 = f32_slice_to_f16_bits(&middle_slice_f32);
+
+    pair_state
+        .write_fp16_rows("archive_pair", 13, 6, &middle_slice_fp16)
+        .unwrap();
+
+    let mut read_back = vec![0_u16; 6 * 64];
+    pair_state
+        .read_fp16_rows("archive_pair", 13, 6, &mut read_back)
+        .unwrap();
+    assert_eq!(read_back, middle_slice_fp16);
+
+    let mut before_row = vec![0xFFFF_u16; 64];
+    let mut after_row = vec![0xFFFF_u16; 64];
+    pair_state
+        .read_fp16_rows("archive_pair", 12, 1, &mut before_row)
+        .unwrap();
+    pair_state
+        .read_fp16_rows("archive_pair", 19, 1, &mut after_row)
+        .unwrap();
+    assert!(before_row.iter().all(|&bits| bits == 0));
+    assert!(after_row.iter().all(|&bits| bits == 0));
+
+    assert!(matches!(
+        pair_state.read_fp16_rows("missing", 0, 1, &mut before_row),
+        Err(CoreMlProgramError::UnknownFeature(_))
+    ));
+    assert!(matches!(
+        pair_state.write_fp16_rows("archive_pair", 0, 0, &[]),
+        Err(CoreMlProgramError::StateAccess(_))
+    ));
+    assert!(matches!(
+        pair_state.write_fp16_rows("archive_pair", 27, 6, &middle_slice_fp16),
+        Err(CoreMlProgramError::StateAccess(_))
+    ));
+    assert!(matches!(
+        pair_state.read_fp16_rows("archive_pair", 0, 2, &mut before_row),
+        Err(CoreMlProgramError::ElementCountMismatch { .. })
+    ));
+}

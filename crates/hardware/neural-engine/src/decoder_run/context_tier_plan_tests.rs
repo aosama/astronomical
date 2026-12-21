@@ -153,3 +153,35 @@ fn should_plan_minimal_progressive_tier_buckets_for_short_boundary_and_long_prom
         ]
     );
 }
+
+#[test]
+fn should_plan_restored_prompt_buckets_skipping_lower_tiers_and_honoring_cache_stops() {
+    let layout =
+        ContextTierLayout::new(8_192, vec![8_192, 16_384, 32_768, 65_536, 131_072]).unwrap();
+    let widths = [128, 32, 1];
+
+    // Bank coordinates match rollover semantics across exact boundaries and max context.
+    assert_eq!(layout.position_to_bank_coordinates(0), (0, 0));
+    assert_eq!(layout.position_to_bank_coordinates(8_191), (0, 8_191));
+    assert_eq!(layout.position_to_bank_coordinates(8_192), (1, 0));
+    assert_eq!(layout.position_to_bank_coordinates(31_617), (3, 7_041));
+    assert_eq!(layout.position_to_bank_coordinates(131_072), (15, 8_192));
+
+    // Restoring 31,617 of 32,100 tokens only compiles 32K buckets — never 8K or 16K.
+    assert_eq!(
+        layout.required_buckets_for_prompt_stops(&widths, 31_617, &[31_744, 32_099, 32_100]),
+        vec![(32_768, 32), (32_768, 1), (32_768, 128)]
+    );
+
+    // Exact bank-boundary restore (8,192 -> 8,250) skips the 8K tier entirely.
+    assert_eq!(
+        layout.required_buckets_for_prompt_stops(&widths, 8_192, &[8_249, 8_250]),
+        vec![(16_384, 32), (16_384, 1)]
+    );
+
+    // Non-advancing stop list still prepares the single-token bucket for the start position.
+    assert_eq!(
+        layout.required_buckets_for_prompt_stops(&widths, 16_384, &[10_000]),
+        vec![(32_768, 1)]
+    );
+}

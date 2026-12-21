@@ -16,7 +16,7 @@ use std::{
 };
 
 use axum::http::{HeaderMap, header};
-use ipc_protocol::ChatMessage;
+use ipc_protocol::{ChatMessage, ChatPinnedPrefixBreakpoint};
 
 use crate::ResolvedRuntimeConfig;
 
@@ -83,6 +83,7 @@ impl SkillNoteReader {
 pub(crate) fn declare_astronomical_skill(
     reloadable_runtime_config: Option<&Arc<RwLock<ResolvedRuntimeConfig>>>,
     chat_messages: &mut Vec<ChatMessage>,
+    pinned_prefix_breakpoints: &mut [ChatPinnedPrefixBreakpoint],
     skill_note_reader: SkillNoteReader,
 ) {
     if skill_note_reader == SkillNoteReader::ChatWindow {
@@ -98,24 +99,48 @@ pub(crate) fn declare_astronomical_skill(
     if !skill_settings.declared_to_models {
         return;
     }
-    append_to_system_prompt(
+    if append_or_insert_leading_system_prompt(
         chat_messages,
         &skill_declaration_text(&skill_settings.index_path),
-    );
+    ) {
+        shift_message_end_breakpoints_for_inserted_leading_system(pinned_prefix_breakpoints);
+    }
 }
 
-fn append_to_system_prompt(chat_messages: &mut Vec<ChatMessage>, declaration_text: &str) {
+/// Keeps `MessageEnd` cache breakpoints aligned with the message they marked
+/// after the daemon inserts a synthetic leading system message at index 0.
+pub(crate) fn shift_message_end_breakpoints_for_inserted_leading_system(
+    pinned_prefix_breakpoints: &mut [ChatPinnedPrefixBreakpoint],
+) {
+    for breakpoint in pinned_prefix_breakpoints {
+        if let ChatPinnedPrefixBreakpoint::MessageEnd { message_index } = breakpoint {
+            *message_index = message_index.saturating_add(1);
+        }
+    }
+}
+
+/// Appends `instruction_text` to an existing leading `System` message or
+/// inserts a new leading `System` message at index 0. Returns `true` when a
+/// new leading message was inserted (shifting all existing indices right by 1).
+pub(crate) fn append_or_insert_leading_system_prompt(
+    chat_messages: &mut Vec<ChatMessage>,
+    instruction_text: &str,
+) -> bool {
     match chat_messages.first_mut() {
         Some(ChatMessage::System { content }) => {
             content.push_str("\n\n");
-            content.push_str(declaration_text);
+            content.push_str(instruction_text);
+            false
         }
-        _ => chat_messages.insert(
-            0,
-            ChatMessage::System {
-                content: declaration_text.to_owned(),
-            },
-        ),
+        _ => {
+            chat_messages.insert(
+                0,
+                ChatMessage::System {
+                    content: instruction_text.to_owned(),
+                },
+            );
+            true
+        }
     }
 }
 

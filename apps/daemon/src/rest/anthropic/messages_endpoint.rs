@@ -28,9 +28,8 @@ use super::messages_stream::AnthropicMessagesStreamEncoder;
 use super::messages_translation::translate_anthropic_messages_request_parts;
 use crate::application;
 use crate::application::ApplicationState;
-use crate::config::request_generation_defaults::{
-    RequestGenerationSettingsPresence, apply_generation_defaults,
-};
+use crate::config::request_generation_defaults::RequestGenerationSettingsPresence;
+use crate::rest::openai::chat_generation_admission::apply_configured_generation_settings;
 use crate::serving::chat_generation_executor::ChatWork;
 use crate::{ChatGenerationStreamErrorCode, ChatGenerationStreamEvent, GenerationStartError};
 
@@ -179,16 +178,11 @@ fn prepare_generation_command(
                 )));
             }
         };
-    chat_generation_command.model = resolved_model_id;
-    apply_generation_defaults(
-        application_state.reloadable_config.as_ref(),
-        &chat_generation_command.model,
+    apply_configured_generation_settings(
+        application_state,
+        &mut chat_generation_command,
+        resolved_model_id,
         settings_presence,
-        &mut chat_generation_command.settings,
-    );
-    crate::serving::skill_declaration::declare_astronomical_skill(
-        application_state.reloadable_config.as_ref(),
-        &mut chat_generation_command.messages,
         // The chat window does not use this endpoint; its clients are agents.
         crate::serving::skill_declaration::SkillNoteReader::Agent,
     );

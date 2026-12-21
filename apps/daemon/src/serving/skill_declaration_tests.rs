@@ -3,7 +3,7 @@ use std::{
     sync::{Arc, RwLock},
 };
 
-use ipc_protocol::ChatMessage;
+use ipc_protocol::{ChatMessage, ChatPinnedPrefixBreakpoint};
 
 use super::{SkillNoteReader, declare_astronomical_skill, skill_declaration_text};
 use crate::{ResolvedRuntimeConfig, SkillSettings};
@@ -46,6 +46,7 @@ fn should_append_the_declaration_after_the_harness_own_system_prompt() {
     declare_astronomical_skill(
         Some(&reloadable_config(true)),
         &mut chat_messages,
+        &mut [],
         SkillNoteReader::Agent,
     );
     assert_eq!(chat_messages.len(), 2);
@@ -60,6 +61,7 @@ fn should_create_a_system_prompt_for_a_request_that_has_none() {
     declare_astronomical_skill(
         Some(&reloadable_config(true)),
         &mut chat_messages,
+        &mut [],
         SkillNoteReader::Agent,
     );
     assert_eq!(chat_messages.len(), 2);
@@ -77,6 +79,7 @@ fn should_leave_the_request_untouched_when_switched_off() {
     declare_astronomical_skill(
         Some(&reloadable_config(false)),
         &mut chat_messages,
+        &mut [],
         SkillNoteReader::Agent,
     );
     assert_eq!(chat_messages, untouched_messages);
@@ -86,7 +89,7 @@ fn should_leave_the_request_untouched_when_switched_off() {
 fn should_leave_the_request_untouched_without_a_resolved_configuration() {
     let mut chat_messages = vec![user_message("Explain this regex.")];
     let untouched_messages = chat_messages.clone();
-    declare_astronomical_skill(None, &mut chat_messages, SkillNoteReader::Agent);
+    declare_astronomical_skill(None, &mut chat_messages, &mut [], SkillNoteReader::Agent);
     assert_eq!(chat_messages, untouched_messages);
 }
 
@@ -100,11 +103,13 @@ fn should_produce_identical_text_for_identical_requests() {
     declare_astronomical_skill(
         Some(&shared_config),
         &mut first_messages,
+        &mut [],
         SkillNoteReader::Agent,
     );
     declare_astronomical_skill(
         Some(&shared_config),
         &mut second_messages,
+        &mut [],
         SkillNoteReader::Agent,
     );
     assert_eq!(first_messages, second_messages);
@@ -134,6 +139,7 @@ fn should_leave_the_chat_window_without_the_declaration() {
     declare_astronomical_skill(
         Some(&reloadable_config(true)),
         &mut chat_messages,
+        &mut [],
         SkillNoteReader::ChatWindow,
     );
     assert_eq!(chat_messages.len(), 1);
@@ -163,5 +169,66 @@ fn should_know_the_chat_window_by_its_origin_and_every_other_client_as_an_agent(
     assert_eq!(
         SkillNoteReader::of_request(&axum::http::HeaderMap::new()),
         SkillNoteReader::Agent
+    );
+}
+
+#[test]
+fn should_shift_message_end_breakpoints_when_inserting_a_leading_system_prompt() {
+    let mut chat_messages = vec![
+        user_message("First turn"),
+        ChatMessage::Assistant {
+            content: Some("Reply".to_owned()),
+            reasoning_content: None,
+            tool_calls: Vec::new(),
+        },
+        user_message("Second turn"),
+    ];
+    let mut breakpoints = vec![
+        ChatPinnedPrefixBreakpoint::ToolsPreamble,
+        ChatPinnedPrefixBreakpoint::MessageEnd { message_index: 0 },
+        ChatPinnedPrefixBreakpoint::MessageEnd { message_index: 2 },
+    ];
+    declare_astronomical_skill(
+        Some(&reloadable_config(true)),
+        &mut chat_messages,
+        &mut breakpoints,
+        SkillNoteReader::Agent,
+    );
+    assert_eq!(chat_messages.len(), 4);
+    assert_eq!(
+        breakpoints,
+        vec![
+            ChatPinnedPrefixBreakpoint::ToolsPreamble,
+            ChatPinnedPrefixBreakpoint::MessageEnd { message_index: 1 },
+            ChatPinnedPrefixBreakpoint::MessageEnd { message_index: 3 },
+        ]
+    );
+}
+
+#[test]
+fn should_not_shift_message_end_breakpoints_when_appending_to_an_existing_system_prompt() {
+    let mut chat_messages = vec![
+        ChatMessage::System {
+            content: "Existing rules.".to_owned(),
+        },
+        user_message("First turn"),
+    ];
+    let mut breakpoints = vec![
+        ChatPinnedPrefixBreakpoint::ToolsPreamble,
+        ChatPinnedPrefixBreakpoint::MessageEnd { message_index: 1 },
+    ];
+    declare_astronomical_skill(
+        Some(&reloadable_config(true)),
+        &mut chat_messages,
+        &mut breakpoints,
+        SkillNoteReader::Agent,
+    );
+    assert_eq!(chat_messages.len(), 2);
+    assert_eq!(
+        breakpoints,
+        vec![
+            ChatPinnedPrefixBreakpoint::ToolsPreamble,
+            ChatPinnedPrefixBreakpoint::MessageEnd { message_index: 1 },
+        ]
     );
 }
