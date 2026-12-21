@@ -4,37 +4,39 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>Astronomical</title>
         <item>
-            <title>0.2.170</title>
-            <pubDate>Sun, 20 Dec 2026 19:19:36 -0500</pubDate>
-            <sparkle:version>3016</sparkle:version>
-            <sparkle:shortVersionString>0.2.170</sparkle:shortVersionString>
+            <title>0.2.171</title>
+            <pubDate>Mon, 21 Dec 2026 01:03:30 -0500</pubDate>
+            <sparkle:version>3024</sparkle:version>
+            <sparkle:shortVersionString>0.2.171</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
             <description sparkle:format="markdown"><![CDATA[## Speed
 
-How fast each measured model runs, against the previous release, is in the table on the [release page](https://github.com/aosama/astronomical/releases/tag/v0.2.170).
+How fast each measured model runs, against the previous release, is in the table on the [release page](https://github.com/aosama/astronomical/releases/tag/v0.2.171).
 
-## What's New
+## Highlights
 
-- **128K Pure Apple Neural Engine Context Window for `Ternary-Bonsai-2-2B-ANE`** (#3322; Refs #2900, #2911): Scales pure-ANE context from `8,192` up to **128K (`131,072` tokens)** using banked online FlashAttention (`LogSumExp`), packed-pair archive `MLState` buffers (`45 <= 64` per-function limit), progressive prefill (`8K → 16K → 32K → 64K → 128K`), live mid-decode bank rollover and tier promotion, and automatic post-long-prompt KV memory reclamation back to `8K`—keeping `0` operations off the Apple Neural Engine and `0.0 GB` of GPU / MLX memory with zero `<= 8K` decode regression. The download catalog now pins the refreshed 128K `Ternary-Bonsai-2-2B-ANE` bundle.
-- **Automatic Background ANE Pre-Specialization & Progress-Aware Load Budgets** (#3318; Refs #2900, #2911): Pre-specializes installed pure-ANE bundles into macOS's `coreml_model_cache` in the background on startup, after downloads or folder discovery, and after macOS OS updates (warming base 8K chat and vision buckets ahead of higher context tiers, deferring while the model is active, and freeing every program immediately so zero memory remains resident). Replaces fixed worker load deadlines with progress-aware `ModelLoadBudget` and extends REST replacement waits during `CompilingNeuralEngine`.
+- **In-app Hugging Face model update prompts (`#3329`, `#3342`, `#3343`):** Astronomical now checks installed catalog models for verified newer Hugging Face commits (ignoring documentation-only edits), alerts you in Chat, Observatory, and the Menu Bar with **Download** or **Not now**, verifies updates in staging while keeping your current model usable, and safely swaps the old copy to Trash. Manually placed model folders inside Astronomical's models folder are verified against the target manifest and silently adopted in place when already current, avoiding false prompts and redundant multi-gigabyte transfers.
+- **Faster 2-bit dense serving, prefill, and DFlash2 draft-tree decode (`#3330`, `#3335`):** New precomputed 2-bit float16 register-ordered matmul kernel, NAX chunkwise gated-delta prefill checkpoints, fused projections, and faster DFlash2 draft-tree verification kernels.
+- **vLLM Speculators DFlash/DFlash2 loader & new Ternary Bonsai DFlash2 packs (`#3336`, `#3337`, `#3338`, `#3339`):** Added native vLLM `speculators_config` DFlash/DFlash2 support, `sliding_window: null` handling, and compact dense draft-tree sizing. Upgraded `Ternary-Bonsai-2.5-27B-MLX-2bit-vision-DFLASH2` to the RedHatAI DFlash2 build and added `Ternary-Bonsai-2-9B`, `4B`, and `2B` DFlash2 packs to Observatory's Download catalog.
 
-## Fixes & Polish
+## Bug Fixes
 
-- **Linear-Time UTF-8-Safe Pure-ANE Streaming Decode** (#3318): Rewrites `BonsaiAneReplyReader` to avoid `O(N^2)` history re-decoding and handle multi-byte UTF-8 characters split across token boundaries cleanly.
-- **Accurate HTTP `400` Mapping for Invalid Requests** (#3318): Maps worker `InvalidRequest` rejections to HTTP `400` (`invalid_request_error`) instead of HTTP `503` across OpenAI `/v1/chat/completions` and `/v1/responses`.
-- **Pure-ANE Observatory Telemetry Copy** (#3322): Displays `Pure ANE` / `0% GPU` / `· Neural Engine` in Observatory's Neural Engine panel and reports dense layer residency (`24 layers in RAM` / `Dense model: all 24 layers in RAM.`) for pure-ANE models instead of hybrid GPU comparison or MoE expert wording.
+- **Neural Engine reload and prewarm (`#3329`):** Fixed ANE warm reload and background prewarm so compiled ANE models stay warm across chats without recompiling.
+- **`astro_ssd_prompt_cache` replay (`#3329`):** Fixed block-causal prefix replay and visual-identity matching for `astro_ssd_prompt_cache`.
+- **Observatory model speed cards (`#3340`, `#3341`):** Observatory cards now display the currently loaded model's last-reply generation speed instead of a multi-model session average.
+- **No downgrade loops after Hugging Face updates (`#3342`, `#3343`):** Persisted catalog-supersession records so models updated to a verified Hugging Face commit ahead of the bundled catalog pin stay current across restarts.
 
-## Compatibility & Distribution
+## Compatibility & Installation
 
-- **Requirements:** macOS 14.0+ on Apple Silicon (`arm64`); pure-ANE `MLState` bundles (`Ternary-Bonsai-2-2B-ANE`) require macOS 15.0+.
-- **Preserved State:** Existing configuration (`config.json`), downloaded models, conversation history, and `astro_ssd_prompt_cache` remain fully compatible.
-- **Signed & Notarized:** Distributed as a Developer ID signed, Apple-notarized, and Sparkle Ed25519-verified disk image (`Astronomical-0.2.170-macOS-arm64.dmg`).
+- Requires Apple Silicon (`arm64`) running macOS 14.0 or later.
+- Existing settings, conversations, downloaded models, and `astro_ssd_prompt_cache` state are preserved across upgrades.
+- Distributed as a Developer ID signed and Apple notarized macOS disk image (`Astronomical-0.2.171-macOS-arm64.dmg`) with Ed25519-signed Sparkle update metadata.
 ]]></description>
-            <enclosure url="https://github.com/aosama/astronomical/releases/download/v0.2.170/Astronomical-0.2.170-macOS-arm64.dmg" length="31983549" type="application/octet-stream" sparkle:edSignature="Kwkqb/XnMFU8VWzYmHZ17zRuf1V6QclwKgPvmVcL1KfM7fqu6d+RI8KCtOjXclHtjkJtARmKFD7BS7tb/NJEDA=="></enclosure>
+            <enclosure url="https://github.com/aosama/astronomical/releases/download/v0.2.171/Astronomical-0.2.171-macOS-arm64.dmg" length="32209638" type="application/octet-stream" sparkle:edSignature="hYQqzhRlYjndCspzQzuYoiJZunTzW17E14UGY8FlEiGsoO5mo93+PLPdcK5PfE7YRVJCUUY7cLpRnK+R9RJsCw=="></enclosure>
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: A9tbVw6d6M5xPv/M68fF3LL/NPRUFnkxQCXtPzZEbhWyqn0bsEbmTxpzf71JvmL2tsDRo3qNafuxExM9jgOhDg==
-length: 3967
+edSignature: 0iYgT/GuhYD9Z4h8m8nshw4Jfkq3s/NeX7nscZPbfc+yic8UN0KKFo9iKI+DPIcMxlp067iF8YR7EYEq1wvUAw==
+length: 3860
 -->
