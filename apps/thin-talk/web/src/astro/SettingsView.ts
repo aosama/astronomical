@@ -13,6 +13,7 @@ import { SettingsInstructions } from "./SettingsInstructions";
 import type { GlobalInstructionsHost } from "./SettingsInstructions";
 import type { AppearanceSettingsHost } from "./SettingsAppearance";
 import type { StyleTheme } from "../StyleTheme";
+import type { DeskMode } from "../DeskMode";
 import type { ProblemReportClient } from "../ProblemReportClient";
 import type { ReportActions } from "../ProblemReportCard";
 import { buildAboutYouSection, buildAppearanceSection, buildPrivacySection } from "./SettingsSections";
@@ -205,6 +206,7 @@ export class SettingsView {
         ? {
             host: this.appearanceSettings,
             onStyleThemeSelected: (styleTheme: StyleTheme) => this.selectStyleTheme(styleTheme),
+            onDeskModeSelected: (deskMode: DeskMode) => this.selectDeskMode(deskMode),
           }
         : undefined;
     answers.replaceChildren(
@@ -223,6 +225,10 @@ export class SettingsView {
 
   private selectStyleTheme(styleTheme: StyleTheme): void {
     this.appearanceSettings?.setStyleTheme(styleTheme);
+  }
+
+  private selectDeskMode(deskMode: DeskMode): void {
+    this.appearanceSettings?.setDeskMode?.(deskMode);
   }
 
   private rowActions(): SettingsRowActions {

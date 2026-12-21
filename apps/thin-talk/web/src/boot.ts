@@ -22,6 +22,7 @@ import { runConversationMenu } from "./ConversationMenuFlow";
 import { ChatController } from "./ChatController";
 import { AppShell } from "./AppShell";
 import { DEFAULT_STYLE_THEME, applyStyleTheme } from "./StyleTheme";
+import { DEFAULT_DESK_MODE, applyDeskMode } from "./DeskMode";
 import { reportActionsFor, wireGroundControl, wireProblemReports, wireSidebarCorner } from "./BootChromeWiring";
 import { WorkFolderControl } from "./workfolder/WorkFolderControl";
 import { ProblemReportClient } from "./ProblemReportClient";
@@ -562,6 +563,8 @@ export function bootChatClient(): AppShell {
     appearanceSettings: {
       currentStyleTheme: () => controller.styleTheme,
       setStyleTheme: (styleTheme) => controller.setStyleTheme(styleTheme),
+      currentDeskMode: () => controller.deskMode,
+      setDeskMode: (deskMode) => controller.setDeskMode(deskMode),
     },
     getStartedOverlay,
     settingsOverlay,
@@ -587,12 +590,15 @@ export function bootChatClient(): AppShell {
   );
   let wasStreaming = false;
   let lastAppliedStyleTheme = DEFAULT_STYLE_THEME;
+  let lastAppliedDeskMode = DEFAULT_DESK_MODE;
   applyStyleTheme(document.documentElement, DEFAULT_STYLE_THEME);
+  applyDeskMode(document.documentElement, DEFAULT_DESK_MODE);
   controller.subscribe((publishedState) => {
     shownConversationID = publishedState.activeSessionID;
     workFolderControl.showConversation(publishedState.activeSessionID);
-    if (publishedState.styleTheme !== lastAppliedStyleTheme) {
+    if (publishedState.styleTheme !== lastAppliedStyleTheme || publishedState.deskMode !== lastAppliedDeskMode) {
       lastAppliedStyleTheme = publishedState.styleTheme;
+      lastAppliedDeskMode = publishedState.deskMode;
       astro.refreshSettings();
     }
     const isStreamingNow = publishedState.composer.isStreaming;

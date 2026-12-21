@@ -35,6 +35,7 @@ import { ChatSessionActions } from "./ChatSessionActions";
 import { VoiceTurnHookState } from "./speech/VoiceTurnGuidance";
 import type { VoiceTurnCallbacks } from "./speech/VoiceTurnGuidance";
 import type { StyleTheme } from "./StyleTheme";
+import type { DeskMode } from "./DeskMode";
 
 /** Extra time before a stall is reported once tools finish: the next model
  * request may first reload the chat model, which an image tool swaps out, and
@@ -416,6 +417,12 @@ export class ChatController {
       this.publish();
     }
   }
+  public get deskMode(): DeskMode { return this.preferencesStore.current.deskMode; }
+  public setDeskMode(deskMode: DeskMode): void {
+    if (this.preferencesStore.setDeskMode(deskMode)) {
+      this.publish();
+    }
+  }
 
   /** Sets the reasoning effort for this conversation (validated against the active model on send). */
   public setReasoningEffort(effort: string): void {
@@ -684,6 +691,7 @@ export class ChatController {
       conversationTuning: this.conversationTuning,
       hasGlobalInstructions: this.preferencesStore.current.customInstructions.length > 0,
       styleTheme: this.preferencesStore.current.styleTheme,
+      deskMode: this.preferencesStore.current.deskMode,
     });
     this.listeners.forEach((listener) => listener(state));
   }

@@ -1,11 +1,16 @@
 import { makeElement } from "./AstroDom";
 import { STYLE_THEME_OFFERS } from "../StyleTheme";
 import type { StyleTheme, StyleThemeOffer } from "../StyleTheme";
+import { DEFAULT_DESK_MODE, DESK_MODE_OFFERS } from "../DeskMode";
+import type { DeskMode, DeskModeOffer } from "../DeskMode";
 
-/** What the Appearance section needs to read and change the active Style Theme. */
+/** What the Appearance section needs to read and change the active Style Theme
+ * and Desk Mode. */
 export interface AppearanceSettingsHost {
   currentStyleTheme(): StyleTheme;
   setStyleTheme(styleTheme: StyleTheme): void;
+  currentDeskMode?(): DeskMode;
+  setDeskMode?(deskMode: DeskMode): void;
 }
 
 /**
@@ -29,25 +34,63 @@ export function buildStyleThemeRow(
 
   const cards: HTMLButtonElement[] = [];
   const selectTheme = (chosenTheme: StyleTheme): void => {
-    syncThemeSelection(cards, chosenTheme);
+    syncCardSelection(cards, chosenTheme, "themeOption", ".settings__theme-check");
     onSelect(chosenTheme);
   };
   const activeTheme = host.currentStyleTheme();
   for (const offer of STYLE_THEME_OFFERS) {
     cards.push(buildThemeCard(document, offer, offer.id === activeTheme, () => selectTheme(offer.id)));
   }
-  radioGroup.addEventListener("keydown", (keyEvent) => handleThemeRadioKey(keyEvent, cards, selectTheme));
+  radioGroup.addEventListener("keydown", (keyEvent) =>
+    handleRadioGroupKey(keyEvent, cards, STYLE_THEME_OFFERS, "settings-style-theme-", selectTheme),
+  );
   radioGroup.append(...cards);
   row.append(label, radioGroup);
   return row;
 }
 
-function syncThemeSelection(cards: readonly HTMLButtonElement[], selectedTheme: StyleTheme): void {
+/** Builds the orthogonal Desk Mode picker row for Settings -> Appearance. */
+export function buildDeskModeRow(
+  document: Document,
+  host: AppearanceSettingsHost,
+  onSelect: (deskMode: DeskMode) => void,
+): HTMLElement {
+  const row = makeElement(document, "div", "settings__row settings__row--stacked");
+  const label = makeElement(document, "span", "settings__row-label", "Desk mode");
+  label.id = "settings-desk-mode-label";
+  const radioGroup = makeElement(document, "div", "settings__desk-grid");
+  radioGroup.setAttribute("role", "radiogroup");
+  radioGroup.setAttribute("aria-labelledby", label.id);
+  radioGroup.dataset.testid = "settings-desk-mode-group";
+
+  const cards: HTMLButtonElement[] = [];
+  const selectMode = (chosenMode: DeskMode): void => {
+    syncCardSelection(cards, chosenMode, "deskOption", ".settings__theme-check");
+    onSelect(chosenMode);
+  };
+  const activeMode = host.currentDeskMode?.() ?? DEFAULT_DESK_MODE;
+  for (const offer of DESK_MODE_OFFERS) {
+    cards.push(buildDeskCard(document, offer, offer.id === activeMode, () => selectMode(offer.id)));
+  }
+  radioGroup.addEventListener("keydown", (keyEvent) =>
+    handleRadioGroupKey(keyEvent, cards, DESK_MODE_OFFERS, "settings-desk-mode-", selectMode),
+  );
+  radioGroup.append(...cards);
+  row.append(label, radioGroup);
+  return row;
+}
+
+function syncCardSelection(
+  cards: readonly HTMLButtonElement[],
+  selectedID: string,
+  datasetKey: "themeOption" | "deskOption",
+  checkSelector: string,
+): void {
   for (const card of cards) {
-    const isSelected = card.dataset.themeOption === selectedTheme;
+    const isSelected = card.dataset[datasetKey] === selectedID;
     card.setAttribute("aria-checked", String(isSelected));
     card.tabIndex = isSelected ? 0 : -1;
-    const check = card.querySelector<HTMLElement>(".settings__theme-check");
+    const check = card.querySelector<HTMLElement>(checkSelector);
     if (check !== null) {
       check.textContent = isSelected ? "✓" : "";
     }
@@ -82,6 +125,33 @@ function buildThemeCard(
   return card;
 }
 
+function buildDeskCard(
+  document: Document,
+  offer: DeskModeOffer,
+  isSelected: boolean,
+  onActivate: () => void,
+): HTMLButtonElement {
+  const card = makeElement(document, "button", "settings__theme-card settings__desk-card");
+  card.type = "button";
+  card.id = card.dataset.testid = `settings-desk-mode-${offer.id}`;
+  card.dataset.deskOption = offer.id;
+  card.setAttribute("role", "radio");
+  card.setAttribute("aria-checked", String(isSelected));
+  card.tabIndex = isSelected ? 0 : -1;
+
+  const header = makeElement(document, "span", "settings__theme-header");
+  const title = makeElement(document, "span", "settings__theme-name", offer.title);
+  const check = makeElement(document, "span", "settings__theme-check", isSelected ? "✓" : "");
+  check.setAttribute("aria-hidden", "true");
+  header.append(title, check);
+  const audience = makeElement(document, "span", "settings__desk-audience", offer.audience);
+  const summary = makeElement(document, "span", "settings__theme-subtitle", offer.summary);
+
+  card.append(header, audience, summary);
+  card.addEventListener("click", onActivate);
+  return card;
+}
+
 function buildThemeSwatch(document: Document, offer: StyleThemeOffer): HTMLElement {
   const swatch = makeElement(document, "span", "settings__theme-swatch");
   swatch.setAttribute("aria-hidden", "true");
@@ -106,10 +176,12 @@ function buildThemeSwatch(document: Document, offer: StyleThemeOffer): HTMLEleme
   return swatch;
 }
 
-function handleThemeRadioKey(
+function handleRadioGroupKey<T extends string>(
   keyEvent: KeyboardEvent,
   cards: readonly HTMLButtonElement[],
-  onSelect: (styleTheme: StyleTheme) => void,
+  offers: ReadonlyArray<{ readonly id: T }>,
+  idPrefix: string,
+  onSelect: (chosenID: T) => void,
 ): void {
   const currentIndex = cards.findIndex((card) => card === keyEvent.target);
   if (currentIndex < 0) {
@@ -120,13 +192,13 @@ function handleThemeRadioKey(
     return;
   }
   keyEvent.preventDefault();
-  const nextOffer = STYLE_THEME_OFFERS[nextIndex];
+  const nextOffer = offers[nextIndex];
   if (!nextOffer) {
     return;
   }
   const ownerDocument = (keyEvent.currentTarget as HTMLElement | null)?.ownerDocument;
   onSelect(nextOffer.id);
-  ownerDocument?.getElementById(`settings-style-theme-${nextOffer.id}`)?.focus();
+  ownerDocument?.getElementById(`${idPrefix}${nextOffer.id}`)?.focus();
 }
 
 function nextRadioIndex(key: string, currentIndex: number, count: number): number | null {

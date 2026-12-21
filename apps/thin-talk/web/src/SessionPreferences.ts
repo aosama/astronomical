@@ -4,6 +4,8 @@ import { VoiceChoice } from "./speech/VoiceChoice";
 import { sanitizeCustomInstructions } from "./ConversationTuning";
 import { DEFAULT_STYLE_THEME, parseStyleTheme } from "./StyleTheme";
 import type { StyleTheme } from "./StyleTheme";
+import { DEFAULT_DESK_MODE, parseDeskMode } from "./DeskMode";
+import type { DeskMode } from "./DeskMode";
 
 /** The sidebar's width range while dragging its edge, in CSS pixels: narrow
  * enough to give the conversation room, wide enough for long titles. */
@@ -47,6 +49,8 @@ export class SessionPreferences {
   public customInstructions: string;
   /** The chosen visual design language, shared across Daylight and Night. */
   public styleTheme: StyleTheme;
+  /** The chosen workflow density mode, orthogonal to Style Theme. */
+  public deskMode: DeskMode;
 
   public constructor(init: {
     modelID?: string | null;
@@ -58,6 +62,7 @@ export class SessionPreferences {
     voiceChoice?: VoiceChoice | null;
     customInstructions?: string;
     styleTheme?: StyleTheme;
+    deskMode?: DeskMode;
   }) {
     const configuredModelID: string | null | undefined = init.modelID;
     this.modelID = configuredModelID != null ? configuredModelID : null;
@@ -73,6 +78,7 @@ export class SessionPreferences {
     this.voiceChoice = init.voiceChoice ?? null;
     this.customInstructions = sanitizeCustomInstructions(init.customInstructions);
     this.styleTheme = parseStyleTheme(init.styleTheme ?? DEFAULT_STYLE_THEME);
+    this.deskMode = parseDeskMode(init.deskMode ?? DEFAULT_DESK_MODE);
   }
 
   public static clampSidebarWidth(widthPixels: number): number {
@@ -97,6 +103,7 @@ export class SessionPreferences {
     voiceChoice: { voiceModelID: string; voiceName: string; speed: number } | null;
     customInstructions: string;
     styleTheme: StyleTheme;
+    deskMode: DeskMode;
   } {
     return {
       modelID: this.modelID,
@@ -108,6 +115,7 @@ export class SessionPreferences {
       voiceChoice: this.voiceChoice !== null ? this.voiceChoice.toPlain() : null,
       customInstructions: this.customInstructions,
       styleTheme: this.styleTheme,
+      deskMode: this.deskMode,
     };
   }
 
@@ -125,6 +133,7 @@ export class SessionPreferences {
       voiceChoice?: unknown;
       customInstructions?: unknown;
       styleTheme?: unknown;
+      deskMode?: unknown;
     };
     // A thinkingEffort saved by earlier versions is ignored: the model now
     // thinks as long as it needs.
@@ -142,6 +151,7 @@ export class SessionPreferences {
     const voiceChoice = VoiceChoice.fromPlain(record.voiceChoice);
     const customInstructions = sanitizeCustomInstructions(record.customInstructions);
     const styleTheme = parseStyleTheme(record.styleTheme);
+    const deskMode = parseDeskMode(record.deskMode);
     return new SessionPreferences({
       modelID,
       imageModelID,
@@ -152,6 +162,7 @@ export class SessionPreferences {
       voiceChoice,
       customInstructions,
       styleTheme,
+      deskMode,
     });
   }
 }

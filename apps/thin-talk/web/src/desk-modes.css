@@ -1,0 +1,64 @@
+/*
+ * Adaptive Desk Modes — orthogonal to Style Themes (`data-style`).
+ *
+ * Studio (default) shows all developer controls (work folder, context usage
+ * ring, reasoning effort, conversation tuning sliders, full model IDs, reply
+ * timings). Everyday trims composer chrome down to calm writing & booklet
+ * essentials. Reading Corner enlarges reading typography and removes model/ML
+ * controls entirely for young creators.
+ */
+
+/* ---------- Everyday (Teacher / Writer) ---------- */
+:root[data-desk="everyday"] .composer__work-folder,
+:root[data-desk="everyday"] .skill-launchers,
+:root[data-desk="everyday"] .composer__menu-anchor--context,
+:root[data-desk="everyday"] .composer__menu-anchor--reasoning,
+:root[data-desk="everyday"] .composer__menu-anchor--tuning,
+:root[data-desk="everyday"] .message__metrics {
+  display: none;
+}
+
+:root[data-desk="everyday"] .composer {
+  box-shadow: var(--surface-shadow);
+}
+
+/* ---------- Reading Corner (Young Creator) ---------- */
+:root[data-desk="reading-corner"] {
+  --reading-font-size: 20px;
+}
+
+:root[data-desk="reading-corner"] .composer__work-folder,
+:root[data-desk="reading-corner"] .skill-launchers,
+:root[data-desk="reading-corner"] .composer__menu-anchor--context,
+:root[data-desk="reading-corner"] .composer__menu-anchor--reasoning,
+:root[data-desk="reading-corner"] .composer__menu-anchor--tuning,
+:root[data-desk="reading-corner"] .composer__menu-anchor--model,
+:root[data-desk="reading-corner"] .reasoning,
+:root[data-desk="reading-corner"] .message__metrics {
+  display: none;
+}
+
+:root[data-desk="reading-corner"] .markdown-body,
+:root[data-desk="reading-corner"] .message--user .message__answer,
+:root[data-desk="reading-corner"] #composer-input {
+  font-size: var(--reading-font-size);
+  line-height: 1.7;
+}
+
+:root[data-desk="reading-corner"] .composer {
+  border-radius: 24px;
+  box-shadow: var(--surface-shadow);
+}
+
+:root[data-desk="reading-corner"] .composer__icon,
+:root[data-desk="reading-corner"] .composer__send {
+  min-width: 36px;
+  height: 36px;
+}
+
+@media (forced-colors: active) {
+  :root[data-desk="everyday"] .composer,
+  :root[data-desk="reading-corner"] .composer {
+    box-shadow: none;
+  }
+}
