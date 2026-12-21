@@ -124,6 +124,7 @@ impl Qwen3_5SpeculativeDraftRuntime {
         let target_config = model.draft_tree_model_base().config();
         let tree_shape = DraftTreeTargetShape {
             expert_count: target_config.expert_count(),
+            hidden_size: target_config.hidden_size(),
             query_heads_per_key_value_head: query_heads_per_key_value_head(
                 target_config.query_head_count(),
                 target_config.key_value_head_count(),

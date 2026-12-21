@@ -7,9 +7,13 @@
 //!
 //! - A dense target reads every weight once a forward whatever its rows,
 //!   so a plain step is already expensive and extra rows are nearly free.
-//!   TensorFold's 15-node branching tree serves dense targets, with
+//!   TensorFold's 15-node branching tree serves large dense targets
+//!   (`hidden_size >= COMPACT_DENSE_HIDDEN_SIZE_THRESHOLD`), with
 //!   `DenseBlockWidener` (`8 <-> 16`) and single-path collapse optimizing
-//!   low-acceptance and nearly-linear rounds.
+//!   low-acceptance and nearly-linear rounds. Compact dense targets
+//!   (`hidden_size < COMPACT_DENSE_HIDDEN_SIZE_THRESHOLD`, e.g. 2B/4B) have
+//!   fast enough plain steps that 16-row verification outweighs extra accepted
+//!   tokens, so they cap at `COMPACT_DENSE_NODE_BUDGET = 7` (8 verify rows).
 //! - A mixture-of-experts target serves DFlash2 as a **linear causal chain**
 //!   (`children_per_node = 1`, up to `MIXTURE_OF_EXPERTS_NODE_BUDGET = 7`
 //!   proposals = 8 verify rows, capped by the drafter block). Coherent
@@ -32,11 +36,26 @@ pub const MIXTURE_OF_EXPERTS_NODE_BUDGET: usize = 7;
 /// Linear causal-chain branching factor for sparse mixture-of-experts targets.
 pub const MIXTURE_OF_EXPERTS_CHILDREN_PER_NODE: usize = 1;
 
+/// Hidden width below which a dense target is considered compact (e.g. 2B/4B
+/// models with `hidden_size <= 2560`): plain decode is fast enough that 16-row
+/// verification outweighs the extra accepted tokens, so the branching tree caps
+/// at `COMPACT_DENSE_NODE_BUDGET` (8 verify rows; paired benchmarks on 2-bit
+/// Bonsai 4B measured 203.8 vs 178.2 tok/s at 8 vs 16 rows, and on 2B measured
+/// 181.8–207.0 vs 145.8 tok/s).
+pub const COMPACT_DENSE_HIDDEN_SIZE_THRESHOLD: u32 = 4_096;
+
+/// Maximum branching proposals past the anchor for a compact dense target
+/// (`anchor + 7 proposals = 8` verify rows; `DraftPolicy` selects `[1, 4, 8]`).
+pub const COMPACT_DENSE_NODE_BUDGET: usize = 7;
+
 /// The facts the tree budget is allowed to see.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DraftTreeTargetShape {
     /// Routed experts in one layer. Zero is a dense target.
     pub expert_count: u32,
+    /// Target model hidden width. Zero when unspecified (keeps the default
+    /// 15-node dense branching tree).
+    pub hidden_size: u32,
     /// Full-attention query heads that share one key-value head.
     pub query_heads_per_key_value_head: u32,
     /// Tokens the drafter fills in one block, including the anchor row.
@@ -57,6 +76,9 @@ pub fn query_heads_per_key_value_head(query_head_count: u32, key_value_head_coun
 #[must_use]
 pub fn draft_tree_options_for_target(shape: DraftTreeTargetShape) -> DraftTreeOptions {
     if shape.expert_count == 0 {
+        if shape.hidden_size > 0 && shape.hidden_size < COMPACT_DENSE_HIDDEN_SIZE_THRESHOLD {
+            return DraftTreeOptions::dense_branching_tree_with_budget(COMPACT_DENSE_NODE_BUDGET);
+        }
         return DraftTreeOptions::dense_branching_tree();
     }
     let options = DraftTreeOptions::linear_causal_chain(mixture_of_experts_node_budget(shape));

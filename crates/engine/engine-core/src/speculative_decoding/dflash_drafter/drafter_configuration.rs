@@ -16,8 +16,9 @@ use serde_json::Value;
 use thiserror::Error;
 
 use super::drafter_configuration_fields::{
-    integer, integer_list, layer_attention, number, optional_integer, read_generation,
-    refuse_unimplemented_fields, rope_theta,
+    SPECULATORS_DFLASH_ALGORITHM, SPECULATORS_DFLASH2_ALGORITHM, integer, integer_list,
+    is_dflash_configuration_document, layer_attention, number, optional_integer, read_generation,
+    refuse_unimplemented_fields, rope_theta, speculators_algorithm,
 };
 
 /// Candidates a drafter without a selector keeps at each slot for the draft
@@ -79,7 +80,9 @@ pub struct DFlashDrafterConfiguration {
     pub vocabulary_size: i32,
     pub rms_norm_epsilon: f32,
     pub rope_theta: f32,
-    pub sliding_window: i32,
+    /// Sliding window width when any layer uses sliding attention; `None` when
+    /// every layer uses full attention and `sliding_window` is null or omitted.
+    pub sliding_window: Option<i32>,
     pub layer_attention: Vec<DrafterLayerAttention>,
     /// The checkpoint's `is_causal`, or None when it does not say.
     declared_block_causality: Option<bool>,
@@ -113,17 +116,20 @@ pub enum DFlashDrafterConfigurationError {
 }
 
 impl DFlashDrafterConfiguration {
+    /// True when `document` declares a DFlash or DFlash2 configuration section
+    /// (`dflash_config` or `speculators_config` with algorithm `dflash`/`dflash2`).
+    #[must_use]
+    pub fn is_drafter_config_document(document: &Value) -> bool {
+        is_dflash_configuration_document(document)
+    }
+
     pub fn from_config_document(document: &Value) -> Result<Self, DFlashDrafterConfigurationError> {
         let generation = read_generation(document)?;
-        refuse_unimplemented_fields(document)?;
-        let dflash =
-            document
-                .get("dflash_config")
-                .ok_or(DFlashDrafterConfigurationError::Field {
-                    field: "dflash_config",
-                })?;
-        let model_shape = read_model_shape(document, dflash)?;
-        let drafting_shape = read_drafting_shape(dflash, generation, model_shape.hidden_size)?;
+        let layout = resolve_config_layout(document, generation)?;
+        refuse_unimplemented_fields(layout.model_container(), layout.drafting_container())?;
+        let model_shape = read_model_shape(&layout, generation)?;
+        refuse_mismatched_speculator_overrides(document, &model_shape)?;
+        let drafting_shape = read_drafting_shape(&layout, generation, model_shape.hidden_size)?;
         let configuration = Self::from_parts(generation, model_shape, drafting_shape);
         configuration.check_consistency()?;
         Ok(configuration)
@@ -202,7 +208,7 @@ impl DFlashDrafterConfiguration {
                 return None;
             }
         }
-        Some(self.sliding_window - 1)
+        self.sliding_window.map(|window| window - 1)
     }
 
     fn check_consistency(&self) -> Result<(), DFlashDrafterConfigurationError> {
@@ -252,7 +258,7 @@ impl DFlashDrafterConfiguration {
                 "block_size must leave at least one proposal",
             ),
             (
-                self.sliding_window < 2,
+                self.sliding_window.is_some_and(|window| window < 2),
                 "sliding_window must keep at least one context row",
             ),
             (
@@ -294,7 +300,100 @@ impl DFlashDrafterConfiguration {
     }
 }
 
-/// The drafter's transformer shape, from the top level of `config.json`.
+/// Which schema a drafter `config.json` uses: z-lab's flat document with
+/// `dflash_config`, or vLLM Speculators' `speculators_config` with transformer
+/// dimensions nested under `transformer_layer_config`.
+enum ConfigLayout<'doc> {
+    ZLab {
+        document: &'doc Value,
+        dflash: &'doc Value,
+    },
+    Speculators {
+        document: &'doc Value,
+        transformer: &'doc Value,
+    },
+}
+
+impl<'doc> ConfigLayout<'doc> {
+    fn model_container(&self) -> &'doc Value {
+        match self {
+            Self::ZLab { document, .. } => document,
+            Self::Speculators { transformer, .. } => transformer,
+        }
+    }
+
+    fn drafting_container(&self) -> &'doc Value {
+        match self {
+            Self::ZLab { dflash, .. } => dflash,
+            Self::Speculators { document, .. } => document,
+        }
+    }
+
+    fn tap_layer_field(&self) -> &'static str {
+        match self {
+            Self::ZLab { .. } => "target_layer_ids",
+            Self::Speculators { .. } => "aux_hidden_state_layer_ids",
+        }
+    }
+}
+
+fn resolve_config_layout(
+    document: &Value,
+    generation: DrafterGeneration,
+) -> Result<ConfigLayout<'_>, DFlashDrafterConfigurationError> {
+    if let Some(dflash) = document.get("dflash_config") {
+        return Ok(ConfigLayout::ZLab { document, dflash });
+    }
+    if document.get("speculators_config").is_none() {
+        return Err(DFlashDrafterConfigurationError::Field {
+            field: "dflash_config",
+        });
+    }
+    validate_speculators_algorithm(document, generation)?;
+    let transformer = document
+        .get("transformer_layer_config")
+        .filter(|value| value.is_object())
+        .ok_or(DFlashDrafterConfigurationError::Field {
+            field: "transformer_layer_config",
+        })?;
+    Ok(ConfigLayout::Speculators {
+        document,
+        transformer,
+    })
+}
+
+fn validate_speculators_algorithm(
+    document: &Value,
+    generation: DrafterGeneration,
+) -> Result<(), DFlashDrafterConfigurationError> {
+    let algorithm =
+        speculators_algorithm(document).ok_or(DFlashDrafterConfigurationError::Field {
+            field: "speculators_config.algorithm",
+        })?;
+    let expected_algorithm = match generation {
+        DrafterGeneration::DFlash => SPECULATORS_DFLASH_ALGORITHM,
+        DrafterGeneration::DFlash2 => SPECULATORS_DFLASH2_ALGORITHM,
+    };
+    if !matches!(
+        algorithm,
+        SPECULATORS_DFLASH_ALGORITHM | SPECULATORS_DFLASH2_ALGORITHM
+    ) {
+        return Err(DFlashDrafterConfigurationError::Unsupported {
+            field: "speculators_config.algorithm",
+        });
+    }
+    if algorithm != expected_algorithm {
+        return Err(DFlashDrafterConfigurationError::Inconsistent {
+            description: format!(
+                "speculators_config.algorithm `{algorithm}` conflicts with `{expected_algorithm}` architecture"
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// The drafter's transformer shape, from the top level of `config.json` (or
+/// `transformer_layer_config` in a vLLM Speculators export).
 struct ModelShape {
     hidden_size: i32,
     layer_count: i32,
@@ -305,44 +404,113 @@ struct ModelShape {
     vocabulary_size: i32,
     rms_norm_epsilon: f32,
     rope_theta: f32,
-    sliding_window: i32,
+    sliding_window: Option<i32>,
     layer_attention: Vec<DrafterLayerAttention>,
     declared_block_causality: Option<bool>,
     target_layer_count: Option<i32>,
 }
 
 fn read_target_layer_count(
-    document: &Value,
-    dflash: &Value,
+    layout: &ConfigLayout<'_>,
 ) -> Result<Option<i32>, DFlashDrafterConfigurationError> {
-    match optional_integer(document, "num_target_layers")? {
+    match optional_integer(layout.model_container(), "num_target_layers")? {
         Some(declared) => Ok(Some(declared)),
-        None => optional_integer(dflash, "num_target_layers"),
+        None => optional_integer(layout.drafting_container(), "num_target_layers"),
     }
 }
 
+fn read_declared_block_causality(
+    layout: &ConfigLayout<'_>,
+    generation: DrafterGeneration,
+) -> Option<bool> {
+    if let Some(is_causal) = layout
+        .model_container()
+        .get("is_causal")
+        .or_else(|| layout.drafting_container().get("is_causal"))
+        .and_then(Value::as_bool)
+    {
+        return Some(is_causal);
+    }
+    let ConfigLayout::Speculators { document, .. } = layout else {
+        return None;
+    };
+    // DFlash2SpeculatorConfig expresses block causality through
+    // `sliding_window_non_causal` (default true => bidirectional inside the
+    // block for every layer; false => causal sliding layers, bidirectional
+    // full-attention layers, which matches our `None` rule).
+    match document
+        .get("sliding_window_non_causal")
+        .and_then(Value::as_bool)
+    {
+        Some(true) => Some(false),
+        Some(false) => None,
+        None => (generation == DrafterGeneration::DFlash2).then_some(false),
+    }
+}
+
+fn read_sliding_window(
+    model: &Value,
+    layer_attention: &[DrafterLayerAttention],
+) -> Result<Option<i32>, DFlashDrafterConfigurationError> {
+    let sliding_window = optional_integer(model, "sliding_window")?;
+    if sliding_window.is_none() && layer_attention.contains(&DrafterLayerAttention::SlidingWindow) {
+        return Err(DFlashDrafterConfigurationError::Field {
+            field: "sliding_window",
+        });
+    }
+    Ok(sliding_window)
+}
+
 fn read_model_shape(
-    document: &Value,
-    dflash: &Value,
+    layout: &ConfigLayout<'_>,
+    generation: DrafterGeneration,
 ) -> Result<ModelShape, DFlashDrafterConfigurationError> {
+    let model = layout.model_container();
+    let layer_attention = layer_attention(model)?;
+    let sliding_window = read_sliding_window(model, &layer_attention)?;
     Ok(ModelShape {
-        hidden_size: integer(document, "hidden_size")?,
-        layer_count: integer(document, "num_hidden_layers")?,
-        attention_head_count: integer(document, "num_attention_heads")?,
-        key_value_head_count: integer(document, "num_key_value_heads")?,
-        head_dimension: integer(document, "head_dim")?,
-        intermediate_size: integer(document, "intermediate_size")?,
-        vocabulary_size: integer(document, "vocab_size")?,
-        rms_norm_epsilon: number(document, "rms_norm_eps")? as f32,
-        rope_theta: rope_theta(document)?,
-        sliding_window: integer(document, "sliding_window")?,
-        layer_attention: layer_attention(document)?,
-        declared_block_causality: document.get("is_causal").and_then(Value::as_bool),
-        target_layer_count: read_target_layer_count(document, dflash)?,
+        hidden_size: integer(model, "hidden_size")?,
+        layer_count: integer(model, "num_hidden_layers")?,
+        attention_head_count: integer(model, "num_attention_heads")?,
+        key_value_head_count: integer(model, "num_key_value_heads")?,
+        head_dimension: integer(model, "head_dim")?,
+        intermediate_size: integer(model, "intermediate_size")?,
+        vocabulary_size: integer(model, "vocab_size")?,
+        rms_norm_epsilon: number(model, "rms_norm_eps")? as f32,
+        rope_theta: rope_theta(model)?,
+        sliding_window,
+        layer_attention,
+        declared_block_causality: read_declared_block_causality(layout, generation),
+        target_layer_count: read_target_layer_count(layout)?,
     })
 }
 
-/// The drafting parameters, from `config.json`'s `dflash_config`.
+/// Refuses Speculators checkpoints whose draft vocabulary or target hidden
+/// width differs from the target's shared table, since this runtime shares
+/// the target's embedding and output head directly without a d2t remap.
+fn refuse_mismatched_speculator_overrides(
+    document: &Value,
+    model_shape: &ModelShape,
+) -> Result<(), DFlashDrafterConfigurationError> {
+    if optional_integer(document, "draft_vocab_size")?
+        .is_some_and(|draft_vocab_size| draft_vocab_size != model_shape.vocabulary_size)
+    {
+        return Err(DFlashDrafterConfigurationError::Unsupported {
+            field: "draft_vocab_size",
+        });
+    }
+    if optional_integer(document, "target_hidden_size")?
+        .is_some_and(|target_hidden_size| target_hidden_size != model_shape.hidden_size)
+    {
+        return Err(DFlashDrafterConfigurationError::Unsupported {
+            field: "target_hidden_size",
+        });
+    }
+    Ok(())
+}
+
+/// The drafting parameters, from `config.json`'s `dflash_config` (or top level
+/// for a vLLM Speculators export).
 struct DraftingShape {
     block_size: i32,
     mask_token_id: u32,
@@ -351,15 +519,16 @@ struct DraftingShape {
 }
 
 fn read_drafting_shape(
-    dflash: &Value,
+    layout: &ConfigLayout<'_>,
     generation: DrafterGeneration,
     hidden_size: i32,
 ) -> Result<DraftingShape, DFlashDrafterConfigurationError> {
+    let drafting = layout.drafting_container();
     Ok(DraftingShape {
-        block_size: integer(dflash, "block_size")?,
-        mask_token_id: integer(dflash, "mask_token_id")? as u32,
-        target_tap_layer_ids: integer_list(dflash, "target_layer_ids")?,
-        second_generation_parts: read_second_generation_parts(generation, dflash, hidden_size)?,
+        block_size: integer(drafting, "block_size")?,
+        mask_token_id: integer(drafting, "mask_token_id")? as u32,
+        target_tap_layer_ids: integer_list(drafting, layout.tap_layer_field())?,
+        second_generation_parts: read_second_generation_parts(generation, drafting, hidden_size)?,
     })
 }
 

@@ -201,7 +201,9 @@ impl DrafterContextStates {
         for layer_attention in &configuration.layer_attention {
             layers.push(DrafterLayerContextState::new(
                 match layer_attention {
-                    DrafterLayerAttention::SlidingWindow => Some(configuration.sliding_window - 1),
+                    DrafterLayerAttention::SlidingWindow => {
+                        configuration.sliding_window.map(|window| window - 1)
+                    }
                     DrafterLayerAttention::Full => None,
                 },
                 first_context_position,

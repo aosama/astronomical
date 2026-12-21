@@ -3,7 +3,8 @@
 //! A drafter has no vocabulary of its own: it borrows the target's
 //! embedding, head and tapped hidden rows, so it is recognized by structure
 //! rather than by name. A model directory is a drafter when its
-//! `config.json` carries a `dflash_config`, and it pairs with a target when
+//! `config.json` carries a `dflash_config` or a DFlash/DFlash2
+//! `speculators_config`, and it pairs with a target when
 //! it names that target's layer count, hidden width and vocabulary. Every
 //! token a drafter proposes is still verified by the target, so a pairing
 //! can cost speed but never correctness.
@@ -261,6 +262,8 @@ fn drafter_config_document(model_directory: &Path) -> Option<serde_json::Value> 
     }
     let config_document: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&config_path).ok()?).ok()?;
-    config_document.get("dflash_config")?;
+    if !DFlashDrafterConfiguration::is_drafter_config_document(&config_document) {
+        return None;
+    }
     Some(config_document)
 }

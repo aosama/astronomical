@@ -9,6 +9,28 @@ use super::drafter_configuration::{
 
 const DFLASH_ARCHITECTURE: &str = "DFlashDraftModel";
 const DFLASH2_ARCHITECTURE: &str = "DFlash2DraftModel";
+pub(super) const SPECULATORS_DFLASH_ALGORITHM: &str = "dflash";
+pub(super) const SPECULATORS_DFLASH2_ALGORITHM: &str = "dflash2";
+
+/// True when `document` declares a DFlash or DFlash2 configuration in either
+/// z-lab's `dflash_config` layout or vLLM Speculators' `speculators_config`
+/// layout.
+pub(super) fn is_dflash_configuration_document(document: &Value) -> bool {
+    document.get("dflash_config").is_some()
+        || speculators_algorithm(document).is_some_and(|algorithm| {
+            matches!(
+                algorithm,
+                SPECULATORS_DFLASH_ALGORITHM | SPECULATORS_DFLASH2_ALGORITHM
+            )
+        })
+}
+
+pub(super) fn speculators_algorithm(document: &Value) -> Option<&str> {
+    document
+        .get("speculators_config")
+        .and_then(|speculators| speculators.get("algorithm"))
+        .and_then(Value::as_str)
+}
 
 /// The generation `architectures` declares. DFlash2 wins when both appear,
 /// as in the reference loader, which checks for DFlash2 alone.
@@ -35,34 +57,46 @@ pub(super) fn read_generation(
 /// at their identity values; a checkpoint that changes one must not be served
 /// with the wrong arithmetic.
 pub(super) fn refuse_unimplemented_fields(
-    document: &Value,
+    model_container: &Value,
+    drafting_container: &Value,
 ) -> Result<(), DFlashDrafterConfigurationError> {
-    let dflash = document.get("dflash_config");
-    if is_set_beyond_identity(Some(document), "final_logit_softcapping", 0.0)
-        || is_set_beyond_identity(dflash, "final_logit_softcapping", 0.0)
+    if is_set_beyond_identity(Some(model_container), "final_logit_softcapping", 0.0)
+        || is_set_beyond_identity(Some(drafting_container), "final_logit_softcapping", 0.0)
     {
         return Err(DFlashDrafterConfigurationError::Unsupported {
             field: "final_logit_softcapping",
         });
     }
-    if is_set_beyond_identity(dflash, "input_embedding_scale", 1.0) {
+    if is_set_beyond_identity(Some(drafting_container), "input_embedding_scale", 1.0) {
         return Err(DFlashDrafterConfigurationError::Unsupported {
             field: "input_embedding_scale",
         });
     }
-    if is_set_beyond_identity(dflash, "output_multiplier", 1.0) {
+    if is_set_beyond_identity(Some(drafting_container), "output_multiplier", 1.0) {
         return Err(DFlashDrafterConfigurationError::Unsupported {
             field: "output_multiplier",
         });
     }
-    let rope_type = document
+    refuse_unimplemented_rope(model_container)
+}
+
+fn refuse_unimplemented_rope(
+    model_container: &Value,
+) -> Result<(), DFlashDrafterConfigurationError> {
+    let rope = model_container
         .get("rope_parameters")
-        .or_else(|| document.get("rope_scaling"))
+        .or_else(|| model_container.get("rope_scaling"));
+    let rope_type = rope
         .and_then(|rope| rope.get("rope_type"))
         .and_then(Value::as_str);
     if rope_type.is_some_and(|rope_type| rope_type != "default") {
         return Err(DFlashDrafterConfigurationError::Unsupported {
             field: "rope_parameters.rope_type",
+        });
+    }
+    if is_set_beyond_identity(rope, "partial_rotary_factor", 1.0) {
+        return Err(DFlashDrafterConfigurationError::Unsupported {
+            field: "rope_parameters.partial_rotary_factor",
         });
     }
     Ok(())

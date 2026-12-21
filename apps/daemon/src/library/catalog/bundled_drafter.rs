@@ -5,7 +5,8 @@
 //! The engine decides for real when it loads the model (it also checks that
 //! the drafter pairs with the model and that the GPU can run it, and status
 //! reports that). This reads only the folder's small `config.json`, with the
-//! same two signals the engine reads first: a `dflash_config` and the
+//! same two signals the engine reads first: a `dflash_config` (or
+//! `speculators_config` with algorithm `dflash`/`dflash2`) and the
 //! architecture name, so the label never claims a drafter the engine would
 //! not even consider.
 
@@ -46,7 +47,9 @@ pub(crate) fn drafter_generation_of_configuration(
 ) -> Option<DraftModelGeneration> {
     let configuration_document: serde_json::Value =
         serde_json::from_str(configuration_text).ok()?;
-    configuration_document.get("dflash_config")?;
+    if !declares_dflash_configuration(&configuration_document) {
+        return None;
+    }
     let architectures = configuration_document.get("architectures")?.as_array()?;
     let mut drafter_generation = None;
     for architecture in architectures {
@@ -57,6 +60,17 @@ pub(crate) fn drafter_generation_of_configuration(
         }
     }
     drafter_generation
+}
+
+fn declares_dflash_configuration(configuration_document: &serde_json::Value) -> bool {
+    if configuration_document.get("dflash_config").is_some() {
+        return true;
+    }
+    configuration_document
+        .get("speculators_config")
+        .and_then(|speculators| speculators.get("algorithm"))
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|algorithm| matches!(algorithm, "dflash" | "dflash2"))
 }
 
 #[cfg(test)]
