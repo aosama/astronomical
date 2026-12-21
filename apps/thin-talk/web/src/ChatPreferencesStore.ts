@@ -3,6 +3,8 @@ import type { SessionBridge } from "./SessionBridge";
 import { SessionPreferences } from "./SessionPreferences";
 import type { VoiceChoice } from "./speech/VoiceChoice";
 import { sanitizeCustomInstructions } from "./ConversationTuning";
+import { parseStyleTheme } from "./StyleTheme";
+import type { StyleTheme } from "./StyleTheme";
 
 /**
  * Owns the persisted window preferences and writes changes through the session
@@ -85,6 +87,16 @@ export class ChatPreferencesStore {
       return false;
     }
     this.preferences.customInstructions = cleaned;
+    this.save();
+    return true;
+  }
+
+  public setStyleTheme(styleTheme: StyleTheme): boolean {
+    const validated = parseStyleTheme(styleTheme);
+    if (validated === this.preferences.styleTheme) {
+      return false;
+    }
+    this.preferences.styleTheme = validated;
     this.save();
     return true;
   }

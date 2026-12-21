@@ -21,6 +21,7 @@ import { SidebarResizer } from "./SidebarResizer";
 import { runConversationMenu } from "./ConversationMenuFlow";
 import { ChatController } from "./ChatController";
 import { AppShell } from "./AppShell";
+import { DEFAULT_STYLE_THEME, applyStyleTheme } from "./StyleTheme";
 import { reportActionsFor, wireGroundControl, wireProblemReports, wireSidebarCorner } from "./BootChromeWiring";
 import { WorkFolderControl } from "./workfolder/WorkFolderControl";
 import { ProblemReportClient } from "./ProblemReportClient";
@@ -558,6 +559,10 @@ export function bootChatClient(): AppShell {
       currentGlobalInstructions: () => controller.globalInstructions,
       setGlobalInstructions: (instructions) => controller.setGlobalInstructions(instructions),
     },
+    appearanceSettings: {
+      currentStyleTheme: () => controller.styleTheme,
+      setStyleTheme: (styleTheme) => controller.setStyleTheme(styleTheme),
+    },
     getStartedOverlay,
     settingsOverlay,
     emptyState: requireElement<HTMLElement>("#empty-state"),
@@ -581,9 +586,15 @@ export function bootChatClient(): AppShell {
     bridge,
   );
   let wasStreaming = false;
+  let lastAppliedStyleTheme = DEFAULT_STYLE_THEME;
+  applyStyleTheme(document.documentElement, DEFAULT_STYLE_THEME);
   controller.subscribe((publishedState) => {
     shownConversationID = publishedState.activeSessionID;
     workFolderControl.showConversation(publishedState.activeSessionID);
+    if (publishedState.styleTheme !== lastAppliedStyleTheme) {
+      lastAppliedStyleTheme = publishedState.styleTheme;
+      astro.refreshSettings();
+    }
     const isStreamingNow = publishedState.composer.isStreaming;
     if (wasStreaming && !isStreamingNow) {
       void workFolderControl.refresh();

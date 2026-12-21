@@ -9,6 +9,7 @@ import { GetStartedView } from "./GetStartedView";
 import { EngineWatch } from "./EngineWatch";
 import { SettingsView } from "./SettingsView";
 import type { GlobalInstructionsHost } from "./SettingsInstructions";
+import type { AppearanceSettingsHost } from "./SettingsAppearance";
 import type { VoiceSettingsHost } from "./SettingsVoice";
 import { AstroComposerChrome } from "./AstroComposerChrome";
 import { TranscriptPersona } from "../TranscriptPersona";
@@ -58,6 +59,8 @@ export class AstroCompanion {
     voiceSettings: VoiceSettingsHost;
     /** Optional global custom instructions saved in preferences. */
     globalInstructions?: GlobalInstructionsHost;
+    /** Optional Style Theme preference reader and writer for Settings -> Appearance. */
+    appearanceSettings?: AppearanceSettingsHost;
     getStartedOverlay: HTMLElement;
     settingsOverlay: HTMLElement;
     emptyState: HTMLElement;
@@ -112,6 +115,7 @@ export class AstroCompanion {
       init.reportActions,
       init.voiceSettings,
       init.globalInstructions,
+      init.appearanceSettings,
     );
     init.library.onModelInstalled(() => this.welcomeNewModel(init.onModelInstalled));
   }
@@ -208,6 +212,12 @@ export class AstroCompanion {
     listener(this.profile.nickname);
   }
 
+  /** Refreshes Settings in place when a window preference changes externally
+   * (such as preferences finishing initial load while Settings is open). */
+  public refreshSettings(): void {
+    this.settings.refresh();
+  }
+
   private makeSettings(
     overlay: HTMLElement,
     library: AstroLibrary,
@@ -215,6 +225,7 @@ export class AstroCompanion {
     reportActions: ReportActions,
     voiceSettings: VoiceSettingsHost,
     globalInstructions?: GlobalInstructionsHost,
+    appearanceSettings?: AppearanceSettingsHost,
   ): SettingsView {
     return new SettingsView({
       overlay,
@@ -223,6 +234,7 @@ export class AstroCompanion {
       reportActions,
       voiceSettings,
       globalInstructions,
+      appearanceSettings,
       callbacks: {
         currentProfile: () => this.profile,
         saveNickname: (typedNickname) => this.remember(this.profile.withNickname(typedNickname)),

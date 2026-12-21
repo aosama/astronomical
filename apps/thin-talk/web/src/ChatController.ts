@@ -34,6 +34,7 @@ import { persistAndSendPendingAttachments } from "./ChatAttachmentSend";
 import { ChatSessionActions } from "./ChatSessionActions";
 import { VoiceTurnHookState } from "./speech/VoiceTurnGuidance";
 import type { VoiceTurnCallbacks } from "./speech/VoiceTurnGuidance";
+import type { StyleTheme } from "./StyleTheme";
 
 /** Extra time before a stall is reported once tools finish: the next model
  * request may first reload the chat model, which an image tool swaps out, and
@@ -409,6 +410,12 @@ export class ChatController {
       this.publish();
     }
   }
+  public get styleTheme(): StyleTheme { return this.preferencesStore.current.styleTheme; }
+  public setStyleTheme(styleTheme: StyleTheme): void {
+    if (this.preferencesStore.setStyleTheme(styleTheme)) {
+      this.publish();
+    }
+  }
 
   /** Sets the reasoning effort for this conversation (validated against the active model on send). */
   public setReasoningEffort(effort: string): void {
@@ -676,6 +683,7 @@ export class ChatController {
       documentPaneWidthPixels: this.preferencesStore.current.documentPaneWidthPixels,
       conversationTuning: this.conversationTuning,
       hasGlobalInstructions: this.preferencesStore.current.customInstructions.length > 0,
+      styleTheme: this.preferencesStore.current.styleTheme,
     });
     this.listeners.forEach((listener) => listener(state));
   }

@@ -1,6 +1,9 @@
 import { makeElement } from "./AstroDom";
 import type { AstroProfile } from "./AstroProfile";
 import { makeRow, makeSection, rowButton } from "./SettingsRows";
+import { buildStyleThemeRow } from "./SettingsAppearance";
+import type { AppearanceSettingsHost } from "./SettingsAppearance";
+import type { StyleTheme } from "../StyleTheme";
 
 /** What the page's rows do; SettingsView turns each into a journey move or a save. */
 export interface SettingsRowActions {
@@ -19,8 +22,16 @@ export function buildAboutYouSection(document: Document, profile: AstroProfile, 
   return section;
 }
 
-export function buildAppearanceSection(document: Document, profile: AstroProfile, actions: SettingsRowActions): HTMLElement {
+export function buildAppearanceSection(
+  document: Document,
+  profile: AstroProfile,
+  actions: SettingsRowActions,
+  appearance?: { host: AppearanceSettingsHost; onStyleThemeSelected: (styleTheme: StyleTheme) => void },
+): HTMLElement {
   const section = makeSection(document, "Appearance", "settings-appearance");
+  if (appearance !== undefined) {
+    section.append(buildStyleThemeRow(document, appearance.host, appearance.onStyleThemeSelected));
+  }
   section.append(makeRow(document, "Show Astro", shownDetail(document, profile.isAstroShown), shownSwitch(document, profile.isAstroShown, actions)));
   return section;
 }

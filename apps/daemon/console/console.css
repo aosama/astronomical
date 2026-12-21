@@ -1,15 +1,14 @@
 /* Astronomical Observatory console styling. The console follows the Mac's
-   appearance: a graphite ground that leans a hair warm toward the app icon's
-   silver, near-white in light mode and near-black in dark mode, and one accent,
-   the violet of the app icon, in both. No neutral carries blue: a navy-tinted
-   gray tints everything drawn on it. The tokens the chat window's tokens.css
-   shares live in apps/shared-palette.yaml, and `cargo xtask shared-palette`
-   writes them into the marked regions below. Violet marks
-   the primary action and live work; it never marks a health state. Health
-   states have their own colours and the words beside them carry the meaning.
-   The layout is one macOS desktop window: a top bar with the brand, the
-   section tabs and the engine status, then per-view panels on the ground.
-   Chat is redirected to Thin Talk through the channel's own link.
+   appearance using the Celestial Observatory palette shared with Thin Talk:
+   Lunar Alabaster in light mode, Starlit Midnight Indigo in dark mode, and the
+   telescope-plate violet as the single brand accent in both. The tokens Thin
+   Talk's tokens.css shares live in apps/shared-palette.yaml, and
+   `cargo xtask shared-palette` writes them into the marked regions below.
+   Violet marks the primary action and live work; it never marks a health
+   state. Health states have their own colours and the words beside them carry
+   the meaning. The layout is one macOS desktop window: a top bar with the
+   brand, the section tabs and the engine status, then per-view panels on the
+   ground. Chat is redirected to Thin Talk through the channel's own link.
    Behavior hooks (element IDs and state classes) are contract with
    console.js and must not be renamed here. */
 
@@ -17,23 +16,23 @@
     /* Light palette. Every text colour keeps at least 4.5:1 on --ground,
        --surface and --sunk; the dark palette below holds the same contract. */
     /* Shared palette (light), written by `cargo xtask shared-palette` from apps/shared-palette.yaml: change it there. */
-    --ground: #f5f4f1;
+    --ground: #f6f6fb;
     --surface: #ffffff;
-    --sunk: #e8e6e1;
-    --hover: rgb(28 27 25 / 5%);
-    --active: rgb(28 27 25 / 9%);
-    --ink: #1c1b19;
-    --ink-2: #4a4843;
-    --ink-3: #6a6761;
+    --sunk: #eaeaf4;
+    --hover: rgb(20 22 38 / 5%);
+    --active: rgb(20 22 38 / 9%);
+    --ink: #141626;
+    --ink-2: #444861;
+    --ink-3: #5c607b;
     --accent: #6a3fc4;
     --accent-ink: #ffffff;
-    --accent-soft: #ede8fa;
-    --accent-text: #5a33b8;
+    --accent-soft: #ece7fb;
+    --accent-text: #5731b0;
     --danger: #b3261e;
     --danger-soft: #fbedeb;
     /* End of the shared palette (light). */
-    --line: #dedcd6;
-    --line-strong: #bebbb3;
+    --line: #dcdde8;
+    --line-strong: #bbbdd0;
     --data: #185fa8;
     /* Context memory on Overview: a teal beside the data blue, never violet. */
     --memory-context: #0b7563;
@@ -87,23 +86,23 @@
 @media (prefers-color-scheme: dark) {
     :root:not([data-theme="light"]) {
         /* Shared palette (dark), written by `cargo xtask shared-palette` from apps/shared-palette.yaml: change it there. */
-        --ground: #181817;
-        --surface: #232321;
-        --sunk: #121211;
-        --hover: rgb(236 234 228 / 6%);
-        --active: rgb(236 234 228 / 11%);
-        --ink: #eceae4;
-        --ink-2: #bdbab2;
-        --ink-3: #98958d;
+        --ground: #0f111c;
+        --surface: #181c2e;
+        --sunk: #0a0c14;
+        --hover: rgb(232 235 250 / 6%);
+        --active: rgb(232 235 250 / 12%);
+        --ink: #eef0fa;
+        --ink-2: #b7bdd9;
+        --ink-3: #9198ba;
         --accent: #a68cff;
-        --accent-ink: #17122b;
-        --accent-soft: #2a2342;
-        --accent-text: #b9a4ff;
+        --accent-ink: #130e26;
+        --accent-soft: #262048;
+        --accent-text: #bda9ff;
         --danger: #ff9087;
-        --danger-soft: #3a1d1a;
+        --danger-soft: #3a1d24;
         /* End of the shared palette (dark). */
-        --line: #2f2f2c;
-        --line-strong: #55534e;
+        --line: #282c42;
+        --line-strong: #4c5273;
         --data: #6cb8f5;
         --memory-context: #5ee6c4;
         --ok: #5fd39a;
@@ -113,23 +112,23 @@
 }
 :root[data-theme="dark"] {
     /* Shared palette (dark), written by `cargo xtask shared-palette` from apps/shared-palette.yaml: change it there. */
-    --ground: #181817;
-    --surface: #232321;
-    --sunk: #121211;
-    --hover: rgb(236 234 228 / 6%);
-    --active: rgb(236 234 228 / 11%);
-    --ink: #eceae4;
-    --ink-2: #bdbab2;
-    --ink-3: #98958d;
+    --ground: #0f111c;
+    --surface: #181c2e;
+    --sunk: #0a0c14;
+    --hover: rgb(232 235 250 / 6%);
+    --active: rgb(232 235 250 / 12%);
+    --ink: #eef0fa;
+    --ink-2: #b7bdd9;
+    --ink-3: #9198ba;
     --accent: #a68cff;
-    --accent-ink: #17122b;
-    --accent-soft: #2a2342;
-    --accent-text: #b9a4ff;
+    --accent-ink: #130e26;
+    --accent-soft: #262048;
+    --accent-text: #bda9ff;
     --danger: #ff9087;
-    --danger-soft: #3a1d1a;
+    --danger-soft: #3a1d24;
     /* End of the shared palette (dark). */
-    --line: #2f2f2c;
-    --line-strong: #55534e;
+    --line: #282c42;
+    --line-strong: #4c5273;
     --data: #6cb8f5;
     --memory-context: #5ee6c4;
     --ok: #5fd39a;

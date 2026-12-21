@@ -12,6 +12,8 @@ import type { ModelDescription } from "./ModelDescription";
 import { loadNoticeAsksForAction, loadNoticeText } from "./LoadNotice";
 import type { LoadPhase } from "./LoadNotice";
 import type { ConversationTuning } from "./ConversationTuning";
+import { DEFAULT_STYLE_THEME } from "./StyleTheme";
+import type { StyleTheme } from "./StyleTheme";
 
 /**
  * The complete surface state one controller refresh publishes: the transcript
@@ -27,6 +29,8 @@ export class ChatSurfaceState {
   public readonly sidebarWidthPixels: number | null;
   /** The dragged document canvas pane width, or null for the stylesheet default. */
   public readonly documentPaneWidthPixels: number | null;
+  /** The chosen visual design language applied to the document root. */
+  public readonly styleTheme: StyleTheme;
 
   public constructor(init: {
     transcript: TranscriptSnapshot;
@@ -35,6 +39,7 @@ export class ChatSurfaceState {
     activeSessionID: string | null;
     sidebarWidthPixels: number | null;
     documentPaneWidthPixels?: number | null;
+    styleTheme?: StyleTheme;
   }) {
     this.transcript = init.transcript;
     this.composer = init.composer;
@@ -42,6 +47,7 @@ export class ChatSurfaceState {
     this.activeSessionID = init.activeSessionID;
     this.sidebarWidthPixels = init.sidebarWidthPixels;
     this.documentPaneWidthPixels = init.documentPaneWidthPixels ?? null;
+    this.styleTheme = init.styleTheme ?? DEFAULT_STYLE_THEME;
   }
 }
 
@@ -66,6 +72,7 @@ export interface ChatSurfaceSnapshotInputs {
   readonly documentPaneWidthPixels: number | null;
   readonly conversationTuning?: ConversationTuning;
   readonly hasGlobalInstructions?: boolean;
+  readonly styleTheme?: StyleTheme;
 }
 
 /** Projects the controller's live fields into one immutable surface snapshot. */
@@ -140,5 +147,6 @@ export function buildChatSurfaceState(inputs: ChatSurfaceSnapshotInputs): ChatSu
     activeSessionID: inputs.activeSessionID,
     sidebarWidthPixels: inputs.sidebarWidthPixels,
     documentPaneWidthPixels: inputs.documentPaneWidthPixels,
+    styleTheme: inputs.styleTheme ?? DEFAULT_STYLE_THEME,
   });
 }
