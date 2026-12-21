@@ -352,7 +352,7 @@ jobs:
       # silent cargo-binstall or source build if the pinned release is absent.
       # Every lane below uses the identical reference and tool pin.
       - name: Provision pinned cargo-nextest
-        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-nextest@0.9.149
           fallback: none
@@ -915,7 +915,7 @@ jobs:
       # run downloaded the crates and compiled them all again.
       - name: Provision pinned sccache for the contract tests
         if: ${{ needs.detect-changes.outputs.rust_contracts_required == 'true' && steps.provision-xtask.outputs.sccache_ready != 'true' }}
-        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: sccache@0.21.0
           fallback: none
@@ -987,7 +987,7 @@ jobs:
       # pinned action commit; fallback none refuses an unverified binary.
       - name: Provision pinned cargo-crap
         if: ${{ needs.detect-changes.outputs.rust_contracts_required == 'true' }}
-        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-crap@0.9.0
           fallback: none
@@ -1203,7 +1203,7 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
       - name: Provision pinned cargo-nextest
-        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-nextest@0.9.149
           fallback: none
@@ -1247,7 +1247,7 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
       - name: Provision pinned cargo-nextest
-        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-nextest@0.9.149
           fallback: none
@@ -1385,7 +1385,7 @@ jobs:
       # compiles. The version must equal the third-party/tool-pins pin (the
       # `github_actions_cache` owner contract enforces it) so both jobs share one sccache storage format.
       - name: Provision pinned sccache
-        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: sccache@0.21.0
           fallback: none
