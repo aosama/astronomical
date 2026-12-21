@@ -317,16 +317,38 @@ fn should_sign_sparkle_first_and_the_bundle_last() {
             .code_object_path
             .ends_with("Contents/MacOS/astronomical-app")
             || signing_invocation.code_object_path == Path::new("/fixture/Dev.app");
+        let bundled_rust_executable_name = development_profile
+            .bundled_rust_executable_names()
+            .into_iter()
+            .find(|executable_name| {
+                signing_invocation
+                    .code_object_path
+                    .ends_with(format!("Contents/MacOS/{executable_name}"))
+            });
         let expected_arguments = if is_main_chat_app {
             vec![
-                "--force",
-                "--sign",
-                "-",
-                "--entitlements",
-                direct_entitlements_path,
+                "--force".to_owned(),
+                "--sign".to_owned(),
+                "-".to_owned(),
+                "--entitlements".to_owned(),
+                direct_entitlements_path.to_owned(),
+            ]
+        } else if let Some(executable_name) = bundled_rust_executable_name {
+            vec![
+                "--force".to_owned(),
+                "--sign".to_owned(),
+                "-".to_owned(),
+                "--identifier".to_owned(),
+                format!("dev.astronomical.app.development.{executable_name}"),
+                "--preserve-metadata=entitlements".to_owned(),
             ]
         } else {
-            vec!["--force", "--sign", "-", "--preserve-metadata=entitlements"]
+            vec![
+                "--force".to_owned(),
+                "--sign".to_owned(),
+                "-".to_owned(),
+                "--preserve-metadata=entitlements".to_owned(),
+            ]
         };
         assert_eq!(signing_invocation.codesign_arguments, expected_arguments);
     }

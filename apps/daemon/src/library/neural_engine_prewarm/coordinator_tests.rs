@@ -24,6 +24,7 @@ use crate::{
 struct RecordingRunner {
     invocations: Mutex<Vec<PathBuf>>,
     fail_once_for: Mutex<Option<PathBuf>>,
+    signing_identity: Mutex<Option<String>>,
     completion_notify: Notify,
 }
 
@@ -32,6 +33,16 @@ impl RecordingRunner {
         Self {
             invocations: Mutex::new(Vec::new()),
             fail_once_for: Mutex::new(None),
+            signing_identity: Mutex::new(None),
+            completion_notify: Notify::new(),
+        }
+    }
+
+    fn with_signing_identity(signing_identity: &str) -> Self {
+        Self {
+            invocations: Mutex::new(Vec::new()),
+            fail_once_for: Mutex::new(None),
+            signing_identity: Mutex::new(Some(signing_identity.to_owned())),
             completion_notify: Notify::new(),
         }
     }
@@ -40,6 +51,7 @@ impl RecordingRunner {
         Self {
             invocations: Mutex::new(Vec::new()),
             fail_once_for: Mutex::new(Some(model_directory)),
+            signing_identity: Mutex::new(None),
             completion_notify: Notify::new(),
         }
     }
@@ -89,6 +101,10 @@ impl NeuralEnginePrewarmRunner for RecordingRunner {
             }
         })
     }
+
+    fn worker_signing_identity(&self, _worker_executable_path: &Path) -> Option<String> {
+        self.signing_identity.lock().expect("lock").clone()
+    }
 }
 
 fn write_manifest(model_dir: &Path, body: &str) {
@@ -137,6 +153,7 @@ fn expected_stamp_for(
         os_build_version: os_build_version.to_owned(),
         manifest_sha256: compute_manifest_sha256(model_dir).expect("manifest sha256"),
         worker_executable_path: canonical_path_key(Path::new(TEST_WORKER_PATH)),
+        worker_signing_identity: None,
         completed_at_unix_millis,
     }
 }
@@ -437,6 +454,40 @@ async fn should_skip_candidate_missing_manifest_and_prewarm_valid_sibling() {
     assert_eq!(
         *runner.invocations.lock().expect("lock"),
         vec![valid_model_dir]
+    );
+}
+
+#[tokio::test]
+async fn should_re_prewarm_when_worker_signing_identity_changes_at_same_path() {
+    let temp = TempDir::new().expect("temp dir should create");
+    let model_dir = temp.path().join("bonsai-dev");
+    write_manifest(&model_dir, r#"{"format_version":1}"#);
+    let mut old_uuid_stamp = expected_stamp_for(&model_dir, "26B131", 1_700_000_000_000);
+    old_uuid_stamp.worker_signing_identity =
+        Some("astronomical-inference-worker-55554944deadbeef0000111122223333|not set".to_owned());
+
+    let stable_identity = "dev.astronomical.app.development.astronomical-inference-worker|not set";
+    let runner = Arc::new(RecordingRunner::with_signing_identity(stable_identity));
+    let harness = SpawnedPrewarmHarness::start(
+        temp,
+        vec![discovered_bonsai_ane("bonsai-dev", &model_dir)],
+        "26B131",
+        Arc::clone(&runner) as Arc<dyn NeuralEnginePrewarmRunner>,
+        Some((&model_dir, old_uuid_stamp)),
+    );
+
+    runner.wait_for_invocations(1).await;
+    // Subsequent wakeups with the same stable signing identity must skip prewarm.
+    harness.wakeup_notify.notify_one();
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert_eq!(runner.invocation_count(), 1);
+
+    let stamp_store = harness.stamp_store.clone();
+    let _temp = harness.shutdown().await;
+    let mut expected_stable_stamp = expected_stamp_for(&model_dir, "26B131", 0);
+    expected_stable_stamp.worker_signing_identity = Some(stable_identity.to_owned());
+    assert!(
+        stamp_store.is_stamped_current(&canonical_path_key(&model_dir), &expected_stable_stamp,)
     );
 }
 

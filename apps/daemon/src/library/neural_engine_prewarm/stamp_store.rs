@@ -16,13 +16,17 @@ pub(super) const NEURAL_ENGINE_PREWARM_STAMPS_FILE_NAME: &str = "neural-engine-p
 /// Identity of one completed Neural Engine pre-specialization pass.
 ///
 /// Any change to `os_build_version` (macOS update), `manifest_sha256`
-/// (re-packaged or replaced bundle), or `worker_executable_path` (different
-/// app bundle / `coreml_model_cache` namespace) invalidates the stamp.
+/// (re-packaged or replaced bundle), `worker_executable_path` (different
+/// app bundle / `coreml_model_cache` namespace), or `worker_signing_identity`
+/// (code-signing identifier or team governing `aned` / `coreml_model_cache`)
+/// invalidates the stamp.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub(super) struct NeuralEnginePrewarmStamp {
     pub os_build_version: String,
     pub manifest_sha256: String,
     pub worker_executable_path: String,
+    #[serde(default)]
+    pub worker_signing_identity: Option<String>,
     pub completed_at_unix_millis: u64,
 }
 
@@ -31,6 +35,7 @@ impl NeuralEnginePrewarmStamp {
         self.os_build_version == expected.os_build_version
             && self.manifest_sha256 == expected.manifest_sha256
             && self.worker_executable_path == expected.worker_executable_path
+            && self.worker_signing_identity == expected.worker_signing_identity
     }
 }
 

@@ -20,6 +20,7 @@ use super::stamp_store::{
     NeuralEnginePrewarmStamp, NeuralEnginePrewarmStampStore, canonical_path_key,
     compute_manifest_sha256,
 };
+use super::worker_signing_identity::resolve_worker_signing_identity;
 use crate::library::model_updates::store::current_unix_millis;
 use crate::{
     ChatGenerationExecutor, ResolvedRuntimeConfig, WorkerActivity, WorkerHandle,
@@ -78,6 +79,12 @@ pub(super) trait NeuralEnginePrewarmRunner: Send + Sync {
         worker_handle: WorkerHandle,
         shutdown_receiver: watch::Receiver<bool>,
     ) -> PrewarmFuture;
+
+    /// Returns the macOS code-signing identity governing `coreml_model_cache`
+    /// and `aned` for `worker_executable_path`, or `None` when unavailable.
+    fn worker_signing_identity(&self, _worker_executable_path: &Path) -> Option<String> {
+        None
+    }
 }
 
 /// Runs `astronomical-inference-worker --prewarm-neural-engine <model_dir>`
@@ -100,6 +107,10 @@ impl NeuralEnginePrewarmRunner for WorkerBinaryPrewarmRunner {
             shutdown_receiver,
             PREWARM_SUBPROCESS_TIMEOUT,
         ))
+    }
+
+    fn worker_signing_identity(&self, worker_executable_path: &Path) -> Option<String> {
+        resolve_worker_signing_identity(worker_executable_path)
     }
 }
 
@@ -175,6 +186,7 @@ pub(super) async fn run_prewarm_coordinator(
 struct PrewarmPassContext<'pass> {
     worker_executable_path: &'pass Path,
     worker_executable_identity: &'pass str,
+    worker_signing_identity: Option<&'pass str>,
     worker_handle: &'pass WorkerHandle,
     stamp_store: &'pass NeuralEnginePrewarmStampStore,
     os_build_version: &'pass str,
@@ -204,9 +216,11 @@ async fn run_single_prewarm_pass(
     };
     prune_removed_stamps(stamp_store, &candidates);
     let worker_executable_identity = canonical_path_key(&worker_executable_path);
+    let worker_signing_identity = runner.worker_signing_identity(&worker_executable_path);
     let mut pass_context = PrewarmPassContext {
         worker_executable_path: &worker_executable_path,
         worker_executable_identity: &worker_executable_identity,
+        worker_signing_identity: worker_signing_identity.as_deref(),
         worker_handle,
         stamp_store,
         os_build_version,
@@ -240,6 +254,7 @@ async fn prewarm_candidate_if_needed(
         os_build_version: pass_context.os_build_version.to_owned(),
         manifest_sha256: manifest_sha256.clone(),
         worker_executable_path: pass_context.worker_executable_identity.to_owned(),
+        worker_signing_identity: pass_context.worker_signing_identity.map(str::to_owned),
         completed_at_unix_millis: 0,
     };
     if pass_context
