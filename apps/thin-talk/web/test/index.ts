@@ -73,6 +73,7 @@ import "./conversationShortcuts.test";
 import "./dictation.test";
 import "./voiceMode.test";
 import "./voiceModeContracts.test";
+import "./nativeVoiceAudioOutput.test";
 import "./jumpToLatestButton.test";
 import "./attachmentTrust.test";
 import "./hostCommand.test";

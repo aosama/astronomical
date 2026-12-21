@@ -249,6 +249,10 @@
       case "voiceSessionCommitUtterance" /* VOICE_SESSION_COMMIT_UTTERANCE */:
         commitPreviewVoiceUtterance(makePreviewDictationWavBase64());
         return null;
+      case "voiceSessionPlayAudio" /* VOICE_SESSION_PLAY_AUDIO */:
+        return { scheduled: false };
+      case "voiceSessionStopAudio" /* VOICE_SESSION_STOP_AUDIO */:
+        return null;
       case "extractDocumentText" /* EXTRACT_DOCUMENT_TEXT */:
         return { outcome: "done", text: `Preview text extracted from ${stringField(payload, "fileName")}.` };
       default:

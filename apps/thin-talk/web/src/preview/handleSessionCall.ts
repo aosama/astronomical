@@ -230,6 +230,10 @@ export function handleSessionCall(op: string, payload: unknown, adapter: Session
     case SessionBridgeOp.VOICE_SESSION_COMMIT_UTTERANCE:
       commitPreviewVoiceUtterance(makePreviewDictationWavBase64());
       return null;
+    case SessionBridgeOp.VOICE_SESSION_PLAY_AUDIO:
+      return { scheduled: false };
+    case SessionBridgeOp.VOICE_SESSION_STOP_AUDIO:
+      return null;
     case SessionBridgeOp.EXTRACT_DOCUMENT_TEXT:
       // The browser preview has no macOS document readers; it answers with a
       // short sample so the chip and the inline prompt can be inspected.

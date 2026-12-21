@@ -67,6 +67,10 @@ export enum SessionBridgeOp {
   VOICE_SESSION_SET_ASSISTANT_SPEAKING = "voiceSessionSetAssistantSpeaking",
   /** Immediately flushes the in-progress utterance (`Send now`) without waiting for silence. */
   VOICE_SESSION_COMMIT_UTTERANCE = "voiceSessionCommitUtterance",
+  /** Schedules one synthesized TTS WAV piece on the native Voice Mode AVAudioEngine downlink. */
+  VOICE_SESSION_PLAY_AUDIO = "voiceSessionPlayAudio",
+  /** Immediately stops native Voice Mode downlink TTS playback (barge-in or turn reset). */
+  VOICE_SESSION_STOP_AUDIO = "voiceSessionStopAudio",
   /** Turns the bytes of an attached PDF, Word, RTF or OpenDocument file into
    * plain text with macOS's own document readers. */
   EXTRACT_DOCUMENT_TEXT = "extractDocumentText",
