@@ -2,6 +2,7 @@ import { ConversationSearch } from "./ConversationSearch";
 import { groupSessionsByDate, partitionSessionsForSidebar } from "./SidebarGrouping";
 import type { SidebarSearchMatch, SidebarSearchState } from "./SidebarSearch";
 import { SessionSummary } from "./SessionSummary";
+import { sidebarArtifactBadge } from "./ConversationSkill";
 import { createPinIcon } from "./ui/Icons";
 
 const UNTITLED_SESSION_LABEL = "New chat";
@@ -138,7 +139,7 @@ export class SidebarView {
       state.activeSessionID,
       this.renamingSessionID,
       this.isArchivedExpanded,
-      state.sessions.map((session) => [session.id, session.title, session.updatedAt, session.pinned, session.archived]),
+      state.sessions.map((session) => [session.id, session.title, session.updatedAt, session.skill, session.pinned, session.archived]),
     ]);
   }
 
@@ -391,6 +392,14 @@ export class SidebarView {
     title.className = "sidebar__session-title";
     title.textContent = displayedTitle;
     button.appendChild(title);
+    const artifactBadge = sidebarArtifactBadge(session.skill);
+    if (artifactBadge !== null) {
+      const badge = document.createElement("span");
+      badge.className = `sidebar__artifact-badge sidebar__artifact-badge--${artifactBadge.kind}`;
+      badge.dataset.testid = "sidebar-artifact-badge";
+      badge.textContent = artifactBadge.label;
+      button.appendChild(badge);
+    }
     return button;
   }
 

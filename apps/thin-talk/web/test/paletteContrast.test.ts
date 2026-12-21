@@ -67,6 +67,7 @@ function pairsBelowMinimum(palette: Map<string, string>): string[] {
     ["--ink", "--accent-soft"],
     ["--ink-2", "--accent-soft"],
     ["--accent-text", "--accent-soft"],
+    ["--warm", "--warm-soft"],
   ];
   for (const textToken of TEXT_TOKENS) {
     for (const groundToken of GROUND_TOKENS) {

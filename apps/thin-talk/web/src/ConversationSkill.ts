@@ -7,25 +7,55 @@
  */
 export enum ConversationSkill {
   CHAT = "chat",
+  DOCUMENT = "document",
   PICTURES = "pictures",
   LOOK = "look",
   READ = "read",
   SEARCH = "search",
   MATHS = "maths",
+  CODE = "code",
+  WEB = "web",
 }
 
 export const CONVERSATION_SKILL_LABELS: Record<ConversationSkill, string> = {
   [ConversationSkill.CHAT]: "Chat",
+  [ConversationSkill.DOCUMENT]: "Document",
   [ConversationSkill.PICTURES]: "Pictures",
   [ConversationSkill.LOOK]: "Look",
   [ConversationSkill.READ]: "Read",
   [ConversationSkill.SEARCH]: "Search",
   [ConversationSkill.MATHS]: "Maths",
+  [ConversationSkill.CODE]: "Code",
+  [ConversationSkill.WEB]: "Web",
 };
+
+/** Subtle sidebar notebook badge for conversations that created or worked on a
+ * tangible artifact; ordinary chats keep zero badge chrome. */
+export interface SidebarArtifactBadge {
+  readonly kind: "book" | "art" | "code" | "web";
+  readonly label: string;
+}
+
+export function sidebarArtifactBadge(skill: ConversationSkill): SidebarArtifactBadge | null {
+  switch (skill) {
+    case ConversationSkill.DOCUMENT:
+      return { kind: "book", label: "Book" };
+    case ConversationSkill.PICTURES:
+      return { kind: "art", label: "Art" };
+    case ConversationSkill.CODE:
+      return { kind: "code", label: "Code" };
+    case ConversationSkill.WEB:
+      return { kind: "web", label: "Web" };
+    default:
+      return null;
+  }
+}
 
 /** The page's tool names (each tool's `name`) and the skill each one shows.
  * The clock is left out: telling the time is part of chatting. */
 const SKILL_BY_TOOL_NAME: Readonly<Record<string, ConversationSkill>> = {
+  create_document: ConversationSkill.DOCUMENT,
+  update_document: ConversationSkill.DOCUMENT,
   generate_image: ConversationSkill.PICTURES,
   choose_file: ConversationSkill.READ,
   search_conversations: ConversationSkill.SEARCH,
@@ -34,6 +64,12 @@ const SKILL_BY_TOOL_NAME: Readonly<Record<string, ConversationSkill>> = {
   describe_image: ConversationSkill.LOOK,
   read_file: ConversationSkill.READ,
   get_youtube_transcript: ConversationSkill.READ,
+  run_command: ConversationSkill.CODE,
+  write_file: ConversationSkill.CODE,
+  browser_open: ConversationSkill.WEB,
+  browser_navigate: ConversationSkill.WEB,
+  browser_fetch: ConversationSkill.WEB,
+  browser_search: ConversationSkill.WEB,
 };
 
 /** Display maths ($$…$$, \[…\]) or inline \(…\) in the answer. A lone dollar

@@ -171,7 +171,9 @@
 }
 
 .sidebar__session-item {
-  display: block;
+  display: flex;
+  align-items: center;
+  gap: 6px;
   width: 100%;
   padding: 7px 10px;
   border: none;
@@ -217,8 +219,40 @@
 
 .sidebar__session-title {
   display: block;
+  flex: 1 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* Subtle notebook artifact badge (Book / Art / Code / Web). Fades out while
+   hovering so the row's ⋯ menu button never overlaps it. */
+.sidebar__artifact-badge {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.45;
+  letter-spacing: 0.01em;
+  background: var(--sunk);
+  color: var(--ink-2);
+  transition: opacity 100ms ease;
+}
+
+.sidebar__artifact-badge--book {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.sidebar__artifact-badge--art {
+  background: var(--warm-soft);
+  color: var(--warm);
+}
+
+.sidebar__session-row:hover .sidebar__artifact-badge,
+.sidebar__session-row:focus-within .sidebar__artifact-badge {
+  opacity: 0;
 }
 
 /* The bottom-left corner: the person's name and a small menu that opens

@@ -1,3 +1,5 @@
+import type { DeskMode } from "../DeskMode";
+
 /** Every moment Astro says something. */
 export enum AstroMoment {
   WELCOME = "welcome",
@@ -136,6 +138,43 @@ const MILLISECONDS_PER_DAY = 86_400_000;
 export function homeIdeasFor(day: Date): readonly HomeIdea[] {
   const dayNumber = Math.floor((day.getTime() - day.getTimezoneOffset() * 60_000) / MILLISECONDS_PER_DAY);
   return HOME_IDEA_ORDER.map((kind) => ({ kind, prompt: ideaOfTheDay(kind, dayNumber), needsImageModel: kind === HomeIdeaKind.PICTURES }));
+}
+
+const EVERYDAY_HOME_IDEAS: readonly HomeIdea[] = [
+  { kind: HomeIdeaKind.WRITE, prompt: "Create an illustrated 4-page storybook booklet for my class", needsImageModel: true },
+  { kind: HomeIdeaKind.WRITE, prompt: "Draft a one-page lesson handout with a clear diagram", needsImageModel: false },
+  { kind: HomeIdeaKind.READ, prompt: "Summarise a file I choose in five points", needsImageModel: false },
+  { kind: HomeIdeaKind.LOOK, prompt: "Describe a photo I choose", needsImageModel: false },
+];
+
+const READING_CORNER_HOME_IDEAS: readonly HomeIdea[] = [
+  { kind: HomeIdeaKind.WRITE, prompt: "Write a bedtime story about a brave little fox", needsImageModel: false },
+  { kind: HomeIdeaKind.PICTURES, prompt: "Draw a treehouse glowing in a starry forest", needsImageModel: true },
+  { kind: HomeIdeaKind.PICTURES, prompt: "Make an illustrated mini-book about space adventures", needsImageModel: true },
+  { kind: HomeIdeaKind.WRITE, prompt: "Tell me a fun nature riddle to guess", needsImageModel: false },
+];
+
+/** Desk-mode-tailored subtitle beneath Astro's greeting. */
+export function homePromptForDeskMode(deskMode: DeskMode): string {
+  if (deskMode === "everyday") {
+    return "What shall we write, illustrate, or print today?";
+  }
+  if (deskMode === "reading-corner") {
+    return "What story or adventure shall we make today?";
+  }
+  return astroLine(AstroMoment.HOME_PROMPT, "");
+}
+
+/** Desk-mode-tailored starter ideas: Studio keeps the daily rotating set, while
+ * Everyday and Reading Corner surface classroom/booklet and story/art starters. */
+export function homeIdeasForDeskMode(deskMode: DeskMode, day: Date): readonly HomeIdea[] {
+  if (deskMode === "everyday") {
+    return EVERYDAY_HOME_IDEAS;
+  }
+  if (deskMode === "reading-corner") {
+    return READING_CORNER_HOME_IDEAS;
+  }
+  return homeIdeasFor(day);
 }
 
 function ideaOfTheDay(kind: HomeIdeaKind, dayNumber: number): string {

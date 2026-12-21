@@ -100,6 +100,27 @@ export class ExportLauncher {
     exportFeature.open(this.documentEnvironment(title, renderedBody, kindLabel), { kind: "canvasDocument" });
   }
 
+  /** Opens the export sheet for a single canvas document pre-configured to
+   * PDF + US Letter Booklet imposition for one-click booklet printing. */
+  public async openDocumentBooklet(title: string, renderedBody: HTMLElement, kindLabel = "Document"): Promise<void> {
+    const exportFeature = await this.loadFeature();
+    const baseEnvironment = this.documentEnvironment(title, renderedBody, kindLabel);
+    exportFeature.open(
+      {
+        ...baseEnvironment,
+        rememberedChoices: () => {
+          const previous = baseEnvironment.rememberedChoices();
+          return {
+            ...(previous ?? { includesPictures: true }),
+            format: ExportFormat.PDF,
+            paperSize: "booklet",
+          };
+        },
+      },
+      { kind: "canvasDocument" },
+    );
+  }
+
   /** Builds the exact PDF print payload for a single canvas document using the
    * lazily loaded export bundle so `bundle.js` stays compact. */
   public async buildDocumentPrintRequest(

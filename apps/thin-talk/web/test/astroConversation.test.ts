@@ -58,13 +58,15 @@ test("should_tell_a_drawing_as_a_skill_moment_tagged_pictures", async () => {
   await waitFor(() => text("[data-testid=astro-skill-tag]") === "Pictures", "the Pictures tag");
 });
 
-test("should_save_the_main_skill_with_the_chat_and_draw_no_tile_in_the_sidebar", async () => {
+test("should_save_the_main_skill_with_the_chat_and_show_subtle_artifact_badge_in_the_sidebar", async () => {
   const { host } = bootJourney(undefined, { astroProfile: MET_ASTRO_PROFILE, models: [TOOL_CAPABLE_MODEL, IMAGE_MODEL], chatReplySequence: DRAW_THEN_ANSWER });
   await waitUntilReady();
   sendUserMessage("Draw yourself past the moon");
   await waitFor(() => (host.receivedRequests.filter((request) => request.op === "save").pop()?.payload as Record<string, unknown> | undefined)?.["skill"] === "pictures", "the main skill saved with the chat");
-  assert.ok(document.querySelector(".sidebar__session-item .sidebar__session-title"), "the chat is listed");
-  assert.equal(document.querySelector(".sidebar__session-item")?.childElementCount, 1, "a sidebar row holds its title and nothing else");
+  const sessionButton = document.querySelector(".sidebar__session-item");
+  assert.ok(sessionButton?.querySelector(".sidebar__session-title"), "the chat is listed");
+  assert.equal(sessionButton?.querySelector('[data-testid="sidebar-artifact-badge"]')?.textContent, "Art");
+  assert.equal(sessionButton?.querySelector("svg"), null, "sidebar row keeps a subtle text badge with no icon tile");
 });
 
 test("should_show_the_models_own_name_on_the_model_control", async () => {
