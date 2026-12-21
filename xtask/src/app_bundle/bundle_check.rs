@@ -531,7 +531,8 @@ fn registered_url_schemes(plist_document: &serde_json::Value) -> Vec<&str> {
 }
 
 /// Strict seal verification, audio-input entitlement verification on the main
-/// chat executable for every channel, plus for the App Store the sandbox
+/// chat executable and stable code-signing identifiers on bundled Rust
+/// executables for every channel, plus for the App Store the sandbox
 /// entitlements on every executable that must run sandboxed and proof that
 /// neither Swift executable links Sparkle.
 fn check_signatures(bundle_path: &Path, channel_profile: &ChannelProfile) -> Result<(), String> {
@@ -550,6 +551,7 @@ fn check_signatures(bundle_path: &Path, channel_profile: &ChannelProfile) -> Res
         application_executable.clone(),
         vec!["com.apple.security.device.audio-input"],
     )])?;
+    super::code_signing::check_bundled_executable_identifiers(bundle_path, channel_profile)?;
     if channel_profile.sandbox_policy != SandboxPolicy::AppStoreSandbox {
         return Ok(());
     }

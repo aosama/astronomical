@@ -101,21 +101,41 @@ pub(crate) fn signing_plan(
         signing_request,
         agent_entitlements,
     ));
-    for (executable_name, executable_entitlements) in
-        executable_entitlements(signing_request.channel_profile, is_app_store)
+    for (executable_name, executable_entitlements, explicit_identifier) in
+        executable_signing_targets(signing_request, is_app_store)
     {
         signing_invocations.push(invocation(
             signing_request,
             contents_path.join("MacOS").join(executable_name),
             executable_entitlements,
+            explicit_identifier.as_deref(),
         ));
     }
     signing_invocations.push(invocation(
         signing_request,
         signing_request.bundle_path.to_path_buf(),
         application_entitlements,
+        None,
     ));
     Ok(signing_invocations)
+}
+
+/// Stable code-signing identifier for a bare bundled Rust executable under
+/// ad-hoc signing (`--sign -`).
+///
+/// Without `--identifier`, macOS `codesign` synthesizes an ephemeral per-link
+/// UUID identifier (`<name>-55554944<LC_UUID>`) for Mach-O executables with no
+/// bound `Info.plist`. Because `aned` and Core ML's `coreml_model_cache` key
+/// compiled Apple Neural Engine artifacts on the caller's signing identifier,
+/// every Cargo re-link of `astronomical-inference-worker` invalidated
+/// Development's `coreml_model_cache` and `aned` entries and forced full Neural
+/// Engine recompilation. Scoping the identifier under `bundle_identifier` keeps
+/// it stable across rebuilds while isolating channels from one another.
+pub(crate) fn ad_hoc_executable_identifier(
+    channel_profile: &ChannelProfile,
+    executable_name: &str,
+) -> String {
+    format!("{}.{executable_name}", channel_profile.bundle_identifier)
 }
 
 /// What the two applications are signed with, after refusing a request that
@@ -156,12 +176,14 @@ fn sparkle_signing_invocations(signing_request: &SigningRequest<'_>) -> Vec<Sign
             signing_request,
             sparkle_framework.join(nested_code_path),
             SignedEntitlements::Preserved,
+            None,
         ));
     }
     sparkle_invocations.push(invocation(
         signing_request,
         sparkle_framework,
         SignedEntitlements::Preserved,
+        None,
     ));
     sparkle_invocations
 }
@@ -184,6 +206,7 @@ fn agent_signing_invocations(
             signing_request,
             signing_request.bundle_path.join(agent_code_path),
             application_entitlements,
+            None,
         ));
     }
     agent_invocations
@@ -195,36 +218,43 @@ fn agent_signing_invocations(
 /// spawned by a sandboxed process, so it could only be signed bare; a
 /// sandboxed channel therefore does not bundle it at all, and every
 /// executable of a store bundle ends up sandboxed.
-fn executable_entitlements(
-    channel_profile: &ChannelProfile,
+fn executable_signing_targets(
+    signing_request: &SigningRequest<'_>,
     is_app_store: bool,
-) -> Vec<(&'static str, SignedEntitlements)> {
-    let mut executable_entitlements = vec![(
+) -> Vec<(&'static str, SignedEntitlements, Option<String>)> {
+    let channel_profile = signing_request.channel_profile;
+    let is_ad_hoc = signing_request.signing_identity.is_none();
+    let mut signing_targets = vec![(
         APPLICATION_EXECUTABLE_NAME,
         if is_app_store {
             SignedEntitlements::SandboxedApplication
         } else {
             SignedEntitlements::DirectApplication
         },
+        None,
     )];
     for executable_name in channel_profile.bundled_rust_executable_names() {
         let joins_sandbox = is_app_store && executable_name != TERMINAL_COMMAND_EXECUTABLE_NAME;
-        executable_entitlements.push((
+        let explicit_identifier =
+            is_ad_hoc.then(|| ad_hoc_executable_identifier(channel_profile, executable_name));
+        signing_targets.push((
             executable_name,
             if joins_sandbox {
                 SignedEntitlements::Inherited
             } else {
                 SignedEntitlements::Preserved
             },
+            explicit_identifier,
         ));
     }
-    executable_entitlements
+    signing_targets
 }
 
 fn invocation(
     signing_request: &SigningRequest<'_>,
     code_object_path: PathBuf,
     signed_entitlements: SignedEntitlements,
+    explicit_identifier: Option<&str>,
 ) -> SigningInvocation {
     let mut codesign_arguments = vec!["--force".to_owned(), "--sign".to_owned()];
     match signing_request.signing_identity {
@@ -237,6 +267,10 @@ fn invocation(
             ]);
         }
         None => codesign_arguments.push("-".to_owned()),
+    }
+    if let Some(identifier) = explicit_identifier {
+        codesign_arguments.push("--identifier".to_owned());
+        codesign_arguments.push(identifier.to_owned());
     }
     match entitlements_path_for(signing_request, signed_entitlements) {
         Some(entitlements_path) => {
@@ -336,3 +370,87 @@ pub(crate) fn sign_bundle(signing_request: &SigningRequest<'_>) -> Result<(), St
     )
     .map(drop)
 }
+
+/// Marker Apple's `codesign` prepends to a Mach-O `LC_UUID` (`0x55554944` =
+/// ASCII `"UUID"`) when ad-hoc signing a bare executable without `--identifier`.
+const EPHEMERAL_ADHOC_UUID_MARKER: &str = "-55554944";
+const MINIMUM_ADHOC_UUID_HEX_LENGTH: usize = 16;
+
+/// Verifies that every bundled Rust executable carries a stable code-signing
+/// identifier rather than an ephemeral per-link ad-hoc UUID identifier.
+pub(crate) fn check_bundled_executable_identifiers(
+    bundle_path: &Path,
+    channel_profile: &ChannelProfile,
+) -> Result<(), String> {
+    let macos_directory = bundle_path.join("Contents/MacOS");
+    for executable_name in channel_profile.bundled_rust_executable_names() {
+        let executable_path = macos_directory.join(executable_name);
+        let codesign_metadata = read_codesign_metadata(&executable_path)?;
+        let Some(signing_identifier) = code_signing_identifier_from_output(&codesign_metadata)
+        else {
+            return Err(format!(
+                "executable {} has no code-signing identifier",
+                executable_path.display()
+            ));
+        };
+        if is_ephemeral_adhoc_uuid_identifier(signing_identifier) {
+            return Err(format!(
+                "executable {} carries ephemeral ad-hoc UUID signing identifier {signing_identifier:?}, which invalidates coreml_model_cache on every rebuild",
+                executable_path.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Reads `codesign -dv` metadata (which macOS writes to stderr) for one binary.
+fn read_codesign_metadata(executable_path: &Path) -> Result<String, String> {
+    let codesign_output = Command::new("codesign")
+        .args(["-dv"])
+        .arg(executable_path)
+        .output()
+        .map_err(|spawn_error| format!("could not run codesign -dv: {spawn_error}"))?;
+    if !codesign_output.status.success() {
+        return Err(format!(
+            "codesign -dv {} failed with {}: {}",
+            executable_path.display(),
+            codesign_output.status,
+            String::from_utf8_lossy(&codesign_output.stderr).trim()
+        ));
+    }
+    let stderr_text = String::from_utf8_lossy(&codesign_output.stderr);
+    if !stderr_text.trim().is_empty() {
+        return Ok(stderr_text.into_owned());
+    }
+    Ok(String::from_utf8_lossy(&codesign_output.stdout).into_owned())
+}
+
+/// Extracts the `Identifier=` field from `codesign -dv` output.
+pub(crate) fn code_signing_identifier_from_output(codesign_output: &str) -> Option<&str> {
+    for output_line in codesign_output.lines() {
+        if let Some(raw_identifier) = output_line.strip_prefix("Identifier=") {
+            let trimmed_identifier = raw_identifier.trim();
+            if !trimmed_identifier.is_empty() {
+                return Some(trimmed_identifier);
+            }
+        }
+    }
+    None
+}
+
+/// Returns true when `identifier` ends with Apple's synthetic ad-hoc UUID
+/// suffix (`-55554944<hex>`), which changes on every binary link.
+pub(crate) fn is_ephemeral_adhoc_uuid_identifier(identifier: &str) -> bool {
+    let Some((identifier_prefix, uuid_suffix)) =
+        identifier.rsplit_once(EPHEMERAL_ADHOC_UUID_MARKER)
+    else {
+        return false;
+    };
+    !identifier_prefix.is_empty()
+        && uuid_suffix.len() >= MINIMUM_ADHOC_UUID_HEX_LENGTH
+        && uuid_suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+#[cfg(test)]
+#[path = "code_signing_tests.rs"]
+mod tests;

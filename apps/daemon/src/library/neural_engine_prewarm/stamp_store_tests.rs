@@ -14,6 +14,7 @@ fn sample_stamp(os_build: &str, manifest_sha256: &str) -> NeuralEnginePrewarmSta
         manifest_sha256: manifest_sha256.to_owned(),
         worker_executable_path:
             "/Applications/Astronomical.app/Contents/MacOS/astronomical-inference-worker".to_owned(),
+        worker_signing_identity: Some("astronomical-inference-worker|ABCDE12345".to_owned()),
         completed_at_unix_millis: 1_700_000_000_000,
     }
 }
@@ -40,6 +41,11 @@ fn should_record_verify_invalidate_on_os_or_manifest_change_and_prune_stamps() {
     dev_stamp.worker_executable_path =
         "/Applications/Astronomical Development.app/worker".to_owned();
     assert!(!store.is_stamped_current("/models/bonsai", &dev_stamp));
+    // Different code-signing identity at the same executable path invalidates the stamp.
+    let mut re_signed_stamp = stamp.clone();
+    re_signed_stamp.worker_signing_identity =
+        Some("dev.astronomical.app.development.astronomical-inference-worker|not set".to_owned());
+    assert!(!store.is_stamped_current("/models/bonsai", &re_signed_stamp));
 
     // Pruning drops removed models while keeping live ones.
     store
@@ -69,6 +75,33 @@ fn should_recover_cleanly_from_corrupt_or_future_version_stamp_ledger() {
         .record_completed("/models/bonsai".to_owned(), stamp.clone())
         .expect("recording over a corrupt ledger should recover atomically");
     assert!(store.is_stamped_current("/models/bonsai", &stamp));
+}
+
+#[test]
+fn should_invalidate_legacy_stamp_without_signing_identity_against_signed_worker() {
+    let state_dir = TempDir::new().expect("temp state dir should create");
+    let stamp_path = state_dir
+        .path()
+        .join(NEURAL_ENGINE_PREWARM_STAMPS_FILE_NAME);
+    let legacy_json = r#"{
+      "version": 1,
+      "entries": {
+        "/models/bonsai": {
+          "os_build_version": "26B131",
+          "manifest_sha256": "abc123",
+          "worker_executable_path": "/Applications/Astronomical.app/Contents/MacOS/astronomical-inference-worker",
+          "completed_at_unix_millis": 1700000000000
+        }
+      }
+    }"#;
+    fs::write(&stamp_path, legacy_json).expect("legacy stamp should write");
+
+    let store = NeuralEnginePrewarmStampStore::in_state_directory(state_dir.path());
+    assert!(!store.is_stamped_current("/models/bonsai", &sample_stamp("26B131", "abc123")));
+
+    let mut unsigned_expected = sample_stamp("26B131", "abc123");
+    unsigned_expected.worker_signing_identity = None;
+    assert!(store.is_stamped_current("/models/bonsai", &unsigned_expected));
 }
 
 #[test]

@@ -5,5 +5,6 @@
 mod coordinator;
 mod os_build;
 mod stamp_store;
+mod worker_signing_identity;
 
 pub use coordinator::{NeuralEnginePrewarmTarget, keep_neural_engine_models_prewarmed};
