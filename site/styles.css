@@ -244,7 +244,7 @@ code {
   display: flex;
   flex-grow: 1;
   align-items: center;
-  gap: 24px;
+  gap: 20px;
   color: var(--ink-soft);
   font-size: 0.9375rem;
   font-weight: 500;
@@ -269,6 +269,10 @@ code {
 .site-nav a[aria-current] {
   color: var(--ink);
   font-weight: 600;
+  text-decoration: underline;
+  text-decoration-color: var(--accent);
+  text-decoration-thickness: 2px;
+  text-underline-offset: 6px;
 }
 
 .text-link {
@@ -460,7 +464,7 @@ code {
   gap: 10px 24px;
 }
 
-@media (max-width: 1040px) {
+@media (max-width: 1160px) {
   .site-header-bar { flex-wrap: wrap; padding-block: 10px; }
   .site-header { flex-wrap: wrap; min-height: 54px; }
   .site-nav { flex-wrap: wrap; gap: 10px 18px; }
@@ -468,6 +472,7 @@ code {
 
 @media (max-width: 720px) {
   :root { --shell: calc(100vw - 32px); }
+  .site-header-wrap { position: static; }
 }
 
 @media (prefers-reduced-motion: reduce) {

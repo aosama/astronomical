@@ -1,0 +1,698 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Astronomical for Education | Free, private AI for stories, lessons, and printables on your Mac</title>
+    <meta name="description" content="Make illustrated chapter books, leveled reading passages, lesson plans, and print-ready handouts on your Mac. Free, private, and works offline for teachers, homeschool parents, and tutors.">
+    <meta name="color-scheme" content="light">
+    <meta name="theme-color" content="#fcfbf8">
+    <script>
+      try {
+        if (localStorage.getItem('astronomical-site-theme') === 'dark') {
+          document.querySelector('meta[name="color-scheme"]').content = 'dark';
+          document.querySelector('meta[name="theme-color"]').content = '#121218';
+          document.documentElement.setAttribute('data-theme', 'dark');
+        }
+      } catch (_storageAccessError) {}
+    </script>
+    <meta property="og:type" content="website">
+    <meta property="og:title" content="Astronomical for Education | Stories, lessons, and printables on your Mac">
+    <meta property="og:description" content="Ask in plain words. Astronomical writes, illustrates, and lays out print-ready books, lesson plans, and classroom handouts—free, private, and offline on Apple silicon Macs.">
+    <meta property="og:url" content="https://getastronomical.com/education/">
+    <meta property="og:image" content="https://getastronomical.com/assets/education/social-education.png">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="675">
+    <meta property="og:image:alt" content="Astronomical for Education in Daylight showing an illustrated children's space storybook open in the Document Canvas beside a plain-English prompt.">
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:title" content="Astronomical for Education | Stories, lessons, and printables on your Mac">
+    <meta name="twitter:description" content="Ask in plain words. Astronomical writes, illustrates, and lays out print-ready books, lesson plans, and classroom handouts—free, private, and offline on Apple silicon Macs.">
+    <meta name="twitter:image" content="https://getastronomical.com/assets/education/social-education.png">
+    <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+    <link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+    <link rel="stylesheet" href="../styles.css">
+    <link rel="stylesheet" href="../home.css">
+    <link rel="stylesheet" href="../home-blueprint.css">
+    <link rel="stylesheet" href="../education.css">
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to content</a>
+
+    <div class="site-header-wrap">
+      <div class="site-header-bar">
+        <header class="site-header">
+          <!-- Shared by every page: edit xtask/src/site_layout/site_header_and_footer.rs, then run `cargo xtask site-layout`. -->
+          <a class="brand" href="../index.html" aria-label="Astronomical home">
+            <img src="../assets/mark.svg" alt="" width="32" height="32">
+            <span>astronomical</span>
+          </a>
+          <nav class="site-nav" aria-label="Primary navigation">
+            <a href="../models.html">Models</a>
+            <a href="../education/" aria-current="page">Education</a>
+            <a href="../index.html#reports">Field notes</a>
+            <a href="../local-api.html">Local API</a>
+            <a href="../support.html">Support</a>
+            <a href="../privacy.html">Privacy</a>
+            <a href="https://discord.gg/E8a5qmhRhr">Discord</a>
+            <a href="https://github.com/aosama/astronomical">Source</a>
+          </nav>
+          <a class="button site-download" data-latest-disk-image href="https://github.com/aosama/astronomical/releases/latest">Download</a>
+        </header>
+        <div class="theme-switch" role="group" aria-label="Page appearance">
+          <button type="button" class="theme-switch__btn" data-set-site-theme="light" aria-pressed="true">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2m-7.07-17.07 1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+            Daylight
+          </button>
+          <button type="button" class="theme-switch__btn" data-set-site-theme="dark" aria-pressed="false">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+            Dark
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <main id="main">
+      <!-- 1. Hero -->
+      <section class="hero" id="top">
+        <div class="shell">
+          <div class="hero-top">
+            <p class="eyebrow-pill">For teachers, homeschool parents, and tutors</p>
+
+            <h1>
+              Make illustrated stories, lessons, and printables.
+              <em>Free, private, on your Mac.</em>
+            </h1>
+
+            <p class="hero-deck">
+              Ask in plain words. Astronomical writes, illustrates, and lays out the result beside your chat—ready to print on Letter, A5, Statement, or Legal paper, or save as an editable Word file. Nothing you type or attach leaves your Mac.
+            </p>
+
+            <div class="hero-actions">
+              <a class="button button-primary button-large" data-latest-disk-image href="https://github.com/aosama/astronomical/releases/latest">
+                <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
+                Download for Mac
+              </a>
+              <a class="button button-large" href="#storybook-demo">See the storybook, step by step</a>
+              <a class="button button-large" href="../assets/education/captain-zoe-storybook-a5.pdf">Open sample storybook (PDF)</a>
+            </div>
+
+            <p class="hero-requirements">
+              <span>For Macs with Apple silicon</span>
+              <span>·</span>
+              <span>macOS 14 or later</span>
+              <span>·</span>
+              <span>Free &amp; open source · No account needed</span>
+            </p>
+          </div>
+
+          <div class="studio-showcase" id="education-studio">
+            <div class="studio-tablist-wrap">
+              <div class="studio-tablist" role="tablist" focusgroup="tablist nomemory" aria-label="Astronomical classroom workspace views">
+                <button type="button" role="tab" class="studio-tab" id="tab-storybook" aria-selected="true" tabindex="0" focusgroupstart>
+                  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>
+                  Illustrated Storybook
+                </button>
+                <button type="button" role="tab" class="studio-tab" id="tab-booklet" aria-selected="false" tabindex="-1">
+                  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9V2h12v7"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>
+                  Print-Ready A5 PDF
+                </button>
+                <button type="button" role="tab" class="studio-tab" id="tab-lesson" aria-selected="false" tabindex="-1">
+                  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M16 13H8"/><path d="M16 17H8"/></svg>
+                  Editable Word Lesson Plan
+                </button>
+              </div>
+            </div>
+
+            <div class="studio-panels">
+              <div class="studio-panel" role="tabpanel" aria-labelledby="tab-storybook" tabindex="0">
+                <div class="studio-stage">
+                  <div class="mac-window">
+                    <div class="mac-window__titlebar" aria-hidden="true">
+                      <span class="mac-dot mac-dot--close"></span>
+                      <span class="mac-dot mac-dot--min"></span>
+                      <span class="mac-dot mac-dot--zoom"></span>
+                      <span class="mac-window__label">Astronomical — Chat &amp; Document Canvas</span>
+                    </div>
+                    <img
+                      src="../assets/education/storybook-canvas-daylight.jpg"
+                      width="2480"
+                      height="1560"
+                      fetchpriority="high"
+                      alt="Astronomical in Daylight showing a plain-English storybook request in chat on the left and the side-by-side Document Canvas on the right with Captain Zoe and the Cosmic Cookie Trail and a watercolor backyard rocket illustration."
+                    >
+                  </div>
+                  <div class="studio-caption-bar">
+                    <p><strong>Ask in plain words, watch the book take shape.</strong> Chat stays on the left while chapters and local watercolor illustrations appear in the Document Canvas on the right.</p>
+                    <span class="studio-badge">Made 100% on your Mac</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="studio-panel" role="tabpanel" aria-labelledby="tab-booklet" hidden="until-found">
+                <div class="studio-stage">
+                  <div class="mac-window">
+                    <div class="mac-window__titlebar" aria-hidden="true">
+                      <span class="mac-dot mac-dot--close"></span>
+                      <span class="mac-dot mac-dot--min"></span>
+                      <span class="mac-dot mac-dot--zoom"></span>
+                      <span class="mac-window__label">Astronomical — Export document (A5 · Baskerville)</span>
+                    </div>
+                    <img
+                      src="../assets/education/storybook-export-a5-daylight.jpg"
+                      width="2480"
+                      height="1560"
+                      fetchpriority="low"
+                      loading="lazy"
+                      alt="Astronomical's Export document dialog in Daylight showing a live A5 book preview of Captain Zoe and the Cosmic Cookie Trail set in Baskerville serif alongside PDF, Word, and Web page options and paper sizes for Letter, A5, Statement, and Legal."
+                    >
+                  </div>
+                  <div class="studio-caption-bar">
+                    <p><strong>Print or save with zero watermarks.</strong> Choose Letter, A5, Statement (Half Letter), or Legal paper, adjust the typeface and spacing, and check every page before printing.</p>
+                    <span class="studio-badge">Zero AI watermarks</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="studio-panel" role="tabpanel" aria-labelledby="tab-lesson" hidden="until-found">
+                <div class="studio-stage">
+                  <div class="mac-window">
+                    <div class="mac-window__titlebar" aria-hidden="true">
+                      <span class="mac-dot mac-dot--close"></span>
+                      <span class="mac-dot mac-dot--min"></span>
+                      <span class="mac-dot mac-dot--zoom"></span>
+                      <span class="mac-window__label">Astronomical — Export lesson plan as Word</span>
+                    </div>
+                    <img
+                      src="../assets/education/lesson-plan-export-daylight.jpg"
+                      width="2480"
+                      height="1560"
+                      fetchpriority="low"
+                      loading="lazy"
+                      alt="Astronomical's Export document dialog in Daylight showing a 5th Grade Science Lesson Plan on the Water Cycle set in Georgia serif with the Word format selected for editing."
+                    >
+                  </div>
+                  <div class="studio-caption-bar">
+                    <p><strong>Keep editing in Word or Pages.</strong> Draft lesson plans, rubrics, and exit tickets in Astronomical, then export straight to a clean Word document you can tailor for your class.</p>
+                    <span class="studio-badge">PDF · Word · Web page</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2. Flagship Demo: Illustrated Print-Ready Storybook -->
+      <section class="edu-walkthrough shell" id="storybook-demo" aria-labelledby="storybook-title">
+        <div class="section-head">
+          <p class="eyebrow-pill">One prompt to a printed book</p>
+          <h2 id="storybook-title">An illustrated chapter book, <em>step by step.</em></h2>
+          <p>There is no special storybook mode or template to learn. The chat, Document Canvas, local picture studio, and Print &amp; PDF Studio work together—you just ask for what you want in plain words.</p>
+        </div>
+
+        <ol class="edu-story-steps">
+          <li>
+            <h3>Ask in plain words</h3>
+            <p>Type a regular request for your grade level and topic. Ask for pictures with no words inside them so illustrations stay crisp while titles and text stay cleanly typeset.</p>
+            <blockquote class="edu-prompt-quote">&ldquo;Write an illustrated chapter book for 8-year-olds about a journey into outer space, with a picture for each chapter and no words inside the pictures. Make it fun for their age.&rdquo;</blockquote>
+          </li>
+          <li>
+            <h3>It writes and illustrates</h3>
+            <p>Chapters appear in the Document Canvas right beside your chat, with watercolor pictures painted directly on your Mac. Switch between Preview and Edit anytime to tweak a name, adjust reading level, or shorten a paragraph.</p>
+          </li>
+          <li>
+            <h3>Print or save cleanly</h3>
+            <p>Open <strong>Export document</strong> to pick PDF, Word, or Web page. Choose Letter, A5, Statement (Half Letter), or Legal paper, tune the font and text size with a live page preview, and print straight from macOS.</p>
+          </li>
+        </ol>
+
+        <div class="edu-sample-card">
+          <div class="edu-sample-spread">
+            <img
+              src="../assets/education/storybook-spread-daylight.jpg"
+              width="2400"
+              height="1520"
+              loading="lazy"
+              alt="Two printed A5 pages of Captain Zoe and the Cosmic Cookie Trail side by side: Chapter 1 with a sunny backyard rocket watercolor and Chapter 2 with a starry night-sky watercolor above a green and purple planet."
+            >
+          </div>
+          <div class="edu-sample-copy">
+            <p class="eyebrow-pill">Real output · inspect before installing</p>
+            <h3>Captain Zoe and the Cosmic Cookie Trail</h3>
+            <p>This 6-page A5 chapter book was written, illustrated, and exported directly from Astronomical on a Mac—no subscriptions, no cloud upload, and no watermarks.</p>
+            <div class="edu-sample-meta" aria-label="Sample storybook details">
+              <span class="harness-pill">6 pages · A5 booklet</span>
+              <span class="harness-pill">3 local illustrations</span>
+              <span class="harness-pill">Baskerville serif</span>
+              <span class="harness-pill">808 KB PDF</span>
+            </div>
+            <div class="edu-sample-actions">
+              <a class="button button-primary" href="../assets/education/captain-zoe-storybook-a5.pdf">
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
+                Open sample storybook (PDF)
+              </a>
+              <a class="button" href="#starter-prompts">Copy the exact prompt</a>
+            </div>
+            <p class="edu-print-tip"><strong>Classroom printing tip:</strong> Open any A5 or Statement PDF in macOS Preview, choose <strong>File → Print → Layout → 2 Pages per Sheet</strong> (or Booklet / double-sided), and fold in half for an instant class reading booklet.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- 3. What Educators Can Make -->
+      <section class="edu-use-cases" id="use-cases" aria-labelledby="use-cases-title">
+        <div class="shell">
+          <div class="section-head">
+            <p class="eyebrow-pill">Ready today in Astronomical</p>
+            <h2 id="use-cases-title">Eight everyday jobs, <em>all on your Mac.</em></h2>
+            <p>Every workflow below uses features shipped in Astronomical right now—writing, local illustrations, file attachments, vision, YouTube transcripts, offline read-aloud, and clean print or Word export.</p>
+          </div>
+
+          <div class="edu-bento-grid">
+            <article class="bento-card bento-card--tint-violet">
+              <span class="bento-icon" aria-hidden="true">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>
+              </span>
+              <h3>Illustrated stories &amp; visual aids</h3>
+              <p>Write custom stories around the topics your students love and paint matching illustrations locally—great for reading corners, flashcards, and story starters.</p>
+            </article>
+
+            <article class="bento-card bento-card--tint-warm">
+              <span class="bento-icon bento-icon--amber" aria-hidden="true">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16"/><path d="M4 12h12"/><path d="M4 18h8"/></svg>
+              </span>
+              <h3>Leveled reading passages</h3>
+              <p>Paste or attach a passage and ask for versions written for younger or older readers, paired with comprehension questions and an answer key ready to print.</p>
+            </article>
+
+            <article class="bento-card bento-card--tint-sky">
+              <span class="bento-icon bento-icon--sky" aria-hidden="true">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M16 13H8"/><path d="M16 17H8"/></svg>
+              </span>
+              <h3>Lesson plans, quizzes &amp; rubrics</h3>
+              <p>Draft structured lessons, hands-on activities, quizzes, and exit tickets in the Document Canvas, then export as Word so everything stays editable.</p>
+            </article>
+
+            <article class="bento-card">
+              <span class="bento-icon bento-icon--emerald" aria-hidden="true">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+              </span>
+              <h3>Feedback drafts on student writing</h3>
+              <p>Drop a Word document or PDF into the composer and ask for kind, specific comments organized by strengths and next steps.</p>
+              <p class="edu-card-note">The teacher reviews every comment, and student writing never leaves the Mac.</p>
+            </article>
+
+            <article class="bento-card">
+              <span class="bento-icon" aria-hidden="true">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+              </span>
+              <h3>Notes from a lesson video</h3>
+              <p>Paste a YouTube link to pull the transcript inside the app, then ask for clear study notes, vocabulary lists, or review questions for class discussion.</p>
+            </article>
+
+            <article class="bento-card">
+              <span class="bento-icon bento-icon--sky" aria-hidden="true">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+              </span>
+              <h3>Listening versions of passages</h3>
+              <p>Have any story, passage, or reply read aloud offline for early readers, auditory learners, or quiet listening stations—or dictate your own planning notes instead of typing.</p>
+            </article>
+
+            <article class="bento-card">
+              <span class="bento-icon bento-icon--amber" aria-hidden="true">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/></svg>
+              </span>
+              <h3>Discuss a photo or diagram</h3>
+              <p>Attach a photograph of a science diagram, nature walk find, or a student&rsquo;s drawing and ask questions about it using local vision models.</p>
+            </article>
+
+            <article class="bento-card">
+              <span class="bento-icon bento-icon--emerald" aria-hidden="true">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>
+              </span>
+              <h3>Clear parent notes</h3>
+              <p>Draft concise field-trip reminders, weekly updates, or supply lists in seconds, ready to print or paste into your family newsletter.</p>
+              <p class="edu-card-note">If you ask for a draft in another language, have a fluent reader review it first—translation quality varies by model.</p>
+            </article>
+          </div>
+
+          <aside class="edu-roadmap-box" aria-labelledby="roadmap-heading">
+            <div class="edu-roadmap-box__head">
+              <span class="edu-roadmap-tag">Not available today</span>
+              <h3 id="roadmap-heading">Looking ahead: ideas under discussion</h3>
+            </div>
+            <p>
+              The items here are future ideas shared openly for feedback—they are not built yet: a one-click storybook template, printable starter prompt packs,
+              <a class="text-link" href="https://github.com/aosama/astronomical/issues/1918">Build your own Astro (ages 8 to 18)</a>,
+              and <a class="text-link" href="https://github.com/aosama/astronomical/issues/2954">a study assistant for community college students</a>.
+            </p>
+          </aside>
+        </div>
+      </section>
+
+      <!-- 4. Copy-Paste Starter Prompts -->
+      <section class="edu-prompts shell" id="starter-prompts" aria-labelledby="prompts-title">
+        <div class="section-head">
+          <p class="eyebrow-pill">Tested in Astronomical</p>
+          <h2 id="prompts-title">Copy-paste starter prompts.</h2>
+          <p>Every prompt below was run directly inside Astronomical before publishing. Picture prompts explicitly ask for artwork without lettering so your book titles and labels stay sharp in the document text.</p>
+        </div>
+
+        <div class="edu-prompt-grid">
+          <article class="edu-prompt-card">
+            <div class="edu-prompt-card__top">
+              <div class="edu-prompt-card__title">
+                <h3>Illustrated space chapter book</h3>
+                <span class="edu-prompt-card__hint">Flagship demo · Chat + Picture model</span>
+              </div>
+              <span class="copy-control">
+                <button type="button" class="copy-button" command="--copy" commandfor="prompt-storybook">
+                  <svg class="copy-button__icon--copy" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                  <svg class="copy-button__icon--check" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+                  Copy<span class="visually-hidden"> illustrated space chapter book prompt</span>
+                </button>
+                <span class="copy-tip" role="status"></span>
+              </span>
+            </div>
+            <p class="edu-prompt-text" id="prompt-storybook">Write an illustrated chapter book for 8-year-olds about a journey into outer space, with a picture for each chapter and no words inside the pictures. Make it fun for their age.</p>
+          </article>
+
+          <article class="edu-prompt-card">
+            <div class="edu-prompt-card__top">
+              <div class="edu-prompt-card__title">
+                <h3>First-grade friendship story</h3>
+                <span class="edu-prompt-card__hint">Early readers · Chat + Picture model</span>
+              </div>
+              <span class="copy-control">
+                <button type="button" class="copy-button" command="--copy" commandfor="prompt-friendship">
+                  <svg class="copy-button__icon--copy" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                  <svg class="copy-button__icon--check" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+                  Copy<span class="visually-hidden"> first-grade friendship story prompt</span>
+                </button>
+                <span class="copy-tip" role="status"></span>
+              </span>
+            </div>
+            <p class="edu-prompt-text" id="prompt-friendship">Write a short story about friendship for first graders, with three pictures and no words inside the pictures.</p>
+          </article>
+
+          <article class="edu-prompt-card">
+            <div class="edu-prompt-card__top">
+              <div class="edu-prompt-card__title">
+                <h3>Leveled reading passage</h3>
+                <span class="edu-prompt-card__hint">Attach or paste a passage</span>
+              </div>
+              <span class="copy-control">
+                <button type="button" class="copy-button" command="--copy" commandfor="prompt-reading">
+                  <svg class="copy-button__icon--copy" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                  <svg class="copy-button__icon--check" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+                  Copy<span class="visually-hidden"> leveled reading passage prompt</span>
+                </button>
+                <span class="copy-tip" role="status"></span>
+              </span>
+            </div>
+            <p class="edu-prompt-text" id="prompt-reading">Rewrite this passage for a 3rd-grade reading level, then give me five comprehension questions with an answer key.</p>
+          </article>
+
+          <article class="edu-prompt-card">
+            <div class="edu-prompt-card__top">
+              <div class="edu-prompt-card__title">
+                <h3>One-page science lesson plan</h3>
+                <span class="edu-prompt-card__hint">Great for Word export</span>
+              </div>
+              <span class="copy-control">
+                <button type="button" class="copy-button" command="--copy" commandfor="prompt-lesson">
+                  <svg class="copy-button__icon--copy" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                  <svg class="copy-button__icon--check" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+                  Copy<span class="visually-hidden"> science lesson plan prompt</span>
+                </button>
+                <span class="copy-tip" role="status"></span>
+              </span>
+            </div>
+            <p class="edu-prompt-text" id="prompt-lesson">Make a one-page lesson plan on the water cycle for 5th grade, with a hands-on activity and an exit ticket.</p>
+          </article>
+
+          <article class="edu-prompt-card">
+            <div class="edu-prompt-card__top">
+              <div class="edu-prompt-card__title">
+                <h3>Chapter quiz with answer key</h3>
+                <span class="edu-prompt-card__hint">Attach a chapter PDF or Word file</span>
+              </div>
+              <span class="copy-control">
+                <button type="button" class="copy-button" command="--copy" commandfor="prompt-quiz">
+                  <svg class="copy-button__icon--copy" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                  <svg class="copy-button__icon--check" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+                  Copy<span class="visually-hidden"> chapter quiz prompt</span>
+                </button>
+                <span class="copy-tip" role="status"></span>
+              </span>
+            </div>
+            <p class="edu-prompt-text" id="prompt-quiz">Create a 10-question quiz on this chapter with an answer key. Mix multiple-choice and short-answer questions.</p>
+          </article>
+
+          <article class="edu-prompt-card">
+            <div class="edu-prompt-card__top">
+              <div class="edu-prompt-card__title">
+                <h3>Kind, specific essay feedback</h3>
+                <span class="edu-prompt-card__hint">Attach a student essay · stays on your Mac</span>
+              </div>
+              <span class="copy-control">
+                <button type="button" class="copy-button" command="--copy" commandfor="prompt-feedback">
+                  <svg class="copy-button__icon--copy" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                  <svg class="copy-button__icon--check" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+                  Copy<span class="visually-hidden"> essay feedback prompt</span>
+                </button>
+                <span class="copy-tip" role="status"></span>
+              </span>
+            </div>
+            <p class="edu-prompt-text" id="prompt-feedback">Give kind, specific feedback on this student&rsquo;s essay: list two strengths first, then three concrete things to improve.</p>
+          </article>
+
+          <article class="edu-prompt-card">
+            <div class="edu-prompt-card__top">
+              <div class="edu-prompt-card__title">
+                <h3>Field-trip note to parents</h3>
+                <span class="edu-prompt-card__hint">Ready to print or copy into email</span>
+              </div>
+              <span class="copy-control">
+                <button type="button" class="copy-button" command="--copy" commandfor="prompt-parent">
+                  <svg class="copy-button__icon--copy" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                  <svg class="copy-button__icon--check" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+                  Copy<span class="visually-hidden"> field-trip parent note prompt</span>
+                </button>
+                <span class="copy-tip" role="status"></span>
+              </span>
+            </div>
+            <p class="edu-prompt-text" id="prompt-parent">Write a warm, clear note to parents about next week&rsquo;s science museum field trip, including the date, what to pack, and a permission-slip reminder.</p>
+          </article>
+
+          <article class="edu-prompt-card">
+            <div class="edu-prompt-card__top">
+              <div class="edu-prompt-card__title">
+                <h3>Study notes from a lesson video</h3>
+                <span class="edu-prompt-card__hint">Paste a YouTube link beside this prompt</span>
+              </div>
+              <span class="copy-control">
+                <button type="button" class="copy-button" command="--copy" commandfor="prompt-video">
+                  <svg class="copy-button__icon--copy" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                  <svg class="copy-button__icon--check" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+                  Copy<span class="visually-hidden"> video study notes prompt</span>
+                </button>
+                <span class="copy-tip" role="status"></span>
+              </span>
+            </div>
+            <p class="edu-prompt-text" id="prompt-video">Turn this video transcript into clear study notes and five review questions with answers.</p>
+          </article>
+        </div>
+      </section>
+
+      <!-- 5. Why Local AI for Education -->
+      <section class="edu-why" id="why-local" aria-labelledby="why-local-title">
+        <div class="shell">
+          <div class="section-head">
+            <p class="eyebrow-pill">Built for classrooms and home study</p>
+            <h2 id="why-local-title">Why teachers and parents choose <em>local AI.</em></h2>
+            <p>No monthly seats, no student accounts, and no waiting on school Wi-Fi once your models are on the Mac.</p>
+          </div>
+
+          <div class="edu-why-grid">
+            <article class="bento-card">
+              <span class="bento-icon bento-icon--emerald" aria-hidden="true">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 4 7v6c0 4.5 3.4 7.4 8 8 4.6-.6 8-3.5 8-8V7z"/><path d="m9 12 2 2 4-4"/></svg>
+              </span>
+              <h3>Private</h3>
+              <p>Student writing, attached worksheets, photos, and generated illustrations stay on your Mac. There are no accounts and no analytics. <a class="text-link" href="../privacy.html">Read the privacy page →</a></p>
+            </article>
+
+            <article class="bento-card">
+              <span class="bento-icon" aria-hidden="true">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>
+              </span>
+              <h3>Free</h3>
+              <p>Astronomical is free and open source under the Apache-2.0 licence—no subscriptions, no trial countdowns, and no per-seat billing.</p>
+            </article>
+
+            <article class="bento-card">
+              <span class="bento-icon bento-icon--sky" aria-hidden="true">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/><line x1="2" y1="2" x2="22" y2="22"/></svg>
+              </span>
+              <h3>Works offline</h3>
+              <p>Download your writing and picture models once, and Astronomical keeps working cleanly in classrooms, libraries, or homes with spotty or no internet.</p>
+            </article>
+
+            <article class="bento-card">
+              <span class="bento-icon bento-icon--amber" aria-hidden="true">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M2 20h20"/></svg>
+              </span>
+              <h3>Uses the Mac you have</h3>
+              <p>Runs on any Mac with Apple silicon and macOS 14 or later—including everyday 16 GB Macs, while leaving room for your browser and classroom apps.</p>
+            </article>
+          </div>
+
+          <p class="edu-policy-note">
+            <strong>A note for schools:</strong> Schools and districts often have their own policies on installing software and using AI with student work. Check with your school or IT administrator before installing Astronomical on a school-managed Mac.
+          </p>
+        </div>
+      </section>
+
+      <!-- 6. Getting Started & Education FAQ -->
+      <section class="quickstart" id="getting-started" aria-labelledby="start-edu-title">
+        <div class="shell">
+          <div class="section-head">
+            <p class="eyebrow-pill">Up and running in minutes</p>
+            <h2 id="start-edu-title">Start in three plain steps.</h2>
+            <p>Install Astronomical like any Mac app—no command line, no account setup, and no technical settings required.</p>
+          </div>
+
+          <ol class="steps-grid">
+            <li>
+              <h3>Download and drag</h3>
+              <p>Open the Apple-notarized disk image and drag <strong>Astronomical</strong> into your Applications folder.</p>
+            </li>
+            <li>
+              <h3>Download a model once</h3>
+              <p>Astronomical recommends a writing model that fits your Mac. Add a picture model if you want illustrations too—download once at home or before class. <a class="text-link" href="../models.html">See available models →</a></p>
+            </li>
+            <li>
+              <h3>Paste a starter prompt</h3>
+              <p>Pick any prompt above, watch your story or lesson appear in the Document Canvas, and export a clean PDF or editable Word file.</p>
+            </li>
+          </ol>
+
+          <div class="edu-faq-wrap" id="faq">
+            <div class="edu-faq-head">
+              <h3 id="edu-faq-title">Questions from teachers and parents</h3>
+              <button type="button" class="button edu-toggle-all" command="--toggle-all" commandfor="faq" aria-expanded="false">
+                <span class="edu-toggle-all__expand">Expand all</span>
+                <span class="edu-toggle-all__collapse">Collapse all</span>
+              </button>
+            </div>
+
+            <div class="edu-accordion" aria-labelledby="edu-faq-title">
+              <details open>
+                <summary>Is it really free?</summary>
+                <div class="edu-accordion__body">
+                  <p>Yes. Astronomical is free and open source (Apache-2.0) with no paid plan, no student accounts, and no watermarks. Each model shows its own open licence clearly before you download it.</p>
+                </div>
+              </details>
+
+              <details>
+                <summary>Does it work without internet?</summary>
+                <div class="edu-accordion__body">
+                  <p>Yes. You only need an internet connection to download the app and the models you choose (or to fetch a YouTube video transcript). After your models are downloaded, writing, illustrating, reading aloud, dictation, and exporting PDF or Word files all work offline.</p>
+                </div>
+              </details>
+
+              <details>
+                <summary>Will it run on my Mac?</summary>
+                <div class="edu-accordion__body">
+                  <p>Astronomical runs on Macs with Apple silicon (M-series chips) running macOS 14 Sonoma or later. It works well on a 16 GB Mac and suggests a model sized for your computer, while letting you set how much memory the app may use.</p>
+                </div>
+              </details>
+
+              <details>
+                <summary>Is student work private?</summary>
+                <div class="edu-accordion__body">
+                  <p>Yes. Prompts, attached essays or PDFs, drafts in the Document Canvas, and generated illustrations stay on your Mac. Astronomical collects no analytics and requires no account. <a class="text-link" href="../privacy.html">Read the full privacy page →</a></p>
+                </div>
+              </details>
+
+              <details>
+                <summary>How do I print on A5 or Statement (Half Letter)?</summary>
+                <div class="edu-accordion__body">
+                  <p>Click the <strong>Export</strong> button in the Document Canvas (or under any reply), pick <strong>PDF</strong>, and choose <strong>A5 (148 × 210 mm)</strong> or <strong>Statement (Half Letter)</strong>. You can adjust the typeface, text size, and line spacing with a live page preview, then click <strong>Print…</strong> or <strong>Save as PDF…</strong>.</p>
+                </div>
+              </details>
+
+              <details>
+                <summary>Can I edit the result in Microsoft Word or Pages?</summary>
+                <div class="edu-accordion__body">
+                  <p>Yes. Choose <strong>Word</strong> in the Export document dialog to save a clean <code>.docx</code> file with your chosen font and headings, ready to open and edit in Microsoft Word, Apple Pages, or Google Docs. You can also edit directly inside Astronomical&rsquo;s Document Canvas before exporting.</p>
+                </div>
+              </details>
+
+              <details>
+                <summary>Why do words inside pictures sometimes look wrong?</summary>
+                <div class="edu-accordion__body">
+                  <p>Local picture models are great at watercolor scenes and illustrations, but they still struggle to spell words cleanly inside images. Ask for pictures with <em>&ldquo;no words or letters inside the pictures&rdquo;</em>—and keep titles, captions, and diagram labels in the document text where they print razor-sharp.</p>
+                </div>
+              </details>
+
+              <details>
+                <summary>The model download is blocked on our school network—what now?</summary>
+                <div class="edu-accordion__body">
+                  <p>Some school and district networks block large model downloads from Hugging Face. Download the models you need once at home or on an unrestricted connection; once saved on your Mac, Astronomical runs completely offline in the classroom. If you run into trouble, see <a class="text-link" href="../support.html">Support</a>.</p>
+                </div>
+              </details>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 7. Closing Band -->
+      <section class="closing-cta edu-closing shell" aria-labelledby="edu-closing-title">
+        <div class="closing-card">
+          <h2 id="edu-closing-title">Bring free, private AI to your classroom.</h2>
+          <p>Stories, lessons, and print-ready handouts—made entirely on your Mac.</p>
+          <div class="hero-actions">
+            <a class="button button-primary button-large" data-latest-disk-image href="https://github.com/aosama/astronomical/releases/latest">
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
+              Download for Mac
+            </a>
+            <a class="button button-large" href="https://discord.gg/E8a5qmhRhr">Ask questions on Discord</a>
+          </div>
+          <p class="closing-note">Free &amp; open source · Apple silicon · macOS 14 or later</p>
+        </div>
+      </section>
+    </main>
+
+    <div class="footer-theme-row">
+      <span>Appearance defaults to Daylight. Switch anytime:</span>
+      <div class="theme-switch" role="group" aria-label="Footer page appearance">
+        <button type="button" class="theme-switch__btn" data-set-site-theme="light" aria-pressed="true">Daylight</button>
+        <button type="button" class="theme-switch__btn" data-set-site-theme="dark" aria-pressed="false">Dark</button>
+      </div>
+    </div>
+
+    <footer class="site-footer">
+      <!-- Shared by every page: edit xtask/src/site_layout/site_header_and_footer.rs, then run `cargo xtask site-layout`. -->
+      <a class="brand" href="../index.html">
+        <img src="../assets/mark.svg" alt="" width="26" height="26">
+        <span>astronomical</span>
+      </a>
+      <p>Local language, vision, and image models for Apple silicon.</p>
+      <nav aria-label="Site links">
+        <a href="../models.html">Models</a>
+        <a href="../education/">Education</a>
+        <a href="../index.html#reports">Field notes</a>
+        <a href="../local-api.html">Local API</a>
+        <a href="../support.html">Support</a>
+        <a href="../privacy.html">Privacy</a>
+        <a href="https://discord.gg/E8a5qmhRhr">Discord</a>
+        <a href="https://github.com/aosama/astronomical">Source</a>
+      </nav>
+    </footer>
+
+    <script src="../assets/home-studio.js"></script>
+    <script src="../assets/release-feed.js"></script>
+    <script src="../assets/education-page.js"></script>
+  </body>
+</html>

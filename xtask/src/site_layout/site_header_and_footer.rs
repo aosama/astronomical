@@ -39,8 +39,13 @@ pub(crate) struct SiteLink {
 /// The menu, in the order a visitor reads it. The maintainer chose to show
 /// every destination at the top rather than tucking Privacy and Discord
 /// into the footer, so header and footer list the same links.
-pub(crate) const SITE_LINKS: [SiteLink; 7] = [
+pub(crate) const SITE_LINKS: [SiteLink; 8] = [
     site_page_link("Models", "models.html"),
+    SiteLink {
+        label: "Education",
+        target: SiteLinkTarget::SitePage("education/"),
+        section_folder: Some("education/"),
+    },
     SiteLink {
         label: "Field notes",
         target: SiteLinkTarget::SitePage("index.html#reports"),
@@ -80,17 +85,22 @@ pub(crate) fn site_root_prefix(page_path: &str) -> String {
 }
 
 /// The `aria-current` value for a link on this page: `page` on the page it
-/// opens, `true` inside the section it heads, nothing elsewhere.
+/// opens (including a folder link's own `index.html`), `true` inside the
+/// section it heads, nothing elsewhere.
 pub(crate) fn current_marker(site_link: &SiteLink, page_path: &str) -> Option<&'static str> {
+    if let SiteLinkTarget::SitePage(site_path) = site_link.target
+        && (site_path == page_path
+            || (site_path.ends_with('/')
+                && page_path.strip_prefix(site_path) == Some("index.html")))
+    {
+        return Some("page");
+    }
     if let Some(section_folder) = site_link.section_folder
         && page_path.starts_with(section_folder)
     {
         return Some("true");
     }
-    match site_link.target {
-        SiteLinkTarget::SitePage(site_path) if site_path == page_path => Some("page"),
-        _ => None,
-    }
+    None
 }
 
 fn link_markup(site_link: &SiteLink, page_path: &str, should_mark_current: bool) -> String {

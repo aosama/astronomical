@@ -538,4 +538,11 @@ h3 {
 
 @media (max-width: 640px) {
   .hero-telemetry-strip { grid-template-columns: 1fr; }
+  .mac-window__label {
+    margin-left: 6px;
+    text-align: left;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
 }
