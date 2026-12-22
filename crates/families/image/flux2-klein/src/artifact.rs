@@ -6,11 +6,12 @@
 
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::path::{Component, Path};
+use std::path::Path;
 
-use artifact_validation::{
-    RawSafetensorsInventory, RequiredFileProfile, ValidatedRequiredFile, ValidatedWeightsFile,
-    read_bounded_required_file_bytes, validate_required_file,
+use artifact_validation::{RawSafetensorsInventory, ValidatedRequiredFile, ValidatedWeightsFile};
+use image_generation::image_artifact_files::{
+    open_image_weights_with_inventory, open_named_image_files, open_required_image_file,
+    read_bounded_image_document, read_named_image_document, transfer_retained_image_documents,
 };
 use model_primitives::performance_attribution::{PerformanceAttribution, PerformanceOperation};
 
@@ -257,33 +258,16 @@ pub(super) fn open_required(
     model_directory: &Path,
     file_name: &str,
 ) -> Result<ValidatedRequiredFile, Flux2KleinArtifactError> {
-    validate_required_file(
-        model_directory,
-        &RequiredFileProfile {
-            file_name: file_name.to_owned(),
-            size_bytes: 0,
-        },
-    )
-    .map_err(|_| Flux2KleinArtifactError::ArtifactFile {
-        file_name: file_name.to_owned(),
-    })
+    open_required_image_file(model_directory, file_name)
+        .map_err(|file_name| Flux2KleinArtifactError::ArtifactFile { file_name })
 }
 
 pub(super) fn open_weights(
     model_directory: &Path,
     file_name: &str,
 ) -> Result<(ValidatedWeightsFile, RawSafetensorsInventory), Flux2KleinArtifactError> {
-    let weights = open_required(model_directory, file_name)?
-        .into_validated_weights_file()
-        .map_err(|_| Flux2KleinArtifactError::ArtifactFile {
-            file_name: file_name.to_owned(),
-        })?;
-    let inventory = weights.read_raw_safetensors_inventory().map_err(|_| {
-        Flux2KleinArtifactError::ArtifactFile {
-            file_name: file_name.to_owned(),
-        }
-    })?;
-    Ok((weights, inventory))
+    open_image_weights_with_inventory(model_directory, file_name)
+        .map_err(|file_name| Flux2KleinArtifactError::ArtifactFile { file_name })
 }
 
 /// The bytes of one opened document, refusing anything oversized.
@@ -291,11 +275,16 @@ pub(super) fn read_required_document(
     file: &ValidatedRequiredFile,
     file_name: &str,
 ) -> Result<Vec<u8>, Flux2KleinArtifactError> {
-    read_bounded_required_file_bytes(file, MAXIMUM_DOCUMENT_BYTES).map_err(|_| {
-        Flux2KleinArtifactError::ArtifactFile {
-            file_name: file_name.to_owned(),
-        }
-    })
+    read_bounded_image_document(file, file_name, MAXIMUM_DOCUMENT_BYTES)
+        .map_err(|file_name| Flux2KleinArtifactError::ArtifactFile { file_name })
+}
+
+pub(super) fn read_named_document(
+    files: &BTreeMap<String, ValidatedRequiredFile>,
+    file_name: &str,
+) -> Result<Vec<u8>, Flux2KleinArtifactError> {
+    read_named_image_document(files, file_name, MAXIMUM_DOCUMENT_BYTES)
+        .map_err(|file_name| Flux2KleinArtifactError::ArtifactFile { file_name })
 }
 
 /// Opens each named file, keyed by its name.
@@ -303,42 +292,13 @@ pub(super) fn open_named_files(
     model_directory: &Path,
     file_names: &[&str],
 ) -> Result<BTreeMap<String, ValidatedRequiredFile>, Flux2KleinArtifactError> {
-    let mut opened_files = BTreeMap::new();
-    for file_name in file_names {
-        opened_files.insert(
-            (*file_name).to_owned(),
-            open_required(model_directory, file_name)?,
-        );
-    }
-    Ok(opened_files)
+    open_named_image_files(model_directory, file_names.iter().copied())
+        .map_err(|file_name| Flux2KleinArtifactError::ArtifactFile { file_name })
 }
 
 fn transfer_documents(
     files: BTreeMap<String, ValidatedRequiredFile>,
 ) -> Result<BTreeMap<String, File>, Flux2KleinArtifactError> {
-    files
-        .into_iter()
-        .map(|(file_name, file)| {
-            file.into_validated_weights_file()
-                .map(ValidatedWeightsFile::into_file)
-                .map(|retained| (file_name.clone(), retained))
-                .map_err(|_| Flux2KleinArtifactError::ArtifactFile { file_name })
-        })
-        .collect()
-}
-
-/// Whether an index names a shard file safely: a relative `.safetensors` path
-/// that stays inside the component folder.
-pub(super) fn is_safe_weight_shard_path(shard_file_name: &str) -> bool {
-    let shard_path = Path::new(shard_file_name);
-    !shard_file_name.is_empty()
-        && !shard_file_name.contains('\\')
-        && !shard_path.is_absolute()
-        && shard_path
-            .components()
-            .all(|component| matches!(component, Component::Normal(_)))
-        && shard_path
-            .extension()
-            .and_then(|extension| extension.to_str())
-            == Some("safetensors")
+    transfer_retained_image_documents(files)
+        .map_err(|file_name| Flux2KleinArtifactError::ArtifactFile { file_name })
 }

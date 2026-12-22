@@ -6,9 +6,9 @@ use std::path::Path;
 
 use serde::Deserialize;
 
-use artifact_validation::{
-    RawSafetensorsInventory, RequiredFileProfile, ValidatedRequiredFile, ValidatedWeightsFile,
-    read_bounded_required_file_bytes, validate_required_file,
+use artifact_validation::{RawSafetensorsInventory, ValidatedRequiredFile, ValidatedWeightsFile};
+use image_generation::image_artifact_files::{
+    open_image_weights_with_inventory, read_named_image_document,
 };
 use model_primitives::performance_attribution::{PerformanceAttribution, PerformanceOperation};
 
@@ -154,29 +154,12 @@ pub(super) fn validate_weight_component(
     ) -> Result<QwenImage21TensorInventory, QwenImage21ArtifactError>,
 ) -> Result<(ValidatedWeightsFile, QwenImage21TensorInventory), QwenImage21ArtifactError> {
     let index_bytes = read_document(document_files, index_file_name)?;
-    let weights = open_required(model_directory, weights_file_name)?
-        .into_validated_weights_file()
-        .map_err(|_| QwenImage21ArtifactError::ArtifactFile {
-            file_name: weights_file_name.to_owned(),
-        })?;
-    let raw_inventory = weights.read_raw_safetensors_inventory().map_err(|_| {
-        QwenImage21ArtifactError::ArtifactFile {
-            file_name: weights_file_name.to_owned(),
-        }
-    })?;
+    let (weights, raw_inventory) =
+        open_image_weights_with_inventory(model_directory, weights_file_name)
+            .map_err(|file_name| QwenImage21ArtifactError::ArtifactFile { file_name })?;
     let inventory = validate_inventory(raw_inventory)?;
     validate_shard_index(component, &index_bytes, inventory.payload_bytes())?;
     Ok((weights, inventory))
-}
-
-fn provenance_identifies_qwen_image_21(model_id: &str) -> bool {
-    model_id == QWEN_IMAGE_21_OFFICIAL_MODEL_ID
-        || model_id == QWEN_IMAGE_21_PROVIDER_MODEL_ID
-        || model_id.rsplit('/').next() == Some(QWEN_IMAGE_21_OFFICIAL_MODEL_ID)
-}
-
-fn provenance_records_immutable_revision(revision: &str) -> bool {
-    revision.len() == 40 && revision.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 fn validate_provenance(
@@ -184,10 +167,11 @@ fn validate_provenance(
 ) -> Result<(), QwenImage21ArtifactError> {
     // Architecture files and exact tensor profiles prove the reviewed package. Provenance only
     // has to name that family, record an immutable revision, and keep the research license.
-    if provenance.license_identifier() == QWEN_IMAGE_21_LICENSE_IDENTIFIER
-        && provenance_identifies_qwen_image_21(provenance.model_id())
-        && provenance_records_immutable_revision(provenance.revision())
-    {
+    if provenance.matches_published_build(
+        QWEN_IMAGE_21_OFFICIAL_MODEL_ID,
+        QWEN_IMAGE_21_PROVIDER_MODEL_ID,
+        QWEN_IMAGE_21_LICENSE_IDENTIFIER,
+    ) {
         return Ok(());
     }
     Err(QwenImage21ArtifactError::UnsupportedProvenance {
@@ -197,36 +181,10 @@ fn validate_provenance(
     })
 }
 
-pub(super) fn open_required(
-    model_directory: &Path,
-    file_name: &str,
-) -> Result<ValidatedRequiredFile, QwenImage21ArtifactError> {
-    validate_required_file(
-        model_directory,
-        &RequiredFileProfile {
-            file_name: file_name.to_owned(),
-            // Zero means "no expected size": every document here is bounded later by
-            // `read_document`, whose bound is the security-relevant one.
-            size_bytes: 0,
-        },
-    )
-    .map_err(|_| QwenImage21ArtifactError::ArtifactFile {
-        file_name: file_name.to_owned(),
-    })
-}
-
 pub(super) fn read_document(
     files: &BTreeMap<String, ValidatedRequiredFile>,
     file_name: &str,
 ) -> Result<Vec<u8>, QwenImage21ArtifactError> {
-    let file = files
-        .get(file_name)
-        .ok_or_else(|| QwenImage21ArtifactError::ArtifactFile {
-            file_name: file_name.to_owned(),
-        })?;
-    read_bounded_required_file_bytes(file, MAXIMUM_DOCUMENT_BYTES).map_err(|_| {
-        QwenImage21ArtifactError::ArtifactFile {
-            file_name: file_name.to_owned(),
-        }
-    })
+    read_named_image_document(files, file_name, MAXIMUM_DOCUMENT_BYTES)
+        .map_err(|file_name| QwenImage21ArtifactError::ArtifactFile { file_name })
 }

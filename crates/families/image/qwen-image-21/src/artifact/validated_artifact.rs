@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::fs::File;
 
 use artifact_validation::{ValidatedRequiredFile, ValidatedWeightsFile};
+use image_generation::image_artifact_files::transfer_retained_image_documents;
 
 use super::{QwenImage21ArtifactError, QwenImage21License};
 use crate::configuration::{
@@ -123,13 +124,6 @@ impl QwenImage21RetainedArtifactFiles {
 fn transfer_documents(
     files: BTreeMap<String, ValidatedRequiredFile>,
 ) -> Result<BTreeMap<String, File>, QwenImage21ArtifactError> {
-    files
-        .into_iter()
-        .map(|(file_name, file)| {
-            file.into_validated_weights_file()
-                .map(ValidatedWeightsFile::into_file)
-                .map(|retained| (file_name.clone(), retained))
-                .map_err(|_| QwenImage21ArtifactError::ArtifactFile { file_name })
-        })
-        .collect()
+    transfer_retained_image_documents(files)
+        .map_err(|file_name| QwenImage21ArtifactError::ArtifactFile { file_name })
 }

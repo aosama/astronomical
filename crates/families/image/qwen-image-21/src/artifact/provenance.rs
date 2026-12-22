@@ -1,5 +1,9 @@
 //! Provenance and license identity for the reviewed Qwen-Image-2.1 artifact.
 
+use std::ops::Deref;
+
+use image_generation::image_artifact_provenance::ImageArtifactProvenance;
+
 /// The artifact's official model identifier, as the catalog and provenance record it.
 pub const QWEN_IMAGE_21_OFFICIAL_MODEL_ID: &str = "Qwen-Image-2.1-MLX-4bit";
 /// The provider-prefixed identity the reviewed package is published under.
@@ -9,20 +13,12 @@ pub const QWEN_IMAGE_21_LICENSE_IDENTIFIER: &str = "qwen-research";
 
 /// Discovery provenance required before local bytes may claim the reviewed profile.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct QwenImage21ArtifactProvenance {
-    model_id: String,
-    revision: String,
-    license_identifier: String,
-}
+pub struct QwenImage21ArtifactProvenance(ImageArtifactProvenance);
 
 impl QwenImage21ArtifactProvenance {
     /// The provenance discovery's folder check proved.
     pub fn from_directory_evidence(evidence: model_discovery::ImageDirectoryEvidence) -> Self {
-        Self::new(
-            evidence.provider_model_id,
-            evidence.revision,
-            evidence.license.spdx_identifier(),
-        )
+        Self(ImageArtifactProvenance::from_directory_evidence(evidence))
     }
 
     pub fn new(
@@ -30,11 +26,11 @@ impl QwenImage21ArtifactProvenance {
         revision: impl Into<String>,
         license_identifier: impl Into<String>,
     ) -> Self {
-        Self {
-            model_id: model_id.into(),
-            revision: revision.into(),
-            license_identifier: license_identifier.into(),
-        }
+        Self(ImageArtifactProvenance::new(
+            model_id,
+            revision,
+            license_identifier,
+        ))
     }
 
     pub fn official() -> Self {
@@ -44,20 +40,13 @@ impl QwenImage21ArtifactProvenance {
             QWEN_IMAGE_21_LICENSE_IDENTIFIER,
         )
     }
+}
 
-    #[must_use]
-    pub fn model_id(&self) -> &str {
-        &self.model_id
-    }
+impl Deref for QwenImage21ArtifactProvenance {
+    type Target = ImageArtifactProvenance;
 
-    #[must_use]
-    pub fn revision(&self) -> &str {
-        &self.revision
-    }
-
-    #[must_use]
-    pub fn license_identifier(&self) -> &str {
-        &self.license_identifier
+    fn deref(&self) -> &Self::Target {
+        &self.0
     }
 }
 

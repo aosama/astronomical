@@ -99,6 +99,66 @@ pub trait ActiveImageRequest {
     fn result_metadata(&self, elapsed_millis: u64) -> ImageGenerationResultMetadata;
 }
 
+/// Request identity, output dimensions, schedule settings, and start timestamp
+/// recorded by image families for completion metadata and progress reporting.
+#[derive(Clone, Copy, Debug)]
+pub struct ImageRequestEnvelope {
+    pub request_id: RequestId,
+    pub width_pixels: u32,
+    pub height_pixels: u32,
+    pub steps: u16,
+    pub guidance_thousandths: u32,
+    pub seed: u64,
+    pub started_at: Instant,
+}
+
+impl ImageRequestEnvelope {
+    #[must_use]
+    pub fn new(
+        request_id: RequestId,
+        width_pixels: u32,
+        height_pixels: u32,
+        steps: u16,
+        guidance_thousandths: u32,
+        seed: u64,
+    ) -> Self {
+        Self {
+            request_id,
+            width_pixels,
+            height_pixels,
+            steps,
+            guidance_thousandths,
+            seed,
+            started_at: Instant::now(),
+        }
+    }
+}
+
+impl ActiveImageRequest for ImageRequestEnvelope {
+    fn request_id(&self) -> RequestId {
+        self.request_id
+    }
+
+    fn started_at(&self) -> Instant {
+        self.started_at
+    }
+
+    fn total_steps(&self) -> u16 {
+        self.steps
+    }
+
+    fn result_metadata(&self, elapsed_millis: u64) -> ImageGenerationResultMetadata {
+        ImageGenerationResultMetadata {
+            width_pixels: self.width_pixels,
+            height_pixels: self.height_pixels,
+            steps: self.steps,
+            guidance_thousandths: self.guidance_thousandths,
+            seed: self.seed,
+            elapsed_millis,
+        }
+    }
+}
+
 /// What an image family adds to the shared lifecycle.
 pub trait ImageFamily: Sized + 'static {
     /// The family's component owner, usually a trait object over its own

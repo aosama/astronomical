@@ -6,8 +6,9 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use artifact_validation::{ValidatedRequiredFile, ValidatedWeightsFile};
+use image_generation::image_artifact_files::open_named_image_files;
 
-use super::validator::{open_required, read_document, validate_weight_component};
+use super::validator::{read_document, validate_weight_component};
 use super::{
     CONFIG_FILE_NAMES, INDEX_FILE_NAMES, MODEL_INDEX_FILE_NAME, PROCESSOR_SIDECAR_FILE_NAMES,
     QwenImage21ArtifactError, SCHEDULER_CONFIG_FILE_NAME, TEXT_ENCODER_CONFIG_FILE_NAME,
@@ -42,14 +43,8 @@ fn open_required_files<'a>(
     model_directory: &Path,
     file_names: impl IntoIterator<Item = &'a str>,
 ) -> Result<BTreeMap<String, ValidatedRequiredFile>, QwenImage21ArtifactError> {
-    let mut opened_files = BTreeMap::new();
-    for file_name in file_names {
-        opened_files.insert(
-            file_name.to_owned(),
-            open_required(model_directory, file_name)?,
-        );
-    }
-    Ok(opened_files)
+    open_named_image_files(model_directory, file_names)
+        .map_err(|file_name| QwenImage21ArtifactError::ArtifactFile { file_name })
 }
 
 /// Opens every document the validator reads later: the model index, the component configs and

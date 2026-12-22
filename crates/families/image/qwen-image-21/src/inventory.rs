@@ -9,6 +9,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use ::safetensors::Dtype;
 
 use artifact_validation::{RawSafetensorsInventory, RawSafetensorsTensorDescriptor};
+use image_generation::image_tensor_inventory::{
+    ExactTensorNameMismatch, ImageTensorDescriptor, verify_exact_tensor_names,
+};
 
 use super::artifact::QwenImage21ArtifactError;
 use super::configuration::{
@@ -20,40 +23,7 @@ use super::tensor_profiles::{
 };
 
 /// One exact physical tensor source interval retained for native loading.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct QwenImage21TensorDescriptor {
-    source_file_name: String,
-    tensor_name: String,
-    dtype: Dtype,
-    shape: Vec<usize>,
-    data_start_offset_bytes: u64,
-    data_end_offset_bytes: u64,
-    payload_bytes: u64,
-}
-
-impl QwenImage21TensorDescriptor {
-    pub fn source_file_name(&self) -> &str {
-        &self.source_file_name
-    }
-    pub fn tensor_name(&self) -> &str {
-        &self.tensor_name
-    }
-    pub const fn dtype(&self) -> Dtype {
-        self.dtype
-    }
-    pub fn shape(&self) -> &[usize] {
-        &self.shape
-    }
-    pub const fn data_start_offset_bytes(&self) -> u64 {
-        self.data_start_offset_bytes
-    }
-    pub const fn data_end_offset_bytes(&self) -> u64 {
-        self.data_end_offset_bytes
-    }
-    pub const fn payload_bytes(&self) -> u64 {
-        self.payload_bytes
-    }
-}
+pub type QwenImage21TensorDescriptor = ImageTensorDescriptor;
 
 /// Validated physical inventory of one weight component.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -106,24 +76,22 @@ fn validate_component(
         .iter()
         .map(|descriptor| descriptor.tensor_name.as_str())
         .collect::<BTreeSet<_>>();
-    if let Some(missing_name) = expected_by_name
-        .keys()
-        .find(|name| !actual_names.contains(*name))
-    {
-        return Err(QwenImage21ArtifactError::MissingTensor {
-            component,
-            tensor_name: String::from(*missing_name),
-        });
-    }
-    if let Some(extra_name) = actual_names
-        .iter()
-        .find(|name| !expected_by_name.contains_key(**name))
-    {
-        return Err(QwenImage21ArtifactError::UnsupportedTensor {
-            component,
-            tensor_name: String::from(*extra_name),
-        });
-    }
+    verify_exact_tensor_names(&actual_names, expected_by_name.keys().copied()).map_err(
+        |mismatch| match mismatch {
+            ExactTensorNameMismatch::MissingTensor(tensor_name) => {
+                QwenImage21ArtifactError::MissingTensor {
+                    component,
+                    tensor_name,
+                }
+            }
+            ExactTensorNameMismatch::UnsupportedTensor(tensor_name) => {
+                QwenImage21ArtifactError::UnsupportedTensor {
+                    component,
+                    tensor_name,
+                }
+            }
+        },
+    )?;
     let descriptors = inventory
         .tensor_descriptors
         .into_iter()
@@ -196,13 +164,7 @@ fn validated_tensor_descriptor(
             tensor_name: descriptor.tensor_name,
         });
     }
-    Ok(QwenImage21TensorDescriptor {
-        source_file_name: file_name.to_owned(),
-        tensor_name: descriptor.tensor_name,
-        dtype: descriptor.dtype,
-        shape: descriptor.shape,
-        data_start_offset_bytes: descriptor.data_start_offset_bytes,
-        data_end_offset_bytes: descriptor.data_end_offset_bytes,
-        payload_bytes: descriptor.tensor_payload_bytes,
-    })
+    Ok(QwenImage21TensorDescriptor::from_raw_descriptor(
+        file_name, descriptor,
+    ))
 }

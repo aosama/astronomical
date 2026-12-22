@@ -4,7 +4,6 @@
 //! identities, geometry, safetensors inventory, and license provenance without claiming that an
 //! engine can execute them.
 
-use std::collections::BTreeSet;
 use std::path::Path;
 
 use model_discovery::ModelFamily;
@@ -12,15 +11,16 @@ use model_discovery::ModelFamily;
 use thiserror::Error;
 
 use crate::qwen_image_21_documents::{
-    ComponentSafetensorsIndex, PipelineClass, PipelineIndex, QwenImage21TextEncoderGeometry,
-    QwenImage21TransformerGeometry, QwenImage21VaeGeometry,
+    PipelineIndex, QwenImage21TextEncoderGeometry, QwenImage21TransformerGeometry,
+    QwenImage21VaeGeometry,
 };
 use model_discovery::bounded_artifact_file;
 use model_discovery::model_card_front_matter::has_front_matter_value;
 use model_discovery::{
-    FlowMatchSchedulerProfile, ImageDirectoryEvidence, ImageGenerationCapabilities, ModelLicense,
-    is_reviewed_flow_match_scheduler, is_safe_safetensors_path, nonempty_file_size,
-    pipeline_provenance, safetensors_payload_size,
+    FlowMatchSchedulerProfile, ImageDirectoryEvidence, ImageGenerationCapabilities,
+    IndexedSafetensorsMeasurementError, ModelLicense, classifies_pipeline_index_with,
+    is_reviewed_flow_match_scheduler, measure_indexed_safetensors_component_bytes,
+    pipeline_provenance, require_bounded_nonempty_sidecars,
 };
 
 const CANONICAL_MODEL_ID: &str = "Qwen-Image-2.1-MLX-4bit";
@@ -91,12 +91,11 @@ pub enum QwenImage21DirectoryVerificationError {
 
 /// Reports whether a Diffusers pipeline index names the reviewed Qwen-Image-2.1 package.
 pub fn classifies_pipeline_index(pipeline_index_bytes: &[u8]) -> Result<bool, serde_json::Error> {
-    let pipeline_class: PipelineClass = serde_json::from_slice(pipeline_index_bytes)?;
-    if pipeline_class.class_name.as_deref() != Some(PIPELINE_CLASS_NAME) {
-        return Ok(false);
-    }
-    let pipeline_index: PipelineIndex = serde_json::from_slice(pipeline_index_bytes)?;
-    Ok(is_reviewed_pipeline(&pipeline_index))
+    classifies_pipeline_index_with(
+        pipeline_index_bytes,
+        PIPELINE_CLASS_NAME,
+        is_reviewed_pipeline,
+    )
 }
 
 /// Verifies one selected pipeline package without treating nested component configs as models.
@@ -274,16 +273,14 @@ fn validate_scheduler_geometry(
 fn validate_processor_files(
     model_directory: &Path,
 ) -> Result<(), QwenImage21DirectoryVerificationError> {
-    for processor_file in REQUIRED_PROCESSOR_FILES {
-        bounded_artifact_file::read_bounded_nonempty_file(
-            &model_directory.join(processor_file),
-            MAXIMUM_SIDECAR_BYTES,
-        )
-        .map_err(|_| {
-            QwenImage21DirectoryVerificationError::MissingOrInvalidProcessorFile { processor_file }
-        })?;
-    }
-    Ok(())
+    require_bounded_nonempty_sidecars(
+        model_directory,
+        &REQUIRED_PROCESSOR_FILES,
+        MAXIMUM_SIDECAR_BYTES,
+    )
+    .map_err(|processor_file| {
+        QwenImage21DirectoryVerificationError::MissingOrInvalidProcessorFile { processor_file }
+    })
 }
 
 fn validate_license_provenance(
@@ -324,69 +321,25 @@ fn measure_component_weight_bytes(
     component_directory: &str,
     component_error_name: &'static str,
 ) -> Result<u64, QwenImage21DirectoryVerificationError> {
-    let component_path = model_directory.join(component_directory);
-    let index_path = component_path.join("model.safetensors.index.json");
-    let index: ComponentSafetensorsIndex =
-        bounded_artifact_file::read_json(&index_path, MAXIMUM_COMPONENT_INDEX_BYTES).map_err(
-            |_| QwenImage21DirectoryVerificationError::InvalidComponentWeightIndex {
-                component: component_error_name,
-            },
-        )?;
-    if index.metadata.total_size == 0 {
-        return Err(
+    measure_indexed_safetensors_component_bytes(
+        &model_directory.join(component_directory),
+        MAXIMUM_COMPONENT_INDEX_BYTES,
+    )
+    .map_err(|measurement_error| match measurement_error {
+        IndexedSafetensorsMeasurementError::InvalidWeightIndex => {
             QwenImage21DirectoryVerificationError::InvalidComponentWeightIndex {
                 component: component_error_name,
-            },
-        );
-    }
-    let mut shard_paths = BTreeSet::new();
-    for shard_path in index.weight_map.values() {
-        if !is_safe_safetensors_path(shard_path) {
-            return Err(
-                QwenImage21DirectoryVerificationError::InvalidComponentWeightIndex {
-                    component: component_error_name,
-                },
-            );
+            }
         }
-        shard_paths.insert(shard_path.as_str());
-    }
-    if shard_paths.is_empty() {
-        return Err(
-            QwenImage21DirectoryVerificationError::InvalidComponentWeightIndex {
-                component: component_error_name,
-            },
-        );
-    }
-
-    let mut component_file_size_bytes = 0_u64;
-    let mut component_payload_size_bytes = 0_u64;
-    for shard_path in shard_paths {
-        let shard_file_path = component_path.join(shard_path);
-        let shard_size_bytes = nonempty_file_size(&shard_file_path).ok_or(
+        IndexedSafetensorsMeasurementError::MissingOrInvalidWeightFile => {
             QwenImage21DirectoryVerificationError::MissingOrInvalidWeightFile {
                 component: component_error_name,
-            },
-        )?;
-        let payload_size_bytes = safetensors_payload_size(&shard_file_path).ok_or(
-            QwenImage21DirectoryVerificationError::InvalidComponentWeightIndex {
-                component: component_error_name,
-            },
-        )?;
-        component_file_size_bytes = component_file_size_bytes
-            .checked_add(shard_size_bytes)
-            .ok_or(QwenImage21DirectoryVerificationError::ModelSizeOverflow)?;
-        component_payload_size_bytes = component_payload_size_bytes
-            .checked_add(payload_size_bytes)
-            .ok_or(QwenImage21DirectoryVerificationError::ModelSizeOverflow)?;
-    }
-    if component_payload_size_bytes != index.metadata.total_size {
-        return Err(
-            QwenImage21DirectoryVerificationError::InvalidComponentWeightIndex {
-                component: component_error_name,
-            },
-        );
-    }
-    Ok(component_file_size_bytes)
+            }
+        }
+        IndexedSafetensorsMeasurementError::SizeOverflow => {
+            QwenImage21DirectoryVerificationError::ModelSizeOverflow
+        }
+    })
 }
 
 /// The Qwen-Image-2.1 image family.

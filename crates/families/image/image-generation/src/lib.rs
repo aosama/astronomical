@@ -13,6 +13,10 @@
 //! which the build rejects, so every name stays unique across the crates;
 //! that is also why `qwen-image-21` keeps its modules private.
 
+pub mod image_artifact_files;
+
+pub mod image_artifact_provenance;
+
 pub mod image_engine_shell;
 
 pub mod image_family_construction;
@@ -21,6 +25,8 @@ pub mod image_family_construction;
 pub mod image_engine_shell_test_support;
 
 pub mod image_generation_engine;
+
+pub mod image_tensor_inventory;
 
 pub use image_generation_engine::{
     ImageGenerationEngine, ImageGenerationEngineStep, ImageGenerationUnavailableEngine,

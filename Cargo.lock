@@ -1315,10 +1315,13 @@ dependencies = [
 name = "image-generation"
 version = "0.2.173"
 dependencies = [
+ "artifact-validation",
  "ipc-protocol",
  "memory-policy",
  "model-discovery",
  "model-primitives",
+ "safetensors",
+ "tempfile",
 ]
 
 [[package]]

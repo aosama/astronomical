@@ -2,16 +2,19 @@
 //! shard holds each stored tensor, and the quantization every packed
 //! projection uses.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
+use image_generation::image_artifact_files::{
+    ShardMapValidationError, collect_unique_safe_shard_names,
+};
 use memory_policy::strict_json::DuplicateAwareJsonValue;
 use model_primitives::affine_quantization_scheme::{
     AFFINE_QUANTIZATION_BITS, AFFINE_QUANTIZATION_GROUP_SIZE,
 };
 
-use super::super::artifact::{Flux2KleinArtifactError, is_safe_weight_shard_path};
+use super::super::artifact::Flux2KleinArtifactError;
 
 /// Unknown fields are ignored, as discovery ignores them, so a newer mflux that
 /// records more metadata stays both discoverable and servable. The fields
@@ -56,21 +59,18 @@ impl Mlx4BitShardIndex {
                 file_name: index_file_name.to_owned(),
             });
         }
-        let mut shard_file_names = BTreeSet::new();
-        for shard_file_name in document.weight_map.values() {
-            if !is_safe_weight_shard_path(shard_file_name) {
-                return Err(Flux2KleinArtifactError::UnsupportedShardName {
-                    shard_file_name: shard_file_name.clone(),
-                });
-            }
-            shard_file_names.insert(shard_file_name.clone());
-        }
-        if shard_file_names.is_empty() {
-            return Err(malformed_index());
-        }
+        let shard_file_names =
+            collect_unique_safe_shard_names(&document.weight_map).map_err(|validation_error| {
+                match validation_error {
+                    ShardMapValidationError::UnsafeShardPath(shard_file_name) => {
+                        Flux2KleinArtifactError::UnsupportedShardName { shard_file_name }
+                    }
+                    ShardMapValidationError::EmptyWeightMap => malformed_index(),
+                }
+            })?;
         Ok(Self {
             weight_map: document.weight_map,
-            shard_file_names: shard_file_names.into_iter().collect(),
+            shard_file_names,
         })
     }
 }

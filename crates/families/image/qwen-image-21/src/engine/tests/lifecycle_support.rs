@@ -8,15 +8,13 @@ use crate::{
     QwenImage21Rendered, qwen_image_21_image_generation_capabilities,
 };
 use image_generation::image_engine_shell::ImageEngineComponents;
+use image_generation::image_engine_shell_test_support::{
+    ScriptedImageComponentCore, scripted_image_command,
+};
 pub(super) use image_generation::image_engine_shell_test_support::{
     assert_final_cleanup_memory, cloned_events,
 };
-use image_generation::image_engine_shell_test_support::{
-    finalize_event, record_lifecycle_event, scripted_post_cleanup_memory,
-};
-use ipc_protocol::{
-    ImageGenerationCapabilities, ImageGenerationCommand, ImageGenerationSettings, RequestId,
-};
+use ipc_protocol::{ImageGenerationCommand, RequestId};
 use memory_policy::telemetry::MlxMemoryTelemetry;
 use model_primitives::performance_attribution::PerformanceAttributionOutcome;
 
@@ -28,16 +26,7 @@ pub(super) fn fake_engine(
     lifecycle_events: Arc<Mutex<Vec<String>>>,
     failing_boundary: Option<&str>,
 ) -> QwenImage21ImageEngine {
-    QwenImage21ImageEngine::from_components(
-        QWEN_IMAGE_21_OFFICIAL_MODEL_ID,
-        Box::new(FakeComponents {
-            lifecycle_events,
-            failing_boundary: failing_boundary.map(str::to_owned),
-            advances: Vec::new(),
-            next_advance_index: 0,
-            post_cleanup_memory_telemetry: None,
-        }),
-    )
+    build_scripted_qwen_engine(lifecycle_events, failing_boundary, Vec::new())
 }
 
 /// A fake whose render boundaries are injected, mirroring how a scripted session reports.
@@ -45,31 +34,40 @@ pub(super) fn scripted_advances_engine(
     lifecycle_events: Arc<Mutex<Vec<String>>>,
     advances: Vec<Result<QwenImage21RenderAdvance, String>>,
 ) -> QwenImage21ImageEngine {
+    build_scripted_qwen_engine(lifecycle_events, None, advances)
+}
+
+fn build_scripted_qwen_engine(
+    lifecycle_events: Arc<Mutex<Vec<String>>>,
+    failing_boundary: Option<&str>,
+    advances: Vec<Result<QwenImage21RenderAdvance, String>>,
+) -> QwenImage21ImageEngine {
     QwenImage21ImageEngine::from_components(
         QWEN_IMAGE_21_OFFICIAL_MODEL_ID,
         Box::new(FakeComponents {
-            lifecycle_events,
-            failing_boundary: None,
+            core: ScriptedImageComponentCore::new(
+                QWEN_IMAGE_21_OFFICIAL_MODEL_ID,
+                SCRIPTED_REVISION,
+                qwen_image_21_image_generation_capabilities(),
+                400_000_000,
+                lifecycle_events,
+                failing_boundary,
+            ),
             advances,
             next_advance_index: 0,
-            post_cleanup_memory_telemetry: None,
         }),
     )
 }
 
 pub(super) fn valid_command(request_id: u64, seed: u64) -> ImageGenerationCommand {
-    ImageGenerationCommand {
-        request_id: RequestId::new(request_id),
-        model: QWEN_IMAGE_21_OFFICIAL_MODEL_ID.to_owned(),
-        prompt: "Romeo and Juliet".to_owned(),
-        settings: ImageGenerationSettings {
-            width_pixels: 1_024,
-            height_pixels: 1_024,
-            steps: 6,
-            guidance_thousandths: 1_000,
-            seed,
-        },
-    }
+    scripted_image_command(
+        request_id,
+        QWEN_IMAGE_21_OFFICIAL_MODEL_ID,
+        1_024,
+        1_024,
+        6,
+        seed,
+    )
 }
 
 /// The boundary sequence one six-step fake render reports.
@@ -100,22 +98,14 @@ pub(super) fn scripted_rendered() -> QwenImage21Rendered {
 }
 
 struct FakeComponents {
-    lifecycle_events: Arc<Mutex<Vec<String>>>,
-    failing_boundary: Option<String>,
+    core: ScriptedImageComponentCore,
     advances: Vec<Result<QwenImage21RenderAdvance, String>>,
     next_advance_index: usize,
-    post_cleanup_memory_telemetry: Option<MlxMemoryTelemetry>,
 }
 
 impl ImageEngineComponents for FakeComponents {
     fn load(&mut self) -> Result<QwenImage21ComponentLoad, String> {
-        self.record("load")?;
-        Ok(QwenImage21ComponentLoad::new(
-            QWEN_IMAGE_21_OFFICIAL_MODEL_ID,
-            SCRIPTED_REVISION,
-            image_capabilities(),
-            400_000_000,
-        ))
+        self.core.load()
     }
 
     fn finalize_request(
@@ -124,13 +114,12 @@ impl ImageEngineComponents for FakeComponents {
         encoded_bytes: Option<u64>,
         failure_description: Option<&str>,
     ) -> Result<(), String> {
-        self.record(&finalize_event(outcome, encoded_bytes, failure_description))?;
-        self.post_cleanup_memory_telemetry = Some(scripted_post_cleanup_memory());
-        Ok(())
+        self.core
+            .finalize_request(outcome, encoded_bytes, failure_description)
     }
 
     fn take_post_cleanup_memory_telemetry(&mut self) -> Option<MlxMemoryTelemetry> {
-        self.post_cleanup_memory_telemetry.take()
+        self.core.take_post_cleanup_memory_telemetry()
     }
 }
 
@@ -140,7 +129,7 @@ impl QwenImage21EngineComponents for FakeComponents {
         request_id: RequestId,
         request: QwenImage21EngineRequest,
     ) -> Result<(), String> {
-        self.record(&format!(
+        self.core.record(&format!(
             "start:{}:{}x{}:{}:{}",
             request_id.value(),
             request.width_pixels,
@@ -149,7 +138,7 @@ impl QwenImage21EngineComponents for FakeComponents {
             request.seed
         ))?;
         self.next_advance_index = 0;
-        self.post_cleanup_memory_telemetry = None;
+        self.core.reset_post_cleanup_memory();
         Ok(())
     }
 
@@ -159,7 +148,7 @@ impl QwenImage21EngineComponents for FakeComponents {
         } else {
             format!("advance:{}", self.next_advance_index)
         };
-        self.record(&boundary_name)?;
+        self.core.record(&boundary_name)?;
         let advance = self
             .advances
             .get(self.next_advance_index)
@@ -168,18 +157,4 @@ impl QwenImage21EngineComponents for FakeComponents {
         self.next_advance_index += 1;
         advance
     }
-}
-
-impl FakeComponents {
-    fn record(&self, event: &str) -> Result<(), String> {
-        record_lifecycle_event(
-            &self.lifecycle_events,
-            self.failing_boundary.as_deref(),
-            event,
-        )
-    }
-}
-
-fn image_capabilities() -> ImageGenerationCapabilities {
-    qwen_image_21_image_generation_capabilities()
 }

@@ -14,12 +14,8 @@ use image_generation::{
 use model_primitives::FamilyEngineSettings;
 #[cfg(feature = "direct-mlx")]
 use qwen_image_21_discovery::verify_qwen_image_21_model_directory;
-use std::time::Instant;
 
-use ipc_protocol::{
-    ImageGenerationCommand, ImageGenerationFailureReason, ImageGenerationPhase,
-    ImageGenerationResultMetadata, RequestId,
-};
+use ipc_protocol::{ImageGenerationCommand, ImageGenerationFailureReason, ImageGenerationPhase};
 
 #[cfg(feature = "direct-mlx")]
 use crate::QWEN_IMAGE_21_OFFICIAL_MODEL_ID;
@@ -30,7 +26,7 @@ use crate::{
     render_contract::QwenImage21RenderAdvance,
 };
 use image_generation::ImageGenerationEngineStep;
-use image_generation::image_engine_shell::{ActiveImageRequest, ImageEngineShell, ImageFamily};
+use image_generation::image_engine_shell::{ImageEngineShell, ImageFamily, ImageRequestEnvelope};
 
 /// Official Qwen-Image-2.1 engine composed behind the architecture-neutral worker contract.
 pub type QwenImage21ImageEngine = ImageEngineShell<QwenImage21ImageFamily>;
@@ -100,14 +96,14 @@ impl ImageFamily for QwenImage21ImageFamily {
                 "Qwen-Image-2.1 could not prepare the image request",
             ));
         }
-        Ok(QwenImage21ActiveRequest {
-            request_id: generation_command.request_id,
-            width_pixels: generation_command.settings.width_pixels,
-            height_pixels: generation_command.settings.height_pixels,
-            steps: generation_command.settings.steps,
-            seed: generation_command.settings.seed,
-            started_at: Instant::now(),
-        })
+        Ok(ImageRequestEnvelope::new(
+            generation_command.request_id,
+            generation_command.settings.width_pixels,
+            generation_command.settings.height_pixels,
+            generation_command.settings.steps,
+            QWEN_IMAGE_21_GUIDANCE_THOUSANDTHS,
+            generation_command.settings.seed,
+        ))
     }
 
     /// The render session owns the fine-grained phase; each boundary it
@@ -161,36 +157,4 @@ impl ImageFamily for QwenImage21ImageFamily {
     }
 }
 
-pub struct QwenImage21ActiveRequest {
-    request_id: RequestId,
-    width_pixels: u32,
-    height_pixels: u32,
-    steps: u16,
-    seed: u64,
-    started_at: Instant,
-}
-
-impl ActiveImageRequest for QwenImage21ActiveRequest {
-    fn request_id(&self) -> RequestId {
-        self.request_id
-    }
-
-    fn started_at(&self) -> Instant {
-        self.started_at
-    }
-
-    fn total_steps(&self) -> u16 {
-        self.steps
-    }
-
-    fn result_metadata(&self, elapsed_millis: u64) -> ImageGenerationResultMetadata {
-        ImageGenerationResultMetadata {
-            width_pixels: self.width_pixels,
-            height_pixels: self.height_pixels,
-            steps: self.steps,
-            guidance_thousandths: QWEN_IMAGE_21_GUIDANCE_THOUSANDTHS,
-            seed: self.seed,
-            elapsed_millis,
-        }
-    }
-}
+pub type QwenImage21ActiveRequest = ImageRequestEnvelope;

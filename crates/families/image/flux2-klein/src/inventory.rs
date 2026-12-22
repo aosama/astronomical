@@ -1,10 +1,14 @@
 //! Transformer, text encoder and VAE inventory contracts with retained source intervals.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Deref;
 
 use ::safetensors::Dtype;
 
 use artifact_validation::{RawSafetensorsInventory, RawSafetensorsTensorDescriptor};
+use image_generation::image_tensor_inventory::{
+    ExactTensorNameMismatch, ImageTensorDescriptor, verify_exact_tensor_names,
+};
 
 use super::{Flux2KleinArtifactError, Flux2KleinTransformerConfig};
 
@@ -16,42 +20,20 @@ use super::{Flux2KleinArtifactError, Flux2KleinTransformerConfig};
 /// `[out, in]` shape, the payload the engine keeps resident (see
 /// `mlx_4bit_build::tensor_profile`), and the interval of the packed `weight`.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Flux2KleinTensorDescriptor {
-    source_file_name: String,
-    tensor_name: String,
-    dtype: Dtype,
-    shape: Vec<usize>,
-    data_start_offset_bytes: u64,
-    data_end_offset_bytes: u64,
-    payload_bytes: u64,
-}
+pub struct Flux2KleinTensorDescriptor(ImageTensorDescriptor);
 
 impl Flux2KleinTensorDescriptor {
-    pub fn source_file_name(&self) -> &str {
-        &self.source_file_name
-    }
-    pub fn tensor_name(&self) -> &str {
-        &self.tensor_name
-    }
-    pub const fn dtype(&self) -> Dtype {
-        self.dtype
-    }
-    pub fn shape(&self) -> &[usize] {
-        &self.shape
-    }
-    pub const fn data_start_offset_bytes(&self) -> u64 {
-        self.data_start_offset_bytes
-    }
-    pub const fn data_end_offset_bytes(&self) -> u64 {
-        self.data_end_offset_bytes
-    }
-    pub const fn payload_bytes(&self) -> u64 {
-        self.payload_bytes
-    }
-
     /// Identifies tensors retained by the production decoder rather than sibling VAE owners.
     pub fn is_owned_by_vae_decoder(&self) -> bool {
         vae_decoder_owns_tensor(self.tensor_name())
+    }
+}
+
+impl Deref for Flux2KleinTensorDescriptor {
+    type Target = ImageTensorDescriptor;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
     }
 }
 
@@ -227,25 +209,22 @@ fn validate_exact_names(
     expected_names: &BTreeSet<String>,
     component: &'static str,
 ) -> Result<(), Flux2KleinArtifactError> {
-    if let Some(missing_name) = expected_names
-        .iter()
-        .find(|name| !actual_names.contains(name.as_str()))
-    {
-        return Err(Flux2KleinArtifactError::MissingTensor {
-            component,
-            tensor_name: missing_name.clone(),
-        });
-    }
-    if let Some(extra_name) = actual_names
-        .iter()
-        .find(|name| !expected_names.contains(**name))
-    {
-        return Err(Flux2KleinArtifactError::UnsupportedTensor {
-            component,
-            tensor_name: (*extra_name).to_owned(),
-        });
-    }
-    Ok(())
+    verify_exact_tensor_names(actual_names, expected_names.iter().map(String::as_str)).map_err(
+        |mismatch| match mismatch {
+            ExactTensorNameMismatch::MissingTensor(tensor_name) => {
+                Flux2KleinArtifactError::MissingTensor {
+                    component,
+                    tensor_name,
+                }
+            }
+            ExactTensorNameMismatch::UnsupportedTensor(tensor_name) => {
+                Flux2KleinArtifactError::UnsupportedTensor {
+                    component,
+                    tensor_name,
+                }
+            }
+        },
+    )
 }
 
 pub(super) fn transformer_tensor_names(
@@ -388,13 +367,7 @@ pub(super) fn public_descriptor(
     file_name: &str,
     tensor: RawSafetensorsTensorDescriptor,
 ) -> Flux2KleinTensorDescriptor {
-    Flux2KleinTensorDescriptor {
-        source_file_name: file_name.to_owned(),
-        tensor_name: tensor.tensor_name,
-        dtype: tensor.dtype,
-        shape: tensor.shape,
-        data_start_offset_bytes: tensor.data_start_offset_bytes,
-        data_end_offset_bytes: tensor.data_end_offset_bytes,
-        payload_bytes: tensor.tensor_payload_bytes,
-    }
+    Flux2KleinTensorDescriptor(ImageTensorDescriptor::from_raw_descriptor(
+        file_name, tensor,
+    ))
 }

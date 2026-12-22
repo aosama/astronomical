@@ -128,3 +128,99 @@ fn should_read_the_pipeline_revision_hugging_face_recorded_or_report_none() {
         ))
     );
 }
+
+#[derive(serde::Deserialize)]
+struct SamplePipelineIndex {
+    #[serde(rename = "_class_name")]
+    class_name: String,
+    is_reviewed: bool,
+}
+
+fn is_reviewed_sample_pipeline(index: &SamplePipelineIndex) -> bool {
+    index.class_name == "SamplePipeline" && index.is_reviewed
+}
+
+#[test]
+fn should_classify_pipeline_indexes_only_when_class_and_predicate_match() {
+    assert!(
+        !classifies_pipeline_index_with::<SamplePipelineIndex>(
+            br#"{"_class_name":"OtherPipeline"}"#,
+            "SamplePipeline",
+            is_reviewed_sample_pipeline,
+        )
+        .unwrap()
+    );
+    assert!(
+        !classifies_pipeline_index_with::<SamplePipelineIndex>(
+            br#"{"_class_name":"SamplePipeline","is_reviewed":false}"#,
+            "SamplePipeline",
+            is_reviewed_sample_pipeline,
+        )
+        .unwrap()
+    );
+    assert!(
+        classifies_pipeline_index_with::<SamplePipelineIndex>(
+            br#"{"_class_name":"SamplePipeline","is_reviewed":true}"#,
+            "SamplePipeline",
+            is_reviewed_sample_pipeline,
+        )
+        .unwrap()
+    );
+}
+
+#[test]
+fn should_verify_bounded_sidecars_and_indexed_safetensors_components() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let component_dir = sandbox.path().join("text_encoder");
+    fs::create_dir_all(&component_dir).unwrap();
+    fs::write(component_dir.join("config.json"), b"{}").unwrap();
+    assert_eq!(
+        require_bounded_nonempty_sidecars(
+            sandbox.path(),
+            &["text_encoder/config.json", "tokenizer/vocab.json"],
+            1_024
+        ),
+        Err("tokenizer/vocab.json")
+    );
+
+    write_safetensors(&component_dir.join("part-1.safetensors"), 16, 24);
+    fs::write(
+        component_dir.join("model.safetensors.index.json"),
+        r#"{"metadata":{"total_size":24},"weight_map":{"w":"part-1.safetensors"}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        measure_indexed_safetensors_component_bytes(&component_dir, 4096),
+        Ok(8 + 16 + 24)
+    );
+
+    fs::write(
+        component_dir.join("model.safetensors.index.json"),
+        r#"{"metadata":{"total_size":99},"weight_map":{"w":"part-1.safetensors"}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        measure_indexed_safetensors_component_bytes(&component_dir, 4096),
+        Err(IndexedSafetensorsMeasurementError::InvalidWeightIndex)
+    );
+
+    fs::write(
+        component_dir.join("model.safetensors.index.json"),
+        r#"{"metadata":{"total_size":24},"weight_map":{"w":"missing-part.safetensors"}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        measure_indexed_safetensors_component_bytes(&component_dir, 4096),
+        Err(IndexedSafetensorsMeasurementError::MissingOrInvalidWeightFile)
+    );
+
+    fs::write(
+        component_dir.join("model.safetensors.index.json"),
+        r#"{"metadata":{"total_size":24},"weight_map":{}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        measure_indexed_safetensors_component_bytes(&component_dir, 4096),
+        Err(IndexedSafetensorsMeasurementError::InvalidWeightIndex)
+    );
+}
