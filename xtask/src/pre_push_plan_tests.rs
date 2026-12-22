@@ -12,10 +12,11 @@ fn should_skip_heavy_pre_push_checks_for_static_and_speed_ledger_pushes() {
     assert_eq!(ledger_plan, PrePushPlan::skip_all("static-only-changes"));
 }
 
-/// Boundary: non-static pushes without `.rs` changes skip CRAP/duplication but
-/// still run `cargo verify`; any `.rs` file runs every check.
+/// Boundary: non-static pushes without code-shape inputs skip CRAP/duplication
+/// while keeping `cargo verify`; Rust, Swift, TypeScript, and baseline edits
+/// run every check.
 #[test]
-fn should_skip_only_code_shape_when_no_rust_source_changed_and_run_all_on_rust_edits() {
+fn should_skip_only_code_shape_when_no_ratchet_inputs_changed_and_run_all_on_source_edits() {
     let version_bump_plan = plan_for_changed_paths(&[
         "Cargo.toml".to_owned(),
         "Cargo.lock".to_owned(),
@@ -23,20 +24,29 @@ fn should_skip_only_code_shape_when_no_rust_source_changed_and_run_all_on_rust_e
     ]);
     assert_eq!(
         version_bump_plan,
-        PrePushPlan::cargo_verify_only("no-rust-source-changes")
+        PrePushPlan::cargo_verify_only("no-code-shape-source-changes")
     );
 
     let catalog_plan = plan_for_changed_paths(&["registry/download_catalog.json".to_owned()]);
     assert_eq!(
         catalog_plan,
-        PrePushPlan::cargo_verify_only("no-rust-source-changes")
+        PrePushPlan::cargo_verify_only("no-code-shape-source-changes")
     );
 
-    let rust_edit_plan = plan_for_changed_paths(&[
-        "README.md".to_owned(),
-        "xtask/src/pre_push_plan.rs".to_owned(),
-    ]);
-    assert_eq!(rust_edit_plan, PrePushPlan::run_all());
+    for code_shape_path in [
+        "xtask/src/pre_push_plan.rs",
+        "apps/thin-talk/Sources/ThinTalkCanvas/SessionBridgeOperation.swift",
+        "apps/thin-talk/web/src/ChatController.ts",
+        "duplication-baseline.json",
+    ] {
+        let source_edit_plan =
+            plan_for_changed_paths(&["README.md".to_owned(), code_shape_path.to_owned()]);
+        assert_eq!(
+            source_edit_plan,
+            PrePushPlan::run_all(),
+            "{code_shape_path}"
+        );
+    }
 }
 
 /// Negative: an empty path list and malformed stdin lines fail closed, while

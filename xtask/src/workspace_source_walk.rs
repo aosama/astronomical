@@ -10,9 +10,16 @@ use std::path::Path;
 /// The top-level folders whose files the workspace authors.
 pub(crate) const AUTHORED_ROOT_DIRECTORIES: [&str; 4] = ["crates", "apps", "verification", "xtask"];
 
-/// Folders never descended into: build output, and vendored or pinned code
-/// this repository does not author.
-const SKIPPED_DIRECTORY_NAMES: [&str; 2] = ["target", "third-party"];
+/// Folders never descended into: build output, package-manager checkouts, and
+/// vendored or bundled assets this repository does not author by hand.
+const SKIPPED_DIRECTORY_NAMES: [&str; 6] = [
+    "target",
+    "third-party",
+    "node_modules",
+    ".build",
+    "vendor",
+    "dist",
+];
 
 /// Whether the walk should skip a directory with this name.
 pub(crate) fn is_skipped_directory_name(directory_name: &str) -> bool {
@@ -22,6 +29,24 @@ pub(crate) fn is_skipped_directory_name(directory_name: &str) -> bool {
 /// Whether a file name is a Rust source.
 pub(crate) fn is_rust_source_file_name(file_name: &str) -> bool {
     file_name.ends_with(".rs")
+}
+
+/// Whether a file name is a Swift source.
+pub(crate) fn is_swift_source_file_name(file_name: &str) -> bool {
+    file_name.ends_with(".swift")
+}
+
+/// Whether a file name is an authored TypeScript source (excluding ambient
+/// `.d.ts` declaration shims).
+pub(crate) fn is_typescript_source_file_name(file_name: &str) -> bool {
+    (file_name.ends_with(".ts") || file_name.ends_with(".tsx")) && !file_name.ends_with(".d.ts")
+}
+
+/// Whether `cargo xtask check-duplication` measures a file with this name.
+pub(crate) fn is_duplication_measured_file_name(file_name: &str) -> bool {
+    is_rust_source_file_name(file_name)
+        || is_swift_source_file_name(file_name)
+        || is_typescript_source_file_name(file_name)
 }
 
 /// Every file under the authored roots whose name `is_wanted_file_name`

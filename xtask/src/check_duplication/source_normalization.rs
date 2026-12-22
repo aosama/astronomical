@@ -1,6 +1,6 @@
-//! Turns a Rust source file into the code lines the duplication measure
-//! compares: blank lines and `//` comment lines dropped, whitespace trimmed,
-//! and model-family names masked.
+//! Turns a Rust, Swift, or TypeScript source file into the code lines the
+//! duplication measure compares: blank lines and `//` comment lines dropped,
+//! whitespace trimmed, and model-family names masked.
 //!
 //! Masking exists so two copies that differ only by the family they serve
 //! (`KevEngine` against `ClefEngine`, `KokoroSpeechFamily` against

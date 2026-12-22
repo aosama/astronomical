@@ -59,7 +59,14 @@ fn should_exempt_only_a_file_whose_first_line_says_it_is_generated() {
 #[test]
 fn should_check_staged_code_of_every_language_but_not_documentation() {
     for source_path in [
-        "a.rs", "b.py", "C.swift", "d.cpp", "e.metal", "f.tsx", "g.sh",
+        "a.rs",
+        "b.py",
+        "C.swift",
+        "d.cpp",
+        "e.metal",
+        "f.tsx",
+        "g.sh",
+        "apps/thin-talk/web/src/export.css",
     ] {
         assert!(is_staged_source_file_path(source_path), "{source_path}");
     }

@@ -3,8 +3,9 @@ use std::time::Duration;
 
 use crate::check_duplication::DuplicationInvocation;
 use crate::check_duplication::duplication_baseline::{
-    CorpusComparison, RepeatedLineCounts, has_grown_corpus, is_absent_at_ref_message,
-    judge_against_baseline, judge_committed_baseline, parse_baseline, render_baseline,
+    CommittedBaselineCounts, CorpusComparison, RepeatedLineCounts, has_grown_corpus,
+    is_absent_at_ref_message, judge_against_baseline, judge_committed_baseline, parse_baseline,
+    render_baseline,
 };
 use crate::check_duplication::progress::{is_progress_report_due, progress_line};
 use crate::check_duplication::repeated_blocks::{
@@ -12,11 +13,13 @@ use crate::check_duplication::repeated_blocks::{
     measure_repeated_blocks, substantial_block_starts,
 };
 use crate::check_duplication::report::{measurement_lines, verdict_line};
-use crate::check_duplication::source_classification::{area_of, is_production_source};
+use crate::check_duplication::source_classification::{
+    SourceLanguage, area_of, is_production_source, source_language_of,
+};
 use crate::check_duplication::source_normalization::{
     is_substantial_code_line, mask_family_names, normalize_code_lines,
 };
-use crate::workspace_source_walk::is_skipped_directory_name;
+use crate::workspace_source_walk::{is_duplication_measured_file_name, is_skipped_directory_name};
 
 /// Six distinct substantial lines: one repeated block when two files hold
 /// them in this order.
@@ -48,6 +51,10 @@ fn counts(production_repeated_lines: usize, test_repeated_lines: usize) -> Repea
     RepeatedLineCounts {
         production_repeated_lines,
         test_repeated_lines,
+        swift_production_repeated_lines: 0,
+        swift_test_repeated_lines: 0,
+        typescript_production_repeated_lines: 0,
+        typescript_test_repeated_lines: 0,
     }
 }
 
@@ -109,7 +116,7 @@ fn should_treat_a_twelve_character_line_as_short_and_thirteen_as_substantial() {
 }
 
 #[test]
-fn should_classify_production_and_test_sources() {
+fn should_classify_production_and_test_sources_across_rust_swift_and_typescript() {
     assert!(is_production_source(
         "crates/foundation/config/src/model_family.rs"
     ));
@@ -125,14 +132,71 @@ fn should_classify_production_and_test_sources() {
     assert!(is_production_source(
         "xtask/src/tests_inventory/selection.rs"
     ));
+    assert!(is_production_source(
+        "apps/thin-talk/Sources/ThinTalkCanvas/SessionBridgeOperation.swift"
+    ));
+    assert!(!is_production_source(
+        "apps/thin-talk/Tests/ThinTalkContractTests/SessionBridgeOperationContractTests.swift"
+    ));
+    assert!(!is_production_source(
+        "apps/astronomical-menu/Tests/AstronomicalMenuContractTests/Support/MenuTestDoubles.swift"
+    ));
+    assert!(is_production_source(
+        "apps/thin-talk/web/src/ui/PaneResizer.ts"
+    ));
+    assert!(!is_production_source(
+        "apps/thin-talk/web/test/support/fakeHost.ts"
+    ));
+    assert!(!is_production_source(
+        "apps/thin-talk/web/test/chatController.test.ts"
+    ));
 }
 
 #[test]
-fn should_skip_build_output_and_pinned_third_party_directories_only() {
-    assert!(is_skipped_directory_name("target"));
-    assert!(is_skipped_directory_name("third-party"));
+fn should_classify_source_languages_and_skip_ambient_declaration_files() {
+    assert_eq!(
+        source_language_of("crates/foundation/config/src/lib.rs"),
+        Some(SourceLanguage::Rust)
+    );
+    assert_eq!(
+        source_language_of("apps/thin-talk/Sources/ThinTalkCore/ChatTurn.swift"),
+        Some(SourceLanguage::Swift)
+    );
+    assert_eq!(
+        source_language_of("apps/thin-talk/web/src/ChatController.ts"),
+        Some(SourceLanguage::TypeScript)
+    );
+    assert_eq!(
+        source_language_of("apps/thin-talk/web/src/Widget.tsx"),
+        Some(SourceLanguage::TypeScript)
+    );
+    assert_eq!(
+        source_language_of("apps/thin-talk/web/src/vendor-globals.d.ts"),
+        None
+    );
+    assert!(!is_duplication_measured_file_name("vendor-globals.d.ts"));
+    assert!(is_duplication_measured_file_name("ChatController.ts"));
+    assert!(is_duplication_measured_file_name("ChatTurn.swift"));
+}
+
+#[test]
+fn should_skip_build_output_package_checkouts_and_vendored_directories_only() {
+    for skipped_directory in [
+        "target",
+        "third-party",
+        "node_modules",
+        ".build",
+        "vendor",
+        "dist",
+    ] {
+        assert!(
+            is_skipped_directory_name(skipped_directory),
+            "{skipped_directory}"
+        );
+    }
     assert!(!is_skipped_directory_name("disposable_target"));
     assert!(!is_skipped_directory_name("src"));
+    assert!(!is_skipped_directory_name("Sources"));
 }
 
 #[test]
@@ -281,9 +345,57 @@ fn should_keep_the_larger_direction_and_sort_pairs_largest_first() {
 
 #[test]
 fn should_parse_and_render_a_baseline_round_trip() {
-    let baseline_text = render_baseline(counts(14_912, 10_052));
+    let all_counts = RepeatedLineCounts {
+        production_repeated_lines: 5_102,
+        test_repeated_lines: 10_718,
+        swift_production_repeated_lines: 180,
+        swift_test_repeated_lines: 420,
+        typescript_production_repeated_lines: 96,
+        typescript_test_repeated_lines: 310,
+    };
+    let baseline_text = render_baseline(all_counts);
     assert!(baseline_text.ends_with("}\n"));
-    assert_eq!(parse_baseline(&baseline_text), Ok(counts(14_912, 10_052)));
+    assert_eq!(
+        parse_baseline(&baseline_text),
+        Ok(CommittedBaselineCounts::from(all_counts))
+    );
+}
+
+#[test]
+fn should_accept_a_legacy_two_field_baseline_while_rejecting_malformed_optional_fields() {
+    let legacy_baseline = "{\"production_repeated_lines\": 5102, \"test_repeated_lines\": 10718}";
+    let parsed_legacy = parse_baseline(legacy_baseline).expect("legacy baseline parses");
+    assert_eq!(parsed_legacy.production_repeated_lines, 5_102);
+    assert_eq!(parsed_legacy.test_repeated_lines, 10_718);
+    assert_eq!(parsed_legacy.swift_production_repeated_lines, None);
+    assert_eq!(parsed_legacy.typescript_production_repeated_lines, None);
+
+    let legacy_verdicts = judge_against_baseline(
+        parsed_legacy,
+        RepeatedLineCounts {
+            production_repeated_lines: 5_102,
+            test_repeated_lines: 10_718,
+            swift_production_repeated_lines: 200,
+            swift_test_repeated_lines: 400,
+            typescript_production_repeated_lines: 120,
+            typescript_test_repeated_lines: 300,
+        },
+    );
+    assert_eq!(legacy_verdicts.len(), 2);
+    assert!(!has_grown_corpus(&legacy_verdicts));
+
+    assert!(
+        parse_baseline(
+            "{\"production_repeated_lines\": 5, \"test_repeated_lines\": 5, \"swift_production_repeated_lines\": -1}"
+        )
+        .is_err()
+    );
+    assert!(
+        parse_baseline(
+            "{\"production_repeated_lines\": 5, \"test_repeated_lines\": 5, \"typescript_test_repeated_lines\": \"zero\"}"
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -292,18 +404,32 @@ fn should_refuse_a_baseline_with_a_missing_or_negative_count() {
     assert!(
         parse_baseline("{\"production_repeated_lines\": -1, \"test_repeated_lines\": 0}").is_err()
     );
+    assert!(parse_baseline("[]").is_err());
     assert!(parse_baseline("not json").is_err());
 }
 
 #[test]
 fn should_pass_a_held_or_lowered_count_and_fail_a_grown_one() {
-    let corpus_verdicts = judge_against_baseline(counts(100, 50), counts(100, 49));
+    let corpus_verdicts = judge_against_baseline(counts(100, 50).into(), counts(100, 49));
     assert_eq!(corpus_verdicts[0].comparison, CorpusComparison::Held);
     assert_eq!(corpus_verdicts[1].comparison, CorpusComparison::Lowered);
     assert!(!has_grown_corpus(&corpus_verdicts));
-    let grown_verdicts = judge_against_baseline(counts(100, 50), counts(101, 0));
+    let grown_verdicts = judge_against_baseline(counts(100, 50).into(), counts(101, 0));
     assert_eq!(grown_verdicts[0].comparison, CorpusComparison::Grown);
     assert!(has_grown_corpus(&grown_verdicts));
+
+    let swift_grown_verdicts = judge_against_baseline(
+        RepeatedLineCounts {
+            swift_production_repeated_lines: 40,
+            ..counts(100, 50)
+        }
+        .into(),
+        RepeatedLineCounts {
+            swift_production_repeated_lines: 46,
+            ..counts(100, 50)
+        },
+    );
+    assert!(has_grown_corpus(&swift_grown_verdicts));
 }
 
 #[test]
@@ -374,12 +500,12 @@ fn should_print_totals_and_at_most_the_requested_pairs() {
 
 #[test]
 fn should_name_the_remedy_for_a_grown_or_lowered_corpus_only() {
-    let corpus_verdicts = judge_against_baseline(counts(10, 10), counts(11, 9));
+    let corpus_verdicts = judge_against_baseline(counts(10, 10).into(), counts(11, 9));
     let grown_line = verdict_line(&corpus_verdicts[0], "HEAD");
     assert!(grown_line.starts_with("[check-duplication] verdict=grown corpus=production"));
     assert!(grown_line.contains("hint="));
     assert!(verdict_line(&corpus_verdicts[1], "HEAD").contains("--write"));
-    let held_verdicts = judge_against_baseline(counts(10, 10), counts(10, 10));
+    let held_verdicts = judge_against_baseline(counts(10, 10).into(), counts(10, 10));
     assert!(!verdict_line(&held_verdicts[0], "HEAD").contains("hint="));
 }
 

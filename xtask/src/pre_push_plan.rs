@@ -9,10 +9,11 @@
 //! - every file changed ahead of `origin/main` is static-only content or a
 //!   release-speed ledger (`registry/release_speed/`).
 //!
-//! When commits change non-static files without touching any `.rs` file (for
-//! example a version bump or catalog JSON update), code-shape ratchets are
-//! skipped while `cargo verify` still runs. Any ambiguity fails closed to
-//! running every check.
+//! When commits change non-static files without touching any code-shape ratchet
+//! input (`.rs`, `.swift`, `.ts`, `.tsx`, or the CRAP / duplication baseline
+//! files — for example a version bump or catalog JSON update), code-shape
+//! ratchets are skipped while `cargo verify` still runs. Any ambiguity fails
+//! closed to running every check.
 
 use std::collections::BTreeSet;
 use std::io::Read;
@@ -107,22 +108,36 @@ pub(crate) fn plan_for_changed_paths(changed_paths: &[String]) -> PrePushPlan {
         return PrePushPlan::run_all();
     }
     let mut all_static_or_ledger = true;
-    let mut touches_rust_source = false;
+    let mut touches_code_shape_input = false;
     for changed_path in changed_paths {
         if !is_pre_push_static_path(changed_path) {
             all_static_or_ledger = false;
         }
-        if changed_path.ends_with(".rs") {
-            touches_rust_source = true;
+        if is_code_shape_input_path(changed_path) {
+            touches_code_shape_input = true;
         }
     }
     if all_static_or_ledger {
         return PrePushPlan::skip_all("static-only-changes");
     }
-    if !touches_rust_source {
-        return PrePushPlan::cargo_verify_only("no-rust-source-changes");
+    if !touches_code_shape_input {
+        return PrePushPlan::cargo_verify_only("no-code-shape-source-changes");
     }
     PrePushPlan::run_all()
+}
+
+fn is_code_shape_input_path(changed_path: &str) -> bool {
+    changed_path.ends_with(".rs")
+        || changed_path.ends_with(".swift")
+        || changed_path.ends_with(".ts")
+        || changed_path.ends_with(".tsx")
+        || matches!(
+            changed_path,
+            "duplication-baseline.json"
+                | "crap-baseline.json"
+                | "crap-admissions.json"
+                | ".cargo-crap.toml"
+        )
 }
 
 fn is_pre_push_static_path(changed_path: &str) -> bool {

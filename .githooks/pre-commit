@@ -93,14 +93,15 @@ if git diff --cached --name-only | grep -Eq '\.rs$|^crap-baseline\.json$|^crap-a
     fi
 fi
 
-# Duplication ratchet (issue #2473): HARD FAIL, in the hooks and on the
+# Duplication ratchet (issues #2473, #3379): HARD FAIL, in the hooks and on the
 # config-contracts lane, like the complexity ratchet above.
 # `cargo xtask check-duplication` counts the code lines that sit in a block
-# of six or more lines repeated in another file, production and test code
-# apart, and fails when either count exceeds the baseline committed at HEAD. It needs no tool beyond xtask and
-# takes about three seconds, so it runs whenever Rust source or the baseline
-# is staged.
-if git diff --cached --name-only | grep -Eq '\.rs$|^duplication-baseline\.json$'; then
+# of six or more lines repeated in another file of the same language (Rust,
+# Swift, or TypeScript) and corpus (production or test), and fails when any
+# count exceeds the baseline committed at HEAD. It needs no tool beyond xtask
+# and takes about three seconds, so it runs whenever Rust, Swift, or TypeScript
+# source or the baseline is staged.
+if git diff --cached --name-only | grep -Eq '\.(rs|swift|tsx?)$|^duplication-baseline\.json$'; then
     printf '%s\n' "[pre-commit] status=start check=duplication-ratchet root=${REPOSITORY_ROOT}"
     duplication_started_epoch_seconds="$(date +%s)"
     if cargo run --quiet --manifest-path "${REPOSITORY_ROOT}/xtask/Cargo.toml" -p xtask -- check-duplication --top 5; then
