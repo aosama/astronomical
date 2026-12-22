@@ -264,12 +264,4 @@ fn is_symlink_metadata(path_metadata: std::fs::Metadata) -> bool {
     path_metadata.file_type().is_symlink()
 }
 
-fn write_text(file_path: &Path, file_text: &str) -> Result<(), String> {
-    match std::fs::write(file_path, file_text) {
-        Ok(()) => Ok(()),
-        Err(write_error) => Err(format!(
-            "could not write {}: {write_error}",
-            file_path.display()
-        )),
-    }
-}
+use crate::filesystem_helpers::write_text_file as write_text;

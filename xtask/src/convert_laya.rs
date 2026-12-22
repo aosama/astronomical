@@ -229,5 +229,5 @@ fn copy_tokenizer_files(
 }
 
 #[cfg(test)]
-#[path = "convert_laya_tests.rs"]
+#[path = "convert_laya/convert_laya_tests.rs"]
 mod tests;

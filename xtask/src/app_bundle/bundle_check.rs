@@ -124,20 +124,7 @@ pub(crate) fn application_group_problems(
     group_problems
 }
 
-fn read_plist_document(plist_path: &Path) -> Result<serde_json::Value, String> {
-    let plist_json_text = run_quiet_tool(
-        Command::new("plutil")
-            .args(["-convert", "json", "-o", "-"])
-            .arg(plist_path),
-    )?;
-    match serde_json::from_str(&plist_json_text) {
-        Ok(plist_document) => Ok(plist_document),
-        Err(parse_error) => Err(format!(
-            "{} did not convert to JSON: {parse_error}",
-            plist_path.display()
-        )),
-    }
-}
+use super::smoke_test::read_plist_document;
 
 /// Each process keeps one role for its whole life: the main app is a regular
 /// application and the agent an accessory. A main app marked `LSUIElement`

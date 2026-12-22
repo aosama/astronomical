@@ -261,5 +261,5 @@ fn scrubbed_json_bytes(document_bytes: &[u8], file_name: &str) -> Result<Vec<u8>
 }
 
 #[cfg(test)]
-#[path = "convert_kev_tests.rs"]
+#[path = "convert_kev/convert_kev_tests.rs"]
 mod tests;

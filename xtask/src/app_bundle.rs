@@ -32,43 +32,31 @@ mod thin_talk_pipeline;
 mod tool_command;
 
 #[cfg(test)]
-#[path = "app_bundle_link_tests.rs"]
 mod app_bundle_link_tests;
 #[cfg(test)]
-#[path = "app_bundle_tests.rs"]
 mod app_bundle_tests;
 #[cfg(test)]
-#[path = "app_daemon_identity_check_tests.rs"]
 mod app_daemon_identity_check_tests;
 #[cfg(test)]
 #[cfg(target_os = "macos")]
-#[path = "app_development_link_tests.rs"]
 mod app_development_link_tests;
 #[cfg(test)]
-#[path = "app_export_declaration_tests.rs"]
 mod app_export_declaration_tests;
 #[cfg(test)]
-#[path = "app_login_launch_check_tests.rs"]
 mod app_login_launch_check_tests;
 #[cfg(test)]
 // Every fixture here assembles a bundle with ditto, a macOS tool.
 #[cfg(target_os = "macos")]
-#[path = "app_package_fixture_tests.rs"]
 mod app_package_fixture_tests;
 #[cfg(test)]
-#[path = "app_package_group_tests.rs"]
 mod app_package_group_tests;
 #[cfg(test)]
-#[path = "app_package_tests.rs"]
 mod app_package_tests;
 #[cfg(test)]
-#[path = "app_package_two_process_tests.rs"]
 mod app_package_two_process_tests;
 #[cfg(test)]
-#[path = "app_running_instance_tests.rs"]
 mod app_running_instance_tests;
 #[cfg(test)]
-#[path = "app_thin_talk_tests.rs"]
 mod app_thin_talk_tests;
 
 pub use command::run;
