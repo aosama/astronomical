@@ -1,9 +1,10 @@
 //! The code-shape ratchet backstop contract: the Linux config-contracts lane
-//! must run the complexity ratchet (`xtask crap-baseline`) and the
-//! duplication ratchet (`xtask check-duplication`) against the base commit,
-//! from the provisioned xtask binary, with a SHA-verified cargo-crap, on
-//! every change that touches anything but content, documentation and the
-//! skill. The git hooks run both first, but
+//! must run the complexity ratchet (`xtask crap-baseline`), the duplication
+//! ratchet (`xtask check-duplication`) against the base commit, and the
+//! wiring-only `mod.rs` check (`xtask check-mod-wiring`), from the provisioned
+//! xtask binary, with a SHA-verified cargo-crap, on every change that touches
+//! anything but content, documentation and the skill. The git hooks run them
+//! first, but
 //! a checkout whose hooks path names a missing folder runs no hook at all and
 //! says nothing; six grown functions reached main that way on 2026-11-22.
 //! Without this contract the backstop could be dropped or commented out and
@@ -25,6 +26,7 @@ const INSTALL_ACTION: &str = "taiki-e/install-action";
 const CARGO_CRAP_TOOL_PREFIX: &str = "cargo-crap@";
 const COMPLEXITY_RATCHET_COMMAND: &str = "xtask crap-baseline --against HEAD^1";
 const DUPLICATION_RATCHET_COMMAND: &str = "xtask check-duplication --against HEAD^1";
+const MOD_WIRING_CHECK_COMMAND: &str = "xtask check-mod-wiring";
 /// The one condition the ratchets may carry: the classifier's verdict that
 /// the change can touch Rust. Any other condition could skip them on a
 /// change they must judge.
@@ -82,6 +84,7 @@ fn should_run_both_ratchets_against_the_base_commit_on_the_config_lane() {
     let ratchet_text = run_text_of(ratchet_step, RATCHET_STEP_NAME);
     assert!(runs_command(ratchet_text, COMPLEXITY_RATCHET_COMMAND));
     assert!(runs_command(ratchet_text, DUPLICATION_RATCHET_COMMAND));
+    assert!(runs_command(ratchet_text, MOD_WIRING_CHECK_COMMAND));
     assert!(
         position_of_step(&job_steps, PROVISION_XTASK_STEP_NAME)
             < position_of_step(&job_steps, RATCHET_STEP_NAME),

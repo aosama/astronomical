@@ -31,6 +31,20 @@ else
     exit 1
 fi
 
+# mod.rs wiring-only check (issue #2994): HARD FAIL. Every mod.rs file holds
+# module declarations, re-exports, and wiring only; functions and methods live
+# in dedicated submodules. Scans without compiling in milliseconds.
+if git diff --cached --name-only | grep -Eq '(^|/)mod\.rs$'; then
+    printf '%s\n' "[pre-commit] status=start check=mod-wiring root=${REPOSITORY_ROOT}"
+    if cargo run --quiet --manifest-path "${REPOSITORY_ROOT}/xtask/Cargo.toml" -p xtask -- check-mod-wiring; then
+        printf '%s\n' "[pre-commit] status=success check=mod-wiring"
+    else
+        printf '%s\n' "[pre-commit] status=failed check=mod-wiring" >&2
+        printf '%s\n' '[pre-commit] hint=move function and method implementations out of mod.rs into a dedicated submodule and re-export from mod.rs' >&2
+        exit 1
+    fi
+fi
+
 # Shared palette check: HARD FAIL. The chat window's tokens.css and
 # Observatory's console.css carry the tokens of apps/shared-palette.yaml in
 # marked regions; a region edited by hand fails until `cargo xtask
