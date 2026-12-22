@@ -11,7 +11,6 @@ use mlx_bridge::MlxArray;
 
 use crate::PerformanceAttribution;
 use crate::qwen3_5_core::model::Qwen3_5ModelBase;
-use crate::qwen3_5_core::model_math::forward_contract;
 use crate::qwen3_5_core::vision::visual_embedding_injection;
 use text_generation::execution_error::TextExecutionError;
 use text_generation::{
@@ -20,6 +19,16 @@ use text_generation::{
 };
 
 use super::target_forward_graph::Qwen3_5TargetForwardGraph;
+
+/// Inputs for one prompt chunk that injects visual embeddings at image-pad positions.
+#[derive(Clone, Copy)]
+pub struct VisualPrefillChunk<'chunk> {
+    pub chunk_token_ids: &'chunk [u32],
+    pub starting_position_tokens: u32,
+    pub visual_embeddings: &'chunk MlxArray,
+    pub starting_visual_embedding_index: usize,
+    pub image_pad_token_id: u32,
+}
 
 /// What a checkpointed prefill leaves: how many visual embedding rows it
 /// read, and the `astro_ssd_prompt_cache` boundary checkpoints it captured.
@@ -44,25 +53,15 @@ pub trait Qwen3_5PrefillForward: Qwen3_5TargetForwardGraph {
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<(), TextExecutionError>;
 
-    // Visual-prefill inputs stay explicit rather than introducing a parameter facade.
-    #[allow(clippy::too_many_arguments)]
     fn prefill_chunk_with_visual_embeddings_and_performance_attribution(
         &self,
-        chunk_token_ids: &[u32],
-        starting_position_tokens: u32,
-        visual_embeddings: &MlxArray,
-        starting_visual_embedding_index: usize,
+        visual_chunk: VisualPrefillChunk<'_>,
         request_decoder_state: &mut RequestDecoderStateStack,
-        image_pad_token_id: u32,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<usize, TextExecutionError> {
         let consumed_visual_embedding_count = self.build_visual_prefill_graph(
-            chunk_token_ids,
-            starting_position_tokens,
-            visual_embeddings,
-            starting_visual_embedding_index,
+            visual_chunk,
             request_decoder_state,
-            image_pad_token_id,
             None,
             performance_attribution,
         )?;
@@ -70,46 +69,40 @@ pub trait Qwen3_5PrefillForward: Qwen3_5TargetForwardGraph {
         Ok(consumed_visual_embedding_count)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn build_visual_prefill_graph(
         &self,
-        chunk_token_ids: &[u32],
-        starting_position_tokens: u32,
-        visual_embeddings: &MlxArray,
-        starting_visual_embedding_index: usize,
+        visual_chunk: VisualPrefillChunk<'_>,
         request_decoder_state: &mut RequestDecoderStateStack,
-        image_pad_token_id: u32,
         boundary_checkpoint_collector: Option<&mut AstroSsdPromptCacheBoundaryCheckpointCollector>,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<usize, TextExecutionError> {
-        let token_count = forward_contract::validate_forward_input(
-            chunk_token_ids,
-            starting_position_tokens,
+        let (token_indices, token_count) = self.validated_token_indices(
+            visual_chunk.chunk_token_ids,
+            visual_chunk.starting_position_tokens,
             None,
-            request_decoder_state.layer_count(),
-            self.config.layer_count() as usize,
-            self.config.vocabulary_size(),
-            self.config.maximum_position_count(),
+            request_decoder_state,
         )?;
-        let token_indices = self.token_indices_without_validation(chunk_token_ids)?;
         let text_embeddings = self.context_free_token_meanings(&token_indices)?;
         let (injected_embeddings, consumed_visual_embedding_count) =
             visual_embedding_injection::qwen3_5_inject_visual_embeddings(
                 &self.runtime,
                 &text_embeddings,
-                chunk_token_ids,
-                visual_embeddings,
-                starting_visual_embedding_index,
-                image_pad_token_id,
+                visual_chunk.chunk_token_ids,
+                visual_chunk.visual_embeddings,
+                visual_chunk.starting_visual_embedding_index,
+                visual_chunk.image_pad_token_id,
             )?;
         // Record the chunk's token IDs for Qwen4's n-gram layer and widen the
         // image-injected embeddings into Qwen4's residual lanes when active.
-        self.record_qwen4_exp_forward_tokens(request_decoder_state, chunk_token_ids.to_vec())?;
+        self.record_qwen4_exp_forward_tokens(
+            request_decoder_state,
+            visual_chunk.chunk_token_ids.to_vec(),
+        )?;
         let decoder_input_embeddings = self.decoder_layer_input(injected_embeddings)?;
         drop(self.build_forward_graph_from_embeddings(
             decoder_input_embeddings,
             token_count,
-            starting_position_tokens,
+            visual_chunk.starting_position_tokens,
             request_decoder_state,
             boundary_checkpoint_collector,
             Self::PRODUCTION_FORWARD_MODE,
@@ -118,33 +111,24 @@ pub trait Qwen3_5PrefillForward: Qwen3_5TargetForwardGraph {
         Ok(consumed_visual_embedding_count)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn prefill_chunk_with_visual_embeddings_and_boundary_checkpoints_with_performance_attribution(
         &self,
-        chunk_token_ids: &[u32],
-        starting_position_tokens: u32,
-        visual_embeddings: &MlxArray,
-        starting_visual_embedding_index: usize,
+        visual_chunk: VisualPrefillChunk<'_>,
         request_decoder_state: &mut RequestDecoderStateStack,
-        image_pad_token_id: u32,
         completed_prefill_chunk_tokens: Vec<usize>,
         checkpoint_interval_token_count: usize,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<Qwen3_5BoundaryCheckpointPrefillOutcome, TextExecutionError> {
         let mut boundary_checkpoint_collector =
             AstroSsdPromptCacheBoundaryCheckpointCollector::new(
-                completed_prefill_chunk_tokens.clone(),
+                completed_prefill_chunk_tokens,
                 self.astro_ssd_prompt_cache_persistence_layout
                     .boundary_tensor_count(),
                 checkpoint_interval_token_count,
             )?;
         let consumed_visual_embedding_count = self.build_visual_prefill_graph(
-            chunk_token_ids,
-            starting_position_tokens,
-            visual_embeddings,
-            starting_visual_embedding_index,
+            visual_chunk,
             request_decoder_state,
-            image_pad_token_id,
             Some(&mut boundary_checkpoint_collector),
             performance_attribution,
         )?;

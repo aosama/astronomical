@@ -2,7 +2,7 @@ use mlx_bridge::MlxDtype;
 
 use super::{
     GatedDeltaDtypeViolation, GatedDeltaHeadGeometry, GatedDeltaHeadGeometryViolation,
-    check_gated_delta_dtypes,
+    OwnedGatedDeltaInputShapes, check_gated_delta_dtypes,
 };
 
 /// Qwen3.5 linear attention: 16 key heads and 32 value heads, both of
@@ -153,4 +153,23 @@ fn should_report_a_non_positive_dimension_before_uneven_heads() {
         empty_and_uneven.check(),
         Err(GatedDeltaHeadGeometryViolation::NonPositiveDimension)
     );
+}
+
+#[test]
+fn should_borrow_all_six_owned_input_shapes_without_reordering() {
+    let owned_shapes = OwnedGatedDeltaInputShapes {
+        query_shape: vec![1, 4, 16, 128],
+        key_shape: vec![1, 4, 16, 128],
+        value_shape: vec![1, 4, 32, 128],
+        decay_shape: vec![1, 4, 32],
+        update_rate_shape: vec![1, 4, 32],
+        recurrent_state_shape: vec![1, 32, 128, 128],
+    };
+    let borrowed = owned_shapes.as_slices();
+    assert_eq!(borrowed.query_shape, &[1, 4, 16, 128]);
+    assert_eq!(borrowed.key_shape, &[1, 4, 16, 128]);
+    assert_eq!(borrowed.value_shape, &[1, 4, 32, 128]);
+    assert_eq!(borrowed.decay_shape, &[1, 4, 32]);
+    assert_eq!(borrowed.update_rate_shape, &[1, 4, 32]);
+    assert_eq!(borrowed.recurrent_state_shape, &[1, 32, 128, 128]);
 }

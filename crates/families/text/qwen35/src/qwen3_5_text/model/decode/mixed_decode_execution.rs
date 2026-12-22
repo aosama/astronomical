@@ -14,7 +14,6 @@ use crate::qwen3_5_text::expert_streaming::expert_pager::Qwen3_5PagedExpertWeigh
 use crate::qwen3_5_text::model::Qwen3_5MoEPagedExecutionMode;
 use crate::qwen3_5_text::model::Qwen3_5Model;
 use crate::qwen3_5_text::model::astro_expert_cache_plus_streamed_page_route::Qwen3_5MoEAstroExpertCachePlusStreamedPageRoute;
-use crate::qwen3_5_text::model::feed_forward_weights::Qwen3_5MoEFeedForwardWeights;
 use crate::qwen3_5_text::model::paged_execution::RoutedExpertAssignmentOutputs;
 use crate::qwen3_5_text::model::routed_layer_input::RoutedLayerInput;
 use crate::qwen3_5_text::model::routing;
@@ -62,31 +61,24 @@ impl Qwen3_5Model {
     /// reduction keeps the arithmetic identical to the single-page path, so
     /// mixed serving cannot change generated tokens through floating-point
     /// reassociation.
-    #[allow(clippy::too_many_arguments)]
     pub(in crate::qwen3_5_text::model) fn forward_moe_astro_expert_cache_plus_streamed_route_with_performance_attribution(
         &self,
-        hidden_states: &MlxArray,
-        mixture_of_experts_weights: &Qwen3_5MoEFeedForwardWeights,
+        routed_layer_input: &RoutedLayerInput<'_>,
         retained_expert_weights: &Qwen3_5PagedExpertWeights,
         astro_expert_cache_plus_streamed_route: &Qwen3_5MoEAstroExpertCachePlusStreamedPageRoute,
         missing_expert_weights: &Qwen3_5PagedExpertWeights,
-        selected_scores: &MlxArray,
         concatenated_assignment_order: &[usize],
-        should_use_compiled_elementwise_graphs: bool,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<MlxArray, TextExecutionError> {
         let sparse_output = performance_attribution.measure_operation(
             PerformanceOperation::PagedMoeGraphConstruction,
             |measured_attribution| {
                 self.build_astro_expert_cache_plus_streamed_sparse_output(
-                    hidden_states,
-                    mixture_of_experts_weights,
+                    routed_layer_input,
                     retained_expert_weights,
                     astro_expert_cache_plus_streamed_route,
                     missing_expert_weights,
-                    selected_scores,
                     concatenated_assignment_order,
-                    should_use_compiled_elementwise_graphs,
                     measured_attribution,
                 )
             },
@@ -102,19 +94,16 @@ impl Qwen3_5Model {
     ///
     /// Extracted from the `PagedMoeGraphConstruction` measurement so the
     /// measured region reads as one named step instead of an inline closure.
-    #[allow(clippy::too_many_arguments)]
     fn build_astro_expert_cache_plus_streamed_sparse_output(
         &self,
-        hidden_states: &MlxArray,
-        mixture_of_experts_weights: &Qwen3_5MoEFeedForwardWeights,
+        routed_layer_input: &RoutedLayerInput<'_>,
         retained_expert_weights: &Qwen3_5PagedExpertWeights,
         astro_expert_cache_plus_streamed_route: &Qwen3_5MoEAstroExpertCachePlusStreamedPageRoute,
         missing_expert_weights: &Qwen3_5PagedExpertWeights,
-        selected_scores: &MlxArray,
         concatenated_assignment_order: &[usize],
-        should_use_compiled_elementwise_graphs: bool,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<MlxArray, TextExecutionError> {
+        let hidden_states = routed_layer_input.hidden_states;
         let (retained_slot_indices, _retained_scores) = route_side_arrays(
             &self.runtime,
             &astro_expert_cache_plus_streamed_route.retained_page_slot_indices,
@@ -150,13 +139,13 @@ impl Qwen3_5Model {
         let sparse_expert_output = routing::qwen3_5_moe_unsorted_expert_weighted_sum(
             &self.runtime,
             &combined_output,
-            selected_scores,
+            routed_layer_input.selected_scores,
         )?;
         self.combine_paged_sparse_and_shared_outputs(
             hidden_states,
-            mixture_of_experts_weights,
+            routed_layer_input.mixture_of_experts_weights,
             &sparse_expert_output,
-            should_use_compiled_elementwise_graphs,
+            routed_layer_input.should_use_compiled_elementwise_graphs,
         )
     }
 
@@ -202,16 +191,7 @@ impl Qwen3_5Model {
         paged_execution_mode: Qwen3_5MoEPagedExecutionMode,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<MlxArray, TextExecutionError> {
-        let RoutedLayerInput {
-            expert_pager,
-            layer_index,
-            selected_indices,
-            selected_scores,
-            mixture_of_experts_weights,
-            hidden_states,
-            should_use_compiled_elementwise_graphs,
-            ..
-        } = *routed_layer_input;
+        let layer_index = routed_layer_input.layer_index;
         let retained_expert_ids = &route_coverage.retained_expert_ids;
         let missing_expert_ids = &route_coverage.missing_expert_ids;
         // With the fused kernel the warm table is multiplied in place; without
@@ -231,7 +211,7 @@ impl Qwen3_5Model {
             })?;
         let (missing_expert_weights, missing_page_manifest) = self
             .stream_operation_local_routed_experts(
-                expert_pager,
+                routed_layer_input.expert_pager,
                 layer_index,
                 1,
                 missing_expert_ids,
@@ -243,8 +223,8 @@ impl Qwen3_5Model {
         let astro_expert_cache_plus_streamed_route =
             Qwen3_5MoEAstroExpertCachePlusStreamedPageRoute::build(
                 &self.runtime,
-                selected_indices,
-                selected_scores,
+                routed_layer_input.selected_indices,
+                routed_layer_input.selected_scores,
                 &route_partition,
                 &retained_page_manifest,
                 &missing_page_manifest,
@@ -255,14 +235,11 @@ impl Qwen3_5Model {
         let concatenated_assignment_order =
             concatenated_assignment_order(&route_partition, route_order_expert_ids.len());
         self.forward_moe_astro_expert_cache_plus_streamed_route_with_performance_attribution(
-            hidden_states,
-            mixture_of_experts_weights,
+            routed_layer_input,
             &retained_expert_weights,
             &astro_expert_cache_plus_streamed_route,
             &missing_expert_weights,
-            selected_scores,
             &concatenated_assignment_order,
-            should_use_compiled_elementwise_graphs,
             performance_attribution,
         )
     }

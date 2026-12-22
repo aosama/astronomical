@@ -11,6 +11,74 @@
 
 use mlx_bridge::MlxDtype;
 
+use crate::qwen3_5_core::model_math::gated_delta_inputs::GatedDeltaInputs;
+
+/// Borrowed shapes of the six gated-delta inputs, shared by the step and
+/// fused sequence validators so rules operate on plain slices.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::qwen3_5_core::model_math) struct GatedDeltaInputShapes<'shape> {
+    pub(in crate::qwen3_5_core::model_math) query_shape: &'shape [i32],
+    pub(in crate::qwen3_5_core::model_math) key_shape: &'shape [i32],
+    pub(in crate::qwen3_5_core::model_math) value_shape: &'shape [i32],
+    pub(in crate::qwen3_5_core::model_math) decay_shape: &'shape [i32],
+    pub(in crate::qwen3_5_core::model_math) update_rate_shape: &'shape [i32],
+    pub(in crate::qwen3_5_core::model_math) recurrent_state_shape: &'shape [i32],
+}
+
+/// Owned shapes of the six gated-delta inputs, read once from their arrays
+/// before validation so dispatch paths never query MLX metadata repeatedly.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(in crate::qwen3_5_core::model_math) struct OwnedGatedDeltaInputShapes {
+    pub(in crate::qwen3_5_core::model_math) query_shape: Vec<i32>,
+    pub(in crate::qwen3_5_core::model_math) key_shape: Vec<i32>,
+    pub(in crate::qwen3_5_core::model_math) value_shape: Vec<i32>,
+    pub(in crate::qwen3_5_core::model_math) decay_shape: Vec<i32>,
+    pub(in crate::qwen3_5_core::model_math) update_rate_shape: Vec<i32>,
+    pub(in crate::qwen3_5_core::model_math) recurrent_state_shape: Vec<i32>,
+}
+
+impl OwnedGatedDeltaInputShapes {
+    /// Captures the six input shapes in one pass over the borrowed arrays.
+    pub(in crate::qwen3_5_core::model_math) fn from_inputs(inputs: &GatedDeltaInputs<'_>) -> Self {
+        Self {
+            query_shape: inputs.queries.shape(),
+            key_shape: inputs.keys.shape(),
+            value_shape: inputs.values.shape(),
+            decay_shape: inputs.decays.shape(),
+            update_rate_shape: inputs.update_rates.shape(),
+            recurrent_state_shape: inputs.recurrent_state.shape(),
+        }
+    }
+
+    /// Borrows the six shape vectors as slices for rule evaluation.
+    pub(in crate::qwen3_5_core::model_math) fn as_slices(&self) -> GatedDeltaInputShapes<'_> {
+        GatedDeltaInputShapes {
+            query_shape: &self.query_shape,
+            key_shape: &self.key_shape,
+            value_shape: &self.value_shape,
+            decay_shape: &self.decay_shape,
+            update_rate_shape: &self.update_rate_shape,
+            recurrent_state_shape: &self.recurrent_state_shape,
+        }
+    }
+}
+
+/// Checks the shared dtype rules directly against a six-array gated-delta input bundle.
+pub(in crate::qwen3_5_core::model_math) fn check_gated_delta_input_dtypes(
+    inputs: &GatedDeltaInputs<'_>,
+) -> Result<(), GatedDeltaDtypeViolation> {
+    check_gated_delta_dtypes(
+        inputs.recurrent_state.dtype(),
+        [
+            inputs.queries.dtype(),
+            inputs.keys.dtype(),
+            inputs.values.dtype(),
+            inputs.decays.dtype(),
+            inputs.update_rates.dtype(),
+        ],
+    )
+}
+
 /// The head geometry both paths read from their queries and values.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::qwen3_5_core::model_math) struct GatedDeltaHeadGeometry {

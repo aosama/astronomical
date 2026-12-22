@@ -8,7 +8,7 @@
 //! a time with the same stand-in image embeddings and return what each
 //! would publish.
 
-use crate::qwen3_5_core::model::prefill_forward::Qwen3_5PrefillForward;
+use crate::qwen3_5_core::model::prefill_forward::{Qwen3_5PrefillForward, VisualPrefillChunk};
 use mlx_bridge::MlxArray;
 
 use crate::qwen3_5_text::model::Qwen3_5Model;
@@ -120,27 +120,26 @@ impl Qwen3_5Model {
                     description: "a planned span starts beyond the u32 range",
                 })?;
             let span_token_ids = &group_token_ids[span.start_token..span.end_token];
+            let visual_chunk = VisualPrefillChunk {
+                chunk_token_ids: span_token_ids,
+                starting_position_tokens,
+                visual_embeddings: image_inputs.visual_embeddings,
+                starting_visual_embedding_index: consumed_image_embedding_count,
+                image_pad_token_id: image_inputs.image_pad_token_id,
+            };
             let span_checkpoints = if span.interior_boundary_tokens.is_empty() {
                 consumed_image_embedding_count += self
                     .prefill_chunk_with_visual_embeddings_and_performance_attribution(
-                        span_token_ids,
-                        starting_position_tokens,
-                        image_inputs.visual_embeddings,
-                        consumed_image_embedding_count,
+                        visual_chunk,
                         request_decoder_state,
-                        image_inputs.image_pad_token_id,
                         &mut performance_attribution,
                     )?;
                 Vec::new()
             } else {
                 let checkpoint_outcome = self
                     .prefill_chunk_with_visual_embeddings_and_boundary_checkpoints_with_performance_attribution(
-                        span_token_ids,
-                        starting_position_tokens,
-                        image_inputs.visual_embeddings,
-                        consumed_image_embedding_count,
+                        visual_chunk,
                         request_decoder_state,
-                        image_inputs.image_pad_token_id,
                         span.interior_boundary_tokens.clone(),
                         block_token_count,
                         &mut performance_attribution,

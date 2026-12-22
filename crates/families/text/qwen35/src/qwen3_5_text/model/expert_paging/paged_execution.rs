@@ -17,6 +17,7 @@ use crate::qwen3_5_text::model::paged_execution_guards::{
     decode_token_activation_rows, is_page_slot_source_eligible_for_fused_moe,
     is_paged_row_count_eligible_for_fused_moe,
 };
+use crate::qwen3_5_text::model::routed_layer_input::RoutedLayerInput;
 use crate::qwen3_5_text::model::streamed_expert_assignment_steps::remaining_gate_up_rotations;
 use crate::sparse_experts;
 
@@ -46,30 +47,25 @@ pub(in crate::qwen3_5_text::model) enum PageSlots<'route> {
 }
 
 impl Qwen3_5Model {
-    #[allow(clippy::too_many_arguments)]
     pub(in crate::qwen3_5_text::model) fn forward_moe_paged_with_performance_attribution(
         &self,
-        hidden_states: &MlxArray,
-        mixture_of_experts_weights: &Qwen3_5MoEFeedForwardWeights,
+        routed_layer_input: &RoutedLayerInput<'_>,
         paged_expert_weights: &Qwen3_5PagedExpertWeights,
         page_manifest: &QuantizedExpertPageManifest,
-        selected_indices: &MlxArray,
         sorted_unique_expert_ids: &[usize],
-        selected_scores: &MlxArray,
-        should_use_compiled_elementwise_graphs: bool,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<MlxArray, TextExecutionError> {
         self.forward_moe_from_page_slots(
             PageSlots::RemappedOnDevice {
-                selected_indices,
+                selected_indices: routed_layer_input.selected_indices,
                 sorted_unique_expert_ids,
                 page_manifest,
             },
-            selected_scores,
+            routed_layer_input.selected_scores,
             paged_expert_weights,
-            hidden_states,
-            mixture_of_experts_weights,
-            should_use_compiled_elementwise_graphs,
+            routed_layer_input.hidden_states,
+            routed_layer_input.mixture_of_experts_weights,
+            routed_layer_input.should_use_compiled_elementwise_graphs,
             performance_attribution,
         )
     }

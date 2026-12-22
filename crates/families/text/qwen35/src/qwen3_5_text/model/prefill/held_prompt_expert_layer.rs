@@ -300,15 +300,8 @@ impl Qwen3_5Model {
         routed_layer_input: &RoutedLayerInput<'_>,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<Option<MlxArray>, TextExecutionError> {
-        let RoutedLayerInput {
-            layer_index,
-            selected_indices,
-            selected_scores,
-            mixture_of_experts_weights,
-            hidden_states,
-            should_use_compiled_elementwise_graphs,
-            ..
-        } = *routed_layer_input;
+        let layer_index = routed_layer_input.layer_index;
+        let selected_indices = routed_layer_input.selected_indices;
         let held_prompt_expert_layer = self.prompt_expert_pages_in_hand.held_layer.borrow();
         let Some(held_layer) = held_prompt_expert_layer
             .as_ref()
@@ -323,14 +316,10 @@ impl Qwen3_5Model {
             u64::try_from(selected_indices.element_count()).unwrap_or(u64::MAX),
         );
         self.forward_moe_paged_with_performance_attribution(
-            hidden_states,
-            mixture_of_experts_weights,
+            routed_layer_input,
             &held_layer.weights,
             &held_layer.manifest,
-            selected_indices,
             &held_layer.manifest.expert_ids,
-            selected_scores,
-            should_use_compiled_elementwise_graphs,
             performance_attribution,
         )
         .map(Some)

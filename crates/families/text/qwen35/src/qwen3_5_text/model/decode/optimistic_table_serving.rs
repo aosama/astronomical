@@ -56,23 +56,18 @@ impl Qwen3_5Model {
         decode_tokens_multiply_packed_pages: bool,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<Option<MlxArray>, TextExecutionError> {
-        let RoutedLayerInput {
-            expert_pager,
-            layer_index,
-            token_count,
-            selected_indices,
-            selected_scores,
-            mixture_of_experts_weights,
-            hidden_states,
-            should_use_compiled_elementwise_graphs,
-        } = *routed_layer_input;
         let missing_route_collector = &self.paged_forward_missing_route_collector;
         if !missing_route_collector.is_optimistic() {
             // The other speculative way, when this forward is taking it; an
             // exact forward gets `None` from there as it did from here.
             return self.dispatch_in_graph_table_page(routed_layer_input, performance_attribution);
         }
-        let expert_capacity = expert_pager.layer_plan(layer_index)?.expert_capacity;
+        let layer_index = routed_layer_input.layer_index;
+        let selected_indices = routed_layer_input.selected_indices;
+        let expert_capacity = routed_layer_input
+            .expert_pager
+            .layer_plan(layer_index)?
+            .expert_capacity;
         let Some(astro_expert_cache) = self.astro_expert_cache.as_ref() else {
             missing_route_collector.abandon_optimistic_serving();
             return Ok(None);
@@ -87,7 +82,7 @@ impl Qwen3_5Model {
         if !table_page
             .weights
             .multiplies_complete_page_without_transient_decode(
-                token_count,
+                routed_layer_input.token_count,
                 decode_tokens_multiply_packed_pages,
             )
         {
@@ -108,14 +103,10 @@ impl Qwen3_5Model {
         });
         self.defer_expert_demand(layer_index, expert_capacity, selected_indices);
         let layer_output = self.forward_moe_paged_with_performance_attribution(
-            hidden_states,
-            mixture_of_experts_weights,
+            routed_layer_input,
             &table_page.weights,
             &table_page.manifest,
-            selected_indices,
             &table_page.manifest.expert_ids,
-            selected_scores,
-            should_use_compiled_elementwise_graphs,
             performance_attribution,
         )?;
         Ok(Some(layer_output))

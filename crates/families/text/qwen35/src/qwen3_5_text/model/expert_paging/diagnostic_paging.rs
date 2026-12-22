@@ -17,37 +17,23 @@ impl Qwen3_5Model {
         routed_layer_input: &RoutedLayerInput<'_>,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<MlxArray, TextExecutionError> {
-        let RoutedLayerInput {
-            expert_pager,
-            layer_index,
-            selected_indices,
-            selected_scores,
-            mixture_of_experts_weights,
-            hidden_states,
-            should_use_compiled_elementwise_graphs,
-            ..
-        } = *routed_layer_input;
-        let route_token_count = routed_layer_input.token_count;
-        let sorted_unique_expert_ids = self.copy_sorted_unique_expert_ids(selected_indices)?;
+        let sorted_unique_expert_ids =
+            self.copy_sorted_unique_expert_ids(routed_layer_input.selected_indices)?;
         let (streamed_expert_weights, page_manifest) = self.stream_expert_page_from_storage(
-            expert_pager,
-            layer_index,
+            routed_layer_input.expert_pager,
+            routed_layer_input.layer_index,
             &sorted_unique_expert_ids,
             Qwen3_5ExpertStreamingRequestShape {
-                route_token_count,
+                route_token_count: routed_layer_input.token_count,
                 routed_expert_count: sorted_unique_expert_ids.len(),
             },
             performance_attribution,
         )?;
         self.forward_moe_paged_with_performance_attribution(
-            hidden_states,
-            mixture_of_experts_weights,
+            routed_layer_input,
             &streamed_expert_weights,
             &page_manifest,
-            selected_indices,
             &sorted_unique_expert_ids,
-            selected_scores,
-            should_use_compiled_elementwise_graphs,
             performance_attribution,
         )
     }
@@ -58,16 +44,9 @@ impl Qwen3_5Model {
         routed_layer_input: &RoutedLayerInput<'_>,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<MlxArray, TextExecutionError> {
-        let RoutedLayerInput {
-            expert_pager,
-            layer_index,
-            selected_indices,
-            selected_scores,
-            mixture_of_experts_weights,
-            hidden_states,
-            should_use_compiled_elementwise_graphs,
-            ..
-        } = *routed_layer_input;
+        let hidden_states = routed_layer_input.hidden_states;
+        let selected_indices = routed_layer_input.selected_indices;
+        let selected_scores = routed_layer_input.selected_scores;
         let hidden_state_shape = hidden_states.shape();
         if hidden_state_shape.len() != 3 || hidden_state_shape[0] != 1 {
             return Err(TextExecutionError::InvalidInput {
@@ -104,15 +83,15 @@ impl Qwen3_5Model {
                 &[1, token_index + 1, expert_count_per_token],
                 &[1, 1, 1],
             )?;
-            token_moe_outputs.push(self.forward_moe_with_expert_store_paging(
-                &token_hidden_states,
-                mixture_of_experts_weights,
-                expert_pager,
-                layer_index,
+            let token_routed_input = RoutedLayerInput {
                 token_count,
-                &token_selected_indices,
-                &token_selected_scores,
-                should_use_compiled_elementwise_graphs,
+                selected_indices: &token_selected_indices,
+                selected_scores: &token_selected_scores,
+                hidden_states: &token_hidden_states,
+                ..*routed_layer_input
+            };
+            token_moe_outputs.push(self.forward_moe_with_expert_store_paging(
+                &token_routed_input,
                 Qwen3_5MoEPagedExecutionMode::TokenLocalDiagnostic,
                 None,
                 performance_attribution,

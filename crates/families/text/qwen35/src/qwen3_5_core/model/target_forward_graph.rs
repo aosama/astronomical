@@ -400,17 +400,7 @@ impl Qwen3_5ModelBase {
             self.config.vocabulary_size(),
             self.config.maximum_position_count(),
         )?;
-        let mut signed_token_ids = Vec::with_capacity(token_ids.len());
-        for token_id in token_ids {
-            signed_token_ids.push(i32::try_from(*token_id).map_err(|_| {
-                TextExecutionError::InvalidInput {
-                    description: "token ID exceeds the MLX int32 range",
-                }
-            })?);
-        }
-        let token_indices = self
-            .runtime
-            .array_from_i32(&signed_token_ids, &[1, token_count])?;
+        let token_indices = self.token_indices_without_validation(token_ids)?;
         Ok((token_indices, token_count))
     }
 

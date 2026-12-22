@@ -336,17 +336,13 @@ impl Qwen3_5Model {
         decode_tokens_multiply_packed_pages: bool,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<Option<MlxArray>, TextExecutionError> {
-        let RoutedLayerInput {
-            expert_pager,
-            layer_index,
-            token_count,
-            selected_indices,
-            selected_scores,
-            mixture_of_experts_weights,
-            hidden_states,
-            should_use_compiled_elementwise_graphs,
-        } = *routed_layer_input;
-        let expert_capacity = expert_pager.layer_plan(layer_index)?.expert_capacity;
+        let layer_index = routed_layer_input.layer_index;
+        let token_count = routed_layer_input.token_count;
+        let selected_indices = routed_layer_input.selected_indices;
+        let expert_capacity = routed_layer_input
+            .expert_pager
+            .layer_plan(layer_index)?
+            .expert_capacity;
         if !matches!(
             self.expert_page_disposition(layer_index, expert_capacity),
             ExpertPageDisposition::FullHit,
@@ -374,14 +370,10 @@ impl Qwen3_5Model {
                 performance_attribution,
             );
             return Ok(Some(self.forward_moe_paged_with_performance_attribution(
-                hidden_states,
-                mixture_of_experts_weights,
+                routed_layer_input,
                 &packed_weights,
                 &packed_manifest,
-                selected_indices,
                 &complete_expert_ids,
-                selected_scores,
-                should_use_compiled_elementwise_graphs,
                 performance_attribution,
             )?));
         }
@@ -474,16 +466,8 @@ impl Qwen3_5Model {
         routed_expert_ids: &[usize],
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<MlxArray, TextExecutionError> {
-        let RoutedLayerInput {
-            layer_index,
-            token_count,
-            selected_indices,
-            selected_scores,
-            mixture_of_experts_weights,
-            hidden_states,
-            should_use_compiled_elementwise_graphs,
-            ..
-        } = *routed_layer_input;
+        let layer_index = routed_layer_input.layer_index;
+        let token_count = routed_layer_input.token_count;
         performance_attribution.record_counter(
             PerformanceCounter::RetainedRouteAssignmentHitCount,
             u64::try_from(selected_expert_ids.len()).unwrap_or(u64::MAX),
@@ -507,14 +491,10 @@ impl Qwen3_5Model {
                 performance_attribution,
             );
             return self.forward_moe_paged_with_performance_attribution(
-                hidden_states,
-                mixture_of_experts_weights,
+                routed_layer_input,
                 &subset_weights,
                 &subset_manifest,
-                selected_indices,
                 routed_expert_ids,
-                selected_scores,
-                should_use_compiled_elementwise_graphs,
                 performance_attribution,
             );
         }
@@ -531,14 +511,10 @@ impl Qwen3_5Model {
             performance_attribution,
         );
         self.forward_moe_paged_with_performance_attribution(
-            hidden_states,
-            mixture_of_experts_weights,
+            routed_layer_input,
             &packed_weights,
             &packed_manifest,
-            selected_indices,
             &complete_expert_ids,
-            selected_scores,
-            should_use_compiled_elementwise_graphs,
             performance_attribution,
         )
     }
@@ -553,50 +529,25 @@ impl Qwen3_5Model {
         sorted_unique_expert_ids: Option<&[usize]>,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<MlxArray, TextExecutionError> {
-        let RoutedLayerInput {
-            expert_pager,
-            layer_index,
-            token_count,
-            selected_indices,
-            selected_scores,
-            mixture_of_experts_weights,
-            hidden_states,
-            should_use_compiled_elementwise_graphs,
-        } = *routed_layer_input;
-        if token_count > 1 {
-            return match paged_execution_mode {
-                Qwen3_5MoEPagedExecutionMode::ProductionDefault => self
-                    .forward_moe_with_expert_store_paging(
-                        hidden_states,
-                        mixture_of_experts_weights,
-                        expert_pager,
-                        layer_index,
-                        token_count,
-                        selected_indices,
-                        selected_scores,
-                        should_use_compiled_elementwise_graphs,
-                        paged_execution_mode,
-                        sorted_unique_expert_ids,
-                        performance_attribution,
-                    ),
-                Qwen3_5MoEPagedExecutionMode::CompactPromptDiagnostic => self
-                    .forward_moe_with_direct_prefill_paging(
+        if routed_layer_input.token_count > 1 {
+            match paged_execution_mode {
+                Qwen3_5MoEPagedExecutionMode::ProductionDefault => {}
+                Qwen3_5MoEPagedExecutionMode::CompactPromptDiagnostic => {
+                    return self.forward_moe_with_direct_prefill_paging(
                         routed_layer_input,
                         performance_attribution,
-                    ),
-                Qwen3_5MoEPagedExecutionMode::TokenLocalDiagnostic => self
-                    .forward_moe_with_per_token_paging(routed_layer_input, performance_attribution),
-            };
+                    );
+                }
+                Qwen3_5MoEPagedExecutionMode::TokenLocalDiagnostic => {
+                    return self.forward_moe_with_per_token_paging(
+                        routed_layer_input,
+                        performance_attribution,
+                    );
+                }
+            }
         }
         self.forward_moe_with_expert_store_paging(
-            hidden_states,
-            mixture_of_experts_weights,
-            expert_pager,
-            layer_index,
-            token_count,
-            selected_indices,
-            selected_scores,
-            should_use_compiled_elementwise_graphs,
+            routed_layer_input,
             paged_execution_mode,
             sorted_unique_expert_ids,
             performance_attribution,
