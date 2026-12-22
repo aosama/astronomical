@@ -2,7 +2,7 @@
   "production_repeated_lines": 4474,
   "swift_production_repeated_lines": 66,
   "swift_test_repeated_lines": 83,
-  "test_repeated_lines": 9948,
+  "test_repeated_lines": 9939,
   "typescript_production_repeated_lines": 167,
   "typescript_test_repeated_lines": 254
 }
