@@ -240,7 +240,10 @@ final class MicrophoneRecorderTests: XCTestCase {
   }
 
   func test_should_route_open_microphone_settings_to_system_privacy_pane() {
-    XCTAssertTrue(CanvasCoordinator.dictationCallOps.contains("openMicrophoneSettings"))
+    XCTAssertEqual(
+      SessionBridgeOperation(rawValue: "openMicrophoneSettings")?.executionLane,
+      .dictation
+    )
     XCTAssertEqual(
       CanvasCoordinator.microphonePrivacySettingsURL.absoluteString,
       "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"

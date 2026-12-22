@@ -1,3 +1,4 @@
+import AstronomicalApplicationIdentity
 import Foundation
 
 /// The runtime channel a thin chat app is built for. Each channel talks to an
@@ -11,13 +12,18 @@ public enum ThinTalkChannel: String, Equatable, Sendable {
   public var displayName: String { self == .development ? "Development" : "Stable" }
 
   /// The state directory this channel owns under the home directory.
-  public var stateDirectoryName: String { self == .development ? ".astronomical-dev" : ".astronomical" }
+  public var stateDirectoryName: String {
+    self == .development
+      ? BundledApplicationMetadata.developmentStateDirectoryName
+      : BundledApplicationMetadata.stableStateDirectoryName
+  }
 
-  /// The default daemon port for this channel. Mirrors the daemon's master
-  /// table (STABLE_LOOPBACK_PORT / DEVELOPMENT_LOOPBACK_PORT in
-  /// crates/foundation/config/src/astronomical_runtime_instance.rs); Swift cannot import
-  /// the Rust constants, so keep the values in sync by hand.
-  public var defaultDaemonPort: Int { self == .development ? 6733 : 6732 }
+  /// The default daemon port for this channel.
+  public var defaultDaemonPort: Int {
+    self == .development
+      ? BundledApplicationMetadata.developmentDaemonPort
+      : BundledApplicationMetadata.stableDaemonPort
+  }
 }
 
 /// Immutable application identity injected by the app bundle and shared by every
@@ -40,70 +46,17 @@ public struct ThinTalkApplicationIdentity: Equatable, Sendable {
   public let expectedServerStateDirectory: String
 
   public static func current(bundle: Bundle = .main) -> ThinTalkApplicationIdentity {
-    let rawChannel = bundle.object(forInfoDictionaryKey: "AstronomicalChannel") as? String
-    let channel: ThinTalkChannel
-    if let rawChannel, let bundledChannel = ThinTalkChannel(rawValue: rawChannel) {
-      channel = bundledChannel
-    } else {
-      channel = .development
-    }
-
-    let daemonPort: Int
-    if let bundledPort = bundle.object(forInfoDictionaryKey: "AstronomicalDaemonPort") as? Int {
-      daemonPort = bundledPort
-    } else {
-      daemonPort = channel.defaultDaemonPort
-    }
-
-    let configuredStateDirectoryName =
-      bundle.object(forInfoDictionaryKey: "AstronomicalStateDirectoryName") as? String
-    let stateDirectoryName: String
-    if let configuredStateDirectoryName {
-      stateDirectoryName = configuredStateDirectoryName
-    } else {
-      stateDirectoryName = channel.stateDirectoryName
-    }
-
-    let bundledVersion = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
-    let version: String
-    if let bundledVersion {
-      version = bundledVersion
-    } else {
-      version = "unknown"
-    }
-
-    let bundledBuildNumber = bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String
-    let buildNumber: String
-    if let bundledBuildNumber {
-      buildNumber = bundledBuildNumber
-    } else {
-      buildNumber = "0"
-    }
-
-    let bundledCommit = bundle.object(forInfoDictionaryKey: "AstronomicalBuildCommit") as? String
-    let commit: String
-    if let bundledCommit {
-      commit = bundledCommit
-    } else {
-      commit = "unknown"
-    }
-
-    let bundledDirtyFlag = bundle.object(forInfoDictionaryKey: "AstronomicalBuildDirty") as? Bool
-    let isDirty: Bool
-    if let bundledDirtyFlag {
-      isDirty = bundledDirtyFlag
-    } else {
-      isDirty = false
-    }
-
+    let bundledMetadata = BundledApplicationMetadata.read(from: bundle)
+    let channel =
+      bundledMetadata.rawChannel.flatMap(ThinTalkChannel.init(rawValue:)) ?? .development
     return ThinTalkApplicationIdentity(
       channel: channel,
-      daemonPort: daemonPort,
-      stateDirectoryName: stateDirectoryName,
-      version: version,
-      buildNumber: buildNumber,
-      commit: commit,
-      isDirty: isDirty
+      daemonPort: bundledMetadata.configuredDaemonPort ?? channel.defaultDaemonPort,
+      stateDirectoryName: bundledMetadata.configuredStateDirectoryName ?? channel.stateDirectoryName,
+      version: bundledMetadata.version,
+      buildNumber: bundledMetadata.buildNumber,
+      commit: bundledMetadata.commit,
+      isDirty: bundledMetadata.isDirty
     )
   }
 
@@ -148,10 +101,11 @@ public struct ThinTalkApplicationIdentity: Equatable, Sendable {
   /// Resolves the public endpoint URL for one REST path on this channel's
   /// daemon. Public endpoints need no authentication.
   public func endpointURL(path: String) throws -> URL {
-    guard path.hasPrefix("/") else {
-      throw ThinTalkEndpointError.invalidEndpoint
-    }
-    guard let endpointURL = URL(string: "http://127.0.0.1:\(daemonPort)\(path)") else {
+    guard let endpointURL = BundledApplicationMetadata.daemonEndpointURL(
+      daemonPort: daemonPort,
+      path: path,
+      requiresLeadingSlash: true
+    ) else {
       throw ThinTalkEndpointError.invalidEndpoint
     }
     return endpointURL

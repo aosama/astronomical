@@ -5,13 +5,6 @@ import Foundation
 /// `stopDictation`, `cancelDictation`, `openMicrophoneSettings`) to the
 /// window's `MicrophoneRecorder` and macOS Privacy settings.
 extension CanvasCoordinator {
-  static let dictationCallOps: Set<String> = [
-    "startDictation",
-    "stopDictation",
-    "cancelDictation",
-    "openMicrophoneSettings",
-  ]
-
   /// Deep link to System Settings -> Privacy & Security -> Microphone. Hardcoded
   /// in the host so the web view never chooses arbitrary URL schemes.
   static let microphonePrivacySettingsURL = URL(

@@ -49,9 +49,6 @@ final class CanvasCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDel
   let takeFolderForNextExport: () -> URL?
   private let onPageLoaded: () -> Void
   private let storeQueue = DispatchQueue(label: "astronomical.thintalk.canvas.store", qos: .userInitiated)
-  /// Session ops that show the user a sheet or a panel. They run on the main
-  /// thread and may wait minutes for an answer, unlike file ops.
-  private static let hostToolOps: Set<String> = ["useHostTool", "cancelHostToolCall"]
   /// Every sheet and panel the tools show, shared so that stopping a turn
   /// closes whichever is up, and a window shows one at a time.
   let approvalSheets: ApprovalSheets
@@ -155,48 +152,46 @@ final class CanvasCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDel
   }
 
   private func handleSessionCall(_ envelope: [String: Any]) {
-    guard let callID = envelope["callId"] as? String, let op = envelope["op"] as? String else {
+    guard let callID = envelope["callId"] as? String, let rawOperation = envelope["op"] as? String else {
       NSLog("ThinTalk canvas: sessionCall missing callId or op")
       return
     }
-    if Self.hostToolOps.contains(op) {
-      handleHostToolCall(callID: callID, op: op, payloadObject: envelope["payload"] as? [String: Any])
+    guard let operation = SessionBridgeOperation(rawValue: rawOperation) else {
+      settleSessionCall(
+        callID: callID,
+        outcome: .failure(.init(message: "unknown session op: \(rawOperation)")))
       return
     }
-    if Self.sheetCallOps.contains(op) {
-      handleSheetCall(callID: callID, op: op, payloadObject: envelope["payload"] as? [String: Any])
-      return
+    let payloadObject = envelope["payload"] as? [String: Any]
+    switch operation.executionLane {
+    case .hostTool:
+      handleHostToolCall(callID: callID, op: operation.rawValue, payloadObject: payloadObject)
+    case .sheet:
+      handleSheetCall(callID: callID, op: operation.rawValue, payloadObject: payloadObject)
+    case .browser:
+      handleBrowserCall(callID: callID, op: operation.rawValue, payloadObject: payloadObject)
+    case .dictation:
+      handleDictationCall(callID: callID, op: operation.rawValue)
+    case .voice:
+      handleVoiceCall(callID: callID, op: operation.rawValue, payloadObject: payloadObject)
+    case .documentText:
+      handleDocumentTextCall(callID: callID, payloadObject: payloadObject)
+    case .exportOrSnapshot:
+      handleExportOrSnapshotCall(callID: callID, op: operation.rawValue, payloadObject: payloadObject)
+    case .conversationMenu:
+      handleConversationMenuCall(callID: callID, payloadObject: payloadObject)
+    case .storeQueue:
+      enqueueStoreSessionCall(callID: callID, op: operation.rawValue, rawPayload: envelope["payload"])
     }
-    if Self.browserCallOps.contains(op) {
-      handleBrowserCall(callID: callID, op: op, payloadObject: envelope["payload"] as? [String: Any])
-      return
-    }
-    if Self.dictationCallOps.contains(op) {
-      handleDictationCall(callID: callID, op: op)
-      return
-    }
-    if Self.voiceCallOps.contains(op) {
-      handleVoiceCall(callID: callID, op: op, payloadObject: envelope["payload"] as? [String: Any])
-      return
-    }
-    if Self.documentTextCallOps.contains(op) {
-      handleDocumentTextCall(callID: callID, payloadObject: envelope["payload"] as? [String: Any])
-      return
-    }
-    if Self.exportAndSnapshotOps.contains(op) {
-      handleExportOrSnapshotCall(callID: callID, op: op, payloadObject: envelope["payload"] as? [String: Any])
-      return
-    }
-    if op == "showConversationMenu" {
-      handleConversationMenuCall(callID: callID, payloadObject: envelope["payload"] as? [String: Any])
-      return
-    }
-    // The payload is serialized to JSON on the main thread so only Sendable
-    // data crosses into the store queue.
+  }
+
+  /// Serializes the payload to JSON on the main thread so only `Sendable` data
+  /// crosses into `storeQueue`.
+  private func enqueueStoreSessionCall(callID: String, op: String, rawPayload: Any?) {
     let payloadData: Data?
-    if let payload = envelope["payload"], !(payload is NSNull) {
+    if let rawPayload, !(rawPayload is NSNull) {
       do {
-        payloadData = try JSONSerialization.data(withJSONObject: payload, options: [.fragmentsAllowed])
+        payloadData = try JSONSerialization.data(withJSONObject: rawPayload, options: [.fragmentsAllowed])
       } catch {
         settleSessionCall(
           callID: callID,

@@ -1,3 +1,4 @@
+import { SessionBridgeOp } from "../../src/SessionBridgeOp";
 import type { SessionBridgeRequest } from "../../src/SessionBridgeRequest";
 
 /** The name the fake host gives every stored generated image. */
@@ -101,70 +102,120 @@ export class FakeSessionHost {
     }
   }
 
-  private perform(op: string, payload: unknown): unknown {
-    switch (op) {
-      case "list":
-        return this.list();
-      case "load":
-        return this.load(this.stringField(payload, "id"));
-      case "save":
-        this.save(payload);
-        return null;
-      case "delete":
-        this.files.delete(this.stringField(payload, "id"));
-        return null;
-      case "rename":
-        this.rename(this.stringField(payload, "id"), this.stringField(payload, "title"));
-        return null;
-      case "loadPrefs":
-        return this.preferences;
-      case "savePrefs":
-        this.preferences = payload;
-        return null;
-      case "loadAstroProfile":
-        return this.astroProfile;
-      case "saveAstroProfile":
-        if (this.failsAstroProfileSaves) {
-          throw new Error("the disk refused astro-profile.json");
-        }
-        this.astroProfile = payload;
-        return null;
-      case "storeGeneratedImage": {
-        // Kept so a later turn can read the image back, as the app's store does.
-        const storedBase64 = typeof payload === "object" && payload !== null ? (payload as Record<string, unknown>)["base64"] : null;
-        if (typeof storedBase64 === "string") {
-          this.storedImagesByName.set(FAKE_STORED_IMAGE_NAME, { base64: storedBase64, mimeType: "image/png" });
-        }
-        return { imageName: FAKE_STORED_IMAGE_NAME };
+  private readonly sessionCallHandlers: Record<SessionBridgeOp, (payload: unknown) => unknown> = {
+    [SessionBridgeOp.LIST]: () => this.list(),
+    [SessionBridgeOp.LOAD]: (payload) => this.load(this.stringField(payload, "id")),
+    [SessionBridgeOp.SAVE]: (payload) => {
+      this.save(payload);
+      return null;
+    },
+    [SessionBridgeOp.DELETE]: (payload) => {
+      this.files.delete(this.stringField(payload, "id"));
+      return null;
+    },
+    [SessionBridgeOp.RENAME]: (payload) => {
+      this.rename(this.stringField(payload, "id"), this.stringField(payload, "title"));
+      return null;
+    },
+    [SessionBridgeOp.LOAD_PREFS]: () => this.preferences,
+    [SessionBridgeOp.SAVE_PREFS]: (payload) => {
+      this.preferences = payload;
+      return null;
+    },
+    [SessionBridgeOp.LOAD_ASTRO_PROFILE]: () => this.astroProfile,
+    [SessionBridgeOp.SAVE_ASTRO_PROFILE]: (payload) => {
+      if (this.failsAstroProfileSaves) {
+        throw new Error("the disk refused astro-profile.json");
       }
-      case "loadGeneratedImage":
-        return this.storedImagesByName.get(this.stringField(payload, "imageName")) ?? null;
-      case "useHostTool":
-        return this.useHostTool(payload);
-      case "cancelHostToolCall":
-        return null;
-      case "chooseFileToHandOver":
-        return this.handedOverFile != null ? { outcome: "chosen", path: this.handedOverFile.path } : { outcome: "nothingChosen" };
-      case "useWorkFolderTool":
-        return this.useWorkFolderTool(payload);
-      case "extractDocumentText":
-        return this.extractedDocumentAnswer;
-      case "saveExport":
-        this.receivedExports.push(payload as Record<string, unknown>);
-        if (this.exportSaveAnswer === "fails") {
-          throw new Error("saveExport failed: the disk is full");
-        }
-        return this.exportSaveAnswer;
-      case "showConversationMenu":
-        return { choice: this.conversationMenuChoice };
-      case "deleteGeneratedImages": {
-        const imageNames = typeof payload === "object" && payload !== null ? (payload as Record<string, unknown>)["imageNames"] : null;
-        this.deletedGeneratedImageNames.push(...(Array.isArray(imageNames) ? imageNames.filter((name): name is string => typeof name === "string") : []));
-        return null;
-      }
-      default:
-        throw new Error(`fake host does not know op "${op}"`);
+      this.astroProfile = payload;
+      return null;
+    },
+    [SessionBridgeOp.STORE_GENERATED_IMAGE]: (payload) => this.storeGeneratedImage(payload),
+    [SessionBridgeOp.LOAD_GENERATED_IMAGE]: (payload) =>
+      this.storedImagesByName.get(this.stringField(payload, "imageName")) ?? null,
+    [SessionBridgeOp.DELETE_GENERATED_IMAGES]: (payload) => this.deleteGeneratedImages(payload),
+    [SessionBridgeOp.USE_HOST_TOOL]: (payload) => this.useHostTool(payload),
+    [SessionBridgeOp.CANCEL_HOST_TOOL_CALL]: () => null,
+    [SessionBridgeOp.CONNECT_CODING_TOOL]: () => ({
+      outcome: "unavailable",
+      reason: "the fake host does not connect coding tools",
+    }),
+    [SessionBridgeOp.USE_WORK_FOLDER_TOOL]: (payload) => this.useWorkFolderTool(payload),
+    [SessionBridgeOp.WORK_FOLDER_STATE]: () => ({ outcome: "unavailable" }),
+    [SessionBridgeOp.SHOW_WORK_FOLDER_MENU]: () => ({ outcome: "unavailable" }),
+    [SessionBridgeOp.CHOOSE_FILE_TO_HAND_OVER]: () =>
+      this.handedOverFile != null ? { outcome: "chosen", path: this.handedOverFile.path } : { outcome: "nothingChosen" },
+    [SessionBridgeOp.SHOW_CONVERSATION_MENU]: () => ({ choice: this.conversationMenuChoice }),
+    [SessionBridgeOp.SAVE_EXPORT]: (payload) => this.saveExport(payload),
+    [SessionBridgeOp.PRINT_EXPORT]: () => ({ outcome: "cancelled" }),
+    [SessionBridgeOp.RENDER_EXPORT_PREVIEW]: () => null,
+    [SessionBridgeOp.CAPTURE_CANVAS_RECT]: () => null,
+    [SessionBridgeOp.USE_BROWSER_TOOL]: () => ({
+      outcome: "unavailable",
+      reason: "the fake host does not run an embedded browser",
+    }),
+    [SessionBridgeOp.SET_BROWSER_PANE_OPEN]: () => null,
+    [SessionBridgeOp.RENDER_ARTIFACT]: () => ({ url: "" }),
+    [SessionBridgeOp.GET_YOUTUBE_TRANSCRIPT]: () => ({
+      outcome: "unavailable",
+      reason: "the fake host does not fetch YouTube transcripts",
+    }),
+    [SessionBridgeOp.START_DICTATION]: () => ({
+      outcome: "unavailable",
+      reason: "the fake host has no microphone",
+    }),
+    [SessionBridgeOp.STOP_DICTATION]: () => ({ outcome: "empty" }),
+    [SessionBridgeOp.CANCEL_DICTATION]: () => null,
+    [SessionBridgeOp.OPEN_MICROPHONE_SETTINGS]: () => null,
+    [SessionBridgeOp.VOICE_SESSION_START]: () => ({
+      outcome: "unavailable",
+      reason: "the fake host has no microphone",
+    }),
+    [SessionBridgeOp.VOICE_SESSION_STOP]: () => null,
+    [SessionBridgeOp.VOICE_SESSION_SET_MUTED]: () => null,
+    [SessionBridgeOp.VOICE_SESSION_SET_ASSISTANT_SPEAKING]: () => null,
+    [SessionBridgeOp.VOICE_SESSION_COMMIT_UTTERANCE]: () => null,
+    [SessionBridgeOp.VOICE_SESSION_PLAY_AUDIO]: () => ({ scheduled: false }),
+    [SessionBridgeOp.VOICE_SESSION_STOP_AUDIO]: () => null,
+    [SessionBridgeOp.EXTRACT_DOCUMENT_TEXT]: () => this.extractedDocumentAnswer,
+  };
+
+  /** Executes one bridge op through the exhaustive handler table; exposed for contract tests. */
+  public performOp(op: string, payload: unknown): unknown {
+    if (!Object.prototype.hasOwnProperty.call(this.sessionCallHandlers, op)) {
+      throw new Error(`fake host does not know op "${op}"`);
     }
+    const operationHandler = this.sessionCallHandlers[op as SessionBridgeOp];
+    return operationHandler(payload);
+  }
+
+  private perform(op: string, payload: unknown): unknown {
+    return this.performOp(op, payload);
+  }
+
+  private storeGeneratedImage(payload: unknown): { imageName: string } {
+    // Kept so a later turn can read the image back, as the app's store does.
+    const storedBase64 = typeof payload === "object" && payload !== null ? (payload as Record<string, unknown>)["base64"] : null;
+    if (typeof storedBase64 === "string") {
+      this.storedImagesByName.set(FAKE_STORED_IMAGE_NAME, { base64: storedBase64, mimeType: "image/png" });
+    }
+    return { imageName: FAKE_STORED_IMAGE_NAME };
+  }
+
+  private deleteGeneratedImages(payload: unknown): null {
+    const imageNames = typeof payload === "object" && payload !== null ? (payload as Record<string, unknown>)["imageNames"] : null;
+    this.deletedGeneratedImageNames.push(
+      ...(Array.isArray(imageNames) ? imageNames.filter((name): name is string => typeof name === "string") : []),
+    );
+    return null;
+  }
+
+  private saveExport(payload: unknown): unknown {
+    this.receivedExports.push(payload as Record<string, unknown>);
+    if (this.exportSaveAnswer === "fails") {
+      throw new Error("saveExport failed: the disk is full");
+    }
+    return this.exportSaveAnswer;
   }
 
   /** Answers like ThinTalkToolHost: the sheet's answer. */

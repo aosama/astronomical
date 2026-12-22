@@ -1,3 +1,4 @@
+import AstronomicalApplicationIdentity
 import Foundation
 import ThinTalkCore
 import XCTest
@@ -116,6 +117,32 @@ final class ApplicationIdentityTests: XCTestCase {
     XCTAssertEqual(identity.channel, .stable)
     XCTAssertEqual(identity.daemonPort, explicitDaemonPort)
     XCTAssertEqual(identity.stateDirectoryName, ThinTalkChannel.stable.stateDirectoryName)
+  }
+
+  func test_should_build_loopback_endpoint_urls_and_enforce_leading_slash_when_requested() {
+    XCTAssertEqual(
+      BundledApplicationMetadata.daemonEndpointURL(
+        daemonPort: 6732,
+        path: "/v1/status",
+        requiresLeadingSlash: true
+      )?.absoluteString,
+      "http://127.0.0.1:6732/v1/status"
+    )
+    XCTAssertNil(
+      BundledApplicationMetadata.daemonEndpointURL(
+        daemonPort: 6732,
+        path: "v1/status",
+        requiresLeadingSlash: true
+      )
+    )
+    XCTAssertEqual(
+      BundledApplicationMetadata.daemonEndpointURL(
+        daemonPort: 6733,
+        path: "",
+        requiresLeadingSlash: false
+      )?.absoluteString,
+      "http://127.0.0.1:6733"
+    )
   }
 }
 

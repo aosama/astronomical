@@ -4,8 +4,6 @@ import ThinTalkCore
 /// Routes embedded-browser, artifact, and YouTube transcript bridge calls
 /// from the chat shell to native hosts.
 extension CanvasCoordinator {
-  static let browserCallOps: Set<String> = ["useBrowserTool", "setBrowserPaneOpen", "renderArtifact", "getYouTubeTranscript"]
-
   func handleBrowserCall(callID: String, op: String, payloadObject: [String: Any]?) {
     if op == "getYouTubeTranscript" {
       handleYouTubeTranscriptCall(callID: callID, payloadObject: payloadObject)

@@ -34,16 +34,6 @@ private struct VoiceSessionPlayAudioBridgePayload: Encodable {
 /// `voiceSessionPlayAudio`, `voiceSessionStopAudio`)
 /// to `VoiceConversationSession` and pushes live events to `window.__thintalkVoiceEvents`.
 extension CanvasCoordinator {
-  static let voiceCallOps: Set<String> = [
-    "voiceSessionStart",
-    "voiceSessionStop",
-    "voiceSessionSetMuted",
-    "voiceSessionSetAssistantSpeaking",
-    "voiceSessionCommitUtterance",
-    "voiceSessionPlayAudio",
-    "voiceSessionStopAudio",
-  ]
-
   func handleVoiceCall(callID: String, op: String, payloadObject: [String: Any]?) {
     switch op {
     case "voiceSessionStart":

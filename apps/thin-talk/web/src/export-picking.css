@@ -1,0 +1,127 @@
+/*
+ * Transcript message-picking mode (`Export selected messages…`) and the
+ * floating brief notice shown after saving an export or falling back on voice.
+ */
+
+/* ---------- Picking messages ---------- */
+
+.app--picking #composer,
+.app--picking #failure-banner {
+  display: none;
+}
+
+.app--picking .message__actions,
+.app--picking .generated-image__actions,
+.app--picking .code-block__tools {
+  visibility: hidden;
+}
+
+.pick-bar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 4px 24px 14px;
+  padding: 10px 14px;
+  border-radius: 22px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+}
+
+.pick-bar[hidden] {
+  display: none;
+}
+
+.pick-bar__count {
+  flex: 1;
+  margin: 0;
+  font-size: 16px;
+  color: var(--ink-2);
+}
+
+/* A ticked message shows a filled violet circle beside it, and an unticked
+   one an empty circle, so the choice never rests on colour alone. */
+.app--picking .message[role="checkbox"] {
+  position: relative;
+  padding-left: 40px;
+  border-radius: 12px;
+  cursor: default;
+}
+
+/* The circle sticks to the top of the conversation while its message
+   scrolls, so a message taller than the window still shows whether it is
+   ticked. Sticky needs the circle in the flow; the negative margins put it
+   in the gutter and give back the height it would take. */
+.app--picking .message[role="checkbox"]::before {
+  content: "";
+  position: sticky;
+  top: 14px;
+  align-self: flex-start;
+  flex: none;
+  margin: 14px 0 -44px -32px;
+  width: 20px;
+  height: 20px;
+  box-sizing: border-box;
+  border-radius: 50%;
+  border: 2px solid var(--line-strong);
+  background: var(--surface);
+}
+
+/* Astro's answers are a grid with the face in the first column, where an
+   in-flow circle would land on the text column and cover the face. There it
+   shares the face's cell and is pulled into the gutter beside it. */
+#app.app--astro.app--picking .message--assistant[role="checkbox"]::before {
+  grid-column: 1;
+  grid-row: 1;
+  justify-self: start;
+  margin: 14px 0 0 -32px;
+}
+
+.app--picking .message[data-picked] {
+  background: var(--accent-soft);
+}
+
+.app--picking .message[data-picked]::before {
+  content: "✓";
+  display: grid;
+  place-items: center;
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.app--picking .message[role="checkbox"]:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* ---------- Brief notice ---------- */
+
+/* Centred on the chat column, not the window: the sidebar is not part of
+   what the notice is about. */
+#main {
+  position: relative;
+}
+
+.brief-notice {
+  position: absolute;
+  left: 50%;
+  bottom: 110px;
+  z-index: 40;
+  transform: translateX(-50%);
+  margin: 0;
+  padding: 8px 18px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  box-shadow: var(--popover-shadow);
+  font-size: 15px;
+  color: var(--ink);
+}
+
+.brief-notice[hidden] {
+  display: none;
+}

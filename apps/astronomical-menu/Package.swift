@@ -13,7 +13,8 @@ import PackageDescription
 // Store channel links only the core, whose default update controller carries
 // store semantics. This is the SwiftPM equivalent of the dual-target pattern
 // required by App Review guideline 2.4.5(vii). The agent links neither Sparkle
-// nor Thin Talk, so a single agent executable serves every channel.
+// nor ThinTalkChat (only Foundation-only AstronomicalApplicationIdentity), so a
+// single lightweight agent executable serves every channel.
 let package = Package(
     name: "AstronomicalMenu",
     platforms: [.macOS(.v14)],
@@ -33,6 +34,9 @@ let package = Package(
         // things sit in the bundle, and the commands they send each other.
         .target(
             name: "AstronomicalShared",
+            dependencies: [
+                .product(name: "AstronomicalApplicationIdentity", package: "thin-talk"),
+            ],
             path: "Sources/AstronomicalShared"
         ),
         .target(

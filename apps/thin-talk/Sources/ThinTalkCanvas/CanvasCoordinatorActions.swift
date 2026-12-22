@@ -5,10 +5,6 @@ import Foundation
 /// `restartEngine`) from the chat shell. Separated from `ConversationCanvasView`
 /// to keep the coordinator file compact.
 extension CanvasCoordinator {
-  static let exportAndSnapshotOps: Set<String> = [
-    "saveExport", "printExport", "renderExportPreview", "captureCanvasRect",
-  ]
-
   func handleExportOrSnapshotCall(callID: String, op: String, payloadObject: [String: Any]?) {
     switch op {
     case "saveExport":

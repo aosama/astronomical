@@ -111,8 +111,6 @@ public enum DocumentTextExtraction {
 /// Routes the page's `extractDocumentText` call. Base64 decoding and document
 /// extraction can take a moment for a long PDF, so both run off `@MainActor`.
 extension CanvasCoordinator {
-  static let documentTextCallOps: Set<String> = ["extractDocumentText"]
-
   func handleDocumentTextCall(callID: String, payloadObject: [String: Any]?) {
     let fileName = payloadObject?["fileName"] as? String ?? ""
     let encodedDocument = payloadObject?["base64"] as? String ?? ""
