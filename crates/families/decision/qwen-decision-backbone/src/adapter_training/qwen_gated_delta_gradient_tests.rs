@@ -11,7 +11,8 @@ use serial_test::file_serial;
 
 use crate::decision_models::adapter_training::loss_gradient::{TrainableLoss, loss_gradients};
 use crate::qwen3_5_core::model_math::differentiable_gated_delta::DifferentiableGatedDelta;
-use crate::{GatedDeltaInputs, qwen3_5_gated_delta_kernel, qwen3_5_gated_delta_sequence};
+use crate::qwen3_5_core::model_math::gated_delta_inputs::GatedDeltaInputs;
+use crate::qwen3_5_core::{qwen3_5_gated_delta_kernel, qwen3_5_gated_delta_sequence};
 use model_primitives::synthetic_weights_test_support::{
     initialize_test_runtime, shakespeare_values,
 };

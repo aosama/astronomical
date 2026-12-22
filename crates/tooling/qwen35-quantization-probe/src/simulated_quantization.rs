@@ -14,7 +14,7 @@ use quantization::bit_width::{BitWidth, GroupSize};
 use quantization::error::QuantizationError;
 use runtime_integration::MlxRuntime;
 
-use qwen35::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5AffineWeights;
+use qwen_backbone::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5AffineWeights;
 
 /// Turns any MLX failure into the probe error the sweep understands.
 pub fn mlx_step<Value, Failure: std::fmt::Display>(

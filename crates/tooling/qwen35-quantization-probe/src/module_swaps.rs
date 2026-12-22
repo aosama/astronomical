@@ -6,14 +6,14 @@
 use quantization::bit_width::{BitWidth, GroupSize};
 use quantization::error::QuantizationError;
 
-use qwen35::qwen3_5_core::model_math::decoder_layer_weights::{
+use qwen_backbone::qwen3_5_core::model_math::decoder_layer_weights::{
     Qwen3_5AffineWeights, Qwen3_5DecoderFeedForwardWeights,
 };
-use qwen35::qwen3_5_core::model_math::feed_forward_weights::{
+use qwen_backbone::qwen3_5_core::model_math::feed_forward_weights::{
     Qwen3_5MoEFeedForwardWeights, Qwen3_5MoERouterGateWeights,
 };
 
-use qwen35::RoutedExpertProjection;
+use qwen_backbone::RoutedExpertProjection;
 
 use super::super::expert_swaps::{SwappedOutWeights, router_as_affine_weights};
 use super::super::module_locations::{

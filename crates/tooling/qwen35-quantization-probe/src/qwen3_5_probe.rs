@@ -18,10 +18,10 @@ use quantization::sensitivity::{
 };
 use runtime_integration::{MlxMemoryLimits, MlxRuntime};
 
-use qwen35::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5AffineWeights;
-use qwen35::qwen3_5_core::model_math::dense_projection::Qwen3_5ProjectionStorage;
-use qwen35::{Qwen3_5ArtifactValidator, TextModelChunkingConfiguration};
-use qwen35::{Qwen3_5TextModel, RecordedDecoderLayerInput};
+use qwen_backbone::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5AffineWeights;
+use qwen_backbone::qwen3_5_core::model_math::dense_projection::Qwen3_5ProjectionStorage;
+use qwen_backbone::{Qwen3_5ArtifactValidator, TextModelChunkingConfiguration};
+use qwen_backbone::{Qwen3_5TextModel, RecordedDecoderLayerInput};
 
 use super::expert_swaps::SwappedOutWeights;
 use super::module_locations::{ModuleLocation, module_location_for};
@@ -266,7 +266,7 @@ impl Qwen3_5SensitivityProbe {
     /// A fresh decoder state for one forward from position zero.
     fn empty_probe_decoder_state(
         &self,
-    ) -> Result<qwen35::RequestDecoderStateStack, QuantizationError> {
+    ) -> Result<qwen_backbone::RequestDecoderStateStack, QuantizationError> {
         mlx_step(
             self.model
                 .empty_request_decoder_state_matching_loaded_weights(
@@ -421,7 +421,7 @@ impl SensitivityProbeModel for Qwen3_5SensitivityProbe {
 /// public reason carries the config field or file behind it, which is what
 /// someone converting a new base needs to see.
 fn probe_validation_failure(
-    validation_error: qwen35::Qwen3_5ArtifactValidationError,
+    validation_error: qwen_backbone::Qwen3_5ArtifactValidationError,
 ) -> QuantizationError {
     QuantizationError::ProbeModelFailure {
         description: validation_error.public_failure_reason(),

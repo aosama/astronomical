@@ -7,9 +7,9 @@
 //! in `qwen35-quantization-probe`, so this crate never compiles
 //! the quantizer.
 //!
-//! It sits above the engine core, whose contract it implements, and below the
-//! decision models (Kev and Clef score on a Qwen 3.5 backbone) and the
-//! serving crate's worker. The edge to the serving crate is one way, which
+//! It sits above `qwen-backbone` (which Kev, Clef, and the quantization probe
+//! share without depending on this family crate) and below the serving crate's
+//! worker. The edge to the serving crate is one way, which
 //! `cargo xtask check-architecture` enforces. The serving crate re-exports
 //! this crate's root with a glob, so every name at this root stays unique
 //! across the crates it re-exports.
@@ -44,14 +44,10 @@ pub mod qwen3_5_text;
 
 // The crates below this family, imported at the root so the family's
 // `crate::...` paths into them read as they did inside the serving crate.
-#[cfg(feature = "direct-mlx")]
-pub(crate) use ::artifact_validation;
-#[cfg(feature = "direct-mlx")]
-use artifact_validation::*;
 pub use chat_family_construction::*;
 #[cfg(feature = "direct-mlx")]
 use engine_core::*;
-#[cfg(any(test, feature = "direct-mlx"))]
+#[cfg(feature = "direct-mlx")]
 use model_primitives::*;
 
 #[cfg(feature = "direct-mlx")]

@@ -22,7 +22,7 @@ direct-mlx = [
     "decision-models/direct-mlx",
     "dep:runtime-integration",
     "dep:mlx-bridge",
-    "qwen35/direct-mlx",
+    "qwen-backbone/direct-mlx",
     "model-primitives/direct-mlx",
 ]
 
@@ -34,7 +34,7 @@ decision-contract = { path = "../../../contracts/decision-contract" }
 decision-models = { path = "../decision-models" }
 decision-training = { path = "../decision-training" }
 model-primitives = { path = "../../../engine/model-primitives" }
-qwen35 = { path = "../../text/qwen35" }
+qwen-backbone = { path = "../../text/qwen-backbone" }
 runtime-integration = { path = "../../../hardware/runtime-integration", features = ["mlx"], optional = true }
 mlx-bridge = { workspace = true, optional = true }
 serde_json.workspace = true

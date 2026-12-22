@@ -30,8 +30,7 @@ use crate::linear_adapters::LinearAdapters;
 use crate::qwen_backbone::HoldsDecisionBackbone;
 use crate::qwen3_5_core::model::layer_additions::Qwen3_5LayerAdditions;
 use crate::qwen3_5_core::model_math::differentiable_gated_delta::DifferentiableGatedDelta;
-use crate::qwen3_5_text::{DecoderLayerRecomputation, Qwen3_5TextModel};
-use qwen35::TextExecutionError;
+use qwen_backbone::{DecoderLayerRecomputation, Qwen3_5TextModel, TextExecutionError};
 
 /// Every decoder layer of a decision model's backbone, recomputed during
 /// the backward pass.

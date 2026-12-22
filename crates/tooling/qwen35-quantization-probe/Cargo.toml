@@ -24,7 +24,7 @@ workspace = true
 # itself, so the pre-commit default-features check lints it in its own call.
 [dependencies]
 quantization = { path = "../quantization", features = ["direct-mlx"] }
-qwen35 = { path = "../../families/text/qwen35", features = ["direct-mlx"] }
+qwen-backbone = { path = "../../families/text/qwen-backbone", features = ["direct-mlx"] }
 runtime-integration = { path = "../../hardware/runtime-integration", features = ["mlx"] }
 mlx-bridge.workspace = true
 tracing.workspace = true
