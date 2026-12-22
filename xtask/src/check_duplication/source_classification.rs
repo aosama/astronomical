@@ -1,7 +1,20 @@
-//! Which files the duplication measure reads, whether each is production or
-//! test code, and which area of the workspace it belongs to. Every function
-//! here works on repository-relative paths with `/` separators, so none of it
-//! touches the filesystem.
+//! Which files the duplication measure reads, which language and corpus
+//! (production or test) each belongs to, and which area of the workspace it is
+//! reported under. Every function here works on repository-relative paths with
+//! `/` separators, so none of it touches the filesystem.
+
+use crate::workspace_source_walk::{
+    is_rust_source_file_name, is_swift_source_file_name, is_typescript_source_file_name,
+};
+
+/// Which source language owns an isolated duplication corpus. Languages are
+/// never cross-compared against one another.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SourceLanguage {
+    Rust,
+    Swift,
+    TypeScript,
+}
 
 /// Crates that hold several model families side by side, with how many
 /// folders below the crate's own folder the family's folder sits. Reporting
@@ -15,16 +28,40 @@ const FAMILY_HOLDING_CRATE_AREA_OFFSETS: [(&str, usize); 4] = [
     ("decision-models", 3),
 ];
 
-/// Production code is any Rust file whose name mentions neither "test" nor
-/// "fixture" and that does not sit under a `tests` folder.
+/// Classifies a repository-relative path by its measured source language.
+pub(crate) fn source_language_of(relative_path: &str) -> Option<SourceLanguage> {
+    let file_name = relative_path.rsplit('/').next()?;
+    if is_rust_source_file_name(file_name) {
+        Some(SourceLanguage::Rust)
+    } else if is_swift_source_file_name(file_name) {
+        Some(SourceLanguage::Swift)
+    } else if is_typescript_source_file_name(file_name) {
+        Some(SourceLanguage::TypeScript)
+    } else {
+        None
+    }
+}
+
+/// Production code is any measured source file whose name mentions neither
+/// "test" nor "fixture" (case-insensitively, covering `*Tests.swift` and
+/// `*.test.ts`) and that does not sit under a `tests`, `Tests`, or `test`
+/// folder.
 pub(crate) fn is_production_source(relative_path: &str) -> bool {
     let path_components: Vec<&str> = relative_path.split('/').collect();
     let Some((file_name, parent_components)) = path_components.split_last() else {
         return false;
     };
-    !file_name.contains("test")
-        && !file_name.contains("fixture")
-        && !parent_components.contains(&"tests")
+    let lowercase_file_name = file_name.to_ascii_lowercase();
+    !lowercase_file_name.contains("test")
+        && !lowercase_file_name.contains("fixture")
+        && !parent_components
+            .iter()
+            .copied()
+            .any(is_test_directory_name)
+}
+
+fn is_test_directory_name(directory_name: &str) -> bool {
+    directory_name.eq_ignore_ascii_case("tests") || directory_name.eq_ignore_ascii_case("test")
 }
 
 /// The area a file is reported under: its crate or app (`crates/foundation/config`,

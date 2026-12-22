@@ -18,9 +18,9 @@ const WARNING_SOURCE_LINES: usize = 600;
 const MAXIMUM_ELAPSED_SECONDS: u64 = 120;
 const PROGRESS_INTERVAL_FILES: usize = 100;
 
-const SOURCE_FILE_EXTENSIONS: [&str; 19] = [
+const SOURCE_FILE_EXTENSIONS: [&str; 20] = [
     "rs", "py", "sh", "swift", "c", "cc", "cpp", "cxx", "h", "hh", "hpp", "hxx", "m", "mm",
-    "metal", "js", "jsx", "ts", "tsx",
+    "metal", "js", "jsx", "ts", "tsx", "css",
 ];
 
 struct Progress {

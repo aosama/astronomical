@@ -1,13 +1,14 @@
-//! `cargo xtask check-duplication` — the duplication ratchet of issue #2473,
-//! step 0, over `duplication-baseline.json`.
+//! `cargo xtask check-duplication` — the duplication ratchet of issues #2473
+//! and #3379 over `duplication-baseline.json` for Rust, Swift, and TypeScript.
 //!
 //! It measures repeated blocks: a code line counts as repeated when it sits
 //! in a run of at least six consecutive code lines that also appears in
-//! another file, after blank lines and `//` comment lines are dropped,
-//! whitespace is trimmed and model-family names are masked (see
-//! [`source_normalization`]). Production code and test code are measured as
-//! two corpora that are never compared with each other, and each has its own
-//! count in the baseline. Either count may stay or go down, never up.
+//! another file of the same language and corpus, after blank lines and `//`
+//! comment lines are dropped, whitespace is trimmed and model-family names are
+//! masked (see [`source_normalization`]). Each language's production code and
+//! test code are measured as isolated corpora that are never compared across
+//! languages or between production and test, and each has its own count in the
+//! baseline. Every count may stay or go down, never up.
 //!
 //! Like the CRAP ratchet, the tree is judged against a committed baseline,
 //! never the working-tree copy: `HEAD`'s by default, as the pre-commit hook
@@ -41,7 +42,7 @@ use duplication_baseline::{
     BASELINE_RELATIVE_PATH, RepeatedLineCounts, has_grown_corpus, is_absent_at_ref_message,
     judge_committed_baseline, render_baseline,
 };
-use repeated_blocks::{DuplicationMeasurement, measure_repeated_blocks};
+use repeated_blocks::measure_repeated_blocks;
 
 const DEFAULT_BASELINE_REF: &str = "HEAD";
 const DEFAULT_TOP_PAIR_COUNT: usize = 15;
@@ -120,49 +121,84 @@ pub(crate) fn run(repository_root: &Path, arguments: &[String]) -> Result<(), St
         "[check-duplication] status=start mode={mode_name} against={}",
         invocation.baseline_ref
     );
-    let (production_measurement, test_measurement) =
-        measure_workspace(repository_root, &invocation)?;
-    let measured_counts = RepeatedLineCounts {
-        production_repeated_lines: production_measurement.repeated_line_count,
-        test_repeated_lines: test_measurement.repeated_line_count,
-    };
+    let measured_counts = measure_workspace(repository_root, &invocation)?;
     judge_and_record(repository_root, &invocation, measured_counts)?;
     println!(
-        "[check-duplication] status=success mode={mode_name} production_repeated_lines={} test_repeated_lines={} elapsed_seconds={:.1}",
+        "[check-duplication] status=success mode={mode_name} production_repeated_lines={} test_repeated_lines={} swift_production_repeated_lines={} swift_test_repeated_lines={} typescript_production_repeated_lines={} typescript_test_repeated_lines={} elapsed_seconds={:.1}",
         measured_counts.production_repeated_lines,
         measured_counts.test_repeated_lines,
+        measured_counts.swift_production_repeated_lines,
+        measured_counts.swift_test_repeated_lines,
+        measured_counts.typescript_production_repeated_lines,
+        measured_counts.typescript_test_repeated_lines,
         started_at.elapsed().as_secs_f64()
     );
     Ok(())
 }
 
-/// Reads both corpora, measures each and prints what was found.
+/// Reads every language's production and test corpora, measures each, and
+/// prints what was found.
 fn measure_workspace(
     repository_root: &Path,
     invocation: &DuplicationInvocation,
-) -> Result<(DuplicationMeasurement, DuplicationMeasurement), String> {
+) -> Result<RepeatedLineCounts, String> {
     let relative_paths = source_walk::collect_measured_source_paths(repository_root);
     println!(
         "[check-duplication] status=reading files={}",
         relative_paths.len()
     );
-    let measured_corpora = source_walk::read_measured_corpora(repository_root, &relative_paths)?;
+    let workspace_corpora = source_walk::read_measured_corpora(repository_root, &relative_paths)?;
     println!("[check-duplication] status=measuring");
-    let production_measurement = measure_repeated_blocks(&measured_corpora.production_files);
-    let test_measurement = measure_repeated_blocks(&measured_corpora.test_files);
-    for report_line in report::measurement_lines(
+    let production_repeated_lines = measure_and_print_corpus(
         "production",
-        &production_measurement,
+        &workspace_corpora.rust.production_files,
         invocation.top_pair_count,
-    ) {
+    );
+    let test_repeated_lines = measure_and_print_corpus(
+        "test",
+        &workspace_corpora.rust.test_files,
+        invocation.top_pair_count,
+    );
+    let swift_production_repeated_lines = measure_and_print_corpus(
+        "swift_production",
+        &workspace_corpora.swift.production_files,
+        invocation.top_pair_count,
+    );
+    let swift_test_repeated_lines = measure_and_print_corpus(
+        "swift_test",
+        &workspace_corpora.swift.test_files,
+        invocation.top_pair_count,
+    );
+    let typescript_production_repeated_lines = measure_and_print_corpus(
+        "typescript_production",
+        &workspace_corpora.typescript.production_files,
+        invocation.top_pair_count,
+    );
+    let typescript_test_repeated_lines = measure_and_print_corpus(
+        "typescript_test",
+        &workspace_corpora.typescript.test_files,
+        invocation.top_pair_count,
+    );
+    Ok(RepeatedLineCounts {
+        production_repeated_lines,
+        test_repeated_lines,
+        swift_production_repeated_lines,
+        swift_test_repeated_lines,
+        typescript_production_repeated_lines,
+        typescript_test_repeated_lines,
+    })
+}
+
+fn measure_and_print_corpus(
+    corpus_name: &str,
+    source_files: &[repeated_blocks::NormalizedSourceFile],
+    top_pair_count: usize,
+) -> usize {
+    let measurement = measure_repeated_blocks(source_files);
+    for report_line in report::measurement_lines(corpus_name, &measurement, top_pair_count) {
         println!("{report_line}");
     }
-    for report_line in
-        report::measurement_lines("test", &test_measurement, invocation.top_pair_count)
-    {
-        println!("{report_line}");
-    }
-    Ok((production_measurement, test_measurement))
+    measurement.repeated_line_count
 }
 
 /// Judges the counts against the committed baseline and, in write mode and

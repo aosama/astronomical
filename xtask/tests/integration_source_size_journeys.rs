@@ -54,13 +54,19 @@ fn should_pass_staged_sources_at_the_limit_in_every_language() {
         700,
         "// staged Swift line",
     );
+    stage_file(
+        sandbox.path(),
+        "boundary.css",
+        700,
+        "/* staged stylesheet line */",
+    );
     let scan_output = run_staged_scan(sandbox.path());
     assert!(
         scan_output.status.success(),
         "{}",
         String::from_utf8_lossy(&scan_output.stdout)
     );
-    assert!(String::from_utf8_lossy(&scan_output.stdout).contains("mode=staged files=3"));
+    assert!(String::from_utf8_lossy(&scan_output.stdout).contains("mode=staged files=4"));
 }
 
 #[test]
@@ -83,6 +89,12 @@ fn should_skip_staged_documentation_generated_code_and_vendored_assets() {
         900,
         "var vendored=1;",
     );
+    stage_file(
+        sandbox.path(),
+        "Sources/App/Resources/web/vendor/katex.min.css",
+        900,
+        ".katex { display: inline; }",
+    );
     let generated_python = format!(
         "# @generated deterministic binding\n{}",
         "x = 1\n".repeat(900)
@@ -97,11 +109,13 @@ fn should_skip_staged_documentation_generated_code_and_vendored_assets() {
 fn should_fail_a_staged_source_over_the_limit_and_name_it() {
     let sandbox = sandbox_repository();
     stage_file(sandbox.path(), "too_long.cpp", 701, "// staged C++ line");
+    stage_file(sandbox.path(), "too_long.css", 701, "/* staged CSS line */");
     let scan_output = run_staged_scan(sandbox.path());
     assert!(!scan_output.status.success());
+    let stdout_text = String::from_utf8_lossy(&scan_output.stdout);
     assert!(
-        String::from_utf8_lossy(&scan_output.stdout).contains("limit=700 path=too_long.cpp"),
-        "{}",
-        String::from_utf8_lossy(&scan_output.stdout)
+        stdout_text.contains("limit=700 path=too_long.cpp")
+            && stdout_text.contains("limit=700 path=too_long.css"),
+        "{stdout_text}"
     );
 }
