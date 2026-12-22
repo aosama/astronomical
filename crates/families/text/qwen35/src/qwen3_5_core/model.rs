@@ -1,82 +1,36 @@
 //! The shared Qwen3.5 model base type and its paging-free execution pieces.
 
+pub mod attention;
+pub mod drafting;
+pub mod forward;
+pub mod gated_delta_layers;
+pub mod loading;
+
 #[cfg(feature = "direct-mlx")]
-pub mod base;
+use attention::full_attention_validation;
 #[cfg(feature = "direct-mlx")]
-pub mod bound_weight_dtype_flow;
+pub use attention::{
+    decoder_layer_attention, differentiable_attention, full_attention, one_row_exact_attention,
+    output_gate_engine,
+};
 #[cfg(feature = "direct-mlx")]
-pub mod decoder_layer_attention;
+pub use drafting::{
+    draft_tree_verification, drafted_row_boundaries, exact_tree_attention_groups,
+    tree_attention_measurement, tree_layer_attention,
+};
 #[cfg(feature = "direct-mlx")]
-pub mod differentiable_attention;
+pub use forward::{
+    empty_state_forward, prefill_forward, routed_expert_selection,
+    sorted_expert_shared_combination_switch, target_forward_graph,
+};
 #[cfg(feature = "direct-mlx")]
-pub mod disk_embedding_rows;
-#[cfg(all(test, feature = "direct-mlx"))]
-#[path = "model/disk_embedding_rows_tests.rs"]
-mod disk_embedding_rows_tests;
+pub use gated_delta_layers::gated_delta;
 #[cfg(feature = "direct-mlx")]
-pub mod draft_tree_verification;
-#[cfg(feature = "direct-mlx")]
-pub mod drafted_row_boundaries;
-#[cfg(feature = "direct-mlx")]
-pub mod embedding_row_reads;
-#[cfg(all(test, feature = "direct-mlx"))]
-#[path = "model/embedding_row_reads_tests.rs"]
-mod embedding_row_reads_tests;
-#[cfg(feature = "direct-mlx")]
-pub mod empty_state_forward;
-#[cfg(feature = "direct-mlx")]
-pub mod exact_tree_attention_groups;
-#[cfg(feature = "direct-mlx")]
-pub mod full_attention;
-#[cfg(feature = "direct-mlx")]
-mod full_attention_projection;
-#[cfg(feature = "direct-mlx")]
-mod full_attention_validation;
-#[cfg(feature = "direct-mlx")]
-pub mod gated_delta;
-#[cfg(feature = "direct-mlx")]
-mod gated_delta_convolution;
-#[cfg(feature = "direct-mlx")]
-mod gated_delta_recurrence;
-#[cfg(feature = "direct-mlx")]
-pub mod layer_additions;
-#[cfg(feature = "direct-mlx")]
-pub mod live_memory_observation;
-#[cfg(all(test, feature = "direct-mlx"))]
-#[path = "model/live_memory_observation_tests.rs"]
-mod live_memory_observation_tests;
-#[cfg(feature = "direct-mlx")]
-pub mod loading_geometry;
-#[cfg(feature = "direct-mlx")]
-pub mod loading_pipeline;
-#[cfg(feature = "direct-mlx")]
-pub mod mlx_layout_projection;
-#[cfg(feature = "direct-mlx")]
-pub mod one_row_exact_attention;
-#[cfg(feature = "direct-mlx")]
-pub mod output_gate_engine;
-#[cfg(feature = "direct-mlx")]
-pub mod prefill_forward;
-#[cfg(feature = "direct-mlx")]
-pub mod probe_token_ids;
-#[cfg(feature = "direct-mlx")]
-pub mod register_ordered_projections;
-#[cfg(feature = "direct-mlx")]
-pub mod routed_expert_selection;
-#[cfg(feature = "direct-mlx")]
-pub mod serving_model;
-// Both models that expand these lists are built only with direct MLX, so
-// without it the macros would be unused definitions.
-#[cfg(feature = "direct-mlx")]
-pub mod shared_model_methods;
-#[cfg(feature = "direct-mlx")]
-pub mod sorted_expert_shared_combination_switch;
-#[cfg(feature = "direct-mlx")]
-pub mod target_forward_graph;
-#[cfg(feature = "direct-mlx")]
-pub mod tree_attention_measurement;
-#[cfg(feature = "direct-mlx")]
-pub mod tree_layer_attention;
+pub use loading::{
+    base, bound_weight_dtype_flow, disk_embedding_rows, embedding_row_reads, layer_additions,
+    live_memory_observation, loading_geometry, loading_pipeline, mlx_layout_projection,
+    probe_token_ids, register_ordered_projections, serving_model, shared_model_methods,
+};
 
 #[cfg(feature = "direct-mlx")]
 pub use base::Qwen3_5ModelBase;

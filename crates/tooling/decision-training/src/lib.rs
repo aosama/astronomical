@@ -31,31 +31,23 @@
 
 #![forbid(unsafe_code)]
 
-pub mod anchored_adam;
-pub mod calibrated_model_folder;
-pub mod calibration_metrics;
-pub mod calibration_plan;
-pub mod clef_trainable;
-pub mod dense_math;
-pub mod gelu;
-pub mod head_parameters;
-pub mod holdout_split;
-pub mod judged_on;
-pub mod kev_trainable;
-pub mod labelled_example;
-pub mod laya_trainable;
-pub mod progress_line;
-pub mod safetensors_slices;
-pub mod scored_question;
-pub mod shipped_head;
-pub mod temperature_fit;
-pub mod temperature_softmax;
-pub mod trainable_head;
-pub mod training_losses;
-pub mod training_record_file;
-pub mod training_settings;
-pub mod training_split;
-pub mod training_verdict;
+pub mod calibration;
+pub mod heads;
+pub mod optimization;
+pub mod session;
+
+pub use calibration::{
+    calibrated_model_folder, calibration_metrics, calibration_plan, holdout_split,
+    labelled_example, scored_question, temperature_fit, temperature_softmax,
+};
+pub use heads::{
+    clef_trainable, head_parameters, kev_trainable, laya_trainable, shipped_head, trainable_head,
+};
+pub use optimization::{anchored_adam, dense_math, gelu, safetensors_slices, training_losses};
+pub use session::{
+    judged_on, progress_line, training_record_file, training_settings, training_split,
+    training_verdict,
+};
 
 #[cfg(test)]
 mod test_support;

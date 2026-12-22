@@ -33,7 +33,7 @@ use crate::decision_models::training::training_session::{
 use crate::memory::telemetry::{MlxMemoryLimitAdjustment, MlxMemoryTelemetry};
 use memory_policy::live_memory_limit::{LiveMemoryLimitEngine, LiveMemoryLimitRefusal};
 use model_primitives::forward_pass_memory::forward_pass_memory_telemetry;
-use model_primitives::live_memory_ceiling::move_engine_ceiling;
+use model_primitives::live_memory_ceiling::update_forward_pass_engine_ceiling;
 
 /// What a decision family adds to the shared shell.
 pub trait DecisionFamily: 'static {
@@ -297,16 +297,13 @@ impl<Family: DecisionFamily> LiveMemoryLimitEngine for DecisionEngineShell<Famil
             },
             None => None,
         };
-        let applied_ceiling = move_engine_ceiling(
+        update_forward_pass_engine_ceiling(
             loaded_runtime,
             &mut self.effective_mlx_memory_ceiling_bytes,
             &mut self.mlx_buffer_cache_limit_bytes,
+            self.resident_weight_bytes,
             requested_mlx_memory_ceiling_bytes,
-        )?;
-        Ok(applied_ceiling.into_adjustment(
-            requested_mlx_memory_ceiling_bytes,
-            self.collect_mlx_memory_telemetry(),
-        ))
+        )
     }
 }
 

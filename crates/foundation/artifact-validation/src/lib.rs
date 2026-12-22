@@ -29,8 +29,8 @@ pub use raw_safetensors_inventory::{
 #[doc(hidden)]
 pub use required_files::validate_required_file_for_tests;
 pub use required_files::{
-    hugging_face_snapshot_model_id, read_bounded_required_file_bytes, validate_required_file,
-    validate_required_files,
+    hugging_face_snapshot_model_id, model_id_from_directory, read_bounded_required_file_bytes,
+    validate_required_file, validate_required_files,
 };
 pub use tensor_inventory::{
     TensorDeclarationOrigin, TensorInventory, TensorLocation, TensorSemanticRole, TensorSourceId,

@@ -25,19 +25,10 @@ use super::tokenizer::KevTokenizer;
 use super::whole_model_scorer::KevWholeModelSpec;
 use crate::RequestDecoderStateStack;
 use crate::decision_models::calibration_override::read_calibration_override;
-use crate::decision_models::decision_engine_shell::{DecisionEngineShell, LoadedDecisionModel};
+use crate::decision_models::decision_engine_shell::LoadedDecisionModel;
 use crate::decision_models::head_tuning::read_head_tuning;
 use crate::qwen_backbone::QwenDecisionBackbone;
-use crate::qwen_family_shell::{
-    QwenDecisionFamilyAdapter, QwenDecisionFamilySpec, require_loaded_qwen_state,
-};
-
-pub struct KevFamilySpec;
-
-pub type KevDecisionFamily = QwenDecisionFamilyAdapter<KevFamilySpec>;
-
-/// Kev behind the shared decision engine, bound to one converted folder.
-pub type KevDecisionEngine = DecisionEngineShell<KevDecisionFamily>;
+use crate::qwen_family_shell::require_loaded_qwen_state;
 
 pub struct LoadedKevState {
     pub(super) backbone: QwenDecisionBackbone,
@@ -48,58 +39,62 @@ pub struct LoadedKevState {
     calibration_override: CalibrationOverride,
 }
 
-qwen_decision_backbone::impl_holds_decision_backbone!(LoadedKevState, backbone);
+qwen_decision_backbone::define_qwen_decision_family! {
+    spec: KevFamilySpec,
+    family: KevDecisionFamily,
+    engine: KevDecisionEngine,
+    loaded_state: LoadedKevState,
+    backbone_field: backbone,
+    whole_model: KevWholeModelSpec,
+    family_name: "Kev",
+    tunable_family: TunableHeadFamily::Kev,
+    validate_folder_settings: validate_kev_folder_settings,
+    load_qwen_state: load_kev_state,
+    answer_every_question: answer_kev_questions,
+}
 
-impl QwenDecisionFamilySpec for KevFamilySpec {
-    type LoadedState = LoadedKevState;
-    type WholeModel = KevWholeModelSpec;
+fn validate_kev_folder_settings(model_directory: &Path) -> Result<(), DecisionFailure> {
+    KevSettings::read(model_directory).map(|_| ())
+}
 
-    const FAMILY_NAME: &'static str = "Kev";
-    const TUNABLE_FAMILY: TunableHeadFamily = TunableHeadFamily::Kev;
+fn load_kev_state(
+    model_directory: &Path,
+    memory_limits: MlxMemoryLimits,
+) -> Result<LoadedDecisionModel<LoadedKevState>, DecisionFailure> {
+    let settings = KevSettings::read(model_directory)?;
+    let calibration_override = read_calibration_override(model_directory)?;
+    let mut pointer_head = KevPointerHead::read(
+        model_directory,
+        settings.layout.head_file_name(),
+        settings.pointer_dimension,
+    )?;
+    pointer_head.apply_tuning(&read_head_tuning(model_directory, TunableHeadFamily::Kev)?)?;
+    let tokenizer = KevTokenizer::read(model_directory)?;
+    let backbone = QwenDecisionBackbone::load_with_expected_hidden_size(
+        model_directory,
+        memory_limits,
+        pointer_head.hidden_size(),
+        "Kev's head was trained for a different backbone width",
+    )?;
+    Ok(LoadedDecisionModel {
+        loaded_state: LoadedKevState {
+            backbone,
+            tokenizer,
+            pointer_head,
+            settings,
+            calibration_override,
+        },
+        maximum_tokens_per_question: KEV_MAXIMUM_ROW_TOKENS as u32,
+    })
+}
 
-    fn validate_folder_settings(model_directory: &Path) -> Result<(), DecisionFailure> {
-        KevSettings::read(model_directory).map(|_| ())
-    }
-
-    fn load_qwen_state(
-        model_directory: &Path,
-        memory_limits: MlxMemoryLimits,
-    ) -> Result<LoadedDecisionModel<LoadedKevState>, DecisionFailure> {
-        let settings = KevSettings::read(model_directory)?;
-        let calibration_override = read_calibration_override(model_directory)?;
-        let mut pointer_head = KevPointerHead::read(
-            model_directory,
-            settings.layout.head_file_name(),
-            settings.pointer_dimension,
-        )?;
-        pointer_head.apply_tuning(&read_head_tuning(model_directory, TunableHeadFamily::Kev)?)?;
-        let tokenizer = KevTokenizer::read(model_directory)?;
-        let backbone = QwenDecisionBackbone::load_with_expected_hidden_size(
-            model_directory,
-            memory_limits,
-            pointer_head.hidden_size(),
-            "Kev's head was trained for a different backbone width",
-        )?;
-        Ok(LoadedDecisionModel {
-            loaded_state: LoadedKevState {
-                backbone,
-                tokenizer,
-                pointer_head,
-                settings,
-                calibration_override,
-            },
-            maximum_tokens_per_question: KEV_MAXIMUM_ROW_TOKENS as u32,
-        })
-    }
-
-    fn answer_every_question(
-        loaded_state: &Rc<LoadedKevState>,
-        state: &OrderedJsonValue,
-        questions: &[DecisionQuestion],
-        head_input_request: HeadInputRequest,
-    ) -> Result<(Vec<QuestionOutcome>, u32), DecisionFailure> {
-        answer_every_question(loaded_state, state, questions, head_input_request)
-    }
+fn answer_kev_questions(
+    loaded_state: &Rc<LoadedKevState>,
+    state: &OrderedJsonValue,
+    questions: &[DecisionQuestion],
+    head_input_request: HeadInputRequest,
+) -> Result<(Vec<QuestionOutcome>, u32), DecisionFailure> {
+    answer_every_question(loaded_state, state, questions, head_input_request)
 }
 
 /// Each question's row as the backbone would read it, without running it.

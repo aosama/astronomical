@@ -313,19 +313,24 @@ fn require_absolute_path(
     }
 }
 
+pub(crate) fn config_parent_directory(
+    config_file_path: &Path,
+) -> Result<&Path, AstronomicalConfigError> {
+    config_file_path
+        .parent()
+        .ok_or_else(|| AstronomicalConfigError::WriteConfigFile {
+            config_file_path: config_file_path.to_owned(),
+            source: std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "config file has no parent directory",
+            ),
+        })
+}
+
 pub(crate) fn write_adjacent_schema(
     config_file_path: &Path,
 ) -> Result<(), AstronomicalConfigError> {
-    let config_directory_path =
-        config_file_path
-            .parent()
-            .ok_or_else(|| AstronomicalConfigError::WriteConfigFile {
-                config_file_path: config_file_path.to_owned(),
-                source: std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    "config file has no parent directory",
-                ),
-            })?;
+    let config_directory_path = config_parent_directory(config_file_path)?;
     write_config_file_bytes_atomically(
         &config_directory_path.join(CONFIG_SCHEMA_FILE_NAME),
         CONFIG_SCHEMA_BYTES,
@@ -366,16 +371,7 @@ pub(crate) fn write_config_file_bytes_atomically(
     config_file_path: &Path,
     config_file_bytes: &[u8],
 ) -> Result<(), AstronomicalConfigError> {
-    let config_directory_path =
-        config_file_path
-            .parent()
-            .ok_or_else(|| AstronomicalConfigError::WriteConfigFile {
-                config_file_path: config_file_path.to_owned(),
-                source: std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    "config file has no parent directory",
-                ),
-            })?;
+    let config_directory_path = config_parent_directory(config_file_path)?;
     fs::create_dir_all(config_directory_path).map_err(|source| {
         AstronomicalConfigError::WriteConfigFile {
             config_file_path: config_file_path.to_owned(),

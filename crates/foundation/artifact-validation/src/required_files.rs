@@ -427,6 +427,17 @@ fn resolve_hugging_face_snapshot_blob_path(
     )
 }
 
+/// Derives the logical model identifier from a Hugging Face snapshot directory
+/// or, for standalone local model directories, from the directory leaf name.
+pub fn model_id_from_directory(model_directory: &Path) -> String {
+    hugging_face_snapshot_model_id(model_directory).unwrap_or_else(|| {
+        model_directory
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "unknown".to_owned())
+    })
+}
+
 pub fn hugging_face_snapshot_model_id(model_directory: &Path) -> Option<String> {
     let huggingface_hub_model_directory = huggingface_hub_cache_directory(model_directory)?;
     let huggingface_hub_directory_name = huggingface_hub_model_directory.file_name()?.to_str()?;

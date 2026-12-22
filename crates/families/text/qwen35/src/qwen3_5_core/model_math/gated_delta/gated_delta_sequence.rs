@@ -9,7 +9,7 @@ use crate::qwen3_5_core::model_math::gated_delta_sequence_contract::{
     GatedDeltaSequenceShape, gated_delta_sequence_error, template_arguments,
     validate_gated_delta_sequence_shapes,
 };
-use mlx_bridge::{MlxArray, MlxMetalKernel, MlxMetalKernelOutput};
+use mlx_bridge::{MlxArray, MlxDtype, MlxMetalKernel, MlxMetalKernelOutput};
 use model_primitives::metal_kernel_declaration::declare_metal_kernel;
 
 /// Builds the fused Qwen3.5 gated-delta sequence kernel
@@ -39,6 +39,40 @@ pub fn qwen3_5_gated_delta_sequence(
     }
 }
 
+/// Output descriptor for the fused gated-delta sequence output array, shared
+/// between the standard and boundary-checkpoint launches.
+pub(super) fn gated_delta_sequence_output_spec(
+    sequence_shape: GatedDeltaSequenceShape,
+    output_dtype: MlxDtype,
+) -> MlxMetalKernelOutput {
+    MlxMetalKernelOutput::new(
+        vec![
+            sequence_shape.batch_size,
+            sequence_shape.token_count,
+            sequence_shape.value_head_count,
+            sequence_shape.value_head_dimension,
+        ],
+        output_dtype,
+    )
+}
+
+/// Dispatch grid dimensions shared by the standard and boundary-checkpoint
+/// fused gated-delta sequence kernels.
+pub(super) fn gated_delta_sequence_grid(sequence_shape: GatedDeltaSequenceShape) -> [i32; 3] {
+    [
+        THREADGROUP_THREAD_COUNT as i32
+            * (sequence_shape.value_head_dimension / VALUE_ROW_BLOCK_SIZE as i32),
+        sequence_shape.value_head_count,
+        sequence_shape.batch_size,
+    ]
+}
+
+/// Threadgroup dimensions shared by the standard and boundary-checkpoint fused
+/// gated-delta sequence kernels.
+pub(super) const fn gated_delta_sequence_threadgroup() -> [i32; 3] {
+    [THREADGROUP_THREAD_COUNT as i32, 1, 1]
+}
+
 fn apply_qwen3_5_gated_delta_sequence_kernel(
     runtime: &mlx_bridge::MlxBindingsContext,
     gated_delta_kernel: &MlxMetalKernel,
@@ -66,24 +100,11 @@ fn apply_qwen3_5_gated_delta_sequence_kernel(
             &token_count,
         ],
         &[
-            MlxMetalKernelOutput::new(
-                vec![
-                    sequence_shape.batch_size,
-                    sequence_shape.token_count,
-                    sequence_shape.value_head_count,
-                    sequence_shape.value_head_dimension,
-                ],
-                queries.dtype(),
-            ),
+            gated_delta_sequence_output_spec(sequence_shape, queries.dtype()),
             MlxMetalKernelOutput::new(recurrent_state.shape(), recurrent_state.dtype()),
         ],
-        [
-            THREADGROUP_THREAD_COUNT as i32
-                * (sequence_shape.value_head_dimension / VALUE_ROW_BLOCK_SIZE as i32),
-            sequence_shape.value_head_count,
-            sequence_shape.batch_size,
-        ],
-        [THREADGROUP_THREAD_COUNT as i32, 1, 1],
+        gated_delta_sequence_grid(sequence_shape),
+        gated_delta_sequence_threadgroup(),
         &template_arguments(sequence_shape, queries.dtype(), recurrent_state.dtype()),
     )?;
     let mut output_iterator = outputs.into_iter();

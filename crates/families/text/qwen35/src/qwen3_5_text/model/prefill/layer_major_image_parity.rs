@@ -14,10 +14,9 @@ use mlx_bridge::MlxArray;
 use crate::qwen3_5_text::model::Qwen3_5Model;
 use crate::qwen3_5_text::model::layer_major_checkpoint_parity::{
     PublishedBoundarySnapshot, planned_spans, push_span_checkpoints_and_final_boundary,
+    span_starting_position_tokens,
 };
-use crate::qwen3_5_text::model::layer_major_prefill::{
-    LayerMajorPrefillRequest, LayerMajorSpan, LayerMajorVisualInputs,
-};
+use crate::qwen3_5_text::model::layer_major_prefill::{LayerMajorSpan, LayerMajorVisualInputs};
 use crate::{PerformanceAttribution, RequestDecoderStateStack};
 use text_generation::execution_error::TextExecutionError;
 
@@ -115,10 +114,7 @@ impl Qwen3_5Model {
         let mut consumed_image_embedding_count = 0_usize;
         let mut boundary_checkpoints = Vec::new();
         for span in spans {
-            let starting_position_tokens =
-                u32::try_from(span.start_token).map_err(|_| TextExecutionError::InvalidInput {
-                    description: "a planned span starts beyond the u32 range",
-                })?;
+            let starting_position_tokens = span_starting_position_tokens(span)?;
             let span_token_ids = &group_token_ids[span.start_token..span.end_token];
             let visual_chunk = VisualPrefillChunk {
                 chunk_token_ids: span_token_ids,
@@ -175,12 +171,7 @@ impl Qwen3_5Model {
         let layer_major_outcome = self.prefill_layer_major(
             group_token_ids,
             0,
-            LayerMajorPrefillRequest {
-                spans,
-                checkpoint_contract: Some(self.parity_checkpoint_contract(block_token_count)),
-                should_materialize_logits: false,
-                visual_inputs: Some(image_inputs),
-            },
+            self.parity_prefill_request(spans, block_token_count, Some(image_inputs)),
             request_decoder_state,
             &mut PerformanceAttribution::disabled(),
         )?;

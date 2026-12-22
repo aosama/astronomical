@@ -414,15 +414,4 @@ fn append_affine_module_tensor_profiles(
     Ok(())
 }
 
-fn tensor_profile(
-    tensor_name: String,
-    tensor_dtype: TensorDtype,
-    tensor_shape: Vec<usize>,
-) -> TensorProfile {
-    TensorProfile {
-        name: tensor_name,
-        dtype: tensor_dtype,
-        shape: tensor_shape,
-        equivalent_published_shapes: Vec::new(),
-    }
-}
+use super::super::artifacts::tensor_spec::qwen3_5_tensor_profile as tensor_profile;

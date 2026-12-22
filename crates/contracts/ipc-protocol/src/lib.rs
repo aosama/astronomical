@@ -1,74 +1,40 @@
 #![forbid(unsafe_code)]
 
-mod astro_ssd_prompt_cache_diagnostics;
+mod codec;
+mod daemon;
+mod diagnostics;
+mod modalities;
+mod worker;
+
 #[cfg(test)]
-mod astro_ssd_prompt_cache_diagnostics_tests;
-mod base64_bytes;
+use codec::protocol_round_trip_test_support;
+use codec::{
+    exhaustive_table, message_codec, protocol_error, protocol_message, protocol_reader,
+    protocol_writer,
+};
+use daemon::{
+    base64_bytes, daemon_client, daemon_listener, daemon_protocol, daemon_transport_error,
+};
+use diagnostics::{
+    astro_ssd_prompt_cache_diagnostics, custom_metal_kernel_report, draft_model_status,
+    expert_layer_seating, neural_engine_chunk_report, neural_engine_prefill_status,
+    prompt_processing_chunk_report, reply_memory_record, request_drafting_statistics,
+    worker_memory_ledger_snapshot,
+};
 #[cfg(any(test, feature = "test-support"))]
-pub mod chat_command_test_support;
-mod chat_generation;
+pub use modalities::chat_command_test_support;
 #[cfg(test)]
-mod chat_generation_command_test_fixtures;
-#[cfg(test)]
-mod chat_generation_tests;
-mod chat_generation_validation;
-#[cfg(test)]
-mod chat_generation_validation_limits_tests;
-#[cfg(test)]
-mod chat_generation_validation_tests;
-mod custom_metal_kernel_report;
-mod daemon_client;
-mod daemon_listener;
-mod daemon_protocol;
-#[cfg(test)]
-mod daemon_protocol_tests;
-mod daemon_transport_error;
-mod decisions;
-#[cfg(test)]
-mod decisions_tests;
-mod draft_model_status;
-mod embeddings;
-#[cfg(test)]
-mod embeddings_tests;
-mod exhaustive_table;
-mod expert_layer_seating;
-mod image_generation;
-#[cfg(test)]
-mod image_generation_tests;
-mod message_codec;
-mod model_load_failure_identity;
-mod model_load_in_flight;
-mod neural_engine_chunk_report;
-mod neural_engine_prefill_status;
-mod prompt_processing_chunk_report;
-#[cfg(test)]
-mod prompt_processing_progress_protocol_tests;
-mod protocol_error;
-mod protocol_message;
-#[cfg(test)]
-mod protocol_message_tests;
-mod protocol_reader;
-#[cfg(test)]
-mod protocol_round_trip_test_support;
-mod protocol_writer;
-mod reply_memory_record;
-mod request_drafting_statistics;
-mod speech;
-mod transcription;
-mod worker_chunking_configuration;
-#[cfg(test)]
-mod worker_chunking_configuration_tests;
+use modalities::chat_generation_command_test_fixtures;
+use modalities::{
+    chat_generation, chat_generation_validation, decisions, embeddings, image_generation, speech,
+    transcription,
+};
 #[cfg(any(test, feature = "test-support"))]
-pub mod worker_chunking_test_support;
-mod worker_event_diagnostics;
-mod worker_memory_ledger_snapshot;
-mod worker_model_capabilities;
-mod worker_model_configuration;
-#[cfg(test)]
-mod worker_model_configuration_tests;
-mod worker_startup_configuration;
-#[cfg(test)]
-mod worker_startup_configuration_tests;
+pub use worker::worker_chunking_test_support;
+use worker::{
+    model_load_failure_identity, model_load_in_flight, worker_chunking_configuration,
+    worker_model_capabilities, worker_model_configuration, worker_startup_configuration,
+};
 
 pub use astro_ssd_prompt_cache_diagnostics::{
     WorkerAstroSsdPromptCacheExpectedBlockHashPrefix, WorkerAstroSsdPromptCacheLookupOutcome,

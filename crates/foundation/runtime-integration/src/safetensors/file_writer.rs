@@ -39,6 +39,9 @@ use std::{
 use crate::{MlxRuntime, MlxRuntimeError, mlx_runtime::check_status};
 use mlx_bridge::{MlxArray, raw};
 
+use super::io_vtable_helpers::{
+    allocate_mlx_io_writer, drop_boxed_state, io_descriptor_is_open, with_locked_boxed_state,
+};
 use super::name_maps::{OwnedMetadataMap, OwnedTensorMap};
 
 /// Label MLX-C can surface for this writer in diagnostics.
@@ -142,13 +145,8 @@ struct OwnedFileWriter {
 
 impl OwnedFileWriter {
     fn new(output_file: File) -> Result<Self, MlxRuntimeError> {
-        let writer_state = Box::into_raw(Box::new(Mutex::new(FileWriterState {
-            output_file,
-            position_bytes: 0,
-            first_io_error: None,
-        })));
         let writer_vtable = raw::mlx_io_vtable {
-            is_open: Some(writer_is_open),
+            is_open: Some(io_descriptor_is_open),
             good: Some(writer_is_good),
             tell: Some(writer_tell),
             seek: Some(writer_seek),
@@ -156,20 +154,20 @@ impl OwnedFileWriter {
             read_at_offset: Some(writer_read_at_offset_is_unsupported),
             write: Some(writer_write),
             label: Some(writer_label),
-            free: Some(writer_free),
+            free: Some(drop_boxed_state::<Mutex<FileWriterState>>),
         };
-        // SAFETY: The descriptor owns boxed state and every callback matches the C ABI.
-        let raw_writer = unsafe { raw::mlx_io_writer_new(writer_state.cast(), writer_vtable) };
-        if raw_writer.ctx.is_null() {
-            // SAFETY: MLX did not accept ownership when it returned an empty handle.
-            unsafe {
-                drop(Box::from_raw(writer_state));
-            }
-            return Err(writer_error(
+        // SAFETY: Every callback in `writer_vtable` expects `Mutex<FileWriterState>`.
+        let (raw_writer, writer_state) = unsafe {
+            allocate_mlx_io_writer(
+                FileWriterState {
+                    output_file,
+                    position_bytes: 0,
+                    first_io_error: None,
+                },
+                writer_vtable,
                 "allocate an MLX descriptor writer",
-                "MLX returned an empty handle",
-            ));
-        }
+            )
+        }?;
         Ok(Self {
             raw_writer,
             writer_state,
@@ -210,13 +208,9 @@ struct FileWriterState {
     first_io_error: Option<std::io::Error>,
 }
 
-unsafe extern "C" fn writer_is_open(descriptor: *mut c_void) -> bool {
-    !descriptor.is_null()
-}
-
 unsafe extern "C" fn writer_is_good(descriptor: *mut c_void) -> bool {
     unsafe {
-        with_writer_state(descriptor, |writer_state| {
+        with_locked_boxed_state::<FileWriterState, _>(descriptor, |writer_state| {
             writer_state.first_io_error.is_none()
         })
     }
@@ -225,7 +219,7 @@ unsafe extern "C" fn writer_is_good(descriptor: *mut c_void) -> bool {
 
 unsafe extern "C" fn writer_tell(descriptor: *mut c_void) -> usize {
     unsafe {
-        with_writer_state(descriptor, |writer_state| {
+        with_locked_boxed_state::<FileWriterState, _>(descriptor, |writer_state| {
             writer_tell_position(writer_state)
         })
     }
@@ -310,7 +304,7 @@ fn writer_seek_position(writer_state: &mut FileWriterState, offset: i64, whence:
 unsafe extern "C" fn writer_seek(descriptor: *mut c_void, offset: i64, whence: c_int) -> c_int {
     // mlx-c treats a negative seek return as the seek-failure signal.
     let seek_succeeded = unsafe {
-        with_writer_state(descriptor, |writer_state| {
+        with_locked_boxed_state::<FileWriterState, _>(descriptor, |writer_state| {
             writer_seek_position(writer_state, offset, whence)
         })
     }
@@ -327,7 +321,7 @@ unsafe extern "C" fn writer_read_is_unsupported(
     _byte_count: usize,
 ) -> usize {
     unsafe {
-        with_writer_state(descriptor, |writer_state| {
+        with_locked_boxed_state::<FileWriterState, _>(descriptor, |writer_state| {
             record_writer_io_error(
                 writer_state,
                 std::io::Error::new(
@@ -349,7 +343,7 @@ unsafe extern "C" fn writer_read_at_offset_is_unsupported(
     _offset_bytes: usize,
 ) -> usize {
     unsafe {
-        with_writer_state(descriptor, |writer_state| {
+        with_locked_boxed_state::<FileWriterState, _>(descriptor, |writer_state| {
             record_writer_io_error(
                 writer_state,
                 std::io::Error::new(
@@ -371,7 +365,7 @@ unsafe extern "C" fn writer_write(
     // byte_count and fails the write on any shortfall, so each path must
     // return exactly what reached the descriptor.
     unsafe {
-        with_writer_state(descriptor, |writer_state| {
+        with_locked_boxed_state::<FileWriterState, _>(descriptor, |writer_state| {
             writer_write_bytes(writer_state, source, byte_count)
         })
     }
@@ -453,31 +447,6 @@ fn record_writer_io_error(writer_state: &mut FileWriterState, source: std::io::E
 
 unsafe extern "C" fn writer_label(_descriptor: *mut c_void) -> *const c_char {
     WRITER_LABEL.as_ptr().cast()
-}
-
-unsafe extern "C" fn writer_free(descriptor: *mut c_void) {
-    if descriptor.is_null() {
-        return;
-    }
-    // SAFETY: The descriptor originated from Box::into_raw and MLX releases it once.
-    unsafe {
-        drop(Box::from_raw(descriptor.cast::<Mutex<FileWriterState>>()));
-    }
-}
-
-unsafe fn with_writer_state<Output>(
-    descriptor: *mut c_void,
-    operation: impl FnOnce(&mut FileWriterState) -> Output,
-) -> Option<Output> {
-    if descriptor.is_null() {
-        return None;
-    }
-    // SAFETY: MLX retains the boxed mutex until writer_free is called.
-    let writer_mutex = unsafe { &*descriptor.cast::<Mutex<FileWriterState>>() };
-    let mut writer_state = writer_mutex
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    Some(operation(&mut writer_state))
 }
 
 /// Loops a positional write to completion.

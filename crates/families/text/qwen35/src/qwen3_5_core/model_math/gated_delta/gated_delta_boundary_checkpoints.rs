@@ -2,9 +2,6 @@ use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
 use crate::metal_kernels::ASTRO_FAMILY_QWEN35_GATED_DELTA_SEQUENCE_CHECKPOINTS;
 use crate::qwen3_5_core::model_math::gated_delta_inputs::GatedDeltaInputs;
-use crate::qwen3_5_core::model_math::gated_delta_launch_geometry::{
-    THREADGROUP_THREAD_COUNT, VALUE_ROW_BLOCK_SIZE,
-};
 use crate::qwen3_5_core::model_math::gated_delta_sequence::ops_gated_delta_sequence_loop_with_checkpoints;
 use crate::qwen3_5_core::model_math::gated_delta_sequence_contract::{
     GatedDeltaSequenceShape, gated_delta_sequence_error, template_arguments,
@@ -189,13 +186,8 @@ fn apply_gated_delta_checkpoint_kernel(
             &scalar_inputs.checkpoint_count_input,
         ],
         &[
-            MlxMetalKernelOutput::new(
-                vec![
-                    sequence_shape.batch_size,
-                    sequence_shape.token_count,
-                    sequence_shape.value_head_count,
-                    sequence_shape.value_head_dimension,
-                ],
+            super::gated_delta_sequence::gated_delta_sequence_output_spec(
+                sequence_shape,
                 dispatch.sequence_buffers.queries.dtype(),
             ),
             MlxMetalKernelOutput::new(
@@ -213,13 +205,8 @@ fn apply_gated_delta_checkpoint_kernel(
                 MlxDtype::Float32,
             ),
         ],
-        [
-            THREADGROUP_THREAD_COUNT as i32
-                * (sequence_shape.value_head_dimension / VALUE_ROW_BLOCK_SIZE as i32),
-            sequence_shape.value_head_count,
-            sequence_shape.batch_size,
-        ],
-        [THREADGROUP_THREAD_COUNT as i32, 1, 1],
+        super::gated_delta_sequence::gated_delta_sequence_grid(sequence_shape),
+        super::gated_delta_sequence::gated_delta_sequence_threadgroup(),
         checkpoint_template_arguments,
     )?;
     Ok(outputs)

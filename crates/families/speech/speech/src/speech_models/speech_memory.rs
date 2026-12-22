@@ -67,27 +67,23 @@ pub fn update_speech_engine_memory_limit(
     mlx_buffer_cache_limit_bytes: &mut usize,
     requested_mlx_memory_ceiling_bytes: u64,
 ) -> Result<MlxMemoryLimitAdjustment, LiveMemoryLimitRefusal> {
-    match loaded {
-        Some((runtime, memory_account)) => {
-            let applied_ceiling = move_engine_ceiling(
-                Some(runtime),
-                effective_mlx_memory_ceiling_bytes,
-                mlx_buffer_cache_limit_bytes,
-                requested_mlx_memory_ceiling_bytes,
-            )?;
+    let (mut loaded_runtime, loaded_account) = match loaded {
+        Some((runtime, memory_account)) => (Some(runtime), Some(memory_account)),
+        None => (None, None),
+    };
+    let applied_ceiling = move_engine_ceiling(
+        loaded_runtime.as_deref_mut(),
+        effective_mlx_memory_ceiling_bytes,
+        mlx_buffer_cache_limit_bytes,
+        requested_mlx_memory_ceiling_bytes,
+    )?;
+    let telemetry = match (loaded_runtime, loaded_account) {
+        (Some(runtime), Some(memory_account)) => {
             memory_account
                 .set_effective_mlx_memory_ceiling_bytes(requested_mlx_memory_ceiling_bytes);
-            let telemetry = memory_account.observe(runtime);
-            Ok(applied_ceiling.into_adjustment(requested_mlx_memory_ceiling_bytes, telemetry))
+            memory_account.observe(runtime)
         }
-        None => {
-            let applied_ceiling = move_engine_ceiling(
-                None,
-                effective_mlx_memory_ceiling_bytes,
-                mlx_buffer_cache_limit_bytes,
-                requested_mlx_memory_ceiling_bytes,
-            )?;
-            Ok(applied_ceiling.into_adjustment(requested_mlx_memory_ceiling_bytes, None))
-        }
-    }
+        _ => None,
+    };
+    Ok(applied_ceiling.into_adjustment(requested_mlx_memory_ceiling_bytes, telemetry))
 }

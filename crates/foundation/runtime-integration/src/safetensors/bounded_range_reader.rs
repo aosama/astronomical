@@ -42,6 +42,10 @@ use crate::{MlxRuntimeError, safetensors::read_metrics::PositionalFileReadMetric
 use mlx_bridge::raw;
 
 use super::bounded_range_read_concurrency::{SourcePiece, read_source_pieces};
+use super::io_vtable_helpers::{
+    allocate_mlx_io_reader, drop_boxed_state, io_descriptor_is_open, resolve_seek_u64,
+    with_boxed_state,
+};
 use super::lazy_map::{BoundedReadInterval, ResidentPayloadOverlay};
 use super::resident_payload_overlay::{
     read_payload_with_resident_overlay, validate_resident_overlay,
@@ -156,9 +160,8 @@ pub(super) struct OwnedBoundedMultiRangeReader(pub(super) raw::mlx_io_reader);
 impl OwnedBoundedMultiRangeReader {
     /// Hands the boxed state to MLX-C behind a fresh reader handle.
     pub(super) fn new(reader_state: BoundedMultiRangeReaderState) -> Result<Self, MlxRuntimeError> {
-        let descriptor = Box::into_raw(Box::new(reader_state)).cast::<c_void>();
         let reader_vtable = raw::mlx_io_vtable {
-            is_open: Some(bounded_reader_is_open),
+            is_open: Some(io_descriptor_is_open),
             good: Some(bounded_reader_is_good),
             tell: Some(bounded_reader_tell),
             seek: Some(bounded_reader_seek),
@@ -166,24 +169,16 @@ impl OwnedBoundedMultiRangeReader {
             read_at_offset: Some(bounded_reader_read_at_offset),
             write: Some(bounded_reader_write_is_unsupported),
             label: Some(bounded_reader_label),
-            free: Some(bounded_reader_free),
+            free: Some(drop_boxed_state::<BoundedMultiRangeReaderState>),
         };
-        // SAFETY: `descriptor` points to an owned boxed reader state and every
-        // callback matches the official C ABI. On success MLX owns descriptor
-        // cleanup through the vtable.
-        let raw_reader = unsafe { raw::mlx_io_reader_new(descriptor, reader_vtable) };
-        if raw_reader.ctx.is_null() {
-            // SAFETY: A null handle leaves the original descriptor with this caller.
-            unsafe {
-                drop(Box::from_raw(
-                    descriptor.cast::<BoundedMultiRangeReaderState>(),
-                ));
-            }
-            return Err(MlxRuntimeError::RuntimeOperation {
-                operation: "allocate a bounded multi-range expert page reader",
-                description: "MLX returned an empty handle".to_owned(),
-            });
-        }
+        // SAFETY: Every callback in `reader_vtable` expects `BoundedMultiRangeReaderState`.
+        let raw_reader = unsafe {
+            allocate_mlx_io_reader(
+                reader_state,
+                reader_vtable,
+                "allocate a bounded multi-range expert page reader",
+            )
+        }?;
         Ok(Self(raw_reader))
     }
 }
@@ -204,14 +199,10 @@ impl Drop for OwnedBoundedMultiRangeReaderHolder {
     }
 }
 
-unsafe extern "C" fn bounded_reader_is_open(descriptor: *mut c_void) -> bool {
-    !descriptor.is_null()
-}
-
 unsafe extern "C" fn bounded_reader_is_good(descriptor: *mut c_void) -> bool {
     // SAFETY: MLX invokes this callback only while it owns the descriptor.
     unsafe {
-        with_bounded_reader_state(descriptor, |reader_state| {
+        with_boxed_state::<BoundedMultiRangeReaderState, _>(descriptor, |reader_state| {
             reader_state.is_good.load(Ordering::Acquire)
         })
     }
@@ -221,7 +212,7 @@ unsafe extern "C" fn bounded_reader_is_good(descriptor: *mut c_void) -> bool {
 unsafe extern "C" fn bounded_reader_tell(descriptor: *mut c_void) -> usize {
     // SAFETY: MLX invokes this callback only while it owns the descriptor.
     unsafe {
-        with_bounded_reader_state(descriptor, |reader_state| {
+        with_boxed_state::<BoundedMultiRangeReaderState, _>(descriptor, |reader_state| {
             let reader_cursor = reader_state
                 .cursor
                 .lock()
@@ -240,7 +231,7 @@ unsafe extern "C" fn bounded_reader_seek(
 ) -> c_int {
     // mlx-c treats a negative seek return as the seek-failure signal.
     let seek_succeeded = unsafe {
-        with_bounded_reader_state(descriptor, |reader_state| {
+        with_boxed_state::<BoundedMultiRangeReaderState, _>(descriptor, |reader_state| {
             let mut reader_cursor = reader_state
                 .cursor
                 .lock()
@@ -263,22 +254,17 @@ fn bounded_reader_seek_position(
     offset: i64,
     whence: c_int,
 ) -> bool {
-    let base_position_bytes = match whence {
-        libc::SEEK_SET => 0_i128,
-        libc::SEEK_CUR => i128::from(reader_cursor.position_bytes),
-        libc::SEEK_END => i128::from(reader_state.total_virtual_size()),
-        _ => {
-            reader_state.is_good.store(false, Ordering::Release);
-            return false;
-        }
-    };
-    let requested_position_bytes = base_position_bytes + i128::from(offset);
-    match u64::try_from(requested_position_bytes) {
-        Ok(position_bytes) => {
+    match resolve_seek_u64(
+        reader_cursor.position_bytes,
+        || Some(reader_state.total_virtual_size()),
+        offset,
+        whence,
+    ) {
+        Some(position_bytes) => {
             reader_cursor.position_bytes = position_bytes;
             true
         }
-        Err(_) => {
+        None => {
             reader_state.is_good.store(false, Ordering::Release);
             false
         }
@@ -292,7 +278,7 @@ unsafe extern "C" fn bounded_reader_read(
 ) -> usize {
     // SAFETY: MLX invokes this callback only while it owns the descriptor.
     unsafe {
-        with_bounded_reader_state(descriptor, |reader_state| {
+        with_boxed_state::<BoundedMultiRangeReaderState, _>(descriptor, |reader_state| {
             let mut reader_cursor = reader_state
                 .cursor
                 .lock()
@@ -319,7 +305,7 @@ unsafe extern "C" fn bounded_reader_read_at_offset(
     let Ok(offset_bytes) = u64::try_from(offset_bytes) else {
         // SAFETY: MLX invokes this callback only while it owns the descriptor.
         unsafe {
-            with_bounded_reader_state(descriptor, |reader_state| {
+            with_boxed_state::<BoundedMultiRangeReaderState, _>(descriptor, |reader_state| {
                 reader_state.is_good.store(false, Ordering::Release);
             });
         }
@@ -327,7 +313,7 @@ unsafe extern "C" fn bounded_reader_read_at_offset(
     };
     // SAFETY: MLX invokes this callback only while it owns the descriptor.
     unsafe {
-        with_bounded_reader_state(descriptor, |reader_state| {
+        with_boxed_state::<BoundedMultiRangeReaderState, _>(descriptor, |reader_state| {
             read_virtual_bytes(reader_state, destination, byte_count, offset_bytes)
         })
     }
@@ -431,7 +417,7 @@ unsafe extern "C" fn bounded_reader_write_is_unsupported(
 ) -> usize {
     // SAFETY: MLX invokes this callback only while it owns the descriptor.
     unsafe {
-        with_bounded_reader_state(descriptor, |reader_state| {
+        with_boxed_state::<BoundedMultiRangeReaderState, _>(descriptor, |reader_state| {
             reader_state.is_good.store(false, Ordering::Release);
         });
     }
@@ -441,31 +427,6 @@ unsafe extern "C" fn bounded_reader_write_is_unsupported(
 
 unsafe extern "C" fn bounded_reader_label(_descriptor: *mut c_void) -> *const c_char {
     BOUNDED_READER_LABEL.as_ptr().cast::<c_char>()
-}
-
-unsafe extern "C" fn bounded_reader_free(descriptor: *mut c_void) {
-    if descriptor.is_null() {
-        return;
-    }
-    // SAFETY: `descriptor` originated from `Box::into_raw` in the constructor,
-    // and MLX invokes this callback exactly once when its final reader dies.
-    unsafe {
-        drop(Box::from_raw(
-            descriptor.cast::<BoundedMultiRangeReaderState>(),
-        ));
-    }
-}
-
-unsafe fn with_bounded_reader_state<Output>(
-    descriptor: *mut c_void,
-    operation: impl FnOnce(&BoundedMultiRangeReaderState) -> Output,
-) -> Option<Output> {
-    if descriptor.is_null() {
-        return None;
-    }
-    // SAFETY: MLX retains the boxed state until the final reader release.
-    let reader_state = unsafe { &*descriptor.cast::<BoundedMultiRangeReaderState>() };
-    Some(operation(reader_state))
 }
 
 /// One source read that fills part of a virtual-payload span.

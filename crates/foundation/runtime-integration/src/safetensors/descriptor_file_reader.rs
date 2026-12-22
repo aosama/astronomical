@@ -34,6 +34,11 @@ use std::{
 use crate::{MlxRuntimeError, safetensors::read_metrics::PositionalFileReadMetrics};
 use mlx_bridge::raw;
 
+use super::io_vtable_helpers::{
+    allocate_mlx_io_reader, drop_boxed_state, io_descriptor_is_open, resolve_seek_u64,
+    with_boxed_state,
+};
+
 /// Label MLX-C can surface for this reader in diagnostics.
 const READER_LABEL: &[u8] = b"validated descriptor-backed weights\0";
 
@@ -54,13 +59,8 @@ impl OwnedFileReader {
         weights_file: File,
         positional_file_read_metrics: Option<Arc<PositionalFileReadMetrics>>,
     ) -> Result<Self, MlxRuntimeError> {
-        let descriptor = Box::into_raw(Box::new(FileReaderState::new(
-            weights_file,
-            positional_file_read_metrics,
-        )))
-        .cast::<c_void>();
         let reader_vtable = raw::mlx_io_vtable {
-            is_open: Some(reader_is_open),
+            is_open: Some(io_descriptor_is_open),
             good: Some(reader_is_good),
             tell: Some(reader_tell),
             seek: Some(reader_seek),
@@ -68,20 +68,16 @@ impl OwnedFileReader {
             read_at_offset: Some(reader_read_at_offset),
             write: Some(reader_write_is_unsupported),
             label: Some(reader_label),
-            free: Some(reader_free),
+            free: Some(drop_boxed_state::<FileReaderState>),
         };
-        // SAFETY: The descriptor owns callback state and every callback matches the official ABI.
-        let raw_reader = unsafe { raw::mlx_io_reader_new(descriptor, reader_vtable) };
-        if raw_reader.ctx.is_null() {
-            // SAFETY: A null handle leaves the original descriptor with this caller.
-            unsafe {
-                drop(Box::from_raw(descriptor.cast::<FileReaderState>()));
-            }
-            return Err(MlxRuntimeError::RuntimeOperation {
-                operation: "allocate an MLX descriptor reader",
-                description: "MLX returned an empty handle".to_owned(),
-            });
-        }
+        // SAFETY: Every callback in `reader_vtable` expects `FileReaderState`.
+        let raw_reader = unsafe {
+            allocate_mlx_io_reader(
+                FileReaderState::new(weights_file, positional_file_read_metrics),
+                reader_vtable,
+                "allocate an MLX descriptor reader",
+            )
+        }?;
         Ok(Self(raw_reader))
     }
 }
@@ -128,14 +124,10 @@ impl FileReaderState {
     }
 }
 
-unsafe extern "C" fn reader_is_open(descriptor: *mut c_void) -> bool {
-    !descriptor.is_null()
-}
-
 unsafe extern "C" fn reader_is_good(descriptor: *mut c_void) -> bool {
     // SAFETY: MLX calls this vtable only while it owns the boxed descriptor.
     unsafe {
-        with_reader_state(descriptor, |reader_state| {
+        with_boxed_state::<FileReaderState, _>(descriptor, |reader_state| {
             reader_state.is_good.load(Ordering::Acquire)
         })
     }
@@ -166,32 +158,6 @@ unsafe extern "C" fn reader_seek(descriptor: *mut c_void, offset: i64, whence: c
     if seek_succeeded { 0 } else { -1 }
 }
 
-/// The absolute base position one seek origin refers to.
-///
-/// `None` means the origin is unsupported or the end-of-file length could
-/// not be read; both flip the shared good flag so the owning read fails.
-fn reader_seek_base_position_bytes(
-    reader_state: &FileReaderState,
-    reader_cursor_position_bytes: u64,
-    whence: c_int,
-) -> Option<i128> {
-    match whence {
-        libc::SEEK_SET => Some(0_i128),
-        libc::SEEK_CUR => Some(i128::from(reader_cursor_position_bytes)),
-        libc::SEEK_END => match reader_state.file.metadata() {
-            Ok(metadata) => Some(i128::from(metadata.len())),
-            Err(_) => {
-                reader_state.is_good.store(false, Ordering::Release);
-                None
-            }
-        },
-        _ => {
-            reader_state.is_good.store(false, Ordering::Release);
-            None
-        }
-    }
-}
-
 /// Applies one C-style seek to the reader cursor.
 ///
 /// Arithmetic in i128 so a malicious or corrupt (offset, whence) combination
@@ -203,18 +169,23 @@ fn reader_seek_position(
     offset: i64,
     whence: c_int,
 ) -> bool {
-    let Some(base_position_bytes) =
-        reader_seek_base_position_bytes(reader_state, reader_cursor.position_bytes, whence)
-    else {
-        return false;
-    };
-    let requested_position_bytes = base_position_bytes + i128::from(offset);
-    match u64::try_from(requested_position_bytes) {
-        Ok(position_bytes) => {
+    match resolve_seek_u64(
+        reader_cursor.position_bytes,
+        || {
+            reader_state
+                .file
+                .metadata()
+                .ok()
+                .map(|metadata| metadata.len())
+        },
+        offset,
+        whence,
+    ) {
+        Some(position_bytes) => {
             reader_cursor.position_bytes = position_bytes;
             true
         }
-        Err(_) => {
+        None => {
             reader_state.is_good.store(false, Ordering::Release);
             false
         }
@@ -287,7 +258,7 @@ unsafe extern "C" fn reader_read_at_offset(
     let Ok(offset_bytes) = u64::try_from(offset_bytes) else {
         // SAFETY: MLX calls this vtable only while it owns the boxed descriptor.
         unsafe {
-            with_reader_state(descriptor, |reader_state| {
+            with_boxed_state::<FileReaderState, _>(descriptor, |reader_state| {
                 reader_state.is_good.store(false, Ordering::Release);
             });
         }
@@ -325,7 +296,7 @@ unsafe extern "C" fn reader_write_is_unsupported(
 ) -> usize {
     // SAFETY: MLX calls this vtable only while it owns the boxed descriptor.
     unsafe {
-        with_reader_state(descriptor, |reader_state| {
+        with_boxed_state::<FileReaderState, _>(descriptor, |reader_state| {
             reader_state.is_good.store(false, Ordering::Release);
         });
     }
@@ -337,28 +308,6 @@ unsafe extern "C" fn reader_label(_descriptor: *mut c_void) -> *const c_char {
     READER_LABEL.as_ptr().cast::<c_char>()
 }
 
-unsafe extern "C" fn reader_free(descriptor: *mut c_void) {
-    if descriptor.is_null() {
-        return;
-    }
-    // SAFETY: The descriptor originated from Box::into_raw and is released exactly once.
-    unsafe {
-        drop(Box::from_raw(descriptor.cast::<FileReaderState>()));
-    }
-}
-
-unsafe fn with_reader_state<Output>(
-    descriptor: *mut c_void,
-    operation: impl FnOnce(&FileReaderState) -> Output,
-) -> Option<Output> {
-    if descriptor.is_null() {
-        return None;
-    }
-    // SAFETY: MLX retains the boxed state until the final reader release.
-    let reader_state = unsafe { &*descriptor.cast::<FileReaderState>() };
-    Some(operation(reader_state))
-}
-
 unsafe fn with_reader_cursor<Output>(
     descriptor: *mut c_void,
     operation: impl FnOnce(&FileReaderState, &mut FileReaderCursor) -> Output,
@@ -366,7 +315,7 @@ unsafe fn with_reader_cursor<Output>(
     // SAFETY: The shared state remains live; cursor and intentionally serialized
     // positional file-read operations acquire this mutex.
     unsafe {
-        with_reader_state(descriptor, |reader_state| {
+        with_boxed_state::<FileReaderState, _>(descriptor, |reader_state| {
             let mut reader_cursor = reader_state
                 .cursor_and_file_read_mutex
                 .lock()
