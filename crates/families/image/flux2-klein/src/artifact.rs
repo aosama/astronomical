@@ -5,15 +5,19 @@
 //! so nothing downstream branches on the layout except the tensor store.
 
 use std::collections::BTreeMap;
-use std::fs::File;
 use std::path::Path;
 
 use artifact_validation::{RawSafetensorsInventory, ValidatedRequiredFile, ValidatedWeightsFile};
 use image_generation::image_artifact_files::{
     open_image_weights_with_inventory, open_named_image_files, open_required_image_file,
-    read_bounded_image_document, read_named_image_document, transfer_retained_image_documents,
+    read_bounded_image_document, read_named_image_document,
 };
-use model_primitives::performance_attribution::{PerformanceAttribution, PerformanceOperation};
+use image_generation::image_validated_artifact::{
+    ComponentShardCount, DiffusionArtifactSpec, RetainedDiffusionArtifactFiles,
+    ValidatedDiffusionArtifact, ValidatedDiffusionArtifactInputs,
+    measure_image_artifact_validation,
+};
+use model_primitives::performance_attribution::PerformanceAttribution;
 
 use super::mlx_4bit_build::validate_mlx_4bit_artifact;
 use super::weight_layout::{Flux2KleinComponentWeightFiles, Flux2KleinWeightLayout};
@@ -59,144 +63,38 @@ pub(super) struct Flux2KleinValidatedParts {
     pub(super) vae: Flux2KleinValidatedComponent,
 }
 
-/// Descriptor-backed result before the engine takes component ownership.
 #[derive(Debug)]
-pub struct ValidatedFlux2KleinArtifact {
-    revision: String,
-    weight_layout: Flux2KleinWeightLayout,
-    license: Flux2KleinLicense,
-    pipeline_config: Flux2KleinPipelineConfig,
-    text_encoder_config: Flux2KleinTextEncoderConfig,
-    text_encoder_inventory: Flux2KleinTensorInventory,
-    transformer_config: Flux2KleinTransformerConfig,
-    vae_config: Flux2KleinVaeConfig,
-    scheduler_config: Flux2KleinSchedulerConfig,
-    transformer_inventory: Flux2KleinTensorInventory,
-    vae_inventory: Flux2KleinTensorInventory,
-    document_files: BTreeMap<String, ValidatedRequiredFile>,
-    tokenizer_sidecars: BTreeMap<String, ValidatedRequiredFile>,
-    text_encoder_weights: Flux2KleinComponentWeightFiles,
-    transformer_weights: Flux2KleinComponentWeightFiles,
-    vae_weights: Flux2KleinComponentWeightFiles,
+pub struct Flux2KleinArtifactSpec;
+
+impl DiffusionArtifactSpec for Flux2KleinArtifactSpec {
+    type License = Flux2KleinLicense;
+    type ExtraMetadata = Flux2KleinWeightLayout;
+    type PipelineConfig = Flux2KleinPipelineConfig;
+    type SchedulerConfig = Flux2KleinSchedulerConfig;
+    type TextEncoderConfig = Flux2KleinTextEncoderConfig;
+    type TransformerConfig = Flux2KleinTransformerConfig;
+    type VaeConfig = Flux2KleinVaeConfig;
+    type TensorInventory = Flux2KleinTensorInventory;
+    type ComponentWeights = Flux2KleinComponentWeightFiles;
+    type ArtifactError = Flux2KleinArtifactError;
+
+    fn artifact_file_error(file_name: String) -> Self::ArtifactError {
+        Flux2KleinArtifactError::ArtifactFile { file_name }
+    }
 }
 
-impl ValidatedFlux2KleinArtifact {
-    pub(super) fn assemble(
-        provenance: Flux2KleinArtifactProvenance,
-        weight_layout: Flux2KleinWeightLayout,
-        parts: Flux2KleinValidatedParts,
-    ) -> Self {
-        Self {
-            revision: provenance.into_revision(),
-            weight_layout,
-            license: Flux2KleinLicense,
-            pipeline_config: parts.configs.pipeline,
-            text_encoder_config: parts.configs.text_encoder,
-            text_encoder_inventory: parts.text_encoder.inventory,
-            transformer_config: parts.configs.transformer,
-            vae_config: parts.configs.vae,
-            scheduler_config: parts.configs.scheduler,
-            transformer_inventory: parts.transformer.inventory,
-            vae_inventory: parts.vae.inventory,
-            document_files: parts.document_files,
-            tokenizer_sidecars: parts.tokenizer_sidecars,
-            text_encoder_weights: parts.text_encoder.weight_files,
-            transformer_weights: parts.transformer.weight_files,
-            vae_weights: parts.vae.weight_files,
-        }
-    }
-
-    pub fn revision(&self) -> &str {
-        &self.revision
-    }
-    pub const fn weight_layout(&self) -> Flux2KleinWeightLayout {
-        self.weight_layout
-    }
-    pub const fn license(&self) -> &Flux2KleinLicense {
-        &self.license
-    }
-    pub const fn pipeline_config(&self) -> &Flux2KleinPipelineConfig {
-        &self.pipeline_config
-    }
-    pub const fn text_encoder_config(&self) -> &Flux2KleinTextEncoderConfig {
-        &self.text_encoder_config
-    }
-    pub const fn text_encoder_inventory(&self) -> &Flux2KleinTensorInventory {
-        &self.text_encoder_inventory
-    }
-    pub const fn transformer_config(&self) -> &Flux2KleinTransformerConfig {
-        &self.transformer_config
-    }
-    pub const fn vae_config(&self) -> &Flux2KleinVaeConfig {
-        &self.vae_config
-    }
-    pub const fn scheduler_config(&self) -> &Flux2KleinSchedulerConfig {
-        &self.scheduler_config
-    }
-    pub const fn transformer_inventory(&self) -> &Flux2KleinTensorInventory {
-        &self.transformer_inventory
-    }
-    pub const fn vae_inventory(&self) -> &Flux2KleinTensorInventory {
-        &self.vae_inventory
-    }
-    pub fn text_shard_count(&self) -> usize {
-        self.text_encoder_weights.shard_count()
-    }
-
-    pub fn into_retained_files(
-        self,
-    ) -> Result<Flux2KleinRetainedArtifactFiles, Flux2KleinArtifactError> {
-        Ok(Flux2KleinRetainedArtifactFiles {
-            document_files: transfer_documents(self.document_files)?,
-            tokenizer_sidecars: transfer_documents(self.tokenizer_sidecars)?,
-            text_encoder_weights: self.text_encoder_weights,
-            transformer_weights: self.transformer_weights,
-            vae_weights: self.vae_weights,
-        })
+impl ComponentShardCount for Flux2KleinComponentWeightFiles {
+    fn shard_count(&self) -> usize {
+        Self::shard_count(self)
     }
 }
+
+/// Descriptor-backed result before the engine takes component ownership.
+pub type ValidatedFlux2KleinArtifact = ValidatedDiffusionArtifact<Flux2KleinArtifactSpec>;
 
 /// Exact file owners transferred once to the concrete MLX engine.
-#[derive(Debug)]
-pub struct Flux2KleinRetainedArtifactFiles {
-    document_files: BTreeMap<String, File>,
-    tokenizer_sidecars: BTreeMap<String, File>,
-    text_encoder_weights: Flux2KleinComponentWeightFiles,
-    transformer_weights: Flux2KleinComponentWeightFiles,
-    vae_weights: Flux2KleinComponentWeightFiles,
-}
-
-impl Flux2KleinRetainedArtifactFiles {
-    pub const fn document_files(&self) -> &BTreeMap<String, File> {
-        &self.document_files
-    }
-    pub const fn tokenizer_sidecars(&self) -> &BTreeMap<String, File> {
-        &self.tokenizer_sidecars
-    }
-    pub const fn text_encoder_weights(&self) -> &Flux2KleinComponentWeightFiles {
-        &self.text_encoder_weights
-    }
-    pub const fn transformer_weights(&self) -> &Flux2KleinComponentWeightFiles {
-        &self.transformer_weights
-    }
-    pub const fn vae_weights(&self) -> &Flux2KleinComponentWeightFiles {
-        &self.vae_weights
-    }
-    /// The text encoder, transformer and VAE weight files, in that order.
-    pub fn into_weight_files(
-        self,
-    ) -> (
-        Flux2KleinComponentWeightFiles,
-        Flux2KleinComponentWeightFiles,
-        Flux2KleinComponentWeightFiles,
-    ) {
-        (
-            self.text_encoder_weights,
-            self.transformer_weights,
-            self.vae_weights,
-        )
-    }
-}
+pub type Flux2KleinRetainedArtifactFiles =
+    RetainedDiffusionArtifactFiles<Flux2KleinComponentWeightFiles>;
 
 #[derive(Debug, Default)]
 pub struct Flux2KleinArtifactValidator;
@@ -225,10 +123,13 @@ impl Flux2KleinArtifactValidator {
         provenance: Flux2KleinArtifactProvenance,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<ValidatedFlux2KleinArtifact, Flux2KleinArtifactError> {
-        let model_directory = model_directory.as_ref();
-        performance_attribution.measure_operation(PerformanceOperation::ArtifactValidation, |_| {
-            validate_artifact(model_directory, provenance)
-        })
+        measure_image_artifact_validation(
+            model_directory.as_ref(),
+            provenance,
+            performance_attribution,
+            Flux2KleinArtifactError::ModelDirectoryUnavailable,
+            validate_artifact,
+        )
     }
 }
 
@@ -236,9 +137,6 @@ fn validate_artifact(
     model_directory: &Path,
     provenance: Flux2KleinArtifactProvenance,
 ) -> Result<ValidatedFlux2KleinArtifact, Flux2KleinArtifactError> {
-    if !model_directory.is_dir() {
-        return Err(Flux2KleinArtifactError::ModelDirectoryUnavailable);
-    }
     let weight_layout = Flux2KleinWeightLayout::detect(model_directory);
     provenance::validate_provenance(&provenance, weight_layout)?;
     let parts = match weight_layout {
@@ -248,9 +146,24 @@ fn validate_artifact(
         Flux2KleinWeightLayout::MlxAffine4Bit => validate_mlx_4bit_artifact(model_directory)?,
     };
     Ok(ValidatedFlux2KleinArtifact::assemble(
-        provenance,
-        weight_layout,
-        parts,
+        ValidatedDiffusionArtifactInputs {
+            revision: provenance.into_revision(),
+            license: Flux2KleinLicense,
+            extra_metadata: weight_layout,
+            pipeline_config: parts.configs.pipeline,
+            scheduler_config: parts.configs.scheduler,
+            text_encoder_config: parts.configs.text_encoder,
+            text_encoder_inventory: parts.text_encoder.inventory,
+            transformer_config: parts.configs.transformer,
+            transformer_inventory: parts.transformer.inventory,
+            vae_config: parts.configs.vae,
+            vae_inventory: parts.vae.inventory,
+            document_files: parts.document_files,
+            sidecar_files: parts.tokenizer_sidecars,
+            text_encoder_weights: parts.text_encoder.weight_files,
+            transformer_weights: parts.transformer.weight_files,
+            vae_weights: parts.vae.weight_files,
+        },
     ))
 }
 
@@ -293,12 +206,5 @@ pub(super) fn open_named_files(
     file_names: &[&str],
 ) -> Result<BTreeMap<String, ValidatedRequiredFile>, Flux2KleinArtifactError> {
     open_named_image_files(model_directory, file_names.iter().copied())
-        .map_err(|file_name| Flux2KleinArtifactError::ArtifactFile { file_name })
-}
-
-fn transfer_documents(
-    files: BTreeMap<String, ValidatedRequiredFile>,
-) -> Result<BTreeMap<String, File>, Flux2KleinArtifactError> {
-    transfer_retained_image_documents(files)
         .map_err(|file_name| Flux2KleinArtifactError::ArtifactFile { file_name })
 }

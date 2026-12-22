@@ -28,6 +28,8 @@ pub mod image_generation_engine;
 
 pub mod image_tensor_inventory;
 
+pub mod image_validated_artifact;
+
 pub use image_generation_engine::{
     ImageGenerationEngine, ImageGenerationEngineStep, ImageGenerationUnavailableEngine,
 };

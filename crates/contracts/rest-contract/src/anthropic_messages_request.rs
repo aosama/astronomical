@@ -28,19 +28,13 @@ use crate::{
 /// One bounded request to the local Anthropic-compatible Messages endpoint.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct AnthropicMessagesRequest {
-    model: String,
+    #[serde(flatten)]
+    conversation: AnthropicConversationInputs,
     max_tokens: u32,
-    messages: Vec<AnthropicInputMessage>,
-    #[serde(default)]
-    system: Option<AnthropicSystemPrompt>,
     #[serde(default)]
     metadata: Option<Value>,
     #[serde(default)]
     service_tier: Option<String>,
-    #[serde(default)]
-    context_management: Option<Value>,
-    #[serde(default)]
-    output_config: Option<AnthropicOutputConfiguration>,
     #[serde(default)]
     stop_sequences: Vec<String>,
     #[serde(default)]
@@ -51,14 +45,6 @@ pub struct AnthropicMessagesRequest {
     top_p: Option<f32>,
     #[serde(default)]
     top_k: Option<u32>,
-    #[serde(default)]
-    tools: Vec<AnthropicToolDefinition>,
-    #[serde(default)]
-    tool_choice: Option<AnthropicToolChoice>,
-    #[serde(default)]
-    thinking: Option<AnthropicThinkingConfiguration>,
-    #[serde(default)]
-    cache_control: Option<Value>,
     #[serde(flatten)]
     unknown_fields: BTreeMap<String, Value>,
 }
@@ -168,23 +154,10 @@ impl AnthropicMessagesRequest {
     pub fn into_parts(
         self,
     ) -> Result<AnthropicMessagesRequestParts, AnthropicMessagesValidationError> {
-        if let Some((field_name, _)) = self.unknown_fields.first_key_value() {
-            return Err(AnthropicMessagesValidationError::UnknownField {
-                field_name: field_name.clone(),
-            });
-        }
+        self.conversation.validate_envelope(&self.unknown_fields)?;
         validate_request_scalars(&self)?;
         assemble_anthropic_messages_parts(
-            AnthropicConversationInputs {
-                model: self.model,
-                system: self.system,
-                messages: self.messages,
-                tools: self.tools,
-                tool_choice: self.tool_choice,
-                thinking: self.thinking,
-                output_config: self.output_config,
-                cache_control: self.cache_control,
-            },
+            self.conversation,
             self.max_tokens,
             self.temperature,
             self.top_p,
@@ -195,15 +168,44 @@ impl AnthropicMessagesRequest {
 
 /// Conversation fields shared between `POST /v1/messages` and
 /// `POST /v1/messages/count_tokens`.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 pub(crate) struct AnthropicConversationInputs {
     pub(crate) model: String,
+    #[serde(default)]
     pub(crate) system: Option<AnthropicSystemPrompt>,
     pub(crate) messages: Vec<AnthropicInputMessage>,
+    #[serde(default)]
     pub(crate) tools: Vec<AnthropicToolDefinition>,
+    #[serde(default)]
     pub(crate) tool_choice: Option<AnthropicToolChoice>,
+    #[serde(default)]
     pub(crate) thinking: Option<AnthropicThinkingConfiguration>,
+    #[serde(default)]
     pub(crate) output_config: Option<AnthropicOutputConfiguration>,
+    #[serde(default)]
+    pub(crate) context_management: Option<Value>,
+    #[serde(default)]
     pub(crate) cache_control: Option<Value>,
+}
+
+impl AnthropicConversationInputs {
+    pub(crate) fn validate_envelope(
+        &self,
+        unknown_fields: &BTreeMap<String, Value>,
+    ) -> Result<(), AnthropicMessagesValidationError> {
+        if let Some((field_name, _)) = unknown_fields.first_key_value() {
+            return Err(AnthropicMessagesValidationError::UnknownField {
+                field_name: field_name.clone(),
+            });
+        }
+        if self.model.is_empty() {
+            return Err(AnthropicMessagesValidationError::EmptyModel);
+        }
+        if self.messages.is_empty() {
+            return Err(AnthropicMessagesValidationError::EmptyMessages);
+        }
+        Ok(())
+    }
 }
 
 /// Validates and assembles the shared conversation, tool, and thinking parts
@@ -295,12 +297,6 @@ pub(crate) fn message_parts(
 fn validate_request_scalars(
     request: &AnthropicMessagesRequest,
 ) -> Result<(), AnthropicMessagesValidationError> {
-    if request.model.is_empty() {
-        return Err(AnthropicMessagesValidationError::EmptyModel);
-    }
-    if request.messages.is_empty() {
-        return Err(AnthropicMessagesValidationError::EmptyMessages);
-    }
     if request.max_tokens == 0 || request.max_tokens > MAX_OUTPUT_TOKENS {
         return Err(
             AnthropicMessagesValidationError::OutputTokenCountOutOfRange {

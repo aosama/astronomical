@@ -17,10 +17,11 @@ use crate::qwen_image_21_documents::{
 use model_discovery::bounded_artifact_file;
 use model_discovery::model_card_front_matter::has_front_matter_value;
 use model_discovery::{
+    DiffusionPipelineConfigurationFailure, DiffusionPipelineGeometryChecks,
     FlowMatchSchedulerProfile, ImageDirectoryEvidence, ImageGenerationCapabilities,
     IndexedSafetensorsMeasurementError, ModelLicense, classifies_pipeline_index_with,
-    is_reviewed_flow_match_scheduler, measure_indexed_safetensors_component_bytes,
-    pipeline_provenance, require_bounded_nonempty_sidecars,
+    measure_indexed_safetensors_component_bytes, pipeline_provenance,
+    require_bounded_nonempty_sidecars, verify_diffusion_pipeline_geometries,
 };
 
 const CANONICAL_MODEL_ID: &str = "Qwen-Image-2.1-MLX-4bit";
@@ -102,11 +103,18 @@ pub fn classifies_pipeline_index(pipeline_index_bytes: &[u8]) -> Result<bool, se
 pub fn verify_model_directory(
     model_directory: &Path,
 ) -> Result<ImageDirectoryEvidence, QwenImage21DirectoryVerificationError> {
-    validate_pipeline_index(model_directory)?;
-    validate_transformer_geometry(model_directory)?;
-    validate_text_encoder_geometry(model_directory)?;
-    validate_vae_geometry(model_directory)?;
-    validate_scheduler_geometry(model_directory)?;
+    verify_diffusion_pipeline_geometries(
+        model_directory,
+        &DiffusionPipelineGeometryChecks {
+            maximum_json_bytes: MAXIMUM_JSON_BYTES,
+            is_reviewed_pipeline_index: is_reviewed_pipeline,
+            is_reviewed_transformer: is_reviewed_transformer_geometry,
+            is_reviewed_text_encoder: is_reviewed_text_encoder_geometry,
+            is_reviewed_vae: is_reviewed_vae_geometry,
+            scheduler_profile: &REVIEWED_SCHEDULER_PROFILE,
+        },
+    )
+    .map_err(map_pipeline_configuration_failure)?;
     validate_processor_files(model_directory)?;
     validate_license_provenance(model_directory)?;
     let model_size_bytes = measure_reviewed_weight_bytes(model_directory)?;
@@ -134,6 +142,28 @@ pub fn verify_model_directory(
     })
 }
 
+const fn map_pipeline_configuration_failure(
+    failure: DiffusionPipelineConfigurationFailure,
+) -> QwenImage21DirectoryVerificationError {
+    match failure {
+        DiffusionPipelineConfigurationFailure::PipelineIndex => {
+            QwenImage21DirectoryVerificationError::InvalidPipelineIndex
+        }
+        DiffusionPipelineConfigurationFailure::Transformer => {
+            QwenImage21DirectoryVerificationError::InvalidTransformerConfiguration
+        }
+        DiffusionPipelineConfigurationFailure::TextEncoder => {
+            QwenImage21DirectoryVerificationError::InvalidTextEncoderConfiguration
+        }
+        DiffusionPipelineConfigurationFailure::Vae => {
+            QwenImage21DirectoryVerificationError::InvalidVaeConfiguration
+        }
+        DiffusionPipelineConfigurationFailure::Scheduler => {
+            QwenImage21DirectoryVerificationError::InvalidSchedulerConfiguration
+        }
+    }
+}
+
 fn is_reviewed_pipeline(pipeline_index: &PipelineIndex) -> bool {
     pipeline_index.class_name == PIPELINE_CLASS_NAME
         && pipeline_index.processor == ["transformers", "Qwen3VLProcessor"]
@@ -143,28 +173,12 @@ fn is_reviewed_pipeline(pipeline_index: &PipelineIndex) -> bool {
         && pipeline_index.vae == ["diffusers", "AutoencoderKLQwenImage21"]
 }
 
-fn validate_pipeline_index(
-    model_directory: &Path,
-) -> Result<(), QwenImage21DirectoryVerificationError> {
-    let pipeline_index: PipelineIndex = bounded_artifact_file::read_json(
-        &model_directory.join("model_index.json"),
-        MAXIMUM_JSON_BYTES,
-    )
-    .map_err(|_| QwenImage21DirectoryVerificationError::InvalidPipelineIndex)?;
-    is_reviewed_pipeline(&pipeline_index)
-        .then_some(())
-        .ok_or(QwenImage21DirectoryVerificationError::InvalidPipelineIndex)
+fn is_reviewed_transformer_geometry(geometry: &QwenImage21TransformerGeometry) -> bool {
+    has_reviewed_transformer_dimensions(geometry) && has_reviewed_transformer_quantization(geometry)
 }
 
-fn validate_transformer_geometry(
-    model_directory: &Path,
-) -> Result<(), QwenImage21DirectoryVerificationError> {
-    let geometry: QwenImage21TransformerGeometry = bounded_artifact_file::read_json(
-        &model_directory.join("transformer/config.json"),
-        MAXIMUM_JSON_BYTES,
-    )
-    .map_err(|_| QwenImage21DirectoryVerificationError::InvalidTransformerConfiguration)?;
-    (geometry.class_name == "QwenImage21Transformer2DModel"
+fn has_reviewed_transformer_dimensions(geometry: &QwenImage21TransformerGeometry) -> bool {
+    geometry.class_name == "QwenImage21Transformer2DModel"
         && geometry.attention_head_dim == 128
         && geometry.axes_dims_rope == [16, 56, 56]
         && geometry.context_in_dim == 4096
@@ -176,24 +190,23 @@ fn validate_transformer_geometry(
         && geometry.mlp_ratio == 3
         && geometry.eps == 0.000001
         && geometry.causal_condition
-        && geometry.quantization.bits == 4
-        && geometry.quantization.group_size == 64
-        && geometry.quantization.mode == "affine"
-        && geometry.mlx_format)
-        .then_some(())
-        .ok_or(QwenImage21DirectoryVerificationError::InvalidTransformerConfiguration)
 }
 
-fn validate_text_encoder_geometry(
-    model_directory: &Path,
-) -> Result<(), QwenImage21DirectoryVerificationError> {
-    let geometry: QwenImage21TextEncoderGeometry = bounded_artifact_file::read_json(
-        &model_directory.join("text_encoder/config.json"),
-        MAXIMUM_JSON_BYTES,
-    )
-    .map_err(|_| QwenImage21DirectoryVerificationError::InvalidTextEncoderConfiguration)?;
-    let text = &geometry.text_config;
-    (geometry.architectures == ["Qwen3VLForConditionalGeneration"]
+fn has_reviewed_transformer_quantization(geometry: &QwenImage21TransformerGeometry) -> bool {
+    geometry.quantization.bits == 4
+        && geometry.quantization.group_size == 64
+        && geometry.quantization.mode == "affine"
+        && geometry.mlx_format
+}
+
+fn is_reviewed_text_encoder_geometry(geometry: &QwenImage21TextEncoderGeometry) -> bool {
+    has_reviewed_text_encoder_envelope(geometry)
+        && has_reviewed_text_encoder_backbone_dimensions(geometry)
+        && has_reviewed_text_encoder_rope(geometry)
+}
+
+fn has_reviewed_text_encoder_envelope(geometry: &QwenImage21TextEncoderGeometry) -> bool {
+    geometry.architectures == ["Qwen3VLForConditionalGeneration"]
         && geometry.dtype == "bfloat16"
         && geometry.model_type == "qwen3_vl"
         && !geometry.tie_word_embeddings
@@ -201,38 +214,43 @@ fn validate_text_encoder_geometry(
         && geometry.quantization.group_size == 64
         && geometry.quantization.mode == "affine"
         && geometry.mlx_format
-        && text.dtype == "bfloat16"
-        && !text.attention_bias
-        && text.attention_dropout == 0.0
-        && text.head_dim == 128
-        && text.hidden_act == "silu"
-        && text.hidden_size == 4096
-        && text.intermediate_size == 12288
-        && text.max_position_embeddings == 262144
-        && text.model_type == "qwen3_vl_text"
-        && text.num_attention_heads == 32
-        && text.num_hidden_layers == 36
-        && text.num_key_value_heads == 8
-        && text.rms_norm_eps == 0.000001
-        && text.rope_scaling.mrope_interleaved
-        && text.rope_scaling.mrope_section == [24, 20, 20]
-        && text.rope_scaling.rope_type == "default"
-        && text.rope_theta == 5_000_000
-        && text.use_cache
-        && text.vocab_size == 151_936)
-        .then_some(())
-        .ok_or(QwenImage21DirectoryVerificationError::InvalidTextEncoderConfiguration)
 }
 
-fn validate_vae_geometry(
-    model_directory: &Path,
-) -> Result<(), QwenImage21DirectoryVerificationError> {
-    let geometry: QwenImage21VaeGeometry = bounded_artifact_file::read_json(
-        &model_directory.join("vae/config.json"),
-        MAXIMUM_JSON_BYTES,
-    )
-    .map_err(|_| QwenImage21DirectoryVerificationError::InvalidVaeConfiguration)?;
-    (geometry.class_name == "AutoencoderKLQwenImage21"
+fn has_reviewed_text_encoder_backbone_dimensions(
+    geometry: &QwenImage21TextEncoderGeometry,
+) -> bool {
+    let text_config = &geometry.text_config;
+    text_config.dtype == "bfloat16"
+        && !text_config.attention_bias
+        && text_config.attention_dropout == 0.0
+        && text_config.head_dim == 128
+        && text_config.hidden_act == "silu"
+        && text_config.hidden_size == 4096
+        && text_config.intermediate_size == 12288
+        && text_config.max_position_embeddings == 262144
+        && text_config.model_type == "qwen3_vl_text"
+        && text_config.num_attention_heads == 32
+        && text_config.num_hidden_layers == 36
+        && text_config.num_key_value_heads == 8
+        && text_config.vocab_size == 151_936
+}
+
+fn has_reviewed_text_encoder_rope(geometry: &QwenImage21TextEncoderGeometry) -> bool {
+    let text_config = &geometry.text_config;
+    text_config.rms_norm_eps == 0.000001
+        && text_config.rope_scaling.mrope_interleaved
+        && text_config.rope_scaling.mrope_section == [24, 20, 20]
+        && text_config.rope_scaling.rope_type == "default"
+        && text_config.rope_theta == 5_000_000
+        && text_config.use_cache
+}
+
+fn is_reviewed_vae_geometry(geometry: &QwenImage21VaeGeometry) -> bool {
+    has_reviewed_vae_dimensions(geometry) && has_reviewed_vae_latent_statistics(geometry)
+}
+
+fn has_reviewed_vae_dimensions(geometry: &QwenImage21VaeGeometry) -> bool {
+    geometry.class_name == "AutoencoderKLQwenImage21"
         && geometry.attn_scales.is_empty()
         && geometry.base_dim == 96
         && geometry.decoder_base_dim == 144
@@ -240,34 +258,23 @@ fn validate_vae_geometry(
         && geometry.dropout == 0.0
         && geometry.in_channels == 4
         && geometry.is_residual
-        && geometry.latents_mean.len() == geometry.z_dim as usize
+        && geometry.num_res_blocks == 2
+        && geometry.out_channels == 4
+        && geometry.patch_size.is_none()
+}
+
+fn has_reviewed_vae_latent_statistics(geometry: &QwenImage21VaeGeometry) -> bool {
+    geometry.latents_mean.len() == geometry.z_dim as usize
         && geometry.latents_std.len() == geometry.z_dim as usize
         && geometry
             .latents_std
             .iter()
             .all(|std_value| *std_value > 0.0)
-        && geometry.num_res_blocks == 2
-        && geometry.out_channels == 4
-        && geometry.patch_size.is_none()
         && geometry.scale_factor_spatial == 16
         && geometry.scale_factor_temporal == 8
         && geometry.temporal_downsample == [false, true, true, true]
         && geometry.z_dim == 64
-        && geometry.mlx_format)
-        .then_some(())
-        .ok_or(QwenImage21DirectoryVerificationError::InvalidVaeConfiguration)
-}
-
-fn validate_scheduler_geometry(
-    model_directory: &Path,
-) -> Result<(), QwenImage21DirectoryVerificationError> {
-    is_reviewed_flow_match_scheduler(
-        model_directory,
-        MAXIMUM_JSON_BYTES,
-        &REVIEWED_SCHEDULER_PROFILE,
-    )
-    .then_some(())
-    .ok_or(QwenImage21DirectoryVerificationError::InvalidSchedulerConfiguration)
+        && geometry.mlx_format
 }
 
 fn validate_processor_files(

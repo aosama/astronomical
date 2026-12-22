@@ -17,10 +17,11 @@ use crate::flux2_klein_documents::{
 use crate::flux2_klein_mlx_4bit;
 use model_discovery::bounded_artifact_file;
 use model_discovery::{
+    DiffusionPipelineConfigurationFailure, DiffusionPipelineGeometryChecks,
     FlowMatchSchedulerProfile, ImageDirectoryEvidence, ImageGenerationCapabilities,
     IndexedSafetensorsMeasurementError, ModelLicense, classifies_pipeline_index_with,
-    is_reviewed_flow_match_scheduler, measure_indexed_safetensors_component_bytes,
-    nonempty_file_size, pipeline_provenance, require_bounded_nonempty_sidecars,
+    measure_indexed_safetensors_component_bytes, nonempty_file_size, pipeline_provenance,
+    require_bounded_nonempty_sidecars, verify_diffusion_pipeline_geometries,
 };
 
 pub(super) const CANONICAL_MODEL_ID: &str = "FLUX.2-klein-4B";
@@ -126,11 +127,18 @@ pub(super) fn flux2_klein_capabilities() -> ImageGenerationCapabilities {
 fn verify_model_directory_evidence(
     model_directory: &Path,
 ) -> Result<ImageDirectoryEvidence, Flux2KleinDirectoryVerificationError> {
-    validate_pipeline_index(model_directory)?;
-    validate_transformer_geometry(model_directory)?;
-    validate_text_encoder_geometry(model_directory)?;
-    validate_vae_geometry(model_directory)?;
-    validate_scheduler_geometry(model_directory)?;
+    verify_diffusion_pipeline_geometries(
+        model_directory,
+        &DiffusionPipelineGeometryChecks {
+            maximum_json_bytes: MAXIMUM_JSON_BYTES,
+            is_reviewed_pipeline_index: is_exact_distilled_pipeline,
+            is_reviewed_transformer: is_reviewed_transformer_geometry,
+            is_reviewed_text_encoder: is_reviewed_text_encoder_geometry,
+            is_reviewed_vae: is_reviewed_vae_geometry,
+            scheduler_profile: &REVIEWED_SCHEDULER_PROFILE,
+        },
+    )
+    .map_err(map_pipeline_configuration_failure)?;
     validate_apache_2_license(model_directory)?;
     require_bounded_nonempty_sidecars(model_directory, &REQUIRED_SIDECARS, MAXIMUM_SIDECAR_BYTES)
         .map_err(
@@ -147,6 +155,28 @@ fn verify_model_directory_evidence(
         capabilities: flux2_klein_capabilities(),
         model_size_bytes,
     })
+}
+
+const fn map_pipeline_configuration_failure(
+    failure: DiffusionPipelineConfigurationFailure,
+) -> Flux2KleinDirectoryVerificationError {
+    match failure {
+        DiffusionPipelineConfigurationFailure::PipelineIndex => {
+            Flux2KleinDirectoryVerificationError::InvalidPipelineIndex
+        }
+        DiffusionPipelineConfigurationFailure::Transformer => {
+            Flux2KleinDirectoryVerificationError::InvalidTransformerConfiguration
+        }
+        DiffusionPipelineConfigurationFailure::TextEncoder => {
+            Flux2KleinDirectoryVerificationError::InvalidTextEncoderConfiguration
+        }
+        DiffusionPipelineConfigurationFailure::Vae => {
+            Flux2KleinDirectoryVerificationError::InvalidVaeConfiguration
+        }
+        DiffusionPipelineConfigurationFailure::Scheduler => {
+            Flux2KleinDirectoryVerificationError::InvalidSchedulerConfiguration
+        }
+    }
 }
 
 fn validate_apache_2_license(
@@ -167,19 +197,6 @@ fn validate_apache_2_license(
     .ok_or(Flux2KleinDirectoryVerificationError::InvalidLicense)
 }
 
-fn validate_pipeline_index(
-    model_directory: &Path,
-) -> Result<(), Flux2KleinDirectoryVerificationError> {
-    let pipeline_index: PipelineIndex = bounded_artifact_file::read_json(
-        &model_directory.join("model_index.json"),
-        MAXIMUM_JSON_BYTES,
-    )
-    .map_err(|_| Flux2KleinDirectoryVerificationError::InvalidPipelineIndex)?;
-    is_exact_distilled_pipeline(&pipeline_index)
-        .then_some(())
-        .ok_or(Flux2KleinDirectoryVerificationError::InvalidPipelineIndex)
-}
-
 fn is_exact_distilled_pipeline(pipeline_index: &PipelineIndex) -> bool {
     pipeline_index.class_name == PIPELINE_CLASS_NAME
         && pipeline_index.is_distilled
@@ -190,15 +207,8 @@ fn is_exact_distilled_pipeline(pipeline_index: &PipelineIndex) -> bool {
         && pipeline_index.vae == ["diffusers", "AutoencoderKLFlux2"]
 }
 
-fn validate_transformer_geometry(
-    model_directory: &Path,
-) -> Result<(), Flux2KleinDirectoryVerificationError> {
-    let geometry: TransformerGeometry = bounded_artifact_file::read_json(
-        &model_directory.join("transformer/config.json"),
-        MAXIMUM_JSON_BYTES,
-    )
-    .map_err(|_| Flux2KleinDirectoryVerificationError::InvalidTransformerConfiguration)?;
-    (geometry.class_name == "Flux2Transformer2DModel"
+fn is_reviewed_transformer_geometry(geometry: &TransformerGeometry) -> bool {
+    geometry.class_name == "Flux2Transformer2DModel"
         && geometry.attention_head_dim == 128
         && geometry.axes_dims_rope == [32, 32, 32, 32]
         && geometry.eps == 0.000001
@@ -212,20 +222,16 @@ fn validate_transformer_geometry(
         && geometry.out_channels.is_none()
         && geometry.patch_size == 1
         && geometry.rope_theta == 2_000.0
-        && geometry.timestep_guidance_channels == 256)
-        .then_some(())
-        .ok_or(Flux2KleinDirectoryVerificationError::InvalidTransformerConfiguration)
+        && geometry.timestep_guidance_channels == 256
 }
 
-fn validate_text_encoder_geometry(
-    model_directory: &Path,
-) -> Result<(), Flux2KleinDirectoryVerificationError> {
-    let geometry: TextEncoderGeometry = bounded_artifact_file::read_json(
-        &model_directory.join("text_encoder/config.json"),
-        MAXIMUM_JSON_BYTES,
-    )
-    .map_err(|_| Flux2KleinDirectoryVerificationError::InvalidTextEncoderConfiguration)?;
-    (geometry.architectures == ["Qwen3ForCausalLM"]
+fn is_reviewed_text_encoder_geometry(geometry: &TextEncoderGeometry) -> bool {
+    has_reviewed_text_encoder_dimensions(geometry)
+        && has_reviewed_text_encoder_context_and_attention(geometry)
+}
+
+fn has_reviewed_text_encoder_dimensions(geometry: &TextEncoderGeometry) -> bool {
+    geometry.architectures == ["Qwen3ForCausalLM"]
         && !geometry.attention_bias
         && geometry.attention_dropout == 0.0
         && geometry.dtype == "bfloat16"
@@ -233,17 +239,21 @@ fn validate_text_encoder_geometry(
         && geometry.hidden_act == "silu"
         && geometry.hidden_size == 2_560
         && geometry.intermediate_size == 9_728
-        && geometry.layer_types.len() == 36
+        && geometry.model_type == "qwen3"
+        && geometry.num_attention_heads == 32
+        && geometry.num_hidden_layers == 36
+        && geometry.num_key_value_heads == 8
+        && geometry.vocab_size == 151_936
+}
+
+fn has_reviewed_text_encoder_context_and_attention(geometry: &TextEncoderGeometry) -> bool {
+    geometry.layer_types.len() == 36
         && geometry
             .layer_types
             .iter()
             .all(|layer_type| layer_type == "full_attention")
         && geometry.max_position_embeddings == 40_960
         && geometry.max_window_layers == 36
-        && geometry.model_type == "qwen3"
-        && geometry.num_attention_heads == 32
-        && geometry.num_hidden_layers == 36
-        && geometry.num_key_value_heads == 8
         && geometry.rms_norm_eps == 0.000001
         && geometry.rope_scaling.is_none()
         && geometry.rope_theta == 1_000_000.0
@@ -251,53 +261,37 @@ fn validate_text_encoder_geometry(
         && geometry.tie_word_embeddings
         && geometry.use_cache
         && !geometry.use_sliding_window
-        && geometry.vocab_size == 151_936)
-        .then_some(())
-        .ok_or(Flux2KleinDirectoryVerificationError::InvalidTextEncoderConfiguration)
 }
 
-fn validate_vae_geometry(
-    model_directory: &Path,
-) -> Result<(), Flux2KleinDirectoryVerificationError> {
-    let geometry: VaeGeometry = bounded_artifact_file::read_json(
-        &model_directory.join("vae/config.json"),
-        MAXIMUM_JSON_BYTES,
-    )
-    .map_err(|_| Flux2KleinDirectoryVerificationError::InvalidVaeConfiguration)?;
-    let four_down_blocks = ["DownEncoderBlock2D"; 4];
-    let four_up_blocks = ["UpDecoderBlock2D"; 4];
-    (geometry.class_name == "AutoencoderKLFlux2"
+fn is_reviewed_vae_geometry(geometry: &VaeGeometry) -> bool {
+    has_reviewed_vae_channels_and_norms(geometry)
+        && has_reviewed_vae_blocks_and_quant_convs(geometry)
+}
+
+fn has_reviewed_vae_channels_and_norms(geometry: &VaeGeometry) -> bool {
+    geometry.class_name == "AutoencoderKLFlux2"
         && geometry.act_fn == "silu"
         && geometry.batch_norm_eps == 0.0001
         && geometry.batch_norm_momentum == 0.1
         && geometry.block_out_channels == [128, 256, 512, 512]
-        && geometry.down_block_types == four_down_blocks
-        && geometry.force_upcast
         && geometry.in_channels == 3
         && geometry.latent_channels == 32
-        && geometry.layers_per_block == 2
-        && geometry.mid_block_add_attention
         && geometry.norm_num_groups == 32
         && geometry.out_channels == 3
+}
+
+fn has_reviewed_vae_blocks_and_quant_convs(geometry: &VaeGeometry) -> bool {
+    let four_down_blocks = ["DownEncoderBlock2D"; 4];
+    let four_up_blocks = ["UpDecoderBlock2D"; 4];
+    geometry.down_block_types == four_down_blocks
+        && geometry.force_upcast
+        && geometry.layers_per_block == 2
+        && geometry.mid_block_add_attention
         && geometry.patch_size == [2, 2]
         && geometry.sample_size == 1_024
         && geometry.up_block_types == four_up_blocks
         && geometry.use_post_quant_conv
-        && geometry.use_quant_conv)
-        .then_some(())
-        .ok_or(Flux2KleinDirectoryVerificationError::InvalidVaeConfiguration)
-}
-
-fn validate_scheduler_geometry(
-    model_directory: &Path,
-) -> Result<(), Flux2KleinDirectoryVerificationError> {
-    is_reviewed_flow_match_scheduler(
-        model_directory,
-        MAXIMUM_JSON_BYTES,
-        &REVIEWED_SCHEDULER_PROFILE,
-    )
-    .then_some(())
-    .ok_or(Flux2KleinDirectoryVerificationError::InvalidSchedulerConfiguration)
+        && geometry.use_quant_conv
 }
 
 fn measure_modular_weight_bytes(
