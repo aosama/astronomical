@@ -86,12 +86,8 @@ fn prepared_transcription_command(
     application_state: &ApplicationState,
     request_parts: OpenAiTranscriptionRequestParts,
 ) -> Result<(ipc_protocol::TranscriptionCommand, u64), Response> {
-    let worker_health_snapshot = application_state
-        .generation_executor
-        .worker_health_snapshot();
-    if !worker_health_snapshot.status.is_ready() {
-        return Err(worker_unavailable_response());
-    }
+    let worker_health_snapshot =
+        crate::rest::request_rejections::require_ready_worker_health_snapshot(application_state)?;
     let discovered_models = application_state.discovered_models_snapshot();
     let resolved_model_id = resolve_transcription_model(
         &discovered_models,

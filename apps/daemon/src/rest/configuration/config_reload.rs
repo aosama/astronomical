@@ -248,6 +248,37 @@ pub(super) fn effective_ceiling_violates_worker_limit(
     effective_ceiling_bytes == 0 || effective_ceiling_bytes > machine_ceiling_bytes
 }
 
+/// Commits `candidate_resolved` as the live configuration, pushes the new
+/// idle-unload span to the worker, and wakes background Neural Engine prewarm.
+fn commit_live_config_and_wake_prewarm(
+    application_state: &ApplicationState,
+    reloadable_config: &std::sync::RwLock<crate::ResolvedRuntimeConfig>,
+    candidate_resolved: crate::ResolvedRuntimeConfig,
+) {
+    apply_idle_model_unload_span(application_state, &candidate_resolved);
+    let mut live_config = reloadable_config
+        .write()
+        .unwrap_or_else(|poisoned_lock| poisoned_lock.into_inner());
+    *live_config = candidate_resolved;
+    drop(live_config);
+    notify_neural_engine_prewarm_wakeup(application_state);
+}
+
+/// Wraps a `ConfigReloadResponse` with the candidate and effective worker
+/// generations into an HTTP JSON response.
+fn reload_json_response(
+    status_code: StatusCode,
+    reload_response: ConfigReloadResponse,
+    candidate_generation: &str,
+    effective_worker_generation: Option<String>,
+) -> Response {
+    (
+        status_code,
+        Json(reload_response.with_generations(candidate_generation, effective_worker_generation)),
+    )
+        .into_response()
+}
+
 /// Writes the reload outcome under the reload decision and builds the final
 /// response: an in-place reload, a REST-restart notice, or a worker restart.
 #[allow(clippy::too_many_arguments)]
@@ -264,24 +295,17 @@ async fn respond_to_reload_decision(
 ) -> Response {
     match reload_decision {
         ConfigReloadDecision::NoWorkerRestart { .. } => {
-            apply_idle_model_unload_span(application_state, &candidate_resolved);
-            let mut live_config = reloadable_config
-                .write()
-                .unwrap_or_else(|poisoned_lock| poisoned_lock.into_inner());
-            *live_config = candidate_resolved;
-            drop(live_config);
-            notify_neural_engine_prewarm_wakeup(application_state);
-            (
+            commit_live_config_and_wake_prewarm(
+                application_state,
+                reloadable_config,
+                candidate_resolved,
+            );
+            reload_json_response(
                 StatusCode::OK,
-                Json(
-                    ConfigReloadResponse::reloaded(reloaded_fields, discovered_model_count)
-                        .with_generations(
-                            &candidate_generation,
-                            effective_worker_generation(application_state),
-                        ),
-                ),
+                ConfigReloadResponse::reloaded(reloaded_fields, discovered_model_count),
+                &candidate_generation,
+                effective_worker_generation(application_state),
             )
-                .into_response()
         }
         ConfigReloadDecision::RestApiRestartRequired {
             restart_required_fields,
@@ -298,21 +322,16 @@ async fn respond_to_reload_decision(
             apply_idle_model_unload_span(application_state, &candidate_resolved);
             drop(live_config);
             notify_neural_engine_prewarm_wakeup(application_state);
-            (
+            reload_json_response(
                 StatusCode::OK,
-                Json(
-                    ConfigReloadResponse::restart_required(
-                        reloaded_fields,
-                        restart_required_fields,
-                        discovered_model_count,
-                    )
-                    .with_generations(
-                        &candidate_generation,
-                        effective_worker_generation(application_state),
-                    ),
+                ConfigReloadResponse::restart_required(
+                    reloaded_fields,
+                    restart_required_fields,
+                    discovered_model_count,
                 ),
+                &candidate_generation,
+                effective_worker_generation(application_state),
             )
-                .into_response()
         }
         ConfigReloadDecision::RestartWorker { .. } => {
             restart_worker(
@@ -334,20 +353,15 @@ async fn restart_worker(
 ) -> Response {
     let candidate_generation = candidate_resolved.configuration_generation.clone();
     let Some(worker_handle) = application_state.worker_control.as_ref() else {
-        return (
+        return reload_json_response(
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(
-                ConfigReloadResponse::failed(
-                    "Config reload cannot replace this application's worker".to_owned(),
-                    discovered_model_count,
-                )
-                .with_generations(
-                    &candidate_generation,
-                    effective_worker_generation(application_state),
-                ),
+            ConfigReloadResponse::failed(
+                "Config reload cannot replace this application's worker".to_owned(),
+                discovered_model_count,
             ),
-        )
-            .into_response();
+            &candidate_generation,
+            effective_worker_generation(application_state),
+        );
     };
     let worker_runtime_feature_configuration_result = worker_handle
         .restart_worker_with_startup_configuration(
@@ -361,46 +375,37 @@ async fn restart_worker(
             let Some(reloadable_config) = application_state.reloadable_config.as_ref() else {
                 return internal_config_lock_error_response(discovered_model_count);
             };
-            apply_idle_model_unload_span(application_state, &candidate_resolved);
-            let mut live_config = reloadable_config
-                .write()
-                .unwrap_or_else(|poisoned_lock| poisoned_lock.into_inner());
-            *live_config = candidate_resolved;
-            drop(live_config);
-            notify_neural_engine_prewarm_wakeup(application_state);
-            (
+            commit_live_config_and_wake_prewarm(
+                application_state,
+                reloadable_config,
+                candidate_resolved,
+            );
+            reload_json_response(
                 StatusCode::OK,
-                Json(
-                    ConfigReloadResponse::worker_restart_completed(
-                        reloaded_fields,
-                        discovered_model_count,
-                        worker_runtime_feature_configuration,
-                    )
-                    .with_generations(&candidate_generation, Some(candidate_generation.clone())),
+                ConfigReloadResponse::worker_restart_completed(
+                    reloaded_fields,
+                    discovered_model_count,
+                    worker_runtime_feature_configuration,
                 ),
+                &candidate_generation,
+                Some(candidate_generation.clone()),
             )
-                .into_response()
         }
         Err(WorkerControlError::GenerationBusy) => {
             (StatusCode::CONFLICT, Json(ConfigReloadResponse::busy())).into_response()
         }
         Err(worker_restart_error) => {
             tracing::error!(error = %worker_restart_error, "configuration worker replacement failed");
-            (
+            reload_json_response(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Json(
-                    ConfigReloadResponse::failed(
-                        "Config was valid, but worker replacement failed; inspect local diagnostics and retry"
-                            .to_owned(),
-                        discovered_model_count,
-                    )
-                    .with_generations(
-                        &candidate_generation,
-                        effective_worker_generation(application_state),
-                    ),
+                ConfigReloadResponse::failed(
+                    "Config was valid, but worker replacement failed; inspect local diagnostics and retry"
+                        .to_owned(),
+                    discovered_model_count,
                 ),
+                &candidate_generation,
+                effective_worker_generation(application_state),
             )
-                .into_response()
         }
     }
 }

@@ -23,13 +23,13 @@ use ipc_protocol::{
     DaemonRequest, DaemonResponse, GeneratedImage, ImageGenerateRequest,
     ImageGenerationFailureReason, ImageGenerationResultMetadata,
 };
-use thiserror::Error;
 
+use crate::RequiredCapability;
 use crate::verbs::download_progress_line::prepare_model_with_stderr_progress;
 use crate::verbs::single_frame_exchange::{
-    impl_daemon_journey_error_conversions, write_saved_output_path,
+    build_model_lifecycle, define_daemon_journey_error, impl_daemon_journey_error_conversions,
+    write_saved_output_path,
 };
-use crate::{DaemonProbe, ModelLifecycle, RequiredCapability};
 
 pub use image_arguments::{DEFAULT_IMAGE_SIDE_PIXELS, ImageArguments, parse_image_arguments};
 use image_exchange::{ImageExchangeBounds, exchange_image_request};
@@ -93,16 +93,13 @@ async fn request_generated_image(
     image_arguments: &ImageArguments,
     image_dependencies: &mut ImageDependencies<'_>,
 ) -> Result<GeneratedImageReply, ImageError> {
-    let daemon_probe = DaemonProbe {
-        candidate_socket_paths: image_dependencies.candidate_socket_paths.clone(),
-        request_timeout: image_dependencies.request_timeout,
-        runtime_instance: image_dependencies.runtime_instance,
-    };
-    let model_lifecycle = ModelLifecycle {
-        daemon_probe,
-        download_stall_bound: image_dependencies.download_stall_bound,
-        download_poll_interval: image_dependencies.download_poll_interval,
-    };
+    let model_lifecycle = build_model_lifecycle(
+        &image_dependencies.candidate_socket_paths,
+        image_dependencies.request_timeout,
+        image_dependencies.runtime_instance,
+        image_dependencies.download_stall_bound,
+        image_dependencies.download_poll_interval,
+    );
     let image_model_id = prepare_model_with_stderr_progress(
         &model_lifecycle,
         image_arguments.model_id.as_deref(),
@@ -201,43 +198,32 @@ pub(crate) fn image_failure_reason_text(reason: &ImageGenerationFailureReason) -
     }
 }
 
-/// Failures of the one-shot `image` journey after arguments have parsed.
-/// These exit 1, except the usage-shaped ones (`is_usage_error`), which exit
-/// 2 like a bad flag.
-#[derive(Error)]
-pub enum ImageError {
-    #[error("{disclosure}")]
-    DaemonNotRunning { disclosure: String },
-    #[error("The Astronomical worker is not ready yet — retry in a moment.")]
-    WorkerNotReady,
-    #[error("{reason}")]
-    ModelUnavailable { reason: String },
-    #[error("the model download failed: {reason}")]
-    DownloadFailed { reason: String },
-    #[error("The daemon declined the request: {reason}")]
-    ImageRejected { reason: String },
-    #[error("{}", image_failure_reason_text(reason))]
-    ImageFailed {
-        reason: ImageGenerationFailureReason,
-    },
-    #[error("The daemon stopped responding.")]
-    DaemonStoppedResponding,
-    #[error(
-        "The image did not finish within {seconds}s. The daemon does not cancel an image when the \
-         command stops, so the worker may still be drawing it and a new image waits behind it; \
-         run `astronomical status` to see whether the worker is still busy."
-    )]
-    GenerationTimedOut { seconds: u64 },
-    #[error("{} already exists; choose another --output so nothing is overwritten", path.display())]
-    OutputExists { path: PathBuf },
-    #[error("the output must be a .png file because the image is a PNG: {}", path.display())]
-    OutputMustBePng { path: PathBuf },
-    #[error("Could not write the image to {}: {cause}", path.display())]
-    OutputUnwritable { path: PathBuf, cause: String },
-    #[error("The daemon returned something that is not a PNG image, so nothing was saved.")]
-    ReturnedImageInvalid,
-    #[error("Could not write the saved path to standard output: {cause}")]
-    StdoutUnwritable { cause: String },
+define_daemon_journey_error! {
+    /// Failures of the one-shot `image` journey after arguments have parsed.
+    /// These exit 1, except the usage-shaped ones (`is_usage_error`), which exit
+    /// 2 like a bad flag.
+    pub enum ImageError(rejected = ImageRejected) {
+        #[error("{}", image_failure_reason_text(reason))]
+        ImageFailed {
+            reason: ImageGenerationFailureReason,
+        },
+        #[error(
+            "The image did not finish within {seconds}s. The daemon does not cancel an image when the \
+             command stops, so the worker may still be drawing it and a new image waits behind it; \
+             run `astronomical status` to see whether the worker is still busy."
+        )]
+        GenerationTimedOut { seconds: u64 },
+        #[error("{} already exists; choose another --output so nothing is overwritten", path.display())]
+        OutputExists { path: PathBuf },
+        #[error("the output must be a .png file because the image is a PNG: {}", path.display())]
+        OutputMustBePng { path: PathBuf },
+        #[error("Could not write the image to {}: {cause}", path.display())]
+        OutputUnwritable { path: PathBuf, cause: String },
+        #[error("The daemon returned something that is not a PNG image, so nothing was saved.")]
+        ReturnedImageInvalid,
+        #[error("Could not write the saved path to standard output: {cause}")]
+        StdoutUnwritable { cause: String },
+    }
 }
 
 impl ImageError {

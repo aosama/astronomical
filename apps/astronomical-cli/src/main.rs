@@ -380,45 +380,92 @@ fn own_runtime_instance_and_ipc_socket_paths()
     (preferred_instance, candidate_socket_paths)
 }
 
-fn run_respond_verb(respond_arguments: astronomical_cli::RespondArguments) -> ExitCode {
-    let respond_runtime = match build_current_thread_runtime() {
-        Ok(respond_runtime) => respond_runtime,
+/// Builds the single-thread Tokio runtime and hands it to `verb_body`, turning
+/// runtime creation failure into the standard CLI stderr line and exit code 1.
+fn run_with_current_thread_runtime(
+    verb_body: impl FnOnce(&tokio::runtime::Runtime) -> ExitCode,
+) -> ExitCode {
+    match build_current_thread_runtime() {
+        Ok(verb_runtime) => verb_body(&verb_runtime),
         Err(runtime_error) => {
             eprintln!("astronomical: {runtime_error}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let mut stdout = io::stdout();
-    let mut stderr = io::stderr();
-    let (respond_runtime_instance, respond_candidate_socket_paths) =
-        own_runtime_instance_and_ipc_socket_paths();
-    let mut respond_dependencies = astronomical_cli::RespondDependencies {
-        candidate_socket_paths: respond_candidate_socket_paths,
-        runtime_instance: respond_runtime_instance,
-        stdout: &mut stdout,
-        stderr: &mut stderr,
-        request_timeout: DAEMON_VERB_STAGE_TIMEOUT,
-        download_stall_bound: astronomical_cli::model_lifecycle::DOWNLOAD_STALL_BOUND,
-        download_poll_interval: astronomical_cli::model_lifecycle::DOWNLOAD_POLL_INTERVAL,
-        daemon_work_poll_interval: DAEMON_WORK_POLL_INTERVAL,
-        model_load_stall_bound: MODEL_LOAD_STALL_BOUND,
-    };
-    match respond_runtime.block_on(astronomical_cli::run_respond(
-        &respond_arguments,
-        &mut respond_dependencies,
-    )) {
-        Ok(()) => ExitCode::SUCCESS,
-        // A missing or capability-mismatched model is a usage error, so it
-        // exits 2 like a bad flag.
-        Err(astronomical_cli::RespondError::ModelUnavailable { reason }) => {
-            let _ = writeln!(stderr, "astronomical: {reason}");
-            ExitCode::from(2)
-        }
-        Err(respond_error) => {
-            let _ = writeln!(stderr, "astronomical: {respond_error}");
             ExitCode::FAILURE
         }
     }
+}
+
+/// Maps a daemon verb outcome to stderr output and exit code: 0 on success, 2
+/// on usage-shaped failures, and 1 on operational failures.
+fn report_daemon_verb_outcome<Error: std::fmt::Display>(
+    verb_outcome: Result<(), Error>,
+    is_usage_error: fn(&Error) -> bool,
+    stderr: &mut dyn Write,
+) -> ExitCode {
+    match verb_outcome {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(verb_error) => {
+            let _ = writeln!(stderr, "astronomical: {verb_error}");
+            if is_usage_error(&verb_error) {
+                ExitCode::from(2)
+            } else {
+                ExitCode::FAILURE
+            }
+        }
+    }
+}
+
+fn is_respond_usage_error(respond_error: &astronomical_cli::RespondError) -> bool {
+    matches!(
+        respond_error,
+        astronomical_cli::RespondError::ModelUnavailable { .. }
+    )
+}
+
+fn is_decide_usage_error(decide_error: &astronomical_cli::DecideError) -> bool {
+    decide_error.is_usage_error()
+}
+
+fn is_embed_usage_error(embed_error: &astronomical_cli::EmbedError) -> bool {
+    matches!(
+        embed_error,
+        astronomical_cli::EmbedError::ModelUnavailable { .. }
+    )
+}
+
+fn is_models_usage_error(models_error: &astronomical_cli::ModelsError) -> bool {
+    matches!(
+        models_error,
+        astronomical_cli::ModelsError::ModelUnavailable { .. }
+    )
+}
+
+fn is_never_usage_error<Error>(_error: &Error) -> bool {
+    false
+}
+
+fn run_respond_verb(respond_arguments: astronomical_cli::RespondArguments) -> ExitCode {
+    run_with_current_thread_runtime(|respond_runtime| {
+        let mut stdout = io::stdout();
+        let mut stderr = io::stderr();
+        let (runtime_instance, candidate_socket_paths) =
+            own_runtime_instance_and_ipc_socket_paths();
+        let mut respond_dependencies = astronomical_cli::RespondDependencies {
+            candidate_socket_paths,
+            runtime_instance,
+            stdout: &mut stdout,
+            stderr: &mut stderr,
+            request_timeout: DAEMON_VERB_STAGE_TIMEOUT,
+            download_stall_bound: astronomical_cli::model_lifecycle::DOWNLOAD_STALL_BOUND,
+            download_poll_interval: astronomical_cli::model_lifecycle::DOWNLOAD_POLL_INTERVAL,
+            daemon_work_poll_interval: DAEMON_WORK_POLL_INTERVAL,
+            model_load_stall_bound: MODEL_LOAD_STALL_BOUND,
+        };
+        let respond_outcome = respond_runtime.block_on(astronomical_cli::run_respond(
+            &respond_arguments,
+            &mut respond_dependencies,
+        ));
+        report_daemon_verb_outcome(respond_outcome, is_respond_usage_error, &mut stderr)
+    })
 }
 
 /// Runs a verb served by a helper model that answers in one step: `decide`
@@ -433,128 +480,80 @@ fn run_helper_model_verb(helper_model_command: CliCommand) -> ExitCode {
 }
 
 fn run_decide_verb(decide_arguments: astronomical_cli::DecideArguments) -> ExitCode {
-    let decide_runtime = match build_current_thread_runtime() {
-        Ok(decide_runtime) => decide_runtime,
-        Err(runtime_error) => {
-            eprintln!("astronomical: {runtime_error}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let mut stdin = io::stdin();
-    let mut stdout = io::stdout();
-    let mut stderr = io::stderr();
-    let (decide_runtime_instance, decide_candidate_socket_paths) =
-        own_runtime_instance_and_ipc_socket_paths();
-    let mut decide_dependencies = astronomical_cli::DecideDependencies {
-        candidate_socket_paths: decide_candidate_socket_paths,
-        runtime_instance: decide_runtime_instance,
-        stdin: &mut stdin,
-        stdout: &mut stdout,
-        stderr: &mut stderr,
-        request_timeout: DAEMON_VERB_STAGE_TIMEOUT,
-        download_stall_bound: astronomical_cli::model_lifecycle::DOWNLOAD_STALL_BOUND,
-        download_poll_interval: astronomical_cli::model_lifecycle::DOWNLOAD_POLL_INTERVAL,
-        daemon_work_poll_interval: DAEMON_WORK_POLL_INTERVAL,
-        model_load_stall_bound: MODEL_LOAD_STALL_BOUND,
-    };
-    match decide_runtime.block_on(astronomical_cli::run_decide(
-        &decide_arguments,
-        &mut decide_dependencies,
-    )) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(decide_error) => {
-            let _ = writeln!(stderr, "astronomical: {decide_error}");
-            // A bad state, bad questions or a model that cannot decide is the
-            // invocation's fault, so it exits 2 like a bad flag.
-            if decide_error.is_usage_error() {
-                ExitCode::from(2)
-            } else {
-                ExitCode::FAILURE
-            }
-        }
-    }
+    run_with_current_thread_runtime(|decide_runtime| {
+        let mut stdin = io::stdin();
+        let mut stdout = io::stdout();
+        let mut stderr = io::stderr();
+        let (runtime_instance, candidate_socket_paths) =
+            own_runtime_instance_and_ipc_socket_paths();
+        let mut decide_dependencies = astronomical_cli::DecideDependencies {
+            candidate_socket_paths,
+            runtime_instance,
+            stdin: &mut stdin,
+            stdout: &mut stdout,
+            stderr: &mut stderr,
+            request_timeout: DAEMON_VERB_STAGE_TIMEOUT,
+            download_stall_bound: astronomical_cli::model_lifecycle::DOWNLOAD_STALL_BOUND,
+            download_poll_interval: astronomical_cli::model_lifecycle::DOWNLOAD_POLL_INTERVAL,
+            daemon_work_poll_interval: DAEMON_WORK_POLL_INTERVAL,
+            model_load_stall_bound: MODEL_LOAD_STALL_BOUND,
+        };
+        let decide_outcome = decide_runtime.block_on(astronomical_cli::run_decide(
+            &decide_arguments,
+            &mut decide_dependencies,
+        ));
+        report_daemon_verb_outcome(decide_outcome, is_decide_usage_error, &mut stderr)
+    })
 }
 
 fn run_embed_verb(embed_arguments: astronomical_cli::EmbedArguments) -> ExitCode {
-    let embed_runtime = match build_current_thread_runtime() {
-        Ok(embed_runtime) => embed_runtime,
-        Err(runtime_error) => {
-            eprintln!("astronomical: {runtime_error}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let mut stdin = io::stdin();
-    let mut stdout = io::stdout();
-    let mut stderr = io::stderr();
-    let (embed_runtime_instance, embed_candidate_socket_paths) =
-        own_runtime_instance_and_ipc_socket_paths();
-    let mut embed_dependencies = astronomical_cli::EmbedDependencies {
-        candidate_socket_paths: embed_candidate_socket_paths,
-        runtime_instance: embed_runtime_instance,
-        stdin: &mut stdin,
-        stdout: &mut stdout,
-        stderr: &mut stderr,
-        request_timeout: DAEMON_VERB_STAGE_TIMEOUT,
-        download_stall_bound: astronomical_cli::model_lifecycle::DOWNLOAD_STALL_BOUND,
-        download_poll_interval: astronomical_cli::model_lifecycle::DOWNLOAD_POLL_INTERVAL,
-        daemon_work_poll_interval: DAEMON_WORK_POLL_INTERVAL,
-        model_load_stall_bound: MODEL_LOAD_STALL_BOUND,
-    };
-    match embed_runtime.block_on(astronomical_cli::run_embed(
-        &embed_arguments,
-        &mut embed_dependencies,
-    )) {
-        Ok(()) => ExitCode::SUCCESS,
-        // A missing or capability-mismatched model is a usage error, so it
-        // exits 2 like a bad flag.
-        Err(astronomical_cli::EmbedError::ModelUnavailable { reason }) => {
-            let _ = writeln!(stderr, "astronomical: {reason}");
-            ExitCode::from(2)
-        }
-        Err(embed_error) => {
-            let _ = writeln!(stderr, "astronomical: {embed_error}");
-            ExitCode::FAILURE
-        }
-    }
+    run_with_current_thread_runtime(|embed_runtime| {
+        let mut stdin = io::stdin();
+        let mut stdout = io::stdout();
+        let mut stderr = io::stderr();
+        let (runtime_instance, candidate_socket_paths) =
+            own_runtime_instance_and_ipc_socket_paths();
+        let mut embed_dependencies = astronomical_cli::EmbedDependencies {
+            candidate_socket_paths,
+            runtime_instance,
+            stdin: &mut stdin,
+            stdout: &mut stdout,
+            stderr: &mut stderr,
+            request_timeout: DAEMON_VERB_STAGE_TIMEOUT,
+            download_stall_bound: astronomical_cli::model_lifecycle::DOWNLOAD_STALL_BOUND,
+            download_poll_interval: astronomical_cli::model_lifecycle::DOWNLOAD_POLL_INTERVAL,
+            daemon_work_poll_interval: DAEMON_WORK_POLL_INTERVAL,
+            model_load_stall_bound: MODEL_LOAD_STALL_BOUND,
+        };
+        let embed_outcome = embed_runtime.block_on(astronomical_cli::run_embed(
+            &embed_arguments,
+            &mut embed_dependencies,
+        ));
+        report_daemon_verb_outcome(embed_outcome, is_embed_usage_error, &mut stderr)
+    })
 }
 
 fn run_models_verb(models_command: astronomical_cli::ModelsCommand) -> ExitCode {
-    let models_runtime = match build_current_thread_runtime() {
-        Ok(models_runtime) => models_runtime,
-        Err(runtime_error) => {
-            eprintln!("astronomical: {runtime_error}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let mut stdout = io::stdout();
-    let mut stderr = io::stderr();
-    let (models_runtime_instance, models_candidate_socket_paths) =
-        own_runtime_instance_and_ipc_socket_paths();
-    let mut models_dependencies = astronomical_cli::ModelsDependencies {
-        candidate_socket_paths: models_candidate_socket_paths,
-        runtime_instance: models_runtime_instance,
-        stdout: &mut stdout,
-        stderr: &mut stderr,
-        request_timeout: DAEMON_VERB_STAGE_TIMEOUT,
-        download_stall_bound: astronomical_cli::model_lifecycle::DOWNLOAD_STALL_BOUND,
-        download_poll_interval: astronomical_cli::model_lifecycle::DOWNLOAD_POLL_INTERVAL,
-    };
-    match models_runtime.block_on(astronomical_cli::run_models(
-        &models_command,
-        &mut models_dependencies,
-    )) {
-        Ok(()) => ExitCode::SUCCESS,
-        // A missing model on `models download` is a usage error, so it
-        // exits 2 like a bad flag.
-        Err(astronomical_cli::ModelsError::ModelUnavailable { reason }) => {
-            let _ = writeln!(stderr, "astronomical: {reason}");
-            ExitCode::from(2)
-        }
-        Err(models_error) => {
-            let _ = writeln!(stderr, "astronomical: {models_error}");
-            ExitCode::FAILURE
-        }
-    }
+    run_with_current_thread_runtime(|models_runtime| {
+        let mut stdout = io::stdout();
+        let mut stderr = io::stderr();
+        let (runtime_instance, candidate_socket_paths) =
+            own_runtime_instance_and_ipc_socket_paths();
+        let mut models_dependencies = astronomical_cli::ModelsDependencies {
+            candidate_socket_paths,
+            runtime_instance,
+            stdout: &mut stdout,
+            stderr: &mut stderr,
+            request_timeout: DAEMON_VERB_STAGE_TIMEOUT,
+            download_stall_bound: astronomical_cli::model_lifecycle::DOWNLOAD_STALL_BOUND,
+            download_poll_interval: astronomical_cli::model_lifecycle::DOWNLOAD_POLL_INTERVAL,
+        };
+        let models_outcome = models_runtime.block_on(astronomical_cli::run_models(
+            &models_command,
+            &mut models_dependencies,
+        ));
+        report_daemon_verb_outcome(models_outcome, is_models_usage_error, &mut stderr)
+    })
 }
 
 /// Shorter than the daemon-verb stage bound: a doctor probe only needs to
@@ -563,50 +562,43 @@ fn run_models_verb(models_command: astronomical_cli::ModelsCommand) -> ExitCode 
 const DOCTOR_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 fn run_doctor_verb() -> ExitCode {
-    let doctor_runtime = match build_current_thread_runtime() {
-        Ok(doctor_runtime) => doctor_runtime,
-        Err(runtime_error) => {
-            eprintln!("astronomical: {runtime_error}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let executable_path = match env::current_exe() {
-        Ok(raw_executable_path) => raw_executable_path
-            .canonicalize()
-            .unwrap_or(raw_executable_path),
-        Err(exe_error) => {
-            eprintln!("astronomical: {exe_error}");
-            return ExitCode::FAILURE;
-        }
-    };
-    // Both channels, Stable first: the mismatch a doctor report exists to
-    // expose is only visible when both sides are printed side by side.
-    let mut channel_socket_paths = Vec::new();
-    for runtime_instance in [
-        AstronomicalRuntimeInstance::Stable,
-        AstronomicalRuntimeInstance::Development,
-    ] {
-        match config::AstronomicalInstancePaths::default_location_instance_paths(runtime_instance) {
-            Ok(instance_paths) => {
-                channel_socket_paths.push((runtime_instance, instance_paths.ipc_socket_file_path()))
+    run_with_current_thread_runtime(|doctor_runtime| {
+        let executable_path = match env::current_exe() {
+            Ok(raw_executable_path) => raw_executable_path
+                .canonicalize()
+                .unwrap_or(raw_executable_path),
+            Err(exe_error) => {
+                eprintln!("astronomical: {exe_error}");
+                return ExitCode::FAILURE;
             }
-            Err(config_error) => eprintln!("astronomical: {config_error}"),
+        };
+        // Both channels, Stable first: the mismatch a doctor report exists to
+        // expose is only visible when both sides are printed side by side.
+        let mut channel_socket_paths = Vec::new();
+        for runtime_instance in [
+            AstronomicalRuntimeInstance::Stable,
+            AstronomicalRuntimeInstance::Development,
+        ] {
+            match config::AstronomicalInstancePaths::default_location_instance_paths(
+                runtime_instance,
+            ) {
+                Ok(instance_paths) => channel_socket_paths
+                    .push((runtime_instance, instance_paths.ipc_socket_file_path())),
+                Err(config_error) => eprintln!("astronomical: {config_error}"),
+            }
         }
-    }
-    let mut stdout = io::stdout();
-    let mut doctor_dependencies = astronomical_cli::DoctorDependencies {
-        executable_path,
-        channel_socket_paths,
-        stdout: &mut stdout,
-        request_timeout: DOCTOR_PROBE_TIMEOUT,
-    };
-    match doctor_runtime.block_on(astronomical_cli::run_doctor(&mut doctor_dependencies)) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(doctor_error) => {
-            eprintln!("astronomical: {doctor_error}");
-            ExitCode::FAILURE
-        }
-    }
+        let mut stdout = io::stdout();
+        let mut stderr = io::stderr();
+        let mut doctor_dependencies = astronomical_cli::DoctorDependencies {
+            executable_path,
+            channel_socket_paths,
+            stdout: &mut stdout,
+            request_timeout: DOCTOR_PROBE_TIMEOUT,
+        };
+        let doctor_outcome =
+            doctor_runtime.block_on(astronomical_cli::run_doctor(&mut doctor_dependencies));
+        report_daemon_verb_outcome(doctor_outcome, is_never_usage_error, &mut stderr)
+    })
 }
 
 /// The two verbs that read or change what the daemon holds, sharing one
@@ -614,41 +606,32 @@ fn run_doctor_verb() -> ExitCode {
 /// and waits for the new one to start, so both get the bound a
 /// model-loading verb gets.
 fn run_daemon_state_verb(daemon_state_command: &CliCommand) -> ExitCode {
-    let daemon_state_runtime = match build_current_thread_runtime() {
-        Ok(daemon_state_runtime) => daemon_state_runtime,
-        Err(runtime_error) => {
-            eprintln!("astronomical: {runtime_error}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let mut stdout = io::stdout();
-    let (runtime_instance, candidate_socket_paths) = own_runtime_instance_and_ipc_socket_paths();
-    let verb_outcome = if matches!(daemon_state_command, CliCommand::Unload) {
-        let mut unload_dependencies = astronomical_cli::UnloadDependencies {
-            candidate_socket_paths,
-            runtime_instance,
-            stdout: &mut stdout,
-            request_timeout: DAEMON_VERB_STAGE_TIMEOUT,
+    run_with_current_thread_runtime(|daemon_state_runtime| {
+        let mut stdout = io::stdout();
+        let mut stderr = io::stderr();
+        let (runtime_instance, candidate_socket_paths) =
+            own_runtime_instance_and_ipc_socket_paths();
+        let verb_outcome = if matches!(daemon_state_command, CliCommand::Unload) {
+            let mut unload_dependencies = astronomical_cli::UnloadDependencies {
+                candidate_socket_paths,
+                runtime_instance,
+                stdout: &mut stdout,
+                request_timeout: DAEMON_VERB_STAGE_TIMEOUT,
+            };
+            daemon_state_runtime
+                .block_on(astronomical_cli::run_unload(&mut unload_dependencies))
+                .map_err(|unload_error| unload_error.to_string())
+        } else {
+            let mut status_dependencies = astronomical_cli::StatusDependencies {
+                candidate_socket_paths,
+                runtime_instance,
+                stdout: &mut stdout,
+                request_timeout: DAEMON_VERB_STAGE_TIMEOUT,
+            };
+            daemon_state_runtime
+                .block_on(astronomical_cli::run_status(&mut status_dependencies))
+                .map_err(|status_error| status_error.to_string())
         };
-        daemon_state_runtime
-            .block_on(astronomical_cli::run_unload(&mut unload_dependencies))
-            .map_err(|unload_error| unload_error.to_string())
-    } else {
-        let mut status_dependencies = astronomical_cli::StatusDependencies {
-            candidate_socket_paths,
-            runtime_instance,
-            stdout: &mut stdout,
-            request_timeout: DAEMON_VERB_STAGE_TIMEOUT,
-        };
-        daemon_state_runtime
-            .block_on(astronomical_cli::run_status(&mut status_dependencies))
-            .map_err(|status_error| status_error.to_string())
-    };
-    match verb_outcome {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(verb_failure) => {
-            let _ = writeln!(io::stderr(), "astronomical: {verb_failure}");
-            ExitCode::FAILURE
-        }
-    }
+        report_daemon_verb_outcome(verb_outcome, is_never_usage_error, &mut stderr)
+    })
 }

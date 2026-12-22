@@ -51,7 +51,7 @@ pub use model_library::{
     HubPayloadFuture, HubPayloadRequest, HubPayloadResponse, HubPayloadTransport, HubTransport,
     HubTransportError, HubTransportFuture, HuggingFaceHub, HuggingFaceHubError,
     HuggingFaceHubLimits, HuggingFaceManifest, PAYLOAD_TRANSFER_SEGMENT_BYTES, ReqwestHubTransport,
-    ReqwestHubTransportBuildError, yields_library_to,
+    ReqwestHubTransportBuildError, is_safe_relative_path, yields_library_to,
 };
 pub(crate) use removal_endpoint::library_removal_routes;
 pub(crate) use reveal_endpoint::library_reveal_routes;

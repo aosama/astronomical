@@ -215,12 +215,58 @@ impl<'arguments> QuantizeArgumentCursor<'arguments> {
 }
 
 /// The plan sub-verb's flags, accumulated before defaults are applied.
+/// Allocation flags shared by `quantize plan` and `quantize convert`.
 #[derive(Default)]
-struct PlanFlagValues {
-    sensitivity_document_path: Option<PathBuf>,
+struct SharedAllocationFlagValues {
     target_bits_per_weight: Option<f64>,
     candidate_bits: Option<Vec<u32>>,
     floor_components_per_block: Option<usize>,
+}
+
+/// Parses one shared allocation flag when `argument` matches, returning
+/// `Ok(true)` if consumed or `Ok(false)` so the caller can match sub-verb flags.
+fn try_apply_shared_allocation_flag(
+    allocation_flags: &mut SharedAllocationFlagValues,
+    cursor: &mut QuantizeArgumentCursor<'_>,
+    argument: &str,
+) -> Result<bool, UsageError> {
+    match argument {
+        "--target-bits-per-weight" => {
+            let target = parse_target(&cursor.flag_value("--target-bits-per-weight")?)?;
+            set_once(
+                &mut allocation_flags.target_bits_per_weight,
+                target,
+                "--target-bits-per-weight",
+            )?;
+            Ok(true)
+        }
+        "--candidate-bits" => {
+            let ladder = parse_candidate_bits(&cursor.flag_value("--candidate-bits")?)?;
+            set_once(
+                &mut allocation_flags.candidate_bits,
+                ladder,
+                "--candidate-bits",
+            )?;
+            Ok(true)
+        }
+        "--floor-components-per-block" => {
+            let flag = "--floor-components-per-block";
+            let floor = parse_unsigned::<usize>(flag, &cursor.flag_value(flag)?)?;
+            set_once(
+                &mut allocation_flags.floor_components_per_block,
+                floor,
+                flag,
+            )?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+#[derive(Default)]
+struct PlanFlagValues {
+    sensitivity_document_path: Option<PathBuf>,
+    allocation: SharedAllocationFlagValues,
     maximum_low_bit_block_run: Option<usize>,
     render_json: bool,
 }
@@ -237,11 +283,12 @@ fn parse_plan_arguments(arguments: &[OsString]) -> Result<QuantizePlanArguments,
             "--sensitivity",
         )?,
         target_bits_per_weight: required(
-            flag_values.target_bits_per_weight,
+            flag_values.allocation.target_bits_per_weight,
             "--target-bits-per-weight",
         )?,
-        candidate_bits: flag_values.candidate_bits,
+        candidate_bits: flag_values.allocation.candidate_bits,
         floor_components_per_block: flag_values
+            .allocation
             .floor_components_per_block
             .unwrap_or(DEFAULT_FLOOR_COMPONENTS_PER_BLOCK),
         maximum_low_bit_block_run: flag_values
@@ -256,6 +303,9 @@ fn apply_plan_argument(
     cursor: &mut QuantizeArgumentCursor<'_>,
     argument: String,
 ) -> Result<(), UsageError> {
+    if try_apply_shared_allocation_flag(&mut flag_values.allocation, cursor, &argument)? {
+        return Ok(());
+    }
     match argument.as_str() {
         "--sensitivity" => {
             let path = PathBuf::from(cursor.flag_value("--sensitivity")?);
@@ -264,23 +314,6 @@ fn apply_plan_argument(
                 path,
                 "--sensitivity",
             )
-        }
-        "--target-bits-per-weight" => {
-            let target = parse_target(&cursor.flag_value("--target-bits-per-weight")?)?;
-            set_once(
-                &mut flag_values.target_bits_per_weight,
-                target,
-                "--target-bits-per-weight",
-            )
-        }
-        "--candidate-bits" => {
-            let ladder = parse_candidate_bits(&cursor.flag_value("--candidate-bits")?)?;
-            set_once(&mut flag_values.candidate_bits, ladder, "--candidate-bits")
-        }
-        "--floor-components-per-block" => {
-            let flag = "--floor-components-per-block";
-            let floor = parse_unsigned::<usize>(flag, &cursor.flag_value(flag)?)?;
-            set_once(&mut flag_values.floor_components_per_block, floor, flag)
         }
         "--maximum-low-bit-block-run" => {
             let flag = "--maximum-low-bit-block-run";
@@ -424,12 +457,10 @@ struct ConvertFlagValues {
     base_model_name: Option<String>,
     method: Option<QuantizeMethodArgument>,
     reference: Option<QuantizeReferenceArgument>,
-    target_bits_per_weight: Option<f64>,
-    candidate_bits: Option<Vec<u32>>,
+    allocation: SharedAllocationFlagValues,
     group_size: Option<u32>,
     calibration_sequence_count: Option<usize>,
     calibration_mix_path: Option<PathBuf>,
-    floor_components_per_block: Option<usize>,
     range_search_maximum_bits: Option<u32>,
     is_range_search_disabled: bool,
     overwrite_output: bool,
@@ -450,9 +481,10 @@ fn parse_convert_arguments(arguments: &[OsString]) -> Result<QuantizeConvertArgu
             .reference
             .unwrap_or(QuantizeReferenceArgument::Auto),
         target_bits_per_weight: flag_values
+            .allocation
             .target_bits_per_weight
             .unwrap_or(DEFAULT_TARGET_BITS_PER_WEIGHT),
-        candidate_bits: match flag_values.candidate_bits {
+        candidate_bits: match flag_values.allocation.candidate_bits {
             Some(candidate_bits) => candidate_bits,
             None => DEFAULT_CANDIDATE_BITS.to_vec(),
         },
@@ -462,6 +494,7 @@ fn parse_convert_arguments(arguments: &[OsString]) -> Result<QuantizeConvertArgu
             .unwrap_or(DEFAULT_CALIBRATION_SEQUENCE_COUNT),
         calibration_mix_path: flag_values.calibration_mix_path,
         floor_components_per_block: flag_values
+            .allocation
             .floor_components_per_block
             .unwrap_or(DEFAULT_FLOOR_COMPONENTS_PER_BLOCK),
         range_search_enabled: !flag_values.is_range_search_disabled,
@@ -515,29 +548,17 @@ fn apply_convert_numeric_or_path(
     cursor: &mut QuantizeArgumentCursor<'_>,
     argument: String,
 ) -> Result<(), UsageError> {
+    if try_apply_shared_allocation_flag(&mut flag_values.allocation, cursor, &argument)? {
+        return Ok(());
+    }
     match argument.as_str() {
-        "--target-bits-per-weight" => {
-            let target = parse_target(&cursor.flag_value("--target-bits-per-weight")?)?;
-            set_once(
-                &mut flag_values.target_bits_per_weight,
-                target,
-                "--target-bits-per-weight",
-            )
-        }
-        "--candidate-bits" => {
-            let ladder = parse_candidate_bits(&cursor.flag_value("--candidate-bits")?)?;
-            set_once(&mut flag_values.candidate_bits, ladder, "--candidate-bits")
-        }
         "--group-size" => {
             let group_size = parse_group_size(&cursor.flag_value("--group-size")?)?;
             set_once(&mut flag_values.group_size, group_size, "--group-size")
         }
         "--calibration-sequences" => {
             let flag = "--calibration-sequences";
-            let count = parse_unsigned::<usize>(flag, &cursor.flag_value(flag)?)?;
-            if count == 0 {
-                return Err(invalid_value(flag, "must be at least 1".to_owned()));
-            }
+            let count = parse_positive(flag, &cursor.flag_value(flag)?)?;
             set_once(&mut flag_values.calibration_sequence_count, count, flag)
         }
         "--calibration-mix" => {
@@ -547,11 +568,6 @@ fn apply_convert_numeric_or_path(
                 mix_path,
                 "--calibration-mix",
             )
-        }
-        "--floor-components-per-block" => {
-            let flag = "--floor-components-per-block";
-            let floor = parse_unsigned::<usize>(flag, &cursor.flag_value(flag)?)?;
-            set_once(&mut flag_values.floor_components_per_block, floor, flag)
         }
         "--range-search-maximum-bits" => {
             let flag = "--range-search-maximum-bits";

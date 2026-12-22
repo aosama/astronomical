@@ -77,6 +77,20 @@ pub(crate) fn allocate_request_identifier_or_reject(
         .ok_or_else(request_identifier_exhausted_response)
 }
 
+/// Returns the current worker health snapshot when ready, or HTTP 503 otherwise.
+#[allow(clippy::result_large_err)]
+pub(crate) fn require_ready_worker_health_snapshot(
+    application_state: &ApplicationState,
+) -> Result<crate::WorkerHealthSnapshot, Response> {
+    let worker_health_snapshot = application_state
+        .generation_executor
+        .worker_health_snapshot();
+    if !worker_health_snapshot.status.is_ready() {
+        return Err(worker_unavailable_response());
+    }
+    Ok(worker_health_snapshot)
+}
+
 /// Verifies the worker is ready and resolves `requested_model` against the
 /// discovered model catalog, returning HTTP 503 when the worker is unavailable
 /// or HTTP 400 `model_not_found` when no discovered model matches.
@@ -85,12 +99,7 @@ pub(crate) fn resolve_discovered_model_when_worker_ready(
     application_state: &ApplicationState,
     requested_model: &str,
 ) -> Result<config::DiscoveredModel, Response> {
-    let worker_health_snapshot = application_state
-        .generation_executor
-        .worker_health_snapshot();
-    if !worker_health_snapshot.status.is_ready() {
-        return Err(worker_unavailable_response());
-    }
+    let _worker_health_snapshot = require_ready_worker_health_snapshot(application_state)?;
     let discovered_models = application_state.discovered_models_snapshot();
     let known_model_ids = discovered_models
         .iter()

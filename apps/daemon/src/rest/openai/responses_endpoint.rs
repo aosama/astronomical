@@ -17,8 +17,8 @@ use rest_contract::{
 
 use crate::application::ApplicationState;
 use crate::rest::openai::chat_generation_admission::{
-    AdmittedChatGeneration, admit_and_timestamp_chat_generation, allocate_chat_request_identifier,
-    apply_configured_generation_settings, request_generation_settings_presence,
+    AdmittedChatGeneration, admit_and_timestamp_chat_generation,
+    allocate_and_prepare_chat_generation_command, request_generation_settings_presence,
     resolve_chat_target_model, worker_unavailable_response,
 };
 use crate::rest::request_rejections::{
@@ -163,13 +163,17 @@ fn prepare_responses_generation(
         request_parts.temperature,
         request_parts.top_p,
     );
-    let request_id = allocate_chat_request_identifier(application_state)?;
-    let chat_generation_command = translate_responses_request(request_id, request_parts)?;
-    let chat_generation_command = finalize_responses_generation_command(
+    let (request_id, chat_generation_command) = allocate_and_prepare_chat_generation_command(
         application_state,
-        chat_generation_command,
         resolved_model_id,
+        settings_presence,
+        // The chat window does not use this endpoint; its clients are agents.
+        crate::serving::skill_declaration::SkillNoteReader::Agent,
+        |allocated_request_id| translate_responses_request(allocated_request_id, request_parts),
+    )?;
+    log_accepted_responses_request(
         request_id,
+        &chat_generation_command,
         reply_plan.should_stream_response,
         request_body_byte_count,
         settings_presence,
@@ -198,27 +202,14 @@ fn translate_responses_request(
     })
 }
 
-/// Pins the resolved model onto the command and applies the reloadable
-/// generation defaults for every setting the request did not supply, then
-/// logs the acceptance.
-#[allow(clippy::too_many_arguments)]
-fn finalize_responses_generation_command(
-    application_state: &ApplicationState,
-    mut chat_generation_command: ipc_protocol::ChatGenerationCommand,
-    resolved_model_id: String,
+/// Logs the accepted Responses generation command.
+fn log_accepted_responses_request(
     request_id: u64,
+    chat_generation_command: &ipc_protocol::ChatGenerationCommand,
     should_stream_response: bool,
     request_body_bytes: usize,
     settings_presence: crate::config::request_generation_defaults::RequestGenerationSettingsPresence,
-) -> ipc_protocol::ChatGenerationCommand {
-    apply_configured_generation_settings(
-        application_state,
-        &mut chat_generation_command,
-        resolved_model_id,
-        settings_presence,
-        // The chat window does not use this endpoint; its clients are agents.
-        crate::serving::skill_declaration::SkillNoteReader::Agent,
-    );
+) {
     tracing::info!(
         request_id,
         model = %chat_generation_command.model,
@@ -231,7 +222,6 @@ fn finalize_responses_generation_command(
             chat_generation_command.settings.temperature_thousandths,
         "accepted REST Responses request"
     );
-    chat_generation_command
 }
 
 /// Dispatches to the non-streaming collector or the server-sent-events

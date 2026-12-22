@@ -25,13 +25,13 @@ use std::time::Duration;
 use config::AstronomicalRuntimeInstance;
 use ipc_protocol::{DaemonRequest, SpeakGenerateRequest};
 use speech_contract::SpeechFailure;
-use thiserror::Error;
 
+use crate::RequiredCapability;
 use crate::verbs::download_progress_line::prepare_model_with_stderr_progress;
 use crate::verbs::single_frame_exchange::{
-    impl_daemon_journey_error_conversions, write_saved_output_path,
+    build_model_lifecycle, define_daemon_journey_error, impl_daemon_journey_error_conversions,
+    write_saved_output_path,
 };
-use crate::{DaemonProbe, ModelLifecycle, RequiredCapability};
 
 pub use speak_arguments::{SpeakArguments, parse_speak_arguments};
 use speak_exchange::{SpeakExchangeBounds, SpokenReply, exchange_speak_request};
@@ -145,15 +145,13 @@ async fn request_speech(
     spoken_text: String,
     speak_dependencies: &mut SpeakDependencies<'_>,
 ) -> Result<SpokenReply, SpeakError> {
-    let model_lifecycle = ModelLifecycle {
-        daemon_probe: DaemonProbe {
-            candidate_socket_paths: speak_dependencies.candidate_socket_paths.clone(),
-            request_timeout: speak_dependencies.request_timeout,
-            runtime_instance: speak_dependencies.runtime_instance,
-        },
-        download_stall_bound: speak_dependencies.download_stall_bound,
-        download_poll_interval: speak_dependencies.download_poll_interval,
-    };
+    let model_lifecycle = build_model_lifecycle(
+        &speak_dependencies.candidate_socket_paths,
+        speak_dependencies.request_timeout,
+        speak_dependencies.runtime_instance,
+        speak_dependencies.download_stall_bound,
+        speak_dependencies.download_poll_interval,
+    );
     let speech_model_id = prepare_model_with_stderr_progress(
         &model_lifecycle,
         speak_arguments.model_id.as_deref(),
@@ -243,48 +241,37 @@ fn save_spoken_audio(
     Ok(())
 }
 
-/// Failures of the one-shot `speak` journey after arguments have parsed.
-/// These exit 1, except the usage-shaped ones (`is_usage_error`), which exit
-/// 2 like a bad flag.
-#[derive(Error)]
-pub enum SpeakError {
-    #[error("{disclosure}")]
-    DaemonNotRunning { disclosure: String },
-    #[error("The Astronomical worker is not ready yet — retry in a moment.")]
-    WorkerNotReady,
-    #[error("{reason}")]
-    ModelUnavailable { reason: String },
-    #[error("the model download failed: {reason}")]
-    DownloadFailed { reason: String },
-    #[error("The daemon declined the request: {reason}")]
-    SpeechRejected { reason: String },
-    #[error("{reason}")]
-    SpeechFailed { reason: SpeechFailure },
-    #[error("The daemon stopped responding.")]
-    DaemonStoppedResponding,
-    #[error(
-        "The audio did not finish within {seconds}s; run `astronomical status` to see whether the \
-         worker is still busy."
-    )]
-    SpeechTimedOut { seconds: u64 },
-    #[error(
-        "speak needs text. Try: astronomical speak 'But soft, what light through yonder window breaks?'"
-    )]
-    TextEmpty,
-    #[error("Could not read the text from {}: {cause}", path.display())]
-    TextUnreadable { path: PathBuf, cause: String },
-    #[error("{} already exists; choose another --output so nothing is overwritten", path.display())]
-    OutputExists { path: PathBuf },
-    #[error("the output must be a .wav file, or .pcm for bare samples: {}", path.display())]
-    OutputMustBeAudio { path: PathBuf },
-    #[error("Could not write the audio to {}: {cause}", path.display())]
-    OutputUnwritable { path: PathBuf, cause: String },
-    #[error("The daemon returned audio that is not whole 16-bit samples, so nothing was saved.")]
-    ReturnedAudioInvalid,
-    #[error("Could not write the saved path to standard output: {cause}")]
-    StdoutUnwritable { cause: String },
-    #[error("Could not play the audio: {cause}. Pass --output FILE.wav to save it instead.")]
-    PlaybackFailed { cause: String },
+define_daemon_journey_error! {
+    /// Failures of the one-shot `speak` journey after arguments have parsed.
+    /// These exit 1, except the usage-shaped ones (`is_usage_error`), which exit
+    /// 2 like a bad flag.
+    pub enum SpeakError(rejected = SpeechRejected) {
+        #[error("{reason}")]
+        SpeechFailed { reason: SpeechFailure },
+        #[error(
+            "The audio did not finish within {seconds}s; run `astronomical status` to see whether the \
+             worker is still busy."
+        )]
+        SpeechTimedOut { seconds: u64 },
+        #[error(
+            "speak needs text. Try: astronomical speak 'But soft, what light through yonder window breaks?'"
+        )]
+        TextEmpty,
+        #[error("Could not read the text from {}: {cause}", path.display())]
+        TextUnreadable { path: PathBuf, cause: String },
+        #[error("{} already exists; choose another --output so nothing is overwritten", path.display())]
+        OutputExists { path: PathBuf },
+        #[error("the output must be a .wav file, or .pcm for bare samples: {}", path.display())]
+        OutputMustBeAudio { path: PathBuf },
+        #[error("Could not write the audio to {}: {cause}", path.display())]
+        OutputUnwritable { path: PathBuf, cause: String },
+        #[error("The daemon returned audio that is not whole 16-bit samples, so nothing was saved.")]
+        ReturnedAudioInvalid,
+        #[error("Could not write the saved path to standard output: {cause}")]
+        StdoutUnwritable { cause: String },
+        #[error("Could not play the audio: {cause}. Pass --output FILE.wav to save it instead.")]
+        PlaybackFailed { cause: String },
+    }
 }
 
 impl SpeakError {

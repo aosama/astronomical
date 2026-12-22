@@ -90,6 +90,25 @@ struct WorkerLaunchDependencies {
     worker_startup_configuration: Option<WorkerStartupConfiguration>,
 }
 
+impl WorkerLaunchDependencies {
+    fn new(
+        worker_model_load_timeout: Duration,
+        performance_log: GenerationPerformanceLog,
+        model_policy_catalog: Arc<HashMap<String, RuntimeModelPolicy>>,
+    ) -> Self {
+        Self {
+            worker_model_load_timeout,
+            worker_cancellation_acknowledgement_timeout:
+                DEFAULT_WORKER_CANCELLATION_ACKNOWLEDGEMENT_TIMEOUT,
+            image_generation_timeouts: ImageGenerationTimeouts::DEFAULT,
+            performance_log,
+            completion_log: CompletionAttributionLog::disabled(),
+            model_policy_catalog,
+            worker_startup_configuration: None,
+        }
+    }
+}
+
 impl WorkerHandle {
     /// Creates a handle that reports an unavailable worker without starting a process.
     #[must_use]
@@ -113,18 +132,14 @@ impl WorkerHandle {
         performance_log: GenerationPerformanceLog,
         model_policy_catalog: Arc<HashMap<String, RuntimeModelPolicy>>,
     ) -> Result<Self, WorkerControlError> {
+        let launch_dependencies = WorkerLaunchDependencies::new(
+            worker_model_load_timeout,
+            performance_log,
+            model_policy_catalog,
+        );
         Self::launch_with_optional_startup_configuration(
             worker_executable_path,
-            WorkerLaunchDependencies {
-                worker_model_load_timeout,
-                worker_cancellation_acknowledgement_timeout:
-                    DEFAULT_WORKER_CANCELLATION_ACKNOWLEDGEMENT_TIMEOUT,
-                image_generation_timeouts: ImageGenerationTimeouts::DEFAULT,
-                performance_log,
-                completion_log: CompletionAttributionLog::disabled(),
-                model_policy_catalog,
-                worker_startup_configuration: None,
-            },
+            launch_dependencies,
         )
         .await
     }
@@ -137,18 +152,15 @@ impl WorkerHandle {
         model_policy_catalog: Arc<HashMap<String, RuntimeModelPolicy>>,
         worker_startup_configuration: WorkerStartupConfiguration,
     ) -> Result<Self, WorkerControlError> {
+        let mut launch_dependencies = WorkerLaunchDependencies::new(
+            worker_model_load_timeout,
+            performance_log,
+            model_policy_catalog,
+        );
+        launch_dependencies.worker_startup_configuration = Some(worker_startup_configuration);
         Self::launch_with_optional_startup_configuration(
             worker_executable_path,
-            WorkerLaunchDependencies {
-                worker_model_load_timeout,
-                worker_cancellation_acknowledgement_timeout:
-                    DEFAULT_WORKER_CANCELLATION_ACKNOWLEDGEMENT_TIMEOUT,
-                image_generation_timeouts: ImageGenerationTimeouts::DEFAULT,
-                performance_log,
-                completion_log: CompletionAttributionLog::disabled(),
-                model_policy_catalog,
-                worker_startup_configuration: Some(worker_startup_configuration),
-            },
+            launch_dependencies,
         )
         .await
     }
@@ -163,18 +175,17 @@ impl WorkerHandle {
         model_policy_catalog: Arc<HashMap<String, RuntimeModelPolicy>>,
         worker_startup_configuration: WorkerStartupConfiguration,
     ) -> Result<Self, WorkerControlError> {
+        let mut launch_dependencies = WorkerLaunchDependencies::new(
+            worker_model_load_timeout,
+            performance_log,
+            model_policy_catalog,
+        );
+        launch_dependencies.image_generation_timeouts = image_generation_timeouts;
+        launch_dependencies.completion_log = completion_log;
+        launch_dependencies.worker_startup_configuration = Some(worker_startup_configuration);
         Self::launch_with_optional_startup_configuration(
             worker_executable_path,
-            WorkerLaunchDependencies {
-                worker_model_load_timeout,
-                worker_cancellation_acknowledgement_timeout:
-                    DEFAULT_WORKER_CANCELLATION_ACKNOWLEDGEMENT_TIMEOUT,
-                image_generation_timeouts,
-                performance_log,
-                completion_log,
-                model_policy_catalog,
-                worker_startup_configuration: Some(worker_startup_configuration),
-            },
+            launch_dependencies,
         )
         .await
     }
@@ -187,17 +198,16 @@ impl WorkerHandle {
         performance_log: GenerationPerformanceLog,
         model_policy_catalog: Arc<HashMap<String, RuntimeModelPolicy>>,
     ) -> Result<Self, WorkerControlError> {
+        let mut launch_dependencies = WorkerLaunchDependencies::new(
+            worker_model_load_timeout,
+            performance_log,
+            model_policy_catalog,
+        );
+        launch_dependencies.worker_cancellation_acknowledgement_timeout =
+            worker_cancellation_acknowledgement_timeout;
         Self::launch_with_optional_startup_configuration(
             worker_executable_path,
-            WorkerLaunchDependencies {
-                worker_model_load_timeout,
-                worker_cancellation_acknowledgement_timeout,
-                image_generation_timeouts: ImageGenerationTimeouts::DEFAULT,
-                performance_log,
-                completion_log: CompletionAttributionLog::disabled(),
-                model_policy_catalog,
-                worker_startup_configuration: None,
-            },
+            launch_dependencies,
         )
         .await
     }
@@ -211,17 +221,17 @@ impl WorkerHandle {
         performance_log: GenerationPerformanceLog,
         model_policy_catalog: Arc<HashMap<String, RuntimeModelPolicy>>,
     ) -> Result<Self, WorkerControlError> {
+        let mut launch_dependencies = WorkerLaunchDependencies::new(
+            worker_model_load_timeout,
+            performance_log,
+            model_policy_catalog,
+        );
+        launch_dependencies.worker_cancellation_acknowledgement_timeout =
+            worker_cancellation_acknowledgement_timeout;
+        launch_dependencies.image_generation_timeouts = image_generation_timeouts;
         Self::launch_with_optional_startup_configuration(
             worker_executable_path,
-            WorkerLaunchDependencies {
-                worker_model_load_timeout,
-                worker_cancellation_acknowledgement_timeout,
-                image_generation_timeouts,
-                performance_log,
-                completion_log: CompletionAttributionLog::disabled(),
-                model_policy_catalog,
-                worker_startup_configuration: None,
-            },
+            launch_dependencies,
         )
         .await
     }
@@ -363,6 +373,28 @@ impl WorkerHandle {
         .await
     }
 
+    /// Sends one control command to the worker loop and awaits its reply channel,
+    /// mapping a closed command or reply channel to `MissingActiveWorker`.
+    async fn send_control_command<Outcome>(
+        &self,
+        build_command: impl FnOnce(
+            oneshot::Sender<Result<Outcome, WorkerControlError>>,
+        ) -> WorkerLoopCommand,
+    ) -> Result<Outcome, WorkerControlError> {
+        let command_sender = self
+            .command_sender
+            .as_ref()
+            .ok_or(WorkerControlError::MissingActiveWorker)?;
+        let (reply_sender, reply_receiver) = oneshot::channel();
+        command_sender
+            .send(build_command(reply_sender))
+            .await
+            .map_err(|_| WorkerControlError::MissingActiveWorker)?;
+        reply_receiver
+            .await
+            .map_err(|_| WorkerControlError::MissingActiveWorker)?
+    }
+
     async fn restart_worker_with_optional_startup_configuration(
         &self,
         worker_executable_path: PathBuf,
@@ -373,24 +405,14 @@ impl WorkerHandle {
         if !self.is_generation_idle_for_control_action() {
             return Err(WorkerControlError::GenerationBusy);
         }
-        let command_sender = self
-            .command_sender
-            .as_ref()
-            .ok_or(WorkerControlError::MissingActiveWorker)?;
-        let (restart_sender, restart_receiver) = oneshot::channel();
-        command_sender
-            .send(WorkerLoopCommand::RestartWorker {
-                worker_executable_path,
-                model_policy_catalog,
-                worker_startup_configuration,
-                expected_configuration_generation,
-                restart_sender,
-            })
-            .await
-            .map_err(|_| WorkerControlError::MissingActiveWorker)?;
-        restart_receiver
-            .await
-            .map_err(|_| WorkerControlError::MissingActiveWorker)?
+        self.send_control_command(|restart_sender| WorkerLoopCommand::RestartWorker {
+            worker_executable_path,
+            model_policy_catalog,
+            worker_startup_configuration,
+            expected_configuration_generation,
+            restart_sender,
+        })
+        .await
     }
 
     /// Applies an idle MLX ceiling immediately or queues it behind one active request.
@@ -399,22 +421,12 @@ impl WorkerHandle {
         effective_mlx_memory_ceiling_bytes: u64,
         configuration_generation: String,
     ) -> Result<MlxMemoryLimitUpdateOutcome, WorkerControlError> {
-        let command_sender = self
-            .command_sender
-            .as_ref()
-            .ok_or(WorkerControlError::MissingActiveWorker)?;
-        let (update_sender, update_receiver) = oneshot::channel();
-        command_sender
-            .send(WorkerLoopCommand::UpdateMlxMemoryLimit {
-                effective_mlx_memory_ceiling_bytes,
-                configuration_generation,
-                update_sender,
-            })
-            .await
-            .map_err(|_| WorkerControlError::MissingActiveWorker)?;
-        update_receiver
-            .await
-            .map_err(|_| WorkerControlError::MissingActiveWorker)?
+        self.send_control_command(|update_sender| WorkerLoopCommand::UpdateMlxMemoryLimit {
+            effective_mlx_memory_ceiling_bytes,
+            configuration_generation,
+            update_sender,
+        })
+        .await
     }
 
     /// Replaces discovery-derived model policies without restarting the idle worker process.
@@ -422,21 +434,13 @@ impl WorkerHandle {
         &self,
         model_policy_catalog: Arc<HashMap<String, RuntimeModelPolicy>>,
     ) -> Result<(), WorkerControlError> {
-        let command_sender = self
-            .command_sender
-            .as_ref()
-            .ok_or(WorkerControlError::MissingActiveWorker)?;
-        let (update_sender, update_receiver) = oneshot::channel();
-        command_sender
-            .send(WorkerLoopCommand::UpdateModelPolicyCatalog {
+        self.send_control_command(
+            |update_sender| WorkerLoopCommand::UpdateModelPolicyCatalog {
                 model_policy_catalog,
                 update_sender,
-            })
-            .await
-            .map_err(|_| WorkerControlError::MissingActiveWorker)?;
-        update_receiver
-            .await
-            .map_err(|_| WorkerControlError::MissingActiveWorker)?
+            },
+        )
+        .await
     }
 
     /// Stages generation attribution before a memory command can race to acknowledgement.

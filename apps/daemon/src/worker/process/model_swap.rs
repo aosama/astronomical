@@ -6,7 +6,6 @@ use ipc_protocol::{
 
 use tokio::time::{Instant, timeout_at};
 
-use crate::worker::event_handler;
 use crate::worker::health;
 use crate::worker::loop_types::WorkerLoopState;
 use crate::worker::process::load_deadline::ModelLoadBudget;
@@ -307,30 +306,7 @@ fn dispatch_worker_event(
     worker_loop_state: &mut WorkerLoopState<'_>,
     interleaved_worker_event: WorkerEvent,
 ) -> Result<(), WorkerControlError> {
-    let WorkerLoopState {
-        health_snapshot,
-        is_ready,
-        model_load_deadline,
-        active_request,
-        performance_log,
-        completion_log,
-        ..
-    } = worker_loop_state;
-    let health_snapshot = *health_snapshot;
-    let is_ready = &mut **is_ready;
-    let model_load_deadline = &mut **model_load_deadline;
-    let active_request = &mut **active_request;
-    let performance_log = &mut **performance_log;
-    let completion_log = &mut **completion_log;
-    event_handler::handle_worker_event(
-        interleaved_worker_event,
-        health_snapshot,
-        is_ready,
-        model_load_deadline,
-        active_request,
-        performance_log,
-        completion_log,
-    )
+    worker_loop_state.apply_worker_event(interleaved_worker_event)
 }
 
 /// Publishes the swap once both the `ModelSwapped` acknowledgement and (when

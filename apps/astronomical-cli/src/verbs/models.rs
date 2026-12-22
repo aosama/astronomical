@@ -10,9 +10,11 @@ use config::AstronomicalRuntimeInstance;
 
 use ipc_protocol::{DaemonCatalogEntry, DaemonListedModel};
 
-use crate::verbs::single_frame_exchange::impl_daemon_journey_error_conversions;
-use crate::{DaemonProbe, formatting::format_gigabytes, model_lifecycle::ModelLifecycle};
-use thiserror::Error;
+use crate::formatting::format_gigabytes;
+use crate::verbs::single_frame_exchange::{
+    build_model_lifecycle, define_daemon_journey_error, ensure_downloaded_with_stderr_progress,
+    impl_daemon_journey_error_conversions,
+};
 
 /// Collaborators the models verb needs, injected so tests can stub them.
 pub struct ModelsDependencies<'a> {
@@ -38,36 +40,33 @@ pub async fn run_models(
     models_command: &ModelsCommand,
     models_dependencies: &mut ModelsDependencies<'_>,
 ) -> Result<(), ModelsError> {
-    let daemon_probe = DaemonProbe {
-        candidate_socket_paths: models_dependencies.candidate_socket_paths.clone(),
-        request_timeout: models_dependencies.request_timeout,
-        runtime_instance: models_dependencies.runtime_instance,
-    };
+    let model_lifecycle = build_model_lifecycle(
+        &models_dependencies.candidate_socket_paths,
+        models_dependencies.request_timeout,
+        models_dependencies.runtime_instance,
+        models_dependencies.download_stall_bound,
+        models_dependencies.download_poll_interval,
+    );
     match models_command {
         ModelsCommand::List => {
-            let installed_models = daemon_probe.models_list().await?;
+            let installed_models = model_lifecycle.daemon_probe.models_list().await?;
             write_installed_models(models_dependencies.stdout, &installed_models)
         }
         ModelsCommand::Supported => {
-            let catalog_entries = daemon_probe.catalog().await?;
+            let catalog_entries = model_lifecycle.daemon_probe.catalog().await?;
             write_catalog(models_dependencies.stdout, &catalog_entries)
         }
         ModelsCommand::Default { model_id } => match model_id {
             Some(model_id) => {
-                let model_lifecycle = ModelLifecycle {
-                    daemon_probe,
-                    download_stall_bound: models_dependencies.download_stall_bound,
-                    download_poll_interval: models_dependencies.download_poll_interval,
-                };
                 // Persist the choice only once the model can actually serve:
                 // a default pointing at a model this Mac lacks is fetched
                 // first, and an id outside the catalog is rejected here.
-                let resolved_model_id = model_lifecycle
-                    .ensure_downloaded(model_id, &mut |progress_line: &str| {
-                        let _ = write!(models_dependencies.stderr, "\r{progress_line}");
-                        let _ = models_dependencies.stderr.flush();
-                    })
-                    .await?;
+                let resolved_model_id = ensure_downloaded_with_stderr_progress(
+                    &model_lifecycle,
+                    model_id,
+                    models_dependencies.stderr,
+                )
+                .await?;
                 let persisted_model_id = model_lifecycle
                     .daemon_probe
                     .default_model_set(&resolved_model_id)
@@ -79,7 +78,7 @@ pub async fn run_models(
                 .map_err(stdout_unwritable)
             }
             None => {
-                let status_snapshot = daemon_probe.status_snapshot().await?;
+                let status_snapshot = model_lifecycle.daemon_probe.status_snapshot().await?;
                 writeln!(
                     &mut *models_dependencies.stdout,
                     "default model: {}",
@@ -92,17 +91,12 @@ pub async fn run_models(
             }
         },
         ModelsCommand::Download { model_id } => {
-            let model_lifecycle = ModelLifecycle {
-                daemon_probe,
-                download_stall_bound: models_dependencies.download_stall_bound,
-                download_poll_interval: models_dependencies.download_poll_interval,
-            };
-            let resolved_model_id = model_lifecycle
-                .ensure_downloaded(model_id, &mut |progress_line: &str| {
-                    let _ = write!(models_dependencies.stderr, "\r{progress_line}");
-                    let _ = models_dependencies.stderr.flush();
-                })
-                .await?;
+            let resolved_model_id = ensure_downloaded_with_stderr_progress(
+                &model_lifecycle,
+                model_id,
+                models_dependencies.stderr,
+            )
+            .await?;
             let _ = writeln!(
                 models_dependencies.stderr,
                 "\n{resolved_model_id} is available"
@@ -216,24 +210,13 @@ fn write_catalog(
         })
 }
 
-/// Failures of the `models` verb after arguments have parsed. These exit 1,
-/// except `ModelUnavailable`, which exits 2 as a usage error.
-#[derive(Error)]
-pub enum ModelsError {
-    #[error("{disclosure}")]
-    DaemonNotRunning { disclosure: String },
-    #[error("The daemon stopped responding.")]
-    DaemonStoppedResponding,
-    #[error("The Astronomical worker is not ready yet — retry in a moment.")]
-    WorkerNotReady,
-    #[error("{reason}")]
-    ModelUnavailable { reason: String },
-    #[error("the model download failed: {reason}")]
-    DownloadFailed { reason: String },
-    #[error("The daemon declined the request: {reason}")]
-    DaemonRejected { reason: String },
-    #[error("Could not write the model report to standard output: {cause}")]
-    StdoutUnwritable { cause: String },
+define_daemon_journey_error! {
+    /// Failures of the `models` verb after arguments have parsed. These exit 1,
+    /// except `ModelUnavailable`, which exits 2 as a usage error.
+    pub enum ModelsError(rejected = DaemonRejected) {
+        #[error("Could not write the model report to standard output: {cause}")]
+        StdoutUnwritable { cause: String },
+    }
 }
 
 impl_daemon_journey_error_conversions!(ModelsError, probe_rejected = DaemonRejected);
