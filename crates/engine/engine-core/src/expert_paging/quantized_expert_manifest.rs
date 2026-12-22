@@ -82,11 +82,8 @@ pub enum ExpertManifestError {
     GroupsNotPackedIntoU32 { bits: i32, group_size: i32 },
     #[error("quantized expert pages do not support mode={mode:?}")]
     UnsupportedQuantizationMode { mode: String },
-    #[error("the jangtq2 contract rejected module {module_name:?}: {source}")]
-    Jangtq2Contract {
-        module_name: String,
-        source: jangtq2_qwen35::configuration::Jangtq2ConfigurationError,
-    },
+    #[error("the jangtq2 contract rejected module {module_name:?}: {detail}")]
+    Jangtq2Contract { module_name: String, detail: String },
     #[error(
         "jangtq2 tensor {tensor_name:?} has shape {actual_shape:?}, expected {expected_shape:?} for module {module_name:?}"
     )]
@@ -347,15 +344,21 @@ impl QuantizedTensorSource {
     }
 }
 
+/// Activation-side rotation declared for a codebook-quantized expert projection.
+/// Owned as a format-neutral value type in `engine-core` so `crates/engine/`
+/// never depends upward on `crates/weight-formats/`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CodebookActivationRotation {
+    NoRotation,
+    Hadamard32,
+}
+
 /// Startup-validated tensor geometry reused by every decode-time page.
 #[derive(Clone, Debug)]
 pub struct QuantizedExpertLayerPlan {
     pub layer_prefix: String,
     pub tensor_sources: Vec<QuantizedTensorSource>,
-    pub jangtq2_projection_rotations: Vec<(
-        String,
-        jangtq2_qwen35::configuration::Jangtq2CodebookRotation,
-    )>,
+    pub jangtq2_projection_rotations: Vec<(String, CodebookActivationRotation)>,
     pub expert_capacity: usize,
     pub quantization_bits: i32,
     pub quantization_group_size: i32,
@@ -487,38 +490,11 @@ impl QuantizedExpertLayerPlan {
     pub fn jangtq2_rotation_for_projection(
         &self,
         projection_name: &str,
-    ) -> Option<jangtq2_qwen35::configuration::Jangtq2CodebookRotation> {
+    ) -> Option<CodebookActivationRotation> {
         self.jangtq2_projection_rotations
             .iter()
             .find(|(planned_projection_name, _)| planned_projection_name == projection_name)
             .map(|(_, projection_rotation)| *projection_rotation)
-    }
-
-    /// Returns the decoded output shapes for every codebook tensor in a page.
-    ///
-    /// The jangtq2 family owns the packed-to-dense shape rule; the layer plan
-    /// only selects its validated packed sources and supplies the requested
-    /// expert count. Memory policy consumes these shapes to calculate bytes.
-    pub fn jangtq2_decoded_weight_page_shapes(
-        &self,
-        selected_expert_count: usize,
-    ) -> Result<Vec<Vec<usize>>, ExpertManifestError> {
-        self.tensor_sources
-            .iter()
-            .filter(|tensor_source| tensor_source.parameter_name == "tq2_packed")
-            .map(|packed_tensor_source| {
-                let bit_width = u32::try_from(packed_tensor_source.quantization_bits)
-                    .map_err(|_| ExpertManifestError::InvalidBits)?;
-                jangtq2_qwen35::codebook::decoded_weight_page_shape(
-                    &packed_tensor_source.full_shape,
-                    bit_width,
-                    selected_expert_count,
-                )
-                .ok_or_else(|| ExpertManifestError::InvalidShape {
-                    tensor_name: packed_tensor_source.tensor_name.clone(),
-                })
-            })
-            .collect()
     }
 }
 

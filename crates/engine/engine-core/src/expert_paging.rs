@@ -28,9 +28,9 @@ pub use memory_policy::expert_paging::AstroExpertCacheStatistics;
 // (`crate::expert_paging::safetensors_header::parse_safetensors_header`).
 pub use memory_policy::expert_paging::safetensors_header;
 pub use quantized_expert_manifest::{
-    ExpertManifestError, ExpertPageRoutePartition, QuantizationMode, QuantizedExpertLayerPlan,
-    QuantizedExpertPageManifest, QuantizedExpertShardManifest, QuantizedExpertSourceInterval,
-    QuantizedExpertTensorRange, QuantizedTensorSource,
+    CodebookActivationRotation, ExpertManifestError, ExpertPageRoutePartition, QuantizationMode,
+    QuantizedExpertLayerPlan, QuantizedExpertPageManifest, QuantizedExpertShardManifest,
+    QuantizedExpertSourceInterval, QuantizedExpertTensorRange, QuantizedTensorSource,
     build_quantized_expert_page_manifest_from_plan,
 };
 pub use quantized_expert_validation::{

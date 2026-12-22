@@ -39,6 +39,7 @@ mod openai_responses_tools;
 mod openai_speech_request;
 mod openai_structured_outputs;
 mod openai_transcription_request;
+mod reasoning_effort;
 mod request_bounds;
 mod request_budget;
 mod structured_generation_fields;
@@ -141,6 +142,7 @@ pub use openai_transcription_request::{
     OpenAiTranscriptionRequestError, OpenAiTranscriptionRequestParts, OpenAiTranscriptionResponse,
     parse_openai_transcription_multipart,
 };
+pub use reasoning_effort::ReasoningEffort;
 pub use request_bounds::RequestBoundsError;
 pub use request_budget::{
     MAX_IMAGE_DECODED_BYTES, MAX_IMAGE_PARTS_PER_REQUEST, MAX_INLINE_MEDIA_BYTES,

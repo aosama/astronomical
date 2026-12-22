@@ -26,10 +26,6 @@ workspace = true
 # graphics-processor dependency, so carrying its types here costs the daemon
 # and the command-line tool nothing extra to build.
 decision-contract = { path = "../decision-contract" }
-lowercase-hex = { path = "../../foundation/lowercase-hex" }
-# Pure Rust model-discovery metadata types (such as `ReasoningEffort`), shared
-# so discovery, config, IPC, and workers use one canonical enum.
-model-discovery = { path = "../../foundation/model-discovery" }
 rest-contract = { path = "../rest-contract" }
 # The speech request, its failures and its voice-name rule, shared with the
 # worker and the daemon. Pure Rust, like the decision contract.

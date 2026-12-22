@@ -14,8 +14,10 @@ use decision_contract::decision_adapters_file::{
     DECISION_ADAPTERS_FILE_NAME, DecisionAdapters, MAXIMUM_DECISION_ADAPTERS_FILE_BYTES,
     parse_decision_adapters,
 };
+use mlx_bridge::{MlxBindingsContext, MlxCError};
 
-pub use model_primitives::adapter_target::AdapterTarget;
+pub use model_primitives::adapter_target::{AdapterTarget, AdapterTargetError};
+use model_primitives::linear_adapters::{LinearAdapterWeights, LinearAdapters};
 
 /// The folder's add-ons, or none when the folder has no file.
 pub fn read_decision_adapters(model_directory: &Path) -> Result<DecisionAdapters, DecisionFailure> {
@@ -75,6 +77,26 @@ pub fn unusable_adapters(reason: &str) -> DecisionFailure {
     DecisionFailure::fatal_execution(&format!(
         "{DECISION_ADAPTERS_FILE_NAME} cannot be used: {reason}"
     ))
+}
+
+/// Uploads a decision folder's parsed add-on weights onto the GPU.
+pub fn upload_decision_adapters(
+    context: &MlxBindingsContext,
+    decision_adapters: &DecisionAdapters,
+) -> Result<LinearAdapters, MlxCError> {
+    let adapter_weights: Vec<LinearAdapterWeights<'_>> = decision_adapters
+        .adapters
+        .iter()
+        .map(|adapter| LinearAdapterWeights {
+            target: &adapter.target,
+            rank: adapter.rank,
+            input_width: adapter.input_width,
+            output_width: adapter.output_width,
+            down_values: &adapter.down_values,
+            up_values: &adapter.up_values,
+        })
+        .collect();
+    LinearAdapters::upload(context, &adapter_weights)
 }
 
 #[cfg(test)]

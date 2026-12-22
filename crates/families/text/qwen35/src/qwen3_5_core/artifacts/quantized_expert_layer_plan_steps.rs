@@ -248,7 +248,7 @@ pub(super) fn assemble_expert_layer_plan(
     projection_quantization_modes: Vec<QuantizationMode>,
     jangtq2_projection_rotations: Vec<(
         String,
-        jangtq2_qwen35::configuration::Jangtq2CodebookRotation,
+        engine_core::expert_paging::CodebookActivationRotation,
     )>,
 ) -> Result<QuantizedExpertLayerPlan, ExpertManifestError> {
     let expert_capacities: std::collections::HashSet<usize> =

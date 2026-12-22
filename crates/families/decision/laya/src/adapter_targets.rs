@@ -36,20 +36,22 @@ pub fn laya_adapter_targets(
         for projection in TRUNK_LAYER_PROJECTIONS {
             let target_name =
                 weight_layout.tensor_name(&format!("layers.{layer_index}.{projection}"));
-            targets.push(AdapterTarget::of_quantized_linear(
-                tensors,
-                target_name,
-                group_size,
-            )?);
+            targets.push(
+                AdapterTarget::of_quantized_linear(tensors, target_name, group_size)
+                    .map_err(|target_error| DecisionFailure::fatal_execution(&target_error.0))?,
+            );
         }
     }
     for head_layer_index in 0..head_layer_count {
         for projection in HEAD_LAYER_PROJECTIONS {
-            targets.push(AdapterTarget::of_quantized_linear(
-                tensors,
-                format!("head.layers.{head_layer_index}.{projection}"),
-                group_size,
-            )?);
+            targets.push(
+                AdapterTarget::of_quantized_linear(
+                    tensors,
+                    format!("head.layers.{head_layer_index}.{projection}"),
+                    group_size,
+                )
+                .map_err(|target_error| DecisionFailure::fatal_execution(&target_error.0))?,
+            );
         }
     }
     Ok(targets)

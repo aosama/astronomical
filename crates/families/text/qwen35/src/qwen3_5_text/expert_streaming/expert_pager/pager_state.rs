@@ -176,7 +176,10 @@ fn layer_routed_page_peak_bytes(
         return Ok(largest_page_peak_bytes.max(routed_source_page_bytes));
     }
     let decoded_codebook_weight_shapes =
-        layer_plan.jangtq2_decoded_weight_page_shapes(routed_expert_count)?;
+        crate::qwen3_5_core::artifacts::quantized_expert_layer_plan::jangtq2_decoded_weight_page_shapes(
+            layer_plan,
+            routed_expert_count,
+        )?;
     let routed_page_peak_bytes = crate::memory::expert_page_peak_allocation_bytes(
         routed_source_page_bytes,
         &decoded_codebook_weight_shapes,

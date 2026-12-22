@@ -64,7 +64,10 @@ impl Qwen3_5ExpertPager {
                 let complete_source_payload_bytes =
                     layer_plan.complete_expert_payload_byte_count()?;
                 let decoded_codebook_weight_shapes =
-                    layer_plan.jangtq2_decoded_weight_page_shapes(layer_plan.expert_capacity)?;
+                    crate::qwen3_5_core::artifacts::quantized_expert_layer_plan::jangtq2_decoded_weight_page_shapes(
+                        layer_plan,
+                        layer_plan.expert_capacity,
+                    )?;
                 let complete_page_peak_allocation_bytes =
                     crate::memory::expert_page_peak_allocation_bytes(
                         complete_source_payload_bytes,

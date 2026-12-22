@@ -1,11 +1,17 @@
 use crate::check_architecture_layer_boundaries::{
-    ENGINE_WITHOUT_SERVING_RULE, FAMILY_WITHOUT_TOOLING_RULE, FOUNDATION_WITHOUT_HARDWARE_RULE,
-    FOUNDATION_WITHOUT_MLX_FORK_RULE, FOUNDATION_WITHOUT_MLX_RULE, layer_boundary_violations,
+    CONTRACTS_WITHOUT_FOUNDATION_RULE, ENGINE_WITHOUT_SERVING_RULE, FAMILY_WITHOUT_TOOLING_RULE,
+    FOUNDATION_WITHOUT_HARDWARE_RULE, FOUNDATION_WITHOUT_MLX_FORK_RULE,
+    FOUNDATION_WITHOUT_MLX_RULE, layer_boundary_violations,
 };
 use crate::check_architecture_test_support::{metadata_document_for, with_dependencies};
 
 fn clean_layered_packages() -> Vec<(&'static str, &'static str, Vec<&'static str>)> {
     vec![
+        (
+            "rest-contract",
+            "crates/contracts/rest-contract",
+            Vec::new(),
+        ),
         ("mlx-bridge", "vendor/mlx-bridge", Vec::new()),
         (
             "mlx-c-fork",
@@ -20,14 +26,23 @@ fn clean_layered_packages() -> Vec<(&'static str, &'static str, Vec<&'static str
         (
             "memory-policy",
             "crates/foundation/memory-policy",
-            Vec::new(),
+            vec!["rest-contract"],
         ),
         (
             "engine-core",
             "crates/engine/engine-core",
             vec!["memory-policy", "runtime-integration"],
         ),
-        ("qwen35", "crates/families/text/qwen35", vec!["engine-core"]),
+        (
+            "jangtq2-qwen35",
+            "crates/weight-formats/jangtq2-qwen35",
+            Vec::new(),
+        ),
+        (
+            "qwen35",
+            "crates/families/text/qwen35",
+            vec!["engine-core", "jangtq2-qwen35"],
+        ),
         (
             "model-serving",
             "crates/serving/model-serving",
@@ -112,8 +127,29 @@ fn should_detect_engine_reaching_serving_and_family_reaching_tooling() {
 }
 
 #[test]
+fn should_detect_contracts_reaching_foundation() {
+    let contracts_to_foundation = with_dependencies(
+        clean_layered_packages(),
+        "rest-contract",
+        vec!["memory-policy"],
+    );
+    let contract_violations =
+        layer_boundary_violations(&metadata_document_for(&contracts_to_foundation)).unwrap();
+    assert_eq!(contract_violations.len(), 1, "{contract_violations:?}");
+    assert_eq!(
+        contract_violations[0].rule_name,
+        CONTRACTS_WITHOUT_FOUNDATION_RULE
+    );
+    assert_eq!(
+        contract_violations[0].dependency_chain,
+        vec!["rest-contract", "memory-policy"]
+    );
+}
+
+#[test]
 fn should_fail_closed_when_any_layer_or_forbidden_crate_is_missing() {
     for (removed_package, expected_error_fragment) in [
+        ("rest-contract", "/crates/contracts/"),
         ("memory-policy", "/crates/foundation/"),
         ("model-serving", "/crates/serving/"),
         ("quantization", "/crates/tooling/"),

@@ -72,13 +72,30 @@ impl WorkerAstroSsdPromptCacheExpectedBlockHashPrefix {
     pub fn from_block_hash(block_hash: [u8; 32]) -> Self {
         // Eight bytes (16 hexadecimal characters) are enough to correlate local
         // diagnostics while avoiding publication of complete content identity.
-        Self(lowercase_hex::encode_lowercase_hex(&block_hash[..8]))
+        Self(encode_block_hash_prefix(&block_hash[..8]))
     }
 
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
     }
+}
+
+fn encode_block_hash_prefix(prefix_bytes: &[u8]) -> String {
+    const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut encoded_prefix = String::with_capacity(prefix_bytes.len() * 2);
+    for &byte in prefix_bytes {
+        encoded_prefix.push(HEX_DIGITS[usize::from(byte >> 4)] as char);
+        encoded_prefix.push(HEX_DIGITS[usize::from(byte & 0x0f)] as char);
+    }
+    encoded_prefix
+}
+
+fn is_valid_block_hash_prefix(candidate_prefix: &str) -> bool {
+    candidate_prefix.len() == 16
+        && candidate_prefix
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 impl<'de> Deserialize<'de> for WorkerAstroSsdPromptCacheExpectedBlockHashPrefix {
@@ -89,7 +106,7 @@ impl<'de> Deserialize<'de> for WorkerAstroSsdPromptCacheExpectedBlockHashPrefix 
         DeserializerType: Deserializer<'de>,
     {
         let hash_prefix = String::deserialize(deserializer)?;
-        if !lowercase_hex::is_lowercase_hex_of_length(&hash_prefix, 16) {
+        if !is_valid_block_hash_prefix(&hash_prefix) {
             return Err(serde::de::Error::custom(
                 "expected block hash prefix must be 16 lowercase hexadecimal characters",
             ));

@@ -182,7 +182,7 @@ fn should_plan_stacked_jangtq2_codebook_projections_from_float16_row_scales() {
         );
         assert_eq!(
             jangtq2_layer_plan.jangtq2_rotation_for_projection(projection_name),
-            Some(jangtq2_qwen35::configuration::Jangtq2CodebookRotation::Hadamard32)
+            Some(engine_core::expert_paging::CodebookActivationRotation::Hadamard32)
         );
         assert_eq!(
             projection_parameter_names(&jangtq2_layer_plan, projection_name),
@@ -190,9 +190,11 @@ fn should_plan_stacked_jangtq2_codebook_projections_from_float16_row_scales() {
         );
     }
     assert_eq!(
-        jangtq2_layer_plan
-            .jangtq2_decoded_weight_page_shapes(1)
-            .expect("one selected expert should have valid decoded matrix shapes"),
+        crate::qwen3_5_core::artifacts::quantized_expert_layer_plan::jangtq2_decoded_weight_page_shapes(
+            &jangtq2_layer_plan,
+            1,
+        )
+        .expect("one selected expert should have valid decoded matrix shapes"),
         [vec![1, 512, 2048], vec![1, 512, 2048], vec![1, 2048, 512]]
     );
     assert_eq!(

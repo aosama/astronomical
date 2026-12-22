@@ -71,7 +71,10 @@ impl Qwen3_5ExpertPager {
         let layer_plan = self.layer_plan(layer_index)?;
         let page_manifest = build_quantized_expert_page_manifest_from_plan(layer_plan, expert_ids)?;
         let decoded_codebook_weight_shapes =
-            layer_plan.jangtq2_decoded_weight_page_shapes(expert_ids.len())?;
+            crate::qwen3_5_core::artifacts::quantized_expert_layer_plan::jangtq2_decoded_weight_page_shapes(
+                layer_plan,
+                expert_ids.len(),
+            )?;
         let pending_page_allocation_bytes = pending_streamed_page_allocation_bytes(
             page_manifest.payload_byte_count,
             &decoded_codebook_weight_shapes,

@@ -93,6 +93,7 @@ fn take_jangtq2_codebook_projection(
 ) -> Result<TakenProjection, ExpertPagingError> {
     let activation_rotation = layer_plan
         .jangtq2_rotation_for_projection(projection_name)
+        .map(crate::qwen3_5_core::artifacts::quantized_expert_layer_plan::from_engine_codebook_rotation)
         .ok_or_else(|| ExpertPagingError::InvalidPagingPlan {
             description: format!(
                 "codebook {projection_name} projection is missing its rotation descriptor"

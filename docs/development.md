@@ -167,7 +167,7 @@ Every Rust crate sits in a folder named for its role. `cargo xtask check-archite
 - `memory-policy`, `model-discovery`, `model-family-registry`, and every family's discovery crate stay free of the MLX bindings, and no discovery crate may reach `crates/engine/`, because the daemon discovers models through them;
 - `qwen35` never depends on `quantization`;
 - `xtask` stays on lightweight foundation leaf crates and never reaches `crates/contracts/`, `crates/engine/`, `crates/families/`, `crates/hardware/`, `crates/serving/`, `crates/tooling/`, `crates/weight-formats/`, `mlx-bridge`, or `mlx-c-fork` (offline model tools live in `crates/tooling/offline-model-tools` and are forwarded by `cargo xtask`);
-- `crates/foundation/` stays pure Rust and never reaches `crates/hardware/`, `mlx-bridge`, or `mlx-c-fork`; `crates/engine/` stays strictly below `crates/serving/`; and `crates/families/` never depends on `crates/tooling/`;
+- `crates/contracts/` stays strictly below `crates/foundation/`; `crates/foundation/` stays pure Rust and never reaches `crates/hardware/`, `mlx-bridge`, or `mlx-c-fork`; `crates/engine/` stays strictly below `crates/serving/` and `engine-core` never reaches `jangtq2-qwen35`; and `crates/families/` never depends on `crates/tooling/`;
 - every package containing tests declares at least one `[package.metadata.astronomical] test-lanes` entry unless executed by a dedicated CI job (`xtask`, `neural-engine`, `test-harness`).
 
 | Folder | What lives there |
