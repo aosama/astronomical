@@ -84,7 +84,7 @@ inline void astro_qmv_step_multi_m_fixed(
             }
             _Pragma("clang loop unroll(full)")
             for (int m = 0; m < RM; ++m) {
-                result[m][row] += astro_qdot_cached_bytes_fixed<BITS, VPT>(w_reg, x_thread[m], s, b, x_sum[m]);
+                result[m][row] += astro_qdot_held_bytes_fixed<BITS, VPT>(w_reg, x_thread[m], s, b, x_sum[m]);
             }
         }
     }
@@ -137,7 +137,7 @@ inline void astro_qmv_step_multi_m(
             }
             #pragma unroll
             for (int m = 0; m < RM; ++m) {
-                result[m][row] += astro_qdot_cached_bytes<BITS>(w_reg, x_thread[m], s, b, x_sum[m], count);
+                result[m][row] += astro_qdot_held_bytes<BITS>(w_reg, x_thread[m], s, b, x_sum[m], count);
             }
         }
     }
@@ -241,7 +241,9 @@ METAL_FUNC void astro_shared_expert_gate_up_swiglu(
     uint simd_lid
 ) {
     constexpr int ROWS = NSG * RPS;
-    constexpr int YW = TOPK * NI + NS + 1;
+    // Pad row stride by 4 elements (shared gate at index `TOPK * NI + NS`,
+    // 3 padding elements) so every row is 8-byte aligned for `vec<T, 4>` loads.
+    constexpr int YW = TOPK * NI + NS + 4;
     constexpr int SHARE_TILE = astro_shared_expert_row_tile(M);
     constexpr int SHARE_ROW_TILES = M / SHARE_TILE;
     if constexpr (SHARE_TILE > 1) {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Fused 1..16-row MoE router softmax + top-k + optional score normalization
 // in one Metal launch, matching MLX's block softmax and argpartition tie-break
-// bit for bit. Used for 4..16-row verify windows where folding top-k into
+// bit for bit. Used for 3..16-row verify windows where folding top-k into
 // every gate+up simdgroup would repeat routing ALU across too many rows.
 //
 // Attribution: adapted from oMLX `qwen35_moe_router.py` (Apache-2.0) and

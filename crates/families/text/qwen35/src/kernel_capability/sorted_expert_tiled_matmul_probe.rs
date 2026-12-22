@@ -94,7 +94,7 @@ impl CustomMetalKernelProbe for SortedExpertTiledMatmulProbe<'_> {
             &kernels,
             (self.weight_bits, self.weight_bits, self.weight_bits),
         )?;
-        verify_mixed_8bit_probe_layers(self.runtime, &kernels, self.weight_bits)
+        verify_mixed_width_probe_layers(self.runtime, &kernels, self.weight_bits)
     }
 }
 
@@ -125,7 +125,7 @@ fn verify_probe_layer_exact(
     exact_bits_verdict(&kernel_values, &mlx_values)
 }
 
-fn verify_mixed_8bit_probe_layers(
+fn verify_mixed_width_probe_layers(
     runtime: &MlxRuntime,
     kernels: &TiledExpertKernels,
     weight_bits: i32,

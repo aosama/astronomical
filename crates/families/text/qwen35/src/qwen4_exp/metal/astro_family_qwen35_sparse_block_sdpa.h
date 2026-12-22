@@ -80,8 +80,11 @@ inline void astro_qwen35_sparse_sdpa_accumulate_tile_impl(
     }
 }
 
-// Advances `from_step` to the next in-bounds sparse block or tail step so the
-// double-buffered K/V loader can prefetch the next live tile before compute.
+// Contiguous-slab helper: advances `from_step` to the next in-bounds sparse
+// block or tail step so `astro_family_qwen35_sparse_block_sdpa` can prefetch
+// the next live K/V tile while computing the current tile. Templated on
+// `KeptPtr` because MLX binds small `kept_blocks` arrays in `constant` space.
+template <typename KeptPtr>
 inline uint astro_qwen35_sparse_sdpa_next_step(
     uint from_step,
     uint owned_blocks,
@@ -95,7 +98,7 @@ inline uint astro_qwen35_sparse_sdpa_next_step(
     uint compress,
     uint d_vecs,
     uint tile_vecs,
-    const device uint32_t* kept_blocks,
+    KeptPtr kept_blocks,
     thread uint& out_tokens,
     thread size_t& out_base,
     thread bool& out_is_tail

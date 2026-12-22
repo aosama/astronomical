@@ -345,6 +345,12 @@ fn build_hc_decode_plan<'a>(
     }
     let (down, inject, lowrank_width, has_inject, inject_row_offset) =
         resolve_down_and_inject(connection, total_width, lane_count, dtype)?;
+    if hidden_width <= 0
+        || hidden_width % down.group_size != 0
+        || hidden_width % inject.group_size != 0
+    {
+        return None;
+    }
     let up = extract_quantized_linear(&connection.mix_up, lowrank_width, dtype)?;
     if up.output_rows != total_width {
         return None;
@@ -451,7 +457,7 @@ fn extract_quantized_linear<'a>(
 /// Launch 1 (`norm_down` / `write_norm_down`) stays single-row per threadgroup
 /// (`4 KB` SRAM) to preserve full 8-TG/core occupancy and avoid the 12-16 KB
 /// occupancy cliff profiled on Apple GPUs. Launch 2 (`up_mix`) shares `up_w`
-/// loads across up to 4 rows in one threadgroup (-34% at M=3, -41% at M=4).
+/// loads across up to 8 rows in one threadgroup.
 #[must_use]
 pub fn choose_launch_geometry(
     row_count: i32,
@@ -461,7 +467,13 @@ pub fn choose_launch_geometry(
     up_bits: i32,
     has_inject: bool,
 ) -> Option<(i32, i32, i32, i32)> {
-    if hidden_width * 2 + 32 > THREADGROUP_MEMORY_BUDGET_BYTES {
+    if row_count <= 0
+        || hidden_width <= 0
+        || total_width <= 0
+        || lowrank_width <= 0
+        || !SUPPORTED_HC_BITS.contains(&up_bits)
+        || hidden_width * 2 + 32 > THREADGROUP_MEMORY_BUDGET_BYTES
+    {
         return None;
     }
     let down_rows_per_simdgroup =
@@ -482,9 +494,10 @@ fn choose_up_launch(
     lowrank_width: i32,
     up_bits: i32,
 ) -> Option<(i32, i32, i32)> {
-    // With in-register SIMD chunk reduction, `q` shrinks 33x (512 B at RM=4,
-    // 1 KB at RM=8), so RM=6/8 fit comfortably in <= 6 KB TG SRAM and halve
-    // 8-bit `mix_up` weight DRAM reads on 6/8/12/16-row DFlash2 verify rounds.
+    // With in-register SIMD chunk reduction, `q` shrinks 33x (`NO` floats per
+    // row instead of `NO * (NC + 1)`), so `RM=6/8` with `NO=128` fit in 6-8 KB
+    // TG SRAM (`RM * (R * 2 + NO * 4)`) and halve 8-bit `mix_up` weight DRAM
+    // reads on 6/8/12/16-row DFlash2 verify rounds.
     for up_row_tile in [8_i32, 6, 4, 3, 2, 1] {
         if row_count % up_row_tile != 0 {
             continue;
@@ -547,9 +560,10 @@ fn choose_up_tiling(
         return None;
     }
     let up_threads = chunk_count * (UP_MAX_THREADS / chunk_count);
-    // With in-register SIMD chunk reduction, `NO=128` fits in <= 6 KB SRAM at
-    // `RM=4..8` and cuts `parts` reloads and `silu` recomputation 4x (-5.1% at
-    // M=4, -12.9% at M=6, -12.6% at M=8, -14.1% at M=16 on M5 Pro, 11/12 rounds).
+    // With in-register SIMD chunk reduction, `NO=128` fits in 4-8 KB SRAM at
+    // `RM=4..8` (4 KB at RM=4, 6 KB at RM=6, 8 KB at RM=8 for R=256) and cuts
+    // `parts` reloads and `silu` recomputation 4x (-5.1% at M=4, -12.9% at M=6,
+    // -12.6% at M=8, -14.1% at M=16 on M5 Pro, 11/12 rounds).
     let candidate_outputs = if grid_z > 1 || row_tile >= 4 {
         [128, 64, 32]
     } else {

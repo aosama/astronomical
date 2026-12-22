@@ -1,4 +1,4 @@
-// Helpers of the tiled sorted-expert 2-bit, 4-bit, 6-bit and 8-bit matmuls
+// Helpers of the tiled sorted-expert 2-bit, 4-bit, 5-bit, 6-bit, and 8-bit matmuls
 // (the gate/up kernel with its SwiGLU epilogue, including mixed 4/8 and 8/4
 // gate/up pairs, and the plain kernel the down projection takes). They follow
 // astro_primitive_sorted_expert_matmul.h, whose fragments and matrix-unit

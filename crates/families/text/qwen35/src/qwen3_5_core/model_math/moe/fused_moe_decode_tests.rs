@@ -68,8 +68,8 @@ fn assert_batched_moe_matches_single_row(
             .zip(single_f32.to_vec_f32().unwrap().iter())
             .map(|(batched_value, single_value)| (batched_value - single_value).abs())
             .fold(0.0_f32, f32::max);
-        // `M = 1` uses `RPS = 2` in `down_combine` whereas `M > 1` uses
-        // `RPS = 4` (and `gate_up_topk` vs `softmax_topk + gate_up`), allowing
+        // `M = 1` uses `RPS = 4` in `down_combine` whereas `M > 1` uses
+        // `RPS = 8` (and `gate_up_topk` vs `softmax_topk + gate_up`), allowing
         // small bf16 rounding differences well within `1e-2`.
         assert!(
             max_diff <= 1e-2,
@@ -365,4 +365,154 @@ fn should_validate_and_batch_evaluate_single_expert_views_for_supported_and_inva
             .is_none()
         );
     }
+}
+
+fn build_mixed_five_bit_down_layer(
+    runtime: &runtime_integration::MlxRuntime,
+    intermediate_width: i32,
+) -> (
+    super::Qwen3_5MoEFeedForwardWeights,
+    crate::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5AffineWeights,
+    crate::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5AffineWeights,
+    crate::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5AffineWeights,
+    super::FusedMoeSingleExpertViews,
+) {
+    use super::build_single_expert_views;
+    use crate::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5AffineWeights;
+    use crate::qwen3_5_core::model_math::fused_moe_decode_proof::{
+        build_synthetic_moe_layer_with_intermediate_width_for_tests, deterministic_bf16,
+    };
+
+    let (moe_weights, routed_gate, routed_up, _) =
+        build_synthetic_moe_layer_with_intermediate_width_for_tests(runtime, intermediate_width)
+            .unwrap();
+    let down_dense =
+        deterministic_bf16(runtime, &[128, 512, intermediate_width], 733, 0.2).unwrap();
+    let (packed_weight, quantization_scales, quantization_biases) =
+        runtime.quantize_affine(&down_dense, 64, 5).unwrap();
+    let five_bit_down = Qwen3_5AffineWeights::Quantized {
+        packed_weight,
+        quantization_scales,
+        quantization_biases,
+        quantization_group_size: 64,
+        quantization_bits: 5,
+    };
+    let views = build_single_expert_views(runtime, &routed_gate, &routed_up, &five_bit_down)
+        .unwrap()
+        .expect("mixed 4/4/5 single-expert views build");
+    (moe_weights, routed_gate, routed_up, five_bit_down, views)
+}
+
+#[test]
+#[serial_test::file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
+fn should_match_mlx_composed_reference_for_mixed_5bit_down_fast_and_general_on_gpu() {
+    use super::FusedMoeDecodeKernels;
+    use crate::qwen3_5_core::model_math::fused_moe_decode_proof::{
+        deterministic_bf16, maximum_bf16_absolute_difference, run_composed_reference_for_tests,
+    };
+
+    let runtime = runtime_integration::MlxRuntime::initialize(
+        runtime_integration::MlxMemoryLimits::new(2 * 1_073_741_824, 256 * 1024 * 1024).unwrap(),
+    )
+    .expect("MLX runtime initializes");
+    let kernels = FusedMoeDecodeKernels::declare().unwrap();
+
+    // `NI = 512` exercises `FAST_R = 1` (`astro_qdot_fixed<5, 16>` 16-bit loads);
+    // `NI = 384` exercises `FAST_R = 0` (`astro_qdot_fixed<5, 8>` + `astro_qdot_n<5>` tail).
+    for (intermediate_width, row_counts) in [(512_i32, &[1_i32, 4, 8][..]), (384_i32, &[1_i32, 4])]
+    {
+        let (moe_weights, routed_gate, routed_up, five_bit_down, views) =
+            build_mixed_five_bit_down_layer(&runtime, intermediate_width);
+        for &row_count in row_counts {
+            let hidden =
+                deterministic_bf16(&runtime, &[1, row_count, 512], 809 + row_count as u32, 0.5)
+                    .unwrap();
+            let fused = kernels
+                .forward_resident_layer(&runtime, &hidden, &moe_weights, &views, 128, 8, true)
+                .unwrap()
+                .expect("5-bit mixed forward applies");
+            let composed = run_composed_reference_for_tests(
+                &runtime,
+                &hidden,
+                &moe_weights,
+                &routed_gate,
+                &routed_up,
+                &five_bit_down,
+            )
+            .unwrap();
+            let max_diff =
+                maximum_bf16_absolute_difference(&runtime, &fused.output, &composed).unwrap();
+            assert!(
+                max_diff <= 5e-4,
+                "5-bit mixed NI={intermediate_width} M={row_count} max_diff={max_diff} vs MLX composed"
+            );
+        }
+    }
+}
+
+#[test]
+#[serial_test::file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
+fn should_match_mlx_routing_on_ties_and_single_lane_top3_refill_on_gpu() {
+    use super::{FusedMoeDecodeKernels, build_single_expert_views};
+    use crate::qwen3_5_core::model_math::feed_forward_weights::Qwen3_5MoERouterGateWeights;
+    use crate::qwen3_5_core::model_math::fused_moe_decode_proof::{
+        build_synthetic_moe_layer_for_tests, maximum_bf16_absolute_difference,
+        run_composed_reference_for_tests,
+    };
+
+    let runtime = runtime_integration::MlxRuntime::initialize(
+        runtime_integration::MlxMemoryLimits::new(2 * 1_073_741_824, 256 * 1024 * 1024).unwrap(),
+    )
+    .expect("MLX runtime initializes");
+    let kernels = FusedMoeDecodeKernels::declare().unwrap();
+    let (mut moe_weights, routed_gate, routed_up, routed_down) =
+        build_synthetic_moe_layer_for_tests(&runtime).unwrap();
+    // Place all top-4 experts in lane 0 (`0, 1, 2, 3`, triggering `top3` refill)
+    // plus an exact tie across experts `4..12` to verify tie-break parity.
+    let mut router_rows = vec![0.0_f32; 128 * 512];
+    for (expert, logit) in [(0usize, 5.0_f32), (1, 4.5), (2, 4.0), (3, 3.5)] {
+        router_rows[expert * 512] = logit;
+    }
+    for expert in 4..12usize {
+        router_rows[expert * 512] = 2.0_f32;
+    }
+    let router_f32 = runtime.array_from_f32(&router_rows, &[128, 512]).unwrap();
+    moe_weights.router_projection = Qwen3_5MoERouterGateWeights::Unquantized(
+        runtime
+            .astype(&router_f32, mlx_bridge::MlxDtype::BFloat16)
+            .unwrap(),
+    );
+    let views = build_single_expert_views(&runtime, &routed_gate, &routed_up, &routed_down)
+        .unwrap()
+        .expect("views build");
+    let mut hidden_values = vec![0.0_f32; 4 * 512];
+    for row in 0..4usize {
+        hidden_values[row * 512] = 1.0_f32;
+    }
+    let hidden_f32 = runtime
+        .array_from_f32(&hidden_values, &[1, 4, 512])
+        .unwrap();
+    let hidden = runtime
+        .astype(&hidden_f32, mlx_bridge::MlxDtype::BFloat16)
+        .unwrap();
+    let fused = kernels
+        .forward_resident_layer(&runtime, &hidden, &moe_weights, &views, 128, 8, true)
+        .unwrap()
+        .expect("tied/refill forward applies");
+    let composed = run_composed_reference_for_tests(
+        &runtime,
+        &hidden,
+        &moe_weights,
+        &routed_gate,
+        &routed_up,
+        &routed_down,
+    )
+    .unwrap();
+    let max_diff = maximum_bf16_absolute_difference(&runtime, &fused.output, &composed).unwrap();
+    assert!(
+        max_diff <= 5e-4,
+        "router tie + single-lane top3 refill max_diff={max_diff} vs MLX composed"
+    );
 }

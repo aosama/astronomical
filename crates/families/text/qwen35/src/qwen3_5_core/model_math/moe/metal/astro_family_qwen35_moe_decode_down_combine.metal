@@ -62,7 +62,7 @@
     threadgroup T part[NPART * RPS];
     float result[RPS];
 
-    const device T* x_row = x + size_t(window_row) * size_t(TOPK * K + KS + 1);
+    const device T* x_row = x + size_t(window_row) * size_t(TOPK * K + KS + 4);
     const device uint32_t* rhs_row = rhs + size_t(window_row) * size_t(TOPK);
     const device T* scores_row = scores + size_t(window_row) * size_t(TOPK);
     device T* y_row = y + size_t(window_row) * size_t(N);

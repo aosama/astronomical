@@ -1,5 +1,5 @@
 //! Component contract of the tiled sorted-expert multiplies against MLX, at
-//! 2-bit, 4-bit and 6-bit:
+//! 2-bit, 4-bit, 5-bit, 6-bit, and 8-bit:
 //! the gate/up kernel's SwiGLU against MLX's two sorted `gather_qmm`s on the
 //! sorted copy of the rows followed by MLX's compiled SwiGLU, and the plain
 //! kernel against MLX's sorted `gather_qmm`, bit for bit.
@@ -116,7 +116,7 @@ fn should_give_mlx_bits_at_a_35b_a3b_layer_over_an_8192_token_chunk() {
 #[test]
 #[ignore = "runs custom Metal kernels on the GPU"]
 #[serial]
-fn should_give_mlx_bits_for_mixed_4_and_8_bit_layers_over_a_2048_token_chunk() {
+fn should_give_mlx_bits_for_mixed_width_layers_over_a_2048_token_chunk() {
     let flat_expert_ids = skewed_flat_expert_ids(2_048, 8, ORNITH_35B_A3B_LAYER.expert_count);
     for (gate_bits, up_bits, down_bits, seed) in
         [(4, 4, 5, 2_729), (4, 8, 8, 2_731), (8, 4, 4, 2_734)]
@@ -173,6 +173,16 @@ fn should_refuse_an_eight_bit_stack_when_eight_bit_kernels_were_not_kept() {
 fn should_refuse_a_two_bit_stack_when_only_the_four_bit_kernels_were_kept() {
     assert!(matches!(
         project_four_rows((8, 128, 128), 2, (2_727, &[4])),
+        Err(SortedExpertProjectionError::UnsupportedQuantization { .. })
+    ));
+}
+
+#[test]
+#[ignore = "runs MLX on the GPU"]
+#[serial]
+fn should_refuse_a_five_bit_stack_when_only_the_four_bit_kernels_were_kept() {
+    assert!(matches!(
+        project_four_rows((8, 128, 128), 5, (2_728, &[4])),
         Err(SortedExpertProjectionError::UnsupportedQuantization { .. })
     ));
 }

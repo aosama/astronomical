@@ -4,15 +4,15 @@
 // Reads `key_slab` and `value_slab` directly via `kept_blocks` without sorting
 // block indices or gathering per-query K/V copies to DRAM. All `GQA_RATIO`
 // query heads sharing a KV head execute in one threadgroup and cooperatively
-// load each `COMPRESS`-token block once into threadgroup memory (`4 KB` at
-// `D=256, COMPRESS=4, bf16`) via coalesced `vec<T, VEC_W>` loads with
+// load each `COMPRESS`-token block into double-buffered threadgroup memory
+// (`8 KB` at `D=256, COMPRESS=4, bf16`) via coalesced `vec<T, VEC_W>` loads
 // per-block `fast::exp2` online softmax (issue #3101).
 //
 // @header astro_family_qwen35_sparse_block_sdpa.h
 // @input queries T
 // @input key_slab T
 // @input value_slab T
-// @input kept_blocks uint32_t
+// @input kept_blocks uint32_t may-be-small
 // @input query_ends int32_t may-be-small
 // @input complete_counts int32_t may-be-small
 // @input attention_scale float scalar

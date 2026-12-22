@@ -48,8 +48,8 @@ inline float astro_qmv_load_vector(const device T* x, thread float* x_thread) {
             x_thread[i + 7] = float(x[i + 7]) / 32.0f;
         }
     } else if constexpr (BITS == 4) {
-        // `x` is 16-byte aligned (`simd_lid * VPT * 2`), so 64-bit `vec<T, 4>`
-        // loads cut activation load instructions 4x with identical FP32 bits.
+        // `x` is 8-byte aligned (`K % 4 == 0`, `YW % 4 == 0`, `VPT % 4 == 0`), so
+        // 64-bit `vec<T, 4>` loads cut activation load instructions 4x with identical FP32 bits.
         _Pragma("clang loop unroll(full)")
         for (int i = 0; i < VPT; i += 4) {
             const vec<T, 4> xv = *(const device vec<T, 4>*)(x + i);
@@ -449,7 +449,7 @@ METAL_FUNC void astro_qmv_rows(
 }
 
 template <int BITS, int COUNT>
-inline float astro_qdot_cached_bytes_fixed(
+inline float astro_qdot_held_bytes_fixed(
     const thread uint8_t* w,
     const thread float* xt,
     float scale,
@@ -507,7 +507,7 @@ inline float astro_qdot_cached_bytes_fixed(
 }
 
 template <int BITS>
-inline float astro_qdot_cached_bytes(
+inline float astro_qdot_held_bytes(
     const thread uint8_t* w,
     const thread float* xt,
     float scale,

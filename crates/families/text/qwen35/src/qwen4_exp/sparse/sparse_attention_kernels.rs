@@ -528,8 +528,9 @@ pub(super) fn split_k_for_kept_blocks(kept_block_count: i32, query_count: i32) -
 
 fn validated_sdpa_geometry(inputs: &SparseBlockSdpaInputs<'_>) -> Option<SdpaGeometry> {
     let common = validated_common_sdpa_geometry(inputs)?;
-    // Threadgroup size is `32 * gqa_ratio` (<= 1024) and tile SRAM (`4 * COMPRESS * D`) <= 16 KB.
-    let tile_sram_bytes = 4_i64
+    // Threadgroup size is `32 * gqa_ratio` (<= 1024) and double-buffered tile
+    // SRAM (`8 * COMPRESS * D`: 2 K tiles + 2 V tiles in bf16/fp16) <= 16 KB.
+    let tile_sram_bytes = 8_i64
         .saturating_mul(i64::from(inputs.compress_ratio))
         .saturating_mul(i64::from(common.head_dimension));
     if common.query_count > SPARSE_BLOCK_SDPA_MAX_QUERY_ROWS

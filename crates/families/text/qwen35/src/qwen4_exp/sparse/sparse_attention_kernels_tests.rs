@@ -439,8 +439,13 @@ fn assert_contiguous_matches_paged_sdpa(
         inputs.compress_ratio,
         head_dimension,
     );
-    let tail_counts = runtime.array_from_i32(&[tail_count], &[1]).unwrap();
-    let tail_offsets = runtime.array_from_i32(&[0], &[1]).unwrap();
+    let query_count = inputs.queries.shape()[2];
+    let tail_counts = runtime
+        .array_from_i32(&vec![tail_count; query_count as usize], &[query_count])
+        .unwrap();
+    let tail_offsets = runtime
+        .array_from_i32(&vec![0_i32; query_count as usize], &[query_count])
+        .unwrap();
     let paged = kernels
         .sparse_block_sdpa_paged(
             runtime,
@@ -610,3 +615,6 @@ fn should_match_composed_indexer_scores_for_five_through_eight_queries_and_emit_
         }
     }
 }
+
+#[path = "sparse_attention_double_buffer_tests.rs"]
+mod sparse_attention_double_buffer_tests;

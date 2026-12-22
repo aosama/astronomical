@@ -190,8 +190,15 @@ struct astro_router_topk {
     }
 };
 
+// Packed uint32 top-K specialization for non-negative bf16 softmax scores:
+// key = (((bf16_bits + 1) << 16) | expert), where `+ 1` separates `+0.0` from
+// NaN sentinel `0u` and placing `expert` in the low 16 bits preserves MLX
+// argpartition's higher-expert tie-breaking under `simd_max`. Keeping each
+// lane's top-3 keys in registers avoids rescanning all `PER` keys on every
+// pick and refills `top_keys` whenever a single lane supplies 3 winners.
 template <int NE>
 struct astro_router_topk<bfloat16_t, NE> {
+    static_assert(NE <= 65536, "packed 16-bit expert index requires NE <= 65536");
     enum : uint { PER = uint(NE) / 32 };
 
     static METAL_FUNC void keys(const device bfloat16_t* logits, uint lane, thread uint* key) {
@@ -206,7 +213,7 @@ struct astro_router_topk<bfloat16_t, NE> {
         }
     }
 
-    static METAL_FUNC void top3(thread const uint* key, uint below, thread uint* head) {
+    static METAL_FUNC void top3(thread const uint* key, uint below, thread uint* top_keys) {
         uint a = 0u, b = 0u, c = 0u;
         _Pragma("clang loop unroll(full)")
         for (uint k = 0; k < PER; ++k) {
@@ -216,20 +223,24 @@ struct astro_router_topk<bfloat16_t, NE> {
             b = ga ? a : (gb ? v : b);
             a = ga ? v : a;
         }
-        head[0] = a;
-        head[1] = b;
-        head[2] = c;
+        top_keys[0] = a;
+        top_keys[1] = b;
+        top_keys[2] = c;
     }
 
-    static METAL_FUNC uint step(thread const uint* key, thread uint* head, thread int& left) {
-        const uint sel = simd_max(head[0]);
-        if (sel != 0u && head[0] == sel) {
-            head[0] = head[1];
-            head[1] = head[2];
-            head[2] = 0u;
-            if (--left == 0) {
-                top3(key, sel, head);
-                left = 3;
+    static METAL_FUNC uint step(
+        thread const uint* key,
+        thread uint* top_keys,
+        thread int& remaining_top_keys
+    ) {
+        const uint sel = simd_max(top_keys[0]);
+        if (sel != 0u && top_keys[0] == sel) {
+            top_keys[0] = top_keys[1];
+            top_keys[1] = top_keys[2];
+            top_keys[2] = 0u;
+            if (--remaining_top_keys == 0) {
+                top3(key, sel, top_keys);
+                remaining_top_keys = 3;
             }
         }
         return sel;
@@ -238,12 +249,12 @@ struct astro_router_topk<bfloat16_t, NE> {
     static METAL_FUNC uint nth(const device bfloat16_t* logits, uint lane, int n) {
         uint key[PER];
         keys(logits, lane, key);
-        uint head[3];
-        top3(key, 0xffffffffu, head);
-        int left = 3;
+        uint top_keys[3];
+        top3(key, 0xffffffffu, top_keys);
+        int remaining_top_keys = 3;
         uint sel = 0u;
         for (int j = 0; j <= n; ++j) {
-            sel = step(key, head, left);
+            sel = step(key, top_keys, remaining_top_keys);
         }
         return sel == 0u ? uint(NE) : (sel & 0xffffu);
     }
@@ -257,14 +268,14 @@ struct astro_router_topk<bfloat16_t, NE> {
     ) {
         uint key[PER];
         keys(logits, lane, key);
-        uint head[3];
-        top3(key, 0xffffffffu, head);
-        int left = 3;
+        uint top_keys[3];
+        top3(key, 0xffffffffu, top_keys);
+        int remaining_top_keys = 3;
         float sel_p[TOPK];
         uint sel_i[TOPK];
         _Pragma("clang loop unroll(full)")
         for (int j = 0; j < TOPK; ++j) {
-            const uint sel = step(key, head, left);
+            const uint sel = step(key, top_keys, remaining_top_keys);
             sel_p[j] = sel == 0u ? -INFINITY : as_type<float>(((sel >> 16) - 1u) << 16);
             sel_i[j] = sel == 0u ? uint(NE) : (sel & 0xffffu);
         }

@@ -288,6 +288,7 @@ METAL_FUNC void astro_hc_down_and_inject_slice(
 ) {
     constexpr int KS = 4;
     constexpr int SLICE = K / KS;
+    static_assert(SLICE % GS_D == 0 && SLICE % GS_I == 0, "HC stream slice must align to quantization group");
     constexpr int GROUPS_D = K / GS_D;
     constexpr int GROUPS_I = K / GS_I;
     constexpr int ROWS_TG = 8 * RPS;

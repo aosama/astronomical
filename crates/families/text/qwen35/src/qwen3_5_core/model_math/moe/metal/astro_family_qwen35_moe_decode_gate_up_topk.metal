@@ -59,7 +59,7 @@
     const uint simd_gid = simdgroup_index_in_threadgroup;
     const uint simd_lid = thread_index_in_simdgroup;
     constexpr int ROWS = NSG * RPS;
-    constexpr int YW = TOPK * NI + NS + 1;
+    constexpr int YW = TOPK * NI + NS + 4;
     constexpr int SHARED_BLOCKS_ONE_ROW = NS / ROWS;
     constexpr int SHARE_TILE = astro_shared_expert_row_tile(M);
     constexpr int SHARE_ROW_TILES = M / SHARE_TILE;

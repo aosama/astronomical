@@ -8,7 +8,7 @@
 //! (`astro_primitive_sorted_expert_tile_list`); the multiply then runs one
 //! threadgroup per (row tile, 64-column block).
 //!
-//! The kernels read 2-bit, 4-bit, 6-bit, and 8-bit group-64 stacks with bf16
+//! The kernels read 2-bit, 4-bit, 5-bit, 6-bit, and 8-bit group-64 stacks with bf16
 //! scales (including mixed 4/8 and 8/4 gate/up pairs). A stack's width is read
 //! from its own shape, and a width whose kernels were not declared (its probe
 //! did not pass) is refused, so the chunk keeps MLX's route.
