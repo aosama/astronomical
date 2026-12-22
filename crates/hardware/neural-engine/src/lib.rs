@@ -21,6 +21,8 @@
 //!   layers, the embedding lookup and the sampling (issue #2900).
 //! - `mlx_hand_off`: activations into a program's input surface and its output
 //!   surface back into MLX.
+//! - [`process_liveness`]: in-process POSIX PID liveness probing used to clean
+//!   temporary Core ML scratch packages left behind by stopped workers.
 
 pub mod core_ml;
 pub mod decoder_run;
@@ -28,6 +30,7 @@ pub mod documents;
 pub mod graph_interface;
 #[cfg(feature = "mlx-hand-off")]
 pub mod mlx_hand_off;
+pub mod process_liveness;
 pub mod program_shape;
 pub mod weights;
 mod wire;

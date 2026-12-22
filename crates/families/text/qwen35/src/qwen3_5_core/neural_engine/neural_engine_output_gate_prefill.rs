@@ -48,6 +48,7 @@ pub struct NeuralEngineOutputGatePrefill {
     is_paused: Cell<bool>,
     /// Decided before each chunk, together with the MLP programs.
     does_chunk_use_programs: Cell<bool>,
+    set_directory: Option<PathBuf>,
 }
 
 impl std::fmt::Debug for NeuralEngineOutputGatePrefill {
@@ -135,6 +136,10 @@ impl LinearAttentionOutputGateEngine for NeuralEngineOutputGatePrefill {
 
     fn has_failed(&self) -> bool {
         self.has_failed.get()
+    }
+
+    fn program_set_directory(&self) -> Option<&Path> {
+        self.set_directory.as_deref()
     }
 
     #[cfg(feature = "direct-mlx")]
@@ -388,6 +393,10 @@ impl OutputGateProgramPlan {
                 has_failed: Cell::new(false),
                 is_paused: Cell::new(false),
                 does_chunk_use_programs: Cell::new(true),
+                set_directory: self
+                    .astro_neural_engine_program_cache
+                    .as_ref()
+                    .map(|set_cache| set_cache.set_directory().to_path_buf()),
             }));
         layer_program_count
     }

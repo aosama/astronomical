@@ -1,9 +1,17 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use config::{NEURAL_ENGINE_PROGRAM_MANIFEST_FILE_NAME, PathTrash, PathTrashError};
 use ipc_protocol::NeuralEnginePrefillStatus;
 
-use super::{ProgramSettlement, program_settlement_of, status_after_verdict};
+use super::{
+    ProgramSettlement, program_settlement_of, reclaim_settled_not_worthwhile_sets,
+    status_after_verdict,
+};
 use crate::qwen3_5_core::neural_engine::neural_engine_chunk_comparison::{
     ChunkComparisonVerdict, not_worthwhile_reason,
 };
+use crate::qwen3_5_core::neural_engine::neural_engine_program_speed_record::ProgramSpeedRecord;
 
 fn active_status() -> NeuralEnginePrefillStatus {
     NeuralEnginePrefillStatus::Active {
@@ -87,4 +95,63 @@ fn should_report_a_verdict_once() {
 #[test]
 fn should_have_nothing_to_do_before_a_verdict() {
     assert_eq!(program_settlement_of(false, false, None), None);
+}
+
+struct StubTrash {
+    trash_destination: PathBuf,
+}
+
+impl PathTrash for StubTrash {
+    fn is_available(&self) -> bool {
+        true
+    }
+
+    fn move_to_trash(&self, target_path: &Path) -> Result<(), PathTrashError> {
+        let item_name = target_path
+            .file_name()
+            .expect("path has a leaf name")
+            .to_string_lossy();
+        fs::rename(
+            target_path,
+            self.trash_destination.join(format!("trashed-{item_name}")),
+        )
+        .map_err(|_| PathTrashError::Failed)
+    }
+}
+
+#[test]
+fn should_reclaim_mlmodelc_bundles_to_trash_on_not_worthwhile_and_keep_speed_verdict_readable() {
+    let fixture = tempfile::tempdir().expect("tempdir");
+    let mlp_set_dir = fixture.path().join("mlp-v1-960-of-2048");
+    let gate_set_dir = fixture.path().join("output-gate-v2-2048");
+    let trash_dir = fixture.path().join("trash");
+    fs::create_dir_all(mlp_set_dir.join("layer-0.mlmodelc")).expect("mlp layer dir");
+    fs::write(mlp_set_dir.join("layer-0.mlmodelc/weight.bin"), [1_u8; 512]).expect("mlp weights");
+    fs::write(mlp_set_dir.join("layer-0.placement-verified"), "macOS 26.0").expect("placement");
+    fs::write(
+        mlp_set_dir.join(NEURAL_ENGINE_PROGRAM_MANIFEST_FILE_NAME),
+        "{}",
+    )
+    .expect("manifest");
+    fs::create_dir_all(gate_set_dir.join("layer-0.mlmodelc")).expect("gate layer dir");
+    fs::create_dir_all(&trash_dir).expect("trash dir");
+
+    let speed_record = ProgramSpeedRecord::new(&mlp_set_dir, "macOS 26.0; M5 Pro".to_owned());
+    speed_record.record_gain(0.89);
+
+    reclaim_settled_not_worthwhile_sets(
+        Some(&mlp_set_dir),
+        Some(&gate_set_dir),
+        &StubTrash {
+            trash_destination: trash_dir,
+        },
+    );
+
+    assert!(!mlp_set_dir.join("layer-0.mlmodelc").exists());
+    assert!(!mlp_set_dir.join("layer-0.placement-verified").exists());
+    assert!(!gate_set_dir.exists());
+    assert_eq!(
+        speed_record.recorded_verdict(),
+        Some(ChunkComparisonVerdict::NotWorthwhile { gain: 0.89 })
+    );
 }

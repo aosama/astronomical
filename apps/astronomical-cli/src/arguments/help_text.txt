@@ -18,7 +18,7 @@ Usage: astronomical launch [tool]
                                  [--output PATH]
        astronomical speak [TEXT | --file PATH] [--voice NAME] [--speed N] [--model MODEL_ID]
                           [--seed N] [--output PATH]
-       astronomical models list | supported | programs | default [MODEL_ID] | download MODEL_ID
+       astronomical models list | supported | programs [prune [--model MODEL_ID]] | default [MODEL_ID] | download MODEL_ID
        astronomical models convert-atlas MODEL [--output-model-id ORGANIZATION/NAME]
        astronomical status
        astronomical unload
@@ -88,7 +88,8 @@ Commands:
   models list      Models installed on this Mac
   models supported Release catalog: what can be downloaded, with local state
   models programs  Compiled Neural Engine programs on this Mac: where, how large, and
-                   any whose model is no longer installed
+                   any whose model is no longer installed; `prune` moves orphaned sets
+                   (or `--model MODEL_ID`) to the Trash
   models default   Show the effective default model; with MODEL_ID, download it
                    first when this Mac lacks it, then persist it
   models download  Start (or resume) a download and wait, with live progress

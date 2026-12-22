@@ -8,9 +8,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use config::NEURAL_ENGINE_PROGRAM_SPEED_RECORD_FILE_NAME as PROGRAM_SPEED_RECORD_FILE_NAME;
+
 use super::neural_engine_chunk_comparison::ChunkComparisonVerdict;
 
-const PROGRAM_SPEED_RECORD_FILE_NAME: &str = "program-speed.txt";
 const INCOMPLETE_RECORD_FILE_NAME: &str = ".program-speed.txt.incomplete";
 
 /// Where one set's answer lives, kept with the programs so it can be written long after
@@ -27,6 +28,10 @@ impl ProgramSpeedRecord {
             set_directory: set_directory.to_path_buf(),
             measured_for,
         }
+    }
+
+    pub fn set_directory(&self) -> &Path {
+        &self.set_directory
     }
 
     /// The answer on file, or `None` when this Mac must compare the engines again. A gain

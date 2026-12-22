@@ -167,19 +167,11 @@ fn package_owner_process_id(directory_name: &str) -> Option<u32> {
     process_id.parse().ok()
 }
 
-/// Through the `kill` tool because this crate holds no unsafe code. It runs at most
-/// once per directory left in the temporary folder, once per preparation, so its cost
-/// stays far below what it guards against. A failure to ask keeps the package.
+/// Probes whether `process_id` has exited using the in-process POSIX null-signal
+/// check (`kill(pid, 0)` via `rustix`) so worker startup cleans stale scratch
+/// packages without spawning `/bin/kill` subprocesses.
 fn process_has_stopped(process_id: u32) -> bool {
-    let probe_outcome = std::process::Command::new("/bin/kill")
-        .arg("-0")
-        .arg(process_id.to_string())
-        .stderr(std::process::Stdio::null())
-        .status();
-    match probe_outcome {
-        Ok(exit_status) => !exit_status.success(),
-        Err(_) => false,
-    }
+    !neural_engine::process_liveness::is_process_alive(process_id)
 }
 
 /// The daemon stops a worker with SIGKILL, so `Drop` never removes the package it was

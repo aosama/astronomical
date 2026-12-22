@@ -34,6 +34,12 @@ pub trait LinearAttentionOutputGateEngine: Send + std::fmt::Debug {
     /// Whether a program failed, which leaves the gates on the GPU for good.
     fn has_failed(&self) -> bool;
 
+    /// Directory in `astro_neural_engine_program_cache` holding this engine's
+    /// compiled gate programs, when persisted on disk.
+    fn program_set_directory(&self) -> Option<&std::path::Path> {
+        None
+    }
+
     /// Runs every program once, for a measurement of what they hold alone.
     #[cfg(feature = "direct-mlx")]
     fn run_every_program_once(&self) -> Result<(), String>;

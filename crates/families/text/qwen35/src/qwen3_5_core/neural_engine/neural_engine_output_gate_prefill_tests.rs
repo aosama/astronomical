@@ -10,6 +10,7 @@ fn prefill_for_chunk(chunk_token_count: u32) -> NeuralEngineOutputGatePrefill {
         has_failed: Cell::new(false),
         is_paused: Cell::new(false),
         does_chunk_use_programs: Cell::new(true),
+        set_directory: None,
     }
 }
 
