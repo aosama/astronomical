@@ -19,7 +19,7 @@ workspace = true
 
 [features]
 default = []
-direct-mlx = ["text-generation/direct-mlx", "dep:neural-engine", "dep:neural-engine-runtime", "dep:graph-host-step", "graph-host-step/direct-mlx", "dep:runtime-integration", "dep:mlx-bridge", "dep:mlx-c-fork", "dep:astro-expert-cache", "astro-expert-cache/direct-mlx", "jangtq2-qwen35/direct-mlx", "prism-hadamard/direct-mlx", "engine-core/direct-mlx", "model-primitives/direct-mlx", "artifact-validation/direct-mlx"]
+direct-mlx = ["qwen-core/direct-mlx", "text-generation/direct-mlx", "dep:neural-engine", "dep:neural-engine-runtime", "dep:graph-host-step", "graph-host-step/direct-mlx", "dep:runtime-integration", "dep:mlx-bridge", "dep:astro-expert-cache", "astro-expert-cache/direct-mlx", "jangtq2-qwen35/direct-mlx", "prism-hadamard/direct-mlx", "engine-core/direct-mlx", "model-primitives/direct-mlx", "artifact-validation/direct-mlx"]
 
 # The Qwen 3.5 family (issue #2340). One-way edge: nothing here may depend on
 # model-serving or on the decision models above it;
@@ -29,7 +29,6 @@ direct-mlx = ["text-generation/direct-mlx", "dep:neural-engine", "dep:neural-eng
 # are this crate's MetalKernelSource values (issue #2712).
 metal-kernel-declarations = { path = "../../../foundation/metal-kernel-declarations" }
 artifact-validation = { path = "../../../foundation/artifact-validation" }
-chat-protocol = { path = "../../../foundation/chat-protocol" }
 config = { path = "../../../foundation/config" }
 # The astro_expert_cache tables and policy, holding this family's expert page.
 astro-expert-cache = { path = "../../../engine/astro-expert-cache", optional = true }
@@ -40,6 +39,8 @@ expert-record-reader = { path = "../../../engine/expert-record-reader" }
 # token's graph.
 graph-host-step = { path = "../../../engine/graph-host-step", optional = true }
 model-primitives = { path = "../../../engine/model-primitives" }
+# The shared Qwen configuration, artifact, text, and vision foundation (issue #3430).
+qwen-core = { path = "../qwen-core" }
 # The text shell: the generation loop this family plugs its engines into.
 text-generation = { path = "../text-generation" }
 ipc-protocol = { path = "../../../contracts/ipc-protocol" }
@@ -47,23 +48,13 @@ ipc-protocol = { path = "../../../contracts/ipc-protocol" }
 jangtq2-qwen35 = { path = "../../../weight-formats/jangtq2-qwen35" }
 # The PrismML folded ternary Hadamard pack format (issue #3198), consumed one way.
 prism-hadamard = { path = "../../../weight-formats/prism-hadamard" }
-lowercase-hex = { path = "../../../foundation/lowercase-hex" }
 memory-policy = { path = "../../../foundation/memory-policy" }
 neural-engine = { path = "../../../hardware/neural-engine", features = ["mlx-hand-off"], optional = true }
 neural-engine-runtime = { path = "../../../engine/neural-engine-runtime", optional = true }
 runtime-integration = { path = "../../../hardware/runtime-integration", features = ["mlx"], optional = true }
 mlx-bridge = { workspace = true, optional = true }
-mlx-c-fork = { path = "../../../hardware/mlx-c-fork", optional = true }
-base64.workspace = true
-fancy-regex.workspace = true
-image.workspace = true
-libc.workspace = true
-safetensors.workspace = true
-serde.workspace = true
 serde_json.workspace = true
-sha2.workspace = true
 thiserror.workspace = true
-tokenizers.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 
@@ -72,6 +63,7 @@ tracing.workspace = true
 metal-kernel-declarations = { path = "../../../foundation/metal-kernel-declarations" }
 
 [dev-dependencies]
+qwen-core = { path = "../qwen-core", features = ["test-support"] }
 ipc-protocol = { path = "../../../contracts/ipc-protocol", features = ["test-support"] }
 text-generation = { path = "../text-generation", features = ["test-support"] }
 model-primitives = { path = "../../../engine/model-primitives", features = ["test-support"] }

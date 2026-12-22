@@ -5,5 +5,5 @@
 
 pub mod astro_ssd_prompt_cache_visual_identity;
 pub mod execution_core;
-pub mod serving_artifact;
+pub use qwen_core::artifacts::serving_artifact;
 pub mod session_visual_embeddings;
