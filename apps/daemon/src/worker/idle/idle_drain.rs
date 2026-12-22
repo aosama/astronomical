@@ -13,7 +13,7 @@ use crate::worker::astro_ssd_prompt_cache_clear;
 use crate::worker::loop_types::ActiveWorkerRequest;
 use crate::worker::loop_types::WorkerLoopState;
 
-pub(super) async fn drain_pending_idle_work(
+pub(in crate::worker) async fn drain_pending_idle_work(
     worker_loop_state: &mut WorkerLoopState<'_>,
     pending_astro_ssd_prompt_cache_clear: &mut Option<crate::PendingAstroSsdPromptCacheClear>,
     active_generation_permits: &Arc<Semaphore>,
@@ -42,7 +42,7 @@ async fn wait_for_image_execution_deadline(active_request: &Option<ActiveWorkerR
 
 /// Waits until an image or speech request's earliest deadline (execution or
 /// progress stall); never resolves for any other request.
-pub(super) async fn wait_for_stepped_request_deadline(
+pub(in crate::worker) async fn wait_for_stepped_request_deadline(
     active_request: &Option<ActiveWorkerRequest>,
 ) {
     if matches!(active_request, Some(ActiveWorkerRequest::Speech(_))) {
@@ -73,7 +73,7 @@ async fn wait_for_speech_execution_deadline(active_request: &Option<ActiveWorker
 /// Waits until the execution deadline of a request governed by a whole-request
 /// deadline (embeddings, decisions, or transcription); never resolves for any
 /// other request.
-pub(super) async fn wait_for_single_shot_execution_deadline(
+pub(in crate::worker) async fn wait_for_single_shot_execution_deadline(
     active_request: &Option<ActiveWorkerRequest>,
 ) {
     let execution_deadline = match active_request {

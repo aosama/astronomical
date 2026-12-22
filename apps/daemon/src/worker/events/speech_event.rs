@@ -22,7 +22,7 @@ use crate::{SpeechExecutionError, SpeechOutput, WorkerControlError, WorkerHealth
 pub(crate) const AUDIO_TOO_LONG_REASON: &str =
     "the audio is longer than one request may return; send the text in shorter parts";
 
-pub(super) fn handle_worker_speech_event(
+pub(in crate::worker) fn handle_worker_speech_event(
     worker_event: WorkerEvent,
     health_snapshot: &Arc<RwLock<WorkerHealthSnapshot>>,
     active_worker_request: &mut Option<ActiveWorkerRequest>,

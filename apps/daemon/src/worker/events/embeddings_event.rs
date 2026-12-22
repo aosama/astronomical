@@ -10,7 +10,7 @@ use crate::{
     worker::single_shot_event::complete_single_shot_request_health,
 };
 
-pub(super) fn handle_worker_embeddings_event(
+pub(in crate::worker) fn handle_worker_embeddings_event(
     worker_event: WorkerEvent,
     health_snapshot: &Arc<RwLock<WorkerHealthSnapshot>>,
     active_worker_request: &mut Option<ActiveWorkerRequest>,

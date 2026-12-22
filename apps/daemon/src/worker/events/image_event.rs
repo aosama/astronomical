@@ -17,7 +17,7 @@ use crate::{
     worker::single_shot_event::publish_non_expert_finalized_memory_snapshot,
 };
 
-pub(super) fn handle_worker_image_event(
+pub(in crate::worker) fn handle_worker_image_event(
     worker_event: WorkerEvent,
     health_snapshot: &Arc<RwLock<WorkerHealthSnapshot>>,
     active_worker_request: &mut Option<ActiveWorkerRequest>,
@@ -343,7 +343,7 @@ fn duration_millis(duration: std::time::Duration) -> u64 {
     duration.as_millis().try_into().unwrap_or(u64::MAX)
 }
 
-pub(super) fn publish_image_finalized_memory_snapshot(
+pub(in crate::worker) fn publish_image_finalized_memory_snapshot(
     health_snapshot: &Arc<RwLock<WorkerHealthSnapshot>>,
     mlx_memory_snapshot: Option<WorkerMlxMemorySnapshot>,
 ) -> Result<(), WorkerControlError> {

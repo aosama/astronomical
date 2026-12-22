@@ -30,7 +30,7 @@ use crate::{
 /// Applies the events of one chat generation's lifecycle: its finalization,
 /// its progress, its completion and its failure. The main dispatch match
 /// routes only these events here.
-pub(super) fn dispatch_chat_generation_event(
+pub(in crate::worker) fn dispatch_chat_generation_event(
     chat_generation_event: WorkerEvent,
     health_snapshot: &Arc<RwLock<WorkerHealthSnapshot>>,
     active_request: &mut Option<ActiveWorkerRequest>,

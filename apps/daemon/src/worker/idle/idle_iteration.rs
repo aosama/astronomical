@@ -12,7 +12,7 @@ use crate::worker::idle_model_unload::{
 use crate::worker::loop_types::{WorkerLoopRuntime, worker_loop_state};
 
 /// What decides whether the idle control tick has anything to do.
-pub(super) struct IdleControlTickConditions {
+pub(in crate::worker) struct IdleControlTickConditions {
     pub is_worker_running: bool,
     pub is_ready: bool,
     pub is_serving_a_request: bool,
@@ -24,7 +24,7 @@ impl IdleControlTickConditions {
     /// The tick runs only on a running, ready worker that serves no request,
     /// and only while a model is loaded or an `astro_ssd_prompt_cache` clear
     /// is pending.
-    pub(super) fn are_met(&self) -> bool {
+    pub(in crate::worker) fn are_met(&self) -> bool {
         self.is_worker_running
             && self.is_ready
             && !self.is_serving_a_request
@@ -33,7 +33,7 @@ impl IdleControlTickConditions {
 }
 
 /// Reads the loop's idle control tick conditions from its carried state.
-pub(super) fn idle_control_tick_conditions(
+pub(in crate::worker) fn idle_control_tick_conditions(
     runtime: &WorkerLoopRuntime,
     is_worker_running: bool,
     has_loaded_model: bool,
@@ -51,7 +51,7 @@ pub(super) fn idle_control_tick_conditions(
 
 /// Applies a pending `astro_ssd_prompt_cache` clear, when no generation is
 /// active, before the loop waits for its next event.
-pub(super) async fn drain_idle_work_before_waiting(runtime: &mut WorkerLoopRuntime) {
+pub(in crate::worker) async fn drain_idle_work_before_waiting(runtime: &mut WorkerLoopRuntime) {
     let mut worker_loop_state = worker_loop_state!(runtime);
     drain_pending_idle_work(
         &mut worker_loop_state,
@@ -64,7 +64,10 @@ pub(super) async fn drain_idle_work_before_waiting(runtime: &mut WorkerLoopRunti
 
 /// Requests the idle MLX memory telemetry and unloads the loaded model once
 /// the configured idle span has passed.
-pub(super) async fn run_idle_control_tick(runtime: &mut WorkerLoopRuntime, has_loaded_model: bool) {
+pub(in crate::worker) async fn run_idle_control_tick(
+    runtime: &mut WorkerLoopRuntime,
+    has_loaded_model: bool,
+) {
     sample_idle_mlx_memory_telemetry(runtime, has_loaded_model).await;
     if should_unload_idle_model(runtime, has_loaded_model, tokio::time::Instant::now()) {
         let _empty_worker_is_ready = unload_loaded_model(runtime, ModelUnloadCause::IdleSpan).await;

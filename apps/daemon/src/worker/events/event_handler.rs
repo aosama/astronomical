@@ -181,7 +181,7 @@ pub(in crate::worker) fn try_apply_health_publication_event(
 /// shares `try_apply_health_publication_event`, and recovery/candidate startup
 /// handshakes share `is_health_publication_event`, so every loop enforces the
 /// same health-publication allowlist.
-pub(super) fn handle_worker_event(
+pub(in crate::worker) fn handle_worker_event(
     worker_event: WorkerEvent,
     health_snapshot: &Arc<RwLock<WorkerHealthSnapshot>>,
     is_ready: &mut bool,
@@ -493,7 +493,7 @@ fn outside_its_wait_violation(waited_for_event: &WorkerEvent) -> WorkerControlEr
 /// The protocol violation for a model-swap acknowledgement or failure that
 /// arrives outside model-swap wait. Pure so the per-variant message is
 /// unit-testable.
-pub(super) fn outside_model_swap_wait_violation(
+pub(in crate::worker) fn outside_model_swap_wait_violation(
     swap_wait_event: &WorkerEvent,
 ) -> WorkerControlError {
     let description = match swap_wait_event {
@@ -506,7 +506,7 @@ pub(super) fn outside_model_swap_wait_violation(
 
 /// The protocol violation for an `astro_ssd_prompt_cache` clear acknowledgement outside
 /// an `astro_ssd_prompt_cache` clear wait.
-pub(super) fn outside_astro_ssd_prompt_cache_clear_wait_violation(
+pub(in crate::worker) fn outside_astro_ssd_prompt_cache_clear_wait_violation(
     astro_ssd_prompt_cache_cleared_event: &WorkerEvent,
 ) -> WorkerControlError {
     let _ = astro_ssd_prompt_cache_cleared_event;
@@ -515,6 +515,6 @@ pub(super) fn outside_astro_ssd_prompt_cache_clear_wait_violation(
     )
 }
 
-pub(super) fn protocol_violation(description: &'static str) -> WorkerControlError {
+pub(in crate::worker) fn protocol_violation(description: &'static str) -> WorkerControlError {
     WorkerControlError::WorkerProtocolViolation { description }
 }

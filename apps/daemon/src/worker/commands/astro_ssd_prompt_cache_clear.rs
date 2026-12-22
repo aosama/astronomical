@@ -19,9 +19,10 @@ pub enum AstroSsdPromptCacheClearOutcome {
     Queued,
 }
 
-pub(super) const ASTRO_SSD_PROMPT_CACHE_CLEAR_TIMEOUT: Duration = Duration::from_secs(60);
+pub(in crate::worker) const ASTRO_SSD_PROMPT_CACHE_CLEAR_TIMEOUT: Duration =
+    Duration::from_secs(60);
 
-pub(super) async fn apply_astro_ssd_prompt_cache_clear(
+pub(in crate::worker) async fn apply_astro_ssd_prompt_cache_clear(
     worker_loop_state: &mut WorkerLoopState<'_>,
     model_id: Option<String>,
     astro_ssd_prompt_cache_clear_timeout: Duration,
@@ -84,7 +85,7 @@ pub(super) async fn apply_astro_ssd_prompt_cache_clear(
 }
 
 /// Applies the newest queued clear only after active and queued generations drain.
-pub(super) async fn apply_pending_astro_ssd_prompt_cache_clear_if_idle(
+pub(in crate::worker) async fn apply_pending_astro_ssd_prompt_cache_clear_if_idle(
     pending_astro_ssd_prompt_cache_clear: &mut Option<PendingAstroSsdPromptCacheClear>,
     worker_loop_state: &mut WorkerLoopState<'_>,
     active_generation_permits: &Semaphore,
@@ -113,7 +114,7 @@ pub(super) async fn apply_pending_astro_ssd_prompt_cache_clear_if_idle(
 }
 
 /// Queues a busy clear or applies it synchronously while the worker is idle.
-pub(super) async fn handle_astro_ssd_prompt_cache_clear_command(
+pub(in crate::worker) async fn handle_astro_ssd_prompt_cache_clear_command(
     model_id: Option<String>,
     clear_sender: oneshot::Sender<Result<AstroSsdPromptCacheClearOutcome, WorkerControlError>>,
     pending_astro_ssd_prompt_cache_clear: &mut Option<PendingAstroSsdPromptCacheClear>,
@@ -143,7 +144,7 @@ pub(super) async fn handle_astro_ssd_prompt_cache_clear_command(
     let _send_outcome = clear_sender.send(clear_outcome);
 }
 
-pub(super) fn generation_control_is_idle(
+pub(in crate::worker) fn generation_control_is_idle(
     active_generation: &Option<ActiveWorkerRequest>,
     active_generation_permits: &Semaphore,
     generation_queue_permits: &Semaphore,
