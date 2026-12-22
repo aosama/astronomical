@@ -12,9 +12,9 @@
 //! (`qwen3_5_core::draft_tree_decode`), keeping the chain its own choices
 //! follow. Every emitted token is one the target chose itself.
 //!
-//! A reply stays in rounds only while they decide enough tokens to pay
-//! for themselves (`draft_round_payoff`); below that it goes on plain and
-//! only its count of plain tokens is kept.
+//! A reply stays in rounds while they decide enough tokens to pay for
+//! themselves (`draft_round_payoff`); below that it cools down on plain tokens
+//! (`64 -> 128 -> 256` steps) and re-probes DFlash2 once the cooldown ends.
 //!
 //! A reply drafts only when the drafter has rows to read. The taps are
 //! captured while the prompt is read; a prompt restored whole from the
@@ -32,7 +32,6 @@ use crate::qwen3_5_core::draft_tree_decode::draft_tree_round::{
     DraftRoundPolicyInput, DraftSession, DraftTreeRoundRequest, capture_tap_layer_ids,
     run_draft_tree_round,
 };
-use crate::qwen3_5_core::draft_tree_decode::draft_tree_size::query_heads_per_key_value_head;
 use crate::qwen3_5_core::draft_tree_decode::engine_draft_runtime::Qwen3_5SpeculativeDraftRuntime;
 use crate::qwen3_5_core::draft_tree_decode::speculation_session_admission::verification_token_choice_for_strategy;
 use crate::qwen3_5_text::model::Qwen3_5Model;
@@ -42,7 +41,8 @@ use crate::qwen3_5_text::inference_execution::context_copy_proposer::ContextCopy
 use crate::qwen3_5_text::inference_execution::draft_policy_runtime::{
     available_speculative_headroom_bytes, build_sequential_logit_constraints,
     candidate_verify_widths_for_model, ensure_model_draft_policy,
-    observe_context_copy_round_in_policy, propose_headroom_capped_context_copy,
+    maximum_copied_nodes_for_tree_target, observe_completed_draft_tree_round,
+    planned_verify_rows_for_round, propose_headroom_capped_context_copy,
 };
 use crate::qwen3_5_text::inference_execution::draft_round_payoff::{
     DraftRoundPayoff, NextReplyStep,
@@ -70,11 +70,14 @@ pub(in crate::qwen3_5_text) struct DraftTreeReplyDrafting {
     payoff: DraftRoundPayoff,
     /// Reply tokens the last forward decided, for the payoff's count.
     tokens_decided_by_the_last_step: u32,
+    /// Measured execution duration of the last completed draft round (`draft +
+    /// verify + pick + keep`), avoiding queue-drain noise in `DraftRoundCosts`.
+    last_round_elapsed: Option<std::time::Duration>,
     /// Zero-GPU indexed suffix + lazy JSON/diff shadow copier that skips
     /// DFlash drafter passes during verbatim, JSON-escaped, or diff copies.
-    context_copy: ContextCopyProposer,
+    pub(super) context_copy: ContextCopyProposer,
     /// Adaptive `8 <-> 16` drafter block controller for dense targets (#3173).
-    dense_block_widener: DenseBlockWidener,
+    pub(super) dense_block_widener: DenseBlockWidener,
     has_indexed_first_reply_token: bool,
 }
 
@@ -89,12 +92,12 @@ impl DraftTreeReplyDrafting {
         self.emission_queue.len()
     }
 
-    /// True while DFlash2 temporarily stepped aside to time one plain target
-    /// token for `DraftRoundCosts`. Callers must let the plain 1-token step
-    /// run rather than falling through to MTP (which would both hijack the
-    /// reply and poison `plain_token_milliseconds` with a queued-token pop).
-    pub(in crate::qwen3_5_text::inference_execution) fn is_timing_plain_tokens(&self) -> bool {
-        self.payoff.is_timing_plain_tokens()
+    /// True while DFlash2 stepped aside for plain-token timing or a bounded
+    /// plain-decode cooldown. Callers must let the plain 1-token step run
+    /// rather than falling through to MTP (which would both hijack the reply
+    /// and poison `plain_token_milliseconds` with a queued-token pop).
+    pub(in crate::qwen3_5_text::inference_execution) fn is_paused_for_plain_tokens(&self) -> bool {
+        self.payoff.has_stopped_rounds()
     }
 }
 
@@ -116,29 +119,32 @@ fn request_drafter_taps(model: &Qwen3_5Model, draft_runtime: &Qwen3_5Speculative
     model.begin_draft_tap_capture(&capture_tap_layer_ids, row_limit);
 }
 
-fn is_timing_plain_tokens(active_request: &Qwen3_5EngineRequest) -> bool {
+fn should_capture_plain_token_taps(active_request: &Qwen3_5EngineRequest) -> bool {
     match active_request.engine_extension.draft_tree_drafting.as_ref() {
-        Some(drafting) => drafting.payoff.is_timing_plain_tokens(),
+        Some(drafting) => drafting.payoff.should_capture_plain_token_taps(),
         None => false,
     }
 }
 
-/// Once a reply writes plain tokens for good, no later round will read the
-/// drafter's rows, so its session is replaced by a fresh one. A reply that
-/// only times a plain token keeps its rows, since its rounds resume.
-fn release_drafter_rows_if_plain_tokens_are_for_good(
-    model: &Qwen3_5Model,
-    drafting: &mut DraftTreeReplyDrafting,
-    keyed_seed: u64,
-) {
-    if !drafting.payoff.writes_plain_tokens_for_good() {
+/// Logs entering a plain-decode cooldown and drops drafter context slabs on
+/// longer cooldowns (`> COOLDOWN_TAP_WARMUP_TOKENS`) while preserving the
+/// dynamic shortlist so vocabulary memory survives when drafting resumes.
+fn handle_entered_plain_cooldown(model: &Qwen3_5Model, drafting: &mut DraftTreeReplyDrafting) {
+    if !drafting.payoff.is_cooling_down() {
         return;
     }
     tracing::info!(
         break_even_tokens_a_round = ?model.reply_measurement.draft_round_costs.break_even_tokens_a_round(),
-        "the reply's draft rounds decided too few tokens to pay; it goes on plain"
+        "the reply's draft rounds decided too few tokens to pay; cooling down on plain tokens before re-probing"
     );
-    drafting.session = DraftSession::new(keyed_seed);
+    if drafting
+        .payoff
+        .should_release_drafter_context_for_cooldown()
+    {
+        drafting
+            .session
+            .clear_pending_and_context_preserving_shortlist();
+    }
 }
 
 impl Qwen3_5EngineState {
@@ -192,6 +198,7 @@ impl Qwen3_5EngineState {
                 emission_queue: VecDeque::new(),
                 payoff: DraftRoundPayoff::default(),
                 tokens_decided_by_the_last_step: 0,
+                last_round_elapsed: None,
                 context_copy,
                 dense_block_widener: DenseBlockWidener::new(),
                 has_indexed_first_reply_token: false,
@@ -219,14 +226,14 @@ impl Qwen3_5EngineState {
         self.hand_captured_taps_to_the_drafter(active_request);
     }
 
-    /// Before a plain token of a reply whose rounds are being timed: asks
-    /// its forward for the drafter's taps, so the rounds resume with a row
-    /// for every token. Plain tokens of a reply that is not timing keep none.
-    pub(in crate::qwen3_5_text::inference_execution) fn begin_taps_for_a_timing_plain_token(
+    /// Before a plain token of a reply whose rounds are paused (timing a plain
+    /// token or warming up taps before resuming after cooldown): asks its
+    /// forward for the drafter's taps so resuming rounds see contiguous rows.
+    pub(in crate::qwen3_5_text::inference_execution) fn begin_taps_for_a_paused_plain_token(
         &self,
         active_request: &Qwen3_5EngineRequest,
     ) {
-        if !is_timing_plain_tokens(active_request) {
+        if !should_capture_plain_token_taps(active_request) {
             return;
         }
         let Ok(model) = self.core.loaded_model() else {
@@ -238,13 +245,25 @@ impl Qwen3_5EngineState {
         request_drafter_taps(model, draft_runtime);
     }
 
-    /// After a timing plain token's forward: hands the tap row it kept to
-    /// the drafter, so the rounds that resume see every token's row.
-    pub(in crate::qwen3_5_text::inference_execution) fn hand_taps_of_a_timing_plain_token_to_the_drafter(
+    /// After a plain token while drafting is paused: keeps `context_copy` and
+    /// `dynamic_shortlist` current with the committed token and hands any
+    /// captured tap row to the drafter so resuming rounds stay aligned.
+    pub(in crate::qwen3_5_text::inference_execution) fn hand_taps_of_a_paused_plain_token_to_the_drafter(
         &self,
         active_request: &mut Qwen3_5EngineRequest,
+        committed_token_id: u32,
     ) {
-        if !is_timing_plain_tokens(active_request) {
+        if let Some(drafting) = active_request.engine_extension.draft_tree_drafting.as_mut()
+            && drafting.payoff.has_stopped_rounds()
+        {
+            drafting
+                .context_copy
+                .extend_committed(&[committed_token_id]);
+            drafting
+                .session
+                .note_committed_tokens(&[committed_token_id]);
+        }
+        if !should_capture_plain_token_taps(active_request) {
             return;
         }
         self.hand_captured_taps_to_the_drafter(active_request);
@@ -320,6 +339,23 @@ impl Qwen3_5EngineState {
         }
         match self.next_step_of_the_reply(active_request)? {
             Some(NextReplyStep::Round) => {
+                // Re-check admission when resuming from a plain pause so a
+                // forced thinking transition or missing tap window falls back
+                // cleanly instead of launching an unadmitted tree round.
+                let has_taps_after_settle = active_request
+                    .engine_extension
+                    .draft_tree_drafting
+                    .as_ref()
+                    .is_some_and(|drafting| drafting.session.has_pending_tap_rows());
+                if !self.draft_tree_step_is_admitted(
+                    active_request,
+                    forced_thinking_transition_token_id,
+                    has_taps_after_settle,
+                ) {
+                    return self
+                        .leave_draft_tree_drafting(active_request)
+                        .map(|()| None);
+                }
                 let Some(bonus_token_id) = next_token_to_run(active_request)? else {
                     return Ok(None);
                 };
@@ -355,10 +391,10 @@ impl Qwen3_5EngineState {
 
     /// What the reply's next forward should be, once it has a token to
     /// run; the payoff's count closes the step before it here. When rounds
-    /// stop, the token no forward has run becomes the plain step's pending
-    /// token. A reply that writes plain tokens for good also releases the
-    /// drafter's rows; one that only times a plain token keeps them, since
-    /// its rounds resume with the taps its plain tokens keep.
+    /// pause (for plain-token timing or a bounded cooldown), the token no
+    /// forward has run becomes the plain step's pending token. Longer
+    /// cooldowns release drafter KV slabs while preserving `dynamic_shortlist`
+    /// and re-capture trailing warmup taps before rounds resume.
     fn next_step_of_the_reply(
         &self,
         active_request: &mut Qwen3_5EngineRequest,
@@ -372,22 +408,23 @@ impl Qwen3_5EngineState {
             return Ok(None);
         }
         let closed_step_was_plain = drafting.payoff.has_stopped_rounds();
-        let tokens_decided_by_the_last_step = if closed_step_was_plain {
-            1
+        let (tokens_decided_by_the_last_step, measured_step_elapsed) = if closed_step_was_plain {
+            drafting.last_round_elapsed = None;
+            (1, None)
         } else {
-            std::mem::take(&mut drafting.tokens_decided_by_the_last_step)
+            (
+                std::mem::take(&mut drafting.tokens_decided_by_the_last_step),
+                drafting.last_round_elapsed.take(),
+            )
         };
         let next_reply_step = drafting.payoff.next_step(
             std::time::Instant::now(),
             tokens_decided_by_the_last_step,
+            measured_step_elapsed,
             &model.reply_measurement.draft_round_costs,
         );
         if next_reply_step == NextReplyStep::PlainToken && !closed_step_was_plain {
-            release_drafter_rows_if_plain_tokens_are_for_good(
-                model,
-                drafting,
-                target_token_choice_for(&active_request.sampling_strategy).keyed_seed,
-            );
+            handle_entered_plain_cooldown(model, drafting);
             if let Some(unrun_token_id) = drafting.emission_queue.pop_front() {
                 active_request.pending_generated_token =
                     Some(pending_token_array(model, unrun_token_id)?);
@@ -475,6 +512,7 @@ impl Qwen3_5EngineState {
             .emission_queue
             .extend(decided_token_ids.iter().copied());
         drafting.tokens_decided_by_the_last_step = decided_token_ids.len() as u32;
+        drafting.last_round_elapsed = Some(round_outcome.stages.total_elapsed());
         active_request.engine_extension.draft_tree_drafting = Some(drafting);
         record_drafted_round(
             active_request,
@@ -564,97 +602,14 @@ fn execute_draft_tree_or_copied_round(
     let round_outcome = round_outcome?;
     observe_completed_draft_tree_round(
         model,
-        drafting,
+        &mut drafting.context_copy,
+        &mut drafting.dense_block_widener,
         &round_outcome,
         round_started_at.elapsed().as_secs_f64() * 1_000.0,
         used_copied_chain,
         copy_match_length,
     );
     Ok(round_outcome)
-}
-
-fn planned_verify_rows_for_round(
-    model: &crate::qwen3_5_text::model::Qwen3_5Model,
-    draft_runtime: &crate::qwen3_5_core::draft_tree_decode::engine_draft_runtime::Qwen3_5SpeculativeDraftRuntime,
-    used_copied_chain: bool,
-    copied_len: usize,
-    dense_block_row_limit: Option<usize>,
-    available_headroom_bytes: u64,
-    marginal_bytes_per_extra_row: u64,
-) -> usize {
-    let base_rows = if used_copied_chain {
-        copied_len + 1
-    } else {
-        let budget_rows = draft_runtime.tree_options.node_budget + 1;
-        dense_block_row_limit.map_or(budget_rows, |limit| budget_rows.min(limit))
-    };
-    let policy_cap = model
-        .reply_measurement
-        .draft_policy
-        .borrow()
-        .as_ref()
-        .map_or(base_rows, |policy| {
-            policy.headroom_capped_max_rows(available_headroom_bytes, marginal_bytes_per_extra_row)
-        });
-    base_rows.min(policy_cap).max(1)
-}
-
-fn observe_completed_draft_tree_round(
-    model: &crate::qwen3_5_text::model::Qwen3_5Model,
-    drafting: &mut DraftTreeReplyDrafting,
-    round_outcome: &crate::qwen3_5_core::draft_tree_decode::draft_tree_round::DraftTreeRoundOutcome,
-    round_elapsed_ms: f64,
-    used_copied_chain: bool,
-    copy_match_length: Option<usize>,
-) {
-    if used_copied_chain {
-        observe_context_copy_round_in_policy(
-            model,
-            &mut drafting.context_copy,
-            copy_match_length,
-            round_outcome.drafted_token_count,
-            round_outcome.accepted_proposal_count,
-        );
-        return;
-    }
-    if model.config.expert_count() == 0 {
-        let kept_rows = round_outcome.accepted_proposal_count + 1;
-        drafting
-            .dense_block_widener
-            .observe_round(kept_rows, round_outcome.verified_row_count);
-    }
-    if let Some(policy) = model.reply_measurement.draft_policy.borrow_mut().as_mut() {
-        if round_outcome.verified_row_count <= 1 {
-            // Exclude drafter latency from the T=1 plain decode scale.
-            let verify_only_ms = round_outcome.stages.verify.elapsed.as_secs_f64() * 1_000.0;
-            policy.observe_latency(1, verify_only_ms);
-        } else {
-            policy.observe_round(
-                round_outcome.verified_row_count,
-                round_elapsed_ms,
-                &round_outcome.step_confidences,
-                round_outcome.accepted_proposal_count,
-            );
-        }
-        if let Some(baseline_ms) = policy.baseline_step_ms() {
-            model
-                .reply_measurement
-                .draft_round_costs
-                .refine_warmup_plain_token_seconds(baseline_ms / 1_000.0);
-        }
-    }
-}
-
-/// Maximum linear copied nodes that still fit the row-exact tree attention
-/// kernel tile budget (`row_count * query_group <= 128`, capped at 16 rows).
-fn maximum_copied_nodes_for_tree_target(model: &crate::qwen3_5_text::model::Qwen3_5Model) -> usize {
-    let query_group = query_heads_per_key_value_head(
-        model.config.query_head_count(),
-        model.config.key_value_head_count(),
-    )
-    .max(1) as usize;
-    let maximum_rows = (128 / query_group).min(16);
-    maximum_rows.saturating_sub(1)
 }
 
 /// The token the next round starts from: the queue's last, or the one the

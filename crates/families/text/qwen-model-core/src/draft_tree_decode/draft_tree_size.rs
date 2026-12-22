@@ -22,7 +22,7 @@
 //!   Flash-Next / Qwen 4 100% on the fast `is_linear_chain` `sparse_block_sdpa`
 //!   and `NQ = 1..=8` sparse indexer kernels at all context lengths (#3173,
 //!   #3175). `DraftPolicy` then dynamically selects the throughput-maximizing
-//!   verify width `T*` from discrete buckets (`&[1, 4, 6, 8]`) bounded by
+//!   verify width `T*` from discrete buckets (`&[1, 2, 4, 6, 8]`) bounded by
 //!   calibrated acceptance, factored latency `s * b(T)`, and `MemoryLedger`
 //!   headroom.
 
@@ -30,7 +30,7 @@ use engine_core::speculative_decoding::dflash_drafter::DraftTreeOptions;
 
 /// Maximum linear proposals past the anchor for a sparse mixture-of-experts
 /// target: an 8-row causal-chain verify ceiling (`anchor + 7 proposals`),
-/// dynamically pruned per round by `DraftPolicy` (`&[1, 4, 6, 8]`).
+/// dynamically pruned per round by `DraftPolicy` (`&[1, 2, 4, 6, 8]`).
 pub const MIXTURE_OF_EXPERTS_NODE_BUDGET: usize = 7;
 
 /// Linear causal-chain branching factor for sparse mixture-of-experts targets.

@@ -13,6 +13,18 @@ use std::time::Duration;
 /// The weight of one new step in a smoothed cost: a cost settles over
 /// about ten steps and follows a change in a few dozen.
 const NEW_STEP_WEIGHT: f64 = 0.1;
+/// Caps upward latency spikes (OS preemption, slab growth, GPU contention)
+/// relative to the current smoothed cost so a single transient stall cannot
+/// poison `break_even_tokens_a_round` and trigger false lockouts (#3441).
+const MAXIMUM_UPWARD_STEP_RATIO: f64 = 1.5;
+/// When a steady-state step runs under half the current smoothed cost (for
+/// example after a cold initial sample), heal downward faster than 0.1.
+const FAST_DOWNWARD_RECOVERY_RATIO: f64 = 0.5;
+const FAST_DOWNWARD_RECOVERY_WEIGHT: f64 = 0.5;
+/// Draft rounds before a previously timed plain-token cost is considered stale
+/// (context growth slows real plain decode, so comparing live rounds against a
+/// short-context plain baseline inflates break-even if never refreshed).
+const PLAIN_TOKEN_STALE_ROUND_COUNT: u32 = 256;
 
 /// How far above the most tokens a round has kept the break-even may sit
 /// before rounds are not tried: counts of sixteen rounds vary by about a
@@ -38,6 +50,8 @@ pub struct DraftRoundCosts {
     plain_token_seconds: Cell<Option<f64>>,
     plain_token_sample_count: Cell<u32>,
     round_seconds: Cell<Option<f64>>,
+    reset_round_seconds_on_next_observation: Cell<bool>,
+    rounds_since_plain_token_timed: Cell<u32>,
     most_tokens_a_round: Cell<Option<f64>>,
     tokens_a_round_sample_count: Cell<u32>,
     replies_since_rounds_were_tried: Cell<u32>,
@@ -49,7 +63,21 @@ impl DraftRoundCosts {
         if !elapsed.is_zero() {
             self.plain_token_sample_count
                 .set(self.plain_token_sample_count.get().saturating_add(1));
+            self.rounds_since_plain_token_timed.set(0);
         }
+    }
+
+    /// Number of directly timed non-zero plain-token steps recorded so far.
+    #[must_use]
+    pub fn plain_token_sample_count(&self) -> u32 {
+        self.plain_token_sample_count.get()
+    }
+
+    /// True when drafting has run long enough since the last directly timed
+    /// plain token that context growth may have shifted true plain-token cost.
+    #[must_use]
+    pub fn plain_token_timing_is_stale(&self) -> bool {
+        self.rounds_since_plain_token_timed.get() >= PLAIN_TOKEN_STALE_ROUND_COUNT
     }
 
     /// Seeds the plain-token baseline from a load/warmup measurement so the
@@ -80,7 +108,15 @@ impl DraftRoundCosts {
     }
 
     pub fn record_round(&self, elapsed: Duration) {
-        record(&self.round_seconds, elapsed);
+        if !elapsed.is_zero() && self.reset_round_seconds_on_next_observation.replace(false) {
+            self.round_seconds.set(Some(elapsed.as_secs_f64()));
+        } else {
+            record(&self.round_seconds, elapsed);
+        }
+        if !elapsed.is_zero() {
+            self.rounds_since_plain_token_timed
+                .set(self.rounds_since_plain_token_timed.get().saturating_add(1));
+        }
     }
 
     /// Records what one count of rounds decided, a round.
@@ -127,6 +163,13 @@ impl DraftRoundCosts {
             tries_again,
             "draft rounds have not paid on this model as it serves now"
         );
+        if tries_again {
+            // Re-seed round latency on the retry reply's first real round so it
+            // measures current hardware speed cleanly instead of blending into
+            // stale pre-lockout residue, without breaking retry cadence if the
+            // retry reply ends before running a round (#3441).
+            self.reset_round_seconds_on_next_observation.set(true);
+        }
         tries_again
     }
 
@@ -148,6 +191,8 @@ impl DraftRoundCosts {
         self.plain_token_seconds.set(None);
         self.plain_token_sample_count.set(0);
         self.round_seconds.set(None);
+        self.reset_round_seconds_on_next_observation.set(false);
+        self.rounds_since_plain_token_timed.set(0);
         self.most_tokens_a_round.set(None);
         self.tokens_a_round_sample_count.set(0);
         self.replies_since_rounds_were_tried.set(0);
@@ -169,6 +214,15 @@ fn seconds_as_milliseconds(seconds: f64) -> f64 {
 fn record(smoothed_seconds: &Cell<Option<f64>>, elapsed: Duration) {
     let step_seconds = elapsed.as_secs_f64();
     smoothed_seconds.set(Some(match smoothed_seconds.get() {
+        Some(earlier_seconds) if earlier_seconds > 0.0 && step_seconds > 0.0 => {
+            let bounded_seconds = step_seconds.min(earlier_seconds * MAXIMUM_UPWARD_STEP_RATIO);
+            let weight = if bounded_seconds < earlier_seconds * FAST_DOWNWARD_RECOVERY_RATIO {
+                FAST_DOWNWARD_RECOVERY_WEIGHT
+            } else {
+                NEW_STEP_WEIGHT
+            };
+            earlier_seconds + weight * (bounded_seconds - earlier_seconds)
+        }
         Some(earlier_seconds) => {
             earlier_seconds + NEW_STEP_WEIGHT * (step_seconds - earlier_seconds)
         }

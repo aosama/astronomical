@@ -56,15 +56,15 @@ impl TextDecodeStepHooks for Qwen3_5EngineState {
         )? {
             return Ok(Some(drafted_advance));
         }
-        // When DFlash2 stepped aside only to time a plain token for
-        // `DraftRoundCosts`, do not hand the step to the MTP head — let the
-        // plain 1-token forward run so DFlash2 measures an honest baseline and
-        // resumes on the next step.
+        // When DFlash2 stepped aside to time a plain token or cool down on
+        // plain decode, do not hand the step to the MTP head — let the plain
+        // 1-token forward run so DFlash2 measures an honest baseline and
+        // resumes cleanly when the pause ends.
         if active_request
             .engine_extension
             .draft_tree_drafting
             .as_ref()
-            .is_some_and(|drafting| drafting.is_timing_plain_tokens())
+            .is_some_and(|drafting| drafting.is_paused_for_plain_tokens())
         {
             return Ok(None);
         }
@@ -286,7 +286,7 @@ impl Qwen3_5EngineState {
         let expert_route_sample_before = begin_reply_token_expert_routes(model, active_request);
         let next_generated_token = {
             model.begin_decode_astro_expert_cache_forward();
-            self.begin_taps_for_a_timing_plain_token(active_request);
+            self.begin_taps_for_a_paused_plain_token(active_request);
             let decode_forward_started_at = active_request
                 .performance_attribution
                 .is_enabled()
@@ -307,7 +307,10 @@ impl Qwen3_5EngineState {
             model.end_decode_astro_expert_cache_forward();
             // Taken even when the forward failed, so that no later forward
             // keeps tap rows it was never asked for.
-            self.hand_taps_of_a_timing_plain_token_to_the_drafter(active_request);
+            self.hand_taps_of_a_paused_plain_token_to_the_drafter(
+                active_request,
+                current_generated_token_id,
+            );
             let next_logits = next_logits_result.map_err(InferenceEngineError::from)?;
             active_request.advance_position(1)?;
             active_request.record_committed_tokens_and_maybe_capture_thinking_end(

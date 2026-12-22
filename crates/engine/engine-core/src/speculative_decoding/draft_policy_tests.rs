@@ -269,3 +269,97 @@ fn should_keep_relative_width_costs_non_decreasing_under_inflated_baseline() {
         policy.cost_ms(8)
     );
 }
+
+#[test]
+fn should_account_for_sunk_draft_cost_and_winsorize_direct_plain_spikes() {
+    let mut policy = DraftPolicy::new(DraftTargetCostProfile::SparseMoeResident, 8);
+    policy.seed_baseline_step_ms(16.0);
+
+    // Moderate prose confidence (0.45): T=2 (b(2)=1.38) beats post-draft plain
+    // decode cleanly, whereas without T=2 or sunk-draft pricing it would drop to T=1.
+    let moderate_prose = [0.45f32, 0.30, 0.25, 0.20, 0.15, 0.10, 0.10];
+    let parents = [None, Some(0), Some(1), Some(2), Some(3), Some(4), Some(5)];
+    let mut reaches = Vec::new();
+    let mut cumulative = 1.0f32;
+    for &step_confidence in &moderate_prose {
+        cumulative *= step_confidence;
+        reaches.push(cumulative);
+    }
+    let with_sunk_draft = policy.select_tree_verify_rows_after_draft(
+        &[1, 2, 4, 6, 8],
+        &parents,
+        &reaches,
+        u64::MAX,
+        0,
+        3.5,
+    );
+    assert!(
+        with_sunk_draft.verify_row_count >= 2,
+        "moderate prose after a 3.5 ms drafter pass must keep >= 2 verify rows, got {}",
+        with_sunk_draft.verify_row_count
+    );
+
+    // Observing T=2 at realistic resident latency (~21.5 ms on 16.0 ms plain)
+    // must NOT inflate b(4) and starve T=4 on healthy multi-token prose trees.
+    for _ in 0..10 {
+        policy.observe_latency(4, 23.0);
+    }
+    for _ in 0..10 {
+        policy.observe_latency(2, 21.5);
+    }
+    assert!(
+        policy.cost_ms(4) < 25.0,
+        "observing T=2 at 21.5 ms must not inflate T=4 past 25 ms, got {} ms",
+        policy.cost_ms(4)
+    );
+    let healthy_prose = [0.65f32, 0.55, 0.45, 0.20, 0.15, 0.10, 0.10];
+    let mut healthy_reaches = Vec::new();
+    let mut healthy_cum = 1.0f32;
+    for &step_confidence in &healthy_prose {
+        healthy_cum *= step_confidence;
+        healthy_reaches.push(healthy_cum);
+    }
+    let decision_healthy = policy.select_tree_verify_rows_after_draft(
+        &[1, 2, 4, 6, 8],
+        &parents,
+        &healthy_reaches,
+        u64::MAX,
+        0,
+        3.2,
+    );
+    assert!(
+        decision_healthy.verify_row_count >= 4,
+        "healthy prose must retain >= 4 verify rows after T=2 observations, got {}",
+        decision_healthy.verify_row_count
+    );
+
+    // Edge/negative: zero headroom still forces T=1 even with sunk draft cost,
+    // and non-finite / negative sunk_draft_ms are sanitized cleanly.
+    let zero_headroom = policy.select_tree_verify_rows_after_draft(
+        &[1, 2, 4, 6, 8],
+        &parents,
+        &reaches,
+        0,
+        64 * 1024 * 1024,
+        3.5,
+    );
+    assert_eq!(zero_headroom.verify_row_count, 1);
+    let sanitized = policy.select_tree_verify_rows_after_draft(
+        &[1, 2, 4, 6, 8],
+        &parents,
+        &reaches,
+        u64::MAX,
+        0,
+        f64::NAN,
+    );
+    assert!(sanitized.expected_cost_ms.is_finite());
+
+    // A single 500 ms OS preemption spike on T=1 must be winsorized instead of
+    // inflating `global_scale_ms` by 5x.
+    policy.observe_latency(1, 500.0);
+    assert!(
+        policy.cost_ms(1) < 18.0,
+        "direct T=1 upward stall must be winsorized, got {} ms",
+        policy.cost_ms(1)
+    );
+}

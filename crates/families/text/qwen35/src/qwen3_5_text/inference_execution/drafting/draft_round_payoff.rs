@@ -11,20 +11,19 @@
 //! So a reply counts the tokens its rounds decide and compares them with
 //! the break-even its model has measured (`DraftRoundCosts`): the smoothed
 //! time of a round over the smoothed time of a plain token. After two
-//! counts in a row below it, the rest of the reply is written plain. A
-//! reply cannot time the two against
-//! each other itself: over a dozen tokens either reads anywhere from 15 to
-//! 39 ms a token, more than the difference being decided.
+//! counts in a row below it, the reply steps down to plain tokens for a
+//! bounded cooldown (`64 -> 128 -> 256` tokens) and then re-probes DFlash2,
+//! rather than disabling drafting permanently for the rest of a long reply
+//! after one high-entropy paragraph (#3441). If the plain-token baseline has
+//! grown stale over long context growth, one plain token is timed first so
+//! the decision compares against current hardware speed.
 //!
 //! Until the model has timed a plain token there is no break-even to judge a
 //! count by. The reply then writes plain tokens only until one is timed
 //! (`TimingPlainTokens`) and goes back to rounds, which resume because its
 //! plain tokens keep the drafter's taps current (`draft_tree_reply_drafting`).
-//! Stopping for good on such a count would leave a cold first reply plain from
-//! its first token, because a reply that writes plain tokens never counts its
-//! rounds again to find a later count above the break-even.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::qwen3_5_text::model::draft_round_costs::DraftRoundCosts;
 
@@ -36,18 +35,25 @@ const SETTLING_ROUND_COUNT: u32 = 8;
 /// Rounds counted for each decision.
 const ROUNDS_A_DECISION: u32 = 16;
 /// Counts in a row that must fall short of the break-even before a reply
-/// goes back to plain tokens for good. On a 35B-A3B at a 16 GB limit code
-/// keeps 2.45 tokens a round against a break-even near 2.0, yet one count
-/// of sixteen rounds in about three fell short; stopping on it left the
-/// reply at 53 to 54 tokens a second where rounds throughout wrote 65 to
-/// 70. A reply that stays under the break-even still stops after two.
+/// cools down on plain tokens. On a 35B-A3B at a 16 GB limit code keeps 2.45
+/// tokens a round against a break-even near 2.0, yet one count of sixteen
+/// rounds in about three fell short; stopping on it left the reply at 53 to 54
+/// tokens a second where rounds throughout wrote 65 to 70.
 const SHORT_COUNTS_BEFORE_STOPPING: u32 = 2;
+/// Plain tokens written on the first cooldown before re-probing DFlash2;
+/// consecutive unsuccessful probes double up to `MAXIMUM_COOLDOWN_PLAIN_TOKENS`.
+const INITIAL_COOLDOWN_PLAIN_TOKENS: u32 = 64;
+const MAXIMUM_COOLDOWN_PLAIN_TOKENS: u32 = 256;
+/// Trailing plain tokens of a cooldown that capture target taps so the drafter
+/// resumes with contiguous context. Matches `INITIAL_COOLDOWN_PLAIN_TOKENS` so
+/// a first short cooldown preserves the drafter's full sliding window unbroken.
+const COOLDOWN_TAP_WARMUP_TOKENS: u32 = 64;
 
 /// What a reply's next forward should be.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::qwen3_5_text::inference_execution) enum NextReplyStep {
     Round,
-    /// Rounds are stopped: this token is plain.
+    /// Rounds are paused: this token is plain.
     PlainToken,
 }
 
@@ -57,12 +63,15 @@ enum PayoffPhase {
     /// Rounds run, and the reply counts what they decide.
     #[default]
     Drafting,
-    /// Plain tokens run until one is timed, so that the model has the
-    /// break-even a count needs; then the rounds resume.
-    TimingPlainTokens,
-    /// Rounds fell short of the break-even `SHORT_COUNTS_BEFORE_STOPPING`
-    /// counts in a row: plain tokens for the rest of the reply.
-    WritingPlainTokens,
+    /// Plain tokens run until `DraftRoundCosts::plain_token_sample_count`
+    /// advances past `plain_sample_count_before_timing`; then rounds resume.
+    TimingPlainTokens {
+        plain_sample_count_before_timing: u32,
+    },
+    /// Rounds fell short of the break-even: write plain tokens for
+    /// `remaining_plain_tokens` steps, refreshing plain-token latency and
+    /// capturing warmup taps before re-probing DFlash2 (#3441).
+    CoolingDown { remaining_plain_tokens: u32 },
 }
 
 /// One reply's count of what its rounds decide.
@@ -74,38 +83,74 @@ pub(in crate::qwen3_5_text::inference_execution) struct DraftRoundPayoff {
     rounds_since_the_last_decision: u32,
     tokens_since_the_last_decision: u32,
     short_counts_in_a_row: u32,
+    consecutive_cooldown_count: u32,
     step_started_at: Option<Instant>,
 }
 
 impl DraftRoundPayoff {
-    /// Whether the reply's rounds are stopped, for now or for good. A stopped
-    /// reply keeps its drafter's state, since its rounds may resume.
+    /// Whether the reply's rounds are paused (timing a plain token or cooling down).
     pub(in crate::qwen3_5_text::inference_execution) fn has_stopped_rounds(&self) -> bool {
         self.phase != PayoffPhase::Drafting
     }
 
-    /// Whether the reply is only timing a plain token, and rounds will resume.
+    /// Whether the reply is only timing a plain token, and rounds will resume immediately.
+    #[cfg(test)]
     pub(in crate::qwen3_5_text::inference_execution) fn is_timing_plain_tokens(&self) -> bool {
-        self.phase == PayoffPhase::TimingPlainTokens
+        matches!(self.phase, PayoffPhase::TimingPlainTokens { .. })
     }
 
-    /// Whether the reply has gone back to plain tokens for good.
-    pub(in crate::qwen3_5_text::inference_execution) fn writes_plain_tokens_for_good(
+    /// Whether the reply is currently in a bounded plain-decode cooldown.
+    pub(in crate::qwen3_5_text::inference_execution) fn is_cooling_down(&self) -> bool {
+        matches!(self.phase, PayoffPhase::CoolingDown { .. })
+    }
+
+    /// Whether a plain forward executed in the current phase should capture
+    /// target taps for the drafter so resuming rounds see contiguous context.
+    pub(in crate::qwen3_5_text::inference_execution) fn should_capture_plain_token_taps(
         &self,
     ) -> bool {
-        self.phase == PayoffPhase::WritingPlainTokens
+        match self.phase {
+            PayoffPhase::TimingPlainTokens { .. } => true,
+            PayoffPhase::CoolingDown {
+                remaining_plain_tokens,
+            } => remaining_plain_tokens <= COOLDOWN_TAP_WARMUP_TOKENS,
+            PayoffPhase::Drafting => false,
+        }
+    }
+
+    /// Whether entering the current cooldown skips tap capture at first, so
+    /// retained drafter KV slabs can be freed without losing `dynamic_shortlist`.
+    pub(in crate::qwen3_5_text::inference_execution) fn should_release_drafter_context_for_cooldown(
+        &self,
+    ) -> bool {
+        matches!(
+            self.phase,
+            PayoffPhase::CoolingDown {
+                remaining_plain_tokens,
+            } if remaining_plain_tokens > COOLDOWN_TAP_WARMUP_TOKENS
+        )
     }
 
     /// Called where the reply is about to run a forward: closes the step
     /// before it, which decided `tokens_decided_by_the_last_step` reply
     /// tokens, and says what the next forward should be.
+    ///
+    /// When `measured_step_elapsed` is `Some`, it records the exact stage
+    /// execution time (excluding queue draining or streaming backpressure)
+    /// instead of wall-clock inter-step elapsed time.
     pub(in crate::qwen3_5_text::inference_execution) fn next_step(
         &mut self,
         now: Instant,
         tokens_decided_by_the_last_step: u32,
+        measured_step_elapsed: Option<Duration>,
         costs: &DraftRoundCosts,
     ) -> NextReplyStep {
-        self.close_the_last_step(now, tokens_decided_by_the_last_step, costs);
+        self.close_the_last_step(
+            now,
+            tokens_decided_by_the_last_step,
+            measured_step_elapsed,
+            costs,
+        );
         self.settle_the_phase(costs);
         self.step_started_at = Some(now);
         if self.has_stopped_rounds() {
@@ -122,13 +167,13 @@ impl DraftRoundPayoff {
                     self.count_the_rounds_since_the_last_decision(costs);
                 }
             }
-            PayoffPhase::TimingPlainTokens => {
-                if costs.break_even_tokens_a_round().is_some() {
-                    self.phase = PayoffPhase::Drafting;
-                    // Short counts from before the break-even was known do not
-                    // count toward stopping the rounds that resume now.
-                    self.short_counts_in_a_row = 0;
-                    self.start_a_new_count();
+            PayoffPhase::TimingPlainTokens {
+                plain_sample_count_before_timing,
+            } => {
+                let has_new_plain_sample =
+                    costs.plain_token_sample_count() > plain_sample_count_before_timing;
+                if has_new_plain_sample && costs.break_even_tokens_a_round().is_some() {
+                    self.resume_drafting_from_pause();
                     tracing::info!(
                         break_even_tokens_a_round = ?costs.break_even_tokens_a_round(),
                         plain_token_milliseconds = ?costs.plain_token_milliseconds(),
@@ -136,8 +181,26 @@ impl DraftRoundPayoff {
                     );
                 }
             }
-            PayoffPhase::WritingPlainTokens => {}
+            PayoffPhase::CoolingDown {
+                remaining_plain_tokens,
+            } => {
+                if remaining_plain_tokens == 0 {
+                    self.resume_drafting_from_pause();
+                    tracing::info!(
+                        break_even_tokens_a_round = ?costs.break_even_tokens_a_round(),
+                        plain_token_milliseconds = ?costs.plain_token_milliseconds(),
+                        consecutive_cooldown_count = self.consecutive_cooldown_count,
+                        "a reply's plain cooldown ended; its draft rounds resume"
+                    );
+                }
+            }
         }
+    }
+
+    fn resume_drafting_from_pause(&mut self) {
+        self.phase = PayoffPhase::Drafting;
+        self.short_counts_in_a_row = 0;
+        self.start_a_new_count();
     }
 
     fn count_the_rounds_since_the_last_decision(&mut self, costs: &DraftRoundCosts) {
@@ -145,8 +208,7 @@ impl DraftRoundPayoff {
             / f64::from(self.rounds_since_the_last_decision);
         costs.record_tokens_a_round(tokens_a_round);
         let Some(break_even) = costs.break_even_tokens_a_round() else {
-            self.phase = PayoffPhase::TimingPlainTokens;
-            self.start_a_new_count();
+            self.enter_plain_token_timing(costs);
             tracing::info!(
                 tokens_a_round,
                 "a reply's first count has no plain token time yet; its draft rounds stop to time one"
@@ -155,11 +217,9 @@ impl DraftRoundPayoff {
         };
         if tokens_a_round > break_even {
             self.short_counts_in_a_row = 0;
+            self.consecutive_cooldown_count = 0;
         } else {
-            self.short_counts_in_a_row += 1;
-            if self.short_counts_in_a_row >= SHORT_COUNTS_BEFORE_STOPPING {
-                self.phase = PayoffPhase::WritingPlainTokens;
-            }
+            self.handle_short_decision_window(costs);
         }
         // One line every sixteen rounds names what the reply decided
         // and the figures it decided by.
@@ -168,9 +228,42 @@ impl DraftRoundPayoff {
             break_even_tokens_a_round = break_even,
             round_milliseconds = ?costs.round_milliseconds(),
             plain_token_milliseconds = ?costs.plain_token_milliseconds(),
-            keeps_drafting = !self.writes_plain_tokens_for_good(),
+            keeps_drafting = !self.has_stopped_rounds(),
             "a reply counted what its draft rounds decided"
         );
+        self.start_a_new_count();
+    }
+
+    fn handle_short_decision_window(&mut self, costs: &DraftRoundCosts) {
+        self.short_counts_in_a_row += 1;
+        // Re-probes after an earlier cooldown already have evidence of a low
+        // stretch, so one short window re-enters cooldown with backed-off width.
+        let required_short_counts = if self.consecutive_cooldown_count > 0 {
+            1
+        } else {
+            SHORT_COUNTS_BEFORE_STOPPING
+        };
+        if self.short_counts_in_a_row < required_short_counts {
+            return;
+        }
+        if costs.plain_token_timing_is_stale() {
+            // Refresh the plain-token baseline at the current context length
+            // before pausing rounds so context-growth slowdown does not cause
+            // a false cutoff against an old short-context plain measurement.
+            self.enter_plain_token_timing(costs);
+            return;
+        }
+        let cooldown_tokens = cooldown_tokens_for_streak(self.consecutive_cooldown_count);
+        self.consecutive_cooldown_count = self.consecutive_cooldown_count.saturating_add(1);
+        self.phase = PayoffPhase::CoolingDown {
+            remaining_plain_tokens: cooldown_tokens,
+        };
+    }
+
+    fn enter_plain_token_timing(&mut self, costs: &DraftRoundCosts) {
+        self.phase = PayoffPhase::TimingPlainTokens {
+            plain_sample_count_before_timing: costs.plain_token_sample_count(),
+        };
         self.start_a_new_count();
     }
 
@@ -185,16 +278,24 @@ impl DraftRoundPayoff {
         &mut self,
         now: Instant,
         decided_token_count: u32,
+        measured_step_elapsed: Option<Duration>,
         costs: &DraftRoundCosts,
     ) {
         let Some(step_started_at) = self.step_started_at.take() else {
             return;
         };
-        let elapsed = now.saturating_duration_since(step_started_at);
+        let elapsed =
+            measured_step_elapsed.unwrap_or_else(|| now.saturating_duration_since(step_started_at));
         self.reply_token_count += decided_token_count;
         if self.has_stopped_rounds() {
             if self.reply_token_count > SETTLING_REPLY_TOKEN_COUNT {
                 costs.record_plain_token(elapsed);
+            }
+            if let PayoffPhase::CoolingDown {
+                remaining_plain_tokens,
+            } = &mut self.phase
+            {
+                *remaining_plain_tokens = remaining_plain_tokens.saturating_sub(1);
             }
             return;
         }
@@ -205,6 +306,13 @@ impl DraftRoundPayoff {
             self.tokens_since_the_last_decision += decided_token_count;
         }
     }
+}
+
+fn cooldown_tokens_for_streak(consecutive_cooldown_count: u32) -> u32 {
+    let shift = consecutive_cooldown_count.min(4);
+    INITIAL_COOLDOWN_PLAIN_TOKENS
+        .saturating_mul(1_u32 << shift)
+        .min(MAXIMUM_COOLDOWN_PLAIN_TOKENS)
 }
 
 #[cfg(test)]
