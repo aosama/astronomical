@@ -335,7 +335,7 @@ impl Qwen3_5Weights {
     }
 }
 
-pub(super) fn take_decoder_layer_weights(
+pub(in crate::qwen3_5_core::model_math) fn take_decoder_layer_weights(
     bound_tensors: &mut HashMap<String, MlxArray>,
     qwen3_5_config: &Qwen3_5Config,
     decoder_layer_index: usize,
@@ -406,7 +406,7 @@ pub(super) fn take_decoder_layer_weights(
 /// RMSNorm storage convention, returning it with its payload size. Every
 /// binding path runs this, so a streamed layer binds exactly like a resident
 /// one.
-pub(super) fn bind_language_tensor(
+pub(in crate::qwen3_5_core::model_math) fn bind_language_tensor(
     runtime: &MlxRuntime,
     qwen3_5_config: &Qwen3_5Config,
     raw_hugging_face_norm_offsets_apply: bool,

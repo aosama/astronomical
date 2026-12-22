@@ -1,0 +1,361 @@
+use runtime_integration::{MlxRuntime, MlxRuntimeError};
+
+use crate::metal_kernels::ASTRO_FAMILY_QWEN35_GATED_DELTA_SEQUENCE_CHECKPOINTS;
+use crate::qwen3_5_core::model_math::gated_delta_inputs::GatedDeltaInputs;
+use crate::qwen3_5_core::model_math::gated_delta_launch_geometry::{
+    THREADGROUP_THREAD_COUNT, VALUE_ROW_BLOCK_SIZE,
+};
+use crate::qwen3_5_core::model_math::gated_delta_sequence::ops_gated_delta_sequence_loop_with_checkpoints;
+use crate::qwen3_5_core::model_math::gated_delta_sequence_contract::{
+    GatedDeltaSequenceShape, gated_delta_sequence_error, template_arguments,
+    validate_gated_delta_sequence_shapes,
+};
+use mlx_bridge::{
+    MlxArray, MlxDtype, MlxMetalKernel, MlxMetalKernelOutput, MlxMetalKernelTemplateArgument,
+};
+use model_primitives::metal_kernel_declaration::declare_metal_kernel;
+
+/// Boundary checkpoint outputs from one fused gated-delta sequence.
+pub struct Qwen3_5GatedDeltaBoundaryCheckpointResult {
+    pub sequence_outputs: MlxArray,
+    pub next_recurrent_state: MlxArray,
+    pub recurrent_boundary_states: Vec<MlxArray>,
+}
+
+/// Builds the fused Qwen3.5 gated-delta boundary-checkpoint kernel
+/// (`metal/astro_family_qwen35_gated_delta_sequence_checkpoints.metal`).
+pub fn qwen3_5_gated_delta_checkpoint_kernel()
+-> Result<MlxMetalKernel, runtime_integration::MlxRuntimeError> {
+    declare_metal_kernel(&ASTRO_FAMILY_QWEN35_GATED_DELTA_SEQUENCE_CHECKPOINTS, &[])
+}
+
+/// Applies fused gated-delta recurrence while retaining requested boundary
+/// states. A retained kernel uses the fused Metal route; a capability-demoted
+/// kernel — `None` — uses the ops-based fallback, which snapshots boundaries
+/// at exactly the same completed-token positions.
+pub fn qwen3_5_gated_delta_sequence_with_boundary_checkpoints(
+    runtime: &MlxRuntime,
+    gated_delta_checkpoint_kernel: Option<&MlxMetalKernel>,
+    inputs: &GatedDeltaInputs<'_>,
+    completed_prefill_chunk_tokens: &[i32],
+    checkpoint_interval_token_count: i32,
+) -> Result<Qwen3_5GatedDeltaBoundaryCheckpointResult, MlxRuntimeError> {
+    let Some(gated_delta_checkpoint_kernel) = gated_delta_checkpoint_kernel else {
+        return qwen3_5_gated_delta_sequence_with_boundary_checkpoints_ops_fallback(
+            runtime,
+            inputs,
+            completed_prefill_chunk_tokens,
+            checkpoint_interval_token_count,
+        );
+    };
+    let sequence_shape = validate_gated_delta_sequence_shapes(inputs)?;
+    validate_boundary_checkpoint_positions(
+        completed_prefill_chunk_tokens,
+        checkpoint_interval_token_count,
+        sequence_shape.token_count,
+    )?;
+    let GatedDeltaInputs {
+        queries,
+        recurrent_state,
+        ..
+    } = *inputs;
+    let checkpoint_count = i32::try_from(completed_prefill_chunk_tokens.len()).map_err(|_| {
+        gated_delta_sequence_error("gated-delta checkpoint count exceeds the Int32 range")
+    })?;
+    let checkpoint_plan = CheckpointSequencePlan {
+        sequence_shape,
+        checkpoint_count,
+    };
+    let scalar_inputs = checkpoint_scalar_kernel_inputs(
+        runtime,
+        &checkpoint_plan,
+        completed_prefill_chunk_tokens[0],
+        checkpoint_interval_token_count,
+    )?;
+    let checkpoint_template_arguments =
+        checkpoint_template_arguments(sequence_shape, queries.dtype(), recurrent_state.dtype());
+    let dispatch = CheckpointKernelDispatch {
+        sequence_buffers: *inputs,
+        scalar_inputs,
+        checkpoint_plan,
+    };
+    let outputs = apply_gated_delta_checkpoint_kernel(
+        runtime,
+        gated_delta_checkpoint_kernel,
+        &dispatch,
+        &checkpoint_template_arguments,
+    )?;
+    let kernel_outputs = unpack_checkpoint_kernel_outputs(outputs)?;
+    let recurrent_state_shape = recurrent_state.shape();
+    let recurrent_boundary_states = sliced_recurrent_boundary_states(
+        runtime,
+        &kernel_outputs.packed_recurrent_boundary_states,
+        &dispatch.checkpoint_plan,
+        &recurrent_state_shape,
+    )?;
+    Ok(Qwen3_5GatedDeltaBoundaryCheckpointResult {
+        sequence_outputs: kernel_outputs.sequence_outputs,
+        next_recurrent_state: kernel_outputs.next_recurrent_state,
+        recurrent_boundary_states,
+    })
+}
+
+/// Validated sequence geometry plus the checkpoint count, grouped so the
+/// dispatch and its output unpacking observe identical immutable facts.
+struct CheckpointSequencePlan {
+    sequence_shape: GatedDeltaSequenceShape,
+    checkpoint_count: i32,
+}
+
+/// Scalar control arrays built once per forward and consumed by the launch.
+struct CheckpointScalarKernelInputs {
+    token_count: MlxArray,
+    first_checkpoint_token_count: MlxArray,
+    checkpoint_interval_token_count: MlxArray,
+    checkpoint_count_input: MlxArray,
+}
+
+/// Everything one fused checkpoint kernel launch consumes.
+struct CheckpointKernelDispatch<'a> {
+    sequence_buffers: GatedDeltaInputs<'a>,
+    scalar_inputs: CheckpointScalarKernelInputs,
+    checkpoint_plan: CheckpointSequencePlan,
+}
+
+/// The three arrays one fused checkpoint kernel launch returns, in the order
+/// the kernel declares them.
+#[derive(Debug)]
+pub(in crate::qwen3_5_core::model_math) struct CheckpointKernelOutputs {
+    pub(in crate::qwen3_5_core::model_math) sequence_outputs: MlxArray,
+    pub(in crate::qwen3_5_core::model_math) next_recurrent_state: MlxArray,
+    pub(in crate::qwen3_5_core::model_math) packed_recurrent_boundary_states: MlxArray,
+}
+
+fn checkpoint_scalar_kernel_inputs(
+    runtime: &MlxRuntime,
+    checkpoint_plan: &CheckpointSequencePlan,
+    first_checkpoint_token_count: i32,
+    checkpoint_interval_token_count: i32,
+) -> Result<CheckpointScalarKernelInputs, MlxRuntimeError> {
+    Ok(CheckpointScalarKernelInputs {
+        token_count: runtime.array_from_i32(&[checkpoint_plan.sequence_shape.token_count], &[])?,
+        first_checkpoint_token_count: runtime
+            .array_from_i32(&[first_checkpoint_token_count], &[])?,
+        checkpoint_interval_token_count: runtime
+            .array_from_i32(&[checkpoint_interval_token_count], &[])?,
+        checkpoint_count_input: runtime.array_from_i32(&[checkpoint_plan.checkpoint_count], &[])?,
+    })
+}
+
+/// Extends the shape-invariant sequence template arguments with the batch
+/// size `B`: the checkpoint-write source indexes boundary states through it,
+/// so it is baked per launch while token count stays a runtime scalar.
+pub(in crate::qwen3_5_core::model_math) fn checkpoint_template_arguments(
+    sequence_shape: GatedDeltaSequenceShape,
+    input_dtype: MlxDtype,
+    state_dtype: MlxDtype,
+) -> Vec<MlxMetalKernelTemplateArgument> {
+    let mut checkpoint_template_arguments =
+        Vec::from(template_arguments(sequence_shape, input_dtype, state_dtype));
+    checkpoint_template_arguments.push(MlxMetalKernelTemplateArgument::Integer {
+        name: "B",
+        integer_template_argument: sequence_shape.batch_size,
+    });
+    checkpoint_template_arguments
+}
+
+/// Submits one fused checkpoint kernel launch with its buffers, scalar
+/// controls, output shapes, and grid geometry, exactly as declared.
+fn apply_gated_delta_checkpoint_kernel(
+    runtime: &MlxRuntime,
+    gated_delta_checkpoint_kernel: &MlxMetalKernel,
+    dispatch: &CheckpointKernelDispatch<'_>,
+    checkpoint_template_arguments: &[MlxMetalKernelTemplateArgument],
+) -> Result<Vec<MlxArray>, MlxRuntimeError> {
+    let sequence_shape = dispatch.checkpoint_plan.sequence_shape;
+    let scalar_inputs = &dispatch.scalar_inputs;
+    let outputs = runtime.apply_metal_kernel(
+        gated_delta_checkpoint_kernel,
+        &[
+            dispatch.sequence_buffers.queries,
+            dispatch.sequence_buffers.keys,
+            dispatch.sequence_buffers.values,
+            dispatch.sequence_buffers.decays,
+            dispatch.sequence_buffers.update_rates,
+            dispatch.sequence_buffers.recurrent_state,
+            &scalar_inputs.token_count,
+            &scalar_inputs.first_checkpoint_token_count,
+            &scalar_inputs.checkpoint_interval_token_count,
+            &scalar_inputs.checkpoint_count_input,
+        ],
+        &[
+            MlxMetalKernelOutput::new(
+                vec![
+                    sequence_shape.batch_size,
+                    sequence_shape.token_count,
+                    sequence_shape.value_head_count,
+                    sequence_shape.value_head_dimension,
+                ],
+                dispatch.sequence_buffers.queries.dtype(),
+            ),
+            MlxMetalKernelOutput::new(
+                dispatch.sequence_buffers.recurrent_state.shape(),
+                dispatch.sequence_buffers.recurrent_state.dtype(),
+            ),
+            MlxMetalKernelOutput::new(
+                vec![
+                    dispatch.checkpoint_plan.checkpoint_count,
+                    sequence_shape.batch_size,
+                    sequence_shape.value_head_count,
+                    sequence_shape.value_head_dimension,
+                    sequence_shape.key_head_dimension,
+                ],
+                MlxDtype::Float32,
+            ),
+        ],
+        [
+            THREADGROUP_THREAD_COUNT as i32
+                * (sequence_shape.value_head_dimension / VALUE_ROW_BLOCK_SIZE as i32),
+            sequence_shape.value_head_count,
+            sequence_shape.batch_size,
+        ],
+        [THREADGROUP_THREAD_COUNT as i32, 1, 1],
+        checkpoint_template_arguments,
+    )?;
+    Ok(outputs)
+}
+
+/// Unpacks the launch results in kernel-declared order, rejecting short
+/// returns before any boundary slicing can index a missing array.
+pub(in crate::qwen3_5_core::model_math) fn unpack_checkpoint_kernel_outputs(
+    outputs: Vec<MlxArray>,
+) -> Result<CheckpointKernelOutputs, MlxRuntimeError> {
+    let mut output_iterator = outputs.into_iter();
+    let sequence_outputs = output_iterator.next().ok_or_else(|| {
+        gated_delta_sequence_error("checkpoint kernel did not return sequence outputs")
+    })?;
+    let next_recurrent_state = output_iterator.next().ok_or_else(|| {
+        gated_delta_sequence_error("checkpoint kernel did not return final recurrent state")
+    })?;
+    let packed_recurrent_boundary_states = output_iterator.next().ok_or_else(|| {
+        gated_delta_sequence_error("checkpoint kernel did not return boundary recurrent states")
+    })?;
+    Ok(CheckpointKernelOutputs {
+        sequence_outputs,
+        next_recurrent_state,
+        packed_recurrent_boundary_states,
+    })
+}
+
+/// Slices each checkpoint axis entry out of the packed boundary tensor and
+/// reshapes it back to the recurrent-state layout the `astro_ssd_prompt_cache` stores.
+fn sliced_recurrent_boundary_states(
+    runtime: &MlxRuntime,
+    packed_recurrent_boundary_states: &MlxArray,
+    checkpoint_plan: &CheckpointSequencePlan,
+    recurrent_state_shape: &[i32],
+) -> Result<Vec<MlxArray>, MlxRuntimeError> {
+    let sequence_shape = checkpoint_plan.sequence_shape;
+    let mut recurrent_boundary_states =
+        Vec::with_capacity(usize::try_from(checkpoint_plan.checkpoint_count).unwrap_or(0));
+    for checkpoint_index in 0..checkpoint_plan.checkpoint_count {
+        let recurrent_boundary_state_with_checkpoint_axis = runtime.slice(
+            packed_recurrent_boundary_states,
+            &[checkpoint_index, 0, 0, 0, 0],
+            &[
+                checkpoint_index + 1,
+                sequence_shape.batch_size,
+                sequence_shape.value_head_count,
+                sequence_shape.value_head_dimension,
+                sequence_shape.key_head_dimension,
+            ],
+            &[1, 1, 1, 1, 1],
+        )?;
+        recurrent_boundary_states.push(runtime.reshape(
+            &recurrent_boundary_state_with_checkpoint_axis,
+            recurrent_state_shape,
+        )?);
+    }
+    Ok(recurrent_boundary_states)
+}
+
+pub(in crate::qwen3_5_core::model_math) fn validate_boundary_checkpoint_positions(
+    completed_prefill_chunk_tokens: &[i32],
+    checkpoint_interval_token_count: i32,
+    token_count: i32,
+) -> Result<(), MlxRuntimeError> {
+    if completed_prefill_chunk_tokens.is_empty() {
+        return Err(gated_delta_sequence_error(
+            "gated-delta boundary checkpoint positions must not be empty",
+        ));
+    }
+    if checkpoint_interval_token_count <= 0 {
+        return Err(gated_delta_sequence_error(
+            "gated-delta checkpoint interval must be positive",
+        ));
+    }
+    let mut previous_completed_prefill_chunk_tokens = 0;
+    for current_completed_prefill_chunk_tokens in completed_prefill_chunk_tokens {
+        if *current_completed_prefill_chunk_tokens <= previous_completed_prefill_chunk_tokens
+            || *current_completed_prefill_chunk_tokens >= token_count
+        {
+            return Err(gated_delta_sequence_error(
+                "gated-delta boundary checkpoints must be positive, strictly increasing, and less than token_count",
+            ));
+        }
+        if previous_completed_prefill_chunk_tokens > 0
+            && *current_completed_prefill_chunk_tokens - previous_completed_prefill_chunk_tokens
+                != checkpoint_interval_token_count
+        {
+            return Err(gated_delta_sequence_error(
+                "gated-delta boundary checkpoint spacing must match the supplied interval",
+            ));
+        }
+        previous_completed_prefill_chunk_tokens = *current_completed_prefill_chunk_tokens;
+    }
+    Ok(())
+}
+
+/// Applies the gated-delta recurrence with boundary snapshots through repeated
+/// one-token public MLX ops — the documented fallback for a GPU whose
+/// capability probe demoted the fused checkpoint kernel. Boundary states are
+/// captured at exactly the same completed-token positions the fused kernel
+/// writes, so the persistent `astro_ssd_prompt_cache` boundary contract is preserved.
+pub fn qwen3_5_gated_delta_sequence_with_boundary_checkpoints_ops_fallback(
+    runtime: &MlxRuntime,
+    inputs: &GatedDeltaInputs<'_>,
+    completed_prefill_chunk_tokens: &[i32],
+    checkpoint_interval_token_count: i32,
+) -> Result<Qwen3_5GatedDeltaBoundaryCheckpointResult, MlxRuntimeError> {
+    let sequence_shape = validate_gated_delta_sequence_shapes(inputs)?;
+    validate_boundary_checkpoint_positions(
+        completed_prefill_chunk_tokens,
+        checkpoint_interval_token_count,
+        sequence_shape.token_count,
+    )?;
+    let (sequence_outputs, next_recurrent_state, recurrent_boundary_states) =
+        ops_gated_delta_sequence_loop_with_checkpoints(
+            runtime,
+            inputs,
+            sequence_shape.token_count,
+            completed_prefill_chunk_tokens,
+        )?;
+    Ok(Qwen3_5GatedDeltaBoundaryCheckpointResult {
+        sequence_outputs,
+        next_recurrent_state,
+        recurrent_boundary_states,
+    })
+}
+
+/// Whether the token just completed is the next boundary the caller asked to
+/// keep. Boundaries are visited in order, so only the entry at
+/// `next_checkpoint_position_index` can match, and none can once every
+/// requested boundary has been kept.
+pub(in crate::qwen3_5_core::model_math) fn completes_next_boundary_checkpoint(
+    completed_prefill_chunk_tokens: &[i32],
+    next_checkpoint_position_index: usize,
+    completed_token_count: i32,
+) -> bool {
+    completed_prefill_chunk_tokens.get(next_checkpoint_position_index)
+        == Some(&completed_token_count)
+}

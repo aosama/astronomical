@@ -86,3 +86,70 @@ fn assert_source_excludes_source_fragments(source_path: &Path, forbidden_fragmen
         }
     }
 }
+
+#[test]
+fn should_keep_model_and_model_math_organized_into_domain_subfolders() {
+    let source_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+    let text_model_directory = source_root.join("qwen3_5_text/model");
+    let core_math_directory = source_root.join("qwen3_5_core/model_math");
+
+    // Boundary: `qwen3_5_text/model/mod.rs` stays retired in favor of `qwen3_5_text/model.rs`.
+    assert!(!text_model_directory.join("mod.rs").exists());
+    assert!(source_root.join("qwen3_5_text/model.rs").is_file());
+    assert!(source_root.join("qwen3_5_core/model_math.rs").is_file());
+
+    // Positive: every `.rs` entry at the root of `model/` and `model_math/` pairs 1:1 with a domain folder.
+    assert_eq!(
+        unpaired_root_rust_files(&text_model_directory),
+        Vec::<String>::new(),
+        "every root .rs file under qwen3_5_text/model must pair with a domain subfolder"
+    );
+    assert_eq!(
+        unpaired_root_rust_files(&core_math_directory),
+        Vec::<String>::new(),
+        "every root .rs file under qwen3_5_core/model_math must pair with a domain subfolder"
+    );
+
+    // Negative: `find_unpaired_domain_files` flags any flat leaf `.rs` file lacking a matching directory.
+    assert_eq!(
+        find_unpaired_domain_files(
+            &["decode".to_owned(), "stray_leaf".to_owned()],
+            &["decode".to_owned()]
+        ),
+        vec!["stray_leaf.rs".to_owned()]
+    );
+}
+
+fn unpaired_root_rust_files(parent_directory: &Path) -> Vec<String> {
+    let mut rust_stems = Vec::new();
+    let mut child_directories = Vec::new();
+    for directory_entry in
+        std::fs::read_dir(parent_directory).expect("domain root directory should be readable")
+    {
+        let entry_path = directory_entry
+            .expect("domain root entry should be readable")
+            .path();
+        if entry_path.is_dir()
+            && let Some(folder_name) = entry_path.file_name().and_then(|name| name.to_str())
+        {
+            child_directories.push(folder_name.to_owned());
+        } else if entry_path.extension().and_then(|ext| ext.to_str()) == Some("rs")
+            && let Some(file_stem) = entry_path.file_stem().and_then(|stem| stem.to_str())
+        {
+            rust_stems.push(file_stem.to_owned());
+        }
+    }
+    rust_stems.sort();
+    child_directories.sort();
+    find_unpaired_domain_files(&rust_stems, &child_directories)
+}
+
+fn find_unpaired_domain_files(rust_stems: &[String], child_directories: &[String]) -> Vec<String> {
+    let mut unpaired_files = Vec::new();
+    for rust_stem in rust_stems {
+        if !child_directories.contains(rust_stem) {
+            unpaired_files.push(format!("{rust_stem}.rs"));
+        }
+    }
+    unpaired_files
+}

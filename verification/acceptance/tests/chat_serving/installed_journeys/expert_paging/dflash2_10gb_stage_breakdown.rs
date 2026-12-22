@@ -212,14 +212,14 @@ async fn report_phase_telemetry(
 }
 
 fn enable_draft_and_memory_logging() {
-    let filter = tracing_subscriber::EnvFilter::new(
+    let draft_and_memory_filter = tracing_subscriber::EnvFilter::new(
         "qwen35::qwen3_5_text::inference_execution::draft_round_payoff=info,\
-         qwen35::qwen3_5_text::model::draft_round_costs=info,\
-         qwen35::qwen3_5_text::model::capacity_reporting=info,\
+         qwen35::qwen3_5_text::model::speculative::draft_round_costs=info,\
+         qwen35::qwen3_5_text::model::memory::capacity_reporting=info,\
          qwen35::qwen3_5_text::inference_execution::decode_expert_memory_handoff=info",
     );
     let _ = tracing_subscriber::fmt()
-        .with_env_filter(filter)
+        .with_env_filter(draft_and_memory_filter)
         .with_writer(std::io::stderr)
         .try_init();
 }
