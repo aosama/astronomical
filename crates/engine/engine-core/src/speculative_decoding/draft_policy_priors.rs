@@ -162,8 +162,12 @@ pub(super) fn initial_reliability_bins() -> [BetaBin; RELIABILITY_BIN_COUNT] {
 }
 
 pub(super) fn initial_copy_buckets() -> [BetaBin; COPY_BUCKET_COUNT] {
-    // Conservative priors across match lengths `<6`, `6..12`, `12..24`, `>=24`.
-    let prior_means = [0.25, 0.55, 0.78, 0.90];
+    // Priors across match lengths `<6`, `6..12`, `12..24`, `>=24`.
+    // Verified 12..24 (including edit-realigned continuations) and >=24
+    // verbatim runs must start high enough to probe against a fast DFlash2
+    // neural rate instead of being locked out before observing real copy hits;
+    // `COPY_BUCKET_PRIOR_STRENGTH = 4.0` still decays rapidly on misses (#3448).
+    let prior_means = [0.25, 0.55, 0.94, 0.95];
     std::array::from_fn(|bucket_index| {
         BetaBin::from_prior(prior_means[bucket_index], COPY_BUCKET_PRIOR_STRENGTH)
     })
@@ -215,4 +219,22 @@ pub(super) fn beats_current_decision(
 
 pub(super) fn ema(previous: f64, observation: f64, alpha: f64) -> f64 {
     previous + alpha * (observation - previous)
+}
+
+/// Winsorizes a single latency observation around its previous EMA (or initial
+/// ceiling on the first sample) so cold Metal shader compiles or OS stalls do
+/// not poison `context_copy` verify-only or neural drafter latency estimates.
+pub(super) fn winsorized_ema_latency(
+    previous_ms: Option<f64>,
+    observed_ms: f64,
+    initial_ceiling_ms: f64,
+    alpha: f64,
+) -> f64 {
+    match previous_ms {
+        Some(existing_ms) => {
+            let clamped = observed_ms.clamp(existing_ms * 0.75, existing_ms * 1.25);
+            ema(existing_ms, clamped, alpha)
+        }
+        None => observed_ms.min(initial_ceiling_ms.max(observed_ms.min(1e-6))),
+    }
 }

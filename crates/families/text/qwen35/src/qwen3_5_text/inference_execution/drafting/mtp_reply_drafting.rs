@@ -531,6 +531,7 @@ fn run_context_copy_round(
     let starting_position_tokens = active_request.next_position_tokens;
     let logit_constraints = build_sequential_logit_constraints(active_request);
     model.begin_decode_astro_expert_cache_forward_of_rows(copied_draft_ids.len() + 1);
+    let round_started_at = std::time::Instant::now();
     let outcome = model.advance_external_draft_round(
         session,
         MtpRoundStart {
@@ -552,6 +553,8 @@ fn run_context_copy_round(
         copy_match_length,
         round_outcome.drafted_token_count,
         round_outcome.accepted_draft_count,
+        round_outcome.drafted_token_count + 1,
+        round_started_at.elapsed().as_secs_f64() * 1_000.0,
     );
     Ok(finish_mtp_round(active_request, drafting, round_outcome))
 }

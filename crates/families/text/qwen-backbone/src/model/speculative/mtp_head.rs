@@ -205,8 +205,20 @@ impl Qwen3_5Model {
 
     /// Whether the target supports 16-row resident verification windows for
     /// verbatim wide context-copy drafts (15 tokens + 1 pending token).
+    ///
+    /// Covers both resident MTP targets and resident DFlash2 targets (dense
+    /// without layer streaming, or MoE whose full weights plus hosted drafter
+    /// fit under the active memory ceiling), while keeping streamed models at
+    /// narrow 7-token copy windows (#3448).
     #[must_use]
     pub fn supports_wide_context_copy_window(&self) -> bool {
+        if self.optional_accelerators.draft_runtime.is_some() {
+            return if self.config.expert_count() == 0 {
+                self.dense_layer_streamer.is_none()
+            } else {
+                self.resident_model_with_drafting_fits_under_memory_ceiling()
+            };
+        }
         match self.hosted_mtp_head_kind() {
             Some(MtpHeadKind::Qwen4Moe {
                 experts_fit_resident: true,
@@ -216,6 +228,10 @@ impl Qwen3_5Model {
                 .is_some_and(|head| self.routed_experts_fit_under_memory_ceiling(head)),
             _ => false,
         }
+    }
+
+    fn resident_model_with_drafting_fits_under_memory_ceiling(&self) -> bool {
+        self.resident_payload_fits_under_memory_ceiling(0)
     }
 
     fn hosted_mtp_head_kind(&self) -> Option<MtpHeadKind> {
@@ -236,19 +252,30 @@ impl Qwen3_5Model {
     }
 
     fn routed_experts_fit_under_memory_ceiling(&self, head: &MtpHead) -> bool {
+        let has_active_mtp = self.mtp_draft_token_count() > 0;
+        let has_active_dflash = self.optional_accelerators.draft_runtime.is_some();
+        let extra_head_bytes = if has_active_mtp {
+            0
+        } else if has_active_dflash {
+            head.payload_byte_count()
+        } else {
+            head.payload_byte_count()
+                .saturating_add(self.draft_head_auxiliary_payload_bytes())
+        };
+        self.resident_payload_fits_under_memory_ceiling(extra_head_bytes)
+    }
+
+    fn resident_payload_fits_under_memory_ceiling(&self, extra_head_bytes: u64) -> bool {
         // Leave 2 GB headroom for decoder state, mlx_working_buffers, and
-        // mlx_buffer_cache so tight ceilings that still stream experts pick
-        // the streaming draft count (1) rather than resident (2).
-        const RESIDENT_MTP_WORKING_HEADROOM_BYTES: u64 = 2 * 1024 * 1024 * 1024;
-        let model_geometry = self.memory_facts().model_geometry();
-        let draft_head_auxiliary_bytes = self.draft_head_auxiliary_payload_bytes();
+        // mlx_buffer_cache so tight ceilings that still stream experts stay on
+        // narrow draft windows rather than resident wide windows.
+        const RESIDENT_DRAFT_WORKING_HEADROOM_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+        let model_geometry = self.geometry_with_drafting_head(self.memory_facts().model_geometry());
         let resident_footprint_bytes = model_geometry
             .model_core_payload_bytes
             .saturating_add(model_geometry.complete_expert_payload_bytes)
-            .saturating_add(head.payload_byte_count())
-            .saturating_add(draft_head_auxiliary_bytes)
-            .saturating_add(self.total_fused_projection_padding_bytes())
-            .saturating_add(RESIDENT_MTP_WORKING_HEADROOM_BYTES);
+            .saturating_add(extra_head_bytes)
+            .saturating_add(RESIDENT_DRAFT_WORKING_HEADROOM_BYTES);
         resident_footprint_bytes <= self.memory_facts().mlx_active_memory_ceiling_bytes()
     }
 

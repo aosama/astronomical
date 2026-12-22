@@ -123,12 +123,15 @@ pub(in crate::qwen3_5_text::inference_execution) fn observe_context_copy_round_i
     copy_match_length: Option<usize>,
     drafted_token_count: usize,
     accepted_token_count: usize,
+    verified_row_count: usize,
+    round_elapsed_ms: f64,
 ) {
     context_copy.observe_round(accepted_token_count, drafted_token_count);
-    if let Some(match_length) = copy_match_length
-        && let Some(policy) = model.reply_measurement.draft_policy.borrow_mut().as_mut()
-    {
-        policy.observe_context_copy(match_length, drafted_token_count, accepted_token_count);
+    if let Some(policy) = model.reply_measurement.draft_policy.borrow_mut().as_mut() {
+        if let Some(match_length) = copy_match_length {
+            policy.observe_context_copy(match_length, drafted_token_count, accepted_token_count);
+        }
+        policy.observe_context_copy_latency(verified_row_count, round_elapsed_ms);
     }
 }
 
@@ -168,7 +171,7 @@ pub(in crate::qwen3_5_text::inference_execution) fn propose_headroom_capped_cont
         match policy_borrow.as_ref() {
             Some(policy) => {
                 let headroom_copy_cap = policy
-                    .headroom_capped_max_rows(
+                    .headroom_capped_copy_rows(
                         available_headroom_bytes,
                         marginal_bytes_per_extra_row,
                     )
@@ -324,7 +327,16 @@ pub(in crate::qwen3_5_text::inference_execution) fn planned_verify_rows_for_roun
         .borrow()
         .as_ref()
         .map_or(base_rows, |policy| {
-            policy.headroom_capped_max_rows(available_headroom_bytes, marginal_bytes_per_extra_row)
+            let headroom_cap = if used_copied_chain {
+                DraftPolicy::headroom_capped_copy_rows
+            } else {
+                DraftPolicy::headroom_capped_max_rows
+            };
+            headroom_cap(
+                policy,
+                available_headroom_bytes,
+                marginal_bytes_per_extra_row,
+            )
         });
     base_rows.min(policy_cap).max(1)
 }
@@ -347,6 +359,8 @@ pub(in crate::qwen3_5_text::inference_execution) fn observe_completed_draft_tree
             copy_match_length,
             round_outcome.drafted_token_count,
             round_outcome.accepted_proposal_count,
+            round_outcome.verified_row_count,
+            round_elapsed_ms,
         );
         return;
     }
@@ -360,6 +374,8 @@ pub(in crate::qwen3_5_text::inference_execution) fn observe_completed_draft_tree
             let verify_only_ms = round_outcome.stages.verify.elapsed.as_secs_f64() * 1_000.0;
             policy.observe_latency(1, verify_only_ms);
         } else {
+            let draft_elapsed_ms = round_outcome.stages.draft.elapsed.as_secs_f64() * 1_000.0;
+            policy.observe_neural_draft_latency(draft_elapsed_ms);
             policy.observe_round(
                 round_outcome.verified_row_count,
                 round_elapsed_ms,

@@ -20,6 +20,10 @@ use crate::qwen3_5_text::inference_execution::engine_request::Qwen3_5EngineReque
 pub(in crate::qwen3_5_text) const MAXIMUM_WIDE_COPY_TOKENS: usize = 15;
 const NARROW_COPY_TOKENS: usize = 7;
 const MAXIMUM_MATCH_LENGTH: usize = 64;
+/// Minimum verbatim match length (paired with a full-accept previous round) to
+/// widen resident copy windows from 7 to 15 tokens; avoids waiting 64 tokens
+/// between short in-place edits while keeping `RealignedSuffix` narrow (#3448).
+const MINIMUM_WIDE_COPY_MATCH_LENGTH: usize = 16;
 /// Minimum raw match length for standalone copy (skipping the MTP head or
 /// DFlash2 drafter). Kept at 12 so ordinary non-repeating code never pays a
 /// false multi-row MoE verify pass, while 6-gram + cursor indexing guarantees
@@ -180,7 +184,7 @@ impl ContextCopyProposer {
         let allowed_count = if self.wide_window_enabled
             && self.inner.previous_round_accepted_whole()
             && proposal.source != SuffixProposalSource::RealignedSuffix
-            && proposal.match_length >= MAXIMUM_MATCH_LENGTH
+            && proposal.match_length >= MINIMUM_WIDE_COPY_MATCH_LENGTH
         {
             token_limit.min(MAXIMUM_WIDE_COPY_TOKENS)
         } else {

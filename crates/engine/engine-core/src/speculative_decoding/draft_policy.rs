@@ -41,10 +41,10 @@ pub const DENSE_WIDE_BLOCK_ROWS: usize = 16;
 /// Required rate advantage before `context_copy` preempts a neural drafter.
 pub const CONTEXT_COPY_SAFETY_MARGIN: f64 = 1.03;
 
+use super::draft_policy_context_copy::ContextCopyArbitration;
 pub use super::draft_policy_priors::DenseBlockWidener;
 use super::draft_policy_priors::{
-    BetaBin, COPY_BUCKET_COUNT, beats_current_decision, copy_bucket_index,
-    default_neural_tokens_for_profile, ema, geometric_expected_tokens, initial_copy_buckets,
+    BetaBin, beats_current_decision, default_neural_tokens_for_profile, ema,
     initial_reliability_bins, prior_relative_cost_curve, reliability_bin_index,
 };
 
@@ -62,7 +62,6 @@ const NEURAL_RATE_EMA_ALPHA: f64 = 0.15;
 const DEFAULT_UNSEEDED_STEP_MS: f64 = 15.0;
 const MINIMUM_RELATIVE_COST: f64 = 1.0;
 const MAXIMUM_RELATIVE_COST: f64 = 16.0;
-const COPY_BUCKET_DECAY: f64 = 0.98;
 
 /// Target memory/compute shape used to initialize the prior relative cost curve
 /// `b(T)` before empirical round timings refine each width.
@@ -101,7 +100,7 @@ pub struct DraftPolicy {
     relative_cost_by_rows: [f64; MAXIMUM_POLICY_VERIFY_ROWS + 1],
     observed_widths: [bool; MAXIMUM_POLICY_VERIFY_ROWS + 1],
     reliability_bins: [BetaBin; RELIABILITY_BIN_COUNT],
-    copy_buckets: [BetaBin; COPY_BUCKET_COUNT],
+    pub(super) context_copy: ContextCopyArbitration,
     smoothed_neural_rate_tok_per_ms: Option<f64>,
     default_neural_tokens_per_base_step: f64,
 }
@@ -121,7 +120,7 @@ impl DraftPolicy {
             relative_cost_by_rows: prior_relative,
             observed_widths: [false; MAXIMUM_POLICY_VERIFY_ROWS + 1],
             reliability_bins: initial_reliability_bins(),
-            copy_buckets: initial_copy_buckets(),
+            context_copy: ContextCopyArbitration::new(),
             smoothed_neural_rate_tok_per_ms: None,
             default_neural_tokens_per_base_step: default_neural_tokens_for_profile(profile),
         }
@@ -146,6 +145,7 @@ impl DraftPolicy {
         self.has_baseline_seed = false;
         self.has_direct_plain_baseline = false;
         self.smoothed_neural_rate_tok_per_ms = None;
+        self.context_copy.reset_latencies();
         self.default_neural_tokens_per_base_step = default_neural_tokens_for_profile(profile);
     }
 
@@ -265,12 +265,11 @@ impl DraftPolicy {
         available_headroom_bytes: u64,
         marginal_bytes_per_extra_row: u64,
     ) -> usize {
-        if marginal_bytes_per_extra_row == 0 {
-            return self.max_verify_rows;
-        }
-        let extra_rows = usize::try_from(available_headroom_bytes / marginal_bytes_per_extra_row)
-            .unwrap_or(usize::MAX);
-        1usize.saturating_add(extra_rows).min(self.max_verify_rows)
+        headroom_capped_rows_with_ceiling(
+            available_headroom_bytes,
+            marginal_bytes_per_extra_row,
+            self.max_verify_rows,
+        )
     }
 
     /// Picks `T* = argmax_T E[accepted(T)] / cost_ms(T)` among discrete
@@ -611,58 +610,17 @@ impl DraftPolicy {
         self.smoothed_neural_rate_tok_per_ms
             .unwrap_or_else(|| self.default_neural_tokens_per_base_step / self.cost_ms(1))
     }
+}
 
-    /// Empirical per-token acceptance probability for `context_copy` proposals
-    /// in the bucket covering `match_length`.
-    #[must_use]
-    pub fn context_copy_bucket_acceptance(&self, match_length: usize) -> f64 {
-        self.copy_buckets[copy_bucket_index(match_length)].mean()
+pub(super) fn headroom_capped_rows_with_ceiling(
+    available_headroom_bytes: u64,
+    marginal_bytes_per_extra_row: u64,
+    ceiling_rows: usize,
+) -> usize {
+    if marginal_bytes_per_extra_row == 0 {
+        return ceiling_rows;
     }
-
-    /// Returns `true` when `context_copy`'s calibrated rate
-    /// `E_copy(k + 1) / cost_ms(k + 1)` exceeds `neural_expected_rate_tok_per_ms`
-    /// by `CONTEXT_COPY_SAFETY_MARGIN` (`1.03x`).
-    #[must_use]
-    pub fn should_prefer_context_copy(
-        &self,
-        match_length: usize,
-        proposed_copy_tokens: usize,
-        neural_expected_rate_tok_per_ms: f64,
-    ) -> bool {
-        if proposed_copy_tokens == 0
-            || !neural_expected_rate_tok_per_ms.is_finite()
-            || neural_expected_rate_tok_per_ms < 0.0
-        {
-            return false;
-        }
-        let copy_verify_rows = proposed_copy_tokens
-            .saturating_add(1)
-            .min(MAXIMUM_POLICY_VERIFY_ROWS);
-        let effective_copy_tokens = copy_verify_rows.saturating_sub(1);
-        let step_accept = self.context_copy_bucket_acceptance(match_length);
-        let expected_copy_tokens = geometric_expected_tokens(step_accept, effective_copy_tokens);
-        let copy_rate = expected_copy_tokens / self.cost_ms(copy_verify_rows);
-        let baseline_floor = neural_expected_rate_tok_per_ms.max(1.0 / self.cost_ms(1));
-        copy_rate > baseline_floor * CONTEXT_COPY_SAFETY_MARGIN
-    }
-
-    /// Updates empirical acceptance for `context_copy`'s match-length bucket.
-    pub fn observe_context_copy(
-        &mut self,
-        match_length: usize,
-        proposed_copy_tokens: usize,
-        accepted_copy_tokens: usize,
-    ) {
-        if proposed_copy_tokens == 0 {
-            return;
-        }
-        let bucket = &mut self.copy_buckets[copy_bucket_index(match_length)];
-        let accepted = accepted_copy_tokens.min(proposed_copy_tokens);
-        for _ in 0..accepted {
-            bucket.observe(true, COPY_BUCKET_DECAY);
-        }
-        if accepted < proposed_copy_tokens {
-            bucket.observe(false, COPY_BUCKET_DECAY);
-        }
-    }
+    let extra_rows = usize::try_from(available_headroom_bytes / marginal_bytes_per_extra_row)
+        .unwrap_or(usize::MAX);
+    1usize.saturating_add(extra_rows).min(ceiling_rows)
 }

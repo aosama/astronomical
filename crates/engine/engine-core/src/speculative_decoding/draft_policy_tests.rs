@@ -363,3 +363,78 @@ fn should_account_for_sunk_draft_cost_and_winsorize_direct_plain_spikes() {
         policy.cost_ms(1)
     );
 }
+
+#[test]
+fn should_price_context_copy_without_skipped_drafter_latency_and_learn_verify_cost() {
+    let mut policy = DraftPolicy::new(DraftTargetCostProfile::SparseMoeResident, 8);
+    policy.seed_baseline_step_ms(14.5);
+    // Simulate resident DFlash2 round taking 34.0 ms total with 4.5 ms drafter step,
+    // yielding 6.84 tokens/round (0.201 tok/ms).
+    for _ in 0..10 {
+        policy.observe_neural_draft_latency(4.5);
+        policy.observe_latency(8, 34.0);
+    }
+    let neural_rate = 6.84 / 34.0;
+    assert!(
+        policy.context_copy_cost_ms(8) < policy.cost_ms(8) - 3.0,
+        "context_copy cost must exclude skipped drafter latency: copy={}, full={}",
+        policy.context_copy_cost_ms(8),
+        policy.cost_ms(8)
+    );
+    assert!(
+        policy.should_prefer_context_copy(24, 7, neural_rate),
+        "verified >=24 copy skipping DFlash2 drafter should beat 0.201 tok/ms neural rate"
+    );
+    assert!(
+        policy.should_prefer_context_copy(24, 15, neural_rate),
+        "wide 15-token copy skipping DFlash2 drafter should beat 0.201 tok/ms neural rate"
+    );
+
+    // Direct verify-only observations at T=16 refine copy cost independently without
+    // polluting neural latency, and a single compile spike is winsorized.
+    let neural_eight_before = policy.cost_ms(8);
+    policy.observe_context_copy_latency(16, 44.0);
+    policy.observe_context_copy_latency(16, 250.0);
+    assert!(
+        policy.context_copy_cost_ms(16) < 50.0,
+        "single cold compile spike at T=16 must be winsorized: got {}",
+        policy.context_copy_cost_ms(16)
+    );
+    assert!((policy.cost_ms(8) - neural_eight_before).abs() < 1e-6);
+
+    // Negative/invalid observations must be ignored safely.
+    policy.observe_neural_draft_latency(f64::NAN);
+    policy.observe_neural_draft_latency(-5.0);
+    policy.observe_context_copy_latency(1, 5.0);
+    policy.observe_context_copy_latency(99, 5.0);
+    policy.observe_context_copy_latency(16, f64::INFINITY);
+    assert!(policy.context_copy_cost_ms(16).is_finite());
+
+    // Profile change clears stale copy/drafter latency observations.
+    policy.update_profile_if_changed(DraftTargetCostProfile::SparseMoeStreamed);
+    assert_eq!(policy.context_copy_cost_ms(8), policy.cost_ms(8));
+}
+
+#[test]
+fn should_cap_context_copy_rows_by_headroom_independently_of_neural_node_budget() {
+    let policy = DraftPolicy::new(DraftTargetCostProfile::SparseMoeResident, 8);
+    // Neural DFlash2 stays capped at max_verify_rows (8), while context_copy can
+    // reach MAXIMUM_POLICY_VERIFY_ROWS (16) when memory headroom allows.
+    assert_eq!(
+        policy.headroom_capped_max_rows(u64::MAX, 12 * 1024 * 1024),
+        8
+    );
+    assert_eq!(
+        policy.headroom_capped_copy_rows(u64::MAX, 12 * 1024 * 1024),
+        16
+    );
+    assert_eq!(policy.headroom_capped_copy_rows(u64::MAX, 0), 16);
+
+    // Tight headroom still constrains context_copy strictly below active limit.
+    let tight_headroom_bytes = 5 * 12 * 1024 * 1024;
+    assert_eq!(
+        policy.headroom_capped_copy_rows(tight_headroom_bytes, 12 * 1024 * 1024),
+        6
+    );
+    assert_eq!(policy.headroom_capped_copy_rows(0, 12 * 1024 * 1024), 1);
+}
