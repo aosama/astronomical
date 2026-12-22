@@ -10,9 +10,8 @@ use artifact_validation::{RawSafetensorsInventory, ValidatedRequiredFile, Valida
 use image_generation::image_artifact_files::{
     open_image_weights_with_inventory, read_named_image_document,
 };
-use image_generation::image_validated_artifact::{
-    DiffusionArtifactValidation, DiffusionArtifactValidator, ValidatedDiffusionArtifactInputs,
-};
+use image_generation::image_artifact_provenance::validate_published_build_provenance;
+use image_generation::image_validated_artifact::ValidatedDiffusionArtifactInputs;
 
 use super::component_validation::{
     open_document_files, open_processor_sidecars, parse_component_configs,
@@ -27,26 +26,15 @@ use crate::inventory::QwenImage21TensorInventory;
 
 const MAXIMUM_DOCUMENT_BYTES: u64 = 32 * 1024 * 1024;
 
-#[derive(Debug)]
-pub struct QwenImage21ArtifactValidation;
-
-impl DiffusionArtifactValidation for QwenImage21ArtifactValidation {
-    type Spec = QwenImage21ArtifactSpec;
-    type Provenance = QwenImage21ArtifactProvenance;
-
-    fn missing_directory_error() -> QwenImage21ArtifactError {
-        QwenImage21ArtifactError::ModelDirectoryUnavailable
-    }
-
-    fn validate_directory(
-        model_directory: &Path,
-        provenance: QwenImage21ArtifactProvenance,
-    ) -> Result<ValidatedQwenImage21Artifact, QwenImage21ArtifactError> {
-        validate_qwen_image_21_artifact(model_directory, provenance)
-    }
+image_generation::define_diffusion_artifact_validator! {
+    validation: QwenImage21ArtifactValidation,
+    validator: QwenImage21ArtifactValidator,
+    spec: QwenImage21ArtifactSpec,
+    provenance: QwenImage21ArtifactProvenance,
+    validated: ValidatedQwenImage21Artifact,
+    error: QwenImage21ArtifactError,
+    validate_fn: validate_qwen_image_21_artifact,
 }
-
-pub type QwenImage21ArtifactValidator = DiffusionArtifactValidator<QwenImage21ArtifactValidation>;
 
 fn validate_qwen_image_21_artifact(
     model_directory: &Path,
@@ -152,18 +140,17 @@ fn validate_provenance(
 ) -> Result<(), QwenImage21ArtifactError> {
     // Architecture files and exact tensor profiles prove the reviewed package. Provenance only
     // has to name that family, record an immutable revision, and keep the research license.
-    if provenance.matches_published_build(
+    validate_published_build_provenance(
+        provenance,
         QWEN_IMAGE_21_OFFICIAL_MODEL_ID,
         QWEN_IMAGE_21_PROVIDER_MODEL_ID,
         QWEN_IMAGE_21_LICENSE_IDENTIFIER,
-    ) {
-        return Ok(());
-    }
-    Err(QwenImage21ArtifactError::UnsupportedProvenance {
-        model_id: provenance.model_id().to_owned(),
-        revision: provenance.revision().to_owned(),
-        license_identifier: provenance.license_identifier().to_owned(),
-    })
+        |model_id, revision, license_identifier| QwenImage21ArtifactError::UnsupportedProvenance {
+            model_id,
+            revision,
+            license_identifier,
+        },
+    )
 }
 
 pub(super) fn read_document(

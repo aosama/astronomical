@@ -7,7 +7,7 @@ use ::safetensors::Dtype;
 
 use artifact_validation::{RawSafetensorsInventory, RawSafetensorsTensorDescriptor};
 use image_generation::image_tensor_inventory::{
-    ExactTensorNameMismatch, ImageTensorDescriptor, verify_exact_tensor_names,
+    ImageTensorDescriptor, validate_raw_inventory_descriptors, verify_raw_inventory_tensor_names,
 };
 
 use super::{Flux2KleinArtifactError, Flux2KleinTransformerConfig};
@@ -91,13 +91,8 @@ pub(super) fn validate_transformer_inventory(
 ) -> Result<Flux2KleinTensorInventory, Flux2KleinArtifactError> {
     let double_stream_block_count = config.double_stream_block_count();
     let single_stream_block_count = config.single_stream_block_count();
-    let names = inventory
-        .tensor_descriptors
-        .iter()
-        .map(|tensor| tensor.tensor_name.as_str())
-        .collect::<BTreeSet<_>>();
     validate_exact_names(
-        &names,
+        &inventory,
         &transformer_tensor_names(double_stream_block_count, single_stream_block_count),
         "transformer",
     )?;
@@ -121,12 +116,7 @@ pub(super) fn validate_vae_inventory(
     file_name: &str,
     inventory: RawSafetensorsInventory,
 ) -> Result<Flux2KleinTensorInventory, Flux2KleinArtifactError> {
-    let names = inventory
-        .tensor_descriptors
-        .iter()
-        .map(|tensor| tensor.tensor_name.as_str())
-        .collect::<BTreeSet<_>>();
-    validate_exact_names(&names, &vae_tensor_names(), "VAE")?;
+    validate_exact_names(&inventory, &vae_tensor_names(), "VAE")?;
     let descriptors = inventory
         .tensor_descriptors
         .into_iter()
@@ -167,24 +157,21 @@ fn validate_component_tensors(
     tensors: Vec<RawSafetensorsTensorDescriptor>,
     shape_is_supported: impl Fn(&RawSafetensorsTensorDescriptor) -> bool,
 ) -> Result<Vec<Flux2KleinTensorDescriptor>, Flux2KleinArtifactError> {
-    tensors
-        .into_iter()
-        .map(|tensor| {
-            if tensor.dtype != Dtype::BF16 {
-                return Err(Flux2KleinArtifactError::TensorDtype {
-                    component,
-                    tensor_name: tensor.tensor_name,
-                });
-            }
-            if !shape_is_supported(&tensor) {
-                return Err(Flux2KleinArtifactError::TensorShape {
-                    component,
-                    tensor_name: tensor.tensor_name,
-                });
-            }
-            Ok(public_descriptor(file_name, tensor))
-        })
-        .collect()
+    validate_raw_inventory_descriptors(tensors, |tensor| {
+        if tensor.dtype != Dtype::BF16 {
+            return Err(Flux2KleinArtifactError::TensorDtype {
+                component,
+                tensor_name: tensor.tensor_name,
+            });
+        }
+        if !shape_is_supported(&tensor) {
+            return Err(Flux2KleinArtifactError::TensorShape {
+                component,
+                tensor_name: tensor.tensor_name,
+            });
+        }
+        Ok(public_descriptor(file_name, tensor))
+    })
 }
 
 fn vae_name_is_supported(name: &str) -> bool {
@@ -205,24 +192,20 @@ fn vae_decoder_owns_tensor(name: &str) -> bool {
 }
 
 fn validate_exact_names(
-    actual_names: &BTreeSet<&str>,
+    inventory: &RawSafetensorsInventory,
     expected_names: &BTreeSet<String>,
     component: &'static str,
 ) -> Result<(), Flux2KleinArtifactError> {
-    verify_exact_tensor_names(actual_names, expected_names.iter().map(String::as_str)).map_err(
-        |mismatch| match mismatch {
-            ExactTensorNameMismatch::MissingTensor(tensor_name) => {
-                Flux2KleinArtifactError::MissingTensor {
-                    component,
-                    tensor_name,
-                }
-            }
-            ExactTensorNameMismatch::UnsupportedTensor(tensor_name) => {
-                Flux2KleinArtifactError::UnsupportedTensor {
-                    component,
-                    tensor_name,
-                }
-            }
+    verify_raw_inventory_tensor_names(
+        inventory,
+        expected_names.iter().map(String::as_str),
+        |tensor_name| Flux2KleinArtifactError::MissingTensor {
+            component,
+            tensor_name,
+        },
+        |tensor_name| Flux2KleinArtifactError::UnsupportedTensor {
+            component,
+            tensor_name,
         },
     )
 }

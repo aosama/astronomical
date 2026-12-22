@@ -30,6 +30,7 @@ direct-mlx = ["dep:mlx-bridge", "dep:runtime-integration", "model-primitives/dir
 # enforces it.
 [dependencies]
 artifact-validation = { path = "../../../foundation/artifact-validation" }
+image.workspace = true
 # The evidence discovery's folder check yields, which the worker builds from.
 model-discovery = { path = "../../../foundation/model-discovery" }
 model-primitives = { path = "../../../engine/model-primitives" }

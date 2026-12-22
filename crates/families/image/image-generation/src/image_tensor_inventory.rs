@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 
 use ::safetensors::Dtype;
-use artifact_validation::RawSafetensorsTensorDescriptor;
+use artifact_validation::{RawSafetensorsInventory, RawSafetensorsTensorDescriptor};
 
 /// One validated tensor descriptor with its source file and byte interval.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -102,6 +102,38 @@ pub fn verify_exact_tensor_names<'expected>(
         ));
     }
     Ok(())
+}
+
+/// Verifies that a raw safetensors inventory's tensor names match
+/// `expected_names` exactly, mapping any discrepancy through caller-supplied
+/// constructors.
+pub fn verify_raw_inventory_tensor_names<'expected, Error>(
+    inventory: &RawSafetensorsInventory,
+    expected_names: impl IntoIterator<Item = &'expected str>,
+    on_missing: impl FnOnce(String) -> Error,
+    on_unsupported: impl FnOnce(String) -> Error,
+) -> Result<(), Error> {
+    let actual_names = inventory
+        .tensor_descriptors
+        .iter()
+        .map(|descriptor| descriptor.tensor_name.as_str())
+        .collect::<BTreeSet<_>>();
+    verify_exact_tensor_names(&actual_names, expected_names).map_err(|mismatch| match mismatch {
+        ExactTensorNameMismatch::MissingTensor(tensor_name) => on_missing(tensor_name),
+        ExactTensorNameMismatch::UnsupportedTensor(tensor_name) => on_unsupported(tensor_name),
+    })
+}
+
+/// Validates and converts every raw tensor descriptor in `raw_descriptors`
+/// through `validate_descriptor`, preserving their original order.
+pub fn validate_raw_inventory_descriptors<Descriptor, Error>(
+    raw_descriptors: Vec<RawSafetensorsTensorDescriptor>,
+    mut validate_descriptor: impl FnMut(RawSafetensorsTensorDescriptor) -> Result<Descriptor, Error>,
+) -> Result<Vec<Descriptor>, Error> {
+    raw_descriptors
+        .into_iter()
+        .map(&mut validate_descriptor)
+        .collect()
 }
 
 #[cfg(test)]

@@ -49,9 +49,10 @@ pub use effective_models::{
 pub use image_pipeline_folder::{
     DiffusionPipelineConfigurationFailure, DiffusionPipelineGeometryChecks,
     FlowMatchSchedulerProfile, ImageDirectoryEvidence, IndexedSafetensorsMeasurementError,
-    classifies_pipeline_index_with, discovered_image_model, is_reviewed_flow_match_scheduler,
-    is_safe_safetensors_path, measure_indexed_safetensors_component_bytes, nonempty_file_size,
-    pipeline_provenance, require_bounded_nonempty_sidecars, require_reviewed_json_document,
+    classifies_pipeline_index_with, discover_verified_image_model, discovered_image_model,
+    is_reviewed_flow_match_scheduler, is_safe_safetensors_path,
+    measure_indexed_safetensors_component_bytes, nonempty_file_size, pipeline_provenance,
+    require_bounded_nonempty_sidecars, require_reviewed_json_document,
     resolve_diffusion_pipeline_configuration_failure,
     resolve_indexed_safetensors_measurement_error, safetensors_payload_size,
     verified_pipeline_directory_evidence, verify_diffusion_pipeline_geometries,
@@ -187,6 +188,25 @@ pub struct ImageGenerationCapabilities {
 }
 
 impl ImageGenerationCapabilities {
+    /// Text-to-image capability envelope for families that do not edit or accept reference images.
+    #[must_use]
+    pub const fn text_to_image(
+        default_steps: u16,
+        minimum_dimension_pixels: u32,
+        maximum_dimension_pixels: u32,
+        dimension_multiple_pixels: u32,
+    ) -> Self {
+        Self {
+            supports_text_to_image: true,
+            supports_image_editing: false,
+            supports_multiple_reference_images: false,
+            default_steps,
+            minimum_dimension_pixels,
+            maximum_dimension_pixels,
+            dimension_multiple_pixels,
+        }
+    }
+
     /// Names the capability-envelope constraint an image request violates, if any.
     ///
     /// Returns the violated parameter and a message naming the constraint and the serving

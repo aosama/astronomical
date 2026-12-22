@@ -13,9 +13,8 @@ use image_generation::image_artifact_files::{
     read_bounded_image_document, read_named_image_document,
 };
 use image_generation::image_validated_artifact::{
-    ComponentShardCount, DiffusionArtifactSpec, DiffusionArtifactValidation,
-    DiffusionArtifactValidator, RetainedDiffusionArtifactFiles, ValidatedDiffusionArtifact,
-    ValidatedDiffusionArtifactInputs,
+    ComponentShardCount, DiffusionArtifactSpec, RetainedDiffusionArtifactFiles,
+    ValidatedDiffusionArtifact, ValidatedDiffusionArtifactInputs,
 };
 
 use super::mlx_4bit_build::validate_mlx_4bit_artifact;
@@ -95,26 +94,15 @@ pub type ValidatedFlux2KleinArtifact = ValidatedDiffusionArtifact<Flux2KleinArti
 pub type Flux2KleinRetainedArtifactFiles =
     RetainedDiffusionArtifactFiles<Flux2KleinComponentWeightFiles>;
 
-#[derive(Debug)]
-pub struct Flux2KleinArtifactValidation;
-
-impl DiffusionArtifactValidation for Flux2KleinArtifactValidation {
-    type Spec = Flux2KleinArtifactSpec;
-    type Provenance = Flux2KleinArtifactProvenance;
-
-    fn missing_directory_error() -> Flux2KleinArtifactError {
-        Flux2KleinArtifactError::ModelDirectoryUnavailable
-    }
-
-    fn validate_directory(
-        model_directory: &Path,
-        provenance: Flux2KleinArtifactProvenance,
-    ) -> Result<ValidatedFlux2KleinArtifact, Flux2KleinArtifactError> {
-        validate_artifact(model_directory, provenance)
-    }
+image_generation::define_diffusion_artifact_validator! {
+    validation: Flux2KleinArtifactValidation,
+    validator: Flux2KleinArtifactValidator,
+    spec: Flux2KleinArtifactSpec,
+    provenance: Flux2KleinArtifactProvenance,
+    validated: ValidatedFlux2KleinArtifact,
+    error: Flux2KleinArtifactError,
+    validate_fn: validate_artifact,
 }
-
-pub type Flux2KleinArtifactValidator = DiffusionArtifactValidator<Flux2KleinArtifactValidation>;
 
 fn validate_artifact(
     model_directory: &Path,

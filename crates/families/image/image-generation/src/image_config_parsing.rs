@@ -120,6 +120,50 @@ pub fn parse_and_validate_flow_match_scheduler(
     Ok(document)
 }
 
+/// Declares a family-typed configuration error enum (`Malformed`,
+/// `UnsupportedProfile`) and its `From<ImageConfigParseError>` conversion.
+#[macro_export]
+macro_rules! define_image_config_error {
+    ($error_type:ident, $family_display_name:literal, $doc:literal) => {
+        #[doc = $doc]
+        #[derive(Debug, thiserror::Error)]
+        pub enum $error_type {
+            #[error(
+                                        "malformed {family} {document} configuration",
+                                        family = $family_display_name
+                                    )]
+            Malformed {
+                document: &'static str,
+                #[source]
+                source: serde_json::Error,
+            },
+            #[error(
+                                        "unsupported {family} profile in {document}: {field}",
+                                        family = $family_display_name
+                                    )]
+            UnsupportedProfile {
+                document: &'static str,
+                field: &'static str,
+            },
+        }
+
+        impl From<$crate::image_config_parsing::ImageConfigParseError> for $error_type {
+            fn from(parse_error: $crate::image_config_parsing::ImageConfigParseError) -> Self {
+                match parse_error {
+                    $crate::image_config_parsing::ImageConfigParseError::Malformed {
+                        document,
+                        source,
+                    } => Self::Malformed { document, source },
+                    $crate::image_config_parsing::ImageConfigParseError::UnsupportedProfile {
+                        document,
+                        field,
+                    } => Self::UnsupportedProfile { document, field },
+                }
+            }
+        }
+    };
+}
+
 #[cfg(test)]
 #[path = "image_config_parsing_tests.rs"]
 mod image_config_parsing_tests;

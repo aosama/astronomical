@@ -5,10 +5,14 @@ mod tests;
 
 use super::Flux2KleinTransformerGeometryError;
 use crate::Flux2KleinTransformerConfig;
-use crate::configuration::Flux2KleinTransformerDimensions;
+use crate::configuration::{
+    Flux2KleinTransformerDimensions, impl_flux2_klein_transformer_dimension_getters,
+};
 use crate::transformer_shape_profile::{
     DOUBLE_STREAM_HEAD_NORM_SUFFIXES, DOUBLE_STREAM_MATRIX_SUFFIXES,
 };
+
+impl_flux2_klein_transformer_dimension_getters!(Flux2KleinTransformerGeometry);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Flux2KleinTransformerGeometry {
@@ -128,44 +132,14 @@ impl Flux2KleinTransformerGeometry {
         )
     }
 
-    pub const fn hidden_width(&self) -> usize {
-        self.dimensions.hidden_width
-    }
-    pub const fn attention_head_count(&self) -> usize {
-        self.dimensions.attention_head_count
-    }
-    pub const fn attention_head_width(&self) -> usize {
-        self.dimensions.attention_head_width
-    }
-    pub const fn input_width(&self) -> usize {
-        self.dimensions.input_width
-    }
-    pub const fn conditioning_width(&self) -> usize {
-        self.dimensions.conditioning_width
-    }
     pub const fn timestep_embedding_width(&self) -> usize {
         self.timestep_embedding_width
-    }
-    pub const fn feed_forward_width(&self) -> usize {
-        self.dimensions.feed_forward_width
-    }
-    pub const fn rope_axis_widths(&self) -> [usize; 4] {
-        self.dimensions.rope_axis_widths
     }
     pub const fn rope_theta(&self) -> f32 {
         self.rope_theta
     }
-    pub const fn double_stream_block_count(&self) -> usize {
-        self.dimensions.double_stream_block_count
-    }
-    pub const fn single_stream_block_count(&self) -> usize {
-        self.dimensions.single_stream_block_count
-    }
     pub const fn total_block_count(&self) -> usize {
         self.dimensions.double_stream_block_count + self.dimensions.single_stream_block_count
-    }
-    pub const fn output_width(&self) -> usize {
-        self.dimensions.output_width
     }
     pub const fn normalization_epsilon(&self) -> f32 {
         self.normalization_epsilon

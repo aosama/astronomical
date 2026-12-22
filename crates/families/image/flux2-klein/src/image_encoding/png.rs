@@ -3,10 +3,7 @@
 #[cfg(test)]
 mod tests;
 
-use std::io::Cursor;
-
-use image::ImageEncoder;
-use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+use image_generation::png_encoding::encode_rgb8_png;
 
 use super::Flux2KleinImageEncodingError;
 
@@ -44,20 +41,7 @@ impl Flux2KleinPngEncoder {
         if rgb_bytes.len() != expected_bytes {
             return Err(Flux2KleinImageEncodingError::InvalidRgbGeometry);
         }
-        let mut png_bytes = Vec::new();
-        let encoder = PngEncoder::new_with_quality(
-            Cursor::new(&mut png_bytes),
-            CompressionType::Best,
-            FilterType::Adaptive,
-        );
-        encoder
-            .write_image(
-                rgb_bytes,
-                width_pixels,
-                height_pixels,
-                image::ExtendedColorType::Rgb8,
-            )
-            .map_err(Flux2KleinImageEncodingError::Png)?;
-        Ok(png_bytes)
+        encode_rgb8_png(width_pixels, height_pixels, rgb_bytes)
+            .map_err(Flux2KleinImageEncodingError::Png)
     }
 }

@@ -4,13 +4,13 @@
 //! (name, dtype, shape) produced from the validated component config: a package passes only if
 //! its physical tensors are exactly the reviewed set — no missing, no extra, no re-shape.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use ::safetensors::Dtype;
 
 use artifact_validation::{RawSafetensorsInventory, RawSafetensorsTensorDescriptor};
 use image_generation::image_tensor_inventory::{
-    ExactTensorNameMismatch, ImageTensorDescriptor, verify_exact_tensor_names,
+    ImageTensorDescriptor, validate_raw_inventory_descriptors, verify_raw_inventory_tensor_names,
 };
 
 use super::artifact::QwenImage21ArtifactError;
@@ -71,34 +71,22 @@ fn validate_component(
         .iter()
         .map(|profile| (profile.tensor_name.as_str(), profile))
         .collect::<BTreeMap<_, _>>();
-    let actual_names = inventory
-        .tensor_descriptors
-        .iter()
-        .map(|descriptor| descriptor.tensor_name.as_str())
-        .collect::<BTreeSet<_>>();
-    verify_exact_tensor_names(&actual_names, expected_by_name.keys().copied()).map_err(
-        |mismatch| match mismatch {
-            ExactTensorNameMismatch::MissingTensor(tensor_name) => {
-                QwenImage21ArtifactError::MissingTensor {
-                    component,
-                    tensor_name,
-                }
-            }
-            ExactTensorNameMismatch::UnsupportedTensor(tensor_name) => {
-                QwenImage21ArtifactError::UnsupportedTensor {
-                    component,
-                    tensor_name,
-                }
-            }
+    verify_raw_inventory_tensor_names(
+        &inventory,
+        expected_by_name.keys().copied(),
+        |tensor_name| QwenImage21ArtifactError::MissingTensor {
+            component,
+            tensor_name,
+        },
+        |tensor_name| QwenImage21ArtifactError::UnsupportedTensor {
+            component,
+            tensor_name,
         },
     )?;
-    let descriptors = inventory
-        .tensor_descriptors
-        .into_iter()
-        .map(|descriptor| {
+    let descriptors =
+        validate_raw_inventory_descriptors(inventory.tensor_descriptors, |descriptor| {
             validated_tensor_descriptor(component, file_name, &expected_by_name, descriptor)
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+        })?;
     Ok(QwenImage21TensorInventory {
         payload_bytes: inventory.shard_payload_bytes,
         descriptors,

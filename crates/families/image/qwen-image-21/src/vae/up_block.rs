@@ -13,11 +13,12 @@
 //!    `(a, b)` is `(oc * factor + (factor_t - 1) * 4 + a * 2 + b) // repeats`. That mapping is
 //!    derived from the loaded channel counts at load time, not hardcoded.
 
+use image_generation::mlx_vae_primitives::{VaeEvaluationMode, VaeUpBlock};
 use runtime_integration::{MlxRuntime, MlxSafetensors};
 
 use super::QwenImage21VaeError;
-use super::convolution::QwenImage21VaeSpatialConv;
-use super::resnet::QwenImage21VaeResnetBlock;
+use super::resnet::QwenImage21VaeLayerLoader;
+use super::rms_norm::QwenImage21VaeRmsNorm;
 use super::tensor_shape;
 use mlx_bridge::MlxArray;
 
@@ -117,8 +118,7 @@ impl QwenImage21VaeDupUpShortcut {
 
 #[derive(Debug)]
 pub(super) struct QwenImage21VaeResidualUpBlock {
-    resnets: [QwenImage21VaeResnetBlock; 3],
-    upsampler_convolution: Option<QwenImage21VaeSpatialConv>,
+    up_block: VaeUpBlock<QwenImage21VaeRmsNorm>,
     shortcut: Option<QwenImage21VaeDupUpShortcut>,
 }
 
@@ -132,43 +132,15 @@ impl QwenImage21VaeResidualUpBlock {
         temporal_upsample: bool,
         has_upsampler: bool,
     ) -> Result<Self, QwenImage21VaeError> {
-        let prefix = format!("decoder.up_blocks.{block_index}");
-        let first_resnet_input = input_channels;
-        let resnets = [
-            QwenImage21VaeResnetBlock::load(
-                runtime,
-                tensors,
-                &format!("{prefix}.resnets.0"),
-                first_resnet_input,
-                output_channels,
-            )?,
-            QwenImage21VaeResnetBlock::load(
-                runtime,
-                tensors,
-                &format!("{prefix}.resnets.1"),
-                output_channels,
-                output_channels,
-            )?,
-            QwenImage21VaeResnetBlock::load(
-                runtime,
-                tensors,
-                &format!("{prefix}.resnets.2"),
-                output_channels,
-                output_channels,
-            )?,
-        ];
-        let upsampler_convolution = has_upsampler
-            .then(|| {
-                QwenImage21VaeSpatialConv::load(
-                    tensors,
-                    &format!("{prefix}.upsampler.resample.1"),
-                    output_channels,
-                    output_channels,
-                    3,
-                    1,
-                )
-            })
-            .transpose()?;
+        let loader = QwenImage21VaeLayerLoader::new(runtime, tensors);
+        let upsampler_suffix = has_upsampler.then_some("upsampler.resample.1");
+        let up_block = VaeUpBlock::load(
+            &loader,
+            block_index,
+            input_channels,
+            output_channels,
+            upsampler_suffix,
+        )?;
         let shortcut = has_upsampler
             .then(|| {
                 QwenImage21VaeDupUpShortcut::load(
@@ -178,11 +150,7 @@ impl QwenImage21VaeResidualUpBlock {
                 )
             })
             .transpose()?;
-        Ok(Self {
-            resnets,
-            upsampler_convolution,
-            shortcut,
-        })
+        Ok(Self { up_block, shortcut })
     }
 
     pub(super) fn forward(
@@ -192,28 +160,18 @@ impl QwenImage21VaeResidualUpBlock {
     ) -> Result<MlxArray, QwenImage21VaeError> {
         // The shortcut sees the block input, so it must be computed against the pre-resnet
         // tensor; MLX graph values are immutable, so the reference `x_copy` is just `input`.
-        let shortcut = match (&self.shortcut, &self.upsampler_convolution) {
-            (Some(dup_up), Some(_)) => Some(dup_up.forward(runtime, input)?),
-            (None, None) => None,
+        let shortcut = match (&self.shortcut, self.up_block.has_upsampler()) {
+            (Some(dup_up), true) => Some(dup_up.forward(runtime, input)?),
+            (None, false) => None,
             _ => {
                 return Err(QwenImage21VaeError::invalid_geometry(
                     "up block requires the upsampler and its shortcut together",
                 ));
             }
         };
-        // Each stage is evaluated by the component it delegates to, so the peak stays at one
-        // residual's activations instead of the whole block graph at full resolution.
-        let mut hidden = self.resnets[0].forward(runtime, input)?;
-        hidden = self.resnets[1].forward(runtime, &hidden)?;
-        hidden = self.resnets[2].forward(runtime, &hidden)?;
-        if let Some(upsampler) = &self.upsampler_convolution {
-            let doubled_rows = runtime.repeat_axis(&hidden, 2, 1)?;
-            doubled_rows.evaluate()?;
-            let doubled_pixels = runtime.repeat_axis(&doubled_rows, 2, 2)?;
-            doubled_pixels.evaluate()?;
-            hidden = upsampler.forward(runtime, &doubled_pixels)?;
-            hidden.evaluate()?;
-        }
+        let hidden = self
+            .up_block
+            .forward(runtime, input, VaeEvaluationMode::EvaluateEachStage)?;
         match shortcut {
             Some(projected) => {
                 let combined = runtime.add(&hidden, &projected)?;

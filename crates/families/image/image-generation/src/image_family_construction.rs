@@ -88,3 +88,25 @@ pub fn image_engine_from_evidence<Family: ImageFamilyConstruction>(
     )
     .with_floor_raise_limit_bytes(family_engine_settings.floor_raise_limit_bytes)
 }
+
+/// Implements [`ImageFamilyConstruction`] for a family type under `direct-mlx`.
+#[macro_export]
+macro_rules! define_image_family_construction {
+    (
+        family: $family:ty,
+        provenance: $provenance:ty,
+        directory_error: $directory_error:ty,
+        verify_directory: $verify_directory:path,
+        build_engine: $build_engine:path $(,)?
+    ) => {
+        #[cfg(feature = "direct-mlx")]
+        impl $crate::ImageFamilyConstruction for $family {
+            type Provenance = $provenance;
+            type DirectoryError = $directory_error;
+            const VERIFY_DIRECTORY: $crate::VerifyImageDirectory<Self> = $verify_directory;
+            const PROVENANCE: $crate::ImageProvenanceFromEvidence<Self> =
+                Self::Provenance::from_directory_evidence;
+            const BUILD_ENGINE: $crate::BuildImageEngine<Self> = $build_engine;
+        }
+    };
+}

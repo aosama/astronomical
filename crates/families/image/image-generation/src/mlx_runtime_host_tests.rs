@@ -56,3 +56,39 @@ fn should_initialize_host_settings_and_reject_missing_runtime() {
     host.adopt_floor_raise_limit(16 * 1024 * 1024 * 1024);
     assert_eq!(host.floor_raise_limit_bytes, 16 * 1024 * 1024 * 1024);
 }
+
+#[test]
+fn should_validate_request_and_ceiling_guards_and_preserve_attribution() {
+    // Positive: idle host accepts ceiling conversion and new request start.
+    assert_eq!(
+        MlxImageRuntimeHost::validate_idle_ceiling_update(false, 4096),
+        Ok(4096)
+    );
+    assert_eq!(
+        MlxImageRuntimeHost::ensure_no_active_request(false, "TestFamily"),
+        Ok(())
+    );
+
+    // Negative: active request blocks both ceiling updates and concurrent starts.
+    assert!(MlxImageRuntimeHost::validate_idle_ceiling_update(true, 4096).is_err());
+    let active_error = MlxImageRuntimeHost::ensure_no_active_request(true, "TestFamily")
+        .expect_err("active request must be rejected");
+    assert!(active_error.contains("TestFamily"));
+
+    // Positive + boundary: begin_request installs enabled attribution and clears post-cleanup telemetry.
+    let settings = FamilyEngineSettings {
+        effective_mlx_memory_ceiling_bytes: 8 * 1024 * 1024 * 1024,
+        floor_raise_limit_bytes: 0,
+        mlx_buffer_cache_limit_bytes: 512 * 1024 * 1024,
+        performance_attribution_enabled: true,
+        performance_attribution_log_path: PathBuf::from("attribution.jsonl"),
+    };
+    let mut host = MlxImageRuntimeHost::new(&settings);
+    host.begin_request();
+    assert!(
+        host.request_attribution
+            .as_ref()
+            .is_some_and(|attribution| attribution.is_enabled())
+    );
+    assert!(host.take_post_cleanup_memory_telemetry().is_none());
+}

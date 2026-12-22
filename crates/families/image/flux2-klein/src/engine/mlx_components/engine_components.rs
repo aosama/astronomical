@@ -44,11 +44,10 @@ impl ImageEngineComponents for Flux2KleinMlxComponents {
         &mut self,
         requested_mlx_memory_ceiling_bytes: u64,
     ) -> Result<MlxMemoryLimitAdjustment, String> {
-        if self.request_id.is_some() {
-            return Err("memory limits cannot change during image generation".to_owned());
-        }
-        let requested_ceiling = usize::try_from(requested_mlx_memory_ceiling_bytes)
-            .map_err(|_| "the requested MLX memory ceiling exceeds this platform".to_owned())?;
+        let requested_ceiling = MlxImageRuntimeHost::validate_idle_ceiling_update(
+            self.request_id.is_some(),
+            requested_mlx_memory_ceiling_bytes,
+        )?;
         self.replenish_validated_descriptors()?;
         let geometry = memory_geometry(
             self.validated_artifact
@@ -88,12 +87,9 @@ impl Flux2KleinEngineComponents for Flux2KleinMlxComponents {
         dimensions: Flux2KleinImageDimensions,
         seed: u64,
     ) -> Result<Flux2KleinFlowSchedule, String> {
-        if self.request_id.is_some() {
-            return Err("a FLUX.2 Klein request is already active".to_owned());
-        }
+        MlxImageRuntimeHost::ensure_no_active_request(self.request_id.is_some(), "FLUX.2 Klein")?;
         self.replenish_validated_descriptors()?;
-        self.runtime_host.request_attribution = Some(self.runtime_host.new_attribution());
-        self.runtime_host.post_cleanup_memory_telemetry = None;
+        self.runtime_host.begin_request();
         let mut request_attribution = self.request_attribution()?;
         let schedule_result = request_attribution.measure_operation(
             PerformanceOperation::ImageScheduleConstruction,

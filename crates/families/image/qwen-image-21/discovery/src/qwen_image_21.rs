@@ -21,7 +21,7 @@ use model_discovery::{
     ImageGenerationCapabilities, ModelLicense, classifies_pipeline_index_with,
     measure_indexed_safetensors_component_bytes, require_bounded_nonempty_sidecars,
     resolve_indexed_safetensors_measurement_error, verified_pipeline_directory_evidence,
-    verify_diffusion_pipeline_geometries_mapped,
+    verify_diffusion_pipeline_geometries,
 };
 
 const CANONICAL_MODEL_ID: &str = "Qwen-Image-2.1-MLX-4bit";
@@ -63,31 +63,17 @@ const REVIEWED_COMPONENTS: [(&str, &str, &str); 3] = [
     ("vae", "AutoencoderKLQwenImage21", "VAE"),
 ];
 
-/// Bounded, path-free rejection for a package that does not prove the reviewed T2I profile.
-#[derive(Clone, Debug, Eq, Error, PartialEq)]
-pub enum QwenImage21DirectoryVerificationError {
-    #[error("Qwen-Image-2.1 pipeline index is missing, malformed, oversized, or unsupported")]
-    InvalidPipelineIndex,
-    #[error("Qwen-Image-2.1 transformer configuration does not match the reviewed profile")]
-    InvalidTransformerConfiguration,
-    #[error("Qwen-Image-2.1 text encoder configuration does not match the reviewed profile")]
-    InvalidTextEncoderConfiguration,
-    #[error("Qwen-Image-2.1 VAE configuration does not match the reviewed profile")]
-    InvalidVaeConfiguration,
-    #[error("Qwen-Image-2.1 scheduler configuration does not match the reviewed profile")]
-    InvalidSchedulerConfiguration,
-    #[error("Qwen-Image-2.1 license provenance is missing or invalid")]
-    InvalidLicenseProvenance,
-    #[error("Qwen-Image-2.1 processor file {processor_file} is missing, empty, or oversized")]
-    MissingOrInvalidProcessorFile { processor_file: &'static str },
-    #[error("Qwen-Image-2.1 {component} safetensors index is invalid")]
-    InvalidComponentWeightIndex { component: &'static str },
-    #[error("Qwen-Image-2.1 {component} weight file is missing, empty, or invalid")]
-    MissingOrInvalidWeightFile { component: &'static str },
-    #[error("Qwen-Image-2.1 weight size exceeds the supported integer range")]
-    ModelSizeOverflow,
-    #[error("Qwen-Image-2.1 immutable revision evidence is missing")]
-    MissingRevision,
+model_discovery::define_diffusion_directory_verification_error! {
+    /// Bounded, path-free rejection for a package that does not prove the reviewed T2I profile.
+    #[derive(Clone, Debug, Eq, Error, PartialEq)]
+    pub enum QwenImage21DirectoryVerificationError ("Qwen-Image-2.1") {
+        #[error("Qwen-Image-2.1 license provenance is missing or invalid")]
+        InvalidLicenseProvenance,
+        #[error("Qwen-Image-2.1 processor file {processor_file} is missing, empty, or oversized")]
+        MissingOrInvalidProcessorFile { processor_file: &'static str },
+        #[error("Qwen-Image-2.1 {component} safetensors index is invalid")]
+        InvalidComponentWeightIndex { component: &'static str },
+    }
 }
 
 /// Reports whether a Diffusers pipeline index names the reviewed Qwen-Image-2.1 package.
@@ -103,7 +89,7 @@ pub fn classifies_pipeline_index(pipeline_index_bytes: &[u8]) -> Result<bool, se
 pub fn verify_model_directory(
     model_directory: &Path,
 ) -> Result<ImageDirectoryEvidence, QwenImage21DirectoryVerificationError> {
-    verify_diffusion_pipeline_geometries_mapped(
+    verify_diffusion_pipeline_geometries(
         model_directory,
         &DiffusionPipelineGeometryChecks {
             maximum_json_bytes: MAXIMUM_JSON_BYTES,
@@ -113,14 +99,8 @@ pub fn verify_model_directory(
             is_reviewed_vae: is_reviewed_vae_geometry,
             scheduler_profile: &REVIEWED_SCHEDULER_PROFILE,
         },
-        [
-            QwenImage21DirectoryVerificationError::InvalidPipelineIndex,
-            QwenImage21DirectoryVerificationError::InvalidTransformerConfiguration,
-            QwenImage21DirectoryVerificationError::InvalidTextEncoderConfiguration,
-            QwenImage21DirectoryVerificationError::InvalidVaeConfiguration,
-            QwenImage21DirectoryVerificationError::InvalidSchedulerConfiguration,
-        ],
-    )?;
+    )
+    .map_err(QwenImage21DirectoryVerificationError::from_pipeline_configuration_failure)?;
     validate_processor_files(model_directory)?;
     validate_license_provenance(model_directory)?;
     let model_size_bytes = measure_reviewed_weight_bytes(model_directory)?;
@@ -129,18 +109,9 @@ pub fn verify_model_directory(
         CANONICAL_MODEL_ID,
         PROVIDER_MODEL_ID,
         ModelLicense::QwenResearch,
-        ImageGenerationCapabilities {
-            supports_text_to_image: true,
-            supports_image_editing: false,
-            supports_multiple_reference_images: false,
-            // The reference pipeline's own default; lower counts quarter-denoise the render.
-            default_steps: 40,
-            // The serving profile's reviewed envelope: 256-pixel minimum side, 1024-pixel
-            // maximum, and the VAE's 32-pixel spatial multiple.
-            minimum_dimension_pixels: 256,
-            maximum_dimension_pixels: 1_024,
-            dimension_multiple_pixels: 32,
-        },
+        // Reference pipeline default is 40 steps (lower counts quarter-denoise);
+        // serving envelope is 256-1024 pixels aligned to the VAE's 32-pixel multiple.
+        ImageGenerationCapabilities::text_to_image(40, 256, 1_024, 32),
         model_size_bytes,
     )
     .ok_or(QwenImage21DirectoryVerificationError::MissingRevision)

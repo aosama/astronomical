@@ -21,7 +21,7 @@ use model_discovery::{
     ImageGenerationCapabilities, ModelLicense, classifies_pipeline_index_with,
     measure_indexed_safetensors_component_bytes, nonempty_file_size,
     require_bounded_nonempty_sidecars, resolve_indexed_safetensors_measurement_error,
-    verified_pipeline_directory_evidence, verify_diffusion_pipeline_geometries_mapped,
+    verified_pipeline_directory_evidence, verify_diffusion_pipeline_geometries,
 };
 
 pub(super) const CANONICAL_MODEL_ID: &str = "FLUX.2-klein-4B";
@@ -49,35 +49,21 @@ const REQUIRED_SIDECARS: [&str; 8] = [
     "tokenizer/vocab.json",
 ];
 
-/// Bounded path-free rejection for a directory that does not prove the reviewed profile.
-#[derive(Debug, Error, Eq, PartialEq)]
-pub enum Flux2KleinDirectoryVerificationError {
-    #[error("FLUX.2 Klein pipeline index is missing, malformed, oversized, or unsupported")]
-    InvalidPipelineIndex,
-    #[error("FLUX.2 Klein transformer configuration does not match the reviewed profile")]
-    InvalidTransformerConfiguration,
-    #[error("FLUX.2 Klein text encoder configuration does not match the reviewed profile")]
-    InvalidTextEncoderConfiguration,
-    #[error("FLUX.2 Klein VAE configuration does not match the reviewed profile")]
-    InvalidVaeConfiguration,
-    #[error("FLUX.2 Klein scheduler configuration does not match the reviewed profile")]
-    InvalidSchedulerConfiguration,
-    #[error("FLUX.2 Klein license evidence is missing or invalid")]
-    InvalidLicense,
-    #[error("FLUX.2 Klein required sidecar {sidecar} is missing, empty, or oversized")]
-    MissingOrInvalidSidecar { sidecar: &'static str },
-    #[error("FLUX.2 Klein text encoder weight index is invalid")]
-    InvalidTextEncoderWeightIndex,
-    #[error("FLUX.2 Klein {component} weight file is missing, empty, or invalid")]
-    MissingOrInvalidWeightFile { component: &'static str },
-    #[error("FLUX.2 Klein weight size exceeds the supported integer range")]
-    ModelSizeOverflow,
-    #[error("FLUX.2 Klein immutable revision evidence is missing")]
-    MissingRevision,
-    #[error("FLUX.2 Klein {component} 4-bit weight index is missing, malformed, or not Klein 4B")]
-    InvalidQuantizedWeightIndex { component: &'static str },
-    #[error("FLUX.2 Klein provenance names a repository other than the 4-bit build")]
-    UnsupportedProviderModelId,
+model_discovery::define_diffusion_directory_verification_error! {
+    /// Bounded path-free rejection for a directory that does not prove the reviewed profile.
+    #[derive(Debug, Error, Eq, PartialEq)]
+    pub enum Flux2KleinDirectoryVerificationError ("FLUX.2 Klein") {
+        #[error("FLUX.2 Klein license evidence is missing or invalid")]
+        InvalidLicense,
+        #[error("FLUX.2 Klein required sidecar {sidecar} is missing, empty, or oversized")]
+        MissingOrInvalidSidecar { sidecar: &'static str },
+        #[error("FLUX.2 Klein text encoder weight index is invalid")]
+        InvalidTextEncoderWeightIndex,
+        #[error("FLUX.2 Klein {component} 4-bit weight index is missing, malformed, or not Klein 4B")]
+        InvalidQuantizedWeightIndex { component: &'static str },
+        #[error("FLUX.2 Klein provenance names a repository other than the 4-bit build")]
+        UnsupportedProviderModelId,
+    }
 }
 
 pub fn classifies_pipeline_index(pipeline_index_bytes: &[u8]) -> Result<bool, serde_json::Error> {
@@ -109,25 +95,16 @@ fn build_verifier(model_directory: &Path) -> BuildVerifier {
 
 /// What both builds can do: the same pipeline, so the same reviewed envelope.
 pub(super) fn flux2_klein_capabilities() -> ImageGenerationCapabilities {
-    ImageGenerationCapabilities {
-        supports_text_to_image: true,
-        supports_image_editing: false,
-        supports_multiple_reference_images: false,
-        // FLUX.2 Klein is a distilled turbo model whose reference schedule is four steps.
-        default_steps: 4,
-        // The serving profile's reviewed envelope: 64-pixel minimum side, 1024-pixel
-        // maximum, and the 16-pixel latent alignment.
-        minimum_dimension_pixels: 64,
-        maximum_dimension_pixels: 1_024,
-        dimension_multiple_pixels: 16,
-    }
+    // FLUX.2 Klein is a distilled turbo model whose reference schedule is four steps,
+    // with a 64-pixel minimum side, 1024-pixel maximum, and 16-pixel latent alignment.
+    ImageGenerationCapabilities::text_to_image(4, 64, 1_024, 16)
 }
 
 /// Requires the authoritative modular package rather than its duplicate single-file export.
 fn verify_model_directory_evidence(
     model_directory: &Path,
 ) -> Result<ImageDirectoryEvidence, Flux2KleinDirectoryVerificationError> {
-    verify_diffusion_pipeline_geometries_mapped(
+    verify_diffusion_pipeline_geometries(
         model_directory,
         &DiffusionPipelineGeometryChecks {
             maximum_json_bytes: MAXIMUM_JSON_BYTES,
@@ -137,14 +114,8 @@ fn verify_model_directory_evidence(
             is_reviewed_vae: is_reviewed_vae_geometry,
             scheduler_profile: &REVIEWED_SCHEDULER_PROFILE,
         },
-        [
-            Flux2KleinDirectoryVerificationError::InvalidPipelineIndex,
-            Flux2KleinDirectoryVerificationError::InvalidTransformerConfiguration,
-            Flux2KleinDirectoryVerificationError::InvalidTextEncoderConfiguration,
-            Flux2KleinDirectoryVerificationError::InvalidVaeConfiguration,
-            Flux2KleinDirectoryVerificationError::InvalidSchedulerConfiguration,
-        ],
-    )?;
+    )
+    .map_err(Flux2KleinDirectoryVerificationError::from_pipeline_configuration_failure)?;
     validate_apache_2_license(model_directory)?;
     require_bounded_nonempty_sidecars(model_directory, &REQUIRED_SIDECARS, MAXIMUM_SIDECAR_BYTES)
         .map_err(

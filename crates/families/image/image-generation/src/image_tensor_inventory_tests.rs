@@ -50,3 +50,65 @@ fn should_verify_exact_tensor_names_and_report_missing_before_extra() {
         ))
     );
 }
+
+#[test]
+fn should_verify_raw_inventory_names_and_map_validated_descriptors() {
+    let raw_inventory = artifact_validation::RawSafetensorsInventory {
+        tensor_descriptors: vec![RawSafetensorsTensorDescriptor {
+            tensor_name: "a.weight".to_owned(),
+            dtype: Dtype::BF16,
+            shape: vec![4, 4],
+            data_start_offset_bytes: 0,
+            data_end_offset_bytes: 32,
+            tensor_payload_bytes: 32,
+        }],
+        shard_payload_bytes: 32,
+    };
+
+    assert_eq!(
+        super::verify_raw_inventory_tensor_names(
+            &raw_inventory,
+            ["a.weight"],
+            |missing| format!("missing:{missing}"),
+            |extra| format!("extra:{extra}"),
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        super::verify_raw_inventory_tensor_names(
+            &raw_inventory,
+            ["a.weight", "b.weight"],
+            |missing| format!("missing:{missing}"),
+            |extra| format!("extra:{extra}"),
+        ),
+        Err("missing:b.weight".to_owned())
+    );
+    assert_eq!(
+        super::verify_raw_inventory_tensor_names(
+            &raw_inventory,
+            std::iter::empty(),
+            |missing| format!("missing:{missing}"),
+            |extra| format!("extra:{extra}"),
+        ),
+        Err("extra:a.weight".to_owned())
+    );
+
+    let mapped = super::validate_raw_inventory_descriptors(
+        raw_inventory.tensor_descriptors.clone(),
+        |descriptor| {
+            Ok::<_, &'static str>(ImageTensorDescriptor::from_raw_descriptor(
+                "model.safetensors",
+                descriptor,
+            ))
+        },
+    )
+    .expect("valid descriptor should map");
+    assert_eq!(mapped.len(), 1);
+    assert_eq!(mapped[0].tensor_name(), "a.weight");
+
+    let rejected =
+        super::validate_raw_inventory_descriptors(raw_inventory.tensor_descriptors, |_| {
+            Err::<ImageTensorDescriptor, _>("bad dtype")
+        });
+    assert_eq!(rejected, Err("bad dtype"));
+}

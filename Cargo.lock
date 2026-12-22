@@ -1330,6 +1330,7 @@ name = "image-generation"
 version = "0.2.173"
 dependencies = [
  "artifact-validation",
+ "image",
  "ipc-protocol",
  "memory-policy",
  "mlx-bridge",

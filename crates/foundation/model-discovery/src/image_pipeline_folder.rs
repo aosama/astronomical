@@ -460,6 +460,120 @@ pub fn verify_diffusion_pipeline_geometries_mapped<
     })
 }
 
+/// Verifies an image model directory and projects it into [`DiscoveredModel`]
+/// when valid.
+pub fn discover_verified_image_model<Error>(
+    model_directory: &Path,
+    model_family: ModelFamily,
+    verify_model_directory: fn(&Path) -> Result<ImageDirectoryEvidence, Error>,
+) -> Option<DiscoveredModel> {
+    let verified_evidence = verify_model_directory(model_directory).ok()?;
+    Some(discovered_image_model(
+        model_directory,
+        model_family,
+        verified_evidence,
+    ))
+}
+
+/// Declares the shared Diffusers directory-verification error variants for an
+/// image family alongside any family-specific extra variants.
+#[macro_export]
+macro_rules! define_diffusion_directory_verification_error {
+    (
+        $(#[$meta:meta])*
+        pub enum $error_type:ident ($family_display_name:literal) {
+            $(
+                $(#[$variant_meta:meta])*
+                $variant:ident $( { $($field_name:ident : $field_ty:ty),* $(,)? } )?
+            ),* $(,)?
+        }
+    ) => {
+        $(#[$meta])*
+        pub enum $error_type {
+            #[error(
+                "{family} pipeline index is missing, malformed, oversized, or unsupported",
+                family = $family_display_name
+            )]
+            InvalidPipelineIndex,
+            #[error(
+                "{family} transformer configuration does not match the reviewed profile",
+                family = $family_display_name
+            )]
+            InvalidTransformerConfiguration,
+            #[error(
+                "{family} text encoder configuration does not match the reviewed profile",
+                family = $family_display_name
+            )]
+            InvalidTextEncoderConfiguration,
+            #[error(
+                "{family} VAE configuration does not match the reviewed profile",
+                family = $family_display_name
+            )]
+            InvalidVaeConfiguration,
+            #[error(
+                "{family} scheduler configuration does not match the reviewed profile",
+                family = $family_display_name
+            )]
+            InvalidSchedulerConfiguration,
+            #[error(
+                "{family} {component} weight file is missing, empty, or invalid",
+                family = $family_display_name
+            )]
+            MissingOrInvalidWeightFile { component: &'static str },
+            #[error(
+                "{family} weight size exceeds the supported integer range",
+                family = $family_display_name
+            )]
+            ModelSizeOverflow,
+            #[error(
+                "{family} immutable revision evidence is missing",
+                family = $family_display_name
+            )]
+            MissingRevision,
+            $(
+                $(#[$variant_meta])*
+                $variant $( { $($field_name : $field_ty),* } )?,
+            )*
+        }
+
+        impl $error_type {
+            #[must_use]
+            pub(crate) fn from_pipeline_configuration_failure(
+                failure: $crate::DiffusionPipelineConfigurationFailure,
+            ) -> Self {
+                $crate::resolve_diffusion_pipeline_configuration_failure(
+                    failure,
+                    [
+                        Self::InvalidPipelineIndex,
+                        Self::InvalidTransformerConfiguration,
+                        Self::InvalidTextEncoderConfiguration,
+                        Self::InvalidVaeConfiguration,
+                        Self::InvalidSchedulerConfiguration,
+                    ],
+                )
+            }
+        }
+    };
+}
+
+/// Declares an image family's `discover_*_model` entry point that projects
+/// verified directory evidence into [`DiscoveredModel`].
+#[macro_export]
+macro_rules! define_verified_image_model_discoverer {
+    (
+        $(#[$meta:meta])*
+        pub fn $fn_name:ident (family: $family:expr, verify_fn: $verify_fn:path $(,)?)
+    ) => {
+        $(#[$meta])*
+        pub fn $fn_name(
+            model_directory: &std::path::Path,
+            _folder_model_id: &str,
+        ) -> Option<$crate::DiscoveredModel> {
+            $crate::discover_verified_image_model(model_directory, $family, $verify_fn)
+        }
+    };
+}
+
 #[cfg(test)]
 #[path = "image_pipeline_folder_tests.rs"]
 mod tests;

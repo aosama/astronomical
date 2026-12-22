@@ -19,10 +19,6 @@ use image_generation::image_engine_shell::{
     ActiveImageRequest, ImageEngineShell, ImageFamily, ImageRequestEnvelope,
 };
 #[cfg(feature = "direct-mlx")]
-use image_generation::{
-    BuildImageEngine, ImageFamilyConstruction, ImageProvenanceFromEvidence, VerifyImageDirectory,
-};
-#[cfg(feature = "direct-mlx")]
 use model_primitives::FamilyEngineSettings;
 
 #[cfg(feature = "direct-mlx")]
@@ -62,13 +58,12 @@ pub fn build_flux2_klein_image_engine(
     )
 }
 
-#[cfg(feature = "direct-mlx")]
-impl ImageFamilyConstruction for Flux2KleinImageFamily {
-    type Provenance = Flux2KleinArtifactProvenance;
-    type DirectoryError = flux2_klein_discovery::Flux2KleinDirectoryVerificationError;
-    const VERIFY_DIRECTORY: VerifyImageDirectory<Self> = verify_flux2_klein_model_directory;
-    const PROVENANCE: ImageProvenanceFromEvidence<Self> = Self::Provenance::from_directory_evidence;
-    const BUILD_ENGINE: BuildImageEngine<Self> = build_flux2_klein_image_engine;
+image_generation::define_image_family_construction! {
+    family: Flux2KleinImageFamily,
+    provenance: Flux2KleinArtifactProvenance,
+    directory_error: flux2_klein_discovery::Flux2KleinDirectoryVerificationError,
+    verify_directory: verify_flux2_klein_model_directory,
+    build_engine: build_flux2_klein_image_engine,
 }
 
 impl ImageFamily for Flux2KleinImageFamily {
