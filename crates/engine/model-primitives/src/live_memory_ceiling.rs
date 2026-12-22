@@ -10,6 +10,8 @@ use memory_policy::live_memory_limit::{LiveMemoryLimitRefusal, live_ceiling_refu
 use memory_policy::telemetry::{MlxMemoryLimitAdjustment, MlxMemoryTelemetry};
 use runtime_integration::MlxRuntime;
 
+use crate::forward_pass_memory::forward_pass_memory_telemetry;
+
 /// What a successful live ceiling change leaves the engine to report.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct AppliedLiveCeiling {
@@ -114,4 +116,35 @@ pub fn move_engine_ceiling(
     *effective_mlx_memory_ceiling_bytes = requested_ceiling_bytes;
     *mlx_buffer_cache_limit_bytes = applied_ceiling.mlx_buffer_cache_limit_bytes as usize;
     Ok(applied_ceiling)
+}
+
+/// Applies a live MLX memory ceiling update and converts it into a worker
+/// adjustment paired with post-update forward-pass memory telemetry.
+///
+/// # Errors
+///
+/// `BelowModelFloor`, or `Failed` when the platform cannot represent the
+/// ceiling or MLX rejects the change.
+pub fn update_forward_pass_engine_ceiling(
+    mut loaded_runtime: Option<&mut MlxRuntime>,
+    effective_mlx_memory_ceiling_bytes: &mut usize,
+    mlx_buffer_cache_limit_bytes: &mut usize,
+    resident_weight_bytes: u64,
+    requested_mlx_memory_ceiling_bytes: u64,
+) -> Result<MlxMemoryLimitAdjustment, LiveMemoryLimitRefusal> {
+    let applied_ceiling = move_engine_ceiling(
+        loaded_runtime.as_deref_mut(),
+        effective_mlx_memory_ceiling_bytes,
+        mlx_buffer_cache_limit_bytes,
+        requested_mlx_memory_ceiling_bytes,
+    )?;
+    let telemetry = loaded_runtime.and_then(|runtime| {
+        let memory_snapshot = runtime.memory_snapshot().ok()?;
+        Some(forward_pass_memory_telemetry(
+            &memory_snapshot,
+            *effective_mlx_memory_ceiling_bytes as u64,
+            resident_weight_bytes,
+        ))
+    });
+    Ok(applied_ceiling.into_adjustment(requested_mlx_memory_ceiling_bytes, telemetry))
 }

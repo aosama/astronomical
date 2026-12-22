@@ -20,7 +20,7 @@ use tokenizers::Tokenizer;
 
 use crate::artifact::ModernBertArtifact;
 use crate::embedding_pooling;
-use crate::memory::telemetry::{MlxActiveMemoryBreakdown, MlxMemoryLimitAdjustment};
+use crate::memory::telemetry::MlxMemoryLimitAdjustment;
 use crate::modernbert_trunk::configuration::ModernBertConfiguration;
 use crate::modernbert_trunk::trunk::ModernBertTrunk;
 use crate::modernbert_trunk::weight_layout::ModernBertWeightLayout;
@@ -29,12 +29,10 @@ use crate::performance_attribution::{
     PerformanceAttributionOutcome, PerformanceOperation,
 };
 use crate::tokenizer;
-use crate::{
-    EmbeddingEngine, EmbeddingEngineLoadResult, EmbeddingEngineOutput, MemoryCeilingUtilization,
-};
-use memory_policy::forward_pass_utilization;
+use crate::{EmbeddingEngine, EmbeddingEngineLoadResult, EmbeddingEngineOutput};
 use memory_policy::live_memory_limit::{LiveMemoryLimitEngine, LiveMemoryLimitRefusal};
-use model_primitives::live_memory_ceiling::move_engine_ceiling;
+use model_primitives::forward_pass_memory::forward_pass_memory_telemetry;
+use model_primitives::live_memory_ceiling::update_forward_pass_engine_ceiling;
 
 /// Loaded ModernBERT runtime bound to one artifact directory.
 pub struct ModernBertEmbeddingEngine {
@@ -104,46 +102,15 @@ impl ModernBertEmbeddingEngine {
         let _ignored_log_result = self.performance_attribution_log.record(&attribution_report);
     }
 
-    /// Composes the embeddings-lane unused-headroom split for one measurement.
-    ///
-    /// The transient reserve is evidence, not policy: the allocator's
-    /// cumulative peak minus the current active bytes is exactly the forward
-    /// workspace high-water this process has proven, so an idle engine
-    /// promises its last forward's footprint and a mid-forward engine
-    /// promises the partial peak above current usage.
-    fn memory_ceiling_utilization(
-        &self,
-        active_memory_bytes: u64,
-        peak_memory_bytes: u64,
-    ) -> Option<MemoryCeilingUtilization> {
-        Some(
-            forward_pass_utilization::compose_forward_pass_memory_ceiling_utilization(
-                self.effective_mlx_memory_ceiling_bytes as u64,
-                active_memory_bytes,
-                self.weights_payload_bytes,
-                peak_memory_bytes.saturating_sub(active_memory_bytes),
-            ),
-        )
-    }
-
     fn memory_telemetry_from_snapshot(
         &self,
         memory_snapshot: &MlxMemorySnapshot,
     ) -> MlxMemoryTelemetry {
-        let active_memory_bytes = memory_snapshot.active_memory_bytes() as u64;
-        let mut telemetry = MlxMemoryTelemetry::new(
-            active_memory_bytes,
-            memory_snapshot.mlx_buffer_cache_bytes() as u64,
-            memory_snapshot.peak_memory_bytes() as u64,
-            MlxActiveMemoryBreakdown::default(),
-        );
-        if let Some(memory_ceiling_utilization) = self.memory_ceiling_utilization(
-            active_memory_bytes,
-            memory_snapshot.peak_memory_bytes() as u64,
-        ) {
-            telemetry = telemetry.with_memory_ceiling_utilization(memory_ceiling_utilization);
-        }
-        telemetry
+        forward_pass_memory_telemetry(
+            memory_snapshot,
+            self.effective_mlx_memory_ceiling_bytes as u64,
+            self.weights_payload_bytes,
+        )
     }
 }
 
@@ -353,20 +320,17 @@ impl LiveMemoryLimitEngine for ModernBertEmbeddingEngine {
         &mut self,
         requested_mlx_memory_ceiling_bytes: u64,
     ) -> Result<MlxMemoryLimitAdjustment, LiveMemoryLimitRefusal> {
-        let loaded_runtime = match self.loaded_state.as_mut() {
-            Some(loaded_state) => Some(&mut loaded_state.runtime),
-            None => None,
-        };
-        let applied_ceiling = move_engine_ceiling(
+        let loaded_runtime = self
+            .loaded_state
+            .as_mut()
+            .map(|loaded_state| &mut loaded_state.runtime);
+        update_forward_pass_engine_ceiling(
             loaded_runtime,
             &mut self.effective_mlx_memory_ceiling_bytes,
             &mut self.mlx_buffer_cache_limit_bytes,
+            self.weights_payload_bytes,
             requested_mlx_memory_ceiling_bytes,
-        )?;
-        Ok(applied_ceiling.into_adjustment(
-            requested_mlx_memory_ceiling_bytes,
-            self.collect_mlx_memory_telemetry(),
-        ))
+        )
     }
 }
 

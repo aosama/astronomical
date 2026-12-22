@@ -43,30 +43,23 @@ fn extract_tail_kv_block_tensors<RequestExtension>(
     model: &impl TextServingModel,
     tail_capture_span: &PromptTailCaptureSpan,
 ) -> Option<HashMap<String, MlxArray>> {
-    let kv_block_tensors = match active_request.measure_operation_with_request(
-        PerformanceOperation::AstroSsdPromptCacheStateExtraction,
-        |active_request| {
-            active_request
-                .request_decoder_state
-                .extract_astro_ssd_prompt_cache_kv_block_tensors(
-                    model.runtime(),
-                    tail_capture_span.tail_block_start,
-                    tail_capture_span.tail_capture_end,
-                    tail_capture_span.astro_ssd_prompt_cache_block_token_count,
-                )
-        },
+    match super::block_capture::extract_kv_block_tensors_measured(
+        model,
+        active_request,
+        tail_capture_span.tail_block_start,
+        tail_capture_span.tail_capture_end,
+        tail_capture_span.astro_ssd_prompt_cache_block_token_count,
     ) {
-        Ok(kv_block_tensors) => kv_block_tensors,
+        Ok(kv_block_tensors) => Some(kv_block_tensors),
         Err(error) => {
             tracing::warn!(
                 request_id = active_request.request_id.value(),
                 %error,
                 "astro-ssd-prompt-cache partial tail KV extraction failed; skipping tail capture"
             );
-            return None;
+            None
         }
-    };
-    Some(kv_block_tensors)
+    }
 }
 
 /// Extracts the gated-delta recurrent and convolution snapshots under one

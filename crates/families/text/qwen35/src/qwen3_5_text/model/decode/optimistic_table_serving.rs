@@ -5,7 +5,9 @@
 //! experts the table lacked, and the loop around a whole token that runs it
 //! again the exact way when any layer's count was not zero.
 
-use crate::qwen3_5_core::model::target_forward_graph::Qwen3_5TargetForwardGraph;
+use crate::qwen3_5_core::model::target_forward_graph::{
+    Qwen3_5ForwardPositions, Qwen3_5TargetForwardGraph,
+};
 use crate::qwen3_5_text::expert_streaming::PageManifestHandouts;
 use std::cell::Cell;
 
@@ -169,11 +171,15 @@ impl Qwen3_5Model {
         request_decoder_state: &mut RequestDecoderStateStack,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<MlxArray, TextExecutionError> {
-        self.forward_until_routes_and_room_resolve(
-            token_indices,
-            host_token_ids,
+        let forward_positions = Qwen3_5ForwardPositions {
             token_count,
             starting_position_tokens,
+            token_position_offsets: None,
+            host_token_ids,
+        };
+        self.forward_until_routes_and_room_resolve(
+            token_indices,
+            forward_positions,
             request_decoder_state,
             performance_attribution,
         )
@@ -182,16 +188,14 @@ impl Qwen3_5Model {
     /// The loop behind [`Self::forward_resolving_expert_routes`]: an attempt
     /// that missed experts runs again the exact way, and a reply attempt
     /// refused room for a page runs again once the room is made.
-    #[allow(clippy::too_many_arguments)]
     fn forward_until_routes_and_room_resolve(
         &self,
         token_indices: &MlxArray,
-        host_token_ids: Option<&[u32]>,
-        token_count: i32,
-        starting_position_tokens: u32,
+        forward_positions: Qwen3_5ForwardPositions<'_>,
         request_decoder_state: &mut RequestDecoderStateStack,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<MlxArray, TextExecutionError> {
+        let token_count = forward_positions.token_count;
         let storage_read_bytes_before = self
             .request_expert_storage_read_tally
             .expert_storage_read_byte_count();
@@ -210,9 +214,7 @@ impl Qwen3_5Model {
             }
             let attempt = self.build_and_evaluate_forward(
                 token_indices,
-                host_token_ids,
-                token_count,
-                starting_position_tokens,
+                forward_positions,
                 request_decoder_state,
                 performance_attribution,
             );
@@ -334,25 +336,24 @@ impl Qwen3_5Model {
         );
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn build_and_evaluate_forward(
         &self,
         token_indices: &MlxArray,
-        host_token_ids: Option<&[u32]>,
-        token_count: i32,
-        starting_position_tokens: u32,
+        forward_positions: Qwen3_5ForwardPositions<'_>,
         request_decoder_state: &mut RequestDecoderStateStack,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<(MlxArray, PagedRouteValidationOutcome), TextExecutionError> {
-        let logits = self.build_forward_graph_with_host_token_ids(
-            token_indices,
-            host_token_ids,
-            token_count,
-            starting_position_tokens,
-            request_decoder_state,
-            Qwen3_5MoEPagedExecutionMode::ProductionDefault,
-            performance_attribution,
-        )?;
+        let logits = self
+            .build_target_forward_graph_from_token_indices_with_position_offsets(
+                token_indices,
+                forward_positions,
+                request_decoder_state,
+                None,
+                Qwen3_5MoEPagedExecutionMode::ProductionDefault,
+                performance_attribution,
+                true,
+            )?
+            .into_final_logits();
         let validation_outcome = self.evaluate_forward_state_with_performance_attribution(
             &logits,
             request_decoder_state,

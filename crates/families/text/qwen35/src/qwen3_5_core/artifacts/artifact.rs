@@ -1,15 +1,15 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
-use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use crate::TensorProfile;
 use crate::artifact_validation::{
     ArtifactValidationError, RequiredFileProfile, TensorInventory, TensorSourceId,
-    ValidatedRequiredFile, ValidatedSafetensorsSource, hugging_face_snapshot_model_id,
+    ValidatedRequiredFile, ValidatedSafetensorsSource, model_id_from_directory,
     validate_required_file, validate_required_files,
 };
+pub(super) use prism_hadamard::artifacts::derive_revision_from_config_bytes;
 
 use super::artifact_helpers::{
     captured_required_file_bytes, read_required_file_bytes, required_file,
@@ -120,13 +120,7 @@ impl Qwen3_5ArtifactValidator {
             &recognized_tensor_profiles,
         )?;
 
-        // Derive model_id from the leaf directory name.
-        let model_id = hugging_face_snapshot_model_id(model_directory).unwrap_or_else(|| {
-            model_directory
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "unknown".to_owned())
-        });
+        let model_id = model_id_from_directory(model_directory);
 
         Ok(ValidatedQwen3_5Artifact {
             config,
@@ -251,18 +245,6 @@ fn validated_safetensors_sources(
         safetensors_sources,
         total_payload_bytes,
     })
-}
-
-/// Derives a 12-character hex revision string from the SHA-256 hash of config.json bytes.
-/// This ensures astro SSD prompt cache blocks are invalidated when the model config changes.
-pub(super) fn derive_revision_from_config_bytes(config_bytes: &[u8]) -> String {
-    let mut sha256_hasher = Sha256::new();
-    sha256_hasher.update(config_bytes);
-    let config_hash = sha256_hasher.finalize();
-    format!(
-        "{:012x}",
-        u64::from_be_bytes(config_hash[..8].try_into().unwrap_or([0u8; 8]))
-    )
 }
 
 /// A cause-preserving failure while validating the complete Qwen3.5 artifact.

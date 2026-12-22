@@ -24,37 +24,28 @@
 //!
 //! * [`laya_rendering`] and [`laya_sequence`]: an encoder with one marker
 //!   token per option. Pinned to the reference implementation by the golden
-//!   vectors in `src/laya_golden_reference_vectors.json`.
+//!   vectors in `src/families/laya_golden_reference_vectors.json`.
 
 #![forbid(unsafe_code)]
 
-pub mod answer;
-pub mod calibration;
-pub mod calibration_file;
-pub mod clef_answers;
-pub mod clef_rendering;
-pub mod criterion_text;
-pub mod decision_adapters_file;
-pub mod decision_training_job;
-pub mod failure;
-pub mod float32_safetensors;
-pub mod head_inputs;
-pub mod head_tuning_file;
-pub mod kev_answers;
-pub mod kev_folder_layout;
-pub mod kev_rendering;
-pub mod laya_rendering;
-pub mod laya_sequence;
-pub mod ordered_json;
-pub mod outcome;
-pub mod python_json_text;
-pub mod question;
-pub mod system_one_questions;
-pub mod system_one_response;
-pub mod token_encoder;
-pub mod trained_tensors;
-pub mod trained_tensors_file;
-pub mod training_record;
+pub mod core;
+pub mod families;
+pub mod serialization;
+pub mod training;
+
+pub use core::{
+    answer, calibration, calibration_file, criterion_text, failure, head_inputs, outcome, question,
+    system_one_questions, system_one_response, token_encoder,
+};
+pub use families::{
+    clef_answers, clef_rendering, kev_answers, kev_folder_layout, kev_rendering, laya_rendering,
+    laya_sequence,
+};
+pub use serialization::{float32_safetensors, ordered_json, python_json_text};
+pub use training::{
+    decision_adapters_file, decision_training_job, head_tuning_file, trained_tensors,
+    trained_tensors_file, training_record,
+};
 
 pub use answer::{
     AnswerError, ChoiceAnswer, DecisionAnswer, NoulAnswer, OptionProbability, ScoreAnswer,
@@ -80,7 +71,5 @@ pub use system_one_response::{system_one_answer, system_one_response};
 pub use token_encoder::{DecisionTokenEncoder, TokenEncodingError};
 pub use training_record::{RecordedVerdict, TrainingRecord};
 
-#[cfg(test)]
-mod laya_golden_vector_tests;
 #[cfg(test)]
 mod test_support;

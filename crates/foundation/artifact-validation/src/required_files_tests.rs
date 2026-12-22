@@ -7,7 +7,7 @@ use std::os::unix::fs::symlink;
 
 use super::{
     canonicalize_model_directory, ensure_required_file_size_matches, inspect_required_file_path,
-    open_regular_required_file,
+    model_id_from_directory, open_regular_required_file,
 };
 use crate::{ArtifactValidationError, RequiredFileProfile};
 
@@ -150,4 +150,30 @@ fn should_reject_a_size_that_differs_from_the_pinned_size() {
             ..
         }
     ));
+}
+
+#[test]
+fn should_derive_model_id_from_hugging_face_snapshot_and_local_directory() {
+    let snapshot_directory = std::path::Path::new(
+        "/tmp/hub/models--ExampleOrg--Example-Model-4B/snapshots/0123456789abcdef",
+    );
+    assert_eq!(
+        model_id_from_directory(snapshot_directory),
+        "Example-Model-4B"
+    );
+
+    let local_directory = std::path::Path::new("/tmp/models/local-custom-model");
+    assert_eq!(
+        model_id_from_directory(local_directory),
+        "local-custom-model"
+    );
+}
+
+#[test]
+fn should_fall_back_to_unknown_when_model_directory_has_no_leaf_name() {
+    assert_eq!(
+        model_id_from_directory(std::path::Path::new("/")),
+        "unknown"
+    );
+    assert_eq!(model_id_from_directory(std::path::Path::new("")), "unknown");
 }

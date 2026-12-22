@@ -361,16 +361,15 @@ fn publish_on_this_thread<RequestExtension>(
     publication_outcome.map_err(PromptBlockPublicationFailure::Publication)
 }
 
-/// Extracts one block's KV tensors under the request's extraction measurement,
-/// converting a failure into the request-stopping persistence error.
-fn extract_kv_block_tensors_with_measurement<RequestExtension>(
+/// Runs KV-block tensor extraction inside a single performance-attribution span.
+pub(super) fn extract_kv_block_tensors_measured<RequestExtension>(
     model: &impl TextServingModel,
     active_request: &mut TextEngineRequest<RequestExtension>,
     kv_block_start: usize,
     kv_block_end: usize,
     astro_ssd_prompt_cache_block_token_count: usize,
-) -> Result<HashMap<String, MlxArray>, InferenceEngineError> {
-    match active_request.measure_operation_with_request(
+) -> Result<HashMap<String, MlxArray>, crate::decoder_state::AstroSsdPromptCacheStateBridgeError> {
+    active_request.measure_operation_with_request(
         PerformanceOperation::AstroSsdPromptCacheStateExtraction,
         |active_request| {
             active_request
@@ -382,6 +381,24 @@ fn extract_kv_block_tensors_with_measurement<RequestExtension>(
                     astro_ssd_prompt_cache_block_token_count,
                 )
         },
+    )
+}
+
+/// Extracts KV block tensors for one full block under attribution, converting
+/// a failure into the request-stopping persistence error.
+fn extract_kv_block_tensors_with_measurement<RequestExtension>(
+    model: &impl TextServingModel,
+    active_request: &mut TextEngineRequest<RequestExtension>,
+    kv_block_start: usize,
+    kv_block_end: usize,
+    astro_ssd_prompt_cache_block_token_count: usize,
+) -> Result<HashMap<String, MlxArray>, InferenceEngineError> {
+    match extract_kv_block_tensors_measured(
+        model,
+        active_request,
+        kv_block_start,
+        kv_block_end,
+        astro_ssd_prompt_cache_block_token_count,
     ) {
         Ok(kv_block_tensors) => Ok(kv_block_tensors),
         Err(error) => {

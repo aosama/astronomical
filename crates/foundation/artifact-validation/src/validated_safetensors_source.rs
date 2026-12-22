@@ -1,14 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use super::bounded_safetensors::artifact_safetensors_header_error;
 use super::safetensors_dtype;
 use super::{
     ArtifactValidationError, RequiredFileProfile, TensorInventory, TensorLocation, TensorProfile,
     TensorSourceId, ValidatedRequiredFile, ValidatedWeightsFile, validate_required_file,
 };
-use memory_policy::safetensors::{
-    BoundedSafetensorsHeaderError, SafetensorsTensorView, read_bounded_safetensors_json_header,
-};
+use memory_policy::safetensors::{SafetensorsTensorView, read_bounded_safetensors_json_header};
 
 const MAXIMUM_SAFETENSORS_HEADER_BYTES: u64 = 16 * 1024 * 1024;
 
@@ -70,7 +69,10 @@ impl ValidatedSafetensorsSource {
                     file_name = required_file.file_name(),
                     "read_bounded_safetensors_json_header returned error"
                 );
-                return Err(map_header_error(error, required_file.file_name()));
+                return Err(artifact_safetensors_header_error(
+                    error,
+                    required_file.file_name(),
+                ));
             }
         };
         tracing::debug!(
@@ -412,48 +414,6 @@ fn validate_profile(
         });
     }
     Ok(())
-}
-
-fn map_header_error(
-    error: BoundedSafetensorsHeaderError,
-    file_name: &str,
-) -> ArtifactValidationError {
-    match error {
-        BoundedSafetensorsHeaderError::ReadLengthPrefix(source) => {
-            ArtifactValidationError::ReadSafetensorsLengthPrefix {
-                file_name: file_name.to_owned(),
-                source,
-            }
-        }
-        BoundedSafetensorsHeaderError::HeaderLengthTooLarge {
-            header_length_bytes,
-            maximum_header_length_bytes,
-        } => ArtifactValidationError::SafetensorsHeaderLengthTooLarge {
-            file_name: file_name.to_owned(),
-            header_length_bytes,
-            maximum_header_length_bytes,
-        },
-        BoundedSafetensorsHeaderError::HeaderBeyondFile {
-            header_end_offset_bytes,
-            file_size_bytes,
-        } => ArtifactValidationError::TruncatedSafetensorsFile {
-            file_name: file_name.to_owned(),
-            expected_minimum_bytes: header_end_offset_bytes,
-            actual_file_size_bytes: file_size_bytes,
-        },
-        BoundedSafetensorsHeaderError::ReadHeader(source) => {
-            ArtifactValidationError::ReadSafetensorsHeader {
-                file_name: file_name.to_owned(),
-                source,
-            }
-        }
-        BoundedSafetensorsHeaderError::InvalidHeaderJson(source) => {
-            ArtifactValidationError::InvalidSafetensorsHeader {
-                file_name: file_name.to_owned(),
-                source,
-            }
-        }
-    }
 }
 
 /// One stored tensor's validated dtype, shape and absolute byte range.

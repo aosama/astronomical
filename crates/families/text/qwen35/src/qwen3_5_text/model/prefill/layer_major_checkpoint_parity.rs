@@ -67,12 +67,7 @@ impl Qwen3_5Model {
         let mut layer_major_prefill_run = self.begin_layer_major_prefill(
             group_token_ids,
             0,
-            LayerMajorPrefillRequest {
-                spans: &spans,
-                checkpoint_contract: Some(self.parity_checkpoint_contract(block_token_count)),
-                should_materialize_logits: false,
-                visual_inputs: None,
-            },
+            self.parity_prefill_request(&spans, block_token_count, None),
         )?;
         if let Some((layer_index, span_index)) = span_to_fail_once {
             layer_major_prefill_run.fail_span_once_for_tests(layer_index, span_index);
@@ -119,10 +114,7 @@ impl Qwen3_5Model {
         let mut boundary_checkpoints = Vec::new();
         for span in &spans {
             let span_token_ids = &group_token_ids[span.start_token..span.end_token];
-            let starting_position_tokens =
-                u32::try_from(span.start_token).map_err(|_| TextExecutionError::InvalidInput {
-                    description: "a planned span starts beyond the u32 range",
-                })?;
+            let starting_position_tokens = span_starting_position_tokens(span)?;
             let span_checkpoints = self.prefill_planned_chunk(
                 span_token_ids,
                 starting_position_tokens,
@@ -171,6 +163,24 @@ impl Qwen3_5Model {
                 &mut performance_attribution,
             )?
             .boundary_checkpoints)
+    }
+
+    /// Builds the standard parity prefill request (checkpointing at every
+    /// `block_token_count` tokens without materializing logits).
+    pub(in crate::qwen3_5_text::model) fn parity_prefill_request<'request>(
+        &self,
+        spans: &'request [LayerMajorSpan],
+        block_token_count: usize,
+        visual_inputs: Option<
+            crate::qwen3_5_text::model::layer_major_prefill::LayerMajorVisualInputs<'request>,
+        >,
+    ) -> LayerMajorPrefillRequest<'request> {
+        LayerMajorPrefillRequest {
+            spans,
+            checkpoint_contract: Some(self.parity_checkpoint_contract(block_token_count)),
+            should_materialize_logits: false,
+            visual_inputs,
+        }
     }
 
     /// Copies every snapshot tensor to the host as Float32, in boundary order.
@@ -232,6 +242,16 @@ impl Qwen3_5Model {
             .astype(snapshot_tensor, MlxDtype::Float32)?
             .to_vec_f32()?)
     }
+}
+
+/// Converts a planned span's starting token offset into the `u32` position
+/// expected by chunked prefill entry points.
+pub(in crate::qwen3_5_text::model) fn span_starting_position_tokens(
+    span: &LayerMajorSpan,
+) -> Result<u32, TextExecutionError> {
+    u32::try_from(span.start_token).map_err(|_| TextExecutionError::InvalidInput {
+        description: "a planned span starts beyond the u32 range",
+    })
 }
 
 /// The tokens the engine's span plan covers and its spans.

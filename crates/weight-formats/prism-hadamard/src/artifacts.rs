@@ -15,9 +15,8 @@ use thiserror::Error;
 #[cfg(feature = "direct-mlx")]
 use artifact_validation::ValidatedWeightsFile;
 use artifact_validation::{
-    ArtifactValidationError, RequiredFileProfile, ValidatedRequiredFile,
-    hugging_face_snapshot_model_id, read_bounded_required_file_bytes,
-    read_raw_safetensors_inventory, validate_required_files,
+    ArtifactValidationError, RequiredFileProfile, ValidatedRequiredFile, model_id_from_directory,
+    read_bounded_required_file_bytes, read_raw_safetensors_inventory, validate_required_files,
 };
 
 use super::configuration::{FoldedPackConfig, FoldedPackConfigError};
@@ -169,12 +168,7 @@ impl FoldedPackValidator {
         )?;
 
         let revision = derive_revision_from_config_bytes(&config_bytes);
-        let model_id = hugging_face_snapshot_model_id(model_directory).unwrap_or_else(|| {
-            model_directory
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "unknown".to_owned())
-        });
+        let model_id = model_id_from_directory(model_directory);
         let total_payload_bytes = weights_inventory.shard_payload_bytes;
 
         Ok(ValidatedFoldedPack {

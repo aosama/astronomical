@@ -32,23 +32,14 @@ use super::prompt::{
 use super::tokenizer::ClefTokenizer;
 use super::whole_model_scorer::ClefWholeModelSpec;
 use crate::decision_models::calibration_override::read_calibration_override;
-use crate::decision_models::decision_engine_shell::{DecisionEngineShell, LoadedDecisionModel};
+use crate::decision_models::decision_engine_shell::LoadedDecisionModel;
 use crate::decision_models::head_tuning::read_head_tuning;
 use crate::qwen_backbone::{PREFILL_CHUNK_TOKENS, QwenDecisionBackbone};
-use crate::qwen_family_shell::{
-    QwenDecisionFamilyAdapter, QwenDecisionFamilySpec, require_loaded_qwen_state,
-};
+use crate::qwen_family_shell::require_loaded_qwen_state;
 
 /// The temperature a Clef logit is used at unless the folder's calibration
 /// names its kind: the reference applies none.
 const CLEF_TEMPERATURE: f64 = 1.0;
-
-pub struct ClefFamilySpec;
-
-pub type ClefDecisionFamily = QwenDecisionFamilyAdapter<ClefFamilySpec>;
-
-/// Clef behind the shared decision engine, bound to one model folder.
-pub type ClefDecisionEngine = DecisionEngineShell<ClefDecisionFamily>;
 
 pub struct LoadedClefState {
     pub(super) backbone: QwenDecisionBackbone,
@@ -59,61 +50,65 @@ pub struct LoadedClefState {
     calibration_override: CalibrationOverride,
 }
 
-qwen_decision_backbone::impl_holds_decision_backbone!(LoadedClefState, backbone);
+qwen_decision_backbone::define_qwen_decision_family! {
+    spec: ClefFamilySpec,
+    family: ClefDecisionFamily,
+    engine: ClefDecisionEngine,
+    loaded_state: LoadedClefState,
+    backbone_field: backbone,
+    whole_model: ClefWholeModelSpec,
+    family_name: "Clef",
+    tunable_family: TunableHeadFamily::Clef,
+    validate_folder_settings: validate_clef_folder_settings,
+    load_qwen_state: load_clef_state,
+    answer_every_question: answer_clef_questions,
+}
 
-impl QwenDecisionFamilySpec for ClefFamilySpec {
-    type LoadedState = LoadedClefState;
-    type WholeModel = ClefWholeModelSpec;
+fn validate_clef_folder_settings(model_directory: &Path) -> Result<(), DecisionFailure> {
+    ClefHeadSettings::read(model_directory).map(|_| ())
+}
 
-    const FAMILY_NAME: &'static str = "Clef";
-    const TUNABLE_FAMILY: TunableHeadFamily = TunableHeadFamily::Clef;
+fn load_clef_state(
+    model_directory: &Path,
+    memory_limits: MlxMemoryLimits,
+) -> Result<LoadedDecisionModel<LoadedClefState>, DecisionFailure> {
+    let head_settings = ClefHeadSettings::read(model_directory)?;
+    let calibration_override = read_calibration_override(model_directory)?;
+    let tokenizer = ClefTokenizer::read(model_directory)?;
+    let backbone = QwenDecisionBackbone::load_with_expected_hidden_size(
+        model_directory,
+        memory_limits,
+        head_settings.hidden_size,
+        "Clef's joint head was trained for a different backbone width",
+    )?;
+    let mut head_weights =
+        ClefHeadWeights::read(backbone.model.runtime(), model_directory, &head_settings)?;
+    head_weights.apply_tuning(&read_head_tuning(model_directory, TunableHeadFamily::Clef)?)?;
+    Ok(LoadedDecisionModel {
+        loaded_state: LoadedClefState {
+            backbone,
+            tokenizer,
+            head_weights,
+            head_settings,
+            calibration_override,
+        },
+        maximum_tokens_per_question: CLEF_MAXIMUM_SEQUENCE_TOKENS as u32,
+    })
+}
 
-    fn validate_folder_settings(model_directory: &Path) -> Result<(), DecisionFailure> {
-        ClefHeadSettings::read(model_directory).map(|_| ())
-    }
-
-    fn load_qwen_state(
-        model_directory: &Path,
-        memory_limits: MlxMemoryLimits,
-    ) -> Result<LoadedDecisionModel<LoadedClefState>, DecisionFailure> {
-        let head_settings = ClefHeadSettings::read(model_directory)?;
-        let calibration_override = read_calibration_override(model_directory)?;
-        let tokenizer = ClefTokenizer::read(model_directory)?;
-        let backbone = QwenDecisionBackbone::load_with_expected_hidden_size(
-            model_directory,
-            memory_limits,
-            head_settings.hidden_size,
-            "Clef's joint head was trained for a different backbone width",
-        )?;
-        let mut head_weights =
-            ClefHeadWeights::read(backbone.model.runtime(), model_directory, &head_settings)?;
-        head_weights.apply_tuning(&read_head_tuning(model_directory, TunableHeadFamily::Clef)?)?;
-        Ok(LoadedDecisionModel {
-            loaded_state: LoadedClefState {
-                backbone,
-                tokenizer,
-                head_weights,
-                head_settings,
-                calibration_override,
-            },
-            maximum_tokens_per_question: CLEF_MAXIMUM_SEQUENCE_TOKENS as u32,
-        })
-    }
-
-    fn answer_every_question(
-        loaded_state: &Rc<LoadedClefState>,
-        state: &OrderedJsonValue,
-        questions: &[DecisionQuestion],
-        head_input_request: HeadInputRequest,
-    ) -> Result<(Vec<QuestionOutcome>, u32), DecisionFailure> {
-        answer_every_question(
-            loaded_state,
-            &loaded_state.head_weights,
-            state,
-            questions,
-            head_input_request,
-        )
-    }
+fn answer_clef_questions(
+    loaded_state: &Rc<LoadedClefState>,
+    state: &OrderedJsonValue,
+    questions: &[DecisionQuestion],
+    head_input_request: HeadInputRequest,
+) -> Result<(Vec<QuestionOutcome>, u32), DecisionFailure> {
+    answer_every_question(
+        loaded_state,
+        &loaded_state.head_weights,
+        state,
+        questions,
+        head_input_request,
+    )
 }
 
 /// The token identifiers of a request's sequence, without running the model.

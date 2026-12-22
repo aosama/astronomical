@@ -40,6 +40,8 @@
 //!   ([`MlxRuntime::save_safetensors`]).
 //! - `memory_writer` — bounded in-memory serialization
 //!   ([`MlxRuntime::serialize_safetensors`]).
+//! - `io_vtable_helpers` — shared C-ABI vtable allocation, lifetime, and seek
+//!   helpers reused by both readers and both writers.
 //! - `read_metrics` — the lock-free positional-read counters threaded
 //!   through every reader above.
 //!
@@ -56,6 +58,7 @@ pub mod bounded_range_read_concurrency;
 pub mod bounded_range_reader;
 pub mod descriptor_file_reader;
 pub mod file_writer;
+mod io_vtable_helpers;
 pub mod lazy_map;
 pub mod memory_writer;
 pub mod name_maps;

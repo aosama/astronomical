@@ -71,16 +71,7 @@ pub(crate) fn preserve_legacy_config_backup(
     config_file_path: &Path,
     legacy_config_bytes: &[u8],
 ) -> Result<(), AstronomicalConfigError> {
-    let config_directory_path =
-        config_file_path
-            .parent()
-            .ok_or_else(|| AstronomicalConfigError::WriteConfigFile {
-                config_file_path: config_file_path.to_owned(),
-                source: std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    "config file has no parent directory",
-                ),
-            })?;
+    let config_directory_path = crate::config_file::config_parent_directory(config_file_path)?;
     let legacy_backup_path = config_directory_path.join(LEGACY_CONFIG_BACKUP_FILE_NAME);
     let mut legacy_backup_file = match OpenOptions::new()
         .write(true)

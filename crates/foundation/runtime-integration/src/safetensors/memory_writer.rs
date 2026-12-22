@@ -26,6 +26,10 @@ use std::sync::Mutex;
 
 use crate::mlx_runtime;
 use crate::safetensors::file_writer;
+use crate::safetensors::io_vtable_helpers::{
+    allocate_mlx_io_writer, drop_boxed_state, io_descriptor_is_open, resolve_seek_u64,
+    with_locked_boxed_state,
+};
 use crate::safetensors::name_maps::{OwnedMetadataMap, OwnedTensorMap};
 use crate::{MlxRuntime, MlxRuntimeError};
 use mlx_bridge::{MlxArray, raw};
@@ -94,15 +98,8 @@ struct OwnedMemoryWriter {
 
 impl OwnedMemoryWriter {
     fn new(maximum_serialized_byte_count: usize) -> Result<Self, MlxRuntimeError> {
-        let writer_state = Box::into_raw(Box::new(Mutex::new(MemoryWriterState {
-            output_bytes: Vec::new(),
-            position_bytes: 0,
-            is_good: true,
-            maximum_serialized_byte_count,
-            attempted_serialized_byte_count: None,
-        })));
         let writer_vtable = raw::mlx_io_vtable {
-            is_open: Some(memory_writer_is_open),
+            is_open: Some(io_descriptor_is_open),
             good: Some(memory_writer_is_good),
             tell: Some(memory_writer_tell),
             seek: Some(memory_writer_seek),
@@ -110,20 +107,22 @@ impl OwnedMemoryWriter {
             read_at_offset: Some(memory_writer_read_at_offset_is_unsupported),
             write: Some(memory_writer_write),
             label: Some(memory_writer_label),
-            free: Some(memory_writer_free),
+            free: Some(drop_boxed_state::<Mutex<MemoryWriterState>>),
         };
-        // SAFETY: The descriptor owns boxed state and every callback matches the C ABI.
-        let raw_writer = unsafe { raw::mlx_io_writer_new(writer_state.cast(), writer_vtable) };
-        if raw_writer.ctx.is_null() {
-            // SAFETY: MLX did not accept ownership when it returned an empty handle.
-            unsafe {
-                drop(Box::from_raw(writer_state));
-            }
-            return Err(file_writer::writer_error(
+        // SAFETY: Every callback in `writer_vtable` expects `Mutex<MemoryWriterState>`.
+        let (raw_writer, writer_state) = unsafe {
+            allocate_mlx_io_writer(
+                MemoryWriterState {
+                    output_bytes: Vec::new(),
+                    position_bytes: 0,
+                    is_good: true,
+                    maximum_serialized_byte_count,
+                    attempted_serialized_byte_count: None,
+                },
+                writer_vtable,
                 "allocate an MLX memory writer",
-                "MLX returned an empty handle",
-            ));
-        }
+            )
+        }?;
         Ok(Self {
             raw_writer,
             writer_state,
@@ -173,18 +172,22 @@ struct MemoryWriterState {
     attempted_serialized_byte_count: Option<usize>,
 }
 
-unsafe extern "C" fn memory_writer_is_open(descriptor: *mut c_void) -> bool {
-    !descriptor.is_null()
-}
-
 unsafe extern "C" fn memory_writer_is_good(descriptor: *mut c_void) -> bool {
-    unsafe { with_memory_writer_state(descriptor, |writer_state| writer_state.is_good) }
-        .unwrap_or(false)
+    unsafe {
+        with_locked_boxed_state::<MemoryWriterState, _>(descriptor, |writer_state| {
+            writer_state.is_good
+        })
+    }
+    .unwrap_or(false)
 }
 
 unsafe extern "C" fn memory_writer_tell(descriptor: *mut c_void) -> usize {
-    unsafe { with_memory_writer_state(descriptor, |writer_state| writer_state.position_bytes) }
-        .unwrap_or(0)
+    unsafe {
+        with_locked_boxed_state::<MemoryWriterState, _>(descriptor, |writer_state| {
+            writer_state.position_bytes
+        })
+    }
+    .unwrap_or(0)
 }
 
 unsafe extern "C" fn memory_writer_seek(
@@ -196,22 +199,20 @@ unsafe extern "C" fn memory_writer_seek(
     // MLX seeks during serialization layout passes; SEEK_END anchors at the
     // bytes written so far, which is this writer's whole "file".
     let seek_succeeded = unsafe {
-        with_memory_writer_state(descriptor, |writer_state| {
-            let base_position_bytes = match whence {
-                libc::SEEK_SET => 0_i128,
-                libc::SEEK_CUR => writer_state.position_bytes as i128,
-                libc::SEEK_END => writer_state.output_bytes.len() as i128,
-                _ => {
-                    writer_state.is_good = false;
-                    return false;
-                }
-            };
-            match usize::try_from(base_position_bytes + i128::from(offset)) {
-                Ok(position_bytes) => {
+        with_locked_boxed_state::<MemoryWriterState, _>(descriptor, |writer_state| {
+            let resolved_position = resolve_seek_u64(
+                writer_state.position_bytes as u64,
+                || Some(writer_state.output_bytes.len() as u64),
+                offset,
+                whence,
+            )
+            .and_then(|position_bytes| usize::try_from(position_bytes).ok());
+            match resolved_position {
+                Some(position_bytes) => {
                     writer_state.position_bytes = position_bytes;
                     true
                 }
-                Err(_) => {
+                None => {
                     writer_state.is_good = false;
                     false
                 }
@@ -230,7 +231,9 @@ unsafe extern "C" fn memory_writer_read_is_unsupported(
     _byte_count: usize,
 ) -> usize {
     unsafe {
-        with_memory_writer_state(descriptor, |writer_state| writer_state.is_good = false);
+        with_locked_boxed_state::<MemoryWriterState, _>(descriptor, |writer_state| {
+            writer_state.is_good = false;
+        });
     }
     0
 }
@@ -242,7 +245,9 @@ unsafe extern "C" fn memory_writer_read_at_offset_is_unsupported(
     _offset_bytes: usize,
 ) -> usize {
     unsafe {
-        with_memory_writer_state(descriptor, |writer_state| writer_state.is_good = false);
+        with_locked_boxed_state::<MemoryWriterState, _>(descriptor, |writer_state| {
+            writer_state.is_good = false;
+        });
     }
     0
 }
@@ -253,7 +258,7 @@ unsafe extern "C" fn memory_writer_write(
     byte_count: usize,
 ) -> usize {
     unsafe {
-        with_memory_writer_state(descriptor, |writer_state| {
+        with_locked_boxed_state::<MemoryWriterState, _>(descriptor, |writer_state| {
             memory_writer_write_bytes(writer_state, source, byte_count)
         })
     }
@@ -308,29 +313,4 @@ fn memory_writer_write_bytes(
 
 unsafe extern "C" fn memory_writer_label(_descriptor: *mut c_void) -> *const c_char {
     MEMORY_WRITER_LABEL.as_ptr().cast()
-}
-
-unsafe extern "C" fn memory_writer_free(descriptor: *mut c_void) {
-    if descriptor.is_null() {
-        return;
-    }
-    // SAFETY: The descriptor originated from Box::into_raw and MLX releases it once.
-    unsafe {
-        drop(Box::from_raw(descriptor.cast::<Mutex<MemoryWriterState>>()));
-    }
-}
-
-unsafe fn with_memory_writer_state<Output>(
-    descriptor: *mut c_void,
-    operation: impl FnOnce(&mut MemoryWriterState) -> Output,
-) -> Option<Output> {
-    if descriptor.is_null() {
-        return None;
-    }
-    // SAFETY: MLX retains the boxed mutex until memory_writer_free is called.
-    let writer_mutex = unsafe { &*descriptor.cast::<Mutex<MemoryWriterState>>() };
-    let mut writer_state = writer_mutex
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    Some(operation(&mut writer_state))
 }
