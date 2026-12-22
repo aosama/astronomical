@@ -60,6 +60,9 @@ mod command_dispatch_tests;
 mod commit_identity;
 #[cfg(test)]
 mod commit_identity_tests;
+mod contract_catalog;
+#[cfg(test)]
+mod contract_catalog_tests;
 mod convert_kev;
 mod convert_laya;
 mod coverage_floor;

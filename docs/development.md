@@ -203,7 +203,7 @@ Run the macOS menu contracts:
 
     cargo xtask menu-contracts
 
-Tests that drive MLX directly or need a real model are run on request, because they need Apple graphics hardware or models on your Mac.
+Tests that drive MLX directly or need a real model are run on request, because they need Apple graphics hardware or models on your Mac. List and run individual hardware or installed-model acceptance contracts from `verification/contracts.yaml` with `cargo contract --list` and `cargo contract NAME`, and standing performance measurements from `verification/measurements.yaml` with `cargo measure --list` and `cargo measure NAME`.
 
 ## The OpenCode plugin
 

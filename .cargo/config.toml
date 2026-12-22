@@ -8,137 +8,31 @@ warnings = "deny"
 # ancestor config files, which would repeat the command.
 #
 # This file holds daily commands, CI lanes and catalog entry points, one short
-# comment each. How to use a test or measurement is documented beside its code.
+# comment each. Individual hardware/model contracts live in
+# verification/contracts.yaml (`cargo contract --list`) and measurements live
+# in verification/measurements.yaml (`cargo measure --list`).
 
 # Lanes: packages declare theirs in Cargo.toml ([package.metadata.astronomical]
 # test-lanes) and `cargo xtask lane-cargo ALIAS` builds the command.
 test-integration = "xtask lane-cargo test-integration"
-
-# The integration lane through cargo-nextest, one process a test.
 nextest-integration = "xtask lane-cargo nextest-integration"
-
-# Portable nextest archives for CI's build/test split.
 nextest-archive-integration = "xtask lane-cargo nextest-archive-integration"
 nextest-archive-rest-api = "xtask lane-cargo nextest-archive-rest-api"
 nextest-archive-e2e = "xtask lane-cargo nextest-archive-e2e"
-
-# Shared fixture registry contracts and the FLUX reference-oracle unit tests.
-test-test-harness-fixtures = "test --no-fail-fast -p test-harness --features test-fixtures,flux-reference-oracle --lib"
-
-# REST contract and daemon REST tests.
-test-rest-api = "test --no-fail-fast -p rest-contract -p astronomical-daemon --test rest_api_tests"
-
-# Whole-product journeys that start the real daemon binary.
-test-e2e = "test --no-fail-fast -p astronomical-e2e --test e2e"
-
-# macOS packaging contracts of `cargo xtask app package`.
-test-app-builder = "test -p xtask --bin xtask app_package"
-
-# Integration and REST lanes together.
 test-integration-and-rest = "xtask lane-cargo test-integration-and-rest"
+test-direct-mlx = "xtask lane-cargo test-direct-mlx"
 
-# Decision models: contract crate, calibration and head training, GPU training loop.
-test-decision-contract = "test -p decision-contract"
-test-decision-training = "test -p decision-training"
-test-decision-gpu-training = "test -p decision-models --features direct-mlx --lib decision_models::training"
+# Dedicated CI and whole-binary suites.
+test-test-harness-fixtures = "test --no-fail-fast -p test-harness --features test-fixtures,flux-reference-oracle --lib"
+test-rest-api = "test --no-fail-fast -p rest-contract -p astronomical-daemon --test rest_api_tests"
+test-e2e = "test --no-fail-fast -p astronomical-e2e --test e2e"
+test-app-builder = "test -p xtask --bin xtask app_package"
+test-neural-engine = "test --no-fail-fast -p neural-engine --all-targets"
 
-# Attention slabs released between reply tokens.
-test-reply-token-reclaim = "test -p text-generation --features direct-mlx --lib reply_token_mlx_buffer_cache_reclaim"
-
-# Whole-model decision training (`decision train --whole-model`).
-test-decision-whole-model-training = "test -p decision-models -p qwen-decision-backbone -p model-primitives -p laya --features decision-models/direct-mlx,qwen-decision-backbone/direct-mlx,model-primitives/direct-mlx,laya/direct-mlx --lib -- adapter_training linear_adapters decision_adapters served_batches"
-
-# Vision tower journeys against public Hugging Face repositories (network).
-test-vision-tower-hub = "test -p vision-tower --test integration_tests -- --ignored"
-
-# Dense models on installed packs (#1985, #2568, #2585, #2681): placement, live
-# memory limit, register order, checkpoint parity, prompt memory.
-test-dense-text-weights = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --filter dense_text_weights"
-test-live-memory-limit-during-reply = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --release --ignored --case-budget-seconds 240 --filter should_keep_the_greedy_reply_when_the_limit_moves"
-test-dense-kept-layer-register-order = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --filter should_begin_the_same_reply_with_kept_layers_in_register_order"
-test-streaming-fused-expert-combination = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --release --ignored --filter with_the_fused_expert_combination"
-test-dense-checkpoint-parity = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --filter should_publish_the_chunk_path_astro_ssd_prompt_cache_state_from_a_layer_major_prefill"
-test-expert-layer-at-a-time-parity = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --filter should_publish_the_chunk_path_astro_ssd_prompt_cache_state_reading_experts_one_layer_at_a_time"
-test-dense-prompt-forward-memory = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --filter should_keep_a_streamed_prompt_forward_within_the_planned_reserve"
-
-# Qwen3.8-Flash-Next greedy parity (#2533).
-test-flash-next-parity = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --filter should_choose_the_reference_greedy_tokens"
-
-# Inkling 2 (#2775): served engine, vision reference, the family's own tests.
-test-inkling2-engine = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --filter inkling2_engine_serving"
-test-inkling2-vision-reference = "test -p inkling2 --features direct-mlx --lib vision_tower_reference -- --ignored"
-test-inkling2 = "test -p inkling2 --features direct-mlx --lib"
-
-# astro_expert_cache tables and policy, without any model family (#2862).
-test-astro-expert-cache = "test -p astro-expert-cache --features direct-mlx --lib"
-
-# NVFP4 gather with one weight scale an expert (#2775).
-test-packed-expert-gather = "test -p astronomical-acceptance --features mlx --test runtime_direct_mlx packed_expert_gather"
-
-# ModernBERT trunk shared by embeddings and decision models (#2032).
-test-modernbert = "test -p decision-models --features direct-mlx --lib modernbert"
-test-modernbert-embedding-vectors = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --filter should_reproduce_the_embedding_vectors_recorded_before_the_trunk_was_restructured"
-
-# Laya, Kev and Clef decision models (#2032): engine, reference parity,
-# whole-model training proofs, training speed and memory.
-test-laya = "test -p decision-models -p laya --features decision-models/direct-mlx,laya/direct-mlx --lib"
-test-laya-reference-decisions = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --filter laya_reference_decisions"
-test-laya-engine-requests = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --filter laya_engine_requests"
-test-laya-whole-model-training = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --filter whole_model_training::should_serve_shipped_scores_with_zero_add_ons_and_trained_scores_with_trained_ones_on_laya"
-# The Kev alias carries a 900-second case budget: the default 120 seconds ended
-# the run at the training stage (issue #2727).
-test-kev-whole-model-training = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --case-budget-seconds 900 --filter whole_model_training::should_serve_shipped_scores_with_zero_add_ons_and_trained_scores_with_trained_ones_on_kev"
-test-clef-whole-model-training = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --filter whole_model_training::should_serve_shipped_scores_with_zero_add_ons_and_trained_scores_with_trained_ones_on_clef"
-test-kev-whole-model-positive-control = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --case-budget-seconds 900 --filter whole_model_positive_control::should_learn_a_code_the_final_layers_cannot_on_kev"
-test-clef-whole-model-positive-control = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --case-budget-seconds 3600 --filter whole_model_positive_control::should_learn_a_code_the_final_layers_cannot_on_clef"
-test-laya-whole-model-positive-control = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --case-budget-seconds 1800 --filter whole_model_positive_control::should_learn_a_code_the_final_layers_cannot_on_laya"
-test-laya-whole-model-positive-control-balanced = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --case-budget-seconds 1800 --filter whole_model_positive_control::should_learn_a_balanced_code_from_another_passage_on_laya"
-test-laya-whole-model-gradient = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --case-budget-seconds 900 --filter whole_model_gradient::should_give_every_laya_array_the_gradient_of_its_loss"
-test-laya-whole-model-check-set-training = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --release --ignored --case-budget-seconds 1800 --filter whole_model_check_set_training::should_train_laya_as_a_whole_on_labelled_lines_with_the_commands_check_set"
-test-kev-whole-model-training-speed = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --filter whole_model_training_speed::should_measure_kev_whole_model_training_speed"
-test-clef-whole-model-training-speed = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --filter whole_model_training_speed::should_measure_clef_whole_model_training_speed"
-test-laya-whole-model-training-speed = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --filter whole_model_training_speed::should_measure_laya_whole_model_training_speed"
-test-clef-whole-model-pass-memory = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --filter whole_model_pass_memory::should_measure_clef_whole_model_pass_memory_by_text_length"
-test-kev-whole-model-pass-memory = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --filter whole_model_pass_memory::should_measure_kev_whole_model_pass_memory_by_text_length"
-test-kev-whole-model-layer-recomputation = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --filter whole_model_layer_recomputation::should_train_a_text_over_the_pass_budget_to_the_same_weights_in_less_memory_on_kev"
-test-clef-whole-model-layer-recomputation = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --filter whole_model_layer_recomputation::should_train_a_text_over_the_pass_budget_to_the_same_weights_in_less_memory_on_clef"
-
-# Text to speech and speech to text: engines, front ends, serving, and CLI.
-test-speech = "test -p speech -p model-serving --features speech/direct-mlx,model-serving/direct-mlx --lib speech"
-test-english-speech-text = "test -p english-phonemes -p english-number-words -p speech-contract"
-test-kokoro-speech = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --filter kokoro_speech"
-test-kokoro-reference-speech = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --filter kokoro_reference_speech"
-test-phonon-speech = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --filter phonon_speech"
-test-speech-serving = "test -p astronomical-daemon --lib --test rest_api_tests --test integration_tests speech"
-test-speak-cli = "test -p astronomical-cli speak"
-test-transcription = "test -p transcription-contract -p rest-contract -p ipc-protocol -p whisper-discovery -p whisper -p model-serving -p astronomical-inference-worker --features whisper/direct-mlx,model-serving/direct-mlx --lib -- transcription whisper wav_decoder"
-test-transcription-serving = "test -p astronomical-daemon --lib --test rest_api_tests --test integration_tests transcription"
-
-# Qwen3.5-based decision models (Kev, Clef): backbone reads, engine, reference parity.
-test-qwen-decision-readout = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --filter qwen_decision_readout"
-test-kev-engine-requests = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --filter kev_engine_requests"
-test-kev-reference-decisions = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --filter kev_reference_decisions"
-test-clef-reference-decisions = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --filter clef_reference_decisions"
-
-# The decisions lane from the outside in: CLI, daemon, worker, discovery.
-test-decide-verb = "test -p astronomical-cli decide"
-test-decisions-daemon = "test -p astronomical-daemon --lib --test integration_tests --test rest_api_tests -- decisions system_one decision_model"
-test-decisions-worker = "test -p model-serving --lib engine_backed_worker::tests::decisions"
-test-laya-discovery = "test -p config --test integration_tests model_discovery::laya"
-
-# Quantization (the OptiQ port): GPU contracts, real-model journeys, parity,
-# mixture-of-experts probing.
-test-quantization-direct-mlx = "test --no-fail-fast -p quantization -p vision-tower --features direct-mlx --test direct_mlx"
-test-quantization-acceptance = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test quantization --ignored"
-test-quantization-parity = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test quantization --release --ignored --case-budget-seconds 900 --filter python_parity"
-test-quantization-mixture-of-experts = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test quantization --release --ignored --case-budget-seconds 900 --filter mixture_of_experts_sweep"
-
-# Repository tooling as typed, tested Rust. `cargo xtask` alone prints every
-# command; each command is documented in its module under xtask/src.
+# Repository tooling and catalog entry points (`cargo xtask`, `cargo contract`,
+# `cargo measure`).
 xtask = "run -p xtask --"
-
-# Measurements: `cargo measure --list` prints them, `cargo measure NAME` runs
-# one. They are entries of verification/measurements.yaml, never aliases.
+contract = "xtask contract"
 measure = "xtask measure"
 
 # Compile every target without running anything; run before every push.
@@ -148,75 +42,40 @@ verify = "check --workspace --all-targets"
 audit-unused-public-bins = "clippy --workspace --bins -- -A clippy::all -D dead_code_pub_in_binary"
 audit-unused-public-workspace = "workspace-unused-pub"
 
-# Acceptance lanes: real models, ignored by default, serial, Apple Silicon only.
-# Most take `--configuration PATH`.
-test-direct-mlx = "xtask lane-cargo test-direct-mlx"
+# Daily crate-level unit and direct-MLX suites.
+test-decision-contract = "test -p decision-contract"
+test-decision-training = "test -p decision-training"
+test-decision-gpu-training = "test -p decision-models --features direct-mlx --lib decision_models::training"
+test-decision-whole-model-training = "test -p decision-models -p qwen-decision-backbone -p model-primitives -p laya --features decision-models/direct-mlx,qwen-decision-backbone/direct-mlx,model-primitives/direct-mlx,laya/direct-mlx --lib -- adapter_training linear_adapters decision_adapters served_batches"
+test-reply-token-reclaim = "test -p text-generation --features direct-mlx --lib reply_token_mlx_buffer_cache_reclaim"
+test-inkling2 = "test -p inkling2 --features direct-mlx --lib"
+test-astro-expert-cache = "test -p astro-expert-cache --features direct-mlx --lib"
+test-packed-expert-gather = "test -p astronomical-acceptance --features mlx --test runtime_direct_mlx packed_expert_gather"
+test-modernbert = "test -p decision-models --features direct-mlx --lib modernbert"
+test-laya = "test -p decision-models -p laya --features decision-models/direct-mlx,laya/direct-mlx --lib"
+test-speech = "test -p speech -p model-serving --features speech/direct-mlx,model-serving/direct-mlx --lib speech"
+test-english-speech-text = "test -p english-phonemes -p english-number-words -p speech-contract"
+test-speech-serving = "test -p astronomical-daemon --lib --test rest_api_tests --test integration_tests speech"
+test-speak-cli = "test -p astronomical-cli speak"
+test-transcription = "test -p transcription-contract -p rest-contract -p ipc-protocol -p whisper-discovery -p whisper -p model-serving -p astronomical-inference-worker --features whisper/direct-mlx,model-serving/direct-mlx --lib -- transcription whisper wav_decoder"
+test-transcription-serving = "test -p astronomical-daemon --lib --test rest_api_tests --test integration_tests transcription"
+test-decide-verb = "test -p astronomical-cli decide"
+test-decisions-daemon = "test -p astronomical-daemon --lib --test integration_tests --test rest_api_tests -- decisions system_one decision_model"
+test-decisions-worker = "test -p model-serving --lib engine_backed_worker::tests::decisions"
+test-laya-discovery = "test -p config --test integration_tests model_discovery::laya"
+test-quantization-direct-mlx = "test --no-fail-fast -p quantization -p vision-tower --features direct-mlx --test direct_mlx"
+test-jangtq2-direct-mlx = "test --no-fail-fast -p jangtq2-qwen35 --features direct-mlx --lib --test direct_mlx -- --test-threads=1"
+test-jangtq2-decode-throughput = "test --release --no-fail-fast -p jangtq2-qwen35 --features direct-mlx --test direct_mlx throughput -- --ignored --nocapture --test-threads=1"
 
-# Native MLX memory contracts; build the probe first with check-mlx-memory-contract.
+# Whole-target real-model acceptance suites and memory probes.
 test-mlx-memory = "test --no-fail-fast -p astronomical-acceptance --features direct-mlx,mlx-memory-contract-probe --test memory_contracts -- --ignored --test-threads=1"
 check-mlx-memory-contract = "check -p runtime-integration --features mlx-memory-contract-probe --all-targets"
-
-# The whole real-model acceptance package, one case a process.
 test-acceptance = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx,serving-acceptance,expert-paging,mlx,mlx-memory-contract-probe --tests --release --ignored"
-
-# astro_ssd_prompt_cache journeys.
+test-quantization-acceptance = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test quantization --ignored"
 test-astro-ssd-prompt-cache-engine = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test engine_astro_ssd_prompt_cache --release --ignored"
 test-astro-ssd-prompt-cache-rest = "run -p xtask -- test-run --package astronomical-acceptance --features serving-acceptance --test astro_ssd_prompt_cache --release --ignored"
-test-astro-ssd-prompt-cache-4096-chunk = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test engine_astro_ssd_prompt_cache --release --ignored --case-budget-seconds 180 --filter blocks_at_a_4096_token_prefill_chunk"
-
-# Speculative decoding contracts: rewind, draft-tree verification, DFlash drafters.
-test-drafted-rewind = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test direct_mlx --release --ignored --filter drafted_rewind"
-test-streaming-draft-tree-verification = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test direct_mlx --release --ignored --filter small_model_s_streamed"
-test-configured-streaming-draft-tree-verification = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test direct_mlx --release --ignored --filter configured_model_s_streamed"
-test-dflash-drafter-context-slab = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test direct_mlx --release --ignored --filter dflash_drafter_context_slab"
-test-dflash-drafter-load-memory = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --release --ignored --filter dflash_drafter_load_memory"
-test-dflash-drafter-reference = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test direct_mlx --release --ignored --filter dflash_drafter_reference"
-
-# Kernel exactness contracts against MLX.
-test-fused-lane-mixing = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test direct_mlx --release --ignored --filter fused_lane_mixing"
-test-row-batched-matmul = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test direct_mlx --release --ignored --filter row_batched_matmul"
-test-register-ordered-matmul = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test direct_mlx --release --ignored --filter register_ordered_matmul"
-test-sorted-expert-tiled-matmul = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test direct_mlx --release --ignored --case-budget-seconds 240 --filter sorted_expert_tiled_matmul"
-
-# Expert streaming on installed models: Atlas pages, direct-read parity, drafted
-# replies, in-graph route lookups, paging parity.
-verify-atlas-model-pages = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test direct_mlx --release --ignored --filter should_load_identical_expert_tensors_from_an_atlas_and_its_stock_source"
-verify-direct-expert-read-parity = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --release --ignored --filter should_write_the_same_reply_whether_experts_are_read_into_tables_or_copied"
-test-dense-mtp-reply = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --release --ignored --case-budget-seconds 300 --filter should_write_the_plain_greedy_reply_when_a_dense_head_drafts"
-test-hosted-drafter-reply = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --release --ignored --filter drafted_greedy_reply_as_the_plain_reply_begins"
-test-paging-answer-parity = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --release --filter should_give_the_whole_model_answer --ignored"
-test-refused-reply-page-redo = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --release --filter reply_page_is_refused_room --ignored"
-test-in-graph-drafted-blocks = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --release --ignored --filter drafted_blocks_are_looked_up_in_the_graph"
-test-in-graph-route-lookup = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --release --ignored --filter whichever_way_routes_are_looked_up"
-
-# The replay lab's report over replies `cargo measure expert-misses` recorded.
-replay-expert-misses = "run -p offline-model-tools --release -- replay-expert-misses"
-
-# FLUX.2 Klein REST journeys on real models.
-test-flux2-klein-rest = "run -p xtask -- test-run --package astronomical-acceptance --features serving-acceptance --test chat_serving --filter flux2_klein_rest --ignored"
-
-# Folded ternary (Prism-Hadamard) packs and Ternary Bonsai 2 (#2763).
 test-prism-hadamard-direct = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test prism_hadamard --ignored"
-test-prism-hadamard-serving = "run -p xtask -- test-run --package astronomical-acceptance --features serving-acceptance --test chat_serving --filter should_serve_greedy_and_sampled_chat_completions_from_the_folded_pack --ignored"
-test-bonsai-2-9b-text = "run -p xtask -- test-run --package astronomical-acceptance --features serving-acceptance --test chat_serving --release --ignored --case-budget-seconds 1000 --filter should_write_a_greedy_text_reply_from_the_bonsai_2_9b"
-test-bonsai-2-9b-picture = "run -p xtask -- test-run --package astronomical-acceptance --features serving-acceptance --test chat_serving --release --ignored --case-budget-seconds 1000 --filter should_answer_a_picture_from_the_bonsai_2_9b"
-test-bonsai-2-4b-text = "run -p xtask -- test-run --package astronomical-acceptance --features serving-acceptance --test chat_serving --release --ignored --case-budget-seconds 1000 --filter should_write_a_greedy_text_reply_from_the_bonsai_2_4b"
-test-bonsai-2-4b-picture = "run -p xtask -- test-run --package astronomical-acceptance --features serving-acceptance --test chat_serving --release --ignored --case-budget-seconds 1000 --filter should_answer_a_picture_from_the_bonsai_2_4b"
-test-bonsai-2-2b-text = "run -p xtask -- test-run --package astronomical-acceptance --features serving-acceptance --test chat_serving --release --ignored --case-budget-seconds 1000 --filter should_write_a_greedy_text_reply_from_the_bonsai_2_2b"
-test-bonsai-2-2b-picture = "run -p xtask -- test-run --package astronomical-acceptance --features serving-acceptance --test chat_serving --release --ignored --case-budget-seconds 1000 --filter should_answer_a_picture_from_the_bonsai_2_2b"
-
-# Prefill memory recovery on the largest sparse model (#1729, #2217).
-test-prefill-memory-recovery = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx,serving-acceptance,expert-paging --test expert_paging --release --ignored --filter prefill_memory_recovery_rest_journey"
-
-# `astronomical launch claude` end to end (#891).
-test-claude-code-launch = "run -p xtask -- test-run --package astronomical-acceptance --features serving-acceptance --test chat_serving --release --ignored --filter should_complete_a_claude_code_turn_on_the_local_model_through_the_launch_verb"
-
-# JANGH2 lanes.
-test-jangtq2-plan = "run -p xtask -- test-run --package qwen35 --features direct-mlx --lib --filter quantized_expert_layer_plan --ignored"
-test-jangtq2-decode-throughput = "test --release --no-fail-fast -p jangtq2-qwen35 --features direct-mlx --test direct_mlx throughput -- --ignored --nocapture --test-threads=1"
-test-jangtq2-direct-mlx = "test --no-fail-fast -p jangtq2-qwen35 --features direct-mlx --lib --test direct_mlx -- --test-threads=1"
-
-# Neural Engine (#161): hardware journeys, a real dense model, CI's lane.
 test-neural-engine-journeys = "run -p xtask -- test-run --package astronomical-neural-engine-research --test hardware_journeys --release --ignored --case-budget-seconds 900"
-test-neural-engine-real-model = "test --release --no-fail-fast -p astronomical-acceptance --features direct-mlx --test installed_model_contracts should_compare_real_dense_prefill_with_and_without_the_neural_engine -- --ignored --nocapture --test-threads=1"
-test-neural-engine = "test --no-fail-fast -p neural-engine --all-targets"
+
+# Offline replay report over replies `cargo measure expert-misses` recorded.
+replay-expert-misses = "run -p offline-model-tools --release -- replay-expert-misses"
