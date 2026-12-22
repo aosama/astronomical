@@ -616,7 +616,11 @@ fn should_pass_an_sdk_path_with_spaces_as_one_argument() {
         arguments.last().map(String::as_str),
         Some("/Applications/Xcode Beta.app/SDKs/MacOSX.sdk")
     );
-    assert!(arguments.contains(&"astronomical-app-app-store".to_string()));
+    assert!(
+        arguments
+            .iter()
+            .any(|argument| argument == "astronomical-app-app-store")
+    );
 }
 
 /// `open -g` launches the app inactive, but the app raises its own window

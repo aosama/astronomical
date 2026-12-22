@@ -10,7 +10,6 @@ use crate::verbs::quantize::QuantizeCommand;
 use super::parse;
 
 #[test]
-
 fn should_parse_a_plan_invocation_with_a_candidate_ladder() {
     let parsed = parse(&[
         "quantize",
@@ -36,7 +35,6 @@ fn should_parse_a_plan_invocation_with_a_candidate_ladder() {
 }
 
 #[test]
-
 fn should_reject_an_unknown_quantize_target() {
     let parse_outcome = parse(&["quantize", "shrink"]);
 
@@ -47,7 +45,6 @@ fn should_reject_an_unknown_quantize_target() {
 }
 
 #[test]
-
 fn should_reject_an_unsupported_candidate_bit_width() {
     let parse_outcome = parse(&[
         "quantize",

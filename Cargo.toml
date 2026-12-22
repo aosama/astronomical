@@ -46,11 +46,11 @@ edition = "2024"
 license = "Apache-2.0"
 publish = false
 repository = "https://github.com/aosama/astronomical"
-# Bare "1.101" (no prerelease suffix) — cargo rejects a "-nightly" suffix
+# Bare "1.103" (no prerelease suffix) — cargo rejects a "-nightly" suffix
 # here, and semver would rank the prerelease below the release anyway. The
 # exact compiler remains pinned by rust-toolchain.toml
-# (nightly-2026-11-07); this field only records the major.minor floor.
-rust-version = "1.101"
+# (nightly-2026-12-22); this field only records the major.minor floor.
+rust-version = "1.103"
 version = "0.2.174"
 
 [workspace.dependencies]

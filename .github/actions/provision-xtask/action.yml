@@ -97,9 +97,9 @@ runs:
     # that manifest.
     - name: Provision pinned sccache for the rebuild
       if: ${{ steps.xtask-binary-artifact.outcome != 'success' && steps.xtask-binary-cache.outputs.cache-hit != 'true' }}
-      uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+      uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
       with:
-        tool: sccache@0.21.0
+        tool: sccache@0.22.0
         fallback: none
     - name: Restore xtask dependency objects
       id: xtask-sccache-cache
