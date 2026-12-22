@@ -22,6 +22,7 @@ pub mod artifact_discovery;
 pub mod bounded_artifact_file;
 pub mod classified_artifacts;
 mod effective_models;
+pub mod families;
 mod image_pipeline_folder;
 pub mod marked_decision_folder;
 pub mod model_card_front_matter;

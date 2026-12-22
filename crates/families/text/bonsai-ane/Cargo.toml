@@ -15,7 +15,7 @@ test-lanes = ["integration", "integration-and-rest", "nextest"]
 workspace = true
 
 [dependencies]
-bonsai-ane-discovery = { path = "discovery" }
+model-discovery = { path = "../../../foundation/model-discovery" }
 chat-protocol = { path = "../../../foundation/chat-protocol" }
 engine-core = { path = "../../../engine/engine-core" }
 image.workspace = true

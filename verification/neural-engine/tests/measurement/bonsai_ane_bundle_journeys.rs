@@ -13,7 +13,7 @@ use astronomical_neural_engine_research::process_memory::{
     MemoryGrowth, MemorySnapshot, mebibytes,
 };
 use bonsai_ane::{LoadedBonsaiAneModel, load_bonsai_ane_bundle};
-use bonsai_ane_discovery::{bundle_size_bytes, discover_bonsai_ane_model};
+use model_discovery::families::bonsai_ane::{bundle_size_bytes, discover_bonsai_ane_model};
 use neural_engine::decoder_run::locked_surface_sampling::SamplingParameters;
 use neural_engine::decoder_run::stateful_decoder_stack::load_lazy_chunk_bucket_spec;
 use neural_engine::decoder_run::token_sampling::{SeededDraws, most_likely_token};

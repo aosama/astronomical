@@ -4,10 +4,10 @@
 //! what it is given: which requests are refused before rendering, and how
 //! text a person typed is kept from being read as structure.
 
-use inkling2_discovery::INKLING2_CAPABILITIES;
 use ipc_protocol::{
     ChatAssistantToolCall, ChatGenerationCommand, ChatImageInput, ChatMessage, ChatToolDefinition,
 };
+use model_discovery::families::inkling2::INKLING2_CAPABILITIES;
 use serde_json::{Value, json};
 
 use super::content_neutralising::{json_without_control_tokens, without_control_tokens};

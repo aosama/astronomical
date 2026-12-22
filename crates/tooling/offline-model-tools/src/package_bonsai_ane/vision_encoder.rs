@@ -5,7 +5,7 @@
 use std::path::Path;
 use std::time::Instant;
 
-use bonsai_ane_discovery::BonsaiAneVisionManifest;
+use model_discovery::families::bonsai_ane::BonsaiAneVisionManifest;
 use neural_engine::core_ml::{CoreMlComputeUnits, compile_model_to};
 use neural_engine::decoder_run::vision_encoder_runner::VisionEncoderRunner;
 use neural_engine::decoder_run::vision_position_table::VisionPositionTable;

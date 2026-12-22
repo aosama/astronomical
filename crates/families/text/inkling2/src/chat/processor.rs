@@ -15,7 +15,7 @@ use ipc_protocol::{
 use model_primitives::PerformanceAttribution;
 use text_generation::{ProcessedImage, TextInferenceRequest};
 
-use inkling2_discovery::INKLING2_CAPABILITIES;
+use model_discovery::families::inkling2::INKLING2_CAPABILITIES;
 
 use super::chat_format::{Inkling2ChatFormat, Inkling2ChatFormatError};
 use super::conversation::TemplateConversation;

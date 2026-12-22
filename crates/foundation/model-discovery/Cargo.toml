@@ -19,6 +19,8 @@ workspace = true
 # Model discovery (issue #2473, Step 5): reads folders and documents only, so
 # the daemon discovers models without linking MLX.
 [dependencies]
+decision-contract = { path = "../../contracts/decision-contract" }
+expert-atlas = { path = "../../weight-formats/expert-atlas" }
 lowercase-hex = { path = "../lowercase-hex" }
 # Canonical wire-level capability value types (such as `ReasoningEffort`),
 # owned in crates/contracts so contracts never reach upward into foundation.

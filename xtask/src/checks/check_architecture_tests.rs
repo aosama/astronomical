@@ -28,7 +28,6 @@ fn clean_rule_packages() -> Vec<(&'static str, Vec<&'static str>, &'static str)>
     vec![
         ("memory-policy", vec!["serde_json"], "normal"),
         ("model-discovery", vec!["serde_json"], "normal"),
-        ("model-family-registry", vec!["model-discovery"], "normal"),
         ("mlx-bridge", Vec::new(), "normal"),
         ("mlx-c-fork", Vec::new(), "normal"),
         ("image-generation", vec!["mlx-bridge"], "normal"),
@@ -340,33 +339,20 @@ fn should_detect_model_discovery_reaching_the_mlx_bindings_through_another_crate
         ("expert-atlas", vec!["mlx-bridge"], "normal"),
     ]);
     let violations = architecture_violations(&metadata_json_text).unwrap();
-    // The family list reaches the bindings through discovery, so both rules
-    // fire, each naming its own chain.
     let rule_chains: Vec<(&str, Vec<String>)> = violations
         .iter()
         .map(|violation| (violation.rule_name, violation.dependency_chain.clone()))
         .collect();
     assert_eq!(
         rule_chains,
-        vec![
-            (
-                "model-discovery-without-mlx-bindings",
-                vec![
-                    "model-discovery".to_owned(),
-                    "expert-atlas".to_owned(),
-                    "mlx-bridge".to_owned()
-                ]
-            ),
-            (
-                "model-family-registry-without-mlx-bindings",
-                vec![
-                    "model-family-registry".to_owned(),
-                    "model-discovery".to_owned(),
-                    "expert-atlas".to_owned(),
-                    "mlx-bridge".to_owned()
-                ]
-            ),
-        ]
+        vec![(
+            "model-discovery-without-mlx-bindings",
+            vec![
+                "model-discovery".to_owned(),
+                "expert-atlas".to_owned(),
+                "mlx-bridge".to_owned()
+            ]
+        )]
     );
 }
 

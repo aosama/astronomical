@@ -11,8 +11,6 @@ members = [
     "crates/engine/*",
     "crates/hardware/*",
     "crates/families/*/*",
-    # Each family's discovery crate, inside the family's own folder.
-    "crates/families/*/*/discovery",
     "crates/serving/*",
     "crates/weight-formats/*",
     "crates/tooling/*",
@@ -33,7 +31,6 @@ default-members = [
     "crates/hardware/mlx-c-fork",
     "crates/hardware/runtime-integration",
     "crates/families/*/*",
-    "crates/families/*/*/discovery",
     "crates/serving/*",
     "crates/weight-formats/*",
     "crates/tooling/*",

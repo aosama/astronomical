@@ -75,7 +75,7 @@ fn should_match_gpu_vision_tower_and_read_image_on_pure_ane() -> Result<(), Box<
 
 fn verify_gpu_vision_parity(
     bundle: &mut bonsai_ane::LoadedBonsaiAneModel,
-    vision_manifest: &bonsai_ane_discovery::BonsaiAneVisionManifest,
+    vision_manifest: &model_discovery::families::bonsai_ane::BonsaiAneVisionManifest,
     preprocessor: &BonsaiAneImagePreprocessor,
     gpu: &BonsaiGpuReference,
 ) -> Result<(), Box<dyn Error>> {
@@ -128,7 +128,7 @@ fn verify_gpu_vision_parity(
 fn verify_end_to_end_ane_image_reply(
     bundle_dir: &std::path::Path,
     bundle: &mut bonsai_ane::LoadedBonsaiAneModel,
-    vision_manifest: &bonsai_ane_discovery::BonsaiAneVisionManifest,
+    vision_manifest: &model_discovery::families::bonsai_ane::BonsaiAneVisionManifest,
 ) -> Result<(), Box<dyn Error>> {
     let processor = BonsaiAneGenerationProcessor::for_bundle(
         bundle_dir,

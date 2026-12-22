@@ -5,12 +5,12 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Instant;
 
-use bonsai_ane_discovery::{
+use engine_core::inference_engine::LoadProgressReporter;
+use ipc_protocol::ModelLoadStage;
+use model_discovery::families::bonsai_ane::{
     BonsaiAneChunkEntry, BonsaiAneLayerKind, BonsaiAneManifest, BonsaiAneManifestError,
     BonsaiAneVisionManifest, function_name_for_width_and_tier,
 };
-use engine_core::inference_engine::LoadProgressReporter;
-use ipc_protocol::ModelLoadStage;
 use neural_engine::core_ml::{CoreMlComputeUnits, CoreMlGraphProgram, CoreMlProgramError};
 use neural_engine::decoder_run::packed_ternary_lexicon::{
     PackedTernaryLexicon, PackedTernaryLexiconError,

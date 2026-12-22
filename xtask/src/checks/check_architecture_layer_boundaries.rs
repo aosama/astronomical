@@ -33,6 +33,18 @@ const FOUNDATION_WITHOUT_MLX_FORK_RATIONALE: &str = "every crate under crates/fo
 pub(crate) const FOUNDATION_WITHOUT_HARDWARE_RULE: &str = "foundation-without-hardware";
 const FOUNDATION_WITHOUT_HARDWARE_RATIONALE: &str = "every crate under crates/foundation/ sits below crates/hardware/ and must not reach native GPU or Neural Engine crates";
 
+pub(crate) const FOUNDATION_WITHOUT_ENGINE_RULE: &str = "foundation-without-engine";
+const FOUNDATION_WITHOUT_ENGINE_RATIONALE: &str = "every crate under crates/foundation/ sits below crates/engine/ so daemons and discovery never pull in engine internals";
+
+pub(crate) const FOUNDATION_WITHOUT_FAMILIES_RULE: &str = "foundation-without-families";
+const FOUNDATION_WITHOUT_FAMILIES_RATIONALE: &str = "every crate under crates/foundation/ sits below crates/families/ so model discovery and config never depend on model family crates";
+
+pub(crate) const FOUNDATION_WITHOUT_SERVING_RULE: &str = "foundation-without-serving";
+const FOUNDATION_WITHOUT_SERVING_RATIONALE: &str = "every crate under crates/foundation/ sits below crates/serving/ and must never depend on the serving orchestration layer";
+
+pub(crate) const FOUNDATION_WITHOUT_TOOLING_RULE: &str = "foundation-without-tooling";
+const FOUNDATION_WITHOUT_TOOLING_RATIONALE: &str = "every crate under crates/foundation/ sits below crates/tooling/ and must never depend on offline or auxiliary tooling crates";
+
 pub(crate) const ENGINE_WITHOUT_SERVING_RULE: &str = "engine-without-serving";
 const ENGINE_WITHOUT_SERVING_RATIONALE: &str = "every crate under crates/engine/ sits below crates/serving/ and must not reach the serving orchestration layer";
 
@@ -40,11 +52,15 @@ pub(crate) const FAMILY_WITHOUT_TOOLING_RULE: &str = "family-without-tooling";
 const FAMILY_WITHOUT_TOOLING_RATIONALE: &str = "model families under crates/families/ must not depend on offline or auxiliary tools under crates/tooling/";
 
 /// Every layer-boundary rule this module checks, for the checker's pass lines.
-pub(crate) const LAYER_BOUNDARY_RULE_NAMES: [&str; 6] = [
+pub(crate) const LAYER_BOUNDARY_RULE_NAMES: [&str; 10] = [
     CONTRACTS_WITHOUT_FOUNDATION_RULE,
     FOUNDATION_WITHOUT_MLX_RULE,
     FOUNDATION_WITHOUT_MLX_FORK_RULE,
     FOUNDATION_WITHOUT_HARDWARE_RULE,
+    FOUNDATION_WITHOUT_ENGINE_RULE,
+    FOUNDATION_WITHOUT_FAMILIES_RULE,
+    FOUNDATION_WITHOUT_SERVING_RULE,
+    FOUNDATION_WITHOUT_TOOLING_RULE,
     ENGINE_WITHOUT_SERVING_RULE,
     FAMILY_WITHOUT_TOOLING_RULE,
 ];
@@ -68,6 +84,30 @@ const LAYER_TO_LAYER_RULES: &[LayerToLayerRule] = &[
         source_layer_marker: FOUNDATION_LAYER_MARKER,
         forbidden_layer_marker: HARDWARE_LAYER_MARKER,
         rationale: FOUNDATION_WITHOUT_HARDWARE_RATIONALE,
+    },
+    LayerToLayerRule {
+        rule_name: FOUNDATION_WITHOUT_ENGINE_RULE,
+        source_layer_marker: FOUNDATION_LAYER_MARKER,
+        forbidden_layer_marker: ENGINE_LAYER_MARKER,
+        rationale: FOUNDATION_WITHOUT_ENGINE_RATIONALE,
+    },
+    LayerToLayerRule {
+        rule_name: FOUNDATION_WITHOUT_FAMILIES_RULE,
+        source_layer_marker: FOUNDATION_LAYER_MARKER,
+        forbidden_layer_marker: FAMILY_LAYER_MARKER,
+        rationale: FOUNDATION_WITHOUT_FAMILIES_RATIONALE,
+    },
+    LayerToLayerRule {
+        rule_name: FOUNDATION_WITHOUT_SERVING_RULE,
+        source_layer_marker: FOUNDATION_LAYER_MARKER,
+        forbidden_layer_marker: SERVING_LAYER_MARKER,
+        rationale: FOUNDATION_WITHOUT_SERVING_RATIONALE,
+    },
+    LayerToLayerRule {
+        rule_name: FOUNDATION_WITHOUT_TOOLING_RULE,
+        source_layer_marker: FOUNDATION_LAYER_MARKER,
+        forbidden_layer_marker: TOOLING_LAYER_MARKER,
+        rationale: FOUNDATION_WITHOUT_TOOLING_RATIONALE,
     },
     LayerToLayerRule {
         rule_name: ENGINE_WITHOUT_SERVING_RULE,

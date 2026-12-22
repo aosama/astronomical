@@ -88,7 +88,7 @@ pub(super) enum FamilyRuntimeBuilder {
 macro_rules! model_family {
     ($family_description:ident, $builder_kind:ident ( $($runtime_builder:tt)* )) => {
         (
-            model_family_registry::$family_description.model_family,
+            model_discovery::families::$family_description.model_family,
             FamilyRuntimeBuilder::$builder_kind($($runtime_builder)*),
         )
     };
@@ -97,7 +97,7 @@ macro_rules! model_family {
 /// Every family the worker serves, with its builder: the same list, line
 /// for line, that discovery recognizes families from.
 static FAMILY_RUNTIME_BUILDERS: &[(ModelFamily, FamilyRuntimeBuilder)] =
-    &include!("../../../../crates/families/registry/model-family-registry/src/model_families.list");
+    &include!("../../../../crates/foundation/model-discovery/src/families/model_families.list");
 
 /// The builder the worker serves `model_family` with, if it serves it.
 pub(super) fn family_runtime_builder(

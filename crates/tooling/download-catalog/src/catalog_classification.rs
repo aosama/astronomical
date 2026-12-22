@@ -2,7 +2,7 @@
 //! engine loads it, and the role that decides where the Models page offers it.
 
 use config::ModelFamily;
-use model_family_registry::model_family_named;
+use model_discovery::families::model_family_named;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer};
 

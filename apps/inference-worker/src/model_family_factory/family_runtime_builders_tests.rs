@@ -38,7 +38,7 @@ const fn builder_kind(runtime_builder: &FamilyRuntimeBuilder) -> ModelKind {
 fn should_serve_every_registered_family_with_a_builder_of_its_own_kind() {
     // Discovery and the worker read the same list, so every family discovery
     // recognizes has a builder, of the kind its description declares.
-    let registered_descriptions = model_family_registry::MODEL_FAMILY_REGISTRY.descriptions();
+    let registered_descriptions = model_discovery::families::MODEL_FAMILY_REGISTRY.descriptions();
     for family_description in registered_descriptions {
         let model_family = family_description.model_family;
         let runtime_builder = family_runtime_builder(model_family)
@@ -143,7 +143,7 @@ async fn should_refuse_an_empty_folder_for_each_embedding_family() {
     // reading; an empty folder comes back as the worker's bounded refusal.
     let empty_model_directory =
         tempfile::tempdir().expect("an empty model directory should be created");
-    let embedding_families = model_family_registry::MODEL_FAMILY_REGISTRY
+    let embedding_families = model_discovery::families::MODEL_FAMILY_REGISTRY
         .descriptions()
         .iter()
         .filter(|family_description| family_description.kind == ModelKind::Embedding);

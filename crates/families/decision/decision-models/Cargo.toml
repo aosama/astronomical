@@ -11,6 +11,7 @@ version.workspace = true
 # lane's command from these declarations (issue #2473, Step 6), so no alias
 # lists packages by hand; an empty list says the package is in no lane.
 [package.metadata.astronomical]
+family-role = "support"
 test-lanes = ["integration", "integration-and-rest", "nextest", "direct-mlx"]
 direct-mlx-lane-feature = "direct-mlx"
 

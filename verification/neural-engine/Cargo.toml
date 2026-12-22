@@ -37,7 +37,7 @@ mlx-bridge.workspace = true
 # The GPU reference the Bonsai 2B layer journeys compare with (issue #2900).
 qwen35 = { path = "../../crates/families/text/qwen35", features = ["direct-mlx"] }
 bonsai-ane = { path = "../../crates/families/text/bonsai-ane" }
-bonsai-ane-discovery = { path = "../../crates/families/text/bonsai-ane/discovery" }
+model-discovery = { path = "../../crates/foundation/model-discovery" }
 engine-core = { path = "../../crates/engine/engine-core" }
 # The chat request the whole-model journey renders its prompt from.
 image.workspace = true

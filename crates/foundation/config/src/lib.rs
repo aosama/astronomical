@@ -87,7 +87,7 @@ pub use model_discovery::{
     near_model_matches, resolve_model_id,
 };
 // Discovery with the family list passed in (issue #2473, Step 5).
-pub use model_family_registry::{
+pub use model_discovery::families::{
     BONSAI_ANE_DEFAULT_PREWARM_MAX_CONTEXT_TIER, BONSAI_ANE_MANIFEST_FILE_NAME,
     BONSAI_ANE_MODEL_FAMILY, CLEF_MODEL_FAMILY, FLUX2_KLEIN_MLX_4BIT_TRANSFORMER_INDEX_FILE_NAME,
     FLUX2_KLEIN_MODEL_FAMILY, Flux2KleinDirectoryVerificationError, KEV_MODEL_FAMILY,

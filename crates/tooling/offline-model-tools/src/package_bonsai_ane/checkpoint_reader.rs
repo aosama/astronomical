@@ -5,7 +5,7 @@ use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
-use bonsai_ane_discovery::BonsaiAneLayerKind;
+use model_discovery::families::bonsai_ane::BonsaiAneLayerKind;
 use neural_engine::weights::half_precision::{
     f16_bits_slice_to_f32, f16_bits_to_f32, f32_to_f16_bits,
 };

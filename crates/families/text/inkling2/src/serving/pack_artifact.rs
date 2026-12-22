@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use engine_core::PersistentVisualEmbeddingModelContract;
-use inkling2_discovery::{pack_revision, weight_file_sizes};
+use model_discovery::families::inkling2::{pack_revision, weight_file_sizes};
 use text_generation::generation_loop::serving_artifact::TextServingArtifact;
 
 use crate::pack::{PackDescription, UnservablePack};

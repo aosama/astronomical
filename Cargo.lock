@@ -205,7 +205,7 @@ dependencies = [
  "ipc-protocol",
  "memory-policy",
  "mlx-bridge",
- "model-family-registry",
+ "model-discovery",
  "model-serving",
  "runtime-integration",
  "serde_json",
@@ -224,12 +224,12 @@ name = "astronomical-neural-engine-research"
 version = "0.2.174"
 dependencies = [
  "bonsai-ane",
- "bonsai-ane-discovery",
  "cc",
  "engine-core",
  "image",
  "ipc-protocol",
  "mlx-bridge",
+ "model-discovery",
  "neural-engine",
  "qwen35",
  "runtime-integration",
@@ -383,12 +383,12 @@ dependencies = [
 name = "bonsai-ane"
 version = "0.2.174"
 dependencies = [
- "bonsai-ane-discovery",
  "chat-protocol",
  "engine-core",
  "image",
  "ipc-protocol",
  "minijinja",
+ "model-discovery",
  "neural-engine",
  "serde",
  "serde_json",
@@ -398,17 +398,6 @@ dependencies = [
  "thiserror",
  "tokenizers",
  "tracing",
-]
-
-[[package]]
-name = "bonsai-ane-discovery"
-version = "0.2.174"
-dependencies = [
- "model-discovery",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror",
 ]
 
 [[package]]
@@ -511,14 +500,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "clef-discovery"
-version = "0.2.174"
-dependencies = [
- "model-discovery",
- "serde_json",
-]
-
-[[package]]
 name = "combine"
 version = "4.6.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -550,7 +531,6 @@ dependencies = [
  "libc",
  "lowercase-hex",
  "model-discovery",
- "model-family-registry",
  "serde",
  "serde_json",
  "sha2",
@@ -790,7 +770,7 @@ version = "0.2.174"
 dependencies = [
  "config",
  "lowercase-hex",
- "model-family-registry",
+ "model-discovery",
  "serde",
  "serde_json",
  "thiserror",
@@ -929,7 +909,6 @@ name = "flux2-klein"
 version = "0.2.174"
 dependencies = [
  "artifact-validation",
- "flux2-klein-discovery",
  "image",
  "image-generation",
  "ipc-protocol",
@@ -947,16 +926,6 @@ dependencies = [
  "thiserror",
  "tokenizers",
  "tracing",
-]
-
-[[package]]
-name = "flux2-klein-discovery"
-version = "0.2.174"
-dependencies = [
- "model-discovery",
- "serde",
- "serde_json",
- "thiserror",
 ]
 
 [[package]]
@@ -1355,11 +1324,11 @@ dependencies = [
  "config",
  "engine-core",
  "image",
- "inkling2-discovery",
  "ipc-protocol",
  "memory-policy",
  "minijinja",
  "mlx-bridge",
+ "model-discovery",
  "model-primitives",
  "runtime-integration",
  "serde_json",
@@ -1369,14 +1338,6 @@ dependencies = [
  "thiserror",
  "tokenizers",
  "tracing",
-]
-
-[[package]]
-name = "inkling2-discovery"
-version = "0.2.174"
-dependencies = [
- "model-discovery",
- "serde_json",
 ]
 
 [[package]]
@@ -1512,15 +1473,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "kev-discovery"
-version = "0.2.174"
-dependencies = [
- "decision-contract",
- "model-discovery",
- "serde_json",
-]
-
-[[package]]
 name = "kokoro"
 version = "0.2.174"
 dependencies = [
@@ -1539,15 +1491,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "kokoro-discovery"
-version = "0.2.174"
-dependencies = [
- "model-discovery",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
 name = "laya"
 version = "0.2.174"
 dependencies = [
@@ -1563,14 +1506,6 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokenizers",
-]
-
-[[package]]
-name = "laya-discovery"
-version = "0.2.174"
-dependencies = [
- "model-discovery",
- "serde_json",
 ]
 
 [[package]]
@@ -1757,6 +1692,8 @@ name = "model-discovery"
 version = "0.2.174"
 dependencies = [
  "audio-contract",
+ "decision-contract",
+ "expert-atlas",
  "lowercase-hex",
  "rest-contract",
  "serde",
@@ -1765,26 +1702,6 @@ dependencies = [
  "tempfile",
  "test-harness",
  "thiserror",
-]
-
-[[package]]
-name = "model-family-registry"
-version = "0.2.174"
-dependencies = [
- "bonsai-ane-discovery",
- "clef-discovery",
- "flux2-klein-discovery",
- "inkling2-discovery",
- "kev-discovery",
- "kokoro-discovery",
- "laya-discovery",
- "model-discovery",
- "modernbert-discovery",
- "phonon-discovery",
- "qwen-image-21-discovery",
- "qwen35-discovery",
- "serde_json",
- "whisper-discovery",
 ]
 
 [[package]]
@@ -1885,14 +1802,6 @@ dependencies = [
  "serde_json",
  "thiserror",
  "tokenizers",
-]
-
-[[package]]
-name = "modernbert-discovery"
-version = "0.2.174"
-dependencies = [
- "model-discovery",
- "serde_json",
 ]
 
 [[package]]
@@ -2000,9 +1909,9 @@ name = "offline-model-tools"
 version = "0.2.174"
 dependencies = [
  "artifact-validation",
- "bonsai-ane-discovery",
  "download-catalog",
  "memory-policy",
+ "model-discovery",
  "neural-engine",
  "qwen35",
  "serde_json",
@@ -2079,15 +1988,6 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokenizers",
-]
-
-[[package]]
-name = "phonon-discovery"
-version = "0.2.174"
-dependencies = [
- "model-discovery",
- "serde_json",
- "tempfile",
 ]
 
 [[package]]
@@ -2229,7 +2129,6 @@ dependencies = [
  "mlx-bridge",
  "model-discovery",
  "model-primitives",
- "qwen-image-21-discovery",
  "runtime-integration",
  "safetensors",
  "serde",
@@ -2240,16 +2139,6 @@ dependencies = [
  "thiserror",
  "tokenizers",
  "tracing",
-]
-
-[[package]]
-name = "qwen-image-21-discovery"
-version = "0.2.174"
-dependencies = [
- "model-discovery",
- "serde",
- "serde_json",
- "thiserror",
 ]
 
 [[package]]
@@ -2292,15 +2181,6 @@ dependencies = [
  "tokenizers",
  "tokio",
  "tracing",
-]
-
-[[package]]
-name = "qwen35-discovery"
-version = "0.2.174"
-dependencies = [
- "expert-atlas",
- "model-discovery",
- "serde_json",
 ]
 
 [[package]]
@@ -3538,15 +3418,6 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokenizers",
-]
-
-[[package]]
-name = "whisper-discovery"
-version = "0.2.174"
-dependencies = [
- "model-discovery",
- "serde_json",
- "tempfile",
 ]
 
 [[package]]
