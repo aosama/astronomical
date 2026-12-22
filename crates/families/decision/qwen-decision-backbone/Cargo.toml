@@ -31,10 +31,10 @@ direct-mlx = [
 [dependencies]
 decision-contract = { path = "../../../contracts/decision-contract" }
 decision-models = { path = "../decision-models" }
-decision-training = { path = "../../../tooling/decision-training" }
+decision-training = { path = "../decision-training" }
 model-primitives = { path = "../../../engine/model-primitives" }
 qwen35 = { path = "../../text/qwen35" }
-runtime-integration = { path = "../../../foundation/runtime-integration", features = ["mlx"], optional = true }
+runtime-integration = { path = "../../../hardware/runtime-integration", features = ["mlx"], optional = true }
 mlx-bridge = { workspace = true, optional = true }
 serde_json.workspace = true
 tokenizers.workspace = true

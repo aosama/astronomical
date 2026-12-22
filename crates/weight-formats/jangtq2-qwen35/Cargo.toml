@@ -39,10 +39,10 @@ direct-mlx = ["dep:runtime-integration", "dep:mlx-bridge", "dep:mlx-c-fork", "de
 # are this crate's MetalKernelSource values (issue #2712).
 metal-kernel-declarations = { path = "../../foundation/metal-kernel-declarations" }
 mlx-bridge = { workspace = true, optional = true }
-mlx-c-fork = { path = "../../foundation/mlx-c-fork", optional = true }
+mlx-c-fork = { path = "../../hardware/mlx-c-fork", optional = true }
 # The one declarer of Metal kernels (`declare_metal_kernel`, issue #2712).
 model-primitives = { path = "../../engine/model-primitives", optional = true }
-runtime-integration = { path = "../../foundation/runtime-integration", features = ["mlx"], optional = true }
+runtime-integration = { path = "../../hardware/runtime-integration", features = ["mlx"], optional = true }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
@@ -53,7 +53,7 @@ metal-kernel-declarations = { path = "../../foundation/metal-kernel-declarations
 
 [dev-dependencies]
 # Skips the tests of Astronomical's own Metal kernels where there is no Metal.
-test-harness = { path = "../../foundation/test-harness" }
+test-harness = { path = "../../../verification/test-harness" }
 serial_test.workspace = true
 
 # The graphics-processor contract and measurement tests: they need the Metal

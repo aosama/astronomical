@@ -35,7 +35,7 @@ SOFTWARE.
 OMLX
 Source: https://github.com/jundot/omlx
 Used as the upstream source of Qwen 3.5 Metal kernels that Astronomical
-incorporates. The Metal sources under crates/foundation/runtime-integration/native were
+incorporates. The Metal sources under crates/hardware/runtime-integration/native were
 adapted from the oMLX project's Qwen 3.5 prefill kernels
 (omlx/custom_kernels/qwen35_prefill/csrc, Apache-2.0): the transposed
 quantized-matmul tile selection (qwen35_qmm_nax.metal), the fa256 steel

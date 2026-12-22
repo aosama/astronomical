@@ -37,5 +37,5 @@ thiserror.workspace = true
 cc = "1.2"
 
 [dev-dependencies]
-test-harness = { path = "../../foundation/test-harness" }
+test-harness = { path = "../../../verification/test-harness" }
 tempfile = "=3.27.0"

@@ -15,17 +15,18 @@ use crate::check_architecture::{
 
 const XTASK_CRATE: &str = "xtask";
 
-const FORBIDDEN_LAYER_MARKERS: [&str; 6] = [
+const FORBIDDEN_LAYER_MARKERS: [&str; 7] = [
     "/crates/contracts/",
     "/crates/engine/",
     "/crates/families/",
     "/crates/hardware/",
+    "/crates/serving/",
     "/crates/tooling/",
     "/crates/weight-formats/",
 ];
 
 pub(crate) const XTASK_WITHOUT_PRODUCT_LAYERS_RULE: &str = "xtask-without-product-layers";
-const XTASK_WITHOUT_PRODUCT_LAYERS_RATIONALE: &str = "xtask must stay on lightweight foundation crates so CI's provision-xtask github_actions_cache entry stays warm across contract, engine, family, hardware, tooling, and weight-format edits; place offline model tools in crates/tooling/offline-model-tools instead";
+const XTASK_WITHOUT_PRODUCT_LAYERS_RATIONALE: &str = "xtask must stay on lightweight foundation crates so CI's provision-xtask github_actions_cache entry stays warm across contract, engine, family, hardware, serving, tooling, and weight-format edits; place offline model tools in crates/tooling/offline-model-tools instead";
 
 /// Every rule this module checks, for the checker's pass lines.
 pub(crate) const XTASK_LAYER_RULE_NAMES: [&str; 1] = [XTASK_WITHOUT_PRODUCT_LAYERS_RULE];

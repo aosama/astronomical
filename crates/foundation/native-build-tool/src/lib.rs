@@ -125,7 +125,7 @@ pub fn run_native_build(
     let native_build_started_at = Instant::now();
     let native_source_directory = arguments
         .repository_root()
-        .join("crates/foundation/runtime-integration/native");
+        .join("crates/hardware/runtime-integration/native");
     // No Cargo context here, so the host triple is detected from rustc and
     // stated explicitly to the identity request — producing exactly the
     // identity the Cargo build script will later look up.

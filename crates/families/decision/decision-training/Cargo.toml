@@ -23,7 +23,7 @@ test-lanes = ["integration", "integration-and-rest", "nextest"]
 workspace = true
 
 [dependencies]
-decision-contract = { path = "../../contracts/decision-contract" }
+decision-contract = { path = "../../../contracts/decision-contract" }
 serde_json.workspace = true
 thiserror.workspace = true
 

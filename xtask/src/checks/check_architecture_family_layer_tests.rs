@@ -1,7 +1,7 @@
 use crate::check_architecture_family_layer::{
     FAMILY_WITHOUT_OTHER_FAMILY_RULE, FAMILY_WITHOUT_SERVING_RULE, family_layer_violations,
 };
-use crate::check_architecture_test_support::metadata_document_for;
+use crate::check_architecture_test_support::{metadata_document_for, with_dependencies};
 
 /// A speech kind with its shell and two families, an image kind with its
 /// shell and one family, and the serving crate above them all.
@@ -52,24 +52,10 @@ fn layered_workspace_packages() -> Vec<(&'static str, &'static str, Vec<&'static
         ("mlx-bridge", "crates/foundation/mlx-bridge", Vec::new()),
         (
             "model-serving",
-            "crates/engine/model-serving",
+            "crates/serving/model-serving",
             vec!["speech", "kokoro", "phonon", "flux2-klein"],
         ),
     ]
-}
-
-fn with_dependencies(
-    mut packages: Vec<(&'static str, &'static str, Vec<&'static str>)>,
-    package_name: &str,
-    dependency_names: Vec<&'static str>,
-) -> Vec<(&'static str, &'static str, Vec<&'static str>)> {
-    if let Some(package) = packages
-        .iter_mut()
-        .find(|package| package.0 == package_name)
-    {
-        package.2 = dependency_names;
-    }
-    packages
 }
 
 #[test]
@@ -170,7 +156,7 @@ fn should_ignore_a_manifest_nested_deeper_than_a_crate_folder() {
 fn should_fail_closed_when_no_crate_sits_under_the_families_folder() {
     let metadata_json_text = metadata_document_for(&[
         ("mlx-bridge", "crates/foundation/mlx-bridge", Vec::new()),
-        ("model-serving", "crates/engine/model-serving", Vec::new()),
+        ("model-serving", "crates/serving/model-serving", Vec::new()),
     ]);
     let error = family_layer_violations(&metadata_json_text).unwrap_err();
     assert!(error.contains("no crate sits under"), "{error}");
@@ -190,7 +176,7 @@ fn should_fail_closed_when_the_serving_crate_is_absent() {
 fn should_fail_closed_when_no_family_has_a_discovery_subcrate() {
     let metadata_json_text = metadata_document_for(&[
         ("speech", "crates/families/speech/speech", Vec::new()),
-        ("model-serving", "crates/engine/model-serving", Vec::new()),
+        ("model-serving", "crates/serving/model-serving", Vec::new()),
     ]);
     let error = family_layer_violations(&metadata_json_text).unwrap_err();
     assert!(

@@ -13,6 +13,7 @@ members = [
     "crates/families/*/*",
     # Each family's discovery crate, inside the family's own folder.
     "crates/families/*/*/discovery",
+    "crates/serving/*",
     "crates/weight-formats/*",
     "crates/tooling/*",
     "verification/*",
@@ -20,8 +21,8 @@ members = [
 ]
 exclude = ["apps/astronomical-menu", "apps/thin-talk"]
 # Every member except the Neural Engine crates, whose hardware journeys run
-# only by hand and in their own CI lane, which is why `crates/hardware/` and
-# `verification/neural-engine` are left out of these globs.
+# only by hand and in their own CI lane, which is why `crates/hardware/neural-engine`
+# and `verification/neural-engine` are left out of these globs.
 default-members = [
     "apps/astronomical-cli",
     "apps/daemon",
@@ -29,12 +30,16 @@ default-members = [
     "crates/contracts/*",
     "crates/foundation/*",
     "crates/engine/*",
+    "crates/hardware/mlx-c-fork",
+    "crates/hardware/runtime-integration",
     "crates/families/*/*",
     "crates/families/*/*/discovery",
+    "crates/serving/*",
     "crates/weight-formats/*",
     "crates/tooling/*",
     "verification/acceptance",
     "verification/e2e",
+    "verification/test-harness",
     "xtask",
 ]
 resolver = "3"

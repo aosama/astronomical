@@ -33,10 +33,10 @@ ipc-protocol = { path = "../../contracts/ipc-protocol" }
 memory-policy = { path = "../../foundation/memory-policy" }
 # The serving phase the demand evidence is filed under.
 model-primitives = { path = "../model-primitives" }
-runtime-integration = { path = "../../foundation/runtime-integration", features = ["mlx"], optional = true }
+runtime-integration = { path = "../../hardware/runtime-integration", features = ["mlx"], optional = true }
 mlx-bridge = { workspace = true, optional = true }
 # Detaches a table's arrays from the graphs its slot writes leave behind.
-mlx-c-fork = { path = "../../foundation/mlx-c-fork", optional = true }
+mlx-c-fork = { path = "../../hardware/mlx-c-fork", optional = true }
 serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true

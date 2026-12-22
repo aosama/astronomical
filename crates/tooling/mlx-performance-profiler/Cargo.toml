@@ -32,7 +32,7 @@ direct-mlx = ["dep:runtime-integration", "dep:mlx-bridge"]
 [dependencies]
 # Links the patched MLX image the profiler's symbols resolve against; the
 # dependency edge also puts this crate's archive ahead of MLX's on the link line.
-runtime-integration = { path = "../../foundation/runtime-integration", features = ["mlx"], optional = true }
+runtime-integration = { path = "../../hardware/runtime-integration", features = ["mlx"], optional = true }
 mlx-bridge = { workspace = true, optional = true }
 
 [build-dependencies]
@@ -44,9 +44,9 @@ sha2.workspace = true
 
 [dev-dependencies]
 # The TF32 verdict flips MLX's process-wide setting through the fork.
-mlx-c-fork = { path = "../../foundation/mlx-c-fork" }
+mlx-c-fork = { path = "../../hardware/mlx-c-fork" }
 # Skips the GPU tests where there is no Metal.
-test-harness = { path = "../../foundation/test-harness" }
+test-harness = { path = "../../../verification/test-harness" }
 # The GPU tests share the process-global MLX runtime, so they serialize.
 serial_test.workspace = true
 tempfile = "=3.27.0"

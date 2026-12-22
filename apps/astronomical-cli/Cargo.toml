@@ -53,14 +53,14 @@ quantize-convert = [
 config = { path = "../../crates/foundation/config" }
 expert-atlas = { path = "../../crates/weight-formats/expert-atlas" }
 decision-contract = { path = "../../crates/contracts/decision-contract" }
-decision-training = { path = "../../crates/tooling/decision-training" }
+decision-training = { path = "../../crates/families/decision/decision-training" }
 ipc-protocol = { path = "../../crates/contracts/ipc-protocol" }
 speech-contract = { path = "../../crates/contracts/speech-contract" }
 qwen35-quantization-probe = { path = "../../crates/tooling/qwen35-quantization-probe", optional = true }
 # The machine's memory ceiling the convert and evaluate verbs size MLX by.
 memory-policy = { path = "../../crates/foundation/memory-policy", optional = true }
 quantization = { path = "../../crates/tooling/quantization" }
-runtime-integration = { path = "../../crates/foundation/runtime-integration", features = ["mlx"], optional = true }
+runtime-integration = { path = "../../crates/hardware/runtime-integration", features = ["mlx"], optional = true }
 # `quantize drafter` packs a DFlash drafter with the engine's own load-time
 # quantization, so the packed drafter serves the engine's exact weights.
 engine-core = { path = "../../crates/engine/engine-core", features = ["direct-mlx"], optional = true }

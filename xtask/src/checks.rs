@@ -6,6 +6,7 @@ pub(crate) mod cargo_citations;
 pub(crate) mod check_architecture;
 pub(crate) mod check_architecture_discovery_crates;
 pub(crate) mod check_architecture_family_layer;
+pub(crate) mod check_architecture_layer_boundaries;
 pub(crate) mod check_architecture_test_lanes;
 #[cfg(test)]
 pub(crate) mod check_architecture_test_support;
@@ -33,6 +34,8 @@ mod cargo_citations_tests;
 mod check_architecture_discovery_crates_tests;
 #[cfg(test)]
 mod check_architecture_family_layer_tests;
+#[cfg(test)]
+mod check_architecture_layer_boundaries_tests;
 #[cfg(test)]
 mod check_architecture_test_lanes_tests;
 #[cfg(test)]

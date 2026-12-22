@@ -36,7 +36,7 @@ artifact-validation = { path = "../../../foundation/artifact-validation" }
 model-primitives = { path = "../../../engine/model-primitives" }
 ipc-protocol = { path = "../../../contracts/ipc-protocol" }
 memory-policy = { path = "../../../foundation/memory-policy" }
-runtime-integration = { path = "../../../foundation/runtime-integration", features = ["mlx"], optional = true }
+runtime-integration = { path = "../../../hardware/runtime-integration", features = ["mlx"], optional = true }
 mlx-bridge = { workspace = true, optional = true }
 image.workspace = true
 safetensors.workspace = true
@@ -48,7 +48,7 @@ tracing.workspace = true
 
 [dev-dependencies]
 image-generation = { path = "../image-generation", features = ["test-support"] }
-test-harness = { path = "../../../foundation/test-harness", features = ["test-fixtures"] }
+test-harness = { path = "../../../../verification/test-harness", features = ["test-fixtures"] }
 # The GPU tests sample the process-global MLX allocator, so they serialize.
 serial_test.workspace = true
 tempfile = "=3.27.0"

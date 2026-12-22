@@ -29,9 +29,9 @@ direct-mlx = ["decision-models/direct-mlx", "dep:runtime-integration", "dep:mlx-
 # The decision shell every decision family shares.
 decision-models = { path = "../decision-models" }
 decision-contract = { path = "../../../contracts/decision-contract" }
-decision-training = { path = "../../../tooling/decision-training" }
+decision-training = { path = "../decision-training" }
 model-primitives = { path = "../../../engine/model-primitives" }
-runtime-integration = { path = "../../../foundation/runtime-integration", features = ["mlx"], optional = true }
+runtime-integration = { path = "../../../hardware/runtime-integration", features = ["mlx"], optional = true }
 mlx-bridge = { workspace = true, optional = true }
 safetensors.workspace = true
 serde_json.workspace = true

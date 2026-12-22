@@ -37,10 +37,10 @@ config = { path = "../../crates/foundation/config" }
 # The family list, whose lines also name each family's builder.
 model-family-registry = { path = "../../crates/families/registry/model-family-registry" }
 ipc-protocol = { path = "../../crates/contracts/ipc-protocol" }
-model-serving = { path = "../../crates/engine/model-serving", features = ["direct-mlx"] }
+model-serving = { path = "../../crates/serving/model-serving", features = ["direct-mlx"] }
 # The Linux physical-memory parser beside the machine ceiling it feeds.
 memory-policy = { path = "../../crates/foundation/memory-policy" }
-runtime-integration = { path = "../../crates/foundation/runtime-integration", features = ["mlx"] }
+runtime-integration = { path = "../../crates/hardware/runtime-integration", features = ["mlx"] }
 mlx-bridge.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
@@ -50,7 +50,7 @@ tracing-subscriber.workspace = true
 
 [dev-dependencies]
 astronomical-daemon = { path = "../daemon" }
-test-harness = { path = "../../crates/foundation/test-harness", features = ["flux-reference-oracle", "test-fixtures"] }
+test-harness = { path = "../../verification/test-harness", features = ["flux-reference-oracle", "test-fixtures"] }
 serde_json.workspace = true
 serial_test.workspace = true
 tempfile = "=3.27.0"

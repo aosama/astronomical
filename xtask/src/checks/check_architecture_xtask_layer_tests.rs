@@ -23,6 +23,7 @@ fn base_packages(
         ("engine-core", "crates/engine/engine-core", Vec::new()),
         ("qwen35", "crates/families/text/qwen35", Vec::new()),
         ("neural-engine", "crates/hardware/neural-engine", Vec::new()),
+        ("model-serving", "crates/serving/model-serving", Vec::new()),
         (
             "download-catalog",
             "crates/tooling/download-catalog",
@@ -50,6 +51,7 @@ fn should_detect_xtask_reaching_each_forbidden_product_layer_directly() {
         "engine-core",
         "qwen35",
         "neural-engine",
+        "model-serving",
         "download-catalog",
         "expert-atlas",
     ] {

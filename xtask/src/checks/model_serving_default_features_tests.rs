@@ -281,9 +281,9 @@ fn should_reject_non_crate_and_markdown_paths_in_pre_commit_guard() {
         "apps/daemon/src/lib.rs",
         "xtask/src/main.rs",
         "site/index.html",
-        "crates/engine/model-serving",
-        "crates/engine/model-serving/README.md",
-        "nested/crates/engine/model-serving/src/lib.rs",
+        "crates/serving/model-serving",
+        "crates/serving/model-serving/README.md",
+        "nested/crates/serving/model-serving/src/lib.rs",
     ] {
         assert!(
             !grep_extended_matches(&guard_pattern, non_matching_path),

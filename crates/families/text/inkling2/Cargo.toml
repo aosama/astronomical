@@ -40,7 +40,7 @@ memory-policy = { path = "../../../foundation/memory-policy" }
 # The variables handed to the pack's chat template are its values.
 minijinja.workspace = true
 model-primitives = { path = "../../../engine/model-primitives" }
-runtime-integration = { path = "../../../foundation/runtime-integration", optional = true }
+runtime-integration = { path = "../../../hardware/runtime-integration", optional = true }
 serde_json.workspace = true
 # A picture is named by the digest of its encoded bytes.
 sha2.workspace = true

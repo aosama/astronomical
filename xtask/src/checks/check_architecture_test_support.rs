@@ -19,3 +19,18 @@ pub(crate) fn metadata_document_for(packages: &[(&str, &str, Vec<&str>)]) -> Str
     }
     format!("{{\"packages\":[{}]}}", package_json_entries.join(","))
 }
+
+/// Replaces `package_name`'s outgoing dependencies in a synthetic package list.
+pub(crate) fn with_dependencies(
+    mut packages: Vec<(&'static str, &'static str, Vec<&'static str>)>,
+    package_name: &str,
+    dependency_names: Vec<&'static str>,
+) -> Vec<(&'static str, &'static str, Vec<&'static str>)> {
+    if let Some(package) = packages
+        .iter_mut()
+        .find(|package| package.0 == package_name)
+    {
+        package.2 = dependency_names;
+    }
+    packages
+}

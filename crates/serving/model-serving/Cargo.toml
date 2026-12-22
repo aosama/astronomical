@@ -79,7 +79,7 @@ gradient-check = ["direct-mlx", "decision-models/gradient-check"]
 artifact-validation = { path = "../../foundation/artifact-validation" }
 # The engine contract, MLX memory and the astro_decoder_state_cache, below the
 # families.
-engine-core = { path = "../engine-core" }
+engine-core = { path = "../../engine/engine-core" }
 # The text generation shell and its optional text families.
 text-generation = { path = "../../families/text/text-generation" }
 qwen35 = { path = "../../families/text/qwen35", optional = true }
@@ -96,7 +96,7 @@ image-generation = { path = "../../families/image/image-generation" }
 flux2-klein = { path = "../../families/image/flux2-klein", optional = true }
 qwen-image-21 = { path = "../../families/image/qwen-image-21", optional = true }
 # The model primitives every family shares.
-model-primitives = { path = "../model-primitives" }
+model-primitives = { path = "../../engine/model-primitives" }
 # The text-to-speech and speech-recognition worker seams, and their optional families.
 speech = { path = "../../families/speech/speech" }
 kokoro = { path = "../../families/speech/kokoro", optional = true }
@@ -116,7 +116,7 @@ ipc-protocol = { path = "../../contracts/ipc-protocol" }
 # serving ceiling), with no MLX dependency.
 memory-policy = { path = "../../foundation/memory-policy" }
 lowercase-hex = { path = "../../foundation/lowercase-hex" }
-runtime-integration = { path = "../../foundation/runtime-integration", features = ["mlx"], optional = true }
+runtime-integration = { path = "../../hardware/runtime-integration", features = ["mlx"], optional = true }
 image.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
@@ -126,8 +126,8 @@ tracing.workspace = true
 [dev-dependencies]
 # The OptiQ artifact round-trip integration test reads the quantizer's schemas.
 quantization = { path = "../../tooling/quantization" }
-test-harness = { path = "../../foundation/test-harness", features = ["test-fixtures"] }
-model-primitives = { path = "../model-primitives", features = ["test-support"] }
+test-harness = { path = "../../../verification/test-harness", features = ["test-fixtures"] }
+model-primitives = { path = "../../engine/model-primitives", features = ["test-support"] }
 # start_paused virtual time for #[tokio::test(start_paused = true)] bodies.
 tokio = { workspace = true, features = ["test-util"] }
 tempfile = "=3.27.0"

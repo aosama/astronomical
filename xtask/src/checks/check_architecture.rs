@@ -14,6 +14,9 @@ use crate::check_architecture_discovery_crates::{
     DISCOVERY_RULE_NAMES, discovery_crate_violations,
 };
 use crate::check_architecture_family_layer::{FAMILY_LAYER_RULE_NAMES, family_layer_violations};
+use crate::check_architecture_layer_boundaries::{
+    LAYER_BOUNDARY_RULE_NAMES, layer_boundary_violations,
+};
 use crate::check_architecture_test_lanes::{
     TEST_LANE_OWNERSHIP_RULE_NAMES, test_lane_ownership_violations,
 };
@@ -242,6 +245,7 @@ pub fn run(repository_root: &Path) -> Result<(), String> {
     let mut violations = architecture_violations(&metadata_json_text)?;
     violations.extend(family_layer_violations(&metadata_json_text)?);
     violations.extend(discovery_crate_violations(&metadata_json_text)?);
+    violations.extend(layer_boundary_violations(&metadata_json_text)?);
     violations.extend(xtask_layer_violations(&metadata_json_text)?);
     violations.extend(test_lane_ownership_violations(&metadata_json_text)?);
     report_verdict(&violations)
@@ -289,6 +293,7 @@ fn report_verdict(violations: &[ArchitectureViolation]) -> Result<(), String> {
     for rule_name in FAMILY_LAYER_RULE_NAMES
         .into_iter()
         .chain(DISCOVERY_RULE_NAMES)
+        .chain(LAYER_BOUNDARY_RULE_NAMES)
         .chain(XTASK_LAYER_RULE_NAMES)
         .chain(TEST_LANE_OWNERSHIP_RULE_NAMES)
     {
@@ -299,6 +304,7 @@ fn report_verdict(violations: &[ArchitectureViolation]) -> Result<(), String> {
         FORBIDDEN_DEPENDENCY_RULES.len()
             + FAMILY_LAYER_RULE_NAMES.len()
             + DISCOVERY_RULE_NAMES.len()
+            + LAYER_BOUNDARY_RULE_NAMES.len()
             + XTASK_LAYER_RULE_NAMES.len()
             + TEST_LANE_OWNERSHIP_RULE_NAMES.len()
     );

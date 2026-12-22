@@ -38,7 +38,7 @@ fn should_run_only_the_check_whose_part_changed() {
         }
     );
     assert_eq!(
-        checks_for(&["crates/foundation/test-harness/src/fixtures.rs"]),
+        checks_for(&["verification/test-harness/src/fixtures.rs"]),
         ChangedPartChecks {
             test_fixture_tests: true,
             ..ChangedPartChecks::none()
