@@ -12,7 +12,7 @@ use crate::{GenerationPerformanceLog, WorkerControlError, WorkerHealthSnapshot};
 /// Routes the events of a request that runs a step at a time: an image or
 /// speech. Each kind checks its own order of progress then completion or
 /// failure, then finalization.
-pub(super) fn dispatch_stepped_event(
+pub(in crate::worker) fn dispatch_stepped_event(
     worker_event: WorkerEvent,
     health_snapshot: &Arc<RwLock<WorkerHealthSnapshot>>,
     active_request: &mut Option<ActiveWorkerRequest>,
@@ -42,7 +42,7 @@ pub(super) fn dispatch_stepped_event(
 /// Routes the events of a request that answers in one step: decisions and
 /// embeddings. Both follow the same completed-or-failed-then-finalized
 /// order, so one arm of the dispatch match hands them here.
-pub(super) fn dispatch_single_shot_worker_event(
+pub(in crate::worker) fn dispatch_single_shot_worker_event(
     worker_event: WorkerEvent,
     health_snapshot: &Arc<RwLock<WorkerHealthSnapshot>>,
     active_request: &mut Option<ActiveWorkerRequest>,

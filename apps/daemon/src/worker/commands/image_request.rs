@@ -25,7 +25,7 @@ use crate::{
 };
 
 /// Everything the loop knows about one image command when it admits it.
-pub(super) struct ImageAdmission {
+pub(in crate::worker) struct ImageAdmission {
     pub active_generation_permit: tokio::sync::OwnedSemaphorePermit,
     pub generation_command: ImageGenerationCommand,
     pub start_sender: GenerationStartSender,
@@ -38,7 +38,7 @@ pub(super) struct ImageAdmission {
 type ImageResultSender =
     tokio::sync::mpsc::Sender<Result<ImageGenerationOutput, ImageGenerationExecutionError>>;
 
-pub(super) async fn handle_generate_image_command(
+pub(in crate::worker) async fn handle_generate_image_command(
     worker_loop_state: &mut WorkerLoopState<'_>,
     image_admission: ImageAdmission,
     model_policy_catalog: &Arc<HashMap<String, RuntimeModelPolicy>>,

@@ -128,38 +128,43 @@ pub(super) struct ReadyPublicationContext {
 }
 
 pub(super) async fn publish_ready_download(
-    catalog_entry: &DownloadCatalogEntry,
+    huggingface_id: &str,
+    revision: &str,
     publishing_job: DownloadJob,
-    context: ReadyPublicationContext,
+    publication_context: ReadyPublicationContext,
 ) -> Result<(), String> {
     if publishing_job.replace_existing() {
         unload_idle_target_model_before_replace(
-            context.worker_control.as_ref(),
-            catalog_entry.huggingface_id(),
+            publication_context.worker_control.as_ref(),
+            huggingface_id,
         )
         .await?;
     }
     let trash_for_publish = publishing_job
         .replace_existing()
-        .then_some(context.model_folder_trash);
+        .then_some(publication_context.model_folder_trash);
     let discovery_refresh = Arc::new(ProgressPublishingRefresh {
-        discovery_refresh: context.discovery_refresh,
-        progress_snapshot: context.progress_snapshot,
+        discovery_refresh: publication_context.discovery_refresh,
+        progress_snapshot: publication_context.progress_snapshot,
         publishing_job,
     });
-    DownloadPublication::new(context.job_store, context.attribution_log)
-        .publish_with_trash(discovery_refresh, trash_for_publish)
+    DownloadPublication::new(
+        publication_context.job_store,
+        publication_context.attribution_log,
+    )
+    .publish_with_trash(discovery_refresh, trash_for_publish)
+    .await
+    .map_err(|publication_error| publication_error.to_string())?;
+    publication_context
+        .validated_publications
+        .lock()
         .await
-        .map_err(|error| error.to_string())?;
-    context.validated_publications.lock().await.insert(
-        catalog_entry.huggingface_id().to_owned(),
-        catalog_entry.revision().to_owned(),
-    );
-    if let Some(update_store) = context.model_update_store {
+        .insert(huggingface_id.to_owned(), revision.to_owned());
+    if let Some(update_store) = publication_context.model_update_store {
         update_store.clear_after_publication(
-            catalog_entry.huggingface_id(),
-            catalog_entry.revision(),
-            context.catalog_revision.as_deref(),
+            huggingface_id,
+            revision,
+            publication_context.catalog_revision.as_deref(),
         );
     }
     Ok(())

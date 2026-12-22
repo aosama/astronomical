@@ -24,7 +24,7 @@ use crate::{
 
 /// How long one forward-pass request may run. It reports no progress, so
 /// one deadline is what protects the loop from a stuck engine.
-pub(super) const SINGLE_SHOT_EXECUTION_TIMEOUT: std::time::Duration =
+pub(in crate::worker) const SINGLE_SHOT_EXECUTION_TIMEOUT: std::time::Duration =
     std::time::Duration::from_secs(60);
 
 /// What the admission pipeline decided for one command.
@@ -33,7 +33,7 @@ pub(super) const SINGLE_SHOT_EXECUTION_TIMEOUT: std::time::Duration =
 /// themselves: the owning handler performs every sender send and containment
 /// call in order (`tokio::sync::oneshot::Sender` is not cloneable, so the
 /// answer must stay with the owner).
-pub(super) enum RequestAdmissionOutcome {
+pub(in crate::worker) enum RequestAdmissionOutcome {
     /// The worker accepted the command; admit the active request and confirm.
     Started {
         request_id: RequestId,
@@ -48,24 +48,25 @@ pub(super) enum RequestAdmissionOutcome {
 }
 
 /// The worker-loop state an admission needs, borrowed for one command.
-pub(super) struct RequestAdmissionContext<'loop_state> {
-    pub(super) worker_process: &'loop_state mut WorkerProcess,
-    pub(super) health_snapshot: &'loop_state Arc<RwLock<WorkerHealthSnapshot>>,
-    pub(super) is_ready: &'loop_state mut bool,
-    pub(super) model_load_deadline: &'loop_state mut Option<Instant>,
-    pub(super) active_request: &'loop_state mut Option<ActiveWorkerRequest>,
-    pub(super) performance_log: &'loop_state mut GenerationPerformanceLog,
-    pub(super) completion_log: &'loop_state mut CompletionAttributionLog,
-    pub(super) model_policy_catalog: &'loop_state Arc<HashMap<String, RuntimeModelPolicy>>,
-    pub(super) model_load_timeout: std::time::Duration,
-    pub(super) coresident_audio_tracker:
+pub(in crate::worker) struct RequestAdmissionContext<'loop_state> {
+    pub(in crate::worker) worker_process: &'loop_state mut WorkerProcess,
+    pub(in crate::worker) health_snapshot: &'loop_state Arc<RwLock<WorkerHealthSnapshot>>,
+    pub(in crate::worker) is_ready: &'loop_state mut bool,
+    pub(in crate::worker) model_load_deadline: &'loop_state mut Option<Instant>,
+    pub(in crate::worker) active_request: &'loop_state mut Option<ActiveWorkerRequest>,
+    pub(in crate::worker) performance_log: &'loop_state mut GenerationPerformanceLog,
+    pub(in crate::worker) completion_log: &'loop_state mut CompletionAttributionLog,
+    pub(in crate::worker) model_policy_catalog:
+        &'loop_state Arc<HashMap<String, RuntimeModelPolicy>>,
+    pub(in crate::worker) model_load_timeout: std::time::Duration,
+    pub(in crate::worker) coresident_audio_tracker:
         &'loop_state mut crate::worker::coresident_audio_admission::CoresidentAudioAdmissionTracker,
 }
 
 impl RequestAdmissionContext<'_> {
     /// Waits for any pending startup runtime configuration to settle before
     /// inspecting health or admitting a request.
-    pub(super) async fn wait_for_startup_runtime_configuration(
+    pub(in crate::worker) async fn wait_for_startup_runtime_configuration(
         &mut self,
     ) -> Result<(), WorkerControlError> {
         wait_for_startup_runtime_configuration(
@@ -88,7 +89,7 @@ impl RequestAdmissionContext<'_> {
 /// has already settled. Returns `None` when the model is resident and the
 /// client is still connected, so the caller can go on to dispatch; otherwise
 /// the outcome that ends admission.
-pub(super) async fn make_requested_model_resident<ResultMessage>(
+pub(in crate::worker) async fn make_requested_model_resident<ResultMessage>(
     admission_context: &mut RequestAdmissionContext<'_>,
     requested_model: &str,
     result_sender: &mpsc::Sender<ResultMessage>,
@@ -188,7 +189,7 @@ async fn swap_to_requested_model<ResultMessage>(
 ///
 /// A command too large for one IPC frame is the request's fault and leaves
 /// the worker healthy; any other failure means the worker must be contained.
-pub(super) fn classify_dispatch_result(
+pub(in crate::worker) fn classify_dispatch_result(
     request_id: RequestId,
     execution_started_at: Instant,
     dispatch_result: Result<(), WorkerControlError>,
