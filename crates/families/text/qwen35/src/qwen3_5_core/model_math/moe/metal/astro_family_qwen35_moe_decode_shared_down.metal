@@ -50,12 +50,12 @@
         x_tile, simd_lid, tile_result
     );
     if (simd_lid == 0u) {
-        #pragma unroll
+        _Pragma("clang loop unroll(full)")
         for (int tile_row_offset = 0; tile_row_offset < SHARE_TILE; ++tile_row_offset) {
             device T* destination_row = shared_down
                 + size_t(tile_row_base + tile_row_offset) * size_t(N)
                 + size_t(out_row);
-            #pragma unroll
+            _Pragma("clang loop unroll(full)")
             for (int output_row_offset = 0; output_row_offset < RPS; ++output_row_offset) {
                 destination_row[output_row_offset] =
                     static_cast<T>(tile_result[tile_row_offset][output_row_offset]);

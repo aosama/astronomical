@@ -78,6 +78,7 @@ fn append_sorted_expert_prefill_declarations(
     for gate_up_kernel_name in [
         "astro_primitive_sorted_expert_gate_up_swiglu_2bit_token_rows",
         "astro_primitive_sorted_expert_gate_up_swiglu_4bit_token_rows",
+        "astro_primitive_sorted_expert_gate_up_swiglu_5bit_token_rows",
         "astro_primitive_sorted_expert_gate_up_swiglu_6bit_token_rows",
         "astro_primitive_sorted_expert_gate_up_swiglu_8bit_token_rows",
         "astro_primitive_sorted_expert_gate_up_swiglu_4bit_8bit_token_rows",
@@ -88,6 +89,7 @@ fn append_sorted_expert_prefill_declarations(
     for down_kernel_name in [
         "astro_primitive_sorted_expert_tiled_matmul_2bit",
         "astro_primitive_sorted_expert_tiled_matmul_4bit",
+        "astro_primitive_sorted_expert_tiled_matmul_5bit",
         "astro_primitive_sorted_expert_tiled_matmul_6bit",
         "astro_primitive_sorted_expert_tiled_matmul_8bit",
         "astro_primitive_sorted_expert_matmul_4bit",

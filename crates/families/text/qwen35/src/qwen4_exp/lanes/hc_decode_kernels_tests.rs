@@ -28,11 +28,19 @@ fn should_choose_valid_hc_decode_tiling_for_qwen4_and_flash_next() {
     );
     assert_eq!(
         choose_launch_geometry(6, 2048, 8192, 256, 8, true),
-        Some((3, 4, 64, 320))
+        Some((6, 4, 128, 320))
+    );
+    assert_eq!(
+        choose_launch_geometry(8, 2048, 8192, 256, 8, true),
+        Some((8, 4, 128, 320))
+    );
+    assert_eq!(
+        choose_launch_geometry(16, 2048, 8192, 256, 8, true),
+        Some((8, 4, 128, 320))
     );
     assert_eq!(
         choose_launch_geometry(4, 2560, 10240, 256, 4, true),
-        Some((4, 2, 32, 320))
+        Some((4, 2, 128, 320))
     );
     assert_eq!(
         choose_launch_geometry(1, 20_000, 80_000, 256, 8, true),
@@ -63,7 +71,7 @@ fn should_prove_hc_decode_kernels_on_gpu_for_both_launch_variants() {
     let norm_scale_float32 = runtime
         .array_from_f32(&vec![1.05_f32; total_width as usize], &[total_width])
         .unwrap();
-    for row_count in [1_i32, 2_i32, 3_i32, 4_i32, 6_i32] {
+    for row_count in [1_i32, 2_i32, 3_i32, 4_i32, 6_i32, 8_i32, 16_i32] {
         assert!(
             matches_composed_without_write_back(
                 &runtime,

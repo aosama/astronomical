@@ -127,6 +127,39 @@ fn should_match_single_row_fused_moe_across_tiled_fast_and_general_shared_down_w
             row_count,
         );
     }
+
+    // Exercise Unsloth 4-bit's exact mixed quantization profile (4-bit gate/up,
+    // 5-bit g64 down_proj, 8-bit shared) across 1, 3, 4, and 8 verify rows.
+    let down_dense = crate::qwen3_5_core::model_math::fused_moe_decode_proof::deterministic_bf16(
+        &runtime,
+        &[128, 512, 512],
+        719,
+        0.2,
+    )
+    .unwrap();
+    let (down_w, down_s, down_b) = runtime.quantize_affine(&down_dense, 64, 5).unwrap();
+    let five_bit_down =
+        crate::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5AffineWeights::Quantized {
+            packed_weight: down_w,
+            quantization_scales: down_s,
+            quantization_biases: down_b,
+            quantization_group_size: 64,
+            quantization_bits: 5,
+        };
+    let (moe_weights_512, gate_512, up_512, _) =
+        build_synthetic_moe_layer_with_intermediate_width_for_tests(&runtime, 512).unwrap();
+    let mixed_5bit_views = build_single_expert_views(&runtime, &gate_512, &up_512, &five_bit_down)
+        .unwrap()
+        .expect("mixed 4/4/5 synthetic views build");
+    for row_count in [3_i32, 4_i32, 8_i32] {
+        assert_batched_moe_matches_single_row(
+            &runtime,
+            &kernels,
+            &moe_weights_512,
+            &mixed_5bit_views,
+            row_count,
+        );
+    }
 }
 
 #[test]

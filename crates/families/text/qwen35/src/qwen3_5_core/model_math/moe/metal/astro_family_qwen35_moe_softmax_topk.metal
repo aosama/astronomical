@@ -7,7 +7,7 @@
 // Attribution: adapted from oMLX `qwen35_moe_router.py` (Apache-2.0) and
 // Apple MLX `softmax.h` (MIT).
 //
-// @header astro_family_qwen35_moe_decode_qmv.h
+// @header astro_family_qwen35_moe_decode_router.h
 // @input logits T
 // @output indices uint32_t
 // @output scores T

@@ -118,7 +118,9 @@ fn should_give_mlx_bits_at_a_35b_a3b_layer_over_an_8192_token_chunk() {
 #[serial]
 fn should_give_mlx_bits_for_mixed_4_and_8_bit_layers_over_a_2048_token_chunk() {
     let flat_expert_ids = skewed_flat_expert_ids(2_048, 8, ORNITH_35B_A3B_LAYER.expert_count);
-    for (gate_bits, up_bits, down_bits, seed) in [(4, 8, 8, 2_731), (8, 4, 4, 2_734)] {
+    for (gate_bits, up_bits, down_bits, seed) in
+        [(4, 4, 5, 2_729), (4, 8, 8, 2_731), (8, 4, 4, 2_734)]
+    {
         assert_mixed_layer_matches_mlx(
             (ORNITH_35B_A3B_LAYER, (gate_bits, up_bits, down_bits)),
             &flat_expert_ids,

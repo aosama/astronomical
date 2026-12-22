@@ -28,38 +28,63 @@ template <typename T, int N, int BITS>
 inline float astro_hc_load_vector_tg(const threadgroup T* x, thread float* xt) {
     float sum = 0.0f;
     if constexpr (BITS == 4) {
+        _Pragma("clang loop unroll(full)")
         for (int i = 0; i < N; i += 4) {
-            sum += float(x[i]) + float(x[i + 1]) + float(x[i + 2]) + float(x[i + 3]);
-            xt[i] = float(x[i]);
-            xt[i + 1] = float(x[i + 1]) / 16.0f;
-            xt[i + 2] = float(x[i + 2]) / 256.0f;
-            xt[i + 3] = float(x[i + 3]) / 4096.0f;
+            const vec<T, 4> xv = *(const threadgroup vec<T, 4>*)(x + i);
+            const float x0 = float(xv[0]);
+            const float x1 = float(xv[1]);
+            const float x2 = float(xv[2]);
+            const float x3 = float(xv[3]);
+            sum += x0 + x1 + x2 + x3;
+            xt[i] = x0;
+            xt[i + 1] = x1 / 16.0f;
+            xt[i + 2] = x2 / 256.0f;
+            xt[i + 3] = x3 / 4096.0f;
         }
     } else if constexpr (BITS == 5) {
+        _Pragma("clang loop unroll(full)")
         for (int i = 0; i < N; i += 8) {
-            sum += float(x[i]) + float(x[i + 1]) + float(x[i + 2]) + float(x[i + 3])
-                + float(x[i + 4]) + float(x[i + 5]) + float(x[i + 6]) + float(x[i + 7]);
-            xt[i] = float(x[i]);
-            xt[i + 1] = float(x[i + 1]) / 32.0f;
-            xt[i + 2] = float(x[i + 2]) / 4.0f;
-            xt[i + 3] = float(x[i + 3]) / 128.0f;
-            xt[i + 4] = float(x[i + 4]) / 16.0f;
-            xt[i + 5] = float(x[i + 5]) / 2.0f;
-            xt[i + 6] = float(x[i + 6]) / 64.0f;
-            xt[i + 7] = float(x[i + 7]) / 8.0f;
+            const vec<T, 4> xa = *(const threadgroup vec<T, 4>*)(x + i);
+            const vec<T, 4> xb = *(const threadgroup vec<T, 4>*)(x + i + 4);
+            const float x0 = float(xa[0]), x1 = float(xa[1]), x2 = float(xa[2]), x3 = float(xa[3]);
+            const float x4 = float(xb[0]), x5 = float(xb[1]), x6 = float(xb[2]), x7 = float(xb[3]);
+            sum += x0 + x1 + x2 + x3 + x4 + x5 + x6 + x7;
+            xt[i] = x0;
+            xt[i + 1] = x1 / 32.0f;
+            xt[i + 2] = x2 / 4.0f;
+            xt[i + 3] = x3 / 128.0f;
+            xt[i + 4] = x4 / 16.0f;
+            xt[i + 5] = x5 / 2.0f;
+            xt[i + 6] = x6 / 64.0f;
+            xt[i + 7] = x7 / 8.0f;
         }
     } else if constexpr (BITS == 6) {
+        _Pragma("clang loop unroll(full)")
         for (int i = 0; i < N; i += 4) {
-            sum += float(x[i]) + float(x[i + 1]) + float(x[i + 2]) + float(x[i + 3]);
-            xt[i] = float(x[i]);
-            xt[i + 1] = float(x[i + 1]) / 64.0f;
-            xt[i + 2] = float(x[i + 2]) / 16.0f;
-            xt[i + 3] = float(x[i + 3]) / 4.0f;
+            const vec<T, 4> xv = *(const threadgroup vec<T, 4>*)(x + i);
+            const float x0 = float(xv[0]);
+            const float x1 = float(xv[1]);
+            const float x2 = float(xv[2]);
+            const float x3 = float(xv[3]);
+            sum += x0 + x1 + x2 + x3;
+            xt[i] = x0;
+            xt[i + 1] = x1 / 64.0f;
+            xt[i + 2] = x2 / 16.0f;
+            xt[i + 3] = x3 / 4.0f;
         }
     } else if constexpr (BITS == 8) {
-        for (int i = 0; i < N; ++i) {
-            sum += float(x[i]);
-            xt[i] = float(x[i]);
+        _Pragma("clang loop unroll(full)")
+        for (int i = 0; i < N; i += 4) {
+            const vec<T, 4> xv = *(const threadgroup vec<T, 4>*)(x + i);
+            const float x0 = float(xv[0]);
+            const float x1 = float(xv[1]);
+            const float x2 = float(xv[2]);
+            const float x3 = float(xv[3]);
+            sum += x0 + x1 + x2 + x3;
+            xt[i] = x0;
+            xt[i + 1] = x1;
+            xt[i + 2] = x2;
+            xt[i + 3] = x3;
         }
     }
     return sum;
@@ -75,45 +100,66 @@ inline float astro_hc_qdot(
 ) {
     float accum = 0.0f;
     if constexpr (BITS == 4) {
-        const device uint16_t* ws = (const device uint16_t*)w;
-        for (int i = 0; i < N / 4; ++i) {
+        const device uint32_t* w32 = (const device uint32_t*)w;
+        _Pragma("clang loop unroll(full)")
+        for (int i = 0; i < N / 8; ++i) {
+            const uint32_t packed = w32[i];
+            const uint16_t lo = uint16_t(packed & 0xFFFFu);
+            const uint16_t hi = uint16_t(packed >> 16);
             accum +=
-                (xt[4 * i] * (ws[i] & 0x000f)
-                 + xt[4 * i + 1] * (ws[i] & 0x00f0)
-                 + xt[4 * i + 2] * (ws[i] & 0x0f00)
-                 + xt[4 * i + 3] * (ws[i] & 0xf000));
+                (xt[8 * i] * (lo & 0x000f)
+                 + xt[8 * i + 1] * (lo & 0x00f0)
+                 + xt[8 * i + 2] * (lo & 0x0f00)
+                 + xt[8 * i + 3] * (lo & 0xf000));
+            accum +=
+                (xt[8 * i + 4] * (hi & 0x000f)
+                 + xt[8 * i + 5] * (hi & 0x00f0)
+                 + xt[8 * i + 6] * (hi & 0x0f00)
+                 + xt[8 * i + 7] * (hi & 0xf000));
         }
     } else if constexpr (BITS == 5) {
+        _Pragma("clang loop unroll(full)")
         for (int i = 0; i < N / 8; ++i) {
             const thread float* x_chunk = xt + 8 * i;
             const device uint8_t* w_chunk = w + 5 * i;
-            accum += (w_chunk[0] & 0x1f) * x_chunk[0];
-            accum += (w_chunk[0] & 0xe0) * x_chunk[1];
-            accum += (w_chunk[1] & 0x03) * (x_chunk[1] * 256.0f);
-            accum += (w_chunk[1] & 0x7c) * x_chunk[2];
-            accum += (w_chunk[1] & 0x80) * x_chunk[3];
-            accum += (w_chunk[2] & 0x0f) * (x_chunk[3] * 256.0f);
-            accum += (w_chunk[2] & 0xf0) * x_chunk[4];
-            accum += (w_chunk[3] & 0x01) * (x_chunk[4] * 256.0f);
-            accum += (w_chunk[3] & 0x3e) * x_chunk[5];
-            accum += (w_chunk[3] & 0xc0) * x_chunk[6];
-            accum += (w_chunk[4] & 0x07) * (x_chunk[6] * 256.0f);
-            accum += (w_chunk[4] & 0xf8) * x_chunk[7];
+            const uint b0 = w_chunk[0], b1 = w_chunk[1], b2 = w_chunk[2], b3 = w_chunk[3], b4 = w_chunk[4];
+            accum += (b0 & 0x1fu) * x_chunk[0];
+            accum += (b0 & 0xe0u) * x_chunk[1];
+            accum += (b1 & 0x03u) * (x_chunk[1] * 256.0f);
+            accum += (b1 & 0x7cu) * x_chunk[2];
+            accum += (b1 & 0x80u) * x_chunk[3];
+            accum += (b2 & 0x0fu) * (x_chunk[3] * 256.0f);
+            accum += (b2 & 0xf0u) * x_chunk[4];
+            accum += (b3 & 0x01u) * (x_chunk[4] * 256.0f);
+            accum += (b3 & 0x3eu) * x_chunk[5];
+            accum += (b3 & 0xc0u) * x_chunk[6];
+            accum += (b4 & 0x07u) * (x_chunk[6] * 256.0f);
+            accum += (b4 & 0xf8u) * x_chunk[7];
         }
     } else if constexpr (BITS == 6) {
+        _Pragma("clang loop unroll(full)")
         for (int i = 0; i < N / 4; ++i) {
             const thread float* x_chunk = xt + 4 * i;
             const device uint8_t* w_chunk = w + 3 * i;
-            accum += (w_chunk[0] & 0x3f) * x_chunk[0];
-            accum += (w_chunk[0] & 0xc0) * x_chunk[1];
-            accum += (w_chunk[1] & 0x0f) * (x_chunk[1] * 256.0f);
-            accum += (w_chunk[1] & 0xf0) * x_chunk[2];
-            accum += (w_chunk[2] & 0x03) * (x_chunk[2] * 256.0f);
-            accum += (w_chunk[2] & 0xfc) * x_chunk[3];
+            const uint b0 = w_chunk[0], b1 = w_chunk[1], b2 = w_chunk[2];
+            accum += (b0 & 0x3fu) * x_chunk[0];
+            accum += (b0 & 0xc0u) * x_chunk[1];
+            accum += (b1 & 0x0fu) * (x_chunk[1] * 256.0f);
+            accum += (b1 & 0xf0u) * x_chunk[2];
+            accum += (b2 & 0x03u) * (x_chunk[2] * 256.0f);
+            accum += (b2 & 0xfcu) * x_chunk[3];
         }
     } else if constexpr (BITS == 8) {
-        for (int i = 0; i < N; ++i) {
-            accum += xt[i] * w[i];
+        // `w` is 4-byte aligned (`lane * PPT * 4`), so `uchar4` replaces 4
+        // scalar byte loads per pack with one coalesced 32-bit load.
+        const device uchar4* w4 = (const device uchar4*)w;
+        _Pragma("clang loop unroll(full)")
+        for (int i = 0; i < N / 4; ++i) {
+            const uchar4 wv = w4[i];
+            accum += xt[4 * i] * wv.x;
+            accum += xt[4 * i + 1] * wv.y;
+            accum += xt[4 * i + 2] * wv.z;
+            accum += xt[4 * i + 3] * wv.w;
         }
     }
     return scale * accum + sum * bias;
@@ -122,15 +168,21 @@ inline float astro_hc_qdot(
 template <int N, int BITS>
 inline void astro_hc_unpack_weights(const device uint8_t* w, thread float* wu) {
     if constexpr (BITS == 4) {
-        const device uint16_t* ws = (const device uint16_t*)w;
-        for (int i = 0; i < N / 4; ++i) {
-            const uint16_t packed = ws[i];
-            wu[4 * i] = float(packed & 0x000fu);
-            wu[4 * i + 1] = float((packed >> 4) & 0x000fu);
-            wu[4 * i + 2] = float((packed >> 8) & 0x000fu);
-            wu[4 * i + 3] = float((packed >> 12) & 0x000fu);
+        const device uint32_t* w32 = (const device uint32_t*)w;
+        _Pragma("clang loop unroll(full)")
+        for (int i = 0; i < N / 8; ++i) {
+            const uint32_t packed = w32[i];
+            wu[8 * i] = float(packed & 0x000fu);
+            wu[8 * i + 1] = float((packed >> 4) & 0x000fu);
+            wu[8 * i + 2] = float((packed >> 8) & 0x000fu);
+            wu[8 * i + 3] = float((packed >> 12) & 0x000fu);
+            wu[8 * i + 4] = float((packed >> 16) & 0x000fu);
+            wu[8 * i + 5] = float((packed >> 20) & 0x000fu);
+            wu[8 * i + 6] = float((packed >> 24) & 0x000fu);
+            wu[8 * i + 7] = float((packed >> 28) & 0x000fu);
         }
     } else if constexpr (BITS == 5) {
+        _Pragma("clang loop unroll(full)")
         for (int i = 0; i < N / 8; ++i) {
             const device uint8_t* w_chunk = w + 5 * i;
             const uint b0 = uint(w_chunk[0]);
@@ -148,6 +200,7 @@ inline void astro_hc_unpack_weights(const device uint8_t* w, thread float* wu) {
             wu[8 * i + 7] = float(b4 >> 3);
         }
     } else if constexpr (BITS == 6) {
+        _Pragma("clang loop unroll(full)")
         for (int i = 0; i < N / 4; ++i) {
             const device uint8_t* w_chunk = w + 3 * i;
             const uint b0 = uint(w_chunk[0]);
@@ -159,8 +212,14 @@ inline void astro_hc_unpack_weights(const device uint8_t* w, thread float* wu) {
             wu[4 * i + 3] = float(b2 >> 2);
         }
     } else if constexpr (BITS == 8) {
-        for (int i = 0; i < N; ++i) {
-            wu[i] = float(w[i]);
+        const device uchar4* w4 = (const device uchar4*)w;
+        _Pragma("clang loop unroll(full)")
+        for (int i = 0; i < N / 4; ++i) {
+            const uchar4 wv = w4[i];
+            wu[4 * i] = float(wv.x);
+            wu[4 * i + 1] = float(wv.y);
+            wu[4 * i + 2] = float(wv.z);
+            wu[4 * i + 3] = float(wv.w);
         }
     }
 }
@@ -173,16 +232,40 @@ inline void astro_hc_qdot_multi_tg(
     float bias,
     thread float out[RM]
 ) {
+    if constexpr (BITS == 8 && N == 8) {
+        // Unpack the 8-byte aligned weight chunk into two `float4` registers
+        // (zero `wu[8]` stack alloca) and use vectorized 64-bit threadgroup
+        // loads across all `RM` verify rows.
+        const device uchar4* w4 = (const device uchar4*)w;
+        const float4 w0 = float4(w4[0]);
+        const float4 w1 = float4(w4[1]);
+        _Pragma("clang loop unroll(full)")
+        for (int m = 0; m < RM; ++m) {
+            const threadgroup T* xm = xp + m * ROW_STRIDE;
+            const float4 x0 = float4(*(const threadgroup vec<T, 4>*)xm);
+            const float4 x1 = float4(*(const threadgroup vec<T, 4>*)(xm + 4));
+            const float xsum = (x0.x + x0.y + x0.z + x0.w) + (x1.x + x1.y + x1.z + x1.w);
+            const float accum = metal::dot(x0, w0) + metal::dot(x1, w1);
+            out[m] = scale * accum + bias * xsum;
+        }
+        return;
+    }
     float wu[N];
     astro_hc_unpack_weights<N, BITS>(w, wu);
+    _Pragma("clang loop unroll(full)")
     for (int m = 0; m < RM; ++m) {
         const threadgroup T* xm = xp + m * ROW_STRIDE;
         float accum = 0.0f;
         float xsum = 0.0f;
-        for (int i = 0; i < N; ++i) {
-            const float xi = float(xm[i]);
-            xsum += xi;
-            accum += xi * wu[i];
+        _Pragma("clang loop unroll(full)")
+        for (int i = 0; i < N; i += 4) {
+            const vec<T, 4> xv = *(const threadgroup vec<T, 4>*)(xm + i);
+            const float x0 = float(xv[0]);
+            const float x1 = float(xv[1]);
+            const float x2 = float(xv[2]);
+            const float x3 = float(xv[3]);
+            xsum += x0 + x1 + x2 + x3;
+            accum += x0 * wu[i] + x1 * wu[i + 1] + x2 * wu[i + 2] + x3 * wu[i + 3];
         }
         out[m] = scale * accum + bias * xsum;
     }
@@ -229,6 +312,7 @@ METAL_FUNC void astro_hc_down_and_inject_slice(
             + size_t(ks) * size_t(SLICE / GS_D) + size_t(lane / uint(SCALE_STEP));
         const threadgroup T* xp = xs + int(lane) * VPT;
         float result[RPS];
+        _Pragma("clang loop unroll(full)")
         for (int r = 0; r < RPS; ++r) {
             result[r] = 0.0f;
         }
@@ -236,6 +320,7 @@ METAL_FUNC void astro_hc_down_and_inject_slice(
         constexpr int TAIL = SLICE % BLOCK;
         for (int k = 0; k < SLICE - TAIL; k += BLOCK) {
             float sum = astro_hc_load_vector_tg<T, VPT, BITS_D>(xp, xv);
+            _Pragma("clang loop unroll(full)")
             for (int r = 0; r < RPS; ++r) {
                 result[r] += astro_hc_qdot<VPT, BITS_D>(
                     wq + size_t(r) * size_t(ROW_BYTES), xv,
@@ -252,6 +337,7 @@ METAL_FUNC void astro_hc_down_and_inject_slice(
         if constexpr (TAIL > 0) {
             if (int(lane) * VPT < TAIL) {
                 float sum = astro_hc_load_vector_tg<T, VPT, BITS_D>(xp, xv);
+                _Pragma("clang loop unroll(full)")
                 for (int r = 0; r < RPS; ++r) {
                     result[r] += astro_hc_qdot<VPT, BITS_D>(
                         wq + size_t(r) * size_t(ROW_BYTES), xv,
@@ -262,6 +348,7 @@ METAL_FUNC void astro_hc_down_and_inject_slice(
                 }
             }
         }
+        _Pragma("clang loop unroll(full)")
         for (int r = 0; r < RPS; ++r) {
             float v = simd_sum(result[r]);
             if (lane == 0) {

@@ -25,11 +25,13 @@ use crate::metal_kernels::{
     ASTRO_PRIMITIVE_SORTED_EXPERT_GATE_UP_SWIGLU_2BIT_TOKEN_ROWS,
     ASTRO_PRIMITIVE_SORTED_EXPERT_GATE_UP_SWIGLU_4BIT_8BIT_TOKEN_ROWS,
     ASTRO_PRIMITIVE_SORTED_EXPERT_GATE_UP_SWIGLU_4BIT_TOKEN_ROWS,
+    ASTRO_PRIMITIVE_SORTED_EXPERT_GATE_UP_SWIGLU_5BIT_TOKEN_ROWS,
     ASTRO_PRIMITIVE_SORTED_EXPERT_GATE_UP_SWIGLU_6BIT_TOKEN_ROWS,
     ASTRO_PRIMITIVE_SORTED_EXPERT_GATE_UP_SWIGLU_8BIT_4BIT_TOKEN_ROWS,
     ASTRO_PRIMITIVE_SORTED_EXPERT_GATE_UP_SWIGLU_8BIT_TOKEN_ROWS,
     ASTRO_PRIMITIVE_SORTED_EXPERT_TILE_LIST, ASTRO_PRIMITIVE_SORTED_EXPERT_TILED_MATMUL_2BIT,
     ASTRO_PRIMITIVE_SORTED_EXPERT_TILED_MATMUL_4BIT,
+    ASTRO_PRIMITIVE_SORTED_EXPERT_TILED_MATMUL_5BIT,
     ASTRO_PRIMITIVE_SORTED_EXPERT_TILED_MATMUL_6BIT,
     ASTRO_PRIMITIVE_SORTED_EXPERT_TILED_MATMUL_8BIT,
 };
@@ -55,7 +57,7 @@ const STEP_DEPTH: i32 = 64;
 /// schedules and MLX's 2-bit dequantize. On Ornith 1.5 122B shapes at 4,096
 /// tokens, four layers on the 96-row gate schedule took 10.2% less GPU time
 /// than MLX's sorted route (12 of 12 rounds).
-pub const TILED_WEIGHT_BITS: [i32; 4] = [2, 4, 6, 8];
+pub const TILED_WEIGHT_BITS: [i32; 5] = [2, 4, 5, 6, 8];
 
 use super::tiled_expert_schedule::require_launchable_schedule;
 pub use super::tiled_expert_schedule::{
@@ -120,6 +122,7 @@ pub struct TiledExpertKernels {
     tile_list: MlxMetalKernel,
     two_bit: Option<TiledKernelPair>,
     four_bit: Option<TiledKernelPair>,
+    five_bit: Option<TiledKernelPair>,
     six_bit: Option<TiledKernelPair>,
     eight_bit: Option<TiledKernelPair>,
     gate_up_4bit_8bit: Option<MlxMetalKernel>,
@@ -163,6 +166,12 @@ impl TiledExpertKernels {
                 &ASTRO_PRIMITIVE_SORTED_EXPERT_GATE_UP_SWIGLU_4BIT_TOKEN_ROWS,
                 &ASTRO_PRIMITIVE_SORTED_EXPERT_TILED_MATMUL_4BIT,
             )?,
+            five_bit: declared_width(
+                weight_bits,
+                5,
+                &ASTRO_PRIMITIVE_SORTED_EXPERT_GATE_UP_SWIGLU_5BIT_TOKEN_ROWS,
+                &ASTRO_PRIMITIVE_SORTED_EXPERT_TILED_MATMUL_5BIT,
+            )?,
             six_bit: declared_width(
                 weight_bits,
                 6,
@@ -191,6 +200,9 @@ impl TiledExpertKernels {
         if self.four_bit.is_some() {
             weight_bits.push(4);
         }
+        if self.five_bit.is_some() {
+            weight_bits.push(5);
+        }
         if self.six_bit.is_some() {
             weight_bits.push(6);
         }
@@ -209,6 +221,7 @@ impl TiledExpertKernels {
         let kernel_pair = match weight_bits {
             2 => self.two_bit.as_ref(),
             4 => self.four_bit.as_ref(),
+            5 => self.five_bit.as_ref(),
             6 => self.six_bit.as_ref(),
             8 => self.eight_bit.as_ref(),
             _ => None,

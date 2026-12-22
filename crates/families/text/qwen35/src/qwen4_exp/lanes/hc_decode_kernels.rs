@@ -158,7 +158,9 @@ impl HcDecodeKernels {
     ) -> Result<(MlxArray, MlxArray, MlxArray), MlxRuntimeError> {
         let down_row_groups =
             plan.lowrank_width / (8 * plan.down_rows_per_simdgroup) + i32::from(plan.has_inject);
-        let grid = [256, plan.lane_count * down_row_groups, plan.row_count];
+        // Put `row_count` on the faster-varying `grid.y` axis so all verify
+        // rows sharing one 64 KB `down_w` tile execute together and hit L2.
+        let grid = [256, plan.row_count, plan.lane_count * down_row_groups];
         let threadgroup = [256, 1, 1];
         let template = norm_down_template(plan);
         let normalized_lanes_output =
@@ -480,7 +482,10 @@ fn choose_up_launch(
     lowrank_width: i32,
     up_bits: i32,
 ) -> Option<(i32, i32, i32)> {
-    for up_row_tile in [4_i32, 3, 2, 1] {
+    // With in-register SIMD chunk reduction, `q` shrinks 33x (512 B at RM=4,
+    // 1 KB at RM=8), so RM=6/8 fit comfortably in <= 6 KB TG SRAM and halve
+    // 8-bit `mix_up` weight DRAM reads on 6/8/12/16-row DFlash2 verify rounds.
+    for up_row_tile in [8_i32, 6, 4, 3, 2, 1] {
         if row_count % up_row_tile != 0 {
             continue;
         }
@@ -542,14 +547,23 @@ fn choose_up_tiling(
         return None;
     }
     let up_threads = chunk_count * (UP_MAX_THREADS / chunk_count);
-    let candidate_outputs = if grid_z > 1 {
+    // With in-register SIMD chunk reduction, `NO=128` fits in <= 6 KB SRAM at
+    // `RM=4..8` and cuts `parts` reloads and `silu` recomputation 4x (-5.1% at
+    // M=4, -12.9% at M=6, -12.6% at M=8, -14.1% at M=16 on M5 Pro, 11/12 rounds).
+    let candidate_outputs = if grid_z > 1 || row_tile >= 4 {
         [128, 64, 32]
     } else {
         [32, 32, 32]
     };
+    let simd_reduces_chunks = chunk_count <= 32 && (chunk_count & (chunk_count - 1)) == 0;
+    let q_slots_per_output = if simd_reduces_chunks {
+        1
+    } else {
+        chunk_count + 1
+    };
     for outputs_per_threadgroup in candidate_outputs {
         let threadgroup_bytes =
-            row_tile * (lowrank_width * 2 + outputs_per_threadgroup * (chunk_count + 1) * 4);
+            row_tile * (lowrank_width * 2 + outputs_per_threadgroup * q_slots_per_output * 4);
         if total_width % outputs_per_threadgroup == 0
             && outputs_per_threadgroup % 32 == 0
             && outputs_per_threadgroup <= up_threads

@@ -80,6 +80,44 @@ inline void astro_qwen35_sparse_sdpa_accumulate_tile_impl(
     }
 }
 
+// Advances `from_step` to the next in-bounds sparse block or tail step so the
+// double-buffered K/V loader can prefetch the next live tile before compute.
+inline uint astro_qwen35_sparse_sdpa_next_step(
+    uint from_step,
+    uint owned_blocks,
+    uint total_steps,
+    uint block_start,
+    size_t kept_row_base,
+    size_t kv_head_vecs,
+    int complete_count,
+    int tail_start,
+    int tail_count,
+    uint compress,
+    uint d_vecs,
+    uint tile_vecs,
+    const device uint32_t* kept_blocks,
+    thread uint& out_tokens,
+    thread size_t& out_base,
+    thread bool& out_is_tail
+) {
+    for (uint s = from_step; s < total_steps; ++s) {
+        if (s == owned_blocks) {
+            out_tokens = uint(tail_count);
+            out_base = kv_head_vecs + size_t(tail_start) * size_t(d_vecs);
+            out_is_tail = true;
+            return s;
+        }
+        const uint block_id = kept_blocks[kept_row_base + size_t(block_start + s)];
+        if (block_id < uint(complete_count)) {
+            out_tokens = compress;
+            out_base = kv_head_vecs + size_t(block_id) * size_t(tile_vecs);
+            out_is_tail = false;
+            return s;
+        }
+    }
+    return total_steps;
+}
+
 template <typename T, int D, int COMPRESS, uint ELEMS, uint VEC_W>
 inline void astro_qwen35_sparse_sdpa_accumulate_tile(
     uint step_tokens,

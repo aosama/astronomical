@@ -7,7 +7,7 @@
 // Attribution: adapted from Apple MLX `gemv.h` (MIT) and oMLX
 // `qwen35_moe_router.py` (Apache-2.0).
 //
-// @header astro_family_qwen35_moe_decode_qmv.h
+// @header astro_family_qwen35_moe_decode_router.h
 // @input x T
 // @input w T
 // @output logits T

@@ -74,6 +74,10 @@ impl Qwen3_5TextModel {
                 holds_tiled_kernels_for(tiled, 2),
             ),
             (
+                "sorted_expert_tiled_matmul_5bit",
+                holds_tiled_kernels_for(tiled, 5),
+            ),
+            (
                 "sorted_expert_tiled_matmul_6bit",
                 holds_tiled_kernels_for(tiled, 6),
             ),

@@ -10,7 +10,7 @@
 // Attribution: adapted from oMLX `qwen35_moe_routed_decode.py` (Apache-2.0) and
 // Apple MLX `quantized.h` (MIT).
 //
-// @header astro_family_qwen35_moe_decode_qmv.h astro_family_qwen35_moe_decode_shared_tile.h
+// @header astro_family_qwen35_moe_decode_qmv.h astro_family_qwen35_moe_decode_router.h astro_family_qwen35_moe_decode_shared_tile.h
 // @input x T
 // @input rg_w uint32_t
 // @input rg_s T

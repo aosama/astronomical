@@ -33,6 +33,11 @@ pub const SORTED_EXPERT_TILED_MATMUL_2BIT: CustomMetalKernelFamily =
 pub const SORTED_EXPERT_TILED_MATMUL: CustomMetalKernelFamily =
     CustomMetalKernelFamily::new("sorted_expert_tiled_matmul");
 
+/// Registry identifier of the tiled sorted-expert kernels on 5-bit stacks
+/// (and mixed 4-bit gate/up with 5-bit down stacks).
+pub const SORTED_EXPERT_TILED_MATMUL_5BIT: CustomMetalKernelFamily =
+    CustomMetalKernelFamily::new("sorted_expert_tiled_matmul_5bit");
+
 /// Registry identifier of the tiled sorted-expert kernels on 6-bit stacks.
 pub const SORTED_EXPERT_TILED_MATMUL_6BIT: CustomMetalKernelFamily =
     CustomMetalKernelFamily::new("sorted_expert_tiled_matmul_6bit");
@@ -43,9 +48,10 @@ pub const SORTED_EXPERT_TILED_MATMUL_8BIT: CustomMetalKernelFamily =
     CustomMetalKernelFamily::new("sorted_expert_tiled_matmul_8bit");
 
 /// Each family with the weight width it proves.
-pub const SORTED_EXPERT_TILED_MATMUL_FAMILIES: [(CustomMetalKernelFamily, i32); 4] = [
+pub const SORTED_EXPERT_TILED_MATMUL_FAMILIES: [(CustomMetalKernelFamily, i32); 5] = [
     (SORTED_EXPERT_TILED_MATMUL_2BIT, 2),
     (SORTED_EXPERT_TILED_MATMUL, 4),
+    (SORTED_EXPERT_TILED_MATMUL_5BIT, 5),
     (SORTED_EXPERT_TILED_MATMUL_6BIT, 6),
     (SORTED_EXPERT_TILED_MATMUL_8BIT, 8),
 ];
@@ -93,10 +99,10 @@ impl CustomMetalKernelProbe for SortedExpertTiledMatmulProbe<'_> {
 }
 
 fn declare_probe_kernels(weight_bits: i32) -> Result<TiledExpertKernels, KernelCapabilityError> {
-    let declared_widths: &[i32] = if weight_bits == 8 {
-        &[4, 8]
-    } else {
-        std::slice::from_ref(&weight_bits)
+    let declared_widths: &[i32] = match weight_bits {
+        5 => &[4, 5],
+        8 => &[4, 8],
+        _ => std::slice::from_ref(&weight_bits),
     };
     TiledExpertKernels::declare_for_weight_bits(declared_widths).map_err(|error| {
         KernelCapabilityError::Compilation {
@@ -124,13 +130,16 @@ fn verify_mixed_8bit_probe_layers(
     kernels: &TiledExpertKernels,
     weight_bits: i32,
 ) -> Result<(), KernelCapabilityError> {
-    if weight_bits != 8 {
-        return Ok(());
+    match weight_bits {
+        5 => verify_probe_layer_exact(runtime, kernels, (4, 4, 5)),
+        8 => {
+            for mixed_bits in [(4, 8, 8), (8, 4, 4)] {
+                verify_probe_layer_exact(runtime, kernels, mixed_bits)?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
     }
-    for mixed_bits in [(4, 8, 8), (8, 4, 4)] {
-        verify_probe_layer_exact(runtime, kernels, mixed_bits)?;
-    }
-    Ok(())
 }
 
 /// A probe expert stack of fixed values, quantized by MLX to `weight_bits`.

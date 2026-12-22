@@ -40,8 +40,10 @@
 // @contract direct_mlx::fused_lane_mixing
 // @probe none, the model compares it with the composed steps when it loads (enable_fused_lane_mixing)
 
-    const uint gy = threadgroup_position_in_grid.y;
-    const uint row = threadgroup_position_in_grid.z;
+    // Dispatch `row` on the faster-varying `grid.y` axis and `(s, g)` on `grid.z`
+    // so all verify rows sharing one 64 KB `down_w` tile execute together and hit L2.
+    const uint row = threadgroup_position_in_grid.y;
+    const uint gy = threadgroup_position_in_grid.z;
     const uint t = thread_index_in_threadgroup;
     const uint sg = simdgroup_index_in_threadgroup;
     const uint lane = thread_index_in_simdgroup;
@@ -58,6 +60,7 @@
     const size_t base = size_t(row) * size_t(K) + size_t(s) * size_t(H);
     const device float* wp = norm_scale + size_t(s) * size_t(H);
     float wv[PER];
+    _Pragma("clang loop unroll(full)")
     for (int i = 0; i < PER; ++i) {
         const int k = int(t) + i * 256;
         wv[i] = (k < H) ? wp[k] : 0.0f;
@@ -65,6 +68,7 @@
     const device T* bq = branch + size_t(row) * size_t(H);
     const T g_s = gate[size_t(row) * size_t(HC) + size_t(s)];
     float ss = 0.0f;
+    _Pragma("clang loop unroll(full)")
     for (int i = 0; i < PER; ++i) {
         const int k = int(t) + i * 256;
         v[i] = 0.0f;
@@ -84,10 +88,12 @@
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     float tot = 0.0f;
+    _Pragma("clang loop unroll(full)")
     for (int i = 0; i < 8; ++i) {
         tot += npart[i];
     }
     const float inv = metal::rsqrt(tot / float(H) + float(EPSILON));
+    _Pragma("clang loop unroll(full)")
     for (int i = 0; i < PER; ++i) {
         const int k = int(t) + i * 256;
         if (k < H) {

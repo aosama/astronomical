@@ -474,7 +474,17 @@ impl FusedMoeDecodeKernels {
             None
         };
         let shared_down_input = precomputed_shared_down.as_ref().unwrap_or(selected_scores);
-        let rows_per_simdgroup = if plan.row_count == 1 { 2 } else { 4 };
+        // 4 output rows/simdgroup at M=1 (-5.6% GPU 5-bit, -6.8% GPU / -11.0%
+        // wall 4-bit) and 8 rows/simdgroup at M>=2 (-6.5% to -10.2% GPU 5-bit,
+        // -3.6% to -5.0% 4-bit, 0.00e0 bit-exact on M5 Pro) halve threadgroups,
+        // activation loads, and threadgroup barriers.
+        let rows_per_simdgroup = if plan.row_count == 1 {
+            if plan.hidden_width % 4 == 0 { 4 } else { 2 }
+        } else if plan.hidden_width % 8 == 0 {
+            8
+        } else {
+            4
+        };
         let participant_count = if uses_precomputed_shared {
             plan.top_k
         } else {

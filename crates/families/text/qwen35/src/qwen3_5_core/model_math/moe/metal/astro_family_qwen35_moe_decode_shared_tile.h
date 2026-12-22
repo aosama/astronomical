@@ -14,6 +14,83 @@ constexpr int astro_shared_expert_row_tile(int row_count) {
 }
 
 template <typename T, int BITS, int W_BYTES, int VPT, int NA, int NB, int RM>
+inline void astro_qmv_step_multi_m_fixed(
+    const device uint8_t* wa, const device T* sa, const device T* ba,
+    const device uint8_t* wb, const device T* sb, const device T* bb,
+    int in_vec_size_w, int in_vec_size_g,
+    const thread float x_thread[RM][VPT], const thread float x_sum[RM],
+    thread float result[RM][NA + NB]
+) {
+    _Pragma("clang loop unroll(full)")
+    for (int row = 0; row < NA + NB; ++row) {
+        const bool is_a = row < NA;
+        const int r = is_a ? row : row - NA;
+        const device uint8_t* wl = (is_a ? wa : wb) + r * in_vec_size_w;
+        const float s = float((is_a ? sa : sb)[r * in_vec_size_g]);
+        const float b = float((is_a ? ba : bb)[r * in_vec_size_g]);
+        if constexpr (BITS == 4) {
+            // Vectorized 32-bit weight loads (2 loads for 8 bytes instead of 8
+            // byte loads + shift/OR) preserving exact astro_qdot_n<4> rounding.
+            constexpr int W_WORDS = W_BYTES / 4;
+            const device uint32_t* w32 = (const device uint32_t*)wl;
+            uint32_t words[W_WORDS];
+            _Pragma("clang loop unroll(full)")
+            for (int wi = 0; wi < W_WORDS; ++wi) {
+                words[wi] = w32[wi];
+            }
+            constexpr int PAIRS = VPT / 4;
+            _Pragma("clang loop unroll(full)")
+            for (int m = 0; m < RM; ++m) {
+                const thread float* xt = x_thread[m];
+                float accum = 0.0f;
+                _Pragma("clang loop unroll(full)")
+                for (int i = 0; i < PAIRS; ++i) {
+                    const uint16_t p = uint16_t((words[i >> 1] >> ((i & 1) * 16)) & 0xFFFFu);
+                    accum += xt[4 * i] * (p & 0x000f)
+                        + xt[4 * i + 1] * (p & 0x00f0)
+                        + xt[4 * i + 2] * (p & 0x0f00)
+                        + xt[4 * i + 3] * (p & 0xf000);
+                }
+                result[m][row] += s * accum + x_sum[m] * b;
+            }
+        } else if constexpr (BITS == 8) {
+            // Vectorized 32-bit `uchar4` weight loads for 8-bit shared experts
+            // (eliminates `w_reg` stack alloca and cuts 8 byte loads to 2 loads).
+            constexpr int W_QUADS = VPT / 4;
+            const device uchar4* w4 = (const device uchar4*)wl;
+            uchar4 quads[W_QUADS];
+            _Pragma("clang loop unroll(full)")
+            for (int qi = 0; qi < W_QUADS; ++qi) {
+                quads[qi] = w4[qi];
+            }
+            _Pragma("clang loop unroll(full)")
+            for (int m = 0; m < RM; ++m) {
+                const thread float* xt = x_thread[m];
+                float accum = 0.0f;
+                _Pragma("clang loop unroll(full)")
+                for (int qi = 0; qi < W_QUADS; ++qi) {
+                    accum += xt[4 * qi] * quads[qi].x;
+                    accum += xt[4 * qi + 1] * quads[qi].y;
+                    accum += xt[4 * qi + 2] * quads[qi].z;
+                    accum += xt[4 * qi + 3] * quads[qi].w;
+                }
+                result[m][row] += s * accum + x_sum[m] * b;
+            }
+        } else {
+            uint8_t w_reg[W_BYTES];
+            _Pragma("clang loop unroll(full)")
+            for (int bi = 0; bi < W_BYTES; ++bi) {
+                w_reg[bi] = wl[bi];
+            }
+            _Pragma("clang loop unroll(full)")
+            for (int m = 0; m < RM; ++m) {
+                result[m][row] += astro_qdot_cached_bytes_fixed<BITS, VPT>(w_reg, x_thread[m], s, b, x_sum[m]);
+            }
+        }
+    }
+}
+
+template <typename T, int BITS, int W_BYTES, int VPT, int NA, int NB, int RM>
 inline void astro_qmv_step_multi_m(
     const device uint8_t* wa, const device T* sa, const device T* ba,
     const device uint8_t* wb, const device T* sb, const device T* bb,
@@ -97,29 +174,29 @@ METAL_FUNC void astro_qmv_rows_multi_m_strided(
     const int x_lane_offset = int(simd_lid) * VPT;
     float x_thread[RM][VPT];
     float x_sum[RM];
-    #pragma unroll
+    _Pragma("clang loop unroll(full)")
     for (int m = 0; m < RM; ++m) {
-        #pragma unroll
+        _Pragma("clang loop unroll(full)")
         for (int row = 0; row < NA + NB; ++row) {
             result[m][row] = 0.0f;
         }
     }
     int k = 0;
     for (; k < (FAST ? K : K - BLOCK); k += BLOCK) {
-        #pragma unroll
+        _Pragma("clang loop unroll(full)")
         for (int m = 0; m < RM; ++m) {
             x_sum[m] = astro_qmv_load_vector<T, BITS, VPT>(
                 x_base + size_t(m) * size_t(X_STRIDE) + size_t(k + x_lane_offset), x_thread[m]);
         }
-        astro_qmv_step_multi_m<T, BITS, W_BYTES, VPT, NA, NB, RM>(
-            wa, sa, ba, wb, sb, bb, in_vec_size_w, in_vec_size_g, x_thread, x_sum, VPT, result);
+        astro_qmv_step_multi_m_fixed<T, BITS, W_BYTES, VPT, NA, NB, RM>(
+            wa, sa, ba, wb, sb, bb, in_vec_size_w, in_vec_size_g, x_thread, x_sum, result);
         wa += BLOCK * BP / PF; wb += BLOCK * BP / PF;
         sa += BLOCK / GS; ba += BLOCK / GS; sb += BLOCK / GS; bb += BLOCK / GS;
     }
     if constexpr (!FAST) {
         const int remaining = clamp(int(K - k - x_lane_offset), 0, VPT);
         if (remaining > 0) {
-            #pragma unroll
+            _Pragma("clang loop unroll(full)")
             for (int m = 0; m < RM; ++m) {
                 x_sum[m] = astro_qmv_load_vector_safe<T, BITS, VPT>(
                     x_base + size_t(m) * size_t(X_STRIDE) + size_t(k + x_lane_offset),
@@ -129,9 +206,9 @@ METAL_FUNC void astro_qmv_rows_multi_m_strided(
                 wa, sa, ba, wb, sb, bb, in_vec_size_w, in_vec_size_g, x_thread, x_sum, remaining, result);
         }
     }
-    #pragma unroll
+    _Pragma("clang loop unroll(full)")
     for (int m = 0; m < RM; ++m) {
-        #pragma unroll
+        _Pragma("clang loop unroll(full)")
         for (int row = 0; row < NA + NB; ++row) {
             result[m][row] = simd_sum(result[m][row]);
         }
@@ -178,6 +255,7 @@ METAL_FUNC void astro_shared_expert_gate_up_swiglu(
             (const device uint8_t*)su_w, su_s, su_b, size_t(output_row),
             x + size_t(tile_row_base) * size_t(K), simd_lid, tile_projection_accumulators
         );
+        _Pragma("clang loop unroll(full)")
         for (int tile_row_offset = 0; tile_row_offset < SHARE_TILE; ++tile_row_offset) {
             astro_swiglu_store<T, RPS>(
                 tile_projection_accumulators[tile_row_offset],
