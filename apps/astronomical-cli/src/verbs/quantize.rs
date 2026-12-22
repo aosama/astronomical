@@ -14,6 +14,7 @@
 use std::io::Write;
 use std::time::Duration;
 
+use crate::verbs::single_frame_exchange::write_pretty_json_line;
 use quantization::allocation::AllocationConstraints;
 use quantization::artifact::json_file::read_json;
 use quantization::artifact::{
@@ -136,7 +137,7 @@ pub fn run_quantize_plan(
     };
     let allocation = plan_from_sensitivity_table(&sensitivity_table, &constraints)?;
     let render_outcome = if plan_arguments.render_json {
-        write_json_line(&allocation, dependencies.stdout)
+        write_pretty_json_line(&allocation, dependencies.stdout)
     } else {
         quantize_reports::render_plan_text(
             &allocation,
@@ -208,7 +209,7 @@ pub fn run_quantize_inspect(
         }
     };
     let render_outcome = if inspect_arguments.render_json {
-        write_json_line(&metadata, dependencies.stdout)
+        write_pretty_json_line(&metadata, dependencies.stdout)
     } else {
         quantize_reports::render_inspect_text(&metadata, dependencies.stdout)
     };
@@ -252,15 +253,6 @@ impl QuantizeError {
             cause: write_error.to_string(),
         }
     }
-}
-
-/// One pretty JSON document and a newline.
-fn write_json_line<Document: serde::Serialize>(
-    document: &Document,
-    output: &mut dyn Write,
-) -> std::io::Result<()> {
-    serde_json::to_writer_pretty(&mut *output, document)?;
-    writeln!(output)
 }
 
 // The only unit test pins the default build's refusal of `convert`, so the

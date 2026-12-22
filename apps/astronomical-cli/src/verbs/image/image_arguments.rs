@@ -9,7 +9,7 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use crate::arguments::{UsageError, flag_value};
+use crate::arguments::{UsageError, flag_value, parse_seed_flag, set_flag_once};
 
 /// Square, and inside every catalog model's envelope. The daemon still
 /// checks the size against the chosen model and names any violation.
@@ -87,14 +87,14 @@ impl PartialImageArguments {
         raw_value: String,
     ) -> Result<(), UsageError> {
         match flag_name {
-            "--model" => set_once(&mut self.model_id, flag_name, raw_value),
-            "--size" => set_once(
+            "--model" => set_flag_once(&mut self.model_id, flag_name, raw_value),
+            "--size" => set_flag_once(
                 &mut self.size_pixels,
                 flag_name,
                 parse_image_size(&raw_value)?,
             ),
-            "--seed" => set_once(&mut self.seed, flag_name, parse_image_seed(&raw_value)?),
-            _ => set_once(&mut self.output_path, flag_name, PathBuf::from(raw_value)),
+            "--seed" => set_flag_once(&mut self.seed, flag_name, parse_seed_flag(&raw_value)?),
+            _ => set_flag_once(&mut self.output_path, flag_name, PathBuf::from(raw_value)),
         }
     }
 
@@ -138,18 +138,6 @@ fn value_flag_name(argument_text: &str) -> Option<&'static str> {
     }
 }
 
-fn set_once<Value>(
-    slot: &mut Option<Value>,
-    flag_name: &'static str,
-    value: Value,
-) -> Result<(), UsageError> {
-    if slot.is_some() {
-        return Err(UsageError::RepeatedArgument(flag_name));
-    }
-    *slot = Some(value);
-    Ok(())
-}
-
 /// `1024x576` (or `1024X576`): two positive whole numbers. Whether the model
 /// can render that size is the daemon's call, made against its own envelope.
 pub(crate) fn parse_image_size(raw_size: &str) -> Result<(u32, u32), UsageError> {
@@ -161,12 +149,5 @@ pub(crate) fn parse_image_size(raw_size: &str) -> Result<(u32, u32), UsageError>
             Ok((width_pixels, height_pixels))
         }
         _ => Err(UsageError::InvalidImageSize(raw_size.to_owned())),
-    }
-}
-
-fn parse_image_seed(raw_seed: &str) -> Result<u64, UsageError> {
-    match raw_seed.parse::<u64>() {
-        Ok(seed) => Ok(seed),
-        Err(_parse_error) => Err(UsageError::InvalidSeed(raw_seed.to_owned())),
     }
 }

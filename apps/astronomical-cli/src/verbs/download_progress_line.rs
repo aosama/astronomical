@@ -1,10 +1,10 @@
-//! The live model-download line `image` and `speak` show while the
-//! lifecycle fetches their model: each report rewrites it in place on
-//! standard error.
+//! The live model-download line CLI verbs show while `ModelLifecycle` fetches
+//! their model: each report rewrites it in place on standard error.
 
 use std::io::Write;
 
-use crate::model_lifecycle::ProgressSink;
+use crate::model_lifecycle::{ModelLifecycleError, ProgressSink};
+use crate::{ModelLifecycle, RequiredCapability};
 
 pub(crate) struct DownloadProgressLine<'a> {
     stderr: &'a mut dyn Write,
@@ -33,4 +33,20 @@ impl ProgressSink for DownloadProgressLine<'_> {
         let _ = write!(self.stderr, "\r{progress_line}");
         let _ = self.stderr.flush();
     }
+}
+
+/// Resolves and, if absent on disk, downloads a model matching `capability`
+/// while writing in-place progress to `stderr`.
+pub(crate) async fn prepare_model_with_stderr_progress(
+    model_lifecycle: &ModelLifecycle,
+    requested_model_id: Option<&str>,
+    capability: RequiredCapability,
+    stderr: &mut dyn Write,
+) -> Result<String, ModelLifecycleError> {
+    let mut download_progress = DownloadProgressLine::new(stderr);
+    let prepared_model_id = model_lifecycle
+        .prepare_model_id(requested_model_id, capability, &mut download_progress)
+        .await?;
+    download_progress.finish();
+    Ok(prepared_model_id)
 }

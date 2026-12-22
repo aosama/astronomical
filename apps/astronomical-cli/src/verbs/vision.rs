@@ -10,6 +10,7 @@ use std::io::Write;
 use std::time::{Duration, Instant};
 
 use crate::formatting::BYTES_PER_GIGABYTE;
+use crate::verbs::single_frame_exchange::write_pretty_json_line;
 use vision_tower::{
     ArtifactReference, ArtifactSource, BaseMatchProgress, BaseMatchVerdict, TowerAdditionProgress,
     TowerAdditionReport, TowerAdditionRequest, TowerAdditionStage, TowerStatus, VisionTowerError,
@@ -51,7 +52,7 @@ pub async fn run_vision_inspect(
     let source = open_model(&inspect_arguments.model).await?;
     let inspection = inspect_artifact(&source).await?;
     let render_outcome = if inspect_arguments.render_json {
-        write_json_line(&inspection, dependencies.stdout)
+        write_pretty_json_line(&inspection, dependencies.stdout)
     } else {
         vision_reports::render_inspection_text(&inspection, dependencies.stdout)
     };
@@ -70,7 +71,7 @@ pub async fn run_vision_match(
         StandardErrorProgress::new(&mut *dependencies.stderr, dependencies.progress_interval);
     let report = match_tower_to_text(&text_source, &tower_source, &mut progress).await?;
     let render_outcome = if match_arguments.render_json {
-        write_json_line(&report, dependencies.stdout)
+        write_pretty_json_line(&report, dependencies.stdout)
     } else {
         vision_reports::render_match_text(&report, dependencies.stdout)
     };
@@ -98,7 +99,7 @@ pub async fn run_vision_add(
     )
     .await?;
     let render_outcome = if add_arguments.render_json {
-        write_json_line(&report, dependencies.stdout)
+        write_pretty_json_line(&report, dependencies.stdout)
     } else {
         vision_reports::render_addition_text(&report, dependencies.stdout)
     };
@@ -191,15 +192,6 @@ impl VisionError {
             cause: write_error.to_string(),
         }
     }
-}
-
-/// One pretty JSON document and a newline.
-fn write_json_line<Document: serde::Serialize>(
-    document: &Document,
-    output: &mut dyn Write,
-) -> std::io::Result<()> {
-    serde_json::to_writer_pretty(&mut *output, document)?;
-    writeln!(output)
 }
 
 #[cfg(test)]

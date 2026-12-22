@@ -9,23 +9,21 @@
 
 use std::{
     io::{Read, Write},
+    path::PathBuf,
     time::Duration,
 };
 
 use config::AstronomicalRuntimeInstance;
-
 use ipc_protocol::{DaemonRequest, DaemonResponse, EmbeddingsFailureReason};
 use serde_json::json;
-use tokio::time::timeout;
-
-use std::path::PathBuf;
-
-use crate::daemon_frame_wait::{
-    DaemonWaitBounds, DaemonWentSilent, DaemonWorkWatch, await_frame_watching_daemon_work,
-};
-use crate::transport::ipc::DaemonProbeError;
-use crate::{DaemonProbe, ModelLifecycle, RequiredCapability};
 use thiserror::Error;
+
+use crate::daemon_frame_wait::DaemonWaitBounds;
+use crate::verbs::download_progress_line::prepare_model_with_stderr_progress;
+use crate::verbs::single_frame_exchange::{
+    impl_daemon_journey_error_conversions, send_request_and_await_terminal_frame,
+};
+use crate::{DaemonProbe, ModelLifecycle, RequiredCapability};
 
 /// Collaborators the embed journey needs, injected so tests can stub them.
 pub struct EmbedDependencies<'a> {
@@ -70,22 +68,13 @@ pub async fn run_embed(
         download_stall_bound: embed_dependencies.download_stall_bound,
         download_poll_interval: embed_dependencies.download_poll_interval,
     };
-    let mut progress_started = false;
-    let embed_model_id = model_lifecycle
-        .prepare_model_id(
-            embed_arguments.model_id.as_deref(),
-            RequiredCapability::Embeddings,
-            &mut |progress_line: &str| {
-                progress_started = true;
-                let _ = write!(embed_dependencies.stderr, "\r{progress_line}");
-                let _ = embed_dependencies.stderr.flush();
-            },
-        )
-        .await?;
-    if progress_started {
-        // Finalize the live progress line before the JSON document owns stdout.
-        let _ = writeln!(embed_dependencies.stderr);
-    }
+    let embed_model_id = prepare_model_with_stderr_progress(
+        &model_lifecycle,
+        embed_arguments.model_id.as_deref(),
+        RequiredCapability::Embeddings,
+        embed_dependencies.stderr,
+    )
+    .await?;
     embed_input_text(
         input_text,
         embed_model_id,
@@ -133,37 +122,23 @@ async fn embed_input_text(
     daemon_probe: &DaemonProbe,
     embed_dependencies: &mut EmbedDependencies<'_>,
 ) -> Result<(), EmbedError> {
-    let mut daemon_client = daemon_probe.connect().await?;
     let embed_generate_request = DaemonRequest::EmbedGenerate {
         model: Some(embed_model_id),
         inputs: vec![input_text],
         dimensions: None,
     };
-    timeout(
-        embed_dependencies.request_timeout,
-        daemon_client.send_request(&embed_generate_request),
-    )
-    .await
-    .map_err(|_elapsed| EmbedError::DaemonStoppedResponding)?
-    .map_err(|_transport_error| EmbedError::DaemonStoppedResponding)?;
-
-    // The request can wait behind a generation or a model load with nothing on this
-    // connection, so the bound is on hearing nothing at all, not on the answer's time.
     let wait_bounds = DaemonWaitBounds {
         silence_bound: embed_dependencies.request_timeout,
         load_stall_bound: embed_dependencies.model_load_stall_bound,
         work_poll_interval: embed_dependencies.daemon_work_poll_interval,
     };
-    let embeddings_response = await_frame_watching_daemon_work(
-        daemon_client.next_response(),
+    let embeddings_response = send_request_and_await_terminal_frame(
         daemon_probe,
+        &embed_generate_request,
         wait_bounds,
-        &mut DaemonWorkWatch::default(),
         &mut *embed_dependencies.stderr,
     )
-    .await?
-    .map_err(|_transport_error| EmbedError::DaemonStoppedResponding)?
-    .ok_or(EmbedError::DaemonStoppedResponding)?;
+    .await?;
     write_embeddings_outcome(embeddings_response, embed_dependencies.stdout)
 }
 
@@ -275,53 +250,7 @@ pub enum EmbedError {
     StdoutUnwritable { cause: String },
 }
 
-impl From<DaemonWentSilent> for EmbedError {
-    fn from(_daemon_went_silent: DaemonWentSilent) -> Self {
-        EmbedError::DaemonStoppedResponding
-    }
-}
-
-impl From<DaemonProbeError> for EmbedError {
-    fn from(probe_error: DaemonProbeError) -> Self {
-        match probe_error {
-            DaemonProbeError::DaemonNotRunning { disclosure } => {
-                EmbedError::DaemonNotRunning { disclosure }
-            }
-            DaemonProbeError::DaemonStoppedResponding => EmbedError::DaemonStoppedResponding,
-            DaemonProbeError::DaemonRejected { reason } => EmbedError::DownloadFailed { reason },
-        }
-    }
-}
-
-impl From<crate::model_lifecycle::ModelLifecycleError> for EmbedError {
-    fn from(lifecycle_error: crate::model_lifecycle::ModelLifecycleError) -> Self {
-        match lifecycle_error {
-            crate::model_lifecycle::ModelLifecycleError::DaemonNotRunning { disclosure } => {
-                EmbedError::DaemonNotRunning { disclosure }
-            }
-            crate::model_lifecycle::ModelLifecycleError::WorkerNotReady => {
-                EmbedError::WorkerNotReady
-            }
-            crate::model_lifecycle::ModelLifecycleError::DaemonStoppedResponding => {
-                EmbedError::DaemonStoppedResponding
-            }
-            crate::model_lifecycle::ModelLifecycleError::ModelUnavailable { reason } => {
-                EmbedError::ModelUnavailable { reason }
-            }
-            crate::model_lifecycle::ModelLifecycleError::DownloadFailed { reason } => {
-                EmbedError::DownloadFailed { reason }
-            }
-        }
-    }
-}
-
-// The debug form must carry the same user-facing guidance as the display
-/// form: journeys and tests report whichever rendering they captured.
-impl std::fmt::Debug for EmbedError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(&self.to_string())
-    }
-}
+impl_daemon_journey_error_conversions!(EmbedError, with_silent);
 
 // Arguments for the ephemeral one-shot `astronomical embed` verb.
 

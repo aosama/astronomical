@@ -13,7 +13,7 @@ use std::path::PathBuf;
 
 use decision_contract::decision_training_job::TrainingScope;
 
-use crate::arguments::UsageError;
+use crate::arguments::{UsageError, next_lossy_flag_value, set_flag_once};
 
 const MODEL_FLAG: &str = "--model";
 const OUTPUT_FLAG: &str = "--output";
@@ -69,22 +69,22 @@ fn parse_tool_arguments(arguments: &[OsString]) -> Result<DecisionToolArguments,
         let argument_text = argument.to_string_lossy().into_owned();
         match argument_text.as_str() {
             MODEL_FLAG => {
-                let model_text = flag_value(remaining_arguments.next(), MODEL_FLAG)?;
-                set_once(&mut model_id, model_text, MODEL_FLAG)?;
+                let model_text = next_lossy_flag_value(remaining_arguments.next(), MODEL_FLAG)?;
+                set_flag_once(&mut model_id, MODEL_FLAG, model_text)?;
             }
             OUTPUT_FLAG => {
-                let output_text = flag_value(remaining_arguments.next(), OUTPUT_FLAG)?;
-                set_once(
+                let output_text = next_lossy_flag_value(remaining_arguments.next(), OUTPUT_FLAG)?;
+                set_flag_once(
                     &mut output_directory,
-                    PathBuf::from(output_text),
                     OUTPUT_FLAG,
+                    PathBuf::from(output_text),
                 )?;
             }
             WHOLE_MODEL_FLAG => {
-                set_once(
+                set_flag_once(
                     &mut training_scope,
-                    TrainingScope::WholeModel,
                     WHOLE_MODEL_FLAG,
+                    TrainingScope::WholeModel,
                 )?;
             }
             _ if argument_text.starts_with('-') || examples_file_path.is_some() => {
@@ -105,32 +105,6 @@ fn parse_tool_arguments(arguments: &[OsString]) -> Result<DecisionToolArguments,
         output_directory,
         training_scope: training_scope.unwrap_or_default(),
     })
-}
-
-fn flag_value(
-    next_argument: Option<&OsString>,
-    flag_name: &'static str,
-) -> Result<String, UsageError> {
-    let Some(next_argument) = next_argument else {
-        return Err(UsageError::MissingValue(flag_name));
-    };
-    let value_text = next_argument.to_string_lossy().into_owned();
-    if value_text.is_empty() || value_text.starts_with('-') {
-        return Err(UsageError::MissingValue(flag_name));
-    }
-    Ok(value_text)
-}
-
-fn set_once<Value>(
-    slot: &mut Option<Value>,
-    value: Value,
-    flag_name: &'static str,
-) -> Result<(), UsageError> {
-    if slot.is_some() {
-        return Err(UsageError::RepeatedArgument(flag_name));
-    }
-    *slot = Some(value);
-    Ok(())
 }
 
 #[cfg(test)]

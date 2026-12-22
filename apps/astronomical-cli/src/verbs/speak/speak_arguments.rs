@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use speech_contract::{FASTEST_SPEED, SLOWEST_SPEED};
 
-use crate::arguments::{UsageError, flag_value};
+use crate::arguments::{UsageError, flag_value, parse_seed_flag, set_flag_once};
 
 /// Parsed `astronomical speak` invocation before any IPC work.
 #[derive(Clone, Debug, PartialEq)]
@@ -86,24 +86,23 @@ fn set_value_flag(
     raw_value: String,
 ) -> Result<(), UsageError> {
     match flag_name {
-        "--file" => set_once(
+        "--file" => set_flag_once(
             &mut speak_arguments.text_file,
             flag_name,
             PathBuf::from(raw_value),
         ),
-        "--model" => set_once(&mut speak_arguments.model_id, flag_name, raw_value),
-        "--voice" => set_once(&mut speak_arguments.voice_name, flag_name, raw_value),
-        "--seed" => {
-            let seed = raw_value
-                .parse::<u64>()
-                .map_err(|_| UsageError::InvalidSeed(raw_value.clone()))?;
-            set_once(&mut speak_arguments.seed, flag_name, seed)
-        }
+        "--model" => set_flag_once(&mut speak_arguments.model_id, flag_name, raw_value),
+        "--voice" => set_flag_once(&mut speak_arguments.voice_name, flag_name, raw_value),
+        "--seed" => set_flag_once(
+            &mut speak_arguments.seed,
+            flag_name,
+            parse_seed_flag(&raw_value)?,
+        ),
         "--speed" => {
             speak_arguments.speed = parse_speed(&raw_value)?;
             Ok(())
         }
-        _ => set_once(
+        _ => set_flag_once(
             &mut speak_arguments.output_path,
             flag_name,
             PathBuf::from(raw_value),
@@ -130,18 +129,6 @@ fn value_flag_name(argument_text: &str) -> Option<&'static str> {
         "--output" => Some("--output"),
         _ => None,
     }
-}
-
-fn set_once<Value>(
-    slot: &mut Option<Value>,
-    flag_name: &'static str,
-    value: Value,
-) -> Result<(), UsageError> {
-    if slot.is_some() {
-        return Err(UsageError::RepeatedArgument(flag_name));
-    }
-    *slot = Some(value);
-    Ok(())
 }
 
 #[cfg(test)]

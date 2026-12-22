@@ -15,6 +15,7 @@ use config::{
 use thiserror::Error;
 
 use crate::UsageError;
+use crate::arguments::{flag_value, set_flag_once};
 use crate::formatting::format_gigabytes;
 
 const SHORT_REVISION_LENGTH: usize = 12;
@@ -45,19 +46,8 @@ pub(crate) fn parse_model_programs_arguments(
     while argument_index < prune_arguments.len() {
         let argument = &prune_arguments[argument_index];
         if argument == "--model" {
-            if selected_model_id.is_some() {
-                return Err(UsageError::RepeatedArgument("--model"));
-            }
-            let Some(raw_value) = prune_arguments.get(argument_index + 1) else {
-                return Err(UsageError::MissingValue("--model"));
-            };
-            let Some(model_text) = raw_value.to_str() else {
-                return Err(UsageError::MissingValue("--model"));
-            };
-            if model_text.is_empty() || model_text.starts_with('-') {
-                return Err(UsageError::MissingValue("--model"));
-            }
-            selected_model_id = Some(model_text.to_owned());
+            let model_text = flag_value(prune_arguments, argument_index + 1, "--model")?;
+            set_flag_once(&mut selected_model_id, "--model", model_text)?;
             argument_index += 2;
             continue;
         }

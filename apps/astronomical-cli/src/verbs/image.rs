@@ -15,7 +15,7 @@ mod image_exchange;
 mod image_output;
 
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use config::AstronomicalRuntimeInstance;
@@ -25,8 +25,10 @@ use ipc_protocol::{
 };
 use thiserror::Error;
 
-use crate::transport::ipc::DaemonProbeError;
-use crate::verbs::download_progress_line::DownloadProgressLine;
+use crate::verbs::download_progress_line::prepare_model_with_stderr_progress;
+use crate::verbs::single_frame_exchange::{
+    impl_daemon_journey_error_conversions, write_saved_output_path,
+};
 use crate::{DaemonProbe, ModelLifecycle, RequiredCapability};
 
 pub use image_arguments::{DEFAULT_IMAGE_SIDE_PIXELS, ImageArguments, parse_image_arguments};
@@ -101,8 +103,13 @@ async fn request_generated_image(
         download_stall_bound: image_dependencies.download_stall_bound,
         download_poll_interval: image_dependencies.download_poll_interval,
     };
-    let image_model_id =
-        prepare_image_model(&model_lifecycle, image_arguments, image_dependencies.stderr).await?;
+    let image_model_id = prepare_model_with_stderr_progress(
+        &model_lifecycle,
+        image_arguments.model_id.as_deref(),
+        RequiredCapability::ImageGeneration,
+        image_dependencies.stderr,
+    )
+    .await?;
     let image_request = DaemonRequest::ImageGenerate(ImageGenerateRequest {
         model: image_model_id,
         prompt: image_arguments.prompt.clone(),
@@ -124,25 +131,6 @@ async fn request_generated_image(
     )
     .await?;
     interpret_image_response(daemon_response)
-}
-
-/// Resolves the model (flag or the built-in image model), letting the
-/// lifecycle download it when the Mac lacks it, with live progress.
-async fn prepare_image_model(
-    model_lifecycle: &ModelLifecycle,
-    image_arguments: &ImageArguments,
-    stderr: &mut dyn Write,
-) -> Result<String, ImageError> {
-    let mut download_progress = DownloadProgressLine::new(stderr);
-    let image_model_id = model_lifecycle
-        .prepare_model_id(
-            image_arguments.model_id.as_deref(),
-            RequiredCapability::ImageGeneration,
-            &mut download_progress,
-        )
-        .await?;
-    download_progress.finish();
-    Ok(image_model_id)
 }
 
 fn interpret_image_response(
@@ -174,7 +162,8 @@ fn save_generated_image(
     image_dependencies: &mut ImageDependencies<'_>,
 ) -> Result<(), ImageError> {
     let saved_path = write_png(reserved_output, &generated_reply.image.encoded_bytes)?;
-    write_saved_path(image_dependencies.stdout, &saved_path)?;
+    write_saved_output_path(image_dependencies.stdout, &saved_path)
+        .map_err(|cause| ImageError::StdoutUnwritable { cause })?;
     let metadata = generated_reply.metadata;
     let _ = writeln!(
         image_dependencies.stderr,
@@ -188,19 +177,6 @@ fn save_generated_image(
         metadata.elapsed_millis as f64 / 1_000.0,
     );
     Ok(())
-}
-
-fn write_saved_path(stdout: &mut dyn Write, saved_path: &Path) -> Result<(), ImageError> {
-    let write_result = match writeln!(stdout, "{}", saved_path.display()) {
-        Ok(()) => stdout.flush(),
-        Err(write_error) => Err(write_error),
-    };
-    match write_result {
-        Ok(()) => Ok(()),
-        Err(output_error) => Err(ImageError::StdoutUnwritable {
-            cause: output_error.to_string(),
-        }),
-    }
 }
 
 /// Human phrasing for the typed image failure, shared by Display and Debug.
@@ -278,47 +254,7 @@ impl ImageError {
     }
 }
 
-impl From<DaemonProbeError> for ImageError {
-    fn from(probe_error: DaemonProbeError) -> Self {
-        match probe_error {
-            DaemonProbeError::DaemonNotRunning { disclosure } => {
-                ImageError::DaemonNotRunning { disclosure }
-            }
-            DaemonProbeError::DaemonStoppedResponding => ImageError::DaemonStoppedResponding,
-            DaemonProbeError::DaemonRejected { reason } => ImageError::DownloadFailed { reason },
-        }
-    }
-}
-
-impl From<crate::model_lifecycle::ModelLifecycleError> for ImageError {
-    fn from(lifecycle_error: crate::model_lifecycle::ModelLifecycleError) -> Self {
-        match lifecycle_error {
-            crate::model_lifecycle::ModelLifecycleError::DaemonNotRunning { disclosure } => {
-                ImageError::DaemonNotRunning { disclosure }
-            }
-            crate::model_lifecycle::ModelLifecycleError::WorkerNotReady => {
-                ImageError::WorkerNotReady
-            }
-            crate::model_lifecycle::ModelLifecycleError::DaemonStoppedResponding => {
-                ImageError::DaemonStoppedResponding
-            }
-            crate::model_lifecycle::ModelLifecycleError::ModelUnavailable { reason } => {
-                ImageError::ModelUnavailable { reason }
-            }
-            crate::model_lifecycle::ModelLifecycleError::DownloadFailed { reason } => {
-                ImageError::DownloadFailed { reason }
-            }
-        }
-    }
-}
-
-// The debug form carries the same guidance as the display form: journeys and
-// tests report whichever rendering they captured.
-impl std::fmt::Debug for ImageError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(&self.to_string())
-    }
-}
+impl_daemon_journey_error_conversions!(ImageError);
 
 #[cfg(test)]
 #[path = "image/image_tests.rs"]

@@ -18,10 +18,11 @@ use astronomical_cli::{
 use tempfile::TempDir;
 
 use super::launch_session_fixtures::{
-    install_fake_harness, path_value_of, prepare_session, removes_inherited_variable,
+    assert_warns_on_narrow_context_window, install_fake_harness, path_value_of, prepare_session,
+    removes_inherited_variable,
 };
 use crate::integration::support::stub_loopback_http::{
-    StubAstronomical, chat_completions_only_model_json, chat_models_json, ready_status_json,
+    StubAstronomical, chat_completions_only_model_json, ready_status_json,
 };
 
 /// What the daemon advertises for a picture-reading chat model beside an
@@ -189,23 +190,9 @@ fn should_hide_inherited_provider_settings_from_the_started_copilot() {
 fn should_warn_about_a_narrow_window_in_copilots_name() {
     let temporary_directory = TempDir::new().expect("temp dir");
     install_fake_copilot(temporary_directory.path());
-    let stub_server = StubAstronomical::spawn(
-        ready_status_json(),
-        &chat_models_json(&[("narrow-chat-model", 32_768)]),
-    );
-
-    let (_prepared_launch, stderr_text) = prepare_session(
-        Some("copilot"),
-        None,
-        stub_server.bind_address,
-        path_value_of(&temporary_directory),
-        false,
-        "",
-    )
-    .expect("Copilot CLI launch on a narrow model");
-
-    assert!(
-        stderr_text.contains("GitHub Copilot CLI works better with a 64k or larger context window"),
-        "{stderr_text}"
+    assert_warns_on_narrow_context_window(
+        &temporary_directory,
+        "copilot",
+        "GitHub Copilot CLI works better with a 64k or larger context window",
     );
 }

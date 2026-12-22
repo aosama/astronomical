@@ -16,7 +16,6 @@ use ipc_protocol::{
     DaemonIpcClient, DaemonRequest, DaemonResponse,
 };
 
-use crate::transport::ipc::DaemonProbeError;
 use std::path::PathBuf;
 use thiserror::Error;
 
@@ -24,8 +23,10 @@ mod image;
 mod schema;
 
 use crate::daemon_frame_wait::{
-    DaemonWaitBounds, DaemonWentSilent, DaemonWorkWatch, await_frame_watching_daemon_work,
+    DaemonWaitBounds, DaemonWorkWatch, await_frame_watching_daemon_work,
 };
+use crate::verbs::download_progress_line::prepare_model_with_stderr_progress;
+use crate::verbs::single_frame_exchange::impl_daemon_journey_error_conversions;
 use crate::{DaemonProbe, ModelLifecycle, RequiredCapability};
 
 use self::{image::read_image_inputs, schema::read_schema_input};
@@ -77,22 +78,13 @@ pub async fn run_respond(
         None => None,
     };
     let images = read_image_inputs(&respond_arguments.images)?;
-    let mut progress_started = false;
-    let chat_model_id = model_lifecycle
-        .prepare_model_id(
-            respond_arguments.model_id.as_deref(),
-            RequiredCapability::Chat,
-            &mut |progress_line: &str| {
-                progress_started = true;
-                let _ = write!(respond_dependencies.stderr, "\r{progress_line}");
-                let _ = respond_dependencies.stderr.flush();
-            },
-        )
-        .await?;
-    if progress_started {
-        // Finalize the live progress line before the answer owns stderr.
-        let _ = writeln!(respond_dependencies.stderr);
-    }
+    let chat_model_id = prepare_model_with_stderr_progress(
+        &model_lifecycle,
+        respond_arguments.model_id.as_deref(),
+        RequiredCapability::Chat,
+        respond_dependencies.stderr,
+    )
+    .await?;
     stream_answer(
         respond_arguments,
         &model_lifecycle.daemon_probe,
@@ -333,53 +325,7 @@ pub enum RespondError {
     },
 }
 
-impl From<DaemonWentSilent> for RespondError {
-    fn from(_daemon_went_silent: DaemonWentSilent) -> Self {
-        RespondError::DaemonStoppedResponding
-    }
-}
-
-impl From<DaemonProbeError> for RespondError {
-    fn from(probe_error: DaemonProbeError) -> Self {
-        match probe_error {
-            DaemonProbeError::DaemonNotRunning { disclosure } => {
-                RespondError::DaemonNotRunning { disclosure }
-            }
-            DaemonProbeError::DaemonStoppedResponding => RespondError::DaemonStoppedResponding,
-            DaemonProbeError::DaemonRejected { reason } => RespondError::DownloadFailed { reason },
-        }
-    }
-}
-
-impl From<crate::model_lifecycle::ModelLifecycleError> for RespondError {
-    fn from(lifecycle_error: crate::model_lifecycle::ModelLifecycleError) -> Self {
-        match lifecycle_error {
-            crate::model_lifecycle::ModelLifecycleError::DaemonNotRunning { disclosure } => {
-                RespondError::DaemonNotRunning { disclosure }
-            }
-            crate::model_lifecycle::ModelLifecycleError::WorkerNotReady => {
-                RespondError::WorkerNotReady
-            }
-            crate::model_lifecycle::ModelLifecycleError::DaemonStoppedResponding => {
-                RespondError::DaemonStoppedResponding
-            }
-            crate::model_lifecycle::ModelLifecycleError::ModelUnavailable { reason } => {
-                RespondError::ModelUnavailable { reason }
-            }
-            crate::model_lifecycle::ModelLifecycleError::DownloadFailed { reason } => {
-                RespondError::DownloadFailed { reason }
-            }
-        }
-    }
-}
-
-// The debug form must carry the same user-facing guidance as the display
-/// form: journeys and tests report whichever rendering they captured.
-impl std::fmt::Debug for RespondError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(&self.to_string())
-    }
-}
+impl_daemon_journey_error_conversions!(RespondError, with_silent);
 
 // Arguments for the ephemeral one-shot `astronomical respond` verb.
 
@@ -401,6 +347,21 @@ pub struct RespondArguments {
     pub schema_path: Option<PathBuf>,
     /// Buffer the answer and print it once instead of streaming fragments.
     pub no_stream: bool,
+}
+
+impl RespondArguments {
+    #[must_use]
+    pub fn for_prompt(prompt: impl Into<String>) -> Self {
+        Self {
+            prompt: prompt.into(),
+            images: Vec::new(),
+            model_id: None,
+            instructions: None,
+            thinking_budget: None,
+            schema_path: None,
+            no_stream: false,
+        }
+    }
 }
 
 #[cfg(test)]

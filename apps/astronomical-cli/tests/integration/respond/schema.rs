@@ -12,16 +12,16 @@ use std::{
 use astronomical_cli::RespondError;
 use tokio::time::timeout;
 
-use super::respond_dependency_fixtures::{resident_default_stub_config, respond_dependencies};
-use crate::integration::support::environment::{
-    SOCKET_FILE_NAME, TEST_TIMEOUT, fresh_test_directory, respond_arguments_with_schema,
+use super::respond_dependency_fixtures::{
+    resident_default_stub_config, respond_dependencies, run_respond_in_directory,
 };
-use crate::integration::support::stub_daemon;
+use crate::integration::support::environment::{
+    TEST_TIMEOUT, fresh_test_directory, respond_arguments_with_schema,
+};
 
 #[tokio::test]
 async fn should_send_the_schema_file_text_to_the_daemon() {
     let test_directory = fresh_test_directory("respond", "schema");
-    let socket_path = test_directory.join(SOCKET_FILE_NAME);
     let schema_path = test_directory.join("answer-schema.json");
     let schema_text = "{\"type\":\"object\",\"properties\":{\"answer\":{\"type\":\"string\"}},\"required\":[\"answer\"]}";
     std::fs::write(&schema_path, schema_text).expect("the schema file should be writable");
@@ -29,22 +29,15 @@ async fn should_send_the_schema_file_text_to_the_daemon() {
     let schema_capture = Arc::new(Mutex::new(None));
     let mut stub_config = resident_default_stub_config();
     stub_config.schema_capture = schema_capture.clone();
-    let stub_daemon_task = stub_daemon::spawn_stub_daemon(socket_path.clone(), stub_config);
-    let mut stdout = Vec::new();
-    let mut stderr = Vec::new();
-    let mut respond_dependencies =
-        respond_dependencies(vec![socket_path], &mut stdout, &mut stderr);
-
-    let respond_outcome = timeout(
-        TEST_TIMEOUT,
-        astronomical_cli::run_respond(
-            &respond_arguments_with_schema("Reply as one JSON object", Some(schema_path)),
-            &mut respond_dependencies,
-        ),
+    let capture = run_respond_in_directory(
+        &test_directory,
+        stub_config,
+        &respond_arguments_with_schema("Reply as one JSON object", Some(schema_path)),
     )
-    .await
-    .expect("the respond journey should finish inside the test timeout");
-    respond_outcome.expect("the respond journey should complete against the stub daemon");
+    .await;
+    capture
+        .outcome
+        .expect("the respond journey should complete against the stub daemon");
 
     let captured = schema_capture
         .lock()
@@ -55,8 +48,6 @@ async fn should_send_the_schema_file_text_to_the_daemon() {
         Some(schema_text),
         "the schema text the user supplied must reach the daemon verbatim"
     );
-
-    stub_daemon_task.abort();
     let _ = std::fs::remove_dir_all(&test_directory);
 }
 

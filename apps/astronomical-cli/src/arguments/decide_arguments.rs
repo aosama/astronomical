@@ -5,7 +5,7 @@
 
 use std::{ffi::OsString, path::PathBuf};
 
-use super::{UsageError, flag_value};
+use super::{UsageError, flag_value, set_flag_once, take_single_positional};
 use crate::verbs::decide::{DecideArguments, DecideQuestionsSource};
 
 /// The values `decide` collects before it checks them against each other.
@@ -35,18 +35,16 @@ pub(super) fn parse_decide_arguments(
             continue;
         }
         if let Some((flag_name, flag_slot)) = value_flag_slot(&mut collected_arguments, argument) {
-            if flag_slot.is_some() {
-                return Err(UsageError::RepeatedArgument(flag_name));
-            }
-            *flag_slot = Some(flag_value(
-                remaining_arguments,
-                argument_index + 1,
-                flag_name,
-            )?);
+            let parsed_flag_value = flag_value(remaining_arguments, argument_index + 1, flag_name)?;
+            set_flag_once(flag_slot, flag_name, parsed_flag_value)?;
             argument_index += 2;
             continue;
         }
-        take_positional_state(&mut collected_arguments, argument)?;
+        take_single_positional(
+            &mut collected_arguments.state_text,
+            argument,
+            |unexpected| UsageError::UnknownArgument(unexpected.to_owned()),
+        )?;
         argument_index += 1;
     }
     decide_arguments_from(collected_arguments)
@@ -77,24 +75,6 @@ fn value_flag_slot<'collected>(
     } else {
         None
     }
-}
-
-/// Takes `argument` as the state. Anything that looks like a flag, and any
-/// second positional argument, is an argument `decide` does not know.
-fn take_positional_state(
-    collected_arguments: &mut CollectedDecideArguments,
-    argument: &OsString,
-) -> Result<(), UsageError> {
-    let Some(positional_text) = argument.to_str() else {
-        return Err(UsageError::UnknownArgument(
-            argument.to_string_lossy().into_owned(),
-        ));
-    };
-    if positional_text.starts_with('-') || collected_arguments.state_text.is_some() {
-        return Err(UsageError::UnknownArgument(positional_text.to_owned()));
-    }
-    collected_arguments.state_text = Some(positional_text.to_owned());
-    Ok(())
 }
 
 /// Checks that the collected values name one state source at most and

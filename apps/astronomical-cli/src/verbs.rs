@@ -18,6 +18,7 @@ pub mod quantize;
 pub(crate) mod reserved_output_file;
 pub mod respond;
 pub mod schema;
+pub(crate) mod single_frame_exchange;
 pub mod speak;
 pub mod status;
 pub mod unload;
