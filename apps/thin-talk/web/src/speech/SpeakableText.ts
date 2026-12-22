@@ -1,5 +1,5 @@
 import { marked } from "marked";
-import { MathPipeline } from "../MathPipeline";
+import { MathPipeline } from "../transcript/MathPipeline";
 import type { Token, Tokens } from "marked";
 
 // Pictographs carry no words; the phonemizer would either drop them or spell

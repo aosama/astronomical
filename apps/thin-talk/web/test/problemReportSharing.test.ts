@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { MAXIMUM_NOTE_CHARACTERS, gitHubIssueURL, issueTitle, reportText } from "../src/ProblemReportSharing";
-import { DISCORD_INVITE_URL } from "../src/ProjectLinks";
+import { MAXIMUM_NOTE_CHARACTERS, gitHubIssueURL, issueTitle, reportText } from "../src/daemon/ProblemReportSharing";
+import { DISCORD_INVITE_URL } from "../src/daemon/ProjectLinks";
 
 const REPORT_LINES = ["App: Astronomical 0.2.140", "Mac: Apple M5 Pro, 48 GB, macOS 27.2", "Problem: model load failed"];
 

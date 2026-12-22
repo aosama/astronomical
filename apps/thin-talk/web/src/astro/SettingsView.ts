@@ -12,10 +12,10 @@ import type { VoiceSettingsHost } from "./SettingsVoice";
 import { SettingsInstructions } from "./SettingsInstructions";
 import type { GlobalInstructionsHost } from "./SettingsInstructions";
 import type { AppearanceSettingsHost } from "./SettingsAppearance";
-import type { StyleTheme } from "../StyleTheme";
-import type { DeskMode } from "../DeskMode";
-import type { ProblemReportClient } from "../ProblemReportClient";
-import type { ReportActions } from "../ProblemReportCard";
+import type { StyleTheme } from "../themes/StyleTheme";
+import type { DeskMode } from "../themes/DeskMode";
+import type { ProblemReportClient } from "../daemon/ProblemReportClient";
+import type { ReportActions } from "../daemon/ProblemReportCard";
 import { buildAboutYouSection, buildAppearanceSection, buildPrivacySection } from "./SettingsSections";
 import type { SettingsRowActions } from "./SettingsSections";
 

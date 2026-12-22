@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ChatCompletionChunk } from "../src/ChatCompletionChunk";
+import { ChatCompletionChunk } from "../src/chat/ChatCompletionChunk";
 import {
   contextUsageLevel,
   formatReplyMetrics,
   replyMetricsFromPlain,
   replyMetricsToPlain,
   TurnMetricsTracker,
-} from "../src/ReplyMetrics";
+} from "../src/chat/ReplyMetrics";
 import { waitFor } from "./support/dom";
 import { bootJourney, sendUserMessage, waitUntilReady } from "./support/journey";
 

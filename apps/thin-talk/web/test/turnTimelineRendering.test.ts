@@ -1,15 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { TrustBoundary } from "../src/TrustBoundary";
-import { MathPipeline } from "../src/MathPipeline";
-import { DiagramPipeline } from "../src/DiagramPipeline";
-import { Renderer } from "../src/Renderer";
-import { TranscriptMessage } from "../src/TranscriptMessage";
-import { ChatRole } from "../src/ChatRole";
-import { ChatMessageState } from "../src/ChatMessageState";
-import { ToolStep, ToolStepState } from "../src/ToolStep";
-import { TurnSegment } from "../src/TurnSegment";
-import { REASONING_ACTIVE_ATTRIBUTE } from "../src/ReasoningDisclosure";
+import { TrustBoundary } from "../src/transcript/TrustBoundary";
+import { MathPipeline } from "../src/transcript/MathPipeline";
+import { DiagramPipeline } from "../src/transcript/DiagramPipeline";
+import { Renderer } from "../src/transcript/Renderer";
+import { TranscriptMessage } from "../src/transcript/TranscriptMessage";
+import { ChatRole } from "../src/chat/ChatRole";
+import { ChatMessageState } from "../src/chat/ChatMessageState";
+import { ToolStep, ToolStepState } from "../src/agent/ToolStep";
+import { TurnSegment } from "../src/transcript/TurnSegment";
+import { REASONING_ACTIVE_ATTRIBUTE } from "../src/transcript/ReasoningDisclosure";
 
 // The transcript must draw a turn in the order the model produced it: a
 // thought that follows a tool call comes after that call (issue #3227).

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { SessionBridge } from "../src/SessionBridge";
+import { SessionBridge } from "../src/bridge/SessionBridge";
 
 /** A bridge whose host answers every call with the given reply. */
 function bridgeAnswering(hostReply: unknown): SessionBridge {

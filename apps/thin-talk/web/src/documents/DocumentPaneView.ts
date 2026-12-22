@@ -1,5 +1,5 @@
-import { COPY_CODE_ACTION } from "../Renderer";
-import type { Renderer } from "../Renderer";
+import { COPY_CODE_ACTION } from "../transcript/Renderer";
+import type { Renderer } from "../transcript/Renderer";
 import { CANVAS_DOCUMENT_KINDS, parseDocumentKind } from "./CanvasDocument";
 import type { CanvasDocument, CanvasDocumentKind } from "./CanvasDocument";
 import {

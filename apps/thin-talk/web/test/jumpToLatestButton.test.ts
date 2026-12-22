@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { FOLLOW_SCROLL_THRESHOLD_PIXELS, JumpToLatestButton, distanceFromBottom, isWithinFollowThreshold } from "../src/JumpToLatestButton";
-import { TranscriptView } from "../src/TranscriptView";
-import { TrustBoundary } from "../src/TrustBoundary";
-import { MathPipeline } from "../src/MathPipeline";
-import { DiagramPipeline } from "../src/DiagramPipeline";
-import { Renderer } from "../src/Renderer";
+import { FOLLOW_SCROLL_THRESHOLD_PIXELS, JumpToLatestButton, distanceFromBottom, isWithinFollowThreshold } from "../src/transcript/JumpToLatestButton";
+import { TranscriptView } from "../src/transcript/TranscriptView";
+import { TrustBoundary } from "../src/transcript/TrustBoundary";
+import { MathPipeline } from "../src/transcript/MathPipeline";
+import { DiagramPipeline } from "../src/transcript/DiagramPipeline";
+import { Renderer } from "../src/transcript/Renderer";
 
 function scrollableBox(scrollHeight: number, clientHeight: number, scrollTop: number): HTMLElement {
   const element = document.createElement("div");

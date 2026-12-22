@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ModelCatalogEntry } from "../src/ModelCatalogEntry";
+import { ModelCatalogEntry } from "../src/models/ModelCatalogEntry";
 
 const BASE_ENTRY = { id: "chat-model", input_modalities: ["text"], supported_endpoints: ["/v1/chat/completions"] };
 

@@ -1,5 +1,5 @@
-import { SessionBridgeOp } from "../../src/SessionBridgeOp";
-import type { SessionBridgeRequest } from "../../src/SessionBridgeRequest";
+import { SessionBridgeOp } from "../../src/bridge/SessionBridgeOp";
+import type { SessionBridgeRequest } from "../../src/bridge/SessionBridgeRequest";
 
 /** The name the fake host gives every stored generated image. */
 export const FAKE_STORED_IMAGE_NAME = "0f3c2a51-7d7e-4c55-9e1a-2b8d4f6a9c10.png";

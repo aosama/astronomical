@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { agentHistory } from "../src/AgentHistoryReplay";
-import { ChatMessage } from "../src/ChatMessage";
-import { ChatRole } from "../src/ChatRole";
-import { daemonModel } from "../src/DaemonModelDescription";
-import { DaemonStreamFunction } from "../src/DaemonStreamFunction";
-import { ToolStep, ToolStepState } from "../src/ToolStep";
-import { TurnSegment } from "../src/TurnSegment";
+import { agentHistory } from "../src/agent/AgentHistoryReplay";
+import { ChatMessage } from "../src/chat/ChatMessage";
+import { ChatRole } from "../src/chat/ChatRole";
+import { daemonModel } from "../src/daemon/DaemonModelDescription";
+import { DaemonStreamFunction } from "../src/daemon/DaemonStreamFunction";
+import { ToolStep, ToolStepState } from "../src/agent/ToolStep";
+import { TurnSegment } from "../src/transcript/TurnSegment";
 import type { Message } from "@earendil-works/pi-ai";
 
 const MODEL = daemonModel("fake-chat-model");

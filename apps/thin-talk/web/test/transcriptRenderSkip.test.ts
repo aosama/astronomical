@@ -1,16 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { waitFor } from "./support/dom";
-import { TrustBoundary } from "../src/TrustBoundary";
-import { MathPipeline } from "../src/MathPipeline";
-import { DiagramPipeline } from "../src/DiagramPipeline";
-import { Renderer } from "../src/Renderer";
-import { TranscriptView } from "../src/TranscriptView";
-import { TranscriptMessage } from "../src/TranscriptMessage";
-import { TranscriptAction } from "../src/TranscriptAction";
-import { TranscriptAttachment } from "../src/TranscriptAttachment";
-import { ChatRole } from "../src/ChatRole";
-import { ChatMessageState } from "../src/ChatMessageState";
+import { TrustBoundary } from "../src/transcript/TrustBoundary";
+import { MathPipeline } from "../src/transcript/MathPipeline";
+import { DiagramPipeline } from "../src/transcript/DiagramPipeline";
+import { Renderer } from "../src/transcript/Renderer";
+import { TranscriptView } from "../src/transcript/TranscriptView";
+import { TranscriptMessage } from "../src/transcript/TranscriptMessage";
+import { TranscriptAction } from "../src/transcript/TranscriptAction";
+import { TranscriptAttachment } from "../src/transcript/TranscriptAttachment";
+import { ChatRole } from "../src/chat/ChatRole";
+import { ChatMessageState } from "../src/chat/ChatMessageState";
 
 // A published snapshot used to re-run the markdown parse and the DOM diff for
 // every message in the conversation, so one streamed delta cost work

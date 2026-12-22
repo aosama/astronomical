@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { skillMomentWords } from "../src/astro/SkillMomentWords";
-import { ToolStepState } from "../src/ToolStep";
+import { ToolStepState } from "../src/agent/ToolStep";
 
 const KNOWN_TOOLS = [
   "generate_image",

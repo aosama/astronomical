@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ImageDescriber } from "../src/workfolder/ImageDescriber";
-import type { ImageDescriptionRequest } from "../src/DaemonClient";
+import type { ImageDescriptionRequest } from "../src/daemon/DaemonClient";
 
 const NO_STOP = new AbortController().signal;
 const CHART = { base64: "iVBO", mimeType: "image/png", placeName: "~/Desktop/chart.png" };

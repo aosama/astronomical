@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { SearchConversationsTool } from "../src/SearchConversationsTool";
+import { SearchConversationsTool } from "../src/agent/SearchConversationsTool";
 import { scriptedBridge } from "./support/scriptedBridge";
 
 /**

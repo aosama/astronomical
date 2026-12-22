@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { SidebarCornerMenu, nameInitial, nextItemIndex } from "../src/SidebarCornerMenu";
+import { SidebarCornerMenu, nameInitial, nextItemIndex } from "../src/sidebar/SidebarCornerMenu";
 import { DAEMON_BASE_URL, bootJourney, waitUntilReady } from "./support/journey";
 
 interface CornerUnderTest {

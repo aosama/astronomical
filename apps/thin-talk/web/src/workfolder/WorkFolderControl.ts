@@ -1,4 +1,4 @@
-import type { SessionBridge } from "../SessionBridge";
+import type { SessionBridge } from "../bridge/SessionBridge";
 
 /**
  * The folder button beside the message box: it names the folder this

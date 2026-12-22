@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { ConversationTool } from "../src/ConversationTool";
-import { MAXIMUM_TOOL_RESULT_CHARACTERS, capToolResult, executeWithinLimits } from "../src/ToolLimits";
+import type { ConversationTool } from "../src/agent/ConversationTool";
+import { MAXIMUM_TOOL_RESULT_CHARACTERS, capToolResult, executeWithinLimits } from "../src/agent/ToolLimits";
 
 /** A tool whose behaviour each test scripts: what it returns, whether it
  * throws, and whether it ever finishes. */

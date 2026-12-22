@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { bootChatClient } from "../src/boot";
-import { ChatMessage } from "../src/ChatMessage";
-import { ChatRole } from "../src/ChatRole";
-import { formatMessageTimestamp, parseValidTimestamp } from "../src/MessageTimestamp";
-import { SessionDocument } from "../src/SessionDocument";
-import { SessionSummary } from "../src/SessionSummary";
-import { groupSessionsByDate } from "../src/SidebarGrouping";
+import { ChatMessage } from "../src/chat/ChatMessage";
+import { ChatRole } from "../src/chat/ChatRole";
+import { formatMessageTimestamp, parseValidTimestamp } from "../src/transcript/MessageTimestamp";
+import { SessionDocument } from "../src/chat/SessionDocument";
+import { SessionSummary } from "../src/chat/SessionSummary";
+import { groupSessionsByDate } from "../src/sidebar/SidebarGrouping";
 import { installConfig, installDom, waitFor } from "./support/dom";
 import { FakeDaemon } from "./support/fakeDaemon";
 import { FakeSessionHost } from "./support/fakeHost";

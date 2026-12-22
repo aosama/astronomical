@@ -1,4 +1,4 @@
-import type { LibraryStarterPick } from "../LibraryStarterPicks";
+import type { LibraryStarterPick } from "../daemon/LibraryStarterPicks";
 import { makeButton, makeElement } from "./AstroDom";
 import { AstroMoment } from "./AstroLines";
 import type { AstroLibrary } from "./AstroLibrary";

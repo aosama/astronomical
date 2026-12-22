@@ -1,4 +1,4 @@
-import type { ConversationTool, ToolParametersSchema } from "../ConversationTool";
+import type { ConversationTool, ToolParametersSchema } from "../agent/ConversationTool";
 
 /** The fetch signature, so tests can stand in for the engine. */
 export type CheckFetchFunction = (input: string) => Promise<Response>;

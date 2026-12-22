@@ -2,11 +2,11 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { AssistantMessageEvent } from "@earendil-works/pi-ai";
 import { AssistantMessageEventStream } from "@earendil-works/pi-ai/utils/event-stream";
-import { AssistantEventAssembler } from "../src/AssistantEventAssembler";
-import { ChatCompletionChunk } from "../src/ChatCompletionChunk";
-import { ChatFailure } from "../src/ChatFailure";
-import { ChatFailureKind } from "../src/ChatFailureKind";
-import { daemonModel } from "../src/DaemonModelDescription";
+import { AssistantEventAssembler } from "../src/agent/AssistantEventAssembler";
+import { ChatCompletionChunk } from "../src/chat/ChatCompletionChunk";
+import { ChatFailure } from "../src/chat/ChatFailure";
+import { ChatFailureKind } from "../src/chat/ChatFailureKind";
+import { daemonModel } from "../src/daemon/DaemonModelDescription";
 
 const DAEMON_MODEL = daemonModel("fake-chat-model");
 

@@ -1,5 +1,5 @@
-import type { ChatStreamRequest } from "../ChatStreamer";
-import type { ToolCatalog } from "../ToolCatalog";
+import type { ChatStreamRequest } from "../chat/ChatStreamer";
+import type { ToolCatalog } from "../agent/ToolCatalog";
 
 /** How one turn is to be answered: everything that differs between the
  * assistants a conversation can have. The turn runner reads only this, so

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { buildImageModels, parseLibraryImageEntries } from "../src/ImageModelCatalog";
+import { buildImageModels, parseLibraryImageEntries } from "../src/models/ImageModelCatalog";
 
 const LIBRARY_CATALOG = {
   entries: [

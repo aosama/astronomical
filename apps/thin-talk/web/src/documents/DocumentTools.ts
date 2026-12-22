@@ -1,4 +1,4 @@
-import type { ConversationTool, ToolOutput } from "../ConversationTool";
+import type { ConversationTool, ToolOutput } from "../agent/ConversationTool";
 import type { DocumentStore } from "./DocumentStore";
 import { CANVAS_DOCUMENT_KINDS, countDocumentWords, normalizeDocumentLanguage, parseDocumentKind } from "./CanvasDocument";
 import type { CanvasDocument } from "./CanvasDocument";

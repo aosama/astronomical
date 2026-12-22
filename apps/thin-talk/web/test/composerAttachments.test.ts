@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { classifyAttachmentFile, sanitizeAttachmentWorkFolderPath } from "../src/AttachmentFileClassifier";
+import { classifyAttachmentFile, sanitizeAttachmentWorkFolderPath } from "../src/composer/AttachmentFileClassifier";
 import {
   computeDownscaledDimensions,
   MAX_ATTACHMENT_IMAGE_DIMENSION_PX,
   prepareImageAttachment,
-} from "../src/ImageAttachmentScaler";
+} from "../src/composer/ImageAttachmentScaler";
 import { waitFor } from "./support/dom";
 import { bootJourney, waitUntilReady } from "./support/journey";
 

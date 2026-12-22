@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { SessionBridge } from "../src/SessionBridge";
+import type { SessionBridge } from "../src/bridge/SessionBridge";
 import { CheckAstronomicalTool } from "../src/groundcontrol/CheckAstronomicalTool";
 import { CodingToolConnectionTool } from "../src/groundcontrol/CodingToolConnectionTool";
 import { DAEMON_BASE_URL } from "./support/scriptedChatFetch";

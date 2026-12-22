@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { TranscriptPersona } from "../src/TranscriptPersona";
+import { TranscriptPersona } from "../src/transcript/TranscriptPersona";
 import { type AstroPresentationTargets, applyAstroPresentation } from "../src/astro/AstroPresentation";
 
 /** What a presentation did to the window, recorded by plain stand-ins. */

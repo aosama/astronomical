@@ -6,8 +6,8 @@ import {
   FIND_HIGHLIGHT_ACTIVE,
   FIND_HIGHLIGHT_ALL,
   findTranscriptMatches,
-} from "../src/TranscriptFindEngine";
-import { TranscriptFindBar } from "../src/TranscriptFindBar";
+} from "../src/transcript/TranscriptFindEngine";
+import { TranscriptFindBar } from "../src/transcript/TranscriptFindBar";
 import { installDom, waitFor } from "./support/dom";
 import { bootJourney, sendUserMessage, waitUntilReady } from "./support/journey";
 

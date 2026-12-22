@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { isExportableMessage } from "../src/ExportSource";
-import { TranscriptMessage } from "../src/TranscriptMessage";
-import { ChatRole } from "../src/ChatRole";
-import { ChatMessageState } from "../src/ChatMessageState";
+import { isExportableMessage } from "../src/export/ExportSource";
+import { TranscriptMessage } from "../src/transcript/TranscriptMessage";
+import { ChatRole } from "../src/chat/ChatRole";
+import { ChatMessageState } from "../src/chat/ChatMessageState";
 
 function message(role: ChatRole, state: ChatMessageState): TranscriptMessage {
   return new TranscriptMessage({ id: `${role}-${state}`, role, markdown: "text", reasoning: "", state });

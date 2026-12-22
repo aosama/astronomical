@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mermaidThemeFor, prefersDarkAppearance, type AppearanceQueryHost } from "../src/DiagramTheme";
+import { mermaidThemeFor, prefersDarkAppearance, type AppearanceQueryHost } from "../src/transcript/DiagramTheme";
 
 function hostWithAppearance(isDarkAppearance: boolean): AppearanceQueryHost & { askedMediaQueries: string[] } {
   const askedMediaQueries: string[] = [];

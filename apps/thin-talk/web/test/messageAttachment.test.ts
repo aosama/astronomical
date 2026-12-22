@@ -6,8 +6,8 @@ import {
   MessageAttachment,
   persistPendingAttachments,
   sliceInlineTextAtLineBoundary,
-} from "../src/MessageAttachment";
-import type { SessionBridge } from "../src/SessionBridge";
+} from "../src/chat/MessageAttachment";
+import type { SessionBridge } from "../src/bridge/SessionBridge";
 
 function bridgeAnsweringWrites(writeOutcome: string | "throws", writes: string[] = []): SessionBridge {
   return {

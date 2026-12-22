@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { refreshOnReturnToWindow } from "../src/WindowReturnRefresh";
+import { refreshOnReturnToWindow } from "../src/boot/WindowReturnRefresh";
 
 /** Stands in for `window` or `document`: remembers listeners and fires them. */
 class EventSourceDouble {

@@ -11,11 +11,11 @@ import {
   MAX_DOCUMENT_PANE_WIDTH_PIXELS,
   MIN_DOCUMENT_PANE_WIDTH_PIXELS,
   SessionPreferences,
-} from "../src/SessionPreferences";
-import { ToolStep, ToolStepState } from "../src/ToolStep";
+} from "../src/chat/SessionPreferences";
+import { ToolStep, ToolStepState } from "../src/agent/ToolStep";
 import { handleSessionCall } from "../src/preview/handleSessionCall";
 import type { SessionStoreAdapter, SessionStoreRecord } from "../src/preview/handleSessionCall";
-import { SessionBridgeOp } from "../src/SessionBridgeOp";
+import { SessionBridgeOp } from "../src/bridge/SessionBridgeOp";
 
 const VALID_ID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
 

@@ -1,5 +1,5 @@
-import type { ConversationTool, ToolParametersSchema } from "../ConversationTool";
-import type { SessionBridge } from "../SessionBridge";
+import type { ConversationTool, ToolParametersSchema } from "../agent/ConversationTool";
+import type { SessionBridge } from "../bridge/SessionBridge";
 import { errorForUnfinishedToolUse } from "../roles/HostAnswer";
 
 /** The tools the app can connect, as the host names them. The host keeps

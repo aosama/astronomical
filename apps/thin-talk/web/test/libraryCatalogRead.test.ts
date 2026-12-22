@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { DaemonClient } from "../src/DaemonClient";
-import { sharedLibraryCatalogRead } from "../src/LibraryCatalogRead";
+import type { DaemonClient } from "../src/daemon/DaemonClient";
+import { sharedLibraryCatalogRead } from "../src/daemon/LibraryCatalogRead";
 
 /** A client that counts its catalog reads and answers each with `catalogAnswer`. */
 function countingClient(catalogAnswer: string | Error): { client: DaemonClient; catalogReadCount: () => number } {

@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ChatMessageState } from "../src/ChatMessageState";
-import { ChatRole } from "../src/ChatRole";
-import { ToolStep, ToolStepState } from "../src/ToolStep";
-import { TranscriptMessage } from "../src/TranscriptMessage";
-import { TranscriptPersona } from "../src/TranscriptPersona";
-import { TurnSegment } from "../src/TurnSegment";
+import { ChatMessageState } from "../src/chat/ChatMessageState";
+import { ChatRole } from "../src/chat/ChatRole";
+import { ToolStep, ToolStepState } from "../src/agent/ToolStep";
+import { TranscriptMessage } from "../src/transcript/TranscriptMessage";
+import { TranscriptPersona } from "../src/transcript/TranscriptPersona";
+import { TurnSegment } from "../src/transcript/TurnSegment";
 import { AstroMessageChrome, AstroMood, astroMood } from "../src/astro/AstroMessageChrome";
 
 function escapeHtml(text: string): string {

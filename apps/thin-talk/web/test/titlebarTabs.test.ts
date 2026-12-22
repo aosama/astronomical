@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { AppConfig } from "../src/AppConfig";
-import { HostCommandRouter } from "../src/HostCommandRouter";
-import { TitlebarInteractiveRegionsObserver, collectTitlebarInteractiveRegions } from "../src/TitlebarInteractiveRegions";
-import type { TitlebarInteractiveRect } from "../src/TitlebarInteractiveRegions";
-import { WindowChrome, validToolbarTrailingInset } from "../src/WindowChrome";
+import { AppConfig } from "../src/boot/AppConfig";
+import { HostCommandRouter } from "../src/bridge/HostCommandRouter";
+import { TitlebarInteractiveRegionsObserver, collectTitlebarInteractiveRegions } from "../src/boot/TitlebarInteractiveRegions";
+import type { TitlebarInteractiveRect } from "../src/boot/TitlebarInteractiveRegions";
+import { WindowChrome, validToolbarTrailingInset } from "../src/boot/WindowChrome";
 import { installDom } from "./support/dom";
 
 function mockRect(element: HTMLElement, rect: { left: number; top: number; width: number; height: number }): void {

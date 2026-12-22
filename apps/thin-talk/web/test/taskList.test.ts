@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { assertNoElement, waitFor } from "./support/dom";
-import { SANITIZE_OPTIONS, TrustBoundary } from "../src/TrustBoundary";
-import { MathPipeline } from "../src/MathPipeline";
-import { DiagramPipeline } from "../src/DiagramPipeline";
-import { DONE_TASK_BOX_CLASS, Renderer, TASK_BOX_CLASS } from "../src/Renderer";
-import { TranscriptView } from "../src/TranscriptView";
-import { TranscriptMessage } from "../src/TranscriptMessage";
-import { ChatRole } from "../src/ChatRole";
-import { ChatMessageState } from "../src/ChatMessageState";
+import { SANITIZE_OPTIONS, TrustBoundary } from "../src/transcript/TrustBoundary";
+import { MathPipeline } from "../src/transcript/MathPipeline";
+import { DiagramPipeline } from "../src/transcript/DiagramPipeline";
+import { DONE_TASK_BOX_CLASS, Renderer, TASK_BOX_CLASS } from "../src/transcript/Renderer";
+import { TranscriptView } from "../src/transcript/TranscriptView";
+import { TranscriptMessage } from "../src/transcript/TranscriptMessage";
+import { ChatRole } from "../src/chat/ChatRole";
+import { ChatMessageState } from "../src/chat/ChatMessageState";
 import { cleanExportBody } from "../src/export/ExportBodyCleaner";
 
 // The sanitiser reduced markdown's checkbox to a bare input, so the chat drew

@@ -1,22 +1,22 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ChatController } from "../src/ChatController";
-import { ChatMessage } from "../src/ChatMessage";
-import { ChatMessageState } from "../src/ChatMessageState";
-import { ChatRole } from "../src/ChatRole";
-import type { ChatStreamer } from "../src/ChatStreamer";
+import { ChatController } from "../src/chat/ChatController";
+import { ChatMessage } from "../src/chat/ChatMessage";
+import { ChatMessageState } from "../src/chat/ChatMessageState";
+import { ChatRole } from "../src/chat/ChatRole";
+import type { ChatStreamer } from "../src/chat/ChatStreamer";
 import {
   collectGeneratedImageNames,
   prepareEditUserBranch,
   restoreEmptyAlternateBranch,
   switchMessageBranch,
-} from "../src/ConversationBranches";
-import { ImageModelDirectory } from "../src/ImageModelDirectory";
-import { ImageModelSelection } from "../src/ImageModelSelection";
-import { SessionBridge } from "../src/SessionBridge";
-import { SessionStore } from "../src/SessionStore";
-import { MessageAttachment } from "../src/MessageAttachment";
-import { ToolStep, ToolStepState } from "../src/ToolStep";
+} from "../src/chat/ConversationBranches";
+import { ImageModelDirectory } from "../src/models/ImageModelDirectory";
+import { ImageModelSelection } from "../src/models/ImageModelSelection";
+import { SessionBridge } from "../src/bridge/SessionBridge";
+import { SessionStore } from "../src/chat/SessionStore";
+import { MessageAttachment } from "../src/chat/MessageAttachment";
+import { ToolStep, ToolStepState } from "../src/agent/ToolStep";
 import { waitFor } from "./support/dom";
 import { bootJourney, sendUserMessage, waitUntilReady } from "./support/journey";
 

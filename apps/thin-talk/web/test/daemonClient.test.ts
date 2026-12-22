@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { AppConfig } from "../src/AppConfig";
-import { ChatCompletionChunk } from "../src/ChatCompletionChunk";
-import type { ChatCompletionRequestBody } from "../src/ChatCompletionRequestBody";
-import { ChatFailure } from "../src/ChatFailure";
-import { ChatFailureKind } from "../src/ChatFailureKind";
-import { DaemonClient, LibraryDownloadRefusal } from "../src/DaemonClient";
+import { AppConfig } from "../src/boot/AppConfig";
+import { ChatCompletionChunk } from "../src/chat/ChatCompletionChunk";
+import type { ChatCompletionRequestBody } from "../src/chat/ChatCompletionRequestBody";
+import { ChatFailure } from "../src/chat/ChatFailure";
+import { ChatFailureKind } from "../src/chat/ChatFailureKind";
+import { DaemonClient, LibraryDownloadRefusal } from "../src/daemon/DaemonClient";
 import { DAEMON_BASE_URL, ScriptedChatFetch, chunkLine } from "./support/scriptedChatFetch";
 
 const QUESTION_BODY: ChatCompletionRequestBody = {

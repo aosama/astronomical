@@ -1,8 +1,8 @@
 import { makeElement } from "./AstroDom";
-import { STYLE_THEME_OFFERS } from "../StyleTheme";
-import type { StyleTheme, StyleThemeOffer } from "../StyleTheme";
-import { DEFAULT_DESK_MODE, DESK_MODE_OFFERS } from "../DeskMode";
-import type { DeskMode, DeskModeOffer } from "../DeskMode";
+import { STYLE_THEME_OFFERS } from "../themes/StyleTheme";
+import type { StyleTheme, StyleThemeOffer } from "../themes/StyleTheme";
+import { DEFAULT_DESK_MODE, DESK_MODE_OFFERS } from "../themes/DeskMode";
+import type { DeskMode, DeskModeOffer } from "../themes/DeskMode";
 
 /** What the Appearance section needs to read and change the active Style Theme
  * and Desk Mode. */

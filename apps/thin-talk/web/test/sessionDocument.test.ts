@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { SESSION_SCHEMA_VERSION, SessionDocument } from "../src/SessionDocument";
-import { ChatMessage } from "../src/ChatMessage";
-import { ChatRole } from "../src/ChatRole";
-import { ChatMessageState } from "../src/ChatMessageState";
-import { TurnSegment, TurnSegmentKind } from "../src/TurnSegment";
-import { MessageAttachment } from "../src/MessageAttachment";
+import { SESSION_SCHEMA_VERSION, SessionDocument } from "../src/chat/SessionDocument";
+import { ChatMessage } from "../src/chat/ChatMessage";
+import { ChatRole } from "../src/chat/ChatRole";
+import { ChatMessageState } from "../src/chat/ChatMessageState";
+import { TurnSegment, TurnSegmentKind } from "../src/transcript/TurnSegment";
+import { MessageAttachment } from "../src/chat/MessageAttachment";
 
 test("should_decode_a_plain_host_document", () => {
   const document = SessionDocument.fromPlain({

@@ -2,14 +2,14 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { SessionPreferences } from "../src/SessionPreferences";
+import { SessionPreferences } from "../src/chat/SessionPreferences";
 import {
   DEFAULT_DESK_MODE,
   DESK_MODE_OFFERS,
   applyDeskMode,
   friendlyModelLabel,
   parseDeskMode,
-} from "../src/DeskMode";
+} from "../src/themes/DeskMode";
 import { waitFor } from "./support/dom";
 import { bootJourney, MET_ASTRO_PROFILE } from "./support/journey";
 

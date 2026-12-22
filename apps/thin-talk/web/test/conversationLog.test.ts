@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ChatMessageState } from "../src/ChatMessageState";
-import { ConversationLog } from "../src/ConversationLog";
-import { ToolStep, ToolStepState } from "../src/ToolStep";
+import { ChatMessageState } from "../src/chat/ChatMessageState";
+import { ConversationLog } from "../src/chat/ConversationLog";
+import { ToolStep, ToolStepState } from "../src/agent/ToolStep";
 
 test("should_leave_the_turn_being_answered_out_of_the_request", () => {
   const log = new ConversationLog();

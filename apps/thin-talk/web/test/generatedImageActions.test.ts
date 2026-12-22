@@ -1,16 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { assertNoElement, waitFor } from "./support/dom";
-import { TrustBoundary } from "../src/TrustBoundary";
-import { MathPipeline } from "../src/MathPipeline";
-import { DiagramPipeline } from "../src/DiagramPipeline";
-import { Renderer } from "../src/Renderer";
-import { TranscriptView } from "../src/TranscriptView";
-import { TranscriptMessage } from "../src/TranscriptMessage";
-import { TranscriptAction } from "../src/TranscriptAction";
-import { ChatRole } from "../src/ChatRole";
-import { ChatMessageState } from "../src/ChatMessageState";
-import { ToolStep, ToolStepState } from "../src/ToolStep";
+import { TrustBoundary } from "../src/transcript/TrustBoundary";
+import { MathPipeline } from "../src/transcript/MathPipeline";
+import { DiagramPipeline } from "../src/transcript/DiagramPipeline";
+import { Renderer } from "../src/transcript/Renderer";
+import { TranscriptView } from "../src/transcript/TranscriptView";
+import { TranscriptMessage } from "../src/transcript/TranscriptMessage";
+import { TranscriptAction } from "../src/transcript/TranscriptAction";
+import { ChatRole } from "../src/chat/ChatRole";
+import { ChatMessageState } from "../src/chat/ChatMessageState";
+import { ToolStep, ToolStepState } from "../src/agent/ToolStep";
 
 // A generated picture is made to be kept or sent to someone. Two buttons under
 // it ask the host to save a copy or put it on the pasteboard; the page only

@@ -1,5 +1,5 @@
-import { SessionBridge } from "../../src/SessionBridge";
-import type { SessionBridgeRequest } from "../../src/SessionBridgeRequest";
+import { SessionBridge } from "../../src/bridge/SessionBridge";
+import type { SessionBridgeRequest } from "../../src/bridge/SessionBridgeRequest";
 
 /**
  * A session bridge whose host answers each op from a table, recording every

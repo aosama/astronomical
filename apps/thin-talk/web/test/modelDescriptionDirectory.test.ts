@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { DaemonClient } from "../src/DaemonClient";
-import { ModelDescriptionDirectory } from "../src/ModelDescriptionDirectory";
+import type { DaemonClient } from "../src/daemon/DaemonClient";
+import { ModelDescriptionDirectory } from "../src/models/ModelDescriptionDirectory";
 
 /** A client whose catalog answers are scripted one read at a time. */
 function clientAnswering(catalogAnswers: Array<string | Error>): DaemonClient {

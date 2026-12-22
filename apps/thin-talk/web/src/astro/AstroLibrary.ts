@@ -1,7 +1,7 @@
-import type { DaemonClient } from "../DaemonClient";
-import { OtherCopyAnsweredError } from "../OtherCopyAnsweredError";
-import { isLibraryModelReady, parseLibraryStarterPicks } from "../LibraryStarterPicks";
-import type { LibraryStarterPicks } from "../LibraryStarterPicks";
+import type { DaemonClient } from "../daemon/DaemonClient";
+import { OtherCopyAnsweredError } from "../chat/OtherCopyAnsweredError";
+import { isLibraryModelReady, parseLibraryStarterPicks } from "../daemon/LibraryStarterPicks";
+import type { LibraryStarterPicks } from "../daemon/LibraryStarterPicks";
 import { ModelDownload, ModelDownloadPhase } from "./ModelDownload";
 import type { ModelDownloadDependencies, ModelDownloadProgress } from "./ModelDownload";
 

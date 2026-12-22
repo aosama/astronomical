@@ -1,5 +1,5 @@
-import type { PendingComposerAttachment } from "../MessageAttachment";
-import type { SessionBridge } from "../SessionBridge";
+import type { PendingComposerAttachment } from "../chat/MessageAttachment";
+import type { SessionBridge } from "../bridge/SessionBridge";
 import { fileNameOfPath, readHandedOverFile } from "./HandedOverFileReader";
 
 /** Where an attached handed-over file lands: the message field's attachments. */

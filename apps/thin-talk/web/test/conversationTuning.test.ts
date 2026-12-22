@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ChatModel } from "../src/ChatModel";
+import { ChatModel } from "../src/models/ChatModel";
 import {
   assembleSystemInstructions,
   DEFAULT_CONVERSATION_TUNING,
@@ -10,10 +10,10 @@ import {
   sanitizeCustomInstructions,
   sanitizeTemperature,
   tuningFromPlain,
-} from "../src/ConversationTuning";
-import { ModelCatalogEntry } from "../src/ModelCatalogEntry";
-import { SessionDocument } from "../src/SessionDocument";
-import { SessionPreferences } from "../src/SessionPreferences";
+} from "../src/chat/ConversationTuning";
+import { ModelCatalogEntry } from "../src/models/ModelCatalogEntry";
+import { SessionDocument } from "../src/chat/SessionDocument";
+import { SessionPreferences } from "../src/chat/SessionPreferences";
 import { waitFor } from "./support/dom";
 import { bootJourney, waitUntilReady } from "./support/journey";
 

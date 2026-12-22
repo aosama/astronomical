@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { HostCommand, MAXIMUM_DRAFT_CHARACTERS, parseHostCommand } from "../src/HostCommand";
-import { HostCommandRouter } from "../src/HostCommandRouter";
-import type { HostCommandHandlers } from "../src/HostCommandRouter";
-import { lastAssistantMessageID } from "../src/HostCommandWiring";
-import { ChatSurfaceState } from "../src/ChatSurfaceState";
-import { WindowChrome } from "../src/WindowChrome";
+import { HostCommand, MAXIMUM_DRAFT_CHARACTERS, parseHostCommand } from "../src/bridge/HostCommand";
+import { HostCommandRouter } from "../src/bridge/HostCommandRouter";
+import type { HostCommandHandlers } from "../src/bridge/HostCommandRouter";
+import { lastAssistantMessageID } from "../src/bridge/HostCommandWiring";
+import { ChatSurfaceState } from "../src/chat/ChatSurfaceState";
+import { WindowChrome } from "../src/boot/WindowChrome";
 import { waitFor } from "./support/dom";
 import { bootJourney, sendUserMessage, waitUntilReady } from "./support/journey";
 

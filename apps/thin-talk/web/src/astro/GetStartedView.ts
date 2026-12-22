@@ -1,5 +1,5 @@
 import { makeButton, makeElement, setSiblingsInert } from "./AstroDom";
-import { OTHER_COPY_RUNNING_NOTICE } from "../OtherCopyAnsweredError";
+import { OTHER_COPY_RUNNING_NOTICE } from "../chat/OtherCopyAnsweredError";
 import type { AstroLibrary } from "./AstroLibrary";
 import { AstroMoment, astroLine } from "./AstroLines";
 import { ChatModelDownloadPanel } from "./ChatModelDownloadPanel";

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ToolStepState, UNKNOWN_TOOL_LABEL } from "../src/ToolStep";
-import { ToolStepTracker } from "../src/ToolStepTracker";
+import { ToolStepState, UNKNOWN_TOOL_LABEL } from "../src/agent/ToolStep";
+import { ToolStepTracker } from "../src/agent/ToolStepTracker";
 
 function tracker(): ToolStepTracker {
   return new ToolStepTracker((toolName) => (toolName === "get_current_time" ? "Current time" : toolName));

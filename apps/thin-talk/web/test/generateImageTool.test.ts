@@ -1,15 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { AppConfig } from "../src/AppConfig";
-import { ChatFailure } from "../src/ChatFailure";
-import { ChatFailureKind } from "../src/ChatFailureKind";
-import { DaemonClient } from "../src/DaemonClient";
-import { GenerateImageTool } from "../src/GenerateImageTool";
-import { PictureModelGuidance } from "../src/PictureModelGuidance";
-import { ImageModelDirectory } from "../src/ImageModelDirectory";
-import { ImageModelSelection } from "../src/ImageModelSelection";
-import { imageMimeType } from "../src/GeneratedImageReview";
-import { SessionBridge } from "../src/SessionBridge";
+import { AppConfig } from "../src/boot/AppConfig";
+import { ChatFailure } from "../src/chat/ChatFailure";
+import { ChatFailureKind } from "../src/chat/ChatFailureKind";
+import { DaemonClient } from "../src/daemon/DaemonClient";
+import { GenerateImageTool } from "../src/agent/GenerateImageTool";
+import { PictureModelGuidance } from "../src/agent/PictureModelGuidance";
+import { ImageModelDirectory } from "../src/models/ImageModelDirectory";
+import { ImageModelSelection } from "../src/models/ImageModelSelection";
+import { imageMimeType } from "../src/agent/GeneratedImageReview";
+import { SessionBridge } from "../src/bridge/SessionBridge";
 import { DAEMON_BASE_URL } from "./support/scriptedChatFetch";
 
 const STORED_IMAGE_NAME = "0f3c2a51-7d7e-4c55-9e1a-2b8d4f6a9c10.png";

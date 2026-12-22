@@ -1,8 +1,8 @@
-import { ChatFailure } from "../ChatFailure";
-import { ChatFailureKind } from "../ChatFailureKind";
-import type { ChatModel } from "../ChatModel";
-import type { ChatStreamRequest } from "../ChatStreamer";
-import type { ToolCatalog } from "../ToolCatalog";
+import { ChatFailure } from "../chat/ChatFailure";
+import { ChatFailureKind } from "../chat/ChatFailureKind";
+import type { ChatModel } from "../models/ChatModel";
+import type { ChatStreamRequest } from "../chat/ChatStreamer";
+import type { ToolCatalog } from "../agent/ToolCatalog";
 import type { ConversationRole, TurnSetup } from "../roles/ConversationRole";
 import { RULES_FOR_USING_TOOLS, introduction } from "../roles/SharedInstructions";
 import type { AstronomicalGuideClient } from "./AstronomicalGuideClient";

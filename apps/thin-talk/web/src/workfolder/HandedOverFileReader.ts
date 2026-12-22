@@ -1,5 +1,5 @@
-import type { SessionBridge } from "../SessionBridge";
-import { MAX_INLINE_ATTACHMENT_CHARACTERS, sliceInlineTextAtLineBoundary } from "../MessageAttachment";
+import type { SessionBridge } from "../bridge/SessionBridge";
+import { MAX_INLINE_ATTACHMENT_CHARACTERS, sliceInlineTextAtLineBoundary } from "../chat/MessageAttachment";
 
 /** The host's `read` returns up to 60 KB per call, so a long document is
  * paged; this bounds how many pages one inline preview may read up front.

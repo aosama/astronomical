@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { SessionBridge } from "../src/SessionBridge";
-import { SessionBridgeTimeoutError } from "../src/SessionBridgeError";
-import { SessionDocument } from "../src/SessionDocument";
+import { SessionBridge } from "../src/bridge/SessionBridge";
+import { SessionBridgeTimeoutError } from "../src/bridge/SessionBridgeError";
+import { SessionDocument } from "../src/chat/SessionDocument";
 
 function harness(): {
   bridge: SessionBridge;

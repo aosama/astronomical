@@ -1,6 +1,6 @@
-import type { ProblemReportClient } from "../ProblemReportClient";
-import type { ReportActions } from "../ProblemReportCard";
-import type { SessionBridge } from "../SessionBridge";
+import type { ProblemReportClient } from "../daemon/ProblemReportClient";
+import type { ReportActions } from "../daemon/ProblemReportCard";
+import type { SessionBridge } from "../bridge/SessionBridge";
 import type { AstroLibrary } from "./AstroLibrary";
 import { AstroHomeView } from "./AstroHomeView";
 import { GROUND_CONTROL_NAME } from "../groundcontrol/GroundControl";
@@ -12,8 +12,8 @@ import type { GlobalInstructionsHost } from "./SettingsInstructions";
 import type { AppearanceSettingsHost } from "./SettingsAppearance";
 import type { VoiceSettingsHost } from "./SettingsVoice";
 import { AstroComposerChrome } from "./AstroComposerChrome";
-import { TranscriptPersona } from "../TranscriptPersona";
-import type { DeskMode } from "../DeskMode";
+import { TranscriptPersona } from "../transcript/TranscriptPersona";
+import type { DeskMode } from "../themes/DeskMode";
 
 /**
  * Astro's place in Thin Talk: loads what Astro remembers, opens the

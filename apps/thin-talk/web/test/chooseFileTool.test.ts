@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { ToolOutput } from "../src/ConversationTool";
-import type { SessionBridge } from "../src/SessionBridge";
+import type { ToolOutput } from "../src/agent/ConversationTool";
+import type { SessionBridge } from "../src/bridge/SessionBridge";
 import { ChooseFileTool } from "../src/workfolder/ChooseFileTool";
 import { ImageDescriber } from "../src/workfolder/ImageDescriber";
 

@@ -1,5 +1,5 @@
-import { SessionBridgeOp } from "../SessionBridgeOp";
-import { SessionBridgeError } from "../SessionBridgeError";
+import { SessionBridgeOp } from "../bridge/SessionBridgeOp";
+import { SessionBridgeError } from "../bridge/SessionBridgeError";
 import {
   commitPreviewVoiceUtterance,
   setPreviewVoiceMuted,

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { installConversationShortcuts } from "../src/ConversationShortcuts";
+import { installConversationShortcuts } from "../src/chat/ConversationShortcuts";
 import { installDom, waitFor } from "./support/dom";
 import { bootJourney, sendUserMessage, waitUntilReady } from "./support/journey";
 
