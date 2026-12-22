@@ -61,5 +61,5 @@ A model the limit holds whole is served by the same engine. Every layer is kept,
 ## Where the rules are tested
 
 - The ledger is plain arithmetic, so whole requests are replayed against it without a model or a GPU in `crates/foundation/memory-policy/src/simulation`. Each real memory incident is one named scenario there, and they run on every commit.
-- Serving under a paging ceiling is compared token for token with serving the whole model in memory by `cargo test-paging-answer-parity`, including a question where one span is failed on purpose and run again.
+- Serving under a paging ceiling is compared token for token with serving the whole model in memory by `cargo contract paging-answer-parity`, including a question where one span is failed on purpose and run again.
 - The journeys under `verification/acceptance/tests/expert_paging/journeys` each assert one outcome a person would notice, on real models.

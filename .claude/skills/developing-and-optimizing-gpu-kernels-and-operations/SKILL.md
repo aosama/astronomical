@@ -163,7 +163,7 @@ Follow the bit-exactness reference rules in `profiling-and-measuring-llm-gpu-per
 - Declare only through `declare_metal_kernel` with the build-script constant. Helpers several crates share go in `crates/engine/model-primitives/src/metal_common/`.
 - Metal reserves type names, so a variable named `half` does not compile.
 - Every kernel ships with:
-  - its exactness contract (for example `cargo test-sorted-expert-tiled-matmul`);
+  - its exactness contract kept as an entry of `verification/contracts.yaml` (for example `cargo contract sorted-expert-tiled-matmul`);
   - a capability probe where serving depends on it;
   - a speed verdict kept as an entry of `verification/measurements.yaml` (for example `cargo measure sorted-expert-tiled-layer-verdict`), so the answer can be checked again in seconds.
 - GPU tests under `crates/` and `apps/` take `#[file_serial]`.
@@ -173,4 +173,4 @@ Follow the bit-exactness reference rules in `profiling-and-measuring-llm-gpu-per
 1. Split the time budget. Name the operation's share and its distance from both ceilings.
 2. Look for an existing fused kernel, or a faster implementation elsewhere (MLX, oMLX, mlx-lm), and read it.
 3. Ask whether the idea removes memory traffic (intermediates, reordering copies) or hand-offs. Those are what moved the needle. Fewer primitives alone did not.
-4. Prove the bits against the right reference, then race and confirm through the served engine following `profiling-and-measuring-llm-gpu-performance` (including a guard model and a `.cargo/config.toml` measurement alias).
+4. Prove the bits against the right reference, then race and confirm through the served engine following `profiling-and-measuring-llm-gpu-performance` (including a guard model and a `verification/measurements.yaml` measurement entry).

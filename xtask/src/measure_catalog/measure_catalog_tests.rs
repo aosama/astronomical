@@ -1,6 +1,7 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use super::measurement_entry::parse_measurement_catalog;
+use super::measurement_entry::{MeasurementEntry, parse_measurement_catalog};
 use super::{load_measurement_catalog, measurement_list};
 
 fn repository_root() -> PathBuf {
@@ -22,6 +23,50 @@ fn rust_sources_under(source_directory: &Path, rust_sources: &mut Vec<(PathBuf, 
             let source_text = std::fs::read_to_string(&entry_path).expect("a readable source");
             rust_sources.push((entry_path, source_text));
         }
+    }
+}
+
+/// Verifies that every catalog entry's filter still matches a test function or
+/// module stem inside its declared workspace package.
+pub(crate) fn assert_catalog_entries_match_existing_tests(
+    repository_root: &Path,
+    entries: &[MeasurementEntry],
+    package_source_directories: &[(&str, &str)],
+) {
+    let mut sources_by_package: BTreeMap<&str, Vec<(PathBuf, String)>> = BTreeMap::new();
+    for &(package_name, relative_directory) in package_source_directories {
+        let package_sources = sources_by_package.entry(package_name).or_default();
+        rust_sources_under(&repository_root.join(relative_directory), package_sources);
+    }
+
+    for entry in entries {
+        let Some(filter) = entry.filter() else {
+            continue;
+        };
+        let package_sources = sources_by_package.get(entry.package()).unwrap_or_else(|| {
+            panic!(
+                "{}: add {}'s tests to this check",
+                entry.name,
+                entry.package()
+            )
+        });
+        let filter_tail = filter
+            .trim_end_matches('$')
+            .rsplit("::")
+            .next()
+            .expect("a filter has a last part");
+        let still_exists = package_sources.iter().any(|(source_path, source_text)| {
+            source_text.contains(filter_tail)
+                || source_path
+                    .file_stem()
+                    .is_some_and(|file_stem| file_stem.to_string_lossy().contains(filter_tail))
+        });
+        assert!(
+            still_exists,
+            "{}: nothing in {} matches the filter {filter}; remove the entry or fix its filter",
+            entry.name,
+            entry.package()
+        );
     }
 }
 
@@ -57,47 +102,15 @@ fn should_report_a_missing_catalog_by_its_path() {
 fn should_point_every_shipped_measurement_at_a_test_that_still_exists() {
     let measurement_entries =
         load_measurement_catalog(&repository_root()).expect("the shipped catalog reads");
-    let mut acceptance_sources = Vec::new();
-    rust_sources_under(
-        &repository_root().join("verification/acceptance/tests"),
-        &mut acceptance_sources,
-    );
-    let mut profiler_sources = Vec::new();
-    rust_sources_under(
-        &repository_root().join("crates/tooling/mlx-performance-profiler/src"),
-        &mut profiler_sources,
-    );
-
-    for measurement_entry in &measurement_entries {
-        let Some(filter) = measurement_entry.filter() else {
-            continue;
-        };
-        let package_sources = match measurement_entry.package() {
-            "astronomical-acceptance" => &acceptance_sources,
-            "mlx-performance-profiler" => &profiler_sources,
-            other_package => panic!(
-                "{}: add {other_package}'s tests to this check",
-                measurement_entry.name
+    assert_catalog_entries_match_existing_tests(
+        &repository_root(),
+        &measurement_entries,
+        &[
+            ("astronomical-acceptance", "verification/acceptance/tests"),
+            (
+                "mlx-performance-profiler",
+                "crates/tooling/mlx-performance-profiler/src",
             ),
-        };
-        // A filter is a test name, a module name, or a path of both that may
-        // end in `$`; its last part must still be a file or appear in one.
-        let filter_tail = filter
-            .trim_end_matches('$')
-            .rsplit("::")
-            .next()
-            .expect("a filter has a last part");
-        let still_exists = package_sources.iter().any(|(source_path, source_text)| {
-            source_text.contains(filter_tail)
-                || source_path
-                    .file_stem()
-                    .is_some_and(|file_stem| file_stem.to_string_lossy().contains(filter_tail))
-        });
-        assert!(
-            still_exists,
-            "{}: nothing in {} matches the filter {filter}; remove the entry or fix its filter",
-            measurement_entry.name,
-            measurement_entry.package()
-        );
-    }
+        ],
+    );
 }

@@ -1,0 +1,381 @@
+# The hardware, installed-model, and exactness contracts `cargo contract NAME`
+# runs, and `cargo contract --list` prints (issue #2963).
+#
+# One entry per contract, stating only what differs from the usual in-process
+# ignored `astronomical-acceptance` `direct-mlx` run. Arguments passed after
+# the contract name go straight to `cargo xtask test-run` (for example
+# `--configuration PATH` or a narrower `--filter`).
+contracts:
+  # Dense models on installed packs (#1985, #2568, #2585, #2681)
+  - name: dense-text-weights
+    description: "Dense text model weight placement and loading contract on installed packs."
+    test: "installed_model_contracts"
+    filter: "dense_text_weights"
+  - name: live-memory-limit-during-reply
+    description: "Verifies greedy reply exactness when the active MLX memory limit moves mid-reply."
+    test: "installed_model_contracts"
+    filter: "should_keep_the_greedy_reply_when_the_limit_moves"
+    release: true
+    case_budget_seconds: 240
+  - name: dense-kept-layer-register-order
+    description: "Verifies kept dense layers in register order produce the reference reply prefix."
+    test: "installed_model_contracts"
+    filter: "should_begin_the_same_reply_with_kept_layers_in_register_order"
+  - name: streaming-fused-expert-combination
+    description: "Verifies streamed expert serving parity with fused expert combination."
+    test: "installed_model_contracts"
+    filter: "with_the_fused_expert_combination"
+    release: true
+  - name: dense-checkpoint-parity
+    description: "Verifies astro_ssd_prompt_cache chunk-path state publication from layer-major prefill."
+    test: "installed_model_contracts"
+    filter: "should_publish_the_chunk_path_astro_ssd_prompt_cache_state_from_a_layer_major_prefill"
+  - name: expert-layer-at-a-time-parity
+    description: "Verifies astro_ssd_prompt_cache chunk-path state publication reading experts one layer at a time."
+    test: "installed_model_contracts"
+    filter: "should_publish_the_chunk_path_astro_ssd_prompt_cache_state_reading_experts_one_layer_at_a_time"
+  - name: dense-prompt-forward-memory
+    description: "Verifies a streamed dense prompt forward stays within the planned memory reserve."
+    test: "installed_model_contracts"
+    filter: "should_keep_a_streamed_prompt_forward_within_the_planned_reserve"
+
+  # Qwen3.8-Flash-Next, Inkling 2, Vision Tower, and ModernBERT
+  - name: flash-next-parity
+    description: "Qwen3.8-Flash-Next greedy token parity against the reference implementation (#2533)."
+    test: "installed_model_contracts"
+    filter: "should_choose_the_reference_greedy_tokens"
+  - name: inkling2-engine
+    description: "Inkling 2 served engine contract on an installed pack (#2775)."
+    test: "installed_model_contracts"
+    filter: "inkling2_engine_serving"
+  - name: inkling2-vision-reference
+    description: "Inkling 2 vision tower reference parity (#2775)."
+    package: "inkling2"
+    lib: true
+    filter: "vision_tower_reference"
+  - name: vision-tower-hub
+    description: "Vision tower journeys against public Hugging Face repositories (requires network)."
+    package: "vision-tower"
+    test: "integration_tests"
+    features: []
+  - name: modernbert-embedding-vectors
+    description: "Verifies ModernBERT reproduces recorded embedding vectors (#2032)."
+    test: "installed_model_contracts"
+    filter: "should_reproduce_the_embedding_vectors_recorded_before_the_trunk_was_restructured"
+
+  # Laya, Kev, and Clef decision models & whole-model training (#2032, #2727)
+  - name: laya-reference-decisions
+    description: "Laya decision scores parity against recorded reference decisions."
+    test: "installed_model_contracts"
+    filter: "laya_reference_decisions"
+  - name: laya-engine-requests
+    description: "Laya served decision engine request contract."
+    test: "installed_model_contracts"
+    filter: "laya_engine_requests"
+  - name: laya-whole-model-training
+    description: "Proves Laya serves shipped scores with zero add-ons and trained scores after whole-model training."
+    test: "installed_model_contracts"
+    filter: "whole_model_training::should_serve_shipped_scores_with_zero_add_ons_and_trained_scores_with_trained_ones_on_laya"
+  - name: kev-whole-model-training
+    description: "Proves Kev serves shipped scores with zero add-ons and trained scores after whole-model training."
+    test: "installed_model_contracts"
+    filter: "whole_model_training::should_serve_shipped_scores_with_zero_add_ons_and_trained_scores_with_trained_ones_on_kev"
+    case_budget_seconds: 900
+  - name: clef-whole-model-training
+    description: "Proves Clef serves shipped scores with zero add-ons and trained scores after whole-model training."
+    test: "installed_model_contracts"
+    filter: "whole_model_training::should_serve_shipped_scores_with_zero_add_ons_and_trained_scores_with_trained_ones_on_clef"
+  - name: kev-whole-model-positive-control
+    description: "Positive control proving Kev whole-model training learns a rule the final layers alone cannot."
+    test: "installed_model_contracts"
+    filter: "whole_model_positive_control::should_learn_a_code_the_final_layers_cannot_on_kev"
+    case_budget_seconds: 900
+  - name: clef-whole-model-positive-control
+    description: "Positive control proving Clef whole-model training learns a rule the final layers alone cannot."
+    test: "installed_model_contracts"
+    filter: "whole_model_positive_control::should_learn_a_code_the_final_layers_cannot_on_clef"
+    case_budget_seconds: 3600
+  - name: laya-whole-model-positive-control
+    description: "Positive control proving Laya whole-model training learns a rule the final layers alone cannot."
+    test: "installed_model_contracts"
+    filter: "whole_model_positive_control::should_learn_a_code_the_final_layers_cannot_on_laya"
+    case_budget_seconds: 1800
+  - name: laya-whole-model-positive-control-balanced
+    description: "Balanced positive control for Laya whole-model training across passages."
+    test: "installed_model_contracts"
+    filter: "whole_model_positive_control::should_learn_a_balanced_code_from_another_passage_on_laya"
+    case_budget_seconds: 1800
+  - name: laya-whole-model-gradient
+    description: "Verifies finite-difference gradient exactness across every Laya array."
+    test: "installed_model_contracts"
+    filter: "whole_model_gradient::should_give_every_laya_array_the_gradient_of_its_loss"
+    case_budget_seconds: 900
+  - name: laya-whole-model-check-set-training
+    description: "Trains Laya end to end on labelled lines with the command check set."
+    test: "installed_model_contracts"
+    filter: "whole_model_check_set_training::should_train_laya_as_a_whole_on_labelled_lines_with_the_commands_check_set"
+    release: true
+    case_budget_seconds: 1800
+  - name: kev-whole-model-training-speed
+    description: "Kev whole-model training step timing contract on an installed checkpoint."
+    test: "installed_model_contracts"
+    filter: "whole_model_training_speed::should_measure_kev_whole_model_training_speed"
+  - name: clef-whole-model-training-speed
+    description: "Clef whole-model training step timing contract on an installed checkpoint."
+    test: "installed_model_contracts"
+    filter: "whole_model_training_speed::should_measure_clef_whole_model_training_speed"
+  - name: laya-whole-model-training-speed
+    description: "Laya whole-model training step timing contract on an installed checkpoint."
+    test: "installed_model_contracts"
+    filter: "whole_model_training_speed::should_measure_laya_whole_model_training_speed"
+  - name: clef-whole-model-pass-memory
+    description: "Clef whole-model forward/backward pass memory by sequence length."
+    test: "installed_model_contracts"
+    filter: "whole_model_pass_memory::should_measure_clef_whole_model_pass_memory_by_text_length"
+  - name: kev-whole-model-pass-memory
+    description: "Kev whole-model forward/backward pass memory by sequence length."
+    test: "installed_model_contracts"
+    filter: "whole_model_pass_memory::should_measure_kev_whole_model_pass_memory_by_text_length"
+  - name: kev-whole-model-layer-recomputation
+    description: "Verifies Kev layer-recomputation matches full-tape weights in lower memory."
+    test: "installed_model_contracts"
+    filter: "whole_model_layer_recomputation::should_train_a_text_over_the_pass_budget_to_the_same_weights_in_less_memory_on_kev"
+  - name: clef-whole-model-layer-recomputation
+    description: "Verifies Clef layer-recomputation matches full-tape weights in lower memory."
+    test: "installed_model_contracts"
+    filter: "whole_model_layer_recomputation::should_train_a_text_over_the_pass_budget_to_the_same_weights_in_less_memory_on_clef"
+  - name: qwen-decision-readout
+    description: "Qwen3.5 decision backbone hidden-state readout contract."
+    test: "installed_model_contracts"
+    filter: "qwen_decision_readout"
+  - name: kev-engine-requests
+    description: "Kev served decision engine request contract."
+    test: "installed_model_contracts"
+    filter: "kev_engine_requests"
+  - name: kev-reference-decisions
+    description: "Kev decision scores parity against recorded reference decisions."
+    test: "installed_model_contracts"
+    filter: "kev_reference_decisions"
+  - name: clef-reference-decisions
+    description: "Clef decision scores parity against recorded reference decisions."
+    test: "installed_model_contracts"
+    filter: "clef_reference_decisions"
+
+  # Speech synthesis on installed packs
+  - name: kokoro-speech
+    description: "Kokoro text-to-speech synthesis contract on an installed pack."
+    test: "installed_model_contracts"
+    filter: "kokoro_speech"
+  - name: kokoro-reference-speech
+    description: "Kokoro synthesized waveform parity against recorded reference audio."
+    test: "installed_model_contracts"
+    filter: "kokoro_reference_speech"
+  - name: phonon-speech
+    description: "Phonon text-to-speech synthesis contract on an installed pack."
+    test: "installed_model_contracts"
+    filter: "phonon_speech"
+
+  # Quantization parity and MoE sweeps
+  - name: quantization-parity
+    description: "Byte-for-byte and KL parity against Python mlx-optiq reference conversions."
+    test: "quantization"
+    filter: "python_parity"
+    release: true
+    case_budget_seconds: 900
+  - name: quantization-mixture-of-experts
+    description: "Mixture-of-experts sensitivity sweep and router/expert restoration contract."
+    test: "quantization"
+    filter: "mixture_of_experts_sweep"
+    release: true
+    case_budget_seconds: 900
+
+  # astro_ssd_prompt_cache, speculative decoding, and custom Metal kernel exactness
+  - name: astro-ssd-prompt-cache-4096-chunk
+    description: "Verifies astro_ssd_prompt_cache block persistence and restore at a 4,096-token prefill chunk."
+    test: "engine_astro_ssd_prompt_cache"
+    filter: "blocks_at_a_4096_token_prefill_chunk"
+    release: true
+    case_budget_seconds: 180
+  - name: drafted-rewind
+    description: "Speculative decoding state rewind exactness contract."
+    test: "direct_mlx"
+    filter: "drafted_rewind"
+    release: true
+  - name: streaming-draft-tree-verification
+    description: "Streamed draft-tree verification exactness on the small MoE model."
+    test: "direct_mlx"
+    filter: "small_model_s_streamed"
+    release: true
+  - name: configured-streaming-draft-tree-verification
+    description: "Streamed draft-tree verification exactness on a configured MoE model."
+    test: "direct_mlx"
+    filter: "configured_model_s_streamed"
+    release: true
+  - name: dflash-drafter-context-slab
+    description: "DFlash drafter context-slab growth and reuse contract."
+    test: "direct_mlx"
+    filter: "dflash_drafter_context_slab"
+    release: true
+  - name: dflash-drafter-load-memory
+    description: "DFlash drafter load-time MLX memory accounting contract."
+    test: "installed_model_contracts"
+    filter: "dflash_drafter_load_memory"
+    release: true
+  - name: dflash-drafter-reference
+    description: "DFlash drafter logit and tree proposal parity against reference."
+    test: "direct_mlx"
+    filter: "dflash_drafter_reference"
+    release: true
+  - name: fused-lane-mixing
+    description: "Fused lane-mixing Metal kernel bit-exactness contract against MLX."
+    test: "direct_mlx"
+    filter: "fused_lane_mixing"
+    release: true
+  - name: row-batched-matmul
+    description: "Row-batched quantized matmul Metal kernel exactness contract against MLX."
+    test: "direct_mlx"
+    filter: "row_batched_matmul"
+    release: true
+  - name: register-ordered-matmul
+    description: "Register-ordered quantized matmul Metal kernel exactness contract against MLX."
+    test: "direct_mlx"
+    filter: "register_ordered_matmul"
+    release: true
+  - name: sorted-expert-tiled-matmul
+    description: "Sorted-expert tiled gate/up/SwiGLU and down matmul exactness contract against MLX."
+    test: "direct_mlx"
+    filter: "sorted_expert_tiled_matmul"
+    release: true
+    case_budget_seconds: 240
+
+  # Expert streaming, Atlas pages, and paging parity
+  - name: atlas-model-pages
+    description: "Verifies identical expert tensors load from an Expert Atlas and its stock safetensors source."
+    test: "direct_mlx"
+    filter: "should_load_identical_expert_tensors_from_an_atlas_and_its_stock_source"
+    release: true
+  - name: direct-expert-read-parity
+    description: "Verifies identical greedy replies whether streamed experts are read into tables or copied."
+    test: "installed_model_contracts"
+    filter: "should_write_the_same_reply_whether_experts_are_read_into_tables_or_copied"
+    release: true
+  - name: dense-mtp-reply
+    description: "Verifies plain greedy reply parity when a dense multi-token-prediction head drafts."
+    test: "installed_model_contracts"
+    filter: "should_write_the_plain_greedy_reply_when_a_dense_head_drafts"
+    release: true
+    case_budget_seconds: 300
+  - name: hosted-drafter-reply
+    description: "Verifies hosted drafter greedy reply prefix matches plain one-token decoding."
+    test: "installed_model_contracts"
+    filter: "drafted_greedy_reply_as_the_plain_reply_begins"
+    release: true
+  - name: paging-answer-parity
+    description: "Compares serving under an expert-paging ceiling token for token against holding the whole model."
+    test: "installed_model_contracts"
+    filter: "should_give_the_whole_model_answer"
+    release: true
+  - name: refused-reply-page-redo
+    description: "Verifies clean recovery and exact reply continuation when a reply expert page is refused room."
+    test: "installed_model_contracts"
+    filter: "reply_page_is_refused_room"
+    release: true
+  - name: in-graph-drafted-blocks
+    description: "Verifies drafted verification blocks when expert routes are looked up inside the MLX graph."
+    test: "installed_model_contracts"
+    filter: "drafted_blocks_are_looked_up_in_the_graph"
+    release: true
+  - name: in-graph-route-lookup
+    description: "Verifies identical replies between host route lookups and in-graph route lookups."
+    test: "installed_model_contracts"
+    filter: "whichever_way_routes_are_looked_up"
+    release: true
+
+  # Served REST journeys (FLUX.2 Klein, Prism-Hadamard, Ternary Bonsai 2, prefill recovery, launch)
+  - name: flux2-klein-rest
+    description: "FLUX.2 Klein real-model REST image generation journey."
+    test: "chat_serving"
+    features: ["serving-acceptance"]
+    filter: "flux2_klein_rest"
+    builds_workspace_binaries: true
+  - name: prism-hadamard-serving
+    description: "Greedy and sampled chat completions served from a folded Prism-Hadamard pack."
+    test: "chat_serving"
+    features: ["serving-acceptance"]
+    filter: "should_serve_greedy_and_sampled_chat_completions_from_the_folded_pack"
+    builds_workspace_binaries: true
+  - name: bonsai-2-9b-text
+    description: "Greedy text chat completion journey on Ternary Bonsai 2 9B (#2763)."
+    test: "chat_serving"
+    features: ["serving-acceptance"]
+    filter: "should_write_a_greedy_text_reply_from_the_bonsai_2_9b"
+    release: true
+    case_budget_seconds: 1000
+    builds_workspace_binaries: true
+  - name: bonsai-2-9b-picture
+    description: "Multimodal picture chat completion journey on Ternary Bonsai 2 9B (#2763)."
+    test: "chat_serving"
+    features: ["serving-acceptance"]
+    filter: "should_answer_a_picture_from_the_bonsai_2_9b"
+    release: true
+    case_budget_seconds: 1000
+    builds_workspace_binaries: true
+  - name: bonsai-2-4b-text
+    description: "Greedy text chat completion journey on Ternary Bonsai 2 4B (#2763)."
+    test: "chat_serving"
+    features: ["serving-acceptance"]
+    filter: "should_write_a_greedy_text_reply_from_the_bonsai_2_4b"
+    release: true
+    case_budget_seconds: 1000
+    builds_workspace_binaries: true
+  - name: bonsai-2-4b-picture
+    description: "Multimodal picture chat completion journey on Ternary Bonsai 2 4B (#2763)."
+    test: "chat_serving"
+    features: ["serving-acceptance"]
+    filter: "should_answer_a_picture_from_the_bonsai_2_4b"
+    release: true
+    case_budget_seconds: 1000
+    builds_workspace_binaries: true
+  - name: bonsai-2-2b-text
+    description: "Greedy text chat completion journey on Ternary Bonsai 2 2B (#2763)."
+    test: "chat_serving"
+    features: ["serving-acceptance"]
+    filter: "should_write_a_greedy_text_reply_from_the_bonsai_2_2b"
+    release: true
+    case_budget_seconds: 1000
+    builds_workspace_binaries: true
+  - name: bonsai-2-2b-picture
+    description: "Multimodal picture chat completion journey on Ternary Bonsai 2 2B (#2763)."
+    test: "chat_serving"
+    features: ["serving-acceptance"]
+    filter: "should_answer_a_picture_from_the_bonsai_2_2b"
+    release: true
+    case_budget_seconds: 1000
+    builds_workspace_binaries: true
+  - name: prefill-memory-recovery
+    description: "Prefill memory recovery REST journey on the largest sparse MoE model (#1729, #2217)."
+    test: "expert_paging"
+    features: ["direct-mlx", "serving-acceptance", "expert-paging"]
+    filter: "prefill_memory_recovery_rest_journey"
+    release: true
+    builds_workspace_binaries: true
+  - name: claude-code-launch
+    description: "End-to-end `astronomical launch claude` turn against a local model (#891)."
+    test: "chat_serving"
+    features: ["serving-acceptance"]
+    filter: "should_complete_a_claude_code_turn_on_the_local_model_through_the_launch_verb"
+    release: true
+    builds_workspace_binaries: true
+
+  # JANGTQ2 and Neural Engine real-model contracts
+  - name: jangtq2-plan
+    description: "JANGTQ2 quantized expert layer plan contract on an installed checkpoint."
+    package: "qwen35"
+    lib: true
+    filter: "quantized_expert_layer_plan"
+    builds_workspace_binaries: true
+  - name: neural-engine-real-model
+    description: "Compares real dense model prefill with and without Neural Engine acceleration (#161)."
+    test: "installed_model_contracts"
+    filter: "should_compare_real_dense_prefill_with_and_without_the_neural_engine"
+    release: true
