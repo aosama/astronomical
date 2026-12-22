@@ -8,11 +8,12 @@ use std::path::PathBuf;
 
 use ipc_protocol::WorkerAutoregressiveModelConfiguration;
 
+#[cfg(any(feature = "family-inkling2", feature = "family-bonsai-ane"))]
+use crate::boxed_chat_engine;
 use crate::chat_generation_processor::ChatGenerationProcessor;
-use crate::{
-    ChatFamilySettings, EnginePlacement, ModelFamilyInferenceEngine, Qwen3_5ChatStartup,
-    Qwen3_5ModelStartupError, boxed_chat_engine, initialize_qwen3_5_model,
-};
+use crate::{ChatFamilySettings, EnginePlacement, ModelFamilyInferenceEngine};
+#[cfg(feature = "family-qwen35")]
+use crate::{Qwen3_5ChatStartup, Qwen3_5ModelStartupError, initialize_qwen3_5_model};
 
 /// A chat family's unloaded runtime: its processor, its engine, and the
 /// startup placement, which says whether the MLX memory limit holds the
@@ -40,8 +41,10 @@ pub trait ChatFamilyConstruction {
 }
 
 /// The Qwen 3.5 chat family. Prism Hadamard packs use this same startup.
+#[cfg(feature = "family-qwen35")]
 pub struct Qwen3_5ChatFamily;
 
+#[cfg(feature = "family-qwen35")]
 impl ChatFamilyConstruction for Qwen3_5ChatFamily {
     const INITIALIZATION_TASK_FAILURE: &'static str = "Qwen3.5 initialization task failed";
 
@@ -60,6 +63,7 @@ impl ChatFamilyConstruction for Qwen3_5ChatFamily {
     }
 }
 
+#[cfg(feature = "family-qwen35")]
 fn chat_runtime_parts(startup: Qwen3_5ChatStartup) -> ChatRuntimeParts {
     ChatRuntimeParts {
         generation_processor: ChatGenerationProcessor::Qwen3_5(Box::new(
@@ -71,6 +75,7 @@ fn chat_runtime_parts(startup: Qwen3_5ChatStartup) -> ChatRuntimeParts {
 }
 
 /// The reason the worker reports. It names no local path.
+#[cfg(feature = "family-qwen35")]
 fn public_failure_reason(startup_error: Qwen3_5ModelStartupError) -> String {
     startup_error.public_model_load_failure_reason()
 }
@@ -78,8 +83,10 @@ fn public_failure_reason(startup_error: Qwen3_5ModelStartupError) -> String {
 /// The Inkling 2 chat family: a looped sparse model served by its own
 /// engine through the same generation loop. Every weight is kept in
 /// memory, so the family loads only under a limit that holds the model.
+#[cfg(feature = "family-inkling2")]
 pub struct Inkling2ChatFamily;
 
+#[cfg(feature = "family-inkling2")]
 impl ChatFamilyConstruction for Inkling2ChatFamily {
     const INITIALIZATION_TASK_FAILURE: &'static str = "Inkling 2 initialization task failed";
 
@@ -125,6 +132,7 @@ impl ChatFamilyConstruction for Inkling2ChatFamily {
     }
 }
 
+#[cfg(feature = "family-inkling2")]
 fn inkling2_runtime_parts(startup: ::inkling2::Inkling2ChatStartup) -> ChatRuntimeParts {
     ChatRuntimeParts {
         generation_processor: ChatGenerationProcessor::Inkling2(Box::new(
@@ -138,14 +146,17 @@ fn inkling2_runtime_parts(startup: ::inkling2::Inkling2ChatStartup) -> ChatRunti
 }
 
 /// The reason the worker reports. The startup error names no local path.
+#[cfg(feature = "family-inkling2")]
 fn inkling2_failure_reason(startup_error: ::inkling2::Inkling2StartupError) -> String {
     startup_error.to_string()
 }
 
 /// Pure Apple Neural Engine Ternary-Bonsai chat family: runs completely on
 /// pre-compiled Core ML multifunction `MLState` programs without using MLX or GPU.
+#[cfg(feature = "family-bonsai-ane")]
 pub struct BonsaiAneChatFamily;
 
+#[cfg(feature = "family-bonsai-ane")]
 impl ChatFamilyConstruction for BonsaiAneChatFamily {
     const INITIALIZATION_TASK_FAILURE: &'static str = "Bonsai ANE initialization task failed";
 
@@ -191,6 +202,7 @@ impl ChatFamilyConstruction for BonsaiAneChatFamily {
     }
 }
 
+#[cfg(feature = "family-bonsai-ane")]
 fn bonsai_ane_runtime_parts(startup: ::bonsai_ane::BonsaiAneChatStartup) -> ChatRuntimeParts {
     ChatRuntimeParts {
         generation_processor: ChatGenerationProcessor::BonsaiAne(Box::new(
@@ -201,6 +213,7 @@ fn bonsai_ane_runtime_parts(startup: ::bonsai_ane::BonsaiAneChatStartup) -> Chat
     }
 }
 
+#[cfg(feature = "family-bonsai-ane")]
 fn bonsai_ane_failure_reason(startup_error: ::bonsai_ane::BonsaiAneStartupError) -> String {
     startup_error.to_string()
 }

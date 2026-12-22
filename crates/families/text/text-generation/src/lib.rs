@@ -16,6 +16,7 @@
 #[cfg(feature = "direct-mlx")]
 pub mod astro_ssd_prompt_cache_capture;
 pub mod astro_ssd_prompt_cache_visual_identity;
+pub mod chat_family_contract;
 pub mod decoder_state;
 #[cfg(feature = "direct-mlx")]
 pub mod engine_errors;
@@ -40,6 +41,7 @@ use engine_core::*;
 #[allow(unused_imports)]
 use model_primitives::*;
 
+pub use chat_family_contract::{ChatFamilySettings, ModelFamilyInferenceEngine, boxed_chat_engine};
 #[cfg(feature = "direct-mlx")]
 pub use decoder_state::{
     AstroSsdPromptCacheBoundaryCheckpoint, AstroSsdPromptCacheBoundaryCheckpointCollector,

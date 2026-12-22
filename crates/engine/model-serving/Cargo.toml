@@ -18,8 +18,56 @@ direct-mlx-lane-feature = "direct-mlx"
 workspace = true
 
 [features]
-default = []
-direct-mlx = ["decision-models/direct-mlx", "qwen35/direct-mlx", "inkling2/direct-mlx", "artifact-validation/direct-mlx", "engine-core/direct-mlx", "image-generation/direct-mlx", "flux2-klein/direct-mlx", "qwen-image-21/direct-mlx", "model-primitives/direct-mlx", "speech/direct-mlx", "kokoro/direct-mlx", "phonon/direct-mlx", "whisper/direct-mlx", "laya/direct-mlx", "kev/direct-mlx", "clef/direct-mlx", "modernbert/direct-mlx", "dep:runtime-integration"]
+# Shipped builds enable every model family by default. Contributors working on
+# one family can build and test it in isolation with
+# `--no-default-features --features direct-mlx,family-<name>` (issue #2994).
+default = [
+    "family-qwen35",
+    "family-bonsai-ane",
+    "family-inkling2",
+    "family-flux2-klein",
+    "family-qwen-image-21",
+    "family-kokoro",
+    "family-phonon",
+    "family-whisper",
+    "family-laya",
+    "family-kev",
+    "family-clef",
+    "family-modernbert",
+]
+family-qwen35 = ["dep:qwen35"]
+family-bonsai-ane = ["dep:bonsai-ane"]
+family-inkling2 = ["dep:inkling2"]
+family-flux2-klein = ["dep:flux2-klein"]
+family-qwen-image-21 = ["dep:qwen-image-21"]
+family-kokoro = ["dep:kokoro"]
+family-phonon = ["dep:phonon"]
+family-whisper = ["dep:whisper"]
+family-laya = ["dep:laya"]
+family-kev = ["dep:kev"]
+family-clef = ["dep:clef"]
+family-modernbert = ["dep:modernbert"]
+direct-mlx = [
+    "text-generation/direct-mlx",
+    "decision-models/direct-mlx",
+    "qwen35?/direct-mlx",
+    "inkling2?/direct-mlx",
+    "artifact-validation/direct-mlx",
+    "engine-core/direct-mlx",
+    "image-generation/direct-mlx",
+    "flux2-klein?/direct-mlx",
+    "qwen-image-21?/direct-mlx",
+    "model-primitives/direct-mlx",
+    "speech/direct-mlx",
+    "kokoro?/direct-mlx",
+    "phonon?/direct-mlx",
+    "whisper?/direct-mlx",
+    "laya?/direct-mlx",
+    "kev?/direct-mlx",
+    "clef?/direct-mlx",
+    "modernbert?/direct-mlx",
+    "dep:runtime-integration",
+]
 # The decision models' gradient check, for the acceptance journeys only.
 gradient-check = ["direct-mlx", "decision-models/gradient-check"]
 
@@ -32,28 +80,28 @@ artifact-validation = { path = "../../foundation/artifact-validation" }
 # The engine contract, MLX memory and the astro_decoder_state_cache, below the
 # families.
 engine-core = { path = "../engine-core" }
-# The Qwen 3.5 family, which the decision models score on and the worker
-# serves.
-qwen35 = { path = "../../families/text/qwen35" }
-bonsai-ane = { path = "../../families/text/bonsai-ane" }
-inkling2 = { path = "../../families/text/inkling2" }
-# The decision and embedding seams, and the decision families.
+# The text generation shell and its optional text families.
+text-generation = { path = "../../families/text/text-generation" }
+qwen35 = { path = "../../families/text/qwen35", optional = true }
+bonsai-ane = { path = "../../families/text/bonsai-ane", optional = true }
+inkling2 = { path = "../../families/text/inkling2", optional = true }
+# The decision and embedding seams, and the optional decision families.
 decision-models = { path = "../../families/decision/decision-models" }
-laya = { path = "../../families/decision/laya" }
-kev = { path = "../../families/decision/kev" }
-clef = { path = "../../families/decision/clef" }
-modernbert = { path = "../../families/decision/modernbert" }
+laya = { path = "../../families/decision/laya", optional = true }
+kev = { path = "../../families/decision/kev", optional = true }
+clef = { path = "../../families/decision/clef", optional = true }
+modernbert = { path = "../../families/decision/modernbert", optional = true }
 # The image generation families and their worker seam.
 image-generation = { path = "../../families/image/image-generation" }
-flux2-klein = { path = "../../families/image/flux2-klein" }
-qwen-image-21 = { path = "../../families/image/qwen-image-21" }
+flux2-klein = { path = "../../families/image/flux2-klein", optional = true }
+qwen-image-21 = { path = "../../families/image/qwen-image-21", optional = true }
 # The model primitives every family shares.
 model-primitives = { path = "../model-primitives" }
-# The text-to-speech and speech-recognition worker seams, and their families.
+# The text-to-speech and speech-recognition worker seams, and their optional families.
 speech = { path = "../../families/speech/speech" }
-kokoro = { path = "../../families/speech/kokoro" }
-phonon = { path = "../../families/speech/phonon" }
-whisper = { path = "../../families/speech/whisper" }
+kokoro = { path = "../../families/speech/kokoro", optional = true }
+phonon = { path = "../../families/speech/phonon", optional = true }
+whisper = { path = "../../families/speech/whisper", optional = true }
 config = { path = "../../foundation/config" }
 # The decision-model contract the worker passes to and from the decision
 # engines.
