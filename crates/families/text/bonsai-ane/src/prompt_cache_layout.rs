@@ -2,7 +2,6 @@
 //! and visual causal-input identity planning for pure Apple Neural Engine
 //! `bonsai-ane` bundles (prefill stop planning is delegated to `chat-protocol`).
 
-use bonsai_ane_discovery::{BonsaiAneLayerKind, BonsaiAneManifest};
 pub(crate) use chat_protocol::{
     count_image_pad_tokens, next_prefill_stop_position, plan_prefill_stop_positions,
 };
@@ -11,6 +10,7 @@ use engine_core::{
     AstroDecoderStateCacheTensorDtype, AstroDecoderStateCacheTensorLayout,
     AstroSsdPromptCacheBlockCausalInput, InferenceEngineError,
 };
+use model_discovery::families::bonsai_ane::{BonsaiAneLayerKind, BonsaiAneManifest};
 use neural_engine::decoder_run::stateful_decoder_stack::StatefulDecoderStack;
 use neural_engine::documents::decoder_layer::feature_names::layer_feature_name;
 use neural_engine::documents::decoder_layer::stateful_decoder::{

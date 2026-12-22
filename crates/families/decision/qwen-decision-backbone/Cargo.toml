@@ -9,6 +9,7 @@ rust-version.workspace = true
 version.workspace = true
 
 [package.metadata.astronomical]
+family-role = "support"
 test-lanes = ["integration", "integration-and-rest", "nextest", "direct-mlx"]
 direct-mlx-lane-feature = "direct-mlx"
 

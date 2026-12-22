@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use bonsai_ane_discovery::BonsaiAneLayerKind;
+use model_discovery::families::bonsai_ane::BonsaiAneLayerKind;
 use neural_engine::documents::decoder_layer::stateful_decoder::{
     DecoderLayerKind, MAX_ANE_FUNCTION_STATE_COUNT, stateful_chunk_state_count,
 };

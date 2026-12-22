@@ -2,9 +2,11 @@
 mod macos_session_round_trip {
     use std::path::Path;
 
-    use bonsai_ane_discovery::{BonsaiAneChunkEntry, BonsaiAneLayerKind, BonsaiAneManifest};
     use engine_core::{AstroSsdPromptCacheBlockCausalInput, AstroSsdPromptCacheDiskStoreConfig};
     use ipc_protocol::{RequestId, WorkerEvent};
+    use model_discovery::families::bonsai_ane::{
+        BonsaiAneChunkEntry, BonsaiAneLayerKind, BonsaiAneManifest,
+    };
     use neural_engine::core_ml::{CoreMlComputeUnits, CoreMlGraphProgram, compile_model_to};
     use neural_engine::decoder_run::packed_ternary_lexicon::{
         PackedTernaryLexicon, PackedTernaryLexiconShape,

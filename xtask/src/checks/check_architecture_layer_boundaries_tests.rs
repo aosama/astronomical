@@ -1,7 +1,9 @@
 use crate::check_architecture_layer_boundaries::{
     CONTRACTS_WITHOUT_FOUNDATION_RULE, ENGINE_WITHOUT_SERVING_RULE, FAMILY_WITHOUT_TOOLING_RULE,
+    FOUNDATION_WITHOUT_ENGINE_RULE, FOUNDATION_WITHOUT_FAMILIES_RULE,
     FOUNDATION_WITHOUT_HARDWARE_RULE, FOUNDATION_WITHOUT_MLX_FORK_RULE,
-    FOUNDATION_WITHOUT_MLX_RULE, layer_boundary_violations,
+    FOUNDATION_WITHOUT_MLX_RULE, FOUNDATION_WITHOUT_SERVING_RULE, FOUNDATION_WITHOUT_TOOLING_RULE,
+    layer_boundary_violations,
 };
 use crate::check_architecture_test_support::{metadata_document_for, with_dependencies};
 
@@ -124,6 +126,30 @@ fn should_detect_engine_reaching_serving_and_family_reaching_tooling() {
         tooling_violations[0].dependency_chain,
         vec!["relay-helper", "quantization"]
     );
+}
+
+#[test]
+fn should_detect_foundation_reaching_engine_families_serving_or_tooling() {
+    for (forbidden_target, expected_rule) in [
+        ("engine-core", FOUNDATION_WITHOUT_ENGINE_RULE),
+        ("qwen35", FOUNDATION_WITHOUT_FAMILIES_RULE),
+        ("model-serving", FOUNDATION_WITHOUT_SERVING_RULE),
+        ("quantization", FOUNDATION_WITHOUT_TOOLING_RULE),
+    ] {
+        let packages = with_dependencies(
+            clean_layered_packages(),
+            "memory-policy",
+            vec!["rest-contract", forbidden_target],
+        );
+        let violations = layer_boundary_violations(&metadata_document_for(&packages)).unwrap();
+        assert!(
+            violations
+                .iter()
+                .any(|violation| violation.rule_name == expected_rule
+                    && violation.dependency_chain == vec!["memory-policy", forbidden_target]),
+            "expected `{expected_rule}` for memory-policy -> {forbidden_target}, got {violations:?}"
+        );
+    }
 }
 
 #[test]

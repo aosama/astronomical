@@ -1,0 +1,299 @@
+//! Family-owned shallow discovery rules for executable Qwen3.5 and Qwen4 artifacts.
+
+use std::collections::HashSet;
+use std::fs;
+use std::path::Path;
+
+use crate::{ModelFamily, ReasoningEffort};
+
+/// Formal reasoning-effort levels post-trained into Qwen4 MoE (`qwen4_moe`)
+/// checkpoints (`encoding_qwen4.py`), ordered ascending for UI/TUI cycling.
+pub const QWEN4_MOE_REASONING_EFFORTS: [ReasoningEffort; 4] = [
+    ReasoningEffort::Off,
+    ReasoningEffort::Low,
+    ReasoningEffort::High,
+    ReasoningEffort::Xhigh,
+];
+
+/// Native default reasoning effort for Qwen4 MoE checkpoints when a request
+/// omits `reasoning_effort`.
+pub const QWEN4_MOE_DEFAULT_REASONING_EFFORT: ReasoningEffort = ReasoningEffort::High;
+
+/// Lowest context window disk discovery and download preflight accept: one token for the prompt
+/// and one for the completion. Anything smaller cannot serve a single user turn.
+pub const MINIMUM_SERVABLE_CONTEXT_WINDOW_TOKENS: u64 = 2;
+
+/// Family-derived metadata returned to neutral discovery orchestration.
+pub(super) struct Qwen3_5DiscoveredModelMetadata {
+    pub context_window: u32,
+    pub max_input_tokens: u32,
+    pub max_output_tokens: u32,
+    pub has_vision: bool,
+    pub supports_reasoning: bool,
+    pub supports_tool_calls: bool,
+    pub reasoning_efforts: Vec<ReasoningEffort>,
+    pub default_reasoning_effort: Option<ReasoningEffort>,
+    pub model_size_bytes: u64,
+}
+
+/// Recognizes every Qwen model type served by the existing runtime.
+/// Qwen3.8-Flash-Next (`qwen4_exp`) and Qwen4-MoE (`qwen4_moe`) extend the
+/// Qwen 3.5 stack with hyper-connection lane mixing, sparse attention, and
+/// n-gram lookup, and are served as one Qwen4 generation of this family (#2918).
+pub fn recognizes_model_type(model_type: Option<&str>) -> bool {
+    matches!(
+        model_type,
+        Some("qwen3_5")
+            | Some("qwen3_5_moe")
+            | Some("qwen3_5_moe_vision")
+            | Some(QWEN4_EXP_MODEL_TYPE)
+            | Some(QWEN4_MOE_MODEL_TYPE)
+    )
+}
+
+/// The `model_type` of Qwen3.8-Flash-Next.
+pub const QWEN4_EXP_MODEL_TYPE: &str = "qwen4_exp";
+/// The `model_type` of Qwen4 MoE checkpoints (such as Qwen4-35B-A3B).
+pub const QWEN4_MOE_MODEL_TYPE: &str = "qwen4_moe";
+
+/// Returns whether `config.json` declares a Qwen4 MoE checkpoint (`qwen4_moe`)
+/// either at the top level or under `text_config`.
+#[must_use]
+pub fn is_qwen4_moe_config(config_value: &serde_json::Value) -> bool {
+    let root_model_type = config_value
+        .get("model_type")
+        .and_then(serde_json::Value::as_str);
+    let text_model_type = config_value
+        .get("text_config")
+        .and_then(|text_config| text_config.get("model_type"))
+        .and_then(serde_json::Value::as_str);
+    root_model_type == Some(QWEN4_MOE_MODEL_TYPE) || text_model_type == Some(QWEN4_MOE_MODEL_TYPE)
+}
+
+/// Returns the native reasoning-effort levels and default for `config_value`.
+///
+/// Only `qwen4_moe` checkpoints use `encoding_qwen4.py` with formal trained
+/// effort levels (`off`, `low`, `high`, `xhigh`, default `high`). `qwen4_exp`
+/// and `qwen3_5` checkpoints run under binary thinking and advertise none.
+fn native_reasoning_efforts(
+    config_value: &serde_json::Value,
+) -> (Vec<ReasoningEffort>, Option<ReasoningEffort>) {
+    if is_qwen4_moe_config(config_value) {
+        (
+            QWEN4_MOE_REASONING_EFFORTS.to_vec(),
+            Some(QWEN4_MOE_DEFAULT_REASONING_EFFORT),
+        )
+    } else {
+        (Vec::new(), None)
+    }
+}
+
+/// Whether the folder's image input is served. Both Qwen3.5 and Qwen4 checkpoints
+/// share the same vision tower architecture and serve image requests (#2918).
+#[must_use]
+pub fn serves_vision(has_vision_tower: bool, _config_value: &serde_json::Value) -> bool {
+    has_vision_tower
+}
+
+/// Validates shallow Qwen completeness and derives public discovery metadata.
+pub(super) fn discover_model_metadata(
+    model_directory: &Path,
+    config_value: &serde_json::Value,
+) -> Option<Qwen3_5DiscoveredModelMetadata> {
+    // An Expert Atlas model declares itself with its manifest and carries no
+    // shard index; it discovers through its manifest and resident bundle.
+    // The manifest's format is checked, not just its file name: a stock
+    // checkpoint may ship an unrelated `manifest.json`.
+    if expert_atlas::declares_atlas_manifest(model_directory) {
+        return discover_atlas_model_metadata(model_directory, config_value);
+    }
+    if !model_directory
+        .join("model.safetensors.index.json")
+        .is_file()
+        || !has_qwen_tokenizer_files(model_directory)
+    {
+        return None;
+    }
+
+    let index_path = model_directory.join("model.safetensors.index.json");
+    let has_vision = if let Ok(index_bytes) = fs::read(&index_path)
+        && let Ok(index_document) = serde_json::from_slice::<serde_json::Value>(&index_bytes)
+        && let Some(weight_map) = index_document
+            .get("weight_map")
+            .and_then(serde_json::Value::as_object)
+    {
+        let shard_file_names = all_shard_file_names(weight_map);
+        let required_shard_file_names = required_shard_file_names(weight_map);
+        for shard_file_name in &shard_file_names {
+            if !model_directory.join(shard_file_name).is_file()
+                && required_shard_file_names.contains(shard_file_name)
+            {
+                return None;
+            }
+        }
+        weight_map.keys().any(|tensor_name| {
+            tensor_name.starts_with("vision_tower.")
+                || tensor_name.starts_with("model.vision_tower.")
+                || tensor_name.starts_with("model.visual.")
+        })
+    } else {
+        false
+    };
+
+    let context_window_tokens = context_window_tokens(config_value);
+    let context_window = u32::try_from(context_window_tokens).map_err(|_| ()).ok()?;
+    if context_window_tokens < MINIMUM_SERVABLE_CONTEXT_WINDOW_TOKENS {
+        return None;
+    }
+    let protocol_maximum_output_tokens = u32::from(u16::MAX).min(context_window - 1);
+
+    let (reasoning_efforts, default_reasoning_effort) = native_reasoning_efforts(config_value);
+    Some(Qwen3_5DiscoveredModelMetadata {
+        context_window,
+        max_input_tokens: context_window - 1,
+        max_output_tokens: protocol_maximum_output_tokens,
+        has_vision,
+        // The Qwen text processor owns both structured output contracts.
+        supports_reasoning: true,
+        supports_tool_calls: true,
+        reasoning_efforts,
+        default_reasoning_effort,
+        model_size_bytes: measure_model_weight_payload_bytes(model_directory)?,
+    })
+}
+
+/// Reads the effective context window exactly like disk discovery: the text config carries it
+/// first, and a plain text-only config declares it at the root. Zero means the document declares
+/// no usable context window.
+#[must_use]
+pub fn context_window_tokens(config_value: &serde_json::Value) -> u64 {
+    config_value
+        .get("text_config")
+        .and_then(|text_config| text_config.get("max_position_embeddings"))
+        .or_else(|| config_value.get("max_position_embeddings"))
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or_default()
+}
+
+/// Extracts the shard file names disk discovery and download preflight both treat as mandatory:
+/// every shard that carries at least one tensor. Entries that do not map a tensor to a string
+/// shard are skipped, mirroring disk discovery's tolerance.
+#[must_use]
+pub fn required_shard_file_names(
+    weight_map: &serde_json::Map<String, serde_json::Value>,
+) -> HashSet<String> {
+    weight_map
+        .iter()
+        .filter_map(|(tensor_name, tensor_shard_file_name)| {
+            tensor_shard_file_name
+                .as_str()
+                .map(|shard| (tensor_name, shard))
+        })
+        .map(|(_, shard)| shard.to_owned())
+        .collect()
+}
+
+fn all_shard_file_names(
+    weight_map: &serde_json::Map<String, serde_json::Value>,
+) -> HashSet<String> {
+    weight_map
+        .values()
+        .filter_map(serde_json::Value::as_str)
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Discovers an Expert Atlas model from its manifest and resident weight
+/// bundle. The manifest replaces the shard index; a separate vision bundle
+/// travels beside the resident weights unchanged. Any other manifest
+/// (including the retired version 3 per-expert packs, which nothing serves)
+/// is not a model.
+fn discover_atlas_model_metadata(
+    model_directory: &Path,
+    config_value: &serde_json::Value,
+) -> Option<Qwen3_5DiscoveredModelMetadata> {
+    if !expert_atlas::declares_atlas_manifest(model_directory)
+        || !has_qwen_tokenizer_files(model_directory)
+    {
+        return None;
+    }
+    if !model_directory
+        .join(expert_atlas::RESIDENT_BUNDLE_FILE_NAME)
+        .is_file()
+    {
+        return None;
+    }
+    let has_vision = model_directory
+        .join("optiq/optiq_vision.safetensors")
+        .is_file();
+
+    let context_window_tokens = context_window_tokens(config_value);
+    let context_window = u32::try_from(context_window_tokens).map_err(|_| ()).ok()?;
+    if context_window_tokens < MINIMUM_SERVABLE_CONTEXT_WINDOW_TOKENS {
+        return None;
+    }
+    let protocol_maximum_output_tokens = u32::from(u16::MAX).min(context_window - 1);
+
+    let (reasoning_efforts, default_reasoning_effort) = native_reasoning_efforts(config_value);
+    Some(Qwen3_5DiscoveredModelMetadata {
+        context_window,
+        max_input_tokens: context_window - 1,
+        max_output_tokens: protocol_maximum_output_tokens,
+        has_vision,
+        supports_reasoning: true,
+        supports_tool_calls: true,
+        reasoning_efforts,
+        default_reasoning_effort,
+        model_size_bytes: measure_model_weight_payload_bytes(model_directory)?,
+    })
+}
+
+/// Whether `model_directory` ships a supported Qwen tokenizer: either HuggingFace
+/// `tokenizer.json` or Qwen4's native `tiktoken.model` + `tokenizer_config.json` pair.
+#[must_use]
+pub fn has_qwen_tokenizer_files(model_directory: &Path) -> bool {
+    model_directory.join("tokenizer.json").is_file()
+        || (model_directory.join("tiktoken.model").is_file()
+            && model_directory.join("tokenizer_config.json").is_file())
+}
+
+fn measure_model_weight_payload_bytes(model_directory: &Path) -> Option<u64> {
+    let mut pending_directories = vec![model_directory.to_path_buf()];
+    let mut measured_safetensors_paths = HashSet::new();
+    let mut model_size_bytes = 0_u64;
+    while let Some(pending_directory) = pending_directories.pop() {
+        for directory_entry in fs::read_dir(pending_directory).ok()? {
+            let directory_entry = directory_entry.ok()?;
+            let entry_path = directory_entry.path();
+            let entry_file_type = directory_entry.file_type().ok()?;
+            if entry_file_type.is_dir() {
+                pending_directories.push(entry_path);
+                continue;
+            }
+            // Atlas expert records are weight payload too: leaving them out
+            // would report an Atlas model as a fraction of its real size.
+            let is_weight_payload_file = matches!(
+                entry_path
+                    .extension()
+                    .and_then(|extension| extension.to_str()),
+                Some("safetensors" | "atlas")
+            );
+            if !is_weight_payload_file || !entry_path.is_file() {
+                continue;
+            }
+            let canonical_safetensors_path = fs::canonicalize(&entry_path).ok()?;
+            if measured_safetensors_paths.insert(canonical_safetensors_path) {
+                model_size_bytes =
+                    model_size_bytes.checked_add(fs::metadata(entry_path).ok()?.len())?;
+            }
+        }
+    }
+    Some(model_size_bytes)
+}
+
+/// The Qwen 3.5 chat family, resident or streamed.
+pub const QWEN3_5_MODEL_FAMILY: ModelFamily = ModelFamily::named("qwen3_5");
+
+#[cfg(test)]
+#[path = "qwen3_5_tests.rs"]
+mod qwen3_5_tests;

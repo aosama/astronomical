@@ -7,9 +7,9 @@
 use std::path::PathBuf;
 
 #[cfg(feature = "direct-mlx")]
-use model_primitives::FamilyEngineSettings;
+use model_discovery::families::qwen_image_21::verify_qwen_image_21_model_directory;
 #[cfg(feature = "direct-mlx")]
-use qwen_image_21_discovery::verify_qwen_image_21_model_directory;
+use model_primitives::FamilyEngineSettings;
 
 use ipc_protocol::{ImageGenerationCommand, ImageGenerationFailureReason, ImageGenerationPhase};
 
@@ -55,7 +55,7 @@ pub fn build_qwen_image_21_image_engine(
 image_generation::define_image_family_construction! {
     family: QwenImage21ImageFamily,
     provenance: crate::artifact::QwenImage21ArtifactProvenance,
-    directory_error: qwen_image_21_discovery::QwenImage21DirectoryVerificationError,
+    directory_error: model_discovery::families::qwen_image_21::QwenImage21DirectoryVerificationError,
     verify_directory: verify_qwen_image_21_model_directory,
     build_engine: build_qwen_image_21_image_engine,
 }

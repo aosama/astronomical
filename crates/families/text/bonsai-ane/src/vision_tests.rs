@@ -1,5 +1,5 @@
-use bonsai_ane_discovery::BonsaiAneVisionManifest;
 use image::{Rgb, RgbImage};
+use model_discovery::families::bonsai_ane::BonsaiAneVisionManifest;
 
 use super::{BonsaiAneImagePreprocessor, BonsaiAneVisionError};
 

@@ -10,9 +10,6 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;
 use std::process::Command;
 
-use crate::check_architecture_discovery_crates::{
-    DISCOVERY_RULE_NAMES, discovery_crate_violations,
-};
 use crate::check_architecture_family_layer::{FAMILY_LAYER_RULE_NAMES, family_layer_violations};
 use crate::check_architecture_layer_boundaries::{
     LAYER_BOUNDARY_RULE_NAMES, layer_boundary_violations,
@@ -54,14 +51,6 @@ const FORBIDDEN_DEPENDENCY_RULES: &[ForbiddenDependencyRule] = &[
         source_crate: "model-discovery",
         forbidden_crate: "mlx-bridge",
         rationale: "model discovery must build without the MLX bindings, because the daemon discovers models through it and never links MLX",
-    },
-    // The family list (issue #2473, Step 5) is what the daemon reaches
-    // discovery through, so it stays off the bindings for the same reason.
-    ForbiddenDependencyRule {
-        rule_name: "model-family-registry-without-mlx-bindings",
-        source_crate: "model-family-registry",
-        forbidden_crate: "mlx-bridge",
-        rationale: "the model family list must build without the MLX bindings, because the daemon discovers models through it and never links MLX",
     },
     ForbiddenDependencyRule {
         rule_name: "policy-without-mlx-fork-bindings",
@@ -253,7 +242,6 @@ pub fn run(repository_root: &Path) -> Result<(), String> {
     let metadata_json_text = workspace_metadata_json(repository_root)?;
     let mut violations = architecture_violations(&metadata_json_text)?;
     violations.extend(family_layer_violations(&metadata_json_text)?);
-    violations.extend(discovery_crate_violations(&metadata_json_text)?);
     violations.extend(layer_boundary_violations(&metadata_json_text)?);
     violations.extend(xtask_layer_violations(&metadata_json_text)?);
     violations.extend(test_lane_ownership_violations(&metadata_json_text)?);
@@ -301,7 +289,6 @@ fn report_verdict(violations: &[ArchitectureViolation]) -> Result<(), String> {
     }
     for rule_name in FAMILY_LAYER_RULE_NAMES
         .into_iter()
-        .chain(DISCOVERY_RULE_NAMES)
         .chain(LAYER_BOUNDARY_RULE_NAMES)
         .chain(XTASK_LAYER_RULE_NAMES)
         .chain(TEST_LANE_OWNERSHIP_RULE_NAMES)
@@ -312,7 +299,6 @@ fn report_verdict(violations: &[ArchitectureViolation]) -> Result<(), String> {
         "[check-architecture] status=success rules={}",
         FORBIDDEN_DEPENDENCY_RULES.len()
             + FAMILY_LAYER_RULE_NAMES.len()
-            + DISCOVERY_RULE_NAMES.len()
             + LAYER_BOUNDARY_RULE_NAMES.len()
             + XTASK_LAYER_RULE_NAMES.len()
             + TEST_LANE_OWNERSHIP_RULE_NAMES.len()
@@ -355,6 +341,36 @@ pub(crate) fn architecture_violations(
     Ok(violations)
 }
 
+/// Parses `cargo metadata --format-version 1` JSON and returns its `packages` array.
+pub(crate) fn metadata_packages(
+    metadata_json_text: &str,
+) -> Result<Vec<serde_json::Value>, String> {
+    let mut metadata_document: serde_json::Value = serde_json::from_str(metadata_json_text)
+        .map_err(|error| format!("cargo metadata is not valid JSON: {error}"))?;
+    let Some(serde_json::Value::Array(packages)) = metadata_document
+        .as_object_mut()
+        .and_then(|object| object.remove("packages"))
+    else {
+        return Err("cargo metadata is missing the packages array".to_owned());
+    };
+    Ok(packages)
+}
+
+/// Reads a package's required `name` and `manifest_path` strings, failing closed.
+pub(crate) fn package_name_and_manifest(
+    package_value: &serde_json::Value,
+) -> Result<(&str, &str), String> {
+    let package_name = package_value
+        .get("name")
+        .and_then(|name_value| name_value.as_str())
+        .ok_or("cargo metadata contains a package without a name")?;
+    let manifest_path = package_value
+        .get("manifest_path")
+        .and_then(|path_value| path_value.as_str())
+        .ok_or_else(|| format!("cargo metadata package {package_name} has no manifest_path"))?;
+    Ok((package_name, manifest_path))
+}
+
 /// Extracts the crate-name adjacency from the metadata document. Dev and
 /// build dependencies count as edges deliberately: a dev-edge would pull
 /// the forbidden crate into the source crate's own test builds, which is
@@ -362,14 +378,9 @@ pub(crate) fn architecture_violations(
 pub(crate) fn dependency_graph_from_metadata(
     metadata_json_text: &str,
 ) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
-    let metadata_document: serde_json::Value = serde_json::from_str(metadata_json_text)
-        .map_err(|error| format!("cargo metadata is not valid JSON: {error}"))?;
-    let packages_array = metadata_document
-        .get("packages")
-        .and_then(|packages_value| packages_value.as_array())
-        .ok_or("cargo metadata is missing the packages array")?;
+    let packages_array = metadata_packages(metadata_json_text)?;
     let mut dependency_graph: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for package_value in packages_array {
+    for package_value in &packages_array {
         let package_name = package_value
             .get("name")
             .and_then(|name_value| name_value.as_str())
@@ -412,22 +423,10 @@ pub(crate) fn dependency_graph_from_metadata(
 pub(crate) fn package_manifest_paths(
     metadata_json_text: &str,
 ) -> Result<Vec<(String, String)>, String> {
-    let metadata_document: serde_json::Value = serde_json::from_str(metadata_json_text)
-        .map_err(|error| format!("cargo metadata is not valid JSON: {error}"))?;
-    let packages_array = metadata_document
-        .get("packages")
-        .and_then(|packages_value| packages_value.as_array())
-        .ok_or("cargo metadata is missing the packages array")?;
+    let packages_array = metadata_packages(metadata_json_text)?;
     let mut package_manifests = Vec::with_capacity(packages_array.len());
-    for package_value in packages_array {
-        let package_name = package_value
-            .get("name")
-            .and_then(|name_value| name_value.as_str())
-            .ok_or("cargo metadata contains a package without a name")?;
-        let manifest_path = package_value
-            .get("manifest_path")
-            .and_then(|path_value| path_value.as_str())
-            .ok_or_else(|| format!("cargo metadata package {package_name} has no manifest_path"))?;
+    for package_value in &packages_array {
+        let (package_name, manifest_path) = package_name_and_manifest(package_value)?;
         package_manifests.push((package_name.to_owned(), manifest_path.to_owned()));
     }
     Ok(package_manifests)

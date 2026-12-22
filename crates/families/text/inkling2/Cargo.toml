@@ -32,7 +32,7 @@ astro-expert-cache = { path = "../../../engine/astro-expert-cache", optional = t
 engine-core = { path = "../../../engine/engine-core" }
 # Pictures are decoded, blended and resized on the CPU before the tower.
 image.workspace = true
-inkling2-discovery = { path = "discovery" }
+model-discovery = { path = "../../../foundation/model-discovery" }
 mlx-bridge = { workspace = true, optional = true }
 ipc-protocol = { path = "../../../contracts/ipc-protocol" }
 memory-policy = { path = "../../../foundation/memory-policy" }

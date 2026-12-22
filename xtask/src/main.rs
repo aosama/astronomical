@@ -74,10 +74,9 @@ mod usage_report_tests;
 use checks::check_architecture_test_support;
 use checks::{
     acceptance_feature_lint, audit_test_declarations, cargo_citations, check_architecture,
-    check_architecture_discovery_crates, check_architecture_family_layer,
-    check_architecture_layer_boundaries, check_architecture_test_lanes,
-    check_architecture_xtask_layer, check_crates_alone, check_flag, check_mod_wiring,
-    commit_identity, coverage_floor, function_length_budget, menu_contracts,
+    check_architecture_family_layer, check_architecture_layer_boundaries,
+    check_architecture_test_lanes, check_architecture_xtask_layer, check_crates_alone, check_flag,
+    check_mod_wiring, commit_identity, coverage_floor, function_length_budget, menu_contracts,
     model_serving_default_features, retired_native_scan, source_size, test_channel_isolation,
     tier_pyramid,
 };

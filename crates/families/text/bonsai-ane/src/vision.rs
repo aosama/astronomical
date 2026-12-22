@@ -3,9 +3,9 @@
 
 use std::io::Cursor;
 
-use bonsai_ane_discovery::BonsaiAneVisionManifest;
 use image::imageops::{FilterType, resize};
 use image::{ImageReader, RgbImage};
+use model_discovery::families::bonsai_ane::BonsaiAneVisionManifest;
 use sha2::{Digest, Sha256};
 use text_generation::{ImageGrid, ProcessedImage};
 use thiserror::Error;

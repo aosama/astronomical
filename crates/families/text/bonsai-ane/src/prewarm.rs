@@ -11,7 +11,9 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Instant;
 
-use bonsai_ane_discovery::{BONSAI_ANE_DEFAULT_PREWARM_MAX_CONTEXT_TIER, BonsaiAneManifest};
+use model_discovery::families::bonsai_ane::{
+    BONSAI_ANE_DEFAULT_PREWARM_MAX_CONTEXT_TIER, BonsaiAneManifest,
+};
 use neural_engine::core_ml::{CoreMlComputeUnits, CoreMlGraphProgram};
 use neural_engine::decoder_run::run_error::DecoderRunError;
 use neural_engine::decoder_run::stateful_decoder_stack::{
@@ -165,7 +167,7 @@ fn append_decoder_tier_tasks(
 fn append_vision_tasks(
     tasks: &mut Vec<PrewarmProgramTask>,
     bundle_directory: &Path,
-    vision: &bonsai_ane_discovery::BonsaiAneVisionManifest,
+    vision: &model_discovery::families::bonsai_ane::BonsaiAneVisionManifest,
 ) -> Result<(), BonsaiAneLoadError> {
     let vision_path = bundle_directory.join(&vision.vision_tower_file);
     let vision_shape = vision_tower_shape_from_manifest(vision);

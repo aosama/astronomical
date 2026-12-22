@@ -8,7 +8,6 @@
 
 use std::sync::Arc;
 
-use bonsai_ane_discovery::BonsaiAneManifest;
 use engine_core::astro_ssd_prompt_cache::counters::{
     AstroSsdPromptCacheCounters, build_astro_ssd_prompt_cache_stats_event,
 };
@@ -32,6 +31,7 @@ use engine_core::{
 use ipc_protocol::{
     RequestId, WorkerAstroSsdPromptCacheRequestDiagnostics, WorkerEvent, WorkerPromptWorkReuse,
 };
+use model_discovery::families::bonsai_ane::BonsaiAneManifest;
 use neural_engine::decoder_run::stateful_decoder_stack::StatefulDecoderStack;
 
 use crate::bucket_preparation::run_error_to_fatal;

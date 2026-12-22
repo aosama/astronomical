@@ -1,9 +1,9 @@
-use bonsai_ane_discovery::BonsaiAneManifest;
 use engine_core::{
     AstroDecoderStateCacheLayerLayout, AstroDecoderStateCacheLayout,
     AstroDecoderStateCacheTensorDtype, AstroDecoderStateCacheTensorLayout,
 };
 use ipc_protocol::RequestId;
+use model_discovery::families::bonsai_ane::BonsaiAneManifest;
 use text_generation::{ImageGrid, ProcessedImage, TextInferenceRequest};
 
 use super::{count_image_pad_tokens, plan_visual_causal_inputs, preferred_block_token_count};

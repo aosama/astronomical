@@ -12,7 +12,6 @@
 use std::path::PathBuf;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use bonsai_ane_discovery::bundle_size_bytes;
 use engine_core::ExpertResidencyTelemetry;
 use engine_core::inference_engine::{
     EngineGenerationStart, EngineLoadResult, GeneratedToken, GenerationFinalization,
@@ -25,6 +24,7 @@ use ipc_protocol::{
     NeuralEnginePrefillStatus, RequestId, WorkerDenseLayerResidency, WorkerEvent,
     WorkerPromptWorkReuse,
 };
+use model_discovery::families::bonsai_ane::bundle_size_bytes;
 use neural_engine::decoder_run::locked_surface_sampling::SamplingParameters;
 use neural_engine::decoder_run::stateful_decoder_stack::VisualTokenSplice;
 use neural_engine::decoder_run::token_sampling::SeededDraws;

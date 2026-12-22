@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use bonsai_ane_discovery::{BonsaiAneLayerKind, function_name_for_width_and_tier};
+use model_discovery::families::bonsai_ane::{BonsaiAneLayerKind, function_name_for_width_and_tier};
 use neural_engine::core_ml::compile_model_to;
 use neural_engine::documents::decoder_layer::attention_layer::AttentionLayerWeights;
 use neural_engine::documents::decoder_layer::attention_mixer::AttentionMixerWeights;

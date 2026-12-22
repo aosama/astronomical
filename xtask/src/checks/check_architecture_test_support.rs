@@ -4,6 +4,15 @@
 /// Minimal `cargo metadata` document whose packages are the given
 /// `(name, manifest folder below the workspace, dependency names)` tuples.
 pub(crate) fn metadata_document_for(packages: &[(&str, &str, Vec<&str>)]) -> String {
+    metadata_document_for_with_roles(packages, &[])
+}
+
+/// Like [`metadata_document_for`], attaching `[package.metadata.astronomical]
+/// family-role = "<role>"` to every package listed in `family_roles`.
+pub(crate) fn metadata_document_for_with_roles(
+    packages: &[(&str, &str, Vec<&str>)],
+    family_roles: &[(&str, &str)],
+) -> String {
     let mut package_json_entries = Vec::new();
     for (package_name, manifest_folder, dependency_names) in packages {
         let mut dependency_json_entries = Vec::new();
@@ -12,8 +21,17 @@ pub(crate) fn metadata_document_for(packages: &[(&str, &str, Vec<&str>)]) -> Str
                 "{{\"name\":\"{dependency_name}\",\"kind\":\"normal\"}}"
             ));
         }
+        let metadata_field = match family_roles
+            .iter()
+            .find(|(role_package, _)| role_package == package_name)
+        {
+            Some((_, role)) => {
+                format!(",\"metadata\":{{\"astronomical\":{{\"family-role\":\"{role}\"}}}}")
+            }
+            None => String::new(),
+        };
         package_json_entries.push(format!(
-            "{{\"name\":\"{package_name}\",\"manifest_path\":\"/workspace/{manifest_folder}/Cargo.toml\",\"dependencies\":[{}]}}",
+            "{{\"name\":\"{package_name}\",\"manifest_path\":\"/workspace/{manifest_folder}/Cargo.toml\",\"dependencies\":[{}]{metadata_field}}}",
             dependency_json_entries.join(",")
         ));
     }

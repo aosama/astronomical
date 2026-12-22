@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use bonsai_ane_discovery::BonsaiAneManifest;
+use model_discovery::families::bonsai_ane::BonsaiAneManifest;
 
 use super::{PrewarmProgramTask, collect_prewarm_program_tasks, prewarm_bonsai_ane_bundle};
 

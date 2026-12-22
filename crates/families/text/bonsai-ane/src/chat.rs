@@ -3,7 +3,6 @@
 
 use std::path::Path;
 
-use bonsai_ane_discovery::BonsaiAneVisionManifest;
 use chat_protocol::ChatTemplate;
 use chat_protocol::{
     ChatRequestLimits, DeclaredToolSchemas, PinnedBreakpointInputs, TagDelimitedReplyReader,
@@ -20,6 +19,7 @@ use ipc_protocol::{
     WorkerEvent,
 };
 use minijinja::Value;
+use model_discovery::families::bonsai_ane::BonsaiAneVisionManifest;
 use text_generation::{ProcessedImage, TextInferenceRequest};
 use thiserror::Error;
 use tokenizers::Tokenizer;

@@ -2,9 +2,11 @@
 
 use std::path::PathBuf;
 
-use bonsai_ane_discovery::{BonsaiAneManifest, BonsaiAneManifestError, bundle_revision};
 use engine_core::{AstroSsdPromptCacheDiskStoreConfig, InferenceEngineError};
 use ipc_protocol::WorkerChunkingConfiguration;
+use model_discovery::families::bonsai_ane::{
+    BonsaiAneManifest, BonsaiAneManifestError, bundle_revision,
+};
 use thiserror::Error;
 
 use crate::chat::{BonsaiAneChatError, BonsaiAneGenerationProcessor, BonsaiAneRequestLimits};

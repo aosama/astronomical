@@ -1,15 +1,14 @@
 //! The model-family rules of `cargo xtask check-architecture`, read from the
-//! folder layout rather than from a list of crate names (issue #2473).
+//! folder layout and package metadata rather than a hardcoded family list
+//! (issues #2473, #3198, #3430).
 //!
-//! Every crate under `crates/families/<kind>/` is a family-layer crate. A
-//! kind folder holds shared shell or support crates (such as `decision-models`,
-//! `qwen-decision-backbone`, `speech`, `english-phonemes`) and one crate per
-//! model family beside them. A model family crate is identified by its sibling
-//! `crates/families/<kind>/<family>/discovery/Cargo.toml` manifest, so a kind
-//! folder may hold multi-layer shared support crates without misclassifying
-//! them as rival families (issue #3198). Discovering families from the folder
-//! layout means a new family crate is held to these rules automatically, with
-//! only the sanctioned cross-kind bridge named explicitly below.
+//! Every crate under `crates/families/<kind>/<crate>/` is a family-layer crate.
+//! Shared modality shells and support crates (such as `text-generation`,
+//! `image-generation`, `speech`, `decision-models`, `decision-training`,
+//! `qwen-decision-backbone`) opt out of rival-family status explicitly by
+//! declaring `[package.metadata.astronomical] family-role = "support"`. Every
+//! other crate under `crates/families/<kind>/<crate>/` is a model family crate
+//! by default, so any new family crate is held to these rules automatically.
 //!
 //! Two rules follow:
 //! - no family-layer crate reaches the serving crate, which drives the
@@ -23,13 +22,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::check_architecture::{
-    ArchitectureViolation, dependency_graph_from_metadata, package_manifest_paths,
-    reachability_violations, shortest_dependency_chain_excluding,
+    ArchitectureViolation, dependency_graph_from_metadata, metadata_packages,
+    package_name_and_manifest, reachability_violations, shortest_dependency_chain_excluding,
 };
-use crate::check_architecture_discovery_crates::discovery_parent_coordinates;
 
 const FAMILY_FOLDER_MARKER: &str = "/crates/families/";
 const SERVING_CRATE: &str = "model-serving";
+const SUPPORT_FAMILY_ROLE: &str = "support";
 
 /// The sole sanctioned cross-kind family dependency paths: Kev and Clef score
 /// over a Qwen 3.5 backbone exclusively via `qwen-decision-backbone` until the
@@ -55,23 +54,22 @@ pub(crate) const FAMILY_LAYER_RULE_NAMES: [&str; 2] = [
 
 /// Checks the family rules against a `cargo metadata --format-version 1`
 /// document. Fails closed when no crate sits under `crates/families/`, when no
-/// family crate has a `discovery/` sub-crate, or when the serving crate is
-/// absent, so a folder rename cannot make the rules pass by matching nothing.
+/// model family crate exists under `crates/families/`, when an unknown
+/// `family-role` value is declared, or when the serving crate is absent.
 pub(crate) fn family_layer_violations(
     metadata_json_text: &str,
 ) -> Result<Vec<ArchitectureViolation>, String> {
     let dependency_graph = dependency_graph_from_metadata(metadata_json_text)?;
-    let package_manifests = package_manifest_paths(metadata_json_text)?;
-    let all_family_layer_crates = family_layer_crates(&package_manifests);
+    let (all_family_layer_crates, family_crates) =
+        partition_family_layer_crates(metadata_json_text)?;
     if all_family_layer_crates.is_empty() {
         return Err(format!(
             "[check-architecture] no crate sits under {FAMILY_FOLDER_MARKER}; a folder rename must update the family rules"
         ));
     }
-    let family_crates = discoverable_family_crates(&package_manifests);
     if family_crates.is_empty() {
         return Err(format!(
-            "[check-architecture] no family crate with a discovery/ sub-crate sits under {FAMILY_FOLDER_MARKER}; a folder rename must update the family rules"
+            "[check-architecture] no model family crate sits under {FAMILY_FOLDER_MARKER}; a folder rename must update the family rules"
         ));
     }
     if !dependency_graph.contains_key(SERVING_CRATE) {
@@ -84,37 +82,53 @@ pub(crate) fn family_layer_violations(
     Ok(violations)
 }
 
-/// Every crate at `crates/families/<kind>/<crate>/Cargo.toml`, sorted.
-fn family_layer_crates(package_manifests: &[(String, String)]) -> BTreeSet<String> {
-    let mut member_crates = BTreeSet::new();
-    for (package_name, manifest_path) in package_manifests {
-        if family_layer_coordinates(manifest_path).is_some() {
-            member_crates.insert(package_name.clone());
+/// Returns `(all_family_layer_crates, model_family_crates)` for every crate at
+/// `crates/families/<kind>/<crate>/Cargo.toml`. Crates declaring
+/// `[package.metadata.astronomical] family-role = "support"` are included in
+/// `all_family_layer_crates` (still forbidden from reaching `model-serving`)
+/// and excluded from `model_family_crates`.
+fn partition_family_layer_crates(
+    metadata_json_text: &str,
+) -> Result<(BTreeSet<String>, BTreeSet<String>), String> {
+    let packages_array = metadata_packages(metadata_json_text)?;
+    let mut all_family_layer_crates = BTreeSet::new();
+    let mut model_family_crates = BTreeSet::new();
+    for package_value in &packages_array {
+        let (package_name, manifest_path) = package_name_and_manifest(package_value)?;
+        if family_layer_coordinates(manifest_path).is_none() {
+            continue;
+        }
+        all_family_layer_crates.insert(package_name.to_owned());
+        if !is_support_family_crate(package_name, package_value)? {
+            model_family_crates.insert(package_name.to_owned());
         }
     }
-    member_crates
+    Ok((all_family_layer_crates, model_family_crates))
 }
 
-/// Family crates are those `crates/families/<kind>/<family>` packages whose
-/// folder also contains a `discovery/Cargo.toml` package. Shared modality
-/// shells and support crates (e.g. `decision-models`, `qwen-decision-backbone`,
-/// `speech`, `english-phonemes`) omit `discovery/`.
-fn discoverable_family_crates(package_manifests: &[(String, String)]) -> BTreeSet<String> {
-    let mut folders_with_discovery: BTreeSet<(&str, &str)> = BTreeSet::new();
-    for (_package_name, manifest_path) in package_manifests {
-        if let Some(family_folder_coordinates) = discovery_parent_coordinates(manifest_path) {
-            folders_with_discovery.insert(family_folder_coordinates);
-        }
+fn is_support_family_crate(
+    package_name: &str,
+    package_value: &serde_json::Value,
+) -> Result<bool, String> {
+    let Some(role_value) = package_value
+        .get("metadata")
+        .and_then(|metadata| metadata.get("astronomical"))
+        .and_then(|astro| astro.get("family-role"))
+    else {
+        return Ok(false);
+    };
+    let Some(role_text) = role_value.as_str() else {
+        return Err(format!(
+            "[check-architecture] package {package_name} declares non-string metadata.astronomical.family-role"
+        ));
+    };
+    if role_text == SUPPORT_FAMILY_ROLE {
+        Ok(true)
+    } else {
+        Err(format!(
+            "[check-architecture] package {package_name} declares unsupported family-role `{role_text}`; expected `{SUPPORT_FAMILY_ROLE}`"
+        ))
     }
-    let mut family_crates = BTreeSet::new();
-    for (package_name, manifest_path) in package_manifests {
-        if let Some(family_folder_coordinates) = family_layer_coordinates(manifest_path)
-            && folders_with_discovery.contains(&family_folder_coordinates)
-        {
-            family_crates.insert(package_name.clone());
-        }
-    }
-    family_crates
 }
 
 /// `(kind, crate_folder)` for `.../crates/families/<kind>/<crate>/Cargo.toml`.

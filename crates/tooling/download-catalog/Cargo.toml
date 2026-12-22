@@ -20,7 +20,7 @@ config = { path = "../../foundation/config" }
 lowercase-hex = { path = "../../foundation/lowercase-hex" }
 # The family registry names every supported family; MLX-free, so the daemon
 # can read the catalog without linking MLX.
-model-family-registry = { path = "../../families/registry/model-family-registry" }
+model-discovery = { path = "../../foundation/model-discovery" }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

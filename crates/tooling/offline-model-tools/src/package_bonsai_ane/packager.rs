@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use bonsai_ane_discovery::{
+use model_discovery::families::bonsai_ane::{
     BONSAI_ANE_ARCHITECTURE, BONSAI_ANE_FORMAT_VERSION, BonsaiAneChunkEntry, BonsaiAneManifest,
     BonsaiAneVisionManifest, bundle_size_bytes, function_name_for_width_and_tier,
 };
