@@ -1,4 +1,6 @@
-use memory_policy::strict_json::DuplicateAwareJsonValue;
+use image_generation::image_config_parsing::{
+    ImageConfigParseError, parse_strict_json_document, require_profile_field,
+};
 use serde::Deserialize;
 use thiserror::Error;
 
@@ -18,15 +20,25 @@ pub enum QwenImage21ConfigError {
     },
 }
 
+impl From<ImageConfigParseError> for QwenImage21ConfigError {
+    fn from(parse_error: ImageConfigParseError) -> Self {
+        match parse_error {
+            ImageConfigParseError::Malformed { document, source } => {
+                Self::Malformed { document, source }
+            }
+            ImageConfigParseError::UnsupportedProfile { document, field } => {
+                Self::UnsupportedProfile { document, field }
+            }
+        }
+    }
+}
+
 /// Parses one config document with duplicate-key detection before the typed read.
 pub(super) fn parse_document<T: serde::de::DeserializeOwned>(
     json_bytes: &[u8],
     document: &'static str,
 ) -> Result<T, QwenImage21ConfigError> {
-    let duplicate_aware = serde_json::from_slice::<DuplicateAwareJsonValue>(json_bytes)
-        .map_err(|source| QwenImage21ConfigError::Malformed { document, source })?;
-    serde_json::from_value(duplicate_aware.0)
-        .map_err(|source| QwenImage21ConfigError::Malformed { document, source })
+    Ok(parse_strict_json_document(json_bytes, document)?)
 }
 
 /// Fails with `UnsupportedProfile` unless the reviewed value holds.
@@ -35,9 +47,7 @@ pub(super) fn require(
     document: &'static str,
     field: &'static str,
 ) -> Result<(), QwenImage21ConfigError> {
-    condition
-        .then_some(())
-        .ok_or(QwenImage21ConfigError::UnsupportedProfile { document, field })
+    Ok(require_profile_field(condition, document, field)?)
 }
 
 /// The quantization block every reviewed component config carries.

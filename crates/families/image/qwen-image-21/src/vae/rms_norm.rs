@@ -69,3 +69,15 @@ impl QwenImage21VaeRmsNorm {
         Ok(output)
     }
 }
+
+impl image_generation::mlx_vae_primitives::VaeActivationNorm<QwenImage21VaeError>
+    for QwenImage21VaeRmsNorm
+{
+    fn forward(
+        &self,
+        runtime: &MlxRuntime,
+        input: &MlxArray,
+    ) -> Result<MlxArray, QwenImage21VaeError> {
+        Self::forward(self, runtime, input)
+    }
+}

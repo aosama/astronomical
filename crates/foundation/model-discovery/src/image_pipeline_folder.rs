@@ -421,6 +421,45 @@ fn sum_indexed_shard_bytes(
     Ok(component_file_bytes)
 }
 
+/// Maps an [`IndexedSafetensorsMeasurementError`] to a family-specific error
+/// using the three ordered error values (`invalid_index`, `missing_weight`,
+/// `size_overflow`).
+pub fn resolve_indexed_safetensors_measurement_error<Error>(
+    measurement_error: IndexedSafetensorsMeasurementError,
+    [invalid_index, missing_weight, size_overflow]: [Error; 3],
+) -> Error {
+    match measurement_error {
+        IndexedSafetensorsMeasurementError::InvalidWeightIndex => invalid_index,
+        IndexedSafetensorsMeasurementError::MissingOrInvalidWeightFile => missing_weight,
+        IndexedSafetensorsMeasurementError::SizeOverflow => size_overflow,
+    }
+}
+
+/// Validates all five standard Diffusers component configurations and maps
+/// any failure to the family's five ordered error values (`pipeline_index`,
+/// `transformer`, `text_encoder`, `vae`, `scheduler`).
+pub fn verify_diffusion_pipeline_geometries_mapped<
+    PipelineIndex: DeserializeOwned,
+    TransformerGeometry: DeserializeOwned,
+    TextEncoderGeometry: DeserializeOwned,
+    VaeGeometry: DeserializeOwned,
+    Error,
+>(
+    model_directory: &Path,
+    geometry_checks: &DiffusionPipelineGeometryChecks<
+        '_,
+        PipelineIndex,
+        TransformerGeometry,
+        TextEncoderGeometry,
+        VaeGeometry,
+    >,
+    configuration_errors: [Error; 5],
+) -> Result<(), Error> {
+    verify_diffusion_pipeline_geometries(model_directory, geometry_checks).map_err(|failure| {
+        resolve_diffusion_pipeline_configuration_failure(failure, configuration_errors)
+    })
+}
+
 #[cfg(test)]
 #[path = "image_pipeline_folder_tests.rs"]
 mod tests;

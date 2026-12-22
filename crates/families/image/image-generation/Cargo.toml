@@ -21,7 +21,7 @@ workspace = true
 default = []
 # The test helpers the image family crates' tests share.
 test-support = []
-direct-mlx = ["model-primitives/direct-mlx"]
+direct-mlx = ["dep:mlx-bridge", "dep:runtime-integration", "model-primitives/direct-mlx"]
 
 # The image-generation shell: the worker-facing seam every image family
 # implements and the engine shell they share. Each family is a crate of its
@@ -35,7 +35,11 @@ model-discovery = { path = "../../../foundation/model-discovery" }
 model-primitives = { path = "../../../engine/model-primitives" }
 ipc-protocol = { path = "../../../contracts/ipc-protocol" }
 memory-policy = { path = "../../../foundation/memory-policy" }
+runtime-integration = { path = "../../../foundation/runtime-integration", features = ["mlx"], optional = true }
+mlx-bridge = { workspace = true, optional = true }
 safetensors.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
 tempfile = "=3.27.0"

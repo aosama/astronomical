@@ -35,3 +35,17 @@ impl From<mlx_bridge::MlxCError> for QwenImage21VaeError {
         runtime_integration::MlxRuntimeError::from(captured_error).into()
     }
 }
+
+#[cfg(feature = "direct-mlx")]
+impl From<image_generation::mlx_vae_primitives::VaePrimitiveError> for QwenImage21VaeError {
+    fn from(primitive_error: image_generation::mlx_vae_primitives::VaePrimitiveError) -> Self {
+        match primitive_error {
+            image_generation::mlx_vae_primitives::VaePrimitiveError::Geometry(description) => {
+                Self::InvalidGeometry { description }
+            }
+            image_generation::mlx_vae_primitives::VaePrimitiveError::Mlx(runtime_error) => {
+                Self::Mlx(runtime_error)
+            }
+        }
+    }
+}

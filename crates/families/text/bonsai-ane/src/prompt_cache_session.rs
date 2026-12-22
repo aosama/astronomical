@@ -262,9 +262,9 @@ impl BonsaiAnePromptCacheSession {
         })
     }
 
-    /// Waits for any queued background writes to finish (used by tests to
-    /// inspect durable state deterministically).
-    #[cfg(test)]
+    /// Waits for any queued background writes to finish (used by macOS ANE
+    /// tests to inspect durable state deterministically).
+    #[cfg(all(test, target_os = "macos"))]
     pub(crate) fn wait_for_queued_publications(&self) {
         self.disk_store.wait_for_queued_publications();
     }

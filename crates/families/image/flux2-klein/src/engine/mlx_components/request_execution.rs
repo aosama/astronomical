@@ -192,15 +192,17 @@ impl Flux2KleinMlxComponents {
         encoded_bytes: Option<u64>,
         failure_description: Option<&str>,
     ) -> Result<(), String> {
-        self.post_cleanup_memory_telemetry = None;
+        self.runtime_host.post_cleanup_memory_telemetry = None;
         let mut attribution = self
+            .runtime_host
             .request_attribution
             .take()
             .unwrap_or_else(PerformanceAttribution::disabled);
         let mut finished_request = self.release_request_state(&mut attribution);
         let memory_snapshot = self.synchronize_and_sample_memory(&mut attribution, outcome)?;
         if let Some(snapshot) = memory_snapshot.as_ref() {
-            self.post_cleanup_memory_telemetry = Some(self.memory_telemetry_for_snapshot(snapshot));
+            self.runtime_host.post_cleanup_memory_telemetry =
+                Some(self.memory_telemetry_for_snapshot(snapshot));
         }
         finished_request.final_memory = memory_snapshot.as_ref().map(memory_bytes_from_snapshot);
         let report = self.finish_image_report(
@@ -210,13 +212,7 @@ impl Flux2KleinMlxComponents {
             failure_description,
             &finished_request,
         );
-        if let Some(report) = report
-            && let Some(attribution_log) = self.performance_attribution_log.as_mut()
-        {
-            attribution_log
-                .record(&report)
-                .map_err(|error| error.to_string())?;
-        }
+        self.runtime_host.record_request_report(report)?;
         self.replenish_validated_descriptors()
     }
 
@@ -255,19 +251,9 @@ impl Flux2KleinMlxComponents {
         attribution: &mut PerformanceAttribution,
         outcome: PerformanceAttributionOutcome,
     ) -> Result<Option<MlxMemorySnapshot>, String> {
-        let runtime = self.runtime()?;
-        let cleanup_operation = if outcome == PerformanceAttributionOutcome::Cancelled {
-            PerformanceOperation::ImageCancellationSynchronization
-        } else {
-            PerformanceOperation::ImageFinalCleanup
-        };
-        attribution
-            .measure_operation(cleanup_operation, |_| {
-                runtime.synchronize_gpu_stream()?;
-                runtime.clear_mlx_buffer_cache()
-            })
-            .map_err(|error| error.to_string())?;
-        Ok(runtime.memory_snapshot().ok())
+        let _ = self.runtime()?;
+        self.runtime_host
+            .synchronize_cleanup_and_snapshot(outcome, attribution)
     }
 
     /// Finishes the image-generation report, or returns `None` when attribution is off.

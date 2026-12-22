@@ -1,18 +1,19 @@
-//! Channel-last MLX convolution with one-time PyTorch weight-layout conversion.
+//! Channel-last MLX convolution with one-time PyTorch weight-layout conversion,
+//! backed by `image_generation::mlx_vae_primitives`.
 
+use image_generation::mlx_vae_primitives::{ChannelLastConv2d, VaeEvaluationMode};
+pub(super) use image_generation::mlx_vae_primitives::{
+    dimension_as_i32 as as_i32, validate_tensor_shape as validate_shape,
+};
+use mlx_bridge::MlxArray;
 use runtime_integration::MlxRuntime;
 
 use crate::tensor_store::Flux2KleinTensorStore;
 
 use super::Flux2KleinVaeError;
-use mlx_bridge::MlxArray;
 
 #[derive(Debug)]
-pub(super) struct Flux2KleinChannelLastConv2d {
-    weight: MlxArray,
-    bias: MlxArray,
-    padding: i32,
-}
+pub(super) struct Flux2KleinChannelLastConv2d(ChannelLastConv2d);
 
 impl Flux2KleinChannelLastConv2d {
     pub(super) fn load(
@@ -26,20 +27,16 @@ impl Flux2KleinChannelLastConv2d {
     ) -> Result<Self, Flux2KleinVaeError> {
         let pytorch_weight = vae_store.dense(runtime, &format!("{prefix}.weight"))?;
         let bias = vae_store.dense(runtime, &format!("{prefix}.bias"))?;
-        validate_shape(
-            prefix,
-            "weight",
+        Ok(Self(ChannelLastConv2d::from_oihw_tensors(
+            runtime,
             &pytorch_weight,
-            &[output_channels, input_channels, kernel_edge, kernel_edge],
-        )?;
-        validate_shape(prefix, "bias", &bias, &[output_channels])?;
-        // PyTorch stores OIHW while MLX conv2d consumes OHWI.
-        let weight = runtime.transpose_axes(&pytorch_weight, &[0, 2, 3, 1])?;
-        Ok(Self {
-            weight,
             bias,
+            prefix,
+            input_channels,
+            output_channels,
+            kernel_edge,
             padding,
-        })
+        )?))
     }
 
     pub(super) fn load_linear_as_pointwise(
@@ -50,15 +47,17 @@ impl Flux2KleinChannelLastConv2d {
     ) -> Result<Self, Flux2KleinVaeError> {
         let linear_weight = vae_store.dense(runtime, &format!("{prefix}.weight"))?;
         let bias = vae_store.dense(runtime, &format!("{prefix}.bias"))?;
-        validate_shape(prefix, "weight", &linear_weight, &[channels, channels])?;
-        validate_shape(prefix, "bias", &bias, &[channels])?;
-        let channels_i32 = as_i32(channels, "attention channel count")?;
-        let weight = runtime.reshape(&linear_weight, &[channels_i32, 1, 1, channels_i32])?;
-        Ok(Self {
-            weight,
+        Ok(Self(ChannelLastConv2d::from_linear_as_pointwise(
+            runtime,
+            &linear_weight,
             bias,
-            padding: 0,
-        })
+            prefix,
+            channels,
+        )?))
+    }
+
+    pub(super) fn into_inner(self) -> ChannelLastConv2d {
+        self.0
     }
 
     pub(super) fn forward(
@@ -66,39 +65,8 @@ impl Flux2KleinChannelLastConv2d {
         runtime: &MlxRuntime,
         channel_last_input: &MlxArray,
     ) -> Result<MlxArray, Flux2KleinVaeError> {
-        let convolution = runtime.conv2d(
-            channel_last_input,
-            &self.weight,
-            [1, 1],
-            [self.padding, self.padding],
-            [1, 1],
-            1,
-        )?;
-        Ok(runtime.add(&convolution, &self.bias)?)
+        Ok(self
+            .0
+            .forward(runtime, channel_last_input, VaeEvaluationMode::Lazy)?)
     }
-}
-
-pub(super) fn validate_shape(
-    prefix: &str,
-    tensor_role: &str,
-    tensor: &MlxArray,
-    expected_shape: &[usize],
-) -> Result<(), Flux2KleinVaeError> {
-    let expected_i32 = expected_shape
-        .iter()
-        .map(|dimension| as_i32(*dimension, "weight dimension"))
-        .collect::<Result<Vec<_>, _>>()?;
-    if tensor.shape() != expected_i32 {
-        return Err(Flux2KleinVaeError::latent_geometry(format!(
-            "{prefix}.{tensor_role} expected shape {expected_shape:?}, received {:?}",
-            tensor.shape()
-        )));
-    }
-    Ok(())
-}
-
-pub(super) fn as_i32(value: usize, role: &str) -> Result<i32, Flux2KleinVaeError> {
-    i32::try_from(value).map_err(|_| {
-        Flux2KleinVaeError::latent_geometry(format!("{role} exceeds the MLX integer range"))
-    })
 }

@@ -14,12 +14,13 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use crate::weight_layout::Flux2KleinComponentWeightFiles;
+use image_generation::mlx_runtime_host::{MlxImageRuntimeHost, memory_telemetry_from_snapshot};
 use ipc_protocol::RequestId;
 use runtime_integration::{MlxMemoryLimits, MlxRuntime};
 
 use memory_policy::utilization::MemoryCeilingUtilization;
 use model_primitives::performance_attribution::{
-    ModelLoadingPerformanceAttributionMetadata, PerformanceAttribution, PerformanceAttributionLog,
+    ModelLoadingPerformanceAttributionMetadata, PerformanceAttribution,
     PerformanceAttributionOutcome, PerformanceOperation,
 };
 
@@ -54,21 +55,10 @@ pub(super) struct Flux2KleinMlxComponents {
     serving_model_id: String,
     model_directory: PathBuf,
     provenance: Flux2KleinArtifactProvenance,
-    effective_mlx_memory_ceiling_bytes: usize,
-    /// The highest ceiling a load may plan at to reach its floor (#1902): the
-    /// user's own limit, or unbounded when they set none. Zero until the
-    /// factory reports it, which keeps the load refusing below its floor.
-    floor_raise_limit_bytes: u64,
-    original_mlx_buffer_cache_limit_bytes: usize,
-    mlx_buffer_cache_limit_bytes: usize,
-    performance_attribution_enabled: bool,
-    performance_attribution_log_path: PathBuf,
-    performance_attribution_log: Option<PerformanceAttributionLog>,
-    runtime: Option<MlxRuntime>,
+    runtime_host: MlxImageRuntimeHost,
     validated_artifact: Option<ValidatedFlux2KleinArtifact>,
     residency_plan: Option<Flux2KleinResidencyPlan>,
     transformer_geometry: Option<super::super::Flux2KleinTransformerGeometry>,
-    request_attribution: Option<PerformanceAttribution>,
     request_id: Option<RequestId>,
     request_seed: Option<u64>,
     request_start_memory: Option<(u64, u64, u64)>,
@@ -89,17 +79,9 @@ pub(super) struct Flux2KleinMlxComponents {
     vae_decode_state: Option<Flux2KleinVaeDecodeState>,
     decoded_rgb: Option<MlxArray>,
     memory_geometry: Option<Flux2KleinMemoryGeometry>,
-    post_cleanup_memory_telemetry: Option<MlxMemoryTelemetry>,
 }
 
 impl Flux2KleinMlxComponents {
-    fn new_attribution(&self) -> PerformanceAttribution {
-        if self.performance_attribution_enabled {
-            PerformanceAttribution::enabled()
-        } else {
-            PerformanceAttribution::disabled()
-        }
-    }
     /// The sequential image phase a memory measurement belongs to.
     ///
     /// Request state drives the answer: whichever request-scoped owner is
@@ -159,7 +141,7 @@ impl Flux2KleinMlxComponents {
     ) -> Option<MemoryCeilingUtilization> {
         let memory_geometry = self.memory_geometry.as_ref()?;
         Some(compose_flux2_klein_memory_ceiling_utilization(
-            self.effective_mlx_memory_ceiling_bytes as u64,
+            self.runtime_host.effective_mlx_memory_ceiling_bytes as u64,
             active_memory_bytes,
             self.resident_attributed_bytes(),
             self.current_memory_phase(),
@@ -168,19 +150,18 @@ impl Flux2KleinMlxComponents {
     }
 
     fn runtime(&self) -> Result<&MlxRuntime, String> {
-        self.runtime
-            .as_ref()
-            .ok_or_else(|| "the MLX runtime is unavailable".to_owned())
+        self.runtime_host.runtime()
     }
 
     fn request_attribution(&mut self) -> Result<PerformanceAttribution, String> {
-        self.request_attribution
+        self.runtime_host
+            .request_attribution
             .take()
             .ok_or_else(|| "the FLUX.2 Klein request attribution owner is unavailable".to_owned())
     }
 
     fn restore_request_attribution(&mut self, attribution: PerformanceAttribution) {
-        self.request_attribution = Some(attribution);
+        self.runtime_host.request_attribution = Some(attribution);
     }
 
     fn load_transformer_if_needed(
@@ -197,6 +178,7 @@ impl Flux2KleinMlxComponents {
             .retained_transformer_block_indices()
             .to_vec();
         let runtime = self
+            .runtime_host
             .runtime
             .take()
             .ok_or_else(|| "the MLX runtime is unavailable".to_owned())?;
@@ -221,23 +203,24 @@ impl Flux2KleinMlxComponents {
             }
             Err(error) => {
                 let limits = MlxMemoryLimits::new(
-                    self.effective_mlx_memory_ceiling_bytes,
-                    self.mlx_buffer_cache_limit_bytes,
+                    self.runtime_host.effective_mlx_memory_ceiling_bytes,
+                    self.runtime_host.mlx_buffer_cache_limit_bytes,
                 )
                 .map_err(|limit_error| {
                     format!("{error}; MLX cleanup runtime recovery failed: {limit_error}")
                 })?;
-                self.runtime = Some(MlxRuntime::initialize(limits).map_err(|runtime_error| {
-                    format!("{error}; MLX cleanup runtime recovery failed: {runtime_error}")
-                })?);
+                self.runtime_host.runtime =
+                    Some(MlxRuntime::initialize(limits).map_err(|runtime_error| {
+                        format!("{error}; MLX cleanup runtime recovery failed: {runtime_error}")
+                    })?);
                 Err(error.to_string())
             }
         }
     }
 
     fn recover_runtime_from_transformer(&mut self) {
-        if self.runtime.is_none() {
-            self.runtime = self
+        if self.runtime_host.runtime.is_none() {
+            self.runtime_host.runtime = self
                 .transformer
                 .take()
                 .map(Flux2KleinTransformer::into_runtime);

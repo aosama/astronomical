@@ -17,12 +17,11 @@ use crate::qwen_image_21_documents::{
 use model_discovery::bounded_artifact_file;
 use model_discovery::model_card_front_matter::has_front_matter_value;
 use model_discovery::{
-    DiffusionPipelineConfigurationFailure, DiffusionPipelineGeometryChecks,
-    FlowMatchSchedulerProfile, ImageDirectoryEvidence, ImageGenerationCapabilities,
-    IndexedSafetensorsMeasurementError, ModelLicense, classifies_pipeline_index_with,
+    DiffusionPipelineGeometryChecks, FlowMatchSchedulerProfile, ImageDirectoryEvidence,
+    ImageGenerationCapabilities, ModelLicense, classifies_pipeline_index_with,
     measure_indexed_safetensors_component_bytes, require_bounded_nonempty_sidecars,
-    resolve_diffusion_pipeline_configuration_failure, verified_pipeline_directory_evidence,
-    verify_diffusion_pipeline_geometries,
+    resolve_indexed_safetensors_measurement_error, verified_pipeline_directory_evidence,
+    verify_diffusion_pipeline_geometries_mapped,
 };
 
 const CANONICAL_MODEL_ID: &str = "Qwen-Image-2.1-MLX-4bit";
@@ -104,7 +103,7 @@ pub fn classifies_pipeline_index(pipeline_index_bytes: &[u8]) -> Result<bool, se
 pub fn verify_model_directory(
     model_directory: &Path,
 ) -> Result<ImageDirectoryEvidence, QwenImage21DirectoryVerificationError> {
-    verify_diffusion_pipeline_geometries(
+    verify_diffusion_pipeline_geometries_mapped(
         model_directory,
         &DiffusionPipelineGeometryChecks {
             maximum_json_bytes: MAXIMUM_JSON_BYTES,
@@ -114,8 +113,14 @@ pub fn verify_model_directory(
             is_reviewed_vae: is_reviewed_vae_geometry,
             scheduler_profile: &REVIEWED_SCHEDULER_PROFILE,
         },
-    )
-    .map_err(map_pipeline_configuration_failure)?;
+        [
+            QwenImage21DirectoryVerificationError::InvalidPipelineIndex,
+            QwenImage21DirectoryVerificationError::InvalidTransformerConfiguration,
+            QwenImage21DirectoryVerificationError::InvalidTextEncoderConfiguration,
+            QwenImage21DirectoryVerificationError::InvalidVaeConfiguration,
+            QwenImage21DirectoryVerificationError::InvalidSchedulerConfiguration,
+        ],
+    )?;
     validate_processor_files(model_directory)?;
     validate_license_provenance(model_directory)?;
     let model_size_bytes = measure_reviewed_weight_bytes(model_directory)?;
@@ -139,21 +144,6 @@ pub fn verify_model_directory(
         model_size_bytes,
     )
     .ok_or(QwenImage21DirectoryVerificationError::MissingRevision)
-}
-
-fn map_pipeline_configuration_failure(
-    failure: DiffusionPipelineConfigurationFailure,
-) -> QwenImage21DirectoryVerificationError {
-    resolve_diffusion_pipeline_configuration_failure(
-        failure,
-        [
-            QwenImage21DirectoryVerificationError::InvalidPipelineIndex,
-            QwenImage21DirectoryVerificationError::InvalidTransformerConfiguration,
-            QwenImage21DirectoryVerificationError::InvalidTextEncoderConfiguration,
-            QwenImage21DirectoryVerificationError::InvalidVaeConfiguration,
-            QwenImage21DirectoryVerificationError::InvalidSchedulerConfiguration,
-        ],
-    )
 }
 
 fn is_reviewed_pipeline(pipeline_index: &PipelineIndex) -> bool {
@@ -324,20 +314,19 @@ fn measure_component_weight_bytes(
         &model_directory.join(component_directory),
         MAXIMUM_COMPONENT_INDEX_BYTES,
     )
-    .map_err(|measurement_error| match measurement_error {
-        IndexedSafetensorsMeasurementError::InvalidWeightIndex => {
-            QwenImage21DirectoryVerificationError::InvalidComponentWeightIndex {
-                component: component_error_name,
-            }
-        }
-        IndexedSafetensorsMeasurementError::MissingOrInvalidWeightFile => {
-            QwenImage21DirectoryVerificationError::MissingOrInvalidWeightFile {
-                component: component_error_name,
-            }
-        }
-        IndexedSafetensorsMeasurementError::SizeOverflow => {
-            QwenImage21DirectoryVerificationError::ModelSizeOverflow
-        }
+    .map_err(|measurement_error| {
+        resolve_indexed_safetensors_measurement_error(
+            measurement_error,
+            [
+                QwenImage21DirectoryVerificationError::InvalidComponentWeightIndex {
+                    component: component_error_name,
+                },
+                QwenImage21DirectoryVerificationError::MissingOrInvalidWeightFile {
+                    component: component_error_name,
+                },
+                QwenImage21DirectoryVerificationError::ModelSizeOverflow,
+            ],
+        )
     })
 }
 
