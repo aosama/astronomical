@@ -10,10 +10,18 @@ use crate::astro_ssd_prompt_cache::host_state_tensor::{
 };
 
 #[test]
-fn should_round_trip_f16_bf16_f32_and_i32_host_tensors_losslessly() {
+fn should_round_trip_u8_f16_bf16_f32_and_i32_host_tensors_losslessly() {
     let temp_dir = tempfile::tempdir().expect("tempdir");
     let file_path = temp_dir.path().join("state.safetensors");
     let mut written = AstroSsdPromptCacheHostTensors::new();
+    written.insert(
+        "layer.0.quantized_kv".to_owned(),
+        AstroSsdPromptCacheHostTensor {
+            safetensors_dtype_name: "U8",
+            shape: vec![1, 2, 2],
+            elements: AstroSsdPromptCacheHostTensorElements::UInt8(vec![0, 1, 127, 255]),
+        },
+    );
     written.insert(
         "layer.0.ane_packed_kv".to_owned(),
         AstroSsdPromptCacheHostTensor {
@@ -108,19 +116,21 @@ fn should_reject_missing_truncated_and_unsupported_dtype_host_safetensors() {
         AstroSsdPromptCacheDiskStoreError::ReadSafetensorsHost { .. }
     ));
 
-    // Negative: unsupported dtype (`U8`) in header.
-    let unsupported_path = temp_dir.path().join("u8.safetensors");
-    let header_json = br#"{"bad":{"dtype":"U8","shape":[2],"data_offsets":[0,2]}}"#;
-    let mut raw_file = File::create(&unsupported_path).expect("create u8");
+    // Negative: unsupported dtype (`F64`) in header.
+    let unsupported_path = temp_dir.path().join("f64.safetensors");
+    let header_json = br#"{"bad":{"dtype":"F64","shape":[1],"data_offsets":[0,8]}}"#;
+    let mut raw_file = File::create(&unsupported_path).expect("create f64");
     raw_file
         .write_all(&(header_json.len() as u64).to_le_bytes())
         .expect("write len");
     raw_file.write_all(header_json).expect("write header");
-    raw_file.write_all(&[1_u8, 2_u8]).expect("write bytes");
+    raw_file
+        .write_all(&1.0_f64.to_le_bytes())
+        .expect("write bytes");
     drop(raw_file);
-    let u8_file = File::open(&unsupported_path).expect("open u8");
-    let dtype_err = read_host_safetensors(&u8_file, &unsupported_path, &["bad".to_owned()])
-        .expect_err("U8 dtype must fail");
+    let f64_file = File::open(&unsupported_path).expect("open f64");
+    let dtype_err = read_host_safetensors(&f64_file, &unsupported_path, &["bad".to_owned()])
+        .expect_err("F64 dtype must fail");
     assert!(matches!(
         dtype_err,
         AstroSsdPromptCacheDiskStoreError::UnsupportedHostTensorDtype { .. }

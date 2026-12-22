@@ -22,6 +22,8 @@ use crate::astro_ssd_prompt_cache::disk_store_error::AstroSsdPromptCacheDiskStor
 /// out of MLX is one pass and the writer converts to bytes as it writes.
 #[derive(Clone, Debug, PartialEq)]
 pub enum AstroSsdPromptCacheHostTensorElements {
+    /// Raw unsigned bytes (packed quantized KV slabs such as Int8, K8V5, or Kv4).
+    UInt8(Vec<u8>),
     /// Float16 or bfloat16 bit patterns.
     SixteenBit(Vec<u16>),
     Float32(Vec<f32>),
@@ -31,7 +33,7 @@ pub enum AstroSsdPromptCacheHostTensorElements {
 /// One named decoder-state tensor held by the host.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AstroSsdPromptCacheHostTensor {
-    /// The safetensors dtype name the file header records (`F16`, `BF16`,
+    /// The safetensors dtype name the file header records (`U8`, `F16`, `BF16`,
     /// `F32`, `I32`).
     pub safetensors_dtype_name: &'static str,
     pub shape: Vec<usize>,
@@ -46,6 +48,7 @@ impl AstroSsdPromptCacheHostTensor {
     #[must_use]
     pub fn payload_byte_count(&self) -> usize {
         match &self.elements {
+            AstroSsdPromptCacheHostTensorElements::UInt8(elements) => elements.len(),
             AstroSsdPromptCacheHostTensorElements::SixteenBit(elements) => elements.len() * 2,
             AstroSsdPromptCacheHostTensorElements::Float32(elements) => elements.len() * 4,
             AstroSsdPromptCacheHostTensorElements::Int32(elements) => elements.len() * 4,
@@ -60,6 +63,9 @@ impl AstroSsdPromptCacheHostTensor {
         payload_bytes: &mut Vec<u8>,
     ) {
         match &self.elements {
+            AstroSsdPromptCacheHostTensorElements::UInt8(elements) => {
+                payload_bytes.extend_from_slice(&elements[element_range]);
+            }
             AstroSsdPromptCacheHostTensorElements::SixteenBit(elements) => {
                 for element in &elements[element_range] {
                     payload_bytes.extend_from_slice(&element.to_le_bytes());
@@ -82,6 +88,7 @@ impl AstroSsdPromptCacheHostTensor {
     #[must_use]
     pub fn element_count(&self) -> usize {
         match &self.elements {
+            AstroSsdPromptCacheHostTensorElements::UInt8(elements) => elements.len(),
             AstroSsdPromptCacheHostTensorElements::SixteenBit(elements) => elements.len(),
             AstroSsdPromptCacheHostTensorElements::Float32(elements) => elements.len(),
             AstroSsdPromptCacheHostTensorElements::Int32(elements) => elements.len(),
@@ -141,6 +148,12 @@ fn copy_tensor_to_host(
         .map(|dimension| usize::try_from(dimension).unwrap_or(0))
         .collect();
     let (safetensors_dtype_name, copied_elements) = match tensor.dtype() {
+        MlxDtype::UInt8 => (
+            "U8",
+            tensor
+                .to_vec_u8()
+                .map(AstroSsdPromptCacheHostTensorElements::UInt8),
+        ),
         MlxDtype::Float16 => (
             "F16",
             tensor
