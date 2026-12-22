@@ -3,12 +3,15 @@
 #[cfg(test)]
 mod tests;
 
+use image_generation::image_config_parsing::{
+    FlowMatchSchedulerExpectation, ImageConfigParseError, parse_and_validate_flow_match_scheduler,
+    parse_strict_json_document, require_profile_field,
+};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use thiserror::Error;
 
 use super::Flux2KleinOfficialProfile;
-use memory_policy::strict_json::DuplicateAwareJsonValue;
 const HIDDEN_STATE_TAPS: [usize; 3] = [9, 18, 27];
 
 /// Configuration rejected before any weight descriptor reaches an engine.
@@ -120,20 +123,27 @@ struct TransformerDocument {
     timestep_guidance_channels: usize,
 }
 
+/// Core integer dimensions shared by [`Flux2KleinTransformerConfig`] and
+/// `Flux2KleinTransformerGeometry` so neither duplicates the field set.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct Flux2KleinTransformerDimensions {
+    pub(crate) hidden_width: usize,
+    pub(crate) attention_head_count: usize,
+    pub(crate) attention_head_width: usize,
+    pub(crate) input_width: usize,
+    pub(crate) conditioning_width: usize,
+    pub(crate) feed_forward_width: usize,
+    pub(crate) rope_axis_widths: [usize; 4],
+    pub(crate) double_stream_block_count: usize,
+    pub(crate) single_stream_block_count: usize,
+    pub(crate) output_width: usize,
+}
+
 /// Geometry consumed directly by the future native transformer owner.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Flux2KleinTransformerConfig {
-    hidden_width: usize,
-    attention_head_count: usize,
-    attention_head_width: usize,
-    input_width: usize,
-    conditioning_width: usize,
-    feed_forward_width: usize,
-    rope_axis_widths: [usize; 4],
+    dimensions: Flux2KleinTransformerDimensions,
     rope_theta: usize,
-    double_stream_block_count: usize,
-    single_stream_block_count: usize,
-    output_width: usize,
     normalization_epsilon: f64,
 }
 
@@ -174,53 +184,55 @@ impl Flux2KleinTransformerConfig {
         require_checks("transformer/config.json", &checks)?;
         let hidden_width = document.attention_head_dim * document.num_attention_heads;
         Ok(Self {
-            hidden_width,
-            attention_head_count: document.num_attention_heads,
-            attention_head_width: document.attention_head_dim,
-            input_width: document.in_channels,
-            conditioning_width: document.joint_attention_dim,
-            feed_forward_width: hidden_width * 3,
-            rope_axis_widths: document.axes_dims_rope,
+            dimensions: Flux2KleinTransformerDimensions {
+                hidden_width,
+                attention_head_count: document.num_attention_heads,
+                attention_head_width: document.attention_head_dim,
+                input_width: document.in_channels,
+                conditioning_width: document.joint_attention_dim,
+                feed_forward_width: hidden_width * 3,
+                rope_axis_widths: document.axes_dims_rope,
+                double_stream_block_count: document.num_layers,
+                single_stream_block_count: document.num_single_layers,
+                output_width: document.out_channels.unwrap_or(document.in_channels),
+            },
             rope_theta: document.rope_theta,
-            double_stream_block_count: document.num_layers,
-            single_stream_block_count: document.num_single_layers,
-            output_width: document.out_channels.unwrap_or(document.in_channels),
             normalization_epsilon: document.eps,
         })
     }
 
     pub const fn hidden_width(&self) -> usize {
-        self.hidden_width
+        self.dimensions.hidden_width
     }
     pub const fn feed_forward_width(&self) -> usize {
-        self.feed_forward_width
+        self.dimensions.feed_forward_width
     }
     pub const fn attention_head_count(&self) -> usize {
-        self.attention_head_count
+        self.dimensions.attention_head_count
     }
     pub const fn attention_head_width(&self) -> usize {
-        self.attention_head_width
+        self.dimensions.attention_head_width
     }
     pub const fn input_width(&self) -> usize {
-        self.input_width
+        self.dimensions.input_width
     }
     pub const fn conditioning_width(&self) -> usize {
-        self.conditioning_width
+        self.dimensions.conditioning_width
     }
     pub const fn rope_axis_widths(&self) -> [usize; 4] {
-        self.rope_axis_widths
+        self.dimensions.rope_axis_widths
     }
     pub const fn rope_theta(&self) -> usize {
         self.rope_theta
     }
     pub const fn double_stream_block_count(&self) -> usize {
-        self.double_stream_block_count
+        self.dimensions.double_stream_block_count
     }
     pub const fn single_stream_block_count(&self) -> usize {
-        self.single_stream_block_count
+        self.dimensions.single_stream_block_count
     }
     pub const fn output_width(&self) -> usize {
-        self.output_width
+        self.dimensions.output_width
     }
     pub const fn normalization_epsilon(&self) -> f64 {
         self.normalization_epsilon
@@ -418,27 +430,17 @@ impl Flux2KleinVaeConfig {
     }
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SchedulerDocument {
-    #[serde(rename = "_class_name")]
-    class_name: String,
-    #[serde(rename = "_diffusers_version")]
-    diffusers_version: String,
-    base_image_seq_len: usize,
-    base_shift: f64,
-    invert_sigmas: bool,
-    max_image_seq_len: usize,
-    max_shift: f64,
-    num_train_timesteps: usize,
-    shift: f64,
-    shift_terminal: Option<f64>,
-    stochastic_sampling: bool,
-    time_shift_type: String,
-    use_beta_sigmas: bool,
-    use_dynamic_shifting: bool,
-    use_exponential_sigmas: bool,
-    use_karras_sigmas: bool,
+impl From<ImageConfigParseError> for Flux2KleinConfigError {
+    fn from(parse_error: ImageConfigParseError) -> Self {
+        match parse_error {
+            ImageConfigParseError::Malformed { document, source } => {
+                Self::Malformed { document, source }
+            }
+            ImageConfigParseError::UnsupportedProfile { document, field } => {
+                Self::UnsupportedProfile { document, field }
+            }
+        }
+    }
 }
 
 /// CPU-scalar scheduler constants matched to the artifact configuration.
@@ -447,33 +449,14 @@ pub struct Flux2KleinSchedulerConfig;
 
 impl Flux2KleinSchedulerConfig {
     pub fn parse(json_bytes: &[u8]) -> Result<Self, Flux2KleinConfigError> {
-        let document: SchedulerDocument =
-            parse_document(json_bytes, "scheduler/scheduler_config.json")?;
-        let checks = [
-            (
-                document.class_name == "FlowMatchEulerDiscreteScheduler",
-                "_class_name",
-            ),
-            (
-                document.diffusers_version == "0.37.0.dev0",
-                "_diffusers_version",
-            ),
-            (document.base_image_seq_len == 256, "base_image_seq_len"),
-            (document.base_shift == 0.5, "base_shift"),
-            (!document.invert_sigmas, "invert_sigmas"),
-            (document.max_image_seq_len == 4_096, "max_image_seq_len"),
-            (document.max_shift == 1.15, "max_shift"),
-            (document.num_train_timesteps == 1_000, "num_train_timesteps"),
-            (document.shift == 3.0, "shift"),
-            (document.shift_terminal.is_none(), "shift_terminal"),
-            (!document.stochastic_sampling, "stochastic_sampling"),
-            (document.time_shift_type == "exponential", "time_shift_type"),
-            (!document.use_beta_sigmas, "use_beta_sigmas"),
-            (document.use_dynamic_shifting, "use_dynamic_shifting"),
-            (!document.use_exponential_sigmas, "use_exponential_sigmas"),
-            (!document.use_karras_sigmas, "use_karras_sigmas"),
-        ];
-        require_checks("scheduler/scheduler_config.json", &checks)?;
+        const EXPECTATION: FlowMatchSchedulerExpectation = FlowMatchSchedulerExpectation {
+            diffusers_version: "0.37.0.dev0",
+            max_image_seq_len: 4_096,
+            max_shift: 1.15,
+            shift: 3.0,
+            shift_terminal: None,
+        };
+        parse_and_validate_flow_match_scheduler(json_bytes, &EXPECTATION)?;
         Ok(Self)
     }
     pub const fn inference_step_count(&self) -> usize {
@@ -485,10 +468,7 @@ fn parse_document<T: DeserializeOwned>(
     json_bytes: &[u8],
     document: &'static str,
 ) -> Result<T, Flux2KleinConfigError> {
-    let duplicate_aware = serde_json::from_slice::<DuplicateAwareJsonValue>(json_bytes)
-        .map_err(|source| Flux2KleinConfigError::Malformed { document, source })?;
-    serde_json::from_value(duplicate_aware.0)
-        .map_err(|source| Flux2KleinConfigError::Malformed { document, source })
+    Ok(parse_strict_json_document(json_bytes, document)?)
 }
 
 fn require(
@@ -496,11 +476,7 @@ fn require(
     document: &'static str,
     field: &'static str,
 ) -> Result<(), Flux2KleinConfigError> {
-    if is_supported {
-        Ok(())
-    } else {
-        Err(Flux2KleinConfigError::UnsupportedProfile { document, field })
-    }
+    Ok(require_profile_field(is_supported, document, field)?)
 }
 
 fn require_checks(

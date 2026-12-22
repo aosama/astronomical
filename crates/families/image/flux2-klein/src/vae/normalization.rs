@@ -80,3 +80,15 @@ impl Flux2KleinGroupNorm {
         Ok(runtime.astype(&affine_float32, input.dtype())?)
     }
 }
+
+impl image_generation::mlx_vae_primitives::VaeActivationNorm<Flux2KleinVaeError>
+    for Flux2KleinGroupNorm
+{
+    fn forward(
+        &self,
+        runtime: &MlxRuntime,
+        input: &MlxArray,
+    ) -> Result<MlxArray, Flux2KleinVaeError> {
+        Self::forward(self, runtime, input)
+    }
+}

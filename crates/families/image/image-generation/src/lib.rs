@@ -17,6 +17,8 @@ pub mod image_artifact_files;
 
 pub mod image_artifact_provenance;
 
+pub mod image_config_parsing;
+
 pub mod image_engine_shell;
 
 pub mod image_family_construction;
@@ -29,6 +31,12 @@ pub mod image_generation_engine;
 pub mod image_tensor_inventory;
 
 pub mod image_validated_artifact;
+
+#[cfg(feature = "direct-mlx")]
+pub mod mlx_runtime_host;
+
+#[cfg(feature = "direct-mlx")]
+pub mod mlx_vae_primitives;
 
 pub use image_generation_engine::{
     ImageGenerationEngine, ImageGenerationEngineStep, ImageGenerationUnavailableEngine,

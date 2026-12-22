@@ -2,8 +2,6 @@
 
 use super::*;
 
-const MAXIMUM_LOAD_FAILURE_DESCRIPTION_CHARACTERS: usize = 512;
-
 /// One full validated load attempt: the runtime the initialization step
 /// created plus the validated plan payload only when every step succeeded.
 ///
@@ -33,12 +31,8 @@ struct Flux2KleinValidatedLoadPlan {
 
 impl Flux2KleinMlxComponents {
     pub(super) fn load_inner(&mut self) -> Result<Flux2KleinComponentLoad, String> {
-        let mut attribution = self.new_attribution();
-        let mut attribution_log = PerformanceAttributionLog::open(
-            &self.performance_attribution_log_path,
-            self.performance_attribution_enabled,
-        )
-        .map_err(|error| error.to_string())?;
+        let mut attribution = self.runtime_host.new_attribution();
+        let attribution_log = self.runtime_host.open_attribution_log()?;
         let Flux2KleinValidatedLoad {
             initialized_runtime,
             plan: load_plan,
@@ -46,46 +40,40 @@ impl Flux2KleinMlxComponents {
         let memory_snapshot = initialized_runtime
             .as_ref()
             .and_then(|initialized_runtime| initialized_runtime.memory_snapshot().ok());
-        let failure_description = load_plan.as_ref().err().map(|failure| {
-            failure
-                .chars()
-                .take(MAXIMUM_LOAD_FAILURE_DESCRIPTION_CHARACTERS)
-                .collect::<String>()
-        });
+        let failure_description =
+            image_generation::mlx_runtime_host::bounded_image_failure_description(
+                load_plan.as_ref().err().map(String::as_str),
+            );
         let outcome = if load_plan.is_ok() {
             PerformanceAttributionOutcome::Success
         } else {
             PerformanceAttributionOutcome::Failed
         };
-        if let Some(report) =
-            attribution.finish_model_loading(ModelLoadingPerformanceAttributionMetadata {
-                outcome,
-                model_id: Some(self.serving_model_id.clone()),
-                model_revision: Some(self.provenance.revision().to_owned()),
-                prefill_transient_observation_completed: false,
-                prefill_observed_transient_high_water_bytes: 0,
-                total_artifact_payload_bytes: load_plan
-                    .as_ref()
-                    .ok()
-                    .map(|load_plan| load_plan.total_artifact_payload_bytes),
-                resident_model_payload_bytes: Some(0),
-                model_shard_count: load_plan
-                    .as_ref()
-                    .ok()
-                    .map(|load_plan| load_plan.model_shard_count),
-                mlx_active_memory_bytes: memory_snapshot
-                    .map(|snapshot| snapshot.active_memory_bytes() as u64),
-                mlx_buffer_cache_bytes: memory_snapshot
-                    .map(|snapshot| snapshot.mlx_buffer_cache_bytes() as u64),
-                mlx_peak_memory_bytes: memory_snapshot
-                    .map(|snapshot| snapshot.peak_memory_bytes() as u64),
-                failure_description,
-            })
-        {
-            attribution_log
-                .record(&report)
-                .map_err(|error| error.to_string())?;
-        }
+        let load_metadata = ModelLoadingPerformanceAttributionMetadata {
+            outcome,
+            model_id: Some(self.serving_model_id.clone()),
+            model_revision: Some(self.provenance.revision().to_owned()),
+            prefill_transient_observation_completed: false,
+            prefill_observed_transient_high_water_bytes: 0,
+            total_artifact_payload_bytes: load_plan
+                .as_ref()
+                .ok()
+                .map(|load_plan| load_plan.total_artifact_payload_bytes),
+            resident_model_payload_bytes: Some(0),
+            model_shard_count: load_plan
+                .as_ref()
+                .ok()
+                .map(|load_plan| load_plan.model_shard_count),
+            mlx_active_memory_bytes: memory_snapshot
+                .map(|snapshot| snapshot.active_memory_bytes() as u64),
+            mlx_buffer_cache_bytes: memory_snapshot
+                .map(|snapshot| snapshot.mlx_buffer_cache_bytes() as u64),
+            mlx_peak_memory_bytes: memory_snapshot
+                .map(|snapshot| snapshot.peak_memory_bytes() as u64),
+            failure_description,
+        };
+        self.runtime_host
+            .record_load_report(attribution, attribution_log, load_metadata)?;
         let Flux2KleinValidatedLoadPlan {
             validated_artifact,
             residency_plan,
@@ -95,15 +83,15 @@ impl Flux2KleinMlxComponents {
             memory_geometry,
             ..
         } = load_plan?;
-        self.runtime = initialized_runtime;
-        self.effective_mlx_memory_ceiling_bytes = self
+        self.runtime_host.runtime = initialized_runtime;
+        self.runtime_host.effective_mlx_memory_ceiling_bytes = self
+            .runtime_host
             .effective_mlx_memory_ceiling_bytes
             .max(usize::try_from(planning_ceiling_bytes).unwrap_or(usize::MAX));
         self.validated_artifact = Some(validated_artifact);
         self.residency_plan = Some(residency_plan);
         self.transformer_geometry = Some(transformer_geometry);
         self.memory_geometry = Some(memory_geometry);
-        self.performance_attribution_log = Some(attribution_log);
         Ok(Flux2KleinComponentLoad::new(
             self.serving_model_id.clone(),
             self.provenance.revision(),
@@ -158,14 +146,18 @@ impl Flux2KleinMlxComponents {
         let Some(initialized_runtime) = initialized_runtime else {
             return Ok(load_plan);
         };
-        if load_plan.planning_ceiling_bytes <= self.effective_mlx_memory_ceiling_bytes as u64 {
+        if load_plan.planning_ceiling_bytes
+            <= self.runtime_host.effective_mlx_memory_ceiling_bytes as u64
+        {
             return Ok(load_plan);
         }
         let planning_ceiling_bytes = usize::try_from(load_plan.planning_ceiling_bytes)
             .map_err(|_| "the FLUX.2 Klein planning ceiling exceeds this platform".to_owned())?;
-        let memory_limits =
-            MlxMemoryLimits::new(planning_ceiling_bytes, self.mlx_buffer_cache_limit_bytes)
-                .map_err(|error| error.to_string())?;
+        let memory_limits = MlxMemoryLimits::new(
+            planning_ceiling_bytes,
+            self.runtime_host.mlx_buffer_cache_limit_bytes,
+        )
+        .map_err(|error| error.to_string())?;
         initialized_runtime
             .update_memory_limits(memory_limits)
             .map_err(|error| error.to_string())?;
@@ -180,8 +172,8 @@ impl Flux2KleinMlxComponents {
         attribution: &mut PerformanceAttribution,
     ) -> Result<MlxRuntime, String> {
         let memory_limits = MlxMemoryLimits::new(
-            self.effective_mlx_memory_ceiling_bytes,
-            self.mlx_buffer_cache_limit_bytes,
+            self.runtime_host.effective_mlx_memory_ceiling_bytes,
+            self.runtime_host.mlx_buffer_cache_limit_bytes,
         )
         .map_err(|error| error.to_string())?;
         let initialized_runtime = attribution
@@ -253,7 +245,7 @@ impl Flux2KleinMlxComponents {
     /// Invalid geometry plans at the effective ceiling, where the planner
     /// reports the same geometry error itself.
     fn load_planning_ceiling_bytes(&self, geometry: &Flux2KleinMemoryGeometry) -> u64 {
-        let effective_ceiling_bytes = self.effective_mlx_memory_ceiling_bytes as u64;
+        let effective_ceiling_bytes = self.runtime_host.effective_mlx_memory_ceiling_bytes as u64;
         let Ok(model_floor_bytes) =
             Flux2KleinMemoryAdmission::minimum_mlx_memory_ceiling_bytes(geometry)
         else {
@@ -262,7 +254,7 @@ impl Flux2KleinMlxComponents {
         memory_policy::serving_ceiling::floor_raised_ceiling_bytes(
             effective_ceiling_bytes,
             model_floor_bytes,
-            self.floor_raise_limit_bytes,
+            self.runtime_host.floor_raise_limit_bytes,
         )
         .unwrap_or(effective_ceiling_bytes)
     }

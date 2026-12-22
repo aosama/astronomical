@@ -1,15 +1,13 @@
 //! What a finished image request remembers for its performance report. The request's owners are
 //! dropped before the report is written, so the facts the report needs are copied out first.
 
-use runtime_integration::MlxMemorySnapshot;
+pub(super) use image_generation::mlx_runtime_host::{
+    ImageMemoryBytes as MemoryBytes,
+    bounded_image_failure_description as bounded_failure_description, memory_bytes_from_snapshot,
+    memory_readings_from_bytes as memory_readings,
+};
 
 use crate::dimensions::Flux2KleinImageDimensions;
-
-/// MLX active memory, `mlx_buffer_cache` and peak memory in bytes, in that order.
-pub(super) type MemoryBytes = (u64, u64, u64);
-
-/// The same three readings as a report carries them, each absent when MLX could not be read.
-pub(super) type MemoryReadings = (Option<u64>, Option<u64>, Option<u64>);
 
 /// The request facts a performance report needs after every request owner is gone.
 pub(super) struct FinishedRequest {
@@ -27,32 +25,6 @@ impl FinishedRequest {
             (dimensions.width_pixels(), dimensions.height_pixels())
         })
     }
-}
-
-pub(super) fn memory_bytes_from_snapshot(snapshot: &MlxMemorySnapshot) -> MemoryBytes {
-    (
-        snapshot.active_memory_bytes() as u64,
-        snapshot.mlx_buffer_cache_bytes() as u64,
-        snapshot.peak_memory_bytes() as u64,
-    )
-}
-
-pub(super) fn memory_readings(memory: Option<MemoryBytes>) -> MemoryReadings {
-    memory.map_or(
-        (None, None, None),
-        |(active_bytes, mlx_buffer_cache_bytes, peak_bytes)| {
-            (
-                Some(active_bytes),
-                Some(mlx_buffer_cache_bytes),
-                Some(peak_bytes),
-            )
-        },
-    )
-}
-
-/// Cuts a failure description to 512 characters so a report never carries unbounded detail.
-pub(super) fn bounded_failure_description(failure_description: Option<&str>) -> Option<String> {
-    failure_description.map(|description| description.chars().take(512).collect::<String>())
 }
 
 #[cfg(test)]

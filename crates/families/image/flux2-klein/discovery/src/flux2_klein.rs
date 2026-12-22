@@ -17,12 +17,11 @@ use crate::flux2_klein_documents::{
 use crate::flux2_klein_mlx_4bit;
 use model_discovery::bounded_artifact_file;
 use model_discovery::{
-    DiffusionPipelineConfigurationFailure, DiffusionPipelineGeometryChecks,
-    FlowMatchSchedulerProfile, ImageDirectoryEvidence, ImageGenerationCapabilities,
-    IndexedSafetensorsMeasurementError, ModelLicense, classifies_pipeline_index_with,
+    DiffusionPipelineGeometryChecks, FlowMatchSchedulerProfile, ImageDirectoryEvidence,
+    ImageGenerationCapabilities, ModelLicense, classifies_pipeline_index_with,
     measure_indexed_safetensors_component_bytes, nonempty_file_size,
-    require_bounded_nonempty_sidecars, resolve_diffusion_pipeline_configuration_failure,
-    verified_pipeline_directory_evidence, verify_diffusion_pipeline_geometries,
+    require_bounded_nonempty_sidecars, resolve_indexed_safetensors_measurement_error,
+    verified_pipeline_directory_evidence, verify_diffusion_pipeline_geometries_mapped,
 };
 
 pub(super) const CANONICAL_MODEL_ID: &str = "FLUX.2-klein-4B";
@@ -128,7 +127,7 @@ pub(super) fn flux2_klein_capabilities() -> ImageGenerationCapabilities {
 fn verify_model_directory_evidence(
     model_directory: &Path,
 ) -> Result<ImageDirectoryEvidence, Flux2KleinDirectoryVerificationError> {
-    verify_diffusion_pipeline_geometries(
+    verify_diffusion_pipeline_geometries_mapped(
         model_directory,
         &DiffusionPipelineGeometryChecks {
             maximum_json_bytes: MAXIMUM_JSON_BYTES,
@@ -138,8 +137,14 @@ fn verify_model_directory_evidence(
             is_reviewed_vae: is_reviewed_vae_geometry,
             scheduler_profile: &REVIEWED_SCHEDULER_PROFILE,
         },
-    )
-    .map_err(map_pipeline_configuration_failure)?;
+        [
+            Flux2KleinDirectoryVerificationError::InvalidPipelineIndex,
+            Flux2KleinDirectoryVerificationError::InvalidTransformerConfiguration,
+            Flux2KleinDirectoryVerificationError::InvalidTextEncoderConfiguration,
+            Flux2KleinDirectoryVerificationError::InvalidVaeConfiguration,
+            Flux2KleinDirectoryVerificationError::InvalidSchedulerConfiguration,
+        ],
+    )?;
     validate_apache_2_license(model_directory)?;
     require_bounded_nonempty_sidecars(model_directory, &REQUIRED_SIDECARS, MAXIMUM_SIDECAR_BYTES)
         .map_err(
@@ -155,21 +160,6 @@ fn verify_model_directory_evidence(
         model_size_bytes,
     )
     .ok_or(Flux2KleinDirectoryVerificationError::MissingRevision)
-}
-
-fn map_pipeline_configuration_failure(
-    failure: DiffusionPipelineConfigurationFailure,
-) -> Flux2KleinDirectoryVerificationError {
-    resolve_diffusion_pipeline_configuration_failure(
-        failure,
-        [
-            Flux2KleinDirectoryVerificationError::InvalidPipelineIndex,
-            Flux2KleinDirectoryVerificationError::InvalidTransformerConfiguration,
-            Flux2KleinDirectoryVerificationError::InvalidTextEncoderConfiguration,
-            Flux2KleinDirectoryVerificationError::InvalidVaeConfiguration,
-            Flux2KleinDirectoryVerificationError::InvalidSchedulerConfiguration,
-        ],
-    )
 }
 
 fn validate_apache_2_license(
@@ -294,18 +284,17 @@ fn measure_modular_weight_bytes(
         &model_directory.join("text_encoder"),
         MAXIMUM_TEXT_ENCODER_INDEX_BYTES,
     )
-    .map_err(|measurement_error| match measurement_error {
-        IndexedSafetensorsMeasurementError::InvalidWeightIndex => {
-            Flux2KleinDirectoryVerificationError::InvalidTextEncoderWeightIndex
-        }
-        IndexedSafetensorsMeasurementError::MissingOrInvalidWeightFile => {
-            Flux2KleinDirectoryVerificationError::MissingOrInvalidWeightFile {
-                component: "text encoder",
-            }
-        }
-        IndexedSafetensorsMeasurementError::SizeOverflow => {
-            Flux2KleinDirectoryVerificationError::ModelSizeOverflow
-        }
+    .map_err(|measurement_error| {
+        resolve_indexed_safetensors_measurement_error(
+            measurement_error,
+            [
+                Flux2KleinDirectoryVerificationError::InvalidTextEncoderWeightIndex,
+                Flux2KleinDirectoryVerificationError::MissingOrInvalidWeightFile {
+                    component: "text encoder",
+                },
+                Flux2KleinDirectoryVerificationError::ModelSizeOverflow,
+            ],
+        )
     })?;
     for (component, modular_weight_path) in [
         (

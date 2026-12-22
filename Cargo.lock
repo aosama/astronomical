@@ -1332,9 +1332,13 @@ dependencies = [
  "artifact-validation",
  "ipc-protocol",
  "memory-policy",
+ "mlx-bridge",
  "model-discovery",
  "model-primitives",
+ "runtime-integration",
  "safetensors",
+ "serde",
+ "serde_json",
  "tempfile",
 ]
 

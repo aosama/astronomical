@@ -254,6 +254,36 @@ fn should_verify_all_five_diffusion_pipeline_geometries_in_precedence_order() {
     };
 
     assert_eq!(
+        verify_diffusion_pipeline_geometries_mapped(
+            model_directory.path(),
+            &checks,
+            ["index", "transformer", "text_encoder", "vae", "scheduler"],
+        ),
+        Err("index")
+    );
+    assert_eq!(
+        resolve_indexed_safetensors_measurement_error(
+            IndexedSafetensorsMeasurementError::InvalidWeightIndex,
+            ["invalid", "missing", "overflow"],
+        ),
+        "invalid"
+    );
+    assert_eq!(
+        resolve_indexed_safetensors_measurement_error(
+            IndexedSafetensorsMeasurementError::MissingOrInvalidWeightFile,
+            ["invalid", "missing", "overflow"],
+        ),
+        "missing"
+    );
+    assert_eq!(
+        resolve_indexed_safetensors_measurement_error(
+            IndexedSafetensorsMeasurementError::SizeOverflow,
+            ["invalid", "missing", "overflow"],
+        ),
+        "overflow"
+    );
+
+    assert_eq!(
         verify_diffusion_pipeline_geometries(model_directory.path(), &checks),
         Err(DiffusionPipelineConfigurationFailure::PipelineIndex)
     );
