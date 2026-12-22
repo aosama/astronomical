@@ -42,10 +42,14 @@ pub mod qwen3_5_text;
 
 // The crates below this family, imported at the root so the family's
 // `crate::...` paths into them read as they did inside the serving crate.
+#[cfg(feature = "direct-mlx")]
 pub(crate) use ::artifact_validation;
+#[cfg(feature = "direct-mlx")]
 use artifact_validation::*;
 pub use chat_family_construction::*;
+#[cfg(feature = "direct-mlx")]
 use engine_core::*;
+#[cfg(any(test, feature = "direct-mlx"))]
 use model_primitives::*;
 
 #[cfg(feature = "direct-mlx")]

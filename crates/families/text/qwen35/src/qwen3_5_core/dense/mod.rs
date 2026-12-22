@@ -2,4 +2,4 @@
 pub mod mlp;
 #[cfg(feature = "direct-mlx")]
 pub mod mtp_head_weights;
-pub mod tensor_spec;
+pub use qwen_core::artifacts::dense_tensor_spec as tensor_spec;

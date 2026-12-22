@@ -1,7 +1,7 @@
-use crate::{TensorDtype, TensorProfile};
+use crate::TensorProfile;
 
 use crate::qwen3_5_core::configuration::Qwen3_5Config;
-use mlx_bridge::{MlxArray, MlxDtype};
+use mlx_bridge::MlxArray;
 use text_generation::execution_error::TextExecutionError;
 
 /// Validates one bound MLX tensor against its config-derived tensor profile.
@@ -76,22 +76,4 @@ pub fn validate_quantized_tensor_bits(
     Ok(())
 }
 
-/// Whether a bound array's dtype satisfies its profile.
-pub(crate) fn bound_dtype_matches_profile(
-    profile_dtype: TensorDtype,
-    bound_dtype: MlxDtype,
-) -> bool {
-    match profile_dtype {
-        TensorDtype::AffineQuantizationFloat | TensorDtype::ModelFloat => {
-            matches!(
-                bound_dtype,
-                MlxDtype::Float16 | MlxDtype::BFloat16 | MlxDtype::Float32
-            )
-        }
-        TensorDtype::BFloat16 => bound_dtype == MlxDtype::BFloat16,
-        TensorDtype::Float16 => bound_dtype == MlxDtype::Float16,
-        TensorDtype::Float32 => bound_dtype == MlxDtype::Float32,
-        TensorDtype::UInt32 => bound_dtype == MlxDtype::UInt32,
-        TensorDtype::Int64 => bound_dtype == MlxDtype::Int64,
-    }
-}
+pub(crate) use qwen_core::artifacts::bound_dtype_matches_profile;

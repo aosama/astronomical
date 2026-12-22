@@ -12,6 +12,6 @@ pub mod ngram_layer;
 pub mod ngram_row_memo;
 #[cfg(feature = "direct-mlx")]
 pub mod ngram_table;
-pub mod ngram_table_geometry;
+pub use qwen_core::configuration::ngram_table_geometry;
 #[cfg(feature = "direct-mlx")]
 pub mod ngram_tree;

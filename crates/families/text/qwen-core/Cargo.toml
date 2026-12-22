@@ -1,0 +1,65 @@
+[package]
+name = "qwen-core"
+description = "Shared Qwen 3.5 / Qwen 4 configuration, artifact validation, quantization profiles, decoder layouts, text stack, and vision processor."
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[package.metadata.astronomical]
+family-role = "support"
+test-lanes = ["integration", "integration-and-rest", "nextest", "direct-mlx"]
+direct-mlx-lane-feature = "direct-mlx"
+
+[lints]
+workspace = true
+
+[features]
+default = []
+direct-mlx = [
+    "text-generation/direct-mlx",
+    "dep:runtime-integration",
+    "dep:mlx-bridge",
+    "jangtq2-qwen35/direct-mlx",
+    "prism-hadamard/direct-mlx",
+    "engine-core/direct-mlx",
+    "model-primitives/direct-mlx",
+    "artifact-validation/direct-mlx",
+]
+test-support = ["dep:test-harness"]
+
+[dependencies]
+artifact-validation = { path = "../../../foundation/artifact-validation" }
+chat-protocol = { path = "../../../foundation/chat-protocol" }
+config = { path = "../../../foundation/config" }
+engine-core = { path = "../../../engine/engine-core" }
+expert-atlas = { path = "../../../weight-formats/expert-atlas" }
+ipc-protocol = { path = "../../../contracts/ipc-protocol" }
+jangtq2-qwen35 = { path = "../../../weight-formats/jangtq2-qwen35" }
+memory-policy = { path = "../../../foundation/memory-policy" }
+mlx-bridge = { workspace = true, optional = true }
+model-primitives = { path = "../../../engine/model-primitives" }
+prism-hadamard = { path = "../../../weight-formats/prism-hadamard" }
+runtime-integration = { path = "../../../hardware/runtime-integration", features = ["mlx"], optional = true }
+test-harness = { path = "../../../../verification/test-harness", features = ["test-fixtures"], optional = true }
+text-generation = { path = "../text-generation" }
+base64.workspace = true
+fancy-regex.workspace = true
+image.workspace = true
+safetensors.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokenizers.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+ipc-protocol = { path = "../../../contracts/ipc-protocol", features = ["test-support"] }
+model-primitives = { path = "../../../engine/model-primitives", features = ["test-support"] }
+test-harness = { path = "../../../../verification/test-harness", features = ["test-fixtures"] }
+text-generation = { path = "../text-generation", features = ["test-support"] }
+serial_test.workspace = true
+tempfile = "=3.27.0"
