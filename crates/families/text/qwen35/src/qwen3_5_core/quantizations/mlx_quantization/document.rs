@@ -197,36 +197,11 @@ impl MlxQuantizationDocument {
             });
         }
 
-        // Validate each override. Affine entries are checked against the
-        // same MLX affine grid as before; codebook and loader-flag shapes
-        // delegate their own rules to the jangtq2 family, which owns that
-        // format end to end.
-        for (module_name, weight_override) in &self.module_overrides {
-            let Jangtq2WeightOverrideEntry::Affine { bits, group_size } = weight_override else {
-                weight_override.validate().map_err(|jangtq2_error| {
-                    Qwen3_5ConfigError::InvalidConfigValueDynamic {
-                        description: format!(
-                            "quantization module override `{module_name}`: {jangtq2_error}"
-                        ),
-                    }
-                })?;
-                continue;
-            };
-            if !is_mlx_affine_quantization_bit_width_supported(*bits) {
-                return Err(Qwen3_5ConfigError::UnsupportedQuantizationOverrideBits {
-                    module_name: module_name.clone(),
-                    actual_value: *bits,
-                });
-            }
-            if !is_mlx_affine_quantization_group_size_supported(*group_size) {
-                return Err(Qwen3_5ConfigError::InvalidConfigValueDynamic {
-                    description: format!(
-                        "quantization module override '{module_name}' group_size is not supported by MLX affine quantization: {}",
-                        group_size
-                    ),
-                });
-            }
-        }
+        // Validate and canonicalize each override. Some MLX producers (such as
+        // Unsloth) key text overrides as `model.*` / `lm_head` even when shard
+        // tensors live under `language_model.*`; canonicalizing here lets every
+        // downstream lookup use the single `language_model.*` namespace.
+        let canonical_overrides = self.validated_canonical_overrides()?;
 
         // Build the fully resolved module profile map.
         // Uniform layout (bits=4): all modules are explicit overrides.
@@ -238,12 +213,12 @@ impl MlxQuantizationDocument {
         // Their geometry belongs to the vision configuration, but their codec
         // descriptors still need to survive text-config parsing for the vision
         // tensor contract and weight loader.
-        all_module_names.extend(self.module_overrides.keys().cloned());
+        all_module_names.extend(canonical_overrides.keys().cloned());
         all_module_names.sort_unstable();
         all_module_names.dedup();
         let mut quantized_module_profiles = BTreeMap::new();
         for module_name in all_module_names {
-            let module_profile = match self.module_overrides.get(&module_name) {
+            let module_profile = match canonical_overrides.get(&module_name) {
                 Some(Jangtq2WeightOverrideEntry::Affine { bits, group_size }) => {
                     ModuleQuantizationProfile::affine(*bits, *group_size)
                 }
@@ -267,6 +242,90 @@ impl MlxQuantizationDocument {
 
         Ok(quantized_module_profiles)
     }
+
+    fn validated_canonical_overrides(
+        &self,
+    ) -> Result<BTreeMap<String, &Jangtq2WeightOverrideEntry>, Qwen3_5ConfigError> {
+        let mut canonical_overrides = BTreeMap::new();
+        for (module_name, weight_override) in &self.module_overrides {
+            validate_weight_override(module_name, weight_override)?;
+            let canonical_name = canonical_override_module_name(module_name);
+            if let Some(existing_override) =
+                canonical_overrides.insert(canonical_name.clone(), weight_override)
+                && existing_override != weight_override
+            {
+                return Err(Qwen3_5ConfigError::InvalidConfigValueDynamic {
+                    description: format!(
+                        "conflicting quantization module overrides for `{canonical_name}`"
+                    ),
+                });
+            }
+        }
+        Ok(canonical_overrides)
+    }
+}
+
+fn validate_weight_override(
+    module_name: &str,
+    weight_override: &Jangtq2WeightOverrideEntry,
+) -> Result<(), Qwen3_5ConfigError> {
+    let Jangtq2WeightOverrideEntry::Affine { bits, group_size } = weight_override else {
+        return weight_override.validate().map_err(|jangtq2_error| {
+            Qwen3_5ConfigError::InvalidConfigValueDynamic {
+                description: format!(
+                    "quantization module override `{module_name}`: {jangtq2_error}"
+                ),
+            }
+        });
+    };
+    if !is_mlx_affine_quantization_bit_width_supported(*bits) {
+        return Err(Qwen3_5ConfigError::UnsupportedQuantizationOverrideBits {
+            module_name: module_name.to_owned(),
+            actual_value: *bits,
+        });
+    }
+    if !is_mlx_affine_quantization_group_size_supported(*group_size) {
+        return Err(Qwen3_5ConfigError::InvalidConfigValueDynamic {
+            description: format!(
+                "quantization module override '{module_name}' group_size is not supported by MLX affine quantization: {}",
+                group_size
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// Canonicalizes non-canonical MLX/Hugging Face quantization override keys to
+/// the executable `language_model.*` / `vision_tower.*` layout, matching
+/// `UNIFIED_TO_CANONICAL_PREFIXES` in `shard_index.rs` (longest prefix first).
+fn canonical_override_module_name(module_name: &str) -> String {
+    const PREFIX_REWRITES: [(&str, &str); 4] = [
+        ("model.language_model.", "language_model.model."),
+        ("model.visual.", "vision_tower."),
+        ("model.vision_tower.", "vision_tower."),
+        ("model.layers.", "language_model.model.layers."),
+    ];
+    for (legacy_prefix, canonical_prefix) in PREFIX_REWRITES {
+        if let Some(remainder) = module_name.strip_prefix(legacy_prefix) {
+            return format!("{canonical_prefix}{remainder}");
+        }
+    }
+    const BARE_TEXT_MODULES: [&str; 4] = [
+        "lm_head",
+        "model.embed_tokens",
+        "model.norm",
+        "model.hyper_connection_mixer",
+    ];
+    for bare_module in BARE_TEXT_MODULES {
+        if module_name == bare_module
+            || module_name
+                .strip_prefix(bare_module)
+                .is_some_and(|remainder| remainder.starts_with('.'))
+        {
+            return format!("language_model.{module_name}");
+        }
+    }
+    module_name.to_owned()
 }
 
 fn expected_quantized_module_names(
@@ -316,3 +375,7 @@ fn expected_quantized_module_names(
     quantized_module_names.push("language_model.lm_head".to_owned());
     quantized_module_names
 }
+
+#[cfg(test)]
+#[path = "document_tests.rs"]
+mod document_tests;

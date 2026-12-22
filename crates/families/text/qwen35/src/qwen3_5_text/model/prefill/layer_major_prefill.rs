@@ -504,33 +504,67 @@ impl Qwen3_5Model {
                 .map(|snapshot| layer_snapshot_arrays(snapshot, layer_pass.layer_index))
                 .unwrap_or_default(),
         );
+        self.submit_span_and_record_taps(
+            layer_pass,
+            forward_layer_weights,
+            span,
+            &span_output,
+            layer_state,
+            &boundary_checkpoint_states,
+            previous_layer_output,
+            performance_attribution,
+        )?;
+        span_state.hidden_states = Some(span_output);
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn submit_span_and_record_taps(
+        &self,
+        layer_pass: LayerPass,
+        forward_layer_weights: &ForwardLayerWeights<'_>,
+        span: &LayerMajorSpan,
+        span_output: &MlxArray,
+        layer_state: Option<&AstroDecoderStateCacheState>,
+        boundary_checkpoint_states: &[&MlxArray],
+        previous_layer_output: &mut Option<MlxArray>,
+        performance_attribution: &mut PerformanceAttribution,
+    ) -> Result<(), TextExecutionError> {
+        let decoder_layer_count = self.config.layer_count() as usize;
+        let pending_final_mixer_tap = self.prepare_final_mixer_tap_for_span(
+            layer_pass.layer_index,
+            decoder_layer_count,
+            span_output,
+        )?;
+        let evaluation_states: Vec<&MlxArray> = boundary_checkpoint_states
+            .iter()
+            .copied()
+            .chain(pending_final_mixer_tap.as_ref())
+            .collect();
         self.submit_completed_layer(
             forward_layer_weights,
             CompletedLayerRoots {
-                layer_output: &span_output,
+                layer_output: span_output,
                 convolution_state: layer_state
                     .and_then(AstroDecoderStateCacheState::convolution_state_array),
-                boundary_checkpoint_states,
+                boundary_checkpoint_states: evaluation_states,
             },
             previous_layer_output,
             LayerGroupSubmission {
                 completed_layer_count: layer_pass.layer_index + 1,
-                decoder_layer_count: self.config.layer_count() as usize,
+                decoder_layer_count,
                 graph_submission_layer_interval: 0,
                 forward_token_count: i32::try_from(span.token_count()).unwrap_or(i32::MAX),
             },
             performance_attribution,
         )?;
-        if self.config.qwen4_exp_architecture().is_none() {
-            self.paged_forward_missing_route_collector
-                .draft_tap_capture
-                .keep_layer_rows(
-                    layer_pass.layer_index,
-                    span_first_position(layer_pass, span),
-                    &span_output,
-                );
-        }
-        span_state.hidden_states = Some(span_output);
+        self.record_span_draft_taps(
+            layer_pass.layer_index,
+            decoder_layer_count,
+            span_first_position(layer_pass, span),
+            span_output,
+            pending_final_mixer_tap.as_ref(),
+        );
         Ok(())
     }
 

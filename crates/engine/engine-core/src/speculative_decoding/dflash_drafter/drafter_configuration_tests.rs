@@ -2,7 +2,7 @@ use serde_json::{Value, json};
 
 use super::drafter_configuration::{
     CandidateSelectorShape, DFlashDrafterConfiguration, DFlashDrafterConfigurationError,
-    DrafterGeneration, DrafterLayerAttention, HEAD_ONLY_CANDIDATE_COUNT,
+    DrafterGeneration, DrafterLayerAttention, HEAD_ONLY_CANDIDATE_COUNT, MultiLaneTapIndexing,
 };
 
 /// The published `z-lab/Qwen3.8-27B-DFlash2` configuration's fields that
@@ -493,4 +493,109 @@ fn should_refuse_unsupported_speculators_algorithms_and_overrides() {
             field: "target_hidden_size"
         })
     );
+}
+
+pub(crate) fn speculators_qwen4_35b_dflash2_document() -> Value {
+    json!({
+        "architectures": ["DFlash2DraftModel"],
+        "aux_hidden_state_layer_ids": [0, 3, 28, 35, 39],
+        "block_size": 8,
+        "conv_group_size": 16,
+        "conv_kernel_size": 2,
+        "draft_vocab_size": 248320,
+        "mask_token_id": 248044,
+        "selector_rank": 256,
+        "selector_top_k": 16,
+        "sliding_window_non_causal": true,
+        "speculators_config": {
+            "algorithm": "dflash2",
+            "verifier": { "architectures": ["Qwen4MoeForConditionalGeneration"] }
+        },
+        "target_hidden_size": null,
+        "transformer_layer_config": {
+            "head_dim": 256, "hidden_size": 2048, "intermediate_size": 6144,
+            "layer_types": ["sliding_attention", "sliding_attention", "sliding_attention",
+                            "sliding_attention", "sliding_attention"],
+            "num_attention_heads": 16, "num_hidden_layers": 5, "num_key_value_heads": 2,
+            "rms_norm_eps": 1e-6,
+            "rope_parameters": {
+                "mrope_section": [11, 11, 10],
+                "partial_rotary_factor": 1.0,
+                "rope_theta": 10000000,
+                "rope_type": "default"
+            },
+            "sliding_window": 2048, "vocab_size": 248320
+        }
+    })
+}
+
+#[test]
+fn should_shift_post_layer_zlab_taps_and_preserve_pre_layer_speculators_taps_on_multi_lane_targets()
+{
+    let zlab_configuration =
+        DFlashDrafterConfiguration::from_config_document(&qwen38_27b_drafter_document())
+            .expect("z-lab DFlash2 configuration reads");
+    assert_eq!(
+        zlab_configuration.multi_lane_tap_indexing,
+        MultiLaneTapIndexing::PostLayer
+    );
+    assert_eq!(
+        zlab_configuration.multi_lane_capture_layer_ids(),
+        vec![6, 20, 34, 48, 62]
+    );
+
+    let redhat_qwen4_configuration =
+        DFlashDrafterConfiguration::from_config_document(&speculators_qwen4_35b_dflash2_document())
+            .expect("RedHatAI Qwen4-35B-A3B speculators DFlash2 configuration reads");
+    assert_eq!(
+        redhat_qwen4_configuration.multi_lane_tap_indexing,
+        MultiLaneTapIndexing::PreLayer
+    );
+    assert_eq!(
+        redhat_qwen4_configuration.multi_lane_capture_layer_ids(),
+        vec![0, 3, 28, 35, 39]
+    );
+    assert_eq!(redhat_qwen4_configuration.head_dimension, 256);
+    assert_eq!(redhat_qwen4_configuration.attention_head_count, 16);
+    assert_eq!(redhat_qwen4_configuration.key_value_head_count, 2);
+    assert_eq!(redhat_qwen4_configuration.mask_token_id, 248_044);
+    assert!(!redhat_qwen4_configuration.layer_block_is_causal(0));
+}
+
+#[test]
+fn should_enforce_pre_layer_final_mixer_boundary_and_reject_overflow_or_empty_speculators_taps() {
+    let mut final_mixer_speculator = speculators_qwen4_35b_dflash2_document();
+    final_mixer_speculator["num_target_layers"] = json!(40);
+    final_mixer_speculator["aux_hidden_state_layer_ids"] = json!([0, 3, 28, 35, 40]);
+    let final_mixer_configuration =
+        DFlashDrafterConfiguration::from_config_document(&final_mixer_speculator)
+            .expect("PreLayer tap at num_target_layers names the final mixer");
+    assert_eq!(
+        final_mixer_configuration.multi_lane_capture_layer_ids(),
+        vec![0, 3, 28, 35, 40]
+    );
+
+    let mut beyond_final_mixer = final_mixer_speculator;
+    beyond_final_mixer["aux_hidden_state_layer_ids"] = json!([0, 41]);
+    assert!(matches!(
+        DFlashDrafterConfiguration::from_config_document(&beyond_final_mixer),
+        Err(DFlashDrafterConfigurationError::Inconsistent { .. })
+    ));
+
+    let mut overflowing_zlab = qwen38_27b_drafter_document();
+    overflowing_zlab["num_target_layers"] = Value::Null;
+    overflowing_zlab["dflash_config"]["target_layer_ids"] = json!([i32::MAX]);
+    assert!(matches!(
+        DFlashDrafterConfiguration::from_config_document(&overflowing_zlab),
+        Err(DFlashDrafterConfigurationError::Inconsistent { .. })
+    ));
+
+    for invalid_aux_taps in [json!([]), json!([-1, 3])] {
+        let mut invalid_speculator = speculators_qwen4_35b_dflash2_document();
+        invalid_speculator["aux_hidden_state_layer_ids"] = invalid_aux_taps;
+        assert!(matches!(
+            DFlashDrafterConfiguration::from_config_document(&invalid_speculator),
+            Err(DFlashDrafterConfigurationError::Inconsistent { .. })
+        ));
+    }
 }

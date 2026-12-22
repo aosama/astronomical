@@ -285,7 +285,7 @@ impl Qwen3_5TextModel {
         let embeddings = self.tree_row_embeddings(tree_rows)?;
         let tree = self.tree_row_inputs(tree_rows, context_offset, embeddings.dtype())?;
         let initial_lanes = self.lanes_from_embeddings(&embeddings, &architecture)?;
-        let layers_output = self.run_flash_next_tree_layers(
+        let mut layers_output = self.run_flash_next_tree_layers(
             initial_lanes,
             tree_rows,
             &tree,
@@ -295,8 +295,18 @@ impl Qwen3_5TextModel {
             &architecture,
             every_expert_layer_resident,
         )?;
-        let per_row_logits =
-            self.lane_mixed_native_vocabulary_logits_for_every_row(&layers_output.lanes)?;
+        let mixed_final_lanes = self.mix_final_lanes(&layers_output.lanes)?;
+        let final_capture_index = self.config.layer_count() as usize;
+        capture_layer_tap(
+            final_capture_index,
+            &mixed_final_lanes,
+            tap_layer_ids,
+            &mut layers_output.tap_slots,
+        )?;
+        let per_row_logits = self.quantized_linear(
+            &mixed_final_lanes,
+            &self.weights.language_model_head_weights,
+        )?;
         let hidden_state_taps = collect_flash_next_tree_taps(layers_output.tap_slots)?;
         Ok(VerifiedFlashNextTreePass {
             per_row_logits,
@@ -412,7 +422,7 @@ impl Qwen3_5TextModel {
             architecture,
             pending_ngram_read,
         )?;
-        capture_preceding_layer_tap(
+        capture_layer_tap(
             layer_index,
             &attention_read.block_input,
             tap_layer_ids,
@@ -568,18 +578,16 @@ pub(in crate::qwen3_5_text::model) fn collect_flash_next_tree_taps(
         .collect()
 }
 
-pub(in crate::qwen3_5_text::model) fn capture_preceding_layer_tap(
-    layer_index: usize,
-    block_input: &MlxArray,
-    tap_layer_ids: &[i32],
+pub(in crate::qwen3_5_text::model) fn capture_layer_tap(
+    captured_layer_index: usize,
+    single_stream_rows: &MlxArray,
+    capture_tap_layer_ids: &[i32],
     tap_slots: &mut [Option<MlxArray>],
 ) -> Result<(), TextExecutionError> {
-    let Some(preceding_layer_index) = layer_index.checked_sub(1) else {
-        return Ok(());
-    };
-    for (tap_order, &tap_layer_id) in tap_layer_ids.iter().enumerate() {
-        if tap_layer_id == preceding_layer_index as i32 {
-            tap_slots[tap_order] = Some(block_input.retain()?);
+    for (&capture_tap_layer_id, tap_slot) in capture_tap_layer_ids.iter().zip(tap_slots.iter_mut())
+    {
+        if usize::try_from(capture_tap_layer_id) == Ok(captured_layer_index) {
+            *tap_slot = Some(single_stream_rows.retain()?);
         }
     }
     Ok(())

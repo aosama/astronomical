@@ -155,3 +155,20 @@ fn should_trigger_early_async_eval_once_highest_requested_tap_layer_completes() 
     incomplete.begin(&[2, 5], 1_000);
     assert!(!incomplete.keep_layer_rows_and_overlap_taps(&runtime, 5, 0, &span_rows(5, 4)));
 }
+
+#[test]
+fn should_report_requested_capture_layers_only_while_capture_is_active() {
+    let capture = DraftTapCapture::default();
+    assert!(!capture.wants_layer(0));
+    assert!(!capture.wants_layer(40));
+
+    capture.begin(&[-1, 0, 40], 1_000);
+    assert!(capture.wants_layer(0));
+    assert!(capture.wants_layer(40));
+    assert!(!capture.wants_layer(1));
+    assert!(!capture.wants_layer(39));
+
+    let _ = capture.take();
+    assert!(!capture.wants_layer(0));
+    assert!(!capture.wants_layer(40));
+}

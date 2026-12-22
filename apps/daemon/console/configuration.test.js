@@ -664,7 +664,7 @@ test("should_offer_show_in_finder_in_the_drawer_for_a_model_the_catalog_does_not
         "the drawer reveals by model ID when there is no catalog row");
 });
 
-test("should_show_0_7_for_qwen4_in_observatory_and_let_user_override_or_reset_it", () => {
+test("should_leave_qwen4_temperature_unset_in_observatory_and_let_user_override_or_reset_it", () => {
     const modelId = "Qwen4-35B-A3B-oQ4e-vision-DFLASH2";
     const { tuningContext, elementsById } = createTuningPageContext(baseDocument, [{ id: modelId, servesChat: true }]);
     const controlsScriptPath = path.join(__dirname, "configuration-controls.js");
@@ -675,15 +675,15 @@ test("should_show_0_7_for_qwen4_in_observatory_and_let_user_override_or_reset_it
 
     const initialInput = findTemperatureInput();
     assert.ok(initialInput, "Temperature control should render in the model drawer");
-    assert.equal(initialInput.value, "0.7", "Qwen4 Temperature starts pre-populated with 0.7");
+    assert.equal(initialInput.value, "", "Qwen4 Temperature starts unset so the artifact default applies");
 
-    initialInput.value = "1.0";
+    initialInput.value = "0.8";
     initialInput.dispatch("input");
     const workingAfterOverride = JSON.parse(vm.runInContext("JSON.stringify(configurationEditorState.workingDocument)", tuningContext));
-    assert.equal(workingAfterOverride.models[modelId].generation_defaults.temperature, 1);
+    assert.equal(workingAfterOverride.models[modelId].generation_defaults.temperature, 0.8);
 
     vm.runInContext("resetSelectedConfigurationModel();", tuningContext);
     const workingAfterReset = JSON.parse(vm.runInContext("JSON.stringify(configurationEditorState.workingDocument)", tuningContext));
     assert.equal(workingAfterReset.models, undefined, "reset removes the override cleanly");
-    assert.equal(findTemperatureInput().value, "0.7", "reset returns Observatory field to 0.7");
+    assert.equal(findTemperatureInput().value, "", "reset returns Observatory field to unset");
 });

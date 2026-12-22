@@ -55,7 +55,7 @@ fn should_read_the_family_from_the_last_path_segment_only() {
     assert!(recommended_sampling_for("Qwen/Qwen4-35B-A3B").is_some());
     assert_eq!(
         recommended_sampling_for("Qwen/Qwen4-35B-A3B").expect("qwen4 recipe")["temperature"],
-        0.7
+        1.0
     );
     assert!(recommended_sampling_for("openbmb/MiniCPM5-1B").is_some());
     assert!(recommended_sampling_for("qwen3.5-lab/another-model").is_none());
@@ -75,7 +75,21 @@ fn should_not_rewrite_a_file_that_already_holds_the_whole_recipe() {
 }
 
 #[test]
-fn should_replace_stock_1_0_temperature_on_qwen4_while_preserving_custom_temperatures() {
+fn should_write_qwen4_thinking_default_when_source_published_none() {
+    let directory = tempfile::tempdir().expect("a temporary directory should be creatable");
+
+    let was_written = write_recommended_generation_config(directory.path(), "Qwen/Qwen4-35B-A3B")
+        .expect("qwen4 recipe should be written when absent");
+
+    let generation_config = read_generation_config(directory.path());
+    assert!(was_written);
+    assert_eq!(generation_config["temperature"], 1.0);
+    assert_eq!(generation_config["top_p"], 0.95);
+    assert_eq!(generation_config["top_k"], 20);
+}
+
+#[test]
+fn should_preserve_published_1_0_and_custom_temperatures_on_qwen4() {
     let directory = tempfile::tempdir().expect("a temporary directory should be creatable");
     std::fs::write(
         directory.path().join("generation_config.json"),
@@ -84,9 +98,9 @@ fn should_replace_stock_1_0_temperature_on_qwen4_while_preserving_custom_tempera
     .expect("stock qwen4 config writes");
 
     let was_written = write_recommended_generation_config(directory.path(), "Qwen/Qwen4-35B-A3B")
-        .expect("stock 1.0 temperature should be replaced with 0.7");
-    assert!(was_written);
-    assert_eq!(read_generation_config(directory.path())["temperature"], 0.7);
+        .expect("published 1.0 temperature should stay untouched");
+    assert!(!was_written);
+    assert_eq!(read_generation_config(directory.path())["temperature"], 1.0);
 
     std::fs::write(
         directory.path().join("generation_config.json"),

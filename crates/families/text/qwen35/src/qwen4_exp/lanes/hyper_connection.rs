@@ -416,14 +416,12 @@ impl Qwen3_5ModelBase {
             .astype(&logits, mlx_bridge::MlxDtype::Float32)?)
     }
 
-    /// Native-dtype logits (`[1, rows, vocabulary]`, typically BF16) for every
-    /// row of `lanes`. Used by unconstrained draft-tree verification so
-    /// `argmax_axis` and `sampling_distribution_rows` read BF16 directly
-    /// without widening `[1, T, 248320]` (`7.58 MiB` at `T = 8`) to Float32.
-    pub fn lane_mixed_native_vocabulary_logits_for_every_row(
-        &self,
-        lanes: &MlxArray,
-    ) -> Result<MlxArray, TextExecutionError> {
+    /// Mixes the post-final-layer multi-lane residual (`[1, rows, lanes * hidden]`)
+    /// through `language_model.model.hyper_connection_mixer` into the single-stream
+    /// `[1, rows, hidden]` state feeding both the output head and any DFlash2
+    /// drafter that taps capture index `target_layer_count` (`PostLayer`
+    /// `target_layer_count - 1` or `PreLayer` `target_layer_count`).
+    pub fn mix_final_lanes(&self, lanes: &MlxArray) -> Result<MlxArray, TextExecutionError> {
         let (Some(lane_mixer), Some(architecture)) = (
             self.weights.final_lane_mixer.as_deref(),
             self.config.qwen4_exp_architecture(),
@@ -438,6 +436,18 @@ impl Qwen3_5ModelBase {
             lane_mixer,
             &architecture,
         )?;
+        Ok(mixed)
+    }
+
+    /// Native-dtype logits (`[1, rows, vocabulary]`, typically BF16) for every
+    /// row of `lanes`. Used by unconstrained draft-tree verification so
+    /// `argmax_axis` and `sampling_distribution_rows` read BF16 directly
+    /// without widening `[1, T, 248320]` (`7.58 MiB` at `T = 8`) to Float32.
+    pub fn lane_mixed_native_vocabulary_logits_for_every_row(
+        &self,
+        lanes: &MlxArray,
+    ) -> Result<MlxArray, TextExecutionError> {
+        let mixed = self.mix_final_lanes(lanes)?;
         self.quantized_linear(&mixed, &self.weights.language_model_head_weights)
     }
 

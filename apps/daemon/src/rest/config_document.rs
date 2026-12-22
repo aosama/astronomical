@@ -5,10 +5,6 @@
 //! of truth: a valid save stays on disk even when applying has to wait for an
 //! active generation or a restart, and the response says which happened.
 
-use std::collections::BTreeMap;
-use std::fs;
-use std::path::Path;
-
 use axum::{
     Json,
     body::to_bytes,
@@ -35,11 +31,6 @@ struct ConfigDocumentResponse {
     /// Settings this instance cannot honour, as paths in the document. The
     /// console leaves them off its pages.
     unavailable_settings: &'static [&'static str],
-    /// Artifact-backed built-in default sampling temperatures for installed
-    /// models whose engine default differs from `"Automatic"` (such as Qwen 4
-    /// MoE checkpoints defaulting to `0.7` unless `generation_config.json`
-    /// explicitly authors a non-`1.0` temperature).
-    model_default_temperatures: BTreeMap<String, f64>,
 }
 
 /// The settings that name a folder of the person's choosing. A sandboxed
@@ -157,67 +148,14 @@ pub(crate) async fn read_config_document(
             );
         }
     };
-    let model_default_temperatures = discovered_model_default_temperatures(&application_state);
     Json(ConfigDocumentResponse {
         document: snapshot.document,
         read_error: snapshot.read_error,
         document_digest: snapshot.document_digest,
         schema,
         unavailable_settings: unavailable_settings(runtime_config_resolver.instance_paths()),
-        model_default_temperatures,
     })
     .into_response()
-}
-
-fn discovered_model_default_temperatures(
-    application_state: &ApplicationState,
-) -> BTreeMap<String, f64> {
-    let Some(reloadable_config) = application_state.reloadable_config.as_ref() else {
-        return BTreeMap::new();
-    };
-    let Ok(live_config) = reloadable_config.read() else {
-        return BTreeMap::new();
-    };
-    let mut defaults = BTreeMap::new();
-    for discovered_model in &live_config.discovered_models {
-        if let Some(temperature) =
-            artifact_default_temperature_for_observatory(&discovered_model.model_directory)
-        {
-            defaults.insert(discovered_model.model_id.clone(), temperature);
-        }
-    }
-    defaults
-}
-
-fn is_qwen4_moe_config_json(config_json: &serde_json::Value) -> bool {
-    let top_level_model_type = config_json
-        .get("model_type")
-        .and_then(serde_json::Value::as_str);
-    let text_model_type = config_json
-        .get("text_config")
-        .and_then(|text| text.get("model_type"))
-        .and_then(serde_json::Value::as_str);
-    matches!(top_level_model_type, Some("qwen4_moe"))
-        || matches!(text_model_type, Some("qwen4_moe" | "qwen4_moe_text"))
-}
-
-fn artifact_default_temperature_for_observatory(model_directory: &Path) -> Option<f64> {
-    let config_bytes = fs::read(model_directory.join("config.json")).ok()?;
-    let config_json: serde_json::Value = serde_json::from_slice(&config_bytes).ok()?;
-    if !is_qwen4_moe_config_json(&config_json) {
-        return None;
-    }
-    let generation_temperature_thousandths =
-        fs::read(model_directory.join("generation_config.json"))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-            .and_then(|doc| doc.get("temperature").and_then(serde_json::Value::as_f64))
-            .filter(|temp| temp.is_finite() && *temp >= 0.0)
-            .map(|temp| (temp * 1_000.0).round() as i64);
-    match generation_temperature_thousandths {
-        None | Some(1_000) => Some(0.7),
-        Some(thousandths) => Some(thousandths as f64 / 1_000.0),
-    }
 }
 
 /// A candidate must also resolve against the discovered models: a context limit

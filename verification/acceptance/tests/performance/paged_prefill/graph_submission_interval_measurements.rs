@@ -193,7 +193,6 @@ async fn send_timed_request(
         "stream": true,
         "stream_options": {"include_usage": true},
         "max_tokens": maximum_output_tokens,
-        "temperature": 0,
     });
     let request_started_at = Instant::now();
     let completion_stream = client

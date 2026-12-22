@@ -91,13 +91,13 @@ impl DraftTreeTarget for Qwen3_5TextModel {
 }
 
 impl Qwen3_5TextModel {
-    /// Asks the forwards that follow to keep the hidden rows after
-    /// `tap_layer_ids` for a hosted drafter, at most the newest `row_limit`
-    /// a tap; `take_draft_taps` collects them.
-    pub fn begin_draft_tap_capture(&self, tap_layer_ids: &[i32], row_limit: usize) {
+    /// Asks the forwards that follow to keep the hidden rows at
+    /// `capture_tap_layer_ids` for a hosted drafter, at most the newest
+    /// `row_limit` a tap; `take_draft_taps` collects them.
+    pub fn begin_draft_tap_capture(&self, capture_tap_layer_ids: &[i32], row_limit: usize) {
         self.paged_forward_missing_route_collector
             .draft_tap_capture
-            .begin(tap_layer_ids, row_limit);
+            .begin(capture_tap_layer_ids, row_limit);
     }
 
     /// The rows kept since `begin_draft_tap_capture`: the position of the

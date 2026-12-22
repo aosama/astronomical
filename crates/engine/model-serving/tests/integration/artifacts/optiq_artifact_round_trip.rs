@@ -71,9 +71,11 @@ fn should_produce_a_quantization_document_the_config_parser_accepts() {
     let parsed_config = model_serving::Qwen3_5Config::from_json_bytes(&config_bytes)
         .expect("the spliced config should parse");
 
+    // Bare `model.layers.*` override keys canonicalize into the executable
+    // `language_model.model.layers.*` namespace during config validation.
     let profiles = parsed_config.quantized_module_profiles();
-    let gate_profile = &profiles["model.layers.0.mlp.switch_mlp.gate_proj"];
-    let query_profile = &profiles["model.layers.0.self_attn.q_proj"];
+    let gate_profile = &profiles["language_model.model.layers.0.mlp.switch_mlp.gate_proj"];
+    let query_profile = &profiles["language_model.model.layers.0.self_attn.q_proj"];
     assert_eq!((gate_profile.bits, gate_profile.group_size), (4, 64));
     assert_eq!((query_profile.bits, query_profile.group_size), (8, 64));
 }
