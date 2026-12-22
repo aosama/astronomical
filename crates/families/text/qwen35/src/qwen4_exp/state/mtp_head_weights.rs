@@ -22,7 +22,7 @@ use crate::qwen3_5_core::model_math::dense_projection::Qwen3_5DenseProjection;
 use crate::qwen3_5_core::model_math::mtp_head_layer_weights::MtpHeadExperts;
 use crate::qwen3_5_core::model_math::weights::bind_flash_next_mtp_head_weights;
 
-use super::hyper_connection::HyperConnectionWeights;
+use super::super::hyper_connection::HyperConnectionWeights;
 
 /// Everything the head owns.
 #[derive(Debug)]
