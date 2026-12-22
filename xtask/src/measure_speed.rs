@@ -1,6 +1,6 @@
 //! `cargo xtask measure-speed [--base-url URL] [--temperature T]
-//! [--reference-set] [--write-ledger] [MODEL_ID...]` — measures how fast
-//! models reply on this Mac.
+//! [--reference-set] [--write-ledger] [--compare-latest] [MODEL_ID...]` —
+//! measures how fast models reply on this Mac.
 //!
 //! Each case loads its model with a warm-up request (about 500 tokens in, 50
 //! out), then measures two tasks (code after a short prompt and after a
@@ -480,18 +480,43 @@ fn write_results(
     engine_build: &EngineBuild,
     measured_cases: &[MeasuredCase],
 ) -> Result<(), String> {
-    if !measure_speed_options.should_write_ledger {
+    if !measure_speed_options.should_write_ledger && !measure_speed_options.should_compare_latest {
         return Ok(());
     }
     let catalog_path = repository_root.join(CATALOG_PATH);
     let catalog_text = std::fs::read_to_string(&catalog_path)
         .map_err(|read_error| format!("could not read {}: {read_error}", catalog_path.display()))?;
-    let ledger_file = write_ledger(
-        repository_root,
-        release_ledger(engine_build, measured_cases, &catalog_text),
-    )?;
-    println!("{STATUS_PREFIX} wrote ledger={}", ledger_file.display());
+    let current_ledger = release_ledger(engine_build, measured_cases, &catalog_text);
+    if measure_speed_options.should_compare_latest {
+        compare_with_latest_ledger(repository_root, &current_ledger)?;
+    }
+    if measure_speed_options.should_write_ledger {
+        let ledger_file = write_ledger(repository_root, current_ledger)?;
+        println!("{STATUS_PREFIX} wrote ledger={}", ledger_file.display());
+    }
     Ok(())
+}
+
+/// Compares `current_ledger` against the newest committed ledger under
+/// `registry/release_speed/`, prints the markdown comparison section, and
+/// appends it to `GITHUB_STEP_SUMMARY` when running inside GitHub Actions.
+fn compare_with_latest_ledger(
+    repository_root: &Path,
+    current_ledger: &ReleaseSpeedLedger,
+) -> Result<(), String> {
+    let Some(previous_ledger) = crate::release_speed::speed_ledger::newest_ledger(repository_root)?
+    else {
+        println!("{STATUS_PREFIX} compare-latest skipped=no-previous-ledger");
+        return Ok(());
+    };
+    let reference_cases = reference_set::load_reference_set(repository_root)?.cases;
+    let comparison_markdown = crate::release_speed::speed_comparison::release_speed_section(
+        &previous_ledger,
+        current_ledger,
+        &reference_cases,
+    );
+    print!("\n{comparison_markdown}");
+    crate::ci::build_summary::append_github_step_summary(&comparison_markdown)
 }
 
 fn release_ledger(

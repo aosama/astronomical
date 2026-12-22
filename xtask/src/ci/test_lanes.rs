@@ -24,7 +24,7 @@ pub(crate) struct LaneCommand {
     pub target_words: &'static str,
 }
 
-/// Every alias the lanes generate. The integration build and the three CI
+/// Every alias the lanes generate. The integration build and the four CI
 /// archives share one lane, because cargo unifies features per command: a
 /// different package list would recompile what the build step compiled.
 pub(crate) const LANE_COMMANDS: &[LaneCommand] = &[
@@ -39,6 +39,12 @@ pub(crate) const LANE_COMMANDS: &[LaneCommand] = &[
         lane_name: "nextest",
         leading_words: "nextest run --no-fail-fast",
         target_words: "--lib --test integration_tests",
+    },
+    LaneCommand {
+        alias_name: "nextest-archive-unit-lib",
+        lane_name: "integration",
+        leading_words: "nextest archive --profile ci-without-daemon-executables --archive-file target/nextest-archives/unit-lib.tar.zst",
+        target_words: "--lib",
     },
     LaneCommand {
         alias_name: "nextest-archive-integration",

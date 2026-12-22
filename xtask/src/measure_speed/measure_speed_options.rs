@@ -7,7 +7,7 @@ use crate::small_mac_matrix::matrix_cells::DEVELOPMENT_BASE_URL;
 
 /// The widest temperature a chat request accepts.
 const MAXIMUM_MEASUREMENT_TEMPERATURE: f64 = 2.0;
-const MEASURE_SPEED_USAGE: &str = "usage: cargo xtask measure-speed [--base-url URL] [--temperature T] [--reference-set] [--write-ledger] [MODEL_ID...]";
+const MEASURE_SPEED_USAGE: &str = "usage: cargo xtask measure-speed [--base-url URL] [--temperature T] [--reference-set] [--write-ledger] [--compare-latest] [MODEL_ID...]";
 
 #[derive(Debug, PartialEq)]
 pub struct MeasureSpeedOptions {
@@ -20,6 +20,10 @@ pub struct MeasureSpeedOptions {
     /// narrowed to the named models when any are named.
     pub should_use_reference_set: bool,
     pub should_write_ledger: bool,
+    /// Compare the measured run against the newest committed ledger in
+    /// `registry/release_speed/` and print the markdown comparison section
+    /// (and append to `GITHUB_STEP_SUMMARY` when set).
+    pub should_compare_latest: bool,
     pub model_ids: Vec<String>,
 }
 
@@ -30,6 +34,7 @@ impl MeasureSpeedOptions {
             temperature_override: None,
             should_use_reference_set: false,
             should_write_ledger: false,
+            should_compare_latest: false,
             model_ids: Vec::new(),
         };
         let mut remaining_arguments = arguments.iter();
@@ -39,14 +44,23 @@ impl MeasureSpeedOptions {
                     let value = option_value(&mut remaining_arguments, argument)?;
                     parsed_options.apply_valued_option(argument, value)?;
                 }
-                "--reference-set" => parsed_options.should_use_reference_set = true,
-                "--write-ledger" => parsed_options.should_write_ledger = true,
+                flag if parsed_options.apply_boolean_flag(flag) => {}
                 flag if flag.starts_with("--") => return Err(format!("unknown option {flag}")),
                 model_id => parsed_options.model_ids.push(model_id.to_owned()),
             }
         }
         parsed_options.check_combination()?;
         Ok(parsed_options)
+    }
+
+    fn apply_boolean_flag(&mut self, flag_name: &str) -> bool {
+        match flag_name {
+            "--reference-set" => self.should_use_reference_set = true,
+            "--write-ledger" => self.should_write_ledger = true,
+            "--compare-latest" => self.should_compare_latest = true,
+            _ => return false,
+        }
+        true
     }
 
     /// A ledger holds only reference cases at the tasks' own temperatures:

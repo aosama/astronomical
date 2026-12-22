@@ -10,21 +10,22 @@
 //!    one declarer, so every kernel's Metal is in a `.metal` file, and no
 //!    Rust string literal holds C++ or Metal program text at all (see
 //!    [`embedded_program_text`]).
-//! 3. **Offline compile:** every registered kernel is wrapped exactly as MLX
-//!    wraps it at run time and compiled with Apple's offline compiler, for
-//!    every `@compile-with` instantiation, every way MLX may pass each input
-//!    and every Metal language version MLX may use. This catches what used to
-//!    wait for a kernel's first GPU run: syntax and type errors, a pointer in
-//!    the wrong address space, a missing helper, a template that does not
-//!    instantiate. It does not catch what only a pipeline on a GPU can show
-//!    (threadgroup memory limits, matrix units missing on the chip): the
-//!    GPU contracts and capability probes do.
+//! 3. **Offline compile & static spill check:** every registered kernel is
+//!    wrapped exactly as MLX wraps it at run time and compiled with Apple's
+//!    offline compiler (`-S -O2`), for every `@compile-with` instantiation,
+//!    every way MLX may pass each input and every Metal language version MLX
+//!    may use. This catches syntax/type errors, address-space mismatches,
+//!    missing helpers, broken templates, and surviving `-O2` thread-memory
+//!    array `alloca` spills above budget. What only a GPU pipeline can show
+//!    (threadgroup memory limits, matrix units missing on the chip) stays
+//!    with the GPU contracts and capability probes.
 //!
 //! A source that compiled is remembered by digest under
 //! `target/metal-kernel-check`, so the hook compiles only what changed;
 //! `--fresh` compiles everything, as CI does. `--skip-compile` runs only the
 //! first two checks, for a machine without the Metal toolchain.
 
+mod alloca_spill_check;
 mod compile_jobs;
 mod embedded_kernel_ratchet;
 mod embedded_program_text;
@@ -32,6 +33,8 @@ mod kernel_inventory;
 mod offline_compiler;
 mod rust_file_walk;
 
+#[cfg(test)]
+mod alloca_spill_check_tests;
 #[cfg(test)]
 mod check_metal_kernels_arguments_tests;
 #[cfg(test)]

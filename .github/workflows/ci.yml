@@ -451,16 +451,29 @@ jobs:
           RUST_TEST_SELECTION: ${{ needs.detect-changes.outputs.rust_test_selection || 'all' }}
         run: |
           mkdir -p target/nextest-archives
+          xtask selected-cargo --selection "$RUST_TEST_SELECTION" nextest-archive-unit-lib
           xtask selected-cargo --selection "$RUST_TEST_SELECTION" nextest-archive-integration
           xtask selected-cargo --selection "$RUST_TEST_SELECTION" nextest-archive-rest-api
           xtask selected-cargo --selection "$RUST_TEST_SELECTION" nextest-archive-e2e
         timeout-minutes: 5
+      - name: Publish CI build performance summary
+        if: always()
+        run: xtask ci-build-summary
+        timeout-minutes: 1
 
       # The clippy function-length budget is pre-commit territory only
       # (policy, 2026-10-31). The complexity and duplication ratchets run in
       # the hooks and again on the Linux config-contracts lane as a backstop;
       # the macOS cargo-crap step that lived here cost 13 seconds of the
       # critical path, 10 of them installing the tool.
+      - name: Upload unit test archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nextest-archive-unit-lib
+          path: target/nextest-archives/unit-lib.tar.zst
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
       - name: Upload integration test archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -976,6 +989,15 @@ jobs:
         run: |
           cargo test --locked -p xtask --bin xtask -- release_speed measure_speed
         timeout-minutes: 4
+      # Deterministic Tier-A performance regression gate (issue #3430):
+      # replays recorded decode traces against `astro_expert_cache_model`
+      # in pure Rust on Linux (no GPU, sub-second) so miss-rate and
+      # prefetch-policy regressions fail PRs deterministically.
+      - name: Run deterministic astro_expert_cache replay gate
+        if: ${{ needs.detect-changes.outputs.rust_contracts_required == 'true' }}
+        run: |
+          cargo test --locked -p memory-policy --lib -- astro_expert_cache_model
+        timeout-minutes: 3
       # The server-side backstop for the complexity and duplication ratchets
       # the git hooks run. Hooks are local: a checkout whose hooks path names a
       # missing folder runs none of them without a word, and on 2026-11-22 six
@@ -1208,10 +1230,10 @@ jobs:
         with:
           tool: cargo-nextest@0.9.149
           fallback: none
-      - name: Download integration test archive
+      - name: Download unit test archive
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: nextest-archive-integration
+          name: nextest-archive-unit-lib
           path: ${{ runner.temp }}/nextest-archive
       - name: Run Unit tests from the build archive
         env:
@@ -1229,7 +1251,7 @@ jobs:
           # which nextest extracts from the archive before the first test
           # starts; its digest was pinned into these binaries at compile time.
           export ASTRONOMICAL_MLX_METALLIB_PATH="$RUNNER_TEMP/nextest-extract/target/debug/Resources/share/mlx/mlx.metallib"
-          cargo-nextest nextest run --no-tests="$NO_TESTS_POLICY" --archive-file "$RUNNER_TEMP/nextest-archive/integration.tar.zst" --extract-to "$RUNNER_TEMP/nextest-extract" --extract-overwrite -E 'kind(lib)' --partition "slice:${{ matrix.test_slice }}/2"
+          cargo-nextest nextest run --no-tests="$NO_TESTS_POLICY" --archive-file "$RUNNER_TEMP/nextest-archive/unit-lib.tar.zst" --extract-to "$RUNNER_TEMP/nextest-extract" --extract-overwrite -E 'kind(lib)' --partition "slice:${{ matrix.test_slice }}/2"
 
   integration-tests:
     name: Integration, REST and end-to-end tests

@@ -26,6 +26,7 @@ fn should_read_every_option_and_keep_models_in_order() {
             temperature_override: Some(0.7),
             should_use_reference_set: false,
             should_write_ledger: false,
+            should_compare_latest: false,
             model_ids: vec!["Model-B".to_owned(), "Model-A".to_owned()],
         }
     );
@@ -94,8 +95,15 @@ fn should_measure_the_reference_set_with_or_without_named_models() {
         .expect("the reference set narrowed to one model");
 
     assert!(whole_set.should_use_reference_set && whole_set.should_write_ledger);
+    assert!(!whole_set.should_compare_latest);
     assert!(whole_set.model_ids.is_empty());
     assert_eq!(one_model.model_ids, vec!["Model-A".to_owned()]);
+
+    let compared_set =
+        MeasureSpeedOptions::parse(&arguments(&["--reference-set", "--compare-latest"]))
+            .expect("comparing the reference set against the latest ledger");
+    assert!(compared_set.should_use_reference_set && compared_set.should_compare_latest);
+    assert!(!compared_set.should_write_ledger);
 }
 
 #[test]

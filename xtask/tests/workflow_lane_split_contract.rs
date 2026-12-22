@@ -48,6 +48,7 @@ fn build_job_packs_one_archive_per_tier_lane() {
     // Each archive alias runs through test impact selection, which narrows
     // its packages and skips an archive no selected package fills.
     for archive_alias in [
+        "xtask selected-cargo --selection \"$RUST_TEST_SELECTION\" nextest-archive-unit-lib",
         "xtask selected-cargo --selection \"$RUST_TEST_SELECTION\" nextest-archive-integration",
         "xtask selected-cargo --selection \"$RUST_TEST_SELECTION\" nextest-archive-rest-api",
         "xtask selected-cargo --selection \"$RUST_TEST_SELECTION\" nextest-archive-e2e",
@@ -65,6 +66,7 @@ fn build_job_packs_one_archive_per_tier_lane() {
         "the build job still executes tests instead of only building and archiving"
     );
     for upload_name in [
+        "Upload unit test archive",
         "Upload integration test archive",
         "Upload REST test archive",
         "Upload E2E test archive",
@@ -173,8 +175,8 @@ fn every_tier_lane_applies_its_kind_and_archive_filters() {
         "unit",
     );
     assert!(
-        unit_text.contains("-E 'kind(lib)'"),
-        "the unit lane lost its lib-kind filter"
+        unit_text.contains("-E 'kind(lib)'") && unit_text.contains("unit-lib.tar.zst"),
+        "the unit lane lost its lib-kind filter or lean unit-lib archive"
     );
     let build_steps = steps_of(required_job(&workflow, "rust-core"), "rust-core");
     assert_unit_lane_reads_the_metallib_from_its_archive(
@@ -349,6 +351,7 @@ fn should_compile_and_archive_every_lane_with_one_package_list() {
     assert!(compile_packages.contains(&"rest-contract".to_owned()));
     assert!(compile_packages.contains(&"astronomical-e2e".to_owned()));
     for archive_alias in [
+        "nextest-archive-unit-lib",
         "nextest-archive-integration",
         "nextest-archive-rest-api",
         "nextest-archive-e2e",

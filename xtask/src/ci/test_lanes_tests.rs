@@ -109,3 +109,19 @@ fn should_add_the_direct_mlx_feature_only_where_a_package_names_one() {
 fn should_not_generate_an_alias_no_lane_defines() {
     assert_eq!(lane_alias_text("test-rest-api", &BTreeMap::new()), None);
 }
+
+#[test]
+fn should_build_lean_unit_lib_archive_without_daemon_executables() {
+    let lane_declarations = declarations(&[
+        ("core", &["integration"], None),
+        ("engine", &["integration"], None),
+    ]);
+
+    assert_eq!(
+        lane_alias_text("nextest-archive-unit-lib", &lane_declarations),
+        Some(
+            "nextest archive --profile ci-without-daemon-executables --archive-file target/nextest-archives/unit-lib.tar.zst -p core -p engine --lib"
+                .to_owned()
+        )
+    );
+}

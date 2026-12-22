@@ -57,8 +57,11 @@ fn should_find_no_workspace_root_where_no_lock_file_is_above() {
 }
 
 fn fixture_directory(fixture_name: &str) -> std::path::PathBuf {
-    std::path::PathBuf::from("target")
-        .join("native-identity-fixtures")
+    // Write under the OS temp directory rather than a relative `target/` folder
+    // so running unit tests never leaves an untracked crate-local `target/`
+    // tree inside `crates/foundation/native-build/`.
+    std::env::temp_dir()
+        .join("astronomical-native-identity-fixtures")
         .join(format!(
             "{fixture_name}-{}-{}",
             std::process::id(),

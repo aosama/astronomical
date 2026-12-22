@@ -1,6 +1,7 @@
 //! CI change classification, test-lane planning, cache maintenance, and verified-tree checks.
 
 pub(crate) mod app_store_packaging_changed;
+pub(crate) mod build_summary;
 mod gh_cli;
 pub(crate) mod github_actions_cache_prune;
 pub(crate) mod model_loading_changed;
@@ -13,6 +14,8 @@ pub(crate) mod version_only_bump;
 
 #[cfg(test)]
 mod app_store_packaging_changed_tests;
+#[cfg(test)]
+mod build_summary_tests;
 #[cfg(test)]
 mod github_actions_cache_prune_tests;
 #[cfg(test)]
