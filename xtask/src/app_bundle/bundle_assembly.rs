@@ -272,24 +272,20 @@ fn assemble_agent_bundle(
     Ok(())
 }
 
-pub(crate) fn create_directory(directory_path: &Path) -> Result<(), String> {
-    match std::fs::create_dir_all(directory_path) {
-        Ok(()) => Ok(()),
-        Err(create_error) => Err(format!(
-            "could not create {}: {create_error}",
-            directory_path.display()
-        )),
-    }
-}
+pub(crate) use crate::filesystem_helpers::{create_directory, write_text_file as write_file};
 
-pub(crate) fn write_file(file_path: &Path, file_text: &str) -> Result<(), String> {
-    match std::fs::write(file_path, file_text) {
-        Ok(()) => Ok(()),
-        Err(write_error) => Err(format!(
-            "could not write {}: {write_error}",
-            file_path.display()
-        )),
+/// Returns an error listing every missing bundle input path, or `Ok(())` when
+/// every required executable, metallib, and icon is present on disk.
+pub(super) fn ensure_bundle_inputs_present(bundle_inputs: &BundleInputs) -> Result<(), String> {
+    let missing_paths = missing_inputs(bundle_inputs);
+    if !missing_paths.is_empty() {
+        let mut missing_lines = String::new();
+        for missing_path in missing_paths {
+            missing_lines.push_str(&format!("\n  {}", missing_path.display()));
+        }
+        return Err(format!("bundle inputs are missing:{missing_lines}"));
     }
+    Ok(())
 }
 
 /// `fs::copy` keeps the executable permission bits, so no `chmod` follows.

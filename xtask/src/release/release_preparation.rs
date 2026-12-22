@@ -423,15 +423,7 @@ fn read_plist_document(bundle_path: &Path) -> Result<serde_json::Value, String> 
     }
 }
 
-fn write_text(file_path: &Path, file_text: &str) -> Result<(), String> {
-    match std::fs::write(file_path, file_text) {
-        Ok(()) => Ok(()),
-        Err(write_error) => Err(format!(
-            "could not write {}: {write_error}",
-            file_path.display()
-        )),
-    }
-}
+use crate::filesystem_helpers::write_text_file as write_text;
 
 /// A staging directory under `target/`, on the same filesystem as the
 /// output so publishing it is one rename; removed on drop unless published.

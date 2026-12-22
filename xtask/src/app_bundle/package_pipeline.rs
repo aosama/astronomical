@@ -13,7 +13,7 @@ use std::process::Command;
 use super::application_group::{application_group_identifier, stamp_application_group};
 use super::build_identity::{BuildIdentity, github_pages_feed_url};
 use super::bundle_assembly::{
-    BundleInputs, BundlePlists, assemble_bundle, create_directory, missing_inputs,
+    BundleInputs, BundlePlists, assemble_bundle, create_directory, ensure_bundle_inputs_present,
 };
 use super::bundle_check::check_bundle;
 use super::channel_profile::{Channel, ChannelProfile};
@@ -300,14 +300,7 @@ fn release_bundle_inputs(release_build: &ReleaseBuildContext<'_>) -> Result<Bund
         metallib,
         icon,
     );
-    let missing_paths = missing_inputs(&bundle_inputs);
-    if !missing_paths.is_empty() {
-        let mut missing_lines = String::new();
-        for missing_path in missing_paths {
-            missing_lines.push_str(&format!("\n  {}", missing_path.display()));
-        }
-        return Err(format!("bundle inputs are missing:{missing_lines}"));
-    }
+    ensure_bundle_inputs_present(&bundle_inputs)?;
     Ok(bundle_inputs)
 }
 

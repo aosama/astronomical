@@ -23,13 +23,10 @@ mod system_step;
 mod update_window_notes;
 
 #[cfg(test)]
-#[path = "release_installation_tests.rs"]
 mod release_installation_tests;
 #[cfg(test)]
-#[path = "release_publication_tests.rs"]
 mod release_publication_tests;
 #[cfg(test)]
-#[path = "release_tests.rs"]
 mod release_tests;
 
 pub use command::run;

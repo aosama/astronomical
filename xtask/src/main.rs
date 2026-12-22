@@ -4,183 +4,95 @@
 //! lines and exit codes are kept compatible so local habits, hooks, and CI
 //! steps survive the move unchanged.
 
-mod acceptance_feature_lint;
-#[cfg(test)]
-mod acceptance_feature_lint_tests;
 mod app_bundle;
-mod app_store_packaging_changed;
-#[cfg(test)]
-mod app_store_packaging_changed_tests;
-mod audit_test_declarations;
-#[cfg(test)]
-mod audit_test_declarations_tests;
 mod bindgen_headers;
-mod bootstrap_native_dependencies;
-#[cfg(test)]
-mod bootstrap_native_dependencies_tests;
-mod cargo_citations;
-#[cfg(test)]
-mod cargo_citations_tests;
-mod check_architecture;
-mod check_architecture_discovery_crates;
-#[cfg(test)]
-mod check_architecture_discovery_crates_tests;
-mod check_architecture_family_layer;
-#[cfg(test)]
-mod check_architecture_family_layer_tests;
-mod check_architecture_test_lanes;
-#[cfg(test)]
-mod check_architecture_test_lanes_tests;
-#[cfg(test)]
-mod check_architecture_test_support;
-#[cfg(test)]
-mod check_architecture_tests;
-mod check_architecture_xtask_layer;
-#[cfg(test)]
-mod check_architecture_xtask_layer_tests;
-mod check_crates_alone;
-#[cfg(test)]
-mod check_crates_alone_tests;
 mod check_duplication;
 #[cfg(test)]
+#[path = "check_duplication/check_duplication_tests.rs"]
 mod check_duplication_tests;
-mod check_flag;
-#[cfg(test)]
-mod check_flag_tests;
 mod check_metal_kernels;
-mod check_mod_wiring;
-#[cfg(test)]
-mod check_mod_wiring_tests;
+mod checks;
+mod ci;
 mod classify_scope;
 #[cfg(test)]
+#[path = "classify_scope/classify_scope_tests.rs"]
 mod classify_scope_tests;
 mod command_dispatch;
 #[cfg(test)]
 mod command_dispatch_tests;
-mod commit_identity;
-#[cfg(test)]
-mod commit_identity_tests;
-mod contract_catalog;
-#[cfg(test)]
-mod contract_catalog_tests;
 mod convert_kev;
 mod convert_laya;
-mod coverage_floor;
-#[cfg(test)]
-mod coverage_floor_tests;
 mod crap_baseline;
 #[cfg(test)]
+#[path = "crap_baseline/crap_baseline_tests.rs"]
 mod crap_baseline_tests;
 mod disposable_target;
 #[cfg(test)]
+#[path = "disposable_target/disposable_target_tests.rs"]
 mod disposable_target_tests;
+mod docs_and_site;
 mod fresh_mac;
-mod function_length_budget;
-#[cfg(test)]
-mod function_length_budget_tests;
 mod function_length_exemptions;
 #[cfg(test)]
+#[path = "function_length_exemptions/function_length_exemptions_tests.rs"]
 mod function_length_exemptions_tests;
-mod github_actions_cache_prune;
-#[cfg(test)]
-mod github_actions_cache_prune_tests;
-mod host_platforms;
-#[cfg(test)]
-mod host_platforms_tests;
-mod install_verification_tools;
-#[cfg(test)]
-mod install_verification_tools_tests;
 mod measure_catalog;
 mod measure_speed;
-mod menu_contracts;
-#[cfg(test)]
-mod menu_contracts_tests;
 mod model_files;
-mod model_loading_changed;
-#[cfg(test)]
-mod model_loading_changed_tests;
-mod model_serving_default_features;
-#[cfg(test)]
-mod model_serving_default_features_tests;
-mod native_dependency_manifest;
-#[cfg(test)]
-mod native_dependency_manifest_tests;
-mod native_fingerprint;
-mod native_store_paths;
-#[cfg(test)]
-mod native_store_paths_tests;
-mod notices;
-#[cfg(test)]
-mod notices_tests;
-mod offline_model_tools;
-#[cfg(test)]
-mod offline_model_tools_tests;
-mod opencode_plugin_release;
-#[cfg(test)]
-mod opencode_plugin_release_tests;
-mod pre_push_plan;
-#[cfg(test)]
-mod pre_push_plan_tests;
-mod prewarm_native_build;
-#[cfg(test)]
-mod prewarm_native_build_tests;
+mod native;
 #[path = "disposable_target/signal_edge.rs"]
 mod process_signals;
 mod release;
 mod release_speed;
-mod retired_native_scan;
-#[cfg(test)]
-mod retired_native_scan_tests;
 mod rust_test_selection;
-#[cfg(test)]
-mod sccache_save_tests;
-mod shared_palette;
-#[cfg(test)]
-mod shared_palette_tests;
 mod site_layout;
 #[cfg(test)]
+#[path = "site_layout/site_layout_tests.rs"]
 mod site_layout_tests;
-mod site_link_check;
-#[cfg(test)]
-mod site_link_check_tests;
-mod site_pages;
 mod skill_site;
 #[cfg(test)]
+#[path = "skill_site/skill_site_tests.rs"]
 mod skill_site_tests;
 mod small_mac_matrix;
 #[cfg(test)]
+#[path = "small_mac_matrix/small_mac_matrix_tests.rs"]
 mod small_mac_matrix_tests;
-mod source_size;
-#[cfg(test)]
-mod source_size_tests;
-mod staged_package_scope;
-#[cfg(test)]
-mod staged_package_scope_tests;
-mod step_log;
-mod test_channel_isolation;
-#[cfg(test)]
-mod test_channel_isolation_tests;
-mod test_lanes;
+mod support;
 mod test_run;
 mod thin_talk_assets;
 #[cfg(test)]
+#[path = "thin_talk_assets/thin_talk_assets_tests.rs"]
 mod thin_talk_assets_tests;
-mod tier_pyramid;
-#[cfg(test)]
-mod tier_pyramid_tests;
-mod tool_pins;
-#[cfg(test)]
-mod tool_pins_tests;
 mod usage_report;
 #[cfg(test)]
+#[path = "usage_report/usage_report_tests.rs"]
 mod usage_report_tests;
-mod verified_tree;
-mod version_only_bump;
-#[cfg(test)]
-mod version_only_bump_tests;
 
-mod sccache_save;
-mod workspace_source_walk;
+// Path-preserving re-exports for the grouped domain modules so internal
+// `crate::<module>` references stay unchanged.
+#[cfg(test)]
+use checks::check_architecture_test_support;
+use checks::{
+    acceptance_feature_lint, audit_test_declarations, cargo_citations, check_architecture,
+    check_architecture_discovery_crates, check_architecture_family_layer,
+    check_architecture_test_lanes, check_architecture_xtask_layer, check_crates_alone, check_flag,
+    check_mod_wiring, commit_identity, coverage_floor, function_length_budget, menu_contracts,
+    model_serving_default_features, retired_native_scan, source_size, test_channel_isolation,
+    tier_pyramid,
+};
+use ci::{
+    app_store_packaging_changed, github_actions_cache_prune, model_loading_changed, pre_push_plan,
+    sccache_save, staged_package_scope, test_lanes, verified_tree, version_only_bump,
+};
+use docs_and_site::{
+    contract_catalog, notices, opencode_plugin_release, shared_palette, site_link_check, site_pages,
+};
+use native::{
+    bootstrap_native_dependencies, host_platforms, install_verification_tools,
+    native_dependency_manifest, native_fingerprint, native_store_paths, offline_model_tools,
+    prewarm_native_build, tool_pins,
+};
+use support::{filesystem_helpers, step_log, workspace_source_walk};
 
 #[cfg(test)]
 pub(crate) use resolve_repository_root as workspace_root_from_manifest_directory;

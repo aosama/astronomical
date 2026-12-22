@@ -274,26 +274,7 @@ fn run_checked(tool_command: &mut Command, failure_message: &str) -> Result<(), 
     }
 }
 
-fn rename_path(source_path: &Path, destination_path: &Path) -> Result<(), String> {
-    match std::fs::rename(source_path, destination_path) {
-        Ok(()) => Ok(()),
-        Err(rename_error) => Err(format!(
-            "could not move {} to {}: {rename_error}",
-            source_path.display(),
-            destination_path.display()
-        )),
-    }
-}
-
-fn create_directory(directory_path: &Path) -> Result<(), String> {
-    match std::fs::create_dir_all(directory_path) {
-        Ok(()) => Ok(()),
-        Err(create_error) => Err(format!(
-            "could not create {}: {create_error}",
-            directory_path.display()
-        )),
-    }
-}
+use crate::filesystem_helpers::{create_directory, rename_path};
 
 /// Packages Stable from this clean commit, then installs it (or previews
 /// the installation), as one release-only command.

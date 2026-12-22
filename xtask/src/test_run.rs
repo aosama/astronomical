@@ -486,5 +486,4 @@ fn require_success(
 }
 
 #[cfg(test)]
-#[path = "test_run_tests.rs"]
 mod test_run_tests;

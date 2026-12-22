@@ -183,12 +183,4 @@ fn run_edge(edge_command: &mut Command, failure_message: &str) -> Result<(), Str
     }
 }
 
-pub(crate) fn create_directory(directory_path: &Path) -> Result<(), String> {
-    match std::fs::create_dir_all(directory_path) {
-        Ok(()) => Ok(()),
-        Err(create_error) => Err(format!(
-            "could not create {}: {create_error}",
-            directory_path.display()
-        )),
-    }
-}
+pub(crate) use crate::filesystem_helpers::create_directory;

@@ -14,7 +14,7 @@ use super::build_steps::{
     build_thin_talk_web_assets, prewarm_native_runtime, rust_executable_directory,
 };
 use super::bundle_assembly::{
-    BundleInputs, BundlePlists, assemble_bundle, create_directory, missing_inputs,
+    BundleInputs, BundlePlists, assemble_bundle, create_directory, ensure_bundle_inputs_present,
 };
 use super::bundle_check::check_bundle;
 use super::channel_profile::{Channel, ChannelProfile};
@@ -242,14 +242,7 @@ fn resolve_bundle_inputs(
         metallib,
         icon,
     );
-    let missing_paths = missing_inputs(&bundle_inputs);
-    if !missing_paths.is_empty() {
-        let mut missing_lines = String::new();
-        for missing_path in missing_paths {
-            missing_lines.push_str(&format!("\n  {}", missing_path.display()));
-        }
-        return Err(format!("bundle inputs are missing:{missing_lines}"));
-    }
+    ensure_bundle_inputs_present(&bundle_inputs)?;
     Ok(bundle_inputs)
 }
 
@@ -283,16 +276,7 @@ fn swap_in_staged_bundle(pipeline_paths: &DevPipelinePaths) -> Result<(), String
     remove_directory_if_present(&pipeline_paths.previous_bundle_path)
 }
 
-fn rename_path(source_path: &Path, destination_path: &Path) -> Result<(), String> {
-    match std::fs::rename(source_path, destination_path) {
-        Ok(()) => Ok(()),
-        Err(rename_error) => Err(format!(
-            "could not move {} to {}: {rename_error}",
-            source_path.display(),
-            destination_path.display()
-        )),
-    }
-}
+use crate::filesystem_helpers::rename_path;
 
 /// Removes only generated bundle directories under `target/`; the paths come
 /// from `DevPipelinePaths`, never from user input.

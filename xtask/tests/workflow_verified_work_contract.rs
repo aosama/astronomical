@@ -65,7 +65,7 @@ fn should_record_verified_work_only_after_the_verdict_passed_on_a_real_macos_run
     let tree_inputs = required_field(tree_step, "with", "tree record");
     assert!(
         required_text(tree_inputs, "name", "tree record inputs").starts_with("verified-tree-"),
-        "the name must match what xtask/src/verified_tree.rs looks for"
+        "the name must match what xtask/src/ci/verified_tree.rs looks for"
     );
     let run_step = find_step_by_name(
         &record_steps,
@@ -79,7 +79,7 @@ fn should_record_verified_work_only_after_the_verdict_passed_on_a_real_macos_run
     assert_eq!(
         required_text(run_inputs, "name", "run record inputs"),
         "default-branch-macos-run",
-        "the name must match what xtask/src/verified_tree.rs looks for"
+        "the name must match what xtask/src/ci/verified_tree.rs looks for"
     );
     assert!(
         required_u64(run_inputs, "retention-days", "run record inputs") < 7,

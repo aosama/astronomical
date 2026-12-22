@@ -21,7 +21,6 @@ mod provision_flow;
 mod verify_flow;
 
 #[cfg(test)]
-#[path = "bindgen_headers_tests.rs"]
 mod bindgen_headers_tests;
 
 pub use command::run;

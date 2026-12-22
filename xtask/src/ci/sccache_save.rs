@@ -255,17 +255,4 @@ fn require_environment_value(variable_name: &str) -> Result<String, String> {
         .ok_or_else(|| format!("{variable_name} is required"))
 }
 
-fn gh_output(gh_arguments: &[&str]) -> Result<String, String> {
-    let gh_output = Command::new("gh")
-        .args(gh_arguments)
-        .output()
-        .map_err(|error| format!("gh failed to start: {error}"))?;
-    if !gh_output.status.success() {
-        return Err(format!(
-            "gh api failed with {}: {}",
-            gh_output.status,
-            String::from_utf8_lossy(&gh_output.stderr).trim()
-        ));
-    }
-    Ok(String::from_utf8_lossy(&gh_output.stdout).into_owned())
-}
+use super::gh_cli::run_gh_output as gh_output;

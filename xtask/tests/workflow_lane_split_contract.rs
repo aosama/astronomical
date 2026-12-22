@@ -401,7 +401,7 @@ fn lane_of_alias(alias_name: &str) -> String {
 }
 
 fn lane_table_text() -> String {
-    std::fs::read_to_string(contract_support::repository_root().join("xtask/src/test_lanes.rs"))
+    std::fs::read_to_string(contract_support::repository_root().join("xtask/src/ci/test_lanes.rs"))
         .expect("the test lane table should be readable")
 }
 
