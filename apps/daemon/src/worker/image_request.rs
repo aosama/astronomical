@@ -6,25 +6,22 @@ use std::{
     time::Duration,
 };
 
-use ipc_protocol::{
-    ImageGenerationCapabilities, ImageGenerationCommand, ImageGenerationSettings, ProtocolError,
-};
+use ipc_protocol::{ImageGenerationCapabilities, ImageGenerationCommand, ImageGenerationSettings};
 use tokio::time::Instant;
 
 use crate::worker::loop_types::WorkerLoopState;
 use crate::worker::request_start::{
-    GenerationStartSender, contain_failed_worker, loaded_model_id,
-    published_configuration_generation,
+    GenerationStartSender, acknowledge_started_request_or_cancel, classify_worker_start_dispatch,
+    contain_failed_worker, loaded_model_id, published_configuration_generation,
+    reject_if_request_already_active, settle_worker_start_dispatch,
+    wait_for_loop_startup_runtime_configuration,
 };
 use crate::{
     GenerationStartError, ImageGenerationExecutionError, ImageGenerationOutput,
     ImageGenerationTimeouts, RuntimeModelPolicy, WorkerActivity, WorkerControlError,
-    WorkerHealthSnapshot, WorkerProcess,
-    worker::health::{clear_active_request_progress, publish_activity},
+    WorkerHealthSnapshot,
     worker::loop_types::{ActiveImageGeneration, ActiveWorkerRequest},
-    worker::process::containment::cancel_active_generation,
     worker::process::model_swap::{ModelSwapWaitOutcome, wait_for_model_swap_within_budget},
-    worker::process::startup_runtime::wait_for_startup_runtime_configuration,
 };
 
 /// Everything the loop knows about one image command when it admits it.
@@ -56,11 +53,11 @@ pub(super) async fn handle_generate_image_command(
         admitted_at,
         queue_wait_elapsed,
     } = image_admission;
-    if worker_loop_state.active_request.is_some() {
-        let _send_outcome = start_sender.send(Err(GenerationStartError::CapacityUnavailable));
-        tracing::error!("received GenerateImage while another request is active");
+    let Some(start_sender) =
+        reject_if_request_already_active(worker_loop_state, start_sender, "GenerateImage")
+    else {
         return Ok(());
-    }
+    };
     let Some((swap_load_elapsed, start_sender)) = ready_worker_for_image_request(
         worker_loop_state,
         &generation_command,
@@ -75,11 +72,14 @@ pub(super) async fn handle_generate_image_command(
     let request_id = generation_command.request_id;
     let model_id = generation_command.model.clone();
     let settings = generation_command.settings;
-    let generation_start_outcome =
-        start_image_generation_or_reject(worker_loop_state.worker_process, generation_command)
-            .await?;
+    let generation_start_outcome = classify_worker_start_dispatch(
+        worker_loop_state
+            .worker_process
+            .start_image_generation(generation_command)
+            .await,
+    );
     let Some(start_sender) =
-        settle_image_generation_start(worker_loop_state, generation_start_outcome, start_sender)
+        settle_worker_start_dispatch(worker_loop_state, generation_start_outcome, start_sender)
             .await
     else {
         return Ok(());
@@ -96,8 +96,9 @@ pub(super) async fn handle_generate_image_command(
         image_generation_timeouts,
         image_result_sender,
     ));
-    acknowledge_or_cancel_image_start(
+    acknowledge_started_request_or_cancel(
         worker_loop_state,
+        WorkerActivity::ImageGeneration,
         start_sender,
         cancellation_acknowledgement_timeout,
     )
@@ -117,17 +118,7 @@ async fn ready_worker_for_image_request(
     start_sender: GenerationStartSender,
     model_policy_catalog: &Arc<HashMap<String, RuntimeModelPolicy>>,
 ) -> Result<Option<(Duration, GenerationStartSender)>, WorkerControlError> {
-    wait_for_startup_runtime_configuration(
-        worker_loop_state.worker_process,
-        worker_loop_state.health_snapshot,
-        worker_loop_state.is_ready,
-        worker_loop_state.model_load_deadline,
-        worker_loop_state.active_request,
-        worker_loop_state.performance_log,
-        worker_loop_state.completion_log,
-        worker_loop_state.model_load_timeout,
-    )
-    .await?;
+    wait_for_loop_startup_runtime_configuration(worker_loop_state).await?;
     let model_selection_outcome = ensure_image_model_loaded(
         worker_loop_state,
         &generation_command.model,
@@ -201,54 +192,6 @@ fn admit_image_request_before_start(
         return None;
     }
     Some(start_sender)
-}
-
-/// Ends the request when the worker did not start the image, answering the
-/// start sender, and hands the sender back when the generation is running. A
-/// failed start answers before the worker is contained.
-async fn settle_image_generation_start(
-    worker_loop_state: &mut WorkerLoopState<'_>,
-    generation_start_outcome: GenerationImageStartOutcome,
-    start_sender: GenerationStartSender,
-) -> Option<GenerationStartSender> {
-    match generation_start_outcome {
-        GenerationImageStartOutcome::Started => Some(start_sender),
-        GenerationImageStartOutcome::Rejected(start_failure) => {
-            let _send_outcome = start_sender.send(Err(start_failure));
-            None
-        }
-        GenerationImageStartOutcome::Failed(start_error) => {
-            let _send_outcome = start_sender.send(Err(GenerationStartError::WorkerUnavailable));
-            contain_failed_worker(worker_loop_state, start_error).await;
-            None
-        }
-    }
-}
-
-/// Publishes the image-generation activity and answers the start sender; a
-/// failed acknowledgement (the client already hung up) cancels the running
-/// generation.
-async fn acknowledge_or_cancel_image_start(
-    worker_loop_state: &mut WorkerLoopState<'_>,
-    start_sender: GenerationStartSender,
-    cancellation_acknowledgement_timeout: Duration,
-) {
-    clear_active_request_progress(worker_loop_state.health_snapshot);
-    publish_activity(
-        worker_loop_state.health_snapshot,
-        WorkerActivity::ImageGeneration,
-    );
-    if start_sender.send(Ok(())).is_err() {
-        cancel_active_generation(
-            worker_loop_state.worker_process,
-            worker_loop_state.health_snapshot,
-            worker_loop_state.active_request,
-            cancellation_acknowledgement_timeout,
-            worker_loop_state.model_load_timeout,
-            worker_loop_state.is_ready,
-        )
-        .await;
-    }
 }
 
 /// The image model-selection outcome. `Proceed` carries the swap's measured
@@ -388,40 +331,6 @@ fn ensure_advertised_image_envelope(
         "the loaded image model capabilities reject this admitted request"
     );
     Err(GenerationStartError::WorkerUnavailable)
-}
-
-/// The image generation-start outcome: running on the worker, or the start
-/// failure the caller answers with (the failed case carries the process
-/// error for containment after the answer).
-enum GenerationImageStartOutcome {
-    Started,
-    Rejected(GenerationStartError),
-    Failed(WorkerControlError),
-}
-
-/// Starts the image generation on the worker process. The generic failure
-/// case contains the worker failure and clears readiness before returning
-/// `Failed`, exactly as the pre-split flow ordered it.
-async fn start_image_generation_or_reject(
-    worker_process: &mut WorkerProcess,
-    generation_command: ImageGenerationCommand,
-) -> Result<GenerationImageStartOutcome, WorkerControlError> {
-    match worker_process
-        .start_image_generation(generation_command)
-        .await
-    {
-        Ok(()) => Ok(GenerationImageStartOutcome::Started),
-        Err(WorkerControlError::Protocol(ProtocolError::OutgoingMessageTooLarge {
-            actual_message_bytes,
-            maximum_message_bytes,
-        })) => Ok(GenerationImageStartOutcome::Rejected(
-            GenerationStartError::RequestTooLarge {
-                actual_ipc_message_bytes: actual_message_bytes,
-                maximum_ipc_message_bytes: maximum_message_bytes,
-            },
-        )),
-        Err(start_error) => Ok(GenerationImageStartOutcome::Failed(start_error)),
-    }
 }
 
 /// Pure: assembles the active-request state one image generation owns until

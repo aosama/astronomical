@@ -13,10 +13,10 @@ use rest_contract::{
 };
 use transcription_contract::{TranscriptionFailure, TranscriptionResponseFormat};
 
-use crate::application::{ApplicationState, allocate_chat_request_id};
+use crate::application::ApplicationState;
 use crate::rest::request_rejections::{
-    generation_start_error_response, invalid_request_response,
-    request_identifier_exhausted_response, worker_unavailable_response,
+    allocate_request_identifier_or_reject, generation_start_error_response,
+    invalid_request_response, worker_unavailable_response,
 };
 use crate::rest::worker_replacement_wait::{
     await_admitted_start, lock_configuration_transition_for_generation,
@@ -99,11 +99,7 @@ fn prepared_transcription_command(
         request_parts.model.as_deref(),
     )
     .map_err(|resolution_error| model_resolution_rejection_response(&resolution_error))?;
-    let Some(request_identifier) =
-        allocate_chat_request_id(&application_state.next_chat_request_id)
-    else {
-        return Err(request_identifier_exhausted_response());
-    };
+    let request_identifier = allocate_request_identifier_or_reject(application_state)?;
     let command = build_transcription_command(
         request_identifier,
         &resolved_model_id,

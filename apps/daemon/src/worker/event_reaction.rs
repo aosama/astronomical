@@ -8,8 +8,7 @@
 
 use tokio::time::Instant;
 
-use crate::worker::event_handler::handle_worker_event;
-use crate::worker::loop_types::{ActiveWorkerRequest, WorkerLoopRuntime};
+use crate::worker::loop_types::{ActiveWorkerRequest, WorkerLoopRuntime, worker_loop_state};
 use crate::worker::process::containment::{cancel_active_generation, contain_worker_failure};
 use crate::worker::process::load_deadline::ModelLoadBudget;
 use crate::{ImageGenerationExecutionError, WorkerControlError};
@@ -55,46 +54,23 @@ pub(in crate::worker) async fn react_to_worker_event_outcome(
                     == WorkerEventReaction::CancelActiveGeneration
                 {
                     tracing::warn!("HTTP stream stopped consuming output; cancelling request");
-                    cancel_active_generation(
-                        &mut runtime.worker_process,
-                        &runtime.health_snapshot,
-                        &mut runtime.active_generation,
-                        runtime.cancellation_acknowledgement_timeout,
-                        runtime.model_load_timeout,
-                        &mut runtime.is_ready,
-                    )
-                    .await;
+                    cancel_active_request(runtime).await;
                 } else {
-                    contain_worker_failure(
-                        &mut runtime.worker_process,
-                        &runtime.health_snapshot,
-                        &mut runtime.active_generation,
-                        event_handling_error,
-                    )
-                    .await;
-                    runtime.is_ready = false;
+                    runtime
+                        .contain_failure_and_mark_unready(event_handling_error)
+                        .await;
                 }
             }
         }
         Ok(None) => {
-            contain_worker_failure(
-                &mut runtime.worker_process,
-                &runtime.health_snapshot,
-                &mut runtime.active_generation,
-                WorkerControlError::WorkerEventStreamClosed,
-            )
-            .await;
-            runtime.is_ready = false;
+            runtime
+                .contain_failure_and_mark_unready(WorkerControlError::WorkerEventStreamClosed)
+                .await;
         }
         Err(worker_event_error) => {
-            contain_worker_failure(
-                &mut runtime.worker_process,
-                &runtime.health_snapshot,
-                &mut runtime.active_generation,
-                worker_event_error,
-            )
-            .await;
-            runtime.is_ready = false;
+            runtime
+                .contain_failure_and_mark_unready(worker_event_error)
+                .await;
         }
     }
 }
@@ -120,15 +96,8 @@ fn dispatch_worker_event_for_runtime(
     runtime: &mut WorkerLoopRuntime,
     worker_event: ipc_protocol::WorkerEvent,
 ) -> Result<(), WorkerControlError> {
-    handle_worker_event(
-        worker_event,
-        &runtime.health_snapshot,
-        &mut runtime.is_ready,
-        &mut runtime.model_load_deadline,
-        &mut runtime.active_generation,
-        &mut runtime.performance_log,
-        &mut runtime.completion_log,
-    )?;
+    let mut loop_state = worker_loop_state!(runtime);
+    loop_state.apply_worker_event(worker_event)?;
     if runtime.is_ready {
         runtime.startup_model_load_budget = None;
     }

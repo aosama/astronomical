@@ -4,10 +4,13 @@
 
 use std::sync::{Arc, RwLock};
 
-use ipc_protocol::{WorkerModelCapabilities, WorkerRuntimeFeatureConfiguration};
+use ipc_protocol::{ProtocolError, WorkerModelCapabilities, WorkerRuntimeFeatureConfiguration};
 
-use super::{loaded_model_id, published_configuration_generation};
-use crate::{WorkerHealthSnapshot, WorkerHealthStatus};
+use super::{
+    WorkerStartDispatchOutcome, classify_worker_start_dispatch, loaded_model_id,
+    published_configuration_generation,
+};
+use crate::{GenerationStartError, WorkerControlError, WorkerHealthSnapshot, WorkerHealthStatus};
 
 fn health_snapshot_with_ready_model(model_id: &str) -> Arc<RwLock<WorkerHealthSnapshot>> {
     Arc::new(RwLock::new(WorkerHealthSnapshot::ready_with_model(
@@ -75,4 +78,30 @@ fn should_report_no_configuration_generation_before_any_acknowledgement() {
         published_configuration_generation(&health_snapshot_with_no_model()),
         None
     );
+}
+
+#[test]
+fn should_classify_worker_start_dispatch_outcomes_for_success_frame_overflow_and_transport_failure()
+{
+    assert!(matches!(
+        classify_worker_start_dispatch(Ok(())),
+        WorkerStartDispatchOutcome::Started
+    ));
+
+    let overflow_error = WorkerControlError::Protocol(ProtocolError::OutgoingMessageTooLarge {
+        actual_message_bytes: 9_000,
+        maximum_message_bytes: 4_096,
+    });
+    assert!(matches!(
+        classify_worker_start_dispatch(Err(overflow_error)),
+        WorkerStartDispatchOutcome::Rejected(GenerationStartError::RequestTooLarge {
+            actual_ipc_message_bytes: 9_000,
+            maximum_ipc_message_bytes: 4_096,
+        })
+    ));
+
+    assert!(matches!(
+        classify_worker_start_dispatch(Err(WorkerControlError::WorkerEventStreamClosed)),
+        WorkerStartDispatchOutcome::Failed(WorkerControlError::WorkerEventStreamClosed)
+    ));
 }

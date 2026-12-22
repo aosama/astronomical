@@ -7,21 +7,19 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ipc_protocol::ProtocolError;
 use tokio::time::Instant;
 
 use crate::worker::loop_types::WorkerLoopState;
 use crate::worker::request_start::{
-    GenerationStartSender, contain_failed_worker, loaded_model_id,
-    published_configuration_generation,
+    GenerationStartSender, WorkerStartDispatchOutcome, acknowledge_started_request_or_cancel,
+    classify_worker_start_dispatch, contain_failed_worker, loaded_model_id,
+    published_configuration_generation, reject_if_request_already_active,
+    settle_worker_start_dispatch, wait_for_loop_startup_runtime_configuration,
 };
 use crate::{
     GenerationStartError, RuntimeModelPolicy, WorkerActivity, WorkerControlError,
-    worker::health::{clear_active_request_progress, publish_activity},
     worker::loop_types::{ActiveGeneration, ActiveWorkerRequest},
-    worker::process::containment::cancel_active_generation,
     worker::process::model_swap::{ModelSwapWaitOutcome, wait_for_model_swap_within_budget},
-    worker::process::startup_runtime::wait_for_startup_runtime_configuration,
 };
 
 /// The model-selection outcome: proceed, or the start failure the caller
@@ -31,15 +29,6 @@ enum ModelSelectionOutcome {
     Proceed,
     Rejected(GenerationStartError),
     SwapFailed(WorkerControlError),
-}
-
-/// The generation-start outcome: running on the worker, or the start failure
-/// the caller answers with (the failed case carries the process error for
-/// containment after the answer).
-enum GenerationStartOutcome {
-    Started,
-    Rejected(GenerationStartError),
-    Failed(WorkerControlError),
 }
 
 /// What the loop owns once the worker has started a chat generation.
@@ -62,26 +51,12 @@ pub(in crate::worker) async fn handle_generate_command(
 ) -> Result<(), WorkerControlError> {
     let chat_work = queued_chat_request.chat_work;
     let generation_command = queued_chat_request.generation_command;
-    // The handle reserves this request's permit before sending the command, so
-    // permit availability cannot reveal whether the loop owns an earlier request.
-    if worker_loop_state.active_request.is_some() {
-        let _send_outcome = start_sender.send(Err(GenerationStartError::CapacityUnavailable));
-        tracing::error!(
-            "received a Generate command while a generation is active; this indicates a queue bug"
-        );
+    let Some(start_sender) =
+        reject_if_request_already_active(worker_loop_state, start_sender, "Generate")
+    else {
         return Ok(());
-    }
-    wait_for_startup_runtime_configuration(
-        worker_loop_state.worker_process,
-        worker_loop_state.health_snapshot,
-        worker_loop_state.is_ready,
-        worker_loop_state.model_load_deadline,
-        worker_loop_state.active_request,
-        worker_loop_state.performance_log,
-        worker_loop_state.completion_log,
-        worker_loop_state.model_load_timeout,
-    )
-    .await?;
+    };
+    wait_for_loop_startup_runtime_configuration(worker_loop_state).await?;
     let model_selection_outcome = ensure_requested_model_loaded(
         worker_loop_state,
         &generation_command.model,
@@ -101,9 +76,10 @@ pub(in crate::worker) async fn handle_generate_command(
         generation_command,
         chat_work,
     )
-    .await?;
+    .await;
     let Some(start_sender) =
-        settle_generation_start(worker_loop_state, generation_start_outcome, start_sender).await
+        settle_worker_start_dispatch(worker_loop_state, generation_start_outcome, start_sender)
+            .await
     else {
         return Ok(());
     };
@@ -145,28 +121,6 @@ async fn settle_model_selection(
     }
 }
 
-/// Ends the request when the worker did not start it, answering the start
-/// sender, and hands the sender back when the generation is running. A
-/// failed start answers before the worker is contained.
-async fn settle_generation_start(
-    worker_loop_state: &mut WorkerLoopState<'_>,
-    generation_start_outcome: GenerationStartOutcome,
-    start_sender: GenerationStartSender,
-) -> Option<GenerationStartSender> {
-    match generation_start_outcome {
-        GenerationStartOutcome::Started => Some(start_sender),
-        GenerationStartOutcome::Rejected(start_failure) => {
-            let _send_outcome = start_sender.send(Err(start_failure));
-            None
-        }
-        GenerationStartOutcome::Failed(start_error) => {
-            let _send_outcome = start_sender.send(Err(GenerationStartError::WorkerUnavailable));
-            contain_failed_worker(worker_loop_state, start_error).await;
-            None
-        }
-    }
-}
-
 /// Publishes the started generation as the loop's active request and tells
 /// the caller it started. A caller that already hung up has its generation
 /// cancelled at once.
@@ -183,22 +137,13 @@ async fn activate_started_generation(
         started_generation.stream_event_sender,
         started_generation.chat_work,
     ));
-    clear_active_request_progress(worker_loop_state.health_snapshot);
-    publish_activity(
-        worker_loop_state.health_snapshot,
+    acknowledge_started_request_or_cancel(
+        worker_loop_state,
         WorkerActivity::PromptProcessing,
-    );
-    if start_sender.send(Ok(())).is_err() {
-        cancel_active_generation(
-            worker_loop_state.worker_process,
-            worker_loop_state.health_snapshot,
-            worker_loop_state.active_request,
-            cancellation_acknowledgement_timeout,
-            worker_loop_state.model_load_timeout,
-            worker_loop_state.is_ready,
-        )
-        .await;
-    }
+        start_sender,
+        cancellation_acknowledgement_timeout,
+    )
+    .await;
 }
 
 /// Ensures the requested model is the loaded one: an unmapped model with no
@@ -296,40 +241,34 @@ async fn start_worker_generation_or_reject(
     request_id: ipc_protocol::RequestId,
     generation_command: ipc_protocol::ChatGenerationCommand,
     chat_work: crate::worker::loop_types::ChatWork,
-) -> Result<GenerationStartOutcome, WorkerControlError> {
+) -> WorkerStartDispatchOutcome {
     tracing::info!(
         request_id = request_id.value(),
         max_output_tokens = generation_command.settings.max_output_tokens,
         ?chat_work,
         "starting worker generation"
     );
-    let worker_dispatch_outcome = dispatch_chat_work(
-        worker_loop_state.worker_process,
-        generation_command,
-        chat_work,
-    )
-    .await;
-    match worker_dispatch_outcome {
-        Ok(()) => Ok(GenerationStartOutcome::Started),
-        Err(WorkerControlError::Protocol(ProtocolError::OutgoingMessageTooLarge {
-            actual_message_bytes: actual_ipc_message_bytes,
-            maximum_message_bytes: maximum_ipc_message_bytes,
-        })) => {
-            tracing::warn!(
-                request_id = request_id.value(),
-                actual_ipc_message_bytes,
-                maximum_ipc_message_bytes,
-                "rejected generation command that exceeds the IPC frame limit"
-            );
-            Ok(GenerationStartOutcome::Rejected(
-                GenerationStartError::RequestTooLarge {
-                    actual_ipc_message_bytes,
-                    maximum_ipc_message_bytes,
-                },
-            ))
-        }
-        Err(start_error) => Ok(GenerationStartOutcome::Failed(start_error)),
+    let dispatch_outcome = classify_worker_start_dispatch(
+        dispatch_chat_work(
+            worker_loop_state.worker_process,
+            generation_command,
+            chat_work,
+        )
+        .await,
+    );
+    if let WorkerStartDispatchOutcome::Rejected(GenerationStartError::RequestTooLarge {
+        actual_ipc_message_bytes,
+        maximum_ipc_message_bytes,
+    }) = &dispatch_outcome
+    {
+        tracing::warn!(
+            request_id = request_id.value(),
+            actual_ipc_message_bytes,
+            maximum_ipc_message_bytes,
+            "rejected generation command that exceeds the IPC frame limit"
+        );
     }
+    dispatch_outcome
 }
 
 /// Sends the worker command the queued chat work asks for: a generation, or

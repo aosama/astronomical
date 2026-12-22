@@ -21,10 +21,10 @@ use speech_contract::{AudioFormat, SpeechFailure, wav_bytes_from_pcm16};
 
 use crate::{
     SpeechExecutionError, SpeechOutput,
-    application::{ApplicationState, allocate_chat_request_id},
+    application::ApplicationState,
     rest::request_rejections::{
-        generation_start_error_response, invalid_request_response,
-        request_identifier_exhausted_response, worker_unavailable_response,
+        allocate_request_identifier_or_reject, generation_start_error_response,
+        invalid_request_response, worker_unavailable_response,
     },
     serving::speech_service::{
         SpeechAsked, SpeechModelResolutionError, VoiceOrPaceRefusal, build_speech_command,
@@ -102,11 +102,7 @@ fn prepared_speech_command(
     ) {
         return Err(rejection_response);
     }
-    let Some(request_identifier) =
-        allocate_chat_request_id(&application_state.next_chat_request_id)
-    else {
-        return Err(request_identifier_exhausted_response());
-    };
+    let request_identifier = allocate_request_identifier_or_reject(application_state)?;
     let speech_command = build_speech_command(
         request_identifier,
         &resolved_model_id,

@@ -17,10 +17,13 @@ use rest_contract::{
 
 use crate::application::ApplicationState;
 use crate::rest::openai::chat_generation_admission::{
-    allocate_chat_request_identifier, apply_configured_generation_settings,
-    generation_start_rejection_response, generation_timestamp,
-    request_generation_settings_presence, resolve_chat_target_model,
-    start_chat_generation_after_admission, worker_unavailable_response,
+    AdmittedChatGeneration, admit_and_timestamp_chat_generation, allocate_chat_request_identifier,
+    apply_configured_generation_settings, request_generation_settings_presence,
+    resolve_chat_target_model, worker_unavailable_response,
+};
+use crate::rest::request_rejections::{
+    invalid_request_response, parse_json_request_or_reject,
+    portable_budget_or_invalid_request_response,
 };
 use crate::{ChatGenerationStreamEvent, OpenAiResponsesCollector, OpenAiResponsesStreamEncoder};
 
@@ -28,10 +31,11 @@ pub(crate) async fn create_response(
     State(application_state): State<ApplicationState>,
     request_body_bytes: Bytes,
 ) -> Response {
-    let responses_request = match parse_responses_request(request_body_bytes.as_ref()) {
-        Ok(responses_request) => responses_request,
-        Err(rejection_response) => return rejection_response,
-    };
+    let responses_request: OpenAiResponsesRequest =
+        match parse_json_request_or_reject(request_body_bytes.as_ref()) {
+            Ok(responses_request) => responses_request,
+            Err(rejection_response) => return rejection_response,
+        };
     let request_parts = match responses_request.into_parts() {
         Ok(request_parts) => request_parts,
         Err(validation_error) => {
@@ -77,25 +81,22 @@ async fn start_responses_generation_and_respond(
         reply_plan,
     } = prepared_generation;
     let model_id = chat_generation_command.model.clone();
-    let generation_start_result = start_chat_generation_after_admission(
-        application_state,
-        chat_generation_command,
-        configuration_transition_guard,
-    )
-    .await;
-    let stream_event_receiver = match generation_start_result {
-        Ok(stream_event_receiver) => stream_event_receiver,
-        Err(generation_start_error) => {
-            return generation_start_rejection_response(generation_start_error);
-        }
-    };
-    let created_at_unix_seconds = match generation_timestamp(
-        "the local server could not timestamp the response",
-        "response_timestamp_failed",
-    ) {
-        Ok(created_at_unix_seconds) => created_at_unix_seconds,
-        Err(rejection_response) => return rejection_response,
-    };
+    let (stream_event_receiver, created_at_unix_seconds) =
+        match admit_and_timestamp_chat_generation(
+            application_state,
+            chat_generation_command,
+            configuration_transition_guard,
+            "the local server could not timestamp the response",
+            "response_timestamp_failed",
+        )
+        .await
+        {
+            AdmittedChatGeneration::Started {
+                stream_event_receiver,
+                created_at_unix_seconds,
+            } => (stream_event_receiver, created_at_unix_seconds),
+            AdmittedChatGeneration::Rejected(rejection_response) => return rejection_response,
+        };
     let response_presentation = OpenAiResponsePresentation {
         response_id: format!(
             "resp_{}-{request_id}",
@@ -177,21 +178,6 @@ fn prepare_responses_generation(
         chat_generation_command,
         request_id,
         reply_plan,
-    })
-}
-
-/// Parses the request body, rejecting malformed JSON before any state is
-/// touched.
-// The Err variant carries the fully built axum response; it is large but
-// constructed once and moved once, so boxing it would only add indirection.
-#[allow(clippy::result_large_err)]
-fn parse_responses_request(request_body_bytes: &[u8]) -> Result<OpenAiResponsesRequest, Response> {
-    serde_json::from_slice::<OpenAiResponsesRequest>(request_body_bytes).map_err(|json_error| {
-        invalid_request_response(
-            format!("request body is not valid JSON: {json_error}"),
-            None,
-            "invalid_json",
-        )
     })
 }
 
@@ -442,40 +428,14 @@ fn failed_responses_error_response(stream_event: &ChatGenerationStreamEvent) -> 
     }
 }
 
-fn invalid_request_response(
-    message: impl Into<String>,
-    parameter: Option<&str>,
-    code: &'static str,
-) -> Response {
-    (
-        StatusCode::BAD_REQUEST,
-        Json(OpenAiErrorResponse::invalid_request(
-            message,
-            parameter,
-            Some(code),
-        )),
-    )
-        .into_response()
-}
-
 /// Renders a Responses contract rejection as HTTP 413 when it is a
 /// portable-budget rejection, keeping the OpenAI-shaped error code on the same
 /// `request_too_large` path the IPC frame overflow uses.
 fn responses_validation_rejection_response(
     validation_error: OpenAiResponsesValidationError,
 ) -> Response {
-    if validation_error.is_request_too_large() {
-        return (
-            StatusCode::PAYLOAD_TOO_LARGE,
-            Json(OpenAiErrorResponse::invalid_request(
-                validation_error.to_string(),
-                None,
-                Some("request_too_large"),
-            )),
-        )
-            .into_response();
-    }
-    invalid_request_response(validation_error.to_string(), None, "invalid_request")
+    let is_request_too_large = validation_error.is_request_too_large();
+    portable_budget_or_invalid_request_response(validation_error.to_string(), is_request_too_large)
 }
 
 fn assembly_failure_response(message: String) -> Response {

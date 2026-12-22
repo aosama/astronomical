@@ -56,6 +56,24 @@ pub(in crate::worker) struct WorkerLoopRuntime {
         crate::worker::coresident_audio_admission::CoresidentAudioAdmissionTracker,
 }
 
+impl WorkerLoopRuntime {
+    /// Contains a worker-process failure and marks the loop unready so subsequent
+    /// commands refuse cleanly until relaunch or replacement succeeds.
+    pub(in crate::worker) async fn contain_failure_and_mark_unready(
+        &mut self,
+        control_error: WorkerControlError,
+    ) {
+        crate::worker::process::containment::contain_worker_failure(
+            &mut self.worker_process,
+            &self.health_snapshot,
+            &mut self.active_generation,
+            control_error,
+        )
+        .await;
+        self.is_ready = false;
+    }
+}
+
 /// Projects the mutable worker-loop state slice out of a `WorkerLoopRuntime`
 /// with disjoint field borrows so sibling fields on `$runtime` remain usable.
 macro_rules! worker_loop_state {
@@ -509,4 +527,23 @@ pub(crate) struct WorkerLoopState<'a> {
     pub performance_log: &'a mut GenerationPerformanceLog,
     pub completion_log: &'a mut CompletionAttributionLog,
     pub model_load_timeout: Duration,
+}
+
+impl WorkerLoopState<'_> {
+    /// Forwards one worker-process event into the shared health, deadline,
+    /// active-request, and telemetry handler.
+    pub(in crate::worker) fn apply_worker_event(
+        &mut self,
+        worker_event: ipc_protocol::WorkerEvent,
+    ) -> Result<(), WorkerControlError> {
+        crate::worker::event_handler::handle_worker_event(
+            worker_event,
+            self.health_snapshot,
+            self.is_ready,
+            self.model_load_deadline,
+            self.active_request,
+            self.performance_log,
+            self.completion_log,
+        )
+    }
 }
