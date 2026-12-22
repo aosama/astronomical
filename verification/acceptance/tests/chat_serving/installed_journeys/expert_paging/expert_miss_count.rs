@@ -438,11 +438,11 @@ async fn table_eviction_count(engine: &Qwen3_5TextEngine) -> u64 {
 /// `astro_expert_cache` drops can be traced to the account that took its room.
 fn show_memory_governance_lines() {
     let governance_filter = tracing_subscriber::EnvFilter::new(
-        "qwen35::qwen3_5_text::model::memory_governance=info,\
-         qwen35::qwen3_5_text::model::capacity_reporting=info,\
-         qwen35::qwen3_5_text::model::system_wired_governance=info,\
+        "qwen35::qwen3_5_text::model::memory::memory_governance=info,\
+         qwen35::qwen3_5_text::model::memory::capacity_reporting=info,\
+         qwen35::qwen3_5_text::model::memory::system_wired_governance=info,\
          astro_expert_cache::astro_expert_cache::reclamation=info,\
-         qwen35::qwen3_5_text::model::phase_aware_expert_residency=info,\
+         qwen35::qwen3_5_text::model::expert_paging::phase_aware_expert_residency=info,\
          qwen35::qwen3_5_text::inference_execution::decode_expert_memory_handoff=info",
     );
     let _ = tracing_subscriber::fmt()
