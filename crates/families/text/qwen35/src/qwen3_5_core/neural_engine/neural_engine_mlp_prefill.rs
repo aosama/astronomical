@@ -28,8 +28,7 @@ use super::neural_engine_chunk_comparison::{ChunkComparison, ChunkEngines};
 use super::neural_engine_program_speed_record::ProgramSpeedRecord;
 use crate::qwen3_5_core::model::base::Qwen3_5ModelBase;
 
-// A prediction takes milliseconds, so this only bounds a wedged Neural Engine.
-pub const NEURAL_ENGINE_FINISH_TIMEOUT: Duration = Duration::from_secs(30);
+pub use neural_engine_runtime::NEURAL_ENGINE_FINISH_TIMEOUT;
 
 // 47 percent: on a real mixed-bit artifact at 44 percent the GPU finished last in
 // 88 percent of layers (18.6 ms against 16.5 ms), and each 64 tokens moves about

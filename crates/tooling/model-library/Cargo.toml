@@ -1,0 +1,53 @@
+[package]
+name = "model-library"
+description = "MLX-free and HTTP-server-free model library domain: catalog projection, Hugging Face Hub client, durable download job/queue stores, preflights, payload verification, update state, and Neural Engine prewarm metadata."
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+# The test lanes this package runs in. `cargo xtask lane-cargo` builds each
+# lane's command from these declarations (issue #2473, Step 6), so no alias
+# lists packages by hand; an empty list says the package is in no lane.
+[package.metadata.astronomical]
+test-lanes = ["integration", "integration-and-rest", "nextest"]
+
+[package.metadata.cargo-machete]
+# idna_adapter is a resolution-only pin with no import (see its entry below).
+ignored = ["idna_adapter"]
+
+[features]
+default = []
+# Test fixtures reused by downstream crates (such as astronomical-daemon's
+# update checker and REST tests) without duplicating synthetic builders.
+test-support = []
+
+[dependencies]
+config = { path = "../../foundation/config" }
+download-catalog = { path = "../download-catalog" }
+ipc-protocol = { path = "../../contracts/ipc-protocol" }
+lowercase-hex = { path = "../../foundation/lowercase-hex" }
+bytes.workspace = true
+fs4.workspace = true
+futures-util.workspace = true
+# Resolution-only dependency: pins the idna 1.1.x Unicode backend for reqwest.
+idna_adapter.workspace = true
+libc.workspace = true
+reqwest.workspace = true
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile = "=3.27.0"
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

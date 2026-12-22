@@ -30,6 +30,7 @@ direct-mlx = ["dep:runtime-integration", "dep:mlx-bridge", "engine-core/direct-m
 # `cargo xtask check-architecture` enforces both.
 [dependencies]
 artifact-validation = { path = "../../../foundation/artifact-validation" }
+config = { path = "../../../foundation/config" }
 engine-core = { path = "../../../engine/engine-core" }
 model-primitives = { path = "../../../engine/model-primitives" }
 ipc-protocol = { path = "../../../contracts/ipc-protocol" }

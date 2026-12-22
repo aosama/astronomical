@@ -126,33 +126,23 @@ async fn answer_worker_command(
     worker_state: &mut ScriptedWorkerState,
     worker_command: WorkerCommand,
 ) -> Result<bool, Box<dyn Error + Send + Sync>> {
+    let Some(inference_command) =
+        try_answer_control_command(event_writer, worker_state, worker_command).await?
+    else {
+        return Ok(false);
+    };
+    answer_inference_command(event_writer, worker_state, inference_command).await
+}
+
+/// Answers lifecycle, cancellation, and memory-policy commands; returns any
+/// inference command unhandled so the inference dispatcher runs it.
+async fn try_answer_control_command(
+    event_writer: &mut ProtocolWriter<tokio::io::Stdout>,
+    worker_state: &mut ScriptedWorkerState,
+    worker_command: WorkerCommand,
+) -> Result<Option<WorkerCommand>, Box<dyn Error + Send + Sync>> {
     match worker_command {
-        WorkerCommand::InitializeWorker(_) => {}
-        single_shot_command @ (WorkerCommand::GenerateDecisions(_)
-        | WorkerCommand::TrainDecisionModel(_)
-        | WorkerCommand::GenerateEmbeddings(_)
-        | WorkerCommand::GenerateSpeech(_)
-        | WorkerCommand::TranscribeAudio(_)) => {
-            scripted_worker_single_shot::answer_single_shot_command(
-                event_writer,
-                single_shot_command,
-            )
-            .await?;
-        }
-        WorkerCommand::CountChatTokens(count_command) => {
-            answer_count_chat_tokens(event_writer, count_command).await?;
-        }
-        WorkerCommand::GenerateImage(generation_command) => {
-            let request_id = generation_command.request_id;
-            if let ScriptedImageCommandOutcome::CancellationPending { should_acknowledge } =
-                handle_image_command(generation_command, event_writer).await?
-            {
-                worker_state.begin_cancellable_request(request_id, should_acknowledge);
-            }
-        }
-        WorkerCommand::Generate(generation_command) => {
-            return answer_generation(event_writer, worker_state, generation_command).await;
-        }
+        WorkerCommand::InitializeWorker(_) | WorkerCommand::SampleMlxMemory => {}
         WorkerCommand::Cancel { request_id } => {
             answer_cancellation(event_writer, worker_state, request_id).await?;
         }
@@ -164,7 +154,6 @@ async fn answer_worker_command(
                 "test scripted worker received SwapModel; ignoring"
             );
         }
-        WorkerCommand::SampleMlxMemory => {}
         WorkerCommand::UpdateMlxMemoryLimit {
             effective_mlx_memory_ceiling_bytes,
             configuration_generation: _,
@@ -180,6 +169,40 @@ async fn answer_worker_command(
                     bytes_freed: 0,
                 })
                 .await?;
+        }
+        inference_command => return Ok(Some(inference_command)),
+    }
+    Ok(None)
+}
+
+/// Answers chat, image, token-count, and single-shot inference commands;
+/// returns true when a scripted fixture requested worker exit.
+async fn answer_inference_command(
+    event_writer: &mut ProtocolWriter<tokio::io::Stdout>,
+    worker_state: &mut ScriptedWorkerState,
+    inference_command: WorkerCommand,
+) -> Result<bool, Box<dyn Error + Send + Sync>> {
+    match inference_command {
+        WorkerCommand::CountChatTokens(count_command) => {
+            answer_count_chat_tokens(event_writer, count_command).await?;
+        }
+        WorkerCommand::GenerateImage(generation_command) => {
+            let request_id = generation_command.request_id;
+            if let ScriptedImageCommandOutcome::CancellationPending { should_acknowledge } =
+                handle_image_command(generation_command, event_writer).await?
+            {
+                worker_state.begin_cancellable_request(request_id, should_acknowledge);
+            }
+        }
+        WorkerCommand::Generate(generation_command) => {
+            return answer_generation(event_writer, worker_state, generation_command).await;
+        }
+        single_shot_command => {
+            scripted_worker_single_shot::answer_single_shot_command(
+                event_writer,
+                single_shot_command,
+            )
+            .await?;
         }
     }
     Ok(false)

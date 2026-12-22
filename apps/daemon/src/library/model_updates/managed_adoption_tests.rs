@@ -9,9 +9,9 @@ use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
 use tempfile::TempDir;
 
-use super::super::checker::check_installed_catalog_models_for_updates_with_adoption;
-use super::super::store::{AvailableModelUpdate, ModelUpdateSource, ModelUpdateStore};
-use super::super::test_support::{
+use super::checker::check_installed_catalog_models_for_updates_with_adoption;
+use super::store::{AvailableModelUpdate, ModelUpdateSource, ModelUpdateStore};
+use super::test_support::{
     ScriptedHubTransport, latest_revision_exchange, revision_metadata_exchange,
     sample_catalog_for_family,
 };

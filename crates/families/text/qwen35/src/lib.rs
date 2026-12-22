@@ -111,6 +111,7 @@ pub use qwen3_5_core::model_math::row_exact_tree_attention::{
 
 pub use qwen3_5_core::decoder::{
     Qwen3_5AstroDecoderStateCacheLayerDtypes, qwen3_5_astro_decoder_state_cache_layout,
+    qwen3_5_uniform_astro_decoder_state_cache_layer_dtypes,
 };
 
 pub use qwen3_5_core::quantizations::producers::optiq::{

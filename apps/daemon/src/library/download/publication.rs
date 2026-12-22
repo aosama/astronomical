@@ -1,6 +1,5 @@
 //! Atomic staging publication with restart-safe discovery refresh completion.
 
-pub(crate) mod provenance;
 pub(crate) mod reconciliation;
 
 use std::{
@@ -12,20 +11,12 @@ use std::{
 use thiserror::Error;
 
 use crate::library::model_folder_trash::ModelFolderTrash;
-use crate::library::{DownloadJobStore, DownloadJobStoreError};
+use crate::library::{DownloadJobStore, DownloadJobStoreError, DownloadPublicationRefresh};
 use crate::{
     DaemonPerformanceAttributionLog, DaemonPerformanceMeasurement, DaemonPerformanceOperation,
 };
 
-pub trait DownloadPublicationRefresh: Send + Sync {
-    fn refresh(&self, published_directory: &Path) -> Result<(), Box<dyn Error + Send + Sync>>;
-
-    /// Re-runs discovery after a published model was removed from disk, so the
-    /// served model list and the worker's policies stop naming it. Required,
-    /// not defaulted: a wrapper that forgot to forward it would leave a removed
-    /// model requestable until the next restart.
-    fn refresh_after_removal(&self) -> Result<(), Box<dyn Error + Send + Sync>>;
-}
+pub(crate) use model_library::download::publication_provenance as provenance;
 
 pub struct DownloadPublication {
     job_store: DownloadJobStore,

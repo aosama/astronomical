@@ -13,19 +13,11 @@ use serde_json::Value;
 use super::astro_ssd_prompt_cache_disk_store_support::*;
 use mlx_bridge::{MlxArray, MlxDtype};
 
-const LARGE_ASTRO_SSD_PROMPT_CACHE_LIMIT_BYTES: u64 = 10 * 1024 * 1024 * 1024;
-
 #[tokio::test]
 async fn should_remove_the_complete_staging_transaction_when_sequence_validation_fails() {
     let _direct_mlx_guard = crate::common::direct_mlx_test_guard().await;
-    let runtime = runtime_with_shared_limits();
-    let astro_ssd_prompt_cache_directory =
-        tempfile::tempdir().expect("the test should create an astro SSD prompt cache directory");
-    let astro_ssd_prompt_cache = open_astro_ssd_prompt_cache_disk_store(
-        &astro_ssd_prompt_cache_directory,
-        LARGE_ASTRO_SSD_PROMPT_CACHE_LIMIT_BYTES,
-    )
-    .expect("the astro SSD prompt cache should open");
+    let (runtime, astro_ssd_prompt_cache_directory, astro_ssd_prompt_cache) =
+        open_large_test_disk_store();
     let mut invalid_sequence_state_tensors = synthetic_kv_block_tensors(&runtime);
     replace_one_tensor_with_invalid_shape(&runtime, &mut invalid_sequence_state_tensors);
 
@@ -49,14 +41,8 @@ async fn should_remove_the_complete_staging_transaction_when_sequence_validation
 #[tokio::test]
 async fn should_remove_the_sequence_file_and_transaction_when_boundary_validation_fails() {
     let _direct_mlx_guard = crate::common::direct_mlx_test_guard().await;
-    let runtime = runtime_with_shared_limits();
-    let astro_ssd_prompt_cache_directory =
-        tempfile::tempdir().expect("the test should create an astro SSD prompt cache directory");
-    let astro_ssd_prompt_cache = open_astro_ssd_prompt_cache_disk_store(
-        &astro_ssd_prompt_cache_directory,
-        LARGE_ASTRO_SSD_PROMPT_CACHE_LIMIT_BYTES,
-    )
-    .expect("the astro SSD prompt cache should open");
+    let (runtime, astro_ssd_prompt_cache_directory, astro_ssd_prompt_cache) =
+        open_large_test_disk_store();
     let mut invalid_boundary_state_tensors = synthetic_recurrent_snapshot_tensors(&runtime);
     replace_one_tensor_with_invalid_shape(&runtime, &mut invalid_boundary_state_tensors);
 
@@ -82,14 +68,8 @@ async fn should_leave_the_durable_parent_unchanged_after_a_child_storage_fault()
     // This is the critical append-only failure journey. The parent was already
     // acknowledged to a previous request, so a child failure must not roll it back.
     let _direct_mlx_guard = crate::common::direct_mlx_test_guard().await;
-    let runtime = runtime_with_shared_limits();
-    let astro_ssd_prompt_cache_directory =
-        tempfile::tempdir().expect("the test should create an astro SSD prompt cache directory");
-    let astro_ssd_prompt_cache = open_astro_ssd_prompt_cache_disk_store(
-        &astro_ssd_prompt_cache_directory,
-        LARGE_ASTRO_SSD_PROMPT_CACHE_LIMIT_BYTES,
-    )
-    .expect("the astro SSD prompt cache should open");
+    let (runtime, astro_ssd_prompt_cache_directory, astro_ssd_prompt_cache) =
+        open_large_test_disk_store();
     let parent_block_key = astro_ssd_prompt_cache_block_key_for_seed(0);
     let child_block_key = parent_block_key
         .for_child_block(&block_tokens_for_seed(10_000))
@@ -132,14 +112,8 @@ async fn should_remove_staging_when_a_conflicting_final_directory_appears_before
     // Simulate an out-of-process filesystem race after this store's startup scan.
     // Publication must preserve unknown final content rather than replacing it.
     let _direct_mlx_guard = crate::common::direct_mlx_test_guard().await;
-    let runtime = runtime_with_shared_limits();
-    let astro_ssd_prompt_cache_directory =
-        tempfile::tempdir().expect("the test should create an astro SSD prompt cache directory");
-    let astro_ssd_prompt_cache = open_astro_ssd_prompt_cache_disk_store(
-        &astro_ssd_prompt_cache_directory,
-        LARGE_ASTRO_SSD_PROMPT_CACHE_LIMIT_BYTES,
-    )
-    .expect("the astro SSD prompt cache should open");
+    let (runtime, astro_ssd_prompt_cache_directory, astro_ssd_prompt_cache) =
+        open_large_test_disk_store();
     let block_key = astro_ssd_prompt_cache_block_key_for_seed(0);
     let conflicting_final_directory = astro_ssd_prompt_cache_directory
         .path()
@@ -177,14 +151,8 @@ async fn should_keep_state_file_metadata_bounded_to_the_storage_contract() {
     // Model identity is already represented by the opaque storage fingerprint.
     // Repeating names/revisions in every large state file leaks detail and grows headers.
     let _direct_mlx_guard = crate::common::direct_mlx_test_guard().await;
-    let runtime = runtime_with_shared_limits();
-    let astro_ssd_prompt_cache_directory =
-        tempfile::tempdir().expect("the test should create an astro SSD prompt cache directory");
-    let astro_ssd_prompt_cache = open_astro_ssd_prompt_cache_disk_store(
-        &astro_ssd_prompt_cache_directory,
-        LARGE_ASTRO_SSD_PROMPT_CACHE_LIMIT_BYTES,
-    )
-    .expect("the astro SSD prompt cache should open");
+    let (runtime, astro_ssd_prompt_cache_directory, astro_ssd_prompt_cache) =
+        open_large_test_disk_store();
     let block_key = astro_ssd_prompt_cache_block_key_for_seed(0);
     astro_ssd_prompt_cache
         .publish_block(

@@ -117,7 +117,7 @@ pub(crate) struct ScriptedInferenceRequest {
 }
 
 impl ScriptedInferenceRequest {
-    pub(super) const fn new(prompt_token_count: usize) -> Self {
+    pub(crate) const fn new(prompt_token_count: usize) -> Self {
         Self { prompt_token_count }
     }
 }

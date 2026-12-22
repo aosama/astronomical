@@ -5,7 +5,10 @@ use engine_core::astro_decoder_state_cache::{
     AstroDecoderStateCacheLayoutError, AstroDecoderStateCacheTensorDtype,
 };
 
-use super::{Qwen3_5AstroDecoderStateCacheLayerDtypes, qwen3_5_astro_decoder_state_cache_layout};
+use super::{
+    Qwen3_5AstroDecoderStateCacheLayerDtypes, qwen3_5_astro_decoder_state_cache_layout,
+    qwen3_5_uniform_astro_decoder_state_cache_layer_dtypes,
+};
 use crate::qwen3_5_core::configuration::Qwen3_5Config;
 use crate::qwen3_5_core::frozen_config_test_support::frozen_ornith_1_0_config;
 
@@ -105,21 +108,34 @@ fn should_reject_astro_decoder_state_cache_execution_dtypes_for_the_wrong_attent
     ));
 }
 
+#[test]
+fn should_build_uniform_layer_dtypes_matching_each_layer_attention_kind() {
+    let ornith_config = frozen_ornith_1_0_config();
+    let layer_dtypes = qwen3_5_uniform_astro_decoder_state_cache_layer_dtypes(
+        &ornith_config,
+        AstroDecoderStateCacheTensorDtype::Float32,
+    );
+    assert_eq!(layer_dtypes.len(), 40);
+    assert_eq!(
+        layer_dtypes[0],
+        Qwen3_5AstroDecoderStateCacheLayerDtypes::LinearAttention {
+            convolution: AstroDecoderStateCacheTensorDtype::Float32,
+        }
+    );
+    assert_eq!(
+        layer_dtypes[3],
+        Qwen3_5AstroDecoderStateCacheLayerDtypes::FullAttention {
+            keys: AstroDecoderStateCacheTensorDtype::Float32,
+            values: AstroDecoderStateCacheTensorDtype::Float32,
+        }
+    );
+}
+
 fn bfloat16_astro_decoder_state_cache_layer_dtypes(
     ornith_config: &Qwen3_5Config,
 ) -> Vec<Qwen3_5AstroDecoderStateCacheLayerDtypes> {
-    (0..ornith_config.layer_count() as usize)
-        .map(|decoder_layer_index| {
-            if ornith_config.decoder_layer_is_full_attention(decoder_layer_index) {
-                Qwen3_5AstroDecoderStateCacheLayerDtypes::FullAttention {
-                    keys: AstroDecoderStateCacheTensorDtype::BFloat16,
-                    values: AstroDecoderStateCacheTensorDtype::BFloat16,
-                }
-            } else {
-                Qwen3_5AstroDecoderStateCacheLayerDtypes::LinearAttention {
-                    convolution: AstroDecoderStateCacheTensorDtype::BFloat16,
-                }
-            }
-        })
-        .collect()
+    qwen3_5_uniform_astro_decoder_state_cache_layer_dtypes(
+        ornith_config,
+        AstroDecoderStateCacheTensorDtype::BFloat16,
+    )
 }

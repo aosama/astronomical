@@ -13,7 +13,6 @@ use model_serving::{
 use super::astro_ssd_prompt_cache_disk_store_support::*;
 
 const ONE_MEBIBYTE_QUOTA_BYTES: u64 = 1024 * 1024;
-const LARGE_ASTRO_SSD_PROMPT_CACHE_LIMIT_BYTES: u64 = 10 * 1024 * 1024 * 1024;
 
 #[tokio::test]
 async fn should_rollback_a_new_visual_embedding_when_global_eviction_fails() {
@@ -89,14 +88,8 @@ async fn should_rollback_a_new_visual_embedding_when_global_eviction_fails() {
 #[tokio::test]
 async fn should_not_touch_a_parent_boundary_when_a_child_fits_without_quota_pressure() {
     let _direct_mlx_guard = crate::common::direct_mlx_test_guard().await;
-    let runtime = runtime_with_shared_limits();
-    let astro_ssd_prompt_cache_directory =
-        tempfile::tempdir().expect("the test should create an astro SSD prompt cache directory");
-    let astro_ssd_prompt_cache = open_astro_ssd_prompt_cache_disk_store(
-        &astro_ssd_prompt_cache_directory,
-        LARGE_ASTRO_SSD_PROMPT_CACHE_LIMIT_BYTES,
-    )
-    .expect("the astro SSD prompt cache should open an empty directory");
+    let (runtime, astro_ssd_prompt_cache_directory, astro_ssd_prompt_cache) =
+        open_large_test_disk_store();
     let root_astro_ssd_prompt_cache_block_key = astro_ssd_prompt_cache_block_key_for_seed(0);
     let child_astro_ssd_prompt_cache_block_key = root_astro_ssd_prompt_cache_block_key
         .for_child_block(&block_tokens_for_seed(10_000))

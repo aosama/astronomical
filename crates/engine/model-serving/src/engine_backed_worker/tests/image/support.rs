@@ -6,11 +6,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::{
-    EngineBackedWorker, FLUX2_KLEIN_OFFICIAL_MODEL_ID, FLUX2_KLEIN_OFFICIAL_REVISION,
-    ImageGenerationEngine, ImageGenerationEngineLoadResult, ImageGenerationEngineStep,
-    MlxActiveMemoryBreakdown, MlxMemoryLimitAdjustment, MlxMemoryTelemetry, ModelFactory,
-    ModelFactoryRuntime, WorkerRuntimeError,
+    EngineBackedWorker, ImageGenerationEngine, ImageGenerationEngineLoadResult,
+    ImageGenerationEngineStep, MlxActiveMemoryBreakdown, MlxMemoryLimitAdjustment,
+    MlxMemoryTelemetry, ModelFactory, ModelFactoryRuntime, WorkerRuntimeError,
 };
+
+pub(super) const FLUX2_KLEIN_OFFICIAL_MODEL_ID: &str = "FLUX.2-klein-4B";
+const FLUX2_KLEIN_OFFICIAL_REVISION: &str = "0000000000000000000000000000000000000001";
 use image::ImageEncoder;
 use ipc_protocol::{
     GeneratedImage, ImageGenerationCapabilities, ImageGenerationCommand,

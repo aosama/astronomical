@@ -1,31 +1,10 @@
 use super::super::image_processor::ImageGrid;
 use super::Qwen3_5VisionInputPlan;
-use crate::Qwen3_5VisionConfig;
-
-const FROZEN_VISION_CONFIG_JSON: &str = r#"
-{
-  "vision_config": {
-    "depth": 27,
-    "hidden_size": 1152,
-    "in_channels": 3,
-    "intermediate_size": 4304,
-    "model_type": "qwen3_5_moe_vision",
-    "num_heads": 16,
-    "num_position_embeddings": 2304,
-    "out_hidden_size": 2048,
-    "patch_size": 16,
-    "spatial_merge_size": 2,
-    "temporal_patch_size": 2,
-    "hidden_act": "gelu_pytorch_tanh",
-    "deepstack_visual_indexes": []
-  }
-}
-"#;
+use crate::qwen3_5_core::frozen_config_test_support::frozen_ornith_1_0_vision_config;
 
 #[test]
 fn should_plan_rectangular_vision_positions_in_spatial_merge_order() {
-    let vision_config = Qwen3_5VisionConfig::from_json_bytes(FROZEN_VISION_CONFIG_JSON.as_bytes())
-        .expect("the frozen Ornith 1.0 vision config should parse");
+    let vision_config = frozen_ornith_1_0_vision_config();
     let image_grid = ImageGrid {
         temporal_patch_count: 1,
         height_patch_count: 4,

@@ -9,19 +9,11 @@ use model_serving::{
 use super::astro_ssd_prompt_cache_disk_store_support::*;
 use crate::common::qwen3_5_moe;
 
-const LARGE_ASTRO_SSD_PROMPT_CACHE_LIMIT_BYTES: u64 = 10 * 1024 * 1024 * 1024;
-
 #[tokio::test]
 async fn should_save_and_load_one_visual_embedding_file() {
     let _direct_mlx_guard = crate::common::direct_mlx_test_guard().await;
-    let runtime = runtime_with_shared_limits();
-    let astro_ssd_prompt_cache_directory =
-        tempfile::tempdir().expect("the test should create an astro SSD prompt cache directory");
-    let astro_ssd_prompt_cache = open_astro_ssd_prompt_cache_disk_store(
-        &astro_ssd_prompt_cache_directory,
-        LARGE_ASTRO_SSD_PROMPT_CACHE_LIMIT_BYTES,
-    )
-    .expect("the astro SSD prompt cache should open");
+    let (runtime, _astro_ssd_prompt_cache_directory, astro_ssd_prompt_cache) =
+        open_large_test_disk_store();
     let visual_embedding_key = visual_embedding_key(7);
     let visual_embeddings = runtime
         .zeros(&[2, 2_048], MlxDtype::BFloat16)
@@ -106,14 +98,8 @@ async fn should_evict_the_oldest_visual_embedding_under_shared_quota_pressure() 
 #[tokio::test]
 async fn should_untrack_invalid_visual_embedding_load_and_accept_replacement() {
     let _direct_mlx_guard = crate::common::direct_mlx_test_guard().await;
-    let runtime = runtime_with_shared_limits();
-    let astro_ssd_prompt_cache_directory =
-        tempfile::tempdir().expect("the test should create an astro SSD prompt cache directory");
-    let astro_ssd_prompt_cache = open_astro_ssd_prompt_cache_disk_store(
-        &astro_ssd_prompt_cache_directory,
-        LARGE_ASTRO_SSD_PROMPT_CACHE_LIMIT_BYTES,
-    )
-    .expect("the astro SSD prompt cache should open");
+    let (runtime, astro_ssd_prompt_cache_directory, astro_ssd_prompt_cache) =
+        open_large_test_disk_store();
     let visual_embedding_key = visual_embedding_key(9);
     let visual_embeddings = runtime
         .zeros(&[2, 2_048], MlxDtype::BFloat16)

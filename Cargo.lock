@@ -161,9 +161,9 @@ dependencies = [
  "ipc-protocol",
  "libc",
  "lowercase-hex",
+ "model-library",
  "reqwest",
  "rest-contract",
- "rustls",
  "serde",
  "serde_json",
  "sha1",
@@ -1804,6 +1804,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "model-library"
+version = "0.2.173"
+dependencies = [
+ "bytes",
+ "config",
+ "download-catalog",
+ "fs4",
+ "futures-util",
+ "idna_adapter",
+ "ipc-protocol",
+ "libc",
+ "lowercase-hex",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha1",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "model-primitives"
 version = "0.2.173"
 dependencies = [
@@ -1855,6 +1880,7 @@ dependencies = [
  "speech-contract",
  "tempfile",
  "test-harness",
+ "text-generation",
  "thiserror",
  "tokio",
  "tracing",
@@ -1954,6 +1980,18 @@ dependencies = [
  "tempfile",
  "test-harness",
  "thiserror",
+]
+
+[[package]]
+name = "neural-engine-runtime"
+version = "0.2.173"
+dependencies = [
+ "config",
+ "memory-policy",
+ "neural-engine",
+ "serde_json",
+ "tempfile",
+ "tracing",
 ]
 
 [[package]]
@@ -2272,6 +2310,7 @@ dependencies = [
  "mlx-c-fork",
  "model-primitives",
  "neural-engine",
+ "neural-engine-runtime",
  "prism-hadamard",
  "runtime-integration",
  "safetensors",
@@ -3000,6 +3039,7 @@ name = "text-generation"
 version = "0.2.173"
 dependencies = [
  "artifact-validation",
+ "config",
  "engine-core",
  "ipc-protocol",
  "memory-policy",

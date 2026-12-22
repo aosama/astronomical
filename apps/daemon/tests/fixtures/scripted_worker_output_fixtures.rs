@@ -14,6 +14,84 @@ use super::scripted_worker_chat;
 
 type FixtureError = Box<dyn Error + Send + Sync>;
 
+#[derive(Clone, Copy)]
+enum ScriptedChatOutputScenario {
+    ProtocolFault(ProtocolFaultScenario),
+    StreamBehavior(StreamBehaviorScenario),
+}
+
+#[derive(Clone, Copy)]
+enum ProtocolFaultScenario {
+    MalformedOutput,
+    DelayedMalformedOutput,
+    DuplicateGenerationPreparation,
+    OutOfOrderOutput,
+    EmptyOutputBatch,
+    InvalidOutputBatch,
+}
+
+#[derive(Clone, Copy)]
+enum StreamBehaviorScenario {
+    ActivityTransition,
+    OverBudgetToolCompletion,
+    UnsolicitedCancellation,
+    BackpressureBurst,
+    PrefillProgress,
+}
+
+/// Static table mapping fixture model identifiers to their scripted chat
+/// event sequences so adding a fixture does not grow dispatcher complexity.
+const SCRIPTED_CHAT_OUTPUT_SCENARIOS: &[(&str, ScriptedChatOutputScenario)] = &[
+    (
+        "astronomical/malformed-output-fixture",
+        ScriptedChatOutputScenario::ProtocolFault(ProtocolFaultScenario::MalformedOutput),
+    ),
+    (
+        "astronomical/delayed-malformed-output-fixture",
+        ScriptedChatOutputScenario::ProtocolFault(ProtocolFaultScenario::DelayedMalformedOutput),
+    ),
+    (
+        "astronomical/duplicate-generation-preparation-fixture",
+        ScriptedChatOutputScenario::ProtocolFault(
+            ProtocolFaultScenario::DuplicateGenerationPreparation,
+        ),
+    ),
+    (
+        "astronomical/out-of-order-chat-fixture",
+        ScriptedChatOutputScenario::ProtocolFault(ProtocolFaultScenario::OutOfOrderOutput),
+    ),
+    (
+        "astronomical/empty-output-batch-fixture",
+        ScriptedChatOutputScenario::ProtocolFault(ProtocolFaultScenario::EmptyOutputBatch),
+    ),
+    (
+        "astronomical/invalid-output-batch-fixture",
+        ScriptedChatOutputScenario::ProtocolFault(ProtocolFaultScenario::InvalidOutputBatch),
+    ),
+    (
+        "astronomical/activity-transition-fixture",
+        ScriptedChatOutputScenario::StreamBehavior(StreamBehaviorScenario::ActivityTransition),
+    ),
+    (
+        "astronomical/over-budget-tool-completion-fixture",
+        ScriptedChatOutputScenario::StreamBehavior(
+            StreamBehaviorScenario::OverBudgetToolCompletion,
+        ),
+    ),
+    (
+        "astronomical/unsolicited-cancellation-fixture",
+        ScriptedChatOutputScenario::StreamBehavior(StreamBehaviorScenario::UnsolicitedCancellation),
+    ),
+    (
+        "astronomical/backpressure-fixture",
+        ScriptedChatOutputScenario::StreamBehavior(StreamBehaviorScenario::BackpressureBurst),
+    ),
+    (
+        "astronomical/prefill-progress-fixture",
+        ScriptedChatOutputScenario::StreamBehavior(StreamBehaviorScenario::PrefillProgress),
+    ),
+];
+
 /// Answers `model_id` with its scripted event sequence, or with a plain
 /// completion for a model no fixture here scripts.
 pub(super) async fn send_scripted_chat_output(
@@ -22,37 +100,77 @@ pub(super) async fn send_scripted_chat_output(
     maximum_output_tokens: u16,
     event_writer: &mut ProtocolWriter<impl tokio::io::AsyncWrite + Unpin>,
 ) -> Result<(), FixtureError> {
-    match model_id {
-        "astronomical/malformed-output-fixture" => {
-            send_malformed_output_failure(request_id, event_writer).await?;
+    let matched_scenario = SCRIPTED_CHAT_OUTPUT_SCENARIOS
+        .iter()
+        .find(|(fixture_model_id, _)| *fixture_model_id == model_id)
+        .map(|(_, scenario)| *scenario);
+    match matched_scenario {
+        Some(ScriptedChatOutputScenario::ProtocolFault(fault_scenario)) => {
+            send_protocol_fault_scenario(
+                fault_scenario,
+                request_id,
+                maximum_output_tokens,
+                event_writer,
+            )
+            .await
         }
-        "astronomical/delayed-malformed-output-fixture" => {
+        Some(ScriptedChatOutputScenario::StreamBehavior(stream_scenario)) => {
+            send_stream_behavior_scenario(stream_scenario, request_id, event_writer).await
+        }
+        None => {
+            scripted_worker_chat::send_simple_completion(request_id, event_writer).await?;
+            Ok(())
+        }
+    }
+}
+
+async fn send_protocol_fault_scenario(
+    fault_scenario: ProtocolFaultScenario,
+    request_id: RequestId,
+    maximum_output_tokens: u16,
+    event_writer: &mut ProtocolWriter<impl tokio::io::AsyncWrite + Unpin>,
+) -> Result<(), FixtureError> {
+    match fault_scenario {
+        ProtocolFaultScenario::MalformedOutput => {
+            send_malformed_output_failure(request_id, event_writer).await
+        }
+        ProtocolFaultScenario::DelayedMalformedOutput => {
             send_progress_then_malformed_output_failure(
                 request_id,
                 maximum_output_tokens,
                 event_writer,
             )
-            .await?;
+            .await
         }
-        "astronomical/activity-transition-fixture" => {
+        ProtocolFaultScenario::DuplicateGenerationPreparation => {
+            send_duplicate_generation_preparation(request_id, event_writer).await
+        }
+        ProtocolFaultScenario::OutOfOrderOutput => {
+            send_out_of_order_output(request_id, event_writer).await
+        }
+        ProtocolFaultScenario::EmptyOutputBatch => {
+            send_empty_output_batch(request_id, event_writer).await
+        }
+        ProtocolFaultScenario::InvalidOutputBatch => {
+            send_invalid_output_batch(request_id, event_writer).await
+        }
+    }
+}
+
+async fn send_stream_behavior_scenario(
+    stream_scenario: StreamBehaviorScenario,
+    request_id: RequestId,
+    event_writer: &mut ProtocolWriter<impl tokio::io::AsyncWrite + Unpin>,
+) -> Result<(), FixtureError> {
+    match stream_scenario {
+        StreamBehaviorScenario::ActivityTransition => {
             scripted_worker_chat::send_activity_transition(request_id, event_writer).await?;
+            Ok(())
         }
-        "astronomical/duplicate-generation-preparation-fixture" => {
-            send_duplicate_generation_preparation(request_id, event_writer).await?;
+        StreamBehaviorScenario::OverBudgetToolCompletion => {
+            send_over_budget_tool_completion(request_id, event_writer).await
         }
-        "astronomical/out-of-order-chat-fixture" => {
-            send_out_of_order_output(request_id, event_writer).await?;
-        }
-        "astronomical/empty-output-batch-fixture" => {
-            send_empty_output_batch(request_id, event_writer).await?;
-        }
-        "astronomical/invalid-output-batch-fixture" => {
-            send_invalid_output_batch(request_id, event_writer).await?;
-        }
-        "astronomical/over-budget-tool-completion-fixture" => {
-            send_over_budget_tool_completion(request_id, event_writer).await?;
-        }
-        "astronomical/unsolicited-cancellation-fixture" => {
+        StreamBehaviorScenario::UnsolicitedCancellation => {
             scripted_worker_chat::send_completion(
                 request_id,
                 1,
@@ -61,16 +179,15 @@ pub(super) async fn send_scripted_chat_output(
                 event_writer,
             )
             .await?;
+            Ok(())
         }
-        "astronomical/backpressure-fixture" => {
-            send_backpressure_burst(request_id, event_writer).await?;
+        StreamBehaviorScenario::BackpressureBurst => {
+            send_backpressure_burst(request_id, event_writer).await
         }
-        "astronomical/prefill-progress-fixture" => {
-            send_prefill_progress_reply(request_id, event_writer).await?;
+        StreamBehaviorScenario::PrefillProgress => {
+            send_prefill_progress_reply(request_id, event_writer).await
         }
-        _ => scripted_worker_chat::send_simple_completion(request_id, &mut *event_writer).await?,
     }
-    Ok(())
 }
 
 async fn send_malformed_output_failure(
