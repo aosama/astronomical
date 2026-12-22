@@ -19,6 +19,7 @@ use model_discovery::classified_artifacts;
 use model_discovery::model_card_front_matter::has_front_matter_value;
 use model_discovery::{
     ImageDirectoryEvidence, ModelLicense, is_safe_safetensors_path, nonempty_file_size,
+    require_bounded_nonempty_sidecars,
 };
 
 pub(super) const CANONICAL_MODEL_ID: &str = "flux2-klein-4b-4bit";
@@ -221,18 +222,12 @@ fn validate_model_card(model_directory: &Path) -> Result<(), Flux2KleinDirectory
 fn validate_tokenizer_files(
     model_directory: &Path,
 ) -> Result<(), Flux2KleinDirectoryVerificationError> {
-    for tokenizer_file in REQUIRED_TOKENIZER_FILES {
-        bounded_artifact_file::read_bounded_nonempty_file(
-            &model_directory.join(tokenizer_file),
-            MAXIMUM_TOKENIZER_BYTES,
-        )
-        .map_err(
-            |_| Flux2KleinDirectoryVerificationError::MissingOrInvalidSidecar {
-                sidecar: tokenizer_file,
-            },
-        )?;
-    }
-    Ok(())
+    require_bounded_nonempty_sidecars(
+        model_directory,
+        &REQUIRED_TOKENIZER_FILES,
+        MAXIMUM_TOKENIZER_BYTES,
+    )
+    .map_err(|sidecar| Flux2KleinDirectoryVerificationError::MissingOrInvalidSidecar { sidecar })
 }
 
 /// Bytes on disk across every shard the three indexes name.

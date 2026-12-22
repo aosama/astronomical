@@ -47,9 +47,10 @@ pub use effective_models::{
     EffectiveModelDiscovery, EffectiveModelDiscoveryError, discover_effective_models,
 };
 pub use image_pipeline_folder::{
-    FlowMatchSchedulerProfile, ImageDirectoryEvidence, discovered_image_model,
-    is_reviewed_flow_match_scheduler, is_safe_safetensors_path, nonempty_file_size,
-    pipeline_provenance, safetensors_payload_size,
+    FlowMatchSchedulerProfile, ImageDirectoryEvidence, IndexedSafetensorsMeasurementError,
+    classifies_pipeline_index_with, discovered_image_model, is_reviewed_flow_match_scheduler,
+    is_safe_safetensors_path, measure_indexed_safetensors_component_bytes, nonempty_file_size,
+    pipeline_provenance, require_bounded_nonempty_sidecars, safetensors_payload_size,
 };
 pub use model_family_classification::{
     ModelFamilyClassificationError, classify_model_directory, classify_pipeline_index_bytes,

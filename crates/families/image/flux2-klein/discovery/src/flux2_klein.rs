@@ -5,7 +5,6 @@
 //! modular files prove the family. An immutable revision is recorded when
 //! present; serving does not pin one Hub SHA.
 
-use std::collections::BTreeSet;
 use std::path::Path;
 
 use model_discovery::ModelFamily;
@@ -13,15 +12,15 @@ use model_discovery::ModelFamily;
 use thiserror::Error;
 
 use crate::flux2_klein_documents::{
-    PipelineClass, PipelineIndex, TextEncoderGeometry, TextEncoderIndex, TransformerGeometry,
-    VaeGeometry,
+    PipelineIndex, TextEncoderGeometry, TransformerGeometry, VaeGeometry,
 };
 use crate::flux2_klein_mlx_4bit;
 use model_discovery::bounded_artifact_file;
 use model_discovery::{
-    FlowMatchSchedulerProfile, ImageDirectoryEvidence, ImageGenerationCapabilities, ModelLicense,
-    is_reviewed_flow_match_scheduler, is_safe_safetensors_path, nonempty_file_size,
-    pipeline_provenance, safetensors_payload_size,
+    FlowMatchSchedulerProfile, ImageDirectoryEvidence, ImageGenerationCapabilities,
+    IndexedSafetensorsMeasurementError, ModelLicense, classifies_pipeline_index_with,
+    is_reviewed_flow_match_scheduler, measure_indexed_safetensors_component_bytes,
+    nonempty_file_size, pipeline_provenance, require_bounded_nonempty_sidecars,
 };
 
 pub(super) const CANONICAL_MODEL_ID: &str = "FLUX.2-klein-4B";
@@ -81,12 +80,11 @@ pub enum Flux2KleinDirectoryVerificationError {
 }
 
 pub fn classifies_pipeline_index(pipeline_index_bytes: &[u8]) -> Result<bool, serde_json::Error> {
-    let pipeline_class: PipelineClass = serde_json::from_slice(pipeline_index_bytes)?;
-    if pipeline_class.class_name.as_deref() != Some(PIPELINE_CLASS_NAME) {
-        return Ok(false);
-    }
-    let pipeline_index: PipelineIndex = serde_json::from_slice(pipeline_index_bytes)?;
-    Ok(is_exact_distilled_pipeline(&pipeline_index))
+    classifies_pipeline_index_with(
+        pipeline_index_bytes,
+        PIPELINE_CLASS_NAME,
+        is_exact_distilled_pipeline,
+    )
 }
 
 /// Rereads one exact directory without walking its parents, children, or configured scan roots.
@@ -134,17 +132,10 @@ fn verify_model_directory_evidence(
     validate_vae_geometry(model_directory)?;
     validate_scheduler_geometry(model_directory)?;
     validate_apache_2_license(model_directory)?;
-    for required_sidecar in REQUIRED_SIDECARS {
-        bounded_artifact_file::read_bounded_nonempty_file(
-            &model_directory.join(required_sidecar),
-            MAXIMUM_SIDECAR_BYTES,
-        )
+    require_bounded_nonempty_sidecars(model_directory, &REQUIRED_SIDECARS, MAXIMUM_SIDECAR_BYTES)
         .map_err(
-            |_| Flux2KleinDirectoryVerificationError::MissingOrInvalidSidecar {
-                sidecar: required_sidecar,
-            },
+            |sidecar| Flux2KleinDirectoryVerificationError::MissingOrInvalidSidecar { sidecar },
         )?;
-    }
     let model_size_bytes = measure_modular_weight_bytes(model_directory)?;
     let (provider_model_id, revision) = pipeline_provenance(model_directory, PROVIDER_MODEL_ID)
         .ok_or(Flux2KleinDirectoryVerificationError::MissingRevision)?;
@@ -312,46 +303,23 @@ fn validate_scheduler_geometry(
 fn measure_modular_weight_bytes(
     model_directory: &Path,
 ) -> Result<u64, Flux2KleinDirectoryVerificationError> {
-    let text_encoder_index: TextEncoderIndex = bounded_artifact_file::read_json(
-        &model_directory.join("text_encoder/model.safetensors.index.json"),
+    let mut modular_weight_size_bytes = measure_indexed_safetensors_component_bytes(
+        &model_directory.join("text_encoder"),
         MAXIMUM_TEXT_ENCODER_INDEX_BYTES,
     )
-    .map_err(|_| Flux2KleinDirectoryVerificationError::InvalidTextEncoderWeightIndex)?;
-    if text_encoder_index.metadata.total_size == 0 {
-        return Err(Flux2KleinDirectoryVerificationError::InvalidTextEncoderWeightIndex);
-    }
-    let mut indexed_shard_paths = BTreeSet::new();
-    for shard_path in text_encoder_index.weight_map.values() {
-        if !is_safe_safetensors_path(shard_path) {
-            return Err(Flux2KleinDirectoryVerificationError::InvalidTextEncoderWeightIndex);
+    .map_err(|measurement_error| match measurement_error {
+        IndexedSafetensorsMeasurementError::InvalidWeightIndex => {
+            Flux2KleinDirectoryVerificationError::InvalidTextEncoderWeightIndex
         }
-        indexed_shard_paths.insert(shard_path.as_str());
-    }
-    if indexed_shard_paths.is_empty() {
-        return Err(Flux2KleinDirectoryVerificationError::InvalidTextEncoderWeightIndex);
-    }
-    let mut text_encoder_weight_size_bytes = 0_u64;
-    let mut text_encoder_payload_size_bytes = 0_u64;
-    for shard_path in indexed_shard_paths {
-        let indexed_weight_path = model_directory.join("text_encoder").join(shard_path);
-        text_encoder_weight_size_bytes = text_encoder_weight_size_bytes
-            .checked_add(nonempty_file_size(&indexed_weight_path).ok_or(
-                Flux2KleinDirectoryVerificationError::MissingOrInvalidWeightFile {
-                    component: "text encoder",
-                },
-            )?)
-            .ok_or(Flux2KleinDirectoryVerificationError::ModelSizeOverflow)?;
-        text_encoder_payload_size_bytes = text_encoder_payload_size_bytes
-            .checked_add(
-                safetensors_payload_size(&indexed_weight_path)
-                    .ok_or(Flux2KleinDirectoryVerificationError::InvalidTextEncoderWeightIndex)?,
-            )
-            .ok_or(Flux2KleinDirectoryVerificationError::ModelSizeOverflow)?;
-    }
-    if text_encoder_index.metadata.total_size != text_encoder_payload_size_bytes {
-        return Err(Flux2KleinDirectoryVerificationError::InvalidTextEncoderWeightIndex);
-    }
-    let mut modular_weight_size_bytes = text_encoder_weight_size_bytes;
+        IndexedSafetensorsMeasurementError::MissingOrInvalidWeightFile => {
+            Flux2KleinDirectoryVerificationError::MissingOrInvalidWeightFile {
+                component: "text encoder",
+            }
+        }
+        IndexedSafetensorsMeasurementError::SizeOverflow => {
+            Flux2KleinDirectoryVerificationError::ModelSizeOverflow
+        }
+    })?;
     for (component, modular_weight_path) in [
         (
             "transformer",

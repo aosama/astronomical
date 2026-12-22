@@ -15,7 +15,9 @@ use ipc_protocol::{
 #[cfg(feature = "direct-mlx")]
 use flux2_klein_discovery::verify_flux2_klein_model_directory;
 use image_generation::ImageGenerationEngineStep;
-use image_generation::image_engine_shell::{ActiveImageRequest, ImageEngineShell, ImageFamily};
+use image_generation::image_engine_shell::{
+    ActiveImageRequest, ImageEngineShell, ImageFamily, ImageRequestEnvelope,
+};
 #[cfg(feature = "direct-mlx")]
 use image_generation::{
     BuildImageEngine, ImageFamilyConstruction, ImageProvenanceFromEvidence, VerifyImageDirectory,
@@ -107,13 +109,17 @@ impl ImageFamily for Flux2KleinImageFamily {
             }
         };
         Ok(Flux2KleinActiveRequest {
-            request_id: generation_command.request_id,
+            envelope: ImageRequestEnvelope::new(
+                generation_command.request_id,
+                dimensions.width_pixels(),
+                dimensions.height_pixels(),
+                Flux2KleinOfficialProfile::inference_step_count() as u16,
+                Flux2KleinOfficialProfile::guidance_thousandths(),
+                generation_command.settings.seed,
+            ),
             prompt: generation_command.prompt,
-            seed: generation_command.settings.seed,
-            dimensions,
             schedule,
             phase: RequestPhase::Conditioning,
-            started_at: Instant::now(),
         })
     }
 
@@ -151,7 +157,10 @@ fn run_phase(
         RequestPhase::Conditioning => engine.components.condition_prompt(&active_request.prompt),
         RequestPhase::Noise => engine
             .components
-            .initialize_keyed_noise(active_request.seed, active_request.schedule.initial_sigma())
+            .initialize_keyed_noise(
+                active_request.envelope.seed,
+                active_request.schedule.initial_sigma(),
+            )
             .map(|()| true),
         RequestPhase::Denoising(step_index) => engine
             .components
@@ -179,37 +188,27 @@ fn complete_encoded_request(
 
 impl ActiveImageRequest for Flux2KleinActiveRequest {
     fn request_id(&self) -> RequestId {
-        self.request_id
+        self.envelope.request_id()
     }
 
     fn started_at(&self) -> Instant {
-        self.started_at
+        self.envelope.started_at()
     }
 
     fn total_steps(&self) -> u16 {
-        Flux2KleinOfficialProfile::inference_step_count() as u16
+        self.envelope.total_steps()
     }
 
     fn result_metadata(&self, elapsed_millis: u64) -> ImageGenerationResultMetadata {
-        ImageGenerationResultMetadata {
-            width_pixels: self.dimensions.width_pixels(),
-            height_pixels: self.dimensions.height_pixels(),
-            steps: Flux2KleinOfficialProfile::inference_step_count() as u16,
-            guidance_thousandths: Flux2KleinOfficialProfile::guidance_thousandths(),
-            seed: self.seed,
-            elapsed_millis,
-        }
+        self.envelope.result_metadata(elapsed_millis)
     }
 }
 
 pub struct Flux2KleinActiveRequest {
-    request_id: RequestId,
+    envelope: ImageRequestEnvelope,
     prompt: String,
-    seed: u64,
-    dimensions: Flux2KleinImageDimensions,
     schedule: Flux2KleinFlowSchedule,
     phase: RequestPhase,
-    started_at: Instant,
 }
 
 impl Flux2KleinActiveRequest {

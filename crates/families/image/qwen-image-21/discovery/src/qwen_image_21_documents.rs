@@ -3,15 +3,7 @@
 //! Field names intentionally mirror the Hugging Face serialization, including its upstream
 //! `temperal_downsample` spelling. Discovery owns profile policy; this file owns only JSON shape.
 
-use std::collections::BTreeMap;
-
 use serde::Deserialize;
-
-#[derive(Deserialize)]
-pub(super) struct PipelineClass {
-    #[serde(default, rename = "_class_name")]
-    pub(super) class_name: Option<String>,
-}
 
 #[derive(Deserialize)]
 pub(super) struct PipelineIndex {
@@ -113,15 +105,4 @@ pub(super) struct QwenImage21VaeGeometry {
     pub(super) temporal_downsample: [bool; 4],
     pub(super) z_dim: u32,
     pub(super) mlx_format: bool,
-}
-
-#[derive(Deserialize)]
-pub(super) struct ComponentSafetensorsIndex {
-    pub(super) metadata: ComponentSafetensorsIndexMetadata,
-    pub(super) weight_map: BTreeMap<String, String>,
-}
-
-#[derive(Deserialize)]
-pub(super) struct ComponentSafetensorsIndexMetadata {
-    pub(super) total_size: u64,
 }

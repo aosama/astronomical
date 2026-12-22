@@ -6,12 +6,6 @@
 use serde::Deserialize;
 
 #[derive(Deserialize)]
-pub(super) struct PipelineClass {
-    #[serde(default, rename = "_class_name")]
-    pub(super) class_name: Option<String>,
-}
-
-#[derive(Deserialize)]
 pub(super) struct PipelineIndex {
     #[serde(rename = "_class_name")]
     pub(super) class_name: String,
@@ -91,17 +85,6 @@ pub(super) struct VaeGeometry {
     pub(super) up_block_types: [String; 4],
     pub(super) use_post_quant_conv: bool,
     pub(super) use_quant_conv: bool,
-}
-
-#[derive(Deserialize)]
-pub(super) struct TextEncoderIndex {
-    pub(super) metadata: TextEncoderIndexMetadata,
-    pub(super) weight_map: std::collections::BTreeMap<String, String>,
-}
-
-#[derive(Deserialize)]
-pub(super) struct TextEncoderIndexMetadata {
-    pub(super) total_size: u64,
 }
 
 #[derive(Deserialize)]

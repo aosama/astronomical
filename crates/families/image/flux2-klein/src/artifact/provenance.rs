@@ -1,5 +1,9 @@
 //! Which published builds an artifact may claim to be, and their license.
 
+use std::ops::Deref;
+
+use image_generation::image_artifact_provenance::ImageArtifactProvenance;
+
 use super::super::mlx_4bit_build::{
     FLUX2_KLEIN_MLX_4BIT_MODEL_ID, FLUX2_KLEIN_MLX_4BIT_PROVIDER_MODEL_ID,
     FLUX2_KLEIN_MLX_4BIT_REVISION, identifies_mlx_4bit_build,
@@ -15,20 +19,12 @@ pub(super) const OFFICIAL_LICENSE_IDENTIFIER: &str = "Apache-2.0";
 
 /// Discovery provenance required before local bytes may claim a reviewed build.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Flux2KleinArtifactProvenance {
-    model_id: String,
-    revision: String,
-    license_identifier: String,
-}
+pub struct Flux2KleinArtifactProvenance(ImageArtifactProvenance);
 
 impl Flux2KleinArtifactProvenance {
     /// The provenance discovery's folder check proved.
     pub fn from_directory_evidence(evidence: model_discovery::ImageDirectoryEvidence) -> Self {
-        Self::new(
-            evidence.provider_model_id,
-            evidence.revision,
-            evidence.license.spdx_identifier(),
-        )
+        Self(ImageArtifactProvenance::from_directory_evidence(evidence))
     }
 
     pub fn new(
@@ -36,11 +32,11 @@ impl Flux2KleinArtifactProvenance {
         revision: impl Into<String>,
         license_identifier: impl Into<String>,
     ) -> Self {
-        Self {
-            model_id: model_id.into(),
-            revision: revision.into(),
-            license_identifier: license_identifier.into(),
-        }
+        Self(ImageArtifactProvenance::new(
+            model_id,
+            revision,
+            license_identifier,
+        ))
     }
 
     /// The reviewed BF16 Diffusers build.
@@ -61,21 +57,11 @@ impl Flux2KleinArtifactProvenance {
         )
     }
 
-    #[must_use]
-    pub fn model_id(&self) -> &str {
-        &self.model_id
-    }
-
-    #[must_use]
-    pub fn revision(&self) -> &str {
-        &self.revision
-    }
-
     /// The model id the build serves under, as discovery names it, so the
     /// engine and the worker's selected configuration agree on one identity.
     #[must_use]
     pub fn serving_model_id(&self) -> &'static str {
-        if identifies_mlx_4bit_build(&self.model_id) {
+        if identifies_mlx_4bit_build(self.model_id()) {
             FLUX2_KLEIN_MLX_4BIT_MODEL_ID
         } else {
             FLUX2_KLEIN_OFFICIAL_MODEL_ID
@@ -83,7 +69,15 @@ impl Flux2KleinArtifactProvenance {
     }
 
     pub(super) fn into_revision(self) -> String {
-        self.revision
+        self.0.into_revision()
+    }
+}
+
+impl Deref for Flux2KleinArtifactProvenance {
+    type Target = ImageArtifactProvenance;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
     }
 }
 
@@ -107,40 +101,23 @@ pub(super) fn validate_provenance(
     provenance: &Flux2KleinArtifactProvenance,
     weight_layout: Flux2KleinWeightLayout,
 ) -> Result<(), Flux2KleinArtifactError> {
-    if provenance_supports_layout(provenance, weight_layout) {
+    let (canonical_id, provider_id) = match weight_layout {
+        Flux2KleinWeightLayout::DiffusersBf16 => {
+            (FLUX2_KLEIN_OFFICIAL_MODEL_ID, FLUX2_KLEIN_PROVIDER_MODEL_ID)
+        }
+        Flux2KleinWeightLayout::MlxAffine4Bit => (
+            FLUX2_KLEIN_MLX_4BIT_MODEL_ID,
+            FLUX2_KLEIN_MLX_4BIT_PROVIDER_MODEL_ID,
+        ),
+    };
+    if provenance.matches_published_build(canonical_id, provider_id, OFFICIAL_LICENSE_IDENTIFIER) {
         return Ok(());
     }
     Err(Flux2KleinArtifactError::UnsupportedProvenance {
-        model_id: provenance.model_id.clone(),
-        revision: provenance.revision.clone(),
-        license_identifier: provenance.license_identifier.clone(),
+        model_id: provenance.model_id().to_owned(),
+        revision: provenance.revision().to_owned(),
+        license_identifier: provenance.license_identifier().to_owned(),
     })
-}
-
-fn provenance_supports_layout(
-    provenance: &Flux2KleinArtifactProvenance,
-    weight_layout: Flux2KleinWeightLayout,
-) -> bool {
-    provenance.license_identifier == OFFICIAL_LICENSE_IDENTIFIER
-        && names_build_with_layout(&provenance.model_id, weight_layout)
-        && records_immutable_revision(&provenance.revision)
-}
-
-fn names_build_with_layout(model_id: &str, weight_layout: Flux2KleinWeightLayout) -> bool {
-    match weight_layout {
-        Flux2KleinWeightLayout::DiffusersBf16 => identifies_bf16_build(model_id),
-        Flux2KleinWeightLayout::MlxAffine4Bit => identifies_mlx_4bit_build(model_id),
-    }
-}
-
-fn identifies_bf16_build(model_id: &str) -> bool {
-    model_id == FLUX2_KLEIN_OFFICIAL_MODEL_ID
-        || model_id == FLUX2_KLEIN_PROVIDER_MODEL_ID
-        || model_id.rsplit('/').next() == Some(FLUX2_KLEIN_OFFICIAL_MODEL_ID)
-}
-
-fn records_immutable_revision(revision: &str) -> bool {
-    revision.len() == 40 && revision.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 #[cfg(test)]

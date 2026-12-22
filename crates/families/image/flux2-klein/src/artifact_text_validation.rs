@@ -6,19 +6,18 @@ use std::path::Path;
 use ::safetensors::Dtype;
 use serde::Deserialize;
 
-use artifact_validation::{
-    RawSafetensorsInventory, RequiredFileProfile, ValidatedRequiredFile, ValidatedWeightsFile,
-    read_bounded_required_file_bytes, validate_required_file,
+use artifact_validation::{ValidatedRequiredFile, ValidatedWeightsFile};
+use image_generation::image_artifact_files::{
+    ShardMapValidationError, collect_unique_safe_shard_names,
 };
 use memory_policy::strict_json::DuplicateAwareJsonValue;
 
 use super::Flux2KleinTensorInventory;
-use super::artifact::{Flux2KleinArtifactError, is_safe_weight_shard_path};
+use super::artifact::{Flux2KleinArtifactError, open_weights, read_named_document};
 use super::inventory;
 
 pub(super) const TEXT_INDEX_FILE_NAME: &str = "text_encoder/model.safetensors.index.json";
 pub(super) const TEXT_GENERATION_CONFIG_FILE_NAME: &str = "text_encoder/generation_config.json";
-const MAXIMUM_DOCUMENT_BYTES: u64 = 32 * 1024 * 1024;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -60,25 +59,24 @@ impl TextShardIndex {
             .map_err(Flux2KleinArtifactError::MalformedTextShardIndex)?;
         let document = serde_json::from_value::<TextShardIndexDocument>(duplicate_aware.0)
             .map_err(Flux2KleinArtifactError::MalformedTextShardIndex)?;
-        let mut supported_names = BTreeSet::new();
-        for shard_file_name in document.weight_map.values() {
-            if !is_safe_weight_shard_path(shard_file_name) {
-                return Err(Flux2KleinArtifactError::UnsupportedShardName {
-                    shard_file_name: shard_file_name.clone(),
-                });
-            }
-            supported_names.insert(shard_file_name.clone());
-        }
-        if supported_names.is_empty() {
-            return Err(Flux2KleinArtifactError::ArtifactFile {
-                file_name: TEXT_INDEX_FILE_NAME.to_owned(),
-            });
-        }
+        let shard_file_names =
+            collect_unique_safe_shard_names(&document.weight_map).map_err(|validation_error| {
+                match validation_error {
+                    ShardMapValidationError::UnsafeShardPath(shard_file_name) => {
+                        Flux2KleinArtifactError::UnsupportedShardName { shard_file_name }
+                    }
+                    ShardMapValidationError::EmptyWeightMap => {
+                        Flux2KleinArtifactError::ArtifactFile {
+                            file_name: TEXT_INDEX_FILE_NAME.to_owned(),
+                        }
+                    }
+                }
+            })?;
         Ok(Self {
             total_parameters: document.metadata.total_parameters,
             total_size: document.metadata.total_size,
             weight_map: document.weight_map,
-            shard_file_names: supported_names.into_iter().collect(),
+            shard_file_names,
         })
     }
 }
@@ -93,28 +91,12 @@ pub(super) fn validate_text_artifacts(
     ),
     Flux2KleinArtifactError,
 > {
-    let index = TextShardIndex::parse(&read_document(document_files, TEXT_INDEX_FILE_NAME)?)?;
-    validate_text_generation_config(&read_document(
+    let index = TextShardIndex::parse(&read_named_document(document_files, TEXT_INDEX_FILE_NAME)?)?;
+    validate_text_generation_config(&read_named_document(
         document_files,
         TEXT_GENERATION_CONFIG_FILE_NAME,
     )?)?;
     validate_text_shards(model_directory, &index)
-}
-
-fn read_document(
-    files: &BTreeMap<String, ValidatedRequiredFile>,
-    file_name: &str,
-) -> Result<Vec<u8>, Flux2KleinArtifactError> {
-    let file = files
-        .get(file_name)
-        .ok_or_else(|| Flux2KleinArtifactError::ArtifactFile {
-            file_name: file_name.to_owned(),
-        })?;
-    read_bounded_required_file_bytes(file, MAXIMUM_DOCUMENT_BYTES).map_err(|_| {
-        Flux2KleinArtifactError::ArtifactFile {
-            file_name: file_name.to_owned(),
-        }
-    })
 }
 
 fn validate_text_generation_config(bytes: &[u8]) -> Result<(), Flux2KleinArtifactError> {
@@ -234,30 +216,4 @@ fn validate_text_shards(
             up_block_count: 0,
         },
     ))
-}
-
-fn open_weights(
-    model_directory: &Path,
-    file_name: &str,
-) -> Result<(ValidatedWeightsFile, RawSafetensorsInventory), Flux2KleinArtifactError> {
-    let weights = validate_required_file(
-        model_directory,
-        &RequiredFileProfile {
-            file_name: file_name.to_owned(),
-            size_bytes: 0,
-        },
-    )
-    .map_err(|_| Flux2KleinArtifactError::ArtifactFile {
-        file_name: file_name.to_owned(),
-    })?
-    .into_validated_weights_file()
-    .map_err(|_| Flux2KleinArtifactError::ArtifactFile {
-        file_name: file_name.to_owned(),
-    })?;
-    let inventory = weights.read_raw_safetensors_inventory().map_err(|_| {
-        Flux2KleinArtifactError::ArtifactFile {
-            file_name: file_name.to_owned(),
-        }
-    })?;
-    Ok((weights, inventory))
 }

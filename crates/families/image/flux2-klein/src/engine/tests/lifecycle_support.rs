@@ -8,15 +8,13 @@ use crate::{
     Flux2KleinImageEngine,
 };
 use image_generation::image_engine_shell::ImageEngineComponents;
+use image_generation::image_engine_shell_test_support::{
+    ScriptedImageComponentCore, scripted_image_command,
+};
 pub(super) use image_generation::image_engine_shell_test_support::{
     assert_final_cleanup_memory, cloned_events,
 };
-use image_generation::image_engine_shell_test_support::{
-    finalize_event, record_lifecycle_event, scripted_post_cleanup_memory,
-};
-use ipc_protocol::{
-    ImageGenerationCapabilities, ImageGenerationCommand, ImageGenerationSettings, RequestId,
-};
+use ipc_protocol::{ImageGenerationCapabilities, ImageGenerationCommand, RequestId};
 use memory_policy::telemetry::MlxMemoryTelemetry;
 use model_primitives::performance_attribution::PerformanceAttributionOutcome;
 
@@ -55,60 +53,50 @@ fn scripted_engine(
     Flux2KleinImageEngine::from_components(
         FLUX2_KLEIN_OFFICIAL_MODEL_ID,
         Box::new(FakeComponents {
-            lifecycle_events,
-            failing_event: failing_event.map(str::to_owned),
+            core: ScriptedImageComponentCore::new(
+                FLUX2_KLEIN_OFFICIAL_MODEL_ID,
+                FLUX2_KLEIN_OFFICIAL_REVISION,
+                flux_test_capabilities(),
+                400_000_000,
+                lifecycle_events,
+                failing_event,
+            ),
             groups_before_euler,
             next_group_index: 0,
             conditioning_groups_before_complete,
             next_conditioning_group_index: 0,
-            post_cleanup_memory_telemetry: None,
         }),
     )
 }
 
-pub(super) fn valid_command(request_id: u64, seed: u64) -> ImageGenerationCommand {
-    ImageGenerationCommand {
-        request_id: RequestId::new(request_id),
-        model: FLUX2_KLEIN_OFFICIAL_MODEL_ID.to_owned(),
-        prompt: "Romeo and Juliet".to_owned(),
-        settings: ImageGenerationSettings {
-            width_pixels: 64,
-            height_pixels: 64,
-            steps: 4,
-            guidance_thousandths: 1_000,
-            seed,
-        },
+fn flux_test_capabilities() -> ImageGenerationCapabilities {
+    ImageGenerationCapabilities {
+        minimum_width_pixels: 64,
+        maximum_width_pixels: 1_024,
+        minimum_height_pixels: 64,
+        maximum_height_pixels: 1_024,
+        dimension_multiple_pixels: 16,
+        maximum_steps: 4,
+        maximum_guidance_thousandths: 1_000,
+        output_mime_types: vec!["image/png".to_owned()],
     }
 }
 
+pub(super) fn valid_command(request_id: u64, seed: u64) -> ImageGenerationCommand {
+    scripted_image_command(request_id, FLUX2_KLEIN_OFFICIAL_MODEL_ID, 64, 64, 4, seed)
+}
+
 struct FakeComponents {
-    lifecycle_events: Arc<Mutex<Vec<String>>>,
-    failing_event: Option<String>,
+    core: ScriptedImageComponentCore,
     groups_before_euler: usize,
     next_group_index: usize,
     conditioning_groups_before_complete: usize,
     next_conditioning_group_index: usize,
-    post_cleanup_memory_telemetry: Option<MlxMemoryTelemetry>,
 }
 
 impl ImageEngineComponents for FakeComponents {
     fn load(&mut self) -> Result<Flux2KleinComponentLoad, String> {
-        self.record("load")?;
-        Ok(Flux2KleinComponentLoad::new(
-            FLUX2_KLEIN_OFFICIAL_MODEL_ID,
-            FLUX2_KLEIN_OFFICIAL_REVISION,
-            ImageGenerationCapabilities {
-                minimum_width_pixels: 64,
-                maximum_width_pixels: 1_024,
-                minimum_height_pixels: 64,
-                maximum_height_pixels: 1_024,
-                dimension_multiple_pixels: 16,
-                maximum_steps: 4,
-                maximum_guidance_thousandths: 1_000,
-                output_mime_types: vec!["image/png".to_owned()],
-            },
-            400_000_000,
-        ))
+        self.core.load()
     }
 
     fn finalize_request(
@@ -117,13 +105,12 @@ impl ImageEngineComponents for FakeComponents {
         encoded_bytes: Option<u64>,
         failure_description: Option<&str>,
     ) -> Result<(), String> {
-        self.record(&finalize_event(outcome, encoded_bytes, failure_description))?;
-        self.post_cleanup_memory_telemetry = Some(scripted_post_cleanup_memory());
-        Ok(())
+        self.core
+            .finalize_request(outcome, encoded_bytes, failure_description)
     }
 
     fn take_post_cleanup_memory_telemetry(&mut self) -> Option<MlxMemoryTelemetry> {
-        self.post_cleanup_memory_telemetry.take()
+        self.core.take_post_cleanup_memory_telemetry()
     }
 }
 
@@ -140,8 +127,8 @@ impl Flux2KleinEngineComponents for FakeComponents {
         );
         self.next_group_index = 0;
         self.next_conditioning_group_index = 0;
-        self.post_cleanup_memory_telemetry = None;
-        self.record(&format!("start:{seed}"))?;
+        self.core.reset_post_cleanup_memory();
+        self.core.record(&format!("start:{seed}"))?;
         crate::scheduler::Flux2KleinFlowScheduler::schedule(
             dimensions.width_pixels(),
             dimensions.height_pixels(),
@@ -151,23 +138,23 @@ impl Flux2KleinEngineComponents for FakeComponents {
 
     fn condition_prompt(&mut self, prompt: &str) -> Result<bool, String> {
         if self.conditioning_groups_before_complete == 0 {
-            self.record(&format!("condition:{prompt}"))?;
+            self.core.record(&format!("condition:{prompt}"))?;
             return Ok(true);
         }
         if self.next_conditioning_group_index < self.conditioning_groups_before_complete {
-            self.record(&format!(
+            self.core.record(&format!(
                 "condition-layer:{}",
                 self.next_conditioning_group_index
             ))?;
             self.next_conditioning_group_index += 1;
             return Ok(false);
         }
-        self.record("condition-complete")?;
+        self.core.record("condition-complete")?;
         Ok(true)
     }
 
     fn initialize_keyed_noise(&mut self, seed: u64, _initial_sigma: f64) -> Result<(), String> {
-        self.record(&format!("noise:{seed}"))
+        self.core.record(&format!("noise:{seed}"))
     }
 
     fn denoise_euler(
@@ -176,28 +163,23 @@ impl Flux2KleinEngineComponents for FakeComponents {
         _flow_step: Flux2KleinFlowStep,
     ) -> Result<bool, String> {
         if self.next_group_index < self.groups_before_euler {
-            self.record(&format!("group:{step_index}:{}", self.next_group_index))?;
+            self.core
+                .record(&format!("group:{step_index}:{}", self.next_group_index))?;
             self.next_group_index += 1;
             return Ok(false);
         }
         self.next_group_index = 0;
-        self.record(&format!("denoise:{step_index}"))?;
+        self.core.record(&format!("denoise:{step_index}"))?;
         Ok(true)
     }
 
     fn decode_latents(&mut self) -> Result<bool, String> {
-        self.record("decode")?;
+        self.core.record("decode")?;
         Ok(true)
     }
 
     fn encode_png(&mut self) -> Result<Vec<u8>, String> {
-        self.record("encode")?;
+        self.core.record("encode")?;
         Ok(b"complete png".to_vec())
-    }
-}
-
-impl FakeComponents {
-    fn record(&self, event: &str) -> Result<(), String> {
-        record_lifecycle_event(&self.lifecycle_events, self.failing_event.as_deref(), event)
     }
 }

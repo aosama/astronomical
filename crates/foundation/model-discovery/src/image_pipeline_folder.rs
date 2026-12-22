@@ -3,11 +3,13 @@
 //! paths are safe to follow, and how verified evidence becomes a discovered
 //! model. Each family keeps its own documents and geometry rules.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Component, Path};
 
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 
 use super::{
     DiscoveredModel, ImageGenerationCapabilities, ModelCapabilities, ModelFamily, ModelLicense,
@@ -162,6 +164,121 @@ pub fn is_reviewed_flow_match_scheduler(
         && geometry.use_dynamic_shifting
         && !geometry.use_exponential_sigmas
         && !geometry.use_karras_sigmas
+}
+
+#[derive(Deserialize)]
+struct PipelineClassHeader {
+    #[serde(default, rename = "_class_name")]
+    class_name: Option<String>,
+}
+
+/// Peeks `_class_name` in `pipeline_index_bytes` before deserializing the family's
+/// full pipeline index document and evaluating `matches_reviewed_pipeline`.
+pub fn classifies_pipeline_index_with<Index: DeserializeOwned>(
+    pipeline_index_bytes: &[u8],
+    expected_class_name: &str,
+    matches_reviewed_pipeline: fn(&Index) -> bool,
+) -> Result<bool, serde_json::Error> {
+    let header: PipelineClassHeader = serde_json::from_slice(pipeline_index_bytes)?;
+    if header.class_name.as_deref() != Some(expected_class_name) {
+        return Ok(false);
+    }
+    let pipeline_index: Index = serde_json::from_slice(pipeline_index_bytes)?;
+    Ok(matches_reviewed_pipeline(&pipeline_index))
+}
+
+/// Verifies that every relative path in `required_paths` exists, is non-empty,
+/// and does not exceed `maximum_sidecar_bytes`, returning the first failing path.
+pub fn require_bounded_nonempty_sidecars<'sidecar>(
+    model_directory: &Path,
+    required_paths: &[&'sidecar str],
+    maximum_sidecar_bytes: u64,
+) -> Result<(), &'sidecar str> {
+    for &required_path in required_paths {
+        bounded_artifact_file::read_bounded_nonempty_file(
+            &model_directory.join(required_path),
+            maximum_sidecar_bytes,
+        )
+        .map_err(|_| required_path)?;
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct IndexedSafetensorsMetadata {
+    total_size: u64,
+}
+
+#[derive(Deserialize)]
+struct IndexedSafetensorsDocument {
+    metadata: IndexedSafetensorsMetadata,
+    weight_map: BTreeMap<String, String>,
+}
+
+/// Why an indexed component's `model.safetensors.index.json` or shards failed verification.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum IndexedSafetensorsMeasurementError {
+    InvalidWeightIndex,
+    MissingOrInvalidWeightFile,
+    SizeOverflow,
+}
+
+/// Reads `<component_directory>/model.safetensors.index.json`, checks that every
+/// referenced shard stays inside `component_directory` and that summed safetensors
+/// payload bytes equal `metadata.total_size`, and returns the total file size on disk.
+pub fn measure_indexed_safetensors_component_bytes(
+    component_directory: &Path,
+    maximum_index_bytes: u64,
+) -> Result<u64, IndexedSafetensorsMeasurementError> {
+    let index: IndexedSafetensorsDocument = bounded_artifact_file::read_json(
+        &component_directory.join("model.safetensors.index.json"),
+        maximum_index_bytes,
+    )
+    .map_err(|_| IndexedSafetensorsMeasurementError::InvalidWeightIndex)?;
+    if index.metadata.total_size == 0 {
+        return Err(IndexedSafetensorsMeasurementError::InvalidWeightIndex);
+    }
+    let mut unique_shards = BTreeSet::new();
+    for shard_path in index.weight_map.values() {
+        if !is_safe_safetensors_path(shard_path) {
+            return Err(IndexedSafetensorsMeasurementError::InvalidWeightIndex);
+        }
+        unique_shards.insert(shard_path.as_str());
+    }
+    if unique_shards.is_empty() {
+        return Err(IndexedSafetensorsMeasurementError::InvalidWeightIndex);
+    }
+    sum_indexed_shard_bytes(
+        component_directory,
+        unique_shards,
+        index.metadata.total_size,
+    )
+}
+
+fn sum_indexed_shard_bytes(
+    component_directory: &Path,
+    unique_shards: BTreeSet<&str>,
+    declared_total_payload_bytes: u64,
+) -> Result<u64, IndexedSafetensorsMeasurementError> {
+    let mut component_file_bytes = 0_u64;
+    let mut component_payload_bytes = 0_u64;
+    for shard_path in unique_shards {
+        let shard_file_path = component_directory.join(shard_path);
+        let shard_file_size = nonempty_file_size(&shard_file_path)
+            .ok_or(IndexedSafetensorsMeasurementError::MissingOrInvalidWeightFile)?;
+        let shard_payload_size = safetensors_payload_size(&shard_file_path)
+            .ok_or(IndexedSafetensorsMeasurementError::InvalidWeightIndex)?;
+        component_file_bytes = component_file_bytes
+            .checked_add(shard_file_size)
+            .ok_or(IndexedSafetensorsMeasurementError::SizeOverflow)?;
+        component_payload_bytes = component_payload_bytes
+            .checked_add(shard_payload_size)
+            .ok_or(IndexedSafetensorsMeasurementError::SizeOverflow)?;
+    }
+    if component_payload_bytes != declared_total_payload_bytes {
+        return Err(IndexedSafetensorsMeasurementError::InvalidWeightIndex);
+    }
+    Ok(component_file_bytes)
 }
 
 #[cfg(test)]

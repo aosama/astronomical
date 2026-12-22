@@ -20,7 +20,7 @@ use super::super::{
 };
 use super::{
     Flux2KleinArtifactError, Flux2KleinComponentConfigs, Flux2KleinValidatedComponent,
-    Flux2KleinValidatedParts, open_named_files, open_weights, read_required_document,
+    Flux2KleinValidatedParts, open_named_files, open_weights, read_named_document,
 };
 
 const MODEL_INDEX_FILE_NAME: &str = "model_index.json";
@@ -56,7 +56,7 @@ pub(super) fn validate_diffusers_bf16_artifact(
 ) -> Result<Flux2KleinValidatedParts, Flux2KleinArtifactError> {
     let document_files = open_named_files(model_directory, &DOCUMENT_FILE_NAMES)?;
     let configs = parse_configs(&document_files)?;
-    validate_license(&read_document(&document_files, LICENSE_FILE_NAME)?)?;
+    validate_license(&read_named_document(&document_files, LICENSE_FILE_NAME)?)?;
     let tokenizer_sidecars = open_named_files(model_directory, &TOKENIZER_SIDECAR_FILE_NAMES)?;
     let (text_shards, text_encoder_inventory) =
         validate_text_artifacts(model_directory, &document_files)?;
@@ -98,23 +98,26 @@ fn parse_configs(
     document_files: &BTreeMap<String, ValidatedRequiredFile>,
 ) -> Result<Flux2KleinComponentConfigs, Flux2KleinArtifactError> {
     Ok(Flux2KleinComponentConfigs {
-        pipeline: Flux2KleinPipelineConfig::parse(&read_document(
+        pipeline: Flux2KleinPipelineConfig::parse(&read_named_document(
             document_files,
             MODEL_INDEX_FILE_NAME,
         )?)?,
-        scheduler: Flux2KleinSchedulerConfig::parse(&read_document(
+        scheduler: Flux2KleinSchedulerConfig::parse(&read_named_document(
             document_files,
             SCHEDULER_CONFIG_FILE_NAME,
         )?)?,
-        text_encoder: Flux2KleinTextEncoderConfig::parse(&read_document(
+        text_encoder: Flux2KleinTextEncoderConfig::parse(&read_named_document(
             document_files,
             TEXT_ENCODER_CONFIG_FILE_NAME,
         )?)?,
-        transformer: Flux2KleinTransformerConfig::parse(&read_document(
+        transformer: Flux2KleinTransformerConfig::parse(&read_named_document(
             document_files,
             TRANSFORMER_CONFIG_FILE_NAME,
         )?)?,
-        vae: Flux2KleinVaeConfig::parse(&read_document(document_files, VAE_CONFIG_FILE_NAME)?)?,
+        vae: Flux2KleinVaeConfig::parse(&read_named_document(
+            document_files,
+            VAE_CONFIG_FILE_NAME,
+        )?)?,
     })
 }
 
@@ -127,19 +130,6 @@ fn bf16_weight_files(
         component,
         shard_files,
     )
-}
-
-fn read_document(
-    document_files: &BTreeMap<String, ValidatedRequiredFile>,
-    file_name: &str,
-) -> Result<Vec<u8>, Flux2KleinArtifactError> {
-    let document_file =
-        document_files
-            .get(file_name)
-            .ok_or_else(|| Flux2KleinArtifactError::ArtifactFile {
-                file_name: file_name.to_owned(),
-            })?;
-    read_required_document(document_file, file_name)
 }
 
 fn validate_license(bytes: &[u8]) -> Result<(), Flux2KleinArtifactError> {

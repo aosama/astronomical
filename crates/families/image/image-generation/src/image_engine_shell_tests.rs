@@ -304,3 +304,17 @@ fn should_cancel_quietly_when_idle_and_report_a_failed_cleanup() {
         fatal("Globe image generation and cleanup failed")
     );
 }
+
+#[test]
+fn should_report_request_envelope_dimensions_steps_guidance_and_seed_in_metadata() {
+    let envelope = super::ImageRequestEnvelope::new(RequestId::new(9), 512, 768, 24, 1_000, 42);
+    assert_eq!(envelope.request_id(), RequestId::new(9));
+    assert_eq!(envelope.total_steps(), 24);
+    let metadata = envelope.result_metadata(320);
+    assert_eq!(metadata.width_pixels, 512);
+    assert_eq!(metadata.height_pixels, 768);
+    assert_eq!(metadata.steps, 24);
+    assert_eq!(metadata.guidance_thousandths, 1_000);
+    assert_eq!(metadata.seed, 42);
+    assert_eq!(metadata.elapsed_millis, 320);
+}
