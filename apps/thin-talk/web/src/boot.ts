@@ -1,4 +1,4 @@
-import type { ExportPaperPreset, PaperSize } from "./export/PaperSize";
+import type { ExportPaperPreset } from "./export/PaperSize";
 import { ImageModelDirectory } from "./ImageModelDirectory";
 import { ImageModelSelection } from "./ImageModelSelection";
 import { AppConfig } from "./AppConfig";
@@ -38,32 +38,23 @@ import { AstroCompanion } from "./astro/AstroCompanion";
 import { AstroLibrary } from "./astro/AstroLibrary";
 import { applyAstroPresentation } from "./astro/AstroPresentation";
 import { PictureModelGuidance } from "./PictureModelGuidance";
-import { ExportLauncher } from "./ExportLauncher";
-import { ExportFormat } from "./export/ExportFormat";
 import type { ExportableCanvasDocument, ExportSaveRequest } from "./export/ExportEnvironment";
-import { MessagePicker } from "./MessagePicker";
 import { BriefNotice } from "./BriefNotice";
 import { ModelLoadNotice, isWaitingForFirstWords } from "./ModelLoadNotice";
 import { ModelUpdatePrompt } from "./ModelUpdatePrompt";
 import { SpeechClient } from "./speech/SpeechClient";
 import { SelectionSpeakMenu } from "./speech/SelectionSpeakMenu";
 import { SpeechAudioOutput, createWebAudioContext } from "./speech/SpeechAudioOutput";
-import { SpeechController, documentSpeakMessageID } from "./speech/SpeechController";
+import { SpeechController } from "./speech/SpeechController";
 import type { SpeechState } from "./speech/SpeechState";
 import { DocumentStore } from "./documents/DocumentStore";
 import type { CanvasDocument } from "./documents/CanvasDocument";
-import { speakableDocumentText } from "./documents/DocumentSpeakButton";
-import { DocumentPaneView } from "./documents/DocumentPaneView";
-import { DocumentPaneResizer } from "./documents/DocumentPaneResizer";
 import { HandedOverFileAttacher } from "./workfolder/HandedOverFileAttacher";
-
-function requireElement<T extends Element>(selector: string): T {
-  const element = document.querySelector<T>(selector);
-  if (!element) {
-    throw new Error(`the page is missing its "${selector}" element`);
-  }
-  return element;
-}
+import {
+  requirePageElement as requireElement,
+  wireDocumentCanvas,
+  wireExport,
+} from "./BootDocumentCanvasWiring";
 
 function showApplicationTitle(config: AppConfig): void {
   document.title = config.applicationTitle;
@@ -71,154 +62,6 @@ function showApplicationTitle(config: AppConfig): void {
   if (sidebarAppName) {
     sidebarAppName.textContent = config.applicationTitle;
   }
-}
-
-/** Wires the right-hand document canvas pane, its resizer, and the composer reopen pill. */
-function wireDocumentCanvas(
-  documentStore: DocumentStore,
-  renderer: Renderer,
-  host: HostChannel,
-  bridge: SessionBridge,
-  exportLauncher: ExportLauncher,
-  controller: ChatController,
-  speech: SpeechController,
-): {
-  resizer: DocumentPaneResizer;
-  activeExportableDocument: () => ExportableCanvasDocument | null;
-  exportableBodyFor: (targetDocument: CanvasDocument) => HTMLElement;
-  showSpeechState: (speechState: SpeechState, isGenerating: boolean) => void;
-} {
-  const canvasPaneElement = requireElement<HTMLElement>("#canvas-pane");
-  const documentPaneView = new DocumentPaneView({
-    container: canvasPaneElement,
-    renderer,
-    callbacks: {
-      onSelectDocument: (documentID) => documentStore.openDocument(documentID),
-      onCreateNew: (kind) => documentStore.createDocument("Untitled document", "", "user", kind, null, "edit"),
-      onChangeKind: (documentID, kind) => documentStore.updateDocument({ documentID, kind, editedBy: "user" }),
-      onDelete: (documentID) => {
-        if (speech.state.messageID === documentSpeakMessageID(documentID)) {
-          speech.stop();
-        }
-        documentStore.deleteDocument(documentID);
-      },
-      onRestoreRevision: (documentID, version) => documentStore.restoreRevision(documentID, version),
-      onSetMode: (mode) => documentStore.setMode(mode),
-      onEditContent: (documentID, content) => documentStore.editDocumentByUser(documentID, content),
-      onFlushEdits: () => documentStore.flushEdits(),
-      onRename: (documentID, title) => documentStore.renameDocument(documentID, title),
-      onCopyMarkdown: (markdown) => host.postAction("copy", "", markdown),
-      onSpeak: (activeDocument) => {
-        const readableText = speakableDocumentText(activeDocument);
-        if (readableText.length > 0) {
-          speech.speakDocument(activeDocument.id, readableText);
-        }
-      },
-      onStopSpeak: () => speech.stop(),
-      onRenderArtifact: (content, kind) => bridge.renderArtifact(content, kind),
-      onExport: (title, renderedBody, activeDocument) => {
-        if (activeDocument != null && (activeDocument.kind === "html" || activeDocument.kind === "svg")) {
-          const safeTitle = title.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-          const html =
-            activeDocument.kind === "svg"
-              ? `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${safeTitle}</title></head><body style="margin:0;display:flex;align-items:center;justify-content:center;min-height:100vh;">${activeDocument.content}</body></html>`
-              : activeDocument.content;
-          void bridge
-            .saveExport({ format: ExportFormat.WEB_PAGE, suggestedName: title, html, base64: null })
-            .then((saveOutcome) => {
-              if (saveOutcome.outcome === "saved") {
-                exportLauncher.announceSaved(saveOutcome.fileName);
-              }
-            })
-            .catch(() => undefined);
-          return;
-        }
-        const kindLabel = activeDocument?.kind === "code" ? "Code" : "Markdown";
-        void exportLauncher.openDocument(title, renderedBody, kindLabel);
-      },
-      onOpenExternal: (address) => host.postAction("openExternal", "", address),
-      onClose: () => {
-        if (speech.state.messageID?.startsWith("document:")) {
-          speech.stop();
-        }
-        documentStore.closePane();
-      },
-    },
-  });
-  const documentsPillButton = requireElement<HTMLButtonElement>("#composer-documents");
-  const documentsPillLabel = requireElement<HTMLElement>('[data-testid="composer-documents-label"]');
-  documentsPillButton.addEventListener("click", () => documentStore.openLatestDocument());
-  let wasDocumentPaneOpen = false;
-  documentStore.subscribe((paneSnapshot) => {
-    documentPaneView.render(paneSnapshot);
-    if (paneSnapshot.isOpen && !wasDocumentPaneOpen) {
-      // Hide the native side browser when opening a document so the two share the right slot.
-      void bridge.setBrowserPaneOpen(false).catch(() => undefined);
-    }
-    wasDocumentPaneOpen = paneSnapshot.isOpen;
-    const documentCount = paneSnapshot.documents.length;
-    documentsPillButton.hidden = documentCount === 0 || paneSnapshot.isOpen;
-    if (documentCount > 0) {
-      documentsPillLabel.textContent = documentCount === 1 ? "Document" : `${documentCount} documents`;
-    }
-  });
-  const resizer = new DocumentPaneResizer({
-    paneElement: canvasPaneElement,
-    onResizeEnd: (widthPixels) => controller.setDocumentPaneWidth(widthPixels),
-  });
-  const activeExportableDocument = (): ExportableCanvasDocument | null => {
-    const snapshot = documentStore.snapshot();
-    const activeDocument = snapshot.activeDocument;
-    if (!snapshot.isOpen || activeDocument === null || activeDocument.kind === "html" || activeDocument.kind === "svg") {
-      return null;
-    }
-    return {
-      title: activeDocument.title,
-      kindLabel: activeDocument.kind === "code" ? "Code" : "Markdown",
-      renderedBody: documentPaneView.exportableBody(activeDocument),
-    };
-  };
-  return {
-    resizer,
-    activeExportableDocument,
-    exportableBodyFor: (targetDocument) => documentPaneView.exportableBody(targetDocument),
-    showSpeechState: (speechState: SpeechState, isGenerating: boolean) => documentPaneView.showSpeechState(speechState, isGenerating),
-  };
-}
-
-/** Wires exporting: the sheet the export script draws in, the message picker
- * and the brief notice that says a file was saved. */
-function wireExport(
-  controller: ChatController,
-  transcript: TranscriptView,
-  bridge: SessionBridge,
-  diagrams: DiagramPipeline,
-  printedPaper: PaperSize,
-  activeCanvasDocument: () => ExportableCanvasDocument | null,
-  briefNotice: BriefNotice,
-): ExportLauncher {
-  const picker = new MessagePicker(
-    {
-      appRoot: requireElement<HTMLElement>("#app"),
-      transcriptElement: requireElement<HTMLElement>("#transcript"),
-      pickBar: requireElement<HTMLElement>("#pick-bar"),
-      pickCount: requireElement<HTMLElement>('[data-testid="pick-count"]'),
-      doneButton: requireElement<HTMLButtonElement>('[data-testid="pick-done"]'),
-      cancelButton: requireElement<HTMLButtonElement>('[data-testid="pick-cancel"]'),
-    },
-    transcript,
-  );
-  return new ExportLauncher({
-    sheetElement: requireElement<HTMLElement>("#export-sheet"),
-    printedPaper,
-    controller,
-    transcript,
-    bridge,
-    picker,
-    notice: briefNotice,
-    drawDiagramForPaper: (diagramSource) => diagrams.drawForPaper(diagramSource),
-    activeCanvasDocument,
-  });
 }
 
 const bootDisposersByWindow = new WeakMap<Window, () => void>();

@@ -17,6 +17,12 @@ let package = Package(
     platforms: [.macOS(.v14)],
     products: [
         .executable(name: "ThinTalk", targets: ["ThinTalk"]),
+        // Foundation-only bundle identity metadata shared with AstronomicalShared
+        // so the menu-bar agent never links AppKit/WebKit chat targets.
+        .library(
+            name: "AstronomicalApplicationIdentity",
+            targets: ["AstronomicalApplicationIdentity"]
+        ),
         // The chat surface is also linked by the Astronomical main app
         // (apps/astronomical-menu, product astronomical-app), which opens the
         // conversation as one window of the one Astronomical app (issue 647
@@ -24,7 +30,15 @@ let package = Package(
         .library(name: "ThinTalkChat", targets: ["ThinTalkCore", "ThinTalkCanvas", "ThinTalkUI"]),
     ],
     targets: [
-        .target(name: "ThinTalkCore", path: "Sources/ThinTalkCore"),
+        .target(
+            name: "AstronomicalApplicationIdentity",
+            path: "Sources/AstronomicalApplicationIdentity"
+        ),
+        .target(
+            name: "ThinTalkCore",
+            dependencies: ["AstronomicalApplicationIdentity"],
+            path: "Sources/ThinTalkCore"
+        ),
         .target(
             name: "ThinTalkCanvas",
             dependencies: ["ThinTalkCore"],
@@ -43,7 +57,9 @@ let package = Package(
         ),
         .testTarget(
             name: "ThinTalkContractTests",
-            dependencies: ["ThinTalkCore", "ThinTalkCanvas", "ThinTalkUI"],
+            dependencies: [
+                "AstronomicalApplicationIdentity", "ThinTalkCore", "ThinTalkCanvas", "ThinTalkUI",
+            ],
             path: "Tests/ThinTalkContractTests"
         ),
     ]

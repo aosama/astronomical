@@ -13,7 +13,10 @@
 @import "./sidebar-groups.css";
 @import "./context-ring.css";
 @import "./export.css";
+@import "./export-controls.css";
+@import "./export-picking.css";
 @import "./canvas-pane.css";
+@import "./canvas-pane-body.css";
 @import "./canvas-titlebar-tabs.css";
 @import "./astro.css";
 @import "./settings.css";

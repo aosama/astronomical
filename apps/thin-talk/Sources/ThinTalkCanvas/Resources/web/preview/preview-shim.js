@@ -150,120 +150,149 @@
       ...record["archived"] === true ? { archived: true } : {}
     };
   }
-  function handleSessionCall(op, payload, adapter) {
-    switch (op) {
-      case "list" /* LIST */:
-        return adapter.listSessions();
-      case "load" /* LOAD */:
-        return adapter.loadSession(stringField(payload, "id"));
-      case "save" /* SAVE */: {
-        adapter.saveSession(normalizeSave(payload));
-        return null;
-      }
-      case "delete" /* DELETE */:
-        adapter.deleteSession(stringField(payload, "id"));
-        return null;
-      case "rename" /* RENAME */:
-        adapter.renameSession(stringField(payload, "id"), stringField(payload, "title"));
-        return null;
-      case "showConversationMenu" /* SHOW_CONVERSATION_MENU */:
-        return { choice: "dismissed" };
-      case "chooseFileToHandOver" /* CHOOSE_FILE_TO_HAND_OVER */:
-        return { outcome: "chosen", path: "~/Documents/essay.docx" };
-      case "loadPrefs" /* LOAD_PREFS */:
-        return adapter.loadPreferences();
-      case "savePrefs" /* SAVE_PREFS */:
-        adapter.savePreferences(payload);
-        return null;
-      case "loadAstroProfile" /* LOAD_ASTRO_PROFILE */:
-        return adapter.loadAstroProfile();
-      case "saveAstroProfile" /* SAVE_ASTRO_PROFILE */:
-        adapter.saveAstroProfile(payload);
-        return null;
-      case "useBrowserTool" /* USE_BROWSER_TOOL */:
-        return { outcome: "unavailable", reason: "the side browser is only available in the macOS app" };
-      case "setBrowserPaneOpen" /* SET_BROWSER_PANE_OPEN */:
-        return null;
-      case "renderArtifact" /* RENDER_ARTIFACT */:
-        return { url: "" };
-      case "getYouTubeTranscript" /* GET_YOUTUBE_TRANSCRIPT */:
-        return { outcome: "unavailable", reason: "YouTube transcripts are only available in the macOS app" };
-      case "printExport" /* PRINT_EXPORT */:
-        return { outcome: "cancelled" };
-      case "renderExportPreview" /* RENDER_EXPORT_PREVIEW */:
-        return null;
-      case "captureCanvasRect" /* CAPTURE_CANVAS_RECT */:
-        return null;
-      case "storeGeneratedImage" /* STORE_GENERATED_IMAGE */: {
-        const base64 = stringField(payload, "base64");
-        const imageName = `${crypto.randomUUID()}.png`;
-        previewStoredImages.set(imageName, { base64, mimeType: "image/png" });
-        return { imageName };
-      }
-      case "loadGeneratedImage" /* LOAD_GENERATED_IMAGE */: {
-        const imageName = stringField(payload, "imageName");
-        return previewStoredImages.get(imageName) ?? null;
-      }
-      case "deleteGeneratedImages" /* DELETE_GENERATED_IMAGES */:
-        return null;
-      case "useWorkFolderTool" /* USE_WORK_FOLDER_TOOL */:
-        if (stringField(payload, "toolName") === "read") {
-          return { outcome: "done", text: "My summer holiday was spent at the observatory, counting meteors until dawn." };
-        }
-        return { outcome: "done", text: "Written to preview work folder." };
-      case "startDictation" /* START_DICTATION */: {
-        const mode = previewDictationQueryMode();
-        if (mode === "denied") {
-          return { outcome: "permissionDenied" };
-        }
-        if (mode === "unavailable") {
-          return { outcome: "unavailable", reason: "No microphone or audio input device is connected." };
-        }
-        return { outcome: "started" };
-      }
-      case "stopDictation" /* STOP_DICTATION */: {
-        if (previewDictationQueryMode() === "empty") {
-          return { outcome: "empty" };
-        }
-        return {
-          outcome: "recorded",
-          audioBase64: makePreviewDictationWavBase64(),
-          mimeType: "audio/wav",
-          durationMs: 500
-        };
-      }
-      case "cancelDictation" /* CANCEL_DICTATION */:
-        return null;
-      case "openMicrophoneSettings" /* OPEN_MICROPHONE_SETTINGS */:
-        return null;
-      case "voiceSessionStart" /* VOICE_SESSION_START */:
-        return startPreviewVoiceSession();
-      case "voiceSessionStop" /* VOICE_SESSION_STOP */:
-        stopPreviewVoiceSession();
-        return null;
-      case "voiceSessionSetMuted" /* VOICE_SESSION_SET_MUTED */:
-        setPreviewVoiceMuted(booleanField(payload, "muted"));
-        return null;
-      case "voiceSessionSetAssistantSpeaking" /* VOICE_SESSION_SET_ASSISTANT_SPEAKING */:
-        return null;
-      case "voiceSessionCommitUtterance" /* VOICE_SESSION_COMMIT_UTTERANCE */:
-        commitPreviewVoiceUtterance(makePreviewDictationWavBase64());
-        return null;
-      case "voiceSessionPlayAudio" /* VOICE_SESSION_PLAY_AUDIO */:
-        return { scheduled: false };
-      case "voiceSessionStopAudio" /* VOICE_SESSION_STOP_AUDIO */:
-        return null;
-      case "extractDocumentText" /* EXTRACT_DOCUMENT_TEXT */:
-        return { outcome: "done", text: `Preview text extracted from ${stringField(payload, "fileName")}.` };
-      default:
-        throw new SessionBridgeError(`host does not know op "${op}"`);
-    }
-  }
   function booleanField(payload, key) {
     if (typeof payload !== "object" || payload === null) {
       return false;
     }
     return payload[key] === true;
+  }
+  function previewHostToolOutcome(payload) {
+    const toolName = typeof payload === "object" && payload !== null ? payload["toolName"] : null;
+    if (toolName === "search_conversations") {
+      return { outcome: "approved" };
+    }
+    return { outcome: "unavailable", reason: "host tools are only available in the macOS app" };
+  }
+  function previewSaveExportOutcome(payload) {
+    const suggestedName = typeof payload === "object" && payload !== null && typeof payload["suggestedName"] === "string" ? payload["suggestedName"].trim() : "";
+    return { outcome: "saved", fileName: suggestedName.length > 0 ? suggestedName : "Exported.pdf" };
+  }
+  var PREVIEW_SESSION_CALL_HANDLERS = {
+    ["list" /* LIST */]: (_payload, adapter) => adapter.listSessions(),
+    ["load" /* LOAD */]: (payload, adapter) => adapter.loadSession(stringField(payload, "id")),
+    ["save" /* SAVE */]: (payload, adapter) => {
+      adapter.saveSession(normalizeSave(payload));
+      return null;
+    },
+    ["delete" /* DELETE */]: (payload, adapter) => {
+      adapter.deleteSession(stringField(payload, "id"));
+      return null;
+    },
+    ["rename" /* RENAME */]: (payload, adapter) => {
+      adapter.renameSession(stringField(payload, "id"), stringField(payload, "title"));
+      return null;
+    },
+    ["loadPrefs" /* LOAD_PREFS */]: (_payload, adapter) => adapter.loadPreferences(),
+    ["savePrefs" /* SAVE_PREFS */]: (payload, adapter) => {
+      adapter.savePreferences(payload);
+      return null;
+    },
+    ["loadAstroProfile" /* LOAD_ASTRO_PROFILE */]: (_payload, adapter) => adapter.loadAstroProfile(),
+    ["saveAstroProfile" /* SAVE_ASTRO_PROFILE */]: (payload, adapter) => {
+      adapter.saveAstroProfile(payload);
+      return null;
+    },
+    ["storeGeneratedImage" /* STORE_GENERATED_IMAGE */]: (payload) => {
+      const base64Image = stringField(payload, "base64");
+      const imageName = `${crypto.randomUUID()}.png`;
+      previewStoredImages.set(imageName, { base64: base64Image, mimeType: "image/png" });
+      return { imageName };
+    },
+    ["loadGeneratedImage" /* LOAD_GENERATED_IMAGE */]: (payload) => {
+      const imageName = stringField(payload, "imageName");
+      return previewStoredImages.get(imageName) ?? null;
+    },
+    ["deleteGeneratedImages" /* DELETE_GENERATED_IMAGES */]: () => null,
+    ["useHostTool" /* USE_HOST_TOOL */]: (payload) => previewHostToolOutcome(payload),
+    ["cancelHostToolCall" /* CANCEL_HOST_TOOL_CALL */]: () => null,
+    ["connectCodingTool" /* CONNECT_CODING_TOOL */]: () => ({
+      outcome: "unavailable",
+      reason: "coding tool connections are only available in the macOS app"
+    }),
+    ["useWorkFolderTool" /* USE_WORK_FOLDER_TOOL */]: (payload) => {
+      if (stringField(payload, "toolName") === "read") {
+        return { outcome: "done", text: "My summer holiday was spent at the observatory, counting meteors until dawn." };
+      }
+      return { outcome: "done", text: "Written to preview work folder." };
+    },
+    ["workFolderState" /* WORK_FOLDER_STATE */]: () => ({ outcome: "unavailable" }),
+    ["showWorkFolderMenu" /* SHOW_WORK_FOLDER_MENU */]: () => ({ outcome: "unavailable" }),
+    ["chooseFileToHandOver" /* CHOOSE_FILE_TO_HAND_OVER */]: () => ({
+      // The browser preview has no open panel; it hands over a sample file so
+      // the eye and paper buttons can be seen filling the message field.
+      outcome: "chosen",
+      path: "~/Documents/essay.docx"
+    }),
+    ["showConversationMenu" /* SHOW_CONVERSATION_MENU */]: () => ({
+      // The browser preview has no native menu; the row is left as it was.
+      choice: "dismissed"
+    }),
+    ["saveExport" /* SAVE_EXPORT */]: (payload) => previewSaveExportOutcome(payload),
+    ["printExport" /* PRINT_EXPORT */]: () => ({ outcome: "cancelled" }),
+    ["renderExportPreview" /* RENDER_EXPORT_PREVIEW */]: () => null,
+    ["captureCanvasRect" /* CAPTURE_CANVAS_RECT */]: () => null,
+    ["useBrowserTool" /* USE_BROWSER_TOOL */]: () => ({
+      outcome: "unavailable",
+      reason: "the side browser is only available in the macOS app"
+    }),
+    ["setBrowserPaneOpen" /* SET_BROWSER_PANE_OPEN */]: () => null,
+    ["renderArtifact" /* RENDER_ARTIFACT */]: () => ({ url: "" }),
+    ["getYouTubeTranscript" /* GET_YOUTUBE_TRANSCRIPT */]: () => ({
+      outcome: "unavailable",
+      reason: "YouTube transcripts are only available in the macOS app"
+    }),
+    ["startDictation" /* START_DICTATION */]: () => {
+      const mode = previewDictationQueryMode();
+      if (mode === "denied") {
+        return { outcome: "permissionDenied" };
+      }
+      if (mode === "unavailable") {
+        return { outcome: "unavailable", reason: "No microphone or audio input device is connected." };
+      }
+      return { outcome: "started" };
+    },
+    ["stopDictation" /* STOP_DICTATION */]: () => {
+      if (previewDictationQueryMode() === "empty") {
+        return { outcome: "empty" };
+      }
+      return {
+        outcome: "recorded",
+        audioBase64: makePreviewDictationWavBase64(),
+        mimeType: "audio/wav",
+        durationMs: 500
+      };
+    },
+    ["cancelDictation" /* CANCEL_DICTATION */]: () => null,
+    ["openMicrophoneSettings" /* OPEN_MICROPHONE_SETTINGS */]: () => null,
+    ["voiceSessionStart" /* VOICE_SESSION_START */]: () => startPreviewVoiceSession(),
+    ["voiceSessionStop" /* VOICE_SESSION_STOP */]: () => {
+      stopPreviewVoiceSession();
+      return null;
+    },
+    ["voiceSessionSetMuted" /* VOICE_SESSION_SET_MUTED */]: (payload) => {
+      setPreviewVoiceMuted(booleanField(payload, "muted"));
+      return null;
+    },
+    ["voiceSessionSetAssistantSpeaking" /* VOICE_SESSION_SET_ASSISTANT_SPEAKING */]: () => null,
+    ["voiceSessionCommitUtterance" /* VOICE_SESSION_COMMIT_UTTERANCE */]: () => {
+      commitPreviewVoiceUtterance(makePreviewDictationWavBase64());
+      return null;
+    },
+    ["voiceSessionPlayAudio" /* VOICE_SESSION_PLAY_AUDIO */]: () => ({ scheduled: false }),
+    ["voiceSessionStopAudio" /* VOICE_SESSION_STOP_AUDIO */]: () => null,
+    ["extractDocumentText" /* EXTRACT_DOCUMENT_TEXT */]: (payload) => ({
+      // The browser preview has no macOS document readers; it answers with a
+      // short sample so the chip and the inline prompt can be inspected.
+      outcome: "done",
+      text: `Preview text extracted from ${stringField(payload, "fileName")}.`
+    })
+  };
+  function handleSessionCall(op, payload, adapter) {
+    if (!Object.prototype.hasOwnProperty.call(PREVIEW_SESSION_CALL_HANDLERS, op)) {
+      throw new SessionBridgeError(`host does not know op "${op}"`);
+    }
+    const operationHandler = PREVIEW_SESSION_CALL_HANDLERS[op];
+    return operationHandler(payload, adapter);
   }
 
   // src/preview/previewShim.ts

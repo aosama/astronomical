@@ -1,3 +1,4 @@
+import AstronomicalApplicationIdentity
 import Foundation
 
 public enum ApplicationChannel: String, Equatable, Sendable {
@@ -16,15 +17,16 @@ public enum ApplicationChannel: String, Equatable, Sendable {
   public var runtimeInstanceName: String { self == .development ? "development" : "stable" }
   public var stateDirectoryName: String? {
     switch self {
-    case .stable: ".astronomical"
-    case .development: ".astronomical-dev"
+    case .stable: BundledApplicationMetadata.stableStateDirectoryName
+    case .development: BundledApplicationMetadata.developmentStateDirectoryName
     case .appStore: nil
     }
   }
-  // Mirrors the daemon's master table (STABLE_LOOPBACK_PORT /
-  // DEVELOPMENT_LOOPBACK_PORT in crates/foundation/config/src/astronomical_runtime_instance.rs);
-  // Swift cannot import the Rust constants, so keep the values in sync by hand.
-  public var defaultDaemonPort: Int { self == .development ? 6733 : 6732 }
+  public var defaultDaemonPort: Int {
+    self == .development
+      ? BundledApplicationMetadata.developmentDaemonPort
+      : BundledApplicationMetadata.stableDaemonPort
+  }
   // macOS gives a shared scheme to whichever installed app it prefers, so a shared
   // one let Development's Observatory open Stable's chat window. The App Store
   // build is the Stable product on Stable's port, so sharing Stable's scheme can
@@ -94,78 +96,26 @@ public struct ApplicationIdentity: Equatable, Sendable {
     // Every bundle value is optional metadata: each falls back to the
     // channel's compiled-in default when the key is missing or has the
     // wrong type.
-    let rawChannel = bundle.object(forInfoDictionaryKey: "AstronomicalChannel") as? String
-    let channel: ApplicationChannel
-    if let rawChannel, let bundledChannel = ApplicationChannel(rawValue: rawChannel) {
-      channel = bundledChannel
-    } else {
-      channel = .development
-    }
-
-    let configuredPort = bundle.object(forInfoDictionaryKey: "AstronomicalDaemonPort") as? Int
-    let daemonPort: Int
-    if let configuredPort {
-      daemonPort = configuredPort
-    } else {
-      daemonPort = channel.defaultDaemonPort
-    }
-
-    let configuredStateDirectoryName =
-      bundle.object(forInfoDictionaryKey: "AstronomicalStateDirectoryName") as? String
-    let stateDirectoryName: String?
-    if let configuredStateDirectoryName {
-      stateDirectoryName = configuredStateDirectoryName
-    } else {
-      stateDirectoryName = channel.stateDirectoryName
-    }
-
-    let bundledVersion = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
-    let version: String
-    if let bundledVersion {
-      version = bundledVersion
-    } else {
-      version = "unknown"
-    }
-
-    let bundledBuildNumber = bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String
-    let buildNumber: String
-    if let bundledBuildNumber {
-      buildNumber = bundledBuildNumber
-    } else {
-      buildNumber = "0"
-    }
-
-    let bundledCommit = bundle.object(forInfoDictionaryKey: "AstronomicalBuildCommit") as? String
-    let commit: String
-    if let bundledCommit {
-      commit = bundledCommit
-    } else {
-      commit = "unknown"
-    }
-
-    let bundledDirtyFlag = bundle.object(forInfoDictionaryKey: "AstronomicalBuildDirty") as? Bool
-    let isDirty: Bool
-    if let bundledDirtyFlag {
-      isDirty = bundledDirtyFlag
-    } else {
-      isDirty = false
-    }
-
+    let bundledMetadata = BundledApplicationMetadata.read(from: bundle)
+    let channel =
+      bundledMetadata.rawChannel.flatMap(ApplicationChannel.init(rawValue:)) ?? .development
     return ApplicationIdentity(
       channel: channel,
-      daemonPort: daemonPort,
-      stateDirectoryName: stateDirectoryName,
-      version: version,
-      buildNumber: buildNumber,
-      commit: commit,
-      isDirty: isDirty,
-      applicationGroupIdentifier: bundle.object(forInfoDictionaryKey: "AstronomicalApplicationGroupIdentifier")
-        as? String
+      daemonPort: bundledMetadata.configuredDaemonPort ?? channel.defaultDaemonPort,
+      stateDirectoryName: bundledMetadata.configuredStateDirectoryName ?? channel.stateDirectoryName,
+      version: bundledMetadata.version,
+      buildNumber: bundledMetadata.buildNumber,
+      commit: bundledMetadata.commit,
+      isDirty: bundledMetadata.isDirty,
+      applicationGroupIdentifier: bundledMetadata.applicationGroupIdentifier
     )
   }
 
   public func endpointURL(path: String) throws -> URL {
-    guard let endpointURL = URL(string: "http://127.0.0.1:\(daemonPort)\(path)") else {
+    guard let endpointURL = BundledApplicationMetadata.daemonEndpointURL(
+      daemonPort: daemonPort,
+      path: path
+    ) else {
       throw ApplicationIdentityError.invalidEndpoint
     }
     return endpointURL

@@ -8,10 +8,6 @@ import ThinTalkCore
 /// task and settle when they are done. They live apart from the coordinator
 /// because they are answered by their own hosts; this only routes.
 extension CanvasCoordinator {
-  static let sheetCallOps: Set<String> = [
-    "connectCodingTool", "useWorkFolderTool", "workFolderState", "showWorkFolderMenu", "chooseFileToHandOver",
-  ]
-
   func handleSheetCall(callID: String, op: String, payloadObject: [String: Any]?) {
     let toolName = payloadObject?["toolName"] as? String ?? ""
     let conversationID = payloadObject?["conversationID"] as? String ?? ""

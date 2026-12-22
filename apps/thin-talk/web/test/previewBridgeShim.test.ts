@@ -5,6 +5,7 @@ import type { SessionStoreAdapter, SessionStoreRecord } from "../src/preview/han
 import { SessionBridgeOp } from "../src/SessionBridgeOp";
 import { installPreviewShim } from "../src/preview/previewShim";
 import type { PreviewWindowLike } from "../src/preview/previewShim";
+import { FakeSessionHost } from "./support/fakeHost";
 
 /** An in-memory adapter so the pure contract runs without a DOM. */
 class MemoryAdapter implements SessionStoreAdapter {
@@ -170,4 +171,67 @@ test("should_reject_a_malformed_envelope_and_an_unknown_op", async () => {
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.equal(rejects.length, 1, "malformed envelopes (no callId) are ignored, not rejected");
   assert.match(rejects[0].message, /host does not know op "no-op"/);
+});
+
+const SAMPLE_PAYLOAD_BY_OP: Record<SessionBridgeOp, unknown> = {
+  [SessionBridgeOp.LIST]: null,
+  [SessionBridgeOp.LOAD]: { id: "sample-session" },
+  [SessionBridgeOp.SAVE]: { id: "sample-session", title: "Sample", updatedAt: "2026-01-01T00:00:00Z", messages: [] },
+  [SessionBridgeOp.DELETE]: { id: "sample-session" },
+  [SessionBridgeOp.RENAME]: { id: "sample-session", title: "Renamed" },
+  [SessionBridgeOp.LOAD_PREFS]: null,
+  [SessionBridgeOp.SAVE_PREFS]: { theme: "dark" },
+  [SessionBridgeOp.LOAD_ASTRO_PROFILE]: null,
+  [SessionBridgeOp.SAVE_ASTRO_PROFILE]: { name: "Ada" },
+  [SessionBridgeOp.STORE_GENERATED_IMAGE]: { base64: "iVBORw0KGgo=" },
+  [SessionBridgeOp.DELETE_GENERATED_IMAGES]: { imageNames: ["old.png"] },
+  [SessionBridgeOp.LOAD_GENERATED_IMAGE]: { imageName: "old.png" },
+  [SessionBridgeOp.USE_HOST_TOOL]: { toolName: "search_conversations", conversationID: "sample-session" },
+  [SessionBridgeOp.CANCEL_HOST_TOOL_CALL]: { callId: "call-1" },
+  [SessionBridgeOp.CONNECT_CODING_TOOL]: { toolName: "opencode", action: "connect" },
+  [SessionBridgeOp.USE_WORK_FOLDER_TOOL]: { toolName: "read", arguments: { path: "notes.md" } },
+  [SessionBridgeOp.WORK_FOLDER_STATE]: { conversationID: "sample-session" },
+  [SessionBridgeOp.SHOW_WORK_FOLDER_MENU]: { conversationID: "sample-session" },
+  [SessionBridgeOp.CHOOSE_FILE_TO_HAND_OVER]: { conversationID: "sample-session" },
+  [SessionBridgeOp.SHOW_CONVERSATION_MENU]: { pinned: false, archived: false },
+  [SessionBridgeOp.SAVE_EXPORT]: { format: "pdf", suggestedName: "Notes.pdf", html: "<p>Hi</p>", base64: null },
+  [SessionBridgeOp.PRINT_EXPORT]: { format: "pdf", suggestedName: "Notes.pdf", html: "<p>Hi</p>", base64: null },
+  [SessionBridgeOp.RENDER_EXPORT_PREVIEW]: { format: "pdf", html: "<p>Hi</p>" },
+  [SessionBridgeOp.CAPTURE_CANVAS_RECT]: { x: 0, y: 0, width: 100, height: 100 },
+  [SessionBridgeOp.USE_BROWSER_TOOL]: { toolName: "browser_open" },
+  [SessionBridgeOp.SET_BROWSER_PANE_OPEN]: { isOpen: false },
+  [SessionBridgeOp.RENDER_ARTIFACT]: { content: "<svg/>", kind: "svg" },
+  [SessionBridgeOp.GET_YOUTUBE_TRANSCRIPT]: { arguments: {} },
+  [SessionBridgeOp.START_DICTATION]: null,
+  [SessionBridgeOp.STOP_DICTATION]: null,
+  [SessionBridgeOp.CANCEL_DICTATION]: null,
+  [SessionBridgeOp.OPEN_MICROPHONE_SETTINGS]: null,
+  [SessionBridgeOp.VOICE_SESSION_START]: null,
+  [SessionBridgeOp.VOICE_SESSION_STOP]: null,
+  [SessionBridgeOp.VOICE_SESSION_SET_MUTED]: { muted: true },
+  [SessionBridgeOp.VOICE_SESSION_SET_ASSISTANT_SPEAKING]: { speaking: false },
+  [SessionBridgeOp.VOICE_SESSION_COMMIT_UTTERANCE]: null,
+  [SessionBridgeOp.VOICE_SESSION_PLAY_AUDIO]: { audioBase64: "UklGRg==", generation: 1 },
+  [SessionBridgeOp.VOICE_SESSION_STOP_AUDIO]: { generation: 1 },
+  [SessionBridgeOp.EXTRACT_DOCUMENT_TEXT]: { fileName: "guide.pdf", base64: "JVBERi0=" },
+};
+
+test("should_handle_every_declared_session_bridge_op_in_preview_and_fake_host", () => {
+  const adapter = new MemoryAdapter();
+  const fakeHost = new FakeSessionHost(
+    () => undefined,
+    () => undefined,
+  );
+  for (const bridgeOperation of Object.values(SessionBridgeOp)) {
+    const samplePayload = SAMPLE_PAYLOAD_BY_OP[bridgeOperation];
+    assert.doesNotThrow(
+      () => handleSessionCall(bridgeOperation, samplePayload, adapter),
+      `preview handleSessionCall must handle ${bridgeOperation}`,
+    );
+    assert.doesNotThrow(
+      () => fakeHost.performOp(bridgeOperation, samplePayload),
+      `FakeSessionHost must handle ${bridgeOperation}`,
+    );
+  }
+  assert.throws(() => fakeHost.performOp("bogus-op", null), /fake host does not know op "bogus-op"/);
 });
