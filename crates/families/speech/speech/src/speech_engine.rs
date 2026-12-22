@@ -17,7 +17,7 @@
 //! on these calls: the worker owns the id of the one request an engine
 //! speaks.
 
-use speech_contract::{SpeechFailure, SpeechRequest};
+use audio_contract::{SpeechFailure, SpeechRequest};
 
 use memory_policy::live_memory_limit::LiveMemoryLimitEngine;
 use memory_policy::telemetry::MlxMemoryTelemetry;

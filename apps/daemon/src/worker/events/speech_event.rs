@@ -14,7 +14,7 @@ use crate::worker::health::{
 };
 use crate::worker::loop_types::{ActiveSpeechGeneration, ActiveWorkerRequest};
 use crate::worker::single_shot_event::publish_single_shot_finalized_memory_snapshot;
-use speech_contract::SpeechFailure;
+use audio_contract::SpeechFailure;
 
 use crate::{SpeechExecutionError, SpeechOutput, WorkerControlError, WorkerHealthSnapshot};
 

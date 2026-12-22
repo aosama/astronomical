@@ -347,8 +347,7 @@ pub(crate) struct ActiveSpeechGeneration {
     pub(crate) completed_segments: u32,
     pub(crate) terminal_received_at: Option<Instant>,
     pub(crate) speech_result_sender: SpeechResultSender,
-    pub(crate) terminal_outcome:
-        Option<Result<crate::SpeechOutput, speech_contract::SpeechFailure>>,
+    pub(crate) terminal_outcome: Option<Result<crate::SpeechOutput, audio_contract::SpeechFailure>>,
 }
 
 /// Active daemon-side state shared by every single-shot helper request
@@ -422,7 +421,7 @@ pub(crate) type ActiveDecisionsGeneration = ActiveSingleShotGeneration<
 
 pub(crate) type ActiveTranscriptionGeneration = ActiveSingleShotGeneration<
     crate::TranscriptionOutput,
-    transcription_contract::TranscriptionFailure,
+    audio_contract::TranscriptionFailure,
     crate::TranscriptionExecutionError,
 >;
 

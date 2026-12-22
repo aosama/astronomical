@@ -3,12 +3,12 @@
 
 use std::time::Instant;
 
+use audio_contract::TranscriptionFailure;
 use ipc_protocol::{
     ProtocolWriter, RequestId, TranscriptionCommand, WorkerEvent, WorkerModelCapabilities,
     WorkerModelConfiguration, WorkerTranscriptionCapabilities,
 };
 use tokio::io::AsyncWrite;
-use transcription_contract::TranscriptionFailure;
 
 use crate::engine_backed_worker::speech_model_swap::{
     map_helper_swap_load_failure, verified_helper_replacement,

@@ -1,7 +1,7 @@
 //! Shared transcription result types for the daemon HTTP boundary.
 
+use audio_contract::TranscriptionFailure;
 use tokio::sync::mpsc;
-use transcription_contract::TranscriptionFailure;
 
 /// One completed native speech-to-text transcription.
 #[derive(Clone, Debug, PartialEq)]

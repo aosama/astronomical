@@ -4,11 +4,11 @@
 //! Parsed directly in pure Rust so the daemon needs no extra third-party
 //! multipart crates and enforces exact field bounds before queue admission.
 
-use serde::Serialize;
-use thiserror::Error;
-use transcription_contract::{
+use audio_contract::{
     TranscriptionRequest, TranscriptionResponseFormat, TranscriptionValidationError,
 };
+use serde::Serialize;
+use thiserror::Error;
 
 use crate::multipart_form_data::{extract_multipart_boundary, split_multipart_parts};
 

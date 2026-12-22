@@ -7,8 +7,8 @@
 
 use std::path::PathBuf;
 
+use audio_contract::{TranscriptionFailure, TranscriptionRequest};
 use memory_policy::live_memory_limit::LiveMemoryLimitEngine;
-use transcription_contract::{TranscriptionFailure, TranscriptionRequest};
 
 use crate::speech_engine::SpeechMemoryEngine;
 

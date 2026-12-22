@@ -5,11 +5,11 @@
 use std::sync::Arc;
 
 use astronomical_daemon::{SpeechExecutionError, SpeechOutput};
+use audio_contract::SpeechFailure;
 use ipc_protocol::{
     DaemonRequest, DaemonResponse, MAXIMUM_SPEECH_AUDIO_FRAME_BYTES, SpeakGenerateRequest,
     SpeechResultMetadata,
 };
-use speech_contract::SpeechFailure;
 use tokio::time::timeout;
 
 use crate::integration::daemon_ipc_exchange::connect_and_send_request;

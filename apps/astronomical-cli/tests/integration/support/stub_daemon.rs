@@ -59,7 +59,7 @@ pub enum StubSpeechOutcome {
     /// The daemon answers with these samples, split over two audio frames.
     Completed(Vec<u8>),
     /// The worker fails the request after admission.
-    Failed(speech_contract::SpeechFailure),
+    Failed(audio_contract::SpeechFailure),
 }
 
 /// Scripted behaviour of the stub daemon for one test.

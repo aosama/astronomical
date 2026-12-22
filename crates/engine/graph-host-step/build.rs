@@ -13,7 +13,7 @@ use std::env;
 use std::error::Error;
 use std::path::Path;
 
-use native_build_orchestration::{
+use native_build::{
     ASTRO_NATIVE_BUILD_CACHE_DEPENDENCIES_VARIABLE, pinned_mlx_macos_deployment_target,
     provisioned_mlx_sources, workspace_root_above,
 };

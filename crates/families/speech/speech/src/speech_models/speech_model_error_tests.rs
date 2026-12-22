@@ -1,4 +1,4 @@
-use speech_contract::SpeechFailure;
+use audio_contract::SpeechFailure;
 
 use super::SpeechModelError;
 

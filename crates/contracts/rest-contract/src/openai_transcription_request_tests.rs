@@ -1,4 +1,4 @@
-use transcription_contract::{TranscriptionResponseFormat, TranscriptionValidationError};
+use audio_contract::{TranscriptionResponseFormat, TranscriptionValidationError};
 
 use super::{OpenAiTranscriptionRequestError, parse_openai_transcription_multipart};
 

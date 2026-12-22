@@ -1,4 +1,4 @@
-use transcription_contract::TranscriptionFailure;
+use audio_contract::TranscriptionFailure;
 
 use super::{TranscriptionCommand, WorkerTranscriptionCapabilities};
 use crate::{

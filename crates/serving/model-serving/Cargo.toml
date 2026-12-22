@@ -108,9 +108,8 @@ config = { path = "../../foundation/config" }
 decision-contract = { path = "../../contracts/decision-contract" }
 # The speech request, failures and audio encoding the worker passes to and
 # from the speech engines.
-speech-contract = { path = "../../contracts/speech-contract" }
+audio-contract = { path = "../../contracts/audio-contract" }
 # The speech-to-text request, failures and WAV decoding contract.
-transcription-contract = { path = "../../contracts/transcription-contract" }
 ipc-protocol = { path = "../../contracts/ipc-protocol" }
 # Pure memory policy (budget composition, admission, residency planning,
 # serving ceiling), with no MLX dependency.

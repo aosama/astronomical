@@ -7,7 +7,7 @@
 //! offset lands on an exact template boundary even when assistant reasoning
 //! is stripped from earlier turns or images expand `<|image_pad|>` runs.
 
-use chat_template::ChatTemplate;
+use crate::ChatTemplate;
 use ipc_protocol::{ChatGenerationFailureReason, ChatPinnedPrefixBreakpoint};
 use minijinja::Value;
 use serde::Serialize;

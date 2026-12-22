@@ -7,6 +7,8 @@
 //! `model-serving`, which `cargo xtask check-architecture`
 //! enforces; the worker there drives these engines through the seam.
 
+pub mod english_number_words;
+pub mod english_phonemes;
 pub mod speech_engine;
 pub mod transcription_engine;
 

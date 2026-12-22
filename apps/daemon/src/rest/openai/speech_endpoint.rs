@@ -9,6 +9,7 @@
 use crate::rest::worker_replacement_wait::{
     await_admitted_start, lock_configuration_transition_for_generation,
 };
+use audio_contract::{AudioFormat, SpeechFailure, wav_bytes_from_pcm16};
 use axum::{
     Json,
     extract::State,
@@ -17,7 +18,6 @@ use axum::{
 };
 use config::SpeechModelCapabilities;
 use rest_contract::{OpenAiSpeechRequest, OpenAiSpeechRequestParts};
-use speech_contract::{AudioFormat, SpeechFailure, wav_bytes_from_pcm16};
 
 use crate::{
     SpeechExecutionError, SpeechOutput,

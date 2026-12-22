@@ -1,8 +1,8 @@
+use audio_contract::SpeechFailure;
+use audio_contract::TranscriptionFailure;
 use decision_contract::decision_training_job::{DecisionTrainingOutcome, DecisionTrainingStage};
 use decision_contract::{DecisionFailure, QuestionOutcome};
 use serde::{Deserialize, Serialize};
-use speech_contract::SpeechFailure;
-use transcription_contract::TranscriptionFailure;
 
 use crate::expert_layer_seating::ExpertLayerSeatingCounts;
 use crate::worker_memory_ledger_snapshot::WorkerMemoryLedgerSnapshot;

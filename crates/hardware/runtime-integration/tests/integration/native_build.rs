@@ -6,9 +6,9 @@ use sha2::{Digest, Sha256};
 
 const NATIVE_BUILD_CONFIGURATION: &str = include_str!("../../native/CMakeLists.txt");
 const NATIVE_BUILD_COMPILATION: &str =
-    include_str!("../../../../foundation/native-build-orchestration/src/native_compile.rs");
+    include_str!("../../../../foundation/native-build/src/native_compile.rs");
 const NATIVE_HOST_PLATFORM: &str =
-    include_str!("../../../../foundation/native-build-orchestration/src/native_host_platform.rs");
+    include_str!("../../../../foundation/native-build/src/native_host_platform.rs");
 const NATIVE_BUILD_SCRIPT: &str = include_str!("../../build.rs");
 const ARCHIVE_VARIABLES: [&str; 5] = [
     "ASTRONOMICAL_MLX_SOURCE_ARCHIVE",

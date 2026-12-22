@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use native_identity::digest_bytes;
+use native_build::identity::digest_bytes;
 
 use super::hash_manifest::count_regular_files;
 use super::patch_pipeline::{PatchStep, resolve_patch_path};

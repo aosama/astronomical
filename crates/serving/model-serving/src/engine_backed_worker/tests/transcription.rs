@@ -4,13 +4,13 @@
 
 use std::sync::Mutex;
 
+use audio_contract::{TranscriptionFailure, TranscriptionRequest};
 use ipc_protocol::{
     RequestId, TranscriptionCommand, WorkerCommand, WorkerEvent, WorkerModelConfiguration,
     WorkerTranscriptionModelConfiguration,
 };
 use memory_policy::live_memory_limit::LiveMemoryLimitEngine;
 use memory_policy::telemetry::{MlxActiveMemoryBreakdown, MlxMemoryTelemetry};
-use transcription_contract::{TranscriptionFailure, TranscriptionRequest};
 
 use super::chat::scripted_chat_test_doubles::{ScriptedChatEngine, ScriptedChatProcessor};
 use super::daemon_side::start_worker_under_test;

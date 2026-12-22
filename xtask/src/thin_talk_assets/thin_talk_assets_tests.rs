@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use native_identity::digest_bytes;
+use native_build::identity::digest_bytes;
 
 use super::thin_talk_assets::{
     PinnedAsset, VENDOR_DIRECTORY, asset_problem, ensure_asset, every_pinned_asset,

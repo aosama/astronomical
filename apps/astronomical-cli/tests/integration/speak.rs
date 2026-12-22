@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use astronomical_cli::{SpeakArguments, SpeakDependencies, SpeakError, SpokenAudioPlayer};
+use audio_contract::SpeechFailure;
 use config::AstronomicalRuntimeInstance;
 use ipc_protocol::DaemonRequest;
-use speech_contract::SpeechFailure;
 use tokio::time::timeout;
 
 use crate::integration::support::environment::{

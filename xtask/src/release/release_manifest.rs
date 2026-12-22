@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use native_identity::digest_bytes;
+use native_build::identity::digest_bytes;
 
 pub(crate) const MANIFEST_FILE_NAME: &str = "release-manifest.json";
 

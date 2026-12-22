@@ -6,8 +6,8 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use audio_contract::{SpeechFailure, SpeechRequest};
 use runtime_integration::MlxRuntime;
-use speech_contract::{SpeechFailure, SpeechRequest};
 
 use super::artifact_files::{PHONON_WEIGHTS_FILE_NAME, voice_file_path};
 use super::attention_history::AttentionHistory;

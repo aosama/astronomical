@@ -78,6 +78,7 @@ dependencies = [
  "astronomical-daemon",
  "astronomical-inference-worker",
  "astronomical-neural-engine-research",
+ "audio-contract",
  "axum",
  "base64 0.23.1",
  "config",
@@ -98,7 +99,7 @@ dependencies = [
  "mlx-performance-profiler",
  "model-primitives",
  "model-serving",
- "native-identity",
+ "native-build",
  "quantization",
  "qwen35",
  "qwen35-quantization-probe",
@@ -108,7 +109,6 @@ dependencies = [
  "serde_json",
  "serde_yaml",
  "serial_test",
- "speech-contract",
  "tempfile",
  "test-harness",
  "thiserror",
@@ -122,6 +122,7 @@ dependencies = [
 name = "astronomical-cli"
 version = "0.2.174"
 dependencies = [
+ "audio-contract",
  "config",
  "decision-contract",
  "decision-training",
@@ -135,7 +136,6 @@ dependencies = [
  "runtime-integration",
  "serde",
  "serde_json",
- "speech-contract",
  "tempfile",
  "thiserror",
  "tokio",
@@ -148,6 +148,7 @@ dependencies = [
 name = "astronomical-daemon"
 version = "0.2.174"
 dependencies = [
+ "audio-contract",
  "axum",
  "base64 0.23.1",
  "bytes",
@@ -168,7 +169,6 @@ dependencies = [
  "serde_json",
  "sha1",
  "sha2",
- "speech-contract",
  "tempfile",
  "thiserror",
  "tokio",
@@ -177,7 +177,6 @@ dependencies = [
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
- "transcription-contract",
 ]
 
 [[package]]
@@ -247,6 +246,15 @@ name = "atomic-waker"
 version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
+
+[[package]]
+name = "audio-contract"
+version = "0.2.174"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
+]
 
 [[package]]
 name = "autocfg"
@@ -377,7 +385,6 @@ version = "0.2.174"
 dependencies = [
  "bonsai-ane-discovery",
  "chat-protocol",
- "chat-template",
  "engine-core",
  "image",
  "ipc-protocol",
@@ -466,23 +473,12 @@ checksum = "9330f8b2ff13f34540b44e946ef35111825727b38d33286ef986142615121801"
 name = "chat-protocol"
 version = "0.2.174"
 dependencies = [
- "chat-template",
  "ipc-protocol",
  "minijinja",
  "serde",
  "serde_json",
  "tempfile",
  "tokenizers",
-]
-
-[[package]]
-name = "chat-template"
-version = "0.2.174"
-dependencies = [
- "minijinja",
- "serde",
- "serde_json",
- "tempfile",
  "tracing",
 ]
 
@@ -831,18 +827,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "english-number-words"
-version = "0.2.174"
-
-[[package]]
-name = "english-phonemes"
-version = "0.2.174"
-dependencies = [
- "english-number-words",
- "serde_json",
-]
-
-[[package]]
 name = "equivalent"
 version = "1.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1133,7 +1117,7 @@ version = "0.2.174"
 dependencies = [
  "cc",
  "mlx-bridge",
- "native-build-orchestration",
+ "native-build",
  "runtime-integration",
  "serial_test",
  "test-harness",
@@ -1368,7 +1352,6 @@ version = "0.2.174"
 dependencies = [
  "astro-expert-cache",
  "chat-protocol",
- "chat-template",
  "config",
  "engine-core",
  "image",
@@ -1400,6 +1383,7 @@ dependencies = [
 name = "ipc-protocol"
 version = "0.2.174"
 dependencies = [
+ "audio-contract",
  "base64 0.23.1",
  "bytes",
  "crc32fast",
@@ -1409,11 +1393,9 @@ dependencies = [
  "rest-contract",
  "serde",
  "serde_json",
- "speech-contract",
  "thiserror",
  "tokio",
  "tokio-util",
- "transcription-contract",
 ]
 
 [[package]]
@@ -1542,8 +1524,8 @@ dependencies = [
 name = "kokoro"
 version = "0.2.174"
 dependencies = [
+ "audio-contract",
  "config",
- "english-phonemes",
  "memory-policy",
  "mlx-bridge",
  "model-primitives",
@@ -1551,7 +1533,6 @@ dependencies = [
  "serde_json",
  "serial_test",
  "speech",
- "speech-contract",
  "tempfile",
  "thiserror",
  "tokenizers",
@@ -1763,7 +1744,7 @@ dependencies = [
  "cc",
  "mlx-bridge",
  "mlx-c-fork",
- "native-build-orchestration",
+ "native-build",
  "runtime-integration",
  "serial_test",
  "sha2",
@@ -1775,12 +1756,12 @@ dependencies = [
 name = "model-discovery"
 version = "0.2.174"
 dependencies = [
+ "audio-contract",
  "lowercase-hex",
  "rest-contract",
  "serde",
  "serde_json",
  "sha2",
- "speech-contract",
  "tempfile",
  "test-harness",
  "thiserror",
@@ -1854,6 +1835,7 @@ name = "model-serving"
 version = "0.2.174"
 dependencies = [
  "artifact-validation",
+ "audio-contract",
  "bonsai-ane",
  "clef",
  "config",
@@ -1879,14 +1861,12 @@ dependencies = [
  "runtime-integration",
  "serde_json",
  "speech",
- "speech-contract",
  "tempfile",
  "test-harness",
  "text-generation",
  "thiserror",
  "tokio",
  "tracing",
- "transcription-contract",
  "whisper",
 ]
 
@@ -1948,28 +1928,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "native-build-orchestration"
+name = "native-build"
 version = "0.2.174"
 dependencies = [
  "fs4",
- "native-identity",
  "rustix",
  "sha2",
  "tempfile",
-]
-
-[[package]]
-name = "native-build-tool"
-version = "0.2.174"
-dependencies = [
- "native-build-orchestration",
-]
-
-[[package]]
-name = "native-identity"
-version = "0.2.174"
-dependencies = [
- "sha2",
 ]
 
 [[package]]
@@ -2102,8 +2067,8 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 name = "phonon"
 version = "0.2.174"
 dependencies = [
+ "audio-contract",
  "config",
- "english-phonemes",
  "memory-policy",
  "mlx-bridge",
  "model-primitives",
@@ -2111,7 +2076,6 @@ dependencies = [
  "serde_json",
  "serial_test",
  "speech",
- "speech-contract",
  "tempfile",
  "thiserror",
  "tokenizers",
@@ -2207,7 +2171,7 @@ checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
 name = "quantization"
 version = "0.2.174"
 dependencies = [
- "chat-template",
+ "chat-protocol",
  "minijinja",
  "mlx-bridge",
  "runtime-integration",
@@ -2502,13 +2466,12 @@ dependencies = [
 name = "rest-contract"
 version = "0.2.174"
 dependencies = [
+ "audio-contract",
  "base64 0.23.1",
  "regex-automata",
  "serde",
  "serde_json",
- "speech-contract",
  "thiserror",
- "transcription-contract",
 ]
 
 [[package]]
@@ -2533,8 +2496,7 @@ dependencies = [
  "lowercase-hex",
  "mlx-bridge",
  "mlx-c-fork",
- "native-build-orchestration",
- "native-identity",
+ "native-build",
  "sha2",
  "tempfile",
  "test-harness",
@@ -2920,6 +2882,7 @@ dependencies = [
 name = "speech"
 version = "0.2.174"
 dependencies = [
+ "audio-contract",
  "config",
  "memory-policy",
  "mlx-bridge",
@@ -2927,20 +2890,9 @@ dependencies = [
  "runtime-integration",
  "serde_json",
  "serial_test",
- "speech-contract",
  "tempfile",
  "thiserror",
  "tokenizers",
- "transcription-contract",
-]
-
-[[package]]
-name = "speech-contract"
-version = "0.2.174"
-dependencies = [
- "serde",
- "serde_json",
- "thiserror",
 ]
 
 [[package]]
@@ -3332,16 +3284,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "transcription-contract"
-version = "0.2.174"
-dependencies = [
- "serde",
- "serde_json",
- "speech-contract",
- "thiserror",
-]
-
-[[package]]
 name = "try-lock"
 version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3584,6 +3526,7 @@ dependencies = [
 name = "whisper"
 version = "0.2.174"
 dependencies = [
+ "audio-contract",
  "memory-policy",
  "mlx-bridge",
  "model-primitives",
@@ -3595,7 +3538,6 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokenizers",
- "transcription-contract",
 ]
 
 [[package]]
@@ -3754,8 +3696,7 @@ dependencies = [
  "libc",
  "lowercase-hex",
  "metal-kernel-declarations",
- "native-build-orchestration",
- "native-identity",
+ "native-build",
  "proc-macro2",
  "serde",
  "serde_json",

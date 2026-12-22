@@ -4,6 +4,7 @@
 use std::path::Path;
 
 use bonsai_ane_discovery::BonsaiAneVisionManifest;
+use chat_protocol::ChatTemplate;
 use chat_protocol::{
     ChatRequestLimits, DeclaredToolSchemas, PinnedBreakpointInputs, TagDelimitedReplyReader,
     TemplateChatMessage, build_template_assistant_tool_calls, build_template_tools,
@@ -11,7 +12,6 @@ use chat_protocol::{
     resolve_pinned_prefix_token_offsets, validate_context_window,
     validate_unstructured_chat_request_limits,
 };
-use chat_template::ChatTemplate;
 use engine_core::model_generation_processor::{
     self, ModelGeneratedTokenTranslation, ModelGenerationOutputError, ModelGenerationProcessor,
 };

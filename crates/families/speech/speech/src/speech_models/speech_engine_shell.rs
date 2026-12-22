@@ -7,11 +7,11 @@
 
 use std::path::{Path, PathBuf};
 
+use audio_contract::{SpeechFailure, SpeechRequest};
 use config::SpeechModelCapabilities;
 use memory_policy::live_memory_limit::{LiveMemoryLimitEngine, LiveMemoryLimitRefusal};
 use memory_policy::telemetry::{MlxMemoryLimitAdjustment, MlxMemoryTelemetry};
 use runtime_integration::MlxRuntime;
-use speech_contract::{SpeechFailure, SpeechRequest};
 
 use crate::speech_engine::{
     SpeechEngine, SpeechEngineLoadResult, SpeechEngineStep, SpeechMemoryEngine, StartedSpeech,

@@ -1,6 +1,6 @@
+use audio_contract::WHISPER_TARGET_SAMPLE_RATE_HERTZ;
 use runtime_integration::{MlxMemoryLimits, MlxRuntime};
 use serial_test::file_serial;
-use transcription_contract::WHISPER_TARGET_SAMPLE_RATE_HERTZ;
 
 use super::{
     WHISPER_FRAMES_PER_CHUNK, WHISPER_N_FFT, WhisperMelFrontend, build_slaney_mel_filterbank,

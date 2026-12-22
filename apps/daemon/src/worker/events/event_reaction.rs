@@ -179,7 +179,7 @@ pub(in crate::worker) fn send_single_shot_deadline_exceeded(
     {
         let _send_outcome = active_transcription.result_sender.try_send(Err(
             crate::TranscriptionExecutionError::WorkerFailure(
-                transcription_contract::TranscriptionFailure::Cancelled,
+                audio_contract::TranscriptionFailure::Cancelled,
             ),
         ));
     }
@@ -200,7 +200,7 @@ fn send_speech_deadline_exceeded(active_generation: &Option<ActiveWorkerRequest>
     if let Some(ActiveWorkerRequest::Speech(active_speech)) = active_generation.as_ref() {
         let speech_error = if active_speech.has_exceeded_audio_limit {
             crate::SpeechExecutionError::WorkerFailure(
-                speech_contract::SpeechFailure::invalid_request(
+                audio_contract::SpeechFailure::invalid_request(
                     crate::worker::speech_event::AUDIO_TOO_LONG_REASON,
                 ),
             )

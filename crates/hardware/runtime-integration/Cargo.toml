@@ -20,7 +20,7 @@ direct-mlx-lane-feature = "mlx"
 
 [package.metadata.cargo-machete]
 # cargo-machete reports this build dependency as unused, but build.rs uses it.
-ignored = ["native-build-orchestration"]
+ignored = ["native-build"]
 
 [features]
 default = []
@@ -68,11 +68,11 @@ thiserror.workspace = true
 [build-dependencies]
 # The build script's orchestration surface: CMake invocation, store,
 # linking, parallelism, and progress (their single compilation home; issue #1628).
-native-build-orchestration = { path = "../../foundation/native-build-orchestration" }
+native-build = { path = "../../foundation/native-build" }
 
 [dev-dependencies]
 lowercase-hex = { path = "../../foundation/lowercase-hex" }
-native-identity = { path = "../../foundation/native-identity" }
+native-build = { path = "../../foundation/native-build" }
 test-harness = { path = "../../../verification/test-harness" }
 sha2.workspace = true
 tempfile = "=3.27.0"

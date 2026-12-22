@@ -20,12 +20,12 @@ workspace = true
 # shared by GPU and pure Apple Neural Engine text families. Never links MLX
 # or Core ML.
 [dependencies]
-chat-template = { path = "../chat-template" }
 ipc-protocol = { path = "../../contracts/ipc-protocol" }
 minijinja.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokenizers.workspace = true
+tracing.workspace = true
 
 [dev-dependencies]
 tempfile = "=3.27.0"

@@ -125,7 +125,7 @@ fn compile_failures(
     inventory: &KernelInventory,
     is_fresh_run: bool,
 ) -> Result<Vec<String>, String> {
-    let provisioned_sources = native_build_orchestration::provisioned_mlx_sources(repository_root)
+    let provisioned_sources = native_build::provisioned_mlx_sources(repository_root)
         .map_err(|provisioning_error| provisioning_error.to_string())?;
     let scratch_directory =
         std::env::temp_dir().join(format!("astro-metal-kernel-check-{}", std::process::id()));

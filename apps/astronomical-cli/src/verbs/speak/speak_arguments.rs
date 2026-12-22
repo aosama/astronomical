@@ -4,7 +4,7 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use speech_contract::{FASTEST_SPEED, SLOWEST_SPEED};
+use audio_contract::{FASTEST_SPEED, SLOWEST_SPEED};
 
 use crate::arguments::{UsageError, flag_value, parse_seed_flag, set_flag_once};
 

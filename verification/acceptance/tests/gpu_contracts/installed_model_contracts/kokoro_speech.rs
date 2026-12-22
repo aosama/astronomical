@@ -14,8 +14,8 @@
 
 use std::time::Instant;
 
+use audio_contract::SpeechRequest;
 use model_serving::{KokoroSpeechEngine, SpeechEngine};
-use speech_contract::SpeechRequest;
 use test_harness::test_run::TestRunContext;
 
 use super::speech_audio_checks::{

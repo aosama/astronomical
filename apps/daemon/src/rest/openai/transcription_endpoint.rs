@@ -1,6 +1,7 @@
 //! The speech-to-text endpoint, `POST /v1/audio/transcriptions`, in OpenAI's
 //! `multipart/form-data` request shape.
 
+use audio_contract::{TranscriptionFailure, TranscriptionResponseFormat};
 use axum::{
     Json,
     extract::State,
@@ -11,7 +12,6 @@ use rest_contract::{
     OpenAiErrorResponse, OpenAiTranscriptionRequestParts, OpenAiTranscriptionResponse,
     parse_openai_transcription_multipart,
 };
-use transcription_contract::{TranscriptionFailure, TranscriptionResponseFormat};
 
 use crate::application::ApplicationState;
 use crate::rest::request_rejections::{
