@@ -11,6 +11,7 @@ pub mod dflash_drafter;
 pub mod draft_policy;
 mod draft_policy_priors;
 pub mod drafter_discovery;
+pub mod edit_realignment;
 pub mod keyed_sampling;
 pub mod numeric_progression;
 pub mod shadow_automaton;
@@ -26,6 +27,8 @@ mod context_copy_tests;
 mod draft_policy_tests;
 #[cfg(test)]
 mod drafter_discovery_tests;
+#[cfg(test)]
+mod edit_realignment_tests;
 #[cfg(test)]
 mod keyed_sampling_tests;
 #[cfg(test)]

@@ -7,12 +7,14 @@
 //! - `ContextCopier`: stateless-slice copier (backward-compatible with
 //!   existing callers and tests).
 //! - `IndexedSuffixProposer`: O(1) incremental dual 3-gram + 6-gram index with
-//!   continuation cursor hint, optional consensus mode, digit-token polynomial
-//!   progression drafting, lazy cue-triggered JSON-escaped / unified-diff
-//!   shadow suffix automata, and `propose_after` chaining for MTP / DFlash2.
+//!   continuation cursor hint, post-edit realignment anchor, optional consensus
+//!   mode, digit-token polynomial progression drafting, lazy cue-triggered
+//!   JSON-escaped / unified-diff shadow suffix automata, and `propose_after`
+//!   chaining for MTP / DFlash2.
 
 use std::sync::Arc;
 
+use super::edit_realignment::{EditRealigner, MINIMUM_ANCHOR_MATCH_LENGTH};
 use super::numeric_progression::draft_numeric_progression;
 use super::shadow_automaton::{ShadowCoordinator, ShadowKind, ShadowTokenCodec};
 use super::suffix_index::{DEFAULT_MAXIMUM_MATCH_LENGTH, SuffixIndex, SuffixIndexConfig};
@@ -141,6 +143,7 @@ fn is_zero(kept_count: &usize) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SuffixProposalSource {
     RawSuffix,
+    RealignedSuffix,
     NumericProgression,
     JsonShadow,
     DiffShadow,
@@ -182,6 +185,7 @@ impl Default for IndexedSuffixProposerConfig {
 pub struct IndexedSuffixProposer {
     config: IndexedSuffixProposerConfig,
     suffix_index: SuffixIndex,
+    edit_realigner: EditRealigner,
     digit_zero_token_id: Option<u32>,
     shadow: Option<ShadowCoordinator>,
     consecutive_raw_misses: u32,
@@ -208,6 +212,7 @@ impl IndexedSuffixProposer {
         Self {
             config,
             suffix_index,
+            edit_realigner: EditRealigner::new(),
             digit_zero_token_id,
             shadow,
             consecutive_raw_misses: 0,
@@ -276,6 +281,10 @@ impl IndexedSuffixProposer {
                     shadow.observe(ShadowKind::UnifiedDiff, proposed_count, accepted_count);
                 }
             }
+            SuffixProposalSource::RealignedSuffix => {
+                self.edit_realigner
+                    .observe_outcome(proposed_count, accepted_count);
+            }
             SuffixProposalSource::RawSuffix | SuffixProposalSource::NumericProgression => {
                 if accepted_count > 0 {
                     self.consecutive_raw_misses = 0;
@@ -313,6 +322,8 @@ impl IndexedSuffixProposer {
             match_length: matched.match_length,
             source: SuffixProposalSource::RawSuffix,
         });
+        best_proposal =
+            self.apply_edit_realignment(best_proposal, speculative_tail, maximum_tokens);
 
         let numeric_candidate = self.try_numeric_progression(speculative_tail, maximum_tokens);
         if let Some(numeric_tokens) = numeric_candidate {
@@ -356,6 +367,50 @@ impl IndexedSuffixProposer {
             }
         }
         best_proposal
+    }
+
+    fn apply_edit_realignment(
+        &mut self,
+        raw_proposal: Option<SuffixProposal>,
+        speculative_tail: &[u32],
+        maximum_tokens: usize,
+    ) -> Option<SuffixProposal> {
+        let raw_match_length = raw_proposal
+            .as_ref()
+            .map_or(0, |proposal| proposal.match_length);
+        let current_query_end = self.suffix_index.len().saturating_sub(1);
+        if speculative_tail.is_empty()
+            && raw_match_length >= MINIMUM_ANCHOR_MATCH_LENGTH
+            && let Some((source_end, query_end)) = self.suffix_index.cursor_positions()
+            && query_end == current_query_end
+        {
+            self.edit_realigner
+                .record_anchor(source_end, query_end, raw_match_length);
+            return raw_proposal;
+        }
+        if raw_match_length >= MINIMUM_ANCHOR_MATCH_LENGTH {
+            return raw_proposal;
+        }
+        let Some(realigned) = self.edit_realigner.propose(
+            self.suffix_index.history(),
+            speculative_tail,
+            maximum_tokens,
+            self.config.maximum_match_length,
+        ) else {
+            return raw_proposal;
+        };
+        if realigned.effective_match_length <= raw_match_length {
+            return raw_proposal;
+        }
+        if speculative_tail.is_empty() && !self.suffix_index.is_empty() {
+            self.suffix_index
+                .sync_cursor(realigned.source_end_position, current_query_end);
+        }
+        Some(SuffixProposal {
+            tokens: realigned.continuation_tokens,
+            match_length: realigned.effective_match_length,
+            source: SuffixProposalSource::RealignedSuffix,
+        })
     }
 
     fn try_numeric_progression(
