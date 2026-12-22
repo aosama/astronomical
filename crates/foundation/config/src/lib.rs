@@ -12,6 +12,7 @@ mod config_error;
 mod config_field_renames;
 mod config_file;
 mod config_schema_for_this_build;
+mod config_transaction;
 mod configuration_generation;
 mod default_model;
 mod duplicate_key_json;

@@ -172,6 +172,107 @@ struct PipelineClassHeader {
     class_name: Option<String>,
 }
 
+/// Reads and deserializes `<model_directory>/<relative_path>` within
+/// `maximum_document_bytes`, requiring `is_reviewed(&document)` to hold.
+pub fn require_reviewed_json_document<Document: DeserializeOwned, Error: Clone>(
+    model_directory: &Path,
+    relative_path: &str,
+    maximum_document_bytes: u64,
+    is_reviewed: fn(&Document) -> bool,
+    invalid_error: Error,
+) -> Result<(), Error> {
+    let document: Document = bounded_artifact_file::read_json(
+        &model_directory.join(relative_path),
+        maximum_document_bytes,
+    )
+    .map_err(|_| invalid_error.clone())?;
+    is_reviewed(&document).then_some(()).ok_or(invalid_error)
+}
+
+/// Which of the five shared Diffusers pipeline JSON configurations failed
+/// verification.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DiffusionPipelineConfigurationFailure {
+    PipelineIndex,
+    Transformer,
+    TextEncoder,
+    Vae,
+    Scheduler,
+}
+
+/// Pure geometry predicates and scheduler profile for one Diffusers image
+/// pipeline directory (`model_index.json`, `transformer/config.json`,
+/// `text_encoder/config.json`, `vae/config.json`, and
+/// `scheduler/scheduler_config.json`).
+pub struct DiffusionPipelineGeometryChecks<
+    'profile,
+    PipelineIndex,
+    TransformerGeometry,
+    TextEncoderGeometry,
+    VaeGeometry,
+> {
+    pub maximum_json_bytes: u64,
+    pub is_reviewed_pipeline_index: fn(&PipelineIndex) -> bool,
+    pub is_reviewed_transformer: fn(&TransformerGeometry) -> bool,
+    pub is_reviewed_text_encoder: fn(&TextEncoderGeometry) -> bool,
+    pub is_reviewed_vae: fn(&VaeGeometry) -> bool,
+    pub scheduler_profile: &'profile FlowMatchSchedulerProfile,
+}
+
+/// Validates all five standard Diffusers component configurations in fixed
+/// diagnostic precedence order.
+pub fn verify_diffusion_pipeline_geometries<
+    PipelineIndex: DeserializeOwned,
+    TransformerGeometry: DeserializeOwned,
+    TextEncoderGeometry: DeserializeOwned,
+    VaeGeometry: DeserializeOwned,
+>(
+    model_directory: &Path,
+    geometry_checks: &DiffusionPipelineGeometryChecks<
+        '_,
+        PipelineIndex,
+        TransformerGeometry,
+        TextEncoderGeometry,
+        VaeGeometry,
+    >,
+) -> Result<(), DiffusionPipelineConfigurationFailure> {
+    require_reviewed_json_document(
+        model_directory,
+        "model_index.json",
+        geometry_checks.maximum_json_bytes,
+        geometry_checks.is_reviewed_pipeline_index,
+        DiffusionPipelineConfigurationFailure::PipelineIndex,
+    )?;
+    require_reviewed_json_document(
+        model_directory,
+        "transformer/config.json",
+        geometry_checks.maximum_json_bytes,
+        geometry_checks.is_reviewed_transformer,
+        DiffusionPipelineConfigurationFailure::Transformer,
+    )?;
+    require_reviewed_json_document(
+        model_directory,
+        "text_encoder/config.json",
+        geometry_checks.maximum_json_bytes,
+        geometry_checks.is_reviewed_text_encoder,
+        DiffusionPipelineConfigurationFailure::TextEncoder,
+    )?;
+    require_reviewed_json_document(
+        model_directory,
+        "vae/config.json",
+        geometry_checks.maximum_json_bytes,
+        geometry_checks.is_reviewed_vae,
+        DiffusionPipelineConfigurationFailure::Vae,
+    )?;
+    is_reviewed_flow_match_scheduler(
+        model_directory,
+        geometry_checks.maximum_json_bytes,
+        geometry_checks.scheduler_profile,
+    )
+    .then_some(())
+    .ok_or(DiffusionPipelineConfigurationFailure::Scheduler)
+}
+
 /// Peeks `_class_name` in `pipeline_index_bytes` before deserializing the family's
 /// full pipeline index document and evaluating `matches_reviewed_pipeline`.
 pub fn classifies_pipeline_index_with<Index: DeserializeOwned>(

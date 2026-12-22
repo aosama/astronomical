@@ -12,11 +12,7 @@ use serde_json::Value;
 use crate::anthropic_messages_request::{
     AnthropicConversationInputs, assemble_anthropic_messages_parts,
 };
-use crate::{
-    AnthropicInputMessage, AnthropicMessagesRequestParts, AnthropicMessagesValidationError,
-    AnthropicOutputConfiguration, AnthropicSystemPrompt, AnthropicThinkingConfiguration,
-    AnthropicToolChoice, AnthropicToolDefinition,
-};
+use crate::{AnthropicMessagesRequestParts, AnthropicMessagesValidationError};
 
 /// The smallest output budget the worker command accepts. A count never
 /// generates, so this exists only to satisfy command validation.
@@ -26,22 +22,8 @@ const COUNT_ONLY_OUTPUT_TOKENS: u32 = 1;
 /// Messages endpoint; `context_management` is absorbed for the same reason.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct AnthropicCountTokensRequest {
-    model: String,
-    messages: Vec<AnthropicInputMessage>,
-    #[serde(default)]
-    system: Option<AnthropicSystemPrompt>,
-    #[serde(default)]
-    tools: Vec<AnthropicToolDefinition>,
-    #[serde(default)]
-    tool_choice: Option<AnthropicToolChoice>,
-    #[serde(default)]
-    thinking: Option<AnthropicThinkingConfiguration>,
-    #[serde(default)]
-    output_config: Option<AnthropicOutputConfiguration>,
-    #[serde(default)]
-    context_management: Option<Value>,
-    #[serde(default)]
-    cache_control: Option<Value>,
+    #[serde(flatten)]
+    conversation: AnthropicConversationInputs,
     #[serde(flatten)]
     unknown_fields: BTreeMap<String, Value>,
 }
@@ -53,28 +35,9 @@ impl AnthropicCountTokensRequest {
     pub fn into_parts(
         self,
     ) -> Result<AnthropicMessagesRequestParts, AnthropicMessagesValidationError> {
-        if let Some((field_name, _)) = self.unknown_fields.first_key_value() {
-            return Err(AnthropicMessagesValidationError::UnknownField {
-                field_name: field_name.clone(),
-            });
-        }
-        if self.model.is_empty() {
-            return Err(AnthropicMessagesValidationError::EmptyModel);
-        }
-        if self.messages.is_empty() {
-            return Err(AnthropicMessagesValidationError::EmptyMessages);
-        }
+        self.conversation.validate_envelope(&self.unknown_fields)?;
         assemble_anthropic_messages_parts(
-            AnthropicConversationInputs {
-                model: self.model,
-                system: self.system,
-                messages: self.messages,
-                tools: self.tools,
-                tool_choice: self.tool_choice,
-                thinking: self.thinking,
-                output_config: self.output_config,
-                cache_control: self.cache_control,
-            },
+            self.conversation,
             COUNT_ONLY_OUTPUT_TOKENS,
             None,
             None,

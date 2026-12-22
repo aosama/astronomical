@@ -4,13 +4,8 @@ use std::path::Path;
 
 use crate::config_document::UserConfigFile;
 use crate::config_error::AstronomicalConfigError;
-use crate::config_file::{
-    parse_and_validate_v1, read_existing_config_file_bytes, validate_user_config_file,
-    write_adjacent_schema, write_config_file_bytes_atomically,
-};
-use crate::duplicate_key_json;
-use crate::legacy_config_migration::{
-    prepare_legacy_config_migration, preserve_legacy_config_backup,
+use crate::config_transaction::{
+    UserConfigTransaction, commit_user_config_transaction, prepare_user_config_transaction,
 };
 
 /// Built-in chat model used when the client sends no model and the user has
@@ -62,10 +57,7 @@ fn validate_default_model_id(model_id: &str) -> Result<(), AstronomicalConfigErr
 }
 
 /// Exact before/after bytes for one atomic default-model configuration mutation.
-pub struct DefaultModelConfigUpdate {
-    pub prior_config_bytes: Option<Vec<u8>>,
-    pub candidate_config_bytes: Vec<u8>,
-}
+pub type DefaultModelConfigUpdate = UserConfigTransaction;
 
 /// Builds a validated byte transaction without mutating the source of truth.
 pub fn prepare_default_model_update(
@@ -75,37 +67,13 @@ pub fn prepare_default_model_update(
     if let Some(default_model) = default_model {
         validate_default_model_id(default_model)?;
     }
-
-    let config_file_path = state_directory.as_ref().join("config.json");
-    let prior_config_bytes = read_existing_config_file_bytes(&config_file_path)?;
-    let mut candidate_user_config_file = match prior_config_bytes.as_deref() {
-        Some(config_file_bytes) => {
-            let config_json = duplicate_key_json::parse_json_rejecting_duplicates(
-                &config_file_path,
-                config_file_bytes,
-            )?;
-            if config_json.get("schema_version").is_none() {
-                prepare_legacy_config_migration(&config_file_path, config_json)?
-            } else {
-                parse_and_validate_v1(&config_file_path, config_json)?
-            }
-        }
-        None => UserConfigFile::minimal(),
-    };
-    candidate_user_config_file.runtime.default_model = default_model.map(str::to_owned);
-    validate_user_config_file(&candidate_user_config_file)?;
-
-    let candidate_config_bytes =
-        serde_json::to_vec_pretty(&candidate_user_config_file).map_err(|source| {
-            AstronomicalConfigError::SerializeConfigFile {
-                config_file_path: config_file_path.clone(),
-                source,
-            }
-        })?;
-    Ok(DefaultModelConfigUpdate {
-        prior_config_bytes,
-        candidate_config_bytes,
-    })
+    let owned_default_model = default_model.map(str::to_owned);
+    prepare_user_config_transaction(
+        state_directory.as_ref(),
+        move |user_config: &mut UserConfigFile| {
+            user_config.runtime.default_model = owned_default_model;
+        },
+    )
 }
 
 /// Commits a prepared update only while the document it was based on still owns the file.
@@ -113,22 +81,7 @@ pub fn commit_default_model_update(
     state_directory: impl AsRef<Path>,
     config_update: &DefaultModelConfigUpdate,
 ) -> Result<(), AstronomicalConfigError> {
-    let config_file_path = state_directory.as_ref().join("config.json");
-    if read_existing_config_file_bytes(&config_file_path)? != config_update.prior_config_bytes {
-        return Err(AstronomicalConfigError::ConfigChangedDuringUpdate);
-    }
-    if let Some(prior_config_bytes) = config_update.prior_config_bytes.as_deref() {
-        let prior_config_json = duplicate_key_json::parse_json_rejecting_duplicates(
-            &config_file_path,
-            prior_config_bytes,
-        )?;
-        if prior_config_json.get("schema_version").is_none() {
-            preserve_legacy_config_backup(&config_file_path, prior_config_bytes)?;
-        }
-    }
-    // The schema precedes the document so every committed config remains locally inspectable.
-    write_adjacent_schema(&config_file_path)?;
-    write_config_file_bytes_atomically(&config_file_path, &config_update.candidate_config_bytes)
+    commit_user_config_transaction(state_directory.as_ref(), config_update)
 }
 
 /// Persists the default model id (or clears it) and returns its exact byte transaction.

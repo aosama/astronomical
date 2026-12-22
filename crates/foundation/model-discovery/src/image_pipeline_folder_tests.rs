@@ -224,3 +224,69 @@ fn should_verify_bounded_sidecars_and_indexed_safetensors_components() {
         Err(IndexedSafetensorsMeasurementError::InvalidWeightIndex)
     );
 }
+
+#[derive(Deserialize)]
+struct SampleComponentTag {
+    tag: String,
+}
+
+fn has_expected_tag(document: &SampleComponentTag) -> bool {
+    document.tag == "reviewed"
+}
+
+#[test]
+fn should_verify_all_five_diffusion_pipeline_geometries_in_precedence_order() {
+    let model_directory = tempfile::tempdir().unwrap();
+    let checks = DiffusionPipelineGeometryChecks {
+        maximum_json_bytes: 4 * 1024 * 1024,
+        is_reviewed_pipeline_index: has_expected_tag,
+        is_reviewed_transformer: has_expected_tag,
+        is_reviewed_text_encoder: has_expected_tag,
+        is_reviewed_vae: has_expected_tag,
+        scheduler_profile: &SHIPPED_PROFILE,
+    };
+
+    assert_eq!(
+        verify_diffusion_pipeline_geometries(model_directory.path(), &checks),
+        Err(DiffusionPipelineConfigurationFailure::PipelineIndex)
+    );
+
+    for component_folder in ["transformer", "text_encoder", "vae"] {
+        fs::create_dir_all(model_directory.path().join(component_folder)).unwrap();
+    }
+    fs::write(
+        model_directory.path().join("model_index.json"),
+        r#"{"tag":"reviewed"}"#,
+    )
+    .unwrap();
+    fs::write(
+        model_directory.path().join("transformer/config.json"),
+        r#"{"tag":"reviewed"}"#,
+    )
+    .unwrap();
+    fs::write(
+        model_directory.path().join("text_encoder/config.json"),
+        r#"{"tag":"reviewed"}"#,
+    )
+    .unwrap();
+    fs::write(
+        model_directory.path().join("vae/config.json"),
+        r#"{"tag":"wrong"}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        verify_diffusion_pipeline_geometries(model_directory.path(), &checks),
+        Err(DiffusionPipelineConfigurationFailure::Vae)
+    );
+
+    fs::write(
+        model_directory.path().join("vae/config.json"),
+        r#"{"tag":"reviewed"}"#,
+    )
+    .unwrap();
+    write_scheduler(model_directory.path(), 0.9);
+    assert_eq!(
+        verify_diffusion_pipeline_geometries(model_directory.path(), &checks),
+        Ok(())
+    );
+}

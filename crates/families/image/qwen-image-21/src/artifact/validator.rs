@@ -10,7 +10,10 @@ use artifact_validation::{RawSafetensorsInventory, ValidatedRequiredFile, Valida
 use image_generation::image_artifact_files::{
     open_image_weights_with_inventory, read_named_image_document,
 };
-use model_primitives::performance_attribution::{PerformanceAttribution, PerformanceOperation};
+use image_generation::image_validated_artifact::{
+    ValidatedDiffusionArtifactInputs, measure_image_artifact_validation,
+};
+use model_primitives::performance_attribution::PerformanceAttribution;
 
 use super::component_validation::{
     open_document_files, open_processor_sidecars, parse_component_configs,
@@ -52,39 +55,38 @@ impl QwenImage21ArtifactValidator {
         provenance: QwenImage21ArtifactProvenance,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<ValidatedQwenImage21Artifact, QwenImage21ArtifactError> {
-        let model_directory = model_directory.as_ref();
-        performance_attribution.measure_operation(PerformanceOperation::ArtifactValidation, |_| {
-            self.validate_inner(model_directory, provenance)
-        })
+        measure_image_artifact_validation(
+            model_directory.as_ref(),
+            provenance,
+            performance_attribution,
+            QwenImage21ArtifactError::ModelDirectoryUnavailable,
+            validate_qwen_image_21_artifact,
+        )
     }
+}
 
-    fn validate_inner(
-        self,
-        model_directory: &Path,
-        provenance: QwenImage21ArtifactProvenance,
-    ) -> Result<ValidatedQwenImage21Artifact, QwenImage21ArtifactError> {
-        if !model_directory.is_dir() {
-            return Err(QwenImage21ArtifactError::ModelDirectoryUnavailable);
-        }
-        validate_provenance(&provenance)?;
+fn validate_qwen_image_21_artifact(
+    model_directory: &Path,
+    provenance: QwenImage21ArtifactProvenance,
+) -> Result<ValidatedQwenImage21Artifact, QwenImage21ArtifactError> {
+    validate_provenance(&provenance)?;
 
-        let document_files = open_document_files(model_directory)?;
-        let configs = parse_component_configs(&document_files)?;
-        let processor_sidecars = open_processor_sidecars(model_directory)?;
+    let document_files = open_document_files(model_directory)?;
+    let configs = parse_component_configs(&document_files)?;
+    let processor_sidecars = open_processor_sidecars(model_directory)?;
 
-        let (text_encoder, text_encoder_inventory) = validate_text_encoder_component(
-            model_directory,
-            &document_files,
-            &configs.text_encoder,
-        )?;
-        let (transformer, transformer_inventory) =
-            validate_transformer_component(model_directory, &document_files, &configs.transformer)?;
-        let (vae, vae_inventory) =
-            validate_vae_component(model_directory, &document_files, &configs.vae)?;
+    let (text_encoder, text_encoder_inventory) =
+        validate_text_encoder_component(model_directory, &document_files, &configs.text_encoder)?;
+    let (transformer, transformer_inventory) =
+        validate_transformer_component(model_directory, &document_files, &configs.transformer)?;
+    let (vae, vae_inventory) =
+        validate_vae_component(model_directory, &document_files, &configs.vae)?;
 
-        Ok(ValidatedQwenImage21Artifact {
+    Ok(ValidatedQwenImage21Artifact::assemble(
+        ValidatedDiffusionArtifactInputs {
             revision: provenance.revision().to_owned(),
             license: QwenImage21License,
+            extra_metadata: (),
             pipeline_config: configs.pipeline,
             scheduler_config: configs.scheduler,
             text_encoder_config: configs.text_encoder,
@@ -94,12 +96,12 @@ impl QwenImage21ArtifactValidator {
             vae_config: configs.vae,
             vae_inventory,
             document_files,
-            processor_sidecars,
-            text_encoder,
-            transformer,
-            vae,
-        })
-    }
+            sidecar_files: processor_sidecars,
+            text_encoder_weights: text_encoder,
+            transformer_weights: transformer,
+            vae_weights: vae,
+        },
+    ))
 }
 
 #[derive(Debug, Deserialize)]
