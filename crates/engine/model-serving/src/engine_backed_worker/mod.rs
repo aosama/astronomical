@@ -62,38 +62,24 @@ pub(crate) struct LoadedModel<Processor, Engine> {
     pub(crate) engine: Engine,
 }
 
-mod agx_residency_keep_alive;
-mod construction;
-mod coresident_audio_helpers;
-mod decision_training;
-mod decisions;
-mod embeddings;
-mod fatal;
-mod forward_pass_memory;
-mod generation_advance;
-mod generation_advance_prefill;
-mod generation_start;
-mod idle_command;
-mod image_generation;
-mod load_announcement;
-mod memory_ledger_snapshot;
-mod memory_limit;
-mod model_swap;
-mod neural_engine_preparation_relay;
-mod output;
-mod protocol;
-mod single_shot_request;
-mod speech;
-mod speech_model_swap;
-mod stepped_request;
-mod support;
-mod token_count;
-mod trained_tensors_handover_writing;
-mod transcription;
-mod worker_engines;
+mod engines;
+mod generation;
+mod requests;
+mod runtime;
 
-pub use support::{ModelFactory, ModelFactoryRuntime, WorkerRuntimeError};
-pub use worker_engines::{DirectEngines, FactoryEngines, WorkerEngines};
+use engines::{
+    coresident_audio_helpers, load_announcement, model_swap, speech_model_swap, worker_engines,
+};
+use generation::{generation_advance_prefill, generation_start, output};
+use requests::{speech, trained_tensors_handover_writing, transcription};
+use runtime::{
+    agx_residency_keep_alive, fatal, forward_pass_memory, memory_ledger_snapshot, support,
+};
+
+pub use engines::worker_engines::{
+    DirectEngines, FactoryEngines, ModelFactory, ModelFactoryRuntime, WorkerEngines,
+};
+pub use runtime::support::WorkerRuntimeError;
 
 #[cfg(test)]
 mod tests;
