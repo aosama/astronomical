@@ -1,4 +1,4 @@
-// Helpers of the tiled sorted-expert 2-bit, 4-bit, 6-bit and 8-bit matmuls
+// Helpers of the tiled sorted-expert 2-bit, 4-bit, 5-bit, 6-bit, and 8-bit matmuls
 // (the gate/up kernel with its SwiGLU epilogue, including mixed 4/8 and 8/4
 // gate/up pairs, and the plain kernel the down projection takes). They follow
 // astro_primitive_sorted_expert_matmul.h, whose fragments and matrix-unit
@@ -136,6 +136,49 @@ struct HeldHalfGroup<4> {
 
   inline void dequantize_into(bfloat scale, bfloat bias, threadgroup bfloat* out) const thread {
     dequantize_held_bytes(packed_bytes, scale, bias, out);
+  }
+};
+
+// 5 bits: 20 bytes (four 5-byte packs of 8 weights each). A half group starts
+// 20 bytes into its 40-byte group, so every fetch is five 4-byte aligned loads.
+template <>
+struct HeldHalfGroup<5> {
+  vec<uchar, 4> packed_words[5];
+
+  inline void fetch(const device uchar* half_group) thread {
+    _Pragma("clang loop unroll(full)")
+    for (short word = 0; word < 5; word++) {
+      packed_words[word] = *(const device vec<uchar, 4>*)(half_group + 4 * word);
+    }
+  }
+
+  inline uchar byte_at(short byte_index) const thread {
+    return packed_words[byte_index >> 2][byte_index & 3];
+  }
+
+  // MLX's 5-bit `dequantize` (`quantized_nax.h`), value for value:
+  // `(q * s + b)` in float, then bf16.
+  inline void dequantize_into(bfloat scale, bfloat bias, threadgroup bfloat* out) const thread {
+    const float s = float(scale), b = float(bias);
+    _Pragma("clang loop unroll(full)")
+    for (short pack = 0; pack < 4; pack++) {
+      const short first_byte = 5 * pack;
+      const uchar w0 = byte_at(first_byte);
+      const uchar w1 = byte_at(first_byte + 1);
+      const uchar w2 = byte_at(first_byte + 2);
+      const uchar w3 = byte_at(first_byte + 3);
+      const uchar w4 = byte_at(first_byte + 4);
+      vec<bfloat, 8> weights;
+      weights[0] = bfloat((w0 & 0x1fu) * s + b);
+      weights[1] = bfloat((((w0 & 0xe0u) >> 5) + ((w1 & 0x03u) << 3)) * s + b);
+      weights[2] = bfloat(((w1 & 0x7cu) >> 2) * s + b);
+      weights[3] = bfloat((((w1 & 0x80u) >> 7) + ((w2 & 0x0fu) << 1)) * s + b);
+      weights[4] = bfloat((((w2 & 0xf0u) >> 4) + ((w3 & 0x01u) << 4)) * s + b);
+      weights[5] = bfloat(((w3 & 0x3eu) >> 1) * s + b);
+      weights[6] = bfloat((((w3 & 0xc0u) >> 6) + ((w4 & 0x07u) << 2)) * s + b);
+      weights[7] = bfloat(((w4 & 0xf8u) >> 3) * s + b);
+      *(threadgroup vec<bfloat, 8>*)(out + 8 * pack) = weights;
+    }
   }
 };
 

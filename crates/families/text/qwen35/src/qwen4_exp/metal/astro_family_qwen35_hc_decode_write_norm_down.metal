@@ -36,17 +36,20 @@
 // @define EPSILON
 // @compile-with T=bfloat16_t BITS_D=8 BITS_I=8 GS_D=64 GS_I=64 K=8192 H=2048 R=256 HC=4 INJ=1 INJ_ROW_OFFSET=256 RPS=1 EPSILON=1.000000000e-06f
 // @compile-with T=bfloat16_t BITS_D=8 BITS_I=8 GS_D=64 GS_I=64 K=8192 H=2048 R=256 HC=4 INJ=1 INJ_ROW_OFFSET=256 RPS=2 EPSILON=1.000000000e-06f
+// @compile-with T=bfloat16_t BITS_D=8 BITS_I=8 GS_D=64 GS_I=64 K=8192 H=2048 R=256 HC=4 INJ=1 INJ_ROW_OFFSET=256 RPS=4 EPSILON=1.000000000e-06f
 // @compile-with T=bfloat16_t BITS_D=8 BITS_I=8 GS_D=64 GS_I=64 K=8192 H=2048 R=256 HC=4 INJ=0 INJ_ROW_OFFSET=0 RPS=1 EPSILON=1.000000000e-06f
 // @contract direct_mlx::fused_lane_mixing
 // @probe none, the model compares it with the composed steps when it loads (enable_fused_lane_mixing)
 
-    const uint gy = threadgroup_position_in_grid.y;
-    const uint row = threadgroup_position_in_grid.z;
+    // Dispatch `row` on the faster-varying `grid.y` axis and `(s, g)` on `grid.z`
+    // so all verify rows sharing one 64 KB `down_w` tile execute together and hit L2.
+    const uint row = threadgroup_position_in_grid.y;
+    const uint gz = threadgroup_position_in_grid.z;
     const uint t = thread_index_in_threadgroup;
     const uint sg = simdgroup_index_in_threadgroup;
     const uint lane = thread_index_in_simdgroup;
-    const uint s = gy & 3u;
-    const uint g = gy >> 2u;
+    const uint s = gz & 3u;
+    const uint g = gz >> 2u;
     constexpr int PER = (H + 255) / 256;
     constexpr int KS = 4;
     constexpr int PR = R + HC;
@@ -58,6 +61,7 @@
     const size_t base = size_t(row) * size_t(K) + size_t(s) * size_t(H);
     const device float* wp = norm_scale + size_t(s) * size_t(H);
     float wv[PER];
+    _Pragma("clang loop unroll(full)")
     for (int i = 0; i < PER; ++i) {
         const int k = int(t) + i * 256;
         wv[i] = (k < H) ? wp[k] : 0.0f;
@@ -65,6 +69,7 @@
     const device T* bq = branch + size_t(row) * size_t(H);
     const T g_s = gate[size_t(row) * size_t(HC) + size_t(s)];
     float ss = 0.0f;
+    _Pragma("clang loop unroll(full)")
     for (int i = 0; i < PER; ++i) {
         const int k = int(t) + i * 256;
         v[i] = 0.0f;
@@ -84,10 +89,12 @@
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     float tot = 0.0f;
+    _Pragma("clang loop unroll(full)")
     for (int i = 0; i < 8; ++i) {
         tot += npart[i];
     }
     const float inv = metal::rsqrt(tot / float(H) + float(EPSILON));
+    _Pragma("clang loop unroll(full)")
     for (int i = 0; i < PER; ++i) {
         const int k = int(t) + i * 256;
         if (k < H) {

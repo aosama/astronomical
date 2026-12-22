@@ -32,6 +32,9 @@
 // @compile-with T=bfloat16_t BITS_U=8 GS_U=64 K=8192 R=256 HC=4 H=2048 INJ=1 NO=32 TGS=320 RM=1
 // @compile-with T=bfloat16_t BITS_U=8 GS_U=64 K=8192 R=256 HC=4 H=2048 INJ=1 NO=32 TGS=320 RM=3
 // @compile-with T=bfloat16_t BITS_U=8 GS_U=64 K=8192 R=256 HC=4 H=2048 INJ=1 NO=32 TGS=320 RM=4
+// @compile-with T=bfloat16_t BITS_U=8 GS_U=64 K=8192 R=256 HC=4 H=2048 INJ=1 NO=32 TGS=320 RM=6
+// @compile-with T=bfloat16_t BITS_U=8 GS_U=64 K=8192 R=256 HC=4 H=2048 INJ=1 NO=32 TGS=320 RM=8
+// @compile-with T=bfloat16_t BITS_U=8 GS_U=64 K=8192 R=256 HC=4 H=2048 INJ=1 NO=128 TGS=320 RM=8
 // @compile-with T=bfloat16_t BITS_U=8 GS_U=64 K=8192 R=256 HC=4 H=2048 INJ=0 NO=32 TGS=320 RM=1
 // @compile-with T=bfloat16_t BITS_U=4 GS_U=64 K=10240 R=256 HC=4 H=2560 INJ=1 NO=32 TGS=320 RM=3
 // @contract direct_mlx::fused_lane_mixing
@@ -44,12 +47,17 @@
     constexpr int CH = 2 * PF;
     constexpr int CPG = GS_U / CH;
     constexpr int NC = R / CH;
-    constexpr int NCP = NC + 1;
+    constexpr bool SIMD_REDUCE_CHUNKS = (NC <= 32) && ((NC & (NC - 1)) == 0);
+    constexpr int NCP = SIMD_REDUCE_CHUNKS ? 1 : (NC + 1);
     constexpr int HB = NO / HC;
     constexpr int JS = TGS / NC;
     constexpr int KS = 4;
     constexpr int PR = R + HC;
     threadgroup T acts[RM * R];
+    // When `NC` divides 32 (every supported 4/5/6/8-bit Qwen4/Flash-Next config),
+    // all `NC` chunks for output `j` reside in one simdgroup, so reducing in
+    // registers shrinks `q` from 16.9 KB (`RM=4, NO=32, NC=32`) to 512 bytes
+    // (2.5 KB total TG SRAM -> full Apple Silicon occupancy).
     threadgroup float q[RM * NO * NCP];
     const uint t = thread_index_in_threadgroup;
     const int r0 = int(threadgroup_position_in_grid.z) * RM;
@@ -58,6 +66,7 @@
     const int h = h0 + int(t >> 2u);
     const int n = s * H + h;
     const bool inj_thread = (INJ != 0) && (threadgroup_position_in_grid.y == 0) && (int(t) < HC);
+    _Pragma("clang loop unroll(full)")
     for (int m = 0; m < RM; ++m) {
         const device float* pp = parts + size_t(r0 + m) * size_t(KS) * size_t(PR);
         threadgroup T* acts_row = acts + m * R;
@@ -88,8 +97,27 @@
             astro_hc_qdot_multi_tg<T, RM, CH, BITS_U, R>(
                 w + size_t(e * BP / PF), acts_chunk, sc, bi, dot
             );
-            for (int m = 0; m < RM; ++m) {
-                q[(m * NO + j) * NCP + c] = dot[m];
+            if constexpr (SIMD_REDUCE_CHUNKS) {
+                _Pragma("clang loop unroll(full)")
+                for (int m = 0; m < RM; ++m) {
+                    float reduced = dot[m];
+                    if constexpr (NC == 32) {
+                        reduced = simd_sum(reduced);
+                    } else {
+                        _Pragma("clang loop unroll(full)")
+                        for (ushort delta = ushort(NC >> 1); delta >= 1u; delta >>= 1u) {
+                            reduced += simd_shuffle_down(reduced, delta);
+                        }
+                    }
+                    if (c == 0) {
+                        q[m * NO + j] = reduced;
+                    }
+                }
+            } else {
+                _Pragma("clang loop unroll(full)")
+                for (int m = 0; m < RM; ++m) {
+                    q[(m * NO + j) * NCP + c] = dot[m];
+                }
             }
         }
     }
@@ -97,12 +125,17 @@
     if (int(t) >= NO) {
         return;
     }
+    _Pragma("clang loop unroll(full)")
     for (int m = 0; m < RM; ++m) {
         const float xnv = float(xn[size_t(r0 + m) * size_t(K) + size_t(n)]);
-        const threadgroup float* qp = q + (m * NO + s * HB + int(t >> 2u)) * NCP;
         float acc = 0.0f;
-        for (int c = 0; c < NC; ++c) {
-            acc += qp[c];
+        if constexpr (SIMD_REDUCE_CHUNKS) {
+            acc = q[m * NO + s * HB + int(t >> 2u)];
+        } else {
+            const threadgroup float* qp = q + (m * NO + s * HB + int(t >> 2u)) * NCP;
+            for (int c = 0; c < NC; ++c) {
+                acc += qp[c];
+            }
         }
         const float gate = 1.0f / (1.0f + metal::exp(-acc));
         float v = gate * xnv;

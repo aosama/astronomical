@@ -34,6 +34,7 @@ template <typename T, int BITS, int VPT>
 inline float astro_qmv_load_vector(const device T* x, thread float* x_thread) {
     float sum = 0.0f;
     if constexpr (BITS == 3) {
+        _Pragma("clang loop unroll(full)")
         for (int i = 0; i < VPT; i += 8) {
             sum += float(x[i]) + float(x[i + 1]) + float(x[i + 2]) + float(x[i + 3]) +
                 float(x[i + 4]) + float(x[i + 5]) + float(x[i + 6]) + float(x[i + 7]);
@@ -47,38 +48,68 @@ inline float astro_qmv_load_vector(const device T* x, thread float* x_thread) {
             x_thread[i + 7] = float(x[i + 7]) / 32.0f;
         }
     } else if constexpr (BITS == 4) {
+        // `x` is 8-byte aligned (`K % 4 == 0`, `YW % 4 == 0`, `VPT % 4 == 0`), so
+        // 64-bit `vec<T, 4>` loads cut activation load instructions 4x with identical FP32 bits.
+        _Pragma("clang loop unroll(full)")
         for (int i = 0; i < VPT; i += 4) {
-            sum += float(x[i]) + float(x[i + 1]) + float(x[i + 2]) + float(x[i + 3]);
-            x_thread[i] = float(x[i]);
-            x_thread[i + 1] = float(x[i + 1]) / 16.0f;
-            x_thread[i + 2] = float(x[i + 2]) / 256.0f;
-            x_thread[i + 3] = float(x[i + 3]) / 4096.0f;
+            const vec<T, 4> xv = *(const device vec<T, 4>*)(x + i);
+            const float x0 = float(xv[0]);
+            const float x1 = float(xv[1]);
+            const float x2 = float(xv[2]);
+            const float x3 = float(xv[3]);
+            sum += x0 + x1 + x2 + x3;
+            x_thread[i] = x0;
+            x_thread[i + 1] = x1 / 16.0f;
+            x_thread[i + 2] = x2 / 256.0f;
+            x_thread[i + 3] = x3 / 4096.0f;
         }
     } else if constexpr (BITS == 5) {
+        // Direct 5-bit UBFX unpacking in `astro_qdot_fixed<5, 16>` multiplies
+        // unscaled activations by exact 5-bit integer codes (`0..31`), saving
+        // 7 divisions per pack here and 24 FP32 ops per row in the dot product.
+        _Pragma("clang loop unroll(full)")
         for (int i = 0; i < VPT; i += 8) {
-            sum += float(x[i]) + float(x[i + 1]) + float(x[i + 2]) + float(x[i + 3]) +
-                float(x[i + 4]) + float(x[i + 5]) + float(x[i + 6]) + float(x[i + 7]);
-            x_thread[i] = float(x[i]);
-            x_thread[i + 1] = float(x[i + 1]) / 32.0f;
-            x_thread[i + 2] = float(x[i + 2]) / 4.0f;
-            x_thread[i + 3] = float(x[i + 3]) / 128.0f;
-            x_thread[i + 4] = float(x[i + 4]) / 16.0f;
-            x_thread[i + 5] = float(x[i + 5]) / 2.0f;
-            x_thread[i + 6] = float(x[i + 6]) / 64.0f;
-            x_thread[i + 7] = float(x[i + 7]) / 8.0f;
+            const vec<T, 4> xa = *(const device vec<T, 4>*)(x + i);
+            const vec<T, 4> xb = *(const device vec<T, 4>*)(x + i + 4);
+            const float x0 = float(xa[0]), x1 = float(xa[1]), x2 = float(xa[2]), x3 = float(xa[3]);
+            const float x4 = float(xb[0]), x5 = float(xb[1]), x6 = float(xb[2]), x7 = float(xb[3]);
+            sum += x0 + x1 + x2 + x3 + x4 + x5 + x6 + x7;
+            x_thread[i] = x0;
+            x_thread[i + 1] = x1;
+            x_thread[i + 2] = x2;
+            x_thread[i + 3] = x3;
+            x_thread[i + 4] = x4;
+            x_thread[i + 5] = x5;
+            x_thread[i + 6] = x6;
+            x_thread[i + 7] = x7;
         }
     } else if constexpr (BITS == 6) {
+        _Pragma("clang loop unroll(full)")
         for (int i = 0; i < VPT; i += 4) {
-            sum += float(x[i]) + float(x[i + 1]) + float(x[i + 2]) + float(x[i + 3]);
-            x_thread[i] = float(x[i]);
-            x_thread[i + 1] = float(x[i + 1]) / 64.0f;
-            x_thread[i + 2] = float(x[i + 2]) / 16.0f;
-            x_thread[i + 3] = float(x[i + 3]) / 4.0f;
+            const vec<T, 4> xv = *(const device vec<T, 4>*)(x + i);
+            const float x0 = float(xv[0]);
+            const float x1 = float(xv[1]);
+            const float x2 = float(xv[2]);
+            const float x3 = float(xv[3]);
+            sum += x0 + x1 + x2 + x3;
+            x_thread[i] = x0;
+            x_thread[i + 1] = x1 / 64.0f;
+            x_thread[i + 2] = x2 / 16.0f;
+            x_thread[i + 3] = x3 / 4.0f;
         }
     } else if constexpr (BITS == 8) {
-        for (int i = 0; i < VPT; i++) {
-            sum += float(x[i]);
-            x_thread[i] = float(x[i]);
+        _Pragma("clang loop unroll(full)")
+        for (int i = 0; i < VPT; i += 4) {
+            const vec<T, 4> xv = *(const device vec<T, 4>*)(x + i);
+            const float x0 = float(xv[0]);
+            const float x1 = float(xv[1]);
+            const float x2 = float(xv[2]);
+            const float x3 = float(xv[3]);
+            sum += x0 + x1 + x2 + x3;
+            x_thread[i] = x0;
+            x_thread[i + 1] = x1;
+            x_thread[i + 2] = x2;
+            x_thread[i + 3] = x3;
         }
     }
     return sum;
@@ -139,6 +170,134 @@ inline float astro_qmv_load_vector_safe(const device T* x, thread float* x_threa
         x_thread[i] = 0.0f;
     }
     return sum;
+}
+
+// Compile-time COUNT dot product for the main K-loop: full unrolling keeps
+// `x_thread` in scalar GPRs (zero stack `alloca` spills in AIR IR), and wider
+// aligned loads cut 4-bit (32-bit), 5-bit (16-bit), and 8-bit (`uchar4`)
+// device-load instructions while preserving exact MLX FP32 accumulation order.
+template <int BITS, int COUNT>
+inline float astro_qdot_fixed(
+    const device uint8_t* w,
+    const thread float* x_thread,
+    float scale,
+    float bias,
+    float sum
+) {
+    float accum = 0.0f;
+    if constexpr (BITS == 3) {
+        _Pragma("clang loop unroll(full)")
+        for (int i = 0; i < (COUNT / 8); i++) {
+            const thread float* xt = x_thread + 8 * i;
+            const device uint8_t* wt = w + 3 * i;
+            const uint b0 = wt[0];
+            const uint b1 = wt[1];
+            const uint b2 = wt[2];
+            accum += (b0 & 0x07u) * xt[0];
+            accum += (b0 & 0x38u) * xt[1];
+            accum += (b0 & 0xc0u) * xt[2];
+            accum += (b1 & 0x01u) * (xt[2] * 256.0f);
+            accum += (b1 & 0x0eu) * xt[3];
+            accum += (b1 & 0x70u) * xt[4];
+            accum += (b1 & 0x80u) * xt[5];
+            accum += (b2 & 0x03u) * (xt[5] * 256.0f);
+            accum += (b2 & 0x1cu) * xt[6];
+            accum += (b2 & 0xe0u) * xt[7];
+        }
+    } else if constexpr (BITS == 4) {
+        const device uint32_t* w32 = (const device uint32_t*)w;
+        _Pragma("clang loop unroll(full)")
+        for (int i = 0; i < (COUNT / 8); i++) {
+            const uint32_t packed = w32[i];
+            const uint16_t lo = uint16_t(packed & 0xFFFFu);
+            const uint16_t hi = uint16_t(packed >> 16);
+            accum +=
+                (x_thread[8 * i] * (lo & 0x000f) +
+                 x_thread[8 * i + 1] * (lo & 0x00f0) +
+                 x_thread[8 * i + 2] * (lo & 0x0f00) +
+                 x_thread[8 * i + 3] * (lo & 0xf000));
+            accum +=
+                (x_thread[8 * i + 4] * (hi & 0x000f) +
+                 x_thread[8 * i + 5] * (hi & 0x00f0) +
+                 x_thread[8 * i + 6] * (hi & 0x0f00) +
+                 x_thread[8 * i + 7] * (hi & 0xf000));
+        }
+    } else if constexpr (BITS == 5) {
+        if constexpr (COUNT == 16) {
+            // `PPT == 2` places every lane at `10 * simd_lid` bytes (2-byte aligned),
+            // so 5 coalesced 16-bit loads + direct 5-bit UBFX unpacking cut both
+            // loads (10 -> 5) and FP32 dot ops (56 -> 32 per row, -43% ALU).
+            const device uint16_t* w16 = (const device uint16_t*)w;
+            const uint p0 = w16[0];
+            const uint p1 = w16[1];
+            const uint p2 = w16[2];
+            const uint p3 = w16[3];
+            const uint p4 = w16[4];
+            accum = metal::fma(float(p0 & 0x1fu), x_thread[0], accum);
+            accum = metal::fma(float((p0 >> 5) & 0x1fu), x_thread[1], accum);
+            accum = metal::fma(float((p0 >> 10) & 0x1fu), x_thread[2], accum);
+            accum = metal::fma(float(((p0 >> 15) | (p1 << 1)) & 0x1fu), x_thread[3], accum);
+            accum = metal::fma(float((p1 >> 4) & 0x1fu), x_thread[4], accum);
+            accum = metal::fma(float((p1 >> 9) & 0x1fu), x_thread[5], accum);
+            accum = metal::fma(float(((p1 >> 14) | (p2 << 2)) & 0x1fu), x_thread[6], accum);
+            accum = metal::fma(float((p2 >> 3) & 0x1fu), x_thread[7], accum);
+            accum = metal::fma(float((p2 >> 8) & 0x1fu), x_thread[8], accum);
+            accum = metal::fma(float(((p2 >> 13) | (p3 << 3)) & 0x1fu), x_thread[9], accum);
+            accum = metal::fma(float((p3 >> 2) & 0x1fu), x_thread[10], accum);
+            accum = metal::fma(float((p3 >> 7) & 0x1fu), x_thread[11], accum);
+            accum = metal::fma(float(((p3 >> 12) | (p4 << 4)) & 0x1fu), x_thread[12], accum);
+            accum = metal::fma(float((p4 >> 1) & 0x1fu), x_thread[13], accum);
+            accum = metal::fma(float((p4 >> 6) & 0x1fu), x_thread[14], accum);
+            accum = metal::fma(float((p4 >> 11) & 0x1fu), x_thread[15], accum);
+        } else {
+            _Pragma("clang loop unroll(full)")
+            for (int i = 0; i < (COUNT / 8); i++) {
+                const thread float* xt = x_thread + 8 * i;
+                const device uint8_t* wt = w + 5 * i;
+                const uint b0 = wt[0];
+                const uint b1 = wt[1];
+                const uint b2 = wt[2];
+                const uint b3 = wt[3];
+                const uint b4 = wt[4];
+                accum = metal::fma(float(b0 & 0x1fu), xt[0], accum);
+                accum = metal::fma(float((b0 >> 5) | ((b1 & 0x03u) << 3)), xt[1], accum);
+                accum = metal::fma(float((b1 >> 2) & 0x1fu), xt[2], accum);
+                accum = metal::fma(float((b1 >> 7) | ((b2 & 0x0fu) << 1)), xt[3], accum);
+                accum = metal::fma(float((b2 >> 4) | ((b3 & 0x01u) << 4)), xt[4], accum);
+                accum = metal::fma(float((b3 >> 1) & 0x1fu), xt[5], accum);
+                accum = metal::fma(float((b3 >> 6) | ((b4 & 0x07u) << 2)), xt[6], accum);
+                accum = metal::fma(float(b4 >> 3), xt[7], accum);
+            }
+        }
+    } else if constexpr (BITS == 6) {
+        _Pragma("clang loop unroll(full)")
+        for (int i = 0; i < (COUNT / 4); i++) {
+            const thread float* xt = x_thread + 4 * i;
+            const device uint8_t* wt = w + 3 * i;
+            const uint b0 = wt[0];
+            const uint b1 = wt[1];
+            const uint b2 = wt[2];
+            accum += (b0 & 0x3fu) * xt[0];
+            accum += (b0 & 0xc0u) * xt[1];
+            accum += (b1 & 0x0fu) * (xt[1] * 256.0f);
+            accum += (b1 & 0xf0u) * xt[2];
+            accum += (b2 & 0x03u) * (xt[2] * 256.0f);
+            accum += (b2 & 0xfcu) * xt[3];
+        }
+    } else if constexpr (BITS == 8) {
+        // `lane_w = simd_lid * PPT * 4` is 4-byte aligned, so `uchar4` replaces
+        // 4 scalar byte loads per pack with one 32-bit coalesced load.
+        const device uchar4* w4 = (const device uchar4*)w;
+        _Pragma("clang loop unroll(full)")
+        for (int i = 0; i < (COUNT / 4); i++) {
+            const uchar4 wv = w4[i];
+            accum += x_thread[4 * i] * wv.x;
+            accum += x_thread[4 * i + 1] * wv.y;
+            accum += x_thread[4 * i + 2] * wv.z;
+            accum += x_thread[4 * i + 3] * wv.w;
+        }
+    }
+    return scale * accum + sum * bias;
 }
 
 template <int BITS>
@@ -244,19 +403,21 @@ METAL_FUNC void astro_qmv_rows(
     x += int(simd_lid) * VPT;
 
     float x_thread[VPT];
+    _Pragma("clang loop unroll(full)")
     for (int row = 0; row < NA + NB; row++) {
         result[row] = 0.0f;
     }
     int k = 0;
     for (; k < (FAST ? K : K - BLOCK); k += BLOCK) {
         float sum = astro_qmv_load_vector<T, BITS, VPT>(x, x_thread);
+        _Pragma("clang loop unroll(full)")
         for (int row = 0; row < NA + NB; row++) {
             const bool is_a = row < NA;
             const int r = is_a ? row : row - NA;
             const device uint8_t* wl = (is_a ? wa : wb) + r * in_vec_size_w;
             float s = float((is_a ? sa : sb)[r * in_vec_size_g]);
             float b = float((is_a ? ba : bb)[r * in_vec_size_g]);
-            result[row] += astro_qdot_n<BITS>(wl, x_thread, s, b, sum, VPT);
+            result[row] += astro_qdot_fixed<BITS, VPT>(wl, x_thread, s, b, sum);
         }
         wa += BLOCK * BP / PF;
         wb += BLOCK * BP / PF;
@@ -270,6 +431,7 @@ METAL_FUNC void astro_qmv_rows(
         const int remaining = clamp(int(K - k - int(simd_lid) * VPT), 0, VPT);
         if (remaining > 0) {
             float sum = astro_qmv_load_vector_safe<T, BITS, VPT>(x, x_thread, remaining);
+            _Pragma("clang loop unroll(full)")
             for (int row = 0; row < NA + NB; row++) {
                 const bool is_a = row < NA;
                 const int r = is_a ? row : row - NA;
@@ -280,13 +442,72 @@ METAL_FUNC void astro_qmv_rows(
             }
         }
     }
+    _Pragma("clang loop unroll(full)")
     for (int row = 0; row < NA + NB; row++) {
         result[row] = simd_sum(result[row]);
     }
 }
 
+template <int BITS, int COUNT>
+inline float astro_qdot_held_bytes_fixed(
+    const thread uint8_t* w,
+    const thread float* xt,
+    float scale,
+    float bias,
+    float sum
+) {
+    float accum = 0.0f;
+    if constexpr (BITS == 3) {
+        _Pragma("clang loop unroll(full)")
+        for (int i = 0; i < (COUNT / 8); i++) {
+            const thread float* x = xt + 8 * i;
+            const thread uint8_t* wt = w + 3 * i;
+            accum += (wt[0] & 0x07) * x[0] + (wt[0] & 0x38) * x[1] + (wt[0] & 0xc0) * x[2]
+                + (wt[1] & 0x01) * (x[2] * 256.0f) + (wt[1] & 0x0e) * x[3] + (wt[1] & 0x70) * x[4]
+                + (wt[1] & 0x80) * x[5] + (wt[2] & 0x03) * (x[5] * 256.0f)
+                + (wt[2] & 0x1c) * x[6] + (wt[2] & 0xe0) * x[7];
+        }
+    } else if constexpr (BITS == 4) {
+        _Pragma("clang loop unroll(full)")
+        for (int i = 0; i < (COUNT / 4); i++) {
+            const uint16_t p = uint16_t(w[2 * i]) | (uint16_t(w[2 * i + 1]) << 8);
+            accum += xt[4 * i] * (p & 0x000f) + xt[4 * i + 1] * (p & 0x00f0)
+                + xt[4 * i + 2] * (p & 0x0f00) + xt[4 * i + 3] * (p & 0xf000);
+        }
+    } else if constexpr (BITS == 5) {
+        _Pragma("clang loop unroll(full)")
+        for (int i = 0; i < (COUNT / 8); i++) {
+            const thread float* x = xt + 8 * i;
+            const thread uint8_t* wt = w + 5 * i;
+            const uint b0 = wt[0], b1 = wt[1], b2 = wt[2], b3 = wt[3], b4 = wt[4];
+            accum = metal::fma(float(b0 & 0x1fu), x[0], accum);
+            accum = metal::fma(float((b0 >> 5) | ((b1 & 0x03u) << 3)), x[1], accum);
+            accum = metal::fma(float((b1 >> 2) & 0x1fu), x[2], accum);
+            accum = metal::fma(float((b1 >> 7) | ((b2 & 0x0fu) << 1)), x[3], accum);
+            accum = metal::fma(float((b2 >> 4) | ((b3 & 0x01u) << 4)), x[4], accum);
+            accum = metal::fma(float((b3 >> 1) & 0x1fu), x[5], accum);
+            accum = metal::fma(float((b3 >> 6) | ((b4 & 0x07u) << 2)), x[6], accum);
+            accum = metal::fma(float(b4 >> 3), x[7], accum);
+        }
+    } else if constexpr (BITS == 6) {
+        _Pragma("clang loop unroll(full)")
+        for (int i = 0; i < (COUNT / 4); i++) {
+            const thread float* x = xt + 4 * i;
+            const thread uint8_t* wt = w + 3 * i;
+            accum += (wt[0] & 0x3f) * x[0] + (wt[0] & 0xc0) * x[1] + (wt[1] & 0x0f) * (x[1] * 256.0f)
+                + (wt[1] & 0xf0) * x[2] + (wt[2] & 0x03) * (x[2] * 256.0f) + (wt[2] & 0xfc) * x[3];
+        }
+    } else if constexpr (BITS == 8) {
+        _Pragma("clang loop unroll(full)")
+        for (int i = 0; i < COUNT; i++) {
+            accum += xt[i] * w[i];
+        }
+    }
+    return scale * accum + sum * bias;
+}
+
 template <int BITS>
-inline float astro_qdot_cached_bytes(
+inline float astro_qdot_held_bytes(
     const thread uint8_t* w,
     const thread float* xt,
     float scale,
@@ -343,6 +564,7 @@ inline U astro_mlx_sigmoid(U x) {
 template <typename T, int RPS>
 METAL_FUNC void astro_swiglu_store(thread const float* result, device T* yp, uint simd_lid) {
     if (simd_lid == 0) {
+        _Pragma("clang loop unroll(full)")
         for (int row = 0; row < RPS; row++) {
             T g = static_cast<T>(result[row]);
             T u = static_cast<T>(result[row + RPS]);
@@ -351,254 +573,3 @@ METAL_FUNC void astro_swiglu_store(thread const float* result, device T* yp, uin
         }
     }
 }
-
-template <typename T, int K, int R>
-METAL_FUNC void astro_router_gemv_rows(
-    const device T* mat,
-    const device T* x,
-    uint lane,
-    thread float* result
-) {
-    for (int r = 0; r < R; r++) {
-        result[r] = 0.0f;
-    }
-    for (int i = 0; i < K / 128; i++) {
-        const int bn = int(lane) * 4 + i * 128;
-        float v_coeff[4];
-        for (int tn = 0; tn < 4; tn++) {
-            v_coeff[tn] = static_cast<float>(x[bn + tn]);
-        }
-        for (int r = 0; r < R; r++) {
-            const device T* wl = mat + size_t(r) * size_t(K) + bn;
-            T inter[4];
-            for (int tn = 0; tn < 4; tn++) {
-                inter[tn] = wl[tn];
-            }
-            for (int tn = 0; tn < 4; tn++) {
-                result[r] += inter[tn] * v_coeff[tn];
-            }
-        }
-    }
-    for (int r = 0; r < R; r++) {
-        for (ushort sn = 16; sn >= 1; sn >>= 1) {
-            result[r] += simd_shuffle_down(result[r], sn);
-        }
-    }
-}
-
-template <typename T, int TOPK, int NORMALIZE>
-METAL_FUNC void astro_router_topk_store(
-    thread const float* sel_p,
-    thread const uint* sel_i,
-    uint lane,
-    device uint32_t* indices,
-    device T* scores
-) {
-    if (lane == 0) {
-        if constexpr (NORMALIZE == 1) {
-            float total = 0.0f;
-            for (uint j = 0; j < uint(TOPK); ++j) {
-                total += sel_p[j];
-            }
-            const float denom = float(static_cast<T>(total));
-            for (uint j = 0; j < uint(TOPK); ++j) {
-                indices[j] = sel_i[j];
-                scores[j] = static_cast<T>(sel_p[j] / denom);
-            }
-        } else {
-            for (uint j = 0; j < uint(TOPK); ++j) {
-                indices[j] = sel_i[j];
-                scores[j] = static_cast<T>(sel_p[j]);
-            }
-        }
-    }
-}
-
-template <typename T, int NE>
-METAL_FUNC void astro_router_softmax_row(
-    const device T* logits,
-    uint lane,
-    thread float* vals
-) {
-    constexpr int S = NE / 128;
-    float ld[S][4];
-    for (int s = 0; s < S; s++) {
-        for (int i = 0; i < 4; i++) {
-            ld[s][i] = float(logits[(s * 32 + int(lane)) * 4 + i]);
-        }
-    }
-    float lane_max = -metal::numeric_limits<float>::infinity();
-    for (int s = 0; s < S; s++) {
-        float m = -metal::numeric_limits<float>::max();
-        for (int i = 0; i < 4; i++) {
-            m = (m < ld[s][i]) ? ld[s][i] : m;
-        }
-        m = simd_max(m);
-        lane_max = (int(lane) == s) ? m : lane_max;
-    }
-    const float maxval = simd_max(lane_max);
-    float lane_sum = 0.0f;
-    for (int s = 0; s < S; s++) {
-        float n = 0.0f;
-        for (int i = 0; i < 4; i++) {
-            const float e = metal::fast::exp(ld[s][i] - maxval);
-            ld[s][i] = e;
-            n += e;
-        }
-        n = simd_sum(n);
-        lane_sum = (int(lane) == s) ? n : lane_sum;
-    }
-    const float normalizer = 1.0f / simd_sum(lane_sum);
-    for (int s = 0; s < S; s++) {
-        for (int i = 0; i < 4; i++) {
-            vals[s * 4 + i] = float(static_cast<T>(ld[s][i] * normalizer));
-        }
-    }
-}
-
-template <typename T, int NE>
-struct astro_router_topk {
-    enum : uint { PER = uint(NE) / 32 };
-
-    static METAL_FUNC void select(
-        thread const float* vals,
-        thread bool* taken,
-        uint lane,
-        thread float& p,
-        thread uint& idx
-    ) {
-        float best = -INFINITY;
-        uint best_i = uint(NE);
-        uint best_k = 0;
-        for (uint k = 0; k < PER; ++k) {
-            if (!taken[k] && vals[k] >= best) {
-                best = vals[k];
-                best_i = ((k / 4) * 32 + lane) * 4 + (k % 4);
-                best_k = k;
-            }
-        }
-        float gbest = simd_max(best);
-        uint cand = (best == gbest) ? best_i : 0u;
-        uint gbest_i = simd_max(cand);
-        if (best == gbest && best_i == gbest_i) {
-            taken[best_k] = true;
-        }
-        p = gbest;
-        idx = gbest_i;
-    }
-
-    static METAL_FUNC uint nth(const device T* logits, uint lane, int n) {
-        float vals[PER];
-        astro_router_softmax_row<T, NE>(logits, lane, vals);
-        bool taken[PER];
-        for (uint k = 0; k < PER; ++k) {
-            taken[k] = false;
-        }
-        float p = 0.0f;
-        uint idx = uint(NE);
-        for (int j = 0; j <= n; ++j) {
-            select(vals, taken, lane, p, idx);
-        }
-        return idx;
-    }
-
-    template <int TOPK, int NORMALIZE>
-    static METAL_FUNC void write(
-        const device T* logits,
-        uint lane,
-        device uint32_t* indices,
-        device T* scores
-    ) {
-        float vals[PER];
-        astro_router_softmax_row<T, NE>(logits, lane, vals);
-        bool taken[PER];
-        for (uint k = 0; k < PER; ++k) {
-            taken[k] = false;
-        }
-        float sel_p[TOPK];
-        uint sel_i[TOPK];
-        for (int j = 0; j < TOPK; ++j) {
-            select(vals, taken, lane, sel_p[j], sel_i[j]);
-        }
-        astro_router_topk_store<T, TOPK, NORMALIZE>(sel_p, sel_i, lane, indices, scores);
-    }
-};
-
-template <int NE>
-struct astro_router_topk<bfloat16_t, NE> {
-    enum : uint { PER = uint(NE) / 32 };
-
-    static METAL_FUNC void keys(const device bfloat16_t* logits, uint lane, thread uint* key) {
-        float vals[PER];
-        astro_router_softmax_row<bfloat16_t, NE>(logits, lane, vals);
-        for (uint k = 0; k < PER; ++k) {
-            const uint expert = ((k / 4) * 32 + lane) * 4 + (k % 4);
-            key[k] = metal::isnan(vals[k])
-                ? 0u
-                : ((((as_type<uint>(vals[k]) >> 16) + 1u) << 16) | expert);
-        }
-    }
-
-    static METAL_FUNC void top3(thread const uint* key, uint below, thread uint* head) {
-        uint a = 0u, b = 0u, c = 0u;
-        for (uint k = 0; k < PER; ++k) {
-            const uint v = key[k] < below ? key[k] : 0u;
-            const bool ga = v > a, gb = v > b, gc = v > c;
-            c = gb ? b : (gc ? v : c);
-            b = ga ? a : (gb ? v : b);
-            a = ga ? v : a;
-        }
-        head[0] = a;
-        head[1] = b;
-        head[2] = c;
-    }
-
-    static METAL_FUNC uint step(thread const uint* key, thread uint* head, thread int& left) {
-        const uint sel = simd_max(head[0]);
-        if (sel != 0u && head[0] == sel) {
-            head[0] = head[1];
-            head[1] = head[2];
-            head[2] = 0u;
-            if (--left == 0) {
-                top3(key, sel, head);
-                left = 3;
-            }
-        }
-        return sel;
-    }
-
-    static METAL_FUNC uint nth(const device bfloat16_t* logits, uint lane, int n) {
-        uint key[PER];
-        keys(logits, lane, key);
-        uint head[3];
-        top3(key, 0xffffffffu, head);
-        int left = 3;
-        uint sel = 0u;
-        for (int j = 0; j <= n; ++j) {
-            sel = step(key, head, left);
-        }
-        return sel == 0u ? uint(NE) : (sel & 0xffffu);
-    }
-
-    template <int TOPK, int NORMALIZE>
-    static METAL_FUNC void write(
-        const device bfloat16_t* logits,
-        uint lane,
-        device uint32_t* indices,
-        device bfloat16_t* scores
-    ) {
-        uint key[PER];
-        keys(logits, lane, key);
-        uint head[3];
-        top3(key, 0xffffffffu, head);
-        int left = 3;
-        float sel_p[TOPK];
-        uint sel_i[TOPK];
-        for (int j = 0; j < TOPK; ++j) {
-            const uint sel = step(key, head, left);
-            sel_p[j] = sel == 0u ? -INFINITY : as_type<float>(((sel >> 16) - 1u) << 16);
-            sel_i[j] = sel == 0u ? uint(NE) : (sel & 0xffffu);
-        }
-        astro_router_topk_store<bfloat16_t, TOPK, NORMALIZE>(sel_p, sel_i, lane, indices, scores);
-    }
-};

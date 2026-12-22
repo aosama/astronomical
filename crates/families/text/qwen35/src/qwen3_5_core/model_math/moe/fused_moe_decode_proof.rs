@@ -122,6 +122,25 @@ pub(in crate::qwen3_5_core::model_math) fn build_synthetic_moe_layer_with_interm
     ))
 }
 
+#[cfg(test)]
+pub(in crate::qwen3_5_core::model_math) fn run_composed_reference_for_tests(
+    runtime: &MlxRuntime,
+    hidden_states: &MlxArray,
+    moe_weights: &Qwen3_5MoEFeedForwardWeights,
+    routed_gate: &Qwen3_5AffineWeights,
+    routed_up: &Qwen3_5AffineWeights,
+    routed_down: &Qwen3_5AffineWeights,
+) -> Result<MlxArray, MlxRuntimeError> {
+    run_composed_reference_parts(
+        runtime,
+        hidden_states,
+        moe_weights,
+        routed_gate,
+        routed_up,
+        routed_down,
+    )
+}
+
 fn build_synthetic_moe_layer(runtime: &MlxRuntime) -> Result<SyntheticMoeLayer, MlxRuntimeError> {
     build_synthetic_moe_layer_with_intermediate_width(runtime, PROOF_INTERMEDIATE_WIDTH)
 }
@@ -266,8 +285,25 @@ fn run_composed_reference(
     hidden_states: &MlxArray,
     synthetic: &SyntheticMoeLayer,
 ) -> Result<MlxArray, MlxRuntimeError> {
-    let Qwen3_5MoERouterGateWeights::Unquantized(router_weight) =
-        &synthetic.moe_weights.router_projection
+    run_composed_reference_parts(
+        runtime,
+        hidden_states,
+        &synthetic.moe_weights,
+        &synthetic.routed_gate,
+        &synthetic.routed_up,
+        &synthetic.routed_down,
+    )
+}
+
+fn run_composed_reference_parts(
+    runtime: &MlxRuntime,
+    hidden_states: &MlxArray,
+    moe_weights: &Qwen3_5MoEFeedForwardWeights,
+    routed_gate: &Qwen3_5AffineWeights,
+    routed_up: &Qwen3_5AffineWeights,
+    routed_down: &Qwen3_5AffineWeights,
+) -> Result<MlxArray, MlxRuntimeError> {
+    let Qwen3_5MoERouterGateWeights::Unquantized(router_weight) = &moe_weights.router_projection
     else {
         return Err(MlxRuntimeError::RuntimeOperation {
             operation: "run composed MoE reference",
@@ -280,10 +316,16 @@ fn run_composed_reference(
     )?;
     let (selected_indices, selected_scores) =
         routing::qwen3_5_moe_route_experts(runtime, &router_logits, PROOF_TOP_K, true)?;
-    let routed_rows =
-        run_composed_routed_experts(runtime, hidden_states, synthetic, &selected_indices)?;
+    let routed_rows = run_composed_routed_experts(
+        runtime,
+        hidden_states,
+        routed_gate,
+        routed_up,
+        routed_down,
+        &selected_indices,
+    )?;
     let (shared_output, shared_gate_logit) =
-        run_composed_shared_expert(runtime, hidden_states, &synthetic.moe_weights)?;
+        run_composed_shared_expert(runtime, hidden_states, moe_weights)?;
     output_combination::qwen3_5_moe_combine_experts(
         runtime,
         &routed_rows,
@@ -296,7 +338,9 @@ fn run_composed_reference(
 fn run_composed_routed_experts(
     runtime: &MlxRuntime,
     hidden_states: &MlxArray,
-    synthetic: &SyntheticMoeLayer,
+    routed_gate: &Qwen3_5AffineWeights,
+    routed_up: &Qwen3_5AffineWeights,
+    routed_down: &Qwen3_5AffineWeights,
     selected_indices: &MlxArray,
 ) -> Result<MlxArray, MlxRuntimeError> {
     let expanded = runtime.expand_dims(&runtime.expand_dims(hidden_states, -2)?, -3)?;
@@ -304,14 +348,14 @@ fn run_composed_routed_experts(
     let gate = gather_quantized(
         runtime,
         &expanded,
-        &synthetic.routed_gate,
+        routed_gate,
         selected_indices,
         &mut attribution,
     )?;
     let up = gather_quantized(
         runtime,
         &expanded,
-        &synthetic.routed_up,
+        routed_up,
         selected_indices,
         &mut attribution,
     )?;
@@ -319,7 +363,7 @@ fn run_composed_routed_experts(
     let routed_down = gather_quantized(
         runtime,
         &activated,
-        &synthetic.routed_down,
+        routed_down,
         selected_indices,
         &mut attribution,
     )?;

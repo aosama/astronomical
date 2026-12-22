@@ -58,7 +58,7 @@ pub(super) fn qwen4_layer_work_declarations(
     declarations
 }
 
-/// Declares arithmetic FLOPs for all 2/4/6/8-bit and mixed-precision tiled
+/// Declares arithmetic FLOPs for all 2/4/5/6/8-bit and mixed-precision tiled
 /// sorted-expert prefill kernels.
 fn append_sorted_expert_prefill_declarations(
     declarations: &mut Vec<KernelWorkDeclaration>,
@@ -78,6 +78,7 @@ fn append_sorted_expert_prefill_declarations(
     for gate_up_kernel_name in [
         "astro_primitive_sorted_expert_gate_up_swiglu_2bit_token_rows",
         "astro_primitive_sorted_expert_gate_up_swiglu_4bit_token_rows",
+        "astro_primitive_sorted_expert_gate_up_swiglu_5bit_token_rows",
         "astro_primitive_sorted_expert_gate_up_swiglu_6bit_token_rows",
         "astro_primitive_sorted_expert_gate_up_swiglu_8bit_token_rows",
         "astro_primitive_sorted_expert_gate_up_swiglu_4bit_8bit_token_rows",
@@ -88,6 +89,7 @@ fn append_sorted_expert_prefill_declarations(
     for down_kernel_name in [
         "astro_primitive_sorted_expert_tiled_matmul_2bit",
         "astro_primitive_sorted_expert_tiled_matmul_4bit",
+        "astro_primitive_sorted_expert_tiled_matmul_5bit",
         "astro_primitive_sorted_expert_tiled_matmul_6bit",
         "astro_primitive_sorted_expert_tiled_matmul_8bit",
         "astro_primitive_sorted_expert_matmul_4bit",
@@ -125,7 +127,7 @@ fn append_fused_moe_decode_declarations(
     let shared_gate_up_weight_bytes =
         2 * approx_affine_matrix_bytes(shared_intermediate, hidden_size);
     let gate_up_output_bytes =
-        rows * (top_k * routed_intermediate + shared_intermediate + 1) * BFLOAT16_ELEMENT_BYTES;
+        rows * (top_k * routed_intermediate + shared_intermediate + 4) * BFLOAT16_ELEMENT_BYTES;
     let gate_up_flops =
         4.0 * (rows * (top_k * routed_intermediate + shared_intermediate) * hidden_size) as f64;
     for gate_up_kernel_name in [
@@ -144,16 +146,44 @@ fn append_fused_moe_decode_declarations(
         });
     }
 
-    let down_weight_bytes = active_routed_experts
-        * approx_affine_matrix_bytes(hidden_size, routed_intermediate)
-        + approx_affine_matrix_bytes(hidden_size, shared_intermediate);
-    let down_flops =
-        2.0 * (rows * (top_k * routed_intermediate + shared_intermediate) * hidden_size) as f64;
+    let routed_down_weight_bytes =
+        active_routed_experts * approx_affine_matrix_bytes(hidden_size, routed_intermediate);
+    let shared_down_weight_bytes = approx_affine_matrix_bytes(hidden_size, shared_intermediate);
+    let routed_down_flops = 2.0 * (rows * top_k * routed_intermediate * hidden_size) as f64;
+    let shared_down_flops = 2.0 * (rows * shared_intermediate * hidden_size) as f64;
+    let uses_separate_shared_down =
+        rows > 1 && (rows <= 4 || rows % 4 == 0 || rows % 3 == 0 || rows % 2 == 0);
+    if rows >= 3 {
+        declarations.push(flop_declaration(
+            "astro_family_qwen35_moe_softmax_topk",
+            (rows * expert_count * 4) as f64,
+        ));
+    }
+    if uses_separate_shared_down {
+        declarations.push(KernelWorkDeclaration {
+            kernel_name: "astro_family_qwen35_moe_decode_shared_down".to_owned(),
+            bytes_read: Some(
+                shared_down_weight_bytes + rows * shared_intermediate * BFLOAT16_ELEMENT_BYTES,
+            ),
+            bytes_written: Some(rows * hidden_size * BFLOAT16_ELEMENT_BYTES),
+            arithmetic_operations: Some(shared_down_flops),
+        });
+    }
+    let down_combine_weight_bytes = if uses_separate_shared_down {
+        routed_down_weight_bytes + rows * hidden_size * BFLOAT16_ELEMENT_BYTES
+    } else {
+        routed_down_weight_bytes + shared_down_weight_bytes
+    };
+    let down_combine_flops = if uses_separate_shared_down {
+        routed_down_flops
+    } else {
+        routed_down_flops + shared_down_flops
+    };
     declarations.push(KernelWorkDeclaration {
         kernel_name: "astro_family_qwen35_moe_decode_down_combine".to_owned(),
-        bytes_read: Some(down_weight_bytes + gate_up_output_bytes),
+        bytes_read: Some(down_combine_weight_bytes + gate_up_output_bytes),
         bytes_written: Some(rows * hidden_size * BFLOAT16_ELEMENT_BYTES),
-        arithmetic_operations: Some(down_flops),
+        arithmetic_operations: Some(down_combine_flops),
     });
 }
 
@@ -555,6 +585,10 @@ mod tests {
             .iter()
             .map(|entry| entry.kernel_name.as_str())
             .collect();
+        assert!(
+            past_names.contains(&"astro_primitive_sorted_expert_gate_up_swiglu_5bit_token_rows")
+        );
+        assert!(past_names.contains(&"astro_primitive_sorted_expert_tiled_matmul_5bit"));
         assert!(
             past_names.contains(&"astro_primitive_sorted_expert_gate_up_swiglu_6bit_token_rows")
         );

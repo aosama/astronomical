@@ -32,8 +32,9 @@ use crate::qwen3_5_core::model_math::feed_forward_weights::{
 };
 
 use crate::qwen3_5_core::model_math::fused_moe_decode_plan::{
-    build_dispatch_plan, down_combine_template, dtype_arg, gate_up_common_template,
-    gate_up_total_threadgroups, int_arg, shared_down_template, shared_expert_row_tile,
+    build_dispatch_plan, down_combine_rows_per_simdgroup, down_combine_template, dtype_arg,
+    gate_up_common_template, gate_up_total_threadgroups, int_arg, intermediate_activation_stride,
+    shared_down_template, shared_expert_row_tile,
 };
 pub use crate::qwen3_5_core::model_math::fused_moe_decode_plan::{
     build_single_expert_views, uses_mlx_qmv_fast_layout,
@@ -361,8 +362,7 @@ impl FusedMoeDecodeKernels {
         normalizes_top_k_scores: bool,
     ) -> Result<(MlxArray, MlxArray, MlxArray), MlxRuntimeError> {
         let total_threadgroups = gate_up_total_threadgroups(plan);
-        let intermediate_width =
-            plan.top_k * plan.routed_intermediate_width + plan.shared_intermediate_width + 1;
+        let intermediate_width = intermediate_activation_stride(plan);
         let mut template = gate_up_common_template(plan);
         template.push(int_arg("NE", expert_count));
         template.push(int_arg("NORMALIZE", i32::from(normalizes_top_k_scores)));
@@ -404,8 +404,7 @@ impl FusedMoeDecodeKernels {
         plan: &FusedMoeDispatchPlan<'_>,
     ) -> Result<MlxArray, MlxRuntimeError> {
         let total_threadgroups = gate_up_total_threadgroups(plan);
-        let intermediate_width =
-            plan.top_k * plan.routed_intermediate_width + plan.shared_intermediate_width + 1;
+        let intermediate_width = intermediate_activation_stride(plan);
         let template = gate_up_common_template(plan);
         let inputs = gate_up_kernel_inputs(hidden_states, slot_indices, plan);
         let outputs = runtime.apply_metal_kernel(
@@ -474,7 +473,7 @@ impl FusedMoeDecodeKernels {
             None
         };
         let shared_down_input = precomputed_shared_down.as_ref().unwrap_or(selected_scores);
-        let rows_per_simdgroup = if plan.row_count == 1 { 2 } else { 4 };
+        let rows_per_simdgroup = down_combine_rows_per_simdgroup(plan);
         let participant_count = if uses_precomputed_shared {
             plan.top_k
         } else {

@@ -4,15 +4,15 @@
 // Reads `key_slab` and `value_slab` directly via `kept_blocks` without sorting
 // block indices or gathering per-query K/V copies to DRAM. All `GQA_RATIO`
 // query heads sharing a KV head execute in one threadgroup and cooperatively
-// load each `COMPRESS`-token block once into threadgroup memory (`4 KB` at
-// `D=256, COMPRESS=4, bf16`) via coalesced `vec<T, VEC_W>` loads with
+// load each `COMPRESS`-token block into double-buffered threadgroup memory
+// (`8 KB` at `D=256, COMPRESS=4, bf16`) via coalesced `vec<T, VEC_W>` loads
 // per-block `fast::exp2` online softmax (issue #3101).
 //
 // @header astro_family_qwen35_sparse_block_sdpa.h
 // @input queries T
 // @input key_slab T
 // @input value_slab T
-// @input kept_blocks uint32_t
+// @input kept_blocks uint32_t may-be-small
 // @input query_ends int32_t may-be-small
 // @input complete_counts int32_t may-be-small
 // @input attention_scale float scalar
@@ -79,8 +79,11 @@
     float m_val = -INFINITY;
     float l_val = 0.0f;
 
-    threadgroup vec<T, VEC_W> k_tile[TILE_VECS];
-    threadgroup vec<T, VEC_W> v_tile[TILE_VECS];
+    // Double-buffered K/V tiles (`8 KB` total at D=256, COMPRESS=4, bf16 —
+    // still well under the 16 KB occupancy cliff) cut threadgroup barriers from
+    // 2 to 1 per block and overlap the next block's DRAM prefetch with Q*K + P*V.
+    threadgroup vec<T, VEC_W> k_tile[2][TILE_VECS];
+    threadgroup vec<T, VEC_W> v_tile[2][TILE_VECS];
 
     const uint blocks_per_split = (kept_block_count + uint(SPLIT_K) - 1u) / uint(SPLIT_K);
     const uint block_start = metal::min(split_index * blocks_per_split, kept_block_count);
@@ -96,45 +99,77 @@
         : 0;
     const uint total_steps = owned_blocks + ((tail_count > 0) ? 1u : 0u);
 
-    for (uint step = 0u; step < total_steps; ++step) {
-        const bool is_tail_step = (step == owned_blocks);
-        uint step_tokens = uint(COMPRESS);
-        size_t kv_vec_base = 0u;
-        if (is_tail_step) {
-            step_tokens = uint(tail_count);
-            kv_vec_base = kv_head_vecs + size_t(tail_start) * size_t(D_VECS);
+    uint cur_tokens = 0u;
+    size_t cur_base = 0u;
+    bool cur_is_tail = false;
+    uint cur_step = astro_qwen35_sparse_sdpa_next_step(
+        0u, owned_blocks, total_steps, block_start, kept_row_base, kv_head_vecs,
+        complete_count, tail_start, tail_count, uint(COMPRESS), D_VECS, TILE_VECS,
+        kept_blocks, cur_tokens, cur_base, cur_is_tail
+    );
+    uint buf = 0u;
+    if (cur_step < total_steps) {
+        if (!cur_is_tail && TILE_VECS == TG_THREADS) {
+            k_tile[0][thread_linear] = key_vec[cur_base + size_t(thread_linear)];
+            v_tile[0][thread_linear] = val_vec[cur_base + size_t(thread_linear)];
         } else {
-            const uint block_id = kept_blocks[kept_row_base + size_t(block_start + step)];
-            if (block_id >= uint(complete_count)) {
-                continue;
-            }
-            kv_vec_base = kv_head_vecs + size_t(block_id) * size_t(TILE_VECS);
-        }
-        if (!is_tail_step && TILE_VECS == TG_THREADS) {
-            k_tile[thread_linear] = key_vec[kv_vec_base + size_t(thread_linear)];
-            v_tile[thread_linear] = val_vec[kv_vec_base + size_t(thread_linear)];
-        } else {
-            const uint step_vecs = step_tokens * D_VECS;
+            const uint step_vecs = cur_tokens * D_VECS;
             for (uint vec_idx = thread_linear; vec_idx < step_vecs; vec_idx += TG_THREADS) {
-                k_tile[vec_idx] = key_vec[kv_vec_base + size_t(vec_idx)];
-                v_tile[vec_idx] = val_vec[kv_vec_base + size_t(vec_idx)];
+                k_tile[0][vec_idx] = key_vec[cur_base + size_t(vec_idx)];
+                v_tile[0][vec_idx] = val_vec[cur_base + size_t(vec_idx)];
             }
         }
         threadgroup_barrier(metal::mem_flags::mem_threadgroup);
+    }
+
+    while (cur_step < total_steps) {
+        uint next_tokens = 0u;
+        size_t next_base = 0u;
+        bool next_is_tail = false;
+        const uint next_step = astro_qwen35_sparse_sdpa_next_step(
+            cur_step + 1u, owned_blocks, total_steps, block_start, kept_row_base, kv_head_vecs,
+            complete_count, tail_start, tail_count, uint(COMPRESS), D_VECS, TILE_VECS,
+            kept_blocks, next_tokens, next_base, next_is_tail
+        );
+        const bool has_next = (next_step < total_steps);
+        const bool fast_prefetch = has_next && !next_is_tail && (TILE_VECS == TG_THREADS);
+        vec<T, VEC_W> prefetched_k;
+        vec<T, VEC_W> prefetched_v;
+        if (fast_prefetch) {
+            prefetched_k = key_vec[next_base + size_t(thread_linear)];
+            prefetched_v = val_vec[next_base + size_t(thread_linear)];
+        }
 
         astro_qwen35_sparse_sdpa_accumulate_tile<T, D, COMPRESS, ELEMS, VEC_W>(
-            step_tokens,
+            cur_tokens,
             lane,
             q_reg,
-            k_tile,
-            v_tile,
+            k_tile[buf],
+            v_tile[buf],
             acc,
             m_val,
             l_val
         );
-        if (step + 1u < total_steps) {
+
+        if (has_next) {
+            const uint next_buf = buf ^ 1u;
+            if (fast_prefetch) {
+                k_tile[next_buf][thread_linear] = prefetched_k;
+                v_tile[next_buf][thread_linear] = prefetched_v;
+            } else {
+                const uint step_vecs = next_tokens * D_VECS;
+                for (uint vec_idx = thread_linear; vec_idx < step_vecs; vec_idx += TG_THREADS) {
+                    k_tile[next_buf][vec_idx] = key_vec[next_base + size_t(vec_idx)];
+                    v_tile[next_buf][vec_idx] = val_vec[next_base + size_t(vec_idx)];
+                }
+            }
             threadgroup_barrier(metal::mem_flags::mem_threadgroup);
+            buf = next_buf;
         }
+        cur_step = next_step;
+        cur_tokens = next_tokens;
+        cur_base = next_base;
+        cur_is_tail = next_is_tail;
     }
 
     const uint partial_index = (query_index * query_heads + q_head) * uint(SPLIT_K) + split_index;

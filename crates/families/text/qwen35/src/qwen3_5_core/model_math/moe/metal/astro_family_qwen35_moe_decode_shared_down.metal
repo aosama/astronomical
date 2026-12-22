@@ -33,7 +33,7 @@
     const uint simd_gid = simdgroup_index_in_threadgroup;
     const uint simd_lid = thread_index_in_simdgroup;
     constexpr int ROWS = NSG * RPS;
-    constexpr int X_STRIDE = TOPK * K + KS + 1;
+    constexpr int X_STRIDE = TOPK * K + KS + 4;
     constexpr int SHARE_TILE = astro_shared_expert_row_tile(M);
     constexpr int SHARE_ROW_TILES = M / SHARE_TILE;
     const int tg_id = int(threadgroup_position_in_grid.y);
@@ -50,12 +50,12 @@
         x_tile, simd_lid, tile_result
     );
     if (simd_lid == 0u) {
-        #pragma unroll
+        _Pragma("clang loop unroll(full)")
         for (int tile_row_offset = 0; tile_row_offset < SHARE_TILE; ++tile_row_offset) {
             device T* destination_row = shared_down
                 + size_t(tile_row_base + tile_row_offset) * size_t(N)
                 + size_t(out_row);
-            #pragma unroll
+            _Pragma("clang loop unroll(full)")
             for (int output_row_offset = 0; output_row_offset < RPS; ++output_row_offset) {
                 destination_row[output_row_offset] =
                     static_cast<T>(tile_result[tile_row_offset][output_row_offset]);

@@ -410,6 +410,34 @@ fn gate_up_rows_per_simdgroup(plan: &FusedMoeDispatchPlan<'_>) -> i32 {
     }
 }
 
+/// Row stride of the intermediate `gate_up` activation buffer: `TOPK * NI + NS`
+/// SwiGLU outputs, the scalar shared-expert gate at index `TOPK * NI + NS`,
+/// plus 3 padding elements (`+ 4` total) so every row starts on an 8-byte
+/// boundary for `vec<T, 4>` device loads in `down_combine` and `shared_down`.
+#[must_use]
+pub(in crate::qwen3_5_core::model_math) const fn intermediate_activation_stride(
+    plan: &FusedMoeDispatchPlan<'_>,
+) -> i32 {
+    plan.top_k * plan.routed_intermediate_width + plan.shared_intermediate_width + 4
+}
+
+/// Output rows per simdgroup for `down_combine`: 4 rows/simdgroup at `M = 1`
+/// (`-5.6%` GPU 5-bit, `-6.8%` GPU / `-11.0%` wall 4-bit) and 8 rows/simdgroup
+/// at `M >= 2` (`-6.5%` to `-10.2%` GPU 5-bit, `-3.6%` to `-5.0%` 4-bit,
+/// `0.00e0` bit-exact) halve threadgroups, activation loads, and barriers.
+#[must_use]
+pub(in crate::qwen3_5_core::model_math) const fn down_combine_rows_per_simdgroup(
+    plan: &FusedMoeDispatchPlan<'_>,
+) -> i32 {
+    if plan.row_count == 1 {
+        if plan.hidden_width % 4 == 0 { 4 } else { 2 }
+    } else if plan.hidden_width % 8 == 0 {
+        8
+    } else {
+        4
+    }
+}
+
 pub(in crate::qwen3_5_core::model_math) fn gate_up_total_threadgroups(
     plan: &FusedMoeDispatchPlan<'_>,
 ) -> i32 {

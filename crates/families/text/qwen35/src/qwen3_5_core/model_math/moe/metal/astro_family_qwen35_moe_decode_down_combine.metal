@@ -44,9 +44,10 @@
 // @template NPART int
 // @template RPS int
 // @template USE_PRECOMPUTED_SHARED int
-// @compile-with T=bfloat16_t K=512 KS=512 N=2048 TOPK=8 M=1 BITS_R=4 GS_R=64 FAST_R=1 BITS_S=8 GS_S=128 FAST_S=1 NPART=9 RPS=2 USE_PRECOMPUTED_SHARED=0
-// @compile-with T=bfloat16_t K=512 KS=512 N=2048 TOPK=8 M=4 BITS_R=4 GS_R=64 FAST_R=1 BITS_S=8 GS_S=128 FAST_S=1 NPART=8 RPS=4 USE_PRECOMPUTED_SHARED=1
-// @compile-with T=half K=512 KS=512 N=2048 TOPK=8 M=4 BITS_R=4 GS_R=64 FAST_R=1 BITS_S=8 GS_S=128 FAST_S=1 NPART=8 RPS=4 USE_PRECOMPUTED_SHARED=1
+// @compile-with T=bfloat16_t K=512 KS=512 N=2048 TOPK=8 M=1 BITS_R=4 GS_R=64 FAST_R=1 BITS_S=8 GS_S=128 FAST_S=1 NPART=9 RPS=4 USE_PRECOMPUTED_SHARED=0
+// @compile-with T=bfloat16_t K=512 KS=512 N=2048 TOPK=8 M=4 BITS_R=4 GS_R=64 FAST_R=1 BITS_S=8 GS_S=128 FAST_S=1 NPART=8 RPS=8 USE_PRECOMPUTED_SHARED=1
+// @compile-with T=bfloat16_t K=512 KS=512 N=2048 TOPK=8 M=8 BITS_R=5 GS_R=64 FAST_R=1 BITS_S=8 GS_S=64 FAST_S=1 NPART=8 RPS=8 USE_PRECOMPUTED_SHARED=1
+// @compile-with T=half K=512 KS=512 N=2048 TOPK=8 M=4 BITS_R=4 GS_R=64 FAST_R=1 BITS_S=8 GS_S=128 FAST_S=1 NPART=8 RPS=8 USE_PRECOMPUTED_SHARED=1
 // @compile-with T=bfloat16_t K=640 KS=640 N=2560 TOPK=10 M=1 BITS_R=4 GS_R=64 FAST_R=0 BITS_S=4 GS_S=64 FAST_S=0 NPART=11 RPS=2 USE_PRECOMPUTED_SHARED=0
 // @compile-with T=bfloat16_t K=640 KS=640 N=2560 TOPK=10 M=4 BITS_R=4 GS_R=64 FAST_R=0 BITS_S=4 GS_S=64 FAST_S=0 NPART=10 RPS=4 USE_PRECOMPUTED_SHARED=1
 // @contract direct_mlx::fused_moe_decode
@@ -61,7 +62,7 @@
     threadgroup T part[NPART * RPS];
     float result[RPS];
 
-    const device T* x_row = x + size_t(window_row) * size_t(TOPK * K + KS + 1);
+    const device T* x_row = x + size_t(window_row) * size_t(TOPK * K + KS + 4);
     const device uint32_t* rhs_row = rhs + size_t(window_row) * size_t(TOPK);
     const device T* scores_row = scores + size_t(window_row) * size_t(TOPK);
     device T* y_row = y + size_t(window_row) * size_t(N);
@@ -92,7 +93,7 @@
         );
     }
     if (simd_lid == 0u) {
-        #pragma unroll
+        _Pragma("clang loop unroll(full)")
         for (int row = 0; row < RPS; row++) {
             part[slot * RPS + row] = static_cast<T>(result[row]);
         }
@@ -101,17 +102,17 @@
     if (simd_gid == 0u && int(simd_lid) < RPS) {
         const int h = out_row + int(simd_lid);
         T lane[8];
-        #pragma unroll
+        _Pragma("clang loop unroll(full)")
         for (int l = 0; l < 8; ++l) {
             lane[l] = T(0.0f);
         }
-        #pragma unroll
+        _Pragma("clang loop unroll(full)")
         for (int j = 0; j < TOPK; ++j) {
             const T p = T(float(part[j * RPS + int(simd_lid)]) * float(scores_row[j]));
             lane[j % 8] = T(float(p) + float(lane[j % 8]));
         }
         T acc = lane[0];
-        #pragma unroll
+        _Pragma("clang loop unroll(full)")
         for (int l = 1; l < 8; ++l) {
             acc = T(float(lane[l]) + float(acc));
         }
