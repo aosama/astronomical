@@ -17,18 +17,11 @@ use model_serving::{
     vae_tensor_profiles,
 };
 use serde_json::{Value, json};
-
-const PROCESSOR_SIDECARS: [&str; 9] = [
-    "added_tokens.json",
-    "chat_template.jinja",
-    "merges.txt",
-    "preprocessor_config.json",
-    "special_tokens_map.json",
-    "tokenizer_config.json",
-    "tokenizer.json",
-    "video_preprocessor_config.json",
-    "vocab.json",
-];
+use test_harness::fixtures::image_pipeline_fixture::{
+    QWEN_IMAGE_21_PROCESSOR_SIDECARS as PROCESSOR_SIDECARS, qwen_image_21_pipeline_index,
+    qwen_image_21_scheduler_config, qwen_image_21_text_encoder_config,
+    qwen_image_21_transformer_config, qwen_image_21_vae_config,
+};
 
 /// One synthetic weight component: the reviewed config bytes plus its physical tensors.
 pub(super) struct SyntheticComponent {
@@ -291,59 +284,23 @@ fn write(model_directory: &Path, relative_name: &str, bytes: &[u8]) {
 // ---------------------------------------------------------------------------
 
 fn model_index_json(class_name: &str) -> Vec<u8> {
-    serde_json::to_vec(&json!({
-        "_class_name": class_name,
-        "_diffusers_version": "0.37.0.dev0",
-        "processor": ["transformers", "Qwen3VLProcessor"],
-        "scheduler": ["diffusers", "FlowMatchEulerDiscreteScheduler"],
-        "text_encoder": ["transformers", "Qwen3VLForConditionalGeneration"],
-        "transformer": ["diffusers", "QwenImage21Transformer2DModel"],
-        "vae": ["diffusers", "AutoencoderKLQwenImage21"]
-    }))
-    .expect("the model index should serialize")
+    let mut index_document = qwen_image_21_pipeline_index();
+    index_document["_class_name"] = json!(class_name);
+    serde_json::to_vec(&index_document).expect("the model index should serialize")
 }
 
 fn scheduler_config_json() -> Vec<u8> {
-    serde_json::to_vec(&json!({
-        "_class_name": "FlowMatchEulerDiscreteScheduler",
-        "_diffusers_version": "0.37.0.dev0",
-        "base_image_seq_len": 256,
-        "base_shift": 0.5,
-        "invert_sigmas": false,
-        "max_image_seq_len": 8192,
-        "max_shift": 0.9,
-        "num_train_timesteps": 1000,
-        "shift": 1.0,
-        "shift_terminal": 0.02,
-        "stochastic_sampling": false,
-        "time_shift_type": "exponential",
-        "use_beta_sigmas": false,
-        "use_dynamic_shifting": true,
-        "use_exponential_sigmas": false,
-        "use_karras_sigmas": false
-    }))
-    .expect("the scheduler config should serialize")
+    let mut scheduler_document = qwen_image_21_scheduler_config();
+    scheduler_document["_diffusers_version"] = json!("0.37.0.dev0");
+    serde_json::to_vec(&scheduler_document).expect("the scheduler config should serialize")
 }
 
 fn transformer_config_with_bits(bits: u32) -> Vec<u8> {
-    serde_json::to_vec(&json!({
-        "_class_name": "QwenImage21Transformer2DModel",
-        "_diffusers_version": "0.37.0.dev0",
-        "attention_head_dim": 128,
-        "axes_dims_rope": [16, 56, 56],
-        "context_in_dim": 4096,
-        "eps": 0.000001,
-        "in_channels": 64,
-        "mlp_ratio": 3,
-        "num_attention_heads": 32,
-        "num_layers": 32,
-        "out_channels": 64,
-        "patch_size": 1,
-        "causal_condition": true,
-        "quantization": { "bits": bits, "group_size": 64, "mode": "affine" },
-        "mlx_format": true
-    }))
-    .expect("the transformer config should serialize")
+    let mut transformer_document = qwen_image_21_transformer_config();
+    transformer_document["_diffusers_version"] = json!("0.37.0.dev0");
+    transformer_document["quantization"] =
+        json!({ "bits": bits, "group_size": 64, "mode": "affine" });
+    serde_json::to_vec(&transformer_document).expect("the transformer config should serialize")
 }
 
 fn transformer_config_json() -> Vec<u8> {
@@ -351,94 +308,49 @@ fn transformer_config_json() -> Vec<u8> {
 }
 
 fn text_encoder_config_json() -> Vec<u8> {
-    serde_json::to_vec(&json!({
-        "architectures": ["Qwen3VLForConditionalGeneration"],
+    let mut text_encoder_document = qwen_image_21_text_encoder_config();
+    text_encoder_document["image_token_id"] = json!(151655);
+    text_encoder_document["transformers_version"] = json!("4.57.1");
+    text_encoder_document["video_token_id"] = json!(151656);
+    text_encoder_document["vision_start_token_id"] = json!(151652);
+    text_encoder_document["vision_end_token_id"] = json!(151653);
+    text_encoder_document["text_config"]["bos_token_id"] = json!(151643);
+    text_encoder_document["text_config"]["eos_token_id"] = json!(151645);
+    text_encoder_document["text_config"]["initializer_range"] = json!(0.02);
+    text_encoder_document["vision_config"] = json!({
+        "deepstack_visual_indexes": [8, 16, 24],
+        "depth": 27,
         "dtype": "bfloat16",
-        "image_token_id": 151655,
+        "hidden_act": "gelu_pytorch_tanh",
+        "hidden_size": 1152,
+        "in_channels": 3,
+        "initializer_range": 0.02,
+        "intermediate_size": 4304,
         "model_type": "qwen3_vl",
-        "text_config": {
-            "attention_bias": false,
-            "attention_dropout": 0.0,
-            "bos_token_id": 151643,
-            "dtype": "bfloat16",
-            "eos_token_id": 151645,
-            "head_dim": 128,
-            "hidden_act": "silu",
-            "hidden_size": 4096,
-            "initializer_range": 0.02,
-            "intermediate_size": 12288,
-            "max_position_embeddings": 262144,
-            "model_type": "qwen3_vl_text",
-            "num_attention_heads": 32,
-            "num_hidden_layers": 36,
-            "num_key_value_heads": 8,
-            "rms_norm_eps": 0.000001,
-            "rope_scaling": {
-                "mrope_interleaved": true,
-                "mrope_section": [24, 20, 20],
-                "rope_type": "default"
-            },
-            "rope_theta": 5000000,
-            "use_cache": true,
-            "vocab_size": 151936
-        },
-        "tie_word_embeddings": false,
-        "transformers_version": "4.57.1",
-        "video_token_id": 151656,
-        "vision_config": {
-            "deepstack_visual_indexes": [8, 16, 24],
-            "depth": 27,
-            "dtype": "bfloat16",
-            "hidden_act": "gelu_pytorch_tanh",
-            "hidden_size": 1152,
-            "in_channels": 3,
-            "initializer_range": 0.02,
-            "intermediate_size": 4304,
-            "model_type": "qwen3_vl",
-            "num_heads": 16,
-            "num_position_embeddings": 2304,
-            "out_hidden_size": 4096,
-            "patch_size": 16,
-            "spatial_merge_size": 2,
-            "temporal_patch_size": 2
-        },
-        "vision_end_token_id": 151653,
-        "vision_start_token_id": 151652,
-        "quantization": { "bits": 4, "group_size": 64, "mode": "affine" },
-        "mlx_format": true
-    }))
-    .expect("the text encoder config should serialize")
+        "num_heads": 16,
+        "num_position_embeddings": 2304,
+        "out_hidden_size": 4096,
+        "patch_size": 16,
+        "spatial_merge_size": 2,
+        "temporal_patch_size": 2
+    });
+    serde_json::to_vec(&text_encoder_document).expect("the text encoder config should serialize")
 }
 
 fn vae_config_json() -> Vec<u8> {
     // Deterministic stand-ins for the 64 per-channel latent constants: the validator checks
     // count and positivity; the engine's denormalization is covered against the real package.
-    let latents_mean: Vec<f64> = (0..64)
-        .map(|channel| channel as f64 * 0.01 - 0.32)
-        .collect();
-    let latents_std: Vec<f64> = (0..64)
-        .map(|channel| 1.0 + channel as f64 * 0.001)
-        .collect();
-    serde_json::to_vec(&json!({
-        "_class_name": "AutoencoderKLQwenImage21",
-        "_diffusers_version": "0.37.0.dev0",
-        "attn_scales": [],
-        "base_dim": 96,
-        "decoder_base_dim": 144,
-        "dim_mult": [1, 2, 4, 8, 8],
-        "dropout": 0.0,
-        "in_channels": 4,
-        "is_residual": true,
-        "latents_mean": latents_mean,
-        "latents_std": latents_std,
-        "num_res_blocks": 2,
-        "out_channels": 4,
-        "patch_size": null,
-        "scale_factor_spatial": 16,
-        "scale_factor_temporal": 8,
-        "temperal_downsample": [false, true, true, true],
-        "z_dim": 64,
-        "mlx_format": true
-    }))
-    .expect("the vae config should serialize")
+    let mut vae_document = qwen_image_21_vae_config();
+    vae_document["_diffusers_version"] = json!("0.37.0.dev0");
+    vae_document["latents_mean"] = json!(
+        (0..64)
+            .map(|channel| channel as f64 * 0.01 - 0.32)
+            .collect::<Vec<f64>>()
+    );
+    vae_document["latents_std"] = json!(
+        (0..64)
+            .map(|channel| 1.0 + channel as f64 * 0.001)
+            .collect::<Vec<f64>>()
+    );
+    serde_json::to_vec(&vae_document).expect("the vae config should serialize")
 }

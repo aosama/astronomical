@@ -2,17 +2,14 @@
 //! output byte estimates, with no tensor data read.
 
 use quantization::bit_width::{BitWidth, GroupSize};
-use quantization::module_inventory::ModuleInventory;
 use quantization::requantize::bit_policy::{BitPolicy, TensorEncodingDecision};
 use quantization::requantize::tensor_plan::{RequantizeTensorPlan, TensorPlanEntry};
 
-use super::module_inventory_journeys::write_bf16_source;
+use super::module_inventory_journeys::{inventory_from_bf16_source, inventory_from_typed_source};
 
 #[test]
 fn should_plan_uniform_four_bit_for_linears_eight_for_the_router_and_pass_norms_through() {
-    let directory = tempfile::tempdir().expect("a temporary directory should be creatable");
-    write_bf16_source(
-        directory.path(),
+    let (_directory, inventory) = inventory_from_bf16_source(
         &[
             ("model.layers.0.mlp.up_proj.weight", &[256, 128]),
             ("model.layers.0.mlp.gate.weight", &[8, 128]),
@@ -20,11 +17,6 @@ fn should_plan_uniform_four_bit_for_linears_eight_for_the_router_and_pass_norms_
         ],
         "qwen3_5_moe",
     );
-    let inventory = ModuleInventory::from_source_directory(
-        directory.path(),
-        GroupSize::new(64).expect("valid"),
-    )
-    .expect("the inventory should build");
 
     let plan = RequantizeTensorPlan::from_inventory(
         &inventory,
@@ -69,40 +61,32 @@ fn should_plan_uniform_four_bit_for_linears_eight_for_the_router_and_pass_norms_
 fn should_carry_each_packed_module_s_own_source_parameters_into_the_plan() {
     // A mixed source: the up projection was written at 8 bits beside a
     // global 4, and dequantizing it with 4 would fail outright.
-    let directory = tempfile::tempdir().expect("a temporary directory should be creatable");
-    let packed_tensors: [(&str, safetensors::Dtype, &[usize]); 4] = [
-        (
-            "model.layers.0.mlp.up_proj.weight",
-            safetensors::Dtype::U32,
-            &[256, 32],
-        ),
-        (
-            "model.layers.0.mlp.up_proj.scales",
-            safetensors::Dtype::BF16,
-            &[256, 2],
-        ),
-        (
-            "model.layers.0.mlp.down_proj.weight",
-            safetensors::Dtype::U32,
-            &[128, 32],
-        ),
-        (
-            "model.layers.0.mlp.down_proj.scales",
-            safetensors::Dtype::BF16,
-            &[128, 4],
-        ),
-    ];
-    super::module_inventory_journeys::write_typed_source(
-        directory.path(),
-        &packed_tensors,
+    let (_directory, inventory) = inventory_from_typed_source(
+        &[
+            (
+                "model.layers.0.mlp.up_proj.weight",
+                safetensors::Dtype::U32,
+                &[256, 32],
+            ),
+            (
+                "model.layers.0.mlp.up_proj.scales",
+                safetensors::Dtype::BF16,
+                &[256, 2],
+            ),
+            (
+                "model.layers.0.mlp.down_proj.weight",
+                safetensors::Dtype::U32,
+                &[128, 32],
+            ),
+            (
+                "model.layers.0.mlp.down_proj.scales",
+                safetensors::Dtype::BF16,
+                &[128, 4],
+            ),
+        ],
         r#"{"model_type": "qwen3_5", "quantization": {"group_size": 64, "bits": 4,
             "model.layers.0.mlp.up_proj": {"group_size": 64, "bits": 8}}}"#,
     );
-    let inventory = ModuleInventory::from_source_directory(
-        directory.path(),
-        GroupSize::new(64).expect("valid"),
-    )
-    .expect("the inventory should build");
 
     let plan = RequantizeTensorPlan::from_inventory(
         &inventory,

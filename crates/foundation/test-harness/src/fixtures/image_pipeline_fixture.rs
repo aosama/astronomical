@@ -186,6 +186,92 @@ pub fn qwen_image_21_scheduler_config() -> Value {
     })
 }
 
+pub const QWEN_IMAGE_21_REVIEWED_REVISION: &str = "4db4e8c0c0e7a1debf0320415bec8388e888494c";
+
+pub const QWEN_IMAGE_21_PROCESSOR_SIDECARS: [&str; 9] = [
+    "added_tokens.json",
+    "chat_template.jinja",
+    "merges.txt",
+    "preprocessor_config.json",
+    "special_tokens_map.json",
+    "tokenizer.json",
+    "tokenizer_config.json",
+    "video_preprocessor_config.json",
+    "vocab.json",
+];
+
+pub fn write_qwen_image_21_revision(model_directory: &Path, revision: &str) {
+    fs::write(
+        model_directory.join(".cache/huggingface/download/model_index.json.metadata"),
+        format!("{revision}\nfixture-etag\n0\n"),
+    )
+    .expect("revision metadata should be written");
+}
+
+/// Writes a shallow reviewed Qwen-Image-2.1 artifact directory with placeholder
+/// weights of the given payload sizes so discovery and worker-boundary tests
+/// share one layout definition.
+pub fn write_qwen_image_21_executable_artifact(
+    model_directory: &Path,
+    text_encoder_payload_bytes: usize,
+    transformer_payload_bytes: usize,
+    vae_payload_bytes: usize,
+) {
+    for relative_directory in [
+        ".cache/huggingface/download",
+        "processor",
+        "scheduler",
+        "text_encoder",
+        "transformer",
+        "vae",
+    ] {
+        fs::create_dir_all(model_directory.join(relative_directory))
+            .expect("Qwen fixture directory should be created");
+    }
+    write_json(
+        &model_directory.join("model_index.json"),
+        qwen_image_21_pipeline_index(),
+    );
+    write_json(
+        &model_directory.join("transformer/config.json"),
+        qwen_image_21_transformer_config(),
+    );
+    write_json(
+        &model_directory.join("text_encoder/config.json"),
+        qwen_image_21_text_encoder_config(),
+    );
+    write_json(
+        &model_directory.join("vae/config.json"),
+        qwen_image_21_vae_config(),
+    );
+    write_json(
+        &model_directory.join("scheduler/scheduler_config.json"),
+        qwen_image_21_scheduler_config(),
+    );
+    for processor_file in QWEN_IMAGE_21_PROCESSOR_SIDECARS {
+        fs::write(
+            model_directory.join("processor").join(processor_file),
+            "fixture",
+        )
+        .expect("processor fixture should be written");
+    }
+    write_component_weights(
+        &model_directory.join("text_encoder"),
+        text_encoder_payload_bytes,
+    );
+    write_component_weights(
+        &model_directory.join("transformer"),
+        transformer_payload_bytes,
+    );
+    write_component_weights(&model_directory.join("vae"), vae_payload_bytes);
+    fs::write(
+        model_directory.join("README.md"),
+        "---\nlicense: other\nlicense_name: qwen-research\nbase_model: Qwen/Qwen-Image-2.1\n---\n# Qwen-Image-2.1\n",
+    )
+    .expect("Qwen license provenance should be written");
+    write_qwen_image_21_revision(model_directory, QWEN_IMAGE_21_REVIEWED_REVISION);
+}
+
 pub fn write_component_weights(component_directory: &Path, payload_size_bytes: usize) {
     write_json(
         &component_directory.join("model.safetensors.index.json"),

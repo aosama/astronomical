@@ -24,6 +24,28 @@ pub enum Qwen3_5AstroDecoderStateCacheLayerDtypes {
     },
 }
 
+/// Builds a uniform per-layer execution-dtype list matching each decoder
+/// layer's attention kind (`FullAttention` vs `LinearAttention`).
+pub fn qwen3_5_uniform_astro_decoder_state_cache_layer_dtypes(
+    qwen3_5_config: &Qwen3_5Config,
+    activation_state_dtype: AstroDecoderStateCacheTensorDtype,
+) -> Vec<Qwen3_5AstroDecoderStateCacheLayerDtypes> {
+    (0..qwen3_5_config.layer_count() as usize)
+        .map(|decoder_layer_index| {
+            if qwen3_5_config.decoder_layer_is_full_attention(decoder_layer_index) {
+                Qwen3_5AstroDecoderStateCacheLayerDtypes::FullAttention {
+                    keys: activation_state_dtype,
+                    values: activation_state_dtype,
+                }
+            } else {
+                Qwen3_5AstroDecoderStateCacheLayerDtypes::LinearAttention {
+                    convolution: activation_state_dtype,
+                }
+            }
+        })
+        .collect()
+}
+
 /// Combines model geometry with dtypes derived from the bound execution graph.
 ///
 /// Geometry comes from validated configuration, while scalar types come from

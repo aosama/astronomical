@@ -305,6 +305,16 @@ pub fn frozen_ornith_1_0_optiq_vision_config_bytes() -> Vec<u8> {
         .expect("the frozen OptiQ vision test config should serialize as JSON")
 }
 
+/// Pretty-printed JSON of the frozen Ornith 1.0 configuration with its vision
+/// stack attached, used by vision-config parsing and mutation contracts.
+pub fn frozen_ornith_1_0_vision_config_json() -> String {
+    let config_value =
+        serde_json::from_slice::<Value>(&frozen_ornith_1_0_optiq_vision_config_bytes())
+            .expect("the frozen OptiQ vision test config should decode as JSON");
+    serde_json::to_string_pretty(&config_value)
+        .expect("the frozen OptiQ vision test config should format as pretty JSON")
+}
+
 pub fn expected_quantized_module_names() -> Vec<String> {
     let mut quantized_module_names = Vec::with_capacity(512);
     for decoder_layer_index in 0..40 {
