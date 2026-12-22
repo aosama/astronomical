@@ -6,10 +6,7 @@ use engine_core::{
 use ipc_protocol::RequestId;
 use text_generation::{ImageGrid, ProcessedImage, TextInferenceRequest};
 
-use super::{
-    count_image_pad_tokens, next_prefill_stop_position, plan_prefill_stop_positions,
-    plan_visual_causal_inputs, preferred_block_token_count,
-};
+use super::{count_image_pad_tokens, plan_visual_causal_inputs, preferred_block_token_count};
 
 fn bonsai_2b_manifest_fixture() -> BonsaiAneManifest {
     let chunk_layers: Vec<&str> = (0..12)
@@ -109,35 +106,6 @@ fn should_derive_1024_token_blocks_for_2b_ane_and_honor_explicit_override() {
         preferred_block_token_count(&manifest, &layout, Some(0)),
         Some(1_024)
     );
-}
-
-#[test]
-fn should_plan_complete_pinned_partial_tail_and_terminal_prefill_stops() {
-    // Unaligned prompt: stops at 1024, 2048, partial tail 2499, then final token 2500.
-    let stops = plan_prefill_stop_positions(0, 2_500, Some(1_024), &[]);
-    assert_eq!(stops, vec![1_024, 2_048, 2_499, 2_500]);
-    assert_eq!(next_prefill_stop_position(0, &stops, 2_500), 1_024);
-    assert_eq!(next_prefill_stop_position(1_024, &stops, 2_500), 2_048);
-    assert_eq!(next_prefill_stop_position(2_048, &stops, 2_500), 2_499);
-    assert_eq!(next_prefill_stop_position(2_499, &stops, 2_500), 2_500);
-
-    // Restored partial tail at 2499 continuing to 3200 with a pinned offset at 2800.
-    let resumed_stops =
-        plan_prefill_stop_positions(2_499, 3_200, Some(1_024), &[2_048, 2_800, 3_200]);
-    assert_eq!(resumed_stops, vec![2_800, 3_072, 3_199, 3_200]);
-
-    // Boundary cases: exact block multiple (no partial tail), 1-token prompt, disabled cache,
-    // and start_position >= prompt_len.
-    assert_eq!(
-        plan_prefill_stop_positions(0, 2_048, Some(1_024), &[]),
-        vec![1_024, 2_048]
-    );
-    assert_eq!(plan_prefill_stop_positions(0, 1, Some(1_024), &[]), vec![1]);
-    assert_eq!(
-        plan_prefill_stop_positions(0, 2_500, None, &[512]),
-        vec![2_500]
-    );
-    assert!(plan_prefill_stop_positions(2_500, 2_500, Some(1_024), &[]).is_empty());
 }
 
 #[test]

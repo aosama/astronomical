@@ -1,12 +1,12 @@
 //! Incremental UTF-8 safe decoder that separates `<think>...</think>` reasoning
 //! spans, `<tool_call>...</tool_call>` Qwen3.5 function calls, and visible
-//! assistant text as generated token IDs stream off the Apple Neural Engine.
+//! assistant text as generated token IDs stream out of a text engine.
 
 use ipc_protocol::ChatGenerationOutput;
 use tokenizers::Tokenizer;
 
-use crate::chat::BonsaiAneChatError;
 use crate::tool_calls::{DeclaredToolSchemas, parse_tool_call_body};
+use crate::utf8_stream::IncrementalUtf8TokenStream;
 
 const THINK_OPEN_TAG: &str = "<think>";
 const THINK_CLOSE_TAG: &str = "</think>";
@@ -14,11 +14,6 @@ const TOOL_CALL_OPEN_TAG: &str = "<tool_call>";
 const TOOL_CALL_CLOSE_TAG: &str = "</tool_call>";
 const BARE_FUNCTION_OPEN_TAG: &str = "<function=";
 const BARE_FUNCTION_CLOSE_TAG: &str = "</function>";
-/// Maximum incomplete byte-fallback tokens buffered before falling back to a
-/// full-history decode. Four tokens cover every valid 4-byte UTF-8 scalar
-/// value without deferring invalid byte sequences indefinitely.
-const MAX_PENDING_UTF8_TOKENS: usize = 4;
-const REPLACEMENT_CHARACTER: char = '\u{FFFD}';
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum ReplyChannel {
@@ -31,26 +26,21 @@ enum ReplyChannel {
     },
 }
 
-/// Incremental UTF-8 safe decoder that separates `<think>...</think>` reasoning
-/// spans, `<tool_call>...</tool_call>` function calls, and visible assistant text.
-///
-/// Decodes only the small `pending_token_ids` window on the fast path so
-/// streaming stays linear in reply length, and falls back to full-prefix decode
-/// with char-boundary-safe diffing only when multi-byte UTF-8 spans tokens or
-/// terminates incomplete.
+/// Incremental UTF-8 safe reply reader that separates `<think>...</think>`
+/// reasoning spans, `<tool_call>...</tool_call>` function calls, and visible
+/// assistant text.
 #[derive(Default)]
-pub struct BonsaiAneReplyReader {
-    generated_token_ids: Vec<u32>,
-    pending_token_ids: Vec<u32>,
-    emitted_text: String,
+pub struct TagDelimitedReplyReader {
+    utf8_stream: IncrementalUtf8TokenStream,
     channel: ReplyChannel,
-    pub(crate) pending_tag_buffer: String,
+    pending_tag_buffer: String,
     declared_tools: DeclaredToolSchemas,
     next_tool_call_index: u16,
 }
 
-impl BonsaiAneReplyReader {
-    pub(crate) fn new(starts_in_reasoning: bool, declared_tools: DeclaredToolSchemas) -> Self {
+impl TagDelimitedReplyReader {
+    #[must_use]
+    pub fn new(starts_in_reasoning: bool, declared_tools: DeclaredToolSchemas) -> Self {
         Self {
             channel: if starts_in_reasoning {
                 ReplyChannel::Reasoning
@@ -62,66 +52,54 @@ impl BonsaiAneReplyReader {
         }
     }
 
-    pub(crate) fn push_token(
+    /// Feeds one generated token ID through the incremental UTF-8 decoder and
+    /// emits every complete reasoning, text, or tool-call segment.
+    pub fn push_token(
         &mut self,
         tokenizer: &Tokenizer,
         token_id: u32,
-    ) -> Result<Vec<ChatGenerationOutput>, BonsaiAneChatError> {
-        self.generated_token_ids.push(token_id);
-        self.pending_token_ids.push(token_id);
+    ) -> Result<Vec<ChatGenerationOutput>, String> {
         // `skip_special_tokens = false` preserves `<think>` and `<tool_call>`
         // delimiters so the channel state machine sees them verbatim.
-        let candidate_text = tokenizer
-            .decode(&self.pending_token_ids, false)
-            .map_err(|failure| BonsaiAneChatError::Decode(failure.to_string()))?;
-        if !candidate_text.ends_with(REPLACEMENT_CHARACTER) {
-            self.emitted_text.push_str(&candidate_text);
-            self.pending_token_ids.clear();
-            if candidate_text.is_empty() {
-                return Ok(Vec::new());
-            }
-            self.pending_tag_buffer.push_str(&candidate_text);
-            return Ok(self.drain_complete_outputs(false));
+        let decoded_chunk = self.utf8_stream.push_token(token_id, |token_ids| {
+            tokenizer
+                .decode(token_ids, false)
+                .map_err(|failure| failure.to_string())
+        })?;
+        match decoded_chunk {
+            Some(text_chunk) => Ok(self.push_text_chunk(&text_chunk)),
+            None => Ok(Vec::new()),
         }
-        if self.pending_token_ids.len() >= MAX_PENDING_UTF8_TOKENS {
-            self.flush_pending_via_full_decode(tokenizer)?;
-            return Ok(self.drain_complete_outputs(false));
-        }
-        Ok(Vec::new())
     }
 
-    pub(crate) fn finish_with_tokenizer(
+    /// Flushes any pending multi-byte UTF-8 tokens and remaining tag buffer at
+    /// reply completion.
+    pub fn finish_with_tokenizer(
         &mut self,
         tokenizer: &Tokenizer,
-    ) -> Result<Vec<ChatGenerationOutput>, BonsaiAneChatError> {
-        if !self.pending_token_ids.is_empty() {
-            self.flush_pending_via_full_decode(tokenizer)?;
+    ) -> Result<Vec<ChatGenerationOutput>, String> {
+        if let Some(trailing_text) = self.utf8_stream.finish(|token_ids| {
+            tokenizer
+                .decode(token_ids, false)
+                .map_err(|failure| failure.to_string())
+        })? {
+            self.pending_tag_buffer.push_str(&trailing_text);
         }
-        Ok(self.drain_complete_outputs(true))
+        Ok(self.finish_text())
     }
 
-    #[cfg(test)]
-    pub(crate) fn finish(&mut self) -> Vec<ChatGenerationOutput> {
+    /// Feeds already-decoded text into the tag channel state machine.
+    pub fn push_text_chunk(&mut self, text_chunk: &str) -> Vec<ChatGenerationOutput> {
+        self.pending_tag_buffer.push_str(text_chunk);
+        self.drain_complete_outputs(false)
+    }
+
+    /// Flushes any buffered text or partial tag at end of stream.
+    pub fn finish_text(&mut self) -> Vec<ChatGenerationOutput> {
         self.drain_complete_outputs(true)
     }
 
-    fn flush_pending_via_full_decode(
-        &mut self,
-        tokenizer: &Tokenizer,
-    ) -> Result<(), BonsaiAneChatError> {
-        let full_decoded_text = tokenizer
-            .decode(&self.generated_token_ids, false)
-            .map_err(|failure| BonsaiAneChatError::Decode(failure.to_string()))?;
-        let delta = safe_decoded_suffix(&self.emitted_text, &full_decoded_text);
-        if !delta.is_empty() {
-            self.pending_tag_buffer.push_str(delta);
-        }
-        self.emitted_text = full_decoded_text;
-        self.pending_token_ids.clear();
-        Ok(())
-    }
-
-    pub(crate) fn drain_complete_outputs(&mut self, flush_all: bool) -> Vec<ChatGenerationOutput> {
+    fn drain_complete_outputs(&mut self, flush_all: bool) -> Vec<ChatGenerationOutput> {
         let mut outputs = Vec::new();
         while self.step_channel(flush_all, &mut outputs) {}
         outputs
@@ -314,29 +292,6 @@ fn longest_tag_prefix_suffix(buffer: &str, tag: &str) -> usize {
     0
 }
 
-/// Returns the newly appended suffix of `full_decoded_text` relative to
-/// `emitted_text` without ever slicing inside a multi-byte UTF-8 codepoint.
-fn safe_decoded_suffix<'decoded>(
-    emitted_text: &str,
-    full_decoded_text: &'decoded str,
-) -> &'decoded str {
-    if let Some(suffix) = full_decoded_text.strip_prefix(emitted_text) {
-        return suffix;
-    }
-    // If a byte-fallback sequence resolves or rewrites an earlier replacement
-    // character, `emitted_text.len()` may no longer fall on a UTF-8 boundary of
-    // `full_decoded_text`. Advancing by matching scalar values guarantees a
-    // valid char boundary in both strings.
-    let mut shared_prefix_bytes = 0_usize;
-    for (emitted_char, full_char) in emitted_text.chars().zip(full_decoded_text.chars()) {
-        if emitted_char != full_char {
-            break;
-        }
-        shared_prefix_bytes += full_char.len_utf8();
-    }
-    &full_decoded_text[shared_prefix_bytes..]
-}
-
 #[cfg(test)]
-#[path = "reply_reader_tests.rs"]
-pub(crate) mod tests;
+#[path = "reply_stream_tests.rs"]
+mod reply_stream_tests;

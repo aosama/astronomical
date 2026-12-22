@@ -1,12 +1,16 @@
 //! Prepares a chat request for Inkling 2 and translates its reply.
 
+use chat_protocol::{
+    ChatRequestLimits, ready_chat_worker_event, validate_context_window,
+    validate_unstructured_chat_request_limits,
+};
 use engine_core::model_generation_processor::{
     ModelGeneratedTokenTranslation, ModelGenerationOutputError, ModelGenerationProcessor,
     PreparedModelGeneration,
 };
 use ipc_protocol::{
     ChatGenerationCommand, ChatGenerationFailureReason, ChatGenerationOutput, ChatMessage,
-    ChatModelCapabilities, WorkerEvent,
+    WorkerEvent,
 };
 use model_primitives::PerformanceAttribution;
 use text_generation::{ProcessedImage, TextInferenceRequest};
@@ -36,11 +40,7 @@ type PreparedInkling2Generation = Result<
 type TranslatedReplyToken = Result<ModelGeneratedTokenTranslation, ModelGenerationOutputError>;
 
 /// What the loaded pack allows a request.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Inkling2RequestLimits {
-    pub context_window: u32,
-    pub max_output_tokens: u32,
-}
+pub type Inkling2RequestLimits = ChatRequestLimits;
 
 pub struct Inkling2GenerationProcessor {
     chat_format: Inkling2ChatFormat,
@@ -136,19 +136,11 @@ impl Inkling2GenerationProcessor {
         &self,
         chat_generation_command: &ChatGenerationCommand,
     ) -> Result<(), ChatGenerationFailureReason> {
-        let requested_output_tokens = u32::from(chat_generation_command.settings.max_output_tokens);
-        if requested_output_tokens > self.request_limits.max_output_tokens {
-            return Err(ChatGenerationFailureReason::invalid_request(format!(
-                "requested output limit exceeds the loaded model maximum of {} tokens",
-                self.request_limits.max_output_tokens
-            )));
-        }
-        if chat_generation_command.structured_generation.is_some() {
-            return Err(ChatGenerationFailureReason::invalid_request(
-                "this model does not support structured generation yet",
-            ));
-        }
-        Ok(())
+        validate_unstructured_chat_request_limits(
+            self.request_limits,
+            chat_generation_command,
+            "model",
+        )
     }
 
     fn prepared_prompt(
@@ -198,17 +190,11 @@ impl Inkling2GenerationProcessor {
         prompt_token_count: usize,
         chat_generation_command: &ChatGenerationCommand,
     ) -> Result<(), ChatGenerationFailureReason> {
-        let total_context_tokens = prompt_token_count.saturating_add(usize::from(
+        validate_context_window(
+            self.request_limits,
+            prompt_token_count,
             chat_generation_command.settings.max_output_tokens,
-        ));
-        if total_context_tokens > self.request_limits.context_window as usize {
-            return Err(ChatGenerationFailureReason::ContextLengthExceeded {
-                actual_total_context_tokens: u32::try_from(total_context_tokens)
-                    .unwrap_or(u32::MAX),
-                maximum_context_tokens: self.request_limits.context_window,
-            });
-        }
-        Ok(())
+        )
     }
 
     /// The request with its pictures and the id their tokens have.
@@ -242,20 +228,13 @@ impl ModelGenerationProcessor for Inkling2GenerationProcessor {
     type RequestOutput = Inkling2ReplyReader;
 
     fn ready_event(&self) -> WorkerEvent {
-        WorkerEvent::Ready {
-            model_id: self.model_id.clone(),
-            capabilities: ChatModelCapabilities {
-                supports_reasoning: INKLING2_CAPABILITIES.reasoning,
-                supports_tool_calls: INKLING2_CAPABILITIES.tool_calls,
-                has_vision: INKLING2_CAPABILITIES.images && self.picture_prompt.is_some(),
-                max_input_tokens: self.request_limits.context_window.saturating_sub(1),
-                max_output_tokens: self.request_limits.max_output_tokens,
-                context_window: self.request_limits.context_window,
-                reasoning_efforts: Vec::new(),
-                default_reasoning_effort: None,
-            }
-            .into(),
-        }
+        ready_chat_worker_event(
+            &self.model_id,
+            self.request_limits,
+            INKLING2_CAPABILITIES.reasoning,
+            INKLING2_CAPABILITIES.tool_calls,
+            INKLING2_CAPABILITIES.images && self.picture_prompt.is_some(),
+        )
     }
 
     fn prepare_chat_generation(

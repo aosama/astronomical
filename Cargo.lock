@@ -376,6 +376,7 @@ name = "bonsai-ane"
 version = "0.2.173"
 dependencies = [
  "bonsai-ane-discovery",
+ "chat-protocol",
  "chat-template",
  "engine-core",
  "image",
@@ -460,6 +461,19 @@ name = "cfg-if"
 version = "1.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9330f8b2ff13f34540b44e946ef35111825727b38d33286ef986142615121801"
+
+[[package]]
+name = "chat-protocol"
+version = "0.2.173"
+dependencies = [
+ "chat-template",
+ "ipc-protocol",
+ "minijinja",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokenizers",
+]
 
 [[package]]
 name = "chat-template"
@@ -1349,6 +1363,7 @@ name = "inkling2"
 version = "0.2.173"
 dependencies = [
  "astro-expert-cache",
+ "chat-protocol",
  "chat-template",
  "config",
  "engine-core",

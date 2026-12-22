@@ -6,22 +6,19 @@ mod bucket_preparation;
 mod chat;
 mod engine;
 mod loader;
-mod pinned_breakpoints;
 mod prewarm;
 mod prompt_cache_capture;
 mod prompt_cache_layout;
 mod prompt_cache_session;
-mod reply_reader;
 mod startup;
-mod tool_calls;
 pub mod vision;
 
 pub use chat::{BonsaiAneChatError, BonsaiAneGenerationProcessor, BonsaiAneRequestLimits};
+pub use chat_protocol::TagDelimitedReplyReader as BonsaiAneReplyReader;
 pub use engine::{BonsaiAneInferenceExecution, BonsaiAneTextEngine};
 pub use loader::{BonsaiAneLoadError, LoadedBonsaiAneModel, load_bonsai_ane_bundle};
 pub use prewarm::{BonsaiAnePrewarmSummary, prewarm_bonsai_ane_bundle};
 pub use prompt_cache_session::BonsaiAnePromptCacheConfig;
-pub use reply_reader::BonsaiAneReplyReader;
 pub use startup::{
     BonsaiAneChatStart, BonsaiAneChatStartup, BonsaiAneStartupError, start_bonsai_ane_chat,
 };

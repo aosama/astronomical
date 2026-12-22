@@ -43,6 +43,11 @@ fn clean_rule_packages() -> Vec<(&'static str, Vec<&'static str>, &'static str)>
         ("jangtq2-qwen35", vec!["mlx-bridge"], "normal"),
         ("prism-hadamard", Vec::new(), "normal"),
         ("expert-atlas", Vec::new(), "normal"),
+        (
+            "chat-protocol",
+            vec!["chat-template", "ipc-protocol"],
+            "normal",
+        ),
         ("xtask", Vec::new(), "normal"),
     ]
 }
@@ -185,6 +190,21 @@ fn should_detect_new_issue_3198_boundary_violations() {
         ),
         ("xtask", "mlx-bridge", "xtask-without-mlx-bindings"),
         ("xtask", "mlx-c-fork", "xtask-without-mlx-fork-bindings"),
+        (
+            "chat-protocol",
+            "mlx-bridge",
+            "chat-protocol-without-mlx-bindings",
+        ),
+        (
+            "chat-protocol",
+            "mlx-c-fork",
+            "chat-protocol-without-mlx-fork-bindings",
+        ),
+        (
+            "chat-protocol",
+            "model-serving",
+            "chat-protocol-without-serving",
+        ),
     ] {
         let metadata_json_text =
             metadata_with_overrides(&[(source_crate, vec![forbidden_crate], "normal")]);

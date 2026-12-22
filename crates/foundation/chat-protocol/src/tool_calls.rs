@@ -1,5 +1,5 @@
-//! Qwen3.5-compatible tool-definition rendering and `<tool_call>` parsing for
-//! pure-ANE Ternary-Bonsai-2-2B.
+//! Qwen3.5-compatible tool-definition rendering, assistant history
+//! serialization, and `<tool_call>` XML/JSON parsing.
 
 use std::collections::BTreeMap;
 
@@ -17,12 +17,12 @@ const PARAMETER_CLOSE_TAG: &str = "</parameter>";
 /// Parameter JSON Schema types declared for each tool in one chat request, used
 /// to coerce Qwen3.5 XML parameter text back into typed JSON values.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct DeclaredToolSchemas {
+pub struct DeclaredToolSchemas {
     parameter_types_by_tool: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 impl DeclaredToolSchemas {
-    pub(crate) fn from_definitions(
+    pub fn from_definitions(
         tools: &[ChatToolDefinition],
     ) -> Result<Self, ChatGenerationFailureReason> {
         let mut parameter_types_by_tool = BTreeMap::new();
@@ -36,7 +36,8 @@ impl DeclaredToolSchemas {
         })
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
         self.parameter_types_by_tool.is_empty()
     }
 
@@ -49,8 +50,8 @@ impl DeclaredToolSchemas {
 }
 
 /// Converts declared IPC tools into the OpenAI-shaped JSON objects expected by
-/// Ternary-Bonsai's upstream `chat_template.jinja`, honoring `tool_choice`.
-pub(crate) fn build_template_tools(
+/// upstream `chat_template.jinja` templates, honoring `tool_choice`.
+pub fn build_template_tools(
     tools: &[ChatToolDefinition],
     tool_choice: &ChatToolChoice,
 ) -> Result<Vec<Value>, ChatGenerationFailureReason> {
@@ -77,7 +78,7 @@ pub(crate) fn build_template_tools(
 
 /// Converts assistant history tool calls into the map structure iterated by
 /// `chat_template.jinja` (`tool_call.function.name` / `tool_call.function.arguments`).
-pub(crate) fn build_template_assistant_tool_calls(
+pub fn build_template_assistant_tool_calls(
     tool_calls: &[ChatAssistantToolCall],
 ) -> Result<Vec<Value>, ChatGenerationFailureReason> {
     let mut rendered = Vec::with_capacity(tool_calls.len());
@@ -98,7 +99,8 @@ pub(crate) fn build_template_assistant_tool_calls(
 /// Parses the interior of one `<tool_call>...</tool_call>` or bare
 /// `<function=...>...</function>` block into a [`ChatGenerationOutput::ToolCall`].
 /// Returns `None` on malformed text so the caller can fail open as plain text.
-pub(crate) fn parse_tool_call_body(
+#[must_use]
+pub fn parse_tool_call_body(
     raw_body: &str,
     tool_call_index: u16,
     schemas: &DeclaredToolSchemas,
@@ -282,4 +284,4 @@ fn parse_json_tool_call(trimmed: &str, tool_call_index: u16) -> Option<ChatGener
 
 #[cfg(test)]
 #[path = "tool_calls_tests.rs"]
-mod tests;
+mod tool_calls_tests;
