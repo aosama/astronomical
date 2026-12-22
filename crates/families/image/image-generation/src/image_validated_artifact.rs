@@ -364,6 +364,122 @@ pub fn measure_image_artifact_validation<Provenance, ValidatedArtifact, Artifact
     )
 }
 
+/// Declares the shared artifact-validation error variants for an image family
+/// alongside any family-specific variants.
+#[macro_export]
+macro_rules! define_image_artifact_error {
+    (
+        $(#[$meta:meta])*
+        pub enum $error_type:ident (
+            family: $family_display_name:literal,
+            config_error: $config_error:ty,
+            tensor_dtype_message: $tensor_dtype_message:literal
+        ) {
+            $(
+                $(#[$variant_meta:meta])*
+                $variant:ident
+                $( ( $( $(#[$tuple_field_meta:meta])* $tuple_field_ty:ty ),* $(,)? ) )?
+                $( { $( $(#[$named_field_meta:meta])* $named_field_name:ident : $named_field_ty:ty ),* $(,)? } )?
+            ),* $(,)?
+        }
+    ) => {
+        $(#[$meta])*
+        #[derive(Debug, thiserror::Error)]
+        pub enum $error_type {
+            #[error("{family} artifact directory is unavailable", family = $family_display_name)]
+            ModelDirectoryUnavailable,
+            #[error(
+                "unsupported {family} model, revision, or license provenance",
+                family = $family_display_name
+            )]
+            UnsupportedProvenance {
+                model_id: String,
+                revision: String,
+                license_identifier: String,
+            },
+            #[error(
+                "required {family} artifact file '{file_name}' is unavailable or invalid",
+                family = $family_display_name
+            )]
+            ArtifactFile { file_name: String },
+            #[error("{family} configuration is incompatible", family = $family_display_name)]
+            Configuration(#[from] $config_error),
+            #[error($tensor_dtype_message)]
+            TensorDtype {
+                component: &'static str,
+                tensor_name: String,
+            },
+            #[error(
+                "{family} {component} tensor '{tensor_name}' shape does not match model configuration",
+                family = $family_display_name
+            )]
+            TensorShape {
+                component: &'static str,
+                tensor_name: String,
+            },
+            #[error(
+                "{family} {component} tensor inventory is missing '{tensor_name}'",
+                family = $family_display_name
+            )]
+            MissingTensor {
+                component: &'static str,
+                tensor_name: String,
+            },
+            #[error(
+                "{family} {component} tensor inventory contains unsupported '{tensor_name}'",
+                family = $family_display_name
+            )]
+            UnsupportedTensor {
+                component: &'static str,
+                tensor_name: String,
+            },
+            $(
+                $(#[$variant_meta])*
+                $variant
+                $( ( $( $(#[$tuple_field_meta])* $tuple_field_ty ),* ) )?
+                $( { $( $(#[$named_field_meta])* $named_field_name : $named_field_ty ),* } )?,
+            )*
+        }
+    };
+}
+
+/// Declares a family's [`DiffusionArtifactValidation`] adapter type and
+/// [`DiffusionArtifactValidator`] alias.
+#[macro_export]
+macro_rules! define_diffusion_artifact_validator {
+    (
+        validation: $validation:ident,
+        validator: $validator:ident,
+        spec: $spec:ty,
+        provenance: $provenance:ty,
+        validated: $validated:ty,
+        error: $error:ty,
+        validate_fn: $validate_fn:path $(,)?
+    ) => {
+        #[derive(Debug)]
+        pub struct $validation;
+
+        impl $crate::image_validated_artifact::DiffusionArtifactValidation for $validation {
+            type Spec = $spec;
+            type Provenance = $provenance;
+
+            fn missing_directory_error() -> $error {
+                <$error>::ModelDirectoryUnavailable
+            }
+
+            fn validate_directory(
+                model_directory: &std::path::Path,
+                provenance: $provenance,
+            ) -> Result<$validated, $error> {
+                $validate_fn(model_directory, provenance)
+            }
+        }
+
+        pub type $validator =
+            $crate::image_validated_artifact::DiffusionArtifactValidator<$validation>;
+    };
+}
+
 #[cfg(test)]
 #[path = "image_validated_artifact_tests.rs"]
 mod image_validated_artifact_tests;

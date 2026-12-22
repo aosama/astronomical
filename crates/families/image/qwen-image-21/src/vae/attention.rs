@@ -4,12 +4,14 @@
 //! convolution, attend across the `H*W` positions of the (single) frame with one head, project
 //! back with a second 1×1 convolution, and add the identity.
 
+use image_generation::mlx_vae_primitives::{
+    VaeActivationNorm, apply_single_head_spatial_attention, validate_nhwc_channels,
+};
 use runtime_integration::{MlxRuntime, MlxSafetensors};
 
 use super::QwenImage21VaeError;
 use super::convolution::QwenImage21VaeSpatialConv;
 use super::rms_norm::QwenImage21VaeRmsNorm;
-use super::tensor_shape;
 use mlx_bridge::MlxArray;
 
 #[derive(Debug)]
@@ -59,17 +61,8 @@ impl QwenImage21VaeAttentionBlock {
         runtime: &MlxRuntime,
         input: &MlxArray,
     ) -> Result<MlxArray, QwenImage21VaeError> {
-        let shape = input.shape();
-        if shape.len() != 4
-            || shape[3] != tensor_shape::as_i32(self.channels, "attention channels")?
-        {
-            return Err(QwenImage21VaeError::invalid_geometry(format!(
-                "attention expected NHWC channels {}, received {shape:?}",
-                self.channels
-            )));
-        }
-        let (batch, height, width) = (shape[0], shape[1], shape[2]);
-        let channels = tensor_shape::as_i32(self.channels, "attention channels")?;
+        let shape = validate_nhwc_channels(input, self.channels, "attention")?;
+        let [batch, height, width, channels] = shape;
         let normalized = self.norm.forward(runtime, input)?;
         let fused = self.fused_query_key_value.forward(runtime, &normalized)?;
         // The fused axis is ordered query, key, value — matching the reference `chunk(3, dim=-1)`.
@@ -91,22 +84,14 @@ impl QwenImage21VaeAttentionBlock {
             &[batch, height, width, 3 * channels],
             &[1, 1, 1, 1],
         )?;
-        let sequence_length = height
-            .checked_mul(width)
-            .ok_or_else(|| QwenImage21VaeError::invalid_geometry("attention sequence overflow"))?;
-        let head = |array: &MlxArray| -> Result<MlxArray, QwenImage21VaeError> {
-            let tokens = runtime.reshape(array, &[batch, sequence_length, 1, channels])?;
-            Ok(runtime.transpose_axes(&tokens, &[0, 2, 1, 3])?)
-        };
-        let query_heads = head(&query)?;
-        let key_heads = head(&key)?;
-        let value_heads = head(&value)?;
-        let scale = 1.0 / (self.channels as f32).sqrt();
-        let attended =
-            runtime.scaled_dot_product_attention(&query_heads, &key_heads, &value_heads, scale)?;
-        let attended_tokens = runtime.transpose_axes(&attended, &[0, 2, 1, 3])?;
-        let attended_pixels =
-            runtime.reshape(&attended_tokens, &[batch, height, width, channels])?;
+        let attended_pixels = apply_single_head_spatial_attention(
+            runtime,
+            &query,
+            &key,
+            &value,
+            shape,
+            self.channels,
+        )?;
         let projected = self.output_projection.forward(runtime, &attended_pixels)?;
         Ok(runtime.add(input, &projected)?)
     }

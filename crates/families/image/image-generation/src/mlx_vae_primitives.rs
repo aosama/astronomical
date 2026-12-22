@@ -74,6 +74,130 @@ pub fn validate_tensor_shape(
     Ok(())
 }
 
+/// Validates that `input` is a rank-4 `NHWC` tensor with `expected_channels`
+/// in axis 3 and returns its `[batch, height, width, channels]` shape.
+pub fn validate_nhwc_channels(
+    input: &MlxArray,
+    expected_channels: usize,
+    layer_label: &str,
+) -> Result<[i32; 4], VaePrimitiveError> {
+    let shape = input.shape();
+    let expected_channels_i32 =
+        dimension_as_i32(expected_channels, &format!("{layer_label} channels"))?;
+    if shape.len() != 4 || shape[3] != expected_channels_i32 {
+        return Err(VaePrimitiveError::Geometry(format!(
+            "{layer_label} expected NHWC channels {expected_channels}, received {shape:?}"
+        )));
+    }
+    Ok([shape[0], shape[1], shape[2], shape[3]])
+}
+
+/// Applies single-head scaled dot-product self-attention across the `H * W`
+/// spatial positions of an `NHWC` tensor, returning an `NHWC` tensor of the
+/// same `shape`.
+pub fn apply_single_head_spatial_attention(
+    runtime: &MlxRuntime,
+    query: &MlxArray,
+    key: &MlxArray,
+    value: &MlxArray,
+    shape: [i32; 4],
+    channels: usize,
+) -> Result<MlxArray, VaePrimitiveError> {
+    let [batch, height, width, channels_i32] = shape;
+    let sequence_length = height
+        .checked_mul(width)
+        .ok_or_else(|| VaePrimitiveError::Geometry("attention sequence overflow".to_owned()))?;
+    let reshape_single_head = |projection: &MlxArray| -> Result<MlxArray, VaePrimitiveError> {
+        let tokens = runtime.reshape(projection, &[batch, sequence_length, 1, channels_i32])?;
+        Ok(runtime.transpose_axes(&tokens, &[0, 2, 1, 3])?)
+    };
+    let query_heads = reshape_single_head(query)?;
+    let key_heads = reshape_single_head(key)?;
+    let value_heads = reshape_single_head(value)?;
+    let channels_float = f32::from(u16::try_from(channels).map_err(|_| {
+        VaePrimitiveError::Geometry("attention channels exceed exact f32 range".to_owned())
+    })?);
+    let attended_heads = runtime.scaled_dot_product_attention(
+        &query_heads,
+        &key_heads,
+        &value_heads,
+        1.0 / channels_float.sqrt(),
+    )?;
+    let attended_sequence = runtime.transpose_axes(&attended_heads, &[0, 2, 1, 3])?;
+    Ok(runtime.reshape(&attended_sequence, &[batch, height, width, channels_i32])?)
+}
+
+/// Doubles the height and width axes of an `NHWC` feature map via
+/// nearest-neighbor replication.
+pub fn nearest_2x_spatial_upsample(
+    runtime: &MlxRuntime,
+    hidden_states: &MlxArray,
+    evaluation_mode: VaeEvaluationMode,
+) -> Result<MlxArray, VaePrimitiveError> {
+    let repeated_rows = runtime.repeat_axis(hidden_states, 2, 1)?;
+    evaluation_mode.finish_stage(&repeated_rows)?;
+    let repeated_pixels = runtime.repeat_axis(&repeated_rows, 2, 2)?;
+    evaluation_mode.finish_stage(&repeated_pixels)?;
+    Ok(repeated_pixels)
+}
+
+/// Loads the three residual stages of a standard decoder up-block where stage
+/// `0` transitions from `input_channels` to `output_channels` and stages `1`
+/// and `2` keep `output_channels`.
+pub fn load_three_stage_resnets<Block, Error>(
+    block_prefix: &str,
+    input_channels: usize,
+    output_channels: usize,
+    mut load_resnet: impl FnMut(&str, usize, usize) -> Result<Block, Error>,
+) -> Result<[Block; 3], Error> {
+    Ok([
+        load_resnet(
+            &format!("{block_prefix}.resnets.0"),
+            input_channels,
+            output_channels,
+        )?,
+        load_resnet(
+            &format!("{block_prefix}.resnets.1"),
+            output_channels,
+            output_channels,
+        )?,
+        load_resnet(
+            &format!("{block_prefix}.resnets.2"),
+            output_channels,
+            output_channels,
+        )?,
+    ])
+}
+
+/// Implements `From<mlx_bridge::MlxCError>` and `From<VaePrimitiveError>` for
+/// a family VAE error enum whose geometry variant takes a `String` field and
+/// whose runtime variant wraps `MlxRuntimeError`.
+#[macro_export]
+macro_rules! impl_vae_primitive_error_conversions {
+    ($error_type:ty, $geometry_variant:ident { $geometry_field:ident }, $mlx_variant:ident) => {
+        impl From<mlx_bridge::MlxCError> for $error_type {
+            fn from(captured_error: mlx_bridge::MlxCError) -> Self {
+                runtime_integration::MlxRuntimeError::from(captured_error).into()
+            }
+        }
+
+        impl From<$crate::mlx_vae_primitives::VaePrimitiveError> for $error_type {
+            fn from(primitive_error: $crate::mlx_vae_primitives::VaePrimitiveError) -> Self {
+                match primitive_error {
+                    $crate::mlx_vae_primitives::VaePrimitiveError::Geometry(reason) => {
+                        Self::$geometry_variant {
+                            $geometry_field: reason,
+                        }
+                    }
+                    $crate::mlx_vae_primitives::VaePrimitiveError::Mlx(runtime_error) => {
+                        Self::$mlx_variant(runtime_error)
+                    }
+                }
+            }
+        }
+    };
+}
+
 /// Channel-last (`NHWC`) 2D spatial or pointwise convolution storing `OHWI`
 /// weights and per-output-channel bias.
 #[derive(Debug)]
@@ -185,6 +309,23 @@ pub trait VaeActivationNorm<Error> {
     fn forward(&self, runtime: &MlxRuntime, input: &MlxArray) -> Result<MlxArray, Error>;
 }
 
+/// Family-specific weight loader for VAE normalization and convolution layers.
+pub trait VaeLayerLoader {
+    type Norm;
+    type Error: From<VaePrimitiveError>;
+
+    fn load_norm(&self, prefix: &str, channels: usize) -> Result<Self::Norm, Self::Error>;
+
+    fn load_conv(
+        &self,
+        prefix: &str,
+        input_channels: usize,
+        output_channels: usize,
+        kernel_edge: usize,
+        padding: i32,
+    ) -> Result<ChannelLastConv2d, Self::Error>;
+}
+
 /// Two-stage VAE residual block: `norm1 -> SiLU -> conv1 -> norm2 -> SiLU -> conv2 + shortcut(x)`.
 #[derive(Debug)]
 pub struct VaeResnetBlock<Norm> {
@@ -211,6 +352,31 @@ impl<Norm> VaeResnetBlock<Norm> {
             conv2,
             shortcut,
         }
+    }
+
+    /// Loads the two `(norm, 3x3 conv)` stages plus an optional `1x1` shortcut
+    /// convolution using a family [`VaeLayerLoader`].
+    pub fn load<Loader: VaeLayerLoader<Norm = Norm>>(
+        loader: &Loader,
+        prefix: &str,
+        input_channels: usize,
+        output_channels: usize,
+    ) -> Result<Self, Loader::Error> {
+        Self::load_with(
+            prefix,
+            input_channels,
+            output_channels,
+            |norm_prefix, channels| loader.load_norm(norm_prefix, channels),
+            |conv_prefix, conv_input_channels, conv_output_channels, kernel_edge, padding| {
+                loader.load_conv(
+                    conv_prefix,
+                    conv_input_channels,
+                    conv_output_channels,
+                    kernel_edge,
+                    padding,
+                )
+            },
+        )
     }
 
     /// Loads the two `(norm, 3x3 conv)` stages plus an optional `1x1` shortcut
@@ -283,6 +449,80 @@ impl<Norm> VaeResnetBlock<Norm> {
             .map_err(VaePrimitiveError::from)?;
         evaluation_mode.finish_stage(&residual_sum)?;
         Ok(residual_sum)
+    }
+}
+
+/// Three residual stages followed by optional nearest-2x spatial upsampling
+/// and a `3x3` convolution.
+#[derive(Debug)]
+pub struct VaeUpBlock<Norm> {
+    resnets: [VaeResnetBlock<Norm>; 3],
+    upsampler: Option<ChannelLastConv2d>,
+}
+
+impl<Norm> VaeUpBlock<Norm> {
+    /// Loads the three residual stages and optional `3x3` upsampler convolution
+    /// at `{block_prefix}.{upsampler_relative_suffix}`.
+    pub fn load<Loader: VaeLayerLoader<Norm = Norm>>(
+        loader: &Loader,
+        block_index: usize,
+        input_channels: usize,
+        output_channels: usize,
+        upsampler_relative_suffix: Option<&str>,
+    ) -> Result<Self, Loader::Error> {
+        let block_prefix = format!("decoder.up_blocks.{block_index}");
+        let resnets = load_three_stage_resnets(
+            &block_prefix,
+            input_channels,
+            output_channels,
+            |resnet_prefix, stage_input_channels, stage_output_channels| {
+                VaeResnetBlock::load(
+                    loader,
+                    resnet_prefix,
+                    stage_input_channels,
+                    stage_output_channels,
+                )
+            },
+        )?;
+        let upsampler = upsampler_relative_suffix
+            .map(|suffix| {
+                loader.load_conv(
+                    &format!("{block_prefix}.{suffix}"),
+                    output_channels,
+                    output_channels,
+                    3,
+                    1,
+                )
+            })
+            .transpose()?;
+        Ok(Self { resnets, upsampler })
+    }
+
+    #[must_use]
+    pub const fn has_upsampler(&self) -> bool {
+        self.upsampler.is_some()
+    }
+
+    /// Runs the three residual stages and optional nearest-2x upsample + conv.
+    pub fn forward<Error>(
+        &self,
+        runtime: &MlxRuntime,
+        input: &MlxArray,
+        evaluation_mode: VaeEvaluationMode,
+    ) -> Result<MlxArray, Error>
+    where
+        Norm: VaeActivationNorm<Error>,
+        Error: From<VaePrimitiveError>,
+    {
+        let mut hidden_states = self.resnets[0].forward(runtime, input, evaluation_mode)?;
+        hidden_states = self.resnets[1].forward(runtime, &hidden_states, evaluation_mode)?;
+        hidden_states = self.resnets[2].forward(runtime, &hidden_states, evaluation_mode)?;
+        if let Some(upsampler) = &self.upsampler {
+            let repeated_pixels =
+                nearest_2x_spatial_upsample(runtime, &hidden_states, evaluation_mode)?;
+            hidden_states = upsampler.forward(runtime, &repeated_pixels, evaluation_mode)?;
+        }
+        Ok(hidden_states)
     }
 }
 

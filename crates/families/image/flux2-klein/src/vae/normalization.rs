@@ -1,5 +1,6 @@
 //! PyTorch-compatible GroupNorm expressed through MLX's fused non-affine LayerNorm.
 
+use image_generation::mlx_vae_primitives::{VaeActivationNorm, validate_nhwc_channels};
 use runtime_integration::MlxRuntime;
 
 use crate::tensor_store::Flux2KleinTensorStore;
@@ -40,20 +41,15 @@ impl Flux2KleinGroupNorm {
             bias_float32: runtime.astype(&bias, MlxDtype::Float32)?,
         })
     }
+}
 
-    pub(super) fn forward(
+impl VaeActivationNorm<Flux2KleinVaeError> for Flux2KleinGroupNorm {
+    fn forward(
         &self,
         runtime: &MlxRuntime,
         input: &MlxArray,
     ) -> Result<MlxArray, Flux2KleinVaeError> {
-        let shape = input.shape();
-        if shape.len() != 4 || shape[3] != convolution::as_i32(self.channels, "GroupNorm channels")?
-        {
-            return Err(Flux2KleinVaeError::latent_geometry(format!(
-                "GroupNorm expected NHWC channels {}, received {shape:?}",
-                self.channels
-            )));
-        }
+        let shape = validate_nhwc_channels(input, self.channels, "GroupNorm")?;
         let batch = shape[0];
         let spatial = shape[1]
             .checked_mul(shape[2])
@@ -78,17 +74,5 @@ impl Flux2KleinGroupNorm {
         let scaled = runtime.multiply(&normalized, &self.weight_float32)?;
         let affine_float32 = runtime.add(&scaled, &self.bias_float32)?;
         Ok(runtime.astype(&affine_float32, input.dtype())?)
-    }
-}
-
-impl image_generation::mlx_vae_primitives::VaeActivationNorm<Flux2KleinVaeError>
-    for Flux2KleinGroupNorm
-{
-    fn forward(
-        &self,
-        runtime: &MlxRuntime,
-        input: &MlxArray,
-    ) -> Result<MlxArray, Flux2KleinVaeError> {
-        Self::forward(self, runtime, input)
     }
 }

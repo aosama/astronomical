@@ -405,3 +405,34 @@ fn should_resolve_each_diffusion_pipeline_configuration_failure_and_build_eviden
     );
     assert_eq!(evidence.model_size_bytes, 1_024);
 }
+
+#[test]
+fn should_project_verified_image_evidence_and_return_none_on_rejection() {
+    fn accept_directory(_directory: &Path) -> Result<ImageDirectoryEvidence, &'static str> {
+        Ok(ImageDirectoryEvidence {
+            canonical_model_id: "Sample-Image".to_owned(),
+            provider_model_id: "provider/sample".to_owned(),
+            revision: "4db4e8c0c0e7a1debf0320415bec8388e888494c".to_owned(),
+            license: ModelLicense::Apache20,
+            capabilities: ImageGenerationCapabilities::text_to_image(4, 64, 1_024, 16),
+            model_size_bytes: 2_048,
+        })
+    }
+
+    fn reject_directory(_directory: &Path) -> Result<ImageDirectoryEvidence, &'static str> {
+        Err("invalid")
+    }
+
+    let model_directory = tempfile::tempdir().unwrap();
+    let sample_family = ModelFamily::named("sample_image");
+    let discovered =
+        discover_verified_image_model(model_directory.path(), sample_family, accept_directory)
+            .expect("accepted directory should project into DiscoveredModel");
+    assert_eq!(discovered.model_id, "Sample-Image");
+    assert_eq!(discovered.model_size_bytes, 2_048);
+
+    assert_eq!(
+        discover_verified_image_model(model_directory.path(), sample_family, reject_directory),
+        None
+    );
+}

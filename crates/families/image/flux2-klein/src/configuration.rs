@@ -4,31 +4,20 @@
 mod tests;
 
 use image_generation::image_config_parsing::{
-    FlowMatchSchedulerExpectation, ImageConfigParseError, parse_and_validate_flow_match_scheduler,
+    FlowMatchSchedulerExpectation, parse_and_validate_flow_match_scheduler,
     parse_strict_json_document, require_profile_field,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
-use thiserror::Error;
 
 use super::Flux2KleinOfficialProfile;
 const HIDDEN_STATE_TAPS: [usize; 3] = [9, 18, 27];
 
-/// Configuration rejected before any weight descriptor reaches an engine.
-#[derive(Debug, Error)]
-pub enum Flux2KleinConfigError {
-    #[error("malformed FLUX.2 Klein {document} configuration")]
-    Malformed {
-        document: &'static str,
-        #[source]
-        source: serde_json::Error,
-    },
-    #[error("unsupported FLUX.2 Klein profile in {document}: {field}")]
-    UnsupportedProfile {
-        document: &'static str,
-        field: &'static str,
-    },
-}
+image_generation::define_image_config_error!(
+    Flux2KleinConfigError,
+    "FLUX.2 Klein",
+    "Configuration rejected before any weight descriptor reaches an engine."
+);
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -139,6 +128,47 @@ pub(crate) struct Flux2KleinTransformerDimensions {
     pub(crate) output_width: usize,
 }
 
+/// Emits the shared `const fn` dimension getters delegating to `self.dimensions`.
+macro_rules! impl_flux2_klein_transformer_dimension_getters {
+    ($target_type:ty) => {
+        impl $target_type {
+            pub const fn hidden_width(&self) -> usize {
+                self.dimensions.hidden_width
+            }
+            pub const fn feed_forward_width(&self) -> usize {
+                self.dimensions.feed_forward_width
+            }
+            pub const fn attention_head_count(&self) -> usize {
+                self.dimensions.attention_head_count
+            }
+            pub const fn attention_head_width(&self) -> usize {
+                self.dimensions.attention_head_width
+            }
+            pub const fn input_width(&self) -> usize {
+                self.dimensions.input_width
+            }
+            pub const fn conditioning_width(&self) -> usize {
+                self.dimensions.conditioning_width
+            }
+            pub const fn rope_axis_widths(&self) -> [usize; 4] {
+                self.dimensions.rope_axis_widths
+            }
+            pub const fn double_stream_block_count(&self) -> usize {
+                self.dimensions.double_stream_block_count
+            }
+            pub const fn single_stream_block_count(&self) -> usize {
+                self.dimensions.single_stream_block_count
+            }
+            pub const fn output_width(&self) -> usize {
+                self.dimensions.output_width
+            }
+        }
+    };
+}
+
+#[cfg(feature = "direct-mlx")]
+pub(crate) use impl_flux2_klein_transformer_dimension_getters;
+
 /// Geometry consumed directly by the future native transformer owner.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Flux2KleinTransformerConfig {
@@ -201,43 +231,15 @@ impl Flux2KleinTransformerConfig {
         })
     }
 
-    pub const fn hidden_width(&self) -> usize {
-        self.dimensions.hidden_width
-    }
-    pub const fn feed_forward_width(&self) -> usize {
-        self.dimensions.feed_forward_width
-    }
-    pub const fn attention_head_count(&self) -> usize {
-        self.dimensions.attention_head_count
-    }
-    pub const fn attention_head_width(&self) -> usize {
-        self.dimensions.attention_head_width
-    }
-    pub const fn input_width(&self) -> usize {
-        self.dimensions.input_width
-    }
-    pub const fn conditioning_width(&self) -> usize {
-        self.dimensions.conditioning_width
-    }
-    pub const fn rope_axis_widths(&self) -> [usize; 4] {
-        self.dimensions.rope_axis_widths
-    }
     pub const fn rope_theta(&self) -> usize {
         self.rope_theta
-    }
-    pub const fn double_stream_block_count(&self) -> usize {
-        self.dimensions.double_stream_block_count
-    }
-    pub const fn single_stream_block_count(&self) -> usize {
-        self.dimensions.single_stream_block_count
-    }
-    pub const fn output_width(&self) -> usize {
-        self.dimensions.output_width
     }
     pub const fn normalization_epsilon(&self) -> f64 {
         self.normalization_epsilon
     }
 }
+
+impl_flux2_klein_transformer_dimension_getters!(Flux2KleinTransformerConfig);
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -427,19 +429,6 @@ impl Flux2KleinVaeConfig {
     }
     pub const fn up_block_count(&self) -> usize {
         self.up_block_count
-    }
-}
-
-impl From<ImageConfigParseError> for Flux2KleinConfigError {
-    fn from(parse_error: ImageConfigParseError) -> Self {
-        match parse_error {
-            ImageConfigParseError::Malformed { document, source } => {
-                Self::Malformed { document, source }
-            }
-            ImageConfigParseError::UnsupportedProfile { document, field } => {
-                Self::UnsupportedProfile { document, field }
-            }
-        }
     }
 }
 

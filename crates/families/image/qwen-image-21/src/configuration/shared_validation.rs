@@ -1,37 +1,11 @@
-use image_generation::image_config_parsing::{
-    ImageConfigParseError, parse_strict_json_document, require_profile_field,
-};
+use image_generation::image_config_parsing::{parse_strict_json_document, require_profile_field};
 use serde::Deserialize;
-use thiserror::Error;
 
-/// A rejected Qwen-Image-2.1 configuration before any weight descriptor reaches an engine.
-#[derive(Debug, Error)]
-pub enum QwenImage21ConfigError {
-    #[error("malformed Qwen-Image-2.1 {document} configuration")]
-    Malformed {
-        document: &'static str,
-        #[source]
-        source: serde_json::Error,
-    },
-    #[error("unsupported Qwen-Image-2.1 profile in {document}: {field}")]
-    UnsupportedProfile {
-        document: &'static str,
-        field: &'static str,
-    },
-}
-
-impl From<ImageConfigParseError> for QwenImage21ConfigError {
-    fn from(parse_error: ImageConfigParseError) -> Self {
-        match parse_error {
-            ImageConfigParseError::Malformed { document, source } => {
-                Self::Malformed { document, source }
-            }
-            ImageConfigParseError::UnsupportedProfile { document, field } => {
-                Self::UnsupportedProfile { document, field }
-            }
-        }
-    }
-}
+image_generation::define_image_config_error!(
+    QwenImage21ConfigError,
+    "Qwen-Image-2.1",
+    "A rejected Qwen-Image-2.1 configuration before any weight descriptor reaches an engine."
+);
 
 /// Parses one config document with duplicate-key detection before the typed read.
 pub(super) fn parse_document<T: serde::de::DeserializeOwned>(

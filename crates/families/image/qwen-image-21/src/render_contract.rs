@@ -7,10 +7,7 @@
 //! The synchronous `render` and the serving engine both consume this one contract, so a
 //! journey over either is a proof for both.
 
-use std::io::Cursor;
-
-use image::ImageEncoder;
-use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+use image_generation::png_encoding::encode_rgb8_png;
 
 use crate::engine_error::QwenImage21EngineError;
 
@@ -45,27 +42,19 @@ impl QwenImage21Rendered {
     /// The VAE reconstructs four channels (the pipeline treats images as RGBA); the first three
     /// carry the picture, so the render encodes RGB and drops the fourth.
     pub fn to_png_bytes(&self) -> Result<Vec<u8>, QwenImage21EngineError> {
-        let mut png_bytes = Vec::new();
-        let encoder = PngEncoder::new_with_quality(
-            Cursor::new(&mut png_bytes),
-            CompressionType::Best,
-            FilterType::Adaptive,
-        );
-        encoder
-            .write_image(
-                &self.rgb_bytes,
-                u32::try_from(self.width).map_err(|_| QwenImage21EngineError::Execution {
-                    description: "the rendered width exceeds the PNG u32 range".to_owned(),
-                })?,
-                u32::try_from(self.height).map_err(|_| QwenImage21EngineError::Execution {
-                    description: "the rendered height exceeds the PNG u32 range".to_owned(),
-                })?,
-                image::ExtendedColorType::Rgb8,
-            )
-            .map_err(|source| QwenImage21EngineError::Execution {
-                description: format!("the PNG encode failed: {source}"),
+        let width_pixels =
+            u32::try_from(self.width).map_err(|_| QwenImage21EngineError::Execution {
+                description: "the rendered width exceeds the PNG u32 range".to_owned(),
             })?;
-        Ok(png_bytes)
+        let height_pixels =
+            u32::try_from(self.height).map_err(|_| QwenImage21EngineError::Execution {
+                description: "the rendered height exceeds the PNG u32 range".to_owned(),
+            })?;
+        encode_rgb8_png(width_pixels, height_pixels, &self.rgb_bytes).map_err(|source| {
+            QwenImage21EngineError::Execution {
+                description: format!("the PNG encode failed: {source}"),
+            }
+        })
     }
 }
 

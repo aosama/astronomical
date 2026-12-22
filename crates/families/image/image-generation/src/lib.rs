@@ -38,6 +38,8 @@ pub mod mlx_runtime_host;
 #[cfg(feature = "direct-mlx")]
 pub mod mlx_vae_primitives;
 
+pub mod png_encoding;
+
 pub use image_generation_engine::{
     ImageGenerationEngine, ImageGenerationEngineStep, ImageGenerationUnavailableEngine,
 };

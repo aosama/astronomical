@@ -245,11 +245,10 @@ impl ImageEngineComponents for QwenImage21MlxComponents {
         &mut self,
         requested_mlx_memory_ceiling_bytes: u64,
     ) -> Result<MlxMemoryLimitAdjustment, String> {
-        if self.request_id.is_some() {
-            return Err("memory limits cannot change during image generation".to_owned());
-        }
-        let requested_ceiling = usize::try_from(requested_mlx_memory_ceiling_bytes)
-            .map_err(|_| "the requested MLX memory ceiling exceeds this platform".to_owned())?;
+        let requested_ceiling = MlxImageRuntimeHost::validate_idle_ceiling_update(
+            self.request_id.is_some(),
+            requested_mlx_memory_ceiling_bytes,
+        )?;
         let minimum_mlx_memory_ceiling_bytes = self.minimum_mlx_memory_ceiling_bytes.unwrap_or(0);
         if requested_mlx_memory_ceiling_bytes < minimum_mlx_memory_ceiling_bytes {
             return Err(format!(
@@ -273,11 +272,8 @@ impl QwenImage21EngineComponents for QwenImage21MlxComponents {
         request_id: RequestId,
         request: QwenImage21EngineRequest,
     ) -> Result<(), String> {
-        if self.request_id.is_some() {
-            return Err("a Qwen-Image-2.1 request is already active".to_owned());
-        }
-        self.runtime_host.request_attribution = Some(self.runtime_host.new_attribution());
-        self.runtime_host.post_cleanup_memory_telemetry = None;
+        MlxImageRuntimeHost::ensure_no_active_request(self.request_id.is_some(), "Qwen-Image-2.1")?;
+        self.runtime_host.begin_request();
         self.request = Some(RequestControls {
             prompt: request.prompt,
             width_pixels: request.width_pixels,

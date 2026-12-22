@@ -220,6 +220,36 @@ impl MlxImageRuntimeHost {
         self.floor_raise_limit_bytes = floor_raise_limit_bytes;
     }
 
+    /// Resets per-request attribution and post-cleanup telemetry at request start.
+    pub fn begin_request(&mut self) {
+        self.request_attribution = Some(self.new_attribution());
+        self.post_cleanup_memory_telemetry = None;
+    }
+
+    /// Rejects starting a second concurrent image request on one component owner.
+    pub fn ensure_no_active_request(
+        has_active_request: bool,
+        family_display_name: &str,
+    ) -> Result<(), String> {
+        if has_active_request {
+            return Err(format!("a {family_display_name} request is already active"));
+        }
+        Ok(())
+    }
+
+    /// Checks that no request is active and converts the requested ceiling to
+    /// the host platform's `usize` limit.
+    pub fn validate_idle_ceiling_update(
+        has_active_request: bool,
+        requested_mlx_memory_ceiling_bytes: u64,
+    ) -> Result<usize, String> {
+        if has_active_request {
+            return Err("memory limits cannot change during image generation".to_owned());
+        }
+        usize::try_from(requested_mlx_memory_ceiling_bytes)
+            .map_err(|_| "the requested MLX memory ceiling exceeds this platform".to_owned())
+    }
+
     /// Validates a requested ceiling conversion and builds the worker's
     /// [`MlxMemoryLimitAdjustment`] after updating the runtime (when live).
     pub fn apply_memory_limit_update(

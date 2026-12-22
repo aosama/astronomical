@@ -1,8 +1,6 @@
 //! Which published builds an artifact may claim to be, and their license.
 
-use std::ops::Deref;
-
-use image_generation::image_artifact_provenance::ImageArtifactProvenance;
+use image_generation::image_artifact_provenance::validate_published_build_provenance;
 
 use super::super::mlx_4bit_build::{
     FLUX2_KLEIN_MLX_4BIT_MODEL_ID, FLUX2_KLEIN_MLX_4BIT_PROVIDER_MODEL_ID,
@@ -17,28 +15,12 @@ pub const FLUX2_KLEIN_OFFICIAL_REVISION: &str = "e7b7dc27f91deacad38e78976d1f2b4
 /// Both builds carry the upstream Apache-2.0 license.
 pub(super) const OFFICIAL_LICENSE_IDENTIFIER: &str = "Apache-2.0";
 
-/// Discovery provenance required before local bytes may claim a reviewed build.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Flux2KleinArtifactProvenance(ImageArtifactProvenance);
+image_generation::define_image_artifact_provenance!(
+    Flux2KleinArtifactProvenance,
+    "Discovery provenance required before local bytes may claim a reviewed build."
+);
 
 impl Flux2KleinArtifactProvenance {
-    /// The provenance discovery's folder check proved.
-    pub fn from_directory_evidence(evidence: model_discovery::ImageDirectoryEvidence) -> Self {
-        Self(ImageArtifactProvenance::from_directory_evidence(evidence))
-    }
-
-    pub fn new(
-        model_id: impl Into<String>,
-        revision: impl Into<String>,
-        license_identifier: impl Into<String>,
-    ) -> Self {
-        Self(ImageArtifactProvenance::new(
-            model_id,
-            revision,
-            license_identifier,
-        ))
-    }
-
     /// The reviewed BF16 Diffusers build.
     pub fn official() -> Self {
         Self::new(
@@ -73,14 +55,6 @@ impl Flux2KleinArtifactProvenance {
     }
 }
 
-impl Deref for Flux2KleinArtifactProvenance {
-    type Target = ImageArtifactProvenance;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
 /// License metadata exposed without treating a directory or model name as authority.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Flux2KleinLicense;
@@ -110,14 +84,17 @@ pub(super) fn validate_provenance(
             FLUX2_KLEIN_MLX_4BIT_PROVIDER_MODEL_ID,
         ),
     };
-    if provenance.matches_published_build(canonical_id, provider_id, OFFICIAL_LICENSE_IDENTIFIER) {
-        return Ok(());
-    }
-    Err(Flux2KleinArtifactError::UnsupportedProvenance {
-        model_id: provenance.model_id().to_owned(),
-        revision: provenance.revision().to_owned(),
-        license_identifier: provenance.license_identifier().to_owned(),
-    })
+    validate_published_build_provenance(
+        provenance,
+        canonical_id,
+        provider_id,
+        OFFICIAL_LICENSE_IDENTIFIER,
+        |model_id, revision, license_identifier| Flux2KleinArtifactError::UnsupportedProvenance {
+            model_id,
+            revision,
+            license_identifier,
+        },
+    )
 }
 
 #[cfg(test)]

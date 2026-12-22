@@ -7,10 +7,6 @@
 use std::path::PathBuf;
 
 #[cfg(feature = "direct-mlx")]
-use image_generation::{
-    BuildImageEngine, ImageFamilyConstruction, ImageProvenanceFromEvidence, VerifyImageDirectory,
-};
-#[cfg(feature = "direct-mlx")]
 use model_primitives::FamilyEngineSettings;
 #[cfg(feature = "direct-mlx")]
 use qwen_image_21_discovery::verify_qwen_image_21_model_directory;
@@ -56,13 +52,12 @@ pub fn build_qwen_image_21_image_engine(
     )
 }
 
-#[cfg(feature = "direct-mlx")]
-impl ImageFamilyConstruction for QwenImage21ImageFamily {
-    type Provenance = crate::artifact::QwenImage21ArtifactProvenance;
-    type DirectoryError = qwen_image_21_discovery::QwenImage21DirectoryVerificationError;
-    const VERIFY_DIRECTORY: VerifyImageDirectory<Self> = verify_qwen_image_21_model_directory;
-    const PROVENANCE: ImageProvenanceFromEvidence<Self> = Self::Provenance::from_directory_evidence;
-    const BUILD_ENGINE: BuildImageEngine<Self> = build_qwen_image_21_image_engine;
+image_generation::define_image_family_construction! {
+    family: QwenImage21ImageFamily,
+    provenance: crate::artifact::QwenImage21ArtifactProvenance,
+    directory_error: qwen_image_21_discovery::QwenImage21DirectoryVerificationError,
+    verify_directory: verify_qwen_image_21_model_directory,
+    build_engine: build_qwen_image_21_image_engine,
 }
 
 impl ImageFamily for QwenImage21ImageFamily {

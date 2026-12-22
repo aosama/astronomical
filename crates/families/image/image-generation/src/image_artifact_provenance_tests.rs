@@ -65,3 +65,39 @@ fn should_preserve_evidence_fields_and_consume_revision() {
         "e7b7dc27f91deacad38e78976d1f2b499d76a294"
     );
 }
+
+#[test]
+fn should_validate_published_build_provenance_and_surface_rejected_fields() {
+    let valid_sha = "4db4e8c0c0e7a1debf0320415bec8388e888494c";
+    let valid_provenance = ImageArtifactProvenance::new(
+        "mlx-community/Qwen-Image-2.1-MLX-4bit",
+        valid_sha,
+        "qwen-research",
+    );
+    assert_eq!(
+        super::validate_published_build_provenance(
+            &valid_provenance,
+            "Qwen-Image-2.1-MLX-4bit",
+            "mlx-community/Qwen-Image-2.1-MLX-4bit",
+            "qwen-research",
+            |model_id, revision, license_identifier| (model_id, revision, license_identifier),
+        ),
+        Ok(())
+    );
+
+    let bad_provenance = ImageArtifactProvenance::new("other/model", "main", "MIT");
+    assert_eq!(
+        super::validate_published_build_provenance(
+            &bad_provenance,
+            "Qwen-Image-2.1-MLX-4bit",
+            "mlx-community/Qwen-Image-2.1-MLX-4bit",
+            "qwen-research",
+            |model_id, revision, license_identifier| (model_id, revision, license_identifier),
+        ),
+        Err((
+            "other/model".to_owned(),
+            "main".to_owned(),
+            "MIT".to_owned()
+        ))
+    );
+}

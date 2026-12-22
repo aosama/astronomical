@@ -102,6 +102,75 @@ pub fn is_immutable_hex_revision(revision: &str) -> bool {
         && revision.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
+/// Validates that `provenance` matches one reviewed published build, mapping
+/// any mismatch into the family's typed error.
+pub fn validate_published_build_provenance<Error>(
+    provenance: &ImageArtifactProvenance,
+    canonical_model_id: &str,
+    provider_model_id: &str,
+    expected_license_identifier: &str,
+    on_mismatch: impl FnOnce(String, String, String) -> Error,
+) -> Result<(), Error> {
+    if provenance.matches_published_build(
+        canonical_model_id,
+        provider_model_id,
+        expected_license_identifier,
+    ) {
+        return Ok(());
+    }
+    Err(on_mismatch(
+        provenance.model_id().to_owned(),
+        provenance.revision().to_owned(),
+        provenance.license_identifier().to_owned(),
+    ))
+}
+
+/// Declares a family-typed provenance newtype around [`ImageArtifactProvenance`]
+/// with `from_directory_evidence`, `new`, and `Deref`.
+#[macro_export]
+macro_rules! define_image_artifact_provenance {
+    ($provenance_type:ident, $doc:literal) => {
+        #[doc = $doc]
+        #[derive(Clone, Debug, Eq, PartialEq)]
+        pub struct $provenance_type($crate::image_artifact_provenance::ImageArtifactProvenance);
+
+        impl $provenance_type {
+            /// The provenance discovery's folder check proved.
+            pub fn from_directory_evidence(
+                evidence: model_discovery::ImageDirectoryEvidence,
+            ) -> Self {
+                Self(
+                    $crate::image_artifact_provenance::ImageArtifactProvenance::from_directory_evidence(
+                        evidence,
+                    ),
+                )
+            }
+
+            pub fn new(
+                model_id: impl Into<String>,
+                revision: impl Into<String>,
+                license_identifier: impl Into<String>,
+            ) -> Self {
+                Self(
+                    $crate::image_artifact_provenance::ImageArtifactProvenance::new(
+                        model_id,
+                        revision,
+                        license_identifier,
+                    ),
+                )
+            }
+        }
+
+        impl std::ops::Deref for $provenance_type {
+            type Target = $crate::image_artifact_provenance::ImageArtifactProvenance;
+
+            fn deref(&self) -> &Self::Target {
+                &self.0
+            }
+        }
+    };
+}
+
 #[cfg(test)]
 #[path = "image_artifact_provenance_tests.rs"]
 mod image_artifact_provenance_tests;

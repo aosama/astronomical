@@ -1,5 +1,6 @@
 //! Request-scoped VAE advancement bounds complete-decoder graph construction.
 
+use image_generation::mlx_vae_primitives::VaeActivationNorm;
 use runtime_integration::MlxRuntime;
 
 use model_primitives::performance_attribution::{PerformanceAttribution, PerformanceOperation};

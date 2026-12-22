@@ -7,6 +7,7 @@
 
 use std::fs::File;
 
+use image_generation::mlx_vae_primitives::VaeActivationNorm;
 use runtime_integration::{MlxRuntime, MlxSafetensors};
 
 use model_primitives::performance_attribution::{PerformanceAttribution, PerformanceOperation};

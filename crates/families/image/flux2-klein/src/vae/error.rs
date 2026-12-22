@@ -32,22 +32,8 @@ impl Flux2KleinVaeError {
 }
 
 #[cfg(feature = "direct-mlx")]
-impl From<mlx_bridge::MlxCError> for Flux2KleinVaeError {
-    fn from(captured_error: mlx_bridge::MlxCError) -> Self {
-        runtime_integration::MlxRuntimeError::from(captured_error).into()
-    }
-}
-
-#[cfg(feature = "direct-mlx")]
-impl From<image_generation::mlx_vae_primitives::VaePrimitiveError> for Flux2KleinVaeError {
-    fn from(primitive_error: image_generation::mlx_vae_primitives::VaePrimitiveError) -> Self {
-        match primitive_error {
-            image_generation::mlx_vae_primitives::VaePrimitiveError::Geometry(reason) => {
-                Self::InvalidLatentGeometry { reason }
-            }
-            image_generation::mlx_vae_primitives::VaePrimitiveError::Mlx(runtime_error) => {
-                Self::Mlx(runtime_error)
-            }
-        }
-    }
-}
+image_generation::impl_vae_primitive_error_conversions!(
+    Flux2KleinVaeError,
+    InvalidLatentGeometry { reason },
+    Mlx
+);

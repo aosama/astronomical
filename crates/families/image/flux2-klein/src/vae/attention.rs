@@ -1,10 +1,12 @@
 //! One-head spatial self-attention using MLX fused scaled dot-product attention.
 
+use image_generation::mlx_vae_primitives::{
+    VaeActivationNorm, apply_single_head_spatial_attention, validate_nhwc_channels,
+};
 use runtime_integration::MlxRuntime;
 
 use crate::tensor_store::Flux2KleinTensorStore;
 
-use super::convolution;
 use super::{Flux2KleinChannelLastConv2d, Flux2KleinGroupNorm, Flux2KleinVaeError};
 use mlx_bridge::MlxArray;
 
@@ -65,47 +67,18 @@ impl Flux2KleinVaeMiddleAttention {
         runtime: &MlxRuntime,
         input: &MlxArray,
     ) -> Result<MlxArray, Flux2KleinVaeError> {
-        let shape = input.shape();
-        if shape.len() != 4 || shape[3] != convolution::as_i32(self.channels, "attention channels")?
-        {
-            return Err(Flux2KleinVaeError::latent_geometry(format!(
-                "middle attention expected NHWC channels {}, received {shape:?}",
-                self.channels
-            )));
-        }
+        let shape = validate_nhwc_channels(input, self.channels, "middle attention")?;
         let normalized = self.group_norm.forward(runtime, input)?;
         let query = self.query.forward(runtime, &normalized)?;
         let key = self.key.forward(runtime, &normalized)?;
         let value = self.value.forward(runtime, &normalized)?;
-        let sequence_length = shape[1]
-            .checked_mul(shape[2])
-            .ok_or_else(|| Flux2KleinVaeError::latent_geometry("attention sequence overflow"))?;
-        let channels = convolution::as_i32(self.channels, "attention channels")?;
-        let query_heads = runtime.transpose_axes(
-            &runtime.reshape(&query, &[shape[0], sequence_length, 1, channels])?,
-            &[0, 2, 1, 3],
-        )?;
-        let key_heads = runtime.transpose_axes(
-            &runtime.reshape(&key, &[shape[0], sequence_length, 1, channels])?,
-            &[0, 2, 1, 3],
-        )?;
-        let value_heads = runtime.transpose_axes(
-            &runtime.reshape(&value, &[shape[0], sequence_length, 1, channels])?,
-            &[0, 2, 1, 3],
-        )?;
-        let channels_float = f32::from(u16::try_from(self.channels).map_err(|_| {
-            Flux2KleinVaeError::latent_geometry("attention channels exceed exact f32 range")
-        })?);
-        let attended_heads = runtime.scaled_dot_product_attention(
-            &query_heads,
-            &key_heads,
-            &value_heads,
-            1.0 / channels_float.sqrt(),
-        )?;
-        let attended_sequence = runtime.transpose_axes(&attended_heads, &[0, 2, 1, 3])?;
-        let attended = runtime.reshape(
-            &attended_sequence,
-            &[shape[0], shape[1], shape[2], channels],
+        let attended = apply_single_head_spatial_attention(
+            runtime,
+            &query,
+            &key,
+            &value,
+            shape,
+            self.channels,
         )?;
         let projected = self.output.forward(runtime, &attended)?;
         Ok(runtime.add(input, &projected)?)

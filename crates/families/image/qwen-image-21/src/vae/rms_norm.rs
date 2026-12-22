@@ -8,6 +8,7 @@
 //! encoder's zero-centered RMSNorm (`qwen_image_21::norm` on the CPU, `mlx_math::fp32_zero_center_rms_norm`
 //! on the runtime path), which divides by the root-mean-square and scales by `weight + 1`.
 
+use image_generation::mlx_vae_primitives::{VaeActivationNorm, validate_nhwc_channels};
 use runtime_integration::{MlxRuntime, MlxSafetensors};
 
 use super::QwenImage21VaeError;
@@ -39,20 +40,15 @@ impl QwenImage21VaeRmsNorm {
             gamma_float32: runtime.astype(&gamma, MlxDtype::Float32)?,
         })
     }
+}
 
-    pub(super) fn forward(
+impl VaeActivationNorm<QwenImage21VaeError> for QwenImage21VaeRmsNorm {
+    fn forward(
         &self,
         runtime: &MlxRuntime,
         input: &MlxArray,
     ) -> Result<MlxArray, QwenImage21VaeError> {
-        let shape = input.shape();
-        if shape.len() != 4 || shape[3] != tensor_shape::as_i32(self.channels, "RMS norm channels")?
-        {
-            return Err(QwenImage21VaeError::invalid_geometry(format!(
-                "RMS norm expected NHWC channels {}, received {shape:?}",
-                self.channels
-            )));
-        }
+        let _shape = validate_nhwc_channels(input, self.channels, "RMS norm")?;
         // The channel axis is the last NHWC axis; the reference normalizes over channels too.
         let squared = runtime.multiply(input, input)?;
         let summed_squares = runtime.sum_axis(&squared, 3, true)?;
@@ -67,17 +63,5 @@ impl QwenImage21VaeRmsNorm {
         let output = runtime.astype(&normalized_and_scaled, input.dtype())?;
         output.evaluate()?;
         Ok(output)
-    }
-}
-
-impl image_generation::mlx_vae_primitives::VaeActivationNorm<QwenImage21VaeError>
-    for QwenImage21VaeRmsNorm
-{
-    fn forward(
-        &self,
-        runtime: &MlxRuntime,
-        input: &MlxArray,
-    ) -> Result<MlxArray, QwenImage21VaeError> {
-        Self::forward(self, runtime, input)
     }
 }
