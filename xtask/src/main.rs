@@ -48,6 +48,9 @@ mod check_flag;
 #[cfg(test)]
 mod check_flag_tests;
 mod check_metal_kernels;
+mod check_mod_wiring;
+#[cfg(test)]
+mod check_mod_wiring_tests;
 mod classify_scope;
 #[cfg(test)]
 mod classify_scope_tests;

@@ -996,6 +996,7 @@ jobs:
         run: |
           xtask crap-baseline --against HEAD^1
           xtask check-duplication --against HEAD^1 --top 10
+          xtask check-mod-wiring
         timeout-minutes: 3
       # The pyramid count over this repository is local-only (cargo xtask
       # tier-pyramid); its behavior on a fixture tree is an xtask unit test.

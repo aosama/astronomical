@@ -1,0 +1,50 @@
+use std::fs;
+use std::path::Path;
+
+/// Writes the smallest config document needed to exercise family discovery.
+pub(in super::super) fn write_minimal_model_config(
+    model_directory: &Path,
+    model_type: &str,
+    maximum_position_embeddings: u32,
+) {
+    let model_config_json = serde_json::json!({
+        "model_type": model_type,
+        "text_config": { "max_position_embeddings": maximum_position_embeddings },
+    });
+    fs::write(
+        model_directory.join("config.json"),
+        model_config_json.to_string(),
+    )
+    .expect("model config should be written");
+}
+
+/// Writes common indexed-checkpoint files used by synthetic discovery fixtures.
+pub(in super::super) fn write_required_model_files(model_directory: &Path) {
+    const MODEL_SHARD_BYTES: &[u8] = b"fictional-shard";
+    fs::write(
+        model_directory.join("model-00001.safetensors"),
+        MODEL_SHARD_BYTES,
+    )
+    .expect("model shard should be written");
+    fs::write(
+        model_directory.join("model.safetensors.index.json"),
+        format!(
+            r#"{{"metadata":{{"total_size":{}}},"weight_map":{{"model.embed_tokens.weight":"model-00001.safetensors"}}}}"#,
+            MODEL_SHARD_BYTES.len()
+        ),
+    )
+    .expect("safetensors index should be written");
+    fs::write(
+        model_directory.join("tokenizer.json"),
+        r#"{"version":1,"model":{"type":"BPE"}}"#,
+    )
+    .expect("tokenizer should be written");
+}
+
+/// Runs discovery against one temporary configured root using the standard test output limit.
+pub(super) fn discover_configured_models(
+    temporary_directory: &tempfile::TempDir,
+) -> Vec<config::ModelDiscoveryDirectoryScan> {
+    let configured_model_directories = vec![temporary_directory.path().to_path_buf()];
+    config::discover_models(&configured_model_directories).expect("model discovery should complete")
+}
