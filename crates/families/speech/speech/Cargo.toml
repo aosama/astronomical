@@ -37,7 +37,7 @@ memory-policy = { path = "../../../foundation/memory-policy" }
 # The rest serve only the direct-MLX engines.
 config = { path = "../../../foundation/config", optional = true }
 model-primitives = { path = "../../../engine/model-primitives", optional = true }
-runtime-integration = { path = "../../../foundation/runtime-integration", features = ["mlx"], optional = true }
+runtime-integration = { path = "../../../hardware/runtime-integration", features = ["mlx"], optional = true }
 mlx-bridge = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 thiserror = { workspace = true, optional = true }

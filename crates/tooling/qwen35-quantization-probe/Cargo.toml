@@ -25,7 +25,7 @@ workspace = true
 [dependencies]
 quantization = { path = "../quantization", features = ["direct-mlx"] }
 qwen35 = { path = "../../families/text/qwen35", features = ["direct-mlx"] }
-runtime-integration = { path = "../../foundation/runtime-integration", features = ["mlx"] }
+runtime-integration = { path = "../../hardware/runtime-integration", features = ["mlx"] }
 mlx-bridge.workspace = true
 tracing.workspace = true
 

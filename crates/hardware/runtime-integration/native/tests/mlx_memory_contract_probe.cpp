@@ -1,7 +1,7 @@
 // The explicit MLX allocator memory-contract probe.
 //
 // Purpose: the Astronomical memory policy in
-// crates/foundation/runtime-integration/src/mlx_runtime/memory_policy.rs makes claims
+// crates/hardware/runtime-integration/src/mlx_runtime/memory_policy.rs makes claims
 // about patched-MLX allocator behavior (MLX buffer cache limits, peak reset, lazy
 // evaluation boundaries, allocation-pressure reclamation, and the
 // active-memory ceiling's rejection semantics with its one-percent transient

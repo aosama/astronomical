@@ -15,7 +15,7 @@ fn repository_with_crates() -> tempfile::TempDir {
     for crate_folder in [
         "crates/engine/model-primitives",
         "crates/families/text/qwen35",
-        "crates/engine/model-serving",
+        "crates/serving/model-serving",
     ] {
         write_file(
             &repository.path().join(crate_folder).join("Cargo.toml"),
@@ -71,7 +71,7 @@ fn should_refuse_metal_files_in_a_crate_that_may_own_none() {
     write_file(
         &repository
             .path()
-            .join("crates/engine/model-serving/src/metal/astro_primitive_stray.metal"),
+            .join("crates/serving/model-serving/src/metal/astro_primitive_stray.metal"),
         COVERED_BLOCK,
     );
     let inventory = kernel_inventory(repository.path());

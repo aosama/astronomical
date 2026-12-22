@@ -37,7 +37,7 @@ memory-policy = { path = "../../../foundation/memory-policy" }
 config = { path = "../../../foundation/config", optional = true }
 english-phonemes = { path = "../english-phonemes", optional = true }
 model-primitives = { path = "../../../engine/model-primitives", optional = true }
-runtime-integration = { path = "../../../foundation/runtime-integration", features = ["mlx"], optional = true }
+runtime-integration = { path = "../../../hardware/runtime-integration", features = ["mlx"], optional = true }
 mlx-bridge = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 thiserror = { workspace = true, optional = true }

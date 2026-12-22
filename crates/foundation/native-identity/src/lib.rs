@@ -47,7 +47,7 @@ const MANIFEST_SCHEMA_VERSION: u32 = 2;
 pub const SOURCE_IDENTITY_PATHSPECS: &[&str] = &[
     "crates/foundation/native-identity/src",
     "crates/foundation/native-build-orchestration/src/native-build-store-schema-version",
-    "crates/foundation/runtime-integration/native",
+    "crates/hardware/runtime-integration/native",
     "third-party/native-dependency-manifest.cmake",
     "third-party/pins",
     "third-party/patches",

@@ -211,12 +211,12 @@ fn emit_native_source_rerun_contracts(
         // identity-exempt executors, so watching their whole source tree is
         // correct-and-conservative (a store hit after re-running this script
         // is cheap).
-        manifest_directory.join("../native-build-orchestration/src"),
+        manifest_directory.join("../../foundation/native-build-orchestration/src"),
         native_source_directory.join("CMakeLists.txt"),
         native_source_directory.join("apply_patch_if_needed.cmake"),
         native_source_directory.join("cuda_runtime_facts.cmake"),
         native_source_directory.join("tests/mlx_memory_contract_probe.cpp"),
-        manifest_directory.join("../native-identity/src"),
+        manifest_directory.join("../../foundation/native-identity/src"),
         manifest_directory.join("../../../third-party/native-dependency-manifest.cmake"),
         manifest_directory.join("../../../third-party/pins"),
         manifest_directory.join("../../../third-party/patches"),

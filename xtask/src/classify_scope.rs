@@ -59,7 +59,7 @@ const ZERO_GIT_SHA: &str = "0000000000000000000000000000000000000000";
 /// toolchain (it participates in the full hosted toolchain environment). Kept
 /// in sync with the identity policy in `native-identity`.
 const NATIVE_INPUT_PATHSPECS: &[&str] = &[
-    "crates/foundation/runtime-integration/build.rs",
+    "crates/hardware/runtime-integration/build.rs",
     // Kept for transition classification: the path matches the bridge
     // deletion itself, so it keeps the crate's former in-repo name
     // (mlx-c-rust); the live build script now lives in the published
@@ -76,7 +76,7 @@ const NATIVE_INPUT_PATHSPECS: &[&str] = &[
     "crates/foundation/native-build-orchestration/src/native_link_directives.rs",
     "crates/foundation/native-build-orchestration/src/native_store/build_slot.rs",
     "crates/foundation/native-build-orchestration/src/native-build-store-schema-version",
-    "crates/foundation/runtime-integration/native",
+    "crates/hardware/runtime-integration/native",
     "crates/foundation/native-identity/src",
     "third-party/native-dependency-manifest.cmake",
     "third-party/pins",

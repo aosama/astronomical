@@ -52,9 +52,8 @@ const FORBIDDEN_CRATES: [(&str, &str, &str); 2] = [
 
 /// Checks the discovery rules against a `cargo metadata --format-version 1`
 /// document. Fails closed when no discovery crate exists, when a forbidden
-/// crate is absent, or when no crate sits under `crates/engine/` beside
-/// `model-serving`, so a folder rename cannot make the rules pass by matching
-/// nothing.
+/// crate is absent, or when no crate sits under `crates/engine/`, so a folder
+/// rename cannot make the rules pass by matching nothing.
 pub(crate) fn discovery_crate_violations(
     metadata_json_text: &str,
 ) -> Result<Vec<ArchitectureViolation>, String> {
@@ -120,13 +119,13 @@ fn all_engine_layer_violations(
 fn engine_layer_crates(metadata_json_text: &str) -> Result<BTreeSet<String>, String> {
     let mut engine_crates = BTreeSet::new();
     for (package_name, manifest_path) in package_manifest_paths(metadata_json_text)? {
-        if manifest_path.contains(ENGINE_LAYER_MARKER) && package_name != "model-serving" {
+        if manifest_path.contains(ENGINE_LAYER_MARKER) {
             engine_crates.insert(package_name);
         }
     }
     if engine_crates.is_empty() {
         return Err(format!(
-            "[check-architecture] no crate sits under {ENGINE_LAYER_MARKER} beside model-serving; a folder rename must update the discovery rules"
+            "[check-architecture] no crate sits under {ENGINE_LAYER_MARKER}; a folder rename must update the discovery rules"
         ));
     }
     Ok(engine_crates)

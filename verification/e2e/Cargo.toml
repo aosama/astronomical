@@ -29,7 +29,7 @@ config = { path = "../../crates/foundation/config" }
 astronomical-daemon = { path = "../../apps/daemon" }
 ipc-protocol = { path = "../../crates/contracts/ipc-protocol" }
 rest-contract = { path = "../../crates/contracts/rest-contract" }
-test-harness = { path = "../../crates/foundation/test-harness", features = ["test-fixtures"] }
+test-harness = { path = "../test-harness", features = ["test-fixtures"] }
 base64.workspace = true
 image.workspace = true
 serde_json.workspace = true

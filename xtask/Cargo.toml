@@ -22,7 +22,7 @@ workspace = true
 
 [dependencies]
 native-identity = { path = "../crates/foundation/native-identity" }
-test-harness = { path = "../crates/foundation/test-harness" }
+test-harness = { path = "../verification/test-harness" }
 lowercase-hex = { path = "../crates/foundation/lowercase-hex" }
 # check-metal-kernels reads the kernels' signature blocks and rebuilds MLX's
 # wrapper with the crate the kernels' build scripts use, and compiles against

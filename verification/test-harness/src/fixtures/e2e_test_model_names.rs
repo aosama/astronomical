@@ -11,7 +11,7 @@ use std::sync::OnceLock;
 
 const E2E_TEST_MODEL_NAMES_JSON: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../../../registry/e2e_test_model_names.json"
+    "/../../registry/e2e_test_model_names.json"
 ));
 const LARGE_SPARSE_MOE_STREAMING_ROLE: &str = "large_sparse_moe_streaming";
 const LARGEST_SPARSE_MOE_STREAMING_ROLE: &str = "largest_sparse_moe_streaming";

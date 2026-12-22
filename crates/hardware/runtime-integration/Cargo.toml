@@ -54,7 +54,7 @@ all = { level = "warn", priority = -1 }
 too_many_lines = "deny"
 
 [dependencies]
-lowercase-hex = { path = "../lowercase-hex", optional = true }
+lowercase-hex = { path = "../../foundation/lowercase-hex", optional = true }
 # The published stock MLX-C bindings (operations, types, raw FFI surface).
 mlx-bridge = { workspace = true, optional = true }
 # The Astronomical fork delta over the stock surface (the patched native
@@ -68,12 +68,12 @@ thiserror.workspace = true
 [build-dependencies]
 # The build script's orchestration surface: CMake invocation, store,
 # linking, parallelism, and progress (their single compilation home; issue #1628).
-native-build-orchestration = { path = "../native-build-orchestration" }
+native-build-orchestration = { path = "../../foundation/native-build-orchestration" }
 
 [dev-dependencies]
-lowercase-hex = { path = "../lowercase-hex" }
-native-identity = { path = "../native-identity" }
-test-harness = { path = "../test-harness" }
+lowercase-hex = { path = "../../foundation/lowercase-hex" }
+native-identity = { path = "../../foundation/native-identity" }
+test-harness = { path = "../../../verification/test-harness" }
 sha2.workspace = true
 tempfile = "=3.27.0"
 

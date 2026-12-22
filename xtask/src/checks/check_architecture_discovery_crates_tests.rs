@@ -38,7 +38,7 @@ fn discovery_workspace_packages(
         ),
         (
             "model-serving",
-            "crates/engine/model-serving",
+            "crates/serving/model-serving",
             vec!["kokoro"],
         ),
     ]
@@ -68,7 +68,7 @@ fn should_detect_a_discovery_crate_reaching_the_serving_crate() {
     let mut packages = discovery_workspace_packages(vec!["model-discovery", "model-serving"]);
     // The serving crate here depends on nothing, so only the serving rule fires.
     packages.retain(|package| package.0 != "model-serving");
-    packages.push(("model-serving", "crates/engine/model-serving", Vec::new()));
+    packages.push(("model-serving", "crates/serving/model-serving", Vec::new()));
     let violations = discovery_crate_violations(&metadata_document_for(&packages)).unwrap();
     assert_eq!(violations.len(), 1, "{violations:?}");
     assert_eq!(violations[0].rule_name, DISCOVERY_WITHOUT_SERVING_RULE);
@@ -90,7 +90,7 @@ fn should_ignore_a_crate_named_discovery_outside_a_family_folder() {
 fn should_fail_closed_when_no_discovery_crate_exists() {
     let packages = vec![
         ("mlx-bridge", "crates/foundation/mlx-bridge", Vec::new()),
-        ("model-serving", "crates/engine/model-serving", Vec::new()),
+        ("model-serving", "crates/serving/model-serving", Vec::new()),
     ];
     let error = discovery_crate_violations(&metadata_document_for(&packages)).unwrap_err();
     assert!(error.contains("no crate sits at"), "{error}");

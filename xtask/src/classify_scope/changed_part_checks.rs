@@ -17,7 +17,7 @@ use super::lockfile_closure::lockfile_change_reaches;
 
 const NEURAL_ENGINE_PATH_PREFIXES: &[&str] = &["crates/hardware/neural-engine/"];
 const XTASK_PATH_PREFIXES: &[&str] = &["xtask/"];
-const TEST_FIXTURE_PATH_PREFIXES: &[&str] = &["crates/foundation/test-harness/"];
+const TEST_FIXTURE_PATH_PREFIXES: &[&str] = &["verification/test-harness/"];
 /// The kernel checker reads every Metal file and shared header, the crate
 /// that generates their declarations, the pinned and patched MLX sources
 /// under `third-party/`, and its own code in xtask.

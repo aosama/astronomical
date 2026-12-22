@@ -32,7 +32,7 @@ test-support = ["dep:tempfile"]
 decision-contract = { path = "../../contracts/decision-contract", optional = true }
 # The MLX memory telemetry types the forward-pass report fills in.
 memory-policy = { path = "../../foundation/memory-policy", optional = true }
-runtime-integration = { path = "../../foundation/runtime-integration", features = ["mlx"], optional = true }
+runtime-integration = { path = "../../hardware/runtime-integration", features = ["mlx"], optional = true }
 mlx-bridge = { workspace = true, optional = true }
 libc.workspace = true
 # The declarations the build script generates from this crate's .metal files
@@ -49,7 +49,7 @@ metal-kernel-declarations = { path = "../../foundation/metal-kernel-declarations
 
 [dev-dependencies]
 # Skips the tests of Astronomical's own Metal kernels where there is no Metal.
-test-harness = { path = "../../foundation/test-harness" }
+test-harness = { path = "../../../verification/test-harness" }
 # start_paused virtual time for #[tokio::test(start_paused = true)] bodies.
 tokio = { workspace = true, features = ["test-util"] }
 # The GPU tests sample the process-global MLX allocator, so they serialize.

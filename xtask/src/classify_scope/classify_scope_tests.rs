@@ -251,7 +251,7 @@ fn should_call_every_github_actions_cache_key_input_a_github_actions_cache_input
 #[test]
 fn should_not_call_ordinary_code_a_github_actions_cache_input() {
     for ordinary_path in [
-        "crates/engine/model-serving/src/lib.rs",
+        "crates/serving/model-serving/src/lib.rs",
         "apps/daemon/src/main.rs",
         "apps/daemon/console/console.js",
         "third-party/about.toml",
@@ -259,7 +259,7 @@ fn should_not_call_ordinary_code_a_github_actions_cache_input() {
         ".cargo/config.toml",
         "xtask/src/main.rs",
         "crates/foundation/native-identity/src/lib.rs",
-        "crates/foundation/test-harness/src/lib.rs",
+        "verification/test-harness/src/lib.rs",
     ] {
         assert!(
             !is_github_actions_cache_input_path(ordinary_path),
@@ -314,7 +314,7 @@ fn should_run_in_full_when_a_push_has_a_github_actions_cache_entry_to_publish() 
 
 #[test]
 fn should_run_in_full_when_native_inputs_changed() {
-    let changed_paths = paths(&["crates/foundation/runtime-integration/native/shim.c"]);
+    let changed_paths = paths(&["crates/hardware/runtime-integration/native/shim.c"]);
     let verdict = classify_change_scope(CiEvent::Push, &changed_paths, true, false);
     assert!(!may_reuse_verified_tree(
         CiEvent::Push,
@@ -368,7 +368,7 @@ fn should_call_everything_the_swift_and_node_lane_reads_an_input() {
 #[test]
 fn should_not_call_rust_code_a_swift_and_node_input() {
     for rust_path in [
-        "crates/engine/model-serving/src/lib.rs",
+        "crates/serving/model-serving/src/lib.rs",
         "apps/daemon/src/main.rs",
         "apps/daemon/tests/rest_api/application/contracts.rs",
         "apps/astronomical-cli/src/main.rs",

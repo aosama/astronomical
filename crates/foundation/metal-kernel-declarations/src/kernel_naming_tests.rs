@@ -28,7 +28,7 @@ fn should_give_a_format_crate_its_name_up_to_the_first_dash() {
 
 #[test]
 fn should_give_no_scope_to_crates_that_may_own_no_kernels() {
-    assert_eq!(crate_kernel_scope("crates/engine/model-serving"), None);
+    assert_eq!(crate_kernel_scope("crates/serving/model-serving"), None);
     assert_eq!(crate_kernel_scope("crates/families/text"), None);
     assert_eq!(
         crate_kernel_scope("crates/weight-formats/jangtq2-qwen35/tests"),

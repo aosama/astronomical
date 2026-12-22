@@ -51,9 +51,9 @@ lowercase-hex = { path = "../../../foundation/lowercase-hex" }
 memory-policy = { path = "../../../foundation/memory-policy" }
 neural-engine = { path = "../../../hardware/neural-engine", features = ["mlx-hand-off"], optional = true }
 neural-engine-runtime = { path = "../../../engine/neural-engine-runtime", optional = true }
-runtime-integration = { path = "../../../foundation/runtime-integration", features = ["mlx"], optional = true }
+runtime-integration = { path = "../../../hardware/runtime-integration", features = ["mlx"], optional = true }
 mlx-bridge = { workspace = true, optional = true }
-mlx-c-fork = { path = "../../../foundation/mlx-c-fork", optional = true }
+mlx-c-fork = { path = "../../../hardware/mlx-c-fork", optional = true }
 base64.workspace = true
 fancy-regex.workspace = true
 image.workspace = true
@@ -75,7 +75,7 @@ metal-kernel-declarations = { path = "../../../foundation/metal-kernel-declarati
 ipc-protocol = { path = "../../../contracts/ipc-protocol", features = ["test-support"] }
 text-generation = { path = "../text-generation", features = ["test-support"] }
 model-primitives = { path = "../../../engine/model-primitives", features = ["test-support"] }
-test-harness = { path = "../../../foundation/test-harness", features = ["test-fixtures"] }
+test-harness = { path = "../../../../verification/test-harness", features = ["test-fixtures"] }
 libc.workspace = true
 # start_paused virtual time for #[tokio::test(start_paused = true)] bodies.
 tokio = { workspace = true, features = ["test-util"] }

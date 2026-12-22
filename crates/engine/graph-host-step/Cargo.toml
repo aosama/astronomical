@@ -33,7 +33,7 @@ direct-mlx = ["dep:runtime-integration", "dep:mlx-bridge"]
 [dependencies]
 # Links the patched MLX image the native step's symbols resolve against; the
 # dependency edge also puts this crate's archive ahead of MLX's on the link line.
-runtime-integration = { path = "../../foundation/runtime-integration", features = ["mlx"], optional = true }
+runtime-integration = { path = "../../hardware/runtime-integration", features = ["mlx"], optional = true }
 mlx-bridge = { workspace = true, optional = true }
 
 [build-dependencies]
@@ -43,6 +43,6 @@ native-build-orchestration = { path = "../../foundation/native-build-orchestrati
 
 [dev-dependencies]
 # Skips the GPU tests where there is no Metal.
-test-harness = { path = "../../foundation/test-harness" }
+test-harness = { path = "../../../verification/test-harness" }
 # The GPU tests share the process-global MLX runtime, so they serialize.
 serial_test.workspace = true
