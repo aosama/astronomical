@@ -17,7 +17,6 @@ use ipc_protocol::{
 };
 
 use std::path::PathBuf;
-use thiserror::Error;
 
 mod image;
 mod schema;
@@ -26,8 +25,10 @@ use crate::daemon_frame_wait::{
     DaemonWaitBounds, DaemonWorkWatch, await_frame_watching_daemon_work,
 };
 use crate::verbs::download_progress_line::prepare_model_with_stderr_progress;
-use crate::verbs::single_frame_exchange::impl_daemon_journey_error_conversions;
-use crate::{DaemonProbe, ModelLifecycle, RequiredCapability};
+use crate::verbs::single_frame_exchange::{
+    build_model_lifecycle, define_daemon_journey_error, impl_daemon_journey_error_conversions,
+};
+use crate::{DaemonProbe, RequiredCapability};
 
 use self::{image::read_image_inputs, schema::read_schema_input};
 
@@ -61,16 +62,13 @@ pub async fn run_respond(
     respond_arguments: &RespondArguments,
     respond_dependencies: &mut RespondDependencies<'_>,
 ) -> Result<(), RespondError> {
-    let daemon_probe = DaemonProbe {
-        candidate_socket_paths: respond_dependencies.candidate_socket_paths.clone(),
-        request_timeout: respond_dependencies.request_timeout,
-        runtime_instance: respond_dependencies.runtime_instance,
-    };
-    let model_lifecycle = ModelLifecycle {
-        daemon_probe,
-        download_stall_bound: respond_dependencies.download_stall_bound,
-        download_poll_interval: respond_dependencies.download_poll_interval,
-    };
+    let model_lifecycle = build_model_lifecycle(
+        &respond_dependencies.candidate_socket_paths,
+        respond_dependencies.request_timeout,
+        respond_dependencies.runtime_instance,
+        respond_dependencies.download_stall_bound,
+        respond_dependencies.download_poll_interval,
+    );
     // Local inputs fail before any daemon work: a missing schema file or an
     // unreadable image must never start a model download.
     let schema_json = match &respond_arguments.schema_path {
@@ -279,50 +277,39 @@ fn chat_generation_failure_reason_text(reason: &ChatGenerationFailureReason) -> 
     }
 }
 
-/// Failures of the one-shot `respond` journey after arguments have parsed.
-/// These exit 1, except `ModelUnavailable`, which exits 2 as a usage error.
-#[derive(Error)]
-pub enum RespondError {
-    #[error("{disclosure}")]
-    DaemonNotRunning { disclosure: String },
-    #[error("The Astronomical worker is not ready yet — retry in a moment.")]
-    WorkerNotReady,
-    #[error("{reason}")]
-    ModelUnavailable { reason: String },
-    #[error("the model download failed: {reason}")]
-    DownloadFailed { reason: String },
-    #[error("The daemon declined the request: {reason}")]
-    GenerationRejected { reason: String },
-    #[error("The model failed to finish the response: {reason}")]
-    GenerationFailed { reason: String },
-    #[error("The daemon stopped responding.")]
-    DaemonStoppedResponding,
-    #[error("Could not write the answer to standard output: {cause}")]
-    StdoutUnwritable { cause: String },
-    #[error("could not read image {path}: {cause}")]
-    ImageReadFailed { path: PathBuf, cause: String },
-    #[error("{path} is not a supported image; supported formats: {supported}")]
-    UnsupportedImage { path: PathBuf, supported: String },
-    #[error(
-        "the combined image size is {actual_bytes} bytes, over the {maximum_bytes}-byte limit; \
-         send smaller or fewer --image files"
-    )]
-    ImageTooLarge {
-        actual_bytes: usize,
-        maximum_bytes: usize,
-    },
-    #[error("could not read schema {path}: {cause}")]
-    SchemaReadFailed { path: PathBuf, cause: String },
-    #[error("{path} is not valid UTF-8 text: {cause}")]
-    SchemaNotUtf8 { path: PathBuf, cause: String },
-    #[error(
-        "the schema file is {actual_bytes} bytes, over the {maximum_bytes}-byte limit; \
-         send a smaller --schema file"
-    )]
-    SchemaTooLarge {
-        actual_bytes: usize,
-        maximum_bytes: usize,
-    },
+define_daemon_journey_error! {
+    /// Failures of the one-shot `respond` journey after arguments have parsed.
+    /// These exit 1, except `ModelUnavailable`, which exits 2 as a usage error.
+    pub enum RespondError(rejected = GenerationRejected) {
+        #[error("The model failed to finish the response: {reason}")]
+        GenerationFailed { reason: String },
+        #[error("Could not write the answer to standard output: {cause}")]
+        StdoutUnwritable { cause: String },
+        #[error("could not read image {path}: {cause}")]
+        ImageReadFailed { path: PathBuf, cause: String },
+        #[error("{path} is not a supported image; supported formats: {supported}")]
+        UnsupportedImage { path: PathBuf, supported: String },
+        #[error(
+            "the combined image size is {actual_bytes} bytes, over the {maximum_bytes}-byte limit; \
+             send smaller or fewer --image files"
+        )]
+        ImageTooLarge {
+            actual_bytes: usize,
+            maximum_bytes: usize,
+        },
+        #[error("could not read schema {path}: {cause}")]
+        SchemaReadFailed { path: PathBuf, cause: String },
+        #[error("{path} is not valid UTF-8 text: {cause}")]
+        SchemaNotUtf8 { path: PathBuf, cause: String },
+        #[error(
+            "the schema file is {actual_bytes} bytes, over the {maximum_bytes}-byte limit; \
+             send a smaller --schema file"
+        )]
+        SchemaTooLarge {
+            actual_bytes: usize,
+            maximum_bytes: usize,
+        },
+    }
 }
 
 impl_daemon_journey_error_conversions!(RespondError, with_silent);

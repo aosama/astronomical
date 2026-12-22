@@ -29,7 +29,7 @@ pub use download::executable_preflight::{
 };
 pub use download::job::{
     DownloadJob, DownloadJobError, DownloadJobFile, DownloadJobPublicErrorCode, DownloadJobState,
-    DownloadJobStore, DownloadJobStoreError, yields_library_to,
+    DownloadJobStore, DownloadJobStoreError, is_safe_relative_path, yields_library_to,
 };
 pub use download::progress_snapshot::DownloadProgressSnapshot;
 pub use download::publication_refresh::DownloadPublicationRefresh;

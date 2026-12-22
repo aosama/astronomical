@@ -104,20 +104,35 @@ async fn check_model_updates(
     Json(build_model_updates_response(&application_state).await)
 }
 
+// The Err variant carries the built HTTP response once and is immediately returned.
+#[allow(clippy::result_large_err)]
+fn resolve_approved_update_entry(
+    application_state: &ApplicationState,
+    request: &ModelUpdateRevisionRequest,
+) -> Result<crate::library::DownloadCatalogEntry, Response> {
+    application_state
+        .model_update_store
+        .resolve_approved_entry(
+            &application_state.download_catalog,
+            &request.huggingface_id,
+            &request.revision,
+        )
+        .ok_or_else(|| {
+            error_response(
+                StatusCode::NOT_FOUND,
+                "model_update_not_found",
+                "No verified model update matches that repository and revision.",
+            )
+        })
+}
+
 async fn defer_model_update(
     State(application_state): State<ApplicationState>,
     Json(request): Json<ModelUpdateRevisionRequest>,
 ) -> Response {
-    let Some(resolved_entry) = application_state.model_update_store.resolve_approved_entry(
-        &application_state.download_catalog,
-        &request.huggingface_id,
-        &request.revision,
-    ) else {
-        return error_response(
-            StatusCode::NOT_FOUND,
-            "model_update_not_found",
-            "No verified model update matches that repository and revision.",
-        );
+    let resolved_entry = match resolve_approved_update_entry(&application_state, &request) {
+        Ok(resolved_entry) => resolved_entry,
+        Err(not_found_response) => return not_found_response,
     };
     let remind_after_unix_millis = match application_state.model_update_store.defer_revision_at(
         resolved_entry.huggingface_id(),
@@ -154,16 +169,9 @@ async fn apply_model_update(
             "Model downloads are not available on this server.",
         );
     };
-    let Some(resolved_entry) = application_state.model_update_store.resolve_approved_entry(
-        &application_state.download_catalog,
-        &request.huggingface_id,
-        &request.revision,
-    ) else {
-        return error_response(
-            StatusCode::NOT_FOUND,
-            "model_update_not_found",
-            "No verified model update matches that repository and revision.",
-        );
+    let resolved_entry = match resolve_approved_update_entry(&application_state, &request) {
+        Ok(resolved_entry) => resolved_entry,
+        Err(not_found_response) => return not_found_response,
     };
     match download_coordinator
         .start_approved_update(resolved_entry.clone())

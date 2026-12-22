@@ -56,11 +56,74 @@ pub(in crate::worker) fn handle_worker_output(
         .map_or(0, |generation_started_at| {
             generation_started_at.elapsed().as_millis() as u64
         });
+    active_request.next_sequence_number = next_sequence_number;
+    active_request.next_tool_call_index = next_tool_call_index;
+    active_request.generated_token_count = generated_token_count;
+    active_request.latest_generation_progress_token_count = generated_token_count;
+    publish_generation_progress_and_telemetry(
+        active_request,
+        health_snapshot,
+        generated_token_count,
+        active_request.max_output_tokens,
+        elapsed_millis,
+        mlx_memory_snapshot,
+        expert_residency,
+    );
+    Ok(())
+}
+
+/// Validates that `request_id` matches the active generation and that
+/// `generated_token_count` advances monotonically within `max_output_tokens`.
+fn is_valid_monotonic_generation_count(
+    active_request: &ActiveGeneration,
+    request_id: ipc_protocol::RequestId,
+    generated_token_count: u16,
+) -> bool {
+    let latest_known_generated_token_count = active_request
+        .generated_token_count
+        .max(active_request.latest_generation_progress_token_count);
+    request_id == active_request.request_id
+        && generated_token_count > 0
+        && generated_token_count >= latest_known_generated_token_count
+        && generated_token_count <= active_request.max_output_tokens
+}
+
+/// Records the one-time generation-preparation elapsed duration when it has not
+/// been captured yet, optionally subtracting a trailing decode step window.
+fn record_generation_preparation_elapsed(
+    active_request: &mut ActiveGeneration,
+    trailing_decode_millis: u64,
+) {
+    if active_request
+        .generation_preparation_elapsed_millis
+        .is_none()
+    {
+        active_request.generation_preparation_elapsed_millis = active_request
+            .generation_preparation_started_at
+            .map(|preparation_started_at| {
+                u64::try_from(preparation_started_at.elapsed().as_millis())
+                    .unwrap_or(u64::MAX)
+                    .saturating_sub(trailing_decode_millis)
+            });
+    }
+}
+
+/// Publishes generation progress counters and folds optional MLX memory and
+/// expert-residency telemetry into both the active request and health snapshot.
+fn publish_generation_progress_and_telemetry(
+    active_request: &mut ActiveGeneration,
+    health_snapshot: &Arc<RwLock<WorkerHealthSnapshot>>,
+    generated_token_count: u16,
+    maximum_output_tokens: u16,
+    elapsed_millis: u64,
+    mlx_memory_snapshot: Option<ipc_protocol::WorkerMlxMemorySnapshot>,
+    expert_residency: Option<ipc_protocol::WorkerExpertResidencySnapshot>,
+) {
     publish_active_request_progress(
         health_snapshot,
         ActiveRequestProgress::Generation {
             generated_token_count: u32::from(generated_token_count),
-            maximum_output_tokens: u32::from(active_request.max_output_tokens),
+            maximum_output_tokens: u32::from(maximum_output_tokens),
             elapsed_millis,
         },
     );
@@ -69,10 +132,6 @@ pub(in crate::worker) fn handle_worker_output(
         u32::from(generated_token_count),
         elapsed_millis,
     );
-    active_request.next_sequence_number = next_sequence_number;
-    active_request.next_tool_call_index = next_tool_call_index;
-    active_request.generated_token_count = generated_token_count;
-    active_request.latest_generation_progress_token_count = generated_token_count;
     if let Some(mlx_memory_snapshot) = mlx_memory_snapshot {
         active_request.fold_observed_mlx_peak_memory_bytes(mlx_memory_snapshot.peak_memory_bytes);
         active_request.last_mlx_active_memory_bytes = Some(mlx_memory_snapshot.active_memory_bytes);
@@ -82,7 +141,6 @@ pub(in crate::worker) fn handle_worker_output(
         super::preparation::record_final_expert_residency(active_request, expert_residency.into());
         crate::worker::health::publish_worker_expert_residency(health_snapshot, expert_residency);
     }
-    Ok(())
 }
 
 /// The sequence number the next output batch must present, proven by the
@@ -104,14 +162,8 @@ fn validate_output_correlation_and_sequence(
     generated_token_count: u16,
     outputs: &[ipc_protocol::ChatGenerationOutput],
 ) -> Result<ValidatedOutputBatch, WorkerControlError> {
-    let latest_known_generated_token_count = active_request
-        .generated_token_count
-        .max(active_request.latest_generation_progress_token_count);
-    if request_id != active_request.request_id
+    if !is_valid_monotonic_generation_count(active_request, request_id, generated_token_count)
         || sequence_number != active_request.next_sequence_number
-        || generated_token_count == 0
-        || generated_token_count < latest_known_generated_token_count
-        || generated_token_count > active_request.max_output_tokens
     {
         return Err(protocol_violation(
             "output correlation or sequence mismatch",
@@ -178,16 +230,7 @@ fn record_first_output_timings(
                 .unwrap_or(u64::MAX),
         );
     }
-    if active_request
-        .generation_preparation_elapsed_millis
-        .is_none()
-    {
-        active_request.generation_preparation_elapsed_millis = active_request
-            .generation_preparation_started_at
-            .map(|preparation_started_at| {
-                u64::try_from(preparation_started_at.elapsed().as_millis()).unwrap_or(u64::MAX)
-            });
-    }
+    record_generation_preparation_elapsed(active_request, 0);
     if active_request.generation_started_at.is_none() {
         active_request.generation_started_at = Some(Instant::now());
         publish_activity(health_snapshot, WorkerActivity::Generating);
@@ -212,13 +255,7 @@ pub(in crate::worker) fn handle_worker_generation_progress(
             "handle_worker_generation_progress received a non-GenerationProgress event",
         ));
     };
-    let latest_known_generated_token_count = active_request
-        .generated_token_count
-        .max(active_request.latest_generation_progress_token_count);
-    if request_id != active_request.request_id
-        || generated_token_count == 0
-        || generated_token_count < latest_known_generated_token_count
-        || generated_token_count > active_request.max_output_tokens
+    if !is_valid_monotonic_generation_count(active_request, request_id, generated_token_count)
         || maximum_output_tokens != active_request.max_output_tokens
     {
         return Err(protocol_violation(
@@ -233,40 +270,18 @@ pub(in crate::worker) fn handle_worker_generation_progress(
                 .unwrap_or_else(Instant::now),
         );
     }
-    if active_request
-        .generation_preparation_elapsed_millis
-        .is_none()
-    {
-        active_request.generation_preparation_elapsed_millis = active_request
-            .generation_preparation_started_at
-            .map(|preparation_started_at| {
-                u64::try_from(preparation_started_at.elapsed().as_millis()).unwrap_or(u64::MAX)
-            });
-    }
+    record_generation_preparation_elapsed(active_request, 0);
     active_request.latest_generation_progress_token_count = generated_token_count;
     publish_activity(health_snapshot, WorkerActivity::Generating);
-    publish_active_request_progress(
+    publish_generation_progress_and_telemetry(
+        active_request,
         health_snapshot,
-        ActiveRequestProgress::Generation {
-            generated_token_count: u32::from(generated_token_count),
-            maximum_output_tokens: u32::from(maximum_output_tokens),
-            elapsed_millis,
-        },
-    );
-    crate::worker::health::record_running_generation(
-        health_snapshot,
-        u32::from(generated_token_count),
+        generated_token_count,
+        maximum_output_tokens,
         elapsed_millis,
+        mlx_memory_snapshot,
+        expert_residency,
     );
-    if let Some(mlx_memory_snapshot) = mlx_memory_snapshot {
-        active_request.fold_observed_mlx_peak_memory_bytes(mlx_memory_snapshot.peak_memory_bytes);
-        active_request.last_mlx_active_memory_bytes = Some(mlx_memory_snapshot.active_memory_bytes);
-        publish_latest_mlx_memory_snapshot(health_snapshot, mlx_memory_snapshot);
-    }
-    if let Some(expert_residency) = expert_residency {
-        super::preparation::record_final_expert_residency(active_request, expert_residency.into());
-        crate::worker::health::publish_worker_expert_residency(health_snapshot, expert_residency);
-    }
     Ok(())
 }
 
@@ -291,18 +306,7 @@ pub(in crate::worker) fn handle_worker_first_decode_completed(
         ));
     }
     active_request.first_decode_forward_elapsed_millis = Some(elapsed_millis);
-    if active_request
-        .generation_preparation_elapsed_millis
-        .is_none()
-    {
-        active_request.generation_preparation_elapsed_millis = active_request
-            .generation_preparation_started_at
-            .map(|preparation_started_at| {
-                u64::try_from(preparation_started_at.elapsed().as_millis())
-                    .unwrap_or(u64::MAX)
-                    .saturating_sub(elapsed_millis)
-            });
-    }
+    record_generation_preparation_elapsed(active_request, elapsed_millis);
     Ok(())
 }
 

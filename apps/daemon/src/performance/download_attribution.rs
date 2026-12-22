@@ -1,15 +1,10 @@
 //! Validated download-specific fields embedded in daemon performance records.
 
-use std::{
-    io,
-    path::{Component, Path},
-};
+use std::io;
 
 use serde::Serialize;
 
 use crate::library;
-
-const MAXIMUM_RELATIVE_PATH_BYTES: usize = 1_024;
 
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct DaemonDownloadMeasurementDetail {
@@ -83,25 +78,5 @@ pub(crate) enum DaemonDownloadOperationDetail {
 }
 
 pub(crate) fn is_safe_relative_path(relative_path: &str) -> bool {
-    if relative_path.is_empty()
-        || relative_path.len() > MAXIMUM_RELATIVE_PATH_BYTES
-        || !relative_path.is_ascii()
-        || relative_path.contains('\\')
-        || relative_path.chars().any(char::is_control)
-    {
-        return false;
-    }
-    let path = Path::new(relative_path);
-    if path.is_absolute()
-        || !path
-            .components()
-            .all(|component| matches!(component, Component::Normal(_)))
-    {
-        return false;
-    }
-    path.components()
-        .map(|component| component.as_os_str().to_string_lossy())
-        .collect::<Vec<_>>()
-        .join("/")
-        == relative_path
+    library::is_safe_relative_path(relative_path)
 }

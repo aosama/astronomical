@@ -13,10 +13,11 @@ use rest_contract::{
 };
 
 use super::messages_assembly::{
-    WorkerTokenCounts, anthropic_stop_reason, parse_tool_input, tool_use_id,
+    AnthropicTerminalStreamEvent, WorkerTokenCounts, anthropic_stop_reason, parse_tool_input,
+    tool_use_id,
 };
 use super::messages_errors::{failure_error, worker_unavailable_error};
-use crate::{ChatGenerationStreamErrorCode, ChatGenerationStreamEvent};
+use crate::ChatGenerationStreamEvent;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum OpenBlockKind {
@@ -95,33 +96,19 @@ impl AnthropicMessagesStreamEncoder {
         &mut self,
         terminal_event: ChatGenerationStreamEvent,
     ) -> VecDeque<AnthropicMessageStreamEvent> {
-        match terminal_event {
-            ChatGenerationStreamEvent::Completed {
-                prompt_token_count,
-                generated_token_count,
-                astro_ssd_prompt_cache_restored_token_count,
+        match AnthropicTerminalStreamEvent::classify(terminal_event) {
+            AnthropicTerminalStreamEvent::Completed {
+                worker_token_counts,
                 reason,
-                ..
-            } => {
-                let worker_token_counts = WorkerTokenCounts {
-                    prompt_token_count,
-                    astro_ssd_prompt_cache_restored_token_count,
-                    generated_token_count,
-                };
-                self.complete(worker_token_counts, reason)
-            }
-            ChatGenerationStreamEvent::Failed { reason } => {
+            } => self.complete(worker_token_counts, reason),
+            AnthropicTerminalStreamEvent::Failed(reason) => {
                 self.error_event(failure_error(&reason))
             }
-            ChatGenerationStreamEvent::Error(ChatGenerationStreamErrorCode::WorkerUnavailable) => {
+            AnthropicTerminalStreamEvent::WorkerUnavailable => {
                 self.error_event(worker_unavailable_error())
             }
             // `encode` routes every non-terminal event before it gets here.
-            ChatGenerationStreamEvent::ReasoningFragment(_)
-            | ChatGenerationStreamEvent::TextFragment(_)
-            | ChatGenerationStreamEvent::ToolCall { .. }
-            | ChatGenerationStreamEvent::PrefillProgress { .. }
-            | ChatGenerationStreamEvent::DraftingReport(_) => VecDeque::new(),
+            AnthropicTerminalStreamEvent::NonTerminal(_) => VecDeque::new(),
         }
     }
 

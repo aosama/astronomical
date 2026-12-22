@@ -16,7 +16,7 @@ use ipc_protocol::{ChatGenerationCommand, RequestId};
 use rest_contract::{AnthropicError, AnthropicMessagesRequest, AnthropicMessagesRequestParts};
 use tokio::sync::mpsc::Receiver;
 
-use super::messages_assembly::{AnthropicMessageCollector, WorkerTokenCounts};
+use super::messages_assembly::{AnthropicMessageCollector, AnthropicTerminalStreamEvent};
 use super::messages_errors::{
     anthropic_error_response, failure_error, generation_start_error, json_rejection_error,
     model_capability_mismatch_error, request_identifier_exhausted_error,
@@ -31,7 +31,7 @@ use crate::application::ApplicationState;
 use crate::config::request_generation_defaults::RequestGenerationSettingsPresence;
 use crate::rest::openai::chat_generation_admission::apply_configured_generation_settings;
 use crate::serving::chat_generation_executor::ChatWork;
-use crate::{ChatGenerationStreamErrorCode, ChatGenerationStreamEvent, GenerationStartError};
+use crate::{ChatGenerationStreamEvent, GenerationStartError};
 
 pub(crate) async fn create_message(
     State(application_state): State<ApplicationState>,
@@ -315,31 +315,23 @@ async fn create_non_streaming_response(
     mut message_collector: AnthropicMessageCollector,
 ) -> Response {
     while let Some(stream_event) = stream_event_receiver.recv().await {
-        match stream_event {
-            ChatGenerationStreamEvent::Completed {
-                prompt_token_count,
-                generated_token_count,
-                astro_ssd_prompt_cache_restored_token_count,
+        match AnthropicTerminalStreamEvent::classify(stream_event) {
+            AnthropicTerminalStreamEvent::Completed {
+                worker_token_counts,
                 reason,
-                ..
             } => {
-                let worker_token_counts = WorkerTokenCounts {
-                    prompt_token_count,
-                    astro_ssd_prompt_cache_restored_token_count,
-                    generated_token_count,
-                };
                 return match message_collector.into_message(worker_token_counts, reason) {
                     Ok(message) => Json(message).into_response(),
                     Err(assembly_error) => assembly_failure_response(&assembly_error),
                 };
             }
-            ChatGenerationStreamEvent::Failed { reason } => {
+            AnthropicTerminalStreamEvent::Failed(reason) => {
                 return anthropic_error_response(failure_error(&reason));
             }
-            ChatGenerationStreamEvent::Error(ChatGenerationStreamErrorCode::WorkerUnavailable) => {
+            AnthropicTerminalStreamEvent::WorkerUnavailable => {
                 return anthropic_error_response(worker_unavailable_error());
             }
-            non_terminal_event => {
+            AnthropicTerminalStreamEvent::NonTerminal(non_terminal_event) => {
                 if let Err(assembly_error) = message_collector.ingest_event(non_terminal_event) {
                     return assembly_failure_response(&assembly_error);
                 }

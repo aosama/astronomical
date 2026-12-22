@@ -150,18 +150,12 @@ fn prepare_and_resolve_candidate(
         Ok(config_update) => config_update,
         Err(configuration_error) => {
             tracing::error!(error = %configuration_error, "could not prepare MLX memory configuration");
-            return Err(Box::new(
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(response_document(
-                        maximum_mlx_memory_gb,
-                        worker_health_snapshot,
-                        "could not prepare the MLX memory setting; inspect local diagnostics"
-                            .to_owned(),
-                    )),
-                )
-                    .into_response(),
-            ));
+            return Err(Box::new(memory_status_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                maximum_mlx_memory_gb,
+                worker_health_snapshot,
+                "could not prepare the MLX memory setting; inspect local diagnostics",
+            )));
         }
     };
     let candidate_config = config::AstronomicalConfig::load_v1_bytes(
@@ -175,18 +169,12 @@ fn prepare_and_resolve_candidate(
         Ok(candidate_resolved_config) => candidate_resolved_config,
         Err(configuration_error) => {
             tracing::error!(error = %configuration_error, "prepared MLX memory configuration could not be resolved");
-            return Err(Box::new(
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(response_document(
-                        maximum_mlx_memory_gb,
-                        worker_health_snapshot,
-                        "prepared memory setting could not be resolved; inspect local diagnostics"
-                            .to_owned(),
-                    )),
-                )
-                    .into_response(),
-            ));
+            return Err(Box::new(memory_status_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                maximum_mlx_memory_gb,
+                worker_health_snapshot,
+                "prepared memory setting could not be resolved; inspect local diagnostics",
+            )));
         }
     };
     Ok((
@@ -208,32 +196,23 @@ fn commit_candidate_if_memory_only(
     worker_health_snapshot: &WorkerHealthSnapshot,
 ) -> Result<(), Box<Response>> {
     let Some(prior_resolved_config_for_scope) = prior_resolved_config else {
-        return Err(Box::new(
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(response_document(
-                    maximum_mlx_memory_gb,
-                    worker_health_snapshot,
-                    "live configuration state is unavailable".to_owned(),
-                )),
-            )
-                .into_response(),
-        ));
+        return Err(Box::new(memory_status_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            maximum_mlx_memory_gb,
+            worker_health_snapshot,
+            "live configuration state is unavailable",
+        )));
     };
     if !memory_is_the_only_candidate_change(
         prior_resolved_config_for_scope,
         candidate_resolved_config,
     ) {
-        return Err(Box::new((
+        return Err(Box::new(memory_status_response(
             StatusCode::CONFLICT,
-            Json(response_document(
-                maximum_mlx_memory_gb,
-                worker_health_snapshot,
-                "other configuration changes are pending; reload the complete configuration first"
-                    .to_owned(),
-            )),
-        )
-            .into_response()));
+            maximum_mlx_memory_gb,
+            worker_health_snapshot,
+            "other configuration changes are pending; reload the complete configuration first",
+        )));
     }
     if let Err(commit_error) = config::commit_maximum_mlx_memory_gb_update(
         runtime_config_resolver.state_directory(),
@@ -248,18 +227,12 @@ fn commit_candidate_if_memory_only(
             StatusCode::INTERNAL_SERVER_ERROR
         };
         tracing::warn!(error = %commit_error, "MLX memory configuration commit was not accepted");
-        return Err(Box::new(
-            (
-                status_code,
-                Json(response_document(
-                    maximum_mlx_memory_gb,
-                    worker_health_snapshot,
-                    "configuration changed during the memory update; retry after reloading"
-                        .to_owned(),
-                )),
-            )
-                .into_response(),
-        ));
+        return Err(Box::new(memory_status_response(
+            status_code,
+            maximum_mlx_memory_gb,
+            worker_health_snapshot,
+            "configuration changed during the memory update; retry after reloading",
+        )));
     }
     Ok(())
 }
@@ -308,6 +281,42 @@ async fn apply_worker_memory_update(
     }
 }
 
+/// Builds one JSON memory-control response with the given HTTP status and message.
+fn memory_status_response(
+    status_code: StatusCode,
+    maximum_mlx_memory_gb: Option<u64>,
+    worker_health_snapshot: &WorkerHealthSnapshot,
+    message: &str,
+) -> Response {
+    (
+        status_code,
+        Json(response_document(
+            maximum_mlx_memory_gb,
+            worker_health_snapshot,
+            message.to_owned(),
+        )),
+    )
+        .into_response()
+}
+
+/// Records a rejected live memory update on the worker handle and keeps the
+/// persisted configuration intent intact on disk.
+fn record_rejected_memory_update(
+    application_state: &ApplicationState,
+    worker_handle: &crate::worker::handle::WorkerHandle,
+    runtime_config_resolver: &crate::config::config_reload::ResolvedRuntimeConfigResolver,
+    candidate_resolved_config: &crate::ResolvedRuntimeConfig,
+) {
+    worker_handle.record_memory_configuration_generation(
+        candidate_resolved_config.configuration_generation.clone(),
+        MlxMemoryLimitUpdateOutcome::Rejected,
+    );
+    crate::config::maximum_mlx_memory_transaction::retain_rejected_persisted_config(
+        application_state,
+        runtime_config_resolver,
+    );
+}
+
 /// The applied outcome: record the generation, commit the persisted
 /// snapshots, and answer with the ceiling the worker now runs under.
 fn applied_memory_update_response(
@@ -330,15 +339,12 @@ fn applied_memory_update_response(
     );
     // Both screens show this sentence to the person who moved the control,
     // so it names the setting as they see it, not the engine's internals.
-    (
+    memory_status_response(
         StatusCode::OK,
-        Json(response_document(
-            maximum_mlx_memory_gb,
-            &worker_handle.worker_health_snapshot(),
-            "Maximum model RAM updated.".to_owned(),
-        )),
+        maximum_mlx_memory_gb,
+        &worker_handle.worker_health_snapshot(),
+        "Maximum model RAM updated.",
     )
-        .into_response()
 }
 
 /// The rejected outcome: the worker refused the ceiling; retain the persisted
@@ -351,13 +357,11 @@ fn rejected_memory_update_response(
     candidate_resolved_config: &crate::ResolvedRuntimeConfig,
     maximum_mlx_memory_gb: Option<u64>,
 ) -> Response {
-    worker_handle.record_memory_configuration_generation(
-        candidate_resolved_config.configuration_generation.clone(),
-        MlxMemoryLimitUpdateOutcome::Rejected,
-    );
-    crate::config::maximum_mlx_memory_transaction::retain_rejected_persisted_config(
+    record_rejected_memory_update(
         application_state,
+        worker_handle,
         runtime_config_resolver,
+        candidate_resolved_config,
     );
     let updated_worker_health_snapshot = worker_handle.worker_health_snapshot();
     invalid_request_response(
@@ -380,24 +384,19 @@ fn memory_update_error_response(
     worker_control_error: crate::WorkerControlError,
     maximum_mlx_memory_gb: Option<u64>,
 ) -> Response {
-    worker_handle.record_memory_configuration_generation(
-        candidate_resolved_config.configuration_generation.clone(),
-        MlxMemoryLimitUpdateOutcome::Rejected,
-    );
-    crate::config::maximum_mlx_memory_transaction::retain_rejected_persisted_config(
+    record_rejected_memory_update(
         application_state,
+        worker_handle,
         runtime_config_resolver,
+        candidate_resolved_config,
     );
     tracing::error!(error = %worker_control_error, "live MLX memory update failed");
-    (
+    memory_status_response(
         StatusCode::INTERNAL_SERVER_ERROR,
-        Json(response_document(
-            maximum_mlx_memory_gb,
-            &worker_handle.worker_health_snapshot(),
-            "worker control failed".to_owned(),
-        )),
+        maximum_mlx_memory_gb,
+        &worker_handle.worker_health_snapshot(),
+        "worker control failed",
     )
-        .into_response()
 }
 
 fn memory_is_the_only_candidate_change(

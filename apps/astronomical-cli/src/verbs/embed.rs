@@ -16,14 +16,14 @@ use std::{
 use config::AstronomicalRuntimeInstance;
 use ipc_protocol::{DaemonRequest, DaemonResponse, EmbeddingsFailureReason};
 use serde_json::json;
-use thiserror::Error;
 
 use crate::daemon_frame_wait::DaemonWaitBounds;
 use crate::verbs::download_progress_line::prepare_model_with_stderr_progress;
 use crate::verbs::single_frame_exchange::{
-    impl_daemon_journey_error_conversions, send_request_and_await_terminal_frame,
+    build_model_lifecycle, define_daemon_journey_error, impl_daemon_journey_error_conversions,
+    send_request_and_await_terminal_frame, write_compact_json_line,
 };
-use crate::{DaemonProbe, ModelLifecycle, RequiredCapability};
+use crate::{DaemonProbe, RequiredCapability};
 
 /// Collaborators the embed journey needs, injected so tests can stub them.
 pub struct EmbedDependencies<'a> {
@@ -58,16 +58,13 @@ pub async fn run_embed(
     embed_dependencies: &mut EmbedDependencies<'_>,
 ) -> Result<(), EmbedError> {
     let input_text = resolve_input_text(embed_arguments, embed_dependencies.stdin)?;
-    let daemon_probe = DaemonProbe {
-        candidate_socket_paths: embed_dependencies.candidate_socket_paths.clone(),
-        request_timeout: embed_dependencies.request_timeout,
-        runtime_instance: embed_dependencies.runtime_instance,
-    };
-    let model_lifecycle = ModelLifecycle {
-        daemon_probe,
-        download_stall_bound: embed_dependencies.download_stall_bound,
-        download_poll_interval: embed_dependencies.download_poll_interval,
-    };
+    let model_lifecycle = build_model_lifecycle(
+        &embed_dependencies.candidate_socket_paths,
+        embed_dependencies.request_timeout,
+        embed_dependencies.runtime_instance,
+        embed_dependencies.download_stall_bound,
+        embed_dependencies.download_poll_interval,
+    );
     let embed_model_id = prepare_model_with_stderr_progress(
         &model_lifecycle,
         embed_arguments.model_id.as_deref(),
@@ -179,21 +176,12 @@ fn write_vector_document(
         "embedding": embedding,
         "input_tokens": input_tokens,
     });
-    let serialized_document =
-        serde_json::to_string(&vector_document).map_err(|_serialization_error| {
-            EmbedError::StdoutUnwritable {
-                cause: "the vector document could not be serialized".to_owned(),
-            }
-        })?;
-    stdout
-        .write_all(serialized_document.as_bytes())
-        .and_then(|()| {
-            stdout.write_all(b"\n")?;
-            stdout.flush()
-        })
-        .map_err(|output_error| EmbedError::StdoutUnwritable {
-            cause: output_error.to_string(),
-        })
+    write_compact_json_line(
+        stdout,
+        &vector_document,
+        "the vector document could not be serialized",
+    )
+    .map_err(|cause| EmbedError::StdoutUnwritable { cause })
 }
 
 /// Human phrasing for the typed embeddings failure, shared by Display and
@@ -222,32 +210,21 @@ pub(crate) fn embeddings_failure_reason_text(reason: &EmbeddingsFailureReason) -
     }
 }
 
-/// Failures of the one-shot `embed` journey after arguments have parsed.
-/// These exit 1, except `ModelUnavailable`, which exits 2 as a usage error.
-#[derive(Error)]
-pub enum EmbedError {
-    #[error("{disclosure}")]
-    DaemonNotRunning { disclosure: String },
-    #[error("The Astronomical worker is not ready yet — retry in a moment.")]
-    WorkerNotReady,
-    #[error("{reason}")]
-    ModelUnavailable { reason: String },
-    #[error("the model download failed: {reason}")]
-    DownloadFailed { reason: String },
-    #[error("The daemon declined the request: {reason}")]
-    EmbeddingsRejected { reason: String },
-    #[error("{}", embeddings_failure_reason_text(reason))]
-    EmbeddingsFailed { reason: EmbeddingsFailureReason },
-    #[error("embed needs input text. Try: astronomical embed 'Hello'")]
-    EmbedInputRequired,
-    #[error("Could not read {file_path}: {cause}")]
-    InputFileUnreadable { file_path: PathBuf, cause: String },
-    #[error("Could not read standard input: {cause}")]
-    StdinUnreadable { cause: String },
-    #[error("The daemon stopped responding.")]
-    DaemonStoppedResponding,
-    #[error("Could not write the vector document to standard output: {cause}")]
-    StdoutUnwritable { cause: String },
+define_daemon_journey_error! {
+    /// Failures of the one-shot `embed` journey after arguments have parsed.
+    /// These exit 1, except `ModelUnavailable`, which exits 2 as a usage error.
+    pub enum EmbedError(rejected = EmbeddingsRejected) {
+        #[error("{}", embeddings_failure_reason_text(reason))]
+        EmbeddingsFailed { reason: EmbeddingsFailureReason },
+        #[error("embed needs input text. Try: astronomical embed 'Hello'")]
+        EmbedInputRequired,
+        #[error("Could not read {file_path}: {cause}")]
+        InputFileUnreadable { file_path: PathBuf, cause: String },
+        #[error("Could not read standard input: {cause}")]
+        StdinUnreadable { cause: String },
+        #[error("Could not write the vector document to standard output: {cause}")]
+        StdoutUnwritable { cause: String },
+    }
 }
 
 impl_daemon_journey_error_conversions!(EmbedError, with_silent);

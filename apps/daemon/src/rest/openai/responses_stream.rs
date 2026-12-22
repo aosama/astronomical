@@ -110,14 +110,12 @@ impl OpenAiResponsesStreamEncoder {
                     // usage; only the client-visible reasoning item is withheld.
                     return Ok(VecDeque::new());
                 }
-                self.collector_mut()?.ingest_event(
-                    ChatGenerationStreamEvent::ReasoningFragment(reasoning_text.clone()),
-                )?;
+                self.collector_mut()?
+                    .push_reasoning_fragment(&reasoning_text);
                 Ok(self.reasoning_delta(reasoning_text))
             }
             ChatGenerationStreamEvent::TextFragment(output_text) => {
-                self.collector_mut()?
-                    .ingest_event(ChatGenerationStreamEvent::TextFragment(output_text.clone()))?;
+                self.collector_mut()?.push_text_fragment(&output_text);
                 Ok(self.output_text_delta(output_text))
             }
             ChatGenerationStreamEvent::ToolCall {
@@ -125,12 +123,11 @@ impl OpenAiResponsesStreamEncoder {
                 function_name,
                 arguments_json,
             } => {
-                self.collector_mut()?
-                    .ingest_event(ChatGenerationStreamEvent::ToolCall {
-                        tool_call_index,
-                        function_name: function_name.clone(),
-                        arguments_json: arguments_json.clone(),
-                    })?;
+                self.collector_mut()?.push_function_call(
+                    tool_call_index,
+                    function_name.clone(),
+                    arguments_json.clone(),
+                );
                 Ok(self.function_call(tool_call_index, function_name, arguments_json))
             }
         }
