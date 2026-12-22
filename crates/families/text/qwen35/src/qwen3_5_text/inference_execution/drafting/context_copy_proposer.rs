@@ -179,6 +179,7 @@ impl ContextCopyProposer {
         }
         let allowed_count = if self.wide_window_enabled
             && self.inner.previous_round_accepted_whole()
+            && proposal.source != SuffixProposalSource::RealignedSuffix
             && proposal.match_length >= MAXIMUM_MATCH_LENGTH
         {
             token_limit.min(MAXIMUM_WIDE_COPY_TOKENS)
@@ -289,7 +290,7 @@ impl ContextCopyProposer {
 
 fn meets_standalone_threshold(proposal: &SuffixProposal) -> bool {
     match proposal.source {
-        SuffixProposalSource::RawSuffix => {
+        SuffixProposalSource::RawSuffix | SuffixProposalSource::RealignedSuffix => {
             proposal.match_length >= MINIMUM_STANDALONE_RAW_MATCH_LENGTH
         }
         SuffixProposalSource::JsonShadow | SuffixProposalSource::DiffShadow => {
@@ -301,7 +302,7 @@ fn meets_standalone_threshold(proposal: &SuffixProposal) -> bool {
 
 fn meets_chained_threshold(proposal: &SuffixProposal) -> bool {
     match proposal.source {
-        SuffixProposalSource::RawSuffix => {
+        SuffixProposalSource::RawSuffix | SuffixProposalSource::RealignedSuffix => {
             proposal.match_length >= MINIMUM_CHAINED_RAW_MATCH_LENGTH
         }
         SuffixProposalSource::JsonShadow | SuffixProposalSource::DiffShadow => {

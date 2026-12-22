@@ -237,6 +237,27 @@ impl SuffixIndex {
         self.token_history.is_empty()
     }
 
+    /// Returns `(source_end_position, query_position)` of the most recent
+    /// committed match recorded on the sequential continuation cursor.
+    #[must_use]
+    pub const fn cursor_positions(&self) -> Option<(usize, usize)> {
+        if self.has_cursor {
+            Some((self.cursor_end_position, self.cursor_query_position))
+        } else {
+            None
+        }
+    }
+
+    /// Re-anchors the sequential continuation cursor after an edit realignment
+    /// so subsequent accepted tokens resume O(1) lockstep checks immediately.
+    pub fn sync_cursor(&mut self, source_end_position: usize, query_position: usize) {
+        if source_end_position < query_position && query_position < self.token_history.len() {
+            self.cursor_end_position = source_end_position;
+            self.cursor_query_position = query_position;
+            self.has_cursor = true;
+        }
+    }
+
     /// Proposes up to `maximum_tokens` continuation tokens following the best
     /// earlier occurrence of the current history tail.
     pub fn propose(&mut self, maximum_tokens: usize) -> Option<IndexedSuffixMatch> {

@@ -84,3 +84,39 @@ fn should_handle_empty_short_prompts_small_limits_and_zero_draft_observation() {
     proposer.observe_round(0, 0);
     assert_eq!(proposer.propose(2), prompt[14..16]);
 }
+
+#[test]
+fn should_recover_standalone_and_dflash_skip_copies_after_short_edit_while_staying_narrow() {
+    let prompt: Vec<u32> = (500..640).collect();
+    let mut proposer = ContextCopyProposer::from_prompt(&prompt, true, None);
+    // Establish a 64-token full verbatim streak so wide windowing is armed.
+    proposer.extend_committed(&prompt[0..64]);
+    assert_eq!(proposer.propose(MAXIMUM_WIDE_COPY_TOKENS), prompt[64..71]);
+    proposer.observe_round(7, 7);
+
+    // Perform a 1-token substitution at prompt[64] -> 9_999 followed by 2 resumed tokens.
+    proposer.extend_committed(&[9_999, prompt[65], prompt[66]]);
+    // Realignment recovers immediately for both standalone and DFlash skip,
+    // staying conservatively at NARROW_COPY_TOKENS (7) rather than 15.
+    let recovered = proposer.propose(MAXIMUM_WIDE_COPY_TOKENS);
+    assert_eq!(recovered, prompt[67..74]);
+    let dflash_skip = proposer.propose_for_dflash_skip(MAXIMUM_WIDE_COPY_TOKENS);
+    assert_eq!(dflash_skip, prompt[67..74]);
+}
+
+#[test]
+fn should_realign_chained_mtp_extension_after_one_post_edit_token_plus_draft() {
+    let prompt: Vec<u32> = (500..600).collect();
+    let mut proposer = ContextCopyProposer::from_prompt(&prompt, true, None);
+    proposer.extend_committed(&prompt[0..20]);
+    assert_eq!(proposer.propose(7), prompt[20..27]);
+
+    // Substitute prompt[20] -> 9_999 and commit only one post-edit token prompt[21].
+    proposer.extend_committed(&[9_999, prompt[21]]);
+    assert!(proposer.propose(7).is_empty());
+    // MTP draft supplies prompt[22], forming the 2-token post-edit confirmation.
+    let extension = proposer
+        .propose_after_draft(&[prompt[22]], 4)
+        .expect("draft-guided realignment should extend past the edit");
+    assert_eq!(extension.tokens, prompt[23..27]);
+}

@@ -205,6 +205,11 @@ inline float astro_qdot_fixed(
             accum += (b2 & 0xe0u) * xt[7];
         }
     } else if constexpr (BITS == 4) {
+        // Keep direct masked nibble-to-FP32 multiplies here: cold-DRAM A-B-A
+        // benchmarks on Apple Silicon showed `float(half(ushort(v)))` regresses
+        // bandwidth-bound M=1..4 decode by ~8-16% (only gaining ~2% at M>=8),
+        // and `as_type<float>(0x4B000000u | v) - 8388608.0f` regresses all M
+        // by ~3-5% (#3445).
         const device uint32_t* w32 = (const device uint32_t*)w;
         _Pragma("clang loop unroll(full)")
         for (int i = 0; i < (COUNT / 8); i++) {
