@@ -4,13 +4,13 @@
 use std::path::PathBuf;
 
 use astronomical_daemon::TranscriptionExecutionError;
+use audio_contract::TranscriptionFailure;
 use axum::{
     body::{Body, to_bytes},
     http::{Method, Request, StatusCode, header},
 };
 use config::{DiscoveredModel, ModelCapabilities, ModelLicense, TranscriptionModelCapabilities};
 use tower::ServiceExt;
-use transcription_contract::TranscriptionFailure;
 
 use crate::rest_api::discovered_model_fixtures::chat_only_model;
 use crate::support::ScriptedExecutor;

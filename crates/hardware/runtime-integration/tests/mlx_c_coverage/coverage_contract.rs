@@ -25,19 +25,20 @@ const COVERAGE_EXCLUSIONS: Exclusions = &[(
 
 /// Resolves the provisioned bindgen header extraction directory the way the
 /// runtime-integration build script does: the same workspace root, found by
-/// `native_identity::workspace_root_above`, and the same source-only identity.
+/// `native_build::identity::workspace_root_above`, and the same source-only identity.
 fn resolve_header_directory() -> Result<PathBuf, String> {
-    let repository_root =
-        native_identity::workspace_root_above(std::path::Path::new(env!("CARGO_MANIFEST_DIR")))
-            .ok_or("repository root resolution failed: no Cargo.lock above the crate")?;
+    let repository_root = native_build::identity::workspace_root_above(std::path::Path::new(env!(
+        "CARGO_MANIFEST_DIR"
+    )))
+    .ok_or("repository root resolution failed: no Cargo.lock above the crate")?;
     // Override-free by construction, mirroring the build script discipline.
-    let identity_request = native_identity::FingerprintRequest {
+    let identity_request = native_build::identity::FingerprintRequest {
         repository_root: &repository_root,
-        profile: native_identity::NativeBuildProfile::Core,
-        scope: native_identity::IdentityScope::SourceOnly,
-        overrides: native_identity::probes::ToolchainOverrides::none(),
+        profile: native_build::identity::NativeBuildProfile::Core,
+        scope: native_build::identity::IdentityScope::SourceOnly,
+        overrides: native_build::identity::probes::ToolchainOverrides::none(),
     };
-    let identity = native_identity::native_build_identity(&identity_request)
+    let identity = native_build::identity::native_build_identity(&identity_request)
         .map_err(|error| format!("native identity fingerprint failed: {error}"))?;
     let astro_native_build_cache_directory =
         std::env::var_os("ASTRONOMICAL_NATIVE_DEPENDENCY_CACHE_DIR")

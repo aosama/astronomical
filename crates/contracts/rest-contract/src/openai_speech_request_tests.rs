@@ -1,4 +1,4 @@
-use speech_contract::AudioFormat;
+use audio_contract::AudioFormat;
 
 use super::{OpenAiSpeechRequest, OpenAiSpeechValidationError};
 

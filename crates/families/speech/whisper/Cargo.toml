@@ -35,7 +35,7 @@ direct-mlx = [
 # One-way edge: nothing here may depend on model-serving.
 [dependencies]
 speech = { path = "../speech" }
-transcription-contract = { path = "../../../contracts/transcription-contract" }
+audio-contract = { path = "../../../contracts/audio-contract" }
 memory-policy = { path = "../../../foundation/memory-policy" }
 model-primitives = { path = "../../../engine/model-primitives", optional = true }
 runtime-integration = { path = "../../../hardware/runtime-integration", features = ["mlx"], optional = true }

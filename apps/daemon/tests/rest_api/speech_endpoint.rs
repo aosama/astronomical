@@ -4,6 +4,7 @@ use crate::rest_api::http_exchange_fixtures::post_json_request;
 use std::path::PathBuf;
 
 use astronomical_daemon::SpeechExecutionError;
+use audio_contract::SpeechFailure;
 use axum::{
     body::{Body, to_bytes},
     http::{Request, StatusCode},
@@ -11,7 +12,6 @@ use axum::{
 use config::{
     DiscoveredModel, ModelCapabilities, ModelFamily, ModelLicense, SpeechModelCapabilities,
 };
-use speech_contract::SpeechFailure;
 use tower::ServiceExt;
 
 use crate::support::ScriptedExecutor;

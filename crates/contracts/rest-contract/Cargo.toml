@@ -19,9 +19,8 @@ workspace = true
 [dependencies]
 # The speech request checks and audio formats the speech endpoint shares
 # with the worker; pure Rust.
-speech-contract = { path = "../speech-contract" }
+audio-contract = { path = "../audio-contract" }
 # The speech-to-text validation and WAV decoding contract; pure Rust.
-transcription-contract = { path = "../transcription-contract" }
 base64.workspace = true
 regex-automata = "0.4"
 serde.workspace = true

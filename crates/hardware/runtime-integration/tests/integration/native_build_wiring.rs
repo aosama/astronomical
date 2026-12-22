@@ -5,9 +5,9 @@ use std::path::Path;
 
 const NATIVE_BUILD_SCRIPT: &str = include_str!("../../build.rs");
 const NATIVE_BUILD_COMPILE_MODULE: &str =
-    include_str!("../../../../foundation/native-build-orchestration/src/native_compile.rs");
+    include_str!("../../../../foundation/native-build/src/native_compile.rs");
 const NATIVE_BUILD_PARALLELISM_MODULE: &str =
-    include_str!("../../../../foundation/native-build-orchestration/src/native_parallelism.rs");
+    include_str!("../../../../foundation/native-build/src/native_parallelism.rs");
 
 /// Collects the literal file and directory paths the build script watches
 /// through rerun-if-changed inside emit_native_source_rerun_contracts.

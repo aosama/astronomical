@@ -16,7 +16,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use native_build_orchestration::{
+use native_build::{
     ASTRO_NATIVE_BUILD_CACHE_DEPENDENCIES_VARIABLE, NativeRuntimeBuildInputs,
     pinned_mlx_macos_deployment_target, provisioned_mlx_sources, workspace_root_above,
 };

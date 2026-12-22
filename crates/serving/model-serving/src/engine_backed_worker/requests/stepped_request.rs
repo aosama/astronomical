@@ -437,7 +437,7 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
                 send_busy_refusal_events(
                     WorkerEvent::SpeechFailed {
                         request_id: speech_command.request_id,
-                        reason: speech_contract::SpeechFailure::EngineBusy,
+                        reason: audio_contract::SpeechFailure::EngineBusy,
                     },
                     WorkerEvent::SpeechFinalized {
                         request_id: speech_command.request_id,
@@ -452,7 +452,7 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
                 send_busy_refusal_events(
                     WorkerEvent::TranscriptionFailed {
                         request_id: transcription_command.request_id,
-                        reason: transcription_contract::TranscriptionFailure::EngineBusy,
+                        reason: audio_contract::TranscriptionFailure::EngineBusy,
                     },
                     WorkerEvent::TranscriptionFinalized {
                         request_id: transcription_command.request_id,

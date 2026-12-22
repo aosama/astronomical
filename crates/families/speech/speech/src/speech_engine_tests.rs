@@ -1,4 +1,4 @@
-use speech_contract::{SpeechFailure, SpeechRequest};
+use audio_contract::{SpeechFailure, SpeechRequest};
 
 use super::{SpeechEngine, SpeechMemoryEngine as _, SpeechUnavailableEngine};
 

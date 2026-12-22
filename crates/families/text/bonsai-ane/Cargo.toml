@@ -17,7 +17,6 @@ workspace = true
 [dependencies]
 bonsai-ane-discovery = { path = "discovery" }
 chat-protocol = { path = "../../../foundation/chat-protocol" }
-chat-template = { path = "../../../foundation/chat-template" }
 engine-core = { path = "../../../engine/engine-core" }
 image.workspace = true
 ipc-protocol = { path = "../../../contracts/ipc-protocol" }

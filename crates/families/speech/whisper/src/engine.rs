@@ -8,6 +8,9 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use audio_contract::{
+    TranscriptionFailure, TranscriptionRequest, decode_wav_to_mono_f32, resample_mono_to_16khz,
+};
 use memory_policy::live_memory_limit::{LiveMemoryLimitEngine, LiveMemoryLimitRefusal};
 use memory_policy::telemetry::{MlxMemoryLimitAdjustment, MlxMemoryTelemetry};
 use runtime_integration::{MlxMemoryLimits, MlxRuntime};
@@ -22,9 +25,6 @@ use speech::transcription_engine::{
     TranscriptionEngineStep, TranscriptionFamily,
 };
 use tokenizers::Tokenizer;
-use transcription_contract::{
-    TranscriptionFailure, TranscriptionRequest, decode_wav_to_mono_f32, resample_mono_to_16khz,
-};
 
 use crate::audio_encoder::WhisperAudioEncoder;
 use crate::configuration::{

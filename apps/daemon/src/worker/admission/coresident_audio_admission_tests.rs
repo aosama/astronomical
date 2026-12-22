@@ -531,7 +531,7 @@ fn should_rollback_unstarted_coresident_slot_and_clear_unconfirmed_failure() {
 
     tracker.note_worker_event(&WorkerEvent::TranscriptionFailed {
         request_id: ipc_protocol::RequestId::new(2),
-        reason: transcription_contract::TranscriptionFailure::fatal_execution("load failed"),
+        reason: audio_contract::TranscriptionFailure::fatal_execution("load failed"),
     });
     assert!(
         tracker
@@ -652,7 +652,7 @@ fn should_reset_confirmed_helper_on_epoch_bump_or_model_switch() {
     confirm_speech_segment(&mut tracker, 3);
     tracker.note_worker_event(&WorkerEvent::SpeechFailed {
         request_id: ipc_protocol::RequestId::new(4),
-        reason: speech_contract::SpeechFailure::Cancelled,
+        reason: audio_contract::SpeechFailure::Cancelled,
     });
     let tight_after_load = chat_health_snapshot(
         ceiling_bytes,

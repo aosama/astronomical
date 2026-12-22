@@ -11,7 +11,7 @@ use ipc_protocol::{
     ChatToolDefinition,
 };
 
-use chat_template::ChatTemplate;
+use chat_protocol::ChatTemplate;
 
 use super::chat_format::Inkling2ChatFormat;
 

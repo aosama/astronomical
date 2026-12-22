@@ -316,7 +316,7 @@ pub enum DaemonResponse {
     },
     /// Terminal frame for a speech request the worker failed after admission.
     SpeechFailed {
-        reason: speech_contract::SpeechFailure,
+        reason: audio_contract::SpeechFailure,
     },
 }
 

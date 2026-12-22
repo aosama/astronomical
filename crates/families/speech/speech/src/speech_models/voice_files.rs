@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
-use speech_contract::is_plain_voice_name;
+use audio_contract::is_plain_voice_name;
 
 use super::speech_model_error::SpeechModelError;
 

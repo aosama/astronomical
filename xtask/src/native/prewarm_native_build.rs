@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
-use native_identity::NativeBuildProfile;
+use native_build::identity::NativeBuildProfile;
 
 const STATUS_PREFIX: &str = "[prewarm-native-build]";
 const NATIVE_BUILD_PROGRESS_FILE_VARIABLE: &str = "ASTRONOMICAL_NATIVE_BUILD_PROGRESS_FILE";
@@ -153,6 +153,8 @@ fn build_native_profile(
         .args([
             "run",
             "-p",
+            "native-build",
+            "--bin",
             "native-build-tool",
             "--",
             "--profile",

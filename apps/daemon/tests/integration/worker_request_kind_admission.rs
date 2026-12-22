@@ -83,7 +83,7 @@ async fn should_refuse_speech_from_an_unknown_model_and_admit_the_slowest_pace()
         .start_speech_generation(speech_command(
             SPEECH_MODEL_ID,
             5,
-            speech_contract::SLOWEST_SPEED,
+            audio_contract::SLOWEST_SPEED,
         ))
         .await
         .expect("the slowest pace should be admitted");

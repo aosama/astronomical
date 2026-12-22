@@ -58,7 +58,7 @@ use std::{
     time::Instant,
 };
 
-use native_build_orchestration::{
+use native_build::{
     ASTRO_NATIVE_BUILD_CACHE_DEPENDENCIES_VARIABLE, NATIVE_BUILD_PROGRESS_FILE_VARIABLE,
     NATIVE_BUILD_STATUS_FILE_VARIABLE, NATIVE_BUILD_STORE_VARIABLE, NativeBuildProfile,
     NativeBuildProgress, NativeBuildStore, NativeRuntimeBuildInputs, NativeTargetPlatform,
@@ -116,7 +116,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         native_build_started_at.elapsed(),
     );
 
-    native_build_orchestration::native_linking::configure_rust_linking(
+    native_build::native_linking::configure_rust_linking(
         &native_build_artifacts,
         native_target_platform,
     )?;
@@ -211,12 +211,11 @@ fn emit_native_source_rerun_contracts(
         // identity-exempt executors, so watching their whole source tree is
         // correct-and-conservative (a store hit after re-running this script
         // is cheap).
-        manifest_directory.join("../../foundation/native-build-orchestration/src"),
+        manifest_directory.join("../../foundation/native-build/src"),
         native_source_directory.join("CMakeLists.txt"),
         native_source_directory.join("apply_patch_if_needed.cmake"),
         native_source_directory.join("cuda_runtime_facts.cmake"),
         native_source_directory.join("tests/mlx_memory_contract_probe.cpp"),
-        manifest_directory.join("../../foundation/native-identity/src"),
         manifest_directory.join("../../../third-party/native-dependency-manifest.cmake"),
         manifest_directory.join("../../../third-party/pins"),
         manifest_directory.join("../../../third-party/patches"),

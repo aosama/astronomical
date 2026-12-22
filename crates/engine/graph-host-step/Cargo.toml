@@ -18,7 +18,7 @@ direct-mlx-lane-feature = "direct-mlx"
 
 [package.metadata.cargo-machete]
 # cargo-machete reports these build dependencies as unused, but build.rs uses them.
-ignored = ["cc", "native-build-orchestration"]
+ignored = ["cc", "native-build"]
 
 [lints]
 workspace = true
@@ -39,7 +39,7 @@ mlx-bridge = { workspace = true, optional = true }
 [build-dependencies]
 cc = "1.2"
 # Finds the patched MLX sources the native step compiles against.
-native-build-orchestration = { path = "../../foundation/native-build-orchestration" }
+native-build = { path = "../../foundation/native-build" }
 
 [dev-dependencies]
 # Skips the GPU tests where there is no Metal.

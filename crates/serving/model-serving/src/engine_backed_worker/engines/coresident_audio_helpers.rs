@@ -6,9 +6,9 @@
 //! chat models (excluding Hybrid/Paged sparse and layer-streamed dense models),
 //! so the streamed memory ledger is never affected.
 
+use audio_contract::SpeechFailure;
+use audio_contract::TranscriptionFailure;
 use ipc_protocol::{WorkerCoresidentModel, WorkerModelConfiguration};
-use speech_contract::SpeechFailure;
-use transcription_contract::TranscriptionFailure;
 
 use crate::engine_backed_worker::support::{ModelFactory, ModelFactoryRuntime};
 use crate::engine_backed_worker::worker_engines::{ModelFactoryRuntimeOf, WorkerEngines};

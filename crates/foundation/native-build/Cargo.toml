@@ -1,0 +1,38 @@
+[package]
+name = "native-build"
+description = "Single compilation home of Astronomical's native build identity policy, CMake orchestration, identity-keyed build store, linking, parallelism, progress, and standalone pre-warm tool."
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+autotests = false
+
+# The test lanes this package runs in. `cargo xtask lane-cargo` builds each
+# lane's command from these declarations (issue #2473, Step 6), so no alias
+# lists packages by hand; an empty list says the package is in no lane.
+[package.metadata.astronomical]
+test-lanes = ["integration", "integration-and-rest", "nextest"]
+
+[lints]
+workspace = true
+
+[dependencies]
+# The store locks entries with fs4 (and keeps build-slot locks across
+# child processes with rustix) and hashes manifests with sha2.
+fs4.workspace = true
+rustix.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+tempfile = "=3.27.0"
+
+[[bin]]
+name = "native-build-tool"
+path = "src/bin/native_build_tool.rs"
+
+[[test]]
+name = "integration_tests"
+path = "tests/integration/source_identity.rs"

@@ -5,8 +5,8 @@
 
 use std::path::{Path, PathBuf};
 
+use audio_contract::{SpeechFailure, SpeechRequest};
 use runtime_integration::MlxRuntime;
-use speech_contract::{SpeechFailure, SpeechRequest};
 
 use super::{
     FamilyLoad, LoadedSpeech, PlannedSpeech, SpeechEngineShell, SpeechFamily, not_loaded_failure,

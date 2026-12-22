@@ -5,9 +5,9 @@
 //! reaches and which seed it uses, so those choices are made here once and
 //! each surface only translates the outcome into its own response.
 
+use audio_contract::{NATURAL_PACE_ONLY_REASON, unknown_voice_reason};
 use config::{DiscoveredModel, ModelCapabilities};
 use ipc_protocol::{RequestId, SpeechCommand};
-use speech_contract::{NATURAL_PACE_ONLY_REASON, unknown_voice_reason};
 use thiserror::Error;
 
 use crate::serving::helper_model_resolution::{

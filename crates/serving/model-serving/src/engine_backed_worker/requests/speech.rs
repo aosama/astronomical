@@ -10,11 +10,11 @@ use crate::engine_backed_worker::worker_engines::{LoadedRuntimeOf, WorkerEngines
 use crate::{SpeechEngine as _, SpeechMemoryEngine as _};
 use std::time::Instant;
 
+use audio_contract::{SpeechFailure, pcm16_bytes};
 use ipc_protocol::{
     MlxMemorySnapshotSource, ProtocolWriter, RequestId, SpeechCommand, SpeechResultMetadata,
     SpokenAudioSegment, WorkerEvent, WorkerModelCapabilities, WorkerSpeechCapabilities,
 };
-use speech_contract::{SpeechFailure, pcm16_bytes};
 use tokio::io::AsyncWrite;
 
 use crate::engine_backed_worker::support::WorkerRuntimeError;

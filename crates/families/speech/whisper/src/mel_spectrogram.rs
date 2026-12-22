@@ -8,11 +8,11 @@
 
 use std::f64::consts::PI;
 
+use audio_contract::WHISPER_TARGET_SAMPLE_RATE_HERTZ;
 use mlx_bridge::MlxArray;
 use runtime_integration::MlxRuntime;
 use speech::speech_models::mlx_layers::scalar_arithmetic::add_scalar;
 use speech::speech_models::speech_model_error::SpeechModelError;
-use transcription_contract::WHISPER_TARGET_SAMPLE_RATE_HERTZ;
 
 pub const WHISPER_N_FFT: usize = 400;
 pub const WHISPER_HOP_LENGTH: usize = 160;

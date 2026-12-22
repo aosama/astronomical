@@ -3,6 +3,8 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use audio_contract::{SpeechFailure, SpeechRequest};
+use audio_contract::{TranscriptionFailure, TranscriptionRequest};
 use ipc_protocol::{
     ChatGenerationCommand, ChatGenerationSettings, ChatMessage, ChatToolChoice, RequestId,
     SpeechCommand, TranscriptionCommand, WorkerCommand, WorkerCoresidentModel, WorkerEvent,
@@ -10,8 +12,6 @@ use ipc_protocol::{
     WorkerTranscriptionModelConfiguration,
 };
 use memory_policy::live_memory_limit::{LiveMemoryLimitEngine, LiveMemoryLimitRefusal};
-use speech_contract::{SpeechFailure, SpeechRequest};
-use transcription_contract::{TranscriptionFailure, TranscriptionRequest};
 
 use super::chat::scripted_chat_test_doubles::{ScriptedChatEngine, ScriptedChatProcessor};
 use super::chat::support::worker_model_configuration;

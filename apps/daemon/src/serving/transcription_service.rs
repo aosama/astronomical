@@ -1,8 +1,8 @@
 //! Model resolution and worker-command assembly for `POST /v1/audio/transcriptions`.
 
+use audio_contract::TranscriptionRequest;
 use config::{BUILTIN_DEFAULT_TRANSCRIPTION_MODEL_ID, DiscoveredModel, ModelCapabilities};
 use ipc_protocol::{RequestId, TranscriptionCommand};
-use transcription_contract::TranscriptionRequest;
 
 use crate::serving::helper_model_resolution::{
     HelperModelKind, HelperModelResolutionError, resolve_helper_model,

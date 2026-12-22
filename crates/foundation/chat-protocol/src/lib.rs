@@ -7,8 +7,10 @@
 //! validation, and `astro_ssd_prompt_cache` prefill stop planning in one
 //! MLX-free, Core ML-free foundation crate.
 
+mod chat_template;
 pub mod pinned_breakpoints;
 pub mod prefill_stops;
+mod python_json;
 pub mod reply_stream;
 pub mod request_limits;
 pub mod tool_calls;
@@ -17,6 +19,7 @@ pub mod utf8_stream;
 #[cfg(test)]
 pub(crate) mod test_support;
 
+pub use chat_template::ChatTemplate;
 pub use pinned_breakpoints::{
     PinnedBreakpointInputs, TemplateChatMessage, expand_image_pad_tokens,
     resolve_pinned_prefix_token_offsets,
@@ -24,6 +27,7 @@ pub use pinned_breakpoints::{
 pub use prefill_stops::{
     count_image_pad_tokens, next_prefill_stop_position, plan_prefill_stop_positions,
 };
+pub use python_json::to_python_json;
 pub use reply_stream::TagDelimitedReplyReader;
 pub use request_limits::{
     ChatRequestLimits, read_eos_token_ids, ready_chat_worker_event, validate_context_window,

@@ -2,11 +2,11 @@
 //! dispatches one speech command to the worker executor, and answers with
 //! the audio in bounded frames, then one terminal frame.
 
+use audio_contract::SpeechFailure;
 use ipc_protocol::{
     DaemonResponse, DaemonTransportError, MAXIMUM_SPEECH_AUDIO_FRAME_BYTES, SpeakGenerateRequest,
     StreamingResponseWriter,
 };
-use speech_contract::SpeechFailure;
 
 use crate::{
     DaemonIpcGenerationContext, GenerationStartError, SpeechExecutionError, SpeechOutput,

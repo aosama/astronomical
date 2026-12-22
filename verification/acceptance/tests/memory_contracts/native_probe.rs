@@ -30,16 +30,16 @@ fn resolve_native_probe_executable_path() -> PathBuf {
         .join("../..")
         .canonicalize()
         .expect("the repository root should resolve above the acceptance package");
-    let identity_request = native_identity::FingerprintRequest {
+    let identity_request = native_build::identity::FingerprintRequest {
         repository_root: &repository_root,
-        profile: native_identity::NativeBuildProfile::CoreMemoryContract,
-        scope: native_identity::IdentityScope::Full,
-        overrides: native_identity::probes::ToolchainOverrides {
+        profile: native_build::identity::NativeBuildProfile::CoreMemoryContract,
+        scope: native_build::identity::IdentityScope::Full,
+        overrides: native_build::identity::probes::ToolchainOverrides {
             target_triple: Some(native_probe_target_triple()),
-            ..native_identity::probes::ToolchainOverrides::none()
+            ..native_build::identity::probes::ToolchainOverrides::none()
         },
     };
-    let native_identity = native_identity::native_build_identity(&identity_request)
+    let native_identity = native_build::identity::native_build_identity(&identity_request)
         .unwrap_or_else(|error| panic!("the native build identity failed for the probe: {error}"));
     let store_root = std::env::var_os("ASTRONOMICAL_NATIVE_BUILD_STORE_DIR")
         .map(PathBuf::from)

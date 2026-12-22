@@ -7,12 +7,12 @@ use crate::FactoryEngines;
 use std::collections::VecDeque;
 use std::sync::Mutex;
 
+use audio_contract::{SpeechFailure, SpeechRequest};
 use ipc_protocol::{
     RequestId, SpeechCommand, WorkerCommand, WorkerEvent, WorkerModelConfiguration,
     WorkerSpeechModelConfiguration,
 };
 use memory_policy::live_memory_limit::{LiveMemoryLimitEngine, LiveMemoryLimitRefusal};
-use speech_contract::{SpeechFailure, SpeechRequest};
 
 use super::chat::scripted_chat_test_doubles::{ScriptedChatEngine, ScriptedChatProcessor};
 use super::daemon_side::{WorkerUnderTest, start_worker_under_test};

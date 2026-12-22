@@ -12,8 +12,8 @@
 
 use std::sync::{Arc, RwLock};
 
+use audio_contract::SLOWEST_SPEED;
 use ipc_protocol::{RequestId, SpeechCommand};
-use speech_contract::SLOWEST_SPEED;
 
 use crate::serving::speech_executor::{SpeechExecutionError, SpeechOutput};
 use crate::worker::coresident_audio_admission::{

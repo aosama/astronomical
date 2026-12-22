@@ -7,7 +7,7 @@
 //!
 //! [`SpeechEngine`]: crate::speech_engine::SpeechEngine
 
-use speech_contract::{
+use audio_contract::{
     NATURAL_PACE_ONLY_REASON, SpeechFailure, SpeechRequest, unknown_voice_reason,
 };
 

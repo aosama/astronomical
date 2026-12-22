@@ -126,10 +126,10 @@ model-serving = { path = "../../crates/serving/model-serving", features = ["dire
 qwen35-quantization-probe = { path = "../../crates/tooling/qwen35-quantization-probe" }
 mlx-c-fork = { path = "../../crates/hardware/mlx-c-fork" }
 mlx-bridge.workspace = true
-native-identity = { path = "../../crates/foundation/native-identity" }
+native-build = { path = "../../crates/foundation/native-build" }
 quantization = { path = "../../crates/tooling/quantization", features = ["direct-mlx"] }
 rest-contract = { path = "../../crates/contracts/rest-contract" }
-speech-contract = { path = "../../crates/contracts/speech-contract" }
+audio-contract = { path = "../../crates/contracts/audio-contract" }
 runtime-integration = { path = "../../crates/hardware/runtime-integration", features = ["mlx"] }
 # The parity contract of the offline Metal kernel compile reads the kernels'
 # signature blocks and rebuilds MLX's wrapper with it (issue #2712).

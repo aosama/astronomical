@@ -258,7 +258,7 @@ fn should_not_call_ordinary_code_a_github_actions_cache_input() {
         "Cargo.toml",
         ".cargo/config.toml",
         "xtask/src/main.rs",
-        "crates/foundation/native-identity/src/lib.rs",
+        "crates/foundation/native-build/src/identity.rs",
         "verification/test-harness/src/lib.rs",
     ] {
         assert!(

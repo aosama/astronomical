@@ -17,7 +17,7 @@ direct-mlx-lane-feature = "direct-mlx"
 
 [package.metadata.cargo-machete]
 # cargo-machete reports these build dependencies as unused, but build.rs uses them.
-ignored = ["cc", "native-build-orchestration", "sha2"]
+ignored = ["cc", "native-build", "sha2"]
 
 [lints]
 workspace = true
@@ -38,7 +38,7 @@ mlx-bridge = { workspace = true, optional = true }
 [build-dependencies]
 cc = "1.2"
 # Finds the patched MLX sources and the verified archive folder.
-native-build-orchestration = { path = "../../foundation/native-build-orchestration" }
+native-build = { path = "../../foundation/native-build" }
 # Verifies the pinned archives before anything is compiled from them.
 sha2.workspace = true
 

@@ -1,4 +1,4 @@
-use chat_template::ChatTemplate;
+use crate::ChatTemplate;
 use ipc_protocol::ChatPinnedPrefixBreakpoint;
 use serde_json::json;
 use tokenizers::Tokenizer;

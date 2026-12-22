@@ -25,7 +25,7 @@ lowercase-hex = { path = "../lowercase-hex" }
 rest-contract = { path = "../../contracts/rest-contract" }
 # The voice-name rule discovery lists speech voices by, shared with the
 # engines that load them; pure Rust with no further dependencies.
-speech-contract = { path = "../../contracts/speech-contract" }
+audio-contract = { path = "../../contracts/audio-contract" }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

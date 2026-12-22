@@ -8,8 +8,8 @@
 
 use std::path::{Path, PathBuf};
 
-use native_identity::probes::ToolchainOverrides;
-use native_identity::{
+use native_build::identity::probes::ToolchainOverrides;
+use native_build::identity::{
     FingerprintRequest, IdentityScope, NativeBuildProfile, native_build_identity,
 };
 

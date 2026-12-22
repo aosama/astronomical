@@ -6,9 +6,9 @@ use std::path::Path;
 #[cfg(target_os = "macos")]
 use std::process::Command;
 
-use native_identity::NativeBuildProfile;
+use native_build::identity::NativeBuildProfile;
 #[cfg(target_os = "macos")]
-use native_identity::digest_bytes;
+use native_build::identity::digest_bytes;
 
 #[cfg(target_os = "macos")]
 use super::command::run;

@@ -2,12 +2,12 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
+use audio_contract::{TranscriptionFailure, TranscriptionRequest};
 use safetensors::tensor::{Dtype, TensorView};
 use serial_test::file_serial;
 use speech::speech_engine::SpeechMemoryEngine as _;
 use speech::transcription_engine::TranscriptionEngine;
 use tempfile::TempDir;
-use transcription_contract::{TranscriptionFailure, TranscriptionRequest};
 
 use crate::configuration::{
     WHISPER_CONFIG_FILE_NAME, WHISPER_GENERATION_CONFIG_FILE_NAME, WHISPER_TOKENIZER_FILE_NAME,

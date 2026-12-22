@@ -5,7 +5,7 @@
 use std::path::Path;
 use std::process::Command;
 
-use speech_contract::wav_bytes_from_pcm16;
+use audio_contract::wav_bytes_from_pcm16;
 
 use super::SpeakError;
 

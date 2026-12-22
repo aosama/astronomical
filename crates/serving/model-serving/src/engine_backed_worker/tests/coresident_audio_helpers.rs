@@ -3,9 +3,9 @@
 
 use std::sync::atomic::Ordering;
 
+use audio_contract::SpeechFailure;
+use audio_contract::TranscriptionFailure;
 use ipc_protocol::{RequestId, SpeechCommand, WorkerCommand, WorkerEvent};
-use speech_contract::SpeechFailure;
-use transcription_contract::TranscriptionFailure;
 
 use super::coresident_audio_helpers_support::*;
 

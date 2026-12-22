@@ -19,7 +19,7 @@ workspace = true
 
 [features]
 default = []
-direct-mlx = ["speech/direct-mlx", "dep:runtime-integration", "dep:mlx-bridge", "dep:model-primitives", "model-primitives/direct-mlx", "dep:english-phonemes", "dep:config", "dep:tokenizers", "dep:serde_json", "dep:thiserror"]
+direct-mlx = ["speech/direct-mlx", "dep:runtime-integration", "dep:mlx-bridge", "dep:model-primitives", "model-primitives/direct-mlx", "dep:config", "dep:tokenizers", "dep:serde_json", "dep:thiserror"]
 
 # The Phonon speech family: a causal flow language model with a Mimi decoder, reading tokens.
 # One crate per family (issue #2473, Step 7); the speech shell beside it holds
@@ -30,12 +30,11 @@ direct-mlx = ["speech/direct-mlx", "dep:runtime-integration", "dep:mlx-bridge", 
 # family shares.
 speech = { path = "../speech" }
 # The speech request, failures and audio encoding every side shares.
-speech-contract = { path = "../../../contracts/speech-contract" }
+audio-contract = { path = "../../../contracts/audio-contract" }
 # The MLX memory telemetry each speech step reports.
 memory-policy = { path = "../../../foundation/memory-policy" }
 # The rest serve only the direct-MLX engines.
 config = { path = "../../../foundation/config", optional = true }
-english-phonemes = { path = "../english-phonemes", optional = true }
 model-primitives = { path = "../../../engine/model-primitives", optional = true }
 runtime-integration = { path = "../../../hardware/runtime-integration", features = ["mlx"], optional = true }
 mlx-bridge = { workspace = true, optional = true }

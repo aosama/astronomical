@@ -22,9 +22,9 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use audio_contract::SpeechFailure;
 use config::AstronomicalRuntimeInstance;
 use ipc_protocol::{DaemonRequest, SpeakGenerateRequest};
-use speech_contract::SpeechFailure;
 
 use crate::RequiredCapability;
 use crate::verbs::download_progress_line::prepare_model_with_stderr_progress;

@@ -37,7 +37,7 @@ pub(crate) const ADDITIONAL_MODEL_LOADING_PATHS: &[&str] = &[
     WORKSPACE_MANIFEST_PATH,
     "crates/tooling/quantization",
     "crates/tooling/vision-tower",
-    "crates/foundation/native-build-tool",
+    "crates/foundation/native-build",
     "third-party/pins",
     "third-party/patches",
     "third-party/native-dependency-manifest.cmake",

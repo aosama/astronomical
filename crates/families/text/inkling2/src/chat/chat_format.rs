@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use chat_template::ChatTemplate;
+use chat_protocol::ChatTemplate;
 use serde_json::Value;
 use tokenizers::Tokenizer;
 

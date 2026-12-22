@@ -21,25 +21,25 @@ workspace = true
 default = []
 # The test helpers the speech family crates' tests share.
 test-support = ["direct-mlx", "dep:tempfile"]
-direct-mlx = ["dep:runtime-integration", "dep:mlx-bridge", "dep:model-primitives", "model-primitives/direct-mlx", "dep:config", "dep:tokenizers", "dep:serde_json", "dep:thiserror"]
+direct-mlx = ["dep:runtime-integration", "dep:mlx-bridge", "dep:model-primitives", "model-primitives/direct-mlx", "dep:config", "dep:tokenizers", "dep:thiserror"]
 
 # The speech shell: the worker-facing seam every text-to-speech family
-# implements, and the layers, checkpoint and voice reading they share. Each
-# family is a crate of its own beside it (issue #2473, Step 7). One-way edge: nothing here may depend on
+# implements, the shared English number/phoneme front end, and the layers,
+# checkpoint and voice reading they share. Each family is a crate of its own
+# beside it (issue #2473, Step 7). One-way edge: nothing here may depend on
 # model-serving; `cargo xtask check-architecture` enforces it.
 [dependencies]
-# The speech request, failures and audio encoding every side shares.
-speech-contract = { path = "../../../contracts/speech-contract" }
-# The speech-to-text request, failures and WAV decoding every side shares.
-transcription-contract = { path = "../../../contracts/transcription-contract" }
+# The speech and transcription requests, failures, and WAV/PCM codecs every side shares.
+audio-contract = { path = "../../../contracts/audio-contract" }
 # The MLX memory telemetry each speech step reports.
 memory-policy = { path = "../../../foundation/memory-policy" }
+# Used by the Misaki English pronunciation lexicon even without direct-mlx.
+serde_json.workspace = true
 # The rest serve only the direct-MLX engines.
 config = { path = "../../../foundation/config", optional = true }
 model-primitives = { path = "../../../engine/model-primitives", optional = true }
 runtime-integration = { path = "../../../hardware/runtime-integration", features = ["mlx"], optional = true }
 mlx-bridge = { workspace = true, optional = true }
-serde_json = { workspace = true, optional = true }
 thiserror = { workspace = true, optional = true }
 tokenizers = { workspace = true, optional = true }
 # Only the shared test helpers use it, through `test-support`.

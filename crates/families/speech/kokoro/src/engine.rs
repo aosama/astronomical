@@ -5,9 +5,9 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use english_phonemes::{english_phoneme_chunks, prepare_english_lexicon};
+use audio_contract::{SpeechFailure, SpeechRequest};
 use runtime_integration::MlxRuntime;
-use speech_contract::{SpeechFailure, SpeechRequest};
+use speech::english_phonemes::{english_phoneme_chunks, prepare_english_lexicon};
 
 use super::artifact_files::{KOKORO_WEIGHTS_FILE_NAME, voice_file_path};
 use super::reference_trace::KokoroSpeechTrace;

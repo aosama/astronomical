@@ -21,14 +21,13 @@ test-lanes = []
 workspace = true
 
 [dependencies]
-native-identity = { path = "../crates/foundation/native-identity" }
+native-build = { path = "../crates/foundation/native-build" }
 test-harness = { path = "../verification/test-harness" }
 lowercase-hex = { path = "../crates/foundation/lowercase-hex" }
 # check-metal-kernels reads the kernels' signature blocks and rebuilds MLX's
 # wrapper with the crate the kernels' build scripts use, and compiles against
 # the patched MLX sources the native build provisions.
 metal-kernel-declarations = { path = "../crates/foundation/metal-kernel-declarations" }
-native-build-orchestration = { path = "../crates/foundation/native-build-orchestration" }
 # check-metal-kernels lexes Rust files to find C++ or Metal program text in
 # their string literals: proc-macro2 tokenizes a file (dropping comments,
 # keeping strings inside macro calls) and reports each literal's line with

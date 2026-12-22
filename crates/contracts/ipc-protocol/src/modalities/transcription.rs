@@ -1,7 +1,7 @@
 //! Typed speech-to-text (transcription) requests and worker-boundary checks.
 
+use audio_contract::{TranscriptionFailure, TranscriptionRequest};
 use serde::{Deserialize, Serialize};
-use transcription_contract::{TranscriptionFailure, TranscriptionRequest};
 
 use crate::{RequestId, WorkerCoresidentModel};
 
