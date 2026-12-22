@@ -21,10 +21,11 @@ use rest_contract::{
 
 use crate::{
     EmbeddingsExecutionError, EmbeddingsOutput,
-    application::{ApplicationState, allocate_chat_request_id},
+    application::ApplicationState,
     rest::request_rejections::{
-        generation_start_error_response, invalid_request_response,
-        request_identifier_exhausted_response, worker_unavailable_response,
+        allocate_request_identifier_or_reject, generation_start_error_response,
+        invalid_request_response, parse_json_request_or_reject,
+        resolve_discovered_model_when_worker_ready, worker_unavailable_response,
     },
 };
 
@@ -48,7 +49,7 @@ pub(crate) async fn create_embeddings(
             Ok(resolved_model_id) => resolved_model_id,
             Err(rejection_response) => return rejection_response,
         };
-    let request_identifier = match allocate_embeddings_request_identifier(&application_state) {
+    let request_identifier = match allocate_request_identifier_or_reject(&application_state) {
         Ok(request_identifier) => request_identifier,
         Err(rejection_response) => return rejection_response,
     };
@@ -86,13 +87,7 @@ pub(crate) async fn create_embeddings(
 fn parse_embeddings_request(
     request_body_bytes: &[u8],
 ) -> Result<OpenAiEmbeddingsRequest, Response> {
-    serde_json::from_slice::<OpenAiEmbeddingsRequest>(request_body_bytes).map_err(|json_error| {
-        invalid_request_response(
-            format!("request body is not valid JSON: {json_error}"),
-            None,
-            "invalid_json",
-        )
-    })
+    parse_json_request_or_reject(request_body_bytes)
 }
 
 /// Maps an embeddings contract rejection to its OpenAI-shaped HTTP 400
@@ -116,28 +111,8 @@ fn resolve_embeddings_target_model(
     application_state: &ApplicationState,
     requested_model: &str,
 ) -> Result<String, Response> {
-    let worker_health_snapshot = application_state
-        .generation_executor
-        .worker_health_snapshot();
-    if !worker_health_snapshot.status.is_ready() {
-        return Err(worker_unavailable_response());
-    }
-    let discovered_models = application_state.discovered_models_snapshot();
-    let known_model_ids = discovered_models
-        .iter()
-        .map(|discovered_model| discovered_model.model_id.as_str())
-        .collect::<Vec<_>>();
-    let resolved_model_id = config::resolve_model_id(requested_model, &known_model_ids);
-    let Some(discovered_model) = discovered_models
-        .iter()
-        .find(|discovered_model| discovered_model.model_id == resolved_model_id)
-    else {
-        return Err(invalid_request_response(
-            "model is not available to the local worker",
-            Some("model"),
-            "model_not_found",
-        ));
-    };
+    let discovered_model =
+        resolve_discovered_model_when_worker_ready(application_state, requested_model)?;
     if !matches!(
         &discovered_model.capabilities,
         ModelCapabilities::Embeddings(_)
@@ -148,21 +123,7 @@ fn resolve_embeddings_target_model(
             "model_capability_mismatch",
         ));
     }
-    Ok(resolved_model_id.to_owned())
-}
-
-/// Allocates the next local chat request identifier; the embeddings surface
-/// shares the chat identifier space.
-// The Err variant carries the fully built axum response; it is large but
-// constructed once and moved once, so boxing it would only add indirection.
-#[allow(clippy::result_large_err)]
-fn allocate_embeddings_request_identifier(
-    application_state: &ApplicationState,
-) -> Result<u64, Response> {
-    match allocate_chat_request_id(&application_state.next_chat_request_id) {
-        Some(request_identifier) => Ok(request_identifier),
-        None => Err(request_identifier_exhausted_response()),
-    }
+    Ok(discovered_model.model_id)
 }
 
 /// Translates the validated request parts into the IPC embeddings command,

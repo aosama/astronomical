@@ -11,11 +11,9 @@ use ipc_protocol::{WorkerEvent, WorkerRuntimeFeatureConfiguration, WorkerStartup
 use tokio::time::{Instant, timeout_at};
 
 use crate::{
-    CompletionAttributionLog, GenerationPerformanceLog, RuntimeModelPolicy, WorkerControlError,
-    WorkerHealthSnapshot, WorkerHealthStatus, WorkerProcess,
-    worker::event_handler::{handle_worker_event, is_health_publication_event},
-    worker::health::publish_health,
-    worker::loop_types::ActiveWorkerRequest,
+    RuntimeModelPolicy, WorkerControlError, WorkerHealthSnapshot, WorkerHealthStatus,
+    WorkerProcess, worker::event_handler::is_health_publication_event,
+    worker::health::publish_health, worker::loop_types::WorkerLoopState,
     worker::process::load_deadline::ModelLoadBudget,
 };
 
@@ -47,27 +45,17 @@ impl WorkerReplacement {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn execute(
         self,
-        trusted_worker_process: &mut WorkerProcess,
+        worker_loop_state: &mut WorkerLoopState<'_>,
         trusted_model_policy_catalog: &mut Arc<HashMap<String, RuntimeModelPolicy>>,
-        health_snapshot: &Arc<std::sync::RwLock<WorkerHealthSnapshot>>,
-        is_ready: &mut bool,
-        model_load_deadline: &mut Option<Instant>,
-        active_generation: &mut Option<ActiveWorkerRequest>,
-        performance_log: &mut GenerationPerformanceLog,
-        completion_log: &mut CompletionAttributionLog,
     ) -> Result<WorkerRuntimeFeatureConfiguration, WorkerControlError> {
         let replacement_started_at = Instant::now();
         tracing::info!(
             expected_configuration_generation = %self.expected_configuration_generation,
             "starting transactional worker replacement"
         );
-        let acquired_candidate = match self.acquire_candidate(replacement_started_at).await {
-            Ok(acquired_candidate) => acquired_candidate,
-            Err(contained_error) => return Err(contained_error),
-        };
+        let acquired_candidate = self.acquire_candidate(replacement_started_at).await?;
         let AcquiredCandidate {
             candidate_worker_process,
             candidate_acknowledgement,
@@ -76,16 +64,16 @@ impl WorkerReplacement {
         } = acquired_candidate;
 
         let trusted_close_started_at = Instant::now();
-        if let Err(trusted_close_error) = trusted_worker_process.close().await {
+        if let Err(trusted_close_error) = worker_loop_state.worker_process.close().await {
             let containment_arguments = TrustedCloseContainment {
-                trusted_worker_process,
+                trusted_worker_process: worker_loop_state.worker_process,
                 candidate_worker_process,
                 trusted_close_error,
                 acknowledgement_timeout,
                 replacement_started_at,
-                health_snapshot,
-                is_ready: &mut *is_ready,
-                model_load_deadline: &mut *model_load_deadline,
+                health_snapshot: worker_loop_state.health_snapshot,
+                is_ready: &mut *worker_loop_state.is_ready,
+                model_load_deadline: &mut *worker_loop_state.model_load_deadline,
             };
             return Err(contain_failed_trusted_close(containment_arguments).await);
         }
@@ -94,26 +82,19 @@ impl WorkerReplacement {
             "closed trusted worker before replacement commit"
         );
 
-        *trusted_worker_process = candidate_worker_process;
+        *worker_loop_state.worker_process = candidate_worker_process;
         *trusted_model_policy_catalog = candidate_model_policy_catalog;
-        *is_ready = false;
-        *model_load_deadline = None;
-        let publish_result = publish_candidate_acknowledgement(
-            candidate_acknowledgement.clone(),
-            health_snapshot,
-            is_ready,
-            model_load_deadline,
-            active_generation,
-            performance_log,
-            completion_log,
-        );
-        if let Err(publish_error) = publish_result {
+        *worker_loop_state.is_ready = false;
+        *worker_loop_state.model_load_deadline = None;
+        if let Err(publish_error) =
+            publish_candidate_acknowledgement(candidate_acknowledgement.clone(), worker_loop_state)
+        {
             let containment_arguments = FailedPublicationContainment {
-                trusted_worker_process,
+                trusted_worker_process: worker_loop_state.worker_process,
                 publish_error,
                 replacement_started_at,
-                health_snapshot,
-                is_ready: &mut *is_ready,
+                health_snapshot: worker_loop_state.health_snapshot,
+                is_ready: &mut *worker_loop_state.is_ready,
             };
             return Err(contain_failed_publication(containment_arguments).await);
         }
@@ -481,44 +462,15 @@ fn validate_candidate_model_binding(
 
 fn publish_candidate_acknowledgement(
     candidate_acknowledgement: CandidateAcknowledgement,
-    health_snapshot: &Arc<std::sync::RwLock<WorkerHealthSnapshot>>,
-    is_ready: &mut bool,
-    model_load_deadline: &mut Option<Instant>,
-    active_generation: &mut Option<ActiveWorkerRequest>,
-    performance_log: &mut GenerationPerformanceLog,
-    completion_log: &mut CompletionAttributionLog,
+    worker_loop_state: &mut WorkerLoopState<'_>,
 ) -> Result<(), WorkerControlError> {
-    handle_worker_event(
-        candidate_acknowledgement.readiness_event,
-        health_snapshot,
-        is_ready,
-        model_load_deadline,
-        active_generation,
-        performance_log,
-        completion_log,
-    )?;
-    handle_worker_event(
-        WorkerEvent::RuntimeFeatureConfigurationApplied {
-            worker_runtime_feature_configuration: candidate_acknowledgement
-                .runtime_feature_configuration,
-        },
-        health_snapshot,
-        is_ready,
-        model_load_deadline,
-        active_generation,
-        performance_log,
-        completion_log,
-    )?;
+    worker_loop_state.apply_worker_event(candidate_acknowledgement.readiness_event)?;
+    worker_loop_state.apply_worker_event(WorkerEvent::RuntimeFeatureConfigurationApplied {
+        worker_runtime_feature_configuration: candidate_acknowledgement
+            .runtime_feature_configuration,
+    })?;
     for deferred_process_event in candidate_acknowledgement.deferred_process_events {
-        handle_worker_event(
-            deferred_process_event,
-            health_snapshot,
-            is_ready,
-            model_load_deadline,
-            active_generation,
-            performance_log,
-            completion_log,
-        )?;
+        worker_loop_state.apply_worker_event(deferred_process_event)?;
     }
     Ok(())
 }

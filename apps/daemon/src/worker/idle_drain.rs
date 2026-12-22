@@ -2,9 +2,8 @@
 //!
 //! Before every select iteration the loop must apply a pending
 //! `astro_ssd_prompt_cache` clear while no generation is active; this module
-//! owns that pre-loop work so the loop itself stays inside the source-size
-//! budget. Dependencies stay explicit parameters,
-//! matching the process-loop style noted in `worker.rs`.
+//! owns that pre-loop work and forwards the grouped `WorkerLoopState` slice so
+//! the loop itself stays inside the source-size budget.
 
 use std::sync::Arc;
 
@@ -20,32 +19,9 @@ pub(super) async fn drain_pending_idle_work(
     active_generation_permits: &Arc<Semaphore>,
     generation_queue_permits: &Arc<Semaphore>,
 ) {
-    let WorkerLoopState {
-        worker_process,
-        health_snapshot,
-        active_request: active_generation,
-        is_ready,
-        model_load_deadline,
-        performance_log,
-        completion_log,
-        model_load_timeout: _,
-    } = worker_loop_state;
-    let worker_process = &mut **worker_process;
-    let health_snapshot = *health_snapshot;
-    let is_ready = &mut **is_ready;
-    let model_load_deadline = &mut **model_load_deadline;
-    let active_generation = &mut **active_generation;
-    let performance_log = &mut **performance_log;
-    let completion_log = &mut **completion_log;
     astro_ssd_prompt_cache_clear::apply_pending_astro_ssd_prompt_cache_clear_if_idle(
         pending_astro_ssd_prompt_cache_clear,
-        worker_process,
-        health_snapshot,
-        active_generation,
-        is_ready,
-        model_load_deadline,
-        performance_log,
-        completion_log,
+        worker_loop_state,
         active_generation_permits,
         generation_queue_permits,
     )

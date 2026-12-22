@@ -24,11 +24,15 @@ use rest_contract::{
     OpenAiImageGenerationValidationError,
 };
 
-use crate::rest::openai::chat_generation_admission::worker_unavailable_response;
+use crate::rest::request_rejections::{
+    allocate_request_identifier_or_reject, generation_start_error_response_with_transport_limit,
+    invalid_request_response, parse_json_request_or_reject, request_too_large_response,
+    resolve_discovered_model_when_worker_ready, worker_unavailable_response,
+};
 use crate::serving::request_seed::generated_seed;
 use crate::{
     GenerationStartError, ImageGenerationExecutionError, ImageGenerationOutput,
-    application::{ApplicationState, allocate_chat_request_id},
+    application::ApplicationState,
 };
 
 pub(crate) async fn create_image_generation(
@@ -52,7 +56,7 @@ pub(crate) async fn create_image_generation(
         Ok(target_model) => target_model,
         Err(rejection_response) => return rejection_response,
     };
-    let request_id = match allocate_image_request_identifier(&application_state) {
+    let request_id = match allocate_request_identifier_or_reject(&application_state) {
         Ok(request_id) => request_id,
         Err(rejection_response) => return rejection_response,
     };
@@ -98,15 +102,7 @@ pub(crate) async fn create_image_generation(
 fn parse_image_generation_request(
     request_body_bytes: &[u8],
 ) -> Result<OpenAiImageGenerationRequest, Response> {
-    serde_json::from_slice::<OpenAiImageGenerationRequest>(request_body_bytes).map_err(
-        |json_error| {
-            invalid_request_response(
-                format!("request body is not valid JSON: {json_error}"),
-                None,
-                "invalid_json",
-            )
-        },
-    )
+    parse_json_request_or_reject(request_body_bytes)
 }
 
 /// One discovered image model a request resolved to, carrying the resolved
@@ -127,28 +123,8 @@ fn resolve_image_target_model(
     application_state: &ApplicationState,
     request_parts: &OpenAiImageGenerationRequestParts,
 ) -> Result<ImageGenerationTargetModel, Response> {
-    let worker_health_snapshot = application_state
-        .generation_executor
-        .worker_health_snapshot();
-    if !worker_health_snapshot.status.is_ready() {
-        return Err(worker_unavailable_response());
-    }
-    let discovered_models = application_state.discovered_models_snapshot();
-    let known_model_ids = discovered_models
-        .iter()
-        .map(|discovered_model| discovered_model.model_id.as_str())
-        .collect::<Vec<_>>();
-    let resolved_model_id = config::resolve_model_id(&request_parts.model, &known_model_ids);
-    let Some(discovered_model) = discovered_models
-        .iter()
-        .find(|discovered_model| discovered_model.model_id == resolved_model_id)
-    else {
-        return Err(invalid_request_response(
-            "model is not available to the local worker",
-            Some("model"),
-            "model_not_found",
-        ));
-    };
+    let discovered_model =
+        resolve_discovered_model_when_worker_ready(application_state, &request_parts.model)?;
     let ModelCapabilities::ImageGeneration(image_capabilities) = &discovered_model.capabilities
     else {
         return Err(invalid_request_response(
@@ -168,12 +144,12 @@ fn resolve_image_target_model(
     // admission so a doomed request never wins the active-generation permit or triggers a
     // model swap that the post-swap capability check would immediately undo.
     if let Some((parameter_name, violation_message)) = image_capabilities.image_dimension_violation(
-        resolved_model_id,
+        &discovered_model.model_id,
         request_parts.width,
         request_parts.height,
     ) {
         tracing::debug!(
-            model = %resolved_model_id,
+            model = %discovered_model.model_id,
             parameter = parameter_name,
             reason = %violation_message,
             "rejected an image request outside the model capability envelope"
@@ -184,25 +160,12 @@ fn resolve_image_target_model(
             "invalid_request",
         ));
     }
+    let image_capabilities = *image_capabilities;
     Ok(ImageGenerationTargetModel {
-        resolved_model_id: resolved_model_id.to_owned(),
-        image_capabilities: *image_capabilities,
-        model_revision: discovered_model.revision.clone(),
+        resolved_model_id: discovered_model.model_id,
+        image_capabilities,
+        model_revision: discovered_model.revision,
     })
-}
-
-/// Allocates the next local chat request identifier; the image surface shares
-/// the chat identifier space.
-// The Err variant carries the fully built axum response; it is large but
-// constructed once and moved once, so boxing it would only add indirection.
-#[allow(clippy::result_large_err)]
-fn allocate_image_request_identifier(
-    application_state: &ApplicationState,
-) -> Result<u64, Response> {
-    match allocate_chat_request_id(&application_state.next_chat_request_id) {
-        Some(request_id) => Ok(request_id),
-        None => Err(request_identifier_exhausted_response()),
-    }
 }
 
 /// Translates the validated request parts into the IPC image generation
@@ -305,27 +268,13 @@ fn image_validation_parameter(error: &OpenAiImageGenerationValidationError) -> &
     }
 }
 
+const IMAGE_TRANSPORT_LIMIT_MESSAGE: &str =
+    "the image request exceeds the local worker transport limit";
+
 fn generation_start_error_response(start_error: GenerationStartError) -> Response {
-    match start_error {
-        GenerationStartError::CapacityUnavailable => (
-            StatusCode::TOO_MANY_REQUESTS,
-            Json(OpenAiErrorResponse::capacity_unavailable(
-                "the generation queue is full",
-            )),
-        )
-            .into_response(),
-        GenerationStartError::ModelLoadFailed {
-            model_load_failure_reason,
-        } => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(crate::rest::request_rejections::model_load_failed_body(
-                model_load_failure_reason,
-            )),
-        )
-            .into_response(),
-        GenerationStartError::RequestTooLarge { .. } => request_too_large_response(),
-        GenerationStartError::WorkerUnavailable => worker_unavailable_response(),
-    }
+    generation_start_error_response_with_transport_limit(start_error, |_, _| {
+        request_too_large_response(IMAGE_TRANSPORT_LIMIT_MESSAGE)
+    })
 }
 
 fn image_execution_error_response(
@@ -395,51 +344,14 @@ fn image_worker_failure_response() -> Response {
 
 fn transport_validation_error_response(transport_error: ProtocolError) -> Response {
     match transport_error {
-        ProtocolError::OutgoingMessageTooLarge { .. } => request_too_large_response(),
+        ProtocolError::OutgoingMessageTooLarge { .. } => {
+            request_too_large_response(IMAGE_TRANSPORT_LIMIT_MESSAGE)
+        }
         serialization_error => {
             tracing::error!(error = %serialization_error, "could not validate image IPC transport");
             worker_unavailable_response()
         }
     }
-}
-
-fn request_too_large_response() -> Response {
-    (
-        StatusCode::PAYLOAD_TOO_LARGE,
-        Json(OpenAiErrorResponse::invalid_request(
-            "the image request exceeds the local worker transport limit",
-            None,
-            Some("request_too_large"),
-        )),
-    )
-        .into_response()
-}
-
-fn invalid_request_response(
-    message: impl Into<String>,
-    parameter: Option<&str>,
-    code: &str,
-) -> Response {
-    (
-        StatusCode::BAD_REQUEST,
-        Json(OpenAiErrorResponse::invalid_request(
-            message,
-            parameter,
-            Some(code),
-        )),
-    )
-        .into_response()
-}
-
-fn request_identifier_exhausted_response() -> Response {
-    (
-        StatusCode::SERVICE_UNAVAILABLE,
-        Json(OpenAiErrorResponse::service_unavailable(
-            "the local request identifier space is exhausted",
-            Some("request_id_exhausted"),
-        )),
-    )
-        .into_response()
 }
 #[cfg(test)]
 #[path = "image_generation_endpoint_tests.rs"]

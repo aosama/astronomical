@@ -7,7 +7,9 @@
 //! allowed answer. Fields this endpoint does not know are ignored, as those
 //! clients expect.
 
-use crate::rest::worker_replacement_wait::lock_configuration_transition_for_generation;
+use crate::rest::worker_replacement_wait::{
+    await_admitted_start, lock_configuration_transition_for_generation,
+};
 use axum::{
     Json,
     extract::State,
@@ -17,11 +19,11 @@ use decision_contract::{DecisionFailure, OrderedJsonValue, system_one_response};
 
 use crate::DecisionsOutput;
 use crate::{
-    DecisionsExecutionError, GenerationStartError,
-    application::{ApplicationState, allocate_chat_request_id},
+    DecisionsExecutionError,
+    application::ApplicationState,
     rest::request_rejections::{
-        generation_start_error_response, invalid_request_response,
-        request_identifier_exhausted_response, worker_unavailable_response,
+        allocate_request_identifier_or_reject, generation_start_error_response,
+        invalid_request_response, parse_json_request_or_reject, worker_unavailable_response,
     },
     serving::decisions_service::{
         DecisionsModelResolutionError, build_decisions_command, resolve_decisions_model,
@@ -45,47 +47,22 @@ pub(crate) async fn create_decisions(
     };
     let configuration_transition_guard =
         lock_configuration_transition_for_generation(&application_state).await;
-    let worker_health_snapshot = application_state
+    let (decisions_command, resolved_model_id, request_identifier) =
+        match prepared_decisions_command(&application_state, system_one_request) {
+            Ok(prepared_command) => prepared_command,
+            Err(rejection_response) => return rejection_response,
+        };
+    let (admission_sender, admission_receiver) = tokio::sync::oneshot::channel();
+    let decisions_start_future = application_state
         .generation_executor
-        .worker_health_snapshot();
-    if !worker_health_snapshot.status.is_ready() {
-        return worker_unavailable_response();
-    }
-    let resolved_model_id = match resolve_decisions_model(
-        &application_state.discovered_models_snapshot(),
-        worker_health_snapshot.ready_model_id.as_deref(),
-        system_one_request.requested_model.as_deref(),
-    ) {
-        Ok(resolved_model_id) => resolved_model_id,
-        Err(resolution_error) => return model_resolution_rejection_response(&resolution_error),
-    };
-    let Some(request_identifier) =
-        allocate_chat_request_id(&application_state.next_chat_request_id)
-    else {
-        return request_identifier_exhausted_response();
-    };
-    let decisions_command = match build_decisions_command(
-        request_identifier,
-        &resolved_model_id,
-        system_one_request.state,
-        system_one_request.questions,
-    ) {
-        Ok(decisions_command) => decisions_command,
-        Err(question_error) => {
-            return invalid_request_response(
-                question_error.to_string(),
-                Some("questions"),
-                "invalid_questions",
-            );
-        }
-    };
-    let decisions_start_result = start_decisions_after_admission(
-        &application_state,
-        decisions_command,
+        .start_decisions_generation_with_admission_signal(decisions_command, admission_sender);
+    let mut decisions_result_receiver = match await_admitted_start(
         configuration_transition_guard,
+        admission_receiver,
+        decisions_start_future,
     )
-    .await;
-    let mut decisions_result_receiver = match decisions_start_result {
+    .await
+    {
         Ok(decisions_result_receiver) => decisions_result_receiver,
         Err(start_error) => return generation_start_error_response(start_error),
     };
@@ -96,35 +73,38 @@ pub(crate) async fn create_decisions(
     )
 }
 
-/// Starts the decisions request and releases the configuration lock as soon
-/// as the request owns its place in the queue, or as soon as its start fails.
-async fn start_decisions_after_admission(
+#[allow(clippy::result_large_err)]
+fn prepared_decisions_command(
     application_state: &ApplicationState,
-    decisions_command: ipc_protocol::DecisionsCommand,
-    configuration_transition_guard: tokio::sync::MutexGuard<'_, ()>,
-) -> Result<
-    tokio::sync::mpsc::Receiver<Result<DecisionsOutput, DecisionsExecutionError>>,
-    GenerationStartError,
-> {
-    let (admission_sender, mut admission_receiver) = tokio::sync::oneshot::channel();
-    let mut decisions_start_future = application_state
+    system_one_request: SystemOneRequest,
+) -> Result<(ipc_protocol::DecisionsCommand, String, u64), Response> {
+    let worker_health_snapshot = application_state
         .generation_executor
-        .start_decisions_generation_with_admission_signal(decisions_command, admission_sender);
-    // The configuration lock is held only until the request owns its place
-    // in the queue, so a reload cannot slip between resolution and admission.
-    tokio::select! {
-        admission_result = &mut admission_receiver => {
-            drop(configuration_transition_guard);
-            match admission_result {
-                Ok(()) => decisions_start_future.await,
-                Err(_) => Err(GenerationStartError::WorkerUnavailable),
-            }
-        }
-        decisions_start_result = &mut decisions_start_future => {
-            drop(configuration_transition_guard);
-            decisions_start_result
-        }
+        .worker_health_snapshot();
+    if !worker_health_snapshot.status.is_ready() {
+        return Err(worker_unavailable_response());
     }
+    let resolved_model_id = resolve_decisions_model(
+        &application_state.discovered_models_snapshot(),
+        worker_health_snapshot.ready_model_id.as_deref(),
+        system_one_request.requested_model.as_deref(),
+    )
+    .map_err(|resolution_error| model_resolution_rejection_response(&resolution_error))?;
+    let request_identifier = allocate_request_identifier_or_reject(application_state)?;
+    let decisions_command = build_decisions_command(
+        request_identifier,
+        &resolved_model_id,
+        system_one_request.state,
+        system_one_request.questions,
+    )
+    .map_err(|question_error| {
+        invalid_request_response(
+            question_error.to_string(),
+            Some("questions"),
+            "invalid_questions",
+        )
+    })?;
+    Ok((decisions_command, resolved_model_id, request_identifier))
 }
 
 /// Maps the worker's one reply to the HTTP answer: the System One response,
@@ -162,16 +142,7 @@ fn decisions_reply_response(
 // constructed once and moved once, so boxing it would only add indirection.
 #[allow(clippy::result_large_err)]
 fn parse_system_one_request(request_body_bytes: &[u8]) -> Result<SystemOneRequest, Response> {
-    let request_body: OrderedJsonValue = match serde_json::from_slice(request_body_bytes) {
-        Ok(request_body) => request_body,
-        Err(json_error) => {
-            return Err(invalid_request_response(
-                format!("request body is not valid JSON: {json_error}"),
-                None,
-                "invalid_json",
-            ));
-        }
-    };
+    let request_body: OrderedJsonValue = parse_json_request_or_reject(request_body_bytes)?;
     if request_body.as_object().is_none() {
         return Err(invalid_request_response(
             "request body must be a JSON object",

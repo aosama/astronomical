@@ -24,9 +24,9 @@ use tokio::time::Instant;
 
 use crate::worker::command_arms::reject_unavailable_worker;
 use crate::worker::coresident_audio_admission::CoresidentAudioModality;
+use crate::worker::event_reaction::cancel_active_request;
 use crate::worker::health::{clear_active_request_progress, publish_activity};
 use crate::worker::loop_types::{ActiveWorkerRequest, WorkerLoopRuntime};
-use crate::worker::process::containment::{cancel_active_generation, contain_worker_failure};
 use crate::worker::request_admission::{
     RequestAdmissionContext, RequestAdmissionOutcome, SINGLE_SHOT_EXECUTION_TIMEOUT,
     classify_dispatch_result, make_requested_model_resident,
@@ -157,14 +157,9 @@ pub(in crate::worker) async fn admit_request_kind_command<Kind: RequestKind>(
         }
         RequestAdmissionOutcome::WorkerFailed(control_error) => {
             let _send_outcome = start_sender.send(Err(GenerationStartError::WorkerUnavailable));
-            contain_worker_failure(
-                &mut runtime.worker_process,
-                &runtime.health_snapshot,
-                &mut runtime.active_generation,
-                control_error,
-            )
-            .await;
-            runtime.is_ready = false;
+            runtime
+                .contain_failure_and_mark_unready(control_error)
+                .await;
         }
     }
 }
@@ -333,15 +328,7 @@ async fn start_admitted_request<Kind: RequestKind>(
     clear_active_request_progress(&runtime.health_snapshot);
     publish_activity(&runtime.health_snapshot, Kind::STARTED_ACTIVITY);
     if start_sender.send(Ok(())).is_err() {
-        cancel_active_generation(
-            &mut runtime.worker_process,
-            &runtime.health_snapshot,
-            &mut runtime.active_generation,
-            runtime.cancellation_acknowledgement_timeout,
-            runtime.model_load_timeout,
-            &mut runtime.is_ready,
-        )
-        .await;
+        cancel_active_request(runtime).await;
         if let Some(modality) = Kind::CORESIDENT_MODALITY {
             runtime
                 .coresident_audio_tracker

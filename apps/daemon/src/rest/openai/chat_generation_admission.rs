@@ -18,10 +18,17 @@ use config::ModelCapabilities;
 use rest_contract::OpenAiErrorResponse;
 use tokio::sync::{MutexGuard as AsyncMutexGuard, mpsc};
 
-use crate::application;
 use crate::application::ApplicationState;
 use crate::config::request_generation_defaults::{
     RequestGenerationSettingsPresence, apply_generation_defaults,
+};
+pub(crate) use crate::rest::request_rejections::{
+    allocate_request_identifier_or_reject as allocate_chat_request_identifier,
+    worker_unavailable_response,
+};
+use crate::rest::request_rejections::{
+    generation_start_error_response_with_transport_limit, invalid_request_response,
+    request_too_large_response,
 };
 use crate::serving::skill_declaration::{SkillNoteReader, declare_astronomical_skill};
 use crate::{ChatGenerationStreamEvent, GenerationStartError};
@@ -48,8 +55,9 @@ pub(crate) fn resolve_chat_target_model(
         requested_model,
         worker_health_snapshot.ready_model_id.as_deref(),
     ) else {
-        return Err(model_rejection_response(
-            "model is not loaded by the local worker".to_owned(),
+        return Err(invalid_request_response(
+            "model is not loaded by the local worker",
+            Some("model"),
             "model_not_found",
         ));
     };
@@ -61,45 +69,13 @@ pub(crate) fn resolve_chat_target_model(
             !matches!(discovered_model.capabilities, ModelCapabilities::Chat(_))
         })
     {
-        return Err(model_rejection_response(
+        return Err(invalid_request_response(
             format!("the requested model does not support {surface_name} generation"),
+            Some("model"),
             "model_capability_mismatch",
         ));
     }
     Ok(resolved_model_id)
-}
-
-fn model_rejection_response(message: String, code: &'static str) -> Response {
-    (
-        StatusCode::BAD_REQUEST,
-        Json(OpenAiErrorResponse::invalid_request(
-            message,
-            Some("model"),
-            Some(code),
-        )),
-    )
-        .into_response()
-}
-
-/// Allocates the next local request identifier; every chat-generation
-/// surface shares one identifier space.
-// The Err variant carries the fully built axum response; it is large but
-// constructed once and moved once, so boxing it would only add indirection.
-#[allow(clippy::result_large_err)]
-pub(crate) fn allocate_chat_request_identifier(
-    application_state: &ApplicationState,
-) -> Result<u64, Response> {
-    match application::allocate_chat_request_id(&application_state.next_chat_request_id) {
-        Some(request_id) => Ok(request_id),
-        None => Err((
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(OpenAiErrorResponse::service_unavailable(
-                "the local request identifier space is exhausted",
-                Some("request_id_exhausted"),
-            )),
-        )
-            .into_response()),
-    }
 }
 
 /// Which generation settings the request supplied, so the configured
@@ -163,6 +139,46 @@ pub(crate) async fn start_chat_generation_after_admission(
     .await
 }
 
+pub(crate) enum AdmittedChatGeneration {
+    Started {
+        stream_event_receiver: mpsc::Receiver<ChatGenerationStreamEvent>,
+        created_at_unix_seconds: u64,
+    },
+    Rejected(Response),
+}
+
+/// Admits a chat generation command to the worker queue and stamps its
+/// creation Unix timestamp, mapping any start or clock error to an HTTP response.
+pub(crate) async fn admit_and_timestamp_chat_generation(
+    application_state: &ApplicationState,
+    chat_generation_command: ipc_protocol::ChatGenerationCommand,
+    configuration_transition_guard: AsyncMutexGuard<'_, ()>,
+    timestamp_failure_message: &'static str,
+    timestamp_failure_code: &'static str,
+) -> AdmittedChatGeneration {
+    let stream_event_receiver = match start_chat_generation_after_admission(
+        application_state,
+        chat_generation_command,
+        configuration_transition_guard,
+    )
+    .await
+    {
+        Ok(stream_event_receiver) => stream_event_receiver,
+        Err(start_error) => {
+            return AdmittedChatGeneration::Rejected(generation_start_rejection_response(
+                start_error,
+            ));
+        }
+    };
+    match generation_timestamp(timestamp_failure_message, timestamp_failure_code) {
+        Ok(created_at_unix_seconds) => AdmittedChatGeneration::Started {
+            stream_event_receiver,
+            created_at_unix_seconds,
+        },
+        Err(rejection_response) => AdmittedChatGeneration::Rejected(rejection_response),
+    }
+}
+
 /// Reads the wall clock for the reply's timestamp, rejecting with
 /// `failure_message` and `failure_code` when the local clock predates the
 /// Unix epoch.
@@ -193,50 +209,14 @@ pub(crate) fn generation_timestamp(
 pub(crate) fn generation_start_rejection_response(
     generation_start_error: GenerationStartError,
 ) -> Response {
-    match generation_start_error {
-        GenerationStartError::CapacityUnavailable => (
-            StatusCode::TOO_MANY_REQUESTS,
-            Json(OpenAiErrorResponse::capacity_unavailable(
-                "the generation queue is full",
-            )),
-        )
-            .into_response(),
-        GenerationStartError::ModelLoadFailed {
-            model_load_failure_reason,
-        } => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(crate::rest::request_rejections::model_load_failed_body(
-                model_load_failure_reason,
-            )),
-        )
-            .into_response(),
-        GenerationStartError::RequestTooLarge {
-            actual_ipc_message_bytes,
-            maximum_ipc_message_bytes,
-        } => (
-            StatusCode::PAYLOAD_TOO_LARGE,
-            Json(OpenAiErrorResponse::invalid_request(
-                format!(
-                    "the request expands to {actual_ipc_message_bytes} bytes for local processing, exceeding the {maximum_ipc_message_bytes}-byte limit; reduce image sizes or conversation history"
-                ),
-                None,
-                Some("request_too_large"),
-            )),
-        )
-            .into_response(),
-        GenerationStartError::WorkerUnavailable => worker_unavailable_response(),
-    }
-}
-
-pub(crate) fn worker_unavailable_response() -> Response {
-    (
-        StatusCode::SERVICE_UNAVAILABLE,
-        Json(OpenAiErrorResponse::service_unavailable(
-            "the local worker is unavailable",
-            Some("worker_unavailable"),
-        )),
+    generation_start_error_response_with_transport_limit(
+        generation_start_error,
+        |actual_ipc_message_bytes, maximum_ipc_message_bytes| {
+            request_too_large_response(format!(
+                "the request expands to {actual_ipc_message_bytes} bytes for local processing, exceeding the {maximum_ipc_message_bytes}-byte limit; reduce image sizes or conversation history"
+            ))
+        },
     )
-        .into_response()
 }
 
 #[cfg(test)]

@@ -25,10 +25,12 @@ use crate::{
 
 use crate::application::ApplicationState;
 use crate::rest::openai::chat_generation_admission::{
-    allocate_chat_request_identifier, apply_configured_generation_settings,
-    generation_start_rejection_response, generation_timestamp,
-    request_generation_settings_presence, resolve_chat_target_model,
-    start_chat_generation_after_admission,
+    AdmittedChatGeneration, admit_and_timestamp_chat_generation, allocate_chat_request_identifier,
+    apply_configured_generation_settings, request_generation_settings_presence,
+    resolve_chat_target_model,
+};
+use crate::rest::request_rejections::{
+    invalid_request_response, portable_budget_or_invalid_request_response,
 };
 
 pub(crate) async fn create_chat_completion(
@@ -175,25 +177,22 @@ async fn start_chat_generation_and_respond(
         reply_plan,
     } = prepared_generation;
     let model_id = chat_generation_command.model.clone();
-    let generation_start_result = start_chat_generation_after_admission(
-        application_state,
-        chat_generation_command,
-        configuration_transition_guard,
-    )
-    .await;
-    let chat_stream_event_receiver = match generation_start_result {
-        Ok(chat_stream_event_receiver) => chat_stream_event_receiver,
-        Err(generation_start_error) => {
-            return generation_start_rejection_response(generation_start_error);
-        }
-    };
-    let created_at_unix_seconds = match generation_timestamp(
-        "the local server could not timestamp the chat stream",
-        "chat_stream_timestamp_failed",
-    ) {
-        Ok(created_at_unix_seconds) => created_at_unix_seconds,
-        Err(rejection_response) => return rejection_response,
-    };
+    let (chat_stream_event_receiver, created_at_unix_seconds) =
+        match admit_and_timestamp_chat_generation(
+            application_state,
+            chat_generation_command,
+            configuration_transition_guard,
+            "the local server could not timestamp the chat stream",
+            "chat_stream_timestamp_failed",
+        )
+        .await
+        {
+            AdmittedChatGeneration::Started {
+                stream_event_receiver,
+                created_at_unix_seconds,
+            } => (stream_event_receiver, created_at_unix_seconds),
+            AdmittedChatGeneration::Rejected(rejection_response) => return rejection_response,
+        };
     respond_with_chat_completion(
         application_state.completion_id_namespace.as_ref(),
         request_id,
@@ -276,15 +275,11 @@ fn parse_chat_completion_json(
                 request_body_sha256 = %request_diagnostic_snapshot.request_body_sha256,
                 "rejected malformed REST chat completion JSON"
             );
-            Err((
-                StatusCode::BAD_REQUEST,
-                Json(OpenAiErrorResponse::invalid_request(
-                    format!("request body is not valid JSON: {json_error}"),
-                    None,
-                    Some("invalid_json"),
-                )),
-            )
-                .into_response())
+            Err(invalid_request_response(
+                format!("request body is not valid JSON: {json_error}"),
+                None,
+                "invalid_json",
+            ))
         }
     }
 }
@@ -351,15 +346,11 @@ fn translate_openai_chat_request(
                 message_role_sequence_preview = ?request_info_diagnostic_snapshot.message_role_sequence_preview,
                 "rejected REST chat completion during IPC translation"
             );
-            Err((
-                StatusCode::BAD_REQUEST,
-                Json(OpenAiErrorResponse::invalid_request(
-                    translation_error.to_string(),
-                    None,
-                    Some("invalid_request"),
-                )),
-            )
-                .into_response())
+            Err(invalid_request_response(
+                translation_error.to_string(),
+                None,
+                "invalid_request",
+            ))
         }
     }
 }
@@ -466,20 +457,8 @@ fn create_streaming_response(
 fn chat_validation_rejection_response(
     validation_error: OpenAiChatCompletionValidationError,
 ) -> Response {
-    let (status, error_code) = if validation_error.is_request_too_large() {
-        (StatusCode::PAYLOAD_TOO_LARGE, "request_too_large")
-    } else {
-        (StatusCode::BAD_REQUEST, "invalid_request")
-    };
-    (
-        status,
-        Json(OpenAiErrorResponse::invalid_request(
-            validation_error.to_string(),
-            None,
-            Some(error_code),
-        )),
-    )
-        .into_response()
+    let is_request_too_large = validation_error.is_request_too_large();
+    portable_budget_or_invalid_request_response(validation_error.to_string(), is_request_too_large)
 }
 
 #[cfg(test)]

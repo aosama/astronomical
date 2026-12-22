@@ -34,9 +34,7 @@ use crate::worker::image_request::{ImageAdmission, handle_generate_image_command
 use crate::worker::loop_types::{ActiveWorkerRequest, WorkerLoopCommand, WorkerLoopRuntime};
 use crate::worker::memory::limit_update_command::apply_mlx_memory_limit_update;
 use crate::worker::model_unload_request::handle_model_unload_command;
-use crate::worker::process::containment::{
-    close_worker_if_running, contain_worker_failure, shutdown_worker,
-};
+use crate::worker::process::containment::{close_worker_if_running, shutdown_worker};
 use crate::worker::process::failure_relaunch::relaunch_contained_worker;
 use crate::worker::process::replacement::WorkerReplacement;
 use crate::worker::request_kind_command_arms::admit_request_kind_generation_command;
@@ -357,14 +355,9 @@ async fn admit_chat_generation_command(
     )
     .await
     {
-        contain_worker_failure(
-            &mut runtime.worker_process,
-            &runtime.health_snapshot,
-            &mut runtime.active_generation,
-            control_error,
-        )
-        .await;
-        runtime.is_ready = false;
+        runtime
+            .contain_failure_and_mark_unready(control_error)
+            .await;
     }
 }
 
@@ -408,14 +401,9 @@ async fn admit_image_generation_command(
     )
     .await
     {
-        contain_worker_failure(
-            &mut runtime.worker_process,
-            &runtime.health_snapshot,
-            &mut runtime.active_generation,
-            control_error,
-        )
-        .await;
-        runtime.is_ready = false;
+        runtime
+            .contain_failure_and_mark_unready(control_error)
+            .await;
     }
 }
 
@@ -477,24 +465,18 @@ async fn execute_worker_replacement(
         let _send_outcome = restart_sender.send(Err(control_error));
         return;
     }
-    let replacement_result = WorkerReplacement::new(
-        worker_executable_path,
-        replacement_model_policy_catalog,
-        worker_startup_configuration,
-        expected_configuration_generation,
-        runtime.model_load_timeout,
-    )
-    .execute(
-        &mut runtime.worker_process,
-        &mut runtime.model_policy_catalog,
-        &runtime.health_snapshot,
-        &mut runtime.is_ready,
-        &mut runtime.model_load_deadline,
-        &mut runtime.active_generation,
-        &mut runtime.performance_log,
-        &mut runtime.completion_log,
-    )
-    .await;
+    let replacement_result = {
+        let mut worker_loop_state = crate::worker::loop_types::worker_loop_state!(runtime);
+        WorkerReplacement::new(
+            worker_executable_path,
+            replacement_model_policy_catalog,
+            worker_startup_configuration,
+            expected_configuration_generation,
+            runtime.model_load_timeout,
+        )
+        .execute(&mut worker_loop_state, &mut runtime.model_policy_catalog)
+        .await
+    };
     // A replacement can come back with a model loaded; restarting the idle
     // clock keeps the next idle check from unloading it straight away.
     runtime
@@ -547,17 +529,12 @@ async fn clear_astro_ssd_prompt_cache(
     else {
         return;
     };
+    let mut worker_loop_state = crate::worker::loop_types::worker_loop_state!(runtime);
     handle_astro_ssd_prompt_cache_clear_command(
         model_id,
         clear_sender,
         &mut runtime.pending_astro_ssd_prompt_cache_clear,
-        &mut runtime.worker_process,
-        &runtime.health_snapshot,
-        &mut runtime.active_generation,
-        &mut runtime.is_ready,
-        &mut runtime.model_load_deadline,
-        &mut runtime.performance_log,
-        &mut runtime.completion_log,
+        &mut worker_loop_state,
         &runtime.active_generation_permits,
         &runtime.generation_queue_permits,
     )
