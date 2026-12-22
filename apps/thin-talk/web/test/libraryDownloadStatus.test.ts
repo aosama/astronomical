@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { IDLE_DOWNLOAD_STATUS, parseLibraryDownloadStatus, refusalCodeFromErrorDocument } from "../src/LibraryDownloadStatus";
+import { IDLE_DOWNLOAD_STATUS, parseLibraryDownloadStatus, refusalCodeFromErrorDocument } from "../src/daemon/LibraryDownloadStatus";
 
 test("should_read_a_running_download", () => {
   const downloadText = JSON.stringify({ state: "downloading", huggingface_id: "example-org/model", bytes_completed: 40, bytes_total: 100, error_code: null });

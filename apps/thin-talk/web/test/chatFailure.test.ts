@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ChatFailure } from "../src/ChatFailure";
-import { ChatFailureClassifier } from "../src/ChatFailureClassifier";
-import { ChatFailureKind } from "../src/ChatFailureKind";
+import { ChatFailure } from "../src/chat/ChatFailure";
+import { ChatFailureClassifier } from "../src/chat/ChatFailureClassifier";
+import { ChatFailureKind } from "../src/chat/ChatFailureKind";
 
 const ENGINE_FATAL_SENTENCE =
   "the local worker stopped after a fatal model execution error: model execution failed inside the local worker; inspect the worker log for the request-specific native error";

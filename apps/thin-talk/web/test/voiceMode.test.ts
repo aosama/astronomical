@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ModelDownloadPhase } from "../src/astro/ModelDownload";
 import type { ModelDownloadProgress } from "../src/astro/ModelDownload";
-import { assembleSystemInstructions } from "../src/ConversationTuning";
-import type { DictationStartResult, VoiceSessionEvent } from "../src/SessionBridge";
+import { assembleSystemInstructions } from "../src/chat/ConversationTuning";
+import type { DictationStartResult, VoiceSessionEvent } from "../src/bridge/SessionBridge";
 import type {
   SpeechAudioBuffer,
   SpeechAudioContext,

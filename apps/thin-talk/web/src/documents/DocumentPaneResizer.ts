@@ -1,4 +1,4 @@
-import { SessionPreferences } from "../SessionPreferences";
+import { SessionPreferences } from "../chat/SessionPreferences";
 import { PaneResizer } from "../ui/PaneResizer";
 
 const DOCUMENT_PANE_WIDTH_VARIABLE = "--document-pane-width";

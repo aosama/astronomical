@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { TurnSegment, TurnSegmentKind } from "../src/TurnSegment";
+import { TurnSegment, TurnSegmentKind } from "../src/transcript/TurnSegment";
 
 // Positive: every kind survives its plain form.
 test("should_round_trip_each_kind_through_its_plain_form", () => {

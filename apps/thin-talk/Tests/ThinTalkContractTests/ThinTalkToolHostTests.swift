@@ -60,7 +60,7 @@ final class HostToolNameContractTests: XCTestCase {
   }
 
   func test_should_allow_exactly_the_host_tools_the_page_declares() throws {
-    let pageHostToolNames = try Set(["SearchConversationsTool.ts"].map(declaredToolName(inWebSource:)))
+    let pageHostToolNames = try Set(["agent/SearchConversationsTool.ts"].map(declaredToolName(inWebSource:)))
     XCTAssertEqual(pageHostToolNames, ToolApprovalPolicy.allowedToolNames)
   }
 }

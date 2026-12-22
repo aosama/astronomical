@@ -1,4 +1,4 @@
-import type { ToolCallContext, ToolOutput } from "../ConversationTool";
+import type { ToolCallContext, ToolOutput } from "../agent/ConversationTool";
 import type { ImageDescriber } from "./ImageDescriber";
 
 /** What a finished work folder tool use gives the model, and how the picture

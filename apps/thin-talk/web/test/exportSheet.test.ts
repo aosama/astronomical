@@ -8,7 +8,7 @@ import type { ExportEnvironment, ExportSaveOutcome, ExportSaveRequest, Exportabl
 import { ExportFormat } from "../src/export/ExportFormat";
 import { parseExportChoices } from "../src/export/ExportOptions";
 import type { ExportChoices } from "../src/export/ExportOptions";
-import { SessionPreferences } from "../src/SessionPreferences";
+import { SessionPreferences } from "../src/chat/SessionPreferences";
 
 interface SheetScene {
   sheet: ExportSheet;

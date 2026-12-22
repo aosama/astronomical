@@ -1,15 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { waitFor } from "./support/dom";
-import { TrustBoundary } from "../src/TrustBoundary";
-import { MathPipeline } from "../src/MathPipeline";
-import { DiagramPipeline } from "../src/DiagramPipeline";
-import { Renderer } from "../src/Renderer";
-import { TranscriptView } from "../src/TranscriptView";
-import { TranscriptMessage } from "../src/TranscriptMessage";
-import { TranscriptAction } from "../src/TranscriptAction";
-import { ChatRole } from "../src/ChatRole";
-import { ChatMessageState } from "../src/ChatMessageState";
+import { TrustBoundary } from "../src/transcript/TrustBoundary";
+import { MathPipeline } from "../src/transcript/MathPipeline";
+import { DiagramPipeline } from "../src/transcript/DiagramPipeline";
+import { Renderer } from "../src/transcript/Renderer";
+import { TranscriptView } from "../src/transcript/TranscriptView";
+import { TranscriptMessage } from "../src/transcript/TranscriptMessage";
+import { TranscriptAction } from "../src/transcript/TranscriptAction";
+import { ChatRole } from "../src/chat/ChatRole";
+import { ChatMessageState } from "../src/chat/ChatMessageState";
 
 // People copy a script far more often than a whole answer. Every fenced block
 // carries its own Copy button, which copies the code and nothing around it,

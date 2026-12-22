@@ -2,12 +2,12 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { BROWSER_OPEN_TOOL_NAME, browserTools } from "../src/browser/BrowserTools";
 import { YOUTUBE_TRANSCRIPT_TOOL_NAME, YouTubeTranscriptTool } from "../src/browser/YouTubeTranscriptTool";
-import type { SessionBridge } from "../src/SessionBridge";
+import type { SessionBridge } from "../src/bridge/SessionBridge";
 import { astroInstructions } from "../src/astro/AstroRole";
 import { handleSessionCall } from "../src/preview/handleSessionCall";
 import type { SessionStoreAdapter } from "../src/preview/handleSessionCall";
-import { SessionBridgeOp } from "../src/SessionBridgeOp";
-import { HostCommandRouter } from "../src/HostCommandRouter";
+import { SessionBridgeOp } from "../src/bridge/SessionBridgeOp";
+import { HostCommandRouter } from "../src/bridge/HostCommandRouter";
 
 const CONTEXT = { conversationID: "conv-1", modelID: "test-model" };
 

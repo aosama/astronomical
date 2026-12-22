@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import { CONTEXT_BUDGET_SHARE, estimatedTokens, trimToContextBudget } from "../src/AgentContextTrimmer";
-import { daemonModel, emptyAssistantMessage } from "../src/DaemonModelDescription";
+import { CONTEXT_BUDGET_SHARE, estimatedTokens, trimToContextBudget } from "../src/agent/AgentContextTrimmer";
+import { daemonModel, emptyAssistantMessage } from "../src/daemon/DaemonModelDescription";
 
 const MODEL = daemonModel("chat-model");
 

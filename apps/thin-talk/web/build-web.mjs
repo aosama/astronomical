@@ -26,7 +26,7 @@ const resourcesWebRoot = path.join(
 const bundleScriptPath = path.join(resourcesWebRoot, "bundle.js");
 const bundleStylesheetPath = path.join(resourcesWebRoot, "bundle.css");
 // The export feature is its own script, loaded the first time someone exports
-// (src/ExportLauncher.ts): it carries the Word writer, which alone is about as
+// (src/export/ExportLauncher.ts): it carries the Word writer, which alone is about as
 // large as the rest of the client, and most launches never need it.
 const exportScriptPath = path.join(resourcesWebRoot, "export.js");
 const previewShimScriptPath = path.join(resourcesWebRoot, "preview", "preview-shim.js");

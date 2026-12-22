@@ -1,5 +1,5 @@
 import type { ModelDownloadProgress } from "../astro/ModelDownload";
-import type { DictationStartResult, DictationStopResult } from "../SessionBridge";
+import type { DictationStartResult, DictationStopResult } from "../bridge/SessionBridge";
 import { createMicrophoneIcon, createSpinnerIcon } from "../ui/Icons";
 import {
   DictationNoticeController,

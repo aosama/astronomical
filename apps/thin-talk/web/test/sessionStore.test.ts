@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ChatMessage } from "../src/ChatMessage";
-import { ChatRole } from "../src/ChatRole";
-import { SessionBridge } from "../src/SessionBridge";
-import { SessionStore } from "../src/SessionStore";
-import type { SessionBridgeRequest } from "../src/SessionBridgeRequest";
+import { ChatMessage } from "../src/chat/ChatMessage";
+import { ChatRole } from "../src/chat/ChatRole";
+import { SessionBridge } from "../src/bridge/SessionBridge";
+import { SessionStore } from "../src/chat/SessionStore";
+import type { SessionBridgeRequest } from "../src/bridge/SessionBridgeRequest";
 import { scriptedBridge } from "./support/scriptedBridge";
 
 test("should_keep_the_current_conversation_when_another_cannot_be_opened", async () => {

@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createInitialSystemMessage, type AssistantMessage, type Message, type TranscriptContext } from "@earendil-works/pi-ai";
-import { AppConfig } from "../src/AppConfig";
-import { ChatFailureKind } from "../src/ChatFailureKind";
-import { DaemonClient } from "../src/DaemonClient";
-import { daemonModel, emptyAssistantMessage } from "../src/DaemonModelDescription";
-import { DaemonStreamFunction } from "../src/DaemonStreamFunction";
+import { AppConfig } from "../src/boot/AppConfig";
+import { ChatFailureKind } from "../src/chat/ChatFailureKind";
+import { DaemonClient } from "../src/daemon/DaemonClient";
+import { daemonModel, emptyAssistantMessage } from "../src/daemon/DaemonModelDescription";
+import { DaemonStreamFunction } from "../src/daemon/DaemonStreamFunction";
 import { DAEMON_BASE_URL, ScriptedChatFetch, chunkLine } from "./support/scriptedChatFetch";
 
 const DAEMON_MODEL = daemonModel("fake-chat-model");

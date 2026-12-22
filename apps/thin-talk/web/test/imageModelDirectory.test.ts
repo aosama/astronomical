@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { AppConfig } from "../src/AppConfig";
-import { DaemonClient } from "../src/DaemonClient";
-import { ImageModelDirectory } from "../src/ImageModelDirectory";
+import { AppConfig } from "../src/boot/AppConfig";
+import { DaemonClient } from "../src/daemon/DaemonClient";
+import { ImageModelDirectory } from "../src/models/ImageModelDirectory";
 import { DAEMON_BASE_URL } from "./support/scriptedChatFetch";
 
 const FULL_PRECISION_IMAGE_MODEL = { id: "FLUX.2-klein-4B", input_modalities: ["text"], supported_endpoints: ["/v1/images/generations"] };

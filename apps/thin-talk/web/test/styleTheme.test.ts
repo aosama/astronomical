@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { SessionPreferences } from "../src/SessionPreferences";
+import { SessionPreferences } from "../src/chat/SessionPreferences";
 import {
   DEFAULT_STYLE_THEME,
   STYLE_THEME_OFFERS,
   applyStyleTheme,
   parseStyleTheme,
-} from "../src/StyleTheme";
+} from "../src/themes/StyleTheme";
 import { waitFor } from "./support/dom";
 import { bootJourney, MET_ASTRO_PROFILE } from "./support/journey";
 

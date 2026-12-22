@@ -1,5 +1,5 @@
-import type { ConversationTool, ToolCallContext, ToolOutput, ToolParametersSchema } from "../ConversationTool";
-import type { SessionBridge } from "../SessionBridge";
+import type { ConversationTool, ToolCallContext, ToolOutput, ToolParametersSchema } from "../agent/ConversationTool";
+import type { SessionBridge } from "../bridge/SessionBridge";
 import { errorForUnfinishedToolUse } from "../roles/HostAnswer";
 import type { ImageDescriber } from "./ImageDescriber";
 import { workFolderToolOutput } from "./WorkFolderToolOutput";

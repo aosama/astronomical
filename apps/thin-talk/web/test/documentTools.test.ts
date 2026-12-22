@@ -9,7 +9,7 @@ import {
   UPDATE_DOCUMENT_TOOL_NAME,
   documentTools,
 } from "../src/documents/DocumentTools";
-import type { ConversationTool, ToolOutput } from "../src/ConversationTool";
+import type { ConversationTool, ToolOutput } from "../src/agent/ConversationTool";
 import { astroInstructions } from "../src/astro/AstroRole";
 
 const CONTEXT = { conversationID: "conv-1", modelID: "test-model" };

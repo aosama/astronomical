@@ -1,6 +1,6 @@
 "use strict";
 (() => {
-  // src/SessionBridgeError.ts
+  // src/bridge/SessionBridgeError.ts
   var SessionBridgeError = class extends Error {
     constructor(message, options) {
       super(message, options);

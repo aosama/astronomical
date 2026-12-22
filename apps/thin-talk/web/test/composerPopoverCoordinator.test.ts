@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ComposerPopoverCoordinator, wireMenuKeyboardNavigation } from "../src/ComposerPopoverCoordinator";
-import { installConversationShortcuts } from "../src/ConversationShortcuts";
+import { ComposerPopoverCoordinator, wireMenuKeyboardNavigation } from "../src/composer/ComposerPopoverCoordinator";
+import { installConversationShortcuts } from "../src/chat/ConversationShortcuts";
 import { installDom } from "./support/dom";
 
 test("should_keep_composer_popovers_mutually_exclusive_and_consume_escape_without_stopping_stream", () => {

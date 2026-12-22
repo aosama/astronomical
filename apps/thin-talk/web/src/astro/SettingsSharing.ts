@@ -1,7 +1,7 @@
 import { makeElement } from "./AstroDom";
-import type { ProblemReportClient, WaitingProblemReport } from "../ProblemReportClient";
-import { fillReportPanel } from "../ProblemReportCard";
-import type { ReportActions } from "../ProblemReportCard";
+import type { ProblemReportClient, WaitingProblemReport } from "../daemon/ProblemReportClient";
+import { fillReportPanel } from "../daemon/ProblemReportCard";
+import type { ReportActions } from "../daemon/ProblemReportCard";
 import { makeRow, makeSection, rowButton } from "./SettingsRows";
 
 /**

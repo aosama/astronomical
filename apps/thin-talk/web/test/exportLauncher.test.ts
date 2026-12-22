@@ -4,7 +4,7 @@ import { assertNoElement, waitFor } from "./support/dom";
 import { bootJourney, sendUserMessage, waitUntilReady } from "./support/journey";
 import type { Journey } from "./support/journey";
 import { createExportFeature } from "../src/export/exportEntry";
-import { NOTHING_TO_EXPORT_NOTICE, exportScriptSource } from "../src/ExportLauncher";
+import { NOTHING_TO_EXPORT_NOTICE, exportScriptSource } from "../src/export/ExportLauncher";
 
 // The three ways into exporting (an answer's Export button, File ▸ Export…
 // and the toolbar, a conversation's right-click menu) all open one sheet, on

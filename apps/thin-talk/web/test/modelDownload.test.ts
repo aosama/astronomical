@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { LibraryDownloadRefusal } from "../src/DaemonClient";
-import { IDLE_DOWNLOAD_STATUS } from "../src/LibraryDownloadStatus";
-import type { LibraryDownloadStatus } from "../src/LibraryDownloadStatus";
+import { LibraryDownloadRefusal } from "../src/daemon/DaemonClient";
+import { IDLE_DOWNLOAD_STATUS } from "../src/daemon/LibraryDownloadStatus";
+import type { LibraryDownloadStatus } from "../src/daemon/LibraryDownloadStatus";
 import { ModelDownload, ModelDownloadPhase } from "../src/astro/ModelDownload";
 import type { ModelDownloadDependencies, ModelDownloadProgress } from "../src/astro/ModelDownload";
 

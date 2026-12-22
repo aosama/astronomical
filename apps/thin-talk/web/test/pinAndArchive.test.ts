@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { bootChatClient } from "../src/boot";
-import { partitionSessionsForSidebar } from "../src/SidebarGrouping";
-import { SessionDocument } from "../src/SessionDocument";
-import { SessionSummary } from "../src/SessionSummary";
+import { partitionSessionsForSidebar } from "../src/sidebar/SidebarGrouping";
+import { SessionDocument } from "../src/chat/SessionDocument";
+import { SessionSummary } from "../src/chat/SessionSummary";
 import { installConfig, installDom, waitFor } from "./support/dom";
 import { FakeDaemon } from "./support/fakeDaemon";
 import { FakeSessionHost } from "./support/fakeHost";

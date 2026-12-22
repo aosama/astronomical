@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ChatCompletionChunk } from "../src/ChatCompletionChunk";
-import { ChatFailure } from "../src/ChatFailure";
-import { ChatFailureKind } from "../src/ChatFailureKind";
+import { ChatCompletionChunk } from "../src/chat/ChatCompletionChunk";
+import { ChatFailure } from "../src/chat/ChatFailure";
+import { ChatFailureKind } from "../src/chat/ChatFailureKind";
 
 test("should_decode_text_reasoning_and_finish_reason_from_a_data_line", () => {
   const chunk = ChatCompletionChunk.fromServerSentEventLine(

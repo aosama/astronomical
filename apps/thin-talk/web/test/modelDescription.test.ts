@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ModelDescription, formatGigabytes, parseLibraryModelDescriptions } from "../src/ModelDescription";
+import { ModelDescription, formatGigabytes, parseLibraryModelDescriptions } from "../src/models/ModelDescription";
 
 const ONE_GIGABYTE = 1024 * 1024 * 1024;
 

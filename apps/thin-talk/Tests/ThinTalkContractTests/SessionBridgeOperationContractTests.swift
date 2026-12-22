@@ -11,7 +11,7 @@ final class SessionBridgeOperationContractTests: XCTestCase {
 
   func test_should_match_every_typescript_session_bridge_op_in_swift() throws {
     let typeScriptSourceURL = packageDirectoryURL
-      .appendingPathComponent("web/src/SessionBridgeOp.ts")
+      .appendingPathComponent("web/src/bridge/SessionBridgeOp.ts")
     let typeScriptSource = try String(contentsOf: typeScriptSourceURL, encoding: .utf8)
     let typeScriptOperations = try parseTypeScriptEnumValues(in: typeScriptSource)
     let swiftOperations = Set(SessionBridgeOperation.allCases.map(\.rawValue))

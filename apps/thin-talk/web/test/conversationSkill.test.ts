@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ConversationSkill, answerSkill, dominantSkill, parseConversationSkill, skillForToolName } from "../src/ConversationSkill";
+import { ConversationSkill, answerSkill, dominantSkill, parseConversationSkill, skillForToolName } from "../src/agent/ConversationSkill";
 
 test("should_map_each_skill_bearing_tool_and_leave_the_clock_as_chat", () => {
   assert.equal(skillForToolName("generate_image"), ConversationSkill.PICTURES);

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { MAX_SIDEBAR_WIDTH_PIXELS, MIN_SIDEBAR_WIDTH_PIXELS, SessionPreferences } from "../src/SessionPreferences";
+import { MAX_SIDEBAR_WIDTH_PIXELS, MIN_SIDEBAR_WIDTH_PIXELS, SessionPreferences } from "../src/chat/SessionPreferences";
 import { VoiceChoice } from "../src/speech/VoiceChoice";
 
 test("should_default_to_no_chosen_model", () => {

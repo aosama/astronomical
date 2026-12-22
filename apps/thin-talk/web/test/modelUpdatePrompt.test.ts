@@ -1,20 +1,20 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { IDLE_DOWNLOAD_STATUS } from "../src/LibraryDownloadStatus";
-import type { LibraryDownloadStatus } from "../src/LibraryDownloadStatus";
-import { ModelUpdatePrompt } from "../src/ModelUpdatePrompt";
-import type { ModelUpdateDialogClient } from "../src/ModelUpdatePrompt";
+import { IDLE_DOWNLOAD_STATUS } from "../src/daemon/LibraryDownloadStatus";
+import type { LibraryDownloadStatus } from "../src/daemon/LibraryDownloadStatus";
+import { ModelUpdatePrompt } from "../src/models/ModelUpdatePrompt";
+import type { ModelUpdateDialogClient } from "../src/models/ModelUpdatePrompt";
 import {
   ModelUpdateRefusal,
   formatBinaryGigabytes,
   parseModelUpdatesResponse,
-} from "../src/ModelUpdateTypes";
+} from "../src/models/ModelUpdateTypes";
 import type {
   ApplyModelUpdateResult,
   AvailableModelUpdate,
   DeferModelUpdateResult,
   ModelUpdatesResponse,
-} from "../src/ModelUpdateTypes";
+} from "../src/models/ModelUpdateTypes";
 import { installDom, waitFor } from "./support/dom";
 
 const FOUR_HOURS_MILLIS = 4 * 60 * 60 * 1_000;

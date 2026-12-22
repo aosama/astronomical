@@ -1,20 +1,20 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { AgentTurnRunner } from "../src/AgentTurnRunner";
-import { AppConfig } from "../src/AppConfig";
-import { ChatFailure } from "../src/ChatFailure";
-import { ChatFailureKind } from "../src/ChatFailureKind";
-import { ChatMessage } from "../src/ChatMessage";
-import { ChatRole } from "../src/ChatRole";
-import type { ChatStreamRequest } from "../src/ChatStreamer";
-import { DaemonClient } from "../src/DaemonClient";
-import type { ConversationTool } from "../src/ConversationTool";
-import { ToolCatalog } from "../src/ToolCatalog";
+import { AgentTurnRunner } from "../src/agent/AgentTurnRunner";
+import { AppConfig } from "../src/boot/AppConfig";
+import { ChatFailure } from "../src/chat/ChatFailure";
+import { ChatFailureKind } from "../src/chat/ChatFailureKind";
+import { ChatMessage } from "../src/chat/ChatMessage";
+import { ChatRole } from "../src/chat/ChatRole";
+import type { ChatStreamRequest } from "../src/chat/ChatStreamer";
+import { DaemonClient } from "../src/daemon/DaemonClient";
+import type { ConversationTool } from "../src/agent/ConversationTool";
+import { ToolCatalog } from "../src/agent/ToolCatalog";
 import { AstroRole } from "../src/astro/AstroRole";
 import { DAEMON_BASE_URL, type RecordedChatRequest, ScriptedChatFetch, chunkLine, toolCallLine, waitUntil } from "./support/scriptedChatFetch";
-import { MAXIMUM_TOOL_ROUNDS_PER_TURN, TOOL_ROUND_LIMIT_REASON } from "../src/ToolLimits";
-import { CurrentTimeTool } from "../src/CurrentTimeTool";
-import { ToolStep, ToolStepState } from "../src/ToolStep";
+import { MAXIMUM_TOOL_ROUNDS_PER_TURN, TOOL_ROUND_LIMIT_REASON } from "../src/agent/ToolLimits";
+import { CurrentTimeTool } from "../src/agent/CurrentTimeTool";
+import { ToolStep, ToolStepState } from "../src/agent/ToolStep";
 
 interface ForwardedDeltas {
   text: string;

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { CommunityInviteCard, replyJustFinished } from "../src/CommunityInviteCard";
-import { DISCORD_INVITE_URL } from "../src/ProjectLinks";
+import { CommunityInviteCard, replyJustFinished } from "../src/sidebar/CommunityInviteCard";
+import { DISCORD_INVITE_URL } from "../src/daemon/ProjectLinks";
 
 interface InviteUnderTest {
   invite: CommunityInviteCard;

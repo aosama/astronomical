@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { handleSessionCall } from "../src/preview/handleSessionCall";
 import type { SessionStoreAdapter, SessionStoreRecord } from "../src/preview/handleSessionCall";
-import { SessionBridgeOp } from "../src/SessionBridgeOp";
+import { SessionBridgeOp } from "../src/bridge/SessionBridgeOp";
 import { installPreviewShim } from "../src/preview/previewShim";
 import type { PreviewWindowLike } from "../src/preview/previewShim";
 import { FakeSessionHost } from "./support/fakeHost";

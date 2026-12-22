@@ -1,7 +1,7 @@
-import type { ComposerView } from "../ComposerView";
-import type { PictureModelGuidance } from "../PictureModelGuidance";
-import type { TranscriptPersona } from "../TranscriptPersona";
-import type { TranscriptView } from "../TranscriptView";
+import type { ComposerView } from "../composer/ComposerView";
+import type { PictureModelGuidance } from "../agent/PictureModelGuidance";
+import type { TranscriptPersona } from "../transcript/TranscriptPersona";
+import type { TranscriptView } from "../transcript/TranscriptView";
 
 /** The companion's name wherever the composer speaks of it. */
 export const ASTRO_NAME = "Astro";

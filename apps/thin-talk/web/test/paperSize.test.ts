@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { AppConfig } from "../src/AppConfig";
+import { AppConfig } from "../src/boot/AppConfig";
 import {
   A4_PAPER,
   A5_PAPER,

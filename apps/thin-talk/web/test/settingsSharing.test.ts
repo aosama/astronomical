@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { SettingsSharing } from "../src/astro/SettingsSharing";
-import { ProblemReportClient, type FetchFunction } from "../src/ProblemReportClient";
+import { ProblemReportClient, type FetchFunction } from "../src/daemon/ProblemReportClient";
 
 const PERSON_REPORT_LINES = ["App: Astronomical 0.2.140", "Problem: reported by you"];
 

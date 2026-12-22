@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { SidebarView } from "../src/SidebarView";
-import { SessionSummary } from "../src/SessionSummary";
+import { SidebarView } from "../src/sidebar/SidebarView";
+import { SessionSummary } from "../src/chat/SessionSummary";
 
 interface SidebarUnderTest {
   sidebar: SidebarView;

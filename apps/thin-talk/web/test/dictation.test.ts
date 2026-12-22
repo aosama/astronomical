@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ModelDownloadPhase } from "../src/astro/ModelDownload";
 import type { ModelDownloadProgress } from "../src/astro/ModelDownload";
-import type { DictationStartResult, DictationStopResult } from "../src/SessionBridge";
+import type { DictationStartResult, DictationStopResult } from "../src/bridge/SessionBridge";
 import {
   ComposerDictationControl,
   HOLD_TO_TALK_THRESHOLD_MS,

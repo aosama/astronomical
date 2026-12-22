@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { TurnSegment, TurnSegmentKind } from "../src/TurnSegment";
-import { appendTurnText, appendTurnToolCall, displayedSegments } from "../src/TurnTimeline";
-import { ToolStep, ToolStepState } from "../src/ToolStep";
+import { TurnSegment, TurnSegmentKind } from "../src/transcript/TurnSegment";
+import { appendTurnText, appendTurnToolCall, displayedSegments } from "../src/transcript/TurnTimeline";
+import { ToolStep, ToolStepState } from "../src/agent/ToolStep";
 
 function described(segments: readonly TurnSegment[]): Array<[TurnSegmentKind, string, string | null]> {
   return segments.map((segment) => [segment.kind, segment.text, segment.toolCallID]);

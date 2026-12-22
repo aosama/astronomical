@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { isLibraryModelReady, parseLibraryStarterPicks } from "../src/LibraryStarterPicks";
+import { isLibraryModelReady, parseLibraryStarterPicks } from "../src/daemon/LibraryStarterPicks";
 
 function catalogEntry(overrides: Record<string, unknown>): Record<string, unknown> {
   return {

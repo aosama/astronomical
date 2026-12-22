@@ -1,17 +1,17 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { installDom, waitFor } from "./support/dom";
-import { Renderer } from "../src/Renderer";
-import { TranscriptView } from "../src/TranscriptView";
-import { TranscriptMessage } from "../src/TranscriptMessage";
-import { ChatRole } from "../src/ChatRole";
-import { ChatMessageState } from "../src/ChatMessageState";
-import { TrustBoundary } from "../src/TrustBoundary";
-import { MathPipeline } from "../src/MathPipeline";
-import { DiagramPipeline } from "../src/DiagramPipeline";
-import { reasoningDisclosureIdentifier } from "../src/ReasoningDisclosure";
-import { TurnSegment, TurnSegmentKind } from "../src/TurnSegment";
-import { ToolStep, ToolStepState } from "../src/ToolStep";
+import { Renderer } from "../src/transcript/Renderer";
+import { TranscriptView } from "../src/transcript/TranscriptView";
+import { TranscriptMessage } from "../src/transcript/TranscriptMessage";
+import { ChatRole } from "../src/chat/ChatRole";
+import { ChatMessageState } from "../src/chat/ChatMessageState";
+import { TrustBoundary } from "../src/transcript/TrustBoundary";
+import { MathPipeline } from "../src/transcript/MathPipeline";
+import { DiagramPipeline } from "../src/transcript/DiagramPipeline";
+import { reasoningDisclosureIdentifier } from "../src/transcript/ReasoningDisclosure";
+import { TurnSegment, TurnSegmentKind } from "../src/transcript/TurnSegment";
+import { ToolStep, ToolStepState } from "../src/agent/ToolStep";
 
 /**
  * Reasoning disclosure behaviour.

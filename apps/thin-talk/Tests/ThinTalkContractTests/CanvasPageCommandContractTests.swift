@@ -15,7 +15,7 @@ final class CanvasPageCommandContractTests: XCTestCase {
 
   private func pageCommandNames() throws -> Set<String> {
     let hostCommandSource = try String(
-      contentsOf: packageDirectoryURL.appendingPathComponent("web/src/HostCommand.ts"), encoding: .utf8)
+      contentsOf: packageDirectoryURL.appendingPathComponent("web/src/bridge/HostCommand.ts"), encoding: .utf8)
     let enumMemberPattern = try NSRegularExpression(pattern: #"^\s+[A-Z_]+ = "([A-Za-z]+)",$"#, options: [.anchorsMatchLines])
     let sourceRange = NSRange(hostCommandSource.startIndex..., in: hostCommandSource)
     var commandNames = Set<String>()

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { BRIEF_NOTICE_MILLISECONDS, BriefNotice } from "../src/BriefNotice";
+import { BRIEF_NOTICE_MILLISECONDS, BriefNotice } from "../src/ui/BriefNotice";
 
 test("should_show_a_notice_and_hide_it_after_its_moment", (testContext) => {
   testContext.mock.timers.enable({ apis: ["setTimeout"] });

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { StallWatchdog } from "../src/StallWatchdog";
+import { StallWatchdog } from "../src/chat/StallWatchdog";
 import { waitUntil } from "./support/scriptedChatFetch";
 
 const SHORT_STALL_TIMEOUT_MILLISECONDS = 30;

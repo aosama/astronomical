@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { agentTool, generatedImageModelNameFromToolResult, generatedImageNameFromToolResult, ranUnsuccessfullyFromToolResult } from "../src/AgentToolAdapter";
-import type { ConversationTool, ToolOutput } from "../src/ConversationTool";
+import { agentTool, generatedImageModelNameFromToolResult, generatedImageNameFromToolResult, ranUnsuccessfullyFromToolResult } from "../src/agent/AgentToolAdapter";
+import type { ConversationTool, ToolOutput } from "../src/agent/ConversationTool";
 
 function toolReturning(toolResult: string | ToolOutput): ConversationTool {
   return {

@@ -9,9 +9,9 @@ import type { SpeechAudioContext } from "../src/speech/SpeechAudioOutput";
 import type { SpeechClient } from "../src/speech/SpeechClient";
 import { VoiceConversationController } from "../src/speech/VoiceConversationController";
 import { handleSessionCall } from "../src/preview/handleSessionCall";
-import { SessionBridge } from "../src/SessionBridge";
-import type { VoiceSessionEvent } from "../src/SessionBridge";
-import { SessionBridgeOp } from "../src/SessionBridgeOp";
+import { SessionBridge } from "../src/bridge/SessionBridge";
+import type { VoiceSessionEvent } from "../src/bridge/SessionBridge";
+import { SessionBridgeOp } from "../src/bridge/SessionBridgeOp";
 import type { VoiceTurnCallbacks } from "../src/speech/VoiceTurnGuidance";
 import { installDom, waitFor } from "./support/dom";
 

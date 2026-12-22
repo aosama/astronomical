@@ -1,5 +1,5 @@
-import { LIBRARY_BUSY_ERROR_CODE } from "../LibraryDownloadStatus";
-import type { LibraryDownloadStatus } from "../LibraryDownloadStatus";
+import { LIBRARY_BUSY_ERROR_CODE } from "../daemon/LibraryDownloadStatus";
+import type { LibraryDownloadStatus } from "../daemon/LibraryDownloadStatus";
 import { DownloadTimeEstimate } from "./DownloadTimeEstimate";
 
 /** Where one model's download stands, in the terms Astro talks about. */

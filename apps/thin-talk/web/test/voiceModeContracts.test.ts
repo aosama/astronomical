@@ -1,18 +1,18 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { AppConfig } from "../src/AppConfig";
-import { ChatController } from "../src/ChatController";
-import type { ChatStreamRequest, ChatStreamer } from "../src/ChatStreamer";
-import { DaemonClient } from "../src/DaemonClient";
-import { HostChannel } from "../src/HostChannel";
-import { ImageModelDirectory } from "../src/ImageModelDirectory";
-import { ImageModelSelection } from "../src/ImageModelSelection";
+import { AppConfig } from "../src/boot/AppConfig";
+import { ChatController } from "../src/chat/ChatController";
+import type { ChatStreamRequest, ChatStreamer } from "../src/chat/ChatStreamer";
+import { DaemonClient } from "../src/daemon/DaemonClient";
+import { HostChannel } from "../src/bridge/HostChannel";
+import { ImageModelDirectory } from "../src/models/ImageModelDirectory";
+import { ImageModelSelection } from "../src/models/ImageModelSelection";
 import { handleSessionCall } from "../src/preview/handleSessionCall";
 import { stopPreviewVoiceSession } from "../src/preview/previewVoiceSession";
-import { SessionBridge } from "../src/SessionBridge";
-import type { DictationStartResult, VoiceSessionEvent } from "../src/SessionBridge";
-import { SessionBridgeOp } from "../src/SessionBridgeOp";
-import { SessionStore } from "../src/SessionStore";
+import { SessionBridge } from "../src/bridge/SessionBridge";
+import type { DictationStartResult, VoiceSessionEvent } from "../src/bridge/SessionBridge";
+import { SessionBridgeOp } from "../src/bridge/SessionBridgeOp";
+import { SessionStore } from "../src/chat/SessionStore";
 import type {
   SpeechAudioBuffer,
   SpeechAudioContext,

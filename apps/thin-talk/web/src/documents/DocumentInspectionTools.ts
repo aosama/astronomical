@@ -1,4 +1,4 @@
-import type { ConversationTool, ToolCallContext, ToolOutput } from "../ConversationTool";
+import type { ConversationTool, ToolCallContext, ToolOutput } from "../agent/ConversationTool";
 import type { CanvasSnapshotResult, ExportSaveRequest, RenderedExportPreview } from "../export/ExportEnvironment";
 import { ExportFormat } from "../export/ExportFormat";
 import { EXPORT_PAPER_PRESETS, POINTS_PER_INCH, paperPresetFor, paperSizeForPreset, parseExportPaperPreset } from "../export/PaperSize";

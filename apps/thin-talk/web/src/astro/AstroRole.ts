@@ -1,5 +1,5 @@
-import type { ChatStreamRequest } from "../ChatStreamer";
-import type { ToolCatalog } from "../ToolCatalog";
+import type { ChatStreamRequest } from "../chat/ChatStreamer";
+import type { ToolCatalog } from "../agent/ToolCatalog";
 import type { ConversationRole, TurnSetup } from "../roles/ConversationRole";
 import { RULES_FOR_USING_TOOLS, introduction } from "../roles/SharedInstructions";
 import { COMMAND_TOOL_NAME, READ_FILE_TOOL_NAME } from "../workfolder/WorkFolderTools";

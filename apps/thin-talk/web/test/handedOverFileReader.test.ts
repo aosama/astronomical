@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { MAX_INLINE_ATTACHMENT_CHARACTERS } from "../src/MessageAttachment";
-import type { SessionBridge } from "../src/SessionBridge";
+import { MAX_INLINE_ATTACHMENT_CHARACTERS } from "../src/chat/MessageAttachment";
+import type { SessionBridge } from "../src/bridge/SessionBridge";
 import { fileNameOfPath, readHandedOverFile } from "../src/workfolder/HandedOverFileReader";
 
 type ReadCall = Record<string, unknown>;

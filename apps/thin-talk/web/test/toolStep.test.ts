@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ToolStep, ToolStepState, UNFINISHED_TOOL_CALL_RESULT, UNKNOWN_TOOL_LABEL } from "../src/ToolStep";
+import { ToolStep, ToolStepState, UNFINISHED_TOOL_CALL_RESULT, UNKNOWN_TOOL_LABEL } from "../src/agent/ToolStep";
 
 function finishedStep(): ToolStep {
   return new ToolStep({

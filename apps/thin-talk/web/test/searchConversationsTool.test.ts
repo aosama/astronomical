@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ChatMessage } from "../src/ChatMessage";
-import { ChatRole } from "../src/ChatRole";
-import { ConversationSearch } from "../src/ConversationSearch";
-import { SearchConversationsTool } from "../src/SearchConversationsTool";
-import { SessionDocument } from "../src/SessionDocument";
-import type { SessionBridgeRequest } from "../src/SessionBridgeRequest";
+import { ChatMessage } from "../src/chat/ChatMessage";
+import { ChatRole } from "../src/chat/ChatRole";
+import { ConversationSearch } from "../src/chat/ConversationSearch";
+import { SearchConversationsTool } from "../src/agent/SearchConversationsTool";
+import { SessionDocument } from "../src/chat/SessionDocument";
+import type { SessionBridgeRequest } from "../src/bridge/SessionBridgeRequest";
 import { scriptedBridge } from "./support/scriptedBridge";
 
 function savedConversation(id: string, title: string, contents: string[]): SessionDocument {

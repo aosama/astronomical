@@ -1,4 +1,4 @@
-import { ToolStepState } from "../ToolStep";
+import { ToolStepState } from "../agent/ToolStep";
 
 /**
  * What Astro says it is doing while a tool runs, once it is done, and when it

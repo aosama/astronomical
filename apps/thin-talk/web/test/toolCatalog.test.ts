@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { CurrentTimeTool } from "../src/CurrentTimeTool";
-import { ToolCatalog } from "../src/ToolCatalog";
+import { CurrentTimeTool } from "../src/agent/CurrentTimeTool";
+import { ToolCatalog } from "../src/agent/ToolCatalog";
 
 test("should_offer_tools_only_to_a_tool_capable_model_with_the_switch_on", () => {
   const catalog = new ToolCatalog([new CurrentTimeTool()]);

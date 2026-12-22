@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { PictureModelGuidance } from "../src/PictureModelGuidance";
+import { PictureModelGuidance } from "../src/agent/PictureModelGuidance";
 
 test("should_start_in_classic_thin_talk_and_point_to_the_library", () => {
   const guidance = new PictureModelGuidance();

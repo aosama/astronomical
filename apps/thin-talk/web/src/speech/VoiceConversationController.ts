@@ -1,5 +1,5 @@
 import type { ModelDownloadProgress } from "../astro/ModelDownload";
-import type { DictationStartResult, VoiceSessionEvent } from "../SessionBridge";
+import type { DictationStartResult, VoiceSessionEvent } from "../bridge/SessionBridge";
 import { NativeVoiceAudioOutput } from "./NativeVoiceAudioOutput";
 import { StreamingSentenceSpeaker } from "./StreamingSentenceSpeaker";
 import type { SpeechAudioContext } from "./SpeechAudioOutput";

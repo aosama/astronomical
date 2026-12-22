@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { ConversationTool, ToolOutput } from "../src/ConversationTool";
-import { SessionBridgeOp } from "../src/SessionBridgeOp";
+import type { ConversationTool, ToolOutput } from "../src/agent/ConversationTool";
+import { SessionBridgeOp } from "../src/bridge/SessionBridgeOp";
 import { astroInstructions } from "../src/astro/AstroRole";
 import {
   INSPECT_CANVAS_TOOL_NAME,

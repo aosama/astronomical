@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { CurrentTimeTool } from "../src/CurrentTimeTool";
+import { CurrentTimeTool } from "../src/agent/CurrentTimeTool";
 
 test("should_report_the_pinned_time_with_its_iso_form_and_time_zone", async () => {
   const pinnedInstant = new Date("2026-11-07T19:30:00.000Z");

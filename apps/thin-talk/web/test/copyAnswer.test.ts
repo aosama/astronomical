@@ -2,16 +2,16 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { installDom, waitFor } from "./support/dom";
 import { bootJourney, sendUserMessage, waitUntilReady } from "./support/journey";
-import { TranscriptView } from "../src/TranscriptView";
-import { Renderer } from "../src/Renderer";
-import { TranscriptMessage } from "../src/TranscriptMessage";
-import { TrustBoundary } from "../src/TrustBoundary";
-import { MathPipeline } from "../src/MathPipeline";
-import { DiagramPipeline } from "../src/DiagramPipeline";
-import { ChatRole } from "../src/ChatRole";
-import { ChatMessageState } from "../src/ChatMessageState";
-import { ToolStep, ToolStepState } from "../src/ToolStep";
-import { TurnSegment } from "../src/TurnSegment";
+import { TranscriptView } from "../src/transcript/TranscriptView";
+import { Renderer } from "../src/transcript/Renderer";
+import { TranscriptMessage } from "../src/transcript/TranscriptMessage";
+import { TrustBoundary } from "../src/transcript/TrustBoundary";
+import { MathPipeline } from "../src/transcript/MathPipeline";
+import { DiagramPipeline } from "../src/transcript/DiagramPipeline";
+import { ChatRole } from "../src/chat/ChatRole";
+import { ChatMessageState } from "../src/chat/ChatMessageState";
+import { ToolStep, ToolStepState } from "../src/agent/ToolStep";
+import { TurnSegment } from "../src/transcript/TurnSegment";
 
 // Copy must carry the reply and nothing else: the bubble also renders the role
 // label, the state label, and the action buttons, and an earlier version pasted

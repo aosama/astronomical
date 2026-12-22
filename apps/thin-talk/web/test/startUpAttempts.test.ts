@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ENGINE_START_PATIENCE, StartUpAttempts } from "../src/StartUpAttempts";
-import type { StartUpOutcome } from "../src/StartUpAttempts";
+import { ENGINE_START_PATIENCE, StartUpAttempts } from "../src/boot/StartUpAttempts";
+import type { StartUpOutcome } from "../src/boot/StartUpAttempts";
 
 /** Start-up attempts whose outcomes are scripted in order; the last repeats. */
 function scriptedAttempts(outcomes: StartUpOutcome[]): { attempts: StartUpAttempts; runCount: () => number } {

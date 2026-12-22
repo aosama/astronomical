@@ -1,4 +1,4 @@
-import type { DaemonClient } from "../DaemonClient";
+import type { DaemonClient } from "../daemon/DaemonClient";
 
 /** The question a vision model is asked when the person asked nothing more
  * particular about the picture. */

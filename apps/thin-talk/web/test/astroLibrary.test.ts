@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { DaemonClient } from "../src/DaemonClient";
+import type { DaemonClient } from "../src/daemon/DaemonClient";
 import { AstroLibrary } from "../src/astro/AstroLibrary";
 import { ModelDownloadPhase } from "../src/astro/ModelDownload";
 import type { ModelDownloadProgress } from "../src/astro/ModelDownload";

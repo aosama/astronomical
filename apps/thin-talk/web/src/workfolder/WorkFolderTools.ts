@@ -1,5 +1,5 @@
-import type { ConversationTool, InlineAttachedFile, ToolCallContext, ToolOutput, ToolParametersSchema } from "../ConversationTool";
-import type { SessionBridge } from "../SessionBridge";
+import type { ConversationTool, InlineAttachedFile, ToolCallContext, ToolOutput, ToolParametersSchema } from "../agent/ConversationTool";
+import type { SessionBridge } from "../bridge/SessionBridge";
 import { errorForUnfinishedToolUse } from "../roles/HostAnswer";
 import { ChooseFileTool } from "./ChooseFileTool";
 import type { ImageDescriber } from "./ImageDescriber";

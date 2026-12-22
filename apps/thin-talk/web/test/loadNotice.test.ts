@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ChatFailure } from "../src/ChatFailure";
-import { ChatFailureKind } from "../src/ChatFailureKind";
-import { WAITING_FOR_ENGINE_NOTICE, describeLoadFailure, loadNoticeAsksForAction, loadNoticeText } from "../src/LoadNotice";
-import { OTHER_COPY_RUNNING_NOTICE } from "../src/OtherCopyAnsweredError";
+import { ChatFailure } from "../src/chat/ChatFailure";
+import { ChatFailureKind } from "../src/chat/ChatFailureKind";
+import { WAITING_FOR_ENGINE_NOTICE, describeLoadFailure, loadNoticeAsksForAction, loadNoticeText } from "../src/models/LoadNotice";
+import { OTHER_COPY_RUNNING_NOTICE } from "../src/chat/OtherCopyAnsweredError";
 
 test("should_say_the_window_is_looking_while_idle_or_loading", () => {
   assert.equal(loadNoticeText("idle", ""), "Looking for a chat model on this Mac.");

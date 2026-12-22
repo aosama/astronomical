@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ImageModel } from "../src/ImageModel";
-import { ImageModelSelection } from "../src/ImageModelSelection";
+import { ImageModel } from "../src/models/ImageModel";
+import { ImageModelSelection } from "../src/models/ImageModelSelection";
 
 const IMAGE_GENERATION_PICK = new ImageModel({ id: "flux2-klein-4b-4bit", isImageGenerationPick: true });
 const FULL_PRECISION = new ImageModel({ id: "FLUX.2-klein-4B" });

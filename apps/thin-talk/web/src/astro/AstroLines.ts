@@ -1,4 +1,4 @@
-import type { DeskMode } from "../DeskMode";
+import type { DeskMode } from "../themes/DeskMode";
 
 /** Every moment Astro says something. */
 export enum AstroMoment {

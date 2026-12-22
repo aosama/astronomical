@@ -1,6 +1,6 @@
 import { formatPlaceInLine } from "./PlaceInLine";
 import { makeElement } from "./AstroDom";
-import { formatGigabytes } from "../ModelDescription";
+import { formatGigabytes } from "../models/ModelDescription";
 import { describeTimeLeft } from "./DownloadTimeEstimate";
 import { ModelDownloadPhase } from "./ModelDownload";
 import type { ModelDownloadProgress } from "./ModelDownload";

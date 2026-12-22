@@ -1,4 +1,4 @@
-import type { ConversationTool, ToolParametersSchema } from "../ConversationTool";
+import type { ConversationTool, ToolParametersSchema } from "../agent/ConversationTool";
 import type { AstronomicalGuideClient } from "./AstronomicalGuideClient";
 
 /**

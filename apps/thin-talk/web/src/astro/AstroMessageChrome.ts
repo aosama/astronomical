@@ -1,13 +1,13 @@
-import { ChatMessageState } from "../ChatMessageState";
-import type { TranscriptMessage } from "../TranscriptMessage";
-import type { TranscriptPersona } from "../TranscriptPersona";
-import { ToolStepState } from "../ToolStep";
-import type { ToolStep } from "../ToolStep";
-import { CONVERSATION_SKILL_LABELS, answerSkill, skillForToolName } from "../ConversationSkill";
-import { TurnSegmentKind } from "../TurnSegment";
-import { displayedSegments } from "../TurnTimeline";
-import { reasoningSummaryWords, stateWordsHtml } from "../MessageChrome";
-import type { EscapeHtml, MessageChrome } from "../MessageChrome";
+import { ChatMessageState } from "../chat/ChatMessageState";
+import type { TranscriptMessage } from "../transcript/TranscriptMessage";
+import type { TranscriptPersona } from "../transcript/TranscriptPersona";
+import { ToolStepState } from "../agent/ToolStep";
+import type { ToolStep } from "../agent/ToolStep";
+import { CONVERSATION_SKILL_LABELS, answerSkill, skillForToolName } from "../agent/ConversationSkill";
+import { TurnSegmentKind } from "../transcript/TurnSegment";
+import { displayedSegments } from "../transcript/TurnTimeline";
+import { reasoningSummaryWords, stateWordsHtml } from "../transcript/MessageChrome";
+import type { EscapeHtml, MessageChrome } from "../transcript/MessageChrome";
 import { skillMomentWords } from "./SkillMomentWords";
 
 /** What Astro is doing in one answer, which picks its status words. */

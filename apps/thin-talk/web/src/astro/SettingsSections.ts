@@ -3,8 +3,8 @@ import type { AstroProfile } from "./AstroProfile";
 import { makeRow, makeSection, rowButton } from "./SettingsRows";
 import { buildDeskModeRow, buildStyleThemeRow } from "./SettingsAppearance";
 import type { AppearanceSettingsHost } from "./SettingsAppearance";
-import type { StyleTheme } from "../StyleTheme";
-import type { DeskMode } from "../DeskMode";
+import type { StyleTheme } from "../themes/StyleTheme";
+import type { DeskMode } from "../themes/DeskMode";
 
 /** What the page's rows do; SettingsView turns each into a journey move or a save. */
 export interface SettingsRowActions {

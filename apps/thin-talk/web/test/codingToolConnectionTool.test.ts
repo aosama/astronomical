@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { SessionBridge } from "../src/SessionBridge";
+import type { SessionBridge } from "../src/bridge/SessionBridge";
 import { CodingToolConnectionTool } from "../src/groundcontrol/CodingToolConnectionTool";
 
 /** A bridge whose host answers a connect call with a fixed record, and

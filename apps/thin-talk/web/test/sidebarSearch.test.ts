@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ChatMessage } from "../src/ChatMessage";
-import { ChatRole } from "../src/ChatRole";
-import { ConversationSearch } from "../src/ConversationSearch";
-import { SessionDocument } from "../src/SessionDocument";
-import { SidebarSearch } from "../src/SidebarSearch";
-import type { SidebarSearchState } from "../src/SidebarSearch";
-import { SidebarView } from "../src/SidebarView";
+import { ChatMessage } from "../src/chat/ChatMessage";
+import { ChatRole } from "../src/chat/ChatRole";
+import { ConversationSearch } from "../src/chat/ConversationSearch";
+import { SessionDocument } from "../src/chat/SessionDocument";
+import { SidebarSearch } from "../src/sidebar/SidebarSearch";
+import type { SidebarSearchState } from "../src/sidebar/SidebarSearch";
+import { SidebarView } from "../src/sidebar/SidebarView";
 import { waitFor } from "./support/dom";
 import { bootJourney, sendUserMessage, waitUntilReady } from "./support/journey";
 

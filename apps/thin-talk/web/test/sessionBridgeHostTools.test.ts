@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { SessionBridgeRequest } from "../src/SessionBridgeRequest";
+import type { SessionBridgeRequest } from "../src/bridge/SessionBridgeRequest";
 import { scriptedBridge } from "./support/scriptedBridge";
 
 async function hostToolUseFor(hostAnswer: unknown): Promise<unknown> {
