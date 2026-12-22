@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::ImageGenerationEngineStep;
-use crate::{EnginePlacement, FLUX2_KLEIN_OFFICIAL_MODEL_ID, WorkerRuntimeError};
+use crate::{EnginePlacement, WorkerRuntimeError};
 use ipc_protocol::{
     ImageGenerationFailureReason, MlxMemorySnapshotSource, ProtocolReader, ProtocolWriter,
     RequestId, WorkerCommand, WorkerEvent,
@@ -16,9 +16,10 @@ use self::mid_swap_failure_steps::{
     replace_with_chat_model_and_complete_a_request,
 };
 use self::support::{
-    ScriptedImageEngine, ScriptedRuntime, ScriptedRuntimeFactory, assert_completed_payload,
-    assert_finalized_with_cleanup, close_worker, completed_step, image_command, lock, next_event,
-    progress_step, start_idle_worker, start_worker, start_worker_swapping_in, swap_image_command,
+    FLUX2_KLEIN_OFFICIAL_MODEL_ID, ScriptedImageEngine, ScriptedRuntime, ScriptedRuntimeFactory,
+    assert_completed_payload, assert_finalized_with_cleanup, close_worker, completed_step,
+    image_command, lock, next_event, progress_step, start_idle_worker, start_worker,
+    start_worker_swapping_in, swap_image_command,
 };
 use super::chat::scripted_chat_test_doubles::{ScriptedChatEngine, ScriptedChatProcessor};
 use super::chat::support as chat_support;

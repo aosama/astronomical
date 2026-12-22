@@ -1880,6 +1880,7 @@ dependencies = [
  "speech-contract",
  "tempfile",
  "test-harness",
+ "text-generation",
  "thiserror",
  "tokio",
  "tracing",
@@ -3038,6 +3039,7 @@ name = "text-generation"
 version = "0.2.173"
 dependencies = [
  "artifact-validation",
+ "config",
  "engine-core",
  "ipc-protocol",
  "memory-policy",

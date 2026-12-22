@@ -35,36 +35,71 @@ pub use ::engine_core::*;
 // and one crate per family. Their public surfaces, and the family crates as
 // `flux2_klein` and `qwen_image_21` modules, are re-exported so the worker,
 // this crate's own paths and the acceptance tests keep resolving.
+#[cfg(feature = "family-flux2-klein")]
 pub use ::flux2_klein;
+#[cfg(feature = "family-flux2-klein")]
 pub use ::flux2_klein::*;
 pub use ::image_generation::*;
+#[cfg(feature = "family-qwen-image-21")]
 pub use ::qwen_image_21;
+#[cfg(feature = "family-qwen-image-21")]
 pub use ::qwen_image_21::*;
 
 // The model primitives every model family shares (issue #2340); their
 // public surface, modules included, is re-exported whole.
 pub use ::model_primitives::*;
 
-// The Qwen 3.5 family (issue #2340): the core, the resident and streaming
-// engines, Prism Hadamard, speculative decoding, expert paging, the kernel
-// capability probes and the astro_ssd_prompt_cache. Its public surface,
-// modules included, is re-exported whole.
+// The text generation shell and optional text families (issues #2340, #2994).
+#[cfg(feature = "family-bonsai-ane")]
 pub use ::bonsai_ane::{BonsaiAneLoadError, BonsaiAnePrewarmSummary, prewarm_bonsai_ane_bundle};
+#[cfg(feature = "family-qwen35")]
 pub use ::qwen35::*;
+pub use ::text_generation::*;
 
 // The chat construction contract lives here, above every family, so
 // `qwen35` does not depend on this crate. Qwen's own startup bundle stays
 // in `qwen35`.
-#[cfg(feature = "direct-mlx")]
+#[cfg(all(
+    feature = "direct-mlx",
+    any(
+        feature = "family-qwen35",
+        feature = "family-inkling2",
+        feature = "family-bonsai-ane"
+    )
+))]
 mod chat_family;
-#[cfg(feature = "direct-mlx")]
-pub use chat_family::{
-    BonsaiAneChatFamily, ChatFamilyConstruction, ChatRuntimeParts, Inkling2ChatFamily,
-    Qwen3_5ChatFamily,
-};
-#[cfg(feature = "direct-mlx")]
+#[cfg(all(feature = "direct-mlx", feature = "family-bonsai-ane"))]
+pub use chat_family::BonsaiAneChatFamily;
+#[cfg(all(feature = "direct-mlx", feature = "family-inkling2"))]
+pub use chat_family::Inkling2ChatFamily;
+#[cfg(all(feature = "direct-mlx", feature = "family-qwen35"))]
+pub use chat_family::Qwen3_5ChatFamily;
+#[cfg(all(
+    feature = "direct-mlx",
+    any(
+        feature = "family-qwen35",
+        feature = "family-inkling2",
+        feature = "family-bonsai-ane"
+    )
+))]
+pub use chat_family::{ChatFamilyConstruction, ChatRuntimeParts};
+#[cfg(all(
+    feature = "direct-mlx",
+    any(
+        feature = "family-qwen35",
+        feature = "family-inkling2",
+        feature = "family-bonsai-ane"
+    )
+))]
 mod chat_generation_processor;
-#[cfg(feature = "direct-mlx")]
+#[cfg(all(
+    feature = "direct-mlx",
+    any(
+        feature = "family-qwen35",
+        feature = "family-inkling2",
+        feature = "family-bonsai-ane"
+    )
+))]
 pub use chat_generation_processor::{ChatGenerationProcessor, ChatRequestOutput};
 
 // The decision shell (issues #2340, #2473): the decision and embedding seams
@@ -72,13 +107,13 @@ pub use chat_generation_processor::{ChatGenerationProcessor, ChatRequestOutput};
 // Each decision family is a crate of its own; the worker reaches its engine
 // through the names below.
 pub use ::decision_models::*;
-#[cfg(feature = "direct-mlx")]
+#[cfg(all(feature = "direct-mlx", feature = "family-clef"))]
 pub use clef::{ClefDecisionEngine, ClefDecisionFamily, clef_sequence_token_ids};
-#[cfg(feature = "direct-mlx")]
+#[cfg(all(feature = "direct-mlx", feature = "family-kev"))]
 pub use kev::{KevDecisionEngine, KevDecisionFamily, KevRowLayout, kev_question_row_layouts};
-#[cfg(feature = "direct-mlx")]
+#[cfg(all(feature = "direct-mlx", feature = "family-laya"))]
 pub use laya::{LayaDecisionEngine, LayaDecisionFamily, laya_question_sequences};
-#[cfg(feature = "direct-mlx")]
+#[cfg(all(feature = "direct-mlx", feature = "family-modernbert"))]
 pub use modernbert::{
     EncodedEmbeddingInput, ModernBertEmbeddingEngine, ModernBertEmbeddingFamily,
     encode_embedding_input,
@@ -102,13 +137,13 @@ pub use engine_backed_worker::{
     WorkerEngines, WorkerRuntimeError,
 };
 
-#[cfg(feature = "direct-mlx")]
+#[cfg(all(feature = "direct-mlx", feature = "family-kokoro"))]
 pub use kokoro::{KokoroSpeechEngine, KokoroSpeechFamily, KokoroSpeechTrace, KokoroSpeechTracing};
 
-#[cfg(feature = "direct-mlx")]
+#[cfg(all(feature = "direct-mlx", feature = "family-phonon"))]
 pub use phonon::{PhononSpeechEngine, PhononSpeechFamily};
 
-#[cfg(feature = "direct-mlx")]
+#[cfg(all(feature = "direct-mlx", feature = "family-whisper"))]
 pub use whisper::{WhisperTranscriptionEngine, WhisperTranscriptionFamily};
 
 // The speech engine shell and its family trait, which the worker names to

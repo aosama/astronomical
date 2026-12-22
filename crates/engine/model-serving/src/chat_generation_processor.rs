@@ -8,15 +8,20 @@ use ipc_protocol::{
     ChatGenerationCommand, ChatGenerationFailureReason, ChatGenerationOutput, WorkerEvent,
 };
 
+#[cfg(feature = "family-qwen35")]
+use crate::Qwen3_5GenerationProcessor;
+use crate::TextInferenceRequest;
 use crate::model_generation_processor::{
     ModelGeneratedTokenTranslation, ModelGenerationOutputError, ModelGenerationProcessor,
     PreparedModelGeneration,
 };
-use crate::{Qwen3_5GenerationProcessor, TextInferenceRequest};
 
+#[cfg(feature = "family-qwen35")]
 type Qwen3_5RequestOutput = <Qwen3_5GenerationProcessor as ModelGenerationProcessor>::RequestOutput;
+#[cfg(feature = "family-inkling2")]
 type Inkling2RequestOutput =
     <::inkling2::Inkling2GenerationProcessor as ModelGenerationProcessor>::RequestOutput;
+#[cfg(feature = "family-bonsai-ane")]
 type BonsaiAneRequestOutput =
     <::bonsai_ane::BonsaiAneGenerationProcessor as ModelGenerationProcessor>::RequestOutput;
 
@@ -31,16 +36,22 @@ type TranslatedChatToken = Result<ModelGeneratedTokenTranslation, ModelGeneratio
 
 pub enum ChatGenerationProcessor {
     /// The Qwen 3.5 processor, which Prism Hadamard packs share.
+    #[cfg(feature = "family-qwen35")]
     Qwen3_5(Box<Qwen3_5GenerationProcessor>),
+    #[cfg(feature = "family-inkling2")]
     Inkling2(Box<::inkling2::Inkling2GenerationProcessor>),
+    #[cfg(feature = "family-bonsai-ane")]
     BonsaiAne(Box<::bonsai_ane::BonsaiAneGenerationProcessor>),
 }
 
 /// One request's reply state, in the format of the family that prepared it.
 pub enum ChatRequestOutput {
     /// Boxed: far larger than the other family's state.
+    #[cfg(feature = "family-qwen35")]
     Qwen3_5(Box<Qwen3_5RequestOutput>),
+    #[cfg(feature = "family-inkling2")]
     Inkling2(Inkling2RequestOutput),
+    #[cfg(feature = "family-bonsai-ane")]
     BonsaiAne(BonsaiAneRequestOutput),
 }
 
@@ -50,20 +61,26 @@ impl ModelGenerationProcessor for ChatGenerationProcessor {
 
     fn ready_event(&self) -> WorkerEvent {
         match self {
+            #[cfg(feature = "family-qwen35")]
             Self::Qwen3_5(processor) => processor.ready_event(),
+            #[cfg(feature = "family-inkling2")]
             Self::Inkling2(processor) => processor.ready_event(),
+            #[cfg(feature = "family-bonsai-ane")]
             Self::BonsaiAne(processor) => processor.ready_event(),
         }
     }
 
     fn prepare_chat_generation(&self, command: &ChatGenerationCommand) -> PreparedChatGeneration {
         match self {
+            #[cfg(feature = "family-qwen35")]
             Self::Qwen3_5(processor) => processor
                 .prepare_chat_generation(command)
                 .map(qwen3_5_prepared_generation),
+            #[cfg(feature = "family-inkling2")]
             Self::Inkling2(processor) => processor
                 .prepare_chat_generation(command)
                 .map(inkling2_prepared_generation),
+            #[cfg(feature = "family-bonsai-ane")]
             Self::BonsaiAne(processor) => processor
                 .prepare_chat_generation(command)
                 .map(bonsai_ane_prepared_generation),
@@ -72,8 +89,11 @@ impl ModelGenerationProcessor for ChatGenerationProcessor {
 
     fn is_end_of_sequence_token(&self, generated_token_id: u32) -> bool {
         match self {
+            #[cfg(feature = "family-qwen35")]
             Self::Qwen3_5(processor) => processor.is_end_of_sequence_token(generated_token_id),
+            #[cfg(feature = "family-inkling2")]
             Self::Inkling2(processor) => processor.is_end_of_sequence_token(generated_token_id),
+            #[cfg(feature = "family-bonsai-ane")]
             Self::BonsaiAne(processor) => processor.is_end_of_sequence_token(generated_token_id),
         }
     }
@@ -83,13 +103,19 @@ impl ModelGenerationProcessor for ChatGenerationProcessor {
         request_output: &mut ChatRequestOutput,
         generated_token_id: u32,
     ) -> TranslatedChatToken {
+        // When built with a single `family-*` feature via `--no-default-features`,
+        // only one enum variant exists and the cross-family guard is unreachable.
+        #[allow(unreachable_patterns)]
         match (self, request_output) {
+            #[cfg(feature = "family-qwen35")]
             (Self::Qwen3_5(processor), ChatRequestOutput::Qwen3_5(request_output)) => {
                 processor.translate_generated_token(request_output, generated_token_id)
             }
+            #[cfg(feature = "family-inkling2")]
             (Self::Inkling2(processor), ChatRequestOutput::Inkling2(request_output)) => {
                 processor.translate_generated_token(request_output, generated_token_id)
             }
+            #[cfg(feature = "family-bonsai-ane")]
             (Self::BonsaiAne(processor), ChatRequestOutput::BonsaiAne(request_output)) => {
                 processor.translate_generated_token(request_output, generated_token_id)
             }
@@ -101,13 +127,17 @@ impl ModelGenerationProcessor for ChatGenerationProcessor {
         &self,
         request_output: &mut ChatRequestOutput,
     ) -> Result<Vec<ChatGenerationOutput>, ModelGenerationOutputError> {
+        #[allow(unreachable_patterns)]
         match (self, request_output) {
+            #[cfg(feature = "family-qwen35")]
             (Self::Qwen3_5(processor), ChatRequestOutput::Qwen3_5(request_output)) => {
                 processor.finish_request_output(request_output)
             }
+            #[cfg(feature = "family-inkling2")]
             (Self::Inkling2(processor), ChatRequestOutput::Inkling2(request_output)) => {
                 processor.finish_request_output(request_output)
             }
+            #[cfg(feature = "family-bonsai-ane")]
             (Self::BonsaiAne(processor), ChatRequestOutput::BonsaiAne(request_output)) => {
                 processor.finish_request_output(request_output)
             }
@@ -116,6 +146,7 @@ impl ModelGenerationProcessor for ChatGenerationProcessor {
     }
 }
 
+#[cfg(feature = "family-qwen35")]
 fn qwen3_5_prepared_generation(
     prepared: PreparedModelGeneration<TextInferenceRequest, Qwen3_5RequestOutput>,
 ) -> PreparedModelGeneration<TextInferenceRequest, ChatRequestOutput> {
@@ -125,6 +156,7 @@ fn qwen3_5_prepared_generation(
     )
 }
 
+#[cfg(feature = "family-inkling2")]
 fn inkling2_prepared_generation(
     prepared: PreparedModelGeneration<TextInferenceRequest, Inkling2RequestOutput>,
 ) -> PreparedModelGeneration<TextInferenceRequest, ChatRequestOutput> {
@@ -134,6 +166,7 @@ fn inkling2_prepared_generation(
     )
 }
 
+#[cfg(feature = "family-bonsai-ane")]
 fn bonsai_ane_prepared_generation(
     prepared: PreparedModelGeneration<TextInferenceRequest, BonsaiAneRequestOutput>,
 ) -> PreparedModelGeneration<TextInferenceRequest, ChatRequestOutput> {
@@ -145,6 +178,7 @@ fn bonsai_ane_prepared_generation(
 
 /// A worker serves one family at a time, so a reply state never meets
 /// another family's processor unless the worker itself is broken.
+#[allow(dead_code)]
 fn reply_state_of_another_family() -> ModelGenerationOutputError {
     ModelGenerationOutputError::Fatal {
         reason: "a reply was read by another model family's processor".to_owned(),
