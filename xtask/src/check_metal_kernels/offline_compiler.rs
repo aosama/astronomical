@@ -10,6 +10,9 @@ use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
+use super::alloca_spill_check::{
+    array_alloca_budget_for_job, find_oversized_thread_memory_allocas, format_spill_violation,
+};
 use super::compile_jobs::CompileJob;
 
 /// Where a compiled source's digest is remembered, under the target folder.
@@ -19,6 +22,9 @@ const PROGRESS_INTERVAL: Duration = Duration::from_secs(5);
 /// MLX compiles custom kernels in safe math mode unless asked otherwise
 /// (`CompileOptions::math_mode` in MLX's `custom_kernel.h`).
 const MATH_MODE_FLAG: &str = "-fmetal-math-mode=safe";
+/// Digest discriminator so cached digests re-run whenever static AIR spill
+/// rules or optimization flags change.
+const AIR_SPILL_CHECK_POLICY_VERSION: &str = "air-o2-alloca-spill-v1";
 
 /// Where the compiler is and what it compiles against.
 pub(crate) struct OfflineCompiler {
@@ -54,6 +60,8 @@ impl OfflineCompiler {
         hasher.update(compile_job.full_source.as_bytes());
         hasher.update(compile_job.language_version.as_bytes());
         hasher.update(MATH_MODE_FLAG.as_bytes());
+        hasher.update(AIR_SPILL_CHECK_POLICY_VERSION.as_bytes());
+        hasher.update(array_alloca_budget_for_job(&compile_job.description).to_le_bytes());
         hasher.update(self.mlx_source_directory.to_string_lossy().as_bytes());
         lowercase_hex::encode_lowercase_hex(&hasher.finalize())
     }
@@ -139,40 +147,71 @@ impl OfflineCompiler {
         compile_job: &CompileJob,
     ) -> Result<(), CompileFailure> {
         let source_file = self.scratch_directory.join(format!("{job_digest}.metal"));
-        let air_file = self.scratch_directory.join(format!("{job_digest}.air"));
+        let air_ir_file = self.scratch_directory.join(format!("{job_digest}.ll"));
         let failure = |compiler_output: String| CompileFailure {
             description: compile_job.description.clone(),
             compiler_output,
         };
         std::fs::write(&source_file, &compile_job.full_source)
             .map_err(|write_error| failure(write_error.to_string()))?;
+        // Emit optimized textual AIR LLVM IR (-S -O2) in the same single
+        // compiler pass so syntax/type validation and static thread-memory
+        // alloca spill checks share one invocation per kernel instantiation.
         let compiler_run = Command::new("xcrun")
-            .args(["-sdk", "macosx", "metal", "-c", "-w", MATH_MODE_FLAG])
+            .args(["-sdk", "macosx", "metal", "-S", "-O2", "-w", MATH_MODE_FLAG])
             .arg(format!("-std={}", compile_job.language_version))
             .arg("-I")
             .arg(&self.mlx_source_directory)
             .arg("-DMLX_METAL_JIT")
             .arg(&source_file)
             .arg("-o")
-            .arg(&air_file)
+            .arg(&air_ir_file)
             .output()
             .map_err(|launch_error| failure(format!("xcrun could not start: {launch_error}")))?;
-        let _ = std::fs::remove_file(&air_file);
-        if compiler_run.status.success() {
-            let _ = std::fs::remove_file(&source_file);
-            return Ok(());
+        if !compiler_run.status.success() {
+            let _ = std::fs::remove_file(&air_ir_file);
+            return Err(self.keep_failed_source(
+                job_digest,
+                &source_file,
+                compile_job,
+                &String::from_utf8_lossy(&compiler_run.stderr),
+            ));
         }
+        let air_ir_text = std::fs::read_to_string(&air_ir_file)
+            .map_err(|read_error| failure(format!("could not read AIR IR: {read_error}")))?;
+        let _ = std::fs::remove_file(&air_ir_file);
+        let max_allowed_bytes = array_alloca_budget_for_job(&compile_job.description);
+        let spill_findings = find_oversized_thread_memory_allocas(&air_ir_text, max_allowed_bytes);
+        if !spill_findings.is_empty() {
+            let diagnostic = format_spill_violation(&spill_findings, max_allowed_bytes);
+            return Err(self.keep_failed_source(
+                job_digest,
+                &source_file,
+                compile_job,
+                &diagnostic,
+            ));
+        }
+        let _ = std::fs::remove_file(&source_file);
+        Ok(())
+    }
+
+    fn keep_failed_source(
+        &self,
+        job_digest: &str,
+        source_file: &Path,
+        compile_job: &CompileJob,
+        diagnostic: &str,
+    ) -> CompileFailure {
         // The failed source is kept beside the remembered digests, so the
         // line numbers in the compiler's words can be read after the run.
         let kept_source = self
             .compiled_source_store
             .join(format!("failed-{job_digest}.metal"));
-        let _ = std::fs::rename(&source_file, &kept_source);
-        Err(failure(format!(
-            "{}(source kept at {})",
-            String::from_utf8_lossy(&compiler_run.stderr),
-            kept_source.display()
-        )))
+        let _ = std::fs::rename(source_file, &kept_source);
+        CompileFailure {
+            description: compile_job.description.clone(),
+            compiler_output: format!("{diagnostic}\n(source kept at {})", kept_source.display()),
+        }
     }
 }
 

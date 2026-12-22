@@ -311,9 +311,7 @@ pub fn merged_ledger(
 }
 
 /// The ledger of the highest release version in the directory, or `None`
-/// when no release has been measured yet. The table command compares two
-/// named ledgers, so only the tests ask for the newest one by itself.
-#[cfg(test)]
+/// when no release has been measured yet.
 pub(crate) fn newest_ledger(repository_root: &Path) -> Result<Option<ReleaseSpeedLedger>, String> {
     ledger_versions_newest_first(repository_root)
         .first()

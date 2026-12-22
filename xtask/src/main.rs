@@ -81,8 +81,9 @@ use checks::{
     tier_pyramid,
 };
 use ci::{
-    app_store_packaging_changed, github_actions_cache_prune, model_loading_changed, pre_push_plan,
-    sccache_save, staged_package_scope, test_lanes, verified_tree, version_only_bump,
+    app_store_packaging_changed, build_summary, github_actions_cache_prune, model_loading_changed,
+    pre_push_plan, sccache_save, staged_package_scope, test_lanes, verified_tree,
+    version_only_bump,
 };
 use docs_and_site::{
     contract_catalog, notices, opencode_plugin_release, shared_palette, site_link_check, site_pages,

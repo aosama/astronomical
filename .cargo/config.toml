@@ -16,6 +16,7 @@ warnings = "deny"
 # test-lanes) and `cargo xtask lane-cargo ALIAS` builds the command.
 test-integration = "xtask lane-cargo test-integration"
 nextest-integration = "xtask lane-cargo nextest-integration"
+nextest-archive-unit-lib = "xtask lane-cargo nextest-archive-unit-lib"
 nextest-archive-integration = "xtask lane-cargo nextest-archive-integration"
 nextest-archive-rest-api = "xtask lane-cargo nextest-archive-rest-api"
 nextest-archive-e2e = "xtask lane-cargo nextest-archive-e2e"

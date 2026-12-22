@@ -257,3 +257,72 @@ fn should_keep_a_tasks_peak_memory_through_a_write_and_a_read() {
         "a task with no memory reading writes no field"
     );
 }
+
+#[test]
+fn should_enforce_positive_temperature_and_valid_figures_across_all_committed_ledgers() {
+    let repository_root = crate::workspace_root_from_manifest_directory();
+    let ledger_versions = super::ledger_versions_newest_first(&repository_root);
+    assert!(
+        !ledger_versions.is_empty(),
+        "repository should hold at least one committed release speed ledger"
+    );
+    for ledger_version in &ledger_versions {
+        let ledger_file = super::ledger_path(&repository_root, ledger_version);
+        let parsed_ledger = read_ledger(&ledger_file).unwrap_or_else(|error| {
+            panic!(
+                "committed ledger {} should parse cleanly: {error}",
+                ledger_file.display()
+            )
+        });
+        assert_eq!(parsed_ledger.astronomical_version, *ledger_version);
+        assert!(
+            !parsed_ledger.measurements.is_empty(),
+            "committed ledger {ledger_version} should hold measurements"
+        );
+        for speed_measurement in &parsed_ledger.measurements {
+            assert!(
+                speed_measurement.temperature > 0.0,
+                "committed ledger {ledger_version} ({}/{}) must not measure greedy temperature=0",
+                speed_measurement.model_id,
+                speed_measurement.task
+            );
+            assert!(
+                speed_measurement.figures.reply_tokens_per_second.median > 0.0,
+                "committed ledger {ledger_version} ({}/{}) must record positive reply tok/s",
+                speed_measurement.model_id,
+                speed_measurement.task
+            );
+            assert!(
+                speed_measurement.figures.prefill_tokens_per_second.median > 0.0,
+                "committed ledger {ledger_version} ({}/{}) must record positive prefill tok/s",
+                speed_measurement.model_id,
+                speed_measurement.task
+            );
+            if let Some(peak_memory) = speed_measurement.figures.peak_mlx_memory_bytes {
+                assert!(
+                    peak_memory.median >= 0.0 && peak_memory.lowest <= peak_memory.highest,
+                    "committed ledger {ledger_version} has invalid peak memory spread"
+                );
+            }
+        }
+    }
+    if ledger_versions.len() >= 2 {
+        let newest = read_ledger(&super::ledger_path(&repository_root, &ledger_versions[0]))
+            .expect("newest ledger should parse");
+        let previous = read_ledger(&super::ledger_path(&repository_root, &ledger_versions[1]))
+            .expect("previous ledger should parse");
+        let reference_cases =
+            crate::measure_speed::reference_set::load_reference_set(&repository_root)
+                .expect("reference set should load")
+                .cases;
+        let comparison_markdown = crate::release_speed::speed_comparison::release_speed_section(
+            &previous,
+            &newest,
+            &reference_cases,
+        );
+        assert!(
+            comparison_markdown.starts_with("## Speed\n"),
+            "newest committed ledger should compare cleanly against its predecessor"
+        );
+    }
+}

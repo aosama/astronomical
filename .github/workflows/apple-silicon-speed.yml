@@ -1,0 +1,55 @@
+name: Apple Silicon Speed Measurement
+
+on:
+  push:
+    branches:
+      - 'release/*'
+  workflow_dispatch:
+    inputs:
+      model_id:
+        description: Optional single reference-set model ID to measure (empty runs full reference set)
+        required: false
+        default: ''
+        type: string
+      base_url:
+        description: Optional Astronomical server base URL override
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  # Hardware decode/prefill throughput measurements require exclusive access to
+  # unified GPU memory and Metal bandwidth so runs never contend on the same
+  # Apple Silicon host (issue #3430).
+  group: apple-silicon-hardware-exclusive
+  cancel-in-progress: false
+
+jobs:
+  measure-speed:
+    name: Apple Silicon reference-set speed measurement
+    runs-on: [self-hosted, macOS, ARM64, astronomical-bench]
+    timeout-minutes: 60
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Measure reference-set throughput and compare with latest ledger
+        shell: bash
+        env:
+          BENCH_MODEL_ID: ${{ inputs.model_id }}
+          BENCH_BASE_URL: ${{ inputs.base_url }}
+        run: |
+          set -euo pipefail
+          measure_args=(xtask measure-speed --reference-set --compare-latest)
+          if [ -n "$BENCH_BASE_URL" ]; then
+            measure_args+=(--base-url "$BENCH_BASE_URL")
+          fi
+          if [ -n "$BENCH_MODEL_ID" ]; then
+            measure_args+=("$BENCH_MODEL_ID")
+          fi
+          cargo "${measure_args[@]}"
