@@ -200,6 +200,30 @@ const FORBIDDEN_DEPENDENCY_RULES: &[ForbiddenDependencyRule] = &[
         forbidden_crate: "model-serving",
         rationale: "model-library sits below apps/daemon and must never depend on model-serving",
     },
+    // The Neural Engine program lifecycle crate (#3001) sits in the engine
+    // layer above crates/hardware/neural-engine and below model families, so
+    // it must stay free of qwen35, model-serving, and MLX fork bindings.
+    // (crates/hardware/neural-engine declares an optional mlx-hand-off feature
+    // on mlx-bridge, so raw metadata reachability sees that optional edge;
+    // neural-engine-runtime never enables mlx-hand-off.)
+    ForbiddenDependencyRule {
+        rule_name: "neural-engine-runtime-without-qwen35",
+        source_crate: "neural-engine-runtime",
+        forbidden_crate: "qwen35",
+        rationale: "neural-engine-runtime holds family-neutral program lifecycle machinery and must never depend on qwen35",
+    },
+    ForbiddenDependencyRule {
+        rule_name: "neural-engine-runtime-without-serving",
+        source_crate: "neural-engine-runtime",
+        forbidden_crate: "model-serving",
+        rationale: "neural-engine-runtime sits in the engine layer below families and must never depend on model-serving",
+    },
+    ForbiddenDependencyRule {
+        rule_name: "neural-engine-runtime-without-mlx-fork-bindings",
+        source_crate: "neural-engine-runtime",
+        forbidden_crate: "mlx-c-fork",
+        rationale: "neural-engine-runtime manages astro_neural_engine_program_cache and lifecycle records without linking MLX fork bindings",
+    },
 ];
 
 /// One detected violation with the offending dependency chain, source crate

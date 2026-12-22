@@ -19,7 +19,7 @@ workspace = true
 
 [features]
 default = []
-direct-mlx = ["text-generation/direct-mlx", "dep:neural-engine", "dep:graph-host-step", "graph-host-step/direct-mlx", "dep:runtime-integration", "dep:mlx-bridge", "dep:mlx-c-fork", "dep:astro-expert-cache", "astro-expert-cache/direct-mlx", "jangtq2-qwen35/direct-mlx", "prism-hadamard/direct-mlx", "engine-core/direct-mlx", "model-primitives/direct-mlx", "artifact-validation/direct-mlx"]
+direct-mlx = ["text-generation/direct-mlx", "dep:neural-engine", "dep:neural-engine-runtime", "dep:graph-host-step", "graph-host-step/direct-mlx", "dep:runtime-integration", "dep:mlx-bridge", "dep:mlx-c-fork", "dep:astro-expert-cache", "astro-expert-cache/direct-mlx", "jangtq2-qwen35/direct-mlx", "prism-hadamard/direct-mlx", "engine-core/direct-mlx", "model-primitives/direct-mlx", "artifact-validation/direct-mlx"]
 
 # The Qwen 3.5 family (issue #2340). One-way edge: nothing here may depend on
 # model-serving or on the decision models above it;
@@ -49,6 +49,7 @@ prism-hadamard = { path = "../../../weight-formats/prism-hadamard" }
 lowercase-hex = { path = "../../../foundation/lowercase-hex" }
 memory-policy = { path = "../../../foundation/memory-policy" }
 neural-engine = { path = "../../../hardware/neural-engine", features = ["mlx-hand-off"], optional = true }
+neural-engine-runtime = { path = "../../../engine/neural-engine-runtime", optional = true }
 runtime-integration = { path = "../../../foundation/runtime-integration", features = ["mlx"], optional = true }
 mlx-bridge = { workspace = true, optional = true }
 mlx-c-fork = { path = "../../../foundation/mlx-c-fork", optional = true }

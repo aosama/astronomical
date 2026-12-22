@@ -1,0 +1,28 @@
+[package]
+name = "neural-engine-runtime"
+description = "Family-neutral Apple Neural Engine hybrid-prefill program lifecycle: astro_neural_engine_program_cache storage, background preparation, wired-memory measurement, idle watch, placement/speed/memory records, and A/B chunk comparison (issue #3001)."
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+# The test lanes this package runs in. `cargo xtask lane-cargo` builds each
+# lane's command from these declarations (issue #2473, Step 6), so no alias
+# lists packages by hand; an empty list says the package is in no lane.
+[package.metadata.astronomical]
+test-lanes = ["integration", "integration-and-rest", "nextest"]
+
+[lints]
+workspace = true
+
+[dependencies]
+config = { path = "../../foundation/config" }
+memory-policy = { path = "../../foundation/memory-policy" }
+neural-engine = { path = "../../hardware/neural-engine" }
+serde_json.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile = "=3.27.0"

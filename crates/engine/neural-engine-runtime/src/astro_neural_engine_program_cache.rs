@@ -32,13 +32,13 @@ use neural_engine::core_ml::{
 };
 
 use super::host_description::{current_host_environment, macos_product_version};
-use super::neural_engine_mlp_prefill::NEURAL_ENGINE_FINISH_TIMEOUT;
 use super::neural_engine_program_placement_record::{
     PlacementCheck, forget_placement_verified, placement_check_for, record_placement_verified,
 };
 use super::neural_engine_program_preparation::{
     ProgramBuildJob, ProgramBuildOutcome, ProgramBuilder,
 };
+use crate::NEURAL_ENGINE_FINISH_TIMEOUT;
 
 const MANIFEST_TEMPORARY_FILE_NAME: &str = ".programs.json.incomplete";
 const BUILT_WITH: &str = concat!("Astronomical ", env!("CARGO_PKG_VERSION"));
