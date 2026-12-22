@@ -28,10 +28,29 @@ fn host_tensor_for_layout(
         shape[sequence_axis] = tensor_layout.sequence_element_count_for_tokens(block_token_count);
     }
     let element_count = shape.iter().product();
+    let elements = match tensor_layout.dtype() {
+        crate::AstroDecoderStateCacheTensorDtype::UInt8 => {
+            AstroSsdPromptCacheHostTensorElements::UInt8(
+                (0..element_count)
+                    .map(|element_index| u8::try_from(element_index % 251).unwrap_or(0))
+                    .collect(),
+            )
+        }
+        crate::AstroDecoderStateCacheTensorDtype::Float16
+        | crate::AstroDecoderStateCacheTensorDtype::BFloat16 => {
+            AstroSsdPromptCacheHostTensorElements::SixteenBit(vec![0x3F80; element_count])
+        }
+        crate::AstroDecoderStateCacheTensorDtype::Float32 => {
+            AstroSsdPromptCacheHostTensorElements::Float32(vec![1.0; element_count])
+        }
+        crate::AstroDecoderStateCacheTensorDtype::Int32 => {
+            AstroSsdPromptCacheHostTensorElements::Int32(vec![7; element_count])
+        }
+    };
     AstroSsdPromptCacheHostTensor {
         safetensors_dtype_name: tensor_layout.dtype().safetensors_dtype_name(),
         shape,
-        elements: AstroSsdPromptCacheHostTensorElements::SixteenBit(vec![0x3F80; element_count]),
+        elements,
     }
 }
 
@@ -280,4 +299,149 @@ fn should_stage_a_grouped_sequence_tensor_at_exact_contract_size_including_zero_
             "token_count={token_count}"
         );
     }
+}
+
+fn quantized_k8v5_test_contract() -> AstroSsdPromptCacheModelContract {
+    use memory_policy::kv_cache_format::AstroDecoderStateCacheKvFormat;
+
+    // Asymmetric K8V5 test layout: packed UInt8 keys (36 B/head) and values
+    // (24 B/head) alongside unquantized BF16 grouped indexer block keys.
+    let quantized_layout = crate::AstroDecoderStateCacheLayout::new_with_contract_metadata(
+        vec![crate::AstroDecoderStateCacheLayerLayout::composite(vec![
+            crate::AstroDecoderStateCacheLayerLayout::append_only_attention(
+                crate::AstroDecoderStateCacheTensorLayout::sequence(
+                    "attention.keys",
+                    crate::AstroDecoderStateCacheTensorDtype::UInt8,
+                    vec![1, 2, 0, 36],
+                    2,
+                ),
+                crate::AstroDecoderStateCacheTensorLayout::sequence(
+                    "attention.values",
+                    crate::AstroDecoderStateCacheTensorDtype::UInt8,
+                    vec![1, 2, 0, 24],
+                    2,
+                ),
+                16,
+            ),
+            crate::AstroDecoderStateCacheLayerLayout::sequence_tensor(
+                crate::AstroDecoderStateCacheTensorLayout::sequence_grouped(
+                    "qwen4.indexer_block_keys",
+                    crate::AstroDecoderStateCacheTensorDtype::BFloat16,
+                    vec![1, 1, 0, 16],
+                    2,
+                    4,
+                ),
+            ),
+        ])],
+        AstroDecoderStateCacheKvFormat::K8V5,
+        "",
+    )
+    .expect("quantized K8V5 layout builds");
+    AstroSsdPromptCacheModelContract::resolve(
+        "qwen4-k8v5-test".to_owned(),
+        "rev1".to_owned(),
+        quantized_layout,
+        1024,
+        1_073_741_824,
+        1_073_741_824,
+        Some(16),
+        1,
+    )
+    .expect("contract resolves")
+}
+
+#[test]
+fn should_stage_and_round_trip_quantized_uint8_kv_block_at_exact_contract_size() {
+    use crate::astro_ssd_prompt_cache::host_safetensors_reader::read_host_safetensors;
+
+    let contract = quantized_k8v5_test_contract();
+    // Verify full block (16) and partial tail (7) stage at exact contract size and read back identically.
+    for token_count in [16_usize, 7] {
+        let staging_directory = tempfile::tempdir().expect("staging dir");
+        let expected_host_tensors = ornith_sequence_state_tensors(&contract, token_count);
+        let staged_file = save_direct_safetensors_file_with_name(
+            staging_directory.path(),
+            SEQUENCE_STATE_FILE_NAME,
+            &expected_host_tensors,
+            token_count,
+            &contract,
+            &mut PerformanceAttribution::disabled(),
+        )
+        .expect("quantized K8V5 block validates");
+        assert_eq!(
+            staged_file.file_size_bytes,
+            contract
+                .sequence_state_file_bytes_for_block_token_count(token_count)
+                .expect("exact size for token_count"),
+            "token_count={token_count}"
+        );
+        let expected_names: Vec<String> = expected_host_tensors.keys().cloned().collect();
+        let reopened = File::open(&staged_file.file_path).expect("reopen staged block");
+        let restored_host_tensors =
+            read_host_safetensors(&reopened, &staged_file.file_path, &expected_names)
+                .expect("read back quantized block");
+        assert_eq!(restored_host_tensors, expected_host_tensors);
+    }
+}
+
+#[test]
+fn should_round_trip_an_empty_uint8_tensor() {
+    use crate::astro_ssd_prompt_cache::host_safetensors_reader::read_host_safetensors;
+
+    // Boundary: zero-element UInt8 tensor through the zero-copy writer fast path.
+    let output_directory = tempfile::tempdir().expect("output directory");
+    let output_path = output_directory.path().join("empty_u8.safetensors");
+    let mut empty_uint8_tensors = AstroSsdPromptCacheHostTensors::new();
+    empty_uint8_tensors.insert(
+        "layer_0_attention.keys".to_owned(),
+        AstroSsdPromptCacheHostTensor {
+            safetensors_dtype_name: "U8",
+            shape: vec![1, 2, 0, 36],
+            elements: AstroSsdPromptCacheHostTensorElements::UInt8(Vec::new()),
+        },
+    );
+    write_host_safetensors(
+        File::create(&output_path).expect("create empty u8 file"),
+        &empty_uint8_tensors,
+        &[],
+    )
+    .expect("write empty u8 safetensors");
+    let reopened = File::open(&output_path).expect("reopen empty u8 file");
+    let restored_empty_tensors = read_host_safetensors(
+        &reopened,
+        &output_path,
+        &["layer_0_attention.keys".to_owned()],
+    )
+    .expect("read back empty u8 tensor");
+    assert_eq!(restored_empty_tensors, empty_uint8_tensors);
+}
+
+#[test]
+fn should_reject_mismatched_dtype_on_quantized_uint8_contract() {
+    // Negative: mismatched dtype (BF16 header on a UInt8 quantized contract) is rejected cleanly.
+    let contract = quantized_k8v5_test_contract();
+    let staging_directory = tempfile::tempdir().expect("staging dir");
+    let mut wrong_dtype_tensors = ornith_sequence_state_tensors(&contract, 16);
+    let corrupted_keys = wrong_dtype_tensors
+        .get_mut("layer_0_attention.keys")
+        .expect("keys tensor present");
+    corrupted_keys.safetensors_dtype_name = "BF16";
+    let staging_outcome = save_direct_safetensors_file_with_name(
+        staging_directory.path(),
+        SEQUENCE_STATE_FILE_NAME,
+        &wrong_dtype_tensors,
+        16,
+        &contract,
+        &mut PerformanceAttribution::disabled(),
+    );
+    assert!(matches!(
+        staging_outcome,
+        Err(AstroSsdPromptCacheDiskStoreError::ValidateBlock { .. })
+    ));
+    assert_eq!(
+        fs::read_dir(staging_directory.path())
+            .expect("staging dir reads")
+            .count(),
+        0
+    );
 }

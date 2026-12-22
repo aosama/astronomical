@@ -82,7 +82,7 @@ fn read_single_host_tensor(
                 reason: format!("failed to read payload for tensor {tensor_name:?}: {source}"),
             },
         )?;
-    let elements = decode_little_endian_elements(safetensors_dtype_name, &raw_payload_bytes);
+    let elements = decode_little_endian_elements(safetensors_dtype_name, raw_payload_bytes);
     Ok(AstroSsdPromptCacheHostTensor {
         safetensors_dtype_name,
         shape: tensor_view.shape.clone(),
@@ -95,6 +95,7 @@ fn resolve_supported_host_dtype(
     dtype_name: &str,
 ) -> Result<(&'static str, usize), AstroSsdPromptCacheDiskStoreError> {
     match dtype_name {
+        "U8" => Ok(("U8", 1)),
         "F16" => Ok(("F16", 2)),
         "BF16" => Ok(("BF16", 2)),
         "F32" => Ok(("F32", 4)),
@@ -226,9 +227,12 @@ fn read_host_error(file_path: &Path, reason: String) -> AstroSsdPromptCacheDiskS
 
 fn decode_little_endian_elements(
     safetensors_dtype_name: &'static str,
-    raw_payload_bytes: &[u8],
+    raw_payload_bytes: Vec<u8>,
 ) -> AstroSsdPromptCacheHostTensorElements {
     match safetensors_dtype_name {
+        // Move the owned byte buffer directly to avoid a second allocation and
+        // copy when restoring packed quantized KV slabs.
+        "U8" => AstroSsdPromptCacheHostTensorElements::UInt8(raw_payload_bytes),
         "F16" | "BF16" => {
             let elements = raw_payload_bytes
                 .as_chunks::<2>()

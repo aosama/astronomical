@@ -16,13 +16,17 @@ use std::io::Write;
 
 use crate::astro_ssd_prompt_cache::disk_store_error::AstroSsdPromptCacheDiskStoreError;
 use crate::astro_ssd_prompt_cache::host_state_tensor::{
-    AstroSsdPromptCacheHostTensor, AstroSsdPromptCacheHostTensors,
+    AstroSsdPromptCacheHostTensor, AstroSsdPromptCacheHostTensorElements,
+    AstroSsdPromptCacheHostTensors,
 };
 
 /// Elements converted to bytes per write: large enough that a 64 MiB tensor
 /// is a few dozen writes, small enough that the conversion buffer stays a
 /// few MiB beside the block's own host copy.
 const ELEMENTS_PER_WRITE: usize = 1 << 20;
+
+/// Maximum bytes written per chunk (4 MiB = `ELEMENTS_PER_WRITE` 32-bit values).
+const MAX_PAYLOAD_WRITE_BYTES: usize = ELEMENTS_PER_WRITE * 4;
 
 /// Writes `host_tensors` and `metadata_entries` to `output_file` and
 /// synchronizes it, returning the bytes written.
@@ -45,7 +49,7 @@ pub fn write_host_safetensors(
         &mut written_byte_count,
     )?;
     write_counted(&mut output_file, &header_bytes, &mut written_byte_count)?;
-    let mut payload_bytes = Vec::with_capacity(ELEMENTS_PER_WRITE * 4);
+    let mut payload_bytes = Vec::new();
     for (_, host_tensor) in &tensors_in_payload_order {
         write_tensor_payload(
             &mut output_file,
@@ -118,7 +122,18 @@ fn write_tensor_payload(
     payload_bytes: &mut Vec<u8>,
     written_byte_count: &mut u64,
 ) -> Result<(), AstroSsdPromptCacheDiskStoreError> {
+    if let AstroSsdPromptCacheHostTensorElements::UInt8(raw_payload_bytes) = &host_tensor.elements {
+        // Packed quantized KV slabs are already raw bytes; streaming slices directly
+        // avoids a second pass copying tens of MiB into the staging buffer.
+        for raw_payload_chunk in raw_payload_bytes.chunks(MAX_PAYLOAD_WRITE_BYTES) {
+            write_counted(output_file, raw_payload_chunk, written_byte_count)?;
+        }
+        return Ok(());
+    }
     let element_count = host_tensor.element_count();
+    if element_count > 0 && payload_bytes.capacity() < MAX_PAYLOAD_WRITE_BYTES {
+        payload_bytes.reserve(MAX_PAYLOAD_WRITE_BYTES);
+    }
     let mut first_element = 0;
     while first_element < element_count {
         let end_element = (first_element + ELEMENTS_PER_WRITE).min(element_count);
