@@ -1,10 +1,11 @@
 //! Keeping the hidden rows a hosted drafter reads, as a forward makes them.
 //!
-//! A DFlash drafter conditions on the target's hidden rows after a few
-//! chosen layers (its taps). The streaming model's layer loops are the one
-//! place those rows exist, so a caller that hosts a drafter asks for the
-//! taps before a forward and takes them after it. A forward nobody asked
-//! taps of keeps nothing and costs one borrow a layer.
+//! A DFlash drafter conditions on the target's hidden rows at a few chosen
+//! capture points (post-layer outputs on single-stream targets, or pre-layer
+//! `hc_mix` inputs / final mixer output on multi-lane targets). The streaming
+//! model's layer loops are the one place those rows exist, so a caller that
+//! hosts a drafter asks for the taps before a forward and takes them after it.
+//! A forward nobody asked taps of keeps nothing and costs one borrow a layer.
 //!
 //! A prompt is read one layer at a time over several spans, so a tap's
 //! rows arrive span by span, and every span of one layer before any span
@@ -27,7 +28,7 @@ pub struct DraftTapCapture {
 
 #[derive(Debug)]
 struct RequestedTaps {
-    /// The layers whose output rows are kept, in the drafter's order.
+    /// The capture layer indices whose rows are kept, in the drafter's order.
     tap_layer_ids: Vec<i32>,
     /// Highest requested tap layer index; once this layer records rows for a
     /// span, every tap for that span is already in the MLX graph.
@@ -38,7 +39,7 @@ struct RequestedTaps {
     kept_spans_by_tap: Vec<Vec<KeptSpan>>,
 }
 
-/// One span's rows after one tapped layer.
+/// One span's rows at one captured tap point.
 #[derive(Debug)]
 struct KeptSpan {
     first_position: i32,
@@ -57,8 +58,8 @@ pub struct CapturedTaps {
 }
 
 impl DraftTapCapture {
-    /// Asks the forward about to run to keep the rows after
-    /// `tap_layer_ids`, at most the newest `row_limit` of them a tap.
+    /// Asks the forward about to run to keep the rows at `tap_layer_ids`, at
+    /// most the newest `row_limit` of them a tap.
     pub fn begin(&self, tap_layer_ids: &[i32], row_limit: usize) {
         let mut kept_spans_by_tap = Vec::new();
         kept_spans_by_tap.resize_with(tap_layer_ids.len(), Vec::new);
@@ -72,6 +73,18 @@ impl DraftTapCapture {
             row_limit: row_limit.max(1),
             kept_spans_by_tap,
         });
+    }
+
+    /// Whether the active capture requested rows at `capture_layer_index`.
+    #[must_use]
+    pub fn wants_layer(&self, capture_layer_index: usize) -> bool {
+        let requested = self.requested.borrow();
+        requested.as_ref().is_some_and(|requested_taps| {
+            requested_taps
+                .tap_layer_ids
+                .iter()
+                .any(|&tap_layer_id| usize::try_from(tap_layer_id) == Ok(capture_layer_index))
+        })
     }
 
     /// Keeps `layer_rows` (`[1, rows, hidden]`, the rows from

@@ -72,6 +72,7 @@ pub use drafter_checkpoint_format::{
 pub use drafter_configuration::{
     CandidateSelectorShape, DFlashDrafterConfiguration, DFlashDrafterConfigurationError,
     DrafterGeneration, DrafterLayerAttention, GroupedConvolutionShape, HEAD_ONLY_CANDIDATE_COUNT,
+    MultiLaneTapIndexing,
 };
 #[cfg(feature = "direct-mlx")]
 pub use drafter_context_state::{AttendedRows, DrafterContextStates};

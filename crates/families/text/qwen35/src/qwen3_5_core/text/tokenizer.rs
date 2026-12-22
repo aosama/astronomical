@@ -234,13 +234,8 @@ impl Qwen3_5Tokenizer {
                 architecture.variant
                     == crate::qwen3_5_core::configuration::Qwen4ArchitectureVariant::Qwen4Moe
             });
-        tokenizer.model_sampler_config = if is_qwen4_moe {
-            sampler_config::discover_qwen4_sampler_config(
-                validated_artifact.generation_config_bytes(),
-            )
-        } else {
-            sampler_config::discover_sampler_config(validated_artifact.generation_config_bytes())
-        };
+        tokenizer.model_sampler_config =
+            sampler_config::discover_sampler_config(validated_artifact.generation_config_bytes());
         if is_qwen4_moe {
             tokenizer.prompt_dialect = PromptDialect::Qwen4;
         }

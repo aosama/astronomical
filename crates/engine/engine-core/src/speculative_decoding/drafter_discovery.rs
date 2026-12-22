@@ -73,25 +73,23 @@ impl DrafterPairing {
         self.target_residual_lane_count <= 1 || self.supports_multi_lane_single_stream_taps
     }
 
-    fn maximum_supported_tap_layer(&self) -> i32 {
-        // Multi-lane targets capture layer `L`'s single-stream tap from layer
-        // `L + 1`'s attention hyper-connection, so `L + 1` must be a valid layer.
-        if self.target_residual_lane_count > 1 {
-            self.target_layer_count - 1
-        } else {
-            self.target_layer_count
-        }
-    }
-
     fn target_layers_match(&self, drafter_configuration: &DFlashDrafterConfiguration) -> bool {
         if !self.supports_target_lanes() {
             return false;
         }
-        let maximum_tap_layer = self.maximum_supported_tap_layer();
-        let taps_in_bounds = drafter_configuration
-            .target_tap_layer_ids
-            .iter()
-            .all(|layer_id| (0..maximum_tap_layer).contains(layer_id));
+        let taps_in_bounds = if self.target_residual_lane_count > 1 {
+            // Multi-lane targets capture `0..N` from layer `k`'s attention
+            // hyper-connection and `N` from the final `hyper_connection_mixer`.
+            drafter_configuration
+                .multi_lane_capture_layer_ids()
+                .iter()
+                .all(|capture_id| (0..=self.target_layer_count).contains(capture_id))
+        } else {
+            drafter_configuration
+                .target_tap_layer_ids
+                .iter()
+                .all(|layer_id| (0..self.target_layer_count).contains(layer_id))
+        };
         match drafter_configuration.target_layer_count {
             Some(declared_target_layers) => {
                 declared_target_layers == self.target_layer_count && taps_in_bounds

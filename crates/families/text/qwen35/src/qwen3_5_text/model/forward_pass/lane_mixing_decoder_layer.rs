@@ -251,28 +251,25 @@ impl Qwen3_5TextModel {
             &architecture,
             inputs.boundary_checkpoint_collector.as_deref_mut(),
         )?;
-        // DFlash `target_layer_ids` name 0-based HF layer outputs (`after layer L`).
-        // On Flash-Next (Qwen 4), layer `L` outputs a 4-lane residual; the next
-        // layer (`L + 1`)'s attention hyper-connection mixes those lanes into the
-        // single-stream `[1, rows, hidden_size]` state that SGLang captures
-        // (`qwen4_exp.py`, PR #55681). Measured on Qwen4-35B-A3B-Dflash2 GSM8K:
-        // capturing at `L + 1` yields AL=6.33 vs AL=3.05 at `L`.
-        if let Some(preceding_layer_index) = inputs.layer_index.checked_sub(1) {
-            let capture = &self.paged_forward_missing_route_collector.draft_tap_capture;
-            if inputs.allow_early_tap_overlap {
-                let _ = capture.keep_layer_rows_and_overlap_taps(
-                    &self.runtime,
-                    preceding_layer_index,
-                    inputs.rope_offset_tokens,
-                    &attention_read.block_input,
-                );
-            } else {
-                capture.keep_layer_rows(
-                    preceding_layer_index,
-                    inputs.rope_offset_tokens,
-                    &attention_read.block_input,
-                );
-            }
+        // Multi-lane capture indices map directly to this layer's attention
+        // hyper-connection single-stream output (`attention_read.block_input`):
+        // SGLang (`dflash_config`) shifts post-layer `L` to `L + 1`, while vLLM
+        // Speculators (`speculators_config`, `aux_hidden_state = "hc_mix"`)
+        // indexes `layer_index` directly (`vllm/models/qwen4_exp/nvidia/model.py`).
+        let capture = &self.paged_forward_missing_route_collector.draft_tap_capture;
+        if inputs.allow_early_tap_overlap {
+            let _ = capture.keep_layer_rows_and_overlap_taps(
+                &self.runtime,
+                inputs.layer_index,
+                inputs.rope_offset_tokens,
+                &attention_read.block_input,
+            );
+        } else {
+            capture.keep_layer_rows(
+                inputs.layer_index,
+                inputs.rope_offset_tokens,
+                &attention_read.block_input,
+            );
         }
         let attention_output = self.lane_mixing_attention(
             &attention_read.block_input,

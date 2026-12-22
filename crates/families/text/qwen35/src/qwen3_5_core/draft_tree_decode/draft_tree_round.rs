@@ -18,10 +18,11 @@ use text_generation::execution_error::TextExecutionError;
 
 use super::draft_round_target::{DraftRoundTarget, RoundTree};
 use engine_core::speculative_decoding::dflash_drafter::{
-    DFlashDraftTarget, DrafterContextStates, DynamicContextShortlist, RenewalRewardCostModel,
-    StaticShortlistLookup, drafted_hidden_rows, served_longest_block_row_count,
-    tree_block_row_count,
+    DFlashDraftTarget, DFlashDrafterConfiguration, DrafterContextStates, DynamicContextShortlist,
+    RenewalRewardCostModel, StaticShortlistLookup, drafted_hidden_rows,
+    served_longest_block_row_count, tree_block_row_count,
 };
+use crate::qwen3_5_core::configuration::Qwen3_5Config;
 use engine_core::speculative_decoding::draft_policy::DraftPolicy;
 use engine_core::speculative_decoding::tree_rows::{KeptChain, TreeRows};
 use std::sync::Arc;
@@ -332,6 +333,20 @@ impl StageMark {
     }
 }
 
+/// Resolves the target layer indices where draft hidden-state taps are captured
+/// for `config` and `drafter_configuration` (applying multi-lane `hc_mix`
+/// indexing for Qwen4-MoE / Flash-Next checkpoints).
+pub(crate) fn capture_tap_layer_ids(
+    config: &Qwen3_5Config,
+    drafter_configuration: &DFlashDrafterConfiguration,
+) -> Vec<i32> {
+    if config.qwen4_exp_architecture().is_some() {
+        drafter_configuration.multi_lane_capture_layer_ids()
+    } else {
+        drafter_configuration.target_tap_layer_ids.clone()
+    }
+}
+
 /// Runs one round and leaves `request_decoder_state` advanced over the
 /// bonus token and the kept drafts.
 pub fn run_draft_tree_round<Target: DraftRoundTarget>(
@@ -359,11 +374,15 @@ pub fn run_draft_tree_round<Target: DraftRoundTarget>(
     let retain_raw_logits_for_constraints = round_request
         .logit_constraints
         .is_some_and(SequentialLogitConstraints::is_active);
+    let capture_tap_layer_ids = capture_tap_layer_ids(
+        model.draft_tree_model_base().config(),
+        &draft_runtime.drafter_configuration,
+    );
     let verified_round = model.verify_round_tree(
         RoundTree {
             tree_rows: &tree_rows,
             anchor_position: round_request.context_length_tokens,
-            tap_layer_ids: &draft_runtime.drafter_configuration.target_tap_layer_ids,
+            tap_layer_ids: &capture_tap_layer_ids,
             target_token_choice: round_request.target_token_choice,
             retain_raw_logits_for_constraints,
         },

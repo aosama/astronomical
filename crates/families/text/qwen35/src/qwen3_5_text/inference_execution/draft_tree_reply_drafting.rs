@@ -29,7 +29,8 @@ use text_generation::generation_loop::generated_token_emission::generated_token_
 
 use crate::InferenceEngineError;
 use crate::qwen3_5_core::draft_tree_decode::draft_tree_round::{
-    DraftRoundPolicyInput, DraftSession, DraftTreeRoundRequest, run_draft_tree_round,
+    DraftRoundPolicyInput, DraftSession, DraftTreeRoundRequest, capture_tap_layer_ids,
+    run_draft_tree_round,
 };
 use crate::qwen3_5_core::draft_tree_decode::draft_tree_size::query_heads_per_key_value_head;
 use crate::qwen3_5_core::draft_tree_decode::engine_draft_runtime::Qwen3_5SpeculativeDraftRuntime;
@@ -109,7 +110,8 @@ fn request_drafter_taps(model: &Qwen3_5Model, draft_runtime: &Qwen3_5Speculative
         .map_or(STREAMED_DRAFT_TAP_ROW_LIMIT, |context_row_limit| {
             context_row_limit.min(STREAMED_DRAFT_TAP_ROW_LIMIT)
         });
-    model.begin_draft_tap_capture(&drafter_configuration.target_tap_layer_ids, row_limit);
+    let capture_tap_layer_ids = capture_tap_layer_ids(model.config(), drafter_configuration);
+    model.begin_draft_tap_capture(&capture_tap_layer_ids, row_limit);
 }
 
 fn is_timing_plain_tokens(active_request: &Qwen3_5EngineRequest) -> bool {

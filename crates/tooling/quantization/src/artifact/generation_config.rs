@@ -26,9 +26,11 @@ mod generation_config_tests;
 /// The file transformers and OptiQ's server read sampling defaults from.
 pub const GENERATION_CONFIG_FILE_NAME: &str = "generation_config.json";
 
-/// The family's "non-thinking instruct, general tasks" recipe from its
-/// model card, or `None` for a family with no recorded recipe. The family
-/// is read from the last path segment of the base model name, as OptiQ does.
+/// The family's recommended default sampling recipe from its model card
+/// ("non-thinking instruct, general tasks" for Qwen3.5/3.6/MiniCPM5, and
+/// Thinking-mode defaults for Qwen4), or `None` for a family with no recorded
+/// recipe. The family is read from the last path segment of the base model
+/// name, as OptiQ does.
 #[must_use]
 pub fn recommended_sampling_for(base_model_name: &str) -> Option<Map<String, Value>> {
     let last_segment = base_model_name
@@ -47,9 +49,10 @@ pub fn recommended_sampling_for(base_model_name: &str) -> Option<Map<String, Val
             "presence_penalty": 1.5,
         })
     } else if last_segment.starts_with("qwen4") {
+        // Official Qwen4 Thinking-mode recommendation (default reasoning_effort="high").
         json!({
             "do_sample": true,
-            "temperature": 0.7,
+            "temperature": 1.0,
             "top_p": 0.95,
             "top_k": 20,
         })
@@ -61,22 +64,10 @@ pub fn recommended_sampling_for(base_model_name: &str) -> Option<Map<String, Val
     recipe.as_object().cloned()
 }
 
-fn is_qwen4_base_model(base_model_name: &str) -> bool {
-    base_model_name
-        .rsplit('/')
-        .next()
-        .unwrap_or(base_model_name)
-        .to_lowercase()
-        .starts_with("qwen4")
-}
-
 /// Fills the artifact's `generation_config.json` with the family recipe
 /// under whatever the source published (already copied into the artifact),
 /// returning whether the file was written. A family without a recipe, or a
-/// file that already holds every recommended key, is left untouched. For
-/// Qwen 4 exports that serialized Transformers' stock `"temperature": 1.0`,
-/// replaces that stock placeholder with the `0.7` Qwen 4 default while
-/// preserving any non-`1.0` authored temperature.
+/// file that already holds every recommended key, is left untouched.
 pub fn write_recommended_generation_config(
     artifact_directory: &Path,
     base_model_name: &str,
@@ -90,11 +81,7 @@ pub fn write_recommended_generation_config(
     } else {
         Map::new()
     };
-    let is_qwen4 = is_qwen4_base_model(base_model_name);
     for (published_key, published_value) in &published_entries {
-        if is_qwen4 && published_key == "temperature" && published_value.as_f64() == Some(1.0) {
-            continue;
-        }
         merged_entries.insert(published_key.clone(), published_value.clone());
     }
     if merged_entries == published_entries {

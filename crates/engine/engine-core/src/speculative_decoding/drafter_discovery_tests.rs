@@ -374,14 +374,26 @@ fn should_pair_null_target_layer_count_drafter_with_supported_multi_lane_target_
         .expect("the drafter pairs");
     assert_eq!(found.0, drafter_dir);
 
-    // Boundary: multi-lane targets capture layer L from layer L+1's attention
-    // hyper-connection, so a 36-layer target cannot supply tap layer_id 35.
-    let last_layer_tap_target = DrafterPairing {
+    // Boundary: multi-lane targets capture layer L < N-1 from layer L+1's
+    // attention hyper-connection and layer N-1 from the final hyper_connection_mixer,
+    // so a 36-layer target supplies tap 35 while a 35-layer target rejects it.
+    let exact_last_layer_target = DrafterPairing {
         target_layer_count: 36,
         ..supported_40_layer
     };
+    assert_eq!(
+        paired_drafter_directory(&target, &exact_last_layer_target)
+            .expect("the library lists")
+            .expect("tap 35 is the final layer of a 36-layer multi-lane target")
+            .0,
+        drafter_dir
+    );
+    let out_of_bounds_tap_target = DrafterPairing {
+        target_layer_count: 35,
+        ..supported_40_layer
+    };
     assert!(
-        paired_drafter_directory(&target, &last_layer_tap_target)
+        paired_drafter_directory(&target, &out_of_bounds_tap_target)
             .expect("the library lists")
             .is_none()
     );
@@ -411,5 +423,63 @@ fn should_discover_speculators_dflash2_drafter_and_ignore_non_dflash_speculators
         paired_drafter_directory(&target, &TARGET_27B)
             .expect("the library lists")
             .is_none()
+    );
+}
+
+#[test]
+fn should_pair_pre_layer_speculators_on_multi_lane_targets_up_to_final_mixer_and_reject_overflow() {
+    let library_root = tempfile::tempdir().expect("a temporary directory");
+    let target = library_root.path().join("acme").join("qwen4-35b");
+    write_config(&target, &json!({"model_type": "qwen4_moe"}));
+    let drafter_dir = target.join(BUNDLED_DRAFTER_DIRECTORY_NAME);
+    let mut speculator =
+        super::dflash_drafter::drafter_configuration_tests::speculators_qwen4_35b_dflash2_document(
+        );
+    write_config(&drafter_dir, &speculator);
+
+    let multi_lane_40 = DrafterPairing {
+        target_layer_count: 40,
+        target_hidden_size: 2048,
+        target_vocabulary_size: 248_320,
+        target_residual_lane_count: 4,
+        supports_multi_lane_single_stream_taps: true,
+    };
+    assert_eq!(
+        paired_drafter_directory(&target, &multi_lane_40)
+            .expect("the library lists")
+            .expect("pre-layer [0, 3, 28, 35, 39] pairs with 40-layer multi-lane target")
+            .0,
+        drafter_dir
+    );
+
+    speculator["aux_hidden_state_layer_ids"] = json!([0, 3, 28, 35, 40]);
+    write_config(&drafter_dir, &speculator);
+    assert_eq!(
+        paired_drafter_directory(&target, &multi_lane_40)
+            .expect("the library lists")
+            .expect("pre-layer final mixer tap 40 pairs with 40-layer multi-lane target")
+            .0,
+        drafter_dir
+    );
+
+    let single_stream_40 = DrafterPairing {
+        target_residual_lane_count: 1,
+        supports_multi_lane_single_stream_taps: false,
+        ..multi_lane_40
+    };
+    assert!(
+        paired_drafter_directory(&target, &single_stream_40)
+            .expect("the library lists")
+            .is_none(),
+        "single-stream 40-layer target must reject tap 40"
+    );
+
+    speculator["aux_hidden_state_layer_ids"] = json!([0, 3, 28, 35, 41]);
+    write_config(&drafter_dir, &speculator);
+    assert!(
+        paired_drafter_directory(&target, &multi_lane_40)
+            .expect("the library lists")
+            .is_none(),
+        "40-layer multi-lane target must reject tap 41"
     );
 }

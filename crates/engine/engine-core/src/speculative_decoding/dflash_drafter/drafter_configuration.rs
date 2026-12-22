@@ -68,6 +68,23 @@ pub struct CandidateSelectorShape {
     pub candidate_count: i32,
 }
 
+/// Which boundary `target_tap_layer_ids` index on a multi-lane (Qwen4 / Flash-Next)
+/// target. Single-stream targets always capture post-layer hidden states at
+/// `target_tap_layer_ids` unchanged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MultiLaneTapIndexing {
+    /// SGLang / `dflash_config` (`target_layer_ids`): layer `L` names the
+    /// output *after* layer `L`, captured from layer `L + 1`'s attention
+    /// hyper-connection (`block_input`) or the final `hyper_connection_mixer`
+    /// when `L + 1 == target_layer_count`.
+    PostLayer,
+    /// vLLM Speculators / `speculators_config` (`aux_hidden_state_layer_ids`
+    /// with `aux_hidden_state = "hc_mix"`): `k` names layer `k`'s own attention
+    /// hyper-connection input (`0..target_layer_count`), or the final
+    /// `hyper_connection_mixer` when `k == target_layer_count`.
+    PreLayer,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct DFlashDrafterConfiguration {
     pub generation: DrafterGeneration,
@@ -90,8 +107,13 @@ pub struct DFlashDrafterConfiguration {
     /// masked slots, which become the proposals.
     pub block_size: i32,
     pub mask_token_id: u32,
-    /// Target decoder layers whose outputs (counted from 0) feed the drafter.
+    /// Target tap layer indices declared by the checkpoint (interpreted via
+    /// `multi_lane_tap_indexing` on multi-lane targets, or as 0-based post-layer
+    /// indices on single-stream targets).
     pub target_tap_layer_ids: Vec<i32>,
+    /// Whether `target_tap_layer_ids` use SGLang's post-layer convention or
+    /// vLLM Speculators' pre-layer `hc_mix` convention on multi-lane targets.
+    pub multi_lane_tap_indexing: MultiLaneTapIndexing,
     /// Target layer count declared by the checkpoint, or `None` when the
     /// exporter left `num_target_layers` null and defers bounds checks to
     /// pairing against the runtime target.
@@ -158,6 +180,7 @@ impl DFlashDrafterConfiguration {
             block_size: drafting_shape.block_size,
             mask_token_id: drafting_shape.mask_token_id,
             target_tap_layer_ids: drafting_shape.target_tap_layer_ids,
+            multi_lane_tap_indexing: drafting_shape.multi_lane_tap_indexing,
             target_layer_count: model_shape.target_layer_count,
             convolution: second_generation_parts.convolution,
             candidate_selector: second_generation_parts.candidate_selector,
@@ -167,6 +190,22 @@ impl DFlashDrafterConfiguration {
     /// Width of the concatenated target taps the fusion projection reads.
     pub fn tap_width(&self) -> i32 {
         self.hidden_size * self.target_tap_layer_ids.len() as i32
+    }
+
+    /// Maps `target_tap_layer_ids` to the multi-lane (Qwen4 / Flash-Next)
+    /// `attn_hyper_connection` layer index (`0..target_layer_count`) or
+    /// `target_layer_count` (final `hyper_connection_mixer`) where each tap's
+    /// single-stream `hc_mix` state is produced.
+    #[must_use]
+    pub fn multi_lane_capture_layer_ids(&self) -> Vec<i32> {
+        match self.multi_lane_tap_indexing {
+            MultiLaneTapIndexing::PostLayer => self
+                .target_tap_layer_ids
+                .iter()
+                .map(|&layer_id| layer_id.saturating_add(1))
+                .collect(),
+            MultiLaneTapIndexing::PreLayer => self.target_tap_layer_ids.clone(),
+        }
     }
 
     /// Proposals the trained block holds: every block row after the anchor.
@@ -289,12 +328,25 @@ impl DFlashDrafterConfiguration {
         {
             return Some("target_layer_ids must be non-negative");
         }
-        if self.target_layer_count.is_some_and(|layer_count| {
-            self.target_tap_layer_ids
-                .iter()
-                .any(|layer_id| !(0..layer_count).contains(layer_id))
-        }) {
-            return Some("target_layer_ids must be below num_target_layers");
+        if self.multi_lane_tap_indexing == MultiLaneTapIndexing::PostLayer
+            && self.target_tap_layer_ids.contains(&i32::MAX)
+        {
+            return Some("target_layer_ids must be below i32::MAX");
+        }
+        if let Some(layer_count) = self.target_layer_count {
+            let out_of_range = match self.multi_lane_tap_indexing {
+                MultiLaneTapIndexing::PostLayer => self
+                    .target_tap_layer_ids
+                    .iter()
+                    .any(|layer_id| !(0..layer_count).contains(layer_id)),
+                MultiLaneTapIndexing::PreLayer => self
+                    .target_tap_layer_ids
+                    .iter()
+                    .any(|layer_id| !(0..=layer_count).contains(layer_id)),
+            };
+            if out_of_range {
+                return Some("target_layer_ids must be within num_target_layers");
+            }
         }
         None
     }
@@ -515,6 +567,7 @@ struct DraftingShape {
     block_size: i32,
     mask_token_id: u32,
     target_tap_layer_ids: Vec<i32>,
+    multi_lane_tap_indexing: MultiLaneTapIndexing,
     second_generation_parts: SecondGenerationParts,
 }
 
@@ -524,10 +577,15 @@ fn read_drafting_shape(
     hidden_size: i32,
 ) -> Result<DraftingShape, DFlashDrafterConfigurationError> {
     let drafting = layout.drafting_container();
+    let multi_lane_tap_indexing = match layout {
+        ConfigLayout::ZLab { .. } => MultiLaneTapIndexing::PostLayer,
+        ConfigLayout::Speculators { .. } => MultiLaneTapIndexing::PreLayer,
+    };
     Ok(DraftingShape {
         block_size: integer(drafting, "block_size")?,
         mask_token_id: integer(drafting, "mask_token_id")? as u32,
         target_tap_layer_ids: integer_list(drafting, layout.tap_layer_field())?,
+        multi_lane_tap_indexing,
         second_generation_parts: read_second_generation_parts(generation, drafting, hidden_size)?,
     })
 }

@@ -291,6 +291,84 @@ impl Qwen3_5Model {
             ),
         )
     }
+
+    /// Materializes the final decoder layer state and captures the optional
+    /// Flash-Next final-mixer tap when requested by an active draft capture.
+    fn finish_decoder_layers(
+        &self,
+        lane_state: super::lane_mixing_decoder_layer::FlashNextLaneState,
+        decoder_layer_count: usize,
+        rope_offset_tokens: i32,
+    ) -> Result<MlxArray, TextExecutionError> {
+        let final_lanes = lane_state.into_materialized(self)?;
+        self.maybe_keep_flash_next_final_tap_rows(
+            decoder_layer_count,
+            rope_offset_tokens,
+            &final_lanes,
+        )?;
+        Ok(final_lanes)
+    }
+
+    /// Captures the post-final-layer single-stream `hc_mix` tap (`capture_id ==
+    /// decoder_layer_count`) for Flash-Next / Qwen4 models when a drafter
+    /// requests the final `hyper_connection_mixer` output. Skips the mixer
+    /// entirely when no active capture asks for `decoder_layer_count`.
+    fn maybe_keep_flash_next_final_tap_rows(
+        &self,
+        decoder_layer_count: usize,
+        rope_offset_tokens: i32,
+        final_lanes: &MlxArray,
+    ) -> Result<(), TextExecutionError> {
+        if self.config.qwen4_exp_architecture().is_none() {
+            return Ok(());
+        }
+        let capture = &self.paged_forward_missing_route_collector.draft_tap_capture;
+        if !capture.wants_layer(decoder_layer_count) {
+            return Ok(());
+        }
+        let mixed_final_lanes = self.mix_final_lanes(final_lanes)?;
+        capture.keep_layer_rows(decoder_layer_count, rope_offset_tokens, &mixed_final_lanes);
+        Ok(())
+    }
+
+    /// Computes the post-final-layer `hc_mix` tap before the last decoder
+    /// layer's span submission so it evaluates alongside `span_output` and lets
+    /// the 4-lane `span_output` be freed immediately after the span finishes.
+    pub(in crate::qwen3_5_text::model) fn prepare_final_mixer_tap_for_span(
+        &self,
+        layer_index: usize,
+        decoder_layer_count: usize,
+        span_output: &MlxArray,
+    ) -> Result<Option<MlxArray>, TextExecutionError> {
+        if self.config.qwen4_exp_architecture().is_none()
+            || layer_index + 1 != decoder_layer_count
+            || !self
+                .paged_forward_missing_route_collector
+                .draft_tap_capture
+                .wants_layer(decoder_layer_count)
+        {
+            return Ok(None);
+        }
+        Ok(Some(self.mix_final_lanes(span_output)?))
+    }
+
+    /// Keeps either the single-stream layer output or the pre-evaluated
+    /// Flash-Next final-mixer tap rows for a completed layer-major span.
+    pub(in crate::qwen3_5_text::model) fn record_span_draft_taps(
+        &self,
+        layer_index: usize,
+        decoder_layer_count: usize,
+        first_position: i32,
+        span_output: &MlxArray,
+        pending_final_mixer_tap: Option<&MlxArray>,
+    ) {
+        let capture = &self.paged_forward_missing_route_collector.draft_tap_capture;
+        if self.config.qwen4_exp_architecture().is_none() {
+            capture.keep_layer_rows(layer_index, first_position, span_output);
+        } else if let Some(mixed_final_lanes) = pending_final_mixer_tap {
+            capture.keep_layer_rows(decoder_layer_count, first_position, mixed_final_lanes);
+        }
+    }
 }
 
 struct ForwardLayerStepContext<'step> {
@@ -386,7 +464,11 @@ impl Qwen3_5TargetForwardGraph for Qwen3_5Model {
             }
         }
         self.discard_prefill_complete_layer_prefetch();
-        lane_state.into_materialized(self)
+        self.finish_decoder_layers(
+            lane_state,
+            decoder_layer_count,
+            step_context.rope_offset_tokens,
+        )
     }
 }
 
