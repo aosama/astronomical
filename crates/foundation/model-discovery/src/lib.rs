@@ -52,8 +52,10 @@ pub use image_pipeline_folder::{
     classifies_pipeline_index_with, discovered_image_model, is_reviewed_flow_match_scheduler,
     is_safe_safetensors_path, measure_indexed_safetensors_component_bytes, nonempty_file_size,
     pipeline_provenance, require_bounded_nonempty_sidecars, require_reviewed_json_document,
-    resolve_diffusion_pipeline_configuration_failure, safetensors_payload_size,
+    resolve_diffusion_pipeline_configuration_failure,
+    resolve_indexed_safetensors_measurement_error, safetensors_payload_size,
     verified_pipeline_directory_evidence, verify_diffusion_pipeline_geometries,
+    verify_diffusion_pipeline_geometries_mapped,
 };
 pub use model_family_classification::{
     ModelFamilyClassificationError, classify_model_directory, classify_pipeline_index_bytes,

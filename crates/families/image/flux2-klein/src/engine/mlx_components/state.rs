@@ -15,22 +15,10 @@ impl Flux2KleinMlxComponents {
             serving_model_id,
             model_directory,
             provenance,
-            effective_mlx_memory_ceiling_bytes: family_engine_settings
-                .effective_mlx_memory_ceiling_bytes,
-            floor_raise_limit_bytes: 0,
-            original_mlx_buffer_cache_limit_bytes: family_engine_settings
-                .mlx_buffer_cache_limit_bytes,
-            mlx_buffer_cache_limit_bytes: family_engine_settings.mlx_buffer_cache_limit_bytes,
-            performance_attribution_enabled: family_engine_settings.performance_attribution_enabled,
-            performance_attribution_log_path: family_engine_settings
-                .performance_attribution_log_path
-                .clone(),
-            performance_attribution_log: None,
-            runtime: None,
+            runtime_host: MlxImageRuntimeHost::new(family_engine_settings),
             validated_artifact: None,
             residency_plan: None,
             transformer_geometry: None,
-            request_attribution: None,
             request_id: None,
             request_seed: None,
             request_start_memory: None,
@@ -51,7 +39,6 @@ impl Flux2KleinMlxComponents {
             vae_decode_state: None,
             decoded_rgb: None,
             memory_geometry: None,
-            post_cleanup_memory_telemetry: None,
         }
     }
 }

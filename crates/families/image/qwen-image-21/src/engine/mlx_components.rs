@@ -14,8 +14,14 @@
 
 use std::path::PathBuf;
 
-use ipc_protocol::{ExpertMemoryMode, RequestId};
-use runtime_integration::{MlxMemoryLimits, MlxRuntime};
+use image_generation::image_engine_shell::ImageEngineComponents;
+use image_generation::mlx_runtime_host::{
+    MlxImageRuntimeHost, bounded_image_failure_description, memory_bytes_from_snapshot,
+    memory_readings_from_bytes, memory_telemetry_from_snapshot,
+};
+use ipc_protocol::RequestId;
+use memory_policy::telemetry::{MlxMemoryLimitAdjustment, MlxMemoryTelemetry};
+use runtime_integration::MlxRuntime;
 
 use crate::artifact::{QwenImage21ArtifactProvenance, QwenImage21ArtifactValidator};
 use crate::official_profile::{
@@ -25,41 +31,25 @@ use crate::official_profile::{
 use crate::pipeline::QwenImage21Pipeline;
 use crate::render_contract::{QwenImage21RenderAdvance, QwenImage21RenderRequest};
 use crate::render_session::QwenImage21RenderSession;
-use memory_policy::telemetry::MlxActiveMemoryBreakdown;
 use model_primitives::FamilyEngineSettings;
 use model_primitives::performance_attribution::{
-    ModelLoadingPerformanceAttributionMetadata, PerformanceAttribution, PerformanceAttributionLog,
-    PerformanceAttributionOutcome, PerformanceOperation,
+    PerformanceAttribution, PerformanceAttributionOutcome, PerformanceOperation,
 };
 
 use super::components::{
     QwenImage21ComponentLoad, QwenImage21EngineComponents, QwenImage21EngineRequest,
 };
-use super::load_accounting::{
-    MAXIMUM_FAILURE_DESCRIPTION_CHARACTERS, failed_load_metadata, memory_floor_bytes,
-    successful_load_metadata,
-};
+use super::load_accounting::{failed_load_metadata, memory_floor_bytes, successful_load_metadata};
 
 /// The concrete component owner behind the Qwen-Image-2.1 lifecycle.
 pub struct QwenImage21MlxComponents {
     model_directory: PathBuf,
     provenance: QwenImage21ArtifactProvenance,
-    effective_mlx_memory_ceiling_bytes: usize,
-    /// The highest ceiling a load may plan at to reach its floor (#1902): the
-    /// user's own limit, or unbounded when they set none. Zero until the
-    /// factory reports it, which keeps the load refusing below its floor.
-    floor_raise_limit_bytes: u64,
-    mlx_buffer_cache_limit_bytes: usize,
+    runtime_host: MlxImageRuntimeHost,
     minimum_mlx_memory_ceiling_bytes: Option<u64>,
-    performance_attribution_enabled: bool,
-    performance_attribution_log_path: PathBuf,
-    performance_attribution_log: Option<PerformanceAttributionLog>,
-    runtime: Option<MlxRuntime>,
     request_id: Option<RequestId>,
     request: Option<RequestControls>,
     session: Option<QwenImage21RenderSession>,
-    request_attribution: Option<PerformanceAttribution>,
-    post_cleanup_memory_telemetry: Option<MlxMemoryTelemetry>,
 }
 
 /// The request facts the finalization report and each boundary need, in the components'
@@ -84,22 +74,11 @@ impl QwenImage21MlxComponents {
         Self {
             model_directory: model_directory.into(),
             provenance,
-            effective_mlx_memory_ceiling_bytes: family_engine_settings
-                .effective_mlx_memory_ceiling_bytes,
-            floor_raise_limit_bytes: 0,
-            mlx_buffer_cache_limit_bytes: family_engine_settings.mlx_buffer_cache_limit_bytes,
+            runtime_host: MlxImageRuntimeHost::new(family_engine_settings),
             minimum_mlx_memory_ceiling_bytes: None,
-            performance_attribution_enabled: family_engine_settings.performance_attribution_enabled,
-            performance_attribution_log_path: family_engine_settings
-                .performance_attribution_log_path
-                .clone(),
-            performance_attribution_log: None,
-            runtime: None,
             request_id: None,
             request: None,
             session: None,
-            request_attribution: None,
-            post_cleanup_memory_telemetry: None,
         }
     }
 
@@ -110,71 +89,22 @@ impl QwenImage21MlxComponents {
     fn admit_load_ceiling(&mut self, minimum_mlx_memory_ceiling_bytes: u64) -> Result<(), String> {
         if let Some(floor_ceiling_bytes) =
             memory_policy::serving_ceiling::floor_raised_ceiling_bytes(
-                self.effective_mlx_memory_ceiling_bytes as u64,
+                self.runtime_host.effective_mlx_memory_ceiling_bytes as u64,
                 minimum_mlx_memory_ceiling_bytes,
-                self.floor_raise_limit_bytes,
+                self.runtime_host.floor_raise_limit_bytes,
             )
         {
-            self.effective_mlx_memory_ceiling_bytes =
+            self.runtime_host.effective_mlx_memory_ceiling_bytes =
                 usize::try_from(floor_ceiling_bytes).unwrap_or(usize::MAX);
         }
         if usize::try_from(minimum_mlx_memory_ceiling_bytes).unwrap_or(usize::MAX)
-            > self.effective_mlx_memory_ceiling_bytes
+            > self.runtime_host.effective_mlx_memory_ceiling_bytes
         {
             return Err(format!(
                 "the configured MLX memory ceiling is below the artifact floor of {minimum_mlx_memory_ceiling_bytes} bytes"
             ));
         }
         Ok(())
-    }
-
-    fn new_attribution(&self) -> PerformanceAttribution {
-        if self.performance_attribution_enabled {
-            PerformanceAttribution::enabled()
-        } else {
-            PerformanceAttribution::disabled()
-        }
-    }
-
-    /// Finishes the load's performance report, writes it when attribution is on, and keeps the
-    /// log open for the request reports that follow.
-    fn record_load_report(
-        &mut self,
-        load_attribution: PerformanceAttribution,
-        mut attribution_log: PerformanceAttributionLog,
-        load_metadata: ModelLoadingPerformanceAttributionMetadata,
-    ) -> Result<(), String> {
-        if let Some(report) = load_attribution.finish_model_loading(load_metadata) {
-            attribution_log
-                .record(&report)
-                .map_err(|error| error.to_string())?;
-        }
-        self.performance_attribution_log = Some(attribution_log);
-        Ok(())
-    }
-
-    fn initialize_runtime(&mut self) -> Result<(), String> {
-        if self.runtime.is_some() {
-            return Ok(());
-        }
-        let memory_limits = MlxMemoryLimits::new(
-            self.effective_mlx_memory_ceiling_bytes,
-            self.mlx_buffer_cache_limit_bytes,
-        )
-        .map_err(|error| error.to_string())?;
-        self.runtime =
-            Some(MlxRuntime::initialize(memory_limits).map_err(|error| error.to_string())?);
-        Ok(())
-    }
-
-    fn memory_telemetry(&self) -> Option<MlxMemoryTelemetry> {
-        let snapshot = self.runtime.as_ref()?.memory_snapshot().ok()?;
-        Some(MlxMemoryTelemetry::new(
-            snapshot.active_memory_bytes() as u64,
-            snapshot.mlx_buffer_cache_bytes() as u64,
-            snapshot.peak_memory_bytes() as u64,
-            MlxActiveMemoryBreakdown::default(),
-        ))
     }
 
     /// Runs `operation` under request attribution, with the runtime temporarily handed out so
@@ -186,24 +116,21 @@ impl QwenImage21MlxComponents {
         operation: impl FnOnce(&mut Self, &MlxRuntime) -> Result<T, String>,
     ) -> Result<T, String> {
         let mut attribution = self
+            .runtime_host
             .request_attribution
             .take()
             .unwrap_or_else(PerformanceAttribution::disabled);
         let operation_result =
             attribution.measure_operation(boundary, |_| operation(self, runtime));
-        self.request_attribution = Some(attribution);
+        self.runtime_host.request_attribution = Some(attribution);
         operation_result
     }
 }
 
 impl ImageEngineComponents for QwenImage21MlxComponents {
     fn load(&mut self) -> Result<QwenImage21ComponentLoad, String> {
-        let mut load_attribution = self.new_attribution();
-        let attribution_log = PerformanceAttributionLog::open(
-            &self.performance_attribution_log_path,
-            self.performance_attribution_enabled,
-        )
-        .map_err(|error| error.to_string())?;
+        let mut load_attribution = self.runtime_host.new_attribution();
+        let attribution_log = self.runtime_host.open_attribution_log()?;
         let load_result = QwenImage21ArtifactValidator::new()
             .validate_with_performance_attribution(
                 &self.model_directory,
@@ -215,7 +142,11 @@ impl ImageEngineComponents for QwenImage21MlxComponents {
             Ok(validated_artifact) => validated_artifact,
             Err(error) => {
                 let failed_metadata = failed_load_metadata(self.provenance.revision(), &error);
-                self.record_load_report(load_attribution, attribution_log, failed_metadata)?;
+                self.runtime_host.record_load_report(
+                    load_attribution,
+                    attribution_log,
+                    failed_metadata,
+                )?;
                 return Err(error);
             }
         };
@@ -228,7 +159,11 @@ impl ImageEngineComponents for QwenImage21MlxComponents {
         self.admit_load_ceiling(minimum_mlx_memory_ceiling_bytes)?;
         let successful_metadata =
             successful_load_metadata(self.provenance.revision(), minimum_mlx_memory_ceiling_bytes);
-        self.record_load_report(load_attribution, attribution_log, successful_metadata)?;
+        self.runtime_host.record_load_report(
+            load_attribution,
+            attribution_log,
+            successful_metadata,
+        )?;
         self.minimum_mlx_memory_ceiling_bytes = Some(minimum_mlx_memory_ceiling_bytes);
         Ok(QwenImage21ComponentLoad::new(
             qwen_image_21_official_model_id(),
@@ -245,6 +180,7 @@ impl ImageEngineComponents for QwenImage21MlxComponents {
         failure_description: Option<&str>,
     ) -> Result<(), String> {
         let mut attribution = self
+            .runtime_host
             .request_attribution
             .take()
             .unwrap_or_else(PerformanceAttribution::disabled);
@@ -253,29 +189,11 @@ impl ImageEngineComponents for QwenImage21MlxComponents {
         let request_controls = self.request.take();
         self.session = None;
         let request_id = self.request_id.take().map(RequestId::value).unwrap_or(0);
-        let memory_snapshot = if let Some(runtime) = self.runtime.as_ref() {
-            let cleanup_operation = if outcome == PerformanceAttributionOutcome::Cancelled {
-                PerformanceOperation::ImageCancellationSynchronization
-            } else {
-                PerformanceOperation::ImageFinalCleanup
-            };
-            attribution
-                .measure_operation(cleanup_operation, |_| {
-                    runtime.synchronize_gpu_stream_and_clear_mlx_buffer_cache()
-                })
-                .map_err(|error| error.to_string())?;
-            runtime.memory_snapshot().ok()
-        } else {
-            None
-        };
-        self.post_cleanup_memory_telemetry = memory_snapshot.as_ref().map(|snapshot| {
-            MlxMemoryTelemetry::new(
-                snapshot.active_memory_bytes() as u64,
-                snapshot.mlx_buffer_cache_bytes() as u64,
-                snapshot.peak_memory_bytes() as u64,
-                MlxActiveMemoryBreakdown::default(),
-            )
-        });
+        let memory_snapshot = self
+            .runtime_host
+            .synchronize_cleanup_and_snapshot(outcome, &mut attribution)?;
+        self.runtime_host.post_cleanup_memory_telemetry =
+            memory_snapshot.as_ref().map(memory_telemetry_from_snapshot);
         let (width_pixels, height_pixels, steps, seed) = request_controls
             .map(|controls| {
                 (
@@ -287,12 +205,6 @@ impl ImageEngineComponents for QwenImage21MlxComponents {
             })
             .unwrap_or((0, 0, 0, 0));
         let report = if attribution.is_enabled() {
-            let bounded_failure_description = failure_description.map(|description| {
-                description
-                    .chars()
-                    .take(MAXIMUM_FAILURE_DESCRIPTION_CHARACTERS)
-                    .collect::<String>()
-            });
             attribution.finish_image_generation(
                 outcome,
                 request_id,
@@ -305,38 +217,28 @@ impl ImageEngineComponents for QwenImage21MlxComponents {
                 seed,
                 encoded_bytes,
                 (None, None, None),
-                memory_snapshot.map_or((None, None, None), |snapshot| {
-                    (
-                        Some(snapshot.active_memory_bytes() as u64),
-                        Some(snapshot.mlx_buffer_cache_bytes() as u64),
-                        Some(snapshot.peak_memory_bytes() as u64),
-                    )
-                }),
-                bounded_failure_description,
+                memory_readings_from_bytes(
+                    memory_snapshot.as_ref().map(memory_bytes_from_snapshot),
+                ),
+                bounded_image_failure_description(failure_description),
             )
         } else {
             None
         };
-        if let Some(report) = report
-            && let Some(attribution_log) = self.performance_attribution_log.as_mut()
-        {
-            attribution_log
-                .record(&report)
-                .map_err(|error| error.to_string())?;
-        }
-        Ok(())
+        self.runtime_host.record_request_report(report)
     }
 
     fn take_post_cleanup_memory_telemetry(&mut self) -> Option<MlxMemoryTelemetry> {
-        self.post_cleanup_memory_telemetry.take()
+        self.runtime_host.take_post_cleanup_memory_telemetry()
     }
 
     fn collect_mlx_memory_telemetry(&self) -> Option<MlxMemoryTelemetry> {
-        self.memory_telemetry()
+        self.runtime_host.collect_default_memory_telemetry()
     }
 
     fn adopt_floor_raise_limit(&mut self, floor_raise_limit_bytes: u64) {
-        self.floor_raise_limit_bytes = floor_raise_limit_bytes;
+        self.runtime_host
+            .adopt_floor_raise_limit(floor_raise_limit_bytes);
     }
 
     fn update_mlx_memory_limit(
@@ -354,23 +256,14 @@ impl ImageEngineComponents for QwenImage21MlxComponents {
                 "the requested MLX memory ceiling is below the artifact floor of {minimum_mlx_memory_ceiling_bytes} bytes"
             ));
         }
-        let memory_limits =
-            MlxMemoryLimits::new(requested_ceiling, self.mlx_buffer_cache_limit_bytes)
-                .map_err(|error| error.to_string())?;
-        if let Some(runtime) = self.runtime.as_mut() {
-            runtime
-                .update_memory_limits(memory_limits)
-                .map_err(|error| error.to_string())?;
-        }
-        // Without a runtime the next request initializes at the requested ceiling.
-        self.effective_mlx_memory_ceiling_bytes = requested_ceiling;
-        Ok(MlxMemoryLimitAdjustment::new(
+        let buffer_cache_limit = self.runtime_host.mlx_buffer_cache_limit_bytes;
+        self.runtime_host.apply_memory_limit_update(
             requested_mlx_memory_ceiling_bytes,
-            self.mlx_buffer_cache_limit_bytes as u64,
+            requested_ceiling,
+            buffer_cache_limit,
             minimum_mlx_memory_ceiling_bytes,
-            ExpertMemoryMode::Resident,
-            self.collect_mlx_memory_telemetry(),
-        ))
+            false,
+        )
     }
 }
 
@@ -383,8 +276,8 @@ impl QwenImage21EngineComponents for QwenImage21MlxComponents {
         if self.request_id.is_some() {
             return Err("a Qwen-Image-2.1 request is already active".to_owned());
         }
-        self.request_attribution = Some(self.new_attribution());
-        self.post_cleanup_memory_telemetry = None;
+        self.runtime_host.request_attribution = Some(self.runtime_host.new_attribution());
+        self.runtime_host.post_cleanup_memory_telemetry = None;
         self.request = Some(RequestControls {
             prompt: request.prompt,
             width_pixels: request.width_pixels,
@@ -403,7 +296,7 @@ impl QwenImage21EngineComponents for QwenImage21MlxComponents {
             .ok_or_else(|| "no Qwen-Image-2.1 request is active".to_owned())?;
         if self.session.is_none() {
             // The preparation boundary: map every component's weights and check the request in.
-            self.initialize_runtime()?;
+            self.runtime_host.initialize_runtime_if_needed()?;
             let render_request = QwenImage21RenderRequest {
                 prompt: request.prompt,
                 width: request.width_pixels as usize,
@@ -415,6 +308,7 @@ impl QwenImage21EngineComponents for QwenImage21MlxComponents {
             // The runtime is handed out for the boundary and restored even on failure, because
             // the process-global MLX state cannot be re-initialized with different limits.
             let runtime = self
+                .runtime_host
                 .runtime
                 .take()
                 .ok_or_else(|| "the MLX runtime is unavailable".to_owned())?;
@@ -429,12 +323,13 @@ impl QwenImage21EngineComponents for QwenImage21MlxComponents {
                         .map_err(|error| error.to_string())
                 },
             );
-            self.runtime = Some(runtime);
+            self.runtime_host.runtime = Some(runtime);
             let session = session_result?;
             self.session = Some(session);
             return Ok(QwenImage21RenderAdvance::Preparing);
         }
         let runtime = self
+            .runtime_host
             .runtime
             .take()
             .ok_or_else(|| "the MLX runtime is unavailable".to_owned())?;
@@ -450,10 +345,7 @@ impl QwenImage21EngineComponents for QwenImage21MlxComponents {
                     .map_err(|error| error.to_string())
             },
         );
-        self.runtime = Some(runtime);
+        self.runtime_host.runtime = Some(runtime);
         advance_result
     }
 }
-
-use image_generation::image_engine_shell::ImageEngineComponents;
-use memory_policy::telemetry::{MlxMemoryLimitAdjustment, MlxMemoryTelemetry};

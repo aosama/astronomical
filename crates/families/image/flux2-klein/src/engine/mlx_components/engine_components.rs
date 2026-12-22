@@ -24,18 +24,20 @@ impl ImageEngineComponents for Flux2KleinMlxComponents {
     }
 
     fn take_post_cleanup_memory_telemetry(&mut self) -> Option<MlxMemoryTelemetry> {
-        self.post_cleanup_memory_telemetry.take()
+        self.runtime_host.take_post_cleanup_memory_telemetry()
     }
 
     fn collect_mlx_memory_telemetry(&self) -> Option<MlxMemoryTelemetry> {
-        self.runtime
+        self.runtime_host
+            .runtime
             .as_ref()
             .and_then(|runtime| runtime.memory_snapshot().ok())
             .map(|snapshot| self.memory_telemetry_for_snapshot(&snapshot))
     }
 
     fn adopt_floor_raise_limit(&mut self, floor_raise_limit_bytes: u64) {
-        self.floor_raise_limit_bytes = floor_raise_limit_bytes;
+        self.runtime_host
+            .adopt_floor_raise_limit(floor_raise_limit_bytes);
     }
 
     fn update_mlx_memory_limit(
@@ -57,19 +59,17 @@ impl ImageEngineComponents for Flux2KleinMlxComponents {
             Flux2KleinMemoryAdmission::plan(requested_mlx_memory_ceiling_bytes, &geometry)
                 .map_err(|error| error.to_string())?;
         let mlx_buffer_cache_limit_bytes = mlx_buffer_cache_limit_for_ceiling(
-            self.original_mlx_buffer_cache_limit_bytes,
+            self.runtime_host.original_mlx_buffer_cache_limit_bytes,
             requested_ceiling,
         );
-        let memory_limits = MlxMemoryLimits::new(requested_ceiling, mlx_buffer_cache_limit_bytes)
-            .map_err(|error| error.to_string())?;
-        self.runtime
-            .as_mut()
-            .ok_or_else(|| "the MLX runtime is unavailable".to_owned())?
-            .update_memory_limits(memory_limits)
-            .map_err(|error| error.to_string())?;
-        self.effective_mlx_memory_ceiling_bytes = requested_ceiling;
-        self.mlx_buffer_cache_limit_bytes = mlx_buffer_cache_limit_bytes;
         let minimum_mlx_memory_ceiling_bytes = residency_plan.minimum_mlx_memory_ceiling_bytes();
+        self.runtime_host.apply_memory_limit_update(
+            requested_mlx_memory_ceiling_bytes,
+            requested_ceiling,
+            mlx_buffer_cache_limit_bytes,
+            minimum_mlx_memory_ceiling_bytes,
+            true,
+        )?;
         self.residency_plan = Some(residency_plan);
         Ok(MlxMemoryLimitAdjustment::new(
             requested_mlx_memory_ceiling_bytes,
@@ -92,8 +92,8 @@ impl Flux2KleinEngineComponents for Flux2KleinMlxComponents {
             return Err("a FLUX.2 Klein request is already active".to_owned());
         }
         self.replenish_validated_descriptors()?;
-        self.request_attribution = Some(self.new_attribution());
-        self.post_cleanup_memory_telemetry = None;
+        self.runtime_host.request_attribution = Some(self.runtime_host.new_attribution());
+        self.runtime_host.post_cleanup_memory_telemetry = None;
         let mut request_attribution = self.request_attribution()?;
         let schedule_result = request_attribution.measure_operation(
             PerformanceOperation::ImageScheduleConstruction,
@@ -109,13 +109,9 @@ impl Flux2KleinEngineComponents for Flux2KleinMlxComponents {
         let schedule = schedule_result?;
         self.request_id = Some(request_id);
         self.request_seed = Some(seed);
-        self.request_start_memory = if self.performance_attribution_enabled {
+        self.request_start_memory = if self.runtime_host.performance_attribution_enabled {
             self.runtime()?.memory_snapshot().ok().map(|snapshot| {
-                (
-                    snapshot.active_memory_bytes() as u64,
-                    snapshot.mlx_buffer_cache_bytes() as u64,
-                    snapshot.peak_memory_bytes() as u64,
-                )
+                image_generation::mlx_runtime_host::memory_bytes_from_snapshot(&snapshot)
             })
         } else {
             None
@@ -216,12 +212,7 @@ impl Flux2KleinMlxComponents {
         &self,
         snapshot: &MlxMemorySnapshot,
     ) -> MlxMemoryTelemetry {
-        let mut telemetry = MlxMemoryTelemetry::new(
-            snapshot.active_memory_bytes() as u64,
-            snapshot.mlx_buffer_cache_bytes() as u64,
-            snapshot.peak_memory_bytes() as u64,
-            memory_policy::telemetry::MlxActiveMemoryBreakdown::default(),
-        );
+        let mut telemetry = memory_telemetry_from_snapshot(snapshot);
         if let Some(memory_ceiling_utilization) =
             self.memory_ceiling_utilization(snapshot.active_memory_bytes() as u64)
         {
