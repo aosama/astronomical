@@ -1,16 +1,14 @@
-//! Ranged payload transfer, segment assembly, and digest verification.
+//! Daemon-attributed ranged payload transfer orchestration over
+//! `model-library`'s pure digest, response, segment, verification, and staged
+//! file primitives.
 
-pub(crate) mod file_digest;
-pub(crate) mod payload_response;
 pub(crate) mod payload_segment_transfer;
 pub(crate) mod payload_transfer;
-pub(crate) mod payload_transfer_segment;
 pub(crate) mod payload_transfer_window;
-pub(crate) mod payload_verification;
-pub(crate) mod slow_stream_watch;
-pub(crate) mod staged_file;
 
-pub use file_digest::DownloadFileDigest;
-pub use payload_transfer::{
-    DownloadPayloadTransfer, DownloadPayloadTransferError, DownloadPayloadTransferOutcome,
+pub(crate) use model_library::download::transfer::{
+    payload_response, payload_transfer_segment, payload_verification, slow_stream_watch,
+    staged_file,
 };
+pub use model_library::{DownloadFileDigest, DownloadPayloadTransferError};
+pub use payload_transfer::{DownloadPayloadTransfer, DownloadPayloadTransferOutcome};

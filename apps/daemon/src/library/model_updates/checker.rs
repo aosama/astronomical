@@ -11,7 +11,8 @@ use config::DiscoveredModel;
 use tokio::sync::{Notify, watch};
 
 use super::managed_adoption::{
-    UnprovenancedAdoptionRequest, UnprovenancedReconciliation, reconcile_unprovenanced_managed_copy,
+    UnprovenancedAdoptionRequest, UnprovenancedReconciliation, is_documentation_only_path,
+    reconcile_unprovenanced_managed_copy,
 };
 use super::store::{
     ModelUpdateStore, VerifiedRemoteRevision, current_unix_millis, find_active_installed_copy,
@@ -432,28 +433,6 @@ fn runtime_payload_files_equal(
         .filter(|file| !is_documentation_only_path(file.relative_path()))
         .collect();
     !installed_runtime_files.is_empty() && installed_runtime_files == latest_runtime_files
-}
-
-pub(super) fn is_documentation_only_path(relative_path: &str) -> bool {
-    let lower = relative_path.to_ascii_lowercase();
-    if matches!(
-        lower.as_str(),
-        "readme.md"
-            | ".gitattributes"
-            | ".gitignore"
-            | "license"
-            | "license.txt"
-            | "license.md"
-            | "notice"
-    ) {
-        return true;
-    }
-    if lower.starts_with("assets/") || lower.starts_with("images/") || lower.starts_with("docs/") {
-        return true;
-    }
-    [".md", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg"]
-        .iter()
-        .any(|suffix| lower.ends_with(suffix))
 }
 
 async fn wait_or_shutdown(

@@ -179,6 +179,27 @@ const FORBIDDEN_DEPENDENCY_RULES: &[ForbiddenDependencyRule] = &[
         forbidden_crate: "model-serving",
         rationale: "chat-protocol sits in the foundation layer below text families and must never depend on model-serving",
     },
+    // The model library crate (#3378) owns local catalog matching, Hugging Face
+    // Hub access, durable download stores, and update state below the daemon
+    // and CLI, so it must never link MLX or reach upward into model-serving.
+    ForbiddenDependencyRule {
+        rule_name: "model-library-without-mlx-bindings",
+        source_crate: "model-library",
+        forbidden_crate: "mlx-bridge",
+        rationale: "model-library powers the daemon and CLI library flows without linking MLX",
+    },
+    ForbiddenDependencyRule {
+        rule_name: "model-library-without-mlx-fork-bindings",
+        source_crate: "model-library",
+        forbidden_crate: "mlx-c-fork",
+        rationale: "model-library powers the daemon and CLI library flows without linking MLX fork bindings",
+    },
+    ForbiddenDependencyRule {
+        rule_name: "model-library-without-serving",
+        source_crate: "model-library",
+        forbidden_crate: "model-serving",
+        rationale: "model-library sits below apps/daemon and must never depend on model-serving",
+    },
 ];
 
 /// One detected violation with the offending dependency chain, source crate

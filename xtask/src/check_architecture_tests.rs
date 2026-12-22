@@ -48,6 +48,11 @@ fn clean_rule_packages() -> Vec<(&'static str, Vec<&'static str>, &'static str)>
             vec!["chat-template", "ipc-protocol"],
             "normal",
         ),
+        (
+            "model-library",
+            vec!["config", "download-catalog", "ipc-protocol"],
+            "normal",
+        ),
         ("xtask", Vec::new(), "normal"),
     ]
 }
@@ -357,4 +362,23 @@ fn should_detect_model_discovery_reaching_the_mlx_bindings_through_another_crate
             ),
         ]
     );
+}
+
+#[test]
+fn should_forbid_model_library_from_reaching_mlx_or_model_serving() {
+    for (forbidden_target, expected_rule) in [
+        ("mlx-bridge", "model-library-without-mlx-bindings"),
+        ("mlx-c-fork", "model-library-without-mlx-fork-bindings"),
+        ("model-serving", "model-library-without-serving"),
+    ] {
+        let metadata_json_text =
+            metadata_with_overrides(&[("model-library", vec![forbidden_target], "normal")]);
+        let violations = architecture_violations(&metadata_json_text).unwrap();
+        assert_eq!(violations.len(), 1);
+        assert_eq!(violations[0].rule_name, expected_rule);
+        assert_eq!(
+            violations[0].dependency_chain,
+            vec!["model-library", forbidden_target]
+        );
+    }
 }
