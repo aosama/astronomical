@@ -16,9 +16,12 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+pub mod program_pruning;
+
 pub const NEURAL_ENGINE_PROGRAM_DIRECTORY_NAME: &str = "neural-engine-programs";
 pub const NEURAL_ENGINE_PROGRAM_MANIFEST_FILE_NAME: &str = "programs.json";
-const COMPILED_PROGRAM_SUFFIX: &str = ".mlmodelc";
+pub const NEURAL_ENGINE_PROGRAM_SPEED_RECORD_FILE_NAME: &str = "program-speed.txt";
+pub(crate) const COMPILED_PROGRAM_SUFFIX: &str = ".mlmodelc";
 const WEIGHTS_FINGERPRINT_BYTES: usize = 8;
 
 /// One model revision's folder of compiled programs, for these exact weights.
@@ -68,7 +71,7 @@ pub fn remove_other_weights_of_model(
 
 /// An id such as `..` or an absolute path would point this removal outside the model's own
 /// folder, so nothing but a plain name is ever acted on.
-fn is_one_folder_name(model_id: &str) -> bool {
+pub(crate) fn is_one_folder_name(model_id: &str) -> bool {
     let mut components = Path::new(model_id).components();
     matches!(components.next(), Some(std::path::Component::Normal(_)))
         && components.next().is_none()
@@ -163,14 +166,27 @@ pub fn list_neural_engine_program_sets(
     for (model_id, model_directory) in sorted_child_directories(neural_engine_program_directory) {
         for (model_revision, revision_directory) in sorted_child_directories(&model_directory) {
             for (set_name, set_directory) in sorted_child_directories(&revision_directory) {
+                let program_count = compiled_program_count(&set_directory);
+                let is_complete = set_directory
+                    .join(NEURAL_ENGINE_PROGRAM_MANIFEST_FILE_NAME)
+                    .is_file();
+                // Reclaimed `NotWorthwhile` sets keep only `program-speed.txt` so later loads
+                // skip recompiling; omit them from active program listings rather than showing
+                // a misleading `0 programs [incomplete]` entry.
+                if program_count == 0
+                    && !is_complete
+                    && set_directory
+                        .join(NEURAL_ENGINE_PROGRAM_SPEED_RECORD_FILE_NAME)
+                        .is_file()
+                {
+                    continue;
+                }
                 program_sets.push(ListedNeuralEngineProgramSet {
                     model_id: model_id.clone(),
                     model_revision: model_revision.clone(),
-                    program_count: compiled_program_count(&set_directory),
+                    program_count,
                     byte_count: directory_byte_count(&set_directory),
-                    is_complete: set_directory
-                        .join(NEURAL_ENGINE_PROGRAM_MANIFEST_FILE_NAME)
-                        .is_file(),
+                    is_complete,
                     set_name,
                 });
             }
@@ -210,7 +226,7 @@ fn compiled_program_count(set_directory: &Path) -> u64 {
     program_count
 }
 
-fn sorted_child_directories(directory: &Path) -> Vec<(String, PathBuf)> {
+pub(crate) fn sorted_child_directories(directory: &Path) -> Vec<(String, PathBuf)> {
     let Ok(directory_entries) = fs::read_dir(directory) else {
         return Vec::new();
     };

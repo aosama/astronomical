@@ -3,17 +3,38 @@
 
 use crate::arguments::CliCommand;
 use crate::arguments::UsageError;
+use crate::verbs::model_programs::ModelProgramsCommand;
 use crate::verbs::models::ModelsCommand;
 
 use super::parse;
 
 #[test]
-fn should_parse_models_programs_and_refuse_extra_arguments() {
+fn should_parse_models_programs_and_prune_options_while_refusing_invalid_arguments() {
     assert_eq!(
         parse(&["models", "programs"]),
-        Ok(CliCommand::ModelPrograms)
+        Ok(CliCommand::ModelPrograms(ModelProgramsCommand::List))
+    );
+    assert_eq!(
+        parse(&["models", "programs", "prune"]),
+        Ok(CliCommand::ModelPrograms(ModelProgramsCommand::Prune {
+            model_id: None
+        }))
+    );
+    assert_eq!(
+        parse(&["models", "programs", "prune", "--model", "dense-model"]),
+        Ok(CliCommand::ModelPrograms(ModelProgramsCommand::Prune {
+            model_id: Some("dense-model".to_owned())
+        }))
     );
     assert!(parse(&["models", "programs", "extra"]).is_err());
+    assert!(parse(&["models", "programs", "prune", "--model"]).is_err());
+    assert!(
+        parse(&[
+            "models", "programs", "prune", "--model", "a", "--model", "b"
+        ])
+        .is_err()
+    );
+    assert!(parse(&["models", "programs", "prune", "--unknown"]).is_err());
 }
 
 #[test]

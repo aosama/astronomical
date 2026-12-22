@@ -1935,6 +1935,7 @@ version = "0.2.173"
 dependencies = [
  "cc",
  "mlx-bridge",
+ "rustix",
  "tempfile",
  "test-harness",
  "thiserror",

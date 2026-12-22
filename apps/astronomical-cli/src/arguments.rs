@@ -44,7 +44,7 @@ pub enum CliCommand {
     Quantize(QuantizeCommand),
     Vision(VisionCommand),
     Decision(crate::verbs::decision::DecisionCommand),
-    ModelPrograms,
+    ModelPrograms(crate::verbs::model_programs::ModelProgramsCommand),
     ModelConvertAtlas(crate::verbs::convert_atlas::ConvertAtlasArguments),
 }
 
@@ -194,8 +194,10 @@ fn parse_validate_command(
 fn parse_models_verb(remaining_arguments: &[OsString]) -> Result<CliCommand, UsageError> {
     let first_argument = remaining_arguments.first();
     if first_argument.is_some_and(is_programs_subcommand) {
-        reject_trailing_arguments(&remaining_arguments[1..])?;
-        return Ok(CliCommand::ModelPrograms);
+        return crate::verbs::model_programs::parse_model_programs_arguments(
+            &remaining_arguments[1..],
+        )
+        .map(CliCommand::ModelPrograms);
     }
     if first_argument.is_some_and(|argument| argument == "convert-atlas") {
         return crate::verbs::convert_atlas::parse_convert_atlas_arguments(

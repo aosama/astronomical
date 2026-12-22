@@ -60,7 +60,7 @@ fn main() -> ExitCode {
             model_building_verbs::run_model_building_verb(&model_building_command)
         }
         Ok(
-            disk_models_command @ (CliCommand::ModelPrograms | CliCommand::ModelConvertAtlas(_)),
+            disk_models_command @ (CliCommand::ModelPrograms(_) | CliCommand::ModelConvertAtlas(_)),
         ) => run_disk_models_command(&disk_models_command),
         Err(usage_error) => {
             eprint!("astronomical: {usage_error}\n\n{}", help_text());
@@ -98,9 +98,9 @@ fn run_validate_config_verb(
 }
 
 /// Reads only this Mac's config and disk, so it answers with no daemon running.
-fn run_model_programs_verb() -> ExitCode {
+fn run_model_programs_verb(programs_command: &astronomical_cli::ModelProgramsCommand) -> ExitCode {
     let (runtime_instance, _) = own_runtime_instance_and_ipc_socket_paths();
-    let report_outcome = render_model_programs_for(runtime_instance);
+    let report_outcome = execute_model_programs_for(runtime_instance, programs_command);
     match report_outcome {
         Ok(()) => ExitCode::SUCCESS,
         Err(report_error) => {
@@ -116,7 +116,8 @@ fn run_disk_models_command(disk_models_command: &CliCommand) -> ExitCode {
         CliCommand::ModelConvertAtlas(convert_arguments) => {
             run_convert_atlas_verb(convert_arguments)
         }
-        _ => run_model_programs_verb(),
+        CliCommand::ModelPrograms(programs_command) => run_model_programs_verb(programs_command),
+        _ => ExitCode::FAILURE,
     }
 }
 
@@ -149,14 +150,14 @@ fn run_convert_atlas_verb(convert_arguments: &astronomical_cli::ConvertAtlasArgu
     }
 }
 
-fn render_model_programs_for(
+fn execute_model_programs_for(
     runtime_instance: AstronomicalRuntimeInstance,
+    programs_command: &astronomical_cli::ModelProgramsCommand,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let instance_paths =
         config::AstronomicalInstancePaths::default_location_instance_paths(runtime_instance)?;
     let config = config::AstronomicalConfig::load_from_instance_paths(instance_paths.clone())?;
     let program_directory = config.neural_engine_program_directory();
-    let program_sets = config::list_neural_engine_program_sets(&program_directory);
     let mut installed_model_ids = std::collections::BTreeSet::new();
     let discovery = config::discover_effective_models(
         &instance_paths.models_directory(),
@@ -168,14 +169,28 @@ fn render_model_programs_for(
             installed_model_ids.insert(discovered_model.model_id);
         }
     }
-    astronomical_cli::render_model_programs(
-        &astronomical_cli::ModelProgramsReport {
-            program_directory: &program_directory,
-            program_sets: &program_sets,
-            installed_model_ids: is_discovery_known.then_some(&installed_model_ids),
-        },
-        &mut io::stdout(),
-    )?;
+    match programs_command {
+        astronomical_cli::ModelProgramsCommand::List => {
+            let program_sets = config::list_neural_engine_program_sets(&program_directory);
+            astronomical_cli::render_model_programs(
+                &astronomical_cli::ModelProgramsReport {
+                    program_directory: &program_directory,
+                    program_sets: &program_sets,
+                    installed_model_ids: is_discovery_known.then_some(&installed_model_ids),
+                },
+                &mut io::stdout(),
+            )?;
+        }
+        astronomical_cli::ModelProgramsCommand::Prune { model_id } => {
+            astronomical_cli::run_prune_model_programs(
+                &program_directory,
+                model_id.as_deref(),
+                is_discovery_known.then_some(&installed_model_ids),
+                &config::MacTrashCommand::new(),
+                &mut io::stdout(),
+            )?;
+        }
+    }
     Ok(())
 }
 

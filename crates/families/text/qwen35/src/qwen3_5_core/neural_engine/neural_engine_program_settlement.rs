@@ -4,10 +4,14 @@
 //! request only leaves this to do: it notes a failure or finishes a comparison, and the
 //! worker settles it when it next goes idle.
 
+use std::path::Path;
+
+use config::{MacTrashCommand, PathTrash, reclaim_not_worthwhile_program_sets};
 use ipc_protocol::NeuralEnginePrefillStatus;
 
 use super::neural_engine_chunk_comparison::{ChunkComparisonVerdict, not_worthwhile_reason};
 use super::neural_engine_mlp_prefill::unavailable;
+use super::neural_engine_program_speed_record::ProgramSpeedRecord;
 use crate::qwen3_5_core::model::base::Qwen3_5ModelBase;
 
 const PROGRAM_FAILED_REASON: &str =
@@ -98,14 +102,52 @@ pub fn settle_neural_engine_programs(
     if let Some(speed_record) = prefill.speed_record.as_ref() {
         speed_record.record_gain(verdict.gain());
     }
+    let mlp_set_directory = prefill
+        .speed_record
+        .as_ref()
+        .map(ProgramSpeedRecord::set_directory)
+        .map(Path::to_path_buf);
+    let output_gate_set_directory = model
+        .optional_accelerators
+        .output_gate_engine
+        .as_ref()
+        .and_then(|gate_engine| gate_engine.program_set_directory())
+        .map(Path::to_path_buf);
     tracing::info!(
         gain = verdict.gain(),
         "Neural Engine programs compared with the GPU alone"
     );
     if matches!(verdict, ChunkComparisonVerdict::NotWorthwhile { .. }) {
         release_programs(model);
+        reclaim_settled_not_worthwhile_sets(
+            mlp_set_directory.as_deref(),
+            output_gate_set_directory.as_deref(),
+            &MacTrashCommand::new(),
+        );
     }
     Some(status_after_verdict(verdict, current_status))
+}
+
+fn reclaim_settled_not_worthwhile_sets(
+    mlp_set_directory: Option<&Path>,
+    output_gate_set_directory: Option<&Path>,
+    trash: &dyn PathTrash,
+) {
+    match reclaim_not_worthwhile_program_sets(mlp_set_directory, output_gate_set_directory, trash) {
+        Ok(reclaimed_bytes) if reclaimed_bytes > 0 => {
+            tracing::info!(
+                reclaimed_bytes,
+                "moved slower Neural Engine .mlmodelc programs to the Trash while preserving program-speed.txt"
+            );
+        }
+        Ok(_) => {}
+        Err(trash_error) => {
+            tracing::warn!(
+                error = %trash_error,
+                "could not move slower Neural Engine .mlmodelc programs to the Trash"
+            );
+        }
+    }
 }
 
 fn release_programs(model: &mut Qwen3_5ModelBase) {

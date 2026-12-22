@@ -19,15 +19,21 @@ mod exhaustive_table;
 mod in_memory_chunk_setting_move;
 mod legacy_config_migration;
 mod logging_config;
+mod macos_trash;
 mod maximum_mlx_memory;
 mod model_config_entries;
 mod resolved_model_config;
 
 pub use astro_neural_engine_program_cache::{
     ListedNeuralEngineProgramSet, NEURAL_ENGINE_PROGRAM_DIRECTORY_NAME,
-    NEURAL_ENGINE_PROGRAM_MANIFEST_FILE_NAME, NeuralEngineProgramSetManifest,
-    astro_neural_engine_program_cache_directory_for_model, directory_byte_count,
-    list_neural_engine_program_sets, model_weights_fingerprint, remove_other_weights_of_model,
+    NEURAL_ENGINE_PROGRAM_MANIFEST_FILE_NAME, NEURAL_ENGINE_PROGRAM_SPEED_RECORD_FILE_NAME,
+    NeuralEngineProgramSetManifest, astro_neural_engine_program_cache_directory_for_model,
+    directory_byte_count, list_neural_engine_program_sets, model_weights_fingerprint,
+    program_pruning::{
+        PruneProgramSetsError, PruneProgramSetsTarget, PrunedNeuralEngineProgramModel,
+        prune_neural_engine_program_sets, reclaim_not_worthwhile_program_sets,
+    },
+    remove_other_weights_of_model,
 };
 pub use astro_ssd_prompt_cache_config::AstroSsdPromptCacheConfig;
 pub use astronomical_runtime_instance::{
@@ -56,6 +62,7 @@ pub use default_model::{
     write_default_model,
 };
 pub use logging_config::{LogLevel, LoggingConfig};
+pub use macos_trash::{MacTrashCommand, PathTrash, PathTrashError};
 pub use maximum_mlx_memory::{
     MaximumMlxMemoryConfigUpdate, commit_maximum_mlx_memory_gb_update,
     maximum_mlx_memory_gb_to_bytes, prepare_maximum_mlx_memory_gb_update,
