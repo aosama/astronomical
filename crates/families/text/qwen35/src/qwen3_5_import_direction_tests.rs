@@ -87,14 +87,15 @@ fn assert_source_excludes_source_fragments(source_path: &Path, forbidden_fragmen
 
 #[test]
 fn should_keep_model_and_model_math_organized_into_domain_subfolders() {
-    let source_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
-    let text_model_directory = source_root.join("qwen3_5_text/model");
-    let model_core_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../qwen-model-core/src");
+    let manifest_directory = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let backbone_root = manifest_directory.join("../qwen-backbone/src");
+    let text_model_directory = backbone_root.join("model");
+    let model_core_root = manifest_directory.join("../qwen-model-core/src");
     let core_math_directory = model_core_root.join("model_math");
 
-    // Boundary: `qwen3_5_text/model/mod.rs` stays retired in favor of `qwen3_5_text/model.rs`.
+    // Boundary: `model/mod.rs` stays retired in favor of `model.rs`.
     assert!(!text_model_directory.join("mod.rs").exists());
-    assert!(source_root.join("qwen3_5_text/model.rs").is_file());
+    assert!(backbone_root.join("model.rs").is_file());
     assert!(model_core_root.join("model_math.rs").is_file());
 
     // Positive: every `.rs` entry at the root of `model/` and `model_math/` pairs 1:1 with a domain folder.

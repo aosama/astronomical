@@ -19,22 +19,14 @@ workspace = true
 
 [features]
 default = []
-direct-mlx = ["qwen-core/direct-mlx", "qwen-model-core/direct-mlx", "qwen4-flash-next/direct-mlx", "text-generation/direct-mlx", "dep:graph-host-step", "graph-host-step/direct-mlx", "dep:runtime-integration", "dep:mlx-bridge", "dep:astro-expert-cache", "astro-expert-cache/direct-mlx", "jangtq2-qwen35/direct-mlx", "prism-hadamard/direct-mlx", "engine-core/direct-mlx", "model-primitives/direct-mlx", "artifact-validation/direct-mlx"]
+direct-mlx = ["qwen-core/direct-mlx", "qwen-model-core/direct-mlx", "qwen4-flash-next/direct-mlx", "qwen-backbone/direct-mlx", "text-generation/direct-mlx", "dep:runtime-integration", "dep:mlx-bridge", "prism-hadamard/direct-mlx", "engine-core/direct-mlx", "model-primitives/direct-mlx"]
 
 # The Qwen 3.5 family (issue #2340). One-way edge: nothing here may depend on
 # model-serving or on the decision models above it;
 # `cargo xtask check-architecture` enforces the serving edge.
 [dependencies]
-artifact-validation = { path = "../../../foundation/artifact-validation" }
 config = { path = "../../../foundation/config" }
-# The astro_expert_cache tables and policy, holding this family's expert page.
-astro-expert-cache = { path = "../../../engine/astro-expert-cache", optional = true }
 engine-core = { path = "../../../engine/engine-core" }
-expert-atlas = { path = "../../../weight-formats/expert-atlas" }
-expert-record-reader = { path = "../../../engine/expert-record-reader" }
-# The host step a streamed reply token looks its routes up with, inside the
-# token's graph.
-graph-host-step = { path = "../../../engine/graph-host-step", optional = true }
 model-primitives = { path = "../../../engine/model-primitives" }
 # The shared Qwen configuration, artifact, text, and vision foundation (issue #3430).
 qwen-core = { path = "../qwen-core" }
@@ -42,22 +34,22 @@ qwen-core = { path = "../qwen-core" }
 qwen-model-core = { path = "../qwen-model-core" }
 # Flash-Next / Qwen 4 architectural layer (hyper-connections, PLE n-gram, sparse attention, offload) (issue #3430).
 qwen4-flash-next = { path = "../qwen4-flash-next" }
+# Shared Qwen 3.5 / Qwen 4 streaming text model backbone (issue #3430).
+qwen-backbone = { path = "../qwen-backbone" }
 # The text shell: the generation loop this family plugs its engines into.
 text-generation = { path = "../text-generation" }
 ipc-protocol = { path = "../../../contracts/ipc-protocol" }
-# The jangtq2 weight family (issue #1427), consumed one way.
-jangtq2-qwen35 = { path = "../../../weight-formats/jangtq2-qwen35" }
 # The PrismML folded ternary Hadamard pack format (issue #3198), consumed one way.
 prism-hadamard = { path = "../../../weight-formats/prism-hadamard" }
 memory-policy = { path = "../../../foundation/memory-policy" }
 runtime-integration = { path = "../../../hardware/runtime-integration", features = ["mlx"], optional = true }
 mlx-bridge = { workspace = true, optional = true }
-serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+artifact-validation = { path = "../../../foundation/artifact-validation" }
 qwen-core = { path = "../qwen-core", features = ["test-support"] }
 ipc-protocol = { path = "../../../contracts/ipc-protocol", features = ["test-support"] }
 text-generation = { path = "../text-generation", features = ["test-support"] }

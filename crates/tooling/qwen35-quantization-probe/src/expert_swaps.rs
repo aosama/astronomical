@@ -12,8 +12,8 @@
 
 use quantization::error::QuantizationError;
 
-use qwen35::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5AffineWeights;
-use qwen35::qwen3_5_core::model_math::feed_forward_weights::Qwen3_5MoERouterGateWeights;
+use qwen_backbone::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5AffineWeights;
+use qwen_backbone::qwen3_5_core::model_math::feed_forward_weights::Qwen3_5MoERouterGateWeights;
 
 use super::simulated_quantization::mlx_step;
 

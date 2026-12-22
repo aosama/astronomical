@@ -1,0 +1,70 @@
+[package]
+name = "qwen-backbone"
+description = "Shared Qwen 3.5 / Qwen 4 streaming text model backbone (expert streaming, paged MoE execution, layer-major prefill, speculative verification, and decision readout)."
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[package.metadata.astronomical]
+family-role = "support"
+test-lanes = ["integration", "integration-and-rest", "nextest", "direct-mlx"]
+direct-mlx-lane-feature = "direct-mlx"
+
+[lints]
+workspace = true
+
+[features]
+default = []
+direct-mlx = [
+    "qwen-core/direct-mlx",
+    "qwen-model-core/direct-mlx",
+    "qwen4-flash-next/direct-mlx",
+    "text-generation/direct-mlx",
+    "dep:graph-host-step",
+    "graph-host-step/direct-mlx",
+    "dep:runtime-integration",
+    "dep:mlx-bridge",
+    "dep:astro-expert-cache",
+    "astro-expert-cache/direct-mlx",
+    "jangtq2-qwen35/direct-mlx",
+    "prism-hadamard/direct-mlx",
+    "engine-core/direct-mlx",
+    "model-primitives/direct-mlx",
+    "artifact-validation/direct-mlx",
+]
+
+[dependencies]
+artifact-validation = { path = "../../../foundation/artifact-validation" }
+astro-expert-cache = { path = "../../../engine/astro-expert-cache", optional = true }
+engine-core = { path = "../../../engine/engine-core" }
+expert-atlas = { path = "../../../weight-formats/expert-atlas" }
+expert-record-reader = { path = "../../../engine/expert-record-reader" }
+graph-host-step = { path = "../../../engine/graph-host-step", optional = true }
+ipc-protocol = { path = "../../../contracts/ipc-protocol" }
+jangtq2-qwen35 = { path = "../../../weight-formats/jangtq2-qwen35" }
+memory-policy = { path = "../../../foundation/memory-policy" }
+mlx-bridge = { workspace = true, optional = true }
+model-primitives = { path = "../../../engine/model-primitives" }
+prism-hadamard = { path = "../../../weight-formats/prism-hadamard" }
+qwen-core = { path = "../qwen-core" }
+qwen-model-core = { path = "../qwen-model-core" }
+qwen4-flash-next = { path = "../qwen4-flash-next" }
+runtime-integration = { path = "../../../hardware/runtime-integration", features = ["mlx"], optional = true }
+serde_json.workspace = true
+text-generation = { path = "../text-generation" }
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+ipc-protocol = { path = "../../../contracts/ipc-protocol", features = ["test-support"] }
+libc.workspace = true
+model-primitives = { path = "../../../engine/model-primitives", features = ["test-support"] }
+qwen-core = { path = "../qwen-core", features = ["test-support"] }
+serial_test.workspace = true
+tempfile = "=3.27.0"
+test-harness = { path = "../../../../verification/test-harness", features = ["test-fixtures"] }
+text-generation = { path = "../text-generation", features = ["test-support"] }
+tokio = { workspace = true, features = ["test-util"] }

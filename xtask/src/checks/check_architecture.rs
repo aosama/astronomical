@@ -463,18 +463,6 @@ pub(crate) fn shortest_dependency_chain(
     start_crate: &str,
     target_crate: &str,
 ) -> Option<Vec<String>> {
-    shortest_dependency_chain_excluding(dependency_graph, start_crate, target_crate, &[])
-}
-
-/// Like [`shortest_dependency_chain`], skipping any intermediate crate listed
-/// in `excluded_crates`. Used to prove that every path between two crates
-/// traverses a sanctioned bridge rather than taking a parallel bypass.
-pub(crate) fn shortest_dependency_chain_excluding(
-    dependency_graph: &BTreeMap<String, BTreeSet<String>>,
-    start_crate: &str,
-    target_crate: &str,
-    excluded_crates: &[&str],
-) -> Option<Vec<String>> {
     let mut discovered_from: BTreeMap<&str, &str> = BTreeMap::new();
     let mut visit_queue: VecDeque<&str> = VecDeque::from([start_crate]);
     discovered_from.insert(start_crate, start_crate);
@@ -491,9 +479,7 @@ pub(crate) fn shortest_dependency_chain_excluding(
             return Some(chain_crates.into_iter().map(str::to_owned).collect());
         }
         for neighbor_crate in dependency_graph.get(current_crate).into_iter().flatten() {
-            let is_excluded_intermediate = neighbor_crate != target_crate
-                && excluded_crates.contains(&neighbor_crate.as_str());
-            if !is_excluded_intermediate && !discovered_from.contains_key(neighbor_crate.as_str()) {
+            if !discovered_from.contains_key(neighbor_crate.as_str()) {
                 discovered_from.insert(neighbor_crate, current_crate);
                 visit_queue.push_back(neighbor_crate);
             }

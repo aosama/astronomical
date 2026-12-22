@@ -10,6 +10,7 @@ const BASE_SUPPORT_ROLES: &[(&str, &str)] = &[
     ("image-generation", "support"),
     ("text-generation", "support"),
     ("decision-models", "support"),
+    ("qwen-backbone", "support"),
     ("qwen-decision-backbone", "support"),
 ];
 
@@ -203,10 +204,19 @@ fn should_detect_unsanctioned_cross_kind_family_dependency() {
 }
 
 #[test]
-fn should_allow_kev_reaching_qwen35_only_through_qwen_decision_backbone() {
-    let mut bridged_packages = layered_workspace_packages();
-    bridged_packages.extend([
-        ("qwen35", "crates/families/text/qwen35", vec!["mlx-bridge"]),
+fn should_allow_kev_reaching_shared_qwen_backbone_and_reject_any_path_to_qwen35() {
+    let mut shared_backbone_packages = layered_workspace_packages();
+    shared_backbone_packages.extend([
+        (
+            "qwen-backbone",
+            "crates/families/text/qwen-backbone",
+            vec!["mlx-bridge"],
+        ),
+        (
+            "qwen35",
+            "crates/families/text/qwen35",
+            vec!["qwen-backbone"],
+        ),
         (
             "decision-models",
             "crates/families/decision/decision-models",
@@ -215,7 +225,7 @@ fn should_allow_kev_reaching_qwen35_only_through_qwen_decision_backbone() {
         (
             "qwen-decision-backbone",
             "crates/families/decision/qwen-decision-backbone",
-            vec!["decision-models", "qwen35"],
+            vec!["decision-models", "qwen-backbone"],
         ),
         (
             "kev",
@@ -224,49 +234,31 @@ fn should_allow_kev_reaching_qwen35_only_through_qwen_decision_backbone() {
         ),
     ]);
     assert!(
-        family_layer_violations(&metadata_with_base_roles(&bridged_packages))
+        family_layer_violations(&metadata_with_base_roles(&shared_backbone_packages))
             .unwrap()
             .is_empty()
     );
 
+    let retired_bridge_packages = with_dependencies(
+        shared_backbone_packages.clone(),
+        "qwen-decision-backbone",
+        vec!["decision-models", "qwen35"],
+    );
+    let bridge_violations =
+        family_layer_violations(&metadata_with_base_roles(&retired_bridge_packages)).unwrap();
+    assert_eq!(bridge_violations.len(), 1, "{bridge_violations:?}");
+    assert_eq!(
+        bridge_violations[0].dependency_chain,
+        vec!["kev", "qwen-decision-backbone", "qwen35"]
+    );
+
     let direct_packages = with_dependencies(
-        bridged_packages.clone(),
+        shared_backbone_packages,
         "kev",
         vec!["decision-models", "qwen35"],
     );
-    let violations = family_layer_violations(&metadata_with_base_roles(&direct_packages)).unwrap();
-    assert_eq!(violations.len(), 1, "{violations:?}");
-    assert_eq!(violations[0].dependency_chain, vec!["kev", "qwen35"]);
-
-    let mut parallel_bypass = with_dependencies(
-        bridged_packages.clone(),
-        "kev",
-        vec!["decision-models", "qwen-decision-backbone", "z-relay"],
-    );
-    parallel_bypass.push(("z-relay", "crates/foundation/z-relay", vec!["qwen35"]));
-    let bypass_violations =
-        family_layer_violations(&metadata_with_base_roles(&parallel_bypass)).unwrap();
-    assert_eq!(bypass_violations.len(), 1, "{bypass_violations:?}");
-    assert_eq!(
-        bypass_violations[0].dependency_chain,
-        vec!["kev", "z-relay", "qwen35"]
-    );
-
-    let mut wrong_source = bridged_packages;
-    wrong_source.push((
-        "laya",
-        "crates/families/decision/laya",
-        vec!["decision-models", "qwen-decision-backbone"],
-    ));
-    let wrong_source_violations =
-        family_layer_violations(&metadata_with_base_roles(&wrong_source)).unwrap();
-    assert_eq!(
-        wrong_source_violations.len(),
-        1,
-        "{wrong_source_violations:?}"
-    );
-    assert_eq!(
-        wrong_source_violations[0].dependency_chain,
-        vec!["laya", "qwen-decision-backbone", "qwen35"]
-    );
+    let direct_violations =
+        family_layer_violations(&metadata_with_base_roles(&direct_packages)).unwrap();
+    assert_eq!(direct_violations.len(), 1, "{direct_violations:?}");
+    assert_eq!(direct_violations[0].dependency_chain, vec!["kev", "qwen35"]);
 }

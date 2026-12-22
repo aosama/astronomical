@@ -1,8 +1,9 @@
 use std::path::PathBuf;
 
+use artifact_validation::ArtifactValidationError;
+
 use crate::{
-    ArtifactValidationError, OptiQMetadataError, Qwen3_5ArtifactError,
-    Qwen3_5ArtifactValidationError, Qwen3_5ConfigError,
+    OptiQMetadataError, Qwen3_5ArtifactError, Qwen3_5ArtifactValidationError, Qwen3_5ConfigError,
 };
 
 use super::qwen3_5_model_startup_error::Qwen3_5ModelStartupError;

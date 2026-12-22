@@ -14,37 +14,25 @@
 //! - no family-layer crate reaches the serving crate, which drives the
 //!   families through a one-way edge;
 //! - no family crate reaches another family crate—within the same kind or
-//!   across kinds—except through the single documented cross-kind backbone
-//!   bridge (`qwen-decision-backbone -> qwen35`). Every path is checked with
-//!   the bridge node excluded so parallel or longer bypasses cannot hide behind
-//!   an allowed shortest chain.
+//!   across kinds—with zero exceptions; shared backbones live in explicit
+//!   `family-role = "support"` crates (`qwen-backbone`, `qwen-decision-backbone`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::check_architecture::{
     ArchitectureViolation, dependency_graph_from_metadata, metadata_packages,
-    package_name_and_manifest, reachability_violations, shortest_dependency_chain_excluding,
+    package_name_and_manifest, reachability_violations, shortest_dependency_chain,
 };
 
 const FAMILY_FOLDER_MARKER: &str = "/crates/families/";
 const SERVING_CRATE: &str = "model-serving";
 const SUPPORT_FAMILY_ROLE: &str = "support";
 
-/// The sole sanctioned cross-kind family dependency paths: Kev and Clef score
-/// over a Qwen 3.5 backbone exclusively via `qwen-decision-backbone` until the
-/// shared Qwen trunk is extracted out of `qwen35`. Any path that does not pass
-/// through `qwen-decision-backbone` (direct or via a parallel relay) is
-/// rejected.
-const ALLOWED_CROSS_KIND_FAMILY_BRIDGES: [(&str, &str, &str); 2] = [
-    ("kev", "qwen-decision-backbone", "qwen35"),
-    ("clef", "qwen-decision-backbone", "qwen35"),
-];
-
 pub(crate) const FAMILY_WITHOUT_SERVING_RULE: &str = "family-without-serving";
 const FAMILY_WITHOUT_SERVING_RATIONALE: &str = "a model family crate must build and test without pulling in the serving crate, which drives the families through a one-way edge";
 
 pub(crate) const FAMILY_WITHOUT_OTHER_FAMILY_RULE: &str = "family-without-other-family";
-const FAMILY_WITHOUT_OTHER_FAMILY_RATIONALE: &str = "one model family must not depend on another (within or across kinds); share code through a modality shell, shared support crate, or a sanctioned backbone bridge";
+const FAMILY_WITHOUT_OTHER_FAMILY_RATIONALE: &str = "one model family must not depend on another (within or across kinds); share code through a modality shell or explicit support crate";
 
 /// Every rule this module checks, for the checker's pass lines.
 pub(crate) const FAMILY_LAYER_RULE_NAMES: [&str; 2] = [
@@ -162,13 +150,9 @@ fn other_family_violations(
             if source_family == other_family {
                 continue;
             }
-            let allowed_bridges = allowed_bridges_between(source_family, other_family);
-            if let Some(dependency_chain) = shortest_dependency_chain_excluding(
-                dependency_graph,
-                source_family,
-                other_family,
-                &allowed_bridges,
-            ) {
+            if let Some(dependency_chain) =
+                shortest_dependency_chain(dependency_graph, source_family, other_family)
+            {
                 violations.push(ArchitectureViolation {
                     rule_name: FAMILY_WITHOUT_OTHER_FAMILY_RULE,
                     rationale: FAMILY_WITHOUT_OTHER_FAMILY_RATIONALE,
@@ -178,14 +162,4 @@ fn other_family_violations(
         }
     }
     violations
-}
-
-fn allowed_bridges_between(source_family: &str, target_family: &str) -> Vec<&'static str> {
-    ALLOWED_CROSS_KIND_FAMILY_BRIDGES
-        .iter()
-        .filter(|(allowed_source, _bridge, allowed_target)| {
-            source_family == *allowed_source && target_family == *allowed_target
-        })
-        .map(|(_allowed_source, bridge_crate, _allowed_target)| *bridge_crate)
-        .collect()
 }
