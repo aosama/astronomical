@@ -10,6 +10,8 @@ use engine_core::speculative_decoding::tree_rows::TreeRows;
 use mlx_bridge::MlxArray;
 use text_generation::execution_error::{TextExecutionError, invalid_request_decoder_state};
 
+use crate::Qwen4ExpModelBaseExt as _;
+
 use crate::qwen3_5_core::configuration::Qwen4ExpArchitecture;
 use crate::qwen3_5_core::draft_tree_decode::draft_round_target::{RoundTree, VerifiedRoundTree};
 use crate::qwen3_5_core::model::tree_layer_attention::{TreeLayerRows, TreeRowInputs};
@@ -148,7 +150,7 @@ impl Qwen3_5TextModel {
                 .ok_or(TextExecutionError::InvalidInput {
                     description: "Flash-Next tree commit requires Flash-Next request state",
                 })?;
-            self.commit_tree_ngram_rows(
+            self.flash_next().commit_tree_ngram_rows(
                 ngram_rows,
                 kept_rows,
                 &kept_row_indices,
@@ -200,13 +202,12 @@ impl Qwen3_5TextModel {
         architecture: &Qwen4ExpArchitecture,
     ) -> Result<(), TextExecutionError> {
         let forward_layer_weights = self.forward_layer_weights(layer_index)?;
-        let flash_next = forward_layer_weights
-            .decoder_layer_weights()
-            .flash_next
-            .as_deref()
-            .ok_or(TextExecutionError::InvalidInput {
-                description: "Flash-Next sparse commit requires Flash-Next layer weights",
-            })?;
+        let flash_next = crate::qwen4_exp::layer_weights::flash_next_layer_weights(
+            forward_layer_weights.decoder_layer_weights(),
+        )
+        .ok_or(TextExecutionError::InvalidInput {
+            description: "Flash-Next sparse commit requires Flash-Next layer weights",
+        })?;
         let indexer = flash_next.sparse_attention_indexer.as_ref().ok_or(
             TextExecutionError::InvalidInput {
                 description: "Flash-Next full-attention layer missing sparse indexer weights",
@@ -225,7 +226,7 @@ impl Qwen3_5TextModel {
                 layer_index,
                 "Flash-Next sparse commit missing indexer state slot",
             ))?;
-        self.commit_tree_sparse_attention_rows(
+        self.flash_next().commit_tree_sparse_attention_rows(
             sparse_rows,
             kept_rows,
             kept_row_indices,
@@ -280,11 +281,17 @@ impl Qwen3_5TextModel {
         let mut pending_ngram_read = request_decoder_state
             .family_state::<Qwen4ExpRequestState>()
             .and_then(|state| {
-                self.issue_tree_ngram_prefetch(tree_rows, state, tree_rows.row_count() as i32)
+                self.flash_next().issue_tree_ngram_prefetch(
+                    tree_rows,
+                    state,
+                    tree_rows.row_count() as i32,
+                )
             });
         let embeddings = self.tree_row_embeddings(tree_rows)?;
         let tree = self.tree_row_inputs(tree_rows, context_offset, embeddings.dtype())?;
-        let initial_lanes = self.lanes_from_embeddings(&embeddings, &architecture)?;
+        let initial_lanes = self
+            .flash_next()
+            .lanes_from_embeddings(&embeddings, &architecture)?;
         let mut layers_output = self.run_flash_next_tree_layers(
             initial_lanes,
             tree_rows,
@@ -295,7 +302,7 @@ impl Qwen3_5TextModel {
             &architecture,
             every_expert_layer_resident,
         )?;
-        let mixed_final_lanes = self.mix_final_lanes(&layers_output.lanes)?;
+        let mixed_final_lanes = self.flash_next().mix_final_lanes(&layers_output.lanes)?;
         let final_capture_index = self.config.layer_count() as usize;
         capture_layer_tap(
             final_capture_index,
@@ -401,13 +408,10 @@ impl Qwen3_5TextModel {
     > {
         let forward_layer_weights = self.forward_layer_weights(layer_index)?;
         let decoder_weights = forward_layer_weights.decoder_layer_weights();
-        let flash_next =
-            decoder_weights
-                .flash_next
-                .as_deref()
-                .ok_or(TextExecutionError::InvalidInput {
-                    description: "Flash-Next tree layer missing Flash-Next weights",
-                })?;
+        let flash_next = crate::qwen4_exp::layer_weights::flash_next_layer_weights(decoder_weights)
+            .ok_or(TextExecutionError::InvalidInput {
+                description: "Flash-Next tree layer missing Flash-Next weights",
+            })?;
         let (layer_model_state, qwen4_state) =
             layer_and_qwen4_exp_state(request_decoder_state, layer_index)?;
         let qwen4_state = qwen4_state.ok_or(TextExecutionError::InvalidInput {
@@ -439,7 +443,7 @@ impl Qwen3_5TextModel {
             qwen4_state,
             architecture,
         )?;
-        let feed_forward_read = self.read_lanes_for_block_after_write_back(
+        let feed_forward_read = self.flash_next().read_lanes_for_block_after_write_back(
             &attention_output,
             &attention_read,
             &decoder_weights.post_attention_normalization_weight,
@@ -484,7 +488,7 @@ impl Qwen3_5TextModel {
             return Ok((read, None));
         };
         let lanes_before_ngram = lane_state.into_materialized(self)?;
-        let (lanes_after_ngram, captured) = self.add_tree_ngram_contribution(
+        let (lanes_after_ngram, captured) = self.flash_next().add_tree_ngram_contribution(
             &lanes_before_ngram,
             ngram_layer,
             tree_rows,
@@ -492,7 +496,7 @@ impl Qwen3_5TextModel {
             architecture,
             pending_ngram_read.take(),
         )?;
-        let read = self.read_lanes_for_block(
+        let read = self.flash_next().read_lanes_for_block(
             &lanes_after_ngram,
             &decoder_weights.input_normalization_weight,
             &flash_next.lane_connections.attention,
@@ -544,7 +548,7 @@ impl Qwen3_5TextModel {
                     .indexer_by_layer
                     .get(layer_index)
                     .and_then(Option::as_ref);
-                let (output, rows) = self.tree_sparse_full_attention(
+                let (output, rows) = self.flash_next().tree_sparse_full_attention(
                     block_input,
                     tree_rows,
                     tree,

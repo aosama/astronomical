@@ -4,6 +4,7 @@
 
 use mlx_bridge::MlxArray;
 
+use crate::Qwen4ExpModelBaseExt as _;
 use crate::qwen3_5_text::model::Qwen3_5Model;
 use crate::qwen3_5_text::model::layer_major_prefill::{
     LayerMajorCheckpointContract, LayerMajorSpan, LayerMajorVisualInputs,
@@ -73,10 +74,10 @@ impl Qwen3_5Model {
     ) -> Result<MlxArray, TextExecutionError> {
         let text_embeddings = self.context_free_token_meanings(token_indices)?;
         let Some(visual_inputs) = visual_inputs else {
-            return self.decoder_layer_input(text_embeddings);
+            return self.flash_next().decoder_layer_input(text_embeddings);
         };
         if !span_token_ids.contains(&visual_inputs.image_pad_token_id) {
-            return self.decoder_layer_input(text_embeddings);
+            return self.flash_next().decoder_layer_input(text_embeddings);
         }
         let (embeddings_with_images, span_visual_embedding_count) =
             crate::qwen3_5_text::model::visual_embedding_injection::qwen3_5_inject_visual_embeddings(
@@ -88,6 +89,7 @@ impl Qwen3_5Model {
                 visual_inputs.image_pad_token_id,
             )?;
         *consumed_visual_embedding_count += span_visual_embedding_count;
-        self.decoder_layer_input(embeddings_with_images)
+        self.flash_next()
+            .decoder_layer_input(embeddings_with_images)
     }
 }

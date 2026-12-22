@@ -26,6 +26,7 @@ use mlx_performance_profiler::{
     MeasuredJob, MeasuredProcedure, ReportLocation, compare_procedures,
     measure_job_with_work_declarations,
 };
+use model_serving::Qwen4ExpModelBaseExt as _;
 use model_serving::{
     AstroDecoderStateCacheState, PerformanceAttribution, Qwen3_5MoEPagedExecutionMode,
     Qwen3_5TextModel, RequestDecoderStateStack,
@@ -79,6 +80,7 @@ impl OneLayerAttentionForward<'_> {
         decoder_state: &mut RequestDecoderStateStack,
     ) -> Result<MlxArray, model_serving::TextExecutionError> {
         self.shared_core
+            .flash_next()
             .install_empty_qwen4_exp_state_if_needed(decoder_state)?;
         let forward_layer_weights = self.shared_core.forward_layer_weights(self.layer_index)?;
         let (layer_model_state, qwen4_exp_state) =
@@ -136,6 +138,7 @@ impl OneLayerForward<'_> {
         decoder_state: &mut RequestDecoderStateStack,
     ) -> Result<MlxArray, model_serving::TextExecutionError> {
         self.shared_core
+            .flash_next()
             .install_empty_qwen4_exp_state_if_needed(decoder_state)?;
         forward_one_profiled_decoder_layer(
             self.shared_core,

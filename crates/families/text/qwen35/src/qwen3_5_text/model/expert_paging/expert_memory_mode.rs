@@ -119,7 +119,9 @@ impl Qwen3_5TextModel {
     /// every expert layer is resident.
     pub(in crate::qwen3_5_text::model) fn sync_ngram_macos_file_cache_policy(&self) -> bool {
         let every_expert_layer_resident = self.all_expert_layers_are_resident();
-        if let Some(ngram_table) = self.ngram_table.as_ref() {
+        if let Some(ngram_table) =
+            crate::qwen4_exp::accelerators::FlashNextModelAcceleratorsExt::ngram_table(&self.base)
+        {
             ngram_table.set_bypass_macos_file_cache(!every_expert_layer_resident);
         }
         every_expert_layer_resident

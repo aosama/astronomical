@@ -15,9 +15,7 @@
 //! across the crates it re-exports.
 
 pub mod chat_family_construction;
-pub mod kernel_capability;
-#[cfg(feature = "direct-mlx")]
-pub(crate) mod metal_kernels;
+pub use qwen_model_core::kernel_capability;
 
 // The folded ternary pack format lives in `prism-hadamard` under
 // `crates/weight-formats/`; this alias preserves internal module paths.
@@ -29,9 +27,13 @@ pub use ::prism_hadamard as prism_hadamard_qwen35;
 pub mod qwen3_5_core;
 
 // Qwen3.8-Flash-Next (`qwen4_exp`), served as a generation of the Qwen 3.5
-// layout so it shares the engine (issue #2533). It imports the
-// shared core; the core never imports it.
-pub mod qwen4_exp;
+// layout so it shares the engine (issue #2533, extracted to `qwen4-flash-next`
+// in issue #3430). It imports `qwen-model-core`; the core never imports it.
+pub use qwen4_flash_next as qwen4_exp;
+#[cfg(feature = "direct-mlx")]
+pub use qwen4_flash_next::Qwen4ExpModelBaseExt;
+#[cfg(feature = "direct-mlx")]
+pub use qwen4_flash_next::accelerators::FlashNextModelAcceleratorsExt;
 
 // Source-layout contract: the Qwen 3.5 modules import each other only
 // through the shared core.

@@ -1,3 +1,4 @@
+use crate::Qwen4ExpModelBaseExt as _;
 use crate::qwen3_5_core::shared_execution::session_visual_embeddings;
 use crate::{
     EngineGenerationStart, InferenceEngineError, PerformanceAttribution, TextInferenceRequest,
@@ -327,6 +328,7 @@ impl Qwen3_5EngineState {
             .map_err(fatal_runtime_error)?;
         self.core
             .loaded_model()?
+            .flash_next()
             .install_empty_qwen4_exp_state_if_needed(&mut request_decoder_state)
             .map_err(|execution_error| {
                 crate::qwen3_5_text::inference_execution::fatal_engine_error(

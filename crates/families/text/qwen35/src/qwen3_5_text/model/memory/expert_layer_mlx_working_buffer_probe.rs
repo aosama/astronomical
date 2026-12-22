@@ -12,6 +12,7 @@
 //! the chunk routes to: a constant input sends every token to the same few
 //! experts and reads a page far smaller than a real prompt's.
 
+use crate::Qwen4ExpModelBaseExt as _;
 use crate::qwen3_5_core::model::probe_token_ids::vocabulary_walking_token_ids;
 use crate::qwen3_5_text::model::Qwen3_5Model;
 use crate::qwen3_5_text::model::layer_probe_shape::LayerProbeShape;
@@ -227,7 +228,7 @@ impl Qwen3_5Model {
         let token_indices = self
             .runtime
             .array_from_i32(&probe_token_ids_i32, &[1, token_count])?;
-        self.embed_forward_tokens_with_host_ids(
+        self.flash_next().embed_forward_tokens_with_host_ids(
             &token_indices,
             Some(&probe_token_ids_u32),
             request_decoder_state,
@@ -307,7 +308,8 @@ impl Qwen3_5Model {
             2,
         )?;
         block_keys.append(&self.runtime, &block_keys_tensor)?;
-        self.install_empty_qwen4_exp_state_if_needed(request_decoder_state)?;
+        self.flash_next()
+            .install_empty_qwen4_exp_state_if_needed(request_decoder_state)?;
         if let Some(qwen4_state) = request_decoder_state.family_state_mut::<Qwen4ExpRequestState>()
             && let Some(indexer_layer_slot) = qwen4_state.indexer_by_layer.get_mut(layer_index)
         {

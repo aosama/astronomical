@@ -10,6 +10,8 @@
 use mlx_bridge::MlxArray;
 use text_generation::execution_error::{TextExecutionError, invalid_request_decoder_state};
 
+use crate::Qwen4ExpModelBaseExt as _;
+
 use crate::qwen3_5_core::configuration::Qwen4ExpArchitecture;
 use crate::qwen3_5_core::model_math::decoder_layer_weights::{
     Qwen3_5AttentionWeights, Qwen3_5DecoderFeedForwardWeights, Qwen3_5DecoderLayerWeights,
@@ -48,9 +50,9 @@ impl FlashNextLaneState {
     ) -> Result<MlxArray, TextExecutionError> {
         match self {
             Self::Materialized(lanes) => Ok(lanes),
-            Self::PendingWriteBack(pending) => {
-                model.write_back_to_lanes(&pending.block_output, &pending.lane_read)
-            }
+            Self::PendingWriteBack(pending) => model
+                .flash_next()
+                .write_back_to_lanes(&pending.block_output, &pending.lane_read),
         }
     }
 
@@ -64,16 +66,21 @@ impl FlashNextLaneState {
         architecture: &Qwen4ExpArchitecture,
     ) -> Result<LaneRead, TextExecutionError> {
         match self {
-            Self::PendingWriteBack(deferred) => model.read_lanes_for_block_after_write_back(
-                &deferred.block_output,
-                &deferred.lane_read,
+            Self::PendingWriteBack(deferred) => {
+                model.flash_next().read_lanes_for_block_after_write_back(
+                    &deferred.block_output,
+                    &deferred.lane_read,
+                    norm_weight,
+                    connection,
+                    architecture,
+                )
+            }
+            Self::Materialized(lanes) => model.flash_next().read_lanes_for_block(
+                &lanes,
                 norm_weight,
                 connection,
                 architecture,
             ),
-            Self::Materialized(lanes) => {
-                model.read_lanes_for_block(&lanes, norm_weight, connection, architecture)
-            }
         }
     }
 }
@@ -281,7 +288,7 @@ impl Qwen3_5TextModel {
             &architecture,
             performance_attribution,
         )?;
-        self.read_lanes_for_block_after_write_back(
+        self.flash_next().read_lanes_for_block_after_write_back(
             &attention_output,
             &attention_read,
             &decoder_layer_weights.post_attention_normalization_weight,
@@ -309,14 +316,14 @@ impl Qwen3_5TextModel {
             );
         };
         let lanes_before_ngram = lane_state.into_materialized(self)?;
-        let lanes_after_ngram = self.add_ngram_contribution(
+        let lanes_after_ngram = self.flash_next().add_ngram_contribution(
             &lanes_before_ngram,
             ngram_layer,
             request_state,
             architecture,
             boundary_checkpoint_collector,
         )?;
-        self.read_lanes_for_block(
+        self.flash_next().read_lanes_for_block(
             &lanes_after_ngram,
             &decoder_layer_weights.input_normalization_weight,
             attention_connection,
@@ -374,7 +381,7 @@ impl Qwen3_5TextModel {
                     },
                 )?;
                 let prefill_tail_warmup = request_state.prefill_tail_warmup.as_mut();
-                self.forward_sparse_full_attention_with_warmup(
+                self.flash_next().forward_sparse_full_attention_with_warmup(
                     inputs.layer_index,
                     block_input,
                     inputs.token_count,

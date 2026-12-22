@@ -9,6 +9,7 @@ use engine_core::speculative_decoding::draft_policy::{
 };
 use text_generation::RequestDecoderStateStack;
 
+use crate::Qwen4ExpModelBaseExt as _;
 use crate::qwen3_5_core::draft_tree_decode::sequential_constrained_verification::SequentialLogitConstraints;
 use crate::qwen3_5_text::model::Qwen3_5Model;
 
@@ -250,6 +251,7 @@ fn empty_warmup_decoder_state(
         )
         .ok()?;
     model
+        .flash_next()
         .install_empty_qwen4_exp_state_if_needed(&mut state)
         .ok()?;
     Some(state)

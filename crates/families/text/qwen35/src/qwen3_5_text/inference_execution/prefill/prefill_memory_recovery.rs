@@ -20,6 +20,7 @@
 use ipc_protocol::RequestId;
 use text_generation::generation_loop::astro_ssd_prompt_cache_restore;
 
+use crate::Qwen4ExpModelBaseExt as _;
 use crate::{GeneratedToken, InferenceEngineError, MemoryPhase};
 use text_generation::RequestDecoderStateStack;
 use text_generation::engine_errors::invalid_request_error;
@@ -77,6 +78,7 @@ impl Qwen3_5EngineState {
             )
             .map_err(fatal_runtime_error)?;
         model
+            .flash_next()
             .install_empty_qwen4_exp_state_if_needed(&mut active_request.request_decoder_state)
             .map_err(|execution_error| {
                 crate::qwen3_5_text::inference_execution::fatal_engine_error(
