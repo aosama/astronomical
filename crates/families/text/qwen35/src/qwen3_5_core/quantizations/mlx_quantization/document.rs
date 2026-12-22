@@ -272,7 +272,9 @@ fn validate_weight_override(
     let Jangtq2WeightOverrideEntry::Affine { bits, group_size } = weight_override else {
         return weight_override.validate().map_err(|jangtq2_error| {
             Qwen3_5ConfigError::InvalidConfigValueDynamic {
-                description: format!("quantization module override `{module_name}`: {jangtq2_error}"),
+                description: format!(
+                    "quantization module override `{module_name}`: {jangtq2_error}"
+                ),
             }
         });
     };

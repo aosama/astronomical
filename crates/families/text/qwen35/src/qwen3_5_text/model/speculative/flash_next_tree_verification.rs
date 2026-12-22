@@ -303,8 +303,10 @@ impl Qwen3_5TextModel {
             tap_layer_ids,
             &mut layers_output.tap_slots,
         )?;
-        let per_row_logits = self
-            .quantized_linear(&mixed_final_lanes, &self.weights.language_model_head_weights)?;
+        let per_row_logits = self.quantized_linear(
+            &mixed_final_lanes,
+            &self.weights.language_model_head_weights,
+        )?;
         let hidden_state_taps = collect_flash_next_tree_taps(layers_output.tap_slots)?;
         Ok(VerifiedFlashNextTreePass {
             per_row_logits,
@@ -582,8 +584,7 @@ pub(in crate::qwen3_5_text::model) fn capture_layer_tap(
     capture_tap_layer_ids: &[i32],
     tap_slots: &mut [Option<MlxArray>],
 ) -> Result<(), TextExecutionError> {
-    for (&capture_tap_layer_id, tap_slot) in
-        capture_tap_layer_ids.iter().zip(tap_slots.iter_mut())
+    for (&capture_tap_layer_id, tap_slot) in capture_tap_layer_ids.iter().zip(tap_slots.iter_mut())
     {
         if usize::try_from(capture_tap_layer_id) == Ok(captured_layer_index) {
             *tap_slot = Some(single_stream_rows.retain()?);

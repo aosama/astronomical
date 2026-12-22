@@ -17,12 +17,12 @@ use mlx_bridge::MlxArray;
 use text_generation::execution_error::TextExecutionError;
 
 use super::draft_round_target::{DraftRoundTarget, RoundTree};
+use crate::qwen3_5_core::configuration::Qwen3_5Config;
 use engine_core::speculative_decoding::dflash_drafter::{
     DFlashDraftTarget, DFlashDrafterConfiguration, DrafterContextStates, DynamicContextShortlist,
     RenewalRewardCostModel, StaticShortlistLookup, drafted_hidden_rows,
     served_longest_block_row_count, tree_block_row_count,
 };
-use crate::qwen3_5_core::configuration::Qwen3_5Config;
 use engine_core::speculative_decoding::draft_policy::DraftPolicy;
 use engine_core::speculative_decoding::tree_rows::{KeptChain, TreeRows};
 use std::sync::Arc;

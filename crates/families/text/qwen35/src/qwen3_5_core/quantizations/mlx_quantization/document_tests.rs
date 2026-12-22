@@ -1,6 +1,4 @@
-use super::{
-    MlxQuantizationDocument, ModuleQuantizationProfile, QuantizationConfigSource,
-};
+use super::{MlxQuantizationDocument, ModuleQuantizationProfile, QuantizationConfigSource};
 use crate::qwen3_5_core::configuration::Qwen3_5FeedForwardArchitecture;
 
 struct StubQuantizationConfigSource;
@@ -135,7 +133,11 @@ fn should_reject_conflicting_or_invalid_bare_quantization_overrides() {
             Qwen3_5FeedForwardArchitecture::MixtureOfExperts,
         )
         .expect_err("conflicting bare and prefixed overrides must fail closed");
-    assert!(validation_error.to_string().contains("language_model.lm_head"));
+    assert!(
+        validation_error
+            .to_string()
+            .contains("language_model.lm_head")
+    );
 
     for invalid_override_json in [
         r#"{"group_size": 64, "bits": 4, "mode": "affine", "lm_head": {"group_size": 64, "bits": 7}}"#,
