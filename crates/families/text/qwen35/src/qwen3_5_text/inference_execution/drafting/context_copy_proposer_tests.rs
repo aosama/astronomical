@@ -9,11 +9,11 @@ fn should_propose_narrow_then_wide_copy_on_verbatim_repetition() {
     let narrow_proposal = proposer.propose(MAXIMUM_WIDE_COPY_TOKENS);
     assert_eq!(narrow_proposal, prompt[12..19]);
 
-    // Repeat a full 64-token prefix and observe a full accept -> widens to 15 tokens.
+    // Repeat a 16-token prefix and observe a full accept -> widens to 15 tokens.
     proposer.observe_round(7, 7);
-    proposer.extend_committed(&prompt[12..64]);
+    proposer.extend_committed(&prompt[12..16]);
     let wide_proposal = proposer.propose(MAXIMUM_WIDE_COPY_TOKENS);
-    assert_eq!(wide_proposal, prompt[64..79]);
+    assert_eq!(wide_proposal, prompt[16..31]);
 }
 
 #[test]

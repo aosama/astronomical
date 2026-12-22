@@ -9,6 +9,7 @@
 pub mod context_copy;
 pub mod dflash_drafter;
 pub mod draft_policy;
+mod draft_policy_context_copy;
 mod draft_policy_priors;
 pub mod drafter_discovery;
 pub mod edit_realignment;
