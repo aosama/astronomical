@@ -276,7 +276,7 @@ fn should_count_the_packed_drafter_and_exclude_ssd_ngram_table_for_qwen4_dflash2
 
 const QWEN4_35B_UNSLOTH_DFLASH2_HUGGINGFACE_ID: &str =
     "ahmedihamdy/Qwen4-35B-A3B-Unsloth-4bit-vision-DFLASH2";
-const QWEN4_35B_UNSLOTH_DFLASH2_PINNED_REVISION: &str = "cab608af5b6302225f366d13ca10e529f1af7206";
+const QWEN4_35B_UNSLOTH_DFLASH2_PINNED_REVISION: &str = "e3c051415e5ef5b27a7e6fd292592329a5efd5f4";
 /// Exact safetensors payload of the 128-shard n-gram table in Unsloth's dynamic
 /// 4-bit MLX checkpoint that stays on SSD rather than loading into MLX memory.
 const QWEN4_35B_UNSLOTH_OFFLOADED_NGRAM_BYTES: u64 = 11_520_258_048;

@@ -141,7 +141,6 @@ async fn send_request(client: &LocalOpenAiClient, model_id: &str, prompt: &str) 
         "messages": [{"role": "user", "content": prompt}],
         "stream": true,
         "max_tokens": MAXIMUM_OUTPUT_TOKENS,
-        "temperature": 0,
     });
     let stream = client
         .create_streaming_chat_completion(&request)
