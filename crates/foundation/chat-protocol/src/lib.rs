@@ -33,4 +33,4 @@ pub use tool_calls::{
     DeclaredToolSchemas, build_template_assistant_tool_calls, build_template_tools,
     parse_tool_call_body,
 };
-pub use utf8_stream::{IncrementalUtf8TokenStream, safe_decoded_suffix};
+pub use utf8_stream::{IncrementalUtf8TokenStream, StrictUtf8StreamError, safe_decoded_suffix};

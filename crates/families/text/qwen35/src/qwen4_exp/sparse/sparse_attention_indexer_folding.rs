@@ -15,9 +15,9 @@ use text_generation::execution_error::TextExecutionError;
 use crate::qwen3_5_core::configuration::Qwen4ExpArchitecture;
 use crate::qwen3_5_core::model::Qwen3_5ModelBase;
 
-use super::layer_weights::SparseAttentionIndexerWeights;
-use super::persistence::QWEN4_INDEXER_TAIL_KEYS_ROLE;
-use super::request_state::IndexerLayerState;
+use super::super::layer_weights::SparseAttentionIndexerWeights;
+use super::super::persistence::QWEN4_INDEXER_TAIL_KEYS_ROLE;
+use super::super::request_state::IndexerLayerState;
 use super::sparse_attention::SparseAttentionIndexerForwardOptions;
 
 impl Qwen3_5ModelBase {
@@ -409,7 +409,7 @@ impl Qwen3_5ModelBase {
     }
 }
 
-pub(super) fn composed_masked_block_scores(
+pub(in crate::qwen4_exp) fn composed_masked_block_scores(
     runtime: &runtime_integration::MlxRuntime,
     products: &MlxArray,
     complete_counts: &MlxArray,

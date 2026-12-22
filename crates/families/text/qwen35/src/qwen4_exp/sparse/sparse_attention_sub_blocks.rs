@@ -30,20 +30,20 @@ const IN_PLACE_SPARSE_MAX_QUERY_BLOCK_TOKENS: i32 = 2_048;
 /// `Q = 1024` through ~40K context, and `Q = 512` at 64K+ context.
 const MAX_IN_PLACE_INDEXER_QUERY_BLOCK_PRODUCT: i64 = 10_485_760;
 
-pub(super) struct SparseAttentionPlan {
-    pub(super) causal_query_count: i32,
-    pub(super) sparse_indexer_queries: IndexerQueries,
-    pub(super) block_keys: MlxArray,
-    pub(super) block_keys_f32_transposed: Option<MlxArray>,
+pub(in crate::qwen4_exp) struct SparseAttentionPlan {
+    pub(in crate::qwen4_exp) causal_query_count: i32,
+    pub(in crate::qwen4_exp) sparse_indexer_queries: IndexerQueries,
+    pub(in crate::qwen4_exp) block_keys: MlxArray,
+    pub(in crate::qwen4_exp) block_keys_f32_transposed: Option<MlxArray>,
 }
 
 /// Shared per-layer arguments passed from `forward_sparse_full_attention` into
 /// both full-retention and offloaded paged sparse attention execution paths.
-pub(super) struct SparseAttentionForwardContext<'a> {
-    pub(super) layer_index: usize,
-    pub(super) token_count: i32,
-    pub(super) rope_offset_tokens: i32,
-    pub(super) architecture: &'a Qwen4ExpArchitecture,
+pub(in crate::qwen4_exp) struct SparseAttentionForwardContext<'a> {
+    pub(in crate::qwen4_exp) layer_index: usize,
+    pub(in crate::qwen4_exp) token_count: i32,
+    pub(in crate::qwen4_exp) rope_offset_tokens: i32,
+    pub(in crate::qwen4_exp) architecture: &'a Qwen4ExpArchitecture,
 }
 
 impl Qwen3_5ModelBase {
@@ -81,7 +81,10 @@ impl Qwen3_5ModelBase {
         qkv: (&MlxArray, &MlxArray, &MlxArray),
         key_value_state: &mut FullAttentionKeyValueState,
         sparse_plan: &SparseAttentionPlan,
-        prefill_tail_warmup: Option<&mut (super::sparse_kv_offload::PrefillTailWarmupTracker, u32)>,
+        prefill_tail_warmup: Option<&mut (
+            super::super::sparse_kv_offload::PrefillTailWarmupTracker,
+            u32,
+        )>,
     ) -> Result<MlxArray, TextExecutionError> {
         let runtime = &self.runtime;
         let (rotated_queries, rotated_keys, transposed_values) = qkv;
@@ -209,7 +212,7 @@ impl Qwen3_5ModelBase {
         attention_scale: f32,
         architecture: &Qwen4ExpArchitecture,
         mut prefill_tail_warmup: Option<&mut (
-            super::sparse_kv_offload::PrefillTailWarmupTracker,
+            super::super::sparse_kv_offload::PrefillTailWarmupTracker,
             u32,
         )>,
     ) -> Result<(), TextExecutionError> {
@@ -260,7 +263,10 @@ impl Qwen3_5ModelBase {
         sub_block_token_count: i32,
         attention_scale: f32,
         architecture: &Qwen4ExpArchitecture,
-        prefill_tail_warmup: Option<&mut (super::sparse_kv_offload::PrefillTailWarmupTracker, u32)>,
+        prefill_tail_warmup: Option<&mut (
+            super::super::sparse_kv_offload::PrefillTailWarmupTracker,
+            u32,
+        )>,
     ) -> Result<MlxArray, TextExecutionError> {
         let runtime = &self.runtime;
         let total_sparse_query_count = sparse_plan.sparse_indexer_queries.token_count;
@@ -398,7 +404,7 @@ impl Qwen3_5ModelBase {
         sub_block_indexer_queries: &IndexerQueries,
         sub_block_indexer_keys: &SubBlockIndexerKeys<'_>,
         architecture: &Qwen4ExpArchitecture,
-        tracker: &mut super::sparse_kv_offload::PrefillTailWarmupTracker,
+        tracker: &mut super::super::sparse_kv_offload::PrefillTailWarmupTracker,
     ) -> Result<(), TextExecutionError> {
         let window_start = total_prompt_tokens.saturating_sub(tracker.window_tokens());
         if first_query_pos + sub_block_token_count <= window_start {

@@ -17,10 +17,10 @@ use text_generation::RequestDecoderStateStack;
 use text_generation::decoder_state::family_decoder_state::FamilyDecoderState;
 use text_generation::execution_error::TextExecutionError;
 
+use super::super::ngram_table::{PendingNgramHostRead, PreparedNgramHostBuffers};
+use super::super::sparse_kv_offload::{OffloadedSparseKvSession, PrefillTailWarmupTracker};
 use super::growing_sequence::GrowingSequence;
-use super::ngram_table::{PendingNgramHostRead, PreparedNgramHostBuffers};
 use super::persistence;
-use super::sparse_kv_offload::{OffloadedSparseKvSession, PrefillTailWarmupTracker};
 
 /// Default `indexer_compress_ratio` used when a test constructs a minimal
 /// `Qwen4ExpRequestState` without a full model configuration.
