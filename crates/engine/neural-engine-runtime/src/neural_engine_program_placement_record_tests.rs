@@ -168,9 +168,7 @@ fn should_forget_a_record_and_tolerate_a_missing_one() {
 #[test]
 fn should_name_the_macos_build_and_the_mac_in_an_environment() {
     assert_eq!(
-        crate::qwen3_5_core::neural_engine::host_description::host_environment_of(
-            "27.0.1", "26A434", "Mac99,1"
-        ),
+        crate::host_description::host_environment_of("27.0.1", "26A434", "Mac99,1"),
         PLACEMENT_ENVIRONMENT
     );
 }
@@ -179,13 +177,12 @@ fn should_name_the_macos_build_and_the_mac_in_an_environment() {
 #[cfg_attr(not(target_os = "macos"), ignore = "needs the macOS system tools")]
 fn should_describe_this_process_environment_once() {
     let placement_environment =
-        crate::qwen3_5_core::neural_engine::host_description::current_host_environment()
-            .expect("macOS describes itself");
+        crate::host_description::current_host_environment().expect("macOS describes itself");
 
     assert!(placement_environment.starts_with("macOS "));
     assert!(placement_environment.contains(" on "));
     assert_eq!(
-        crate::qwen3_5_core::neural_engine::host_description::current_host_environment(),
+        crate::host_description::current_host_environment(),
         Some(placement_environment)
     );
 }

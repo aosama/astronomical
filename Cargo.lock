@@ -1982,6 +1982,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "neural-engine-runtime"
+version = "0.2.173"
+dependencies = [
+ "config",
+ "memory-policy",
+ "neural-engine",
+ "serde_json",
+ "tempfile",
+ "tracing",
+]
+
+[[package]]
 name = "nom"
 version = "7.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2297,6 +2309,7 @@ dependencies = [
  "mlx-c-fork",
  "model-primitives",
  "neural-engine",
+ "neural-engine-runtime",
  "prism-hadamard",
  "runtime-integration",
  "safetensors",
