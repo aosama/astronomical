@@ -586,9 +586,9 @@
         },
         {
             "huggingface_id": "ahmedihamdy/Qwen4-35B-A3B-Unsloth-4bit-vision-DFLASH2",
-            "revision": "e3c051415e5ef5b27a7e6fd292592329a5efd5f4",
+            "revision": "0fc6e8a0ef8a5e907f73dcd9a7143815bd17b97d",
             "family": "qwen3_5",
-            "approximate_size_bytes": 35882787045,
+            "approximate_size_bytes": 35882794204,
             "approximate_memory_bytes": 25183121446,
             "minimum_memory_bytes": 5571728408,
             "role": "chat",
