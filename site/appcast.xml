@@ -4,36 +4,45 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>Astronomical</title>
         <item>
-            <title>0.2.173</title>
-            <pubDate>Mon, 21 Dec 2026 12:41:25 -0500</pubDate>
-            <sparkle:version>3034</sparkle:version>
-            <sparkle:shortVersionString>0.2.173</sparkle:shortVersionString>
+            <title>0.2.174</title>
+            <pubDate>Tue, 22 Dec 2026 01:01:43 -0500</pubDate>
+            <sparkle:version>3077</sparkle:version>
+            <sparkle:shortVersionString>0.2.174</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
             <description sparkle:format="markdown"><![CDATA[## Speed
 
-How fast each measured model runs, against the previous release, is in the table on the [release page](https://github.com/aosama/astronomical/releases/tag/v0.2.173).
+How fast each measured model runs, against the previous release, is in the table on the [release page](https://github.com/aosama/astronomical/releases/tag/v0.2.174).
 
-## What's New
+## What's New in Astronomical 0.2.174
 
-- **US Letter Booklet & Signature Printing in Print & PDF Studio** (#3356, #3358): Adds native US Letter (`8.5 × 11 in`) saddle-stitch and multi-signature ("folding pack") booklet imposition directly inside the Export & Print Studio (`Booklet (Letter fold)`). Imposes Half-Letter (`5.5 × 8.5 in`) logical pages 1:1 onto Landscape US Letter (`11 × 8.5 in`) vector PDFs with `±9 pt` inner spine gutter shifts, unobtrusive center fold ticks and 25%/75% staple marks, optional `4`-, `5`-, or `8`-sheet folding packs (`16`, `20`, or `32` pages per pack), a **Separate cardstock cover** wrap, automatic Short-Edge duplex configuration (`PMSetDuplex`), a **Flip backs 180°** switch for long-edge copiers, single-sided **Fronts** / **Backs** print passes, live sheet and pack counts, and a **Print sheets | Book view** spread preview.
-- **Astronomical for Education Showcase** (#3317, #3353, #3355, #3358): Adds `/education/` on the website with plain-English classroom workflows, tested starter prompts, local illustrations across every section, and a ready-to-fold US Letter sample booklet PDF (`Captain Zoe and the Cosmic Cookie Trail`).
+### Models & Inference
+- **Qwen 4 Unsloth 4-bit + RedHatAI DFlash2 in the download catalog (#3403):** Added `Qwen4-35B-A3B-Unsloth-4bit-vision-DFLASH2` (mixed 4-bit routed gate/up, 5-bit `down_proj`, 8-bit attention/shared/`lm_head`, BF16 vision, and 4-bit RedHatAI DFlash2 drafter) as a first-class downloadable model and removed the hardcoded `0.7` temperature override on Qwen 4 so native `1.0` sampling applies cleanly without thinking loops.
+- **Qwen 4 Metal kernel optimizations (#3421, #3422):**
+  - Added bit-exact 5-bit tiled sorted-expert prefill (`HeldHalfGroup<5>`, `sorted_expert_tiled_matmul_5bit`, `sorted_expert_gate_up_swiglu_5bit_token_rows`), unlocking tiled prefill across mixed `(4, 4, 5)` MoE layers.
+  - Reduced hyper-connection `up_mix` threadgroup memory via in-register SIMD chunk reduction (enabling `RM=6/8` and `NO=128`), vectorized HC loads/dots, and ordered Launch 1 row-inner for weight-tile L2 reuse.
+  - Added 5-bit UBFX 16-bit loads, vectorized 4/8-bit weight loads, widened `down_combine` (`RPS=4/8`), and 8-byte-aligned intermediate row stride (`TOPK * NI + NS + 4`) in fused MoE decode.
+  - Double-buffered K/V tiles with register prefetch in contiguous sparse block SDPA (`1` barrier per block) with updated SRAM bounds and `constant`-space `kept_blocks` support.
+- **Neural Engine & Bonsai-ANE (#3371, #3375, #3388):** Raised the default background Neural Engine prewarm ceiling to 32K, kept Development's `coreml_model_cache` warm across rebuilds, probed PID liveness in-process, and added `astronomical models programs prune [--model MODEL_ID]` to move unused Neural Engine program sets to the Trash.
 
-## Bug Fixes
+### Thin Talk Studio & Voice Mode
+- **Celestial Observatory & Style Themes (#3363):** Shipped Celestial Observatory as the default aesthetic alongside 3 selectable Style Themes.
+- **Desk Modes & Workspace Polish (#3364, #3365, #3367, #3369):** Added orthogonal Desk Modes, progressive composer disclosure, notebook sidebar badges, craft ribbons, booklet shortcut, adaptive home, unified macOS titlebar document tabs, and inline attachments from the read tool.
+- **Voice Mode audio routing (#3373):** Routed Voice Mode TTS through AUVoiceIO AVAudioEngine downlink.
 
-- **Nested Page Download Feed Resolution** (#3354): Fixes `site/assets/release-feed.js` so nested website pages (such as `/education/` and `/reports/*/`) resolve `appcast.xml` relative to the script location and populate live latest-release disk image links.
-- **Education Step Badge Styling** (#3358): Removes a misplaced `forced-colors` (`CanvasText`/`Canvas`) override inside `@media (prefers-reduced-motion: no-preference)` in `site/education.css` so numbered step badges retain their translucent styling on standard displays.
+### Architecture, Tooling & Dependencies
+- **Workspace modularization (#3380–#3423):** Extracted MLX-free `chat-protocol`, `model-library`, and `neural-engine-runtime` crates, consolidated shared family/engine/daemon/CLI/Thin Talk/xtask modules, retired remaining CRAP exemptions, and updated Rust, GitHub Actions, and OpenCode plugin dependencies (#3332, #3334, #3405).
 
 ## Compatibility & Distribution
 
-- **Requirements:** macOS 14.0+ on Apple Silicon (`arm64`); pure-ANE `MLState` bundles (`Ternary-Bonsai-2-2B-ANE`) require macOS 15.0+.
-- **Preserved State:** Existing settings (`config.json`), downloaded models, conversation history, and `astro_ssd_prompt_cache` state are preserved across upgrades.
-- **Signed & Notarized:** Distributed as a Developer ID signed, Apple-notarized, and Sparkle Ed25519-verified disk image (`Astronomical-0.2.173-macOS-arm64.dmg`).
+- **System requirements:** macOS 14.0+ on Apple silicon (`arm64`).
+- **User state:** All existing settings, downloaded models, and `astro_ssd_prompt_cache` state are preserved on upgrade (`astronomical-config.schema.json` has no removed fields since `v0.2.173`).
+- **Signed & notarized distribution:** Both the main Astronomical application and nested `Astronomical Agent.app` menu-bar login item are signed inside-out with Developer ID Application, Hardened Runtime, and Apple notarization, distributed via a stapled DMG and Ed25519-signed Sparkle update feed.
 ]]></description>
-            <enclosure url="https://github.com/aosama/astronomical/releases/download/v0.2.173/Astronomical-0.2.173-macOS-arm64.dmg" length="32310084" type="application/octet-stream" sparkle:edSignature="t/pTAanMt/r4eTVAznUSBKe6luzxVX9esHDCJiAH25pF9uf0viPPfZixuZv9JmL1iUZZIgMqrkC8Z9kEoiH9Dw=="></enclosure>
+            <enclosure url="https://github.com/aosama/astronomical/releases/download/v0.2.174/Astronomical-0.2.174-macOS-arm64.dmg" length="32406024" type="application/octet-stream" sparkle:edSignature="O4MQWRafQRZ2Fgrw8pVqDXWAdi06rEYdjc21EfRaSOBkkVE+A9tK7vKbnwUBAJmckAjIGTCGFbyEVJ852oYRDA=="></enclosure>
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: 4w4lqytTTdQ3wXfIIintxMVAtrEi0j1SuKURzHILR65OvIsvwvmS3+viT/DeSPoKutG1Ke1L9Mln9ws5203HDA==
-length: 3606
+edSignature: B3CJBEsNFx7uTMVXLwDWKwedGaJ8lOVvF0/fODy+2t5wx3D1LXk9Covqth437+4Cq8cVNy8TGNgBd+R2A5PLDw==
+length: 4626
 -->
