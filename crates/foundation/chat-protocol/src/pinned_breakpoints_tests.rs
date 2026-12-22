@@ -1,13 +1,13 @@
-use std::str::FromStr;
-
 use chat_template::ChatTemplate;
 use ipc_protocol::ChatPinnedPrefixBreakpoint;
 use serde_json::json;
-use text_generation::{ImageGrid, ProcessedImage};
 use tokenizers::Tokenizer;
 
-use super::{PinnedBreakpointInputs, resolve_pinned_prefix_token_offsets};
-use crate::chat::{TemplateMessage, expand_image_pad_tokens};
+use super::{
+    PinnedBreakpointInputs, TemplateChatMessage, expand_image_pad_tokens,
+    resolve_pinned_prefix_token_offsets,
+};
+use crate::test_support::word_level_tokenizer;
 
 const QWEN3_5_MINIMAL_TEMPLATE: &str = r#"
 {%- if tools %}
@@ -43,7 +43,7 @@ const QWEN3_5_MINIMAL_TEMPLATE: &str = r#"
 "#;
 
 fn test_tokenizer() -> Tokenizer {
-    let vocab_entries: serde_json::Map<String, serde_json::Value> = [
+    word_level_tokenizer(&[
         "<unk>",
         "<|im_start|>system",
         "<|im_start|>user",
@@ -63,27 +63,7 @@ fn test_tokenizer() -> Tokenizer {
         "followup",
         "res1",
         "res2",
-    ]
-    .into_iter()
-    .enumerate()
-    .map(|(index, token)| (token.to_owned(), json!(index)))
-    .collect();
-    let tokenizer_json = json!({
-        "version": "1.0",
-        "truncation": null,
-        "padding": null,
-        "added_tokens": [],
-        "normalizer": null,
-        "pre_tokenizer": { "type": "WhitespaceSplit" },
-        "post_processor": null,
-        "decoder": null,
-        "model": {
-            "type": "WordLevel",
-            "vocab": vocab_entries,
-            "unk_token": "<unk>"
-        }
-    });
-    Tokenizer::from_str(&tokenizer_json.to_string()).unwrap()
+    ])
 }
 
 fn test_template() -> ChatTemplate {
@@ -92,7 +72,7 @@ fn test_template() -> ChatTemplate {
 
 fn render_full(
     template: &ChatTemplate,
-    messages: &[TemplateMessage],
+    messages: &[TemplateChatMessage],
     tools: &[serde_json::Value],
 ) -> String {
     let mut variables = vec![(
@@ -108,8 +88,12 @@ fn render_full(
     template.render_with_variables(messages, variables).unwrap()
 }
 
-fn template_message(role: &'static str, content: &str, reasoning: Option<&str>) -> TemplateMessage {
-    TemplateMessage {
+fn template_message(
+    role: &'static str,
+    content: &str,
+    reasoning: Option<&str>,
+) -> TemplateChatMessage {
+    TemplateChatMessage {
         role,
         content: json!(content),
         reasoning_content: reasoning.map(str::to_owned),
@@ -118,7 +102,7 @@ fn template_message(role: &'static str, content: &str, reasoning: Option<&str>) 
 }
 
 fn resolve_text_only(
-    messages: &[TemplateMessage],
+    messages: &[TemplateChatMessage],
     tools: &[serde_json::Value],
     breakpoints: &[ChatPinnedPrefixBreakpoint],
 ) -> (String, Vec<u32>, Vec<usize>) {
@@ -137,7 +121,7 @@ fn resolve_text_only(
             tokenizer: &tokenizer,
             messages,
             image_counts_per_message: &zero_images,
-            processed_images: &[],
+            image_token_counts: &[],
             image_pad_token_id: None,
             template_tools: tools,
             full_prompt_text: &full_prompt_text,
@@ -168,9 +152,6 @@ fn should_resolve_tools_preamble_and_multi_turn_message_end_breakpoints_with_str
         ],
     );
 
-    // MessageEnd(0) deduplicates with ToolsPreamble; MessageEnd(2) strips prior
-    // assistant reasoning just like the full prompt; MessageEnd(3) lands right
-    // before `<|im_start|>assistant\n<think>\n`.
     assert_eq!(offsets.len(), 3);
     assert!(offsets[0] < offsets[1] && offsets[1] < offsets[2]);
     assert!(offsets[2] < full_token_ids.len());
@@ -196,25 +177,12 @@ fn should_expand_image_pad_tokens_when_computing_multimodal_breakpoint_offsets()
         template_message("assistant", "reply", None),
         template_message("user", "followup", None),
     ];
-    let grid = ImageGrid {
-        temporal_patch_count: 1,
-        height_patch_count: 2,
-        width_patch_count: 6,
-    };
-    let processed_images = vec![ProcessedImage {
-        encoded_image_sha256: [0x11_u8; 32],
-        pixel_values: Vec::new(),
-        pixel_values_row_count: 12,
-        pixel_values_column_count: 1024,
-        image_grid: grid,
-        resized_height_pixels: 32,
-        resized_width_pixels: 96,
-        image_token_count_after_spatial_merge: 6,
-    }];
+    let image_token_counts = [6_usize];
     let full_prompt_text = render_full(&template, &messages, &[]);
     let raw_ids = tokenizer.encode(full_prompt_text.as_str(), false).unwrap();
     let full_token_ids =
-        expand_image_pad_tokens(raw_ids.get_ids(), &processed_images, Some(image_pad_id)).unwrap();
+        expand_image_pad_tokens(raw_ids.get_ids(), &image_token_counts, Some(image_pad_id))
+            .unwrap();
 
     let offsets = resolve_pinned_prefix_token_offsets(
         &PinnedBreakpointInputs {
@@ -222,7 +190,7 @@ fn should_expand_image_pad_tokens_when_computing_multimodal_breakpoint_offsets()
             tokenizer: &tokenizer,
             messages: &messages,
             image_counts_per_message: &[1, 0, 0],
-            processed_images: &processed_images,
+            image_token_counts: &image_token_counts,
             image_pad_token_id: Some(image_pad_id),
             template_tools: &[],
             full_prompt_text: &full_prompt_text,
@@ -235,6 +203,11 @@ fn should_expand_image_pad_tokens_when_computing_multimodal_breakpoint_offsets()
         .encode("<|im_start|>user\n<|image_pad|> hello<|im_end|>\n", false)
         .unwrap();
     assert_eq!(offsets, vec![raw_prefix.get_ids().len() + 5]);
+
+    // Negative: missing pad token id or placeholder count mismatch fails closed.
+    assert!(expand_image_pad_tokens(&[1, 2], &[4], None).is_err());
+    assert!(expand_image_pad_tokens(&[1, 2], &[4], Some(9)).is_err());
+    assert!(expand_image_pad_tokens(&[9, 9], &[4], Some(9)).is_err());
 }
 
 #[test]
@@ -256,9 +229,6 @@ fn should_skip_out_of_bounds_empty_preamble_and_mid_tool_run_breakpoints() {
         ],
     );
 
-    // ToolsPreamble is absent (no tools, no system); message 2 is inside a
-    // merged multi-tool `<|im_start|>user` block; message 99 is out of bounds.
-    // Only message 3 (end of the tool run) resolves cleanly.
     assert_eq!(offsets.len(), 1);
     assert!(offsets[0] < full_token_ids.len());
 }
@@ -281,7 +251,7 @@ fn should_return_empty_for_no_breakpoints_or_single_token_prompt_and_keep_traili
             tokenizer: &tokenizer,
             messages: &messages,
             image_counts_per_message: &[0, 0, 0],
-            processed_images: &[],
+            image_token_counts: &[],
             image_pad_token_id: None,
             template_tools: &[],
             full_prompt_text: &full_prompt_text,
@@ -291,8 +261,6 @@ fn should_return_empty_for_no_breakpoints_or_single_token_prompt_and_keep_traili
     );
     assert!(too_short_offsets.is_empty());
 
-    // Positive: assistant turn AFTER last user query preserves `<think>` in
-    // both the full prompt and the MessageEnd(1) prefix render.
     let (_, _, post_query_offsets) = resolve_text_only(
         &messages,
         &[],

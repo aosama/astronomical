@@ -158,6 +158,27 @@ const FORBIDDEN_DEPENDENCY_RULES: &[ForbiddenDependencyRule] = &[
         forbidden_crate: "mlx-c-fork",
         rationale: "xtask must stay free of MLX fork bindings so CI tooling builds cleanly without the native runtime",
     },
+    // Hardware-neutral chat-protocol primitives (#3376) sit in foundation and
+    // serve both GPU (direct-mlx) and pure-ANE (bonsai-ane) text families, so
+    // they must never link MLX or reach upward into model-serving.
+    ForbiddenDependencyRule {
+        rule_name: "chat-protocol-without-mlx-bindings",
+        source_crate: "chat-protocol",
+        forbidden_crate: "mlx-bridge",
+        rationale: "chat-protocol serves both GPU and pure-ANE text families and must stay free of MLX bindings",
+    },
+    ForbiddenDependencyRule {
+        rule_name: "chat-protocol-without-mlx-fork-bindings",
+        source_crate: "chat-protocol",
+        forbidden_crate: "mlx-c-fork",
+        rationale: "chat-protocol serves both GPU and pure-ANE text families and must stay free of MLX fork bindings",
+    },
+    ForbiddenDependencyRule {
+        rule_name: "chat-protocol-without-serving",
+        source_crate: "chat-protocol",
+        forbidden_crate: "model-serving",
+        rationale: "chat-protocol sits in the foundation layer below text families and must never depend on model-serving",
+    },
 ];
 
 /// One detected violation with the offending dependency chain, source crate

@@ -1,34 +1,38 @@
 //! Prompt rendering and streaming reply decoding (reasoning, text, and Qwen3.5
 //! tool calls) for pure-ANE Ternary-Bonsai-2-2B.
 
-use std::fs;
 use std::path::Path;
 
 use bonsai_ane_discovery::BonsaiAneVisionManifest;
+use chat_protocol::{
+    ChatRequestLimits, DeclaredToolSchemas, PinnedBreakpointInputs, TagDelimitedReplyReader,
+    TemplateChatMessage, build_template_assistant_tool_calls, build_template_tools,
+    expand_image_pad_tokens, read_eos_token_ids, ready_chat_worker_event,
+    resolve_pinned_prefix_token_offsets, validate_context_window,
+    validate_unstructured_chat_request_limits,
+};
 use chat_template::ChatTemplate;
 use engine_core::model_generation_processor::{
     self, ModelGeneratedTokenTranslation, ModelGenerationOutputError, ModelGenerationProcessor,
 };
 use ipc_protocol::{
     ChatGenerationCommand, ChatGenerationFailureReason, ChatGenerationOutput, ChatMessage,
-    ChatModelCapabilities, WorkerEvent,
+    WorkerEvent,
 };
 use minijinja::Value;
-use serde::Serialize;
 use text_generation::{ProcessedImage, TextInferenceRequest};
 use thiserror::Error;
 use tokenizers::Tokenizer;
 
-use crate::pinned_breakpoints::{PinnedBreakpointInputs, resolve_pinned_prefix_token_offsets};
-use crate::reply_reader::BonsaiAneReplyReader;
-use crate::tool_calls::{
-    DeclaredToolSchemas, build_template_assistant_tool_calls, build_template_tools,
-};
 use crate::vision::BonsaiAneImagePreprocessor;
 
 const DEFAULT_TEMPERATURE_THOUSANDTHS: u16 = 700;
 const DEFAULT_TOP_P_THOUSANDTHS: u16 = 950;
 const DEFAULT_TOP_K: u16 = 20;
+const FALLBACK_EOS_SPECIAL_TOKENS: [&str; 2] = ["<|im_end|>", "<|endoftext|>"];
+
+/// Request limits derived from the loaded bundle manifest and worker config.
+pub type BonsaiAneRequestLimits = ChatRequestLimits;
 
 /// Why the bundle's chat tokenizer or template could not be loaded or applied.
 #[derive(Debug, Error)]
@@ -45,23 +49,6 @@ pub enum BonsaiAneChatError {
     Decode(String),
 }
 
-/// Request limits derived from the loaded bundle manifest and worker config.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct BonsaiAneRequestLimits {
-    pub context_window: u32,
-    pub max_output_tokens: u32,
-}
-
-#[derive(Clone, Serialize)]
-pub(crate) struct TemplateMessage {
-    pub role: &'static str,
-    pub content: serde_json::Value,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reasoning_content: Option<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub tool_calls: Vec<serde_json::Value>,
-}
-
 struct EncodedChatPrompt {
     token_ids: Vec<u32>,
     processed_images: Vec<ProcessedImage>,
@@ -69,7 +56,7 @@ struct EncodedChatPrompt {
 }
 
 struct ConvertedChatMessages {
-    template_messages: Vec<TemplateMessage>,
+    template_messages: Vec<TemplateChatMessage>,
     processed_images: Vec<ProcessedImage>,
     image_counts_per_message: Vec<usize>,
 }
@@ -102,7 +89,8 @@ impl BonsaiAneGenerationProcessor {
             .map_err(|failure| BonsaiAneChatError::TokenizerLoad(failure.to_string()))?;
         let chat_template = ChatTemplate::from_model_directory(bundle_directory)
             .ok_or(BonsaiAneChatError::MissingChatTemplate)?;
-        let eos_token_ids = read_eos_token_ids(bundle_directory, &tokenizer);
+        let eos_token_ids =
+            read_eos_token_ids(bundle_directory, &tokenizer, &FALLBACK_EOS_SPECIAL_TOKENS);
         let vision = vision_manifest.map(|config| VisionProcessorConfig {
             preprocessor: BonsaiAneImagePreprocessor::from_manifest(config),
             image_pad_token_id: config.image_pad_token_id,
@@ -156,18 +144,20 @@ impl BonsaiAneGenerationProcessor {
                 )
             })?;
         let image_pad_token_id = self.vision.as_ref().map(|cfg| cfg.image_pad_token_id);
-        let token_ids = expand_image_pad_tokens(
-            encoding.get_ids(),
-            &converted.processed_images,
-            image_pad_token_id,
-        )?;
+        let image_token_counts: Vec<usize> = converted
+            .processed_images
+            .iter()
+            .map(|processed_image| processed_image.image_token_count_after_spatial_merge)
+            .collect();
+        let token_ids =
+            expand_image_pad_tokens(encoding.get_ids(), &image_token_counts, image_pad_token_id)?;
         let pinned_prefix_token_offsets = resolve_pinned_prefix_token_offsets(
             &PinnedBreakpointInputs {
                 chat_template: &self.chat_template,
                 tokenizer: &self.tokenizer,
                 messages: &converted.template_messages,
                 image_counts_per_message: &converted.image_counts_per_message,
-                processed_images: &converted.processed_images,
+                image_token_counts: &image_token_counts,
                 image_pad_token_id,
                 template_tools: &template_tools,
                 full_prompt_text: &prompt_text,
@@ -187,49 +177,31 @@ impl BonsaiAneGenerationProcessor {
         command: &ChatGenerationCommand,
         prompt_token_count: usize,
     ) -> Result<(), ChatGenerationFailureReason> {
-        if command.structured_generation.is_some() {
-            return Err(ChatGenerationFailureReason::invalid_request(
-                "this Neural Engine model does not support structured generation yet",
-            ));
-        }
-        let requested_output = u32::from(command.settings.max_output_tokens);
-        let maximum_output = self.request_limits.max_output_tokens;
-        if requested_output > maximum_output {
-            return Err(ChatGenerationFailureReason::invalid_request(format!(
-                "requested output limit ({requested_output}) exceeds the loaded Neural Engine maximum of {maximum_output} tokens",
-            )));
-        }
-        let total_tokens = prompt_token_count.saturating_add(requested_output as usize);
-        if total_tokens > self.request_limits.context_window as usize {
-            return Err(ChatGenerationFailureReason::ContextLengthExceeded {
-                actual_total_context_tokens: u32::try_from(total_tokens).unwrap_or(u32::MAX),
-                maximum_context_tokens: self.request_limits.context_window,
-            });
-        }
-        Ok(())
+        validate_unstructured_chat_request_limits(
+            self.request_limits,
+            command,
+            "Neural Engine model",
+        )?;
+        validate_context_window(
+            self.request_limits,
+            prompt_token_count,
+            command.settings.max_output_tokens,
+        )
     }
 }
 
 impl ModelGenerationProcessor for BonsaiAneGenerationProcessor {
     type InferenceRequest = TextInferenceRequest;
-    type RequestOutput = BonsaiAneReplyReader;
+    type RequestOutput = TagDelimitedReplyReader;
 
     fn ready_event(&self) -> WorkerEvent {
-        let context_window = self.request_limits.context_window;
-        let capabilities = ChatModelCapabilities {
-            supports_reasoning: true,
-            supports_tool_calls: true,
-            has_vision: self.vision.is_some(),
-            max_input_tokens: context_window.saturating_sub(1),
-            max_output_tokens: self.request_limits.max_output_tokens,
-            context_window,
-            reasoning_efforts: Vec::new(),
-            default_reasoning_effort: None,
-        };
-        WorkerEvent::Ready {
-            model_id: self.model_id.clone(),
-            capabilities: capabilities.into(),
-        }
+        ready_chat_worker_event(
+            &self.model_id,
+            self.request_limits,
+            true,
+            true,
+            self.vision.is_some(),
+        )
     }
 
     fn prepare_chat_generation(
@@ -238,7 +210,7 @@ impl ModelGenerationProcessor for BonsaiAneGenerationProcessor {
     ) -> Result<
         model_generation_processor::PreparedModelGeneration<
             TextInferenceRequest,
-            BonsaiAneReplyReader,
+            TagDelimitedReplyReader,
         >,
         ChatGenerationFailureReason,
     > {
@@ -277,7 +249,7 @@ impl ModelGenerationProcessor for BonsaiAneGenerationProcessor {
         }
         // When thinking is enabled, `chat_template.jinja` appends `<think>\n`
         // to the prompt itself, so generated tokens begin inside Reasoning.
-        let reply_reader = BonsaiAneReplyReader::new(enable_thinking, declared_tools);
+        let reply_reader = TagDelimitedReplyReader::new(enable_thinking, declared_tools);
         Ok(model_generation_processor::PreparedModelGeneration::new(
             inference_request,
             reply_reader,
@@ -290,7 +262,7 @@ impl ModelGenerationProcessor for BonsaiAneGenerationProcessor {
 
     fn translate_generated_token(
         &self,
-        request_output: &mut BonsaiAneReplyReader,
+        request_output: &mut TagDelimitedReplyReader,
         generated_token_id: u32,
     ) -> Result<ModelGeneratedTokenTranslation, ModelGenerationOutputError> {
         if self.is_end_of_sequence_token(generated_token_id) {
@@ -299,19 +271,19 @@ impl ModelGenerationProcessor for BonsaiAneGenerationProcessor {
         let outputs = request_output
             .push_token(&self.tokenizer, generated_token_id)
             .map_err(|failure| ModelGenerationOutputError::Fatal {
-                reason: failure.to_string(),
+                reason: BonsaiAneChatError::Decode(failure).to_string(),
             })?;
         Ok(ModelGeneratedTokenTranslation::from_outputs(outputs))
     }
 
     fn finish_request_output(
         &self,
-        request_output: &mut BonsaiAneReplyReader,
+        request_output: &mut TagDelimitedReplyReader,
     ) -> Result<Vec<ChatGenerationOutput>, ModelGenerationOutputError> {
         request_output
             .finish_with_tokenizer(&self.tokenizer)
             .map_err(|failure| ModelGenerationOutputError::Fatal {
-                reason: failure.to_string(),
+                reason: BonsaiAneChatError::Decode(failure).to_string(),
             })
     }
 }
@@ -326,7 +298,7 @@ fn convert_messages(
     for message in messages {
         let images_before = processed_images.len();
         match message {
-            ChatMessage::System { content } => template_messages.push(TemplateMessage {
+            ChatMessage::System { content } => template_messages.push(TemplateChatMessage {
                 role: "system",
                 content: serde_json::Value::String(content.clone()),
                 reasoning_content: None,
@@ -335,7 +307,7 @@ fn convert_messages(
             ChatMessage::User { content, images } => {
                 let template_content =
                     build_user_content(content, images, vision, &mut processed_images)?;
-                template_messages.push(TemplateMessage {
+                template_messages.push(TemplateChatMessage {
                     role: "user",
                     content: template_content,
                     reasoning_content: None,
@@ -346,13 +318,13 @@ fn convert_messages(
                 content,
                 reasoning_content,
                 tool_calls,
-            } => template_messages.push(TemplateMessage {
+            } => template_messages.push(TemplateChatMessage {
                 role: "assistant",
                 content: serde_json::Value::String(content.clone().unwrap_or_default()),
                 reasoning_content: reasoning_content.clone(),
                 tool_calls: build_template_assistant_tool_calls(tool_calls)?,
             }),
-            ChatMessage::Tool { content, .. } => template_messages.push(TemplateMessage {
+            ChatMessage::Tool { content, .. } => template_messages.push(TemplateChatMessage {
                 role: "tool",
                 content: serde_json::Value::String(content.clone()),
                 reasoning_content: None,
@@ -399,76 +371,6 @@ fn build_user_content(
         parts.push(serde_json::json!({ "type": "text", "text": content }));
     }
     Ok(serde_json::Value::Array(parts))
-}
-
-pub(crate) fn expand_image_pad_tokens(
-    encoded_tokens: &[u32],
-    processed_images: &[ProcessedImage],
-    image_pad_token_id: Option<u32>,
-) -> Result<Vec<u32>, ChatGenerationFailureReason> {
-    if processed_images.is_empty() {
-        return Ok(encoded_tokens.to_vec());
-    }
-    let Some(pad_token_id) = image_pad_token_id else {
-        return Err(ChatGenerationFailureReason::invalid_request(
-            "vision image pad token id is missing",
-        ));
-    };
-    let mut expanded = Vec::with_capacity(encoded_tokens.len() + processed_images.len() * 256);
-    let mut image_index = 0_usize;
-    for &token_id in encoded_tokens {
-        if token_id == pad_token_id {
-            let Some(image) = processed_images.get(image_index) else {
-                return Err(ChatGenerationFailureReason::invalid_request(
-                    "prompt emitted more image placeholders than attached images",
-                ));
-            };
-            let count = image.image_token_count_after_spatial_merge;
-            expanded.extend(std::iter::repeat_n(pad_token_id, count));
-            image_index += 1;
-        } else {
-            expanded.push(token_id);
-        }
-    }
-    if image_index != processed_images.len() {
-        return Err(ChatGenerationFailureReason::invalid_request(
-            "chat template did not emit placeholders for every attached image",
-        ));
-    }
-    Ok(expanded)
-}
-
-fn read_eos_token_ids(bundle_directory: &Path, tokenizer: &Tokenizer) -> Vec<u32> {
-    let mut eos_ids = Vec::new();
-    if let Ok(text) = fs::read_to_string(bundle_directory.join("generation_config.json"))
-        && let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&text)
-    {
-        collect_json_token_ids(&parsed["eos_token_id"], &mut eos_ids);
-    }
-    for special in ["<|im_end|>", "<|endoftext|>"] {
-        if let Some(token_id) = tokenizer.token_to_id(special)
-            && !eos_ids.contains(&token_id)
-        {
-            eos_ids.push(token_id);
-        }
-    }
-    eos_ids
-}
-
-fn collect_json_token_ids(value: &serde_json::Value, destination: &mut Vec<u32>) {
-    if let Some(single) = value.as_u64().and_then(|id| u32::try_from(id).ok()) {
-        if !destination.contains(&single) {
-            destination.push(single);
-        }
-    } else if let Some(array) = value.as_array() {
-        for element in array {
-            if let Some(token_id) = element.as_u64().and_then(|id| u32::try_from(id).ok())
-                && !destination.contains(&token_id)
-            {
-                destination.push(token_id);
-            }
-        }
-    }
 }
 
 #[cfg(test)]

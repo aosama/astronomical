@@ -22,6 +22,7 @@ default = []
 direct-mlx = ["dep:mlx-bridge", "dep:astro-expert-cache", "astro-expert-cache/direct-mlx", "dep:runtime-integration", "runtime-integration/mlx", "model-primitives/direct-mlx", "text-generation/direct-mlx", "engine-core/direct-mlx"]
 
 [dependencies]
+chat-protocol = { path = "../../../foundation/chat-protocol" }
 chat-template = { path = "../../../foundation/chat-template" }
 # Where the astro_ssd_prompt_cache keeps this model's blocks; the vision
 # tower's reference contract also finds the installed pack through it.

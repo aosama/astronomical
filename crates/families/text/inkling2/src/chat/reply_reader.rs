@@ -9,6 +9,7 @@
 //! its arguments. The call is emitted complete when the message closes,
 //! because half of one is not a call the caller could run.
 
+use chat_protocol::IncrementalUtf8TokenStream;
 use ipc_protocol::ChatGenerationOutput;
 use serde_json::Value;
 
@@ -34,9 +35,8 @@ enum ReplyChannel {
 #[derive(Clone, Debug)]
 pub struct Inkling2ReplyReader {
     channel: ReplyChannel,
-    /// Content tokens read but not yet emitted, because they end inside a
-    /// character.
-    undecoded_token_ids: Vec<u32>,
+    /// Content tokens buffered until multi-byte UTF-8 characters complete.
+    utf8_stream: IncrementalUtf8TokenStream,
     /// The tokens between a model message's role token and its content
     /// token. A tool call's function name is read out of them; every other
     /// kind of message does not need its name.
@@ -53,7 +53,7 @@ impl Default for Inkling2ReplyReader {
     fn default() -> Self {
         Self {
             channel: ReplyChannel::BetweenMessages,
-            undecoded_token_ids: Vec::new(),
+            utf8_stream: IncrementalUtf8TokenStream::default(),
             pending_name_token_ids: Vec::new(),
             pending_tool_call_payload_token_ids: Vec::new(),
             next_tool_call_index: 0,
@@ -210,15 +210,10 @@ impl Inkling2ReplyReader {
         chat_format: &Inkling2ChatFormat,
         content_token_id: u32,
     ) -> Result<Vec<ChatGenerationOutput>, Inkling2ChatFormatError> {
-        self.undecoded_token_ids.push(content_token_id);
-        let decoded = chat_format.decode(&self.undecoded_token_ids)?;
-        // A token may end in the middle of a character, which decodes to
-        // the replacement character. The next token completes it.
-        if decoded.ends_with(char::REPLACEMENT_CHARACTER) {
-            return Ok(Vec::new());
-        }
-        self.undecoded_token_ids.clear();
-        Ok(self.content_output(decoded))
+        let decoded = self
+            .utf8_stream
+            .push_token(content_token_id, |token_ids| chat_format.decode(token_ids))?;
+        Ok(decoded.map_or_else(Vec::new, |text| self.content_output(text)))
     }
 
     /// What is still undecoded when a message closes. A character cut off
@@ -227,12 +222,11 @@ impl Inkling2ReplyReader {
         &mut self,
         chat_format: &Inkling2ChatFormat,
     ) -> Result<Vec<ChatGenerationOutput>, Inkling2ChatFormatError> {
-        if self.undecoded_token_ids.is_empty() {
-            return Ok(Vec::new());
-        }
-        let decoded = chat_format.decode(&self.undecoded_token_ids)?;
-        self.undecoded_token_ids.clear();
-        Ok(self.content_output(decoded))
+        let decoded = self
+            .utf8_stream
+            .finish(|token_ids| chat_format.decode(token_ids))?;
+        self.utf8_stream.clear();
+        Ok(decoded.map_or_else(Vec::new, |text| self.content_output(text)))
     }
 
     fn content_output(&self, text: String) -> Vec<ChatGenerationOutput> {
