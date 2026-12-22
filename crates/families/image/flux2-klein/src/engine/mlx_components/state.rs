@@ -1,5 +1,7 @@
 //! Initial empty state for the sequential native component owner.
 
+use model_primitives::FamilyEngineSettings;
+
 use super::*;
 
 impl Flux2KleinMlxComponents {
@@ -7,21 +9,22 @@ impl Flux2KleinMlxComponents {
         serving_model_id: String,
         model_directory: PathBuf,
         provenance: Flux2KleinArtifactProvenance,
-        effective_mlx_memory_ceiling_bytes: usize,
-        mlx_buffer_cache_limit_bytes: usize,
-        performance_attribution_enabled: bool,
-        performance_attribution_log_path: PathBuf,
+        family_engine_settings: &FamilyEngineSettings,
     ) -> Self {
         Self {
             serving_model_id,
             model_directory,
             provenance,
-            effective_mlx_memory_ceiling_bytes,
+            effective_mlx_memory_ceiling_bytes: family_engine_settings
+                .effective_mlx_memory_ceiling_bytes,
             floor_raise_limit_bytes: 0,
-            original_mlx_buffer_cache_limit_bytes: mlx_buffer_cache_limit_bytes,
-            mlx_buffer_cache_limit_bytes,
-            performance_attribution_enabled,
-            performance_attribution_log_path,
+            original_mlx_buffer_cache_limit_bytes: family_engine_settings
+                .mlx_buffer_cache_limit_bytes,
+            mlx_buffer_cache_limit_bytes: family_engine_settings.mlx_buffer_cache_limit_bytes,
+            performance_attribution_enabled: family_engine_settings.performance_attribution_enabled,
+            performance_attribution_log_path: family_engine_settings
+                .performance_attribution_log_path
+                .clone(),
             performance_attribution_log: None,
             runtime: None,
             validated_artifact: None,

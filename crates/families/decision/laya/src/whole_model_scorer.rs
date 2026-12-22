@@ -20,13 +20,14 @@ use decision_training::head_parameters::ParameterLayout;
 use mlx_bridge::{MlxArray, MlxBindingsContext, MlxCError};
 
 use crate::adapter_targets::laya_adapter_targets;
-use crate::decision_models::adapter_training::loss_gradient::{TrainableLoss, loss_gradients};
+use crate::decision_models::adapter_training::loss_gradient::TrainableLoss;
 use crate::decision_models::adapter_training::micro_batch_objective::{
-    MicroBatchTargets, add_and_evaluate,
+    MicroBatchTargets, accumulate_micro_batch_gradients,
 };
 use crate::decision_models::adapter_training::mlx_buffer_cache_reclaim::reclaim_mlx_buffer_cache;
 use crate::decision_models::adapter_training::whole_model_layout::{
-    ADAPTER_RANK, WholeModelLayout,
+    WholeModelLayout, already_trained_as_a_whole_failure, decision_to_gpu_training_error,
+    standard_whole_model_layout,
 };
 use crate::decision_models::forward_pass_planning::{
     plan_forward_passes, training_tokens_per_pass,
@@ -71,20 +72,14 @@ impl LayaWholeModelScorer {
             // Training on top of earlier add-ons would need them as the
             // starting point and as what the anchor pulls toward; until
             // then, refusing is the honest answer.
-            return Err(DecisionFailure::invalid_request(
-                "this model was already trained as a whole; train the original model instead",
-            ));
+            return Err(already_trained_as_a_whole_failure());
         }
         let adapter_targets = laya_adapter_targets(
             &loaded_state.tensors,
             &loaded_state.configuration,
             &loaded_state.weight_layout,
         )?;
-        let layout = Rc::new(WholeModelLayout {
-            scorer_layout: scorer_layout.clone(),
-            adapter_targets,
-            adapter_rank: ADAPTER_RANK,
-        });
+        let layout = standard_whole_model_layout(scorer_layout, adapter_targets);
         let (served_batches, sequence_rows) =
             ServedBatches::build(loaded_state, examples, row_sources)?;
         let memory_limit_bytes = match loaded_state.runtime.configured_memory_limit_bytes() {
@@ -144,7 +139,7 @@ impl TrainableScorer for LayaWholeModelScorer {
             let padded_logits = self
                 .loaded_state
                 .padded_option_logits(&forward_rows(&group_rows), &parts)
-                .map_err(scoring_failure)?;
+                .map_err(decision_to_gpu_training_error)?;
             let flat_logits = math.download(&padded_logits)?;
             let widest_option_count = flat_logits.len() / group_rows.len().max(1);
             for (group_position, (sequence_row, training_row)) in
@@ -203,13 +198,12 @@ impl TrainableScorer for LayaWholeModelScorer {
                     &option_counts,
                 )?,
             };
-            let differentiated = loss_gradients(micro_batch_loss, parameters)?;
-            add_and_evaluate(
-                math.runtime,
+            accumulate_micro_batch_gradients(
+                math,
                 &mut summed_gradients,
-                differentiated.gradients,
+                micro_batch_loss,
+                parameters,
             )?;
-            reclaim_mlx_buffer_cache(math)?;
         }
         Ok(summed_gradients)
     }
@@ -247,10 +241,6 @@ impl TrainableLoss for LayaMicroBatchLoss {
             .map_err(loss_failure)?;
         self.targets.weighted_cross_entropy(context, &padded_logits)
     }
-}
-
-fn scoring_failure(failure: DecisionFailure) -> GpuTrainingError {
-    GpuTrainingError(failure.to_string())
 }
 
 fn loss_failure(failure: DecisionFailure) -> MlxCError {

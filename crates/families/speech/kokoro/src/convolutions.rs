@@ -5,6 +5,9 @@ use mlx_bridge::MlxArray;
 use runtime_integration::MlxRuntime;
 
 use speech::speech_models::checkpoint_tensors::CheckpointTensors;
+use speech::speech_models::mlx_layers::conv1d_ops::{
+    UnbatchedConv1dGeometry, apply_unbatched_conv_transpose1d, apply_unbatched_conv1d,
+};
 use speech::speech_models::mlx_layers::convolution_weight_layout::{
     convolution_weight_for_mlx, pytorch_convolution_weight, transposed_convolution_weight_for_mlx,
 };
@@ -27,6 +30,15 @@ impl ConvolutionGeometry {
             padding: (kernel_size * dilation - dilation) / 2,
             dilation,
             groups: 1,
+        }
+    }
+
+    const fn as_unbatched(self) -> UnbatchedConv1dGeometry {
+        UnbatchedConv1dGeometry {
+            stride: self.stride,
+            padding: self.padding,
+            dilation: self.dilation,
+            groups: self.groups,
         }
     }
 }
@@ -57,26 +69,13 @@ impl KokoroConv1d {
         runtime: &MlxRuntime,
         input: &MlxArray,
     ) -> Result<MlxArray, SpeechModelError> {
-        let batched_input = runtime.expand_dims(input, 0)?;
-        let ConvolutionGeometry {
-            stride,
-            padding,
-            dilation,
-            groups,
-        } = self.geometry;
-        let convolved = runtime.conv1d(
-            &batched_input,
+        apply_unbatched_conv1d(
+            runtime,
+            input,
             &self.weight,
-            stride,
-            padding,
-            dilation,
-            groups,
-        )?;
-        let unbatched = runtime.squeeze_axis(&convolved, 0)?;
-        match &self.bias {
-            Some(bias) => Ok(runtime.add(&unbatched, bias)?),
-            None => Ok(unbatched),
-        }
+            self.bias.as_ref(),
+            self.geometry.as_unbatched(),
+        )
     }
 }
 
@@ -114,22 +113,13 @@ impl KokoroConvTranspose1d {
         runtime: &MlxRuntime,
         input: &MlxArray,
     ) -> Result<MlxArray, SpeechModelError> {
-        let batched_input = runtime.expand_dims(input, 0)?;
-        let ConvolutionGeometry {
-            stride,
-            padding,
-            dilation,
-            groups,
-        } = self.geometry;
-        let upsampled = runtime.conv_transpose1d(
-            &batched_input,
+        let upsampled = apply_unbatched_conv_transpose1d(
+            runtime,
+            input,
             &self.weight,
-            stride,
-            padding,
-            dilation,
+            self.geometry.as_unbatched(),
             self.output_padding,
-            groups,
         )?;
-        Ok(runtime.add(&runtime.squeeze_axis(&upsampled, 0)?, &self.bias)?)
+        Ok(runtime.add(&upsampled, &self.bias)?)
     }
 }

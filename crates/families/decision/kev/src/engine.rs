@@ -27,7 +27,7 @@ use crate::RequestDecoderStateStack;
 use crate::decision_models::calibration_override::read_calibration_override;
 use crate::decision_models::decision_engine_shell::{DecisionEngineShell, LoadedDecisionModel};
 use crate::decision_models::head_tuning::read_head_tuning;
-use crate::qwen_backbone::{HoldsDecisionBackbone, QwenDecisionBackbone};
+use crate::qwen_backbone::QwenDecisionBackbone;
 use crate::qwen_family_shell::{
     QwenDecisionFamilyAdapter, QwenDecisionFamilySpec, require_loaded_qwen_state,
 };
@@ -48,15 +48,7 @@ pub struct LoadedKevState {
     calibration_override: CalibrationOverride,
 }
 
-impl HoldsDecisionBackbone for LoadedKevState {
-    fn decision_backbone(&self) -> &QwenDecisionBackbone {
-        &self.backbone
-    }
-
-    fn decision_backbone_mut(&mut self) -> &mut QwenDecisionBackbone {
-        &mut self.backbone
-    }
-}
+qwen_decision_backbone::impl_holds_decision_backbone!(LoadedKevState, backbone);
 
 impl QwenDecisionFamilySpec for KevFamilySpec {
     type LoadedState = LoadedKevState;
@@ -82,12 +74,12 @@ impl QwenDecisionFamilySpec for KevFamilySpec {
         )?;
         pointer_head.apply_tuning(&read_head_tuning(model_directory, TunableHeadFamily::Kev)?)?;
         let tokenizer = KevTokenizer::read(model_directory)?;
-        let backbone = QwenDecisionBackbone::load(model_directory, memory_limits)?;
-        if backbone.model.hidden_size() as usize != pointer_head.hidden_size() {
-            return Err(DecisionFailure::fatal_execution(
-                "Kev's head was trained for a different backbone width",
-            ));
-        }
+        let backbone = QwenDecisionBackbone::load_with_expected_hidden_size(
+            model_directory,
+            memory_limits,
+            pointer_head.hidden_size(),
+            "Kev's head was trained for a different backbone width",
+        )?;
         Ok(LoadedDecisionModel {
             loaded_state: LoadedKevState {
                 backbone,

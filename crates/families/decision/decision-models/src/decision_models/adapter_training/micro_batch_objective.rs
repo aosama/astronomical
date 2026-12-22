@@ -16,6 +16,9 @@
 
 use mlx_bridge::{MlxArray, MlxBindingsContext, MlxCError};
 
+use crate::decision_models::adapter_training::loss_gradient::{TrainableLoss, loss_gradients};
+use crate::decision_models::adapter_training::mlx_buffer_cache_reclaim::reclaim_mlx_buffer_cache;
+use crate::decision_models::training::gpu_math::{GpuMath, GpuResult};
 use crate::decision_models::training::question_batch::PADDING_SCORE;
 use crate::decision_models::training::row_objective::RowTargets;
 
@@ -131,6 +134,20 @@ pub fn add_and_evaluate(
         gradient_references.push(summed_gradient);
     }
     context.evaluate_arrays(&gradient_references)
+}
+
+/// Differentiates one micro-batch, folds its gradients into `summed_gradients`,
+/// evaluates the running sums, and reclaims the `mlx_buffer_cache` so each
+/// micro-batch's activations are released before the next runs.
+pub fn accumulate_micro_batch_gradients(
+    math: GpuMath<'_>,
+    summed_gradients: &mut Vec<MlxArray>,
+    micro_batch_loss: impl TrainableLoss,
+    parameters: &[MlxArray],
+) -> GpuResult<()> {
+    let differentiated = loss_gradients(micro_batch_loss, parameters)?;
+    add_and_evaluate(math.runtime, summed_gradients, differentiated.gradients)?;
+    reclaim_mlx_buffer_cache(math)
 }
 
 #[cfg(test)]

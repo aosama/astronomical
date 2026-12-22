@@ -20,8 +20,9 @@ use model_discovery::{
     DiffusionPipelineConfigurationFailure, DiffusionPipelineGeometryChecks,
     FlowMatchSchedulerProfile, ImageDirectoryEvidence, ImageGenerationCapabilities,
     IndexedSafetensorsMeasurementError, ModelLicense, classifies_pipeline_index_with,
-    measure_indexed_safetensors_component_bytes, pipeline_provenance,
-    require_bounded_nonempty_sidecars, verify_diffusion_pipeline_geometries,
+    measure_indexed_safetensors_component_bytes, require_bounded_nonempty_sidecars,
+    resolve_diffusion_pipeline_configuration_failure, verified_pipeline_directory_evidence,
+    verify_diffusion_pipeline_geometries,
 };
 
 const CANONICAL_MODEL_ID: &str = "Qwen-Image-2.1-MLX-4bit";
@@ -118,15 +119,12 @@ pub fn verify_model_directory(
     validate_processor_files(model_directory)?;
     validate_license_provenance(model_directory)?;
     let model_size_bytes = measure_reviewed_weight_bytes(model_directory)?;
-    let (provider_model_id, revision) = pipeline_provenance(model_directory, PROVIDER_MODEL_ID)
-        .ok_or(QwenImage21DirectoryVerificationError::MissingRevision)?;
-
-    Ok(ImageDirectoryEvidence {
-        canonical_model_id: CANONICAL_MODEL_ID.to_owned(),
-        provider_model_id,
-        revision,
-        license: ModelLicense::QwenResearch,
-        capabilities: ImageGenerationCapabilities {
+    verified_pipeline_directory_evidence(
+        model_directory,
+        CANONICAL_MODEL_ID,
+        PROVIDER_MODEL_ID,
+        ModelLicense::QwenResearch,
+        ImageGenerationCapabilities {
             supports_text_to_image: true,
             supports_image_editing: false,
             supports_multiple_reference_images: false,
@@ -139,29 +137,23 @@ pub fn verify_model_directory(
             dimension_multiple_pixels: 32,
         },
         model_size_bytes,
-    })
+    )
+    .ok_or(QwenImage21DirectoryVerificationError::MissingRevision)
 }
 
-const fn map_pipeline_configuration_failure(
+fn map_pipeline_configuration_failure(
     failure: DiffusionPipelineConfigurationFailure,
 ) -> QwenImage21DirectoryVerificationError {
-    match failure {
-        DiffusionPipelineConfigurationFailure::PipelineIndex => {
-            QwenImage21DirectoryVerificationError::InvalidPipelineIndex
-        }
-        DiffusionPipelineConfigurationFailure::Transformer => {
-            QwenImage21DirectoryVerificationError::InvalidTransformerConfiguration
-        }
-        DiffusionPipelineConfigurationFailure::TextEncoder => {
-            QwenImage21DirectoryVerificationError::InvalidTextEncoderConfiguration
-        }
-        DiffusionPipelineConfigurationFailure::Vae => {
-            QwenImage21DirectoryVerificationError::InvalidVaeConfiguration
-        }
-        DiffusionPipelineConfigurationFailure::Scheduler => {
-            QwenImage21DirectoryVerificationError::InvalidSchedulerConfiguration
-        }
-    }
+    resolve_diffusion_pipeline_configuration_failure(
+        failure,
+        [
+            QwenImage21DirectoryVerificationError::InvalidPipelineIndex,
+            QwenImage21DirectoryVerificationError::InvalidTransformerConfiguration,
+            QwenImage21DirectoryVerificationError::InvalidTextEncoderConfiguration,
+            QwenImage21DirectoryVerificationError::InvalidVaeConfiguration,
+            QwenImage21DirectoryVerificationError::InvalidSchedulerConfiguration,
+        ],
+    )
 }
 
 fn is_reviewed_pipeline(pipeline_index: &PipelineIndex) -> bool {

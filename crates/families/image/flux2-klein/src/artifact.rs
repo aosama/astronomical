@@ -13,11 +13,10 @@ use image_generation::image_artifact_files::{
     read_bounded_image_document, read_named_image_document,
 };
 use image_generation::image_validated_artifact::{
-    ComponentShardCount, DiffusionArtifactSpec, RetainedDiffusionArtifactFiles,
-    ValidatedDiffusionArtifact, ValidatedDiffusionArtifactInputs,
-    measure_image_artifact_validation,
+    ComponentShardCount, DiffusionArtifactSpec, DiffusionArtifactValidation,
+    DiffusionArtifactValidator, RetainedDiffusionArtifactFiles, ValidatedDiffusionArtifact,
+    ValidatedDiffusionArtifactInputs,
 };
-use model_primitives::performance_attribution::PerformanceAttribution;
 
 use super::mlx_4bit_build::validate_mlx_4bit_artifact;
 use super::weight_layout::{Flux2KleinComponentWeightFiles, Flux2KleinWeightLayout};
@@ -96,42 +95,26 @@ pub type ValidatedFlux2KleinArtifact = ValidatedDiffusionArtifact<Flux2KleinArti
 pub type Flux2KleinRetainedArtifactFiles =
     RetainedDiffusionArtifactFiles<Flux2KleinComponentWeightFiles>;
 
-#[derive(Debug, Default)]
-pub struct Flux2KleinArtifactValidator;
+#[derive(Debug)]
+pub struct Flux2KleinArtifactValidation;
 
-impl Flux2KleinArtifactValidator {
-    pub const fn new() -> Self {
-        Self
+impl DiffusionArtifactValidation for Flux2KleinArtifactValidation {
+    type Spec = Flux2KleinArtifactSpec;
+    type Provenance = Flux2KleinArtifactProvenance;
+
+    fn missing_directory_error() -> Flux2KleinArtifactError {
+        Flux2KleinArtifactError::ModelDirectoryUnavailable
     }
 
-    pub fn validate(
-        self,
-        model_directory: impl AsRef<Path>,
+    fn validate_directory(
+        model_directory: &Path,
         provenance: Flux2KleinArtifactProvenance,
     ) -> Result<ValidatedFlux2KleinArtifact, Flux2KleinArtifactError> {
-        let mut performance_attribution = PerformanceAttribution::disabled();
-        self.validate_with_performance_attribution(
-            model_directory,
-            provenance,
-            &mut performance_attribution,
-        )
-    }
-
-    pub fn validate_with_performance_attribution(
-        self,
-        model_directory: impl AsRef<Path>,
-        provenance: Flux2KleinArtifactProvenance,
-        performance_attribution: &mut PerformanceAttribution,
-    ) -> Result<ValidatedFlux2KleinArtifact, Flux2KleinArtifactError> {
-        measure_image_artifact_validation(
-            model_directory.as_ref(),
-            provenance,
-            performance_attribution,
-            Flux2KleinArtifactError::ModelDirectoryUnavailable,
-            validate_artifact,
-        )
+        validate_artifact(model_directory, provenance)
     }
 }
+
+pub type Flux2KleinArtifactValidator = DiffusionArtifactValidator<Flux2KleinArtifactValidation>;
 
 fn validate_artifact(
     model_directory: &Path,

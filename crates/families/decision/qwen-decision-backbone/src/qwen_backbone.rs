@@ -61,7 +61,41 @@ pub trait HoldsDecisionBackbone {
     fn decision_backbone_mut(&mut self) -> &mut QwenDecisionBackbone;
 }
 
+/// Implements [`HoldsDecisionBackbone`] for a family state struct whose
+/// backbone lives in `$field`.
+#[macro_export]
+macro_rules! impl_holds_decision_backbone {
+    ($state:ty, $field:ident) => {
+        impl $crate::qwen_backbone::HoldsDecisionBackbone for $state {
+            fn decision_backbone(&self) -> &$crate::qwen_backbone::QwenDecisionBackbone {
+                &self.$field
+            }
+
+            fn decision_backbone_mut(
+                &mut self,
+            ) -> &mut $crate::qwen_backbone::QwenDecisionBackbone {
+                &mut self.$field
+            }
+        }
+    };
+}
+
 impl QwenDecisionBackbone {
+    /// Loads the Qwen3.5 backbone and verifies its hidden width matches the
+    /// family head's expected dimension before returning.
+    pub fn load_with_expected_hidden_size(
+        model_directory: &Path,
+        memory_limits: MlxMemoryLimits,
+        expected_hidden_size: usize,
+        width_mismatch_description: &str,
+    ) -> Result<Self, DecisionFailure> {
+        let backbone = Self::load(model_directory, memory_limits)?;
+        if backbone.model.hidden_size() as usize != expected_hidden_size {
+            return Err(DecisionFailure::fatal_execution(width_mismatch_description));
+        }
+        Ok(backbone)
+    }
+
     pub fn load(
         model_directory: &Path,
         memory_limits: MlxMemoryLimits,

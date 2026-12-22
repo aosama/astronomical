@@ -16,7 +16,9 @@ pub use provenance::{
     QWEN_IMAGE_21_LICENSE_IDENTIFIER, QWEN_IMAGE_21_OFFICIAL_MODEL_ID,
     QWEN_IMAGE_21_PROVIDER_MODEL_ID, QwenImage21ArtifactProvenance, QwenImage21License,
 };
-pub use validated_artifact::{QwenImage21RetainedArtifactFiles, ValidatedQwenImage21Artifact};
+pub use validated_artifact::{
+    QwenImage21ArtifactSpec, QwenImage21RetainedArtifactFiles, ValidatedQwenImage21Artifact,
+};
 pub use validator::QwenImage21ArtifactValidator;
 
 const MODEL_INDEX_FILE_NAME: &str = "model_index.json";
