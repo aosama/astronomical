@@ -352,9 +352,9 @@ jobs:
       # silent cargo-binstall or source build if the pinned release is absent.
       # Every lane below uses the identical reference and tool pin.
       - name: Provision pinned cargo-nextest
-        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:
-          tool: cargo-nextest@0.9.149
+          tool: cargo-nextest@0.9.154
           fallback: none
       # The retired "Refresh Rust dependency notices" step lived here: it
       # regenerated third-party/RUST_DEPENDENCY_NOTICES into this runner's
@@ -928,9 +928,9 @@ jobs:
       # run downloaded the crates and compiled them all again.
       - name: Provision pinned sccache for the contract tests
         if: ${{ needs.detect-changes.outputs.rust_contracts_required == 'true' && steps.provision-xtask.outputs.sccache_ready != 'true' }}
-        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:
-          tool: sccache@0.21.0
+          tool: sccache@0.22.0
           fallback: none
       - name: Restore xtask dependency objects for the contract tests
         if: ${{ needs.detect-changes.outputs.rust_contracts_required == 'true' && steps.provision-xtask.outputs.sccache_ready != 'true' }}
@@ -1009,7 +1009,7 @@ jobs:
       # pinned action commit; fallback none refuses an unverified binary.
       - name: Provision pinned cargo-crap
         if: ${{ needs.detect-changes.outputs.rust_contracts_required == 'true' }}
-        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:
           tool: cargo-crap@0.9.0
           fallback: none
@@ -1226,9 +1226,9 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
       - name: Provision pinned cargo-nextest
-        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:
-          tool: cargo-nextest@0.9.149
+          tool: cargo-nextest@0.9.154
           fallback: none
       - name: Download unit test archive
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -1270,9 +1270,9 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
       - name: Provision pinned cargo-nextest
-        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:
-          tool: cargo-nextest@0.9.149
+          tool: cargo-nextest@0.9.154
           fallback: none
       - name: Download integration test archive
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -1408,9 +1408,9 @@ jobs:
       # compiles. The version must equal the third-party/tool-pins pin (the
       # `github_actions_cache` owner contract enforces it) so both jobs share one sccache storage format.
       - name: Provision pinned sccache
-        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:
-          tool: sccache@0.21.0
+          tool: sccache@0.22.0
           fallback: none
       # The kernel check is three xtask commands. Through `cargo xtask` they
       # made this lane compile xtask itself: when a change opened only the

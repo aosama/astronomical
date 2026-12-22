@@ -23,7 +23,7 @@ The settings file each copy creates is described in [Configuration](configuratio
 
 - Xcode with the macOS 26 software development kit.
 - CMake.
-- Rust nightly-2026-11-07 (rustc 1.101.0-nightly). The checked-in toolchain file selects it for you.
+- Rust nightly-2026-12-22 (rustc 1.103.0-nightly). The checked-in toolchain file selects it for you.
 - Swift 6.2.
 - Homebrew coreutils, jq, curl and sccache, used by the repository's checks.
 

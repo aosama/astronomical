@@ -30,4 +30,4 @@ path = "lib.rs"
 
 [dependencies]
 cargo-about = { version = "=0.9.3", default-features = false }
-sccache = { version = "=0.21.0", default-features = false }
+sccache = { version = "=0.22.0", default-features = false }

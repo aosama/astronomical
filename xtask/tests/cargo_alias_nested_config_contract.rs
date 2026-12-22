@@ -1,9 +1,11 @@
-//! Every alias in `.cargo/config.toml` must expand the same whether cargo
-//! finds that file once in its config ancestry or twice. Cargo merges the
-//! config of every ancestor directory: it JOINS array-valued aliases across
-//! files, so a worktree nested under the main checkout ran `check ... check
-//! ...` (issue #1363), while a string-valued alias from the nearest file
-//! replaces the outer one.
+//! Every alias in `.cargo/config.toml` must be written as a single string and
+//! expand the same whether cargo finds that file once in its config ancestry
+//! or twice. Pre-1.103 Cargo joined array-valued aliases across ancestor
+//! config files, so a worktree nested under the main checkout ran `check ...
+//! check ...` (issue #1363). Cargo 1.103+ stopped joining array aliases, but
+//! older toolchains (including `stable`) still join them, so this contract
+//! checks both that every repository `[alias]` entry is a string and that
+//! `cargo --list` expands the nested config identically.
 //!
 //! Typed port of the former
 //! `verification/tooling_contracts/test-cargo-alias-nested-config-contract.sh`
@@ -45,13 +47,30 @@ fn alias_listing_from(listing_directory: &Path) -> Vec<String> {
     alias_lines
 }
 
-fn has_line_containing(alias_lines: &[String], expected_text: &str) -> bool {
-    for alias_line in alias_lines {
-        if alias_line.contains(expected_text) {
-            return true;
+/// Returns every `[alias]` key in `config_text` whose TOML value begins with
+/// `[` (an array-valued alias rather than a single string).
+fn array_valued_alias_names(config_text: &str) -> Vec<String> {
+    let mut array_aliases = Vec::new();
+    let mut is_in_alias_table = false;
+    for raw_line in config_text.lines() {
+        let trimmed_line = raw_line.trim();
+        if trimmed_line.is_empty() || trimmed_line.starts_with('#') {
+            continue;
+        }
+        if trimmed_line.starts_with('[') {
+            is_in_alias_table = trimmed_line == "[alias]";
+            continue;
+        }
+        if !is_in_alias_table {
+            continue;
+        }
+        if let Some((alias_name, alias_value)) = trimmed_line.split_once('=')
+            && alias_value.trim_start().starts_with('[')
+        {
+            array_aliases.push(alias_name.trim().to_owned());
         }
     }
-    false
+    array_aliases
 }
 
 /// The listings from the outer and the nested inner directory, after planting
@@ -93,15 +112,25 @@ fn lists_the_verify_alias(alias_lines: &[String]) -> bool {
 }
 
 #[test]
-fn should_double_an_array_alias_when_its_config_is_found_twice() {
-    // The positive control: unless the comparison sees an array alias double,
-    // the repository case below proves nothing.
-    let (outer_listing, inner_listing) =
-        outer_and_inner_listings("[alias]\nfixture-array-alias = [\"check\", \"--workspace\"]\n");
-    assert_ne!(outer_listing, inner_listing);
-    assert!(
-        has_line_containing(&inner_listing, "check --workspace check --workspace"),
-        "the nested listing did not show the doubled array alias: {inner_listing:?}"
+fn should_reject_an_array_valued_alias_in_config_text() {
+    let sample_config = "[build]\nrustflags = [\"-C\", \"debuginfo=1\"]\n\
+                         [alias]\nfixture-string-alias = \"check --workspace\"\n\
+                         fixture-array-alias = [\"check\", \"--workspace\"]\n\
+                         [net]\noffline-flags = [\"ignored\"]\n";
+    assert_eq!(
+        array_valued_alias_names(sample_config),
+        vec!["fixture-array-alias".to_owned()]
+    );
+}
+
+#[test]
+fn should_write_every_repository_alias_as_a_string_not_an_array() {
+    let repository_config = fs::read_to_string(repository_root().join(CARGO_CONFIG_PATH))
+        .expect("the repository cargo config should be readable");
+    assert_eq!(
+        array_valued_alias_names(&repository_config),
+        Vec::<String>::new(),
+        "every alias in .cargo/config.toml must be written as a single string, not a TOML array"
     );
 }
 
