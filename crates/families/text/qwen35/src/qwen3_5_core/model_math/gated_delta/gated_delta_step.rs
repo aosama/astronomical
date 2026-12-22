@@ -4,8 +4,10 @@ use text_generation::execution_error::TextExecutionError;
 
 use crate::performance_attribution::{PerformanceAttribution, PerformanceOperation};
 use crate::qwen3_5_core::model_math::gated_delta_input_rules::{
-    GatedDeltaDtypeViolation, GatedDeltaHeadGeometry, check_gated_delta_dtypes,
+    GatedDeltaDtypeViolation, GatedDeltaHeadGeometry, GatedDeltaInputShapes,
+    OwnedGatedDeltaInputShapes, check_gated_delta_input_dtypes,
 };
+use crate::qwen3_5_core::model_math::gated_delta_inputs::GatedDeltaInputs;
 
 const GATED_DELTA_STEP_OPERATION: &str = "apply one Qwen3.5 gated-delta recurrent step";
 
@@ -140,51 +142,27 @@ fn validate_gated_delta_shapes(
     update_rates: &MlxArray,
     recurrent_state: &MlxArray,
 ) -> Result<i32, MlxRuntimeError> {
-    let query_shape = queries.shape();
-    let key_shape = keys.shape();
-    let value_shape = values.shape();
-    let decay_shape = decays.shape();
-    let update_rate_shape = update_rates.shape();
-    let recurrent_state_shape = recurrent_state.shape();
-    let repeat_factor = repeat_factor_from_step_input_shapes(&GatedDeltaStepInputShapes {
-        query_shape: &query_shape,
-        key_shape: &key_shape,
-        value_shape: &value_shape,
-        decay_shape: &decay_shape,
-        update_rate_shape: &update_rate_shape,
-        recurrent_state_shape: &recurrent_state_shape,
-    })?;
-    validate_step_dtypes(
-        recurrent_state.dtype(),
-        [
-            queries.dtype(),
-            keys.dtype(),
-            values.dtype(),
-            decays.dtype(),
-            update_rates.dtype(),
-        ],
-    )?;
+    let step_inputs = GatedDeltaInputs {
+        queries,
+        keys,
+        values,
+        decays,
+        update_rates,
+        recurrent_state,
+    };
+    let input_shapes = OwnedGatedDeltaInputShapes::from_inputs(&step_inputs);
+    let repeat_factor = repeat_factor_from_step_input_shapes(&input_shapes.as_slices())?;
+    check_gated_delta_input_dtypes(&step_inputs).map_err(step_dtype_violation_error)?;
     Ok(repeat_factor)
-}
-
-/// The shapes of the step's six inputs, read once from their arrays so the
-/// rules below are plain data a unit test can drive.
-struct GatedDeltaStepInputShapes<'shape> {
-    query_shape: &'shape [i32],
-    key_shape: &'shape [i32],
-    value_shape: &'shape [i32],
-    decay_shape: &'shape [i32],
-    update_rate_shape: &'shape [i32],
-    recurrent_state_shape: &'shape [i32],
 }
 
 /// The step has no token axis: queries and keys are `[batch, key heads, key
 /// dim]`, values `[batch, value heads, value dim]`, decays and update rates
 /// `[batch, value heads]`.
 fn repeat_factor_from_step_input_shapes(
-    input_shapes: &GatedDeltaStepInputShapes<'_>,
+    input_shapes: &GatedDeltaInputShapes<'_>,
 ) -> Result<i32, MlxRuntimeError> {
-    let GatedDeltaStepInputShapes {
+    let GatedDeltaInputShapes {
         query_shape,
         key_shape,
         value_shape,
@@ -234,20 +212,29 @@ fn repeat_factor_from_step_input_shapes(
     Ok(head_geometry.value_head_count / head_geometry.key_head_count)
 }
 
+/// Maps a shared dtype violation to the step path's error text.
+fn step_dtype_violation_error(dtype_violation: GatedDeltaDtypeViolation) -> MlxRuntimeError {
+    gated_delta_error(match dtype_violation {
+        GatedDeltaDtypeViolation::RecurrentStateNotFloat32 => {
+            "gated-delta recurrent state must use float32"
+        }
+        GatedDeltaDtypeViolation::UnsupportedActivationDtype => {
+            "gated-delta inputs must use float16, bfloat16, or float32"
+        }
+    })
+}
+
 /// Applies the shared dtype rules with the step's error text.
+#[cfg(test)]
 fn validate_step_dtypes(
     recurrent_state_dtype: MlxDtype,
     activation_dtypes: [MlxDtype; 5],
 ) -> Result<(), MlxRuntimeError> {
-    match check_gated_delta_dtypes(recurrent_state_dtype, activation_dtypes) {
-        Ok(()) => Ok(()),
-        Err(GatedDeltaDtypeViolation::RecurrentStateNotFloat32) => Err(gated_delta_error(
-            "gated-delta recurrent state must use float32",
-        )),
-        Err(GatedDeltaDtypeViolation::UnsupportedActivationDtype) => Err(gated_delta_error(
-            "gated-delta inputs must use float16, bfloat16, or float32",
-        )),
-    }
+    crate::qwen3_5_core::model_math::gated_delta_input_rules::check_gated_delta_dtypes(
+        recurrent_state_dtype,
+        activation_dtypes,
+    )
+    .map_err(step_dtype_violation_error)
 }
 
 pub fn gated_delta_error(description: &'static str) -> MlxRuntimeError {

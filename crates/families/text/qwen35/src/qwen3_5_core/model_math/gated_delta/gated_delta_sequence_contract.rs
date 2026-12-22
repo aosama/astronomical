@@ -10,7 +10,7 @@ use runtime_integration::MlxRuntimeError;
 
 use crate::qwen3_5_core::model_math::gated_delta_input_rules::{
     GatedDeltaDtypeViolation, GatedDeltaHeadGeometry, GatedDeltaHeadGeometryViolation,
-    check_gated_delta_dtypes,
+    GatedDeltaInputShapes, OwnedGatedDeltaInputShapes, check_gated_delta_input_dtypes,
 };
 use crate::qwen3_5_core::model_math::gated_delta_inputs::GatedDeltaInputs;
 
@@ -63,57 +63,18 @@ pub(in crate::qwen3_5_core::model_math) fn template_arguments(
 pub(in crate::qwen3_5_core::model_math) fn validate_gated_delta_sequence_shapes(
     inputs: &GatedDeltaInputs<'_>,
 ) -> Result<GatedDeltaSequenceShape, MlxRuntimeError> {
-    let GatedDeltaInputs {
-        queries,
-        keys,
-        values,
-        decays,
-        update_rates,
-        recurrent_state,
-    } = *inputs;
     // Read every shape before validation so error paths never begin native
     // dispatch and both kernel owners observe the same immutable input facts.
-    let query_shape = queries.shape();
-    let key_shape = keys.shape();
-    let value_shape = values.shape();
-    let decay_shape = decays.shape();
-    let update_rate_shape = update_rates.shape();
-    let recurrent_state_shape = recurrent_state.shape();
-    let sequence_shape = sequence_shape_from_input_shapes(&GatedDeltaSequenceInputShapes {
-        query_shape: &query_shape,
-        key_shape: &key_shape,
-        value_shape: &value_shape,
-        decay_shape: &decay_shape,
-        update_rate_shape: &update_rate_shape,
-        recurrent_state_shape: &recurrent_state_shape,
-    })?;
-    validate_sequence_dtypes(
-        recurrent_state.dtype(),
-        [
-            queries.dtype(),
-            keys.dtype(),
-            values.dtype(),
-            decays.dtype(),
-            update_rates.dtype(),
-        ],
-    )?;
+    let input_shapes = OwnedGatedDeltaInputShapes::from_inputs(inputs);
+    let sequence_shape = sequence_shape_from_input_shapes(&input_shapes.as_slices())?;
+    check_gated_delta_input_dtypes(inputs).map_err(dtype_violation_error)?;
     Ok(sequence_shape)
-}
-
-/// The shapes of the six kernel inputs, read once from their arrays.
-struct GatedDeltaSequenceInputShapes<'shape> {
-    query_shape: &'shape [i32],
-    key_shape: &'shape [i32],
-    value_shape: &'shape [i32],
-    decay_shape: &'shape [i32],
-    update_rate_shape: &'shape [i32],
-    recurrent_state_shape: &'shape [i32],
 }
 
 /// Derives the kernel geometry from the queries and values, then requires
 /// every other input to agree with it.
 fn sequence_shape_from_input_shapes(
-    input_shapes: &GatedDeltaSequenceInputShapes<'_>,
+    input_shapes: &GatedDeltaInputShapes<'_>,
 ) -> Result<GatedDeltaSequenceShape, MlxRuntimeError> {
     let has_expected_ranks = input_shapes.query_shape.len() == 4
         && input_shapes.key_shape.len() == 4
@@ -170,7 +131,7 @@ impl GatedDeltaSequenceShape {
 
     /// Values share batch and tokens with the queries; decays and update
     /// rates are per value head; the state is one `[Dv, Dk]` matrix per head.
-    fn matches_companion_shapes(&self, input_shapes: &GatedDeltaSequenceInputShapes<'_>) -> bool {
+    fn matches_companion_shapes(&self, input_shapes: &GatedDeltaInputShapes<'_>) -> bool {
         let per_value_head_shape = [self.batch_size, self.token_count, self.value_head_count];
         let recurrent_state_shape = self.head_geometry().expected_recurrent_state_shape();
         input_shapes.value_shape[0] == self.batch_size
@@ -203,12 +164,16 @@ impl GatedDeltaSequenceShape {
 }
 
 /// Applies the shared dtype rules with the fused kernels' error text.
+#[cfg(test)]
 fn validate_sequence_dtypes(
     recurrent_state_dtype: MlxDtype,
     activation_dtypes: [MlxDtype; 5],
 ) -> Result<(), MlxRuntimeError> {
-    check_gated_delta_dtypes(recurrent_state_dtype, activation_dtypes)
-        .map_err(dtype_violation_error)
+    crate::qwen3_5_core::model_math::gated_delta_input_rules::check_gated_delta_dtypes(
+        recurrent_state_dtype,
+        activation_dtypes,
+    )
+    .map_err(dtype_violation_error)
 }
 
 /// The fused kernels' error text for a broken head-geometry rule.

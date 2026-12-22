@@ -12,31 +12,25 @@ use engine_core::expert_paging::QuantizedExpertPageManifest;
 use text_generation::execution_error::TextExecutionError;
 
 use crate::qwen3_5_text::model::Qwen3_5MoEPagedExecutionMode;
-use crate::qwen3_5_text::model::feed_forward_weights::Qwen3_5MoEFeedForwardWeights;
+use crate::qwen3_5_text::model::routed_layer_input::RoutedLayerInput;
 
 impl Qwen3_5Model {
-    // Paging dependencies stay explicit instead of adding a request-context abstraction.
-    #[allow(clippy::too_many_arguments)]
     pub(in crate::qwen3_5_text::model) fn forward_moe_with_expert_store_paging(
         &self,
-        hidden_states: &MlxArray,
-        mixture_of_experts_weights: &Qwen3_5MoEFeedForwardWeights,
-        expert_pager: &Qwen3_5ExpertPager,
-        layer_index: usize,
-        route_token_count: i32,
-        selected_indices: &MlxArray,
-        selected_scores: &MlxArray,
-        should_use_compiled_elementwise_graphs: bool,
+        routed_layer_input: &RoutedLayerInput<'_>,
         paged_execution_mode: Qwen3_5MoEPagedExecutionMode,
         known_sorted_unique_expert_ids: Option<&[usize]>,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<MlxArray, TextExecutionError> {
+        let expert_pager = routed_layer_input.expert_pager;
+        let layer_index = routed_layer_input.layer_index;
+        let route_token_count = routed_layer_input.token_count;
         let copied_sorted_unique_expert_ids;
         let sorted_unique_expert_ids = match known_sorted_unique_expert_ids {
             Some(sorted_unique_expert_ids) => sorted_unique_expert_ids,
             None => {
                 copied_sorted_unique_expert_ids =
-                    self.copy_sorted_unique_expert_ids(selected_indices)?;
+                    self.copy_sorted_unique_expert_ids(routed_layer_input.selected_indices)?;
                 &copied_sorted_unique_expert_ids
             }
         };
@@ -57,14 +51,10 @@ impl Qwen3_5Model {
                 );
             }
             return self.forward_moe_paged_with_performance_attribution(
-                hidden_states,
-                mixture_of_experts_weights,
+                routed_layer_input,
                 &packed_weights,
                 &packed_manifest,
-                selected_indices,
                 sorted_unique_expert_ids,
-                selected_scores,
-                should_use_compiled_elementwise_graphs,
                 performance_attribution,
             );
         }
@@ -91,14 +81,10 @@ impl Qwen3_5Model {
             },
         )?;
         self.forward_moe_paged_with_performance_attribution(
-            hidden_states,
-            mixture_of_experts_weights,
+            routed_layer_input,
             &streamed_expert_weights,
             &page_manifest,
-            selected_indices,
             sorted_unique_expert_ids,
-            selected_scores,
-            should_use_compiled_elementwise_graphs,
             performance_attribution,
         )
     }

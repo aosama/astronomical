@@ -2,7 +2,7 @@
 //! residency-forked field (expert pager, retained experts, residency plans,
 //! route observation) and the paged execution entry points.
 
-use crate::qwen3_5_core::model::prefill_forward::Qwen3_5PrefillForward;
+use crate::qwen3_5_core::model::prefill_forward::{Qwen3_5PrefillForward, VisualPrefillChunk};
 use crate::qwen3_5_core::model::target_forward_graph::Qwen3_5TargetForwardGraph;
 use mlx_bridge::MlxArray;
 
@@ -10,7 +10,6 @@ use std::cell::{Cell, RefCell};
 
 use crate::qwen3_5_core::model::Qwen3_5ModelBase;
 use crate::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5DecoderLayerWeights;
-use crate::qwen3_5_core::model_math::forward_contract;
 use crate::qwen3_5_text::model::route_observation::RouteObservationCollector;
 use crate::qwen3_5_text::{
     AstroExpertCache, PagedForwardMissingRouteCollector, Qwen3_5ExpertPager,
@@ -253,12 +252,14 @@ impl Qwen3_5TextModel {
     ) -> Result<usize, TextExecutionError> {
         let mut disabled_performance_attribution = PerformanceAttribution::disabled();
         self.prefill_chunk_with_visual_embeddings_and_performance_attribution(
-            chunk_token_ids,
-            starting_position_tokens,
-            visual_embeddings,
-            starting_visual_embedding_index,
+            VisualPrefillChunk {
+                chunk_token_ids,
+                starting_position_tokens,
+                visual_embeddings,
+                starting_visual_embedding_index,
+                image_pad_token_id,
+            },
             request_decoder_state,
-            image_pad_token_id,
             &mut disabled_performance_attribution,
         )
     }
@@ -346,16 +347,12 @@ impl Qwen3_5TextModel {
         paged_execution_mode: Qwen3_5MoEPagedExecutionMode,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<MlxArray, TextExecutionError> {
-        let token_count = forward_contract::validate_forward_input(
+        let (token_indices, token_count) = self.validated_token_indices(
             token_ids,
             starting_position_tokens,
             None,
-            request_decoder_state.layer_count(),
-            self.config.layer_count() as usize,
-            self.config.vocabulary_size(),
-            self.config.maximum_position_count(),
+            request_decoder_state,
         )?;
-        let token_indices = self.token_indices_without_validation(token_ids)?;
         self.build_forward_graph(
             &token_indices,
             token_count,

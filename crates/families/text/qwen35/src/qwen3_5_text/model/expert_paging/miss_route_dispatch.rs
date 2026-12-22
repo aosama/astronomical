@@ -26,23 +26,13 @@ impl Qwen3_5Model {
         paged_execution_mode: Qwen3_5MoEPagedExecutionMode,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<MlxArray, TextExecutionError> {
-        let RoutedLayerInput {
-            expert_pager,
-            layer_index,
-            token_count,
-            selected_indices,
-            selected_scores,
-            mixture_of_experts_weights,
-            hidden_states,
-            should_use_compiled_elementwise_graphs,
-        } = *routed_layer_input;
         performance_attribution.record_counter(
             PerformanceCounter::RetainedRouteAssignmentMissCount,
             u64::try_from(selected_expert_ids.len()).unwrap_or(u64::MAX),
         );
         if self
             .paged_forward_missing_route_collector
-            .serves_misses_as_reply_tokens(token_count)
+            .serves_misses_as_reply_tokens(routed_layer_input.token_count)
         {
             return self.dispatch_reply_token_miss(
                 routed_layer_input,
@@ -61,22 +51,18 @@ impl Qwen3_5Model {
         // decode tokens), and the forward admission reserves the same union
         // bound (issue #1422).
         let (packed_weights, packed_manifest) = self.stream_operation_local_routed_experts(
-            expert_pager,
-            layer_index,
-            token_count,
+            routed_layer_input.expert_pager,
+            routed_layer_input.layer_index,
+            routed_layer_input.token_count,
             routed_expert_ids,
             paged_execution_mode == Qwen3_5MoEPagedExecutionMode::ProductionDefault,
             performance_attribution,
         )?;
         self.forward_moe_paged_with_performance_attribution(
-            hidden_states,
-            mixture_of_experts_weights,
+            routed_layer_input,
             &packed_weights,
             &packed_manifest,
-            selected_indices,
             routed_expert_ids,
-            selected_scores,
-            should_use_compiled_elementwise_graphs,
             performance_attribution,
         )
     }
@@ -96,16 +82,9 @@ impl Qwen3_5Model {
         paged_execution_mode: Qwen3_5MoEPagedExecutionMode,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<MlxArray, TextExecutionError> {
-        let RoutedLayerInput {
-            expert_pager,
-            layer_index,
-            selected_indices,
-            selected_scores,
-            mixture_of_experts_weights,
-            hidden_states,
-            should_use_compiled_elementwise_graphs,
-            ..
-        } = *routed_layer_input;
+        let expert_pager = routed_layer_input.expert_pager;
+        let layer_index = routed_layer_input.layer_index;
+        let selected_indices = routed_layer_input.selected_indices;
         let production_default_paging =
             paged_execution_mode == Qwen3_5MoEPagedExecutionMode::ProductionDefault;
         let route_coverage = self.record_decode_route_coverage(
@@ -166,14 +145,10 @@ impl Qwen3_5Model {
         // The page covers exactly the routed union, so the gather remap uses
         // the routed expert ids.
         self.forward_moe_paged_with_performance_attribution(
-            hidden_states,
-            mixture_of_experts_weights,
+            routed_layer_input,
             &packed_weights,
             &packed_manifest,
-            selected_indices,
             routed_expert_ids,
-            selected_scores,
-            should_use_compiled_elementwise_graphs,
             performance_attribution,
         )
     }

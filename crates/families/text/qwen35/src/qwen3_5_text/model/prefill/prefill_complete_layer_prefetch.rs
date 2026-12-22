@@ -440,25 +440,19 @@ impl Qwen3_5Model {
         prefetched_manifest: QuantizedExpertPageManifest,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<MlxArray, TextExecutionError> {
-        let RoutedLayerInput {
-            expert_pager,
-            layer_index,
-            selected_indices,
-            selected_scores,
-            mixture_of_experts_weights,
-            hidden_states,
-            should_use_compiled_elementwise_graphs,
-            ..
-        } = *routed_layer_input;
-        let route_token_count = routed_layer_input.token_count;
-        let expert_capacity = expert_pager.layer_plan(layer_index)?.expert_capacity;
+        let layer_index = routed_layer_input.layer_index;
+        let selected_indices = routed_layer_input.selected_indices;
+        let expert_capacity = routed_layer_input
+            .expert_pager
+            .layer_plan(layer_index)?
+            .expert_capacity;
         let complete_expert_ids: Vec<usize> = (0..expert_capacity).collect();
         if let Some(astro_expert_cache) = self.astro_expert_cache.as_ref() {
             astro_expert_cache
                 .borrow_mut()
                 .record_disk_load(expert_capacity, prefetched_manifest.source_manifests.len());
             if should_commit_multi_token_union_as_complete_layer(
-                route_token_count,
+                routed_layer_input.token_count,
                 true,
                 self.expert_layer_state(layer_index),
                 expert_capacity,
@@ -481,14 +475,10 @@ impl Qwen3_5Model {
             u64::try_from(selected_indices.element_count()).unwrap_or(u64::MAX),
         );
         self.forward_moe_paged_with_performance_attribution(
-            hidden_states,
-            mixture_of_experts_weights,
+            routed_layer_input,
             &prefetched_weights,
             &prefetched_manifest,
-            selected_indices,
             &complete_expert_ids,
-            selected_scores,
-            should_use_compiled_elementwise_graphs,
             performance_attribution,
         )
     }
