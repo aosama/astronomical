@@ -3,8 +3,8 @@
 //! and macOS OS updates.
 
 mod coordinator;
-mod os_build;
-mod stamp_store;
-mod worker_signing_identity;
 
 pub use coordinator::{NeuralEnginePrewarmTarget, keep_neural_engine_models_prewarmed};
+pub(crate) use model_library::neural_engine_prewarm::{
+    os_build, stamp_store, worker_signing_identity,
+};

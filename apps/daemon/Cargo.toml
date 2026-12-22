@@ -90,6 +90,7 @@ decision-contract = { path = "../../crates/contracts/decision-contract" }
 ipc-protocol = { path = "../../crates/contracts/ipc-protocol" }
 download-catalog = { path = "../../crates/tooling/download-catalog" }
 lowercase-hex = { path = "../../crates/foundation/lowercase-hex" }
+model-library = { path = "../../crates/tooling/model-library" }
 rest-contract = { path = "../../crates/contracts/rest-contract" }
 speech-contract = { path = "../../crates/contracts/speech-contract" }
 transcription-contract = { path = "../../crates/contracts/transcription-contract" }
@@ -104,10 +105,8 @@ idna_adapter.workspace = true
 image.workspace = true
 libc.workspace = true
 reqwest.workspace = true
-rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-sha1.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
@@ -120,7 +119,9 @@ tracing-subscriber.workspace = true
 
 [dev-dependencies]
 ipc-protocol = { path = "../../crates/contracts/ipc-protocol", features = ["test-support"] }
+model-library = { path = "../../crates/tooling/model-library", features = ["test-support"] }
 image.workspace = true
+sha1.workspace = true
 tempfile = "=3.27.0"
 tokio = { workspace = true, features = ["test-util"] }
 tower = { version = "0.5.3", features = ["util"] }

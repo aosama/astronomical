@@ -6,8 +6,6 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-use thiserror::Error;
-
 use super::payload_transfer_window::{ObservedTransferProgress, TransferWindowStop};
 use crate::library::download::publication::reconciliation::reconcile_publication_intent;
 use crate::library::download::transfer::payload_verification::verify_download_job;
@@ -16,7 +14,8 @@ use crate::library::download::transfer::staged_file::{
 };
 use crate::library::{
     DownloadJob, DownloadJobPublicErrorCode, DownloadJobState, DownloadJobStore,
-    DownloadJobStoreError, DownloadProgressSnapshot, HubPayloadTransport, HubTransportError,
+    DownloadJobStoreError, DownloadPayloadTransferError, DownloadProgressSnapshot,
+    HubPayloadTransport,
 };
 use crate::{
     DaemonPerformanceAttributionLog, DaemonPerformanceMeasurement, DaemonPerformanceOperation,
@@ -52,30 +51,6 @@ pub struct DownloadPayloadTransfer {
     attribution_log: DaemonPerformanceAttributionLog,
     transfer_control: DownloadTransferControl,
     progress_snapshot: DownloadProgressSnapshot,
-}
-
-#[derive(Debug, Error)]
-pub enum DownloadPayloadTransferError {
-    #[error("durable download state failed: {0}")]
-    JobStore(#[from] DownloadJobStoreError),
-    #[error("download job is not ready for payload transfer")]
-    InvalidJobState,
-    #[error("payload transport failed: {0}")]
-    Transport(#[from] HubTransportError),
-    #[error("payload response status or range framing is invalid")]
-    InvalidRangeResponse,
-    #[error("the repository requires authentication or gated access")]
-    DownloadGated,
-    #[error("payload response exceeds or does not reach its manifest size")]
-    InvalidPayloadLength,
-    #[error("failed to write staged payload: {0}")]
-    WritePayload(#[source] std::io::Error),
-    #[error("payload digest for {relative_path} does not match provider evidence")]
-    ChecksumMismatch { relative_path: String },
-    #[error("daemon performance attribution failed: {0}")]
-    Attribution(#[source] std::io::Error),
-    #[error("download task failed: {0}")]
-    Task(#[source] tokio::task::JoinError),
 }
 
 impl DownloadTransferControl {
