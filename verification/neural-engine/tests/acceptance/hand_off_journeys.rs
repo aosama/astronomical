@@ -22,21 +22,18 @@ use std::time::{Duration, Instant};
 
 use mlx_bridge::{MlxArray, MlxDtype, raw};
 use neural_engine::core_ml::{CoreMlComputeUnits, CoreMlProgram};
-use neural_engine::mlx_hand_off::{
-    OutputHandOff, SplitAxis, channel_major_fp16, merge_surface_with_gpu_slice, surface_as_array,
-    write_prepared_input,
-};
+use neural_engine::mlx_hand_off::{OutputHandOff, SplitAxis, surface_as_array};
 use runtime_integration::MlxRuntime;
 use serial_test::serial;
 
 use crate::support::engine_split::{
     assert_slice_matches_reference, load_neural_engine_slice, milliseconds,
 };
-use crate::support::hand_off_stage_timing::{StageDurations, StageSummaries, summarize_stages};
-use crate::support::journey_constants::NEURAL_ENGINE_FINISH_TIMEOUT;
-use crate::support::measured_projection::{
-    MEASURED_CALL_COUNT, MINIMUM_WARM_UP_CALL_COUNT, MINIMUM_WARM_UP_DURATION, report_progress,
+use crate::support::hand_off_stage_timing::{
+    HandOffExecutionPolicy, StageDurations, StageSummaries, run_timed_hand_off_from,
+    time_staged_hand_off,
 };
+use crate::support::journey_constants::NEURAL_ENGINE_FINISH_TIMEOUT;
 use crate::support::mlx_projection::{build_projection, initialize_runtime, time_projection};
 use crate::support::program_loading::load_ml_program;
 use crate::support::projection_fixture::ProjectionFixture;
@@ -98,52 +95,26 @@ fn run_hand_off_call(
     projection: &mut CoreMlProgram,
     output_hand_off: OutputHandOff,
 ) -> (StageDurations, MlxArray) {
-    let call_started_at = Instant::now();
-    let prepared =
-        channel_major_fp16(runtime, arrays.token_major_bf16).expect("the reorder builds");
-    runtime
-        .evaluate_arrays(&[&prepared])
-        .expect("the activations prepare");
-    let input_preparation = call_started_at.elapsed();
-    let gpu_form = quantized_form(
-        arrays.token_major_bf16,
-        &arrays.gpu_packed_weights,
-        &arrays.gpu_scales,
-        &arrays.gpu_biases,
-    );
-    let gpu_slice = build_projection(runtime, &gpu_form);
-    runtime
-        .async_eval_arrays(&[&gpu_slice])
-        .expect("the GPU slice starts");
-    let write_started_at = Instant::now();
-    write_prepared_input(&prepared, projection).expect("the activations fit");
-    let surface_write = write_started_at.elapsed();
-    let engines_started_at = Instant::now();
-    let pending = projection.begin_prediction().expect("the slice starts");
-    runtime
-        .evaluate_arrays(&[&gpu_slice])
-        .expect("the GPU slice evaluates");
-    pending
-        .finish(NEURAL_ENGINE_FINISH_TIMEOUT)
-        .expect("the Neural Engine slice finishes");
-    let engines_after_write = engines_started_at.elapsed();
-    let merge_started_at = Instant::now();
-    let merged = merge_surface_with_gpu_slice(
+    run_timed_hand_off_from(
+        Instant::now(),
         runtime,
+        arrays.token_major_bf16,
+        || {
+            let gpu_form = quantized_form(
+                arrays.token_major_bf16,
+                &arrays.gpu_packed_weights,
+                &arrays.gpu_scales,
+                &arrays.gpu_biases,
+            );
+            build_projection(runtime, &gpu_form)
+        },
         projection,
-        &gpu_slice,
-        SplitAxis::Channels,
-        output_hand_off,
+        HandOffExecutionPolicy {
+            split_axis: SplitAxis::Channels,
+            output_hand_off,
+            finish_timeout: NEURAL_ENGINE_FINISH_TIMEOUT,
+        },
     )
-    .expect("the slices merge");
-    let stages = StageDurations {
-        input_preparation,
-        surface_write,
-        engines_after_write,
-        merge: merge_started_at.elapsed(),
-        total: call_started_at.elapsed(),
-    };
-    (stages, merged)
 }
 
 /// Warms up, measures, and returns the stage summaries plus the last result.
@@ -154,28 +125,9 @@ fn time_hand_off(
     output_hand_off: OutputHandOff,
     label: &str,
 ) -> (StageSummaries, MlxArray) {
-    let warm_up_started_at = Instant::now();
-    let mut warm_up_call_count = 0;
-    while warm_up_call_count < MINIMUM_WARM_UP_CALL_COUNT
-        || warm_up_started_at.elapsed() < MINIMUM_WARM_UP_DURATION
-    {
-        run_hand_off_call(runtime, arrays, projection, output_hand_off);
-        warm_up_call_count += 1;
-    }
-    let mut stage_samples = Vec::with_capacity(MEASURED_CALL_COUNT);
-    let mut last_merged = MlxArray::from_bool(false);
-    let measuring_started_at = Instant::now();
-    let mut last_progress_at = measuring_started_at;
-    for call_index in 0..MEASURED_CALL_COUNT {
-        let (stages, merged) = run_hand_off_call(runtime, arrays, projection, output_hand_off);
-        stage_samples.push(stages);
-        last_merged = merged;
-        if last_progress_at.elapsed() >= Duration::from_secs(5) {
-            report_progress(label, call_index + 1, measuring_started_at.elapsed());
-            last_progress_at = Instant::now();
-        }
-    }
-    (summarize_stages(&stage_samples), last_merged)
+    time_staged_hand_off(label, || {
+        run_hand_off_call(runtime, arrays, projection, output_hand_off)
+    })
 }
 
 /// The operation in the form real artifacts serve: bf16 activations with bf16

@@ -1,11 +1,10 @@
 //! Unit contracts for completion-event validation, the stable completion
 //! reason labels, and the derived completion timings.
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use ipc_protocol::{ChatGenerationCompletionReason, RequestId};
-use tokio::sync::{Semaphore, mpsc};
+use tokio::sync::mpsc;
 
 use crate::worker::generation::completion_event::{
     CompletionMeasurements, completion_reason_label, measure_completion_timings,
@@ -47,34 +46,17 @@ fn active_chat_request(
     max_output_tokens: u16,
     next_tool_call_index: u16,
 ) -> ActiveGeneration {
-    let active_generation_permit = Arc::new(Semaphore::new(1))
-        .try_acquire_owned()
-        .expect("the test semaphore permit should be acquirable");
     let (stream_event_sender, _stream_event_receiver) = mpsc::channel(16);
-    ActiveGeneration {
-        _active_generation_permit: active_generation_permit,
-        generated_token_count,
-        generation_started_at: None,
-        generation_preparation_started_at: None,
-        generation_preparation_elapsed_millis: None,
-        first_decode_forward_elapsed_millis: None,
-        time_to_first_output_millis: None,
-        final_resident_expert_count: None,
-        final_resident_expert_payload_bytes: None,
-        latest_generation_progress_token_count,
-        max_output_tokens,
-        next_sequence_number: 0,
-        next_tool_call_index,
-        completed_tool_calls: Vec::new(),
-        request_started_at: tokio::time::Instant::now(),
-        prefill_work: Default::default(),
-        maximum_mlx_peak_memory_bytes: None,
-        last_mlx_active_memory_bytes: None,
+    let mut active_generation = crate::worker::loop_types_tests::test_active_generation(
         request_id,
         stream_event_sender,
-        chat_work: ChatWork::Generate,
-        drafting_statistics: None,
-    }
+        max_output_tokens,
+    );
+    active_generation.generated_token_count = generated_token_count;
+    active_generation.latest_generation_progress_token_count =
+        latest_generation_progress_token_count;
+    active_generation.next_tool_call_index = next_tool_call_index;
+    active_generation
 }
 
 #[test]
@@ -296,9 +278,6 @@ fn timed_out_chat_request(
     generation_started_ago: Option<Duration>,
 ) -> (CompletionMeasurements, ActiveGeneration) {
     let (stream_event_sender, _stream_event_receiver) = mpsc::channel(16);
-    let active_generation_permit = Arc::new(Semaphore::new(1))
-        .try_acquire_owned()
-        .expect("the test semaphore permit should be acquirable");
     let measurements = CompletionMeasurements {
         request_id: RequestId::new(1),
         prompt_token_count,
@@ -307,33 +286,19 @@ fn timed_out_chat_request(
         astro_ssd_prompt_cache_restored_token_count,
         reason: ChatGenerationCompletionReason::EndOfSequence,
     };
-    let completed_request = ActiveGeneration {
-        _active_generation_permit: active_generation_permit,
-        generated_token_count,
-        generation_started_at: generation_started_ago
-            .map(|generation_ago| tokio::time::Instant::now() - generation_ago),
-        generation_preparation_started_at: None,
-        generation_preparation_elapsed_millis: None,
-        first_decode_forward_elapsed_millis: None,
-        time_to_first_output_millis: None,
-        final_resident_expert_count: None,
-        final_resident_expert_payload_bytes: None,
-        latest_generation_progress_token_count: generated_token_count,
-        max_output_tokens: 200,
-        next_sequence_number: 0,
-        next_tool_call_index: 0,
-        completed_tool_calls: Vec::new(),
-        request_started_at: tokio::time::Instant::now() - request_started_ago,
-        prefill_work: crate::worker::loop_types::RequestPrefillWork {
-            elapsed_millis: prefill_elapsed_millis,
-            computed_token_count: 0,
-        },
-        maximum_mlx_peak_memory_bytes: None,
-        last_mlx_active_memory_bytes: None,
-        request_id: RequestId::new(1),
+    let mut completed_request = crate::worker::loop_types_tests::test_active_generation(
+        RequestId::new(1),
         stream_event_sender,
-        chat_work: ChatWork::Generate,
-        drafting_statistics: None,
+        200,
+    );
+    completed_request.generated_token_count = generated_token_count;
+    completed_request.generation_started_at =
+        generation_started_ago.map(|generation_ago| tokio::time::Instant::now() - generation_ago);
+    completed_request.latest_generation_progress_token_count = generated_token_count;
+    completed_request.request_started_at = tokio::time::Instant::now() - request_started_ago;
+    completed_request.prefill_work = crate::worker::loop_types::RequestPrefillWork {
+        elapsed_millis: prefill_elapsed_millis,
+        computed_token_count: 0,
     };
     (measurements, completed_request)
 }

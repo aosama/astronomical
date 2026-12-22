@@ -1,13 +1,10 @@
 use super::chat_request_exchange::{
-    expect_expert_memory_mode_changed, plain_completed_event, send_cancellation, send_chat_request,
+    expect_expert_memory_mode_changed, expect_output_token_count, plain_completed_event,
+    send_cancellation, send_chat_request, spawn_ready_chat_worker, token_id_with_expert_mode,
 };
-use super::ipc_worker_transport::open_ipc_worker_transport;
 use super::scripted_chat_test_doubles::{ScriptedChatEngine, ScriptedChatProcessor};
-use super::support::{close_worker_transport, next_event, ready_event};
-use crate::{
-    EngineBackedWorker, GeneratedToken, GenerationFinalization, MlxActiveMemoryBreakdown,
-    MlxMemoryTelemetry,
-};
+use super::support::{close_worker_transport, next_event};
+use crate::{GeneratedToken, GenerationFinalization, MlxActiveMemoryBreakdown, MlxMemoryTelemetry};
 use ipc_protocol::{
     ChatGenerationCompletionReason, ExpertMemoryMode, MlxMemorySnapshotSource, ProtocolReader,
     ProtocolWriter, RequestId, WorkerEvent, WorkerMlxMemorySnapshot,
@@ -17,37 +14,20 @@ async fn should_emit_only_changed_expert_memory_modes_without_losing_token_outpu
     let mut scripted_engine =
         ScriptedChatEngine::with_astro_ssd_prompt_cache_restored_token_count_and_generated_tokens(
             0,
-            vec![GeneratedToken::TokenId {
-                token_id: 1,
-                is_reasoning_token: false,
-                expert_memory_mode: Some(ExpertMemoryMode::Paged),
-                mlx_memory_telemetry: None,
-                first_decode_forward_elapsed_millis: None,
-                generation_finalization: None,
-            }],
+            vec![token_id_with_expert_mode(1, ExpertMemoryMode::Paged)],
         );
     scripted_engine.initial_expert_memory_mode = Some(ExpertMemoryMode::Resident);
-    let engine_worker = EngineBackedWorker::new(
+    let (mut daemon_reader, mut daemon_writer, worker_task) = spawn_ready_chat_worker!(
         ScriptedChatProcessor::with_prompt_token_count(1),
         scripted_engine,
-    );
-    let (mut daemon_reader, mut daemon_writer, worker_reader_transport, worker_writer_transport) =
-        open_ipc_worker_transport();
-    let worker_task =
-        tokio::spawn(engine_worker.run(worker_reader_transport, worker_writer_transport));
+    )
+    .await;
 
-    assert_eq!(next_event(&mut daemon_reader).await, ready_event());
     expect_expert_memory_mode_changed(&mut daemon_reader, ExpertMemoryMode::Resident).await;
     send_chat_request(&mut daemon_writer, 744, 12).await;
     expect_expert_memory_mode_changed(&mut daemon_reader, ExpertMemoryMode::Resident).await;
     expect_expert_memory_mode_changed(&mut daemon_reader, ExpertMemoryMode::Paged).await;
-    assert!(matches!(
-        next_event(&mut daemon_reader).await,
-        WorkerEvent::Output {
-            generated_token_count: 1,
-            ..
-        }
-    ));
+    expect_output_token_count(&mut daemon_reader, 1).await;
     assert!(matches!(
         next_event(&mut daemon_reader).await,
         WorkerEvent::Completed {
@@ -66,54 +46,24 @@ async fn should_emit_the_recovered_resident_mode_before_completing_the_same_requ
         ScriptedChatEngine::with_astro_ssd_prompt_cache_restored_token_count_and_generated_tokens(
             0,
             vec![
-                GeneratedToken::TokenId {
-                    token_id: 1,
-                    is_reasoning_token: false,
-                    expert_memory_mode: Some(ExpertMemoryMode::Paged),
-                    mlx_memory_telemetry: None,
-                    first_decode_forward_elapsed_millis: None,
-                    generation_finalization: None,
-                },
-                GeneratedToken::TokenId {
-                    token_id: 2,
-                    is_reasoning_token: false,
-                    expert_memory_mode: Some(ExpertMemoryMode::Resident),
-                    mlx_memory_telemetry: None,
-                    first_decode_forward_elapsed_millis: None,
-                    generation_finalization: None,
-                },
+                token_id_with_expert_mode(1, ExpertMemoryMode::Paged),
+                token_id_with_expert_mode(2, ExpertMemoryMode::Resident),
             ],
         );
     scripted_engine.initial_expert_memory_mode = Some(ExpertMemoryMode::Resident);
-    let engine_worker = EngineBackedWorker::new(
+    let (mut daemon_reader, mut daemon_writer, worker_task) = spawn_ready_chat_worker!(
         ScriptedChatProcessor::with_prompt_token_count(1),
         scripted_engine,
-    );
-    let (mut daemon_reader, mut daemon_writer, worker_reader_transport, worker_writer_transport) =
-        open_ipc_worker_transport();
-    let worker_task =
-        tokio::spawn(engine_worker.run(worker_reader_transport, worker_writer_transport));
+    )
+    .await;
 
-    assert_eq!(next_event(&mut daemon_reader).await, ready_event());
     expect_expert_memory_mode_changed(&mut daemon_reader, ExpertMemoryMode::Resident).await;
     send_chat_request(&mut daemon_writer, 745, 2).await;
     expect_expert_memory_mode_changed(&mut daemon_reader, ExpertMemoryMode::Resident).await;
     expect_expert_memory_mode_changed(&mut daemon_reader, ExpertMemoryMode::Paged).await;
-    assert!(matches!(
-        next_event(&mut daemon_reader).await,
-        WorkerEvent::Output {
-            generated_token_count: 1,
-            ..
-        }
-    ));
+    expect_output_token_count(&mut daemon_reader, 1).await;
     expect_expert_memory_mode_changed(&mut daemon_reader, ExpertMemoryMode::Resident).await;
-    assert!(matches!(
-        next_event(&mut daemon_reader).await,
-        WorkerEvent::Output {
-            generated_token_count: 2,
-            ..
-        }
-    ));
+    expect_output_token_count(&mut daemon_reader, 2).await;
     assert!(matches!(
         next_event(&mut daemon_reader).await,
         WorkerEvent::Completed {
@@ -137,16 +87,12 @@ async fn should_emit_finalized_residency_and_memory_before_cancellation_completi
         0,
     );
     scripted_engine.initial_expert_memory_mode = Some(ExpertMemoryMode::Paged);
-    let engine_worker = EngineBackedWorker::new(
+    let (mut daemon_reader, mut daemon_writer, worker_task) = spawn_ready_chat_worker!(
         ScriptedChatProcessor::with_prompt_token_count(1),
         scripted_engine,
-    );
-    let (mut daemon_reader, mut daemon_writer, worker_reader_transport, worker_writer_transport) =
-        open_ipc_worker_transport();
-    let worker_task =
-        tokio::spawn(engine_worker.run(worker_reader_transport, worker_writer_transport));
+    )
+    .await;
 
-    assert_eq!(next_event(&mut daemon_reader).await, ready_event());
     expect_expert_memory_mode_changed(&mut daemon_reader, ExpertMemoryMode::Paged).await;
     send_chat_request(&mut daemon_writer, 746, 2).await;
     expect_expert_memory_mode_changed(&mut daemon_reader, ExpertMemoryMode::Paged).await;
@@ -256,16 +202,12 @@ async fn should_emit_finalized_residency_and_memory_before_normal_completion() {
         );
     scripted_engine.initial_expert_memory_mode = Some(ExpertMemoryMode::Paged);
     let cancellation_count = scripted_engine.cancellation_count();
-    let engine_worker = EngineBackedWorker::new(
+    let (mut daemon_reader, mut daemon_writer, worker_task) = spawn_ready_chat_worker!(
         ScriptedChatProcessor::with_prompt_token_count(1),
         scripted_engine,
-    );
-    let (mut daemon_reader, mut daemon_writer, worker_reader_transport, worker_writer_transport) =
-        open_ipc_worker_transport();
-    let worker_task =
-        tokio::spawn(engine_worker.run(worker_reader_transport, worker_writer_transport));
+    )
+    .await;
 
-    assert_eq!(next_event(&mut daemon_reader).await, ready_event());
     expect_expert_memory_mode_changed(&mut daemon_reader, ExpertMemoryMode::Paged).await;
     send_chat_request(&mut daemon_writer, 747, 1).await;
     expect_expert_memory_mode_changed(&mut daemon_reader, ExpertMemoryMode::Paged).await;
@@ -288,13 +230,7 @@ async fn should_emit_finalized_residency_and_memory_before_normal_completion() {
             expert_residency: None,
         }
     );
-    assert!(matches!(
-        next_event(&mut daemon_reader).await,
-        WorkerEvent::Output {
-            generated_token_count: 1,
-            ..
-        }
-    ));
+    expect_output_token_count(&mut daemon_reader, 1).await;
     assert!(matches!(
         next_event(&mut daemon_reader).await,
         WorkerEvent::Completed {

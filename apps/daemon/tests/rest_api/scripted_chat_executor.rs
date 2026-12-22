@@ -7,7 +7,7 @@ use std::{future::Future, pin::Pin};
 use astronomical_daemon::{
     ChatGenerationExecutor, ChatGenerationStreamEvent, GenerationStartError, WorkerHealthSnapshot,
 };
-use ipc_protocol::{ChatGenerationCommand, ChatModelCapabilities};
+use ipc_protocol::ChatGenerationCommand;
 use tokio::sync::mpsc;
 
 /// The one model the scripted worker reports as ready.
@@ -149,16 +149,7 @@ impl ChatGenerationExecutor for ScriptedChatExecutor {
         }
         WorkerHealthSnapshot::ready_with_model(
             SCRIPTED_CHAT_MODEL_ID.to_owned(),
-            ChatModelCapabilities {
-                supports_reasoning: true,
-                supports_tool_calls: true,
-                has_vision: true,
-                max_input_tokens: 241_664,
-                max_output_tokens: 20_480,
-                context_window: 262_144,
-                reasoning_efforts: Vec::new(),
-                default_reasoning_effort: None,
-            },
+            crate::support::default_chat_model_capabilities(),
         )
     }
 }

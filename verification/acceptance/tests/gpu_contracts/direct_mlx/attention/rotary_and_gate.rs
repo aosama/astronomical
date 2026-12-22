@@ -2,11 +2,8 @@ use model_serving::{
     PerformanceAttribution, PerformanceOperation, compute_default_rope_frequency_denominators,
     compute_yarn_rope_frequency_denominators,
 };
-use runtime_integration::{MlxMemoryLimits, MlxRuntime};
+use runtime_integration::MlxRuntime;
 
-use crate::common::{
-    DIRECT_MLX_TEST_ACTIVE_MEMORY_LIMIT_BYTES, DIRECT_MLX_TEST_MLX_BUFFER_CACHE_LIMIT_BYTES,
-};
 use mlx_bridge::MlxDtype;
 
 #[tokio::test]
@@ -101,12 +98,5 @@ async fn should_compute_softplus_gate_in_float32_then_restore_activation_dtype()
 }
 
 fn test_runtime() -> MlxRuntime {
-    MlxRuntime::initialize(
-        MlxMemoryLimits::new(
-            DIRECT_MLX_TEST_ACTIVE_MEMORY_LIMIT_BYTES,
-            DIRECT_MLX_TEST_MLX_BUFFER_CACHE_LIMIT_BYTES,
-        )
-        .expect("test memory limits"),
-    )
-    .expect("direct MLX runtime")
+    crate::common::initialize_direct_mlx_test_runtime_without_guard()
 }

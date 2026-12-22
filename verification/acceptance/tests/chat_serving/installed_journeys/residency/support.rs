@@ -4,12 +4,14 @@
 //! production engine boundary. Memory ceilings and prompt lengths vary by test;
 //! artifact discovery, tokenization, chunking, and generation remain identical.
 
-use ipc_protocol::RequestId;
+use ipc_protocol::{ExpertMemoryMode, RequestId};
 use model_serving::{
     GeneratedToken, GenerationFinalization, InferenceEngine, PromptProcessingChunkSizer,
     Qwen3_5ArtifactValidator, Qwen3_5TextEngine, Qwen3_5Tokenizer, TextInferenceRequest,
-    TextMlxEngineConstructors,
+    TextMlxEngineConstructors, TextModelTestControls,
 };
+
+use super::paging_ceiling::derive_paging_ceiling;
 
 pub(super) const RESIDENCY_LIFECYCLE_PROMPT_TOKEN_COUNT: usize = 256;
 
@@ -135,4 +137,103 @@ where
         .cancel_generation(request_id)
         .await
         .expect("the Romeo and Juliet request should finalize cleanly")
+}
+
+/// Loaded sparse engine under its artifact-derived paging ceiling, paired with
+/// the Romeo prompt tokens and machine ceiling for follow-up assertions.
+pub(super) struct PagingCeilingSession {
+    pub(super) qwen3_5_engine: Qwen3_5TextEngine,
+    pub(super) request_id: RequestId,
+    pub(super) prompt_token_ids: Vec<u32>,
+    pub(super) image_pad_token_id: u32,
+    pub(super) machine_mlx_memory_ceiling_bytes: u64,
+    pub(super) load_expert_memory_mode: Option<ExpertMemoryMode>,
+}
+
+/// Derives the artifact's paging ceiling, loads the engine under it, and
+/// asserts that startup did not seat complete experts.
+pub(super) async fn load_engine_under_paging_ceiling(
+    model_directory: std::path::PathBuf,
+    request_id: RequestId,
+    progress_log_prefix: &str,
+    require_machine_ceiling_above_paging: bool,
+) -> PagingCeilingSession {
+    let machine_mlx_memory_ceiling_bytes = u64::try_from(
+        crate::common::sample_machine_serving_acceptance_mlx_memory_limits()
+            .await
+            .active_memory_limit_bytes(),
+    )
+    .expect("the machine MLX ceiling should fit u64");
+    let derived_ceiling = derive_paging_ceiling(&model_directory);
+    let paging_ceiling_bytes = derived_ceiling.paging_ceiling_bytes;
+    let paging_ceiling_limit_bytes = derived_ceiling.paging_ceiling_limit_bytes();
+    if require_machine_ceiling_above_paging {
+        assert!(
+            paging_ceiling_bytes <= machine_mlx_memory_ceiling_bytes,
+            "this machine's MLX ceiling is below the artifact's expert payload, so the headroom-boundary journey cannot run"
+        );
+    }
+    eprintln!(
+        "[{progress_log_prefix}] status=progress phase=derived_ceiling core_bytes={} expert_bytes={} headroom_bytes={} paging_ceiling_bytes={paging_ceiling_bytes} machine_ceiling_bytes={machine_mlx_memory_ceiling_bytes}",
+        derived_ceiling.model_geometry.model_core_payload_bytes,
+        derived_ceiling.model_geometry.complete_expert_payload_bytes,
+        derived_ceiling.required_headroom_bytes,
+    );
+    let (
+        mut qwen3_5_engine,
+        prompt_token_ids,
+        image_pad_token_id,
+        _context_memory_reservation_bytes,
+    ) = construct_automatic_residency_engine(
+        model_directory,
+        paging_ceiling_limit_bytes,
+        paging_ceiling_limit_bytes,
+        request_id,
+        RESIDENCY_LIFECYCLE_PROMPT_TOKEN_COUNT,
+    );
+    eprintln!("[{progress_log_prefix}] status=progress phase=model_load");
+    let engine_load_result = qwen3_5_engine
+        .load()
+        .await
+        .expect("the sparse model should load under the artifact-derived paging ceiling");
+    assert_ne!(
+        qwen3_5_engine
+            .expert_memory_mode_for_tests()
+            .await
+            .expect("the loaded model should expose its expert mode"),
+        Some(ExpertMemoryMode::Resident),
+        "startup admission must not seat complete experts under the paging ceiling"
+    );
+    PagingCeilingSession {
+        qwen3_5_engine,
+        request_id,
+        prompt_token_ids,
+        image_pad_token_id,
+        machine_mlx_memory_ceiling_bytes,
+        load_expert_memory_mode: engine_load_result.expert_memory_mode(),
+    }
+}
+
+/// Serves the Romeo and Juliet prompt on a paging-ceiling session and verifies
+/// the finalized request still does not claim complete residency.
+pub(super) async fn assert_romeo_serves_without_complete_residency(
+    session: &mut PagingCeilingSession,
+    progress_log_prefix: &str,
+    failure_message: &str,
+) {
+    let prompt_token_ids = std::mem::take(&mut session.prompt_token_ids);
+    let generation_finalization = serve_romeo_and_juliet_request(
+        &mut session.qwen3_5_engine,
+        session.request_id,
+        prompt_token_ids,
+        session.image_pad_token_id,
+        progress_log_prefix,
+    )
+    .await;
+    assert_ne!(
+        generation_finalization.expert_memory_mode(),
+        Some(ExpertMemoryMode::Resident),
+        "{failure_message}"
+    );
+    eprintln!("[{progress_log_prefix}] status=success");
 }

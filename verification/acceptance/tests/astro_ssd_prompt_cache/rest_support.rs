@@ -1,4 +1,8 @@
-use std::{fs, net::SocketAddr, path::Path};
+use std::{
+    fs,
+    net::SocketAddr,
+    path::{Path, PathBuf},
+};
 
 use futures_util::StreamExt;
 use ipc_protocol::{
@@ -9,6 +13,7 @@ use serde_json::{Value, json};
 
 use crate::openai_rest;
 use crate::support::openai_client::{ChatCompletionStream, LocalOpenAiClient};
+use crate::support::serving_rest::{self, ServingRestServer};
 
 pub(crate) fn astro_ssd_prompt_cache_pressure_model_id() -> &'static str {
     crate::support::optiq_ornith_dflash2_model_id()
@@ -256,6 +261,58 @@ pub(crate) fn write_astro_ssd_prompt_cache_pressure_worker_config(
             .expect("the astro SSD prompt cache pressure REST configuration should serialize"),
     )
     .expect("the astro SSD prompt cache pressure REST configuration should write");
+}
+
+/// Writes the pressure worker config, prepares an exact-length Romeo and
+/// Juliet prompt, and launches the production REST server for it.
+pub(crate) async fn launch_astro_ssd_prompt_cache_romeo_rest_server(
+    model_directory: PathBuf,
+    configured_worker_home: &Path,
+    performance_log_directory: &Path,
+    prompt_token_count: usize,
+) -> (PreparedRomeoAndJulietPrompt, ServingRestServer) {
+    write_astro_ssd_prompt_cache_pressure_worker_config(
+        configured_worker_home,
+        &model_directory,
+        None,
+    );
+    let prepared_prompt = prepare_astro_ssd_prompt_cache_romeo_and_juliet_prompt(
+        &model_directory,
+        prompt_token_count,
+    );
+    let model_artifact_rest_server =
+        serving_rest::launch_serving_rest_server_for_model_with_memory_limit(
+            astro_ssd_prompt_cache_pressure_model_id(),
+            model_directory,
+            Some(configured_worker_home),
+            Some(performance_log_directory),
+            None,
+        )
+        .await;
+    (prepared_prompt, model_artifact_rest_server)
+}
+
+/// Queries `/v1/ssd-prompt-cache/stats` after a cold turn and returns
+/// `(stats_document, block_token_count, restorable_prefix_token_count)`.
+pub(crate) async fn fetch_cold_block_geometry(
+    server_address: SocketAddr,
+    cold_prompt_token_count: u64,
+) -> (Value, u64, u64) {
+    let cold_stats_document = get_json_endpoint(server_address, "/v1/ssd-prompt-cache/stats").await;
+    let block_token_count = required_u64(
+        &cold_stats_document,
+        "astro_ssd_prompt_cache_block_token_count",
+    );
+    assert!(
+        block_token_count > 0,
+        "the active model must expose its block geometry"
+    );
+    let expected_restored_token_count = cold_prompt_token_count.saturating_sub(1);
+    (
+        cold_stats_document,
+        block_token_count,
+        expected_restored_token_count,
+    )
 }
 
 fn prepared_chat_token_count(

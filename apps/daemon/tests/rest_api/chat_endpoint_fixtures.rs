@@ -14,7 +14,7 @@ use axum::{
     body::{Body, to_bytes},
     http::{Request, StatusCode, header},
 };
-use ipc_protocol::{ChatGenerationCommand, ChatModelCapabilities, StructuredGenerationConstraint};
+use ipc_protocol::{ChatGenerationCommand, StructuredGenerationConstraint};
 use tokio::sync::mpsc;
 use tower::ServiceExt;
 
@@ -36,16 +36,7 @@ impl ScriptedChatExecutor {
         Self {
             health_snapshot: WorkerHealthSnapshot::ready_with_model(
                 ready_model_id.to_owned(),
-                ChatModelCapabilities {
-                    supports_reasoning: true,
-                    supports_tool_calls: true,
-                    has_vision: true,
-                    max_input_tokens: 241_664,
-                    max_output_tokens: 20_480,
-                    context_window: 262_144,
-                    reasoning_efforts: Vec::new(),
-                    default_reasoning_effort: None,
-                },
+                crate::support::default_chat_model_capabilities(),
             ),
             stream_events,
             received_structured_constraint: Arc::new(Mutex::new(None)),

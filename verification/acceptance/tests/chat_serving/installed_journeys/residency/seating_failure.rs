@@ -6,10 +6,9 @@ use ipc_protocol::{ExpertMemoryMode, RequestId};
 use model_serving::{InferenceEngine, TextModelTestControls};
 use tokio::time::timeout;
 
-use super::paging_ceiling::derive_paging_ceiling;
 use super::support::{
-    RESIDENCY_LIFECYCLE_PROMPT_TOKEN_COUNT, construct_automatic_residency_engine,
-    initialize_automatic_residency_tracing, serve_romeo_and_juliet_request,
+    assert_romeo_serves_without_complete_residency, initialize_automatic_residency_tracing,
+    load_engine_under_paging_ceiling,
 };
 
 #[tokio::test]
@@ -18,76 +17,36 @@ async fn should_keep_serving_on_streaming_after_the_memory_ceiling_rises() {
     timeout(Duration::from_secs(120), async {
         initialize_automatic_residency_tracing();
         let _direct_mlx_guard = crate::common::direct_mlx_test_guard().await;
-        let mlx_memory_limits =
-            crate::common::sample_machine_serving_acceptance_mlx_memory_limits().await;
-        let machine_mlx_memory_ceiling_bytes =
-            u64::try_from(mlx_memory_limits.active_memory_limit_bytes())
-                .expect("the machine MLX ceiling should fit u64");
         let model_directory =
             crate::serving_acceptance::support::configured_resident_sparse_moe_model_directory();
-        let derived_ceiling = derive_paging_ceiling(&model_directory);
-        let paging_ceiling_bytes = derived_ceiling.paging_ceiling_bytes;
-        let paging_ceiling_limit_bytes = derived_ceiling.paging_ceiling_limit_bytes();
-        let required_headroom_bytes = derived_ceiling.required_headroom_bytes;
-        eprintln!(
-            "[seating-failure] status=progress phase=derived_ceiling expert_bytes={} headroom_bytes={required_headroom_bytes} paging_ceiling_bytes={paging_ceiling_bytes} machine_ceiling_bytes={machine_mlx_memory_ceiling_bytes}",
-            derived_ceiling.model_geometry.complete_expert_payload_bytes
-        );
-        let request_id = RequestId::new(1_008);
-        let (
-            mut qwen3_5_engine,
-            prompt_token_ids,
-            image_pad_token_id,
-            _context_memory_reservation_bytes,
-        ) = construct_automatic_residency_engine(
+        let mut session = load_engine_under_paging_ceiling(
             model_directory,
-            paging_ceiling_limit_bytes,
-            paging_ceiling_limit_bytes,
-            request_id,
-            RESIDENCY_LIFECYCLE_PROMPT_TOKEN_COUNT,
-        );
-
-        eprintln!("[seating-failure] status=progress phase=model_load");
-        qwen3_5_engine
-            .load()
-            .await
-            .expect("the sparse model should load under the paging ceiling");
-        assert_ne!(
-            qwen3_5_engine
-                .expert_memory_mode_for_tests()
-                .await
-                .expect("the loaded model should expose its expert mode"),
-            Some(ExpertMemoryMode::Resident),
-            "the paging ceiling must not seat complete experts"
-        );
+            RequestId::new(1_008),
+            "seating-failure",
+            false,
+        )
+        .await;
         eprintln!("[seating-failure] status=progress phase=raise_ceiling_without_engine_swap");
-        qwen3_5_engine
-            .update_mlx_memory_limit(machine_mlx_memory_ceiling_bytes)
+        session
+            .qwen3_5_engine
+            .update_mlx_memory_limit(session.machine_mlx_memory_ceiling_bytes)
             .await
             .expect("raising the ceiling should not replace the engine");
         assert_ne!(
-            qwen3_5_engine
+            session
+                .qwen3_5_engine
                 .expert_memory_mode_for_tests()
                 .await
                 .expect("the failed seating should retain a truthful mode"),
             Some(ExpertMemoryMode::Resident),
             "failed seating must not claim complete residency"
         );
-
-        let generation_finalization = serve_romeo_and_juliet_request(
-            &mut qwen3_5_engine,
-            request_id,
-            prompt_token_ids,
-            image_pad_token_id,
+        assert_romeo_serves_without_complete_residency(
+            &mut session,
             "seating-failure",
+            "Romeo must still run without claiming complete residency",
         )
         .await;
-        assert_ne!(
-            generation_finalization.expert_memory_mode(),
-            Some(ExpertMemoryMode::Resident),
-            "Romeo must still run without claiming complete residency"
-        );
-        eprintln!("[seating-failure] status=success");
     })
     .await
     .expect("the seating-failure journey must finish within 120 seconds");

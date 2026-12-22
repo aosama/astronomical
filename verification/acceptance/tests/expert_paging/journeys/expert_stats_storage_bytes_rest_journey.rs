@@ -12,13 +12,14 @@
 
 use std::path::Path;
 
-use futures_util::StreamExt;
 use serde_json::{Value, json};
 use serial_test::serial;
-use std::fs;
 use tokio::time::{Duration, timeout};
 
-use crate::support::openai_client::{ChatCompletionStream, LocalOpenAiClient};
+use super::thinking_budget_completion_stream::{
+    consume_completed_stream, start_streaming_chat_completion, write_ssd_paging_acceptance_config,
+};
+use crate::support::attribution_log::read_all_attribution_reports;
 use crate::support::serving_rest::{
     SSD_JOURNEY_TIMEOUT, get_json_endpoint, launch_real_model_rest_server,
     stop_real_model_rest_server,
@@ -58,7 +59,17 @@ async fn run_expert_stats_storage_bytes_journey() {
     let model_directory = crate::support::configured_installed_model_directory_by_id(model_id());
     let isolated_worker_home =
         tempfile::tempdir().expect("the expert-stats worker home should be created");
-    write_expert_stats_acceptance_config(isolated_worker_home.path(), &model_directory);
+    // Mirrors the neighbouring SSD-paging cell: attribution stays enabled so
+    // per-request source summaries exist to reconcile against, and paging
+    // streams experts under the constrained ceiling.
+    write_ssd_paging_acceptance_config(
+        isolated_worker_home.path(),
+        &model_directory,
+        23,
+        MAXIMUM_OUTPUT_TOKEN_COUNT,
+        "expert-stats",
+        true,
+    );
     let user_message = crate::support::exact_model_prompt::build_exact_model_prompt_content(
         &model_directory,
         ROMEO_AND_JULIET_SOURCE,
@@ -73,20 +84,17 @@ async fn run_expert_stats_storage_bytes_journey() {
     )
     .await;
     let server_address = real_model_rest_server.server_address;
-    let openai_client = LocalOpenAiClient::new(server_address, "local-acceptance-client");
     let completion_request = json!({
         "model": model_id(),
         "messages": [{"role": "user", "content": user_message}],
         "stream": true,
         "max_tokens": MAXIMUM_OUTPUT_TOKEN_COUNT,
     });
-    let streamed_completion: ChatCompletionStream = openai_client
-        .create_streaming_chat_completion(&completion_request)
-        .await
-        .expect("the public REST summary request should start");
-    let observed_output_characters = consume_stream_output_characters(streamed_completion).await;
+    let streamed_completion =
+        start_streaming_chat_completion(server_address, &completion_request).await;
+    let completed_stream = consume_completed_stream(streamed_completion).await;
     assert!(
-        observed_output_characters > 0,
+        !completed_stream.model_text.is_empty(),
         "the journey's request must produce output before its statistics are read"
     );
 
@@ -106,53 +114,6 @@ async fn run_expert_stats_storage_bytes_journey() {
         avoided_bytes(&stats_document) as f64 / 1_073_741_824.0,
         streamed_source_plan_bytes(isolated_worker_home.path()) as f64 / 1_073_741_824.0,
     );
-}
-
-/// Counts the streamed completion's output characters so the journey fails
-/// loudly if the request never produced evidence to account for.
-async fn consume_stream_output_characters(mut streamed_completion: ChatCompletionStream) -> usize {
-    let mut observed_output_characters = 0_usize;
-    while let Some(stream_item) = streamed_completion.next().await {
-        let stream_chunk = stream_item.expect("the public REST stream should remain healthy");
-        for choice in stream_chunk["choices"].as_array().into_iter().flatten() {
-            if let Some(content_fragment) = choice["delta"]["content"].as_str() {
-                observed_output_characters += content_fragment.len();
-            }
-        }
-    }
-    observed_output_characters
-}
-
-/// Mirrors the neighbouring SSD-paging cell: attribution stays enabled so the
-/// per-request source summaries exist to reconcile against, and paging
-/// streams experts under the constrained ceiling.
-fn write_expert_stats_acceptance_config(isolated_worker_home: &Path, model_directory: &Path) {
-    let configuration_directory = isolated_worker_home.join(".astronomical-dev");
-    fs::create_dir(&configuration_directory)
-        .expect("the expert-stats configuration directory should be created");
-    let configuration_document = json!({
-        "model_directories": [model_directory],
-        "maximum_mlx_memory_gb": 23,
-        "max_output_tokens": MAXIMUM_OUTPUT_TOKEN_COUNT,
-        "persistent_prompt_cache_enabled": false,
-        "performance_attribution_enabled": true,
-        "logging": {
-            "level": "debug",
-            "retained_files": 2,
-        },
-        "chunking": {
-            "prompt_processing_chunk_size_tokens": 2_048,
-            "fixed_ssd_streaming_prompt_processing_chunk_size_tokens": 2_048,
-            "prefill_graph_submission_layer_interval": 0,
-            "experimental_ssd_paging_generation_graph_submission_layer_interval": 1,
-        },
-    });
-    fs::write(
-        configuration_directory.join("config.json"),
-        serde_json::to_vec_pretty(&configuration_document)
-            .expect("the expert-stats configuration should serialize"),
-    )
-    .expect("the expert-stats configuration should be written");
 }
 
 /// Polls the observatory stats endpoint until the finalized generation's
@@ -183,7 +144,7 @@ fn avoided_bytes(stats_document: &Value) -> u64 {
 
 /// Sums every generation report's per-layer, per-phase source summaries.
 fn streamed_source_plan_bytes(attribution_home: &Path) -> u64 {
-    attribution_report_documents(attribution_home)
+    read_all_attribution_reports(attribution_home)
         .into_iter()
         .filter(|attribution_report| attribution_report["report_kind"] == "generation")
         .flat_map(|attribution_report| {
@@ -201,7 +162,7 @@ fn streamed_source_plan_bytes(attribution_home: &Path) -> u64 {
 /// seating) reach the session counters but never a generation summary, so the
 /// requested-vs-summaries equality must add them back.
 fn model_loading_streamed_payload_bytes(attribution_home: &Path) -> u64 {
-    attribution_report_documents(attribution_home)
+    read_all_attribution_reports(attribution_home)
         .into_iter()
         .filter(|attribution_report| attribution_report["report_kind"] != "generation")
         .flat_map(|attribution_report| {
@@ -215,18 +176,6 @@ fn model_loading_streamed_payload_bytes(attribution_home: &Path) -> u64 {
         })
         .filter_map(|counter_report| counter_report["amount"].as_u64())
         .sum()
-}
-
-fn attribution_report_documents(attribution_home: &Path) -> Vec<Value> {
-    let attribution_log_path = attribution_home
-        .join(".astronomical-dev")
-        .join("logs")
-        .join("performance-attribution.jsonl");
-    let attribution_log_text = std::fs::read_to_string(attribution_log_path).unwrap_or_default();
-    attribution_log_text
-        .lines()
-        .filter_map(|json_line| serde_json::from_str::<Value>(json_line).ok())
-        .collect()
 }
 
 /// Requested bytes are exactly what the streamed source plans asked storage

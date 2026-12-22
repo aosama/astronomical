@@ -3,66 +3,32 @@
 
 use std::sync::{Arc, RwLock};
 
-use ipc_protocol::{
-    MlxMemorySnapshotSource, RequestId, WorkerEvent, WorkerMlxMemorySnapshot,
-    WorkerModelCapabilities,
-};
-use tokio::sync::{Semaphore, mpsc};
+use ipc_protocol::{RequestId, WorkerEvent, WorkerMlxMemorySnapshot, WorkerModelCapabilities};
+use tokio::sync::mpsc;
 
 use crate::worker::event_handler::{
     handle_worker_event, outside_astro_ssd_prompt_cache_clear_wait_violation,
     outside_model_swap_wait_violation,
 };
-use crate::worker::loop_types::{ActiveGeneration, ActiveWorkerRequest};
+use crate::worker::loop_types::ActiveWorkerRequest;
+use crate::worker::loop_types_tests::{test_active_generation, test_decode_memory_snapshot};
 use crate::{
     CompletionAttributionLog, GenerationPerformanceLog, WorkerHealthSnapshot, WorkerHealthStatus,
 };
 
 fn standalone_sample(peak_memory_bytes: u64) -> WorkerMlxMemorySnapshot {
-    WorkerMlxMemorySnapshot {
-        source: MlxMemorySnapshotSource::DecodeSubmitted,
-        active_memory_bytes: peak_memory_bytes / 2,
-        mlx_buffer_cache_bytes: 0,
-        peak_memory_bytes,
-        expert_payload_bytes: 0,
-        model_core_payload_bytes: 0,
-        context_state_payload_bytes: 0,
-        memory_ceiling_utilization: None,
-        memory_ledger: None,
-    }
+    test_decode_memory_snapshot(peak_memory_bytes)
 }
 
 fn active_chat_request(
     stream_event_sender: mpsc::Sender<crate::ChatGenerationStreamEvent>,
     maximum_output_tokens: u16,
 ) -> ActiveWorkerRequest {
-    let active_generation_permit = Arc::new(Semaphore::new(1))
-        .try_acquire_owned()
-        .expect("the test semaphore permit should be acquirable");
-    ActiveWorkerRequest::Chat(ActiveGeneration {
-        _active_generation_permit: active_generation_permit,
-        generated_token_count: 0,
-        generation_started_at: None,
-        generation_preparation_started_at: None,
-        generation_preparation_elapsed_millis: None,
-        first_decode_forward_elapsed_millis: None,
-        time_to_first_output_millis: None,
-        final_resident_expert_count: None,
-        final_resident_expert_payload_bytes: None,
-        latest_generation_progress_token_count: 0,
-        max_output_tokens: maximum_output_tokens,
-        next_sequence_number: 0,
-        next_tool_call_index: 0,
-        completed_tool_calls: Vec::new(),
-        request_started_at: tokio::time::Instant::now(),
-        prefill_work: Default::default(),
-        maximum_mlx_peak_memory_bytes: None,
-        last_mlx_active_memory_bytes: None,
-        request_id: RequestId::new(1),
+    ActiveWorkerRequest::Chat(test_active_generation(
+        RequestId::new(1),
         stream_event_sender,
-        chat_work: crate::worker::loop_types::ChatWork::Generate,
-        drafting_statistics: None,
-    })
+        maximum_output_tokens,
+    ))
 }
 
 #[test]

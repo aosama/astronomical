@@ -6,7 +6,7 @@ use astronomical_daemon::{
 };
 use axum::{body::to_bytes, http::StatusCode};
 use config::DiscoveredModel;
-use ipc_protocol::{ChatGenerationCommand, ChatModelCapabilities, MAX_IPC_FRAME_BYTES};
+use ipc_protocol::{ChatGenerationCommand, MAX_IPC_FRAME_BYTES};
 use tokio::sync::mpsc;
 use tower::ServiceExt;
 
@@ -221,16 +221,7 @@ impl astronomical_daemon::WorkerRequestExecutor for IdleWorkerCapacityExecutor {
 fn ready_worker_health_snapshot() -> WorkerHealthSnapshot {
     WorkerHealthSnapshot::ready_with_model(
         READY_MODEL_ID.to_owned(),
-        ChatModelCapabilities {
-            supports_reasoning: true,
-            supports_tool_calls: true,
-            has_vision: true,
-            max_input_tokens: 241_664,
-            max_output_tokens: 20_480,
-            context_window: 262_144,
-            reasoning_efforts: Vec::new(),
-            default_reasoning_effort: None,
-        },
+        crate::support::default_chat_model_capabilities(),
     )
 }
 

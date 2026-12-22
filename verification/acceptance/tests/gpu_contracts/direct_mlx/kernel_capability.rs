@@ -10,21 +10,10 @@ use model_serving::{
     CustomKernelVerdict, KernelUnsupportedReason, PerformanceAttribution,
     SortedExpertWeightedSumProbe, WorkerKernelCapabilities, worker_process_kernel_capabilities,
 };
-use runtime_integration::{MlxMemoryLimits, MlxRuntime};
-
-use crate::common::{
-    DIRECT_MLX_TEST_ACTIVE_MEMORY_LIMIT_BYTES, DIRECT_MLX_TEST_MLX_BUFFER_CACHE_LIMIT_BYTES,
-};
+use runtime_integration::MlxRuntime;
 
 fn test_runtime() -> MlxRuntime {
-    MlxRuntime::initialize(
-        MlxMemoryLimits::new(
-            DIRECT_MLX_TEST_ACTIVE_MEMORY_LIMIT_BYTES,
-            DIRECT_MLX_TEST_MLX_BUFFER_CACHE_LIMIT_BYTES,
-        )
-        .expect("kernel-capability test memory limits should be valid"),
-    )
-    .expect("the direct MLX runtime should initialize")
+    crate::common::initialize_direct_mlx_test_runtime_without_guard()
 }
 
 #[tokio::test]

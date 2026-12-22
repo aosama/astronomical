@@ -3,62 +3,29 @@
 
 use std::sync::{Arc, RwLock};
 
-use ipc_protocol::{
-    ChatGenerationOutput, MlxMemorySnapshotSource, RequestId, WorkerEvent, WorkerMlxMemorySnapshot,
-};
-use tokio::sync::{Semaphore, mpsc};
+use ipc_protocol::{ChatGenerationOutput, RequestId, WorkerEvent, WorkerMlxMemorySnapshot};
+use tokio::sync::mpsc;
 
 use crate::WorkerHealthSnapshot;
 use crate::worker::generation::output::{
     handle_worker_drafting_report, handle_worker_generation_progress, handle_worker_output,
 };
 use crate::worker::loop_types::ActiveGeneration;
+use crate::worker::loop_types_tests::{test_active_generation, test_decode_memory_snapshot};
 
 fn decode_snapshot(peak_memory_bytes: u64) -> WorkerMlxMemorySnapshot {
-    WorkerMlxMemorySnapshot {
-        source: MlxMemorySnapshotSource::DecodeSubmitted,
-        active_memory_bytes: peak_memory_bytes / 2,
-        mlx_buffer_cache_bytes: 0,
-        peak_memory_bytes,
-        expert_payload_bytes: 0,
-        model_core_payload_bytes: 0,
-        context_state_payload_bytes: 0,
-        memory_ceiling_utilization: None,
-        memory_ledger: None,
-    }
+    test_decode_memory_snapshot(peak_memory_bytes)
 }
 
 fn active_generation_with_token_budget(
     stream_event_sender: mpsc::Sender<crate::ChatGenerationStreamEvent>,
     maximum_output_tokens: u16,
 ) -> ActiveGeneration {
-    let active_generation_permit = Arc::new(Semaphore::new(1))
-        .try_acquire_owned()
-        .expect("the test semaphore permit should be acquirable");
-    ActiveGeneration {
-        _active_generation_permit: active_generation_permit,
-        generated_token_count: 0,
-        generation_started_at: None,
-        generation_preparation_started_at: None,
-        generation_preparation_elapsed_millis: None,
-        first_decode_forward_elapsed_millis: None,
-        time_to_first_output_millis: None,
-        final_resident_expert_count: None,
-        final_resident_expert_payload_bytes: None,
-        latest_generation_progress_token_count: 0,
-        max_output_tokens: maximum_output_tokens,
-        next_sequence_number: 0,
-        next_tool_call_index: 0,
-        completed_tool_calls: Vec::new(),
-        request_started_at: tokio::time::Instant::now(),
-        prefill_work: Default::default(),
-        maximum_mlx_peak_memory_bytes: None,
-        last_mlx_active_memory_bytes: None,
-        request_id: RequestId::new(1),
+    test_active_generation(
+        RequestId::new(1),
         stream_event_sender,
-        chat_work: crate::worker::loop_types::ChatWork::Generate,
-        drafting_statistics: None,
-    }
+        maximum_output_tokens,
+    )
 }
 
 fn health_snapshot() -> Arc<RwLock<WorkerHealthSnapshot>> {

@@ -1,5 +1,5 @@
 use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde_json::Value;
 use tokio::time::timeout;
@@ -7,14 +7,12 @@ use tokio::time::timeout;
 use super::rest_support::{
     MAXIMUM_OUTPUT_TOKEN_COUNT, PreparedRomeoAndJulietPrompt, StreamedAssistantResponse,
     THINKING_BUDGET_TOKEN_COUNT, assistant_message, astro_ssd_prompt_cache_pressure_model_id,
-    get_json_endpoint, prepare_astro_ssd_prompt_cache_romeo_and_juliet_prompt,
+    fetch_cold_block_geometry, get_json_endpoint, launch_astro_ssd_prompt_cache_romeo_rest_server,
     read_performance_records, required_u64, send_streaming_chat_request, user_message,
-    write_astro_ssd_prompt_cache_pressure_worker_config,
 };
 use crate::openai_rest;
 use crate::openai_rest::E2E_TIMEOUT;
 use crate::support::openai_client::LocalOpenAiClient;
-use crate::support::serving_rest::{self, ServingRestServer};
 
 const ASTRO_SSD_PROMPT_CACHE_PROMPT_TOKEN_COUNT: usize = 8_192;
 
@@ -35,12 +33,14 @@ async fn run_append_only_rest_journey() {
         .expect("the append-only REST journey should create an isolated worker home");
     let performance_log_directory = tempfile::tempdir()
         .expect("the append-only REST journey should create a performance log directory");
-    let (prepared_prompt, model_artifact_rest_server) = launch_append_only_rest_server(
-        model_directory,
-        configured_worker_home.path(),
-        performance_log_directory.path(),
-    )
-    .await;
+    let (prepared_prompt, model_artifact_rest_server) =
+        launch_astro_ssd_prompt_cache_romeo_rest_server(
+            model_directory,
+            configured_worker_home.path(),
+            performance_log_directory.path(),
+            ASTRO_SSD_PROMPT_CACHE_PROMPT_TOKEN_COUNT,
+        )
+        .await;
     let server_address = model_artifact_rest_server.server_address;
     let openai_client = LocalOpenAiClient::new(server_address, "local-acceptance-client");
 
@@ -94,32 +94,6 @@ struct ColdTurnOutcome {
     expected_published_block_count: u64,
 }
 
-async fn launch_append_only_rest_server(
-    model_directory: PathBuf,
-    configured_worker_home: &Path,
-    performance_log_directory: &Path,
-) -> (PreparedRomeoAndJulietPrompt, ServingRestServer) {
-    write_astro_ssd_prompt_cache_pressure_worker_config(
-        configured_worker_home,
-        &model_directory,
-        None,
-    );
-    let prepared_prompt = prepare_astro_ssd_prompt_cache_romeo_and_juliet_prompt(
-        &model_directory,
-        ASTRO_SSD_PROMPT_CACHE_PROMPT_TOKEN_COUNT,
-    );
-    let model_artifact_rest_server =
-        serving_rest::launch_serving_rest_server_for_model_with_memory_limit(
-            astro_ssd_prompt_cache_pressure_model_id(),
-            model_directory,
-            Some(configured_worker_home),
-            Some(performance_log_directory),
-            None,
-        )
-        .await;
-    (prepared_prompt, model_artifact_rest_server)
-}
-
 async fn run_cold_turn(
     openai_client: &LocalOpenAiClient,
     prepared_prompt: &PreparedRomeoAndJulietPrompt,
@@ -144,18 +118,8 @@ async fn run_cold_turn(
         !cold_response.assistant_content.is_empty(),
         "the cold turn must return real assistant content for the appended conversation"
     );
-    let cold_astro_ssd_prompt_cache_stats =
-        get_json_endpoint(server_address, "/v1/ssd-prompt-cache/stats").await;
-    let block_token_count = required_u64(
-        &cold_astro_ssd_prompt_cache_stats,
-        "astro_ssd_prompt_cache_block_token_count",
-    );
-    assert!(
-        block_token_count > 0,
-        "the active model must expose its block geometry"
-    );
-    let expected_restored_token_count =
-        restorable_prefix_token_count(cold_response.prompt_token_count);
+    let (cold_astro_ssd_prompt_cache_stats, block_token_count, expected_restored_token_count) =
+        fetch_cold_block_geometry(server_address, cold_response.prompt_token_count).await;
     let expected_complete_block_count = expected_restored_token_count / block_token_count;
     let expected_published_block_count =
         published_sequence_block_count(expected_restored_token_count, block_token_count);
@@ -175,10 +139,6 @@ async fn run_cold_turn(
         expected_complete_block_count,
         expected_published_block_count,
     }
-}
-
-fn restorable_prefix_token_count(prompt_token_count: u64) -> u64 {
-    prompt_token_count.saturating_sub(1)
 }
 
 /// Sequence files the cold prompt stores: one per complete block, plus the

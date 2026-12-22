@@ -24,16 +24,14 @@
 //! 4. The snapshot source during prompt processing is `"prefill"`.
 //! 5. Peak memory stays within the 32 GB ceiling plus a 1% tolerance.
 
-use std::path::Path;
-
-use serde_json::{Value, json};
+use serde_json::Value;
 use serial_test::serial;
 use tokio::time::{Duration, Instant, sleep, timeout};
 
 use super::thinking_budget_completion_stream::{
-    consume_completed_stream, thinking_budget_completion_request, write_worker_configuration,
+    consume_completed_stream, is_finalized_idle_status, start_streaming_chat_completion,
+    thinking_budget_completion_request, write_ssd_paging_acceptance_config,
 };
-use crate::support::openai_client::{ChatCompletionStream, LocalOpenAiClient};
 use crate::support::serving_rest::{
     SSD_JOURNEY_TIMEOUT, get_json_endpoint, launch_real_model_rest_server,
     stop_real_model_rest_server,
@@ -68,7 +66,14 @@ async fn run_mlx_memory_progress_rest_journey() {
     let model_directory = crate::support::configured_installed_model_directory_by_id(model_id());
     let isolated_worker_home =
         tempfile::tempdir().expect("the MLX memory progress worker home should be created");
-    write_acceptance_config(isolated_worker_home.path(), &model_directory);
+    write_ssd_paging_acceptance_config(
+        isolated_worker_home.path(),
+        &model_directory,
+        MAXIMUM_MLX_MEMORY_GB,
+        MAXIMUM_OUTPUT_TOKEN_COUNT,
+        "MLX memory progress",
+        false,
+    );
     let repeated_source = ROMEO_AND_JULIET_SOURCE.repeat(2);
     let user_message = crate::support::exact_model_prompt::build_exact_model_prompt_content(
         &model_directory,
@@ -84,17 +89,14 @@ async fn run_mlx_memory_progress_rest_journey() {
     )
     .await;
     let server_address = real_model_rest_server.server_address;
-    let openai_client = LocalOpenAiClient::new(server_address, "local-acceptance-client");
     let completion_request = thinking_budget_completion_request(
         model_id(),
         &user_message,
         MAXIMUM_OUTPUT_TOKEN_COUNT,
         THINKING_BUDGET_TOKEN_COUNT,
     );
-    let streamed_completion: ChatCompletionStream = openai_client
-        .create_streaming_chat_completion(&completion_request)
-        .await
-        .expect("the public REST summary request should start");
+    let streamed_completion =
+        start_streaming_chat_completion(server_address, &completion_request).await;
     let (completed_stream, memory_progress_evidence) = tokio::join!(
         consume_completed_stream(streamed_completion),
         observe_mlx_memory_progress(server_address),
@@ -259,11 +261,7 @@ async fn observe_mlx_memory_progress(
                 peak_active_memory_bytes = Some(active_memory_bytes);
             }
         }
-        let snapshot_source = status_document["mlx_memory_snapshot"]["source"].as_str();
-        if observed_active_request
-            && activity == "idle"
-            && matches!(snapshot_source, Some("finalized" | "idle_poll"))
-        {
+        if observed_active_request && is_finalized_idle_status(&status_document) {
             // Capture the final idle snapshot for peak memory comparison.
             let final_active = status_document["mlx_memory_snapshot"]["active_memory_bytes"]
                 .as_u64()
@@ -320,27 +318,5 @@ fn log_status_progress(status_document: &Value) {
          processed_tokens={processed_tokens} total_tokens={total_tokens} \
          snapshot_source={snapshot_source} active_memory_bytes={active_memory_bytes} \
          expert_payload_bytes={expert_payload_bytes}"
-    );
-}
-
-fn write_acceptance_config(isolated_worker_home: &Path, model_directory: &Path) {
-    let configuration_document = json!({
-        "model_directories": [model_directory],
-        "maximum_mlx_memory_gb": MAXIMUM_MLX_MEMORY_GB,
-        "max_output_tokens": MAXIMUM_OUTPUT_TOKEN_COUNT,
-        "persistent_prompt_cache_enabled": false,
-        "performance_attribution_enabled": true,
-        "logging": {
-            "level": "debug",
-            "retained_files": 2,
-        },
-        "chunking": {
-            "prompt_processing_chunk_size_tokens": 2_048,
-        },
-    });
-    write_worker_configuration(
-        isolated_worker_home,
-        "MLX memory progress",
-        &configuration_document,
     );
 }

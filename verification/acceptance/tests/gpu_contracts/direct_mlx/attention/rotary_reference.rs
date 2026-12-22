@@ -1,11 +1,8 @@
 use model_serving::{
     compute_default_rope_frequency_denominators, compute_yarn_rope_frequency_denominators,
 };
-use runtime_integration::{MlxMemoryLimits, MlxRuntime};
+use runtime_integration::MlxRuntime;
 
-use crate::common::{
-    DIRECT_MLX_TEST_ACTIVE_MEMORY_LIMIT_BYTES, DIRECT_MLX_TEST_MLX_BUFFER_CACHE_LIMIT_BYTES,
-};
 use mlx_bridge::{MlxArray, MlxDtype};
 
 #[derive(Clone, Copy)]
@@ -331,12 +328,5 @@ fn assert_values_close(row_name: &str, actual: &[f32], expected: &[f32], toleran
 }
 
 pub(crate) fn test_runtime() -> MlxRuntime {
-    MlxRuntime::initialize(
-        MlxMemoryLimits::new(
-            DIRECT_MLX_TEST_ACTIVE_MEMORY_LIMIT_BYTES,
-            DIRECT_MLX_TEST_MLX_BUFFER_CACHE_LIMIT_BYTES,
-        )
-        .expect("rotary-reference test memory limits should be valid"),
-    )
-    .expect("the direct MLX runtime should initialize")
+    crate::common::initialize_direct_mlx_test_runtime_without_guard()
 }

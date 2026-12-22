@@ -17,11 +17,13 @@
 use std::path::Path;
 use std::time::Instant;
 
-use decision_contract::{HeadInputRequest, OrderedJsonValue};
+use decision_contract::OrderedJsonValue;
 use model_serving::{DecisionEngine, LayaDecisionEngine};
 use test_harness::test_run::TestRunContext;
 
-use super::decision_latency_requests::questions_of_count;
+use super::decision_latency_requests::{
+    measure_question_count_latencies, timed_request_milliseconds,
+};
 
 #[path = "../../support/romeo_and_juliet.rs"]
 #[allow(dead_code)]
@@ -46,36 +48,31 @@ fn measure_checkpoint(checkpoint_name: &str, checkpoint_directory: &Path) {
     .expect("the Laya artifact should validate");
     let load_result = decision_engine.load().expect("the checkpoint should load");
     let state = OrderedJsonValue::Text(romeo_and_juliet::excerpt(STATE_WORD_COUNT));
-    decision_engine
-        .decide(&state, &questions_of_count(1), HeadInputRequest::Omit)
-        .expect("the warmup request should be answered");
+    timed_request_milliseconds(&mut decision_engine, &state, 1);
     eprintln!(
         "[laya-latency] checkpoint={checkpoint_name} tokens_per_question={} load_and_warmup_milliseconds={}",
         load_result.maximum_tokens_per_question,
         load_started_at.elapsed().as_millis()
     );
-    for question_count in QUESTION_COUNTS {
-        let questions = questions_of_count(question_count);
-        let mut request_milliseconds = Vec::with_capacity(TIMED_REQUESTS_PER_QUESTION_COUNT);
-        let mut input_token_count = 0;
-        for _timed_request in 0..TIMED_REQUESTS_PER_QUESTION_COUNT {
-            let request_started_at = Instant::now();
-            let decision_output = decision_engine
-                .decide(&state, &questions, HeadInputRequest::Omit)
-                .expect("the timed request should be answered");
-            request_milliseconds.push(request_started_at.elapsed().as_secs_f64() * 1_000.0);
-            assert_eq!(decision_output.question_outcomes.len(), question_count);
-            input_token_count = decision_output.input_token_count;
-        }
-        request_milliseconds.sort_by(f64::total_cmp);
-        let median_milliseconds = request_milliseconds[TIMED_REQUESTS_PER_QUESTION_COUNT / 2];
-        eprintln!(
-            "[laya-latency] checkpoint={checkpoint_name} questions={question_count} input_tokens={input_token_count} median_milliseconds={median_milliseconds:.1} fastest_milliseconds={:.1} slowest_milliseconds={:.1} milliseconds_per_question={:.1}",
-            request_milliseconds[0],
-            request_milliseconds[TIMED_REQUESTS_PER_QUESTION_COUNT - 1],
-            median_milliseconds / question_count as f64,
-        );
-    }
+    measure_question_count_latencies(
+        &mut decision_engine,
+        &state,
+        &QUESTION_COUNTS,
+        TIMED_REQUESTS_PER_QUESTION_COUNT,
+        "laya-latency",
+        None,
+        |_decision_engine, summary| {
+            eprintln!(
+                "[laya-latency] checkpoint={checkpoint_name} questions={} input_tokens={} median_milliseconds={:.1} fastest_milliseconds={:.1} slowest_milliseconds={:.1} milliseconds_per_question={:.1}",
+                summary.question_count,
+                summary.input_token_count,
+                summary.median_milliseconds,
+                summary.fastest_milliseconds,
+                summary.slowest_milliseconds,
+                summary.median_milliseconds / summary.question_count as f64,
+            );
+        },
+    );
 }
 
 #[ignore = "requires the MLX Laya repository model_directory in the explicit test-run configuration"]

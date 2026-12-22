@@ -79,11 +79,7 @@ fn should_match_dense_matmul_across_production_prefill_tile_boundaries() {
     }
 }
 
-struct QuantizedWeights {
-    packed_words: MlxArray,
-    scales: MlxArray,
-    biases: MlxArray,
-}
+use crate::common::runtime_test_support::QuantizedWeights;
 
 fn build_quantized_weights(
     runtime: &MlxRuntime,
@@ -91,48 +87,21 @@ fn build_quantized_weights(
     input_columns: usize,
 ) -> QuantizedWeights {
     let words_per_row = input_columns * BITS as usize / 32;
-    let weight_words = deterministic_weight_words(output_rows * words_per_row);
-    let packed_words = runtime
-        .array_from_u32(&weight_words, &[output_rows as i32, words_per_row as i32])
-        .expect("the packed quantized weights should be valid");
-
     let groups_per_row = input_columns / GROUP_SIZE as usize;
-    let scale_values = vec![0.01f32; output_rows * groups_per_row];
-    let float32_scales = runtime
-        .array_from_f32(&scale_values, &[output_rows as i32, groups_per_row as i32])
-        .expect("the affine scales should be valid");
-    let scales = runtime
-        .astype(&float32_scales, MlxDtype::Float16)
-        .expect("the scales should cast to float16");
-    let biases = runtime
-        .astype(&float32_scales, MlxDtype::Float16)
-        .expect("the affine biases should cast to float16");
-
-    runtime
-        .evaluate_arrays(&[&packed_words, &scales, &biases])
-        .expect("the quantized weights should materialize");
-    QuantizedWeights {
-        packed_words,
-        scales,
-        biases,
-    }
+    runtime_test_support::build_synthetic_quantized_weights(
+        runtime,
+        &[output_rows as i32, words_per_row as i32],
+        &[output_rows as i32, groups_per_row as i32],
+        0x9E37_79B9_7F4A_7C15,
+    )
 }
 
 fn build_activations(runtime: &MlxRuntime, token_count: usize, input_columns: usize) -> MlxArray {
-    let activation_values = deterministic_activation_values(token_count * input_columns);
-    let float32_activations = runtime
-        .array_from_f32(
-            &activation_values,
-            &[token_count as i32, input_columns as i32],
-        )
-        .expect("the activation matrix should be valid");
-    let activations = runtime
-        .astype(&float32_activations, MlxDtype::Float16)
-        .expect("the activations should cast to float16");
-    runtime
-        .evaluate_arrays(&[&activations])
-        .expect("the activations should materialize");
-    activations
+    runtime_test_support::build_deterministic_activations(
+        runtime,
+        &[token_count as i32, input_columns as i32],
+        MlxDtype::Float16,
+    )
 }
 
 fn build_quantized_product(
@@ -160,29 +129,4 @@ fn materialize_output(runtime: &MlxRuntime, output: &MlxArray) -> Vec<f32> {
     float32_output
         .to_vec_f32()
         .expect("the output should read back as float32")
-}
-
-fn deterministic_activation_values(element_count: usize) -> Vec<f32> {
-    let mut generator_state = 0x2545_F491_4F6C_DD1Du64;
-    (0..element_count)
-        .map(|_| {
-            generator_state = generator_state
-                .wrapping_mul(6_364_136_223_846_793_005)
-                .wrapping_add(1_442_695_040_888_963_407);
-            let unit_interval = ((generator_state >> 33) as f32) / ((1u32 << 31) as f32);
-            unit_interval * 2.0 - 1.0
-        })
-        .collect()
-}
-
-fn deterministic_weight_words(word_count: usize) -> Vec<u32> {
-    let mut generator_state = 0x9E37_79B9_7F4A_7C15u64;
-    (0..word_count)
-        .map(|_| {
-            generator_state = generator_state
-                .wrapping_mul(6_364_136_223_846_793_005)
-                .wrapping_add(1_442_695_040_888_963_407);
-            (generator_state >> 32) as u32
-        })
-        .collect()
 }

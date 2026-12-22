@@ -5,12 +5,9 @@ use model_serving::{
     Qwen3_5MoEAstroExpertCachePlusStreamedPageRoute,
     qwen3_5_moe_combine_partial_route_outputs_for_tests, qwen3_5_moe_unsorted_expert_weighted_sum,
 };
-use runtime_integration::{MlxMemoryLimits, MlxRuntime};
+use runtime_integration::MlxRuntime;
 use tokio::time::timeout;
 
-use crate::common::{
-    DIRECT_MLX_TEST_ACTIVE_MEMORY_LIMIT_BYTES, DIRECT_MLX_TEST_MLX_BUFFER_CACHE_LIMIT_BYTES,
-};
 use mlx_bridge::MlxArray;
 
 const ASTRO_EXPERT_CACHE_PLUS_STREAMED_PAGE_ROUTE_TEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -277,14 +274,7 @@ fn weighted_output_from_one_global_gather(
 }
 
 fn direct_mlx_runtime() -> MlxRuntime {
-    MlxRuntime::initialize(
-        MlxMemoryLimits::new(
-            DIRECT_MLX_TEST_ACTIVE_MEMORY_LIMIT_BYTES,
-            DIRECT_MLX_TEST_MLX_BUFFER_CACHE_LIMIT_BYTES,
-        )
-        .expect("the astro-expert-cache-plus-streamed route memory limits should be valid"),
-    )
-    .expect("the direct MLX runtime should initialize for an astro expert cache plus streamed route contract")
+    crate::common::initialize_direct_mlx_test_runtime_without_guard()
 }
 
 fn page_manifest(

@@ -2,11 +2,8 @@ use model_serving::{
     FullAttentionKeyValueState, PerformanceAttribution, PerformanceOperation,
     RotatingKeyValueState, rotating_prefill_transient_token_count,
 };
-use runtime_integration::{MlxMemoryLimits, MlxRuntime};
+use runtime_integration::MlxRuntime;
 
-use crate::common::{
-    DIRECT_MLX_TEST_ACTIVE_MEMORY_LIMIT_BYTES, DIRECT_MLX_TEST_MLX_BUFFER_CACHE_LIMIT_BYTES,
-};
 use mlx_bridge::{MlxArray, MlxDtype};
 
 #[tokio::test]
@@ -225,12 +222,5 @@ fn token_values(tokens: &MlxArray) -> Vec<f32> {
 }
 
 fn test_runtime() -> MlxRuntime {
-    MlxRuntime::initialize(
-        MlxMemoryLimits::new(
-            DIRECT_MLX_TEST_ACTIVE_MEMORY_LIMIT_BYTES,
-            DIRECT_MLX_TEST_MLX_BUFFER_CACHE_LIMIT_BYTES,
-        )
-        .expect("test memory limits"),
-    )
-    .expect("direct MLX runtime")
+    crate::common::initialize_direct_mlx_test_runtime_without_guard()
 }

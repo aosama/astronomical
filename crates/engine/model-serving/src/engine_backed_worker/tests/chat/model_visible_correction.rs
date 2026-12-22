@@ -1,10 +1,11 @@
-use super::chat_request_exchange::send_chat_request;
-use super::ipc_worker_transport::open_ipc_worker_transport;
+use super::chat_request_exchange::{
+    expect_output_token_count, plain_token_id, send_chat_request, spawn_ready_chat_worker,
+};
 use super::scripted_chat_test_doubles::CorrectionRequestingProcessor;
-use super::support::{ScriptedInferenceRequest, close_worker_transport, next_event, ready_event};
+use super::support::{ScriptedInferenceRequest, close_worker_transport, next_event};
 use crate::{
-    EngineBackedWorker, EngineGenerationStart, EngineLoadResult, GeneratedToken,
-    GenerationFinalization, InferenceEngine, InferenceEngineError,
+    EngineGenerationStart, EngineLoadResult, GeneratedToken, GenerationFinalization,
+    InferenceEngine, InferenceEngineError,
 };
 use ipc_protocol::{ChatGenerationCompletionReason, RequestId, WorkerEvent};
 use std::sync::{Arc, Mutex};
@@ -12,24 +13,14 @@ use std::sync::{Arc, Mutex};
 #[tokio::test]
 async fn should_inject_model_visible_correction_tokens_and_continue_generation() {
     let injected_model_feedback_token_batches = Arc::new(Mutex::new(Vec::new()));
-    let engine_worker = EngineBackedWorker::new(
+    let (mut daemon_reader, mut daemon_writer, worker_task) = spawn_ready_chat_worker!(
         CorrectionRequestingProcessor,
         CorrectionAwareChatEngine::new(Arc::clone(&injected_model_feedback_token_batches)),
-    );
-    let (mut daemon_reader, mut daemon_writer, worker_reader_transport, worker_writer_transport) =
-        open_ipc_worker_transport();
-    let worker_task =
-        tokio::spawn(engine_worker.run(worker_reader_transport, worker_writer_transport));
+    )
+    .await;
 
-    assert_eq!(next_event(&mut daemon_reader).await, ready_event());
     send_chat_request(&mut daemon_writer, 751, 13).await;
-    assert!(matches!(
-        next_event(&mut daemon_reader).await,
-        WorkerEvent::Output {
-            generated_token_count: 1,
-            ..
-        }
-    ));
+    expect_output_token_count(&mut daemon_reader, 1).await;
     assert_eq!(
         injected_model_feedback_token_batches
             .lock()
@@ -37,13 +28,7 @@ async fn should_inject_model_visible_correction_tokens_and_continue_generation()
             .as_slice(),
         &[vec![81, 82, 83]],
     );
-    assert!(matches!(
-        next_event(&mut daemon_reader).await,
-        WorkerEvent::Output {
-            generated_token_count: 2,
-            ..
-        }
-    ));
+    expect_output_token_count(&mut daemon_reader, 2).await;
     assert!(matches!(
         next_event(&mut daemon_reader).await,
         WorkerEvent::Completed {
@@ -87,14 +72,7 @@ impl InferenceEngine for CorrectionAwareChatEngine {
         &mut self,
         _request_id: RequestId,
     ) -> Result<GeneratedToken, InferenceEngineError> {
-        let generated_token = GeneratedToken::TokenId {
-            token_id: self.next_token_id,
-            is_reasoning_token: false,
-            expert_memory_mode: None,
-            mlx_memory_telemetry: None,
-            first_decode_forward_elapsed_millis: None,
-            generation_finalization: None,
-        };
+        let generated_token = plain_token_id(self.next_token_id);
         self.next_token_id += 1;
         Ok(generated_token)
     }

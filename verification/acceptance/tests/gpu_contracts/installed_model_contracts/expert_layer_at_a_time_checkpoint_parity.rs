@@ -14,15 +14,14 @@
 
 use std::time::Duration;
 
-use model_serving::{
-    MemoryPhase, PerformanceAttribution, Qwen3_5ArtifactValidator, Qwen3_5TextModel,
-};
-use runtime_integration::{MlxMemoryLimits, MlxRuntime};
+use model_serving::{MemoryPhase, PerformanceAttribution, Qwen3_5TextModel};
 use serial_test::serial;
 use tokio::time::timeout;
 
-#[path = "../../support/romeo_and_juliet.rs"]
-mod romeo_and_juliet;
+use super::checkpoint_parity_support::{
+    PublishedBoundaries, assert_two_block_boundaries, encode_two_span_shakespeare_prompt,
+    load_materialized_qwen3_5_text_model, published_boundary_bit_patterns as bit_patterns,
+};
 
 /// The engine's SSD-streaming chunk and an `astro_ssd_prompt_cache` block that puts one
 /// boundary inside a span and one at a span's end.
@@ -56,25 +55,17 @@ async fn should_publish_the_chunk_path_astro_ssd_prompt_cache_state_reading_expe
 async fn assert_checkpoint_parity() {
     let _direct_mlx_guard = crate::common::direct_mlx_test_guard().await;
     let model_directory = crate::common::configured_small_sparse_moe_streaming_model_directory();
-    let prompt_token_ids = two_span_prompt_token_ids(&model_directory);
-    let validated_artifact = Qwen3_5ArtifactValidator::new()
-        .validate(&model_directory, 64)
-        .expect("the small sparse artifact should validate");
-    let qwen3_5_config = validated_artifact.config().clone();
-    let streaming_model = Qwen3_5TextModel::load(
-        MlxRuntime::initialize(
-            MlxMemoryLimits::new(MLX_MEMORY_LIMIT_BYTES, MLX_MEMORY_LIMIT_BYTES)
-                .expect("the acceptance limit should be a valid MLX limit"),
-        )
-        .expect("the runtime should initialize"),
-        validated_artifact,
+    let prompt_token_ids = encode_two_span_shakespeare_prompt(
         &model_directory,
-        crate::common::standard_qwen3_5_model_chunking_configuration(),
-    )
-    .expect("the small sparse model should load on the engine");
-    streaming_model
-        .materialize_target_weights()
-        .expect("the model's kept weights should materialize");
+        PROMPT_WORD_COUNT,
+        BLOCK_TOKEN_COUNT,
+        "small sparse",
+    );
+    let (streaming_model, qwen3_5_config) = load_materialized_qwen3_5_text_model(
+        &model_directory,
+        MLX_MEMORY_LIMIT_BYTES,
+        "small sparse",
+    );
     let streamed_boundaries = assert_parity_with_every_layer_streamed(
         &streaming_model,
         &qwen3_5_config,
@@ -223,8 +214,6 @@ fn assert_parity_after_a_span_is_run_again(
     eprintln!("[expert-layer-at-a-time-parity] progress=span-redo layers_failed=2 redone_spans=2");
 }
 
-type PublishedBoundaries = Vec<(usize, std::collections::BTreeMap<String, Vec<f32>>)>;
-
 /// Nothing kept: a model loaded directly has no residency plan, so its
 /// `astro_expert_cache` admits nothing and every layer streams. Returns the chunk path's
 /// boundaries for the second half to compare against.
@@ -253,15 +242,7 @@ fn assert_parity_with_every_layer_streamed(
         )
         .expect("the layer-at-a-time prefill should run");
     let layer_at_a_time_expert_reads = layer_at_a_time_reads.since(streaming_model);
-    let boundary_positions: Vec<usize> = chunk_path_boundaries
-        .iter()
-        .map(|(boundary_token, _)| *boundary_token)
-        .collect();
-    assert_eq!(
-        boundary_positions,
-        vec![BLOCK_TOKEN_COUNT, 2 * BLOCK_TOKEN_COUNT],
-        "the chunk path should publish both boundaries"
-    );
+    let boundary_positions = assert_two_block_boundaries(&chunk_path_boundaries, BLOCK_TOKEN_COUNT);
     assert!(
         bit_patterns(&layer_at_a_time_boundaries) == bit_patterns(&chunk_path_boundaries),
         "with every layer streamed the layer-at-a-time prefill must publish the chunk path's boundaries bit for bit"
@@ -364,42 +345,4 @@ impl ExpertReadCount {
             .disk_page_load_count
             .saturating_sub(self.experts_read_before)
     }
-}
-
-fn two_span_prompt_token_ids(model_directory: &std::path::Path) -> Vec<u32> {
-    let tokenizer = tokenizers::Tokenizer::from_file(model_directory.join("tokenizer.json"))
-        .expect("the small sparse model's tokenizer should load");
-    let prompt_token_ids = tokenizer
-        .encode(romeo_and_juliet::summary_prompt(PROMPT_WORD_COUNT), false)
-        .expect("the Shakespeare prompt should encode")
-        .get_ids()
-        .to_vec();
-    assert!(
-        (2 * BLOCK_TOKEN_COUNT..3 * BLOCK_TOKEN_COUNT).contains(&prompt_token_ids.len()),
-        "the prompt must cross exactly two block boundaries; it has {} tokens",
-        prompt_token_ids.len()
-    );
-    prompt_token_ids
-}
-
-/// Every snapshot value's bit pattern, so equality means bit for bit: an
-/// equal NaN compares equal, and 0.0 differs from -0.0.
-fn bit_patterns(
-    published_boundaries: &PublishedBoundaries,
-) -> Vec<(usize, Vec<(String, Vec<u32>)>)> {
-    published_boundaries
-        .iter()
-        .map(|(boundary_token, snapshot_tensors)| {
-            let tensor_bits = snapshot_tensors
-                .iter()
-                .map(|(tensor_name, values)| {
-                    (
-                        tensor_name.clone(),
-                        values.iter().map(|value| value.to_bits()).collect(),
-                    )
-                })
-                .collect();
-            (*boundary_token, tensor_bits)
-        })
-        .collect()
 }

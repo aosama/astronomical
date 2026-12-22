@@ -4,14 +4,11 @@ use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
 
 use astronomical_daemon::{
     ChatGenerationExecutor, ChatGenerationStreamEvent, GenerationPerformanceLog,
-    RuntimeModelGenerationDefaults, RuntimeModelPolicy, WorkerHandle, WorkerHealthSnapshot,
-    WorkerHealthStatus,
+    RuntimeModelPolicy, WorkerHandle, WorkerHealthSnapshot, WorkerHealthStatus,
 };
 use ipc_protocol::{
     ChatGenerationCommand, ChatGenerationCompletionReason, ChatGenerationSettings, ChatMessage,
-    ChatToolChoice, RequestId, WorkerAutoregressiveModelConfiguration,
-    WorkerDecodeAstroExpertCachePolicy, WorkerImageGenerationModelConfiguration, WorkerLogLevel,
-    WorkerModelConfiguration, WorkerStartupConfiguration,
+    ChatToolChoice, RequestId, WorkerStartupConfiguration,
 };
 use tokio::time::{Instant, sleep};
 
@@ -391,10 +388,7 @@ fn assert_candidate_was_reaped(temporary_directory: &std::path::Path) {
 }
 
 fn fixture_path(fixture_name: &str) -> PathBuf {
-    PathBuf::from(
-        std::env::var(format!("CARGO_BIN_EXE_{fixture_name}"))
-            .unwrap_or_else(|_| panic!("Cargo should provide the {fixture_name} fixture path")),
-    )
+    crate::support::daemon::fixture_worker_executable_path(fixture_name)
 }
 
 fn startup_configuration(
@@ -402,71 +396,36 @@ fn startup_configuration(
     temporary_directory: &std::path::Path,
 ) -> WorkerStartupConfiguration {
     WorkerStartupConfiguration {
-        neural_engine_program_directory: "neural-engine-programs".into(),
-        configuration_generation: configuration_generation.to_owned(),
         global_astro_ssd_prompt_cache_root_directory: temporary_directory.join("cache"),
         global_astro_ssd_prompt_cache_maximum_size_bytes: 1_000_000_000,
-        astro_ssd_prompt_cache_enabled: true,
-        configured_maximum_mlx_memory_bytes: None,
         performance_attribution_enabled: true,
-        decode_astro_expert_cache_policy: WorkerDecodeAstroExpertCachePolicy::Baseline,
-        logging_directory: temporary_directory.to_path_buf(),
-        logging_level: WorkerLogLevel::Warn,
         retained_log_file_count: 1,
-        metal_residency_refresh_enabled: false,
+        ..crate::support::daemon::default_worker_startup_configuration(
+            configuration_generation,
+            temporary_directory,
+        )
     }
 }
 
 fn model_policy_catalog(model_id: &str) -> Arc<HashMap<String, RuntimeModelPolicy>> {
     Arc::new(HashMap::from([(
         model_id.to_owned(),
-        RuntimeModelPolicy {
-            model_directory: PathBuf::from(format!("/fictional/models/{model_id}")),
-            generation_defaults: RuntimeModelGenerationDefaults {
-                maximum_output_tokens: 128,
-                configured_maximum_output_tokens: None,
-                temperature_thousandths: None,
-                top_p_thousandths: None,
-                repetition_penalty_thousandths: None,
-            },
-            configured_maximum_context_tokens: None,
-            default_maximum_context_tokens: 2_048,
-            configured_chunking_fields: Default::default(),
-            worker_model_configuration: WorkerModelConfiguration::Autoregressive(
-                WorkerAutoregressiveModelConfiguration {
-                    model_id: model_id.to_owned(),
-                    maximum_context_tokens: 2_048,
-                    maximum_output_tokens: 128,
-                    chunking: crate::support::worker_chunking_with_prompt_chunk_tokens(256, 2_048),
-                },
-            ),
-        },
+        crate::support::daemon::autoregressive_runtime_model_policy(
+            model_id,
+            format!("/fictional/models/{model_id}"),
+            128,
+        ),
     )]))
 }
 
 fn flux_model_policy_catalog(revision: &str) -> Arc<HashMap<String, RuntimeModelPolicy>> {
     Arc::new(HashMap::from([(
         FLUX_MODEL_ID.to_owned(),
-        RuntimeModelPolicy {
-            model_directory: PathBuf::from("/fictional/models/FLUX.2-klein-4B"),
-            generation_defaults: RuntimeModelGenerationDefaults {
-                maximum_output_tokens: 0,
-                configured_maximum_output_tokens: None,
-                temperature_thousandths: None,
-                top_p_thousandths: None,
-                repetition_penalty_thousandths: None,
-            },
-            configured_maximum_context_tokens: None,
-            default_maximum_context_tokens: 0,
-            configured_chunking_fields: Default::default(),
-            worker_model_configuration: WorkerModelConfiguration::ImageGeneration(
-                WorkerImageGenerationModelConfiguration {
-                    model_id: FLUX_MODEL_ID.to_owned(),
-                    model_family: "flux2_klein".to_owned(),
-                    artifact_revision: revision.to_owned(),
-                },
-            ),
-        },
+        crate::support::daemon::image_runtime_model_policy(
+            FLUX_MODEL_ID,
+            "/fictional/models/FLUX.2-klein-4B",
+            revision,
+        ),
     )]))
 }
 

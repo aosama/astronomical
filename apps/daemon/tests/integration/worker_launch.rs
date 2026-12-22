@@ -2,13 +2,12 @@ use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
 
 use astronomical_daemon::{
     ChatGenerationExecutor, ChatGenerationStreamEvent, GenerationPerformanceLog,
-    GenerationStartError, MlxMemoryLimitUpdateOutcome, RuntimeModelGenerationDefaults,
-    RuntimeModelPolicy, WorkerHandle, WorkerHealthSnapshot, WorkerHealthStatus, WorkerProcess,
+    GenerationStartError, MlxMemoryLimitUpdateOutcome, RuntimeModelPolicy, WorkerHandle,
+    WorkerHealthSnapshot, WorkerHealthStatus, WorkerProcess,
 };
 use ipc_protocol::{
-    ChatGenerationCommand, ChatGenerationCompletionReason, ChatGenerationSettings, ChatImageInput,
-    ChatMessage, ChatToolChoice, ExpertMemoryMode, MAX_IPC_FRAME_BYTES, RequestId,
-    WorkerAutoregressiveModelConfiguration, WorkerModelConfiguration,
+    ChatGenerationCommand, ChatGenerationCompletionReason, ChatImageInput, ChatMessage,
+    ExpertMemoryMode, MAX_IPC_FRAME_BYTES,
 };
 use tokio::time::{Instant, sleep, timeout};
 
@@ -440,58 +439,18 @@ async fn should_bound_the_time_waiting_for_a_requested_model_to_load() {
 }
 
 async fn wait_for_idle_worker(worker_handle: &WorkerHandle) {
-    let readiness_deadline = Instant::now() + Duration::from_secs(1);
-    loop {
-        let worker_health_snapshot = worker_handle.worker_health_snapshot();
-        if worker_health_snapshot.status == WorkerHealthStatus::Ready {
-            return;
-        }
-        assert!(
-            Instant::now() < readiness_deadline,
-            "idle worker did not become ready; last status was {:?}",
-            worker_health_snapshot.status
-        );
-        sleep(Duration::from_millis(10)).await;
-    }
+    crate::support::daemon::wait_for_worker_health(
+        worker_handle,
+        WorkerHealthStatus::Ready,
+        Duration::from_secs(1),
+    )
+    .await;
 }
 
 fn runtime_model_policy(model_id: &str, model_directory: &str) -> RuntimeModelPolicy {
-    RuntimeModelPolicy {
-        model_directory: PathBuf::from(model_directory),
-        generation_defaults: RuntimeModelGenerationDefaults {
-            maximum_output_tokens: 128,
-            configured_maximum_output_tokens: None,
-            temperature_thousandths: None,
-            top_p_thousandths: None,
-            repetition_penalty_thousandths: None,
-        },
-        configured_maximum_context_tokens: None,
-        default_maximum_context_tokens: 2_048,
-        configured_chunking_fields: Default::default(),
-        worker_model_configuration: default_worker_model_configuration(model_id),
-    }
-}
-
-fn default_worker_model_configuration(model_id: &str) -> WorkerModelConfiguration {
-    WorkerModelConfiguration::Autoregressive(WorkerAutoregressiveModelConfiguration {
-        model_id: model_id.to_owned(),
-        maximum_context_tokens: 2_048,
-        maximum_output_tokens: 128,
-        chunking: crate::support::worker_chunking_with_prompt_chunk_tokens(256, 2_048),
-    })
+    crate::support::daemon::autoregressive_runtime_model_policy(model_id, model_directory, 128)
 }
 
 fn chat_command(requested_model_id: String) -> ChatGenerationCommand {
-    ChatGenerationCommand {
-        request_id: RequestId::new(1),
-        model: requested_model_id,
-        messages: vec![ChatMessage::User {
-            content: "hello".to_owned(),
-            images: Vec::new(),
-        }],
-        tools: Vec::new(),
-        tool_choice: ChatToolChoice::None,
-        settings: ChatGenerationSettings::with_max_output_tokens(1),
-        structured_generation: None,
-    }
+    crate::support::daemon::minimal_chat_command(&requested_model_id, 1, 1)
 }

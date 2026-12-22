@@ -19,11 +19,9 @@ use astronomical_daemon::{
 use ipc_protocol::{
     ChatGenerationCommand, ChatGenerationCompletionReason, ChatGenerationSettings, ChatMessage,
     ChatToolChoice, ImageGenerationCommand, ImageGenerationSettings, RequestId,
-    WorkerAutoregressiveModelConfiguration, WorkerDecodeAstroExpertCachePolicy,
-    WorkerImageGenerationModelConfiguration, WorkerLogLevel, WorkerModelConfiguration,
-    WorkerSpeechModelConfiguration, WorkerStartupConfiguration,
+    WorkerModelConfiguration, WorkerSpeechModelConfiguration, WorkerStartupConfiguration,
 };
-use tokio::time::{Instant, sleep, timeout};
+use tokio::time::{sleep, timeout};
 
 const DELAYED_COMPLETION_MODEL_ID: &str = "astronomical/delayed-completion-model";
 const GENERATION_EVENT_BEFORE_SWAP_MODEL_ID: &str =
@@ -394,43 +392,18 @@ fn idle_worker_runtime_model_policies() -> HashMap<String, RuntimeModelPolicy> {
 }
 
 fn idle_worker_startup_configuration(log_directory: &Path) -> WorkerStartupConfiguration {
-    WorkerStartupConfiguration {
-        neural_engine_program_directory: "neural-engine-programs".into(),
-        configuration_generation: "test-configuration-generation".to_owned(),
-        global_astro_ssd_prompt_cache_root_directory: log_directory.join("astro-ssd-prompt-cache"),
-        global_astro_ssd_prompt_cache_maximum_size_bytes: 50_000_000_000,
-        astro_ssd_prompt_cache_enabled: true,
-        configured_maximum_mlx_memory_bytes: None,
-        performance_attribution_enabled: false,
-        decode_astro_expert_cache_policy: WorkerDecodeAstroExpertCachePolicy::Baseline,
-        logging_directory: log_directory.to_path_buf(),
-        logging_level: WorkerLogLevel::Warn,
-        retained_log_file_count: 7,
-        metal_residency_refresh_enabled: false,
-    }
+    crate::support::daemon::default_worker_startup_configuration(
+        "test-configuration-generation",
+        log_directory,
+    )
 }
 
 fn image_runtime_model_policy(model_id: &str, model_directory: &str) -> RuntimeModelPolicy {
-    RuntimeModelPolicy {
-        model_directory: PathBuf::from(model_directory),
-        generation_defaults: astronomical_daemon::RuntimeModelGenerationDefaults {
-            maximum_output_tokens: 0,
-            configured_maximum_output_tokens: None,
-            temperature_thousandths: None,
-            top_p_thousandths: None,
-            repetition_penalty_thousandths: None,
-        },
-        configured_maximum_context_tokens: None,
-        default_maximum_context_tokens: 0,
-        configured_chunking_fields: Default::default(),
-        worker_model_configuration: WorkerModelConfiguration::ImageGeneration(
-            WorkerImageGenerationModelConfiguration {
-                model_id: model_id.to_owned(),
-                model_family: "flux2_klein".to_owned(),
-                artifact_revision: "fixture-revision".to_owned(),
-            },
-        ),
-    }
+    crate::support::daemon::image_runtime_model_policy(
+        model_id,
+        model_directory,
+        "fixture-revision",
+    )
 }
 
 fn speech_runtime_model_policy(model_id: &str, model_directory: &str) -> RuntimeModelPolicy {
@@ -466,42 +439,20 @@ pub(super) fn runtime_model_policy(
     model_directory: &str,
     maximum_output_tokens: u32,
 ) -> RuntimeModelPolicy {
-    RuntimeModelPolicy {
-        model_directory: PathBuf::from(model_directory),
-        generation_defaults: astronomical_daemon::RuntimeModelGenerationDefaults {
-            maximum_output_tokens: u16::try_from(maximum_output_tokens).unwrap_or(u16::MAX),
-            configured_maximum_output_tokens: None,
-            temperature_thousandths: None,
-            top_p_thousandths: None,
-            repetition_penalty_thousandths: None,
-        },
-        configured_maximum_context_tokens: None,
-        default_maximum_context_tokens: 2_048,
-        configured_chunking_fields: Default::default(),
-        worker_model_configuration: WorkerModelConfiguration::Autoregressive(
-            WorkerAutoregressiveModelConfiguration {
-                model_id: model_id.to_owned(),
-                maximum_context_tokens: 2_048,
-                maximum_output_tokens,
-                chunking: crate::support::worker_chunking_with_prompt_chunk_tokens(256, 2_048),
-            },
-        ),
-    }
+    crate::support::daemon::autoregressive_runtime_model_policy(
+        model_id,
+        model_directory,
+        maximum_output_tokens,
+    )
 }
 
 pub(super) async fn wait_for_ready_worker(worker_handle: &WorkerHandle) {
-    let readiness_deadline = Instant::now() + Duration::from_secs(1);
-    loop {
-        let worker_health_status = worker_handle.worker_health_snapshot().status;
-        if worker_health_status == WorkerHealthStatus::Ready {
-            return;
-        }
-        assert!(
-            Instant::now() < readiness_deadline,
-            "idle worker did not become ready; last status was {worker_health_status:?}"
-        );
-        sleep(Duration::from_millis(10)).await;
-    }
+    crate::support::daemon::wait_for_worker_health(
+        worker_handle,
+        WorkerHealthStatus::Ready,
+        Duration::from_secs(1),
+    )
+    .await;
 }
 
 pub(super) async fn assert_generation_completed(

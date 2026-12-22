@@ -33,8 +33,7 @@ use mlx_bridge::{MlxArray, MlxCompiledSwiGlu, MlxDtype};
 use neural_engine::core_ml::{ComputePlacement, CoreMlProgram};
 use neural_engine::documents::mlp_stages::StageWeightEncoding;
 use neural_engine::mlx_hand_off::{
-    OutputHandOff, SplitAxis, channel_major_fp16, merge_surface_with_gpu_slice,
-    write_prepared_input,
+    OutputHandOff, SplitAxis, channel_major_fp16, write_prepared_input,
 };
 use neural_engine::weights::half_precision::f16_bits_slice_to_f32;
 use runtime_integration::MlxRuntime;
@@ -42,12 +41,16 @@ use serial_test::serial;
 use test_harness::deterministic_values::bell_shaped_values;
 
 use crate::support::engine_split::milliseconds;
-use crate::support::hand_off_stage_timing::{StageDurations, summarize_stages};
+use crate::support::hand_off_stage_timing::{
+    HandOffExecutionPolicy, StageDurations, run_timed_hand_off_from, summarize_stages,
+};
 use crate::support::journey_constants::{MINIMUM_COSINE_SIMILARITY, PREFILL_CHUNK_TOKEN_COUNT};
 use crate::support::measured_projection::{
     MEASURED_CALL_COUNT, MINIMUM_WARM_UP_CALL_COUNT, MINIMUM_WARM_UP_DURATION,
 };
-use crate::support::mlx_projection::{initialize_runtime, token_range, upload};
+use crate::support::mlx_projection::{
+    initialize_runtime, slice_and_apply_swiglu, token_range, upload,
+};
 use crate::support::quantized_operation::channel_major_values;
 use crate::support::ternary_checkpoint::{
     BLOCK_INPUT_COLUMNS, TernaryCheckpoint, TernaryMlpLayer, TernaryProjection,
@@ -209,27 +212,14 @@ fn gpu_chain_from_rotated(
     rotated_input: &MlxArray,
 ) -> MlxArray {
     let token_count = rotated_input.shape()[1];
-    let intermediate = INTERMEDIATE_CHANNELS as i32;
     let gate_and_up = packed_projection(runtime, rotated_input, &mlp.gate_and_up);
-    let gate = runtime
-        .slice(
-            &gate_and_up,
-            &[0, 0, 0],
-            &[1, token_count, intermediate],
-            &[1, 1, 1],
-        )
-        .expect("the gate slices");
-    let up = runtime
-        .slice(
-            &gate_and_up,
-            &[0, 0, intermediate],
-            &[1, token_count, 2 * intermediate],
-            &[1, 1, 1],
-        )
-        .expect("the up projection slices");
-    let gated = runtime
-        .apply_compiled_swiglu(&mlp.compiled_swiglu, &gate, &up)
-        .expect("the activation applies");
+    let gated = slice_and_apply_swiglu(
+        runtime,
+        &mlp.compiled_swiglu,
+        &gate_and_up,
+        token_count,
+        INTERMEDIATE_CHANNELS as i32,
+    );
     let rotated_gated = rotate(runtime, &gated, &mlp.intermediate_signs);
     packed_projection(runtime, &rotated_gated, &mlp.down)
 }
@@ -309,51 +299,27 @@ fn run_token_split_call(
         NEURAL_ENGINE_TOKEN_COUNT,
         HIDDEN_CHANNELS,
     );
-    let prepared = channel_major_fp16(runtime, &neural_engine_tokens).expect("the reorder builds");
-    runtime
-        .evaluate_arrays(&[&prepared])
-        .expect("the activations prepare");
-    let input_preparation = call_started_at.elapsed();
-    let gpu_tokens = token_range(
+    run_timed_hand_off_from(
+        call_started_at,
         runtime,
-        &rotated_input,
-        NEURAL_ENGINE_TOKEN_COUNT,
-        PREFILL_CHUNK_TOKEN_COUNT,
-        HIDDEN_CHANNELS,
-    );
-    let gpu_slice = gpu_chain_from_rotated(runtime, mlp, &gpu_tokens);
-    runtime
-        .async_eval_arrays(&[&gpu_slice])
-        .expect("the GPU slice starts");
-    let write_started_at = Instant::now();
-    write_prepared_input(&prepared, projection).expect("the activations fit");
-    let surface_write = write_started_at.elapsed();
-    let engines_started_at = Instant::now();
-    let pending = projection.begin_prediction().expect("the program starts");
-    runtime
-        .evaluate_arrays(&[&gpu_slice])
-        .expect("the GPU slice evaluates");
-    pending
-        .finish(TERNARY_NEURAL_ENGINE_FINISH_TIMEOUT)
-        .expect("the program finishes");
-    let engines_after_write = engines_started_at.elapsed();
-    let merge_started_at = Instant::now();
-    let merged = merge_surface_with_gpu_slice(
-        runtime,
+        &neural_engine_tokens,
+        || {
+            let gpu_tokens = token_range(
+                runtime,
+                &rotated_input,
+                NEURAL_ENGINE_TOKEN_COUNT,
+                PREFILL_CHUNK_TOKEN_COUNT,
+                HIDDEN_CHANNELS,
+            );
+            gpu_chain_from_rotated(runtime, mlp, &gpu_tokens)
+        },
         projection,
-        &gpu_slice,
-        SplitAxis::Tokens,
-        OutputHandOff::ZeroCopySurface,
+        HandOffExecutionPolicy {
+            split_axis: SplitAxis::Tokens,
+            output_hand_off: OutputHandOff::ZeroCopySurface,
+            finish_timeout: TERNARY_NEURAL_ENGINE_FINISH_TIMEOUT,
+        },
     )
-    .expect("the token slices merge");
-    let stages = StageDurations {
-        input_preparation,
-        surface_write,
-        engines_after_write,
-        merge: merge_started_at.elapsed(),
-        total: call_started_at.elapsed(),
-    };
-    (stages, merged)
 }
 
 /// Compares only the tokens the Neural Engine produced, because the GPU's own

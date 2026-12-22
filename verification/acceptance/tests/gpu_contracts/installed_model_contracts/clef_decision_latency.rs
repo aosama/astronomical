@@ -23,7 +23,9 @@ use decision_contract::OrderedJsonValue;
 use model_serving::{ClefDecisionEngine, DecisionEngine};
 use test_harness::test_run::TestRunContext;
 
-use super::decision_latency_requests::timed_request_milliseconds;
+use super::decision_latency_requests::{
+    measure_question_count_latencies, timed_request_milliseconds,
+};
 use super::decision_memory_peak::{peak_memory_bytes_after_request, peak_memory_report};
 
 /// The 8-bit build is about 11 GB; a 16,384-token forward needs room beside it.
@@ -36,7 +38,6 @@ const TIMED_REQUESTS_PER_QUESTION_COUNT: usize = 3;
 const CLEF_MAXIMUM_SEQUENCE_TOKENS: u32 = 16_384;
 /// Words of state: far more than the sequence holds, so it is always cut to fit.
 const STATE_WORD_COUNT: usize = 20_000;
-const PROGRESS_INTERVAL_SECONDS: f64 = 5.0;
 const ROMEO_AND_JULIET_WORDS: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/tests/fixtures/model_metrics_100000_romeo_and_juliet_words.txt"
@@ -70,36 +71,23 @@ async fn should_measure_clef_decision_latency_at_the_sequence_limit() {
         load_started_at.elapsed().as_millis(),
         peak_memory_report(peak_memory_bytes_after_request(&mut decision_engine)),
     );
-    let request_total = QUESTION_COUNTS.len() * TIMED_REQUESTS_PER_QUESTION_COUNT;
-    let measurement_started_at = Instant::now();
-    let mut last_report_seconds = 0.0;
-    let mut requests_done = 0;
-    for question_count in QUESTION_COUNTS {
-        let mut request_milliseconds = Vec::with_capacity(TIMED_REQUESTS_PER_QUESTION_COUNT);
-        for _timed_request in 0..TIMED_REQUESTS_PER_QUESTION_COUNT {
-            let (milliseconds, input_tokens) =
-                timed_request_milliseconds(&mut decision_engine, &state, question_count);
-            assert_eq!(input_tokens, CLEF_MAXIMUM_SEQUENCE_TOKENS);
-            request_milliseconds.push(milliseconds);
-            requests_done += 1;
-            let elapsed_seconds = measurement_started_at.elapsed().as_secs_f64();
-            if elapsed_seconds - last_report_seconds >= PROGRESS_INTERVAL_SECONDS {
-                last_report_seconds = elapsed_seconds;
-                eprintln!(
-                    "[clef-latency] progress requests={requests_done}/{request_total} percent={:.0} eta_seconds={:.0}",
-                    100.0 * requests_done as f64 / request_total as f64,
-                    elapsed_seconds / requests_done as f64 * (request_total - requests_done) as f64
-                );
-            }
-        }
-        request_milliseconds.sort_by(f64::total_cmp);
-        let median_milliseconds = request_milliseconds[TIMED_REQUESTS_PER_QUESTION_COUNT / 2];
-        eprintln!(
-            "[clef-latency] questions={question_count} sequence_tokens={CLEF_MAXIMUM_SEQUENCE_TOKENS} median_milliseconds={median_milliseconds:.1} fastest_milliseconds={:.1} slowest_milliseconds={:.1} tokens_per_second={:.0} {}",
-            request_milliseconds[0],
-            request_milliseconds[TIMED_REQUESTS_PER_QUESTION_COUNT - 1],
-            f64::from(CLEF_MAXIMUM_SEQUENCE_TOKENS) / (median_milliseconds / 1_000.0),
-            peak_memory_report(peak_memory_bytes_after_request(&mut decision_engine)),
-        );
-    }
+    measure_question_count_latencies(
+        &mut decision_engine,
+        &state,
+        &QUESTION_COUNTS,
+        TIMED_REQUESTS_PER_QUESTION_COUNT,
+        "clef-latency",
+        Some(CLEF_MAXIMUM_SEQUENCE_TOKENS),
+        |decision_engine, summary| {
+            eprintln!(
+                "[clef-latency] questions={} sequence_tokens={CLEF_MAXIMUM_SEQUENCE_TOKENS} median_milliseconds={:.1} fastest_milliseconds={:.1} slowest_milliseconds={:.1} tokens_per_second={:.0} {}",
+                summary.question_count,
+                summary.median_milliseconds,
+                summary.fastest_milliseconds,
+                summary.slowest_milliseconds,
+                f64::from(CLEF_MAXIMUM_SEQUENCE_TOKENS) / (summary.median_milliseconds / 1_000.0),
+                peak_memory_report(peak_memory_bytes_after_request(decision_engine)),
+            );
+        },
+    );
 }

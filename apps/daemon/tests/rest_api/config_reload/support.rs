@@ -117,6 +117,80 @@ pub(super) fn sample_resolved_config() -> ResolvedRuntimeConfig {
     }
 }
 
+pub(super) fn sample_resolved_config_in_home(
+    config_home_directory: &std::path::Path,
+) -> ResolvedRuntimeConfig {
+    let mut resolved_config = sample_resolved_config();
+    resolved_config.astro_ssd_prompt_cache_config = config::AstroSsdPromptCacheConfig::new(
+        config_home_directory
+            .join(".astronomical-dev")
+            .join("cache"),
+        50_000_000_000,
+    );
+    resolved_config.logging_config = config::LoggingConfig::new(
+        config_home_directory.join(".astronomical-dev").join("logs"),
+        config::LogLevel::Warn,
+        7,
+    );
+    resolved_config
+}
+
+pub(super) fn create_config_home_with_performance_logs(config_body: &str) -> (PathBuf, PathBuf) {
+    let config_home_directory = tempfile::tempdir()
+        .expect("a config home should be created")
+        .keep();
+    write_config_file(&config_home_directory, config_body);
+    let performance_log_directory = config_home_directory.join("performance");
+    std::fs::create_dir_all(&performance_log_directory)
+        .expect("the performance log directory should be created");
+    (config_home_directory, performance_log_directory)
+}
+
+pub(super) async fn launch_configured_fixture_worker(
+    worker_executable_path: &std::path::Path,
+    performance_log_directory: &std::path::Path,
+    initial_config: &ResolvedRuntimeConfig,
+) -> WorkerHandle {
+    WorkerHandle::launch_with_startup_configuration(
+        worker_executable_path,
+        Duration::from_secs(2),
+        GenerationPerformanceLog::open(performance_log_directory)
+            .expect("the performance log should open"),
+        Arc::clone(&initial_config.model_policy_catalog),
+        initial_config.worker_startup_configuration(),
+    )
+    .await
+    .expect("the fixture worker should launch")
+}
+
+pub(super) async fn wait_for_worker_configuration_generation(
+    worker_handle: &WorkerHandle,
+    expected_generation: Option<&str>,
+) {
+    let readiness_deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let health_snapshot = worker_handle.worker_health_snapshot();
+        let configuration_ready = match (
+            &health_snapshot.worker_runtime_feature_configuration,
+            expected_generation,
+        ) {
+            (Some(configuration), Some(expected)) => {
+                configuration.configuration_generation == expected
+            }
+            (Some(_), None) => true,
+            (None, _) => false,
+        };
+        if health_snapshot.status == WorkerHealthStatus::Ready && configuration_ready {
+            return;
+        }
+        assert!(
+            Instant::now() < readiness_deadline,
+            "the fixture worker should acknowledge startup configuration"
+        );
+        sleep(Duration::from_millis(10)).await;
+    }
+}
+
 pub(super) async fn post_shutdown(application: &axum::Router) -> axum::response::Response {
     application
         .clone()

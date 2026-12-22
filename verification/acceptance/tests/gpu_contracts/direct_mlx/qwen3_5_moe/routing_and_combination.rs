@@ -3,24 +3,12 @@ use model_serving::{
     qwen3_5_moe_route_experts, qwen3_5_moe_sort_expert_assignments,
     qwen3_5_moe_sorted_expert_weighted_sum, qwen3_5_moe_sorted_expert_weighted_sum_kernel,
 };
-use runtime_integration::{MlxMemoryLimits, MlxRuntime};
 
-use crate::common::{
-    DIRECT_MLX_TEST_ACTIVE_MEMORY_LIMIT_BYTES, DIRECT_MLX_TEST_MLX_BUFFER_CACHE_LIMIT_BYTES,
-};
 use mlx_bridge::MlxDtype;
 
 #[tokio::test]
 async fn should_route_normalize_and_combine_selected_and_shared_experts() {
-    let _direct_mlx_guard = crate::common::direct_mlx_test_guard().await;
-    let runtime = MlxRuntime::initialize(
-        MlxMemoryLimits::new(
-            DIRECT_MLX_TEST_ACTIVE_MEMORY_LIMIT_BYTES,
-            DIRECT_MLX_TEST_MLX_BUFFER_CACHE_LIMIT_BYTES,
-        )
-        .expect("the MoE test memory limits should be valid"),
-    )
-    .expect("the direct MLX runtime should initialize");
+    let runtime = crate::common::initialize_direct_mlx_test_runtime().await;
     let router_logits = runtime
         .array_from_f32(&[0.0, 2.0_f32.ln(), 3.0_f32.ln(), 4.0_f32.ln()], &[1, 1, 4])
         .expect("the router logits should be valid");
@@ -70,15 +58,7 @@ async fn should_route_normalize_and_combine_selected_and_shared_experts() {
 
 #[tokio::test]
 async fn should_preserve_bfloat16_qwen_expert_output_with_float32_router_scores() {
-    let _direct_mlx_guard = crate::common::direct_mlx_test_guard().await;
-    let runtime = MlxRuntime::initialize(
-        MlxMemoryLimits::new(
-            DIRECT_MLX_TEST_ACTIVE_MEMORY_LIMIT_BYTES,
-            DIRECT_MLX_TEST_MLX_BUFFER_CACHE_LIMIT_BYTES,
-        )
-        .expect("the MoE test memory limits should be valid"),
-    )
-    .expect("the direct MLX runtime should initialize");
+    let runtime = crate::common::initialize_direct_mlx_test_runtime().await;
     let selected_expert_outputs = runtime
         .array_from_f32(&[2.0, 4.0, 6.0, 8.0], &[1, 1, 2, 2])
         .and_then(|outputs| runtime.astype(&outputs, MlxDtype::BFloat16))
@@ -109,15 +89,7 @@ async fn should_preserve_bfloat16_qwen_expert_output_with_float32_router_scores(
 
 #[tokio::test]
 async fn should_sort_expert_assignments_and_restore_their_original_order() {
-    let _direct_mlx_guard = crate::common::direct_mlx_test_guard().await;
-    let runtime = MlxRuntime::initialize(
-        MlxMemoryLimits::new(
-            DIRECT_MLX_TEST_ACTIVE_MEMORY_LIMIT_BYTES,
-            DIRECT_MLX_TEST_MLX_BUFFER_CACHE_LIMIT_BYTES,
-        )
-        .expect("the MoE test memory limits should be valid"),
-    )
-    .expect("the direct MLX runtime should initialize");
+    let runtime = crate::common::initialize_direct_mlx_test_runtime().await;
     let hidden_states = runtime
         .array_from_f32(&[10.0, 11.0, 20.0, 21.0], &[1, 2, 2])
         .expect("the hidden states should be valid");
@@ -184,15 +156,7 @@ async fn should_sort_expert_assignments_and_restore_their_original_order() {
 
 #[tokio::test]
 async fn should_weight_sorted_expert_outputs_without_restoring_the_expanded_assignment_tensor() {
-    let _direct_mlx_guard = crate::common::direct_mlx_test_guard().await;
-    let runtime = MlxRuntime::initialize(
-        MlxMemoryLimits::new(
-            DIRECT_MLX_TEST_ACTIVE_MEMORY_LIMIT_BYTES,
-            DIRECT_MLX_TEST_MLX_BUFFER_CACHE_LIMIT_BYTES,
-        )
-        .expect("the MoE test memory limits should be valid"),
-    )
-    .expect("the direct MLX runtime should initialize");
+    let runtime = crate::common::initialize_direct_mlx_test_runtime().await;
     let weighted_sum_kernel = qwen3_5_moe_sorted_expert_weighted_sum_kernel()
         .expect("the sorted expert weighted-sum kernel should initialize");
     let sorted_expert_outputs = runtime

@@ -8,7 +8,6 @@ use model_serving::{
     build_flux2_klein_image_engine, flux2_klein_euler_update_for_tests,
     flux2_klein_keyed_noise_and_euler_for_tests,
 };
-use runtime_integration::{MlxMemoryLimits, MlxRuntime};
 
 use crate::common::{
     DIRECT_MLX_TEST_ACTIVE_MEMORY_LIMIT_BYTES, DIRECT_MLX_TEST_MLX_BUFFER_CACHE_LIMIT_BYTES,
@@ -62,14 +61,7 @@ fn should_clear_replacement_mlx_buffer_cache_and_persist_a_bounded_failed_load_r
 
 #[test]
 fn should_preserve_bf16_and_determinism_for_small_keyed_noise_and_euler_geometry() {
-    let runtime = MlxRuntime::initialize(
-        MlxMemoryLimits::new(
-            DIRECT_MLX_TEST_ACTIVE_MEMORY_LIMIT_BYTES,
-            DIRECT_MLX_TEST_MLX_BUFFER_CACHE_LIMIT_BYTES,
-        )
-        .expect("the direct-MLX limits should be valid"),
-    )
-    .expect("the pinned MLX runtime should initialize");
+    let runtime = crate::common::initialize_direct_mlx_test_runtime_without_guard();
     let seed = ROMEO_AND_JULIET_SOURCE
         .bytes()
         .take(8)
@@ -113,14 +105,7 @@ fn should_preserve_bf16_and_determinism_for_small_keyed_noise_and_euler_geometry
 
 #[test]
 fn should_accumulate_the_euler_update_in_float32_before_casting_to_bf16() {
-    let runtime = MlxRuntime::initialize(
-        MlxMemoryLimits::new(
-            DIRECT_MLX_TEST_ACTIVE_MEMORY_LIMIT_BYTES,
-            DIRECT_MLX_TEST_MLX_BUFFER_CACHE_LIMIT_BYTES,
-        )
-        .expect("the direct-MLX limits should be valid"),
-    )
-    .expect("the pinned MLX runtime should initialize");
+    let runtime = crate::common::initialize_direct_mlx_test_runtime_without_guard();
     let sample = runtime
         .full(&[1], 1.0, MlxDtype::BFloat16)
         .expect("the scalar sample should exist");

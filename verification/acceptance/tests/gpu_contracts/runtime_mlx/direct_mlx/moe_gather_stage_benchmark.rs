@@ -322,11 +322,7 @@ fn measure_stage(stage_label: &str, stage: impl Fn()) -> f64 {
     (elapsed_millis[middle_index - 1] + elapsed_millis[middle_index]) / 2.0
 }
 
-struct QuantizedWeights {
-    packed_words: MlxArray,
-    scales: MlxArray,
-    biases: MlxArray,
-}
+use crate::common::runtime_test_support::QuantizedWeights;
 
 fn build_fused_gate_up_weights(
     runtime: &MlxRuntime,
@@ -334,81 +330,38 @@ fn build_fused_gate_up_weights(
     output_columns: usize,
     input_columns: usize,
 ) -> QuantizedWeights {
-    let rows = expert_count * output_columns;
     let words_per_row = input_columns * BITS as usize / 32;
-    let weight_words = deterministic_weight_words(rows * words_per_row);
-    let packed_words = runtime
-        .array_from_u32(
-            &weight_words,
-            &[
-                expert_count as i32,
-                output_columns as i32,
-                words_per_row as i32,
-            ],
-        )
-        .expect("the packed quantized weights should be valid");
-
     let groups_per_row = input_columns / GROUP_SIZE as usize;
-    let scale_values = vec![0.01f32; rows * groups_per_row];
-    let float32_scales = runtime
-        .array_from_f32(
-            &scale_values,
-            &[
-                expert_count as i32,
-                output_columns as i32,
-                groups_per_row as i32,
-            ],
-        )
-        .expect("the affine scales should be valid");
-    let scales = runtime
-        .astype(&float32_scales, MlxDtype::Float16)
-        .expect("the scales should cast to float16");
-    let biases = runtime
-        .astype(&float32_scales, MlxDtype::Float16)
-        .expect("the zero biases should cast to float16");
-
-    runtime
-        .evaluate_arrays(&[&packed_words, &scales, &biases])
-        .expect("the quantized weights should materialize");
-    QuantizedWeights {
-        packed_words,
-        scales,
-        biases,
-    }
+    runtime_test_support::build_synthetic_quantized_weights(
+        runtime,
+        &[
+            expert_count as i32,
+            output_columns as i32,
+            words_per_row as i32,
+        ],
+        &[
+            expert_count as i32,
+            output_columns as i32,
+            groups_per_row as i32,
+        ],
+        0x2545_F491_4F6C_DD1D,
+    )
 }
 
 fn build_token_states(runtime: &MlxRuntime, row_count: usize, input_columns: usize) -> MlxArray {
-    let activation_values = deterministic_activation_values(row_count * input_columns);
-    let float32_activations = runtime
-        .array_from_f32(
-            &activation_values,
-            &[row_count as i32, 1, input_columns as i32],
-        )
-        .expect("the activation matrix should be valid");
-    let activations = runtime
-        .astype(&float32_activations, MlxDtype::BFloat16)
-        .expect("the activations should cast to bfloat16");
-    runtime
-        .evaluate_arrays(&[&activations])
-        .expect("the activations should materialize");
-    activations
+    runtime_test_support::build_deterministic_activations(
+        runtime,
+        &[row_count as i32, 1, input_columns as i32],
+        MlxDtype::BFloat16,
+    )
 }
 
 fn build_swiglu_output(runtime: &MlxRuntime, row_count: usize, intermediate: usize) -> MlxArray {
-    let activation_values = deterministic_activation_values(row_count * intermediate);
-    let float32_activations = runtime
-        .array_from_f32(
-            &activation_values,
-            &[row_count as i32, 1, intermediate as i32],
-        )
-        .expect("the swiglu output matrix should be valid");
-    let activations = runtime
-        .astype(&float32_activations, MlxDtype::BFloat16)
-        .expect("the swiglu output should cast to bfloat16");
-    runtime
-        .evaluate_arrays(&[&activations])
-        .expect("the swiglu output should materialize");
-    activations
+    runtime_test_support::build_deterministic_activations(
+        runtime,
+        &[row_count as i32, 1, intermediate as i32],
+        MlxDtype::BFloat16,
+    )
 }
 
 /// All rows address expert 0, so the kernel never masks work for mixed
@@ -424,41 +377,12 @@ fn build_single_expert_ids(row_count: usize) -> MlxArray {
 
 fn build_uniform_expert_ids(row_count: usize) -> MlxArray {
     let runtime = runtime_test_support::runtime();
-    let mut generator_state = 0x9E37_79B9_7F4A_7C15u64;
-    let expert_ids: Vec<u32> = (0..row_count)
-        .map(|_| {
-            generator_state = generator_state
-                .wrapping_mul(6_364_136_223_846_793_005)
-                .wrapping_add(1_442_695_040_888_963_407);
-            ((generator_state >> 33) as u32) % EXPERT_COUNT as u32
-        })
-        .collect();
+    let expert_ids: Vec<u32> =
+        runtime_test_support::deterministic_weight_words(row_count, 0x9E37_79B9_7F4A_7C15)
+            .into_iter()
+            .map(|word| (word >> 1) % EXPERT_COUNT as u32)
+            .collect();
     runtime
         .array_from_u32(&expert_ids, &[row_count as i32])
         .expect("the expert ids should be valid")
-}
-
-fn deterministic_weight_words(element_count: usize) -> Vec<u32> {
-    let mut generator_state = 0x2545_F491_4F6C_DD1Du64;
-    (0..element_count)
-        .map(|_| {
-            generator_state = generator_state
-                .wrapping_mul(6_364_136_223_846_793_005)
-                .wrapping_add(1_442_695_040_888_963_407);
-            (generator_state >> 32) as u32
-        })
-        .collect()
-}
-
-fn deterministic_activation_values(element_count: usize) -> Vec<f32> {
-    let mut generator_state = 0x2545_F491_4F6C_DD1Du64;
-    (0..element_count)
-        .map(|_| {
-            generator_state = generator_state
-                .wrapping_mul(6_364_136_223_846_793_005)
-                .wrapping_add(1_442_695_040_888_963_407);
-            let unit_interval = ((generator_state >> 33) as f32) / ((1u32 << 31) as f32);
-            unit_interval * 2.0 - 1.0
-        })
-        .collect()
 }

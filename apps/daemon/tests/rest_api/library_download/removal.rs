@@ -105,16 +105,7 @@ async fn remove_model_with_origin(
 }
 
 async fn first_catalog_entry(application: &Router) -> serde_json::Value {
-    let catalog_response = application
-        .clone()
-        .oneshot(
-            Request::get("/v1/library/catalog")
-                .body(Body::empty())
-                .expect("catalog request should be valid"),
-        )
-        .await
-        .expect("catalog response should be available");
-    response_json(catalog_response).await["entries"][0].clone()
+    get_catalog_document(application).await["entries"][0].clone()
 }
 
 async fn download_until_removable(application: &Router) {

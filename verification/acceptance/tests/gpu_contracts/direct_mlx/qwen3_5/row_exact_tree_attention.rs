@@ -18,12 +18,8 @@ use model_serving::{
     RowExactTreeAttentionInputs, RowExactTreeAttentionKernels, TreeRowChains,
     row_exact_tree_attention,
 };
-use runtime_integration::{MlxMemoryLimits, MlxRuntime};
+use runtime_integration::MlxRuntime;
 use serial_test::serial;
-
-use crate::common::{
-    DIRECT_MLX_TEST_ACTIVE_MEMORY_LIMIT_BYTES, DIRECT_MLX_TEST_MLX_BUFFER_CACHE_LIMIT_BYTES,
-};
 
 pub(super) const HEAD_SIZE: i32 = 256;
 const TREE_ROW_COUNT: usize = 4;
@@ -586,12 +582,5 @@ pub(super) fn median_milliseconds(runtime: &MlxRuntime, build: &dyn Fn() -> MlxA
 }
 
 pub(super) fn direct_mlx_runtime() -> MlxRuntime {
-    MlxRuntime::initialize(
-        MlxMemoryLimits::new(
-            DIRECT_MLX_TEST_ACTIVE_MEMORY_LIMIT_BYTES,
-            DIRECT_MLX_TEST_MLX_BUFFER_CACHE_LIMIT_BYTES,
-        )
-        .expect("the memory limits are valid"),
-    )
-    .expect("the direct MLX runtime initializes")
+    crate::common::initialize_direct_mlx_test_runtime_without_guard()
 }

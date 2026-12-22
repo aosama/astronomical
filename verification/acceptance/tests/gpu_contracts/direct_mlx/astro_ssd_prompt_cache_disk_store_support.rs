@@ -1,16 +1,15 @@
 use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
 
 use model_serving::{
     AstroDecoderStateCachePersistedTensorLayout, AstroSsdPromptCacheBlockKey,
     AstroSsdPromptCacheDiskStore, AstroSsdPromptCacheDiskStoreConfig,
     AstroSsdPromptCacheDiskStoreError, AstroSsdPromptCacheModelContract,
 };
-use runtime_integration::{MlxMemoryLimits, MlxRuntime};
+use runtime_integration::MlxRuntime;
 
 use crate::common::qwen3_5_moe;
-use crate::common::{
-    DIRECT_MLX_TEST_ACTIVE_MEMORY_LIMIT_BYTES, DIRECT_MLX_TEST_MLX_BUFFER_CACHE_LIMIT_BYTES,
-};
 use mlx_bridge::MlxArray;
 
 pub(super) const LARGE_ASTRO_SSD_PROMPT_CACHE_LIMIT_BYTES: u64 = 10 * 1024 * 1024 * 1024;
@@ -32,17 +31,29 @@ pub(super) fn open_large_test_disk_store()
     )
 }
 
-pub(super) fn open_astro_ssd_prompt_cache_disk_store(
-    astro_ssd_prompt_cache_directory: &tempfile::TempDir,
+pub(super) fn open_disk_store_at(
+    active_model_directory: PathBuf,
+    global_root_directory: PathBuf,
     global_astro_ssd_prompt_cache_maximum_size_bytes: u64,
 ) -> Result<AstroSsdPromptCacheDiskStore, AstroSsdPromptCacheDiskStoreError> {
     AstroSsdPromptCacheDiskStore::open(
         AstroSsdPromptCacheDiskStoreConfig::new(
-            astro_ssd_prompt_cache_directory.path().to_path_buf(),
-            astro_ssd_prompt_cache_directory.path().to_path_buf(),
+            active_model_directory,
+            global_root_directory,
             global_astro_ssd_prompt_cache_maximum_size_bytes,
         ),
         qwen3_5_moe::astro_ssd_prompt_cache_model_contract(),
+    )
+}
+
+pub(super) fn open_astro_ssd_prompt_cache_disk_store(
+    astro_ssd_prompt_cache_directory: &tempfile::TempDir,
+    global_astro_ssd_prompt_cache_maximum_size_bytes: u64,
+) -> Result<AstroSsdPromptCacheDiskStore, AstroSsdPromptCacheDiskStoreError> {
+    open_disk_store_at(
+        astro_ssd_prompt_cache_directory.path().to_path_buf(),
+        astro_ssd_prompt_cache_directory.path().to_path_buf(),
+        global_astro_ssd_prompt_cache_maximum_size_bytes,
     )
 }
 
@@ -85,12 +96,7 @@ pub(super) fn load_published_block_state(
 }
 
 pub(super) fn runtime_with_shared_limits() -> MlxRuntime {
-    let memory_limits = MlxMemoryLimits::new(
-        DIRECT_MLX_TEST_ACTIVE_MEMORY_LIMIT_BYTES,
-        DIRECT_MLX_TEST_MLX_BUFFER_CACHE_LIMIT_BYTES,
-    )
-    .expect("the test memory limits should be valid");
-    MlxRuntime::initialize(memory_limits).expect("the pinned MLX runtime should initialize")
+    crate::common::initialize_direct_mlx_test_runtime_without_guard()
 }
 
 pub(super) fn astro_ssd_prompt_cache_block_key_for_seed(
@@ -172,6 +178,30 @@ pub(super) fn assert_split_tensor_shapes_match(
         assert_eq!(loaded_tensor.shape(), expected_tensor.shape());
         assert_eq!(loaded_tensor.dtype(), expected_tensor.dtype());
     }
+}
+
+pub(super) fn write_block_manifest_json(
+    block_directory: &Path,
+    format_version: &str,
+    block_hash_hex: &str,
+    block_index: u32,
+    parent_block_hash_hex: Option<&str>,
+    storage_contract_fingerprint: &str,
+) {
+    let manifest_json = serde_json::json!({
+        "format_version": format_version,
+        "block_hash": block_hash_hex,
+        "block_index": block_index,
+        "parent_block_hash": parent_block_hash_hex,
+        "storage_contract_fingerprint": storage_contract_fingerprint,
+        "has_sequence_state": true,
+        "has_boundary_state": true,
+    });
+    fs::write(
+        block_directory.join("manifest.json"),
+        manifest_json.to_string(),
+    )
+    .expect("the test should write the block manifest");
 }
 
 pub(super) mod hex {

@@ -1,11 +1,13 @@
-use super::chat_request_exchange::{plain_completed_event, send_cancellation, send_chat_request};
-use super::ipc_worker_transport::open_ipc_worker_transport;
+use super::chat_request_exchange::{
+    plain_completed_event, plain_token_id, send_cancellation, send_chat_request, spawn_chat_worker,
+    spawn_ready_chat_worker,
+};
 use super::scripted_chat_test_doubles::{
     MalformedFinishProcessor, ScriptedChatEngine, ScriptedChatProcessor,
 };
-use super::support::{chat_command, close_worker_transport, next_event, ready_event};
+use super::support::{chat_command, close_worker_transport, next_event};
 use super::tracking_chat_engine_test_doubles::TrackingChatEngine;
-use crate::{EngineBackedWorker, GeneratedToken};
+use crate::GeneratedToken;
 use ipc_protocol::{
     ChatGenerationCompletionReason, ChatGenerationFailureReason, ChatGenerationOutput, RequestId,
     WorkerCommand, WorkerEvent,
@@ -14,14 +16,9 @@ use std::time::Duration;
 use tokio::time::timeout;
 #[tokio::test]
 async fn should_emit_ordered_outputs_and_reuse_capacity_after_cancellation() {
-    let engine_worker =
-        EngineBackedWorker::new(ScriptedChatProcessor::new(), ScriptedChatEngine::new());
-    let (mut daemon_reader, mut daemon_writer, worker_reader_transport, worker_writer_transport) =
-        open_ipc_worker_transport();
-    let worker_task =
-        tokio::spawn(engine_worker.run(worker_reader_transport, worker_writer_transport));
+    let (mut daemon_reader, mut daemon_writer, worker_task) =
+        spawn_ready_chat_worker!(ScriptedChatProcessor::new(), ScriptedChatEngine::new()).await;
 
-    assert_eq!(next_event(&mut daemon_reader).await, ready_event());
     send_chat_request(&mut daemon_writer, 711, 7).await;
 
     assert_eq!(
@@ -60,40 +57,22 @@ fn parallel_tool_call_script_tokens() -> Vec<GeneratedToken> {
             first_decode_forward_elapsed_millis: Some(123),
             generation_finalization: None,
         },
-        GeneratedToken::TokenId {
-            token_id: 2,
-            is_reasoning_token: false,
-            expert_memory_mode: None,
-            mlx_memory_telemetry: None,
-            first_decode_forward_elapsed_millis: None,
-            generation_finalization: None,
-        },
-        GeneratedToken::TokenId {
-            token_id: 3,
-            is_reasoning_token: false,
-            expert_memory_mode: None,
-            mlx_memory_telemetry: None,
-            first_decode_forward_elapsed_millis: None,
-            generation_finalization: None,
-        },
+        plain_token_id(2),
+        plain_token_id(3),
     ]
 }
 
 #[tokio::test]
 async fn should_emit_every_parallel_tool_call_completed_after_thinking() {
-    let engine_worker = EngineBackedWorker::new(
+    let (mut daemon_reader, mut daemon_writer, worker_task) = spawn_ready_chat_worker!(
         ScriptedChatProcessor::with_parallel_tool_calls(),
         ScriptedChatEngine::with_astro_ssd_prompt_cache_restored_token_count_and_generated_tokens(
             0,
             parallel_tool_call_script_tokens(),
         ),
-    );
-    let (mut daemon_reader, mut daemon_writer, worker_reader_transport, worker_writer_transport) =
-        open_ipc_worker_transport();
-    let worker_task =
-        tokio::spawn(engine_worker.run(worker_reader_transport, worker_writer_transport));
+    )
+    .await;
 
-    assert_eq!(next_event(&mut daemon_reader).await, ready_event());
     let mut parallel_tool_call_command = chat_command(713, 7);
     parallel_tool_call_command.settings.max_output_tokens = 3;
     daemon_writer
@@ -192,18 +171,13 @@ fn second_test_glob_tool_call_output_event(request_number: u64) -> WorkerEvent {
 
 #[tokio::test]
 async fn should_report_a_bounded_actionable_reason_before_a_fatal_worker_exit() {
-    let engine_worker = EngineBackedWorker::new(
+    let (mut daemon_reader, mut daemon_writer, worker_task) = spawn_ready_chat_worker!(
         ScriptedChatProcessor::new(),
         ScriptedChatEngine::with_fatal_decode_reason(
             "direct MLX execution failed: [metal::malloc] Attempting to allocate 34359738368 bytes which is greater than the maximum allowed buffer size of 30150672384 bytes. at /private/build/mlx/array.cpp:352",
         ),
-    );
-    let (mut daemon_reader, mut daemon_writer, worker_reader_transport, worker_writer_transport) =
-        open_ipc_worker_transport();
-    let worker_task =
-        tokio::spawn(engine_worker.run(worker_reader_transport, worker_writer_transport));
-
-    assert_eq!(next_event(&mut daemon_reader).await, ready_event());
+    )
+    .await;
     send_chat_request(&mut daemon_writer, 799, 7).await;
 
     assert_eq!(
@@ -224,12 +198,8 @@ async fn should_report_a_bounded_actionable_reason_before_a_fatal_worker_exit() 
 
 #[tokio::test]
 async fn should_cancel_and_remain_reusable_after_malformed_output() {
-    let engine_worker =
-        EngineBackedWorker::new(MalformedFinishProcessor, TrackingChatEngine::new());
-    let (mut daemon_reader, mut daemon_writer, worker_reader_transport, worker_writer_transport) =
-        open_ipc_worker_transport();
-    let worker_task =
-        tokio::spawn(engine_worker.run(worker_reader_transport, worker_writer_transport));
+    let (mut daemon_reader, mut daemon_writer, worker_task) =
+        spawn_chat_worker!(MalformedFinishProcessor, TrackingChatEngine::new()).await;
 
     assert!(matches!(
         next_event(&mut daemon_reader).await,
@@ -267,14 +237,8 @@ async fn should_cancel_and_remain_reusable_after_malformed_output() {
 
 #[tokio::test]
 async fn should_ignore_a_stale_cancellation_after_request_completion() {
-    let engine_worker =
-        EngineBackedWorker::new(ScriptedChatProcessor::new(), ScriptedChatEngine::new());
-    let (mut daemon_reader, mut daemon_writer, worker_reader_transport, worker_writer_transport) =
-        open_ipc_worker_transport();
-    let worker_task =
-        tokio::spawn(engine_worker.run(worker_reader_transport, worker_writer_transport));
-
-    assert_eq!(next_event(&mut daemon_reader).await, ready_event());
+    let (mut daemon_reader, mut daemon_writer, worker_task) =
+        spawn_ready_chat_worker!(ScriptedChatProcessor::new(), ScriptedChatEngine::new()).await;
     send_chat_request(&mut daemon_writer, 731, 10).await;
     for _expected_event_number in 0..3 {
         next_event(&mut daemon_reader).await;
@@ -293,16 +257,11 @@ async fn should_ignore_a_stale_cancellation_after_request_completion() {
 
 #[tokio::test]
 async fn should_report_engine_astro_ssd_prompt_cache_restored_token_count_in_completion() {
-    let engine_worker = EngineBackedWorker::new(
+    let (mut daemon_reader, mut daemon_writer, worker_task) = spawn_ready_chat_worker!(
         ScriptedChatProcessor::new(),
         ScriptedChatEngine::with_astro_ssd_prompt_cache_restored_token_count(2_048),
-    );
-    let (mut daemon_reader, mut daemon_writer, worker_reader_transport, worker_writer_transport) =
-        open_ipc_worker_transport();
-    let worker_task =
-        tokio::spawn(engine_worker.run(worker_reader_transport, worker_writer_transport));
-
-    assert_eq!(next_event(&mut daemon_reader).await, ready_event());
+    )
+    .await;
     send_chat_request(&mut daemon_writer, 741, 11).await;
     let _first_output_event = next_event(&mut daemon_reader).await;
     let _second_output_event = next_event(&mut daemon_reader).await;

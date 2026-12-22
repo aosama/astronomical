@@ -1,12 +1,9 @@
 use std::time::Duration;
 
-use runtime_integration::{MlxMemoryLimits, MlxRuntime};
+use runtime_integration::MlxRuntime;
 use tokio::time::timeout;
 
 use super::resident_gate_up_fusion_support::*;
-use crate::common::{
-    DIRECT_MLX_TEST_ACTIVE_MEMORY_LIMIT_BYTES, DIRECT_MLX_TEST_MLX_BUFFER_CACHE_LIMIT_BYTES,
-};
 use mlx_bridge::{MlxArray, MlxCompiledSwiGlu};
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(115);
@@ -14,15 +11,7 @@ const TEST_TIMEOUT: Duration = Duration::from_secs(115);
 #[tokio::test]
 async fn should_preserve_resident_expert_outputs_after_gate_up_fusion() {
     timeout(TEST_TIMEOUT, async {
-        let _direct_mlx_guard = crate::common::direct_mlx_test_guard().await;
-        let runtime = MlxRuntime::initialize(
-            MlxMemoryLimits::new(
-                DIRECT_MLX_TEST_ACTIVE_MEMORY_LIMIT_BYTES,
-                DIRECT_MLX_TEST_MLX_BUFFER_CACHE_LIMIT_BYTES,
-            )
-            .expect("the fusion parity memory limits should be valid"),
-        )
-        .expect("the direct MLX runtime should initialize for fusion parity");
+        let runtime = crate::common::initialize_direct_mlx_test_runtime().await;
         let compiled_swiglu =
             MlxCompiledSwiGlu::new().expect("the shared SwiGLU graph should compile");
 
