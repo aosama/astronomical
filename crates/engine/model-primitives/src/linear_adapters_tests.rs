@@ -1,31 +1,29 @@
 //! The add-on path of a linear layer, on small known values.
 
-use decision_contract::decision_adapters_file::{DecisionAdapters, LinearAdapter};
 use serial_test::file_serial;
 
 use super::*;
 use crate::synthetic_weights_test_support::initialize_test_runtime;
 
 /// One add-on of rank 1 on a layer from 2 inputs to 3 outputs.
-fn rank_one_adapter(up_values: Vec<f32>) -> DecisionAdapters {
-    DecisionAdapters {
-        adapters: vec![LinearAdapter {
-            target: "layers.0.attn.Wo".to_owned(),
-            rank: 1,
-            input_width: 2,
-            output_width: 3,
-            down_values: vec![2.0, -1.0],
-            up_values,
-        }],
-    }
+const RANK_ONE_DOWN_VALUES: [f32; 2] = [2.0, -1.0];
+
+fn rank_one_adapter(up_values: &[f32]) -> [LinearAdapterWeights<'_>; 1] {
+    [LinearAdapterWeights {
+        target: "layers.0.attn.Wo",
+        rank: 1,
+        input_width: 2,
+        output_width: 3,
+        down_values: &RANK_ONE_DOWN_VALUES,
+        up_values,
+    }]
 }
 
 #[test]
 #[file_serial]
 fn should_add_up_times_down_times_input_to_the_layer_output() {
     let runtime = initialize_test_runtime();
-    let adapters =
-        LinearAdapters::upload(&runtime, &rank_one_adapter(vec![1.0, 0.5, -2.0])).unwrap();
+    let adapters = LinearAdapters::upload(&runtime, &rank_one_adapter(&[1.0, 0.5, -2.0])).unwrap();
     let layer_input = runtime.array_from_f32(&[3.0, 1.0], &[1, 2]).unwrap();
     let base_output = runtime
         .array_from_f32(&[10.0, 20.0, 30.0], &[1, 3])
@@ -43,7 +41,7 @@ fn should_add_up_times_down_times_input_to_the_layer_output() {
 #[file_serial]
 fn should_leave_the_layer_output_exactly_as_it_was_while_up_is_zero() {
     let runtime = initialize_test_runtime();
-    let adapters = LinearAdapters::upload(&runtime, &rank_one_adapter(vec![0.0; 3])).unwrap();
+    let adapters = LinearAdapters::upload(&runtime, &rank_one_adapter(&[0.0; 3])).unwrap();
     let layer_input = runtime.array_from_f32(&[3.0, 1.0], &[1, 2]).unwrap();
     let base_values = [0.1_f32, -7.25, 1.0e-30];
     let base_output = runtime.array_from_f32(&base_values, &[1, 3]).unwrap();
@@ -59,8 +57,7 @@ fn should_leave_the_layer_output_exactly_as_it_was_while_up_is_zero() {
 #[file_serial]
 fn should_pass_a_layer_without_an_add_on_through_unchanged() {
     let runtime = initialize_test_runtime();
-    let adapters =
-        LinearAdapters::upload(&runtime, &rank_one_adapter(vec![1.0, 1.0, 1.0])).unwrap();
+    let adapters = LinearAdapters::upload(&runtime, &rank_one_adapter(&[1.0, 1.0, 1.0])).unwrap();
     let layer_input = runtime.array_from_f32(&[3.0, 1.0], &[1, 2]).unwrap();
     let base_output = runtime.array_from_f32(&[4.0, 5.0], &[1, 2]).unwrap();
 
@@ -111,8 +108,7 @@ fn should_have_no_add_ons_when_built_empty() {
 #[file_serial]
 fn should_keep_a_bfloat16_layer_in_bfloat16_and_leave_it_exact_with_a_zero_add_on() {
     let runtime = initialize_test_runtime();
-    let adapters =
-        LinearAdapters::upload(&runtime, &rank_one_adapter(vec![0.0, 0.0, 0.0])).unwrap();
+    let adapters = LinearAdapters::upload(&runtime, &rank_one_adapter(&[0.0, 0.0, 0.0])).unwrap();
     let layer_input = runtime
         .astype(
             &runtime.array_from_f32(&[3.0, 1.0], &[1, 2]).unwrap(),

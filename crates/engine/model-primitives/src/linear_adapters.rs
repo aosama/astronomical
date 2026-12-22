@@ -13,8 +13,19 @@
 
 use std::collections::BTreeMap;
 
-use decision_contract::decision_adapters_file::DecisionAdapters;
 use mlx_bridge::{MlxArray, MlxBindingsContext, MlxCError};
+
+/// Borrowed weights for one linear layer's low-rank add-on, ready to upload
+/// onto the GPU without tying `model-primitives` to any domain contract format.
+#[derive(Clone, Copy, Debug)]
+pub struct LinearAdapterWeights<'a> {
+    pub target: &'a str,
+    pub rank: usize,
+    pub input_width: usize,
+    pub output_width: usize,
+    pub down_values: &'a [f32],
+    pub up_values: &'a [f32],
+}
 
 /// One layer's add-on on the GPU.
 pub struct LinearAdapterArrays {
@@ -31,27 +42,27 @@ pub struct LinearAdapters {
 }
 
 impl LinearAdapters {
-    /// Uploads a folder's add-on file.
+    /// Uploads a set of linear add-on weights onto the GPU.
     ///
     /// # Errors
     /// Returns the MLX description when an upload fails.
     pub fn upload(
         context: &MlxBindingsContext,
-        decision_adapters: &DecisionAdapters,
+        adapter_weights: &[LinearAdapterWeights<'_>],
     ) -> Result<Self, MlxCError> {
         let mut by_target = BTreeMap::new();
-        for adapter in &decision_adapters.adapters {
+        for adapter in adapter_weights {
             // A layer's widths and a rank are far below `i32::MAX`; the
             // engine has already checked them against the model's layers.
             let down = context.array_from_f32(
-                &adapter.down_values,
+                adapter.down_values,
                 &[adapter.rank as i32, adapter.input_width as i32],
             )?;
             let up = context.array_from_f32(
-                &adapter.up_values,
+                adapter.up_values,
                 &[adapter.output_width as i32, adapter.rank as i32],
             )?;
-            by_target.insert(adapter.target.clone(), LinearAdapterArrays { down, up });
+            by_target.insert(adapter.target.to_owned(), LinearAdapterArrays { down, up });
         }
         Ok(Self { by_target })
     }

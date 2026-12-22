@@ -19,7 +19,7 @@ workspace = true
 
 [features]
 default = []
-direct-mlx = ["dep:runtime-integration", "dep:mlx-bridge", "model-primitives/direct-mlx", "jangtq2-qwen35/direct-mlx"]
+direct-mlx = ["dep:runtime-integration", "dep:mlx-bridge", "model-primitives/direct-mlx"]
 
 # The engine contract, MLX memory and the astro_decoder_state_cache, below
 # every model family (issue #2340). One-way edge: nothing here may depend on a
@@ -30,10 +30,6 @@ model-primitives = { path = "../model-primitives" }
 lowercase-hex = { path = "../../foundation/lowercase-hex" }
 crc32fast.workspace = true
 sha2.workspace = true
-# The jangtq2 weight format (issue #1427): expert pages read its codebook
-# projections. It is a weight format, not a model family, and depends on no
-# engine crate.
-jangtq2-qwen35 = { path = "../../weight-formats/jangtq2-qwen35" }
 serde_json.workspace = true
 ipc-protocol = { path = "../../contracts/ipc-protocol" }
 memory-policy = { path = "../../foundation/memory-policy" }

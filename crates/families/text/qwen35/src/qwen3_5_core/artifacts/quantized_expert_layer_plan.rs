@@ -132,7 +132,10 @@ pub fn build_quantized_expert_layer_plan_with_stored_names_and_safetensors_heade
         tensor_sources.extend(projection_collection.tensor_sources);
         projection_quantization_modes.push(projection_collection.quantization_mode);
         if let Some(rotation) = projection_collection.jangtq2_rotation {
-            jangtq2_projection_rotations.push(((*projection_name).to_owned(), rotation));
+            jangtq2_projection_rotations.push((
+                (*projection_name).to_owned(),
+                to_engine_codebook_rotation(rotation),
+            ));
         }
     }
     assemble_expert_layer_plan(
@@ -185,7 +188,7 @@ pub fn projection_storage_contract(
         jangtq2_codebook_entry.validate().map_err(|source| {
             ExpertManifestError::Jangtq2Contract {
                 module_name: module_name.to_owned(),
-                source,
+                detail: source.to_string(),
             }
         })?;
         return Ok(ProjectionStorageContract {
@@ -365,7 +368,7 @@ fn validate_projection_codebook_geometry(
         .validate()
         .map_err(|source| ExpertManifestError::Jangtq2Contract {
             module_name: module_name.to_owned(),
-            source,
+            detail: source.to_string(),
         })?;
 
     let (input_width, output_width) = if projection_name == "down_proj" {
@@ -392,7 +395,7 @@ fn validate_projection_codebook_geometry(
     )
     .map_err(|source| ExpertManifestError::Jangtq2Contract {
         module_name: module_name.to_owned(),
-        source,
+        detail: source.to_string(),
     })?;
     for (source_tensor, expected_tensor) in [
         (
@@ -414,6 +417,65 @@ fn validate_projection_codebook_geometry(
         }
     }
     Ok(())
+}
+
+/// Converts a jangtq2 codebook rotation descriptor into the format-neutral
+/// `engine-core` representation stored on `QuantizedExpertLayerPlan`.
+#[must_use]
+pub(crate) fn to_engine_codebook_rotation(
+    rotation: jangtq2_qwen35::configuration::Jangtq2CodebookRotation,
+) -> engine_core::expert_paging::CodebookActivationRotation {
+    match rotation {
+        jangtq2_qwen35::configuration::Jangtq2CodebookRotation::NoRotation => {
+            engine_core::expert_paging::CodebookActivationRotation::NoRotation
+        }
+        jangtq2_qwen35::configuration::Jangtq2CodebookRotation::Hadamard32 => {
+            engine_core::expert_paging::CodebookActivationRotation::Hadamard32
+        }
+    }
+}
+
+/// Converts the format-neutral `engine-core` activation rotation back into the
+/// jangtq2 kernel descriptor consumed by the Qwen3.5 decode and prefill paths.
+#[cfg(feature = "direct-mlx")]
+#[must_use]
+pub(crate) fn from_engine_codebook_rotation(
+    rotation: engine_core::expert_paging::CodebookActivationRotation,
+) -> jangtq2_qwen35::configuration::Jangtq2CodebookRotation {
+    match rotation {
+        engine_core::expert_paging::CodebookActivationRotation::NoRotation => {
+            jangtq2_qwen35::configuration::Jangtq2CodebookRotation::NoRotation
+        }
+        engine_core::expert_paging::CodebookActivationRotation::Hadamard32 => {
+            jangtq2_qwen35::configuration::Jangtq2CodebookRotation::Hadamard32
+        }
+    }
+}
+
+/// Returns the decoded output shapes for every jangtq2 codebook tensor in a
+/// layer plan for `selected_expert_count` routed experts.
+#[cfg(any(test, feature = "direct-mlx"))]
+pub(crate) fn jangtq2_decoded_weight_page_shapes(
+    layer_plan: &QuantizedExpertLayerPlan,
+    selected_expert_count: usize,
+) -> Result<Vec<Vec<usize>>, ExpertManifestError> {
+    layer_plan
+        .tensor_sources
+        .iter()
+        .filter(|tensor_source| tensor_source.parameter_name == "tq2_packed")
+        .map(|packed_tensor_source| {
+            let bit_width = u32::try_from(packed_tensor_source.quantization_bits)
+                .map_err(|_| ExpertManifestError::InvalidBits)?;
+            jangtq2_qwen35::codebook::decoded_weight_page_shape(
+                &packed_tensor_source.full_shape,
+                bit_width,
+                selected_expert_count,
+            )
+            .ok_or_else(|| ExpertManifestError::InvalidShape {
+                tensor_name: packed_tensor_source.tensor_name.clone(),
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]

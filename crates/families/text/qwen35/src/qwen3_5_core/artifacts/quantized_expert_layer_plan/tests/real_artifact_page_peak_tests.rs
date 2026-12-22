@@ -5,7 +5,9 @@
 //! sources plus every decoded output — is what prefill admission must fit
 //! beside live request memory before any expert of the layer can load.
 
-use crate::qwen3_5_core::artifacts::quantized_expert_layer_plan::build_quantized_expert_layer_plans;
+use crate::qwen3_5_core::artifacts::quantized_expert_layer_plan::{
+    build_quantized_expert_layer_plans, jangtq2_decoded_weight_page_shapes,
+};
 use crate::qwen3_5_core::artifacts::{
     Qwen3_5ArtifactValidator, Qwen3_5ShardIndex, qwen3_5_language_tensor_profiles,
 };
@@ -33,9 +35,9 @@ fn should_keep_every_jangtq2_complete_layer_page_peak_under_six_gigabytes() {
         let complete_source_payload_bytes = layer_plan
             .complete_expert_payload_byte_count()
             .expect("complete-layer source bytes should compute");
-        let decoded_shapes = layer_plan
-            .jangtq2_decoded_weight_page_shapes(layer_plan.expert_capacity)
-            .expect("complete-layer decoded shapes should compute");
+        let decoded_shapes =
+            jangtq2_decoded_weight_page_shapes(layer_plan, layer_plan.expert_capacity)
+                .expect("complete-layer decoded shapes should compute");
         let page_peak_bytes = crate::memory::expert_page_peak_allocation_bytes(
             complete_source_payload_bytes,
             &decoded_shapes,

@@ -6,9 +6,9 @@
 use std::path::PathBuf;
 
 use engine_core::expert_paging::{
-    QuantizationMode, QuantizedExpertLayerPlan, QuantizedTensorSource, SafetensorsDtype,
+    CodebookActivationRotation, QuantizationMode, QuantizedExpertLayerPlan, QuantizedTensorSource,
+    SafetensorsDtype,
 };
-use jangtq2_qwen35::configuration::Jangtq2CodebookRotation;
 
 use super::{
     ExpertPagingError, codebook_bit_width_of, reject_declared_jangtq2_rotation,
@@ -39,7 +39,7 @@ fn tensor_source(
 
 fn layer_plan_with(
     tensor_sources: Vec<QuantizedTensorSource>,
-    jangtq2_projection_rotations: Vec<(String, Jangtq2CodebookRotation)>,
+    jangtq2_projection_rotations: Vec<(String, CodebookActivationRotation)>,
 ) -> QuantizedExpertLayerPlan {
     QuantizedExpertLayerPlan {
         layer_prefix: "projection-plan.layers.2".to_owned(),
@@ -71,7 +71,10 @@ fn should_accept_a_projection_that_declares_no_rotation() {
 fn should_ignore_a_rotation_declared_for_another_projection() {
     let layer_plan = layer_plan_with(
         Vec::new(),
-        vec![("down_proj".to_owned(), Jangtq2CodebookRotation::Hadamard32)],
+        vec![(
+            "down_proj".to_owned(),
+            CodebookActivationRotation::Hadamard32,
+        )],
     );
 
     assert!(reject_declared_jangtq2_rotation(&layer_plan, "gate_proj", "affine").is_ok());
@@ -81,7 +84,10 @@ fn should_ignore_a_rotation_declared_for_another_projection() {
 fn should_reject_a_declared_rotation_naming_the_storage_kind() {
     let layer_plan = layer_plan_with(
         Vec::new(),
-        vec![("gate_proj".to_owned(), Jangtq2CodebookRotation::NoRotation)],
+        vec![(
+            "gate_proj".to_owned(),
+            CodebookActivationRotation::NoRotation,
+        )],
     );
 
     let rejection = reject_declared_jangtq2_rotation(&layer_plan, "gate_proj", "affine")

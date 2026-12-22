@@ -180,6 +180,11 @@ fn should_detect_a_qwen35_to_quantizer_dependency() {
 fn should_detect_new_issue_3198_boundary_violations() {
     for (source_crate, forbidden_crate, expected_rule) in [
         (
+            "engine-core",
+            "jangtq2-qwen35",
+            "engine-core-without-jangtq2",
+        ),
+        (
             "decision-models",
             "qwen35",
             "decision-models-without-qwen35",

@@ -23,9 +23,8 @@ use mlx_bridge::MlxArray;
 use runtime_integration::{MlxMemoryLimits, MlxRuntime};
 
 use crate::decision_models::decision_adapters::{
-    check_adapter_targets, read_decision_adapters, unusable_adapters,
+    check_adapter_targets, read_decision_adapters, unusable_adapters, upload_decision_adapters,
 };
-use crate::linear_adapters::LinearAdapters;
 use crate::qwen3_5_core::model::layer_additions::Qwen3_5LayerAdditions;
 use crate::qwen3_5_core::model_math::differentiable_gated_delta::DifferentiableGatedDelta;
 use crate::{
@@ -214,7 +213,7 @@ fn put_folder_add_ons_in_force(
         .adapter_targets()
         .map_err(|target_error| unusable_adapters(&target_error.to_string()))?;
     check_adapter_targets(&decision_adapters, &adapter_targets)?;
-    let adapters = LinearAdapters::upload(model.runtime(), &decision_adapters)
+    let adapters = upload_decision_adapters(model.runtime(), &decision_adapters)
         .map_err(|upload_error| backbone_failure("add-on upload", &upload_error.to_string()))?;
     model.set_layer_additions(Some(Rc::new(Qwen3_5LayerAdditions {
         adapters,

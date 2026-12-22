@@ -410,7 +410,10 @@ fn uploaded_adapters(
     }
     let targets = laya_adapter_targets(tensors, configuration, weight_layout)?;
     check_adapter_targets(decision_adapters, &targets)?;
-    match LinearAdapters::upload(runtime, decision_adapters) {
+    match crate::decision_models::decision_adapters::upload_decision_adapters(
+        runtime,
+        decision_adapters,
+    ) {
         Ok(adapters) => Ok(adapters),
         Err(upload_error) => Err(unusable_adapters(&upload_error.to_string())),
     }

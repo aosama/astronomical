@@ -20,6 +20,9 @@ workspace = true
 # the daemon discovers models without linking MLX.
 [dependencies]
 lowercase-hex = { path = "../lowercase-hex" }
+# Canonical wire-level capability value types (such as `ReasoningEffort`),
+# owned in crates/contracts so contracts never reach upward into foundation.
+rest-contract = { path = "../../contracts/rest-contract" }
 # The voice-name rule discovery lists speech voices by, shared with the
 # engines that load them; pure Rust with no further dependencies.
 speech-contract = { path = "../../contracts/speech-contract" }

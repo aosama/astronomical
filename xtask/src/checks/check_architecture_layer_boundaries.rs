@@ -13,12 +13,16 @@ use crate::check_architecture::{
     reachability_violations,
 };
 
+const CONTRACTS_LAYER_MARKER: &str = "/crates/contracts/";
 const FOUNDATION_LAYER_MARKER: &str = "/crates/foundation/";
 const HARDWARE_LAYER_MARKER: &str = "/crates/hardware/";
 const ENGINE_LAYER_MARKER: &str = "/crates/engine/";
 const SERVING_LAYER_MARKER: &str = "/crates/serving/";
 const FAMILY_LAYER_MARKER: &str = "/crates/families/";
 const TOOLING_LAYER_MARKER: &str = "/crates/tooling/";
+
+pub(crate) const CONTRACTS_WITHOUT_FOUNDATION_RULE: &str = "contracts-without-foundation";
+const CONTRACTS_WITHOUT_FOUNDATION_RATIONALE: &str = "wire and protocol crates under crates/contracts/ sit at layer 0 below crates/foundation/ and must never reach upward into foundation crates";
 
 pub(crate) const FOUNDATION_WITHOUT_MLX_RULE: &str = "foundation-without-mlx-bindings";
 const FOUNDATION_WITHOUT_MLX_RATIONALE: &str = "every crate under crates/foundation/ must stay pure Rust and free of MLX bindings so daemons and tooling never link the native GPU runtime";
@@ -36,7 +40,8 @@ pub(crate) const FAMILY_WITHOUT_TOOLING_RULE: &str = "family-without-tooling";
 const FAMILY_WITHOUT_TOOLING_RATIONALE: &str = "model families under crates/families/ must not depend on offline or auxiliary tools under crates/tooling/";
 
 /// Every layer-boundary rule this module checks, for the checker's pass lines.
-pub(crate) const LAYER_BOUNDARY_RULE_NAMES: [&str; 5] = [
+pub(crate) const LAYER_BOUNDARY_RULE_NAMES: [&str; 6] = [
+    CONTRACTS_WITHOUT_FOUNDATION_RULE,
     FOUNDATION_WITHOUT_MLX_RULE,
     FOUNDATION_WITHOUT_MLX_FORK_RULE,
     FOUNDATION_WITHOUT_HARDWARE_RULE,
@@ -52,6 +57,12 @@ struct LayerToLayerRule {
 }
 
 const LAYER_TO_LAYER_RULES: &[LayerToLayerRule] = &[
+    LayerToLayerRule {
+        rule_name: CONTRACTS_WITHOUT_FOUNDATION_RULE,
+        source_layer_marker: CONTRACTS_LAYER_MARKER,
+        forbidden_layer_marker: FOUNDATION_LAYER_MARKER,
+        rationale: CONTRACTS_WITHOUT_FOUNDATION_RATIONALE,
+    },
     LayerToLayerRule {
         rule_name: FOUNDATION_WITHOUT_HARDWARE_RULE,
         source_layer_marker: FOUNDATION_LAYER_MARKER,

@@ -117,6 +117,15 @@ const FORBIDDEN_DEPENDENCY_RULES: &[ForbiddenDependencyRule] = &[
         forbidden_crate: "qwen35",
         rationale: "the engine core holds machinery every model family shares, so it must build without any family crate; a family supplies its parts through the engine core's traits",
     },
+    // `jangtq2-qwen35` declares Metal kernels through `model-primitives`, so
+    // `engine-core` must not reach back into `jangtq2-qwen35` and create a
+    // folder-level cycle between `crates/engine/` and `crates/weight-formats/`.
+    ForbiddenDependencyRule {
+        rule_name: "engine-core-without-jangtq2",
+        source_crate: "engine-core",
+        forbidden_crate: "jangtq2-qwen35",
+        rationale: "engine-core must stay independent of the jangtq2 weight format so crates/engine/ and crates/weight-formats/ stay acyclic",
+    },
     // The quantizer reaches the Qwen 3.5 family only through the probe crate
     // above it (issue #2340), so the worker and daemon, which build on the
     // family, never compile the quantizer.

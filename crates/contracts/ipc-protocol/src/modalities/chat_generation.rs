@@ -142,7 +142,7 @@ pub enum ChatToolChoice {
     },
 }
 
-pub use model_discovery::ReasoningEffort;
+pub use rest_contract::ReasoningEffort;
 
 const fn default_preserve_thinking() -> bool {
     true

@@ -19,7 +19,7 @@ workspace = true
 
 [features]
 default = []
-direct-mlx = ["dep:decision-contract", "dep:runtime-integration", "dep:mlx-bridge", "dep:memory-policy"]
+direct-mlx = ["dep:runtime-integration", "dep:mlx-bridge", "dep:memory-policy"]
 # The synthetic weight helpers for dependents' GPU tests (dev builds only).
 test-support = ["dep:tempfile"]
 
@@ -27,9 +27,6 @@ test-support = ["dep:tempfile"]
 # (`cargo xtask check-architecture` fails the build if it does) or on a model
 # family (every family depends on this crate, so Cargo refuses the cycle).
 [dependencies]
-# The add-on weight file format the linear adapters read. Optional because the
-# adapters exist only with direct-mlx, so default builds never compile it.
-decision-contract = { path = "../../contracts/decision-contract", optional = true }
 # The MLX memory telemetry types the forward-pass report fills in.
 memory-policy = { path = "../../foundation/memory-policy", optional = true }
 runtime-integration = { path = "../../hardware/runtime-integration", features = ["mlx"], optional = true }
