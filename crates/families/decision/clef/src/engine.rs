@@ -34,7 +34,7 @@ use super::whole_model_scorer::ClefWholeModelSpec;
 use crate::decision_models::calibration_override::read_calibration_override;
 use crate::decision_models::decision_engine_shell::{DecisionEngineShell, LoadedDecisionModel};
 use crate::decision_models::head_tuning::read_head_tuning;
-use crate::qwen_backbone::{HoldsDecisionBackbone, PREFILL_CHUNK_TOKENS, QwenDecisionBackbone};
+use crate::qwen_backbone::{PREFILL_CHUNK_TOKENS, QwenDecisionBackbone};
 use crate::qwen_family_shell::{
     QwenDecisionFamilyAdapter, QwenDecisionFamilySpec, require_loaded_qwen_state,
 };
@@ -59,15 +59,7 @@ pub struct LoadedClefState {
     calibration_override: CalibrationOverride,
 }
 
-impl HoldsDecisionBackbone for LoadedClefState {
-    fn decision_backbone(&self) -> &QwenDecisionBackbone {
-        &self.backbone
-    }
-
-    fn decision_backbone_mut(&mut self) -> &mut QwenDecisionBackbone {
-        &mut self.backbone
-    }
-}
+qwen_decision_backbone::impl_holds_decision_backbone!(LoadedClefState, backbone);
 
 impl QwenDecisionFamilySpec for ClefFamilySpec {
     type LoadedState = LoadedClefState;
@@ -87,12 +79,12 @@ impl QwenDecisionFamilySpec for ClefFamilySpec {
         let head_settings = ClefHeadSettings::read(model_directory)?;
         let calibration_override = read_calibration_override(model_directory)?;
         let tokenizer = ClefTokenizer::read(model_directory)?;
-        let backbone = QwenDecisionBackbone::load(model_directory, memory_limits)?;
-        if backbone.model.hidden_size() as usize != head_settings.hidden_size {
-            return Err(DecisionFailure::fatal_execution(
-                "Clef's joint head was trained for a different backbone width",
-            ));
-        }
+        let backbone = QwenDecisionBackbone::load_with_expected_hidden_size(
+            model_directory,
+            memory_limits,
+            head_settings.hidden_size,
+            "Clef's joint head was trained for a different backbone width",
+        )?;
         let mut head_weights =
             ClefHeadWeights::read(backbone.model.runtime(), model_directory, &head_settings)?;
         head_weights.apply_tuning(&read_head_tuning(model_directory, TunableHeadFamily::Clef)?)?;

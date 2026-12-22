@@ -4,8 +4,9 @@ use std::path::Path;
 use model_primitives::performance_attribution::PerformanceAttribution;
 
 use super::{
-    ComponentShardCount, DiffusionArtifactSpec, ValidatedDiffusionArtifact,
-    ValidatedDiffusionArtifactInputs, measure_image_artifact_validation,
+    ComponentShardCount, DiffusionArtifactSpec, DiffusionArtifactValidation,
+    DiffusionArtifactValidator, ValidatedDiffusionArtifact, ValidatedDiffusionArtifactInputs,
+    measure_image_artifact_validation,
 };
 
 #[derive(Debug, Eq, PartialEq)]
@@ -44,28 +45,33 @@ fn validate_existing_directory(
     Ok(provenance_revision)
 }
 
+fn sample_validated_artifact(
+    revision: &str,
+    text_encoder_shards: usize,
+) -> ValidatedDiffusionArtifact<SampleArtifactSpec> {
+    ValidatedDiffusionArtifact::assemble(ValidatedDiffusionArtifactInputs {
+        revision: revision.to_owned(),
+        license: "apache-2.0",
+        extra_metadata: 4,
+        pipeline_config: "pipeline",
+        scheduler_config: "scheduler",
+        text_encoder_config: "text",
+        text_encoder_inventory: 10,
+        transformer_config: "transformer",
+        transformer_inventory: 20,
+        vae_config: "vae",
+        vae_inventory: 30,
+        document_files: BTreeMap::new(),
+        sidecar_files: BTreeMap::new(),
+        text_encoder_weights: SampleShardWeights(text_encoder_shards),
+        transformer_weights: SampleShardWeights(1),
+        vae_weights: SampleShardWeights(1),
+    })
+}
+
 #[test]
 fn should_assemble_validated_diffusion_artifact_and_transfer_retained_weight_owners() {
-    let validated_artifact = ValidatedDiffusionArtifact::<SampleArtifactSpec>::assemble(
-        ValidatedDiffusionArtifactInputs {
-            revision: "abc123".to_owned(),
-            license: "apache-2.0",
-            extra_metadata: 4,
-            pipeline_config: "pipeline",
-            scheduler_config: "scheduler",
-            text_encoder_config: "text",
-            text_encoder_inventory: 10,
-            transformer_config: "transformer",
-            transformer_inventory: 20,
-            vae_config: "vae",
-            vae_inventory: 30,
-            document_files: BTreeMap::new(),
-            sidecar_files: BTreeMap::new(),
-            text_encoder_weights: SampleShardWeights(2),
-            transformer_weights: SampleShardWeights(1),
-            vae_weights: SampleShardWeights(1),
-        },
-    );
+    let validated_artifact = sample_validated_artifact("abc123", 2);
 
     assert_eq!(validated_artifact.revision(), "abc123");
     assert_eq!(validated_artifact.weight_layout(), 4);
@@ -111,4 +117,37 @@ fn should_reject_missing_directory_and_pass_existing_directory_in_validation_wra
         validate_existing_directory,
     );
     assert_eq!(rejected, Err("missing-directory"));
+}
+
+struct SampleArtifactValidation;
+
+impl DiffusionArtifactValidation for SampleArtifactValidation {
+    type Spec = SampleArtifactSpec;
+    type Provenance = &'static str;
+
+    fn missing_directory_error() -> String {
+        "missing-directory".to_owned()
+    }
+
+    fn validate_directory(
+        _model_directory: &Path,
+        provenance: &'static str,
+    ) -> Result<ValidatedDiffusionArtifact<SampleArtifactSpec>, String> {
+        Ok(sample_validated_artifact(provenance, 1))
+    }
+}
+
+#[test]
+fn should_validate_or_reject_directory_through_shared_diffusion_artifact_validator() {
+    let temporary_directory = tempfile::tempdir().expect("temporary directory");
+    let validated = DiffusionArtifactValidator::<SampleArtifactValidation>::new()
+        .validate(temporary_directory.path(), "rev-shared")
+        .expect("existing directory validates");
+    assert_eq!(validated.revision(), "rev-shared");
+
+    let missing_directory = temporary_directory.path().join("does-not-exist");
+    let missing_error = DiffusionArtifactValidator::<SampleArtifactValidation>::default()
+        .validate(&missing_directory, "rev-shared")
+        .expect_err("missing directory must fail");
+    assert_eq!(missing_error, "missing-directory");
 }

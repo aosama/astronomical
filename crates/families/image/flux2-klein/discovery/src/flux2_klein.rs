@@ -20,8 +20,9 @@ use model_discovery::{
     DiffusionPipelineConfigurationFailure, DiffusionPipelineGeometryChecks,
     FlowMatchSchedulerProfile, ImageDirectoryEvidence, ImageGenerationCapabilities,
     IndexedSafetensorsMeasurementError, ModelLicense, classifies_pipeline_index_with,
-    measure_indexed_safetensors_component_bytes, nonempty_file_size, pipeline_provenance,
-    require_bounded_nonempty_sidecars, verify_diffusion_pipeline_geometries,
+    measure_indexed_safetensors_component_bytes, nonempty_file_size,
+    require_bounded_nonempty_sidecars, resolve_diffusion_pipeline_configuration_failure,
+    verified_pipeline_directory_evidence, verify_diffusion_pipeline_geometries,
 };
 
 pub(super) const CANONICAL_MODEL_ID: &str = "FLUX.2-klein-4B";
@@ -145,38 +146,30 @@ fn verify_model_directory_evidence(
             |sidecar| Flux2KleinDirectoryVerificationError::MissingOrInvalidSidecar { sidecar },
         )?;
     let model_size_bytes = measure_modular_weight_bytes(model_directory)?;
-    let (provider_model_id, revision) = pipeline_provenance(model_directory, PROVIDER_MODEL_ID)
-        .ok_or(Flux2KleinDirectoryVerificationError::MissingRevision)?;
-    Ok(ImageDirectoryEvidence {
-        canonical_model_id: CANONICAL_MODEL_ID.to_owned(),
-        provider_model_id,
-        revision,
-        license: ModelLicense::Apache20,
-        capabilities: flux2_klein_capabilities(),
+    verified_pipeline_directory_evidence(
+        model_directory,
+        CANONICAL_MODEL_ID,
+        PROVIDER_MODEL_ID,
+        ModelLicense::Apache20,
+        flux2_klein_capabilities(),
         model_size_bytes,
-    })
+    )
+    .ok_or(Flux2KleinDirectoryVerificationError::MissingRevision)
 }
 
-const fn map_pipeline_configuration_failure(
+fn map_pipeline_configuration_failure(
     failure: DiffusionPipelineConfigurationFailure,
 ) -> Flux2KleinDirectoryVerificationError {
-    match failure {
-        DiffusionPipelineConfigurationFailure::PipelineIndex => {
-            Flux2KleinDirectoryVerificationError::InvalidPipelineIndex
-        }
-        DiffusionPipelineConfigurationFailure::Transformer => {
-            Flux2KleinDirectoryVerificationError::InvalidTransformerConfiguration
-        }
-        DiffusionPipelineConfigurationFailure::TextEncoder => {
-            Flux2KleinDirectoryVerificationError::InvalidTextEncoderConfiguration
-        }
-        DiffusionPipelineConfigurationFailure::Vae => {
-            Flux2KleinDirectoryVerificationError::InvalidVaeConfiguration
-        }
-        DiffusionPipelineConfigurationFailure::Scheduler => {
-            Flux2KleinDirectoryVerificationError::InvalidSchedulerConfiguration
-        }
-    }
+    resolve_diffusion_pipeline_configuration_failure(
+        failure,
+        [
+            Flux2KleinDirectoryVerificationError::InvalidPipelineIndex,
+            Flux2KleinDirectoryVerificationError::InvalidTransformerConfiguration,
+            Flux2KleinDirectoryVerificationError::InvalidTextEncoderConfiguration,
+            Flux2KleinDirectoryVerificationError::InvalidVaeConfiguration,
+            Flux2KleinDirectoryVerificationError::InvalidSchedulerConfiguration,
+        ],
+    )
 }
 
 fn validate_apache_2_license(

@@ -26,6 +26,7 @@ use crate::pipeline::QwenImage21Pipeline;
 use crate::render_contract::{QwenImage21RenderAdvance, QwenImage21RenderRequest};
 use crate::render_session::QwenImage21RenderSession;
 use memory_policy::telemetry::MlxActiveMemoryBreakdown;
+use model_primitives::FamilyEngineSettings;
 use model_primitives::performance_attribution::{
     ModelLoadingPerformanceAttributionMetadata, PerformanceAttribution, PerformanceAttributionLog,
     PerformanceAttributionOutcome, PerformanceOperation,
@@ -78,20 +79,20 @@ impl QwenImage21MlxComponents {
     pub fn new(
         model_directory: impl Into<PathBuf>,
         provenance: QwenImage21ArtifactProvenance,
-        effective_mlx_memory_ceiling_bytes: usize,
-        mlx_buffer_cache_limit_bytes: usize,
-        performance_attribution_enabled: bool,
-        performance_attribution_log_path: PathBuf,
+        family_engine_settings: &FamilyEngineSettings,
     ) -> Self {
         Self {
             model_directory: model_directory.into(),
             provenance,
-            effective_mlx_memory_ceiling_bytes,
+            effective_mlx_memory_ceiling_bytes: family_engine_settings
+                .effective_mlx_memory_ceiling_bytes,
             floor_raise_limit_bytes: 0,
-            mlx_buffer_cache_limit_bytes,
+            mlx_buffer_cache_limit_bytes: family_engine_settings.mlx_buffer_cache_limit_bytes,
             minimum_mlx_memory_ceiling_bytes: None,
-            performance_attribution_enabled,
-            performance_attribution_log_path,
+            performance_attribution_enabled: family_engine_settings.performance_attribution_enabled,
+            performance_attribution_log_path: family_engine_settings
+                .performance_attribution_log_path
+                .clone(),
             performance_attribution_log: None,
             runtime: None,
             request_id: None,

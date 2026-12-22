@@ -57,12 +57,7 @@ pub fn build_flux2_klein_image_engine(
             serving_model_id.to_owned(),
             model_directory,
             provenance,
-            family_engine_settings.effective_mlx_memory_ceiling_bytes,
-            family_engine_settings.mlx_buffer_cache_limit_bytes,
-            family_engine_settings.performance_attribution_enabled,
-            family_engine_settings
-                .performance_attribution_log_path
-                .clone(),
+            family_engine_settings,
         )),
     )
 }

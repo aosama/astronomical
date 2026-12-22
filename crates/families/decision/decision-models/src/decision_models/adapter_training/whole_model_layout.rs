@@ -9,14 +9,15 @@
 //! add-ons: were it zero too, neither matrix would ever get a gradient.
 
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
-use decision_contract::FloatVector;
 use decision_contract::decision_training_job::TrainedTensor;
+use decision_contract::{DecisionFailure, FloatVector};
 use decision_training::head_parameters::ParameterLayout;
 use mlx_bridge::{MlxArray, MlxCError};
 
 use crate::decision_models::decision_adapters::AdapterTarget;
-use crate::decision_models::training::gpu_math::{GpuMath, GpuResult};
+use crate::decision_models::training::gpu_math::{GpuMath, GpuResult, GpuTrainingError};
 use crate::decision_models::training::gpu_upload::upload_parameters;
 use crate::linear_adapters::LinearAdapters;
 
@@ -24,6 +25,35 @@ use crate::linear_adapters::LinearAdapters;
 /// usual size for a few thousand examples: enough to change what a layer
 /// reads, small enough not to memorise a few hundred questions.
 pub const ADAPTER_RANK: usize = 8;
+
+/// Refusal returned when whole-model training is requested on a folder that
+/// already ships whole-model add-on weights.
+#[must_use]
+pub fn already_trained_as_a_whole_failure() -> DecisionFailure {
+    DecisionFailure::invalid_request(
+        "this model was already trained as a whole; train the original model instead",
+    )
+}
+
+/// Maps a serving-layer [`DecisionFailure`] into a GPU training error while
+/// preserving its exact diagnostic text.
+#[must_use]
+pub fn decision_to_gpu_training_error(failure: DecisionFailure) -> GpuTrainingError {
+    GpuTrainingError(failure.to_string())
+}
+
+/// Builds the shared [`WholeModelLayout`] at the standard [`ADAPTER_RANK`].
+#[must_use]
+pub fn standard_whole_model_layout(
+    scorer_layout: &ParameterLayout,
+    adapter_targets: Vec<AdapterTarget>,
+) -> Rc<WholeModelLayout> {
+    Rc::new(WholeModelLayout {
+        scorer_layout: scorer_layout.clone(),
+        adapter_targets,
+        adapter_rank: ADAPTER_RANK,
+    })
+}
 
 /// Where every trainable parameter of a whole-model training goes.
 pub struct WholeModelLayout {

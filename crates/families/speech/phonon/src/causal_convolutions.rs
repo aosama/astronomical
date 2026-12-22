@@ -6,6 +6,10 @@ use mlx_bridge::{MlxArray, MlxDtype};
 use runtime_integration::MlxRuntime;
 
 use speech::speech_models::checkpoint_tensors::CheckpointTensors;
+use speech::speech_models::mlx_layers::conv1d_ops::{
+    UnbatchedConv1dGeometry, add_optional_bias, apply_unbatched_conv_transpose1d,
+    apply_unbatched_conv1d,
+};
 use speech::speech_models::mlx_layers::convolution_weight_layout::{
     convolution_weight_for_mlx, transposed_convolution_weight_for_mlx,
 };
@@ -25,6 +29,15 @@ impl CausalGeometry {
         dilation: 1,
         groups: 1,
     };
+
+    const fn as_unbatched_zero_padded(self) -> UnbatchedConv1dGeometry {
+        UnbatchedConv1dGeometry {
+            stride: self.stride,
+            padding: 0,
+            dilation: self.dilation,
+            groups: self.groups,
+        }
+    }
 }
 
 /// Zeros pad the start by the kernel's reach less the stride, which is what
@@ -66,24 +79,13 @@ impl CausalConv1d {
         } else {
             input.retain()?
         };
-        let CausalGeometry {
-            stride,
-            dilation,
-            groups,
-        } = self.geometry;
-        let convolved = runtime.conv1d(
-            &runtime.expand_dims(&padded, 0)?,
+        apply_unbatched_conv1d(
+            runtime,
+            &padded,
             &self.weight,
-            stride,
-            0,
-            dilation,
-            groups,
-        )?;
-        let unbatched = runtime.squeeze_axis(&convolved, 0)?;
-        match &self.bias {
-            Some(bias) => Ok(runtime.add(&unbatched, bias)?),
-            None => Ok(unbatched),
-        }
+            self.bias.as_ref(),
+            self.geometry.as_unbatched_zero_padded(),
+        )
     }
 }
 
@@ -123,24 +125,22 @@ impl CausalConvTranspose1d {
         runtime: &MlxRuntime,
         input: &MlxArray,
     ) -> Result<MlxArray, SpeechModelError> {
-        let batched_input = runtime.expand_dims(input, 0)?;
-        let full_output = runtime.conv_transpose1d(
-            &batched_input,
+        let upsampled = apply_unbatched_conv_transpose1d(
+            runtime,
+            input,
             &self.weight,
-            self.stride,
+            UnbatchedConv1dGeometry {
+                stride: self.stride,
+                padding: 0,
+                dilation: 1,
+                groups: self.groups,
+            },
             0,
-            1,
-            0,
-            self.groups,
         )?;
-        let upsampled = runtime.squeeze_axis(&full_output, 0)?;
         let kept_length = input.shape()[0] * self.stride;
         let channel_count = upsampled.shape()[1];
         let kept = runtime.slice(&upsampled, &[0, 0], &[kept_length, channel_count], &[1, 1])?;
-        match &self.bias {
-            Some(bias) => Ok(runtime.add(&kept, bias)?),
-            None => Ok(kept),
-        }
+        add_optional_bias(runtime, &kept, self.bias.as_ref())
     }
 }
 

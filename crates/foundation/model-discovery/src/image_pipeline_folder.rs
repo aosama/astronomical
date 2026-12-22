@@ -219,6 +219,45 @@ pub struct DiffusionPipelineGeometryChecks<
     pub scheduler_profile: &'profile FlowMatchSchedulerProfile,
 }
 
+/// Maps a [`DiffusionPipelineConfigurationFailure`] to a family-specific error
+/// using the five ordered error values (`pipeline_index`, `transformer`,
+/// `text_encoder`, `vae`, `scheduler`).
+pub fn resolve_diffusion_pipeline_configuration_failure<Error>(
+    failure: DiffusionPipelineConfigurationFailure,
+    [pipeline_index, transformer, text_encoder, vae, scheduler]: [Error; 5],
+) -> Error {
+    match failure {
+        DiffusionPipelineConfigurationFailure::PipelineIndex => pipeline_index,
+        DiffusionPipelineConfigurationFailure::Transformer => transformer,
+        DiffusionPipelineConfigurationFailure::TextEncoder => text_encoder,
+        DiffusionPipelineConfigurationFailure::Vae => vae,
+        DiffusionPipelineConfigurationFailure::Scheduler => scheduler,
+    }
+}
+
+/// Resolves pipeline provenance and assembles [`ImageDirectoryEvidence`] when
+/// an immutable revision is present on record.
+#[must_use]
+pub fn verified_pipeline_directory_evidence(
+    model_directory: &Path,
+    canonical_model_id: &str,
+    family_provider_model_id: &str,
+    license: ModelLicense,
+    capabilities: ImageGenerationCapabilities,
+    model_size_bytes: u64,
+) -> Option<ImageDirectoryEvidence> {
+    let (provider_model_id, revision) =
+        pipeline_provenance(model_directory, family_provider_model_id)?;
+    Some(ImageDirectoryEvidence {
+        canonical_model_id: canonical_model_id.to_owned(),
+        provider_model_id,
+        revision,
+        license,
+        capabilities,
+        model_size_bytes,
+    })
+}
+
 /// Validates all five standard Diffusers component configurations in fixed
 /// diagnostic precedence order.
 pub fn verify_diffusion_pipeline_geometries<

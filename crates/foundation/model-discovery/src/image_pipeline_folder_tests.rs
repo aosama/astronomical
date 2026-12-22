@@ -106,6 +106,16 @@ fn should_accept_only_the_reviewed_scheduler_profile() {
     ));
 }
 
+fn write_model_index_revision(model_directory: &Path, revision: &str) {
+    let download_metadata_directory = model_directory.join(".cache/huggingface/download");
+    fs::create_dir_all(&download_metadata_directory).unwrap();
+    fs::write(
+        download_metadata_directory.join("model_index.json.metadata"),
+        format!("{revision}\nignored\n"),
+    )
+    .unwrap();
+}
+
 #[test]
 fn should_read_the_pipeline_revision_hugging_face_recorded_or_report_none() {
     let model_directory = tempfile::tempdir().unwrap();
@@ -113,13 +123,10 @@ fn should_read_the_pipeline_revision_hugging_face_recorded_or_report_none() {
         pipeline_provenance(model_directory.path(), "provider/pipeline"),
         None
     );
-    let download_metadata_directory = model_directory.path().join(".cache/huggingface/download");
-    fs::create_dir_all(&download_metadata_directory).unwrap();
-    fs::write(
-        download_metadata_directory.join("model_index.json.metadata"),
-        "4db4e8c0c0e7a1debf0320415bec8388e888494c\nignored\n",
-    )
-    .unwrap();
+    write_model_index_revision(
+        model_directory.path(),
+        "4db4e8c0c0e7a1debf0320415bec8388e888494c",
+    );
     assert_eq!(
         pipeline_provenance(model_directory.path(), "provider/pipeline"),
         Some((
@@ -289,4 +296,82 @@ fn should_verify_all_five_diffusion_pipeline_geometries_in_precedence_order() {
         verify_diffusion_pipeline_geometries(model_directory.path(), &checks),
         Ok(())
     );
+}
+
+#[test]
+fn should_resolve_each_diffusion_pipeline_configuration_failure_and_build_evidence() {
+    let labels = [
+        "pipeline_index",
+        "transformer",
+        "text_encoder",
+        "vae",
+        "scheduler",
+    ];
+    for (failure, expected_label) in [
+        (
+            DiffusionPipelineConfigurationFailure::PipelineIndex,
+            "pipeline_index",
+        ),
+        (
+            DiffusionPipelineConfigurationFailure::Transformer,
+            "transformer",
+        ),
+        (
+            DiffusionPipelineConfigurationFailure::TextEncoder,
+            "text_encoder",
+        ),
+        (DiffusionPipelineConfigurationFailure::Vae, "vae"),
+        (
+            DiffusionPipelineConfigurationFailure::Scheduler,
+            "scheduler",
+        ),
+    ] {
+        assert_eq!(
+            resolve_diffusion_pipeline_configuration_failure(failure, labels),
+            expected_label
+        );
+    }
+
+    let model_directory = tempfile::tempdir().unwrap();
+    let sample_capabilities = ImageGenerationCapabilities {
+        supports_text_to_image: true,
+        supports_image_editing: true,
+        supports_multiple_reference_images: false,
+        default_steps: 8,
+        minimum_dimension_pixels: 128,
+        maximum_dimension_pixels: 512,
+        dimension_multiple_pixels: 32,
+    };
+    assert_eq!(
+        verified_pipeline_directory_evidence(
+            model_directory.path(),
+            "Sample-Image",
+            "provider/sample",
+            ModelLicense::Apache20,
+            sample_capabilities,
+            1_024,
+        ),
+        None
+    );
+
+    write_model_index_revision(
+        model_directory.path(),
+        "4db4e8c0c0e7a1debf0320415bec8388e888494c",
+    );
+    let evidence = verified_pipeline_directory_evidence(
+        model_directory.path(),
+        "Sample-Image",
+        "provider/sample",
+        ModelLicense::Apache20,
+        sample_capabilities,
+        1_024,
+    )
+    .expect("evidence when revision is present");
+    assert_eq!(evidence.canonical_model_id, "Sample-Image");
+    assert_eq!(evidence.provider_model_id, "provider/sample");
+    assert_eq!(
+        evidence.revision,
+        "4db4e8c0c0e7a1debf0320415bec8388e888494c"
+    );
+    assert_eq!(evidence.model_size_bytes, 1_024);
 }

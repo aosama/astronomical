@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs::File;
+use std::marker::PhantomData;
 use std::path::Path;
 
 use artifact_validation::ValidatedRequiredFile;
@@ -265,6 +266,80 @@ impl<ComponentWeights> RetainedDiffusionArtifactFiles<ComponentWeights> {
             self.text_encoder_weights,
             self.transformer_weights,
             self.vae_weights,
+        )
+    }
+}
+
+/// Family-specific validation hook behind [`DiffusionArtifactValidator`].
+pub trait DiffusionArtifactValidation {
+    type Spec: DiffusionArtifactSpec;
+    type Provenance;
+
+    fn missing_directory_error() -> <Self::Spec as DiffusionArtifactSpec>::ArtifactError;
+
+    fn validate_directory(
+        model_directory: &Path,
+        provenance: Self::Provenance,
+    ) -> Result<
+        ValidatedDiffusionArtifact<Self::Spec>,
+        <Self::Spec as DiffusionArtifactSpec>::ArtifactError,
+    >;
+}
+
+/// Shared artifact-validator entry point for diffusion image families.
+pub struct DiffusionArtifactValidator<Validation>(PhantomData<fn() -> Validation>);
+
+impl<Validation> fmt::Debug for DiffusionArtifactValidator<Validation> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("DiffusionArtifactValidator")
+    }
+}
+
+impl<Validation> Default for DiffusionArtifactValidator<Validation> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<Validation> DiffusionArtifactValidator<Validation> {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self(PhantomData)
+    }
+}
+
+impl<Validation: DiffusionArtifactValidation> DiffusionArtifactValidator<Validation> {
+    pub fn validate(
+        self,
+        model_directory: impl AsRef<Path>,
+        provenance: Validation::Provenance,
+    ) -> Result<
+        ValidatedDiffusionArtifact<Validation::Spec>,
+        <Validation::Spec as DiffusionArtifactSpec>::ArtifactError,
+    > {
+        let mut performance_attribution = PerformanceAttribution::disabled();
+        self.validate_with_performance_attribution(
+            model_directory,
+            provenance,
+            &mut performance_attribution,
+        )
+    }
+
+    pub fn validate_with_performance_attribution(
+        self,
+        model_directory: impl AsRef<Path>,
+        provenance: Validation::Provenance,
+        performance_attribution: &mut PerformanceAttribution,
+    ) -> Result<
+        ValidatedDiffusionArtifact<Validation::Spec>,
+        <Validation::Spec as DiffusionArtifactSpec>::ArtifactError,
+    > {
+        measure_image_artifact_validation(
+            model_directory.as_ref(),
+            provenance,
+            performance_attribution,
+            Validation::missing_directory_error(),
+            Validation::validate_directory,
         )
     }
 }

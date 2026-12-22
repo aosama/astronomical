@@ -133,3 +133,25 @@ fn should_export_the_scorer_under_shipped_names_and_add_ons_as_down_and_up() {
     assert_eq!(adapter_tensors[1].shape, vec![6, 2]);
     assert_eq!(adapter_tensors[3].values.0, vec![-1.0; 4]);
 }
+
+#[test]
+fn should_build_standard_whole_model_layout_and_shared_training_errors() {
+    let scorer_layout = ParameterLayout::new(&[("scorer.weight", vec![1, 4])]);
+    let layout = standard_whole_model_layout(
+        &scorer_layout,
+        vec![AdapterTarget {
+            name: "encoder.layers.0.attn.Wo".to_owned(),
+            input_width: 4,
+            output_width: 4,
+        }],
+    );
+    assert_eq!(layout.adapter_rank, ADAPTER_RANK);
+    assert_eq!(layout.adapter_targets.len(), 1);
+
+    let already_trained = already_trained_as_a_whole_failure();
+    assert!(already_trained.to_string().contains("already trained"));
+    assert_eq!(
+        decision_to_gpu_training_error(already_trained.clone()).0,
+        already_trained.to_string()
+    );
+}

@@ -21,18 +21,19 @@ use decision_training::head_parameters::ParameterLayout;
 use mlx_bridge::{MlxArray, MlxBindingsContext, MlxCError};
 
 use crate::adapter_training::layer_recomputation::{CheckpointedDecoderLayers, PassRecomputation};
-use crate::decision_models::adapter_training::loss_gradient::{TrainableLoss, loss_gradients};
+use crate::decision_models::adapter_training::loss_gradient::TrainableLoss;
 use crate::decision_models::adapter_training::micro_batch_objective::{
-    MicroBatchTargets, add_and_evaluate,
+    MicroBatchTargets, accumulate_micro_batch_gradients,
 };
 use crate::decision_models::adapter_training::mlx_buffer_cache_reclaim::reclaim_mlx_buffer_cache;
 use crate::decision_models::adapter_training::whole_model_layout::{
-    ADAPTER_RANK, TrainedPartArrays, WholeModelLayout,
+    TrainedPartArrays, WholeModelLayout, already_trained_as_a_whole_failure,
+    decision_to_gpu_training_error, standard_whole_model_layout,
 };
 use crate::decision_models::forward_pass_planning::{
     plan_forward_passes, recomputation_threshold_tokens, training_tokens_per_pass,
 };
-use crate::decision_models::training::gpu_math::{GpuMath, GpuResult, GpuTrainingError};
+use crate::decision_models::training::gpu_math::{GpuMath, GpuResult};
 use crate::decision_models::training::question_batch::QuestionBatch;
 use crate::decision_models::training::question_selection::RowSource;
 use crate::decision_models::training::row_objective::RowTargets;
@@ -142,9 +143,7 @@ impl<Spec: QwenWholeModelSpec> QwenWholeModelScorer<Spec> {
     ) -> Result<WholeModelScorer, DecisionFailure> {
         let backbone = loaded_state.decision_backbone();
         if backbone.has_add_ons {
-            return Err(DecisionFailure::invalid_request(
-                "this model was already trained as a whole; train the original model instead",
-            ));
+            return Err(already_trained_as_a_whole_failure());
         }
         let targets_by_layer =
             backbone
@@ -166,11 +165,10 @@ impl<Spec: QwenWholeModelSpec> QwenWholeModelScorer<Spec> {
                 Spec::TRAINING_BYTES_PER_PADDED_TOKEN,
             ),
         );
-        let layout = Rc::new(WholeModelLayout {
-            scorer_layout: scorer_layout.clone(),
-            adapter_targets: targets_by_layer.into_iter().flatten().collect(),
-            adapter_rank: ADAPTER_RANK,
-        });
+        let layout = standard_whole_model_layout(
+            scorer_layout,
+            targets_by_layer.into_iter().flatten().collect(),
+        );
         let tokenized_examples = tokenize_all_examples::<Spec>(loaded_state, examples)?;
         let differentiable_recurrence = backbone.trainable_recurrence()?;
         let scorer = Self {
@@ -295,13 +293,12 @@ impl<Spec: QwenWholeModelSpec> TrainableScorer for QwenWholeModelScorer<Spec> {
                 &pass_unit_indices,
                 layer_recomputation,
             )?;
-            let differentiated = loss_gradients(micro_batch_loss, parameters)?;
-            add_and_evaluate(
-                math.runtime,
+            accumulate_micro_batch_gradients(
+                math,
                 &mut summed_gradients,
-                differentiated.gradients,
+                micro_batch_loss,
+                parameters,
             )?;
-            reclaim_mlx_buffer_cache(math)?;
         }
         Ok(summed_gradients)
     }
@@ -458,8 +455,4 @@ pub fn parse_training_example_questions(
 ) -> Result<Vec<DecisionQuestion>, DecisionFailure> {
     parse_system_one_questions(raw_questions)
         .map_err(|question_error| DecisionFailure::invalid_request(&question_error.to_string()))
-}
-
-pub fn decision_to_gpu_training_error(failure: DecisionFailure) -> GpuTrainingError {
-    GpuTrainingError(failure.to_string())
 }

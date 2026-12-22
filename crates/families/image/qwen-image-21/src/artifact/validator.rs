@@ -11,9 +11,8 @@ use image_generation::image_artifact_files::{
     open_image_weights_with_inventory, read_named_image_document,
 };
 use image_generation::image_validated_artifact::{
-    ValidatedDiffusionArtifactInputs, measure_image_artifact_validation,
+    DiffusionArtifactValidation, DiffusionArtifactValidator, ValidatedDiffusionArtifactInputs,
 };
-use model_primitives::performance_attribution::PerformanceAttribution;
 
 use super::component_validation::{
     open_document_files, open_processor_sidecars, parse_component_configs,
@@ -22,48 +21,32 @@ use super::component_validation::{
 use super::{
     QWEN_IMAGE_21_LICENSE_IDENTIFIER, QWEN_IMAGE_21_OFFICIAL_MODEL_ID,
     QWEN_IMAGE_21_PROVIDER_MODEL_ID, QwenImage21ArtifactError, QwenImage21ArtifactProvenance,
-    QwenImage21License, ValidatedQwenImage21Artifact,
+    QwenImage21ArtifactSpec, QwenImage21License, ValidatedQwenImage21Artifact,
 };
 use crate::inventory::QwenImage21TensorInventory;
 
 const MAXIMUM_DOCUMENT_BYTES: u64 = 32 * 1024 * 1024;
 
-#[derive(Debug, Default)]
-pub struct QwenImage21ArtifactValidator;
+#[derive(Debug)]
+pub struct QwenImage21ArtifactValidation;
 
-impl QwenImage21ArtifactValidator {
-    pub const fn new() -> Self {
-        Self
+impl DiffusionArtifactValidation for QwenImage21ArtifactValidation {
+    type Spec = QwenImage21ArtifactSpec;
+    type Provenance = QwenImage21ArtifactProvenance;
+
+    fn missing_directory_error() -> QwenImage21ArtifactError {
+        QwenImage21ArtifactError::ModelDirectoryUnavailable
     }
 
-    pub fn validate(
-        self,
-        model_directory: impl AsRef<Path>,
+    fn validate_directory(
+        model_directory: &Path,
         provenance: QwenImage21ArtifactProvenance,
     ) -> Result<ValidatedQwenImage21Artifact, QwenImage21ArtifactError> {
-        let mut performance_attribution = PerformanceAttribution::disabled();
-        self.validate_with_performance_attribution(
-            model_directory,
-            provenance,
-            &mut performance_attribution,
-        )
-    }
-
-    pub fn validate_with_performance_attribution(
-        self,
-        model_directory: impl AsRef<Path>,
-        provenance: QwenImage21ArtifactProvenance,
-        performance_attribution: &mut PerformanceAttribution,
-    ) -> Result<ValidatedQwenImage21Artifact, QwenImage21ArtifactError> {
-        measure_image_artifact_validation(
-            model_directory.as_ref(),
-            provenance,
-            performance_attribution,
-            QwenImage21ArtifactError::ModelDirectoryUnavailable,
-            validate_qwen_image_21_artifact,
-        )
+        validate_qwen_image_21_artifact(model_directory, provenance)
     }
 }
+
+pub type QwenImage21ArtifactValidator = DiffusionArtifactValidator<QwenImage21ArtifactValidation>;
 
 fn validate_qwen_image_21_artifact(
     model_directory: &Path,
