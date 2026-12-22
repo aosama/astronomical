@@ -14,7 +14,7 @@ use crate::qwen3_5_core::configuration::{Qwen3_5Config, Qwen4ExpArchitecture};
 use crate::qwen3_5_core::model_math::dense_projection::Qwen3_5DenseProjection;
 use crate::qwen3_5_core::model_math::weights::{take_dense_projection, take_tensor};
 
-use super::hyper_connection::HyperConnectionWeights;
+use super::super::hyper_connection::HyperConnectionWeights;
 
 /// Everything Flash-Next adds to one decoder layer.
 #[derive(Debug)]

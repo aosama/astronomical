@@ -13,6 +13,14 @@
 const MAX_PENDING_UTF8_TOKENS: usize = 4;
 const REPLACEMENT_CHARACTER: char = '\u{FFFD}';
 
+/// Failure from strict monotonic UTF-8 streaming, where a full-prefix fallback
+/// must never rewrite text that was already emitted to callers.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum StrictUtf8StreamError<DecodeError> {
+    Decode(DecodeError),
+    PrefixRewritten,
+}
+
 /// Incremental UTF-8 safe token buffer usable with any tokenizer backend.
 #[derive(Clone, Debug, Default)]
 pub struct IncrementalUtf8TokenStream {
@@ -28,18 +36,10 @@ impl IncrementalUtf8TokenStream {
         generated_token_id: u32,
         mut decode_tokens: impl FnMut(&[u32]) -> Result<String, DecodeError>,
     ) -> Result<Option<String>, DecodeError> {
-        self.generated_token_ids.push(generated_token_id);
-        self.pending_token_ids.push(generated_token_id);
-        let candidate_text = decode_tokens(&self.pending_token_ids)?;
-        if !candidate_text.ends_with(REPLACEMENT_CHARACTER) {
-            self.emitted_text.push_str(&candidate_text);
-            self.pending_token_ids.clear();
-            return Ok((!candidate_text.is_empty()).then_some(candidate_text));
+        match self.try_push_pending_token(generated_token_id, &mut decode_tokens)? {
+            PendingTokenStep::Emit(decoded_delta) => Ok(decoded_delta),
+            PendingTokenStep::FlushFullHistory => self.flush_via_full_decode(decode_tokens),
         }
-        if self.pending_token_ids.len() >= MAX_PENDING_UTF8_TOKENS {
-            return self.flush_via_full_decode(decode_tokens);
-        }
-        Ok(None)
     }
 
     /// Flushes any trailing incomplete byte-fallback tokens at message or
@@ -52,6 +52,34 @@ impl IncrementalUtf8TokenStream {
             return Ok(None);
         }
         self.flush_via_full_decode(decode_tokens)
+    }
+
+    /// Pushes one generated token, failing with [`StrictUtf8StreamError::PrefixRewritten`]
+    /// if a full-history fallback rewrites text that was already emitted.
+    pub fn push_token_strict<DecodeError>(
+        &mut self,
+        generated_token_id: u32,
+        mut decode_tokens: impl FnMut(&[u32]) -> Result<String, DecodeError>,
+    ) -> Result<Option<String>, StrictUtf8StreamError<DecodeError>> {
+        match self
+            .try_push_pending_token(generated_token_id, &mut decode_tokens)
+            .map_err(StrictUtf8StreamError::Decode)?
+        {
+            PendingTokenStep::Emit(decoded_delta) => Ok(decoded_delta),
+            PendingTokenStep::FlushFullHistory => self.flush_via_strict_full_decode(decode_tokens),
+        }
+    }
+
+    /// Flushes any trailing incomplete byte-fallback tokens, rejecting any
+    /// full-history decode that rewrites already-emitted text.
+    pub fn finish_strict<DecodeError>(
+        &mut self,
+        decode_tokens: impl FnMut(&[u32]) -> Result<String, DecodeError>,
+    ) -> Result<Option<String>, StrictUtf8StreamError<DecodeError>> {
+        if self.pending_token_ids.is_empty() {
+            return Ok(None);
+        }
+        self.flush_via_strict_full_decode(decode_tokens)
     }
 
     /// Resets the incremental buffer for a new independent message segment
@@ -82,6 +110,27 @@ impl IncrementalUtf8TokenStream {
         &self.emitted_text
     }
 
+    fn try_push_pending_token<DecodeError>(
+        &mut self,
+        generated_token_id: u32,
+        decode_tokens: &mut impl FnMut(&[u32]) -> Result<String, DecodeError>,
+    ) -> Result<PendingTokenStep, DecodeError> {
+        self.generated_token_ids.push(generated_token_id);
+        self.pending_token_ids.push(generated_token_id);
+        let candidate_text = decode_tokens(&self.pending_token_ids)?;
+        if !candidate_text.ends_with(REPLACEMENT_CHARACTER) {
+            self.emitted_text.push_str(&candidate_text);
+            self.pending_token_ids.clear();
+            return Ok(PendingTokenStep::Emit(
+                (!candidate_text.is_empty()).then_some(candidate_text),
+            ));
+        }
+        if self.pending_token_ids.len() >= MAX_PENDING_UTF8_TOKENS {
+            return Ok(PendingTokenStep::FlushFullHistory);
+        }
+        Ok(PendingTokenStep::Emit(None))
+    }
+
     fn flush_via_full_decode<DecodeError>(
         &mut self,
         mut decode_tokens: impl FnMut(&[u32]) -> Result<String, DecodeError>,
@@ -92,6 +141,26 @@ impl IncrementalUtf8TokenStream {
         self.pending_token_ids.clear();
         Ok((!decoded_delta.is_empty()).then_some(decoded_delta))
     }
+
+    fn flush_via_strict_full_decode<DecodeError>(
+        &mut self,
+        mut decode_tokens: impl FnMut(&[u32]) -> Result<String, DecodeError>,
+    ) -> Result<Option<String>, StrictUtf8StreamError<DecodeError>> {
+        let full_decoded_text =
+            decode_tokens(&self.generated_token_ids).map_err(StrictUtf8StreamError::Decode)?;
+        let Some(new_text_suffix) = full_decoded_text.strip_prefix(&self.emitted_text) else {
+            return Err(StrictUtf8StreamError::PrefixRewritten);
+        };
+        let decoded_delta = new_text_suffix.to_owned();
+        self.emitted_text = full_decoded_text;
+        self.pending_token_ids.clear();
+        Ok((!decoded_delta.is_empty()).then_some(decoded_delta))
+    }
+}
+
+enum PendingTokenStep {
+    Emit(Option<String>),
+    FlushFullHistory,
 }
 
 /// Returns the newly appended suffix of `full_decoded_text` relative to

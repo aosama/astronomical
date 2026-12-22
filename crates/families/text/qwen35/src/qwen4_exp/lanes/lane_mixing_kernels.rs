@@ -73,7 +73,7 @@ pub struct LaneMixingKernels {
     dilated_depthwise_conv1d_silu: MlxMetalKernel,
     indexer_block_scores: MlxMetalKernel,
     sparse_attention_mask: MlxMetalKernel,
-    pub(crate) ngram_lane_gate: super::ngram_lane_gate_kernel::NgramLaneGateKernel,
+    pub(crate) ngram_lane_gate: super::super::ngram_lane_gate_kernel::NgramLaneGateKernel,
     rms_norm_epsilon_bits: u32,
 }
 
@@ -107,7 +107,7 @@ impl LaneMixingKernels {
             dilated_depthwise_conv1d_silu,
             indexer_block_scores,
             sparse_attention_mask,
-            ngram_lane_gate: super::ngram_lane_gate_kernel::NgramLaneGateKernel::declare()?,
+            ngram_lane_gate: super::super::ngram_lane_gate_kernel::NgramLaneGateKernel::declare()?,
             rms_norm_epsilon_bits: rms_norm_epsilon.to_bits(),
         }))
     }

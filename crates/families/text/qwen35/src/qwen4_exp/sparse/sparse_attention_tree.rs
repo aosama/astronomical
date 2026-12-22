@@ -22,8 +22,8 @@ use crate::qwen3_5_core::model::Qwen3_5ModelBase;
 use crate::qwen3_5_core::model::tree_layer_attention::TreeRowInputs;
 use crate::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5FullAttentionWeights;
 
-use super::layer_weights::SparseAttentionIndexerWeights;
-use super::request_state::IndexerLayerState;
+use super::super::layer_weights::SparseAttentionIndexerWeights;
+use super::super::request_state::IndexerLayerState;
 use super::sparse_attention::{
     IndexerQueries, SparseAttentionIndexerForwardOptions, SubBlockIndexerKeys,
 };

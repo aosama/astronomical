@@ -1,7 +1,7 @@
 //! Host-side sparse block geometry for Flash-Next branching draft-tree
 //! verification (`sparse_attention_tree`).
 
-use super::ngram_hashing::ancestor_row_chain;
+use super::super::ngram_hashing::ancestor_row_chain;
 
 /// Host-side geometry describing how each tree row maps onto past complete
 /// blocks, any extra blocks completed along its ancestor chain, and its

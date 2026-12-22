@@ -93,7 +93,7 @@ fn validated_ngram_gate_geometry(
 
 /// Reference composed MLX chain matching `NgramLaneGateKernel::gate_and_modulate`
 /// bit-for-bit, shared by `ngram_layer` fallback, `lane_mixing_proof`, and unit tests.
-pub(super) fn composed_ngram_lane_gate_values(
+pub(in crate::qwen4_exp) fn composed_ngram_lane_gate_values(
     runtime: &MlxRuntime,
     raw_scores: &MlxArray,
     values: &MlxArray,

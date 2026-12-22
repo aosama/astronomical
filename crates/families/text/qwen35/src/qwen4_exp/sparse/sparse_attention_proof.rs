@@ -58,7 +58,7 @@ impl crate::qwen3_5_core::model::Qwen3_5ModelBase {
     /// Proves and installs the sparse-attention decode, verify, and prefill
     /// Metal kernels on this GPU; falls back silently to composed/gathered
     /// sparse attention if the proof declines.
-    pub(super) fn enable_sparse_attention_kernels(&mut self) {
+    pub(in crate::qwen4_exp) fn enable_sparse_attention_kernels(&mut self) {
         if let Ok(Some(sparse_kernels)) = proven_sparse_attention_kernels(&self.runtime) {
             self.optional_accelerators.sparse_attention_kernels = Some(sparse_kernels);
         }
@@ -539,7 +539,7 @@ pub(super) fn build_qwen4_nax_sdpa_proof_case(
     )
 }
 
-pub(super) fn deterministic_proof_bf16(
+pub(in crate::qwen4_exp) fn deterministic_proof_bf16(
     runtime: &MlxRuntime,
     shape: &[i32],
     seed: f32,
@@ -579,7 +579,7 @@ fn proof_dense_mask(
     )?)
 }
 
-pub(super) fn float_arrays_agree(
+pub(in crate::qwen4_exp) fn float_arrays_agree(
     actual: &MlxArray,
     expected: &MlxArray,
     tolerance: f32,

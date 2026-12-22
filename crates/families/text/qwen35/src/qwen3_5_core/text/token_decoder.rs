@@ -1,24 +1,20 @@
 //! Request-local monotonic decoding of generated token identifiers.
 //!
-//! Normal byte-pair tokenizers can decode one token or a small pending byte
-//! sequence at a time. Retaining only an incomplete replacement-character suffix
-//! avoids repeatedly decoding the complete generated prefix, reducing ordinary
-//! streaming decode work from quadratic to linear in generated-token count.
+//! Delegates linear-time incremental UTF-8 buffering and strict monotonic
+//! full-history fallback to `chat_protocol::IncrementalUtf8TokenStream`,
+//! shared across `qwen35`, `bonsai-ane`, and `inkling2` (issue #3376).
+
+use chat_protocol::{IncrementalUtf8TokenStream, StrictUtf8StreamError};
 
 use super::tokenizer_backend::TokenizerBackend;
 use super::{Qwen3_5TokenIds, Qwen3_5TokenizerError};
-
-const MAX_PENDING_TOKENS: usize = 4;
-const REPLACEMENT_CHARACTER: char = '\u{FFFD}';
 
 #[derive(Clone, Debug)]
 pub struct Qwen3_5TokenDecoder {
     tokenizer: TokenizerBackend,
     model_vocabulary_size: u32,
     token_ids: Qwen3_5TokenIds,
-    generated_token_ids: Vec<u32>,
-    emitted_text: String,
-    pending_token_ids: Vec<u32>,
+    utf8_stream: IncrementalUtf8TokenStream,
 }
 
 impl Qwen3_5TokenDecoder {
@@ -31,9 +27,7 @@ impl Qwen3_5TokenDecoder {
             tokenizer,
             model_vocabulary_size,
             token_ids,
-            generated_token_ids: Vec::new(),
-            emitted_text: String::new(),
-            pending_token_ids: Vec::new(),
+            utf8_stream: IncrementalUtf8TokenStream::default(),
         }
     }
 
@@ -55,62 +49,42 @@ impl Qwen3_5TokenDecoder {
                 model_vocabulary_size: self.model_vocabulary_size,
             });
         }
-        self.generated_token_ids.push(generated_token_id);
-        self.pending_token_ids.push(generated_token_id);
-
-        let candidate_text = self
-            .tokenizer
-            .decode(&self.pending_token_ids, true)
-            .map_err(|source| Qwen3_5TokenizerError::DecodeGeneratedTokens { source })?;
-        if !candidate_text.ends_with(REPLACEMENT_CHARACTER) {
-            self.emitted_text.push_str(&candidate_text);
-            self.pending_token_ids.clear();
-            return if candidate_text.is_empty() {
-                Ok(None)
-            } else {
-                Ok(Some(candidate_text))
-            };
-        }
-        if self.pending_token_ids.len() >= MAX_PENDING_TOKENS {
-            return self.flush_via_full_decode();
-        }
-        Ok(None)
+        let tokenizer = &self.tokenizer;
+        self.utf8_stream
+            .push_token_strict(generated_token_id, |token_ids| {
+                tokenizer.decode(token_ids, true)
+            })
+            .map_err(map_strict_stream_error)
     }
 
     /// Flushes a final incomplete byte-fallback sequence at request completion.
     pub fn finish(&mut self) -> Result<Option<String>, Qwen3_5TokenizerError> {
-        if self.pending_token_ids.is_empty() {
-            return Ok(None);
-        }
-        self.flush_via_full_decode()
-    }
-
-    fn flush_via_full_decode(&mut self) -> Result<Option<String>, Qwen3_5TokenizerError> {
-        let full_decoded_text = self
-            .tokenizer
-            .decode(&self.generated_token_ids, true)
-            .map_err(|source| Qwen3_5TokenizerError::DecodeGeneratedTokens { source })?;
-        if !full_decoded_text.starts_with(&self.emitted_text) {
-            return Err(Qwen3_5TokenizerError::DecodedTextRewrotePrefix);
-        }
-        let new_text_suffix = full_decoded_text[self.emitted_text.len()..].to_owned();
-        self.emitted_text = full_decoded_text;
-        self.pending_token_ids.clear();
-        if new_text_suffix.is_empty() {
-            return Ok(None);
-        }
-        Ok(Some(new_text_suffix))
+        let tokenizer = &self.tokenizer;
+        self.utf8_stream
+            .finish_strict(|token_ids| tokenizer.decode(token_ids, true))
+            .map_err(map_strict_stream_error)
     }
 
     pub fn generated_token_ids_for_diagnostics(&self) -> &[u32] {
-        &self.generated_token_ids
+        self.utf8_stream.generated_token_ids()
     }
 
     pub fn pending_token_ids_for_diagnostics(&self) -> &[u32] {
-        &self.pending_token_ids
+        self.utf8_stream.pending_token_ids()
     }
 
     pub fn emitted_text_for_diagnostics(&self) -> &str {
-        &self.emitted_text
+        self.utf8_stream.emitted_text()
+    }
+}
+
+fn map_strict_stream_error(
+    stream_error: StrictUtf8StreamError<Box<dyn std::error::Error + Send + Sync>>,
+) -> Qwen3_5TokenizerError {
+    match stream_error {
+        StrictUtf8StreamError::Decode(source) => {
+            Qwen3_5TokenizerError::DecodeGeneratedTokens { source }
+        }
+        StrictUtf8StreamError::PrefixRewritten => Qwen3_5TokenizerError::DecodedTextRewrotePrefix,
     }
 }

@@ -9,13 +9,13 @@ use mlx_bridge::MlxArray;
 use runtime_integration::MlxRuntime;
 use text_generation::execution_error::TextExecutionError;
 
+use super::super::sparse_attention::composed_masked_block_scores;
 use super::centered_norm::grouped_rms_norm;
 use super::hyper_connection::{
     composed_dilated_depthwise_conv1d_silu, composed_lane_mix_gate, composed_lane_read,
     composed_lane_write_back_weights, composed_precise_sigmoid_gate, composed_write_back,
 };
 use super::lane_mixing_kernels::LaneMixingKernels;
-use super::sparse_attention::composed_masked_block_scores;
 
 /// Rows the proof runs: one reply token and a drafted block's worth.
 const PROOF_ROW_COUNTS: [i32; 2] = [1, 4];
@@ -284,7 +284,7 @@ fn ngram_lane_gate_matches_composed(
     else {
         return Ok(false);
     };
-    let composed = super::ngram_lane_gate_kernel::composed_ngram_lane_gate_values(
+    let composed = super::super::ngram_lane_gate_kernel::composed_ngram_lane_gate_values(
         runtime,
         &raw_scores,
         &values,

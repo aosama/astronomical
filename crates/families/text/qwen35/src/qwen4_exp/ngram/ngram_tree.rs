@@ -13,10 +13,10 @@ use text_generation::execution_error::TextExecutionError;
 use crate::qwen3_5_core::configuration::Qwen4ExpArchitecture;
 use crate::qwen3_5_core::model::Qwen3_5ModelBase;
 
-use super::layer_weights::NgramLayerWeights;
+use super::super::layer_weights::NgramLayerWeights;
+use super::super::request_state::Qwen4ExpRequestState;
 use super::ngram_hashing::ancestor_row_chain;
 use super::ngram_table::PendingNgramHostRead;
-use super::request_state::Qwen4ExpRequestState;
 
 /// Per-tree n-gram state retained between verification and commit.
 pub struct TreeNgramRows {

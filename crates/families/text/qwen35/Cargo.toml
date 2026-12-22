@@ -29,6 +29,7 @@ direct-mlx = ["text-generation/direct-mlx", "dep:neural-engine", "dep:neural-eng
 # are this crate's MetalKernelSource values (issue #2712).
 metal-kernel-declarations = { path = "../../../foundation/metal-kernel-declarations" }
 artifact-validation = { path = "../../../foundation/artifact-validation" }
+chat-protocol = { path = "../../../foundation/chat-protocol" }
 config = { path = "../../../foundation/config" }
 # The astro_expert_cache tables and policy, holding this family's expert page.
 astro-expert-cache = { path = "../../../engine/astro-expert-cache", optional = true }

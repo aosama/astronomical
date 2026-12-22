@@ -30,8 +30,8 @@ use crate::qwen3_5_core::configuration::Qwen4ExpArchitecture;
 use crate::qwen3_5_core::model::Qwen3_5ModelBase;
 use crate::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5FullAttentionWeights;
 
-use super::layer_weights::SparseAttentionIndexerWeights;
-use super::request_state::IndexerLayerState;
+use super::super::layer_weights::SparseAttentionIndexerWeights;
+use super::super::request_state::IndexerLayerState;
 use super::sparse_attention_kernels::INDEXER_DIRECT_MAX_QUERY_ROWS;
 use super::sparse_attention_sub_blocks::{
     SparseAttentionForwardContext, SparseAttentionPlan, causal_prefix_query_count,
@@ -62,23 +62,23 @@ impl SparseAttentionIndexerForwardOptions<'_> {
 }
 
 /// The forward's queries and their positions, as the indexer needs them.
-pub(super) struct IndexerQueries {
+pub(in crate::qwen4_exp) struct IndexerQueries {
     /// `[1, query heads, tokens, head dimension]`, normalized and rotated.
-    pub(super) rotated: MlxArray,
+    pub(in crate::qwen4_exp) rotated: MlxArray,
     /// Position of each query's token, `past + i`.
-    pub(super) past_token_count: i32,
-    pub(super) token_count: i32,
+    pub(in crate::qwen4_exp) past_token_count: i32,
+    pub(in crate::qwen4_exp) token_count: i32,
 }
 
 /// Complete-block indexer keys for one sparse sub-block, optionally paired
 /// with a layer-hoisted `[1, 1, D, B]` float32 transpose so multi-sub-block
 /// prefill chunks avoid re-casting `block_keys` on every 512-token sub-block.
-pub(super) struct SubBlockIndexerKeys<'a> {
-    pub(super) block_keys: &'a MlxArray,
-    pub(super) block_keys_f32_transposed: Option<&'a MlxArray>,
+pub(in crate::qwen4_exp) struct SubBlockIndexerKeys<'a> {
+    pub(in crate::qwen4_exp) block_keys: &'a MlxArray,
+    pub(in crate::qwen4_exp) block_keys_f32_transposed: Option<&'a MlxArray>,
 }
 
-pub(super) use super::sparse_attention_indexer_folding::composed_masked_block_scores;
+pub(in crate::qwen4_exp) use super::sparse_attention_indexer_folding::composed_masked_block_scores;
 
 impl Qwen3_5ModelBase {
     /// One Flash-Next / Qwen4 full-attention layer: native causal attention for
@@ -128,9 +128,14 @@ impl Qwen3_5ModelBase {
         indexer_state: &mut Option<IndexerLayerState>,
         architecture: &Qwen4ExpArchitecture,
         offloaded_session: Option<
-            &std::rc::Rc<std::cell::RefCell<super::sparse_kv_offload::OffloadedSparseKvSession>>,
+            &std::rc::Rc<
+                std::cell::RefCell<super::super::sparse_kv_offload::OffloadedSparseKvSession>,
+            >,
         >,
-        prefill_tail_warmup: Option<&mut (super::sparse_kv_offload::PrefillTailWarmupTracker, u32)>,
+        prefill_tail_warmup: Option<&mut (
+            super::super::sparse_kv_offload::PrefillTailWarmupTracker,
+            u32,
+        )>,
         forward_options: SparseAttentionIndexerForwardOptions<'_>,
     ) -> Result<MlxArray, TextExecutionError> {
         let retain_tail_for_rewind = forward_options.retain_tail_for_rewind;

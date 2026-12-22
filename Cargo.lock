@@ -2293,6 +2293,7 @@ dependencies = [
  "artifact-validation",
  "astro-expert-cache",
  "base64 0.23.1",
+ "chat-protocol",
  "config",
  "engine-core",
  "expert-atlas",

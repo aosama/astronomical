@@ -14,11 +14,11 @@ use text_generation::execution_error::TextExecutionError;
 use crate::qwen3_5_core::configuration::Qwen4ExpArchitecture;
 use crate::qwen3_5_core::model::Qwen3_5ModelBase;
 
-use super::layer_weights::NgramLayerWeights;
-use super::persistence::{
+use super::super::layer_weights::NgramLayerWeights;
+use super::super::persistence::{
     QWEN4_NGRAM_CONTEXT_ROLE, QWEN4_NGRAM_CONVOLUTION_WINDOW_ROLE, encode_ngram_context_tensor,
 };
-use super::request_state::Qwen4ExpRequestState;
+use super::super::request_state::Qwen4ExpRequestState;
 
 impl Qwen3_5ModelBase {
     /// `lanes` plus the n-gram layer's contribution for the forward's tokens.

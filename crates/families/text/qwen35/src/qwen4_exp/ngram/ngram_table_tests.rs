@@ -258,7 +258,7 @@ fn should_pack_little_endian_u32_words_for_aligned_unaligned_and_empty_slices() 
 
 #[test]
 fn should_round_trip_ngram_rows_through_memo_across_cold_mixed_and_warm_lookups() {
-    use crate::qwen4_exp::ngram_host_batch::{
+    use super::super::ngram_host_batch::{
         partition_memo_hits_and_misses, populate_memo_from_completed_misses,
     };
     use crate::qwen4_exp::ngram_row_memo::{NgramRowByteLayout, NgramRowMemo};
@@ -313,8 +313,8 @@ fn build_synthetic_two_shard_ngram_table()
 -> (tempfile::TempDir, crate::qwen4_exp::ngram_table::NgramTable) {
     use std::sync::{Mutex, OnceLock};
 
+    use super::super::ngram_host_batch::validated_uniform_row_layout;
     use crate::qwen4_exp::ngram_hashing::NgramHashTables;
-    use crate::qwen4_exp::ngram_host_batch::validated_uniform_row_layout;
     use crate::qwen4_exp::ngram_row_memo::NgramRowMemo;
     use crate::qwen4_exp::ngram_table::{NgramTable, NgramTableShards};
     use crate::qwen4_exp::ngram_table_geometry::NgramTableGeometry;
