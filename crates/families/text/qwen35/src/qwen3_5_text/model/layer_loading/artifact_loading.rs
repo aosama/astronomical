@@ -13,7 +13,7 @@ use crate::qwen3_5_core::model::loading_geometry::{
     model_memory_facts, resolve_startup_kv_cache_format,
 };
 use crate::qwen3_5_core::model::loading_pipeline::{
-    BoundLanguageArtifact, InvariantLinearScales, ModelKernelVerdicts, bind_language_artifact,
+    BoundLanguageArtifact, InvariantLinearScales, ModelKernelVerdicts,
     load_invariant_linear_scales, load_model_kernel_verdicts, stored_activation_dtype,
 };
 use crate::qwen3_5_text;
@@ -251,14 +251,14 @@ impl Qwen3_5Model {
         } else {
             None
         };
-        Qwen3_5ModelBase {
+        let mut base = Qwen3_5ModelBase {
             runtime,
             config: bound_sources.config,
             astro_decoder_state_cache_layout,
             astro_ssd_prompt_cache_persistence_layout,
             weights: bound_sources.weights,
             disk_embedding_rows: bound_sources.disk_embedding_rows,
-            ngram_table: ngram_table.map(std::sync::Arc::new),
+            flash_next_ngram_table: None,
             vision_model: bound_sources.vision_model,
             memory_facts: RefCell::new(streaming_expert_budget.memory_facts),
             gated_delta_kernel: kernel_verdicts.gated_delta_kernel,
@@ -278,8 +278,6 @@ impl Qwen3_5Model {
                 accelerators.gated_delta_chunkwise_nax_kernels =
                     kernel_verdicts.gated_delta_chunkwise_nax_kernels;
                 accelerators.quantized_kv_attention_kernels = quantized_kv_attention_kernels;
-                accelerators.quantized_sparse_attention_kernels =
-                    quantized_sparse_attention_kernels;
                 accelerators
             },
             sorted_expert_weighted_sum_kernel: bound_sources.expert_kernels.sorted_weighted_sum,
@@ -295,7 +293,13 @@ impl Qwen3_5Model {
             key_normalization_scale_weight: invariant_linear_scales.key_normalization_scale_weight,
             target_rope_scaling,
             layer_additions: RefCell::new(None),
-        }
+        };
+        crate::qwen4_exp::accelerators::install_flash_next_model_resources(
+            &mut base,
+            ngram_table,
+            quantized_sparse_attention_kernels,
+        );
+        base
     }
 }
 
@@ -358,12 +362,15 @@ fn bind_model_sources(
     let expert_atlas = validated_artifact.expert_atlas().cloned();
     let (disk_embedding_rows, dense_layer_streamer) = dense_streaming_sources(validated_artifact)?;
     let ngram_table_shards = open_ngram_table_shards(validated_artifact)?;
-    let bound_language = bind_language_artifact(
-        runtime,
-        validated_artifact,
-        should_bind_vision_weights,
-        performance_attribution,
-    )?;
+    let bound_language =
+        crate::qwen3_5_core::model::loading_pipeline::bind_language_artifact_with_flash_next(
+            runtime,
+            validated_artifact,
+            should_bind_vision_weights,
+            crate::qwen3_5_core::model_math::weights::WeightBindingDtype::ForComputeDevice,
+            performance_attribution,
+            Some(&crate::qwen4_exp::layer_weights::Qwen4ExpWeightBinder),
+        )?;
     let (expert_pager, astro_expert_cache, expert_kernels) = streaming_expert_runtime(
         runtime,
         model_directory,
@@ -650,11 +657,19 @@ fn prepare_decoder_state_and_rope_resources(
             active_kv_format,
             performance_attribution,
         )?;
-    let (quantized_kv_attention_kernels, quantized_sparse_attention_kernels) =
+    let quantized_kv_attention_kernels =
         crate::qwen3_5_core::model::loading_geometry::declare_quantized_kv_kernels(
-            &bound_sources.config,
             active_kv_format,
         )?;
+    let quantized_sparse_attention_kernels = if active_kv_format.is_quantized()
+        && bound_sources.config.qwen4_exp_architecture().is_some()
+    {
+        Some(
+            crate::qwen4_exp::sparse_attention_quantized_kernels::QuantizedSparseAttentionKernels::declare()?,
+        )
+    } else {
+        None
+    };
     let target_rope_scaling =
         crate::qwen3_5_core::model::loading_geometry::prepare_target_rope_scaling(
             runtime,

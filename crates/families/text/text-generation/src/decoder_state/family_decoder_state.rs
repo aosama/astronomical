@@ -97,6 +97,12 @@ pub trait FamilyDecoderState: Any {
         Ok(false)
     }
 
+    /// Whether `layer_index`'s full-attention KV cache has been offloaded out of
+    /// the live decoder-state stack (for example, Flash-Next sparse KV offload).
+    fn has_offloaded_sparse_kv_layer(&self, _layer_index: usize) -> bool {
+        false
+    }
+
     fn as_any(&self) -> &dyn Any;
 
     fn as_any_mut(&mut self) -> &mut dyn Any;

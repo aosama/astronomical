@@ -12,16 +12,14 @@ use tokio::time::timeout;
 async fn should_keep_qwen3_5_imports_directed_through_shared_core() {
     timeout(Duration::from_secs(5), async {
         let source_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
-        let qwen3_5_core = source_root.join("qwen3_5_core");
         let qwen3_5_text = source_root.join("qwen3_5_text");
         let qwen3_5_family_facade = source_root.join("qwen3_5.rs");
         let text_module_root = source_root.join("qwen3_5_text.rs");
         let crate_root = source_root.join("lib.rs");
 
-        assert_tree_excludes_source_fragments(
-            &qwen3_5_core,
-            &["crate::qwen3_5::", "crate::qwen3_5_text::"],
-        );
+        // Shared Qwen core (`qwen-core` + `qwen-model-core`) lives in separate
+        // crates below `qwen35` (issue #3430), so Cargo enforces the one-way
+        // import direction mechanically.
         assert_tree_excludes_source_fragments(&qwen3_5_text, &["crate::qwen3_5::"]);
         assert!(
             !source_root.join("qwen3_5_resident").exists()
@@ -91,12 +89,13 @@ fn assert_source_excludes_source_fragments(source_path: &Path, forbidden_fragmen
 fn should_keep_model_and_model_math_organized_into_domain_subfolders() {
     let source_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
     let text_model_directory = source_root.join("qwen3_5_text/model");
-    let core_math_directory = source_root.join("qwen3_5_core/model_math");
+    let model_core_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../qwen-model-core/src");
+    let core_math_directory = model_core_root.join("model_math");
 
     // Boundary: `qwen3_5_text/model/mod.rs` stays retired in favor of `qwen3_5_text/model.rs`.
     assert!(!text_model_directory.join("mod.rs").exists());
     assert!(source_root.join("qwen3_5_text/model.rs").is_file());
-    assert!(source_root.join("qwen3_5_core/model_math.rs").is_file());
+    assert!(model_core_root.join("model_math.rs").is_file());
 
     // Positive: every `.rs` entry at the root of `model/` and `model_math/` pairs 1:1 with a domain folder.
     assert_eq!(

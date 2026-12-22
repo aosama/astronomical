@@ -1,6 +1,7 @@
 use ipc_protocol::WorkerDecodeAstroExpertCachePolicy;
 use runtime_integration::MlxRuntime;
 
+use crate::Qwen4ExpModelBaseExt as _;
 use crate::inference_engine::load_result::EngineLoadResult;
 use crate::{InferenceEngineError, PerformanceAttribution, PerformanceOperation};
 
@@ -285,9 +286,12 @@ fn host_flash_next_mtp_head(
     if model.base.optional_accelerators.draft_runtime.is_some() {
         return Ok(());
     }
-    model.base.optional_accelerators.mtp_head = mtp_head_load?
-        .map(Box::new)
-        .map(crate::qwen3_5_core::model_math::mtp_head_kind::MtpHead::FlashNext);
+    model.base.optional_accelerators.mtp_head = mtp_head_load?.map(|head| {
+        let attachment: Box<
+            dyn crate::qwen3_5_core::model_math::flash_next_attachments::FlashNextMtpHeadAttachment,
+        > = Box::new(head);
+        crate::qwen3_5_core::model_math::mtp_head_kind::MtpHead::FlashNext(attachment)
+    });
     // The memory governor opened while the model loaded, before it had its
     // head. A head that drafts is 1.6 GB of core weights on Flash-Next;
     // opened again, the governor counts it.
@@ -445,7 +449,7 @@ fn finish_streaming_model_load(
 }
 
 fn enable_optional_decode_accelerators(model: &mut Qwen3_5Model) {
-    if model.base.enable_fused_lane_mixing() {
+    if model.base.flash_next_mut().enable_fused_lane_mixing() {
         tracing::info!("decode path: fused lane-mixing kernels");
     }
     if model.base.enable_fused_moe_decode() {

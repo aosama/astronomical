@@ -12,8 +12,8 @@ use model_serving::qwen4_exp::request_state::{
 };
 use model_serving::{
     AstroDecoderStateCacheState, PerformanceAttribution, Qwen3_5ArtifactValidator,
-    Qwen3_5MoEPagedExecutionMode, Qwen3_5TextModel, RequestDecoderStateStack,
-    TextModelChunkingConfiguration,
+    Qwen3_5MoEPagedExecutionMode, Qwen3_5TextModel, Qwen4ExpModelBaseExt as _,
+    RequestDecoderStateStack, TextModelChunkingConfiguration,
 };
 use runtime_integration::{MlxMemoryLimits, MlxRuntime};
 use test_harness::test_run::TestRunContext;
@@ -121,7 +121,7 @@ fn configure_residency_and_accelerators(
         }
         Qwen4ResidencyMode::StreamedExperts
     };
-    model.base.enable_fused_lane_mixing();
+    model.base.flash_next_mut().enable_fused_lane_mixing();
     model.base.enable_fused_moe_decode();
     model.base.fuse_shared_input_projections();
     residency_mode
@@ -159,7 +159,7 @@ pub(super) fn evaluated_lane_inputs(model: &Qwen3_5TextModel, token_ids: &[u32])
         .expect("token indices upload");
     let embedded_lanes = model
         .context_free_token_meanings(&token_indices)
-        .and_then(|embeddings| model.decoder_layer_input(embeddings))
+        .and_then(|embeddings| model.flash_next().decoder_layer_input(embeddings))
         .expect("coding fixture tokens embed into residual lanes");
     model
         .runtime()
@@ -235,6 +235,7 @@ impl SyntheticLongContextFixture {
         let runtime = model.runtime();
         let mut decoder_state = empty_shared_core_state(model);
         model
+            .flash_next()
             .install_empty_qwen4_exp_state_if_needed(&mut decoder_state)
             .map_err(|state_error| state_error.to_string())?;
         let full_attention_layers: Vec<usize> = match target_layer {
@@ -315,6 +316,7 @@ pub(super) fn prepare_qwen4_decoder_state(
     }
     let mut decoder_state = empty_shared_core_state(model);
     model
+        .flash_next()
         .install_empty_qwen4_exp_state_if_needed(&mut decoder_state)
         .map_err(|state_error| state_error.to_string())?;
     Ok(decoder_state)

@@ -4,6 +4,7 @@
 
 use mlx_bridge::{MlxArray, MlxDtype};
 
+use crate::Qwen4ExpModelBaseExt as _;
 use crate::qwen3_5_core::model::target_forward_graph::{
     Qwen3_5ForwardPositions, Qwen3_5TargetForwardGraph, Qwen3_5TargetForwardOutput,
 };
@@ -92,7 +93,9 @@ impl Qwen3_5Model {
         let Some(architecture) = self.config.qwen4_exp_architecture() else {
             return;
         };
-        let Some(ngram_table) = self.ngram_table.as_ref() else {
+        let Some(ngram_table) =
+            crate::qwen4_exp::accelerators::FlashNextModelAcceleratorsExt::ngram_table(&self.base)
+        else {
             return;
         };
         self.sync_ngram_macos_file_cache_policy();
@@ -326,7 +329,7 @@ impl Qwen3_5Model {
         if !capture.wants_layer(decoder_layer_count) {
             return Ok(());
         }
-        let mixed_final_lanes = self.mix_final_lanes(final_lanes)?;
+        let mixed_final_lanes = self.flash_next().mix_final_lanes(final_lanes)?;
         capture.keep_layer_rows(decoder_layer_count, rope_offset_tokens, &mixed_final_lanes);
         Ok(())
     }
@@ -349,7 +352,7 @@ impl Qwen3_5Model {
         {
             return Ok(None);
         }
-        Ok(Some(self.mix_final_lanes(span_output)?))
+        Ok(Some(self.flash_next().mix_final_lanes(span_output)?))
     }
 
     /// Keeps either the single-stream layer output or the pre-evaluated
@@ -431,8 +434,9 @@ impl Qwen3_5TargetForwardGraph for Qwen3_5Model {
                 forward_token_count: pacing_token_count,
             };
             lane_state = if let Some(flash_next) =
-                forward_layer_weights.decoder_layer_weights().flash_next()
-            {
+                crate::qwen4_exp::layer_weights::flash_next_layer_weights(
+                    forward_layer_weights.decoder_layer_weights(),
+                ) {
                 self.advance_flash_next_decoder_layer(
                     lane_state,
                     &forward_layer_weights,

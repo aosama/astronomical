@@ -21,7 +21,9 @@ use model_serving::qwen3_5_core::model_math::fused_moe_decode::FusedMoeDecodeKer
 use model_serving::qwen4_exp::hc_decode_kernels::HcDecodeKernels;
 use model_serving::qwen4_exp::lane_mixing_kernels::LaneMixingKernels;
 use model_serving::qwen4_exp::sparse_attention_kernels::SparseAttentionKernels;
-use model_serving::{PerformanceAttribution, Qwen3_5TextModel, RequestDecoderStateStack};
+use model_serving::{
+    PerformanceAttribution, Qwen3_5TextModel, Qwen4ExpModelBaseExt as _, RequestDecoderStateStack,
+};
 use serial_test::serial;
 
 use super::qwen4_profiling_context::{
@@ -63,6 +65,7 @@ impl MeasuredJob for Qwen4LayerProfileJob<'_> {
         let mut decoder_state =
             prepare_qwen4_decoder_state(self.model, self.long_context, Some(self.layer_index))?;
         self.model
+            .flash_next()
             .record_qwen4_exp_forward_tokens(&mut decoder_state, self.token_ids.to_vec())
             .map_err(|token_error| token_error.to_string())?;
         let rope_offset = self.long_context.map_or(0, |long_context_fixture| {
@@ -109,10 +112,14 @@ struct ParkedQwen4Kernels {
 
 impl ParkedQwen4Kernels {
     fn apply_kernel_mode(&mut self, model: &mut Qwen3_5TextModel, mode: Qwen4KernelMode) {
+        use model_serving::qwen4_exp::accelerators::FlashNextModelAcceleratorsExt as _;
         let custom_kernels_enabled = !matches!(mode, Qwen4KernelMode::ComposedMlx);
         self.set_custom_kernels_enabled(model, custom_kernels_enabled);
-        let accelerators = &mut model.base.optional_accelerators;
-        if let Some(sparse_kernels) = accelerators.sparse_attention_kernels.as_mut() {
+        if let Some(sparse_kernels) = model
+            .base
+            .flash_next_accelerators_mut()
+            .and_then(|flash_next| flash_next.sparse_attention_kernels.as_mut())
+        {
             sparse_kernels.prefill.set_nax_prefill_enabled(matches!(
                 mode,
                 Qwen4KernelMode::CustomNaxSparseSequentialGdn
@@ -123,6 +130,7 @@ impl ParkedQwen4Kernels {
                 .prefill
                 .set_nax_indexer_enabled(matches!(mode, Qwen4KernelMode::CustomNaxAllPrefill));
         }
+        let accelerators = &mut model.base.optional_accelerators;
         if let Some(chunkwise_gdn) = accelerators.gated_delta_chunkwise_nax_kernels.as_mut() {
             chunkwise_gdn.set_enabled(matches!(
                 mode,
@@ -136,35 +144,55 @@ impl ParkedQwen4Kernels {
         model: &mut Qwen3_5TextModel,
         custom_kernels_enabled: bool,
     ) {
-        let accelerators = &mut model.base.optional_accelerators;
-        accelerators
+        use model_serving::qwen4_exp::accelerators::FlashNextModelAcceleratorsExt as _;
+        model
+            .base
+            .optional_accelerators
             .sorted_expert_matmul_paused_for_measurement
             .set(!custom_kernels_enabled);
         if custom_kernels_enabled {
-            if self.lane_mixing.is_some() {
-                accelerators.lane_mixing_kernels = self.lane_mixing.take();
-            }
-            if self.hc_decode.is_some() {
-                accelerators.hc_decode_kernels = self.hc_decode.take();
-            }
-            if self.sparse_attention.is_some() {
-                accelerators.sparse_attention_kernels = self.sparse_attention.take();
+            if self.lane_mixing.is_some()
+                || self.hc_decode.is_some()
+                || self.sparse_attention.is_some()
+            {
+                let flash_next = model.base.ensure_flash_next_accelerators_mut();
+                if self.lane_mixing.is_some() {
+                    flash_next.lane_mixing_kernels = self.lane_mixing.take();
+                }
+                if self.hc_decode.is_some() {
+                    flash_next.hc_decode_kernels = self.hc_decode.take();
+                }
+                if self.sparse_attention.is_some() {
+                    flash_next.sparse_attention_kernels = self.sparse_attention.take();
+                }
             }
             if self.fused_moe_decode.is_some() {
-                accelerators.fused_moe_decode_kernels = self.fused_moe_decode.take();
+                model.base.optional_accelerators.fused_moe_decode_kernels =
+                    self.fused_moe_decode.take();
             }
         } else {
-            if accelerators.lane_mixing_kernels.is_some() {
-                self.lane_mixing = accelerators.lane_mixing_kernels.take();
+            if let Some(flash_next) = model.base.flash_next_accelerators_mut() {
+                if flash_next.lane_mixing_kernels.is_some() {
+                    self.lane_mixing = flash_next.lane_mixing_kernels.take();
+                }
+                if flash_next.hc_decode_kernels.is_some() {
+                    self.hc_decode = flash_next.hc_decode_kernels.take();
+                }
+                if flash_next.sparse_attention_kernels.is_some() {
+                    self.sparse_attention = flash_next.sparse_attention_kernels.take();
+                }
             }
-            if accelerators.hc_decode_kernels.is_some() {
-                self.hc_decode = accelerators.hc_decode_kernels.take();
-            }
-            if accelerators.sparse_attention_kernels.is_some() {
-                self.sparse_attention = accelerators.sparse_attention_kernels.take();
-            }
-            if accelerators.fused_moe_decode_kernels.is_some() {
-                self.fused_moe_decode = accelerators.fused_moe_decode_kernels.take();
+            if model
+                .base
+                .optional_accelerators
+                .fused_moe_decode_kernels
+                .is_some()
+            {
+                self.fused_moe_decode = model
+                    .base
+                    .optional_accelerators
+                    .fused_moe_decode_kernels
+                    .take();
             }
         }
     }

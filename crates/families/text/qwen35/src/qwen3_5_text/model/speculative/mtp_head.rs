@@ -344,13 +344,22 @@ impl Qwen3_5Model {
             });
         }
         match head {
-            MtpHead::FlashNext(flash_next_head) => self.forward_flash_next_mtp_head(
-                flash_next_head,
-                token_indices,
-                preceding_states,
-                head_state,
-                performance_attribution,
-            ),
+            MtpHead::FlashNext(flash_next_head) => {
+                let flash_next_head =
+                    crate::qwen4_exp::mtp_head_weights::flash_next_mtp_head_weights(
+                        flash_next_head.as_ref(),
+                    )
+                    .ok_or(TextExecutionError::InvalidInput {
+                        description: "Flash-Next MTP head attachment type mismatch",
+                    })?;
+                self.forward_flash_next_mtp_head(
+                    flash_next_head,
+                    token_indices,
+                    preceding_states,
+                    head_state,
+                    performance_attribution,
+                )
+            }
             MtpHead::DenseQwen3_5(dense_head) => self.forward_qwen3_5_mtp_head(
                 &dense_head.layer,
                 MtpHeadFeedForward::DenseMlp(&dense_head.mlp),

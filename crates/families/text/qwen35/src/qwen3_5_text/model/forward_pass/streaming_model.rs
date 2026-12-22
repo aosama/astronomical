@@ -379,7 +379,9 @@ impl Qwen3_5TextModel {
         qwen4_exp_state: Option<&mut crate::qwen4_exp::request_state::Qwen4ExpRequestState>,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<MlxArray, TextExecutionError> {
-        let Some(flash_next) = decoder_layer_weights.flash_next() else {
+        let Some(flash_next) =
+            crate::qwen4_exp::layer_weights::flash_next_layer_weights(decoder_layer_weights)
+        else {
             return self.forward_qwen3_5_decoder_layer(Qwen3_5LayerCall {
                 hidden_states,
                 token_count,
@@ -422,7 +424,9 @@ impl Qwen3_5TextModel {
         inputs: crate::qwen3_5_text::model::lane_mixing_decoder_layer::LaneMixingLayerInputs<'_>,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<MlxArray, TextExecutionError> {
-        let Some(flash_next) = decoder_layer_weights.flash_next() else {
+        let Some(flash_next) =
+            crate::qwen4_exp::layer_weights::flash_next_layer_weights(decoder_layer_weights)
+        else {
             let attention_output = self.forward_decoder_layer_attention(
                 hidden_states,
                 inputs.token_count,

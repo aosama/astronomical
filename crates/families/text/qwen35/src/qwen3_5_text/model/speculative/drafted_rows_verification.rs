@@ -19,6 +19,7 @@ use text_generation::{
     AstroSsdPromptCacheBoundaryCheckpoint, AstroSsdPromptCacheBoundaryCheckpointCollector,
 };
 
+use crate::Qwen4ExpModelBaseExt as _;
 use crate::qwen3_5_core::draft_tree_decode::draft_round_target::{
     EvaluatedTargetTokenChoices, RoundTree, VerifiedRoundTree,
 };
@@ -551,7 +552,9 @@ impl Qwen3_5Model {
         final_rows: &MlxArray,
     ) -> Result<MlxArray, TextExecutionError> {
         match self.config.qwen4_exp_architecture() {
-            Some(_) => self.lane_mixed_vocabulary_logits_for_every_row(final_rows),
+            Some(_) => self
+                .flash_next()
+                .lane_mixed_vocabulary_logits_for_every_row(final_rows),
             None => self.normalized_vocabulary_logits_for_every_row(final_rows),
         }
     }
@@ -568,7 +571,7 @@ impl Qwen3_5Model {
         };
         let (Some(architecture), Some(ngram_table)) = (
             self.config.qwen4_exp_architecture(),
-            self.ngram_table.as_ref(),
+            crate::qwen4_exp::accelerators::FlashNextModelAcceleratorsExt::ngram_table(&self.base),
         ) else {
             return Err(missing_state);
         };

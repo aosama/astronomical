@@ -13,6 +13,7 @@
 
 use mlx_bridge::MlxArray;
 
+use crate::Qwen4ExpModelBaseExt as _;
 use crate::qwen3_5_text::Qwen3_5MoEPagedExecutionMode;
 use crate::qwen3_5_text::model::Qwen3_5Model;
 use crate::qwen3_5_text::model::forward_layer_weights::ForwardLayerWeights;
@@ -592,7 +593,7 @@ impl Qwen3_5Model {
                 .map_err(|_| TextExecutionError::InvalidInput {
                     description: "a layer-major span starts beyond the MLX int32 range",
                 })?;
-        let (layer_model_state, qwen4_exp_state) = self.layer_states_for_tokens(
+        let (layer_model_state, qwen4_exp_state) = self.flash_next().layer_states_for_tokens(
             request_decoder_state,
             layer_index,
             &span_state.token_ids,

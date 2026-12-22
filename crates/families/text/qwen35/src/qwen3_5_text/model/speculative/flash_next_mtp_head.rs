@@ -15,6 +15,7 @@ use mlx_bridge::MlxArray;
 use text_generation::execution_error::TextExecutionError;
 
 use crate::PerformanceAttribution;
+use crate::Qwen4ExpModelBaseExt as _;
 use crate::qwen3_5_core::configuration::Qwen4ExpArchitecture;
 use crate::qwen3_5_core::model_math::decoder_layer_weights::{
     Qwen3_5AttentionWeights, Qwen3_5DecoderFeedForwardWeights,
@@ -53,7 +54,7 @@ impl Qwen3_5Model {
             &architecture,
             performance_attribution,
         )?;
-        let (mixed, _) = self.read_lanes(
+        let (mixed, _) = self.flash_next().read_lanes(
             &lanes,
             &head.final_norm_scale,
             &head.final_mixer,
@@ -84,7 +85,7 @@ impl Qwen3_5Model {
         let token_count = token_indices.shape()[1];
         let embeddings = self.context_free_token_meanings(token_indices)?;
         let projected_embeddings = self.quantized_linear(
-            &self.grouped_rms_norm_or_composed(
+            &self.flash_next().grouped_rms_norm_or_composed(
                 &embeddings,
                 &head.embedding_norm_scale,
                 hidden_size,
@@ -92,7 +93,7 @@ impl Qwen3_5Model {
             )?,
             &head.embedding_projection,
         )?;
-        let normalized_lanes = self.grouped_rms_norm_or_composed(
+        let normalized_lanes = self.flash_next().grouped_rms_norm_or_composed(
             preceding_lanes,
             &head.lane_norm_scale,
             hidden_size * lane_count,
@@ -129,7 +130,7 @@ impl Qwen3_5Model {
             Qwen3_5AttentionWeights::Full(attention_weights),
             Qwen3_5DecoderFeedForwardWeights::MixtureOfExperts(expert_weights),
         ) = (
-            layer.flash_next(),
+            crate::qwen4_exp::layer_weights::flash_next_layer_weights(layer),
             &layer.attention_weights,
             &layer.mlp_weights,
         )
@@ -143,14 +144,14 @@ impl Qwen3_5Model {
                 tensor_name: "mtp.layers.0.self_attn.indexer.index_qk_proj".to_owned(),
             },
         )?;
-        let attention_read = self.read_lanes_for_block(
+        let attention_read = self.flash_next().read_lanes_for_block(
             lanes,
             &layer.input_normalization_weight,
             &flash_next.lane_connections.attention,
             architecture,
         )?;
         let rope_offset_tokens = head_state.row_count();
-        let attention_output = self.forward_sparse_full_attention(
+        let attention_output = self.flash_next().forward_sparse_full_attention(
             &attention_read.block_input,
             token_count,
             rope_offset_tokens,
@@ -166,7 +167,7 @@ impl Qwen3_5Model {
         // logits) is purely row-wise and callers only consume the last row.
         let (last_attention_output, last_attention_read) =
             self.slice_attention_to_last_row(&attention_output, attention_read, token_count)?;
-        let expert_read = self.read_lanes_for_block_after_write_back(
+        let expert_read = self.flash_next().read_lanes_for_block_after_write_back(
             &last_attention_output,
             &last_attention_read,
             &layer.post_attention_normalization_weight,
@@ -179,7 +180,8 @@ impl Qwen3_5Model {
             &head.experts,
             performance_attribution,
         )?;
-        self.write_back_to_lanes(&expert_output, &expert_read)
+        self.flash_next()
+            .write_back_to_lanes(&expert_output, &expert_read)
     }
 
     /// Slices the post-attention tensors down to the final row when more than

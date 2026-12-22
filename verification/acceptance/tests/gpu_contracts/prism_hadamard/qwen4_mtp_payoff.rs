@@ -186,12 +186,13 @@ fn attach_mtp_head_and_coarse_head(
 }
 
 fn log_mtp_accelerator_audit(model: &Qwen3_5TextModel, residency_mode: Qwen4ResidencyMode) {
+    use model_serving::qwen4_exp::accelerators::FlashNextModelAcceleratorsExt as _;
     let accelerators = &model.base.optional_accelerators;
     println!(
         "[qwen4-mtp-payoff] residency={residency_mode:?} mtp_head={} auto_drafts={} hc_decode={} fused_moe={} coarse_draft_lm_head={}",
         model.mtp_head().is_some(),
         model.mtp_draft_token_count(),
-        accelerators.hc_decode_kernels.is_some(),
+        model.base.hc_decode_kernels().is_some(),
         accelerators.fused_moe_decode_kernels.is_some(),
         accelerators.coarse_draft_lm_head.is_some(),
     );

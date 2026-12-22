@@ -5,8 +5,8 @@ use std::path::Path;
 
 use mlx_bridge::MlxArray;
 use model_serving::{
-    PerformanceAttribution, Qwen3_5ArtifactValidator, Qwen3_5TextModel, RequestDecoderStateStack,
-    TextModelChunkingConfiguration,
+    PerformanceAttribution, Qwen3_5ArtifactValidator, Qwen3_5TextModel, Qwen4ExpModelBaseExt as _,
+    RequestDecoderStateStack, TextModelChunkingConfiguration,
 };
 use runtime_integration::{MlxMemoryLimits, MlxRuntime};
 
@@ -51,7 +51,7 @@ pub(crate) fn loaded_shared_core(pack_directory: &Path) -> Qwen3_5TextModel {
     shared_core
         .materialize_and_keep_every_dense_layer()
         .expect("every layer of the folded pack is kept");
-    shared_core.base.enable_fused_lane_mixing();
+    shared_core.base.flash_next_mut().enable_fused_lane_mixing();
     shared_core.base.enable_fused_moe_decode();
     shared_core.base.fuse_shared_input_projections();
     shared_core

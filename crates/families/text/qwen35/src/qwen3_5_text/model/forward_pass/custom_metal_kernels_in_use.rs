@@ -101,11 +101,26 @@ impl Qwen3_5TextModel {
                 "row_exact_tree_attention",
                 accelerators.row_exact_tree_attention_kernels.is_some(),
             ),
-            ("lane_mixing", accelerators.lane_mixing_kernels.is_some()),
-            ("hc_decode", accelerators.hc_decode_kernels.is_some()),
+            (
+                "lane_mixing",
+                crate::qwen4_exp::accelerators::FlashNextModelAcceleratorsExt::lane_mixing_kernels(
+                    &self.base,
+                )
+                .is_some(),
+            ),
+            (
+                "hc_decode",
+                crate::qwen4_exp::accelerators::FlashNextModelAcceleratorsExt::hc_decode_kernels(
+                    &self.base,
+                )
+                .is_some(),
+            ),
             (
                 "sparse_attention_decode",
-                accelerators.sparse_attention_kernels.is_some(),
+                crate::qwen4_exp::accelerators::FlashNextModelAcceleratorsExt::sparse_attention_kernels(
+                    &self.base,
+                )
+                .is_some(),
             ),
             (
                 "fused_moe_decode",

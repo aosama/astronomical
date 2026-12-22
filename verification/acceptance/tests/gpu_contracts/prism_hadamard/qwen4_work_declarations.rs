@@ -117,7 +117,7 @@ fn append_fused_moe_decode_declarations(
     let rows = token_count as u64;
     let router_flops = 2.0 * (rows * expert_count * hidden_size) as f64;
     declarations.push(flop_declaration(
-        "astro_family_qwen35_moe_router_gemv",
+        "astro_family_qwen_model_core_moe_router_gemv",
         router_flops,
     ));
 
@@ -131,8 +131,8 @@ fn append_fused_moe_decode_declarations(
     let gate_up_flops =
         4.0 * (rows * (top_k * routed_intermediate + shared_intermediate) * hidden_size) as f64;
     for gate_up_kernel_name in [
-        "astro_family_qwen35_moe_decode_gate_up",
-        "astro_family_qwen35_moe_decode_gate_up_topk",
+        "astro_family_qwen_model_core_moe_decode_gate_up",
+        "astro_family_qwen_model_core_moe_decode_gate_up_topk",
     ] {
         declarations.push(KernelWorkDeclaration {
             kernel_name: gate_up_kernel_name.to_owned(),
@@ -155,13 +155,13 @@ fn append_fused_moe_decode_declarations(
         rows > 1 && (rows <= 4 || rows % 4 == 0 || rows % 3 == 0 || rows % 2 == 0);
     if rows >= 3 {
         declarations.push(flop_declaration(
-            "astro_family_qwen35_moe_softmax_topk",
+            "astro_family_qwen_model_core_moe_softmax_topk",
             (rows * expert_count * 4) as f64,
         ));
     }
     if uses_separate_shared_down {
         declarations.push(KernelWorkDeclaration {
-            kernel_name: "astro_family_qwen35_moe_decode_shared_down".to_owned(),
+            kernel_name: "astro_family_qwen_model_core_moe_decode_shared_down".to_owned(),
             bytes_read: Some(
                 shared_down_weight_bytes + rows * shared_intermediate * BFLOAT16_ELEMENT_BYTES,
             ),
@@ -180,7 +180,7 @@ fn append_fused_moe_decode_declarations(
         routed_down_flops + shared_down_flops
     };
     declarations.push(KernelWorkDeclaration {
-        kernel_name: "astro_family_qwen35_moe_decode_down_combine".to_owned(),
+        kernel_name: "astro_family_qwen_model_core_moe_decode_down_combine".to_owned(),
         bytes_read: Some(down_combine_weight_bytes + gate_up_output_bytes),
         bytes_written: Some(rows * hidden_size * BFLOAT16_ELEMENT_BYTES),
         arithmetic_operations: Some(down_combine_flops),
@@ -206,13 +206,13 @@ fn append_gated_delta_declarations(
     let conv_channels = 2.0 * key_heads * key_dim + value_heads * value_dim;
     let prework_flops = rows * (2.0 * conv_channels * conv_kernel + 6.0 * conv_channels);
     declarations.push(flop_declaration(
-        "astro_family_qwen35_gated_delta_decode_prework",
+        "astro_family_qwen_model_core_gated_delta_decode_prework",
         prework_flops,
     ));
     // Each recurrent step updates and reads `[key_dim, value_dim]` per value head.
     let sequence_flops = rows * value_heads * (6.0 * key_dim * value_dim);
     declarations.push(flop_declaration(
-        "astro_family_qwen35_gated_delta_sequence",
+        "astro_family_qwen_model_core_gated_delta_sequence",
         sequence_flops,
     ));
     // 3-stage FLA chunkwise NAX (`C = 64`):
@@ -220,24 +220,24 @@ fn append_gated_delta_declarations(
     let chunk_size = 64.0;
     let chunk_wy_flops = rows * value_heads * (1.5 * chunk_size * (key_dim + key_dim + value_dim));
     declarations.push(flop_declaration(
-        "astro_family_qwen35_gated_delta_chunk_wy_nax",
+        "astro_family_qwen_model_core_gated_delta_chunk_wy_nax",
         chunk_wy_flops,
     ));
     // Stage 2 (chunk_scan): W@S^T + V'^T@K.
     let chunk_scan_flops = rows * value_heads * (4.0 * key_dim * value_dim);
     declarations.push(flop_declaration(
-        "astro_family_qwen35_gated_delta_chunk_scan_nax",
+        "astro_family_qwen_model_core_gated_delta_chunk_scan_nax",
         chunk_scan_flops,
     ));
     // Stage 3 (chunk_output): 3/4 QK^T + Q@H^T + 3/4 P@V'.
     let chunk_output_flops =
         rows * value_heads * (2.0 * key_dim * value_dim + 1.5 * chunk_size * (key_dim + value_dim));
     declarations.push(flop_declaration(
-        "astro_family_qwen35_gated_delta_chunk_output_nax",
+        "astro_family_qwen_model_core_gated_delta_chunk_output_nax",
         chunk_output_flops,
     ));
     declarations.push(flop_declaration(
-        "astro_family_qwen35_precise_sigmoid_gate",
+        "astro_family_qwen4_flash_next_precise_sigmoid_gate",
         rows * value_heads * value_dim * 5.0,
     ));
 }
@@ -259,41 +259,41 @@ fn append_hyper_connection_declarations(
     let norm_down_flops =
         rows * (4.0 * total_lane_width + 2.0 * total_lane_width * (low_rank + lane_count));
     declarations.push(flop_declaration(
-        "astro_family_qwen35_hc_decode_norm_down",
+        "astro_family_qwen4_flash_next_hc_decode_norm_down",
         norm_down_flops,
     ));
     declarations.push(flop_declaration(
-        "astro_family_qwen35_hc_decode_write_norm_down",
+        "astro_family_qwen4_flash_next_hc_decode_write_norm_down",
         norm_down_flops + 2.0 * rows * total_lane_width,
     ));
     let up_mix_flops = rows * (2.0 * low_rank * total_lane_width + 6.0 * total_lane_width);
     declarations.push(flop_declaration(
-        "astro_family_qwen35_hc_decode_up_mix",
+        "astro_family_qwen4_flash_next_hc_decode_up_mix",
         up_mix_flops,
     ));
     declarations.push(flop_declaration(
-        "astro_family_qwen35_grouped_rms_norm",
+        "astro_family_qwen4_flash_next_grouped_rms_norm",
         4.0 * rows * total_lane_width,
     ));
     declarations.push(flop_declaration(
-        "astro_family_qwen35_lane_mixing_gate",
+        "astro_family_qwen4_flash_next_lane_mixing_gate",
         5.0 * rows * low_rank,
     ));
     declarations.push(flop_declaration(
-        "astro_family_qwen35_lane_mixing_read",
+        "astro_family_qwen4_flash_next_lane_mixing_read",
         6.0 * rows * total_lane_width,
     ));
     declarations.push(flop_declaration(
-        "astro_family_qwen35_lane_mixing_write_back",
+        "astro_family_qwen4_flash_next_lane_mixing_write_back",
         2.0 * rows * total_lane_width,
     ));
     declarations.push(flop_declaration(
-        "astro_family_qwen35_hc_prefill_write_norm",
+        "astro_family_qwen4_flash_next_hc_prefill_write_norm",
         6.0 * rows * total_lane_width,
     ));
     let conv_taps = architecture.ngram_convolution_kernel_size as f64;
     declarations.push(flop_declaration(
-        "astro_family_qwen35_dilated_depthwise_conv1d_silu",
+        "astro_family_qwen4_flash_next_dilated_depthwise_conv1d_silu",
         rows * total_lane_width * (2.0 * conv_taps + 4.0),
     ));
 }
@@ -360,25 +360,25 @@ fn append_indexer_and_topk_declarations(
     let score_bytes = query_rows * complete_blocks * FLOAT32_ELEMENT_BYTES;
     let direct_flops = 2.0 * (query_rows * indexer_heads * complete_blocks * indexer_dim) as f64;
     declarations.push(KernelWorkDeclaration {
-        kernel_name: "astro_family_qwen35_indexer_block_scores_direct".to_owned(),
+        kernel_name: "astro_family_qwen4_flash_next_indexer_block_scores_direct".to_owned(),
         bytes_read: Some(direct_bytes_read),
         bytes_written: Some(score_bytes),
         arithmetic_operations: Some(direct_flops),
     });
     declarations.push(KernelWorkDeclaration {
-        kernel_name: "astro_family_qwen35_indexer_block_scores_prefill_nax".to_owned(),
+        kernel_name: "astro_family_qwen4_flash_next_indexer_block_scores_prefill_nax".to_owned(),
         bytes_read: Some(direct_bytes_read),
         bytes_written: Some(score_bytes),
         arithmetic_operations: Some(direct_flops),
     });
     declarations.push(KernelWorkDeclaration {
-        kernel_name: "astro_family_qwen35_indexer_block_scores".to_owned(),
+        kernel_name: "astro_family_qwen4_flash_next_indexer_block_scores".to_owned(),
         bytes_read: Some(query_rows * indexer_heads * complete_blocks * FLOAT32_ELEMENT_BYTES),
         bytes_written: Some(score_bytes),
         arithmetic_operations: Some((query_rows * indexer_heads * complete_blocks * 2) as f64),
     });
     declarations.push(KernelWorkDeclaration {
-        kernel_name: "astro_family_qwen35_topk_block_indices".to_owned(),
+        kernel_name: "astro_family_qwen4_flash_next_topk_block_indices".to_owned(),
         bytes_read: Some(RADIX_TOPK_SCORE_PASSES * score_bytes),
         bytes_written: Some(query_rows * kept_blocks * UINT32_ELEMENT_BYTES),
         arithmetic_operations: Some((query_rows * complete_blocks * 8) as f64),
@@ -404,8 +404,8 @@ fn append_sparse_sdpa_declarations(
         2 * query_rows * kv_heads * attended_tokens * head_dim * BFLOAT16_ELEMENT_BYTES;
     let decode_query_bytes = query_rows * query_heads * head_dim * BFLOAT16_ELEMENT_BYTES;
     for decode_sdpa_name in [
-        "astro_family_qwen35_sparse_block_sdpa",
-        "astro_family_qwen35_sparse_block_sdpa_paged",
+        "astro_family_qwen4_flash_next_sparse_block_sdpa",
+        "astro_family_qwen4_flash_next_sparse_block_sdpa_paged",
     ] {
         declarations.push(KernelWorkDeclaration {
             kernel_name: decode_sdpa_name.to_owned(),
@@ -425,7 +425,7 @@ fn append_sparse_sdpa_declarations(
         * head_dim
         * BFLOAT16_ELEMENT_BYTES;
     declarations.push(KernelWorkDeclaration {
-        kernel_name: "astro_family_qwen35_sparse_block_sdpa_prefill".to_owned(),
+        kernel_name: "astro_family_qwen4_flash_next_sparse_block_sdpa_prefill".to_owned(),
         bytes_read: Some(prefill_kv_bytes_read + decode_query_bytes),
         bytes_written: Some(decode_query_bytes),
         arithmetic_operations: Some(sdpa_flops),
@@ -433,7 +433,7 @@ fn append_sparse_sdpa_declarations(
     // NAX sparse prefill shares each K/V block across all `GQA_RATIO` query heads
     // (1 read per KV head per query, and even fewer when consecutive queries overlap).
     declarations.push(KernelWorkDeclaration {
-        kernel_name: "astro_family_qwen35_sparse_block_sdpa_prefill_nax".to_owned(),
+        kernel_name: "astro_family_qwen4_flash_next_sparse_block_sdpa_prefill_nax".to_owned(),
         bytes_read: Some(decode_kv_bytes_read + decode_query_bytes),
         bytes_written: Some(decode_query_bytes),
         arithmetic_operations: Some(sdpa_flops),
@@ -561,9 +561,9 @@ mod tests {
             .iter()
             .map(|entry| entry.kernel_name.as_str())
             .collect();
-        assert!(names.contains(&"astro_family_qwen35_gated_delta_sequence"));
-        assert!(!names.contains(&"astro_family_qwen35_hc_decode_norm_down"));
-        assert!(!names.contains(&"astro_family_qwen35_sparse_block_sdpa_prefill"));
+        assert!(names.contains(&"astro_family_qwen_model_core_gated_delta_sequence"));
+        assert!(!names.contains(&"astro_family_qwen4_flash_next_hc_decode_norm_down"));
+        assert!(!names.contains(&"astro_family_qwen4_flash_next_sparse_block_sdpa_prefill"));
         assert!(!names.contains(&"astro_primitive_sorted_expert_tiled_matmul_4bit"));
     }
 
@@ -575,10 +575,10 @@ mod tests {
             .iter()
             .map(|entry| entry.kernel_name.as_str())
             .collect();
-        assert!(within_names.contains(&"astro_family_qwen35_hc_decode_norm_down"));
-        assert!(within_names.contains(&"astro_family_qwen35_hc_prefill_write_norm"));
-        assert!(within_names.contains(&"astro_family_qwen35_moe_decode_gate_up"));
-        assert!(!within_names.contains(&"astro_family_qwen35_sparse_block_sdpa"));
+        assert!(within_names.contains(&"astro_family_qwen4_flash_next_hc_decode_norm_down"));
+        assert!(within_names.contains(&"astro_family_qwen4_flash_next_hc_prefill_write_norm"));
+        assert!(within_names.contains(&"astro_family_qwen_model_core_moe_decode_gate_up"));
+        assert!(!within_names.contains(&"astro_family_qwen4_flash_next_sparse_block_sdpa"));
 
         let past_budget = qwen4_layer_work_declarations(&config, 2_048, 16_384);
         let past_names: Vec<&str> = past_budget
@@ -593,11 +593,15 @@ mod tests {
             past_names.contains(&"astro_primitive_sorted_expert_gate_up_swiglu_6bit_token_rows")
         );
         assert!(past_names.contains(&"astro_primitive_sorted_expert_tiled_matmul_8bit"));
-        assert!(past_names.contains(&"astro_family_qwen35_sparse_block_sdpa_prefill"));
-        assert!(past_names.contains(&"astro_family_qwen35_sparse_block_sdpa_prefill_nax"));
-        assert!(past_names.contains(&"astro_family_qwen35_topk_block_indices"));
-        assert!(past_names.contains(&"astro_family_qwen35_indexer_block_scores_direct"));
-        assert!(past_names.contains(&"astro_family_qwen35_indexer_block_scores_prefill_nax"));
-        assert!(!past_names.contains(&"astro_family_qwen35_moe_decode_gate_up"));
+        assert!(past_names.contains(&"astro_family_qwen4_flash_next_sparse_block_sdpa_prefill"));
+        assert!(
+            past_names.contains(&"astro_family_qwen4_flash_next_sparse_block_sdpa_prefill_nax")
+        );
+        assert!(past_names.contains(&"astro_family_qwen4_flash_next_topk_block_indices"));
+        assert!(past_names.contains(&"astro_family_qwen4_flash_next_indexer_block_scores_direct"));
+        assert!(
+            past_names.contains(&"astro_family_qwen4_flash_next_indexer_block_scores_prefill_nax")
+        );
+        assert!(!past_names.contains(&"astro_family_qwen_model_core_moe_decode_gate_up"));
     }
 }

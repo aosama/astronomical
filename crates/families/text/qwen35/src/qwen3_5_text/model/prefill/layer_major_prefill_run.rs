@@ -7,6 +7,7 @@ use std::sync::mpsc::Receiver;
 use mlx_bridge::MlxArray;
 use runtime_integration::MlxRuntimeError;
 
+use crate::Qwen4ExpModelBaseExt as _;
 use crate::RequestDecoderStateStack;
 use crate::qwen3_5_text::model::layer_major_prefill::{
     LayerMajorCheckpointContract, LayerMajorSpan,
@@ -136,7 +137,9 @@ impl crate::qwen3_5_text::model::Qwen3_5Model {
         let Some(architecture) = self.config.qwen4_exp_architecture() else {
             return;
         };
-        let Some(ngram_table) = self.ngram_table.as_ref() else {
+        let Some(ngram_table) =
+            crate::qwen4_exp::accelerators::FlashNextModelAcceleratorsExt::ngram_table(&self.base)
+        else {
             return;
         };
         self.sync_ngram_macos_file_cache_policy();
@@ -200,7 +203,9 @@ impl crate::qwen3_5_text::model::Qwen3_5Model {
         };
         match receiver.recv() {
             Ok(Ok(prepared_span)) => {
-                let qwen4_state = self.installed_qwen4_exp_state(request_decoder_state)?;
+                let qwen4_state = self
+                    .flash_next()
+                    .installed_qwen4_exp_state(request_decoder_state)?;
                 qwen4_state
                     .prefetched_ngram_buffers
                     .push_back(prepared_span);

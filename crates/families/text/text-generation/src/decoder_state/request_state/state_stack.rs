@@ -149,6 +149,15 @@ impl RequestDecoderStateStack {
             .and_then(|family_state| family_state.as_any().downcast_ref::<FamilyState>())
     }
 
+    /// Whether the installed family state currently holds `layer_index`'s
+    /// full-attention KV cache offloaded out of the live decoder-state stack.
+    #[must_use]
+    pub fn has_offloaded_sparse_kv_layer(&self, layer_index: usize) -> bool {
+        self.family_state
+            .as_ref()
+            .is_some_and(|family_state| family_state.has_offloaded_sparse_kv_layer(layer_index))
+    }
+
     /// Arrays the family state needs evaluated with each forward.
     pub fn append_family_state_evaluation_arrays<'state>(
         &'state self,

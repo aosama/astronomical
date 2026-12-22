@@ -10,6 +10,8 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+
+use crate::Qwen4ExpModelBaseExt as _;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use engine_core::async_storage_io::PosixPreadPool;
@@ -186,8 +188,9 @@ pub(in crate::qwen3_5_text::inference_execution) fn maybe_enable_qwen4_prefill_t
     let Ok(prompt_tokens_u32) = u32::try_from(prompt_token_count) else {
         return;
     };
-    if let Err(warmup_error) =
-        model.enable_qwen4_prefill_tail_warmup_tracking(request_decoder_state, prompt_tokens_u32)
+    if let Err(warmup_error) = model
+        .flash_next()
+        .enable_qwen4_prefill_tail_warmup_tracking(request_decoder_state, prompt_tokens_u32)
     {
         tracing::warn!(
             error = %warmup_error,
@@ -216,14 +219,16 @@ pub(in crate::qwen3_5_text::inference_execution) fn maybe_offload_qwen4_sparse_k
         remove_store_file_on_drop: true,
         lookahead_layers: decision.lookahead_layers,
     };
-    match model.offload_qwen4_sparse_kv_after_prefill_with_options(
-        &mut active_request.request_decoder_state,
-        decision.pool_slot_count,
-        &store_path,
-        pread_pool,
-        true,
-        options,
-    ) {
+    match model
+        .flash_next()
+        .offload_qwen4_sparse_kv_after_prefill_with_options(
+            &mut active_request.request_decoder_state,
+            decision.pool_slot_count,
+            &store_path,
+            pread_pool,
+            true,
+            options,
+        ) {
         Ok(summary) => {
             // Release freed full-history KV slabs from `mlx_buffer_cache`
             // before seating experts into the newly reclaimed room.
@@ -264,10 +269,9 @@ fn plan_offload_for_model(
     prompt_token_count: u64,
 ) -> Option<SparseKvOffloadDecision> {
     let architecture = model.config.qwen4_exp_architecture()?;
-    model
-        .optional_accelerators
-        .sparse_attention_kernels
-        .as_ref()?;
+    crate::qwen4_exp::accelerators::FlashNextModelAcceleratorsExt::sparse_attention_kernels(
+        &model.base,
+    )?;
     let (limit_bytes, reply_accounts, streamable_weight_bytes) =
         model.sparse_kv_offload_ledger_snapshot()?;
     let sparse_layer_count = (0..model.config.layer_count() as usize)
