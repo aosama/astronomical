@@ -2,14 +2,15 @@ use super::*;
 use crate::TensorDtype;
 use crate::qwen3_5_core::configuration::Qwen3_5Config;
 use crate::qwen3_5_core::frozen_config_test_support::{
-    FROZEN_VISION_CONFIG_JSON, frozen_ornith_1_0_config_bytes,
+    frozen_ornith_1_0_config_bytes, frozen_ornith_1_0_vision_config_json,
 };
 use serde_json::{Value, json};
 
 #[test]
 fn should_generate_the_complete_ornith_vision_tensor_profile() {
-    let vision_config = Qwen3_5VisionConfig::from_json_bytes(FROZEN_VISION_CONFIG_JSON.as_bytes())
-        .expect("the frozen Ornith 1.0 vision config should parse");
+    let vision_config =
+        Qwen3_5VisionConfig::from_json_bytes(frozen_ornith_1_0_vision_config_json().as_bytes())
+            .expect("the frozen Ornith 1.0 vision config should parse");
     let vision_tensor_profiles = super::qwen3_5_vision_tensor_profiles(&vision_config);
 
     // 333 total tensors: 27 blocks x 12 + 3 patch/pos + 6 merger
@@ -88,8 +89,9 @@ fn should_generate_the_complete_ornith_vision_tensor_profile() {
 
 #[test]
 fn should_generate_mlx_affine_vision_companions_from_module_profiles() {
-    let vision_config = Qwen3_5VisionConfig::from_json_bytes(FROZEN_VISION_CONFIG_JSON.as_bytes())
-        .expect("the frozen Ornith 1.0 vision config should parse");
+    let vision_config =
+        Qwen3_5VisionConfig::from_json_bytes(frozen_ornith_1_0_vision_config_json().as_bytes())
+            .expect("the frozen Ornith 1.0 vision config should parse");
     let qwen3_5_config = qwen_config_with_native_vision_mlp_output();
 
     let vision_tensor_profiles =
@@ -130,8 +132,9 @@ fn should_generate_mlx_affine_vision_companions_from_module_profiles() {
 
 #[test]
 fn should_reject_codebook_storage_on_vision_linear_modules() {
-    let vision_config = Qwen3_5VisionConfig::from_json_bytes(FROZEN_VISION_CONFIG_JSON.as_bytes())
-        .expect("the frozen Ornith 1.0 vision config should parse");
+    let vision_config =
+        Qwen3_5VisionConfig::from_json_bytes(frozen_ornith_1_0_vision_config_json().as_bytes())
+            .expect("the frozen Ornith 1.0 vision config should parse");
     let mut config_value = serde_json::from_slice::<Value>(&frozen_ornith_1_0_config_bytes())
         .expect("the frozen Qwen3.5 config should decode");
     let mut quantization_overrides = config_value["quantization"]
@@ -211,8 +214,9 @@ fn minimal_vision_config(block_depth: u32) -> Qwen3_5VisionConfig {
 
 #[test]
 fn should_derive_vision_geometry_dimensions_from_the_validated_config() {
-    let vision_config = Qwen3_5VisionConfig::from_json_bytes(FROZEN_VISION_CONFIG_JSON.as_bytes())
-        .expect("the frozen Ornith 1.0 vision config should parse");
+    let vision_config =
+        Qwen3_5VisionConfig::from_json_bytes(frozen_ornith_1_0_vision_config_json().as_bytes())
+            .expect("the frozen Ornith 1.0 vision config should parse");
     let geometry = VisionGeometry::from_config(&vision_config);
     assert_eq!(geometry.hidden_size, 1152);
     assert_eq!(geometry.intermediate_size, 4304);

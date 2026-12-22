@@ -13,6 +13,25 @@ use crate::common::{
 };
 use mlx_bridge::MlxArray;
 
+pub(super) const LARGE_ASTRO_SSD_PROMPT_CACHE_LIMIT_BYTES: u64 = 10 * 1024 * 1024 * 1024;
+
+pub(super) fn open_large_test_disk_store()
+-> (MlxRuntime, tempfile::TempDir, AstroSsdPromptCacheDiskStore) {
+    let runtime = runtime_with_shared_limits();
+    let astro_ssd_prompt_cache_directory =
+        tempfile::tempdir().expect("the test should create an astro SSD prompt cache directory");
+    let astro_ssd_prompt_cache = open_astro_ssd_prompt_cache_disk_store(
+        &astro_ssd_prompt_cache_directory,
+        LARGE_ASTRO_SSD_PROMPT_CACHE_LIMIT_BYTES,
+    )
+    .expect("the astro SSD prompt cache should open");
+    (
+        runtime,
+        astro_ssd_prompt_cache_directory,
+        astro_ssd_prompt_cache,
+    )
+}
+
 pub(super) fn open_astro_ssd_prompt_cache_disk_store(
     astro_ssd_prompt_cache_directory: &tempfile::TempDir,
     global_astro_ssd_prompt_cache_maximum_size_bytes: u64,

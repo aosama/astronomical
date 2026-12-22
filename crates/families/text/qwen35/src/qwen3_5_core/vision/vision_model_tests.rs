@@ -7,8 +7,7 @@ use std::cell::Cell;
 use serial_test::file_serial;
 
 use super::Qwen3_5VisionModel;
-use crate::qwen3_5_core::frozen_config_test_support::FROZEN_VISION_CONFIG_JSON;
-use crate::qwen3_5_core::vision::Qwen3_5VisionConfig;
+use crate::qwen3_5_core::frozen_config_test_support::frozen_ornith_1_0_vision_config;
 use crate::qwen3_5_core::vision::vision_attention::Qwen3_5VisionPaddingZeroCache;
 use crate::qwen3_5_core::vision::vision_weights::tests::{
     sidecar_source, test_runtime, vision_weights_over, write_released_tensor_sidecar,
@@ -23,8 +22,7 @@ fn vision_model_over(
     weights_have_been_used: bool,
 ) -> Qwen3_5VisionModel {
     Qwen3_5VisionModel {
-        config: Qwen3_5VisionConfig::from_json_bytes(FROZEN_VISION_CONFIG_JSON.as_bytes())
-            .expect("the frozen vision config should parse"),
+        config: frozen_ornith_1_0_vision_config(),
         weights: vision_weights_over(runtime, sidecar_source(shard_path))
             .expect("the vision tensor should bind"),
         weights_have_been_used: Cell::new(weights_have_been_used),

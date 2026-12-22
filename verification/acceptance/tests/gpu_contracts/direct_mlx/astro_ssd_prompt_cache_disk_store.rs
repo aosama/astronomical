@@ -13,20 +13,13 @@ use runtime_integration::{MlxRuntime, PositionalFileReadMetrics};
 use super::astro_ssd_prompt_cache_disk_store_support::*;
 use crate::common::qwen3_5_moe;
 
-const LARGE_ASTRO_SSD_PROMPT_CACHE_LIMIT_BYTES: u64 = 10 * 1024 * 1024 * 1024;
 const ASTRO_SSD_PROMPT_CACHE_TEST_TIMEOUT: Duration = Duration::from_secs(115);
 
 #[tokio::test]
 async fn should_publish_a_block_directly_and_report_idempotent_republication() {
     let _direct_mlx_guard = crate::common::direct_mlx_test_guard().await;
-    let runtime = runtime_with_shared_limits();
-    let astro_ssd_prompt_cache_directory =
-        tempfile::tempdir().expect("the test should create an astro SSD prompt cache directory");
-    let astro_ssd_prompt_cache = open_astro_ssd_prompt_cache_disk_store(
-        &astro_ssd_prompt_cache_directory,
-        LARGE_ASTRO_SSD_PROMPT_CACHE_LIMIT_BYTES,
-    )
-    .expect("the astro SSD prompt cache should open an empty directory");
+    let (runtime, _astro_ssd_prompt_cache_directory, astro_ssd_prompt_cache) =
+        open_large_test_disk_store();
     let astro_ssd_prompt_cache_block_key = astro_ssd_prompt_cache_block_key_for_seed(0);
     let kv_block_tensors = synthetic_kv_block_tensors(&runtime);
     let recurrent_snapshot_tensors = synthetic_recurrent_snapshot_tensors(&runtime);
@@ -64,14 +57,8 @@ async fn should_publish_a_block_directly_and_report_idempotent_republication() {
 #[tokio::test]
 async fn should_save_and_load_kv_block_and_recurrent_snapshot_as_separate_files() {
     let _direct_mlx_guard = crate::common::direct_mlx_test_guard().await;
-    let runtime = runtime_with_shared_limits();
-    let astro_ssd_prompt_cache_directory =
-        tempfile::tempdir().expect("the test should create an astro SSD prompt cache directory");
-    let astro_ssd_prompt_cache = open_astro_ssd_prompt_cache_disk_store(
-        &astro_ssd_prompt_cache_directory,
-        LARGE_ASTRO_SSD_PROMPT_CACHE_LIMIT_BYTES,
-    )
-    .expect("the astro SSD prompt cache should open an empty directory");
+    let (runtime, astro_ssd_prompt_cache_directory, astro_ssd_prompt_cache) =
+        open_large_test_disk_store();
     let astro_ssd_prompt_cache_block_key = astro_ssd_prompt_cache_block_key_for_seed(0);
     let kv_block_tensors = synthetic_kv_block_tensors(&runtime);
     let recurrent_snapshot_tensors = synthetic_recurrent_snapshot_tensors(&runtime);
@@ -291,14 +278,8 @@ async fn should_report_zero_files_for_an_empty_astro_ssd_prompt_cache_directory(
 #[tokio::test]
 async fn should_retain_root_recurrent_snapshot_after_child_snapshot_is_saved() {
     let _direct_mlx_guard = crate::common::direct_mlx_test_guard().await;
-    let runtime = runtime_with_shared_limits();
-    let astro_ssd_prompt_cache_directory =
-        tempfile::tempdir().expect("the test should create an astro SSD prompt cache directory");
-    let astro_ssd_prompt_cache = open_astro_ssd_prompt_cache_disk_store(
-        &astro_ssd_prompt_cache_directory,
-        LARGE_ASTRO_SSD_PROMPT_CACHE_LIMIT_BYTES,
-    )
-    .expect("the astro SSD prompt cache should open an empty directory");
+    let (runtime, _astro_ssd_prompt_cache_directory, astro_ssd_prompt_cache) =
+        open_large_test_disk_store();
     let parent_astro_ssd_prompt_cache_block_key = astro_ssd_prompt_cache_block_key_for_seed(0);
     let child_astro_ssd_prompt_cache_block_key = parent_astro_ssd_prompt_cache_block_key
         .for_child_block(&block_tokens_for_seed(10_000))

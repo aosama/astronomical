@@ -41,9 +41,7 @@ pub fn write_bf16_source(directory: &Path, tensors: &[(&str, &[usize])], model_t
 
 #[test]
 fn should_inventory_two_dimensional_linears_and_skip_norms() {
-    let directory = tempfile::tempdir().expect("a temporary directory should be creatable");
-    write_bf16_source(
-        directory.path(),
+    let (_directory, inventory) = inventory_from_bf16_source(
         &[
             ("model.embed_tokens.weight", &[512, 128]),
             ("model.layers.0.self_attn.q_proj.weight", &[128, 128]),
@@ -52,12 +50,6 @@ fn should_inventory_two_dimensional_linears_and_skip_norms() {
         ],
         "qwen3_5",
     );
-
-    let inventory = ModuleInventory::from_source_directory(
-        directory.path(),
-        GroupSize::new(64).expect("valid"),
-    )
-    .expect("the inventory should build");
 
     assert_eq!(inventory.module_count(), 3);
     assert_eq!(
@@ -73,21 +65,13 @@ fn should_inventory_two_dimensional_linears_and_skip_norms() {
 
 #[test]
 fn should_split_a_fused_gate_up_expert_tensor_into_two_qwen_switch_mlp_modules() {
-    let directory = tempfile::tempdir().expect("a temporary directory should be creatable");
-    write_bf16_source(
-        directory.path(),
+    let (_directory, inventory) = inventory_from_bf16_source(
         &[
             ("model.layers.0.mlp.experts.gate_up_proj", &[4, 256, 128]),
             ("model.layers.0.mlp.experts.down_proj", &[4, 128, 128]),
         ],
         "qwen3_5_moe",
     );
-
-    let inventory = ModuleInventory::from_source_directory(
-        directory.path(),
-        GroupSize::new(64).expect("valid"),
-    )
-    .expect("the inventory should build");
 
     let gate = inventory
         .resolve("model.layers.0.mlp.switch_mlp.gate_proj")
@@ -173,13 +157,39 @@ pub fn write_typed_source(
         .expect("the fixture config should be writable");
 }
 
+pub fn inventory_from_bf16_source(
+    tensors: &[(&str, &[usize])],
+    model_type: &str,
+) -> (tempfile::TempDir, ModuleInventory) {
+    let directory = tempfile::tempdir().expect("a temporary directory should be creatable");
+    write_bf16_source(directory.path(), tensors, model_type);
+    let inventory = ModuleInventory::from_source_directory(
+        directory.path(),
+        GroupSize::new(64).expect("valid"),
+    )
+    .expect("the inventory should build");
+    (directory, inventory)
+}
+
+pub fn inventory_from_typed_source(
+    tensors: &[(&str, safetensors::Dtype, &[usize])],
+    config_json: &str,
+) -> (tempfile::TempDir, ModuleInventory) {
+    let directory = tempfile::tempdir().expect("a temporary directory should be creatable");
+    write_typed_source(directory.path(), tensors, config_json);
+    let inventory = ModuleInventory::from_source_directory(
+        directory.path(),
+        GroupSize::new(64).expect("valid"),
+    )
+    .expect("the inventory should build");
+    (directory, inventory)
+}
+
 #[test]
 fn should_rebuild_the_logical_width_of_an_mlx_packed_source_from_its_scales() {
     // A 4-bit packed [256, 128] linear is stored as [256, 16] words with
     // [256, 2] scales at group 64; the logical width is 2 * 64 = 128.
-    let directory = tempfile::tempdir().expect("a temporary directory should be creatable");
-    write_typed_source(
-        directory.path(),
+    let (_directory, inventory) = inventory_from_typed_source(
         &[
             (
                 "model.layers.0.mlp.up_proj.weight",
@@ -200,12 +210,6 @@ fn should_rebuild_the_logical_width_of_an_mlx_packed_source_from_its_scales() {
         r#"{"model_type": "qwen3_5", "quantization": {"group_size": 64, "bits": 4}}"#,
     );
 
-    let inventory = ModuleInventory::from_source_directory(
-        directory.path(),
-        GroupSize::new(64).expect("valid"),
-    )
-    .expect("the inventory should build");
-
     let up_projection = inventory
         .resolve("model.layers.0.mlp.up_proj")
         .expect("the packed linear is a module");
@@ -220,9 +224,7 @@ fn should_rebuild_the_logical_width_of_an_mlx_packed_source_from_its_scales() {
 
 #[test]
 fn should_pass_a_packed_source_through_when_its_group_size_is_undeclared() {
-    let directory = tempfile::tempdir().expect("a temporary directory should be creatable");
-    write_typed_source(
-        directory.path(),
+    let (_directory, inventory) = inventory_from_typed_source(
         &[
             (
                 "model.layers.0.mlp.up_proj.weight",
@@ -237,12 +239,6 @@ fn should_pass_a_packed_source_through_when_its_group_size_is_undeclared() {
         ],
         r#"{"model_type": "qwen3_5"}"#,
     );
-
-    let inventory = ModuleInventory::from_source_directory(
-        directory.path(),
-        GroupSize::new(64).expect("valid"),
-    )
-    .expect("the inventory should build");
 
     // The scales travel with the weight: without them the copied words are
     // undecodable.
@@ -453,9 +449,7 @@ fn should_pass_a_packed_weight_through_with_its_scales_when_it_becomes_no_module
     // A 4-bit packed [8, 12] word array with [8, 3] scales at group 32 has a
     // logical width of 96, which does not divide group 64: the weight passes
     // through as stored, and its scales and biases must ride with it.
-    let directory = tempfile::tempdir().expect("a temporary directory should be creatable");
-    write_typed_source(
-        directory.path(),
+    let (_directory, inventory) = inventory_from_typed_source(
         &[
             (
                 "model.layers.0.mlp.up_proj.weight",
@@ -475,12 +469,6 @@ fn should_pass_a_packed_weight_through_with_its_scales_when_it_becomes_no_module
         ],
         r#"{"model_type": "qwen3", "quantization": {"bits": 4, "group_size": 32}}"#,
     );
-
-    let inventory = ModuleInventory::from_source_directory(
-        directory.path(),
-        GroupSize::new(64).expect("valid"),
-    )
-    .expect("the inventory should build");
 
     assert_eq!(inventory.module_count(), 0);
     let mut pass_through_names = inventory.pass_through_tensor_names();

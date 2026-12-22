@@ -7,80 +7,19 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 use test_harness::fixtures::image_pipeline_fixture::{
-    qwen_image_21_pipeline_index, qwen_image_21_scheduler_config,
-    qwen_image_21_text_encoder_config, qwen_image_21_transformer_config, qwen_image_21_vae_config,
-    write_component_weights, write_json,
+    QWEN_IMAGE_21_REVIEWED_REVISION, write_json, write_qwen_image_21_executable_artifact,
+    write_qwen_image_21_revision,
 };
 
 pub(super) const CANONICAL_MODEL_ID: &str = "Qwen-Image-2.1-MLX-4bit";
-pub(super) const REVIEWED_REVISION: &str = "4db4e8c0c0e7a1debf0320415bec8388e888494c";
+pub(super) const REVIEWED_REVISION: &str = QWEN_IMAGE_21_REVIEWED_REVISION;
 
 pub(super) fn write_executable_artifact(model_directory: &Path) {
-    for relative_directory in [
-        ".cache/huggingface/download",
-        "processor",
-        "scheduler",
-        "text_encoder",
-        "transformer",
-        "vae",
-    ] {
-        fs::create_dir_all(model_directory.join(relative_directory))
-            .expect("Qwen fixture directory should be created");
-    }
-    write_json(
-        &model_directory.join("model_index.json"),
-        qwen_image_21_pipeline_index(),
-    );
-    write_json(
-        &model_directory.join("transformer/config.json"),
-        qwen_image_21_transformer_config(),
-    );
-    write_json(
-        &model_directory.join("text_encoder/config.json"),
-        qwen_image_21_text_encoder_config(),
-    );
-    write_json(
-        &model_directory.join("vae/config.json"),
-        qwen_image_21_vae_config(),
-    );
-    write_json(
-        &model_directory.join("scheduler/scheduler_config.json"),
-        qwen_image_21_scheduler_config(),
-    );
-    for processor_file in [
-        "added_tokens.json",
-        "chat_template.jinja",
-        "merges.txt",
-        "preprocessor_config.json",
-        "special_tokens_map.json",
-        "tokenizer.json",
-        "tokenizer_config.json",
-        "video_preprocessor_config.json",
-        "vocab.json",
-    ] {
-        fs::write(
-            model_directory.join("processor").join(processor_file),
-            "fixture",
-        )
-        .expect("processor fixture should be written");
-    }
-    write_component_weights(&model_directory.join("text_encoder"), 11);
-    write_component_weights(&model_directory.join("transformer"), 17);
-    write_component_weights(&model_directory.join("vae"), 23);
-    fs::write(
-        model_directory.join("README.md"),
-        "---\nlicense: other\nlicense_name: qwen-research\nbase_model: Qwen/Qwen-Image-2.1\n---\n# Qwen-Image-2.1\n",
-    )
-    .expect("Qwen license provenance should be written");
-    write_revision(model_directory, REVIEWED_REVISION);
+    write_qwen_image_21_executable_artifact(model_directory, 11, 17, 23);
 }
 
 pub(super) fn write_revision(model_directory: &Path, revision: &str) {
-    fs::write(
-        model_directory.join(".cache/huggingface/download/model_index.json.metadata"),
-        format!("{revision}\nfixture-etag\n0\n"),
-    )
-    .expect("revision metadata should be written");
+    write_qwen_image_21_revision(model_directory, revision);
 }
 
 /// Mutates one transformer field so exact-directory verification no longer accepts the artifact

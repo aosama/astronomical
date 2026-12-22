@@ -153,6 +153,21 @@ async fn answer_worker_command(
     worker_state: &mut IdleWorkerState,
     worker_command: WorkerCommand,
 ) -> Result<(), FixtureError> {
+    if let Some(inference_command) =
+        try_answer_control_command(event_writer, worker_state, worker_command).await?
+    {
+        answer_inference_command(event_writer, worker_state, inference_command).await?;
+    }
+    Ok(())
+}
+
+/// Answers lifecycle and memory-policy commands; returns any inference command
+/// unhandled so the inference dispatcher runs it.
+async fn try_answer_control_command(
+    event_writer: &mut WorkerEventWriter,
+    worker_state: &mut IdleWorkerState,
+    worker_command: WorkerCommand,
+) -> Result<Option<WorkerCommand>, FixtureError> {
     match worker_command {
         WorkerCommand::InitializeWorker(worker_startup_configuration) => {
             answer_mid_run_initialization(event_writer, worker_state, worker_startup_configuration)
@@ -169,28 +184,6 @@ async fn answer_worker_command(
                 &model_configuration,
             )
             .await?;
-        }
-        single_shot_command @ (WorkerCommand::GenerateDecisions(_)
-        | WorkerCommand::TrainDecisionModel(_)
-        | WorkerCommand::GenerateEmbeddings(_)
-        | WorkerCommand::GenerateSpeech(_)
-        | WorkerCommand::TranscribeAudio(_)) => {
-            scripted_worker_single_shot::answer_single_shot_command(
-                event_writer,
-                single_shot_command,
-            )
-            .await?;
-        }
-        WorkerCommand::GenerateImage(generation_command) => {
-            answer_image_generation(event_writer, generation_command).await?;
-        }
-        // A count is answered like a generation: one Completed event.
-        WorkerCommand::Generate(generation_command)
-        | WorkerCommand::CountChatTokens(generation_command) => {
-            if worker_state.loaded_model_id.as_deref() == Some(DELAYED_COMPLETION_MODEL_ID) {
-                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-            }
-            send_empty_completion(event_writer, generation_command.request_id).await?;
         }
         WorkerCommand::Cancel { .. } => {}
         WorkerCommand::SampleMlxMemory => {
@@ -210,6 +203,35 @@ async fn answer_worker_command(
         }
         WorkerCommand::ClearAstroSsdPromptCache { model_id } => {
             answer_astro_ssd_prompt_cache_clear(event_writer, model_id).await?;
+        }
+        inference_command => return Ok(Some(inference_command)),
+    }
+    Ok(None)
+}
+
+async fn answer_inference_command(
+    event_writer: &mut WorkerEventWriter,
+    worker_state: &IdleWorkerState,
+    inference_command: WorkerCommand,
+) -> Result<(), FixtureError> {
+    match inference_command {
+        WorkerCommand::GenerateImage(generation_command) => {
+            answer_image_generation(event_writer, generation_command).await?;
+        }
+        // A count is answered like a generation: one Completed event.
+        WorkerCommand::Generate(generation_command)
+        | WorkerCommand::CountChatTokens(generation_command) => {
+            if worker_state.loaded_model_id.as_deref() == Some(DELAYED_COMPLETION_MODEL_ID) {
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            }
+            send_empty_completion(event_writer, generation_command.request_id).await?;
+        }
+        single_shot_command => {
+            scripted_worker_single_shot::answer_single_shot_command(
+                event_writer,
+                single_shot_command,
+            )
+            .await?;
         }
     }
     Ok(())

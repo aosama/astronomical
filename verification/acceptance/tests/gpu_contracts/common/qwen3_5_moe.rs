@@ -64,7 +64,7 @@ pub fn astro_ssd_prompt_cache_model_contract() -> AstroSsdPromptCacheModelContra
 pub fn bfloat16_astro_decoder_state_cache_layer_dtypes(
     qwen3_5_config: &Qwen3_5Config,
 ) -> Vec<Qwen3_5AstroDecoderStateCacheLayerDtypes> {
-    astro_decoder_state_cache_layer_dtypes(
+    model_serving::qwen3_5_uniform_astro_decoder_state_cache_layer_dtypes(
         qwen3_5_config,
         AstroDecoderStateCacheTensorDtype::BFloat16,
     )
@@ -73,30 +73,10 @@ pub fn bfloat16_astro_decoder_state_cache_layer_dtypes(
 pub fn float32_astro_decoder_state_cache_layer_dtypes(
     qwen3_5_config: &Qwen3_5Config,
 ) -> Vec<Qwen3_5AstroDecoderStateCacheLayerDtypes> {
-    astro_decoder_state_cache_layer_dtypes(
+    model_serving::qwen3_5_uniform_astro_decoder_state_cache_layer_dtypes(
         qwen3_5_config,
         AstroDecoderStateCacheTensorDtype::Float32,
     )
-}
-
-fn astro_decoder_state_cache_layer_dtypes(
-    qwen3_5_config: &Qwen3_5Config,
-    activation_state_dtype: AstroDecoderStateCacheTensorDtype,
-) -> Vec<Qwen3_5AstroDecoderStateCacheLayerDtypes> {
-    (0..qwen3_5_config.layer_count() as usize)
-        .map(|decoder_layer_index| {
-            if qwen3_5_config.decoder_layer_is_full_attention(decoder_layer_index) {
-                Qwen3_5AstroDecoderStateCacheLayerDtypes::FullAttention {
-                    keys: activation_state_dtype,
-                    values: activation_state_dtype,
-                }
-            } else {
-                Qwen3_5AstroDecoderStateCacheLayerDtypes::LinearAttention {
-                    convolution: activation_state_dtype,
-                }
-            }
-        })
-        .collect()
 }
 
 pub fn persistent_visual_embedding_model_contract() -> PersistentVisualEmbeddingModelContract {
