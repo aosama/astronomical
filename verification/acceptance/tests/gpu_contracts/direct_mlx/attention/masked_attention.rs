@@ -2,11 +2,8 @@ use model_serving::{
     PerformanceAttribution, PerformanceOperation, build_causal_sliding_window_mask,
     sliding_window_visibility_table,
 };
-use runtime_integration::{MlxMemoryLimits, MlxRuntime};
+use runtime_integration::MlxRuntime;
 
-use crate::common::{
-    DIRECT_MLX_TEST_ACTIVE_MEMORY_LIMIT_BYTES, DIRECT_MLX_TEST_MLX_BUFFER_CACHE_LIMIT_BYTES,
-};
 use mlx_bridge::{MlxArray, MlxDtype};
 
 #[tokio::test]
@@ -224,12 +221,5 @@ fn assert_wide_attention_output_is_finite(
 }
 
 fn test_runtime() -> MlxRuntime {
-    MlxRuntime::initialize(
-        MlxMemoryLimits::new(
-            DIRECT_MLX_TEST_ACTIVE_MEMORY_LIMIT_BYTES,
-            DIRECT_MLX_TEST_MLX_BUFFER_CACHE_LIMIT_BYTES,
-        )
-        .expect("test memory limits should be valid"),
-    )
-    .expect("the direct MLX runtime should initialize")
+    crate::common::initialize_direct_mlx_test_runtime_without_guard()
 }

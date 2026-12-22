@@ -15,12 +15,9 @@
 use std::time::Duration;
 
 use model_serving::Qwen3_5VisionPaddingZeroCache;
-use runtime_integration::{MlxMemoryLimits, MlxRuntime};
+use runtime_integration::MlxRuntime;
 use tokio::time::timeout;
 
-use crate::common::{
-    DIRECT_MLX_TEST_ACTIVE_MEMORY_LIMIT_BYTES, DIRECT_MLX_TEST_MLX_BUFFER_CACHE_LIMIT_BYTES,
-};
 use mlx_bridge::{MlxArray, MlxDtype};
 
 const HEAD_COUNT: i32 = 16;
@@ -40,15 +37,7 @@ async fn should_pad_bitwise_identically_to_the_per_call_zeros_path() {
 }
 
 async fn compare_memoized_padding_with_per_call_zeros() {
-    let _direct_mlx_guard = crate::common::direct_mlx_test_guard().await;
-    let runtime = MlxRuntime::initialize(
-        MlxMemoryLimits::new(
-            DIRECT_MLX_TEST_ACTIVE_MEMORY_LIMIT_BYTES,
-            DIRECT_MLX_TEST_MLX_BUFFER_CACHE_LIMIT_BYTES,
-        )
-        .expect("the padding memo test memory limits should be valid"),
-    )
-    .expect("the direct MLX runtime should initialize");
+    let runtime = crate::common::initialize_direct_mlx_test_runtime().await;
     let vision_padding_zero_cache = Qwen3_5VisionPaddingZeroCache::new();
 
     assert_every_component_pads_like_per_call_zeros(&runtime, &vision_padding_zero_cache);

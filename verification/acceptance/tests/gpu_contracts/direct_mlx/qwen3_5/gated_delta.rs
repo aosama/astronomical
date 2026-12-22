@@ -3,11 +3,7 @@ use model_serving::{
     GatedDeltaInputs, qwen3_5_gated_delta_kernel, qwen3_5_gated_delta_sequence,
     qwen3_5_gated_delta_step,
 };
-use runtime_integration::{MlxMemoryLimits, MlxRuntime};
-
-use crate::common::{
-    DIRECT_MLX_TEST_ACTIVE_MEMORY_LIMIT_BYTES, DIRECT_MLX_TEST_MLX_BUFFER_CACHE_LIMIT_BYTES,
-};
+use runtime_integration::MlxRuntime;
 
 const PREFILL_SEQUENCE_TOKEN_COUNT: i32 = 3;
 const PREFILL_SEQUENCE_KEY_HEAD_COUNT: i32 = 16;
@@ -313,14 +309,7 @@ fn build_prefill_recurrent_states(runtime: &MlxRuntime) -> (MlxArray, MlxArray) 
 
 /// The runtime every gated-delta contract runs on.
 pub(super) fn gated_delta_runtime() -> MlxRuntime {
-    MlxRuntime::initialize(
-        MlxMemoryLimits::new(
-            DIRECT_MLX_TEST_ACTIVE_MEMORY_LIMIT_BYTES,
-            DIRECT_MLX_TEST_MLX_BUFFER_CACHE_LIMIT_BYTES,
-        )
-        .expect("the gated-delta test memory limits should be valid"),
-    )
-    .expect("the direct MLX runtime should initialize")
+    crate::common::initialize_direct_mlx_test_runtime_without_guard()
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -20,12 +20,9 @@ use std::time::Duration;
 use model_serving::{
     is_gdn_decode_prework_eligible, qwen3_5_gdn_decode_prework, qwen3_5_gdn_decode_prework_kernel,
 };
-use runtime_integration::{MlxMemoryLimits, MlxRuntime};
+use runtime_integration::MlxRuntime;
 use tokio::time::timeout;
 
-use crate::common::{
-    DIRECT_MLX_TEST_ACTIVE_MEMORY_LIMIT_BYTES, DIRECT_MLX_TEST_MLX_BUFFER_CACHE_LIMIT_BYTES,
-};
 use mlx_bridge::{MlxArray, MlxCompiledElementwiseGraphs, MlxDtype};
 
 const KEY_HEAD_COUNT: i32 = 16;
@@ -324,19 +321,11 @@ async fn compare_compiled_decay_with_composed_chain() {
 }
 
 pub(super) async fn prepare_runtime_and_kernel() -> (
-    MlxRuntime,
+    crate::common::DirectMlxTestRuntime,
     MlxCompiledElementwiseGraphs,
     mlx_bridge::MlxMetalKernel,
 ) {
-    let _direct_mlx_guard = crate::common::direct_mlx_test_guard().await;
-    let runtime = MlxRuntime::initialize(
-        MlxMemoryLimits::new(
-            DIRECT_MLX_TEST_ACTIVE_MEMORY_LIMIT_BYTES,
-            DIRECT_MLX_TEST_MLX_BUFFER_CACHE_LIMIT_BYTES,
-        )
-        .expect("the prework numerics test memory limits should be valid"),
-    )
-    .expect("the direct MLX runtime should initialize");
+    let runtime = crate::common::initialize_direct_mlx_test_runtime().await;
     let compiled_elementwise_graphs =
         MlxCompiledElementwiseGraphs::new().expect("the compiled elementwise graphs should build");
     let kernel = qwen3_5_gdn_decode_prework_kernel(RMS_NORM_EPSILON)

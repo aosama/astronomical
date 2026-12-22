@@ -11,24 +11,14 @@ use model_serving::{
     sort_expert_assignments, sorted_expert_weighted_sum, sorted_expert_weighted_sum_kernel,
     unsorted_expert_weighted_sum,
 };
-use runtime_integration::{MlxMemoryLimits, MlxRuntime};
+use runtime_integration::MlxRuntime;
 
-use crate::common::{
-    DIRECT_MLX_TEST_ACTIVE_MEMORY_LIMIT_BYTES, DIRECT_MLX_TEST_MLX_BUFFER_CACHE_LIMIT_BYTES,
-};
 use mlx_bridge::{MlxArray, MlxDtype, MlxMetalKernel};
 
 fn test_runtime() -> MlxRuntime {
     // Use the same bounded runtime configuration as the rest of direct-MLX tests.
     // A test must not inherit whatever memory limits happen to exist on one Mac.
-    MlxRuntime::initialize(
-        MlxMemoryLimits::new(
-            DIRECT_MLX_TEST_ACTIVE_MEMORY_LIMIT_BYTES,
-            DIRECT_MLX_TEST_MLX_BUFFER_CACHE_LIMIT_BYTES,
-        )
-        .expect("sparse-expert projection test memory limits should be valid"),
-    )
-    .expect("the direct MLX runtime should initialize")
+    crate::common::initialize_direct_mlx_test_runtime_without_guard()
 }
 
 fn assert_f32_close(actual_values: &[f32], expected_values: &[f32], tolerance: f32) {

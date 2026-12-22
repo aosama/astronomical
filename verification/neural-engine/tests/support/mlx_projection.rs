@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use astronomical_neural_engine_research::numerical_comparison::compare_values;
 use astronomical_neural_engine_research::timing_summary::TimingSummary;
-use mlx_bridge::{MlxArray, MlxDtype};
+use mlx_bridge::{MlxArray, MlxCompiledSwiGlu, MlxDtype};
 use neural_engine::weights::half_precision::f16_bits_slice_to_f32;
 use runtime_integration::{MlxMemoryLimits, MlxRuntime};
 
@@ -213,4 +213,34 @@ pub(crate) fn token_range(
             &[1, 1, 1],
         )
         .expect("the tokens slice")
+}
+
+/// Splits a fused `[1, tokens, 2 * intermediate]` gate+up projection and
+/// applies production's compiled SwiGLU activation.
+pub(crate) fn slice_and_apply_swiglu(
+    runtime: &MlxRuntime,
+    compiled_swiglu: &MlxCompiledSwiGlu,
+    gate_and_up: &MlxArray,
+    token_count: i32,
+    intermediate_channels: i32,
+) -> MlxArray {
+    let gate = runtime
+        .slice(
+            gate_and_up,
+            &[0, 0, 0],
+            &[1, token_count, intermediate_channels],
+            &[1, 1, 1],
+        )
+        .expect("the gate slices");
+    let up = runtime
+        .slice(
+            gate_and_up,
+            &[0, 0, intermediate_channels],
+            &[1, token_count, 2 * intermediate_channels],
+            &[1, 1, 1],
+        )
+        .expect("the up projection slices");
+    runtime
+        .apply_compiled_swiglu(compiled_swiglu, &gate, &up)
+        .expect("the activation applies")
 }

@@ -1,11 +1,8 @@
 use std::time::Duration;
 
-use runtime_integration::{MlxMemoryLimits, MlxRuntime};
+use runtime_integration::MlxRuntime;
 use tokio::time::timeout;
 
-use crate::common::{
-    DIRECT_MLX_TEST_ACTIVE_MEMORY_LIMIT_BYTES, DIRECT_MLX_TEST_MLX_BUFFER_CACHE_LIMIT_BYTES,
-};
 use mlx_bridge::{MlxArray, MlxDtype};
 
 const FULL_PREFILL_TOKEN_COUNT: i32 = 4_096;
@@ -30,15 +27,7 @@ async fn should_preserve_small_output_quantized_matmul_across_equivalent_prefill
 }
 
 async fn compare_small_output_quantized_matmul_across_prefill_partitions() {
-    let _direct_mlx_guard = crate::common::direct_mlx_test_guard().await;
-    let runtime = MlxRuntime::initialize(
-        MlxMemoryLimits::new(
-            DIRECT_MLX_TEST_ACTIVE_MEMORY_LIMIT_BYTES,
-            DIRECT_MLX_TEST_MLX_BUFFER_CACHE_LIMIT_BYTES,
-        )
-        .expect("the quantized matmul partition parity memory limits should be valid"),
-    )
-    .expect("the direct MLX runtime should initialize for quantized matmul partition parity");
+    let runtime = crate::common::initialize_direct_mlx_test_runtime().await;
     let full_prefill_hidden_states = bfloat16_full_prefill_hidden_states(&runtime);
     let quantized_weights = affine_quantized_weights(&runtime);
     let quantization_scales = bfloat16_affine_quantization_parameters(&runtime, 0.03125, 0.125);

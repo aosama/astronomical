@@ -2,25 +2,16 @@
 
 use super::*;
 use crate::rest_api::http_exchange_fixtures::read_json_body;
+use crate::support::daemon::fixture_worker_executable_path;
 
 #[tokio::test]
 async fn should_reject_mismatched_candidate_without_changing_effective_serving_state() {
     let initial_worker_executable_path =
-        fixture_path("astronomical-daemon-idle-worker", "idle worker");
-    let replacement_worker_executable_path = fixture_path(
-        "astronomical-daemon-replacement-ready-worker",
-        "mismatched replacement worker",
-    );
-    let config_home_directory = tempfile::tempdir()
-        .expect("a config home should be created")
-        .keep();
-    write_config_file(
-        &config_home_directory,
-        r#"{"ssd_prompt_cache":{"maximum_size_gb":49}}"#,
-    );
-    let performance_log_directory = config_home_directory.join("performance");
-    std::fs::create_dir_all(&performance_log_directory)
-        .expect("performance log directory should be created");
+        fixture_worker_executable_path("astronomical-daemon-idle-worker");
+    let replacement_worker_executable_path =
+        fixture_worker_executable_path("astronomical-daemon-replacement-ready-worker");
+    let (config_home_directory, performance_log_directory) =
+        create_config_home_with_performance_logs(r#"{"ssd_prompt_cache":{"maximum_size_gb":49}}"#);
     let mut initial_config = sample_resolved_config();
     initial_config.logging_config = config::LoggingConfig::new(
         config_home_directory.join(".astronomical-dev/logs"),
@@ -28,17 +19,13 @@ async fn should_reject_mismatched_candidate_without_changing_effective_serving_s
         7,
     );
     let initial_generation = initial_config.configuration_generation.clone();
-    let worker_handle = WorkerHandle::launch_with_startup_configuration(
-        initial_worker_executable_path,
-        Duration::from_secs(2),
-        GenerationPerformanceLog::open(&performance_log_directory)
-            .expect("performance log should open"),
-        Arc::new(std::collections::HashMap::new()),
-        initial_config.worker_startup_configuration(),
+    let worker_handle = launch_configured_fixture_worker(
+        &initial_worker_executable_path,
+        &performance_log_directory,
+        &initial_config,
     )
-    .await
-    .expect("idle worker should launch");
-    wait_for_effective_generation(&worker_handle, &initial_generation).await;
+    .await;
+    wait_for_worker_configuration_generation(&worker_handle, Some(&initial_generation)).await;
     let runtime_config_resolver = ResolvedRuntimeConfigResolver::for_development_home_directory(
         config_home_directory.clone(),
         replacement_worker_executable_path,
@@ -81,33 +68,4 @@ async fn should_reject_mismatched_candidate_without_changing_effective_serving_s
         .shutdown()
         .await
         .expect("worker should shut down");
-}
-
-async fn wait_for_effective_generation(worker_handle: &WorkerHandle, expected_generation: &str) {
-    let readiness_deadline = Instant::now() + Duration::from_secs(2);
-    loop {
-        let health_snapshot = worker_handle.worker_health_snapshot();
-        if health_snapshot.status == WorkerHealthStatus::Ready
-            && health_snapshot
-                .worker_runtime_feature_configuration
-                .as_ref()
-                .is_some_and(|configuration| {
-                    configuration.configuration_generation == expected_generation
-                })
-        {
-            return;
-        }
-        assert!(
-            Instant::now() < readiness_deadline,
-            "worker acknowledgement timed out"
-        );
-        sleep(Duration::from_millis(10)).await;
-    }
-}
-
-fn fixture_path(fixture_name: &str, fixture_description: &str) -> PathBuf {
-    PathBuf::from(
-        std::env::var(format!("CARGO_BIN_EXE_{fixture_name}"))
-            .unwrap_or_else(|_| panic!("Cargo should provide the {fixture_description} path")),
-    )
 }

@@ -667,7 +667,7 @@ fn split_and_normalize_heads(
 }
 
 async fn prepare_runtime_and_kernels() -> (
-    MlxRuntime,
+    crate::common::DirectMlxTestRuntime,
     MlxCompiledElementwiseGraphs,
     mlx_bridge::MlxMetalKernel,
     mlx_bridge::MlxMetalKernel,

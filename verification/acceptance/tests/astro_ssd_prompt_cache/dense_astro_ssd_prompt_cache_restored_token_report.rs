@@ -1,18 +1,17 @@
 use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use tokio::time::timeout;
 
 use super::rest_support::{
     MAXIMUM_OUTPUT_TOKEN_COUNT, PreparedRomeoAndJulietPrompt, StreamedAssistantResponse,
-    THINKING_BUDGET_TOKEN_COUNT, astro_ssd_prompt_cache_pressure_model_id, get_json_endpoint,
-    prepare_astro_ssd_prompt_cache_romeo_and_juliet_prompt, read_performance_records, required_u64,
-    send_streaming_chat_request, user_message, write_astro_ssd_prompt_cache_pressure_worker_config,
+    THINKING_BUDGET_TOKEN_COUNT, astro_ssd_prompt_cache_pressure_model_id,
+    fetch_cold_block_geometry, get_json_endpoint, launch_astro_ssd_prompt_cache_romeo_rest_server,
+    read_performance_records, send_streaming_chat_request, user_message,
 };
 use crate::openai_rest;
 use crate::openai_rest::E2E_TIMEOUT;
 use crate::support::openai_client::LocalOpenAiClient;
-use crate::support::serving_rest::{self, ServingRestServer};
 
 // Issue #657 guard: report the block-aligned dense restore without double-counting
 // or dropping its contribution from the public usage surface.
@@ -36,10 +35,11 @@ async fn run_dense_astro_ssd_prompt_cache_restored_token_report_journey() {
     let performance_log_directory = tempfile::tempdir()
         .expect("the dense-report journey should create a performance log directory");
     let (prepared_romeo_and_juliet_prompt, model_artifact_rest_server) =
-        launch_dense_report_rest_server(
+        launch_astro_ssd_prompt_cache_romeo_rest_server(
             model_directory,
             configured_worker_home.path(),
             performance_log_directory.path(),
+            ASTRO_SSD_PROMPT_CACHE_PROMPT_TOKEN_COUNT,
         )
         .await;
     let server_address = model_artifact_rest_server.server_address;
@@ -79,32 +79,6 @@ async fn run_dense_astro_ssd_prompt_cache_restored_token_report_journey() {
     );
 }
 
-async fn launch_dense_report_rest_server(
-    model_directory: PathBuf,
-    configured_worker_home: &Path,
-    performance_log_directory: &Path,
-) -> (PreparedRomeoAndJulietPrompt, ServingRestServer) {
-    write_astro_ssd_prompt_cache_pressure_worker_config(
-        configured_worker_home,
-        &model_directory,
-        None,
-    );
-    let prepared_romeo_and_juliet_prompt = prepare_astro_ssd_prompt_cache_romeo_and_juliet_prompt(
-        &model_directory,
-        ASTRO_SSD_PROMPT_CACHE_PROMPT_TOKEN_COUNT,
-    );
-    let model_artifact_rest_server =
-        serving_rest::launch_serving_rest_server_for_model_with_memory_limit(
-            astro_ssd_prompt_cache_pressure_model_id(),
-            model_directory,
-            Some(configured_worker_home),
-            Some(performance_log_directory),
-            None,
-        )
-        .await;
-    (prepared_romeo_and_juliet_prompt, model_artifact_rest_server)
-}
-
 async fn run_streaming_request_phase(
     openai_client: &LocalOpenAiClient,
     prepared_romeo_and_juliet_prompt: &PreparedRomeoAndJulietPrompt,
@@ -133,19 +107,10 @@ async fn expected_block_aligned_restored_token_count(
     server_address: SocketAddr,
     cold_response: &StreamedAssistantResponse,
 ) -> u64 {
-    let cold_astro_ssd_prompt_cache_stats_document =
-        get_json_endpoint(server_address, "/v1/ssd-prompt-cache/stats").await;
-    let block_token_count = required_u64(
-        &cold_astro_ssd_prompt_cache_stats_document,
-        "astro_ssd_prompt_cache_block_token_count",
-    );
     // The restored prefix keeps every token except the last one, including
     // the open tail. Stopping at the last complete block under-counts it.
-    let expected_restored_token_count = cold_response.prompt_token_count.saturating_sub(1);
-    assert!(
-        block_token_count > 0,
-        "the active model must expose its block geometry"
-    );
+    let (_cold_stats, block_token_count, expected_restored_token_count) =
+        fetch_cold_block_geometry(server_address, cold_response.prompt_token_count).await;
     assert!(
         expected_restored_token_count > 0,
         "the cold prompt must complete at least one astro SSD prompt cache block: block_token_count={block_token_count} prompt_tokens={}",

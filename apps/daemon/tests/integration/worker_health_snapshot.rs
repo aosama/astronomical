@@ -31,16 +31,7 @@ async fn should_publish_the_ready_model_identity_from_the_worker_readiness_event
             assert_eq!(
                 worker_health_snapshot.ready_model_capabilities,
                 Some(WorkerModelCapabilities::chat_and_image(
-                    ChatModelCapabilities {
-                        supports_reasoning: true,
-                        supports_tool_calls: true,
-                        has_vision: true,
-                        max_input_tokens: 241_664,
-                        max_output_tokens: 20_480,
-                        context_window: 262_144,
-                        reasoning_efforts: Vec::new(),
-                        default_reasoning_effort: None,
-                    },
+                    crate::support::default_chat_model_capabilities(),
                     ImageGenerationCapabilities {
                         minimum_width_pixels: 64,
                         maximum_width_pixels: 1_024,

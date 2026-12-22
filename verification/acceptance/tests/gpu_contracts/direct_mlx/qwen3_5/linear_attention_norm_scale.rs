@@ -16,12 +16,9 @@
 
 use std::time::Duration;
 
-use runtime_integration::{MlxMemoryLimits, MlxRuntime};
+use runtime_integration::MlxRuntime;
 use tokio::time::timeout;
 
-use crate::common::{
-    DIRECT_MLX_TEST_ACTIVE_MEMORY_LIMIT_BYTES, DIRECT_MLX_TEST_MLX_BUFFER_CACHE_LIMIT_BYTES,
-};
 use mlx_bridge::{MlxArray, MlxDtype};
 
 const KEY_HEAD_COUNT: i32 = 16;
@@ -40,15 +37,7 @@ async fn should_match_the_norm_then_multiply_pair_bit_for_bit_at_production_shap
 }
 
 async fn compare_folded_weight_with_norm_then_multiply_pair() {
-    let _direct_mlx_guard = crate::common::direct_mlx_test_guard().await;
-    let runtime = MlxRuntime::initialize(
-        MlxMemoryLimits::new(
-            DIRECT_MLX_TEST_ACTIVE_MEMORY_LIMIT_BYTES,
-            DIRECT_MLX_TEST_MLX_BUFFER_CACHE_LIMIT_BYTES,
-        )
-        .expect("the norm-scale test memory limits should be valid"),
-    )
-    .expect("the direct MLX runtime should initialize");
+    let runtime = crate::common::initialize_direct_mlx_test_runtime().await;
 
     // The production scalar scales from the head dimension, bfloat16-rounded
     // exactly as the model loader bakes them.

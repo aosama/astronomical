@@ -1,20 +1,8 @@
-use runtime_integration::{MlxMemoryLimits, MlxRuntime};
-
-use crate::common::{
-    DIRECT_MLX_TEST_ACTIVE_MEMORY_LIMIT_BYTES, DIRECT_MLX_TEST_MLX_BUFFER_CACHE_LIMIT_BYTES,
-};
+use runtime_integration::MlxRuntime;
 
 #[tokio::test]
 async fn should_keep_the_candidate_that_crosses_the_top_p_threshold() {
-    let _direct_mlx_guard = crate::common::direct_mlx_test_guard().await;
-    let runtime = MlxRuntime::initialize(
-        MlxMemoryLimits::new(
-            DIRECT_MLX_TEST_ACTIVE_MEMORY_LIMIT_BYTES,
-            DIRECT_MLX_TEST_MLX_BUFFER_CACHE_LIMIT_BYTES,
-        )
-        .expect("the sampler test memory limits should be valid"),
-    )
-    .expect("the direct MLX runtime should initialize");
+    let runtime = crate::common::initialize_direct_mlx_test_runtime().await;
     let mut candidate_probabilities = vec![0.0_f32; 20];
     candidate_probabilities[0] = 0.5;
     candidate_probabilities[1] = 0.4;
@@ -48,15 +36,7 @@ async fn should_keep_the_candidate_that_crosses_the_top_p_threshold() {
 
 #[tokio::test]
 async fn should_reject_zero_mass_when_sampling_the_residual_correction() {
-    let _direct_mlx_guard = crate::common::direct_mlx_test_guard().await;
-    let runtime = MlxRuntime::initialize(
-        MlxMemoryLimits::new(
-            DIRECT_MLX_TEST_ACTIVE_MEMORY_LIMIT_BYTES,
-            DIRECT_MLX_TEST_MLX_BUFFER_CACHE_LIMIT_BYTES,
-        )
-        .expect("the sampler test memory limits should be valid"),
-    )
-    .expect("the direct MLX runtime should initialize");
+    let runtime = crate::common::initialize_direct_mlx_test_runtime().await;
     // Residual mass max(0, p - q) with a zero-mass token that must never emit.
     let residual_probabilities = vec![0.2_f32, 0.0, 0.5];
     let residuals = runtime
@@ -81,15 +61,7 @@ async fn should_reject_zero_mass_when_sampling_the_residual_correction() {
 
 #[tokio::test]
 async fn should_draw_acceptance_coins_at_their_probabilities() {
-    let _direct_mlx_guard = crate::common::direct_mlx_test_guard().await;
-    let runtime = MlxRuntime::initialize(
-        MlxMemoryLimits::new(
-            DIRECT_MLX_TEST_ACTIVE_MEMORY_LIMIT_BYTES,
-            DIRECT_MLX_TEST_MLX_BUFFER_CACHE_LIMIT_BYTES,
-        )
-        .expect("the sampler test memory limits should be valid"),
-    )
-    .expect("the direct MLX runtime should initialize");
+    let runtime = crate::common::initialize_direct_mlx_test_runtime().await;
     // One depth-three proposal with probabilities 0.0, 1.0, and 0.5.
     let acceptance_probabilities = runtime
         .array_from_f32(&[0.0_f32, 1.0, 0.5], &[1, 1, 3])
@@ -169,15 +141,7 @@ fn sampled_residual_token_counts(
 
 #[tokio::test]
 async fn should_keep_logits_unchanged_for_a_neutral_repetition_penalty() {
-    let _direct_mlx_guard = crate::common::direct_mlx_test_guard().await;
-    let runtime = MlxRuntime::initialize(
-        MlxMemoryLimits::new(
-            DIRECT_MLX_TEST_ACTIVE_MEMORY_LIMIT_BYTES,
-            DIRECT_MLX_TEST_MLX_BUFFER_CACHE_LIMIT_BYTES,
-        )
-        .expect("the sampler test memory limits should be valid"),
-    )
-    .expect("the direct MLX runtime should initialize");
+    let runtime = crate::common::initialize_direct_mlx_test_runtime().await;
     let candidate_logits = [-1.5_f32, 0.25, 2.0, -0.5, 0.0];
     let logit_array = runtime
         .array_from_f32(&candidate_logits, &[1, 1, 5])
@@ -195,15 +159,7 @@ async fn should_keep_logits_unchanged_for_a_neutral_repetition_penalty() {
 
 #[tokio::test]
 async fn should_scale_seen_token_logits_by_the_repetition_penalty() {
-    let _direct_mlx_guard = crate::common::direct_mlx_test_guard().await;
-    let runtime = MlxRuntime::initialize(
-        MlxMemoryLimits::new(
-            DIRECT_MLX_TEST_ACTIVE_MEMORY_LIMIT_BYTES,
-            DIRECT_MLX_TEST_MLX_BUFFER_CACHE_LIMIT_BYTES,
-        )
-        .expect("the sampler test memory limits should be valid"),
-    )
-    .expect("the direct MLX runtime should initialize");
+    let runtime = crate::common::initialize_direct_mlx_test_runtime().await;
     let candidate_logits = [-1.5_f32, 0.25, 2.0, -0.5, 0.0];
     let logit_array = runtime
         .array_from_f32(&candidate_logits, &[1, 1, 5])
@@ -240,15 +196,7 @@ async fn should_scale_seen_token_logits_by_the_repetition_penalty() {
 
 #[tokio::test]
 async fn should_sample_one_tempered_token_per_logit_row() {
-    let _direct_mlx_guard = crate::common::direct_mlx_test_guard().await;
-    let runtime = MlxRuntime::initialize(
-        MlxMemoryLimits::new(
-            DIRECT_MLX_TEST_ACTIVE_MEMORY_LIMIT_BYTES,
-            DIRECT_MLX_TEST_MLX_BUFFER_CACHE_LIMIT_BYTES,
-        )
-        .expect("the sampler test memory limits should be valid"),
-    )
-    .expect("the direct MLX runtime should initialize");
+    let runtime = crate::common::initialize_direct_mlx_test_runtime().await;
     // Two identical skewed rows: exp(2.0), exp(1.5), exp(1.0), exp(0.5)
     // normalize to roughly 0.455, 0.276, 0.167, 0.101, so the tempered mode
     // at temperature 1.0 must appear near 45 percent of draws — never 100

@@ -47,6 +47,9 @@ use test_harness::{sparse_decode_full_fit, test_run::TestRunContext};
 use tokio::time::{Duration, timeout};
 
 use crate::support::{
+    attribution_log::{
+        prefill_source_summaries, read_generation_attribution_reports, write_isolated_worker_config,
+    },
     openai_client::{ChatCompletionStream, LocalOpenAiClient},
     serving_rest::{get_json_endpoint, launch_real_model_rest_server, stop_real_model_rest_server},
 };
@@ -247,37 +250,14 @@ fn all_layers() -> BTreeSet<u64> {
 }
 
 fn generation_reports(worker_home: &Path) -> Vec<Value> {
-    let attribution_path = worker_home
-        .join(".astronomical-dev")
-        .join("logs")
-        .join("performance-attribution.jsonl");
-    let attribution_text = fs::read_to_string(attribution_path).unwrap_or_default();
-    let mut reports = Vec::new();
-    for attribution_line in attribution_text.lines() {
-        if let Ok(report) = serde_json::from_str::<Value>(attribution_line)
-            && report["report_kind"] == "generation"
-            && sparse_decode_full_fit::attribution_counter(&report, "generated_token_count")
+    read_generation_attribution_reports(worker_home)
+        .into_iter()
+        .filter(|report| {
+            sparse_decode_full_fit::attribution_counter(report, "generated_token_count")
                 .unwrap_or(0)
                 > 0
-        {
-            reports.push(report);
-        }
-    }
-    reports
-}
-
-fn prefill_summaries(generation_report: &Value) -> Vec<Value> {
-    let mut summaries = Vec::new();
-    for source_summary in generation_report["expert_streaming_source_summaries"]
-        .as_array()
-        .into_iter()
-        .flatten()
-    {
-        if source_summary["phase"] == "prefill" {
-            summaries.push(source_summary.clone());
-        }
-    }
-    summaries
+        })
+        .collect()
 }
 
 fn prefill_streamed_layers_among(
@@ -285,7 +265,7 @@ fn prefill_streamed_layers_among(
     candidate_layers: &BTreeSet<u64>,
 ) -> BTreeSet<u64> {
     let mut streamed_layers = BTreeSet::new();
-    for source_summary in prefill_summaries(generation_report) {
+    for source_summary in prefill_source_summaries(generation_report) {
         if let Some(layer_index) = source_summary["layer_index"].as_u64()
             && candidate_layers.contains(&layer_index)
         {
@@ -300,7 +280,7 @@ fn prefill_streamed_bytes_among(
     candidate_layers: &BTreeSet<u64>,
 ) -> u64 {
     let mut streamed_bytes = 0_u64;
-    for source_summary in prefill_summaries(generation_report) {
+    for source_summary in prefill_source_summaries(generation_report) {
         if let Some(layer_index) = source_summary["layer_index"].as_u64()
             && candidate_layers.contains(&layer_index)
         {
@@ -321,12 +301,5 @@ fn write_configuration(worker_home: &Path, model_directory: &Path, ceiling_gibib
     let mut configuration_document =
         sparse_decode_full_fit::configuration_document(model_directory);
     configuration_document["runtime"]["maximum_mlx_memory_gb"] = json!(ceiling_gibibytes);
-    let state_directory = worker_home.join(".astronomical-dev");
-    fs::create_dir_all(&state_directory).expect("the state directory should exist");
-    fs::write(
-        state_directory.join("config.json"),
-        serde_json::to_vec_pretty(&configuration_document)
-            .expect("the configuration should serialize"),
-    )
-    .expect("the configuration should be written");
+    write_isolated_worker_config(worker_home, &configuration_document);
 }

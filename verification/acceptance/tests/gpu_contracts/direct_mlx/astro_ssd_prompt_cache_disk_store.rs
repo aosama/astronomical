@@ -387,20 +387,14 @@ fn write_block_manifest_for_hash_with_format(
 ) {
     let astro_ssd_prompt_cache_model_contract =
         qwen3_5_moe::astro_ssd_prompt_cache_model_contract();
-    let manifest_json = serde_json::json!({
-        "format_version": format_version,
-        "block_hash": block_hash_hex,
-        "block_index": block_index,
-        "parent_block_hash": null,
-        "storage_contract_fingerprint": astro_ssd_prompt_cache_model_contract.storage_contract_fingerprint_hex(),
-        "has_sequence_state": true,
-        "has_boundary_state": true,
-    });
-    fs::write(
-        block_directory.join("manifest.json"),
-        manifest_json.to_string(),
-    )
-    .expect("the test should write the block manifest");
+    write_block_manifest_json(
+        block_directory,
+        format_version,
+        block_hash_hex,
+        block_index,
+        None,
+        &astro_ssd_prompt_cache_model_contract.storage_contract_fingerprint_hex(),
+    );
 }
 
 #[tokio::test]

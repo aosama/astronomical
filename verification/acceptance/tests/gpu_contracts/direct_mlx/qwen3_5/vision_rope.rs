@@ -1,8 +1,3 @@
-use runtime_integration::{MlxMemoryLimits, MlxRuntime};
-
-use crate::common::{
-    DIRECT_MLX_TEST_ACTIVE_MEMORY_LIMIT_BYTES, DIRECT_MLX_TEST_MLX_BUFFER_CACHE_LIMIT_BYTES,
-};
 use mlx_bridge::{MlxCompiledElementwiseGraphs, MlxDtype};
 
 use super::vision_rope_operands::{HEAD_COUNT, HEAD_DIMENSION, VisionRopeOperands};
@@ -11,15 +6,7 @@ const PATCH_COUNT: i32 = 4;
 
 #[tokio::test]
 async fn should_match_composed_vision_rope_bit_for_bit_through_the_compiled_graph() {
-    let _direct_mlx_guard = crate::common::direct_mlx_test_guard().await;
-    let runtime = MlxRuntime::initialize(
-        MlxMemoryLimits::new(
-            DIRECT_MLX_TEST_ACTIVE_MEMORY_LIMIT_BYTES,
-            DIRECT_MLX_TEST_MLX_BUFFER_CACHE_LIMIT_BYTES,
-        )
-        .expect("the vision rope test memory limits should be valid"),
-    )
-    .expect("the direct MLX runtime should initialize");
+    let runtime = crate::common::initialize_direct_mlx_test_runtime().await;
     let compiled_elementwise_graphs = MlxCompiledElementwiseGraphs::new()
         .expect("the compiled elementwise graphs should initialize");
 

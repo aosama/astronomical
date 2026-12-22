@@ -1,21 +1,8 @@
 use model_serving::ConvolutionState;
-use runtime_integration::{MlxMemoryLimits, MlxRuntime};
-
-use crate::common::{
-    DIRECT_MLX_TEST_ACTIVE_MEMORY_LIMIT_BYTES, DIRECT_MLX_TEST_MLX_BUFFER_CACHE_LIMIT_BYTES,
-};
 
 #[tokio::test]
 async fn should_checkpoint_exact_convolution_state_at_each_requested_boundary() {
-    let _direct_mlx_guard = crate::common::direct_mlx_test_guard().await;
-    let runtime = MlxRuntime::initialize(
-        MlxMemoryLimits::new(
-            DIRECT_MLX_TEST_ACTIVE_MEMORY_LIMIT_BYTES,
-            DIRECT_MLX_TEST_MLX_BUFFER_CACHE_LIMIT_BYTES,
-        )
-        .expect("the convolution checkpoint test memory limits should be valid"),
-    )
-    .expect("the direct MLX runtime should initialize");
+    let runtime = crate::common::initialize_direct_mlx_test_runtime().await;
     let mixed_queries_keys_values = runtime
         .array_from_f32(
             &[

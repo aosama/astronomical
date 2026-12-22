@@ -1,24 +1,16 @@
 use super::*;
-use crate::rest_api::http_exchange_fixtures::get_response;
+use crate::rest_api::http_exchange_fixtures::{get_response, post_json_request, read_json_body};
+use crate::support::daemon::fixture_worker_executable_path;
 
 #[tokio::test]
 async fn should_apply_astro_ssd_prompt_cache_policy_after_config_file_reload() {
-    let worker_executable_path = PathBuf::from(
-        std::env::var("CARGO_BIN_EXE_astronomical-daemon-idle-worker")
-            .expect("Cargo should provide the idle worker fixture path"),
-    );
-    let config_home_directory = tempfile::tempdir()
-        .expect("a config home should be created")
-        .keep();
-    write_config_file(
-        &config_home_directory,
-        r#"{
-            "ssd_prompt_cache": { "enabled": true }
-        }"#,
-    );
-    let performance_log_directory = config_home_directory.join("performance");
-    std::fs::create_dir_all(&performance_log_directory)
-        .expect("the performance log directory should be created");
+    let worker_executable_path = fixture_worker_executable_path("astronomical-daemon-idle-worker");
+    let (config_home_directory, performance_log_directory) =
+        create_config_home_with_performance_logs(
+            r#"{
+                "ssd_prompt_cache": { "enabled": true }
+            }"#,
+        );
     let worker_handle = WorkerHandle::launch(
         &worker_executable_path,
         Duration::from_secs(2),
@@ -48,20 +40,12 @@ async fn should_apply_astro_ssd_prompt_cache_policy_after_config_file_reload() {
 
     let reload_response = post_config_reload(&application).await;
     let reload_status = reload_response.status();
-    let reload_body = to_bytes(reload_response.into_body(), 4 * 1024)
-        .await
-        .expect("the reload response should be readable");
-    let reload_document: serde_json::Value =
-        serde_json::from_slice(&reload_body).expect("the reload response should contain JSON");
+    let reload_document = read_json_body(reload_response, 4 * 1024).await;
     assert_eq!(reload_status, StatusCode::OK, "{reload_document}");
     assert_reload_applied_the_astro_ssd_prompt_cache_policy(&reload_document);
 
     let status_response = get_response(&application, "/v1/status").await;
-    let status_body = to_bytes(status_response.into_body(), 4 * 1024)
-        .await
-        .expect("the status response should be readable");
-    let status_document: serde_json::Value =
-        serde_json::from_slice(&status_body).expect("the status response should contain JSON");
+    let status_document = read_json_body(status_response, 4 * 1024).await;
     assert_status_reports_the_applied_astro_ssd_prompt_cache_policy(&status_document);
     assert!(
         reloadable_config
@@ -135,48 +119,9 @@ async fn should_keep_reporting_restart_required_until_server_is_restarted() {
             "diagnostics": { "log_level": "info" }
         }"#,
     );
-    let reloadable_config = Arc::new(RwLock::new(ResolvedRuntimeConfig {
-        neural_engine_program_directory: "neural-engine-programs".into(),
-        configuration_generation:
-            "1111111111111111111111111111111111111111111111111111111111111111".to_owned(),
-        worker_executable_path: PathBuf::from("/tmp/astronomical-inference-worker"),
-        discovered_models: Vec::new(),
-        model_discovery_diagnostics: Vec::new(),
-        configured_model_directories: Vec::new(),
-        model_policy_catalog: Arc::new(std::collections::HashMap::new()),
-        unmatched_model_config_ids: Vec::new(),
-        maximum_mlx_memory_bytes: None,
-        astro_ssd_prompt_cache_enabled: true,
-        configured_astro_ssd_prompt_cache_enabled: None,
-        metal_residency_refresh_enabled: false,
-        // These reload tests write config files that omit the span, so the
-        // live fixture holds the default the reload will resolve; any other
-        // value would make every reload report a span change.
-        idle_model_unload_seconds: config::DEFAULT_IDLE_MODEL_UNLOAD_SECONDS,
-        menu_bar_shows_progress_and_speed: false,
-        menu_bar_shows_technical_details: false,
-        // The switches are on by default, as the candidate resolved from
-        // the config file has them, so the reload sees no skill change.
-        skill_settings: astronomical_daemon::SkillSettings {
-            declared_to_models: true,
-            updates_from_web: true,
-            index_path: Default::default(),
-        },
-        configured_astro_ssd_prompt_cache_maximum_size_bytes: None,
-        performance_attribution_enabled: false,
-        astro_ssd_prompt_cache_config: config::AstroSsdPromptCacheConfig::new(
-            config_home_directory
-                .join(".astronomical-dev")
-                .join("cache"),
-            50_000_000_000,
-        ),
-        bind_address: "127.0.0.1:6733".to_owned(),
-        logging_config: config::LoggingConfig::new(
-            config_home_directory.join(".astronomical-dev").join("logs"),
-            config::LogLevel::Warn,
-            7,
-        ),
-    }));
+    let reloadable_config = Arc::new(RwLock::new(sample_resolved_config_in_home(
+        &config_home_directory,
+    )));
     let application = build_development_application_with_reload(
         ScriptedExecutor::ready(Vec::new()),
         reloadable_config,
@@ -185,11 +130,7 @@ async fn should_keep_reporting_restart_required_until_server_is_restarted() {
 
     for reload_attempt_number in 1..=2 {
         let reload_response = post_config_reload(&application).await;
-        let reload_body = to_bytes(reload_response.into_body(), 4 * 1024)
-            .await
-            .expect("the reload response should be readable");
-        let reload_document: serde_json::Value =
-            serde_json::from_slice(&reload_body).expect("the reload response should contain JSON");
+        let reload_document = read_json_body(reload_response, 4 * 1024).await;
         assert_eq!(
             reload_document["status"], "restart_required",
             "reload attempt {reload_attempt_number} must remain restart-required until the listener is actually restarted"
@@ -199,39 +140,26 @@ async fn should_keep_reporting_restart_required_until_server_is_restarted() {
 
 #[tokio::test]
 async fn should_not_report_a_mixed_reload_effective_when_only_memory_applied() {
-    let worker_executable_path = PathBuf::from(
-        std::env::var("CARGO_BIN_EXE_astronomical-daemon-idle-worker")
-            .expect("Cargo should provide the idle worker fixture path"),
-    );
-    let config_home_directory = tempfile::tempdir()
-        .expect("a config home should be created")
-        .keep();
-    write_config_file(
-        &config_home_directory,
-        r#"{
-            "runtime": {
-                "model_directories": [],
-                "maximum_mlx_memory_gb": 32
-            },
-            "diagnostics": { "log_level": "info" }
-        }"#,
-    );
-    let performance_log_directory = config_home_directory.join("performance");
-    std::fs::create_dir_all(&performance_log_directory)
-        .expect("the performance log directory should be created");
+    let worker_executable_path = fixture_worker_executable_path("astronomical-daemon-idle-worker");
+    let (config_home_directory, performance_log_directory) =
+        create_config_home_with_performance_logs(
+            r#"{
+                "runtime": {
+                    "model_directories": [],
+                    "maximum_mlx_memory_gb": 32
+                },
+                "diagnostics": { "log_level": "info" }
+            }"#,
+        );
     let mut initial_resolved_config = sample_resolved_config();
     initial_resolved_config.worker_executable_path = worker_executable_path.clone();
-    let worker_handle = WorkerHandle::launch_with_startup_configuration(
+    let worker_handle = launch_configured_fixture_worker(
         &worker_executable_path,
-        Duration::from_secs(2),
-        GenerationPerformanceLog::open(&performance_log_directory)
-            .expect("the performance log should open"),
-        Arc::clone(&initial_resolved_config.model_policy_catalog),
-        initial_resolved_config.worker_startup_configuration(),
+        &performance_log_directory,
+        &initial_resolved_config,
     )
-    .await
-    .expect("the idle worker should launch");
-    wait_for_worker_configuration(&worker_handle).await;
+    .await;
+    wait_for_worker_configuration_generation(&worker_handle, None).await;
     let runtime_config_resolver = ResolvedRuntimeConfigResolver::for_development_home_directory(
         config_home_directory.clone(),
         worker_executable_path,
@@ -246,11 +174,7 @@ async fn should_not_report_a_mixed_reload_effective_when_only_memory_applied() {
     let reload_response = post_config_reload(&application).await;
     assert_eq!(reload_response.status(), StatusCode::OK);
     let status_response = get_response(&application, "/v1/status").await;
-    let status_body = to_bytes(status_response.into_body(), 8 * 1024)
-        .await
-        .expect("status should be readable");
-    let status_document: serde_json::Value =
-        serde_json::from_slice(&status_body).expect("status should contain JSON");
+    let status_document = read_json_body(status_response, 8 * 1024).await;
 
     assert_eq!(status_document["configuration"]["is_effective"], false);
     assert_eq!(status_document["configuration"]["restart_required"], true);
@@ -271,25 +195,6 @@ async fn should_not_report_a_mixed_reload_effective_when_only_memory_applied() {
         .shutdown()
         .await
         .expect("the worker should shut down");
-}
-
-async fn wait_for_worker_configuration(worker_handle: &WorkerHandle) {
-    let readiness_deadline = Instant::now() + Duration::from_secs(2);
-    loop {
-        let health_snapshot = worker_handle.worker_health_snapshot();
-        if health_snapshot.status == WorkerHealthStatus::Ready
-            && health_snapshot
-                .worker_runtime_feature_configuration
-                .is_some()
-        {
-            return;
-        }
-        assert!(
-            Instant::now() < readiness_deadline,
-            "the fixture worker should acknowledge startup configuration"
-        );
-        sleep(Duration::from_millis(10)).await;
-    }
 }
 
 #[tokio::test]
@@ -383,31 +288,27 @@ async fn should_keep_all_discovered_models_listed_and_routable() {
 
     let configured_target_response = application
         .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/v1/chat/completions")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(format!(
-                    r#"{{"model":"{CONFIGURED_TARGET_MODEL_ID}","messages":[{{"role":"user","content":"hello"}}],"stream":true}}"#
-                )))
-                .expect("the configured-target request should be well formed"),
-        )
+        .oneshot(post_json_request(
+            "/v1/chat/completions",
+            serde_json::json!({
+                "model": CONFIGURED_TARGET_MODEL_ID,
+                "messages": [{"role": "user", "content": "hello"}],
+                "stream": true
+            }),
+        ))
         .await
         .expect("the configured-target request should receive a response");
     assert_eq!(configured_target_response.status(), StatusCode::OK);
 
     let ordinary_model_response = application
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/v1/chat/completions")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(format!(
-                    r#"{{"model":"{UNCONFIGURED_MODEL_ID}","messages":[{{"role":"user","content":"hello"}}],"stream":true}}"#
-                )))
-                .expect("the ordinary-model request should be well formed"),
-        )
+        .oneshot(post_json_request(
+            "/v1/chat/completions",
+            serde_json::json!({
+                "model": UNCONFIGURED_MODEL_ID,
+                "messages": [{"role": "user", "content": "hello"}],
+                "stream": true
+            }),
+        ))
         .await
         .expect("the ordinary-model request should receive a response");
     assert_eq!(ordinary_model_response.status(), StatusCode::OK);
@@ -452,16 +353,14 @@ async fn should_use_the_same_reloaded_discovery_snapshot_for_listing_and_routing
     assert!(String::from_utf8_lossy(&model_list_body).contains(RELOADED_MODEL_ID));
 
     let generation_response = application
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/v1/chat/completions")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(format!(
-                    r#"{{"model":"{RELOADED_MODEL_ID}","messages":[{{"role":"user","content":"hello"}}],"stream":true}}"#
-                )))
-                .expect("the reloaded-model request should be well formed"),
-        )
+        .oneshot(post_json_request(
+            "/v1/chat/completions",
+            serde_json::json!({
+                "model": RELOADED_MODEL_ID,
+                "messages": [{"role": "user", "content": "hello"}],
+                "stream": true
+            }),
+        ))
         .await
         .expect("the reloaded-model request should receive a response");
 

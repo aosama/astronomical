@@ -17,10 +17,12 @@ fn acquirable_permit() -> tokio::sync::OwnedSemaphorePermit {
         .expect("the test semaphore permit should be acquirable")
 }
 
-fn active_chat_request(
+pub(crate) fn test_active_generation(
+    request_id: RequestId,
     stream_event_sender: mpsc::Sender<ChatGenerationStreamEvent>,
-) -> ActiveWorkerRequest {
-    ActiveWorkerRequest::Chat(ActiveGeneration {
+    max_output_tokens: u16,
+) -> ActiveGeneration {
+    ActiveGeneration {
         _active_generation_permit: acquirable_permit(),
         generated_token_count: 0,
         generation_started_at: None,
@@ -31,7 +33,7 @@ fn active_chat_request(
         final_resident_expert_count: None,
         final_resident_expert_payload_bytes: None,
         latest_generation_progress_token_count: 0,
-        max_output_tokens: 200,
+        max_output_tokens,
         next_sequence_number: 0,
         next_tool_call_index: 0,
         completed_tool_calls: Vec::new(),
@@ -39,11 +41,37 @@ fn active_chat_request(
         prefill_work: Default::default(),
         maximum_mlx_peak_memory_bytes: None,
         last_mlx_active_memory_bytes: None,
-        request_id: RequestId::new(1),
+        request_id,
         stream_event_sender,
         chat_work: crate::worker::loop_types::ChatWork::Generate,
         drafting_statistics: None,
-    })
+    }
+}
+
+pub(crate) fn test_decode_memory_snapshot(
+    peak_memory_bytes: u64,
+) -> ipc_protocol::WorkerMlxMemorySnapshot {
+    ipc_protocol::WorkerMlxMemorySnapshot {
+        source: ipc_protocol::MlxMemorySnapshotSource::DecodeSubmitted,
+        active_memory_bytes: peak_memory_bytes / 2,
+        mlx_buffer_cache_bytes: 0,
+        peak_memory_bytes,
+        expert_payload_bytes: 0,
+        model_core_payload_bytes: 0,
+        context_state_payload_bytes: 0,
+        memory_ceiling_utilization: None,
+        memory_ledger: None,
+    }
+}
+
+fn active_chat_request(
+    stream_event_sender: mpsc::Sender<ChatGenerationStreamEvent>,
+) -> ActiveWorkerRequest {
+    ActiveWorkerRequest::Chat(test_active_generation(
+        RequestId::new(1),
+        stream_event_sender,
+        200,
+    ))
 }
 
 fn active_image_request(

@@ -6,8 +6,7 @@ use astronomical_daemon::{
 };
 use ipc_protocol::{
     ChatGenerationCommand, ChatGenerationCompletionReason, ChatGenerationFailureReason,
-    ChatGenerationSettings, ChatMessage, ChatToolChoice, ExpertMemoryMode, MAX_IPC_FRAME_BYTES,
-    MlxMemorySnapshotSource, RequestId,
+    ChatMessage, ExpertMemoryMode, MAX_IPC_FRAME_BYTES, MlxMemorySnapshotSource, RequestId,
 };
 use tokio::time::{Instant, sleep, timeout};
 
@@ -435,13 +434,7 @@ async fn should_fail_one_stream_when_the_worker_exits() {
 }
 
 async fn launch_fixture() -> astronomical_daemon::WorkerHandle {
-    let worker_executable_path = std::env::var("CARGO_BIN_EXE_astronomical-daemon-test-worker")
-        .expect("Cargo should provide the test worker path");
-    let worker_executor = daemon::launch_test_executor(worker_executable_path)
-        .await
-        .expect("the worker should launch");
-    wait_for_health(&worker_executor, WorkerHealthStatus::Ready).await;
-    worker_executor
+    daemon::launch_ready_test_worker().await
 }
 
 fn minimal_command() -> ChatGenerationCommand {
@@ -449,45 +442,20 @@ fn minimal_command() -> ChatGenerationCommand {
 }
 
 fn command_for_model(model_id: &str, _timeout_millis: u64) -> ChatGenerationCommand {
-    ChatGenerationCommand {
-        request_id: RequestId::new(1),
-        model: model_id.to_owned(),
-        messages: vec![ChatMessage::User {
-            content: "hello".to_owned(),
-            images: Vec::new(),
-        }],
-        tools: Vec::new(),
-        tool_choice: ChatToolChoice::None,
-        settings: ChatGenerationSettings::with_max_output_tokens(16),
-        structured_generation: None,
-    }
+    daemon::minimal_chat_command(model_id, 1, 16)
 }
 
 async fn receive_event(
     stream_receiver: &mut tokio::sync::mpsc::Receiver<ChatGenerationStreamEvent>,
 ) -> ChatGenerationStreamEvent {
-    timeout(Duration::from_secs(1), stream_receiver.recv())
-        .await
-        .expect("the fixture should respond before the timeout")
-        .expect("the stream should contain another event")
+    daemon::receive_chat_stream_event(stream_receiver, Duration::from_secs(1)).await
 }
 
 async fn wait_for_health(
     worker_executor: &astronomical_daemon::WorkerHandle,
     expected_status: WorkerHealthStatus,
 ) {
-    let health_deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let observed_status = worker_executor.worker_health_snapshot().status;
-        if observed_status == expected_status {
-            return;
-        }
-        assert!(
-            Instant::now() < health_deadline,
-            "worker health remained {observed_status:?}"
-        );
-        sleep(Duration::from_millis(20)).await;
-    }
+    daemon::wait_for_worker_health(worker_executor, expected_status, Duration::from_secs(5)).await;
 }
 
 async fn wait_for_activity(

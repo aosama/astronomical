@@ -22,15 +22,7 @@ async fn should_remain_ready_after_the_application_restarts() {
 
         let restarted_application =
             build_test_application(test_directory.path(), Arc::new(ScriptedHub::new()));
-        let catalog_response = restarted_application
-            .oneshot(
-                Request::get("/v1/library/catalog")
-                    .body(Body::empty())
-                    .expect("catalog request should be valid"),
-            )
-            .await
-            .expect("catalog response should be available");
-        let catalog_document = response_json(catalog_response).await;
+        let catalog_document = get_catalog_document(&restarted_application).await;
 
         assert_eq!(catalog_document["entries"][0]["ready_on_this_mac"], true);
         assert_eq!(
@@ -85,15 +77,7 @@ async fn should_list_a_hand_copied_model_as_served_but_not_ready_before_get() {
         let application =
             build_test_application(test_directory.path(), Arc::new(ScriptedHub::new()));
 
-        let catalog_response = application
-            .oneshot(
-                Request::get("/v1/library/catalog")
-                    .body(Body::empty())
-                    .expect("catalog request should be valid"),
-            )
-            .await
-            .expect("catalog response should be available");
-        let catalog_entry = &response_json(catalog_response).await["entries"][0];
+        let catalog_entry = &get_catalog_document(&application).await["entries"][0];
 
         assert_eq!(catalog_entry["ready_on_this_mac"], false);
         assert_eq!(catalog_entry["served_on_this_mac"], true);

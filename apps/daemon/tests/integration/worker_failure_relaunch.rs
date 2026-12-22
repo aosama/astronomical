@@ -8,10 +8,8 @@ use astronomical_daemon::{
     ChatGenerationExecutor, ChatGenerationStreamErrorCode, ChatGenerationStreamEvent,
     GenerationStartError, WorkerControlError, WorkerHandle, WorkerHealthStatus,
 };
-use ipc_protocol::{
-    ChatGenerationCommand, ChatGenerationSettings, ChatMessage, ChatToolChoice, RequestId,
-};
-use tokio::time::{Instant, sleep, timeout};
+use ipc_protocol::ChatGenerationCommand;
+use tokio::time::{Instant, sleep};
 
 use crate::support::daemon;
 
@@ -159,26 +157,12 @@ async fn should_stop_relaunching_once_the_crash_loop_budget_is_spent() {
 }
 
 async fn launch_scripted_worker() -> WorkerHandle {
-    let worker_executable_path = std::env::var("CARGO_BIN_EXE_astronomical-daemon-test-worker")
-        .expect("Cargo should provide the test worker path");
-    let worker_executor = daemon::launch_test_executor(worker_executable_path)
-        .await
-        .expect("the worker should launch");
-    wait_for_health(
-        &worker_executor,
-        WorkerHealthStatus::Ready,
-        Duration::from_secs(5),
-    )
-    .await;
-    worker_executor
+    daemon::launch_ready_test_worker().await
 }
 
 async fn launch_loading_forever_worker() -> WorkerHandle {
-    let worker_executable_path =
-        std::env::var("CARGO_BIN_EXE_astronomical-daemon-loading-forever-worker")
-            .expect("Cargo should provide the loading-forever worker fixture path");
     daemon::launch_test_worker_with_model_load_timeout(
-        worker_executable_path,
+        daemon::fixture_worker_executable_path("astronomical-daemon-loading-forever-worker"),
         LOADING_FOREVER_MODEL_LOAD_TIMEOUT,
     )
     .await
@@ -203,40 +187,15 @@ async fn wait_for_health(
     expected_status: WorkerHealthStatus,
     maximum_wait: Duration,
 ) {
-    let health_deadline = Instant::now() + maximum_wait;
-    loop {
-        let observed_status = worker_executor.worker_health_snapshot().status;
-        if observed_status == expected_status {
-            return;
-        }
-        assert!(
-            Instant::now() < health_deadline,
-            "worker health remained {observed_status:?} while waiting for {expected_status:?}"
-        );
-        sleep(Duration::from_millis(10)).await;
-    }
+    daemon::wait_for_worker_health(worker_executor, expected_status, maximum_wait).await;
 }
 
 fn command_for_model(model_id: &str) -> ChatGenerationCommand {
-    ChatGenerationCommand {
-        request_id: RequestId::new(1),
-        model: model_id.to_owned(),
-        messages: vec![ChatMessage::User {
-            content: "hello".to_owned(),
-            images: Vec::new(),
-        }],
-        tools: Vec::new(),
-        tool_choice: ChatToolChoice::None,
-        settings: ChatGenerationSettings::with_max_output_tokens(16),
-        structured_generation: None,
-    }
+    daemon::minimal_chat_command(model_id, 1, 16)
 }
 
 async fn receive_event(
     stream_receiver: &mut tokio::sync::mpsc::Receiver<ChatGenerationStreamEvent>,
 ) -> ChatGenerationStreamEvent {
-    timeout(Duration::from_secs(1), stream_receiver.recv())
-        .await
-        .expect("the fixture should respond before the timeout")
-        .expect("the stream should contain another event")
+    daemon::receive_chat_stream_event(stream_receiver, Duration::from_secs(1)).await
 }

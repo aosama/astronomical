@@ -3,24 +3,14 @@ use model_serving::{
     AstroDecoderStateCacheTensorDtype, AstroDecoderStateCacheTensorLayout,
     RequestDecoderStateStack,
 };
-use runtime_integration::{MlxMemoryLimits, MlxRuntime};
+use runtime_integration::MlxRuntime;
 use tokio::sync::MutexGuard;
 
-use crate::common::{
-    DIRECT_MLX_TEST_ACTIVE_MEMORY_LIMIT_BYTES, DIRECT_MLX_TEST_MLX_BUFFER_CACHE_LIMIT_BYTES,
-};
 use mlx_bridge::MlxDtype;
 
 async fn test_runtime() -> (MutexGuard<'static, ()>, MlxRuntime) {
     let direct_mlx_guard = crate::common::direct_mlx_test_guard().await;
-    let runtime = MlxRuntime::initialize(
-        MlxMemoryLimits::new(
-            DIRECT_MLX_TEST_ACTIVE_MEMORY_LIMIT_BYTES,
-            DIRECT_MLX_TEST_MLX_BUFFER_CACHE_LIMIT_BYTES,
-        )
-        .expect("the allocation-checkpoint memory limits should be valid"),
-    )
-    .expect("the direct MLX runtime should initialize");
+    let runtime = crate::common::initialize_direct_mlx_test_runtime_without_guard();
     (direct_mlx_guard, runtime)
 }
 

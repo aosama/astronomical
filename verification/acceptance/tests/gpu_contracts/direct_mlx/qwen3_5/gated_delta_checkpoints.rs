@@ -2,11 +2,8 @@ use model_serving::{
     GatedDeltaInputs, qwen3_5_gated_delta_checkpoint_kernel, qwen3_5_gated_delta_kernel,
     qwen3_5_gated_delta_sequence, qwen3_5_gated_delta_sequence_with_boundary_checkpoints,
 };
-use runtime_integration::{MlxMemoryLimits, MlxRuntime};
+use runtime_integration::MlxRuntime;
 
-use crate::common::{
-    DIRECT_MLX_TEST_ACTIVE_MEMORY_LIMIT_BYTES, DIRECT_MLX_TEST_MLX_BUFFER_CACHE_LIMIT_BYTES,
-};
 use mlx_bridge::MlxArray;
 
 const CHECKPOINT_INTERVAL_TOKEN_COUNT: i32 = 2;
@@ -17,15 +14,7 @@ const HEAD_DIMENSION: i32 = 128;
 
 #[tokio::test]
 async fn should_checkpoint_gated_delta_state_at_every_requested_boundary() {
-    let _direct_mlx_guard = crate::common::direct_mlx_test_guard().await;
-    let runtime = MlxRuntime::initialize(
-        MlxMemoryLimits::new(
-            DIRECT_MLX_TEST_ACTIVE_MEMORY_LIMIT_BYTES,
-            DIRECT_MLX_TEST_MLX_BUFFER_CACHE_LIMIT_BYTES,
-        )
-        .expect("the gated-delta checkpoint test memory limits should be valid"),
-    )
-    .expect("the direct MLX runtime should initialize");
+    let runtime = crate::common::initialize_direct_mlx_test_runtime().await;
     let complete_inputs = gated_delta_inputs(&runtime, COMPLETE_TOKEN_COUNT);
     let initial_recurrent_state = runtime
         .zeros(
@@ -92,15 +81,7 @@ async fn should_checkpoint_gated_delta_state_at_every_requested_boundary() {
 
 #[tokio::test]
 async fn should_checkpoint_reject_invalid_gated_delta_boundary_plans() {
-    let _direct_mlx_guard = crate::common::direct_mlx_test_guard().await;
-    let runtime = MlxRuntime::initialize(
-        MlxMemoryLimits::new(
-            DIRECT_MLX_TEST_ACTIVE_MEMORY_LIMIT_BYTES,
-            DIRECT_MLX_TEST_MLX_BUFFER_CACHE_LIMIT_BYTES,
-        )
-        .expect("the gated-delta validation test memory limits should be valid"),
-    )
-    .expect("the direct MLX runtime should initialize");
+    let runtime = crate::common::initialize_direct_mlx_test_runtime().await;
     let complete_inputs = gated_delta_inputs(&runtime, COMPLETE_TOKEN_COUNT);
     let initial_recurrent_state = runtime
         .zeros(
@@ -281,14 +262,7 @@ fn float32_values(runtime: &MlxRuntime, array: &MlxArray) -> Vec<f32> {
 }
 
 fn test_runtime() -> MlxRuntime {
-    MlxRuntime::initialize(
-        MlxMemoryLimits::new(
-            DIRECT_MLX_TEST_ACTIVE_MEMORY_LIMIT_BYTES,
-            DIRECT_MLX_TEST_MLX_BUFFER_CACHE_LIMIT_BYTES,
-        )
-        .expect("the gated-delta checkpoint test memory limits should be valid"),
-    )
-    .expect("the direct MLX runtime should initialize")
+    crate::common::initialize_direct_mlx_test_runtime_without_guard()
 }
 
 /// The recurrence's inputs from one tuple of the five per-token arrays this

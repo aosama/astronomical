@@ -1,10 +1,8 @@
-use super::chat_request_exchange::send_chat_request;
-use super::ipc_worker_transport::open_ipc_worker_transport;
+use super::chat_request_exchange::{plain_token_id, send_chat_request, spawn_ready_chat_worker};
 use super::scripted_chat_test_doubles::{ScriptedChatEngine, ScriptedChatProcessor};
-use super::support::{close_worker_transport, next_event, ready_event};
+use super::support::{close_worker_transport, next_event};
 use crate::{
-    EngineBackedWorker, ExpertResidencyTelemetry, GeneratedToken, MlxActiveMemoryBreakdown,
-    MlxMemoryTelemetry,
+    ExpertResidencyTelemetry, GeneratedToken, MlxActiveMemoryBreakdown, MlxMemoryTelemetry,
 };
 use ipc_protocol::{
     MlxMemorySnapshotSource, RequestId, WorkerEvent, WorkerExpertResidencySnapshot,
@@ -13,20 +11,16 @@ use ipc_protocol::{
 #[tokio::test]
 async fn should_exclude_the_complete_restored_prompt_prefix_from_progress_without_inflating_astro_ssd_prompt_cache_usage()
  {
-    let engine_worker = EngineBackedWorker::new(
+    let (mut daemon_reader, mut daemon_writer, worker_task) = spawn_ready_chat_worker!(
         ScriptedChatProcessor::with_prompt_token_count(15),
         ScriptedChatEngine::with_astro_ssd_prompt_cache_restored_token_count_and_generated_tokens(
             3,
             restored_prefix_prefill_script_tokens(),
         )
         .with_restored_prompt_prefix_token_count(10),
-    );
-    let (mut daemon_reader, mut daemon_writer, worker_reader_transport, worker_writer_transport) =
-        open_ipc_worker_transport();
-    let worker_task =
-        tokio::spawn(engine_worker.run(worker_reader_transport, worker_writer_transport));
+    )
+    .await;
 
-    assert_eq!(next_event(&mut daemon_reader).await, ready_event());
     send_chat_request(&mut daemon_writer, 742, 12).await;
 
     assert_initial_prefill_progress_event(next_event(&mut daemon_reader).await);
@@ -114,22 +108,8 @@ fn restored_prefix_prefill_script_tokens() -> Vec<GeneratedToken> {
                 target_restored_token_count: 10,
             },
         },
-        GeneratedToken::TokenId {
-            token_id: 1,
-            is_reasoning_token: false,
-            expert_memory_mode: None,
-            mlx_memory_telemetry: None,
-            first_decode_forward_elapsed_millis: None,
-            generation_finalization: None,
-        },
-        GeneratedToken::TokenId {
-            token_id: 2,
-            is_reasoning_token: false,
-            expert_memory_mode: None,
-            mlx_memory_telemetry: None,
-            first_decode_forward_elapsed_millis: None,
-            generation_finalization: None,
-        },
+        plain_token_id(1),
+        plain_token_id(2),
     ]
 }
 
@@ -242,7 +222,7 @@ async fn should_report_where_a_chunk_ran_when_the_model_has_programs() {
         elapsed_millis: 350,
         is_prompt_warm: true,
     };
-    let engine_worker = EngineBackedWorker::new(
+    let (mut daemon_reader, mut daemon_writer, worker_task) = spawn_ready_chat_worker!(
         ScriptedChatProcessor::with_prompt_token_count(15),
         ScriptedChatEngine::with_astro_ssd_prompt_cache_restored_token_count_and_generated_tokens(
             0,
@@ -263,13 +243,8 @@ async fn should_report_where_a_chunk_ran_when_the_model_has_programs() {
                 },
             }],
         ),
-    );
-    let (mut daemon_reader, mut daemon_writer, worker_reader_transport, worker_writer_transport) =
-        open_ipc_worker_transport();
-    let worker_task =
-        tokio::spawn(engine_worker.run(worker_reader_transport, worker_writer_transport));
-
-    assert_eq!(next_event(&mut daemon_reader).await, ready_event());
+    )
+    .await;
     send_chat_request(&mut daemon_writer, 743, 12).await;
 
     loop {

@@ -144,6 +144,58 @@ pub(crate) async fn direct_mlx_test_guard() -> MutexGuard<'static, ()> {
     gpu_exclusive
 }
 
+/// Exclusive direct-MLX test guard paired with an initialized [`runtime_integration::MlxRuntime`].
+///
+/// Dereferences directly to `MlxRuntime` so tests keep GPU exclusion held for the
+/// lifetime of the runtime handle without repeating memory-limit initialization boilerplate.
+#[cfg(feature = "direct-mlx")]
+#[allow(dead_code)]
+pub(crate) struct DirectMlxTestRuntime {
+    _direct_mlx_guard: MutexGuard<'static, ()>,
+    runtime: runtime_integration::MlxRuntime,
+}
+
+#[cfg(feature = "direct-mlx")]
+impl std::ops::Deref for DirectMlxTestRuntime {
+    type Target = runtime_integration::MlxRuntime;
+
+    fn deref(&self) -> &Self::Target {
+        &self.runtime
+    }
+}
+
+#[cfg(feature = "direct-mlx")]
+impl std::ops::DerefMut for DirectMlxTestRuntime {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.runtime
+    }
+}
+
+#[cfg(feature = "direct-mlx")]
+#[allow(dead_code)]
+pub(crate) fn initialize_direct_mlx_test_runtime_without_guard() -> runtime_integration::MlxRuntime
+{
+    runtime_integration::MlxRuntime::initialize(
+        MlxMemoryLimits::new(
+            DIRECT_MLX_TEST_ACTIVE_MEMORY_LIMIT_BYTES,
+            DIRECT_MLX_TEST_MLX_BUFFER_CACHE_LIMIT_BYTES,
+        )
+        .expect("the direct MLX test memory limits should be valid"),
+    )
+    .expect("the direct MLX runtime should initialize")
+}
+
+#[cfg(feature = "direct-mlx")]
+#[allow(dead_code)]
+pub(crate) async fn initialize_direct_mlx_test_runtime() -> DirectMlxTestRuntime {
+    let direct_mlx_guard = direct_mlx_test_guard().await;
+    let runtime = initialize_direct_mlx_test_runtime_without_guard();
+    DirectMlxTestRuntime {
+        _direct_mlx_guard: direct_mlx_guard,
+        runtime,
+    }
+}
+
 #[cfg(feature = "direct-mlx")]
 #[allow(dead_code)]
 pub(crate) async fn sample_serving_acceptance_mlx_memory_limits() -> MlxMemoryLimits {

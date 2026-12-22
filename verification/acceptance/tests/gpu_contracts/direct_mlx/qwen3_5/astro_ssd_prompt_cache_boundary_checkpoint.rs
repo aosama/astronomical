@@ -1,22 +1,10 @@
 use model_serving::AstroSsdPromptCacheBoundaryCheckpointCollector;
-use runtime_integration::{MlxMemoryLimits, MlxRuntime};
 
-use crate::common::{
-    DIRECT_MLX_TEST_ACTIVE_MEMORY_LIMIT_BYTES, DIRECT_MLX_TEST_MLX_BUFFER_CACHE_LIMIT_BYTES,
-};
 use mlx_bridge::MlxDtype;
 
 #[tokio::test]
 async fn should_collect_complete_astro_ssd_prompt_cache_boundary_tensors_in_prompt_order() {
-    let _direct_mlx_guard = crate::common::direct_mlx_test_guard().await;
-    let runtime = MlxRuntime::initialize(
-        MlxMemoryLimits::new(
-            DIRECT_MLX_TEST_ACTIVE_MEMORY_LIMIT_BYTES,
-            DIRECT_MLX_TEST_MLX_BUFFER_CACHE_LIMIT_BYTES,
-        )
-        .expect("the checkpoint collector test memory limits should be valid"),
-    )
-    .expect("the direct MLX runtime should initialize");
+    let runtime = crate::common::initialize_direct_mlx_test_runtime().await;
     let mut collector =
         AstroSsdPromptCacheBoundaryCheckpointCollector::new(vec![2_048, 4_096], 2, 2_048)
             .expect("two ordered checkpoint positions should create a collector");
@@ -69,15 +57,7 @@ async fn should_collect_complete_astro_ssd_prompt_cache_boundary_tensors_in_prom
 
 #[tokio::test]
 async fn should_reject_mismatched_or_incomplete_boundary_tensors() {
-    let _direct_mlx_guard = crate::common::direct_mlx_test_guard().await;
-    let runtime = MlxRuntime::initialize(
-        MlxMemoryLimits::new(
-            DIRECT_MLX_TEST_ACTIVE_MEMORY_LIMIT_BYTES,
-            DIRECT_MLX_TEST_MLX_BUFFER_CACHE_LIMIT_BYTES,
-        )
-        .expect("the checkpoint collector validation limits should be valid"),
-    )
-    .expect("the direct MLX runtime should initialize");
+    let runtime = crate::common::initialize_direct_mlx_test_runtime().await;
     let convolution_boundary_state = runtime
         .zeros(&[1, 3, 2], MlxDtype::BFloat16)
         .expect("the convolution boundary should be valid");

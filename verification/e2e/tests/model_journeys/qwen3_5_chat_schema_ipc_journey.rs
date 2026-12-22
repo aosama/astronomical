@@ -19,7 +19,6 @@
 //! Qwen3.5-2B-4bit artifact.
 
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::time::Duration;
 
 use config::AstronomicalConfig;
@@ -28,21 +27,19 @@ use ipc_protocol::{
 };
 use rest_contract::extract_json_value_from_text;
 use serial_test::serial;
-use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::process::{Child, Command};
 use tokio::time::timeout;
 
+use crate::common::daemon::{
+    spawn_model_journey_daemon, terminate_daemon_cleanly, write_model_journey_instance_config,
+};
 use crate::common::fidelity::ModelFidelity;
 
 const JOURNEY_TIMEOUT: Duration = Duration::from_secs(115);
-const DAEMON_STARTUP_WAIT: Duration = Duration::from_secs(20);
 /// How long the socket poll and the worker boot-handshake retries each wait.
 /// Matches the image journey's proven endpoint-wait budget; a fully loaded
 /// continuous-integration runner boots the worker more slowly than an idle one.
 const WORKER_BOOT_WAIT: Duration = Duration::from_secs(30);
 const FRAME_WAIT: Duration = Duration::from_secs(90);
-const DAEMON_DIAGNOSTICS_TAIL_LINES: usize = 20;
-const DAEMON_STARTUP_PREFIX: &str = "astronomicald listening on http://";
 const CHAT_MODEL_ID: &str = "Qwen3.5-2B-4bit";
 /// Thinking-enabled Qwen otherwise fills max_tokens with reasoning and returns
 /// an empty JSON answer; the same budget the REST structured-output journey uses.
@@ -61,10 +58,17 @@ async fn should_serve_one_schema_matching_json_object_over_the_cli_ipc_path() {
         let fidelity = ModelFidelity::current();
         let state_directory = tempfile::tempdir().expect("state directory should be created");
         let isolated_home = tempfile::tempdir().expect("isolated home should be created");
-        write_instance_config(state_directory.path(), &journey_scan_root(fidelity));
+        write_model_journey_instance_config(state_directory.path(), &journey_scan_root(fidelity));
 
-        let (mut daemon_process, daemon_diagnostics_tail) =
-            spawn_daemon(state_directory.path(), isolated_home.path(), fidelity).await;
+        let (mut daemon_process, _daemon_address, daemon_diagnostics_tail) =
+            spawn_model_journey_daemon(
+                state_directory.path(),
+                isolated_home.path(),
+                fidelity,
+                CHAT_MODEL_ID,
+                None,
+            )
+            .await;
         let socket_path = state_directory.path().join("ipc.sock");
         wait_for_ipc_socket(&socket_path).await;
 
@@ -86,15 +90,7 @@ async fn should_serve_one_schema_matching_json_object_over_the_cli_ipc_path() {
                 }
             };
 
-        terminate_daemon(&daemon_process);
-        let daemon_exit = daemon_process
-            .wait()
-            .await
-            .expect("the daemon should be reaped after termination");
-        assert!(
-            daemon_exit.success(),
-            "the daemon should shut down cleanly, exited with {daemon_exit}"
-        );
+        terminate_daemon_cleanly(&mut daemon_process).await;
 
         let parsed_reply = extract_json_value_from_text(&reply_text)
             .unwrap_or_else(|| panic!("the reply must be one JSON object, received {reply_text:?}"));
@@ -155,107 +151,6 @@ fn scan_root(model_directory: &Path) -> String {
         .expect("the model directory should have a parent scan root")
         .to_string_lossy()
         .into_owned()
-}
-
-/// The daemon resolves configuration from the state directory it is given.
-fn write_instance_config(state_directory: &Path, model_root: &str) {
-    // The fixture model is tiny, so a small explicit ceiling keeps the
-    // parallel lane's workers small enough that sibling daemon lifecycle
-    // assertions keep their exit budgets.
-    let configuration_document = format!(
-        r#"{{"$schema":"./astronomical-config.schema.json","schema_version":1,"runtime":{{"model_directories":["{model_root}"],"maximum_mlx_memory_gb":2}},"chunking":{{"prompt_processing_chunk_size_tokens":2048}}}}"#
-    );
-    std::fs::write(state_directory.join("config.json"), configuration_document)
-        .expect("instance config should be written");
-}
-
-/// Spawns the daemon for the journey's fidelity: the real `astronomicald`
-/// (which discovers and spawns its own real worker) or the fixture
-/// `astronomical-daemon-test-daemon` pointed at the scripted worker. The
-/// fixture pair answers the same IPC surface with the same startup line.
-async fn spawn_daemon(
-    state_directory: &Path,
-    isolated_home: &Path,
-    fidelity: ModelFidelity,
-) -> (Child, tokio::task::JoinHandle<Vec<String>>) {
-    let daemon_executable_path = match fidelity {
-        ModelFidelity::Real => {
-            let daemon_executable_path = test_harness::workspace_binary("astronomicald")
-                .to_string_lossy()
-                .into_owned();
-            let daemon_directory = Path::new(&daemon_executable_path)
-                .parent()
-                .expect("the daemon executable should have a parent directory");
-            assert!(
-                daemon_directory
-                    .join("astronomical-inference-worker")
-                    .is_file(),
-                "the real worker binary must exist next to the daemon: build it first with \
-                 `cargo build -p astronomical-inference-worker`"
-            );
-            daemon_executable_path
-        }
-        ModelFidelity::Scripted => {
-            test_harness::workspace_binary("astronomical-daemon-test-daemon")
-                .to_string_lossy()
-                .into_owned()
-        }
-    };
-    let mut daemon_spawn_command = Command::new(daemon_executable_path);
-    daemon_spawn_command
-        .args(["--instance", "development", "--state-directory"])
-        .arg(state_directory)
-        .env("HOME", isolated_home)
-        .env_remove("ASTRONOMICAL_TEST_WORKER_EXECUTABLE_PATH")
-        .env_remove("ASTRONOMICAL_TEST_WORKER_READY_MODEL_ID")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    if fidelity == ModelFidelity::Scripted {
-        daemon_spawn_command
-            .env(
-                "ASTRONOMICAL_TEST_WORKER_EXECUTABLE_PATH",
-                test_harness::workspace_binary("astronomical-daemon-test-worker"),
-            )
-            .env("ASTRONOMICAL_TEST_WORKER_READY_MODEL_ID", CHAT_MODEL_ID);
-    }
-    let mut daemon_process = daemon_spawn_command
-        .spawn()
-        .expect("the daemon process should start");
-    // The daemon spawns its worker at boot; a failed boot spawn poisons every
-    // later generation request with a fast rejection, so the diagnostics tail
-    // is the only way to see why. Keep a bounded tail for the failure path.
-    let daemon_stderr = daemon_process
-        .stderr
-        .take()
-        .expect("daemon stderr should be captured");
-    let daemon_diagnostics = tokio::spawn(async move {
-        let mut diagnostics_tail = Vec::new();
-        let mut stderr_lines = BufReader::new(daemon_stderr).lines();
-        while let Ok(Some(diagnostic_line)) = stderr_lines.next_line().await {
-            if diagnostics_tail.len() == DAEMON_DIAGNOSTICS_TAIL_LINES {
-                diagnostics_tail.remove(0);
-            }
-            diagnostics_tail.push(diagnostic_line);
-        }
-        diagnostics_tail
-    });
-    let daemon_stdout = daemon_process
-        .stdout
-        .take()
-        .expect("daemon stdout should be captured");
-    let mut stdout_lines = BufReader::new(daemon_stdout).lines();
-    let startup_line = timeout(DAEMON_STARTUP_WAIT, stdout_lines.next_line())
-        .await
-        .expect("the daemon should report its endpoint")
-        .expect("daemon startup output should be readable")
-        .expect("daemon startup output should not end");
-    assert!(
-        startup_line.starts_with(DAEMON_STARTUP_PREFIX),
-        "the daemon should report the expected startup prefix, received {startup_line:?}"
-    );
-    (daemon_process, daemon_diagnostics)
 }
 
 /// The IPC socket file appears when the daemon binds its listener; poll for it
@@ -402,13 +297,4 @@ async fn read_reply_text_until_terminal_frame(
             }
         }
     }
-}
-
-fn terminate_daemon(daemon_process: &Child) {
-    let process_id = daemon_process.id().expect("the daemon should still run");
-    let terminate_status = std::process::Command::new("kill")
-        .args(["-TERM", &process_id.to_string()])
-        .status()
-        .expect("the test should send SIGTERM");
-    assert!(terminate_status.success());
 }

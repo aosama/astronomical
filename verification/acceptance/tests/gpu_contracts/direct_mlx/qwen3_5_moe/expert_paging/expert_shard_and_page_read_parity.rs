@@ -21,13 +21,10 @@ use model_serving::{
     QuantizedExpertLayerPlan, build_quantized_expert_layer_plan,
     build_quantized_expert_page_manifest_from_plan, load_quantized_expert_page,
 };
-use runtime_integration::{MlxMemoryLimits, MlxRuntime};
+use runtime_integration::MlxRuntime;
 use serde_json::json;
 
-use crate::common::{
-    DIRECT_MLX_TEST_ACTIVE_MEMORY_LIMIT_BYTES, DIRECT_MLX_TEST_MLX_BUFFER_CACHE_LIMIT_BYTES,
-    qwen3_5_moe::frozen_ornith_1_0_config_bytes,
-};
+use crate::common::qwen3_5_moe::frozen_ornith_1_0_config_bytes;
 use mlx_bridge::MlxDtype;
 
 const EXPERT_CAPACITY: usize = 2;
@@ -132,14 +129,7 @@ fn parity_layer_plan(model_directory: &Path) -> QuantizedExpertLayerPlan {
 }
 
 fn test_runtime() -> MlxRuntime {
-    MlxRuntime::initialize(
-        MlxMemoryLimits::new(
-            DIRECT_MLX_TEST_ACTIVE_MEMORY_LIMIT_BYTES,
-            DIRECT_MLX_TEST_MLX_BUFFER_CACHE_LIMIT_BYTES,
-        )
-        .expect("direct MLX test memory limits should be valid"),
-    )
-    .expect("the direct MLX runtime should initialize")
+    crate::common::initialize_direct_mlx_test_runtime_without_guard()
 }
 
 /// Evaluates one array to its exact host representation for comparison.

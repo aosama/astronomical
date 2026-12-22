@@ -1,10 +1,170 @@
-use std::{collections::HashMap, path::Path, sync::Arc, time::Duration};
-
-use astronomical_daemon::{
-    GenerationPerformanceLog, ImageGenerationTimeouts, WorkerControlError, WorkerHandle,
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
 };
 
+use astronomical_daemon::{
+    ChatGenerationExecutor, ChatGenerationStreamEvent, GenerationPerformanceLog,
+    ImageGenerationTimeouts, RuntimeModelGenerationDefaults, RuntimeModelPolicy,
+    WorkerControlError, WorkerHandle, WorkerHealthStatus,
+};
+use ipc_protocol::{
+    ChatGenerationCommand, ChatGenerationSettings, ChatMessage, ChatToolChoice, RequestId,
+    WorkerAutoregressiveModelConfiguration, WorkerDecodeAstroExpertCachePolicy, WorkerLogLevel,
+    WorkerModelConfiguration, WorkerStartupConfiguration,
+};
+use tokio::time::{Instant, sleep, timeout};
+
 const DEFAULT_TEST_MODEL_LOAD_TIMEOUT: Duration = Duration::from_secs(60);
+
+pub(crate) fn fixture_worker_executable_path(fixture_binary_name: &str) -> PathBuf {
+    PathBuf::from(
+        std::env::var(format!("CARGO_BIN_EXE_{fixture_binary_name}")).unwrap_or_else(|_| {
+            panic!("Cargo should provide the {fixture_binary_name} fixture path")
+        }),
+    )
+}
+
+pub(crate) async fn launch_ready_test_worker() -> WorkerHandle {
+    let worker_handle = launch_test_executor(fixture_worker_executable_path(
+        "astronomical-daemon-test-worker",
+    ))
+    .await
+    .expect("the worker should launch");
+    wait_for_worker_health(
+        &worker_handle,
+        WorkerHealthStatus::Ready,
+        Duration::from_secs(5),
+    )
+    .await;
+    worker_handle
+}
+
+pub(crate) async fn wait_for_worker_health(
+    worker_handle: &WorkerHandle,
+    expected_status: WorkerHealthStatus,
+    maximum_wait: Duration,
+) {
+    let health_deadline = Instant::now() + maximum_wait;
+    loop {
+        let observed_status = worker_handle.worker_health_snapshot().status;
+        if observed_status == expected_status {
+            return;
+        }
+        assert!(
+            Instant::now() < health_deadline,
+            "worker health remained {observed_status:?} while waiting for {expected_status:?}"
+        );
+        sleep(Duration::from_millis(15)).await;
+    }
+}
+
+pub(crate) async fn receive_chat_stream_event(
+    stream_receiver: &mut tokio::sync::mpsc::Receiver<ChatGenerationStreamEvent>,
+    timeout_duration: Duration,
+) -> ChatGenerationStreamEvent {
+    timeout(timeout_duration, stream_receiver.recv())
+        .await
+        .expect("the fixture should respond before the timeout")
+        .expect("the stream should contain another event")
+}
+
+pub(crate) fn minimal_chat_command(
+    model_id: &str,
+    request_id: u64,
+    max_output_tokens: u16,
+) -> ChatGenerationCommand {
+    ChatGenerationCommand {
+        request_id: RequestId::new(request_id),
+        model: model_id.to_owned(),
+        messages: vec![ChatMessage::User {
+            content: "hello".to_owned(),
+            images: Vec::new(),
+        }],
+        tools: Vec::new(),
+        tool_choice: ChatToolChoice::None,
+        settings: ChatGenerationSettings::with_max_output_tokens(max_output_tokens),
+        structured_generation: None,
+    }
+}
+
+pub(crate) fn autoregressive_runtime_model_policy(
+    model_id: &str,
+    model_directory: impl Into<PathBuf>,
+    maximum_output_tokens: u32,
+) -> RuntimeModelPolicy {
+    RuntimeModelPolicy {
+        model_directory: model_directory.into(),
+        generation_defaults: RuntimeModelGenerationDefaults {
+            maximum_output_tokens: u16::try_from(maximum_output_tokens).unwrap_or(u16::MAX),
+            configured_maximum_output_tokens: None,
+            temperature_thousandths: None,
+            top_p_thousandths: None,
+            repetition_penalty_thousandths: None,
+        },
+        configured_maximum_context_tokens: None,
+        default_maximum_context_tokens: 2_048,
+        configured_chunking_fields: Default::default(),
+        worker_model_configuration: WorkerModelConfiguration::Autoregressive(
+            WorkerAutoregressiveModelConfiguration {
+                model_id: model_id.to_owned(),
+                maximum_context_tokens: 2_048,
+                maximum_output_tokens,
+                chunking: crate::support::worker_chunking_with_prompt_chunk_tokens(256, 2_048),
+            },
+        ),
+    }
+}
+
+pub(crate) fn image_runtime_model_policy(
+    model_id: &str,
+    model_directory: impl Into<PathBuf>,
+    artifact_revision: &str,
+) -> RuntimeModelPolicy {
+    RuntimeModelPolicy {
+        model_directory: model_directory.into(),
+        generation_defaults: RuntimeModelGenerationDefaults {
+            maximum_output_tokens: 0,
+            configured_maximum_output_tokens: None,
+            temperature_thousandths: None,
+            top_p_thousandths: None,
+            repetition_penalty_thousandths: None,
+        },
+        configured_maximum_context_tokens: None,
+        default_maximum_context_tokens: 0,
+        configured_chunking_fields: Default::default(),
+        worker_model_configuration: WorkerModelConfiguration::ImageGeneration(
+            ipc_protocol::WorkerImageGenerationModelConfiguration {
+                model_id: model_id.to_owned(),
+                model_family: "flux2_klein".to_owned(),
+                artifact_revision: artifact_revision.to_owned(),
+            },
+        ),
+    }
+}
+
+pub(crate) fn default_worker_startup_configuration(
+    configuration_generation: &str,
+    working_directory: &Path,
+) -> WorkerStartupConfiguration {
+    WorkerStartupConfiguration {
+        neural_engine_program_directory: "neural-engine-programs".into(),
+        configuration_generation: configuration_generation.to_owned(),
+        global_astro_ssd_prompt_cache_root_directory: working_directory
+            .join("astro-ssd-prompt-cache"),
+        global_astro_ssd_prompt_cache_maximum_size_bytes: 50_000_000_000,
+        astro_ssd_prompt_cache_enabled: true,
+        configured_maximum_mlx_memory_bytes: None,
+        performance_attribution_enabled: false,
+        decode_astro_expert_cache_policy: WorkerDecodeAstroExpertCachePolicy::Baseline,
+        logging_directory: working_directory.to_path_buf(),
+        logging_level: WorkerLogLevel::Warn,
+        retained_log_file_count: 7,
+        metal_residency_refresh_enabled: false,
+    }
+}
 
 /// Creates a performance log backed by a temporary directory for test use.
 /// The temporary directory is kept (not cleaned up) so it outlives the worker.

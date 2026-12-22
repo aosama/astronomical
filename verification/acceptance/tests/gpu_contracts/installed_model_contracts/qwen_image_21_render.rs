@@ -99,8 +99,11 @@ async fn should_render_a_text_to_image_png_from_the_full_pipeline() {
                 .any(|&byte| byte != rendered.rgb_bytes[0]),
             "a rendered image must not be one uniform color"
         );
-        let neighbor_correlation =
-            horizontal_luma_correlation(&rendered.rgb_bytes, RENDER_WIDTH, RENDER_HEIGHT);
+        let neighbor_correlation = qwen_image_21::horizontal_luma_correlation(
+            &rendered.rgb_bytes,
+            RENDER_WIDTH,
+            RENDER_HEIGHT,
+        );
         assert!(
             neighbor_correlation >= MINIMUM_NEIGHBOR_CORRELATION,
             "a rendered image must be spatially coherent, not noise: neighbour luma correlation \
@@ -120,38 +123,4 @@ async fn should_render_a_text_to_image_png_from_the_full_pipeline() {
     })
     .await
     .expect("the render journey should finish within its 115 s budget");
-}
-
-/// Pearson correlation between neighbouring pixels' luma — the cheapest separator between a
-/// picture and noise. A real render scores well above 0.8 at these dimensions; uncorrelated noise
-/// scores near 0, so the floor sits far from both.
-fn horizontal_luma_correlation(rgb_bytes: &[u8], width: usize, height: usize) -> f64 {
-    let mut left_pixels = Vec::with_capacity(width * height);
-    let mut right_pixels = Vec::with_capacity(width * height);
-    for row_index in 0..height {
-        let row_start = row_index * width * 3;
-        for column_index in 0..width - 1 {
-            left_pixels.push(luma_of(&rgb_bytes[row_start + column_index * 3..]));
-            right_pixels.push(luma_of(&rgb_bytes[row_start + (column_index + 1) * 3..]));
-        }
-    }
-    let left_mean = left_pixels.iter().sum::<f64>() / left_pixels.len() as f64;
-    let right_mean = right_pixels.iter().sum::<f64>() / right_pixels.len() as f64;
-    let mut covariance = 0.0;
-    let mut left_variance = 0.0;
-    let mut right_variance = 0.0;
-    for (left, right) in left_pixels.iter().zip(right_pixels.iter()) {
-        let left_offset = left - left_mean;
-        let right_offset = right - right_mean;
-        covariance += left_offset * right_offset;
-        left_variance += left_offset * left_offset;
-        right_variance += right_offset * right_offset;
-    }
-    covariance / (left_variance * right_variance).sqrt()
-}
-
-fn luma_of(rgb_triple: &[u8]) -> f64 {
-    0.299 * f64::from(rgb_triple[0])
-        + 0.587 * f64::from(rgb_triple[1])
-        + 0.114 * f64::from(rgb_triple[2])
 }

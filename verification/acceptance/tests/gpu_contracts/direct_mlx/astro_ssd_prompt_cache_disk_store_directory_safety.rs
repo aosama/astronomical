@@ -1,14 +1,10 @@
 use std::fs;
 use std::os::unix::fs::symlink;
 
-use model_serving::{
-    AstroSsdPromptCacheDiskStore, AstroSsdPromptCacheDiskStoreConfig,
-    AstroSsdPromptCacheDiskStoreError,
-};
+use model_serving::AstroSsdPromptCacheDiskStoreError;
 
-use crate::common::qwen3_5_moe;
 use crate::direct_mlx::astro_ssd_prompt_cache_disk_store_support::{
-    astro_ssd_prompt_cache_block_key_for_seed, runtime_with_shared_limits,
+    astro_ssd_prompt_cache_block_key_for_seed, open_disk_store_at, runtime_with_shared_limits,
     synthetic_kv_block_tensors, synthetic_recurrent_snapshot_tensors,
 };
 
@@ -25,15 +21,12 @@ async fn should_recreate_deleted_active_model_directories_before_replacement_wri
             .path()
             .join("active-model")
             .join("revision");
-    let astro_ssd_prompt_cache = AstroSsdPromptCacheDiskStore::open(
-        AstroSsdPromptCacheDiskStoreConfig::new(
-            active_model_astro_ssd_prompt_cache_directory.clone(),
-            global_astro_ssd_prompt_cache_root_directory
-                .path()
-                .to_path_buf(),
-            LARGE_ASTRO_SSD_PROMPT_CACHE_LIMIT_BYTES,
-        ),
-        qwen3_5_moe::astro_ssd_prompt_cache_model_contract(),
+    let astro_ssd_prompt_cache = open_disk_store_at(
+        active_model_astro_ssd_prompt_cache_directory.clone(),
+        global_astro_ssd_prompt_cache_root_directory
+            .path()
+            .to_path_buf(),
+        LARGE_ASTRO_SSD_PROMPT_CACHE_LIMIT_BYTES,
     )
     .expect("the astro SSD prompt cache should open");
     let astro_ssd_prompt_cache_block_key = astro_ssd_prompt_cache_block_key_for_seed(0);
@@ -104,18 +97,15 @@ fn should_never_follow_a_global_astro_ssd_prompt_cache_symlink_outside_the_root(
     symlink(external_directory.path(), &root_owned_symlink_path)
         .expect("the test should create a root-owned symlink");
 
-    AstroSsdPromptCacheDiskStore::open(
-        AstroSsdPromptCacheDiskStoreConfig::new(
-            global_astro_ssd_prompt_cache_root_directory
-                .path()
-                .join("active-model")
-                .join("revision"),
-            global_astro_ssd_prompt_cache_root_directory
-                .path()
-                .to_path_buf(),
-            0,
-        ),
-        qwen3_5_moe::astro_ssd_prompt_cache_model_contract(),
+    open_disk_store_at(
+        global_astro_ssd_prompt_cache_root_directory
+            .path()
+            .join("active-model")
+            .join("revision"),
+        global_astro_ssd_prompt_cache_root_directory
+            .path()
+            .to_path_buf(),
+        0,
     )
     .expect("global quota enforcement should remove only the symlink itself");
 
@@ -143,18 +133,15 @@ fn should_never_follow_an_active_model_safetensors_symlink() {
     symlink(&external_file_path, &active_model_symlink_path)
         .expect("the test should create an active-model safetensors symlink");
 
-    AstroSsdPromptCacheDiskStore::open(
-        AstroSsdPromptCacheDiskStoreConfig::new(
-            global_astro_ssd_prompt_cache_root_directory
-                .path()
-                .join("active-model")
-                .join("revision"),
-            global_astro_ssd_prompt_cache_root_directory
-                .path()
-                .to_path_buf(),
-            0,
-        ),
-        qwen3_5_moe::astro_ssd_prompt_cache_model_contract(),
+    open_disk_store_at(
+        global_astro_ssd_prompt_cache_root_directory
+            .path()
+            .join("active-model")
+            .join("revision"),
+        global_astro_ssd_prompt_cache_root_directory
+            .path()
+            .to_path_buf(),
+        0,
     )
     .expect("startup should remove the symlink itself without following it");
 
@@ -181,15 +168,12 @@ fn should_reject_a_symlink_as_the_global_astro_ssd_prompt_cache_root() {
     )
     .expect("the test should symlink the configured global root");
 
-    let open_result = AstroSsdPromptCacheDiskStore::open(
-        AstroSsdPromptCacheDiskStoreConfig::new(
-            symlinked_global_astro_ssd_prompt_cache_root_directory
-                .join("active-model")
-                .join("revision"),
-            symlinked_global_astro_ssd_prompt_cache_root_directory,
-            0,
-        ),
-        qwen3_5_moe::astro_ssd_prompt_cache_model_contract(),
+    let open_result = open_disk_store_at(
+        symlinked_global_astro_ssd_prompt_cache_root_directory
+            .join("active-model")
+            .join("revision"),
+        symlinked_global_astro_ssd_prompt_cache_root_directory,
+        0,
     );
 
     assert!(matches!(
@@ -212,15 +196,12 @@ fn should_reject_a_symlinked_active_model_directory_component() {
     symlink(external_directory.path(), &symlinked_model_directory)
         .expect("the test should symlink one active-model path component");
 
-    let open_result = AstroSsdPromptCacheDiskStore::open(
-        AstroSsdPromptCacheDiskStoreConfig::new(
-            symlinked_model_directory.join("revision"),
-            global_astro_ssd_prompt_cache_root_directory
-                .path()
-                .to_path_buf(),
-            0,
-        ),
-        qwen3_5_moe::astro_ssd_prompt_cache_model_contract(),
+    let open_result = open_disk_store_at(
+        symlinked_model_directory.join("revision"),
+        global_astro_ssd_prompt_cache_root_directory
+            .path()
+            .to_path_buf(),
+        0,
     );
 
     assert!(matches!(
@@ -237,15 +218,12 @@ fn should_reject_an_active_model_directory_outside_the_global_root() {
     let unrelated_active_model_directory =
         tempfile::tempdir().expect("the test should create an unrelated active-model directory");
 
-    let open_result = AstroSsdPromptCacheDiskStore::open(
-        AstroSsdPromptCacheDiskStoreConfig::new(
-            unrelated_active_model_directory.path().to_path_buf(),
-            global_astro_ssd_prompt_cache_root_directory
-                .path()
-                .to_path_buf(),
-            0,
-        ),
-        qwen3_5_moe::astro_ssd_prompt_cache_model_contract(),
+    let open_result = open_disk_store_at(
+        unrelated_active_model_directory.path().to_path_buf(),
+        global_astro_ssd_prompt_cache_root_directory
+            .path()
+            .to_path_buf(),
+        0,
     );
 
     assert!(matches!(
@@ -267,15 +245,12 @@ fn should_reject_parent_directory_components_inside_the_active_model_path() {
             .join("..")
             .join("escaped-revision");
 
-    let open_result = AstroSsdPromptCacheDiskStore::open(
-        AstroSsdPromptCacheDiskStoreConfig::new(
-            active_model_astro_ssd_prompt_cache_directory,
-            global_astro_ssd_prompt_cache_root_directory
-                .path()
-                .to_path_buf(),
-            0,
-        ),
-        qwen3_5_moe::astro_ssd_prompt_cache_model_contract(),
+    let open_result = open_disk_store_at(
+        active_model_astro_ssd_prompt_cache_directory,
+        global_astro_ssd_prompt_cache_root_directory
+            .path()
+            .to_path_buf(),
+        0,
     );
 
     assert!(matches!(

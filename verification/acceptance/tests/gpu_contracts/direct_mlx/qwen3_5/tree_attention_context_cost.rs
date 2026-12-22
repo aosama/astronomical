@@ -11,12 +11,8 @@
 use std::time::Instant;
 
 use mlx_bridge::{MlxArray, MlxDtype};
-use runtime_integration::{MlxMemoryLimits, MlxRuntime};
+use runtime_integration::MlxRuntime;
 use serial_test::serial;
-
-use crate::common::{
-    DIRECT_MLX_TEST_ACTIVE_MEMORY_LIMIT_BYTES, DIRECT_MLX_TEST_MLX_BUFFER_CACHE_LIMIT_BYTES,
-};
 
 const QUERY_HEAD_COUNT: i32 = 16;
 const KEY_VALUE_HEAD_COUNT: i32 = 2;
@@ -116,12 +112,5 @@ fn normal(runtime: &MlxRuntime, shape: &[i32], seed: u64) -> MlxArray {
 }
 
 fn direct_mlx_runtime() -> MlxRuntime {
-    MlxRuntime::initialize(
-        MlxMemoryLimits::new(
-            DIRECT_MLX_TEST_ACTIVE_MEMORY_LIMIT_BYTES,
-            DIRECT_MLX_TEST_MLX_BUFFER_CACHE_LIMIT_BYTES,
-        )
-        .expect("the memory limits are valid"),
-    )
-    .expect("the direct MLX runtime initializes")
+    crate::common::initialize_direct_mlx_test_runtime_without_guard()
 }

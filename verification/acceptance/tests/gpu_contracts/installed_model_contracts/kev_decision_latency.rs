@@ -23,7 +23,9 @@ use decision_contract::OrderedJsonValue;
 use model_serving::{DecisionEngine, KevDecisionEngine, kev_question_row_layouts};
 use test_harness::test_run::TestRunContext;
 
-use super::decision_latency_requests::{questions_of_count, timed_request_milliseconds};
+use super::decision_latency_requests::{
+    measure_question_count_latencies, questions_of_count, timed_request_milliseconds,
+};
 use super::decision_memory_peak::{peak_memory_bytes_after_request, peak_memory_report};
 
 /// Kev-9B in bfloat16 is about 18 GB; a 65,536-token prefill needs room beside it.
@@ -37,7 +39,6 @@ const QUESTION_COUNTS: [usize; 3] = [1, 5, 10];
 const TIMED_REQUESTS_PER_QUESTION_COUNT: usize = 1;
 /// Kev's serving limit on a state, its state token included.
 const KEV_MAXIMUM_STATE_TOKENS: usize = 65_536;
-const PROGRESS_INTERVAL_SECONDS: f64 = 5.0;
 const ROMEO_AND_JULIET_WORDS: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/tests/fixtures/model_metrics_100000_romeo_and_juliet_words.txt"
@@ -104,37 +105,24 @@ async fn should_measure_kev_decision_latency_at_the_state_limit() {
         load_started_at.elapsed().as_millis(),
         peak_memory_report(peak_memory_bytes_after_request(&mut decision_engine)),
     );
-    let request_total = QUESTION_COUNTS.len() * TIMED_REQUESTS_PER_QUESTION_COUNT;
-    let measurement_started_at = Instant::now();
-    let mut last_report_seconds = 0.0;
-    let mut requests_done = 0;
-    for question_count in QUESTION_COUNTS {
-        let mut request_milliseconds = Vec::with_capacity(TIMED_REQUESTS_PER_QUESTION_COUNT);
-        let mut input_token_count = 0;
-        for _timed_request in 0..TIMED_REQUESTS_PER_QUESTION_COUNT {
-            let (milliseconds, input_tokens) =
-                timed_request_milliseconds(&mut decision_engine, &state, question_count);
-            request_milliseconds.push(milliseconds);
-            input_token_count = input_tokens;
-            requests_done += 1;
-            let elapsed_seconds = measurement_started_at.elapsed().as_secs_f64();
-            if elapsed_seconds - last_report_seconds >= PROGRESS_INTERVAL_SECONDS {
-                last_report_seconds = elapsed_seconds;
-                eprintln!(
-                    "[kev-latency] progress requests={requests_done}/{request_total} percent={:.0} eta_seconds={:.0}",
-                    100.0 * requests_done as f64 / request_total as f64,
-                    elapsed_seconds / requests_done as f64 * (request_total - requests_done) as f64
-                );
-            }
-        }
-        request_milliseconds.sort_by(f64::total_cmp);
-        let median_milliseconds = request_milliseconds[TIMED_REQUESTS_PER_QUESTION_COUNT / 2];
-        eprintln!(
-            "[kev-latency] questions={question_count} input_tokens={input_token_count} median_milliseconds={median_milliseconds:.1} fastest_milliseconds={:.1} slowest_milliseconds={:.1} state_prefill_tokens_per_second={:.0} {}",
-            request_milliseconds[0],
-            request_milliseconds[TIMED_REQUESTS_PER_QUESTION_COUNT - 1],
-            state_token_count as f64 / (median_milliseconds / 1_000.0),
-            peak_memory_report(peak_memory_bytes_after_request(&mut decision_engine)),
-        );
-    }
+    measure_question_count_latencies(
+        &mut decision_engine,
+        &state,
+        &QUESTION_COUNTS,
+        TIMED_REQUESTS_PER_QUESTION_COUNT,
+        "kev-latency",
+        None,
+        |decision_engine, summary| {
+            eprintln!(
+                "[kev-latency] questions={} input_tokens={} median_milliseconds={:.1} fastest_milliseconds={:.1} slowest_milliseconds={:.1} state_prefill_tokens_per_second={:.0} {}",
+                summary.question_count,
+                summary.input_token_count,
+                summary.median_milliseconds,
+                summary.fastest_milliseconds,
+                summary.slowest_milliseconds,
+                state_token_count as f64 / (summary.median_milliseconds / 1_000.0),
+                peak_memory_report(peak_memory_bytes_after_request(decision_engine)),
+            );
+        },
+    );
 }

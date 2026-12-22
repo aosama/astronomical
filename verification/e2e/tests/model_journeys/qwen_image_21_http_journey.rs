@@ -26,20 +26,20 @@
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use base64::Engine;
 use serial_test::serial;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::process::{Child, Command};
 use tokio::time::timeout;
 
+use crate::common::daemon::{
+    spawn_model_journey_daemon, terminate_daemon_cleanly, write_model_journey_instance_config,
+};
 use crate::common::fidelity::ModelFidelity;
 
 const JOURNEY_TIMEOUT: Duration = Duration::from_secs(115);
-const DAEMON_STARTUP_PREFIX: &str = "astronomicald listening on http://";
 /// A prompt from the repo's mandated Romeo and Juliet source text.
 const JOURNEY_PROMPT: &str =
     "It is the east, and Juliet is the sun. Golden dawn light over a balcony garden.";
@@ -59,13 +59,19 @@ async fn should_serve_one_qwen_image_over_http_end_to_end() {
         let fidelity = ModelFidelity::current();
         let state_directory = tempfile::tempdir().expect("state directory should be created");
         let isolated_home = tempfile::tempdir().expect("isolated home should be created");
-        write_instance_config(
+        write_model_journey_instance_config(
             state_directory.path(),
             &journey_model_root(fidelity).to_string_lossy(),
         );
 
-        let (mut daemon_process, daemon_address) =
-            spawn_daemon(state_directory.path(), isolated_home.path(), fidelity).await;
+        let (mut daemon_process, daemon_address, _daemon_diagnostics) = spawn_model_journey_daemon(
+            state_directory.path(),
+            isolated_home.path(),
+            fidelity,
+            EXPECTED_MODEL_ID,
+            Some(EXPECTED_MODEL_ID),
+        )
+        .await;
 
         wait_for_model_advertisement(daemon_address).await;
 
@@ -110,15 +116,7 @@ async fn should_serve_one_qwen_image_over_http_end_to_end() {
                 .unwrap_or_else(|error| panic!("the journey output should write: {error}"));
         }
 
-        terminate_daemon(&daemon_process);
-        let daemon_exit = daemon_process
-            .wait()
-            .await
-            .expect("the daemon should be reaped after termination");
-        assert!(
-            daemon_exit.success(),
-            "the daemon should shut down cleanly, exited with {daemon_exit}"
-        );
+        terminate_daemon_cleanly(&mut daemon_process).await;
     })
     .await
     .expect("the live HTTP journey should finish within its 115 s budget");
@@ -155,102 +153,6 @@ fn qwen_image_model_root() -> PathBuf {
         model_root.display()
     );
     model_root
-}
-
-/// The real daemon resolves configuration from the state directory it is given.
-fn write_instance_config(state_directory: &Path, model_root: &str) {
-    // The fixture model is tiny, so a small explicit ceiling keeps the
-    // parallel lane's workers small enough that sibling daemon lifecycle
-    // assertions keep their exit budgets.
-    let configuration_document = format!(
-        r#"{{"$schema":"./astronomical-config.schema.json","schema_version":1,"runtime":{{"model_directories":["{model_root}"],"maximum_mlx_memory_gb":2}},"chunking":{{"prompt_processing_chunk_size_tokens":2048}}}}"#
-    );
-    std::fs::write(state_directory.join("config.json"), configuration_document)
-        .expect("instance config should be written");
-}
-
-/// Spawns the daemon for the journey's fidelity: the real `astronomicald`
-/// (which discovers and spawns its own real worker) or the fixture
-/// `astronomical-daemon-test-daemon` pointed at the scripted worker with one
-/// injected discovered image model. The fixture pair answers the same HTTP
-/// surface with the same startup line.
-async fn spawn_daemon(
-    state_directory: &Path,
-    isolated_home: &Path,
-    fidelity: ModelFidelity,
-) -> (Child, SocketAddr) {
-    let daemon_executable_path = match fidelity {
-        ModelFidelity::Real => {
-            let daemon_executable_path = test_harness::workspace_binary("astronomicald")
-                .to_string_lossy()
-                .into_owned();
-            assert_real_worker_binary_exists(&daemon_executable_path);
-            daemon_executable_path
-        }
-        ModelFidelity::Scripted => {
-            test_harness::workspace_binary("astronomical-daemon-test-daemon")
-                .to_string_lossy()
-                .into_owned()
-        }
-    };
-    let mut daemon_spawn_command = Command::new(daemon_executable_path);
-    daemon_spawn_command
-        .args(["--instance", "development", "--state-directory"])
-        .arg(state_directory)
-        .env("HOME", isolated_home)
-        .env_remove("ASTRONOMICAL_TEST_WORKER_EXECUTABLE_PATH")
-        .env_remove("ASTRONOMICAL_TEST_WORKER_READY_MODEL_ID")
-        .env_remove("ASTRONOMICAL_TEST_DAEMON_DISCOVERED_IMAGE_MODEL_ID")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    if fidelity == ModelFidelity::Scripted {
-        daemon_spawn_command
-            .env(
-                "ASTRONOMICAL_TEST_WORKER_EXECUTABLE_PATH",
-                test_harness::workspace_binary("astronomical-daemon-test-worker"),
-            )
-            .env("ASTRONOMICAL_TEST_WORKER_READY_MODEL_ID", EXPECTED_MODEL_ID)
-            .env(
-                "ASTRONOMICAL_TEST_DAEMON_DISCOVERED_IMAGE_MODEL_ID",
-                EXPECTED_MODEL_ID,
-            );
-    }
-    let mut daemon_process = daemon_spawn_command
-        .spawn()
-        .expect("the daemon process should start");
-    let daemon_stdout = daemon_process
-        .stdout
-        .take()
-        .expect("daemon stdout should be captured");
-    let mut stdout_lines = BufReader::new(daemon_stdout).lines();
-    let startup_line = timeout(Duration::from_secs(20), stdout_lines.next_line())
-        .await
-        .expect("the daemon should report its endpoint")
-        .expect("daemon startup output should be readable")
-        .expect("daemon startup output should not end");
-    let daemon_address = startup_line
-        .strip_prefix(DAEMON_STARTUP_PREFIX)
-        .expect("the daemon should report the expected startup prefix")
-        .parse()
-        .expect("the daemon address should parse");
-    (daemon_process, daemon_address)
-}
-
-/// The real daemon spawns its sibling `astronomical-inference-worker`; that binary must be
-/// built before the journey runs, which the panic message spells out.
-fn assert_real_worker_binary_exists(daemon_executable_path: &str) {
-    let daemon_directory = Path::new(daemon_executable_path)
-        .parent()
-        .expect("the daemon executable should have a parent directory");
-    let worker_executable_path = daemon_directory.join("astronomical-inference-worker");
-    assert!(
-        worker_executable_path.is_file(),
-        "the real worker binary must exist next to the daemon: build it first with \
-         `cargo build -p astronomical-inference-worker` (expected {})",
-        worker_executable_path.display()
-    );
 }
 
 async fn wait_for_model_advertisement(daemon_address: SocketAddr) {
@@ -388,15 +290,6 @@ fn parse_served_image(http_response: &str) -> ServedImage {
 
 fn bounded_response(response: &str) -> String {
     response.chars().take(2_048).collect()
-}
-
-fn terminate_daemon(daemon_process: &Child) {
-    let process_id = daemon_process.id().expect("the daemon should still run");
-    let terminate_status = std::process::Command::new("kill")
-        .args(["-TERM", &process_id.to_string()])
-        .status()
-        .expect("the test should send SIGTERM");
-    assert!(terminate_status.success());
 }
 
 /// Pearson correlation between neighbouring pixels' luma — the cheapest separator between a

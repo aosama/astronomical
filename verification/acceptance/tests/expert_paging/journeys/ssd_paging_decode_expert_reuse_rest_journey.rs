@@ -30,15 +30,15 @@ use super::ssd_paging_decode_expert_reuse_rest_journey::support::{
 
 mod support;
 
-use serde_json::{Value, json};
+use serde_json::Value;
 use serial_test::serial;
 use tokio::time::{Duration, Instant, sleep, timeout};
 
 use super::thinking_budget_completion_stream::{
-    CompletedStream, consume_completed_stream, thinking_budget_completion_request,
-    write_worker_configuration,
+    CompletedStream, consume_completed_stream, is_finalized_idle_status,
+    start_streaming_chat_completion, thinking_budget_completion_request,
+    write_ssd_paging_acceptance_config,
 };
-use crate::support::openai_client::{ChatCompletionStream, LocalOpenAiClient};
 use crate::support::serving_rest::{
     SSD_JOURNEY_TIMEOUT, get_json_endpoint, launch_real_model_rest_server,
     stop_real_model_rest_server,
@@ -76,7 +76,17 @@ async fn run_ssd_paging_decode_expert_reuse_journey() {
     let model_directory = crate::support::configured_installed_model_directory_by_id(model_id());
     let isolated_worker_home =
         tempfile::tempdir().expect("the memory-management worker home should be created");
-    write_acceptance_config(isolated_worker_home.path(), &model_directory);
+    // This cell streams experts; submit each completed decoder layer so
+    // operation-local pages can detach instead of staying live in a multi-layer
+    // lazy tape until the terminal eval.
+    write_ssd_paging_acceptance_config(
+        isolated_worker_home.path(),
+        &model_directory,
+        23,
+        MAXIMUM_OUTPUT_TOKEN_COUNT,
+        "memory-management",
+        true,
+    );
     let user_message = build_decode_reuse_prompt(&model_directory);
     let real_model_rest_server = launch_real_model_rest_server(
         model_id(),
@@ -149,17 +159,14 @@ async fn stream_reply_while_observing_status(
     server_address: std::net::SocketAddr,
     user_message: &str,
 ) -> (CompletedStream, ProgressiveExpertMemoryEvidence) {
-    let openai_client = LocalOpenAiClient::new(server_address, "local-acceptance-client");
     let completion_request = thinking_budget_completion_request(
         model_id(),
         user_message,
         MAXIMUM_OUTPUT_TOKEN_COUNT,
         THINKING_BUDGET_TOKEN_COUNT,
     );
-    let streamed_completion: ChatCompletionStream = openai_client
-        .create_streaming_chat_completion(&completion_request)
-        .await
-        .expect("the public REST summary request should start");
+    let streamed_completion =
+        start_streaming_chat_completion(server_address, &completion_request).await;
     tokio::join!(
         consume_completed_stream(streamed_completion),
         observe_ssd_paging_decode_expert_reuse(server_address),
@@ -394,11 +401,7 @@ async fn observe_ssd_paging_decode_expert_reuse(
         if observed_prompt_processing && status_document["activity"] == "generating" {
             record_expert_payload_increase(&status_document, &mut generation_expert_payload_bytes);
         }
-        let snapshot_source = status_document["mlx_memory_snapshot"]["source"].as_str();
-        if observed_prompt_processing
-            && status_document["activity"] == "idle"
-            && matches!(snapshot_source, Some("finalized" | "idle_poll"))
-        {
+        if observed_prompt_processing && is_finalized_idle_status(&status_document) {
             return ProgressiveExpertMemoryEvidence {
                 retained_expert_payload_bytes,
                 generation_expert_payload_bytes,
@@ -408,32 +411,4 @@ async fn observe_ssd_paging_decode_expert_reuse(
         assert!(Instant::now() < deadline);
         sleep(Duration::from_millis(100)).await;
     }
-}
-
-fn write_acceptance_config(isolated_worker_home: &Path, model_directory: &Path) {
-    let configuration_document = json!({
-        "model_directories": [model_directory],
-        "maximum_mlx_memory_gb": 23,
-        "max_output_tokens": MAXIMUM_OUTPUT_TOKEN_COUNT,
-        "persistent_prompt_cache_enabled": false,
-        "performance_attribution_enabled": true,
-        "logging": {
-            "level": "debug",
-            "retained_files": 2,
-        },
-        // This cell streams experts. Submit each completed decoder layer so
-        // operation-local pages can detach instead of remaining live in a
-        // multi-layer lazy tape until the terminal eval.
-        "chunking": {
-            "prompt_processing_chunk_size_tokens": 2_048,
-            "fixed_ssd_streaming_prompt_processing_chunk_size_tokens": 2_048,
-            "prefill_graph_submission_layer_interval": 0,
-            "experimental_ssd_paging_generation_graph_submission_layer_interval": 1,
-        },
-    });
-    write_worker_configuration(
-        isolated_worker_home,
-        "memory-management",
-        &configuration_document,
-    );
 }

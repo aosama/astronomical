@@ -22,14 +22,17 @@
 
 use std::{fs, path::Path};
 
-use futures_util::StreamExt;
 use serde_json::{Value, json};
 use serial_test::serial;
 use test_harness::{sparse_decode_full_fit, test_run::TestRunContext};
 use tokio::time::{Duration, timeout};
 
 use crate::support::{
-    openai_client::{ChatCompletionStream, LocalOpenAiClient},
+    attribution_log::{
+        consume_completed_chat_stream, prefill_streamed_bytes, read_generation_attribution_reports,
+        write_isolated_worker_config,
+    },
+    openai_client::LocalOpenAiClient,
     serving_rest::{launch_real_model_rest_server, stop_real_model_rest_server},
 };
 
@@ -183,19 +186,7 @@ async fn send_request(client: &LocalOpenAiClient, model_id: &str, prompt: &str) 
         .create_streaming_chat_completion(&request)
         .await
         .expect("the request should start");
-    consume_completion(stream).await;
-}
-
-async fn consume_completion(mut stream: ChatCompletionStream) {
-    let mut finished = false;
-    while let Some(fragment) = stream.next().await {
-        let fragment = fragment.expect("the completion stream must not fail");
-        assert!(fragment["error"].is_null(), "generation failed: {fragment}");
-        for choice in fragment["choices"].as_array().into_iter().flatten() {
-            finished |= matches!(choice["finish_reason"].as_str(), Some("stop" | "length"));
-        }
-    }
-    assert!(finished, "the completion stream must carry a finish reason");
+    consume_completed_chat_stream(stream).await;
 }
 
 fn report_and_check(worker_home: &Path, ceiling_gibibytes: u64, chunk_tokens: u32) {
@@ -227,45 +218,20 @@ fn report_and_check(worker_home: &Path, ceiling_gibibytes: u64, chunk_tokens: u3
 
 /// The second successful generation: the steady-state request.
 fn steady_state_generation_report(worker_home: &Path) -> Value {
-    let attribution_path = worker_home
-        .join(".astronomical-dev")
-        .join("logs")
-        .join("performance-attribution.jsonl");
-    let attribution_text = fs::read_to_string(&attribution_path).unwrap_or_default();
-    let mut successful_report_count = 0_usize;
-    for attribution_line in attribution_text.lines() {
-        if let Ok(report) = serde_json::from_str::<Value>(attribution_line)
-            && report["report_kind"] == "generation"
-            && report["outcome"] == "success"
-        {
-            successful_report_count += 1;
-            if successful_report_count == 2 {
-                return report;
-            }
-        }
-    }
-    panic!(
-        "no steady-state generation report in {}",
-        attribution_path.display()
-    );
+    read_generation_attribution_reports(worker_home)
+        .into_iter()
+        .filter(|report| report["outcome"] == "success")
+        .nth(1)
+        .unwrap_or_else(|| {
+            panic!(
+                "no steady-state generation report in {}",
+                worker_home.display()
+            )
+        })
 }
 
 fn counter(report: &Value, counter_name: &str) -> u64 {
     sparse_decode_full_fit::attribution_counter(report, counter_name).unwrap_or(0)
-}
-
-fn prefill_streamed_bytes(report: &Value) -> u64 {
-    let mut streamed_bytes = 0_u64;
-    for source_summary in report["expert_streaming_source_summaries"]
-        .as_array()
-        .into_iter()
-        .flatten()
-    {
-        if source_summary["phase"] == "prefill" {
-            streamed_bytes += source_summary["payload_byte_count"].as_u64().unwrap_or(0);
-        }
-    }
-    streamed_bytes
 }
 
 fn write_configuration(
@@ -283,12 +249,5 @@ fn write_configuration(
         json!(RESIDENT_CHUNK_TOKENS);
     configuration_document["chunking"]["fixed_ssd_streaming_prompt_processing_chunk_size_tokens"] =
         json!(chunk_tokens);
-    let state_directory = worker_home.join(".astronomical-dev");
-    fs::create_dir_all(&state_directory).expect("the state directory should exist");
-    fs::write(
-        state_directory.join("config.json"),
-        serde_json::to_vec_pretty(&configuration_document)
-            .expect("the configuration should serialize"),
-    )
-    .expect("the configuration should be written");
+    write_isolated_worker_config(worker_home, &configuration_document);
 }

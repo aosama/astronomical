@@ -3,13 +3,12 @@ use std::time::Duration;
 use astronomical_daemon::{
     ChatGenerationExecutor, ChatGenerationStreamEvent, WorkerControlError, WorkerHealthStatus,
 };
-use ipc_protocol::{
-    ChatGenerationCommand, ChatGenerationSettings, ChatMessage, ChatToolChoice, RequestId,
-};
+use ipc_protocol::ChatGenerationCommand;
 use tokio::time::{Instant, sleep, timeout};
 
 use crate::support::daemon::{
-    launch_test_executor, launch_test_executor_with_cancellation_acknowledgement_timeout,
+    launch_ready_test_worker, launch_test_executor_with_cancellation_acknowledgement_timeout,
+    minimal_chat_command, receive_chat_stream_event, wait_for_worker_health,
 };
 
 #[tokio::test]
@@ -48,12 +47,7 @@ async fn should_replace_a_worker_that_does_not_acknowledge_cancellation() {
 
 #[tokio::test]
 async fn should_keep_worker_ready_when_prefill_cancellation_acknowledgement_is_delayed() {
-    let worker_executable_path = std::env::var("CARGO_BIN_EXE_astronomical-daemon-test-worker")
-        .expect("Cargo should provide the test worker path");
-    let worker_executor = launch_test_executor(worker_executable_path)
-        .await
-        .expect("the worker should launch");
-    wait_for_health(&worker_executor, WorkerHealthStatus::Ready).await;
+    let worker_executor = launch_ready_test_worker().await;
     let stream_receiver = worker_executor
         .start_chat_generation(command_for_model(
             "astronomical/delayed-cancellation-acknowledgement-fixture",
@@ -86,12 +80,7 @@ async fn should_keep_worker_ready_when_prefill_cancellation_acknowledgement_is_d
 
 #[tokio::test]
 async fn should_replace_a_worker_after_an_unexpected_cancellation_event() {
-    let worker_executable_path = std::env::var("CARGO_BIN_EXE_astronomical-daemon-test-worker")
-        .expect("Cargo should provide the test worker path");
-    let worker_executor = launch_test_executor(worker_executable_path)
-        .await
-        .expect("the worker should launch");
-    wait_for_health(&worker_executor, WorkerHealthStatus::Ready).await;
+    let worker_executor = launch_ready_test_worker().await;
     let stream_receiver = worker_executor
         .start_chat_generation(command_for_model(
             "astronomical/unexpected-cancellation-event-fixture",
@@ -126,12 +115,7 @@ async fn should_replace_a_worker_after_an_unexpected_cancellation_event() {
 
 #[tokio::test]
 async fn should_keep_worker_ready_when_cancellation_publishes_astro_ssd_prompt_cache_stats() {
-    let worker_executable_path = std::env::var("CARGO_BIN_EXE_astronomical-daemon-test-worker")
-        .expect("Cargo should provide the test worker path");
-    let worker_executor = launch_test_executor(worker_executable_path)
-        .await
-        .expect("the worker should launch");
-    wait_for_health(&worker_executor, WorkerHealthStatus::Ready).await;
+    let worker_executor = launch_ready_test_worker().await;
     let stream_receiver = worker_executor
         .start_chat_generation(command_for_model(
             "astronomical/astro-ssd-prompt-cache-stats-during-cancellation-fixture",
@@ -172,12 +156,7 @@ async fn should_keep_worker_ready_when_cancellation_publishes_astro_ssd_prompt_c
 
 #[tokio::test]
 async fn should_keep_worker_ready_when_cancellation_publishes_expert_streaming_stats() {
-    let worker_executable_path = std::env::var("CARGO_BIN_EXE_astronomical-daemon-test-worker")
-        .expect("Cargo should provide the test worker path");
-    let worker_executor = launch_test_executor(worker_executable_path)
-        .await
-        .expect("the worker should launch");
-    wait_for_health(&worker_executor, WorkerHealthStatus::Ready).await;
+    let worker_executor = launch_ready_test_worker().await;
     let stream_receiver = worker_executor
         .start_chat_generation(command_for_model(
             "astronomical/expert-streaming-stats-during-cancellation-fixture",
@@ -220,12 +199,7 @@ fn assert_expert_streaming_stats_recorded(worker_executor: &astronomical_daemon:
 
 #[tokio::test]
 async fn should_keep_worker_ready_when_cancellation_publishes_mlx_memory() {
-    let worker_executable_path = std::env::var("CARGO_BIN_EXE_astronomical-daemon-test-worker")
-        .expect("Cargo should provide the test worker path");
-    let worker_executor = launch_test_executor(worker_executable_path)
-        .await
-        .expect("the worker should launch");
-    wait_for_health(&worker_executor, WorkerHealthStatus::Ready).await;
+    let worker_executor = launch_ready_test_worker().await;
     let stream_receiver = worker_executor
         .start_chat_generation(command_for_model(
             "astronomical/mlx-memory-during-cancellation-fixture",
@@ -251,12 +225,7 @@ async fn should_keep_worker_ready_when_cancellation_publishes_mlx_memory() {
 
 #[tokio::test]
 async fn should_keep_worker_ready_when_cancellation_clears_mlx_memory() {
-    let worker_executable_path = std::env::var("CARGO_BIN_EXE_astronomical-daemon-test-worker")
-        .expect("Cargo should provide the test worker path");
-    let worker_executor = launch_test_executor(worker_executable_path)
-        .await
-        .expect("the worker should launch");
-    wait_for_health(&worker_executor, WorkerHealthStatus::Ready).await;
+    let worker_executor = launch_ready_test_worker().await;
     let stream_receiver = worker_executor
         .start_chat_generation(command_for_model(
             "astronomical/mlx-memory-clear-during-cancellation-fixture",
@@ -282,27 +251,13 @@ async fn should_keep_worker_ready_when_cancellation_clears_mlx_memory() {
 }
 
 fn command_for_model(model_id: &str) -> ChatGenerationCommand {
-    ChatGenerationCommand {
-        request_id: RequestId::new(1),
-        model: model_id.to_owned(),
-        messages: vec![ChatMessage::User {
-            content: "hello".to_owned(),
-            images: Vec::new(),
-        }],
-        tools: Vec::new(),
-        tool_choice: ChatToolChoice::None,
-        settings: ChatGenerationSettings::with_max_output_tokens(16),
-        structured_generation: None,
-    }
+    minimal_chat_command(model_id, 1, 16)
 }
 
 async fn receive_event(
     stream_receiver: &mut tokio::sync::mpsc::Receiver<ChatGenerationStreamEvent>,
 ) -> ChatGenerationStreamEvent {
-    timeout(Duration::from_secs(1), stream_receiver.recv())
-        .await
-        .expect("the fixture should respond before the timeout")
-        .expect("the stream should contain another event")
+    receive_chat_stream_event(stream_receiver, Duration::from_secs(1)).await
 }
 
 async fn assert_worker_accepts_followup_request(
@@ -343,16 +298,5 @@ async fn wait_for_health(
     worker_executor: &astronomical_daemon::WorkerHandle,
     expected_status: WorkerHealthStatus,
 ) {
-    let health_deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let observed_status = worker_executor.worker_health_snapshot().status;
-        if observed_status == expected_status {
-            return;
-        }
-        assert!(
-            Instant::now() < health_deadline,
-            "worker health remained {observed_status:?}"
-        );
-        sleep(Duration::from_millis(20)).await;
-    }
+    wait_for_worker_health(worker_executor, expected_status, Duration::from_secs(5)).await;
 }

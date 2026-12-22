@@ -98,34 +98,12 @@ async fn should_not_send_when_the_active_request_is_not_an_image_request() {
     // no-op rather than a protocol violation.
     let (stream_event_sender, mut stream_event_receiver) =
         mpsc::channel::<crate::ChatGenerationStreamEvent>(1);
-    let active_generation_permit = Arc::new(Semaphore::new(1))
-        .try_acquire_owned()
-        .expect("the test semaphore permit should be acquirable");
     let active_chat_request = Some(ActiveWorkerRequest::Chat(
-        crate::worker::loop_types::ActiveGeneration {
-            _active_generation_permit: active_generation_permit,
-            generated_token_count: 0,
-            generation_started_at: None,
-            generation_preparation_started_at: None,
-            generation_preparation_elapsed_millis: None,
-            first_decode_forward_elapsed_millis: None,
-            time_to_first_output_millis: None,
-            final_resident_expert_count: None,
-            final_resident_expert_payload_bytes: None,
-            latest_generation_progress_token_count: 0,
-            max_output_tokens: 200,
-            next_sequence_number: 0,
-            next_tool_call_index: 0,
-            completed_tool_calls: Vec::new(),
-            request_started_at: tokio::time::Instant::now(),
-            prefill_work: Default::default(),
-            maximum_mlx_peak_memory_bytes: None,
-            last_mlx_active_memory_bytes: None,
-            request_id: RequestId::new(2),
+        crate::worker::loop_types_tests::test_active_generation(
+            RequestId::new(2),
             stream_event_sender,
-            chat_work: crate::worker::loop_types::ChatWork::Generate,
-            drafting_statistics: None,
-        },
+            200,
+        ),
     ));
 
     send_image_deadline_exceeded(&active_chat_request);

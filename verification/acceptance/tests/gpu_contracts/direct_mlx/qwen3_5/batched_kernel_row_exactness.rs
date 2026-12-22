@@ -11,12 +11,8 @@
 //! asserts nothing.
 
 use mlx_bridge::{MlxArray, MlxDtype};
-use runtime_integration::{MlxMemoryLimits, MlxRuntime};
+use runtime_integration::MlxRuntime;
 use serial_test::serial;
-
-use crate::common::{
-    DIRECT_MLX_TEST_ACTIVE_MEMORY_LIMIT_BYTES, DIRECT_MLX_TEST_MLX_BUFFER_CACHE_LIMIT_BYTES,
-};
 
 const WINDOW_ROW_COUNTS: [i32; 4] = [2, 4, 8, 16];
 const QUANTIZATION_GROUP_SIZE: i32 = 64;
@@ -182,12 +178,5 @@ fn largest_absolute_difference(reference: &[f32], candidate: &[f32]) -> f32 {
 }
 
 fn direct_mlx_runtime() -> MlxRuntime {
-    MlxRuntime::initialize(
-        MlxMemoryLimits::new(
-            DIRECT_MLX_TEST_ACTIVE_MEMORY_LIMIT_BYTES,
-            DIRECT_MLX_TEST_MLX_BUFFER_CACHE_LIMIT_BYTES,
-        )
-        .expect("the memory limits are valid"),
-    )
-    .expect("the direct MLX runtime initializes")
+    crate::common::initialize_direct_mlx_test_runtime_without_guard()
 }

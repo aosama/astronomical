@@ -1,4 +1,6 @@
 #[cfg(feature = "direct-mlx")]
+mod checkpoint_parity_support;
+#[cfg(feature = "direct-mlx")]
 mod clef_decision_latency;
 #[cfg(feature = "direct-mlx")]
 mod clef_reference_decisions;

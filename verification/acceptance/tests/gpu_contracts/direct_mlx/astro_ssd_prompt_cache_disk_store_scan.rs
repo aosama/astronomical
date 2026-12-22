@@ -12,12 +12,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
-use model_serving::{
-    AstroSsdPromptCacheDiskStore, AstroSsdPromptCacheDiskStoreConfig,
-    AstroSsdPromptCacheDiskStoreError,
-};
+use model_serving::AstroSsdPromptCacheDiskStoreError;
 
-use crate::common::qwen3_5_moe;
+use crate::direct_mlx::astro_ssd_prompt_cache_disk_store_support::write_block_manifest_json;
 
 const ONE_BYTE_QUOTA: u64 = 1;
 const FIRST_CROSS_MODEL_FILE_BYTE_COUNT: usize = 1_024;
@@ -63,20 +60,14 @@ fn write_cross_model_block_directory(
         .join(block_hash_hex);
     fs::create_dir_all(&cross_model_block_directory)
         .expect("the test should create a cross-model block directory");
-    let manifest_json = serde_json::json!({
-        "format_version": "14",
-        "block_hash": block_hash_hex,
-        "block_index": 0,
-        "parent_block_hash": parent_block_hash_hex,
-        "storage_contract_fingerprint": "cross-model-contract-fingerprint",
-        "has_sequence_state": true,
-        "has_boundary_state": true,
-    });
-    fs::write(
-        cross_model_block_directory.join("manifest.json"),
-        manifest_json.to_string(),
-    )
-    .expect("the test should write a cross-model block manifest");
+    write_block_manifest_json(
+        &cross_model_block_directory,
+        "14",
+        block_hash_hex,
+        0,
+        parent_block_hash_hex,
+        "cross-model-contract-fingerprint",
+    );
     fs::write(
         cross_model_block_directory.join("sequence.safetensors"),
         vec![1_u8; state_file_byte_count],
@@ -157,17 +148,15 @@ fn should_enforce_one_global_astro_ssd_prompt_cache_quota_across_model_directori
             .join("third-active-model")
             .join("revision");
 
-    let astro_ssd_prompt_cache = AstroSsdPromptCacheDiskStore::open(
-        AstroSsdPromptCacheDiskStoreConfig::new(
+    let astro_ssd_prompt_cache =
+        crate::direct_mlx::astro_ssd_prompt_cache_disk_store_support::open_disk_store_at(
             active_model_astro_ssd_prompt_cache_directory,
             global_astro_ssd_prompt_cache_root_directory
                 .path()
                 .to_path_buf(),
             global_astro_ssd_prompt_cache_maximum_size_bytes,
-        ),
-        qwen3_5_moe::astro_ssd_prompt_cache_model_contract(),
-    )
-    .expect("the active model astro SSD prompt cache should enforce the global root quota");
+        )
+        .expect("the active model astro SSD prompt cache should enforce the global root quota");
 
     let actual_global_astro_ssd_prompt_cache_size_bytes =
         recursive_non_directory_byte_count(global_astro_ssd_prompt_cache_root_directory.path());
@@ -215,18 +204,15 @@ fn should_evict_the_oldest_written_cross_model_file_first() {
     let global_astro_ssd_prompt_cache_maximum_size_bytes =
         u64::try_from(SECOND_CROSS_MODEL_FILE_BYTE_COUNT)
             .expect("the test byte count should fit u64");
-    AstroSsdPromptCacheDiskStore::open(
-        AstroSsdPromptCacheDiskStoreConfig::new(
-            global_astro_ssd_prompt_cache_root_directory
-                .path()
-                .join("third-active-model")
-                .join("revision"),
-            global_astro_ssd_prompt_cache_root_directory
-                .path()
-                .to_path_buf(),
-            global_astro_ssd_prompt_cache_maximum_size_bytes,
-        ),
-        qwen3_5_moe::astro_ssd_prompt_cache_model_contract(),
+    crate::direct_mlx::astro_ssd_prompt_cache_disk_store_support::open_disk_store_at(
+        global_astro_ssd_prompt_cache_root_directory
+            .path()
+            .join("third-active-model")
+            .join("revision"),
+        global_astro_ssd_prompt_cache_root_directory
+            .path()
+            .to_path_buf(),
+        global_astro_ssd_prompt_cache_maximum_size_bytes,
     )
     .expect("the active model astro SSD prompt cache should evict the oldest-written file");
 
@@ -267,18 +253,15 @@ fn should_evict_a_cross_model_block_parent_with_its_descendants_under_global_quo
     );
 
     let unrelated_block_size_bytes = recursive_non_directory_byte_count(&unrelated_block_directory);
-    AstroSsdPromptCacheDiskStore::open(
-        AstroSsdPromptCacheDiskStoreConfig::new(
-            global_astro_ssd_prompt_cache_root_directory
-                .path()
-                .join("active-model")
-                .join("revision"),
-            global_astro_ssd_prompt_cache_root_directory
-                .path()
-                .to_path_buf(),
-            unrelated_block_size_bytes,
-        ),
-        qwen3_5_moe::astro_ssd_prompt_cache_model_contract(),
+    crate::direct_mlx::astro_ssd_prompt_cache_disk_store_support::open_disk_store_at(
+        global_astro_ssd_prompt_cache_root_directory
+            .path()
+            .join("active-model")
+            .join("revision"),
+        global_astro_ssd_prompt_cache_root_directory
+            .path()
+            .to_path_buf(),
+        unrelated_block_size_bytes,
     )
     .expect("the active model astro SSD prompt cache should evict the oldest block subtree");
 
@@ -314,18 +297,15 @@ fn should_delete_stale_cross_model_block_staging_directory_below_global_quota() 
     )
     .expect("the test should write a stale staged state file");
 
-    AstroSsdPromptCacheDiskStore::open(
-        AstroSsdPromptCacheDiskStoreConfig::new(
-            global_astro_ssd_prompt_cache_root_directory
-                .path()
-                .join("active-model")
-                .join("revision"),
-            global_astro_ssd_prompt_cache_root_directory
-                .path()
-                .to_path_buf(),
-            10_000,
-        ),
-        qwen3_5_moe::astro_ssd_prompt_cache_model_contract(),
+    crate::direct_mlx::astro_ssd_prompt_cache_disk_store_support::open_disk_store_at(
+        global_astro_ssd_prompt_cache_root_directory
+            .path()
+            .join("active-model")
+            .join("revision"),
+        global_astro_ssd_prompt_cache_root_directory
+            .path()
+            .to_path_buf(),
+        10_000,
     )
     .expect("the global astro SSD prompt cache should remove stale block staging directories");
 
@@ -359,8 +339,8 @@ fn should_return_typed_error_when_cross_model_global_eviction_fails() {
     )
     .expect("the test should prevent cross-model deletion");
 
-    let open_result = AstroSsdPromptCacheDiskStore::open(
-        AstroSsdPromptCacheDiskStoreConfig::new(
+    let open_result =
+        crate::direct_mlx::astro_ssd_prompt_cache_disk_store_support::open_disk_store_at(
             global_astro_ssd_prompt_cache_root_directory
                 .path()
                 .join("active-model")
@@ -369,9 +349,7 @@ fn should_return_typed_error_when_cross_model_global_eviction_fails() {
                 .path()
                 .to_path_buf(),
             0,
-        ),
-        qwen3_5_moe::astro_ssd_prompt_cache_model_contract(),
-    );
+        );
 
     fs::set_permissions(
         cross_model_kv_blocks_directory,
@@ -411,18 +389,15 @@ fn should_delete_cross_model_stale_writer_temp_below_global_quota() {
         .expect("the test should write a stale writer temp file");
     assert!(stale_writer_temp_file_path.exists());
 
-    AstroSsdPromptCacheDiskStore::open(
-        AstroSsdPromptCacheDiskStoreConfig::new(
-            global_astro_ssd_prompt_cache_root_directory
-                .path()
-                .join("active-model")
-                .join("revision"),
-            global_astro_ssd_prompt_cache_root_directory
-                .path()
-                .to_path_buf(),
-            10_000,
-        ),
-        qwen3_5_moe::astro_ssd_prompt_cache_model_contract(),
+    crate::direct_mlx::astro_ssd_prompt_cache_disk_store_support::open_disk_store_at(
+        global_astro_ssd_prompt_cache_root_directory
+            .path()
+            .join("active-model")
+            .join("revision"),
+        global_astro_ssd_prompt_cache_root_directory
+            .path()
+            .to_path_buf(),
+        10_000,
     )
     .expect("the global astro SSD prompt cache should remove stale writer temp files");
 
@@ -445,15 +420,13 @@ fn should_delete_invalid_content_safetensors_file_under_one_byte_quota() {
     fs::write(&invalid_kv_block_file_path, b"not a safetensors file")
         .expect("the test should write an invalid current-format file");
 
-    let astro_ssd_prompt_cache = AstroSsdPromptCacheDiskStore::open(
-        AstroSsdPromptCacheDiskStoreConfig::new(
+    let astro_ssd_prompt_cache =
+        crate::direct_mlx::astro_ssd_prompt_cache_disk_store_support::open_disk_store_at(
             astro_ssd_prompt_cache_directory.path().to_path_buf(),
             astro_ssd_prompt_cache_directory.path().to_path_buf(),
             ONE_BYTE_QUOTA,
-        ),
-        qwen3_5_moe::astro_ssd_prompt_cache_model_contract(),
-    )
-    .expect("the astro SSD prompt cache should open and delete invalid files");
+        )
+        .expect("the astro SSD prompt cache should open and delete invalid files");
 
     assert_eq!(astro_ssd_prompt_cache.sequence_state_block_count(), 0);
     assert_eq!(
@@ -491,14 +464,12 @@ fn should_return_remove_astro_ssd_prompt_cache_file_error_when_deletion_fails() 
     fs::set_permissions(&kv_blocks_directory, fs::Permissions::from_mode(0o555))
         .expect("the test should set directory to read-execute only");
 
-    let open_result = AstroSsdPromptCacheDiskStore::open(
-        AstroSsdPromptCacheDiskStoreConfig::new(
+    let open_result =
+        crate::direct_mlx::astro_ssd_prompt_cache_disk_store_support::open_disk_store_at(
             astro_ssd_prompt_cache_directory.path().to_path_buf(),
             astro_ssd_prompt_cache_directory.path().to_path_buf(),
             ONE_BYTE_QUOTA,
-        ),
-        qwen3_5_moe::astro_ssd_prompt_cache_model_contract(),
-    );
+        );
 
     fs::set_permissions(
         &kv_blocks_directory,

@@ -110,20 +110,24 @@ impl ScriptedExecutor {
     }
 }
 
+pub fn default_chat_model_capabilities() -> ChatModelCapabilities {
+    ChatModelCapabilities {
+        supports_reasoning: true,
+        supports_tool_calls: true,
+        has_vision: true,
+        max_input_tokens: 241_664,
+        max_output_tokens: 20_480,
+        context_window: 262_144,
+        reasoning_efforts: Vec::new(),
+        default_reasoning_effort: None,
+    }
+}
+
 fn default_ready_health_snapshot() -> WorkerHealthSnapshot {
     WorkerHealthSnapshot::ready_with_model(
         MODEL_ID.to_owned(),
         WorkerModelCapabilities::chat_and_image(
-            ChatModelCapabilities {
-                supports_reasoning: true,
-                supports_tool_calls: true,
-                has_vision: true,
-                max_input_tokens: 241_664,
-                max_output_tokens: 20_480,
-                context_window: 262_144,
-                reasoning_efforts: Vec::new(),
-                default_reasoning_effort: None,
-            },
+            default_chat_model_capabilities(),
             ImageGenerationCapabilities {
                 minimum_width_pixels: 64,
                 maximum_width_pixels: 1_024,
