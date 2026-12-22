@@ -25,8 +25,8 @@ use crate::{
 
 use crate::application::ApplicationState;
 use crate::rest::openai::chat_generation_admission::{
-    AdmittedChatGeneration, admit_and_timestamp_chat_generation, allocate_chat_request_identifier,
-    apply_configured_generation_settings, request_generation_settings_presence,
+    AdmittedChatGeneration, admit_and_timestamp_chat_generation,
+    allocate_and_prepare_chat_generation_command, request_generation_settings_presence,
     resolve_chat_target_model,
 };
 use crate::rest::request_rejections::{
@@ -141,20 +141,24 @@ fn prepare_chat_generation(
         request_parts.temperature,
         request_parts.top_p,
     );
-    let request_id = allocate_chat_request_identifier(application_state)?;
-    let chat_generation_command = translate_openai_chat_request(
-        request_id,
-        request_parts,
-        request_diagnostic_snapshot,
-        request_info_diagnostic_snapshot,
-    )?;
-    let chat_generation_command = finalize_chat_generation_command(
+    let (request_id, chat_generation_command) = allocate_and_prepare_chat_generation_command(
         application_state,
-        chat_generation_command,
         resolved_model_id,
-        request_id,
         settings_presence,
         skill_note_reader,
+        |allocated_request_id| {
+            translate_openai_chat_request(
+                allocated_request_id,
+                request_parts,
+                request_diagnostic_snapshot,
+                request_info_diagnostic_snapshot,
+            )
+        },
+    )?;
+    log_accepted_chat_request(
+        request_id,
+        &chat_generation_command,
+        settings_presence,
         request_info_diagnostic_snapshot,
     );
     Ok(PreparedChatGeneration {
@@ -355,25 +359,13 @@ fn translate_openai_chat_request(
     }
 }
 
-/// Pins the resolved model onto the command, applies the reloadable
-/// generation defaults for every setting the request did not supply, and
-/// logs the acceptance with the request-correlation diagnostics.
-fn finalize_chat_generation_command(
-    application_state: &ApplicationState,
-    mut chat_generation_command: ipc_protocol::ChatGenerationCommand,
-    resolved_model_id: String,
+/// Logs the accepted chat generation with request-correlation diagnostics.
+fn log_accepted_chat_request(
     request_id: u64,
+    chat_generation_command: &ipc_protocol::ChatGenerationCommand,
     settings_presence: crate::config::request_generation_defaults::RequestGenerationSettingsPresence,
-    skill_note_reader: SkillNoteReader,
     request_info_diagnostic_snapshot: &OpenAiChatRequestInfoDiagnosticSnapshot,
-) -> ipc_protocol::ChatGenerationCommand {
-    apply_configured_generation_settings(
-        application_state,
-        &mut chat_generation_command,
-        resolved_model_id,
-        settings_presence,
-        skill_note_reader,
-    );
+) {
     tracing::info!(
         request_id,
         model = %chat_generation_command.model,
@@ -385,7 +377,6 @@ fn finalize_chat_generation_command(
             chat_generation_command.settings.temperature_thousandths,
         "accepted REST chat completion request"
     );
-    chat_generation_command
 }
 
 fn create_streaming_response(

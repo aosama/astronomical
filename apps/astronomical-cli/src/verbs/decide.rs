@@ -22,14 +22,14 @@ use input::{resolve_questions, resolve_state};
 use config::AstronomicalRuntimeInstance;
 use decision_contract::{DecisionFailure, OrderedJsonValue, QuestionOutcome, system_one_response};
 use ipc_protocol::{DaemonRequest, DaemonResponse};
-use thiserror::Error;
 
 use crate::daemon_frame_wait::DaemonWaitBounds;
 use crate::verbs::download_progress_line::prepare_model_with_stderr_progress;
 use crate::verbs::single_frame_exchange::{
-    impl_daemon_journey_error_conversions, send_request_and_await_terminal_frame,
+    build_model_lifecycle, define_daemon_journey_error, impl_daemon_journey_error_conversions,
+    send_request_and_await_terminal_frame, write_compact_json_line,
 };
-use crate::{DaemonProbe, ModelLifecycle, RequiredCapability};
+use crate::{DaemonProbe, RequiredCapability};
 
 /// Parsed `astronomical decide` invocation before any IPC work.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -90,16 +90,13 @@ pub async fn run_decide(
 ) -> Result<(), DecideError> {
     let questions = resolve_questions(&decide_arguments.questions_source)?;
     let state = resolve_state(decide_arguments, decide_dependencies.stdin)?;
-    let daemon_probe = DaemonProbe {
-        candidate_socket_paths: decide_dependencies.candidate_socket_paths.clone(),
-        request_timeout: decide_dependencies.request_timeout,
-        runtime_instance: decide_dependencies.runtime_instance,
-    };
-    let model_lifecycle = ModelLifecycle {
-        daemon_probe,
-        download_stall_bound: decide_dependencies.download_stall_bound,
-        download_poll_interval: decide_dependencies.download_poll_interval,
-    };
+    let model_lifecycle = build_model_lifecycle(
+        &decide_dependencies.candidate_socket_paths,
+        decide_dependencies.request_timeout,
+        decide_dependencies.runtime_instance,
+        decide_dependencies.download_stall_bound,
+        decide_dependencies.download_poll_interval,
+    );
     let decision_model_id = prepare_model_with_stderr_progress(
         &model_lifecycle,
         decide_arguments.model_id.as_deref(),
@@ -218,21 +215,12 @@ fn write_json_document(
     stdout: &mut dyn Write,
     answers_document: &OrderedJsonValue,
 ) -> Result<(), DecideError> {
-    let Ok(serialized_document) = serde_json::to_string(answers_document) else {
-        return Err(DecideError::StdoutUnwritable {
-            cause: "the answers document could not be serialized".to_owned(),
-        });
-    };
-    let write_result = stdout
-        .write_all(serialized_document.as_bytes())
-        .and_then(|()| stdout.write_all(b"\n"))
-        .and_then(|()| stdout.flush());
-    match write_result {
-        Ok(()) => Ok(()),
-        Err(output_error) => Err(DecideError::StdoutUnwritable {
-            cause: output_error.to_string(),
-        }),
-    }
+    write_compact_json_line(
+        stdout,
+        answers_document,
+        "the answers document could not be serialized",
+    )
+    .map_err(|cause| DecideError::StdoutUnwritable { cause })
 }
 
 /// Human phrasing for the typed decisions failure.
@@ -250,40 +238,29 @@ fn decisions_failure_reason_text(reason: &DecisionFailure) -> String {
     }
 }
 
-/// Failures of the one-shot `decide` journey after arguments have parsed.
-/// These exit 1, except the input and model errors, which exit 2 as usage errors.
-#[derive(Error)]
-pub enum DecideError {
-    #[error("{disclosure}")]
-    DaemonNotRunning { disclosure: String },
-    #[error("The Astronomical worker is not ready yet — retry in a moment.")]
-    WorkerNotReady,
-    #[error("{reason}")]
-    ModelUnavailable { reason: String },
-    #[error("the model download failed: {reason}")]
-    DownloadFailed { reason: String },
-    #[error("The daemon declined the request: {reason}")]
-    DecisionsRejected { reason: String },
-    #[error("{}", decisions_failure_reason_text(reason))]
-    DecisionsFailed { reason: DecisionFailure },
-    #[error(
-        "decide needs a state to decide about. Try: astronomical decide 'We were billed twice.' --ask 'Is a refund requested?'"
-    )]
-    StateRequired,
-    #[error("--ask needs a question. Try: --ask 'Is a refund requested?'")]
-    EmptyQuestion,
-    #[error("the state is not valid JSON, which --json-state requires: {cause}")]
-    StateNotJson { cause: String },
-    #[error("the questions are not valid JSON: {cause}")]
-    QuestionsNotJson { cause: String },
-    #[error("Could not read {file_path}: {cause}")]
-    InputFileUnreadable { file_path: PathBuf, cause: String },
-    #[error("Could not read standard input: {cause}")]
-    StdinUnreadable { cause: String },
-    #[error("The daemon stopped responding.")]
-    DaemonStoppedResponding,
-    #[error("Could not write the answers document to standard output: {cause}")]
-    StdoutUnwritable { cause: String },
+define_daemon_journey_error! {
+    /// Failures of the one-shot `decide` journey after arguments have parsed.
+    /// These exit 1, except the input and model errors, which exit 2 as usage errors.
+    pub enum DecideError(rejected = DecisionsRejected) {
+        #[error("{}", decisions_failure_reason_text(reason))]
+        DecisionsFailed { reason: DecisionFailure },
+        #[error(
+            "decide needs a state to decide about. Try: astronomical decide 'We were billed twice.' --ask 'Is a refund requested?'"
+        )]
+        StateRequired,
+        #[error("--ask needs a question. Try: --ask 'Is a refund requested?'")]
+        EmptyQuestion,
+        #[error("the state is not valid JSON, which --json-state requires: {cause}")]
+        StateNotJson { cause: String },
+        #[error("the questions are not valid JSON: {cause}")]
+        QuestionsNotJson { cause: String },
+        #[error("Could not read {file_path}: {cause}")]
+        InputFileUnreadable { file_path: PathBuf, cause: String },
+        #[error("Could not read standard input: {cause}")]
+        StdinUnreadable { cause: String },
+        #[error("Could not write the answers document to standard output: {cause}")]
+        StdoutUnwritable { cause: String },
+    }
 }
 
 impl DecideError {

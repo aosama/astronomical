@@ -83,12 +83,8 @@ fn prepared_speech_command(
     application_state: &ApplicationState,
     speech_request_parts: OpenAiSpeechRequestParts,
 ) -> Result<(ipc_protocol::SpeechCommand, u64), Response> {
-    let worker_health_snapshot = application_state
-        .generation_executor
-        .worker_health_snapshot();
-    if !worker_health_snapshot.status.is_ready() {
-        return Err(worker_unavailable_response());
-    }
+    let worker_health_snapshot =
+        crate::rest::request_rejections::require_ready_worker_health_snapshot(application_state)?;
     let discovered_models = application_state.discovered_models_snapshot();
     let resolved_model_id = resolve_speech_model(
         &discovered_models,

@@ -27,6 +27,44 @@ struct CollectedToolUse {
     arguments_json: String,
 }
 
+/// Terminal outcome extracted from a `ChatGenerationStreamEvent` for both
+/// streaming and non-streaming Anthropic Messages handlers.
+pub(crate) enum AnthropicTerminalStreamEvent {
+    Completed {
+        worker_token_counts: WorkerTokenCounts,
+        reason: ChatGenerationCompletionReason,
+    },
+    Failed(ChatGenerationFailureReason),
+    WorkerUnavailable,
+    NonTerminal(ChatGenerationStreamEvent),
+}
+
+impl AnthropicTerminalStreamEvent {
+    pub(crate) fn classify(stream_event: ChatGenerationStreamEvent) -> Self {
+        match stream_event {
+            ChatGenerationStreamEvent::Completed {
+                prompt_token_count,
+                generated_token_count,
+                astro_ssd_prompt_cache_restored_token_count,
+                reason,
+                ..
+            } => Self::Completed {
+                worker_token_counts: WorkerTokenCounts {
+                    prompt_token_count,
+                    astro_ssd_prompt_cache_restored_token_count,
+                    generated_token_count,
+                },
+                reason,
+            },
+            ChatGenerationStreamEvent::Failed { reason } => Self::Failed(reason),
+            ChatGenerationStreamEvent::Error(ChatGenerationStreamErrorCode::WorkerUnavailable) => {
+                Self::WorkerUnavailable
+            }
+            non_terminal_event => Self::NonTerminal(non_terminal_event),
+        }
+    }
+}
+
 /// The worker's token counts from its terminal completion event.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct WorkerTokenCounts {

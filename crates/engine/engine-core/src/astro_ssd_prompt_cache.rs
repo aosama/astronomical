@@ -5,64 +5,49 @@
 //! prefix lookup, quota enforcement, and descriptor-backed tensor files for
 //! decoder state and projected visual embeddings.
 
-pub mod block_causal_input;
-pub mod block_format;
-pub mod block_format_error;
-mod block_key;
-mod block_manifest;
-pub mod capture_planning;
-#[cfg(test)]
-mod capture_planning_tests;
-pub mod counters;
-pub mod disk_store;
-mod disk_store_block_transaction;
-pub mod disk_store_clear;
-pub mod disk_store_error;
-pub mod disk_store_file;
-pub mod disk_store_global_quota;
-pub mod disk_store_global_quota_candidate;
-mod disk_store_global_quota_demand;
-pub mod disk_store_global_quota_scan;
-mod disk_store_global_quota_topology;
-pub mod disk_store_index;
-mod disk_store_missing_boundary_transaction;
-#[cfg(test)]
-mod disk_store_retention_quota_tests;
-mod disk_store_retention_reconciliation;
-pub mod disk_store_scan;
-#[cfg(feature = "direct-mlx")]
-mod disk_store_visual_embeddings;
-mod disk_store_write;
+pub mod format;
+pub mod host_io;
+pub mod lookup;
+pub mod paged_kv_store;
+pub mod planning;
+pub mod quota;
+pub mod storage;
+
 #[cfg(test)]
 mod frozen_ornith_test_support;
-pub mod geometric_eviction;
-pub mod host_safetensors_reader;
-pub mod host_safetensors_writer;
-pub mod host_state_tensor;
-mod model_contract;
-mod model_contract_error;
-mod model_contract_storage_geometry;
-pub mod paged_kv_store;
-mod partial_tail_probe;
-pub mod pending_publications;
-pub mod persistent_safetensors_header;
-mod prefill_boundary;
-pub mod prefix_lookup;
-pub mod prefix_lookup_steps;
-pub mod publication_queue;
-pub mod quota_bounded_contract;
-pub mod restore_support;
-#[cfg(test)]
-mod restore_support_tests;
-#[cfg(test)]
-mod restore_support_tests_support;
-mod startup_cleanup_evidence;
 #[cfg(test)]
 mod synthetic_contract_test_support;
-pub mod tail_capture_planning;
-pub mod visual_embedding_format;
-pub mod visual_embedding_key;
-mod visual_embedding_model_contract;
+
+// Path-preserving module re-exports so callers keep their existing
+// `engine_core::astro_ssd_prompt_cache::<module>` paths across the subfolder
+// layout.
+pub use format::{
+    block_causal_input, block_format, block_format_error, persistent_safetensors_header,
+    visual_embedding_format, visual_embedding_key,
+};
+use format::{
+    block_key, block_manifest, model_contract, model_contract_error,
+    model_contract_storage_geometry, visual_embedding_model_contract,
+};
+pub use host_io::{host_safetensors_reader, host_safetensors_writer, host_state_tensor};
+use lookup::partial_tail_probe;
+#[cfg(test)]
+use lookup::restore_support_tests_support;
+pub use lookup::{prefix_lookup, prefix_lookup_steps, restore_support};
+use planning::prefill_boundary;
+pub use planning::{
+    capture_planning, counters, pending_publications, publication_queue, tail_capture_planning,
+};
+pub use quota::{
+    disk_store_global_quota, disk_store_global_quota_candidate, disk_store_global_quota_demand,
+    disk_store_global_quota_scan, disk_store_global_quota_topology, geometric_eviction,
+    quota_bounded_contract,
+};
+pub use storage::{
+    disk_store, disk_store_clear, disk_store_error, disk_store_file, disk_store_index,
+    disk_store_scan,
+};
+use storage::{disk_store_block_transaction, disk_store_write, startup_cleanup_evidence};
 
 pub use block_key::{AstroSsdPromptCacheBlockKey, AstroSsdPromptCacheBlockKeyError};
 pub use counters::{AstroSsdPromptCacheCounters, build_astro_ssd_prompt_cache_stats_event};
@@ -80,10 +65,6 @@ pub use host_state_tensor::{
 };
 pub use model_contract::AstroSsdPromptCacheModelContract;
 pub use model_contract_error::AstroSsdPromptCacheModelContractError;
-pub use publication_queue::{
-    AstroSsdPromptCachePublicationJob, AstroSsdPromptCachePublicationQueue,
-    MAXIMUM_QUEUED_PUBLICATION_PAYLOAD_BYTES,
-};
 // Only the direct-MLX engines consume the span type and resolver; a
 // default-features build has no consumer, and an ungated re-export there
 // is dead code the compiler must reject.
@@ -98,6 +79,10 @@ pub use prefill_boundary::{
 pub use prefix_lookup::{
     AstroSsdPromptCacheLookupDiagnostics, AstroSsdPromptCacheMissReason,
     AstroSsdPromptCachePrefixLookupResult,
+};
+pub use publication_queue::{
+    AstroSsdPromptCachePublicationJob, AstroSsdPromptCachePublicationQueue,
+    MAXIMUM_QUEUED_PUBLICATION_PAYLOAD_BYTES,
 };
 pub use startup_cleanup_evidence::{
     AstroSsdPromptCacheStartupCleanupCategory, AstroSsdPromptCacheStartupCleanupEvidence,

@@ -45,12 +45,8 @@ pub(crate) fn resolve_chat_target_model(
     requested_model: &str,
     surface_name: &str,
 ) -> Result<String, Response> {
-    let worker_health_snapshot = application_state
-        .generation_executor
-        .worker_health_snapshot();
-    if !worker_health_snapshot.status.is_ready() {
-        return Err(worker_unavailable_response());
-    }
+    let worker_health_snapshot =
+        crate::rest::request_rejections::require_ready_worker_health_snapshot(application_state)?;
     let Some(resolved_model_id) = application_state.resolve_available_generation_model_id(
         requested_model,
         worker_health_snapshot.ready_model_id.as_deref(),
@@ -117,6 +113,29 @@ pub(crate) fn apply_configured_generation_settings(
         &mut chat_generation_command.settings.pinned_prefix_breakpoints,
         skill_note_reader,
     );
+}
+
+/// Allocates a request identifier, translates the request into a
+/// `ChatGenerationCommand`, pins the resolved model, and applies configured
+/// generation defaults for every setting the caller omitted.
+#[allow(clippy::result_large_err)]
+pub(crate) fn allocate_and_prepare_chat_generation_command(
+    application_state: &ApplicationState,
+    resolved_model_id: String,
+    settings_presence: RequestGenerationSettingsPresence,
+    skill_note_reader: SkillNoteReader,
+    translate_request: impl FnOnce(u64) -> Result<ipc_protocol::ChatGenerationCommand, Response>,
+) -> Result<(u64, ipc_protocol::ChatGenerationCommand), Response> {
+    let request_id = allocate_chat_request_identifier(application_state)?;
+    let mut chat_generation_command = translate_request(request_id)?;
+    apply_configured_generation_settings(
+        application_state,
+        &mut chat_generation_command,
+        resolved_model_id,
+        settings_presence,
+        skill_note_reader,
+    );
+    Ok((request_id, chat_generation_command))
 }
 
 /// Starts the generation and releases the configuration transition as soon

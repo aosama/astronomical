@@ -57,17 +57,38 @@ impl OpenAiResponsesCollector {
         }
     }
 
+    pub(crate) fn push_reasoning_fragment(&mut self, reasoning_text: &str) {
+        self.reasoning_text.push_str(reasoning_text);
+    }
+
+    pub(crate) fn push_text_fragment(&mut self, output_text: &str) {
+        self.output_text.push_str(output_text);
+    }
+
+    pub(crate) fn push_function_call(
+        &mut self,
+        tool_call_index: u16,
+        function_name: String,
+        arguments_json: String,
+    ) {
+        self.function_calls.push(CollectedFunctionCall {
+            tool_call_index,
+            function_name,
+            arguments_json,
+        });
+    }
+
     pub fn ingest_event(
         &mut self,
         stream_event: ChatGenerationStreamEvent,
     ) -> Result<(), OpenAiResponsesAssemblyError> {
         match stream_event {
             ChatGenerationStreamEvent::ReasoningFragment(reasoning_text) => {
-                self.reasoning_text.push_str(&reasoning_text);
+                self.push_reasoning_fragment(&reasoning_text);
                 Ok(())
             }
             ChatGenerationStreamEvent::TextFragment(output_text) => {
-                self.output_text.push_str(&output_text);
+                self.push_text_fragment(&output_text);
                 Ok(())
             }
             ChatGenerationStreamEvent::ToolCall {
@@ -75,11 +96,7 @@ impl OpenAiResponsesCollector {
                 function_name,
                 arguments_json,
             } => {
-                self.function_calls.push(CollectedFunctionCall {
-                    tool_call_index,
-                    function_name,
-                    arguments_json,
-                });
+                self.push_function_call(tool_call_index, function_name, arguments_json);
                 Ok(())
             }
             ChatGenerationStreamEvent::PrefillProgress { .. }

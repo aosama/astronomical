@@ -8,44 +8,56 @@ use crate::performance::download_attribution::{
 use crate::{DaemonPerformanceMeasurement, DaemonPerformanceOperation};
 
 impl DaemonPerformanceMeasurement {
-    pub fn with_disk_preflight(
+    fn with_download_detail(
         mut self,
+        huggingface_id: impl Into<String>,
+        revision: impl Into<String>,
+        operation_detail: DaemonDownloadOperationDetail,
+    ) -> io::Result<Self> {
+        self.download_detail = Some(DaemonDownloadMeasurementDetail::new(
+            huggingface_id,
+            revision,
+            operation_detail,
+        )?);
+        Ok(self)
+    }
+
+    pub fn with_disk_preflight(
+        self,
         huggingface_id: impl Into<String>,
         revision: impl Into<String>,
         required_bytes: u64,
         available_bytes: u64,
     ) -> io::Result<Self> {
-        self.download_detail = Some(DaemonDownloadMeasurementDetail::new(
+        self.with_download_detail(
             huggingface_id,
             revision,
             DaemonDownloadOperationDetail::DiskPreflight {
                 required_bytes,
                 available_bytes,
             },
-        )?);
-        Ok(self)
+        )
     }
 
     pub fn with_manifest_fetch(
-        mut self,
+        self,
         huggingface_id: impl Into<String>,
         revision: impl Into<String>,
         manifest_file_count: usize,
         manifest_total_bytes: u64,
     ) -> io::Result<Self> {
-        self.download_detail = Some(DaemonDownloadMeasurementDetail::new(
+        self.with_download_detail(
             huggingface_id,
             revision,
             DaemonDownloadOperationDetail::ManifestFetch {
                 manifest_file_count,
                 manifest_total_bytes,
             },
-        )?);
-        Ok(self)
+        )
     }
 
     pub fn with_file_transfer(
-        mut self,
+        self,
         huggingface_id: impl Into<String>,
         revision: impl Into<String>,
         relative_file_path: impl Into<String>,
@@ -59,7 +71,7 @@ impl DaemonPerformanceMeasurement {
                 "daemon attribution requires a bounded safe relative file path",
             ));
         }
-        self.download_detail = Some(DaemonDownloadMeasurementDetail::new(
+        self.with_download_detail(
             huggingface_id,
             revision,
             DaemonDownloadOperationDetail::FileTransfer {
@@ -67,52 +79,48 @@ impl DaemonPerformanceMeasurement {
                 resume_offset_bytes,
                 transferred_bytes,
             },
-        )?);
-        Ok(self)
+        )
     }
 
     pub fn with_verification(
-        mut self,
+        self,
         huggingface_id: impl Into<String>,
         revision: impl Into<String>,
         verified_file_count: usize,
         verified_bytes: u64,
     ) -> io::Result<Self> {
-        self.download_detail = Some(DaemonDownloadMeasurementDetail::new(
+        self.with_download_detail(
             huggingface_id,
             revision,
             DaemonDownloadOperationDetail::Verification {
                 verified_file_count,
                 verified_bytes,
             },
-        )?);
-        Ok(self)
+        )
     }
 
     pub fn with_publication(
-        mut self,
+        self,
         huggingface_id: impl Into<String>,
         revision: impl Into<String>,
     ) -> io::Result<Self> {
-        self.download_detail = Some(DaemonDownloadMeasurementDetail::new(
+        self.with_download_detail(
             huggingface_id,
             revision,
             DaemonDownloadOperationDetail::Publication {},
-        )?);
-        Ok(self)
+        )
     }
 
     pub fn with_discovery_refresh(
-        mut self,
+        self,
         huggingface_id: impl Into<String>,
         revision: impl Into<String>,
     ) -> io::Result<Self> {
-        self.download_detail = Some(DaemonDownloadMeasurementDetail::new(
+        self.with_download_detail(
             huggingface_id,
             revision,
             DaemonDownloadOperationDetail::DiscoveryRefresh {},
-        )?);
-        Ok(self)
+        )
     }
 
     pub(super) fn matches_operation(&self, operation: DaemonPerformanceOperation) -> bool {

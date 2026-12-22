@@ -103,18 +103,14 @@ impl ResolvedModelPolicyCatalog {
         })
     }
 
-    fn image_policy(discovered_model: &DiscoveredModel) -> RuntimeModelPolicy {
-        // The worker classifies the folder again and refuses it unless it is
-        // this image family, so the policy names the family discovery found.
-        let worker_model_configuration =
-            WorkerModelConfiguration::ImageGeneration(WorkerImageGenerationModelConfiguration {
-                model_id: discovered_model.model_id.clone(),
-                model_family: discovered_model.model_family.as_str().to_owned(),
-                artifact_revision: discovered_model.revision.clone(),
-            });
+    /// Builds a runtime policy for non-chat modalities whose chat generation
+    /// defaults and context-window overrides remain inert.
+    fn inert_chat_policy(
+        discovered_model: &DiscoveredModel,
+        worker_model_configuration: WorkerModelConfiguration,
+    ) -> RuntimeModelPolicy {
         RuntimeModelPolicy {
             model_directory: discovered_model.model_directory.clone(),
-            // Chat request defaults remain inert for a typed image worker policy.
             generation_defaults: RuntimeModelGenerationDefaults {
                 maximum_output_tokens: 0,
                 configured_maximum_output_tokens: None,
@@ -129,108 +125,72 @@ impl ResolvedModelPolicyCatalog {
         }
     }
 
+    fn image_policy(discovered_model: &DiscoveredModel) -> RuntimeModelPolicy {
+        // The worker classifies the folder again and refuses it unless it is
+        // this image family, so the policy names the family discovery found.
+        Self::inert_chat_policy(
+            discovered_model,
+            WorkerModelConfiguration::ImageGeneration(WorkerImageGenerationModelConfiguration {
+                model_id: discovered_model.model_id.clone(),
+                model_family: discovered_model.model_family.as_str().to_owned(),
+                artifact_revision: discovered_model.revision.clone(),
+            }),
+        )
+    }
+
     fn speech_policy(discovered_model: &DiscoveredModel) -> RuntimeModelPolicy {
-        RuntimeModelPolicy {
-            model_directory: discovered_model.model_directory.clone(),
-            // Chat request defaults remain inert for a typed speech worker policy.
-            generation_defaults: RuntimeModelGenerationDefaults {
-                maximum_output_tokens: 0,
-                configured_maximum_output_tokens: None,
-                temperature_thousandths: None,
-                top_p_thousandths: None,
-                repetition_penalty_thousandths: None,
-            },
-            configured_maximum_context_tokens: None,
-            default_maximum_context_tokens: 0,
-            configured_chunking_fields: Default::default(),
-            worker_model_configuration: WorkerModelConfiguration::Speech(
-                WorkerSpeechModelConfiguration {
-                    model_id: discovered_model.model_id.clone(),
-                    model_family: discovered_model.model_family.as_str().to_owned(),
-                    artifact_revision: discovered_model.revision.clone(),
-                },
-            ),
-        }
+        Self::inert_chat_policy(
+            discovered_model,
+            WorkerModelConfiguration::Speech(WorkerSpeechModelConfiguration {
+                model_id: discovered_model.model_id.clone(),
+                model_family: discovered_model.model_family.as_str().to_owned(),
+                artifact_revision: discovered_model.revision.clone(),
+            }),
+        )
     }
 
     fn embeddings_policy(
         discovered_model: &DiscoveredModel,
         embedding_capabilities: &config::EmbeddingModelCapabilities,
     ) -> RuntimeModelPolicy {
-        RuntimeModelPolicy {
-            model_directory: discovered_model.model_directory.clone(),
-            // Chat request defaults remain inert for a typed embedding worker policy.
-            generation_defaults: RuntimeModelGenerationDefaults {
-                maximum_output_tokens: 0,
-                configured_maximum_output_tokens: None,
-                temperature_thousandths: None,
-                top_p_thousandths: None,
-                repetition_penalty_thousandths: None,
-            },
-            configured_maximum_context_tokens: None,
-            default_maximum_context_tokens: 0,
-            configured_chunking_fields: Default::default(),
-            worker_model_configuration: WorkerModelConfiguration::Embeddings(
-                WorkerEmbeddingModelConfiguration {
-                    model_id: discovered_model.model_id.clone(),
-                    model_family: discovered_model.model_family.as_str().to_owned(),
-                    artifact_revision: discovered_model.revision.clone(),
-                    vector_width: embedding_capabilities.vector_width,
-                    maximum_input_tokens: embedding_capabilities.max_input_tokens,
-                },
-            ),
-        }
+        Self::inert_chat_policy(
+            discovered_model,
+            WorkerModelConfiguration::Embeddings(WorkerEmbeddingModelConfiguration {
+                model_id: discovered_model.model_id.clone(),
+                model_family: discovered_model.model_family.as_str().to_owned(),
+                artifact_revision: discovered_model.revision.clone(),
+                vector_width: embedding_capabilities.vector_width,
+                maximum_input_tokens: embedding_capabilities.max_input_tokens,
+            }),
+        )
     }
 
     fn decisions_policy(
         discovered_model: &DiscoveredModel,
         decision_capabilities: &config::DecisionModelCapabilities,
     ) -> RuntimeModelPolicy {
-        RuntimeModelPolicy {
-            model_directory: discovered_model.model_directory.clone(),
-            // Chat request defaults remain inert for a typed decision worker policy.
-            generation_defaults: RuntimeModelGenerationDefaults {
-                maximum_output_tokens: 0,
-                configured_maximum_output_tokens: None,
-                temperature_thousandths: None,
-                top_p_thousandths: None,
-                repetition_penalty_thousandths: None,
-            },
-            configured_maximum_context_tokens: None,
-            default_maximum_context_tokens: 0,
-            configured_chunking_fields: Default::default(),
-            worker_model_configuration: WorkerModelConfiguration::Decisions(
-                WorkerDecisionModelConfiguration {
-                    model_id: discovered_model.model_id.clone(),
-                    model_family: discovered_model.model_family.as_str().to_owned(),
-                    artifact_revision: discovered_model.revision.clone(),
-                    maximum_tokens_per_question: decision_capabilities.maximum_tokens_per_question,
-                },
-            ),
-        }
+        Self::inert_chat_policy(
+            discovered_model,
+            WorkerModelConfiguration::Decisions(WorkerDecisionModelConfiguration {
+                model_id: discovered_model.model_id.clone(),
+                model_family: discovered_model.model_family.as_str().to_owned(),
+                artifact_revision: discovered_model.revision.clone(),
+                maximum_tokens_per_question: decision_capabilities.maximum_tokens_per_question,
+            }),
+        )
     }
 
     fn transcription_policy(discovered_model: &DiscoveredModel) -> RuntimeModelPolicy {
-        RuntimeModelPolicy {
-            model_directory: discovered_model.model_directory.clone(),
-            generation_defaults: RuntimeModelGenerationDefaults {
-                maximum_output_tokens: 0,
-                configured_maximum_output_tokens: None,
-                temperature_thousandths: None,
-                top_p_thousandths: None,
-                repetition_penalty_thousandths: None,
-            },
-            configured_maximum_context_tokens: None,
-            default_maximum_context_tokens: 0,
-            configured_chunking_fields: Default::default(),
-            worker_model_configuration: WorkerModelConfiguration::Transcription(
+        Self::inert_chat_policy(
+            discovered_model,
+            WorkerModelConfiguration::Transcription(
                 ipc_protocol::WorkerTranscriptionModelConfiguration {
                     model_id: discovered_model.model_id.clone(),
                     model_family: discovered_model.model_family.as_str().to_owned(),
                     artifact_revision: discovered_model.revision.clone(),
                 },
             ),
-        }
+        )
     }
 }
 

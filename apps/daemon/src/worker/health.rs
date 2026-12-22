@@ -384,18 +384,24 @@ pub struct WorkerHealthSnapshot {
 }
 
 impl WorkerHealthSnapshot {
-    /// Builds a ready snapshot from the worker's enriched readiness event.
-    #[must_use]
-    pub fn ready_with_model(
-        model_id: String,
-        capabilities: impl Into<WorkerModelCapabilities>,
+    /// Constructs a blank snapshot with the given status and memory bounds.
+    /// Kept as a single `const fn` constructor so every `const fn` snapshot
+    /// factory initializes the `Option<String>` fields once without dropping.
+    const fn blank_with_memory_limits(
+        status: WorkerHealthStatus,
+        unloading_model_id: Option<String>,
+        latest_mlx_memory_snapshot: Option<ipc_protocol::WorkerMlxMemorySnapshot>,
+        machine_mlx_memory_ceiling_bytes: u64,
+        mlx_memory_ceiling_bytes: u64,
+        minimum_mlx_memory_ceiling_bytes: u64,
+        wired_residency_budget_bytes: Option<u64>,
     ) -> Self {
         Self {
-            status: WorkerHealthStatus::Ready,
+            status,
             activity: WorkerActivity::Idle,
-            ready_model_id: Some(model_id),
-            unloading_model_id: None,
-            ready_model_capabilities: Some(capabilities.into()),
+            ready_model_id: None,
+            unloading_model_id,
+            ready_model_capabilities: None,
             active_request_progress: None,
             expert_memory_mode: None,
             neural_engine_prefill: None,
@@ -412,16 +418,29 @@ impl WorkerHealthSnapshot {
             worker_runtime_feature_configuration: None,
             astro_ssd_prompt_cache_stats: None,
             expert_streaming_observatory: expert_streaming::ExpertStreamingObservatory::empty(),
-            latest_mlx_memory_snapshot: None,
-            machine_mlx_memory_ceiling_bytes: 0,
-            wired_residency_budget_bytes: None,
-            minimum_mlx_memory_ceiling_bytes: 1,
+            latest_mlx_memory_snapshot,
+            machine_mlx_memory_ceiling_bytes,
+            wired_residency_budget_bytes,
+            minimum_mlx_memory_ceiling_bytes,
             pending_configuration_generation: None,
             pending_astro_ssd_prompt_cache_clear: None,
             mlx_memory_limit_error: None,
-            mlx_memory_ceiling_bytes: 0,
+            mlx_memory_ceiling_bytes,
             serving_session: ServingSessionSnapshot::empty(),
         }
+    }
+
+    /// Builds a ready snapshot from the worker's enriched readiness event.
+    #[must_use]
+    pub fn ready_with_model(
+        model_id: String,
+        capabilities: impl Into<WorkerModelCapabilities>,
+    ) -> Self {
+        let mut ready_snapshot =
+            Self::blank_with_memory_limits(WorkerHealthStatus::Ready, None, None, 0, 0, 1, None);
+        ready_snapshot.ready_model_id = Some(model_id);
+        ready_snapshot.ready_model_capabilities = Some(capabilities.into());
+        ready_snapshot
     }
 
     /// Builds a fresh resident-model snapshot without resetting daemon-session totals.
@@ -474,75 +493,21 @@ impl WorkerHealthSnapshot {
         minimum_mlx_memory_ceiling_bytes: u64,
         wired_residency_budget_bytes: Option<u64>,
     ) -> Self {
-        Self {
-            status: WorkerHealthStatus::Ready,
-            activity: WorkerActivity::Idle,
-            ready_model_id: None,
-            unloading_model_id: None,
-            ready_model_capabilities: None,
-            active_request_progress: None,
-            expert_memory_mode: None,
-            neural_engine_prefill: None,
-            draft_model: None,
-            custom_metal_kernels: None,
-            prompt_processing_chunk: None,
-            last_reply_drafting: None,
-            session_drafting: ipc_protocol::RequestDraftingStatistics::NONE,
-            last_reply_peak_mlx_memory_bytes: None,
-            last_reply_generation_tok_per_second: None,
-            model_load_in_flight: None,
-            request_progress_count: 0,
-            expert_residency: None,
-            worker_runtime_feature_configuration: None,
-            astro_ssd_prompt_cache_stats: None,
-            expert_streaming_observatory: expert_streaming::ExpertStreamingObservatory::empty(),
-            latest_mlx_memory_snapshot: None,
+        Self::blank_with_memory_limits(
+            WorkerHealthStatus::Ready,
+            None,
+            None,
             machine_mlx_memory_ceiling_bytes,
-            wired_residency_budget_bytes,
-            minimum_mlx_memory_ceiling_bytes,
-            pending_configuration_generation: None,
-            pending_astro_ssd_prompt_cache_clear: None,
-            mlx_memory_limit_error: None,
             mlx_memory_ceiling_bytes,
-            serving_session: ServingSessionSnapshot::empty(),
-        }
+            minimum_mlx_memory_ceiling_bytes,
+            wired_residency_budget_bytes,
+        )
     }
 
     /// Builds a non-ready snapshot.
     #[must_use]
     pub const fn unavailable(status: WorkerHealthStatus) -> Self {
-        Self {
-            status,
-            activity: WorkerActivity::Idle,
-            ready_model_id: None,
-            unloading_model_id: None,
-            ready_model_capabilities: None,
-            active_request_progress: None,
-            expert_memory_mode: None,
-            neural_engine_prefill: None,
-            draft_model: None,
-            custom_metal_kernels: None,
-            prompt_processing_chunk: None,
-            last_reply_drafting: None,
-            session_drafting: ipc_protocol::RequestDraftingStatistics::NONE,
-            last_reply_peak_mlx_memory_bytes: None,
-            last_reply_generation_tok_per_second: None,
-            model_load_in_flight: None,
-            request_progress_count: 0,
-            expert_residency: None,
-            worker_runtime_feature_configuration: None,
-            astro_ssd_prompt_cache_stats: None,
-            expert_streaming_observatory: expert_streaming::ExpertStreamingObservatory::empty(),
-            latest_mlx_memory_snapshot: None,
-            machine_mlx_memory_ceiling_bytes: 0,
-            wired_residency_budget_bytes: None,
-            minimum_mlx_memory_ceiling_bytes: 1,
-            pending_configuration_generation: None,
-            pending_astro_ssd_prompt_cache_clear: None,
-            mlx_memory_limit_error: None,
-            mlx_memory_ceiling_bytes: 0,
-            serving_session: ServingSessionSnapshot::empty(),
-        }
+        Self::blank_with_memory_limits(status, None, None, 0, 0, 1, None)
     }
 
     /// Records the startup feature policy acknowledged by this exact worker.
@@ -569,37 +534,14 @@ impl WorkerHealthSnapshot {
         wired_residency_budget_bytes: Option<u64>,
         latest_mlx_memory_snapshot: Option<ipc_protocol::WorkerMlxMemorySnapshot>,
     ) -> Self {
-        Self {
-            status: WorkerHealthStatus::Unloading,
-            activity: WorkerActivity::Idle,
-            ready_model_id: None,
+        Self::blank_with_memory_limits(
+            WorkerHealthStatus::Unloading,
             unloading_model_id,
-            ready_model_capabilities: None,
-            active_request_progress: None,
-            expert_memory_mode: None,
-            neural_engine_prefill: None,
-            draft_model: None,
-            custom_metal_kernels: None,
-            prompt_processing_chunk: None,
-            last_reply_drafting: None,
-            session_drafting: ipc_protocol::RequestDraftingStatistics::NONE,
-            last_reply_peak_mlx_memory_bytes: None,
-            last_reply_generation_tok_per_second: None,
-            model_load_in_flight: None,
-            request_progress_count: 0,
-            expert_residency: None,
-            worker_runtime_feature_configuration: None,
-            astro_ssd_prompt_cache_stats: None,
-            expert_streaming_observatory: expert_streaming::ExpertStreamingObservatory::empty(),
             latest_mlx_memory_snapshot,
             machine_mlx_memory_ceiling_bytes,
-            wired_residency_budget_bytes,
-            minimum_mlx_memory_ceiling_bytes,
-            pending_configuration_generation: None,
-            pending_astro_ssd_prompt_cache_clear: None,
-            mlx_memory_limit_error: None,
             mlx_memory_ceiling_bytes,
-            serving_session: ServingSessionSnapshot::empty(),
-        }
+            minimum_mlx_memory_ceiling_bytes,
+            wired_residency_budget_bytes,
+        )
     }
 }

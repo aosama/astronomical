@@ -3,6 +3,8 @@
 mod path_validation;
 mod transitions;
 
+pub use path_validation::is_safe_relative_path;
+
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 

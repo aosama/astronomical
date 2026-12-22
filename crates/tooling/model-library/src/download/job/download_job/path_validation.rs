@@ -7,7 +7,7 @@ use std::{
 
 const MAXIMUM_RELATIVE_PATH_BYTES: usize = 1_024;
 
-pub(super) fn is_safe_relative_path(relative_path: &str) -> bool {
+pub fn is_safe_relative_path(relative_path: &str) -> bool {
     if relative_path.is_empty()
         || relative_path.len() > MAXIMUM_RELATIVE_PATH_BYTES
         || !relative_path.is_ascii()
