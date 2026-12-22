@@ -44,9 +44,25 @@ const RANKED_CODE_TOKENS_DOCUMENT: &str = include_str!(concat!(
 /// Below this share of the list found in a model's vocabulary, the list was
 /// built for another tokenizer, and drafting keeps the whole output head.
 const MINIMUM_MAPPED_SHARE: f64 = 0.95;
-/// Lowest BPE merge-order token IDs merged into the static shortlist so prose,
-/// chat, and general-domain turns keep near-full acceptance alongside code.
-const BPE_BASE_TOKEN_LIMIT: usize = 16_384;
+/// Lowest BPE merge-order token IDs merged into the DFlash2 static shortlist
+/// when ample memory headroom exists beyond complete model residency.
+/// In Qwen's cl100k-derived BPE layout, IDs `0..98,304` hold nearly the entire
+/// general-domain English/prose vocabulary (taking literary prose coverage from
+/// ~89.6% at 16,384 to ~99.5% at 98,304 and code coverage from ~93.7% to ~99.9%)
+/// while still scoring less than 40% of a 248K output head (#3441).
+pub const BPE_BASE_TOKEN_LIMIT: usize = 98_304;
+/// Compact prose-balanced BPE base limit used under memory-constrained /
+/// streamed MoE limits (e.g. 8 GB / 16 GB) so `draft_vocabulary` never steals
+/// `astro_expert_cache` residency from routed experts (#3441).
+pub const COMPACT_BPE_BASE_TOKEN_LIMIT: usize = 32_768;
+/// Top ranked code tokens paired with `COMPACT_BPE_BASE_TOKEN_LIMIT` under
+/// memory-constrained limits (~37,504 total rows, matching the ~78 MiB compact
+/// footprint while improving both prose and code coverage over 16K + 32K).
+pub const COMPACT_CODE_TOKEN_LIMIT: usize = 16_384;
+/// Spare active-memory headroom (1 GiB) required beyond complete model and
+/// expert residency before widening the static shortlist past its ~78 MiB
+/// compact footprint (#3441).
+pub const EXPANDED_SHORTLIST_SPARE_HEADROOM_BYTES: u64 = 1024 * 1024 * 1024;
 /// Aligns the static shortlist row count to a register-ordered tile boundary.
 const SHORTLIST_ROW_ALIGNMENT: usize = 64;
 const DRAFT_OUTPUT_HEAD_MODULE_NAME: &str = "draft_vocabulary.output_head";
@@ -99,14 +115,77 @@ fn ranked_code_tokens() -> Option<Vec<String>> {
         .collect()
 }
 
+/// Whether the configured active memory limit leaves at least
+/// `EXPANDED_SHORTLIST_SPARE_HEADROOM_BYTES` free beyond the model's current
+/// active weights plus any unseated MoE expert payload, allowing the static
+/// draft shortlist to widen without stealing `astro_expert_cache` capacity.
+#[must_use]
+pub const fn has_ample_headroom_for_expanded_shortlist(
+    active_memory_limit_bytes: u64,
+    current_active_memory_bytes: u64,
+    unseated_expert_payload_bytes: u64,
+) -> bool {
+    if active_memory_limit_bytes == 0 {
+        return true;
+    }
+    let projected_resident_bytes =
+        current_active_memory_bytes.saturating_add(unseated_expert_payload_bytes);
+    active_memory_limit_bytes.saturating_sub(projected_resident_bytes)
+        >= EXPANDED_SHORTLIST_SPARE_HEADROOM_BYTES
+}
+
+/// Returns `(code_token_limit, bpe_base_token_limit)` for a DFlash2 static
+/// shortlist given `output_row_count` and whether memory headroom allows the
+/// expanded prose-covering footprint (#3441).
+#[must_use]
+pub const fn draft_shortlist_limits_for_headroom(
+    output_row_count: usize,
+    has_ample_headroom: bool,
+) -> (usize, usize) {
+    if !has_ample_headroom {
+        return (
+            COMPACT_CODE_TOKEN_LIMIT,
+            if COMPACT_BPE_BASE_TOKEN_LIMIT < output_row_count {
+                COMPACT_BPE_BASE_TOKEN_LIMIT
+            } else {
+                output_row_count
+            },
+        );
+    }
+    // Keep the expanded static base within 40% of the model's output head so
+    // smaller vocabularies (e.g. 151K) do not bloat past the bandwidth sweet spot.
+    let forty_percent_rows = (output_row_count / 5).saturating_mul(2);
+    let aligned_cap =
+        (forty_percent_rows / SHORTLIST_ROW_ALIGNMENT).saturating_mul(SHORTLIST_ROW_ALIGNMENT);
+    let bpe_limit = if BPE_BASE_TOKEN_LIMIT < aligned_cap {
+        BPE_BASE_TOKEN_LIMIT
+    } else if aligned_cap > 0 {
+        aligned_cap
+    } else {
+        output_row_count
+    };
+    (usize::MAX, bpe_limit)
+}
+
 /// Extends `token_ids` with the lowest `BPE_BASE_TOKEN_LIMIT` BPE merge-order
 /// token IDs not already listed (covering general prose/chat alongside code
 /// tokens) and pads up to the next `SHORTLIST_ROW_ALIGNMENT` multiple using
 /// subsequent BPE IDs so register-ordered conversion always tiles cleanly.
 #[must_use]
 pub fn expand_shortlist_with_bpe_base_tokens(
+    token_ids: Vec<u32>,
+    output_row_count: usize,
+) -> Vec<u32> {
+    expand_shortlist_with_bpe_base_tokens_up_to(token_ids, output_row_count, BPE_BASE_TOKEN_LIMIT)
+}
+
+/// Extends `token_ids` with the lowest `bpe_base_token_limit` BPE merge-order
+/// token IDs not already listed and aligns to `SHORTLIST_ROW_ALIGNMENT`.
+#[must_use]
+pub fn expand_shortlist_with_bpe_base_tokens_up_to(
     mut token_ids: Vec<u32>,
     output_row_count: usize,
+    bpe_base_token_limit: usize,
 ) -> Vec<u32> {
     let mut present = vec![false; output_row_count];
     for &token_id in &token_ids {
@@ -114,7 +193,7 @@ pub fn expand_shortlist_with_bpe_base_tokens(
             *slot = true;
         }
     }
-    let base_limit = BPE_BASE_TOKEN_LIMIT.min(output_row_count);
+    let base_limit = bpe_base_token_limit.min(output_row_count);
     for (candidate_id, is_present) in present.iter_mut().enumerate().take(base_limit) {
         if !*is_present {
             *is_present = true;

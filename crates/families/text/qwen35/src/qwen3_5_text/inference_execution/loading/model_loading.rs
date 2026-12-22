@@ -211,16 +211,56 @@ fn resolve_draft_vocabulary_token_ids(
     output_row_count: usize,
 ) -> Option<Vec<u32>> {
     use crate::qwen3_5_core::model_math::draft_vocabulary::{
-        expand_shortlist_with_bpe_base_tokens, ranked_code_token_ids,
+        draft_shortlist_limits_for_headroom, expand_shortlist_with_bpe_base_tokens_up_to,
+        ranked_code_token_ids,
     };
-    let code_token_ids =
+    let mut code_token_ids =
         ranked_code_token_ids(&tokenizer_backend.vocabulary_map(), output_row_count)?;
-    Some(
-        if model.base.optional_accelerators.draft_runtime.is_some() {
-            expand_shortlist_with_bpe_base_tokens(code_token_ids, output_row_count)
-        } else {
-            code_token_ids
-        },
+    if model.base.optional_accelerators.draft_runtime.is_none() {
+        return Some(code_token_ids);
+    }
+    let has_ample_headroom = draft_vocabulary_has_ample_headroom(model);
+    let (code_token_limit, bpe_base_token_limit) =
+        draft_shortlist_limits_for_headroom(output_row_count, has_ample_headroom);
+    if code_token_ids.len() > code_token_limit {
+        code_token_ids.truncate(code_token_limit);
+    }
+    Some(expand_shortlist_with_bpe_base_tokens_up_to(
+        code_token_ids,
+        output_row_count,
+        bpe_base_token_limit,
+    ))
+}
+
+fn draft_vocabulary_has_ample_headroom(model: &Qwen3_5Model) -> bool {
+    use crate::qwen3_5_core::model_math::draft_vocabulary::has_ample_headroom_for_expanded_shortlist;
+    let active_memory_limit_bytes =
+        u64::try_from(model.runtime().memory_limits().active_memory_limit_bytes()).unwrap_or(0);
+    if active_memory_limit_bytes == 0 {
+        return true;
+    }
+    let Ok(snapshot) = model.runtime().memory_snapshot() else {
+        return false;
+    };
+    let current_active_memory_bytes =
+        u64::try_from(snapshot.active_memory_bytes()).unwrap_or(u64::MAX);
+    let unseated_expert_payload_bytes = match model.expert_pager.as_ref() {
+        Some(expert_pager) => {
+            let Ok(complete_expert_bytes) = expert_pager.complete_expert_payload_byte_count()
+            else {
+                return false;
+            };
+            let retained_expert_bytes = model
+                .astro_expert_cache_statistics()
+                .resident_payload_byte_count;
+            complete_expert_bytes.saturating_sub(retained_expert_bytes)
+        }
+        None => 0,
+    };
+    has_ample_headroom_for_expanded_shortlist(
+        active_memory_limit_bytes,
+        current_active_memory_bytes,
+        unseated_expert_payload_bytes,
     )
 }
 

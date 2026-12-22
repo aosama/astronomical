@@ -1,9 +1,10 @@
-//! Two-tier DFlash2 output-head shortlist scoring: combines a static
-//! high-frequency `DraftVocabulary` (~37K–49K rows, ~15–20% of a 248K
-//! vocabulary) with a per-session dynamic context FIFO ring (up to 1,024
+//! Two-tier DFlash2 output-head shortlist scoring: combines a headroom-sized
+//! static high-frequency `DraftVocabulary` (~37.5K rows under streamed/tight
+//! memory limits up to ~98.5K rows, <40% of a 248K vocabulary, when ample
+//! headroom exists) with a per-session dynamic context FIFO ring (up to 1,024
 //! unlisted prompt/reply tokens) so DFlash2 avoids scoring the full output
 //! head while keeping dynamic identifiers, paths, and domain vocabulary
-//! active (issue #3172).
+//! active (issues #3172, #3441).
 //!
 //! Dynamic logits are padded with `-inf` to `DEFAULT_DYNAMIC_CONTEXT_RING_CAPACITY`
 //! (1,024) so the concatenated shortlist width is constant (`N_base + 1,024`)
@@ -31,6 +32,7 @@ use crate::model_math::hadamard_rotation::HadamardRotation;
 pub(super) struct DynamicShortlistDeviceMemo {
     memoized_generation: Option<u64>,
     memoized_dtype: Option<MlxDtype>,
+    memoized_dynamic_ids: Vec<u32>,
     active_token_ids: Option<MlxArray>,
     dynamic_rows_transposed: Option<MlxArray>,
     dynamic_rows_rotation: Option<Rc<HadamardRotation>>,
@@ -42,6 +44,7 @@ impl DynamicShortlistDeviceMemo {
         Self {
             memoized_generation: None,
             memoized_dtype: None,
+            memoized_dynamic_ids: Vec::new(),
             active_token_ids: None,
             dynamic_rows_transposed: None,
             dynamic_rows_rotation: None,
@@ -182,27 +185,38 @@ fn refresh_dynamic_shortlist_memo_if_dirty(
     let dynamic_ids = shortlist.dynamic_token_ids();
     let active_dynamic_ids =
         &dynamic_ids[..dynamic_ids.len().min(DEFAULT_DYNAMIC_CONTEXT_RING_CAPACITY)];
-    let signed_dynamic_ids: Vec<i32> = active_dynamic_ids.iter().map(|id| *id as i32).collect();
+    let append_delta = append_delta_token_ids(
+        &dynamic_shortlist_memo.memoized_dynamic_ids,
+        active_dynamic_ids,
+        dynamic_shortlist_memo.memoized_dtype,
+        activation_dtype,
+        dynamic_shortlist_memo.dynamic_rows_transposed.is_some(),
+    );
+    let ids_to_dequantize = append_delta.unwrap_or(active_dynamic_ids);
+    let signed_ids_to_dequantize: Vec<i32> =
+        ids_to_dequantize.iter().map(|id| *id as i32).collect();
     let Some(dequantized_rows_outcome) = model_base
         .weights
         .language_model_head_weights
-        .dequantized_rows_with_rotation(runtime, &signed_dynamic_ids)
+        .dequantized_rows_with_rotation(runtime, &signed_ids_to_dequantize)
     else {
-        dynamic_shortlist_memo.memoized_generation = Some(generation);
-        dynamic_shortlist_memo.memoized_dtype = Some(activation_dtype);
-        dynamic_shortlist_memo.active_token_ids = None;
-        dynamic_shortlist_memo.dynamic_rows_transposed = None;
-        dynamic_shortlist_memo.dynamic_rows_rotation = None;
-        dynamic_shortlist_memo.dynamic_row_count = 0;
+        clear_dynamic_shortlist_memo(dynamic_shortlist_memo, generation, activation_dtype);
         return Ok(());
     };
     let dequantized = dequantized_rows_outcome?;
-    let matched_rows = if dequantized.rows.dtype() == activation_dtype {
-        dequantized.rows
-    } else {
-        runtime.astype(&dequantized.rows, activation_dtype)?
+    let matched_rows = match_activation_dtype(runtime, dequantized.rows, activation_dtype)?;
+    let new_rows_transposed = runtime.transpose_axes(&matched_rows, &[1, 0])?;
+    let dynamic_rows_transposed = match (
+        append_delta.is_some(),
+        dynamic_shortlist_memo.dynamic_rows_transposed.as_ref(),
+    ) {
+        (true, Some(existing_transposed)) => {
+            // Append only the newly seen rows instead of re-dequantizing the full
+            // 1,024-row ring whenever an unlisted word enters prose (#3441).
+            runtime.concatenate_axis(&[existing_transposed, &new_rows_transposed], 1)?
+        }
+        _ => new_rows_transposed,
     };
-    let dynamic_rows_transposed = runtime.transpose_axes(&matched_rows, &[1, 0])?;
     let active_token_ids = build_padded_active_token_ids(
         runtime,
         &draft_vocabulary.device_token_ids,
@@ -210,13 +224,85 @@ fn refresh_dynamic_shortlist_memo_if_dirty(
     )?;
     // Left lazy so refreshing the dynamic ring rides the draft lattice's single
     // evaluation instead of inserting an extra blocking GPU sync mid-round.
+    store_dynamic_shortlist_memo(
+        dynamic_shortlist_memo,
+        generation,
+        activation_dtype,
+        active_dynamic_ids,
+        active_token_ids,
+        dynamic_rows_transposed,
+        dequantized.rotation,
+    );
+    Ok(())
+}
+
+/// Returns the newly appended suffix of `active_dynamic_ids` when the dynamic
+/// ring only grew in place with matching dtype and a live device matrix;
+/// returns `None` when a full rebuild is needed (first load, dtype change,
+/// or circular ring eviction).
+fn append_delta_token_ids<'active>(
+    memoized_dynamic_ids: &[u32],
+    active_dynamic_ids: &'active [u32],
+    memoized_dtype: Option<MlxDtype>,
+    activation_dtype: MlxDtype,
+    has_existing_rows: bool,
+) -> Option<&'active [u32]> {
+    if !has_existing_rows
+        || memoized_dtype != Some(activation_dtype)
+        || memoized_dynamic_ids.is_empty()
+        || active_dynamic_ids.len() <= memoized_dynamic_ids.len()
+        || !active_dynamic_ids.starts_with(memoized_dynamic_ids)
+    {
+        return None;
+    }
+    Some(&active_dynamic_ids[memoized_dynamic_ids.len()..])
+}
+
+fn store_dynamic_shortlist_memo(
+    dynamic_shortlist_memo: &mut DynamicShortlistDeviceMemo,
+    generation: u64,
+    activation_dtype: MlxDtype,
+    active_dynamic_ids: &[u32],
+    active_token_ids: MlxArray,
+    dynamic_rows_transposed: MlxArray,
+    dynamic_rows_rotation: Option<Rc<HadamardRotation>>,
+) {
     dynamic_shortlist_memo.memoized_generation = Some(generation);
     dynamic_shortlist_memo.memoized_dtype = Some(activation_dtype);
+    dynamic_shortlist_memo.memoized_dynamic_ids.clear();
+    dynamic_shortlist_memo
+        .memoized_dynamic_ids
+        .extend_from_slice(active_dynamic_ids);
     dynamic_shortlist_memo.active_token_ids = Some(active_token_ids);
     dynamic_shortlist_memo.dynamic_rows_transposed = Some(dynamic_rows_transposed);
-    dynamic_shortlist_memo.dynamic_rows_rotation = dequantized.rotation;
+    dynamic_shortlist_memo.dynamic_rows_rotation = dynamic_rows_rotation;
     dynamic_shortlist_memo.dynamic_row_count = active_dynamic_ids.len() as i32;
-    Ok(())
+}
+
+fn clear_dynamic_shortlist_memo(
+    dynamic_shortlist_memo: &mut DynamicShortlistDeviceMemo,
+    generation: u64,
+    activation_dtype: MlxDtype,
+) {
+    dynamic_shortlist_memo.memoized_generation = Some(generation);
+    dynamic_shortlist_memo.memoized_dtype = Some(activation_dtype);
+    dynamic_shortlist_memo.memoized_dynamic_ids.clear();
+    dynamic_shortlist_memo.active_token_ids = None;
+    dynamic_shortlist_memo.dynamic_rows_transposed = None;
+    dynamic_shortlist_memo.dynamic_rows_rotation = None;
+    dynamic_shortlist_memo.dynamic_row_count = 0;
+}
+
+fn match_activation_dtype(
+    runtime: &MlxRuntime,
+    rows: MlxArray,
+    activation_dtype: MlxDtype,
+) -> Result<MlxArray, TextExecutionError> {
+    if rows.dtype() == activation_dtype {
+        Ok(rows)
+    } else {
+        Ok(runtime.astype(&rows, activation_dtype)?)
+    }
 }
 
 fn build_padded_active_token_ids(
@@ -258,5 +344,79 @@ fn combine_static_and_padded_dynamic_logits(
         Ok(runtime.concatenate_axis(&[static_logits, &matched_dynamic, &padding], -1)?)
     } else {
         Ok(runtime.concatenate_axis(&[static_logits, &matched_dynamic], -1)?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mlx_bridge::MlxDtype;
+
+    use super::append_delta_token_ids;
+
+    #[test]
+    fn should_return_incremental_append_delta_only_when_ring_grows_in_place() {
+        // Positive: pure append with matching dtype and live device matrix.
+        assert_eq!(
+            append_delta_token_ids(
+                &[100_001, 100_002],
+                &[100_001, 100_002, 100_003],
+                Some(MlxDtype::BFloat16),
+                MlxDtype::BFloat16,
+                true,
+            ),
+            Some(&[100_003][..])
+        );
+        // Boundary: empty memo, unchanged slice, or missing device matrix forces full rebuild.
+        assert_eq!(
+            append_delta_token_ids(
+                &[],
+                &[100_001],
+                Some(MlxDtype::BFloat16),
+                MlxDtype::BFloat16,
+                true
+            ),
+            None
+        );
+        assert_eq!(
+            append_delta_token_ids(
+                &[100_001],
+                &[100_001],
+                Some(MlxDtype::BFloat16),
+                MlxDtype::BFloat16,
+                true
+            ),
+            None
+        );
+        assert_eq!(
+            append_delta_token_ids(
+                &[100_001],
+                &[100_001, 100_002],
+                Some(MlxDtype::BFloat16),
+                MlxDtype::BFloat16,
+                false,
+            ),
+            None
+        );
+        // Negative: dtype change or circular ring overwrite forces full rebuild.
+        assert_eq!(
+            append_delta_token_ids(
+                &[100_001],
+                &[100_001, 100_002],
+                Some(MlxDtype::Float16),
+                MlxDtype::BFloat16,
+                true,
+            ),
+            None
+        );
+        assert_eq!(
+            append_delta_token_ids(
+                &[100_001, 100_002],
+                &[100_099, 100_002, 100_003],
+                Some(MlxDtype::BFloat16),
+                MlxDtype::BFloat16,
+                true,
+            ),
+            None
+        );
     }
 }

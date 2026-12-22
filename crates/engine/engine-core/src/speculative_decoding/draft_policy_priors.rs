@@ -132,14 +132,21 @@ pub(super) fn prior_relative_cost_curve(
             // plain decode on resident Qwen4-35B-A3B via `qwen4-dflash2-payoff`
             // (`14.24 ms` at T=1 -> `22.63 ms` at T=4 -> `27.72 ms` at T=6 ->
             // `32.08 ms` at T=8: `b(4)=1.59`, `b(6)=1.95`, `b(8)=2.25`).
-            let measured_low: [f64; 9] = [1.0, 1.0, 1.21, 1.40, 1.59, 1.77, 1.95, 2.10, 2.25];
+            // `b(2)` and `b(3)` include the fixed ~3 ms drafter step jump at
+            // `T >= 2` (`+0.21` of `T=1`) plus per-row MoE verify slope so
+            // observing `T = 2` never inflates `b(4)` via `reconcile_other_widths`
+            // and starves 4-row prose trees (#3441).
+            let measured_low: [f64; 9] = [1.0, 1.0, 1.38, 1.49, 1.59, 1.77, 1.95, 2.10, 2.25];
             relative[..9].copy_from_slice(&measured_low);
             for (rows, entry) in relative.iter_mut().enumerate().skip(9) {
                 *entry = 2.25 + 0.15 * (rows - 8) as f64;
             }
         }
         DraftTargetCostProfile::SparseMoeStreamed => {
-            for (rows, entry) in relative.iter_mut().enumerate().skip(2) {
+            // Include the fixed drafter step jump at T=2 before linear streamed
+            // verify scaling so T=2 does not appear artificially cheaper than T=4.
+            relative[2] = 1.34;
+            for (rows, entry) in relative.iter_mut().enumerate().skip(3) {
                 *entry = 1.0 + 0.25 * (rows - 1) as f64;
             }
         }

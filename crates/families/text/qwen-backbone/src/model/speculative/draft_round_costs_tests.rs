@@ -114,3 +114,61 @@ fn should_clear_all_timing_and_lockout_state_on_reset() {
     assert_eq!(costs.break_even_tokens_a_round(), None);
     assert!(costs.should_a_reply_try_rounds());
 }
+
+#[test]
+fn should_winsorize_upward_stall_spikes_and_heal_downward_from_cold_samples() {
+    let costs = DraftRoundCosts::default();
+    costs.record_plain_token(Duration::from_millis(16));
+    costs.record_round(Duration::from_millis(30));
+
+    // A single 5,000 ms preemption stall must be capped at 1.5x (45 ms -> +1.5 ms EMA)
+    // rather than spiking round_milliseconds to ~530 ms and locking out future replies.
+    costs.record_round(Duration::from_millis(5_000));
+    let after_stall_ms = costs.round_milliseconds().expect("round timed");
+    assert!(
+        (after_stall_ms - 31.5).abs() < 1e-6,
+        "expected winsorized 31.5 ms after 5 s stall, got {after_stall_ms}"
+    );
+
+    // Cold 150 ms initial plain-token sample heals rapidly downward on steady 16 ms tokens.
+    let cold_costs = DraftRoundCosts::default();
+    cold_costs.record_plain_token(Duration::from_millis(150));
+    cold_costs.record_plain_token(Duration::from_millis(16));
+    let healed_ms = cold_costs.plain_token_milliseconds().expect("plain timed");
+    assert!(
+        healed_ms < 90.0,
+        "expected fast downward recovery from cold 150 ms plain sample, got {healed_ms}"
+    );
+}
+
+#[test]
+fn should_clear_stale_round_latency_when_lockout_retries_and_mark_stale_plain_timing() {
+    let costs = costs_breaking_even_at_four_tokens();
+    costs.record_tokens_a_round(2.5);
+    costs.record_tokens_a_round(2.4);
+
+    for _ in 0..15 {
+        assert!(!costs.should_a_reply_try_rounds());
+        assert!(costs.round_milliseconds().is_some());
+    }
+    // The 16th reply retries and re-seeds round latency on its first fresh
+    // non-zero round instead of blending into stale 40 ms pre-lockout residue.
+    assert!(costs.should_a_reply_try_rounds());
+    // Negative: a zero-duration observation must not consume the retry re-seed.
+    costs.record_round(Duration::ZERO);
+    costs.record_round(Duration::from_millis(22));
+    let refreshed_ms = costs.round_milliseconds().expect("re-seeded round");
+    assert!(
+        (refreshed_ms - 22.0).abs() < 1e-6,
+        "expected fresh 22.0 ms after retry re-seed, got {refreshed_ms}"
+    );
+
+    // Plain-token staleness advances across long drafting streaks and resets on plain timing.
+    assert!(!costs.plain_token_timing_is_stale());
+    for _ in 0..256 {
+        costs.record_round(Duration::from_millis(25));
+    }
+    assert!(costs.plain_token_timing_is_stale());
+    costs.record_plain_token(Duration::from_millis(18));
+    assert!(!costs.plain_token_timing_is_stale());
+}

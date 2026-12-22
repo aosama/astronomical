@@ -5,11 +5,14 @@
 use std::time::{Duration, Instant};
 
 use engine_core::speculative_decoding::draft_policy::{
-    DraftPolicy, DraftTargetCostProfile, MAXIMUM_POLICY_VERIFY_ROWS,
+    DenseBlockWidener, DraftPolicy, DraftTargetCostProfile, MAXIMUM_POLICY_VERIFY_ROWS,
 };
 use text_generation::RequestDecoderStateStack;
 
 use crate::Qwen4ExpModelBaseExt as _;
+use crate::qwen3_5_core::draft_tree_decode::draft_tree_round::DraftTreeRoundOutcome;
+use crate::qwen3_5_core::draft_tree_decode::draft_tree_size::query_heads_per_key_value_head;
+use crate::qwen3_5_core::draft_tree_decode::engine_draft_runtime::Qwen3_5SpeculativeDraftRuntime;
 use crate::qwen3_5_core::draft_tree_decode::sequential_constrained_verification::SequentialLogitConstraints;
 use crate::qwen3_5_text::model::Qwen3_5Model;
 
@@ -17,8 +20,10 @@ use crate::qwen3_5_text::inference_execution::context_copy_proposer::ContextCopy
 use crate::qwen3_5_text::inference_execution::engine_request::Qwen3_5EngineRequest;
 
 /// Discrete verify-row buckets for sparse MoE targets (prevents
-/// `mlx_buffer_cache` shape churn while scaling up to 8 rows).
-const MOE_CANDIDATE_VERIFY_WIDTHS: [usize; 4] = [1, 4, 6, 8];
+/// `mlx_buffer_cache` shape churn while offering a smooth `8 -> 6 -> 4 -> 2`
+/// step-down on moderate-acceptance literary prose instead of dropping straight
+/// from 4 to plain decode; #3441).
+const MOE_CANDIDATE_VERIFY_WIDTHS: [usize; 5] = [1, 2, 4, 6, 8];
 
 /// Discrete verify-row buckets for large dense targets (`DenseBlockWidener`
 /// selects 8 vs 16 rows; `1` provides automatic plain-decode fallback).
@@ -67,7 +72,7 @@ pub(in crate::qwen3_5_text::inference_execution) fn ensure_model_draft_policy(
     }
 }
 
-/// Discrete candidate verify widths for `model` (`&[1, 4, 6, 8]` for MoE,
+/// Discrete candidate verify widths for `model` (`&[1, 2, 4, 6, 8]` for MoE,
 /// `&[1, 4, 8]` for compact dense targets capped at 8 rows, `&[1, 8, 16]` for
 /// larger dense targets).
 #[must_use]
@@ -294,4 +299,94 @@ fn max_verify_rows_for_model(model: &Qwen3_5Model) -> usize {
     } else {
         MAXIMUM_POLICY_VERIFY_ROWS
     }
+}
+
+/// Upper bound on verify rows planned for one draft-tree or context-copy round,
+/// capped by both the drafter/dense-widener budget and `DraftPolicy` headroom.
+pub(in crate::qwen3_5_text::inference_execution) fn planned_verify_rows_for_round(
+    model: &Qwen3_5Model,
+    draft_runtime: &Qwen3_5SpeculativeDraftRuntime,
+    used_copied_chain: bool,
+    copied_len: usize,
+    dense_block_row_limit: Option<usize>,
+    available_headroom_bytes: u64,
+    marginal_bytes_per_extra_row: u64,
+) -> usize {
+    let base_rows = if used_copied_chain {
+        copied_len + 1
+    } else {
+        let budget_rows = draft_runtime.tree_options.node_budget + 1;
+        dense_block_row_limit.map_or(budget_rows, |limit| budget_rows.min(limit))
+    };
+    let policy_cap = model
+        .reply_measurement
+        .draft_policy
+        .borrow()
+        .as_ref()
+        .map_or(base_rows, |policy| {
+            policy.headroom_capped_max_rows(available_headroom_bytes, marginal_bytes_per_extra_row)
+        });
+    base_rows.min(policy_cap).max(1)
+}
+
+/// Feeds one completed draft-tree or context-copy round into `DraftPolicy`,
+/// `DenseBlockWidener`, and `DraftRoundCosts`.
+pub(in crate::qwen3_5_text::inference_execution) fn observe_completed_draft_tree_round(
+    model: &Qwen3_5Model,
+    context_copy: &mut ContextCopyProposer,
+    dense_block_widener: &mut DenseBlockWidener,
+    round_outcome: &DraftTreeRoundOutcome,
+    round_elapsed_ms: f64,
+    used_copied_chain: bool,
+    copy_match_length: Option<usize>,
+) {
+    if used_copied_chain {
+        observe_context_copy_round_in_policy(
+            model,
+            context_copy,
+            copy_match_length,
+            round_outcome.drafted_token_count,
+            round_outcome.accepted_proposal_count,
+        );
+        return;
+    }
+    if model.config.expert_count() == 0 {
+        let kept_rows = round_outcome.accepted_proposal_count + 1;
+        dense_block_widener.observe_round(kept_rows, round_outcome.verified_row_count);
+    }
+    if let Some(policy) = model.reply_measurement.draft_policy.borrow_mut().as_mut() {
+        if round_outcome.verified_row_count <= 1 {
+            // Exclude drafter latency from the T=1 plain decode scale.
+            let verify_only_ms = round_outcome.stages.verify.elapsed.as_secs_f64() * 1_000.0;
+            policy.observe_latency(1, verify_only_ms);
+        } else {
+            policy.observe_round(
+                round_outcome.verified_row_count,
+                round_elapsed_ms,
+                &round_outcome.step_confidences,
+                round_outcome.accepted_proposal_count,
+            );
+        }
+        if let Some(baseline_ms) = policy.baseline_step_ms() {
+            model
+                .reply_measurement
+                .draft_round_costs
+                .refine_warmup_plain_token_seconds(baseline_ms / 1_000.0);
+        }
+    }
+}
+
+/// Maximum linear copied nodes that still fit the row-exact tree attention
+/// kernel tile budget (`row_count * query_group <= 128`, capped at 16 rows).
+#[must_use]
+pub(in crate::qwen3_5_text::inference_execution) fn maximum_copied_nodes_for_tree_target(
+    model: &Qwen3_5Model,
+) -> usize {
+    let query_group = query_heads_per_key_value_head(
+        model.config.query_head_count(),
+        model.config.key_value_head_count(),
+    )
+    .max(1) as usize;
+    let maximum_rows = (128 / query_group).min(16);
+    maximum_rows.saturating_sub(1)
 }

@@ -55,6 +55,9 @@ const RELATIVE_SHAPE_ALPHA: f64 = 0.10;
 const STALE_WIDTH_REVERSION_ALPHA: f64 = 0.02;
 const RELATIVE_OBSERVATION_LOWER_MULTIPLIER: f64 = 0.75;
 const RELATIVE_OBSERVATION_UPPER_MULTIPLIER: f64 = 1.25;
+/// Caps upward single-step stalls on direct `T = 1` observations while still
+/// tracking genuine context-growth latency increases.
+const DIRECT_BASELINE_UPWARD_MULTIPLIER: f64 = 1.5;
 const NEURAL_RATE_EMA_ALPHA: f64 = 0.15;
 const DEFAULT_UNSEEDED_STEP_MS: f64 = 15.0;
 const MINIMUM_RELATIVE_COST: f64 = 1.0;
@@ -281,8 +284,28 @@ impl DraftPolicy {
         max_allowed_rows: usize,
         expected_tokens_for_width: impl Fn(usize) -> f64,
     ) -> DraftWidthDecision {
+        self.select_verify_rows_with_plain_overhead(
+            candidate_widths,
+            max_allowed_rows,
+            0.0,
+            expected_tokens_for_width,
+        )
+    }
+
+    fn select_verify_rows_with_plain_overhead(
+        &self,
+        candidate_widths: &[usize],
+        max_allowed_rows: usize,
+        sunk_plain_overhead_ms: f64,
+        expected_tokens_for_width: impl Fn(usize) -> f64,
+    ) -> DraftWidthDecision {
         let effective_cap = max_allowed_rows.clamp(1, self.max_verify_rows);
-        let plain_cost_ms = self.cost_ms(1);
+        let extra_plain_ms = if sunk_plain_overhead_ms.is_finite() && sunk_plain_overhead_ms > 0.0 {
+            sunk_plain_overhead_ms
+        } else {
+            0.0
+        };
+        let plain_cost_ms = (self.cost_ms(1) + extra_plain_ms).max(1e-6);
         let mut best_decision = DraftWidthDecision {
             verify_row_count: 1,
             expected_accepted_tokens: 1.0,
@@ -372,13 +395,40 @@ impl DraftPolicy {
         available_headroom_bytes: u64,
         marginal_bytes_per_extra_row: u64,
     ) -> DraftWidthDecision {
+        self.select_tree_verify_rows_after_draft(
+            candidate_widths,
+            parent_indices,
+            reach_probabilities,
+            available_headroom_bytes,
+            marginal_bytes_per_extra_row,
+            0.0,
+        )
+    }
+
+    /// Selects the optimal draft-tree verify width after the drafter forward
+    /// has already executed for `sunk_draft_ms`: comparing against the true
+    /// post-draft `T = 1` cost (`cost_ms(1) + sunk_draft_ms`) avoids throwing
+    /// away all proposals after paying the drafter tax (#3441).
+    #[must_use]
+    pub fn select_tree_verify_rows_after_draft(
+        &self,
+        candidate_widths: &[usize],
+        parent_indices: &[Option<usize>],
+        reach_probabilities: &[f32],
+        available_headroom_bytes: u64,
+        marginal_bytes_per_extra_row: u64,
+        sunk_draft_ms: f64,
+    ) -> DraftWidthDecision {
         let headroom_cap =
             self.headroom_capped_max_rows(available_headroom_bytes, marginal_bytes_per_extra_row);
         let max_tree_rows =
             (parent_indices.len().min(reach_probabilities.len()) + 1).min(headroom_cap);
-        self.select_verify_rows(candidate_widths, max_tree_rows, |rows| {
-            self.expected_accepted_tree_tokens(parent_indices, reach_probabilities, rows)
-        })
+        self.select_verify_rows_with_plain_overhead(
+            candidate_widths,
+            max_tree_rows,
+            sunk_draft_ms,
+            |rows| self.expected_accepted_tree_tokens(parent_indices, reach_probabilities, rows),
+        )
     }
 
     /// Updates the factored latency model from one observed verify or plain step.
@@ -392,7 +442,15 @@ impl DraftPolicy {
         }
         if verify_row_count == 1 {
             self.global_scale_ms = if self.has_baseline_seed {
-                ema(self.global_scale_ms, elapsed_ms, GLOBAL_SCALE_DIRECT_ALPHA)
+                // Winsorize upward spikes (OS preemption, slab growth) so one
+                // stalled plain step cannot inflate `s` and distort `b(T)`.
+                let bounded_elapsed =
+                    elapsed_ms.min(self.global_scale_ms * DIRECT_BASELINE_UPWARD_MULTIPLIER);
+                ema(
+                    self.global_scale_ms,
+                    bounded_elapsed,
+                    GLOBAL_SCALE_DIRECT_ALPHA,
+                )
             } else {
                 elapsed_ms
             };

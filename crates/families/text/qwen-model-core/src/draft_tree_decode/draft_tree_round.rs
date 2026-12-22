@@ -43,9 +43,12 @@ use super::speculation_session_admission::VerificationTokenChoice;
 /// dynamic context shortlist ring.
 pub struct DraftSession {
     context_states: Option<DrafterContextStates>,
-    /// [1, rows, taps x hidden]: taps of rows committed since the drafter
-    /// last ran, starting at `first_pending_position`.
-    pending_tap_rows: Option<MlxArray>,
+    /// Contiguous `[1, rows, taps x hidden]` tap chunks committed since the
+    /// drafter last ran, starting at `first_pending_position`. Buffered lazily
+    /// so plain-token warmup captures stay O(1) per token instead of copying
+    /// earlier pending rows on every step (#3441).
+    pending_tap_chunks: Vec<MlxArray>,
+    pending_row_count: i32,
     first_pending_position: i32,
     pub(super) keyed_seed: u64,
     pub(super) dynamic_shortlist: Option<DynamicContextShortlist>,
@@ -56,12 +59,22 @@ impl DraftSession {
     pub fn new(keyed_seed: u64) -> Self {
         Self {
             context_states: None,
-            pending_tap_rows: None,
+            pending_tap_chunks: Vec::new(),
+            pending_row_count: 0,
             first_pending_position: 0,
             keyed_seed,
             dynamic_shortlist: None,
             dynamic_shortlist_device_memo: DynamicShortlistDeviceMemo::new(),
         }
+    }
+
+    /// Drops retained drafter context slabs and pending taps during a long
+    /// plain-decode cooldown while preserving the per-session dynamic
+    /// shortlist so vocabulary memory survives when drafting resumes (#3441).
+    pub fn clear_pending_and_context_preserving_shortlist(&mut self) {
+        self.context_states = None;
+        self.pending_tap_chunks.clear();
+        self.pending_row_count = 0;
     }
 
     /// Initializes the per-session dynamic context vocabulary ring from the
@@ -98,40 +111,76 @@ impl DraftSession {
         let runtime = model.draft_tree_model_base().runtime();
         let tap_references: Vec<&MlxArray> = layer_taps.iter().collect();
         let joined_taps = runtime.concatenate_axis(&tap_references, -1)?;
-        let pending_tap_rows = match self.pending_tap_rows.take() {
-            Some(pending)
-                if pending_tap_span_is_contiguous(
-                    self.first_pending_position,
-                    pending.shape()[1],
-                    first_position,
-                ) =>
-            {
-                runtime.concatenate_axis(&[&pending, &joined_taps], 1)?
-            }
-            // When `DraftTapCapture` already dropped earlier spans (e.g., on a
-            // later prompt stretch that filled the window on its own) or a span
-            // is replayed, reset the pending base position instead of creating
-            // a non-contiguous gap and misaligning drafter RoPE positions.
-            _ => {
-                self.first_pending_position = first_position;
-                joined_taps
-            }
-        };
-        let pending_shape = pending_tap_rows.shape();
-        let dropped_row_count = rows_beyond_the_context_limit(pending_shape[1], context_row_limit);
-        self.pending_tap_rows = Some(if dropped_row_count > 0 {
-            self.first_pending_position += dropped_row_count;
-            runtime.slice(
-                &pending_tap_rows,
-                &[0, dropped_row_count, 0],
-                &pending_shape,
-                &[1, 1, 1],
-            )?
+        let incoming_rows = joined_taps.shape()[1];
+        if !self.pending_tap_chunks.is_empty()
+            && pending_tap_span_is_contiguous(
+                self.first_pending_position,
+                self.pending_row_count,
+                first_position,
+            )
+        {
+            self.pending_tap_chunks.push(joined_taps);
+            self.pending_row_count += incoming_rows;
         } else {
-            pending_tap_rows
-        });
+            // When `DraftTapCapture` already dropped earlier spans (e.g., on a
+            // later prompt stretch or after a plain-decode cooldown gap), reset
+            // the pending base position instead of misaligning drafter RoPE.
+            self.first_pending_position = first_position;
+            self.pending_tap_chunks.clear();
+            self.pending_tap_chunks.push(joined_taps);
+            self.pending_row_count = incoming_rows;
+        }
+        self.trim_pending_taps_to_limit(runtime, context_row_limit)?;
         self.invalidate_context_states_if_misaligned();
         Ok(())
+    }
+
+    fn trim_pending_taps_to_limit(
+        &mut self,
+        runtime: &runtime_integration::MlxRuntime,
+        context_row_limit: Option<i32>,
+    ) -> Result<(), TextExecutionError> {
+        let mut rows_to_drop =
+            rows_beyond_the_context_limit(self.pending_row_count, context_row_limit);
+        while rows_to_drop > 0 {
+            let Some(front_chunk) = self.pending_tap_chunks.first() else {
+                break;
+            };
+            let front_rows = front_chunk.shape()[1];
+            if front_rows <= rows_to_drop {
+                self.pending_tap_chunks.remove(0);
+                self.first_pending_position += front_rows;
+                self.pending_row_count -= front_rows;
+                rows_to_drop -= front_rows;
+            } else {
+                let front_shape = front_chunk.shape();
+                let sliced =
+                    runtime.slice(front_chunk, &[0, rows_to_drop, 0], &front_shape, &[1, 1, 1])?;
+                self.pending_tap_chunks[0] = sliced;
+                self.first_pending_position += rows_to_drop;
+                self.pending_row_count -= rows_to_drop;
+                rows_to_drop = 0;
+            }
+        }
+        Ok(())
+    }
+
+    fn take_pending_tap_rows(
+        &mut self,
+        runtime: &runtime_integration::MlxRuntime,
+    ) -> Result<MlxArray, TextExecutionError> {
+        self.pending_row_count = 0;
+        let chunks = std::mem::take(&mut self.pending_tap_chunks);
+        match chunks.len() {
+            0 => Err(TextExecutionError::InvalidInput {
+                description: "a draft round needs the target's taps for the rows before it",
+            }),
+            1 => Ok(chunks.into_iter().next().expect("checked length 1")),
+            _ => {
+                let chunk_refs: Vec<&MlxArray> = chunks.iter().collect();
+                Ok(runtime.concatenate_axis(&chunk_refs, 1)?)
+            }
+        }
     }
 
     /// Drops retained drafter context states if `first_pending_position` moved
@@ -161,10 +210,11 @@ impl DraftSession {
             .context_states
             .as_ref()
             .map_or(0, DrafterContextStates::payload_byte_count);
-        let pending_tap_bytes = self
-            .pending_tap_rows
-            .as_ref()
-            .map_or(0, |pending_tap_rows| pending_tap_rows.byte_count() as u64);
+        let pending_tap_bytes: u64 = self
+            .pending_tap_chunks
+            .iter()
+            .map(|chunk| chunk.byte_count() as u64)
+            .fold(0, u64::saturating_add);
         context_bytes
             .saturating_add(pending_tap_bytes)
             .saturating_add(self.dynamic_shortlist_device_memo.payload_byte_count())
@@ -172,21 +222,29 @@ impl DraftSession {
 
     /// Whether the drafter has rows to read: a round cannot start without
     /// the target's taps for the tokens before it.
-    pub const fn has_pending_tap_rows(&self) -> bool {
-        self.pending_tap_rows.is_some()
+    pub fn has_pending_tap_rows(&self) -> bool {
+        self.pending_row_count > 0
     }
 
-    /// Runs the pending tap rows so they hold no graph of the forward that
-    /// produced them.
+    /// Runs the latest pending tap chunk — plus any trimmed front slice — so
+    /// pending taps hold no graph or pre-slice backing buffer from the forward
+    /// that produced them. Already-evaluated front chunks are a no-op in MLX.
     pub fn evaluate_pending_tap_rows<Target: DraftRoundTarget>(
         &self,
         model: &Target,
     ) -> Result<(), TextExecutionError> {
-        if let Some(pending_tap_rows) = self.pending_tap_rows.as_ref() {
-            model
-                .draft_tree_model_base()
-                .runtime()
-                .evaluate_arrays(&[pending_tap_rows])?;
+        let runtime = model.draft_tree_model_base().runtime();
+        match (
+            self.pending_tap_chunks.first(),
+            self.pending_tap_chunks.last(),
+        ) {
+            (Some(first_chunk), Some(latest_chunk)) if self.pending_tap_chunks.len() > 1 => {
+                runtime.evaluate_arrays(&[first_chunk, latest_chunk])?;
+            }
+            (Some(only_chunk), _) => {
+                runtime.evaluate_arrays(&[only_chunk])?;
+            }
+            _ => {}
         }
         Ok(())
     }
@@ -234,7 +292,7 @@ pub fn rows_beyond_the_context_limit(
 #[derive(Debug, Clone, Copy)]
 pub struct DraftRoundPolicyInput<'a> {
     pub policy: &'a DraftPolicy,
-    /// Discrete verify-row buckets (e.g. `&[1, 4, 6, 8]` for MoE, `&[1, 8, 16]`
+    /// Discrete verify-row buckets (e.g. `&[1, 2, 4, 6, 8]` for MoE, `&[1, 8, 16]`
     /// for dense) so `mlx_buffer_cache` never churns arbitrary intermediate shapes.
     pub candidate_widths: &'a [usize],
     pub available_headroom_bytes: u64,
@@ -299,6 +357,19 @@ pub struct DraftTreeRoundStages {
     pub pick: StageCost,
     /// Handing the kept rows' taps to the drafter and committing the chain.
     pub keep: StageCost,
+}
+
+impl DraftTreeRoundStages {
+    /// Total execution time spent inside the four speculative round stages,
+    /// excluding queue-draining and response-streaming time between rounds.
+    #[must_use]
+    pub fn total_elapsed(&self) -> std::time::Duration {
+        self.draft
+            .elapsed
+            .saturating_add(self.verify.elapsed)
+            .saturating_add(self.pick.elapsed)
+            .saturating_add(self.keep.elapsed)
+    }
 }
 
 /// What one stage of a round cost.
@@ -507,14 +578,16 @@ fn resolve_round_tree_rows<Target: DraftRoundTarget>(
 pub(super) fn prune_tree_if_requested(
     tree: &mut engine_core::speculative_decoding::dflash_drafter::DraftTree,
     round_request: &DraftTreeRoundRequest,
+    sunk_draft_ms: f64,
 ) {
     if let Some(policy_input) = round_request.policy_input {
-        let decision = policy_input.policy.select_tree_verify_rows(
+        let decision = policy_input.policy.select_tree_verify_rows_after_draft(
             policy_input.candidate_widths,
             &tree.parent_indices,
             &tree.reach_probabilities,
             policy_input.available_headroom_bytes,
             policy_input.marginal_bytes_per_extra_row,
+            sunk_draft_ms,
         );
         tree.truncate_to(decision.verify_row_count.saturating_sub(1));
         return;
@@ -541,13 +614,8 @@ fn drafted_tree_rows<Target: DraftRoundTarget>(
 ) -> Result<(TreeRows, Vec<f32>), TextExecutionError> {
     let runtime = model.draft_tree_model_base().runtime();
     let configuration = &draft_runtime.drafter_configuration;
-    let pending_tap_rows =
-        draft_session
-            .pending_tap_rows
-            .take()
-            .ok_or(TextExecutionError::InvalidInput {
-                description: "a draft round needs the target's taps for the rows before it",
-            })?;
+    let draft_started_at = std::time::Instant::now();
+    let pending_tap_rows = draft_session.take_pending_tap_rows(runtime)?;
     let context_states = draft_session.context_states.get_or_insert_with(|| {
         DrafterContextStates::new(configuration, draft_session.first_pending_position)
     });
@@ -592,7 +660,10 @@ fn drafted_tree_rows<Target: DraftRoundTarget>(
             draft_runtime,
             draft_session,
             selector_weights,
-            &hidden_rows,
+            super::draft_tree_round_selection::DraftedHiddenBlock {
+                hidden_rows: &hidden_rows,
+                draft_started_at,
+            },
             round_request,
             tree_options,
         );
@@ -609,5 +680,6 @@ fn drafted_tree_rows<Target: DraftRoundTarget>(
         round_request,
         tree_options,
         draft_session.keyed_seed,
+        draft_started_at,
     ))
 }

@@ -19,19 +19,31 @@ use super::engine_draft_runtime::Qwen3_5SpeculativeDraftRuntime;
 use super::shortlist_candidates::score_shortlist_candidates;
 use super::speculation_session_admission::VerificationTokenChoice;
 
+/// Drafted hidden rows together with when the drafter forward began, so
+/// post-draft pruning prices `T = 1` with the already-sunk drafter cost.
+pub(super) struct DraftedHiddenBlock<'hidden> {
+    pub hidden_rows: &'hidden MlxArray,
+    pub draft_started_at: std::time::Instant,
+}
+
 pub(super) fn select_host_linear_chain_rows<Target: DraftRoundTarget>(
     model: &Target,
     draft_runtime: &Qwen3_5SpeculativeDraftRuntime,
     draft_session: &mut DraftSession,
     selector_weights: &CandidateSelectorWeights,
-    hidden_rows: &MlxArray,
+    drafted_block: DraftedHiddenBlock<'_>,
     round_request: &DraftTreeRoundRequest,
     tree_options: DraftTreeOptions,
 ) -> Result<(TreeRows, Vec<f32>), TextExecutionError> {
     let model_base = model.draft_tree_model_base();
     let runtime = model_base.runtime();
     let configuration = &draft_runtime.drafter_configuration;
-    let candidates = draft_block_candidates(model_base, draft_session, configuration, hidden_rows)?;
+    let candidates = draft_block_candidates(
+        model_base,
+        draft_session,
+        configuration,
+        drafted_block.hidden_rows,
+    )?;
     let keyed_noise = RequestKeyedNoise {
         seed: draft_session.keyed_seed,
     };
@@ -40,7 +52,7 @@ pub(super) fn select_host_linear_chain_rows<Target: DraftRoundTarget>(
     let tree = select_host_linear_chain_from_candidates(
         runtime,
         selector_weights,
-        hidden_rows,
+        drafted_block.hidden_rows,
         candidates,
         round_request.bonus_token_id,
         u64::from(round_request.context_length_tokens),
@@ -54,6 +66,7 @@ pub(super) fn select_host_linear_chain_rows<Target: DraftRoundTarget>(
         tree,
         round_request,
         tree_options,
+        drafted_block.draft_started_at.elapsed().as_secs_f64() * 1_000.0,
     ))
 }
 
@@ -104,8 +117,9 @@ fn finalize_selected_draft_tree(
     mut tree: DraftTree,
     round_request: &DraftTreeRoundRequest,
     tree_options: DraftTreeOptions,
+    sunk_draft_ms: f64,
 ) -> (TreeRows, Vec<f32>) {
-    prune_tree_if_requested(&mut tree, round_request);
+    prune_tree_if_requested(&mut tree, round_request, sunk_draft_ms);
     if tree_options.children_per_node > 1 {
         tree.collapse_to_linear_chain_if_nearly_single_path();
     }
@@ -164,6 +178,7 @@ pub(super) fn select_tree_rows_from_lattice(
     round_request: &DraftTreeRoundRequest,
     tree_options: DraftTreeOptions,
     keyed_seed: u64,
+    draft_started_at: std::time::Instant,
 ) -> (TreeRows, Vec<f32>) {
     let keyed_noise = RequestKeyedNoise { seed: keyed_seed };
     let (noise, sampling_temperature) =
@@ -177,7 +192,12 @@ pub(super) fn select_tree_rows_from_lattice(
         },
         noise,
     );
-    finalize_selected_draft_tree(tree, round_request, tree_options)
+    finalize_selected_draft_tree(
+        tree,
+        round_request,
+        tree_options,
+        draft_started_at.elapsed().as_secs_f64() * 1_000.0,
+    )
 }
 
 /// The block's candidate lattice from pre-selected shortlist `candidates`.
