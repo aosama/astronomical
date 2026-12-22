@@ -13,7 +13,7 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use crate::arguments::UsageError;
+use crate::arguments::{UsageError, next_lossy_flag_value, set_flag_once};
 
 const JSON_FLAG: &str = "--json";
 const TOWER_FLAG: &str = "--tower";
@@ -96,15 +96,15 @@ fn parse_add(arguments: &[OsString]) -> Result<VisionAddArguments, UsageError> {
             JSON_FLAG if render_json => return Err(UsageError::RepeatedArgument(JSON_FLAG)),
             JSON_FLAG => render_json = true,
             TOWER_FLAG => {
-                let tower_text = flag_value(remaining_arguments.next(), TOWER_FLAG)?;
-                set_once(&mut tower_model, tower_text, TOWER_FLAG)?;
+                let tower_text = next_lossy_flag_value(remaining_arguments.next(), TOWER_FLAG)?;
+                set_flag_once(&mut tower_model, TOWER_FLAG, tower_text)?;
             }
             OUTPUT_FLAG => {
-                let output_text = flag_value(remaining_arguments.next(), OUTPUT_FLAG)?;
-                set_once(
+                let output_text = next_lossy_flag_value(remaining_arguments.next(), OUTPUT_FLAG)?;
+                set_flag_once(
                     &mut output_directory,
-                    PathBuf::from(output_text),
                     OUTPUT_FLAG,
+                    PathBuf::from(output_text),
                 )?;
             }
             _ if argument_text.starts_with('-') || text_model.is_some() => {
@@ -128,34 +128,6 @@ fn parse_add(arguments: &[OsString]) -> Result<VisionAddArguments, UsageError> {
         output_directory,
         render_json,
     })
-}
-
-fn flag_value(
-    next_argument: Option<&OsString>,
-    flag_name: &'static str,
-) -> Result<String, UsageError> {
-    match next_argument {
-        Some(next_argument) => {
-            let value_text = next_argument.to_string_lossy().into_owned();
-            if value_text.is_empty() || value_text.starts_with('-') {
-                return Err(UsageError::MissingValue(flag_name));
-            }
-            Ok(value_text)
-        }
-        None => Err(UsageError::MissingValue(flag_name)),
-    }
-}
-
-fn set_once<Value>(
-    slot: &mut Option<Value>,
-    value: Value,
-    flag_name: &'static str,
-) -> Result<(), UsageError> {
-    if slot.is_some() {
-        return Err(UsageError::RepeatedArgument(flag_name));
-    }
-    *slot = Some(value);
-    Ok(())
 }
 
 fn split_models_and_json(

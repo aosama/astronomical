@@ -10,7 +10,7 @@ use config::AstronomicalRuntimeInstance;
 
 use ipc_protocol::{DaemonCatalogEntry, DaemonListedModel};
 
-use crate::transport::ipc::DaemonProbeError;
+use crate::verbs::single_frame_exchange::impl_daemon_journey_error_conversions;
 use crate::{DaemonProbe, formatting::format_gigabytes, model_lifecycle::ModelLifecycle};
 use thiserror::Error;
 
@@ -236,45 +236,7 @@ pub enum ModelsError {
     StdoutUnwritable { cause: String },
 }
 
-impl From<DaemonProbeError> for ModelsError {
-    fn from(probe_error: DaemonProbeError) -> Self {
-        match probe_error {
-            DaemonProbeError::DaemonNotRunning { disclosure } => {
-                ModelsError::DaemonNotRunning { disclosure }
-            }
-            DaemonProbeError::DaemonStoppedResponding => ModelsError::DaemonStoppedResponding,
-            DaemonProbeError::DaemonRejected { reason } => ModelsError::DaemonRejected { reason },
-        }
-    }
-}
-
-impl From<crate::model_lifecycle::ModelLifecycleError> for ModelsError {
-    fn from(lifecycle_error: crate::model_lifecycle::ModelLifecycleError) -> Self {
-        match lifecycle_error {
-            crate::model_lifecycle::ModelLifecycleError::DaemonNotRunning { disclosure } => {
-                ModelsError::DaemonNotRunning { disclosure }
-            }
-            crate::model_lifecycle::ModelLifecycleError::WorkerNotReady => {
-                ModelsError::WorkerNotReady
-            }
-            crate::model_lifecycle::ModelLifecycleError::DaemonStoppedResponding => {
-                ModelsError::DaemonStoppedResponding
-            }
-            crate::model_lifecycle::ModelLifecycleError::ModelUnavailable { reason } => {
-                ModelsError::ModelUnavailable { reason }
-            }
-            crate::model_lifecycle::ModelLifecycleError::DownloadFailed { reason } => {
-                ModelsError::DownloadFailed { reason }
-            }
-        }
-    }
-}
-
-impl std::fmt::Debug for ModelsError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(&self.to_string())
-    }
-}
+impl_daemon_journey_error_conversions!(ModelsError, probe_rejected = DaemonRejected);
 
 // Parsed `astronomical models` invocation.
 

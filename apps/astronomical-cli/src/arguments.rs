@@ -20,7 +20,12 @@ use embed_arguments::parse_embed_arguments;
 
 mod decide_arguments;
 mod embed_arguments;
+pub(crate) mod flag_parsing;
 mod help_text;
+
+pub(crate) use flag_parsing::{
+    flag_value, next_lossy_flag_value, parse_seed_flag, set_flag_once, take_single_positional,
+};
 
 use help_text::HELP_TEXT;
 
@@ -288,25 +293,6 @@ fn parse_positional_model_id(raw_model_id: &OsString) -> Result<String, UsageErr
     Ok(model_id.to_owned())
 }
 
-/// Reads the value that must follow a value-taking flag. A missing,
-/// invalid, empty, or flag-shaped value is the same usage failure: the
-/// flag's value is what is missing.
-pub(crate) fn flag_value(
-    remaining_arguments: &[OsString],
-    value_index: usize,
-    flag_name: &'static str,
-) -> Result<String, UsageError> {
-    let raw_value = remaining_arguments
-        .get(value_index)
-        .ok_or(UsageError::MissingValue(flag_name))?
-        .to_str()
-        .ok_or(UsageError::MissingValue(flag_name))?;
-    if raw_value.is_empty() || raw_value.starts_with('-') {
-        return Err(UsageError::MissingValue(flag_name));
-    }
-    Ok(raw_value.to_owned())
-}
-
 /// Pure: whether the launcher's own arguments ask for verbose tracing. A
 /// `-v` after `--` belongs to the harness, so it does not turn on the CLI's
 /// own debug output.
@@ -368,29 +354,12 @@ fn parse_launch_arguments(all_arguments: &[OsString]) -> Result<LaunchArguments,
     while argument_index < remaining_arguments.len() {
         let argument = &remaining_arguments[argument_index];
         if argument == "--model" {
-            if model_id.is_some() {
-                return Err(UsageError::RepeatedArgument("--model"));
-            }
-            model_id = Some(flag_value(
-                remaining_arguments,
-                argument_index + 1,
-                "--model",
-            )?);
+            let requested_model = flag_value(remaining_arguments, argument_index + 1, "--model")?;
+            set_flag_once(&mut model_id, "--model", requested_model)?;
             argument_index += 2;
             continue;
         }
-        if argument.to_string_lossy().starts_with('-') {
-            return Err(UsageError::UnknownArgument(
-                argument.to_string_lossy().into_owned(),
-            ));
-        }
-        if tool_slug.is_some() {
-            return Err(UsageError::MultipleTools);
-        }
-        let raw_tool_slug = argument
-            .to_str()
-            .ok_or_else(|| UsageError::UnknownArgument(argument.to_string_lossy().into_owned()))?;
-        tool_slug = Some(raw_tool_slug.to_owned());
+        take_single_positional(&mut tool_slug, argument, |_| UsageError::MultipleTools)?;
         argument_index += 1;
     }
 
@@ -414,31 +383,23 @@ fn parse_respond_arguments(
             argument_index += consumed_argument_count;
             continue;
         }
-        if argument.to_string_lossy().starts_with('-') {
-            return Err(UsageError::UnknownArgument(
-                argument.to_string_lossy().into_owned(),
-            ));
-        }
-        if accumulated_respond_arguments.prompt.is_some() {
-            return Err(UsageError::RespondPromptConflict);
-        }
-        let raw_prompt = argument
-            .to_str()
-            .ok_or_else(|| UsageError::UnknownArgument(argument.to_string_lossy().into_owned()))?;
-        accumulated_respond_arguments.prompt = Some(raw_prompt.to_owned());
+        take_single_positional(&mut accumulated_respond_arguments.prompt, argument, |_| {
+            UsageError::RespondPromptConflict
+        })?;
         argument_index += 1;
     }
 
+    let prompt = accumulated_respond_arguments
+        .prompt
+        .ok_or(UsageError::RespondPromptRequired)?;
     Ok(RespondArguments {
-        prompt: accumulated_respond_arguments
-            .prompt
-            .ok_or(UsageError::RespondPromptRequired)?,
         images: accumulated_respond_arguments.images,
         model_id: accumulated_respond_arguments.model_id,
         instructions: accumulated_respond_arguments.instructions,
         thinking_budget: accumulated_respond_arguments.thinking_budget,
         schema_path: accumulated_respond_arguments.schema_path,
         no_stream: accumulated_respond_arguments.no_stream,
+        ..RespondArguments::for_prompt(prompt)
     })
 }
 
@@ -470,14 +431,12 @@ impl RespondArgumentAccumulator {
     ) -> Result<Option<usize>, UsageError> {
         let argument = &remaining_arguments[argument_index];
         if argument == "--schema" {
-            if self.schema_path.is_some() {
-                return Err(UsageError::RepeatedArgument("--schema"));
-            }
-            self.schema_path = Some(PathBuf::from(flag_value(
-                remaining_arguments,
-                argument_index + 1,
+            let schema_value = flag_value(remaining_arguments, argument_index + 1, "--schema")?;
+            set_flag_once(
+                &mut self.schema_path,
                 "--schema",
-            )?));
+                PathBuf::from(schema_value),
+            )?;
             return Ok(Some(2));
         }
         if argument == "--image" {
@@ -486,14 +445,8 @@ impl RespondArgumentAccumulator {
             return Ok(Some(2));
         }
         if argument == "--model" {
-            if self.model_id.is_some() {
-                return Err(UsageError::RepeatedArgument("--model"));
-            }
-            self.model_id = Some(flag_value(
-                remaining_arguments,
-                argument_index + 1,
-                "--model",
-            )?);
+            let model_value = flag_value(remaining_arguments, argument_index + 1, "--model")?;
+            set_flag_once(&mut self.model_id, "--model", model_value)?;
             return Ok(Some(2));
         }
         if argument == "--text" {
@@ -513,22 +466,18 @@ impl RespondArgumentAccumulator {
             return Ok(Some(2));
         }
         if argument == "--instructions" {
-            if self.instructions.is_some() {
-                return Err(UsageError::RepeatedArgument("--instructions"));
-            }
-            self.instructions = Some(flag_value(
-                remaining_arguments,
-                argument_index + 1,
-                "--instructions",
-            )?);
+            let instructions_value =
+                flag_value(remaining_arguments, argument_index + 1, "--instructions")?;
+            set_flag_once(&mut self.instructions, "--instructions", instructions_value)?;
             return Ok(Some(2));
         }
         if argument == "--thinking-budget" {
-            if self.thinking_budget.is_some() {
-                return Err(UsageError::RepeatedArgument("--thinking-budget"));
-            }
-            self.thinking_budget =
-                Some(parse_thinking_budget(remaining_arguments, argument_index)?);
+            let parsed_budget = parse_thinking_budget(remaining_arguments, argument_index)?;
+            set_flag_once(
+                &mut self.thinking_budget,
+                "--thinking-budget",
+                parsed_budget,
+            )?;
             return Ok(Some(2));
         }
         if argument == "--no-stream" {

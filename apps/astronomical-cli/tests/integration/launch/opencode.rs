@@ -10,7 +10,9 @@ use astronomical_cli::{
 use tempfile::TempDir;
 
 use super::launch_session_fixtures::{
-    install_fake_harness, path_value_of, prepare_session, two_chat_models_json,
+    assert_rejects_unknown_launch_tool, assert_requires_model_flag_without_terminal,
+    assert_warns_on_narrow_context_window, install_fake_harness, path_value_of, prepare_session,
+    two_chat_models_json,
 };
 use crate::integration::support::stub_loopback_http::{
     StubAstronomical, chat_models_json, embedding_model_json, image_model_json, mixed_library_json,
@@ -57,20 +59,7 @@ fn should_fail_when_opencode_is_missing() {
 fn should_reject_an_unsupported_tool_name() {
     let temporary_directory = TempDir::new().expect("temp dir");
     install_fake_opencode(temporary_directory.path());
-    let error = prepare_session(
-        Some("aider"),
-        None,
-        "127.0.0.1:1".parse().expect("unused port"),
-        path_value_of(&temporary_directory),
-        false,
-        "",
-    )
-    .expect_err("aider is not a registered launch tool");
-    assert!(matches!(error, LaunchError::UnknownTool { .. }));
-    assert_eq!(
-        error.to_string(),
-        "Unknown tool aider. Supported tools: opencode, codex, claude, copilot, pi"
-    );
+    assert_rejects_unknown_launch_tool(&temporary_directory, "aider");
 }
 
 #[test]
@@ -231,21 +220,7 @@ fn should_skip_image_and_embedding_rows_when_one_chat_model_exists() {
 fn should_require_model_flag_when_several_chat_models_exist_without_a_terminal() {
     let temporary_directory = TempDir::new().expect("temp dir");
     install_fake_opencode(temporary_directory.path());
-    let stub_server = StubAstronomical::spawn(ready_status_json(), &two_chat_models_json());
-    let error = prepare_session(
-        Some("opencode"),
-        None,
-        stub_server.bind_address,
-        path_value_of(&temporary_directory),
-        false,
-        "",
-    )
-    .expect_err("non-interactive picker");
-    assert!(matches!(error, LaunchError::ModelPickerRequired));
-    assert_eq!(
-        error.to_string(),
-        "Choose a model with --model; several chat models are installed."
-    );
+    assert_requires_model_flag_without_terminal(&temporary_directory, "opencode");
 }
 
 #[test]
@@ -353,21 +328,11 @@ fn should_reject_a_model_flag_that_is_not_a_library_chat_model() {
 fn should_warn_when_the_selected_model_context_is_under_64k() {
     let temporary_directory = TempDir::new().expect("temp dir");
     install_fake_opencode(temporary_directory.path());
-    let stub_server = StubAstronomical::spawn(
-        ready_status_json(),
-        &chat_models_json(&[("library-chat-model", 32_768)]),
+    assert_warns_on_narrow_context_window(
+        &temporary_directory,
+        "opencode",
+        "64k or larger context window",
     );
-    let (_, stderr_text) = prepare_session(
-        Some("opencode"),
-        None,
-        stub_server.bind_address,
-        path_value_of(&temporary_directory),
-        false,
-        "",
-    )
-    .expect("narrow context still launches");
-    assert!(stderr_text.contains("64k or larger context window"));
-    assert!(stderr_text.contains("32768"));
 }
 
 #[test]

@@ -16,7 +16,9 @@ use astronomical_cli::{
 };
 use tempfile::TempDir;
 
-use crate::integration::support::stub_loopback_http::chat_models_json;
+use crate::integration::support::stub_loopback_http::{
+    StubAstronomical, chat_models_json, ready_status_json,
+};
 
 /// Bounds every call to the stub daemon, so a launch journey that waits on a
 /// stub that never answers fails within seconds instead of hanging the suite.
@@ -111,4 +113,68 @@ pub fn prepare_session_with_arguments(
     )?;
     let stderr_text = String::from_utf8(stderr_bytes).expect("stderr utf8");
     Ok((prepared_launch, stderr_text))
+}
+
+/// Asserts that `astronomical launch <unknown>` names the supported tool slugs.
+pub fn assert_rejects_unknown_launch_tool(temporary_directory: &TempDir, unknown_slug: &str) {
+    let launch_error = prepare_session(
+        Some(unknown_slug),
+        None,
+        "127.0.0.1:1".parse().expect("unused port"),
+        path_value_of(temporary_directory),
+        false,
+        "",
+    )
+    .expect_err("unregistered launch tool must fail");
+    assert!(matches!(launch_error, LaunchError::UnknownTool { .. }));
+    assert_eq!(
+        launch_error.to_string(),
+        format!(
+            "Unknown tool {unknown_slug}. Supported tools: opencode, codex, claude, copilot, pi"
+        )
+    );
+}
+
+/// Asserts that non-interactive `launch <tool>` demands `--model` when multiple
+/// chat models are installed.
+pub fn assert_requires_model_flag_without_terminal(temporary_directory: &TempDir, tool_slug: &str) {
+    let stub_server = StubAstronomical::spawn(ready_status_json(), &two_chat_models_json());
+    let launch_error = prepare_session(
+        Some(tool_slug),
+        None,
+        stub_server.bind_address,
+        path_value_of(temporary_directory),
+        false,
+        "",
+    )
+    .expect_err("non-interactive picker requires --model");
+    assert!(matches!(launch_error, LaunchError::ModelPickerRequired));
+    assert_eq!(
+        launch_error.to_string(),
+        "Choose a model with --model; several chat models are installed."
+    );
+}
+
+/// Asserts that `launch <tool>` warns on stderr when a selected model's context
+/// window is below 64k tokens.
+pub fn assert_warns_on_narrow_context_window(
+    temporary_directory: &TempDir,
+    tool_slug: &str,
+    expected_phrase: &str,
+) {
+    let stub_server = StubAstronomical::spawn(
+        ready_status_json(),
+        &chat_models_json(&[("library-chat-model", 32_768)]),
+    );
+    let (_prepared_launch, stderr_text) = prepare_session(
+        Some(tool_slug),
+        None,
+        stub_server.bind_address,
+        path_value_of(temporary_directory),
+        false,
+        "",
+    )
+    .expect("narrow context still launches");
+    assert!(stderr_text.contains(expected_phrase), "{stderr_text}");
+    assert!(stderr_text.contains("32768"), "{stderr_text}");
 }

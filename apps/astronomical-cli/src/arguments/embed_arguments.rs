@@ -3,7 +3,7 @@
 
 use std::{ffi::OsString, path::PathBuf};
 
-use super::{UsageError, flag_value};
+use super::{UsageError, flag_value, set_flag_once, take_single_positional};
 use crate::verbs::embed::EmbedArguments;
 
 pub(super) fn parse_embed_arguments(
@@ -16,40 +16,20 @@ pub(super) fn parse_embed_arguments(
     while argument_index < remaining_arguments.len() {
         let argument = &remaining_arguments[argument_index];
         if argument == "--model" {
-            if model_id.is_some() {
-                return Err(UsageError::RepeatedArgument("--model"));
-            }
-            model_id = Some(flag_value(
-                remaining_arguments,
-                argument_index + 1,
-                "--model",
-            )?);
+            let requested_model = flag_value(remaining_arguments, argument_index + 1, "--model")?;
+            set_flag_once(&mut model_id, "--model", requested_model)?;
             argument_index += 2;
             continue;
         }
         if argument == "--file" {
-            if file_path.is_some() {
-                return Err(UsageError::RepeatedArgument("--file"));
-            }
             let file_value = flag_value(remaining_arguments, argument_index + 1, "--file")?;
-            file_path = Some(PathBuf::from(file_value));
+            set_flag_once(&mut file_path, "--file", PathBuf::from(file_value))?;
             argument_index += 2;
             continue;
         }
-        if argument.to_string_lossy().starts_with('-') {
-            return Err(UsageError::UnknownArgument(
-                argument.to_string_lossy().into_owned(),
-            ));
-        }
-        if text.is_some() {
-            return Err(UsageError::UnknownArgument(
-                argument.to_string_lossy().into_owned(),
-            ));
-        }
-        let raw_text = argument
-            .to_str()
-            .ok_or_else(|| UsageError::UnknownArgument(argument.to_string_lossy().into_owned()))?;
-        text = Some(raw_text.to_owned());
+        take_single_positional(&mut text, argument, |unexpected| {
+            UsageError::UnknownArgument(unexpected.to_owned())
+        })?;
         argument_index += 1;
     }
     if text.is_some() && file_path.is_some() {

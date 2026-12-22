@@ -23,12 +23,12 @@ use config::AstronomicalRuntimeInstance;
 use decision_contract::{DecisionFailure, OrderedJsonValue, QuestionOutcome, system_one_response};
 use ipc_protocol::{DaemonRequest, DaemonResponse};
 use thiserror::Error;
-use tokio::time::timeout;
 
-use crate::daemon_frame_wait::{
-    DaemonWaitBounds, DaemonWentSilent, DaemonWorkWatch, await_frame_watching_daemon_work,
+use crate::daemon_frame_wait::DaemonWaitBounds;
+use crate::verbs::download_progress_line::prepare_model_with_stderr_progress;
+use crate::verbs::single_frame_exchange::{
+    impl_daemon_journey_error_conversions, send_request_and_await_terminal_frame,
 };
-use crate::transport::ipc::DaemonProbeError;
 use crate::{DaemonProbe, ModelLifecycle, RequiredCapability};
 
 /// Parsed `astronomical decide` invocation before any IPC work.
@@ -100,22 +100,13 @@ pub async fn run_decide(
         download_stall_bound: decide_dependencies.download_stall_bound,
         download_poll_interval: decide_dependencies.download_poll_interval,
     };
-    let mut progress_started = false;
-    let decision_model_id = model_lifecycle
-        .prepare_model_id(
-            decide_arguments.model_id.as_deref(),
-            RequiredCapability::Decisions,
-            &mut |progress_line: &str| {
-                progress_started = true;
-                let _ = write!(decide_dependencies.stderr, "\r{progress_line}");
-                let _ = decide_dependencies.stderr.flush();
-            },
-        )
-        .await?;
-    if progress_started {
-        // Finalize the live progress line before the JSON document owns stdout.
-        let _ = writeln!(decide_dependencies.stderr);
-    }
+    let decision_model_id = prepare_model_with_stderr_progress(
+        &model_lifecycle,
+        decide_arguments.model_id.as_deref(),
+        RequiredCapability::Decisions,
+        decide_dependencies.stderr,
+    )
+    .await?;
     let wait_bounds = DecisionWaitBounds {
         request_timeout: decide_dependencies.request_timeout,
         model_load_stall_bound: decide_dependencies.model_load_stall_bound,
@@ -178,40 +169,23 @@ pub async fn request_decisions(
     wait_bounds: DecisionWaitBounds,
     stderr: &mut dyn Write,
 ) -> Result<DecisionsAnswered, DecideError> {
-    let mut daemon_client = daemon_probe.connect().await?;
     let decide_generate_request = DaemonRequest::DecideGenerate {
         model: Some(decision_request.decision_model_id),
         state: decision_request.state,
         questions: decision_request.questions,
     };
-    match timeout(
-        wait_bounds.request_timeout,
-        daemon_client.send_request(&decide_generate_request),
-    )
-    .await
-    {
-        Ok(Ok(())) => {}
-        Ok(Err(_)) | Err(_) => return Err(DecideError::DaemonStoppedResponding),
-    }
-    // The request can wait behind a generation or a model load with nothing on this
-    // connection, so the bound is on hearing nothing at all, not on the answer's time.
     let daemon_wait_bounds = DaemonWaitBounds {
         silence_bound: wait_bounds.request_timeout,
         load_stall_bound: wait_bounds.model_load_stall_bound,
         work_poll_interval: wait_bounds.daemon_work_poll_interval,
     };
-    let terminal_frame = await_frame_watching_daemon_work(
-        daemon_client.next_response(),
+    let decisions_response = send_request_and_await_terminal_frame(
         daemon_probe,
+        &decide_generate_request,
         daemon_wait_bounds,
-        &mut DaemonWorkWatch::default(),
         stderr,
     )
     .await?;
-    let decisions_response = match terminal_frame {
-        Ok(Some(decisions_response)) => decisions_response,
-        Ok(None) | Err(_) => return Err(DecideError::DaemonStoppedResponding),
-    };
     decisions_answered(decisions_response)
 }
 
@@ -329,53 +303,7 @@ impl DecideError {
     }
 }
 
-impl From<DaemonWentSilent> for DecideError {
-    fn from(_daemon_went_silent: DaemonWentSilent) -> Self {
-        DecideError::DaemonStoppedResponding
-    }
-}
-
-impl From<DaemonProbeError> for DecideError {
-    fn from(probe_error: DaemonProbeError) -> Self {
-        match probe_error {
-            DaemonProbeError::DaemonNotRunning { disclosure } => {
-                DecideError::DaemonNotRunning { disclosure }
-            }
-            DaemonProbeError::DaemonStoppedResponding => DecideError::DaemonStoppedResponding,
-            DaemonProbeError::DaemonRejected { reason } => DecideError::DownloadFailed { reason },
-        }
-    }
-}
-
-impl From<crate::model_lifecycle::ModelLifecycleError> for DecideError {
-    fn from(lifecycle_error: crate::model_lifecycle::ModelLifecycleError) -> Self {
-        match lifecycle_error {
-            crate::model_lifecycle::ModelLifecycleError::DaemonNotRunning { disclosure } => {
-                DecideError::DaemonNotRunning { disclosure }
-            }
-            crate::model_lifecycle::ModelLifecycleError::WorkerNotReady => {
-                DecideError::WorkerNotReady
-            }
-            crate::model_lifecycle::ModelLifecycleError::DaemonStoppedResponding => {
-                DecideError::DaemonStoppedResponding
-            }
-            crate::model_lifecycle::ModelLifecycleError::ModelUnavailable { reason } => {
-                DecideError::ModelUnavailable { reason }
-            }
-            crate::model_lifecycle::ModelLifecycleError::DownloadFailed { reason } => {
-                DecideError::DownloadFailed { reason }
-            }
-        }
-    }
-}
-
-// The debug form must carry the same user-facing guidance as the display
-// form: journeys and tests report whichever rendering they captured.
-impl std::fmt::Debug for DecideError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(&self.to_string())
-    }
-}
+impl_daemon_journey_error_conversions!(DecideError, with_silent);
 
 #[cfg(test)]
 #[path = "decide_tests.rs"]
