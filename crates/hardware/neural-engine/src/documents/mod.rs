@@ -11,6 +11,7 @@ pub mod gated_delta_masks;
 pub mod gated_delta_step;
 pub mod mil_graph;
 pub mod mil_graph_operations;
+pub mod mil_graph_quantization;
 pub mod mil_graph_shapes;
 mod mil_graph_slicing;
 pub mod mil_graph_state_operations;
