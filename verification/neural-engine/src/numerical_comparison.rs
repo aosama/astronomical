@@ -104,6 +104,21 @@ pub fn compare_values(
     }
     let norm_product = (totals.reference_squared_sum * totals.candidate_squared_sum).sqrt();
     let reference_rms = (totals.reference_squared_sum / reference_values.len() as f64).sqrt();
+    let cosine_similarity = if totals.non_finite_candidate_count > 0 {
+        // Any NaN or Inf candidate invalidates cosine similarity; returning 0.0
+        // ensures all-NaN outputs never masquerade as identical zero vectors.
+        0.0
+    } else if norm_product == 0.0 {
+        // Only two identically all-zero finite vectors have cosine 1.0; an
+        // all-zero candidate against a non-zero reference has zero similarity.
+        if totals.reference_squared_sum == 0.0 && totals.candidate_squared_sum == 0.0 {
+            1.0
+        } else {
+            0.0
+        }
+    } else {
+        totals.dot_product / norm_product
+    };
     Ok(NumericalComparison {
         maximum_absolute_error: totals.maximum_absolute_error,
         maximum_relative_error: totals.maximum_relative_error,
@@ -112,13 +127,7 @@ pub fn compare_values(
             reference_rms,
         ),
         mean_absolute_error: totals.absolute_error_sum / reference_values.len() as f64,
-        // Two all-zero vectors are identical, which cosine similarity
-        // otherwise leaves as 0/0.
-        cosine_similarity: if norm_product == 0.0 {
-            1.0
-        } else {
-            totals.dot_product / norm_product
-        },
+        cosine_similarity,
         non_finite_candidate_count: totals.non_finite_candidate_count,
         compared_value_count: reference_values.len(),
     })

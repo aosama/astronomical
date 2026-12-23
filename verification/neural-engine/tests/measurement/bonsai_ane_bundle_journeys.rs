@@ -178,14 +178,19 @@ fn verify_restart_repeatability(
         repeat_first.greedy_tokens[0], repeat_second.greedy_tokens[0],
         "restart() must produce identical first greedy token"
     );
-    let repeat_cos = compare_values(
+    let repeat_comparison = compare_values(
         &repeat_first.prompt_end_logits,
         &repeat_second.prompt_end_logits,
-    )?
-    .cosine_similarity;
+    )?;
+    assert_eq!(
+        repeat_comparison.non_finite_candidate_count, 0,
+        "restart repeatability produced {} non-finite logits",
+        repeat_comparison.non_finite_candidate_count
+    );
     assert!(
-        repeat_cos > 0.999999,
-        "restart repeatability cosine {repeat_cos}"
+        repeat_comparison.cosine_similarity > 0.999999,
+        "restart repeatability cosine {}",
+        repeat_comparison.cosine_similarity
     );
     Ok(())
 }
@@ -198,11 +203,10 @@ fn verify_against_gpu_reference(
     let read_reply_tokens =
         &baseline_reply.reply_tokens[..baseline_reply.decode_token_seconds.len()];
     let gpu_ref = gpu.reply_reference(baseline_prompt, read_reply_tokens);
-    let prompt_cos = compare_values(
+    let prompt_comparison = compare_values(
         &gpu_ref.prompt_end_logits,
         &baseline_reply.prompt_end_logits,
-    )?
-    .cosine_similarity;
+    )?;
     let mut top1_matches = 0_usize;
     for (ane_tok, gpu_tok) in baseline_reply
         .greedy_tokens
@@ -216,12 +220,20 @@ fn verify_against_gpu_reference(
     let gpu_prefill_tps = baseline_prompt.len() as f64 / gpu_ref.prompt_seconds;
     let (gpu_dec_tps, gpu_dec_ms) = summarize_decode(&gpu_ref.reply_token_seconds);
     eprintln!(
-        "[{LOG_LABEL}] GPU vs ANE (1548-tok): prompt_end_cos={prompt_cos:.6} | top1_match={top1_matches}/{} | GPU prefill={gpu_prefill_tps:.0} tok/s decode={gpu_dec_tps:.1} tok/s ({gpu_dec_ms:.2} ms/tok)",
+        "[{LOG_LABEL}] GPU vs ANE (1548-tok): prompt_end_cos={:.6} (non_finite={}) | top1_match={top1_matches}/{} | GPU prefill={gpu_prefill_tps:.0} tok/s decode={gpu_dec_tps:.1} tok/s ({gpu_dec_ms:.2} ms/tok)",
+        prompt_comparison.cosine_similarity,
+        prompt_comparison.non_finite_candidate_count,
         gpu_ref.most_likely_tokens.len()
     );
+    assert_eq!(
+        prompt_comparison.non_finite_candidate_count, 0,
+        "whole-model ANE produced {} non-finite logits",
+        prompt_comparison.non_finite_candidate_count
+    );
     assert!(
-        prompt_cos >= MINIMUM_LOGIT_COSINE,
-        "whole-model ANE logits drifted from GPU: cosine {prompt_cos:.6} < {MINIMUM_LOGIT_COSINE}"
+        prompt_comparison.cosine_similarity >= MINIMUM_LOGIT_COSINE,
+        "whole-model ANE logits drifted from GPU: cosine {:.6} < {MINIMUM_LOGIT_COSINE}",
+        prompt_comparison.cosine_similarity
     );
     Ok(())
 }
