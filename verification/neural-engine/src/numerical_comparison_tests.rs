@@ -76,6 +76,19 @@ fn should_count_non_finite_candidates_without_poisoning_the_metrics() {
 
     assert_eq!(comparison.non_finite_candidate_count, 2);
     assert_eq!(comparison.maximum_absolute_error, 0.0);
+    assert_eq!(comparison.cosine_similarity, 0.0);
+}
+
+#[test]
+fn should_report_zero_cosine_for_all_nan_candidates_or_zero_against_nonzero() {
+    let all_nan =
+        compare_values(&[1.0, -2.0, 3.0], &[f32::NAN, f32::NAN, f32::NAN]).expect("comparable");
+    assert_eq!(all_nan.non_finite_candidate_count, 3);
+    assert_eq!(all_nan.cosine_similarity, 0.0);
+
+    let zero_candidate = compare_values(&[1.0, -2.0], &[0.0, 0.0]).expect("comparable");
+    assert_eq!(zero_candidate.non_finite_candidate_count, 0);
+    assert_eq!(zero_candidate.cosine_similarity, 0.0);
 }
 
 #[test]
