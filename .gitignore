@@ -38,6 +38,16 @@ ScreenShots/
 !.env.example
 *.local
 
+# Signing keys, certificates, provisioning profiles, and distribution packages
+*.p8
+*.p12
+*.pem
+*.key
+*.mobileprovision
+*.provisionprofile
+*.dmg
+*.pkg
+
 # Logs and temporary files
 *.log
 *.tmp
