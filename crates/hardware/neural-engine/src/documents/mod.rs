@@ -10,6 +10,7 @@ pub mod gated_delta_layout;
 pub mod gated_delta_masks;
 pub mod gated_delta_step;
 pub mod mil_graph;
+pub mod mil_graph_compression;
 pub mod mil_graph_operations;
 pub mod mil_graph_quantization;
 pub mod mil_graph_shapes;
@@ -23,6 +24,8 @@ pub mod model_interface;
 pub mod package_layout;
 pub mod projection;
 pub mod rotated_mlp;
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) mod test_support;
 pub mod vision_tower;
 pub mod vision_tower_attention;
 pub mod vision_tower_weights;

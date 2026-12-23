@@ -19,23 +19,21 @@ const METADATA_BYTES: usize = 64;
 
 /// `MILBlob::Blob::BlobDataType` codes for the element types used here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
 pub enum BlobElementType {
-    Float16,
-    UnsignedInt8,
-    Int8,
-    UnsignedInt4,
-    UnsignedInt6,
+    Float16 = 1,
+    UnsignedInt8 = 3,
+    Int8 = 4,
+    UnsignedInt1 = 9,
+    UnsignedInt2 = 10,
+    UnsignedInt4 = 11,
+    UnsignedInt3 = 12,
+    UnsignedInt6 = 13,
 }
 
 impl BlobElementType {
     fn storage_code(self) -> u32 {
-        match self {
-            Self::Float16 => 1,
-            Self::UnsignedInt8 => 3,
-            Self::Int8 => 4,
-            Self::UnsignedInt4 => 11,
-            Self::UnsignedInt6 => 13,
-        }
+        self as u32
     }
 }
 
@@ -113,29 +111,45 @@ impl WeightBlobFile {
         self.append_blob(BlobElementType::Int8, &raw_bytes, 0)
     }
 
+    /// Appends 1-bit unsigned values (`0..=1`), packed eight per byte LSB-first.
+    pub fn append_uint1(&mut self, codes: &[u8]) -> u64 {
+        self.append_sub_byte(BlobElementType::UnsignedInt1, 1, codes)
+    }
+
+    /// Appends 2-bit unsigned values (`0..=3`), packed four per byte LSB-first.
+    pub fn append_uint2(&mut self, codes: &[u8]) -> u64 {
+        self.append_sub_byte(BlobElementType::UnsignedInt2, 2, codes)
+    }
+
+    /// Appends 3-bit unsigned values (`0..=7`), packed LSB-first across bytes.
+    pub fn append_uint3(&mut self, codes: &[u8]) -> u64 {
+        self.append_sub_byte(BlobElementType::UnsignedInt3, 3, codes)
+    }
+
     /// Appends 4-bit codes (each `0..=15`), packed two per byte.
     pub fn append_uint4(&mut self, codes: &[u8]) -> u64 {
-        let unused_bits = if codes.len().is_multiple_of(2) { 0 } else { 4 };
-        self.append_blob(
-            BlobElementType::UnsignedInt4,
-            &pack_uint4_low_nibble_first(codes),
-            unused_bits,
-        )
+        self.append_sub_byte(BlobElementType::UnsignedInt4, 4, codes)
     }
 
     /// Appends 6-bit codes (each `0..=63`), packed four values per three bytes.
     pub fn append_uint6(&mut self, codes: &[u8]) -> u64 {
-        let remaining_bits = (codes.len() * 6) % 8;
+        self.append_sub_byte(BlobElementType::UnsignedInt6, 6, codes)
+    }
+
+    fn append_sub_byte(
+        &mut self,
+        element_type: BlobElementType,
+        bit_width: usize,
+        codes: &[u8],
+    ) -> u64 {
+        let remaining_bits = (codes.len() * bit_width) % 8;
         let unused_bits = if remaining_bits == 0 {
             0
         } else {
             (8 - remaining_bits) as u64
         };
-        self.append_blob(
-            BlobElementType::UnsignedInt6,
-            &pack_uint6_low_bits_first(codes),
-            unused_bits,
-        )
+        let packed = pack_sub_byte_low_bits_first(codes, bit_width);
+        self.append_blob(element_type, &packed, unused_bits)
     }
 
     #[must_use]
@@ -230,35 +244,27 @@ fn blob_content_key(
     }
 }
 
-/// Packs 6-bit unsigned codes LSB-first into consecutive bytes, matching
-/// `MILBlob::PackUInt8Span<UInt6>`.
+/// Packs unsigned sub-byte codes (`bit_width` in `1..=7`) LSB-first into
+/// consecutive bytes, matching `MILBlob::PackUInt8Span<UIntN>`.
 #[must_use]
-pub fn pack_uint6_low_bits_first(codes: &[u8]) -> Vec<u8> {
-    let packed_byte_count = (codes.len() * 6).div_ceil(8);
+pub fn pack_sub_byte_low_bits_first(codes: &[u8], bit_width: usize) -> Vec<u8> {
+    assert!(
+        (1..=7).contains(&bit_width),
+        "sub-byte bit_width must be 1..=7"
+    );
+    let mask = ((1_u16 << bit_width) - 1) as u8;
+    let packed_byte_count = (codes.len() * bit_width).div_ceil(8);
     let mut packed_bytes = vec![0_u8; packed_byte_count];
-    for (code_index, code) in codes.iter().enumerate() {
-        let masked_code = u16::from(*code & 0x3f);
-        let bit_offset = code_index * 6;
+    for (code_index, &code) in codes.iter().enumerate() {
+        let masked_code = u16::from(code & mask);
+        let bit_offset = code_index * bit_width;
         let byte_index = bit_offset / 8;
         let shift = bit_offset % 8;
         let shifted = masked_code << shift;
         packed_bytes[byte_index] |= (shifted & 0xff) as u8;
-        if shift > 2 {
+        if shift + bit_width > 8 {
             packed_bytes[byte_index + 1] |= (shifted >> 8) as u8;
         }
-    }
-    packed_bytes
-}
-
-/// Element `n` occupies bits `4·(n mod 2)` of byte `n / 2`, the order
-/// `MILBlob::PackSubByteVec` uses.
-#[must_use]
-pub fn pack_uint4_low_nibble_first(codes: &[u8]) -> Vec<u8> {
-    let mut packed_bytes = Vec::with_capacity(codes.len().div_ceil(2));
-    for code_pair in codes.chunks(2) {
-        let low_nibble = code_pair[0] & 0x0f;
-        let high_nibble = code_pair.get(1).copied().unwrap_or(0) & 0x0f;
-        packed_bytes.push(low_nibble | (high_nibble << 4));
     }
     packed_bytes
 }
