@@ -165,20 +165,14 @@ mod macos_core_ml_contracts {
                 .expect("conv");
             graph.output("y", &y).expect("output");
 
-            let (interface, contents) = graph.finish().expect("finish");
-            let directory = tempfile::tempdir().expect("tempdir");
-            let package_path =
-                write_named_ml_package(directory.path(), label, &contents).expect("write");
-            let mut program =
-                CoreMlGraphProgram::load(&package_path, interface, CoreMlComputeUnits::CpuOnly)
-                    .unwrap_or_else(|error| panic!("{label} failed to compile/load: {error}"));
-            program
-                .write_input("x", &f32_slice_to_f16_bits(&inputs_f32))
-                .expect("write");
-            program.predict().expect("predict");
-            let mut out_bits = vec![0_u16; 8];
-            program.read_output("y", &mut out_bits).expect("read");
-            let out_f32 = f16_bits_slice_to_f32(&out_bits);
+            let out_f32 = crate::documents::test_support::run_single_input_graph_cpu(
+                graph,
+                label,
+                "x",
+                &inputs_f32,
+                "y",
+                8,
+            );
             let max_diff = expected
                 .iter()
                 .zip(out_f32.iter())

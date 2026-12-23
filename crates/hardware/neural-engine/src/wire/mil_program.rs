@@ -20,9 +20,13 @@ pub enum MilDataType {
     Float16 = 10,
     Int8 = 21,
     Int32 = 23,
+    Int4 = 25,
     UnsignedInt8 = 31,
     UnsignedInt4 = 35,
+    UnsignedInt2 = 36,
+    UnsignedInt1 = 37,
     UnsignedInt6 = 38,
+    UnsignedInt3 = 39,
 }
 
 impl MilDataType {
