@@ -22,6 +22,7 @@ const METADATA_BYTES: usize = 64;
 pub enum BlobElementType {
     Float16,
     UnsignedInt8,
+    Int8,
     UnsignedInt4,
     UnsignedInt6,
 }
@@ -31,6 +32,7 @@ impl BlobElementType {
         match self {
             Self::Float16 => 1,
             Self::UnsignedInt8 => 3,
+            Self::Int8 => 4,
             Self::UnsignedInt4 => 11,
             Self::UnsignedInt6 => 13,
         }
@@ -100,9 +102,15 @@ impl WeightBlobFile {
         self.append_blob(BlobElementType::Float16, &little_endian_halves, 0)
     }
 
-    /// Appends 8-bit codes, one per byte.
+    /// Appends 8-bit unsigned codes, one per byte.
     pub fn append_uint8(&mut self, codes: &[u8]) -> u64 {
         self.append_blob(BlobElementType::UnsignedInt8, codes, 0)
+    }
+
+    /// Appends signed 8-bit values as two's-complement bytes (`MILBlob` type 4).
+    pub fn append_int8(&mut self, values: &[i8]) -> u64 {
+        let raw_bytes: Vec<u8> = values.iter().map(|value| *value as u8).collect();
+        self.append_blob(BlobElementType::Int8, &raw_bytes, 0)
     }
 
     /// Appends 4-bit codes (each `0..=15`), packed two per byte.

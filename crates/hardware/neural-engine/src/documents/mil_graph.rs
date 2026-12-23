@@ -155,6 +155,17 @@ pub enum MilGraphError {
         port_count: usize,
         maximum_ports: usize,
     },
+    #[error("{operation}: quantization scale must be finite and positive, got {scale_bits:#010x}")]
+    InvalidQuantizationScale {
+        operation: &'static str,
+        scale_bits: u32,
+    },
+    #[error("{operation}: expected {expected:?} input tensor, got {actual:?}")]
+    QuantizationTypeMismatch {
+        operation: &'static str,
+        expected: MilDataType,
+        actual: MilDataType,
+    },
 }
 
 /// An ML Program under construction. Values are named `v<number>` in the order

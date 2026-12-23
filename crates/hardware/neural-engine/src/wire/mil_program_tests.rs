@@ -1,7 +1,7 @@
 use super::{
     MilDataType, MilOperation, append_map_entry, blob_file_tensor_value, bool_scalar_value,
-    fp16_tensor_value, int32_tensor_value, named_value_type, string_scalar_value,
-    tensor_value_type,
+    fp16_tensor_value, int8_tensor_value, int32_tensor_value, named_value_type,
+    string_scalar_value, tensor_value_type,
 };
 
 fn contains_subsequence(encoded: &[u8], expected_bytes: &[u8]) -> bool {
@@ -194,5 +194,34 @@ fn should_encode_an_fp16_scalar_without_dimensions() {
     assert!(contains_subsequence(
         &encoded,
         &[0x3a, 0x04, 0x0a, 0x02, 0x00, 0x3c]
+    ));
+}
+
+#[test]
+fn should_encode_int8_immediates_as_twos_complement_bytes() {
+    let encoded = int8_tensor_value(&[-128, 0, 127], &[3]);
+
+    assert!(contains_subsequence(
+        &encoded,
+        &tensor_value_type(MilDataType::Int8, &[3])
+    ));
+    // TensorValue{bytes(7){values(1): 80 00 7f}}.
+    assert!(contains_subsequence(
+        &encoded,
+        &[0x3a, 0x05, 0x0a, 0x03, 0x80, 0x00, 0x7f]
+    ));
+}
+
+#[test]
+fn should_encode_an_int8_scalar_without_dimensions() {
+    let encoded = int8_tensor_value(&[0], &[]);
+
+    assert!(contains_subsequence(
+        &encoded,
+        &tensor_value_type(MilDataType::Int8, &[])
+    ));
+    assert!(contains_subsequence(
+        &encoded,
+        &[0x3a, 0x03, 0x0a, 0x01, 0x00]
     ));
 }

@@ -90,6 +90,18 @@ fn should_store_uint8_codes_one_per_byte() {
 }
 
 #[test]
+fn should_store_int8_values_as_twos_complement_bytes_with_type_code_four() {
+    let mut blob_file = WeightBlobFile::new();
+
+    blob_file.append_int8(&[-128, -1, 0, 127]);
+    let file_bytes = blob_file.into_bytes();
+
+    assert_eq!(little_endian_u32(&file_bytes, 68), 4, "Int8 type code");
+    assert_eq!(little_endian_u64(&file_bytes, 72), 4, "size in bytes");
+    assert_eq!(&file_bytes[128..132], &[0x80, 0xff, 0x00, 0x7f]);
+}
+
+#[test]
 fn should_pack_the_first_code_into_the_low_nibble() {
     assert_eq!(
         pack_uint4_low_nibble_first(&[0x1, 0xf, 0x7]),

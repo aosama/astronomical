@@ -18,6 +18,7 @@ pub enum MilDataType {
     Bool = 1,
     String = 2,
     Float16 = 10,
+    Int8 = 21,
     Int32 = 23,
     UnsignedInt8 = 31,
     UnsignedInt4 = 35,
@@ -88,6 +89,15 @@ pub fn int32_tensor_value(int32_values: &[i32], dimensions: &[usize]) -> Vec<u8>
     immediate_tensor_value(MilDataType::Int32, dimensions, &tensor_value)
 }
 
+/// An immediate signed 8-bit integer tensor (or, with no `dimensions`, scalar).
+/// Core ML's MIL protobuf serializer packs 8-bit integer immediates into the
+/// `RepeatedBytes` field (`bytes`, field 7) of `TensorValue`.
+#[must_use]
+pub fn int8_tensor_value(int8_values: &[i8], dimensions: &[usize]) -> Vec<u8> {
+    let raw_bytes: Vec<u8> = int8_values.iter().map(|value| *value as u8).collect();
+    raw_bytes_tensor_value(MilDataType::Int8, &raw_bytes, dimensions)
+}
+
 /// An immediate fp16 tensor (or, with no `dimensions`, scalar). MIL keeps
 /// half-precision immediates as raw little-endian bytes, the `bytes` member of
 /// `TensorValue`, because protobuf has no 16-bit float.
@@ -97,11 +107,19 @@ pub fn fp16_tensor_value(fp16_values: &[u16], dimensions: &[usize]) -> Vec<u8> {
     for fp16_value in fp16_values {
         raw_bytes.extend_from_slice(&fp16_value.to_le_bytes());
     }
+    raw_bytes_tensor_value(MilDataType::Float16, &raw_bytes, dimensions)
+}
+
+fn raw_bytes_tensor_value(
+    data_type: MilDataType,
+    raw_bytes: &[u8],
+    dimensions: &[usize],
+) -> Vec<u8> {
     let mut repeated_bytes = Vec::new();
-    append_bytes_field(&mut repeated_bytes, 1, &raw_bytes);
+    append_bytes_field(&mut repeated_bytes, 1, raw_bytes);
     let mut tensor_value = Vec::new();
     append_bytes_field(&mut tensor_value, 7, &repeated_bytes);
-    immediate_tensor_value(MilDataType::Float16, dimensions, &tensor_value)
+    immediate_tensor_value(data_type, dimensions, &tensor_value)
 }
 
 /// An immediate scalar bool.
