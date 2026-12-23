@@ -17,6 +17,7 @@ pub mod hadamard_rotation;
 pub mod layer_error;
 pub mod layer_interface;
 pub mod layer_shape;
+pub mod residual_scale;
 pub mod root_mean_square_norm;
 pub mod rotary_position;
 pub mod stacked_decoder;

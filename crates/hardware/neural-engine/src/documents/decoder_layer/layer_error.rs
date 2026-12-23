@@ -84,6 +84,8 @@ pub enum DecoderLayerError {
         "banked attention declared {archive_bank_count} archive banks without an archive bank mask"
     )]
     MissingArchiveBankMask { archive_bank_count: usize },
+    #[error("residual_scale must be finite and within (0.0, 1.0], got {residual_scale}")]
+    InvalidResidualScale { residual_scale: f32 },
     #[error(
         "the {weight_name} lookup tables cover {covered_inputs} inputs to {output_channels:?} \
          outputs, where the layer has {expected_inputs} inputs and {expected_outputs} outputs"
