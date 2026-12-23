@@ -16,6 +16,7 @@ use super::mil_graph::{GraphValue, MilGraph, MilGraphError};
 use super::mil_graph_operations::{BinaryOperation, GeluMode};
 use super::mil_multi_function::{MilMultiFunctionProgram, MultiFunctionInterfaces};
 use super::package_layout::MlProgramPackageContents;
+use super::vision_tower_attention::{VisionAttentionTiling, attend_vision_heads};
 use crate::graph_interface::{GraphFeature, GraphInterface, GraphInterfaceError};
 
 pub const VISION_PATCH_INPUTS_NAME: &str = "patch_inputs";
@@ -233,7 +234,25 @@ pub fn vision_tower_multifunction_document(
     weights: &VisionTowerWeights<'_>,
     patch_buckets: &[usize],
 ) -> Result<(MultiFunctionInterfaces, MlProgramPackageContents), VisionTowerError> {
+    vision_tower_multifunction_document_with_tiling(
+        shape,
+        weights,
+        patch_buckets,
+        VisionAttentionTiling::default(),
+    )
+}
+
+/// Same as [`vision_tower_multifunction_document`], with explicit control over
+/// vision self-attention query tiling (used by A/B hardware benchmarks and
+/// exactness contracts).
+pub fn vision_tower_multifunction_document_with_tiling(
+    shape: VisionTowerShape,
+    weights: &VisionTowerWeights<'_>,
+    patch_buckets: &[usize],
+    attention_tiling: VisionAttentionTiling,
+) -> Result<(MultiFunctionInterfaces, MlProgramPackageContents), VisionTowerError> {
     shape.validate()?;
+    attention_tiling.validate()?;
     if patch_buckets.is_empty() {
         return Err(VisionTowerError::EmptyPatchBuckets);
     }
@@ -243,8 +262,13 @@ pub fn vision_tower_multifunction_document(
     for &patch_count in patch_buckets {
         validate_patch_bucket(shape, patch_count)?;
         let function_name = vision_function_name_for_patches(patch_count);
-        let graph =
-            build_vision_bucket_graph(program.start_function(), shape, weights, patch_count)?;
+        let graph = build_vision_bucket_graph(
+            program.start_function(),
+            shape,
+            weights,
+            patch_count,
+            attention_tiling,
+        )?;
         program.commit_function(&function_name, graph)?;
     }
     let default_function = vision_function_name_for_patches(patch_buckets[0]);
@@ -256,6 +280,7 @@ fn build_vision_bucket_graph(
     shape: VisionTowerShape,
     weights: &VisionTowerWeights<'_>,
     patch_count: usize,
+    attention_tiling: VisionAttentionTiling,
 ) -> Result<MilGraph, VisionTowerError> {
     let mut input_features = vision_bucket_input_features(shape, patch_count)?.into_iter();
     let patch_inputs = graph.input(input_features.next().expect("patch_inputs"));
@@ -295,6 +320,7 @@ fn build_vision_bucket_graph(
             &rotary_cosines_4d,
             &rotary_sines_4d,
             &attention_mask_4d,
+            attention_tiling,
         )?;
     }
 
@@ -314,6 +340,7 @@ fn append_vision_block(
     rotary_cosines_4d: &GraphValue,
     rotary_sines_4d: &GraphValue,
     attention_mask_4d: &GraphValue,
+    attention_tiling: VisionAttentionTiling,
 ) -> Result<GraphValue, VisionTowerError> {
     let norm1_output = affine_layer_norm(
         graph,
@@ -332,6 +359,7 @@ fn append_vision_block(
         rotary_cosines_4d,
         rotary_sines_4d,
         attention_mask_4d,
+        attention_tiling,
     )?;
     let post_attention = graph.binary(BinaryOperation::Add, hidden_states, &attention_output)?;
 
@@ -371,6 +399,7 @@ fn append_vision_attention(
     rotary_cosines_4d: &GraphValue,
     rotary_sines_4d: &GraphValue,
     attention_mask_4d: &GraphValue,
+    attention_tiling: VisionAttentionTiling,
 ) -> Result<GraphValue, VisionTowerError> {
     let head_dimension = shape.head_dimension();
     let qkv_projected = affine_projection(
@@ -393,13 +422,15 @@ fn append_vision_attention(
     // while keeping dot products well inside fp16 range on the Neural Engine.
     let attention_scale = (head_dimension as f64).powf(-0.5) as f32;
     let scaled_queries = graph.scale(&rotated_queries, attention_scale)?;
-    let attention_scores = graph.matmul(&scaled_queries, &rotated_keys, true, false)?;
-    let masked_scores = graph.binary(BinaryOperation::Add, &attention_scores, attention_mask_4d)?;
-    let attention_weights = graph.softmax(&masked_scores, 3)?;
-
-    // V is [1, H, D, P] and weights is [1, H, P_q, P_k]; V @ weights^T gives
-    // [1, H, D, P_q] directly in channel-major layout with zero transposes.
-    let attended_heads = graph.matmul(&values, &attention_weights, false, true)?;
+    let attended_heads = attend_vision_heads(
+        graph,
+        &scaled_queries,
+        &rotated_keys,
+        &values,
+        attention_mask_4d,
+        patch_count,
+        attention_tiling,
+    )?;
     let attended_channels =
         graph.reshape(&attended_heads, &[1, shape.hidden_channels, 1, patch_count])?;
     affine_projection(

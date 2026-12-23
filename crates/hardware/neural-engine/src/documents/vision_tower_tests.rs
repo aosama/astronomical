@@ -3,7 +3,9 @@ use super::{
     VISION_POSITION_EMBEDDINGS_NAME, VISION_ROTARY_COSINES_NAME, VISION_ROTARY_SINES_NAME,
     VisionTowerError, VisionTowerShape, vision_function_name_for_patches,
     vision_tower_function_interface, vision_tower_multifunction_document,
+    vision_tower_multifunction_document_with_tiling,
 };
+use crate::documents::vision_tower_attention::VisionAttentionTiling;
 use crate::documents::vision_tower_weights::OwnedVisionTowerWeights;
 
 fn tiny_shape() -> VisionTowerShape {
@@ -94,4 +96,165 @@ fn should_reject_empty_blocks_and_empty_buckets() {
         vision_tower_multifunction_document(shape, &one_block, &[]),
         Err(VisionTowerError::EmptyPatchBuckets)
     ));
+}
+
+#[test]
+fn should_reject_zero_vision_query_tile_size() {
+    let shape = tiny_shape();
+    let owned = OwnedVisionTowerWeights::synthetic(shape, 1);
+    let weights = owned.as_borrowed();
+
+    let result = vision_tower_multifunction_document_with_tiling(
+        shape,
+        &weights,
+        &[16],
+        VisionAttentionTiling::QueryTiled {
+            minimum_patch_count: 8,
+            query_tile_size: 0,
+        },
+    );
+    assert!(matches!(result, Err(VisionTowerError::InvalidShape { .. })));
+}
+
+#[test]
+fn should_keep_small_buckets_untiled_and_tile_exact_and_uneven_large_buckets() {
+    let shape = tiny_shape();
+    let owned = OwnedVisionTowerWeights::synthetic(shape, 1);
+    let weights = owned.as_borrowed();
+
+    let (_, untiled_16) = vision_tower_multifunction_document_with_tiling(
+        shape,
+        &weights,
+        &[16],
+        VisionAttentionTiling::Untiled,
+    )
+    .expect("untiled 16");
+    let (_, threshold_16) = vision_tower_multifunction_document_with_tiling(
+        shape,
+        &weights,
+        &[16],
+        VisionAttentionTiling::QueryTiled {
+            minimum_patch_count: 16,
+            query_tile_size: 8,
+        },
+    )
+    .expect("threshold boundary 16 stays untiled");
+    assert_eq!(untiled_16.model_document, threshold_16.model_document);
+
+    // Exact multiple (24 / 8 = 3 tiles) and uneven tail (20 / 8 = 8 + 8 + 4).
+    let (interfaces, tiled) = vision_tower_multifunction_document_with_tiling(
+        shape,
+        &weights,
+        &[24, 20],
+        VisionAttentionTiling::QueryTiled {
+            minimum_patch_count: 8,
+            query_tile_size: 8,
+        },
+    )
+    .expect("tiled buckets compile to MIL");
+    assert_eq!(interfaces.functions().len(), 2);
+    assert!(tiled.model_document.len() > untiled_16.model_document.len());
+}
+
+#[cfg(target_os = "macos")]
+mod macos_hardware_contracts {
+    use super::*;
+    use crate::core_ml::{CoreMlComputeUnits, CoreMlGraphProgram};
+    use crate::documents::package_layout::write_named_ml_package;
+    use crate::weights::half_precision::{f16_bits_slice_to_f32, f32_slice_to_f16_bits};
+
+    fn populate_synthetic_vision_inputs(
+        program: &mut CoreMlGraphProgram,
+        shape: VisionTowerShape,
+        patch_count: usize,
+    ) {
+        let patches: Vec<f32> = (0..shape.patch_input_channels * patch_count)
+            .map(|index| (((index * 17 + 3) % 29) as f32 - 14.0) * 0.05)
+            .collect();
+        let positions: Vec<f32> = (0..shape.hidden_channels * patch_count)
+            .map(|index| (((index * 13 + 7) % 19) as f32 - 9.0) * 0.02)
+            .collect();
+        let cosines = vec![1.0_f32; shape.head_dimension() * patch_count];
+        let sines = vec![0.0_f32; shape.head_dimension() * patch_count];
+        let mask = vec![0.0_f32; patch_count];
+        program
+            .write_input(VISION_PATCH_INPUTS_NAME, &f32_slice_to_f16_bits(&patches))
+            .expect("patches");
+        program
+            .write_input(
+                VISION_POSITION_EMBEDDINGS_NAME,
+                &f32_slice_to_f16_bits(&positions),
+            )
+            .expect("positions");
+        program
+            .write_input(VISION_ROTARY_COSINES_NAME, &f32_slice_to_f16_bits(&cosines))
+            .expect("cosines");
+        program
+            .write_input(VISION_ROTARY_SINES_NAME, &f32_slice_to_f16_bits(&sines))
+            .expect("sines");
+        program
+            .write_input(VISION_ATTENTION_MASK_NAME, &f32_slice_to_f16_bits(&mask))
+            .expect("mask");
+    }
+
+    fn run_vision_tower(
+        shape: VisionTowerShape,
+        owned: &OwnedVisionTowerWeights,
+        patch_count: usize,
+        tiling: VisionAttentionTiling,
+    ) -> Vec<f32> {
+        let weights = owned.as_borrowed();
+        let (interfaces, package) = vision_tower_multifunction_document_with_tiling(
+            shape,
+            &weights,
+            &[patch_count],
+            tiling,
+        )
+        .expect("build vision package");
+        let directory = tempfile::tempdir().expect("tempdir");
+        let package_path =
+            write_named_ml_package(directory.path(), "vision_tiled", &package).expect("write");
+        let function_name = vision_function_name_for_patches(patch_count);
+        let interface = interfaces.interface(&function_name).expect("iface").clone();
+        let mut program = CoreMlGraphProgram::load_function(
+            &package_path,
+            Some(&function_name),
+            interface,
+            CoreMlComputeUnits::CpuAndNeuralEngine,
+        )
+        .expect("Core ML loads vision tower");
+        populate_synthetic_vision_inputs(&mut program, shape, patch_count);
+        program.predict().expect("predict");
+        let merged_tokens = patch_count / shape.spatial_merge_area();
+        let mut output_bits = vec![0_u16; shape.output_channels * merged_tokens];
+        program
+            .read_output(VISION_EMBEDDINGS_OUTPUT_NAME, &mut output_bits)
+            .expect("read");
+        f16_bits_slice_to_f32(&output_bits)
+    }
+
+    #[test]
+    fn should_match_untiled_vision_attention_numerically_on_neural_engine() {
+        let shape = tiny_shape();
+        let owned = OwnedVisionTowerWeights::synthetic(shape, 2);
+        let untiled = run_vision_tower(shape, &owned, 20, VisionAttentionTiling::Untiled);
+        let tiled = run_vision_tower(
+            shape,
+            &owned,
+            20,
+            VisionAttentionTiling::QueryTiled {
+                minimum_patch_count: 8,
+                query_tile_size: 8,
+            },
+        );
+        let max_abs_diff = untiled
+            .iter()
+            .zip(tiled.iter())
+            .map(|(left, right)| (left - right).abs())
+            .fold(0.0_f32, f32::max);
+        assert!(
+            max_abs_diff <= 2.0e-3,
+            "tiled attention drifted from untiled: max_abs_diff={max_abs_diff}"
+        );
+    }
 }
