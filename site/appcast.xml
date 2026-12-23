@@ -4,45 +4,39 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>Astronomical</title>
         <item>
-            <title>0.2.174</title>
-            <pubDate>Tue, 22 Dec 2026 01:01:43 -0500</pubDate>
-            <sparkle:version>3077</sparkle:version>
-            <sparkle:shortVersionString>0.2.174</sparkle:shortVersionString>
+            <title>0.2.175</title>
+            <pubDate>Tue, 22 Dec 2026 21:39:06 -0500</pubDate>
+            <sparkle:version>3095</sparkle:version>
+            <sparkle:shortVersionString>0.2.175</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
             <description sparkle:format="markdown"><![CDATA[## Speed
 
-How fast each measured model runs, against the previous release, is in the table on the [release page](https://github.com/aosama/astronomical/releases/tag/v0.2.174).
+How fast each measured model runs, against the previous release, is in the table on the [release page](https://github.com/aosama/astronomical/releases/tag/v0.2.175).
 
-## What's New in Astronomical 0.2.174
+## What's Changed
 
-### Models & Inference
-- **Qwen 4 Unsloth 4-bit + RedHatAI DFlash2 in the download catalog (#3403):** Added `Qwen4-35B-A3B-Unsloth-4bit-vision-DFLASH2` (mixed 4-bit routed gate/up, 5-bit `down_proj`, 8-bit attention/shared/`lm_head`, BF16 vision, and 4-bit RedHatAI DFlash2 drafter) as a first-class downloadable model and removed the hardcoded `0.7` temperature override on Qwen 4 so native `1.0` sampling applies cleanly without thinking loops.
-- **Qwen 4 Metal kernel optimizations (#3421, #3422):**
-  - Added bit-exact 5-bit tiled sorted-expert prefill (`HeldHalfGroup<5>`, `sorted_expert_tiled_matmul_5bit`, `sorted_expert_gate_up_swiglu_5bit_token_rows`), unlocking tiled prefill across mixed `(4, 4, 5)` MoE layers.
-  - Reduced hyper-connection `up_mix` threadgroup memory via in-register SIMD chunk reduction (enabling `RM=6/8` and `NO=128`), vectorized HC loads/dots, and ordered Launch 1 row-inner for weight-tile L2 reuse.
-  - Added 5-bit UBFX 16-bit loads, vectorized 4/8-bit weight loads, widened `down_combine` (`RPS=4/8`), and 8-byte-aligned intermediate row stride (`TOPK * NI + NS + 4`) in fused MoE decode.
-  - Double-buffered K/V tiles with register prefetch in contiguous sparse block SDPA (`1` barrier per block) with updated SRAM bounds and `constant`-space `kept_blocks` support.
-- **Neural Engine & Bonsai-ANE (#3371, #3375, #3388):** Raised the default background Neural Engine prewarm ceiling to 32K, kept Development's `coreml_model_cache` warm across rebuilds, probed PID liveness in-process, and added `astronomical models programs prune [--model MODEL_ID]` to move unused Neural Engine program sets to the Trash.
+### Speculative Decoding & Prompt Caching
+- **DFlash2 stability on prose and long replies (#3442):** Eliminates mid-reply throughput drops on prose and long replies by pricing sunk drafter latency into verify-width selection, adding a 2-row MoE verify step-down, winsorizing plain-step latency spikes, and keeping pending tap buffering O(1).
+- **Quantized KV support in `astro_ssd_prompt_cache` (#3444):** Adds `UInt8` (`"U8"`) tensor persistence and restore support in `astro_ssd_prompt_cache` host safetensors I/O so quantized-KV models reuse cached prompt prefixes cleanly.
+- **Edit-realigned context-copy speculation (#3447):** Retains a verified copy anchor to re-synchronize context-copy within 2 post-edit tokens (or 1 committed token + 1 draft token) after short substitutions, insertions, or deletions.
+- **DraftPolicy context-copy pricing & resident DFlash2 wide copy (#3449):** Excludes skipped neural drafter latency when pricing `context_copy` skips, tracks direct copy verify-only latency, unblocks 16-row (15-token) wide copy windows on resident DFlash2 targets, and lowers wide-window promotion to 16 verbatim tokens after a full-accept round.
 
-### Thin Talk Studio & Voice Mode
-- **Celestial Observatory & Style Themes (#3363):** Shipped Celestial Observatory as the default aesthetic alongside 3 selectable Style Themes.
-- **Desk Modes & Workspace Polish (#3364, #3365, #3367, #3369):** Added orthogonal Desk Modes, progressive composer disclosure, notebook sidebar badges, craft ribbons, booklet shortcut, adaptive home, unified macOS titlebar document tabs, and inline attachments from the read tool.
-- **Voice Mode audio routing (#3373):** Routed Voice Mode TTS through AUVoiceIO AVAudioEngine downlink.
-
-### Architecture, Tooling & Dependencies
-- **Workspace modularization (#3380–#3423):** Extracted MLX-free `chat-protocol`, `model-library`, and `neural-engine-runtime` crates, consolidated shared family/engine/daemon/CLI/Thin Talk/xtask modules, retired remaining CRAP exemptions, and updated Rust, GitHub Actions, and OpenCode plugin dependencies (#3332, #3334, #3405).
+### Architecture, Build & Tooling
+- **Layered workspace reorganization (#3431–#3437):** Organized crates into explicit architectural layers with enforced dependency boundaries, consolidated micro-crates into `audio-contract`, `chat-protocol`, `native-build`, `speech`, and `model-discovery`, and split the Qwen family into `qwen-core`, `qwen-model-core`, `qwen4-flash-next`, and `qwen-backbone`.
+- **Image family consolidation (#3426):** Completed cross-family consolidation across `flux2-klein` and `qwen-image-21`.
+- **Toolchain & verification improvements (#3429, #3438, #3440):** Consolidated duplicated Rust test harnesses, added lean CI unit archives and Tier-A static/replay performance gates, and updated the Rust nightly toolchain to `nightly-2026-12-22`.
 
 ## Compatibility & Distribution
 
-- **System requirements:** macOS 14.0+ on Apple silicon (`arm64`).
-- **User state:** All existing settings, downloaded models, and `astro_ssd_prompt_cache` state are preserved on upgrade (`astronomical-config.schema.json` has no removed fields since `v0.2.173`).
-- **Signed & notarized distribution:** Both the main Astronomical application and nested `Astronomical Agent.app` menu-bar login item are signed inside-out with Developer ID Application, Hardened Runtime, and Apple notarization, distributed via a stapled DMG and Ed25519-signed Sparkle update feed.
+- Requires **macOS 14.0 or later** on **Apple Silicon (`arm64`)**.
+- Upgrading preserves existing configuration, local models, chat history, and `astro_ssd_prompt_cache` state in place.
+- Distributed as a Developer ID signed, Apple-notarized, stapled macOS disk image (`Astronomical-0.2.175-macOS-arm64.dmg`) with an Ed25519-signed Sparkle update feed.
 ]]></description>
-            <enclosure url="https://github.com/aosama/astronomical/releases/download/v0.2.174/Astronomical-0.2.174-macOS-arm64.dmg" length="32406024" type="application/octet-stream" sparkle:edSignature="O4MQWRafQRZ2Fgrw8pVqDXWAdi06rEYdjc21EfRaSOBkkVE+A9tK7vKbnwUBAJmckAjIGTCGFbyEVJ852oYRDA=="></enclosure>
+            <enclosure url="https://github.com/aosama/astronomical/releases/download/v0.2.175/Astronomical-0.2.175-macOS-arm64.dmg" length="31951960" type="application/octet-stream" sparkle:edSignature="HzJFgWr/mBgeGZcUQ5v3O0z15xxCA2MmoIfnMUXzH/FtL94TgivmRxInIpDSWGotXJRuACTO2PhRm6sz2lhTBw=="></enclosure>
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: B3CJBEsNFx7uTMVXLwDWKwedGaJ8lOVvF0/fODy+2t5wx3D1LXk9Covqth437+4Cq8cVNy8TGNgBd+R2A5PLDw==
-length: 4626
+edSignature: 34svIylHH6i3EhPOzyJDLh9T+PoyzPMehDupEbbsnVnS/wplonAMjH+UVgsv5FuxQe0rRtkSeHldniCWulakBA==
+length: 3743
 -->
