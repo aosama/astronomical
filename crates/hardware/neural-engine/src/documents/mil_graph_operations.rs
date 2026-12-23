@@ -4,6 +4,7 @@
 //!
 //! Parameter names and defaults follow the iOS 18 MIL opset ("CoreML8").
 
+use super::ane_preflight::{matmul_mac_count, validate_tensor_shape_for_ane};
 use super::mil_graph::{GraphValue, MilGraph, MilGraphError};
 use super::mil_graph_shapes::{
     broadcast_dimensions, concatenated_dimensions, convolution_dimensions, matmul_dimensions,
@@ -244,6 +245,7 @@ impl MilGraph {
         dimensions: &[usize],
     ) -> Result<GraphValue, MilGraphError> {
         let output_dimensions = reshaped_dimensions("reshape", x.dimensions(), dimensions)?;
+        validate_tensor_shape_for_ane("reshape", &output_dimensions)?;
         let shape_constant = self.size_list_constant(dimensions)?;
         Ok(self.emit(
             "reshape",
@@ -313,6 +315,8 @@ impl MilGraph {
             part_names.push(part.name().to_owned());
         }
         let output_dimensions = concatenated_dimensions("concat", &part_dimensions, axis)?;
+        validate_tensor_shape_for_ane("concat", &output_dimensions)?;
+        self.record_tensor_shape(&output_dimensions);
         let axis_constant = self.size_scalar_constant(axis)?;
         let interleave_constant = self.bool_constant(false);
         let output_name = self.fresh_name();
@@ -346,6 +350,12 @@ impl MilGraph {
             transpose_x,
             transpose_y,
         )?;
+        validate_tensor_shape_for_ane("matmul", &output_dimensions)?;
+        self.record_matmul_macs(matmul_mac_count(
+            x.dimensions(),
+            &output_dimensions,
+            transpose_x,
+        ));
         let transpose_x_constant = self.bool_constant(transpose_x);
         let transpose_y_constant = self.bool_constant(transpose_y);
         Ok(self.emit(
@@ -578,6 +588,7 @@ impl MilGraph {
         data_type: MilDataType,
         dimensions: Vec<usize>,
     ) -> GraphValue {
+        self.record_tensor_shape(&dimensions);
         let output_name = self.fresh_name();
         let mut operation = MilOperation::new(operator_name, &output_name);
         for (parameter_name, bound_value_name) in arguments {

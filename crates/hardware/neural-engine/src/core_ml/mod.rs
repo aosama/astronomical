@@ -18,9 +18,9 @@ mod wired_memory;
 
 pub use compiled_model_files::compile_model_to;
 pub use compute_units::{ComputePlacement, CoreMlComputeUnits, LayerPlacement};
-pub use error::CoreMlProgramError;
+pub use error::{APPROXIMATE_SYSTEM_ANE_PROGRAM_SLOT_LIMIT, CoreMlProgramError};
 pub use graph_placement::{GraphPlacementReport, OperationPlacement};
-pub use graph_program::{CoreMlGraphProgram, GraphLoadPhaseSeconds};
+pub use graph_program::{CoreMlGraphProgram, GraphLoadPhaseSeconds, active_loaded_program_count};
 pub use prediction::PendingPrediction;
 pub use program::CoreMlProgram;
 pub use state::CoreMlState;

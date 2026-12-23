@@ -10,6 +10,9 @@
 
 use thiserror::Error;
 
+use super::ane_preflight::{
+    AnePreflightSummary, validate_function_port_count, validate_tensor_shape_for_ane,
+};
 use super::mil_graph_shapes::GraphShapeError;
 use super::mil_operations::{
     SPECIFICATION_VERSION, constant_operation, ml_program_envelope, weight_blob_value,
@@ -127,6 +130,30 @@ pub enum MilGraphError {
         begin_dimensions: Vec<usize>,
         end_dimensions: Vec<usize>,
     },
+    #[error(
+        "{operation}: tensor rank {rank} exceeds Apple Neural Engine maximum rank {maximum_rank}"
+    )]
+    TensorRankExceeded {
+        operation: String,
+        rank: usize,
+        maximum_rank: usize,
+    },
+    #[error(
+        "{operation}: axis {axis} extent {extent} exceeds Apple Neural Engine maximum extent {maximum_extent}"
+    )]
+    AxisExtentExceeded {
+        operation: String,
+        axis: usize,
+        extent: usize,
+        maximum_extent: usize,
+    },
+    #[error(
+        "MIL function declares {port_count} total ports (inputs + states + outputs), exceeding Apple Neural Engine maximum {maximum_ports}"
+    )]
+    FunctionPortLimitExceeded {
+        port_count: usize,
+        maximum_ports: usize,
+    },
 }
 
 /// An ML Program under construction. Values are named `v<number>` in the order
@@ -145,6 +172,8 @@ pub struct MilGraph {
     matmul_hadamard: bool,
     /// Emits ternary lookup-table projections as 1x1 convolutions instead of matmuls.
     convolution_projections: bool,
+    /// Running ANE structural preflight metrics updated as ops are emitted.
+    preflight_summary: AnePreflightSummary,
 }
 
 impl Default for MilGraph {
@@ -174,7 +203,35 @@ impl MilGraph {
             staged_hadamard: false,
             matmul_hadamard: false,
             convolution_projections: false,
+            preflight_summary: AnePreflightSummary::default(),
         }
+    }
+
+    /// Returns static ANE structural metrics collected across all operations
+    /// and declared ports in this graph so far.
+    #[must_use]
+    pub fn preflight_summary(&self) -> AnePreflightSummary {
+        let mut summary = self.preflight_summary;
+        summary.function_port_count = self.total_port_count();
+        summary
+    }
+
+    pub(crate) fn record_tensor_shape(&mut self, dimensions: &[usize]) {
+        self.preflight_summary.maximum_rank =
+            self.preflight_summary.maximum_rank.max(dimensions.len());
+        if let Some(&widest_axis) = dimensions.iter().max() {
+            self.preflight_summary.maximum_axis_extent =
+                self.preflight_summary.maximum_axis_extent.max(widest_axis);
+        }
+    }
+
+    pub(crate) fn record_matmul_macs(&mut self, mac_count: u64) {
+        self.preflight_summary.largest_matmul_macs =
+            self.preflight_summary.largest_matmul_macs.max(mac_count);
+    }
+
+    fn total_port_count(&self) -> usize {
+        self.inputs.len() + self.int32_inputs.len() + self.states.len() + self.outputs.len()
     }
 
     /// Writes ternary lookup-table projections as 1x1 convolutions over
@@ -213,10 +270,12 @@ impl MilGraph {
 
     /// Declares an fp16 `[1, channels, 1, width]` input and returns its value.
     pub fn input(&mut self, feature: GraphFeature) -> GraphValue {
+        let dimensions = feature.dimensions().to_vec();
+        self.record_tensor_shape(&dimensions);
         let input_value = GraphValue {
             name: feature.name().to_owned(),
             data_type: MilDataType::Float16,
-            dimensions: feature.dimensions().to_vec(),
+            dimensions,
         };
         self.inputs.push(feature);
         input_value
@@ -295,6 +354,7 @@ impl MilGraph {
     pub(crate) fn into_function_parts(
         self,
     ) -> Result<(GraphInterface, Vec<Vec<u8>>, WeightBlobFile), MilGraphError> {
+        validate_function_port_count(self.total_port_count())?;
         let interface = GraphInterface::with_int32_inputs_and_states(
             self.inputs,
             self.int32_inputs,
@@ -328,6 +388,8 @@ impl MilGraph {
         fp16_values: &[u16],
     ) -> Result<GraphValue, MilGraphError> {
         let expected_element_count = validated_constant_element_count(dimensions, fp16_values)?;
+        validate_tensor_shape_for_ane("const", dimensions)?;
+        self.record_tensor_shape(dimensions);
         if expected_element_count <= LARGEST_IMMEDIATE_ELEMENT_COUNT {
             let constant_name = self.fresh_name();
             self.operations.push(constant_operation(
@@ -352,6 +414,8 @@ impl MilGraph {
         fp16_values: &[u16],
     ) -> Result<GraphValue, MilGraphError> {
         validated_constant_element_count(dimensions, fp16_values)?;
+        validate_tensor_shape_for_ane("const", dimensions)?;
+        self.record_tensor_shape(dimensions);
         let constant_name = self.fresh_name();
         let blob_offset = self.weight_blob_file.append_fp16(fp16_values);
         let encoded_value = weight_blob_value(MilDataType::Float16, dimensions, blob_offset);
