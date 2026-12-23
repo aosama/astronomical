@@ -299,3 +299,119 @@ fn should_refuse_fp16_weight_blob_with_mismatched_element_count() {
         })
     ));
 }
+
+fn count_operator_occurrences(model_document: &[u8], operator_name: &str) -> usize {
+    let needle = operator_name.as_bytes();
+    model_document
+        .windows(needle.len())
+        .filter(|window| *window == needle)
+        .count()
+}
+
+#[test]
+fn should_emit_direct_slice_without_transpose_when_last_axis_begin_is_zero() {
+    let (mut graph, hidden_states) = graph_with_input(8, 12);
+    let sliced = graph
+        .slice(&hidden_states, &[0, 2, 0, 0], &[1, 4, 1, 6])
+        .expect("zero last-axis begin stays direct");
+    assert_eq!(sliced.dimensions(), &[1, 4, 1, 6]);
+    graph.output("sliced", &sliced).expect("valid output");
+    let (_interface, contents) = graph.finish().expect("valid program");
+
+    assert_eq!(
+        count_operator_occurrences(&contents.model_document, "slice_by_size"),
+        1
+    );
+    assert_eq!(
+        count_operator_occurrences(&contents.model_document, "transpose"),
+        0
+    );
+}
+
+#[test]
+fn should_route_nonzero_last_axis_slice_through_transpose_and_zero_offset_slice() {
+    let (mut graph, hidden_states) = graph_with_input(8, 12);
+    let sliced = graph
+        .slice_axis(&hidden_states, 3, 5, 4)
+        .expect("nonzero last-axis slice lowers cleanly");
+    assert_eq!(sliced.dimensions(), &[1, 8, 1, 4]);
+    graph.output("sliced", &sliced).expect("valid output");
+    let (_interface, contents) = graph.finish().expect("valid program");
+
+    assert_eq!(
+        count_operator_occurrences(&contents.model_document, "slice_by_size"),
+        1
+    );
+    assert_eq!(
+        count_operator_occurrences(&contents.model_document, "transpose"),
+        2
+    );
+}
+
+#[test]
+fn should_lower_dual_trailing_nonzero_slice_in_two_zero_last_axis_steps() {
+    let (mut graph, hidden_states) = graph_with_input(16, 12);
+    let reshaped = graph
+        .reshape(&hidden_states, &[1, 4, 4, 12])
+        .expect("reshape to 4x4x12");
+    let sliced = graph
+        .slice(&reshaped, &[0, 0, 2, 5], &[1, 4, 2, 4])
+        .expect("dual trailing nonzero slice lowers cleanly");
+    assert_eq!(sliced.dimensions(), &[1, 4, 2, 4]);
+    let flattened = graph
+        .reshape(&sliced, &[1, 8, 1, 4])
+        .expect("reshape back to feature layout");
+    graph.output("sliced", &flattened).expect("valid output");
+    let (_interface, contents) = graph.finish().expect("valid program");
+
+    assert_eq!(
+        count_operator_occurrences(&contents.model_document, "slice_by_size"),
+        2
+    );
+    assert_eq!(
+        count_operator_occurrences(&contents.model_document, "transpose"),
+        2
+    );
+}
+
+#[test]
+fn should_lower_rank_one_nonzero_slice_via_two_dimensional_view() {
+    let (mut graph, hidden_states) = graph_with_input(1, 8);
+    let vector = graph.reshape(&hidden_states, &[8]).expect("rank-1 vector");
+    let tail = graph
+        .slice(&vector, &[7], &[1])
+        .expect("last-element boundary slice lowers cleanly");
+    assert_eq!(tail.dimensions(), &[1]);
+    let output = graph
+        .reshape(&tail, &[1, 1, 1, 1])
+        .expect("feature output shape");
+    graph.output("tail", &output).expect("valid output");
+    let (_interface, contents) = graph.finish().expect("valid program");
+
+    assert_eq!(
+        count_operator_occurrences(&contents.model_document, "slice_by_size"),
+        1
+    );
+    assert_eq!(
+        count_operator_occurrences(&contents.model_document, "transpose"),
+        0
+    );
+}
+
+#[test]
+fn should_refuse_invalid_last_axis_slices_before_lowering() {
+    let (mut graph, hidden_states) = graph_with_input(4, 8);
+
+    assert!(matches!(
+        graph.slice(&hidden_states, &[0, 0, 0, 6], &[1, 4, 1, 3]),
+        Err(MilGraphError::Shape(GraphShapeError::Mismatch { .. }))
+    ));
+    assert!(matches!(
+        graph.slice(&hidden_states, &[0, 0, 0, 4], &[1, 4, 1, 0]),
+        Err(MilGraphError::Shape(GraphShapeError::Mismatch { .. }))
+    ));
+    assert!(matches!(
+        graph.slice(&hidden_states, &[0, 0, 0], &[1, 4, 1]),
+        Err(MilGraphError::Shape(GraphShapeError::Mismatch { .. }))
+    ));
+}

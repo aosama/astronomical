@@ -5,10 +5,9 @@
 //! Parameter names and defaults follow the iOS 18 MIL opset ("CoreML8").
 
 use super::mil_graph::{GraphValue, MilGraph, MilGraphError};
-use super::mil_graph_shapes::GraphShapeError;
 use super::mil_graph_shapes::{
     broadcast_dimensions, concatenated_dimensions, convolution_dimensions, matmul_dimensions,
-    reduced_dimensions, reshaped_dimensions, resolved_axis, sliced_dimensions, split_dimensions,
+    reduced_dimensions, reshaped_dimensions, resolved_axis, split_dimensions,
     transposed_dimensions,
 };
 use super::mil_operations::{
@@ -267,51 +266,6 @@ impl MilGraph {
             x.data_type(),
             output_dimensions,
         ))
-    }
-
-    pub fn slice(
-        &mut self,
-        x: &GraphValue,
-        begin: &[usize],
-        size: &[usize],
-    ) -> Result<GraphValue, MilGraphError> {
-        let output_dimensions = sliced_dimensions("slice_by_size", x.dimensions(), begin, size)?;
-        let begin_constant = self.size_list_constant(begin)?;
-        let size_constant = self.size_list_constant(size)?;
-        Ok(self.emit(
-            "slice_by_size",
-            &[
-                ("x", x.name()),
-                ("begin", &begin_constant),
-                ("size", &size_constant),
-            ],
-            x.data_type(),
-            output_dimensions,
-        ))
-    }
-
-    /// `x[..., first : first + count, ...]` along one axis.
-    pub fn slice_axis(
-        &mut self,
-        x: &GraphValue,
-        axis: usize,
-        first: usize,
-        count: usize,
-    ) -> Result<GraphValue, MilGraphError> {
-        let rank = x.dimensions().len();
-        if axis >= rank {
-            return Err(GraphShapeError::AxisOutOfRange {
-                operation: "slice_by_size".to_owned(),
-                axis: i32::try_from(axis).unwrap_or(i32::MAX),
-                rank,
-            }
-            .into());
-        }
-        let mut begin = vec![0; rank];
-        let mut size = x.dimensions().to_vec();
-        begin[axis] = first;
-        size[axis] = count;
-        self.slice(x, &begin, &size)
     }
 
     /// Splits `x` into `split_count` equal parts along `axis`.
