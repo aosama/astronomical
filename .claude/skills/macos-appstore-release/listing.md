@@ -1,8 +1,6 @@
 # Store listing text
 
-Read from the App Store Connect record on 2026-12-02 (English, United States). The record is the source of truth; when the listing changes there, change it here in the same piece of work.
-
-Every sentence is a promise App Review may try. Add one only after doing it on screen in the sandboxed build.
+Reusable copy template for the Mac App Store record (English, U.S.). Always read the live App Store Connect record first so existing edits are preserved, and verify every promise on screen in the sandboxed build before publishing.
 
 ## Name
 
@@ -12,7 +10,7 @@ Astronomical: Local AI
 
 Private AI on your computer
 
-It names no Apple product. App Review refused "Run AI models on your Mac" under guideline 5.2.5 (2026-12-02); see "Words App Review has refused" in `SKILL.md`.
+*(Keep Apple product names such as "Mac", "macOS", or "Apple silicon" out of the subtitle.)*
 
 ## Promotional text
 
@@ -48,22 +46,22 @@ Requires a Mac with Apple silicon and macOS 14 or later. Models need from 1 GB t
 
 ## Keywords
 
-local AI,LLM,offline,private,chat,coding,pictures,speech,MLX,assistant,models,on-device
+local AI,LLM,offline,private,chat,coding,pictures,speech,assistant,models,on-device
 
 ## Links
 
-- Support: the support page of the project website.
-- Marketing: the home page of the project website.
-- Privacy policy: the privacy page of the project website.
+- Support: project website support page
+- Marketing: project website home page
+- Privacy policy: project website privacy page
 
 ## Screenshots
 
-Three, 2880 by 1800, each with a caption, in this order:
+Three 2880 × 1800 captioned screenshots from the sandboxed store build:
 
-1. A generated picture (the rocket poster), because it catches the eye.
-2. A chat.
+1. A generated picture (visual showcase).
+2. A chat conversation.
 3. The home screen.
 
 ## What's New
 
-Not asked for on a first version. From the second version on, write it from the release notes in plain words: what the person can now do, not what changed in the code.
+Not asked for on a first version. For subsequent versions, write plain-language user-facing highlights rather than internal code changes.
