@@ -21,7 +21,7 @@ use crate::{
 pub fn restore_concatenated_full_attention_state(
     runtime: &MlxRuntime,
     request_decoder_state: &mut RequestDecoderStateStack,
-    restored_astro_ssd_prompt_cache_kv_block_tensors: Vec<HashMap<String, MlxArray>>,
+    mut restored_astro_ssd_prompt_cache_kv_block_tensors: Vec<HashMap<String, MlxArray>>,
     restored_token_count: usize,
     complete_block_count: usize,
     performance_attribution: &mut PerformanceAttribution,
@@ -31,7 +31,7 @@ pub fn restore_concatenated_full_attention_state(
         |_performance_attribution| {
             request_decoder_state.restore_full_attention_kv_concat(
                 runtime,
-                &restored_astro_ssd_prompt_cache_kv_block_tensors,
+                &mut restored_astro_ssd_prompt_cache_kv_block_tensors,
                 restored_token_count,
             )
         },

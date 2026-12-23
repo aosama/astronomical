@@ -115,13 +115,13 @@ async fn should_restore_request_decoder_state_from_kv_blocks_and_recurrent_snaps
     let second_kv_block_tensors = tiny_astro_ssd_prompt_cache_kv_block_tensors(&runtime, 20.0);
     let recurrent_snapshot_tensors =
         tiny_astro_ssd_prompt_cache_recurrent_snapshot_tensors(&runtime, 30.0);
-    let kv_block_tensors = vec![first_kv_block_tensors, second_kv_block_tensors];
+    let mut kv_block_tensors = vec![first_kv_block_tensors, second_kv_block_tensors];
     let mut recurrent_snapshot_tensors = recurrent_snapshot_tensors;
 
     let mut restored_request_decoder_state =
         crate::common::standard_request_decoder_state(&frozen_ornith_1_0_config());
     restored_request_decoder_state
-        .restore_full_attention_kv_concat(&runtime, &kv_block_tensors, 4)
+        .restore_full_attention_kv_concat(&runtime, &mut kv_block_tensors, 4)
         .expect("split astro-ssd-prompt-cache tensors should restore as one request decoder state");
     restored_request_decoder_state
         .absorb_astro_ssd_prompt_cache_recurrent_snapshot(&runtime, &mut recurrent_snapshot_tensors)
@@ -191,7 +191,7 @@ async fn should_restore_request_decoder_state_from_kv_blocks_and_recurrent_snaps
 async fn should_restore_three_kv_blocks_in_sequence_order_at_final_length() {
     let _direct_mlx_guard = crate::common::direct_mlx_test_guard().await;
     let runtime = shared_runtime();
-    let kv_block_tensors = vec![
+    let mut kv_block_tensors = vec![
         tiny_astro_ssd_prompt_cache_kv_block_tensors(&runtime, 10.0),
         tiny_astro_ssd_prompt_cache_kv_block_tensors(&runtime, 20.0),
         tiny_astro_ssd_prompt_cache_kv_block_tensors(&runtime, 30.0),
@@ -202,16 +202,18 @@ async fn should_restore_three_kv_blocks_in_sequence_order_at_final_length() {
     let mut restored_request_decoder_state =
         crate::common::standard_request_decoder_state(&frozen_ornith_1_0_config());
     restored_request_decoder_state
-        .restore_full_attention_kv_concat(&runtime, &kv_block_tensors, 6)
+        .restore_full_attention_kv_concat(&runtime, &mut kv_block_tensors, 6)
         .expect("three astro-ssd-prompt-cache blocks should restore in sequence order");
     restored_request_decoder_state
         .absorb_astro_ssd_prompt_cache_recurrent_snapshot(&runtime, &mut recurrent_snapshot_tensors)
         .expect("the recurrent snapshot should restore onto the full-attention KV");
 
+    // Full-attention source slices are consumed layer by layer as each layer
+    // materializes so peak restore memory stays bounded (#3458).
     assert!(
         kv_block_tensors
             .iter()
-            .all(|block_tensors| !block_tensors.is_empty())
+            .all(|block_tensors| block_tensors.is_empty())
     );
     let full_attention_layer = restored_request_decoder_state
         .layer(3)
@@ -238,14 +240,14 @@ async fn should_restore_three_kv_blocks_in_sequence_order_at_final_length() {
 async fn should_materialize_restored_split_astro_ssd_prompt_cache_state_before_first_prefill() {
     let _direct_mlx_guard = crate::common::direct_mlx_test_guard().await;
     let runtime = shared_runtime();
-    let kv_block_tensors = vec![tiny_astro_ssd_prompt_cache_kv_block_tensors(&runtime, 10.0)];
+    let mut kv_block_tensors = vec![tiny_astro_ssd_prompt_cache_kv_block_tensors(&runtime, 10.0)];
     let mut recurrent_snapshot_tensors =
         tiny_astro_ssd_prompt_cache_recurrent_snapshot_tensors(&runtime, 30.0);
 
     let mut restored_request_decoder_state =
         crate::common::standard_request_decoder_state(&frozen_ornith_1_0_config());
     restored_request_decoder_state
-        .restore_full_attention_kv_concat(&runtime, &kv_block_tensors, 2)
+        .restore_full_attention_kv_concat(&runtime, &mut kv_block_tensors, 2)
         .expect("split astro-ssd-prompt-cache tensors should restore as one request decoder state");
     restored_request_decoder_state
         .absorb_astro_ssd_prompt_cache_recurrent_snapshot(&runtime, &mut recurrent_snapshot_tensors)
@@ -262,13 +264,13 @@ async fn should_reject_a_kv_block_tensor_map_missing_a_required_tensor() {
     let runtime = shared_runtime();
     let mut kv_block_tensors = tiny_astro_ssd_prompt_cache_kv_block_tensors(&runtime, 10.0);
     kv_block_tensors.remove("layer_3_attention.keys");
-    let kv_block_tensor_maps = [kv_block_tensors];
+    let mut kv_block_tensor_maps = [kv_block_tensors];
 
     let mut restored_request_decoder_state =
         crate::common::standard_request_decoder_state(&frozen_ornith_1_0_config());
     let restore_result = restored_request_decoder_state.restore_full_attention_kv_concat(
         &runtime,
-        &kv_block_tensor_maps,
+        &mut kv_block_tensor_maps,
         2,
     );
 
@@ -279,7 +281,7 @@ async fn should_reject_a_kv_block_tensor_map_missing_a_required_tensor() {
 async fn should_reject_a_recurrent_snapshot_tensor_map_missing_a_required_tensor() {
     let _direct_mlx_guard = crate::common::direct_mlx_test_guard().await;
     let runtime = shared_runtime();
-    let kv_block_tensors = vec![tiny_astro_ssd_prompt_cache_kv_block_tensors(&runtime, 10.0)];
+    let mut kv_block_tensors = vec![tiny_astro_ssd_prompt_cache_kv_block_tensors(&runtime, 10.0)];
     let mut recurrent_snapshot_tensors =
         tiny_astro_ssd_prompt_cache_recurrent_snapshot_tensors(&runtime, 30.0);
     recurrent_snapshot_tensors.remove("layer_0_linear.gated_delta_recurrent");
@@ -287,7 +289,7 @@ async fn should_reject_a_recurrent_snapshot_tensor_map_missing_a_required_tensor
     let mut restored_request_decoder_state =
         crate::common::standard_request_decoder_state(&frozen_ornith_1_0_config());
     restored_request_decoder_state
-        .restore_full_attention_kv_concat(&runtime, &kv_block_tensors, 2)
+        .restore_full_attention_kv_concat(&runtime, &mut kv_block_tensors, 2)
         .expect("the complete KV block set should restore before the snapshot is absorbed");
     let snapshot_absorb_result = restored_request_decoder_state
         .absorb_astro_ssd_prompt_cache_recurrent_snapshot(

@@ -125,7 +125,16 @@ impl Qwen3_5Model {
             capacity
         };
         self.apply_kept_weight_capacity(capacity);
-        kept_weight_bytes_before_lease.saturating_sub(self.reclaimable_retained_payload_bytes())
+        let released_bytes = kept_weight_bytes_before_lease
+            .saturating_sub(self.reclaimable_retained_payload_bytes());
+        if released_bytes > 0 {
+            // Flush evicted expert buffers out of `mlx_buffer_cache` before
+            // large `astro_ssd_prompt_cache` restores allocate KV tensors (#3458).
+            let _ = self
+                .runtime()
+                .synchronize_gpu_stream_and_clear_mlx_buffer_cache();
+        }
+        released_bytes
     }
 
     /// The restore is over, whether it succeeded or not: its room goes back.
