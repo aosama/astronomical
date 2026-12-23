@@ -10,6 +10,14 @@ use thiserror::Error;
 
 pub(super) const NATIVE_ERROR_CAPACITY: usize = 512;
 
+/// Approximate system-wide Apple Neural Engine loaded-program slot ceiling
+/// measured across Apple Silicon Macs (`~115–127` shared by every process).
+pub const APPROXIMATE_SYSTEM_ANE_PROGRAM_SLOT_LIMIT: usize = 115;
+
+/// Threshold of live loaded programs in this process above which any Core ML
+/// load failure warrants surfacing the ANE slot-ceiling diagnostic.
+const HIGH_LOCAL_PROGRAM_SLOT_THRESHOLD: usize = 100;
+
 #[derive(Debug, Error)]
 pub enum CoreMlProgramError {
     #[error("could not place the compiled model files: {0}")]
@@ -64,6 +72,36 @@ pub(super) fn nul_terminated_text(native_text: &[c_char]) -> String {
     // last byte NUL, so a terminator exists inside the slice.
     let message = unsafe { CStr::from_ptr(native_text.as_ptr()) };
     message.to_string_lossy().into_owned()
+}
+
+/// Enriches a Core ML load failure with process-local loaded-program count and
+/// system-wide ANE slot-ceiling guidance when the error indicates ANE resource
+/// exhaustion or this process already holds many loaded programs (issue #3468).
+pub(super) fn enrich_load_error_with_slot_diagnostics(
+    raw_message: String,
+    active_loaded_programs: usize,
+) -> String {
+    if !is_ane_slot_exhaustion_candidate(&raw_message, active_loaded_programs) {
+        return raw_message;
+    }
+    format!(
+        "{raw_message} (this process holds {active_loaded_programs} loaded Core ML programs; \
+         macOS shares roughly {APPROXIMATE_SYSTEM_ANE_PROGRAM_SLOT_LIMIT}-127 loaded Neural \
+         Engine program slots across all processes — unload unused models or tiers to free slots)"
+    )
+}
+
+fn is_ane_slot_exhaustion_candidate(raw_message: &str, active_loaded_programs: usize) -> bool {
+    if active_loaded_programs >= HIGH_LOCAL_PROGRAM_SLOT_THRESHOLD {
+        return true;
+    }
+    let lowered = raw_message.to_ascii_lowercase();
+    lowered.contains("no resources")
+        || lowered.contains("code 13")
+        || lowered.contains("code=13")
+        || lowered.contains("e5rt")
+        || lowered.contains("aneclient")
+        || lowered.contains("programhandle")
 }
 
 #[cfg(test)]

@@ -2,6 +2,7 @@
 //! weights to bytes, all in the ML Program format. Serving uses `projection` and
 //! `mlp`; `rotated_mlp` belongs to the ternary research.
 
+pub mod ane_preflight;
 pub mod contraction_split;
 pub mod decoder_layer;
 pub mod gated_delta_chunked;

@@ -12,9 +12,13 @@
 use std::ffi::{CString, c_char};
 use std::path::Path;
 use std::ptr::NonNull;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::compute_units::CoreMlComputeUnits;
-use super::error::{CoreMlProgramError, NATIVE_ERROR_CAPACITY, nul_terminated_text};
+use super::error::{
+    CoreMlProgramError, NATIVE_ERROR_CAPACITY, enrich_load_error_with_slot_diagnostics,
+    nul_terminated_text,
+};
 use super::graph_placement::GraphPlacementReport;
 use super::native_calls::{loaded_handle, native_path_text};
 use super::state::CoreMlState;
@@ -30,6 +34,16 @@ use crate::graph_interface::GraphInterface;
 // A 24-layer program reports a few thousand operations at about 60 bytes each;
 // the bridge says how much it needs when this is not enough.
 const INITIAL_PLACEMENT_REPORT_CAPACITY: usize = 1 << 20;
+
+/// Process-local count of live [`CoreMlGraphProgram`] handles currently holding
+/// Core ML / Apple Neural Engine program slots (issue #3468).
+static ACTIVE_LOADED_CORE_ML_PROGRAMS: AtomicUsize = AtomicUsize::new(0);
+
+/// Number of live [`CoreMlGraphProgram`] instances currently loaded in this process.
+#[must_use]
+pub fn active_loaded_program_count() -> usize {
+    ACTIVE_LOADED_CORE_ML_PROGRAMS.load(Ordering::Relaxed)
+}
 
 /// The two phases of a load. Compilation is zero for an already compiled model.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -122,8 +136,18 @@ impl CoreMlGraphProgram {
                 NATIVE_ERROR_CAPACITY as u32,
             )
         };
+        let native_handle = match loaded_handle(native_program, &native_error) {
+            Ok(handle) => handle,
+            Err(CoreMlProgramError::Load(message)) => {
+                return Err(CoreMlProgramError::Load(
+                    enrich_load_error_with_slot_diagnostics(message, active_loaded_program_count()),
+                ));
+            }
+            Err(other_error) => return Err(other_error),
+        };
+        ACTIVE_LOADED_CORE_ML_PROGRAMS.fetch_add(1, Ordering::Relaxed);
         Ok(Self {
-            native_program: loaded_handle(native_program, &native_error)?,
+            native_program: native_handle,
             interface,
             is_abandoned: false,
         })
@@ -454,6 +478,7 @@ impl Drop for CoreMlGraphProgram {
         if self.is_abandoned {
             return;
         }
+        ACTIVE_LOADED_CORE_ML_PROGRAMS.fetch_sub(1, Ordering::Relaxed);
         // SAFETY: the handle came from the bridge's load function and is
         // released exactly once, here.
         unsafe { astronomical_core_ml_graph_release(self.native_program.as_ptr()) }
