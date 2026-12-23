@@ -252,31 +252,28 @@ impl Qwen3_5Model {
     }
 
     fn routed_experts_fit_under_memory_ceiling(&self, head: &MtpHead) -> bool {
-        let has_active_mtp = self.mtp_draft_token_count() > 0;
-        let has_active_dflash = self.optional_accelerators.draft_runtime.is_some();
-        let extra_head_bytes = if has_active_mtp {
-            0
-        } else if has_active_dflash {
-            head.payload_byte_count()
-        } else {
-            head.payload_byte_count()
-                .saturating_add(self.draft_head_auxiliary_payload_bytes())
-        };
-        self.resident_payload_fits_under_memory_ceiling(extra_head_bytes)
+        self.resident_payload_fits_under_memory_ceiling(head.payload_byte_count())
     }
 
-    fn resident_payload_fits_under_memory_ceiling(&self, extra_head_bytes: u64) -> bool {
-        // Leave 2 GB headroom for decoder state, mlx_working_buffers, and
-        // mlx_buffer_cache so tight ceilings that still stream experts stay on
-        // narrow draft windows rather than resident wide windows.
-        const RESIDENT_DRAFT_WORKING_HEADROOM_BYTES: u64 = 2 * 1024 * 1024 * 1024;
-        let model_geometry = self.geometry_with_drafting_head(self.memory_facts().model_geometry());
-        let resident_footprint_bytes = model_geometry
-            .model_core_payload_bytes
-            .saturating_add(model_geometry.complete_expert_payload_bytes)
-            .saturating_add(extra_head_bytes)
-            .saturating_add(RESIDENT_DRAFT_WORKING_HEADROOM_BYTES);
-        resident_footprint_bytes <= self.memory_facts().mlx_active_memory_ceiling_bytes()
+    fn resident_payload_fits_under_memory_ceiling(&self, mtp_head_bytes: u64) -> bool {
+        // Read `model_geometry` directly — never via `geometry_with_drafting_head`
+        // or `mtp_draft_token_count`, because both call back into
+        // `hosted_mtp_head_kind` for Qwen4 MoE MTP heads and would recurse forever.
+        resident_drafting_footprint_fits_memory_ceiling(
+            self.memory_facts().model_geometry(),
+            mtp_head_bytes,
+            self.draft_head_auxiliary_payload_bytes(),
+            self.hosted_or_reserved_drafter_bytes(),
+            self.total_fused_projection_padding_bytes(),
+            self.memory_facts().mlx_active_memory_ceiling_bytes(),
+        )
+    }
+
+    fn hosted_or_reserved_drafter_bytes(&self) -> u64 {
+        match self.optional_accelerators.draft_runtime.as_deref() {
+            Some(draft_runtime) => draft_runtime.hosted_weight_bytes,
+            None => self.governed_memory.drafter_load_reserve_bytes.get(),
+        }
     }
 
     fn draft_head_auxiliary_payload_bytes(&self) -> u64 {
@@ -326,10 +323,7 @@ impl Qwen3_5Model {
         }
         // A hosted DFlash drafter never pages either; one that is loading
         // is counted by the room set aside for it.
-        let drafter_bytes = match self.optional_accelerators.draft_runtime.as_deref() {
-            Some(draft_runtime) => draft_runtime.hosted_weight_bytes,
-            None => self.governed_memory.drafter_load_reserve_bytes.get(),
-        };
+        let drafter_bytes = self.hosted_or_reserved_drafter_bytes();
         model_geometry.model_core_payload_bytes = model_geometry
             .model_core_payload_bytes
             .saturating_add(drafter_bytes)
@@ -472,12 +466,80 @@ pub fn mtp_adaptive_depth_bounds_for_head_kind(
     Some((initial_depth, maximum_depth.max(initial_depth), false))
 }
 
+/// Working headroom reserved for decoder state, `mlx_working_buffers`, and
+/// `mlx_buffer_cache` when deciding whether all routed experts stay resident
+/// alongside a speculative drafter.
+const RESIDENT_DRAFT_WORKING_HEADROOM_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+/// Returns whether a model's base weights, complete routed experts, drafting
+/// weights, fused-projection padding, and working headroom all fit within the
+/// active MLX memory ceiling.
+///
+/// Computed strictly from the base `ModelMemoryGeometry` so callers inside
+/// `hosted_mtp_head_kind` never recurse back through `geometry_with_drafting_head`
+/// or `mtp_draft_token_count`.
+fn resident_drafting_footprint_fits_memory_ceiling(
+    base_geometry: crate::ModelMemoryGeometry,
+    mtp_head_bytes: u64,
+    draft_head_auxiliary_bytes: u64,
+    drafter_bytes: u64,
+    fused_projection_padding_bytes: u64,
+    active_memory_ceiling_bytes: u64,
+) -> bool {
+    let resident_footprint_bytes = base_geometry
+        .model_core_payload_bytes
+        .saturating_add(base_geometry.complete_expert_payload_bytes)
+        .saturating_add(mtp_head_bytes)
+        .saturating_add(draft_head_auxiliary_bytes)
+        .saturating_add(drafter_bytes)
+        .saturating_add(fused_projection_padding_bytes)
+        .saturating_add(RESIDENT_DRAFT_WORKING_HEADROOM_BYTES);
+    resident_footprint_bytes <= active_memory_ceiling_bytes
+}
+
 #[cfg(test)]
 mod mtp_head_tests {
     use super::{
         MAXIMUM_ADAPTIVE_MTP_DRAFT_DEPTH, MAXIMUM_STREAMED_MOE_ADAPTIVE_MTP_DRAFT_DEPTH,
-        MtpHeadKind, MtpHeadState, mtp_adaptive_depth_bounds_for_head_kind,
+        MtpHeadKind, MtpHeadState, RESIDENT_DRAFT_WORKING_HEADROOM_BYTES,
+        mtp_adaptive_depth_bounds_for_head_kind, resident_drafting_footprint_fits_memory_ceiling,
     };
+
+    #[test]
+    fn should_classify_resident_drafting_footprint_against_memory_ceiling() {
+        let gib = 1024_u64 * 1024 * 1024;
+        let base_geometry = crate::ModelMemoryGeometry {
+            model_core_payload_bytes: 2 * gib,
+            complete_expert_payload_bytes: 18 * gib,
+            largest_complete_expert_layer_bytes: 512 * 1024 * 1024,
+            largest_routed_expert_page_bytes: 4 * 1024 * 1024,
+            sequence_state_bytes_per_token: 65_536,
+        };
+        let mtp_head_bytes = 512 * 1024 * 1024;
+        let auxiliary_bytes = 64 * 1024 * 1024;
+        let padding_bytes = 16 * 1024 * 1024;
+        let exact_footprint = base_geometry.model_core_payload_bytes
+            + base_geometry.complete_expert_payload_bytes
+            + mtp_head_bytes
+            + auxiliary_bytes
+            + padding_bytes
+            + RESIDENT_DRAFT_WORKING_HEADROOM_BYTES;
+
+        let fits = |head_bytes, ceiling_bytes| {
+            resident_drafting_footprint_fits_memory_ceiling(
+                base_geometry,
+                head_bytes,
+                auxiliary_bytes,
+                0,
+                padding_bytes,
+                ceiling_bytes,
+            )
+        };
+        assert!(fits(mtp_head_bytes, 36 * gib));
+        assert!(fits(mtp_head_bytes, exact_footprint));
+        assert!(!fits(mtp_head_bytes, exact_footprint - 1));
+        assert!(!fits(u64::MAX, 36 * gib));
+    }
 
     #[test]
     fn should_disable_adaptive_mtp_bounds_when_no_head_or_explicit_zero() {
