@@ -10,7 +10,7 @@ Default to incrementing the patch number of the latest semantic release tag (`MA
 ## Non-negotiable rules
 
 - Work from the repository root and follow `AGENTS.md`.
-- Never use chat history, chat-memex, memory, or guesswork for credential names.
+- Never use chat history, local memory notes, or guesswork for credential names.
 - Never commit or place credential values, local paths, Keychain output, or machine logs in GitHub content or the final report. Do not suppress authoritative release-command output merely because it contains local operator paths.
 - Use only `cargo xtask release prepare-signed` to prepare or publish distribution artifacts. It is the credential-resolving front door of `cargo xtask release prepare-and-publish`, which takes the signing identity, team ID, and notary profile as explicit flags instead.
 - Never manually edit `site/appcast.xml`; it is a signed generated artifact.

@@ -35,11 +35,11 @@ function pressKey(target: HTMLElement, key: string): void {
 
 test("should_show_the_name_and_its_first_letter_once_the_person_gave_one", () => {
   const { corner } = cornerUnderTest();
-  corner.showName("  Ahmed ");
+  corner.showName("  Alex ");
   const row = part(corner, "sidebar-corner");
-  assert.equal(row.querySelector(".sidebar-corner__label")?.textContent, "Ahmed");
+  assert.equal(row.querySelector(".sidebar-corner__label")?.textContent, "Alex");
   assert.equal(row.querySelector(".sidebar-corner__badge")?.textContent, "A");
-  assert.equal(row.getAttribute("aria-label"), "Ahmed: settings and help");
+  assert.equal(row.getAttribute("aria-label"), "Alex: settings and help");
 });
 
 test("should_show_a_gear_and_settings_and_help_without_a_name", () => {
@@ -54,7 +54,7 @@ test("should_show_a_gear_and_settings_and_help_without_a_name", () => {
 });
 
 test("should_take_the_first_whole_character_of_a_name", () => {
-  assert.equal(nameInitial("ahmed"), "A");
+  assert.equal(nameInitial("alex"), "A");
   assert.equal(nameInitial("élodie"), "É");
   assert.equal(nameInitial("🌙 Luna"), "🌙");
   assert.equal(nameInitial(""), "");

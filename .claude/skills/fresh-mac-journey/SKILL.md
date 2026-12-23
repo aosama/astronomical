@@ -18,7 +18,7 @@ Cannot, so never report from a VM:
 - **GPU code paths.** A Metal failure seen only in the guest is confirmed on the real Mac before anyone calls it a defect.
 - **The Neural Engine,** and **the Mac App Store build** (a guest cannot sign in to the App Store).
 
-To check whether the engine used the GPU at all, open Activity Monitor in the guest (`key RUN cmd-space`, type its name, `enter`) and read the "GPU Time" column after Astro writes a long answer: the engine's process shows the seconds of GPU work it has done (2.69 s after one answer on 2026-12-01, with Apple's `MTLCompilerService` running beside it). Activity Monitor's GPU History graph stays blank for the guest's "Apple Paravirtual device", and host-side counters (`ioreg` "Device Utilization %") sample too sparsely to prove it either way.
+To check whether the engine used the GPU at all, open Activity Monitor in the guest (`key RUN cmd-space`, type its name, `enter`) and read the "GPU Time" column after Astro writes a long answer: the engine's process shows non-zero seconds of GPU work (with Apple's `MTLCompilerService` running beside it). Activity Monitor's GPU History graph stays blank for the guest's "Apple Paravirtual device", and host-side counters (`ioreg` "Device Utilization %") sample too sparsely to prove it either way.
 
 ## Before the first run
 
@@ -49,7 +49,7 @@ cargo xtask fresh-mac click journey-YYYY-MM-DD 149 735 --screen 01-safari
 - `--after SECONDS` without `--screen` waits after the action, so the next command does not act on an app that is still opening.
 - Take a fresh capture before every click: windows move, sheets appear, and a click placed from an old capture lands on the wrong thing.
 - If a capture shows a spinner, capture again with `--after`; do not act on a screen that is still changing.
-- Before typing, check the menu bar names the app you mean. A window that has just opened may not be in front yet (Safari opened with "Finder" still in the menu bar on 2026-12-01, and the typed address went nowhere): click inside the window first, then capture.
+- Before typing, check the menu bar names the app you mean. A window that has just opened may not be in front yet (for example, Safari can open with "Finder" still in the menu bar, causing typed input to miss the address bar): click inside the window first, then capture.
 - Safari shows a one-time notice about search suggestions over the address field the first time it is used. Press `esc`, click the address field again, then type.
 - Run each action as its own `cargo xtask fresh-mac ...` command. In zsh a command kept in a variable (`X="cargo xtask fresh-mac"; $X click ...`) does not run, and fails without a clear message when its output is filtered.
 - Waits depend on the network. Read the app's own time estimate from a capture and wait that long; do not assume the last run's timing.
