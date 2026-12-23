@@ -4,39 +4,31 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>Astronomical</title>
         <item>
-            <title>0.2.175</title>
-            <pubDate>Tue, 22 Dec 2026 21:39:06 -0500</pubDate>
-            <sparkle:version>3095</sparkle:version>
-            <sparkle:shortVersionString>0.2.175</sparkle:shortVersionString>
+            <title>0.2.176</title>
+            <pubDate>Wed, 23 Dec 2026 05:17:05 -0500</pubDate>
+            <sparkle:version>3100</sparkle:version>
+            <sparkle:shortVersionString>0.2.176</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <description sparkle:format="markdown"><![CDATA[## Speed
+            <description sparkle:format="markdown"><![CDATA[## Bug Fixes
 
-How fast each measured model runs, against the previous release, is in the table on the [release page](https://github.com/aosama/astronomical/releases/tag/v0.2.175).
+- **Large-context `astro_ssd_prompt_cache` restore reliability (#3458, #3459):** Fixed a memory-governance race that could exhaust the MLX active memory ceiling when restoring large multi-block prefixes after a prior turn filled `astro_expert_cache`. Astronomical now preserves the active request's context reservation when dropping an unadoptable retained turn session, flushes evicted expert buffers before allocating restored KV tensors, materializes and releases full-attention KV slices one layer at a time to halve transient peak memory, and includes underlying MLX error details in restore logs.
+- **Qwen4 MoE native MTP head loading (#3456, #3457):** Fixed a stack overflow when loading Qwen4 MoE checkpoints that bind their built-in multi-token-prediction head without a paired DFlash drafter.
 
-## What's Changed
+## Speed
 
-### Speculative Decoding & Prompt Caching
-- **DFlash2 stability on prose and long replies (#3442):** Eliminates mid-reply throughput drops on prose and long replies by pricing sunk drafter latency into verify-width selection, adding a 2-row MoE verify step-down, winsorizing plain-step latency spikes, and keeping pending tap buffering O(1).
-- **Quantized KV support in `astro_ssd_prompt_cache` (#3444):** Adds `UInt8` (`"U8"`) tensor persistence and restore support in `astro_ssd_prompt_cache` host safetensors I/O so quantized-KV models reuse cached prompt prefixes cleanly.
-- **Edit-realigned context-copy speculation (#3447):** Retains a verified copy anchor to re-synchronize context-copy within 2 post-edit tokens (or 1 committed token + 1 draft token) after short substitutions, insertions, or deletions.
-- **DraftPolicy context-copy pricing & resident DFlash2 wide copy (#3449):** Excludes skipped neural drafter latency when pricing `context_copy` skips, tracks direct copy verify-only latency, unblocks 16-row (15-token) wide copy windows on resident DFlash2 targets, and lowers wide-window promotion to 16 verbatim tokens after a full-accept round.
-
-### Architecture, Build & Tooling
-- **Layered workspace reorganization (#3431–#3437):** Organized crates into explicit architectural layers with enforced dependency boundaries, consolidated micro-crates into `audio-contract`, `chat-protocol`, `native-build`, `speech`, and `model-discovery`, and split the Qwen family into `qwen-core`, `qwen-model-core`, `qwen4-flash-next`, and `qwen-backbone`.
-- **Image family consolidation (#3426):** Completed cross-family consolidation across `flux2-klein` and `qwen-image-21`.
-- **Toolchain & verification improvements (#3429, #3438, #3440):** Consolidated duplicated Rust test harnesses, added lean CI unit archives and Tier-A static/replay performance gates, and updated the Rust nightly toolchain to `nightly-2026-12-22`.
+How fast each measured model runs, against the previous release, is in the table on the [release page](https://github.com/aosama/astronomical/releases/tag/v0.2.176).
 
 ## Compatibility & Distribution
 
-- Requires **macOS 14.0 or later** on **Apple Silicon (`arm64`)**.
-- Upgrading preserves existing configuration, local models, chat history, and `astro_ssd_prompt_cache` state in place.
-- Distributed as a Developer ID signed, Apple-notarized, stapled macOS disk image (`Astronomical-0.2.175-macOS-arm64.dmg`) with an Ed25519-signed Sparkle update feed.
+- Requires macOS 14.0 or later on Apple Silicon (`arm64`).
+- Existing models, settings, conversations, and `astro_ssd_prompt_cache` data are preserved across updates.
+- Distributed as a Developer ID signed, Apple-notarized disk image (`Astronomical-0.2.176-macOS-arm64.dmg`) with an Ed25519-signed Sparkle update feed.
 ]]></description>
-            <enclosure url="https://github.com/aosama/astronomical/releases/download/v0.2.175/Astronomical-0.2.175-macOS-arm64.dmg" length="31951960" type="application/octet-stream" sparkle:edSignature="HzJFgWr/mBgeGZcUQ5v3O0z15xxCA2MmoIfnMUXzH/FtL94TgivmRxInIpDSWGotXJRuACTO2PhRm6sz2lhTBw=="></enclosure>
+            <enclosure url="https://github.com/aosama/astronomical/releases/download/v0.2.176/Astronomical-0.2.176-macOS-arm64.dmg" length="31962006" type="application/octet-stream" sparkle:edSignature="eAnkGsRPKrS42jzXsg7xKn0rdghthowVD5w5PCO8ZP/8Itje264Zyr7HS6RSJGKTeP+h0ELRrFj/6KF9df8yAg=="></enclosure>
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: 34svIylHH6i3EhPOzyJDLh9T+PoyzPMehDupEbbsnVnS/wplonAMjH+UVgsv5FuxQe0rRtkSeHldniCWulakBA==
-length: 3743
+edSignature: h+j8pPTZumsPwix/BVM5I51SDV1Hg4tO7xjD+MMQof9JnGy7igdNUT5N1T3GjekTd9FITJHiETR0rQ+y1ArrCw==
+length: 2579
 -->
