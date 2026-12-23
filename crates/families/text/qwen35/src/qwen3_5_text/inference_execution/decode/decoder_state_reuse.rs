@@ -52,11 +52,8 @@ impl TextAstroSsdPromptCacheRestoreHooks for Qwen3_5EngineState {
         ) {
             Ok(selection) => selection,
             Err(not_adopted_outcome) => {
-                // Drop the retained session BEFORE settling the governor so its
-                // buffers return to `mlx_buffer_cache` for immediate reuse by
-                // prefill rather than flushing `mlx_buffer_cache` cold.
                 drop(retained_session);
-                self.settle_dropped_retained_session_context();
+                self.reclaim_dropped_retained_session_buffers();
                 return Ok(LivePrefixAdoption::NotAdopted(Some(not_adopted_outcome)));
             }
         };
@@ -66,7 +63,7 @@ impl TextAstroSsdPromptCacheRestoreHooks for Qwen3_5EngineState {
             .unwrap_or(false);
         if !rewind_succeeded {
             drop(retained_session);
-            self.settle_dropped_retained_session_context();
+            self.reclaim_dropped_retained_session_buffers();
             return Ok(LivePrefixAdoption::NotAdopted(Some(
                 WorkerInMemoryPrefixAdoptionOutcome::ChainMismatch,
             )));
@@ -124,22 +121,20 @@ impl TextAstroSsdPromptCacheRestoreHooks for Qwen3_5EngineState {
 impl Qwen3_5EngineState {
     fn release_retained_live_turn_session(&mut self) {
         if self.core.retained_live_turn_session.take().is_some() {
-            self.reclaim_after_dropping_retained_session();
+            self.reclaim_dropped_retained_session_buffers();
         }
     }
 
-    fn settle_dropped_retained_session_context(&self) {
-        if let Some(model) = self.core.model.as_ref() {
-            model.govern_settle_context_bytes(0);
-        }
-    }
-
-    fn reclaim_after_dropping_retained_session(&self) {
+    /// Reclaims Metal buffers freed by dropping an unadoptable retained turn
+    /// session without calling `govern_settle_context_bytes(0)`: `govern_request_start`
+    /// already reserved the active request's prompt context bytes, and zeroing
+    /// that reservation would prevent the governor from evicting `astro_expert_cache`
+    /// during large `astro_ssd_prompt_cache` restores (#3458).
+    fn reclaim_dropped_retained_session_buffers(&self) {
         if let Some(model) = self.core.model.as_ref() {
             let _ = model
                 .runtime()
                 .synchronize_gpu_stream_and_clear_mlx_buffer_cache();
-            model.govern_settle_context_bytes(0);
         }
     }
 }

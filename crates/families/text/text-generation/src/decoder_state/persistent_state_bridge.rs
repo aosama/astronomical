@@ -449,7 +449,7 @@ pub(super) fn retain_layer_tensor(
 /// to the live in-memory request decoder state.
 #[derive(Debug, thiserror::Error)]
 pub enum AstroSsdPromptCacheStateBridgeError {
-    #[error("the family's request state could not be saved or restored")]
+    #[error("the family's request state could not be saved or restored: {0}")]
     FamilyState(#[source] MlxRuntimeError),
     #[error(
         "qwen3.5-moe persistent astro-ssd-prompt-cache block range [{block_start_tokens}, {block_end_tokens}) is invalid"
@@ -489,7 +489,9 @@ pub enum AstroSsdPromptCacheStateBridgeError {
         requested_end_tokens: i32,
         available_tokens: i32,
     },
-    #[error("failed to slice qwen3.5-moe request decoder layer {layer_index} {tensor_role} tensor")]
+    #[error(
+        "failed to slice qwen3.5-moe request decoder layer {layer_index} {tensor_role} tensor: {source}"
+    )]
     SliceLayerTensor {
         layer_index: usize,
         tensor_role: &'static str,
@@ -497,7 +499,7 @@ pub enum AstroSsdPromptCacheStateBridgeError {
         source: MlxRuntimeError,
     },
     #[error(
-        "failed to retain qwen3.5-moe request decoder layer {layer_index} {tensor_role} tensor"
+        "failed to retain qwen3.5-moe request decoder layer {layer_index} {tensor_role} tensor: {source}"
     )]
     RetainLayerTensor {
         layer_index: usize,
@@ -518,7 +520,7 @@ pub enum AstroSsdPromptCacheStateBridgeError {
         restored_token_count: usize,
     },
     #[error(
-        "failed to concatenate qwen3.5-moe persistent astro-ssd-prompt-cache block tensors {tensor_name} into the restored destination for layer {layer_index}"
+        "failed to concatenate qwen3.5-moe persistent astro-ssd-prompt-cache block tensors {tensor_name} into the restored destination for layer {layer_index}: {source}"
     )]
     ConcatenateRestoreDestination {
         layer_index: usize,
@@ -526,13 +528,17 @@ pub enum AstroSsdPromptCacheStateBridgeError {
         #[source]
         source: MlxRuntimeError,
     },
-    #[error("failed to restore the in-memory full-attention KV state for layer {layer_index}")]
+    #[error(
+        "failed to restore the in-memory full-attention KV state for layer {layer_index}: {source}"
+    )]
     RestoreFullAttentionState {
         layer_index: usize,
         #[source]
         source: MlxRuntimeError,
     },
-    #[error("failed to materialize restored qwen3.5-moe persistent astro SSD prompt cache state")]
+    #[error(
+        "failed to materialize restored qwen3.5-moe persistent astro SSD prompt cache state: {0}"
+    )]
     EvaluateRestoredAstroSsdPromptCacheState(#[source] MlxRuntimeError),
 }
 
