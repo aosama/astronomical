@@ -11,7 +11,6 @@ use super::layer_error::DecoderLayerError;
 use super::layer_shape::DecoderLayerShape;
 use super::root_mean_square_norm::weighted_root_mean_square_norm;
 use crate::documents::mil_graph::{GraphValue, MilGraph};
-use crate::documents::mil_graph_operations::BinaryOperation;
 use crate::graph_interface::GraphFeature;
 
 pub const HIDDEN_STATES_NAME: &str = "hidden_states";
@@ -46,12 +45,15 @@ pub(super) fn normalized_hidden_states(
     input_norm_gain: &[f32],
     rms_norm_epsilon: f32,
 ) -> Result<GraphValue, DecoderLayerError> {
+    let effective_epsilon = graph
+        .residual_stream_scale()
+        .effective_rms_norm_epsilon(rms_norm_epsilon);
     weighted_root_mean_square_norm(
         graph,
         hidden_states,
         CHANNEL_AXIS,
         input_norm_gain,
-        rms_norm_epsilon,
+        effective_epsilon,
     )
 }
 
@@ -64,7 +66,8 @@ pub(super) fn layer_after_mixer(
     mlp: &DecoderMlpWeights<'_>,
     layer_shape: DecoderLayerShape,
 ) -> Result<LayerAfterMixer, DecoderLayerError> {
-    let mixer_residual = graph.binary(BinaryOperation::Add, hidden_states, mixed)?;
+    let residual_scale = graph.residual_stream_scale();
+    let mixer_residual = residual_scale.add_scaled_contribution(graph, hidden_states, mixed)?;
     let layer_outputs = decoder_mlp_residual(graph, &mixer_residual, mlp, layer_shape)?;
     Ok(LayerAfterMixer {
         mixer_residual,

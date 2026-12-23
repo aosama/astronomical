@@ -13,6 +13,7 @@ use thiserror::Error;
 use super::ane_preflight::{
     AnePreflightSummary, validate_function_port_count, validate_tensor_shape_for_ane,
 };
+use super::decoder_layer::residual_scale::ResidualStreamScale;
 use super::mil_graph_shapes::GraphShapeError;
 use super::mil_operations::{
     SPECIFICATION_VERSION, constant_operation, ml_program_envelope, weight_blob_value,
@@ -170,6 +171,8 @@ pub struct MilGraph {
     staged_hadamard: bool,
     /// Forces the matmul even for one token, where the stages are faster.
     matmul_hadamard: bool,
+    /// Constant residual-stream scale factor `s` in `(0.0, 1.0]` (issue #3469).
+    residual_stream_scale: ResidualStreamScale,
     /// Emits ternary lookup-table projections as 1x1 convolutions instead of matmuls.
     convolution_projections: bool,
     /// Running ANE structural preflight metrics updated as ops are emitted.
@@ -202,6 +205,7 @@ impl MilGraph {
             next_value_number: 0,
             staged_hadamard: false,
             matmul_hadamard: false,
+            residual_stream_scale: ResidualStreamScale::IDENTITY,
             convolution_projections: false,
             preflight_summary: AnePreflightSummary::default(),
         }
@@ -238,6 +242,17 @@ impl MilGraph {
     /// `[1, channels, 1, tokens]` instead of 2D matmuls.
     pub fn use_convolution_projections(&mut self) {
         self.convolution_projections = true;
+    }
+
+    /// Configures a constant residual-stream scale factor `s` in `(0.0, 1.0]`
+    /// for pre-norm decoder layers written into this graph (issue #3469).
+    pub fn set_residual_stream_scale(&mut self, residual_stream_scale: ResidualStreamScale) {
+        self.residual_stream_scale = residual_stream_scale;
+    }
+
+    #[must_use]
+    pub fn residual_stream_scale(&self) -> ResidualStreamScale {
+        self.residual_stream_scale
     }
 
     #[must_use]

@@ -33,6 +33,7 @@ use super::layer_interface::{
     LAYER_OUTPUTS_NAME, declare_hidden_states, layer_after_mixer, normalized_hidden_states,
 };
 use super::layer_shape::{AttentionMixerShape, DecoderLayerShape, DeltaNetMixerShape};
+use super::residual_scale::ResidualStreamScale;
 use super::stacked_decoder::{StackedAttentionLayer, StackedDecoderLayer, StackedDeltaNetLayer};
 use super::stateful_decoder_interface::aligned_convolution_state_shape;
 pub use super::stateful_decoder_interface::{
@@ -79,6 +80,9 @@ pub struct StatefulChunkOptions {
     /// Forces online FlashAttention merge mode even when `archive_bank_count == 0`.
     /// When `archive_bank_count > 0` and this is `None`, defaults to `LogSumExp`.
     pub online_merge_mode: Option<OnlineMergeMode>,
+    /// Optional constant residual-stream scale factor `s` in `(0.0, 1.0]`
+    /// preventing fp16 matmul saturation in deep stacks (issue #3469).
+    pub residual_scale: ResidualStreamScale,
 }
 
 impl Default for StatefulChunkOptions {
@@ -90,6 +94,7 @@ impl Default for StatefulChunkOptions {
             archive_bank_count: 0,
             declared_archive_bank_count: 0,
             online_merge_mode: None,
+            residual_scale: ResidualStreamScale::IDENTITY,
         }
     }
 }
@@ -140,6 +145,7 @@ pub fn stateful_multifunction_chunk_with_options(
         if spec.options.use_matmul_hadamard {
             graph.use_matmul_hadamard();
         }
+        graph.set_residual_stream_scale(spec.options.residual_scale);
         let function_layer_shape = DecoderLayerShape {
             token_count: spec.token_count,
             ..base_layer_shape

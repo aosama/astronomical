@@ -38,12 +38,14 @@ pub(crate) fn decoder_mlp_residual(
     weights: &DecoderMlpWeights<'_>,
     shape: DecoderLayerShape,
 ) -> Result<GraphValue, DecoderLayerError> {
+    let residual_scale = graph.residual_stream_scale();
+    let effective_epsilon = residual_scale.effective_rms_norm_epsilon(shape.rms_norm_epsilon);
     let normalized = weighted_root_mean_square_norm(
         graph,
         mixer_residual,
         CHANNEL_AXIS,
         weights.post_mixer_norm_gain,
-        shape.rms_norm_epsilon,
+        effective_epsilon,
     )?;
     let rotated = hadamard_rotated(
         graph,
@@ -73,7 +75,7 @@ pub(crate) fn decoder_mlp_residual(
         weights.down,
         shape.hidden_channels,
     )?;
-    Ok(graph.binary(BinaryOperation::Add, mixer_residual, &projected)?)
+    Ok(residual_scale.add_scaled_contribution(graph, mixer_residual, &projected)?)
 }
 
 /// `silu(gate) · up` from the stacked `[gate rows, up rows]` projection.

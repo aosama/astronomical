@@ -15,6 +15,7 @@ use super::deltanet_layer::{
 use super::layer_error::DecoderLayerError;
 use super::layer_interface::{LAYER_OUTPUTS_NAME, declare_hidden_states};
 use super::layer_shape::{AttentionMixerShape, DecoderLayerShape, DeltaNetMixerShape};
+use super::residual_scale::ResidualStreamScale;
 use crate::documents::mil_graph::{GraphValue, MilGraph};
 
 /// One DeltaNet layer inside a stacked program.
@@ -45,10 +46,21 @@ pub fn stacked_decoder_graph(
     layer_shape: DecoderLayerShape,
     layers: &[StackedDecoderLayer<'_>],
 ) -> Result<MilGraph, DecoderLayerError> {
+    stacked_decoder_graph_with_residual_scale(layer_shape, layers, ResidualStreamScale::IDENTITY)
+}
+
+/// Same as [`stacked_decoder_graph`], with a constant residual-stream scale
+/// factor `residual_scale` applied to every mixer and MLP residual addition.
+pub fn stacked_decoder_graph_with_residual_scale(
+    layer_shape: DecoderLayerShape,
+    layers: &[StackedDecoderLayer<'_>],
+    residual_scale: ResidualStreamScale,
+) -> Result<MilGraph, DecoderLayerError> {
     if layers.is_empty() {
         return Err(DecoderLayerError::EmptyDecoderStack);
     }
     let mut graph = MilGraph::new();
+    graph.set_residual_stream_scale(residual_scale);
     let mut hidden_states = declare_hidden_states(&mut graph, layer_shape)?;
     for (layer_index, layer) in layers.iter().enumerate() {
         hidden_states = append_layer(&mut graph, &hidden_states, layer_index, layer, layer_shape)?;
