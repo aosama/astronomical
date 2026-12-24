@@ -89,7 +89,7 @@ use docs_and_site::{
     contract_catalog, notices, opencode_plugin_release, shared_palette, site_link_check, site_pages,
 };
 use native::{
-    bootstrap_native_dependencies, host_platforms, install_verification_tools,
+    bootstrap_native_dependencies, host_platforms, install_verification_tools, model_sql,
     native_dependency_manifest, native_fingerprint, native_store_paths, offline_model_tools,
     prewarm_native_build, tool_pins,
 };

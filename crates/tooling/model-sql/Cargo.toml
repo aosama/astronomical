@@ -1,0 +1,43 @@
+[package]
+name = "model-sql"
+description = "SQL-like database schema introspection (DESCRIBE SCHEMA) and opt-in GPU query-plan execution (EXPLAIN ANALYZE / SELECT) over sparse MoE models."
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+# Kept under crates/tooling/ so the serving worker, daemon, and hot Metal
+# decode loop never compile or link diagnostic SQL introspection code (#3451).
+[package.metadata.astronomical]
+test-lanes = ["integration", "integration-and-rest", "nextest", "direct-mlx"]
+
+[lints]
+workspace = true
+
+[features]
+default = []
+direct-mlx = [
+    "dep:mlx-bridge",
+    "dep:runtime-integration",
+    "dep:text-generation",
+    "engine-core/direct-mlx",
+    "qwen35/direct-mlx",
+]
+
+[dependencies]
+artifact-validation = { path = "../../foundation/artifact-validation" }
+engine-core = { path = "../../engine/engine-core" }
+memory-policy = { path = "../../foundation/memory-policy" }
+mlx-bridge = { workspace = true, optional = true }
+model-primitives = { path = "../../engine/model-primitives" }
+qwen35 = { path = "../../families/text/qwen35" }
+runtime-integration = { path = "../../hardware/runtime-integration", optional = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+text-generation = { path = "../../families/text/text-generation", optional = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tempfile = "=3.27.0"
