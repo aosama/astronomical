@@ -20,8 +20,8 @@ use text_generation::ProcessedImage;
 use super::bonsai_layer_programs::LAYER_COUNT;
 use super::bonsai_tokenizer::{BonsaiTokenizer, MAXIMUM_OUTPUT_TOKENS};
 
-/// Ample for a 2B model's weights and one layer's activations over a prompt.
-const GPU_MEMORY_CEILING_BYTES: usize = 6 * 1024 * 1024 * 1024;
+/// Ample for 2B, 4B, and 9B Bonsai weights plus one prompt step's activations.
+const GPU_MEMORY_CEILING_BYTES: usize = 10 * 1024 * 1024 * 1024;
 const FULL_ATTENTION_KEY_VALUE_GROWTH_TOKENS: u32 = 256;
 
 /// What the GPU engine did with a prompt and a reply it was handed.

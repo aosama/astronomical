@@ -56,6 +56,11 @@ pub fn discover_bonsai_ane_model(
     {
         return None;
     }
+    if let Some(lm_head_file) = &manifest.lm_head_file
+        && !model_directory.join(lm_head_file).is_file()
+    {
+        return None;
+    }
     for chunk in &manifest.chunks {
         if !model_directory.join(&chunk.file_name).is_dir() {
             return None;
@@ -112,6 +117,9 @@ fn bonsai_ane_capabilities(context_window: u32, supports_vision: bool) -> ModelC
 pub fn bundle_size_bytes(model_directory: &Path, manifest: &BonsaiAneManifest) -> u64 {
     let mut total_bytes = file_or_tree_bytes(&model_directory.join(&manifest.embed_tokens_file));
     total_bytes += file_or_tree_bytes(&model_directory.join(&manifest.output_head_file));
+    if let Some(lm_head_file) = &manifest.lm_head_file {
+        total_bytes += file_or_tree_bytes(&model_directory.join(lm_head_file));
+    }
     for chunk in &manifest.chunks {
         total_bytes += file_or_tree_bytes(&model_directory.join(&chunk.file_name));
     }

@@ -33,6 +33,8 @@ fn should_parse_defaults_and_optional_flags_for_package_bonsai_ane() {
         "src_dir",
         "--output",
         "out_dir",
+        "--model-name",
+        "Ternary-Bonsai-2-9B-ANE",
         "--context-slots",
         "4096",
         "--layers-per-chunk",
@@ -45,6 +47,10 @@ fn should_parse_defaults_and_optional_flags_for_package_bonsai_ane() {
         "--verify-placement",
     ]))
     .unwrap();
+    assert_eq!(
+        custom.model_name.as_deref(),
+        Some("Ternary-Bonsai-2-9B-ANE")
+    );
     assert_eq!(custom.context_slots, 4096);
     assert_eq!(custom.bank_slots, 4096);
     assert_eq!(custom.context_tiers, vec![4096]);

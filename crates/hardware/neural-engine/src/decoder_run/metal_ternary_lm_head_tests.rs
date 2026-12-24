@@ -183,7 +183,7 @@ mod macos_metal_contracts {
             &VocabularyHeadWeights {
                 final_norm_gain: &gain,
                 hidden_signs: &signs,
-                lexicon_slices: &[tables],
+                lexicon_slices: &[vec![tables]],
             },
         )
         .expect("vocab head graph");

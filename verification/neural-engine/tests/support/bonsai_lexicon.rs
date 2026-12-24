@@ -27,7 +27,7 @@ pub(crate) struct BonsaiLexicon {
 
 /// The lexicon as the head's program takes it, owned.
 pub(crate) struct BonsaiHeadSlices {
-    lexicon_slices: Vec<SharedLookupTables>,
+    lexicon_slices: Vec<Vec<SharedLookupTables>>,
     /// Weights a lookup table could not hold exactly.
     pub(crate) merged_weight_count: usize,
 }
@@ -83,7 +83,7 @@ impl BonsaiLexicon {
             )
             .expect("a lexicon slice encodes as shared lookup tables");
             merged_weight_count += slice_tables.merged_weight_count;
-            lexicon_slices.push(slice_tables);
+            lexicon_slices.push(vec![slice_tables]);
         }
         BonsaiHeadSlices {
             lexicon_slices,

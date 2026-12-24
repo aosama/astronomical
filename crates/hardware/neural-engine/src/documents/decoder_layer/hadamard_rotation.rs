@@ -23,6 +23,12 @@ use crate::documents::mil_graph_operations::BinaryOperation;
 const FP16_SIGN_BIT: u16 = 0x8000;
 const FP16_ONE: u16 = 0x3c00;
 const CHANNEL_AXIS: usize = 1;
+/// Above this block width, a dense `[block_count, B, B]` fp16 Hadamard matrix
+/// exceeds ANE's 32 MiB SRAM comfort zone (e.g. `4096 × 4096 × 2 B = 32 MiB`
+/// per block, `96 MiB` for 3 blocks on Bonsai-2-9B MLP down_proj). Factored
+/// Kronecker Hadamard (`H_{r·c} = H_r ⊗ H_c`) uses two tiny `[64, 64, 1, 1]`
+/// 1×1 convolutions (`8 KiB` deduplicated) that stay 100% on ANE.
+const MAX_DENSE_MATMUL_ROTATION_BLOCK_SIZE: usize = 1024;
 
 /// `H_blocks · (signs ⊙ x)` over the channels of a `[1, channels, 1, width]` value.
 pub fn hadamard_rotated(
@@ -31,10 +37,73 @@ pub fn hadamard_rotated(
     signs: &[f32],
     block_size: usize,
 ) -> Result<GraphValue, DecoderLayerError> {
-    if graph.rotates_in_stages(x.dimensions()[3]) {
+    let token_count = x.dimensions()[3];
+    if block_size > MAX_DENSE_MATMUL_ROTATION_BLOCK_SIZE {
+        if graph.forces_staged_hadamard() {
+            return hadamard_rotated_in_stages(graph, x, signs, block_size);
+        }
+        return hadamard_rotated_factored(graph, x, signs, block_size);
+    }
+    if graph.rotates_in_stages(token_count) {
         return hadamard_rotated_in_stages(graph, x, signs, block_size);
     }
     hadamard_rotated_by_matmul(graph, x, signs, block_size)
+}
+
+/// Two-stage Kronecker-factored Sylvester Walsh-Hadamard transform:
+/// `H_{r·c} = H_r ⊗ H_c`, expressed as two native 4D 1×1 convolutions over
+/// `[block_count, r, c, tokens]` and `[block_count, c, r, tokens]`.
+///
+/// For `block_size = 4096` (`r = c = 64`), both factors share one `8 KiB`
+/// `[64, 64, 1, 1]` fp16 kernel instead of a `32–96 MiB` dense matrix, and
+/// exact power-of-two `1/8` scaling after each factor keeps fp16 intermediates
+/// at unit variance across every token width (`1`, `32`, `128`, ...).
+pub fn hadamard_rotated_factored(
+    graph: &mut MilGraph,
+    x: &GraphValue,
+    signs: &[f32],
+    block_size: usize,
+) -> Result<GraphValue, DecoderLayerError> {
+    let channel_count = x.dimensions()[CHANNEL_AXIS];
+    check_rotation(channel_count, signs, block_size)?;
+    if block_size <= 2 {
+        return hadamard_rotated_in_stages(graph, x, signs, block_size);
+    }
+    let token_count = x.dimensions()[3];
+    let block_count = channel_count / block_size;
+    let (outer_factor, inner_factor) = kronecker_block_factors(block_size);
+    let signed = signed_channels(graph, x, signs)?;
+    let grid = graph.reshape(
+        &signed,
+        &[block_count, outer_factor, inner_factor, token_count],
+    )?;
+
+    let outer_kernel = graph.fp16_constant(
+        &[outer_factor, outer_factor, 1, 1],
+        &unit_hadamard_fp16(outer_factor),
+    )?;
+    let outer_rotated = graph.convolution(&grid, &outer_kernel, [0, 0, 0, 0], 1)?;
+    let outer_scaled = graph.scale(&outer_rotated, 1.0 / (outer_factor as f32).sqrt())?;
+
+    let inner_first = graph.transpose(&outer_scaled, &[0, 2, 1, 3])?;
+    let inner_kernel = graph.fp16_constant(
+        &[inner_factor, inner_factor, 1, 1],
+        &unit_hadamard_fp16(inner_factor),
+    )?;
+    let inner_rotated = graph.convolution(&inner_first, &inner_kernel, [0, 0, 0, 0], 1)?;
+    let inner_scaled = graph.scale(&inner_rotated, 1.0 / (inner_factor as f32).sqrt())?;
+
+    let restored_order = graph.transpose(&inner_scaled, &[0, 2, 1, 3])?;
+    Ok(graph.reshape(&restored_order, &[1, channel_count, 1, token_count])?)
+}
+
+/// Splits a power-of-two `block_size` into `(outer, inner)` powers of two
+/// (`outer * inner == block_size`, e.g. `4096 -> (64, 64)`, `2048 -> (32, 64)`).
+fn kronecker_block_factors(block_size: usize) -> (usize, usize) {
+    let log2 = block_size.trailing_zeros();
+    let outer_bits = log2 / 2;
+    let inner_bits = log2 - outer_bits;
+    (1_usize << outer_bits, 1_usize << inner_bits)
 }
 
 /// The rotation as one batched matmul of a ±1 matrix. Faster at a prompt

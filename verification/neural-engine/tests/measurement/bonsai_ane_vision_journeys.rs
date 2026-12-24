@@ -130,16 +130,18 @@ fn verify_end_to_end_ane_image_reply(
     bundle: &mut bonsai_ane::LoadedBonsaiAneModel,
     vision_manifest: &model_discovery::families::bonsai_ane::BonsaiAneVisionManifest,
 ) -> Result<(), Box<dyn Error>> {
+    let model_name = bundle.manifest.model_name.clone();
     let processor = BonsaiAneGenerationProcessor::for_bundle(
         bundle_dir,
-        "Ternary-Bonsai-2-2B-ANE",
+        &model_name,
         BonsaiAneRequestLimits {
             context_window: bundle.manifest.context_slots as u32,
             max_output_tokens: 128,
         },
         Some(vision_manifest),
     )?;
-    let command = build_vision_chat_command(synthesize_red_circle_on_blue_png(384, 384));
+    let command =
+        build_vision_chat_command(&model_name, synthesize_red_circle_on_blue_png(384, 384));
     let prepared = processor
         .prepare_chat_generation(&command)
         .map_err(|reason| format!("prepare failed: {reason:?}"))?;
@@ -182,10 +184,10 @@ fn verify_end_to_end_ane_image_reply(
     Ok(())
 }
 
-fn build_vision_chat_command(png_bytes: Vec<u8>) -> ChatGenerationCommand {
+fn build_vision_chat_command(model_name: &str, png_bytes: Vec<u8>) -> ChatGenerationCommand {
     ChatGenerationCommand {
         request_id: RequestId::new(1),
-        model: "Ternary-Bonsai-2-2B-ANE".to_owned(),
+        model: model_name.to_owned(),
         messages: vec![ChatMessage::User {
             content: "Describe the shape and colors you see in this image in one short sentence."
                 .to_owned(),

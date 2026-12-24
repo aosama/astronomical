@@ -21,6 +21,7 @@ pub(crate) fn sample_manifest() -> BonsaiAneManifest {
         rotary_pair_count: 32,
         rotary_base: 10_000_000.0,
         deltanet_head_count: 16,
+        deltanet_key_head_count: None,
         deltanet_key_dimension: 128,
         deltanet_value_dimension: 128,
         deltanet_conv_kernel_width: 4,
@@ -33,6 +34,8 @@ pub(crate) fn sample_manifest() -> BonsaiAneManifest {
         publish_recurrence_output_for_multi_token: true,
         output_head_file: "output_head.mlmodelc".to_owned(),
         embed_tokens_file: "embed_tokens.bin".to_owned(),
+        tied_output_head: true,
+        lm_head_file: None,
         chunks: vec![BonsaiAneChunkEntry {
             file_name: "chunk_00.mlmodelc".to_owned(),
             layer_kinds: vec![
@@ -150,5 +153,39 @@ fn should_validate_and_name_tiered_long_context_manifest_fields() {
     assert!(matches!(
         mismatched_max.validate(),
         Err(BonsaiAneManifestError::InvalidField { .. })
+    ));
+}
+
+#[test]
+fn should_validate_grouped_deltanet_and_untied_lm_head_manifest_fields() {
+    let mut manifest = sample_manifest();
+    manifest.model_name = "Ternary-Bonsai-2-9B-ANE".to_owned();
+    manifest.hidden_channels = 4096;
+    manifest.intermediate_channels = 12288;
+    manifest.rotation_block_size = 4096;
+    manifest.deltanet_head_count = 32;
+    manifest.deltanet_key_head_count = Some(16);
+    manifest.tied_output_head = false;
+    manifest.lm_head_file = Some("lm_head.bin".to_owned());
+    assert!(manifest.validate().is_ok());
+    assert_eq!(manifest.effective_deltanet_key_head_count(), 16);
+
+    let directory = tempfile::tempdir().unwrap();
+    manifest.write_to_directory(directory.path()).unwrap();
+    let reloaded = BonsaiAneManifest::read_from_directory(directory.path()).unwrap();
+    assert_eq!(reloaded, manifest);
+
+    let mut bad_key_heads = manifest.clone();
+    bad_key_heads.deltanet_key_head_count = Some(12);
+    assert!(matches!(
+        bad_key_heads.validate(),
+        Err(BonsaiAneManifestError::InvalidField { .. })
+    ));
+
+    let mut bad_lm_head_path = manifest;
+    bad_lm_head_path.lm_head_file = Some("../lm_head.bin".to_owned());
+    assert!(matches!(
+        bad_lm_head_path.validate(),
+        Err(BonsaiAneManifestError::UnsafeFileName { .. })
     ));
 }

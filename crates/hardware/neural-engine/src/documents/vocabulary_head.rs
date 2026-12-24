@@ -27,14 +27,17 @@ pub const MAXIMUM_SLICE_TOKEN_COUNT: usize = 16_384;
 
 const CHANNEL_AXIS: usize = 1;
 
-/// The head's weights, the lexicon in lookup-table form.
+/// The head's weights, the lexicon in lookup-table form. Each output slice holds
+/// one or more contraction parts across `hidden_channels` so wide heads
+/// (`hidden_channels > 2048`, e.g. 4B and 9B) keep each LUT under 256 distinct
+/// entries and under ANE's 32 MiB SRAM comfort zone.
 #[derive(Clone, Copy, Debug)]
 pub struct VocabularyHeadWeights<'weights> {
     pub final_norm_gain: &'weights [f32],
     /// The rotation in front of the lexicon.
     pub hidden_signs: &'weights [f32],
-    /// `[slice tokens][hidden]` each, in token order.
-    pub lexicon_slices: &'weights [SharedLookupTables],
+    /// `[slice tokens][part inputs]` contraction parts for each slice, in token order.
+    pub lexicon_slices: &'weights [Vec<SharedLookupTables>],
 }
 
 /// The name of the output holding slice `slice_index`'s logits.
@@ -117,11 +120,14 @@ pub fn vocabulary_head_graph_with_projections(
         weights.hidden_signs,
         layer_shape.rotation_block_size,
     )?;
-    for (slice_index, lexicon_slice) in weights.lexicon_slices.iter().enumerate() {
-        if lexicon_slice.output_channels > MAXIMUM_SLICE_TOKEN_COUNT {
+    for (slice_index, slice_parts) in weights.lexicon_slices.iter().enumerate() {
+        let Some(first_part) = slice_parts.first() else {
+            return Err(DecoderLayerError::NoLexiconSlices);
+        };
+        if first_part.output_channels > MAXIMUM_SLICE_TOKEN_COUNT {
             return Err(DecoderLayerError::LexiconSliceTooWide {
                 slice_index,
-                slice_token_count: lexicon_slice.output_channels,
+                slice_token_count: first_part.output_channels,
                 maximum_token_count: MAXIMUM_SLICE_TOKEN_COUNT,
             });
         }
@@ -129,8 +135,8 @@ pub fn vocabulary_head_graph_with_projections(
             &mut graph,
             &rotated,
             "lexicon slice",
-            std::slice::from_ref(lexicon_slice),
-            lexicon_slice.output_channels,
+            slice_parts,
+            first_part.output_channels,
         )?;
         graph.output(&logits_slice_name(slice_index), &slice_logits)?;
     }

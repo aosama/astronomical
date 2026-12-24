@@ -96,6 +96,7 @@ pub(crate) fn deltanet_mixer(
 ) -> Result<DeltaNetMixerOutputs, DecoderLayerError> {
     let (layer_shape, mixer_shape) = shapes;
     let heads = mixer_shape.heads;
+    let key_head_repeat_factor = mixer_shape.key_head_repeat_factor()?;
     let rotated = hadamard_rotated(
         graph,
         normalized,
@@ -130,16 +131,18 @@ pub(crate) fn deltanet_mixer(
     let key_dimension = heads.key_dimension as f32;
     let recurrence_inputs = GatedDeltaGraphInputs {
         // Unit length: `√D` times the model's query, see `recurrence_gain`.
-        queries: normalized_heads(
+        queries: normalized_and_expanded_key_heads(
             graph,
             &convolved.queries,
-            heads,
+            mixer_shape,
+            key_head_repeat_factor,
             (1.0 / key_dimension.sqrt(), epsilon),
         )?,
-        keys: normalized_heads(
+        keys: normalized_and_expanded_key_heads(
             graph,
             &convolved.keys,
-            heads,
+            mixer_shape,
+            key_head_repeat_factor,
             (1.0 / key_dimension.sqrt(), epsilon),
         )?,
         values: graph.scale(&convolved.values, VALUE_GAIN)?,
@@ -215,7 +218,7 @@ pub fn causal_convolution(
     let convolved =
         graph.convolution(&window_and_tokens, &depthwise_taps, [0, 0, 0, 0], channels)?;
     let activated = accurate_silu(graph, &convolved)?;
-    let key_channels = mixer_shape.heads.key_channels();
+    let key_channels = mixer_shape.convolution_key_channels();
     Ok(ConvolvedInputs {
         queries: graph.slice_axis(&activated, CHANNEL_AXIS, 0, key_channels)?,
         keys: graph.slice_axis(&activated, CHANNEL_AXIS, key_channels, key_channels)?,
@@ -247,6 +250,48 @@ pub fn normalized_heads(
     let normalized = root_mean_square_normalized(graph, &per_head, HEAD_DIMENSION_AXIS, epsilon)?;
     let scaled = graph.scale(&normalized, scale)?;
     Ok(graph.reshape(&scaled, &[1, heads.key_channels(), 1, token_count])?)
+}
+
+/// Normalizes each projected key/query head (`key_head_count`) and repeats
+/// each head `repeat_factor` times in place (`[k0, k0, k1, k1, ...]`, matching
+/// Qwen3.5's grouped `gdn_v_grouped` layout) when `value_head_count > key_head_count`.
+fn normalized_and_expanded_key_heads(
+    graph: &mut MilGraph,
+    channel_major: &GraphValue,
+    mixer_shape: DeltaNetMixerShape,
+    repeat_factor: usize,
+    scale_and_epsilon: (f32, f32),
+) -> Result<GraphValue, DecoderLayerError> {
+    let heads = mixer_shape.heads;
+    if repeat_factor == 1 {
+        return normalized_heads(graph, channel_major, heads, scale_and_epsilon);
+    }
+    let (scale, epsilon) = scale_and_epsilon;
+    let token_count = channel_major.dimensions()[TOKEN_AXIS];
+    let per_key_head = graph.reshape(
+        channel_major,
+        &[
+            1,
+            mixer_shape.key_head_count,
+            heads.key_dimension,
+            token_count,
+        ],
+    )?;
+    let normalized =
+        root_mean_square_normalized(graph, &per_key_head, HEAD_DIMENSION_AXIS, epsilon)?;
+    let scaled = graph.scale(&normalized, scale)?;
+    let grouped = graph.reshape(
+        &scaled,
+        &[
+            mixer_shape.key_head_count,
+            1,
+            heads.key_dimension,
+            token_count,
+        ],
+    )?;
+    let repeated_parts = vec![&grouped; repeat_factor];
+    let repeated = graph.concat(&repeated_parts, 1)?;
+    Ok(graph.reshape(&repeated, &[1, heads.key_channels(), 1, token_count])?)
 }
 
 /// `β = σ(Wb n)` and `log g = −exp(A_log) · softplus(Wa n + dt_bias)`, each

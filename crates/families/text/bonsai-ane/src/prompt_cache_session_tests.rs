@@ -171,6 +171,7 @@ mod macos_session_round_trip {
             rotary_pair_count: SESSION_TEST_ROTARY,
             rotary_base: 50.0,
             deltanet_head_count: 1,
+            deltanet_key_head_count: None,
             deltanet_key_dimension: 16,
             deltanet_value_dimension: 16,
             deltanet_conv_kernel_width: 4,
@@ -183,6 +184,8 @@ mod macos_session_round_trip {
             publish_recurrence_output_for_multi_token: false,
             output_head_file: "session_head.mlmodelc".to_owned(),
             embed_tokens_file: "embed_tokens.bin".to_owned(),
+            tied_output_head: true,
+            lm_head_file: None,
             chunks: vec![BonsaiAneChunkEntry {
                 file_name: "session_chunk.mlmodelc".to_owned(),
                 layer_kinds: vec![BonsaiAneLayerKind::Attention],

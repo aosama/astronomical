@@ -177,11 +177,32 @@ fn attach_hybrid_metal_lm_head_or_fallback(
     lexicon: &PackedTernaryLexicon,
     stack: &mut StatefulDecoderStack,
 ) {
+    let owned_untied_head = if manifest.tied_output_head {
+        None
+    } else if let Some(lm_head_file) = &manifest.lm_head_file {
+        match PackedTernaryLexicon::read_from_file(&bundle_directory.join(lm_head_file)) {
+            Ok(untied_head) => Some(untied_head),
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    lm_head_file,
+                    "failed to load untied lm_head.bin for hybrid Metal LM head; falling back to pure-ANE output_head.mlmodelc"
+                );
+                return;
+            }
+        }
+    } else {
+        tracing::info!(
+            "untied bundle omits lm_head_file; keeping pure-ANE output_head.mlmodelc instead of aliasing embed_tokens"
+        );
+        return;
+    };
+    let head_lexicon = owned_untied_head.as_ref().unwrap_or(lexicon);
     let output_head_path = bundle_directory.join(&manifest.output_head_file);
     let gain = match read_final_norm_gain_from_output_head_modelc(
         &output_head_path,
         manifest.hidden_channels,
-        lexicon.signs(),
+        head_lexicon.signs(),
     ) {
         Ok(gain) => gain,
         Err(error) => {
@@ -192,7 +213,7 @@ fn attach_hybrid_metal_lm_head_or_fallback(
             return;
         }
     };
-    match MetalTernaryLmHead::from_packed_lexicon(lexicon, gain, manifest.rms_norm_epsilon) {
+    match MetalTernaryLmHead::from_packed_lexicon(head_lexicon, gain, manifest.rms_norm_epsilon) {
         Ok(head) => stack.attach_metal_ternary_lm_head(head, true),
         Err(error) => {
             tracing::warn!(
@@ -429,6 +450,7 @@ fn deltanet_shape_from_manifest(manifest: &BonsaiAneManifest) -> DeltaNetMixerSh
             key_dimension: manifest.deltanet_key_dimension,
             value_dimension: manifest.deltanet_value_dimension,
         },
+        key_head_count: manifest.effective_deltanet_key_head_count(),
         convolution_kernel_width: manifest.deltanet_conv_kernel_width,
         recurrence_chunk_token_count: manifest.deltanet_recurrence_chunk_tokens,
     }

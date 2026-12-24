@@ -11,7 +11,10 @@ const SIGNS: [f32; HIDDEN] = [1.0, -1.0, 1.0, 1.0, -1.0, -1.0, 1.0, -1.0];
 
 #[test]
 fn should_return_one_output_a_lexicon_slice() {
-    let lexicon_slices = [ternary_tables(5, HIDDEN), ternary_tables(3, HIDDEN)];
+    let lexicon_slices = [
+        vec![ternary_tables(5, HIDDEN)],
+        vec![ternary_tables(3, HIDDEN)],
+    ];
     let weights = VocabularyHeadWeights {
         final_norm_gain: &[1.0; HIDDEN],
         hidden_signs: &SIGNS,
@@ -36,7 +39,7 @@ fn should_return_one_output_a_lexicon_slice() {
 
 #[test]
 fn should_refuse_a_final_norm_gain_of_the_wrong_length() {
-    let lexicon_slices = [ternary_tables(5, HIDDEN)];
+    let lexicon_slices = [vec![ternary_tables(5, HIDDEN)]];
     let weights = VocabularyHeadWeights {
         final_norm_gain: &[1.0; HIDDEN - 1],
         hidden_signs: &SIGNS,
@@ -56,7 +59,7 @@ fn should_refuse_a_final_norm_gain_of_the_wrong_length() {
 
 #[test]
 fn should_refuse_a_slice_wider_than_one_neural_engine_axis() {
-    let lexicon_slices = [ternary_tables(MAXIMUM_SLICE_TOKEN_COUNT + 1, HIDDEN)];
+    let lexicon_slices = [vec![ternary_tables(MAXIMUM_SLICE_TOKEN_COUNT + 1, HIDDEN)]];
     let weights = VocabularyHeadWeights {
         final_norm_gain: &[1.0; HIDDEN],
         hidden_signs: &SIGNS,
@@ -73,7 +76,7 @@ fn should_refuse_a_slice_wider_than_one_neural_engine_axis() {
 
 #[test]
 fn should_refuse_a_slice_reading_another_width_than_the_hidden_state() {
-    let lexicon_slices = [ternary_tables(5, HIDDEN / 2)];
+    let lexicon_slices = [vec![ternary_tables(5, HIDDEN / 2)]];
     let weights = VocabularyHeadWeights {
         final_norm_gain: &[1.0; HIDDEN],
         hidden_signs: &SIGNS,
@@ -84,8 +87,26 @@ fn should_refuse_a_slice_reading_another_width_than_the_hidden_state() {
 }
 
 #[test]
+fn should_sum_multi_part_contraction_slices_across_hidden_channels() {
+    let lexicon_slices = [vec![
+        ternary_tables(5, HIDDEN / 2),
+        ternary_tables(5, HIDDEN / 2),
+    ]];
+    let weights = VocabularyHeadWeights {
+        final_norm_gain: &[1.0; HIDDEN],
+        hidden_signs: &SIGNS,
+        lexicon_slices: &lexicon_slices,
+    };
+
+    let graph = vocabulary_head_graph(tiny_layer_shape(1), &weights).expect("multi-part head");
+    let (interface, _) = graph.finish().expect("complete program");
+    assert_eq!(interface.outputs().len(), 1);
+    assert_eq!(interface.outputs()[0].dimensions(), [1, 5, 1, 1]);
+}
+
+#[test]
 fn should_take_a_slice_exactly_as_wide_as_one_neural_engine_axis() {
-    let lexicon_slices = [ternary_tables(MAXIMUM_SLICE_TOKEN_COUNT, HIDDEN)];
+    let lexicon_slices = [vec![ternary_tables(MAXIMUM_SLICE_TOKEN_COUNT, HIDDEN)]];
     let weights = VocabularyHeadWeights {
         final_norm_gain: &[1.0; HIDDEN],
         hidden_signs: &SIGNS,
@@ -103,7 +124,7 @@ fn should_take_a_slice_exactly_as_wide_as_one_neural_engine_axis() {
 
 #[test]
 fn should_refuse_rotation_signs_of_another_length_than_the_hidden_state() {
-    let lexicon_slices = [ternary_tables(5, HIDDEN)];
+    let lexicon_slices = [vec![ternary_tables(5, HIDDEN)]];
     let weights = VocabularyHeadWeights {
         final_norm_gain: &[1.0; HIDDEN],
         hidden_signs: &SIGNS[..HIDDEN - 1],
