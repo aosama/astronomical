@@ -166,7 +166,7 @@ jobs:
                 );
                 return;
               }
-              await publishComplianceStatus("failure", "Link the pull request to an existing issue; see workflow log");
+              await publishComplianceStatus("failure", "PR compliance failed (linked issue or Improvements section); see workflow log");
               core.setFailed(error.message);
             } finally {
               core.info(

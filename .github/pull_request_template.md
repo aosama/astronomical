@@ -30,6 +30,15 @@ Describe the concrete problem and why it belongs in Astronomical.
 
 Describe the implemented solution and any removed complexity.
 
+## Improvements
+
+<!-- Enforced by .github/scripts/pull-request-issue-compliance.js: this section must be present and non-empty (placeholders like TODO/TBD are rejected). Capture the real wins so nothing gets forgotten at release time:
+- Performance & memory: before -> after prefill/decode tok/s, latency (ms), or memory (binary GB)
+- User-visible features, UX polish, or bug fixes worth highlighting
+- Architecture, reliability, or developer-experience improvements
+If this PR is strictly maintenance, refactor, or CI with no user-visible or measurable improvement, write:
+None (maintenance / refactor / CI only — <brief reason>). -->
+
 ## Verification
 
 List the exact focused and repository checks that passed. State any hardware-dependent acceptance that could not run.
