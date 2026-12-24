@@ -20,7 +20,8 @@ const BROWSER_TOOL_DEFINITIONS: readonly BrowserToolDefinition[] = [
   {
     name: BROWSER_OPEN_TOOL_NAME,
     label: "Open web page",
-    description: "Open a public http:// or https:// URL in the visible side browser pane and return its readable text and interactive element refs (e.g. e1, e2).",
+    description:
+      "Open any live public http:// or https:// URL in the visible side browser pane and return its readable text and interactive element refs (e.g. e1, e2). Use this for live news, current facts, or searching the web (e.g. https://apnews.com, https://www.bbc.com/news, or https://duckduckgo.com/?q=...).",
     parameters: {
       type: "object",
       properties: { url: { type: "string", description: "Full http:// or https:// URL to open." } },

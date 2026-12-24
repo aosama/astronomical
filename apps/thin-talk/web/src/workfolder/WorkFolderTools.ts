@@ -141,7 +141,7 @@ const WORK_FOLDER_TOOL_DEFINITIONS: readonly WorkFolderToolDefinition[] = [
     name: "fetch",
     label: "Opening a web page",
     description:
-      "Fetch one web page and return its readable text. Use it when the person gives a web address or asks about something a specific page would answer. It cannot search the web: you must give a full address starting with http:// or https://.",
+      "Fetch one live public web page by its full http:// or https:// URL and return its readable text. For interactive browsing, clicking links, or finding today's news without a specific URL, use browser_open and the browser_* tools.",
     parameters: {
       type: "object",
       properties: { url: { type: "string", description: "The page's full address" } },
