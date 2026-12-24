@@ -12,6 +12,9 @@ use model_discovery::families::bonsai_ane::{
     BonsaiAneVisionManifest, function_name_for_width_and_tier,
 };
 use neural_engine::core_ml::{CoreMlComputeUnits, CoreMlGraphProgram, CoreMlProgramError};
+use neural_engine::decoder_run::metal_ternary_lm_head::{
+    MetalTernaryLmHead, read_final_norm_gain_from_output_head_modelc,
+};
 use neural_engine::decoder_run::packed_ternary_lexicon::{
     PackedTernaryLexicon, PackedTernaryLexiconError,
 };
@@ -110,12 +113,31 @@ pub fn load_bonsai_ane_bundle(
     load_bonsai_ane_bundle_with_progress(bundle_directory, None)
 }
 
+/// Runtime options controlling optional hybrid accelerators when loading a
+/// Bonsai ANE bundle. Defaults keep execution 100% pure-ANE with zero GPU use.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BonsaiAneLoadOptions {
+    /// When true, attaches an optional Metal GPU 2-bit ternary tied LM head
+    /// (`#3481`) reusing `embed_tokens.bin`, automatically falling back to
+    /// pure-ANE `output_head.mlmodelc` if Metal is unavailable or toggled off.
+    pub enable_hybrid_metal_lm_head: bool,
+}
+
 /// Loads a pre-compiled pure-ANE bundle while reporting each completed parallel
 /// unit (`embed_tokens.bin`, each chunk's `reply_1`, and `output_head`) to
 /// `progress` when provided.
 pub fn load_bonsai_ane_bundle_with_progress(
     bundle_directory: &Path,
     progress: Option<&LoadProgressReporter>,
+) -> Result<LoadedBonsaiAneModel, BonsaiAneLoadError> {
+    load_bonsai_ane_bundle_with_options(bundle_directory, progress, BonsaiAneLoadOptions::default())
+}
+
+/// Loads a pre-compiled Bonsai ANE bundle with explicit [`BonsaiAneLoadOptions`].
+pub fn load_bonsai_ane_bundle_with_options(
+    bundle_directory: &Path,
+    progress: Option<&LoadProgressReporter>,
+    options: BonsaiAneLoadOptions,
 ) -> Result<LoadedBonsaiAneModel, BonsaiAneLoadError> {
     let manifest = BonsaiAneManifest::read_from_directory(bundle_directory)?;
     let total_units = u32::try_from(manifest.chunks.len().saturating_add(2)).unwrap_or(u32::MAX);
@@ -133,7 +155,10 @@ pub fn load_bonsai_ane_bundle_with_progress(
         rotary_pair_count: manifest.rotary_pair_count,
         rotary_base: manifest.rotary_base,
     };
-    let stack = StatefulDecoderStack::new(chunks, output_head, stack_config)?;
+    let mut stack = StatefulDecoderStack::new(chunks, output_head, stack_config)?;
+    if options.enable_hybrid_metal_lm_head {
+        attach_hybrid_metal_lm_head_or_fallback(bundle_directory, &manifest, &lexicon, &mut stack);
+    }
     let vision_encoder = match &manifest.vision {
         Some(vision) => Some(open_vision_encoder(bundle_directory, vision)?),
         None => None,
@@ -144,6 +169,38 @@ pub fn load_bonsai_ane_bundle_with_progress(
         lexicon,
         vision_encoder,
     })
+}
+
+fn attach_hybrid_metal_lm_head_or_fallback(
+    bundle_directory: &Path,
+    manifest: &BonsaiAneManifest,
+    lexicon: &PackedTernaryLexicon,
+    stack: &mut StatefulDecoderStack,
+) {
+    let output_head_path = bundle_directory.join(&manifest.output_head_file);
+    let gain = match read_final_norm_gain_from_output_head_modelc(
+        &output_head_path,
+        manifest.hidden_channels,
+        lexicon.signs(),
+    ) {
+        Ok(gain) => gain,
+        Err(error) => {
+            tracing::warn!(
+                %error,
+                "hybrid Metal LM head unavailable; falling back to pure-ANE output_head.mlmodelc"
+            );
+            return;
+        }
+    };
+    match MetalTernaryLmHead::from_packed_lexicon(lexicon, gain, manifest.rms_norm_epsilon) {
+        Ok(head) => stack.attach_metal_ternary_lm_head(head, true),
+        Err(error) => {
+            tracing::warn!(
+                %error,
+                "hybrid Metal LM head failed to initialize; falling back to pure-ANE output_head.mlmodelc"
+            );
+        }
+    }
 }
 
 fn load_bundle_components(

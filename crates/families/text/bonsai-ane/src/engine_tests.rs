@@ -44,3 +44,14 @@ fn should_report_zero_expert_residency_when_cancelling_unloaded_execution() {
     assert_eq!(residency.total_layer_count, 0);
     assert_eq!(residency.expert_capacity, 0);
 }
+
+#[test]
+fn should_toggle_hybrid_metal_lm_head_preference_before_load() {
+    let mut execution = BonsaiAneInferenceExecution::new(PathBuf::from("bundle"), vec![1])
+        .with_hybrid_metal_lm_head(true);
+    assert!(execution.load_options.enable_hybrid_metal_lm_head);
+    execution.set_prefer_metal_lm_head(false);
+    assert!(!execution.load_options.enable_hybrid_metal_lm_head);
+    execution.set_prefer_metal_lm_head(true);
+    assert!(execution.load_options.enable_hybrid_metal_lm_head);
+}

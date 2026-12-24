@@ -293,3 +293,42 @@ double astronomical_core_ml_graph_model_load_seconds(const void *program) {
 void astronomical_core_ml_graph_release(void *program) { (void)program; }
 
 uint64_t astronomical_system_wired_bytes(void) { return 0; }
+
+void *astronomical_metal_lm_head_create(const char *shader_source, uint32_t row_count,
+                                        uint32_t hidden_channels, uint32_t block_input_columns,
+                                        const uint32_t *packed_codes, uint64_t packed_word_count,
+                                        const uint16_t *fp16_scales, const uint16_t *fp16_biases,
+                                        uint64_t block_count, char *error_message,
+                                        uint32_t error_capacity) {
+  (void)shader_source;
+  (void)row_count;
+  (void)hidden_channels;
+  (void)block_input_columns;
+  (void)packed_codes;
+  (void)packed_word_count;
+  (void)fp16_scales;
+  (void)fp16_biases;
+  (void)block_count;
+  write_unavailable_message(error_message, error_capacity);
+  return NULL;
+}
+
+int32_t astronomical_metal_lm_head_run(void *handle, const float *rotated_hidden_pairs_f32,
+                                       uint32_t hidden_channels, const float *quad_x_sums_f32,
+                                       uint32_t quad_count, char *error_message,
+                                       uint32_t error_capacity) {
+  (void)handle;
+  (void)rotated_hidden_pairs_f32;
+  (void)hidden_channels;
+  (void)quad_x_sums_f32;
+  (void)quad_count;
+  write_unavailable_message(error_message, error_capacity);
+  return -1;
+}
+
+const uint16_t *astronomical_metal_lm_head_logits_fp16(const void *handle) {
+  (void)handle;
+  return NULL;
+}
+
+void astronomical_metal_lm_head_release(void *handle) { (void)handle; }

@@ -10,7 +10,8 @@
 //! vocabulary head's `final_hidden_states`.
 
 use super::context_tier_plan::ContextTierLayout;
-use super::locked_surface_sampling::{SamplingParameters, sample_from_output_head};
+use super::locked_surface_sampling::SamplingParameters;
+use super::metal_ternary_lm_head::MetalTernaryLmHead;
 use super::packed_ternary_lexicon::PackedTernaryLexicon;
 use super::run_error::DecoderRunError;
 pub use super::stateful_chunk_wiring::{
@@ -23,6 +24,7 @@ use super::stateful_chunk_wiring::{
     copy_live_state_to_promoted_tier, is_bucket_loaded_across_chunks,
     load_bucket_specs_in_parallel, overwrite_visual_columns, validate_chunk_tiers_and_widths,
 };
+use super::stateful_decoder_head::DecoderOutputHeadRunner;
 use super::token_sampling::SeededDraws;
 use crate::core_ml::CoreMlGraphProgram;
 use crate::documents::decoder_layer::attention_layer::{ROTARY_COSINES_NAME, ROTARY_SINES_NAME};
@@ -33,10 +35,8 @@ use crate::documents::decoder_layer::rotary_position::rotary_tables;
 use crate::documents::decoder_layer::stateful_decoder::{
     ARCHIVE_BANK_MASK_NAME, KEY_VALUE_STATE_PREFIX, SLOT_START_NAME, archive_kv_bank_location,
 };
-use crate::documents::vocabulary_head::{FINAL_HIDDEN_STATES_NAME, logits_slice_name};
-use crate::weights::half_precision::{
-    f16_bits_slice_to_f32, f32_slice_to_f16_bits, f32_to_f16_bits,
-};
+use crate::documents::vocabulary_head::FINAL_HIDDEN_STATES_NAME;
+use crate::weights::half_precision::{f32_slice_to_f16_bits, f32_to_f16_bits};
 
 /// Shape, rotary, and context-tier parameters shared across every chunk in a
 /// stateful decoder stack.
@@ -73,7 +73,7 @@ impl StatefulStackConfig {
 /// long-context attention (`8K -> 16K -> 32K -> 64K -> 128K`).
 pub struct StatefulDecoderStack {
     pub(super) chunks: Vec<StatefulChunk>,
-    output_head: CoreMlGraphProgram,
+    head_runner: DecoderOutputHeadRunner,
     config: StatefulStackConfig,
     pub(super) tier_layout: ContextTierLayout,
     pub(super) widths_descending: Vec<usize>,
@@ -104,9 +104,10 @@ impl StatefulDecoderStack {
         let max_width = widths_descending[0];
         let hidden_channels = config.hidden_channels;
         let masked_bits = f32_to_f16_bits(MASKED_SCORE);
+        let head_runner = DecoderOutputHeadRunner::new(output_head, config.lexicon_slice_count);
         Ok(Self {
             chunks,
-            output_head,
+            head_runner,
             config,
             widths_descending,
             position: 0,
@@ -275,54 +276,59 @@ impl StatefulDecoderStack {
         Ok(last_width)
     }
 
+    /// Attaches an optional hybrid Metal GPU 2-bit ternary tied LM head
+    /// (`#3481`). When `prefer` is true, vocabulary projection runs on Metal GPU;
+    /// callers can toggle back to pure-ANE `output_head.mlmodelc` at any time
+    /// via [`Self::set_prefer_metal_lm_head`].
+    pub fn attach_metal_ternary_lm_head(&mut self, head: MetalTernaryLmHead, prefer: bool) {
+        self.head_runner.attach_metal_lm_head(head, prefer);
+    }
+
+    /// Selects whether vocabulary projection uses the attached hybrid Metal GPU
+    /// 2-bit LM head (`true`) or falls back to pure-ANE `output_head.mlmodelc`
+    /// (`false`, e.g., when GPU is reserved by TTS, image gen, or another LLM).
+    pub fn set_prefer_metal_lm_head(&mut self, prefer: bool) {
+        self.head_runner.set_prefer_metal_lm_head(prefer);
+    }
+
+    /// Whether the next vocabulary projection will execute on the hybrid Metal
+    /// GPU 2-bit LM head instead of `output_head.mlmodelc`.
+    #[must_use]
+    pub fn uses_metal_lm_head(&self) -> bool {
+        self.head_runner.uses_metal_lm_head()
+    }
+
     /// Runs the vocabulary output head on the last token produced by
-    /// [`Self::ingest_prompt_tokens`]. When `last_step_width == 1`, the final
-    /// chunk's active-tier `reply_1` surface is already aliased into
-    /// `output_head` with zero host copy; for wider buckets only the single
-    /// final column (4 KiB) is read from the locked output surface.
+    /// [`Self::ingest_prompt_tokens`]. When `last_step_width == 1` in pure-ANE
+    /// mode, the final chunk's active-tier `reply_1` surface is aliased into
+    /// `output_head` with zero host copy; in hybrid Metal mode or for wider
+    /// buckets, only the single final column (4 KiB) is read from the locked
+    /// output surface.
     pub fn predict_head_from_last_step(
         &mut self,
         last_step_width: usize,
     ) -> Result<(), DecoderRunError> {
-        if last_step_width > 1 {
-            let last_chunk = self.chunks.last().ok_or(DecoderRunError::EmptyChunkStack)?;
-            let bucket_index = last_chunk
-                .bucket_index_for_tier(self.last_step_tier_slots, last_step_width)
-                .ok_or(DecoderRunError::MissingTierBucket {
-                    tier_slots: self.last_step_tier_slots,
-                    token_count: last_step_width,
-                })?;
-            let locked = last_chunk.buckets[bucket_index]
-                .program()?
-                .lock_output_surface(LAYER_OUTPUTS_NAME)?;
-            locked.copy_column(last_step_width - 1, &mut self.single_hidden_scratch_fp16);
-            drop(locked);
-            self.output_head
-                .write_input(FINAL_HIDDEN_STATES_NAME, &self.single_hidden_scratch_fp16)?;
-        }
-        self.output_head.predict()?;
-        Ok(())
+        self.head_runner.predict_from_last_chunk(
+            &self.chunks,
+            self.last_step_tier_slots,
+            last_step_width,
+            &mut self.single_hidden_scratch_fp16,
+        )
     }
 
-    /// Samples one token directly from the locked output-head IOSurfaces after
+    /// Samples one token directly from the active output head (locked ANE
+    /// IOSurfaces or Metal shared fp16 logits buffer) after
     /// [`Self::predict_head_from_last_step`] or [`Self::step_decode_without_sampling`].
     pub fn sample_next_token(
         &self,
         sampling: SamplingParameters,
         draws: &mut SeededDraws,
     ) -> Result<u32, DecoderRunError> {
-        sample_from_output_head(
-            &self.output_head,
-            self.config.lexicon_slice_count,
-            0,
-            sampling,
-            draws,
-        )
+        self.head_runner.sample_next_token(sampling, draws)
     }
 
-    /// Runs one autoregressive decode token through every chunk and the output
-    /// head via zero-copy aliased IOSurfaces, then samples the next token
-    /// directly from locked output-head surfaces.
+    /// Runs one autoregressive decode token through every chunk and the active
+    /// output head, then samples the next token.
     pub fn step_decode_token(
         &mut self,
         token_id: u32,
@@ -334,8 +340,8 @@ impl StatefulDecoderStack {
         self.sample_next_token(sampling, draws)
     }
 
-    /// Runs one decode token through all chunks and `output_head` without
-    /// sampling, useful when a test wants to inspect full fp32 logits.
+    /// Runs one decode token through all chunks and the active output head
+    /// without sampling, useful when a test wants to inspect full fp32 logits.
     pub fn step_decode_without_sampling(
         &mut self,
         token_id: u32,
@@ -347,39 +353,26 @@ impl StatefulDecoderStack {
             &mut self.prompt_scratch_fp16[..self.config.hidden_channels],
         )?;
         self.run_width_step(1)?;
-        self.output_head.predict()?;
-        Ok(())
+        self.head_runner.predict_from_last_chunk(
+            &self.chunks,
+            self.last_step_tier_slots,
+            1,
+            &mut self.single_hidden_scratch_fp16,
+        )
     }
 
-    /// Copies all vocabulary logits from `output_head` into f32 for accuracy
-    /// verification against the GPU reference. Not used in the hot decode path.
+    /// Copies all vocabulary logits from the active output head into f32 for
+    /// accuracy verification against the GPU reference.
     pub fn read_output_head_logits(&self) -> Result<Vec<f32>, DecoderRunError> {
-        let slice_count = self.config.lexicon_slice_count;
-        let first_name = logits_slice_name(0);
-        let slice_length = self
-            .output_head
-            .interface()
-            .output_index(&first_name)
-            .map(|index| self.output_head.interface().outputs()[index].channel_count())
-            .ok_or(DecoderRunError::MissingNamedFeature {
-                feature_name: first_name,
-            })?;
-        let mut all_logits = Vec::with_capacity(slice_length * slice_count);
-        let mut slice_buffer = vec![0_u16; slice_length];
-        for slice_index in 0..slice_count {
-            let output_name = logits_slice_name(slice_index);
-            self.output_head
-                .read_output(&output_name, &mut slice_buffer)?;
-            all_logits.extend(f16_bits_slice_to_f32(&slice_buffer));
-        }
-        Ok(all_logits)
+        self.head_runner.read_logits_f32()
     }
 
     /// Checks `output_head` and returns the count of operations placed off the
     /// Neural Engine.
     pub fn output_head_operations_off_neural_engine(&mut self) -> Result<usize, DecoderRunError> {
         Ok(self
-            .output_head
+            .head_runner
+            .ane_program_mut()
             .placement_report()?
             .operations_off_neural_engine()
             .len())
@@ -547,7 +540,7 @@ impl StatefulDecoderStack {
         }
         let last_chunk = self.chunks.last().ok_or(DecoderRunError::EmptyChunkStack)?;
         let last_reply_program = last_chunk.buckets[reply_bucket_index].program()?;
-        self.output_head.alias_input_to_output(
+        self.head_runner.ane_program_mut().alias_input_to_output(
             FINAL_HIDDEN_STATES_NAME,
             last_reply_program,
             LAYER_OUTPUTS_NAME,
