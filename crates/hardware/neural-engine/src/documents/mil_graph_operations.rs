@@ -118,6 +118,9 @@ impl MilGraph {
     ) -> Result<GraphValue, MilGraphError> {
         let operator_name = operation.operator_name();
         let dimensions = broadcast_dimensions(operator_name, x.dimensions(), y.dimensions())?;
+        if is_scalar_value(x) || is_scalar_value(y) {
+            self.record_scalar_binary_op();
+        }
         Ok(self.emit(
             operator_name,
             &[("x", x.name()), ("y", y.name())],
@@ -293,6 +296,12 @@ impl MilGraph {
         for _ in 0..split_count {
             let part_name = self.fresh_name();
             operation = operation.output(&part_name, &part_type);
+            self.record_activation_footprint(
+                &part_name,
+                x.data_type(),
+                &part_dimensions,
+                &[x.name()],
+            );
             split_parts.push(GraphValue::new(
                 part_name,
                 x.data_type(),
@@ -320,6 +329,13 @@ impl MilGraph {
         let axis_constant = self.size_scalar_constant(axis)?;
         let interleave_constant = self.bool_constant(false);
         let output_name = self.fresh_name();
+        let part_name_refs: Vec<&str> = part_names.iter().map(String::as_str).collect();
+        self.record_activation_footprint(
+            &output_name,
+            parts[0].data_type(),
+            &output_dimensions,
+            &part_name_refs,
+        );
         let operation = MilOperation::new("concat", &output_name)
             .input_named_list("values", &part_names)
             .input_named("axis", &axis_constant)
@@ -590,6 +606,17 @@ impl MilGraph {
     ) -> GraphValue {
         self.record_tensor_shape(&dimensions);
         let output_name = self.fresh_name();
+        // `reshape` is a zero-copy metadata view over its input on ANE, so it
+        // does not materialize a second concurrent buffer alongside its input.
+        let input_names: Vec<&str> = if operator_name == "reshape" {
+            Vec::new()
+        } else {
+            arguments
+                .iter()
+                .map(|(_, value_name)| *value_name)
+                .collect()
+        };
+        self.record_activation_footprint(&output_name, data_type, &dimensions, &input_names);
         let mut operation = MilOperation::new(operator_name, &output_name);
         for (parameter_name, bound_value_name) in arguments {
             operation = operation.input_named(parameter_name, bound_value_name);
@@ -598,6 +625,10 @@ impl MilGraph {
         self.push_operation(operation.into_bytes());
         GraphValue::new(output_name, data_type, dimensions)
     }
+}
+
+fn is_scalar_value(value: &GraphValue) -> bool {
+    value.dimensions().is_empty() || value.element_count() == 1
 }
 
 fn append_affine_codes(

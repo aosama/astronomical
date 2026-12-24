@@ -8,10 +8,13 @@
 //! `mil_graph_operations`; this file holds the program's envelope, its
 //! constants and its inputs and outputs.
 
+use std::collections::HashMap;
+
 use thiserror::Error;
 
 use super::ane_preflight::{
-    AnePreflightSummary, validate_function_port_count, validate_tensor_shape_for_ane,
+    AnePreflightSummary, tensor_byte_size, validate_function_port_count,
+    validate_tensor_shape_for_ane,
 };
 use super::decoder_layer::residual_scale::ResidualStreamScale;
 use super::mil_graph_shapes::GraphShapeError;
@@ -188,6 +191,11 @@ pub struct MilGraph {
     convolution_projections: bool,
     /// Running ANE structural preflight metrics updated as ops are emitted.
     preflight_summary: AnePreflightSummary,
+    /// `blob_reference_count` on `weight_blob_file` when this graph started,
+    /// isolating this function's `BLOBFILE` count inside multifunction packages.
+    initial_blob_reference_count: usize,
+    /// Activation byte footprint per emitted or declared value name.
+    activation_bytes_by_name: HashMap<String, u64>,
 }
 
 impl Default for MilGraph {
@@ -206,6 +214,7 @@ impl MilGraph {
     /// allowing several functions in one multifunction package to share blobs.
     #[must_use]
     pub fn with_weight_blob_file(weight_blob_file: WeightBlobFile) -> Self {
+        let initial_blob_reference_count = weight_blob_file.blob_reference_count();
         Self {
             operations: Vec::new(),
             weight_blob_file,
@@ -219,6 +228,8 @@ impl MilGraph {
             residual_stream_scale: ResidualStreamScale::IDENTITY,
             convolution_projections: false,
             preflight_summary: AnePreflightSummary::default(),
+            initial_blob_reference_count,
+            activation_bytes_by_name: HashMap::new(),
         }
     }
 
@@ -228,6 +239,10 @@ impl MilGraph {
     pub fn preflight_summary(&self) -> AnePreflightSummary {
         let mut summary = self.preflight_summary;
         summary.function_port_count = self.total_port_count();
+        summary.blobfile_tensor_count = self
+            .weight_blob_file
+            .blob_reference_count()
+            .saturating_sub(self.initial_blob_reference_count);
         summary
     }
 
@@ -243,6 +258,41 @@ impl MilGraph {
     pub(crate) fn record_matmul_macs(&mut self, mac_count: u64) {
         self.preflight_summary.largest_matmul_macs =
             self.preflight_summary.largest_matmul_macs.max(mac_count);
+    }
+
+    pub(crate) fn record_scalar_binary_op(&mut self) {
+        self.preflight_summary.has_scalar_binary_ops = true;
+    }
+
+    pub(crate) fn record_activation_footprint(
+        &mut self,
+        value_name: &str,
+        data_type: MilDataType,
+        dimensions: &[usize],
+        input_value_names: &[&str],
+    ) {
+        let output_bytes = tensor_byte_size(data_type, dimensions);
+        self.preflight_summary.largest_activation_bytes = self
+            .preflight_summary
+            .largest_activation_bytes
+            .max(output_bytes);
+        let mut working_set_bytes = output_bytes;
+        let mut seen_inputs: Vec<&str> = Vec::with_capacity(input_value_names.len());
+        for &input_name in input_value_names {
+            if seen_inputs.contains(&input_name) {
+                continue;
+            }
+            seen_inputs.push(input_name);
+            if let Some(&input_bytes) = self.activation_bytes_by_name.get(input_name) {
+                working_set_bytes = working_set_bytes.saturating_add(input_bytes);
+            }
+        }
+        self.preflight_summary.estimated_peak_working_set_bytes = self
+            .preflight_summary
+            .estimated_peak_working_set_bytes
+            .max(working_set_bytes);
+        self.activation_bytes_by_name
+            .insert(value_name.to_owned(), output_bytes);
     }
 
     fn total_port_count(&self) -> usize {
@@ -298,6 +348,7 @@ impl MilGraph {
     pub fn input(&mut self, feature: GraphFeature) -> GraphValue {
         let dimensions = feature.dimensions().to_vec();
         self.record_tensor_shape(&dimensions);
+        self.record_activation_footprint(feature.name(), MilDataType::Float16, &dimensions, &[]);
         let input_value = GraphValue {
             name: feature.name().to_owned(),
             data_type: MilDataType::Float16,
@@ -309,10 +360,13 @@ impl MilGraph {
 
     /// Declares a rank-1 `[length]` int32 input and returns its value.
     pub fn int32_input(&mut self, input: GraphInt32Input) -> GraphValue {
+        let dimensions = vec![input.length()];
+        self.record_tensor_shape(&dimensions);
+        self.record_activation_footprint(input.name(), MilDataType::Int32, &dimensions, &[]);
         let input_value = GraphValue {
             name: input.name().to_owned(),
             data_type: MilDataType::Int32,
-            dimensions: vec![input.length()],
+            dimensions,
         };
         self.int32_inputs.push(input);
         input_value
