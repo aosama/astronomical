@@ -1,5 +1,5 @@
-//! Static Apple Neural Engine structural preflight limits and cross-chip
-//! inspection helpers (issue #3468).
+//! Static Apple Neural Engine structural preflight limits, SRAM working-set
+//! estimation, and BLOBFILE segment-split inspection helpers (issues #3468, #3483).
 //!
 //! Apple's ANE compiler enforces hard structural ceilings that otherwise fail
 //! late with opaque Core ML errors:
@@ -10,11 +10,27 @@
 //!   while pre-A16 chips (M1–M3) cap spatial/contraction axes at `16,384`
 //!   (`MAX_PRE_A16_SPATIAL_AXIS_EXTENT`).
 //!
-//! Core ML's MIL compiler automatically tiles large `matmul` operations beyond
-//! `2^28` multiply-accumulates (`SINGLE_TILE_MATMUL_MAC_CEILING`), so matmul
-//! MAC counts are tracked for preflight inspection rather than hard-rejected.
+//! Beyond hard compiler rejections, ANE hardware also has two performance
+//! cliffs tracked statically here before invoking `ANECompilerService`:
+//! - **On-chip SRAM comfort zone (`ANE_SRAM_COMFORT_BYTES = 32 MiB`)**:
+//!   Stacking deep chunks at wide token buckets (such as `W = 256` across 12
+//!   Bonsai-2-2B layers in `#3478`) can push concurrent live activations past
+//!   ANE's ~32 MiB on-chip SRAM, spilling to DRAM and regressing prefill.
+//! - **Per-segment `BLOBFILE` constant budget (`16`, or `15` with inline scalar
+//!   binary ops)**: Each ANE hardware segment binds at most 16 weight-blob
+//!   tensors (15 when scalar binary ops consume one constant slot); exceeding
+//!   that budget forces Core ML to insert internal segment splits.
+//!
+//! # Zero-Recompile Runtime LoRA Architecture Note (`#3483`)
+//!
+//! Passing low-rank adapter matrices `(A, B)` as standard fp16 Core ML
+//! `GraphFeature` inputs — `Y = conv(x, W) + alpha * (x @ A) @ B` — consumes
+//! zero `BLOBFILE` segment slots and allows hot-swapping adapters at runtime
+//! through normal IOSurface writes without recompiling `.mlmodelc` bundles,
+//! using only public Core ML APIs.
 
 use super::mil_graph::MilGraphError;
+use crate::wire::mil_program::MilDataType;
 
 /// Maximum tensor rank accepted by Apple's ANE compiler (`0..=5`).
 pub const MAX_ANE_TENSOR_RANK: usize = 5;
@@ -26,6 +42,12 @@ pub const MAX_ANE_AXIS_EXTENT: usize = 65_536;
 pub const MAX_PRE_A16_SPATIAL_AXIS_EXTENT: usize = 16_384;
 /// Single-tile ANE matmul MAC reference ceiling (`2^28 = 268,435,456`).
 pub const SINGLE_TILE_MATMUL_MAC_CEILING: u64 = 1_u64 << 28;
+/// Apple Neural Engine on-chip SRAM comfort zone (`32 MiB`).
+pub const ANE_SRAM_COMFORT_BYTES: u64 = 32 * 1024 * 1024;
+/// Maximum `BLOBFILE` constant tensor references per ANE hardware segment.
+pub const ANE_SEGMENT_BLOBFILE_BUDGET: usize = 16;
+/// Reduced per-segment `BLOBFILE` budget when inline scalar binary ops are present.
+pub const ANE_SEGMENT_BLOBFILE_BUDGET_WITH_SCALAR_OPS: usize = 15;
 
 /// Static structural summary collected while building a [`super::mil_graph::MilGraph`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -34,6 +56,16 @@ pub struct AnePreflightSummary {
     pub maximum_axis_extent: usize,
     pub largest_matmul_macs: u64,
     pub function_port_count: usize,
+    /// Largest single activation tensor declared or emitted in the graph (bytes).
+    pub largest_activation_bytes: u64,
+    /// Estimated peak concurrent activation working set across any single
+    /// operation's live inputs plus its output (bytes).
+    pub estimated_peak_working_set_bytes: u64,
+    /// Number of `BLOBFILE` constant/weight references emitted by this function.
+    pub blobfile_tensor_count: usize,
+    /// Whether any binary op in the graph uses a scalar operand, lowering the
+    /// per-segment `BLOBFILE` budget from 16 to 15.
+    pub has_scalar_binary_ops: bool,
 }
 
 impl AnePreflightSummary {
@@ -47,6 +79,64 @@ impl AnePreflightSummary {
     #[must_use]
     pub const fn exceeds_single_tile_matmul_macs(self) -> bool {
         self.largest_matmul_macs > SINGLE_TILE_MATMUL_MAC_CEILING
+    }
+
+    /// Whether the estimated peak concurrent activation working set exceeds
+    /// ANE's ~32 MiB on-chip SRAM comfort zone.
+    #[must_use]
+    pub const fn exceeds_ane_sram_comfort_zone(self) -> bool {
+        self.estimated_peak_working_set_bytes > ANE_SRAM_COMFORT_BYTES
+    }
+
+    /// Effective `BLOBFILE` tensor reference budget per ANE hardware segment
+    /// (`15` when inline scalar binary ops are present, `16` otherwise).
+    #[must_use]
+    pub const fn per_segment_blobfile_budget(self) -> usize {
+        if self.has_scalar_binary_ops {
+            ANE_SEGMENT_BLOBFILE_BUDGET_WITH_SCALAR_OPS
+        } else {
+            ANE_SEGMENT_BLOBFILE_BUDGET
+        }
+    }
+
+    /// Minimum number of ANE hardware segments required to bind all `BLOBFILE`
+    /// tensors emitted by this function.
+    #[must_use]
+    pub const fn estimated_ane_segment_count(self) -> usize {
+        if self.blobfile_tensor_count == 0 {
+            1
+        } else {
+            self.blobfile_tensor_count
+                .div_ceil(self.per_segment_blobfile_budget())
+        }
+    }
+}
+
+/// Byte footprint of a tensor with `data_type` and `dimensions`, saturating at `u64::MAX`.
+#[must_use]
+pub fn tensor_byte_size(data_type: MilDataType, dimensions: &[usize]) -> u64 {
+    let element_bits = mil_data_type_bit_width(data_type);
+    if element_bits == 0 {
+        return 0;
+    }
+    let mut element_count = 1_u64;
+    for &extent in dimensions {
+        element_count = element_count.saturating_mul(extent as u64);
+    }
+    element_count.saturating_mul(element_bits).div_ceil(8)
+}
+
+const fn mil_data_type_bit_width(data_type: MilDataType) -> u64 {
+    match data_type {
+        MilDataType::String => 0,
+        MilDataType::UnsignedInt1 => 1,
+        MilDataType::UnsignedInt2 => 2,
+        MilDataType::UnsignedInt3 => 3,
+        MilDataType::Int4 | MilDataType::UnsignedInt4 => 4,
+        MilDataType::UnsignedInt6 => 6,
+        MilDataType::Bool | MilDataType::Int8 | MilDataType::UnsignedInt8 => 8,
+        MilDataType::Float16 => 16,
+        MilDataType::Int32 => 32,
     }
 }
 

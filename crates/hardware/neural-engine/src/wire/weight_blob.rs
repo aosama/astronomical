@@ -56,6 +56,7 @@ struct RecordedBlob {
 pub struct WeightBlobFile {
     file_bytes: Vec<u8>,
     blob_count: u32,
+    blob_reference_count: usize,
     deduplicate_blobs: bool,
     recorded_blobs: HashMap<BlobContentKey, Vec<RecordedBlob>>,
 }
@@ -72,6 +73,7 @@ impl WeightBlobFile {
         Self {
             file_bytes: vec![0; HEADER_BYTES],
             blob_count: 0,
+            blob_reference_count: 0,
             deduplicate_blobs: false,
             recorded_blobs: HashMap::new(),
         }
@@ -85,6 +87,7 @@ impl WeightBlobFile {
         Self {
             file_bytes: vec![0; HEADER_BYTES],
             blob_count: 0,
+            blob_reference_count: 0,
             deduplicate_blobs: true,
             recorded_blobs: HashMap::new(),
         }
@@ -157,6 +160,13 @@ impl WeightBlobFile {
         self.blob_count
     }
 
+    /// Total `BLOBFILE` references appended, including deduplicated hits across
+    /// functions in a multifunction package (used by ANE segment-split preflight).
+    #[must_use]
+    pub fn blob_reference_count(&self) -> usize {
+        self.blob_reference_count
+    }
+
     #[must_use]
     pub fn into_bytes(mut self) -> Vec<u8> {
         self.file_bytes[0..4].copy_from_slice(&self.blob_count.to_le_bytes());
@@ -170,6 +180,7 @@ impl WeightBlobFile {
         blob_bytes: &[u8],
         unused_bits: u64,
     ) -> u64 {
+        self.blob_reference_count += 1;
         if self.deduplicate_blobs {
             let content_key = blob_content_key(element_type, blob_bytes, unused_bits);
             if let Some(existing_offset) = self.existing_blob_offset(content_key, blob_bytes) {
