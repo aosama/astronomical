@@ -530,6 +530,12 @@ fn slice_tap_columns_fp16(
 }
 
 fn assert_runner_zero_off_ane(runner: &mut DFlashDrafterRunner) {
+    // Virtualized macOS CI runners expose Core ML CPU execution without an
+    // Apple Neural Engine; still verify exact numerical parity there while
+    // asserting zero off-ANE placement whenever ANE hardware is present.
+    if !crate::core_ml::compute_device_report::report_compute_devices().has_neural_engine() {
+        return;
+    }
     let draft_off = runner
         .draft_program_mut()
         .placement_report()
