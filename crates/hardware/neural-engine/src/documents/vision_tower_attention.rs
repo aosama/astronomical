@@ -5,17 +5,27 @@
 //! into `[tile, P]` blocks computes exact self-attention (each query row's
 //! softmax over all keys is independent) while keeping each score tile compact.
 //!
-//! Real Apple Silicon ANE A/B measurements on 4-block Qwen3.5 ViT shapes
-//! (`H = 16, D = 72, hidden = 1152`, `off_ane = 0`, `max_diff = 0.00000`):
-//! - `P = 576`: untiled `13.40 ms` vs `tile = 512` `13.36 ms` (`1.00x`)
-//! - `P = 1024`: untiled `30.53 ms` vs `tile = 512` `30.97 ms` (`0.99x`, stays untiled)
-//! - `P = 2048`: untiled `98.53 ms` vs `tile = 256` `88.75 ms` (`1.11x`) vs `tile = 512` `86.38 ms` (`1.14x`)
+//! Real Apple Silicon ANE A/B measurements (`off_ane = 0`, issue #3482):
+//! - **4-block Qwen3.5 ViT (`H = 16, D = 72`, `max_diff = 0.00000`):**
+//!   - `P = 576`: untiled `13.26 ms` vs `SplitHead4D` **`10.16 ms` (`1.31x`)**
+//!   - `P = 1024`: untiled `30.60 ms` vs `SplitHead4D` **`26.56 ms` (`1.15x`)**
+//!   - `P = 2048`: untiled `98.53 ms` vs `QueryTiled(512)` `86.81 ms` (`1.14x`)
+//!     vs `SplitHead4D` **`72.15 ms` (`1.37x` vs untiled, `1.20x` vs tiled512)**
+//! - **Full 24-block Bonsai-2-2B Vision Tower (`H = 16, D = 72`, `off_ane = 0`):**
+//!   - `384x384` (`P = 576`): `QueryTiled` `72.3 ms` (`cos = 0.9949`) vs
+//!     `SplitHead4D` **`51.6 ms` (`1.40x`, `cos = 0.9955`)**
+//!   - `512x384` (`P = 768` in bucket `1024`): `QueryTiled` `162.2 ms`
+//!     (`cos = 0.9970`) vs `SplitHead4D` **`140.5 ms` (`1.15x`, `cos = 0.9971`)**
+//!   - Compile / `MLComputePlan` time across 3 buckets: `QueryTiled` `~40 s` vs
+//!     `SplitHead4D` `~116 s` (`~2.9x` slower) because unrolling `16` heads × `24`
+//!     blocks multiplies the MIL graph op count.
 //!
-//! Transposing `scaled_queries` once from `[1, H, D, P]` to `[1, H, P, D]`
-//! puts the query-patch axis on axis 2 instead of the last axis, avoiding both
-//! per-tile transposes and the ANE nonzero last-axis slice path (#3467).
+//! `QueryTiled` therefore stays the default to keep compilation and cold-load
+//! latency low, while `VisionAttentionTiling::SplitHead4D` is exposed as an
+//! opt-in strategy for latency-critical vision bundles.
 
 use super::mil_graph::{GraphValue, MilGraph};
+use super::mil_graph_attention::split_head_channel_major_self_attention;
 use super::mil_graph_operations::BinaryOperation;
 use super::vision_tower::VisionTowerError;
 
@@ -41,6 +51,12 @@ pub enum VisionAttentionTiling {
         minimum_patch_count: usize,
         query_tile_size: usize,
     },
+    /// Per-head 4D channel-major attention (`ml-ane-transformers` layout,
+    /// `#3482`): slices each head to `[1, D, 1, P]` and runs channel-axis
+    /// `softmax(axis=1)` over `[1, P, 1, P]` scores so each head's score matrix
+    /// stays inside ANE SRAM. Faster at runtime (`1.15x-1.40x`) at the cost of
+    /// `~2.9x` longer Core ML compile / plan time on 24-block vision towers.
+    SplitHead4D,
 }
 
 impl Default for VisionAttentionTiling {
@@ -110,6 +126,13 @@ pub(crate) fn attend_vision_heads(
             patch_count,
             query_tile_size,
         ),
+        VisionAttentionTiling::SplitHead4D => Ok(split_head_channel_major_self_attention(
+            graph,
+            scaled_queries,
+            rotated_keys,
+            values,
+            attention_mask_4d,
+        )?),
     }
 }
 

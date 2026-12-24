@@ -238,23 +238,26 @@ mod macos_hardware_contracts {
         let shape = tiny_shape();
         let owned = OwnedVisionTowerWeights::synthetic(shape, 2);
         let untiled = run_vision_tower(shape, &owned, 20, VisionAttentionTiling::Untiled);
-        let tiled = run_vision_tower(
-            shape,
-            &owned,
-            20,
-            VisionAttentionTiling::QueryTiled {
-                minimum_patch_count: 8,
-                query_tile_size: 8,
-            },
-        );
-        let max_abs_diff = untiled
-            .iter()
-            .zip(tiled.iter())
-            .map(|(left, right)| (left - right).abs())
-            .fold(0.0_f32, f32::max);
-        assert!(
-            max_abs_diff <= 2.0e-3,
-            "tiled attention drifted from untiled: max_abs_diff={max_abs_diff}"
-        );
+        for (label, mode) in [
+            (
+                "query_tiled",
+                VisionAttentionTiling::QueryTiled {
+                    minimum_patch_count: 8,
+                    query_tile_size: 8,
+                },
+            ),
+            ("split_head_4d", VisionAttentionTiling::SplitHead4D),
+        ] {
+            let candidate = run_vision_tower(shape, &owned, 20, mode);
+            let max_abs_diff = untiled
+                .iter()
+                .zip(candidate.iter())
+                .map(|(left, right)| (left - right).abs())
+                .fold(0.0_f32, f32::max);
+            assert!(
+                max_abs_diff <= 2.0e-3,
+                "{label} attention drifted from untiled: max_abs_diff={max_abs_diff}"
+            );
+        }
     }
 }

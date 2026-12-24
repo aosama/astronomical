@@ -10,6 +10,7 @@ pub mod gated_delta_layout;
 pub mod gated_delta_masks;
 pub mod gated_delta_step;
 pub mod mil_graph;
+pub mod mil_graph_attention;
 pub mod mil_graph_compression;
 pub mod mil_graph_operations;
 pub mod mil_graph_quantization;
