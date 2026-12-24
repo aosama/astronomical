@@ -4,10 +4,12 @@
 
 mod arguments;
 mod checkpoint_reader;
+mod drafter_encoder;
 mod layer_encoder;
 mod packager;
 #[cfg(test)]
 mod packager_tests;
+mod placement_verify;
 mod vision_encoder;
 
 pub use packager::run;

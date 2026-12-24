@@ -6,8 +6,11 @@
 
 pub mod context_tier_plan;
 pub mod decoder_stack;
+pub mod dflash_drafter_runner;
+pub mod dflash_selector_codebooks;
 pub mod layer_program_run;
 pub mod layer_run_state;
+mod locked_surface_batch_scan;
 pub mod locked_surface_sampling;
 pub mod metal_ternary_lm_head;
 pub mod packed_ternary_lexicon;
@@ -18,6 +21,7 @@ pub mod stateful_chunk_wiring;
 mod stateful_decoder_head;
 pub mod stateful_decoder_snapshot;
 pub mod stateful_decoder_stack;
+mod stateful_decoder_verify;
 #[cfg(test)]
 mod tiny_layer_programs;
 pub mod token_embedding;

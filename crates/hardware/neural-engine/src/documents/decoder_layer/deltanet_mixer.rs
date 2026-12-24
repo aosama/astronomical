@@ -75,6 +75,16 @@ pub struct DeltaNetMixerState {
     pub recurrent_state: GraphValue,
 }
 
+/// Intermediates emitted by a DeltaNet layer during speculative `verify_<W>`
+/// so `commit_delta_<W>` can commit any accepted prefix `1..=W` without
+/// re-running the layer.
+pub(crate) struct DeltaNetVerifyIntermediates {
+    pub(crate) keys: GraphValue,
+    pub(crate) corrected_values: GraphValue,
+    pub(crate) cumulative_log_decays: GraphValue,
+    pub(crate) convolution_sequence: GraphValue,
+}
+
 /// The mixer's contribution and the state the next program continues from.
 pub(crate) struct DeltaNetMixerOutputs {
     pub(crate) mixed: GraphValue,
@@ -84,6 +94,7 @@ pub(crate) struct DeltaNetMixerOutputs {
     pub(crate) recurrence_inputs: GatedDeltaGraphInputs,
     pub(crate) next_convolution_window: GraphValue,
     pub(crate) final_state: GraphValue,
+    pub(crate) verify_intermediates: Option<DeltaNetVerifyIntermediates>,
 }
 
 /// The mixer over `normalized`, the layer's normalized input.
@@ -158,12 +169,22 @@ pub(crate) fn deltanet_mixer(
         weights,
         shapes,
     )?;
+    let verify_intermediates =
+        recurrence
+            .verify_intermediates
+            .map(|intermediates| DeltaNetVerifyIntermediates {
+                keys: intermediates.keys_channel_major,
+                corrected_values: intermediates.corrected_values_channel_major,
+                cumulative_log_decays: intermediates.cumulative_log_decays,
+                convolution_sequence: convolved.window_and_tokens,
+            });
     Ok(DeltaNetMixerOutputs {
         mixed,
         recurrence_outputs: recurrence.channel_major_outputs,
         recurrence_inputs,
         next_convolution_window: convolved.next_window,
         final_state: recurrence.final_state,
+        verify_intermediates,
     })
 }
 
@@ -188,6 +209,7 @@ pub struct ConvolvedInputs {
     pub keys: GraphValue,
     pub values: GraphValue,
     pub next_window: GraphValue,
+    pub window_and_tokens: GraphValue,
 }
 
 /// `silu` of the causal depthwise convolution over the window and the tokens.
@@ -229,6 +251,7 @@ pub fn causal_convolution(
             mixer_shape.heads.value_channels(),
         )?,
         next_window,
+        window_and_tokens,
     })
 }
 

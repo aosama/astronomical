@@ -18,6 +18,7 @@ workspace = true
 
 [dependencies]
 artifact-validation = { path = "../../foundation/artifact-validation" }
+bonsai-ane = { path = "../../families/text/bonsai-ane" }
 model-discovery = { path = "../../foundation/model-discovery" }
 download-catalog = { path = "../download-catalog" }
 memory-policy = { path = "../../foundation/memory-policy" }

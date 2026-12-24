@@ -10,7 +10,7 @@
 //! background.
 
 use std::path::PathBuf;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::Instant;
 
 use engine_core::ExpertResidencyTelemetry;
 use engine_core::inference_engine::{
@@ -20,19 +20,21 @@ use engine_core::inference_engine::{
 use engine_core::memory::telemetry::MlxMemoryLimitAdjustment;
 use engine_core::mlx_inference_engine::MlxInferenceEngine;
 use ipc_protocol::{
-    ExpertMemoryMode, NeuralEngineChunkPlacement, NeuralEngineChunkReport,
-    NeuralEnginePrefillStatus, RequestId, WorkerDenseLayerResidency, WorkerEvent,
+    DraftModelGeneration, DraftModelLocation, DraftModelStatus, ExpertMemoryMode,
+    NeuralEngineChunkPlacement, NeuralEngineChunkReport, NeuralEnginePrefillStatus,
+    RequestDraftingStatistics, RequestId, WorkerDenseLayerResidency, WorkerEvent,
     WorkerPromptWorkReuse,
 };
 use model_discovery::families::bonsai_ane::bundle_size_bytes;
 use neural_engine::decoder_run::locked_surface_sampling::SamplingParameters;
 use neural_engine::decoder_run::stateful_decoder_stack::VisualTokenSplice;
 use neural_engine::decoder_run::token_sampling::SeededDraws;
-use text_generation::{TextInferenceRequest, TextSamplingStrategy};
+use text_generation::TextInferenceRequest;
 
 use crate::bucket_preparation::{
     encode_request_images, prepare_state_and_buckets_for_request, run_error_to_fatal,
 };
+use crate::dflash_speculation::AneSpeculationSession;
 use crate::loader::{
     BonsaiAneLoadOptions, LoadedBonsaiAneModel, load_bonsai_ane_bundle_with_options,
 };
@@ -40,6 +42,7 @@ use crate::prompt_cache_layout::{count_image_pad_tokens, next_prefill_stop_posit
 use crate::prompt_cache_session::{
     BonsaiAnePromptCacheConfig, BonsaiAnePromptCacheSession, BonsaiAneRequestCacheState,
 };
+use crate::sampling::sampling_from_strategy;
 
 /// The engine handle held by the worker.
 pub type BonsaiAneTextEngine = MlxInferenceEngine<BonsaiAneInferenceExecution>;
@@ -61,6 +64,7 @@ struct ActiveAneRequest {
     draws: SeededDraws,
     emitted_first_decode_latency: bool,
     cache_state: Option<BonsaiAneRequestCacheState>,
+    speculation: Option<AneSpeculationSession>,
 }
 
 /// Synchronous owner-thread execution state for a pure-ANE Ternary-Bonsai model.
@@ -128,8 +132,19 @@ impl BonsaiAneInferenceExecution {
         let step_len = loaded
             .stack
             .next_prefill_step_width(next_stop - active.prompt_cursor);
+        let step_start_pos = active.prompt_cursor;
         let is_final_prompt_chunk = active.prompt_cursor + step_len == active.prompt_tokens.len();
         let last_width = ingest_prompt_slice(loaded, active, step_len)?;
+        if let Some(speculation) = active.speculation.as_mut() {
+            speculation
+                .record_step_taps(
+                    &loaded.stack,
+                    step_start_pos,
+                    last_width,
+                    active.prompt_tokens.len(),
+                )
+                .map_err(run_error_to_fatal)?;
+        }
         active.prompt_cursor += step_len;
         if let (Some(cache_session), Some(cache_state)) =
             (self.prompt_cache.as_ref(), active.cache_state.as_mut())
@@ -162,60 +177,11 @@ impl BonsaiAneInferenceExecution {
         request_id: RequestId,
     ) -> Result<GeneratedToken, InferenceEngineError> {
         let started = Instant::now();
-        let (token_id, is_terminal, first_decode_elapsed) = {
-            let active =
-                self.active_request
-                    .as_mut()
-                    .ok_or_else(|| InferenceEngineError::Fatal {
-                        reason: format!("no active request {request_id:?}"),
-                    })?;
-            if active.request_id != request_id {
-                return Err(InferenceEngineError::Fatal {
-                    reason: "decode requested for non-active request id".to_owned(),
-                });
-            }
-            let next_token = if let Some(first) = active.pending_first_token.take() {
-                first
-            } else {
-                let prev_token =
-                    active
-                        .last_emitted_token
-                        .ok_or_else(|| InferenceEngineError::Fatal {
-                            reason: "decode requested before prompt produced an initial token"
-                                .to_owned(),
-                        })?;
-                let loaded = require_loaded_mut(&mut self.loaded)?;
-                loaded
-                    .stack
-                    .step_decode_token(
-                        prev_token,
-                        &loaded.lexicon,
-                        active.sampling,
-                        &mut active.draws,
-                    )
-                    .map_err(run_error_to_fatal)?
-            };
-            active.generated_count = active.generated_count.saturating_add(1);
-            active.last_emitted_token = Some(next_token);
-            let is_eos = self.eos_token_ids.contains(&next_token);
-            let hit_budget = active.generated_count >= active.max_output_tokens;
-            let loaded = self.loaded.as_ref().expect("loaded model present");
-            let hit_context = loaded.stack.position() >= loaded.stack.context_slots();
-            let first_latency = if !active.emitted_first_decode_latency {
-                active.emitted_first_decode_latency = true;
-                Some(started.elapsed().as_millis() as u64)
-            } else {
-                None
-            };
-            (
-                next_token,
-                is_eos || hit_budget || hit_context,
-                first_latency,
-            )
-        };
+        let (token_id, is_terminal, first_decode_elapsed, drafting_stats) =
+            self.compute_next_decode_token(request_id, started)?;
         let generation_finalization = if is_terminal {
             self.active_request = None;
-            Some(Box::new(self.generation_finalization()))
+            Some(Box::new(self.generation_finalization(drafting_stats)))
         } else {
             None
         };
@@ -227,6 +193,49 @@ impl BonsaiAneInferenceExecution {
             first_decode_forward_elapsed_millis: first_decode_elapsed,
             generation_finalization,
         })
+    }
+
+    fn compute_next_decode_token(
+        &mut self,
+        request_id: RequestId,
+        started: Instant,
+    ) -> Result<(u32, bool, Option<u64>, Option<RequestDraftingStatistics>), InferenceEngineError>
+    {
+        let active = require_active_request_mut(&mut self.active_request, request_id)?;
+        let next_token = if let Some(first) = active.pending_first_token.take() {
+            first
+        } else if let Some(queued) = active
+            .speculation
+            .as_mut()
+            .and_then(AneSpeculationSession::pop_queued_token)
+        {
+            queued
+        } else {
+            let loaded = require_loaded_mut(&mut self.loaded)?;
+            sample_next_token_from_stack(loaded, active)?
+        };
+        active.generated_count = active.generated_count.saturating_add(1);
+        active.last_emitted_token = Some(next_token);
+        let is_eos = self.eos_token_ids.contains(&next_token);
+        let hit_budget = active.generated_count >= active.max_output_tokens;
+        let loaded = self.loaded.as_ref().expect("loaded model present");
+        let is_terminal =
+            is_eos || hit_budget || loaded.stack.position() >= loaded.stack.context_slots();
+        let stats = if is_terminal {
+            active.speculation.as_mut().map(|speculation| {
+                speculation.discard_queued_tokens();
+                speculation.statistics()
+            })
+        } else {
+            None
+        };
+        let first_latency = if !active.emitted_first_decode_latency {
+            active.emitted_first_decode_latency = true;
+            Some(started.elapsed().as_millis() as u64)
+        } else {
+            None
+        };
+        Ok((next_token, is_terminal, first_latency, stats))
     }
 
     fn active_request_mut(
@@ -255,8 +264,16 @@ impl BonsaiAneInferenceExecution {
         }
     }
 
-    fn generation_finalization(&self) -> GenerationFinalization {
-        GenerationFinalization::new(None, None, Some(self.dense_residency_telemetry()))
+    fn generation_finalization(
+        &self,
+        drafting_statistics: Option<RequestDraftingStatistics>,
+    ) -> GenerationFinalization {
+        let finalization =
+            GenerationFinalization::new(None, None, Some(self.dense_residency_telemetry()));
+        match drafting_statistics {
+            Some(stats) => finalization.with_drafting_statistics(stats),
+            None => finalization,
+        }
     }
 }
 
@@ -289,9 +306,22 @@ impl MlxInferenceExecution for BonsaiAneInferenceExecution {
         let layer_count = model.manifest.total_layer_count() as u32;
         let max_width = model.stack.supported_widths().first().copied().unwrap_or(1) as u32;
         let bundle_bytes = bundle_size_bytes(&self.model_directory, &model.manifest);
+        let draft_status =
+            model
+                .manifest
+                .drafter
+                .as_ref()
+                .map_or(DraftModelStatus::None, |drafter| {
+                    DraftModelStatus::Drafting {
+                        generation: DraftModelGeneration::Dflash2,
+                        location: DraftModelLocation::Bundled,
+                        tree_node_budget: drafter.block_size.saturating_sub(1) as u32,
+                    }
+                });
         self.loaded = Some(model);
         Ok(EngineLoadResult::new()
             .with_minimum_mlx_memory_ceiling_bytes(1)
+            .with_draft_model_status(draft_status)
             .with_neural_engine_prefill_status(NeuralEnginePrefillStatus::Active {
                 layer_program_count: layer_count,
                 neural_engine_tokens_per_chunk: max_width,
@@ -349,6 +379,11 @@ impl MlxInferenceExecution for BonsaiAneInferenceExecution {
         let start_diagnostics = cache_state
             .as_ref()
             .and_then(|state| state.diagnostics.clone());
+        let speculation = loaded
+            .manifest
+            .drafter
+            .as_ref()
+            .map(|drafter| AneSpeculationSession::new(seed, drafter));
         self.active_request = Some(build_active_request(
             &inference_request,
             restored_token_count,
@@ -358,6 +393,7 @@ impl MlxInferenceExecution for BonsaiAneInferenceExecution {
             sampling,
             seed,
             cache_state,
+            speculation,
         ));
         let restored_u32 = u32::try_from(restored_token_count).unwrap_or(u32::MAX);
         Ok(EngineGenerationStart::new(restored_u32)
@@ -404,15 +440,20 @@ impl MlxInferenceExecution for BonsaiAneInferenceExecution {
         &mut self,
         request_id: RequestId,
     ) -> Result<GenerationFinalization, InferenceEngineError> {
-        if let Some(active) = &self.active_request
+        let mut drafting_stats = None;
+        if let Some(active) = &mut self.active_request
             && active.request_id == request_id
         {
+            if let Some(speculation) = active.speculation.as_mut() {
+                speculation.discard_queued_tokens();
+                drafting_stats = Some(speculation.statistics());
+            }
             self.active_request = None;
             if let Some(loaded) = self.loaded.as_mut() {
                 let _ = loaded.stack.restart();
             }
         }
-        Ok(self.generation_finalization())
+        Ok(self.generation_finalization(drafting_stats))
     }
 
     fn collect_astro_ssd_prompt_cache_stats(
@@ -457,6 +498,66 @@ fn require_loaded_mut(
     })
 }
 
+fn sample_next_token_from_stack(
+    loaded: &mut LoadedBonsaiAneModel,
+    active: &mut ActiveAneRequest,
+) -> Result<u32, InferenceEngineError> {
+    let prev_token = active
+        .last_emitted_token
+        .ok_or_else(|| InferenceEngineError::Fatal {
+            reason: "decode requested before prompt produced an initial token".to_owned(),
+        })?;
+    let remaining_budget = active
+        .max_output_tokens
+        .saturating_sub(active.generated_count);
+    let can_speculate = loaded
+        .drafter
+        .as_ref()
+        .zip(active.speculation.as_ref())
+        .is_some_and(|(drafter, speculation)| {
+            speculation.can_speculate(
+                &loaded.stack,
+                drafter.manifest().block_size,
+                remaining_budget,
+            )
+        });
+    if can_speculate {
+        let drafter = loaded.drafter.as_mut().expect("drafter checked");
+        let speculation = active.speculation.as_mut().expect("speculation checked");
+        return speculation
+            .run_speculative_round(
+                drafter,
+                &mut loaded.stack,
+                &loaded.lexicon,
+                prev_token,
+                active.sampling,
+            )
+            .map_err(|failure| InferenceEngineError::Fatal {
+                reason: format!("DFlash2 speculative round failed: {failure}"),
+            });
+    }
+    let step_pos = loaded.stack.position();
+    let plain_started = Instant::now();
+    let sampled = loaded
+        .stack
+        .step_decode_token(
+            prev_token,
+            &loaded.lexicon,
+            active.sampling,
+            &mut active.draws,
+        )
+        .map_err(run_error_to_fatal)?;
+    let plain_elapsed_ms = plain_started.elapsed().as_secs_f64() * 1_000.0;
+    if let Some(speculation) = active.speculation.as_mut()
+        && speculation.note_fallback_token(plain_elapsed_ms)
+    {
+        speculation
+            .record_step_taps(&loaded.stack, step_pos, 1, 0)
+            .map_err(run_error_to_fatal)?;
+    }
+    Ok(sampled)
+}
+
 fn require_active_request_mut(
     active_request: &mut Option<ActiveAneRequest>,
     request_id: RequestId,
@@ -484,6 +585,7 @@ fn build_active_request(
     sampling: SamplingParameters,
     seed: u64,
     cache_state: Option<BonsaiAneRequestCacheState>,
+    speculation: Option<AneSpeculationSession>,
 ) -> ActiveAneRequest {
     ActiveAneRequest {
         request_id: inference_request.request_id(),
@@ -502,6 +604,7 @@ fn build_active_request(
         draws: SeededDraws::from_seed(seed),
         emitted_first_decode_latency: false,
         cache_state,
+        speculation,
     }
 }
 
@@ -571,34 +674,6 @@ fn ingest_prompt_slice(
             .ingest_prompt_tokens(prompt_slice, &loaded.lexicon)
             .map_err(run_error_to_fatal)
     }
-}
-
-fn sampling_from_strategy(strategy: TextSamplingStrategy) -> (SamplingParameters, u64) {
-    match strategy {
-        TextSamplingStrategy::HighestLogit => (SamplingParameters::greedy(), 0),
-        TextSamplingStrategy::TopKTopP {
-            temperature_thousandths,
-            top_k,
-            top_p_thousandths,
-            seed,
-        } => {
-            let resolved_seed = seed.unwrap_or_else(default_time_seed);
-            (
-                SamplingParameters {
-                    temperature: f32::from(temperature_thousandths) / 1_000.0,
-                    top_p: f32::from(top_p_thousandths) / 1_000.0,
-                    top_k: usize::from(top_k),
-                },
-                resolved_seed,
-            )
-        }
-    }
-}
-
-fn default_time_seed() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(1, |elapsed| elapsed.as_nanos() as u64)
 }
 
 #[cfg(test)]

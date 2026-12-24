@@ -10,7 +10,8 @@ use std::ptr::NonNull;
 use super::error::{CoreMlProgramError, NATIVE_ERROR_CAPACITY, nul_terminated_text};
 use super::graph_program::CoreMlGraphProgram;
 use crate::core_ml::ffi::{
-    NativeCoreMlState, astronomical_core_ml_state_copy_rows, astronomical_core_ml_state_create,
+    NativeCoreMlState, astronomical_core_ml_state_commit_deltanet_recurrent_fp16,
+    astronomical_core_ml_state_copy_rows, astronomical_core_ml_state_create,
     astronomical_core_ml_state_read_fp16, astronomical_core_ml_state_read_fp16_rows,
     astronomical_core_ml_state_release, astronomical_core_ml_state_write_fp16,
     astronomical_core_ml_state_write_fp16_rows, astronomical_core_ml_state_zero,
@@ -246,6 +247,62 @@ impl CoreMlState {
             row_count: checked_native_i32(state_spec.channel_count(), state_name)?,
             width: checked_native_i32(state_spec.width(), state_name)?,
         })
+    }
+
+    /// Applies the exact algebraic WY DeltaNet recurrent state transition
+    /// directly in place on `state_name` (`[1, head_count * value_dim, 1, key_dim]`)
+    /// using native ARM64 NEON fp16 <-> f32 conversion and FMA.
+    #[allow(clippy::too_many_arguments)]
+    pub fn commit_deltanet_recurrent_fp16(
+        &mut self,
+        state_name: &str,
+        head_count: usize,
+        value_dim: usize,
+        key_dim: usize,
+        accepted_count: usize,
+        state_decays: &[f32],
+        decayed_keys: &[f32],
+        corrected_values: &[f32],
+    ) -> Result<(), CoreMlProgramError> {
+        let state_spec = self.find_state(state_name)?;
+        let expected_rows = head_count.saturating_mul(value_dim);
+        let expected_keys = head_count
+            .saturating_mul(accepted_count)
+            .saturating_mul(key_dim);
+        let expected_values = expected_rows.saturating_mul(accepted_count);
+        if state_spec.channel_count() != expected_rows
+            || state_spec.width() != key_dim
+            || accepted_count == 0
+            || state_decays.len() < head_count
+            || decayed_keys.len() < expected_keys
+            || corrected_values.len() < expected_values
+        {
+            return Err(CoreMlProgramError::ElementCountMismatch {
+                expected: expected_rows.saturating_mul(key_dim),
+                actual: state_spec.element_count(),
+            });
+        }
+        let name_text = CString::new(state_name)
+            .map_err(|_| CoreMlProgramError::FeatureName(state_name.to_owned()))?;
+        let native_heads = checked_native_i32(head_count, state_name)?;
+        let native_value_dim = checked_native_i32(value_dim, state_name)?;
+        let native_key_dim = checked_native_i32(key_dim, state_name)?;
+        let native_accepted = checked_native_i32(accepted_count, state_name)?;
+        // SAFETY: `native_state` is live and all slice lengths were validated above.
+        let status = unsafe {
+            astronomical_core_ml_state_commit_deltanet_recurrent_fp16(
+                self.native_state.as_ptr(),
+                name_text.as_ptr(),
+                native_heads,
+                native_value_dim,
+                native_key_dim,
+                native_accepted,
+                state_decays.as_ptr(),
+                decayed_keys.as_ptr(),
+                corrected_values.as_ptr(),
+            )
+        };
+        check_native_state_status(status, state_name)
     }
 
     /// Reads `row_count` channel-major fp16 rows starting at `row_offset` from `state_name`.

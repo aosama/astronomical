@@ -7,17 +7,22 @@
 //! both the GPU `K x K` bilinear lattice kernel launch and ~135 MiB of wired
 //! MLX GPU active memory for the two 248K codebooks.
 
+#[cfg(feature = "direct-mlx")]
 use mlx_bridge::{MlxArray, MlxDtype};
+#[cfg(feature = "direct-mlx")]
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
+#[cfg(feature = "direct-mlx")]
 use super::draft_lattice::SlotCandidates;
 use super::draft_tree::{DraftTree, DraftTreeOptions, KeyedNoise};
+#[cfg(feature = "direct-mlx")]
 use super::drafter_weights::CandidateSelectorWeights;
 use super::selector_codebook::HostQ8Codebook;
 
 /// Evaluates `candidates` and the small `[slots, rank]` selector projection on
 /// the GPU in one sync, then selects the linear causal chain on the host using
 /// `weights`' host-resident Q8 codebooks.
+#[cfg(feature = "direct-mlx")]
 #[allow(clippy::too_many_arguments)]
 pub fn select_host_linear_chain_from_candidates(
     runtime: &MlxRuntime,

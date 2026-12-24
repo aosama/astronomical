@@ -40,9 +40,7 @@ pub mod dynamic_context_shortlist;
 pub mod grouped_dynamic_convolution;
 #[cfg(feature = "direct-mlx")]
 pub mod head_only_draft_lattice;
-#[cfg(feature = "direct-mlx")]
 pub mod host_linear_chain_selector;
-#[cfg(feature = "direct-mlx")]
 pub mod selector_codebook;
 
 #[cfg(test)]
@@ -96,3 +94,5 @@ pub use head_only_draft_lattice::{
 };
 #[cfg(feature = "direct-mlx")]
 pub use host_linear_chain_selector::select_host_linear_chain_from_candidates;
+pub use host_linear_chain_selector::{HostLinearChainInputs, select_host_linear_chain};
+pub use selector_codebook::HostQ8Codebook;

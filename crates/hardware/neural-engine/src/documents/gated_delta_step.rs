@@ -41,6 +41,7 @@ pub(crate) fn single_token_gated_delta(
     Ok(GatedDeltaRecurrence {
         channel_major_outputs,
         final_state: next_state,
+        verify_intermediates: None,
     })
 }
 

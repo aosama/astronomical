@@ -8,26 +8,23 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use model_discovery::families::bonsai_ane::{
-    BONSAI_ANE_ARCHITECTURE, BONSAI_ANE_FORMAT_VERSION, BonsaiAneChunkEntry, BonsaiAneManifest,
-    BonsaiAneVisionManifest, bundle_size_bytes, function_name_for_width_and_tier,
+    BONSAI_ANE_ARCHITECTURE, BONSAI_ANE_FORMAT_VERSION, BonsaiAneChunkEntry,
+    BonsaiAneDrafterManifest, BonsaiAneManifest, BonsaiAneVisionManifest, bundle_size_bytes,
 };
-use neural_engine::core_ml::{CoreMlComputeUnits, CoreMlGraphProgram};
 use neural_engine::decoder_run::packed_ternary_lexicon::{
     PackedTernaryLexicon, PackedTernaryLexiconShape,
 };
-use neural_engine::documents::decoder_layer::stateful_decoder::{
-    StatefulChunkInterfaceOptions, stateful_chunk_function_interface_with_options,
-};
-use neural_engine::documents::vocabulary_head::vocabulary_head_interface;
 
 pub(crate) use super::arguments::PackageBonsaiAneInvocation;
-use super::arguments::{chunk_decoder_layer_kinds, validate_chunk_ane_state_budget};
+use super::arguments::validate_chunk_ane_state_budget;
 use super::checkpoint_reader::{BLOCK_INPUT_COLUMNS, SourceCheckpoint, SourceModelConfig};
+use super::drafter_encoder::{SourceDrafterConfig, package_dflash_drafter};
 use super::layer_encoder::{
-    LEXICON_SLICE_COUNT, RECURRENCE_CHUNK_TOKENS, attention_mixer_shape, compile_output_head,
-    compile_stateful_chunk, decoder_layer_shape, deltanet_mixer_shape, read_encoded_layer,
+    LEXICON_SLICE_COUNT, RECURRENCE_CHUNK_TOKENS, compile_output_head, compile_stateful_chunk,
+    read_encoded_layer,
 };
-use super::vision_encoder::{package_vision_tower, verify_vision_placement};
+use super::placement_verify::verify_zero_ops_off_ane;
+use super::vision_encoder::package_vision_tower;
 
 const BYTES_PER_GIGABYTE: f64 = 1_073_741_824.0;
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
@@ -59,16 +56,23 @@ fn package_bundle(invocation: &PackageBonsaiAneInvocation) -> Result<(), String>
     let mut checkpoint = SourceCheckpoint::open(&invocation.source_directory)?;
     let has_vision_weights = model_config.vision.is_some()
         && checkpoint.has_tensor("vision_tower.patch_embed.proj.weight");
-    let total_units = 2 + total_layers + chunk_count + usize::from(has_vision_weights);
+    let resolved_drafter = resolve_drafter_source(invocation, &model_config)?;
+    let total_units = 2
+        + total_layers
+        + chunk_count
+        + usize::from(has_vision_weights)
+        + usize::from(resolved_drafter.is_some());
     let mut completed_units = 0_usize;
 
     let staging_directory = prepare_staging_directory(&invocation.output_directory)?;
     report_progress("start", completed_units, total_units, started);
 
+    let drafter_config_ref = resolved_drafter.as_ref().map(|(_, cfg)| cfg);
     let head_merges = package_lexicon_and_head(
         &mut checkpoint,
         &model_config,
         invocation,
+        drafter_config_ref.map(|cfg| cfg.block_size),
         &staging_directory,
         &mut completed_units,
         total_units,
@@ -78,6 +82,7 @@ fn package_bundle(invocation: &PackageBonsaiAneInvocation) -> Result<(), String>
         &mut checkpoint,
         &model_config,
         invocation,
+        drafter_config_ref,
         &staging_directory,
         &mut completed_units,
         total_units,
@@ -93,17 +98,54 @@ fn package_bundle(invocation: &PackageBonsaiAneInvocation) -> Result<(), String>
         total_units,
         started,
     )?;
+    let drafter_manifest = package_optional_drafter(
+        resolved_drafter.as_ref(),
+        invocation,
+        &staging_directory,
+        &mut completed_units,
+        total_units,
+        started,
+    )?;
 
-    let _ = fs::remove_dir_all(&staging_directory);
+    finalize_packaged_bundle(
+        invocation,
+        &model_config,
+        &staging_directory,
+        chunk_entries,
+        vision_manifest,
+        drafter_manifest,
+        head_merges + layer_merges,
+        started,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finalize_packaged_bundle(
+    invocation: &PackageBonsaiAneInvocation,
+    model_config: &SourceModelConfig,
+    staging_directory: &Path,
+    chunk_entries: Vec<BonsaiAneChunkEntry>,
+    vision_manifest: Option<BonsaiAneVisionManifest>,
+    drafter_manifest: Option<BonsaiAneDrafterManifest>,
+    total_merged_weights: usize,
+    started: Instant,
+) -> Result<(), String> {
+    let _ = fs::remove_dir_all(staging_directory);
     copy_source_metadata_files(&invocation.source_directory, &invocation.output_directory)?;
-    let manifest = build_manifest(&model_config, invocation, chunk_entries, vision_manifest);
+    let manifest = build_manifest(
+        model_config,
+        invocation,
+        chunk_entries,
+        vision_manifest,
+        drafter_manifest,
+    );
     manifest
         .write_to_directory(&invocation.output_directory)
         .map_err(|error| format!("failed to write astronomical-ane-model.json: {error}"))?;
     if invocation.verify_placement {
         verify_zero_ops_off_ane(
             &invocation.output_directory,
-            &model_config,
+            model_config,
             &manifest,
             started,
         )?;
@@ -115,7 +157,7 @@ fn package_bundle(invocation: &PackageBonsaiAneInvocation) -> Result<(), String>
         "[package-bonsai-ane] status=done progress_percent=100.0 elapsed_seconds={:.1} eta_seconds=0.0 bundle_gb={:.2} merged_weights={} chunks={}",
         started.elapsed().as_secs_f64(),
         total_gb,
-        head_merges + layer_merges,
+        total_merged_weights,
         manifest.chunks.len(),
     );
     Ok(())
@@ -197,10 +239,69 @@ fn write_packed_ternary_table(
         .map_err(|error| format!("failed to write {table_label}: {error}"))
 }
 
+fn resolve_drafter_source(
+    invocation: &PackageBonsaiAneInvocation,
+    model_config: &SourceModelConfig,
+) -> Result<Option<(PathBuf, SourceDrafterConfig)>, String> {
+    if invocation.disable_drafter {
+        return Ok(None);
+    }
+    let candidate = if let Some(explicit) = &invocation.drafter_directory {
+        Some(explicit.clone())
+    } else {
+        let embedded = invocation.source_directory.join("drafter");
+        (embedded.join("config.json").is_file() && embedded.join("model.safetensors").is_file())
+            .then_some(embedded)
+    };
+    let Some(drafter_dir) = candidate else {
+        return Ok(None);
+    };
+    let drafter_config = SourceDrafterConfig::read(&drafter_dir, model_config)?;
+    Ok(Some((drafter_dir, drafter_config)))
+}
+
+fn package_optional_drafter(
+    resolved: Option<&(PathBuf, SourceDrafterConfig)>,
+    invocation: &PackageBonsaiAneInvocation,
+    staging_directory: &Path,
+    completed_units: &mut usize,
+    total_units: usize,
+    started: Instant,
+) -> Result<Option<BonsaiAneDrafterManifest>, String> {
+    let Some((drafter_dir, drafter_config)) = resolved else {
+        return Ok(None);
+    };
+    let compiled = with_heartbeat(
+        "compile-dflash-drafter",
+        *completed_units,
+        total_units,
+        started,
+        || {
+            package_dflash_drafter(
+                drafter_dir,
+                drafter_config,
+                invocation.drafter_encoding,
+                staging_directory,
+                &invocation.output_directory,
+            )
+        },
+    )?;
+    *completed_units += 1;
+    report_progress(
+        "compiled-dflash-drafter",
+        *completed_units,
+        total_units,
+        started,
+    );
+    Ok(Some(compiled))
+}
+
+#[allow(clippy::too_many_arguments)]
 fn package_lexicon_and_head(
     checkpoint: &mut SourceCheckpoint,
     model_config: &SourceModelConfig,
     invocation: &PackageBonsaiAneInvocation,
+    drafter_block_size: Option<usize>,
     staging_directory: &Path,
     completed_units: &mut usize,
     total_units: usize,
@@ -242,6 +343,7 @@ fn package_lexicon_and_head(
                 head_projection,
                 &final_norm_gain,
                 invocation.lut_bits,
+                drafter_block_size,
                 staging_directory,
                 &head_output_path,
             )
@@ -257,10 +359,12 @@ fn package_lexicon_and_head(
     Ok(head_merges)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn package_all_chunks(
     checkpoint: &mut SourceCheckpoint,
     model_config: &SourceModelConfig,
     invocation: &PackageBonsaiAneInvocation,
+    drafter_config: Option<&SourceDrafterConfig>,
     staging_directory: &Path,
     completed_units: &mut usize,
     total_units: usize,
@@ -292,6 +396,10 @@ fn package_all_chunks(
                 started,
             );
         }
+        let chunk_tap_mask = drafter_config.map_or(0, |cfg| {
+            cfg.chunk_tap_mask(first_layer, last_layer - first_layer)
+        });
+        let verify_block_size = drafter_config.map(|cfg| cfg.block_size);
         let chunk_stem = format!("chunk_{chunk_index:02}");
         let chunk_file_name = format!("{chunk_stem}.mlmodelc");
         let chunk_output_path = invocation.output_directory.join(&chunk_file_name);
@@ -307,6 +415,8 @@ fn package_all_chunks(
                     &invocation.context_tiers,
                     &invocation.function_widths,
                     invocation.use_matmul_hadamard,
+                    chunk_tap_mask,
+                    verify_block_size,
                     &encoded_layers,
                     &chunk_stem,
                     staging_directory,
@@ -347,6 +457,7 @@ fn build_manifest(
     invocation: &PackageBonsaiAneInvocation,
     chunks: Vec<BonsaiAneChunkEntry>,
     vision: Option<BonsaiAneVisionManifest>,
+    drafter: Option<BonsaiAneDrafterManifest>,
 ) -> BonsaiAneManifest {
     let is_tiered =
         invocation.context_tiers.len() > 1 || invocation.bank_slots != invocation.context_slots;
@@ -391,6 +502,7 @@ fn build_manifest(
             .then(|| UNTIED_LM_HEAD_FILE_NAME.to_owned()),
         chunks,
         vision,
+        drafter,
     }
 }
 
@@ -405,158 +517,6 @@ fn copy_source_metadata_files(
                 .map_err(|error| format!("failed to copy {file_name}: {error}"))?;
         }
     }
-    Ok(())
-}
-
-fn verify_zero_ops_off_ane(
-    bundle_directory: &Path,
-    model_config: &SourceModelConfig,
-    manifest: &BonsaiAneManifest,
-    started: Instant,
-) -> Result<(), String> {
-    println!(
-        "[package-bonsai-ane] stage=verify-placement elapsed_seconds={:.1}",
-        started.elapsed().as_secs_f64()
-    );
-    verify_head_placement(bundle_directory, manifest)?;
-    // Verify independent chunks concurrently so `ANECompilerService` utilizes
-    // parallel specialization slots across multi-chunk bundles (4B/9B).
-    std::thread::scope(|scope| {
-        let mut handles = Vec::with_capacity(manifest.chunks.len());
-        for chunk in &manifest.chunks {
-            handles.push(scope.spawn(move || {
-                verify_chunk_placement(bundle_directory, model_config, manifest, chunk, started)
-            }));
-        }
-        for handle in handles {
-            handle
-                .join()
-                .map_err(|_| "chunk placement verification thread panicked".to_owned())??;
-        }
-        Ok::<(), String>(())
-    })?;
-    if let Some(vision) = &manifest.vision {
-        verify_vision_placement(bundle_directory, vision, started)?;
-    }
-    Ok(())
-}
-
-fn verify_head_placement(
-    bundle_directory: &Path,
-    manifest: &BonsaiAneManifest,
-) -> Result<(), String> {
-    let head_interface = vocabulary_head_interface(
-        manifest.hidden_channels,
-        1,
-        manifest.vocabulary_size,
-        manifest.lexicon_slice_count,
-    )
-    .map_err(|error| format!("head interface failed: {error}"))?;
-    let mut head = CoreMlGraphProgram::load(
-        &bundle_directory.join(&manifest.output_head_file),
-        head_interface,
-        CoreMlComputeUnits::CpuAndNeuralEngine,
-    )
-    .map_err(|error| format!("failed to load output_head for placement check: {error}"))?;
-    let head_off = head
-        .placement_report()
-        .map_err(|error| format!("head placement report failed: {error}"))?
-        .operations_off_neural_engine()
-        .len();
-    if head_off != 0 {
-        return Err(format!(
-            "output_head placed {head_off} operations off the Neural Engine"
-        ));
-    }
-    Ok(())
-}
-
-fn verify_chunk_placement(
-    bundle_directory: &Path,
-    model_config: &SourceModelConfig,
-    manifest: &BonsaiAneManifest,
-    chunk: &BonsaiAneChunkEntry,
-    started: Instant,
-) -> Result<(), String> {
-    let bank_slots = manifest.effective_bank_slots();
-    let deltanet_shape = deltanet_mixer_shape(model_config);
-    let attention_shape = attention_mixer_shape(model_config, bank_slots);
-    let layer_kinds = chunk_decoder_layer_kinds(&chunk.layer_kinds);
-    for &tier_slots in &manifest.effective_context_tiers() {
-        let archive_bank_count = manifest.archive_banks_for_tier(tier_slots);
-        for &width in &manifest.function_widths {
-            verify_chunk_bucket_placement(
-                bundle_directory,
-                model_config,
-                manifest,
-                chunk,
-                (&deltanet_shape, &attention_shape, &layer_kinds),
-                (tier_slots, archive_bank_count, width, bank_slots),
-                started,
-            )?;
-        }
-    }
-    Ok(())
-}
-
-fn verify_chunk_bucket_placement(
-    bundle_directory: &Path,
-    model_config: &SourceModelConfig,
-    manifest: &BonsaiAneManifest,
-    chunk: &BonsaiAneChunkEntry,
-    shapes: (
-        &neural_engine::documents::decoder_layer::layer_shape::DeltaNetMixerShape,
-        &neural_engine::documents::decoder_layer::layer_shape::AttentionMixerShape,
-        &[neural_engine::documents::decoder_layer::stateful_decoder::DecoderLayerKind],
-    ),
-    bucket: (usize, usize, usize, usize),
-    started: Instant,
-) -> Result<(), String> {
-    let (deltanet_shape, attention_shape, layer_kinds) = shapes;
-    let (tier_slots, archive_bank_count, width, bank_slots) = bucket;
-    let fn_name = function_name_for_width_and_tier(width, tier_slots, bank_slots);
-    let layer_shape = decoder_layer_shape(model_config, width);
-    let interface = stateful_chunk_function_interface_with_options(
-        layer_shape,
-        *deltanet_shape,
-        *attention_shape,
-        layer_kinds,
-        StatefulChunkInterfaceOptions {
-            publish_recurrence_output_for_multi_token: manifest
-                .publish_recurrence_output_for_multi_token,
-            archive_bank_count,
-            declared_archive_bank_count: archive_bank_count,
-        },
-    )
-    .map_err(|error| format!("chunk interface failed: {error}"))?;
-    let mut program = CoreMlGraphProgram::load_function(
-        &bundle_directory.join(&chunk.file_name),
-        Some(&fn_name),
-        interface,
-        CoreMlComputeUnits::CpuAndNeuralEngine,
-    )
-    .map_err(|error| format!("failed to load {}:{fn_name}: {error}", chunk.file_name))?;
-    let off_count = program
-        .placement_report()
-        .map_err(|error| {
-            format!(
-                "placement report failed for {}:{fn_name}: {error}",
-                chunk.file_name
-            )
-        })?
-        .operations_off_neural_engine()
-        .len();
-    if off_count != 0 {
-        return Err(format!(
-            "{}:{fn_name} placed {off_count} operations off the Neural Engine",
-            chunk.file_name
-        ));
-    }
-    println!(
-        "[package-bonsai-ane] verified={}:{fn_name} off_ane=0 elapsed_seconds={:.1}",
-        chunk.file_name,
-        started.elapsed().as_secs_f64()
-    );
     Ok(())
 }
 

@@ -50,26 +50,7 @@ pub fn discover_bonsai_ane_model(
     model_id: &str,
 ) -> Option<DiscoveredModel> {
     let manifest = BonsaiAneManifest::read_from_directory(model_directory).ok()?;
-    if !model_directory.join("tokenizer.json").is_file()
-        || !model_directory.join(&manifest.embed_tokens_file).is_file()
-        || !model_directory.join(&manifest.output_head_file).is_dir()
-    {
-        return None;
-    }
-    if let Some(lm_head_file) = &manifest.lm_head_file
-        && !model_directory.join(lm_head_file).is_file()
-    {
-        return None;
-    }
-    for chunk in &manifest.chunks {
-        if !model_directory.join(&chunk.file_name).is_dir() {
-            return None;
-        }
-    }
-    if let Some(vision) = &manifest.vision
-        && (!model_directory.join(&vision.vision_tower_file).is_dir()
-            || !model_directory.join(&vision.pos_embed_file).is_file())
-    {
+    if !has_required_bundle_artifacts(model_directory, &manifest) {
         return None;
     }
     let manifest_bytes = fs::read(model_directory.join(BONSAI_ANE_MANIFEST_FILE_NAME)).ok()?;
@@ -88,6 +69,51 @@ pub fn discover_bonsai_ane_model(
         license: None,
         model_size_bytes,
     })
+}
+
+fn has_required_bundle_artifacts(model_directory: &Path, manifest: &BonsaiAneManifest) -> bool {
+    if !model_directory.join("tokenizer.json").is_file()
+        || !model_directory.join(&manifest.embed_tokens_file).is_file()
+        || !model_directory.join(&manifest.output_head_file).is_dir()
+    {
+        return false;
+    }
+    if let Some(lm_head_file) = &manifest.lm_head_file
+        && !model_directory.join(lm_head_file).is_file()
+    {
+        return false;
+    }
+    if !manifest
+        .chunks
+        .iter()
+        .all(|chunk| model_directory.join(&chunk.file_name).is_dir())
+    {
+        return false;
+    }
+    has_optional_modal_and_drafter_artifacts(model_directory, manifest)
+}
+
+fn has_optional_modal_and_drafter_artifacts(
+    model_directory: &Path,
+    manifest: &BonsaiAneManifest,
+) -> bool {
+    if let Some(vision) = &manifest.vision
+        && (!model_directory.join(&vision.vision_tower_file).is_dir()
+            || !model_directory.join(&vision.pos_embed_file).is_file())
+    {
+        return false;
+    }
+    if let Some(drafter) = &manifest.drafter {
+        if !model_directory.join(&drafter.drafter_file).is_dir() {
+            return false;
+        }
+        if let Some(codebooks_file) = &drafter.selector_codebooks_file
+            && !model_directory.join(codebooks_file).is_file()
+        {
+            return false;
+        }
+    }
+    true
 }
 
 fn bonsai_ane_capabilities(context_window: u32, supports_vision: bool) -> ModelCapabilities {
@@ -126,6 +152,12 @@ pub fn bundle_size_bytes(model_directory: &Path, manifest: &BonsaiAneManifest) -
     if let Some(vision) = &manifest.vision {
         total_bytes += file_or_tree_bytes(&model_directory.join(&vision.vision_tower_file));
         total_bytes += file_or_tree_bytes(&model_directory.join(&vision.pos_embed_file));
+    }
+    if let Some(drafter) = &manifest.drafter {
+        total_bytes += file_or_tree_bytes(&model_directory.join(&drafter.drafter_file));
+        if let Some(codebooks_file) = &drafter.selector_codebooks_file {
+            total_bytes += file_or_tree_bytes(&model_directory.join(codebooks_file));
+        }
     }
     total_bytes
 }

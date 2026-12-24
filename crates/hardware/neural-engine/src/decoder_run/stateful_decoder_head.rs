@@ -2,22 +2,41 @@
 //! supporting both the pure-ANE `output_head.mlmodelc` and the optional hybrid
 //! Metal GPU 2-bit ternary tied LM head (`#3481`) with instant runtime fallback.
 
+use std::path::PathBuf;
+
 use super::locked_surface_sampling::{
-    SamplingParameters, sample_from_fp16_slices, sample_from_output_head,
+    FilteredTargetDistribution, SamplingParameters, filtered_distributions_from_output_head,
+    sample_from_fp16_slices, sample_from_output_head, top_k_candidates_from_output_head,
 };
 use super::metal_ternary_lm_head::MetalTernaryLmHead;
 use super::run_error::DecoderRunError;
 use super::stateful_chunk_wiring::StatefulChunk;
 use super::token_sampling::SeededDraws;
-use crate::core_ml::CoreMlGraphProgram;
+use crate::core_ml::{CoreMlComputeUnits, CoreMlGraphProgram};
 use crate::documents::decoder_layer::deltanet_layer::LAYER_OUTPUTS_NAME;
 use crate::documents::vocabulary_head::{FINAL_HIDDEN_STATES_NAME, logits_slice_name};
+use crate::graph_interface::GraphInterface;
 use crate::weights::half_precision::f16_bits_slice_to_f32;
+
+/// Deferred descriptor for loading an auxiliary function (`verify_<W>` or
+/// `draft_<W-1>`) from a multifunction `output_head.mlmodelc`.
+#[derive(Clone, Debug)]
+pub struct LazyOutputHeadFunctionSpec {
+    pub model_path: PathBuf,
+    pub function_name: String,
+    pub interface: GraphInterface,
+    pub compute_units: CoreMlComputeUnits,
+}
 
 /// Coordinates vocabulary projection between the pure-ANE Core ML output head
 /// and an optional Metal GPU 2-bit ternary tied LM head.
 pub(super) struct DecoderOutputHeadRunner {
     ane_output_head: CoreMlGraphProgram,
+    verify_head_spec: Option<LazyOutputHeadFunctionSpec>,
+    verify_head: Option<CoreMlGraphProgram>,
+    aliased_verify_tier_slots: Option<usize>,
+    draft_head_spec: Option<LazyOutputHeadFunctionSpec>,
+    draft_head: Option<CoreMlGraphProgram>,
     metal_lm_head: Option<MetalTernaryLmHead>,
     prefer_metal_lm_head: bool,
     last_prediction_used_metal: bool,
@@ -28,11 +47,99 @@ impl DecoderOutputHeadRunner {
     pub(super) fn new(ane_output_head: CoreMlGraphProgram, lexicon_slice_count: usize) -> Self {
         Self {
             ane_output_head,
+            verify_head_spec: None,
+            verify_head: None,
+            aliased_verify_tier_slots: None,
+            draft_head_spec: None,
+            draft_head: None,
             metal_lm_head: None,
             prefer_metal_lm_head: false,
             last_prediction_used_metal: false,
             lexicon_slice_count,
         }
+    }
+
+    pub(super) fn configure_speculative_functions(
+        &mut self,
+        verify_spec: LazyOutputHeadFunctionSpec,
+        draft_spec: LazyOutputHeadFunctionSpec,
+    ) {
+        self.verify_head_spec = Some(verify_spec);
+        self.draft_head_spec = Some(draft_spec);
+    }
+
+    pub(super) fn ensure_verify_head_loaded(
+        &mut self,
+        last_chunk_verify_program: &CoreMlGraphProgram,
+        tier_slots: usize,
+    ) -> Result<&mut CoreMlGraphProgram, DecoderRunError> {
+        if self.verify_head.is_none() {
+            let spec =
+                self.verify_head_spec
+                    .as_ref()
+                    .ok_or(DecoderRunError::MissingNamedFeature {
+                        feature_name: "output_head.verify".to_owned(),
+                    })?;
+            let program = CoreMlGraphProgram::load_function(
+                &spec.model_path,
+                Some(&spec.function_name),
+                spec.interface.clone(),
+                spec.compute_units,
+            )?;
+            self.verify_head = Some(program);
+            self.aliased_verify_tier_slots = None;
+        }
+        let verify_head = self.verify_head.as_mut().expect("verify_head loaded");
+        if self.aliased_verify_tier_slots != Some(tier_slots) {
+            verify_head.alias_input_to_output(
+                FINAL_HIDDEN_STATES_NAME,
+                last_chunk_verify_program,
+                LAYER_OUTPUTS_NAME,
+            )?;
+            self.aliased_verify_tier_slots = Some(tier_slots);
+        }
+        Ok(verify_head)
+    }
+
+    pub(super) fn predict_verify_and_extract_distributions(
+        &mut self,
+        last_chunk_verify_program: &CoreMlGraphProgram,
+        tier_slots: usize,
+        verify_width: usize,
+        sampling: SamplingParameters,
+    ) -> Result<Vec<FilteredTargetDistribution>, DecoderRunError> {
+        let slice_count = self.lexicon_slice_count;
+        let verify_head = self.ensure_verify_head_loaded(last_chunk_verify_program, tier_slots)?;
+        verify_head.predict()?;
+        filtered_distributions_from_output_head(verify_head, slice_count, verify_width, sampling)
+    }
+
+    pub(super) fn predict_draft_top_k_candidates(
+        &mut self,
+        proposal_hidden_fp16: &[u16],
+        proposal_slots: usize,
+        top_k: usize,
+    ) -> Result<(Vec<u32>, Vec<f32>), DecoderRunError> {
+        if self.draft_head.is_none() {
+            let spec =
+                self.draft_head_spec
+                    .as_ref()
+                    .ok_or(DecoderRunError::MissingNamedFeature {
+                        feature_name: "output_head.draft".to_owned(),
+                    })?;
+            let program = CoreMlGraphProgram::load_function(
+                &spec.model_path,
+                Some(&spec.function_name),
+                spec.interface.clone(),
+                spec.compute_units,
+            )?;
+            self.draft_head = Some(program);
+        }
+        let slice_count = self.lexicon_slice_count;
+        let draft_head = self.draft_head.as_mut().expect("draft_head loaded");
+        draft_head.write_input(FINAL_HIDDEN_STATES_NAME, proposal_hidden_fp16)?;
+        draft_head.predict()?;
+        top_k_candidates_from_output_head(draft_head, slice_count, proposal_slots, top_k)
     }
 
     pub(super) fn ane_program_mut(&mut self) -> &mut CoreMlGraphProgram {

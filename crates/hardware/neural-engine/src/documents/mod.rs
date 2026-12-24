@@ -5,6 +5,7 @@
 pub mod ane_preflight;
 pub mod contraction_split;
 pub mod decoder_layer;
+pub mod dflash_drafter;
 pub mod gated_delta_chunked;
 pub mod gated_delta_layout;
 pub mod gated_delta_masks;

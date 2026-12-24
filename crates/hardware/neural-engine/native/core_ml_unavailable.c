@@ -147,6 +147,22 @@ int32_t astronomical_core_ml_state_write_fp16(void *state, const char *state_nam
   return -1;
 }
 
+int32_t astronomical_core_ml_state_commit_deltanet_recurrent_fp16(
+    void *state, const char *state_name, int32_t head_count, int32_t value_dim, int32_t key_dim,
+    int32_t accepted_count, const float *state_decays, const float *decayed_keys,
+    const float *corrected_values) {
+  (void)state;
+  (void)state_name;
+  (void)head_count;
+  (void)value_dim;
+  (void)key_dim;
+  (void)accepted_count;
+  (void)state_decays;
+  (void)decayed_keys;
+  (void)corrected_values;
+  return -1;
+}
+
 int32_t astronomical_core_ml_state_read_fp16_rows(const void *state, const char *state_name,
                                                   int32_t row_offset, int32_t row_count,
                                                   uint16_t *fp16_values, int32_t expected_width) {

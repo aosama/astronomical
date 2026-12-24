@@ -18,6 +18,8 @@ use super::decoder_layer::layer_shape::DecoderLayerShape;
 use super::decoder_layer::root_mean_square_norm::weighted_root_mean_square_norm;
 use super::decoder_layer::ternary_projection::lookup_table_projection;
 use super::mil_graph::MilGraph;
+use super::mil_multi_function::{MilMultiFunctionProgram, MultiFunctionInterfaces};
+use super::package_layout::MlProgramPackageContents;
 use crate::graph_interface::{GraphFeature, GraphInterface};
 use crate::weights::shared_lookup_tables::SharedLookupTables;
 
@@ -83,6 +85,47 @@ pub fn vocabulary_head_graph(
     vocabulary_head_graph_with_projections(layer_shape, weights, false)
 }
 
+/// Function descriptor inside a multifunction vocabulary output head package.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VocabularyHeadFunctionSpec<'name> {
+    pub name: &'name str,
+    pub token_count: usize,
+    /// `true` for target hidden states (`main`, `verify_<W>`); `false` for
+    /// DFlash2 drafter proposal hidden states (`draft_<W-1>`), which are
+    /// already normalized by the drafter's own final RMSNorm.
+    pub apply_final_norm: bool,
+}
+
+/// Builds a multifunction `output_head` Core ML package whose functions share
+/// one deduplicated `weights/weight.bin` (for example `main` at `T = 1`,
+/// `verify_<W>` at `T = W`, and `draft_<W-1>` at `T = W - 1` without
+/// `final_norm`).
+pub fn vocabulary_head_multifunction_package(
+    base_layer_shape: DecoderLayerShape,
+    weights: &VocabularyHeadWeights<'_>,
+    function_specs: &[VocabularyHeadFunctionSpec<'_>],
+    default_function_name: &str,
+    use_convolution_projections: bool,
+) -> Result<(MultiFunctionInterfaces, MlProgramPackageContents), DecoderLayerError> {
+    if function_specs.is_empty() {
+        return Err(DecoderLayerError::EmptyDecoderStack);
+    }
+    let mut multi_program = MilMultiFunctionProgram::new();
+    for spec in function_specs {
+        let mut graph = multi_program.start_function();
+        if use_convolution_projections {
+            graph.use_convolution_projections();
+        }
+        let shape = DecoderLayerShape {
+            token_count: spec.token_count,
+            ..base_layer_shape
+        };
+        write_vocabulary_head_graph(&mut graph, shape, weights, spec.apply_final_norm)?;
+        multi_program.commit_function(spec.name, graph)?;
+    }
+    Ok(multi_program.finish(default_function_name)?)
+}
+
 /// Same as [`vocabulary_head_graph`], with a choice of 1x1 convolution or
 /// matmul for the lexicon slice projections.
 pub fn vocabulary_head_graph_with_projections(
@@ -90,33 +133,49 @@ pub fn vocabulary_head_graph_with_projections(
     weights: &VocabularyHeadWeights<'_>,
     use_convolution_projections: bool,
 ) -> Result<MilGraph, DecoderLayerError> {
-    expect_length(
-        "final norm gain",
-        weights.final_norm_gain,
-        layer_shape.hidden_channels,
-    )?;
-    if weights.lexicon_slices.is_empty() {
-        return Err(DecoderLayerError::NoLexiconSlices);
-    }
     let mut graph = MilGraph::new();
     if use_convolution_projections {
         graph.use_convolution_projections();
+    }
+    write_vocabulary_head_graph(&mut graph, layer_shape, weights, true)?;
+    Ok(graph)
+}
+
+fn write_vocabulary_head_graph(
+    graph: &mut MilGraph,
+    layer_shape: DecoderLayerShape,
+    weights: &VocabularyHeadWeights<'_>,
+    apply_final_norm: bool,
+) -> Result<(), DecoderLayerError> {
+    if apply_final_norm {
+        expect_length(
+            "final norm gain",
+            weights.final_norm_gain,
+            layer_shape.hidden_channels,
+        )?;
+    }
+    if weights.lexicon_slices.is_empty() {
+        return Err(DecoderLayerError::NoLexiconSlices);
     }
     let final_hidden_states = graph.input(GraphFeature::new(
         FINAL_HIDDEN_STATES_NAME,
         layer_shape.hidden_channels,
         layer_shape.token_count,
     )?);
-    let normalized = weighted_root_mean_square_norm(
-        &mut graph,
-        &final_hidden_states,
-        CHANNEL_AXIS,
-        weights.final_norm_gain,
-        layer_shape.rms_norm_epsilon,
-    )?;
+    let head_input = if apply_final_norm {
+        weighted_root_mean_square_norm(
+            graph,
+            &final_hidden_states,
+            CHANNEL_AXIS,
+            weights.final_norm_gain,
+            layer_shape.rms_norm_epsilon,
+        )?
+    } else {
+        final_hidden_states
+    };
     let rotated = hadamard_rotated(
-        &mut graph,
-        &normalized,
+        graph,
+        &head_input,
         weights.hidden_signs,
         layer_shape.rotation_block_size,
     )?;
@@ -132,7 +191,7 @@ pub fn vocabulary_head_graph_with_projections(
             });
         }
         let slice_logits = lookup_table_projection(
-            &mut graph,
+            graph,
             &rotated,
             "lexicon slice",
             slice_parts,
@@ -140,7 +199,7 @@ pub fn vocabulary_head_graph_with_projections(
         )?;
         graph.output(&logits_slice_name(slice_index), &slice_logits)?;
     }
-    Ok(graph)
+    Ok(())
 }
 
 #[cfg(test)]

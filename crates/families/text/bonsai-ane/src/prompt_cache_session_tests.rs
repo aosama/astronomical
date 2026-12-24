@@ -191,6 +191,7 @@ mod macos_session_round_trip {
                 layer_kinds: vec![BonsaiAneLayerKind::Attention],
             }],
             vision: None,
+            drafter: None,
         }
     }
 

@@ -50,6 +50,22 @@ pub fn function_name_for_width_and_tier(
     }
 }
 
+/// Canonical MIL function name for a chunk's speculative `verify_<W>` function
+/// at `(verify_width, tier_slots)`.
+#[must_use]
+pub fn verify_function_name_for_width_and_tier(
+    verify_width: usize,
+    tier_slots: usize,
+    bank_slots: usize,
+) -> String {
+    let base_name = format!("verify_{verify_width}");
+    if tier_slots == bank_slots {
+        base_name
+    } else {
+        format!("{base_name}_ctx{tier_slots}")
+    }
+}
+
 /// Decoder layer kind recorded inside each chunk entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -63,6 +79,43 @@ pub enum BonsaiAneLayerKind {
 pub struct BonsaiAneChunkEntry {
     pub file_name: String,
     pub layer_kinds: Vec<BonsaiAneLayerKind>,
+}
+
+/// Attention span kind of one layer inside a bundled pure-ANE DFlash2 drafter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BonsaiAneDrafterAttentionKind {
+    SlidingWindow,
+    Full,
+}
+
+/// Optional pre-compiled pure-ANE DFlash2 speculative drafter metadata inside
+/// `astronomical-ane-model.json` (issue #3506).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BonsaiAneDrafterManifest {
+    pub drafter_file: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selector_codebooks_file: Option<String>,
+    pub block_size: usize,
+    pub mask_token_id: u32,
+    pub hidden_channels: usize,
+    pub intermediate_channels: usize,
+    pub attention_heads: usize,
+    pub key_value_heads: usize,
+    pub head_dimension: usize,
+    pub sliding_window: usize,
+    pub kv_slot_count: usize,
+    pub ingest_context_width: usize,
+    pub layer_attention: Vec<BonsaiAneDrafterAttentionKind>,
+    pub block_is_causal: bool,
+    pub conv_kernel_size: usize,
+    pub conv_group_size: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selector_rank: Option<usize>,
+    pub selector_top_k: usize,
+    pub target_layer_ids: Vec<usize>,
+    pub rms_norm_epsilon: f32,
+    pub rope_theta: f32,
 }
 
 /// Optional pre-compiled pure-ANE Vision Transformer metadata inside the bundle.
@@ -142,6 +195,8 @@ pub struct BonsaiAneManifest {
     pub chunks: Vec<BonsaiAneChunkEntry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vision: Option<BonsaiAneVisionManifest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drafter: Option<BonsaiAneDrafterManifest>,
 }
 
 const fn default_true() -> bool {
@@ -235,6 +290,33 @@ impl BonsaiAneManifest {
             return 0;
         }
         (tier_slots / bank_slots).saturating_sub(1)
+    }
+
+    /// Local layer bitmask of tapped target layers inside `chunk_index` when
+    /// a DFlash2 drafter is bundled (`0` when no drafter is configured).
+    #[must_use]
+    pub fn chunk_draft_tap_layer_mask(&self, chunk_index: usize) -> u32 {
+        let Some(drafter) = &self.drafter else {
+            return 0;
+        };
+        let mut first_layer = 0_usize;
+        for chunk in self.chunks.iter().take(chunk_index) {
+            first_layer += chunk.layer_kinds.len();
+        }
+        let Some(chunk) = self.chunks.get(chunk_index) else {
+            return 0;
+        };
+        let last_layer = first_layer + chunk.layer_kinds.len();
+        let mut mask = 0_u32;
+        for &target_layer_id in &drafter.target_layer_ids {
+            if target_layer_id >= first_layer && target_layer_id < last_layer {
+                let local_index = target_layer_id - first_layer;
+                if local_index < 32 {
+                    mask |= 1_u32 << local_index;
+                }
+            }
+        }
+        mask
     }
 
     /// Checks every numeric invariant and rejects any path traversal or nested
@@ -355,8 +437,58 @@ impl BonsaiAneManifest {
         if let Some(vision) = &self.vision {
             validate_vision_manifest(vision, self.hidden_channels)?;
         }
+        if let Some(drafter) = &self.drafter {
+            validate_drafter_manifest(drafter, self.hidden_channels, self.total_layer_count())?;
+        }
         Ok(())
     }
+}
+
+fn validate_drafter_manifest(
+    drafter: &BonsaiAneDrafterManifest,
+    decoder_hidden_channels: usize,
+    total_target_layers: usize,
+) -> Result<(), BonsaiAneManifestError> {
+    validate_single_segment_name(&drafter.drafter_file)?;
+    if let Some(codebooks_file) = &drafter.selector_codebooks_file {
+        validate_single_segment_name(codebooks_file)?;
+    }
+    let positive_fields = [
+        drafter.hidden_channels,
+        drafter.intermediate_channels,
+        drafter.attention_heads,
+        drafter.key_value_heads,
+        drafter.head_dimension,
+        drafter.sliding_window,
+        drafter.kv_slot_count,
+        drafter.ingest_context_width,
+        drafter.conv_kernel_size,
+        drafter.conv_group_size,
+        drafter.selector_top_k,
+    ];
+    let invalid_shape = positive_fields.contains(&0)
+        || drafter.block_size < 2
+        || drafter.hidden_channels != decoder_hidden_channels
+        || !drafter
+            .attention_heads
+            .is_multiple_of(drafter.key_value_heads)
+        || !drafter.head_dimension.is_multiple_of(2)
+        || !drafter
+            .hidden_channels
+            .is_multiple_of(drafter.conv_group_size)
+        || drafter.layer_attention.is_empty()
+        || drafter.target_layer_ids.is_empty()
+        || drafter.kv_slot_count < drafter.sliding_window.max(drafter.block_size)
+        || drafter
+            .target_layer_ids
+            .iter()
+            .any(|&layer_id| layer_id >= total_target_layers);
+    if invalid_shape {
+        return Err(BonsaiAneManifestError::InvalidField {
+            reason: "drafter manifest dimensions or target_layer_ids are invalid",
+        });
+    }
+    Ok(())
 }
 
 fn validate_vision_manifest(

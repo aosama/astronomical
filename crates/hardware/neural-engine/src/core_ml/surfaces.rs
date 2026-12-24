@@ -28,6 +28,12 @@ pub struct LockedOutputSurface<'program> {
     bytes_per_row: usize,
 }
 
+// SAFETY: `LockedOutputSurface` holds an immutable read-only IOSurface lock
+// for `'program` (enforced by borrowing `&'program CoreMlGraphProgram`), so
+// sharing `&LockedOutputSurface` across scoped worker threads for parallel
+// read-only logit scanning is race-free.
+unsafe impl Sync for LockedOutputSurface<'_> {}
+
 impl LockedOutputSurface<'_> {
     /// The first fp16 value of `[output_channels][width]`, or `None` when
     /// the surface pads its rows and so cannot be read as one contiguous
@@ -63,6 +69,26 @@ impl LockedOutputSurface<'_> {
                 .add(channel_index * self.bytes_per_row)
                 .cast::<u16>();
             *row_ptr.add(column_index)
+        }
+    }
+
+    /// Borrows all `width` contiguous fp16 columns of `channel_index` directly
+    /// from the locked surface so multi-column scans touch each 64-byte
+    /// IOSurface cache line once instead of once per column.
+    #[inline]
+    #[must_use]
+    pub fn fp16_row(&self, channel_index: usize) -> &[u16] {
+        assert!(channel_index < self.channel_count);
+        // SAFETY: the surface is locked for reading for `&self`'s lifetime,
+        // `channel_index < self.channel_count`, and every row holds at least
+        // `self.width` contiguous `u16` elements (`bytes_per_row >= width * 2`).
+        unsafe {
+            let row_ptr = self
+                .base_address
+                .cast::<u8>()
+                .add(channel_index * self.bytes_per_row)
+                .cast::<u16>();
+            std::slice::from_raw_parts(row_ptr, self.width)
         }
     }
 

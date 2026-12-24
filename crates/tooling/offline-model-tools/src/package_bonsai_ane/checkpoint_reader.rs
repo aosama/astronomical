@@ -287,6 +287,52 @@ impl SourceCheckpoint {
         self.header.get(tensor_name).is_some()
     }
 
+    /// Reads a linear projection `[expected_out, expected_in]` as row-major f32,
+    /// dequantizing MLX 4-bit or 8-bit group-64 affine packing (`weight`, `scales`,
+    /// `biases`) when present or reading dense BF16/F16/F32 directly otherwise.
+    pub(crate) fn linear_f32(
+        &mut self,
+        prefix: &str,
+        expected_out: usize,
+        expected_in: usize,
+    ) -> Result<Vec<f32>, String> {
+        let weight_name = format!("{prefix}.weight");
+        let scales_name = format!("{prefix}.scales");
+        if !self.has_tensor(&scales_name) {
+            return self.dense_linear_f32(&weight_name, expected_out, expected_in);
+        }
+        let (packed_bytes, packed_shape) = self.tensor_bytes(&weight_name)?;
+        let scales = self.tensor_values(&scales_name)?;
+        let biases = self.tensor_values(&format!("{prefix}.biases"))?;
+        let packed_words = little_endian_u32s(&packed_bytes);
+        dequantize_affine_linear_f32(
+            &weight_name,
+            &packed_words,
+            &packed_shape,
+            &scales,
+            &biases,
+            expected_out,
+            expected_in,
+        )
+    }
+
+    fn dense_linear_f32(
+        &mut self,
+        weight_name: &str,
+        expected_out: usize,
+        expected_in: usize,
+    ) -> Result<Vec<f32>, String> {
+        let values = self.tensor_values(weight_name)?;
+        let expected = expected_out * expected_in;
+        if values.len() != expected {
+            return Err(format!(
+                "tensor {weight_name} has {} values, expected {expected}",
+                values.len()
+            ));
+        }
+        Ok(values)
+    }
+
     pub(crate) fn tensor_fp16_bits(
         &mut self,
         tensor_name: &str,
@@ -397,4 +443,76 @@ fn bf16_bytes_to_f32(raw_bytes: &[u8]) -> Vec<f32> {
         floats.push(f32::from_bits(bits));
     }
     floats
+}
+
+fn dequantize_affine_linear_f32(
+    weight_name: &str,
+    packed_words: &[u32],
+    packed_shape: &[usize],
+    scales: &[f32],
+    biases: &[f32],
+    expected_out: usize,
+    expected_in: usize,
+) -> Result<Vec<f32>, String> {
+    let (words_per_row, codes_per_word, bits, groups_per_row, group_size) =
+        resolve_affine_packing_geometry(
+            weight_name,
+            packed_shape,
+            scales.len(),
+            expected_out,
+            expected_in,
+        )?;
+    let mask = (1_u32 << bits) - 1;
+    let mut weights_f32 = Vec::with_capacity(expected_out * expected_in);
+    for row in 0..expected_out {
+        let word_base = row * words_per_row;
+        let group_base = row * groups_per_row;
+        for col in 0..expected_in {
+            let word = packed_words[word_base + col / codes_per_word];
+            let code = (word >> (bits * (col % codes_per_word))) & mask;
+            let group_idx = group_base + col / group_size;
+            weights_f32.push(scales[group_idx] * (code as f32) + biases[group_idx]);
+        }
+    }
+    Ok(weights_f32)
+}
+
+fn resolve_affine_packing_geometry(
+    weight_name: &str,
+    packed_shape: &[usize],
+    scales_len: usize,
+    expected_out: usize,
+    expected_in: usize,
+) -> Result<(usize, usize, usize, usize, usize), String> {
+    if packed_shape.len() != 2 || packed_shape[0] != expected_out {
+        return Err(format!(
+            "packed tensor {weight_name} has shape {packed_shape:?}, expected [{expected_out}, _]"
+        ));
+    }
+    let words_per_row = packed_shape[1];
+    if words_per_row == 0 || !expected_in.is_multiple_of(words_per_row) {
+        return Err(format!(
+            "packed tensor {weight_name} words_per_row={words_per_row} does not divide {expected_in}"
+        ));
+    }
+    let codes_per_word = expected_in / words_per_row;
+    let bits = 32 / codes_per_word;
+    if !matches!(bits, 2 | 4 | 8) || !32_usize.is_multiple_of(codes_per_word) {
+        return Err(format!(
+            "unsupported affine bit width {bits} for {weight_name}"
+        ));
+    }
+    let groups_per_row = scales_len / expected_out;
+    if groups_per_row == 0 || !expected_in.is_multiple_of(groups_per_row) {
+        return Err(format!(
+            "invalid scales length {scales_len} for {weight_name}"
+        ));
+    }
+    Ok((
+        words_per_row,
+        codes_per_word,
+        bits,
+        groups_per_row,
+        expected_in / groups_per_row,
+    ))
 }

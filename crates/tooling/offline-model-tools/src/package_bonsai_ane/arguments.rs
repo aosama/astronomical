@@ -7,11 +7,12 @@ use model_discovery::families::bonsai_ane::BonsaiAneLayerKind;
 use neural_engine::documents::decoder_layer::stateful_decoder::{
     DecoderLayerKind, MAX_ANE_FUNCTION_STATE_COUNT, stateful_chunk_state_count,
 };
+use neural_engine::documents::dflash_drafter::DrafterWeightEncoding;
 use neural_engine::weights::shared_lookup_tables::LookupTableBits;
 
 use super::checkpoint_reader::SourceModelConfig;
 
-const USAGE: &str = "usage: cargo xtask package-bonsai-ane --source DIRECTORY --output DIRECTORY [--model-name NAME] [--context-slots N] [--bank-slots N] [--context-tiers N1,N2,...] [--layers-per-chunk N] [--widths 128,32,1] [--lut-bits 8|6|4] [--matmul-hadamard] [--verify-placement]";
+const USAGE: &str = "usage: cargo xtask package-bonsai-ane --source DIRECTORY --output DIRECTORY [--model-name NAME] [--context-slots N] [--bank-slots N] [--context-tiers N1,N2,...] [--layers-per-chunk N] [--widths 128,32,1] [--lut-bits 8|6|4] [--drafter DIRECTORY | --no-drafter] [--drafter-encoding int8|lut4|lut6] [--matmul-hadamard] [--verify-placement]";
 /// Default 128K (`131,072`) context window packed into `8,192`-slot SRAM-resident
 /// KV banks across 5 progressive tiers (`8K`, `16K`, `32K`, `64K`, `128K`).
 const DEFAULT_CONTEXT_SLOTS: usize = 131_072;
@@ -35,6 +36,9 @@ pub(crate) struct PackageBonsaiAneInvocation {
     pub(crate) layers_per_chunk: usize,
     pub(crate) function_widths: Vec<usize>,
     pub(crate) lut_bits: LookupTableBits,
+    pub(crate) drafter_directory: Option<PathBuf>,
+    pub(crate) disable_drafter: bool,
+    pub(crate) drafter_encoding: DrafterWeightEncoding,
     pub(crate) use_matmul_hadamard: bool,
     pub(crate) verify_placement: bool,
 }
@@ -49,6 +53,9 @@ struct ParsedInvocationBuilder {
     layers_per_chunk: usize,
     function_widths: Vec<usize>,
     lut_bits: LookupTableBits,
+    drafter_directory: Option<PathBuf>,
+    disable_drafter: bool,
+    drafter_encoding: DrafterWeightEncoding,
     use_matmul_hadamard: bool,
     verify_placement: bool,
 }
@@ -65,6 +72,9 @@ impl ParsedInvocationBuilder {
             layers_per_chunk: DEFAULT_LAYERS_PER_CHUNK,
             function_widths: DEFAULT_FUNCTION_WIDTHS.to_vec(),
             lut_bits: LookupTableBits::Bits8,
+            drafter_directory: None,
+            disable_drafter: false,
+            drafter_encoding: DrafterWeightEncoding::SymmetricInt8,
             use_matmul_hadamard: false,
             verify_placement: false,
         }
@@ -119,6 +129,24 @@ impl ParsedInvocationBuilder {
             }
             "--widths" => self.function_widths = parse_widths(next_value(arg_iter, flag)?)?,
             "--lut-bits" => self.lut_bits = parse_lut_bits(next_value(arg_iter, flag)?)?,
+            other => self.apply_drafter_flag(other, arg_iter)?,
+        }
+        Ok(())
+    }
+
+    fn apply_drafter_flag(
+        &mut self,
+        flag: &str,
+        arg_iter: &mut std::slice::Iter<'_, String>,
+    ) -> Result<(), String> {
+        match flag {
+            "--drafter" => {
+                self.drafter_directory = Some(PathBuf::from(next_value(arg_iter, flag)?))
+            }
+            "--no-drafter" => self.disable_drafter = true,
+            "--drafter-encoding" => {
+                self.drafter_encoding = parse_drafter_encoding(next_value(arg_iter, flag)?)?
+            }
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
         Ok(())
@@ -154,6 +182,9 @@ impl ParsedInvocationBuilder {
             layers_per_chunk: self.layers_per_chunk,
             function_widths: self.function_widths,
             lut_bits: self.lut_bits,
+            drafter_directory: self.drafter_directory,
+            disable_drafter: self.disable_drafter,
+            drafter_encoding: self.drafter_encoding,
             use_matmul_hadamard: self.use_matmul_hadamard,
             verify_placement: self.verify_placement,
         })
@@ -250,6 +281,17 @@ fn parse_lut_bits(raw: &str) -> Result<LookupTableBits, String> {
         "4" => Ok(LookupTableBits::Bits4),
         other => Err(format!(
             "--lut-bits must be 8, 6, or 4, got {other:?}\n{USAGE}"
+        )),
+    }
+}
+
+fn parse_drafter_encoding(raw: &str) -> Result<DrafterWeightEncoding, String> {
+    match raw {
+        "int8" => Ok(DrafterWeightEncoding::SymmetricInt8),
+        "lut4" => Ok(DrafterWeightEncoding::Lut4OutputGroup { rows_per_table: 8 }),
+        "lut6" => Ok(DrafterWeightEncoding::Lut6OutputGroup { rows_per_table: 8 }),
+        other => Err(format!(
+            "--drafter-encoding must be int8, lut4, or lut6, got {other:?}\n{USAGE}"
         )),
     }
 }

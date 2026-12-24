@@ -18,7 +18,8 @@ use ipc_protocol::{BUNDLED_DRAFTER_FOLDER_NAMES, DraftModelGeneration};
 const MAXIMUM_DRAFTER_CONFIGURATION_BYTES: u64 = 64 * 1024;
 
 /// The generation of the DFlash draft model in a model's own drafter
-/// folder, tried in the engine's order, or `None` when it has none.
+/// folder (or pure-ANE `astronomical-ane-model.json` manifest), tried in the
+/// engine's order, or `None` when it has none.
 #[must_use]
 pub fn bundled_drafter_generation(model_directory: &Path) -> Option<DraftModelGeneration> {
     BUNDLED_DRAFTER_FOLDER_NAMES
@@ -26,6 +27,28 @@ pub fn bundled_drafter_generation(model_directory: &Path) -> Option<DraftModelGe
         .find_map(|bundled_folder_name| {
             folder_drafter_generation(&model_directory.join(bundled_folder_name))
         })
+        .or_else(|| ane_manifest_drafter_generation(model_directory))
+}
+
+fn ane_manifest_drafter_generation(model_directory: &Path) -> Option<DraftModelGeneration> {
+    let manifest_path = model_directory.join("astronomical-ane-model.json");
+    let manifest_bytes = std::fs::metadata(&manifest_path).ok()?.len();
+    if manifest_bytes > MAXIMUM_DRAFTER_CONFIGURATION_BYTES {
+        return None;
+    }
+    let manifest_text = std::fs::read_to_string(&manifest_path).ok()?;
+    let document: serde_json::Value = serde_json::from_str(&manifest_text).ok()?;
+    let drafter_file = document.get("drafter")?.get("drafter_file")?.as_str()?;
+    let is_safe_name = !drafter_file.is_empty()
+        && !drafter_file.contains('/')
+        && !drafter_file.contains('\\')
+        && drafter_file != "."
+        && drafter_file != "..";
+    if is_safe_name && model_directory.join(drafter_file).is_dir() {
+        Some(DraftModelGeneration::Dflash2)
+    } else {
+        None
+    }
 }
 
 /// The generation of the DFlash drafter in `drafter_directory`, or `None`.

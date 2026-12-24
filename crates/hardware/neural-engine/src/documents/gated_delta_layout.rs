@@ -121,12 +121,25 @@ pub(crate) struct GatedDeltaGraphInputs {
     pub(crate) initial_state: GraphValue,
 }
 
+/// Single-chunk WY recurrence intermediates retained by speculative `verify_<W>`
+/// graphs so `commit_delta_<W>` can materialize `S_a` for any accepted prefix
+/// `1 <= a <= W` without re-running the layer.
+pub(crate) struct GatedDeltaVerifyIntermediates {
+    /// `[1, key_channels, 1, W]`
+    pub(crate) keys_channel_major: GraphValue,
+    /// `[1, value_channels, 1, W]`
+    pub(crate) corrected_values_channel_major: GraphValue,
+    /// `[1, head_count, 1, W]`
+    pub(crate) cumulative_log_decays: GraphValue,
+}
+
 /// What either program's recurrence leaves: the outputs, channel-major
 /// `[1, value_channels, 1, width]`, and the state in any shape holding
 /// `value_channels × key_dimension` values.
 pub(crate) struct GatedDeltaRecurrence {
     pub(crate) channel_major_outputs: GraphValue,
     pub(crate) final_state: GraphValue,
+    pub(crate) verify_intermediates: Option<GatedDeltaVerifyIntermediates>,
 }
 
 pub(crate) fn declare_inputs(

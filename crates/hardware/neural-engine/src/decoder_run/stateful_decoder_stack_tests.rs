@@ -29,32 +29,40 @@ fn should_select_largest_fitting_prompt_width_at_each_boundary() {
     assert_eq!(largest_fitting_width(&widths, 1), 1);
 }
 
+fn sample_chunk_shapes(
+    context_token_count: usize,
+) -> (DecoderLayerShape, DeltaNetMixerShape, AttentionMixerShape) {
+    (
+        DecoderLayerShape {
+            hidden_channels: 64,
+            intermediate_channels: 128,
+            token_count: 1,
+            rms_norm_epsilon: 1e-6,
+            rotation_block_size: 16,
+        },
+        DeltaNetMixerShape {
+            heads: GatedDeltaHeads {
+                head_count: 2,
+                key_dimension: 32,
+                value_dimension: 32,
+            },
+            key_head_count: 2,
+            convolution_kernel_width: 4,
+            recurrence_chunk_token_count: 16,
+        },
+        AttentionMixerShape {
+            query_head_count: 4,
+            key_value_head_count: 2,
+            head_dimension: 32,
+            rotary_dimension: 16,
+            context_token_count,
+        },
+    )
+}
+
 #[test]
 fn should_declare_slot_major_kv_state_and_reject_empty_chunk_or_bad_head_slices() {
-    let layer_shape = DecoderLayerShape {
-        hidden_channels: 64,
-        intermediate_channels: 128,
-        token_count: 1,
-        rms_norm_epsilon: 1e-6,
-        rotation_block_size: 16,
-    };
-    let deltanet_shape = DeltaNetMixerShape {
-        heads: GatedDeltaHeads {
-            head_count: 2,
-            key_dimension: 32,
-            value_dimension: 32,
-        },
-        key_head_count: 2,
-        convolution_kernel_width: 4,
-        recurrence_chunk_token_count: 16,
-    };
-    let attention_shape = AttentionMixerShape {
-        query_head_count: 4,
-        key_value_head_count: 2,
-        head_dimension: 32,
-        rotary_dimension: 16,
-        context_token_count: 128,
-    };
+    let (layer_shape, deltanet_shape, attention_shape) = sample_chunk_shapes(128);
     assert!(
         stateful_chunk_function_interface(layer_shape, deltanet_shape, attention_shape, &[], true,)
             .is_err()
@@ -153,30 +161,7 @@ fn should_pack_archive_kv_states_in_prefix_subset_pairs_within_ane_state_limit()
 
 #[test]
 fn should_declare_archive_bank_mask_and_paired_states_in_long_context_interface() {
-    let layer_shape = DecoderLayerShape {
-        hidden_channels: 64,
-        intermediate_channels: 128,
-        token_count: 1,
-        rms_norm_epsilon: 1e-6,
-        rotation_block_size: 16,
-    };
-    let deltanet_shape = DeltaNetMixerShape {
-        heads: GatedDeltaHeads {
-            head_count: 2,
-            key_dimension: 32,
-            value_dimension: 32,
-        },
-        key_head_count: 2,
-        convolution_kernel_width: 4,
-        recurrence_chunk_token_count: 16,
-    };
-    let attention_shape = AttentionMixerShape {
-        query_head_count: 4,
-        key_value_head_count: 2,
-        head_dimension: 32,
-        rotary_dimension: 16,
-        context_token_count: 8_192,
-    };
+    let (layer_shape, deltanet_shape, attention_shape) = sample_chunk_shapes(8_192);
     let interface = stateful_chunk_function_interface_with_options(
         layer_shape,
         deltanet_shape,
@@ -186,6 +171,7 @@ fn should_declare_archive_bank_mask_and_paired_states_in_long_context_interface(
             publish_recurrence_output_for_multi_token: true,
             archive_bank_count: 3,
             declared_archive_bank_count: 3,
+            ..StatefulChunkInterfaceOptions::default()
         },
     )
     .unwrap();
