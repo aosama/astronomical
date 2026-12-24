@@ -27,7 +27,8 @@ use crate::core_ml::ffi::{
     astronomical_core_ml_graph_compile_seconds, astronomical_core_ml_graph_load_function,
     astronomical_core_ml_graph_model_load_seconds, astronomical_core_ml_graph_placement_report,
     astronomical_core_ml_graph_read_output, astronomical_core_ml_graph_release,
-    astronomical_core_ml_graph_write_input, astronomical_core_ml_graph_write_int32_input,
+    astronomical_core_ml_graph_write_input, astronomical_core_ml_graph_write_input_rows,
+    astronomical_core_ml_graph_write_int32_input,
 };
 use crate::graph_interface::GraphInterface;
 
@@ -252,6 +253,56 @@ impl CoreMlGraphProgram {
             astronomical_core_ml_graph_write_input(
                 self.native_program.as_ptr(),
                 input_index as i32,
+                fp16_values.as_ptr(),
+                fp16_values.len() as u64,
+            )
+        };
+        if copy_status == 0 {
+            Ok(())
+        } else {
+            Err(CoreMlProgramError::SurfaceCopy)
+        }
+    }
+
+    /// Overwrites a contiguous slice of channel rows `[row_offset, row_offset + row_count)`
+    /// on the named fp16 input's IOSurface without touching other rows.
+    ///
+    /// Used during autoregressive decode to patch only newly filled slots of
+    /// `context_mask` (`[1, bank_slots, 1, 1]`) instead of copying all 8,192
+    /// padded IOSurface rows on every token (`#3000`).
+    pub fn write_input_rows(
+        &mut self,
+        name: &str,
+        row_offset: usize,
+        row_count: usize,
+        fp16_values: &[u16],
+    ) -> Result<(), CoreMlProgramError> {
+        let input_index = known_feature_index(self.interface.input_index(name), name)?;
+        let feature = &self.interface.inputs()[input_index];
+        let Some(row_end) = row_offset.checked_add(row_count) else {
+            return Err(CoreMlProgramError::SurfaceCopy);
+        };
+        if row_end > feature.channel_count() {
+            return Err(CoreMlProgramError::SurfaceCopy);
+        }
+        let expected_element_count = row_count.saturating_mul(feature.width());
+        if fp16_values.len() != expected_element_count {
+            return Err(CoreMlProgramError::ElementCountMismatch {
+                expected: expected_element_count,
+                actual: fp16_values.len(),
+            });
+        }
+        if row_count == 0 {
+            return Ok(());
+        }
+        // SAFETY: the handle is live, `row_offset + row_count <= channel_count`,
+        // and `fp16_values` holds `row_count * width` elements.
+        let copy_status = unsafe {
+            astronomical_core_ml_graph_write_input_rows(
+                self.native_program.as_ptr(),
+                input_index as i32,
+                row_offset as i32,
+                row_count as i32,
                 fp16_values.as_ptr(),
                 fp16_values.len() as u64,
             )
