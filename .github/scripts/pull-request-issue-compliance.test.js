@@ -6,10 +6,12 @@ const test = require("node:test");
 
 const {
     isAutomatedPullRequest,
+    validateImprovementsSection,
     validatePullRequestIssue,
 } = require("./pull-request-issue-compliance.js");
 
 const REPOSITORY_FULL_NAME = "example/astronomical";
+const DEFAULT_IMPROVEMENTS_SECTION = "\n\n## Improvements\n\n- Captures the measured improvement for release notes.";
 
 function createIssue(overrides = {}) {
     return {
@@ -30,8 +32,12 @@ async function validateBody(pullRequestBody, overrides = {}) {
         html_url: issueUrlFor(issueNumber),
     });
     const loadIssue = overrides.loadIssue != null ? overrides.loadIssue : defaultLoadIssue;
+    const hasImprovementsHeading = /^#{1,6}\s*improvements\s*:?\s*$/im.test(String(pullRequestBody ?? ""));
+    const effectiveBody = overrides.omitDefaultImprovements || hasImprovementsHeading
+        ? pullRequestBody
+        : `${pullRequestBody ?? ""}${DEFAULT_IMPROVEMENTS_SECTION}`;
     return validatePullRequestIssue({
-        pullRequestBody,
+        pullRequestBody: effectiveBody,
         repositoryFullName: REPOSITORY_FULL_NAME,
         loadIssue,
     });
@@ -50,7 +56,7 @@ test("should validate linked issue provenance for the complete pull request jour
     const loadedIssueNumbers = [];
 
     const compliance = await validatePullRequestIssue({
-        pullRequestBody: "## Linked issue\n\nFixes #224\n\n## Change\n\nAdd enforcement.",
+        pullRequestBody: "## Linked issue\n\nFixes #224\n\n## Change\n\nAdd enforcement.\n\n## Improvements\n\n- Faster decode throughput (45 -> 48 tok/s).",
         loadIssue: async (issueNumber) => {
             loadedIssueNumbers.push(issueNumber);
             return createIssue();
@@ -66,6 +72,7 @@ test("should validate linked issue provenance for the complete pull request jour
         linkedIssues: [
             { issueNumber: 224, relationship: "Fixes", kind: "closing", issueUrl: issueUrlFor(224) },
         ],
+        improvementsSummary: "- Faster decode throughput (45 -> 48 tok/s).",
         warnings: [],
     });
 });
@@ -291,16 +298,15 @@ test("should accept several canonical references with the first as the primary l
     });
 
     assert.deepEqual(loadedIssueNumbers, [983, 1081]);
-    assert.deepEqual(compliance, {
-        issueNumber: 983,
-        relationship: "Refs",
-        issueUrl: issueUrlFor(983),
-        linkedIssues: [
-            { issueNumber: 983, relationship: "Refs", kind: "reference", issueUrl: issueUrlFor(983) },
-            { issueNumber: 1081, relationship: "Refs", kind: "reference", issueUrl: issueUrlFor(1081) },
-        ],
-        warnings: [],
-    });
+    assert.deepEqual(compliance.linkedIssues.map((linked) => linked.issueNumber), [983, 1081]);
+    assert.equal(compliance.issueNumber, 983);
+    assert.equal(compliance.relationship, "Refs");
+    assert.equal(compliance.issueUrl, issueUrlFor(983));
+    assert.deepEqual(compliance.linkedIssues, [
+        { issueNumber: 983, relationship: "Refs", kind: "reference", issueUrl: issueUrlFor(983) },
+        { issueNumber: 1081, relationship: "Refs", kind: "reference", issueUrl: issueUrlFor(1081) },
+    ]);
+    assert.deepEqual(compliance.warnings, []);
 });
 
 test("should reject a missing Linked issue section when only a foreign URL is given", async () => {
@@ -566,4 +572,49 @@ test("should report the designator's line when a grouped list wraps", async () =
     assert.deepEqual(compliance.linkedIssues.map((linked) => linked.issueNumber), [224, 225]);
     assert.match(compliance.warnings[0], /#224 on line 3/);
     assert.match(compliance.warnings[1], /#225 on line 4/);
+});
+
+test("should reject pull requests missing an Improvements section", async () => {
+    await assert.rejects(
+        validateBody("## Linked issue\n\nFixes #224\n\n## Change\n\nAdd feature.", {
+            omitDefaultImprovements: true,
+        }),
+        /Add a `## Improvements` section/,
+    );
+});
+
+test("should reject empty, comment-only, and placeholder Improvements sections", async () => {
+    const invalidBodies = [
+        "## Linked issue\n\nFixes #224\n\n## Improvements\n\n## Verification\n\nPassed.",
+        "## Linked issue\n\nFixes #224\n\n## Improvements\n\n<!-- template comment only -->\n\n## Verification\n\nPassed.",
+        "## Linked issue\n\nFixes #224\n\n## Improvements\n\nTODO\n\n## Verification\n\nPassed.",
+        "## Linked issue\n\nFixes #224\n\n## Improvements\n\nTBD",
+        "## Linked issue\n\nFixes #224\n\n## Improvements\n\nN/A",
+        "## Linked issue\n\nFixes #224\n\n## Improvements\n\n- ",
+    ];
+    for (const invalidBody of invalidBodies) {
+        await assert.rejects(
+            validateBody(invalidBody, { omitDefaultImprovements: true }),
+            /Fill in the `## Improvements` section/,
+            invalidBody,
+        );
+    }
+});
+
+test("should accept real Improvements notes and explicit maintenance-only declarations", async () => {
+    const withPerformanceWin = await validateBody(
+        "## Linked issue\n\nFixes #224\n\n## Improvements\n\n- Decode speed: 44.7 -> 48.1 tok/s.\n\n## Verification\n\nPassed.",
+        { omitDefaultImprovements: true },
+    );
+    assert.equal(withPerformanceWin.improvementsSummary, "- Decode speed: 44.7 -> 48.1 tok/s.");
+
+    const maintenanceOnly = await validateBody(
+        "## Linked issue\n\nRefs #224\n\n### improvements:\n\nNone (CI only — pins action SHA).",
+        { omitDefaultImprovements: true },
+    );
+    assert.equal(maintenanceOnly.improvementsSummary, "None (CI only — pins action SHA).");
+    assert.equal(
+        validateImprovementsSection("## Improvements\n\n<!-- note -->\n- Cuts memory by 0.40 GB."),
+        "- Cuts memory by 0.40 GB.",
+    );
 });

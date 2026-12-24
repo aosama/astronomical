@@ -85,7 +85,11 @@ test("publishes current-head commit statuses after a body failure is corrected",
     assert.equal(rejected.statuses[0].state, "failure");
     assert.equal(rejected.failures.length, 1);
 
-    const corrected = await publishForBody("## Linked issue\n\nCloses #224", "contributor", "workflow_run");
+    const corrected = await publishForBody(
+        "## Linked issue\n\nCloses #224\n\n## Improvements\n\n- Faster decode throughput.",
+        "contributor",
+        "workflow_run",
+    );
     assert.deepEqual(corrected.failures, []);
     assert.deepEqual(corrected.statuses, [{
         owner: "example",
@@ -96,6 +100,10 @@ test("publishes current-head commit statuses after a body failure is corrected",
         description: "Pull request links issue #224",
         target_url: "https://github.com/example/astronomical/actions/runs/123",
     }]);
+
+    const missingImprovements = await publishForBody("## Linked issue\n\nCloses #224");
+    assert.equal(missingImprovements.statuses[0].state, "failure");
+    assert.match(missingImprovements.failures[0], /Add a `## Improvements` section/);
 });
 
 test("preserves the automated-author exemption through commit statuses", { timeout: 60_000 }, async () => {
@@ -106,7 +114,9 @@ test("preserves the automated-author exemption through commit statuses", { timeo
 });
 
 test("accepts an umbrella context reference without a closing keyword on it", { timeout: 60_000 }, async () => {
-    const accepted = await publishForBody("## Linked issue\n\nResolves #1426 (part of the #1428 umbrella)");
+    const accepted = await publishForBody(
+        "## Linked issue\n\nResolves #1426 (part of the #1428 umbrella)\n\n## Improvements\n\n- Adds preflight check.",
+    );
     assert.equal(accepted.statuses[0].state, "success");
     assert.equal(accepted.statuses[0].description, "Pull request links issue #1426");
     assert.deepEqual(accepted.failures, []);
@@ -115,9 +125,9 @@ test("accepts an umbrella context reference without a closing keyword on it", { 
 
 test("surfaces stale closing-keyword warnings through core.warning without failing", { timeout: 60_000 }, async () => {
     const warned = await publishForBody(
-        "## Linked issue\n\nFixes #224",
+        "## Linked issue\n\nFixes #224\n\n## Improvements\n\n- Documents existing behavior.",
         "contributor",
-        "workflow_dispatch",
+        "workflow_run",
         { state: "closed" },
     );
     assert.equal(warned.statuses[0].state, "success");
@@ -130,7 +140,7 @@ test("defers instead of publishing failure when GitHub answers 5xx mid-validatio
     const serviceUnavailableError = new Error("GitHub service unavailable");
     serviceUnavailableError.status = 500;
     const deferred = await publishForBody(
-        "## Linked issue\n\nFixes #224",
+        "## Linked issue\n\nFixes #224\n\n## Improvements\n\n- Reliability fix.",
         "contributor",
         "workflow_dispatch",
         {},
@@ -145,7 +155,7 @@ test("defers on a 403 secondary rate limit the step retries never attempt", { ti
     const rateLimitError = new Error("Secondary rate limit reached");
     rateLimitError.status = 403;
     const deferred = await publishForBody(
-        "## Linked issue\n\nFixes #224",
+        "## Linked issue\n\nFixes #224\n\n## Improvements\n\n- Reliability fix.",
         "contributor",
         "workflow_dispatch",
         {},
@@ -179,7 +189,11 @@ async function publishForStackedHeadCommit(associatedPullRequests) {
                 get: async ({ pull_number }) => {
                     requestedPullRequestNumbers.push(pull_number);
                     return {
-                        data: { head: { sha: "lower-head" }, body: "## Linked issue\n\nRefs #224\n", user: { login: "contributor" } },
+                        data: {
+                            head: { sha: "lower-head" },
+                            body: "## Linked issue\n\nRefs #224\n\n## Improvements\n\n- Stacked improvement note.\n",
+                            user: { login: "contributor" },
+                        },
                     };
                 },
             },

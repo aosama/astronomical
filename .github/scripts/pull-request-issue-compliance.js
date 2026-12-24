@@ -265,8 +265,47 @@ function bareMentionFailure(bareMention, bodyLineOffset) {
     ].join(" ");
 }
 
+const MISSING_IMPROVEMENTS_SECTION_FAILURE =
+    "Add a `## Improvements` section summarizing user-visible wins, measured performance/memory gains (before -> after), or write `None (maintenance / refactor / CI only — <reason>)`.";
+const EMPTY_IMPROVEMENTS_SECTION_FAILURE =
+    "Fill in the `## Improvements` section with real improvements (or `None (maintenance / refactor / CI only — <reason>)`); empty sections and placeholders like `TODO` or `TBD` are rejected.";
+const PLACEHOLDER_IMPROVEMENTS_PATTERN =
+    /^(?:[-*•.\s]*|(?:todo|tbd|n\/a|fill\s+in|describe\s+improvements?)[\s.!]*)$/i;
+
+function extractImprovementsSection(pullRequestBody) {
+    const bodyText = pullRequestBody != null ? String(pullRequestBody) : "";
+    const bodyLines = bodyText.split(/\r?\n/);
+    const headingIndex = bodyLines.findIndex((line) =>
+        /^#{1,6}\s*improvements\s*:?\s*$/i.test(line.trim()),
+    );
+    if (headingIndex === -1) {
+        return null;
+    }
+    const sectionLines = [];
+    for (let lineIndex = headingIndex + 1; lineIndex < bodyLines.length; lineIndex += 1) {
+        if (/^#{1,2}\s+/.test(bodyLines[lineIndex].trim())) {
+            break;
+        }
+        sectionLines.push(bodyLines[lineIndex]);
+    }
+    return sectionLines.join("\n");
+}
+
+function validateImprovementsSection(pullRequestBody) {
+    const rawSection = extractImprovementsSection(pullRequestBody);
+    if (rawSection === null) {
+        throw new Error(MISSING_IMPROVEMENTS_SECTION_FAILURE);
+    }
+    const cleanedSection = removeHtmlComments(rawSection).trim();
+    if (cleanedSection.length === 0 || PLACEHOLDER_IMPROVEMENTS_PATTERN.test(cleanedSection)) {
+        throw new Error(EMPTY_IMPROVEMENTS_SECTION_FAILURE);
+    }
+    return cleanedSection;
+}
+
 async function validatePullRequestIssue({ pullRequestBody, repositoryFullName, loadIssue }) {
     const extraction = extractLinkedIssue(pullRequestBody, repositoryFullName);
+    const improvementsSummary = validateImprovementsSection(pullRequestBody);
     const references = dedupeIssueReferences(extraction.references);
 
     const loadedIssueByIssueNumber = new Map();
@@ -379,11 +418,13 @@ async function validatePullRequestIssue({ pullRequestBody, repositoryFullName, l
         relationship: primaryLinkedIssue.relationship,
         issueUrl: primaryLinkedIssue.issueUrl,
         linkedIssues,
+        improvementsSummary,
         warnings,
     };
 }
 
 module.exports = {
     isAutomatedPullRequest,
+    validateImprovementsSection,
     validatePullRequestIssue,
 };
