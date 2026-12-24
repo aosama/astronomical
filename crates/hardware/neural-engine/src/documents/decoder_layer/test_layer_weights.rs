@@ -22,6 +22,7 @@ pub(crate) const TINY_MIXER_SHAPE: DeltaNetMixerShape = DeltaNetMixerShape {
         key_dimension: 4,
         value_dimension: 4,
     },
+    key_head_count: 1,
     convolution_kernel_width: 2,
     recurrence_chunk_token_count: 2,
 };

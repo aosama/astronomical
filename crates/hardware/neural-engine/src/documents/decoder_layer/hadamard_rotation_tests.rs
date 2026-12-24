@@ -1,6 +1,6 @@
 use super::{
-    hadamard_rotated, hadamard_rotated_by_matmul, hadamard_rotated_in_stages,
-    signed_hadamard_blocks,
+    hadamard_rotated, hadamard_rotated_by_matmul, hadamard_rotated_factored,
+    hadamard_rotated_in_stages, signed_hadamard_blocks,
 };
 use crate::core_ml::{CoreMlComputeUnits, CoreMlGraphProgram};
 use crate::documents::decoder_layer::layer_error::DecoderLayerError;
@@ -261,4 +261,110 @@ fn should_refuse_a_sign_count_that_differs_from_the_channels() {
             ..
         })
     ));
+}
+
+#[test]
+fn should_route_block_size_4096_to_compact_factored_kronecker_hadamard() {
+    let mut graph = MilGraph::new();
+    let activations = graph.input(GraphFeature::new("activations", 4096, 32).expect("feature"));
+    let signs: Vec<f32> = (0..4096)
+        .map(|i| if i % 3 == 0 { -1.0 } else { 1.0 })
+        .collect();
+    let rotated =
+        hadamard_rotated(&mut graph, &activations, &signs, 4096).expect("factored builds");
+    graph.output("rotated", &rotated).expect("output");
+    let (_interface, contents) = graph.finish().expect("finish");
+    assert!(!document_contains_matmul(&contents.model_document));
+    // Dense H_4096 would require 32 MiB; factored H_64 ⊗ H_64 stays tiny (< 64 KiB).
+    assert!(
+        contents.weight_blob_file.len() < 64 * 1024,
+        "expected compact factored weight blob, got {} bytes",
+        contents.weight_blob_file.len()
+    );
+}
+
+#[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "needs Core ML, which only macOS has"
+)]
+fn should_match_exact_fwht_for_factored_4096_block_and_be_ane_supported() {
+    for (block_count, token_count) in [(1_usize, 1_usize), (1, 32), (3, 128)] {
+        let block_size = 4096;
+        let channel_count = block_count * block_size;
+        let signs: Vec<f32> = (0..channel_count)
+            .map(|i| if (i * 7 + 3) % 5 < 2 { -1.0 } else { 1.0 })
+            .collect();
+        let mut activations = Vec::with_capacity(channel_count * token_count);
+        for c in 0..channel_count {
+            for t in 0..token_count {
+                let phase = ((c * 13 + t * 29) % 97) as f32 / 97.0 - 0.5;
+                activations.push(phase);
+            }
+        }
+
+        let mut graph = MilGraph::new();
+        let input =
+            graph.input(GraphFeature::new("activations", channel_count, token_count).unwrap());
+        let rotated =
+            hadamard_rotated_factored(&mut graph, &input, &signs, block_size).expect("factored");
+        graph.output("rotated", &rotated).expect("output");
+        let directory = tempfile::tempdir().expect("tempdir");
+        let (interface, contents) = graph.finish().expect("finish");
+        let package_path =
+            write_named_ml_package(directory.path(), "factored_4096", &contents).expect("pkg");
+        let mut program = CoreMlGraphProgram::load(
+            &package_path,
+            interface,
+            CoreMlComputeUnits::CpuAndNeuralEngine,
+        )
+        .expect("Core ML loads factored 4096 rotation");
+        let report = program.placement_report().expect("placement");
+        let unsupported: Vec<_> = report
+            .operations
+            .iter()
+            .filter(|op| !op.is_neural_engine_supported)
+            .collect();
+        assert!(
+            unsupported.is_empty(),
+            "factored 4096 (blocks={block_count}, T={token_count}) has ANE-unsupported ops: {unsupported:?}"
+        );
+        program
+            .write_input("activations", &f32_slice_to_f16_bits(&activations))
+            .expect("write");
+        program.predict().expect("predict");
+        let mut fp16_output = vec![0_u16; activations.len()];
+        program
+            .read_output("rotated", &mut fp16_output)
+            .expect("read");
+        let actual = f16_bits_slice_to_f32(&fp16_output);
+
+        let inv_sqrt = 1.0 / (block_size as f32).sqrt();
+        for token_index in [0, token_count - 1] {
+            for block_index in 0..block_count {
+                let mut expected = vec![0.0_f32; block_size];
+                let base_channel = block_index * block_size;
+                for (channel_offset, expected_slot) in expected.iter_mut().enumerate() {
+                    let channel_index = base_channel + channel_offset;
+                    *expected_slot = activations[channel_index * token_count + token_index]
+                        * signs[channel_index];
+                }
+                crate::weights::walsh_hadamard::walsh_hadamard_in_place(&mut expected);
+                for val in &mut expected {
+                    *val *= inv_sqrt;
+                }
+                let mut max_err = 0.0_f32;
+                for (channel_offset, &expected_value) in expected.iter().enumerate() {
+                    let channel_index = base_channel + channel_offset;
+                    let got = actual[channel_index * token_count + token_index];
+                    assert!(got.is_finite());
+                    max_err = max_err.max((got - expected_value).abs());
+                }
+                assert!(
+                    max_err < 2.0e-2,
+                    "factored 4096 (blocks={block_count}, T={token_count}) block {block_index} token {token_index} max_err={max_err}"
+                );
+            }
+        }
+    }
 }

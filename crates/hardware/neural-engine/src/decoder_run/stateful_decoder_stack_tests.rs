@@ -44,6 +44,7 @@ fn should_declare_slot_major_kv_state_and_reject_empty_chunk_or_bad_head_slices(
             key_dimension: 32,
             value_dimension: 32,
         },
+        key_head_count: 2,
         convolution_kernel_width: 4,
         recurrence_chunk_token_count: 16,
     };
@@ -165,6 +166,7 @@ fn should_declare_archive_bank_mask_and_paired_states_in_long_context_interface(
             key_dimension: 32,
             value_dimension: 32,
         },
+        key_head_count: 2,
         convolution_kernel_width: 4,
         recurrence_chunk_token_count: 16,
     };

@@ -11,7 +11,7 @@ use neural_engine::weights::shared_lookup_tables::LookupTableBits;
 
 use super::checkpoint_reader::SourceModelConfig;
 
-const USAGE: &str = "usage: cargo xtask package-bonsai-ane --source DIRECTORY --output DIRECTORY [--context-slots N] [--bank-slots N] [--context-tiers N1,N2,...] [--layers-per-chunk N] [--widths 128,32,1] [--lut-bits 8|6|4] [--matmul-hadamard] [--verify-placement]";
+const USAGE: &str = "usage: cargo xtask package-bonsai-ane --source DIRECTORY --output DIRECTORY [--model-name NAME] [--context-slots N] [--bank-slots N] [--context-tiers N1,N2,...] [--layers-per-chunk N] [--widths 128,32,1] [--lut-bits 8|6|4] [--matmul-hadamard] [--verify-placement]";
 /// Default 128K (`131,072`) context window packed into `8,192`-slot SRAM-resident
 /// KV banks across 5 progressive tiers (`8K`, `16K`, `32K`, `64K`, `128K`).
 const DEFAULT_CONTEXT_SLOTS: usize = 131_072;
@@ -28,6 +28,7 @@ const DEFAULT_FUNCTION_WIDTHS: [usize; 3] = [128, 32, 1];
 pub(crate) struct PackageBonsaiAneInvocation {
     pub(crate) source_directory: PathBuf,
     pub(crate) output_directory: PathBuf,
+    pub(crate) model_name: Option<String>,
     pub(crate) context_slots: usize,
     pub(crate) bank_slots: usize,
     pub(crate) context_tiers: Vec<usize>,
@@ -41,6 +42,7 @@ pub(crate) struct PackageBonsaiAneInvocation {
 struct ParsedInvocationBuilder {
     source_directory: Option<PathBuf>,
     output_directory: Option<PathBuf>,
+    model_name: Option<String>,
     context_slots: usize,
     explicit_bank_slots: Option<usize>,
     explicit_context_tiers: Option<Vec<usize>>,
@@ -56,6 +58,7 @@ impl ParsedInvocationBuilder {
         Self {
             source_directory: None,
             output_directory: None,
+            model_name: None,
             context_slots: DEFAULT_CONTEXT_SLOTS,
             explicit_bank_slots: None,
             explicit_context_tiers: None,
@@ -77,6 +80,7 @@ impl ParsedInvocationBuilder {
             "--matmul-hadamard" => self.use_matmul_hadamard = true,
             "--source" => self.source_directory = Some(PathBuf::from(next_value(arg_iter, flag)?)),
             "--output" => self.output_directory = Some(PathBuf::from(next_value(arg_iter, flag)?)),
+            "--model-name" => self.model_name = Some(next_value(arg_iter, flag)?.to_owned()),
             other => self.apply_context_flag(other, arg_iter)?,
         }
         Ok(())
@@ -143,6 +147,7 @@ impl ParsedInvocationBuilder {
         Ok(PackageBonsaiAneInvocation {
             source_directory,
             output_directory,
+            model_name: self.model_name,
             context_slots: self.context_slots,
             bank_slots,
             context_tiers,

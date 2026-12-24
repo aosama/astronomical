@@ -46,6 +46,7 @@ pub(crate) struct SourceModelConfig {
     pub(crate) rotation_block_size: usize,
     pub(crate) rotary_base: f32,
     pub(crate) deltanet_head_count: usize,
+    pub(crate) deltanet_key_head_count: usize,
     pub(crate) deltanet_key_dimension: usize,
     pub(crate) deltanet_value_dimension: usize,
     pub(crate) deltanet_conv_kernel_width: usize,
@@ -53,6 +54,7 @@ pub(crate) struct SourceModelConfig {
     pub(crate) attention_key_value_heads: usize,
     pub(crate) attention_head_dimension: usize,
     pub(crate) attention_rotary_dimension: usize,
+    pub(crate) tie_word_embeddings: bool,
     pub(crate) layer_kinds: Vec<BonsaiAneLayerKind>,
     pub(crate) vision: Option<SourceVisionConfig>,
 }
@@ -77,6 +79,14 @@ impl SourceModelConfig {
             .map_or(DEFAULT_ROTATION_BLOCK_SIZE, |block| block as usize);
         let layer_kinds = parse_layer_kinds(text)?;
         let vision = parse_vision_config(&root)?;
+        let deltanet_head_count = read_usize(text, "linear_num_value_heads")?;
+        let deltanet_key_head_count = text["linear_num_key_heads"]
+            .as_u64()
+            .map_or(deltanet_head_count, |heads| heads as usize);
+        let tie_word_embeddings = text["tie_word_embeddings"]
+            .as_bool()
+            .or_else(|| root["tie_word_embeddings"].as_bool())
+            .unwrap_or(true);
         Ok(Self {
             hidden_channels: read_usize(text, "hidden_size")?,
             intermediate_channels: read_usize(text, "intermediate_size")?,
@@ -86,7 +96,8 @@ impl SourceModelConfig {
             rotary_base: text["rope_parameters"]["rope_theta"]
                 .as_f64()
                 .unwrap_or(10_000_000.0) as f32,
-            deltanet_head_count: read_usize(text, "linear_num_value_heads")?,
+            deltanet_head_count,
+            deltanet_key_head_count,
             deltanet_key_dimension: read_usize(text, "linear_key_head_dim")?,
             deltanet_value_dimension: read_usize(text, "linear_value_head_dim")?,
             deltanet_conv_kernel_width: read_usize(text, "linear_conv_kernel_dim")?,
@@ -94,6 +105,7 @@ impl SourceModelConfig {
             attention_key_value_heads: read_usize(text, "num_key_value_heads")?,
             attention_head_dimension: head_dimension,
             attention_rotary_dimension,
+            tie_word_embeddings,
             layer_kinds,
             vision,
         })

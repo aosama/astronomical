@@ -9,9 +9,10 @@
 #import <string.h>
 #import <time.h>
 
-// Compiling one program, or building its compute plan, takes up to a few seconds
-// for a large layer on Apple silicon; a minute is a hang, not a slow Mac.
-static const int64_t ASTRONOMICAL_NATIVE_WAIT_SECONDS = 60;
+// Compiling one program, or building its compute plan for a large 4B/9B 128K
+// multi-bank chunk under parallel specialization, can take slightly over a
+// minute; three minutes catches real hangs without timing out valid plans.
+static const int64_t ASTRONOMICAL_NATIVE_WAIT_SECONDS = 180;
 
 uint64_t astronomical_monotonic_nanoseconds(void) {
   return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);

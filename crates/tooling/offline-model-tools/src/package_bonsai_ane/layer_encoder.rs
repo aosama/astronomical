@@ -236,6 +236,7 @@ pub(crate) fn deltanet_mixer_shape(model_config: &SourceModelConfig) -> DeltaNet
             key_dimension: model_config.deltanet_key_dimension,
             value_dimension: model_config.deltanet_value_dimension,
         },
+        key_head_count: model_config.deltanet_key_head_count,
         convolution_kernel_width: model_config.deltanet_conv_kernel_width,
         recurrence_chunk_token_count: RECURRENCE_CHUNK_TOKENS,
     }
@@ -398,7 +399,8 @@ fn build_stacked_layers<'layers>(
     stacked_layers
 }
 
-/// Encodes the tied vocabulary projection into 16 slices and compiles
+/// Encodes the vocabulary projection (`embed_tokens` when tied, `lm_head` when
+/// untied) into 16 slices with `<= 2048`-column contraction parts and compiles
 /// `output_head.mlmodelc`.
 pub(crate) fn compile_output_head(
     model_config: &SourceModelConfig,
@@ -413,16 +415,15 @@ pub(crate) fn compile_output_head(
     let mut merged_weight_count = 0_usize;
     for slice_index in 0..LEXICON_SLICE_COUNT {
         let slice_weights = lexicon.fp16_weights_of_rows(slice_index * slice_tokens, slice_tokens);
-        let tables = SharedLookupTables::from_fp16_weights_with_bits(
+        let (slice_parts, slice_merges) = encode_contraction_parts(
             &slice_weights,
             slice_tokens,
             lexicon.input_channels,
-            ROWS_PER_LOOKUP_TABLE,
             code_bits,
         )
         .map_err(|error| format!("failed to encode output head slice {slice_index}: {error}"))?;
-        merged_weight_count += tables.merged_weight_count;
-        lexicon_slices.push(tables);
+        merged_weight_count += slice_merges;
+        lexicon_slices.push(slice_parts);
     }
     let layer_shape = decoder_layer_shape(model_config, 1);
     let graph = vocabulary_head_graph(
@@ -458,12 +459,21 @@ fn lookup_table_parts(
         stacked_rows.extend(projection.fp16_weights());
         row_count += projection.row_count;
     }
+    encode_contraction_parts(&stacked_rows, row_count, input_channels, code_bits)
+}
+
+fn encode_contraction_parts(
+    row_major_fp16: &[u16],
+    row_count: usize,
+    input_channels: usize,
+    code_bits: LookupTableBits,
+) -> Result<(Vec<SharedLookupTables>, usize), String> {
     let mut parts = Vec::new();
     let mut merged_weight_count = 0_usize;
     for first_column in (0..input_channels).step_by(CONTRACTION_PART_WIDTH) {
         let part_width = CONTRACTION_PART_WIDTH.min(input_channels - first_column);
         let mut part_rows = Vec::with_capacity(row_count * part_width);
-        for row in stacked_rows.chunks_exact(input_channels) {
+        for row in row_major_fp16.chunks_exact(input_channels) {
             part_rows.extend_from_slice(&row[first_column..first_column + part_width]);
         }
         let part_tables = SharedLookupTables::from_fp16_weights_with_bits(

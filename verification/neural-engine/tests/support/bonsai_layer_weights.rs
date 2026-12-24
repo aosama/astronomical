@@ -37,6 +37,7 @@ pub(crate) const DELTANET_MIXER_SHAPE: DeltaNetMixerShape = DeltaNetMixerShape {
         key_dimension: 128,
         value_dimension: 128,
     },
+    key_head_count: 16,
     convolution_kernel_width: 4,
     recurrence_chunk_token_count: RECURRENCE_CHUNK_TOKEN_COUNT,
 };

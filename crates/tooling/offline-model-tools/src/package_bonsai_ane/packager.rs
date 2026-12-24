@@ -32,6 +32,8 @@ use super::vision_encoder::{package_vision_tower, verify_vision_placement};
 const BYTES_PER_GIGABYTE: f64 = 1_073_741_824.0;
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
 const LEXICON_TENSOR_PREFIX: &str = "language_model.model.embed_tokens";
+const UNTIED_LM_HEAD_TENSOR_PREFIX: &str = "language_model.lm_head";
+const UNTIED_LM_HEAD_FILE_NAME: &str = "lm_head.bin";
 const FINAL_NORM_TENSOR_NAME: &str = "language_model.model.norm.weight";
 const COPIED_SOURCE_FILES: [&str; 7] = [
     "config.json",
@@ -171,6 +173,30 @@ fn prepare_staging_directory(output_directory: &Path) -> Result<PathBuf, String>
     Ok(staging_directory)
 }
 
+fn write_packed_ternary_table(
+    projection: &super::checkpoint_reader::TernaryProjection,
+    rotation_block_size: usize,
+    output_path: &Path,
+    table_label: &str,
+) -> Result<(), String> {
+    let packed = PackedTernaryLexicon::new(
+        PackedTernaryLexiconShape {
+            row_count: projection.row_count,
+            input_channels: projection.input_channels,
+            block_input_columns: BLOCK_INPUT_COLUMNS,
+            rotation_block_size,
+        },
+        projection.packed_codes.clone(),
+        projection.fp16_scales.clone(),
+        projection.fp16_biases.clone(),
+        projection.signs.clone(),
+    )
+    .map_err(|error| format!("failed to validate packed ternary {table_label}: {error}"))?;
+    packed
+        .write_to_file(output_path)
+        .map_err(|error| format!("failed to write {table_label}: {error}"))
+}
+
 fn package_lexicon_and_head(
     checkpoint: &mut SourceCheckpoint,
     model_config: &SourceModelConfig,
@@ -180,24 +206,27 @@ fn package_lexicon_and_head(
     total_units: usize,
     started: Instant,
 ) -> Result<usize, String> {
-    let lexicon_projection = checkpoint.projection_named(LEXICON_TENSOR_PREFIX)?;
+    let embed_projection = checkpoint.projection_named(LEXICON_TENSOR_PREFIX)?;
     let final_norm_gain = checkpoint.tensor_values(FINAL_NORM_TENSOR_NAME)?;
-    let packed_lexicon = PackedTernaryLexicon::new(
-        PackedTernaryLexiconShape {
-            row_count: lexicon_projection.row_count,
-            input_channels: lexicon_projection.input_channels,
-            block_input_columns: BLOCK_INPUT_COLUMNS,
-            rotation_block_size: model_config.rotation_block_size,
-        },
-        lexicon_projection.packed_codes.clone(),
-        lexicon_projection.fp16_scales.clone(),
-        lexicon_projection.fp16_biases.clone(),
-        lexicon_projection.signs.clone(),
-    )
-    .map_err(|error| format!("failed to validate packed ternary lexicon: {error}"))?;
-    packed_lexicon
-        .write_to_file(&invocation.output_directory.join("embed_tokens.bin"))
-        .map_err(|error| format!("failed to write embed_tokens.bin: {error}"))?;
+    write_packed_ternary_table(
+        &embed_projection,
+        model_config.rotation_block_size,
+        &invocation.output_directory.join("embed_tokens.bin"),
+        "embed_tokens.bin",
+    )?;
+    let untied_head_projection = if model_config.tie_word_embeddings {
+        None
+    } else {
+        let lm_head = checkpoint.projection_named(UNTIED_LM_HEAD_TENSOR_PREFIX)?;
+        write_packed_ternary_table(
+            &lm_head,
+            model_config.rotation_block_size,
+            &invocation.output_directory.join(UNTIED_LM_HEAD_FILE_NAME),
+            UNTIED_LM_HEAD_FILE_NAME,
+        )?;
+        Some(lm_head)
+    };
+    let head_projection = untied_head_projection.as_ref().unwrap_or(&embed_projection);
     *completed_units += 1;
     report_progress("embed_tokens", *completed_units, total_units, started);
 
@@ -210,7 +239,7 @@ fn package_lexicon_and_head(
         || {
             compile_output_head(
                 model_config,
-                &lexicon_projection,
+                head_projection,
                 &final_norm_gain,
                 invocation.lut_bits,
                 staging_directory,
@@ -300,6 +329,19 @@ fn package_all_chunks(
     Ok((chunk_entries, total_merged_weights))
 }
 
+fn resolved_model_name(invocation: &PackageBonsaiAneInvocation) -> String {
+    if let Some(explicit_name) = &invocation.model_name {
+        return explicit_name.clone();
+    }
+    invocation
+        .output_directory
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+        .unwrap_or("Ternary-Bonsai-ANE")
+        .to_owned()
+}
+
 fn build_manifest(
     model_config: &SourceModelConfig,
     invocation: &PackageBonsaiAneInvocation,
@@ -308,10 +350,13 @@ fn build_manifest(
 ) -> BonsaiAneManifest {
     let is_tiered =
         invocation.context_tiers.len() > 1 || invocation.bank_slots != invocation.context_slots;
+    let deltanet_key_head_count = (model_config.deltanet_key_head_count
+        != model_config.deltanet_head_count)
+        .then_some(model_config.deltanet_key_head_count);
     BonsaiAneManifest {
         format_version: BONSAI_ANE_FORMAT_VERSION,
         architecture: BONSAI_ANE_ARCHITECTURE.to_owned(),
-        model_name: "Ternary-Bonsai-2-2B-ANE".to_owned(),
+        model_name: resolved_model_name(invocation),
         hidden_channels: model_config.hidden_channels,
         intermediate_channels: model_config.intermediate_channels,
         vocabulary_size: model_config.vocabulary_size,
@@ -328,6 +373,7 @@ fn build_manifest(
         rotary_pair_count: model_config.attention_rotary_dimension / 2,
         rotary_base: model_config.rotary_base,
         deltanet_head_count: model_config.deltanet_head_count,
+        deltanet_key_head_count,
         deltanet_key_dimension: model_config.deltanet_key_dimension,
         deltanet_value_dimension: model_config.deltanet_value_dimension,
         deltanet_conv_kernel_width: model_config.deltanet_conv_kernel_width,
@@ -340,6 +386,9 @@ fn build_manifest(
         publish_recurrence_output_for_multi_token: true,
         output_head_file: "output_head.mlmodelc".to_owned(),
         embed_tokens_file: "embed_tokens.bin".to_owned(),
+        tied_output_head: model_config.tie_word_embeddings,
+        lm_head_file: (!model_config.tie_word_embeddings)
+            .then(|| UNTIED_LM_HEAD_FILE_NAME.to_owned()),
         chunks,
         vision,
     }
@@ -370,9 +419,22 @@ fn verify_zero_ops_off_ane(
         started.elapsed().as_secs_f64()
     );
     verify_head_placement(bundle_directory, manifest)?;
-    for chunk in &manifest.chunks {
-        verify_chunk_placement(bundle_directory, model_config, manifest, chunk, started)?;
-    }
+    // Verify independent chunks concurrently so `ANECompilerService` utilizes
+    // parallel specialization slots across multi-chunk bundles (4B/9B).
+    std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(manifest.chunks.len());
+        for chunk in &manifest.chunks {
+            handles.push(scope.spawn(move || {
+                verify_chunk_placement(bundle_directory, model_config, manifest, chunk, started)
+            }));
+        }
+        for handle in handles {
+            handle
+                .join()
+                .map_err(|_| "chunk placement verification thread panicked".to_owned())??;
+        }
+        Ok::<(), String>(())
+    })?;
     if let Some(vision) = &manifest.vision {
         verify_vision_placement(bundle_directory, vision, started)?;
     }

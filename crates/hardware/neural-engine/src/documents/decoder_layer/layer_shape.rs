@@ -1,5 +1,6 @@
 //! The sizes one decoder layer program is written for.
 
+use super::layer_error::DecoderLayerError;
 use crate::documents::gated_delta_layout::GatedDeltaHeads;
 
 /// What every decoder layer of the model shares, and the tokens one program
@@ -19,6 +20,11 @@ pub struct DecoderLayerShape {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DeltaNetMixerShape {
     pub heads: GatedDeltaHeads,
+    /// Number of projected query/key heads before grouped repeat-interleave
+    /// expansion to `heads.head_count` value heads (equal to `heads.head_count`
+    /// on 2B; half on 4B/9B where `linear_num_key_heads = 16` and
+    /// `linear_num_value_heads = 32`).
+    pub key_head_count: usize,
     /// Taps of the causal depthwise convolution before the recurrence.
     pub convolution_kernel_width: usize,
     /// Tokens per recurrence chunk when a program reads more than one token.
@@ -26,10 +32,27 @@ pub struct DeltaNetMixerShape {
 }
 
 impl DeltaNetMixerShape {
+    /// Projected query or key channels before grouped key-head expansion.
+    #[must_use]
+    pub fn convolution_key_channels(&self) -> usize {
+        self.key_head_count * self.heads.key_dimension
+    }
+
+    /// How many value heads share each projected query/key head.
+    pub fn key_head_repeat_factor(&self) -> Result<usize, DecoderLayerError> {
+        if self.key_head_count == 0 || !self.heads.head_count.is_multiple_of(self.key_head_count) {
+            return Err(DecoderLayerError::UnevenDeltaNetKeyGroups {
+                value_head_count: self.heads.head_count,
+                key_head_count: self.key_head_count,
+            });
+        }
+        Ok(self.heads.head_count / self.key_head_count)
+    }
+
     /// Queries, keys and values side by side, the convolution's channels.
     #[must_use]
     pub fn convolution_channels(&self) -> usize {
-        2 * self.heads.key_channels() + self.heads.value_channels()
+        2 * self.convolution_key_channels() + self.heads.value_channels()
     }
 
     /// Earlier tokens the convolution reads before a program's first token.

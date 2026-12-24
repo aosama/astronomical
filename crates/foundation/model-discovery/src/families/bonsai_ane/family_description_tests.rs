@@ -72,3 +72,20 @@ fn should_discover_128k_tiered_bonsai_ane_bundle_capabilities() {
                 && chat.max_output_tokens == 32_768
     ));
 }
+
+#[test]
+fn should_require_and_count_optional_untied_lm_head_file_during_discovery() {
+    let directory = tempfile::tempdir().unwrap();
+    write_bundle_fixture(directory.path());
+    let mut manifest = sample_manifest_for_tests();
+    manifest.tied_output_head = false;
+    manifest.lm_head_file = Some("lm_head.bin".to_owned());
+    manifest.write_to_directory(directory.path()).unwrap();
+
+    // Missing lm_head.bin causes discovery to skip the incomplete bundle.
+    assert!(discover_bonsai_ane_model(directory.path(), "bonsai-9b-incomplete").is_none());
+
+    fs::write(directory.path().join("lm_head.bin"), vec![0_u8; 512]).unwrap();
+    let discovered = discover_bonsai_ane_model(directory.path(), "bonsai-9b").unwrap();
+    assert_eq!(discovered.model_size_bytes, 64 + 128 + 256 + 512);
+}

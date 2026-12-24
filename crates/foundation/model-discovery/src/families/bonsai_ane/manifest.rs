@@ -113,6 +113,11 @@ pub struct BonsaiAneManifest {
     pub rotary_pair_count: usize,
     pub rotary_base: f32,
     pub deltanet_head_count: usize,
+    /// Projected DeltaNet query/key heads before grouped repeat-interleave
+    /// expansion to `deltanet_head_count` value heads. Defaults to
+    /// `deltanet_head_count` for legacy 1:1 (2B) manifests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deltanet_key_head_count: Option<usize>,
     pub deltanet_key_dimension: usize,
     pub deltanet_value_dimension: usize,
     pub deltanet_conv_kernel_width: usize,
@@ -125,9 +130,26 @@ pub struct BonsaiAneManifest {
     pub publish_recurrence_output_for_multi_token: bool,
     pub output_head_file: String,
     pub embed_tokens_file: String,
+    /// True when `output_head` shares weights with `embed_tokens` (2B, 4B).
+    /// False for untied checkpoints (9B) that ship a distinct `lm_head`.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub tied_output_head: bool,
+    /// Optional packed 2-bit ternary `lm_head` table (`lm_head.bin`) for untied
+    /// models so optional hybrid Metal LM head acceleration never aliases
+    /// `embed_tokens.bin`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lm_head_file: Option<String>,
     pub chunks: Vec<BonsaiAneChunkEntry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vision: Option<BonsaiAneVisionManifest>,
+}
+
+const fn default_true() -> bool {
+    true
+}
+
+const fn is_true(flag: &bool) -> bool {
+    *flag
 }
 
 /// Why a bundle manifest could not be read or accepted.
@@ -177,6 +199,14 @@ impl BonsaiAneManifest {
             count += chunk.layer_kinds.len();
         }
         count
+    }
+
+    /// Effective projected DeltaNet query/key head count. Defaults to
+    /// `deltanet_head_count` for legacy 1:1 manifests.
+    #[must_use]
+    pub fn effective_deltanet_key_head_count(&self) -> usize {
+        self.deltanet_key_head_count
+            .unwrap_or(self.deltanet_head_count)
     }
 
     /// Slot count of a single active or frozen archive KV bank. Defaults to
@@ -250,6 +280,12 @@ impl BonsaiAneManifest {
                 reason: "model dimensions must be strictly positive",
             });
         }
+        let deltanet_key_heads = self.effective_deltanet_key_head_count();
+        if deltanet_key_heads == 0 || !self.deltanet_head_count.is_multiple_of(deltanet_key_heads) {
+            return Err(BonsaiAneManifestError::InvalidField {
+                reason: "deltanet_head_count must be a positive multiple of deltanet_key_head_count",
+            });
+        }
         if !self
             .vocabulary_size
             .is_multiple_of(self.lexicon_slice_count)
@@ -305,6 +341,9 @@ impl BonsaiAneManifest {
     fn validate_files(&self) -> Result<(), BonsaiAneManifestError> {
         validate_single_segment_name(&self.output_head_file)?;
         validate_single_segment_name(&self.embed_tokens_file)?;
+        if let Some(lm_head_file) = &self.lm_head_file {
+            validate_single_segment_name(lm_head_file)?;
+        }
         for chunk in &self.chunks {
             validate_single_segment_name(&chunk.file_name)?;
             if chunk.layer_kinds.is_empty() {

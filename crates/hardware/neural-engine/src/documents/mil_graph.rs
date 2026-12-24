@@ -337,6 +337,11 @@ impl MilGraph {
     /// wider program keeps it. The two force flags exist so a timing can
     /// build either form at either width.
     #[must_use]
+    pub(crate) fn forces_staged_hadamard(&self) -> bool {
+        self.staged_hadamard
+    }
+
+    #[must_use]
     pub(crate) fn rotates_in_stages(&self, token_count: usize) -> bool {
         if self.matmul_hadamard {
             return false;

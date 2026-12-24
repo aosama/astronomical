@@ -81,6 +81,14 @@ pub enum DecoderLayerError {
         key_value_head_count: usize,
     },
     #[error(
+        "{value_head_count} DeltaNet value heads do not split evenly over {key_head_count} \
+         key heads"
+    )]
+    UnevenDeltaNetKeyGroups {
+        value_head_count: usize,
+        key_head_count: usize,
+    },
+    #[error(
         "banked attention declared {archive_bank_count} archive banks without an archive bank mask"
     )]
     MissingArchiveBankMask { archive_bank_count: usize },
