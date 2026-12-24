@@ -136,6 +136,19 @@ unsafe extern "C" {
         width: i32,
     ) -> i32;
 
+    #[allow(clippy::too_many_arguments)]
+    pub fn astronomical_core_ml_state_commit_deltanet_recurrent_fp16(
+        state: *mut NativeCoreMlState,
+        state_name: *const c_char,
+        head_count: i32,
+        value_dim: i32,
+        key_dim: i32,
+        accepted_count: i32,
+        state_decays: *const f32,
+        decayed_keys: *const f32,
+        corrected_values: *const f32,
+    ) -> i32;
+
     pub fn astronomical_core_ml_state_read_fp16_rows(
         state: *const NativeCoreMlState,
         state_name: *const c_char,

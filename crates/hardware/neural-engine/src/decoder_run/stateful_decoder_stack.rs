@@ -27,6 +27,7 @@ use super::stateful_chunk_wiring::{
     sync_bucket_attention_masks, validate_chunk_tiers_and_widths,
 };
 use super::stateful_decoder_head::DecoderOutputHeadRunner;
+pub use super::stateful_decoder_head::LazyOutputHeadFunctionSpec;
 use super::token_sampling::SeededDraws;
 use crate::core_ml::CoreMlGraphProgram;
 use crate::documents::decoder_layer::attention_layer::{ROTARY_COSINES_NAME, ROTARY_SINES_NAME};
@@ -74,20 +75,21 @@ impl StatefulStackConfig {
 /// long-context attention (`8K -> 16K -> 32K -> 64K -> 128K`).
 pub struct StatefulDecoderStack {
     pub(super) chunks: Vec<StatefulChunk>,
-    head_runner: DecoderOutputHeadRunner,
-    config: StatefulStackConfig,
+    pub(super) head_runner: DecoderOutputHeadRunner,
+    pub(super) config: StatefulStackConfig,
     pub(super) tier_layout: ContextTierLayout,
     pub(super) widths_descending: Vec<usize>,
     pub(super) position: usize,
     pub(super) active_slot: usize,
     pub(super) filled_archive_banks: usize,
-    last_step_tier_slots: usize,
+    pub(super) last_step_tier_slots: usize,
     aliased_output_head_tier_slots: usize,
     pub(super) context_mask_fp16: Vec<u16>,
     pub(super) archive_bank_mask_fp16: Vec<u16>,
-    rotary_cache: RotaryPositionCache,
-    prompt_scratch_fp16: Vec<u16>,
+    pub(super) rotary_cache: RotaryPositionCache,
+    pub(super) prompt_scratch_fp16: Vec<u16>,
     single_hidden_scratch_fp16: Vec<u16>,
+    pub(super) last_verify_state: Option<(usize, usize, usize)>,
 }
 
 impl StatefulDecoderStack {
@@ -124,6 +126,7 @@ impl StatefulDecoderStack {
             rotary_cache,
             prompt_scratch_fp16: vec![0_u16; hidden_channels * max_width],
             single_hidden_scratch_fp16: vec![0_u16; hidden_channels],
+            last_verify_state: None,
             tier_layout,
         })
     }
@@ -499,7 +502,7 @@ impl StatefulDecoderStack {
             })
     }
 
-    fn check_capacity(&self, add_tokens: usize) -> Result<(), DecoderRunError> {
+    pub(super) fn check_capacity(&self, add_tokens: usize) -> Result<(), DecoderRunError> {
         let max_slots = self.tier_layout.max_context_slots();
         if self.position.saturating_add(add_tokens) > max_slots {
             return Err(DecoderRunError::ContextFull {
@@ -511,7 +514,10 @@ impl StatefulDecoderStack {
         Ok(())
     }
 
-    fn ensure_state_supports_tier(&mut self, required_tier: usize) -> Result<(), DecoderRunError> {
+    pub(super) fn ensure_state_supports_tier(
+        &mut self,
+        required_tier: usize,
+    ) -> Result<(), DecoderRunError> {
         if self.chunks[0].state_tier_slots >= required_tier {
             return Ok(());
         }
@@ -575,27 +581,7 @@ impl StatefulDecoderStack {
                 HIDDEN_STATES_NAME,
                 &self.prompt_scratch_fp16[..element_count],
             )?;
-        let (cosines_fp16, sines_fp16) = self.rotary_cache.tables_fp16(self.position, step_width);
-        let slot_start = [self.active_slot as i32];
-        let tier_archive_count = self.tier_layout.archive_banks_for_tier(active_tier);
-        let active_archive_mask = &self.archive_bank_mask_fp16[..tier_archive_count];
-        for chunk in &mut self.chunks {
-            let has_attention = chunk.has_attention;
-            let bucket = &mut chunk.buckets[bucket_index];
-            if has_attention {
-                write_attention_step_inputs(
-                    bucket,
-                    cosines_fp16,
-                    sines_fp16,
-                    self.active_slot,
-                    &self.context_mask_fp16,
-                    self.filled_archive_banks,
-                    active_archive_mask,
-                    &slot_start,
-                )?;
-            }
-            bucket.program_mut()?.predict_with_state(&mut chunk.state)?;
-        }
+        self.run_chunks_for_step(false, bucket_index, active_tier, step_width)?;
         for slot in &mut self.context_mask_fp16[self.active_slot..self.active_slot + step_width] {
             *slot = 0;
         }
@@ -605,7 +591,7 @@ impl StatefulDecoderStack {
         self.roll_over_active_bank_if_full()
     }
 
-    fn roll_over_active_bank_if_full(&mut self) -> Result<(), DecoderRunError> {
+    pub(super) fn roll_over_active_bank_if_full(&mut self) -> Result<(), DecoderRunError> {
         let bank_slots = self.tier_layout.bank_slots();
         if self.active_slot < bank_slots
             || self.filled_archive_banks >= self.tier_layout.max_archive_banks()
@@ -652,7 +638,7 @@ impl StatefulDecoderStack {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn write_attention_step_inputs(
+pub(super) fn write_attention_step_inputs(
     bucket: &mut StatefulChunkBucket,
     cosines_fp16: &[u16],
     sines_fp16: &[u16],

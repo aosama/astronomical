@@ -4,17 +4,21 @@
 
 mod bucket_preparation;
 mod chat;
+mod dflash_payoff;
+mod dflash_speculation;
 mod engine;
 mod loader;
 mod prewarm;
 mod prompt_cache_capture;
 mod prompt_cache_layout;
 mod prompt_cache_session;
+mod sampling;
 mod startup;
 pub mod vision;
 
 pub use chat::{BonsaiAneChatError, BonsaiAneGenerationProcessor, BonsaiAneRequestLimits};
 pub use chat_protocol::TagDelimitedReplyReader as BonsaiAneReplyReader;
+pub use dflash_speculation::drafter_shape_from_manifest;
 pub use engine::{BonsaiAneInferenceExecution, BonsaiAneTextEngine};
 pub use loader::{
     BonsaiAneLoadError, BonsaiAneLoadOptions, LoadedBonsaiAneModel, load_bonsai_ane_bundle,

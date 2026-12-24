@@ -1,7 +1,8 @@
 use super::{
-    BONSAI_ANE_ARCHITECTURE, BONSAI_ANE_FORMAT_VERSION, BonsaiAneChunkEntry, BonsaiAneLayerKind,
-    BonsaiAneManifest, BonsaiAneManifestError, function_name_for_width,
-    function_name_for_width_and_tier,
+    BONSAI_ANE_ARCHITECTURE, BONSAI_ANE_FORMAT_VERSION, BonsaiAneChunkEntry,
+    BonsaiAneDrafterAttentionKind, BonsaiAneDrafterManifest, BonsaiAneLayerKind, BonsaiAneManifest,
+    BonsaiAneManifestError, function_name_for_width, function_name_for_width_and_tier,
+    verify_function_name_for_width_and_tier,
 };
 
 pub(crate) fn sample_manifest() -> BonsaiAneManifest {
@@ -46,6 +47,7 @@ pub(crate) fn sample_manifest() -> BonsaiAneManifest {
             ],
         }],
         vision: None,
+        drafter: None,
     }
 }
 
@@ -186,6 +188,62 @@ fn should_validate_grouped_deltanet_and_untied_lm_head_manifest_fields() {
     bad_lm_head_path.lm_head_file = Some("../lm_head.bin".to_owned());
     assert!(matches!(
         bad_lm_head_path.validate(),
+        Err(BonsaiAneManifestError::UnsafeFileName { .. })
+    ));
+}
+
+#[test]
+fn should_validate_optional_dflash_drafter_manifest_and_compute_chunk_tap_masks() {
+    let mut manifest = sample_manifest();
+    manifest.drafter = Some(BonsaiAneDrafterManifest {
+        drafter_file: "drafter.mlmodelc".to_owned(),
+        selector_codebooks_file: Some("selector_codebooks.bin".to_owned()),
+        block_size: 8,
+        mask_token_id: 248_077,
+        hidden_channels: 2048,
+        intermediate_channels: 6144,
+        attention_heads: 16,
+        key_value_heads: 4,
+        head_dimension: 128,
+        sliding_window: 2048,
+        kv_slot_count: 2304,
+        ingest_context_width: 64,
+        layer_attention: vec![
+            BonsaiAneDrafterAttentionKind::SlidingWindow,
+            BonsaiAneDrafterAttentionKind::Full,
+        ],
+        block_is_causal: false,
+        conv_kernel_size: 2,
+        conv_group_size: 16,
+        selector_rank: Some(256),
+        selector_top_k: 16,
+        target_layer_ids: vec![1, 3],
+        rms_norm_epsilon: 1e-6,
+        rope_theta: 10_000_000.0,
+    });
+    assert!(manifest.validate().is_ok());
+    assert_eq!(manifest.chunk_draft_tap_layer_mask(0), (1 << 1) | (1 << 3));
+    assert_eq!(
+        verify_function_name_for_width_and_tier(8, 8192, 8192),
+        "verify_8"
+    );
+    assert_eq!(
+        verify_function_name_for_width_and_tier(8, 16384, 8192),
+        "verify_8_ctx16384"
+    );
+
+    // Negative: out-of-range target layer id and unsafe drafter path.
+    let mut bad_tap = manifest.clone();
+    bad_tap.drafter.as_mut().unwrap().target_layer_ids = vec![1, 99];
+    assert!(matches!(
+        bad_tap.validate(),
+        Err(BonsaiAneManifestError::InvalidField { .. })
+    ));
+
+    let mut bad_path = manifest;
+    bad_path.drafter.as_mut().unwrap().drafter_file = "../drafter.mlmodelc".to_owned();
+    assert!(matches!(
+        bad_path.validate(),
         Err(BonsaiAneManifestError::UnsafeFileName { .. })
     ));
 }

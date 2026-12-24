@@ -94,6 +94,15 @@ pub enum DecoderLayerError {
     MissingArchiveBankMask { archive_bank_count: usize },
     #[error("residual_scale must be finite and within (0.0, 1.0], got {residual_scale}")]
     InvalidResidualScale { residual_scale: f32 },
+    #[error("deltanet commit accepted_count={accepted_count} must lie in 1..={verify_width}")]
+    InvalidCommitAcceptedCount {
+        accepted_count: usize,
+        verify_width: usize,
+    },
+    #[error(
+        "deferred deltanet verification requires a single recurrence chunk (token_count > 1 and <= recurrence_chunk_token_count), got token_count={token_count}"
+    )]
+    DeferredDeltaNetVerifyUnsupportedWidth { token_count: usize },
     #[error(
         "the {weight_name} lookup tables cover {covered_inputs} inputs to {output_channels:?} \
          outputs, where the layer has {expected_inputs} inputs and {expected_outputs} outputs"

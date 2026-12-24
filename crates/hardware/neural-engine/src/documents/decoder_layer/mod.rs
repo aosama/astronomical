@@ -10,6 +10,7 @@ pub mod attention_mixer;
 pub mod banked_attention;
 pub mod causal_attention;
 pub mod decoder_mlp;
+pub mod deltanet_commit;
 pub mod deltanet_layer;
 pub mod deltanet_mixer;
 pub mod feature_names;

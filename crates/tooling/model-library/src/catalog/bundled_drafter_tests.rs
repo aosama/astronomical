@@ -98,3 +98,22 @@ fn should_recognize_speculators_dflash_drafters_and_reject_other_algorithms() {
         None
     );
 }
+
+#[test]
+fn should_recognize_pure_ane_manifest_bundled_dflash2_drafter() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        temp.path().join("astronomical-ane-model.json"),
+        r#"{"architecture":"bonsai_ane","drafter":{"drafter_file":"drafter.mlmodelc"}}"#,
+    )
+    .expect("write manifest");
+    // Negative: drafter.mlmodelc directory missing -> None.
+    assert_eq!(bundled_drafter_generation(temp.path()), None);
+
+    // Positive: drafter.mlmodelc directory present -> Dflash2.
+    std::fs::create_dir(temp.path().join("drafter.mlmodelc")).expect("mkdir drafter");
+    assert_eq!(
+        bundled_drafter_generation(temp.path()),
+        Some(DraftModelGeneration::Dflash2)
+    );
+}

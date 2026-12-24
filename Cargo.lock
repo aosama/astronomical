@@ -1909,6 +1909,7 @@ name = "offline-model-tools"
 version = "0.2.177"
 dependencies = [
  "artifact-validation",
+ "bonsai-ane",
  "download-catalog",
  "memory-policy",
  "model-discovery",

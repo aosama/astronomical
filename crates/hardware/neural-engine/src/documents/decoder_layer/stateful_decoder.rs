@@ -26,6 +26,7 @@ use super::attention_layer::{ROTARY_COSINES_NAME, ROTARY_SINES_NAME};
 use super::attention_mixer::{AttentionMixerInputs, attention_mixer};
 use super::banked_attention::{ArchiveKvBank, BankedAttentionContext, OnlineMergeMode};
 use super::causal_attention::{AttentionContext, CONTEXT_MASK_NAME};
+use super::deltanet_commit::DeltaNetVerifyFeatureNames;
 use super::deltanet_mixer::{DeltaNetMixerState, deltanet_mixer};
 use super::feature_names::layer_feature_name;
 use super::layer_error::DecoderLayerError;
@@ -38,11 +39,12 @@ use super::stacked_decoder::{StackedAttentionLayer, StackedDecoderLayer, Stacked
 use super::stateful_decoder_interface::aligned_convolution_state_shape;
 pub use super::stateful_decoder_interface::{
     ARCHIVE_BANK_MASK_NAME, ARCHIVE_KEY_VALUE_STATE_PREFIX, ArchiveKvStateSlot,
-    CONVOLUTION_STATE_PREFIX, DecoderLayerKind, KEY_VALUE_STATE_PREFIX,
+    CONVOLUTION_STATE_PREFIX, DRAFT_TAPS_OUTPUT_NAME, DecoderLayerKind, KEY_VALUE_STATE_PREFIX,
     MAX_ANE_FUNCTION_STATE_COUNT, RECURRENT_STATE_PREFIX, SLOT_START_NAME, STATE_SYNC_OUTPUT_NAME,
     StatefulChunkInterfaceOptions, archive_kv_bank_location, archive_kv_pair_state_name,
-    archive_kv_state_name, archive_kv_state_slots, stateful_chunk_function_interface,
-    stateful_chunk_function_interface_with_options, stateful_chunk_state_count,
+    archive_kv_state_name, archive_kv_state_slots, count_selected_tap_layers,
+    stateful_chunk_function_interface, stateful_chunk_function_interface_with_options,
+    stateful_chunk_state_count,
 };
 use crate::documents::mil_graph::{GraphStateHandle, GraphValue, MilGraph};
 use crate::documents::mil_graph_operations::BinaryOperation;
@@ -83,6 +85,12 @@ pub struct StatefulChunkOptions {
     /// Optional constant residual-stream scale factor `s` in `(0.0, 1.0]`
     /// preventing fp16 matmul saturation in deep stacks (issue #3469).
     pub residual_scale: ResidualStreamScale,
+    /// When `true`, DeltaNet layers read `conv_state` / `rec_state` without
+    /// mutating them and emit single-chunk WY intermediates for `commit_delta_<W>`.
+    pub defer_deltanet_state_commit: bool,
+    /// Bitmask of local layer indices whose unscaled post-layer hidden states
+    /// are concatenated into the `draft_taps` output (`0` = no taps).
+    pub draft_tap_layer_mask: u32,
 }
 
 impl Default for StatefulChunkOptions {
@@ -95,6 +103,8 @@ impl Default for StatefulChunkOptions {
             declared_archive_bank_count: 0,
             online_merge_mode: None,
             residual_scale: ResidualStreamScale::IDENTITY,
+            defer_deltanet_state_commit: false,
+            draft_tap_layer_mask: 0,
         }
     }
 }
@@ -212,6 +222,7 @@ fn write_stateful_chunk_graph(
     let shared_attention =
         declare_shared_attention_inputs(graph, layer_shape, layers, options.archive_bank_count)?;
     let mut state_anchors = Vec::with_capacity(layers.len() * 2);
+    let mut draft_tap_tensors = Vec::new();
     for (layer_index, layer) in layers.iter().enumerate() {
         hidden_states = match layer {
             StackedDecoderLayer::DeltaNet(deltanet) => write_stateful_deltanet_layer(
@@ -236,9 +247,35 @@ fn write_stateful_chunk_graph(
                 options,
             )?,
         };
+        if layer_index < 32 && (options.draft_tap_layer_mask & (1_u32 << layer_index)) != 0 {
+            let unscaled_tap = if options.residual_scale.is_identity() {
+                hidden_states.clone()
+            } else {
+                graph.scale(&hidden_states, 1.0 / options.residual_scale.factor())?
+            };
+            draft_tap_tensors.push(unscaled_tap);
+        }
     }
     graph.output(LAYER_OUTPUTS_NAME, &hidden_states)?;
+    emit_draft_taps_output(graph, &draft_tap_tensors)?;
     emit_state_sync_output(graph, &state_anchors)?;
+    Ok(())
+}
+
+fn emit_draft_taps_output(
+    graph: &mut MilGraph,
+    draft_tap_tensors: &[GraphValue],
+) -> Result<(), DecoderLayerError> {
+    if draft_tap_tensors.is_empty() {
+        return Ok(());
+    }
+    let joined_taps = if let [single_tap] = draft_tap_tensors {
+        single_tap.clone()
+    } else {
+        let tap_refs: Vec<&GraphValue> = draft_tap_tensors.iter().collect();
+        graph.concat(&tap_refs, CHANNEL_AXIS)?
+    };
+    graph.output(DRAFT_TAPS_OUTPUT_NAME, &joined_taps)?;
     Ok(())
 }
 
@@ -262,7 +299,7 @@ fn emit_state_sync_output(
     Ok(())
 }
 
-fn commit_state_and_anchor(
+pub(super) fn commit_state_and_anchor(
     graph: &mut MilGraph,
     state_handle: &GraphStateHandle,
     new_value: &GraphValue,
@@ -401,20 +438,23 @@ fn write_stateful_deltanet_layer(
         &deltanet.weights.mixer,
         (layer_shape, effective_mixer_shape),
     )?;
-    let next_conv_aligned = graph.reshape(
-        &mixer_outputs.next_convolution_window,
-        &[1, conv_channels_aligned, 1, conv_width_aligned],
-    )?;
-    let next_rec = graph.reshape(
-        &mixer_outputs.final_state,
-        &[1, heads.value_channels(), 1, heads.key_dimension],
-    )?;
-    state_anchors.push(commit_state_and_anchor(
-        graph,
-        &conv_state,
-        &next_conv_aligned,
-    )?);
-    state_anchors.push(commit_state_and_anchor(graph, &rec_state, &next_rec)?);
+    if options.defer_deltanet_state_commit {
+        emit_deferred_deltanet_verify_outputs(
+            graph,
+            layer_index,
+            layer_shape.token_count,
+            mixer_outputs.verify_intermediates.as_ref(),
+        )?;
+    } else {
+        commit_deltanet_layer_states(
+            graph,
+            state_anchors,
+            &conv_state,
+            &rec_state,
+            &mixer_outputs,
+            (conv_channels_aligned, conv_width_aligned, heads),
+        )?;
+    }
     if options.publish_recurrence_output_for_multi_token && layer_shape.token_count > 1 {
         let recurrence_output_name = layer_feature_name("recurrence_out", layer_index);
         graph.output(&recurrence_output_name, &mixer_outputs.recurrence_outputs)?;
@@ -429,13 +469,68 @@ fn write_stateful_deltanet_layer(
     Ok(after_mixer.layer_outputs)
 }
 
-fn unpack_slot_major_kv(
+fn emit_deferred_deltanet_verify_outputs(
+    graph: &mut MilGraph,
+    layer_index: usize,
+    token_count: usize,
+    verify_intermediates: Option<
+        &crate::documents::decoder_layer::deltanet_mixer::DeltaNetVerifyIntermediates,
+    >,
+) -> Result<(), DecoderLayerError> {
+    let Some(intermediates) = verify_intermediates else {
+        return Err(DecoderLayerError::DeferredDeltaNetVerifyUnsupportedWidth { token_count });
+    };
+    let names = DeltaNetVerifyFeatureNames::for_layer(layer_index);
+    graph.output(&names.keys, &intermediates.keys)?;
+    graph.output(&names.corrected_values, &intermediates.corrected_values)?;
+    graph.output(
+        &names.cumulative_log_decays,
+        &intermediates.cumulative_log_decays,
+    )?;
+    graph.output(
+        &names.convolution_sequence,
+        &intermediates.convolution_sequence,
+    )?;
+    Ok(())
+}
+
+fn commit_deltanet_layer_states(
+    graph: &mut MilGraph,
+    state_anchors: &mut Vec<GraphValue>,
+    conv_state: &GraphStateHandle,
+    rec_state: &GraphStateHandle,
+    mixer_outputs: &crate::documents::decoder_layer::deltanet_mixer::DeltaNetMixerOutputs,
+    dims: (
+        usize,
+        usize,
+        crate::documents::gated_delta_layout::GatedDeltaHeads,
+    ),
+) -> Result<(), DecoderLayerError> {
+    let (conv_channels_aligned, conv_width_aligned, heads) = dims;
+    let next_conv_aligned = graph.reshape(
+        &mixer_outputs.next_convolution_window,
+        &[1, conv_channels_aligned, 1, conv_width_aligned],
+    )?;
+    let next_rec = graph.reshape(
+        &mixer_outputs.final_state,
+        &[1, heads.value_channels(), 1, heads.key_dimension],
+    )?;
+    state_anchors.push(commit_state_and_anchor(
+        graph,
+        conv_state,
+        &next_conv_aligned,
+    )?);
+    state_anchors.push(commit_state_and_anchor(graph, rec_state, &next_rec)?);
+    Ok(())
+}
+
+pub(crate) fn unpack_slot_major_kv(
     graph: &mut MilGraph,
     packed_kv: &GraphValue,
     slot_count: usize,
     kv_heads: usize,
     head_dim: usize,
-) -> Result<(GraphValue, GraphValue), DecoderLayerError> {
+) -> Result<(GraphValue, GraphValue), crate::documents::mil_graph::MilGraphError> {
     let unpacked_kv = graph.reshape(packed_kv, &[slot_count, kv_heads * 2, head_dim])?;
     let head_major_kv = graph.transpose(&unpacked_kv, &[1, 0, 2])?;
     let keys = graph.slice_axis(&head_major_kv, 0, 0, kv_heads)?;

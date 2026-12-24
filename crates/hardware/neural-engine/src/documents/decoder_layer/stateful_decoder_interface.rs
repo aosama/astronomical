@@ -7,6 +7,7 @@
 
 use super::attention_layer::{ROTARY_COSINES_NAME, ROTARY_SINES_NAME};
 use super::causal_attention::CONTEXT_MASK_NAME;
+use super::deltanet_commit::append_deltanet_verify_features;
 use super::feature_names::layer_feature_name;
 use super::layer_error::DecoderLayerError;
 use super::layer_interface::{HIDDEN_STATES_NAME, LAYER_OUTPUTS_NAME};
@@ -16,6 +17,7 @@ use crate::graph_interface::{GraphFeature, GraphInt32Input, GraphInterface, Grap
 pub const SLOT_START_NAME: &str = "slot_start";
 pub const ARCHIVE_BANK_MASK_NAME: &str = "archive_bank_mask";
 pub const STATE_SYNC_OUTPUT_NAME: &str = "state_sync";
+pub const DRAFT_TAPS_OUTPUT_NAME: &str = "draft_taps";
 pub const CONVOLUTION_STATE_PREFIX: &str = "conv_state";
 pub const RECURRENT_STATE_PREFIX: &str = "rec_state";
 pub const KEY_VALUE_STATE_PREFIX: &str = "kv_state";
@@ -47,6 +49,13 @@ pub struct StatefulChunkInterfaceOptions {
     pub publish_recurrence_output_for_multi_token: bool,
     pub archive_bank_count: usize,
     pub declared_archive_bank_count: usize,
+    /// When `true`, DeltaNet layers defer `write_state` and emit verify
+    /// intermediates (`verify_k`, `verify_v_prime`, `verify_gamma`,
+    /// `verify_conv_seq`) consumed by `commit_delta_<W>`.
+    pub defer_deltanet_state_commit: bool,
+    /// Bitmask of local layer indices whose unscaled post-layer hidden states
+    /// are concatenated into the `draft_taps` output (`0` = no taps).
+    pub draft_tap_layer_mask: u32,
 }
 
 impl Default for StatefulChunkInterfaceOptions {
@@ -55,6 +64,8 @@ impl Default for StatefulChunkInterfaceOptions {
             publish_recurrence_output_for_multi_token: true,
             archive_bank_count: 0,
             declared_archive_bank_count: 0,
+            defer_deltanet_state_commit: false,
+            draft_tap_layer_mask: 0,
         }
     }
 }
@@ -216,6 +227,8 @@ pub fn stateful_chunk_function_interface(
             publish_recurrence_output_for_multi_token,
             archive_bank_count: 0,
             declared_archive_bank_count: 0,
+            defer_deltanet_state_commit: false,
+            draft_tap_layer_mask: 0,
         },
     )
 }
@@ -259,13 +272,34 @@ pub fn stateful_chunk_function_interface_with_options(
         layer_shape.hidden_channels,
         layer_shape.token_count,
     )?);
-    outputs.push(GraphFeature::new(STATE_SYNC_OUTPUT_NAME, 1, 1)?);
+    let tap_count = count_selected_tap_layers(layer_kinds.len(), options.draft_tap_layer_mask);
+    if tap_count > 0 {
+        outputs.push(GraphFeature::new(
+            DRAFT_TAPS_OUTPUT_NAME,
+            tap_count * layer_shape.hidden_channels,
+            layer_shape.token_count,
+        )?);
+    }
+    let has_state_sync = layer_kinds.contains(&DecoderLayerKind::Attention)
+        || (!options.defer_deltanet_state_commit
+            && layer_kinds.contains(&DecoderLayerKind::DeltaNet));
+    if has_state_sync {
+        outputs.push(GraphFeature::new(STATE_SYNC_OUTPUT_NAME, 1, 1)?);
+    }
     Ok(GraphInterface::with_int32_inputs_and_states(
         inputs,
         int32_inputs,
         states,
         outputs,
     )?)
+}
+
+/// Counts how many local layers in `0..layer_count` are selected by `mask`.
+#[must_use]
+pub fn count_selected_tap_layers(layer_count: usize, mask: u32) -> usize {
+    (0..layer_count)
+        .filter(|&layer_index| layer_index < 32 && (mask & (1_u32 << layer_index)) != 0)
+        .count()
 }
 
 pub(super) fn aligned_convolution_state_shape(mixer_shape: DeltaNetMixerShape) -> (usize, usize) {
@@ -344,6 +378,14 @@ fn collect_layer_states_and_outputs(
                     deltanet_shape.heads.value_channels(),
                     deltanet_shape.heads.key_dimension,
                 )?);
+                if options.defer_deltanet_state_commit {
+                    append_deltanet_verify_features(
+                        &mut outputs,
+                        layer_index,
+                        deltanet_shape,
+                        layer_shape.token_count,
+                    )?;
+                }
                 if options.publish_recurrence_output_for_multi_token && layer_shape.token_count > 1
                 {
                     outputs.push(GraphFeature::new(

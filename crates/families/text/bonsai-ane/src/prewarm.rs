@@ -17,19 +17,24 @@ use model_discovery::families::bonsai_ane::{
 use neural_engine::core_ml::{CoreMlComputeUnits, CoreMlGraphProgram};
 use neural_engine::decoder_run::run_error::DecoderRunError;
 use neural_engine::decoder_run::stateful_decoder_stack::{
-    LazyChunkBucketSpec, load_lazy_chunk_bucket_spec,
+    LazyChunkBucketSpec, LazyOutputHeadFunctionSpec, load_lazy_chunk_bucket_spec,
 };
 use neural_engine::decoder_run::vision_encoder_runner::{
     LazyVisionBucketSpec, load_lazy_vision_bucket_spec,
+};
+use neural_engine::documents::dflash_drafter::{
+    draft_round_function_name, draft_round_interface, ingest_context_function_name,
+    ingest_context_interface,
 };
 use neural_engine::documents::vision_tower::{
     vision_function_name_for_patches, vision_tower_function_interface,
 };
 use neural_engine::graph_interface::GraphInterface;
 
+use crate::dflash_speculation::drafter_shape_from_manifest;
 use crate::loader::{
-    BonsaiAneLoadError, build_bucket_spec, output_head_interface_from_manifest,
-    vision_tower_shape_from_manifest,
+    BonsaiAneLoadError, build_chunk_function_spec, build_speculative_head_specs,
+    output_head_interface_from_manifest, vision_tower_shape_from_manifest,
 };
 
 /// A single background Core ML specialization thread keeps prewarm quiet on
@@ -56,6 +61,7 @@ pub(crate) enum PrewarmProgramTask {
         head_path: PathBuf,
         interface: GraphInterface,
     },
+    OutputHeadFunction(LazyOutputHeadFunctionSpec),
     DecoderBucket(LazyChunkBucketSpec),
     VisionBucket(LazyVisionBucketSpec),
 }
@@ -111,6 +117,13 @@ pub(crate) fn collect_prewarm_program_tasks_up_to_tier(
         head_path: bundle_directory.join(&manifest.output_head_file),
         interface: output_head_interface_from_manifest(manifest)?,
     });
+    if let Some(drafter) = &manifest.drafter {
+        let (verify_head_spec, draft_head_spec) =
+            build_speculative_head_specs(bundle_directory, manifest, drafter.block_size)?;
+        tasks.push(PrewarmProgramTask::OutputHeadFunction(verify_head_spec));
+        tasks.push(PrewarmProgramTask::OutputHeadFunction(draft_head_spec));
+        append_drafter_tasks(&mut tasks, bundle_directory, drafter)?;
+    }
     let ordered_widths = ordered_prewarm_widths(&manifest.function_widths);
     let context_tiers = manifest.effective_context_tiers();
     let base_tier_slots = manifest.effective_bank_slots();
@@ -150,17 +163,59 @@ fn append_decoder_tier_tasks(
     ordered_widths: &[usize],
 ) -> Result<(), BonsaiAneLoadError> {
     for &token_count in ordered_widths {
-        for chunk_entry in &manifest.chunks {
-            let bucket_spec = build_bucket_spec(
+        for (chunk_index, chunk_entry) in manifest.chunks.iter().enumerate() {
+            let bucket_spec = build_chunk_function_spec(
                 bundle_directory,
                 manifest,
+                chunk_index,
                 chunk_entry,
                 tier_slots,
                 token_count,
+                false,
             )?;
             tasks.push(PrewarmProgramTask::DecoderBucket(bucket_spec));
         }
     }
+    if let Some(drafter) = &manifest.drafter {
+        for (chunk_index, chunk_entry) in manifest.chunks.iter().enumerate() {
+            let verify_spec = build_chunk_function_spec(
+                bundle_directory,
+                manifest,
+                chunk_index,
+                chunk_entry,
+                tier_slots,
+                drafter.block_size,
+                true,
+            )?;
+            tasks.push(PrewarmProgramTask::DecoderBucket(verify_spec));
+        }
+    }
+    Ok(())
+}
+
+fn append_drafter_tasks(
+    tasks: &mut Vec<PrewarmProgramTask>,
+    bundle_directory: &Path,
+    drafter: &model_discovery::families::bonsai_ane::BonsaiAneDrafterManifest,
+) -> Result<(), BonsaiAneLoadError> {
+    let drafter_path = bundle_directory.join(&drafter.drafter_file);
+    let shape = drafter_shape_from_manifest(drafter);
+    let draft_iface = draft_round_interface(&shape)
+        .map_err(|err| BonsaiAneLoadError::DecoderRun(DecoderRunError::Vision(err.to_string())))?;
+    let ingest_iface = ingest_context_interface(&shape)
+        .map_err(|err| BonsaiAneLoadError::DecoderRun(DecoderRunError::Vision(err.to_string())))?;
+    tasks.push(PrewarmProgramTask::DecoderBucket(LazyChunkBucketSpec {
+        chunk_path: drafter_path.clone(),
+        function_name: draft_round_function_name(shape.block_size),
+        interface: draft_iface,
+        compute_units: CoreMlComputeUnits::CpuAndNeuralEngine,
+    }));
+    tasks.push(PrewarmProgramTask::DecoderBucket(LazyChunkBucketSpec {
+        chunk_path: drafter_path,
+        function_name: ingest_context_function_name(shape.ingest_context_width),
+        interface: ingest_iface,
+        compute_units: CoreMlComputeUnits::CpuAndNeuralEngine,
+    }));
     Ok(())
 }
 
@@ -261,6 +316,15 @@ fn execute_prewarm_task(task: &PrewarmProgramTask) -> Result<(), BonsaiAneLoadEr
                 head_path,
                 interface.clone(),
                 CoreMlComputeUnits::CpuAndNeuralEngine,
+            )?;
+            drop(compiled_program);
+        }
+        PrewarmProgramTask::OutputHeadFunction(spec) => {
+            let compiled_program = CoreMlGraphProgram::load_function(
+                &spec.model_path,
+                Some(&spec.function_name),
+                spec.interface.clone(),
+                spec.compute_units,
             )?;
             drop(compiled_program);
         }

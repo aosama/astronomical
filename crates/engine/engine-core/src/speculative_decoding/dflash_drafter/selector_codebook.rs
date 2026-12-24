@@ -1,14 +1,19 @@
 //! Candidate-selector codebook storage: full-precision or compact 8-bit
 //! group-64 affine packing for DFlash2 drafters (issue #3172).
 
+#[cfg(feature = "direct-mlx")]
 use mlx_bridge::{MlxArray, MlxDtype};
-use model_primitives::dflash_bilinear_lattice::{
-    BILINEAR_LATTICE_Q8_BITS, BILINEAR_LATTICE_Q8_GROUP_SIZE,
-};
+#[cfg(feature = "direct-mlx")]
+use model_primitives::dflash_bilinear_lattice::BILINEAR_LATTICE_Q8_BITS;
+#[cfg(feature = "direct-mlx")]
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
+
+/// Group size for 8-bit affine selector codebook packing (`[V, R]` -> `R / 64` groups).
+pub const HOST_Q8_CODEBOOK_GROUP_SIZE: usize = 64;
 
 /// Minimum vocabulary width at which serving quantizes BF16 selector codebooks
 /// to 8-bit group-64 affine packing (~0.11 GB binary savings at 248,320 x 256).
+#[cfg(feature = "direct-mlx")]
 const CODEBOOK_QUANTIZATION_MIN_VOCABULARY: i32 = 4_096;
 
 /// Host-resident 8-bit group-64 affine quantized codebook (`[vocabulary, rank]`).
@@ -40,7 +45,7 @@ impl HostQ8Codebook {
         vocabulary_size: usize,
         rank: usize,
     ) -> Option<Self> {
-        let group_size = BILINEAR_LATTICE_Q8_GROUP_SIZE as usize;
+        let group_size = HOST_Q8_CODEBOOK_GROUP_SIZE;
         if vocabulary_size == 0 || rank == 0 || !rank.is_multiple_of(group_size) {
             return None;
         }
@@ -152,6 +157,7 @@ impl HostQ8Codebook {
 /// (small test fixtures), in device 8-bit group-64 affine packing (branching
 /// trees on dense targets), or in host 8-bit group-64 affine packing (linear
 /// causal chains on MoE / Qwen 4 targets).
+#[cfg(feature = "direct-mlx")]
 pub enum SelectorCodebook {
     FullPrecision(MlxArray),
     Quantized8Bit {
@@ -163,6 +169,7 @@ pub enum SelectorCodebook {
     HostQuantized8Bit(HostQ8Codebook),
 }
 
+#[cfg(feature = "direct-mlx")]
 impl SelectorCodebook {
     #[must_use]
     pub fn rank(&self) -> i32 {
@@ -203,7 +210,7 @@ impl SelectorCodebook {
                     &taken_packed,
                     &taken_scales,
                     &taken_biases,
-                    BILINEAR_LATTICE_Q8_GROUP_SIZE,
+                    HOST_Q8_CODEBOOK_GROUP_SIZE as i32,
                     BILINEAR_LATTICE_Q8_BITS,
                 )?)
             }
@@ -226,14 +233,14 @@ impl SelectorCodebook {
         let shape = array.shape();
         if shape.len() != 2
             || shape[0] < CODEBOOK_QUANTIZATION_MIN_VOCABULARY
-            || shape[1] % BILINEAR_LATTICE_Q8_GROUP_SIZE != 0
+            || shape[1] % HOST_Q8_CODEBOOK_GROUP_SIZE as i32 != 0
         {
             return Ok(());
         }
         let rank = shape[1];
         let (packed_weight, scales, biases) = runtime.quantize_affine(
             array,
-            BILINEAR_LATTICE_Q8_GROUP_SIZE,
+            HOST_Q8_CODEBOOK_GROUP_SIZE as i32,
             BILINEAR_LATTICE_Q8_BITS,
         )?;
         runtime.evaluate_arrays(&[&packed_weight, &scales, &biases])?;
@@ -298,7 +305,7 @@ impl SelectorCodebook {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "direct-mlx"))]
 mod tests {
     use mlx_bridge::MlxDtype;
     use runtime_integration::{MlxMemoryLimits, MlxRuntime};

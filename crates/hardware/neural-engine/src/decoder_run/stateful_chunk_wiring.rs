@@ -8,10 +8,12 @@ use super::context_tier_plan::ContextTierLayout;
 use super::run_error::DecoderRunError;
 use crate::core_ml::{CoreMlComputeUnits, CoreMlGraphProgram, CoreMlState};
 use crate::documents::decoder_layer::causal_attention::CONTEXT_MASK_NAME;
+use crate::documents::decoder_layer::deltanet_commit::DeltaNetCommitScratch;
 use crate::documents::decoder_layer::deltanet_layer::{HIDDEN_STATES_NAME, LAYER_OUTPUTS_NAME};
+use crate::documents::decoder_layer::layer_shape::DeltaNetMixerShape;
 use crate::documents::decoder_layer::stateful_decoder::{
-    ARCHIVE_BANK_MASK_NAME, ARCHIVE_KEY_VALUE_STATE_PREFIX, KEY_VALUE_STATE_PREFIX,
-    archive_kv_bank_location,
+    ARCHIVE_BANK_MASK_NAME, ARCHIVE_KEY_VALUE_STATE_PREFIX, DecoderLayerKind,
+    KEY_VALUE_STATE_PREFIX, archive_kv_bank_location,
 };
 use crate::documents::vocabulary_head::FINAL_HIDDEN_STATES_NAME;
 use crate::graph_interface::GraphInterface;
@@ -100,6 +102,11 @@ impl StatefulChunkBucket {
 /// sized for `state_tier_slots` and dynamically promoted when context grows.
 pub struct StatefulChunk {
     pub(super) buckets: Vec<StatefulChunkBucket>,
+    pub(super) verify_buckets: Vec<StatefulChunkBucket>,
+    pub(super) layer_kinds: Vec<DecoderLayerKind>,
+    pub(super) deltanet_shape: Option<DeltaNetMixerShape>,
+    pub(super) commit_scratch: Option<DeltaNetCommitScratch>,
+    pub(super) draft_tap_count: usize,
     pub(super) state: CoreMlState,
     pub(super) state_tier_slots: usize,
     pub(super) attention_layer_indices: Vec<usize>,
@@ -132,11 +139,56 @@ impl StatefulChunk {
         let has_attention = !attention_layer_indices.is_empty();
         Ok(Self {
             buckets,
+            verify_buckets: Vec::new(),
+            layer_kinds: Vec::new(),
+            deltanet_shape: None,
+            commit_scratch: None,
+            draft_tap_count: 0,
             state,
             state_tier_slots: base_tier_slots,
             attention_layer_indices,
             has_attention,
         })
+    }
+
+    /// Attaches deferred `verify_<W>` tier buckets, DeltaNet rollback metadata,
+    /// and tapped-layer count for pure-ANE DFlash2 speculative decoding.
+    #[must_use]
+    pub fn with_speculative_verify_support(
+        mut self,
+        mut verify_buckets: Vec<StatefulChunkBucket>,
+        layer_kinds: Vec<DecoderLayerKind>,
+        deltanet_shape: Option<DeltaNetMixerShape>,
+        verify_width: usize,
+        draft_tap_count: usize,
+    ) -> Self {
+        verify_buckets.sort_by_key(|bucket| bucket.tier_slots);
+        self.commit_scratch =
+            deltanet_shape.map(|shape| DeltaNetCommitScratch::new(shape, verify_width));
+        self.verify_buckets = verify_buckets;
+        self.layer_kinds = layer_kinds;
+        self.deltanet_shape = deltanet_shape;
+        self.draft_tap_count = draft_tap_count;
+        self
+    }
+
+    #[must_use]
+    pub fn verify_bucket_index_for_tier(
+        &self,
+        tier_slots: usize,
+        verify_width: usize,
+    ) -> Option<usize> {
+        for (bucket_index, bucket) in self.verify_buckets.iter().enumerate() {
+            if bucket.tier_slots == tier_slots && bucket.token_count == verify_width {
+                return Some(bucket_index);
+            }
+        }
+        None
+    }
+
+    #[must_use]
+    pub fn draft_tap_count(&self) -> usize {
+        self.draft_tap_count
     }
 
     #[must_use]
@@ -183,6 +235,10 @@ pub struct VisualTokenSplice<'a> {
 pub(super) fn invalidate_all_bucket_mask_syncs(chunks: &mut [StatefulChunk]) {
     for chunk in chunks {
         for bucket in &mut chunk.buckets {
+            bucket.synced_context_mask_active_slots = None;
+            bucket.synced_archive_bank_count = None;
+        }
+        for bucket in &mut chunk.verify_buckets {
             bucket.synced_context_mask_active_slots = None;
             bucket.synced_archive_bank_count = None;
         }

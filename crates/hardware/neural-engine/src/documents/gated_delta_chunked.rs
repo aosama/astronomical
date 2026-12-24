@@ -20,8 +20,8 @@
 //! every `γ_i − γ_j` is its own short sum (see `gated_delta_masks`).
 
 use super::gated_delta_layout::{
-    GatedDeltaChunking, GatedDeltaGraphInputs, GatedDeltaRecurrence, clamped_log_decays,
-    declare_inputs, declare_outputs,
+    GatedDeltaChunking, GatedDeltaGraphInputs, GatedDeltaHeads, GatedDeltaRecurrence,
+    GatedDeltaVerifyIntermediates, clamped_log_decays, declare_inputs, declare_outputs,
 };
 use super::gated_delta_masks::{
     doubling_off_diagonal_block, identity, lower_inclusive_ones, lower_strict_ones,
@@ -32,6 +32,8 @@ use super::mil_graph_operations::{BinaryOperation, UnaryOperation};
 
 /// The decays one chunk's tokens see, each `[heads, chunks, …]`.
 struct ChunkDecays {
+    /// `γ_i`, `[H, N, C, 1]`.
+    from_chunk_start_logs: GraphValue,
     /// `Γ_i = exp(γ_i)`, `[H, N, C, 1]`.
     from_chunk_start: GraphValue,
     /// `exp(γ_C − γ_i)`, `[H, N, C, 1]`.
@@ -99,9 +101,42 @@ pub(crate) fn chunked_gated_delta(
         chunking,
     )?;
     let channel_major_outputs = chunk_outputs(graph, &chunk_inputs, &decays, &scanned, chunking)?;
+    let verify_intermediates = if chunking.chunk_count() == 1 {
+        Some(build_verify_intermediates(
+            graph, inputs, &decays, &scanned, chunking,
+        )?)
+    } else {
+        None
+    };
     Ok(GatedDeltaRecurrence {
         channel_major_outputs,
         final_state: scanned.final_state,
+        verify_intermediates,
+    })
+}
+
+fn build_verify_intermediates(
+    graph: &mut MilGraph,
+    inputs: &GatedDeltaGraphInputs,
+    decays: &ChunkDecays,
+    scanned: &ScannedChunks,
+    chunking: GatedDeltaChunking,
+) -> Result<GatedDeltaVerifyIntermediates, MilGraphError> {
+    let heads: GatedDeltaHeads = chunking.heads();
+    let token_count = chunking.token_count();
+    let corrected_channel_first = graph.transpose(&scanned.corrected_values, &[0, 3, 1, 2])?;
+    let corrected_values_channel_major = graph.reshape(
+        &corrected_channel_first,
+        &[1, heads.value_channels(), 1, token_count],
+    )?;
+    let cumulative_log_decays = graph.reshape(
+        &decays.from_chunk_start_logs,
+        &[1, heads.head_count, 1, token_count],
+    )?;
+    Ok(GatedDeltaVerifyIntermediates {
+        keys_channel_major: inputs.keys.clone(),
+        corrected_values_channel_major,
+        cumulative_log_decays,
     })
 }
 
@@ -160,6 +195,7 @@ fn chunk_decays(
     let (pairwise_inclusive, pairwise_strict) =
         pairwise_decays(graph, &log_decay_column, &lower_inclusive_mask, chunking)?;
     Ok(ChunkDecays {
+        from_chunk_start_logs: from_start_logs.clone(),
         from_chunk_start: graph.unary(UnaryOperation::Exp, &from_start_logs)?,
         to_chunk_end: graph.unary(UnaryOperation::Exp, &to_end_logs)?,
         whole_chunk_decays: graph.unary(UnaryOperation::Exp, &whole_chunk_logs)?,

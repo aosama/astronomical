@@ -3,7 +3,9 @@
 
 use std::path::Path;
 
-use model_discovery::families::bonsai_ane::{BonsaiAneLayerKind, function_name_for_width_and_tier};
+use model_discovery::families::bonsai_ane::{
+    BonsaiAneLayerKind, function_name_for_width_and_tier, verify_function_name_for_width_and_tier,
+};
 use neural_engine::core_ml::compile_model_to;
 use neural_engine::documents::decoder_layer::attention_layer::AttentionLayerWeights;
 use neural_engine::documents::decoder_layer::attention_mixer::AttentionMixerWeights;
@@ -24,7 +26,10 @@ use neural_engine::documents::decoder_layer::stateful_decoder::{
 };
 use neural_engine::documents::gated_delta_layout::GatedDeltaHeads;
 use neural_engine::documents::package_layout::write_named_ml_package;
-use neural_engine::documents::vocabulary_head::{VocabularyHeadWeights, vocabulary_head_graph};
+use neural_engine::documents::vocabulary_head::{
+    VocabularyHeadFunctionSpec, VocabularyHeadWeights, vocabulary_head_graph,
+    vocabulary_head_multifunction_package,
+};
 use neural_engine::weights::shared_lookup_tables::{LookupTableBits, SharedLookupTables};
 
 use super::checkpoint_reader::{SourceCheckpoint, SourceModelConfig, TernaryProjection};
@@ -278,6 +283,8 @@ pub(crate) fn compile_stateful_chunk(
     context_tiers: &[usize],
     function_widths: &[usize],
     use_matmul_hadamard: bool,
+    draft_tap_layer_mask: u32,
+    verify_block_size: Option<usize>,
     encoded_layers: &[EncodedLayer],
     chunk_stem: &str,
     staging_directory: &Path,
@@ -291,6 +298,8 @@ pub(crate) fn compile_stateful_chunk(
         context_tiers,
         function_widths,
         use_matmul_hadamard,
+        draft_tap_layer_mask,
+        verify_block_size,
     );
     let mut specs = Vec::with_capacity(function_entries.len());
     for (name, token_count, options) in &function_entries {
@@ -320,8 +329,11 @@ fn build_tiered_function_entries(
     context_tiers: &[usize],
     function_widths: &[usize],
     use_matmul_hadamard: bool,
+    draft_tap_layer_mask: u32,
+    verify_block_size: Option<usize>,
 ) -> Vec<(String, usize, StatefulChunkOptions)> {
-    let mut entries = Vec::with_capacity(context_tiers.len() * function_widths.len());
+    let per_tier = function_widths.len() + usize::from(verify_block_size.is_some());
+    let mut entries = Vec::with_capacity(context_tiers.len() * per_tier);
     for &tier_slots in context_tiers {
         let archive_bank_count = (tier_slots / bank_slots).saturating_sub(1);
         // Base tier keeps standard single-bank softmax for peak <= 8K speed;
@@ -333,6 +345,7 @@ fn build_tiered_function_entries(
             archive_bank_count,
             declared_archive_bank_count: archive_bank_count,
             online_merge_mode,
+            draft_tap_layer_mask,
             ..StatefulChunkOptions::default()
         };
         for &token_count in function_widths {
@@ -340,6 +353,17 @@ fn build_tiered_function_entries(
                 function_name_for_width_and_tier(token_count, tier_slots, bank_slots),
                 token_count,
                 options,
+            ));
+        }
+        if let Some(verify_width) = verify_block_size {
+            let verify_options = StatefulChunkOptions {
+                defer_deltanet_state_commit: true,
+                ..options
+            };
+            entries.push((
+                verify_function_name_for_width_and_tier(verify_width, tier_slots, bank_slots),
+                verify_width,
+                verify_options,
             ));
         }
     }
@@ -402,11 +426,13 @@ fn build_stacked_layers<'layers>(
 /// Encodes the vocabulary projection (`embed_tokens` when tied, `lm_head` when
 /// untied) into 16 slices with `<= 2048`-column contraction parts and compiles
 /// `output_head.mlmodelc`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn compile_output_head(
     model_config: &SourceModelConfig,
     lexicon: &TernaryProjection,
     final_norm_gain: &[f32],
     code_bits: LookupTableBits,
+    drafter_block_size: Option<usize>,
     staging_directory: &Path,
     compiled_output_path: &Path,
 ) -> Result<usize, String> {
@@ -426,18 +452,44 @@ pub(crate) fn compile_output_head(
         lexicon_slices.push(slice_parts);
     }
     let layer_shape = decoder_layer_shape(model_config, 1);
-    let graph = vocabulary_head_graph(
-        layer_shape,
-        &VocabularyHeadWeights {
-            final_norm_gain,
-            hidden_signs: &lexicon.signs,
-            lexicon_slices: &lexicon_slices,
-        },
-    )
-    .map_err(|error| format!("failed to build output head MIL graph: {error}"))?;
-    let (_, contents) = graph
-        .finish()
-        .map_err(|error| format!("failed to finish output head MIL graph: {error}"))?;
+    let weights = VocabularyHeadWeights {
+        final_norm_gain,
+        hidden_signs: &lexicon.signs,
+        lexicon_slices: &lexicon_slices,
+    };
+    let contents = if let Some(block_size) = drafter_block_size {
+        let verify_name = format!("verify_{block_size}");
+        let draft_name = format!("draft_{}", block_size - 1);
+        let specs = [
+            VocabularyHeadFunctionSpec {
+                name: "main",
+                token_count: 1,
+                apply_final_norm: true,
+            },
+            VocabularyHeadFunctionSpec {
+                name: &verify_name,
+                token_count: block_size,
+                apply_final_norm: true,
+            },
+            VocabularyHeadFunctionSpec {
+                name: &draft_name,
+                token_count: block_size - 1,
+                apply_final_norm: false,
+            },
+        ];
+        vocabulary_head_multifunction_package(layer_shape, &weights, &specs, "main", false)
+            .map_err(|error| {
+                format!("failed to build multifunction output_head MIL package: {error}")
+            })?
+            .1
+    } else {
+        let graph = vocabulary_head_graph(layer_shape, &weights)
+            .map_err(|error| format!("failed to build output head MIL graph: {error}"))?;
+        graph
+            .finish()
+            .map_err(|error| format!("failed to finish output head MIL graph: {error}"))?
+            .1
+    };
     let package_path = write_named_ml_package(staging_directory, "output_head", &contents)
         .map_err(|error| format!("failed to write staged output_head package: {error}"))?;
     compile_model_to(&package_path, compiled_output_path)

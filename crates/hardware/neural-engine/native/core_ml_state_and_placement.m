@@ -3,6 +3,9 @@
 
 #import "core_ml_graph_internal.h"
 
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 #import <stdlib.h>
 #import <string.h>
 
@@ -169,7 +172,119 @@ int32_t astronomical_core_ml_state_write_fp16(void *state_handle, const char *st
   }
 }
 
-// Reads `row_count` fp16 rows starting at `source_row_offset` from `src_array`
+// Applies the exact f32 algebraic WY DeltaNet state transition directly in place
+// on an fp16 `rec_state_<L>` MLState buffer (`[1, head_count * value_dim, 1, key_dim]`):
+//   S_a[h, dv, dk] = state_decays[h] * S_0[h, dv, dk]
+//                  + sum_{s < a} corrected_values[h, dv, s] * decayed_keys[h, s, dk]
+// Using ARM64 NEON fp16 <-> f32 conversion and FMA in place avoids copying the
+// recurrent state twice and eliminates scalar software half conversion (~25x faster).
+static void commit_deltanet_row_neon(uint16_t *state_row, int32_t key_dim, int32_t accepted_count,
+                                     float decay, const float *k_head, const float *v_row) {
+#if defined(__aarch64__)
+  int32_t dk = 0;
+  for (; dk + 8 <= key_dim; dk += 8) {
+    float16x8_t half_vec = vld1q_f16((const __fp16 *)(state_row + dk));
+    float32x4_t acc_lo = vmulq_n_f32(vcvt_f32_f16(vget_low_f16(half_vec)), decay);
+    float32x4_t acc_hi = vmulq_n_f32(vcvt_f32_f16(vget_high_f16(half_vec)), decay);
+    for (int32_t step = 0; step < accepted_count; step++) {
+      float v_scalar = v_row[step];
+      const float *k_step = k_head + (size_t)step * (size_t)key_dim + (size_t)dk;
+      acc_lo = vfmaq_n_f32(acc_lo, vld1q_f32(k_step), v_scalar);
+      acc_hi = vfmaq_n_f32(acc_hi, vld1q_f32(k_step + 4), v_scalar);
+    }
+    float16x8_t out_half = vcombine_f16(vcvt_f16_f32(acc_lo), vcvt_f16_f32(acc_hi));
+    vst1q_f16((__fp16 *)(state_row + dk), out_half);
+  }
+  for (; dk < key_dim; dk++) {
+    float acc = decay * (float)(*((const __fp16 *)(state_row + dk)));
+    for (int32_t step = 0; step < accepted_count; step++) {
+      acc += v_row[step] * k_head[(size_t)step * (size_t)key_dim + (size_t)dk];
+    }
+    *((__fp16 *)(state_row + dk)) = (__fp16)acc;
+  }
+#else
+  for (int32_t dk = 0; dk < key_dim; dk++) {
+    float acc = decay * (float)(*((const __fp16 *)(state_row + dk)));
+    for (int32_t step = 0; step < accepted_count; step++) {
+      acc += v_row[step] * k_head[(size_t)step * (size_t)key_dim + (size_t)dk];
+    }
+    *((__fp16 *)(state_row + dk)) = (__fp16)acc;
+  }
+#endif
+}
+
+int32_t astronomical_core_ml_state_commit_deltanet_recurrent_fp16(
+    void *state_handle, const char *state_name, int32_t head_count, int32_t value_dim,
+    int32_t key_dim, int32_t accepted_count, const float *state_decays, const float *decayed_keys,
+    const float *corrected_values) {
+  if (state_handle == NULL || state_name == NULL || state_decays == NULL || decayed_keys == NULL
+      || corrected_values == NULL || head_count <= 0 || value_dim <= 0 || key_dim <= 0
+      || accepted_count <= 0) {
+    return -1;
+  }
+  @autoreleasepool {
+    if (@available(macOS 15.0, *)) {
+      MLState *state = (__bridge MLState *)state_handle;
+      NSString *name = [NSString stringWithUTF8String:state_name];
+      if (name == nil) {
+        return -1;
+      }
+      int32_t expected_rows = head_count * value_dim;
+      __block int32_t status = 0;
+      [state
+          getMultiArrayForStateNamed:name
+                             handler:^(MLMultiArray *buffer) {
+                               if (buffer.shape.count != 4 || buffer.shape[0].intValue != 1
+                                   || buffer.shape[1].intValue != expected_rows
+                                   || buffer.shape[2].intValue != 1
+                                   || buffer.shape[3].intValue != key_dim
+                                   || buffer.dataType != MLMultiArrayDataTypeFloat16) {
+                                 status = -1;
+                                 return;
+                               }
+                               [buffer
+                                   getMutableBytesWithHandler:^(void *mutable_bytes, NSInteger size,
+                                                                NSArray<NSNumber *> *strides) {
+                                     (void)size;
+                                     if (mutable_bytes == NULL) {
+                                       status = -1;
+                                       return;
+                                     }
+                                     NSInteger row_stride = strides[1].integerValue;
+                                     NSInteger col_stride = strides[3].integerValue;
+                                     if (col_stride != 1) {
+                                       status = -1;
+                                       return;
+                                     }
+                                     uint16_t *base = (uint16_t *)mutable_bytes;
+                                     for (int32_t h = 0; h < head_count; h++) {
+                                       float decay = state_decays[h];
+                                       const float *k_head =
+                                           decayed_keys
+                                           + (size_t)h * (size_t)accepted_count * (size_t)key_dim;
+                                       const float *v_head =
+                                           corrected_values
+                                           + (size_t)h * (size_t)value_dim * (size_t)accepted_count;
+                                       for (int32_t dv = 0; dv < value_dim; dv++) {
+                                         uint16_t *state_row =
+                                             base
+                                             + (size_t)(h * value_dim + dv) * (size_t)row_stride;
+                                         const float *v_row =
+                                             v_head + (size_t)dv * (size_t)accepted_count;
+                                         commit_deltanet_row_neon(state_row, key_dim,
+                                                                  accepted_count, decay, k_head,
+                                                                  v_row);
+                                       }
+                                     }
+                                   }];
+                             }];
+      return status;
+    }
+    return -1;
+  }
+}
+
+// Copies `row_count` fp16 rows starting at `source_row_offset` from `src_array`
 // into caller-allocated `destination_fp16` (`row_count * width` elements).
 static int32_t read_fp16_state_rows_into(MLMultiArray *src_array, int32_t source_row_offset,
                                          int32_t row_count, int32_t expected_width,
