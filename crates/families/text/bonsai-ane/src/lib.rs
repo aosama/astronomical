@@ -16,7 +16,10 @@ pub mod vision;
 pub use chat::{BonsaiAneChatError, BonsaiAneGenerationProcessor, BonsaiAneRequestLimits};
 pub use chat_protocol::TagDelimitedReplyReader as BonsaiAneReplyReader;
 pub use engine::{BonsaiAneInferenceExecution, BonsaiAneTextEngine};
-pub use loader::{BonsaiAneLoadError, LoadedBonsaiAneModel, load_bonsai_ane_bundle};
+pub use loader::{
+    BonsaiAneLoadError, BonsaiAneLoadOptions, LoadedBonsaiAneModel, load_bonsai_ane_bundle,
+    load_bonsai_ane_bundle_with_options,
+};
 pub use prewarm::{BonsaiAnePrewarmSummary, prewarm_bonsai_ane_bundle};
 pub use prompt_cache_session::BonsaiAnePromptCacheConfig;
 pub use startup::{

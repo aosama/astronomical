@@ -2,6 +2,7 @@
 
 use thiserror::Error;
 
+use super::metal_ternary_lm_head::MetalTernaryLmHeadError;
 use super::packed_ternary_lexicon::PackedTernaryLexiconError;
 use super::token_sampling::TokenSamplingError;
 use super::vision_position_table::VisionPositionTableError;
@@ -18,6 +19,8 @@ pub enum DecoderRunError {
     Sampling(#[from] TokenSamplingError),
     #[error(transparent)]
     Lexicon(#[from] PackedTernaryLexiconError),
+    #[error(transparent)]
+    MetalLmHead(#[from] MetalTernaryLmHeadError),
     #[error(transparent)]
     VisionPosition(#[from] VisionPositionTableError),
     #[error("vision encoder failed: {0}")]

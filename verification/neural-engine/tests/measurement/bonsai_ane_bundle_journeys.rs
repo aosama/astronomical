@@ -36,12 +36,12 @@ const SAMPLING_SEED: u64 = 2900;
 const BYTES_PER_GIGABYTE: f64 = 1_073_741_824.0;
 const MINIMUM_LOGIT_COSINE: f64 = 0.999;
 
-struct AneTimedReply {
-    prompt_end_logits: Vec<f32>,
-    reply_tokens: Vec<u32>,
-    greedy_tokens: Vec<u32>,
-    prompt_seconds: f64,
-    decode_token_seconds: Vec<f64>,
+pub(super) struct AneTimedReply {
+    pub(super) prompt_end_logits: Vec<f32>,
+    pub(super) reply_tokens: Vec<u32>,
+    pub(super) greedy_tokens: Vec<u32>,
+    pub(super) prompt_seconds: f64,
+    pub(super) decode_token_seconds: Vec<f64>,
 }
 
 fn sampling_params() -> SamplingParameters {
@@ -52,7 +52,7 @@ fn sampling_params() -> SamplingParameters {
     }
 }
 
-fn warm_up_bundle(
+pub(super) fn warm_up_bundle(
     model: &mut LoadedBonsaiAneModel,
     prompt_tokens: &[u32],
 ) -> Result<(), Box<dyn Error>> {
@@ -103,7 +103,7 @@ fn step_timed_reply_token(
     }
 }
 
-fn run_timed_reply(
+pub(super) fn run_timed_reply(
     model: &mut LoadedBonsaiAneModel,
     tokenizer: &BonsaiTokenizer,
     prompt_tokens: &[u32],

@@ -13,6 +13,9 @@ fn main() {
     println!("cargo:rerun-if-changed=native/core_ml_graph_internal.h");
     println!("cargo:rerun-if-changed=native/core_ml_graph_bridge.m");
     println!("cargo:rerun-if-changed=native/core_ml_state_and_placement.m");
+    println!("cargo:rerun-if-changed=native/metal_ternary_lm_head.h");
+    println!("cargo:rerun-if-changed=native/metal_ternary_lm_head.m");
+    println!("cargo:rerun-if-changed=native/metal_ternary_lm_head.metal");
     println!("cargo:rerun-if-changed=native/system_wired_memory.c");
     println!("cargo:rerun-if-changed=native/core_ml_unavailable.c");
     // Core ML exists only on macOS. Elsewhere the crate links a bridge that
@@ -32,6 +35,7 @@ fn compile_core_ml_bridge() {
         .file("native/core_ml_common.m")
         .file("native/core_ml_graph_bridge.m")
         .file("native/core_ml_state_and_placement.m")
+        .file("native/metal_ternary_lm_head.m")
         .file("native/system_wired_memory.c")
         .flag("-fobjc-arc")
         .flag("-fmodules")
@@ -42,7 +46,7 @@ fn compile_core_ml_bridge() {
         .flag("-mmacosx-version-min=14.0")
         .warnings_into_errors(true)
         .compile("astronomical_core_ml_bridge");
-    for framework in ["CoreML", "Foundation", "CoreVideo", "IOSurface"] {
+    for framework in ["CoreML", "Foundation", "CoreVideo", "IOSurface", "Metal"] {
         println!("cargo:rustc-link-lib=framework={framework}");
     }
     link_clang_runtime();

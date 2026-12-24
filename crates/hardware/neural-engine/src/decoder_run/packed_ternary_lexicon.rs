@@ -114,6 +114,36 @@ impl PackedTernaryLexicon {
         self.input_channels
     }
 
+    #[must_use]
+    pub fn block_input_columns(&self) -> usize {
+        self.block_input_columns
+    }
+
+    #[must_use]
+    pub fn rotation_block_size(&self) -> usize {
+        self.rotation_block_size
+    }
+
+    #[must_use]
+    pub fn packed_codes(&self) -> &[u32] {
+        &self.packed_codes
+    }
+
+    #[must_use]
+    pub fn fp16_scales(&self) -> &[u16] {
+        &self.fp16_scales
+    }
+
+    #[must_use]
+    pub fn fp16_biases(&self) -> &[u16] {
+        &self.fp16_biases
+    }
+
+    #[must_use]
+    pub fn signs(&self) -> &[f32] {
+        &self.signs
+    }
+
     /// Writes this packed lexicon to `path` in a deterministic little-endian
     /// binary format.
     pub fn write_to_file(&self, path: &Path) -> Result<(), PackedTernaryLexiconError> {

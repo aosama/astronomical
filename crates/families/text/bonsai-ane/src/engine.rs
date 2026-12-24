@@ -33,7 +33,9 @@ use text_generation::{TextInferenceRequest, TextSamplingStrategy};
 use crate::bucket_preparation::{
     encode_request_images, prepare_state_and_buckets_for_request, run_error_to_fatal,
 };
-use crate::loader::{LoadedBonsaiAneModel, load_bonsai_ane_bundle_with_progress};
+use crate::loader::{
+    BonsaiAneLoadOptions, LoadedBonsaiAneModel, load_bonsai_ane_bundle_with_options,
+};
 use crate::prompt_cache_layout::{count_image_pad_tokens, next_prefill_stop_position};
 use crate::prompt_cache_session::{
     BonsaiAnePromptCacheConfig, BonsaiAnePromptCacheSession, BonsaiAneRequestCacheState,
@@ -65,6 +67,7 @@ struct ActiveAneRequest {
 pub struct BonsaiAneInferenceExecution {
     model_directory: PathBuf,
     eos_token_ids: Vec<u32>,
+    load_options: BonsaiAneLoadOptions,
     prompt_cache_config: Option<BonsaiAnePromptCacheConfig>,
     prompt_cache: Option<BonsaiAnePromptCacheSession>,
     loaded: Option<LoadedBonsaiAneModel>,
@@ -77,10 +80,28 @@ impl BonsaiAneInferenceExecution {
         Self {
             model_directory,
             eos_token_ids,
+            load_options: BonsaiAneLoadOptions::default(),
             prompt_cache_config: None,
             prompt_cache: None,
             loaded: None,
             active_request: None,
+        }
+    }
+
+    /// Enables or disables the optional hybrid Metal GPU 2-bit tied LM head
+    /// (`#3481`). Defaults to `false` (pure ANE).
+    #[must_use]
+    pub fn with_hybrid_metal_lm_head(mut self, enabled: bool) -> Self {
+        self.load_options.enable_hybrid_metal_lm_head = enabled;
+        self
+    }
+
+    /// Dynamically toggles between the attached hybrid Metal GPU LM head and
+    /// pure-ANE `output_head.mlmodelc` (e.g., to yield GPU to TTS/image work).
+    pub fn set_prefer_metal_lm_head(&mut self, enabled: bool) {
+        self.load_options.enable_hybrid_metal_lm_head = enabled;
+        if let Some(loaded) = self.loaded.as_mut() {
+            loaded.stack.set_prefer_metal_lm_head(enabled);
         }
     }
 
@@ -250,10 +271,14 @@ impl MlxInferenceExecution for BonsaiAneInferenceExecution {
         &mut self,
         progress: &LoadProgressReporter,
     ) -> Result<EngineLoadResult, InferenceEngineError> {
-        let model = load_bonsai_ane_bundle_with_progress(&self.model_directory, Some(progress))
-            .map_err(|failure| InferenceEngineError::Fatal {
-                reason: format!("failed to load pure Neural Engine bundle: {failure}"),
-            })?;
+        let model = load_bonsai_ane_bundle_with_options(
+            &self.model_directory,
+            Some(progress),
+            self.load_options,
+        )
+        .map_err(|failure| InferenceEngineError::Fatal {
+            reason: format!("failed to load pure Neural Engine bundle: {failure}"),
+        })?;
         if let Some(cache_config) = self.prompt_cache_config.as_ref() {
             self.prompt_cache = Some(BonsaiAnePromptCacheSession::open(
                 cache_config,
