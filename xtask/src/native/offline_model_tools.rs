@@ -54,14 +54,28 @@ pub(crate) fn run(
         subcommand_arguments,
         !cfg!(debug_assertions),
     );
-    match Command::new("cargo").args(&cargo_arguments).status() {
+    execute_forwarded_cargo_command(
+        subcommand_name,
+        OFFLINE_MODEL_TOOLS_PACKAGE,
+        &cargo_arguments,
+    )
+}
+
+/// Executes a forwarded `cargo run` invocation for a standalone tooling crate,
+/// preserving its child exit code.
+pub(crate) fn execute_forwarded_cargo_command(
+    subcommand_label: &str,
+    package_name: &str,
+    cargo_arguments: &[String],
+) -> ExitCode {
+    match Command::new("cargo").args(cargo_arguments).status() {
         Ok(command_status) => match command_status.code() {
             Some(exit_code) => u8::try_from(exit_code).map_or(ExitCode::FAILURE, ExitCode::from),
             None => ExitCode::FAILURE,
         },
         Err(spawn_error) => {
             eprintln!(
-                "[{subcommand_name}] failed to start cargo for {OFFLINE_MODEL_TOOLS_PACKAGE}: {spawn_error}"
+                "[{subcommand_label}] failed to start cargo for {package_name}: {spawn_error}"
             );
             ExitCode::FAILURE
         }

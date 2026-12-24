@@ -1788,6 +1788,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "model-sql"
+version = "0.2.177"
+dependencies = [
+ "artifact-validation",
+ "engine-core",
+ "memory-policy",
+ "mlx-bridge",
+ "model-primitives",
+ "qwen35",
+ "runtime-integration",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "text-generation",
+ "thiserror",
+]
+
+[[package]]
 name = "modernbert"
 version = "0.2.177"
 dependencies = [

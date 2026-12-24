@@ -3,6 +3,7 @@
 pub(crate) mod bootstrap_native_dependencies;
 pub(crate) mod host_platforms;
 pub(crate) mod install_verification_tools;
+pub(crate) mod model_sql;
 pub(crate) mod native_dependency_manifest;
 pub(crate) mod native_fingerprint;
 pub(crate) mod native_store_paths;
@@ -16,6 +17,8 @@ mod bootstrap_native_dependencies_tests;
 mod host_platforms_tests;
 #[cfg(test)]
 mod install_verification_tools_tests;
+#[cfg(test)]
+mod model_sql_tests;
 #[cfg(test)]
 mod native_dependency_manifest_tests;
 #[cfg(test)]
