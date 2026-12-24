@@ -26,6 +26,8 @@ pub enum ModelSqlError {
     UnsupportedArchitecture { detail: String },
     #[error("invalid query request: {detail}")]
     InvalidQuery { detail: String },
+    #[error("UniqueViolation: {detail}")]
+    UniqueViolation { detail: String },
     #[error("diagnostic execution failed: {detail}")]
     Execution { detail: String },
 }

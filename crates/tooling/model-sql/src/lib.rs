@@ -9,7 +9,9 @@
 pub mod backend;
 pub mod binary_units;
 pub mod cli;
+pub mod cli_dml;
 pub mod explain;
+pub mod patch;
 pub mod qwen4;
 pub mod schema;
 

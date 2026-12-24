@@ -166,11 +166,21 @@ fn append_node_telemetry(output: &mut String, node: &QueryPlanNode) {
 }
 
 fn append_final_predictions(output: &mut String, candidates: &[PredictedTokenCandidate]) {
-    let _ = writeln!(
-        output,
+    let heading = format!(
         "\nSELECT TOP {} NEXT_TOKEN FROM catalog.lm_head ORDER BY probability DESC:",
         candidates.len()
     );
+    append_predicted_candidates_section(output, &heading, candidates);
+}
+
+/// Formats a ranked list of next-token candidates under `heading`, shared
+/// between `EXPLAIN ANALYZE` and `SELECT` reports.
+pub fn append_predicted_candidates_section(
+    output: &mut String,
+    heading: &str,
+    candidates: &[PredictedTokenCandidate],
+) {
+    let _ = writeln!(output, "{heading}");
     for candidate in candidates {
         let _ = writeln!(
             output,

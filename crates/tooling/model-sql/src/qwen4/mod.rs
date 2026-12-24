@@ -16,5 +16,11 @@ mod explain_layer_steps;
 pub mod explain_metrics;
 #[cfg(all(test, feature = "direct-mlx"))]
 mod explain_metrics_tests;
+#[cfg(feature = "direct-mlx")]
+mod forward_helpers;
+#[cfg(feature = "direct-mlx")]
+mod patch_calibration;
+#[cfg(feature = "direct-mlx")]
+pub mod patch_executor;
 
 pub use database_backend::Qwen4DatabaseBackend;
