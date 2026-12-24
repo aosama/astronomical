@@ -319,16 +319,18 @@ fn should_match_exact_fwht_for_factored_4096_block_and_be_ane_supported() {
             CoreMlComputeUnits::CpuAndNeuralEngine,
         )
         .expect("Core ML loads factored 4096 rotation");
-        let report = program.placement_report().expect("placement");
-        let unsupported: Vec<_> = report
-            .operations
-            .iter()
-            .filter(|op| !op.is_neural_engine_supported)
-            .collect();
-        assert!(
-            unsupported.is_empty(),
-            "factored 4096 (blocks={block_count}, T={token_count}) has ANE-unsupported ops: {unsupported:?}"
-        );
+        if crate::core_ml::compute_device_report::report_compute_devices().has_neural_engine() {
+            let report = program.placement_report().expect("placement");
+            let unsupported: Vec<_> = report
+                .operations
+                .iter()
+                .filter(|op| !op.is_neural_engine_supported)
+                .collect();
+            assert!(
+                unsupported.is_empty(),
+                "factored 4096 (blocks={block_count}, T={token_count}) has ANE-unsupported ops: {unsupported:?}"
+            );
+        }
         program
             .write_input("activations", &f32_slice_to_f16_bits(&activations))
             .expect("write");
