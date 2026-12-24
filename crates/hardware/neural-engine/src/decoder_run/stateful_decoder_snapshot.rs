@@ -3,6 +3,7 @@
 //! long-context tiers without duplicating `MLState` internals into callers.
 
 use super::run_error::DecoderRunError;
+use super::stateful_chunk_wiring::invalidate_all_bucket_mask_syncs;
 use super::stateful_decoder_stack::StatefulDecoderStack;
 use crate::documents::decoder_layer::causal_attention::MASKED_SCORE;
 use crate::documents::decoder_layer::feature_names::layer_feature_name;
@@ -238,6 +239,7 @@ impl StatefulDecoderStack {
         self.context_mask_fp16[..active_slot].fill(0);
         self.archive_bank_mask_fp16.fill(masked_bits);
         self.archive_bank_mask_fp16[..filled_archives].fill(0);
+        invalidate_all_bucket_mask_syncs(&mut self.chunks);
         Ok(())
     }
 

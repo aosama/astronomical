@@ -100,3 +100,54 @@ fn should_refuse_invalid_utf8_model_path_in_graph_load_without_crashing() {
     assert!(loaded_graph.is_null());
     assert!(nul_terminated_text(&load_error_buffer).contains("UTF-8"));
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn should_patch_partial_input_rows_without_disturbing_neighboring_rows() {
+    use crate::documents::mil_graph::MilGraph;
+    use crate::documents::package_layout::write_named_ml_package;
+    use crate::weights::half_precision::{f16_bits_slice_to_f32, f32_slice_to_f16_bits};
+
+    let mut graph = MilGraph::new();
+    let input = graph.input(GraphFeature::new("mask", 6, 1).expect("feature"));
+    graph.output("out", &input).expect("output");
+    let (interface, package) = graph.finish().expect("finish");
+    let directory = tempfile::tempdir().expect("tempdir");
+    let package_path =
+        write_named_ml_package(directory.path(), "partial_rows", &package).expect("write package");
+    let mut program =
+        CoreMlGraphProgram::load(&package_path, interface, CoreMlComputeUnits::CpuOnly)
+            .expect("load program");
+
+    let initial = f32_slice_to_f16_bits(&[-1.0, -2.0, -3.0, -4.0, -5.0, -6.0]);
+    program.write_input("mask", &initial).expect("full write");
+
+    // Negative / boundary validations: out-of-bounds span, wrong count, empty write.
+    assert!(matches!(
+        program.write_input_rows("mask", 5, 2, &[0, 0]),
+        Err(CoreMlProgramError::SurfaceCopy)
+    ));
+    assert!(matches!(
+        program.write_input_rows("mask", 1, 2, &[0]),
+        Err(CoreMlProgramError::ElementCountMismatch {
+            expected: 2,
+            actual: 1
+        })
+    ));
+    program
+        .write_input_rows("mask", 6, 0, &[])
+        .expect("zero-row write at end is a no-op");
+
+    // Positive: patch rows 2..4 in place and verify rows 0..2 and 4..6 survive intact.
+    let patch = f32_slice_to_f16_bits(&[10.0, 20.0]);
+    program
+        .write_input_rows("mask", 2, 2, &patch)
+        .expect("patch rows 2..4");
+    program.predict().expect("predict");
+    let mut output_bits = vec![0_u16; 6];
+    program.read_output("out", &mut output_bits).expect("read");
+    assert_eq!(
+        f16_bits_slice_to_f32(&output_bits),
+        vec![-1.0, -2.0, 10.0, 20.0, -5.0, -6.0]
+    );
+}

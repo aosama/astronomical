@@ -539,3 +539,44 @@ int32_t astronomical_core_ml_graph_placement_report(void *program_handle, char *
     return -1;
   }
 }
+
+int32_t astronomical_core_ml_graph_write_input_rows(void *program_handle, int32_t input_index,
+                                                    int32_t row_offset, int32_t row_count,
+                                                    const uint16_t *fp16_values,
+                                                    uint64_t element_count) {
+  if (program_handle == NULL || row_offset < 0 || row_count < 0) {
+    return -1;
+  }
+  AstronomicalGraphProgram *program = (__bridge AstronomicalGraphProgram *)program_handle;
+  if (program.predictionInFlight || input_index < 0
+      || (NSUInteger)input_index >= program.inputs.count) {
+    return -1;
+  }
+  AstronomicalGraphFeature *input = program.inputs[(NSUInteger)input_index];
+  if ((int64_t)row_offset + (int64_t)row_count > (int64_t)input.channelCount) {
+    return -1;
+  }
+  uint64_t expected_elements = (uint64_t)row_count * (uint64_t)input.width;
+  if (element_count != expected_elements) {
+    return -1;
+  }
+  if (row_count == 0) {
+    return 0;
+  }
+  if (fp16_values == NULL) {
+    return -1;
+  }
+  if (CVPixelBufferLockBaseAddress(input.surface, 0) != kCVReturnSuccess) {
+    return -1;
+  }
+  uint8_t *surface_base = CVPixelBufferGetBaseAddress(input.surface);
+  size_t surface_row_bytes = CVPixelBufferGetBytesPerRow(input.surface);
+  size_t host_row_bytes = (size_t)input.width * sizeof(uint16_t);
+  for (int32_t row_index = 0; row_index < row_count; row_index++) {
+    uint8_t *surface_row = surface_base + (size_t)(row_offset + row_index) * surface_row_bytes;
+    const uint16_t *host_row = fp16_values + (size_t)row_index * (size_t)input.width;
+    memcpy(surface_row, host_row, host_row_bytes);
+  }
+  CVPixelBufferUnlockBaseAddress(input.surface, 0);
+  return 0;
+}

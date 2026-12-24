@@ -209,6 +209,19 @@ int32_t astronomical_core_ml_graph_write_input(void *program, int32_t input_inde
   return -1;
 }
 
+int32_t astronomical_core_ml_graph_write_input_rows(void *program, int32_t input_index,
+                                                    int32_t row_offset, int32_t row_count,
+                                                    const uint16_t *fp16_values,
+                                                    uint64_t element_count) {
+  (void)program;
+  (void)input_index;
+  (void)row_offset;
+  (void)row_count;
+  (void)fp16_values;
+  (void)element_count;
+  return -1;
+}
+
 int32_t astronomical_core_ml_graph_read_output(const void *program, int32_t output_index,
                                                uint16_t *fp16_values, uint64_t element_count) {
   (void)program;

@@ -13,6 +13,7 @@ use super::context_tier_plan::ContextTierLayout;
 use super::locked_surface_sampling::SamplingParameters;
 use super::metal_ternary_lm_head::MetalTernaryLmHead;
 use super::packed_ternary_lexicon::PackedTernaryLexicon;
+use super::rotary_position_cache::RotaryPositionCache;
 use super::run_error::DecoderRunError;
 pub use super::stateful_chunk_wiring::{
     LazyChunkBucketSpec, StatefulChunk, StatefulChunkBucket, VisualTokenSplice,
@@ -21,22 +22,22 @@ pub use super::stateful_chunk_wiring::{
 use super::stateful_chunk_wiring::{
     alias_chunk_surfaces, alias_chunk_surfaces_for_bucket,
     collect_active_and_populated_state_names, collect_lazy_bucket_specs,
-    copy_live_state_to_promoted_tier, is_bucket_loaded_across_chunks,
-    load_bucket_specs_in_parallel, overwrite_visual_columns, validate_chunk_tiers_and_widths,
+    copy_live_state_to_promoted_tier, invalidate_all_bucket_mask_syncs,
+    is_bucket_loaded_across_chunks, load_bucket_specs_in_parallel, overwrite_visual_columns,
+    sync_bucket_attention_masks, validate_chunk_tiers_and_widths,
 };
 use super::stateful_decoder_head::DecoderOutputHeadRunner;
 use super::token_sampling::SeededDraws;
 use crate::core_ml::CoreMlGraphProgram;
 use crate::documents::decoder_layer::attention_layer::{ROTARY_COSINES_NAME, ROTARY_SINES_NAME};
-use crate::documents::decoder_layer::causal_attention::{CONTEXT_MASK_NAME, MASKED_SCORE};
+use crate::documents::decoder_layer::causal_attention::MASKED_SCORE;
 use crate::documents::decoder_layer::deltanet_layer::{HIDDEN_STATES_NAME, LAYER_OUTPUTS_NAME};
 use crate::documents::decoder_layer::feature_names::layer_feature_name;
-use crate::documents::decoder_layer::rotary_position::rotary_tables;
 use crate::documents::decoder_layer::stateful_decoder::{
-    ARCHIVE_BANK_MASK_NAME, KEY_VALUE_STATE_PREFIX, SLOT_START_NAME, archive_kv_bank_location,
+    KEY_VALUE_STATE_PREFIX, SLOT_START_NAME, archive_kv_bank_location,
 };
 use crate::documents::vocabulary_head::FINAL_HIDDEN_STATES_NAME;
-use crate::weights::half_precision::{f32_slice_to_f16_bits, f32_to_f16_bits};
+use crate::weights::half_precision::f32_to_f16_bits;
 
 /// Shape, rotary, and context-tier parameters shared across every chunk in a
 /// stateful decoder stack.
@@ -84,6 +85,7 @@ pub struct StatefulDecoderStack {
     aliased_output_head_tier_slots: usize,
     pub(super) context_mask_fp16: Vec<u16>,
     pub(super) archive_bank_mask_fp16: Vec<u16>,
+    rotary_cache: RotaryPositionCache,
     prompt_scratch_fp16: Vec<u16>,
     single_hidden_scratch_fp16: Vec<u16>,
 }
@@ -104,6 +106,8 @@ impl StatefulDecoderStack {
         let max_width = widths_descending[0];
         let hidden_channels = config.hidden_channels;
         let masked_bits = f32_to_f16_bits(MASKED_SCORE);
+        let rotary_cache =
+            RotaryPositionCache::new(config.rotary_pair_count, config.rotary_base, max_width);
         let head_runner = DecoderOutputHeadRunner::new(output_head, config.lexicon_slice_count);
         Ok(Self {
             chunks,
@@ -117,6 +121,7 @@ impl StatefulDecoderStack {
             aliased_output_head_tier_slots: base_tier,
             context_mask_fp16: vec![masked_bits; tier_layout.bank_slots()],
             archive_bank_mask_fp16: vec![masked_bits; tier_layout.max_archive_banks()],
+            rotary_cache,
             prompt_scratch_fp16: vec![0_u16; hidden_channels * max_width],
             single_hidden_scratch_fp16: vec![0_u16; hidden_channels],
             tier_layout,
@@ -223,6 +228,7 @@ impl StatefulDecoderStack {
         let masked_bits = f32_to_f16_bits(MASKED_SCORE);
         self.context_mask_fp16.fill(masked_bits);
         self.archive_bank_mask_fp16.fill(masked_bits);
+        invalidate_all_bucket_mask_syncs(&mut self.chunks);
         Ok(())
     }
 
@@ -472,7 +478,10 @@ impl StatefulDecoderStack {
             });
         }
         for (chunk, program) in self.chunks.iter_mut().zip(loaded_programs) {
-            chunk.buckets[bucket_index].program = Some(program);
+            let bucket = &mut chunk.buckets[bucket_index];
+            bucket.program = Some(program);
+            bucket.synced_context_mask_active_slots = None;
+            bucket.synced_archive_bank_count = None;
         }
         alias_chunk_surfaces_for_bucket(&mut self.chunks, bucket_index)
     }
@@ -566,31 +575,26 @@ impl StatefulDecoderStack {
                 HIDDEN_STATES_NAME,
                 &self.prompt_scratch_fp16[..element_count],
             )?;
-        let tables = rotary_tables(
-            self.position,
-            step_width,
-            self.config.rotary_pair_count,
-            self.config.rotary_base,
-        );
-        let cosines_fp16 = f32_slice_to_f16_bits(&tables.cosines);
-        let sines_fp16 = f32_slice_to_f16_bits(&tables.sines);
+        let (cosines_fp16, sines_fp16) = self.rotary_cache.tables_fp16(self.position, step_width);
         let slot_start = [self.active_slot as i32];
         let tier_archive_count = self.tier_layout.archive_banks_for_tier(active_tier);
         let active_archive_mask = &self.archive_bank_mask_fp16[..tier_archive_count];
         for chunk in &mut self.chunks {
             let has_attention = chunk.has_attention;
-            let program = chunk.buckets[bucket_index].program_mut()?;
+            let bucket = &mut chunk.buckets[bucket_index];
             if has_attention {
                 write_attention_step_inputs(
-                    program,
-                    &cosines_fp16,
-                    &sines_fp16,
+                    bucket,
+                    cosines_fp16,
+                    sines_fp16,
+                    self.active_slot,
                     &self.context_mask_fp16,
+                    self.filled_archive_banks,
                     active_archive_mask,
                     &slot_start,
                 )?;
             }
-            program.predict_with_state(&mut chunk.state)?;
+            bucket.program_mut()?.predict_with_state(&mut chunk.state)?;
         }
         for slot in &mut self.context_mask_fp16[self.active_slot..self.active_slot + step_width] {
             *slot = 0;
@@ -642,26 +646,33 @@ impl StatefulDecoderStack {
         self.filled_archive_banks += 1;
         self.active_slot = 0;
         self.context_mask_fp16.fill(f32_to_f16_bits(MASKED_SCORE));
+        invalidate_all_bucket_mask_syncs(&mut self.chunks);
         Ok(())
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn write_attention_step_inputs(
-    program: &mut CoreMlGraphProgram,
+    bucket: &mut StatefulChunkBucket,
     cosines_fp16: &[u16],
     sines_fp16: &[u16],
+    active_slot: usize,
     context_mask_fp16: &[u16],
+    filled_archive_banks: usize,
     active_archive_mask: &[u16],
     slot_start: &[i32; 1],
 ) -> Result<(), DecoderRunError> {
+    let program = bucket.program_mut()?;
     program.write_input(ROTARY_COSINES_NAME, cosines_fp16)?;
     program.write_input(ROTARY_SINES_NAME, sines_fp16)?;
-    program.write_input(CONTEXT_MASK_NAME, context_mask_fp16)?;
-    if !active_archive_mask.is_empty() {
-        program.write_input(ARCHIVE_BANK_MASK_NAME, active_archive_mask)?;
-    }
     program.write_int32_input(SLOT_START_NAME, slot_start)?;
-    Ok(())
+    sync_bucket_attention_masks(
+        bucket,
+        active_slot,
+        context_mask_fp16,
+        filled_archive_banks,
+        active_archive_mask,
+    )
 }
 
 #[cfg(test)]

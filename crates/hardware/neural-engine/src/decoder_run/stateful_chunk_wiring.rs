@@ -7,9 +7,11 @@ use std::path::PathBuf;
 use super::context_tier_plan::ContextTierLayout;
 use super::run_error::DecoderRunError;
 use crate::core_ml::{CoreMlComputeUnits, CoreMlGraphProgram, CoreMlState};
+use crate::documents::decoder_layer::causal_attention::CONTEXT_MASK_NAME;
 use crate::documents::decoder_layer::deltanet_layer::{HIDDEN_STATES_NAME, LAYER_OUTPUTS_NAME};
 use crate::documents::decoder_layer::stateful_decoder::{
-    ARCHIVE_KEY_VALUE_STATE_PREFIX, KEY_VALUE_STATE_PREFIX, archive_kv_bank_location,
+    ARCHIVE_BANK_MASK_NAME, ARCHIVE_KEY_VALUE_STATE_PREFIX, KEY_VALUE_STATE_PREFIX,
+    archive_kv_bank_location,
 };
 use crate::documents::vocabulary_head::FINAL_HIDDEN_STATES_NAME;
 use crate::graph_interface::GraphInterface;
@@ -31,6 +33,12 @@ pub struct StatefulChunkBucket {
     pub token_count: usize,
     pub(super) program: Option<CoreMlGraphProgram>,
     pub(super) lazy_spec: Option<LazyChunkBucketSpec>,
+    /// Leading active slots `[0..n)` already mirrored into this bucket's
+    /// `context_mask` IOSurface, allowing `W = 1` decode to patch 1 row (2 B)
+    /// instead of copying all `bank_slots` rows every step (`#3000`).
+    pub(super) synced_context_mask_active_slots: Option<usize>,
+    /// Populated archive bank count already mirrored into `archive_bank_mask`.
+    pub(super) synced_archive_bank_count: Option<usize>,
 }
 
 impl StatefulChunkBucket {
@@ -45,6 +53,8 @@ impl StatefulChunkBucket {
             token_count,
             program: Some(program),
             lazy_spec: None,
+            synced_context_mask_active_slots: None,
+            synced_archive_bank_count: None,
         }
     }
 
@@ -55,6 +65,8 @@ impl StatefulChunkBucket {
             token_count,
             program: None,
             lazy_spec: Some(spec),
+            synced_context_mask_active_slots: None,
+            synced_archive_bank_count: None,
         }
     }
 
@@ -164,6 +176,57 @@ pub struct VisualTokenSplice<'a> {
     pub image_pad_token_id: u32,
     pub visual_embeddings_fp16: &'a [u16],
     pub consumed_visual_tokens: usize,
+}
+
+/// Clears tracked mask sync state across every chunk bucket after any reset,
+/// bank rollover, or state restore so the next step writes full masks.
+pub(super) fn invalidate_all_bucket_mask_syncs(chunks: &mut [StatefulChunk]) {
+    for chunk in chunks {
+        for bucket in &mut chunk.buckets {
+            bucket.synced_context_mask_active_slots = None;
+            bucket.synced_archive_bank_count = None;
+        }
+    }
+}
+
+/// Syncs `context_mask` (incrementally patching only newly filled rows when
+/// possible) and `archive_bank_mask` (only when `filled_archive_banks` changes)
+/// into `bucket`'s input IOSurfaces (`#3000`).
+pub(super) fn sync_bucket_attention_masks(
+    bucket: &mut StatefulChunkBucket,
+    active_slot: usize,
+    context_mask_fp16: &[u16],
+    filled_archive_banks: usize,
+    active_archive_mask: &[u16],
+) -> Result<(), DecoderRunError> {
+    match bucket.synced_context_mask_active_slots {
+        Some(synced_slots) if synced_slots == active_slot => {}
+        Some(synced_slots) if synced_slots < active_slot => {
+            let patch_count = active_slot - synced_slots;
+            bucket.program_mut()?.write_input_rows(
+                CONTEXT_MASK_NAME,
+                synced_slots,
+                patch_count,
+                &context_mask_fp16[synced_slots..active_slot],
+            )?;
+            bucket.synced_context_mask_active_slots = Some(active_slot);
+        }
+        _ => {
+            bucket
+                .program_mut()?
+                .write_input(CONTEXT_MASK_NAME, context_mask_fp16)?;
+            bucket.synced_context_mask_active_slots = Some(active_slot);
+        }
+    }
+    if !active_archive_mask.is_empty()
+        && bucket.synced_archive_bank_count != Some(filled_archive_banks)
+    {
+        bucket
+            .program_mut()?
+            .write_input(ARCHIVE_BANK_MASK_NAME, active_archive_mask)?;
+        bucket.synced_archive_bank_count = Some(filled_archive_banks);
+    }
+    Ok(())
 }
 
 /// Loads one deferred chunk bucket program from its descriptor.

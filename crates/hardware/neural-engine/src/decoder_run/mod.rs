@@ -11,6 +11,7 @@ pub mod layer_run_state;
 pub mod locked_surface_sampling;
 pub mod metal_ternary_lm_head;
 pub mod packed_ternary_lexicon;
+mod rotary_position_cache;
 pub mod run_error;
 pub mod stacked_layer_run;
 pub mod stateful_chunk_wiring;

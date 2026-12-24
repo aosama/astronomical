@@ -85,6 +85,15 @@ unsafe extern "C" {
         element_count: u64,
     ) -> i32;
 
+    pub fn astronomical_core_ml_graph_write_input_rows(
+        program: *mut NativeCoreMlGraphProgram,
+        input_index: i32,
+        row_offset: i32,
+        row_count: i32,
+        fp16_values: *const u16,
+        element_count: u64,
+    ) -> i32;
+
     pub fn astronomical_core_ml_graph_write_int32_input(
         program: *mut NativeCoreMlGraphProgram,
         int32_input_index: i32,
