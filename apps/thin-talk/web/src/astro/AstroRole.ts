@@ -11,9 +11,16 @@ import { YOUTUBE_TRANSCRIPT_TOOL_NAME } from "../browser/YouTubeTranscriptTool";
 /** What Astro can do without the work folder tools. Without a true
  * account a model judges its abilities by guessing from its tools, and
  * says yes to things it cannot do. */
-const ABILITIES_WITHOUT_A_WORK_FOLDER = [
+const ABILITIES_WITHOUT_TOOLS = [
   "You can talk things through, explain, and write, including code for the person to copy and run themselves.",
   "You cannot run code, use a terminal, open web pages, or read or change files by yourself. When asked for something you cannot do, say so plainly and offer what you can do instead.",
+].join("\n");
+
+/** Same boundary when browser tools are offered without a work folder: never
+ * tell the model it cannot open web pages when browser_open is attached. */
+const ABILITIES_WITHOUT_A_WORK_FOLDER_WITH_BROWSER = [
+  "You can talk things through, explain, and write, including code for the person to copy and run themselves.",
+  "You cannot run code, use a terminal, or read or change local files by yourself. When asked for something you cannot do, say so plainly and offer what you can do instead.",
 ].join("\n");
 
 /** What is true instead when the turn has the work folder tools. */
@@ -21,7 +28,7 @@ const ABILITIES_WITH_A_WORK_FOLDER = [
   "This conversation has a work folder on this Mac. You are strictly sandboxed to it by design: you can read, write and edit files, list, and search only inside the work folder (use relative paths). Never attempt to browse, search, read, or modify files outside it (including /, ~, Desktop, Documents, Downloads, or system folders).",
   "To read a file outside the work folder, call choose_file so the person can hand it over (read-only); to edit files in another folder, ask the person to switch the work folder with the folder button beside the message box.",
   "Protected locations (keys, passwords, ~/.ssh, Keychains, browser/mail data, Astronomical settings) and self-running files (.git, .envrc, shell profiles) are blocked by design.",
-  "bash runs in a macOS sandbox inside the work folder: it writes only to the work folder and temp folders, cannot read personal or protected folders, cannot drive other apps or start background jobs, and has no internet unless enabled in the folder menu. Use fetch or browser_* for public web pages.",
+  "bash runs in a macOS sandbox inside the work folder: it writes only to the work folder and temp folders, cannot read personal or protected folders, cannot drive other apps or start background jobs, and has no internet unless enabled in the folder menu. Use browser_* (or fetch) for live public web pages.",
   "read opens Word and PDF documents as text, so use it for them. When a tool reports a sandbox block, accept it, do not try workarounds, and explain the boundary plainly.",
   "Do the work with your tools instead of describing it, check your work by running it when you can, and say plainly what you did.",
 ].join("\n");
@@ -36,7 +43,7 @@ const DOCUMENT_INSPECTION_GUIDANCE =
 
 /** Guidance appended whenever the conversation offers the embedded browser tools. */
 const SIDE_BROWSER_GUIDANCE =
-  `You can open and navigate public http:// and https:// web pages visually in the side browser pane using ${BROWSER_OPEN_TOOL_NAME} and the other browser_* tools (the person can stop you from the browser bar at any time).`;
+  `You have live internet access through the side browser pane using ${BROWSER_OPEN_TOOL_NAME} and the other browser_* tools (the person can stop you from the browser bar at any time). Whenever asked for today's news, live facts, or current information from the internet — even without a specific URL — call ${BROWSER_OPEN_TOOL_NAME} on a relevant public news or search page (such as https://apnews.com, https://www.bbc.com/news, or https://duckduckgo.com/?q=...), and use browser_click, browser_scroll, or browser_read as needed instead of saying you cannot access the internet.`;
 
 /** Guidance appended whenever the conversation offers the file-reading tool. */
 const COMPLETE_FILE_READING_GUIDANCE =
@@ -51,9 +58,15 @@ const YOUTUBE_TRANSCRIPT_GUIDANCE =
 export function astroInstructions(offeredToolNames: readonly string[]): string {
   const opening = introduction("Astro", "assistant");
   if (offeredToolNames.length === 0) {
-    return `${opening}\n${ABILITIES_WITHOUT_A_WORK_FOLDER}`;
+    return `${opening}\n${ABILITIES_WITHOUT_TOOLS}`;
   }
-  const abilities = offeredToolNames.includes(COMMAND_TOOL_NAME) ? ABILITIES_WITH_A_WORK_FOLDER : ABILITIES_WITHOUT_A_WORK_FOLDER;
+  const hasWorkFolder = offeredToolNames.includes(COMMAND_TOOL_NAME);
+  const hasBrowser = offeredToolNames.includes(BROWSER_OPEN_TOOL_NAME);
+  const abilities = hasWorkFolder
+    ? ABILITIES_WITH_A_WORK_FOLDER
+    : hasBrowser
+      ? ABILITIES_WITHOUT_A_WORK_FOLDER_WITH_BROWSER
+      : ABILITIES_WITHOUT_TOOLS;
   const sections = [opening, abilities];
   if (offeredToolNames.includes(READ_FILE_TOOL_NAME)) {
     sections.push(COMPLETE_FILE_READING_GUIDANCE);
@@ -64,7 +77,7 @@ export function astroInstructions(offeredToolNames: readonly string[]): string {
   if (offeredToolNames.includes(INSPECT_CANVAS_TOOL_NAME) || offeredToolNames.includes(INSPECT_PRINT_PREVIEW_TOOL_NAME)) {
     sections.push(DOCUMENT_INSPECTION_GUIDANCE);
   }
-  if (offeredToolNames.includes(BROWSER_OPEN_TOOL_NAME)) {
+  if (hasBrowser) {
     sections.push(SIDE_BROWSER_GUIDANCE);
   }
   if (offeredToolNames.includes(YOUTUBE_TRANSCRIPT_TOOL_NAME)) {

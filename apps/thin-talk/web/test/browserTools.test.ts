@@ -53,8 +53,19 @@ test("should_surface_unsuccessful_and_rejected_browser_tool_outcomes", async () 
 });
 
 test("should_include_side_browser_guidance_only_when_offered", () => {
-  assert.doesNotMatch(astroInstructions(["get_current_time"]), new RegExp(BROWSER_OPEN_TOOL_NAME));
-  assert.match(astroInstructions([BROWSER_OPEN_TOOL_NAME]), new RegExp(BROWSER_OPEN_TOOL_NAME));
+  const withoutBrowser = astroInstructions(["get_current_time"]);
+  assert.doesNotMatch(withoutBrowser, new RegExp(BROWSER_OPEN_TOOL_NAME));
+  assert.match(withoutBrowser, /open web pages/);
+
+  const withBrowserNoWorkFolder = astroInstructions([BROWSER_OPEN_TOOL_NAME]);
+  assert.match(withBrowserNoWorkFolder, new RegExp(BROWSER_OPEN_TOOL_NAME));
+  assert.match(withBrowserNoWorkFolder, /live internet access/i);
+  assert.doesNotMatch(withBrowserNoWorkFolder, /cannot[^.\n]*open web pages/i);
+  assert.match(withBrowserNoWorkFolder, /You cannot run code/);
+
+  const withNoTools = astroInstructions([]);
+  assert.match(withNoTools, /open web pages/);
+  assert.doesNotMatch(withNoTools, /live internet access/i);
 });
 
 test("should_report_side_browser_unavailable_in_preview_shim_and_route_close_command", () => {
