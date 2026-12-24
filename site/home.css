@@ -358,6 +358,35 @@ h3 {
   font-size: 0.88rem;
 }
 
+/* ---- Promotional film ---- */
+
+.promo-film {
+  padding-block: 24px 8px;
+  scroll-margin-top: 92px;
+}
+
+.promo-film__stage {
+  margin: 0;
+}
+
+.promo-film__player {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 9;
+  border: 1px solid var(--line-strong);
+  border-radius: 20px;
+  background: #121218;
+  box-shadow: var(--shadow-window);
+}
+
+.promo-film__stage figcaption {
+  margin: 14px 0 0;
+  color: var(--ink-soft);
+  font-size: 0.95rem;
+  line-height: 1.5;
+}
+
 /* ---- Six Daylight Pillars ---- */
 
 .pillars {
