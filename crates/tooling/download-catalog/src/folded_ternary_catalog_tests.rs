@@ -50,8 +50,8 @@ fn should_offer_bonsai_2_5_as_the_only_27b_bonsai() {
 }
 
 /// Bonsai 2.5 is the 27B, the smaller MLX packs are Bonsai 2, and the
-/// experimental pre-compiled pure-ANE 2B joins them as the complete Bonsai
-/// lineup the catalog offers.
+/// experimental pre-compiled pure-ANE 2B, 4B, and 9B bundles join them as the
+/// complete Bonsai lineup the catalog offers.
 #[test]
 fn should_offer_only_the_shipped_bonsai_packs() {
     let download_catalog =
@@ -68,7 +68,9 @@ fn should_offer_only_the_shipped_bonsai_packs() {
         [
             "ahmedihamdy/Ternary-Bonsai-2-2B-ANE",
             "ahmedihamdy/Ternary-Bonsai-2-2B-MLX-2bit-vision-DFLASH2",
+            "ahmedihamdy/Ternary-Bonsai-2-4B-ANE",
             "ahmedihamdy/Ternary-Bonsai-2-4B-MLX-2bit-vision-DFLASH2",
+            "ahmedihamdy/Ternary-Bonsai-2-9B-ANE",
             "ahmedihamdy/Ternary-Bonsai-2-9B-MLX-2bit-vision-DFLASH2",
             "ahmedihamdy/Ternary-Bonsai-2.5-27B-MLX-2bit-vision-DFLASH2",
             "prism-ml/Ternary-Bonsai-2-2B-mlx-2bit",
@@ -78,36 +80,69 @@ fn should_offer_only_the_shipped_bonsai_packs() {
     );
 }
 
-/// The pre-compiled pure-ANE Ternary Bonsai 2 2B bundle ships as an
-/// experimental chat model with a 131,072-token (128K) context window and
-/// selects its `.mlmodelc` directories, packed lexicon, and manifest.
+/// The pre-compiled pure-ANE Ternary Bonsai 2 2B, 4B, and 9B bundles ship as
+/// experimental chat models with a 131,072-token (128K) context window and
+/// select their `.mlmodelc` directories, packed lexicons, and manifest.
 #[test]
-fn should_offer_the_experimental_pure_ane_bonsai_2b_bundle() {
+fn should_offer_the_experimental_pure_ane_bonsai_bundles() {
     let download_catalog =
         DownloadCatalog::load_bundled().expect("the shipped bundled catalog should parse");
-    let ane_entry = shipped_entry(&download_catalog, "ahmedihamdy/Ternary-Bonsai-2-2B-ANE");
-    assert_eq!(ane_entry.family().as_str(), "bonsai_ane");
-    assert_eq!(ane_entry.revision().len(), 40);
-    assert!(ane_entry.experimental());
-    assert!(!ane_entry.get_started());
-    assert!(!ane_entry.suggested_on_models_page());
-    assert!(ane_entry.capabilities().supports_reasoning);
-    assert!(ane_entry.capabilities().supports_vision);
-    assert!(ane_entry.capabilities().supports_tool_calls);
-    assert_eq!(ane_entry.capabilities().context_window, Some(131_072));
-    let selection = ane_entry.download_path_selection();
-    for required in [
-        "astronomical-ane-model.json",
-        "embed_tokens.bin",
-        "chunk_00.mlmodelc/model.mil",
-        "chunk_01.mlmodelc/model.mil",
-        "output_head.mlmodelc/model.mil",
-        "vision_pos_embed.bin",
-        "vision_tower.mlmodelc/model.mil",
-        "tokenizer.json",
-    ] {
-        assert!(selection.includes(required), "{required}");
+    let cases: [(&str, &[&str]); 3] = [
+        (
+            "ahmedihamdy/Ternary-Bonsai-2-2B-ANE",
+            &["chunk_00.mlmodelc/model.mil", "chunk_01.mlmodelc/model.mil"],
+        ),
+        (
+            "ahmedihamdy/Ternary-Bonsai-2-4B-ANE",
+            &[
+                "chunk_00.mlmodelc/model.mil",
+                "chunk_01.mlmodelc/model.mil",
+                "chunk_02.mlmodelc/model.mil",
+                "chunk_03.mlmodelc/model.mil",
+            ],
+        ),
+        (
+            "ahmedihamdy/Ternary-Bonsai-2-9B-ANE",
+            &[
+                "chunk_00.mlmodelc/model.mil",
+                "chunk_01.mlmodelc/model.mil",
+                "chunk_02.mlmodelc/model.mil",
+                "chunk_03.mlmodelc/model.mil",
+                "lm_head.bin",
+            ],
+        ),
+    ];
+    let mut ane_memory_bytes = Vec::new();
+    for (repo_id, model_specific_paths) in cases {
+        let ane_entry = shipped_entry(&download_catalog, repo_id);
+        assert_eq!(ane_entry.family().as_str(), "bonsai_ane");
+        assert_eq!(ane_entry.revision().len(), 40);
+        assert!(ane_entry.experimental());
+        assert!(!ane_entry.get_started());
+        assert!(!ane_entry.suggested_on_models_page());
+        assert!(ane_entry.capabilities().supports_reasoning);
+        assert!(ane_entry.capabilities().supports_vision);
+        assert!(ane_entry.capabilities().supports_tool_calls);
+        assert_eq!(ane_entry.capabilities().context_window, Some(131_072));
+        assert_eq!(ane_entry.upstream_license(), Some("Apache-2.0"));
+        assert!(ane_entry.approximate_memory_bytes() > ane_entry.approximate_size_bytes());
+        let selection = ane_entry.download_path_selection();
+        for required in [
+            "astronomical-ane-model.json",
+            "embed_tokens.bin",
+            "output_head.mlmodelc/model.mil",
+            "vision_pos_embed.bin",
+            "vision_tower.mlmodelc/model.mil",
+            "tokenizer.json",
+        ]
+        .iter()
+        .chain(model_specific_paths.iter())
+        {
+            assert!(selection.includes(required), "{repo_id} missing {required}");
+        }
+        ane_memory_bytes.push(ane_entry.approximate_memory_bytes());
     }
+    assert!(ane_memory_bytes[0] < ane_memory_bytes[1] && ane_memory_bytes[1] < ane_memory_bytes[2]);
 }
 
 /// The Get started chat pick is Ternary Bonsai 2 2B. The Library and the
