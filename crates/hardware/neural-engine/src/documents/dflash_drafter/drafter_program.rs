@@ -13,7 +13,7 @@
 //!   k_proj/k_norm/RoPE + v_proj -> slice_update` with zero attention compute.
 
 use super::drafter_attention::DrafterRoundAttentionInputs;
-use super::drafter_layer::write_dflash_drafter_layer;
+use super::drafter_layer::{scaled_rms_norm_epsilon, write_dflash_drafter_layer};
 use super::drafter_shape::{DFlashDrafterError, DFlashDrafterShape, DrafterWeightEncoding};
 use super::drafter_weights::{DFlashDrafterPackageWeights, drafter_linear_conv1x1};
 use crate::documents::decoder_layer::root_mean_square_norm::weighted_root_mean_square_norm;
@@ -236,6 +236,7 @@ fn write_draft_round_graph(
             layer_kind,
             shape,
             encoding,
+            layer_index == 0,
         )?;
         block_rows = next_block;
         state_anchors.push(anchor);
@@ -312,12 +313,17 @@ fn emit_draft_round_outputs(
 ) -> Result<(), DFlashDrafterError> {
     let proposal_slice =
         graph.slice_axis(block_rows, TOKEN_AXIS, 1, shape.proposal_slot_count())?;
+    let final_epsilon = if shape.layer_count() > 0 {
+        scaled_rms_norm_epsilon(shape.rms_norm_epsilon)
+    } else {
+        shape.rms_norm_epsilon
+    };
     let proposal_hidden = weighted_root_mean_square_norm(
         graph,
         &proposal_slice,
         CHANNEL_AXIS,
         &weights.final_norm_gain,
-        shape.rms_norm_epsilon,
+        final_epsilon,
     )?;
     graph.output(DRAFTER_PROPOSAL_HIDDEN_OUTPUT_NAME, &proposal_hidden)?;
     if let Some(selector_proj) = weights.selector_hidden_projection.as_ref() {

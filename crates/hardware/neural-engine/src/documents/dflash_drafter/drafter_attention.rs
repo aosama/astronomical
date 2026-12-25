@@ -10,6 +10,7 @@
 //!   zero-copy split-matmul GQA pattern from `causal_attention.rs` (avoiding
 //!   any full-buffer KV concatenation copy).
 
+use super::drafter_layer::DRAFTER_RESIDUAL_STREAM_SCALE;
 use super::drafter_shape::{
     DFlashDrafterError, DFlashDrafterShape, DrafterLayerAttentionKind, DrafterWeightEncoding,
 };
@@ -171,8 +172,9 @@ pub(super) fn drafter_layer_attention(
         (&block_queries, &block_keys, &block_values),
         shape,
     )?;
+    let scaled_heads = graph.scale(&attended_heads, DRAFTER_RESIDUAL_STREAM_SCALE)?;
     let projected_output =
-        drafter_linear_conv1x1(graph, &attended_heads, &layer.output_projection, encoding)?;
+        drafter_linear_conv1x1(graph, &scaled_heads, &layer.output_projection, encoding)?;
     Ok((projected_output, state_anchor))
 }
 

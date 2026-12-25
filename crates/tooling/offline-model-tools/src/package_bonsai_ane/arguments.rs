@@ -12,7 +12,7 @@ use neural_engine::weights::shared_lookup_tables::LookupTableBits;
 
 use super::checkpoint_reader::SourceModelConfig;
 
-const USAGE: &str = "usage: cargo xtask package-bonsai-ane --source DIRECTORY --output DIRECTORY [--model-name NAME] [--context-slots N] [--bank-slots N] [--context-tiers N1,N2,...] [--layers-per-chunk N] [--widths 128,32,1] [--lut-bits 8|6|4] [--drafter DIRECTORY | --no-drafter] [--drafter-encoding int8|lut4|lut6] [--matmul-hadamard] [--verify-placement]";
+const USAGE: &str = "usage: cargo xtask package-bonsai-ane --source DIRECTORY --output DIRECTORY [--model-name NAME] [--context-slots N] [--bank-slots N] [--context-tiers N1,N2,...] [--layers-per-chunk N] [--widths 128,32,1] [--lut-bits 8|6|4] [--drafter DIRECTORY | --no-drafter] [--drafter-encoding int8|lut4|lut6] [--drafter-only] [--matmul-hadamard] [--verify-placement]";
 /// Default 128K (`131,072`) context window packed into `8,192`-slot SRAM-resident
 /// KV banks across 5 progressive tiers (`8K`, `16K`, `32K`, `64K`, `128K`).
 const DEFAULT_CONTEXT_SLOTS: usize = 131_072;
@@ -39,6 +39,7 @@ pub(crate) struct PackageBonsaiAneInvocation {
     pub(crate) drafter_directory: Option<PathBuf>,
     pub(crate) disable_drafter: bool,
     pub(crate) drafter_encoding: DrafterWeightEncoding,
+    pub(crate) drafter_only: bool,
     pub(crate) use_matmul_hadamard: bool,
     pub(crate) verify_placement: bool,
 }
@@ -56,6 +57,7 @@ struct ParsedInvocationBuilder {
     drafter_directory: Option<PathBuf>,
     disable_drafter: bool,
     drafter_encoding: DrafterWeightEncoding,
+    drafter_only: bool,
     use_matmul_hadamard: bool,
     verify_placement: bool,
 }
@@ -75,6 +77,7 @@ impl ParsedInvocationBuilder {
             drafter_directory: None,
             disable_drafter: false,
             drafter_encoding: DrafterWeightEncoding::SymmetricInt8,
+            drafter_only: false,
             use_matmul_hadamard: false,
             verify_placement: false,
         }
@@ -147,6 +150,7 @@ impl ParsedInvocationBuilder {
             "--drafter-encoding" => {
                 self.drafter_encoding = parse_drafter_encoding(next_value(arg_iter, flag)?)?
             }
+            "--drafter-only" => self.drafter_only = true,
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
         Ok(())
@@ -185,6 +189,7 @@ impl ParsedInvocationBuilder {
             drafter_directory: self.drafter_directory,
             disable_drafter: self.disable_drafter,
             drafter_encoding: self.drafter_encoding,
+            drafter_only: self.drafter_only,
             use_matmul_hadamard: self.use_matmul_hadamard,
             verify_placement: self.verify_placement,
         })
