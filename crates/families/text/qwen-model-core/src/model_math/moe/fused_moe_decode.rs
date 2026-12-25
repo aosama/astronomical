@@ -39,7 +39,8 @@ use crate::model_math::fused_moe_decode_plan::{
     shared_down_template, shared_expert_row_tile,
 };
 pub use crate::model_math::fused_moe_decode_plan::{
-    build_single_expert_views, uses_mlx_qmv_fast_layout,
+    PendingSingleExpertViews, build_single_expert_views, prepare_single_expert_view_slices,
+    uses_mlx_qmv_fast_layout,
 };
 
 /// Maximum decode/verify window rows handled by the fused MoE kernels.

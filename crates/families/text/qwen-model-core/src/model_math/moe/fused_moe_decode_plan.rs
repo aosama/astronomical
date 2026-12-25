@@ -18,6 +18,89 @@ const SUPPORTED_AFFINE_BITS: [i32; 5] = [3, 4, 5, 6, 8];
 const SUPPORTED_GROUP_SIZES: [i32; 3] = [32, 64, 128];
 const SUPPORTED_TOP_KS: [i32; 2] = [8, 10];
 
+/// Lazy 1-expert offset-0 slice bundle awaiting one batched GPU evaluation
+/// across multiple `astro_expert_cache` tables before a forward pass begins.
+pub struct PendingSingleExpertViews {
+    gate: SingleExpertProjectionView,
+    up: SingleExpertProjectionView,
+    down: SingleExpertProjectionView,
+}
+
+impl PendingSingleExpertViews {
+    /// Appends the source and 1-expert view arrays that must be evaluated
+    /// before checking row contiguity and installing the views.
+    pub fn append_evaluation_arrays<'a>(
+        &'a self,
+        gate_projection: &'a Qwen3_5AffineWeights,
+        up_projection: &'a Qwen3_5AffineWeights,
+        down_projection: &'a Qwen3_5AffineWeights,
+        evaluation_arrays: &mut Vec<&'a MlxArray>,
+    ) {
+        for projection in [gate_projection, up_projection, down_projection] {
+            if let Some(quantized) = projection.as_quantized() {
+                evaluation_arrays.extend([
+                    quantized.packed_weight,
+                    quantized.scales,
+                    quantized.biases,
+                ]);
+            }
+        }
+        for view in [&self.gate, &self.up, &self.down] {
+            evaluation_arrays.extend([&view.packed_weight, &view.scales, &view.biases]);
+        }
+    }
+
+    /// Validates row contiguity after batched evaluation and converts into
+    /// ready-to-bind [`FusedMoeSingleExpertViews`].
+    pub fn into_evaluated_views(
+        self,
+        gate_projection: &Qwen3_5AffineWeights,
+        up_projection: &Qwen3_5AffineWeights,
+        down_projection: &Qwen3_5AffineWeights,
+    ) -> Result<Option<FusedMoeSingleExpertViews>, MlxRuntimeError> {
+        let mut checked_arrays = Vec::with_capacity(18);
+        self.append_evaluation_arrays(
+            gate_projection,
+            up_projection,
+            down_projection,
+            &mut checked_arrays,
+        );
+        for evaluated_array in checked_arrays {
+            if !evaluated_array.is_row_contiguous()? {
+                return Ok(None);
+            }
+        }
+        Ok(Some(FusedMoeSingleExpertViews {
+            gate: self.gate,
+            up: self.up,
+            down: self.down,
+        }))
+    }
+}
+
+/// Builds lazy 1-expert offset-0 slices without evaluating them so callers can
+/// batch the evaluation across every unpopulated `astro_expert_cache` table
+/// before building a decode or verify graph.
+pub fn prepare_single_expert_view_slices(
+    runtime: &MlxRuntime,
+    gate_projection: &Qwen3_5AffineWeights,
+    up_projection: &Qwen3_5AffineWeights,
+    down_projection: &Qwen3_5AffineWeights,
+) -> Result<Option<PendingSingleExpertViews>, MlxRuntimeError> {
+    let (Some(gate_quantized), Some(up_quantized), Some(down_quantized)) = (
+        validated_3d_supported_quantized(gate_projection),
+        validated_3d_supported_quantized(up_projection),
+        validated_3d_supported_quantized(down_projection),
+    ) else {
+        return Ok(None);
+    };
+    Ok(Some(PendingSingleExpertViews {
+        gate: slice_single_expert_projection(runtime, &gate_quantized)?,
+        up: slice_single_expert_projection(runtime, &up_quantized)?,
+        down: slice_single_expert_projection(runtime, &down_quantized)?,
+    }))
+}
+
 /// Builds and evaluates 1-expert offset-0 views for all three affine routed
 /// projections of a page, or returns `Ok(None)` if any projection is not
 /// row-contiguous 3D affine quantized.
@@ -34,45 +117,26 @@ pub fn build_single_expert_views(
     up_projection: &Qwen3_5AffineWeights,
     down_projection: &Qwen3_5AffineWeights,
 ) -> Result<Option<FusedMoeSingleExpertViews>, MlxRuntimeError> {
-    let (Some(gate_quantized), Some(up_quantized), Some(down_quantized)) = (
-        validated_3d_supported_quantized(gate_projection),
-        validated_3d_supported_quantized(up_projection),
-        validated_3d_supported_quantized(down_projection),
-    ) else {
+    let Some(pending_views) = prepare_single_expert_view_slices(
+        runtime,
+        gate_projection,
+        up_projection,
+        down_projection,
+    )?
+    else {
         return Ok(None);
     };
-    let gate = slice_single_expert_projection(runtime, &gate_quantized)?;
-    let up = slice_single_expert_projection(runtime, &up_quantized)?;
-    let down = slice_single_expert_projection(runtime, &down_quantized)?;
-    let batched_arrays = [
-        gate_quantized.packed_weight,
-        gate_quantized.scales,
-        gate_quantized.biases,
-        up_quantized.packed_weight,
-        up_quantized.scales,
-        up_quantized.biases,
-        down_quantized.packed_weight,
-        down_quantized.scales,
-        down_quantized.biases,
-        &gate.packed_weight,
-        &gate.scales,
-        &gate.biases,
-        &up.packed_weight,
-        &up.scales,
-        &up.biases,
-        &down.packed_weight,
-        &down.scales,
-        &down.biases,
-    ];
+    let mut batched_arrays = Vec::with_capacity(18);
+    pending_views.append_evaluation_arrays(
+        gate_projection,
+        up_projection,
+        down_projection,
+        &mut batched_arrays,
+    );
     // Evaluate all source buffers and 1-expert slices together in one wait so
     // MLX strips the Slice parent provenance without 9 per-tensor syncs.
     runtime.evaluate_arrays(&batched_arrays)?;
-    for evaluated_array in batched_arrays {
-        if !evaluated_array.is_row_contiguous()? {
-            return Ok(None);
-        }
-    }
-    Ok(Some(FusedMoeSingleExpertViews { gate, up, down }))
+    pending_views.into_evaluated_views(gate_projection, up_projection, down_projection)
 }
 
 fn slice_single_expert_projection(

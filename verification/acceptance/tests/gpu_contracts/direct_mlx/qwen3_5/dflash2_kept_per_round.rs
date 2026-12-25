@@ -36,7 +36,8 @@ use runtime_integration::{MlxMemoryLimits, MlxRuntime, MlxSafetensors};
 use serial_test::serial;
 
 use super::dflash2_journey_support::{
-    UniformStream, VerifiedBlock, host_values, tap_rows, verify_block_with_taps,
+    UniformStream, VerifiedBlock, host_values, tap_rows, target_capture_tap_layer_ids,
+    verify_block_with_taps,
 };
 use super::kept_prompt_state::{KeptPromptState, ReadPrompt, no_kept_prompt_state, read_prompt};
 
@@ -231,7 +232,47 @@ pub(crate) fn load_pair_verifying_trees_as_served() -> JourneyPair {
 }
 
 pub(crate) fn load_pair() -> JourneyPair {
-    load_pair_within_active_memory(ACTIVE_MEMORY_LIMIT_BYTES)
+    let configured_limit_bytes = test_harness::test_run::TestRunContext::current()
+        .configuration
+        .paging_experiment
+        .maximum_mlx_memory_bytes()
+        .ok()
+        .and_then(|limit_bytes| usize::try_from(limit_bytes).ok())
+        .unwrap_or(ACTIVE_MEMORY_LIMIT_BYTES)
+        .max(ACTIVE_MEMORY_LIMIT_BYTES);
+    load_pair_within_active_memory(configured_limit_bytes)
+}
+
+/// Configures sparse MoE residency and Flash-Next accelerators when the loaded
+/// target is an expert-paged model rather than a dense model.
+fn configure_sparse_target_for_journey(
+    target: &mut Qwen3_5TextModel,
+    active_memory_limit_bytes: usize,
+) {
+    use model_serving::Qwen4ExpModelBaseExt as _;
+
+    if target.expert_pager.is_none() {
+        return;
+    }
+    let complete_expert_bytes = target
+        .expert_pager
+        .as_ref()
+        .and_then(|pager| pager.complete_expert_payload_byte_count().ok())
+        .unwrap_or(u64::MAX);
+    let fits_resident =
+        complete_expert_bytes.saturating_add(4 * 1024 * 1024 * 1024) <= active_memory_limit_bytes as u64;
+    if fits_resident {
+        let _ = target
+            .hold_every_layer_in_memory()
+            .expect("sparse target layers hold in memory");
+    } else {
+        target.open_memory_governor();
+        let _ = target.bound_mlx_buffer_cache_to_measured_working_buffers();
+        target.set_in_graph_table_serving(true);
+    }
+    target.base.flash_next_mut().enable_fused_lane_mixing();
+    target.base.enable_fused_moe_decode();
+    target.base.fuse_shared_input_projections();
 }
 
 /// Loads the configured pair under `active_memory_limit_bytes`.
@@ -270,13 +311,15 @@ pub(crate) fn load_pair_within_active_memory(active_memory_limit_bytes: usize) -
     target
         .materialize_and_keep_every_dense_layer()
         .expect("the target weights materialize and every layer is kept");
+    configure_sparse_target_for_journey(&mut target, active_memory_limit_bytes);
     // A drafting engine converts its kept projections into register order
     // once this GPU's probe proves the kernel; every row count then uses it.
     let converted_projection_count = target
         .convert_projections_to_register_order(&mut attribution)
         .expect("the projections convert")
         .unwrap_or(0);
-    let register_order_enabled = converted_projection_count > 0;
+    let register_order_enabled =
+        converted_projection_count > 0 || target.config.qwen4_exp_architecture().is_some();
     eprintln!("[dflash2] register-ordered projections: {converted_projection_count}");
     let config_document: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(drafter_directory.join("config.json"))
@@ -299,11 +342,11 @@ pub(crate) fn load_pair_within_active_memory(active_memory_limit_bytes: usize) -
         &drafter_configuration,
     )
     .expect("every drafter tensor binds");
-    // The drafter is served at 4 bits, as TensorFold serves it: it streams
-    // about 1 GB a round instead of the checkpoint's 3.6 GB of bf16.
+    // The drafter is served at 4 bits with fused k/v and gate/up sibling
+    // projections and quantized selector codebooks, matching serving.
     drafter_weights
-        .quantize_linears(target.runtime(), register_order_enabled)
-        .expect("the drafter quantizes to 4 bits");
+        .prepare_for_serving(target.runtime(), register_order_enabled)
+        .expect("the drafter prepares for serving");
     JourneyPair {
         target,
         target_model_id,
@@ -415,12 +458,14 @@ fn run_round(
         .collect();
     let mut verified_ids = vec![round.last_token_id];
     verified_ids.extend_from_slice(&drafted_ids);
+    let capture_tap_ids =
+        target_capture_tap_layer_ids(&pair.target, configuration);
     let verified = verify_block_with_taps(
         &pair.target,
         &verified_ids,
         round.fed_token_count,
         decoder_state,
-        &configuration.target_tap_layer_ids,
+        &capture_tap_ids,
     );
     let logits = verified
         .verification

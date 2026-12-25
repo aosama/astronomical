@@ -345,7 +345,7 @@ impl crate::state::model_base_ext::Qwen4ModelRef<'_> {
     /// Mean keys of `first_block..end_block` computed from their contiguous
     /// raw keys (`[1, (end_block - first_block) * compress_ratio, d]`),
     /// normalized and rotated to each block's first token: `[1, 1, blocks, d]`.
-    fn rotated_block_keys_from_raw(
+    pub(super) fn rotated_block_keys_from_raw(
         &self,
         complete_block_tokens: &MlxArray,
         indexer: &SparseAttentionIndexerWeights,
@@ -356,13 +356,23 @@ impl crate::state::model_base_ext::Qwen4ModelRef<'_> {
         let runtime = &self.runtime;
         let compress_ratio = architecture.indexer_compress_ratio as i32;
         let block_count = end_block - first_block;
-        let block_positions = runtime.astype(
-            &runtime.multiply_scalar(
-                &runtime.arange_i32(first_block, end_block)?,
-                compress_ratio as f32,
-            )?,
-            MlxDtype::Int32,
-        )?;
+        let block_positions =
+            if (1..=super::sparse_attention_kernels::SPARSE_BLOCK_SDPA_MAX_QUERY_ROWS)
+                .contains(&block_count)
+            {
+                let host_positions: Vec<i32> = (first_block..end_block)
+                    .map(|block_index| block_index.saturating_mul(compress_ratio))
+                    .collect();
+                runtime.array_from_i32(&host_positions, &[block_count])?
+            } else {
+                runtime.astype(
+                    &runtime.multiply_scalar(
+                        &runtime.arange_i32(first_block, end_block)?,
+                        compress_ratio as f32,
+                    )?,
+                    MlxDtype::Int32,
+                )?
+            };
         self.mean_normalize_and_rotate_indexer_blocks(
             complete_block_tokens,
             block_count,
@@ -416,7 +426,7 @@ pub(crate) fn composed_masked_block_scores(
     block_count: i32,
     inverse_sqrt_head_dimension: f32,
 ) -> Result<MlxArray, TextExecutionError> {
-    let zero = runtime.full(&[], 0.0, MlxDtype::Float32)?;
+    let zero = runtime.array_from_f32(&[0.0], &[])?;
     let summed = runtime.sum_axis(&runtime.maximum(products, &zero)?, 1, false)?;
     let scaled = runtime.multiply_scalar(&summed, inverse_sqrt_head_dimension)?;
     let valid_blocks = runtime.less(

@@ -40,9 +40,15 @@ pub(super) const WIDE_KEPT_SPLIT_K: i32 = 32;
 pub(super) const DEFAULT_SPLIT_K: i32 = 16;
 pub(super) const SMALL_KEPT_SPLIT_K: i32 = 4;
 /// Crossover multiple of `token_budget` where in-place block-indexed sparse
-/// SDPA beats dense masked SDPA for decode/verify (`Q <= 16`; `mlx-performance-profiler`
-/// verified at `K=4,096`: `Q=3` `108.9 us` vs `133.9 us` dense; `Q=1` crosses right above 4,096).
-const IN_PLACE_SPARSE_DECODE_BUDGET_MULTIPLE: i32 = 2;
+/// SDPA beats 1-launch fused mask + dense masked SDPA for single-token decode
+/// (`Q = 1`; crosses right above `2 * token_budget` = `4,096`). Multi-row
+/// verification (`Q = 2..=16`) crosses immediately past `1 * token_budget`
+/// (`K > 2,048`): 12-round `mlx-performance-profiler` verdicts across 10 Qwen 4
+/// layers proved `sparse_block_sdpa` beats even 1-launch fused mask + dense SDPA
+/// by `-21.1%` to `-67.5%` GPU time (12/12 rounds across `Q = 4, 6, 8` at
+/// `K = 2,304..3,584`) while eliminating the 25-launch/layer
+/// `build_sparse_tree_mask` fallback.
+const IN_PLACE_SPARSE_SINGLE_ROW_DECODE_BUDGET_MULTIPLE: i32 = 2;
 /// Crossover multiple of `token_budget` where single-launch zero-SRAM prefill
 /// sparse SDPA (`Q > 16`, `HEADS_PER_SIMD=2`) beats dense masked SDPA.
 /// `mlx-performance-profiler` at `Q=512` proved dense wins at `K=8,192`
@@ -79,17 +85,14 @@ pub fn should_use_in_place_sparse_attention(
     else {
         return false;
     };
-    let budget_multiple = if query_count > SPARSE_BLOCK_SDPA_MAX_QUERY_ROWS {
-        IN_PLACE_SPARSE_PREFILL_BUDGET_MULTIPLE
-    } else {
-        IN_PLACE_SPARSE_DECODE_BUDGET_MULTIPLE
-    };
-    let crossover_key_count = token_budget.saturating_mul(budget_multiple);
-    if query_count == 1 {
-        key_count > crossover_key_count
-    } else {
-        key_count >= crossover_key_count
+    if query_count > SPARSE_BLOCK_SDPA_MAX_QUERY_ROWS {
+        return key_count >= token_budget.saturating_mul(IN_PLACE_SPARSE_PREFILL_BUDGET_MULTIPLE);
     }
+    if query_count == 1 {
+        return key_count
+            > token_budget.saturating_mul(IN_PLACE_SPARSE_SINGLE_ROW_DECODE_BUDGET_MULTIPLE);
+    }
+    key_count > token_budget
 }
 
 /// Declared Metal kernels for Qwen 4 / Flash-Next sparse decode, verify, and
@@ -155,7 +158,7 @@ impl SparseAttentionKernels {
             return Ok(None);
         };
         let block_count_array = runtime.array_from_i32(&[block_count], &[1])?;
-        let scale_scalar = runtime.full(&[], inverse_sqrt_head_dimension, MlxDtype::Float32)?;
+        let scale_scalar = runtime.array_from_f32(&[inverse_sqrt_head_dimension], &[])?;
         let simd_groups_needed =
             (block_count + INDEXER_BLOCKS_PER_SIMDGROUP - 1) / INDEXER_BLOCKS_PER_SIMDGROUP;
         let rounded_simd_groups = ((simd_groups_needed + INDEXER_SIMDGROUPS_PER_THREADGROUP - 1)
@@ -353,7 +356,7 @@ pub(super) fn launch_in_place_sdpa_kernel(
     extra_int_templates: &[(&'static str, i32)],
 ) -> Result<Vec<MlxArray>, MlxRuntimeError> {
     let kept_u32 = ensure_uint32(runtime, inputs.kept_blocks)?;
-    let scale_scalar = runtime.full(&[], inputs.attention_scale, MlxDtype::Float32)?;
+    let scale_scalar = runtime.array_from_f32(&[inputs.attention_scale], &[])?;
     let mut templates = Vec::with_capacity(4 + extra_int_templates.len());
     templates.push(dtype_template_argument("T", MlxDtype::BFloat16));
     templates.push(integer_template_argument("GQA_RATIO", common.gqa_ratio));

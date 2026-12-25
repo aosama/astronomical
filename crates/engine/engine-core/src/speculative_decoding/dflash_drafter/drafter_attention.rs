@@ -13,10 +13,53 @@ use super::drafter_context_state::DrafterLayerContextState;
 use super::drafter_linear::DrafterLinear;
 use super::drafter_weights::DrafterLayerWeights;
 
-/// Memoizes device-built attention masks across layers within one drafter pass
-/// (typically 1–2 distinct mask keys) so layers reuse one GPU mask with zero
-/// CPU allocation or host upload.
-pub(super) type RoundAttentionMaskMemo = Vec<(AttentionMaskKey, MlxArray)>;
+/// Bounded across-round cache of device-built drafter attention masks.
+///
+/// Once a request's drafter context reaches `sliding_window - 1` rows (2,047),
+/// every subsequent round asks for the exact same `[block_rows, 2,055]` mask;
+/// persisting up to ` MAXIMUM_MEMOIZED_ATTENTION_MASKS` entries on
+/// `DrafterContextStates` eliminates 16 mask-building GPU kernel launches per
+/// round without unbounded growth while context is still warming up.
+const MAXIMUM_MEMOIZED_ATTENTION_MASKS: usize = 8;
+
+#[derive(Default)]
+pub(super) struct DrafterAttentionMaskMemo {
+    entries: Vec<(AttentionMaskKey, MlxArray)>,
+}
+
+impl DrafterAttentionMaskMemo {
+    pub(super) fn new() -> Self {
+        Self {
+            entries: Vec::with_capacity(MAXIMUM_MEMOIZED_ATTENTION_MASKS),
+        }
+    }
+
+    #[must_use]
+    pub(super) fn payload_byte_count(&self) -> u64 {
+        self.entries
+            .iter()
+            .map(|(_, mask)| u64::try_from(mask.byte_count()).unwrap_or(0))
+            .fold(0, u64::saturating_add)
+    }
+
+    fn get_or_build(
+        &mut self,
+        runtime: &MlxRuntime,
+        key: AttentionMaskKey,
+    ) -> Result<MlxArray, MlxRuntimeError> {
+        if let Some((_, memoized_mask)) =
+            self.entries.iter().find(|(entry_key, _)| *entry_key == key)
+        {
+            return Ok(memoized_mask.retain()?);
+        }
+        let built_mask = build_device_additive_mask(runtime, key)?;
+        if self.entries.len() >= MAXIMUM_MEMOIZED_ATTENTION_MASKS {
+            self.entries.remove(0);
+        }
+        self.entries.push((key, built_mask.retain()?));
+        Ok(built_mask)
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct AttentionMaskKey {
@@ -46,7 +89,7 @@ pub(super) fn attend_block_to_context(
     configuration: &DFlashDrafterConfiguration,
     context_state: &mut DrafterLayerContextState,
     attention_rows: BlockAttentionRows<'_>,
-    mask_memo: &mut RoundAttentionMaskMemo,
+    mask_memo: &mut DrafterAttentionMaskMemo,
 ) -> Result<MlxArray, MlxRuntimeError> {
     let BlockAttentionRows {
         block_rows,
@@ -238,7 +281,7 @@ fn attend_with_minimal_mask(
     values: &MlxArray,
     scale: f32,
     key: AttentionMaskKey,
-    mask_memo: &mut RoundAttentionMaskMemo,
+    mask_memo: &mut DrafterAttentionMaskMemo,
 ) -> Result<MlxArray, MlxRuntimeError> {
     let all_context_within_window = key
         .sliding_window
@@ -251,7 +294,7 @@ fn attend_with_minimal_mask(
             Ok(runtime.scaled_dot_product_attention(queries, keys, values, scale)?)
         };
     }
-    let mask = memoized_additive_mask(runtime, mask_memo, key)?;
+    let mask = mask_memo.get_or_build(runtime, key)?;
     Ok(runtime.masked_scaled_dot_product_attention(queries, keys, values, scale, &mask)?)
 }
 
@@ -301,19 +344,6 @@ fn shape_value_heads(
         ],
     )?;
     Ok(runtime.transpose_axes(&reshaped, &[0, 2, 1, 3])?)
-}
-
-fn memoized_additive_mask(
-    runtime: &MlxRuntime,
-    mask_memo: &mut RoundAttentionMaskMemo,
-    key: AttentionMaskKey,
-) -> Result<MlxArray, MlxRuntimeError> {
-    if let Some((_, memoized_mask)) = mask_memo.iter().find(|(entry_key, _)| *entry_key == key) {
-        return Ok(memoized_mask.retain()?);
-    }
-    let built_mask = build_device_additive_mask(runtime, key)?;
-    mask_memo.push((key, built_mask.retain()?));
-    Ok(built_mask)
 }
 
 struct MaskCoordinateGrids {
@@ -491,7 +521,10 @@ mod tests {
     use runtime_integration::{MlxMemoryLimits, MlxRuntime};
     use serial_test::file_serial;
 
-    use super::{AttentionMaskKey, build_device_additive_mask};
+    use super::{
+        AttentionMaskKey, DrafterAttentionMaskMemo, MAXIMUM_MEMOIZED_ATTENTION_MASKS,
+        build_device_additive_mask,
+    };
     use crate::speculative_decoding::dflash_drafter::block_attention_mask::block_attention_visibility;
 
     #[test]
@@ -534,5 +567,43 @@ mod tests {
                 "mask mismatch for kept={kept}, block={block}"
             );
         }
+    }
+
+    #[test]
+    #[file_serial]
+    #[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
+    fn should_reuse_memoized_drafter_masks_and_evict_oldest_beyond_capacity() {
+        let runtime = MlxRuntime::initialize(
+            MlxMemoryLimits::new(512 * 1024 * 1024, 128 * 1024 * 1024).expect("limits"),
+        )
+        .expect("runtime");
+        let mut memo = DrafterAttentionMaskMemo::new();
+        assert_eq!(memo.payload_byte_count(), 0);
+        let steady_key = AttentionMaskKey {
+            kept_row_count: 2_047,
+            block_row_count: 8,
+            sliding_window: Some(2_048),
+            block_is_causal: false,
+            trained_block_row_count: 8,
+            dtype: MlxDtype::BFloat16,
+        };
+        let first = memo.get_or_build(&runtime, steady_key).expect("first build");
+        let bytes_after_one = memo.payload_byte_count();
+        assert!(bytes_after_one > 0);
+        // Positive: steady-state repeat reuses existing entry without growing.
+        let second = memo.get_or_build(&runtime, steady_key).expect("cached hit");
+        assert_eq!(memo.entries.len(), 1);
+        assert_eq!(memo.payload_byte_count(), bytes_after_one);
+        assert_eq!(first.shape(), second.shape());
+
+        // Boundary: inserting more than MAXIMUM_MEMOIZED_ATTENTION_MASKS caps entry count.
+        for offset in 0..(MAXIMUM_MEMOIZED_ATTENTION_MASKS as i32 + 3) {
+            let distinct_key = AttentionMaskKey {
+                kept_row_count: 100 + offset,
+                ..steady_key
+            };
+            let _ = memo.get_or_build(&runtime, distinct_key).expect("distinct");
+        }
+        assert_eq!(memo.entries.len(), MAXIMUM_MEMOIZED_ATTENTION_MASKS);
     }
 }

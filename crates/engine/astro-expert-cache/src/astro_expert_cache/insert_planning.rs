@@ -474,31 +474,38 @@ pub(super) fn grow_table_with_plan<Page: ExpertSlotPage>(
     astro_expert_cache_ceiling_bytes: u64,
     planned_growth: PlannedTableGrowth,
 ) -> Result<u64, MlxRuntimeError> {
+    let grown_weights =
+        table
+            .weights
+            .extend_table_slots(runtime, planned_growth.target_slot_count)?;
+    // Until the copies evaluate, the retired tensor stays alive in active
+    // memory while the `astro_expert_cache` claims only its replacement, and the lazy graph
+    // would pin it for the grown table's lifetime. Paying one eager evaluation
+    // and a detach here keeps both the buffers and the published decomposition
+    // exact (issue #955).
+    materialize_and_detach_table_weights(runtime, &grown_weights)?;
+    Ok(commit_grown_table_weights(
+        table,
+        grown_weights,
+        resident_payload_bytes,
+        astro_expert_cache_ceiling_bytes,
+        planned_growth,
+    ))
+}
+
+pub(super) fn commit_grown_table_weights<Page: ExpertSlotPage>(
+    table: &mut ExpertSlotTable<Page>,
+    grown_weights: Page,
+    resident_payload_bytes: u64,
+    astro_expert_cache_ceiling_bytes: u64,
+    planned_growth: PlannedTableGrowth,
+) -> u64 {
     let PlannedTableGrowth {
         target_slot_count: growth_target_slot_count,
         estimated_payload_bytes: estimated_growth_payload_bytes,
     } = planned_growth;
     let previous_slot_count = table.slot_count();
     let previous_full_padded_payload_bytes = table.full_padded_payload_bytes;
-    let mut grown_weights = table
-        .weights
-        .zeroed_table_like(runtime, growth_target_slot_count)?;
-    for previous_slot in 0..previous_slot_count {
-        if table.expert_id_by_slot[previous_slot].is_some() {
-            grown_weights.write_expert_into_slot(
-                runtime,
-                &table.weights,
-                previous_slot,
-                previous_slot,
-            )?;
-        }
-    }
-    // Until the copies evaluate, the retired tensor stays alive in active
-    // memory while the `astro_expert_cache` claims only its replacement, and the lazy graph
-    // would pin it for the grown table's lifetime. Growth is rare, so paying
-    // one eager evaluation and a detach here keeps both the buffers and the
-    // published decomposition exact (issue #955).
-    materialize_and_detach_table_weights(runtime, &grown_weights)?;
     let grown_full_padded_payload_bytes = grown_weights.resident_payload_byte_count();
     let measured_growth_payload_bytes =
         grown_full_padded_payload_bytes.saturating_sub(previous_full_padded_payload_bytes);
@@ -530,7 +537,7 @@ pub(super) fn grow_table_with_plan<Page: ExpertSlotPage>(
         measured_growth_payload_bytes,
         "grew a decode warm table for demonstrated demand"
     );
-    Ok(projected_resident_payload_bytes)
+    projected_resident_payload_bytes
 }
 
 pub(super) fn grow_table_within_budget<Page: ExpertSlotPage>(

@@ -189,7 +189,7 @@ impl SparseAttentionPrefillKernels {
         };
         let dims = runtime.array_from_i32(&[query_count, inputs.block_count], &[2])?;
         let scale_scalar =
-            runtime.full(&[], inputs.inverse_sqrt_head_dimension, MlxDtype::Float32)?;
+            runtime.array_from_f32(&[inputs.inverse_sqrt_head_dimension], &[])?;
         let block_tiles = (inputs.block_count + b_tile - 1) / b_tile;
         let query_tiles = (query_count + q_tile - 1) / q_tile;
         let outputs = runtime.apply_metal_kernel(

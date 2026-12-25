@@ -7,7 +7,7 @@ use model_primitives::grouped_dynamic_convolution::GroupedDynamicConvolutionKern
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
 use super::drafter_attention::{
-    BlockAttentionRows, RoundAttentionMaskMemo, attend_block_to_context,
+    BlockAttentionRows, DrafterAttentionMaskMemo, attend_block_to_context,
 };
 use super::drafter_configuration::DFlashDrafterConfiguration;
 use super::drafter_context_state::{DrafterContextStates, DrafterLayerContextState};
@@ -107,19 +107,15 @@ fn run_drafter_pass(
         inputs.target,
         inputs.block_token_ids,
     )?;
-    let layer_states = inputs
-        .weights
-        .layers
-        .iter()
-        .zip(context_states.layers.iter_mut());
-    let mut mask_memo = RoundAttentionMaskMemo::new();
+    let DrafterContextStates { layers, mask_memo } = context_states;
+    let layer_states = inputs.weights.layers.iter().zip(layers.iter_mut());
     for (layer_index, (layer, context_state)) in layer_states.enumerate() {
         let attention_inputs = LayerAttentionInputs {
             configuration: inputs.configuration,
             context_state,
             fused_context_rows: &fused_context_rows,
             block_is_causal: inputs.configuration.layer_block_is_causal(layer_index),
-            mask_memo: &mut mask_memo,
+            mask_memo,
         };
         block_rows = drafter_layer(
             runtime,
@@ -216,7 +212,7 @@ struct LayerAttentionInputs<'layer> {
     context_state: &'layer mut DrafterLayerContextState,
     fused_context_rows: &'layer MlxArray,
     block_is_causal: bool,
-    mask_memo: &'layer mut RoundAttentionMaskMemo,
+    mask_memo: &'layer mut DrafterAttentionMaskMemo,
 }
 
 /// One drafter layer: the plain DFlash layer, or DFlash2's with a

@@ -94,6 +94,35 @@ impl Qwen3_5TextModel {
         )
     }
 
+    /// Builds one whole draft-tree verify pass without evaluating it, returning
+    /// `(per_row_logits, hidden_state_taps)` so `mlx-performance-profiler` can
+    /// trace either single-stream or Flash-Next verify graphs via `measure_job`.
+    pub fn build_verify_tree_outputs_for_measurement(
+        &self,
+        tree_rows: &TreeRows,
+        anchor_position: u32,
+        request_decoder_state: &mut RequestDecoderStateStack,
+        tap_layer_ids: &[i32],
+    ) -> Result<(MlxArray, Vec<MlxArray>), TextExecutionError> {
+        use crate::qwen3_5_core::model::draft_tree_verification::DraftTreeTarget as _;
+        if self.config.qwen4_exp_architecture().is_some() {
+            let pass = self.build_flash_next_tree_pass(
+                tree_rows,
+                anchor_position,
+                tap_layer_ids,
+                request_decoder_state,
+            )?;
+            return Ok((pass.per_row_logits, pass.hidden_state_taps));
+        }
+        let verification = self.verify_draft_tree(
+            tree_rows,
+            anchor_position,
+            request_decoder_state,
+            tap_layer_ids,
+        )?;
+        Ok((verification.per_row_logits, verification.hidden_state_taps))
+    }
+
     fn validated_kept_row_indices(
         &self,
         kept_rows: &[usize],

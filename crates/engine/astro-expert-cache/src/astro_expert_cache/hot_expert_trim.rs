@@ -57,11 +57,12 @@ pub(super) struct HeldSlotDemand {
     pub(super) read_count: u64,
 }
 
-/// One oversize warm table scheduled for decode-handoff trimming.
-struct OversizeLayerTrimCandidate {
-    layer_index: usize,
-    kept_slots: Vec<usize>,
-    rebuilt_table_bytes: u64,
+/// One oversize warm table scheduled for decode-handoff or surplus trimming.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct OversizeLayerTrimCandidate {
+    pub(super) layer_index: usize,
+    pub(super) kept_slots: Vec<usize>,
+    pub(super) rebuilt_table_bytes: u64,
 }
 
 /// What the trim does to one layer's table.
@@ -178,6 +179,36 @@ fn layer_trim_keeping(table_view: &TableTrimView, released_slots: &[usize]) -> L
     LayerTrim::KeepSlots(kept_slots)
 }
 
+/// Returns up to `target_slot_count` held slots ranked by decode demand,
+/// prefill demand, then total reads, sorted in ascending slot order for
+/// contiguous gather rebuilds.
+pub(super) fn select_top_demanded_slots(
+    held_slot_demand: &[HeldSlotDemand],
+    target_slot_count: usize,
+) -> Vec<usize> {
+    let mut ranked_slots = held_slot_demand.to_vec();
+    ranked_slots.sort_by(|left, right| {
+        (
+            right.decode_demand_count,
+            right.prefill_demand_count,
+            right.read_count,
+        )
+            .cmp(&(
+                left.decode_demand_count,
+                left.prefill_demand_count,
+                left.read_count,
+            ))
+            .then_with(|| left.slot.cmp(&right.slot))
+    });
+    let mut kept_slots: Vec<usize> = ranked_slots
+        .into_iter()
+        .take(target_slot_count)
+        .map(|held| held.slot)
+        .collect();
+    kept_slots.sort_unstable();
+    kept_slots
+}
+
 impl<Page: ExpertSlotPage> AstroExpertCache<Page> {
     /// Sets how many bytes of experts the `astro_expert_cache` may keep and
     /// gives back what no longer fits, keeping every layer's most-demanded
@@ -244,6 +275,15 @@ impl<Page: ExpertSlotPage> AstroExpertCache<Page> {
         const MAXIMUM_WAVE_LAYER_COUNT: usize = 4;
         let trim_candidates =
             self.collect_oversize_layer_trim_candidates(target_slots_by_layer, slack_slots);
+        self.execute_trim_candidate_waves(runtime, &trim_candidates, MAXIMUM_WAVE_LAYER_COUNT)
+    }
+
+    pub(super) fn execute_trim_candidate_waves(
+        &mut self,
+        runtime: &MlxRuntime,
+        trim_candidates: &[OversizeLayerTrimCandidate],
+        maximum_wave_layer_count: usize,
+    ) -> usize {
         if trim_candidates.is_empty() {
             return 0;
         }
@@ -252,9 +292,9 @@ impl<Page: ExpertSlotPage> AstroExpertCache<Page> {
         while cursor < trim_candidates.len() {
             let wave_end = self.select_trim_wave_end(
                 runtime,
-                &trim_candidates,
+                trim_candidates,
                 cursor,
-                MAXIMUM_WAVE_LAYER_COUNT,
+                maximum_wave_layer_count,
             );
             if wave_end == cursor {
                 if self.rebuild_layer_table_keeping(
@@ -274,11 +314,49 @@ impl<Page: ExpertSlotPage> AstroExpertCache<Page> {
         trimmed_layer_count
     }
 
+    /// True when keeping current oversize tables within their proportional
+    /// slack still leaves enough room under 98% of `capacity_bytes` for every
+    /// unseated (`None`) or undersized layer to reach its target slot count.
+    fn undersized_layers_fit_with_rebalance_slack(&self, target_slots_by_layer: &[usize]) -> bool {
+        if self.capacity_bytes == 0 {
+            return true;
+        }
+        let mean_slot_bytes = self.mean_occupied_table_slot_bytes();
+        let mut projected_bytes = 0_u64;
+        for (layer_index, &target_slot_count) in target_slots_by_layer.iter().enumerate() {
+            match self.tables_by_layer.get(layer_index).and_then(Option::as_ref) {
+                Some(table) => {
+                    let slot_bytes =
+                        table.full_padded_payload_bytes / table.slot_count().max(1) as u64;
+                    let target_bytes = slot_bytes.saturating_mul(target_slot_count as u64);
+                    projected_bytes = projected_bytes
+                        .saturating_add(table.full_padded_payload_bytes.max(target_bytes));
+                }
+                None => {
+                    projected_bytes = projected_bytes
+                        .saturating_add(mean_slot_bytes.saturating_mul(target_slot_count as u64));
+                }
+            }
+        }
+        projected_bytes <= self.capacity_bytes.saturating_mul(98) / 100
+    }
+
+    fn mean_occupied_table_slot_bytes(&self) -> u64 {
+        let mut total_bytes = 0_u64;
+        let mut total_slots = 0_u64;
+        for table in self.tables_by_layer.iter().flatten() {
+            total_bytes = total_bytes.saturating_add(table.full_padded_payload_bytes);
+            total_slots = total_slots.saturating_add(table.slot_count() as u64);
+        }
+        total_bytes.checked_div(total_slots).unwrap_or(0)
+    }
+
     fn collect_oversize_layer_trim_candidates(
         &self,
         target_slots_by_layer: &[usize],
         slack_slots: usize,
     ) -> Vec<OversizeLayerTrimCandidate> {
+        let allow_slack = self.undersized_layers_fit_with_rebalance_slack(target_slots_by_layer);
         let mut candidates = Vec::new();
         for (layer_index, &target_slot_count) in target_slots_by_layer.iter().enumerate() {
             if target_slot_count == 0 {
@@ -287,8 +365,11 @@ impl<Page: ExpertSlotPage> AstroExpertCache<Page> {
             let Some(Some(table)) = self.tables_by_layer.get(layer_index) else {
                 continue;
             };
-            let effective_slack_slots =
-                effective_rebalance_slack_slots(target_slot_count, slack_slots);
+            let effective_slack_slots = if allow_slack {
+                effective_rebalance_slack_slots(target_slot_count, slack_slots)
+            } else {
+                0
+            };
             if table.slot_count() <= target_slot_count.saturating_add(effective_slack_slots) {
                 continue;
             }
@@ -297,29 +378,11 @@ impl<Page: ExpertSlotPage> AstroExpertCache<Page> {
                 layer_demand_counts(&self.decode_demand_counts_by_layer, layer_index),
                 layer_demand_counts(&self.prefill_demand_counts_by_layer, layer_index),
             );
-            let mut ranked_slots = trim_view.held_slot_demand;
-            ranked_slots.sort_by(|left, right| {
-                (
-                    right.decode_demand_count,
-                    right.prefill_demand_count,
-                    right.read_count,
-                )
-                    .cmp(&(
-                        left.decode_demand_count,
-                        left.prefill_demand_count,
-                        left.read_count,
-                    ))
-                    .then_with(|| left.slot.cmp(&right.slot))
-            });
-            let mut kept_slots: Vec<usize> = ranked_slots
-                .into_iter()
-                .take(target_slot_count)
-                .map(|held| held.slot)
-                .collect();
+            let kept_slots =
+                select_top_demanded_slots(&trim_view.held_slot_demand, target_slot_count);
             if kept_slots.is_empty() {
                 continue;
             }
-            kept_slots.sort_unstable();
             let rebuilt_table_bytes = trim_view.slot_bytes.saturating_mul(kept_slots.len() as u64);
             candidates.push(OversizeLayerTrimCandidate {
                 layer_index,
@@ -417,7 +480,7 @@ impl<Page: ExpertSlotPage> AstroExpertCache<Page> {
         trimmed_count
     }
 
-    fn table_trim_views(&self) -> Vec<Option<TableTrimView>> {
+    pub(super) fn table_trim_views(&self) -> Vec<Option<TableTrimView>> {
         let mut table_views = Vec::with_capacity(self.tables_by_layer.len());
         for (layer_index, table) in self.tables_by_layer.iter().enumerate() {
             let Some(table) = table else {
