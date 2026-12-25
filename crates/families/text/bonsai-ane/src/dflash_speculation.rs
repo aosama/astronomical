@@ -117,11 +117,34 @@ impl BonsaiAneDrafterState {
         &self.manifest
     }
 
+    #[must_use]
+    pub(crate) fn is_runner_loaded(&self) -> bool {
+        self.runner.is_some()
+    }
+
+    #[must_use]
+    pub(crate) fn runner_load_target(&self) -> (PathBuf, DFlashDrafterShape) {
+        (
+            self.bundle_directory.join(&self.manifest.drafter_file),
+            drafter_shape_from_manifest(&self.manifest),
+        )
+    }
+
+    /// Installs a pre-loaded [`DFlashDrafterRunner`] and ensures host Q8
+    /// `selector_codebooks.bin` is loaded so the first decode round never
+    /// blocks on Core ML specialization.
+    pub(crate) fn install_loaded_runner(
+        &mut self,
+        runner: DFlashDrafterRunner,
+    ) -> Result<(), AneSpeculationError> {
+        self.runner = Some(runner);
+        self.ensure_codebooks_loaded()
+    }
+
     /// Ensures `drafter.mlmodelc` and optional `selector_codebooks.bin` are resident.
     pub fn ensure_loaded(&mut self) -> Result<(), AneSpeculationError> {
         if self.runner.is_none() {
-            let model_path = self.bundle_directory.join(&self.manifest.drafter_file);
-            let shape = drafter_shape_from_manifest(&self.manifest);
+            let (model_path, shape) = self.runner_load_target();
             let runner = DFlashDrafterRunner::load(
                 &model_path,
                 shape,
@@ -129,6 +152,10 @@ impl BonsaiAneDrafterState {
             )?;
             self.runner = Some(runner);
         }
+        self.ensure_codebooks_loaded()
+    }
+
+    fn ensure_codebooks_loaded(&mut self) -> Result<(), AneSpeculationError> {
         if self.codebooks.is_none()
             && let Some(codebooks_file) = &self.manifest.selector_codebooks_file
         {

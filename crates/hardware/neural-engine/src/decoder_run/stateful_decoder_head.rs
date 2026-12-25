@@ -28,6 +28,20 @@ pub struct LazyOutputHeadFunctionSpec {
     pub compute_units: CoreMlComputeUnits,
 }
 
+/// Loads one deferred multifunction output-head function (`verify_<W>` or
+/// `draft_<W-1>`) from disk. Exposed so callers can pre-compile speculative
+/// heads alongside decoder chunks with bounded concurrency and progress ticks.
+pub fn load_lazy_output_head_function_spec(
+    spec: &LazyOutputHeadFunctionSpec,
+) -> Result<CoreMlGraphProgram, DecoderRunError> {
+    Ok(CoreMlGraphProgram::load_function(
+        &spec.model_path,
+        Some(&spec.function_name),
+        spec.interface.clone(),
+        spec.compute_units,
+    )?)
+}
+
 /// Coordinates vocabulary projection between the pure-ANE Core ML output head
 /// and an optional Metal GPU 2-bit ternary tied LM head.
 pub(super) struct DecoderOutputHeadRunner {
@@ -66,6 +80,39 @@ impl DecoderOutputHeadRunner {
     ) {
         self.verify_head_spec = Some(verify_spec);
         self.draft_head_spec = Some(draft_spec);
+    }
+
+    pub(super) fn unloaded_speculative_head_specs(
+        &self,
+    ) -> (
+        Option<LazyOutputHeadFunctionSpec>,
+        Option<LazyOutputHeadFunctionSpec>,
+    ) {
+        let verify_spec = if self.verify_head.is_none() {
+            self.verify_head_spec.clone()
+        } else {
+            None
+        };
+        let draft_spec = if self.draft_head.is_none() {
+            self.draft_head_spec.clone()
+        } else {
+            None
+        };
+        (verify_spec, draft_spec)
+    }
+
+    pub(super) fn install_loaded_speculative_heads(
+        &mut self,
+        verify_head: Option<CoreMlGraphProgram>,
+        draft_head: Option<CoreMlGraphProgram>,
+    ) {
+        if let Some(program) = verify_head {
+            self.verify_head = Some(program);
+            self.aliased_verify_tier_slots = None;
+        }
+        if let Some(program) = draft_head {
+            self.draft_head = Some(program);
+        }
     }
 
     pub(super) fn ensure_verify_head_loaded(

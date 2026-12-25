@@ -5,11 +5,14 @@
 use super::locked_surface_sampling::{FilteredTargetDistribution, SamplingParameters};
 use super::packed_ternary_lexicon::PackedTernaryLexicon;
 use super::run_error::DecoderRunError;
-use super::stateful_chunk_wiring::load_bucket_specs_in_parallel;
+use super::stateful_chunk_wiring::{
+    LazyChunkBucketSpec, install_loaded_chunk_bucket_programs, load_bucket_specs_in_parallel,
+};
 use super::stateful_decoder_head::LazyOutputHeadFunctionSpec;
 use super::stateful_decoder_stack::{StatefulDecoderStack, write_attention_step_inputs};
+use crate::core_ml::CoreMlGraphProgram;
 use crate::documents::decoder_layer::deltanet_commit::commit_verified_deltanet_chunk_state;
-use crate::documents::decoder_layer::deltanet_layer::{HIDDEN_STATES_NAME, LAYER_OUTPUTS_NAME};
+use crate::documents::decoder_layer::deltanet_layer::HIDDEN_STATES_NAME;
 use crate::documents::decoder_layer::stateful_decoder::DRAFT_TAPS_OUTPUT_NAME;
 
 impl StatefulDecoderStack {
@@ -22,6 +25,77 @@ impl StatefulDecoderStack {
     ) {
         self.head_runner
             .configure_speculative_functions(verify_spec, draft_spec);
+    }
+
+    /// Returns unloaded `(verify_<W>, draft_<W-1>)` output-head specs so
+    /// callers can pre-compile them alongside decoder buckets with progress.
+    #[must_use]
+    pub fn unloaded_speculative_head_specs(
+        &self,
+    ) -> (
+        Option<LazyOutputHeadFunctionSpec>,
+        Option<LazyOutputHeadFunctionSpec>,
+    ) {
+        self.head_runner.unloaded_speculative_head_specs()
+    }
+
+    /// Installs pre-compiled speculative output-head functions (`verify_<W>`
+    /// and/or `draft_<W-1>`) loaded externally.
+    pub fn install_loaded_speculative_heads(
+        &mut self,
+        verify_head: Option<CoreMlGraphProgram>,
+        draft_head: Option<CoreMlGraphProgram>,
+    ) {
+        self.head_runner
+            .install_loaded_speculative_heads(verify_head, draft_head);
+    }
+
+    /// Collects lazy load descriptors for every distinct requested `tier_slots`
+    /// whose speculative `verify_<verify_width>` bucket is not yet resident.
+    pub fn unloaded_verify_bucket_specs_for_tiers(
+        &self,
+        tiers: &[usize],
+        verify_width: usize,
+    ) -> Result<Vec<(usize, Vec<LazyChunkBucketSpec>)>, DecoderRunError> {
+        let mut pending = Vec::new();
+        if self.chunks.is_empty() {
+            return Ok(pending);
+        }
+        for &tier_slots in tiers {
+            let Some(verify_idx) =
+                self.chunks[0].verify_bucket_index_for_tier(tier_slots, verify_width)
+            else {
+                continue;
+            };
+            if self
+                .chunks
+                .iter()
+                .all(|chunk| chunk.verify_buckets[verify_idx].is_loaded())
+            {
+                continue;
+            }
+            if pending.iter().any(|(seen, _)| *seen == verify_idx) {
+                continue;
+            }
+            let specs = self.collect_verify_bucket_specs(verify_idx)?;
+            pending.push((verify_idx, specs));
+        }
+        Ok(pending)
+    }
+
+    /// Installs pre-compiled `verify_<W>` programs into `verify_bucket_index`
+    /// and binds their zero-copy inter-chunk IOSurface aliases.
+    pub fn install_loaded_verify_bucket(
+        &mut self,
+        verify_bucket_index: usize,
+        loaded_programs: Vec<CoreMlGraphProgram>,
+    ) -> Result<(), DecoderRunError> {
+        install_loaded_chunk_bucket_programs(
+            &mut self.chunks,
+            verify_bucket_index,
+            true,
+            loaded_programs,
+        )
     }
 
     /// Total number of tapped target layers across all chunks (`0` when no
@@ -233,8 +307,16 @@ impl StatefulDecoderStack {
         if all_loaded {
             return Ok(());
         }
-        let specs: Vec<_> = self
-            .chunks
+        let specs = self.collect_verify_bucket_specs(verify_bucket_index)?;
+        let loaded_programs = load_bucket_specs_in_parallel(&specs)?;
+        self.install_loaded_verify_bucket(verify_bucket_index, loaded_programs)
+    }
+
+    fn collect_verify_bucket_specs(
+        &self,
+        verify_bucket_index: usize,
+    ) -> Result<Vec<LazyChunkBucketSpec>, DecoderRunError> {
+        self.chunks
             .iter()
             .map(|chunk| {
                 chunk.verify_buckets[verify_bucket_index]
@@ -245,21 +327,7 @@ impl StatefulDecoderStack {
                         token_count: chunk.verify_buckets[verify_bucket_index].token_count,
                     })
             })
-            .collect::<Result<Vec<_>, _>>()?;
-        let loaded_programs = load_bucket_specs_in_parallel(&specs)?;
-        for (chunk, program) in self.chunks.iter_mut().zip(loaded_programs) {
-            let bucket = &mut chunk.verify_buckets[verify_bucket_index];
-            bucket.program = Some(program);
-            bucket.synced_context_mask_active_slots = None;
-            bucket.synced_archive_bank_count = None;
-        }
-        for chunk_index in 1..self.chunks.len() {
-            let (left, right) = self.chunks.split_at_mut(chunk_index);
-            let producer = left[chunk_index - 1].verify_buckets[verify_bucket_index].program()?;
-            let consumer = right[0].verify_buckets[verify_bucket_index].program_mut()?;
-            consumer.alias_input_to_output(HIDDEN_STATES_NAME, producer, LAYER_OUTPUTS_NAME)?;
-        }
-        Ok(())
+            .collect()
     }
 
     fn read_draft_taps_from_chunks(
