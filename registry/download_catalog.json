@@ -423,8 +423,8 @@
             "upstream_license": "Apache-2.0"
         },
         {
-            "huggingface_id": "ahmedihamdy/Ternary-Bonsai-2-2B-ANE",
-            "revision": "104f6765b51cadad8c630e66a762df5b6943e3cd",
+            "huggingface_id": "ahmedihamdy/Ternary-Bonsai-2-2B-ANE-vision-DFLASH2",
+            "revision": "fd8b98d103f582ad347f5f45d0c4b6785c6456e3",
             "family": "bonsai_ane",
             "approximate_size_bytes": 3182495569,
             "approximate_memory_bytes": 3558495569,
@@ -459,8 +459,8 @@
             "upstream_license": "Apache-2.0"
         },
         {
-            "huggingface_id": "ahmedihamdy/Ternary-Bonsai-2-4B-ANE",
-            "revision": "4f86e3a4fdb86eb9361d5f87da4de22db36034ca",
+            "huggingface_id": "ahmedihamdy/Ternary-Bonsai-2-4B-ANE-vision-DFLASH2",
+            "revision": "cc1bc269eaadebd644090a6c7f11ede34b6b5dc3",
             "family": "bonsai_ane",
             "approximate_size_bytes": 6179456374,
             "approximate_memory_bytes": 6780456374,
@@ -497,8 +497,8 @@
             "upstream_license": "Apache-2.0"
         },
         {
-            "huggingface_id": "ahmedihamdy/Ternary-Bonsai-2-9B-ANE",
-            "revision": "f1208f35c8663b7a37c71c66e6b4bd137d440c4a",
+            "huggingface_id": "ahmedihamdy/Ternary-Bonsai-2-9B-ANE-vision-DFLASH2",
+            "revision": "0a9f7eabb22346c5e2726907264cb4a6cdaf3de5",
             "family": "bonsai_ane",
             "approximate_size_bytes": 11225111349,
             "approximate_memory_bytes": 12025111349,
