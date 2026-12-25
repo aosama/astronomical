@@ -2,7 +2,6 @@
 //! execution (`#3451` Phase 2).
 
 use std::collections::BTreeSet;
-use std::fmt::Write as _;
 use std::path::Path;
 
 use mlx_bridge::MlxArray;
@@ -10,10 +9,12 @@ use qwen35::RequestDecoderStateStack;
 use qwen35::qwen3_5_core::configuration::Qwen4ExpArchitecture;
 use qwen35::qwen3_5_text::Qwen3_5TextModel;
 use qwen35::qwen4_exp::Qwen4ExpModelBaseExt;
-use serde::{Deserialize, Serialize};
 
-use crate::backend::ModelSqlError;
-use crate::explain::{PredictedTokenCandidate, append_predicted_candidates_section};
+use crate::dml::{
+    MutationOutcome, MutationRequest, SelectReport, SelectRequest, TriggeredVirtualExpert,
+};
+use crate::error::ModelSqlError;
+use crate::explain::PredictedTokenCandidate;
 use crate::patch::virtual_expert_math::format_way2_statement;
 use crate::patch::{
     ConflictResolution, ExecutionMode, ModelPatchStore, PatchFactRecord, PatchOperation,
@@ -31,63 +32,6 @@ use super::patch_calibration::{
     UNIQUE_CONFLICT_PROBABILITY_THRESHOLD, apply_way1_patch_if_matched,
     calibrate_way1_virtual_expert, probe_trigger_prompt, resolve_continuation_token_id,
 };
-
-/// Request payload for `INSERT`, `UPDATE`, or `DELETE` into a `.patch.json` sidecar.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct MutationRequest {
-    pub subject: String,
-    pub relation: String,
-    pub object_text: String,
-    pub cardinality: RelationCardinality,
-    pub conflict_resolution: ConflictResolution,
-    pub operation: PatchOperation,
-    pub target_layer: usize,
-    pub memory_limit_binary_gb: u64,
-}
-
-/// Summary returned after committing one DML mutation.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct MutationOutcome {
-    pub record_id: u64,
-    pub operation_verb: String,
-    pub cardinality: RelationCardinality,
-    pub target_layer: usize,
-    pub alpha: f32,
-    pub beta: f32,
-    pub way2_statement: String,
-    pub base_top_prediction: Option<PredictedTokenCandidate>,
-}
-
-/// Request payload for Dual-Engine `SELECT`.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct SelectRequest {
-    pub prompt: String,
-    pub mode: ExecutionMode,
-    pub top_k_tokens: usize,
-    pub generate_tokens: usize,
-    pub memory_limit_binary_gb: u64,
-}
-
-/// Telemetry of one Way 1 Virtual 257th Expert firing during `SELECT`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct TriggeredVirtualExpert {
-    pub record_id: u64,
-    pub layer_index: usize,
-    pub cosine_score: f32,
-    pub gate_strength: f32,
-}
-
-/// Complete output of `model-sql select`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct SelectReport {
-    pub model_name: String,
-    pub mode: ExecutionMode,
-    pub prompt: String,
-    pub way2_prefix_applied: bool,
-    pub triggered_way1_experts: Vec<TriggeredVirtualExpert>,
-    pub top_predictions: Vec<PredictedTokenCandidate>,
-    pub generated_continuation: String,
-}
 
 /// Internal per-layer output carrying optional captured `mlp_input`.
 pub(super) struct SingleLayerStep {
@@ -245,42 +189,6 @@ pub fn execute_qwen4_select(
         top_predictions,
         generated_continuation,
     })
-}
-
-/// Formats a [`SelectReport`] as human-readable SQL query output.
-#[must_use]
-pub fn render_select_report(report: &SelectReport) -> String {
-    let mut output = String::new();
-    let _ = writeln!(
-        output,
-        "SELECT — {} (mode={:?}, way2_cartridge={})",
-        report.model_name, report.mode, report.way2_prefix_applied
-    );
-    let _ = writeln!(output, "Prompt: {:?}", report.prompt);
-    if report.triggered_way1_experts.is_empty() {
-        let _ = writeln!(
-            output,
-            "Way 1 Virtual 257th Expert: 0 matches (0.0000 perturbation)"
-        );
-    } else {
-        for trigger in &report.triggered_way1_experts {
-            let _ = writeln!(
-                output,
-                "Way 1 Virtual 257th Expert FIRED: record=#{} at L{:02} (cosine={:.4}, gate={:.3})",
-                trigger.record_id, trigger.layer_index, trigger.cosine_score, trigger.gate_strength
-            );
-        }
-    }
-    let heading = format!("\nTOP {} PREDICTIONS:", report.top_predictions.len());
-    append_predicted_candidates_section(&mut output, &heading, &report.top_predictions);
-    if !report.generated_continuation.is_empty() {
-        let _ = writeln!(
-            output,
-            "\nGENERATED CONTINUATION:\n  {}{}",
-            report.prompt, report.generated_continuation
-        );
-    }
-    output
 }
 
 fn build_patch_fact_record(

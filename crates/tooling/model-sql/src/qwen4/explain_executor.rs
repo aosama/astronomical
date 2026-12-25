@@ -13,8 +13,8 @@ use qwen35::qwen3_5_text::Qwen3_5TextModel;
 use qwen35::{Qwen3_5ArtifactValidator, Qwen3_5Tokenizer, TextModelChunkingConfiguration};
 use runtime_integration::{MlxMemoryLimits, MlxRuntime};
 
-use crate::backend::ModelSqlError;
 use crate::binary_units::{BYTES_PER_BINARY_GB, effective_bandwidth_binary_gb_per_second};
+use crate::error::ModelSqlError;
 use crate::explain::{
     ExplainAnalyzeOptions, ExplainAnalyzeReport, LogitLensLayerSnapshot, OperatorKind,
     PredictedTokenCandidate, QueryPlanNode,

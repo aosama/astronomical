@@ -1,0 +1,28 @@
+[package]
+name = "model-sql-contract"
+description = "Pure-Rust SQL database schema, EXPLAIN ANALYZE query plan, and Dual-Engine LSM-Tree DML patch contracts (.patch.json) shared across model families, serving, Observatory, and tooling."
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+autotests = false
+
+# Layer 0 contract crate: pure Rust with zero MLX, hardware, foundation, or
+# model-family dependencies so daemons, REST contracts, model families, and
+# offline tooling can share one typed SQL/patch surface (#3451).
+[package.metadata.astronomical]
+test-lanes = ["integration", "integration-and-rest", "nextest"]
+
+[lints]
+workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile = "=3.27.0"

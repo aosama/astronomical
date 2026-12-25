@@ -14,7 +14,7 @@ use qwen35::qwen3_5_text::Qwen3_5TextModel;
 use qwen35::qwen4_exp::Qwen4ExpModelBaseExt;
 use qwen35::qwen4_exp::layer_weights::{FlashNextLayerWeights, NgramLayerWeights};
 
-use crate::backend::ModelSqlError;
+use crate::error::ModelSqlError;
 use crate::explain::{BrinJoinStats, DeltaNetGateStats, OperatorKind, QueryPlanNode};
 
 use super::explain_metrics::{

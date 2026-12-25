@@ -2,17 +2,14 @@
 
 use std::path::PathBuf;
 
-use crate::backend::{ModelDatabaseBackend, ModelSqlError};
+use crate::backend_registry::resolve_backend_for_model;
 use crate::cli_dml::{
     DmlCommand, execute_dml_command, parse_mutation_arguments, parse_patch_list_arguments,
     parse_select_arguments,
 };
-use crate::explain::ExplainAnalyzeOptions;
-use crate::qwen4::Qwen4DatabaseBackend;
-use crate::schema::{render_schema_ddl, render_schema_json};
-
-#[cfg(feature = "direct-mlx")]
-use crate::explain::{render_explain_json, render_explain_text};
+use crate::error::ModelSqlError;
+use crate::explain::{ExplainAnalyzeOptions, render_explain_text};
+use crate::schema::render_schema_ddl;
 
 pub const USAGE: &str = "usage: model-sql <describe|explain|insert|update|delete|select|patch-list> [OPTIONS]\n\
   describe   --model PATH [--format ddl|json]\n\
@@ -66,57 +63,30 @@ pub fn parse_arguments(raw_arguments: &[String]) -> Result<ModelSqlCommand, Stri
 /// Parses and executes a CLI command, returning the rendered stdout text.
 pub fn execute_cli(raw_arguments: &[String]) -> Result<String, String> {
     let command = parse_arguments(raw_arguments)?;
-    let backend = Qwen4DatabaseBackend;
     match command {
         ModelSqlCommand::Describe {
             model_directory,
             format,
         } => {
+            let backend = resolve_backend_for_model(&model_directory).map_err(format_sql_error)?;
             let schema = backend
                 .describe_schema(&model_directory)
                 .map_err(format_sql_error)?;
-            match format {
-                OutputFormat::HumanReadable => Ok(render_schema_ddl(&schema)),
-                OutputFormat::Json => {
-                    render_schema_json(&schema).map_err(|err| format!("json error: {err}"))
-                }
-            }
+            render_formatted_output(format, &schema, render_schema_ddl)
         }
         ModelSqlCommand::Explain {
             model_directory,
             options,
             format,
-        } => execute_explain_command(&backend, &model_directory, &options, format),
+        } => {
+            let backend = resolve_backend_for_model(&model_directory).map_err(format_sql_error)?;
+            let report = backend
+                .explain_analyze(&model_directory, &options)
+                .map_err(format_sql_error)?;
+            render_formatted_output(format, &report, render_explain_text)
+        }
         ModelSqlCommand::Dml(dml_command) => execute_dml_command(dml_command),
     }
-}
-
-#[cfg(feature = "direct-mlx")]
-fn execute_explain_command(
-    backend: &Qwen4DatabaseBackend,
-    model_directory: &std::path::Path,
-    options: &ExplainAnalyzeOptions,
-    format: OutputFormat,
-) -> Result<String, String> {
-    let report = backend
-        .explain_analyze(model_directory, options)
-        .map_err(format_sql_error)?;
-    match format {
-        OutputFormat::HumanReadable => Ok(render_explain_text(&report)),
-        OutputFormat::Json => {
-            render_explain_json(&report).map_err(|err| format!("json error: {err}"))
-        }
-    }
-}
-
-#[cfg(not(feature = "direct-mlx"))]
-fn execute_explain_command(
-    _backend: &Qwen4DatabaseBackend,
-    _model_directory: &std::path::Path,
-    _options: &ExplainAnalyzeOptions,
-    _format: OutputFormat,
-) -> Result<String, String> {
-    Err("`model-sql explain` requires the `direct-mlx` feature (`cargo run -p model-sql --features direct-mlx -- explain ...` or `cargo xtask model-sql explain ...`)".to_owned())
 }
 
 pub(crate) fn parse_single_path_and_format(

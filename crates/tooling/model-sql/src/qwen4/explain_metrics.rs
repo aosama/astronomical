@@ -15,7 +15,7 @@ use qwen35::qwen4_exp::accelerators::FlashNextModelAcceleratorsExt;
 use qwen35::qwen4_exp::ngram_table_geometry::NgramTableGeometry;
 use qwen35::qwen4_exp::request_state::Qwen4ExpRequestState;
 
-use crate::backend::ModelSqlError;
+use crate::error::ModelSqlError;
 use crate::explain::{
     BrinJoinStats, DeltaNetGateStats, NgramLookupRow, PredictedTokenCandidate,
     RoutedExpertSelection,

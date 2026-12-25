@@ -12,7 +12,7 @@ use qwen35::Qwen3_5Tokenizer;
 use qwen35::qwen3_5_core::configuration::Qwen4ExpArchitecture;
 use qwen35::qwen3_5_text::Qwen3_5TextModel;
 
-use crate::backend::ModelSqlError;
+use crate::error::ModelSqlError;
 use crate::explain::PredictedTokenCandidate;
 use crate::patch::{
     DEFAULT_COSINE_THRESHOLD, PatchOperation, RelationCardinality, VirtualExpertEntry,

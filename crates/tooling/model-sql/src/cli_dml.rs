@@ -4,11 +4,13 @@
 
 use std::path::PathBuf;
 
+use crate::backend_registry::resolve_backend_for_model;
 use crate::cli::{
     OutputFormat, USAGE, parse_format_flag, parse_memory_limit_flag, parse_path_flag,
     parse_positive_integer, parse_single_path_and_format, render_formatted_output,
     require_flag_value, require_option,
 };
+use crate::dml::{MutationRequest, SelectRequest, render_mutation_outcome, render_select_report};
 use crate::patch::{
     ConflictResolution, ExecutionMode, ModelPatchStore, PatchOperation, QWEN4_DEFAULT_FACT_LAYER,
     RelationCardinality, render_patch_table,
@@ -162,25 +164,14 @@ pub fn parse_patch_list_arguments(arguments: &[String]) -> Result<DmlCommand, St
     Ok(DmlCommand::PatchList { patch_path, format })
 }
 
-/// Executes a parsed [`DmlCommand`] and returns rendered stdout text.
+/// Executes a parsed [`DmlCommand`] through the checkpoint's resolved
+/// [`crate::ModelDatabaseBackend`] and returns rendered stdout text.
 pub fn execute_dml_command(command: DmlCommand) -> Result<String, String> {
     match command {
         DmlCommand::PatchList { patch_path, format } => {
             let store = ModelPatchStore::load(&patch_path).map_err(|err| err.to_string())?;
             render_formatted_output(format, &store, render_patch_table)
         }
-        gpu_command => execute_gpu_dml_command(gpu_command),
-    }
-}
-
-#[cfg(feature = "direct-mlx")]
-fn execute_gpu_dml_command(command: DmlCommand) -> Result<String, String> {
-    use crate::qwen4::patch_executor::{
-        MutationRequest, SelectRequest, execute_qwen4_mutation, execute_qwen4_select,
-        render_select_report,
-    };
-
-    match command {
         DmlCommand::Mutate {
             model_directory,
             patch_path,
@@ -194,6 +185,8 @@ fn execute_gpu_dml_command(command: DmlCommand) -> Result<String, String> {
             memory_limit_binary_gb,
             format,
         } => {
+            let backend =
+                resolve_backend_for_model(&model_directory).map_err(|err| err.to_string())?;
             let request = MutationRequest {
                 subject,
                 relation,
@@ -204,20 +197,11 @@ fn execute_gpu_dml_command(command: DmlCommand) -> Result<String, String> {
                 target_layer,
                 memory_limit_binary_gb,
             };
-            let outcome = execute_qwen4_mutation(&model_directory, &patch_path, &request)
+            let outcome = backend
+                .execute_mutation(&model_directory, &patch_path, &request)
                 .map_err(|err| err.to_string())?;
             render_formatted_output(format, &outcome, |committed| {
-                format!(
-                    "{} COMMITTED: record=#{} | cardinality={} | layer=L{:02} | Way1 alpha=+{:.1}, beta=-{:.1}\n  Way2: {}\n  Saved: {}\n",
-                    committed.operation_verb,
-                    committed.record_id,
-                    committed.cardinality.label(),
-                    committed.target_layer,
-                    committed.alpha,
-                    committed.beta,
-                    committed.way2_statement,
-                    patch_path.display()
-                )
+                render_mutation_outcome(committed, &patch_path)
             })
         }
         DmlCommand::Select {
@@ -230,6 +214,8 @@ fn execute_gpu_dml_command(command: DmlCommand) -> Result<String, String> {
             memory_limit_binary_gb,
             format,
         } => {
+            let backend =
+                resolve_backend_for_model(&model_directory).map_err(|err| err.to_string())?;
             let request = SelectRequest {
                 prompt,
                 mode,
@@ -237,20 +223,12 @@ fn execute_gpu_dml_command(command: DmlCommand) -> Result<String, String> {
                 generate_tokens,
                 memory_limit_binary_gb,
             };
-            let report = execute_qwen4_select(&model_directory, patch_path.as_deref(), &request)
+            let report = backend
+                .execute_select(&model_directory, patch_path.as_deref(), &request)
                 .map_err(|err| err.to_string())?;
             render_formatted_output(format, &report, render_select_report)
         }
-        DmlCommand::PatchList { .. } => unreachable!("patch-list handled before GPU dispatch"),
     }
-}
-
-#[cfg(not(feature = "direct-mlx"))]
-fn execute_gpu_dml_command(_command: DmlCommand) -> Result<String, String> {
-    Err(
-        "GPU DML verbs (`insert`, `update`, `delete`, `select`) require `--features direct-mlx` (or `cargo xtask model-sql <verb> ...`)"
-            .to_owned(),
-    )
 }
 
 fn build_mutation_operation(

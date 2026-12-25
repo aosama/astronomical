@@ -7,7 +7,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::backend::ModelSqlError;
+use crate::error::ModelSqlError;
 
 /// Current on-disk schema version of a `model-sql` patch sidecar.
 pub const PATCH_STORE_SCHEMA_VERSION: u32 = 1;

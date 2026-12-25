@@ -19,7 +19,7 @@ use qwen35::qwen4_exp::request_state::{Qwen4ExpRequestState, layer_and_qwen4_exp
 use qwen35::qwen4_exp::sparse_attention::SparseAttentionIndexerForwardOptions;
 use qwen35::{RequestDecoderStateStack, request_decoder_state_from_qwen3_5_config};
 
-use crate::backend::ModelSqlError;
+use crate::error::ModelSqlError;
 
 use super::explain_layer_steps::slice_last_token_row;
 use super::explain_metrics::map_execution_error;

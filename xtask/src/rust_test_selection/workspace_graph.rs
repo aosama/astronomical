@@ -13,6 +13,7 @@ pub(crate) struct WorkspacePackage {
     pub relative_directory: String,
     pub test_target_names: BTreeSet<String>,
     pub local_dependency_names: BTreeSet<String>,
+    pub required_local_dependency_names: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -98,6 +99,37 @@ impl WorkspaceGraph {
         }
         affected_packages
     }
+
+    /// True when `target_dependency` is among `package_names` or is reached
+    /// through non-optional local dependencies of any package in
+    /// `package_names`. Optional dependencies stay off in default-feature
+    /// builds, so a crate with `runtime-integration` behind an opt-in feature
+    /// does not compile `mlx.metallib`.
+    pub(crate) fn any_package_requires(
+        &self,
+        package_names: &BTreeSet<String>,
+        target_dependency: &str,
+    ) -> bool {
+        let mut visited: BTreeSet<&str> = BTreeSet::new();
+        let mut visit_queue: VecDeque<&str> = VecDeque::new();
+        for package_name in package_names {
+            visit_queue.push_back(package_name.as_str());
+        }
+        while let Some(package_name) = visit_queue.pop_front() {
+            if !visited.insert(package_name) {
+                continue;
+            }
+            if package_name == target_dependency {
+                return true;
+            }
+            if let Some(workspace_package) = self.packages.get(package_name) {
+                for dependency_name in &workspace_package.required_local_dependency_names {
+                    visit_queue.push_back(dependency_name.as_str());
+                }
+            }
+        }
+        false
+    }
 }
 
 fn workspace_package_from_value(
@@ -119,7 +151,8 @@ fn workspace_package_from_value(
     Ok(WorkspacePackage {
         relative_directory,
         test_target_names: test_target_names(package_value),
-        local_dependency_names: local_dependency_names(package_value),
+        local_dependency_names: local_dependency_names(package_value, true),
+        required_local_dependency_names: local_dependency_names(package_value, false),
     })
 }
 
@@ -150,8 +183,13 @@ fn is_test_kind(kind_value: &serde_json::Value) -> bool {
 }
 
 /// Path dependencies of every kind: workspace packages are the only local
-/// dependencies, and dev-dependencies reach the package's tests.
-fn local_dependency_names(package_value: &serde_json::Value) -> BTreeSet<String> {
+/// dependencies, and dev-dependencies reach the package's tests. When
+/// `include_optional` is false, optional dependencies are excluded so callers
+/// can tell what a default-feature build actually compiles.
+fn local_dependency_names(
+    package_value: &serde_json::Value,
+    include_optional: bool,
+) -> BTreeSet<String> {
     let mut dependency_names = BTreeSet::new();
     let dependencies = package_value
         .get("dependencies")
@@ -160,6 +198,13 @@ fn local_dependency_names(package_value: &serde_json::Value) -> BTreeSet<String>
         let is_local = dependency_value
             .get("path")
             .is_some_and(serde_json::Value::is_string);
+        let is_optional = dependency_value
+            .get("optional")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        if !include_optional && is_optional {
+            continue;
+        }
         if let (true, Some(dependency_name)) = (
             is_local,
             dependency_value
