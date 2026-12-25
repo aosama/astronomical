@@ -1,54 +1,47 @@
-//! Background Core ML / Apple Neural Engine pre-specialization for packaged
-//! Ternary-Bonsai bundles.
+//! Cache-budget-aware background Core ML / Apple Neural Engine pre-specialization
+//! for packaged Ternary-Bonsai bundles (issue #3515).
 //!
-//! Compiling `.mlmodelc` functions into macOS's `coreml_model_cache` and
-//! `aned` hardware store ahead of time removes the 1-2 minute cold-start wait
-//! from a user's first chat or image request while dropping every program as
-//! soon as it finishes so zero memory stays resident.
+//! macOS's `aned` daemon enforces an approximately 3.5–4.0 GB per-application
+//! compiled `.hwx` cache ceiling. Pre-specializing multi-tier or multi-chunk
+//! sets beyond that ceiling self-evicts `reply_1` and evicts smaller bundles.
+//! This module sweeps orphaned `.tmp.<pid>_*.bundle` staging folders, estimates
+//! a bundle's base-tier startup `.hwx` footprint (`output_head:main`, `reply_1`,
+//! and the smallest multi-token prefill width), skips bundles that exceed the
+//! `aned` cache budget, and pre-specializes only the cache-fitting startup set.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Instant;
 
-use model_discovery::families::bonsai_ane::{
-    BONSAI_ANE_DEFAULT_PREWARM_MAX_CONTEXT_TIER, BonsaiAneManifest,
-};
+use model_discovery::families::bonsai_ane::BonsaiAneManifest;
 use neural_engine::core_ml::{CoreMlComputeUnits, CoreMlGraphProgram};
-use neural_engine::decoder_run::run_error::DecoderRunError;
 use neural_engine::decoder_run::stateful_decoder_stack::{
-    LazyChunkBucketSpec, LazyOutputHeadFunctionSpec, load_lazy_chunk_bucket_spec,
-};
-use neural_engine::decoder_run::vision_encoder_runner::{
-    LazyVisionBucketSpec, load_lazy_vision_bucket_spec,
-};
-use neural_engine::documents::dflash_drafter::{
-    draft_round_function_name, draft_round_interface, ingest_context_function_name,
-    ingest_context_interface,
-};
-use neural_engine::documents::vision_tower::{
-    vision_function_name_for_patches, vision_tower_function_interface,
+    LazyChunkBucketSpec, load_lazy_chunk_bucket_spec,
 };
 use neural_engine::graph_interface::GraphInterface;
 
-use crate::dflash_speculation::drafter_shape_from_manifest;
+use crate::coreml_cache_hygiene::sweep_current_app_orphaned_e5_staging_bundles;
 use crate::loader::{
-    BonsaiAneLoadError, build_chunk_function_spec, build_speculative_head_specs,
-    output_head_interface_from_manifest, vision_tower_shape_from_manifest,
+    BonsaiAneLoadError, build_chunk_function_spec, output_head_interface_from_manifest,
+    synchronous_startup_prefill_width,
 };
 
 /// A single background Core ML specialization thread keeps prewarm quiet on
-/// laptops and avoids saturating macOS's single `ANECompilerService` when a
-/// live request arrives.
+/// laptops and avoids saturating macOS's single `ANECompilerService`.
 const DEFAULT_PREWARM_CONCURRENCY: usize = 1;
-/// Highest context tier pre-specialized eagerly in the background. Shared via
-/// `bonsai_ane_discovery` so the worker prewarm planner and daemon stamp
-/// ledger stay locked to the exact same 32K tier ceiling.
-pub(crate) const DEFAULT_PREWARM_MAX_CONTEXT_TIER: usize =
-    BONSAI_ANE_DEFAULT_PREWARM_MAX_CONTEXT_TIER;
 
-/// Summary returned once every Core ML program in a pure-ANE bundle has been
-/// specialized into `coreml_model_cache`.
+/// Conservative per-application `aned` compiled-program cache budget in binary
+/// bytes (`3.5 GB` = `3,758,096,384` bytes, issue #3515).
+///
+/// Empirically measured on macOS: `aned` evicts compiled `.hwx` binaries per
+/// bundle ID around ~3.5–4.0 GB. Pre-specializing a bundle whose base startup
+/// working set exceeds this ceiling self-evicts its own `reply_1` chunks and
+/// evicts smaller resident-cacheable bundles (such as 2B).
+pub(crate) const ANED_PER_APP_CACHE_BUDGET_BYTES: u64 = (7 * (1_u64 << 30)) / 2;
+
+/// Summary returned once cache-fitting startup programs in a pure-ANE bundle
+/// have been specialized into `coreml_model_cache`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BonsaiAnePrewarmSummary {
     pub compiled_program_count: usize,
@@ -61,16 +54,12 @@ pub(crate) enum PrewarmProgramTask {
         head_path: PathBuf,
         interface: GraphInterface,
     },
-    OutputHeadFunction(LazyOutputHeadFunctionSpec),
     DecoderBucket(LazyChunkBucketSpec),
-    VisionBucket(LazyVisionBucketSpec),
 }
 
-/// Pre-specializes Core ML programs in `bundle_directory` (`output_head`, base
-/// and long-context chunk × width buckets up to
-/// `DEFAULT_PREWARM_MAX_CONTEXT_TIER`, and every vision-tower patch bucket)
-/// into macOS's `coreml_model_cache`, dropping each program immediately after
-/// load.
+/// Pre-specializes cache-fitting base-tier startup Core ML programs in
+/// `bundle_directory` into macOS's `coreml_model_cache`, dropping each program
+/// immediately after load so zero memory stays resident.
 pub fn prewarm_bonsai_ane_bundle(
     bundle_directory: &Path,
 ) -> Result<BonsaiAnePrewarmSummary, BonsaiAneLoadError> {
@@ -82,8 +71,26 @@ fn prewarm_bonsai_ane_bundle_with_concurrency(
     max_concurrency: usize,
 ) -> Result<BonsaiAnePrewarmSummary, BonsaiAneLoadError> {
     let started_at = Instant::now();
+    let _ = sweep_current_app_orphaned_e5_staging_bundles();
     let manifest = BonsaiAneManifest::read_from_directory(bundle_directory)?;
-    let tasks = collect_prewarm_program_tasks(bundle_directory, &manifest)?;
+    let estimated_bytes = estimate_startup_aned_footprint_bytes(bundle_directory, &manifest);
+    if estimated_bytes > ANED_PER_APP_CACHE_BUDGET_BYTES {
+        let elapsed_millis = u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+        tracing::info!(
+            model_name = %manifest.model_name,
+            estimated_gb = format_args!("{:.2}", estimated_bytes as f64 / (1_u64 << 30) as f64),
+            budget_gb = format_args!(
+                "{:.2}",
+                ANED_PER_APP_CACHE_BUDGET_BYTES as f64 / (1_u64 << 30) as f64
+            ),
+            "skipping background Neural Engine prewarm because base startup footprint exceeds macOS aned per-app cache ceiling"
+        );
+        return Ok(BonsaiAnePrewarmSummary {
+            compiled_program_count: 0,
+            elapsed_millis,
+        });
+    }
+    let tasks = collect_startup_prewarm_tasks(bundle_directory, &manifest)?;
     run_prewarm_tasks_bounded(&tasks, max_concurrency)?;
     let elapsed_millis = u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
     Ok(BonsaiAnePrewarmSummary {
@@ -92,169 +99,62 @@ fn prewarm_bonsai_ane_bundle_with_concurrency(
     })
 }
 
-/// Builds every Core ML program load needed to make `bundle_directory` warm
-/// across startup (`output_head` + base-tier `reply_1`), base-tier multi-token
-/// prefill (`prompt_128`, `prompt_32`, ...), optional vision buckets, and any
-/// higher context tiers up to `DEFAULT_PREWARM_MAX_CONTEXT_TIER` (32K).
-pub(crate) fn collect_prewarm_program_tasks(
+/// Estimates the compiled `.hwx` cache footprint of synchronous startup tasks
+/// (`output_head:main`, `reply_1`, and `synchronous_startup_prefill_width`)
+/// from each `.mlmodelc/weights/weight.bin` file on disk.
+#[must_use]
+pub(crate) fn estimate_startup_aned_footprint_bytes(
     bundle_directory: &Path,
     manifest: &BonsaiAneManifest,
-) -> Result<Vec<PrewarmProgramTask>, BonsaiAneLoadError> {
-    collect_prewarm_program_tasks_up_to_tier(
-        bundle_directory,
-        manifest,
-        DEFAULT_PREWARM_MAX_CONTEXT_TIER,
-    )
+) -> u64 {
+    let head_weights = modelc_weight_bytes(&bundle_directory.join(&manifest.output_head_file));
+    let startup_width_count =
+        1_u64 + u64::from(synchronous_startup_prefill_width(&manifest.function_widths).is_some());
+    let chunk_weights_sum: u64 = manifest
+        .chunks
+        .iter()
+        .map(|chunk| modelc_weight_bytes(&bundle_directory.join(&chunk.file_name)))
+        .sum();
+    head_weights.saturating_add(chunk_weights_sum.saturating_mul(startup_width_count))
 }
 
-pub(crate) fn collect_prewarm_program_tasks_up_to_tier(
+fn modelc_weight_bytes(modelc_directory: &Path) -> u64 {
+    std::fs::metadata(modelc_directory.join("weights").join("weight.bin"))
+        .map_or(0, |meta| meta.len())
+}
+
+/// Collects only the synchronous base-tier startup programs (`output_head:main`,
+/// `reply_1`, and `synchronous_startup_prefill_width`) so background prewarm
+/// never pushes wider buckets or 16K/32K tiers that evict `reply_1` from `aned`.
+pub(crate) fn collect_startup_prewarm_tasks(
     bundle_directory: &Path,
     manifest: &BonsaiAneManifest,
-    max_context_tier: usize,
 ) -> Result<Vec<PrewarmProgramTask>, BonsaiAneLoadError> {
     let mut tasks = Vec::new();
     tasks.push(PrewarmProgramTask::OutputHead {
         head_path: bundle_directory.join(&manifest.output_head_file),
         interface: output_head_interface_from_manifest(manifest)?,
     });
-    if let Some(drafter) = &manifest.drafter {
-        let (verify_head_spec, draft_head_spec) =
-            build_speculative_head_specs(bundle_directory, manifest, drafter.block_size)?;
-        tasks.push(PrewarmProgramTask::OutputHeadFunction(verify_head_spec));
-        tasks.push(PrewarmProgramTask::OutputHeadFunction(draft_head_spec));
-        append_drafter_tasks(&mut tasks, bundle_directory, drafter)?;
+    let mut startup_widths = vec![1_usize];
+    if let Some(prefill_width) = synchronous_startup_prefill_width(&manifest.function_widths) {
+        startup_widths.push(prefill_width);
     }
-    let ordered_widths = ordered_prewarm_widths(&manifest.function_widths);
-    let context_tiers = manifest.effective_context_tiers();
     let base_tier_slots = manifest.effective_bank_slots();
-    // Warm the base 8K tier (`reply_1`, `prompt_128`, `prompt_32`) and vision
-    // ahead of higher context tiers so even an interrupted background prewarm
-    // leaves standard <= 8K chat and image requests instant.
-    append_decoder_tier_tasks(
-        &mut tasks,
-        bundle_directory,
-        manifest,
-        base_tier_slots,
-        &ordered_widths,
-    )?;
-    if let Some(vision) = &manifest.vision {
-        append_vision_tasks(&mut tasks, bundle_directory, vision)?;
-    }
-    for &tier_slots in &context_tiers {
-        if tier_slots == base_tier_slots || tier_slots > max_context_tier {
-            continue;
-        }
-        append_decoder_tier_tasks(
-            &mut tasks,
-            bundle_directory,
-            manifest,
-            tier_slots,
-            &ordered_widths,
-        )?;
-    }
-    Ok(tasks)
-}
-
-fn append_decoder_tier_tasks(
-    tasks: &mut Vec<PrewarmProgramTask>,
-    bundle_directory: &Path,
-    manifest: &BonsaiAneManifest,
-    tier_slots: usize,
-    ordered_widths: &[usize],
-) -> Result<(), BonsaiAneLoadError> {
-    for &token_count in ordered_widths {
+    for &token_count in &startup_widths {
         for (chunk_index, chunk_entry) in manifest.chunks.iter().enumerate() {
             let bucket_spec = build_chunk_function_spec(
                 bundle_directory,
                 manifest,
                 chunk_index,
                 chunk_entry,
-                tier_slots,
+                base_tier_slots,
                 token_count,
                 false,
             )?;
             tasks.push(PrewarmProgramTask::DecoderBucket(bucket_spec));
         }
     }
-    if let Some(drafter) = &manifest.drafter {
-        for (chunk_index, chunk_entry) in manifest.chunks.iter().enumerate() {
-            let verify_spec = build_chunk_function_spec(
-                bundle_directory,
-                manifest,
-                chunk_index,
-                chunk_entry,
-                tier_slots,
-                drafter.block_size,
-                true,
-            )?;
-            tasks.push(PrewarmProgramTask::DecoderBucket(verify_spec));
-        }
-    }
-    Ok(())
-}
-
-fn append_drafter_tasks(
-    tasks: &mut Vec<PrewarmProgramTask>,
-    bundle_directory: &Path,
-    drafter: &model_discovery::families::bonsai_ane::BonsaiAneDrafterManifest,
-) -> Result<(), BonsaiAneLoadError> {
-    let drafter_path = bundle_directory.join(&drafter.drafter_file);
-    let shape = drafter_shape_from_manifest(drafter);
-    let draft_iface = draft_round_interface(&shape)
-        .map_err(|err| BonsaiAneLoadError::DecoderRun(DecoderRunError::Vision(err.to_string())))?;
-    let ingest_iface = ingest_context_interface(&shape)
-        .map_err(|err| BonsaiAneLoadError::DecoderRun(DecoderRunError::Vision(err.to_string())))?;
-    tasks.push(PrewarmProgramTask::DecoderBucket(LazyChunkBucketSpec {
-        chunk_path: drafter_path.clone(),
-        function_name: draft_round_function_name(shape.block_size),
-        interface: draft_iface,
-        compute_units: CoreMlComputeUnits::CpuAndNeuralEngine,
-    }));
-    tasks.push(PrewarmProgramTask::DecoderBucket(LazyChunkBucketSpec {
-        chunk_path: drafter_path,
-        function_name: ingest_context_function_name(shape.ingest_context_width),
-        interface: ingest_iface,
-        compute_units: CoreMlComputeUnits::CpuAndNeuralEngine,
-    }));
-    Ok(())
-}
-
-fn append_vision_tasks(
-    tasks: &mut Vec<PrewarmProgramTask>,
-    bundle_directory: &Path,
-    vision: &model_discovery::families::bonsai_ane::BonsaiAneVisionManifest,
-) -> Result<(), BonsaiAneLoadError> {
-    let vision_path = bundle_directory.join(&vision.vision_tower_file);
-    let vision_shape = vision_tower_shape_from_manifest(vision);
-    for &patch_count in &vision.patch_buckets {
-        let interface =
-            vision_tower_function_interface(vision_shape, patch_count).map_err(|error| {
-                BonsaiAneLoadError::DecoderRun(DecoderRunError::Vision(error.to_string()))
-            })?;
-        tasks.push(PrewarmProgramTask::VisionBucket(LazyVisionBucketSpec {
-            vision_tower_path: vision_path.clone(),
-            function_name: vision_function_name_for_patches(patch_count),
-            interface,
-            compute_units: CoreMlComputeUnits::CpuAndNeuralEngine,
-        }));
-    }
-    Ok(())
-}
-
-fn ordered_prewarm_widths(function_widths: &[usize]) -> Vec<usize> {
-    let mut widths = Vec::with_capacity(function_widths.len());
-    if function_widths.contains(&1) {
-        widths.push(1);
-    }
-    let mut multi_token: Vec<usize> = function_widths
-        .iter()
-        .copied()
-        .filter(|&width| width != 1)
-        .collect();
-    multi_token.sort_by_key(|&width| std::cmp::Reverse(width));
-    multi_token.dedup();
-    widths.extend(multi_token);
-    widths
+    Ok(tasks)
 }
 
 fn run_prewarm_tasks_bounded(
@@ -319,21 +219,8 @@ fn execute_prewarm_task(task: &PrewarmProgramTask) -> Result<(), BonsaiAneLoadEr
             )?;
             drop(compiled_program);
         }
-        PrewarmProgramTask::OutputHeadFunction(spec) => {
-            let compiled_program = CoreMlGraphProgram::load_function(
-                &spec.model_path,
-                Some(&spec.function_name),
-                spec.interface.clone(),
-                spec.compute_units,
-            )?;
-            drop(compiled_program);
-        }
         PrewarmProgramTask::DecoderBucket(spec) => {
             let compiled_program = load_lazy_chunk_bucket_spec(spec)?;
-            drop(compiled_program);
-        }
-        PrewarmProgramTask::VisionBucket(spec) => {
-            let compiled_program = load_lazy_vision_bucket_spec(spec)?;
             drop(compiled_program);
         }
     }

@@ -14,12 +14,12 @@ use thiserror::Error;
 pub const BONSAI_ANE_MANIFEST_FILE_NAME: &str = "astronomical-ane-model.json";
 pub const BONSAI_ANE_FORMAT_VERSION: u32 = 1;
 pub const BONSAI_ANE_ARCHITECTURE: &str = "bonsai_ane";
-/// Highest context tier pre-specialized eagerly in the background. Warming
-/// 8K, 16K, and 32K covers standard chats, multi-turn tool sessions, and
-/// multi-page document/PDF attachments without spending extra minutes on
-/// startup compiling rarely-used 64K/128K tiers (which still specialize on
-/// demand the first time a prompt exceeds 32K tokens).
-pub const BONSAI_ANE_DEFAULT_PREWARM_MAX_CONTEXT_TIER: usize = 32_768;
+/// Highest context tier pre-specialized eagerly in the background (`8,192`
+/// base tier, issue #3515). macOS's `aned` daemon enforces an ~3.5–4.0 GB
+/// per-application compiled `.hwx` cache ceiling, so warming higher 16K/32K
+/// tiers in the background self-evicts base-tier `reply_1` programs; higher
+/// tiers still specialize on demand when a conversation exceeds 8K tokens.
+pub const BONSAI_ANE_DEFAULT_PREWARM_MAX_CONTEXT_TIER: usize = 8_192;
 
 /// Canonical MIL function name for a chunk's base-tier token width.
 #[must_use]

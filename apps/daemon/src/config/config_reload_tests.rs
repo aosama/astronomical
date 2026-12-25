@@ -571,7 +571,7 @@ pub(crate) fn sample_resolved_config() -> ResolvedRuntimeConfig {
     }
 }
 
-pub(super) fn sample_runtime_model_policy() -> RuntimeModelPolicy {
+pub(crate) fn sample_runtime_model_policy() -> RuntimeModelPolicy {
     RuntimeModelPolicy {
         model_directory: PathBuf::from("/tmp/models/default"),
         generation_defaults: crate::RuntimeModelGenerationDefaults {

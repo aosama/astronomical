@@ -8,7 +8,6 @@
 //! sampling takes sub-millisecond time instead of evaluating 500,000 `exp()`
 //! calls per token.
 
-#[cfg(test)]
 use super::locked_surface_batch_scan::{
     conservative_fp16_lower_bound, fp16_to_ordered_i16, is_fp16_non_finite,
 };
@@ -201,25 +200,31 @@ fn find_peak_across_surfaces(
     column_index: usize,
 ) -> Result<(u32, f32), TokenSamplingError> {
     let mut best_token_id: Option<u32> = None;
-    let mut peak_logit = f32::NEG_INFINITY;
+    let mut best_ordered = i16::MIN;
+    let mut best_bits = 0_u16;
     let mut token_offset = 0_usize;
     for surface in locked_surfaces {
         let slice_length = surface.channel_count();
         for local_index in 0..slice_length {
-            let token_index = token_offset + local_index;
-            let logit = f16_bits_to_f32(surface.fp16_element(local_index, column_index));
-            if !logit.is_finite() {
-                return Err(TokenSamplingError::LogitNotFinite { token_index });
+            let fp16_bits = surface.fp16_row(local_index)[column_index];
+            if is_fp16_non_finite(fp16_bits) {
+                return Err(TokenSamplingError::LogitNotFinite {
+                    token_index: token_offset + local_index,
+                });
             }
-            if best_token_id.is_none() || logit > peak_logit {
-                peak_logit = logit;
-                best_token_id = Some(token_index as u32);
+            // Integer binary16 ordering avoids 248K software f16->f32 conversions
+            // per token while preserving IEEE-754 tie-breaking (-0.0 == +0.0).
+            let ordered = fp16_to_ordered_i16(fp16_bits);
+            if best_token_id.is_none() || ordered > best_ordered {
+                best_ordered = ordered;
+                best_bits = fp16_bits;
+                best_token_id = Some((token_offset + local_index) as u32);
             }
         }
         token_offset += slice_length;
     }
     match best_token_id {
-        Some(token_id) => Ok((token_id, peak_logit)),
+        Some(token_id) => Ok((token_id, f16_bits_to_f32(best_bits))),
         None => Err(TokenSamplingError::NoLogits),
     }
 }
@@ -229,17 +234,21 @@ fn collect_candidates_across_surfaces(
     column_index: usize,
     logit_threshold: f32,
 ) -> Vec<CandidateLogit> {
+    let ordered_threshold = conservative_fp16_lower_bound(logit_threshold);
     let mut candidates = Vec::with_capacity(64);
     let mut token_offset = 0_usize;
     for surface in locked_surfaces {
         let slice_length = surface.channel_count();
         for local_index in 0..slice_length {
-            let logit = f16_bits_to_f32(surface.fp16_element(local_index, column_index));
-            if logit >= logit_threshold {
-                candidates.push(CandidateLogit {
-                    token_id: (token_offset + local_index) as u32,
-                    logit,
-                });
+            let fp16_bits = surface.fp16_row(local_index)[column_index];
+            if fp16_to_ordered_i16(fp16_bits) >= ordered_threshold {
+                let logit = f16_bits_to_f32(fp16_bits);
+                if logit >= logit_threshold {
+                    candidates.push(CandidateLogit {
+                        token_id: (token_offset + local_index) as u32,
+                        logit,
+                    });
+                }
             }
         }
         token_offset += slice_length;
@@ -249,24 +258,27 @@ fn collect_candidates_across_surfaces(
 
 fn find_peak_across_fp16_slices(fp16_slices: &[&[u16]]) -> Result<(u32, f32), TokenSamplingError> {
     let mut best_token_id: Option<u32> = None;
-    let mut peak_logit = f32::NEG_INFINITY;
+    let mut best_ordered = i16::MIN;
+    let mut best_bits = 0_u16;
     let mut token_offset = 0_usize;
     for slice in fp16_slices {
         for (local_index, &fp16_bits) in slice.iter().enumerate() {
-            let token_index = token_offset + local_index;
-            let logit = f16_bits_to_f32(fp16_bits);
-            if !logit.is_finite() {
-                return Err(TokenSamplingError::LogitNotFinite { token_index });
+            if is_fp16_non_finite(fp16_bits) {
+                return Err(TokenSamplingError::LogitNotFinite {
+                    token_index: token_offset + local_index,
+                });
             }
-            if best_token_id.is_none() || logit > peak_logit {
-                peak_logit = logit;
-                best_token_id = Some(token_index as u32);
+            let ordered = fp16_to_ordered_i16(fp16_bits);
+            if best_token_id.is_none() || ordered > best_ordered {
+                best_ordered = ordered;
+                best_bits = fp16_bits;
+                best_token_id = Some((token_offset + local_index) as u32);
             }
         }
         token_offset += slice.len();
     }
     match best_token_id {
-        Some(token_id) => Ok((token_id, peak_logit)),
+        Some(token_id) => Ok((token_id, f16_bits_to_f32(best_bits))),
         None => Err(TokenSamplingError::NoLogits),
     }
 }
@@ -275,16 +287,19 @@ fn collect_candidates_across_fp16_slices(
     fp16_slices: &[&[u16]],
     logit_threshold: f32,
 ) -> Vec<CandidateLogit> {
+    let ordered_threshold = conservative_fp16_lower_bound(logit_threshold);
     let mut candidates = Vec::with_capacity(64);
     let mut token_offset = 0_usize;
     for slice in fp16_slices {
         for (local_index, &fp16_bits) in slice.iter().enumerate() {
-            let logit = f16_bits_to_f32(fp16_bits);
-            if logit >= logit_threshold {
-                candidates.push(CandidateLogit {
-                    token_id: (token_offset + local_index) as u32,
-                    logit,
-                });
+            if fp16_to_ordered_i16(fp16_bits) >= ordered_threshold {
+                let logit = f16_bits_to_f32(fp16_bits);
+                if logit >= logit_threshold {
+                    candidates.push(CandidateLogit {
+                        token_id: (token_offset + local_index) as u32,
+                        logit,
+                    });
+                }
             }
         }
         token_offset += slice.len();

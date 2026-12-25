@@ -2,20 +2,36 @@ use std::path::Path;
 
 use super::{
     BundleLoadProgress, count_startup_compilation_units, load_bonsai_ane_bundle_with_progress,
+    synchronous_startup_prefill_width,
 };
 use engine_core::inference_engine::LoadProgressReporter;
+
+#[test]
+fn should_select_smallest_multi_token_width_for_synchronous_startup() {
+    assert_eq!(
+        synchronous_startup_prefill_width(&[128, 32, 1, 32]),
+        Some(32)
+    );
+    assert_eq!(synchronous_startup_prefill_width(&[128, 1]), Some(128));
+    assert_eq!(synchronous_startup_prefill_width(&[1]), None);
+    assert_eq!(synchronous_startup_prefill_width(&[]), None);
+}
 
 #[test]
 fn should_count_startup_units_with_and_without_dflash2_drafter() {
     let mut manifest = crate::prewarm::tests::sample_manifest(false);
     manifest.function_widths = vec![128, 32, 1, 32];
-    // 1 embed_tokens + 1 output_head:main + 2 chunks × 3 distinct widths = 8.
-    assert_eq!(count_startup_compilation_units(&manifest), 8);
+    // 1 embed_tokens + 1 output_head:main + 2 chunks × 2 startup widths (`reply_1`, `prompt_32`) = 6.
+    assert_eq!(count_startup_compilation_units(&manifest), 6);
 
     manifest.drafter = Some(crate::dflash_speculation::tests::sample_drafter_manifest());
-    // DFlash2 speculative programs warm up asynchronously in the background
+    // Wider prefill (`prompt_128`) and DFlash2 programs warm up asynchronously
     // so startup unit count stays identical with or without a drafter.
-    assert_eq!(count_startup_compilation_units(&manifest), 8);
+    assert_eq!(count_startup_compilation_units(&manifest), 6);
+
+    manifest.function_widths = vec![1];
+    // Decode-only manifest: 1 embed_tokens + 1 output_head:main + 2 chunks × 1 = 4.
+    assert_eq!(count_startup_compilation_units(&manifest), 4);
 }
 
 #[test]

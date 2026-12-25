@@ -39,6 +39,7 @@ use neural_engine::documents::vocabulary_head::vocabulary_head_interface;
 use thiserror::Error;
 
 use crate::bucket_preparation::prepare_base_tier_prefill_units;
+use crate::coreml_cache_hygiene::sweep_current_app_orphaned_e5_staging_bundles;
 use crate::dflash_speculation::BonsaiAneDrafterState;
 use crate::speculative_warmup::BackgroundSpeculativeWarmup;
 
@@ -64,28 +65,22 @@ pub struct LoadedBonsaiAneModel {
     pub lexicon: PackedTernaryLexicon,
     pub vision_encoder: Option<VisionEncoderRunner>,
     pub drafter: Option<BonsaiAneDrafterState>,
-    pub(crate) speculative_warmup: Option<BackgroundSpeculativeWarmup>,
+    pub(crate) speculative_warmup: BackgroundSpeculativeWarmup,
 }
 
 impl LoadedBonsaiAneModel {
-    /// Polls any completed non-blocking DFlash2 background warmup work and
-    /// installs resident drafter / verify / head programs onto `self`.
+    /// Polls any completed non-blocking background prefill / DFlash2 warmup
+    /// work and installs resident programs onto `self`.
     pub(crate) fn poll_background_speculative_warmup(&mut self) {
-        if let (Some(warmup), Some(drafter)) =
-            (self.speculative_warmup.as_mut(), self.drafter.as_mut())
-        {
-            warmup.poll_and_install(&mut self.stack, drafter);
-        }
+        self.speculative_warmup
+            .poll_and_install(&mut self.stack, self.drafter.as_mut());
     }
 
-    /// Schedules background compilation for any unloaded DFlash2 speculative
-    /// programs needed at `tier_slots` (no-op when already resident or queued).
+    /// Schedules background compilation for any unloaded wider prefill buckets
+    /// and DFlash2 speculative programs needed at `tier_slots`.
     pub(crate) fn schedule_background_speculative_warmup(&mut self, tier_slots: usize) {
-        if let (Some(warmup), Some(drafter)) =
-            (self.speculative_warmup.as_mut(), self.drafter.as_ref())
-        {
-            warmup.schedule_for_tier(&self.stack, drafter, tier_slots);
-        }
+        self.speculative_warmup
+            .schedule_for_tier(&self.stack, self.drafter.as_ref(), tier_slots);
     }
 
     /// Returns `true` when every DFlash2 program (`drafter.mlmodelc`,
@@ -184,6 +179,7 @@ pub fn load_bonsai_ane_bundle_with_options(
     progress: Option<&LoadProgressReporter>,
     options: BonsaiAneLoadOptions,
 ) -> Result<LoadedBonsaiAneModel, BonsaiAneLoadError> {
+    let _ = sweep_current_app_orphaned_e5_staging_bundles();
     let manifest = BonsaiAneManifest::read_from_directory(bundle_directory)?;
     let total_units = count_startup_compilation_units(&manifest);
     let load_progress = BundleLoadProgress::new(progress, total_units);
@@ -216,7 +212,6 @@ pub fn load_bonsai_ane_bundle_with_options(
     let drafter = manifest.drafter.as_ref().map(|drafter_manifest| {
         BonsaiAneDrafterState::open(bundle_directory, drafter_manifest.clone())
     });
-    let speculative_warmup = drafter.as_ref().map(|_| BackgroundSpeculativeWarmup::new());
     let base_tier = manifest.effective_bank_slots();
     let mut loaded = LoadedBonsaiAneModel {
         manifest,
@@ -224,29 +219,37 @@ pub fn load_bonsai_ane_bundle_with_options(
         lexicon,
         vision_encoder,
         drafter,
-        speculative_warmup,
+        speculative_warmup: BackgroundSpeculativeWarmup::new(),
     };
     prepare_base_tier_prefill_units(&mut loaded, &load_progress)?;
-    // Warm up DFlash2 speculative programs quietly on a background thread so
-    // cold startup stays well within the 300s swap budget and replies stream
-    // immediately via `reply_1` until speculation is resident (issue #3513).
+    // Warm up wider prefill buckets (`prompt_128`) and DFlash2 speculative
+    // programs quietly on a background thread so startup stays fast and 2B
+    // bundles fit inside macOS's ~3.5–4.0 GB `aned` cache (issues #3513, #3515).
     loaded.schedule_background_speculative_warmup(base_tier);
     Ok(loaded)
 }
 
+/// Picks the single smallest multi-token prefill width (`> 1`, typically `32`)
+/// compiled synchronously during startup so initial chat prompts get fast
+/// multi-token prefill immediately while wider buckets (`prompt_128`) warm up
+/// asynchronously without evicting `reply_1` from `aned`'s cache.
+#[must_use]
+pub(crate) fn synchronous_startup_prefill_width(function_widths: &[usize]) -> Option<usize> {
+    function_widths
+        .iter()
+        .copied()
+        .filter(|&width| width > 1)
+        .min()
+}
+
 /// Counts every synchronous startup unit compiled during model load:
-/// `embed_tokens.bin`, `output_head:main`, and all base-tier (`bank_slots`)
-/// text width functions (`reply_1`, `prompt_128`, `prompt_32`) across chunks.
-/// DFlash2 speculative programs warm up asynchronously right after load.
+/// `embed_tokens.bin`, `output_head:main`, `reply_1`, and the smallest
+/// multi-token prefill bucket (`prompt_32`) across chunks.
 pub(crate) fn count_startup_compilation_units(manifest: &BonsaiAneManifest) -> u32 {
     let chunk_count = manifest.chunks.len();
-    let mut distinct_widths = manifest.function_widths.clone();
-    distinct_widths.sort_unstable();
-    distinct_widths.dedup();
-    if !distinct_widths.contains(&1) {
-        distinct_widths.push(1);
-    }
-    let units = 2_usize.saturating_add(chunk_count.saturating_mul(distinct_widths.len()));
+    let per_chunk_widths =
+        1 + usize::from(synchronous_startup_prefill_width(&manifest.function_widths).is_some());
+    let units = 2_usize.saturating_add(chunk_count.saturating_mul(per_chunk_widths));
     u32::try_from(units).unwrap_or(u32::MAX)
 }
 

@@ -21,9 +21,10 @@ pub use super::stateful_chunk_wiring::{
 };
 use super::stateful_chunk_wiring::{
     alias_chunk_surfaces, collect_active_and_populated_state_names, collect_lazy_bucket_specs,
-    copy_live_state_to_promoted_tier, install_loaded_chunk_bucket_programs,
-    invalidate_all_bucket_mask_syncs, is_bucket_loaded_across_chunks,
-    load_bucket_specs_in_parallel, overwrite_visual_columns, sync_bucket_attention_masks,
+    copy_live_state_to_promoted_tier, has_resident_multi_token_bucket_for_tier,
+    install_loaded_chunk_bucket_programs, invalidate_all_bucket_mask_syncs,
+    is_bucket_loaded_across_chunks, load_bucket_specs_in_parallel, overwrite_visual_columns,
+    resident_widths_descending_for_tier, sync_bucket_attention_masks,
     validate_chunk_tiers_and_widths,
 };
 use super::stateful_decoder_head::DecoderOutputHeadRunner;
@@ -167,6 +168,30 @@ impl StatefulDecoderStack {
         )
     }
 
+    /// Returns `true` when `tier_slots` already has at least one multi-token
+    /// (`width > 1`) prefill bucket resident across all chunks.
+    #[must_use]
+    pub fn has_resident_multi_token_bucket_for_tier(&self, tier_slots: usize) -> bool {
+        has_resident_multi_token_bucket_for_tier(&self.chunks, tier_slots)
+    }
+
+    /// Picks the next prefill step width using currently resident buckets when
+    /// at least one multi-token bucket is already loaded for the active tier,
+    /// avoiding synchronous stalls while wider buckets warm up in the background.
+    #[must_use]
+    pub fn next_resident_prefill_step_width(&self, remaining_tokens: usize) -> usize {
+        let active_tier = self.active_tier_slots();
+        if self.has_resident_multi_token_bucket_for_tier(active_tier) {
+            let resident = resident_widths_descending_for_tier(&self.chunks, active_tier);
+            return self.tier_layout.next_prefill_step_width(
+                &resident,
+                self.active_slot,
+                remaining_tokens,
+            );
+        }
+        self.next_prefill_step_width(remaining_tokens)
+    }
+
     #[must_use]
     pub fn required_buckets_for_prompt(&self, prompt_len: usize) -> Vec<(usize, usize)> {
         self.tier_layout
@@ -265,7 +290,7 @@ impl StatefulDecoderStack {
         let mut last_width = 0_usize;
         while cursor < token_ids.len() {
             let remaining = token_ids.len() - cursor;
-            let step_width = self.next_prefill_step_width(remaining);
+            let step_width = self.next_resident_prefill_step_width(remaining);
             let element_count = self.config.hidden_channels * step_width;
             let step_tokens = &token_ids[cursor..cursor + step_width];
             lexicon.write_channel_major_meanings(

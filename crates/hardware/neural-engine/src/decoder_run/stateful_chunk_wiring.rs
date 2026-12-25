@@ -8,7 +8,9 @@ use super::context_tier_plan::ContextTierLayout;
 use super::run_error::DecoderRunError;
 use crate::core_ml::{CoreMlComputeUnits, CoreMlGraphProgram, CoreMlState};
 use crate::documents::decoder_layer::causal_attention::CONTEXT_MASK_NAME;
-use crate::documents::decoder_layer::deltanet_commit::DeltaNetCommitScratch;
+use crate::documents::decoder_layer::deltanet_commit::{
+    DeltaNetCommitScratch, DeltaNetLayerCommitNames,
+};
 use crate::documents::decoder_layer::deltanet_layer::{HIDDEN_STATES_NAME, LAYER_OUTPUTS_NAME};
 use crate::documents::decoder_layer::layer_shape::DeltaNetMixerShape;
 use crate::documents::decoder_layer::stateful_decoder::{
@@ -104,6 +106,7 @@ pub struct StatefulChunk {
     pub(super) buckets: Vec<StatefulChunkBucket>,
     pub(super) verify_buckets: Vec<StatefulChunkBucket>,
     pub(super) layer_kinds: Vec<DecoderLayerKind>,
+    pub(super) deltanet_commit_names: Vec<DeltaNetLayerCommitNames>,
     pub(super) deltanet_shape: Option<DeltaNetMixerShape>,
     pub(super) commit_scratch: Option<DeltaNetCommitScratch>,
     pub(super) draft_tap_count: usize,
@@ -141,6 +144,7 @@ impl StatefulChunk {
             buckets,
             verify_buckets: Vec::new(),
             layer_kinds: Vec::new(),
+            deltanet_commit_names: Vec::new(),
             deltanet_shape: None,
             commit_scratch: None,
             draft_tap_count: 0,
@@ -165,6 +169,7 @@ impl StatefulChunk {
         verify_buckets.sort_by_key(|bucket| bucket.tier_slots);
         self.commit_scratch =
             deltanet_shape.map(|shape| DeltaNetCommitScratch::new(shape, verify_width));
+        self.deltanet_commit_names = DeltaNetLayerCommitNames::for_chunk_layers(&layer_kinds);
         self.verify_buckets = verify_buckets;
         self.layer_kinds = layer_kinds;
         self.deltanet_shape = deltanet_shape;
@@ -450,6 +455,42 @@ pub(super) fn is_bucket_loaded_across_chunks(
     chunks
         .iter()
         .all(|chunk| chunk.buckets[bucket_index].is_loaded())
+}
+
+pub(super) fn resident_widths_descending_for_tier(
+    chunks: &[StatefulChunk],
+    tier_slots: usize,
+) -> Vec<usize> {
+    let Some(first_chunk) = chunks.first() else {
+        return Vec::new();
+    };
+    first_chunk
+        .buckets
+        .iter()
+        .enumerate()
+        .filter(|(bucket_index, bucket)| {
+            bucket.tier_slots == tier_slots && is_bucket_loaded_across_chunks(chunks, *bucket_index)
+        })
+        .map(|(_, bucket)| bucket.token_count)
+        .collect()
+}
+
+pub(super) fn has_resident_multi_token_bucket_for_tier(
+    chunks: &[StatefulChunk],
+    tier_slots: usize,
+) -> bool {
+    let Some(first_chunk) = chunks.first() else {
+        return false;
+    };
+    first_chunk
+        .buckets
+        .iter()
+        .enumerate()
+        .any(|(bucket_index, bucket)| {
+            bucket.tier_slots == tier_slots
+                && bucket.token_count > 1
+                && is_bucket_loaded_across_chunks(chunks, bucket_index)
+        })
 }
 
 pub(super) fn collect_lazy_bucket_specs(

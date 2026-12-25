@@ -300,20 +300,30 @@ async fn should_not_spin_in_a_retry_loop_when_a_model_prewarm_fails() {
 }
 
 #[test]
-fn should_defer_whenever_the_live_worker_is_loading_or_active() {
+fn should_defer_whenever_the_live_worker_is_loading_active_or_holding_an_ane_model() {
+    let ane_ids: std::collections::BTreeSet<String> =
+        ["bonsai-a".to_owned(), "bonsai-b".to_owned()]
+            .into_iter()
+            .collect();
     let mut snapshot = WorkerHealthSnapshot::ready_without_model(0);
-    snapshot.ready_model_id = Some("bonsai-a".to_owned());
-    // Idle loaded model does not block prewarming its remaining lazy buckets.
-    assert!(!should_defer_for_active_worker(&snapshot));
+    // An idle MLX GPU model does not block prewarming a pure-ANE bundle.
+    snapshot.ready_model_id = Some("qwen4-mlx".to_owned());
+    assert!(!should_defer_for_active_worker(&snapshot, &ane_ids));
 
-    // Any active generation defers background prewarm so live requests never wait on ANECompilerService.
+    // A resident pure-ANE model defers external prewarm so its in-process
+    // background warmup and `aned` cache entries are not evicted.
+    snapshot.ready_model_id = Some("bonsai-a".to_owned());
+    assert!(should_defer_for_active_worker(&snapshot, &ane_ids));
+
+    // Any active generation defers background prewarm.
+    snapshot.ready_model_id = Some("qwen4-mlx".to_owned());
     snapshot.activity = WorkerActivity::Generating;
-    assert!(should_defer_for_active_worker(&snapshot));
+    assert!(should_defer_for_active_worker(&snapshot, &ane_ids));
 
     // Any model load in flight defers background prewarm even while idle.
     snapshot.activity = WorkerActivity::Idle;
     snapshot.model_load_in_flight = Some(ModelLoadInFlight::for_model("bonsai-b"));
-    assert!(should_defer_for_active_worker(&snapshot));
+    assert!(should_defer_for_active_worker(&snapshot, &ane_ids));
 }
 
 struct YieldOnceThenSucceedRunner {
@@ -495,22 +505,22 @@ async fn should_re_prewarm_when_worker_signing_identity_changes_at_same_path() {
 #[tokio::test]
 async fn should_re_prewarm_when_default_max_context_tier_rises_above_existing_stamp() {
     let temp = TempDir::new().expect("temp dir should create");
-    let model_dir = temp.path().join("bonsai-16k-stamped");
+    let model_dir = temp.path().join("bonsai-4k-stamped");
     write_manifest(&model_dir, r#"{"format_version":1}"#);
-    let mut prior_16k_stamp = expected_stamp_for(&model_dir, "26B131", 1_700_000_000_000);
-    prior_16k_stamp.prewarm_max_context_tier = 16_384;
+    let mut prior_4k_stamp = expected_stamp_for(&model_dir, "26B131", 1_700_000_000_000);
+    prior_4k_stamp.prewarm_max_context_tier = 4_096;
 
     let runner = Arc::new(RecordingRunner::new());
     let harness = SpawnedPrewarmHarness::start(
         temp,
-        vec![discovered_bonsai_ane("bonsai-16k-stamped", &model_dir)],
+        vec![discovered_bonsai_ane("bonsai-4k-stamped", &model_dir)],
         "26B131",
         Arc::clone(&runner) as Arc<dyn NeuralEnginePrewarmRunner>,
-        Some((&model_dir, prior_16k_stamp)),
+        Some((&model_dir, prior_4k_stamp)),
     );
 
     runner.wait_for_invocations(1).await;
-    // Once upgraded to 32K, subsequent wakeups must skip prewarm cleanly.
+    // Once upgraded to 8K, subsequent wakeups must skip prewarm cleanly.
     harness.wakeup_notify.notify_one();
     tokio::time::sleep(Duration::from_millis(30)).await;
     assert_eq!(runner.invocation_count(), 1);

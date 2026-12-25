@@ -53,7 +53,7 @@ fn should_record_verify_invalidate_on_os_or_manifest_change_and_prune_stamps() {
     higher_tier_stamp.prewarm_max_context_tier = 65_536;
     assert!(!store.is_stamped_current("/models/bonsai", &higher_tier_stamp));
     let mut lower_tier_stamp = stamp.clone();
-    lower_tier_stamp.prewarm_max_context_tier = 16_384;
+    lower_tier_stamp.prewarm_max_context_tier = 4_096;
     assert!(store.is_stamped_current("/models/bonsai", &lower_tier_stamp));
 
     // Pruning drops removed models while keeping live ones.

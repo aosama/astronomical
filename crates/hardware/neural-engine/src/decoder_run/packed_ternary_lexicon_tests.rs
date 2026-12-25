@@ -65,3 +65,49 @@ fn should_reject_out_of_range_token_and_corrupt_files() {
         Err(PackedTernaryLexiconError::InvalidHeader)
     ));
 }
+
+#[test]
+fn should_match_reference_token_meaning_across_all_2bit_codes_and_oversized_rows() {
+    // Boundary test: > 4,096 channels exercises the heap fallback buffer and
+    // non-word-multiple `block_input_columns` (8 channels/block) alongside 128-col blocks.
+    let channels = 8_192_usize;
+    let block_cols = 128_usize;
+    let blocks = channels / block_cols;
+    let words = channels / 16;
+    // Pattern `0xE4E4_E4E4` cycles codes `0, 1, 2, 3` across every 4 channels.
+    let packed_codes = vec![0xE4E4_E4E4_u32; words];
+    let scales = vec![f32_to_f16_bits(0.5); blocks];
+    let biases = vec![f32_to_f16_bits(-0.75); blocks];
+    let signs: Vec<f32> = (0..channels)
+        .map(|idx| if idx % 2 == 0 { 1.0 } else { -1.0 })
+        .collect();
+    let lexicon = PackedTernaryLexicon::new(
+        PackedTernaryLexiconShape {
+            row_count: 1,
+            input_channels: channels,
+            block_input_columns: block_cols,
+            rotation_block_size: 512,
+        },
+        packed_codes,
+        scales,
+        biases,
+        signs.clone(),
+    )
+    .unwrap();
+
+    let mut stored_reference = Vec::with_capacity(channels);
+    for ch in 0..channels {
+        let code = (ch % 4) as f32;
+        stored_reference.push(0.5 * code - 0.75);
+    }
+    let expected =
+        crate::decoder_run::token_embedding::token_meaning(&stored_reference, &signs, 512).unwrap();
+    let actual = lexicon.token_meaning(0).unwrap();
+    assert_eq!(actual, expected);
+
+    // Empty token slice is a valid no-op edge case.
+    let mut empty_dst: [u16; 0] = [];
+    lexicon
+        .write_channel_major_meanings(&[], &mut empty_dst)
+        .unwrap();
+}
