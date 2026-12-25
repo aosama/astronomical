@@ -66,11 +66,11 @@ fn should_offer_only_the_shipped_bonsai_packs() {
     assert_eq!(
         bonsai_ids,
         [
-            "ahmedihamdy/Ternary-Bonsai-2-2B-ANE",
+            "ahmedihamdy/Ternary-Bonsai-2-2B-ANE-vision-DFLASH2",
             "ahmedihamdy/Ternary-Bonsai-2-2B-MLX-2bit-vision-DFLASH2",
-            "ahmedihamdy/Ternary-Bonsai-2-4B-ANE",
+            "ahmedihamdy/Ternary-Bonsai-2-4B-ANE-vision-DFLASH2",
             "ahmedihamdy/Ternary-Bonsai-2-4B-MLX-2bit-vision-DFLASH2",
-            "ahmedihamdy/Ternary-Bonsai-2-9B-ANE",
+            "ahmedihamdy/Ternary-Bonsai-2-9B-ANE-vision-DFLASH2",
             "ahmedihamdy/Ternary-Bonsai-2-9B-MLX-2bit-vision-DFLASH2",
             "ahmedihamdy/Ternary-Bonsai-2.5-27B-MLX-2bit-vision-DFLASH2",
             "prism-ml/Ternary-Bonsai-2-2B-mlx-2bit",
@@ -89,11 +89,11 @@ fn should_offer_the_experimental_pure_ane_bonsai_bundles() {
         DownloadCatalog::load_bundled().expect("the shipped bundled catalog should parse");
     let cases: [(&str, &[&str]); 3] = [
         (
-            "ahmedihamdy/Ternary-Bonsai-2-2B-ANE",
+            "ahmedihamdy/Ternary-Bonsai-2-2B-ANE-vision-DFLASH2",
             &["chunk_00.mlmodelc/model.mil", "chunk_01.mlmodelc/model.mil"],
         ),
         (
-            "ahmedihamdy/Ternary-Bonsai-2-4B-ANE",
+            "ahmedihamdy/Ternary-Bonsai-2-4B-ANE-vision-DFLASH2",
             &[
                 "chunk_00.mlmodelc/model.mil",
                 "chunk_01.mlmodelc/model.mil",
@@ -102,7 +102,7 @@ fn should_offer_the_experimental_pure_ane_bonsai_bundles() {
             ],
         ),
         (
-            "ahmedihamdy/Ternary-Bonsai-2-9B-ANE",
+            "ahmedihamdy/Ternary-Bonsai-2-9B-ANE-vision-DFLASH2",
             &[
                 "chunk_00.mlmodelc/model.mil",
                 "chunk_01.mlmodelc/model.mil",
