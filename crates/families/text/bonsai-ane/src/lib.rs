@@ -13,6 +13,7 @@ mod prompt_cache_capture;
 mod prompt_cache_layout;
 mod prompt_cache_session;
 mod sampling;
+mod speculative_warmup;
 mod startup;
 pub mod vision;
 

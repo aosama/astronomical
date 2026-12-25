@@ -21,7 +21,7 @@ const SAMPLE_TEXT_MANIFEST_JSON: &str = r#"{
   ]
 }"#;
 
-fn sample_manifest(with_vision: bool) -> BonsaiAneManifest {
+pub(crate) fn sample_manifest(with_vision: bool) -> BonsaiAneManifest {
     let mut manifest: BonsaiAneManifest =
         serde_json::from_str(SAMPLE_TEXT_MANIFEST_JSON).expect("sample manifest json should parse");
     if with_vision {
