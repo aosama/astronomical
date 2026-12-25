@@ -13,6 +13,7 @@ const OBSERVATORY_PATH_MAP = {
     chat: "/chat",
     experts: "/experts",
     models: "/models",
+    "model-database": "/model-database",
     "download-models": "/download-models",
     connect: "/connect",
     settings: "/settings"
@@ -59,6 +60,9 @@ document.addEventListener("DOMContentLoaded", () => {
     wireMemoryPage();
     wireOverviewRightNow();
     wireConfigurationEditor();
+    if (typeof wireModelDatabaseStudio === "function") {
+        wireModelDatabaseStudio();
+    }
     pollStatus();
     pollAstroSsdPromptCacheStats();
     pollModels();
@@ -131,6 +135,9 @@ function activateObservatoryView(requestedViewIdentifier, navigationButtons, obs
     const targetPath = OBSERVATORY_PATH_MAP[activeViewIdentifier] || OBSERVATORY_DEFAULT_PATH;
     if (updateHistory) {
         history.pushState(null, "", targetPath);
+    }
+    if (activeViewIdentifier === "model-database" && typeof refreshModelDatabaseCatalog === "function") {
+        refreshModelDatabaseCatalog();
     }
     return activeViewIdentifier;
 }

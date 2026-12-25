@@ -1,0 +1,507 @@
+/* Observatory Model Database & Knowledge Studio (#3520 / #3521).
+   Desktop-first layout built exclusively on console.css design tokens so Light
+   (Lunar Alabaster) and Dark (Starlit Midnight Indigo) keep >= 4.5:1 text
+   contrast and >= 3:1 UI boundary contrast. */
+
+.mdb-layout {
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+}
+
+.mdb-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 16px 20px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+}
+
+.mdb-model-picker-group {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 280px;
+}
+
+.mdb-field-label {
+    font-size: var(--text-sm);
+    font-weight: var(--weight-label);
+    color: var(--ink-2);
+}
+
+.mdb-select,
+.mdb-input,
+.mdb-textarea {
+    font: inherit;
+    font-size: var(--text-md);
+    color: var(--ink);
+    background: var(--ground);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-small);
+    padding: 9px 12px;
+    min-height: 42px;
+}
+
+.mdb-textarea {
+    min-height: 96px;
+    resize: vertical;
+    line-height: 1.45;
+}
+
+.mdb-select:focus-visible,
+.mdb-input:focus-visible,
+.mdb-textarea:focus-visible,
+.mdb-tab:focus-visible,
+.mdb-tour-chip:focus-visible,
+.mdb-level-btn:focus-visible,
+.mdb-table-card:focus-visible,
+.mdb-kind-card:focus-visible {
+    outline: 3px solid var(--accent);
+    outline-offset: 2px;
+}
+
+.mdb-toolbar-badges {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+}
+
+.mdb-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 12px;
+    border-radius: 999px;
+    font-size: var(--text-xs);
+    font-weight: var(--weight-label);
+    border: 1px solid var(--line-strong);
+    background: var(--sunk);
+    color: var(--ink-2);
+}
+
+.mdb-pill[data-tone="active"] {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+    color: var(--accent-text);
+}
+
+.mdb-pill[data-tone="ok"] {
+    border-color: var(--ok);
+    color: var(--ok);
+}
+
+.mdb-pill[data-tone="warn"] {
+    border-color: var(--warn);
+    color: var(--warn);
+}
+
+/* Modern Web Guidance accessible tablist: underline via border on ::after so
+   selection never relies on color alone and survives Forced Colors Mode. */
+.mdb-tablist {
+    display: flex;
+    gap: 6px;
+    overflow-x: auto;
+    border-bottom: 1px solid var(--line);
+    padding: 0 4px;
+}
+
+.mdb-tab {
+    position: relative;
+    flex: none;
+    background: transparent;
+    border: 0;
+    padding: 11px 16px;
+    font-size: var(--text-md);
+    font-weight: var(--weight-label);
+    color: var(--ink-2);
+    cursor: pointer;
+}
+
+.mdb-tab:hover {
+    color: var(--ink);
+    background: var(--hover);
+}
+
+.mdb-tab[aria-selected="true"] {
+    color: var(--accent-text);
+}
+
+.mdb-tab[aria-selected="true"]::after {
+    content: "";
+    position: absolute;
+    inset: auto 0 0;
+    border-block-end: 3px solid var(--accent);
+}
+
+.mdb-tabpanel-inner {
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+}
+
+/* Guided Tours bar & narrative banner */
+.mdb-tours-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.mdb-tours-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+
+.mdb-tour-chip {
+    background: var(--ground);
+    color: var(--ink-2);
+    border: 1px solid var(--line-strong);
+    border-radius: 999px;
+    padding: 7px 14px;
+    font-size: var(--text-sm);
+    font-weight: var(--weight-label);
+    cursor: pointer;
+}
+
+.mdb-tour-chip:hover {
+    background: var(--hover);
+    color: var(--ink);
+}
+
+.mdb-tour-chip[aria-pressed="true"] {
+    background: var(--accent-soft);
+    color: var(--accent-text);
+    border-color: var(--accent);
+    box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.mdb-tour-story {
+    padding: 14px 16px;
+    border-radius: var(--radius-small);
+    background: var(--sunk);
+    border-inline-start: 4px solid var(--accent);
+    color: var(--ink);
+    font-size: var(--text-md);
+    line-height: 1.5;
+}
+
+.mdb-tour-story strong {
+    display: block;
+    margin-bottom: 4px;
+    color: var(--ink);
+}
+
+/* Schema summary metrics */
+.mdb-metrics-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(160px, 1fr));
+    gap: 12px;
+}
+
+.mdb-metric-card {
+    padding: 14px 16px;
+    border-radius: var(--radius-small);
+    background: var(--surface);
+    border: 1px solid var(--line);
+}
+
+.mdb-metric-label {
+    margin: 0;
+    font-size: var(--text-xs);
+    color: var(--ink-3);
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+}
+
+.mdb-metric-value {
+    margin: 6px 0 2px;
+    font-family: var(--font-mono);
+    font-size: var(--text-xl);
+    font-weight: var(--weight-strong);
+    color: var(--ink);
+    font-variant-numeric: tabular-nums;
+}
+
+.mdb-metric-hint {
+    margin: 0;
+    font-size: var(--text-xs);
+    color: var(--ink-2);
+}
+
+/* Two-column desktop Schema Canvas + 3-Level Inspector */
+.mdb-explorer-split {
+    display: grid;
+    grid-template-columns: minmax(0, 1.35fr) minmax(340px, 1fr);
+    gap: 18px;
+    align-items: start;
+}
+
+.mdb-tiers-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+}
+
+.mdb-tier-box {
+    padding: 16px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+}
+
+.mdb-tier-heading {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 12px;
+    margin-bottom: 12px;
+}
+
+.mdb-tier-heading h3 {
+    margin: 0;
+    font-size: var(--text-lg);
+}
+
+.mdb-tier-subtitle {
+    margin: 0;
+    font-size: var(--text-xs);
+    color: var(--ink-3);
+}
+
+.mdb-tier-cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    gap: 10px;
+}
+
+.mdb-table-card {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    text-align: left;
+    gap: 6px;
+    padding: 12px 14px;
+    border-radius: var(--radius-small);
+    border: 1px solid var(--line-strong);
+    background: var(--ground);
+    color: var(--ink);
+    cursor: pointer;
+}
+
+.mdb-table-card:hover {
+    background: var(--hover);
+}
+
+.mdb-table-card[aria-pressed="true"] {
+    border-color: var(--accent);
+    box-shadow: inset 0 0 0 1px var(--accent);
+    background: var(--accent-soft);
+}
+
+.mdb-table-card[data-tour-dimmed="true"] {
+    opacity: 0.46;
+}
+
+.mdb-table-card-title {
+    font-size: var(--text-md);
+    font-weight: var(--weight-strong);
+    color: var(--ink);
+}
+
+.mdb-table-card-sql {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--data);
+}
+
+.mdb-table-card-summary {
+    font-size: var(--text-sm);
+    color: var(--ink-2);
+    line-height: 1.4;
+}
+
+/* Sticky 3-Level Table Inspector */
+.mdb-inspector {
+    position: sticky;
+    top: 76px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+}
+
+.mdb-level-switch {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+
+.mdb-level-btn {
+    background: var(--ground);
+    color: var(--ink-2);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-small);
+    padding: 6px 11px;
+    font-size: var(--text-xs);
+    font-weight: var(--weight-label);
+    cursor: pointer;
+}
+
+.mdb-level-btn[aria-pressed="true"] {
+    background: var(--accent);
+    color: var(--accent-ink);
+    border-color: var(--accent);
+}
+
+.mdb-columns-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: var(--text-sm);
+}
+
+.mdb-columns-table th,
+.mdb-columns-table td {
+    text-align: left;
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--line);
+    vertical-align: top;
+}
+
+.mdb-columns-table th {
+    color: var(--ink-2);
+    font-size: var(--text-xs);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+}
+
+.mdb-ddl-pre {
+    margin: 0;
+    padding: 12px 14px;
+    border-radius: var(--radius-small);
+    background: var(--sunk);
+    border: 1px solid var(--line);
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--ink);
+    overflow-x: auto;
+    white-space: pre-wrap;
+    line-height: 1.5;
+}
+
+/* Ask & Inspect X-Ray panel */
+.mdb-query-form {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.mdb-starter-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+}
+
+.mdb-query-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+}
+
+.mdb-checkbox-row {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: var(--text-sm);
+    color: var(--ink);
+    cursor: pointer;
+}
+
+.mdb-provenance-banner {
+    padding: 12px 16px;
+    border-radius: var(--radius-small);
+    border: 1px solid var(--line-strong);
+    background: var(--sunk);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+}
+
+.mdb-provenance-banner[data-kind="knowledge_pack_active"] {
+    border-inline-start: 5px solid var(--accent);
+    background: var(--accent-soft);
+}
+
+.mdb-provenance-banner[data-kind="confident_base_knowledge"] {
+    border-inline-start: 5px solid var(--ok);
+}
+
+.mdb-provenance-banner[data-kind="uncertain_low_confidence"] {
+    border-inline-start: 5px solid var(--warn);
+}
+
+.mdb-answer-box {
+    padding: 14px 16px;
+    border-radius: var(--radius-small);
+    background: var(--ground);
+    border: 1px solid var(--line);
+    color: var(--ink);
+    font-size: var(--text-md);
+    white-space: pre-wrap;
+    line-height: 1.55;
+}
+
+.mdb-pipeline-strip {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(120px, 1fr));
+    gap: 8px;
+}
+
+.mdb-pipeline-step {
+    padding: 10px 12px;
+    border-radius: var(--radius-small);
+    border: 1px solid var(--line);
+    background: var(--sunk);
+    font-size: var(--text-xs);
+    color: var(--ink-2);
+}
+
+.mdb-pipeline-step[data-active="true"] {
+    border-color: var(--accent);
+    color: var(--ink);
+    background: var(--surface);
+}
+
+.mdb-pipeline-step strong {
+    display: block;
+    color: var(--ink);
+    margin-bottom: 2px;
+}
+
+/* Native modal dialog scroll containment per Modern Web Guidance */
+dialog.mdb-dialog:modal {
+    overscroll-behavior: contain;
+    max-width: 520px;
+    width: calc(100% - 32px);
+    padding: 22px 24px;
+    border-radius: var(--radius);
+    border: 1px solid var(--line-strong);
+    background: var(--surface);
+    color: var(--ink);
+}
+
+dialog.mdb-dialog::backdrop {
+    overflow: hidden;
+    overscroll-behavior: contain;
+    background: rgb(10 12 20 / 52%);
+}
