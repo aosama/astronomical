@@ -38,6 +38,7 @@ use neural_engine::documents::vision_tower::VisionTowerShape;
 use neural_engine::documents::vocabulary_head::vocabulary_head_interface;
 use thiserror::Error;
 
+use crate::bucket_preparation::prepare_base_tier_and_speculative_units;
 use crate::dflash_speculation::BonsaiAneDrafterState;
 
 /// Why a pre-compiled pure-ANE bundle could not be loaded.
@@ -145,7 +146,7 @@ pub fn load_bonsai_ane_bundle_with_options(
     options: BonsaiAneLoadOptions,
 ) -> Result<LoadedBonsaiAneModel, BonsaiAneLoadError> {
     let manifest = BonsaiAneManifest::read_from_directory(bundle_directory)?;
-    let total_units = u32::try_from(manifest.chunks.len().saturating_add(2)).unwrap_or(u32::MAX);
+    let total_units = count_startup_compilation_units(&manifest);
     let load_progress = BundleLoadProgress::new(progress, total_units);
     load_progress.emit_started();
 
@@ -176,13 +177,34 @@ pub fn load_bonsai_ane_bundle_with_options(
     let drafter = manifest.drafter.as_ref().map(|drafter_manifest| {
         BonsaiAneDrafterState::open(bundle_directory, drafter_manifest.clone())
     });
-    Ok(LoadedBonsaiAneModel {
+    let mut loaded = LoadedBonsaiAneModel {
         manifest,
         stack,
         lexicon,
         vision_encoder,
         drafter,
-    })
+    };
+    prepare_base_tier_and_speculative_units(&mut loaded, &load_progress)?;
+    Ok(loaded)
+}
+
+/// Counts every startup unit compiled during model load: `embed_tokens.bin`,
+/// `output_head:main`, all base-tier (`bank_slots`) width functions across all
+/// chunks, plus base-tier `verify_<W>` chunks, `output_head:{verify,draft}`,
+/// and `drafter.mlmodelc` when a DFlash2 drafter is bundled.
+pub(crate) fn count_startup_compilation_units(manifest: &BonsaiAneManifest) -> u32 {
+    let chunk_count = manifest.chunks.len();
+    let mut distinct_widths = manifest.function_widths.clone();
+    distinct_widths.sort_unstable();
+    distinct_widths.dedup();
+    if !distinct_widths.contains(&1) {
+        distinct_widths.push(1);
+    }
+    let mut units = 2_usize.saturating_add(chunk_count.saturating_mul(distinct_widths.len()));
+    if manifest.drafter.is_some() {
+        units = units.saturating_add(chunk_count).saturating_add(3);
+    }
+    u32::try_from(units).unwrap_or(u32::MAX)
 }
 
 fn attach_hybrid_metal_lm_head_or_fallback(
@@ -578,8 +600,64 @@ fn attention_shape_from_manifest(manifest: &BonsaiAneManifest) -> AttentionMixer
 mod tests {
     use std::path::Path;
 
-    use super::{BundleLoadProgress, load_bonsai_ane_bundle_with_progress};
+    use super::{
+        BundleLoadProgress, count_startup_compilation_units, load_bonsai_ane_bundle_with_progress,
+    };
     use engine_core::inference_engine::LoadProgressReporter;
+    use model_discovery::families::bonsai_ane::{
+        BonsaiAneDrafterAttentionKind, BonsaiAneDrafterManifest, BonsaiAneManifest,
+    };
+
+    #[test]
+    fn should_count_startup_units_with_and_without_dflash2_drafter() {
+        let mut manifest: BonsaiAneManifest = serde_json::from_str(
+            r#"{
+              "format_version": 1, "architecture": "qwen3_5_bonsai_ane", "model_name": "test",
+              "hidden_channels": 2048, "intermediate_channels": 6144, "vocabulary_size": 248320,
+              "lexicon_slice_count": 16, "context_slots": 8192, "rms_norm_epsilon": 1e-6,
+              "rotation_block_size": 512, "rotary_pair_count": 32, "rotary_base": 10000000.0,
+              "deltanet_head_count": 16, "deltanet_key_dimension": 128, "deltanet_value_dimension": 128,
+              "deltanet_conv_kernel_width": 4, "deltanet_recurrence_chunk_tokens": 64,
+              "attention_query_heads": 8, "attention_key_value_heads": 2, "attention_head_dimension": 256,
+              "attention_rotary_dimension": 64, "function_widths": [128, 32, 1, 32],
+              "publish_recurrence_output_for_multi_token": true,
+              "output_head_file": "output_head.mlmodelc", "embed_tokens_file": "embed_tokens.bin",
+              "chunks": [
+                {"file_name": "chunk_00.mlmodelc", "layer_kinds": ["deltanet", "attention"]},
+                {"file_name": "chunk_01.mlmodelc", "layer_kinds": ["deltanet", "attention"]}
+              ]
+            }"#,
+        )
+        .expect("manifest");
+        // 1 embed_tokens + 1 output_head:main + 2 chunks × 3 distinct widths = 8.
+        assert_eq!(count_startup_compilation_units(&manifest), 8);
+
+        manifest.drafter = Some(BonsaiAneDrafterManifest {
+            drafter_file: "drafter.mlmodelc".to_owned(),
+            selector_codebooks_file: Some("selector_codebooks.bin".to_owned()),
+            block_size: 8,
+            mask_token_id: 248_077,
+            hidden_channels: 2048,
+            intermediate_channels: 6144,
+            attention_heads: 16,
+            key_value_heads: 8,
+            head_dimension: 128,
+            sliding_window: 4096,
+            kv_slot_count: 4352,
+            ingest_context_width: 64,
+            layer_attention: vec![BonsaiAneDrafterAttentionKind::SlidingWindow],
+            block_is_causal: false,
+            conv_kernel_size: 2,
+            conv_group_size: 16,
+            selector_rank: Some(256),
+            selector_top_k: 16,
+            target_layer_ids: vec![1, 5],
+            rms_norm_epsilon: 1e-6,
+            rope_theta: 10_000_000.0,
+        });
+        // + 2 verify chunks + 2 speculative heads + 1 drafter runner = 13.
+        assert_eq!(count_startup_compilation_units(&manifest), 13);
+    }
 
     #[test]
     fn should_emit_monotonic_bundle_load_progress_units() {

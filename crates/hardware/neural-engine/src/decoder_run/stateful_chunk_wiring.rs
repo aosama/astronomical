@@ -297,6 +297,48 @@ pub fn load_lazy_chunk_bucket_spec(
     )?)
 }
 
+/// Installs pre-compiled programs into `bucket_index` across all `chunks`
+/// (either regular `buckets` or speculative `verify_buckets`) and binds
+/// zero-copy inter-chunk IOSurface aliases.
+pub(super) fn install_loaded_chunk_bucket_programs(
+    chunks: &mut [StatefulChunk],
+    bucket_index: usize,
+    is_verify: bool,
+    loaded_programs: Vec<CoreMlGraphProgram>,
+) -> Result<(), DecoderRunError> {
+    if loaded_programs.len() != chunks.len() {
+        return Err(DecoderRunError::BucketInstallChunkCountMismatch {
+            expected_chunks: chunks.len(),
+            actual_programs: loaded_programs.len(),
+        });
+    }
+    for (chunk, program) in chunks.iter_mut().zip(loaded_programs) {
+        let bucket = if is_verify {
+            &mut chunk.verify_buckets[bucket_index]
+        } else {
+            &mut chunk.buckets[bucket_index]
+        };
+        bucket.program = Some(program);
+        bucket.synced_context_mask_active_slots = None;
+        bucket.synced_archive_bank_count = None;
+    }
+    for chunk_index in 1..chunks.len() {
+        let (left, right) = chunks.split_at_mut(chunk_index);
+        let producer = if is_verify {
+            left[chunk_index - 1].verify_buckets[bucket_index].program()?
+        } else {
+            left[chunk_index - 1].buckets[bucket_index].program()?
+        };
+        let consumer = if is_verify {
+            right[0].verify_buckets[bucket_index].program_mut()?
+        } else {
+            right[0].buckets[bucket_index].program_mut()?
+        };
+        consumer.alias_input_to_output(HIDDEN_STATES_NAME, producer, LAYER_OUTPUTS_NAME)?;
+    }
+    Ok(())
+}
+
 pub(super) fn collect_active_and_populated_state_names(
     chunk: &StatefulChunk,
     populated_archive_banks: usize,

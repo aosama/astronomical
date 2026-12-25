@@ -20,14 +20,16 @@ pub use super::stateful_chunk_wiring::{
     load_lazy_chunk_bucket_spec,
 };
 use super::stateful_chunk_wiring::{
-    alias_chunk_surfaces, alias_chunk_surfaces_for_bucket,
-    collect_active_and_populated_state_names, collect_lazy_bucket_specs,
-    copy_live_state_to_promoted_tier, invalidate_all_bucket_mask_syncs,
-    is_bucket_loaded_across_chunks, load_bucket_specs_in_parallel, overwrite_visual_columns,
-    sync_bucket_attention_masks, validate_chunk_tiers_and_widths,
+    alias_chunk_surfaces, collect_active_and_populated_state_names, collect_lazy_bucket_specs,
+    copy_live_state_to_promoted_tier, install_loaded_chunk_bucket_programs,
+    invalidate_all_bucket_mask_syncs, is_bucket_loaded_across_chunks,
+    load_bucket_specs_in_parallel, overwrite_visual_columns, sync_bucket_attention_masks,
+    validate_chunk_tiers_and_widths,
 };
 use super::stateful_decoder_head::DecoderOutputHeadRunner;
-pub use super::stateful_decoder_head::LazyOutputHeadFunctionSpec;
+pub use super::stateful_decoder_head::{
+    LazyOutputHeadFunctionSpec, load_lazy_output_head_function_spec,
+};
 use super::token_sampling::SeededDraws;
 use crate::core_ml::CoreMlGraphProgram;
 use crate::documents::decoder_layer::attention_layer::{ROTARY_COSINES_NAME, ROTARY_SINES_NAME};
@@ -474,19 +476,7 @@ impl StatefulDecoderStack {
         bucket_index: usize,
         loaded_programs: Vec<CoreMlGraphProgram>,
     ) -> Result<(), DecoderRunError> {
-        if loaded_programs.len() != self.chunks.len() {
-            return Err(DecoderRunError::BucketInstallChunkCountMismatch {
-                expected_chunks: self.chunks.len(),
-                actual_programs: loaded_programs.len(),
-            });
-        }
-        for (chunk, program) in self.chunks.iter_mut().zip(loaded_programs) {
-            let bucket = &mut chunk.buckets[bucket_index];
-            bucket.program = Some(program);
-            bucket.synced_context_mask_active_slots = None;
-            bucket.synced_archive_bank_count = None;
-        }
-        alias_chunk_surfaces_for_bucket(&mut self.chunks, bucket_index)
+        install_loaded_chunk_bucket_programs(&mut self.chunks, bucket_index, false, loaded_programs)
     }
 
     pub(super) fn bucket_index_or_error(
