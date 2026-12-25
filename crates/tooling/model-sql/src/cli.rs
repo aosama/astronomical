@@ -14,10 +14,10 @@ use crate::schema::render_schema_ddl;
 pub const USAGE: &str = "usage: model-sql <describe|explain|insert|update|delete|select|patch-list> [OPTIONS]\n\
   describe   --model PATH [--format ddl|json]\n\
   explain    --model PATH --prompt TEXT [--top-k N] [--logit-lens] [--memory-limit-gb N] [--layers START..END] [--format text|json]\n\
-  insert     --model PATH --patch FILE --subject S --relation R --value V [--cardinality unique|multiset] [--on-conflict abort|update] [--target-layer 33]\n\
+  insert     --model PATH --patch FILE --subject S --relation R --value V [--kind fact|collection|rule|retract] [--cardinality unique|multiset] [--on-conflict abort|update] [--target-layer 33]\n\
   update     --model PATH --patch FILE --subject S --relation R --old-value OLD --value NEW [--target-layer 33]\n\
   delete     --model PATH --patch FILE --subject S --relation R --value V [--target-layer 33]\n\
-  select     --model PATH --prompt TEXT [--patch FILE] [--mode dual|way1|way2|base] [--top-k N] [--generate N]\n\
+  select     --model PATH --prompt TEXT [--patch FILE] [--chat|--raw] [--mode unified|base|dual|way1|way2] [--top-k N] [--generate N]\n\
   patch-list --patch FILE [--format table|json]";
 
 /// Output representation requested by the caller.

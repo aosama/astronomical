@@ -36,6 +36,11 @@ fn build_deltanet_state_table(
     TableDescriptor {
         tier: StorageTier::MutableSession,
         table_name: "session.deltanet_state".to_owned(),
+        plain_title: "Rolling Conversation Summary".to_owned(),
+        plain_summary:
+            "Maintains a compact fixed-size running summary across 30 layers that never grows even in a 1M-token chat."
+                .to_owned(),
+        tour_topics: vec!["million_token_memory".to_owned()],
         sql_role: "ROLLING UPSERT — O(1) fixed-size associative session summary updated per token"
             .to_owned(),
         formal_memory_area: "astro_decoder_state_cache".to_owned(),
@@ -94,6 +99,14 @@ fn build_sparse_attention_kv_table(
     TableDescriptor {
         tier: StorageTier::MutableSession,
         table_name: "session.sparse_attention_kv".to_owned(),
+        plain_title: "Indexed Verbatim History".to_owned(),
+        plain_summary:
+            "Stores exact word-for-word history in 10 layers with a 4-token block index for multi-hop rules and Knowledge Packs."
+                .to_owned(),
+        tour_topics: vec![
+            "million_token_memory".to_owned(),
+            "knowledge_packs".to_owned(),
+        ],
         sql_role: format!(
             "BRIN-INDEXED HISTORY JOIN — exact KV log pruned to top {} blocks ({} tokens) past budget",
             kept_blocks, architecture.indexer_token_budget
@@ -155,6 +168,14 @@ fn build_astro_ssd_prompt_cache_table() -> TableDescriptor {
     TableDescriptor {
         tier: StorageTier::MutableSession,
         table_name: "session.astro_ssd_prompt_cache".to_owned(),
+        plain_title: "Saved Prefix Snapshots".to_owned(),
+        plain_summary:
+            "Saves processed prompt and Knowledge Pack states on SSD so repeat conversations start in milliseconds."
+                .to_owned(),
+        tour_topics: vec![
+            "million_token_memory".to_owned(),
+            "knowledge_packs".to_owned(),
+        ],
         sql_role: "MATERIALIZED VIEW SNAPSHOT — reusable prefix state blocks persisted on SSD"
             .to_owned(),
         formal_memory_area: "astro_ssd_prompt_cache".to_owned(),
@@ -190,6 +211,11 @@ fn build_residual_bus_table(
     TableDescriptor {
         tier: StorageTier::InFlightPipeline,
         table_name: "pipeline.residual_bus".to_owned(),
+        plain_title: "4-Lane Working Highway".to_owned(),
+        plain_summary:
+            "Carries 4 parallel streams of working features for the active step through all 40 layers."
+                .to_owned(),
+        tour_topics: vec!["facts_vs_reasoning".to_owned()],
         sql_role: "IN-FLIGHT TUPLE BUS — carries 4 parallel feature lanes through all 40 layers"
             .to_owned(),
         formal_memory_area: "mlx_working_buffers (reclaimed via mlx_buffer_cache)".to_owned(),
@@ -236,6 +262,11 @@ fn build_speculative_savepoint_table(model_directory: &Path) -> TableDescriptor 
     TableDescriptor {
         tier: StorageTier::SpeculativeSavepoint,
         table_name: "speculative.draft_tree_savepoint".to_owned(),
+        plain_title: "Draft-and-Verify Accelerator".to_owned(),
+        plain_summary:
+            "Guesses up to 15 upcoming words with a tiny drafter and commits exact matches in a single pass."
+                .to_owned(),
+        tour_topics: vec!["million_token_memory".to_owned()],
         sql_role:
             "OPTIMISTIC BATCH COMMIT / ROLLBACK — proposes draft tokens and verifies in one pass"
                 .to_owned(),

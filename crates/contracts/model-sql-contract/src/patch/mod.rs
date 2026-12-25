@@ -9,11 +9,12 @@ pub mod virtual_expert_math;
 mod patch_store_tests;
 
 pub use patch_store::{
-    ConflictResolution, DEFAULT_COSINE_THRESHOLD, ExecutionMode, ModelPatchStore, PatchFactRecord,
-    PatchOperation, QWEN4_DEFAULT_FACT_LAYER, RelationCardinality, VirtualExpertEntry,
-    render_patch_table,
+    ConflictResolution, DEFAULT_COSINE_THRESHOLD, ExecutionMode, KnowledgeEntryKind,
+    ModelPatchStore, PatchFactRecord, PatchOperation, QWEN4_DEFAULT_FACT_LAYER,
+    RelationCardinality, SuppressedTokenVariant, VirtualExpertEntry, render_patch_table,
 };
 pub use virtual_expert_math::{
-    VirtualExpertMatch, build_way2_cartridge_prefix, cosine_similarity,
-    evaluate_virtual_expert_delta, normalize_unit_vector,
+    VirtualExpertMatch, build_way2_cartridge_prefix, collect_matching_retraction_token_ids,
+    cosine_similarity, evaluate_virtual_expert_delta, format_knowledge_pack_statement,
+    normalize_unit_vector,
 };

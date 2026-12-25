@@ -49,11 +49,22 @@ pub struct ColumnDescriptor {
 }
 
 /// One logical database table mapped directly to physical checkpoint tensors or
-/// runtime state buffers.
+/// runtime state buffers, carrying three levels of progressive disclosure:
+/// plain-English screen copy, SQL mental model, and raw tensor/DDL geometry.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct TableDescriptor {
     pub tier: StorageTier,
     pub table_name: String,
+    /// Plain-English title shown first on Observatory cards (`docs/glossary.md`).
+    #[serde(default)]
+    pub plain_title: String,
+    /// Friendly one-sentence explanation for non-ML users.
+    #[serde(default)]
+    pub plain_summary: String,
+    /// Guided-tour identifiers (`facts_vs_reasoning`, `million_token_memory`,
+    /// `knowledge_packs`) that highlight this table during interactive tours.
+    #[serde(default)]
+    pub tour_topics: Vec<String>,
     pub sql_role: String,
     /// Formal Astronomical memory area (`docs/glossary.md`).
     pub formal_memory_area: String,

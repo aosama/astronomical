@@ -80,6 +80,10 @@ fn build_embed_tokens_table(config: &Qwen3_5Config) -> TableDescriptor {
     TableDescriptor {
         tier: StorageTier::FrozenCatalog,
         table_name: "catalog.embed_tokens".to_owned(),
+        plain_title: "Word Dictionary".to_owned(),
+        plain_summary: "Looks up each input word ID and turns it into an initial meaning vector."
+            .to_owned(),
+        tour_topics: vec!["facts_vs_reasoning".to_owned()],
         sql_role: "PK LOOKUP — maps integer token IDs to initial semantic vectors".to_owned(),
         formal_memory_area: "always-resident core weights".to_owned(),
         row_count_description: format!("{} vocabulary rows", config.vocabulary_size()),
@@ -114,6 +118,14 @@ fn build_ngram_hash_table(
     TableDescriptor {
         tier: StorageTier::FrozenCatalog,
         table_name: "catalog.ngram_hash_tables".to_owned(),
+        plain_title: "Phrase Lookup Table on Storage".to_owned(),
+        plain_summary:
+            "Recognizes common 2- and 3-word phrases directly from storage shards without keeping 10+ GB in memory."
+                .to_owned(),
+        tour_topics: vec![
+            "facts_vs_reasoning".to_owned(),
+            "million_token_memory".to_owned(),
+        ],
         sql_role: format!(
             "NGRAM HASH LOOKUP (Layer {}) — {}-head prime-hashed bigram/trigram fact memory",
             architecture.ngram_layer_index, head_count
@@ -182,6 +194,14 @@ fn build_routed_experts_table(
     TableDescriptor {
         tier: StorageTier::FrozenCatalog,
         table_name: "catalog.routed_experts".to_owned(),
+        plain_title: "Specialist Knowledge Shards".to_owned(),
+        plain_summary:
+            "Holds 256 specialist tables per layer; only the top 8 wake up per word to recall facts and domain patterns."
+                .to_owned(),
+        tour_topics: vec![
+            "facts_vs_reasoning".to_owned(),
+            "knowledge_packs".to_owned(),
+        ],
         sql_role: format!(
             "SHARD ROUTER LIMIT {} — sparse associative (WHERE_KEY -> SET_VALUE) specialist shards",
             config.experts_per_token()
@@ -253,6 +273,11 @@ fn build_shared_experts_table(config: &Qwen3_5Config) -> TableDescriptor {
     TableDescriptor {
         tier: StorageTier::FrozenCatalog,
         table_name: "catalog.shared_experts".to_owned(),
+        plain_title: "Always-On Reasoning & Grammar Core".to_owned(),
+        plain_summary:
+            "Runs on every single word alongside specialists to handle logic, deduction, and sentence structure."
+                .to_owned(),
+        tour_topics: vec!["facts_vs_reasoning".to_owned()],
         sql_role:
             "SHARED EXPERT ADD — always-on reasoning & syntax backbone modulated by a sigmoid gate"
                 .to_owned(),
@@ -302,6 +327,11 @@ fn build_hyper_connections_table(
     TableDescriptor {
         tier: StorageTier::FrozenCatalog,
         table_name: "catalog.hyper_connections".to_owned(),
+        plain_title: "4-Lane Highway Switches".to_owned(),
+        plain_summary:
+            "Controls how each layer reads from and writes back onto the 4 parallel working lanes."
+                .to_owned(),
+        tour_topics: vec!["facts_vs_reasoning".to_owned()],
         sql_role:
             "BUS READ / WRITE-BACK — replaces standalone RMSNorms with 4-lane routing switches"
                 .to_owned(),
@@ -359,6 +389,14 @@ fn build_lm_head_table(config: &Qwen3_5Config) -> TableDescriptor {
     TableDescriptor {
         tier: StorageTier::FrozenCatalog,
         table_name: "catalog.lm_head".to_owned(),
+        plain_title: "Next-Word Scoreboard".to_owned(),
+        plain_summary:
+            "Scores every word in the vocabulary against the final working state to pick the next word."
+                .to_owned(),
+        tour_topics: vec![
+            "facts_vs_reasoning".to_owned(),
+            "knowledge_packs".to_owned(),
+        ],
         sql_role: "FULL-CATALOG RANK — scores all vocabulary rows to emit next-token probabilities"
             .to_owned(),
         formal_memory_area: "always-resident core weights".to_owned(),
@@ -383,6 +421,11 @@ fn build_vision_tower_table(footprint: &MemoryFootprintSummary) -> TableDescript
     TableDescriptor {
         tier: StorageTier::FrozenCatalog,
         table_name: "catalog.vision_tower".to_owned(),
+        plain_title: "On-Demand Image Reader".to_owned(),
+        plain_summary:
+            "Turns attached images into visual meaning tokens on demand and stays unloaded during text-only chats."
+                .to_owned(),
+        tour_topics: vec!["million_token_memory".to_owned()],
         sql_role:
             "IMAGE PATCH ENCODER — projects image patches into token embedding space on demand"
                 .to_owned(),

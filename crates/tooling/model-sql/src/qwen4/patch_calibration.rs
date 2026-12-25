@@ -15,8 +15,8 @@ use qwen35::qwen3_5_text::Qwen3_5TextModel;
 use crate::error::ModelSqlError;
 use crate::explain::PredictedTokenCandidate;
 use crate::patch::{
-    DEFAULT_COSINE_THRESHOLD, PatchOperation, RelationCardinality, VirtualExpertEntry,
-    normalize_unit_vector,
+    DEFAULT_COSINE_THRESHOLD, PatchOperation, RelationCardinality, SuppressedTokenVariant,
+    VirtualExpertEntry, normalize_unit_vector,
 };
 
 use super::explain_metrics::{extract_top_k_predictions, map_execution_error};
@@ -181,6 +181,8 @@ pub(super) fn calibrate_way1_virtual_expert(
         suppressed_token_id,
         suppress_unit.as_deref(),
     )?;
+    let suppressed_variants =
+        resolve_suppressed_token_variants(model, tokenizer, operation, suppressed_token_id)?;
     Ok(VirtualExpertEntry {
         target_layer,
         cosine_threshold: DEFAULT_COSINE_THRESHOLD,
@@ -191,8 +193,54 @@ pub(super) fn calibrate_way1_virtual_expert(
         alpha: best_alpha,
         suppressed_token_id,
         suppress_vector_unit: suppress_unit,
+        suppressed_variants,
         beta: best_beta,
     })
+}
+
+/// Resolves alternate single-token BPE encodings (such as bare `"Paris"`
+/// without a leading space, lowercase, or capitalized) so formatting wrappers
+/// like `**Paris**` cannot slip past a retraction on step 1+.
+fn resolve_suppressed_token_variants(
+    model: &Qwen3_5TextModel,
+    tokenizer: &Qwen3_5Tokenizer,
+    operation: &PatchOperation,
+    primary_suppressed_id: Option<u32>,
+) -> Result<Vec<SuppressedTokenVariant>, ModelSqlError> {
+    let raw_suppressed = match operation {
+        PatchOperation::Update { previous_object } => previous_object.trim(),
+        PatchOperation::Delete { suppressed_object } => suppressed_object.trim(),
+        PatchOperation::Insert => return Ok(Vec::new()),
+    };
+    if raw_suppressed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let candidate_spellings = [
+        raw_suppressed.to_owned(),
+        format!(" {raw_suppressed}"),
+        raw_suppressed.to_ascii_lowercase(),
+        format!(" {}", raw_suppressed.to_ascii_lowercase()),
+    ];
+    let mut seen_ids = BTreeSet::new();
+    if let Some(primary) = primary_suppressed_id {
+        seen_ids.insert(primary);
+    }
+    let mut variants = Vec::new();
+    for spelling in &candidate_spellings {
+        let encoded = tokenizer
+            .encode_prompt(spelling)
+            .map_err(map_execution_error)?;
+        if let Some(&first_id) = encoded.first()
+            && seen_ids.insert(first_id)
+        {
+            let suppress_vector_unit = extract_unit_lm_head_direction(model, first_id)?;
+            variants.push(SuppressedTokenVariant {
+                token_id: first_id,
+                suppress_vector_unit,
+            });
+        }
+    }
+    Ok(variants)
 }
 
 type SteeringVectorBundle = (Option<u32>, Option<Vec<f32>>, Option<u32>, Option<Vec<f32>>);

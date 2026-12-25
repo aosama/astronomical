@@ -9,7 +9,8 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use super::patch_store::{
-    ModelPatchStore, PatchFactRecord, PatchOperation, RelationCardinality, VirtualExpertEntry,
+    KnowledgeEntryKind, ModelPatchStore, PatchFactRecord, PatchOperation, RelationCardinality,
+    VirtualExpertEntry,
 };
 
 /// Result of evaluating one Way 1 Virtual 257th Expert against a live hidden
@@ -168,6 +169,61 @@ pub fn build_way2_cartridge_prefix(store: &ModelPatchStore) -> String {
     block
 }
 
+/// Generates the canonical declarative session-cartridge statement for a
+/// Knowledge Pack entry, formatting rules cleanly as `RULE:` constraints.
+#[must_use]
+pub fn format_knowledge_pack_statement(
+    entry_kind: KnowledgeEntryKind,
+    subject: &str,
+    relation: &str,
+    object_text: &str,
+    cardinality: RelationCardinality,
+    operation: &PatchOperation,
+) -> String {
+    if entry_kind == KnowledgeEntryKind::Rule {
+        return format!(
+            "RULE: {} {} {}.",
+            subject.trim(),
+            relation.trim(),
+            object_text.trim().trim_end_matches('.')
+        );
+    }
+    format_way2_statement(subject, relation, object_text, cardinality, operation)
+}
+
+/// Collects all suppressed token IDs (primary + encoding variants) belonging to
+/// active retraction entries whose subject appears in `prompt_text`, preventing
+/// multi-token formatting wrappers (`**Value**`) from leaking retracted answers
+/// on subsequent decode steps.
+#[must_use]
+pub fn collect_matching_retraction_token_ids(
+    store: &ModelPatchStore,
+    prompt_text: &str,
+) -> BTreeSet<u32> {
+    let lowered_prompt = prompt_text.to_ascii_lowercase();
+    let mut blocked_ids = BTreeSet::new();
+    for record in &store.records {
+        if !matches!(record.operation, PatchOperation::Delete { .. })
+            && record.resolved_kind() != KnowledgeEntryKind::Retraction
+        {
+            continue;
+        }
+        let subject_key = record.subject.trim().to_ascii_lowercase();
+        if subject_key.is_empty() || !lowered_prompt.contains(&subject_key) {
+            continue;
+        }
+        if let Some(entry) = &record.way1_virtual_expert {
+            if let Some(primary_id) = entry.suppressed_token_id {
+                blocked_ids.insert(primary_id);
+            }
+            for variant in &entry.suppressed_variants {
+                blocked_ids.insert(variant.token_id);
+            }
+        }
+    }
+    blocked_ids
+}
+
 /// Generates the canonical declarative Way 2 statement for a mutation record.
 #[must_use]
 pub fn format_way2_statement(
@@ -238,6 +294,15 @@ fn build_steered_delta(
             *slot -= scale * component;
         }
         has_any_contribution = true;
+    }
+    for variant in &entry.suppressed_variants {
+        if variant.suppress_vector_unit.len() == hidden_size && entry.beta > 0.0 {
+            let scale = entry.beta * gate_strength;
+            for (slot, &component) in delta.iter_mut().zip(variant.suppress_vector_unit.iter()) {
+                *slot -= scale * component;
+            }
+            has_any_contribution = true;
+        }
     }
     has_any_contribution.then_some(delta)
 }
