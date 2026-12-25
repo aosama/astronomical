@@ -33,13 +33,14 @@ use crate::model_math::feed_forward_weights::{
     Qwen3_5MoEFeedForwardWeights, Qwen3_5MoERouterGateWeights,
 };
 
+pub use crate::model_math::fused_moe_decode_plan::{
+    PendingSingleExpertViews, build_single_expert_views, prepare_single_expert_view_slices,
+    uses_mlx_qmv_fast_layout,
+};
 use crate::model_math::fused_moe_decode_plan::{
     build_dispatch_plan, down_combine_rows_per_simdgroup, down_combine_template, dtype_arg,
     gate_up_common_template, gate_up_total_threadgroups, int_arg, intermediate_activation_stride,
     shared_down_template, shared_expert_row_tile,
-};
-pub use crate::model_math::fused_moe_decode_plan::{
-    build_single_expert_views, uses_mlx_qmv_fast_layout,
 };
 
 /// Maximum decode/verify window rows handled by the fused MoE kernels.

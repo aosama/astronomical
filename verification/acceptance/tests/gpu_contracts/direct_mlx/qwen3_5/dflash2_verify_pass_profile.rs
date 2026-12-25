@@ -11,12 +11,12 @@ use std::path::Path;
 
 use mlx_bridge::MlxArray;
 use mlx_performance_profiler::{JobSummary, MeasuredJob, ReportLocation, measure_job};
-use model_serving::DraftTreeTarget;
 use model_serving::speculative_decoding::tree_rows::TreeRows;
 use model_serving::{Qwen3_5TextModel, RequestDecoderStateStack};
 use serial_test::serial;
 
 use super::dflash2_draft_tree_support::{CODE_CELL, Drafting, draft_tree, prefill};
+use super::dflash2_journey_support::target_capture_tap_layer_ids;
 use super::dflash2_kept_per_round::load_pair_verifying_trees_as_served;
 
 const REPORT_SUBDIRECTORY: &str = "dflash2-verify-pass-profile";
@@ -40,9 +40,9 @@ impl MeasuredJob for VerifyPass<'_> {
             .decoder_state
             .checkpoint()
             .map_err(|checkpoint_error| checkpoint_error.to_string())?;
-        let verification = self
+        let (per_row_logits, hidden_state_taps) = self
             .target
-            .verify_draft_tree(
+            .build_verify_tree_outputs_for_measurement(
                 self.tree_rows,
                 self.anchor_position,
                 self.decoder_state,
@@ -54,8 +54,8 @@ impl MeasuredJob for VerifyPass<'_> {
         self.decoder_state
             .restore_checkpoint(stored_before)
             .map_err(|restore_error| restore_error.to_string())?;
-        let mut outputs = vec![verification.per_row_logits];
-        outputs.extend(verification.hidden_state_taps);
+        let mut outputs = vec![per_row_logits];
+        outputs.extend(hidden_state_taps);
         Ok(outputs)
     }
 }
@@ -79,13 +79,14 @@ fn should_profile_one_draft_rounds_verify_pass_kernel_by_kernel() {
     );
     let report_directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join(REPORT_SUBDIRECTORY);
     std::fs::create_dir_all(&report_directory).expect("the report directory is made");
+    let capture_tap_ids = target_capture_tap_layer_ids(&pair.target, &pair.drafter_configuration);
     let summary = measure_job(
         &mut VerifyPass {
             target: &pair.target,
             tree_rows: &tree_rows,
             anchor_position: round.fed_token_count,
             decoder_state: &mut decoder_state,
-            tap_layer_ids: &pair.drafter_configuration.target_tap_layer_ids,
+            tap_layer_ids: &capture_tap_ids,
         },
         ReportLocation {
             title: "One draft round's verify pass",

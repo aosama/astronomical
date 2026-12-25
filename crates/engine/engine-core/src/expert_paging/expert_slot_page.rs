@@ -110,6 +110,39 @@ pub trait ExpertSlotPage: ExpertWeightPage + Sized {
         }
         self.with_page_arrays(gathered_arrays)
     }
+
+    /// Extends this table page to `target_slot_count` slots along the leading
+    /// expert axis in one bulk concatenation per array instead of looping
+    /// slot-by-slot with `write_expert_into_slot` (~18 GPU primitives total vs
+    /// ~1,800 for a 100-slot 3-projection quantized table).
+    fn extend_table_slots(
+        &self,
+        runtime: &MlxRuntime,
+        target_slot_count: usize,
+    ) -> Result<Self, MlxRuntimeError> {
+        let target_slots_i32 = expert_axis_index(target_slot_count)?;
+        let mut extended_arrays = Vec::new();
+        for page_array in page_arrays_of(self) {
+            let current_slots_i32 = page_array.shape().first().copied().unwrap_or(0);
+            if target_slots_i32 < current_slots_i32 {
+                return Err(MlxRuntimeError::RuntimeOperation {
+                    operation: "extend expert table slots",
+                    description: "target slot count is smaller than the existing table".to_owned(),
+                });
+            }
+            if target_slots_i32 == current_slots_i32 {
+                extended_arrays.push(page_array.retain()?);
+            } else {
+                let zero_tail = pad_array_to_warm_capacity(
+                    runtime,
+                    page_array,
+                    target_slots_i32 - current_slots_i32,
+                )?;
+                extended_arrays.push(runtime.concatenate_axis(&[page_array, &zero_tail], 0)?);
+            }
+        }
+        self.with_page_arrays(extended_arrays)
+    }
 }
 
 fn page_arrays_of<Page: ExpertSlotPage>(page: &Page) -> Vec<&MlxArray> {

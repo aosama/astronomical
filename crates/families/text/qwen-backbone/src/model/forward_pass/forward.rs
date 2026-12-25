@@ -369,13 +369,15 @@ impl Qwen3_5Model {
                 packed_manifest.payload_byte_count,
                 performance_attribution,
             );
-            return Ok(Some(self.forward_moe_paged_with_performance_attribution(
-                routed_layer_input,
-                &packed_weights,
-                &packed_manifest,
-                &complete_expert_ids,
-                performance_attribution,
-            )?));
+            return Ok(Some(
+                self.forward_moe_persistent_table_with_performance_attribution(
+                    routed_layer_input,
+                    &packed_weights,
+                    &packed_manifest,
+                    &complete_expert_ids,
+                    performance_attribution,
+                )?,
+            ));
         }
         Ok(None)
     }

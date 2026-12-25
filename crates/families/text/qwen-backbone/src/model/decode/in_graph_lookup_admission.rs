@@ -104,4 +104,32 @@ impl Qwen3_5Model {
             ),
         }
     }
+
+    /// Pre-warms 1-expert offset-0 fused-MoE views across every occupied
+    /// `astro_expert_cache` table in one batched evaluation before building a
+    /// reply or draft-tree forward graph, preventing mid-graph `evaluate_arrays`
+    /// syncs on newly created, trimmed, or grown tables.
+    pub(in crate::model) fn prewarm_astro_expert_cache_single_expert_views(&self) {
+        if self
+            .optional_accelerators
+            .fused_moe_decode_kernels
+            .is_none()
+        {
+            return;
+        }
+        let Some(astro_expert_cache) = self.astro_expert_cache.as_ref() else {
+            return;
+        };
+        let borrowed_cache = astro_expert_cache.borrow();
+        let occupied_pages = borrowed_cache.occupied_table_weights();
+        if let Err(prewarm_error) = crate::expert_streaming::expert_pager::Qwen3_5PagedExpertWeights::prewarm_single_expert_views_batch(
+            &self.runtime,
+            &occupied_pages,
+        ) {
+            tracing::warn!(
+                %prewarm_error,
+                "could not pre-warm single-expert views ahead of reply forward"
+            );
+        }
+    }
 }

@@ -154,3 +154,61 @@ fn should_refuse_a_mixed_page_when_any_projection_needs_a_transient_decode() {
             .multiplies_complete_page_without_transient_decode(PREFILL_CHUNK_TOKEN_COUNT, true)
     );
 }
+
+#[test]
+#[file_serial]
+fn should_prewarm_single_expert_views_in_one_batch_and_skip_populated_or_unsupported_pages() {
+    let runtime = initialize_test_runtime();
+    let first_affine = page_of(
+        affine_quantized_projection(),
+        affine_quantized_projection(),
+        affine_quantized_projection(),
+    );
+    let second_affine = page_of(
+        affine_quantized_projection(),
+        affine_quantized_projection(),
+        affine_quantized_projection(),
+    );
+    let unquantized = page_of(
+        unquantized_projection(),
+        unquantized_projection(),
+        unquantized_projection(),
+    );
+    let pages = [&first_affine, &second_affine, &unquantized];
+    let evals_before = graph_host_step::evaluation_counts().blocking_evaluations;
+    assert!(
+        Qwen3_5PagedExpertWeights::prewarm_single_expert_views_batch(&runtime, &pages)
+            .expect("batched prewarm should succeed")
+    );
+    let evals_after_first = graph_host_step::evaluation_counts().blocking_evaluations;
+    assert!(
+        evals_after_first.saturating_sub(evals_before) <= 1,
+        "batched prewarm must evaluate multiple tables in at most one blocking GPU sync"
+    );
+    assert!(
+        first_affine
+            .single_expert_views
+            .get()
+            .is_some_and(Option::is_some)
+    );
+    assert!(
+        second_affine
+            .single_expert_views
+            .get()
+            .is_some_and(Option::is_some)
+    );
+    assert!(
+        unquantized
+            .single_expert_views
+            .get()
+            .is_some_and(Option::is_none)
+    );
+    assert!(
+        !Qwen3_5PagedExpertWeights::prewarm_single_expert_views_batch(&runtime, &pages)
+            .expect("second prewarm should be a no-op")
+    );
+    assert_eq!(
+        graph_host_step::evaluation_counts().blocking_evaluations,
+        evals_after_first
+    );
+}

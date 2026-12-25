@@ -168,6 +168,22 @@ fn shortlist_top_k_error(top_k_error: TokenSamplingError) -> TextExecutionError 
     })
 }
 
+/// Transposed `[hidden, count]` dynamic output-head columns and optional Hadamard rotation.
+struct TransposedDynamicRows {
+    rows_transposed: MlxArray,
+    rotation: Option<Rc<HadamardRotation>>,
+}
+
+/// Incremental mutation plan from `memoized_dynamic_ids` to `active_dynamic_ids`.
+#[derive(Debug, Eq, PartialEq)]
+struct DynamicRingDelta<'active> {
+    /// Contiguous overwritten spans `(start_slot, replacement_ids)` inside
+    /// `0..memoized_dynamic_ids.len()`.
+    overwritten_spans: Vec<(usize, &'active [u32])>,
+    /// Newly appended suffix `&active_dynamic_ids[memoized_dynamic_ids.len()..]`.
+    appended_suffix: &'active [u32],
+}
+
 fn refresh_dynamic_shortlist_memo_if_dirty(
     model_base: &Qwen3_5ModelBase,
     draft_vocabulary: &DraftVocabulary,
@@ -185,42 +201,30 @@ fn refresh_dynamic_shortlist_memo_if_dirty(
     let dynamic_ids = shortlist.dynamic_token_ids();
     let active_dynamic_ids =
         &dynamic_ids[..dynamic_ids.len().min(DEFAULT_DYNAMIC_CONTEXT_RING_CAPACITY)];
-    let append_delta = append_delta_token_ids(
+    let ring_delta = plan_dynamic_ring_delta(
         &dynamic_shortlist_memo.memoized_dynamic_ids,
         active_dynamic_ids,
         dynamic_shortlist_memo.memoized_dtype,
         activation_dtype,
         dynamic_shortlist_memo.dynamic_rows_transposed.is_some(),
     );
-    let ids_to_dequantize = append_delta.unwrap_or(active_dynamic_ids);
-    let signed_ids_to_dequantize: Vec<i32> =
-        ids_to_dequantize.iter().map(|id| *id as i32).collect();
-    let Some(dequantized_rows_outcome) = model_base
-        .weights
-        .language_model_head_weights
-        .dequantized_rows_with_rotation(runtime, &signed_ids_to_dequantize)
+    let Some(transposed_dynamic) = apply_or_rebuild_dynamic_rows(
+        model_base,
+        dynamic_shortlist_memo,
+        active_dynamic_ids,
+        ring_delta.as_ref(),
+        activation_dtype,
+    )?
     else {
         clear_dynamic_shortlist_memo(dynamic_shortlist_memo, generation, activation_dtype);
         return Ok(());
     };
-    let dequantized = dequantized_rows_outcome?;
-    let matched_rows = match_activation_dtype(runtime, dequantized.rows, activation_dtype)?;
-    let new_rows_transposed = runtime.transpose_axes(&matched_rows, &[1, 0])?;
-    let dynamic_rows_transposed = match (
-        append_delta.is_some(),
-        dynamic_shortlist_memo.dynamic_rows_transposed.as_ref(),
-    ) {
-        (true, Some(existing_transposed)) => {
-            // Append only the newly seen rows instead of re-dequantizing the full
-            // 1,024-row ring whenever an unlisted word enters prose (#3441).
-            runtime.concatenate_axis(&[existing_transposed, &new_rows_transposed], 1)?
-        }
-        _ => new_rows_transposed,
-    };
-    let active_token_ids = build_padded_active_token_ids(
+    let active_token_ids = update_or_build_active_token_ids(
         runtime,
         &draft_vocabulary.device_token_ids,
+        dynamic_shortlist_memo.active_token_ids.as_ref(),
         active_dynamic_ids,
+        ring_delta.as_ref(),
     )?;
     // Left lazy so refreshing the dynamic ring rides the draft lattice's single
     // evaluation instead of inserting an extra blocking GPU sync mid-round.
@@ -230,32 +234,137 @@ fn refresh_dynamic_shortlist_memo_if_dirty(
         activation_dtype,
         active_dynamic_ids,
         active_token_ids,
-        dynamic_rows_transposed,
-        dequantized.rotation,
+        transposed_dynamic.rows_transposed,
+        transposed_dynamic.rotation,
     );
     Ok(())
 }
 
-/// Returns the newly appended suffix of `active_dynamic_ids` when the dynamic
-/// ring only grew in place with matching dtype and a live device matrix;
-/// returns `None` when a full rebuild is needed (first load, dtype change,
-/// or circular ring eviction).
-fn append_delta_token_ids<'active>(
+fn dequantize_transposed_head_rows(
+    model_base: &Qwen3_5ModelBase,
+    token_ids: &[u32],
+    activation_dtype: MlxDtype,
+) -> Result<Option<TransposedDynamicRows>, TextExecutionError> {
+    let runtime = model_base.runtime();
+    let signed_ids: Vec<i32> = token_ids.iter().map(|&id| id as i32).collect();
+    let Some(dequantized_outcome) = model_base
+        .weights
+        .language_model_head_weights
+        .dequantized_rows_with_rotation(runtime, &signed_ids)
+    else {
+        return Ok(None);
+    };
+    let dequantized = dequantized_outcome?;
+    let matched_rows = match_activation_dtype(runtime, dequantized.rows, activation_dtype)?;
+    Ok(Some(TransposedDynamicRows {
+        rows_transposed: runtime.transpose_axes(&matched_rows, &[1, 0])?,
+        rotation: dequantized.rotation,
+    }))
+}
+
+fn apply_or_rebuild_dynamic_rows(
+    model_base: &Qwen3_5ModelBase,
+    dynamic_shortlist_memo: &DynamicShortlistDeviceMemo,
+    active_dynamic_ids: &[u32],
+    ring_delta: Option<&DynamicRingDelta<'_>>,
+    activation_dtype: MlxDtype,
+) -> Result<Option<TransposedDynamicRows>, TextExecutionError> {
+    let runtime = model_base.runtime();
+    let (Some(delta), Some(existing_transposed)) = (
+        ring_delta,
+        dynamic_shortlist_memo.dynamic_rows_transposed.as_ref(),
+    ) else {
+        return dequantize_transposed_head_rows(model_base, active_dynamic_ids, activation_dtype);
+    };
+    let mut updated_rows = existing_transposed.retain()?;
+    let mut rotation = dynamic_shortlist_memo.dynamic_rows_rotation.clone();
+    let hidden_width = updated_rows.shape()[0];
+    for &(span_start, span_ids) in &delta.overwritten_spans {
+        let Some(span) = dequantize_transposed_head_rows(model_base, span_ids, activation_dtype)?
+        else {
+            return Ok(None);
+        };
+        rotation = span.rotation;
+        let span_end = (span_start + span_ids.len()) as i32;
+        updated_rows = runtime.slice_update(
+            &updated_rows,
+            &span.rows_transposed,
+            &[0, span_start as i32],
+            &[hidden_width, span_end],
+            &[1, 1],
+        )?;
+    }
+    if !delta.appended_suffix.is_empty() {
+        let Some(suffix) =
+            dequantize_transposed_head_rows(model_base, delta.appended_suffix, activation_dtype)?
+        else {
+            return Ok(None);
+        };
+        rotation = suffix.rotation;
+        updated_rows = runtime.concatenate_axis(&[&updated_rows, &suffix.rows_transposed], 1)?;
+    }
+    Ok(Some(TransposedDynamicRows {
+        rows_transposed: updated_rows,
+        rotation,
+    }))
+}
+
+/// Plans incremental column updates (appended suffix and/or in-place circular
+/// ring slot overwrites) when fewer than half of `active_dynamic_ids` changed;
+/// returns `None` when a single full rebuild is cheaper (first round, dtype
+/// change, shrunk slice, or bulk prompt replacement).
+fn plan_dynamic_ring_delta<'active>(
     memoized_dynamic_ids: &[u32],
     active_dynamic_ids: &'active [u32],
     memoized_dtype: Option<MlxDtype>,
     activation_dtype: MlxDtype,
     has_existing_rows: bool,
-) -> Option<&'active [u32]> {
+) -> Option<DynamicRingDelta<'active>> {
     if !has_existing_rows
         || memoized_dtype != Some(activation_dtype)
         || memoized_dynamic_ids.is_empty()
-        || active_dynamic_ids.len() <= memoized_dynamic_ids.len()
-        || !active_dynamic_ids.starts_with(memoized_dynamic_ids)
+        || active_dynamic_ids.len() < memoized_dynamic_ids.len()
     {
         return None;
     }
-    Some(&active_dynamic_ids[memoized_dynamic_ids.len()..])
+    let shared_len = memoized_dynamic_ids.len();
+    let appended_suffix = &active_dynamic_ids[shared_len..];
+    let overwritten_spans = collect_overwritten_spans(
+        &memoized_dynamic_ids[..shared_len],
+        &active_dynamic_ids[..shared_len],
+    );
+    let changed_slot_count: usize = overwritten_spans
+        .iter()
+        .map(|(_, span)| span.len())
+        .sum::<usize>()
+        + appended_suffix.len();
+    if changed_slot_count == 0 || changed_slot_count * 2 >= active_dynamic_ids.len() {
+        return None;
+    }
+    Some(DynamicRingDelta {
+        overwritten_spans,
+        appended_suffix,
+    })
+}
+
+fn collect_overwritten_spans<'active>(
+    previous_ids: &[u32],
+    current_ids: &'active [u32],
+) -> Vec<(usize, &'active [u32])> {
+    let mut spans = Vec::new();
+    let mut cursor = 0;
+    while cursor < current_ids.len() {
+        if previous_ids[cursor] == current_ids[cursor] {
+            cursor += 1;
+            continue;
+        }
+        let span_start = cursor;
+        while cursor < current_ids.len() && previous_ids[cursor] != current_ids[cursor] {
+            cursor += 1;
+        }
+        spans.push((span_start, &current_ids[span_start..cursor]));
+    }
+    spans
 }
 
 fn store_dynamic_shortlist_memo(
@@ -305,6 +414,47 @@ fn match_activation_dtype(
     }
 }
 
+fn update_or_build_active_token_ids(
+    runtime: &MlxRuntime,
+    static_device_token_ids: &MlxArray,
+    existing_active_token_ids: Option<&MlxArray>,
+    active_dynamic_ids: &[u32],
+    ring_delta: Option<&DynamicRingDelta<'_>>,
+) -> Result<MlxArray, TextExecutionError> {
+    let (Some(delta), Some(existing_ids)) = (ring_delta, existing_active_token_ids) else {
+        return build_padded_active_token_ids(runtime, static_device_token_ids, active_dynamic_ids);
+    };
+    let base_token_count = static_device_token_ids.shape()[0];
+    let mut updated_ids = existing_ids.retain()?;
+    for &(span_start, span_ids) in &delta.overwritten_spans {
+        let span_array = runtime.array_from_u32(span_ids, &[span_ids.len() as i32])?;
+        let start_offset = base_token_count + span_start as i32;
+        let stop_offset = start_offset + span_ids.len() as i32;
+        updated_ids = runtime.slice_update(
+            &updated_ids,
+            &span_array,
+            &[start_offset],
+            &[stop_offset],
+            &[1],
+        )?;
+    }
+    if !delta.appended_suffix.is_empty() {
+        let suffix_start = active_dynamic_ids.len() - delta.appended_suffix.len();
+        let suffix_array =
+            runtime.array_from_u32(delta.appended_suffix, &[delta.appended_suffix.len() as i32])?;
+        let start_offset = base_token_count + suffix_start as i32;
+        let stop_offset = start_offset + delta.appended_suffix.len() as i32;
+        updated_ids = runtime.slice_update(
+            &updated_ids,
+            &suffix_array,
+            &[start_offset],
+            &[stop_offset],
+            &[1],
+        )?;
+    }
+    Ok(updated_ids)
+}
+
 fn build_padded_active_token_ids(
     runtime: &MlxRuntime,
     static_device_token_ids: &MlxArray,
@@ -351,24 +501,55 @@ fn combine_static_and_padded_dynamic_logits(
 mod tests {
     use mlx_bridge::MlxDtype;
 
-    use super::append_delta_token_ids;
+    use super::{DynamicRingDelta, plan_dynamic_ring_delta};
 
     #[test]
-    fn should_return_incremental_append_delta_only_when_ring_grows_in_place() {
-        // Positive: pure append with matching dtype and live device matrix.
+    fn should_plan_incremental_append_and_circular_overwrite_deltas_for_dynamic_ring() {
+        // Positive 1: pure append with matching dtype and <50% changed slots.
         assert_eq!(
-            append_delta_token_ids(
-                &[100_001, 100_002],
+            plan_dynamic_ring_delta(
                 &[100_001, 100_002, 100_003],
+                &[100_001, 100_002, 100_003, 100_004],
                 Some(MlxDtype::BFloat16),
                 MlxDtype::BFloat16,
                 true,
             ),
-            Some(&[100_003][..])
+            Some(DynamicRingDelta {
+                overwritten_spans: Vec::new(),
+                appended_suffix: &[100_004][..],
+            })
         );
-        // Boundary: empty memo, unchanged slice, or missing device matrix forces full rebuild.
+        // Positive 2: circular ring wrap-around overwriting 1 slot at capacity.
         assert_eq!(
-            append_delta_token_ids(
+            plan_dynamic_ring_delta(
+                &[100_001, 100_002, 100_003, 100_004],
+                &[100_099, 100_002, 100_003, 100_004],
+                Some(MlxDtype::BFloat16),
+                MlxDtype::BFloat16,
+                true,
+            ),
+            Some(DynamicRingDelta {
+                overwritten_spans: vec![(0, &[100_099][..])],
+                appended_suffix: &[],
+            })
+        );
+    }
+
+    #[test]
+    fn should_reject_incremental_ring_delta_on_boundary_and_negative_inputs() {
+        // Boundary: >=50% changed slots, empty memo, unchanged slice, or no matrix.
+        assert_eq!(
+            plan_dynamic_ring_delta(
+                &[100_001, 100_002],
+                &[100_099, 100_002],
+                Some(MlxDtype::BFloat16),
+                MlxDtype::BFloat16,
+                true,
+            ),
+            None
+        );
+        assert_eq!(
+            plan_dynamic_ring_delta(
                 &[],
                 &[100_001],
                 Some(MlxDtype::BFloat16),
@@ -378,30 +559,30 @@ mod tests {
             None
         );
         assert_eq!(
-            append_delta_token_ids(
-                &[100_001],
-                &[100_001],
+            plan_dynamic_ring_delta(
+                &[100_001, 100_002, 100_003],
+                &[100_001, 100_002, 100_003],
                 Some(MlxDtype::BFloat16),
                 MlxDtype::BFloat16,
-                true
+                true,
             ),
             None
         );
         assert_eq!(
-            append_delta_token_ids(
-                &[100_001],
-                &[100_001, 100_002],
+            plan_dynamic_ring_delta(
+                &[100_001, 100_002, 100_003],
+                &[100_001, 100_002, 100_003, 100_004],
                 Some(MlxDtype::BFloat16),
                 MlxDtype::BFloat16,
                 false,
             ),
             None
         );
-        // Negative: dtype change or circular ring overwrite forces full rebuild.
+        // Negative: dtype change or shrunk slice forces full rebuild.
         assert_eq!(
-            append_delta_token_ids(
-                &[100_001],
-                &[100_001, 100_002],
+            plan_dynamic_ring_delta(
+                &[100_001, 100_002, 100_003],
+                &[100_001, 100_002, 100_003, 100_004],
                 Some(MlxDtype::Float16),
                 MlxDtype::BFloat16,
                 true,
@@ -409,9 +590,9 @@ mod tests {
             None
         );
         assert_eq!(
-            append_delta_token_ids(
+            plan_dynamic_ring_delta(
+                &[100_001, 100_002, 100_003],
                 &[100_001, 100_002],
-                &[100_099, 100_002, 100_003],
                 Some(MlxDtype::BFloat16),
                 MlxDtype::BFloat16,
                 true,

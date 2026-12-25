@@ -4,6 +4,27 @@ use memory_policy::ledger::{LedgerPhase, LedgerReading};
 
 use crate::MemoryPhase;
 
+/// How the `astro_expert_cache` gives back what no longer fits.
+#[derive(Clone, Copy)]
+pub(in crate::model) enum ExpertTableTrim {
+    /// Whole layer tables, least occupied first. Free, so the capacity moves
+    /// the governor makes on its own at every request start and prompt span
+    /// pay nothing. Rebuilding tables there instead cost 36 to 44% of prompt
+    /// reading on a 35B-A3B at 16 GB.
+    WholeTables,
+    /// Sheds cold and unused slots from the widest surplus tables in batched
+    /// GPU waves during `LedgerPhase::WritingReply` so decode capacity dips
+    /// never evict a whole layer's warm table out of `in_graph_table_serving`
+    /// or starve a recreated table into `CannotSeatEveryExpert` refusals.
+    PreserveDecodeTables,
+    /// Every layer rebuilt holding its most-demanded experts
+    /// (`hot_expert_trim`, issue #2681). It costs a copy of each table it
+    /// shrinks, so it is paid only when the person changes the limit: whole
+    /// tables there left a lowered `astro_expert_cache` with layers empty and the reply
+    /// streaming them on every token.
+    KeepEachLayersHotExperts,
+}
+
 /// The larger of two measurements of the same thing, either of which may
 /// not exist yet.
 pub(in crate::model) const fn larger_of_what_was_measured(

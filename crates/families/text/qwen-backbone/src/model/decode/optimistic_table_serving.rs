@@ -104,7 +104,7 @@ impl Qwen3_5Model {
             expert_capacity,
         });
         self.defer_expert_demand(layer_index, expert_capacity, selected_indices);
-        let layer_output = self.forward_moe_paged_with_performance_attribution(
+        let layer_output = self.forward_moe_persistent_table_with_performance_attribution(
             routed_layer_input,
             &table_page.weights,
             &table_page.manifest,

@@ -384,6 +384,7 @@ impl Qwen3_5Model {
         if in_graph_serving.grows_tables_ahead_of_lookups.get() {
             self.grow_tables_ahead_of_lookups(reply_row_count);
         }
+        self.prewarm_astro_expert_cache_single_expert_views();
         in_graph_serving.layer_servings.borrow_mut().clear();
         in_graph_serving.window.open();
         let mut counts = in_graph_serving.counts.get();
@@ -403,18 +404,25 @@ impl Qwen3_5Model {
         let experts_per_token =
             usize::try_from(self.config.experts_per_token()).unwrap_or(usize::MAX);
         let free_slot_floor = experts_per_token.saturating_mul(reply_row_count);
-        let mut grew_any_table = false;
+        let mut layer_warm_slot_targets = Vec::with_capacity(expert_pager.layer_count());
         for (layer_index, layer_plan) in expert_pager.layer_plans().iter().enumerate() {
             if !self.keeps_reply_experts_on(layer_index) {
                 continue;
             }
-            let warm_slot_count = self.hot_expert_warm_slot_count_for_layer(layer_index);
-            let growth = astro_expert_cache.borrow_mut().grow_table_ahead_of_lookups(
+            let warm_slot_count = self
+                .hot_expert_warm_slot_count_for_layer(layer_index)
+                .min(layer_plan.expert_capacity);
+            layer_warm_slot_targets.push((layer_index, warm_slot_count));
+        }
+        let growth_outcomes = astro_expert_cache
+            .borrow_mut()
+            .grow_tables_ahead_of_lookups_batch(
                 &self.runtime,
-                layer_index,
-                warm_slot_count.min(layer_plan.expert_capacity),
+                &layer_warm_slot_targets,
                 free_slot_floor,
             );
+        let mut grew_any_table = false;
+        for (layer_index, growth) in growth_outcomes {
             if matches!(growth, Ok(true)) {
                 grew_any_table = true;
             }
@@ -491,12 +499,15 @@ impl Qwen3_5Model {
     fn prepare_reply_rows_attempt(&self, is_in_graph_attempt: bool, reply_row_count: usize) {
         if is_in_graph_attempt {
             self.begin_in_graph_forward(reply_row_count);
-        } else if self
-            .in_graph_table_serving()
-            .grows_tables_ahead_of_lookups
-            .get()
-        {
-            self.grow_tables_ahead_of_lookups(reply_row_count);
+        } else {
+            if self
+                .in_graph_table_serving()
+                .grows_tables_ahead_of_lookups
+                .get()
+            {
+                self.grow_tables_ahead_of_lookups(reply_row_count);
+            }
+            self.prewarm_astro_expert_cache_single_expert_views();
         }
     }
 

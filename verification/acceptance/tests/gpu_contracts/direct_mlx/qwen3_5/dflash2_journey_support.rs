@@ -3,8 +3,12 @@
 //! them on the one text model, and host reads.
 
 use mlx_bridge::{MlxArray, MlxDtype};
+use model_serving::qwen3_5_core::draft_tree_decode::draft_tree_round::capture_tap_layer_ids;
 use model_serving::qwen3_5_text::model::drafted_rows_verification::DraftedRowsVerification;
-use model_serving::{PerformanceAttribution, Qwen3_5TextModel, RequestDecoderStateStack};
+use model_serving::speculative_decoding::dflash_drafter::DFlashDrafterConfiguration;
+use model_serving::{
+    PerformanceAttribution, Qwen3_5TextModel, Qwen4ExpModelBaseExt as _, RequestDecoderStateStack,
+};
 use runtime_integration::MlxRuntime;
 
 /// Which rows of a target forward the head scores: the last alone, for a
@@ -48,13 +52,29 @@ pub(crate) fn forward_with_taps(
         TargetLogitRows::EveryRow => final_rows.retain().expect("the final rows handle"),
         TargetLogitRows::LastRowOnly => last_row(target.runtime(), final_rows),
     };
-    let logits = target
-        .normalized_vocabulary_logits_for_every_row(&scored_rows)
-        .expect("the head scores the rows");
+    let logits = if target.config.qwen4_exp_architecture().is_some() {
+        target
+            .flash_next()
+            .lane_mixed_vocabulary_logits_for_every_row(&scored_rows)
+            .expect("the Flash-Next head mixes lanes and scores the rows")
+    } else {
+        target
+            .normalized_vocabulary_logits_for_every_row(&scored_rows)
+            .expect("the head scores the rows")
+    };
     TargetForward {
         logits,
         hidden_state_taps: taken_taps(target, tap_layer_ids),
     }
+}
+
+/// Returns the layer capture IDs `target` uses to collect `drafter_configuration`'s taps
+/// (mapping Flash-Next's final layer to post-final-lane-mixer capture).
+pub(crate) fn target_capture_tap_layer_ids(
+    target: &Qwen3_5TextModel,
+    drafter_configuration: &DFlashDrafterConfiguration,
+) -> Vec<i32> {
+    capture_tap_layer_ids(&target.config, drafter_configuration)
 }
 
 /// A drafted block verified in one pass, and the rows after its taps.

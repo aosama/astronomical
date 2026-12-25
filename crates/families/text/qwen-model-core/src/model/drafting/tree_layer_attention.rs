@@ -478,9 +478,14 @@ impl Qwen3_5ModelBase {
         let Some((kernels, key_slab, value_slab)) = self.active_row_exact_kv_slabs(kv_state) else {
             return Ok(None);
         };
-        if context_offset < ROW_EXACT_TREE_ATTENTION_MINIMUM_CONTEXT_TOKENS
-            && !self.attends_row_exactly_at_every_position()
-        {
+        if !crate::model::exact_tree_attention_groups::should_use_row_exact_tree_attention_at_context(
+            context_offset,
+            tree.row_count,
+            self.config.query_head_count(),
+            self.config.key_value_head_count(),
+            self.attends_row_exactly_at_every_position(),
+            ROW_EXACT_TREE_ATTENTION_MINIMUM_CONTEXT_TOKENS,
+        ) {
             return Ok(None);
         }
         let kernel_inputs = row_exact_tree_attention::RowExactTreeAttentionInputs {
@@ -682,16 +687,5 @@ fn commit_linear_attention(
 }
 
 #[cfg(test)]
-mod tree_layer_attention_tests {
-    use super::is_contiguous_row_prefix;
-
-    #[test]
-    fn should_identify_contiguous_row_prefixes_and_reject_empty_or_branching_selections() {
-        assert!(is_contiguous_row_prefix(&[0]));
-        assert!(is_contiguous_row_prefix(&[0, 1, 2, 3]));
-        assert!(!is_contiguous_row_prefix(&[]));
-        assert!(!is_contiguous_row_prefix(&[1, 2]));
-        assert!(!is_contiguous_row_prefix(&[0, 2]));
-        assert!(!is_contiguous_row_prefix(&[0, 2, 1]));
-    }
-}
+#[path = "tree_layer_attention_tests.rs"]
+mod tree_layer_attention_tests;
