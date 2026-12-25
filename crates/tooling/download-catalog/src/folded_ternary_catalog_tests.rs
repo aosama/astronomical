@@ -129,8 +129,10 @@ fn should_offer_the_experimental_pure_ane_bonsai_bundles() {
         let selection = ane_entry.download_path_selection();
         for required in [
             "astronomical-ane-model.json",
+            "drafter.mlmodelc/model.mil",
             "embed_tokens.bin",
             "output_head.mlmodelc/model.mil",
+            "selector_codebooks.bin",
             "vision_pos_embed.bin",
             "vision_tower.mlmodelc/model.mil",
             "tokenizer.json",

@@ -636,3 +636,64 @@ fn should_run_pure_ane_dflash_drafter_with_zero_off_ane_and_exact_reference_pari
             .all(|&b| f16_bits_to_f32(b).is_finite())
     );
 }
+
+#[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "needs Apple Neural Engine on macOS"
+)]
+fn should_prevent_fp16_overflow_on_large_residual_drafter_weights() {
+    let shape = synthetic_drafter_shape(1024, 160, 64);
+    let mut weights = synthetic_drafter_weights(&shape);
+    // Amplify Layer-0 MLP down_proj so unscaled residual peaks exceed FP16's
+    // 65,504 ceiling (mirroring BF16-trained Qwen3.5-9B-DFlash2 outliers).
+    for value in &mut weights.layers[0].down_projection.row_major_f32 {
+        *value *= 200.0;
+    }
+    let (_ifaces, package) =
+        build_dflash_drafter_package(&shape, &weights, DrafterWeightEncoding::SymmetricInt8)
+            .expect("build large-residual drafter package");
+    let temp = tempfile::tempdir().expect("tempdir");
+    let pkg_dir = write_ml_package(temp.path(), &package).expect("write package");
+    let compiled_dir = temp.path().join("drafter.mlmodelc");
+    compile_model_to(&pkg_dir, &compiled_dir).expect("compile drafter");
+    let mut runner = DFlashDrafterRunner::load(
+        &compiled_dir,
+        shape.clone(),
+        CoreMlComputeUnits::CpuAndNeuralEngine,
+    )
+    .expect("load drafter runner");
+    assert_runner_zero_off_ane(&mut runner);
+
+    let (h, ctx_len) = (shape.hidden_size, 8_usize);
+    let taps_f32: Vec<Vec<f32>> = (0..shape.target_tap_count)
+        .map(|tap| deterministic_vector(h * ctx_len, 1200 + tap as u64, 0.0, 0.5))
+        .collect();
+    let taps_fp16 = slice_tap_columns_fp16(&taps_f32, h, ctx_len, 0, ctx_len);
+    let block_embeddings_f32 = deterministic_vector(h * shape.block_size, 1250, 0.0, 0.01);
+    let block_embeddings_fp16 = f32_slice_to_f16_bits(&block_embeddings_f32);
+
+    runner.reset(0).expect("reset");
+    let tap_refs: Vec<&[u16]> = taps_fp16.iter().map(Vec::as_slice).collect();
+    let actual = runner
+        .draft_round(&tap_refs, ctx_len, &block_embeddings_fp16)
+        .expect("draft round");
+    let actual_hidden: Vec<f32> = actual
+        .proposal_hidden_fp16
+        .iter()
+        .map(|&b| f16_bits_to_f32(b))
+        .collect();
+    assert!(actual_hidden.iter().all(|v| v.is_finite()));
+    let (expected_hidden, expected_selector) = ref_drafter_pass(
+        &shape,
+        &weights,
+        &taps_f32,
+        ctx_len,
+        0,
+        &block_embeddings_f32,
+    );
+    let hidden_cos = cosine_similarity(&expected_hidden, &actual_hidden);
+    let selector_cos = cosine_similarity(&expected_selector, &actual.selector_projected_f32);
+    assert!(hidden_cos > 0.998, "hidden_cos={hidden_cos}");
+    assert!(selector_cos > 0.998, "selector_cos={selector_cos}");
+}
