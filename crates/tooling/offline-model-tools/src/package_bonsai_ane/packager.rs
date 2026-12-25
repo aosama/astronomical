@@ -18,7 +18,9 @@ use neural_engine::decoder_run::packed_ternary_lexicon::{
 pub(crate) use super::arguments::PackageBonsaiAneInvocation;
 use super::arguments::validate_chunk_ane_state_budget;
 use super::checkpoint_reader::{BLOCK_INPUT_COLUMNS, SourceCheckpoint, SourceModelConfig};
-use super::drafter_encoder::{SourceDrafterConfig, package_dflash_drafter};
+use super::drafter_encoder::{
+    SourceDrafterConfig, package_dflash_drafter, verify_drafter_placement,
+};
 use super::layer_encoder::{
     LEXICON_SLICE_COUNT, RECURRENCE_CHUNK_TOKENS, compile_output_head, compile_stateful_chunk,
     read_encoded_layer,
@@ -44,7 +46,37 @@ const COPIED_SOURCE_FILES: [&str; 7] = [
 
 pub fn run(arguments: &[String]) -> Result<(), String> {
     let invocation = PackageBonsaiAneInvocation::parse(arguments)?;
+    if invocation.drafter_only {
+        return repackage_drafter_only(&invocation);
+    }
     package_bundle(&invocation)
+}
+
+/// Recompiles `drafter.mlmodelc` and `selector_codebooks.bin` in place inside
+/// an existing packaged bundle without touching `chunk_*.mlmodelc` or
+/// `output_head.mlmodelc`.
+fn repackage_drafter_only(invocation: &PackageBonsaiAneInvocation) -> Result<(), String> {
+    let started = Instant::now();
+    let model_config = SourceModelConfig::read(&invocation.source_directory)?;
+    let (drafter_dir, drafter_config) = resolve_drafter_source(invocation, &model_config)?
+        .ok_or_else(|| "no drafter source found for --drafter-only".to_owned())?;
+    let staging_directory = prepare_staging_directory(&invocation.output_directory)?;
+    let compiled = package_dflash_drafter(
+        &drafter_dir,
+        &drafter_config,
+        invocation.drafter_encoding,
+        &staging_directory,
+        &invocation.output_directory,
+    )?;
+    let _ = fs::remove_dir_all(&staging_directory);
+    if invocation.verify_placement {
+        verify_drafter_placement(&invocation.output_directory, &compiled, started)?;
+    }
+    println!(
+        "[package-bonsai-ane] status=done mode=drafter-only elapsed_seconds={:.1}",
+        started.elapsed().as_secs_f64()
+    );
+    Ok(())
 }
 
 fn package_bundle(invocation: &PackageBonsaiAneInvocation) -> Result<(), String> {
