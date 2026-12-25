@@ -91,6 +91,7 @@ ipc-protocol = { path = "../../crates/contracts/ipc-protocol" }
 download-catalog = { path = "../../crates/tooling/download-catalog" }
 lowercase-hex = { path = "../../crates/foundation/lowercase-hex" }
 model-library = { path = "../../crates/tooling/model-library" }
+model-sql-contract = { path = "../../crates/contracts/model-sql-contract" }
 rest-contract = { path = "../../crates/contracts/rest-contract" }
 audio-contract = { path = "../../crates/contracts/audio-contract" }
 axum.workspace = true

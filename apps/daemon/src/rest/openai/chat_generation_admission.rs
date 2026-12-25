@@ -113,6 +113,12 @@ pub(crate) fn apply_configured_generation_settings(
         &mut chat_generation_command.settings.pinned_prefix_breakpoints,
         skill_note_reader,
     );
+    crate::model_database::apply_attached_knowledge_pack(
+        &application_state.knowledge_pack_registry,
+        &chat_generation_command.model,
+        &mut chat_generation_command.messages,
+        &mut chat_generation_command.settings.pinned_prefix_breakpoints,
+    );
 }
 
 /// Allocates a request identifier, translates the request into a

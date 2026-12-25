@@ -11,6 +11,7 @@ mod library_catalog;
 mod library_catalog_suggestions;
 mod library_download;
 mod library_reveal;
+mod model_database;
 mod model_unload;
 mod openai_chat_completion_non_streaming;
 mod openai_chat_endpoint_negative;

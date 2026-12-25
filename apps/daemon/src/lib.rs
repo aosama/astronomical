@@ -21,6 +21,7 @@ mod console;
 mod instance_lock;
 mod ipc;
 mod library;
+mod model_database;
 mod performance;
 mod problem_report_routes;
 mod problem_reports;
@@ -53,6 +54,7 @@ pub use library::application::{
     build_application_with_library_download, build_application_with_library_download_and_trash,
 };
 pub use library::model_folder_trash::{MacTrashCommand, ModelFolderTrash, ModelFolderTrashError};
+pub use model_database::KnowledgePackRegistry;
 
 pub use astronomical_skill::{
     ASTRONOMICAL_SKILL_NAME, SkillInstallOutcome, bundled_skill_version,

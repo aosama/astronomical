@@ -82,12 +82,22 @@ pub(super) async fn stream_chat_generation(
         )
         .await;
     };
+    let mut messages = messages;
     let mut settings = settings;
     apply_ipc_generation_defaults(
         generation_context,
         &health_snapshot,
         &dispatched_model_id,
         &mut settings,
+    );
+    let pack_registry = crate::model_database::KnowledgePackRegistry::for_state_directory(
+        generation_context.instance_paths.state_directory(),
+    );
+    crate::model_database::apply_attached_knowledge_pack(
+        &pack_registry,
+        &dispatched_model_id,
+        &mut messages,
+        &mut settings.pinned_prefix_breakpoints,
     );
     let generation_command = ChatGenerationCommand {
         request_id: RequestId::new(request_id_raw),

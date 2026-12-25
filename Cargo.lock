@@ -163,6 +163,7 @@ dependencies = [
  "libc",
  "lowercase-hex",
  "model-library",
+ "model-sql-contract",
  "reqwest",
  "rest-contract",
  "serde",

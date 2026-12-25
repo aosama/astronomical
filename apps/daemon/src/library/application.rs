@@ -45,6 +45,9 @@ pub fn build_application_with_full_control_and_library_download(
         .map(|resolved| Arc::new(RwLock::new(resolved.clone())));
     let problem_report_desk =
         crate::problem_report_routes::registered_problem_report_desk(&services.download_catalog);
+    let knowledge_pack_registry = crate::model_database::KnowledgePackRegistry::for_state_directory(
+        services.runtime_config_resolver.state_directory(),
+    );
     let worker_executor = Arc::new(services.worker_handle.clone());
     application_router(ApplicationState {
         completion_id_namespace: Arc::from("library-production"),
@@ -61,6 +64,7 @@ pub fn build_application_with_full_control_and_library_download(
         neural_engine_prewarm_wakeup: Some(services.neural_engine_prewarm_wakeup),
         model_update_store: services.model_update_store,
         model_update_hub: Some(services.model_update_hub),
+        knowledge_pack_registry,
         ..ApplicationState::base(worker_executor)
     })
 }

@@ -36,6 +36,19 @@ impl ScriptedChatExecutor {
         }
     }
 
+    pub(crate) fn single_text_reply(reply_text: &str, restored_tokens: u32) -> Self {
+        Self::new(vec![
+            ChatGenerationStreamEvent::TextFragment(reply_text.to_owned()),
+            ChatGenerationStreamEvent::Completed {
+                prompt_token_count: 24,
+                generated_token_count: 8,
+                reasoning_token_count: 0,
+                astro_ssd_prompt_cache_restored_token_count: restored_tokens,
+                reason: ipc_protocol::ChatGenerationCompletionReason::EndOfSequence,
+            },
+        ])
+    }
+
     pub(crate) fn with_start_error(start_error: GenerationStartError) -> Self {
         Self {
             stream_events: Vec::new(),
