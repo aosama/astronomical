@@ -82,6 +82,10 @@ impl DecoderOutputHeadRunner {
         self.draft_head_spec = Some(draft_spec);
     }
 
+    pub(super) fn are_speculative_heads_loaded(&self) -> bool {
+        self.verify_head.is_some() && self.draft_head.is_some()
+    }
+
     pub(super) fn unloaded_speculative_head_specs(
         &self,
     ) -> (

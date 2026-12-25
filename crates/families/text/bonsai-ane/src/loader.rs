@@ -38,8 +38,9 @@ use neural_engine::documents::vision_tower::VisionTowerShape;
 use neural_engine::documents::vocabulary_head::vocabulary_head_interface;
 use thiserror::Error;
 
-use crate::bucket_preparation::prepare_base_tier_and_speculative_units;
+use crate::bucket_preparation::prepare_base_tier_prefill_units;
 use crate::dflash_speculation::BonsaiAneDrafterState;
+use crate::speculative_warmup::BackgroundSpeculativeWarmup;
 
 /// Why a pre-compiled pure-ANE bundle could not be loaded.
 #[derive(Debug, Error)]
@@ -63,6 +64,44 @@ pub struct LoadedBonsaiAneModel {
     pub lexicon: PackedTernaryLexicon,
     pub vision_encoder: Option<VisionEncoderRunner>,
     pub drafter: Option<BonsaiAneDrafterState>,
+    pub(crate) speculative_warmup: Option<BackgroundSpeculativeWarmup>,
+}
+
+impl LoadedBonsaiAneModel {
+    /// Polls any completed non-blocking DFlash2 background warmup work and
+    /// installs resident drafter / verify / head programs onto `self`.
+    pub(crate) fn poll_background_speculative_warmup(&mut self) {
+        if let (Some(warmup), Some(drafter)) =
+            (self.speculative_warmup.as_mut(), self.drafter.as_mut())
+        {
+            warmup.poll_and_install(&mut self.stack, drafter);
+        }
+    }
+
+    /// Schedules background compilation for any unloaded DFlash2 speculative
+    /// programs needed at `tier_slots` (no-op when already resident or queued).
+    pub(crate) fn schedule_background_speculative_warmup(&mut self, tier_slots: usize) {
+        if let (Some(warmup), Some(drafter)) =
+            (self.speculative_warmup.as_mut(), self.drafter.as_ref())
+        {
+            warmup.schedule_for_tier(&self.stack, drafter, tier_slots);
+        }
+    }
+
+    /// Returns `true` when every DFlash2 program (`drafter.mlmodelc`,
+    /// `output_head:{verify_<W>,draft_<W-1>}`, and active-tier `verify_<W>`)
+    /// is already resident so a speculative round will not block on Core ML.
+    #[must_use]
+    pub(crate) fn is_speculation_resident_for_active_tier(&self) -> bool {
+        let Some(drafter) = self.drafter.as_ref() else {
+            return false;
+        };
+        drafter.is_runner_loaded()
+            && self.stack.are_speculative_heads_loaded()
+            && self
+                .stack
+                .is_verify_block_resident(drafter.manifest().block_size)
+    }
 }
 
 /// Tracks completed Neural Engine compilation units across parallel Core ML
@@ -177,21 +216,28 @@ pub fn load_bonsai_ane_bundle_with_options(
     let drafter = manifest.drafter.as_ref().map(|drafter_manifest| {
         BonsaiAneDrafterState::open(bundle_directory, drafter_manifest.clone())
     });
+    let speculative_warmup = drafter.as_ref().map(|_| BackgroundSpeculativeWarmup::new());
+    let base_tier = manifest.effective_bank_slots();
     let mut loaded = LoadedBonsaiAneModel {
         manifest,
         stack,
         lexicon,
         vision_encoder,
         drafter,
+        speculative_warmup,
     };
-    prepare_base_tier_and_speculative_units(&mut loaded, &load_progress)?;
+    prepare_base_tier_prefill_units(&mut loaded, &load_progress)?;
+    // Warm up DFlash2 speculative programs quietly on a background thread so
+    // cold startup stays well within the 300s swap budget and replies stream
+    // immediately via `reply_1` until speculation is resident (issue #3513).
+    loaded.schedule_background_speculative_warmup(base_tier);
     Ok(loaded)
 }
 
-/// Counts every startup unit compiled during model load: `embed_tokens.bin`,
-/// `output_head:main`, all base-tier (`bank_slots`) width functions across all
-/// chunks, plus base-tier `verify_<W>` chunks, `output_head:{verify,draft}`,
-/// and `drafter.mlmodelc` when a DFlash2 drafter is bundled.
+/// Counts every synchronous startup unit compiled during model load:
+/// `embed_tokens.bin`, `output_head:main`, and all base-tier (`bank_slots`)
+/// text width functions (`reply_1`, `prompt_128`, `prompt_32`) across chunks.
+/// DFlash2 speculative programs warm up asynchronously right after load.
 pub(crate) fn count_startup_compilation_units(manifest: &BonsaiAneManifest) -> u32 {
     let chunk_count = manifest.chunks.len();
     let mut distinct_widths = manifest.function_widths.clone();
@@ -200,10 +246,7 @@ pub(crate) fn count_startup_compilation_units(manifest: &BonsaiAneManifest) -> u
     if !distinct_widths.contains(&1) {
         distinct_widths.push(1);
     }
-    let mut units = 2_usize.saturating_add(chunk_count.saturating_mul(distinct_widths.len()));
-    if manifest.drafter.is_some() {
-        units = units.saturating_add(chunk_count).saturating_add(3);
-    }
+    let units = 2_usize.saturating_add(chunk_count.saturating_mul(distinct_widths.len()));
     u32::try_from(units).unwrap_or(u32::MAX)
 }
 
@@ -597,100 +640,5 @@ fn attention_shape_from_manifest(manifest: &BonsaiAneManifest) -> AttentionMixer
 }
 
 #[cfg(test)]
-mod tests {
-    use std::path::Path;
-
-    use super::{
-        BundleLoadProgress, count_startup_compilation_units, load_bonsai_ane_bundle_with_progress,
-    };
-    use engine_core::inference_engine::LoadProgressReporter;
-    use model_discovery::families::bonsai_ane::{
-        BonsaiAneDrafterAttentionKind, BonsaiAneDrafterManifest, BonsaiAneManifest,
-    };
-
-    #[test]
-    fn should_count_startup_units_with_and_without_dflash2_drafter() {
-        let mut manifest: BonsaiAneManifest = serde_json::from_str(
-            r#"{
-              "format_version": 1, "architecture": "qwen3_5_bonsai_ane", "model_name": "test",
-              "hidden_channels": 2048, "intermediate_channels": 6144, "vocabulary_size": 248320,
-              "lexicon_slice_count": 16, "context_slots": 8192, "rms_norm_epsilon": 1e-6,
-              "rotation_block_size": 512, "rotary_pair_count": 32, "rotary_base": 10000000.0,
-              "deltanet_head_count": 16, "deltanet_key_dimension": 128, "deltanet_value_dimension": 128,
-              "deltanet_conv_kernel_width": 4, "deltanet_recurrence_chunk_tokens": 64,
-              "attention_query_heads": 8, "attention_key_value_heads": 2, "attention_head_dimension": 256,
-              "attention_rotary_dimension": 64, "function_widths": [128, 32, 1, 32],
-              "publish_recurrence_output_for_multi_token": true,
-              "output_head_file": "output_head.mlmodelc", "embed_tokens_file": "embed_tokens.bin",
-              "chunks": [
-                {"file_name": "chunk_00.mlmodelc", "layer_kinds": ["deltanet", "attention"]},
-                {"file_name": "chunk_01.mlmodelc", "layer_kinds": ["deltanet", "attention"]}
-              ]
-            }"#,
-        )
-        .expect("manifest");
-        // 1 embed_tokens + 1 output_head:main + 2 chunks × 3 distinct widths = 8.
-        assert_eq!(count_startup_compilation_units(&manifest), 8);
-
-        manifest.drafter = Some(BonsaiAneDrafterManifest {
-            drafter_file: "drafter.mlmodelc".to_owned(),
-            selector_codebooks_file: Some("selector_codebooks.bin".to_owned()),
-            block_size: 8,
-            mask_token_id: 248_077,
-            hidden_channels: 2048,
-            intermediate_channels: 6144,
-            attention_heads: 16,
-            key_value_heads: 8,
-            head_dimension: 128,
-            sliding_window: 4096,
-            kv_slot_count: 4352,
-            ingest_context_width: 64,
-            layer_attention: vec![BonsaiAneDrafterAttentionKind::SlidingWindow],
-            block_is_causal: false,
-            conv_kernel_size: 2,
-            conv_group_size: 16,
-            selector_rank: Some(256),
-            selector_top_k: 16,
-            target_layer_ids: vec![1, 5],
-            rms_norm_epsilon: 1e-6,
-            rope_theta: 10_000_000.0,
-        });
-        // + 2 verify chunks + 2 speculative heads + 1 drafter runner = 13.
-        assert_eq!(count_startup_compilation_units(&manifest), 13);
-    }
-
-    #[test]
-    fn should_emit_monotonic_bundle_load_progress_units() {
-        let (reporter, mut progress_receiver) = LoadProgressReporter::channel();
-        let tracker = BundleLoadProgress::new(Some(&reporter), 4);
-
-        tracker.emit_started();
-        tracker.mark_unit_completed();
-        tracker.mark_unit_completed();
-
-        let mut completed_counts = Vec::new();
-        while let Ok(progress_update) = progress_receiver.try_recv() {
-            assert_eq!(progress_update.total_units, 4);
-            assert_eq!(
-                progress_update.stage,
-                Some(ipc_protocol::ModelLoadStage::CompilingNeuralEngine)
-            );
-            completed_counts.push(progress_update.completed_units);
-        }
-        assert_eq!(completed_counts, vec![0, 1, 2]);
-    }
-
-    #[test]
-    fn should_allow_progress_tracking_without_a_reporter() {
-        let tracker = BundleLoadProgress::new(None, 2);
-        tracker.emit_started();
-        tracker.mark_unit_completed();
-        tracker.mark_unit_completed();
-    }
-
-    #[test]
-    fn should_fail_cleanly_when_bundle_directory_is_missing() {
-        let missing_bundle = Path::new("/nonexistent/bonsai-ane-bundle");
-        assert!(load_bonsai_ane_bundle_with_progress(missing_bundle, None).is_err());
-    }
-}
+#[path = "loader_tests.rs"]
+mod tests;
