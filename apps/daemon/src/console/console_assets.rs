@@ -53,6 +53,8 @@ const MEMORY_PAGE_JS: &str = include_str!("../../console/memory-page.js");
 const MEMORY_PAGE_IMAGE_JS: &str = include_str!("../../console/memory-page-image.js");
 const OVERVIEW_RIGHT_NOW_JS: &str = include_str!("../../console/overview-right-now.js");
 const MEMORY_PAGE_CSS: &str = include_str!("../../console/memory-page.css");
+const MODEL_DATABASE_CSS: &str = include_str!("../../console/model-database.css");
+const MODEL_DATABASE_JS: &str = include_str!("../../console/model-database.js");
 
 const HTML_CONTENT_TYPE: &str = "text/html; charset=utf-8";
 const JAVASCRIPT_CONTENT_TYPE: &str = "application/javascript; charset=utf-8";
@@ -76,6 +78,7 @@ where
         // serves the shell, and console.js opens Under the hood from it.
         .route("/memory", get(console_index))
         .route("/models", get(console_index))
+        .route("/model-database", get(console_index))
         .route("/download-models", get(console_index))
         // The page was renamed Download; its old address still serves
         // the shell, and console.js opens the Download page from it.
@@ -174,6 +177,8 @@ where
         .route("/memory-page-image.js", get(memory_page_image_script))
         .route("/overview-right-now.js", get(overview_right_now_script))
         .route("/memory-page.css", get(memory_page_stylesheet))
+        .route("/model-database.css", get(model_database_stylesheet))
+        .route("/model-database.js", get(model_database_script))
 }
 
 /// `GET /` — the Observatory single-page shell. References the per-view scripts and
@@ -359,6 +364,14 @@ pub(crate) async fn overview_right_now_script() -> Response {
 /// details; the file keeps the name of the Memory page it began as.
 pub(crate) async fn memory_page_stylesheet() -> Response {
     embedded_text_response(MEMORY_PAGE_CSS, CSS_CONTENT_TYPE)
+}
+
+pub(crate) async fn model_database_stylesheet() -> Response {
+    embedded_text_response(MODEL_DATABASE_CSS, CSS_CONTENT_TYPE)
+}
+
+pub(crate) async fn model_database_script() -> Response {
+    embedded_text_response(MODEL_DATABASE_JS, JAVASCRIPT_CONTENT_TYPE)
 }
 
 /// `GET /console.css` — the Observatory dark-mode styling with large fonts.
