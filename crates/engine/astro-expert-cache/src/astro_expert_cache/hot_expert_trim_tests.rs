@@ -333,7 +333,10 @@ fn should_skip_zero_target_and_within_slack_layers_during_rebalance() {
 #[test]
 fn should_plan_decode_surplus_trim_from_widest_tables_preserving_floor() {
     let table_views = vec![
-        Some(table_view(6, &[(0, 9), (1, 1), (2, 8), (3, 2), (4, 7), (5, 3)])),
+        Some(table_view(
+            6,
+            &[(0, 9), (1, 1), (2, 8), (3, 2), (4, 7), (5, 3)],
+        )),
         Some(table_view(4, &[(0, 6), (1, 5), (2, 1), (3, 4)])),
         Some(table_view(2, &[(0, 5), (1, 4)])),
     ];
@@ -404,5 +407,8 @@ fn should_preserve_every_decode_table_and_enforce_tight_handoff_rebalance() {
 
     // Negative/extreme boundary: zero capacity falls back and empties cleanly.
     astro_expert_cache.set_capacity_preserving_decode_tables(&runtime, 0, 2);
-    assert_eq!(astro_expert_cache.statistics().resident_payload_byte_count, 0);
+    assert_eq!(
+        astro_expert_cache.statistics().resident_payload_byte_count,
+        0
+    );
 }

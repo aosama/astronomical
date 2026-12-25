@@ -79,8 +79,7 @@ fn should_profile_one_draft_rounds_verify_pass_kernel_by_kernel() {
     );
     let report_directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join(REPORT_SUBDIRECTORY);
     std::fs::create_dir_all(&report_directory).expect("the report directory is made");
-    let capture_tap_ids =
-        target_capture_tap_layer_ids(&pair.target, &pair.drafter_configuration);
+    let capture_tap_ids = target_capture_tap_layer_ids(&pair.target, &pair.drafter_configuration);
     let summary = measure_job(
         &mut VerifyPass {
             target: &pair.target,

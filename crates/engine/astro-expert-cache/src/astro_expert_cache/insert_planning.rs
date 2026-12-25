@@ -474,10 +474,9 @@ pub(super) fn grow_table_with_plan<Page: ExpertSlotPage>(
     astro_expert_cache_ceiling_bytes: u64,
     planned_growth: PlannedTableGrowth,
 ) -> Result<u64, MlxRuntimeError> {
-    let grown_weights =
-        table
-            .weights
-            .extend_table_slots(runtime, planned_growth.target_slot_count)?;
+    let grown_weights = table
+        .weights
+        .extend_table_slots(runtime, planned_growth.target_slot_count)?;
     // Until the copies evaluate, the retired tensor stays alive in active
     // memory while the `astro_expert_cache` claims only its replacement, and the lazy graph
     // would pin it for the grown table's lifetime. Paying one eager evaluation

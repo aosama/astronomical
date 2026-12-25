@@ -259,8 +259,8 @@ fn configure_sparse_target_for_journey(
         .as_ref()
         .and_then(|pager| pager.complete_expert_payload_byte_count().ok())
         .unwrap_or(u64::MAX);
-    let fits_resident =
-        complete_expert_bytes.saturating_add(4 * 1024 * 1024 * 1024) <= active_memory_limit_bytes as u64;
+    let fits_resident = complete_expert_bytes.saturating_add(4 * 1024 * 1024 * 1024)
+        <= active_memory_limit_bytes as u64;
     if fits_resident {
         let _ = target
             .hold_every_layer_in_memory()
@@ -458,8 +458,7 @@ fn run_round(
         .collect();
     let mut verified_ids = vec![round.last_token_id];
     verified_ids.extend_from_slice(&drafted_ids);
-    let capture_tap_ids =
-        target_capture_tap_layer_ids(&pair.target, configuration);
+    let capture_tap_ids = target_capture_tap_layer_ids(&pair.target, configuration);
     let verified = verify_block_with_taps(
         &pair.target,
         &verified_ids,

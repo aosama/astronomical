@@ -587,7 +587,9 @@ mod tests {
             trained_block_row_count: 8,
             dtype: MlxDtype::BFloat16,
         };
-        let first = memo.get_or_build(&runtime, steady_key).expect("first build");
+        let first = memo
+            .get_or_build(&runtime, steady_key)
+            .expect("first build");
         let bytes_after_one = memo.payload_byte_count();
         assert!(bytes_after_one > 0);
         // Positive: steady-state repeat reuses existing entry without growing.

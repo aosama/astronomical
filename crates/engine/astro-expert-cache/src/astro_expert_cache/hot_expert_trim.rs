@@ -324,7 +324,11 @@ impl<Page: ExpertSlotPage> AstroExpertCache<Page> {
         let mean_slot_bytes = self.mean_occupied_table_slot_bytes();
         let mut projected_bytes = 0_u64;
         for (layer_index, &target_slot_count) in target_slots_by_layer.iter().enumerate() {
-            match self.tables_by_layer.get(layer_index).and_then(Option::as_ref) {
+            match self
+                .tables_by_layer
+                .get(layer_index)
+                .and_then(Option::as_ref)
+            {
                 Some(table) => {
                     let slot_bytes =
                         table.full_padded_payload_bytes / table.slot_count().max(1) as u64;

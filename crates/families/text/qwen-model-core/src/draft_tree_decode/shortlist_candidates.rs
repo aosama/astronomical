@@ -295,17 +295,13 @@ fn apply_or_rebuild_dynamic_rows(
         )?;
     }
     if !delta.appended_suffix.is_empty() {
-        let Some(suffix) = dequantize_transposed_head_rows(
-            model_base,
-            delta.appended_suffix,
-            activation_dtype,
-        )?
+        let Some(suffix) =
+            dequantize_transposed_head_rows(model_base, delta.appended_suffix, activation_dtype)?
         else {
             return Ok(None);
         };
         rotation = suffix.rotation;
-        updated_rows =
-            runtime.concatenate_axis(&[&updated_rows, &suffix.rows_transposed], 1)?;
+        updated_rows = runtime.concatenate_axis(&[&updated_rows, &suffix.rows_transposed], 1)?;
     }
     Ok(Some(TransposedDynamicRows {
         rows_transposed: updated_rows,
@@ -333,8 +329,10 @@ fn plan_dynamic_ring_delta<'active>(
     }
     let shared_len = memoized_dynamic_ids.len();
     let appended_suffix = &active_dynamic_ids[shared_len..];
-    let overwritten_spans =
-        collect_overwritten_spans(&memoized_dynamic_ids[..shared_len], &active_dynamic_ids[..shared_len]);
+    let overwritten_spans = collect_overwritten_spans(
+        &memoized_dynamic_ids[..shared_len],
+        &active_dynamic_ids[..shared_len],
+    );
     let changed_slot_count: usize = overwritten_spans
         .iter()
         .map(|(_, span)| span.len())
@@ -432,8 +430,13 @@ fn update_or_build_active_token_ids(
         let span_array = runtime.array_from_u32(span_ids, &[span_ids.len() as i32])?;
         let start_offset = base_token_count + span_start as i32;
         let stop_offset = start_offset + span_ids.len() as i32;
-        updated_ids =
-            runtime.slice_update(&updated_ids, &span_array, &[start_offset], &[stop_offset], &[1])?;
+        updated_ids = runtime.slice_update(
+            &updated_ids,
+            &span_array,
+            &[start_offset],
+            &[stop_offset],
+            &[1],
+        )?;
     }
     if !delta.appended_suffix.is_empty() {
         let suffix_start = active_dynamic_ids.len() - delta.appended_suffix.len();
@@ -546,7 +549,13 @@ mod tests {
             None
         );
         assert_eq!(
-            plan_dynamic_ring_delta(&[], &[100_001], Some(MlxDtype::BFloat16), MlxDtype::BFloat16, true),
+            plan_dynamic_ring_delta(
+                &[],
+                &[100_001],
+                Some(MlxDtype::BFloat16),
+                MlxDtype::BFloat16,
+                true
+            ),
             None
         );
         assert_eq!(

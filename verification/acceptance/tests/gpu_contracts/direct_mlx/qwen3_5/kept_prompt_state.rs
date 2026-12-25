@@ -77,8 +77,7 @@ pub(crate) fn read_prompt(pair: &JourneyPair, cell: &Cell) -> ReadPrompt {
 /// Forwards the prompt from an empty decoder state.
 fn read_prompt_fresh(pair: &JourneyPair, prompt_token_ids: Vec<u32>) -> KeptPromptState {
     let mut decoder_state = empty_decoder_state(pair);
-    let capture_tap_ids =
-        target_capture_tap_layer_ids(&pair.target, &pair.drafter_configuration);
+    let capture_tap_ids = target_capture_tap_layer_ids(&pair.target, &pair.drafter_configuration);
     let prompt_forward = forward_with_taps(
         &pair.target,
         &prompt_token_ids,

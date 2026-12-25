@@ -12,10 +12,10 @@
 use engine_core::expert_paging::{ExpertSlotPage, RetainedExpertReclamation};
 use runtime_integration::MlxRuntime;
 
+use super::AstroExpertCache;
 use super::hot_expert_trim::{
     OversizeLayerTrimCandidate, TableTrimView, select_top_demanded_slots,
 };
-use super::AstroExpertCache;
 
 /// Maximum tables rebuilt per batched GPU evaluation wave during decode trims.
 const DECODE_SURPLUS_TRIM_WAVE_LAYERS: usize = 4;
@@ -155,8 +155,7 @@ fn build_trim_candidates_from_budgets(
             .saturating_sub(budget.released_slots)
             .min(budget.held_count)
             .max(1);
-        let kept_slots =
-            select_top_demanded_slots(&table_view.held_slot_demand, target_slot_count);
+        let kept_slots = select_top_demanded_slots(&table_view.held_slot_demand, target_slot_count);
         candidates.push(OversizeLayerTrimCandidate {
             layer_index: budget.layer_index,
             rebuilt_table_bytes: budget.slot_bytes.saturating_mul(kept_slots.len() as u64),

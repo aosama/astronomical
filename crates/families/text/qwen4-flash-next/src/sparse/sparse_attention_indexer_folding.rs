@@ -356,23 +356,23 @@ impl crate::state::model_base_ext::Qwen4ModelRef<'_> {
         let runtime = &self.runtime;
         let compress_ratio = architecture.indexer_compress_ratio as i32;
         let block_count = end_block - first_block;
-        let block_positions =
-            if (1..=super::sparse_attention_kernels::SPARSE_BLOCK_SDPA_MAX_QUERY_ROWS)
-                .contains(&block_count)
-            {
-                let host_positions: Vec<i32> = (first_block..end_block)
-                    .map(|block_index| block_index.saturating_mul(compress_ratio))
-                    .collect();
-                runtime.array_from_i32(&host_positions, &[block_count])?
-            } else {
-                runtime.astype(
-                    &runtime.multiply_scalar(
-                        &runtime.arange_i32(first_block, end_block)?,
-                        compress_ratio as f32,
-                    )?,
-                    MlxDtype::Int32,
-                )?
-            };
+        let block_positions = if (1
+            ..=super::sparse_attention_kernels::SPARSE_BLOCK_SDPA_MAX_QUERY_ROWS)
+            .contains(&block_count)
+        {
+            let host_positions: Vec<i32> = (first_block..end_block)
+                .map(|block_index| block_index.saturating_mul(compress_ratio))
+                .collect();
+            runtime.array_from_i32(&host_positions, &[block_count])?
+        } else {
+            runtime.astype(
+                &runtime.multiply_scalar(
+                    &runtime.arange_i32(first_block, end_block)?,
+                    compress_ratio as f32,
+                )?,
+                MlxDtype::Int32,
+            )?
+        };
         self.mean_normalize_and_rotate_indexer_blocks(
             complete_block_tokens,
             block_count,
