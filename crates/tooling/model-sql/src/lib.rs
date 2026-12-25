@@ -20,5 +20,6 @@ mod cli_tests;
 pub use backend_registry::resolve_backend_for_model;
 pub use model_sql_contract::{
     ModelDatabaseBackend, ModelSqlError, backend, binary_units, dml, error, explain, patch, schema,
+    verification,
 };
 pub use qwen4::Qwen4DatabaseBackend;

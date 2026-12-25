@@ -11,6 +11,7 @@ use crate::dml::{MutationOutcome, MutationRequest, SelectReport, SelectRequest};
 use crate::error::ModelSqlError;
 use crate::explain::{ExplainAnalyzeOptions, ExplainAnalyzeReport};
 use crate::schema::DatabaseSchema;
+use crate::verification::{KnowledgeVerificationReport, VerificationRequest};
 
 /// Shared contract implemented by each supported sparse MoE model family.
 pub trait ModelDatabaseBackend {
@@ -46,4 +47,14 @@ pub trait ModelDatabaseBackend {
         patch_path: Option<&Path>,
         request: &SelectRequest,
     ) -> Result<SelectReport, ModelSqlError>;
+
+    /// Executes the automated 4-Check Knowledge Pack verification suite
+    /// (Direct Recall, Conversational Paraphrase, Multi-Hop/Boundary, and
+    /// Zero-Ripple Canary) against `patch_path`.
+    fn verify_knowledge_pack(
+        &self,
+        model_directory: &Path,
+        patch_path: &Path,
+        request: &VerificationRequest,
+    ) -> Result<KnowledgeVerificationReport, ModelSqlError>;
 }

@@ -319,3 +319,28 @@ fn should_parse_unified_knowledge_pack_kinds_and_chat_framing() {
         })
     ));
 }
+
+#[test]
+fn should_parse_verify_cli_command_and_flags() {
+    use crate::cli_dml::DmlCommand;
+
+    let verify = parse_arguments(&args(&[
+        "verify",
+        "--model",
+        "/m",
+        "--patch",
+        "/p.json",
+        "--record-id",
+        "2",
+        "--format",
+        "json",
+    ]))
+    .expect("verify should parse");
+    assert!(matches!(
+        verify,
+        ModelSqlCommand::Dml(DmlCommand::Verify {
+            format: OutputFormat::Json,
+            ..
+        })
+    ));
+}

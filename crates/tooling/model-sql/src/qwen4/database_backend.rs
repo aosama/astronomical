@@ -5,6 +5,7 @@ use std::path::Path;
 use model_sql_contract::dml::{MutationOutcome, MutationRequest, SelectReport, SelectRequest};
 use model_sql_contract::explain::{ExplainAnalyzeOptions, ExplainAnalyzeReport};
 use model_sql_contract::schema::DatabaseSchema;
+use model_sql_contract::verification::{KnowledgeVerificationReport, VerificationRequest};
 use model_sql_contract::{ModelDatabaseBackend, ModelSqlError};
 
 /// Qwen 4 MoE database backend supporting disk-only `DESCRIBE SCHEMA` and
@@ -45,6 +46,15 @@ impl ModelDatabaseBackend for Qwen4DatabaseBackend {
         request: &SelectRequest,
     ) -> Result<SelectReport, ModelSqlError> {
         execute_select_impl(model_directory, patch_path, request)
+    }
+
+    fn verify_knowledge_pack(
+        &self,
+        model_directory: &Path,
+        patch_path: &Path,
+        request: &VerificationRequest,
+    ) -> Result<KnowledgeVerificationReport, ModelSqlError> {
+        verify_pack_impl(model_directory, patch_path, request)
     }
 }
 
@@ -98,6 +108,24 @@ fn execute_select_impl(
     _request: &SelectRequest,
 ) -> Result<SelectReport, ModelSqlError> {
     Err(direct_mlx_required_error("select"))
+}
+
+#[cfg(feature = "direct-mlx")]
+fn verify_pack_impl(
+    model_directory: &Path,
+    patch_path: &Path,
+    request: &VerificationRequest,
+) -> Result<KnowledgeVerificationReport, ModelSqlError> {
+    super::patch_verifier::execute_qwen4_verification(model_directory, patch_path, request)
+}
+
+#[cfg(not(feature = "direct-mlx"))]
+fn verify_pack_impl(
+    _model_directory: &Path,
+    _patch_path: &Path,
+    _request: &VerificationRequest,
+) -> Result<KnowledgeVerificationReport, ModelSqlError> {
+    Err(direct_mlx_required_error("verify"))
 }
 
 #[cfg(not(feature = "direct-mlx"))]
