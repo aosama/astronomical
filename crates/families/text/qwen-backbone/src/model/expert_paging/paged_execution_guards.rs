@@ -5,6 +5,32 @@ use runtime_integration::MlxRuntime;
 use text_generation::execution_error::TextExecutionError;
 
 use crate::model::paged_execution::PageSlots;
+use crate::sparse_experts::ExpertAssignmentOrder;
+
+/// Activation rows, route indices, and assignment ordering shared by every
+/// streamed projection arm, so each arm's parameters describe only its
+/// weight layout.
+pub(in crate::model) struct StreamedProjectionInputs<'a> {
+    pub(in crate::model) projection_activations: &'a MlxArray,
+    pub(in crate::model) selected_expert_indices: &'a MlxArray,
+    pub(in crate::model) assignment_order: ExpertAssignmentOrder,
+}
+
+/// The packed on-disk jangtq2 codebook arrays one streamed projection reads.
+pub(in crate::model) struct Jangtq2CodebookProjectionSlices<'a> {
+    pub(in crate::model) packed_code_words: &'a MlxArray,
+    pub(in crate::model) row_scales: &'a MlxArray,
+    pub(in crate::model) codebook_bit_width: u32,
+}
+
+/// The packed affine quantization arrays one streamed projection reads.
+pub(in crate::model) struct QuantizedProjectionSlices<'a> {
+    pub(in crate::model) packed_weight: &'a MlxArray,
+    pub(in crate::model) quantization_scales: &'a MlxArray,
+    pub(in crate::model) quantization_biases: &'a MlxArray,
+    pub(in crate::model) quantization_group_size: i32,
+    pub(in crate::model) quantization_bits: i32,
+}
 
 /// Returns the activation rows a single decode token presents to the fused
 /// gathered projection kernel, or `None` for a multi-token forward.
@@ -54,12 +80,19 @@ pub(in crate::model) const fn is_paged_row_count_eligible_for_fused_moe(token_co
 }
 
 /// True when the page slot source backs a persistent `astro_expert_cache`
-/// table (`LookedUp`) whose 1-expert views amortize across tokens, and false
-/// for ephemeral per-token streamed subsets (`RemappedOnDevice`) where
-/// materializing views would add one blocking GPU sync per layer.
+/// table (`LookedUp`, or a complete/optimistic `RemappedOnDevice` table) whose
+/// 1-expert views amortize across tokens, and false for ephemeral per-token
+/// streamed subsets where materializing views would add one blocking GPU sync
+/// per layer.
 #[must_use]
 pub(in crate::model) const fn is_page_slot_source_eligible_for_fused_moe(
     page_slots: &PageSlots<'_>,
 ) -> bool {
-    matches!(page_slots, PageSlots::LookedUp(_))
+    match page_slots {
+        PageSlots::LookedUp(_) => true,
+        PageSlots::RemappedOnDevice {
+            is_persistent_table,
+            ..
+        } => *is_persistent_table,
+    }
 }

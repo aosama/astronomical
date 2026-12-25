@@ -65,22 +65,6 @@ pub struct GovernedMemory {
     pub(in crate::model) largest_prompt_layer_peak_bytes: std::cell::Cell<usize>,
 }
 
-/// How the astro expert cache gives back what no longer fits.
-#[derive(Clone, Copy)]
-enum ExpertTableTrim {
-    /// Whole layer tables, least occupied first. Free, so the capacity moves
-    /// the governor makes on its own at every request start and prompt span
-    /// pay nothing. Rebuilding tables there instead cost 36 to 44% of prompt
-    /// reading and 15 to 20% of replies on a 35B-A3B at 16 GB.
-    WholeTables,
-    /// Every layer rebuilt holding its most-demanded experts
-    /// (`hot_expert_trim`, issue #2681). It costs a copy of each table it
-    /// shrinks, so it is paid only when the person changes the limit: whole
-    /// tables there left a lowered `astro_expert_cache` with layers empty and the reply
-    /// streaming them on every token.
-    KeepEachLayersHotExperts,
-}
-
 impl Qwen3_5Model {
     /// What this model occupies and could keep, from the geometry measured
     /// at load.
@@ -169,14 +153,27 @@ impl Qwen3_5Model {
     }
 
     /// Tells the astro expert cache how much it may keep, for every capacity
-    /// move the governor makes on its own (a request starting, a prompt
-    /// span, a workspace lease). What no longer fits goes as whole layer
-    /// tables, which costs nothing.
+    /// move the governor makes on its own. Prompt reading and idle handoffs
+    /// drop whole layer tables for zero GPU cost; reply writing trims surplus
+    /// slots from the widest tables so every layer keeps its warm table for
+    /// `in_graph_table_serving`.
     ///
     /// A dense model's kept layers are its kept weights: trailing layers
     /// are given back until what is kept fits.
     pub(in crate::model) fn apply_kept_weight_capacity(&self, capacity: KeptWeightCapacity) {
-        self.apply_kept_weight_capacity_by(capacity, ExpertTableTrim::WholeTables);
+        let is_writing_reply = self
+            .governed_memory
+            .governor
+            .try_borrow()
+            .ok()
+            .and_then(|governor| governor.as_ref().map(MemoryGovernor::phase))
+            .is_some_and(|phase| matches!(phase, LedgerPhase::WritingReply));
+        let trim_mode = if is_writing_reply {
+            ExpertTableTrim::PreserveDecodeTables
+        } else {
+            ExpertTableTrim::WholeTables
+        };
+        self.apply_kept_weight_capacity_by(capacity, trim_mode);
     }
 
     /// The one place the astro expert cache is told how much it may keep.
@@ -189,10 +186,20 @@ impl Qwen3_5Model {
         let Some(astro_expert_cache) = self.astro_expert_cache.as_ref() else {
             return;
         };
+        let minimum_decode_slots = crate::minimum_decode_warm_slot_count(
+            usize::try_from(self.config.experts_per_token()).unwrap_or(1),
+        );
         let released_expert_bytes = match expert_table_trim {
             ExpertTableTrim::WholeTables => astro_expert_cache
                 .borrow_mut()
                 .set_capacity(capacity.bytes()),
+            ExpertTableTrim::PreserveDecodeTables => astro_expert_cache
+                .borrow_mut()
+                .set_capacity_preserving_decode_tables(
+                    &self.runtime,
+                    capacity.bytes(),
+                    minimum_decode_slots,
+                ),
             ExpertTableTrim::KeepEachLayersHotExperts => astro_expert_cache
                 .borrow_mut()
                 .set_capacity_keeping_hot_experts(&self.runtime, capacity.bytes()),
@@ -674,7 +681,7 @@ impl Qwen3_5Model {
 }
 
 use crate::model::memory_governance_helpers::{
-    larger_of_what_was_measured, ledger_phase_for, log_ledger_reading,
+    ExpertTableTrim, larger_of_what_was_measured, ledger_phase_for, log_ledger_reading,
 };
 
 #[cfg(test)]

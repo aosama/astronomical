@@ -510,3 +510,40 @@ fn should_grow_into_partial_remaining_budget_so_next_lookup_does_not_refuse_woul
         "once remaining budget is claimed ahead of the forward, the lookup must not refuse with WouldGrow: {read_through:?}"
     );
 }
+
+#[test]
+#[file_serial]
+fn should_batch_grow_tables_preserving_expert_bytes_and_reject_shrinking_extend() {
+    use engine_core::expert_paging::ExpertSlotPage as _;
+
+    let runtime = test_runtime();
+    let mut astro_expert_cache = cache_holding_experts_zero_and_one(&runtime, 4);
+    let outcomes = astro_expert_cache.grow_tables_ahead_of_lookups_batch(&runtime, &[(0, 4)], 2);
+    assert_eq!(outcomes.len(), 1);
+    assert!(outcomes[0].1.as_ref().copied().unwrap_or(false));
+    assert_eq!(astro_expert_cache.table_slot_count(0), Some(4));
+    for expert_id in [0, 1] {
+        assert_eq!(
+            words_held_for(&astro_expert_cache, expert_id),
+            expected_words_for(expert_id),
+            "bulk table extension must preserve occupied expert {expert_id}"
+        );
+    }
+    let page = astro_expert_cache.occupied_table_weights()[0];
+    let unchanged = page
+        .extend_table_slots(&runtime, 4)
+        .expect("equal slot count extension should succeed");
+    assert_eq!(
+        unchanged
+            .gate_projection
+            .as_quantized()
+            .expect("quantized test table")
+            .packed_weight
+            .shape()[0],
+        4
+    );
+    assert!(
+        page.extend_table_slots(&runtime, 2).is_err(),
+        "shrinking below current slot count must fail"
+    );
+}

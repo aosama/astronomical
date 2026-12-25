@@ -19,6 +19,7 @@
 use mlx_bridge::MlxArray;
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
+use super::drafter_attention::DrafterAttentionMaskMemo;
 use super::drafter_configuration::{DFlashDrafterConfiguration, DrafterLayerAttention};
 use crate::astro_decoder_state_cache::FullAttentionKeyValueState;
 
@@ -190,6 +191,7 @@ fn row_range(
 /// Every drafter layer's context state for one request.
 pub struct DrafterContextStates {
     pub layers: Vec<DrafterLayerContextState>,
+    pub(super) mask_memo: DrafterAttentionMaskMemo,
 }
 
 impl DrafterContextStates {
@@ -209,7 +211,10 @@ impl DrafterContextStates {
                 first_context_position,
             ));
         }
-        Self { layers }
+        Self {
+            layers,
+            mask_memo: DrafterAttentionMaskMemo::new(),
+        }
     }
 
     /// Bytes every layer's kept context holds, for the memory ledger: the
@@ -220,6 +225,6 @@ impl DrafterContextStates {
         self.layers
             .iter()
             .map(DrafterLayerContextState::payload_byte_count)
-            .fold(0, u64::saturating_add)
+            .fold(self.mask_memo.payload_byte_count(), u64::saturating_add)
     }
 }

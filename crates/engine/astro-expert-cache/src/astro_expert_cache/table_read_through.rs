@@ -18,9 +18,16 @@ use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
 use super::AstroExpertCache;
 use super::direct_fetch::TableFetchReport;
-use super::insert_planning::{grow_table_with_plan, planned_decode_lookup_table_growth};
-use super::slot_writes::RetainedReferenceOk;
+use super::insert_planning::{
+    PlannedTableGrowth, commit_grown_table_weights, grow_table_with_plan,
+    planned_decode_lookup_table_growth,
+};
+use super::slot_writes::{RetainedReferenceOk, materialize_and_detach_table_weight_batch};
 use engine_core::expert_paging::{ExpertSlotFiller, ExpertSlotPage};
+
+/// Maximum tables grown concurrently in one GPU evaluation wave so temporary
+/// replacement allocations never exceed tight streamed headroom.
+const GROWTH_WAVE_LAYER_COUNT: usize = 4;
 
 /// Why a layer's table could not serve a route from inside an evaluation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -279,6 +286,108 @@ impl<Page: ExpertSlotPage> AstroExpertCache<Page> {
         )?;
         self.resident_payload_bytes = grown_resident_payload_bytes;
         Ok(true)
+    }
+
+    /// Grows every eligible table in `layer_warm_slot_targets` (`(layer_index,
+    /// warm_slot_count)`) that has fewer than `free_slot_floor` free slots,
+    /// evaluating and detaching up to `GROWTH_WAVE_LAYER_COUNT` extended tables
+    /// per GPU synchronization wave instead of one blocking evaluation per layer.
+    pub fn grow_tables_ahead_of_lookups_batch(
+        &mut self,
+        runtime: &MlxRuntime,
+        layer_warm_slot_targets: &[(usize, usize)],
+        free_slot_floor: usize,
+    ) -> Vec<(usize, Result<bool, MlxRuntimeError>)> {
+        let mut outcomes = Vec::new();
+        let mut pending_wave: Vec<(usize, PlannedTableGrowth, Page)> = Vec::new();
+        let mut projected_resident_bytes = self.resident_payload_bytes;
+        let ceiling_bytes = self.capacity_bytes;
+        for &(layer_index, warm_slot_count) in layer_warm_slot_targets {
+            let Some(Some(table)) = self.tables_by_layer.get(layer_index) else {
+                continue;
+            };
+            let free_slot_count = table.slot_count() - table.occupied_slot_count;
+            if table.occupied_slot_count == 0 || free_slot_count >= free_slot_floor {
+                continue;
+            }
+            let Some(planned_growth) = planned_decode_lookup_table_growth(
+                table,
+                projected_resident_bytes,
+                ceiling_bytes,
+                warm_slot_count,
+                free_slot_floor - free_slot_count,
+            ) else {
+                continue;
+            };
+            match table
+                .weights
+                .extend_table_slots(runtime, planned_growth.target_slot_count)
+            {
+                Ok(grown_weights) => {
+                    projected_resident_bytes = projected_resident_bytes
+                        .saturating_add(planned_growth.estimated_payload_bytes);
+                    pending_wave.push((layer_index, planned_growth, grown_weights));
+                }
+                Err(extend_error) => outcomes.push((layer_index, Err(extend_error))),
+            }
+            if pending_wave.len() >= GROWTH_WAVE_LAYER_COUNT {
+                self.commit_growth_wave(runtime, &mut pending_wave, &mut outcomes);
+                projected_resident_bytes = self.resident_payload_bytes;
+            }
+        }
+        if !pending_wave.is_empty() {
+            self.commit_growth_wave(runtime, &mut pending_wave, &mut outcomes);
+        }
+        outcomes
+    }
+
+    fn commit_growth_wave(
+        &mut self,
+        runtime: &MlxRuntime,
+        pending_wave: &mut Vec<(usize, PlannedTableGrowth, Page)>,
+        outcomes: &mut Vec<(usize, Result<bool, MlxRuntimeError>)>,
+    ) {
+        let grown_pages: Vec<Page> = pending_wave
+            .iter()
+            .map(|(_, _, weights)| weights.retained_reference_ok())
+            .collect();
+        if let Err(eval_error) = materialize_and_detach_table_weight_batch(runtime, &grown_pages) {
+            for (layer_index, _, _) in pending_wave.drain(..) {
+                outcomes.push((
+                    layer_index,
+                    Err(MlxRuntimeError::RuntimeOperation {
+                        operation: "materialize batched warm-table growth",
+                        description: eval_error.to_string(),
+                    }),
+                ));
+            }
+            return;
+        }
+        drop(grown_pages);
+        for (layer_index, planned_growth, grown_weights) in pending_wave.drain(..) {
+            if let Some(Some(table)) = self.tables_by_layer.get_mut(layer_index) {
+                self.resident_payload_bytes = commit_grown_table_weights(
+                    table,
+                    grown_weights,
+                    self.resident_payload_bytes,
+                    self.capacity_bytes,
+                    planned_growth,
+                );
+                outcomes.push((layer_index, Ok(true)));
+            }
+        }
+    }
+
+    /// Borrowed weight pages of every occupied layer table, used to pre-warm
+    /// 1-expert fused-MoE views in one pre-forward batch.
+    #[must_use]
+    pub fn occupied_table_weights(&self) -> Vec<&Page> {
+        self.tables_by_layer
+            .iter()
+            .filter_map(|slot| slot.as_ref())
+            .filter(|table| table.occupied_slot_count > 0)
+            .map(|table| &table.weights)
+            .collect()
     }
 
     /// Whether a fetch of `new_expert_count` experts into the layer's table

@@ -20,6 +20,7 @@ pub use table_read_through::{PartlyHeldTable, TableNotLookedUp, TableReadThrough
 mod complete_layer_page;
 mod decayed_frequency;
 mod decode_astro_expert_cache_policy;
+mod decode_surplus_trim;
 mod demand_history;
 mod demand_phase;
 mod demand_recording;

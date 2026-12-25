@@ -3,9 +3,7 @@
 use mlx_bridge::MlxArray;
 
 use crate::model::Qwen3_5Model;
-use crate::sparse_experts::{
-    ExpertAssignmentOrder, StackedExpertProjection, gather_expert_projection,
-};
+use crate::sparse_experts::{StackedExpertProjection, gather_expert_projection};
 use crate::{PerformanceAttribution, PerformanceCounter, PerformanceOperation};
 use engine_core::expert_paging::QuantizedExpertPageManifest;
 use text_generation::execution_error::TextExecutionError;
@@ -14,6 +12,7 @@ use crate::expert_streaming::expert_pager::Qwen3_5PagedExpertWeights;
 use crate::model::astro_expert_cache_plus_streamed_page_route;
 use crate::model::feed_forward_weights::Qwen3_5MoEFeedForwardWeights;
 use crate::model::paged_execution_guards::{
+    Jangtq2CodebookProjectionSlices, QuantizedProjectionSlices, StreamedProjectionInputs,
     decode_token_activation_rows, is_page_slot_source_eligible_for_fused_moe,
     is_paged_row_count_eligible_for_fused_moe,
 };
@@ -35,11 +34,15 @@ pub(in crate::model) enum RoutedExpertAssignmentOutputs {
 /// Where a page's slot of each routed expert comes from.
 pub(in crate::model) enum PageSlots<'route> {
     /// Remapped on the GPU from the routed expert ids, through the page's
-    /// manifest as it stood when the graph was built.
+    /// manifest as it stood when the graph was built. `is_persistent_table`
+    /// distinguishes persistent `astro_expert_cache` tables (whose 1-expert
+    /// views amortize across forwards via `OnceCell`) from ephemeral
+    /// operation-local streamed subsets.
     RemappedOnDevice {
         selected_indices: &'route MlxArray,
         sorted_unique_expert_ids: &'route [usize],
         page_manifest: &'route QuantizedExpertPageManifest,
+        is_persistent_table: bool,
     },
     /// Named by a lookup inside the graph (`in_graph_table_serving`), which
     /// may seat experts in the page while the graph is evaluated.
@@ -55,11 +58,49 @@ impl Qwen3_5Model {
         sorted_unique_expert_ids: &[usize],
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<MlxArray, TextExecutionError> {
+        self.forward_moe_remapped_page_with_performance_attribution(
+            routed_layer_input,
+            paged_expert_weights,
+            page_manifest,
+            sorted_unique_expert_ids,
+            false,
+            performance_attribution,
+        )
+    }
+
+    pub(in crate::model) fn forward_moe_persistent_table_with_performance_attribution(
+        &self,
+        routed_layer_input: &RoutedLayerInput<'_>,
+        paged_expert_weights: &Qwen3_5PagedExpertWeights,
+        page_manifest: &QuantizedExpertPageManifest,
+        sorted_unique_expert_ids: &[usize],
+        performance_attribution: &mut PerformanceAttribution,
+    ) -> Result<MlxArray, TextExecutionError> {
+        self.forward_moe_remapped_page_with_performance_attribution(
+            routed_layer_input,
+            paged_expert_weights,
+            page_manifest,
+            sorted_unique_expert_ids,
+            true,
+            performance_attribution,
+        )
+    }
+
+    fn forward_moe_remapped_page_with_performance_attribution(
+        &self,
+        routed_layer_input: &RoutedLayerInput<'_>,
+        paged_expert_weights: &Qwen3_5PagedExpertWeights,
+        page_manifest: &QuantizedExpertPageManifest,
+        sorted_unique_expert_ids: &[usize],
+        is_persistent_table: bool,
+        performance_attribution: &mut PerformanceAttribution,
+    ) -> Result<MlxArray, TextExecutionError> {
         self.forward_moe_from_page_slots(
             PageSlots::RemappedOnDevice {
                 selected_indices: routed_layer_input.selected_indices,
                 sorted_unique_expert_ids,
                 page_manifest,
+                is_persistent_table,
             },
             routed_layer_input.selected_scores,
             paged_expert_weights,
@@ -203,6 +244,7 @@ impl Qwen3_5Model {
                 selected_indices,
                 sorted_unique_expert_ids,
                 page_manifest,
+                ..
             } => Ok(
                 astro_expert_cache_plus_streamed_page_route::qwen3_5_moe_remap_expert_page_slots(
                     &self.runtime,
@@ -633,29 +675,4 @@ impl Qwen3_5Model {
             performance_attribution,
         )?)
     }
-}
-
-/// Activation rows, route indices, and assignment ordering shared by every
-/// streamed projection arm, so each arm's parameters describe only its
-/// weight layout.
-struct StreamedProjectionInputs<'a> {
-    projection_activations: &'a MlxArray,
-    selected_expert_indices: &'a MlxArray,
-    assignment_order: ExpertAssignmentOrder,
-}
-
-/// The packed on-disk jangtq2 codebook arrays one streamed projection reads.
-struct Jangtq2CodebookProjectionSlices<'a> {
-    packed_code_words: &'a MlxArray,
-    row_scales: &'a MlxArray,
-    codebook_bit_width: u32,
-}
-
-/// The packed affine quantization arrays one streamed projection reads.
-struct QuantizedProjectionSlices<'a> {
-    packed_weight: &'a MlxArray,
-    quantization_scales: &'a MlxArray,
-    quantization_biases: &'a MlxArray,
-    quantization_group_size: i32,
-    quantization_bits: i32,
 }
