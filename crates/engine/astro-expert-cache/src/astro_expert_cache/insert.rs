@@ -364,16 +364,12 @@ impl<Page: ExpertSlotPage> AstroExpertCache<Page> {
             return Ok(0);
         }
 
-        let mut table_weights =
-            streamed_weights.zeroed_table_like(runtime, admitted_expert_count)?;
-        for expert_row in 0..admitted_expert_count {
-            table_weights.write_expert_into_slot(
-                runtime,
-                streamed_weights,
-                expert_row,
-                expert_row,
-            )?;
-        }
+        let table_weights = if admitted_expert_count == expert_ids.len() {
+            streamed_weights.retained_reference_ok()
+        } else {
+            let prefix_slots: Vec<usize> = (0..admitted_expert_count).collect();
+            streamed_weights.gather_slots(runtime, &prefix_slots)?
+        };
         materialize_and_detach_table_weights(runtime, &table_weights)?;
         let full_padded_payload_bytes = table_weights.resident_payload_byte_count();
         if !self.can_admit(full_padded_payload_bytes) {

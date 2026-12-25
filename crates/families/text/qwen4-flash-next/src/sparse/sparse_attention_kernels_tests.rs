@@ -32,12 +32,16 @@ fn test_runtime() -> MlxRuntime {
 #[test]
 fn should_gate_in_place_sparse_attention_at_exact_crossover_boundaries() {
     // 512 kept blocks * compress_ratio 4 = 2048 budget.
-    // Decode/verify (Q <= 16) crosses at 2x budget = 4096; prefill (Q > 16)
-    // crosses at 5x budget = 10240.
+    // Single-row decode (Q = 1) crosses right above 2x budget = 4096;
+    // multi-row verify (Q = 2..=16) crosses right above 1x budget = 2048;
+    // prefill (Q > 16) crosses at 5x budget = 10240.
     assert!(!should_use_in_place_sparse_attention(1, 4096, 512, 4));
     assert!(should_use_in_place_sparse_attention(1, 4097, 512, 4));
-    assert!(!should_use_in_place_sparse_attention(3, 4095, 512, 4));
-    assert!(should_use_in_place_sparse_attention(3, 4096, 512, 4));
+    assert!(!should_use_in_place_sparse_attention(2, 2048, 512, 4));
+    assert!(should_use_in_place_sparse_attention(2, 2049, 512, 4));
+    assert!(!should_use_in_place_sparse_attention(4, 2048, 512, 4));
+    assert!(should_use_in_place_sparse_attention(4, 2049, 512, 4));
+    assert!(should_use_in_place_sparse_attention(8, 2304, 512, 4));
     assert!(should_use_in_place_sparse_attention(16, 4096, 512, 4));
     assert!(!should_use_in_place_sparse_attention(17, 10239, 512, 4));
     assert!(should_use_in_place_sparse_attention(17, 10240, 512, 4));

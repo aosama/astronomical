@@ -76,7 +76,7 @@ impl SparseAttentionPagedKernel {
             return Ok(None);
         };
         let kept_u32 = ensure_uint32(runtime, inputs.kept_physical_slots)?;
-        let scale_scalar = runtime.full(&[], inputs.attention_scale, MlxDtype::Float32)?;
+        let scale_scalar = runtime.array_from_f32(&[inputs.attention_scale], &[])?;
         let common = &geometry.common;
         let partials = runtime.apply_metal_kernel(
             &self.sparse_block_sdpa_paged,

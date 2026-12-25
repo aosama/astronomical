@@ -371,6 +371,26 @@ impl crate::state::model_base_ext::Qwen4ModelRef<'_> {
         compress_ratio: i32,
     ) -> Result<(MlxArray, MlxArray), TextExecutionError> {
         let runtime = &self.runtime;
+        if (1..=super::sparse_attention_kernels::SPARSE_BLOCK_SDPA_MAX_QUERY_ROWS)
+            .contains(&queries.token_count)
+            && compress_ratio > 0
+        {
+            // Small decode/verify batches (`1..=16` rows) fit inline on the
+            // host, avoiding 4 GPU launches (`Arange + Add + AsType + FloorDivide`)
+            // per full-attention layer (40 launches per forward).
+            let count = queries.token_count as usize;
+            let mut query_ends_host = Vec::with_capacity(count);
+            let mut complete_counts_host = Vec::with_capacity(count);
+            for offset in 0..queries.token_count {
+                let query_end = queries.past_token_count + 1 + offset;
+                query_ends_host.push(query_end);
+                complete_counts_host.push(query_end.div_euclid(compress_ratio));
+            }
+            return Ok((
+                runtime.array_from_i32(&query_ends_host, &[queries.token_count])?,
+                runtime.array_from_i32(&complete_counts_host, &[queries.token_count])?,
+            ));
+        }
         let query_ends = runtime.astype(
             &runtime.add(
                 &runtime.arange_i32(0, queries.token_count)?,

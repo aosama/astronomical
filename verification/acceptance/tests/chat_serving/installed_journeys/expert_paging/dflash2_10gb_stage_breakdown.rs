@@ -188,7 +188,7 @@ async fn report_phase_telemetry(
         stage_counts.keep_blocking_evaluations as f64 / rounds,
     );
     eprintln!(
-        "[dflash2-10gb] phase={phase_name} per_token_fetch: layers={:.1} experts={:.1} mib={:.1} read_ms={:.2} total_ms={:.2} table_refused={} | in_graph_cum: attempted={} refused={} grown={}",
+        "[dflash2-10gb] phase={phase_name} per_token_fetch: layers={:.1} experts={:.1} mib={:.1} read_ms={:.2} total_ms={:.2} table_refused={} | in_graph_cum: attempted={} refused={} (would_grow={} cannot_seat={} no_table={}) grown={}",
         fetch_counts.fetched_into_table_layer_count as f64 / tokens,
         fetch_counts.fetched_into_table_expert_count as f64 / tokens,
         fetch_counts.fetched_into_table_bytes as f64 / BYTES_PER_MIB / tokens,
@@ -197,6 +197,9 @@ async fn report_phase_telemetry(
         fetch_counts.table_could_not_take_them_count,
         in_graph_counts.attempted_token_count,
         in_graph_counts.refused_token_count,
+        in_graph_counts.would_grow_refusal_count,
+        in_graph_counts.cannot_seat_refusal_count,
+        in_graph_counts.layers_without_a_table,
         in_graph_counts.tables_grown_ahead_count,
     );
     eprintln!(
@@ -213,10 +216,12 @@ async fn report_phase_telemetry(
 
 fn enable_draft_and_memory_logging() {
     let draft_and_memory_filter = tracing_subscriber::EnvFilter::new(
-        "qwen35::qwen3_5_text::inference_execution::draft_round_payoff=info,\
-         qwen35::qwen3_5_text::model::speculative::draft_round_costs=info,\
-         qwen35::qwen3_5_text::model::memory::capacity_reporting=info,\
-         qwen35::qwen3_5_text::inference_execution::decode_expert_memory_handoff=info",
+        "qwen35::qwen3_5_text::inference_execution::drafting::draft_round_payoff=info,\
+         qwen35::qwen3_5_text::inference_execution::decode::decode_expert_memory_handoff=info,\
+         qwen_backbone::model::speculative::draft_round_costs=info,\
+         qwen_backbone::model::memory::capacity_reporting=info,\
+         qwen_backbone::model::memory::system_wired_governance=info,\
+         astro_expert_cache::astro_expert_cache::reclamation=info",
     );
     let _ = tracing_subscriber::fmt()
         .with_env_filter(draft_and_memory_filter)

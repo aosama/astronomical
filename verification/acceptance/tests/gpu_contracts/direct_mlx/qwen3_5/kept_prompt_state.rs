@@ -17,9 +17,11 @@
 use std::cell::RefCell;
 
 use mlx_bridge::MlxArray;
-use model_serving::RequestDecoderStateStack;
+use model_serving::{Qwen4ExpModelBaseExt as _, RequestDecoderStateStack};
 
-use super::dflash2_journey_support::{TargetLogitRows, forward_with_taps, tap_rows};
+use super::dflash2_journey_support::{
+    TargetLogitRows, forward_with_taps, tap_rows, target_capture_tap_layer_ids,
+};
 use super::dflash2_kept_per_round::{
     Cell, JourneyPair, completion_token_ids, load_pair, prompt_token_ids,
 };
@@ -75,12 +77,13 @@ pub(crate) fn read_prompt(pair: &JourneyPair, cell: &Cell) -> ReadPrompt {
 /// Forwards the prompt from an empty decoder state.
 fn read_prompt_fresh(pair: &JourneyPair, prompt_token_ids: Vec<u32>) -> KeptPromptState {
     let mut decoder_state = empty_decoder_state(pair);
+    let capture_tap_ids = target_capture_tap_layer_ids(&pair.target, &pair.drafter_configuration);
     let prompt_forward = forward_with_taps(
         &pair.target,
         &prompt_token_ids,
         0,
         &mut decoder_state,
-        &pair.drafter_configuration.target_tap_layer_ids,
+        &capture_tap_ids,
         TargetLogitRows::LastRowOnly,
     );
     let tap_rows = tap_rows(
@@ -116,11 +119,16 @@ fn seated_copy(pair: &JourneyPair, kept: &KeptPromptState) -> ReadPrompt {
 }
 
 fn empty_decoder_state(pair: &JourneyPair) -> RequestDecoderStateStack {
-    RequestDecoderStateStack::empty_from_astro_decoder_state_cache_layout_with_full_attention_kv_state_growth_tokens(
+    let mut decoder_state = RequestDecoderStateStack::empty_from_astro_decoder_state_cache_layout_with_full_attention_kv_state_growth_tokens(
         &pair.target.astro_decoder_state_cache_layout(),
         FULL_ATTENTION_KV_STATE_GROWTH_TOKENS,
     )
-    .expect("the decoder state allocates")
+    .expect("the decoder state allocates");
+    pair.target
+        .flash_next()
+        .install_empty_qwen4_exp_state_if_needed(&mut decoder_state)
+        .expect("Flash-Next request state installs if needed");
+    decoder_state
 }
 
 /// The empty slot a newly loaded pair starts with.

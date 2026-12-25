@@ -39,6 +39,33 @@ pub fn most_tree_rows_an_exact_attention_call_takes(
     row_count as i32
 }
 
+/// Whether `row_exact_tree_attention` should serve a tree pass at
+/// `context_offset`.
+///
+/// Whenever `row_count` exceeds `most_tree_rows_an_exact_attention_call_takes`
+/// (e.g. `Q = 6, 8` at `GQA = 8` or `Q >= 3` at `GQA = 16`), MLX's exact-group
+/// fallback splits the tree across multiple `sdpa_vector` dispatches plus
+/// query/mask slices and a concatenation, rereading the KV slab 2–4x; 12-round
+/// `mlx-performance-profiler` verdicts across 10 Qwen 4 layers proved
+/// `row_exact_tree_attention` wins `-67.4%` to `-82.8%` GPU time (12/12 rounds)
+/// from `context_offset = 128` through `1,536`. Single-group widths (`Q <= 4`
+/// at `GQA = 8`) keep `minimum_context_tokens` unless the target always attends
+/// row-exactly.
+#[must_use]
+pub(in crate::model) fn should_use_row_exact_tree_attention_at_context(
+    context_offset: i32,
+    row_count: i32,
+    query_head_count: u32,
+    key_value_head_count: u32,
+    attends_row_exactly_everywhere: bool,
+    minimum_context_tokens: i32,
+) -> bool {
+    if attends_row_exactly_everywhere || context_offset >= minimum_context_tokens {
+        return true;
+    }
+    row_count > most_tree_rows_an_exact_attention_call_takes(query_head_count, key_value_head_count)
+}
+
 impl Qwen3_5ModelBase {
     /// MLX's masked attention over the tree's rows, a few rows a call
     /// (issue #2599).

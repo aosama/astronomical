@@ -147,19 +147,35 @@ pub(in crate::qwen3_5_text) fn measure_completed_forward(
 /// any reply step has been measured. The governor's reply-step measurement
 /// settles within a few tokens and the capacity rises with it; a slot count
 /// frozen at the first size kept the tables churning while the capacity
-/// admitted gigabytes more. Every completed reply step re-sizes here.
+/// admitted gigabytes more. Every completed reply step re-sizes here once the
+/// capacity moves by at least one expert's worth of bytes.
 fn resize_hot_expert_tables_to_the_capacity(model: &Qwen3_5Model) {
-    // Only recompute per-layer warm slot targets when the governor actually
-    // moved the `astro_expert_cache` capacity. Recomputing on every token while
-    // capacity is unchanged jitters targets by 1-2 slots as decode demand
-    // ticks, triggering repeated table growth refusals during in-graph serving.
+    // Per-token `astro_decoder_state_cache` growth moves `kept_expert_capacity_bytes`
+    // down by ~10–60 KB on every decode step. Applying a one-expert hysteresis
+    // band prevents per-round target jitter and trim/grow ping-pong while still
+    // reacting immediately to genuine governor capacity moves or over-budget
+    // residency.
     let current_capacity_bytes = model.kept_expert_capacity_bytes();
-    if current_capacity_bytes == model.hot_expert_warm_slot_budget_capacity_bytes.get()
-        && !model
-            .hot_expert_warm_slot_counts_by_layer
-            .borrow()
-            .is_empty()
-    {
+    let previous_capacity_bytes = model.hot_expert_warm_slot_budget_capacity_bytes.get();
+    let resident_payload_bytes = model
+        .astro_expert_cache_statistics()
+        .resident_payload_byte_count;
+    let hysteresis_bytes = model
+        .expert_pager
+        .as_ref()
+        .map_or(1, crate::qwen3_5_text::inference_execution::decode_whole_layer_keep::mean_expert_payload_bytes)
+        .max(1);
+    let has_existing_targets = !model
+        .hot_expert_warm_slot_counts_by_layer
+        .borrow()
+        .is_empty();
+    if !should_recompute_decode_warm_slot_targets(
+        current_capacity_bytes,
+        previous_capacity_bytes,
+        resident_payload_bytes,
+        hysteresis_bytes,
+        has_existing_targets,
+    ) {
         return;
     }
     let per_layer_warm_slots =
@@ -171,4 +187,65 @@ fn resize_hot_expert_tables_to_the_capacity(model: &Qwen3_5Model) {
         summary_slot_count,
         current_capacity_bytes,
     );
+}
+
+#[must_use]
+pub(in crate::qwen3_5_text) const fn should_recompute_decode_warm_slot_targets(
+    current_capacity_bytes: u64,
+    previous_capacity_bytes: u64,
+    resident_payload_bytes: u64,
+    hysteresis_bytes: u64,
+    has_existing_targets: bool,
+) -> bool {
+    if !has_existing_targets || resident_payload_bytes > current_capacity_bytes {
+        return true;
+    }
+    let minimum_move_bytes = if hysteresis_bytes == 0 {
+        1
+    } else {
+        hysteresis_bytes
+    };
+    current_capacity_bytes.abs_diff(previous_capacity_bytes) >= minimum_move_bytes
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_recompute_decode_warm_slot_targets;
+
+    #[test]
+    fn should_skip_recompute_for_sub_expert_context_ticks_and_trigger_on_real_moves() {
+        let one_expert_bytes = 1_900_000_u64;
+        let capacity_bytes = 13_000_000_000_u64;
+        // Positive: move >= 1 expert triggers recompute.
+        assert!(should_recompute_decode_warm_slot_targets(
+            capacity_bytes - one_expert_bytes,
+            capacity_bytes,
+            12_000_000_000,
+            one_expert_bytes,
+            true,
+        ));
+        // Negative: 40 KB per-round KV context tick stays below 1-expert hysteresis.
+        assert!(!should_recompute_decode_warm_slot_targets(
+            capacity_bytes - 40_960,
+            capacity_bytes,
+            12_000_000_000,
+            one_expert_bytes,
+            true,
+        ));
+        // Boundary: uninitialized targets or over-capacity residency always recomputes.
+        assert!(should_recompute_decode_warm_slot_targets(
+            capacity_bytes,
+            capacity_bytes,
+            12_000_000_000,
+            one_expert_bytes,
+            false,
+        ));
+        assert!(should_recompute_decode_warm_slot_targets(
+            capacity_bytes - 40_960,
+            capacity_bytes,
+            capacity_bytes,
+            one_expert_bytes,
+            true,
+        ));
+    }
 }

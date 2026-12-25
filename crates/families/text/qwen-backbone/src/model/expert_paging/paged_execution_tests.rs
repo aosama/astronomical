@@ -139,7 +139,7 @@ fn should_accept_decode_and_verify_window_row_counts_for_fused_paged_moe() {
 
 #[test]
 #[file_serial]
-fn should_gate_fused_paged_moe_to_persistent_looked_up_tables() {
+fn should_gate_fused_paged_moe_to_persistent_tables_and_reject_ephemeral_subsets() {
     use crate::model::paged_execution::PageSlots;
     use crate::model::paged_execution_guards::is_page_slot_source_eligible_for_fused_moe;
     use engine_core::expert_paging::QuantizedExpertPageManifest;
@@ -151,15 +151,24 @@ fn should_gate_fused_paged_moe_to_persistent_looked_up_tables() {
     ));
     let manifest = QuantizedExpertPageManifest {
         expert_ids: vec![0, 1, 2, 3],
-        page_slot_by_global_expert_id: vec![0, 1, 2, 3],
+        page_slot_by_global_expert_id: vec![2, 0, 3, 1],
         source_manifests: Vec::new(),
         payload_byte_count: 0,
     };
+    assert!(is_page_slot_source_eligible_for_fused_moe(
+        &PageSlots::RemappedOnDevice {
+            selected_indices: &slot_indices,
+            sorted_unique_expert_ids: &[0, 1, 2, 3],
+            page_manifest: &manifest,
+            is_persistent_table: true,
+        }
+    ));
     assert!(!is_page_slot_source_eligible_for_fused_moe(
         &PageSlots::RemappedOnDevice {
             selected_indices: &slot_indices,
             sorted_unique_expert_ids: &[0, 1, 2, 3],
             page_manifest: &manifest,
+            is_persistent_table: false,
         }
     ));
 }

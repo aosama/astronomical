@@ -566,13 +566,28 @@ fn resolve_round_tree_rows<Target: DraftRoundTarget>(
             Vec::new(),
         ));
     }
-    drafted_tree_rows(
+    let longest_block_rows = served_longest_block_row_count(
+        draft_runtime.drafter_configuration.generation,
+        draft_runtime.drafter_configuration.block_size as usize,
+    );
+    let absorbs_multi_block_prompt_taps =
+        usize::try_from(draft_session.pending_row_count).unwrap_or(0) > longest_block_rows;
+    let drafted = drafted_tree_rows(
         model,
         draft_runtime,
         draft_session,
         round_request,
         requires_linear_chain,
-    )
+    )?;
+    if absorbs_multi_block_prompt_taps {
+        // Round 0 after a long prompt evaluates a one-time multi-hundred-row
+        // tap prefill (plus transient restored weights above 512 rows) and
+        // immediately frees `pending_tap_rows` before `verify_round_tree`.
+        // Resetting peak here prevents that one-time prompt-handoff spike from
+        // permanently doubling into `WritingReply` working-buffer accounts.
+        let _ = model.draft_tree_model_base().runtime().reset_peak_memory();
+    }
+    Ok(drafted)
 }
 
 pub(super) fn prune_tree_if_requested(
