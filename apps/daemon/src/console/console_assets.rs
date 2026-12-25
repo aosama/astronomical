@@ -55,6 +55,7 @@ const OVERVIEW_RIGHT_NOW_JS: &str = include_str!("../../console/overview-right-n
 const MEMORY_PAGE_CSS: &str = include_str!("../../console/memory-page.css");
 const MODEL_DATABASE_CSS: &str = include_str!("../../console/model-database.css");
 const MODEL_DATABASE_JS: &str = include_str!("../../console/model-database.js");
+const MODEL_DATABASE_COMPOSER_JS: &str = include_str!("../../console/model-database-composer.js");
 
 const HTML_CONTENT_TYPE: &str = "text/html; charset=utf-8";
 const JAVASCRIPT_CONTENT_TYPE: &str = "application/javascript; charset=utf-8";
@@ -100,6 +101,7 @@ where
     S: Clone + Send + Sync + 'static,
 {
     console_page_routes()
+        .merge(download_models_asset_routes())
         .route("/configuration-model.js", get(configuration_model_script))
         .route("/configuration-layout.js", get(configuration_layout_script))
         .route("/configuration.js", get(configuration_script))
@@ -112,7 +114,35 @@ where
         .route("/configuration.css", get(configuration_stylesheet))
         .route("/console.js", get(console_script))
         .route("/appearance.js", get(appearance_script))
+        .route("/overview.js", get(overview_script))
+        .route("/overview-next-step.js", get(overview_next_step_script))
+        .route("/overview.css", get(overview_stylesheet))
+        .route("/neural-engine-panel.js", get(neural_engine_panel_script))
+        .route("/memory-control.js", get(memory_control_script))
+        .route("/connect.js", get(connect_script))
+        .route("/experts.js", get(experts_script))
+        .route("/experts-render.js", get(experts_render_script))
+        .route("/console.css", get(console_stylesheet))
+        .route("/experts.css", get(experts_stylesheet))
+        .route("/memory-page.js", get(memory_page_script))
+        .route("/memory-page-image.js", get(memory_page_image_script))
+        .route("/overview-right-now.js", get(overview_right_now_script))
+        .route("/memory-page.css", get(memory_page_stylesheet))
+        .route("/model-database.css", get(model_database_stylesheet))
+        .route("/model-database.js", get(model_database_script))
+        .route(
+            "/model-database-composer.js",
+            get(model_database_composer_script),
+        )
+}
+
+fn download_models_asset_routes<S>() -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+{
+    Router::new()
         .route("/download-models.js", get(download_models_script))
+        .route("/download-models.css", get(download_models_stylesheet))
         .route(
             "/download-models-reveal.js",
             get(download_models_reveal_script),
@@ -162,23 +192,6 @@ where
             "/download-models-selection.js",
             get(download_models_selection_script),
         )
-        .route("/overview.js", get(overview_script))
-        .route("/overview-next-step.js", get(overview_next_step_script))
-        .route("/overview.css", get(overview_stylesheet))
-        .route("/neural-engine-panel.js", get(neural_engine_panel_script))
-        .route("/memory-control.js", get(memory_control_script))
-        .route("/connect.js", get(connect_script))
-        .route("/experts.js", get(experts_script))
-        .route("/experts-render.js", get(experts_render_script))
-        .route("/console.css", get(console_stylesheet))
-        .route("/download-models.css", get(download_models_stylesheet))
-        .route("/experts.css", get(experts_stylesheet))
-        .route("/memory-page.js", get(memory_page_script))
-        .route("/memory-page-image.js", get(memory_page_image_script))
-        .route("/overview-right-now.js", get(overview_right_now_script))
-        .route("/memory-page.css", get(memory_page_stylesheet))
-        .route("/model-database.css", get(model_database_stylesheet))
-        .route("/model-database.js", get(model_database_script))
 }
 
 /// `GET /` — the Observatory single-page shell. References the per-view scripts and
@@ -372,6 +385,10 @@ pub(crate) async fn model_database_stylesheet() -> Response {
 
 pub(crate) async fn model_database_script() -> Response {
     embedded_text_response(MODEL_DATABASE_JS, JAVASCRIPT_CONTENT_TYPE)
+}
+
+pub(crate) async fn model_database_composer_script() -> Response {
+    embedded_text_response(MODEL_DATABASE_COMPOSER_JS, JAVASCRIPT_CONTENT_TYPE)
 }
 
 /// `GET /console.css` — the Observatory dark-mode styling with large fonts.

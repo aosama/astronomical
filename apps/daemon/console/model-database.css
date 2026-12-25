@@ -505,3 +505,141 @@ dialog.mdb-dialog::backdrop {
     overscroll-behavior: contain;
     background: rgb(10 12 20 / 52%);
 }
+
+/* Guided Knowledge Composer, Attachment Banner & 4-Check Scorecard (#3521) */
+.mdb-attach-banner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    padding: 16px 20px;
+    border-radius: var(--radius);
+    background: var(--surface);
+    border: 1px solid var(--line-strong);
+}
+
+.mdb-kind-fieldset {
+    margin: 0;
+    padding: 0;
+    border: 0;
+}
+
+.mdb-kind-fieldset legend {
+    font-size: var(--text-md);
+    font-weight: var(--weight-strong);
+    margin-bottom: 10px;
+    color: var(--ink);
+}
+
+.mdb-kind-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(180px, 1fr));
+    gap: 10px;
+}
+
+.mdb-kind-card {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 12px 14px;
+    border-radius: var(--radius-small);
+    border: 1px solid var(--line-strong);
+    background: var(--ground);
+    cursor: pointer;
+}
+
+.mdb-kind-card:hover {
+    background: var(--hover);
+}
+
+.mdb-kind-card:has(input:checked) {
+    border-color: var(--accent);
+    box-shadow: inset 0 0 0 1px var(--accent);
+    background: var(--accent-soft);
+}
+
+.mdb-kind-radio-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: var(--text-md);
+    font-weight: var(--weight-strong);
+    color: var(--ink);
+}
+
+.mdb-kind-radio-row input {
+    accent-color: var(--accent);
+}
+
+.mdb-fields-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(180px, 1fr));
+    gap: 12px;
+}
+
+.mdb-field-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+}
+
+.mdb-live-preview {
+    padding: 10px 14px;
+    border-radius: var(--radius-small);
+    background: var(--sunk);
+    border: 1px solid var(--line);
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+    color: var(--ink);
+}
+
+.mdb-row-actions {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.mdb-scorecard-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(260px, 1fr));
+    gap: 12px;
+}
+
+.mdb-check-card {
+    padding: 14px 16px;
+    border-radius: var(--radius-small);
+    border: 1px solid var(--line-strong);
+    background: var(--ground);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.mdb-check-card[data-passed="true"] {
+    border-inline-start: 4px solid var(--ok);
+}
+
+.mdb-check-card[data-passed="false"] {
+    border-inline-start: 4px solid var(--warn);
+}
+
+.mdb-check-header {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.mdb-check-before,
+.mdb-check-after {
+    margin: 0;
+    font-size: var(--text-sm);
+    color: var(--ink);
+}
+
+.mdb-dialog-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 10px;
+    margin-top: 18px;
+}

@@ -154,7 +154,10 @@
                             </div>
                         </section>
                         <section id="overview-model" class="panel overview-model" aria-labelledby="overview-model-title">
-                            <h3 id="overview-model-title">Loaded model</h3>
+                            <div class="overview-card-heading">
+                                <h3 id="overview-model-title">Loaded model</h3>
+                                <button id="overview-knowledge-pack-pill" class="mdb-pill" type="button" data-observatory-opens="model-database" hidden>Knowledge Pack active</button>
+                            </div>
                             <dl id="overview-model-facts" class="overview-model-facts" hidden></dl>
                             <p id="overview-model-empty" class="overview-model-empty">No model is loaded. The next request loads one.</p>
                         </section>
@@ -470,9 +473,119 @@
 
                         <div id="mdb-panel-pack" role="tabpanel" aria-labelledby="mdb-tab-btn-pack" data-mdb-panel="pack" hidden>
                             <div id="mdb-pack-studio-host" class="mdb-tabpanel-inner">
-                                <section class="panel">
-                                    <h3>Knowledge Pack</h3>
-                                    <p class="panel-note">Add Single Facts, 1:N Fact Collections, IF-THEN Rules, or Retractions for this model without modifying its checkpoint files.</p>
+                                <section class="mdb-attach-banner" aria-labelledby="mdb-attach-heading">
+                                    <div>
+                                        <h3 id="mdb-attach-heading" style="margin: 0 0 4px;">Live Chat &amp; Local API Attachment</h3>
+                                        <p id="mdb-attach-caption" class="mdb-metric-hint">Add at least one entry below to enable live Chat &amp; Local API attachment.</p>
+                                    </div>
+                                    <label class="mdb-checkbox-row" for="mdb-attach-toggle">
+                                        <input id="mdb-attach-toggle" type="checkbox" disabled>
+                                        <span>Attach Knowledge Pack to Chat</span>
+                                    </label>
+                                </section>
+
+                                <section class="panel mdb-tabpanel-inner" aria-labelledby="mdb-composer-heading">
+                                    <div>
+                                        <h3 id="mdb-composer-heading">Guided Knowledge Composer</h3>
+                                        <p class="panel-note">Add facts, additive 1:N collections, deductive IF-THEN rules, or retractions without modifying your model's checkpoint files on disk.</p>
+                                    </div>
+                                    <form id="mdb-composer-form" class="mdb-query-form" action="/v1/model-database/pack/entries" method="POST" aria-labelledby="mdb-composer-heading">
+                                        <fieldset class="mdb-kind-fieldset">
+                                            <legend>What would you like to teach or adjust?</legend>
+                                            <div class="mdb-kind-grid">
+                                                <label class="mdb-kind-card" for="mdb-kind-single">
+                                                    <span class="mdb-kind-radio-row"><input id="mdb-kind-single" type="radio" name="mdb_entry_kind" value="single_fact" checked>Single Fact</span>
+                                                    <span class="mdb-table-card-summary">One clear 1:1 fact or replacement (asks before overwriting).</span>
+                                                </label>
+                                                <label class="mdb-kind-card" for="mdb-kind-collection">
+                                                    <span class="mdb-kind-radio-row"><input id="mdb-kind-collection" type="radio" name="mdb_entry_kind" value="fact_collection">Fact Collection</span>
+                                                    <span class="mdb-table-card-summary">Add multiple items to a list without overwriting siblings.</span>
+                                                </label>
+                                                <label class="mdb-kind-card" for="mdb-kind-rule">
+                                                    <span class="mdb-kind-radio-row"><input id="mdb-kind-rule" type="radio" name="mdb_entry_kind" value="rule">Rule / Policy</span>
+                                                    <span class="mdb-table-card-summary">An IF-THEN rule or domain policy applied during reasoning.</span>
+                                                </label>
+                                                <label class="mdb-kind-card" for="mdb-kind-retract">
+                                                    <span class="mdb-kind-radio-row"><input id="mdb-kind-retract" type="radio" name="mdb_entry_kind" value="retraction">Forget / Retract</span>
+                                                    <span class="mdb-table-card-summary">Suppress an outdated answer so the model abstains cleanly.</span>
+                                                </label>
+                                            </div>
+                                        </fieldset>
+
+                                        <div class="mdb-fields-grid">
+                                            <div class="mdb-field-stack">
+                                                <label id="mdb-label-subject" class="mdb-field-label" for="mdb-entry-subject">Subject</label>
+                                                <input id="mdb-entry-subject" class="mdb-input" type="text" name="subject" placeholder="e.g. The king of Zotopia" required>
+                                            </div>
+                                            <div class="mdb-field-stack">
+                                                <label id="mdb-label-relation" class="mdb-field-label" for="mdb-entry-relation">Relation</label>
+                                                <input id="mdb-entry-relation" class="mdb-input" type="text" name="relation" placeholder="e.g. is" required>
+                                            </div>
+                                            <div class="mdb-field-stack">
+                                                <label id="mdb-label-value" class="mdb-field-label" for="mdb-entry-value">Fact value</label>
+                                                <input id="mdb-entry-value" class="mdb-input" type="text" name="value" placeholder="e.g. Rakoon" required>
+                                            </div>
+                                        </div>
+
+                                        <div id="mdb-composer-preview" class="mdb-live-preview"></div>
+
+                                        <div class="mdb-query-controls">
+                                            <p id="mdb-composer-feedback" class="panel-note" role="status" aria-live="polite"></p>
+                                            <button id="mdb-composer-submit" class="button button-primary" type="submit">Add to Knowledge Pack</button>
+                                        </div>
+                                    </form>
+
+                                    <details class="overview-memory-limit-help">
+                                        <summary>Paste-to-Extract multiple rows at once</summary>
+                                        <div class="mdb-query-form" style="margin-top: 10px;">
+                                            <label class="mdb-field-label" for="mdb-bulk-textarea">Paste one entry per line as <code>Subject | Relation | Value</code> (optional prefix <code>RULE:</code>, <code>COLLECTION:</code>, or <code>RETRACT:</code>)</label>
+                                            <textarea id="mdb-bulk-textarea" class="mdb-textarea" name="bulk_lines" placeholder="COLLECTION: Alden | is the father of | Bram&#10;COLLECTION: Alden | is the father of | Cyrus&#10;RULE: Two children sharing a father | are | siblings"></textarea>
+                                            <div class="mdb-row-actions">
+                                                <button id="mdb-bulk-preview-btn" class="button button-secondary" type="button">Preview extracted rows</button>
+                                                <button id="mdb-bulk-commit-btn" class="button button-primary" type="button" hidden>Add extracted entries</button>
+                                            </div>
+                                            <ul id="mdb-bulk-preview-list" class="panel-note"></ul>
+                                        </div>
+                                    </details>
+                                </section>
+
+                                <section class="panel mdb-tabpanel-inner" aria-labelledby="mdb-saved-entries-heading">
+                                    <div class="mdb-query-controls">
+                                        <h3 id="mdb-saved-entries-heading" style="margin: 0;">Saved Knowledge Pack Entries</h3>
+                                    </div>
+                                    <p id="mdb-entries-empty" class="panel-note">No entries yet. Use the Guided Knowledge Composer above to add your first fact, collection, rule, or retraction.</p>
+                                    <div id="mdb-entries-table-wrap" hidden>
+                                        <table class="mdb-columns-table">
+                                            <thead>
+                                                <tr>
+                                                    <th scope="col">ID</th>
+                                                    <th scope="col">Kind</th>
+                                                    <th scope="col">Entry</th>
+                                                    <th scope="col">Actions</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody id="mdb-entries-tbody"></tbody>
+                                        </table>
+                                    </div>
+                                    <details class="overview-memory-limit-help">
+                                        <summary>View compiled Knowledge Pack overlay</summary>
+                                        <pre id="mdb-overlay-preview" class="mdb-ddl-pre" style="margin-top: 10px;"></pre>
+                                    </details>
+                                </section>
+
+                                <section class="panel mdb-tabpanel-inner" aria-labelledby="mdb-scorecard-heading">
+                                    <div class="mdb-query-controls">
+                                        <div>
+                                            <h3 id="mdb-scorecard-heading" style="margin: 0 0 4px;">4-Check Automated Verification Scorecard</h3>
+                                            <p class="panel-note" style="margin: 0;">Automatically tests Direct Recall (Before vs. After), Conversational Paraphrase, Multi-Hop / Boundary completeness, and an Off-Topic Zero-Ripple Canary.</p>
+                                        </div>
+                                        <div class="mdb-toolbar-badges">
+                                            <span id="mdb-scorecard-summary-pill" class="mdb-pill">Not verified yet</span>
+                                            <button id="mdb-run-verify-btn" class="button button-primary" type="button">Run 4-Check Verification</button>
+                                        </div>
+                                    </div>
+                                    <p id="mdb-verify-status" class="panel-note" role="status" aria-live="polite"></p>
+                                    <div id="mdb-scorecard-results" class="mdb-scorecard-grid"></div>
                                 </section>
                             </div>
                         </div>
@@ -611,6 +724,14 @@
                     <pre id="configuration-preview"></pre>
                 </dialog>
                 <dialog id="model-update-permission-dialog" class="model-update-dialog"></dialog>
+                <dialog id="mdb-conflict-dialog" class="mdb-dialog" aria-labelledby="mdb-conflict-title">
+                    <h1 id="mdb-conflict-title" style="font-size: var(--text-xl); margin: 0 0 10px;">Replace existing fact?</h1>
+                    <p id="mdb-conflict-detail" class="panel-note"></p>
+                    <form method="dialog" class="mdb-dialog-actions">
+                        <button class="button button-secondary" value="cancel" autofocus>Keep existing</button>
+                        <button class="button button-primary" value="replace">Replace fact</button>
+                    </form>
+                </dialog>
             </main>
             <footer class="observatory-footer">
                 <span>Astronomical Observatory · <span id="footer-application-identity">Local console</span></span>
@@ -651,6 +772,7 @@
     <script src="/configuration-pages.js" defer></script>
     <script src="/neural-engine-panel.js" defer></script>
     <script src="/model-database.js" defer></script>
+    <script src="/model-database-composer.js" defer></script>
     <script src="/console.js" defer></script>
     <script src="/overview.js" defer></script>
     <script src="/overview-next-step.js" defer></script>
