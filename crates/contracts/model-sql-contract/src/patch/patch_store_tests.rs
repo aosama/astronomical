@@ -1,12 +1,13 @@
 use std::collections::BTreeSet;
 
 use super::patch_store::{
-    ModelPatchStore, PatchFactRecord, PatchOperation, RelationCardinality, VirtualExpertEntry,
-    render_patch_table,
+    KnowledgeEntryKind, ModelPatchStore, PatchFactRecord, PatchOperation, RelationCardinality,
+    SuppressedTokenVariant, VirtualExpertEntry, render_patch_table,
 };
 use super::virtual_expert_math::{
-    aggregate_layer_virtual_expert_delta, build_way2_cartridge_prefix, cosine_similarity,
-    evaluate_virtual_expert_delta, format_way2_statement, normalize_unit_vector,
+    aggregate_layer_virtual_expert_delta, build_way2_cartridge_prefix,
+    collect_matching_retraction_token_ids, cosine_similarity, evaluate_virtual_expert_delta,
+    format_knowledge_pack_statement, format_way2_statement, normalize_unit_vector,
 };
 
 fn sample_virtual_record(
@@ -15,6 +16,7 @@ fn sample_virtual_record(
 ) -> PatchFactRecord {
     PatchFactRecord {
         record_id: 1,
+        entry_kind: None,
         subject: "The capital of France".to_owned(),
         relation: "is".to_owned(),
         object_text: "Lyon".to_owned(),
@@ -30,6 +32,7 @@ fn sample_virtual_record(
             alpha: 10.0,
             suppressed_token_id: Some(11),
             suppress_vector_unit: Some(vec![0.0, 0.0, 1.0, 0.0]),
+            suppressed_variants: Vec::new(),
             beta: 8.0,
         }),
         way2_cartridge_statement: format_way2_statement(
@@ -181,4 +184,50 @@ fn should_match_dual_trigger_key_when_way2_prefix_shifts_hidden_state() {
     let matched = evaluate_virtual_expert_delta(&record, &[0.0, 0.0, 0.0, 1.0], &BTreeSet::new())
         .expect("dual trigger key should fire when raw key is orthogonal");
     assert!((matched.cosine_score - 1.0).abs() < 1e-6);
+}
+
+#[test]
+fn should_format_rules_and_suppress_multiple_retraction_token_variants() {
+    let rule_text = format_knowledge_pack_statement(
+        KnowledgeEntryKind::Rule,
+        "A brother of someone's father",
+        "is that person's",
+        "uncle",
+        RelationCardinality::MultisetOneToMany,
+        &PatchOperation::Insert,
+    );
+    assert_eq!(
+        rule_text,
+        "RULE: A brother of someone's father is that person's uncle."
+    );
+
+    let mut retraction = sample_virtual_record(
+        RelationCardinality::UniqueOneToOne,
+        PatchOperation::Delete {
+            suppressed_object: "Paris".to_owned(),
+        },
+    );
+    retraction.entry_kind = Some(KnowledgeEntryKind::Retraction);
+    if let Some(entry) = &mut retraction.way1_virtual_expert {
+        entry.suppressed_variants.push(SuppressedTokenVariant {
+            token_id: 99,
+            suppress_vector_unit: vec![0.0, 0.0, 0.0, 1.0],
+        });
+    }
+    let delta = evaluate_virtual_expert_delta(&retraction, &[1.0, 0.0, 0.0, 0.0], &BTreeSet::new())
+        .expect("retraction should fire");
+    // Both primary dim 2 (-8.0) and bare-variant dim 3 (-8.0) are suppressed.
+    assert!((delta.delta_vector[2] + 8.0).abs() < 1e-5);
+    assert!((delta.delta_vector[3] + 8.0).abs() < 1e-5);
+
+    let mut store = ModelPatchStore::empty("qwen4");
+    store.commit_record(retraction);
+    let blocked = collect_matching_retraction_token_ids(
+        &store,
+        "What do we know? The capital of France is unknown.",
+    );
+    assert_eq!(blocked, BTreeSet::from([11, 99]));
+    let unrelated_blocked =
+        collect_matching_retraction_token_ids(&store, "The capital of Germany is");
+    assert!(unrelated_blocked.is_empty());
 }

@@ -10,10 +10,12 @@ use crate::cli::{
     parse_positive_integer, parse_single_path_and_format, render_formatted_output,
     require_flag_value, require_option,
 };
-use crate::dml::{MutationRequest, SelectRequest, render_mutation_outcome, render_select_report};
+use crate::dml::{
+    MutationRequest, PromptFraming, SelectRequest, render_mutation_outcome, render_select_report,
+};
 use crate::patch::{
-    ConflictResolution, ExecutionMode, ModelPatchStore, PatchOperation, QWEN4_DEFAULT_FACT_LAYER,
-    RelationCardinality, render_patch_table,
+    ConflictResolution, ExecutionMode, KnowledgeEntryKind, ModelPatchStore, PatchOperation,
+    QWEN4_DEFAULT_FACT_LAYER, RelationCardinality, render_patch_table,
 };
 
 /// Parsed DML command variant.
@@ -22,6 +24,7 @@ pub enum DmlCommand {
     Mutate {
         model_directory: PathBuf,
         patch_path: PathBuf,
+        entry_kind: Option<KnowledgeEntryKind>,
         subject: String,
         relation: String,
         object_text: String,
@@ -37,6 +40,7 @@ pub enum DmlCommand {
         patch_path: Option<PathBuf>,
         prompt: String,
         mode: ExecutionMode,
+        framing: PromptFraming,
         top_k_tokens: usize,
         generate_tokens: usize,
         memory_limit_binary_gb: u64,
@@ -51,6 +55,7 @@ pub enum DmlCommand {
 struct MutationFlagState {
     model_directory: Option<PathBuf>,
     patch_path: Option<PathBuf>,
+    entry_kind: Option<KnowledgeEntryKind>,
     subject: Option<String>,
     relation: Option<String>,
     object_text: Option<String>,
@@ -67,6 +72,7 @@ impl Default for MutationFlagState {
         Self {
             model_directory: None,
             patch_path: None,
+            entry_kind: None,
             subject: None,
             relation: None,
             object_text: None,
@@ -85,6 +91,7 @@ struct SelectFlagState {
     patch_path: Option<PathBuf>,
     prompt: Option<String>,
     mode: ExecutionMode,
+    framing: PromptFraming,
     top_k_tokens: usize,
     generate_tokens: usize,
     memory_limit_binary_gb: u64,
@@ -97,7 +104,8 @@ impl Default for SelectFlagState {
             model_directory: None,
             patch_path: None,
             prompt: None,
-            mode: ExecutionMode::Dual,
+            mode: ExecutionMode::Unified,
+            framing: PromptFraming::Auto,
             top_k_tokens: 5,
             generate_tokens: 0,
             memory_limit_binary_gb: 28,
@@ -119,14 +127,22 @@ pub fn parse_mutation_arguments(verb: &str, arguments: &[String]) -> Result<DmlC
     let subject = require_option(state.subject, "--subject TEXT", verb)?;
     let relation = require_option(state.relation, "--relation TEXT", verb)?;
     let value = require_option(state.object_text, "--value TEXT", verb)?;
-    let operation = build_mutation_operation(verb, &value, state.previous_object)?;
+    let operation =
+        build_mutation_operation(verb, &value, state.previous_object, state.entry_kind)?;
+    let cardinality = match state.entry_kind {
+        Some(KnowledgeEntryKind::FactCollection | KnowledgeEntryKind::Rule) => {
+            RelationCardinality::MultisetOneToMany
+        }
+        _ => state.cardinality,
+    };
     Ok(DmlCommand::Mutate {
         model_directory,
         patch_path,
+        entry_kind: state.entry_kind,
         subject,
         relation,
         object_text: value,
-        cardinality: state.cardinality,
+        cardinality,
         conflict_resolution: state.conflict_resolution,
         operation,
         target_layer: state.target_layer,
@@ -150,6 +166,7 @@ pub fn parse_select_arguments(arguments: &[String]) -> Result<DmlCommand, String
         patch_path: state.patch_path,
         prompt,
         mode: state.mode,
+        framing: state.framing,
         top_k_tokens: state.top_k_tokens,
         generate_tokens: state.generate_tokens,
         memory_limit_binary_gb: state.memory_limit_binary_gb,
@@ -175,6 +192,7 @@ pub fn execute_dml_command(command: DmlCommand) -> Result<String, String> {
         DmlCommand::Mutate {
             model_directory,
             patch_path,
+            entry_kind,
             subject,
             relation,
             object_text,
@@ -188,6 +206,7 @@ pub fn execute_dml_command(command: DmlCommand) -> Result<String, String> {
             let backend =
                 resolve_backend_for_model(&model_directory).map_err(|err| err.to_string())?;
             let request = MutationRequest {
+                entry_kind,
                 subject,
                 relation,
                 object_text,
@@ -209,6 +228,7 @@ pub fn execute_dml_command(command: DmlCommand) -> Result<String, String> {
             patch_path,
             prompt,
             mode,
+            framing,
             top_k_tokens,
             generate_tokens,
             memory_limit_binary_gb,
@@ -219,6 +239,7 @@ pub fn execute_dml_command(command: DmlCommand) -> Result<String, String> {
             let request = SelectRequest {
                 prompt,
                 mode,
+                framing,
                 top_k_tokens,
                 generate_tokens,
                 memory_limit_binary_gb,
@@ -235,7 +256,13 @@ fn build_mutation_operation(
     verb: &str,
     value: &str,
     previous_object: Option<String>,
+    entry_kind: Option<KnowledgeEntryKind>,
 ) -> Result<PatchOperation, String> {
+    if entry_kind == Some(KnowledgeEntryKind::Retraction) {
+        return Ok(PatchOperation::Delete {
+            suppressed_object: value.trim().to_owned(),
+        });
+    }
     match verb {
         "insert" => Ok(PatchOperation::Insert),
         "update" => {
@@ -250,6 +277,18 @@ fn build_mutation_operation(
             suppressed_object: value.trim().to_owned(),
         }),
         _ => Err(format!("unsupported mutation verb `{verb}`")),
+    }
+}
+
+fn parse_entry_kind(raw: &str) -> Result<KnowledgeEntryKind, String> {
+    match raw {
+        "fact" | "single_fact" => Ok(KnowledgeEntryKind::SingleFact),
+        "collection" | "list" | "fact_collection" => Ok(KnowledgeEntryKind::FactCollection),
+        "rule" | "policy" => Ok(KnowledgeEntryKind::Rule),
+        "retract" | "forget" | "retraction" => Ok(KnowledgeEntryKind::Retraction),
+        _ => Err(format!(
+            "unsupported `--kind` `{raw}` (expected `fact`, `collection`, `rule`, or `retract`)"
+        )),
     }
 }
 
@@ -296,12 +335,13 @@ fn parse_conflict_resolution(raw: &str) -> Result<ConflictResolution, String> {
 
 fn parse_execution_mode(raw: &str) -> Result<ExecutionMode, String> {
     match raw {
+        "unified" => Ok(ExecutionMode::Unified),
         "base" => Ok(ExecutionMode::Base),
         "way1" => Ok(ExecutionMode::Way1),
         "way2" => Ok(ExecutionMode::Way2),
         "dual" => Ok(ExecutionMode::Dual),
         _ => Err(format!(
-            "unsupported mode `{raw}` (expected `base`, `way1`, `way2`, or `dual`)"
+            "unsupported mode `{raw}` (expected `unified`, `base`, `way1`, `way2`, or `dual`)"
         )),
     }
 }
@@ -313,6 +353,10 @@ fn apply_mutation_option_flag(
     state: &mut MutationFlagState,
 ) -> Result<(), String> {
     match flag_name {
+        "--kind" => {
+            let raw = require_flag_value(arguments, position, "--kind")?;
+            state.entry_kind = Some(parse_entry_kind(&raw)?);
+        }
         "--cardinality" => {
             let raw = require_flag_value(arguments, position, "--cardinality")?;
             state.cardinality = parse_cardinality(&raw)?;
@@ -321,6 +365,18 @@ fn apply_mutation_option_flag(
             let raw = require_flag_value(arguments, position, "--on-conflict")?;
             state.conflict_resolution = parse_conflict_resolution(&raw)?;
         }
+        other => apply_mutation_runtime_flag(other, arguments, position, state)?,
+    }
+    Ok(())
+}
+
+fn apply_mutation_runtime_flag(
+    flag_name: &str,
+    arguments: &[String],
+    position: &mut usize,
+    state: &mut MutationFlagState,
+) -> Result<(), String> {
+    match flag_name {
         "--target-layer" => {
             let raw = require_flag_value(arguments, position, "--target-layer")?;
             state.target_layer = raw.parse::<usize>().map_err(|_| {
@@ -349,6 +405,8 @@ fn apply_select_flag(
             let raw = require_flag_value(arguments, position, "--mode")?;
             state.mode = parse_execution_mode(&raw)?;
         }
+        "--chat" => state.framing = PromptFraming::ConversationalChat,
+        "--raw" => state.framing = PromptFraming::RawCompletion,
         other => apply_select_numeric_flag(other, arguments, position, state)?,
     }
     Ok(())

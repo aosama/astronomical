@@ -31,6 +31,9 @@ fn sample_schema() -> DatabaseSchema {
             TableDescriptor {
                 tier: StorageTier::FrozenCatalog,
                 table_name: "catalog.embed_tokens".to_owned(),
+                plain_title: "Word Dictionary".to_owned(),
+                plain_summary: "Turns input token IDs into initial meaning vectors.".to_owned(),
+                tour_topics: vec!["facts_vs_reasoning".to_owned()],
                 sql_role: "PK LOOKUP".to_owned(),
                 formal_memory_area: "always-resident core weights".to_owned(),
                 row_count_description: "248,320 rows".to_owned(),
@@ -56,6 +59,11 @@ fn sample_schema() -> DatabaseSchema {
             TableDescriptor {
                 tier: StorageTier::MutableSession,
                 table_name: "session.deltanet_state".to_owned(),
+                plain_title: "Rolling Conversation Summary".to_owned(),
+                plain_summary:
+                    "Keeps a fixed-size running summary that never grows with chat length."
+                        .to_owned(),
+                tour_topics: vec!["million_token_memory".to_owned()],
                 sql_role: "ROLLING UPSERT".to_owned(),
                 formal_memory_area: "astro_decoder_state_cache".to_owned(),
                 row_count_description: "30 layers x 32 heads".to_owned(),
@@ -82,6 +90,7 @@ fn should_render_sql_ddl_with_formal_memory_areas_and_binary_gb() {
     let ddl = render_schema_ddl(&schema);
 
     assert!(ddl.contains("-- DESCRIBE SCHEMA: Qwen4-35B-A3B-Test"));
+    assert!(ddl.contains("-- Plain Name:  Word Dictionary"));
     assert!(ddl.contains("CREATE TABLE catalog.embed_tokens ("));
     assert!(ddl.contains("PRIMARY KEY"));
     assert!(ddl.contains("CREATE TABLE session.deltanet_state ("));

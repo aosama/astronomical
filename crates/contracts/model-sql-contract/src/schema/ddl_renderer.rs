@@ -72,6 +72,12 @@ fn append_schema_header(output: &mut String, schema: &DatabaseSchema) {
 }
 
 fn append_table_ddl(output: &mut String, table: &TableDescriptor) {
+    if !table.plain_title.is_empty() {
+        let _ = writeln!(output, "-- Plain Name:  {}", table.plain_title);
+    }
+    if !table.plain_summary.is_empty() {
+        let _ = writeln!(output, "-- Plain Guide: {}", table.plain_summary);
+    }
     let _ = writeln!(output, "-- Role:        {}", table.sql_role);
     let _ = writeln!(output, "-- Memory Area: {}", table.formal_memory_area);
     let _ = writeln!(

@@ -244,3 +244,78 @@ fn should_parse_select_and_patch_list_and_reject_invalid_dml_flags() {
         .is_err()
     );
 }
+
+#[test]
+fn should_parse_unified_knowledge_pack_kinds_and_chat_framing() {
+    use crate::cli_dml::DmlCommand;
+    use crate::dml::PromptFraming;
+    use crate::patch::{ExecutionMode, KnowledgeEntryKind, PatchOperation, RelationCardinality};
+
+    let rule = parse_arguments(&args(&[
+        "insert",
+        "--model",
+        "/m",
+        "--patch",
+        "/p.json",
+        "--kind",
+        "rule",
+        "--subject",
+        "A brother of your father",
+        "--relation",
+        "is your",
+        "--value",
+        "uncle",
+    ]))
+    .expect("rule kind should parse");
+    assert!(matches!(
+        rule,
+        ModelSqlCommand::Dml(DmlCommand::Mutate {
+            entry_kind: Some(KnowledgeEntryKind::Rule),
+            cardinality: RelationCardinality::MultisetOneToMany,
+            ..
+        })
+    ));
+
+    let retract = parse_arguments(&args(&[
+        "insert",
+        "--model",
+        "/m",
+        "--patch",
+        "/p.json",
+        "--kind",
+        "retract",
+        "--subject",
+        "The capital of France",
+        "--relation",
+        "is",
+        "--value",
+        "Paris",
+    ]))
+    .expect("retract kind should parse");
+    assert!(matches!(
+        retract,
+        ModelSqlCommand::Dml(DmlCommand::Mutate {
+            entry_kind: Some(KnowledgeEntryKind::Retraction),
+            operation: PatchOperation::Delete { .. },
+            ..
+        })
+    ));
+
+    let chat_select = parse_arguments(&args(&[
+        "select",
+        "--model",
+        "/m",
+        "--prompt",
+        "who is the king of zotopia?",
+        "--chat",
+    ]))
+    .expect("default unified chat select should parse");
+    assert!(matches!(
+        chat_select,
+        ModelSqlCommand::Dml(DmlCommand::Select {
+            mode: ExecutionMode::Unified,
+            framing: PromptFraming::ConversationalChat,
+            ..
+        })
+    ));
+}

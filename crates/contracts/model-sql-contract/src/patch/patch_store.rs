@@ -20,6 +20,78 @@ pub const QWEN4_DEFAULT_FACT_LAYER: usize = 33;
 /// unrelated prompts.
 pub const DEFAULT_COSINE_THRESHOLD: f32 = 0.80;
 
+/// User-facing Knowledge Pack entry taxonomy (`#3516` / `#3517`).
+///
+/// Replaces internal `way1` / `way2` / `dual` mode choices with four intent
+/// kinds that automatically select the right storage and override mechanics.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KnowledgeEntryKind {
+    /// `1:1` single fact or override (compiles both session cartridge and
+    /// cosine-gated late-layer reflex override).
+    #[default]
+    SingleFact,
+    /// `1:N` additive collection item (preserved via `UNION` in session
+    /// cartridge without overwriting sibling values).
+    FactCollection,
+    /// `IF -> THEN` rule, definition, or domain policy (compiled directly into
+    /// session cartridge for multi-hop reasoning; skips single-token calibration).
+    Rule,
+    /// Copy-Head-safe retraction suppressing stale/unwanted token variants.
+    Retraction,
+}
+
+impl KnowledgeEntryKind {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::SingleFact => "Single Fact (1:1)",
+            Self::FactCollection => "Fact Collection (1:N)",
+            Self::Rule => "Rule (IF -> THEN)",
+            Self::Retraction => "Retraction (Forget)",
+        }
+    }
+
+    /// Resolves `explicit` when provided, or infers the user-facing kind from
+    /// legacy `(cardinality, operation)` fields.
+    #[must_use]
+    pub const fn resolve(
+        explicit: Option<Self>,
+        cardinality: RelationCardinality,
+        operation: &PatchOperation,
+    ) -> Self {
+        match explicit {
+            Some(kind) => kind,
+            None => Self::from_cardinality_and_operation(cardinality, operation),
+        }
+    }
+
+    /// Infers the user-facing entry kind from legacy `(cardinality, operation)`
+    /// fields when loading older `.patch.json` sidecars.
+    #[must_use]
+    pub const fn from_cardinality_and_operation(
+        cardinality: RelationCardinality,
+        operation: &PatchOperation,
+    ) -> Self {
+        match operation {
+            PatchOperation::Delete { .. } => Self::Retraction,
+            PatchOperation::Update { .. } => Self::SingleFact,
+            PatchOperation::Insert => match cardinality {
+                RelationCardinality::UniqueOneToOne => Self::SingleFact,
+                RelationCardinality::MultisetOneToMany => Self::FactCollection,
+            },
+        }
+    }
+}
+
+/// Additional token encoding variant (for example bare `"Paris"` alongside
+/// leading-space `" Paris"`) suppressed during a retraction.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SuppressedTokenVariant {
+    pub token_id: u32,
+    pub suppress_vector_unit: Vec<f32>,
+}
+
 /// Cardinality constraint enforced on `INSERT`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -50,14 +122,33 @@ pub enum ConflictResolution {
 }
 
 /// Which overlay engines run during `SELECT`.
+///
+/// `Unified` is the default product execution path (`#3516`), automatically
+/// combining the Knowledge Pack session cartridge with any compiled late-layer
+/// reflex overrides and multi-step retraction guards.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExecutionMode {
+    #[default]
+    Unified,
     Base,
     Way1,
     Way2,
-    #[default]
     Dual,
+}
+
+impl ExecutionMode {
+    /// True when late-layer reflex overrides and retraction guards are active.
+    #[must_use]
+    pub const fn uses_reflex_override(self) -> bool {
+        matches!(self, Self::Unified | Self::Way1 | Self::Dual)
+    }
+
+    /// True when the Knowledge Pack session cartridge is materialized.
+    #[must_use]
+    pub const fn uses_session_cartridge(self) -> bool {
+        matches!(self, Self::Unified | Self::Way2 | Self::Dual)
+    }
 }
 
 /// DML mutation kind recorded in the patch log.
@@ -99,13 +190,21 @@ pub struct VirtualExpertEntry {
     /// Suppressed stale/deleted token ID (`UPDATE` and Tombstone `DELETE`).
     pub suppressed_token_id: Option<u32>,
     pub suppress_vector_unit: Option<Vec<f32>>,
+    /// Additional suppressed token variants (bare/capitalized encodings) so
+    /// multi-token formatting wrappers such as `**Value**` cannot bypass a
+    /// retraction on subsequent decode steps.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub suppressed_variants: Vec<SuppressedTokenVariant>,
     pub beta: f32,
 }
 
-/// One transactional fact record stored in the LSM-Tree patch sidecar.
+/// One transactional fact, collection item, rule, or retraction stored in a
+/// Knowledge Pack (`.patch.json`) sidecar.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PatchFactRecord {
     pub record_id: u64,
+    #[serde(default)]
+    pub entry_kind: Option<KnowledgeEntryKind>,
     pub subject: String,
     pub relation: String,
     pub object_text: String,
@@ -116,6 +215,13 @@ pub struct PatchFactRecord {
 }
 
 impl PatchFactRecord {
+    /// Effective user-facing [`KnowledgeEntryKind`], falling back cleanly for
+    /// v1 `.patch.json` sidecars written before `entry_kind` was added.
+    #[must_use]
+    pub const fn resolved_kind(&self) -> KnowledgeEntryKind {
+        KnowledgeEntryKind::resolve(self.entry_kind, self.cardinality, &self.operation)
+    }
+
     /// Canonical trigger prompt (`"{subject} {relation}"`) used to capture and
     /// match Way 1 trigger keys.
     #[must_use]
@@ -271,10 +377,10 @@ pub fn render_patch_table(store: &ModelPatchStore) -> String {
         };
         let _ = writeln!(
             output,
-            "  {:>2} | {:<6} | {:<12} | {:<5} | {:<13} | {} {} => {}",
+            "  {:>2} | {:<6} | {:<21} | {:<5} | {:<13} | {} {} => {}",
             record.record_id,
             record.operation.verb(),
-            record.cardinality.label(),
+            record.resolved_kind().label(),
             layer_label,
             gain_label,
             record.subject,
