@@ -4,35 +4,43 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>Astronomical</title>
         <item>
-            <title>0.2.177</title>
-            <pubDate>Thu, 24 Dec 2026 08:49:56 -0500</pubDate>
-            <sparkle:version>3119</sparkle:version>
-            <sparkle:shortVersionString>0.2.177</sparkle:shortVersionString>
+            <title>0.2.178</title>
+            <pubDate>Fri, 25 Dec 2026 12:46:39 -0500</pubDate>
+            <sparkle:version>3130</sparkle:version>
+            <sparkle:shortVersionString>0.2.178</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
             <description sparkle:format="markdown"><![CDATA[## Speed
 
-How fast each measured model runs, against the previous release, is in the table on the [release page](https://github.com/aosama/astronomical/releases/tag/v0.2.177).
+How fast each measured model runs, against the previous release, is in the table on the [release page](https://github.com/aosama/astronomical/releases/tag/v0.2.178).
 
-## What's Changed
+## What's New
 
-### Apple Neural Engine & Bonsai ANE
-- **Faster host-side ANE decode path:** Incrementally patches only the newly active row(s) of `context_mask` on Core ML IOSurfaces (`CoreMlGraphProgram::write_input_rows`), skips unchanged archive bank masks, and caches fp16 rotary `(cos, sin)` tables lazily across decode and prefill steps (#3000, #3495).
-- **Optional hybrid Metal GPU 2-bit LM head with pure-ANE fallback:** Added a standalone zero-MLX Metal 2-bit ternary tied LM head with dynamic pure-ANE fallback (`set_prefer_metal_lm_head`) (#3481, #3492).
-- **CoreML8 attention, compression & vision tiling:** Added query-tiled vision self-attention for large patch buckets (`P > 1024`), typed CoreML8 `scaled_dot_product_attention`, opt-in `VisionAttentionTiling::SplitHead4D`, sub-byte LUT (`uint1`–`uint8`), sparse weights, and symmetric INT8 W8A8 MIL ops (#3476, #3477, #3480, #3482, #3487, #3493).
-- **Static ANE preflight & numerical safety:** Added ANE rank/axis/port guards, 32 MiB SRAM working-set and 16/15-BLOBFILE segment-split estimators, optional constant residual-stream scaling, nonzero last-axis `slice_by_size` routing, and non-finite vector handling in `compare_values()` (#3473, #3474, #3475, #3483, #3485, #3494).
+### Pure Apple Neural Engine 4B & 9B Models (128K Context + Vision, 0.00 GB GPU)
+- Extended pure Apple Neural Engine execution and packaging to **Ternary Bonsai 2 4B** and **Ternary Bonsai 2 9B** alongside 2B, with full 128K (`131,072`-token) context, Qwen3.5 Vision, `0.00 GB` GPU/MLX memory, and `0` operations off the Apple Neural Engine (#3504, #3505).
+- Added 4B and 9B to the one-click Download Catalog and named all three bundles consistently as `Ternary-Bonsai-2-{2B,4B,9B}-ANE-vision-DFLASH2` (#3505, #3526).
 
-### Assistant & Web Browsing
-- **Fixed live web-browsing prompt contradiction:** Astro no longer tells models they cannot open web pages when the embedded browser tools are attached, and clarifies `browser_open` / `fetch` guidance so local models open public news or search pages instead of refusing live web requests (#3496, #3497).
+### Pure Apple Neural Engine DFlash2 Speculative Decoding
+- Added end-to-end pure Apple Neural Engine **DFlash2 speculative decoding** (`drafter.mlmodelc`, deferred-state verification, multifunction output head, exact ARM64 NEON algebraic DeltaNet state commit, lossless `keyed_sample` verification, and FP16-safe `1/16` residual scaling for 9B) across 2B, 4B, and 9B (#3507, #3510).
 
-### Compatibility & Distribution
-- **Compatibility:** macOS 14.0+ on Apple Silicon (`arm64`). Existing settings, downloaded models, and saved conversations are preserved across updates.
-- **Distribution:** Signed with Developer ID Application, Apple notarized and stapled, and published with a signed Sparkle update feed (`Astronomical-0.2.177-macOS-arm64.dmg`).
+### Pure-ANE Startup, Residency, Cache Hygiene & Hot-Path Performance
+- Unified compilation progress and moved `prompt_128` and DFlash2 compilation onto non-blocking background warmup to eliminate double compilation and token-1 freezes (#3512, #3514).
+- Kept `0.00 GB` GPU pure-ANE models resident across idle pauses so follow-up chats respond immediately without recompiling, enforced the ~3.50 GB per-app `coreml_model_cache` budget during startup and prewarm, deferred external prewarm while a pure-ANE model is resident, and added automatic Trash cleanup for orphaned `.tmp.<pid>_*.bundle` Core ML staging directories (#3522).
+- Optimized pure-ANE CPU and `IOSurface` hot paths with stack-buffered zero-allocation ternary lexicon decoding, integer-ordered `fp16` vocabulary scanning, zero-copy `drafter -> output_head` `IOSurface` aliasing, reused rotary caches, incremental mask frontiers, and prefix-only reads on DeltaNet and tap commits (#3522).
+
+### Qwen 4 Sparse Decode, DFlash2 Tree Verification & `astro_expert_cache` Stability
+- Eliminated `astro_expert_cache` whole-table eviction cascades during reply generation via batched surplus slot trimming, batched pre-forward table growth and 1-expert view prewarm, hysteresis, and setup peak-memory resets (#3529).
+- Switched multi-row sparse verification to in-place `sparse_block_sdpa` past `1 × token_budget`, routed multi-group exact trees to `row_exact_tree_attention` across all context lengths, removed 40+ tiny per-forward GPU scalar/index dispatches, memoized DFlash2 drafter attention masks across rounds, and upgraded dynamic shortlist wraparound to incremental ring deltas (#3529).
+
+## Compatibility & Distribution
+- **Platform:** macOS 14.0+ on Apple Silicon (`arm64`).
+- **Upgrades:** Existing settings, local models, chats, and caches are preserved unchanged.
+- **Distribution:** Signed with Developer ID Application, notarized and stapled by Apple, and delivered via the signed Sparkle update feed (`appcast.xml`).
 ]]></description>
-            <enclosure url="https://github.com/aosama/astronomical/releases/download/v0.2.177/Astronomical-0.2.177-macOS-arm64.dmg" length="31968469" type="application/octet-stream" sparkle:edSignature="lWZFwzsOi1GQWBon7QVpc7YqNv2u2rW5k03RCGb2Y2vbocdzzlWCqsklkQ0pi0UDi39tXVowy1JV9cfdDatjBg=="></enclosure>
+            <enclosure url="https://github.com/aosama/astronomical/releases/download/v0.2.178/Astronomical-0.2.178-macOS-arm64.dmg" length="32117178" type="application/octet-stream" sparkle:edSignature="i0m+++SJM1XWEBC1Db9exDM/WDhXogeqyuonM1LGeIxcPPA5uUnrMgXA2fr8p8rYxHdEAi6DhXeaSMWWROm9CQ=="></enclosure>
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: MQPJLEi07SMMlZJBMMM3EOA3AsHxtjQE+5scK6p1fnyfrWt7vrsdhx0isf9er/HThofMM0k5QPHLuX6lr4l7DA==
-length: 3359
+edSignature: ahlpfWaq+atTc+84bAB8FI+XavXj4FVi+BKQjsezgXkvvkhbqBLk5qrK6gcF/S60epAxB/Ist4eXwgTXB3H6AA==
+length: 4318
 -->
