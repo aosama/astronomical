@@ -374,3 +374,40 @@ fn should_read_progress_only_from_a_preparing_status() {
         None
     );
 }
+
+#[test]
+fn should_exempt_pure_ane_bundles_from_idle_unload_and_allow_mlx_bundles() {
+    let scratch = tempfile::tempdir().expect("tempdir");
+    let ane_dir = scratch.path().join("bonsai-4b-ane");
+    let mlx_dir = scratch.path().join("qwen4-mlx");
+    std::fs::create_dir_all(&ane_dir).expect("ane dir");
+    std::fs::create_dir_all(&mlx_dir).expect("mlx dir");
+    std::fs::write(
+        ane_dir.join(config::BONSAI_ANE_MANIFEST_FILE_NAME),
+        b"{\"format_version\":1}",
+    )
+    .expect("write ane manifest");
+
+    let mut base_policy = crate::config::config_reload_tests::sample_runtime_model_policy();
+    base_policy.model_directory = ane_dir;
+    let mut mlx_policy = base_policy.clone();
+    mlx_policy.model_directory = mlx_dir;
+
+    let mut catalog = std::collections::HashMap::new();
+    catalog.insert("bonsai-4b-ane".to_owned(), base_policy);
+    catalog.insert("qwen4-mlx".to_owned(), mlx_policy);
+
+    assert!(super::is_loaded_model_pure_neural_engine(
+        Some("bonsai-4b-ane"),
+        &catalog
+    ));
+    assert!(!super::is_loaded_model_pure_neural_engine(
+        Some("qwen4-mlx"),
+        &catalog
+    ));
+    assert!(!super::is_loaded_model_pure_neural_engine(
+        Some("unknown-model"),
+        &catalog
+    ));
+    assert!(!super::is_loaded_model_pure_neural_engine(None, &catalog));
+}

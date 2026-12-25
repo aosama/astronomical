@@ -64,14 +64,42 @@ impl DeltaNetVerifyFeatureNames {
     }
 }
 
+/// Precomputed verify output and `MLState` feature names for one DeltaNet layer
+/// so speculative verification commits perform zero per-round `format!` allocations.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeltaNetLayerCommitNames {
+    pub layer_index: usize,
+    pub verify: DeltaNetVerifyFeatureNames,
+    pub conv_state: String,
+    pub rec_state: String,
+}
+
+impl DeltaNetLayerCommitNames {
+    #[must_use]
+    pub fn for_layer(layer_index: usize) -> Self {
+        Self {
+            layer_index,
+            verify: DeltaNetVerifyFeatureNames::for_layer(layer_index),
+            conv_state: layer_feature_name(CONVOLUTION_STATE_PREFIX, layer_index),
+            rec_state: layer_feature_name(RECURRENT_STATE_PREFIX, layer_index),
+        }
+    }
+
+    #[must_use]
+    pub fn for_chunk_layers(layer_kinds: &[DecoderLayerKind]) -> Vec<Self> {
+        layer_kinds
+            .iter()
+            .enumerate()
+            .filter(|(_, kind)| **kind == DecoderLayerKind::DeltaNet)
+            .map(|(layer_index, _)| Self::for_layer(layer_index))
+            .collect()
+    }
+}
+
 /// Reusable scratch buffers for committing DeltaNet verify intermediates into
 /// `CoreMlState` with zero per-round heap allocations.
 #[derive(Clone, Debug)]
 pub struct DeltaNetCommitScratch {
-    keys_fp16: Vec<u16>,
-    v_prime_fp16: Vec<u16>,
-    gamma_fp16: Vec<u16>,
-    conv_seq_fp16: Vec<u16>,
     conv_window_fp16: Vec<u16>,
     state_decays_f32: Vec<f32>,
     decayed_keys_f32: Vec<f32>,
@@ -85,10 +113,6 @@ impl DeltaNetCommitScratch {
         let conv_channels = deltanet_shape.convolution_channels();
         let conv_window = deltanet_shape.convolution_window_width();
         Self {
-            keys_fp16: vec![0_u16; heads.key_channels() * verify_width],
-            v_prime_fp16: vec![0_u16; heads.value_channels() * verify_width],
-            gamma_fp16: vec![0_u16; heads.head_count * verify_width],
-            conv_seq_fp16: vec![0_u16; conv_channels * (conv_window + verify_width)],
             conv_window_fp16: vec![0_u16; conv_channels * conv_window],
             state_decays_f32: vec![0.0_f32; heads.head_count],
             decayed_keys_f32: vec![0.0_f32; heads.head_count * verify_width * heads.key_dimension],
@@ -142,22 +166,42 @@ pub fn commit_verified_deltanet_chunk_state(
     accepted_count: usize,
     scratch: &mut DeltaNetCommitScratch,
 ) -> Result<(), CoreMlProgramError> {
+    let layer_names = DeltaNetLayerCommitNames::for_chunk_layers(layer_kinds);
+    commit_verified_deltanet_chunk_state_with_names(
+        verify_program,
+        state,
+        deltanet_shape,
+        &layer_names,
+        verify_width,
+        accepted_count,
+        scratch,
+    )
+}
+
+/// Zero-allocation hot-path variant of [`commit_verified_deltanet_chunk_state`]
+/// using precomputed [`DeltaNetLayerCommitNames`] and direct locked-IOSurface
+/// prefix reads (reading only `accepted_count` columns instead of full `verify_width`).
+pub fn commit_verified_deltanet_chunk_state_with_names(
+    verify_program: &CoreMlGraphProgram,
+    state: &mut CoreMlState,
+    deltanet_shape: DeltaNetMixerShape,
+    layer_commit_names: &[DeltaNetLayerCommitNames],
+    verify_width: usize,
+    accepted_count: usize,
+    scratch: &mut DeltaNetCommitScratch,
+) -> Result<(), CoreMlProgramError> {
     if accepted_count == 0 || accepted_count > verify_width {
         return Err(CoreMlProgramError::ElementCountMismatch {
             expected: verify_width,
             actual: accepted_count,
         });
     }
-    for (layer_index, kind) in layer_kinds.iter().enumerate() {
-        if *kind != DecoderLayerKind::DeltaNet {
-            continue;
-        }
+    for names in layer_commit_names {
         commit_single_deltanet_layer(
             verify_program,
             state,
-            layer_index,
+            names,
             deltanet_shape,
-            verify_width,
             accepted_count,
             scratch,
         )?;
@@ -168,45 +212,42 @@ pub fn commit_verified_deltanet_chunk_state(
 fn commit_single_deltanet_layer(
     verify_program: &CoreMlGraphProgram,
     state: &mut CoreMlState,
-    layer_index: usize,
+    names: &DeltaNetLayerCommitNames,
     deltanet_shape: DeltaNetMixerShape,
-    verify_width: usize,
     accepted_count: usize,
     scratch: &mut DeltaNetCommitScratch,
 ) -> Result<(), CoreMlProgramError> {
-    let names = DeltaNetVerifyFeatureNames::for_layer(layer_index);
-    verify_program.read_output(&names.keys, &mut scratch.keys_fp16)?;
-    verify_program.read_output(&names.corrected_values, &mut scratch.v_prime_fp16)?;
-    verify_program.read_output(&names.cumulative_log_decays, &mut scratch.gamma_fp16)?;
-    verify_program.read_output(&names.convolution_sequence, &mut scratch.conv_seq_fp16)?;
-
     let conv_channels = deltanet_shape.convolution_channels();
     let conv_window = deltanet_shape.convolution_window_width();
-    extract_accepted_convolution_window(
-        &scratch.conv_seq_fp16,
-        conv_channels,
-        conv_window,
-        verify_width,
-        accepted_count,
-        &mut scratch.conv_window_fp16,
-    );
-    let conv_state_name = layer_feature_name(CONVOLUTION_STATE_PREFIX, layer_index);
-    state.write_fp16(&conv_state_name, &scratch.conv_window_fp16)?;
+    {
+        let locked_conv = verify_program.lock_output_surface(&names.verify.convolution_sequence)?;
+        for channel_index in 0..conv_channels {
+            let row = locked_conv.fp16_row(channel_index);
+            let dst_start = channel_index * conv_window;
+            scratch.conv_window_fp16[dst_start..dst_start + conv_window]
+                .copy_from_slice(&row[accepted_count..accepted_count + conv_window]);
+        }
+    }
+    state.write_fp16(&names.conv_state, &scratch.conv_window_fp16)?;
 
-    let rec_state_name = layer_feature_name(RECURRENT_STATE_PREFIX, layer_index);
-    prepare_recurrent_commit_operands(
-        deltanet_shape.heads,
-        verify_width,
-        accepted_count,
-        &scratch.keys_fp16,
-        &scratch.v_prime_fp16,
-        &scratch.gamma_fp16,
-        &mut scratch.state_decays_f32,
-        &mut scratch.decayed_keys_f32,
-        &mut scratch.v_prime_f32,
-    );
+    {
+        let locked_keys = verify_program.lock_output_surface(&names.verify.keys)?;
+        let locked_v_prime = verify_program.lock_output_surface(&names.verify.corrected_values)?;
+        let locked_gamma =
+            verify_program.lock_output_surface(&names.verify.cumulative_log_decays)?;
+        prepare_recurrent_commit_operands_from_surfaces(
+            deltanet_shape.heads,
+            accepted_count,
+            &locked_keys,
+            &locked_v_prime,
+            &locked_gamma,
+            &mut scratch.state_decays_f32,
+            &mut scratch.decayed_keys_f32,
+            &mut scratch.v_prime_f32,
+        );
+    }
     state.commit_deltanet_recurrent_fp16(
-        &rec_state_name,
+        &names.rec_state,
         deltanet_shape.heads.head_count,
         deltanet_shape.heads.value_dimension,
         deltanet_shape.heads.key_dimension,
@@ -218,45 +259,48 @@ fn commit_single_deltanet_layer(
     Ok(())
 }
 
-/// Converts the small `[heads, dim, verify_width]` fp16 verify intermediates
-/// into packed f32 operands for in-place NEON recurrent state update.
 #[allow(clippy::too_many_arguments)]
-fn prepare_recurrent_commit_operands(
+fn prepare_recurrent_commit_operands_from_surfaces(
     heads: GatedDeltaHeads,
-    verify_width: usize,
     accepted_count: usize,
-    keys_fp16: &[u16],
-    v_prime_fp16: &[u16],
-    gamma_fp16: &[u16],
+    locked_keys: &crate::core_ml::LockedOutputSurface<'_>,
+    locked_v_prime: &crate::core_ml::LockedOutputSurface<'_>,
+    locked_gamma: &crate::core_ml::LockedOutputSurface<'_>,
     state_decays_f32: &mut [f32],
     decayed_keys_f32: &mut [f32],
     v_prime_f32: &mut [f32],
 ) {
     let key_dim = heads.key_dimension;
     let val_dim = heads.value_dimension;
-    for head_index in 0..heads.head_count {
-        let gamma_row = &gamma_fp16[head_index * verify_width..(head_index + 1) * verify_width];
+    let mut token_decays = [0.0_f32; 64];
+    for (head_index, state_decay_slot) in state_decays_f32
+        .iter_mut()
+        .enumerate()
+        .take(heads.head_count)
+    {
+        let gamma_row = locked_gamma.fp16_row(head_index);
         let gamma_final = f16_bits_to_f32(gamma_row[accepted_count - 1]);
-        state_decays_f32[head_index] = gamma_final.exp();
+        *state_decay_slot = gamma_final.exp();
 
-        let key_src_offset = head_index * key_dim * verify_width;
         let key_dst_offset = head_index * accepted_count * key_dim;
-        for step in 0..accepted_count {
+        for (step, decay_slot) in token_decays.iter_mut().enumerate().take(accepted_count) {
             let delta_gamma =
                 (gamma_final - f16_bits_to_f32(gamma_row[step])).clamp(LOWEST_LOG_DECAY, 0.0);
-            let token_decay = delta_gamma.exp();
-            let dst_row = &mut decayed_keys_f32
-                [key_dst_offset + step * key_dim..key_dst_offset + (step + 1) * key_dim];
-            for dk in 0..key_dim {
-                let k_bits = keys_fp16[key_src_offset + dk * verify_width + step];
-                dst_row[dk] = f16_bits_to_f32(k_bits) * token_decay;
+            *decay_slot = delta_gamma.exp();
+        }
+        // Traverse `locked_keys` row-major (`dk` outer, `step` inner) so each
+        // IOSurface row is read sequentially once instead of striding across rows.
+        for dk in 0..key_dim {
+            let key_row = locked_keys.fp16_row(head_index * key_dim + dk);
+            for (step, &token_decay) in token_decays.iter().enumerate().take(accepted_count) {
+                decayed_keys_f32[key_dst_offset + step * key_dim + dk] =
+                    f16_bits_to_f32(key_row[step]) * token_decay;
             }
         }
 
-        let v_src_offset = head_index * val_dim * verify_width;
         let v_dst_offset = head_index * val_dim * accepted_count;
         for dv in 0..val_dim {
-            let src_row = &v_prime_fp16[v_src_offset + dv * verify_width..];
+            let src_row = locked_v_prime.fp16_row(head_index * val_dim + dv);
             let dst_row = &mut v_prime_f32
                 [v_dst_offset + dv * accepted_count..v_dst_offset + (dv + 1) * accepted_count];
             for step in 0..accepted_count {
@@ -268,6 +312,7 @@ fn prepare_recurrent_commit_operands(
 
 /// Copies columns `accepted_count .. accepted_count + conv_window` from
 /// `[conv_channels, conv_window + verify_width]` into `[conv_channels, conv_window]`.
+#[cfg(test)]
 pub(crate) fn extract_accepted_convolution_window(
     conv_seq_fp16: &[u16],
     conv_channels: usize,

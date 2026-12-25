@@ -14,6 +14,7 @@ use super::stateful_chunk_wiring::StatefulChunk;
 use super::token_sampling::SeededDraws;
 use crate::core_ml::{CoreMlComputeUnits, CoreMlGraphProgram};
 use crate::documents::decoder_layer::deltanet_layer::LAYER_OUTPUTS_NAME;
+use crate::documents::dflash_drafter::DRAFTER_PROPOSAL_HIDDEN_OUTPUT_NAME;
 use crate::documents::vocabulary_head::{FINAL_HIDDEN_STATES_NAME, logits_slice_name};
 use crate::graph_interface::GraphInterface;
 use crate::weights::half_precision::f16_bits_slice_to_f32;
@@ -51,6 +52,7 @@ pub(super) struct DecoderOutputHeadRunner {
     aliased_verify_tier_slots: Option<usize>,
     draft_head_spec: Option<LazyOutputHeadFunctionSpec>,
     draft_head: Option<CoreMlGraphProgram>,
+    aliased_draft_producer_address: Option<usize>,
     metal_lm_head: Option<MetalTernaryLmHead>,
     prefer_metal_lm_head: bool,
     last_prediction_used_metal: bool,
@@ -66,6 +68,7 @@ impl DecoderOutputHeadRunner {
             aliased_verify_tier_slots: None,
             draft_head_spec: None,
             draft_head: None,
+            aliased_draft_producer_address: None,
             metal_lm_head: None,
             prefer_metal_lm_head: false,
             last_prediction_used_metal: false,
@@ -116,6 +119,7 @@ impl DecoderOutputHeadRunner {
         }
         if let Some(program) = draft_head {
             self.draft_head = Some(program);
+            self.aliased_draft_producer_address = None;
         }
     }
 
@@ -165,12 +169,7 @@ impl DecoderOutputHeadRunner {
         filtered_distributions_from_output_head(verify_head, slice_count, verify_width, sampling)
     }
 
-    pub(super) fn predict_draft_top_k_candidates(
-        &mut self,
-        proposal_hidden_fp16: &[u16],
-        proposal_slots: usize,
-        top_k: usize,
-    ) -> Result<(Vec<u32>, Vec<f32>), DecoderRunError> {
+    fn ensure_draft_head_loaded(&mut self) -> Result<&mut CoreMlGraphProgram, DecoderRunError> {
         if self.draft_head.is_none() {
             let spec =
                 self.draft_head_spec
@@ -185,12 +184,51 @@ impl DecoderOutputHeadRunner {
                 spec.compute_units,
             )?;
             self.draft_head = Some(program);
+            self.aliased_draft_producer_address = None;
         }
+        Ok(self.draft_head.as_mut().expect("draft_head loaded"))
+    }
+
+    pub(super) fn predict_draft_top_k_candidates(
+        &mut self,
+        proposal_hidden_fp16: &[u16],
+        proposal_slots: usize,
+        top_k: usize,
+    ) -> Result<(Vec<u32>, Vec<f32>), DecoderRunError> {
         let slice_count = self.lexicon_slice_count;
-        let draft_head = self.draft_head.as_mut().expect("draft_head loaded");
+        let draft_head = self.ensure_draft_head_loaded()?;
         draft_head.write_input(FINAL_HIDDEN_STATES_NAME, proposal_hidden_fp16)?;
         draft_head.predict()?;
         top_k_candidates_from_output_head(draft_head, slice_count, proposal_slots, top_k)
+    }
+
+    /// Zero-copy aliases `draft_head`'s `final_hidden_states` input directly
+    /// onto `drafter_program`'s `proposal_hidden` output IOSurface once, then
+    /// predicts and extracts top-k candidates without copying `[H, W-1]` through host RAM.
+    pub(super) fn predict_draft_top_k_from_aliased_producer(
+        &mut self,
+        drafter_program: &CoreMlGraphProgram,
+        proposal_slots: usize,
+        top_k: usize,
+    ) -> Result<(Vec<u32>, Vec<f32>), DecoderRunError> {
+        let slice_count = self.lexicon_slice_count;
+        let producer_address = drafter_program.native_handle_address();
+        let needs_alias = self.aliased_draft_producer_address != Some(producer_address);
+        let draft_head = self.ensure_draft_head_loaded()?;
+        if needs_alias {
+            draft_head.alias_input_to_output(
+                FINAL_HIDDEN_STATES_NAME,
+                drafter_program,
+                DRAFTER_PROPOSAL_HIDDEN_OUTPUT_NAME,
+            )?;
+        }
+        draft_head.predict()?;
+        let result =
+            top_k_candidates_from_output_head(draft_head, slice_count, proposal_slots, top_k);
+        if needs_alias {
+            self.aliased_draft_producer_address = Some(producer_address);
+        }
+        result
     }
 
     pub(super) fn ane_program_mut(&mut self) -> &mut CoreMlGraphProgram {

@@ -95,7 +95,6 @@ pub struct BonsaiAneDrafterState {
     runner: Option<DFlashDrafterRunner>,
     codebooks: Option<HostSelectorCodebooks>,
     block_embeddings_scratch: Vec<u16>,
-    verify_taps_scratch: Vec<Vec<u16>>,
 }
 
 impl BonsaiAneDrafterState {
@@ -108,7 +107,6 @@ impl BonsaiAneDrafterState {
             runner: None,
             codebooks: None,
             block_embeddings_scratch: vec![0_u16; block_buf_len],
-            verify_taps_scratch: Vec::new(),
         }
     }
 
@@ -322,15 +320,16 @@ impl AneSpeculationSession {
 
         let round_tap_refs: Vec<&[u16]> = round_taps_storage.iter().map(Vec::as_slice).collect();
         let runner = drafter.runner.as_mut().expect("drafter runner loaded");
-        let draft_out = runner.draft_round(
+        runner.draft_round_zero_copy(
             &round_tap_refs,
             round_taps_len,
             &drafter.block_embeddings_scratch,
         )?;
         self.drafter_initialized = true;
 
-        let (candidate_ids, unary_scores) = stack.run_draft_output_head_top_k(
-            &draft_out.proposal_hidden_fp16,
+        let runner_ref = drafter.runner.as_ref().expect("drafter runner loaded");
+        let (candidate_ids, unary_scores) = stack.run_draft_output_head_from_aliased_drafter(
+            runner_ref.draft_program(),
             proposal_slots,
             top_k,
         )?;
@@ -338,7 +337,7 @@ impl AneSpeculationSession {
             drafter.codebooks.as_ref(),
             &candidate_ids,
             &unary_scores,
-            &draft_out.selector_projected_f32,
+            runner_ref.selector_projected_f32(),
             proposal_slots,
             top_k,
             drafter.manifest.selector_rank.unwrap_or(0),
@@ -351,12 +350,8 @@ impl AneSpeculationSession {
         let mut verify_tokens = Vec::with_capacity(block_size);
         verify_tokens.push(anchor_token_id);
         verify_tokens.extend_from_slice(&draft_tokens);
-        let distributions = stack.step_verify_block_and_distributions(
-            &verify_tokens,
-            lexicon,
-            sampling,
-            &mut drafter.verify_taps_scratch,
-        )?;
+        let distributions =
+            stack.step_verify_block_distributions_only(&verify_tokens, lexicon, sampling)?;
         let (emitted_chain, accepted_draft_count) = verify_linear_chain(
             &draft_tokens,
             &distributions,
@@ -365,14 +360,9 @@ impl AneSpeculationSession {
             self.keyed_seed,
         );
         let committed_count = accepted_draft_count + 1;
-        stack.commit_verified_prefix(committed_count)?;
-
-        self.record_verified_taps(
-            &drafter.verify_taps_scratch,
-            anchor_position as usize,
-            block_size,
-            committed_count,
-        );
+        stack.commit_verified_prefix_and_read_taps(committed_count, &mut self.pending_taps)?;
+        self.first_pending_position = anchor_position as usize;
+        self.pending_token_count = committed_count;
         // Exclude one-time lazy Core ML specialization latency on the very first
         // round of a freshly loaded model from the steady-state EWMA.
         let round_elapsed_ms = if was_cold {
@@ -445,6 +435,14 @@ impl AneSpeculationSession {
         let new_w = old_w + incoming_width;
         let keep_w = new_w.min(self.sliding_window);
         let drop_w = new_w - keep_w;
+        if old_w == 0 && drop_w == 0 {
+            for (tap_idx, dst) in self.pending_taps.iter_mut().enumerate() {
+                dst.clear();
+                dst.extend_from_slice(&incoming[tap_idx]);
+            }
+            self.pending_token_count = keep_w;
+            return;
+        }
         for (tap_idx, dst) in self.pending_taps.iter_mut().enumerate() {
             let src = &incoming[tap_idx];
             let mut merged = Vec::with_capacity(self.hidden_channels * keep_w);
@@ -466,29 +464,6 @@ impl AneSpeculationSession {
         }
         self.first_pending_position += drop_w;
         self.pending_token_count = keep_w;
-    }
-
-    fn record_verified_taps(
-        &mut self,
-        verify_taps: &[Vec<u16>],
-        first_position: usize,
-        verify_width: usize,
-        committed_count: usize,
-    ) {
-        if verify_taps.len() != self.tap_count {
-            return;
-        }
-        self.first_pending_position = first_position;
-        self.pending_token_count = committed_count;
-        for (tap_idx, dst) in self.pending_taps.iter_mut().enumerate() {
-            let src = &verify_taps[tap_idx];
-            dst.clear();
-            dst.reserve(self.hidden_channels * committed_count);
-            for ch in 0..self.hidden_channels {
-                let row_start = ch * verify_width;
-                dst.extend_from_slice(&src[row_start..row_start + committed_count]);
-            }
-        }
     }
 
     fn record_round_stats(

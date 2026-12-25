@@ -7,6 +7,7 @@
 //! speculative programs are warmed asynchronously in `speculative_warmup.rs`
 //! so startup stays fast and never blocks or freezes generation.
 
+use std::collections::BTreeSet;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -21,7 +22,9 @@ use neural_engine::decoder_run::vision_encoder_runner::{
 };
 use text_generation::TextInferenceRequest;
 
-use crate::loader::{BonsaiAneLoadError, BundleLoadProgress, LoadedBonsaiAneModel};
+use crate::loader::{
+    BonsaiAneLoadError, BundleLoadProgress, LoadedBonsaiAneModel, synchronous_startup_prefill_width,
+};
 use crate::prompt_cache_layout::{
     count_image_pad_tokens, plan_prefill_stop_positions, plan_visual_causal_inputs,
 };
@@ -156,30 +159,27 @@ fn prepare_uncached_request_state(
     Ok((None, 0, stop_positions))
 }
 
-/// Compiles all remaining base-tier (`bank_slots`) multi-token prefill buckets
-/// (`prompt_128`, `prompt_32`, ...) during initial model load using the
-/// caller's progress tracker so the user sees one unified compilation pass and
-/// zero second compilation on their first text message (issue #3511).
+/// Compiles the smallest base-tier (`bank_slots`) multi-token prefill bucket
+/// (`prompt_32`) during initial model load using the caller's progress tracker
+/// so initial prompts have fast multi-token prefill with zero second compile
+/// while wider buckets (`prompt_128`) warm up asynchronously (issues #3511, #3515).
 pub(crate) fn prepare_base_tier_prefill_units(
     loaded: &mut LoadedBonsaiAneModel,
     load_progress: &BundleLoadProgress<'_>,
 ) -> Result<(), BonsaiAneLoadError> {
+    let Some(startup_width) = synchronous_startup_prefill_width(&loaded.manifest.function_widths)
+    else {
+        return Ok(());
+    };
     let base_tier = loaded.manifest.effective_bank_slots();
-    let tier_widths: Vec<(usize, usize)> = loaded
-        .manifest
-        .function_widths
-        .iter()
-        .copied()
-        .filter(|&width| width != 1)
-        .map(|width| (base_tier, width))
-        .collect();
-    let plan = build_compilation_plan(loaded, &tier_widths, Vec::new())?;
+    let plan = build_compilation_plan(loaded, &[(base_tier, startup_width)], Vec::new())?;
     execute_and_install_plan(loaded, plan, load_progress)
 }
 
 /// Compiles every unloaded ANE bucket required to prefill from `start_position`
-/// through `stop_positions` (plus cold vision-tower patch buckets when
-/// `needs_vision_encoding` is true) with bounded parallelism and live progress.
+/// through `stop_positions` without stalling on wider buckets (`prompt_128`)
+/// when a multi-token prefill bucket (`prompt_32`) is already resident for that
+/// tier, scheduling any wider buckets asynchronously instead.
 pub(crate) fn prepare_cold_buckets_in_parallel(
     loaded: &mut LoadedBonsaiAneModel,
     inference_request: &TextInferenceRequest,
@@ -188,23 +188,61 @@ pub(crate) fn prepare_cold_buckets_in_parallel(
     needs_vision_encoding: bool,
     progress: Option<&LoadProgressReporter>,
 ) -> Result<(), InferenceEngineError> {
-    let needed_tier_buckets = loaded
+    loaded.poll_background_speculative_warmup();
+    let raw_needed_buckets = loaded
         .stack
         .required_buckets_for_prompt_stops(start_position, stop_positions);
+    let (synchronous_buckets, background_tiers) =
+        partition_synchronous_and_background_tier_buckets(loaded, &raw_needed_buckets);
     let pending_vision_buckets = if needs_vision_encoding {
         collect_pending_vision_buckets(loaded, inference_request)?
     } else {
         Vec::new()
     };
-    let plan = build_compilation_plan(loaded, &needed_tier_buckets, pending_vision_buckets)
+    let plan = build_compilation_plan(loaded, &synchronous_buckets, pending_vision_buckets)
         .map_err(load_error_to_fatal)?;
     let total_units = u32::try_from(plan.work_items.len()).unwrap_or(u32::MAX);
-    if total_units == 0 {
-        return Ok(());
+    if total_units > 0 {
+        let compilation_progress = BundleLoadProgress::new(progress, total_units);
+        compilation_progress.emit_started();
+        execute_and_install_plan(loaded, plan, &compilation_progress)
+            .map_err(load_error_to_fatal)?;
     }
-    let compilation_progress = BundleLoadProgress::new(progress, total_units);
-    compilation_progress.emit_started();
-    execute_and_install_plan(loaded, plan, &compilation_progress).map_err(load_error_to_fatal)
+    for tier_slots in background_tiers {
+        loaded.schedule_background_speculative_warmup(tier_slots);
+    }
+    Ok(())
+}
+
+fn partition_synchronous_and_background_tier_buckets(
+    loaded: &LoadedBonsaiAneModel,
+    needed_tier_buckets: &[(usize, usize)],
+) -> (Vec<(usize, usize)>, BTreeSet<usize>) {
+    let startup_width = synchronous_startup_prefill_width(&loaded.manifest.function_widths);
+    let mut sync_buckets = Vec::new();
+    let mut background_tiers = BTreeSet::new();
+    for &(tier_slots, width) in needed_tier_buckets {
+        if width == 1 {
+            sync_buckets.push((tier_slots, 1));
+            continue;
+        }
+        if loaded
+            .stack
+            .has_resident_multi_token_bucket_for_tier(tier_slots)
+        {
+            background_tiers.insert(tier_slots);
+            continue;
+        }
+        if Some(width) == startup_width {
+            sync_buckets.push((tier_slots, width));
+        } else {
+            if let Some(min_multi_width) = startup_width {
+                sync_buckets.push((tier_slots, min_multi_width));
+            }
+            background_tiers.insert(tier_slots);
+        }
+    }
+    (sync_buckets, background_tiers)
 }
 
 /// Encodes every processed image in `inference_request` through the pure-ANE

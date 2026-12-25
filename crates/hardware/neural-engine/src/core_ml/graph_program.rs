@@ -233,6 +233,13 @@ impl CoreMlGraphProgram {
         &self.interface
     }
 
+    /// Stable native handle address used to memoize one-time IOSurface aliasing
+    /// between a producer and consumer program pair.
+    #[must_use]
+    pub fn native_handle_address(&self) -> usize {
+        self.native_program.as_ptr() as usize
+    }
+
     /// Copies fp16 values, channel-major, into the named input's surface.
     pub fn write_input(
         &mut self,

@@ -4,6 +4,7 @@
 
 mod bucket_preparation;
 mod chat;
+mod coreml_cache_hygiene;
 mod dflash_payoff;
 mod dflash_speculation;
 mod engine;

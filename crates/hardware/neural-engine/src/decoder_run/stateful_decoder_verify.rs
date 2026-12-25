@@ -11,7 +11,7 @@ use super::stateful_chunk_wiring::{
 use super::stateful_decoder_head::LazyOutputHeadFunctionSpec;
 use super::stateful_decoder_stack::{StatefulDecoderStack, write_attention_step_inputs};
 use crate::core_ml::CoreMlGraphProgram;
-use crate::documents::decoder_layer::deltanet_commit::commit_verified_deltanet_chunk_state;
+use crate::documents::decoder_layer::deltanet_commit::commit_verified_deltanet_chunk_state_with_names;
 use crate::documents::decoder_layer::deltanet_layer::HIDDEN_STATES_NAME;
 use crate::documents::decoder_layer::stateful_decoder::DRAFT_TAPS_OUTPUT_NAME;
 
@@ -171,6 +171,23 @@ impl StatefulDecoderStack {
             .predict_draft_top_k_candidates(proposal_hidden_fp16, proposal_slots, top_k)
     }
 
+    /// Runs `output_head.mlmodelc`'s `draft_<W-1>` function directly on the
+    /// output IOSurface of `drafter_program` (`draft_round_<W>`) via zero-copy
+    /// IOSurface aliasing and returns row-major `[W-1, top_k]` candidate token
+    /// IDs and unary logit scores.
+    pub fn run_draft_output_head_from_aliased_drafter(
+        &mut self,
+        drafter_program: &CoreMlGraphProgram,
+        proposal_slots: usize,
+        top_k: usize,
+    ) -> Result<(Vec<u32>, Vec<f32>), DecoderRunError> {
+        self.head_runner.predict_draft_top_k_from_aliased_producer(
+            drafter_program,
+            proposal_slots,
+            top_k,
+        )
+    }
+
     /// Reads `draft_taps` emitted by the most recent non-verify step of width
     /// `step_width` into `taps_out` (one `[hidden_channels * step_width]` buffer
     /// per tapped target layer, in layer order).
@@ -183,22 +200,21 @@ impl StatefulDecoderStack {
             return Ok(());
         }
         let bucket_index = self.bucket_index_or_error(self.last_step_tier_slots, step_width)?;
-        self.read_draft_taps_from_chunks(false, bucket_index, step_width, taps_out)
+        self.read_draft_taps_prefix_from_chunks(false, bucket_index, step_width, taps_out)
     }
 
     /// Runs one speculative `verify_<W>` pass over `block_tokens` (`len == W`)
-    /// without committing DeltaNet state or advancing `position`, returning
-    /// per-column target distributions and populating `taps_out` with all `W`
-    /// columns of `draft_taps`.
+    /// without committing DeltaNet state, advancing `position`, or copying tap
+    /// outputs yet, returning per-column target distributions.
     ///
-    /// Caller must follow up with [`Self::commit_verified_prefix`] for the
-    /// accepted length `1..=W`.
-    pub fn step_verify_block_and_distributions(
+    /// Callers follow up with [`Self::commit_verified_prefix_and_read_taps`] (or
+    /// [`Self::commit_verified_prefix`]) once the accepted prefix length `1..=W`
+    /// is known, avoiding copying rejected draft columns out of IOSurfaces.
+    pub fn step_verify_block_distributions_only(
         &mut self,
         block_tokens: &[u32],
         lexicon: &PackedTernaryLexicon,
         sampling: SamplingParameters,
-        taps_out: &mut Vec<Vec<u16>>,
     ) -> Result<Vec<FilteredTargetDistribution>, DecoderRunError> {
         let verify_width = block_tokens.len();
         self.check_capacity(verify_width)?;
@@ -239,9 +255,50 @@ impl StatefulDecoderStack {
             verify_width,
             sampling,
         )?;
-        self.read_draft_taps_from_chunks(true, verify_bucket_index, verify_width, taps_out)?;
         self.last_verify_state = Some((verify_bucket_index, verify_width, active_tier));
         Ok(distributions)
+    }
+
+    /// Runs one speculative `verify_<W>` pass over `block_tokens` (`len == W`)
+    /// without committing DeltaNet state or advancing `position`, returning
+    /// per-column target distributions and populating `taps_out` with all `W`
+    /// columns of `draft_taps`.
+    pub fn step_verify_block_and_distributions(
+        &mut self,
+        block_tokens: &[u32],
+        lexicon: &PackedTernaryLexicon,
+        sampling: SamplingParameters,
+        taps_out: &mut Vec<Vec<u16>>,
+    ) -> Result<Vec<FilteredTargetDistribution>, DecoderRunError> {
+        let verify_width = block_tokens.len();
+        let distributions =
+            self.step_verify_block_distributions_only(block_tokens, lexicon, sampling)?;
+        let (verify_bucket_index, _, _) =
+            self.last_verify_state.expect("verify state just recorded");
+        self.read_draft_taps_prefix_from_chunks(true, verify_bucket_index, verify_width, taps_out)?;
+        Ok(distributions)
+    }
+
+    /// Commits the accepted prefix `1..=verify_width` into DeltaNet `MLState`
+    /// and reads only the `accepted_count` accepted columns of `draft_taps`
+    /// directly from locked chunk output IOSurfaces into `taps_out`.
+    pub fn commit_verified_prefix_and_read_taps(
+        &mut self,
+        accepted_count: usize,
+        taps_out: &mut Vec<Vec<u16>>,
+    ) -> Result<(), DecoderRunError> {
+        let (verify_bucket_index, _, _) =
+            self.last_verify_state
+                .ok_or(DecoderRunError::MissingNamedFeature {
+                    feature_name: "pending verify state".to_owned(),
+                })?;
+        self.read_draft_taps_prefix_from_chunks(
+            true,
+            verify_bucket_index,
+            accepted_count,
+            taps_out,
+        )?;
+        self.commit_verified_prefix(accepted_count)
     }
 
     /// Commits the accepted prefix `1..=verify_width` from the immediately
@@ -266,11 +323,11 @@ impl StatefulDecoderStack {
                         return Ok(());
                     };
                     let verify_program = chunk.verify_buckets[verify_bucket_index].program()?;
-                    commit_verified_deltanet_chunk_state(
+                    commit_verified_deltanet_chunk_state_with_names(
                         verify_program,
                         &mut chunk.state,
                         deltanet_shape,
-                        &chunk.layer_kinds,
+                        &chunk.deltanet_commit_names,
                         verify_width,
                         accepted_count,
                         scratch,
@@ -364,38 +421,45 @@ impl StatefulDecoderStack {
             .collect()
     }
 
-    fn read_draft_taps_from_chunks(
+    /// Reads the leading `keep_columns` (`1..=bucket_width`) of `draft_taps`
+    /// directly from locked chunk IOSurfaces into `taps_out` in a single pass
+    /// with zero temporary `chunk_buf` allocation.
+    fn read_draft_taps_prefix_from_chunks(
         &self,
         is_verify_bucket: bool,
         bucket_index: usize,
-        step_width: usize,
+        keep_columns: usize,
         taps_out: &mut Vec<Vec<u16>>,
     ) -> Result<(), DecoderRunError> {
         let total_taps = self.total_draft_tap_count();
         if total_taps == 0 {
             return Ok(());
         }
-        let per_tap_len = self.config.hidden_channels * step_width;
+        let hidden = self.config.hidden_channels;
+        let per_tap_len = hidden * keep_columns;
         taps_out.resize_with(total_taps, Vec::new);
         let mut global_tap = 0_usize;
-        let mut chunk_buf = Vec::new();
         for chunk in &self.chunks {
             if chunk.draft_tap_count == 0 {
                 continue;
             }
-            chunk_buf.resize(chunk.draft_tap_count * per_tap_len, 0);
             let bucket = if is_verify_bucket {
                 &chunk.verify_buckets[bucket_index]
             } else {
                 &chunk.buckets[bucket_index]
             };
-            bucket
+            let locked = bucket
                 .program()?
-                .read_output(DRAFT_TAPS_OUTPUT_NAME, &mut chunk_buf)?;
+                .lock_output_surface(DRAFT_TAPS_OUTPUT_NAME)?;
             for local_tap in 0..chunk.draft_tap_count {
-                let slice = &chunk_buf[local_tap * per_tap_len..(local_tap + 1) * per_tap_len];
-                taps_out[global_tap].clear();
-                taps_out[global_tap].extend_from_slice(slice);
+                let dst = &mut taps_out[global_tap];
+                dst.clear();
+                dst.reserve(per_tap_len);
+                let row_base = local_tap * hidden;
+                for ch in 0..hidden {
+                    let row = locked.fp16_row(row_base + ch);
+                    dst.extend_from_slice(&row[..keep_columns]);
+                }
                 global_tap += 1;
             }
         }

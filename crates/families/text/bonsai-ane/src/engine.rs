@@ -123,6 +123,7 @@ impl BonsaiAneInferenceExecution {
     ) -> Result<GeneratedToken, InferenceEngineError> {
         let started = Instant::now();
         let loaded = require_loaded_mut(&mut self.loaded)?;
+        loaded.poll_background_speculative_warmup();
         let active = require_active_request_mut(&mut self.active_request, request_id)?;
         let next_stop = next_prefill_stop_position(
             active.prompt_cursor,
@@ -131,7 +132,7 @@ impl BonsaiAneInferenceExecution {
         );
         let step_len = loaded
             .stack
-            .next_prefill_step_width(next_stop - active.prompt_cursor);
+            .next_resident_prefill_step_width(next_stop - active.prompt_cursor);
         let step_start_pos = active.prompt_cursor;
         let is_final_prompt_chunk = active.prompt_cursor + step_len == active.prompt_tokens.len();
         let last_width = ingest_prompt_slice(loaded, active, step_len)?;
