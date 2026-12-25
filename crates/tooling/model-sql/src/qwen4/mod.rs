@@ -23,6 +23,8 @@ mod patch_calibration;
 #[cfg(feature = "direct-mlx")]
 pub mod patch_executor;
 #[cfg(feature = "direct-mlx")]
+pub mod patch_verifier;
+#[cfg(feature = "direct-mlx")]
 mod select_helpers;
 
 pub use database_backend::Qwen4DatabaseBackend;

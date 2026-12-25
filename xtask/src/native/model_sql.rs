@@ -21,7 +21,7 @@ pub(crate) fn cargo_run_arguments(
     let needs_direct_mlx = subcommand_arguments.first().is_some_and(|subcommand| {
         matches!(
             subcommand.as_str(),
-            "explain" | "insert" | "update" | "delete" | "select"
+            "explain" | "insert" | "update" | "delete" | "select" | "verify"
         )
     });
     let manifest_path = repository_root.join("Cargo.toml");

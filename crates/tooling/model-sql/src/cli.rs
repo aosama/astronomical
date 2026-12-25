@@ -5,19 +5,20 @@ use std::path::PathBuf;
 use crate::backend_registry::resolve_backend_for_model;
 use crate::cli_dml::{
     DmlCommand, execute_dml_command, parse_mutation_arguments, parse_patch_list_arguments,
-    parse_select_arguments,
+    parse_select_arguments, parse_verify_arguments,
 };
 use crate::error::ModelSqlError;
 use crate::explain::{ExplainAnalyzeOptions, render_explain_text};
 use crate::schema::render_schema_ddl;
 
-pub const USAGE: &str = "usage: model-sql <describe|explain|insert|update|delete|select|patch-list> [OPTIONS]\n\
+pub const USAGE: &str = "usage: model-sql <describe|explain|insert|update|delete|select|verify|patch-list> [OPTIONS]\n\
   describe   --model PATH [--format ddl|json]\n\
   explain    --model PATH --prompt TEXT [--top-k N] [--logit-lens] [--memory-limit-gb N] [--layers START..END] [--format text|json]\n\
   insert     --model PATH --patch FILE --subject S --relation R --value V [--kind fact|collection|rule|retract] [--cardinality unique|multiset] [--on-conflict abort|update] [--target-layer 33]\n\
   update     --model PATH --patch FILE --subject S --relation R --old-value OLD --value NEW [--target-layer 33]\n\
   delete     --model PATH --patch FILE --subject S --relation R --value V [--target-layer 33]\n\
   select     --model PATH --prompt TEXT [--patch FILE] [--chat|--raw] [--mode unified|base|dual|way1|way2] [--top-k N] [--generate N]\n\
+  verify     --model PATH --patch FILE [--record-id N] [--generate N] [--memory-limit-gb N] [--format text|json]\n\
   patch-list --patch FILE [--format table|json]";
 
 /// Output representation requested by the caller.
@@ -54,6 +55,7 @@ pub fn parse_arguments(raw_arguments: &[String]) -> Result<ModelSqlCommand, Stri
             parse_mutation_arguments(subcommand, remaining).map(ModelSqlCommand::Dml)
         }
         "select" => parse_select_arguments(remaining).map(ModelSqlCommand::Dml),
+        "verify" => parse_verify_arguments(remaining).map(ModelSqlCommand::Dml),
         "patch-list" => parse_patch_list_arguments(remaining).map(ModelSqlCommand::Dml),
         "-h" | "--help" | "help" => Err(USAGE.to_owned()),
         unknown => Err(format!("unknown model-sql subcommand `{unknown}`\n{USAGE}")),

@@ -2,17 +2,82 @@
 //! filtering, and answer provenance / hallucination classification (`#3517`).
 
 use std::collections::BTreeSet;
+use std::path::Path;
 
 use qwen35::Qwen3_5Tokenizer;
 
-use crate::dml::{AnswerProvenance, AnswerProvenanceKind, PromptFraming, TriggeredVirtualExpert};
+use crate::dml::{
+    AnswerProvenance, AnswerProvenanceKind, PromptFraming, SelectRequest, TriggeredVirtualExpert,
+};
 use crate::error::ModelSqlError;
 use crate::explain::PredictedTokenCandidate;
-use crate::patch::{KnowledgeEntryKind, ModelPatchStore};
+use crate::patch::{
+    KnowledgeEntryKind, ModelPatchStore, build_way2_cartridge_prefix,
+    collect_matching_retraction_token_ids,
+};
 
 use super::explain_metrics::map_execution_error;
 
 const CONFIDENT_BASE_PROBABILITY_THRESHOLD: f32 = 0.35;
+
+pub(super) struct PreparedSelectInputs {
+    pub patch_store: ModelPatchStore,
+    pub use_way1: bool,
+    pub use_way2: bool,
+    pub effective_framing: PromptFraming,
+    pub active_tokens: Vec<u32>,
+    pub stop_token_id: Option<u32>,
+    pub blocked_retraction_ids: BTreeSet<u32>,
+}
+
+pub(super) fn prepare_select_inputs(
+    tokenizer: &Qwen3_5Tokenizer,
+    patch_path: Option<&Path>,
+    request: &SelectRequest,
+) -> Result<PreparedSelectInputs, ModelSqlError> {
+    if request.prompt.is_empty() {
+        return Err(ModelSqlError::InvalidQuery {
+            detail: "SELECT requires a non-empty prompt".to_owned(),
+        });
+    }
+    let patch_store = match patch_path {
+        Some(path) => ModelPatchStore::load(path)?,
+        None => ModelPatchStore::empty("qwen4"),
+    };
+    let use_way1 = request.mode.uses_reflex_override();
+    let use_way2 = request.mode.uses_session_cartridge() && !patch_store.records.is_empty();
+    let effective_framing = request.framing.resolve_for_prompt(&request.prompt);
+    let cartridge_prefix = if use_way2 {
+        build_way2_cartridge_prefix(&patch_store)
+    } else {
+        String::new()
+    };
+    let (active_tokens, stop_token_id) = encode_select_prompt(
+        tokenizer,
+        &request.prompt,
+        effective_framing,
+        &cartridge_prefix,
+    )?;
+    if active_tokens.is_empty() {
+        return Err(ModelSqlError::InvalidQuery {
+            detail: "prompt encoded to zero tokens".to_owned(),
+        });
+    }
+    let blocked_retraction_ids = if use_way1 {
+        collect_matching_retraction_token_ids(&patch_store, &request.prompt)
+    } else {
+        BTreeSet::new()
+    };
+    Ok(PreparedSelectInputs {
+        patch_store,
+        use_way1,
+        use_way2,
+        effective_framing,
+        active_tokens,
+        stop_token_id,
+        blocked_retraction_ids,
+    })
+}
 
 /// Encodes `prompt` for Qwen 4 according to `resolved_framing`, returning
 /// `(token_ids, stop_token_id)`.

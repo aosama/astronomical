@@ -13,6 +13,7 @@ pub mod error;
 pub mod explain;
 pub mod patch;
 pub mod schema;
+pub mod verification;
 
 pub use backend::ModelDatabaseBackend;
 pub use error::ModelSqlError;

@@ -17,6 +17,7 @@ use crate::patch::{
     ConflictResolution, ExecutionMode, KnowledgeEntryKind, ModelPatchStore, PatchOperation,
     QWEN4_DEFAULT_FACT_LAYER, RelationCardinality, render_patch_table,
 };
+use crate::verification::{VerificationRequest, render_verification_report};
 
 /// Parsed DML command variant.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -48,6 +49,12 @@ pub enum DmlCommand {
     },
     PatchList {
         patch_path: PathBuf,
+        format: OutputFormat,
+    },
+    Verify {
+        model_directory: PathBuf,
+        patch_path: PathBuf,
+        request: VerificationRequest,
         format: OutputFormat,
     },
 }
@@ -181,6 +188,72 @@ pub fn parse_patch_list_arguments(arguments: &[String]) -> Result<DmlCommand, St
     Ok(DmlCommand::PatchList { patch_path, format })
 }
 
+/// Parses `verify` flags into [`DmlCommand::Verify`].
+pub fn parse_verify_arguments(arguments: &[String]) -> Result<DmlCommand, String> {
+    let mut model_directory: Option<PathBuf> = None;
+    let mut patch_path: Option<PathBuf> = None;
+    let mut request = VerificationRequest::default();
+    let mut format = OutputFormat::HumanReadable;
+    let mut position = 0;
+    while position < arguments.len() {
+        apply_verify_flag(
+            arguments,
+            &mut position,
+            &mut model_directory,
+            &mut patch_path,
+            &mut request,
+            &mut format,
+        )?;
+        position += 1;
+    }
+    Ok(DmlCommand::Verify {
+        model_directory: require_option(model_directory, "--model PATH", "verify")?,
+        patch_path: require_option(patch_path, "--patch FILE", "verify")?,
+        request,
+        format,
+    })
+}
+
+fn apply_verify_flag(
+    arguments: &[String],
+    position: &mut usize,
+    model_directory: &mut Option<PathBuf>,
+    patch_path: &mut Option<PathBuf>,
+    request: &mut VerificationRequest,
+    format: &mut OutputFormat,
+) -> Result<(), String> {
+    match arguments[*position].as_str() {
+        "--model" => *model_directory = Some(parse_path_flag(arguments, position, "--model")?),
+        "--patch" => *patch_path = Some(parse_path_flag(arguments, position, "--patch")?),
+        "--format" => *format = parse_format_flag(arguments, position, "text")?,
+        other => apply_verify_numeric_flag(other, arguments, position, request)?,
+    }
+    Ok(())
+}
+
+fn apply_verify_numeric_flag(
+    flag_name: &str,
+    arguments: &[String],
+    position: &mut usize,
+    request: &mut VerificationRequest,
+) -> Result<(), String> {
+    match flag_name {
+        "--record-id" => {
+            let raw = require_flag_value(arguments, position, "--record-id")?;
+            request.focus_record_id = Some(parse_positive_integer(&raw, "--record-id")?);
+        }
+        "--generate" => {
+            let raw = require_flag_value(arguments, position, "--generate")?;
+            request.generate_tokens = parse_positive_integer(&raw, "--generate")?;
+        }
+        "--memory-limit-gb" => {
+            request.memory_limit_binary_gb = parse_memory_limit_flag(arguments, position)?;
+        }
+        unexpected => return Err(format!("unexpected verify flag `{unexpected}`\n{USAGE}")),
+    }
+    Ok(())
+}
+
 /// Executes a parsed [`DmlCommand`] through the checkpoint's resolved
 /// [`crate::ModelDatabaseBackend`] and returns rendered stdout text.
 pub fn execute_dml_command(command: DmlCommand) -> Result<String, String> {
@@ -248,6 +321,19 @@ pub fn execute_dml_command(command: DmlCommand) -> Result<String, String> {
                 .execute_select(&model_directory, patch_path.as_deref(), &request)
                 .map_err(|err| err.to_string())?;
             render_formatted_output(format, &report, render_select_report)
+        }
+        DmlCommand::Verify {
+            model_directory,
+            patch_path,
+            request,
+            format,
+        } => {
+            let backend =
+                resolve_backend_for_model(&model_directory).map_err(|err| err.to_string())?;
+            let report = backend
+                .verify_knowledge_pack(&model_directory, &patch_path, &request)
+                .map_err(|err| err.to_string())?;
+            render_formatted_output(format, &report, render_verification_report)
         }
     }
 }

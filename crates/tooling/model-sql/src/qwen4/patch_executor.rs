@@ -17,8 +17,7 @@ use crate::error::ModelSqlError;
 use crate::explain::PredictedTokenCandidate;
 use crate::patch::{
     ConflictResolution, KnowledgeEntryKind, ModelPatchStore, PatchFactRecord, PatchOperation,
-    RelationCardinality, build_way2_cartridge_prefix, collect_matching_retraction_token_ids,
-    format_knowledge_pack_statement,
+    RelationCardinality, build_way2_cartridge_prefix, format_knowledge_pack_statement,
 };
 
 use super::explain_executor::load_qwen4_for_explain;
@@ -34,7 +33,7 @@ use super::patch_calibration::{
 };
 use super::schema_inspector::describe_qwen4_schema;
 use super::select_helpers::{
-    classify_answer_provenance, encode_select_prompt, filter_non_retracted_candidates,
+    classify_answer_provenance, filter_non_retracted_candidates, prepare_select_inputs,
 };
 
 /// Internal per-layer output carrying optional captured `mlp_input`.
@@ -167,65 +166,6 @@ fn commit_cartridge_only_entry(
     })
 }
 
-struct PreparedSelectInputs {
-    patch_store: ModelPatchStore,
-    use_way1: bool,
-    use_way2: bool,
-    effective_framing: crate::dml::PromptFraming,
-    active_tokens: Vec<u32>,
-    stop_token_id: Option<u32>,
-    blocked_retraction_ids: BTreeSet<u32>,
-}
-
-fn prepare_select_inputs(
-    tokenizer: &qwen35::Qwen3_5Tokenizer,
-    patch_path: Option<&Path>,
-    request: &SelectRequest,
-) -> Result<PreparedSelectInputs, ModelSqlError> {
-    if request.prompt.is_empty() {
-        return Err(ModelSqlError::InvalidQuery {
-            detail: "SELECT requires a non-empty prompt".to_owned(),
-        });
-    }
-    let patch_store = match patch_path {
-        Some(path) => ModelPatchStore::load(path)?,
-        None => ModelPatchStore::empty("qwen4"),
-    };
-    let use_way1 = request.mode.uses_reflex_override();
-    let use_way2 = request.mode.uses_session_cartridge() && !patch_store.records.is_empty();
-    let effective_framing = request.framing.resolve_for_prompt(&request.prompt);
-    let cartridge_prefix = if use_way2 {
-        build_way2_cartridge_prefix(&patch_store)
-    } else {
-        String::new()
-    };
-    let (active_tokens, stop_token_id) = encode_select_prompt(
-        tokenizer,
-        &request.prompt,
-        effective_framing,
-        &cartridge_prefix,
-    )?;
-    if active_tokens.is_empty() {
-        return Err(ModelSqlError::InvalidQuery {
-            detail: "prompt encoded to zero tokens".to_owned(),
-        });
-    }
-    let blocked_retraction_ids = if use_way1 {
-        collect_matching_retraction_token_ids(&patch_store, &request.prompt)
-    } else {
-        BTreeSet::new()
-    };
-    Ok(PreparedSelectInputs {
-        patch_store,
-        use_way1,
-        use_way2,
-        effective_framing,
-        active_tokens,
-        stop_token_id,
-        blocked_retraction_ids,
-    })
-}
-
 /// Runs `SELECT` over Qwen 4 with unified Knowledge Pack routing, optional
 /// conversational chat-template framing, multi-step retraction guards, and
 /// answer provenance classification.
@@ -236,12 +176,32 @@ pub fn execute_qwen4_select(
 ) -> Result<SelectReport, ModelSqlError> {
     let (model, tokenizer, architecture, model_name) =
         load_qwen4_for_explain(model_directory, request.memory_limit_binary_gb)?;
-    let mut inputs = prepare_select_inputs(&tokenizer, patch_path, request)?;
+    execute_qwen4_select_on_loaded(
+        &model,
+        &tokenizer,
+        architecture,
+        &model_name,
+        patch_path,
+        request,
+    )
+}
+
+/// Runs `SELECT` on an already-loaded Qwen 4 model so multi-check verification
+/// suites (`#3518`) execute across all probes without reloading GPU weights.
+pub(super) fn execute_qwen4_select_on_loaded(
+    model: &Qwen3_5TextModel,
+    tokenizer: &qwen35::Qwen3_5Tokenizer,
+    architecture: Qwen4ExpArchitecture,
+    model_name: &str,
+    patch_path: Option<&Path>,
+    request: &SelectRequest,
+) -> Result<SelectReport, ModelSqlError> {
+    let mut inputs = prepare_select_inputs(tokenizer, patch_path, request)?;
     let extra_candidates = request.top_k_tokens + inputs.blocked_retraction_ids.len() + 4;
     let mut emitted_tokens = BTreeSet::new();
     let (raw_top_predictions, triggered_way1_experts) = run_patched_forward_step(
-        &model,
-        &tokenizer,
+        model,
+        tokenizer,
         architecture,
         &inputs.active_tokens,
         inputs.use_way1.then_some(&inputs.patch_store),
@@ -261,8 +221,8 @@ pub fn execute_qwen4_select(
         &top_predictions,
     ));
     let generated_continuation = generate_select_continuation(
-        &model,
-        &tokenizer,
+        model,
+        tokenizer,
         architecture,
         &mut inputs.active_tokens,
         inputs.use_way1.then_some(&inputs.patch_store),
@@ -273,7 +233,7 @@ pub fn execute_qwen4_select(
         inputs.stop_token_id,
     )?;
     Ok(SelectReport {
-        model_name,
+        model_name: model_name.to_owned(),
         mode: request.mode,
         effective_framing: inputs.effective_framing,
         prompt: request.prompt.clone(),
