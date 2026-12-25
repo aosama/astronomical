@@ -80,6 +80,8 @@ pub(crate) struct ApplicationState {
     /// Optional Hub client used by `POST /v1/library/updates/check` for on-demand
     /// Hugging Face revision checks.
     pub(crate) model_update_hub: Option<crate::library::HuggingFaceHub>,
+    /// Per-model Knowledge Pack store and live serving attachment state (`#3519`).
+    pub(crate) knowledge_pack_registry: crate::model_database::KnowledgePackRegistry,
 }
 
 impl ApplicationState {
@@ -135,6 +137,7 @@ impl ApplicationState {
             neural_engine_prewarm_wakeup: None,
             model_update_store: crate::library::model_updates::ModelUpdateStore::in_memory(),
             model_update_hub: None,
+            knowledge_pack_registry: crate::model_database::KnowledgePackRegistry::in_memory(),
         }
     }
 }
@@ -205,11 +208,15 @@ pub fn build_development_application_with_reload(
         .read()
         .ok()
         .map(|resolved| Arc::new(RwLock::new(resolved.clone())));
+    let knowledge_pack_registry = crate::model_database::KnowledgePackRegistry::for_state_directory(
+        runtime_config_resolver.state_directory(),
+    );
     let application_state = ApplicationState {
         discovered_models: initial_models,
         reloadable_config: Some(reloadable_config),
         configured_config_snapshot,
         runtime_config_resolver: Some(runtime_config_resolver),
+        knowledge_pack_registry,
         ..ApplicationState::base(Arc::new(generation_executor))
     };
 
@@ -326,6 +333,9 @@ pub fn build_application_with_full_control_and_download_catalog(
         .map(|resolved| Arc::new(RwLock::new(resolved.clone())));
     let problem_report_desk =
         crate::problem_report_routes::registered_problem_report_desk(&download_catalog);
+    let knowledge_pack_registry = crate::model_database::KnowledgePackRegistry::for_state_directory(
+        runtime_config_resolver.state_directory(),
+    );
     let application_state = ApplicationState {
         completion_id_namespace: completion_id_namespace(),
         next_chat_request_id: Arc::new(AtomicU64::new(1)),
@@ -345,6 +355,7 @@ pub fn build_application_with_full_control_and_download_catalog(
         neural_engine_prewarm_wakeup: None,
         model_update_store: crate::library::model_updates::ModelUpdateStore::in_memory(),
         model_update_hub: None,
+        knowledge_pack_registry,
     };
 
     application_router(application_state)
@@ -384,6 +395,7 @@ fn core_api_routes() -> Router<ApplicationState> {
         .merge(crate::library::library_removal_routes())
         .merge(library_download_routes())
         .merge(crate::library::model_updates::library_model_update_routes())
+        .merge(crate::model_database::model_database_routes())
         .merge(crate::rest::config_reveal::config_reveal_routes())
         .merge(system_telemetry_routes())
         .route("/health", get(health_check))
