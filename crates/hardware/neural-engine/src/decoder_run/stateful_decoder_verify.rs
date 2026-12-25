@@ -27,6 +27,40 @@ impl StatefulDecoderStack {
             .configure_speculative_functions(verify_spec, draft_spec);
     }
 
+    /// Returns `true` when both `verify_<W>` and `draft_<W-1>` output-head
+    /// functions are already loaded in memory.
+    #[must_use]
+    pub fn are_speculative_heads_loaded(&self) -> bool {
+        self.head_runner.are_speculative_heads_loaded()
+    }
+
+    /// Returns the context-slot tier currently active for this stack.
+    #[must_use]
+    pub fn active_tier_slots(&self) -> usize {
+        self.tier_layout
+            .tier_for_filled_archives(self.filled_archive_banks)
+    }
+
+    /// Returns `true` when `verify_width` can run on the current active bank
+    /// AND every chunk's `verify_<verify_width>` program for the active tier
+    /// is already resident (so executing a speculative round will not block on
+    /// cold Core ML specialization).
+    #[must_use]
+    pub fn is_verify_block_resident(&self, verify_width: usize) -> bool {
+        if !self.can_verify_block(verify_width) {
+            return false;
+        }
+        let active_tier = self.active_tier_slots();
+        let Some(verify_idx) =
+            self.chunks[0].verify_bucket_index_for_tier(active_tier, verify_width)
+        else {
+            return false;
+        };
+        self.chunks
+            .iter()
+            .all(|chunk| chunk.verify_buckets[verify_idx].is_loaded())
+    }
+
     /// Returns unloaded `(verify_<W>, draft_<W-1>)` output-head specs so
     /// callers can pre-compile them alongside decoder buckets with progress.
     #[must_use]

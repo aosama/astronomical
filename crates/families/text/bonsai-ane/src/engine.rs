@@ -366,6 +366,9 @@ impl MlxInferenceExecution for BonsaiAneInferenceExecution {
                 total_image_pad_tokens,
                 Some(progress),
             )?;
+        loaded.poll_background_speculative_warmup();
+        let active_tier = loaded.stack.active_tier_slots();
+        loaded.schedule_background_speculative_warmup(active_tier);
         let restored_image_pad_tokens =
             count_image_pad_tokens(&prompt_tokens[..restored_token_count], image_pad_token_id);
         let needs_vision_encoding = inference_request.has_processed_visual_images()
@@ -510,17 +513,24 @@ fn sample_next_token_from_stack(
     let remaining_budget = active
         .max_output_tokens
         .saturating_sub(active.generated_count);
-    let can_speculate = loaded
-        .drafter
-        .as_ref()
-        .zip(active.speculation.as_ref())
-        .is_some_and(|(drafter, speculation)| {
-            speculation.can_speculate(
-                &loaded.stack,
-                drafter.manifest().block_size,
-                remaining_budget,
-            )
-        });
+    loaded.poll_background_speculative_warmup();
+    let speculation_is_resident = loaded.is_speculation_resident_for_active_tier();
+    if !speculation_is_resident {
+        let active_tier = loaded.stack.active_tier_slots();
+        loaded.schedule_background_speculative_warmup(active_tier);
+    }
+    let can_speculate = speculation_is_resident
+        && loaded
+            .drafter
+            .as_ref()
+            .zip(active.speculation.as_ref())
+            .is_some_and(|(drafter, speculation)| {
+                speculation.can_speculate(
+                    &loaded.stack,
+                    drafter.manifest().block_size,
+                    remaining_budget,
+                )
+            });
     if can_speculate {
         let drafter = loaded.drafter.as_mut().expect("drafter checked");
         let speculation = active.speculation.as_mut().expect("speculation checked");
@@ -548,12 +558,14 @@ fn sample_next_token_from_stack(
         )
         .map_err(run_error_to_fatal)?;
     let plain_elapsed_ms = plain_started.elapsed().as_secs_f64() * 1_000.0;
-    if let Some(speculation) = active.speculation.as_mut()
-        && speculation.note_fallback_token(plain_elapsed_ms)
-    {
-        speculation
-            .record_step_taps(&loaded.stack, step_pos, 1, 0)
-            .map_err(run_error_to_fatal)?;
+    if let Some(speculation) = active.speculation.as_mut() {
+        let needs_taps =
+            !speculation_is_resident || speculation.note_fallback_token(plain_elapsed_ms);
+        if needs_taps {
+            speculation
+                .record_step_taps(&loaded.stack, step_pos, 1, 0)
+                .map_err(run_error_to_fatal)?;
+        }
     }
     Ok(sampled)
 }

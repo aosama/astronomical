@@ -342,4 +342,4 @@ fn execute_prewarm_task(task: &PrewarmProgramTask) -> Result<(), BonsaiAneLoadEr
 
 #[cfg(test)]
 #[path = "prewarm_tests.rs"]
-mod tests;
+pub(crate) mod tests;

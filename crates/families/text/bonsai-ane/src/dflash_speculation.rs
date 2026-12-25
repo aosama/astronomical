@@ -592,4 +592,4 @@ fn verify_linear_chain(
 
 #[cfg(test)]
 #[path = "dflash_speculation_tests.rs"]
-mod tests;
+pub(crate) mod tests;

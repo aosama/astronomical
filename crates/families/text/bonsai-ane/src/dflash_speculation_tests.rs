@@ -4,7 +4,7 @@
 use super::*;
 use model_discovery::families::bonsai_ane::BonsaiAneDrafterAttentionKind;
 
-fn sample_drafter_manifest() -> BonsaiAneDrafterManifest {
+pub(crate) fn sample_drafter_manifest() -> BonsaiAneDrafterManifest {
     BonsaiAneDrafterManifest {
         drafter_file: "drafter.mlmodelc".to_owned(),
         selector_codebooks_file: Some("selector_codebooks.bin".to_owned()),
