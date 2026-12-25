@@ -188,6 +188,7 @@ struct PrewarmPassContext<'pass> {
     worker_executable_identity: &'pass str,
     worker_signing_identity: Option<&'pass str>,
     worker_handle: &'pass WorkerHandle,
+    ane_candidate_ids: &'pass BTreeSet<String>,
     stamp_store: &'pass NeuralEnginePrewarmStampStore,
     os_build_version: &'pass str,
     runner: &'pass Arc<dyn NeuralEnginePrewarmRunner>,
@@ -215,6 +216,10 @@ async fn run_single_prewarm_pass(
         return false;
     };
     prune_removed_stamps(stamp_store, &candidates);
+    let ane_candidate_ids: BTreeSet<String> = candidates
+        .iter()
+        .map(|candidate| candidate.model_id.clone())
+        .collect();
     let worker_executable_identity = canonical_path_key(&worker_executable_path);
     let worker_signing_identity = runner.worker_signing_identity(&worker_executable_path);
     let mut pass_context = PrewarmPassContext {
@@ -222,6 +227,7 @@ async fn run_single_prewarm_pass(
         worker_executable_identity: &worker_executable_identity,
         worker_signing_identity: worker_signing_identity.as_deref(),
         worker_handle,
+        ane_candidate_ids: &ane_candidate_ids,
         stamp_store,
         os_build_version,
         runner,
@@ -268,7 +274,7 @@ async fn prewarm_candidate_if_needed(
         return CandidatePrewarmStatus::Handled;
     }
     let health_snapshot = pass_context.worker_handle.worker_health_snapshot();
-    if should_defer_for_active_worker(&health_snapshot) {
+    if should_defer_for_active_worker(&health_snapshot, pass_context.ane_candidate_ids) {
         return CandidatePrewarmStatus::Deferred;
     }
     let started_at = Instant::now();
@@ -410,11 +416,19 @@ fn prune_removed_stamps(
 }
 
 /// Defers or pauses background prewarm whenever the live serving worker is
-/// loading a model or running a request, so foreground inference never contends
-/// with background compilation inside macOS's single `ANECompilerService`.
-pub(super) fn should_defer_for_active_worker(health_snapshot: &WorkerHealthSnapshot) -> bool {
+/// loading a model, running a request, or currently holding a resident
+/// pure-ANE (`bonsai_ane`) model (so external prewarm never contends with
+/// in-process background warmup or evicts the resident ANE model from `aned`).
+pub(super) fn should_defer_for_active_worker(
+    health_snapshot: &WorkerHealthSnapshot,
+    ane_candidate_ids: &BTreeSet<String>,
+) -> bool {
     health_snapshot.model_load_in_flight.is_some()
         || health_snapshot.activity != WorkerActivity::Idle
+        || health_snapshot
+            .ready_model_id
+            .as_deref()
+            .is_some_and(|ready_id| ane_candidate_ids.contains(ready_id))
 }
 
 async fn run_worker_prewarm_subprocess(
@@ -424,10 +438,11 @@ async fn run_worker_prewarm_subprocess(
     mut shutdown_receiver: watch::Receiver<bool>,
     subprocess_timeout: Duration,
 ) -> Result<(), NeuralEnginePrewarmError> {
+    let empty_ane_ids = BTreeSet::new();
     if *shutdown_receiver.borrow() {
         return Err(NeuralEnginePrewarmError::ShutdownRequested);
     }
-    if should_defer_for_active_worker(&worker_handle.worker_health_snapshot()) {
+    if should_defer_for_active_worker(&worker_handle.worker_health_snapshot(), &empty_ane_ids) {
         return Err(NeuralEnginePrewarmError::YieldedToLiveRequest);
     }
     let mut child = Command::new(&worker_executable_path)
@@ -481,8 +496,9 @@ async fn run_worker_prewarm_subprocess(
 }
 
 async fn wait_for_active_worker(worker_handle: &WorkerHandle) {
+    let empty_ane_ids = BTreeSet::new();
     loop {
-        if should_defer_for_active_worker(&worker_handle.worker_health_snapshot()) {
+        if should_defer_for_active_worker(&worker_handle.worker_health_snapshot(), &empty_ane_ids) {
             return;
         }
         tokio::time::sleep(PREWARM_YIELD_POLL_INTERVAL).await;

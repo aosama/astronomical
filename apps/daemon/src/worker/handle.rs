@@ -72,7 +72,7 @@ pub struct WorkerHandle {
     pub(super) idle_model_unload_seconds: Arc<AtomicU64>,
     /// When the worker loop's idle clock last restarted, as wall-clock
     /// milliseconds; zero until a worker loop runs.
-    pub(super) idle_clock_last_activity_millis: Arc<AtomicU64>,
+    pub(crate) idle_clock_last_activity_millis: Arc<AtomicU64>,
 }
 
 /// Everything a launch needs beyond the worker executable path: the two

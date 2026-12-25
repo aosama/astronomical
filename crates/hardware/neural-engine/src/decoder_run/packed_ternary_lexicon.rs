@@ -9,8 +9,9 @@ use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::Path;
 
-use super::token_embedding::{TokenEmbeddingError, token_meaning};
-use crate::weights::half_precision::f16_bits_to_f32;
+use super::token_embedding::TokenEmbeddingError;
+use crate::weights::half_precision::{f16_bits_to_f32, f32_to_f16_bits};
+use crate::weights::walsh_hadamard::walsh_hadamard_in_place;
 
 const FILE_MAGIC: &[u8; 12] = b"ASTRO_TERN_E";
 const FILE_FORMAT_VERSION: u32 = 1;
@@ -18,6 +19,9 @@ const CODE_BITS: usize = 2;
 const CODE_MASK: u32 = 0b11;
 const CODES_PER_PACKED_WORD: usize = 32 / CODE_BITS;
 const HEADER_BYTE_COUNT: usize = 12 + 4 * 5;
+/// Covers 2B (2,048), 4B (2,560), and 9B (4,096) hidden dimensions on the stack
+/// so hot-path token embedding lookups perform zero heap allocations.
+const MAX_STACK_ROW_CHANNELS: usize = 4_096;
 
 /// Why a packed ternary lexicon file could not be read, validated, or indexed.
 #[derive(Debug, thiserror::Error)]
@@ -65,6 +69,9 @@ pub struct PackedTernaryLexicon {
     fp16_scales: Vec<u16>,
     fp16_biases: Vec<u16>,
     signs: Vec<f32>,
+    /// Pre-multiplied `(1 / sqrt(rotation_block_size)) * sign` per channel so
+    /// per-token Hadamard rotation avoids recomputing `normalizer * sign`.
+    normalized_signs: Vec<f32>,
 }
 
 impl PackedTernaryLexicon {
@@ -92,6 +99,8 @@ impl PackedTernaryLexicon {
                 reason: "tensor element counts disagree with declared shape",
             });
         }
+        let normalizer = 1.0 / (shape.rotation_block_size as f32).sqrt();
+        let normalized_signs = signs.iter().map(|&sign| normalizer * sign).collect();
         Ok(Self {
             row_count: shape.row_count,
             input_channels: shape.input_channels,
@@ -101,6 +110,7 @@ impl PackedTernaryLexicon {
             fp16_scales,
             fp16_biases,
             signs,
+            normalized_signs,
         })
     }
 
@@ -211,24 +221,14 @@ impl PackedTernaryLexicon {
     /// Decodes one token's `[hidden_channels]` fp16 embedding vector in the
     /// decoder layers' rotated basis.
     pub fn token_meaning(&self, token_id: u32) -> Result<Vec<u16>, PackedTernaryLexiconError> {
-        let row_index = token_id as usize;
-        if row_index >= self.row_count {
-            return Err(PackedTernaryLexiconError::TokenOutOfRange {
-                token_id,
-                vocabulary_size: self.row_count,
-            });
-        }
-        let stored_row = self.decode_row_f32(row_index);
-        Ok(token_meaning(
-            &stored_row,
-            &self.signs,
-            self.rotation_block_size,
-        )?)
+        let mut fp16_meaning = vec![0_u16; self.input_channels];
+        self.write_channel_major_meanings(&[token_id], &mut fp16_meaning)?;
+        Ok(fp16_meaning)
     }
 
     /// Decodes `token_ids` into channel-major `[hidden_channels][token_count]`
-    /// fp16 values, writing directly into `destination` to avoid repeated
-    /// per-chunk heap allocations.
+    /// fp16 values, reusing one stack buffer (up to 4,096 channels) so decode,
+    /// prefill, and speculative verify perform zero per-token heap allocations.
     pub fn write_channel_major_meanings(
         &self,
         token_ids: &[u32],
@@ -236,30 +236,90 @@ impl PackedTernaryLexicon {
     ) -> Result<(), PackedTernaryLexiconError> {
         let token_count = token_ids.len();
         assert_eq!(destination.len(), self.input_channels * token_count);
+        if token_count == 0 {
+            return Ok(());
+        }
+        let mut stack_row = [0.0_f32; MAX_STACK_ROW_CHANNELS];
+        let mut heap_row = Vec::new();
+        let row_scratch: &mut [f32] = if self.input_channels <= MAX_STACK_ROW_CHANNELS {
+            &mut stack_row[..self.input_channels]
+        } else {
+            heap_row.resize(self.input_channels, 0.0);
+            &mut heap_row
+        };
         for (column_index, &token_id) in token_ids.iter().enumerate() {
-            let meaning = self.token_meaning(token_id)?;
-            for (channel_index, &fp16_bits) in meaning.iter().enumerate() {
-                destination[channel_index * token_count + column_index] = fp16_bits;
+            let row_index = token_id as usize;
+            if row_index >= self.row_count {
+                return Err(PackedTernaryLexiconError::TokenOutOfRange {
+                    token_id,
+                    vocabulary_size: self.row_count,
+                });
+            }
+            self.decode_rotated_row_into_f32(row_index, row_scratch);
+            for (channel_index, &rotated_value) in row_scratch.iter().enumerate() {
+                destination[channel_index * token_count + column_index] =
+                    f32_to_f16_bits(rotated_value);
             }
         }
         Ok(())
     }
 
-    fn decode_row_f32(&self, row_index: usize) -> Vec<f32> {
+    /// Unpacks 2-bit ternary codes block-by-block using a 4-entry affine lookup
+    /// table per quantization group (converting `scale` and `bias` once per
+    /// block instead of once per channel), then applies in-place Walsh-Hadamard
+    /// rotation and pre-normalized signs.
+    fn decode_rotated_row_into_f32(&self, row_index: usize, row_buffer: &mut [f32]) {
         let blocks_per_row = self.input_channels / self.block_input_columns;
         let words_per_row = self.input_channels / CODES_PER_PACKED_WORD;
         let word_row_start = row_index * words_per_row;
         let block_row_start = row_index * blocks_per_row;
-        let mut stored_row = Vec::with_capacity(self.input_channels);
-        for channel_index in 0..self.input_channels {
-            let word = self.packed_codes[word_row_start + channel_index / CODES_PER_PACKED_WORD];
-            let code = (word >> (CODE_BITS * (channel_index % CODES_PER_PACKED_WORD))) & CODE_MASK;
-            let block_index = block_row_start + channel_index / self.block_input_columns;
-            let scale = f16_bits_to_f32(self.fp16_scales[block_index]);
-            let bias = f16_bits_to_f32(self.fp16_biases[block_index]);
-            stored_row.push(scale * code as f32 + bias);
+
+        if self
+            .block_input_columns
+            .is_multiple_of(CODES_PER_PACKED_WORD)
+        {
+            let words_per_block = self.block_input_columns / CODES_PER_PACKED_WORD;
+            for local_block in 0..blocks_per_row {
+                let block_index = block_row_start + local_block;
+                let scale = f16_bits_to_f32(self.fp16_scales[block_index]);
+                let bias = f16_bits_to_f32(self.fp16_biases[block_index]);
+                let affine_code_table = [
+                    scale * 0.0 + bias,
+                    scale * 1.0 + bias,
+                    scale * 2.0 + bias,
+                    scale * 3.0 + bias,
+                ];
+                let block_word_start = word_row_start + local_block * words_per_block;
+                let block_channel_start = local_block * self.block_input_columns;
+                for word_offset in 0..words_per_block {
+                    let mut packed_word = self.packed_codes[block_word_start + word_offset];
+                    let dst_word_slice = &mut row_buffer
+                        [block_channel_start + word_offset * CODES_PER_PACKED_WORD..][..16];
+                    for slot in dst_word_slice {
+                        *slot = affine_code_table[(packed_word & CODE_MASK) as usize];
+                        packed_word >>= CODE_BITS;
+                    }
+                }
+            }
+        } else {
+            for channel_index in 0..self.input_channels {
+                let word =
+                    self.packed_codes[word_row_start + channel_index / CODES_PER_PACKED_WORD];
+                let code =
+                    (word >> (CODE_BITS * (channel_index % CODES_PER_PACKED_WORD))) & CODE_MASK;
+                let block_index = block_row_start + channel_index / self.block_input_columns;
+                let scale = f16_bits_to_f32(self.fp16_scales[block_index]);
+                let bias = f16_bits_to_f32(self.fp16_biases[block_index]);
+                row_buffer[channel_index] = scale * code as f32 + bias;
+            }
         }
-        stored_row
+
+        for rotation_block in row_buffer.chunks_exact_mut(self.rotation_block_size) {
+            walsh_hadamard_in_place(rotation_block);
+        }
+        for (channel_value, &normalized_sign) in row_buffer.iter_mut().zip(&self.normalized_signs) {
+            *channel_value *= normalized_sign;
+        }
     }
 }
 

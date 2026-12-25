@@ -298,22 +298,59 @@ fn attach_progress_or_idle_unload(
         attach_active_request_progress(status_json, progress);
         return;
     }
-    if worker_health_snapshot.ready_model_id.is_some()
+    if let Some(ready_model_id) = worker_health_snapshot.ready_model_id.as_deref()
         && worker_health_snapshot.model_load_in_flight.is_none()
         && let Some(worker_handle) = application_state.worker_control.as_ref()
     {
-        attach_idle_model_unload(status_json, worker_handle);
+        let exempt_from_idle_unload =
+            is_ready_model_pure_neural_engine(application_state, ready_model_id);
+        attach_idle_model_unload(status_json, worker_handle, exempt_from_idle_unload);
     }
+}
+
+fn is_ready_model_pure_neural_engine(
+    application_state: &ApplicationState,
+    ready_model_id: &str,
+) -> bool {
+    application_state
+        .reloadable_config
+        .as_ref()
+        .and_then(|reloadable_config| reloadable_config.read().ok())
+        .and_then(|resolved_runtime_config| {
+            resolved_runtime_config
+                .discovered_models
+                .iter()
+                .find(|model| model.model_id == ready_model_id)
+                .map(|model| model.model_family == config::BONSAI_ANE_MODEL_FAMILY)
+        })
+        .or_else(|| {
+            application_state
+                .discovered_models
+                .iter()
+                .find(|model| model.model_id == ready_model_id)
+                .map(|model| model.model_family == config::BONSAI_ANE_MODEL_FAMILY)
+        })
+        .unwrap_or(false)
 }
 
 /// Says when an idle loaded model unloads, so Overview can show it. Present
 /// only while a model is loaded and nothing runs; `remaining_seconds` is null
-/// when the span is 0, which keeps a model loaded.
-fn attach_idle_model_unload(status_json: &mut serde_json::Value, worker_handle: &WorkerHandle) {
+/// when the span is 0 or when the loaded model is a 0-GPU pure-ANE bundle kept
+/// resident across idle pauses.
+fn attach_idle_model_unload(
+    status_json: &mut serde_json::Value,
+    worker_handle: &WorkerHandle,
+    exempt_from_idle_unload: bool,
+) {
     let countdown = worker_handle.idle_model_unload_countdown();
+    let remaining_seconds = if exempt_from_idle_unload {
+        None
+    } else {
+        countdown.remaining_seconds
+    };
     status_json["idle_model_unload"] = serde_json::json!({
         "after_seconds": countdown.after_seconds,
-        "remaining_seconds": countdown.remaining_seconds,
+        "remaining_seconds": remaining_seconds,
     });
 }
 

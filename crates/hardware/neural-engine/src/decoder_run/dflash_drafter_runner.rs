@@ -9,9 +9,9 @@
 
 use std::path::Path;
 
+use super::rotary_position_cache::RotaryPositionCache;
 use crate::core_ml::{CoreMlComputeUnits, CoreMlGraphProgram, CoreMlProgramError, CoreMlState};
 use crate::documents::decoder_layer::causal_attention::MASKED_SCORE;
-use crate::documents::decoder_layer::rotary_position::rotary_tables;
 use crate::documents::dflash_drafter::{
     DFlashDrafterError, DFlashDrafterShape, DRAFTER_BLOCK_EMBEDDINGS_NAME,
     DRAFTER_BLOCK_ROTARY_COSINES_NAME, DRAFTER_BLOCK_ROTARY_SINES_NAME,
@@ -22,7 +22,7 @@ use crate::documents::dflash_drafter::{
     drafter_ingest_kv_output_name, drafter_kv_state_name, drafter_tap_input_name,
     ingest_context_function_name, ingest_context_interface,
 };
-use crate::weights::half_precision::{f16_bits_to_f32, f32_slice_to_f16_bits, f32_to_f16_bits};
+use crate::weights::half_precision::{f16_bits_to_f32, f32_to_f16_bits};
 
 /// Outputs read back from one `draft_round_<W>` ANE execution.
 #[derive(Clone, Debug)]
@@ -48,11 +48,16 @@ pub struct DFlashDrafterRunner {
     tap_names: Vec<String>,
     kv_state_names: Vec<String>,
     ingest_kv_output_names: Vec<String>,
+    rotary_cache: RotaryPositionCache,
     tap_scratch_fp16: Vec<u16>,
     ingest_kv_scratch_fp16: Vec<u16>,
     sliding_mask_fp16: Vec<u16>,
     full_mask_fp16: Vec<u16>,
-    selector_raw_fp16: Vec<u16>,
+    /// Tracks how many leading KV slots in `sliding_mask_fp16` / `full_mask_fp16`
+    /// may contain unmasked (`0.0`) values so unused trailing slots stay
+    /// pre-filled with `MASKED_SCORE` without touching the full 4,352-slot array.
+    mask_dirty_upper_bound: usize,
+    selector_projected_scratch_f32: Vec<f32>,
 }
 
 impl DFlashDrafterRunner {
@@ -94,16 +99,21 @@ impl DFlashDrafterRunner {
             .collect();
         let max_tap_width = shape.ingest_context_width.max(shape.block_size);
         let ingest_kv_len = shape.ingest_context_width * shape.key_value_channels() * 2;
-        let selector_raw_len = shape
+        let selector_projected_len = shape
             .selector_rank
             .unwrap_or(0)
             .saturating_mul(shape.proposal_slot_count());
+        let masked_bits = f32_to_f16_bits(MASKED_SCORE);
+        let rotary_cache =
+            RotaryPositionCache::new(shape.rotary_pair_count(), shape.rope_theta, max_tap_width);
         Ok(Self {
             tap_scratch_fp16: vec![0_u16; shape.hidden_size * max_tap_width],
             ingest_kv_scratch_fp16: vec![0_u16; ingest_kv_len],
-            sliding_mask_fp16: vec![0_u16; shape.kv_slot_count * shape.block_size],
-            full_mask_fp16: vec![0_u16; shape.kv_slot_count],
-            selector_raw_fp16: vec![0_u16; selector_raw_len],
+            sliding_mask_fp16: vec![masked_bits; shape.kv_slot_count * shape.block_size],
+            full_mask_fp16: vec![masked_bits; shape.kv_slot_count],
+            mask_dirty_upper_bound: 0,
+            selector_projected_scratch_f32: vec![0.0_f32; selector_projected_len],
+            rotary_cache,
             shape,
             draft_program,
             ingest_program,
@@ -120,6 +130,18 @@ impl DFlashDrafterRunner {
     #[must_use]
     pub fn shape(&self) -> &DFlashDrafterShape {
         &self.shape
+    }
+
+    #[must_use]
+    pub fn draft_program(&self) -> &CoreMlGraphProgram {
+        &self.draft_program
+    }
+
+    /// Most recent row-major `[block_size - 1, selector_rank]` candidate-selector
+    /// projections populated by [`Self::draft_round_zero_copy`].
+    #[must_use]
+    pub fn selector_projected_f32(&self) -> &[f32] {
+        &self.selector_projected_scratch_f32
     }
 
     #[must_use]
@@ -145,6 +167,7 @@ impl DFlashDrafterRunner {
     /// Resets the drafter KV state for a new request starting at `first_context_position`.
     pub fn reset(&mut self, first_context_position: usize) -> Result<(), DrafterRunnerError> {
         self.state.zero_all()?;
+        self.clear_dirty_masks();
         self.write_cursor = 0;
         self.next_context_position = first_context_position;
         self.has_context = false;
@@ -188,20 +211,13 @@ impl DFlashDrafterRunner {
                 chunk_len,
                 ingest_width,
             )?;
-            let tables = rotary_tables(
-                self.next_context_position,
-                ingest_width,
-                self.shape.rotary_pair_count(),
-                self.shape.rope_theta,
-            );
-            self.ingest_program.write_input(
-                DRAFTER_CONTEXT_ROTARY_COSINES_NAME,
-                &f32_slice_to_f16_bits(&tables.cosines),
-            )?;
-            self.ingest_program.write_input(
-                DRAFTER_CONTEXT_ROTARY_SINES_NAME,
-                &f32_slice_to_f16_bits(&tables.sines),
-            )?;
+            let (cosines_fp16, sines_fp16) = self
+                .rotary_cache
+                .tables_fp16(self.next_context_position, ingest_width);
+            self.ingest_program
+                .write_input(DRAFTER_CONTEXT_ROTARY_COSINES_NAME, cosines_fp16)?;
+            self.ingest_program
+                .write_input(DRAFTER_CONTEXT_ROTARY_SINES_NAME, sines_fp16)?;
             self.ingest_program.predict()?;
             let packed_kv_width = self.shape.key_value_channels() * 2;
             let valid_elements = chunk_len * packed_kv_width;
@@ -235,6 +251,49 @@ impl DFlashDrafterRunner {
         new_context_count: usize,
         block_embeddings_fp16: &[u16],
     ) -> Result<DrafterRoundOutputs, DrafterRunnerError> {
+        self.execute_draft_round_kernel(
+            new_taps_by_layer,
+            new_context_count,
+            block_embeddings_fp16,
+        )?;
+        let proposal_slots = self.shape.proposal_slot_count();
+        let mut proposal_hidden_fp16 = vec![0_u16; self.shape.hidden_size * proposal_slots];
+        self.draft_program.read_output(
+            DRAFTER_PROPOSAL_HIDDEN_OUTPUT_NAME,
+            &mut proposal_hidden_fp16,
+        )?;
+        self.populate_selector_projected_scratch()?;
+        Ok(DrafterRoundOutputs {
+            proposal_hidden_fp16,
+            selector_projected_f32: self.selector_projected_scratch_f32.clone(),
+        })
+    }
+
+    /// Runs one `draft_round_<W>` pass without copying `proposal_hidden` out of
+    /// its IOSurface (for zero-copy IOSurface aliasing directly into
+    /// `output_head:draft_<W-1>`) and returns the row-major `selector_projected`
+    /// slice borrowed from reusable internal scratch with zero heap allocations.
+    pub fn draft_round_zero_copy(
+        &mut self,
+        new_taps_by_layer: &[&[u16]],
+        new_context_count: usize,
+        block_embeddings_fp16: &[u16],
+    ) -> Result<&[f32], DrafterRunnerError> {
+        self.execute_draft_round_kernel(
+            new_taps_by_layer,
+            new_context_count,
+            block_embeddings_fp16,
+        )?;
+        self.populate_selector_projected_scratch()?;
+        Ok(&self.selector_projected_scratch_f32)
+    }
+
+    fn execute_draft_round_kernel(
+        &mut self,
+        new_taps_by_layer: &[&[u16]],
+        new_context_count: usize,
+        block_embeddings_fp16: &[u16],
+    ) -> Result<(), DrafterRunnerError> {
         let block_size = self.shape.block_size;
         if new_context_count > block_size {
             return Err(DrafterRunnerError::InvalidInput(
@@ -277,7 +336,7 @@ impl DFlashDrafterRunner {
         if new_context_count > 0 {
             self.has_context = true;
         }
-        self.read_round_outputs()
+        Ok(())
     }
 
     fn write_round_rotary_inputs(
@@ -286,26 +345,32 @@ impl DFlashDrafterRunner {
         block_pos: usize,
     ) -> Result<(), DrafterRunnerError> {
         let block_size = self.shape.block_size;
-        let pair_count = self.shape.rotary_pair_count();
-        let ctx_rot = rotary_tables(ctx_pos, block_size, pair_count, self.shape.rope_theta);
-        let blk_rot = rotary_tables(block_pos, block_size, pair_count, self.shape.rope_theta);
-        self.draft_program.write_input(
-            DRAFTER_CONTEXT_ROTARY_COSINES_NAME,
-            &f32_slice_to_f16_bits(&ctx_rot.cosines),
-        )?;
-        self.draft_program.write_input(
-            DRAFTER_CONTEXT_ROTARY_SINES_NAME,
-            &f32_slice_to_f16_bits(&ctx_rot.sines),
-        )?;
-        self.draft_program.write_input(
-            DRAFTER_BLOCK_ROTARY_COSINES_NAME,
-            &f32_slice_to_f16_bits(&blk_rot.cosines),
-        )?;
-        self.draft_program.write_input(
-            DRAFTER_BLOCK_ROTARY_SINES_NAME,
-            &f32_slice_to_f16_bits(&blk_rot.sines),
-        )?;
+        let (ctx_cos, ctx_sin) = self.rotary_cache.tables_fp16(ctx_pos, block_size);
+        self.draft_program
+            .write_input(DRAFTER_CONTEXT_ROTARY_COSINES_NAME, ctx_cos)?;
+        self.draft_program
+            .write_input(DRAFTER_CONTEXT_ROTARY_SINES_NAME, ctx_sin)?;
+        let (blk_cos, blk_sin) = self.rotary_cache.tables_fp16(block_pos, block_size);
+        self.draft_program
+            .write_input(DRAFTER_BLOCK_ROTARY_COSINES_NAME, blk_cos)?;
+        self.draft_program
+            .write_input(DRAFTER_BLOCK_ROTARY_SINES_NAME, blk_sin)?;
         Ok(())
+    }
+
+    fn clear_dirty_masks(&mut self) {
+        if self.mask_dirty_upper_bound == 0 {
+            return;
+        }
+        let masked_bits = f32_to_f16_bits(MASKED_SCORE);
+        let dirty_slots = self.mask_dirty_upper_bound.min(self.shape.kv_slot_count);
+        if self.shape.has_sliding_attention_layer() {
+            self.sliding_mask_fp16[..dirty_slots * self.shape.block_size].fill(masked_bits);
+        }
+        if self.shape.has_full_attention_layer() {
+            self.full_mask_fp16[..dirty_slots].fill(masked_bits);
+        }
+        self.mask_dirty_upper_bound = 0;
     }
 
     fn write_context_masks(
@@ -316,63 +381,64 @@ impl DFlashDrafterRunner {
         let zero_bits = f32_to_f16_bits(0.0);
         let block_size = self.shape.block_size;
         let window = self.shape.sliding_window;
+        if valid_context_slots < self.mask_dirty_upper_bound {
+            self.clear_dirty_masks();
+        }
         if self.shape.has_sliding_attention_layer() {
-            for slot in 0..self.shape.kv_slot_count {
+            // Trailing slots `valid_context_slots..kv_slot_count` remain pre-filled
+            // with `masked_bits`; interior slots well inside the sliding window are
+            // uniformly `zero_bits`.
+            let fully_masked_end =
+                (valid_context_slots + block_size.saturating_sub(1)).saturating_sub(window);
+            let boundary_start = valid_context_slots.saturating_sub(window);
+            let fully_masked_clamped = boundary_start.min(valid_context_slots);
+            if fully_masked_clamped > 0 {
+                self.sliding_mask_fp16[..fully_masked_clamped * block_size].fill(masked_bits);
+            }
+            let transition_end = fully_masked_end.min(valid_context_slots);
+            for slot in fully_masked_clamped..transition_end {
                 let row = &mut self.sliding_mask_fp16[slot * block_size..(slot + 1) * block_size];
-                if slot >= valid_context_slots {
-                    row.fill(masked_bits);
-                } else {
-                    for (block_idx, cell) in row.iter_mut().enumerate() {
-                        let query_offset = valid_context_slots + block_idx;
-                        let is_visible = query_offset < slot + window;
-                        *cell = if is_visible { zero_bits } else { masked_bits };
-                    }
+                for (block_idx, cell) in row.iter_mut().enumerate() {
+                    let is_visible = valid_context_slots + block_idx < slot + window;
+                    *cell = if is_visible { zero_bits } else { masked_bits };
                 }
+            }
+            if transition_end < valid_context_slots {
+                self.sliding_mask_fp16
+                    [transition_end * block_size..valid_context_slots * block_size]
+                    .fill(zero_bits);
             }
             self.draft_program
                 .write_input(DRAFTER_SLIDING_CONTEXT_MASK_NAME, &self.sliding_mask_fp16)?;
         }
         if self.shape.has_full_attention_layer() {
-            for (slot, cell) in self.full_mask_fp16.iter_mut().enumerate() {
-                *cell = if slot < valid_context_slots {
-                    zero_bits
-                } else {
-                    masked_bits
-                };
+            let prev_dirty = self.mask_dirty_upper_bound.min(valid_context_slots);
+            if prev_dirty < valid_context_slots {
+                self.full_mask_fp16[prev_dirty..valid_context_slots].fill(zero_bits);
             }
             self.draft_program
                 .write_input(DRAFTER_FULL_CONTEXT_MASK_NAME, &self.full_mask_fp16)?;
         }
+        self.mask_dirty_upper_bound = self.mask_dirty_upper_bound.max(valid_context_slots);
         Ok(())
     }
 
-    fn read_round_outputs(&mut self) -> Result<DrafterRoundOutputs, DrafterRunnerError> {
-        let proposal_slots = self.shape.proposal_slot_count();
-        let mut proposal_hidden_fp16 = vec![0_u16; self.shape.hidden_size * proposal_slots];
-        self.draft_program.read_output(
-            DRAFTER_PROPOSAL_HIDDEN_OUTPUT_NAME,
-            &mut proposal_hidden_fp16,
-        )?;
-        let selector_projected_f32 = if let Some(rank) = self.shape.selector_rank {
-            self.draft_program.read_output(
-                DRAFTER_SELECTOR_PROJECTED_OUTPUT_NAME,
-                &mut self.selector_raw_fp16,
-            )?;
-            let mut row_major = vec![0.0_f32; proposal_slots * rank];
-            for r in 0..rank {
-                for slot in 0..proposal_slots {
-                    let bits = self.selector_raw_fp16[r * proposal_slots + slot];
-                    row_major[slot * rank + r] = f16_bits_to_f32(bits);
-                }
-            }
-            row_major
-        } else {
-            Vec::new()
+    fn populate_selector_projected_scratch(&mut self) -> Result<(), DrafterRunnerError> {
+        let Some(rank) = self.shape.selector_rank else {
+            return Ok(());
         };
-        Ok(DrafterRoundOutputs {
-            proposal_hidden_fp16,
-            selector_projected_f32,
-        })
+        let proposal_slots = self.shape.proposal_slot_count();
+        let locked = self
+            .draft_program
+            .lock_output_surface(DRAFTER_SELECTOR_PROJECTED_OUTPUT_NAME)?;
+        for rank_index in 0..rank {
+            let row = locked.fp16_row(rank_index);
+            for slot in 0..proposal_slots {
+                self.selector_projected_scratch_f32[slot * rank + rank_index] =
+                    f16_bits_to_f32(row[slot]);
+            }
+        }
+        Ok(())
     }
 
     fn compact_kv_if_needed(
@@ -395,6 +461,7 @@ impl DFlashDrafterRunner {
                     .copy_rows_within(state_name, source_offset, state_name, 0, keep)?;
             }
         }
+        self.clear_dirty_masks();
         self.write_cursor = keep;
         Ok(())
     }
@@ -437,6 +504,12 @@ impl DFlashDrafterRunner {
             &mut self.draft_program
         };
         for (tap_index, tap_name) in self.tap_names.iter().enumerate() {
+            if valid_len == target_width && source_offset == 0 && source_stride == target_width {
+                // Fast path: source already has contiguous `[hidden, target_width]`
+                // channel-major layout, so skip copying through `tap_scratch_fp16`.
+                program.write_input(tap_name, taps_by_layer[tap_index])?;
+                continue;
+            }
             if valid_len == 0 {
                 scratch.fill(0);
             } else {

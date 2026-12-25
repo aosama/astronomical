@@ -246,14 +246,50 @@ fn published_preparation_progress(
     )
 }
 
-/// Whether the loop may unload now: a model is loaded, the configured span
-/// has passed since the last request or the end of Neural Engine
-/// preparation, and no request is active or waiting for admission.
+/// Returns `true` when `ready_model_id` resolves to a pure Apple Neural Engine
+/// (`bonsai_ane`) bundle directory.
+///
+/// Pure-ANE models hold `0.00 GB` of wired MLX/GPU memory, whereas terminating
+/// their worker drops live `MLModel` handles and forces a 1.5–3 minute
+/// `ANECompilerService` re-specialization when multi-chunk bundles exceed
+/// macOS's ~3.5–4.0 GB `aned` per-app cache ceiling (issue #3515).
+pub(crate) fn is_loaded_model_pure_neural_engine(
+    ready_model_id: Option<&str>,
+    model_policy_catalog: &std::collections::HashMap<String, crate::RuntimeModelPolicy>,
+) -> bool {
+    let Some(model_id) = ready_model_id else {
+        return false;
+    };
+    let Some(policy) = model_policy_catalog.get(model_id) else {
+        return false;
+    };
+    policy
+        .model_directory
+        .join(config::BONSAI_ANE_MANIFEST_FILE_NAME)
+        .is_file()
+}
+
+fn loaded_model_is_exempt_from_idle_unload(runtime: &WorkerLoopRuntime) -> bool {
+    let Ok(worker_health_snapshot) = runtime.health_snapshot.read() else {
+        return false;
+    };
+    is_loaded_model_pure_neural_engine(
+        worker_health_snapshot.ready_model_id.as_deref(),
+        &runtime.model_policy_catalog,
+    )
+}
+
+/// Whether the loop may unload now: a non-pure-ANE model is loaded, the
+/// configured span has passed since the last request or the end of Neural
+/// Engine preparation, and no request is active or waiting for admission.
 pub(in crate::worker) fn should_unload_idle_model(
     runtime: &mut WorkerLoopRuntime,
     has_loaded_model: bool,
     now: Instant,
 ) -> bool {
+    if loaded_model_is_exempt_from_idle_unload(runtime) {
+        return false;
+    }
     let preparation_progress = published_preparation_progress(runtime);
     runtime
         .idle_model_unload
