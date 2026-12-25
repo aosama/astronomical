@@ -99,10 +99,35 @@ fn should_pack_without_daemon_executables_when_the_daemon_is_not_selected() {
         with_archive_profile_for_selection(
             words(CI_ARCHIVE_ARGUMENTS),
             &names(&["engine"]),
-            "daemon"
+            "daemon",
+            true,
         ),
         words(
             "nextest archive --profile ci-without-daemon-executables --archive-file integration.tar.zst -p engine --lib"
+        )
+    );
+}
+
+#[test]
+fn should_pack_without_native_artifacts_when_no_selected_package_requires_mlx() {
+    assert_eq!(
+        with_archive_profile_for_selection(
+            words(CI_ARCHIVE_ARGUMENTS),
+            &names(&["core"]),
+            "daemon",
+            false,
+        ),
+        words(
+            "nextest archive --profile ci-without-native-artifacts --archive-file integration.tar.zst -p engine --lib"
+        )
+    );
+    let unit_lib_args = words(
+        "nextest archive --profile ci-without-daemon-executables --archive-file unit-lib.tar.zst -p core --lib",
+    );
+    assert_eq!(
+        with_archive_profile_for_selection(unit_lib_args, &names(&["core"]), "daemon", false),
+        words(
+            "nextest archive --profile ci-without-native-artifacts --archive-file unit-lib.tar.zst -p core --lib"
         )
     );
 }
@@ -113,7 +138,8 @@ fn should_keep_the_ci_profile_when_the_daemon_is_selected() {
         with_archive_profile_for_selection(
             words(CI_ARCHIVE_ARGUMENTS),
             &names(&["engine", "daemon"]),
-            "daemon"
+            "daemon",
+            true,
         ),
         words(CI_ARCHIVE_ARGUMENTS)
     );
@@ -123,7 +149,12 @@ fn should_keep_the_ci_profile_when_the_daemon_is_selected() {
 fn should_leave_arguments_without_the_ci_profile_unchanged() {
     let test_arguments = words("test --no-fail-fast -p engine --lib --profile release-tests");
     assert_eq!(
-        with_archive_profile_for_selection(test_arguments.clone(), &names(&["engine"]), "daemon"),
+        with_archive_profile_for_selection(
+            test_arguments.clone(),
+            &names(&["engine"]),
+            "daemon",
+            false,
+        ),
         test_arguments
     );
 }

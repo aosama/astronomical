@@ -16,7 +16,7 @@ use qwen35::{
     model_memory_geometry_from_validated_artifact,
 };
 
-use crate::backend::ModelSqlError;
+use crate::error::ModelSqlError;
 use crate::schema::{DatabaseSchema, MemoryFootprintSummary};
 
 use super::schema_inspector_tables::build_qwen4_tables;

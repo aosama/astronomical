@@ -1796,12 +1796,22 @@ dependencies = [
  "memory-policy",
  "mlx-bridge",
  "model-primitives",
+ "model-sql-contract",
  "qwen35",
  "runtime-integration",
  "serde",
  "serde_json",
  "tempfile",
  "text-generation",
+]
+
+[[package]]
+name = "model-sql-contract"
+version = "0.2.177"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
  "thiserror",
 ]
 

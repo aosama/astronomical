@@ -49,3 +49,11 @@ archive.include = [
 archive.include = [
     { path = "debug/Resources/share/mlx/mlx.metallib", relative-to = "target", on-missing = "error" },
 ]
+
+[profile.ci-without-native-artifacts]
+# The archive of a narrowed pull request whose selected packages include
+# neither the daemon nor any default-feature dependent of
+# `runtime-integration` (for example pure-Rust contract or optional-MLX tooling
+# crates). The narrowed build never runs `runtime-integration`'s build script
+# and emits no `mlx.metallib`, and none of the archived tests load one.
+archive.include = []

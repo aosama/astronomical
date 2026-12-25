@@ -1,20 +1,24 @@
-//! SQL-like database schema introspection (`DESCRIBE SCHEMA`) and opt-in GPU
-//! query-plan execution (`EXPLAIN ANALYZE` / Logit Lens `SELECT`) over sparse
-//! MoE models (`#3451`).
+//! Multi-family SQL-like database CLI and model-family drivers for
+//! `DESCRIBE SCHEMA`, `EXPLAIN ANALYZE`, and Dual-Engine transactional DML
+//! (`#3451`).
 //!
-//! Kept under `crates/tooling/` so production serving (`astronomicald`,
-//! `astronomical-inference-worker`, and `qwen35`'s hot Metal decode loop)
-//! incurs zero compilation or runtime overhead.
+//! Pure-Rust contracts (`schema`, `explain`, `patch`, `dml`, `backend`) live
+//! in `crates/contracts/model-sql-contract` (Layer 0) and are re-exported here;
+//! this tooling crate holds only the backend registry, family drivers
+//! (`qwen4/`), and CLI frontend so production serving never compiles CLI code.
 
-pub mod backend;
-pub mod binary_units;
+pub mod backend_registry;
 pub mod cli;
-pub mod explain;
+pub mod cli_dml;
 pub mod qwen4;
-pub mod schema;
 
+#[cfg(test)]
+mod backend_registry_tests;
 #[cfg(test)]
 mod cli_tests;
 
-pub use backend::{ModelDatabaseBackend, ModelSqlError};
+pub use backend_registry::resolve_backend_for_model;
+pub use model_sql_contract::{
+    ModelDatabaseBackend, ModelSqlError, backend, binary_units, dml, error, explain, patch, schema,
+};
 pub use qwen4::Qwen4DatabaseBackend;

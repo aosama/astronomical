@@ -76,13 +76,18 @@ pub(crate) fn narrowed_alias_arguments(
     if requested_test_count > 0 && kept_test_count == 0 && !has_standalone_target {
         return None;
     }
+    let includes_mlx_metallib =
+        workspace_graph.any_package_requires(&kept_package_names, RUNTIME_INTEGRATION_PACKAGE);
     Some(with_archive_profile_for_selection(
         narrowed_arguments,
         &kept_package_names,
         super::REST_CONTRACTS_PACKAGE,
+        includes_mlx_metallib,
     ))
 }
 
+/// The crate whose build script materializes `debug/Resources/share/mlx/mlx.metallib`.
+const RUNTIME_INTEGRATION_PACKAGE: &str = "runtime-integration";
 /// The nextest profile the CI archives use. It packs the daemon's
 /// executables, which the REST and end-to-end journeys launch.
 const CI_ARCHIVE_PROFILE: &str = "ci";
@@ -90,24 +95,41 @@ const CI_ARCHIVE_PROFILE: &str = "ci";
 /// leaves the daemon out: the daemon is not built then, and no lane that
 /// runs from that archive launches it.
 const CI_ARCHIVE_PROFILE_WITHOUT_DAEMON_EXECUTABLES: &str = "ci-without-daemon-executables";
+/// The archive for narrowed selections that build neither the daemon nor any
+/// default-feature dependent of `runtime-integration`, so no `mlx.metallib`
+/// exists under `target/debug/Resources/`.
+const CI_ARCHIVE_PROFILE_WITHOUT_NATIVE_ARTIFACTS: &str = "ci-without-native-artifacts";
 
-/// Switches a `--profile ci` archive to the profile without the daemon's
-/// executables when the daemon package is not kept. Without this, the
-/// archive step demanded executables the narrowed build never made.
+/// Selects the tightest nextest archive profile matching what the narrowed
+/// build actually compiled: `ci` when the daemon is selected,
+/// `ci-without-daemon-executables` when the daemon is absent but
+/// `runtime-integration` is built, and `ci-without-native-artifacts` when
+/// neither is built.
 pub(crate) fn with_archive_profile_for_selection(
     mut narrowed_arguments: Vec<String>,
     kept_package_names: &BTreeSet<String>,
     daemon_package_name: &str,
+    includes_mlx_metallib: bool,
 ) -> Vec<String> {
-    if kept_package_names.contains(daemon_package_name) {
-        return narrowed_arguments;
-    }
+    let keeps_daemon = kept_package_names.contains(daemon_package_name);
     for argument_index in 1..narrowed_arguments.len() {
-        if narrowed_arguments[argument_index - 1] == "--profile"
-            && narrowed_arguments[argument_index] == CI_ARCHIVE_PROFILE
-        {
-            narrowed_arguments[argument_index] =
-                CI_ARCHIVE_PROFILE_WITHOUT_DAEMON_EXECUTABLES.to_owned();
+        if narrowed_arguments[argument_index - 1] != "--profile" {
+            continue;
+        }
+        let replacement = match narrowed_arguments[argument_index].as_str() {
+            CI_ARCHIVE_PROFILE if keeps_daemon => None,
+            CI_ARCHIVE_PROFILE if includes_mlx_metallib => {
+                Some(CI_ARCHIVE_PROFILE_WITHOUT_DAEMON_EXECUTABLES)
+            }
+            CI_ARCHIVE_PROFILE | CI_ARCHIVE_PROFILE_WITHOUT_DAEMON_EXECUTABLES
+                if !includes_mlx_metallib =>
+            {
+                Some(CI_ARCHIVE_PROFILE_WITHOUT_NATIVE_ARTIFACTS)
+            }
+            _ => None,
+        };
+        if let Some(profile_name) = replacement {
+            narrowed_arguments[argument_index] = profile_name.to_owned();
         }
     }
     narrowed_arguments

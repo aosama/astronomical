@@ -39,3 +39,14 @@ fn should_handle_empty_subcommand_arguments_without_panicking() {
     assert!(command.contains(&"--release".to_owned()));
     assert!(!command.contains(&"direct-mlx".to_owned()));
 }
+
+#[test]
+fn should_enable_direct_mlx_for_gpu_dml_verbs_and_keep_patch_list_pure_rust() {
+    for verb in ["insert", "update", "delete", "select"] {
+        let command = cargo_run_arguments(Path::new("/workspace"), &[verb.to_owned()], false);
+        assert!(command.contains(&"direct-mlx".to_owned()), "verb={verb}");
+    }
+    let patch_list =
+        cargo_run_arguments(Path::new("/workspace"), &["patch-list".to_owned()], false);
+    assert!(!patch_list.contains(&"direct-mlx".to_owned()));
+}

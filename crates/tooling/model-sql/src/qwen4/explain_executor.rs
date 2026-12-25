@@ -10,15 +10,11 @@ use std::time::Instant;
 use mlx_bridge::MlxArray;
 use qwen35::qwen3_5_core::configuration::Qwen4ExpArchitecture;
 use qwen35::qwen3_5_text::Qwen3_5TextModel;
-use qwen35::qwen4_exp::Qwen4ExpModelBaseExt;
-use qwen35::{
-    Qwen3_5ArtifactValidator, Qwen3_5Tokenizer, TextModelChunkingConfiguration,
-    request_decoder_state_from_qwen3_5_config,
-};
+use qwen35::{Qwen3_5ArtifactValidator, Qwen3_5Tokenizer, TextModelChunkingConfiguration};
 use runtime_integration::{MlxMemoryLimits, MlxRuntime};
 
-use crate::backend::ModelSqlError;
 use crate::binary_units::{BYTES_PER_BINARY_GB, effective_bandwidth_binary_gb_per_second};
+use crate::error::ModelSqlError;
 use crate::explain::{
     ExplainAnalyzeOptions, ExplainAnalyzeReport, LogitLensLayerSnapshot, OperatorKind,
     PredictedTokenCandidate, QueryPlanNode,
@@ -28,10 +24,10 @@ use super::explain_layer_steps::execute_instrumented_layer;
 use super::explain_metrics::{
     decode_single_token, extract_top_k_predictions, map_execution_error, sum_array_bytes,
 };
+use super::forward_helpers::{FULL_ATTENTION_KV_GROWTH_TOKENS, prepare_decoder_state_and_lanes};
 use super::schema_inspector::architecture_family_label;
 
 const EXPLAIN_MAX_OUTPUT_TOKENS: u32 = 4_096;
-const FULL_ATTENTION_KV_GROWTH_TOKENS: u32 = 256;
 const PREFILL_GRAPH_SUBMISSION_LAYER_INTERVAL: u32 = 0;
 const SSD_PAGING_GENERATION_LAYER_INTERVAL: u32 = 3;
 const LOGIT_LENS_TOP_K: usize = 3;
@@ -85,17 +81,8 @@ fn run_minimal_warmup_pass(
     architecture: Qwen4ExpArchitecture,
     warmup_token_id: u32,
 ) -> Result<(), ModelSqlError> {
-    let warmup_tokens = vec![warmup_token_id];
-    let mut warmup_state = request_decoder_state_from_qwen3_5_config(
-        &model.config,
-        FULL_ATTENTION_KV_GROWTH_TOKENS as i32,
-    )
-    .map_err(map_execution_error)?;
-    model
-        .flash_next()
-        .record_qwen4_exp_forward_tokens(&mut warmup_state, warmup_tokens.clone())
-        .map_err(map_execution_error)?;
-    let (mut lanes, _embed_node) = execute_pk_lookup(model, &warmup_tokens)?;
+    let (mut warmup_state, mut lanes, _token_count) =
+        prepare_decoder_state_and_lanes(model, &[warmup_token_id])?;
     let mut discarded_nodes = Vec::new();
     for layer_index in 0..model.weights.decoder_layer_weights.len() {
         lanes = execute_instrumented_layer(
@@ -119,7 +106,7 @@ fn run_minimal_warmup_pass(
     Ok(())
 }
 
-fn load_qwen4_for_explain(
+pub(super) fn load_qwen4_for_explain(
     model_directory: &Path,
     memory_limit_binary_gb: u64,
 ) -> Result<
@@ -182,19 +169,10 @@ fn run_instrumented_forward(
     prompt_token_ids: Vec<u32>,
     prompt_token_texts: Vec<String>,
 ) -> Result<ExplainAnalyzeReport, ModelSqlError> {
-    let token_count = i32::try_from(prompt_token_ids.len()).map_err(map_execution_error)?;
-    let mut request_decoder_state = request_decoder_state_from_qwen3_5_config(
-        &model.config,
-        FULL_ATTENTION_KV_GROWTH_TOKENS as i32,
-    )
-    .map_err(map_execution_error)?;
-    model
-        .flash_next()
-        .record_qwen4_exp_forward_tokens(&mut request_decoder_state, prompt_token_ids.clone())
-        .map_err(map_execution_error)?;
     let mut plan_nodes = Vec::new();
     let mut logit_lens = Vec::new();
-    let (mut lanes, embed_node) = execute_pk_lookup(model, &prompt_token_ids)?;
+    let (mut request_decoder_state, mut lanes, token_count, embed_node) =
+        execute_pk_lookup(model, &prompt_token_ids)?;
     plan_nodes.push(embed_node);
     let layer_count = model.weights.decoder_layer_weights.len();
     for layer_index in 0..layer_count {
@@ -251,18 +229,18 @@ fn run_instrumented_forward(
 fn execute_pk_lookup(
     model: &Qwen3_5TextModel,
     prompt_token_ids: &[u32],
-) -> Result<(MlxArray, QueryPlanNode), ModelSqlError> {
+) -> Result<
+    (
+        qwen35::RequestDecoderStateStack,
+        MlxArray,
+        i32,
+        QueryPlanNode,
+    ),
+    ModelSqlError,
+> {
     let started_at = Instant::now();
-    let token_indices = model
-        .token_indices_without_validation(prompt_token_ids)
-        .map_err(map_execution_error)?;
-    let embeddings = model
-        .context_free_token_meanings(&token_indices)
-        .map_err(map_execution_error)?;
-    let lanes = model
-        .flash_next()
-        .decoder_layer_input(embeddings)
-        .map_err(map_execution_error)?;
+    let (decoder_state, lanes, token_count) =
+        prepare_decoder_state_and_lanes(model, prompt_token_ids)?;
     model
         .runtime
         .evaluate_arrays(&[&lanes])
@@ -280,7 +258,7 @@ fn execute_pk_lookup(
             prompt_token_ids.len()
         ),
     );
-    Ok((lanes, node))
+    Ok((decoder_state, lanes, token_count, node))
 }
 
 fn execute_final_catalog_rank(

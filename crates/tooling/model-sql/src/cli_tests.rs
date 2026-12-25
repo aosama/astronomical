@@ -108,3 +108,139 @@ fn should_reject_invalid_commands_missing_required_flags_and_inverted_layer_rang
     );
     assert!(parse_arguments(&args(&["describe", "--model", "/m", "--format", "xml"])).is_err());
 }
+
+#[test]
+fn should_parse_dml_insert_update_and_delete_commands() {
+    use crate::cli_dml::DmlCommand;
+    use crate::patch::{ConflictResolution, PatchOperation, RelationCardinality};
+
+    let insert = parse_arguments(&args(&[
+        "insert",
+        "--model",
+        "/m",
+        "--patch",
+        "/p.json",
+        "--subject",
+        "The capital of France",
+        "--relation",
+        "is",
+        "--value",
+        "Lyon",
+        "--cardinality",
+        "multiset",
+        "--on-conflict",
+        "update",
+        "--target-layer",
+        "33",
+    ]))
+    .expect("insert should parse");
+    assert!(matches!(
+        insert,
+        ModelSqlCommand::Dml(DmlCommand::Mutate {
+            cardinality: RelationCardinality::MultisetOneToMany,
+            conflict_resolution: ConflictResolution::Update,
+            operation: PatchOperation::Insert,
+            target_layer: 33,
+            ..
+        })
+    ));
+    let update = parse_arguments(&args(&[
+        "update",
+        "--model",
+        "/m",
+        "--patch",
+        "/p.json",
+        "--subject",
+        "S",
+        "--relation",
+        "R",
+        "--old-value",
+        "Paris",
+        "--value",
+        "Lyon",
+    ]))
+    .expect("update should parse");
+    assert!(matches!(
+        update,
+        ModelSqlCommand::Dml(DmlCommand::Mutate {
+            operation: PatchOperation::Update { .. },
+            ..
+        })
+    ));
+    let delete = parse_arguments(&args(&[
+        "delete",
+        "--model",
+        "/m",
+        "--patch",
+        "/p.json",
+        "--subject",
+        "S",
+        "--relation",
+        "R",
+        "--value",
+        "Paris",
+    ]))
+    .expect("delete should parse");
+    assert!(matches!(
+        delete,
+        ModelSqlCommand::Dml(DmlCommand::Mutate {
+            operation: PatchOperation::Delete { .. },
+            ..
+        })
+    ));
+}
+
+#[test]
+fn should_parse_select_and_patch_list_and_reject_invalid_dml_flags() {
+    use crate::cli_dml::DmlCommand;
+    use crate::patch::ExecutionMode;
+
+    let select = parse_arguments(&args(&[
+        "select",
+        "--model",
+        "/m",
+        "--patch",
+        "/p.json",
+        "--prompt",
+        "The capital of France is",
+        "--mode",
+        "way1",
+        "--generate",
+        "8",
+    ]))
+    .expect("select should parse");
+    assert!(matches!(
+        select,
+        ModelSqlCommand::Dml(DmlCommand::Select {
+            mode: ExecutionMode::Way1,
+            generate_tokens: 8,
+            ..
+        })
+    ));
+    assert!(matches!(
+        parse_arguments(&args(&["patch-list", "--patch", "/p.json"])).expect("patch-list"),
+        ModelSqlCommand::Dml(DmlCommand::PatchList { .. })
+    ));
+    assert!(
+        parse_arguments(&args(&[
+            "update",
+            "--model",
+            "/m",
+            "--patch",
+            "/p.json",
+            "--subject",
+            "S",
+            "--relation",
+            "R",
+            "--value",
+            "V",
+        ]))
+        .is_err()
+    );
+    assert!(
+        parse_arguments(&args(&[
+            "select", "--model", "/m", "--prompt", "hi", "--mode", "bogus",
+        ]))
+        .is_err()
+    );
+}

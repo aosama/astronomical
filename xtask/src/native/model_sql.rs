@@ -18,9 +18,12 @@ pub(crate) fn cargo_run_arguments(
     subcommand_arguments: &[String],
     should_use_release_profile: bool,
 ) -> Vec<String> {
-    let needs_direct_mlx = subcommand_arguments
-        .first()
-        .is_some_and(|subcommand| subcommand == "explain");
+    let needs_direct_mlx = subcommand_arguments.first().is_some_and(|subcommand| {
+        matches!(
+            subcommand.as_str(),
+            "explain" | "insert" | "update" | "delete" | "select"
+        )
+    });
     let manifest_path = repository_root.join("Cargo.toml");
     let mut cargo_arguments = vec![
         "run".to_owned(),

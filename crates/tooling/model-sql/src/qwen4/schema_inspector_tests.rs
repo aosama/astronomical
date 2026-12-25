@@ -2,7 +2,7 @@ use std::path::Path;
 
 use qwen35::qwen3_5_core::quantizations::mlx_quantization::ModuleQuantizationProfile;
 
-use crate::backend::ModelSqlError;
+use crate::error::ModelSqlError;
 
 use super::schema_inspector::{describe_qwen4_schema, format_quantization_profile};
 
