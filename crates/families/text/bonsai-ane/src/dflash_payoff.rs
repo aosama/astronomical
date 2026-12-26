@@ -1,19 +1,26 @@
 //! Adaptive wall-clock payoff guard for pure-ANE DFlash2 speculative decoding.
 //!
-//! Compares rolling tokens-kept-per-round against the measured break-even ratio
-//! (`round_ms / plain_token_ms`), entering exponential-backoff plain-decode
-//! cooldown (`24 -> 48 -> 96 -> 128` tokens) on high-entropy prose where drafting
-//! does not beat plain `reply_1`, and skipping tap copies until the final
-//! warmup tail before re-probing.
+//! Compares 16-round decision windows against the measured break-even ratio
+//! (`round_ms / plain_token_ms`, defaulting to `1.45` kept tokens/round when no
+//! plain token has been timed yet), requiring two consecutive below-break-even
+//! windows before entering exponential-backoff plain-decode cooldown
+//! (`32 -> 64 -> 128` tokens, aligned with `DraftRoundPayoff` in `qwen35`).
+//! Because `COOLDOWN_TAP_WARMUP_TOKENS` matches `INITIAL_COOLDOWN_TOKENS` (`32`),
+//! an initial cooldown captures every plain token's taps with zero position gap
+//! so re-probing never resets `DFlashDrafterRunner`'s conversation KV state
+//! (issue #3551).
 
-use std::collections::VecDeque;
-
-const PAYOFF_WINDOW_ROUNDS: usize = 4;
-const ZERO_ACCEPT_STREAK_LIMIT: usize = 4;
-const INITIAL_COOLDOWN_TOKENS: usize = 24;
+const DECISION_WINDOW_ROUNDS: usize = 16;
+const SHORT_WINDOWS_BEFORE_COOLDOWN: usize = 2;
+const ZERO_ACCEPT_STREAK_LIMIT: usize = 6;
+const INITIAL_COOLDOWN_TOKENS: usize = 32;
 const MAX_COOLDOWN_TOKENS: usize = 128;
-const COOLDOWN_TAP_WARMUP_TOKENS: usize = 8;
-const DEFAULT_BREAK_EVEN_KEPT: f64 = 1.75;
+/// Matches `INITIAL_COOLDOWN_TOKENS` so the first short cooldown preserves
+/// unbroken tap continuity and never triggers `DFlashDrafterRunner::reset`.
+const COOLDOWN_TAP_WARMUP_TOKENS: usize = 32;
+/// Real ANE `round_ms / plain_token_ms` sits around `1.46` on 9B (`114 ms / 78 ms`)
+/// and `~1.55` on 2B/4B; `1.45` avoids false cooldowns before a plain token is timed.
+const DEFAULT_BREAK_EVEN_KEPT: f64 = 1.45;
 const MIN_BREAK_EVEN_KEPT: f64 = 1.25;
 const MAX_BREAK_EVEN_KEPT: f64 = 3.50;
 const TIMING_EWMA_ALPHA: f64 = 0.25;
@@ -23,7 +30,10 @@ const BREAK_EVEN_HYSTERESIS: f64 = 0.05;
 /// Per-request adaptive payoff controller for pure-ANE DFlash2 speculation.
 #[derive(Clone, Debug)]
 pub(crate) struct AneSpeculationPayoff {
-    recent_kept_counts: VecDeque<usize>,
+    window_rounds: usize,
+    window_kept_tokens: usize,
+    short_windows_in_a_row: usize,
+    consecutive_cooldown_count: usize,
     consecutive_zero_accept_rounds: usize,
     cooldown_remaining: usize,
     next_cooldown_tokens: usize,
@@ -35,7 +45,10 @@ impl AneSpeculationPayoff {
     #[must_use]
     pub(crate) fn new() -> Self {
         Self {
-            recent_kept_counts: VecDeque::with_capacity(PAYOFF_WINDOW_ROUNDS),
+            window_rounds: 0,
+            window_kept_tokens: 0,
+            short_windows_in_a_row: 0,
+            consecutive_cooldown_count: 0,
             consecutive_zero_accept_rounds: 0,
             cooldown_remaining: 0,
             next_cooldown_tokens: INITIAL_COOLDOWN_TOKENS,
@@ -49,8 +62,9 @@ impl AneSpeculationPayoff {
         self.cooldown_remaining > 0
     }
 
-    /// Captures plain-step taps only during the final warmup window before
-    /// re-probing so long cooldowns run at full native `reply_1` speed.
+    /// Captures plain-step taps throughout an initial 32-token cooldown (and
+    /// during the trailing 32-token warmup tail of backed-off 64/128-token
+    /// cooldowns) so re-probing resumes with contiguous context.
     #[must_use]
     pub(crate) fn should_record_plain_step_taps(&self) -> bool {
         self.cooldown_remaining <= COOLDOWN_TAP_WARMUP_TOKENS
@@ -67,8 +81,8 @@ impl AneSpeculationPayoff {
     }
 
     /// Records one completed speculative round (`accepted_draft_count` in
-    /// `0..block_size`, elapsed milliseconds) and enters cooldown if rolling
-    /// payoff falls below break-even.
+    /// `0..block_size`, elapsed milliseconds) and enters cooldown only after
+    /// sustained below-break-even payoff or a prolonged zero-accept streak.
     pub(crate) fn record_speculative_round(
         &mut self,
         accepted_draft_count: usize,
@@ -76,10 +90,8 @@ impl AneSpeculationPayoff {
     ) {
         update_ewma(&mut self.round_ms_ewma, round_elapsed_ms);
         let kept_tokens = accepted_draft_count + 1;
-        if self.recent_kept_counts.len() == PAYOFF_WINDOW_ROUNDS {
-            self.recent_kept_counts.pop_front();
-        }
-        self.recent_kept_counts.push_back(kept_tokens);
+        self.window_rounds += 1;
+        self.window_kept_tokens += kept_tokens;
 
         if accepted_draft_count == 0 {
             self.consecutive_zero_accept_rounds += 1;
@@ -90,8 +102,12 @@ impl AneSpeculationPayoff {
             self.next_cooldown_tokens = INITIAL_COOLDOWN_TOKENS;
         }
 
-        if self.should_enter_cooldown() {
+        if self.consecutive_zero_accept_rounds >= ZERO_ACCEPT_STREAK_LIMIT {
             self.enter_cooldown();
+            return;
+        }
+        if self.window_rounds >= DECISION_WINDOW_ROUNDS {
+            self.evaluate_completed_window();
         }
     }
 
@@ -101,22 +117,36 @@ impl AneSpeculationPayoff {
         self.cooldown_remaining = self.cooldown_remaining.saturating_sub(1);
     }
 
-    fn should_enter_cooldown(&self) -> bool {
-        if self.consecutive_zero_accept_rounds >= ZERO_ACCEPT_STREAK_LIMIT {
-            return true;
+    fn evaluate_completed_window(&mut self) {
+        let average_kept = self.window_kept_tokens as f64 / self.window_rounds as f64;
+        self.window_rounds = 0;
+        self.window_kept_tokens = 0;
+
+        if average_kept + BREAK_EVEN_HYSTERESIS >= self.break_even_kept_per_round() {
+            self.short_windows_in_a_row = 0;
+            self.consecutive_cooldown_count = 0;
+            self.next_cooldown_tokens = INITIAL_COOLDOWN_TOKENS;
+            return;
         }
-        if self.recent_kept_counts.len() < PAYOFF_WINDOW_ROUNDS {
-            return false;
+
+        self.short_windows_in_a_row += 1;
+        let required_short_windows = if self.consecutive_cooldown_count > 0 {
+            1
+        } else {
+            SHORT_WINDOWS_BEFORE_COOLDOWN
+        };
+        if self.short_windows_in_a_row >= required_short_windows {
+            self.enter_cooldown();
         }
-        let sum: usize = self.recent_kept_counts.iter().sum();
-        let avg_kept = sum as f64 / self.recent_kept_counts.len() as f64;
-        avg_kept + BREAK_EVEN_HYSTERESIS < self.break_even_kept_per_round()
     }
 
     fn enter_cooldown(&mut self) {
         self.cooldown_remaining = self.next_cooldown_tokens;
         self.next_cooldown_tokens = (self.next_cooldown_tokens * 2).min(MAX_COOLDOWN_TOKENS);
-        self.recent_kept_counts.clear();
+        self.consecutive_cooldown_count = self.consecutive_cooldown_count.saturating_add(1);
+        self.window_rounds = 0;
+        self.window_kept_tokens = 0;
+        self.short_windows_in_a_row = 0;
         self.consecutive_zero_accept_rounds = 0;
     }
 }

@@ -16,15 +16,15 @@ pub const BONSAI_ANE_MANIFEST_FILE_NAME: &str = "astronomical-ane-model.json";
 pub const BONSAI_ANE_FORMAT_VERSION: u32 = 1;
 pub const BONSAI_ANE_ARCHITECTURE: &str = "bonsai_ane";
 /// Default context tier pre-specialized at startup and in background prewarm
-/// (`16,384` slots, issues #3515, #3538).
+/// (`8,192` slots, issues #3515, #3551).
 ///
-/// Starting multi-tier bundles at `16,384` slots (`1` frozen `8,192`-slot
-/// archive bank + `1` active `8,192`-slot bank, with unpopulated archive banks
-/// masked out at `-10,000` in fp16) serves every conversation from `1` to
-/// `16,384` tokens with a single compiled program set—eliminating the `8K -> 16K`
-/// mid-conversation recompilation stall while keeping 2B bundles (`3.17 GB`)
-/// inside macOS `aned`'s `~3.5–4.0 GB` per-application `.hwx` cache ceiling.
-pub const BONSAI_ANE_DEFAULT_PREWARM_MAX_CONTEXT_TIER: usize = 16_384;
+/// Starting `8,192`-bank multi-tier bundles on their base `8,192`-slot tier
+/// (`0` archive banks) executes `< 8,192`-token `reply_1` and `verify_<W>`
+/// steps 15–25% faster than `16,384` (`0` masked archive-bank attention scans)
+/// and halves initial `MLState` RAM across co-resident parked bundles, while
+/// `BackgroundSpeculativeWarmup` proactively prepares the next context tier in
+/// the background once a conversation approaches the bank boundary.
+pub const BONSAI_ANE_DEFAULT_PREWARM_MAX_CONTEXT_TIER: usize = 8_192;
 
 /// Canonical MIL function name for a chunk's base-tier token width.
 #[must_use]
@@ -292,19 +292,13 @@ impl BonsaiAneManifest {
         }
     }
 
-    /// Default startup and pre-specialization context tier for this bundle
-    /// (`16,384` slots when declared on `8,192`-bank bundles, falling back to
-    /// `effective_bank_slots()` on single-tier bundles, issue #3538).
+    /// Default startup and pre-specialization context tier for this bundle:
+    /// starts on the fast base bank tier (`effective_bank_slots()`, `0` archive
+    /// banks, issue #3551) so sub-`8,192`-token conversations avoid scanning
+    /// empty archive banks on every decode and speculative verify step.
     #[must_use]
     pub fn default_startup_tier_slots(&self) -> usize {
-        let target_ceiling = self
-            .effective_bank_slots()
-            .saturating_mul(2)
-            .min(BONSAI_ANE_DEFAULT_PREWARM_MAX_CONTEXT_TIER);
-        self.effective_context_tiers()
-            .into_iter()
-            .rfind(|&tier_slots| tier_slots <= target_ceiling)
-            .unwrap_or_else(|| self.effective_bank_slots())
+        self.effective_bank_slots()
     }
 
     /// Number of frozen archive KV banks read by `tier_slots`.

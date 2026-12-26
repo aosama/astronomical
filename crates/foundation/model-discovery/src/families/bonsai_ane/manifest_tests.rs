@@ -250,7 +250,7 @@ fn should_validate_optional_dflash_drafter_manifest_and_compute_chunk_tap_masks(
 }
 
 #[test]
-fn should_select_16k_default_startup_tier_when_declared_and_fallback_to_bank_slots() {
+fn should_select_base_bank_slots_as_default_startup_tier() {
     let single_8k = sample_manifest();
     assert_eq!(single_8k.default_startup_tier_slots(), 8_192);
 
@@ -258,11 +258,11 @@ fn should_select_16k_default_startup_tier_when_declared_and_fallback_to_bank_slo
     tiered_128k.context_slots = 131_072;
     tiered_128k.bank_slots = Some(8_192);
     tiered_128k.context_tiers = vec![8_192, 16_384, 32_768, 65_536, 131_072];
-    assert_eq!(tiered_128k.default_startup_tier_slots(), 16_384);
+    assert_eq!(tiered_128k.default_startup_tier_slots(), 8_192);
 
     let mut tiny_tiered = sample_manifest();
     tiny_tiered.context_slots = 64;
     tiny_tiered.bank_slots = Some(16);
     tiny_tiered.context_tiers = vec![16, 32, 64];
-    assert_eq!(tiny_tiered.default_startup_tier_slots(), 32);
+    assert_eq!(tiny_tiered.default_startup_tier_slots(), 16);
 }

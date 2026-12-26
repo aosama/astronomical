@@ -28,3 +28,5 @@ pub use drafter_weights::{
 #[cfg(test)]
 #[path = "drafter_tests.rs"]
 mod tests;
+#[cfg(test)]
+mod drafter_rewind_tests;

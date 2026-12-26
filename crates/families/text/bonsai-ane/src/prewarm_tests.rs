@@ -36,7 +36,7 @@ pub(crate) fn sample_manifest(with_vision: bool) -> BonsaiAneManifest {
 }
 
 #[test]
-fn should_plan_default_16k_startup_tier_when_declared_and_base_tier_otherwise() {
+fn should_plan_default_base_startup_tier_for_multi_tier_and_single_tier_bundles() {
     let mut manifest = sample_manifest(true);
     manifest.context_slots = 131_072;
     manifest.bank_slots = Some(8_192);
@@ -45,7 +45,7 @@ fn should_plan_default_16k_startup_tier_when_declared_and_base_tier_otherwise() 
 
     let startup_tasks = collect_startup_prewarm_tasks(Path::new("/bundle"), &manifest)
         .expect("startup prewarm tasks");
-    // 1 output_head + 2 chunks × (`reply_1_ctx16384`, `prompt_32_ctx16384`) = 5 tasks (no `prompt_128`, vision, or 32K+).
+    // 1 output_head + 2 chunks × (`reply_1`, `prompt_32`) on base 8K tier = 5 tasks (no `prompt_128`, vision, or 16K+).
     assert_eq!(startup_tasks.len(), 5);
     assert!(matches!(
         startup_tasks[0],
@@ -61,12 +61,7 @@ fn should_plan_default_16k_startup_tier_when_declared_and_base_tier_otherwise() 
         .collect();
     assert_eq!(
         decoder_names,
-        vec![
-            "reply_1_ctx16384",
-            "reply_1_ctx16384",
-            "prompt_32_ctx16384",
-            "prompt_32_ctx16384"
-        ]
+        vec!["reply_1", "reply_1", "prompt_32", "prompt_32"]
     );
 
     let single_tier = sample_manifest(false);
@@ -153,7 +148,7 @@ fn should_greedily_include_dflash2_in_prewarm_plan_only_when_combined_bytes_fit_
     let full_plan = collect_budgeted_prewarm_plan(dir.path(), &manifest, 4_000_000_000)
         .expect("full plan fits 4B budget");
     assert!(!full_plan.skipped_over_budget);
-    // 5 startup + (1 drafter + 2 speculative heads + 2 chunk verify_8_ctx16384) = 10 tasks.
+    // 5 startup + (1 drafter + 2 speculative heads + 2 chunk verify_8) = 10 tasks.
     assert_eq!(full_plan.tasks.len(), 10);
     assert_eq!(full_plan.estimated_cached_bytes, 3_900_000_000);
 

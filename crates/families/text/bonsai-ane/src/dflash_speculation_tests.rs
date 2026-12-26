@@ -1,5 +1,6 @@
 //! Unit tests for pure-ANE DFlash2 speculative decoding orchestration,
-//! lossless `keyed_sample` verification, tap buffering, and payoff guard.
+//! lossless `keyed_sample` verification, queued-token discard tap alignment,
+//! and payoff guard integration (issues #3506, #3551).
 
 use super::*;
 use model_discovery::families::bonsai_ane::BonsaiAneDrafterAttentionKind;
@@ -117,43 +118,40 @@ fn should_verify_linear_chain_losslessly_for_greedy_and_keyed_sampling() {
 }
 
 #[test]
-fn should_buffer_and_trim_prompt_taps_and_trigger_payoff_cooldown_only_on_zero_streak() {
+fn should_trim_unemitted_taps_on_queue_discard_and_keep_initial_cooldown_taps_contiguous() {
     let manifest = sample_drafter_manifest();
-    let mut session = AneSpeculationSession::new(7, &manifest);
+    let mut session = AneSpeculationSession::new_with_alignment(7, &manifest, true);
+    assert!(session.drafter_initialized);
 
-    // Append 4 tokens then 5 tokens into sliding_window=6 -> trims oldest 3 tokens.
-    let chunk_a = vec![vec![1_u16; 4 * 4], vec![2_u16; 4 * 4]];
-    let chunk_b = vec![vec![3_u16; 4 * 5], vec![4_u16; 4 * 5]];
-    session.append_channel_major_taps(&chunk_a, 10, 4);
-    assert_eq!(session.pending_token_count, 4);
-    assert_eq!(session.first_pending_position, 10);
-
-    session.append_channel_major_taps(&chunk_b, 14, 5);
-    assert_eq!(session.pending_token_count, 6);
-    assert_eq!(session.first_pending_position, 13);
-    // First column of each channel in tap 0 is 1 (from chunk_a tail), remaining 5 are 3 (from chunk_b).
-    assert_eq!(&session.pending_taps[0][0..6], &[1, 3, 3, 3, 3, 3]);
-
-    // Payoff guard stays off while 4-round average beats break-even (1.75 kept/round):
-    // [1, 1, 4, 2] -> avg 2.00 stays active, then 4 consecutive 0-accept rounds cool down.
-    session.record_round_stats(7, 0, 36.0);
-    session.record_round_stats(7, 0, 36.0);
+    // Simulate a round committing 4 tokens [r_0, d_1, d_2, d_3] while emitting d_1 (EOS)
+    // and leaving [d_2, d_3, bonus_4] (3 tokens) in `queued_tokens`.
+    session.tap_buffer.replace_with_verified_prefix(
+        vec![
+            [11_u16, 12, 13, 14].repeat(4),
+            [21_u16, 22, 23, 24].repeat(4),
+        ],
+        &[500, 501, 502, 503],
+        10,
+    );
     session.record_round_stats(7, 3, 36.0);
-    session.record_round_stats(7, 1, 36.0);
-    assert!(!session.payoff.is_cooling_down());
-    for _ in 0..4 {
+    session.queued_tokens.extend([502, 503, 504]);
+    let accepted_before = session.statistics().accepted_token_count;
+
+    // Discarding 3 queued tokens trims `3 - 1 = 2` committed tap columns ([502, 503]),
+    // leaving exact emitted prefix [500, 501] in `tap_buffer` and withdrawing 3 accepted stats.
+    session.discard_queued_tokens();
+    assert!(session.queued_tokens.is_empty());
+    assert_eq!(session.tap_buffer.pending_token_ids(), &[500, 501]);
+    assert_eq!(
+        session.statistics().accepted_token_count,
+        accepted_before.saturating_sub(3)
+    );
+
+    // 6 consecutive zero-accept rounds enter the initial 32-token cooldown, during
+    // which `note_fallback_token` MUST return `true` so tap continuity is unbroken.
+    for _ in 0..6 {
         session.record_round_stats(7, 0, 36.0);
     }
     assert!(session.payoff.is_cooling_down());
-    assert!(!session.note_fallback_token(22.0));
-
-    // Discarding queued tokens withdraws unsent accepted count cleanly.
-    session.queued_tokens.extend([101, 102]);
-    let before = session.statistics().accepted_token_count;
-    session.discard_queued_tokens();
-    assert!(session.queued_tokens.is_empty());
-    assert_eq!(
-        session.statistics().accepted_token_count,
-        before.saturating_sub(2)
-    );
+    assert!(session.note_fallback_token(22.0));
 }

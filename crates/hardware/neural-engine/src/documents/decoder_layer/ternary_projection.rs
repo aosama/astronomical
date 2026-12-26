@@ -72,6 +72,14 @@ pub fn amplified_lookup_table_projection(
 /// (`[outputs, inputs, 1, 1]`) because CoreML8 keeps sub-byte `uint2`/`uint3`
 /// `constexpr_lut_to_dense` 100% on the Apple Neural Engine (`off_ane = 0`) on
 /// 4D convolution kernels without needing input/output reshape pairs (#3480, #3543).
+///
+/// Hardware performance note (Apple M5 Pro ANE, 67.1M-weight DRAM-streaming probe):
+/// `zin_ane_compiler` expands `constexpr_lut_to_dense` (`Bits8`, `Bits4`, `Bits3`,
+/// `Bits2`, whether lowered via `matmul` or `1x1` convolution) to dense FP16 `.hwx`
+/// banks streaming at ~`211 GB/s` (`0.585–0.618 ms` at `W = 1` and `0.586–0.594 ms`
+/// at `W = 8`). Consequently, lossless `Bits8` maximizes DFlash2 draft acceptance
+/// at zero runtime DRAM-bandwidth penalty, and `W = 8` speculative verification
+/// executes in virtually identical wall-clock time to `W = 1` single-token decode.
 fn part_projection(
     graph: &mut MilGraph,
     x: &GraphValue,

@@ -1,10 +1,12 @@
-//! Pure-ANE DFlash2 speculative decoding runtime for `bonsai-ane` (issue #3506).
+//! Pure-ANE DFlash2 speculative decoding runtime for `bonsai-ane` (issues #3506, #3551).
 //!
 //! Coordinates lazy loading of `drafter.mlmodelc` + host Q8 `selector_codebooks.bin`,
-//! prompt-tail tap buffering, linear-chain candidate selection via `engine-core`,
-//! `verify_<W>` execution on `StatefulDecoderStack`, lossless `keyed_sample`
-//! verification, parallel NEON DeltaNet state commit, and Observatory drafting
-//! telemetry — all with `0.0 GB` GPU memory.
+//! sliding-window prompt-tail tap buffering, zero-cost in-memory drafter KV
+//! prefix rewind across multi-turn chats and `astro_ssd_prompt_cache` restores,
+//! linear-chain candidate selection via `engine-core`, `verify_<W>` execution on
+//! `StatefulDecoderStack`, lossless `keyed_sample` verification, parallel NEON
+//! DeltaNet state commit, and Observatory drafting telemetry — all with `0.0 GB`
+//! GPU memory.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -34,6 +36,8 @@ use neural_engine::documents::dflash_drafter::{DFlashDrafterShape, DrafterLayerA
 use thiserror::Error;
 
 use crate::dflash_payoff::AneSpeculationPayoff;
+use crate::dflash_tap_buffer::PendingTapBuffer;
+use crate::loader::LoadedBonsaiAneModel;
 
 #[derive(Debug, Error)]
 pub enum AneSpeculationError {
@@ -87,8 +91,8 @@ struct HostSelectorCodebooks {
 
 /// Model-scoped DFlash2 drafter handle held by `LoadedBonsaiAneModel`.
 ///
-/// Defers loading `drafter.mlmodelc` and `selector_codebooks.bin` until the
-/// first speculative decode round so initial model startup stays fast.
+/// Defers loading `drafter.mlmodelc` and `selector_codebooks.bin` until
+/// background warmup finishes or the first speculative decode round runs.
 pub struct BonsaiAneDrafterState {
     bundle_directory: PathBuf,
     manifest: BonsaiAneDrafterManifest,
@@ -126,6 +130,18 @@ impl BonsaiAneDrafterState {
             self.bundle_directory.join(&self.manifest.drafter_file),
             drafter_shape_from_manifest(&self.manifest),
         )
+    }
+
+    /// Rewinds the resident drafter KV buffer to `restored_prefix_tokens` when
+    /// it already holds a valid window covering `[0 .. restored_prefix_tokens.len())`.
+    #[must_use]
+    pub(crate) fn rewind_to_restored_prefix(&mut self, restored_prefix_tokens: &[u32]) -> bool {
+        if restored_prefix_tokens.is_empty() {
+            return false;
+        }
+        self.runner
+            .as_mut()
+            .is_some_and(|runner| runner.rewind_to_matching_prefix(restored_prefix_tokens))
     }
 
     /// Installs a pre-loaded [`DFlashDrafterRunner`] and ensures host Q8
@@ -183,18 +199,46 @@ impl BonsaiAneDrafterState {
     }
 }
 
+/// Opens a request's DFlash2 speculation session, rewinding resident drafter KV
+/// when `astro_ssd_prompt_cache` restored a shared conversation prefix.
+#[must_use]
+pub(crate) fn open_request_speculation_session(
+    loaded: &mut LoadedBonsaiAneModel,
+    keyed_seed: u64,
+    restored_prefix_tokens: &[u32],
+) -> Option<AneSpeculationSession> {
+    let drafter_manifest = loaded.manifest.drafter.as_ref()?;
+    let drafter_already_aligned = loaded
+        .drafter
+        .as_mut()
+        .is_some_and(|drafter| drafter.rewind_to_restored_prefix(restored_prefix_tokens));
+    Some(AneSpeculationSession::new_with_alignment(
+        keyed_seed,
+        drafter_manifest,
+        drafter_already_aligned,
+    ))
+}
+
+/// Withdraws unemitted queued tokens, flushes emitted trailing taps into
+/// `loaded.drafter`, and returns the request's drafting statistics.
+pub(crate) fn finalize_request_speculation(
+    speculation: &mut Option<AneSpeculationSession>,
+    loaded: Option<&mut LoadedBonsaiAneModel>,
+) -> Option<RequestDraftingStatistics> {
+    let session = speculation.as_mut()?;
+    session.discard_queued_tokens();
+    if let Some(drafter) = loaded.and_then(|model| model.drafter.as_mut()) {
+        session.flush_emitted_taps_into_drafter(drafter);
+    }
+    Some(session.statistics())
+}
+
 /// Per-request speculative decoding state: buffered prompt/round taps, queued
 /// verified tokens waiting for per-tick emission, payoff guard, and telemetry.
 pub(crate) struct AneSpeculationSession {
     keyed_seed: u64,
-    hidden_channels: usize,
     sliding_window: usize,
-    tap_count: usize,
-    /// Buffered channel-major taps `[tap][H * pending_token_count]` waiting to
-    /// be ingested via `ingest_context_64` or passed into `draft_round_<W>`.
-    pending_taps: Vec<Vec<u16>>,
-    pending_token_count: usize,
-    first_pending_position: usize,
+    tap_buffer: PendingTapBuffer,
     drafter_initialized: bool,
     queued_tokens: VecDeque<u32>,
     payoff: AneSpeculationPayoff,
@@ -203,17 +247,21 @@ pub(crate) struct AneSpeculationSession {
 
 impl AneSpeculationSession {
     #[must_use]
-    pub(crate) fn new(keyed_seed: u64, manifest: &BonsaiAneDrafterManifest) -> Self {
+    pub(crate) fn new_with_alignment(
+        keyed_seed: u64,
+        manifest: &BonsaiAneDrafterManifest,
+        drafter_already_aligned: bool,
+    ) -> Self {
         let tap_count = manifest.target_layer_ids.len();
         Self {
             keyed_seed,
-            hidden_channels: manifest.hidden_channels,
             sliding_window: manifest.sliding_window,
-            tap_count,
-            pending_taps: vec![Vec::new(); tap_count],
-            pending_token_count: 0,
-            first_pending_position: 0,
-            drafter_initialized: false,
+            tap_buffer: PendingTapBuffer::new(
+                manifest.hidden_channels,
+                manifest.sliding_window,
+                tap_count,
+            ),
+            drafter_initialized: drafter_already_aligned,
             queued_tokens: VecDeque::new(),
             payoff: AneSpeculationPayoff::new(),
             statistics: RequestDraftingStatistics::NONE,
@@ -225,13 +273,25 @@ impl AneSpeculationSession {
         self.statistics
     }
 
-    /// Withdraws queued speculative tokens that will not be emitted because the
-    /// reply ended on EOS or `max_output_tokens`.
+    /// Withdraws unemitted queued speculative tokens and trims trailing tap columns.
     pub(crate) fn discard_queued_tokens(&mut self) {
-        let unused = u32::try_from(self.queued_tokens.len()).unwrap_or(u32::MAX);
+        let unused_queued = self.queued_tokens.len();
         self.queued_tokens.clear();
-        if unused > 0 {
-            self.statistics.withdraw_unsent_accepted_tokens(unused);
+        if unused_queued > 0 {
+            self.tap_buffer
+                .discard_trailing_tokens(unused_queued.saturating_sub(1));
+            let unused_u32 = u32::try_from(unused_queued).unwrap_or(u32::MAX);
+            self.statistics.withdraw_unsent_accepted_tokens(unused_u32);
+        }
+    }
+
+    /// Flushes remaining emitted taps into `drafter` when its runner is resident.
+    pub(crate) fn flush_emitted_taps_into_drafter(&mut self, drafter: &mut BonsaiAneDrafterState) {
+        if !drafter.is_runner_loaded() || self.tap_buffer.pending_token_count() == 0 {
+            return;
+        }
+        if let Err(flush_error) = self.ingest_all_pending_taps(drafter) {
+            tracing::debug!(%flush_error, "skipping end-of-turn DFlash2 tap flush");
         }
     }
 
@@ -240,29 +300,32 @@ impl AneSpeculationSession {
         self.queued_tokens.pop_front()
     }
 
-    /// Records target taps for `[step_first_position .. step_first_position + step_width)`
+    /// Records target taps for `[step_first_position .. step_first_position + step_tokens.len())`
     /// produced by a prompt prefill or fallback `reply_1` step.
     pub(crate) fn record_step_taps(
         &mut self,
         stack: &StatefulDecoderStack,
         step_first_position: usize,
-        step_width: usize,
-        total_prompt_len: usize,
+        step_tokens: &[u32],
+        full_prompt_tokens: Option<&[u32]>,
     ) -> Result<(), DecoderRunError> {
-        if self.tap_count == 0 || step_width == 0 {
+        let step_width = step_tokens.len();
+        if self.tap_buffer.tap_count() == 0 || step_width == 0 {
             return Ok(());
         }
-        // Skip early prompt chunks that fall entirely before the drafter's sliding window.
+        let total_prompt_len = full_prompt_tokens.map_or(0, <[u32]>::len);
         let prompt_tail_start = total_prompt_len.saturating_sub(self.sliding_window);
         if total_prompt_len > 0 && step_first_position + step_width <= prompt_tail_start {
             return Ok(());
         }
         let mut step_taps = Vec::new();
         stack.read_last_step_draft_taps(step_width, &mut step_taps)?;
-        if step_taps.len() != self.tap_count {
-            return Ok(());
-        }
-        self.append_channel_major_taps(&step_taps, step_first_position, step_width);
+        self.tap_buffer.append_channel_major_taps(
+            &step_taps,
+            step_tokens,
+            step_first_position,
+            full_prompt_tokens,
+        );
         Ok(())
     }
 
@@ -277,15 +340,14 @@ impl AneSpeculationSession {
         if self.payoff.is_cooling_down() || remaining_token_budget < 2 {
             return false;
         }
-        if !self.drafter_initialized && self.pending_token_count == 0 {
+        if !self.drafter_initialized && self.tap_buffer.pending_token_count() == 0 {
             return false;
         }
         stack.can_verify_block(block_size)
     }
 
     /// Notes one plain `reply_1` fallback token and its wall-clock latency,
-    /// returning `true` when tap capture is needed to warm up the upcoming
-    /// re-probe round.
+    /// returning `true` when tap capture is needed to keep drafter context contiguous.
     pub(crate) fn note_fallback_token(&mut self, plain_elapsed_ms: f64) -> bool {
         self.payoff.record_plain_token(plain_elapsed_ms);
         self.payoff.should_record_plain_step_taps()
@@ -311,7 +373,7 @@ impl AneSpeculationSession {
         let mask_token_id = drafter.manifest.mask_token_id;
         let anchor_position = stack.position() as u64;
 
-        let (round_taps_len, round_taps_storage) = self.sync_pending_taps_into_drafter(drafter)?;
+        let (round_taps_storage, round_token_ids) = self.sync_pending_taps_into_drafter(drafter)?;
         let mut block_tokens = vec![mask_token_id; block_size];
         block_tokens[0] = anchor_token_id;
         lexicon
@@ -320,9 +382,9 @@ impl AneSpeculationSession {
 
         let round_tap_refs: Vec<&[u16]> = round_taps_storage.iter().map(Vec::as_slice).collect();
         let runner = drafter.runner.as_mut().expect("drafter runner loaded");
-        runner.draft_round_zero_copy(
+        runner.draft_round_zero_copy_with_tokens(
             &round_tap_refs,
-            round_taps_len,
+            &round_token_ids,
             &drafter.block_embeddings_scratch,
         )?;
         self.drafter_initialized = true;
@@ -360,11 +422,11 @@ impl AneSpeculationSession {
             self.keyed_seed,
         );
         let committed_count = accepted_draft_count + 1;
-        stack.commit_verified_prefix_and_read_taps(committed_count, &mut self.pending_taps)?;
-        self.first_pending_position = anchor_position as usize;
-        self.pending_token_count = committed_count;
-        // Exclude one-time lazy Core ML specialization latency on the very first
-        // round of a freshly loaded model from the steady-state EWMA.
+        let taps_out = self.tap_buffer.reset_for_verified_taps_write(
+            &verify_tokens[..committed_count],
+            anchor_position as usize,
+        );
+        stack.commit_verified_prefix_and_read_taps(committed_count, taps_out)?;
         let round_elapsed_ms = if was_cold {
             0.0
         } else {
@@ -372,98 +434,61 @@ impl AneSpeculationSession {
         };
         self.record_round_stats(proposal_slots, accepted_draft_count, round_elapsed_ms);
 
-        let mut iter = emitted_chain.into_iter();
-        let first_emitted = iter.next().expect("verify always produces >= 1 token");
-        self.queued_tokens.extend(iter);
+        let mut emitted_iter = emitted_chain.into_iter();
+        let first_emitted = emitted_iter
+            .next()
+            .expect("verify always produces >= 1 token");
+        self.queued_tokens.extend(emitted_iter);
         Ok(first_emitted)
     }
 
-    /// Synchronizes any buffered pending taps into `drafter`:
-    /// - If `pending_token_count <= block_size` and positions are already aligned
-    ///   with `drafter.next_context_position()`, passes them straight into
-    ///   `draft_round_<W>` (zero extra `ingest_context_64` dispatch!).
-    /// - Otherwise ingests them via `ingest_context_64` and passes `0` new rows
-    ///   to `draft_round_<W>`.
     fn sync_pending_taps_into_drafter(
         &mut self,
         drafter: &mut BonsaiAneDrafterState,
-    ) -> Result<(usize, Vec<Vec<u16>>), AneSpeculationError> {
+    ) -> Result<(Vec<Vec<u16>>, Vec<u32>), AneSpeculationError> {
         let block_size = drafter.manifest.block_size;
-        let runner = drafter.runner.as_mut().expect("drafter runner loaded");
-        if self.pending_token_count == 0 {
-            return Ok((0, Vec::new()));
+        let pending_count = self.tap_buffer.pending_token_count();
+        if pending_count == 0 {
+            return Ok((Vec::new(), Vec::new()));
         }
-        let is_contiguous = self.drafter_initialized
-            && runner.next_context_position() == self.first_pending_position;
-        if is_contiguous && self.pending_token_count <= block_size {
-            let len = self.pending_token_count;
-            let taps = std::mem::replace(&mut self.pending_taps, vec![Vec::new(); self.tap_count]);
-            self.pending_token_count = 0;
-            self.first_pending_position += len;
-            return Ok((len, taps));
+        let next_drafter_pos = drafter
+            .runner
+            .as_ref()
+            .expect("drafter runner loaded")
+            .next_context_position();
+        let is_contiguous =
+            self.drafter_initialized && next_drafter_pos == self.tap_buffer.first_pending_position();
+        if is_contiguous && pending_count <= block_size {
+            return Ok(self.tap_buffer.take_for_direct_round());
         }
-        if !is_contiguous {
-            runner.reset(self.first_pending_position)?;
-        }
-        let tap_refs: Vec<&[u16]> = self.pending_taps.iter().map(Vec::as_slice).collect();
-        runner.ingest_context_taps(&tap_refs, self.pending_token_count)?;
-        self.drafter_initialized = true;
-        self.first_pending_position += self.pending_token_count;
-        self.pending_token_count = 0;
-        for buf in &mut self.pending_taps {
-            buf.clear();
-        }
-        Ok((0, Vec::new()))
+        self.ingest_all_pending_taps(drafter)?;
+        Ok((Vec::new(), Vec::new()))
     }
 
-    fn append_channel_major_taps(
+    fn ingest_all_pending_taps(
         &mut self,
-        incoming: &[Vec<u16>],
-        incoming_first_pos: usize,
-        incoming_width: usize,
-    ) {
-        let is_contiguous = self.pending_token_count > 0
-            && self.first_pending_position + self.pending_token_count == incoming_first_pos;
+        drafter: &mut BonsaiAneDrafterState,
+    ) -> Result<(), AneSpeculationError> {
+        let runner = drafter.runner.as_mut().expect("drafter runner loaded");
+        let first_pos = self.tap_buffer.first_pending_position();
+        let is_contiguous = self.drafter_initialized && runner.next_context_position() == first_pos;
         if !is_contiguous {
-            self.first_pending_position = incoming_first_pos;
-            self.pending_token_count = 0;
-            for buf in &mut self.pending_taps {
-                buf.clear();
+            if let Some(prefix_before) = self.tap_buffer.prefix_before_first_position() {
+                runner.reset_with_prefix(prefix_before)?;
+            } else {
+                runner.reset(first_pos)?;
             }
         }
-        let old_w = self.pending_token_count;
-        let new_w = old_w + incoming_width;
-        let keep_w = new_w.min(self.sliding_window);
-        let drop_w = new_w - keep_w;
-        if old_w == 0 && drop_w == 0 {
-            for (tap_idx, dst) in self.pending_taps.iter_mut().enumerate() {
-                dst.clear();
-                dst.extend_from_slice(&incoming[tap_idx]);
-            }
-            self.pending_token_count = keep_w;
-            return;
-        }
-        for (tap_idx, dst) in self.pending_taps.iter_mut().enumerate() {
-            let src = &incoming[tap_idx];
-            let mut merged = Vec::with_capacity(self.hidden_channels * keep_w);
-            for ch in 0..self.hidden_channels {
-                let old_row = if old_w > 0 {
-                    &dst[ch * old_w..(ch + 1) * old_w]
-                } else {
-                    &[]
-                };
-                let src_row = &src[ch * incoming_width..(ch + 1) * incoming_width];
-                if drop_w < old_w {
-                    merged.extend_from_slice(&old_row[drop_w..]);
-                    merged.extend_from_slice(src_row);
-                } else {
-                    merged.extend_from_slice(&src_row[drop_w - old_w..]);
-                }
-            }
-            *dst = merged;
-        }
-        self.first_pending_position += drop_w;
-        self.pending_token_count = keep_w;
+        let tap_refs: Vec<&[u16]> = self
+            .tap_buffer
+            .pending_taps()
+            .iter()
+            .map(Vec::as_slice)
+            .collect();
+        runner.ingest_context_taps_with_tokens(&tap_refs, self.tap_buffer.pending_token_ids())?;
+        self.drafter_initialized = true;
+        self.tap_buffer.clear_after_bulk_ingest();
+        Ok(())
     }
 
     fn record_round_stats(
