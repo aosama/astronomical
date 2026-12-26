@@ -9,14 +9,12 @@ use axum::{
     Json,
     body::to_bytes,
     extract::State,
-    http::{HeaderMap, StatusCode},
+    http::StatusCode,
     response::{IntoResponse, Response},
 };
 use serde::{Deserialize, Serialize};
 
-use crate::application::ApplicationState;
-use crate::config::config_reload::ResolvedRuntimeConfigResolver;
-use crate::rest::loopback_browser_guard::refusal_for_foreign_request;
+use crate::{application::ApplicationState, config::config_reload::ResolvedRuntimeConfigResolver};
 
 // A reload response is a small status document; this only bounds a surprise.
 const MAXIMUM_RELOAD_RESPONSE_BYTES: usize = 1024 * 1024;
@@ -125,11 +123,7 @@ pub(super) fn write_error_response(
 /// `GET /v1/config`: the document, its digest, and the schema that describes it.
 pub(crate) async fn read_config_document(
     State(application_state): State<ApplicationState>,
-    headers: HeaderMap,
 ) -> Response {
-    if let Some(refusal_response) = refusal_for_foreign_request(&headers) {
-        return refusal_response;
-    }
     let Some(runtime_config_resolver) = application_state.runtime_config_resolver.as_ref() else {
         return unavailable_response();
     };
@@ -213,19 +207,25 @@ pub(super) async fn reload_after_write(
     .into_response()
 }
 
+async fn reload_or_write_error(
+    application_state: ApplicationState,
+    write_outcome: Result<String, config::AstronomicalConfigError>,
+) -> Response {
+    match write_outcome {
+        Ok(document_digest) => reload_after_write(application_state, document_digest).await,
+        Err(configuration_error) => write_error_response(configuration_error),
+    }
+}
+
 /// `PUT /v1/config`: validates, atomically replaces the document, then reloads.
 pub(crate) async fn save_config_document(
     State(application_state): State<ApplicationState>,
-    headers: HeaderMap,
     Json(save_request): Json<SaveConfigDocumentRequest>,
 ) -> Response {
-    if let Some(refusal_response) = refusal_for_foreign_request(&headers) {
-        return refusal_response;
-    }
     let Some(runtime_config_resolver) = application_state.runtime_config_resolver.clone() else {
         return unavailable_response();
     };
-    let document_digest = {
+    let write_outcome = {
         let _configuration_transition_guard =
             application_state.configuration_transition_lock.lock().await;
         if let Err(refusal_response) =
@@ -233,42 +233,32 @@ pub(crate) async fn save_config_document(
         {
             return *refusal_response;
         }
-        match config::save_config_document(
+        config::save_config_document(
             runtime_config_resolver.state_directory(),
             save_request.expected_document_digest.as_deref(),
             &save_request.document,
-        ) {
-            Ok(document_digest) => document_digest,
-            Err(configuration_error) => return write_error_response(configuration_error),
-        }
+        )
     };
-    reload_after_write(application_state, document_digest).await
+    reload_or_write_error(application_state, write_outcome).await
 }
 
 /// `POST /v1/config/reset`: first-run defaults, keeping the old file beside them.
 pub(crate) async fn reset_config_document(
     State(application_state): State<ApplicationState>,
-    headers: HeaderMap,
     Json(reset_request): Json<ResetConfigDocumentRequest>,
 ) -> Response {
-    if let Some(refusal_response) = refusal_for_foreign_request(&headers) {
-        return refusal_response;
-    }
     let Some(runtime_config_resolver) = application_state.runtime_config_resolver.clone() else {
         return unavailable_response();
     };
-    let document_digest = {
+    let write_outcome = {
         let _configuration_transition_guard =
             application_state.configuration_transition_lock.lock().await;
-        match config::reset_config_document(
+        config::reset_config_document(
             runtime_config_resolver.state_directory(),
             reset_request.expected_document_digest.as_deref(),
-        ) {
-            Ok(document_digest) => document_digest,
-            Err(configuration_error) => return write_error_response(configuration_error),
-        }
+        )
     };
-    reload_after_write(application_state, document_digest).await
+    reload_or_write_error(application_state, write_outcome).await
 }
 
 #[cfg(test)]

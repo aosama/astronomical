@@ -365,6 +365,11 @@ pub(crate) fn application_router(application_state: ApplicationState) -> Router 
     let router = crate::problem_report_routes::problem_report_routes(router);
     router
         .layer(canvas_cors_layer())
+        // Outermost so DNS-rebound or malformed Host headers are refused
+        // before CORS preflight handling or routing runs.
+        .layer(axum::middleware::from_fn(
+            crate::rest::loopback_browser_guard::refuse_non_loopback_host,
+        ))
         .with_state(application_state)
 }
 
@@ -459,10 +464,8 @@ fn openai_generation_routes(router: Router<ApplicationState>) -> Router<Applicat
 }
 
 /// Adds each control-plane route only when the daemon was built with the
-/// capability it exercises: config reload needs the reloadable config and
-/// resolver, an astro SSD prompt cache clear and a model unload need a worker, the live MLX memory ceiling needs
-/// both reload and worker control, and shutdown needs the shutdown
-/// controller.
+/// capability it exercises, mounted on a dedicated sub-router so every
+/// handler sits behind the same-instance loopback guard structurally.
 fn capability_conditional_routes(
     router: Router<ApplicationState>,
     supports_config_reload: bool,
@@ -470,31 +473,58 @@ fn capability_conditional_routes(
     supports_live_mlx_memory_control: bool,
     supports_shutdown: bool,
 ) -> Router<ApplicationState> {
-    let router = if supports_config_reload {
-        router
-            .route(
-                "/v1/config/reload",
-                post(crate::rest::config_reload::reload_config),
-            )
-            .route(
-                "/v1/config",
-                get(crate::rest::config_document::read_config_document)
-                    .put(crate::rest::config_document::save_config_document)
-                    .layer(DefaultBodyLimit::max(MAXIMUM_CONFIG_DOCUMENT_REQUEST_BYTES)),
-            )
-            .route(
-                "/v1/config/reset",
-                post(crate::rest::config_document::reset_config_document)
-                    .layer(DefaultBodyLimit::max(4 * 1024)),
-            )
-            .route(
-                "/v1/config/menu-bar",
-                put(crate::rest::menu_bar_setting::update_menu_bar_setting)
-                    .layer(DefaultBodyLimit::max(4 * 1024)),
-            )
-    } else {
-        router
-    };
+    if !supports_config_reload
+        && !supports_astro_ssd_prompt_cache_clear
+        && !supports_live_mlx_memory_control
+        && !supports_shutdown
+    {
+        return router;
+    }
+    let control_plane_router = crate::rest::loopback_browser_guard::guard_local_control_router(
+        Router::new()
+            .merge(config_control_routes(supports_config_reload))
+            .merge(worker_control_routes(
+                supports_astro_ssd_prompt_cache_clear,
+                supports_live_mlx_memory_control,
+                supports_shutdown,
+            )),
+    );
+    router.merge(control_plane_router)
+}
+
+fn config_control_routes(supports_config_reload: bool) -> Router<ApplicationState> {
+    if !supports_config_reload {
+        return Router::new();
+    }
+    Router::new()
+        .route(
+            "/v1/config/reload",
+            post(crate::rest::config_reload::reload_config),
+        )
+        .route(
+            "/v1/config",
+            get(crate::rest::config_document::read_config_document)
+                .put(crate::rest::config_document::save_config_document)
+                .layer(DefaultBodyLimit::max(MAXIMUM_CONFIG_DOCUMENT_REQUEST_BYTES)),
+        )
+        .route(
+            "/v1/config/reset",
+            post(crate::rest::config_document::reset_config_document)
+                .layer(DefaultBodyLimit::max(4 * 1024)),
+        )
+        .route(
+            "/v1/config/menu-bar",
+            put(crate::rest::menu_bar_setting::update_menu_bar_setting)
+                .layer(DefaultBodyLimit::max(4 * 1024)),
+        )
+}
+
+fn worker_control_routes(
+    supports_astro_ssd_prompt_cache_clear: bool,
+    supports_live_mlx_memory_control: bool,
+    supports_shutdown: bool,
+) -> Router<ApplicationState> {
+    let router = Router::new();
     // Both need a live worker to act on.
     let router = if supports_astro_ssd_prompt_cache_clear {
         router
@@ -530,38 +560,15 @@ fn capability_conditional_routes(
 
 /// The CORS policy for the Thin Talk canvas: it runs inside a WKWebView
 /// served from the thintalk-asset:// shell scheme and calls this REST API
-/// directly with fetch, so the browser enforces CORS against that exact
-/// origin. Only the shell origin, the loopback origins the page may also
-/// target, and the methods/headers the client uses are allowed.
+/// with GET/POST fetch requests. Only that shell origin and this instance's
+/// exact loopback origin (never arbitrary local ports or mutating PUT/DELETE)
+/// are admitted; Observatory is same-origin and does not need cross-origin CORS.
 fn canvas_cors_layer() -> CorsLayer {
-    let canvas_origins = [
-        crate::rest::loopback_browser_guard::THIN_TALK_CANVAS_ORIGIN.to_string(),
-        "http://127.0.0.1".to_string(),
-        "http://localhost".to_string(),
-    ];
     CorsLayer::new()
-        .allow_origin(AllowOrigin::predicate(move |origin, _| {
-            canvas_origins.iter().any(|allowed| {
-                origin
-                    .to_str()
-                    .map(|origin_value| {
-                        origin_value == allowed
-                            || (allowed.starts_with("http://")
-                                && origin_value.starts_with(&format!("{allowed}:")))
-                    })
-                    .unwrap_or(false)
-            })
-        }))
-        // PUT saves settings from the chat window and the console; those
-        // routes are guarded against other loopback pages by their own
-        // origin checks.
-        .allow_methods([
-            Method::GET,
-            Method::POST,
-            Method::PUT,
-            Method::DELETE,
-            Method::OPTIONS,
-        ])
+        .allow_origin(AllowOrigin::predicate(
+            crate::rest::loopback_browser_guard::is_allowed_canvas_cors_origin,
+        ))
+        .allow_methods([Method::GET, Method::POST, Method::OPTIONS])
         .allow_headers([header::CONTENT_TYPE])
         .max_age(Duration::from_secs(3600))
 }

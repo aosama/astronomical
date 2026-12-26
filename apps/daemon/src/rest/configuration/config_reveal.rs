@@ -6,7 +6,10 @@ use crate::application::ApplicationState;
 use crate::rest::finder_reveal::reveal_path_in_finder;
 
 pub(crate) fn config_reveal_routes() -> Router<ApplicationState> {
-    Router::new().route("/v1/config/reveal", post(reveal_config))
+    // Opening Finder on the configuration file answers only this instance's own page.
+    crate::rest::loopback_browser_guard::guard_local_control_router(
+        Router::new().route("/v1/config/reveal", post(reveal_config)),
+    )
 }
 
 async fn reveal_config(State(application_state): State<ApplicationState>) -> impl IntoResponse {

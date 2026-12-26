@@ -24,11 +24,10 @@ pub(crate) fn problem_report_routes(router: Router<ApplicationState>) -> Router<
             "/v1/problem-reports/{report_number}/dismiss",
             post(crate::rest::problem_reports::dismiss_problem_report),
         )
-        // Sending a report and changing what is shared answer only the chat
-        // window, this instance's Observatory page and tools that send no
-        // Origin. The chat window's CORS rule also admits any page served
-        // from a loopback port, which must not switch sharing on or send a
-        // waiting report.
+        // Sending a report and dismissing one answer only the chat window,
+        // this instance's Observatory page, and tools that send no Origin.
+        // The route layer enforces that boundary structurally, independently
+        // of the CORS policy.
         .route_layer(axum::middleware::from_fn(
             crate::rest::loopback_browser_guard::refuse_foreign_browser_requests_except_thin_talk,
         ));
