@@ -358,6 +358,20 @@ test("should_show_the_loaded_models_last_reply_kept_share_while_it_drafts", () =
     assert.deepEqual(textsOfClass(catalogContainer, "download-models-installed-source"), ["Drafting: the last reply kept 50% of the guessed words"]);
 });
 
+test("should_explain_why_the_loaded_models_last_reply_skipped_drafting", () => {
+    const catalogContainer = renderInstalledSection(
+        { state: "idle" },
+        [validCatalogEntry({ huggingface_id: "astronomical-test/Drafter", model_id: "Drafter", ready_on_this_mac: true, bundled_drafter: "dflash2" })],
+        `loadedModelId = "Drafter";
+         loadedDraftModel = { state: "drafting", generation: "dflash2", location: "bundled", tree_node_budget: 3 };
+         loadedReplyDrafting = { round_count: 0, drafted_token_count: 0, accepted_token_count: 0, skip_reason: "no_prompt_taps" };`
+    );
+
+    assert.deepEqual(textsOfClass(catalogContainer, "download-models-installed-source"), [
+        "Drafting: last reply did not draft — no prompt hidden states were available for the draft model"
+    ]);
+});
+
 test("should_give_the_reason_a_loaded_models_draft_model_is_not_in_use", () => {
     const catalogContainer = renderInstalledSection(
         { state: "idle" },

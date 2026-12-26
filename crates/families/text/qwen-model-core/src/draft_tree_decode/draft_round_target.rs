@@ -49,6 +49,20 @@ pub struct VerifiedRoundTree<Commit> {
     pub commit: Commit,
 }
 
+/// Outcome of asking a target model to make room for a loading drafter.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DrafterRoomDecision {
+    /// This target cannot evict reclaimable weights; caller checks free space.
+    Unsupported,
+    /// Reclaimable weights were adjusted and the drafter fits under the limit.
+    RoomSecured,
+    /// Even after evicting reclaimable weights, the limit leaves insufficient room.
+    InsufficientRoom {
+        free_bytes: u64,
+        required_bytes: u64,
+    },
+}
+
 /// A model a session can decode in drafted rounds: a draft tree's target,
 /// plus the steps the model does its own way.
 pub trait DraftRoundTarget: DraftTreeTarget + Sized {
@@ -99,11 +113,12 @@ pub trait DraftRoundTarget: DraftTreeTarget + Sized {
     ) -> Result<Option<usize>, TextExecutionError>;
 
     /// Frees `drafter_load_bytes` under the memory limit for a drafter
-    /// about to load, and says whether this model did. A model that holds
-    /// every weight cannot, and its drafter is refused when the room is not
-    /// already there; one that keeps streamed weights only while there is
-    /// room gives some of them back.
-    fn make_room_for_a_drafter(&mut self, _drafter_load_bytes: u64) -> bool {
-        false
+    /// about to load and reports whether room was secured. A model that holds
+    /// every weight returns `Unsupported`, and its drafter is refused when the
+    /// room is not already there; one that keeps streamed weights only while
+    /// there is room gives some of them back and reports `RoomSecured` or
+    /// `InsufficientRoom`.
+    fn make_room_for_a_drafter(&mut self, _drafter_load_bytes: u64) -> DrafterRoomDecision {
+        DrafterRoomDecision::Unsupported
     }
 }

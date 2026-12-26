@@ -106,6 +106,16 @@ fn visual_inputs_for_prompt<'request>(
     }))
 }
 
+fn clear_taps_on_err<T>(
+    model: &crate::qwen3_5_text::model::Qwen3_5Model,
+    attempt: Result<T, PromptPrefillChunkAttemptError>,
+) -> Result<T, PromptPrefillChunkAttemptError> {
+    if attempt.is_err() {
+        model.clear_draft_tap_capture();
+    }
+    attempt
+}
+
 /// What a finished prompt forward measured.
 pub(in crate::qwen3_5_text::inference_execution) struct PromptPrefillChunkOutcome {
     /// What MLX held when the forward began.
@@ -170,19 +180,26 @@ impl Qwen3_5EngineState {
                     block_token_count,
                 });
         let prompt_token_ids = &active_request.input_token_ids[prefill_start..prefill_end];
-        let visual_inputs = visual_inputs_for_prompt(active_request, prompt_token_ids)?;
-        let mut layer_major_prefill_run = model
-            .begin_layer_major_prefill(
-                prompt_token_ids,
-                active_request.next_position_tokens,
-                LayerMajorPrefillRequest {
-                    spans,
-                    checkpoint_contract,
-                    should_materialize_logits: prefill_end == active_request.input_token_ids.len(),
-                    visual_inputs,
-                },
-            )
-            .map_err(prompt_prefill_errors::prefill_execution_error)?;
+        let visual_inputs = clear_taps_on_err(
+            model,
+            visual_inputs_for_prompt(active_request, prompt_token_ids),
+        )?;
+        let mut layer_major_prefill_run = clear_taps_on_err(
+            model,
+            model
+                .begin_layer_major_prefill(
+                    prompt_token_ids,
+                    active_request.next_position_tokens,
+                    LayerMajorPrefillRequest {
+                        spans,
+                        checkpoint_contract,
+                        should_materialize_logits: prefill_end
+                            == active_request.input_token_ids.len(),
+                        visual_inputs,
+                    },
+                )
+                .map_err(prompt_prefill_errors::prefill_execution_error),
+        )?;
         if let Some((layer_index, span_index)) = span_to_fail_once {
             layer_major_prefill_run.fail_span_once_for_tests(layer_index, span_index);
         }

@@ -1,6 +1,6 @@
 use ipc_protocol::{
-    DraftModelGeneration, DraftModelLocation, DraftModelStatus, NeuralEnginePrefillStatus,
-    RequestDraftingStatistics,
+    DraftModelGeneration, DraftModelLocation, DraftModelStatus, DraftingSkipReason,
+    NeuralEnginePrefillStatus, RequestDraftingStatistics,
 };
 
 use super::{render_draft_model, render_neural_engine_prefill, render_reply_drafting};
@@ -173,10 +173,31 @@ fn should_describe_the_last_replys_kept_guesses_as_a_share() {
         round_count: 200,
         drafted_token_count: 600,
         accepted_token_count: 300,
+        skip_reason: None,
     };
     assert_eq!(
         render_reply_drafting(&reply_drafting),
         "last reply kept 300 of 600 guessed words (50%) over 200 steps"
+    );
+}
+
+#[test]
+fn should_describe_why_the_last_reply_skipped_or_paused_drafting() {
+    let skipped = RequestDraftingStatistics::skipped(DraftingSkipReason::NoPromptTaps);
+    assert_eq!(
+        render_reply_drafting(&skipped),
+        "last reply did not draft: no prompt hidden states were available for the draft model"
+    );
+
+    let paused = RequestDraftingStatistics {
+        round_count: 16,
+        drafted_token_count: 48,
+        accepted_token_count: 18,
+        skip_reason: Some(DraftingSkipReason::PayoffStop),
+    };
+    assert_eq!(
+        render_reply_drafting(&paused),
+        "last reply kept 18 of 48 guessed words (37%) over 16 steps (paused: draft rounds fell below break-even and switched to plain decoding)"
     );
 }
 
@@ -186,6 +207,7 @@ fn should_not_divide_by_zero_when_a_round_guessed_nothing() {
         round_count: 1,
         drafted_token_count: 0,
         accepted_token_count: 0,
+        skip_reason: None,
     };
     assert!(render_reply_drafting(&reply_drafting).contains("(0%)"));
 }

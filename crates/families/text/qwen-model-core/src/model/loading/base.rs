@@ -72,6 +72,10 @@ pub struct Qwen3_5OptionalAccelerators {
     /// drafting when `draft_runtime` holds one, otherwise why not. `None`
     /// until the engine has looked.
     pub draft_model_status: Option<ipc_protocol::DraftModelStatus>,
+    /// Per-reply skip reason corresponding to `draft_model_status` when a
+    /// paired drafter could not be used on this model (`KernelsUnavailable`
+    /// or `DrafterUnavailable`); `None` when a drafter loaded or none pairs.
+    pub draft_load_skip_reason: Option<ipc_protocol::DraftingSkipReason>,
     /// The register-ordered 4-bit matmul's kernels; set once
     /// `declare_register_ordered_kernels` has declared them for a drafter,
     /// and every dense projection converted since multiplies through them.

@@ -7,7 +7,7 @@
 //! a local path. Each starts at the cause, because every surface that shows
 //! one already says a drafter is installed and not in use.
 
-use ipc_protocol::{DraftModelGeneration, DraftModelStatus};
+use ipc_protocol::{DraftModelGeneration, DraftModelStatus, DraftingSkipReason};
 
 use engine_core::speculative_decoding::dflash_drafter::DrafterGeneration;
 
@@ -59,6 +59,22 @@ pub fn draft_runtime_and_status(
             );
             (None, failed_load_status(&draft_loading_error))
         }
+    }
+}
+
+/// Per-reply skip reason when a paired drafter could not be used; `None`
+/// when a drafter loaded or no drafter pairs with this model.
+#[must_use]
+pub fn draft_load_skip_reason(
+    load_result: &Result<Qwen3_5DraftRuntimeLoadOutcome, Qwen3_5SpeculativeDraftLoadingError>,
+) -> Option<DraftingSkipReason> {
+    match load_result {
+        Ok(Qwen3_5DraftRuntimeLoadOutcome::Loaded(_))
+        | Ok(Qwen3_5DraftRuntimeLoadOutcome::NoPairedDrafter) => None,
+        Ok(Qwen3_5DraftRuntimeLoadOutcome::KernelsUnavailable) => {
+            Some(DraftingSkipReason::KernelsUnavailable)
+        }
+        Err(_) => Some(DraftingSkipReason::DrafterUnavailable),
     }
 }
 

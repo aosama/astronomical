@@ -37,6 +37,8 @@ pub struct Qwen3_5RequestExtension {
     /// The rounds this reply drafted and the drafts it kept, whichever
     /// drafter proposed them; status and the reply's usage report it.
     pub(in crate::qwen3_5_text) drafting_statistics: ipc_protocol::RequestDraftingStatistics,
+    /// Why this reply skipped or paused drafting, when a drafter applied.
+    pub(in crate::qwen3_5_text) drafting_skip_reason: Option<ipc_protocol::DraftingSkipReason>,
 }
 
 impl Qwen3_5RequestExtension {
@@ -52,6 +54,7 @@ impl Qwen3_5RequestExtension {
             mtp_reply_drafting: None,
             draft_tree_drafting: None,
             drafting_statistics: ipc_protocol::RequestDraftingStatistics::NONE,
+            drafting_skip_reason: None,
         }
     }
 }

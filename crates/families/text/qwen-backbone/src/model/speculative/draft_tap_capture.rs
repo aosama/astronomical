@@ -158,6 +158,12 @@ impl DraftTapCapture {
         runtime.async_eval_arrays(&tap_arrays).is_ok()
     }
 
+    /// Disarms any active capture and drops all retained tap rows immediately
+    /// (used when a request is cancelled, aborted, or fails before `take`).
+    pub fn clear(&self) {
+        *self.requested.borrow_mut() = None;
+    }
+
     /// Ends the request and returns what was kept; `None` when no taps
     /// were asked for, a requested layer never ran, or the taps do not
     /// cover the same positions, in which case the caller has nothing it

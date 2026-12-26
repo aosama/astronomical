@@ -172,3 +172,34 @@ fn should_report_requested_capture_layers_only_while_capture_is_active() {
     assert!(!capture.wants_layer(0));
     assert!(!capture.wants_layer(40));
 }
+
+#[test]
+#[file_serial]
+fn should_disarm_and_drop_retained_rows_on_clear() {
+    let _runtime = test_runtime();
+    let capture = DraftTapCapture::default();
+    // Boundary: clearing an unarmed capture is a safe no-op.
+    capture.clear();
+    assert!(!capture.wants_layer(0));
+
+    capture.begin(&[1, 3], 1_000);
+    capture.keep_layer_rows(1, 0, &span_rows(1, 8));
+    capture.keep_layer_rows(3, 0, &span_rows(3, 8));
+    assert!(capture.wants_layer(1));
+
+    // Positive: clear drops held rows and disarms the capture.
+    capture.clear();
+    assert!(!capture.wants_layer(1));
+    assert!(!capture.wants_layer(3));
+    assert!(capture.take().is_none());
+
+    // Negative: later layers must not retain anything after clear.
+    capture.keep_layer_rows(1, 8, &span_rows(9, 8));
+    assert!(capture.take().is_none());
+
+    // Boundary: a fresh capture after clear works normally.
+    capture.begin(&[2], 1_000);
+    capture.keep_layer_rows(2, 0, &span_rows(2, 4));
+    let taps = capture.take().expect("fresh capture succeeds after clear");
+    assert_eq!(markers(&taps.span_rows_by_tap[0]), vec![2]);
+}

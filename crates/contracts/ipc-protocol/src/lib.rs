@@ -109,7 +109,7 @@ pub use protocol_message::{
 pub use protocol_reader::ProtocolReader;
 pub use protocol_writer::ProtocolWriter;
 pub use reply_memory_record::ReplyMemoryRecord;
-pub use request_drafting_statistics::RequestDraftingStatistics;
+pub use request_drafting_statistics::{DraftingSkipReason, RequestDraftingStatistics};
 pub use speech::{
     SpeechCommand, SpeechResultMetadata, SpokenAudioSegment, WorkerSpeechCapabilities,
 };

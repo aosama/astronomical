@@ -3,7 +3,7 @@
 
 use std::sync::{Arc, RwLock};
 
-use ipc_protocol::RequestDraftingStatistics;
+use ipc_protocol::{DraftingSkipReason, RequestDraftingStatistics};
 
 use super::{WorkerHealthSnapshot, WorkerHealthStatus, record_reply_drafting};
 
@@ -15,6 +15,7 @@ fn reply_drafting(
         round_count: 1,
         drafted_token_count,
         accepted_token_count,
+        skip_reason: None,
     }
 }
 
@@ -37,6 +38,19 @@ fn should_keep_the_last_reply_and_add_it_to_the_session() {
     assert_eq!(published_snapshot.session_drafting.drafted_token_count, 6);
     assert_eq!(published_snapshot.session_drafting.accepted_token_count, 3);
     assert_eq!(published_snapshot.session_drafting.round_count, 2);
+}
+
+#[test]
+fn should_keep_a_skipped_reply_reason_without_polluting_session_totals() {
+    let health_snapshot = health_snapshot();
+    record_reply_drafting(&health_snapshot, Some(reply_drafting(3, 2)));
+    let skipped = RequestDraftingStatistics::skipped(DraftingSkipReason::BreakEvenSkip);
+    record_reply_drafting(&health_snapshot, Some(skipped));
+    let published_snapshot = health_snapshot.read().expect("the snapshot is readable");
+    assert_eq!(published_snapshot.last_reply_drafting, Some(skipped));
+    assert_eq!(published_snapshot.session_drafting.round_count, 1);
+    assert_eq!(published_snapshot.session_drafting.accepted_token_count, 2);
+    assert_eq!(published_snapshot.session_drafting.skip_reason, None);
 }
 
 #[test]
