@@ -63,12 +63,20 @@ pub fn flux2_klein_phase_transient_reserve_bytes(
         Flux2KleinMemoryPhase::TextConditioning => geometry
             .largest_component_load_page_bytes
             .saturating_add(geometry.conditioning_bytes),
-        // The plan's denoising peak keeps one streaming load page beside the
-        // latent state and workspace, for blocks the ceiling did not retain.
-        Flux2KleinMemoryPhase::Denoising => geometry
-            .latent_state_bytes
-            .saturating_add(geometry.denoising_workspace_bytes)
-            .saturating_add(geometry.largest_component_load_page_bytes),
+        // The plan's denoising peak keeps one streamed transformer block page
+        // beside the latent state and workspace, matching the admission planner.
+        Flux2KleinMemoryPhase::Denoising => {
+            let largest_transformer_block_bytes = geometry
+                .transformer_block_payload_bytes
+                .iter()
+                .copied()
+                .max()
+                .unwrap_or(0);
+            geometry
+                .latent_state_bytes
+                .saturating_add(geometry.denoising_workspace_bytes)
+                .saturating_add(largest_transformer_block_bytes)
+        }
         // RGB is the handoff owner shared with encoding.
         Flux2KleinMemoryPhase::VaeDecoding => geometry
             .vae_workspace_bytes
@@ -153,9 +161,9 @@ mod tests {
             9_000_000_000 - active_memory_bytes
         );
         // The phase promise is latent state, denoising workspace, and one
-        // streaming load page; the 600 MB of already-occupied transients is
-        // charged against it.
-        let denoising_reserve_bytes = 50_000_000 + 700_000_000 + 300_000_000;
+        // streamed transformer block page (100 MB, not the 300 MB text page);
+        // the 600 MB of already-occupied transients is charged against it.
+        let denoising_reserve_bytes = 50_000_000 + 700_000_000 + 100_000_000;
         assert_eq!(
             utilization.reserved_activation_and_workspace_bytes,
             denoising_reserve_bytes - 600_000_000

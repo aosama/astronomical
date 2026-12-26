@@ -358,3 +358,9 @@ measurements:
     filter: "should_profile_qwen_image_21_stages_and_block_roofline"
     case_budget_seconds: 600
     builds_workspace_binaries: false
+  - name: flux2-klein-phase-memory
+    description: "FLUX.2 Klein per-phase MLX peak memory at 1024x1024 (text conditioning, 4-step denoising, complete VAE decode, and PNG encoding) beside the planner's predicted peaks (#1915). Needs --configuration."
+    test: "installed_model_contracts"
+    filter: "should_measure_flux2_klein_phase_memory_peaks_at_1024x1024"
+    case_budget_seconds: 600
+    builds_workspace_binaries: false

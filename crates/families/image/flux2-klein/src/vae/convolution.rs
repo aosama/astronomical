@@ -1,11 +1,11 @@
 //! Channel-last MLX convolution with one-time PyTorch weight-layout conversion,
 //! backed by `image_generation::mlx_vae_primitives`.
 
-use image_generation::mlx_vae_primitives::{ChannelLastConv2d, VaeEvaluationMode};
+use image_generation::impl_lazy_channel_last_conv_methods;
+use image_generation::mlx_vae_primitives::ChannelLastConv2d;
 pub(super) use image_generation::mlx_vae_primitives::{
     dimension_as_i32 as as_i32, validate_tensor_shape as validate_shape,
 };
-use mlx_bridge::MlxArray;
 use runtime_integration::MlxRuntime;
 
 use crate::tensor_store::Flux2KleinTensorStore;
@@ -55,18 +55,6 @@ impl Flux2KleinChannelLastConv2d {
             channels,
         )?))
     }
-
-    pub(super) fn into_inner(self) -> ChannelLastConv2d {
-        self.0
-    }
-
-    pub(super) fn forward(
-        &self,
-        runtime: &MlxRuntime,
-        channel_last_input: &MlxArray,
-    ) -> Result<MlxArray, Flux2KleinVaeError> {
-        Ok(self
-            .0
-            .forward(runtime, channel_last_input, VaeEvaluationMode::Lazy)?)
-    }
 }
+
+impl_lazy_channel_last_conv_methods!(Flux2KleinChannelLastConv2d, Flux2KleinVaeError);

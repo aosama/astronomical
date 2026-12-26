@@ -15,6 +15,8 @@ pub mod engine;
 pub mod image_encoding;
 pub mod inventory;
 pub mod memory_admission;
+#[cfg(feature = "direct-mlx")]
+mod metal_kernels;
 pub mod mlx_4bit_build;
 #[cfg(test)]
 mod performance_attribution_tests;
@@ -50,6 +52,11 @@ pub use dimensions::Flux2KleinImageDimensions;
 #[cfg(feature = "direct-mlx")]
 pub use engine::build_flux2_klein_image_engine;
 pub use engine::components::{Flux2KleinComponentLoad, Flux2KleinEngineComponents};
+#[cfg(feature = "direct-mlx")]
+pub use engine::flux2_klein_memory_geometry;
+#[cfg(feature = "direct-mlx")]
+#[doc(hidden)]
+pub use engine::flux2_klein_position_ids_for_tests;
 pub use engine::{Flux2KleinImageEngine, Flux2KleinImageFamily};
 #[cfg(feature = "direct-mlx")]
 #[doc(hidden)]

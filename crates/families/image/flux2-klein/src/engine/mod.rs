@@ -27,6 +27,8 @@ pub use mlx_components::{
     flux2_klein_euler_update_for_tests, flux2_klein_initial_latents_for_tests,
     flux2_klein_keyed_noise_and_euler_for_tests,
 };
+#[cfg(feature = "direct-mlx")]
+pub use request_geometry::{flux2_klein_memory_geometry, flux2_klein_position_ids_for_tests};
 
 #[cfg(test)]
 mod tests;

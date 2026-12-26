@@ -149,32 +149,8 @@ impl Flux2KleinMemoryAdmission {
             Flux2KleinResidencyMode::Streamed
         };
 
-        ensure_fits(
-            execution_peaks.transformer_fixed_execution_peak_bytes,
-            ceiling_bytes,
-        )?;
-        let retained_block_budget_bytes =
-            ceiling_bytes - execution_peaks.transformer_fixed_execution_peak_bytes;
-        let mut block_candidates = geometry
-            .transformer_block_payload_bytes
-            .iter()
-            .copied()
-            .enumerate()
-            .collect::<Vec<_>>();
-        block_candidates.sort_by_key(|(block_index, payload_bytes)| (*payload_bytes, *block_index));
-        let mut retained_transformer_block_indices = Vec::new();
-        let mut retained_block_bytes = 0_u64;
-        for (block_index, block_payload_bytes) in block_candidates {
-            let candidate_bytes = retained_block_bytes
-                .checked_add(block_payload_bytes)
-                .ok_or(Flux2KleinMemoryAdmissionError::GeometryOverflow)?;
-            if candidate_bytes > retained_block_budget_bytes {
-                break;
-            }
-            retained_block_bytes = candidate_bytes;
-            retained_transformer_block_indices.push(block_index);
-        }
-        retained_transformer_block_indices.sort_unstable();
+        let (retained_transformer_block_indices, selected_transformer_bytes) =
+            select_transformer_residency(ceiling_bytes, geometry, &execution_peaks)?;
 
         // VAE arrays are released before PNG/base64 encoding. RGB is the handoff
         // owner shared by both stages, so adding encoded bytes to VAE residency
@@ -193,10 +169,6 @@ impl Flux2KleinMemoryAdmission {
         } else {
             execution_peaks.streamed_text_peak_bytes
         };
-        let selected_transformer_bytes = execution_peaks
-            .transformer_fixed_execution_peak_bytes
-            .checked_add(retained_block_bytes)
-            .ok_or(Flux2KleinMemoryAdmissionError::GeometryOverflow)?;
         let selected_vae_bytes = execution_peaks
             .complete_vae_peak_bytes
             .max(execution_peaks.encoding_overlap_peak_bytes);
@@ -218,9 +190,55 @@ impl Flux2KleinMemoryAdmission {
 }
 
 #[cfg(feature = "direct-mlx")]
+fn select_transformer_residency(
+    ceiling_bytes: u64,
+    geometry: &Flux2KleinMemoryGeometry,
+    execution_peaks: &MinimumExecutionPeaks,
+) -> Result<(Vec<usize>, u64), Flux2KleinMemoryAdmissionError> {
+    if execution_peaks.transformer_complete_execution_peak_bytes <= ceiling_bytes {
+        return Ok((
+            (0..geometry.transformer_block_payload_bytes.len()).collect(),
+            execution_peaks.transformer_complete_execution_peak_bytes,
+        ));
+    }
+    ensure_fits(
+        execution_peaks.transformer_fixed_execution_peak_bytes,
+        ceiling_bytes,
+    )?;
+    let retained_block_budget_bytes =
+        ceiling_bytes - execution_peaks.transformer_fixed_execution_peak_bytes;
+    let mut block_candidates = geometry
+        .transformer_block_payload_bytes
+        .iter()
+        .copied()
+        .enumerate()
+        .collect::<Vec<_>>();
+    block_candidates.sort_by_key(|(block_index, payload_bytes)| (*payload_bytes, *block_index));
+    let mut retained_indices = Vec::new();
+    let mut retained_block_bytes = 0_u64;
+    for (block_index, block_payload_bytes) in block_candidates {
+        let candidate_bytes = retained_block_bytes
+            .checked_add(block_payload_bytes)
+            .ok_or(Flux2KleinMemoryAdmissionError::GeometryOverflow)?;
+        if candidate_bytes > retained_block_budget_bytes {
+            break;
+        }
+        retained_block_bytes = candidate_bytes;
+        retained_indices.push(block_index);
+    }
+    retained_indices.sort_unstable();
+    let streamed_transformer_bytes = execution_peaks
+        .transformer_fixed_execution_peak_bytes
+        .checked_add(retained_block_bytes)
+        .ok_or(Flux2KleinMemoryAdmissionError::GeometryOverflow)?;
+    Ok((retained_indices, streamed_transformer_bytes))
+}
+
+#[cfg(feature = "direct-mlx")]
 struct MinimumExecutionPeaks {
     streamed_text_peak_bytes: u64,
     transformer_fixed_execution_peak_bytes: u64,
+    transformer_complete_execution_peak_bytes: u64,
     complete_vae_peak_bytes: u64,
     encoding_overlap_peak_bytes: u64,
 }
@@ -233,6 +251,39 @@ impl MinimumExecutionPeaks {
             .max(self.complete_vae_peak_bytes)
             .max(self.encoding_overlap_peak_bytes)
     }
+}
+
+#[cfg(feature = "direct-mlx")]
+fn compute_denoising_peaks(
+    geometry: &Flux2KleinMemoryGeometry,
+) -> Result<(u64, u64), Flux2KleinMemoryAdmissionError> {
+    let transformer_block_total_bytes = checked_sum(&geometry.transformer_block_payload_bytes)?;
+    let transformer_fixed_payload_bytes = geometry
+        .transformer_payload_bytes
+        .checked_sub(transformer_block_total_bytes)
+        .ok_or(Flux2KleinMemoryAdmissionError::GeometryOverflow)?;
+    let largest_transformer_block_bytes = geometry
+        .transformer_block_payload_bytes
+        .iter()
+        .copied()
+        .max()
+        .unwrap_or(0);
+    let base_denoising_bytes = checked_sum(&[
+        geometry.conditioning_bytes,
+        geometry.latent_state_bytes,
+        geometry.denoising_workspace_bytes,
+    ])?;
+    // Streamed denoising holds one transformer block page (never the text
+    // encoder's embedding table), while complete residency holds all 25 blocks
+    // with no streaming page.
+    let fixed_execution_peak_bytes = checked_sum(&[
+        transformer_fixed_payload_bytes,
+        base_denoising_bytes,
+        largest_transformer_block_bytes,
+    ])?;
+    let complete_execution_peak_bytes =
+        checked_sum(&[geometry.transformer_payload_bytes, base_denoising_bytes])?;
+    Ok((fixed_execution_peak_bytes, complete_execution_peak_bytes))
 }
 
 #[cfg(feature = "direct-mlx")]
@@ -252,18 +303,8 @@ fn minimum_execution_peaks(
         geometry.largest_component_load_page_bytes,
         geometry.conditioning_bytes,
     ])?;
-    let transformer_block_total_bytes = checked_sum(&geometry.transformer_block_payload_bytes)?;
-    let transformer_fixed_payload_bytes = geometry
-        .transformer_payload_bytes
-        .checked_sub(transformer_block_total_bytes)
-        .ok_or(Flux2KleinMemoryAdmissionError::GeometryOverflow)?;
-    let transformer_fixed_execution_peak_bytes = checked_sum(&[
-        transformer_fixed_payload_bytes,
-        geometry.conditioning_bytes,
-        geometry.latent_state_bytes,
-        geometry.denoising_workspace_bytes,
-        geometry.largest_component_load_page_bytes,
-    ])?;
+    let (transformer_fixed_execution_peak_bytes, transformer_complete_execution_peak_bytes) =
+        compute_denoising_peaks(geometry)?;
     let complete_vae_peak_bytes = checked_sum(&[
         geometry.vae_payload_bytes,
         geometry.vae_workspace_bytes,
@@ -278,6 +319,7 @@ fn minimum_execution_peaks(
     Ok(MinimumExecutionPeaks {
         streamed_text_peak_bytes,
         transformer_fixed_execution_peak_bytes,
+        transformer_complete_execution_peak_bytes,
         complete_vae_peak_bytes,
         encoding_overlap_peak_bytes,
     })

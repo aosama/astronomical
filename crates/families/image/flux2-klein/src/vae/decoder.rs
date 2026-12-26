@@ -1,5 +1,7 @@
 //! Complete native MLX FLUX.2 Klein decoder.
 
+use std::rc::Rc;
+
 use runtime_integration::MlxRuntime;
 
 use crate::tensor_store::{Flux2KleinTensorStore, map_component_weight_files};
@@ -8,6 +10,7 @@ use crate::weight_layout::Flux2KleinComponentWeightFiles;
 use model_primitives::performance_attribution::{PerformanceAttribution, PerformanceOperation};
 
 use super::convolution;
+use super::fused_vae_kernels::Flux2KleinVaeKernels;
 use super::{
     FLUX2_KLEIN_PACKED_LATENT_CHANNEL_COUNT, FLUX2_KLEIN_VAE_LATENT_CHANNEL_COUNT,
     Flux2KleinChannelLastConv2d, Flux2KleinGroupNorm, Flux2KleinPackedLatentLayout,
@@ -39,6 +42,34 @@ pub struct Flux2KleinVaeDecoder {
     pub(super) up_blocks: [Flux2KleinVaeUpBlock; 4],
     pub(super) output_norm: Flux2KleinGroupNorm,
     pub(super) conv_out: Flux2KleinChannelLastConv2d,
+}
+
+fn load_up_blocks(
+    runtime: &MlxRuntime,
+    vae_store: &Flux2KleinTensorStore,
+    kernels: &Rc<Flux2KleinVaeKernels>,
+) -> Result<[Flux2KleinVaeUpBlock; 4], Flux2KleinVaeError> {
+    let specs = [
+        (0, 512, 512, true),
+        (1, 512, 512, true),
+        (2, 512, 256, true),
+        (3, 256, 128, false),
+    ];
+    let mut blocks = Vec::with_capacity(specs.len());
+    for (block_index, input_channels, output_channels, has_upsample) in specs {
+        blocks.push(Flux2KleinVaeUpBlock::load(
+            runtime,
+            vae_store,
+            Rc::clone(kernels),
+            block_index,
+            input_channels,
+            output_channels,
+            has_upsample,
+        )?);
+    }
+    blocks
+        .try_into()
+        .map_err(|_| Flux2KleinVaeError::latent_geometry("expected exactly 4 VAE up blocks"))
 }
 
 impl Flux2KleinVaeDecoder {
@@ -84,6 +115,7 @@ impl Flux2KleinVaeDecoder {
             &running_variance,
             &[FLUX2_KLEIN_PACKED_LATENT_CHANNEL_COUNT],
         )?;
+        let kernels = Rc::new(Flux2KleinVaeKernels::declare()?);
         let middle_prefix = "decoder.mid_block";
         Ok(Self {
             running_mean,
@@ -109,6 +141,7 @@ impl Flux2KleinVaeDecoder {
             middle_resnet_before_attention: Flux2KleinVaeResnetBlock::load(
                 runtime,
                 vae_store,
+                Rc::clone(&kernels),
                 &format!("{middle_prefix}.resnets.0"),
                 DECODER_CHANNELS[0],
                 DECODER_CHANNELS[0],
@@ -116,25 +149,23 @@ impl Flux2KleinVaeDecoder {
             middle_attention: Flux2KleinVaeMiddleAttention::load(
                 runtime,
                 vae_store,
+                Rc::clone(&kernels),
                 &format!("{middle_prefix}.attentions.0"),
                 DECODER_CHANNELS[0],
             )?,
             middle_resnet_after_attention: Flux2KleinVaeResnetBlock::load(
                 runtime,
                 vae_store,
+                Rc::clone(&kernels),
                 &format!("{middle_prefix}.resnets.1"),
                 DECODER_CHANNELS[0],
                 DECODER_CHANNELS[0],
             )?,
-            up_blocks: [
-                Flux2KleinVaeUpBlock::load(runtime, vae_store, 0, 512, 512, true)?,
-                Flux2KleinVaeUpBlock::load(runtime, vae_store, 1, 512, 512, true)?,
-                Flux2KleinVaeUpBlock::load(runtime, vae_store, 2, 512, 256, true)?,
-                Flux2KleinVaeUpBlock::load(runtime, vae_store, 3, 256, 128, false)?,
-            ],
+            up_blocks: load_up_blocks(runtime, vae_store, &kernels)?,
             output_norm: Flux2KleinGroupNorm::load(
                 runtime,
                 vae_store,
+                kernels,
                 "decoder.conv_norm_out",
                 DECODER_CHANNELS[3],
             )?,

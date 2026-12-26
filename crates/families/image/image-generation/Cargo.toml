@@ -44,4 +44,6 @@ serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+# GPU tests touch the process-global MLX allocator, so they serialize across processes.
+serial_test.workspace = true
 tempfile = "=3.27.0"
