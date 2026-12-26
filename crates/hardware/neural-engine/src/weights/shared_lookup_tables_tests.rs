@@ -1,4 +1,4 @@
-use super::{LOOKUP_TABLE_ENTRY_COUNT, SharedLookupTables};
+use super::{LOOKUP_TABLE_ENTRY_COUNT, LookupTableBits, SharedLookupTables};
 use crate::documents::model_interface::ModelDocumentError;
 use crate::weights::half_precision::{f16_bits_to_f32, f32_to_f16_bits};
 
@@ -150,4 +150,37 @@ fn should_refuse_an_empty_part() {
         encoding_result,
         Err(ModelDocumentError::WeightCountMismatch { .. })
     ));
+}
+
+#[test]
+fn should_encode_bits2_and_bits3_tables_with_pinned_zero() {
+    let fp16_weights: Vec<u16> = [-0.5_f32, -0.45, 0.0, 0.48, 0.52, 0.0, -0.51, 0.49]
+        .into_iter()
+        .map(f32_to_f16_bits)
+        .collect();
+
+    let bits2 = SharedLookupTables::from_fp16_weights_with_bits(
+        &fp16_weights,
+        2,
+        4,
+        2,
+        LookupTableBits::Bits2,
+    )
+    .expect("bits2 encodes");
+    let bits3 = SharedLookupTables::from_fp16_weights_with_bits(
+        &fp16_weights,
+        2,
+        4,
+        2,
+        LookupTableBits::Bits3,
+    )
+    .expect("bits3 encodes");
+
+    assert_eq!(bits2.fp16_tables.len(), 4);
+    assert_eq!(bits2.code_bits.bit_width(), 2);
+    assert_eq!(f16_bits_to_f32(bits2.reconstructed_fp16()[2]), 0.0);
+    assert_eq!(f16_bits_to_f32(bits2.reconstructed_fp16()[5]), 0.0);
+    assert_eq!(bits3.fp16_tables.len(), 8);
+    assert_eq!(bits3.code_bits.bit_width(), 3);
+    assert_eq!(bits3.reconstructed_fp16(), fp16_weights);
 }

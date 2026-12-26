@@ -24,6 +24,7 @@ pub struct ProductionLibraryApplicationServices {
     pub download_catalog: Arc<DownloadCatalog>,
     pub library_download_coordinator: Arc<LibraryDownloadCoordinator>,
     pub neural_engine_prewarm_wakeup: Arc<tokio::sync::Notify>,
+    pub neural_engine_prewarm_in_flight: Arc<RwLock<Option<String>>>,
     pub model_update_store: crate::library::model_updates::ModelUpdateStore,
     pub model_update_hub: crate::library::HuggingFaceHub,
 }
@@ -59,6 +60,7 @@ pub fn build_application_with_full_control_and_library_download(
         shutdown_controller: Some(services.shutdown_controller),
         problem_report_desk,
         neural_engine_prewarm_wakeup: Some(services.neural_engine_prewarm_wakeup),
+        neural_engine_prewarm_in_flight: services.neural_engine_prewarm_in_flight,
         model_update_store: services.model_update_store,
         model_update_hub: Some(services.model_update_hub),
         ..ApplicationState::base(worker_executor)

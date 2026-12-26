@@ -183,6 +183,9 @@ struct DaemonStatusDocument: Codable, Equatable {
   // Which model is loading. Separate from `progress` because a load runs while
   // no request is active, and the status can read "ready" throughout a model swap.
   let modelLoadInFlight: ModelLoadInFlight?
+  // Background post-download or post-update Apple Neural Engine pre-specialization
+  // model identifier (`nil` when idle).
+  let neuralEnginePrewarmInFlight: String?
   // Separate from the load because the model is already serving while its programs are prepared.
   let neuralEnginePrefill: NeuralEnginePrefill?
   let expertMemoryMode: String?
@@ -250,6 +253,7 @@ struct DaemonStatusDocument: Codable, Equatable {
     case readyModelSizeBytes = "ready_model_size_bytes"
     case unloadingModelIdentifier = "unloading_model_id"
     case modelLoadInFlight = "model_load_in_flight"
+    case neuralEnginePrewarmInFlight = "neural_engine_prewarm_in_flight"
     case neuralEnginePrefill = "neural_engine_prefill"
     case expertMemoryMode = "expert_memory_mode"
     case expertResidency = "expert_residency"
@@ -286,6 +290,8 @@ struct DaemonStatusDocument: Codable, Equatable {
     progress = try container.decodeIfPresent(Progress.self, forKey: .progress)
     modelLoadInFlight = try container.decodeIfPresent(
       ModelLoadInFlight.self, forKey: .modelLoadInFlight)
+    neuralEnginePrewarmInFlight = try container.decodeIfPresent(
+      String.self, forKey: .neuralEnginePrewarmInFlight)
     neuralEnginePrefill = try container.decodeIfPresent(
       NeuralEnginePrefill.self, forKey: .neuralEnginePrefill)
     expertMemoryMode = try container.decodeIfPresent(String.self, forKey: .expertMemoryMode)
@@ -357,6 +363,7 @@ struct DaemonStatusDocument: Codable, Equatable {
     unloadingModelIdentifier: String? = nil,
     progress: Progress?,
     modelLoadInFlight: ModelLoadInFlight? = nil,
+    neuralEnginePrewarmInFlight: String? = nil,
     neuralEnginePrefill: NeuralEnginePrefill? = nil,
     expertMemoryMode: String?,
     expertResidency: ExpertResidencySnapshot? = nil,
@@ -385,6 +392,7 @@ struct DaemonStatusDocument: Codable, Equatable {
     self.unloadingModelIdentifier = unloadingModelIdentifier
     self.progress = progress
     self.modelLoadInFlight = modelLoadInFlight
+    self.neuralEnginePrewarmInFlight = neuralEnginePrewarmInFlight
     self.neuralEnginePrefill = neuralEnginePrefill
     self.expertMemoryMode = expertMemoryMode
     self.expertResidency = expertResidency

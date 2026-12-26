@@ -31,6 +31,7 @@
 
 use super::mil_graph::{GraphValue, MilGraph, MilGraphError};
 use super::mil_operations::weight_blob_value;
+use crate::weights::shared_lookup_tables::LookupTableBits;
 use crate::wire::mil_program::{MilDataType, MilOperation, int32_tensor_value, tensor_value_type};
 use crate::wire::weight_blob::WeightBlobFile;
 
@@ -44,6 +45,18 @@ pub enum SubByteLutBits {
     Bits4,
     Bits6,
     Bits8,
+}
+
+impl From<LookupTableBits> for SubByteLutBits {
+    fn from(bits: LookupTableBits) -> Self {
+        match bits {
+            LookupTableBits::Bits2 => Self::Bits2,
+            LookupTableBits::Bits3 => Self::Bits3,
+            LookupTableBits::Bits4 => Self::Bits4,
+            LookupTableBits::Bits6 => Self::Bits6,
+            LookupTableBits::Bits8 => Self::Bits8,
+        }
+    }
 }
 
 impl SubByteLutBits {
@@ -60,7 +73,7 @@ impl SubByteLutBits {
         }
     }
 
-    fn mil_data_type(self) -> MilDataType {
+    pub(crate) fn mil_data_type(self) -> MilDataType {
         match self {
             Self::Bits1 => MilDataType::UnsignedInt1,
             Self::Bits2 => MilDataType::UnsignedInt2,
@@ -71,7 +84,7 @@ impl SubByteLutBits {
         }
     }
 
-    fn append_to_blob(self, blob_file: &mut WeightBlobFile, indices: &[u8]) -> u64 {
+    pub(crate) fn append_to_blob(self, blob_file: &mut WeightBlobFile, indices: &[u8]) -> u64 {
         match self {
             Self::Bits1 => blob_file.append_uint1(indices),
             Self::Bits2 => blob_file.append_uint2(indices),

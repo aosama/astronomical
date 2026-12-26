@@ -118,6 +118,7 @@
     }
   },
   "model_load_in_flight": null,
+  "neural_engine_prewarm_in_flight": null,
   "expert_memory_mode": null,
   "expert_residency": null,
   "last_reply_peak_mlx_memory_bytes": null,

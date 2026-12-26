@@ -332,6 +332,7 @@ async fn start_daemon_surfaces(
         .models_directory()
         .to_path_buf();
     let model_update_discovery_refresh = library_download_coordinator.discovery_refresh();
+    let neural_engine_prewarm_in_flight = Arc::new(RwLock::new(None));
     let application = build_application_with_full_control_and_library_download(
         ProductionLibraryApplicationServices {
             worker_handle: worker_handle.clone(),
@@ -342,6 +343,7 @@ async fn start_daemon_surfaces(
             download_catalog: Arc::clone(&download_catalog),
             library_download_coordinator,
             neural_engine_prewarm_wakeup: Arc::clone(&neural_engine_prewarm_wakeup),
+            neural_engine_prewarm_in_flight: Arc::clone(&neural_engine_prewarm_in_flight),
             model_update_store: model_update_store.clone(),
             model_update_hub: model_update_hub.clone(),
         },
@@ -352,6 +354,7 @@ async fn start_daemon_surfaces(
         worker_handle: &worker_handle,
         instance_paths: &instance_paths,
         neural_engine_prewarm_wakeup,
+        neural_engine_prewarm_in_flight,
         prewarm_shutdown_receiver,
         download_catalog,
         managed_models_directory,
@@ -368,6 +371,7 @@ struct BackgroundUpkeepContext<'a> {
     worker_handle: &'a WorkerHandle,
     instance_paths: &'a AstronomicalInstancePaths,
     neural_engine_prewarm_wakeup: Arc<tokio::sync::Notify>,
+    neural_engine_prewarm_in_flight: Arc<RwLock<Option<String>>>,
     prewarm_shutdown_receiver: tokio::sync::watch::Receiver<bool>,
     download_catalog: Arc<DownloadCatalog>,
     managed_models_directory: PathBuf,
@@ -391,6 +395,7 @@ fn spawn_background_upkeep_tasks(upkeep: BackgroundUpkeepContext<'_>) {
             worker_handle: upkeep.worker_handle.clone(),
             state_directory: upkeep.instance_paths.state_directory().to_path_buf(),
             wakeup_notify: upkeep.neural_engine_prewarm_wakeup,
+            in_flight_model_id: upkeep.neural_engine_prewarm_in_flight,
             shutdown_receiver: upkeep.prewarm_shutdown_receiver,
         },
     ));

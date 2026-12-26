@@ -75,6 +75,9 @@ pub(crate) struct ApplicationState {
     /// Optional wakeup signaled after a committed config reload so background
     /// Neural Engine pre-specialization picks up newly added or replaced bundles.
     pub(crate) neural_engine_prewarm_wakeup: Option<Arc<tokio::sync::Notify>>,
+    /// Model ID currently undergoing background post-download or post-update
+    /// Apple Neural Engine pre-specialization (`None` when idle).
+    pub(crate) neural_engine_prewarm_in_flight: Arc<RwLock<Option<String>>>,
     /// Tracks verified Hugging Face model updates and temporary "Not now" reminder deferrals.
     pub(crate) model_update_store: crate::library::model_updates::ModelUpdateStore,
     /// Optional Hub client used by `POST /v1/library/updates/check` for on-demand
@@ -133,6 +136,7 @@ impl ApplicationState {
             shutdown_controller: None,
             problem_report_desk: Arc::default(),
             neural_engine_prewarm_wakeup: None,
+            neural_engine_prewarm_in_flight: Arc::new(RwLock::new(None)),
             model_update_store: crate::library::model_updates::ModelUpdateStore::in_memory(),
             model_update_hub: None,
         }
@@ -326,25 +330,17 @@ pub fn build_application_with_full_control_and_download_catalog(
         .map(|resolved| Arc::new(RwLock::new(resolved.clone())));
     let problem_report_desk =
         crate::problem_report_routes::registered_problem_report_desk(&download_catalog);
+    let worker_executor = Arc::new(worker_handle.clone());
     let application_state = ApplicationState {
-        completion_id_namespace: completion_id_namespace(),
-        next_chat_request_id: Arc::new(AtomicU64::new(1)),
-        generation_executor: Arc::new(worker_handle.clone()),
         worker_control: Some(worker_handle),
         download_catalog: Arc::new(download_catalog),
-        library_download_coordinator: None,
-        model_folder_trash: Arc::new(crate::library::model_folder_trash::MacTrashCommand::new()),
         discovered_models: initial_models,
         reloadable_config: Some(reloadable_config),
         configured_config_snapshot,
-        configuration_validation_error: Arc::new(RwLock::new(None)),
         runtime_config_resolver: Some(runtime_config_resolver),
-        configuration_transition_lock: Arc::new(AsyncMutex::new(())),
         shutdown_controller: Some(shutdown_controller),
         problem_report_desk,
-        neural_engine_prewarm_wakeup: None,
-        model_update_store: crate::library::model_updates::ModelUpdateStore::in_memory(),
-        model_update_hub: None,
+        ..ApplicationState::base(worker_executor)
     };
 
     application_router(application_state)

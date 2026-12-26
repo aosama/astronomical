@@ -3,8 +3,9 @@ use std::path::Path;
 use model_discovery::families::bonsai_ane::BonsaiAneManifest;
 
 use super::{
-    ANED_PER_APP_CACHE_BUDGET_BYTES, PrewarmProgramTask, collect_startup_prewarm_tasks,
-    estimate_startup_aned_footprint_bytes, prewarm_bonsai_ane_bundle,
+    ANED_PER_APP_CACHE_BUDGET_BYTES, PrewarmProgramTask, collect_budgeted_prewarm_plan,
+    collect_startup_prewarm_tasks, estimate_startup_aned_footprint_bytes,
+    prewarm_bonsai_ane_bundle,
 };
 
 const SAMPLE_TEXT_MANIFEST_JSON: &str = r#"{
@@ -120,6 +121,48 @@ fn should_estimate_aned_footprint_and_skip_oversized_bundles_cleanly() {
     // Oversized bundle skips Core ML compilation immediately with 0 compiled programs.
     let summary = prewarm_bonsai_ane_bundle(dir.path()).expect("oversized prewarm skips cleanly");
     assert_eq!(summary.compiled_program_count, 0);
+    assert!(summary.skipped_over_budget);
+}
+
+#[test]
+fn should_greedily_include_dflash2_in_prewarm_plan_only_when_combined_bytes_fit_budget() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut manifest = sample_manifest(false);
+    manifest.context_slots = 131_072;
+    manifest.bank_slots = Some(8_192);
+    manifest.context_tiers = vec![8_192, 16_384, 32_768];
+    let mut drafter = crate::dflash_speculation::tests::sample_drafter_manifest();
+    drafter.hidden_channels = manifest.hidden_channels;
+    drafter.target_layer_ids = vec![1, 3];
+    manifest.drafter = Some(drafter);
+
+    for (name, bytes) in [
+        ("output_head.mlmodelc", 200_000_000_u64),
+        ("chunk_00.mlmodelc", 500_000_000),
+        ("chunk_01.mlmodelc", 500_000_000),
+        ("drafter.mlmodelc", 300_000_000),
+    ] {
+        let weights_dir = dir.path().join(name).join("weights");
+        std::fs::create_dir_all(&weights_dir).expect("mkdir");
+        let file = std::fs::File::create(weights_dir.join("weight.bin")).expect("create");
+        file.set_len(bytes).expect("sparse file");
+    }
+    // Startup: 0.2 + 2*(0.5+0.5) = 2.2B bytes.
+    // DFlash2: 0.3 + 2*0.2 + (0.5+0.5) = 1.7B bytes -> total 3.9B bytes.
+    let full_plan = collect_budgeted_prewarm_plan(dir.path(), &manifest, 4_000_000_000)
+        .expect("full plan fits 4B budget");
+    assert!(!full_plan.skipped_over_budget);
+    // 5 startup + (1 drafter + 2 speculative heads + 2 chunk verify_8_ctx16384) = 10 tasks.
+    assert_eq!(full_plan.tasks.len(), 10);
+    assert_eq!(full_plan.estimated_cached_bytes, 3_900_000_000);
+
+    // Tighter 3.5 GB budget keeps all 5 startup tasks and omits DFlash2 cleanly.
+    let startup_only_plan =
+        collect_budgeted_prewarm_plan(dir.path(), &manifest, ANED_PER_APP_CACHE_BUDGET_BYTES)
+            .expect("startup fits 3.5 GB budget");
+    assert!(!startup_only_plan.skipped_over_budget);
+    assert_eq!(startup_only_plan.tasks.len(), 5);
+    assert_eq!(startup_only_plan.estimated_cached_bytes, 2_200_000_000);
 }
 
 #[test]

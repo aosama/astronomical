@@ -12,7 +12,7 @@ use super::layer_error::{DecoderLayerError, expect_length};
 use crate::documents::mil_graph::{GraphValue, MilGraph};
 use crate::documents::mil_graph_operations::BinaryOperation;
 use crate::weights::half_precision::f32_slice_to_f16_bits;
-use crate::weights::shared_lookup_tables::SharedLookupTables;
+use crate::weights::shared_lookup_tables::{LookupTableBits, SharedLookupTables};
 
 const CHANNEL_AXIS: usize = 1;
 
@@ -67,24 +67,76 @@ pub fn amplified_lookup_table_projection(
 }
 
 /// One contraction part's matmul (or 1x1 convolution) over its slice of the inputs.
+///
+/// Sub-4-bit lookup tables (`Bits2`, `Bits3`) route through `1x1` convolution
+/// (`[outputs, inputs, 1, 1]`) because CoreML8 keeps sub-byte `uint2`/`uint3`
+/// `constexpr_lut_to_dense` 100% on the Apple Neural Engine (`off_ane = 0`) on
+/// 4D convolution kernels without needing input/output reshape pairs (#3480, #3543).
 fn part_projection(
     graph: &mut MilGraph,
     x: &GraphValue,
     part_tables: &SharedLookupTables,
     first_input_channel: usize,
 ) -> Result<GraphValue, DecoderLayerError> {
-    let part_inputs = graph.slice_axis(
+    let raw_inputs = graph.slice_axis(
         x,
         CHANNEL_AXIS,
         first_input_channel,
         part_tables.input_channels,
     )?;
-    if graph.uses_convolution_projections() {
+    let part_inputs = apply_optional_channel_scales(
+        graph,
+        &raw_inputs,
+        "factored_input_scales",
+        part_tables.input_channels,
+        part_tables
+            .factored_scales
+            .as_ref()
+            .map(|scales| scales.input_scales_fp16.as_slice()),
+    )?;
+    let use_conv = graph.uses_convolution_projections()
+        || matches!(
+            part_tables.code_bits,
+            LookupTableBits::Bits2 | LookupTableBits::Bits3
+        );
+    let raw_output = if use_conv {
         let part_weight = graph.lookup_table_weight(part_tables)?;
-        return Ok(graph.convolution(&part_inputs, &part_weight, [0, 0, 0, 0], 1)?);
+        graph.convolution(&part_inputs, &part_weight, [0, 0, 0, 0], 1)?
+    } else {
+        let part_weight = graph.lookup_table_matrix(part_tables)?;
+        channel_major_matmul(graph, &part_weight, &part_inputs)?
+    };
+    apply_optional_channel_scales(
+        graph,
+        &raw_output,
+        "factored_row_scales",
+        part_tables.output_channels,
+        part_tables
+            .factored_scales
+            .as_ref()
+            .map(|scales| scales.row_scales_fp16.as_slice()),
+    )
+}
+
+fn apply_optional_channel_scales(
+    graph: &mut MilGraph,
+    activations: &GraphValue,
+    scale_label: &'static str,
+    expected_channels: usize,
+    scales_fp16: Option<&[u16]>,
+) -> Result<GraphValue, DecoderLayerError> {
+    let Some(scale_values) = scales_fp16 else {
+        return Ok(activations.clone());
+    };
+    if scale_values.len() != expected_channels {
+        return Err(DecoderLayerError::WeightLength {
+            weight_name: scale_label,
+            actual: scale_values.len(),
+            expected: expected_channels,
+        });
     }
-    let part_weight = graph.lookup_table_matrix(part_tables)?;
-    channel_major_matmul(graph, &part_weight, &part_inputs)
+    let scale_tensor = graph.fp16_constant(&[1, expected_channels, 1, 1], scale_values)?;
+    Ok(graph.binary(BinaryOperation::Multiply, activations, &scale_tensor)?)
 }
 
 /// `W x` for an `[outputs, inputs]` weight over `[1, inputs, 1, tokens]`, as a

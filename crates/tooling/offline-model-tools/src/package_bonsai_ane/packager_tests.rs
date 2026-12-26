@@ -25,6 +25,7 @@ fn should_parse_defaults_and_optional_flags_for_package_bonsai_ane() {
     assert_eq!(parsed.layers_per_chunk, 12);
     assert_eq!(parsed.function_widths, vec![128, 32, 1]);
     assert_eq!(parsed.lut_bits, LookupTableBits::Bits8);
+    assert!(!parsed.factored_lut_scales);
     assert!(!parsed.drafter_only);
     assert!(!parsed.use_matmul_hadamard);
     assert!(!parsed.verify_placement);
@@ -77,6 +78,27 @@ fn should_parse_defaults_and_optional_flags_for_package_bonsai_ane() {
     ]))
     .unwrap();
     assert_eq!(explicit_tiers.context_tiers, vec![8_192, 32_768, 65_536]);
+}
+
+fn parse_extra(extra: &[&str]) -> PackageBonsaiAneInvocation {
+    let mut args = vec!["--source", "src_dir", "--output", "out_dir"];
+    args.extend_from_slice(extra);
+    PackageBonsaiAneInvocation::parse(&strings(&args)).expect("valid lut arguments")
+}
+
+#[test]
+fn should_parse_sub_byte_lut_bits_and_factored_scale_flags() {
+    let subbyte_uint2 = parse_extra(&["--lut-bits", "2"]);
+    assert_eq!(subbyte_uint2.lut_bits, LookupTableBits::Bits2);
+    assert!(subbyte_uint2.factored_lut_scales);
+
+    let subbyte_uint3_unfactored = parse_extra(&["--lut-bits", "3", "--no-factored-lut-scales"]);
+    assert_eq!(subbyte_uint3_unfactored.lut_bits, LookupTableBits::Bits3);
+    assert!(!subbyte_uint3_unfactored.factored_lut_scales);
+
+    let lut4_factored = parse_extra(&["--lut-bits", "4", "--factored-lut-scales"]);
+    assert_eq!(lut4_factored.lut_bits, LookupTableBits::Bits4);
+    assert!(lut4_factored.factored_lut_scales);
 }
 
 #[test]
