@@ -157,6 +157,13 @@ fn attach_worker_memory_and_session_facts(
         serde_json::json!(worker_health_snapshot.last_reply_generation_tok_per_second);
     status_json["model_load_in_flight"] =
         serde_json::json!(worker_health_snapshot.model_load_in_flight);
+    status_json["neural_engine_prewarm_in_flight"] = serde_json::json!(
+        application_state
+            .neural_engine_prewarm_in_flight
+            .read()
+            .ok()
+            .and_then(|active_model_id| active_model_id.clone())
+    );
     super::expert_placement::attach_expert_placement_and_residency(
         status_json,
         worker_health_snapshot,

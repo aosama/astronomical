@@ -30,9 +30,12 @@ use neural_engine::documents::vocabulary_head::{
     VocabularyHeadFunctionSpec, VocabularyHeadWeights, vocabulary_head_graph,
     vocabulary_head_multifunction_package,
 };
-use neural_engine::weights::shared_lookup_tables::{LookupTableBits, SharedLookupTables};
+use neural_engine::weights::shared_lookup_tables::SharedLookupTables;
 
-use super::checkpoint_reader::{SourceCheckpoint, SourceModelConfig, TernaryProjection};
+use super::arguments::LutEncodingSpec;
+use super::checkpoint_reader::{
+    BLOCK_INPUT_COLUMNS, SourceCheckpoint, SourceModelConfig, TernaryProjection,
+};
 
 const CONTRACTION_PART_WIDTH: usize = 2048;
 const ROWS_PER_LOOKUP_TABLE: usize = 8;
@@ -106,16 +109,16 @@ pub(crate) fn read_encoded_layer(
     checkpoint: &mut SourceCheckpoint,
     layer_index: usize,
     kind: BonsaiAneLayerKind,
-    code_bits: LookupTableBits,
+    encoding: LutEncodingSpec,
 ) -> Result<EncodedLayer, String> {
     match kind {
         BonsaiAneLayerKind::Deltanet => Ok(EncodedLayer::DeltaNet(Box::new(read_deltanet_layer(
             checkpoint,
             layer_index,
-            code_bits,
+            encoding,
         )?))),
         BonsaiAneLayerKind::Attention => Ok(EncodedLayer::Attention(Box::new(
-            read_attention_layer(checkpoint, layer_index, code_bits)?,
+            read_attention_layer(checkpoint, layer_index, encoding)?,
         ))),
     }
 }
@@ -123,7 +126,7 @@ pub(crate) fn read_encoded_layer(
 fn read_mlp(
     checkpoint: &mut SourceCheckpoint,
     layer_index: usize,
-    code_bits: LookupTableBits,
+    encoding: LutEncodingSpec,
 ) -> Result<EncodedMlp, String> {
     let gate = checkpoint.projection(layer_index, "mlp.gate_proj")?;
     let up = checkpoint.projection(layer_index, "mlp.up_proj")?;
@@ -131,8 +134,8 @@ fn read_mlp(
     if gate.signs != up.signs {
         return Err(format!("layer {layer_index} MLP gate/up signs disagree"));
     }
-    let (gate_and_up, gate_up_merges) = lookup_table_parts(&[&gate, &up], code_bits)?;
-    let (down_parts, down_merges) = lookup_table_parts(&[&down], code_bits)?;
+    let (gate_and_up, gate_up_merges) = lookup_table_parts(&[&gate, &up], encoding)?;
+    let (down_parts, down_merges) = lookup_table_parts(&[&down], encoding)?;
     Ok(EncodedMlp {
         post_mixer_norm_gain: checkpoint
             .layer_values(layer_index, "post_attention_layernorm.weight")?,
@@ -173,17 +176,17 @@ fn read_deltanet_dense_parameters(
 fn read_deltanet_layer(
     checkpoint: &mut SourceCheckpoint,
     layer_index: usize,
-    code_bits: LookupTableBits,
+    encoding: LutEncodingSpec,
 ) -> Result<EncodedDeltaNetLayer, String> {
     let qkv = checkpoint.projection(layer_index, "linear_attn.in_proj_qkv")?;
     let gate = checkpoint.projection(layer_index, "linear_attn.in_proj_z")?;
     let out_proj = checkpoint.projection(layer_index, "linear_attn.out_proj")?;
-    let mlp = read_mlp(checkpoint, layer_index, code_bits)?;
+    let mlp = read_mlp(checkpoint, layer_index, encoding)?;
     if qkv.signs != gate.signs || qkv.signs != mlp.hidden_signs {
         return Err(format!("layer {layer_index} DeltaNet input signs disagree"));
     }
-    let (qkv_and_gate, qkv_merges) = lookup_table_parts(&[&qkv, &gate], code_bits)?;
-    let (out_parts, out_merges) = lookup_table_parts(&[&out_proj], code_bits)?;
+    let (qkv_and_gate, qkv_merges) = lookup_table_parts(&[&qkv, &gate], encoding)?;
+    let (out_parts, out_merges) = lookup_table_parts(&[&out_proj], encoding)?;
     let dense = read_deltanet_dense_parameters(checkpoint, layer_index)?;
     Ok(EncodedDeltaNetLayer {
         input_norm_gain: dense.input_norm_gain,
@@ -205,20 +208,20 @@ fn read_deltanet_layer(
 fn read_attention_layer(
     checkpoint: &mut SourceCheckpoint,
     layer_index: usize,
-    code_bits: LookupTableBits,
+    encoding: LutEncodingSpec,
 ) -> Result<EncodedAttentionLayer, String> {
     let q_proj = checkpoint.projection(layer_index, "self_attn.q_proj")?;
     let k_proj = checkpoint.projection(layer_index, "self_attn.k_proj")?;
     let v_proj = checkpoint.projection(layer_index, "self_attn.v_proj")?;
     let o_proj = checkpoint.projection(layer_index, "self_attn.o_proj")?;
-    let mlp = read_mlp(checkpoint, layer_index, code_bits)?;
+    let mlp = read_mlp(checkpoint, layer_index, encoding)?;
     if q_proj.signs != k_proj.signs || q_proj.signs != v_proj.signs {
         return Err(format!(
             "layer {layer_index} Attention input signs disagree"
         ));
     }
-    let (qkv_parts, qkv_merges) = lookup_table_parts(&[&q_proj, &k_proj, &v_proj], code_bits)?;
-    let (o_parts, o_merges) = lookup_table_parts(&[&o_proj], code_bits)?;
+    let (qkv_parts, qkv_merges) = lookup_table_parts(&[&q_proj, &k_proj, &v_proj], encoding)?;
+    let (o_parts, o_merges) = lookup_table_parts(&[&o_proj], encoding)?;
     Ok(EncodedAttentionLayer {
         input_norm_gain: checkpoint.layer_values(layer_index, "input_layernorm.weight")?,
         query_key_value: qkv_parts,
@@ -431,7 +434,7 @@ pub(crate) fn compile_output_head(
     model_config: &SourceModelConfig,
     lexicon: &TernaryProjection,
     final_norm_gain: &[f32],
-    code_bits: LookupTableBits,
+    encoding: LutEncodingSpec,
     drafter_block_size: Option<usize>,
     staging_directory: &Path,
     compiled_output_path: &Path,
@@ -445,7 +448,7 @@ pub(crate) fn compile_output_head(
             &slice_weights,
             slice_tokens,
             lexicon.input_channels,
-            code_bits,
+            encoding,
         )
         .map_err(|error| format!("failed to encode output head slice {slice_index}: {error}"))?;
         merged_weight_count += slice_merges;
@@ -499,7 +502,7 @@ pub(crate) fn compile_output_head(
 
 fn lookup_table_parts(
     projections: &[&TernaryProjection],
-    code_bits: LookupTableBits,
+    encoding: LutEncodingSpec,
 ) -> Result<(Vec<SharedLookupTables>, usize), String> {
     let input_channels = projections[0].input_channels;
     let mut stacked_rows = Vec::new();
@@ -511,14 +514,14 @@ fn lookup_table_parts(
         stacked_rows.extend(projection.fp16_weights());
         row_count += projection.row_count;
     }
-    encode_contraction_parts(&stacked_rows, row_count, input_channels, code_bits)
+    encode_contraction_parts(&stacked_rows, row_count, input_channels, encoding)
 }
 
 fn encode_contraction_parts(
     row_major_fp16: &[u16],
     row_count: usize,
     input_channels: usize,
-    code_bits: LookupTableBits,
+    encoding: LutEncodingSpec,
 ) -> Result<(Vec<SharedLookupTables>, usize), String> {
     let mut parts = Vec::new();
     let mut merged_weight_count = 0_usize;
@@ -528,13 +531,24 @@ fn encode_contraction_parts(
         for row in row_major_fp16.chunks_exact(input_channels) {
             part_rows.extend_from_slice(&row[first_column..first_column + part_width]);
         }
-        let part_tables = SharedLookupTables::from_fp16_weights_with_bits(
-            &part_rows,
-            row_count,
-            part_width,
-            ROWS_PER_LOOKUP_TABLE,
-            code_bits,
-        )
+        let part_tables = if encoding.factored_scales {
+            SharedLookupTables::from_fp16_weights_with_factored_scales(
+                &part_rows,
+                row_count,
+                part_width,
+                ROWS_PER_LOOKUP_TABLE,
+                BLOCK_INPUT_COLUMNS,
+                encoding.bits,
+            )
+        } else {
+            SharedLookupTables::from_fp16_weights_with_bits(
+                &part_rows,
+                row_count,
+                part_width,
+                ROWS_PER_LOOKUP_TABLE,
+                encoding.bits,
+            )
+        }
         .map_err(|error| format!("failed to encode lookup table part: {error}"))?;
         merged_weight_count += part_tables.merged_weight_count;
         parts.push(part_tables);

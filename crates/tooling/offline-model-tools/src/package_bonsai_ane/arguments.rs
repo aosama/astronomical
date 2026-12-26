@@ -12,7 +12,7 @@ use neural_engine::weights::shared_lookup_tables::LookupTableBits;
 
 use super::checkpoint_reader::SourceModelConfig;
 
-const USAGE: &str = "usage: cargo xtask package-bonsai-ane --source DIRECTORY --output DIRECTORY [--model-name NAME] [--context-slots N] [--bank-slots N] [--context-tiers N1,N2,...] [--layers-per-chunk N] [--widths 128,32,1] [--lut-bits 8|6|4] [--drafter DIRECTORY | --no-drafter] [--drafter-encoding int8|lut4|lut6] [--drafter-only] [--matmul-hadamard] [--verify-placement]";
+const USAGE: &str = "usage: cargo xtask package-bonsai-ane --source DIRECTORY --output DIRECTORY [--model-name NAME] [--context-slots N] [--bank-slots N] [--context-tiers N1,N2,...] [--layers-per-chunk N] [--widths 128,32,1] [--lut-bits 8|6|4|3|2] [--factored-lut-scales | --no-factored-lut-scales] [--drafter DIRECTORY | --no-drafter] [--drafter-encoding int8|lut4|lut6] [--drafter-only] [--matmul-hadamard] [--verify-placement]";
 /// Default 128K (`131,072`) context window packed into `8,192`-slot SRAM-resident
 /// KV banks across 5 progressive tiers (`8K`, `16K`, `32K`, `64K`, `128K`).
 const DEFAULT_CONTEXT_SLOTS: usize = 131_072;
@@ -23,6 +23,14 @@ const DEFAULT_BANK_SLOTS: usize = 8_192;
 const MAX_ANE_BANK_SLOTS: usize = 16_384;
 const DEFAULT_LAYERS_PER_CHUNK: usize = 12;
 const DEFAULT_FUNCTION_WIDTHS: [usize; 3] = [128, 32, 1];
+
+/// Lookup-table bit width and scale-factorization choice for packaged decoder
+/// and vocabulary projections.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LutEncodingSpec {
+    pub(crate) bits: LookupTableBits,
+    pub(crate) factored_scales: bool,
+}
 
 /// Parsed arguments for `cargo xtask package-bonsai-ane`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,6 +44,7 @@ pub(crate) struct PackageBonsaiAneInvocation {
     pub(crate) layers_per_chunk: usize,
     pub(crate) function_widths: Vec<usize>,
     pub(crate) lut_bits: LookupTableBits,
+    pub(crate) factored_lut_scales: bool,
     pub(crate) drafter_directory: Option<PathBuf>,
     pub(crate) disable_drafter: bool,
     pub(crate) drafter_encoding: DrafterWeightEncoding,
@@ -54,6 +63,7 @@ struct ParsedInvocationBuilder {
     layers_per_chunk: usize,
     function_widths: Vec<usize>,
     lut_bits: LookupTableBits,
+    explicit_factored_lut_scales: Option<bool>,
     drafter_directory: Option<PathBuf>,
     disable_drafter: bool,
     drafter_encoding: DrafterWeightEncoding,
@@ -74,6 +84,7 @@ impl ParsedInvocationBuilder {
             layers_per_chunk: DEFAULT_LAYERS_PER_CHUNK,
             function_widths: DEFAULT_FUNCTION_WIDTHS.to_vec(),
             lut_bits: LookupTableBits::Bits8,
+            explicit_factored_lut_scales: None,
             drafter_directory: None,
             disable_drafter: false,
             drafter_encoding: DrafterWeightEncoding::SymmetricInt8,
@@ -132,6 +143,8 @@ impl ParsedInvocationBuilder {
             }
             "--widths" => self.function_widths = parse_widths(next_value(arg_iter, flag)?)?,
             "--lut-bits" => self.lut_bits = parse_lut_bits(next_value(arg_iter, flag)?)?,
+            "--factored-lut-scales" => self.explicit_factored_lut_scales = Some(true),
+            "--no-factored-lut-scales" => self.explicit_factored_lut_scales = Some(false),
             other => self.apply_drafter_flag(other, arg_iter)?,
         }
         Ok(())
@@ -176,6 +189,10 @@ impl ParsedInvocationBuilder {
             bank_slots,
             self.explicit_context_tiers,
         )?;
+        let factored_lut_scales = self.explicit_factored_lut_scales.unwrap_or(matches!(
+            self.lut_bits,
+            LookupTableBits::Bits2 | LookupTableBits::Bits3
+        ));
         Ok(PackageBonsaiAneInvocation {
             source_directory,
             output_directory,
@@ -186,6 +203,7 @@ impl ParsedInvocationBuilder {
             layers_per_chunk: self.layers_per_chunk,
             function_widths: self.function_widths,
             lut_bits: self.lut_bits,
+            factored_lut_scales,
             drafter_directory: self.drafter_directory,
             disable_drafter: self.disable_drafter,
             drafter_encoding: self.drafter_encoding,
@@ -204,6 +222,13 @@ impl PackageBonsaiAneInvocation {
             builder.apply_flag(flag.as_str(), &mut arg_iter)?;
         }
         builder.build()
+    }
+
+    pub(crate) const fn lut_encoding(&self) -> LutEncodingSpec {
+        LutEncodingSpec {
+            bits: self.lut_bits,
+            factored_scales: self.factored_lut_scales,
+        }
     }
 }
 
@@ -284,8 +309,10 @@ fn parse_lut_bits(raw: &str) -> Result<LookupTableBits, String> {
         "8" => Ok(LookupTableBits::Bits8),
         "6" => Ok(LookupTableBits::Bits6),
         "4" => Ok(LookupTableBits::Bits4),
+        "3" => Ok(LookupTableBits::Bits3),
+        "2" => Ok(LookupTableBits::Bits2),
         other => Err(format!(
-            "--lut-bits must be 8, 6, or 4, got {other:?}\n{USAGE}"
+            "--lut-bits must be 8, 6, 4, 3, or 2, got {other:?}\n{USAGE}"
         )),
     }
 }

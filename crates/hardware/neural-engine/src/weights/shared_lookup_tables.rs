@@ -10,6 +10,9 @@
 //! values merge, so the error lands where it is smallest.
 
 use crate::documents::model_interface::ModelDocumentError;
+use crate::weights::factored_lookup_tables::{
+    FactoredProjectionScales, factor_and_normalize_fp16_weights,
+};
 use crate::weights::half_precision::{f16_bits_to_f32, f32_to_f16_bits};
 
 /// Entries in an 8-bit table.
@@ -21,6 +24,8 @@ const FP16_SIGN_BIT: u16 = 0x8000;
 /// `constexpr_lut_to_dense` on the Neural Engine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LookupTableBits {
+    Bits2,
+    Bits3,
     Bits4,
     Bits6,
     Bits8,
@@ -29,16 +34,23 @@ pub enum LookupTableBits {
 impl LookupTableBits {
     #[must_use]
     pub const fn entry_count(self) -> usize {
+        1_usize << self.bit_width()
+    }
+
+    #[must_use]
+    pub const fn bit_width(self) -> usize {
         match self {
-            Self::Bits4 => 16,
-            Self::Bits6 => 64,
-            Self::Bits8 => 256,
+            Self::Bits2 => 2,
+            Self::Bits3 => 3,
+            Self::Bits4 => 4,
+            Self::Bits6 => 6,
+            Self::Bits8 => 8,
         }
     }
 }
 
 /// Row-major `[output_channels][input_channels]` codes, with one padded table
-/// per `rows_per_table` rows.
+/// per `rows_per_table` rows and optional rank-1 factored channel scales.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SharedLookupTables {
     pub output_channels: usize,
@@ -47,6 +59,7 @@ pub struct SharedLookupTables {
     pub code_bits: LookupTableBits,
     pub codes: Vec<u8>,
     pub fp16_tables: Vec<u16>,
+    pub factored_scales: Option<FactoredProjectionScales>,
     /// Weights whose value moved because their table overflowed.
     pub merged_weight_count: usize,
 }
@@ -116,6 +129,7 @@ impl SharedLookupTables {
             code_bits,
             codes: vec![0; fp16_weights.len()],
             fp16_tables: Vec::with_capacity(output_channels / rows_per_table * entry_count),
+            factored_scales: None,
             merged_weight_count: 0,
         };
         let mut scratch = TableScratch {
@@ -141,7 +155,42 @@ impl SharedLookupTables {
         Ok(encoded)
     }
 
-    /// The fp16 weights the tables reconstruct, row-major.
+    /// Factors per-row and per-input-block magnitudes out of `fp16_weights`
+    /// before lookup-table quantization so sub-byte palettes (`Bits2` / `Bits3`)
+    /// preserve block-scale variation on the Apple Neural Engine (issue #3543).
+    pub fn from_fp16_weights_with_factored_scales(
+        fp16_weights: &[u16],
+        output_channels: usize,
+        input_channels: usize,
+        rows_per_table: usize,
+        block_input_columns: usize,
+        code_bits: LookupTableBits,
+    ) -> Result<Self, ModelDocumentError> {
+        validate_shape(
+            fp16_weights.len(),
+            output_channels,
+            input_channels,
+            rows_per_table,
+        )?;
+        let (normalized_fp16, scales) = factor_and_normalize_fp16_weights(
+            fp16_weights,
+            output_channels,
+            input_channels,
+            block_input_columns,
+        )?;
+        let mut encoded = Self::from_fp16_weights_with_bits(
+            &normalized_fp16,
+            output_channels,
+            input_channels,
+            rows_per_table,
+            code_bits,
+        )?;
+        encoded.factored_scales = Some(scales);
+        Ok(encoded)
+    }
+
+    /// The fp16 weights the tables (and any factored row/input scales)
+    /// reconstruct, row-major.
     #[must_use]
     pub fn reconstructed_fp16(&self) -> Vec<u16> {
         let entry_count = self.code_bits.entry_count();
@@ -149,7 +198,18 @@ impl SharedLookupTables {
         let mut reconstructed = Vec::with_capacity(self.codes.len());
         for (weight_index, code) in self.codes.iter().enumerate() {
             let table_index = weight_index / table_weight_count;
-            reconstructed.push(self.fp16_tables[table_index * entry_count + usize::from(*code)]);
+            let raw_entry = self.fp16_tables[table_index * entry_count + usize::from(*code)];
+            let scaled_entry = match &self.factored_scales {
+                None => raw_entry,
+                Some(scales) => {
+                    let row_index = weight_index / self.input_channels;
+                    let col_index = weight_index % self.input_channels;
+                    let row_scale = f16_bits_to_f32(scales.row_scales_fp16[row_index]);
+                    let col_scale = f16_bits_to_f32(scales.input_scales_fp16[col_index]);
+                    f32_to_f16_bits(f16_bits_to_f32(raw_entry) * row_scale * col_scale)
+                }
+            };
+            reconstructed.push(scaled_entry);
         }
         reconstructed
     }

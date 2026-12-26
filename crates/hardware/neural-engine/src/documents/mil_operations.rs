@@ -2,8 +2,9 @@
 //! program envelope, constant emission, weight-blob references, and the shared
 //! lookup-table weight decoder.
 
+use crate::documents::mil_graph_compression::SubByteLutBits;
 use crate::documents::model_interface::ModelDocumentError;
-use crate::weights::shared_lookup_tables::{LookupTableBits, SharedLookupTables};
+use crate::weights::shared_lookup_tables::SharedLookupTables;
 use crate::wire::mil_program::{
     MilDataType, MilOperation, append_map_entry, blob_file_tensor_value, named_value_type,
     tensor_value_type,
@@ -80,20 +81,9 @@ pub(crate) fn shared_lookup_table_operation(
             vec![table_count, 1, entry_count, 1],
         ),
     };
-    let (code_type, codes_offset) = match tables.code_bits {
-        LookupTableBits::Bits4 => (
-            MilDataType::UnsignedInt4,
-            weight_blob_file.append_uint4(&tables.codes),
-        ),
-        LookupTableBits::Bits6 => (
-            MilDataType::UnsignedInt6,
-            weight_blob_file.append_uint6(&tables.codes),
-        ),
-        LookupTableBits::Bits8 => (
-            MilDataType::UnsignedInt8,
-            weight_blob_file.append_uint8(&tables.codes),
-        ),
-    };
+    let lut_bits = SubByteLutBits::from(tables.code_bits);
+    let code_type = lut_bits.mil_data_type();
+    let codes_offset = lut_bits.append_to_blob(weight_blob_file, &tables.codes);
     let tables_offset = weight_blob_file.append_fp16(&tables.fp16_tables);
     Ok(MilOperation::new("constexpr_lut_to_dense", weight_name)
         .input_value(

@@ -164,6 +164,7 @@ struct SpawnedPrewarmHarness {
     reloadable_config: Arc<RwLock<ResolvedRuntimeConfig>>,
     stamp_store: NeuralEnginePrewarmStampStore,
     wakeup_notify: Arc<Notify>,
+    in_flight_model_id: Arc<RwLock<Option<String>>>,
     shutdown_tx: watch::Sender<bool>,
     task: tokio::task::JoinHandle<()>,
 }
@@ -185,6 +186,7 @@ impl SpawnedPrewarmHarness {
                 .expect("preseed stamp should persist");
         }
         let wakeup_notify = Arc::new(Notify::new());
+        let in_flight_model_id = Arc::new(RwLock::new(None));
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let task = tokio::spawn(run_prewarm_coordinator(
             Arc::clone(&reloadable_config),
@@ -192,6 +194,7 @@ impl SpawnedPrewarmHarness {
             stamp_store.clone(),
             os_build_version.to_owned(),
             Arc::clone(&wakeup_notify),
+            Arc::clone(&in_flight_model_id),
             shutdown_rx,
             runner,
             Duration::from_millis(10),
@@ -201,6 +204,7 @@ impl SpawnedPrewarmHarness {
             reloadable_config,
             stamp_store,
             wakeup_notify,
+            in_flight_model_id,
             shutdown_tx,
             task,
         }
@@ -328,6 +332,7 @@ fn should_defer_whenever_the_live_worker_is_loading_active_or_holding_an_ane_mod
 
 struct YieldOnceThenSucceedRunner {
     attempts: std::sync::atomic::AtomicUsize,
+    gate: Option<(Arc<Notify>, Arc<Notify>)>,
 }
 
 impl NeuralEnginePrewarmRunner for YieldOnceThenSucceedRunner {
@@ -341,7 +346,12 @@ impl NeuralEnginePrewarmRunner for YieldOnceThenSucceedRunner {
         let attempt = self
             .attempts
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let gate = self.gate.clone();
         Box::pin(async move {
+            if let Some((entered, release)) = gate {
+                entered.notify_waiters();
+                release.notified().await;
+            }
             if attempt == 0 {
                 Err(NeuralEnginePrewarmError::YieldedToLiveRequest)
             } else {
@@ -358,6 +368,7 @@ async fn should_defer_and_retry_without_recording_failure_when_prewarm_yields_to
     write_manifest(&model_dir, r#"{"format_version":1}"#);
     let runner = Arc::new(YieldOnceThenSucceedRunner {
         attempts: std::sync::atomic::AtomicUsize::new(0),
+        gate: None,
     });
     let harness = SpawnedPrewarmHarness::start(
         temp,
@@ -542,4 +553,39 @@ async fn should_return_immediately_from_wait_for_shutdown_when_already_signaled(
     )
     .await
     .expect("already-signaled shutdown must resolve immediately");
+}
+
+#[tokio::test]
+async fn should_publish_in_flight_model_id_during_prewarm_and_clear_on_yield() {
+    let temp = TempDir::new().expect("temp dir");
+    let model_dir = temp.path().join("bonsai-live");
+    write_manifest(&model_dir, r#"{"format_version":1}"#);
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let entered_wait = entered.notified();
+    let runner: Arc<dyn NeuralEnginePrewarmRunner> = Arc::new(YieldOnceThenSucceedRunner {
+        attempts: std::sync::atomic::AtomicUsize::new(0),
+        gate: Some((Arc::clone(&entered), Arc::clone(&release))),
+    });
+
+    let harness = SpawnedPrewarmHarness::start(
+        temp,
+        vec![discovered_bonsai_ane("bonsai-live", &model_dir)],
+        "26B131",
+        runner,
+        None,
+    );
+    tokio::time::timeout(Duration::from_secs(2), entered_wait)
+        .await
+        .expect("prewarm enters");
+    assert_eq!(
+        harness.in_flight_model_id.read().expect("lock").as_deref(),
+        Some("bonsai-live")
+    );
+
+    let in_flight_ref = Arc::clone(&harness.in_flight_model_id);
+    let shutdown_future = harness.shutdown();
+    release.notify_waiters();
+    let _temp = shutdown_future.await;
+    assert_eq!(*in_flight_ref.read().expect("lock"), None);
 }

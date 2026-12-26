@@ -374,7 +374,7 @@ fn package_lexicon_and_head(
                 model_config,
                 head_projection,
                 &final_norm_gain,
-                invocation.lut_bits,
+                invocation.lut_encoding(),
                 drafter_block_size,
                 staging_directory,
                 &head_output_path,
@@ -416,7 +416,8 @@ fn package_all_chunks(
             .enumerate()
         {
             let layer_index = first_layer + offset_index;
-            let encoded = read_encoded_layer(checkpoint, layer_index, kind, invocation.lut_bits)?;
+            let encoded =
+                read_encoded_layer(checkpoint, layer_index, kind, invocation.lut_encoding())?;
             total_merged_weights += encoded.merged_weight_count();
             encoded_layers.push(encoded);
             chunk_layer_kinds.push(kind);

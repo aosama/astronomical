@@ -58,6 +58,8 @@ pub enum BonsaiAneLoadError {
     Lexicon(#[from] PackedTernaryLexiconError),
     #[error("failed to bind stateful Neural Engine decoder stack: {0}")]
     DecoderRun(#[from] DecoderRunError),
+    #[error("failed to load DFlash2 drafter program: {0}")]
+    Drafter(#[from] neural_engine::decoder_run::dflash_drafter_runner::DrafterRunnerError),
 }
 
 /// A ready-to-serve pure Neural Engine model loaded from a pre-compiled bundle.

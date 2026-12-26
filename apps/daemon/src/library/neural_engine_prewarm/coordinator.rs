@@ -48,7 +48,29 @@ pub struct NeuralEnginePrewarmTarget {
     pub worker_handle: WorkerHandle,
     pub state_directory: PathBuf,
     pub wakeup_notify: Arc<Notify>,
+    pub in_flight_model_id: Arc<RwLock<Option<String>>>,
     pub shutdown_receiver: watch::Receiver<bool>,
+}
+
+struct ActivePrewarmGuard<'slot> {
+    slot: &'slot RwLock<Option<String>>,
+}
+
+impl<'slot> ActivePrewarmGuard<'slot> {
+    fn enter(slot: &'slot RwLock<Option<String>>, model_id: &str) -> Self {
+        if let Ok(mut guard) = slot.write() {
+            *guard = Some(model_id.to_owned());
+        }
+        Self { slot }
+    }
+}
+
+impl Drop for ActivePrewarmGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.slot.write() {
+            *guard = None;
+        }
+    }
 }
 
 #[derive(Debug, Error)]
@@ -128,6 +150,7 @@ pub async fn keep_neural_engine_models_prewarmed(target: NeuralEnginePrewarmTarg
         stamp_store,
         os_build_version,
         target.wakeup_notify,
+        target.in_flight_model_id,
         target.shutdown_receiver,
         Arc::new(WorkerBinaryPrewarmRunner),
         ACTIVE_MODEL_DEFER_INTERVAL,
@@ -148,6 +171,7 @@ pub(super) async fn run_prewarm_coordinator(
     stamp_store: NeuralEnginePrewarmStampStore,
     os_build_version: String,
     wakeup_notify: Arc<Notify>,
+    in_flight_model_id: Arc<RwLock<Option<String>>>,
     mut shutdown_receiver: watch::Receiver<bool>,
     runner: Arc<dyn NeuralEnginePrewarmRunner>,
     defer_interval: Duration,
@@ -162,6 +186,7 @@ pub(super) async fn run_prewarm_coordinator(
             &worker_handle,
             &stamp_store,
             &os_build_version,
+            &in_flight_model_id,
             &mut shutdown_receiver,
             &runner,
             &mut failed_attempts,
@@ -191,6 +216,7 @@ struct PrewarmPassContext<'pass> {
     ane_candidate_ids: &'pass BTreeSet<String>,
     stamp_store: &'pass NeuralEnginePrewarmStampStore,
     os_build_version: &'pass str,
+    in_flight_model_id: &'pass RwLock<Option<String>>,
     runner: &'pass Arc<dyn NeuralEnginePrewarmRunner>,
     failed_attempts: &'pass mut BTreeSet<(String, String)>,
 }
@@ -202,11 +228,13 @@ enum CandidatePrewarmStatus {
     ShutdownRequested,
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_single_prewarm_pass(
     reloadable_config: &Arc<RwLock<ResolvedRuntimeConfig>>,
     worker_handle: &WorkerHandle,
     stamp_store: &NeuralEnginePrewarmStampStore,
     os_build_version: &str,
+    in_flight_model_id: &Arc<RwLock<Option<String>>>,
     shutdown_receiver: &mut watch::Receiver<bool>,
     runner: &Arc<dyn NeuralEnginePrewarmRunner>,
     failed_attempts: &mut BTreeSet<(String, String)>,
@@ -230,6 +258,7 @@ async fn run_single_prewarm_pass(
         ane_candidate_ids: &ane_candidate_ids,
         stamp_store,
         os_build_version,
+        in_flight_model_id,
         runner,
         failed_attempts,
     };
@@ -284,15 +313,19 @@ async fn prewarm_candidate_if_needed(
         prewarm_max_context_tier = expected_stamp.prewarm_max_context_tier,
         "starting background Neural Engine pre-specialization"
     );
-    let prewarm_outcome = pass_context
-        .runner
-        .prewarm_model(
-            pass_context.worker_executable_path.to_path_buf(),
-            candidate.model_directory.clone(),
-            pass_context.worker_handle.clone(),
-            shutdown_receiver.clone(),
-        )
-        .await;
+    let prewarm_outcome = {
+        let _active_guard =
+            ActivePrewarmGuard::enter(pass_context.in_flight_model_id, &candidate.model_id);
+        pass_context
+            .runner
+            .prewarm_model(
+                pass_context.worker_executable_path.to_path_buf(),
+                candidate.model_directory.clone(),
+                pass_context.worker_handle.clone(),
+                shutdown_receiver.clone(),
+            )
+            .await
+    };
     record_prewarm_outcome(
         pass_context,
         candidate,
