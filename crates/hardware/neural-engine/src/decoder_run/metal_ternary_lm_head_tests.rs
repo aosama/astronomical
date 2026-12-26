@@ -1,9 +1,11 @@
+use std::ffi::c_char;
+
 use super::{
-    MetalTernaryLmHead, MetalTernaryLmHeadError, prepare_rotated_normalized_hidden,
+    MetalTernaryLmHead, MetalTernaryLmHeadError, bridge_error_string,
     read_final_norm_gain_from_output_head_modelc,
 };
 use crate::decoder_run::packed_ternary_lexicon::{PackedTernaryLexicon, PackedTernaryLexiconShape};
-use crate::weights::half_precision::{f16_bits_to_f32, f32_slice_to_f16_bits, f32_to_f16_bits};
+use crate::weights::half_precision::f32_to_f16_bits;
 
 fn make_synthetic_lexicon(
     row_count: usize,
@@ -53,38 +55,22 @@ fn make_synthetic_lexicon(
     .expect("valid synthetic lexicon")
 }
 
-fn cpu_reference_logits(
-    lexicon: &PackedTernaryLexicon,
-    final_norm_gain: &[f32],
-    rms_norm_epsilon: f32,
-    hidden_fp16: &[u16],
-) -> Vec<f32> {
-    let hidden = lexicon.hidden_channels();
-    let mut rotated = vec![0.0_f32; hidden];
-    prepare_rotated_normalized_hidden(
-        hidden_fp16,
-        final_norm_gain,
-        lexicon.signs(),
-        rms_norm_epsilon,
-        lexicon.rotation_block_size(),
-        &mut rotated,
-    );
-    let words_per_row = hidden / 16;
-    let blocks_per_row = hidden / lexicon.block_input_columns();
-    let mut logits = Vec::with_capacity(lexicon.vocabulary_size());
-    for row_index in 0..lexicon.vocabulary_size() {
-        let mut dot = 0.0_f32;
-        for (col_index, &rot_val) in rotated.iter().enumerate() {
-            let word = lexicon.packed_codes()[row_index * words_per_row + col_index / 16];
-            let code = ((word >> (2 * (col_index % 16))) & 3) as f32;
-            let block_idx = row_index * blocks_per_row + col_index / lexicon.block_input_columns();
-            let scale = f16_bits_to_f32(lexicon.fp16_scales()[block_idx]);
-            let bias = f16_bits_to_f32(lexicon.fp16_biases()[block_idx]);
-            dot += (scale * code + bias) * rot_val;
-        }
-        logits.push(dot);
+#[test]
+fn should_decode_nul_terminated_c_char_bridge_error_buffers() {
+    let empty_buffer = [0 as c_char; 8];
+    assert_eq!(bridge_error_string(&empty_buffer), "");
+
+    let mut message_buffer = [0 as c_char; 16];
+    for (slot, byte) in message_buffer.iter_mut().zip(b"Metal err") {
+        *slot = *byte as c_char;
     }
-    logits
+    assert_eq!(bridge_error_string(&message_buffer), "Metal err");
+
+    let mut trailing_buffer = [0 as c_char; 16];
+    for (slot, byte) in trailing_buffer.iter_mut().zip(b"ok\0ignored") {
+        *slot = *byte as c_char;
+    }
+    assert_eq!(bridge_error_string(&trailing_buffer), "ok");
 }
 
 #[test]
@@ -115,12 +101,49 @@ fn should_reject_mismatched_norm_gain_and_invalid_epsilon() {
 
 #[cfg(target_os = "macos")]
 mod macos_metal_contracts {
+    use super::super::prepare_rotated_normalized_hidden;
     use super::*;
     use crate::core_ml::compile_model_to;
     use crate::documents::decoder_layer::layer_shape::DecoderLayerShape;
     use crate::documents::package_layout::write_named_ml_package;
     use crate::documents::vocabulary_head::{VocabularyHeadWeights, vocabulary_head_graph};
+    use crate::weights::half_precision::{f16_bits_to_f32, f32_slice_to_f16_bits};
     use crate::weights::shared_lookup_tables::SharedLookupTables;
+
+    fn cpu_reference_logits(
+        lexicon: &PackedTernaryLexicon,
+        final_norm_gain: &[f32],
+        rms_norm_epsilon: f32,
+        hidden_fp16: &[u16],
+    ) -> Vec<f32> {
+        let hidden = lexicon.hidden_channels();
+        let mut rotated = vec![0.0_f32; hidden];
+        prepare_rotated_normalized_hidden(
+            hidden_fp16,
+            final_norm_gain,
+            lexicon.signs(),
+            rms_norm_epsilon,
+            lexicon.rotation_block_size(),
+            &mut rotated,
+        );
+        let words_per_row = hidden / 16;
+        let blocks_per_row = hidden / lexicon.block_input_columns();
+        let mut logits = Vec::with_capacity(lexicon.vocabulary_size());
+        for row_index in 0..lexicon.vocabulary_size() {
+            let mut dot = 0.0_f32;
+            for (col_index, &rot_val) in rotated.iter().enumerate() {
+                let word = lexicon.packed_codes()[row_index * words_per_row + col_index / 16];
+                let code = ((word >> (2 * (col_index % 16))) & 3) as f32;
+                let block_idx =
+                    row_index * blocks_per_row + col_index / lexicon.block_input_columns();
+                let scale = f16_bits_to_f32(lexicon.fp16_scales()[block_idx]);
+                let bias = f16_bits_to_f32(lexicon.fp16_biases()[block_idx]);
+                dot += (scale * code + bias) * rot_val;
+            }
+            logits.push(dot);
+        }
+        logits
+    }
 
     #[test]
     fn should_match_cpu_reference_on_non_multiple_of_32_vocab_and_bonsai_hidden_dim() {
