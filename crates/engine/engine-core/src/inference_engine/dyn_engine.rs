@@ -76,6 +76,8 @@ pub trait DynInferenceEngine<Request>: Send {
 
     fn collect_mlx_memory_telemetry_boxed(&self) -> EngineFuture<'_, Option<MlxMemoryTelemetry>>;
 
+    fn uses_zero_mlx_gpu_memory_boxed(&self) -> bool;
+
     fn update_mlx_memory_limit_boxed(
         &mut self,
         requested_mlx_memory_ceiling_bytes: u64,
@@ -157,6 +159,10 @@ where
 
     fn collect_mlx_memory_telemetry_boxed(&self) -> EngineFuture<'_, Option<MlxMemoryTelemetry>> {
         Box::pin(self.collect_mlx_memory_telemetry())
+    }
+
+    fn uses_zero_mlx_gpu_memory_boxed(&self) -> bool {
+        self.uses_zero_mlx_gpu_memory()
     }
 
     fn update_mlx_memory_limit_boxed(
@@ -256,6 +262,10 @@ where
         &self,
     ) -> impl Future<Output = Result<Option<MlxMemoryTelemetry>, InferenceEngineError>> + Send {
         self.as_ref().collect_mlx_memory_telemetry_boxed()
+    }
+
+    fn uses_zero_mlx_gpu_memory(&self) -> bool {
+        self.as_ref().uses_zero_mlx_gpu_memory_boxed()
     }
 
     fn update_mlx_memory_limit(

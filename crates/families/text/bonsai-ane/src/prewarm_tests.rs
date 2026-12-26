@@ -34,7 +34,7 @@ pub(crate) fn sample_manifest(with_vision: bool) -> BonsaiAneManifest {
 }
 
 #[test]
-fn should_plan_only_base_tier_head_reply_and_smallest_prefill_width() {
+fn should_plan_default_16k_startup_tier_when_declared_and_base_tier_otherwise() {
     let mut manifest = sample_manifest(true);
     manifest.context_slots = 131_072;
     manifest.bank_slots = Some(8_192);
@@ -43,7 +43,7 @@ fn should_plan_only_base_tier_head_reply_and_smallest_prefill_width() {
 
     let startup_tasks = collect_startup_prewarm_tasks(Path::new("/bundle"), &manifest)
         .expect("startup prewarm tasks");
-    // 1 output_head + 2 chunks × (`reply_1`, `prompt_32`) = 5 tasks (no `prompt_128`, vision, or 16K+).
+    // 1 output_head + 2 chunks × (`reply_1_ctx16384`, `prompt_32_ctx16384`) = 5 tasks (no `prompt_128`, vision, or 32K+).
     assert_eq!(startup_tasks.len(), 5);
     assert!(matches!(
         startup_tasks[0],
@@ -59,6 +59,26 @@ fn should_plan_only_base_tier_head_reply_and_smallest_prefill_width() {
         .collect();
     assert_eq!(
         decoder_names,
+        vec![
+            "reply_1_ctx16384",
+            "reply_1_ctx16384",
+            "prompt_32_ctx16384",
+            "prompt_32_ctx16384"
+        ]
+    );
+
+    let single_tier = sample_manifest(false);
+    let single_tasks = collect_startup_prewarm_tasks(Path::new("/bundle"), &single_tier)
+        .expect("single-tier prewarm tasks");
+    let single_names: Vec<&str> = single_tasks[1..]
+        .iter()
+        .map(|task| match task {
+            PrewarmProgramTask::DecoderBucket(spec) => spec.function_name.as_str(),
+            other => panic!("expected decoder bucket, got {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        single_names,
         vec!["reply_1", "reply_1", "prompt_32", "prompt_32"]
     );
 }

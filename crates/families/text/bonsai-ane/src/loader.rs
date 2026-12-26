@@ -39,8 +39,10 @@ use neural_engine::documents::vocabulary_head::vocabulary_head_interface;
 use thiserror::Error;
 
 use crate::bucket_preparation::prepare_base_tier_prefill_units;
+use crate::compiler_gate::AneCompilerGate;
 use crate::coreml_cache_hygiene::sweep_current_app_orphaned_e5_staging_bundles;
 use crate::dflash_speculation::BonsaiAneDrafterState;
+use crate::prewarm::{ANED_PER_APP_CACHE_BUDGET_BYTES, estimate_startup_aned_footprint_bytes};
 use crate::speculative_warmup::BackgroundSpeculativeWarmup;
 
 /// Why a pre-compiled pure-ANE bundle could not be loaded.
@@ -65,6 +67,7 @@ pub struct LoadedBonsaiAneModel {
     pub lexicon: PackedTernaryLexicon,
     pub vision_encoder: Option<VisionEncoderRunner>,
     pub drafter: Option<BonsaiAneDrafterState>,
+    pub(crate) compiler_gate: AneCompilerGate,
     pub(crate) speculative_warmup: BackgroundSpeculativeWarmup,
 }
 
@@ -212,20 +215,28 @@ pub fn load_bonsai_ane_bundle_with_options(
     let drafter = manifest.drafter.as_ref().map(|drafter_manifest| {
         BonsaiAneDrafterState::open(bundle_directory, drafter_manifest.clone())
     });
-    let base_tier = manifest.effective_bank_slots();
+    let startup_tier = manifest.default_startup_tier_slots();
+    let allow_wider_prefill_buckets =
+        estimate_startup_aned_footprint_bytes(bundle_directory, &manifest)
+            <= ANED_PER_APP_CACHE_BUDGET_BYTES;
+    let compiler_gate = AneCompilerGate::new(startup_tier);
     let mut loaded = LoadedBonsaiAneModel {
         manifest,
         stack,
         lexicon,
         vision_encoder,
         drafter,
-        speculative_warmup: BackgroundSpeculativeWarmup::new(),
+        compiler_gate: compiler_gate.clone(),
+        speculative_warmup: BackgroundSpeculativeWarmup::with_policy(
+            allow_wider_prefill_buckets,
+            compiler_gate,
+        ),
     };
     prepare_base_tier_prefill_units(&mut loaded, &load_progress)?;
-    // Warm up wider prefill buckets (`prompt_128`) and DFlash2 speculative
-    // programs quietly on a background thread so startup stays fast and 2B
-    // bundles fit inside macOS's ~3.5–4.0 GB `aned` cache (issues #3513, #3515).
-    loaded.schedule_background_speculative_warmup(base_tier);
+    // Warm DFlash2 speculative programs first on a background thread, and only
+    // warm wider `prompt_128` buckets when the bundle fits inside macOS's
+    // ~3.5–4.0 GB `aned` cache ceiling (issues #3513, #3515, #3538).
+    loaded.schedule_background_speculative_warmup(startup_tier);
     Ok(loaded)
 }
 
@@ -358,13 +369,13 @@ fn assemble_stateful_chunk(
     chunk_entry: &BonsaiAneChunkEntry,
     reply_bucket: StatefulChunkBucket,
 ) -> Result<StatefulChunk, BonsaiAneLoadError> {
-    let base_tier_slots = manifest.effective_bank_slots();
+    let startup_tier_slots = manifest.default_startup_tier_slots();
     let context_tiers = manifest.effective_context_tiers();
     let mut buckets = Vec::with_capacity(context_tiers.len() * manifest.function_widths.len());
     buckets.push(reply_bucket);
     for &tier_slots in &context_tiers {
         for &token_count in &manifest.function_widths {
-            if tier_slots == base_tier_slots && token_count == 1 {
+            if tier_slots == startup_tier_slots && token_count == 1 {
                 continue;
             }
             buckets.push(build_lazy_bucket(
@@ -377,7 +388,7 @@ fn assemble_stateful_chunk(
             )?);
         }
     }
-    let mut chunk = StatefulChunk::new(buckets, base_tier_slots)?;
+    let mut chunk = StatefulChunk::new(buckets, startup_tier_slots)?;
     if let Some(drafter) = &manifest.drafter {
         let mut verify_buckets = Vec::with_capacity(context_tiers.len());
         for &tier_slots in &context_tiers {
@@ -432,13 +443,13 @@ fn load_reply_bucket(
     chunk_index: usize,
     chunk_entry: &BonsaiAneChunkEntry,
 ) -> Result<StatefulChunkBucket, BonsaiAneLoadError> {
-    let base_tier_slots = manifest.effective_bank_slots();
+    let startup_tier_slots = manifest.default_startup_tier_slots();
     let spec = build_chunk_function_spec(
         bundle_directory,
         manifest,
         chunk_index,
         chunk_entry,
-        base_tier_slots,
+        startup_tier_slots,
         1,
         false,
     )?;
@@ -449,7 +460,7 @@ fn load_reply_bucket(
         spec.compute_units,
     )?;
     Ok(StatefulChunkBucket::loaded_for_tier(
-        base_tier_slots,
+        startup_tier_slots,
         1,
         program,
     ))

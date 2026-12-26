@@ -194,6 +194,10 @@ where
         receive_owner_result(completion_receiver).await
     }
 
+    fn uses_zero_mlx_gpu_memory(&self) -> bool {
+        Execution::USES_ZERO_MLX_GPU_MEMORY
+    }
+
     async fn collect_mlx_memory_telemetry(
         &self,
     ) -> Result<Option<MlxMemoryTelemetry>, InferenceEngineError> {

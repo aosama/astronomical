@@ -11,6 +11,7 @@ mod live_memory_limit_during_reply;
 mod live_memory_limit_wired_budget;
 mod model_visible_correction;
 mod neural_engine_preparation;
+mod parked_zero_gpu_runtime;
 mod prefill_progress;
 mod ready_and_model_lifecycle;
 pub(super) mod scripted_chat_test_doubles;

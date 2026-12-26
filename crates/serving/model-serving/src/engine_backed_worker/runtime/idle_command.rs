@@ -116,6 +116,43 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
         Ok(())
     }
 
+    async fn clear_parked_zero_gpu_astro_ssd_prompt_cache(
+        &mut self,
+        model_id: Option<String>,
+    ) -> Result<Option<WorkerEvent>, WorkerRuntimeError> {
+        let Some(parked_engine) = self.parked_zero_gpu_runtime.parked_engine_mut() else {
+            return Ok(None);
+        };
+        parked_engine
+            .clear_astro_ssd_prompt_cache(model_id)
+            .await
+            .map_err(
+                |engine_error| WorkerRuntimeError::AstroSsdPromptCacheClearFailed {
+                    reason: engine_error.to_string(),
+                },
+            )
+    }
+
+    async fn clear_loaded_engine_astro_ssd_prompt_cache(
+        &mut self,
+        model_id: Option<String>,
+    ) -> Result<Option<WorkerEvent>, WorkerRuntimeError> {
+        let Some(crate::engine_backed_worker::LoadedRuntime::Autoregressive(loaded_model)) =
+            self.loaded_runtime.as_mut()
+        else {
+            return Ok(None);
+        };
+        loaded_model
+            .engine
+            .clear_astro_ssd_prompt_cache(model_id)
+            .await
+            .map_err(
+                |engine_error| WorkerRuntimeError::AstroSsdPromptCacheClearFailed {
+                    reason: engine_error.to_string(),
+                },
+            )
+    }
+
     /// Clears the persistent astro SSD prompt cache footprint for a scoped or global model identity.
     ///
     /// A loaded engine gets first ownership so its in-memory index is reset on
@@ -135,25 +172,31 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
                 .is_some_and(ModelFactory::performance_attribution_enabled),
             model_id.as_deref(),
         );
-        if let Some(crate::engine_backed_worker::LoadedRuntime::Autoregressive(loaded_model)) =
-            self.loaded_runtime.as_mut()
-            && let Some(clear_event) = loaded_model
-                .engine
-                .clear_astro_ssd_prompt_cache(model_id.clone())
-                .await
-                .map_err(
-                    |engine_error| WorkerRuntimeError::AstroSsdPromptCacheClearFailed {
-                        reason: engine_error.to_string(),
-                    },
-                )?
+        let parked_clear_event = self
+            .clear_parked_zero_gpu_astro_ssd_prompt_cache(model_id.clone())
+            .await?;
+        if let Some(clear_event) = self
+            .clear_loaded_engine_astro_ssd_prompt_cache(model_id.clone())
+            .await?
         {
             self.emit_astro_ssd_prompt_cache_stats(event_writer).await?;
             event_writer.send_event(&clear_event).await?;
             return Ok(());
         }
+        let clear_event = match parked_clear_event {
+            Some(event) => event,
+            None => self.clear_factory_astro_ssd_prompt_cache_directory(model_id)?,
+        };
+        event_writer.send_event(&clear_event).await?;
+        Ok(())
+    }
 
+    fn clear_factory_astro_ssd_prompt_cache_directory(
+        &self,
+        model_id: Option<String>,
+    ) -> Result<WorkerEvent, WorkerRuntimeError> {
         #[cfg(feature = "direct-mlx")]
-        let clear_event = {
+        {
             let clear_outcome = match self
                 .model_factory
                 .as_ref()
@@ -176,22 +219,21 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
                     bytes_freed: 0,
                 },
             };
-            WorkerEvent::AstroSsdPromptCacheCleared {
+            Ok(WorkerEvent::AstroSsdPromptCacheCleared {
                 model_id: clear_outcome.model_id,
                 blocks_removed: clear_outcome.blocks_removed,
                 bytes_freed: clear_outcome.bytes_freed,
-            }
-        };
+            })
+        }
 
         #[cfg(not(feature = "direct-mlx"))]
-        let clear_event = WorkerEvent::AstroSsdPromptCacheCleared {
-            model_id,
-            blocks_removed: 0,
-            bytes_freed: 0,
-        };
-
-        event_writer.send_event(&clear_event).await?;
-        Ok(())
+        {
+            Ok(WorkerEvent::AstroSsdPromptCacheCleared {
+                model_id,
+                blocks_removed: 0,
+                bytes_freed: 0,
+            })
+        }
     }
 }
 

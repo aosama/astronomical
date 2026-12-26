@@ -245,6 +245,17 @@ pub(crate) struct ScriptedChatEngine {
     /// A ceiling below this is refused with this floor, as an engine does
     /// when the running reply holds more than the ceiling allows.
     refused_ceiling_floor_bytes: Option<u64>,
+    pub(super) reports_zero_mlx_gpu_memory: bool,
+    pub(super) drop_counter: Option<Arc<AtomicUsize>>,
+    pub(super) cache_clear_calls: Option<Arc<AtomicUsize>>,
+}
+
+impl Drop for ScriptedChatEngine {
+    fn drop(&mut self) {
+        if let Some(counter) = &self.drop_counter {
+            counter.fetch_add(1, Ordering::SeqCst);
+        }
+    }
 }
 
 impl ScriptedChatEngine {
@@ -299,6 +310,9 @@ impl ScriptedChatEngine {
             load_floor_bytes: 1,
             adopted_ceilings: Arc::new(Mutex::new(Vec::new())),
             refused_ceiling_floor_bytes: None,
+            reports_zero_mlx_gpu_memory: false,
+            drop_counter: None,
+            cache_clear_calls: None,
         }
     }
 
@@ -485,7 +499,14 @@ impl InferenceEngine for ScriptedChatEngine {
         &mut self,
         _model_id: Option<String>,
     ) -> Result<Option<WorkerEvent>, InferenceEngineError> {
+        if let Some(counter) = &self.cache_clear_calls {
+            counter.fetch_add(1, Ordering::SeqCst);
+        }
         Ok(self.astro_ssd_prompt_cache_clear_event.clone())
+    }
+
+    fn uses_zero_mlx_gpu_memory(&self) -> bool {
+        self.reports_zero_mlx_gpu_memory
     }
 
     async fn collect_mlx_memory_telemetry(

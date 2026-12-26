@@ -2,85 +2,16 @@ use std::future::Future;
 
 use crate::InferenceEngineError;
 use ipc_protocol::{
-    ExpertMemoryMode, ModelLoadStage, NeuralEnginePrefillStatus, RequestId,
+    ExpertMemoryMode, NeuralEnginePrefillStatus, RequestId,
     WorkerAstroSsdPromptCacheRequestDiagnostics, WorkerEvent, WorkerPromptProcessingPhase,
     WorkerPromptWorkReuse,
 };
 
 use super::EngineLoadResult;
+pub use super::load_progress::{LoadProgressReporter, LoadProgressUpdate};
 use crate::memory::telemetry::MlxMemoryLimitAdjustment;
 use crate::memory::telemetry::MlxMemoryTelemetry;
 pub use memory_policy::telemetry::ExpertResidencyTelemetry;
-
-/// Incremental progress emitted by an engine while loading weights or compiling programs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct LoadProgressUpdate {
-    pub completed_units: u32,
-    pub total_units: u32,
-    pub elapsed_millis: u64,
-    pub stage: Option<ModelLoadStage>,
-}
-
-/// Optional non-blocking sink handed to [`MlxInferenceExecution::load_with_progress`].
-#[derive(Clone, Default)]
-pub struct LoadProgressReporter {
-    sender: Option<tokio::sync::mpsc::UnboundedSender<LoadProgressUpdate>>,
-}
-
-impl LoadProgressReporter {
-    #[must_use]
-    pub fn from_optional_sender(
-        sender: Option<tokio::sync::mpsc::UnboundedSender<LoadProgressUpdate>>,
-    ) -> Self {
-        Self { sender }
-    }
-
-    /// Creates a connected reporter and receiver pair for observing load progress updates.
-    #[must_use]
-    pub fn channel() -> (
-        Self,
-        tokio::sync::mpsc::UnboundedReceiver<LoadProgressUpdate>,
-    ) {
-        let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
-        (
-            Self {
-                sender: Some(sender),
-            },
-            receiver,
-        )
-    }
-
-    pub fn report(&self, completed_units: u32, total_units: u32, elapsed_millis: u64) {
-        self.report_with_stage(completed_units, total_units, elapsed_millis, None);
-    }
-
-    pub fn report_stage(
-        &self,
-        completed_units: u32,
-        total_units: u32,
-        elapsed_millis: u64,
-        stage: ModelLoadStage,
-    ) {
-        self.report_with_stage(completed_units, total_units, elapsed_millis, Some(stage));
-    }
-
-    fn report_with_stage(
-        &self,
-        completed_units: u32,
-        total_units: u32,
-        elapsed_millis: u64,
-        stage: Option<ModelLoadStage>,
-    ) {
-        if let Some(sender) = &self.sender {
-            let _ = sender.send(LoadProgressUpdate {
-                completed_units,
-                total_units,
-                elapsed_millis,
-                stage,
-            });
-        }
-    }
-}
 
 /// Asynchronous inference-engine contract that keeps runtime-affine work off Tokio threads.
 pub trait InferenceEngine {
@@ -187,6 +118,14 @@ pub trait InferenceEngine {
         async move { Ok(None) }
     }
 
+    /// Whether this engine runs completely off MLX/GPU memory (e.g. a pure
+    /// Apple Neural Engine bundle), allowing the worker to keep it parked
+    /// co-resident across MLX/GPU model swaps without GPU memory contention.
+    #[must_use]
+    fn uses_zero_mlx_gpu_memory(&self) -> bool {
+        false
+    }
+
     /// Updates the live MLX memory ceiling on the engine's owning execution context.
     fn update_mlx_memory_limit(
         &mut self,
@@ -215,6 +154,10 @@ pub trait MlxInferenceExecution: 'static {
     /// ready. One that does not is answered on the caller's side, so a gone
     /// owner thread is never reported as a stopped preparation it never had.
     const PREPARES_NEURAL_ENGINE_PROGRAMS: bool = false;
+
+    /// Whether this execution allocates zero MLX or GPU memory (pure Apple
+    /// Neural Engine execution).
+    const USES_ZERO_MLX_GPU_MEMORY: bool = false;
 
     /// Loads model resources on the owning MLX thread.
     fn load(&mut self) -> Result<EngineLoadResult, InferenceEngineError>;

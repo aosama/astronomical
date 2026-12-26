@@ -33,6 +33,8 @@ where
                 crate::engine_backed_worker::agx_residency_keep_alive::AgxResidencyKeepAliveState::default(),
             coresident_audio_helpers:
                 crate::engine_backed_worker::coresident_audio_helpers::CoresidentAudioHelpers::empty(),
+            parked_zero_gpu_runtime:
+                crate::engine_backed_worker::parked_zero_gpu_runtime::ParkedZeroGpuRuntime::empty(),
         }
     }
 }
@@ -72,6 +74,8 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
                 crate::engine_backed_worker::agx_residency_keep_alive::AgxResidencyKeepAliveState::default(),
             coresident_audio_helpers:
                 crate::engine_backed_worker::coresident_audio_helpers::CoresidentAudioHelpers::empty(),
+            parked_zero_gpu_runtime:
+                crate::engine_backed_worker::parked_zero_gpu_runtime::ParkedZeroGpuRuntime::empty(),
         }
     }
 
