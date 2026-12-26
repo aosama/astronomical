@@ -25,7 +25,7 @@ fn deterministic_matrix(rows: usize, cols: usize, seed: u64, scale: f32) -> Draf
     }
 }
 
-fn deterministic_vector(len: usize, seed: u64, base: f32, spread: f32) -> Vec<f32> {
+pub(super) fn deterministic_vector(len: usize, seed: u64, base: f32, spread: f32) -> Vec<f32> {
     let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ 0xa076_1d64_78bd_642f;
     let mut values = Vec::with_capacity(len);
     for _ in 0..len {
@@ -38,7 +38,7 @@ fn deterministic_vector(len: usize, seed: u64, base: f32, spread: f32) -> Vec<f3
     values
 }
 
-fn synthetic_drafter_shape(
+pub(super) fn synthetic_drafter_shape(
     hidden: usize,
     kv_slots: usize,
     ingest_width: usize,
@@ -67,7 +67,7 @@ fn synthetic_drafter_shape(
     }
 }
 
-fn synthetic_drafter_weights(shape: &DFlashDrafterShape) -> DFlashDrafterPackageWeights {
+pub(super) fn synthetic_drafter_weights(shape: &DFlashDrafterShape) -> DFlashDrafterPackageWeights {
     let h = shape.hidden_size;
     let q = shape.query_channels();
     let kv = shape.key_value_channels();
@@ -508,7 +508,7 @@ fn should_reject_invalid_drafter_shapes_and_reconstruct_interfaces_exactly() {
     );
 }
 
-fn slice_tap_columns_fp16(
+pub(super) fn slice_tap_columns_fp16(
     all_taps_f32: &[Vec<f32>],
     hidden: usize,
     total_ctx: usize,
@@ -552,6 +552,26 @@ fn assert_runner_zero_off_ane(runner: &mut DFlashDrafterRunner) {
     assert_eq!(ingest_off, 0, "ingest_context had {ingest_off} off-ANE ops");
 }
 
+pub(super) fn compile_and_load_synthetic_drafter(
+    shape: &DFlashDrafterShape,
+    weights: &DFlashDrafterPackageWeights,
+) -> (tempfile::TempDir, DFlashDrafterRunner) {
+    let (_interfaces, package) =
+        build_dflash_drafter_package(shape, weights, DrafterWeightEncoding::SymmetricInt8)
+            .expect("build drafter package");
+    let temp_dir = tempfile::tempdir().expect("tempdir");
+    let package_dir = write_ml_package(temp_dir.path(), &package).expect("write package");
+    let compiled_dir = temp_dir.path().join("drafter.mlmodelc");
+    compile_model_to(&package_dir, &compiled_dir).expect("compile drafter");
+    let runner = DFlashDrafterRunner::load(
+        &compiled_dir,
+        shape.clone(),
+        CoreMlComputeUnits::CpuAndNeuralEngine,
+    )
+    .expect("load drafter runner");
+    (temp_dir, runner)
+}
+
 #[test]
 #[cfg_attr(
     not(target_os = "macos"),
@@ -560,19 +580,7 @@ fn assert_runner_zero_off_ane(runner: &mut DFlashDrafterRunner) {
 fn should_run_pure_ane_dflash_drafter_with_zero_off_ane_and_exact_reference_parity() {
     let shape = synthetic_drafter_shape(1024, 160, 64);
     let weights = synthetic_drafter_weights(&shape);
-    let (_ifaces, package) =
-        build_dflash_drafter_package(&shape, &weights, DrafterWeightEncoding::SymmetricInt8)
-            .expect("build drafter package");
-    let temp = tempfile::tempdir().expect("tempdir");
-    let pkg_dir = write_ml_package(temp.path(), &package).expect("write package");
-    let compiled_dir = temp.path().join("drafter.mlmodelc");
-    compile_model_to(&pkg_dir, &compiled_dir).expect("compile drafter");
-    let mut runner = DFlashDrafterRunner::load(
-        &compiled_dir,
-        shape.clone(),
-        CoreMlComputeUnits::CpuAndNeuralEngine,
-    )
-    .expect("load drafter runner");
+    let (_temp, mut runner) = compile_and_load_synthetic_drafter(&shape, &weights);
     assert_runner_zero_off_ane(&mut runner);
 
     let (h, prompt_len, new_accepted) = (shape.hidden_size, 72_usize, 3_usize);
@@ -650,19 +658,7 @@ fn should_prevent_fp16_overflow_on_large_residual_drafter_weights() {
     for value in &mut weights.layers[0].down_projection.row_major_f32 {
         *value *= 200.0;
     }
-    let (_ifaces, package) =
-        build_dflash_drafter_package(&shape, &weights, DrafterWeightEncoding::SymmetricInt8)
-            .expect("build large-residual drafter package");
-    let temp = tempfile::tempdir().expect("tempdir");
-    let pkg_dir = write_ml_package(temp.path(), &package).expect("write package");
-    let compiled_dir = temp.path().join("drafter.mlmodelc");
-    compile_model_to(&pkg_dir, &compiled_dir).expect("compile drafter");
-    let mut runner = DFlashDrafterRunner::load(
-        &compiled_dir,
-        shape.clone(),
-        CoreMlComputeUnits::CpuAndNeuralEngine,
-    )
-    .expect("load drafter runner");
+    let (_temp, mut runner) = compile_and_load_synthetic_drafter(&shape, &weights);
     assert_runner_zero_off_ane(&mut runner);
 
     let (h, ctx_len) = (shape.hidden_size, 8_usize);

@@ -34,7 +34,9 @@ use text_generation::TextInferenceRequest;
 use crate::bucket_preparation::{
     encode_request_images, prepare_state_and_buckets_for_request, run_error_to_fatal,
 };
-use crate::dflash_speculation::AneSpeculationSession;
+use crate::dflash_speculation::{
+    AneSpeculationSession, finalize_request_speculation, open_request_speculation_session,
+};
 use crate::loader::{
     BonsaiAneLoadOptions, LoadedBonsaiAneModel, load_bonsai_ane_bundle_with_options,
 };
@@ -137,12 +139,13 @@ impl BonsaiAneInferenceExecution {
         let is_final_prompt_chunk = active.prompt_cursor + step_len == active.prompt_tokens.len();
         let last_width = ingest_prompt_slice(loaded, active, step_len)?;
         if let Some(speculation) = active.speculation.as_mut() {
+            let step_tokens = &active.prompt_tokens[step_start_pos..step_start_pos + last_width];
             speculation
                 .record_step_taps(
                     &loaded.stack,
                     step_start_pos,
-                    last_width,
-                    active.prompt_tokens.len(),
+                    step_tokens,
+                    Some(&active.prompt_tokens),
                 )
                 .map_err(run_error_to_fatal)?;
         }
@@ -219,14 +222,11 @@ impl BonsaiAneInferenceExecution {
         active.last_emitted_token = Some(next_token);
         let is_eos = self.eos_token_ids.contains(&next_token);
         let hit_budget = active.generated_count >= active.max_output_tokens;
-        let loaded = self.loaded.as_ref().expect("loaded model present");
+        let loaded_ref = self.loaded.as_ref().expect("loaded model present");
         let is_terminal =
-            is_eos || hit_budget || loaded.stack.position() >= loaded.stack.context_slots();
+            is_eos || hit_budget || loaded_ref.stack.position() >= loaded_ref.stack.context_slots();
         let stats = if is_terminal {
-            active.speculation.as_mut().map(|speculation| {
-                speculation.discard_queued_tokens();
-                speculation.statistics()
-            })
+            finalize_request_speculation(&mut active.speculation, self.loaded.as_mut())
         } else {
             None
         };
@@ -372,6 +372,7 @@ impl MlxInferenceExecution for BonsaiAneInferenceExecution {
         loaded.poll_background_speculative_warmup();
         let active_tier = loaded.stack.active_tier_slots();
         loaded.schedule_background_speculative_warmup(active_tier);
+        loaded.maybe_schedule_next_tier_lookahead();
         let restored_image_pad_tokens =
             count_image_pad_tokens(&prompt_tokens[..restored_token_count], image_pad_token_id);
         let needs_vision_encoding = inference_request.has_processed_visual_images()
@@ -385,11 +386,8 @@ impl MlxInferenceExecution for BonsaiAneInferenceExecution {
         let start_diagnostics = cache_state
             .as_ref()
             .and_then(|state| state.diagnostics.clone());
-        let speculation = loaded
-            .manifest
-            .drafter
-            .as_ref()
-            .map(|drafter| AneSpeculationSession::new(seed, drafter));
+        let speculation =
+            open_request_speculation_session(loaded, seed, &prompt_tokens[..restored_token_count]);
         self.active_request = Some(build_active_request(
             &inference_request,
             restored_token_count,
@@ -450,10 +448,8 @@ impl MlxInferenceExecution for BonsaiAneInferenceExecution {
         if let Some(active) = &mut self.active_request
             && active.request_id == request_id
         {
-            if let Some(speculation) = active.speculation.as_mut() {
-                speculation.discard_queued_tokens();
-                drafting_stats = Some(speculation.statistics());
-            }
+            drafting_stats =
+                finalize_request_speculation(&mut active.speculation, self.loaded.as_mut());
             self.active_request = None;
             if let Some(loaded) = self.loaded.as_mut() {
                 let _ = loaded.stack.restart();
@@ -517,6 +513,7 @@ fn sample_next_token_from_stack(
         .max_output_tokens
         .saturating_sub(active.generated_count);
     loaded.poll_background_speculative_warmup();
+    loaded.maybe_schedule_next_tier_lookahead();
     let speculation_is_resident = loaded.is_speculation_resident_for_active_tier();
     if !speculation_is_resident {
         let active_tier = loaded.stack.active_tier_slots();
@@ -566,7 +563,7 @@ fn sample_next_token_from_stack(
             !speculation_is_resident || speculation.note_fallback_token(plain_elapsed_ms);
         if needs_taps {
             speculation
-                .record_step_taps(&loaded.stack, step_pos, 1, 0)
+                .record_step_taps(&loaded.stack, step_pos, &[prev_token], None)
                 .map_err(run_error_to_fatal)?;
         }
     }

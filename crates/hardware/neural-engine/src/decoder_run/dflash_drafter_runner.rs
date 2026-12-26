@@ -9,6 +9,10 @@
 
 use std::path::Path;
 
+use super::dflash_drafter_prefix::{
+    DrafterPrefixHistory, copy_padded_channel_major_tap_slice, populate_sliding_window_mask,
+    reset_dirty_context_masks, validate_tap_slice_dimensions,
+};
 use super::rotary_position_cache::RotaryPositionCache;
 use crate::core_ml::{CoreMlComputeUnits, CoreMlGraphProgram, CoreMlProgramError, CoreMlState};
 use crate::documents::decoder_layer::causal_attention::MASKED_SCORE;
@@ -45,6 +49,7 @@ pub struct DFlashDrafterRunner {
     write_cursor: usize,
     next_context_position: usize,
     has_context: bool,
+    prefix_history: DrafterPrefixHistory,
     tap_names: Vec<String>,
     kv_state_names: Vec<String>,
     ingest_kv_output_names: Vec<String>,
@@ -121,6 +126,7 @@ impl DFlashDrafterRunner {
             write_cursor: 0,
             next_context_position: 0,
             has_context: false,
+            prefix_history: DrafterPrefixHistory::new(),
             tap_names,
             kv_state_names,
             ingest_kv_output_names,
@@ -164,8 +170,46 @@ impl DFlashDrafterRunner {
         self.write_cursor
     }
 
-    /// Resets the drafter KV state for a new request starting at `first_context_position`.
+    /// Resets the drafter KV state for a new request starting at `first_context_position`
+    /// without prefix token tracking.
     pub fn reset(&mut self, first_context_position: usize) -> Result<(), DrafterRunnerError> {
+        self.clear_kv_state_at(first_context_position)?;
+        self.prefix_history.reset_untracked();
+        Ok(())
+    }
+
+    /// Resets the drafter KV state before ingesting taps starting at
+    /// `prefix_tokens.len()`, recording `prefix_tokens` (`[0 .. first_context_position)`)
+    /// so subsequent turns can verify and rewind to any matching prefix.
+    pub fn reset_with_prefix(&mut self, prefix_tokens: &[u32]) -> Result<(), DrafterRunnerError> {
+        self.clear_kv_state_at(prefix_tokens.len())?;
+        self.prefix_history.reset_with_prefix(prefix_tokens);
+        Ok(())
+    }
+
+    /// Rewinds `write_cursor` and `next_context_position` in `O(target_prefix.len())`
+    /// (`0` Neural Engine dispatches) when the resident drafter KV buffer already
+    /// holds a valid window covering `target_prefix` (`[0 .. target_prefix.len())`).
+    pub fn rewind_to_matching_prefix(&mut self, target_prefix: &[u32]) -> bool {
+        let Some(rewound_cursor) = self.prefix_history.plan_rewind(
+            target_prefix,
+            self.write_cursor,
+            self.next_context_position,
+        ) else {
+            return false;
+        };
+        self.write_cursor = rewound_cursor;
+        self.next_context_position = target_prefix.len();
+        self.has_context = rewound_cursor > 0;
+        self.prefix_history.truncate_to(target_prefix.len());
+        self.clear_dirty_masks();
+        true
+    }
+
+    fn clear_kv_state_at(
+        &mut self,
+        first_context_position: usize,
+    ) -> Result<(), DrafterRunnerError> {
         self.state.zero_all()?;
         self.clear_dirty_masks();
         self.write_cursor = 0;
@@ -175,20 +219,36 @@ impl DFlashDrafterRunner {
     }
 
     /// Bulk-ingests `token_count` channel-major `[hidden_size, token_count]`
-    /// target tap slices (one slice per tapped layer) into `drafter_kv_<L>`.
-    ///
-    /// When `token_count` exceeds `sliding_window`, only the newest
-    /// `sliding_window` rows are ingested and `next_context_position` advances
-    /// across the skipped prefix.
+    /// target tap slices into `drafter_kv_<L>`.
     pub fn ingest_context_taps(
         &mut self,
         taps_by_layer: &[&[u16]],
         token_count: usize,
     ) -> Result<(), DrafterRunnerError> {
+        self.ingest_context_taps_inner(taps_by_layer, token_count, None)
+    }
+
+    /// Bulk-ingests `token_ids.len()` channel-major target tap slices while
+    /// appending `token_ids` to the resident prefix ledger for future rewinds.
+    pub fn ingest_context_taps_with_tokens(
+        &mut self,
+        taps_by_layer: &[&[u16]],
+        token_ids: &[u32],
+    ) -> Result<(), DrafterRunnerError> {
+        self.ingest_context_taps_inner(taps_by_layer, token_ids.len(), Some(token_ids))
+    }
+
+    fn ingest_context_taps_inner(
+        &mut self,
+        taps_by_layer: &[&[u16]],
+        token_count: usize,
+        tracked_token_ids: Option<&[u32]>,
+    ) -> Result<(), DrafterRunnerError> {
         self.validate_tap_slices(taps_by_layer, token_count)?;
         if token_count == 0 {
             return Ok(());
         }
+        let position_before = self.next_context_position;
         let max_keep = self.shape.sliding_window.min(
             self.shape
                 .kv_slot_count
@@ -196,55 +256,70 @@ impl DFlashDrafterRunner {
         );
         let skip = token_count.saturating_sub(max_keep);
         if skip > 0 {
-            self.reset(self.next_context_position + skip)?;
+            self.clear_kv_state_at(self.next_context_position + skip)?;
         }
         let ingest_width = self.shape.ingest_context_width;
         let mut offset = skip;
         while offset < token_count {
             let chunk_len = (token_count - offset).min(ingest_width);
-            self.compact_kv_if_needed(chunk_len)?;
-            self.write_padded_tap_inputs(
-                true,
-                taps_by_layer,
-                token_count,
-                offset,
-                chunk_len,
-                ingest_width,
-            )?;
-            let (cosines_fp16, sines_fp16) = self
-                .rotary_cache
-                .tables_fp16(self.next_context_position, ingest_width);
-            self.ingest_program
-                .write_input(DRAFTER_CONTEXT_ROTARY_COSINES_NAME, cosines_fp16)?;
-            self.ingest_program
-                .write_input(DRAFTER_CONTEXT_ROTARY_SINES_NAME, sines_fp16)?;
-            self.ingest_program.predict()?;
-            let packed_kv_width = self.shape.key_value_channels() * 2;
-            let valid_elements = chunk_len * packed_kv_width;
-            for layer_index in 0..self.shape.layer_count() {
-                self.ingest_program.read_output(
-                    &self.ingest_kv_output_names[layer_index],
-                    &mut self.ingest_kv_scratch_fp16,
-                )?;
-                self.state.write_fp16_rows(
-                    &self.kv_state_names[layer_index],
-                    self.write_cursor,
-                    chunk_len,
-                    &self.ingest_kv_scratch_fp16[..valid_elements],
-                )?;
-            }
-            self.write_cursor += chunk_len;
-            self.next_context_position += chunk_len;
-            self.has_context = true;
+            self.ingest_one_context_chunk(taps_by_layer, token_count, offset, chunk_len)?;
             offset += chunk_len;
+        }
+        match tracked_token_ids {
+            Some(token_ids) => self
+                .prefix_history
+                .append_tokens(token_ids, position_before),
+            None => self.prefix_history.note_untracked_advance(token_count),
         }
         Ok(())
     }
 
-    /// Runs one `draft_round_<W>` pass: appends `new_context_count` (`0..=W`)
-    /// target tap rows into `drafter_kv_<L>`, attends `[anchor | W-1 masks]`
-    /// (`block_embeddings_fp16`, channel-major `[H, W]`), and returns
-    /// `proposal_hidden` + row-major `selector_projected`.
+    fn ingest_one_context_chunk(
+        &mut self,
+        taps_by_layer: &[&[u16]],
+        token_count: usize,
+        offset: usize,
+        chunk_len: usize,
+    ) -> Result<(), DrafterRunnerError> {
+        let ingest_width = self.shape.ingest_context_width;
+        self.compact_kv_if_needed(chunk_len)?;
+        self.write_padded_tap_inputs(
+            true,
+            taps_by_layer,
+            token_count,
+            offset,
+            chunk_len,
+            ingest_width,
+        )?;
+        let (cosines_fp16, sines_fp16) = self
+            .rotary_cache
+            .tables_fp16(self.next_context_position, ingest_width);
+        self.ingest_program
+            .write_input(DRAFTER_CONTEXT_ROTARY_COSINES_NAME, cosines_fp16)?;
+        self.ingest_program
+            .write_input(DRAFTER_CONTEXT_ROTARY_SINES_NAME, sines_fp16)?;
+        self.ingest_program.predict()?;
+        let valid_elements = chunk_len * self.shape.key_value_channels() * 2;
+        for layer_index in 0..self.shape.layer_count() {
+            self.ingest_program.read_output(
+                &self.ingest_kv_output_names[layer_index],
+                &mut self.ingest_kv_scratch_fp16,
+            )?;
+            self.state.write_fp16_rows(
+                &self.kv_state_names[layer_index],
+                self.write_cursor,
+                chunk_len,
+                &self.ingest_kv_scratch_fp16[..valid_elements],
+            )?;
+        }
+        self.write_cursor += chunk_len;
+        self.next_context_position += chunk_len;
+        self.has_context = true;
+        Ok(())
+    }
+
+    /// Runs one `draft_round_<W>` pass and copies out `proposal_hidden` +
+    /// row-major `selector_projected`.
     pub fn draft_round(
         &mut self,
         new_taps_by_layer: &[&[u16]],
@@ -256,6 +331,8 @@ impl DFlashDrafterRunner {
             new_context_count,
             block_embeddings_fp16,
         )?;
+        self.prefix_history
+            .note_untracked_advance(new_context_count);
         let proposal_slots = self.shape.proposal_slot_count();
         let mut proposal_hidden_fp16 = vec![0_u16; self.shape.hidden_size * proposal_slots];
         self.draft_program.read_output(
@@ -269,10 +346,7 @@ impl DFlashDrafterRunner {
         })
     }
 
-    /// Runs one `draft_round_<W>` pass without copying `proposal_hidden` out of
-    /// its IOSurface (for zero-copy IOSurface aliasing directly into
-    /// `output_head:draft_<W-1>`) and returns the row-major `selector_projected`
-    /// slice borrowed from reusable internal scratch with zero heap allocations.
+    /// Zero-copy `draft_round_<W>` pass keeping `proposal_hidden` on its IOSurface.
     pub fn draft_round_zero_copy(
         &mut self,
         new_taps_by_layer: &[&[u16]],
@@ -284,6 +358,28 @@ impl DFlashDrafterRunner {
             new_context_count,
             block_embeddings_fp16,
         )?;
+        self.prefix_history
+            .note_untracked_advance(new_context_count);
+        self.populate_selector_projected_scratch()?;
+        Ok(&self.selector_projected_scratch_f32)
+    }
+
+    /// Tracked variant of [`Self::draft_round_zero_copy`] that records
+    /// `new_context_token_ids` (`0..=W`) into the resident prefix ledger.
+    pub fn draft_round_zero_copy_with_tokens(
+        &mut self,
+        new_taps_by_layer: &[&[u16]],
+        new_context_token_ids: &[u32],
+        block_embeddings_fp16: &[u16],
+    ) -> Result<&[f32], DrafterRunnerError> {
+        let position_before = self.next_context_position;
+        self.execute_draft_round_kernel(
+            new_taps_by_layer,
+            new_context_token_ids.len(),
+            block_embeddings_fp16,
+        )?;
+        self.prefix_history
+            .append_tokens(new_context_token_ids, position_before);
         self.populate_selector_projected_scratch()?;
         Ok(&self.selector_projected_scratch_f32)
     }
@@ -359,18 +455,13 @@ impl DFlashDrafterRunner {
     }
 
     fn clear_dirty_masks(&mut self) {
-        if self.mask_dirty_upper_bound == 0 {
-            return;
-        }
-        let masked_bits = f32_to_f16_bits(MASKED_SCORE);
-        let dirty_slots = self.mask_dirty_upper_bound.min(self.shape.kv_slot_count);
-        if self.shape.has_sliding_attention_layer() {
-            self.sliding_mask_fp16[..dirty_slots * self.shape.block_size].fill(masked_bits);
-        }
-        if self.shape.has_full_attention_layer() {
-            self.full_mask_fp16[..dirty_slots].fill(masked_bits);
-        }
-        self.mask_dirty_upper_bound = 0;
+        reset_dirty_context_masks(
+            &self.shape,
+            &mut self.sliding_mask_fp16,
+            &mut self.full_mask_fp16,
+            &mut self.mask_dirty_upper_bound,
+            f32_to_f16_bits(MASKED_SCORE),
+        );
     }
 
     fn write_context_masks(
@@ -379,35 +470,18 @@ impl DFlashDrafterRunner {
     ) -> Result<(), DrafterRunnerError> {
         let masked_bits = f32_to_f16_bits(MASKED_SCORE);
         let zero_bits = f32_to_f16_bits(0.0);
-        let block_size = self.shape.block_size;
-        let window = self.shape.sliding_window;
         if valid_context_slots < self.mask_dirty_upper_bound {
             self.clear_dirty_masks();
         }
         if self.shape.has_sliding_attention_layer() {
-            // Trailing slots `valid_context_slots..kv_slot_count` remain pre-filled
-            // with `masked_bits`; interior slots well inside the sliding window are
-            // uniformly `zero_bits`.
-            let fully_masked_end =
-                (valid_context_slots + block_size.saturating_sub(1)).saturating_sub(window);
-            let boundary_start = valid_context_slots.saturating_sub(window);
-            let fully_masked_clamped = boundary_start.min(valid_context_slots);
-            if fully_masked_clamped > 0 {
-                self.sliding_mask_fp16[..fully_masked_clamped * block_size].fill(masked_bits);
-            }
-            let transition_end = fully_masked_end.min(valid_context_slots);
-            for slot in fully_masked_clamped..transition_end {
-                let row = &mut self.sliding_mask_fp16[slot * block_size..(slot + 1) * block_size];
-                for (block_idx, cell) in row.iter_mut().enumerate() {
-                    let is_visible = valid_context_slots + block_idx < slot + window;
-                    *cell = if is_visible { zero_bits } else { masked_bits };
-                }
-            }
-            if transition_end < valid_context_slots {
-                self.sliding_mask_fp16
-                    [transition_end * block_size..valid_context_slots * block_size]
-                    .fill(zero_bits);
-            }
+            populate_sliding_window_mask(
+                &mut self.sliding_mask_fp16,
+                valid_context_slots,
+                self.shape.block_size,
+                self.shape.sliding_window,
+                masked_bits,
+                zero_bits,
+            );
             self.draft_program
                 .write_input(DRAFTER_SLIDING_CONTEXT_MASK_NAME, &self.sliding_mask_fp16)?;
         }
@@ -471,20 +545,12 @@ impl DFlashDrafterRunner {
         taps_by_layer: &[&[u16]],
         token_count: usize,
     ) -> Result<(), DrafterRunnerError> {
-        if taps_by_layer.len() != self.shape.target_tap_count {
-            return Err(DrafterRunnerError::InvalidInput(
-                "tap slice count does not match target_tap_count",
-            ));
-        }
-        let expected_elements = self.shape.hidden_size * token_count;
-        for tap in taps_by_layer {
-            if tap.len() != expected_elements {
-                return Err(DrafterRunnerError::InvalidInput(
-                    "tap slice length does not match hidden_size * token_count",
-                ));
-            }
-        }
-        Ok(())
+        validate_tap_slice_dimensions(
+            taps_by_layer,
+            self.shape.target_tap_count,
+            self.shape.hidden_size,
+            token_count,
+        )
     }
 
     fn write_padded_tap_inputs(
@@ -504,26 +570,24 @@ impl DFlashDrafterRunner {
             &mut self.draft_program
         };
         for (tap_index, tap_name) in self.tap_names.iter().enumerate() {
+            if valid_len == 0 {
+                scratch.fill(0);
+                program.write_input(tap_name, scratch)?;
+                continue;
+            }
             if valid_len == target_width && source_offset == 0 && source_stride == target_width {
-                // Fast path: source already has contiguous `[hidden, target_width]`
-                // channel-major layout, so skip copying through `tap_scratch_fp16`.
                 program.write_input(tap_name, taps_by_layer[tap_index])?;
                 continue;
             }
-            if valid_len == 0 {
-                scratch.fill(0);
-            } else {
-                let source = taps_by_layer[tap_index];
-                for channel in 0..hidden {
-                    let src_start = channel * source_stride + source_offset;
-                    let dst_start = channel * target_width;
-                    scratch[dst_start..dst_start + valid_len]
-                        .copy_from_slice(&source[src_start..src_start + valid_len]);
-                    if valid_len < target_width {
-                        scratch[dst_start + valid_len..dst_start + target_width].fill(0);
-                    }
-                }
-            }
+            copy_padded_channel_major_tap_slice(
+                taps_by_layer[tap_index],
+                hidden,
+                source_stride,
+                source_offset,
+                valid_len,
+                target_width,
+                scratch,
+            );
             program.write_input(tap_name, scratch)?;
         }
         Ok(())

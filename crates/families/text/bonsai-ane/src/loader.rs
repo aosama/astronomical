@@ -88,6 +88,17 @@ impl LoadedBonsaiAneModel {
             .schedule_for_tier(&self.stack, self.drafter.as_ref(), tier_slots);
     }
 
+    /// Proactively warms the next context tier in the background once
+    /// `stack.position()` passes 75% of the active tier.
+    pub(crate) fn maybe_schedule_next_tier_lookahead(&mut self) {
+        let sync_width = synchronous_startup_prefill_width(&self.manifest.function_widths);
+        self.speculative_warmup.maybe_schedule_next_tier_lookahead(
+            &self.stack,
+            self.drafter.as_ref(),
+            sync_width,
+        );
+    }
+
     /// Returns `true` when every DFlash2 program (`drafter.mlmodelc`,
     /// `output_head:{verify_<W>,draft_<W-1>}`, and active-tier `verify_<W>`)
     /// is already resident so a speculative round will not block on Core ML.
@@ -147,11 +158,8 @@ impl<'a> BundleLoadProgress<'a> {
     }
 }
 
-/// Loads the single-token (`reply_1`) function of every chunk, the vocabulary
-/// output head, and `embed_tokens.bin` in parallel across threads. Multi-token
-/// prompt buckets (`prompt_128`, `prompt_32`, ...) and `vision_tower.mlmodelc`
-/// are deferred until first use so cold `coreml_model_cache` specialization
-/// finishes well within the daemon's startup budget and warm loads stay sub-second.
+/// Loads `reply_1` of every chunk, `output_head`, and `embed_tokens.bin` in
+/// parallel; wider prefill buckets and vision tower stay deferred.
 pub fn load_bonsai_ane_bundle(
     bundle_directory: &Path,
 ) -> Result<LoadedBonsaiAneModel, BonsaiAneLoadError> {
@@ -188,10 +196,8 @@ pub fn load_bonsai_ane_bundle_with_options(
     let manifest = BonsaiAneManifest::read_from_directory(bundle_directory)?;
     let startup_tier = manifest.default_startup_tier_slots();
     let compiler_gate = AneCompilerGate::new(startup_tier);
-    // Always pause background DFlash2 / wider-prefill threads from co-resident
-    // parked bundles while loading another bundle's startup units, including
-    // silent background preloads (`progress == None`), so `ANECompilerService`
-    // finishes parking every model's interactive startup tier first.
+    // Pause background DFlash2 threads on co-resident parked bundles while
+    // loading startup units (including silent background preloads).
     let _startup_compile_guard = compiler_gate.enter_foreground_compile(startup_tier);
     let total_units = count_startup_compilation_units(&manifest);
     let load_progress = BundleLoadProgress::new(progress, total_units);
@@ -240,17 +246,12 @@ pub fn load_bonsai_ane_bundle_with_options(
     };
     prepare_base_tier_prefill_units(&mut loaded, &load_progress)?;
     drop(_startup_compile_guard);
-    // Warm DFlash2 speculative programs first on a background thread, and only
-    // warm wider `prompt_128` buckets when `startup + DFlash2 + prompt_128` all
-    // fit inside macOS's ~3.5–4.0 GB `aned` cache ceiling (issues #3513, #3515, #3547).
     loaded.schedule_background_speculative_warmup(startup_tier);
     Ok(loaded)
 }
 
 /// Picks the single smallest multi-token prefill width (`> 1`, typically `32`)
-/// compiled synchronously during startup so initial chat prompts get fast
-/// multi-token prefill immediately while wider buckets (`prompt_128`) warm up
-/// asynchronously without evicting `reply_1` from `aned`'s cache.
+/// compiled synchronously during startup.
 #[must_use]
 pub(crate) fn synchronous_startup_prefill_width(function_widths: &[usize]) -> Option<usize> {
     function_widths
@@ -260,9 +261,8 @@ pub(crate) fn synchronous_startup_prefill_width(function_widths: &[usize]) -> Op
         .min()
 }
 
-/// Counts every synchronous startup unit compiled during model load:
-/// `embed_tokens.bin`, `output_head:main`, `reply_1`, and the smallest
-/// multi-token prefill bucket (`prompt_32`) across chunks.
+/// Counts synchronous startup units (`embed_tokens.bin`, `output_head:main`,
+/// `reply_1`, and smallest multi-token prefill bucket across chunks).
 pub(crate) fn count_startup_compilation_units(manifest: &BonsaiAneManifest) -> u32 {
     let chunk_count = manifest.chunks.len();
     let per_chunk_widths =

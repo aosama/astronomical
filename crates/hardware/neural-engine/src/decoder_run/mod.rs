@@ -6,6 +6,7 @@
 
 pub mod context_tier_plan;
 pub mod decoder_stack;
+mod dflash_drafter_prefix;
 pub mod dflash_drafter_runner;
 pub mod dflash_selector_codebooks;
 pub mod layer_program_run;

@@ -21,8 +21,15 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
-/// Serializes background DFlash2 program compilations across co-resident parked
-/// Neural Engine models so at most one background Core ML load runs on
+/// Serializes one bundle's complete DFlash2 speculative program set so
+/// co-resident parked bundles finish and publish one model's DFlash2 programs
+/// contiguously instead of interleaving sub-programs round-robin (issue #3551).
+/// Individual Core ML loads inside still yield immediately to foreground work
+/// via [`AneCompilerGate`].
+static PROCESS_MODEL_DFLASH_WARMUP_TURN: Mutex<()> = Mutex::new(());
+
+/// Serializes individual background Core ML loads across co-resident parked
+/// Neural Engine models so at most one background compilation runs on
 /// `ANECompilerService` at a time and yields cleanly between programs.
 static PROCESS_BACKGROUND_COMPILE_TURN: Mutex<()> = Mutex::new(());
 
@@ -80,6 +87,7 @@ pub struct BackgroundSpeculativeWarmup {
     drafter_scheduled: bool,
     heads_scheduled: bool,
     scheduled_tiers: BTreeSet<usize>,
+    lookahead_scheduled_tiers: BTreeSet<usize>,
     workers: Vec<JoinHandle<()>>,
 }
 
@@ -110,6 +118,7 @@ impl BackgroundSpeculativeWarmup {
             drafter_scheduled: false,
             heads_scheduled: false,
             scheduled_tiers: BTreeSet::new(),
+            lookahead_scheduled_tiers: BTreeSet::new(),
             workers: Vec::new(),
         }
     }
@@ -141,6 +150,49 @@ impl BackgroundSpeculativeWarmup {
         }
         self.spawn_worker(SpeculativeWarmupJob {
             tier_slots,
+            dflash,
+            decoder_buckets,
+        });
+    }
+
+    /// Proactively schedules background compilation of the next context tier's
+    /// decode (`reply_1`), synchronous prefill (`startup_prefill_width`), and
+    /// DFlash2 `verify_<W>` programs once `stack.position()` reaches 75% of the
+    /// active KV tier (`>= 6,144` on `8,192`-bank bundles, issue #3551).
+    pub(crate) fn maybe_schedule_next_tier_lookahead(
+        &mut self,
+        stack: &StatefulDecoderStack,
+        drafter: Option<&BonsaiAneDrafterState>,
+        startup_prefill_width: Option<usize>,
+    ) {
+        let active_tier = stack.active_tier_slots();
+        if stack.position() < (active_tier / 4).saturating_mul(3) {
+            return;
+        }
+        let Some(&next_tier_slots) = stack
+            .context_tiers()
+            .iter()
+            .find(|&&tier_slots| tier_slots > active_tier)
+        else {
+            return;
+        };
+        if !self.lookahead_scheduled_tiers.insert(next_tier_slots) {
+            return;
+        }
+        let is_new_tier = self.scheduled_tiers.insert(next_tier_slots);
+        let dflash = self.collect_dflash2_targets(stack, drafter, next_tier_slots, is_new_tier);
+        let mut requested_widths = vec![(next_tier_slots, 1)];
+        if let Some(prefill_width) = startup_prefill_width {
+            requested_widths.push((next_tier_slots, prefill_width));
+        }
+        let decoder_buckets = stack
+            .unloaded_bucket_specs_for_tier_widths(&requested_widths)
+            .unwrap_or_default();
+        if dflash.is_empty() && decoder_buckets.is_empty() {
+            return;
+        }
+        self.spawn_worker(SpeculativeWarmupJob {
+            tier_slots: next_tier_slots,
             dflash,
             decoder_buckets,
         });
@@ -295,6 +347,9 @@ fn run_warmup_job(
         "starting background pure-ANE DFlash2-first warmup"
     );
     if !job.dflash.is_empty() {
+        let _model_dflash_turn = PROCESS_MODEL_DFLASH_WARMUP_TURN
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let drafter_runner = load_optional_drafter(job.dflash.drafter_target, cancel, gate);
         let verify_head = load_optional_head(job.dflash.verify_head_spec, cancel, gate);
         let draft_head = load_optional_head(job.dflash.draft_head_spec, cancel, gate);

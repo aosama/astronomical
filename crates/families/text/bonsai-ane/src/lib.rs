@@ -8,6 +8,7 @@ mod compiler_gate;
 mod coreml_cache_hygiene;
 mod dflash_payoff;
 mod dflash_speculation;
+mod dflash_tap_buffer;
 mod engine;
 mod loader;
 mod prewarm;
