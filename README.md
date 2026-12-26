@@ -9,7 +9,7 @@
 Free, open-source AI studio for Apple silicon Macs. Tell Astronomical how much memory it may use, pick a model, and start working—in a side-by-side Document Canvas, Print & PDF Studio, voice dictation, local image studio, or your favorite coding agent. Nothing you type ever leaves your Mac.
 
 <p>
-<a href="https://github.com/aosama/astronomical/releases/download/v0.2.178/Astronomical-0.2.178-macOS-arm64.dmg"><img src="site/assets/download-for-mac.svg" alt="Download for Mac" width="170" height="34" style="vertical-align:middle"></a> <a href="https://discord.gg/E8a5qmhRhr"><img src="site/assets/discord.svg" alt="Discord" width="162" height="34" style="vertical-align:middle"></a>
+<a href="https://github.com/aosama/astronomical/releases/download/v0.2.179/Astronomical-0.2.179-macOS-arm64.dmg"><img src="site/assets/download-for-mac.svg" alt="Download for Mac" width="170" height="34" style="vertical-align:middle"></a> <a href="https://discord.gg/E8a5qmhRhr"><img src="site/assets/discord.svg" alt="Discord" width="162" height="34" style="vertical-align:middle"></a>
 </p>
 
 <sub>Apple silicon (M-series) · macOS 14 Sonoma or later · Apple Signed &amp; Notarized · <a href="https://getastronomical.com/">getastronomical.com</a> · <a href="LICENSE">Apache 2.0</a></sub>

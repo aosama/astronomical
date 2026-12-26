@@ -4,43 +4,40 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>Astronomical</title>
         <item>
-            <title>0.2.178</title>
-            <pubDate>Fri, 25 Dec 2026 12:46:39 -0500</pubDate>
-            <sparkle:version>3130</sparkle:version>
-            <sparkle:shortVersionString>0.2.178</sparkle:shortVersionString>
+            <title>0.2.179</title>
+            <pubDate>Fri, 25 Dec 2026 22:17:53 -0500</pubDate>
+            <sparkle:version>3135</sparkle:version>
+            <sparkle:shortVersionString>0.2.179</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
             <description sparkle:format="markdown"><![CDATA[## Speed
 
-How fast each measured model runs, against the previous release, is in the table on the [release page](https://github.com/aosama/astronomical/releases/tag/v0.2.178).
+How fast each measured model runs, against the previous release, is in the table on the [release page](https://github.com/aosama/astronomical/releases/tag/v0.2.179).
 
-## What's New
+## What's Changed
 
-### Pure Apple Neural Engine 4B & 9B Models (128K Context + Vision, 0.00 GB GPU)
-- Extended pure Apple Neural Engine execution and packaging to **Ternary Bonsai 2 4B** and **Ternary Bonsai 2 9B** alongside 2B, with full 128K (`131,072`-token) context, Qwen3.5 Vision, `0.00 GB` GPU/MLX memory, and `0` operations off the Apple Neural Engine (#3504, #3505).
-- Added 4B and 9B to the one-click Download Catalog and named all three bundles consistently as `Ternary-Bonsai-2-{2B,4B,9B}-ANE-vision-DFLASH2` (#3505, #3526).
+### Pure Apple Neural Engine Co-Residency, Startup Context Tier & Compiler Scheduling
+- **Co-resident zero-GPU pure-ANE runtime across MLX/GPU model swaps:** Pure Apple Neural Engine models (`0.00 GB` MLX/GPU memory) are now parked in host memory when swapping to any MLX/GPU chat, coding, image, speech, or decision model (whenever the configured memory ceiling is at least `8.00 GB`) and restored immediately on swap-back without unloading or recompiling Core ML programs. Parking automatically evicts before loading a different pure-ANE model or when the ceiling drops below `8.00 GB`, and forwards `astro_ssd_prompt_cache` clears (#3538, #3539).
+- **DFlash2-first, `coreml_model_cache`-budget-aware, foreground-yielding background warmup:** Background speculative warmup now compiles and publishes DFlash2 (`drafter`, speculative heads, and active-tier `verify_<W>`) first, skips background `prompt_128` compilation when the model's startup footprint already exceeds macOS `aned`'s `3.50 GB` per-app compiled-program budget (preventing self-eviction of active decode and prefill programs on 4B and 9B bundles while keeping `prompt_128` on 2B), yields between Core ML loads whenever foreground compilation is active, and skips superseded lower context tiers (#3538, #3539).
+- **`16,384`-slot default startup context tier:** Multi-tier `8,192`-bank pure-ANE bundles now start directly at the `16,384`-slot context tier and execute positions `0..=16,384` with masked unused archive banks, eliminating mid-conversation Core ML tier compilation across the `8,192`-token boundary (#3538, #3539).
 
-### Pure Apple Neural Engine DFlash2 Speculative Decoding
-- Added end-to-end pure Apple Neural Engine **DFlash2 speculative decoding** (`drafter.mlmodelc`, deferred-state verification, multifunction output head, exact ARM64 NEON algebraic DeltaNet state commit, lossless `keyed_sample` verification, and FP16-safe `1/16` residual scaling for 9B) across 2B, 4B, and 9B (#3507, #3510).
+### Qwen-Image-2.1 Acceleration & VAE Memory Reduction
+- **Fused Metal DiT kernels & `astro_image_prefix_key_value_cache`:** Added custom `BFloat16`/`Float16`/`Float32` Metal compute kernels for fused AdaLN modulation, fused gated residual + LayerNorm, fused SwiGLU, and fused QKV RMSNorm + 3D multimodal RoPE with static prompt-prefix projection reuse across all 60 DiT blocks and denoising steps via `astro_image_prefix_key_value_cache`, plus pipelined single-stream asynchronous denoising step evaluation (#3536, #3537).
+- **Balanced First-Block Residual Cache:** Added adaptive first-block residual deviation reuse across steady mid-trajectory Classifier-Free Guidance steps while running exact full 60-block passes during early structure-forming and final detail-refining steps (#3536, #3537).
+- **Tiled `2x2` spatial VAE decoding & fused 3D VAE kernels:** Added overlapped `2x2` spatial latent tile decoding with linear feather blending alongside fused Metal `L2` channel normalization and fused 3D duplicate-channel nearest-neighbor upsampling, substantially reducing peak `mlx_working_buffers` and `mlx_buffer_cache` pressure during final image decode, plus in-process tokenizer memoization across warm requests (#3536, #3537).
 
-### Pure-ANE Startup, Residency, Cache Hygiene & Hot-Path Performance
-- Unified compilation progress and moved `prompt_128` and DFlash2 compilation onto non-blocking background warmup to eliminate double compilation and token-1 freezes (#3512, #3514).
-- Kept `0.00 GB` GPU pure-ANE models resident across idle pauses so follow-up chats respond immediately without recompiling, enforced the ~3.50 GB per-app `coreml_model_cache` budget during startup and prewarm, deferred external prewarm while a pure-ANE model is resident, and added automatic Trash cleanup for orphaned `.tmp.<pid>_*.bundle` Core ML staging directories (#3522).
-- Optimized pure-ANE CPU and `IOSurface` hot paths with stack-buffered zero-allocation ternary lexicon decoding, integer-ordered `fp16` vocabulary scanning, zero-copy `drafter -> output_head` `IOSurface` aliasing, reused rotary caches, incremental mask frontiers, and prefix-only reads on DeltaNet and tap commits (#3522).
+## Acknowledgments
 
-### Qwen 4 Sparse Decode, DFlash2 Tree Verification & `astro_expert_cache` Stability
-- Eliminated `astro_expert_cache` whole-table eviction cascades during reply generation via batched surplus slot trimming, batched pre-forward table growth and 1-expert view prewarm, hysteresis, and setup peak-memory resets (#3529).
-- Switched multi-row sparse verification to in-place `sparse_block_sdpa` past `1 × token_budget`, routed multi-group exact trees to `row_exact_tree_attention` across all context lengths, removed 40+ tiny per-forward GPU scalar/index dispatches, memoized DFlash2 drafter attention masks across rounds, and upgraded dynamic shortlist wraparound to incremental ring deltas (#3529).
+Thanks to @aosama for opening issues #3536 and #3538 addressed in this release.
 
-## Compatibility & Distribution
-- **Platform:** macOS 14.0+ on Apple Silicon (`arm64`).
-- **Upgrades:** Existing settings, local models, chats, and caches are preserved unchanged.
-- **Distribution:** Signed with Developer ID Application, notarized and stapled by Apple, and delivered via the signed Sparkle update feed (`appcast.xml`).
+### Compatibility & Distribution
+- **Compatibility:** macOS 14.0+ on Apple Silicon (`arm64`). Existing settings, downloaded models, saved conversations, and `astro_ssd_prompt_cache` state are preserved across updates.
+- **Distribution:** Signed with Developer ID Application, Apple notarized and stapled, and published with a signed Sparkle update feed (`Astronomical-0.2.179-macOS-arm64.dmg`).
 ]]></description>
-            <enclosure url="https://github.com/aosama/astronomical/releases/download/v0.2.178/Astronomical-0.2.178-macOS-arm64.dmg" length="32117178" type="application/octet-stream" sparkle:edSignature="i0m+++SJM1XWEBC1Db9exDM/WDhXogeqyuonM1LGeIxcPPA5uUnrMgXA2fr8p8rYxHdEAi6DhXeaSMWWROm9CQ=="></enclosure>
+            <enclosure url="https://github.com/aosama/astronomical/releases/download/v0.2.179/Astronomical-0.2.179-macOS-arm64.dmg" length="32181684" type="application/octet-stream" sparkle:edSignature="TocHszWmKOp1CsVJWvLE5ztTmjSZTMW1tCAEwg1kgXgEv4JcCdK8PJL32/vE9pclu9zqrHDoGfBt5WiUJ8mSDg=="></enclosure>
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: ahlpfWaq+atTc+84bAB8FI+XavXj4FVi+BKQjsezgXkvvkhbqBLk5qrK6gcF/S60epAxB/Ist4eXwgTXB3H6AA==
-length: 4318
+edSignature: bupUTBi2rTz3hAzseQeqTsaS0pq+hb3m+HuKTGCghlqf9LmEcH6znTL4bVgZgQpzLLltxIEP2hQ6AmS84zaCAw==
+length: 4756
 -->
