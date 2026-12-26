@@ -1,7 +1,5 @@
-use super::{LutWeightSpec, SparseLutWeightSpec, SubByteLutBits};
+use super::{LutWeightSpec, SubByteLutBits};
 use crate::documents::mil_graph::{MilGraph, MilGraphError};
-use crate::graph_interface::GraphFeature;
-use crate::weights::half_precision::f32_slice_to_f16_bits;
 
 #[test]
 fn should_reject_mismatched_lut_and_sparse_lengths() {
@@ -32,9 +30,12 @@ fn should_reject_mismatched_lut_and_sparse_lengths() {
 
 #[cfg(target_os = "macos")]
 mod macos_core_ml_contracts {
+    use super::super::SparseLutWeightSpec;
     use super::*;
     use crate::documents::mil_graph::GraphValue;
     use crate::documents::test_support::run_single_input_graph_cpu;
+    use crate::graph_interface::GraphFeature;
+    use crate::weights::half_precision::f32_slice_to_f16_bits;
 
     const TERNARY_WEIGHTS: [f32; 16] = [
         0.5, 0.0, -0.5, 0.0, 0.0, 0.25, 0.0, -0.25, -0.5, 0.5, 0.0, 0.0, 0.0, 0.0, 0.25, 0.25,

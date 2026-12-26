@@ -112,7 +112,7 @@ impl MetalTernaryLmHead {
                 reason: "Metal shader source contains an interior NUL byte".to_owned(),
             }
         })?;
-        let mut error_buffer = [0_i8; ERROR_BUFFER_CAPACITY];
+        let mut error_buffer = [0 as c_char; ERROR_BUFFER_CAPACITY];
         let handle = unsafe {
             astronomical_metal_lm_head_create(
                 shader_cstring.as_ptr(),
@@ -201,7 +201,7 @@ impl MetalTernaryLmHead {
     }
 
     fn run_rotated_hidden_f32(&mut self) -> Result<&[u16], MetalTernaryLmHeadError> {
-        let mut error_buffer = [0_i8; ERROR_BUFFER_CAPACITY];
+        let mut error_buffer = [0 as c_char; ERROR_BUFFER_CAPACITY];
         let status = unsafe {
             astronomical_metal_lm_head_run(
                 self.handle,
@@ -433,7 +433,7 @@ fn read_u64_le(bytes: &[u8], offset: usize) -> u64 {
     u64::from_le_bytes(bytes[offset..offset + 8].try_into().expect("8 bytes"))
 }
 
-fn bridge_error_string(error_buffer: &[i8]) -> String {
+fn bridge_error_string(error_buffer: &[c_char]) -> String {
     unsafe { CStr::from_ptr(error_buffer.as_ptr()) }
         .to_string_lossy()
         .into_owned()
