@@ -305,7 +305,7 @@ pub(in crate::worker) async fn handle_worker_loop_command(
         routed_command @ (WorkerLoopCommand::ClearAstroSsdPromptCache { .. }
         | WorkerLoopCommand::UnloadModel { .. }
         | WorkerLoopCommand::WarmZeroGpuModels { .. }) => {
-            handle_memory_or_warm_command(runtime, routed_command).await;
+            handle_memory_or_warm_command(runtime, is_worker_running, routed_command).await;
             WorkerLoopFlow::Continue
         }
     }
@@ -507,6 +507,7 @@ fn replace_model_policy_catalog(
 /// through one dispatch arm so `handle_worker_loop_command` stays flat.
 async fn handle_memory_or_warm_command(
     runtime: &mut WorkerLoopRuntime,
+    is_worker_running: bool,
     routed_command: WorkerLoopCommand,
 ) {
     match routed_command {
@@ -517,13 +518,24 @@ async fn handle_memory_or_warm_command(
             targets,
             accepted_sender,
         } => {
-            let accepted = forward_warm_zero_gpu_models(runtime, targets).await;
+            let accepted = forward_warm_zero_gpu_models(runtime, is_worker_running, targets).await;
             let _ = accepted_sender.send(accepted);
         }
         other => {
             clear_astro_ssd_prompt_cache(runtime, other).await;
         }
     }
+}
+
+/// Returns `true` whenever a live worker subprocess exists and at least one
+/// zero-GPU target is requested, even before `WorkerEvent::Idle` arrives back
+/// on stdout, because `InitializeWorker` was already written to stdin during
+/// `WorkerProcess::launch`.
+pub(in crate::worker) const fn can_queue_warm_zero_gpu_models(
+    is_worker_running: bool,
+    target_count: usize,
+) -> bool {
+    is_worker_running && target_count > 0
 }
 
 /// Delegates an astro SSD prompt cache clear to its handler with the loop's shared
@@ -553,9 +565,10 @@ async fn clear_astro_ssd_prompt_cache(
 
 async fn forward_warm_zero_gpu_models(
     runtime: &mut WorkerLoopRuntime,
+    is_worker_running: bool,
     targets: Vec<ipc_protocol::ZeroGpuWarmTarget>,
 ) -> bool {
-    if !runtime.is_ready {
+    if !can_queue_warm_zero_gpu_models(is_worker_running, targets.len()) {
         return false;
     }
     runtime
