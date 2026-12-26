@@ -1,6 +1,6 @@
 //! A streamed reply's drafting figures in its final chunk's usage.
 
-use ipc_protocol::{ChatGenerationCompletionReason, RequestDraftingStatistics};
+use ipc_protocol::{ChatGenerationCompletionReason, DraftingSkipReason, RequestDraftingStatistics};
 
 use super::OpenAiChatStreamEncoder;
 use crate::ChatGenerationStreamEvent;
@@ -39,12 +39,25 @@ fn should_put_a_drafting_report_into_the_final_chunks_usage() {
             round_count: 26,
             drafted_token_count: 78,
             accepted_token_count: 74,
+            skip_reason: None,
         },
     )]);
     assert!(
         final_chunk.contains("accepted_prediction_tokens"),
         "{final_chunk}"
     );
+}
+
+#[test]
+fn should_put_a_skip_reason_into_the_final_chunks_usage() {
+    let final_chunk = final_chunk_text(vec![ChatGenerationStreamEvent::DraftingReport(
+        RequestDraftingStatistics::skipped(DraftingSkipReason::BreakEvenSkip),
+    )]);
+    assert!(
+        final_chunk.contains("drafting_skip_reason"),
+        "{final_chunk}"
+    );
+    assert!(final_chunk.contains("break_even_skip"), "{final_chunk}");
 }
 
 #[test]

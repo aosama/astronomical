@@ -159,3 +159,68 @@ fn should_use_full_two_slot_reserve_when_prompt_routes_complete_layer() {
         None
     );
 }
+
+#[test]
+fn should_decide_drafter_room_across_unlimited_fitting_and_floor_band_limits() {
+    use super::super::memory_governance_helpers::drafter_room_decision_for_governed_limit;
+    use crate::qwen3_5_core::draft_tree_decode::draft_round_target::DrafterRoomDecision;
+
+    let base_floor_bytes = 4_484_842_240_u64;
+    let drafter_load_bytes = 1_500_000_000_u64;
+    let required_with_drafter = base_floor_bytes + drafter_load_bytes;
+
+    // Boundary: unlimited runtime (limit_bytes == 0) always secures room.
+    assert_eq!(
+        drafter_room_decision_for_governed_limit(
+            0,
+            required_with_drafter,
+            0,
+            0,
+            drafter_load_bytes
+        ),
+        DrafterRoomDecision::RoomSecured
+    );
+
+    // Positive: streamed ceiling above floor + drafter with zero shortfall secures room.
+    assert_eq!(
+        drafter_room_decision_for_governed_limit(
+            required_with_drafter,
+            required_with_drafter,
+            0,
+            0,
+            drafter_load_bytes
+        ),
+        DrafterRoomDecision::RoomSecured
+    );
+
+    // Negative: ceiling between base catalog floor and floor + drafter declines drafter cleanly.
+    let mid_band_limit = base_floor_bytes + 500_000_000;
+    assert_eq!(
+        drafter_room_decision_for_governed_limit(
+            mid_band_limit,
+            required_with_drafter,
+            0,
+            0,
+            drafter_load_bytes
+        ),
+        DrafterRoomDecision::InsufficientRoom {
+            free_bytes: 500_000_000,
+            required_bytes: drafter_load_bytes,
+        }
+    );
+
+    // Negative: writing-reply shortfall declines drafter even when raw ceiling clears the floor.
+    assert_eq!(
+        drafter_room_decision_for_governed_limit(
+            required_with_drafter + 1_000_000,
+            required_with_drafter,
+            0,
+            2_000_000_000,
+            drafter_load_bytes
+        ),
+        DrafterRoomDecision::InsufficientRoom {
+            free_bytes: 0,
+            required_bytes: drafter_load_bytes,
+        }
+    );
+}

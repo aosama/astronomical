@@ -332,6 +332,8 @@ struct OpenAiCompletionTokenDetails {
     accepted_prediction_tokens: u32,
     rejected_prediction_tokens: u32,
     draft_rounds: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    drafting_skip_reason: Option<&'static str>,
 }
 
 /// Breakdown of prompt token costs, following the OpenAI convention.
@@ -368,20 +370,22 @@ impl OpenAiTokenUsage {
         self
     }
 
-    /// Attaches a draft model's kept and thrown-away guesses and the rounds
-    /// that proposed them. Omitted for a reply that never drafted, so its
-    /// response shape is unchanged.
+    /// Attaches a draft model's kept and thrown-away guesses, the rounds
+    /// that proposed them, and an optional skip or pause reason. Omitted for
+    /// a reply where no drafter applied, so its response shape is unchanged.
     #[must_use]
     pub fn with_drafted_tokens(
         mut self,
         accepted_prediction_tokens: u32,
         rejected_prediction_tokens: u32,
         draft_rounds: u32,
+        drafting_skip_reason: Option<&'static str>,
     ) -> Self {
         self.completion_tokens_details = Some(OpenAiCompletionTokenDetails {
             accepted_prediction_tokens,
             rejected_prediction_tokens,
             draft_rounds,
+            drafting_skip_reason,
         });
         self
     }

@@ -173,6 +173,14 @@ impl Qwen3_5Model {
         } else {
             ExpertTableTrim::WholeTables
         };
+        if is_writing_reply
+            && self
+                .reply_measurement
+                .draft_round_costs
+                .note_writing_reply_expert_cache_capacity(capacity.bytes())
+        {
+            self.reply_measurement.draft_policy.borrow_mut().take();
+        }
         self.apply_kept_weight_capacity_by(capacity, trim_mode);
     }
 

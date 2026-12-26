@@ -14,7 +14,7 @@ use std::path::Path;
 
 use ipc_protocol::DraftModelLocation;
 
-use super::draft_round_target::DraftRoundTarget;
+use super::draft_round_target::{DraftRoundTarget, DrafterRoomDecision};
 use crate::PerformanceAttribution;
 use engine_core::speculative_decoding::dflash_drafter::{
     DFlashDrafterConfiguration, DFlashDrafterWeights, DFlashDrafterWeightsError, DraftTreeOptions,
@@ -205,10 +205,19 @@ fn secure_room_for_the_drafter<Target: DraftRoundTarget>(
     drafter_configuration: &DFlashDrafterConfiguration,
 ) -> Result<(), Qwen3_5SpeculativeDraftLoadingError> {
     let drafter_load_bytes = drafter_load_byte_count(drafter_directory, drafter_configuration)?;
-    if model.make_room_for_a_drafter(drafter_load_bytes) {
-        return Ok(());
+    match model.make_room_for_a_drafter(drafter_load_bytes) {
+        DrafterRoomDecision::RoomSecured => Ok(()),
+        DrafterRoomDecision::InsufficientRoom {
+            free_bytes,
+            required_bytes,
+        } => Err(Qwen3_5SpeculativeDraftLoadingError::InsufficientHeadroom {
+            free_bytes,
+            required_bytes,
+        }),
+        DrafterRoomDecision::Unsupported => {
+            ensure_memory_headroom_for_drafter(model, active_memory_limit_bytes, drafter_load_bytes)
+        }
     }
-    ensure_memory_headroom_for_drafter(model, active_memory_limit_bytes, drafter_load_bytes)
 }
 
 /// What loading the drafter needs under the limit: the peak of its load

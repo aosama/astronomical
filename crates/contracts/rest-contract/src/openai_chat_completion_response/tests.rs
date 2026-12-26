@@ -107,7 +107,7 @@ fn should_omit_cached_tokens_from_usage_when_zero() {
 fn should_report_a_draft_models_kept_and_thrown_away_guesses_as_prediction_tokens() {
     let token_usage = OpenAiTokenUsage::new(28, 500)
         .expect("small token counts should produce non-overflowing usage")
-        .with_drafted_tokens(310, 290, 75);
+        .with_drafted_tokens(310, 290, 75, None);
 
     let serialized =
         serde_json::to_string(&token_usage).expect("the usage with drafting should serialize");
@@ -115,6 +115,23 @@ fn should_report_a_draft_models_kept_and_thrown_away_guesses_as_prediction_token
     assert!(
         serialized.contains(
             r#""completion_tokens_details":{"accepted_prediction_tokens":310,"rejected_prediction_tokens":290,"draft_rounds":75}"#
+        ),
+        "{serialized}"
+    );
+}
+
+#[test]
+fn should_serialize_drafting_skip_reason_when_present() {
+    let token_usage = OpenAiTokenUsage::new(28, 500)
+        .expect("small token counts should produce non-overflowing usage")
+        .with_drafted_tokens(0, 0, 0, Some("break_even_skip"));
+
+    let serialized =
+        serde_json::to_string(&token_usage).expect("the usage with skip reason should serialize");
+
+    assert!(
+        serialized.contains(
+            r#""completion_tokens_details":{"accepted_prediction_tokens":0,"rejected_prediction_tokens":0,"draft_rounds":0,"drafting_skip_reason":"break_even_skip"}"#
         ),
         "{serialized}"
     );

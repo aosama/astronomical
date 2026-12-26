@@ -24,6 +24,7 @@
 use std::collections::VecDeque;
 
 use engine_core::speculative_decoding::draft_policy::DenseBlockWidener;
+use ipc_protocol::DraftingSkipReason;
 use text_generation::generation_loop::decode_step::ActiveRequestAdvance;
 use text_generation::generation_loop::generated_token_emission::generated_token_will_be_terminal;
 
@@ -51,6 +52,9 @@ use crate::qwen3_5_text::inference_execution::engine_request::Qwen3_5EngineReque
 use crate::qwen3_5_text::inference_execution::mtp_reply_drafting::{
     pending_token_array, queued_or_pending_token, record_drafted_round, request_can_draft,
     target_token_choice_for,
+};
+use crate::qwen3_5_text::inference_execution::reply_drafting_record::{
+    clear_recovered_payoff_stop, record_terminal_skip_reason, record_unadmitted_step_reason,
 };
 
 /// The most rows of each tap kept from a prompt for the drafter. Taps are
@@ -92,6 +96,11 @@ impl DraftTreeReplyDrafting {
         self.emission_queue.len()
     }
 
+    /// True while DFlash2 is currently in a bounded plain-decode cooldown.
+    pub(in crate::qwen3_5_text::inference_execution) fn is_cooling_down(&self) -> bool {
+        self.payoff.is_cooling_down()
+    }
+
     /// True while DFlash2 stepped aside for plain-token timing or a bounded
     /// plain-decode cooldown. Callers must let the plain 1-token step run
     /// rather than falling through to MTP (which would both hijack the reply
@@ -124,6 +133,21 @@ fn should_capture_plain_token_taps(active_request: &Qwen3_5EngineRequest) -> boo
         Some(drafting) => drafting.payoff.should_capture_plain_token_taps(),
         None => false,
     }
+}
+
+fn pause_drafting_for_plain_token(
+    model: &Qwen3_5Model,
+    drafting: &mut DraftTreeReplyDrafting,
+    active_request: &mut Qwen3_5EngineRequest,
+) -> Result<(), InferenceEngineError> {
+    handle_entered_plain_cooldown(model, drafting);
+    if drafting.payoff.is_cooling_down() {
+        active_request.engine_extension.drafting_skip_reason = Some(DraftingSkipReason::PayoffStop);
+    }
+    if let Some(unrun_token_id) = drafting.emission_queue.pop_front() {
+        active_request.pending_generated_token = Some(pending_token_array(model, unrun_token_id)?);
+    }
+    Ok(())
 }
 
 /// Logs entering a plain-decode cooldown and drops drafter context slabs on
@@ -159,13 +183,24 @@ impl Qwen3_5EngineState {
             return;
         };
         let Some(draft_runtime) = model.optional_accelerators.draft_runtime.as_deref() else {
+            if let Some(load_skip_reason) = model.base.optional_accelerators.draft_load_skip_reason
+            {
+                active_request.engine_extension.drafting_skip_reason = Some(load_skip_reason);
+            }
             return;
         };
         let is_held_back_by_a_contract = model
             .reply_measurement
             .writes_replies_without_the_hosted_drafter
             .get();
-        if is_held_back_by_a_contract || !request_can_draft(active_request) {
+        if is_held_back_by_a_contract {
+            active_request.engine_extension.drafting_skip_reason =
+                Some(DraftingSkipReason::DisabledForRequest);
+            return;
+        }
+        if !request_can_draft(active_request) {
+            active_request.engine_extension.drafting_skip_reason =
+                Some(DraftingSkipReason::RequestSettings);
             return;
         }
         let opens_the_reply_s_drafting = active_request
@@ -178,6 +213,8 @@ impl Qwen3_5EngineState {
                 .draft_round_costs
                 .should_a_reply_try_rounds()
         {
+            active_request.engine_extension.drafting_skip_reason =
+                Some(DraftingSkipReason::BreakEvenSkip);
             return;
         }
         if opens_the_reply_s_drafting {
@@ -275,6 +312,8 @@ impl Qwen3_5EngineState {
     fn hand_captured_taps_to_the_drafter(&self, active_request: &mut Qwen3_5EngineRequest) {
         if let Err(tap_error) = self.append_captured_taps(active_request) {
             tracing::warn!(%tap_error, "the drafter could not be given a reply's rows");
+            active_request.engine_extension.drafting_skip_reason =
+                Some(DraftingSkipReason::NoPromptTaps);
             active_request.engine_extension.draft_tree_drafting = None;
         }
     }
@@ -290,6 +329,8 @@ impl Qwen3_5EngineState {
             .as_deref()
             .ok_or_else(|| fatal("a reply opened drafting without a hosted drafter"))?;
         let Some((first_position, tap_rows)) = model.take_draft_taps()? else {
+            active_request.engine_extension.drafting_skip_reason =
+                Some(DraftingSkipReason::NoPromptTaps);
             active_request.engine_extension.draft_tree_drafting = None;
             return Ok(());
         };
@@ -333,6 +374,7 @@ impl Qwen3_5EngineState {
                 has_pending_tap_rows,
             );
         if !keeps_its_place_in_the_step {
+            record_unadmitted_step_reason(active_request, has_pending_tap_rows);
             return self
                 .leave_draft_tree_drafting(active_request)
                 .map(|()| None);
@@ -352,6 +394,7 @@ impl Qwen3_5EngineState {
                     forced_thinking_transition_token_id,
                     has_taps_after_settle,
                 ) {
+                    record_unadmitted_step_reason(active_request, has_taps_after_settle);
                     return self
                         .leave_draft_tree_drafting(active_request)
                         .map(|()| None);
@@ -424,11 +467,15 @@ impl Qwen3_5EngineState {
             &model.reply_measurement.draft_round_costs,
         );
         if next_reply_step == NextReplyStep::PlainToken && !closed_step_was_plain {
-            handle_entered_plain_cooldown(model, drafting);
-            if let Some(unrun_token_id) = drafting.emission_queue.pop_front() {
-                active_request.pending_generated_token =
-                    Some(pending_token_array(model, unrun_token_id)?);
-            }
+            let mut paused_drafting = active_request
+                .engine_extension
+                .draft_tree_drafting
+                .take()
+                .ok_or_else(|| fatal("a drafted reply lost its state while pausing"))?;
+            let pause_result =
+                pause_drafting_for_plain_token(model, &mut paused_drafting, active_request);
+            active_request.engine_extension.draft_tree_drafting = Some(paused_drafting);
+            pause_result?;
         }
         Ok(Some(next_reply_step))
     }
@@ -464,6 +511,7 @@ impl Qwen3_5EngineState {
             active_request,
             bonus_token_id,
         ) {
+            record_terminal_skip_reason(active_request);
             // The reply ends with this token; nothing after it is needed.
             return self.emit_drafted_token(active_request, bonus_token_id);
         }
@@ -514,6 +562,7 @@ impl Qwen3_5EngineState {
         drafting.tokens_decided_by_the_last_step = decided_token_ids.len() as u32;
         drafting.last_round_elapsed = Some(round_outcome.stages.total_elapsed());
         active_request.engine_extension.draft_tree_drafting = Some(drafting);
+        clear_recovered_payoff_stop(active_request);
         record_drafted_round(
             active_request,
             round_outcome.drafted_token_count,

@@ -43,6 +43,33 @@ const MINIMUM_PLAIN_TOKEN_SAMPLES_FOR_LOCKOUT: u32 = 8;
 /// high-acceptance replies.
 const MINIMUM_ROUND_COUNTS_FOR_LOCKOUT: u32 = 2;
 
+/// Minimum `astro_expert_cache` capacity shift (absolute bytes and relative
+/// share) before smoothed plain-token and draft-round timings are reset so
+/// break-even compares like with like (#2667).
+const EXPERT_CACHE_CAPACITY_RESET_MIN_BYTES: u64 = 256 * 1024 * 1024;
+const EXPERT_CACHE_CAPACITY_RESET_MIN_PERCENT: u64 = 10;
+
+/// True when `astro_expert_cache` capacity shifted enough during reply writing
+/// to alter residency-dependent plain-token and draft-round costs.
+#[must_use]
+pub const fn should_reset_for_expert_cache_capacity_change(
+    previous_capacity_bytes: u64,
+    current_capacity_bytes: u64,
+) -> bool {
+    let largest_capacity = if previous_capacity_bytes >= current_capacity_bytes {
+        previous_capacity_bytes
+    } else {
+        current_capacity_bytes
+    };
+    if largest_capacity == 0 {
+        return false;
+    }
+    let delta_bytes = previous_capacity_bytes.abs_diff(current_capacity_bytes);
+    delta_bytes >= EXPERT_CACHE_CAPACITY_RESET_MIN_BYTES
+        && delta_bytes.saturating_mul(100)
+            >= largest_capacity.saturating_mul(EXPERT_CACHE_CAPACITY_RESET_MIN_PERCENT)
+}
+
 /// Smoothed seconds of a plain reply token and of a draft round, and the
 /// most tokens a round its rounds have decided.
 #[derive(Debug, Default)]
@@ -55,6 +82,7 @@ pub struct DraftRoundCosts {
     most_tokens_a_round: Cell<Option<f64>>,
     tokens_a_round_sample_count: Cell<u32>,
     replies_since_rounds_were_tried: Cell<u32>,
+    last_writing_reply_expert_cache_capacity_bytes: Cell<Option<u64>>,
 }
 
 impl DraftRoundCosts {
@@ -183,6 +211,26 @@ impl DraftRoundCosts {
         self.plain_token_seconds.get().map(seconds_as_milliseconds)
     }
 
+    /// Records the `astro_expert_cache` capacity active while writing a reply
+    /// and resets both smoothed timings if residency shifted materially so
+    /// break-even compares like with like. Returns `true` when reset.
+    pub fn note_writing_reply_expert_cache_capacity(&self, capacity_bytes: u64) -> bool {
+        let Some(previous_capacity_bytes) =
+            self.last_writing_reply_expert_cache_capacity_bytes.get()
+        else {
+            self.last_writing_reply_expert_cache_capacity_bytes
+                .set(Some(capacity_bytes));
+            return false;
+        };
+        if !should_reset_for_expert_cache_capacity_change(previous_capacity_bytes, capacity_bytes) {
+            return false;
+        }
+        self.reset();
+        self.last_writing_reply_expert_cache_capacity_bytes
+            .set(Some(capacity_bytes));
+        true
+    }
+
     /// Clears all smoothed timing and acceptance history after a live MLX
     /// memory-ceiling change, because moving between memory limits alters
     /// `astro_expert_cache` residency and therefore both plain-token and
@@ -196,6 +244,8 @@ impl DraftRoundCosts {
         self.most_tokens_a_round.set(None);
         self.tokens_a_round_sample_count.set(0);
         self.replies_since_rounds_were_tried.set(0);
+        self.last_writing_reply_expert_cache_capacity_bytes
+            .set(None);
     }
 
     /// How many reply tokens a round must decide to cost what plain tokens

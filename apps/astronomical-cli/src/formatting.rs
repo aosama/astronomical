@@ -50,20 +50,33 @@ pub(crate) fn render_draft_model(draft_model: &DraftModelStatus) -> String {
     }
 }
 
-/// What drafting did for the last reply, as a share of the guesses kept.
+/// What drafting did for the last reply, as a share of the guesses kept,
+/// or why drafting was skipped or paused.
 pub(crate) fn render_reply_drafting(reply_drafting: &RequestDraftingStatistics) -> String {
+    if reply_drafting.round_count == 0
+        && let Some(skip_reason) = reply_drafting.skip_reason
+    {
+        return format!(
+            "last reply did not draft: {}",
+            skip_reason.human_description()
+        );
+    }
     let kept_percent = if reply_drafting.drafted_token_count == 0 {
         0
     } else {
         u64::from(reply_drafting.accepted_token_count) * 100
             / u64::from(reply_drafting.drafted_token_count)
     };
-    format!(
+    let summary = format!(
         "last reply kept {} of {} guessed words ({kept_percent}%) over {} steps",
         reply_drafting.accepted_token_count,
         reply_drafting.drafted_token_count,
         reply_drafting.round_count
-    )
+    );
+    match reply_drafting.skip_reason {
+        Some(skip_reason) => format!("{summary} (paused: {})", skip_reason.human_description()),
+        None => summary,
+    }
 }
 
 /// What the Neural Engine is doing for the loaded model. Nothing for `Off`, so a

@@ -61,7 +61,12 @@ impl Qwen3_5EngineState {
     fn govern_request_end_at_finalization(&self, request_id: u64, retained_context_bytes: u64) {
         if let Some(model) = self.core.model.as_ref() {
             // A request that ends while a prompt is being read one layer at
-            // a time leaves that prompt's pages in hand and routes pending.
+            // a time leaves that prompt's pages in hand, routes pending, and
+            // possibly an armed draft tap capture holding ~134 MB of arrays.
+            // Clear the tap capture here (never inside
+            // `discard_expert_state_of_an_unfinished_prompt`, which also runs
+            // on live prefill starts and OOM span retries).
+            model.clear_draft_tap_capture();
             model.discard_expert_state_of_an_unfinished_prompt();
             model.govern_request_end(request_id, retained_context_bytes);
         }
@@ -291,6 +296,7 @@ impl request_end::TextRequestEndHooks for Qwen3_5EngineState {
             reply_memory_record,
             drafting_statistics: crate::qwen3_5_text::inference_execution::reply_drafting_record::reply_drafting_statistics(
                 active_request,
+                self.core.model.as_ref(),
             ),
         }
     }

@@ -119,6 +119,7 @@ fn drafting_report(request_id: u64) -> WorkerEvent {
             round_count: 26,
             drafted_token_count: 78,
             accepted_token_count: 74,
+            skip_reason: None,
         },
     }
 }

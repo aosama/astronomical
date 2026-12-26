@@ -178,7 +178,22 @@ function createDownloadModelsInstalledIdentity(installedRow) {
 // person, then the one condition it needs.
 const DOWNLOAD_MODELS_DRAFTER_EXPLANATION = "A small helper model guesses the next few words and this model "
     + "checks them all in one step, so replies arrive sooner. Every word is still this model's own. "
-    + "It needs an M5 Mac with room for the whole model.";
+    + "It needs an Apple Silicon Mac that supports the draft model, with room for it under your memory limit.";
+
+const DOWNLOAD_MODELS_DRAFTING_SKIP_REASONS = {
+    kernels_unavailable: "this Mac's GPU cannot run the drafting kernels",
+    drafter_unavailable: "the draft model could not load under current limits",
+    request_settings: "request settings prevented drafting",
+    break_even_skip: "draft rounds have not paid off on this model yet",
+    payoff_stop: "draft rounds fell below break-even and switched to plain decoding",
+    no_prompt_taps: "no prompt hidden states were available for the draft model",
+    reply_too_short: "the reply ended before a draft round ran",
+    disabled_for_request: "drafting was disabled for this request"
+};
+
+function downloadModelsDraftingSkipText(skipReason) {
+    return DOWNLOAD_MODELS_DRAFTING_SKIP_REASONS[skipReason] || String(skipReason).replaceAll("_", " ");
+}
 
 function downloadModelsLoadedDraftModel() {
     return typeof loadedDraftModel === "object" ? loadedDraftModel : null;
@@ -201,6 +216,9 @@ function downloadModelsDrafterLine(installedRow) {
     }
     if (liveDraftModel && liveDraftModel.state === "drafting") {
         const replyDrafting = downloadModelsLoadedReplyDrafting();
+        if (replyDrafting && replyDrafting.round_count === 0 && replyDrafting.skip_reason) {
+            return "Drafting: last reply did not draft — " + downloadModelsDraftingSkipText(replyDrafting.skip_reason);
+        }
         if (replyDrafting && replyDrafting.drafted_token_count > 0) {
             const keptPercent = Math.round(100 * replyDrafting.accepted_token_count / replyDrafting.drafted_token_count);
             return "Drafting: the last reply kept " + keptPercent + "% of the guessed words";

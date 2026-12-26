@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use super::DraftRoundCosts;
+use super::{DraftRoundCosts, should_reset_for_expert_cache_capacity_change};
 
 #[test]
 fn should_have_no_break_even_until_both_costs_were_timed() {
@@ -171,4 +171,39 @@ fn should_clear_stale_round_latency_when_lockout_retries_and_mark_stale_plain_ti
     assert!(costs.plain_token_timing_is_stale());
     costs.record_plain_token(Duration::from_millis(18));
     assert!(!costs.plain_token_timing_is_stale());
+}
+
+#[test]
+fn should_reset_timings_only_on_meaningful_expert_cache_capacity_shifts() {
+    let mib = 1024 * 1024;
+    let gib = 1024 * mib;
+    // Boundary: zero capacity never divides or triggers reset.
+    assert!(!should_reset_for_expert_cache_capacity_change(0, 0));
+    // Negative: delta below 256 MiB or below 10% does not thrash timings.
+    assert!(!should_reset_for_expert_cache_capacity_change(
+        2 * gib,
+        2 * gib + 255 * mib
+    ));
+    assert!(!should_reset_for_expert_cache_capacity_change(
+        10 * gib,
+        10 * gib + 512 * mib
+    ));
+    // Positive: exact >=256 MiB and >=10% shift resets both drop and growth.
+    assert!(should_reset_for_expert_cache_capacity_change(
+        2 * gib,
+        2 * gib + 256 * mib
+    ));
+    assert!(should_reset_for_expert_cache_capacity_change(
+        10 * gib,
+        9 * gib
+    ));
+
+    let costs = costs_breaking_even_at_four_tokens();
+    costs.record_tokens_a_round(2.0);
+    costs.record_tokens_a_round(2.0);
+    assert!(!costs.note_writing_reply_expert_cache_capacity(8 * gib));
+    assert!(!costs.note_writing_reply_expert_cache_capacity(8 * gib + 128 * mib));
+    assert!(costs.note_writing_reply_expert_cache_capacity(6 * gib));
+    assert_eq!(costs.break_even_tokens_a_round(), None);
+    assert!(costs.should_a_reply_try_rounds());
 }

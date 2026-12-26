@@ -17,7 +17,7 @@ use engine_core::speculative_decoding::dflash_drafter::{
 };
 use engine_core::speculative_decoding::keyed_sampling::{RequestKeyedNoise, keyed_sample};
 use engine_core::speculative_decoding::verification_decision::TargetDistribution;
-use ipc_protocol::RequestDraftingStatistics;
+use ipc_protocol::{DraftingSkipReason, RequestDraftingStatistics};
 use model_discovery::families::bonsai_ane::{
     BonsaiAneDrafterAttentionKind, BonsaiAneDrafterManifest,
 };
@@ -220,17 +220,19 @@ pub(crate) fn open_request_speculation_session(
 }
 
 /// Withdraws unemitted queued tokens, flushes emitted trailing taps into
-/// `loaded.drafter`, and returns the request's drafting statistics.
+/// `loaded.drafter`, and returns the request's drafting statistics (including
+/// why drafting skipped or paused when applicable).
 pub(crate) fn finalize_request_speculation(
     speculation: &mut Option<AneSpeculationSession>,
     loaded: Option<&mut LoadedBonsaiAneModel>,
 ) -> Option<RequestDraftingStatistics> {
     let session = speculation.as_mut()?;
     session.discard_queued_tokens();
+    let has_drafter = loaded.as_ref().is_some_and(|model| model.drafter.is_some());
     if let Some(drafter) = loaded.and_then(|model| model.drafter.as_mut()) {
         session.flush_emitted_taps_into_drafter(drafter);
     }
-    Some(session.statistics())
+    Some(session.finalized_statistics(has_drafter))
 }
 
 /// Per-request speculative decoding state: buffered prompt/round taps, queued
@@ -268,9 +270,29 @@ impl AneSpeculationSession {
         }
     }
 
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn statistics(&self) -> RequestDraftingStatistics {
         self.statistics
+    }
+
+    #[must_use]
+    pub(crate) fn finalized_statistics(&self, has_drafter: bool) -> RequestDraftingStatistics {
+        let mut statistics = self.statistics;
+        if statistics.round_count == 0 {
+            statistics.skip_reason = Some(if !has_drafter {
+                DraftingSkipReason::DrafterUnavailable
+            } else if self.payoff.is_cooling_down() {
+                DraftingSkipReason::PayoffStop
+            } else if !self.drafter_initialized && self.tap_buffer.pending_token_count() == 0 {
+                DraftingSkipReason::NoPromptTaps
+            } else {
+                DraftingSkipReason::ReplyTooShort
+            });
+        } else if self.payoff.is_cooling_down() {
+            statistics.skip_reason = Some(DraftingSkipReason::PayoffStop);
+        }
+        statistics
     }
 
     /// Withdraws unemitted queued speculative tokens and trims trailing tap columns.

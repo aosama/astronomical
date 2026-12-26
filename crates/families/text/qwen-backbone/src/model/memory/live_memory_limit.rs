@@ -25,7 +25,7 @@ use crate::model::prefill_partial_layer_read::should_clear_prefill_completion_re
 impl Qwen3_5Model {
     pub fn minimum_mlx_memory_ceiling_bytes(&self) -> Result<u64, InferenceEngineError> {
         Ok(geometry_safe_minimum_mlx_memory_ceiling_bytes(
-            &self.memory_facts().model_geometry(),
+            &self.geometry_with_drafting_head(self.memory_facts().model_geometry()),
         ))
     }
 

@@ -466,19 +466,21 @@ impl GenerationFinalization {
         }
     }
 
-    /// Attaches what drafting did for this reply, when it drafted at all.
+    /// Attaches what drafting did for this reply, when it drafted or recorded
+    /// why drafting was skipped.
     #[must_use]
     pub fn with_drafting_statistics(
         mut self,
         drafting_statistics: ipc_protocol::RequestDraftingStatistics,
     ) -> Self {
         self.drafting_statistics = drafting_statistics
-            .has_drafted()
+            .has_report()
             .then_some(drafting_statistics);
         self
     }
 
-    /// What drafting did for this reply; `None` when it never drafted.
+    /// What drafting did for this reply; `None` when no drafter applied and
+    /// no round ran.
     #[must_use]
     pub const fn drafting_statistics(&self) -> Option<ipc_protocol::RequestDraftingStatistics> {
         self.drafting_statistics

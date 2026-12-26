@@ -1,6 +1,6 @@
 //! A reply's drafting figures in its OpenAI usage.
 
-use ipc_protocol::RequestDraftingStatistics;
+use ipc_protocol::{DraftingSkipReason, RequestDraftingStatistics};
 use rest_contract::OpenAiTokenUsage;
 
 use super::{OpenAiChatCompletionCollector, with_drafted_tokens};
@@ -16,6 +16,7 @@ fn should_report_kept_and_thrown_away_guesses_for_a_reply_that_drafted() {
         round_count: 26,
         drafted_token_count: 78,
         accepted_token_count: 74,
+        skip_reason: None,
     }));
     assert!(
         usage_json.contains(
@@ -26,8 +27,25 @@ fn should_report_kept_and_thrown_away_guesses_for_a_reply_that_drafted() {
 }
 
 #[test]
-fn should_leave_the_usage_unchanged_for_a_reply_that_did_not_draft() {
+fn should_report_skip_reason_for_a_reply_that_skipped_drafting() {
+    let usage_json = serialized_usage(Some(RequestDraftingStatistics::skipped(
+        DraftingSkipReason::NoPromptTaps,
+    )));
+    assert!(
+        usage_json.contains(
+            r#""completion_tokens_details":{"accepted_prediction_tokens":0,"rejected_prediction_tokens":0,"draft_rounds":0,"drafting_skip_reason":"no_prompt_taps"}"#
+        ),
+        "{usage_json}"
+    );
+}
+
+#[test]
+fn should_leave_the_usage_unchanged_for_a_reply_without_a_drafting_report() {
     assert!(!serialized_usage(None).contains("completion_tokens_details"));
+    assert!(
+        !serialized_usage(Some(RequestDraftingStatistics::NONE))
+            .contains("completion_tokens_details")
+    );
 }
 
 fn collected_reply_json(stream_events: Vec<crate::ChatGenerationStreamEvent>) -> String {
@@ -63,10 +81,25 @@ fn should_put_a_drafting_report_into_the_complete_replys_usage() {
             round_count: 26,
             drafted_token_count: 78,
             accepted_token_count: 74,
+            skip_reason: None,
         }),
     ]);
     assert!(
         reply_json.contains(r#""accepted_prediction_tokens":74"#),
+        "{reply_json}"
+    );
+}
+
+#[test]
+fn should_put_a_skip_reason_into_the_complete_replys_usage() {
+    let reply_json = collected_reply_json(vec![
+        crate::ChatGenerationStreamEvent::TextFragment("Hello".to_owned()),
+        crate::ChatGenerationStreamEvent::DraftingReport(RequestDraftingStatistics::skipped(
+            DraftingSkipReason::ReplyTooShort,
+        )),
+    ]);
+    assert!(
+        reply_json.contains(r#""drafting_skip_reason":"reply_too_short""#),
         "{reply_json}"
     );
 }

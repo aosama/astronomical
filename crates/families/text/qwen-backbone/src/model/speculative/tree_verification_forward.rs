@@ -100,8 +100,7 @@ impl Qwen3_5TextModel {
             .begin(capture_tap_layer_ids, row_limit);
     }
 
-    /// The rows kept since `begin_draft_tap_capture`: the position of the
-    /// first, and one `[1, rows, hidden]` array a tap. `None` when none
+    /// Ends the request and returns what was kept; `None` when none
     /// were asked for or a tap fell short.
     pub fn take_draft_taps(&self) -> Result<Option<(i32, Vec<MlxArray>)>, TextExecutionError> {
         let Some(captured_taps) = self
@@ -117,6 +116,13 @@ impl Qwen3_5TextModel {
             tap_rows.push(self.runtime.concatenate_axis(&span_row_references, 1)?);
         }
         Ok(Some((captured_taps.first_position, tap_rows)))
+    }
+
+    /// Disarms any active draft tap capture and drops retained tap rows.
+    pub fn clear_draft_tap_capture(&self) {
+        self.paged_forward_missing_route_collector
+            .draft_tap_capture
+            .clear();
     }
 
     /// Verifies `tree_rows` and evaluates the result: the logits after
@@ -463,9 +469,14 @@ impl DraftRoundTarget for Qwen3_5TextModel {
     /// limit held 11.1 GB and its drafter, which writes code 2.7 times
     /// faster where the model streams, was refused at every limit under
     /// 18 GB. The governor plans the kept weights around the drafter
-    /// instead and they are given back to make the room.
-    fn make_room_for_a_drafter(&mut self, drafter_load_bytes: u64) -> bool {
+    /// instead and they are given back to make the room. When even after
+    /// giving back every reclaimable weight the limit leaves a shortfall,
+    /// decline the drafter so the base model still serves cleanly.
+    fn make_room_for_a_drafter(
+        &mut self,
+        drafter_load_bytes: u64,
+    ) -> crate::qwen3_5_core::draft_tree_decode::draft_round_target::DrafterRoomDecision {
         self.reserve_room_for_a_loading_drafter(drafter_load_bytes);
-        true
+        self.drafter_room_decision_after_reservation(drafter_load_bytes)
     }
 }

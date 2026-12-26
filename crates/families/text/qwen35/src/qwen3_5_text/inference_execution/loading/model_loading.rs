@@ -421,18 +421,22 @@ fn host_paired_drafter(
     model_directory: &std::path::Path,
     model_loading_performance_attribution: &mut PerformanceAttribution,
 ) {
-    use crate::qwen3_5_core::draft_tree_decode::draft_model_status_report::draft_runtime_and_status;
+    use crate::qwen3_5_core::draft_tree_decode::draft_model_status_report::{
+        draft_load_skip_reason, draft_runtime_and_status,
+    };
     use crate::qwen3_5_core::draft_tree_decode::engine_draft_runtime::Qwen3_5SpeculativeDraftRuntime;
     let memory_before_the_load = memory_around_a_load(model);
     let active_memory_limit_bytes = model.runtime().memory_limits().active_memory_limit_bytes();
-    let (draft_runtime, draft_model_status) =
-        draft_runtime_and_status(Qwen3_5SpeculativeDraftRuntime::load_for_target(
-            model,
-            active_memory_limit_bytes,
-            model_directory,
-            model_loading_performance_attribution,
-        ));
+    let load_result = Qwen3_5SpeculativeDraftRuntime::load_for_target(
+        model,
+        active_memory_limit_bytes,
+        model_directory,
+        model_loading_performance_attribution,
+    );
+    let load_skip_reason = draft_load_skip_reason(&load_result);
+    let (draft_runtime, draft_model_status) = draft_runtime_and_status(load_result);
     model.base.optional_accelerators.draft_model_status = Some(draft_model_status);
+    model.base.optional_accelerators.draft_load_skip_reason = load_skip_reason;
     if let Some(mut draft_runtime) = draft_runtime {
         draft_runtime.hosted_weight_bytes =
             crate::qwen3_5_text::inference_execution::hosted_drafter_bytes::bytes_a_load_added(

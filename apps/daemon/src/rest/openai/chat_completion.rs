@@ -282,19 +282,23 @@ pub(crate) enum OpenAiChatCompletionCollectorError {
     },
 }
 
-/// Reports a draft model's kept and thrown-away guesses in the reply's usage,
-/// for a reply that drafted. Shared with the streamed reply.
+/// Reports a draft model's kept and thrown-away guesses (and any skip or pause
+/// reason) in the reply's usage. Shared with the streamed reply.
 pub(crate) fn with_drafted_tokens(
     token_usage: OpenAiTokenUsage,
     drafting: Option<ipc_protocol::RequestDraftingStatistics>,
 ) -> OpenAiTokenUsage {
     match drafting {
-        Some(reply_drafting) => token_usage.with_drafted_tokens(
+        Some(reply_drafting) if reply_drafting.has_report() => token_usage.with_drafted_tokens(
             reply_drafting.accepted_token_count,
             reply_drafting.rejected_token_count(),
             reply_drafting.round_count,
+            reply_drafting
+                .skip_reason
+                .as_ref()
+                .map(ipc_protocol::DraftingSkipReason::as_str),
         ),
-        None => token_usage,
+        Some(_) | None => token_usage,
     }
 }
 
