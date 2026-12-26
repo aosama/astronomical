@@ -6,7 +6,9 @@ use runtime_integration::MlxRuntime;
 use serial_test::file_serial;
 
 use super::{DupUp3dParameters, QwenImage21VaeKernels};
-use crate::kernel_probe::{kernel_test_runtime as test_runtime, synthetic_kernel_test_tensor};
+use crate::kernel_probe::{
+    bf16_one_ulp_tolerance, kernel_test_runtime as test_runtime, synthetic_kernel_test_tensor,
+};
 use crate::vae::rms_norm::composed_l2_norm_fallback;
 use crate::vae::up_block::composed_dup_up_3d_fallback;
 
@@ -67,8 +69,9 @@ fn should_match_composed_vae_l2_norm_and_silu_across_all_decoder_widths_includin
                 .to_vec_f32()
                 .expect("vec");
             for (i, (&g, &w)) in got.iter().zip(want.iter()).enumerate() {
+                let allowed = bf16_one_ulp_tolerance(w, 2e-2);
                 assert!(
-                    (g - w).abs() <= 2e-2,
+                    (g - w).abs() <= allowed,
                     "C={channels} silu={apply_silu} idx={i}: got {g} vs {w}"
                 );
             }

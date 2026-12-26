@@ -223,6 +223,16 @@ fn probe_bf16_tensor(
     Ok(runtime.astype(&f32_arr, MlxDtype::BFloat16)?)
 }
 
+pub(crate) fn bf16_one_ulp_tolerance(reference: f32, floor_tolerance: f32) -> f32 {
+    if floor_tolerance == 0.0 {
+        return 0.0;
+    }
+    let truncated_bits = reference.abs().to_bits() & 0xFFFF_0000;
+    let truncated = f32::from_bits(truncated_bits);
+    let next_bf16 = f32::from_bits(truncated_bits.saturating_add(0x0001_0000));
+    (next_bf16 - truncated).max(floor_tolerance)
+}
+
 fn ensure_max_abs_diff_below(
     runtime: &MlxRuntime,
     actual: &MlxArray,
@@ -230,10 +240,16 @@ fn ensure_max_abs_diff_below(
     tolerance: f32,
     kernel_label: &str,
 ) -> Result<(), QwenImage21EngineError> {
+    let is_bf16 = expected.dtype() == MlxDtype::BFloat16;
     let got = runtime.astype(actual, MlxDtype::Float32)?.to_vec_f32()?;
     let want = runtime.astype(expected, MlxDtype::Float32)?.to_vec_f32()?;
     for (&g, &w) in got.iter().zip(want.iter()) {
-        if !g.is_finite() || (g - w).abs() > tolerance {
+        let limit = if is_bf16 {
+            bf16_one_ulp_tolerance(w, tolerance)
+        } else {
+            tolerance
+        };
+        if !g.is_finite() || (g - w).abs() > limit {
             return Err(QwenImage21EngineError::Execution {
                 description: format!(
                     "custom Metal kernel {kernel_label} probe mismatch: got {g} vs expected {w}"

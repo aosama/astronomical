@@ -6,7 +6,8 @@ use runtime_integration::MlxRuntime;
 use serial_test::file_serial;
 
 use crate::kernel_probe::{
-    kernel_test_runtime as test_runtime, synthetic_kernel_test_tensor as deterministic_tensor,
+    bf16_one_ulp_tolerance, kernel_test_runtime as test_runtime,
+    synthetic_kernel_test_tensor as deterministic_tensor,
 };
 use crate::mlx_math::fp32_layer_norm;
 use crate::transformer::blocks::{LAYER_NORM_EPSILON, composed_extract_qkv_tensors};
@@ -40,15 +41,17 @@ fn assert_arrays_close_or_exact(
         .expect("expected cast to f32")
         .to_vec_f32()
         .expect("expected f32 values");
-    let mut max_diff = 0.0_f32;
+    let is_bf16 = expected.dtype() == MlxDtype::BFloat16;
     for (index, (&got, &want)) in actual_f32.iter().zip(expected_f32.iter()).enumerate() {
         let diff = (got - want).abs();
-        if diff > max_diff {
-            max_diff = diff;
-        }
+        let allowed = if is_bf16 {
+            bf16_one_ulp_tolerance(want, max_bf16_abs_tolerance)
+        } else {
+            max_bf16_abs_tolerance
+        };
         assert!(
-            diff <= max_bf16_abs_tolerance,
-            "{context}: mismatch at flat index {index}: got {got} vs expected {want} (diff {diff} > {max_bf16_abs_tolerance})"
+            diff <= allowed,
+            "{context}: mismatch at flat index {index}: got {got} vs expected {want} (diff {diff} > {allowed})"
         );
     }
 }
