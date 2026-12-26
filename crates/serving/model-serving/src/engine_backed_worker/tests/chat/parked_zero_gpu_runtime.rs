@@ -7,7 +7,9 @@ use ipc_protocol::{WorkerCommand, WorkerEvent, WorkerModelConfiguration, ZeroGpu
 use super::ipc_worker_transport::open_ipc_worker_transport;
 use super::scripted_chat_test_doubles::{ScriptedChatEngine, ScriptedChatProcessor};
 use super::scripted_model_factory_test_doubles::ScriptedFactoryWorker;
-use super::support::{close_worker_transport, next_event, worker_model_configuration};
+use super::support::{
+    close_worker_transport, next_event, next_raw_event, worker_model_configuration,
+};
 use crate::{EnginePlacement, ModelFactory, ModelFactoryRuntime};
 
 const TWENTY_SIX_GIB: u64 = 26 * (1_u64 << 30);
@@ -91,7 +93,7 @@ async fn drain_until_model_swapped<R: tokio::io::AsyncRead + Unpin>(
 ) -> bool {
     let mut saw_load_in_flight = false;
     loop {
-        match next_event(reader).await {
+        match next_raw_event(reader).await {
             WorkerEvent::ModelLoadInFlight { .. } => saw_load_in_flight = true,
             WorkerEvent::ModelSwapped { .. } => return saw_load_in_flight,
             _ => {}
@@ -320,6 +322,108 @@ async fn should_evict_parked_zero_gpu_runtime_when_memory_ceiling_drops_below_th
 
     let _ = send_swap(&mut writer, &mut reader, "/models/ane-a", "ane-a").await;
     assert_eq!(factory_calls.load(Ordering::SeqCst), 3);
+
+    close_worker_transport(writer, task).await;
+}
+
+struct DelayedProgressZeroGpuFactory {
+    factory_calls: Arc<AtomicUsize>,
+}
+
+impl ModelFactory<ScriptedChatProcessor, ScriptedChatEngine> for DelayedProgressZeroGpuFactory {
+    async fn create(
+        &self,
+        _model_directory: &str,
+        _model_configuration: WorkerModelConfiguration,
+    ) -> Result<ModelFactoryRuntime<ScriptedChatProcessor, ScriptedChatEngine>, String> {
+        self.factory_calls.fetch_add(1, Ordering::SeqCst);
+        let mut engine = ScriptedChatEngine::new();
+        engine.reports_zero_mlx_gpu_memory = true;
+        engine.scripted_load_delay = Some((
+            Duration::from_millis(25),
+            vec![
+                engine_core::inference_engine::LoadProgressUpdate {
+                    completed_units: 1,
+                    total_units: 2,
+                    elapsed_millis: 8_500,
+                    stage: Some(ipc_protocol::ModelLoadStage::CompilingNeuralEngine),
+                },
+                engine_core::inference_engine::LoadProgressUpdate {
+                    completed_units: 2,
+                    total_units: 2,
+                    elapsed_millis: 17_000,
+                    stage: Some(ipc_protocol::ModelLoadStage::CompilingNeuralEngine),
+                },
+            ],
+        ));
+        Ok(ModelFactoryRuntime::autoregressive(
+            ScriptedChatProcessor::new(),
+            engine,
+            EnginePlacement::CompleteResidencyFits,
+        ))
+    }
+}
+
+#[tokio::test]
+async fn should_adopt_in_flight_zero_gpu_preload_forwarding_unit_progress_without_compiling_stage()
+{
+    let factory_calls = Arc::new(AtomicUsize::new(0));
+    let worker = ScriptedFactoryWorker::idle_with_model_factory(
+        DelayedProgressZeroGpuFactory {
+            factory_calls: Arc::clone(&factory_calls),
+        },
+        TWENTY_SIX_GIB,
+    );
+    let (mut reader, mut writer, worker_r, worker_w) = open_ipc_worker_transport();
+    let task = tokio::spawn(worker.run(worker_r, worker_w));
+    let _ = next_event(&mut reader).await;
+
+    writer
+        .send_command(&WorkerCommand::WarmZeroGpuModels {
+            targets: vec![ZeroGpuWarmTarget {
+                model_directory: "/models/ane-cold".to_owned(),
+                model_configuration: worker_model_configuration("ane-cold"),
+            }],
+        })
+        .await
+        .expect("warm command sends");
+    tokio::time::sleep(Duration::from_millis(10)).await;
+
+    writer
+        .send_command(&WorkerCommand::SwapModel {
+            model_directory: "/models/ane-cold".to_owned(),
+            model_configuration: worker_model_configuration("ane-cold"),
+        })
+        .await
+        .expect("swap command sends");
+
+    let mut observed_completed_units = Vec::new();
+    loop {
+        match next_raw_event(&mut reader).await {
+            WorkerEvent::ModelLoadInFlight {
+                model_load_in_flight,
+            } => {
+                assert_eq!(
+                    model_load_in_flight.stage, None,
+                    "adopted preload must keep stage=None so UI never flashes Compiling"
+                );
+                if let Some(done) = model_load_in_flight.completed_units {
+                    observed_completed_units.push(done);
+                }
+            }
+            WorkerEvent::ModelSwapped { .. } => break,
+            _ => {}
+        }
+    }
+    assert_eq!(
+        factory_calls.load(Ordering::SeqCst),
+        1,
+        "foreground SwapModel must adopt the in-flight preload instead of duplicating it"
+    );
+    assert!(
+        observed_completed_units.contains(&2),
+        "adopted preload must relay completed_units ticks to extend ModelLoadBudget, got {observed_completed_units:?}"
+    );
 
     close_worker_transport(writer, task).await;
 }

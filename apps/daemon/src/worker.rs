@@ -110,6 +110,7 @@ pub(crate) async fn run_worker(
         ),
         coresident_audio_tracker:
             coresident_audio_admission::CoresidentAudioAdmissionTracker::default(),
+        retained_zero_gpu_warm_targets: Vec::new(),
     };
     let mut idle_control_interval = interval(Duration::from_secs(1));
     idle_control_interval.set_missed_tick_behavior(MissedTickBehavior::Skip);

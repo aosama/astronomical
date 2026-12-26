@@ -4,14 +4,19 @@
 //! commands (issue #3547).
 
 use std::collections::VecDeque;
+use std::time::Duration;
 
-use ipc_protocol::{WorkerLoadedModelRuntimeConfiguration, ZeroGpuWarmTarget};
+use engine_core::inference_engine::LoadProgressUpdate;
+use ipc_protocol::{ProtocolWriter, WorkerLoadedModelRuntimeConfiguration, ZeroGpuWarmTarget};
+use tokio::io::AsyncWrite;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::oneshot;
 
+use crate::engine_backed_worker::load_announcement::drive_future_reporting_progress_with_intervals;
 use crate::engine_backed_worker::model_swap::{
     LoadStatusEvents, LoadedReplacement, model_swapped_from_ready_event,
 };
-use crate::engine_backed_worker::support::{ModelFactory, ModelFactoryRuntime};
+use crate::engine_backed_worker::support::{ModelFactory, ModelFactoryRuntime, WorkerRuntimeError};
 use crate::engine_backed_worker::worker_engines::{LoadedReplacementOf, WorkerEngines};
 use crate::engine_backed_worker::{EngineBackedWorker, LoadedModel, LoadedRuntime};
 use crate::model_generation_processor::ModelGenerationProcessor;
@@ -29,6 +34,7 @@ struct CompletedAutoregressivePreload<Processor, Engine> {
 struct InFlightZeroGpuPreload<Processor, Engine> {
     model_directory: String,
     runtime_configuration: WorkerLoadedModelRuntimeConfiguration,
+    progress_receiver: UnboundedReceiver<LoadProgressUpdate>,
     receiver: oneshot::Receiver<Result<CompletedAutoregressivePreload<Processor, Engine>, String>>,
 }
 
@@ -150,15 +156,27 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
         }
     }
 
-    /// If a foreground `SwapModel` requests the exact zero-GPU model currently
-    /// warming in the background, awaits that in-flight preload rather than
-    /// launching a second duplicate Core ML load.
-    pub(in crate::engine_backed_worker) async fn take_matching_in_flight_zero_gpu_preload(
+    /// Returns an already-parked zero-GPU runtime immediately, or if the exact
+    /// model is currently warming in the background, adopts that in-flight
+    /// preload and relays discrete `completed_units` ticks without flashing
+    /// `"Compiling"` (`Duration::MAX`).
+    pub(in crate::engine_backed_worker) async fn take_parked_or_in_flight_zero_gpu_replacement<
+        WriteTransport,
+    >(
         &mut self,
         model_directory: &str,
         runtime_configuration: &WorkerLoadedModelRuntimeConfiguration,
-    ) -> Option<LoadedReplacementOf<Engines>> {
+        event_writer: &mut ProtocolWriter<WriteTransport>,
+    ) -> Result<Option<LoadedReplacementOf<Engines>>, WorkerRuntimeError>
+    where
+        WriteTransport: AsyncWrite + Unpin,
+    {
         self.poll_completed_zero_gpu_preload();
+        if let Some(parked) =
+            self.take_matching_parked_zero_gpu_replacement(model_directory, runtime_configuration)
+        {
+            return Ok(Some(parked));
+        }
         let matches = self
             .zero_gpu_preloader
             .in_flight
@@ -168,10 +186,25 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
                     && &flight.runtime_configuration == runtime_configuration
             });
         if !matches {
-            return None;
+            return Ok(None);
         }
-        let (_, outcome) = self.wait_in_flight_zero_gpu_preload_outcome().await?;
-        outcome.ok()
+        let Some(mut flight) = self.zero_gpu_preloader.in_flight.take() else {
+            return Ok(None);
+        };
+        let model_id = flight.runtime_configuration.model_id().to_owned();
+        let outcome = drive_future_reporting_progress_with_intervals(
+            &mut flight.receiver,
+            Some(model_id.as_str()),
+            flight.progress_receiver,
+            event_writer,
+            Duration::from_secs(1),
+            Duration::MAX,
+        )
+        .await?;
+        Ok(outcome
+            .ok()
+            .and_then(Result::ok)
+            .map(wrap_completed_preload::<Engines>))
     }
 
     pub(in crate::engine_backed_worker) fn install_completed_zero_gpu_preload(
@@ -246,6 +279,7 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
         }
         let model_directory = target.model_directory;
         let preload_config = runtime_configuration.clone();
+        let (progress_sender, progress_receiver) = unbounded_channel::<LoadProgressUpdate>();
         let (sender, receiver) = oneshot::channel();
         tokio::spawn(async move {
             let outcome =
@@ -254,6 +288,7 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
                     engine,
                     engine_placement,
                     preload_config,
+                    progress_sender,
                 )
                 .await;
             let _ = sender.send(outcome);
@@ -261,6 +296,7 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
         Some(InFlightZeroGpuPreload {
             model_directory,
             runtime_configuration,
+            progress_receiver,
             receiver,
         })
     }
@@ -271,13 +307,14 @@ async fn load_zero_gpu_replacement_silently<Processor, Engine>(
     mut engine: Engine,
     engine_placement: EnginePlacement,
     runtime_configuration: WorkerLoadedModelRuntimeConfiguration,
+    progress_sender: UnboundedSender<LoadProgressUpdate>,
 ) -> Result<CompletedAutoregressivePreload<Processor, Engine>, String>
 where
     Processor: ModelGenerationProcessor + Send + 'static,
     Engine: InferenceEngine<Request = Processor::InferenceRequest> + Send + 'static,
 {
     let load_result = engine
-        .load_with_progress(None)
+        .load_with_progress(Some(progress_sender))
         .await
         .map_err(|err| err.to_string())?;
     let minimum = load_result.minimum_mlx_memory_ceiling_bytes();

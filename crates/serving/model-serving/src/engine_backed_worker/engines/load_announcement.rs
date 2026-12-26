@@ -81,7 +81,11 @@ where
     drive_future_reporting_progress(start_future, model_id, progress_receiver, event_writer).await
 }
 
-async fn drive_future_reporting_progress<Output, Operation, WriteTransport>(
+pub(in crate::engine_backed_worker) async fn drive_future_reporting_progress<
+    Output,
+    Operation,
+    WriteTransport,
+>(
     operation: Operation,
     model_id: Option<&str>,
     progress_receiver: UnboundedReceiver<LoadProgressUpdate>,
