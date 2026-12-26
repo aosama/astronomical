@@ -24,6 +24,7 @@
 //! - [`process_liveness`]: in-process POSIX PID liveness probing used to clean
 //!   temporary Core ML scratch packages left behind by stopped workers.
 
+pub mod core_ai;
 pub mod core_ml;
 pub mod decoder_run;
 pub mod documents;

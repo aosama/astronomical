@@ -31,6 +31,8 @@ workspace = true
 [dependencies]
 mlx-bridge = { workspace = true, optional = true }
 rustix = { workspace = true, features = ["process"] }
+serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 
 [build-dependencies]

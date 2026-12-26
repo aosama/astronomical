@@ -7,13 +7,14 @@
 //! these subcommands seamlessly.
 
 pub mod catalog_numbers;
+pub mod coreai_ane;
 pub mod draft_vocabulary;
 pub mod package_bonsai_ane;
 pub mod replay_expert_misses;
 
 use std::path::{Path, PathBuf};
 
-const USAGE: &str = "usage: offline-model-tools [--repository-root PATH] <catalog-numbers|draft-vocabulary|package-bonsai-ane|replay-expert-misses> [ARGUMENT ...]";
+const USAGE: &str = "usage: offline-model-tools [--repository-root PATH] <catalog-numbers|coreai-ane|draft-vocabulary|package-bonsai-ane|replay-expert-misses> [ARGUMENT ...]";
 
 /// Dispatches an offline model-tool subcommand, honoring an optional leading
 /// `--repository-root PATH` override from `xtask`.
@@ -28,6 +29,7 @@ pub fn dispatch_subcommand(raw_arguments: &[String]) -> Result<(), String> {
             let repository_root = repository_root_override.unwrap_or_else(default_repository_root);
             catalog_numbers::run(&repository_root, remaining_arguments)
         }
+        "coreai-ane" => coreai_ane::run(remaining_arguments),
         "draft-vocabulary" => draft_vocabulary::run(remaining_arguments),
         "package-bonsai-ane" => package_bonsai_ane::run(remaining_arguments),
         "replay-expert-misses" => replay_expert_misses::run(remaining_arguments),

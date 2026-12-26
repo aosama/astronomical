@@ -48,6 +48,7 @@ pub(crate) fn sample_manifest() -> BonsaiAneManifest {
         }],
         vision: None,
         drafter: None,
+        core_ai: None,
     }
 }
 

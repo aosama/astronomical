@@ -15,6 +15,7 @@ use std::time::Duration;
 pub const NEURAL_ENGINE_FINISH_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub mod astro_neural_engine_program_cache;
+pub mod core_ai_bookmark_store;
 pub mod host_description;
 pub mod neural_engine_chunk_comparison;
 pub mod neural_engine_idle_watch;
