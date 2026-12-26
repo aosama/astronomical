@@ -15,6 +15,8 @@
 
 use std::fs::File;
 use std::path::Path;
+use std::rc::Rc;
+use std::sync::Arc;
 
 use runtime_integration::MlxRuntime;
 use tokenizers::Tokenizer;
@@ -23,33 +25,25 @@ use crate::engine_error::QwenImage21EngineError;
 use crate::render_contract::{
     QwenImage21RenderAdvance, QwenImage21RenderRequest, QwenImage21Rendered,
 };
-use crate::{QwenImage21TextEncoder, QwenImage21Transformer, QwenImage21VaeDecoder};
+use crate::{
+    QWEN_IMAGE_21_SYS_PROMPT, QwenImage21TextEncoder, QwenImage21Transformer,
+    QwenImage21VaeDecoder, special_tokens,
+};
 
 /// The Qwen3-VL text encoder's hidden width, which is also the denoising transformer's
 /// `context_in_dim`: the sliced encoder output is handed to the transformer unchanged, so the
-/// pipeline needs the width to describe the slice. The family constant carries the coupling —
-/// the transformer's `CONTEXT_INPUT_WIDTH` and the encoder's `HIDDEN_WIDTH` read it too.
+/// pipeline needs the width to describe the slice.
 pub(crate) const TEXT_EMBEDDING_WIDTH: i32 = crate::QWEN_IMAGE_21_TEXT_EMBEDDING_WIDTH as i32;
 
-/// The loaded text-to-image pipeline: tokenizer, text encoder, transformer, and VAE decoder.
-///
-/// Constructing it maps every component's weights; rendering consumes it, because the render
-/// releases the encoder after conditioning and the transformer after denoising (the reference's
-/// offload order) so the VAE's full-resolution decode runs with only the VAE weights resident.
-/// Reload the pipeline to render again.
-pub struct QwenImage21Pipeline {
+/// Parsed Qwen3-VL tokenizer plus fixed template invariants precomputed once at load (#3536).
+pub(crate) struct PrecomputedQwenImage21Tokenizer {
     pub(crate) tokenizer: Tokenizer,
-    pub(crate) encoder: QwenImage21TextEncoder,
-    pub(crate) transformer: QwenImage21Transformer,
-    pub(crate) decoder: QwenImage21VaeDecoder,
+    pub(crate) system_block_token_count: usize,
+    pub(crate) image_pad_token_id: u32,
 }
 
-impl QwenImage21Pipeline {
-    /// Loads every component from an installed artifact root (the `snapshots/<sha>` directory).
-    pub fn load(
-        runtime: &MlxRuntime,
-        artifact_root: &Path,
-    ) -> Result<Self, QwenImage21EngineError> {
+impl PrecomputedQwenImage21Tokenizer {
+    pub(crate) fn load(artifact_root: &Path) -> Result<Self, QwenImage21EngineError> {
         let tokenizer_path = artifact_root.join("processor").join("tokenizer.json");
         let tokenizer = Tokenizer::from_file(&tokenizer_path).map_err(|source| {
             QwenImage21EngineError::Execution {
@@ -59,6 +53,59 @@ impl QwenImage21Pipeline {
                 ),
             }
         })?;
+        let system_prefix = format!(
+            "{im_start}system\n{sys}{im_end}\n",
+            im_start = special_tokens::IM_START,
+            sys = QWEN_IMAGE_21_SYS_PROMPT,
+            im_end = special_tokens::IM_END,
+        );
+        let system_block_token_count = tokenizer
+            .encode(system_prefix.as_str(), false)
+            .map(|encoding| encoding.get_ids().len())
+            .unwrap_or(0);
+        let image_pad_token_id = tokenizer
+            .token_to_id(special_tokens::IMAGE_PAD)
+            .ok_or_else(|| QwenImage21EngineError::Execution {
+                description: "the artifact tokenizer is missing the image-pad token".to_owned(),
+            })?;
+        Ok(Self {
+            tokenizer,
+            system_block_token_count,
+            image_pad_token_id,
+        })
+    }
+}
+
+/// The loaded text-to-image pipeline: precomputed tokenizer, text encoder, transformer, and VAE.
+///
+/// Components are `Arc`-wrapped so one-shot callers (`QwenImage21Pipeline::load(...).render(...)`)
+/// still drop the encoder after conditioning and the transformer before VAE decode (`refcount -> 0`),
+/// while the resident serving engine can clone the pipeline across consecutive requests without
+/// re-parsing `tokenizer.json` (`92 ms`) or remapping/converting `9.8 GB` of safetensors (#3536).
+#[derive(Clone)]
+pub struct QwenImage21Pipeline {
+    pub(crate) tokenizer: Arc<PrecomputedQwenImage21Tokenizer>,
+    pub(crate) encoder: Rc<QwenImage21TextEncoder>,
+    pub(crate) transformer: Rc<QwenImage21Transformer>,
+    pub(crate) decoder: Rc<QwenImage21VaeDecoder>,
+}
+
+impl QwenImage21Pipeline {
+    /// Loads every component from an installed artifact root (the `snapshots/<sha>` directory).
+    pub fn load(
+        runtime: &MlxRuntime,
+        artifact_root: &Path,
+    ) -> Result<Self, QwenImage21EngineError> {
+        let tokenizer = Arc::new(PrecomputedQwenImage21Tokenizer::load(artifact_root)?);
+        Self::load_with_tokenizer(runtime, artifact_root, tokenizer)
+    }
+
+    pub(crate) fn load_with_tokenizer(
+        runtime: &MlxRuntime,
+        artifact_root: &Path,
+        tokenizer: Arc<PrecomputedQwenImage21Tokenizer>,
+    ) -> Result<Self, QwenImage21EngineError> {
+        let _ = crate::verify_qwen_image_21_custom_kernels(runtime)?;
         let encoder = QwenImage21TextEncoder::load(
             runtime,
             File::open(artifact_root.join("text_encoder").join("model.safetensors")).map_err(
@@ -88,19 +135,26 @@ impl QwenImage21Pipeline {
         })?;
         Ok(Self {
             tokenizer,
-            encoder,
-            transformer,
-            decoder,
+            encoder: Rc::new(encoder),
+            transformer: Rc::new(transformer),
+            decoder: Rc::new(decoder),
         })
+    }
+
+    /// Configures First-Block Residual Caching on the pipeline's denoising transformer.
+    pub fn set_first_block_cache_config(&mut self, config: crate::FirstBlockResidualCacheConfig) {
+        self.transformer.set_first_block_cache_config(config);
+    }
+
+    #[must_use]
+    pub fn first_block_cache_telemetry_handle(
+        &self,
+    ) -> Arc<std::sync::Mutex<crate::FirstBlockCacheTelemetry>> {
+        self.transformer.first_block_cache_telemetry_handle()
     }
 
     /// Renders one image; `step_observer` receives `(step_index, total_steps)` once per
     /// denoising step so callers can report live progress.
-    ///
-    /// The synchronous loop over [`Self::into_render_session`]: the serving engine steps the
-    /// same session, so both execute identical arithmetic. The Euler update
-    /// `latents + (sigma_next - sigma) · model_output` runs on the GPU arrays, one evaluation
-    /// per denoising step.
     pub fn render(
         self,
         runtime: &MlxRuntime,

@@ -2190,6 +2190,7 @@ dependencies = [
  "image-generation",
  "ipc-protocol",
  "memory-policy",
+ "metal-kernel-declarations",
  "mlx-bridge",
  "model-discovery",
  "model-primitives",

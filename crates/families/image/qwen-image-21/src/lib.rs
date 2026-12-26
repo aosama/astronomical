@@ -46,6 +46,10 @@ mod vae;
 mod engine;
 mod engine_error;
 #[cfg(feature = "direct-mlx")]
+mod kernel_probe;
+#[cfg(feature = "direct-mlx")]
+pub(crate) mod metal_kernels;
+#[cfg(feature = "direct-mlx")]
 mod mlx_math;
 mod official_profile;
 #[cfg(feature = "direct-mlx")]
@@ -107,6 +111,8 @@ pub use engine::QwenImage21MlxComponents;
 pub use engine::build_qwen_image_21_image_engine;
 pub use engine::{QwenImage21ImageEngine, QwenImage21ImageFamily, validate_official_request};
 pub use engine_error::QwenImage21EngineError;
+#[cfg(feature = "direct-mlx")]
+pub use kernel_probe::verify_qwen_image_21_custom_kernels;
 pub use official_profile::{
     QWEN_IMAGE_21_ACTIVATION_HEADROOM_BYTES, QWEN_IMAGE_21_GUIDANCE_THOUSANDTHS,
     qwen_image_21_image_generation_capabilities, qwen_image_21_official_model_id,
@@ -117,7 +123,11 @@ pub use render_contract::QwenImage21RenderRequest;
 #[cfg(feature = "direct-mlx")]
 pub use text_encoder::QwenImage21TextEncoder;
 #[cfg(feature = "direct-mlx")]
-pub use transformer::{QwenImage21Transformer, QwenImage21TransformerRequest};
+pub use transformer::{
+    AstroImagePrefixKeyValueCache, DEFAULT_BLOCKS_PER_SUBMISSION, FirstBlockCacheTelemetry,
+    FirstBlockResidualCacheConfig, QwenImage21DenoisingSession, QwenImage21PreparedBlockProfile,
+    QwenImage21Transformer, QwenImage21TransformerRequest,
+};
 
 #[cfg(feature = "direct-mlx")]
 pub use text_conditioning::QWEN_IMAGE_21_SYS_PROMPT;

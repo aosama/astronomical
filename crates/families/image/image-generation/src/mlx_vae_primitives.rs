@@ -307,6 +307,19 @@ impl ChannelLastConv2d {
 /// plugged into [`VaeResnetBlock`].
 pub trait VaeActivationNorm<Error> {
     fn forward(&self, runtime: &MlxRuntime, input: &MlxArray) -> Result<MlxArray, Error>;
+
+    /// Fused `SiLU(norm(input))` hook for families with a single-pass Metal
+    /// norm+activation shader; defaults to `self.forward` followed by `runtime.silu`.
+    fn forward_with_silu(&self, runtime: &MlxRuntime, input: &MlxArray) -> Result<MlxArray, Error>
+    where
+        Error: From<VaePrimitiveError>,
+    {
+        let normalized = self.forward(runtime, input)?;
+        runtime
+            .silu(&normalized)
+            .map_err(VaePrimitiveError::from)
+            .map_err(Error::from)
+    }
 }
 
 /// Family-specific weight loader for VAE normalization and convolution layers.
@@ -537,12 +550,17 @@ where
     Norm: VaeActivationNorm<Error>,
     Error: From<VaePrimitiveError>,
 {
-    let normalized = norm.forward(runtime, input)?;
-    evaluation_mode.finish_stage(&normalized)?;
-    let activated = runtime.silu(&normalized).map_err(VaePrimitiveError::from)?;
-    evaluation_mode.finish_stage(&activated)?;
-    let convolved = conv.forward(runtime, &activated, evaluation_mode)?;
-    Ok(convolved)
+    let activated = if evaluation_mode == VaeEvaluationMode::Lazy {
+        norm.forward_with_silu(runtime, input)?
+    } else {
+        let normalized = norm.forward(runtime, input)?;
+        evaluation_mode.finish_stage(&normalized)?;
+        let activated = runtime.silu(&normalized).map_err(VaePrimitiveError::from)?;
+        evaluation_mode.finish_stage(&activated)?;
+        activated
+    };
+    conv.forward(runtime, &activated, evaluation_mode)
+        .map_err(Error::from)
 }
 
 #[cfg(test)]

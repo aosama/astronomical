@@ -1,26 +1,19 @@
 //! Weight binding for the Qwen3-VL text encoder (text-only path).
 //!
-//! Every projection is the artifact's 4-bit affine quantization — the same `[out, in/8]` layout
-//! the denoising transformer uses, bound through the family's shared `QuantizedLinear`. The
-//! token embedding is the one different layout: the table is stored `[vocab, hidden/8]` (packed
-//! along the *output*), which `quantized_matmul_affine` consumes untransposed against a one-hot
-//! activation — an exact row dequantization without materializing the 1.2 GB dense table.
-//! `lm_head` is deliberately absent: the encoder use only needs hidden states, never logits.
-//! The vision tower stays absent for the same reason — text-only prompts never touch it.
+//! Every projection is the artifact's 4-bit affine quantization bound through
+//! `QuantizedLinear`. The token embedding `[vocab, hidden/8]` gathers and
+//! dequantizes only the prompt's token rows via `gather_dequantized_rows`
+//! (`take_axis` + `dequantize_affine`) instead of constructing a dense
+//! `[tokens, vocab]` one-hot matrix (#3536).
 
+use mlx_bridge::MlxArray;
 use runtime_integration::{MlxRuntime, MlxSafetensors};
 
 use crate::QwenImage21EngineError;
-use crate::mlx_math::{
-    QUANT_BITS, QUANT_GROUP_SIZE, QUANT_VALUES_PER_WORD, QuantizedLinear, validate_shape,
-};
-use mlx_bridge::{MlxArray, MlxDtype};
+use crate::mlx_math::{QuantizedLinear, validate_shape};
 
-/// The artifact path every embedding tensor hangs off.
 const EMBEDDING_PREFIX: &str = "language_model.model.embed_tokens";
 
-/// The reviewed artifact's language-model geometry. The hidden width is the Qwen3-VL
-/// `hidden_size`, which is also the width of the embeddings the denoising transformer consumes.
 pub(super) const HIDDEN_WIDTH: usize = crate::QWEN_IMAGE_21_TEXT_EMBEDDING_WIDTH;
 pub(super) const LAYER_COUNT: usize = 36;
 pub(super) const QUERY_HEAD_COUNT: usize = 32;
@@ -31,79 +24,40 @@ pub(super) const VOCAB_SIZE: usize = 151_936;
 
 #[derive(Debug)]
 pub(super) struct QuantizedEmbedding {
-    weight: MlxArray,
-    scales: MlxArray,
-    biases: MlxArray,
+    table: QuantizedLinear,
 }
 
 impl QuantizedEmbedding {
     pub(super) fn load(tensors: &MlxSafetensors) -> Result<Self, QwenImage21EngineError> {
-        let weight = tensors.tensor("language_model.model.embed_tokens.weight")?;
-        let scales = tensors.tensor("language_model.model.embed_tokens.scales")?;
-        let biases = tensors.tensor("language_model.model.embed_tokens.biases")?;
-        validate_shape(
-            EMBEDDING_PREFIX,
-            "weight",
-            &weight,
-            &[VOCAB_SIZE, HIDDEN_WIDTH / QUANT_VALUES_PER_WORD],
-        )?;
-        validate_shape(
-            EMBEDDING_PREFIX,
-            "scales",
-            &scales,
-            &[VOCAB_SIZE, HIDDEN_WIDTH / QUANT_GROUP_SIZE],
-        )?;
-        validate_shape(
-            EMBEDDING_PREFIX,
-            "biases",
-            &biases,
-            &[VOCAB_SIZE, HIDDEN_WIDTH / QUANT_GROUP_SIZE],
-        )?;
         Ok(Self {
-            weight,
-            scales,
-            biases,
+            table: QuantizedLinear::load(tensors, EMBEDDING_PREFIX, HIDDEN_WIDTH, VOCAB_SIZE)?,
         })
     }
 
-    /// Looks up `token_ids` rows: one-hot times the quantized table, transposed layout.
+    /// Gathers and dequantizes only `token_ids` rows into `(1, tokens, hidden)`.
     pub(super) fn forward(
         &self,
         runtime: &MlxRuntime,
         token_ids: &[u32],
     ) -> Result<MlxArray, QwenImage21EngineError> {
-        let sequence_length = token_ids.len();
-        if sequence_length == 0 {
+        if token_ids.is_empty() {
             return Err(QwenImage21EngineError::InvalidInput {
                 description: "the text encoder needs at least one token".to_owned(),
             });
         }
-        // One-hot rows in the *dense vocabulary* axis; the quantized matmul dequantizes exactly
-        // the selected table rows. Prompts are short, so the (tokens × vocab) one-hot is small.
-        let mut one_hot = vec![0.0_f32; sequence_length * VOCAB_SIZE];
-        for (token_position, &token_id) in token_ids.iter().enumerate() {
-            let vocab_index = token_id as usize;
-            if vocab_index >= VOCAB_SIZE {
+        let mut row_ids_i32 = Vec::with_capacity(token_ids.len());
+        for &token_id in token_ids {
+            if (token_id as usize) >= VOCAB_SIZE {
                 return Err(QwenImage21EngineError::InvalidInput {
                     description: format!("token id {token_id} exceeds the vocabulary"),
                 });
             }
-            one_hot[token_position * VOCAB_SIZE + vocab_index] = 1.0;
+            row_ids_i32.push(token_id as i32);
         }
-        let one_hot_array =
-            runtime.array_from_f32(&one_hot, &[sequence_length as i32, VOCAB_SIZE as i32])?;
-        let typed_one_hot = runtime.astype(&one_hot_array, MlxDtype::BFloat16)?;
-        let embedded = runtime.quantized_matmul_affine(
-            &typed_one_hot,
-            &self.weight,
-            &self.scales,
-            &self.biases,
-            false,
-            QUANT_GROUP_SIZE as i32,
-            QUANT_BITS,
-        )?;
-        // The layers consume `(batch, tokens, hidden)`; the one-hot path has no batch axis.
-        Ok(runtime.reshape(&embedded, &[1, sequence_length as i32, HIDDEN_WIDTH as i32])?)
+        let sequence_length = token_ids.len() as i32;
+        let row_ids = runtime.array_from_i32(&row_ids_i32, &[sequence_length])?;
+        let embedded = self.table.gather_dequantized_rows(runtime, &row_ids)?;
+        Ok(runtime.reshape(&embedded, &[1, sequence_length, HIDDEN_WIDTH as i32])?)
     }
 }
 
@@ -122,11 +76,6 @@ pub(super) struct QwenImage21TextEncoderLayerWeights {
     pub(super) down: QuantizedLinear,
 }
 
-/// Every projection and norm of the reviewed text encoder, bound by weight name.
-///
-/// `language_model.model.norm` — the final RMSNorm — is deliberately absent: the reference
-/// bypasses it (a forward hook returns the norm's input) because the transformer consumes the
-/// pre-norm last-layer output.
 #[derive(Debug)]
 pub struct QwenImage21TextEncoderWeights {
     embedding: QuantizedEmbedding,

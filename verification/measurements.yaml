@@ -352,3 +352,9 @@ measurements:
     features: ["direct-mlx", "performance-measurement"]
     case_budget_seconds: 900
     builds_workspace_binaries: false
+  - name: qwen-image-21-stage-profile
+    description: "Kernel-by-kernel DiT block roofline and per-phase GPU/host breakdown (load, Qwen3-VL conditioning, 32-block 1024x1024 denoising step, VAE decode, and PNG encoding) for Qwen-Image-2.1 via mlx-performance-profiler (#3536). Needs --configuration."
+    test: "installed_model_contracts"
+    filter: "should_profile_qwen_image_21_stages_and_block_roofline"
+    case_budget_seconds: 600
+    builds_workspace_binaries: false

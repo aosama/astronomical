@@ -23,6 +23,8 @@ mod decode_stages;
 #[cfg(feature = "direct-mlx")]
 mod decoder;
 #[cfg(feature = "direct-mlx")]
+pub(crate) mod fused_vae_kernels;
+#[cfg(feature = "direct-mlx")]
 mod mid_block;
 #[cfg(feature = "direct-mlx")]
 mod resnet;

@@ -1,52 +1,41 @@
-//! Single-head spatial self-attention for the Qwen-Image-2.1 VAE middle block.
-//!
-//! Port of `QwenImage21AttentionBlock`: RMS-normalize, project to fused Q/K/V with one 1×1
-//! convolution, attend across the `H*W` positions of the (single) frame with one head, project
-//! back with a second 1×1 convolution, and add the identity.
+//! Single-head spatial self-attention for the Qwen-Image-2.1 VAE middle block (#3536).
 
 use image_generation::mlx_vae_primitives::{
-    VaeActivationNorm, apply_single_head_spatial_attention, validate_nhwc_channels,
+    ChannelLastConv2d, VaeActivationNorm, VaeEvaluationMode, VaeLayerLoader,
+    apply_single_head_spatial_attention, validate_nhwc_channels,
 };
-use runtime_integration::{MlxRuntime, MlxSafetensors};
+use mlx_bridge::MlxArray;
+use runtime_integration::MlxRuntime;
 
 use super::QwenImage21VaeError;
-use super::convolution::QwenImage21VaeSpatialConv;
+use super::resnet::QwenImage21VaeLayerLoader;
 use super::rms_norm::QwenImage21VaeRmsNorm;
-use mlx_bridge::MlxArray;
 
 #[derive(Debug)]
 pub(super) struct QwenImage21VaeAttentionBlock {
     channels: usize,
     norm: QwenImage21VaeRmsNorm,
-    fused_query_key_value: QwenImage21VaeSpatialConv,
-    output_projection: QwenImage21VaeSpatialConv,
+    fused_query_key_value: ChannelLastConv2d,
+    output_projection: ChannelLastConv2d,
 }
 
 impl QwenImage21VaeAttentionBlock {
     pub(super) fn load(
-        runtime: &MlxRuntime,
-        tensors: &MlxSafetensors,
+        loader: &QwenImage21VaeLayerLoader<'_>,
         prefix: &str,
         channels: usize,
     ) -> Result<Self, QwenImage21VaeError> {
         Ok(Self {
             channels,
-            norm: QwenImage21VaeRmsNorm::load(
-                runtime,
-                tensors,
-                &format!("{prefix}.norm"),
-                channels,
-            )?,
-            fused_query_key_value: QwenImage21VaeSpatialConv::load(
-                tensors,
+            norm: loader.load_norm(&format!("{prefix}.norm"), channels)?,
+            fused_query_key_value: loader.load_conv(
                 &format!("{prefix}.to_qkv"),
                 channels,
                 channels * 3,
                 1,
                 0,
             )?,
-            output_projection: QwenImage21VaeSpatialConv::load(
-                tensors,
+            output_projection: loader.load_conv(
                 &format!("{prefix}.proj"),
                 channels,
                 channels,
@@ -64,8 +53,9 @@ impl QwenImage21VaeAttentionBlock {
         let shape = validate_nhwc_channels(input, self.channels, "attention")?;
         let [batch, height, width, channels] = shape;
         let normalized = self.norm.forward(runtime, input)?;
-        let fused = self.fused_query_key_value.forward(runtime, &normalized)?;
-        // The fused axis is ordered query, key, value — matching the reference `chunk(3, dim=-1)`.
+        let fused =
+            self.fused_query_key_value
+                .forward(runtime, &normalized, VaeEvaluationMode::Lazy)?;
         let query = runtime.slice(
             &fused,
             &[0, 0, 0, 0],
@@ -92,7 +82,9 @@ impl QwenImage21VaeAttentionBlock {
             shape,
             self.channels,
         )?;
-        let projected = self.output_projection.forward(runtime, &attended_pixels)?;
+        let projected =
+            self.output_projection
+                .forward(runtime, &attended_pixels, VaeEvaluationMode::Lazy)?;
         Ok(runtime.add(input, &projected)?)
     }
 }

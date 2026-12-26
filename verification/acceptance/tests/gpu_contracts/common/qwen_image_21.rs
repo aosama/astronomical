@@ -15,9 +15,12 @@ use runtime_integration::{MlxMemoryLimits, MlxRuntime};
 /// before releasing still has to fit, and the 1024×1024 decode's staged f32 activations are the
 /// peak below that. Two gigabytes covers both on any artifact revision.
 const ACTIVATION_HEADROOM_BYTES: usize = 2 * 1024 * 1024 * 1024;
-/// The `mlx_buffer_cache` stays small: journeys run once and release, so there is no reuse
-/// worth banking on, and the memory ceiling is the real limit.
-const MLX_BUFFER_CACHE_LIMIT_BYTES: usize = 8 * 1024 * 1024;
+/// One 1024×1024 DiT block recycles ~350 MiB of `[1, 4096, 12288]` and `[1, 4096, 4096]`
+/// `mlx_working_buffers` across 32 blocks per step (and staged BF16 VAE buffers across up-blocks).
+/// Keeping a 512 MiB `mlx_buffer_cache` mirrors production worker buffer reuse and eliminates
+/// per-block macOS VM page-wiring thrash (+416 ms/step when capped at 8 MiB; #3536), while
+/// `finalize_request` still clears `mlx_buffer_cache` to 0 bytes after each request.
+const MLX_BUFFER_CACHE_LIMIT_BYTES: usize = 512 * 1024 * 1024;
 
 /// The effective MLX ceiling every Qwen-Image-2.1 journey shares.
 ///

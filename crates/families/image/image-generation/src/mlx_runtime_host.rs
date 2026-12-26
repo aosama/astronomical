@@ -220,6 +220,45 @@ impl MlxImageRuntimeHost {
         self.floor_raise_limit_bytes = floor_raise_limit_bytes;
     }
 
+    /// Clamps the startup `mlx_buffer_cache` limit to a newly requested MLX
+    /// memory ceiling so lowering the RAM slider never exceeds `requested_ceiling`.
+    #[must_use]
+    pub fn clamped_mlx_buffer_cache_limit_bytes(
+        &self,
+        requested_mlx_memory_ceiling_bytes: usize,
+    ) -> usize {
+        self.original_mlx_buffer_cache_limit_bytes
+            .min(requested_mlx_memory_ceiling_bytes)
+    }
+
+    /// Validates an idle ceiling change against `minimum_mlx_memory_ceiling_bytes`,
+    /// clamps `mlx_buffer_cache_limit_bytes`, and applies the update.
+    pub fn update_idle_ceiling_above_floor(
+        &mut self,
+        has_active_request: bool,
+        requested_mlx_memory_ceiling_bytes: u64,
+        minimum_mlx_memory_ceiling_bytes: u64,
+        require_live_runtime: bool,
+    ) -> Result<MlxMemoryLimitAdjustment, String> {
+        let requested_ceiling = Self::validate_idle_ceiling_update(
+            has_active_request,
+            requested_mlx_memory_ceiling_bytes,
+        )?;
+        if requested_mlx_memory_ceiling_bytes < minimum_mlx_memory_ceiling_bytes {
+            return Err(format!(
+                "the requested MLX memory ceiling is below the artifact floor of {minimum_mlx_memory_ceiling_bytes} bytes"
+            ));
+        }
+        let buffer_cache_limit = self.clamped_mlx_buffer_cache_limit_bytes(requested_ceiling);
+        self.apply_memory_limit_update(
+            requested_mlx_memory_ceiling_bytes,
+            requested_ceiling,
+            buffer_cache_limit,
+            minimum_mlx_memory_ceiling_bytes,
+            require_live_runtime,
+        )
+    }
+
     /// Resets per-request attribution and post-cleanup telemetry at request start.
     pub fn begin_request(&mut self) {
         self.request_attribution = Some(self.new_attribution());
