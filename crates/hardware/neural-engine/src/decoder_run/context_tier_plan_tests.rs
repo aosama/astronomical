@@ -67,6 +67,27 @@ fn should_map_archive_counts_and_token_counts_to_exact_tiers_at_boundaries() {
     assert_eq!(layout.tier_for_token_count(65_536), 65_536);
     assert_eq!(layout.tier_for_token_count(65_537), 131_072);
     assert_eq!(layout.tier_for_token_count(200_000), 131_072);
+
+    let floor_16k = layout
+        .clone()
+        .with_floor_tier_slots(16_384)
+        .expect("16K floor tier should validate");
+    assert_eq!(floor_16k.floor_tier_slots(), 16_384);
+    assert_eq!(floor_16k.tier_for_filled_archives(0), 16_384);
+    assert_eq!(floor_16k.tier_for_filled_archives(1), 16_384);
+    assert_eq!(floor_16k.tier_for_filled_archives(2), 32_768);
+    assert_eq!(floor_16k.tier_for_token_count(611), 16_384);
+    assert_eq!(floor_16k.tier_for_token_count(12_792), 16_384);
+    assert_eq!(floor_16k.tier_for_token_count(16_385), 32_768);
+    assert_eq!(
+        floor_16k.required_buckets_for_prompt(&[128, 32, 1], 12_064),
+        vec![(16_384, 128), (16_384, 32), (16_384, 1)]
+    );
+    // Negative case: floor tier not in `tiers_ascending`.
+    assert!(matches!(
+        layout.with_floor_tier_slots(12_288),
+        Err(DecoderRunError::InvalidContextTierLayout { .. })
+    ));
 }
 
 #[test]

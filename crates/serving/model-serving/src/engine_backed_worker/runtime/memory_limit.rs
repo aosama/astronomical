@@ -381,6 +381,8 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
         );
         self.effective_mlx_memory_ceiling_bytes = effective_requested_mlx_memory_ceiling_bytes;
         self.factory_mlx_memory_ceiling_bytes = live_limit_plan.wired_clamped_ceiling_bytes;
+        self.parked_zero_gpu_runtime
+            .evict_if_below_ceiling(self.effective_mlx_memory_ceiling_bytes);
         self.adopt_floor_raise_limit(live_limit_plan.floor_raise_limit_bytes);
         self.record_configuration_generation(configuration_generation);
         FactoryMemoryLimitOutcome::LimitAdopted(Box::new(WorkerEvent::MlxMemoryLimitChanged {
@@ -416,7 +418,10 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
         self.factory_mlx_memory_ceiling_bytes = factory_ceiling_bytes;
         self.adopt_floor_raise_limit(live_limit_plan.floor_raise_limit_bytes);
         self.record_configuration_generation(configuration_generation);
-        self.memory_limit_changed_event(&mlx_memory_limit_adjustment)
+        let changed_event = self.memory_limit_changed_event(&mlx_memory_limit_adjustment);
+        self.parked_zero_gpu_runtime
+            .evict_if_below_ceiling(self.effective_mlx_memory_ceiling_bytes);
+        changed_event
     }
 
     /// Records one adopted adjustment's ceiling and floor on the worker and

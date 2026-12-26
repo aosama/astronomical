@@ -36,6 +36,11 @@ pub struct EngineBackedWorker<Engines: worker_engines::WorkerEngines> {
         Engines::TextToSpeechEngine,
         Engines::SpeechToTextEngine,
     >,
+    /// Optional zero-GPU pure Apple Neural Engine autoregressive runtime kept
+    /// parked across MLX/GPU model swaps so returning to the Neural Engine
+    /// model requires zero reload or Core ML recompilation (#3538).
+    pub(crate) parked_zero_gpu_runtime:
+        parked_zero_gpu_runtime::ParkedZeroGpuRuntime<Engines::Processor, Engines::Engine>,
 }
 
 pub(crate) enum LoadedRuntime<
@@ -68,7 +73,8 @@ mod requests;
 mod runtime;
 
 use engines::{
-    coresident_audio_helpers, load_announcement, model_swap, speech_model_swap, worker_engines,
+    coresident_audio_helpers, load_announcement, model_swap, parked_zero_gpu_runtime,
+    speech_model_swap, worker_engines,
 };
 use generation::{generation_advance_prefill, generation_start, output};
 use requests::{speech, trained_tensors_handover_writing, transcription};

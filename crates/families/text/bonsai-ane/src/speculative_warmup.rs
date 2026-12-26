@@ -1,15 +1,17 @@
-//! Non-blocking background specialization for wider pure-ANE prefill buckets
-//! (`prompt_128`, ...) and DFlash2 speculative programs (`drafter.mlmodelc`,
-//! `output_head:{verify_<W>,draft_<W-1>}`, and per-chunk `verify_<W>` buckets,
-//! issues #3513, #3515).
+//! Non-blocking background specialization for pure-ANE DFlash2 speculative
+//! programs (`drafter.mlmodelc`, `output_head:{verify_<W>,draft_<W-1>}`, and
+//! per-chunk `verify_<W>` buckets) and cache-fitting wider prefill buckets
+//! (`prompt_128`, issues #3513, #3515, #3538).
 //!
-//! Synchronous model startup loads `embed_tokens.bin`, `output_head:main`,
-//! `reply_1`, and the smallest multi-token prefill width (`prompt_32`), keeping
-//! cold loads ~41% faster on 4-chunk bundles and keeping 2-chunk 2B bundles
-//! within macOS's ~3.5–4.0 GB `aned` cache ceiling. Wider prefill buckets warm
-//! up first on this sequential background thread (publishing immediately so
-//! long-prompt prefill accelerates as soon as `prompt_128` is ready), followed
-//! by DFlash2 speculative programs.
+//! DFlash2 speculative programs warm FIRST and publish immediately so 4.5–5x
+//! speculative decoding activates without waiting behind multi-gigabyte
+//! `prompt_128` compilations. Optional wider `prompt_128` buckets warm second
+//! ONLY on bundles whose startup `.hwx` footprint fits inside macOS `aned`'s
+//! `~3.5–4.0 GB` per-application cache budget (`allow_wider_prefill_buckets`),
+//! preventing 4B and 9B bundles from thrashing `aned` or starving
+//! `ANECompilerService`. Between every Core ML load, background workers yield
+//! to foreground compilations via [`AneCompilerGate`] and skip superseded lower
+//! context tiers.
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -27,11 +29,13 @@ use neural_engine::decoder_run::stateful_decoder_stack::{
 };
 use neural_engine::documents::dflash_drafter::DFlashDrafterShape;
 
+use crate::compiler_gate::AneCompilerGate;
 use crate::dflash_speculation::BonsaiAneDrafterState;
 
 struct SpeculativeWarmupJob {
-    decoder_buckets: Vec<(usize, Vec<LazyChunkBucketSpec>)>,
+    tier_slots: usize,
     dflash: DFlashWarmupTargets,
+    decoder_buckets: Vec<(usize, Vec<LazyChunkBucketSpec>)>,
 }
 
 #[derive(Default)]
@@ -60,10 +64,12 @@ struct CompletedSpeculativeWarmup {
     verify_buckets: Vec<(usize, Vec<CoreMlGraphProgram>)>,
 }
 
-/// Manages quiet background specialization of wider prefill buckets and DFlash2
-/// speculative programs for one loaded pure-ANE model, cancelling cleanly on unload.
+/// Manages quiet background specialization of DFlash2 speculative programs and
+/// cache-fitting wider prefill buckets for one loaded pure-ANE model.
 pub struct BackgroundSpeculativeWarmup {
     cancel_flag: Arc<AtomicBool>,
+    compiler_gate: AneCompilerGate,
+    allow_wider_prefill_buckets: bool,
     sender: Sender<CompletedSpeculativeWarmup>,
     receiver: Receiver<CompletedSpeculativeWarmup>,
     drafter_scheduled: bool,
@@ -81,9 +87,19 @@ impl Default for BackgroundSpeculativeWarmup {
 impl BackgroundSpeculativeWarmup {
     #[must_use]
     pub fn new() -> Self {
+        Self::with_policy(true, AneCompilerGate::new(0))
+    }
+
+    #[must_use]
+    pub(crate) fn with_policy(
+        allow_wider_prefill_buckets: bool,
+        compiler_gate: AneCompilerGate,
+    ) -> Self {
         let (sender, receiver) = mpsc::channel();
         Self {
             cancel_flag: Arc::new(AtomicBool::new(false)),
+            compiler_gate,
+            allow_wider_prefill_buckets,
             sender,
             receiver,
             drafter_scheduled: false,
@@ -93,8 +109,14 @@ impl BackgroundSpeculativeWarmup {
         }
     }
 
-    /// Schedules non-blocking background compilation for any unloaded wider
-    /// prefill buckets and optional DFlash2 speculative programs needed by
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) const fn allows_wider_prefill_buckets(&self) -> bool {
+        self.allow_wider_prefill_buckets
+    }
+
+    /// Schedules non-blocking background compilation for DFlash2 speculative
+    /// programs and (when cache-fitting) wider prefill buckets needed by
     /// `tier_slots`. Duplicate calls for the same tier are ignored.
     pub fn schedule_for_tier(
         &mut self,
@@ -103,18 +125,19 @@ impl BackgroundSpeculativeWarmup {
         tier_slots: usize,
     ) {
         let is_new_tier = self.scheduled_tiers.insert(tier_slots);
-        let decoder_buckets = if is_new_tier {
+        let dflash = self.collect_dflash2_targets(stack, drafter, tier_slots, is_new_tier);
+        let decoder_buckets = if is_new_tier && self.allow_wider_prefill_buckets {
             collect_unloaded_prefill_buckets_for_tier(stack, tier_slots)
         } else {
             Vec::new()
         };
-        let dflash = self.collect_dflash2_targets(stack, drafter, tier_slots, is_new_tier);
-        if decoder_buckets.is_empty() && dflash.is_empty() {
+        if dflash.is_empty() && decoder_buckets.is_empty() {
             return;
         }
         self.spawn_worker(SpeculativeWarmupJob {
-            decoder_buckets,
+            tier_slots,
             dflash,
+            decoder_buckets,
         });
     }
 
@@ -161,8 +184,8 @@ impl BackgroundSpeculativeWarmup {
         }
     }
 
-    /// Non-blocking poll that installs any finished background decoder prefill
-    /// buckets and DFlash2 speculative programs onto `stack` and `drafter`.
+    /// Non-blocking poll that installs any finished background DFlash2
+    /// speculative programs and decoder prefill buckets onto `stack` and `drafter`.
     pub fn poll_and_install(
         &mut self,
         stack: &mut StatefulDecoderStack,
@@ -176,10 +199,11 @@ impl BackgroundSpeculativeWarmup {
 
     fn spawn_worker(&mut self, job: SpeculativeWarmupJob) {
         let cancel_flag = Arc::clone(&self.cancel_flag);
+        let compiler_gate = self.compiler_gate.clone();
         let sender = self.sender.clone();
         if let Ok(handle) = thread::Builder::new()
             .name("bonsai-ane-dflash2-warmup".to_owned())
-            .spawn(move || run_warmup_job(job, &cancel_flag, &sender))
+            .spawn(move || run_warmup_job(job, &cancel_flag, &compiler_gate, &sender))
         {
             self.workers.push(handle);
         }
@@ -251,61 +275,83 @@ fn install_completed_warmup(
 fn run_warmup_job(
     job: SpeculativeWarmupJob,
     cancel: &AtomicBool,
+    gate: &AneCompilerGate,
     sender: &Sender<CompletedSpeculativeWarmup>,
 ) {
     let started_at = Instant::now();
     tracing::info!(
-        decoder_bucket_count = job.decoder_buckets.len(),
+        tier_slots = job.tier_slots,
         has_drafter = job.dflash.drafter_target.is_some(),
         has_verify_head = job.dflash.verify_head_spec.is_some(),
-        has_draft_head = job.dflash.draft_head_spec.is_some(),
+        has_draft_head =
+            job.dflash.verify_head_spec.is_some() || job.dflash.draft_head_spec.is_some(),
         verify_bucket_count = job.dflash.verify_buckets.len(),
-        "starting background pure-ANE prefill and DFlash2 warmup"
+        decoder_bucket_count = job.decoder_buckets.len(),
+        "starting background pure-ANE DFlash2-first warmup"
     );
-    let warmed_decoder_buckets = load_bucket_groups(job.decoder_buckets, cancel);
-    if cancel.load(Ordering::Acquire) {
+    if !job.dflash.is_empty() {
+        let drafter_runner = load_optional_drafter(job.dflash.drafter_target, cancel, gate);
+        let verify_head = load_optional_head(job.dflash.verify_head_spec, cancel, gate);
+        let draft_head = load_optional_head(job.dflash.draft_head_spec, cancel, gate);
+        let verify_buckets =
+            load_tier_bucket_groups(job.tier_slots, job.dflash.verify_buckets, cancel, gate);
+        if cancel.load(Ordering::Acquire) {
+            return;
+        }
+        let has_any_dflash = drafter_runner.is_some()
+            || verify_head.is_some()
+            || draft_head.is_some()
+            || !verify_buckets.is_empty();
+        if has_any_dflash {
+            tracing::info!(
+                elapsed_ms = started_at.elapsed().as_millis(),
+                tier_slots = job.tier_slots,
+                verify_bucket_count = verify_buckets.len(),
+                "finished background pure-ANE DFlash2 speculative warmup"
+            );
+            let _ = sender.send(CompletedSpeculativeWarmup {
+                decoder_buckets: Vec::new(),
+                drafter_runner,
+                verify_head,
+                draft_head,
+                verify_buckets,
+            });
+        }
+    }
+    if job.decoder_buckets.is_empty() || cancel.load(Ordering::Acquire) {
         return;
     }
-    if !warmed_decoder_buckets.is_empty() {
+    let warmed_decoder_buckets =
+        load_tier_bucket_groups(job.tier_slots, job.decoder_buckets, cancel, gate);
+    if !cancel.load(Ordering::Acquire) && !warmed_decoder_buckets.is_empty() {
         let _ = sender.send(CompletedSpeculativeWarmup {
             decoder_buckets: warmed_decoder_buckets,
             ..CompletedSpeculativeWarmup::default()
         });
     }
-    if job.dflash.is_empty() {
-        return;
-    }
-    let drafter_runner = load_optional_drafter(job.dflash.drafter_target, cancel);
-    let verify_head = load_optional_head(job.dflash.verify_head_spec, cancel);
-    let draft_head = load_optional_head(job.dflash.draft_head_spec, cancel);
-    let verify_buckets = load_bucket_groups(job.dflash.verify_buckets, cancel);
-    if cancel.load(Ordering::Acquire) {
-        return;
-    }
-    tracing::info!(
-        elapsed_ms = started_at.elapsed().as_millis(),
-        verify_bucket_count = verify_buckets.len(),
-        "finished background pure-ANE DFlash2 speculative warmup"
-    );
-    let _ = sender.send(CompletedSpeculativeWarmup {
-        decoder_buckets: Vec::new(),
-        drafter_runner,
-        verify_head,
-        draft_head,
-        verify_buckets,
-    });
 }
 
-fn load_bucket_groups(
+fn load_tier_bucket_groups(
+    job_tier_slots: usize,
     groups: Vec<(usize, Vec<LazyChunkBucketSpec>)>,
     cancel: &AtomicBool,
+    gate: &AneCompilerGate,
 ) -> Vec<(usize, Vec<CoreMlGraphProgram>)> {
     let mut loaded_groups = Vec::with_capacity(groups.len());
     for (bucket_index, specs) in groups {
-        if cancel.load(Ordering::Acquire) {
+        let Some(active_tier) = gate.wait_for_background_turn(cancel) else {
+            break;
+        };
+        if job_tier_slots < active_tier {
+            tracing::info!(
+                job_tier_slots,
+                active_tier,
+                "skipping superseded lower-tier background ANE bucket compilation"
+            );
             break;
         }
-        if let Some(loaded_programs) = load_chunk_bucket_group(&specs, cancel) {
+        if let Some(loaded_programs) = load_chunk_bucket_group(job_tier_slots, &specs, cancel, gate)
+        {
             loaded_groups.push((bucket_index, loaded_programs));
         }
     }
@@ -313,12 +359,15 @@ fn load_bucket_groups(
 }
 
 fn load_chunk_bucket_group(
+    job_tier_slots: usize,
     specs: &[LazyChunkBucketSpec],
     cancel: &AtomicBool,
+    gate: &AneCompilerGate,
 ) -> Option<Vec<CoreMlGraphProgram>> {
     let mut loaded_programs = Vec::with_capacity(specs.len());
     for spec in specs {
-        if cancel.load(Ordering::Acquire) {
+        let active_tier = gate.wait_for_background_turn(cancel)?;
+        if job_tier_slots < active_tier {
             return None;
         }
         match load_lazy_chunk_bucket_spec(spec) {
@@ -335,11 +384,10 @@ fn load_chunk_bucket_group(
 fn load_optional_drafter(
     target: Option<(PathBuf, DFlashDrafterShape)>,
     cancel: &AtomicBool,
+    gate: &AneCompilerGate,
 ) -> Option<DFlashDrafterRunner> {
     let (model_path, shape) = target?;
-    if cancel.load(Ordering::Acquire) {
-        return None;
-    }
+    gate.wait_for_background_turn(cancel)?;
     match DFlashDrafterRunner::load(&model_path, shape, CoreMlComputeUnits::CpuAndNeuralEngine) {
         Ok(runner) => Some(runner),
         Err(err) => {
@@ -352,11 +400,10 @@ fn load_optional_drafter(
 fn load_optional_head(
     spec: Option<LazyOutputHeadFunctionSpec>,
     cancel: &AtomicBool,
+    gate: &AneCompilerGate,
 ) -> Option<CoreMlGraphProgram> {
     let spec = spec?;
-    if cancel.load(Ordering::Acquire) {
-        return None;
-    }
+    gate.wait_for_background_turn(cancel)?;
     match load_lazy_output_head_function_spec(&spec) {
         Ok(program) => Some(program),
         Err(err) => {
@@ -371,25 +418,41 @@ mod tests {
     use super::*;
 
     #[test]
-    fn should_set_cancel_flag_on_drop_and_track_scheduled_tiers() {
-        let mut warmup = BackgroundSpeculativeWarmup::new();
+    fn should_set_cancel_flag_on_drop_and_preserve_wider_prefill_policy() {
+        let mut warmup =
+            BackgroundSpeculativeWarmup::with_policy(false, AneCompilerGate::new(16_384));
+        assert!(!warmup.allows_wider_prefill_buckets());
         let flag = Arc::clone(&warmup.cancel_flag);
         assert!(!flag.load(Ordering::Acquire));
-        assert!(warmup.scheduled_tiers.insert(8_192));
-        assert!(!warmup.scheduled_tiers.insert(8_192));
+        assert!(warmup.scheduled_tiers.insert(16_384));
+        assert!(!warmup.scheduled_tiers.insert(16_384));
         drop(warmup);
         assert!(flag.load(Ordering::Acquire));
     }
 
     #[test]
-    fn should_skip_background_loading_immediately_when_cancelled() {
-        let cancel = AtomicBool::new(true);
-        assert!(load_optional_head(None, &cancel).is_none());
-        assert!(load_optional_drafter(None, &cancel).is_none());
+    fn should_skip_cancelled_or_superseded_tier_background_loads() {
+        let gate = AneCompilerGate::new(32_768);
+        let cancel = AtomicBool::new(false);
+        let dummy_spec = LazyChunkBucketSpec {
+            chunk_path: PathBuf::from("/nonexistent/chunk.mlmodelc"),
+            function_name: "verify_8_ctx16384".to_owned(),
+            interface: neural_engine::documents::vocabulary_head::vocabulary_head_interface(
+                64, 1, 128, 4,
+            )
+            .expect("interface"),
+            compute_units: CoreMlComputeUnits::CpuAndNeuralEngine,
+        };
+        // Superseded 16K tier must skip immediately without attempting disk I/O.
+        let skipped = load_tier_bucket_groups(16_384, vec![(0, vec![dummy_spec])], &cancel, &gate);
+        assert!(skipped.is_empty());
+
+        cancel.store(true, Ordering::Release);
+        assert!(load_optional_head(None, &cancel, &gate).is_none());
+        assert!(load_optional_drafter(None, &cancel, &gate).is_none());
         assert_eq!(
-            load_chunk_bucket_group(&[], &cancel).map(|v| v.len()),
+            load_chunk_bucket_group(32_768, &[], &cancel, &gate).map(|v| v.len()),
             Some(0)
         );
-        assert!(load_bucket_groups(Vec::new(), &cancel).is_empty());
     }
 }

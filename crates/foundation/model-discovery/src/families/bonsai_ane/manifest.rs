@@ -14,12 +14,16 @@ use thiserror::Error;
 pub const BONSAI_ANE_MANIFEST_FILE_NAME: &str = "astronomical-ane-model.json";
 pub const BONSAI_ANE_FORMAT_VERSION: u32 = 1;
 pub const BONSAI_ANE_ARCHITECTURE: &str = "bonsai_ane";
-/// Highest context tier pre-specialized eagerly in the background (`8,192`
-/// base tier, issue #3515). macOS's `aned` daemon enforces an ~3.5–4.0 GB
-/// per-application compiled `.hwx` cache ceiling, so warming higher 16K/32K
-/// tiers in the background self-evicts base-tier `reply_1` programs; higher
-/// tiers still specialize on demand when a conversation exceeds 8K tokens.
-pub const BONSAI_ANE_DEFAULT_PREWARM_MAX_CONTEXT_TIER: usize = 8_192;
+/// Default context tier pre-specialized at startup and in background prewarm
+/// (`16,384` slots, issues #3515, #3538).
+///
+/// Starting multi-tier bundles at `16,384` slots (`1` frozen `8,192`-slot
+/// archive bank + `1` active `8,192`-slot bank, with unpopulated archive banks
+/// masked out at `-10,000` in fp16) serves every conversation from `1` to
+/// `16,384` tokens with a single compiled program set—eliminating the `8K -> 16K`
+/// mid-conversation recompilation stall while keeping 2B bundles (`3.17 GB`)
+/// inside macOS `aned`'s `~3.5–4.0 GB` per-application `.hwx` cache ceiling.
+pub const BONSAI_ANE_DEFAULT_PREWARM_MAX_CONTEXT_TIER: usize = 16_384;
 
 /// Canonical MIL function name for a chunk's base-tier token width.
 #[must_use]
@@ -280,6 +284,21 @@ impl BonsaiAneManifest {
         } else {
             self.context_tiers.clone()
         }
+    }
+
+    /// Default startup and pre-specialization context tier for this bundle
+    /// (`16,384` slots when declared on `8,192`-bank bundles, falling back to
+    /// `effective_bank_slots()` on single-tier bundles, issue #3538).
+    #[must_use]
+    pub fn default_startup_tier_slots(&self) -> usize {
+        let target_ceiling = self
+            .effective_bank_slots()
+            .saturating_mul(2)
+            .min(BONSAI_ANE_DEFAULT_PREWARM_MAX_CONTEXT_TIER);
+        self.effective_context_tiers()
+            .into_iter()
+            .rfind(|&tier_slots| tier_slots <= target_ceiling)
+            .unwrap_or_else(|| self.effective_bank_slots())
     }
 
     /// Number of frozen archive KV banks read by `tier_slots`.

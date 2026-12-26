@@ -12,6 +12,7 @@ use ipc_protocol::{
 use tokio::io::AsyncWrite;
 
 use crate::engine_backed_worker::load_announcement::load_engine_reporting_progress;
+use crate::engine_backed_worker::parked_zero_gpu_runtime::factory_runtime_uses_zero_mlx_gpu_memory;
 use crate::engine_backed_worker::support::{ModelFactory, ModelFactoryRuntime, WorkerRuntimeError};
 use crate::engine_backed_worker::{EngineBackedWorker, LoadedModel, LoadedRuntime};
 use crate::model_generation_processor::ModelGenerationProcessor;
@@ -151,17 +152,35 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
     where
         WriteTransport: AsyncWrite + Unpin,
     {
-        let Some(model_factory) = self.model_factory.as_ref() else {
+        if self.model_factory.is_none() {
             return Err(WorkerRuntimeError::ModelSwapFailed {
                 model_load_failure_reason: "model swapping is unavailable".to_owned(),
             });
-        };
-        let performance_attribution_enabled = model_factory.performance_attribution_enabled();
+        }
         tracing::info!(
             model_directory,
             model_id = model_configuration.model_id(),
             "starting model swap"
         );
+        let requested_runtime_config = model_configuration.runtime_configuration();
+        if self
+            .parked_zero_gpu_runtime
+            .matches_parked(model_directory, &requested_runtime_config)
+        {
+            self.agx_residency_keep_alive.clear();
+            self.coresident_audio_helpers.clear();
+            drop(self.loaded_runtime.take());
+            if let Some(restored) = self.take_matching_parked_zero_gpu_replacement(
+                model_directory,
+                &requested_runtime_config,
+            ) {
+                return self
+                    .install_loaded_replacement(restored, &model_configuration, event_writer)
+                    .await;
+            }
+        }
+        let model_factory = self.model_factory.as_ref().expect("model factory checked");
+        let performance_attribution_enabled = model_factory.performance_attribution_enabled();
         let factory_runtime = {
             let _factory_create_attribution = ModelSwapPhasePerformanceLog::start(
                 performance_attribution_enabled,
@@ -185,12 +204,41 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
                     "model factory returned a runtime for the wrong modality".to_owned(),
             });
         }
+        let incoming_is_zero_gpu =
+            factory_runtime_uses_zero_mlx_gpu_memory::<Engines>(&factory_runtime);
+        self.release_or_park_before_swap_load(incoming_is_zero_gpu);
+        let replacement = self
+            .load_replacement_runtime(factory_runtime, &model_configuration, event_writer)
+            .await?;
+        self.record_active_zero_gpu_metadata_if_applicable(model_directory, &replacement);
+        self.install_loaded_replacement(replacement, &model_configuration, event_writer)
+            .await
+    }
+
+    fn release_or_park_before_swap_load(&mut self, incoming_is_zero_gpu: bool) {
         // Creation and modality validation preserve the prior runtime on a rejected selection.
-        // Once validated, release it and any co-resident audio helpers before load so large
-        // model payloads never overlap.
+        // Once validated, release co-resident audio helpers and either park an eligible
+        // zero-GPU Neural Engine runtime across an MLX swap or drop outgoing runtimes cleanly.
         self.agx_residency_keep_alive.clear();
         self.coresident_audio_helpers.clear();
-        drop(self.loaded_runtime.take());
+        let outgoing_runtime = self.loaded_runtime.take();
+        if incoming_is_zero_gpu {
+            self.parked_zero_gpu_runtime.clear_all();
+            drop(outgoing_runtime);
+        } else {
+            self.park_outgoing_zero_gpu_runtime_if_eligible(outgoing_runtime);
+        }
+    }
+
+    async fn install_loaded_replacement<WriteTransport>(
+        &mut self,
+        replacement: LoadedReplacementOf<Engines>,
+        model_configuration: &WorkerModelConfiguration,
+        event_writer: &mut ProtocolWriter<WriteTransport>,
+    ) -> Result<(), WorkerRuntimeError>
+    where
+        WriteTransport: AsyncWrite + Unpin,
+    {
         let LoadedReplacement {
             replacement_runtime,
             model_swapped_event,
@@ -198,10 +246,7 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
             runtime_configuration,
             engine_placement,
             load_status_events,
-        } = self
-            .load_replacement_runtime(factory_runtime, &model_configuration, event_writer)
-            .await?;
-
+        } = replacement;
         self.loaded_runtime = Some(replacement_runtime);
         self.minimum_mlx_memory_ceiling_bytes = minimum_mlx_memory_ceiling_bytes;
         let floor_raise_event = self.serve_loaded_model_at_its_floor_when_allowed().await;

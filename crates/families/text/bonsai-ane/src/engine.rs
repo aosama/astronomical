@@ -281,6 +281,8 @@ impl BonsaiAneInferenceExecution {
 impl MlxInferenceExecution for BonsaiAneInferenceExecution {
     type Request = TextInferenceRequest;
 
+    const USES_ZERO_MLX_GPU_MEMORY: bool = true;
+
     fn load(&mut self) -> Result<EngineLoadResult, InferenceEngineError> {
         self.load_with_progress(&LoadProgressReporter::default())
     }

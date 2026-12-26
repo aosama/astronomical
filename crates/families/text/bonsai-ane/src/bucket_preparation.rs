@@ -159,10 +159,11 @@ fn prepare_uncached_request_state(
     Ok((None, 0, stop_positions))
 }
 
-/// Compiles the smallest base-tier (`bank_slots`) multi-token prefill bucket
-/// (`prompt_32`) during initial model load using the caller's progress tracker
-/// so initial prompts have fast multi-token prefill with zero second compile
-/// while wider buckets (`prompt_128`) warm up asynchronously (issues #3511, #3515).
+/// Compiles the smallest startup-tier (`default_startup_tier_slots`, `16K`
+/// when declared) multi-token prefill bucket (`prompt_32`) during initial model
+/// load using the caller's progress tracker so `0..=16,384`-token conversations
+/// have fast multi-token prefill with zero mid-conversation tier recompilation
+/// (issues #3511, #3515, #3538).
 pub(crate) fn prepare_base_tier_prefill_units(
     loaded: &mut LoadedBonsaiAneModel,
     load_progress: &BundleLoadProgress<'_>,
@@ -171,8 +172,8 @@ pub(crate) fn prepare_base_tier_prefill_units(
     else {
         return Ok(());
     };
-    let base_tier = loaded.manifest.effective_bank_slots();
-    let plan = build_compilation_plan(loaded, &[(base_tier, startup_width)], Vec::new())?;
+    let startup_tier = loaded.manifest.default_startup_tier_slots();
+    let plan = build_compilation_plan(loaded, &[(startup_tier, startup_width)], Vec::new())?;
     execute_and_install_plan(loaded, plan, load_progress)
 }
 
@@ -192,6 +193,12 @@ pub(crate) fn prepare_cold_buckets_in_parallel(
     let raw_needed_buckets = loaded
         .stack
         .required_buckets_for_prompt_stops(start_position, stop_positions);
+    let highest_needed_tier = raw_needed_buckets
+        .iter()
+        .map(|&(tier_slots, _)| tier_slots)
+        .max()
+        .unwrap_or_else(|| loaded.stack.active_tier_slots());
+    loaded.compiler_gate.note_active_tier(highest_needed_tier);
     let (synchronous_buckets, background_tiers) =
         partition_synchronous_and_background_tier_buckets(loaded, &raw_needed_buckets);
     let pending_vision_buckets = if needs_vision_encoding {
@@ -203,6 +210,9 @@ pub(crate) fn prepare_cold_buckets_in_parallel(
         .map_err(load_error_to_fatal)?;
     let total_units = u32::try_from(plan.work_items.len()).unwrap_or(u32::MAX);
     if total_units > 0 {
+        let _foreground_guard = loaded
+            .compiler_gate
+            .enter_foreground_compile(highest_needed_tier);
         let compilation_progress = BundleLoadProgress::new(progress, total_units);
         compilation_progress.emit_started();
         execute_and_install_plan(loaded, plan, &compilation_progress)

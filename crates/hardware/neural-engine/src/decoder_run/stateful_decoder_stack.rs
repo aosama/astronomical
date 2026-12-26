@@ -104,10 +104,22 @@ impl StatefulDecoderStack {
         mut output_head: CoreMlGraphProgram,
         config: StatefulStackConfig,
     ) -> Result<Self, DecoderRunError> {
-        let tier_layout = config.tier_layout()?;
-        let widths_descending = validate_chunk_tiers_and_widths(&chunks, &tier_layout)?;
-        let base_tier = tier_layout.base_tier_slots();
-        alias_chunk_surfaces(&mut chunks, &mut output_head, base_tier)?;
+        let raw_tier_layout = config.tier_layout()?;
+        let widths_descending = validate_chunk_tiers_and_widths(&chunks, &raw_tier_layout)?;
+        let initial_floor_tier = chunks.first().map_or_else(
+            || raw_tier_layout.base_tier_slots(),
+            |chunk| chunk.state_tier_slots,
+        );
+        if chunks
+            .iter()
+            .any(|chunk| chunk.state_tier_slots != initial_floor_tier)
+        {
+            return Err(DecoderRunError::InvalidContextTierLayout {
+                reason: "every chunk must start at the same initial state_tier_slots",
+            });
+        }
+        let tier_layout = raw_tier_layout.with_floor_tier_slots(initial_floor_tier)?;
+        alias_chunk_surfaces(&mut chunks, &mut output_head, initial_floor_tier)?;
         let max_width = widths_descending[0];
         let hidden_channels = config.hidden_channels;
         let masked_bits = f32_to_f16_bits(MASKED_SCORE);
@@ -122,8 +134,8 @@ impl StatefulDecoderStack {
             position: 0,
             active_slot: 0,
             filled_archive_banks: 0,
-            last_step_tier_slots: base_tier,
-            aliased_output_head_tier_slots: base_tier,
+            last_step_tier_slots: initial_floor_tier,
+            aliased_output_head_tier_slots: initial_floor_tier,
             context_mask_fp16: vec![masked_bits; tier_layout.bank_slots()],
             archive_bank_mask_fp16: vec![masked_bits; tier_layout.max_archive_banks()],
             rotary_cache,

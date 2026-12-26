@@ -123,9 +123,10 @@ fn modelc_weight_bytes(modelc_directory: &Path) -> u64 {
         .map_or(0, |meta| meta.len())
 }
 
-/// Collects only the synchronous base-tier startup programs (`output_head:main`,
-/// `reply_1`, and `synchronous_startup_prefill_width`) so background prewarm
-/// never pushes wider buckets or 16K/32K tiers that evict `reply_1` from `aned`.
+/// Collects only the synchronous default startup-tier programs
+/// (`output_head:main`, `reply_1`, and `synchronous_startup_prefill_width` at
+/// `manifest.default_startup_tier_slots()`) so background prewarm matches live
+/// startup (`16K` when declared) without overflowing `aned`'s `.hwx` cache.
 pub(crate) fn collect_startup_prewarm_tasks(
     bundle_directory: &Path,
     manifest: &BonsaiAneManifest,
@@ -139,7 +140,7 @@ pub(crate) fn collect_startup_prewarm_tasks(
     if let Some(prefill_width) = synchronous_startup_prefill_width(&manifest.function_widths) {
         startup_widths.push(prefill_width);
     }
-    let base_tier_slots = manifest.effective_bank_slots();
+    let startup_tier_slots = manifest.default_startup_tier_slots();
     for &token_count in &startup_widths {
         for (chunk_index, chunk_entry) in manifest.chunks.iter().enumerate() {
             let bucket_spec = build_chunk_function_spec(
@@ -147,7 +148,7 @@ pub(crate) fn collect_startup_prewarm_tasks(
                 manifest,
                 chunk_index,
                 chunk_entry,
-                base_tier_slots,
+                startup_tier_slots,
                 token_count,
                 false,
             )?;

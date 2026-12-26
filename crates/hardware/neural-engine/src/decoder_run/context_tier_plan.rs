@@ -13,6 +13,7 @@ use super::run_error::DecoderRunError;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ContextTierLayout {
     bank_slots: usize,
+    floor_tier_slots: usize,
     tiers_ascending: Vec<usize>,
 }
 
@@ -54,10 +55,30 @@ impl ContextTierLayout {
             }
             previous_tier = tier_slots;
         }
+        let floor_tier_slots = tiers_ascending[0];
         Ok(Self {
             bank_slots,
+            floor_tier_slots,
             tiers_ascending,
         })
+    }
+
+    /// Raises the minimum execution and `MLState` tier to `floor_tier_slots`
+    /// (which must appear in `tiers_ascending`), allowing sub-tier token
+    /// positions (`filled_archive_banks == 0`) to execute directly on an
+    /// already-resident higher tier with unpopulated archive banks masked out
+    /// (issue #3538).
+    pub fn with_floor_tier_slots(
+        mut self,
+        floor_tier_slots: usize,
+    ) -> Result<Self, DecoderRunError> {
+        if !self.tiers_ascending.contains(&floor_tier_slots) {
+            return Err(DecoderRunError::InvalidContextTierLayout {
+                reason: "floor_tier_slots must appear in context_tiers",
+            });
+        }
+        self.floor_tier_slots = floor_tier_slots;
+        Ok(self)
     }
 
     #[must_use]
@@ -73,6 +94,11 @@ impl ContextTierLayout {
     #[must_use]
     pub fn base_tier_slots(&self) -> usize {
         self.tiers_ascending[0]
+    }
+
+    #[must_use]
+    pub const fn floor_tier_slots(&self) -> usize {
+        self.floor_tier_slots
     }
 
     #[must_use]
@@ -95,25 +121,27 @@ impl ContextTierLayout {
         (tier_slots / self.bank_slots).saturating_sub(1)
     }
 
-    /// Smallest tier whose archive bank capacity can attend over
-    /// `filled_archive_banks` frozen banks plus the active bank.
+    /// Smallest tier (`>= floor_tier_slots`) whose archive bank capacity can
+    /// attend over `filled_archive_banks` frozen banks plus the active bank.
     #[must_use]
     pub fn tier_for_filled_archives(&self, filled_archive_banks: usize) -> usize {
         for &tier_slots in &self.tiers_ascending {
-            if self.archive_banks_for_tier(tier_slots) >= filled_archive_banks {
+            if tier_slots >= self.floor_tier_slots
+                && self.archive_banks_for_tier(tier_slots) >= filled_archive_banks
+            {
                 return tier_slots;
             }
         }
         self.max_context_slots()
     }
 
-    /// Smallest tier that can hold `total_tokens` tokens (clamped to
-    /// [`Self::max_context_slots`]).
+    /// Smallest tier (`>= floor_tier_slots`) that can hold `total_tokens`
+    /// tokens (clamped to [`Self::max_context_slots`]).
     #[must_use]
     pub fn tier_for_token_count(&self, total_tokens: usize) -> usize {
         let required_tokens = total_tokens.max(1);
         for &tier_slots in &self.tiers_ascending {
-            if tier_slots >= required_tokens {
+            if tier_slots >= self.floor_tier_slots && tier_slots >= required_tokens {
                 return tier_slots;
             }
         }
