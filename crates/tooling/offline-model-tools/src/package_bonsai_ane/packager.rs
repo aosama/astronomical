@@ -536,6 +536,7 @@ fn build_manifest(
         chunks,
         vision,
         drafter,
+        core_ai: None,
     }
 }
 

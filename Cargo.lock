@@ -1853,6 +1853,8 @@ dependencies = [
  "cc",
  "mlx-bridge",
  "rustix",
+ "serde",
+ "serde_json",
  "tempfile",
  "test-harness",
  "thiserror",
@@ -1862,10 +1864,14 @@ dependencies = [
 name = "neural-engine-runtime"
 version = "0.2.179"
 dependencies = [
+ "base64 0.23.1",
  "config",
+ "lowercase-hex",
  "memory-policy",
  "neural-engine",
+ "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "tracing",
 ]

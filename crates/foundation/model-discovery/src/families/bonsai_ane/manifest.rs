@@ -8,6 +8,7 @@
 use std::fs;
 use std::path::Path;
 
+use super::core_ai_manifest::{BonsaiAneCoreAiManifest, validate_core_ai_manifest};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -201,6 +202,11 @@ pub struct BonsaiAneManifest {
     pub vision: Option<BonsaiAneVisionManifest>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drafter: Option<BonsaiAneDrafterManifest>,
+    /// Optional macOS 27+ Apple `CoreAI` ahead-of-time (`.aimodelc`) and
+    /// portable (`.aimodel`) companions alongside the macOS 14–27 `.mlmodelc`
+    /// artifacts (issue #3544).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub core_ai: Option<BonsaiAneCoreAiManifest>,
 }
 
 const fn default_true() -> bool {
@@ -459,6 +465,9 @@ impl BonsaiAneManifest {
         if let Some(drafter) = &self.drafter {
             validate_drafter_manifest(drafter, self.hidden_channels, self.total_layer_count())?;
         }
+        if let Some(core_ai) = &self.core_ai {
+            validate_core_ai_manifest(core_ai, self.chunks.len())?;
+        }
         Ok(())
     }
 }
@@ -550,7 +559,7 @@ fn validate_vision_manifest(
     Ok(())
 }
 
-fn validate_single_segment_name(file_name: &str) -> Result<(), BonsaiAneManifestError> {
+pub(super) fn validate_single_segment_name(file_name: &str) -> Result<(), BonsaiAneManifestError> {
     let is_safe = !file_name.is_empty()
         && file_name != "."
         && file_name != ".."

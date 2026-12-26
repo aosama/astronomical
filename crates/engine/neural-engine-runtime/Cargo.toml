@@ -18,10 +18,14 @@ test-lanes = ["integration", "integration-and-rest", "nextest"]
 workspace = true
 
 [dependencies]
+base64.workspace = true
 config = { path = "../../foundation/config" }
+lowercase-hex = { path = "../../foundation/lowercase-hex" }
 memory-policy = { path = "../../foundation/memory-policy" }
 neural-engine = { path = "../../hardware/neural-engine" }
+serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]

@@ -192,6 +192,7 @@ mod macos_session_round_trip {
             }],
             vision: None,
             drafter: None,
+            core_ai: None,
         }
     }
 
