@@ -12,6 +12,15 @@ use super::FLUX2_KLEIN_CONDITIONING_SEQUENCE_LENGTH;
 use mlx_bridge::MlxArray;
 
 const MAXIMUM_IMAGE_EDGE_PIXELS: u32 = 1_024;
+/// Derived from measured 1024x1024 BF16 denoising activations (1,146,305,036 B,
+/// 1.068 GB, or 1,093.2 B/px above resident weights) plus ~17% headroom so both
+/// BF16 and 4-bit denoising stay inside budget without borrowing the text load page.
+const DENOISING_WORKSPACE_BYTES_PER_PIXEL: u64 = 1_280;
+/// Derived from measured 1024x1024 complete VAE decoding with coalesced Metal
+/// GroupNorm and halo-padded row-strip `3x3` conv2d (1,406,939,444 B, 1.310 GB,
+/// or 1,341.8 B/px above loaded weights; 1.437 GB peak total) plus ~14% headroom.
+const VAE_WORKSPACE_BYTES_PER_PIXEL: u64 = 1_536;
+
 pub(super) fn official_capabilities() -> ImageGenerationCapabilities {
     ImageGenerationCapabilities {
         minimum_width_pixels: 64,
@@ -23,6 +32,12 @@ pub(super) fn official_capabilities() -> ImageGenerationCapabilities {
         maximum_guidance_thousandths: 1_000,
         output_mime_types: vec!["image/png".to_owned()],
     }
+}
+
+pub fn flux2_klein_memory_geometry(
+    artifact: &ValidatedFlux2KleinArtifact,
+) -> Result<Flux2KleinMemoryGeometry, String> {
+    memory_geometry(artifact)
 }
 
 pub(super) fn memory_geometry(
@@ -65,8 +80,8 @@ pub(super) fn memory_geometry(
             .max(largest_tensor_payload_bytes),
         conditioning_bytes: 512 * 7_680 * 2 + 512,
         latent_state_bytes: maximum_pixel_count / 256 * 128 * 2,
-        denoising_workspace_bytes: 256_000_000,
-        vae_workspace_bytes: maximum_pixel_count * 512 * 4,
+        denoising_workspace_bytes: maximum_pixel_count * DENOISING_WORKSPACE_BYTES_PER_PIXEL,
+        vae_workspace_bytes: maximum_pixel_count * VAE_WORKSPACE_BYTES_PER_PIXEL,
         host_rgb_bytes,
         maximum_png_bytes,
         maximum_base64_bytes: maximum_png_bytes.div_ceil(3) * 4,
@@ -117,6 +132,14 @@ pub(super) fn signed_shape<const DIMENSIONS: usize>(
             i32::try_from(*dimension).map_err(|_| "MLX image shape exceeds i32".to_owned())
         })
         .collect()
+}
+
+#[doc(hidden)]
+pub fn flux2_klein_position_ids_for_tests(
+    runtime: &MlxRuntime,
+    layout: Flux2KleinPackedLatentLayout,
+) -> Result<(MlxArray, MlxArray), String> {
+    build_position_ids(runtime, layout)
 }
 
 pub(super) fn build_position_ids(

@@ -16,6 +16,8 @@ mod decoder;
 #[cfg(feature = "direct-mlx")]
 mod execution;
 #[cfg(feature = "direct-mlx")]
+mod fused_vae_kernels;
+#[cfg(feature = "direct-mlx")]
 mod normalization;
 #[cfg(feature = "direct-mlx")]
 mod resnet;

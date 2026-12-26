@@ -31,6 +31,8 @@ mod flash_next_greedy_parity;
 #[cfg(feature = "direct-mlx")]
 mod flash_next_loading;
 #[cfg(feature = "direct-mlx")]
+mod flux2_klein_phase_memory;
+#[cfg(feature = "direct-mlx")]
 mod greedy_answer;
 #[cfg(feature = "direct-mlx")]
 mod inkling2_engine_serving;

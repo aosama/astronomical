@@ -28,9 +28,8 @@ fn should_validate_model_geometry_and_worst_case_base64_transport_together() {
     ));
 }
 
-#[test]
-fn should_report_the_vae_dominated_intrinsic_minimum_and_replan_from_high_residency() {
-    let geometry = Flux2KleinMemoryGeometry {
+fn sample_geometry() -> Flux2KleinMemoryGeometry {
+    Flux2KleinMemoryGeometry {
         text_encoder_payload_bytes: 8_000,
         transformer_payload_bytes: 10_000,
         transformer_block_payload_bytes: vec![400; 25],
@@ -43,7 +42,28 @@ fn should_report_the_vae_dominated_intrinsic_minimum_and_replan_from_high_reside
         host_rgb_bytes: 300,
         maximum_png_bytes: 400,
         maximum_base64_bytes: 536,
-    };
+    }
+}
+
+#[test]
+fn should_omit_transformer_streaming_page_only_when_all_25_blocks_fit() {
+    let geometry = sample_geometry();
+    // Boundary: exact complete denoising peak retains all 25 blocks with zero
+    // streaming page; one byte below drops to streamed residency (< 25 blocks).
+    let exact_complete = Flux2KleinMemoryAdmission::plan(11_900, &geometry)
+        .expect("exact complete denoising peak should retain every block");
+    assert_eq!(exact_complete.retained_transformer_block_count(), 25);
+    assert_eq!(exact_complete.denoising_peak_bytes(), 11_900);
+
+    let one_byte_below_complete = Flux2KleinMemoryAdmission::plan(11_899, &geometry)
+        .expect("one byte below complete denoising peak should stream");
+    assert!(one_byte_below_complete.retained_transformer_block_count() < 25);
+    assert_eq!(one_byte_below_complete.denoising_peak_bytes(), 11_500);
+}
+
+#[test]
+fn should_report_the_vae_dominated_intrinsic_minimum_and_replan_from_high_residency() {
+    let geometry = sample_geometry();
 
     let resident = Flux2KleinMemoryAdmission::plan(20_000, &geometry)
         .expect("the complete components should fit sequentially");
@@ -61,6 +81,7 @@ fn should_report_the_vae_dominated_intrinsic_minimum_and_replan_from_high_reside
         Flux2KleinResidencyMode::Complete
     );
     assert_eq!(resident.retained_transformer_block_count(), 25);
+    assert_eq!(resident.denoising_peak_bytes(), 11_900);
     assert_eq!(resident.vae_mode(), Flux2KleinResidencyMode::Complete);
     assert!(resident.releases_text_encoder_before_transformer());
     assert!(resident.releases_transformer_before_vae());

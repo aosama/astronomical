@@ -2,9 +2,8 @@
 //! OHWI weights once at load time to `BFloat16` for 16-bit tensor-unit execution
 //! under stage-bounded lazy evaluation (#3536).
 
-use image_generation::mlx_vae_primitives::{
-    ChannelLastConv2d, VaeEvaluationMode, validate_tensor_shape,
-};
+use image_generation::impl_lazy_channel_last_conv_methods;
+use image_generation::mlx_vae_primitives::{ChannelLastConv2d, validate_tensor_shape};
 use mlx_bridge::{MlxArray, MlxDtype};
 use runtime_integration::{MlxRuntime, MlxSafetensors};
 
@@ -58,18 +57,4 @@ fn load_bf16_conv_tensors(
     Ok((weight_bf16, bias_bf16))
 }
 
-impl QwenImage21VaeSpatialConv {
-    pub(super) fn into_inner(self) -> ChannelLastConv2d {
-        self.0
-    }
-
-    pub(super) fn forward(
-        &self,
-        runtime: &MlxRuntime,
-        channel_last_input: &MlxArray,
-    ) -> Result<MlxArray, QwenImage21VaeError> {
-        Ok(self
-            .0
-            .forward(runtime, channel_last_input, VaeEvaluationMode::Lazy)?)
-    }
-}
+impl_lazy_channel_last_conv_methods!(QwenImage21VaeSpatialConv, QwenImage21VaeError);

@@ -30,8 +30,7 @@ impl From<mlx_bridge::MlxCError> for VaePrimitiveError {
 }
 
 /// Controls whether VAE primitive operations stay lazy in one graph or
-/// evaluate after each stage to keep peak full-resolution activation memory
-/// under the wired-memory ceiling.
+/// evaluate after every primitive stage.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum VaeEvaluationMode {
     Lazy,
@@ -281,6 +280,23 @@ impl ChannelLastConv2d {
         })
     }
 
+    /// Runs the raw `conv2d` op without bias or evaluation so strip helpers
+    /// share the exact kernel parameters with `forward`.
+    pub(super) fn conv2d_raw(
+        &self,
+        runtime: &MlxRuntime,
+        channel_last_input: &MlxArray,
+    ) -> Result<MlxArray, VaePrimitiveError> {
+        Ok(runtime.conv2d(
+            channel_last_input,
+            &self.weight,
+            [1, 1],
+            [self.padding, self.padding],
+            [1, 1],
+            1,
+        )?)
+    }
+
     /// Applies 2D convolution + bias over `NHWC` activations.
     pub fn forward(
         &self,
@@ -288,14 +304,7 @@ impl ChannelLastConv2d {
         channel_last_input: &MlxArray,
         evaluation_mode: VaeEvaluationMode,
     ) -> Result<MlxArray, VaePrimitiveError> {
-        let convolution = runtime.conv2d(
-            channel_last_input,
-            &self.weight,
-            [1, 1],
-            [self.padding, self.padding],
-            [1, 1],
-            1,
-        )?;
+        let convolution = self.conv2d_raw(runtime, channel_last_input)?;
         evaluation_mode.finish_stage(&convolution)?;
         let biased_output = runtime.add(&convolution, &self.bias)?;
         evaluation_mode.finish_stage(&biased_output)?;
@@ -562,6 +571,67 @@ where
     conv.forward(runtime, &activated, evaluation_mode)
         .map_err(Error::from)
 }
+
+/// Implements `VaeActivationNorm` for a family normalization layer exposing
+/// `fn apply(&self, runtime: &MlxRuntime, input: &MlxArray, apply_silu: bool)`.
+#[macro_export]
+macro_rules! impl_vae_activation_norm_from_apply {
+    ($norm_type:ty, $error_type:ty) => {
+        impl $crate::mlx_vae_primitives::VaeActivationNorm<$error_type> for $norm_type {
+            fn forward(
+                &self,
+                runtime: &runtime_integration::MlxRuntime,
+                input: &mlx_bridge::MlxArray,
+            ) -> Result<mlx_bridge::MlxArray, $error_type> {
+                self.apply(runtime, input, false)
+            }
+
+            fn forward_with_silu(
+                &self,
+                runtime: &runtime_integration::MlxRuntime,
+                input: &mlx_bridge::MlxArray,
+            ) -> Result<mlx_bridge::MlxArray, $error_type> {
+                self.apply(runtime, input, true)
+            }
+        }
+    };
+}
+
+/// Implements `into_inner` and lazy `forward` for a family newtype wrapping
+/// [`ChannelLastConv2d`] in `.0`.
+#[macro_export]
+macro_rules! impl_lazy_channel_last_conv_methods {
+    ($conv_type:ty, $error_type:ty) => {
+        impl $conv_type {
+            pub(super) fn into_inner(self) -> $crate::mlx_vae_primitives::ChannelLastConv2d {
+                self.0
+            }
+
+            pub(super) fn forward(
+                &self,
+                runtime: &runtime_integration::MlxRuntime,
+                channel_last_input: &mlx_bridge::MlxArray,
+            ) -> Result<mlx_bridge::MlxArray, $error_type> {
+                Ok(self.0.forward(
+                    runtime,
+                    channel_last_input,
+                    $crate::mlx_vae_primitives::VaeEvaluationMode::Lazy,
+                )?)
+            }
+        }
+    };
+}
+
+#[path = "mlx_vae_metal_helpers.rs"]
+mod mlx_vae_metal_helpers;
+pub use mlx_vae_metal_helpers::{
+    VaeMetalKernelPair, dispatch_nhwc_norm_apply_kernel, finish_norm_with_optional_silu,
+    is_metal_backend_available, is_supported_metal_activation_dtype, pop_metal_output,
+    validate_metal_f32_vector, validate_metal_nhwc_norm_inputs,
+};
+
+#[path = "mlx_vae_strip_conv.rs"]
+mod mlx_vae_strip_conv;
 
 #[cfg(test)]
 #[path = "mlx_vae_primitives_tests.rs"]

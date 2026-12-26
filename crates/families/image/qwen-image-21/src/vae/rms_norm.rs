@@ -4,7 +4,10 @@
 
 use std::rc::Rc;
 
-use image_generation::mlx_vae_primitives::{VaeActivationNorm, validate_nhwc_channels};
+use image_generation::impl_vae_activation_norm_from_apply;
+use image_generation::mlx_vae_primitives::{
+    finish_norm_with_optional_silu, validate_nhwc_channels,
+};
 use mlx_bridge::{MlxArray, MlxDtype};
 use runtime_integration::{MlxRuntime, MlxSafetensors};
 
@@ -67,23 +70,7 @@ impl QwenImage21VaeRmsNorm {
     }
 }
 
-impl VaeActivationNorm<QwenImage21VaeError> for QwenImage21VaeRmsNorm {
-    fn forward(
-        &self,
-        runtime: &MlxRuntime,
-        input: &MlxArray,
-    ) -> Result<MlxArray, QwenImage21VaeError> {
-        self.apply(runtime, input, false)
-    }
-
-    fn forward_with_silu(
-        &self,
-        runtime: &MlxRuntime,
-        input: &MlxArray,
-    ) -> Result<MlxArray, QwenImage21VaeError> {
-        self.apply(runtime, input, true)
-    }
-}
+impl_vae_activation_norm_from_apply!(QwenImage21VaeRmsNorm, QwenImage21VaeError);
 
 pub(super) fn composed_l2_norm_fallback(
     runtime: &MlxRuntime,
@@ -103,10 +90,10 @@ pub(super) fn composed_l2_norm_fallback(
     let normalized = runtime.divide(&input_f32, &floored_norm)?;
     let scaled = runtime.multiply_scalar(&normalized, scale)?;
     let weighted = runtime.multiply(&scaled, gamma_float32)?;
-    let activated = if apply_silu {
-        runtime.silu(&weighted)?
-    } else {
-        weighted
-    };
-    Ok(runtime.astype(&activated, input.dtype())?)
+    Ok(finish_norm_with_optional_silu(
+        runtime,
+        &weighted,
+        input.dtype(),
+        apply_silu,
+    )?)
 }

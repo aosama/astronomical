@@ -252,6 +252,13 @@ contracts:
     test: "direct_mlx"
     filter: "qwen_image_21_kernels"
     release: true
+  - name: flux2-klein-vae-kernels
+    description: "FLUX.2 Klein fused NHWC 32-group GroupNorm (+ optional SiLU) Metal kernel exactness contract against composed MLX (#1915)."
+    package: "flux2-klein"
+    lib: true
+    features: ["direct-mlx"]
+    filter: "vae::fused_vae_kernels::fused_vae_kernels_tests::should_verify_flux2_klein_vae_group_norm_contract_at_1024x1024"
+    release: true
   - name: qwen-image-21-engine
     description: "Qwen-Image-2.1 served image-generation engine two-request contract on an installed pack (#3536)."
     test: "installed_model_contracts"

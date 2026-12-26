@@ -35,6 +35,7 @@ artifact-validation = { path = "../../../foundation/artifact-validation" }
 model-primitives = { path = "../../../engine/model-primitives" }
 ipc-protocol = { path = "../../../contracts/ipc-protocol" }
 memory-policy = { path = "../../../foundation/memory-policy" }
+metal-kernel-declarations = { path = "../../../foundation/metal-kernel-declarations" }
 runtime-integration = { path = "../../../hardware/runtime-integration", features = ["mlx"], optional = true }
 mlx-bridge = { workspace = true, optional = true }
 image.workspace = true
@@ -44,6 +45,9 @@ serde_json.workspace = true
 thiserror.workspace = true
 tokenizers.workspace = true
 tracing.workspace = true
+
+[build-dependencies]
+metal-kernel-declarations = { path = "../../../foundation/metal-kernel-declarations" }
 
 [dev-dependencies]
 image-generation = { path = "../image-generation", features = ["test-support"] }

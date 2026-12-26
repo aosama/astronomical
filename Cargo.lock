@@ -913,6 +913,7 @@ dependencies = [
  "image-generation",
  "ipc-protocol",
  "memory-policy",
+ "metal-kernel-declarations",
  "mlx-bridge",
  "model-discovery",
  "model-primitives",
@@ -1292,6 +1293,7 @@ dependencies = [
  "safetensors",
  "serde",
  "serde_json",
+ "serial_test",
  "tempfile",
 ]
 

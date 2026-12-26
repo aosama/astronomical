@@ -2,9 +2,13 @@
 //! VAE decoder (`vae_l2_norm` with optional fused `SiLU` and `vae_dup_up_3d`
 //! channel-shuffle shortcut, issue #3536).
 
-use mlx_bridge::{MlxArray, MlxDtype, MlxMetalKernel, MlxMetalKernelOutput};
+use image_generation::mlx_vae_primitives::{
+    VaeMetalKernelPair, dispatch_nhwc_norm_apply_kernel, validate_metal_f32_vector,
+    validate_metal_nhwc_norm_inputs,
+};
+use mlx_bridge::{MlxArray, MlxMetalKernelOutput};
 use model_primitives::metal_kernel_declaration::declare_metal_kernel;
-use model_primitives::metal_kernel_template::{dtype as dtype_arg, integer as int_arg};
+use model_primitives::metal_kernel_template::dtype as dtype_arg;
 use runtime_integration::MlxRuntime;
 
 use crate::metal_kernels::{
@@ -18,20 +22,8 @@ const L2_NORM_THREADS_PER_PIXEL: i32 = 64;
 const DUP_UP_THREADGROUP_WIDTH: i32 = 64;
 
 /// Pre-declared Metal kernels owned by [`super::QwenImage21VaeDecoder`].
-pub(crate) struct QwenImage21VaeKernels {
-    l2_norm: MlxMetalKernel,
-    dup_up_3d: MlxMetalKernel,
-    is_metal_available: bool,
-}
-
-impl std::fmt::Debug for QwenImage21VaeKernels {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("QwenImage21VaeKernels")
-            .field("is_metal_available", &self.is_metal_available)
-            .finish()
-    }
-}
+#[derive(Debug)]
+pub(crate) struct QwenImage21VaeKernels(VaeMetalKernelPair);
 
 /// Closed-form integer geometry for one `QwenImage21DupUp3D` (`first_chunk = true`) launch.
 #[derive(Clone, Copy, Debug)]
@@ -44,16 +36,15 @@ pub(crate) struct DupUp3dParameters {
 
 impl QwenImage21VaeKernels {
     pub(crate) fn declare() -> Result<Self, QwenImage21VaeError> {
-        Ok(Self {
-            l2_norm: declare_metal_kernel(&ASTRO_FAMILY_QWEN_IMAGE_21_VAE_L2_NORM, &[])?,
-            dup_up_3d: declare_metal_kernel(&ASTRO_FAMILY_QWEN_IMAGE_21_VAE_DUP_UP_3D, &[])?,
-            is_metal_available: mlx_bridge::metal_is_available().unwrap_or(false),
-        })
+        Ok(Self(VaeMetalKernelPair::from_declared(
+            "QwenImage21VaeKernels",
+            declare_metal_kernel(&ASTRO_FAMILY_QWEN_IMAGE_21_VAE_L2_NORM, &[])?,
+            declare_metal_kernel(&ASTRO_FAMILY_QWEN_IMAGE_21_VAE_DUP_UP_3D, &[])?,
+        )))
     }
 
-    #[must_use]
     pub(crate) const fn is_metal_available(&self) -> bool {
-        self.is_metal_available
+        self.0.is_metal_available()
     }
 
     /// Runs fused FP32-accumulated L2 channel norm (+ optional `SiLU`) over `NHWC` input.
@@ -76,23 +67,18 @@ impl QwenImage21VaeKernels {
             .checked_mul(width)
             .ok_or_else(|| QwenImage21VaeError::invalid_geometry("VAE L2 norm pixel overflow"))?;
         let dtype = input.dtype();
-        let templates = [
-            dtype_arg("T", dtype),
-            int_arg("C", channels),
-            int_arg("APPLY_SILU", i32::from(apply_silu)),
-        ];
-        let mut outputs = runtime.apply_metal_kernel(
-            &self.l2_norm,
+        dispatch_nhwc_norm_apply_kernel(
+            runtime,
+            self.0.primary(),
             &[input, gamma_float32, params_l2_floor_and_scale],
-            &[MlxMetalKernelOutput::new(
-                vec![batch, height, width, channels],
-                dtype,
-            )],
+            [batch, height, width, channels],
+            dtype,
+            apply_silu,
             [L2_NORM_THREADS_PER_PIXEL, pixel_count, batch],
             [L2_NORM_THREADS_PER_PIXEL, 1, 1],
-            &templates,
-        )?;
-        pop_metal_output(&mut outputs, "vae_l2_norm").map_err(QwenImage21VaeError::Mlx)
+            "vae_l2_norm",
+        )
+        .map_err(QwenImage21VaeError::Mlx)
     }
 
     /// Runs single-pass `QwenImage21DupUp3D` (`first_chunk = true`) spatial 2x upsample + shuffle.
@@ -130,7 +116,7 @@ impl QwenImage21VaeKernels {
         let dtype = input.dtype();
         let templates = [dtype_arg("T", dtype)];
         let mut outputs = runtime.apply_metal_kernel(
-            &self.dup_up_3d,
+            self.0.secondary(),
             &[input, &geometry],
             &[MlxMetalKernelOutput::new(
                 vec![batch, out_h, out_w, out_c],
@@ -144,9 +130,7 @@ impl QwenImage21VaeKernels {
     }
 }
 
-fn is_supported_vae_channel_width(channels: i32) -> bool {
-    matches!(channels, 144 | 288 | 576 | 1152)
-}
+const SUPPORTED_VAE_CHANNEL_WIDTHS: &[i32] = &[144, 288, 576, 1152];
 
 fn validate_l2_norm_inputs(
     input: &MlxArray,
@@ -154,36 +138,15 @@ fn validate_l2_norm_inputs(
     params: &MlxArray,
     expected_channels: usize,
 ) -> Result<[i32; 4], QwenImage21VaeError> {
-    if !is_supported_metal_activation_dtype(input.dtype()) {
-        return Err(QwenImage21VaeError::invalid_geometry(
-            "vae_l2_norm supports BFloat16 and Float32 activations",
-        ));
-    }
-    let shape = input.shape();
-    let expected_c = i32::try_from(expected_channels)
-        .map_err(|_| QwenImage21VaeError::invalid_geometry("channel count overflow"))?;
-    if shape.len() != 4
-        || shape[0] <= 0
-        || shape[1] <= 0
-        || shape[2] <= 0
-        || shape[3] != expected_c
-        || !is_supported_vae_channel_width(expected_c)
-    {
-        return Err(QwenImage21VaeError::invalid_geometry(format!(
-            "vae_l2_norm expects NHWC with supported channels {expected_channels}, received {shape:?}"
-        )));
-    }
-    if gamma_float32.dtype() != MlxDtype::Float32 || gamma_float32.shape() != [expected_c] {
-        return Err(QwenImage21VaeError::invalid_geometry(
-            "vae_l2_norm requires Float32 gamma matching channels",
-        ));
-    }
-    if params.dtype() != MlxDtype::Float32 || params.shape() != [2] {
-        return Err(QwenImage21VaeError::invalid_geometry(
-            "vae_l2_norm requires Float32 [2] params",
-        ));
-    }
-    Ok([shape[0], shape[1], shape[2], shape[3]])
+    let shape = validate_metal_nhwc_norm_inputs(
+        input,
+        expected_channels,
+        SUPPORTED_VAE_CHANNEL_WIDTHS,
+        "vae_l2_norm",
+    )?;
+    validate_metal_f32_vector(gamma_float32, shape[3], "gamma", "vae_l2_norm")?;
+    validate_metal_f32_vector(params, 2, "params", "vae_l2_norm")?;
+    Ok(shape)
 }
 
 fn validate_dup_up_inputs(
