@@ -388,6 +388,15 @@ mod astro_ssd_prompt_cache_clear_protocol {
     }
 
     #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn should_round_trip_warm_zero_gpu_models_command() {
+        run_bounded_test(async {
+            let worker_command = WorkerCommand::WarmZeroGpuModels { targets: vec![] };
+            assert_command_round_trip(worker_command).await;
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
     async fn should_round_trip_astro_ssd_prompt_cache_cleared_event() {
         run_bounded_test(async {
             let worker_event = WorkerEvent::AstroSsdPromptCacheCleared {

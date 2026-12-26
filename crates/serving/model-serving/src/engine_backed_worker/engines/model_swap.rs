@@ -12,7 +12,6 @@ use ipc_protocol::{
 use tokio::io::AsyncWrite;
 
 use crate::engine_backed_worker::load_announcement::load_engine_reporting_progress;
-use crate::engine_backed_worker::parked_zero_gpu_runtime::factory_runtime_uses_zero_mlx_gpu_memory;
 use crate::engine_backed_worker::support::{ModelFactory, ModelFactoryRuntime, WorkerRuntimeError};
 use crate::engine_backed_worker::{EngineBackedWorker, LoadedModel, LoadedRuntime};
 use crate::model_generation_processor::ModelGenerationProcessor;
@@ -163,21 +162,21 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
             "starting model swap"
         );
         let requested_runtime_config = model_configuration.runtime_configuration();
-        if self
-            .parked_zero_gpu_runtime
-            .matches_parked(model_directory, &requested_runtime_config)
-        {
-            self.agx_residency_keep_alive.clear();
-            self.coresident_audio_helpers.clear();
-            drop(self.loaded_runtime.take());
-            if let Some(restored) = self.take_matching_parked_zero_gpu_replacement(
+        if let Some(prewarmed_or_parked) = self
+            .take_parked_or_in_flight_zero_gpu_replacement(
                 model_directory,
                 &requested_runtime_config,
-            ) {
-                return self
-                    .install_loaded_replacement(restored, &model_configuration, event_writer)
-                    .await;
-            }
+            )
+            .await
+        {
+            self.release_or_park_before_swap_load();
+            self.record_active_zero_gpu_metadata_if_applicable(
+                model_directory,
+                &prewarmed_or_parked,
+            );
+            return self
+                .install_loaded_replacement(prewarmed_or_parked, &model_configuration, event_writer)
+                .await;
         }
         let model_factory = self.model_factory.as_ref().expect("model factory checked");
         let performance_attribution_enabled = model_factory.performance_attribution_enabled();
@@ -204,9 +203,7 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
                     "model factory returned a runtime for the wrong modality".to_owned(),
             });
         }
-        let incoming_is_zero_gpu =
-            factory_runtime_uses_zero_mlx_gpu_memory::<Engines>(&factory_runtime);
-        self.release_or_park_before_swap_load(incoming_is_zero_gpu);
+        self.release_or_park_before_swap_load();
         let replacement = self
             .load_replacement_runtime(factory_runtime, &model_configuration, event_writer)
             .await?;
@@ -215,19 +212,29 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
             .await
     }
 
-    fn release_or_park_before_swap_load(&mut self, incoming_is_zero_gpu: bool) {
+    async fn take_parked_or_in_flight_zero_gpu_replacement(
+        &mut self,
+        model_directory: &str,
+        runtime_configuration: &ipc_protocol::WorkerLoadedModelRuntimeConfiguration,
+    ) -> Option<LoadedReplacementOf<Engines>> {
+        self.poll_completed_zero_gpu_preload();
+        if let Some(parked) =
+            self.take_matching_parked_zero_gpu_replacement(model_directory, runtime_configuration)
+        {
+            return Some(parked);
+        }
+        self.take_matching_in_flight_zero_gpu_preload(model_directory, runtime_configuration)
+            .await
+    }
+
+    fn release_or_park_before_swap_load(&mut self) {
         // Creation and modality validation preserve the prior runtime on a rejected selection.
-        // Once validated, release co-resident audio helpers and either park an eligible
-        // zero-GPU Neural Engine runtime across an MLX swap or drop outgoing runtimes cleanly.
+        // Once validated, release co-resident audio helpers and park any eligible outgoing
+        // zero-GPU Neural Engine runtime into the bounded LRU pool across both MLX and ANE swaps.
         self.agx_residency_keep_alive.clear();
         self.coresident_audio_helpers.clear();
         let outgoing_runtime = self.loaded_runtime.take();
-        if incoming_is_zero_gpu {
-            self.parked_zero_gpu_runtime.clear_all();
-            drop(outgoing_runtime);
-        } else {
-            self.park_outgoing_zero_gpu_runtime_if_eligible(outgoing_runtime);
-        }
+        self.park_outgoing_zero_gpu_runtime_if_eligible(outgoing_runtime);
     }
 
     async fn install_loaded_replacement<WriteTransport>(

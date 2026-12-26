@@ -35,14 +35,20 @@ use crate::loader::{
 /// laptops and avoids saturating macOS's single `ANECompilerService`.
 const DEFAULT_PREWARM_CONCURRENCY: usize = 1;
 
-/// Conservative per-application `aned` compiled-program cache budget in binary
-/// bytes (`3.5 GB` = `3,758,096,384` bytes, issue #3515).
+/// Conservative `aned` compiled-program disk-cache budget in binary bytes
+/// (`3.5 GB` = `3,758,096,384` bytes, issues #3515, #3547).
 ///
-/// Empirically measured on macOS: `aned` evicts compiled `.hwx` binaries per
-/// bundle ID around ~3.5–4.0 GB. Pre-specializing a bundle whose base startup
-/// working set exceeds this ceiling self-evicts its own `reply_1` chunks and
-/// evicts smaller resident-cacheable bundles (such as 2B).
+/// Empirically measured on macOS: `aned` maintains a global ~3.5–4.0 GB
+/// compiled `.hwx` LRU cache across the host. Pre-specializing a bundle whose
+/// base startup working set exceeds this ceiling onto disk alone self-evicts
+/// its own `reply_1` chunks; larger bundles are instead kept warm in memory
+/// inside the serving worker's `ParkedZeroGpuRuntime` pool.
 pub(crate) const ANED_PER_APP_CACHE_BUDGET_BYTES: u64 = (7 * (1_u64 << 30)) / 2;
+
+/// Headroom-leaving `aned` budget (`3.25 GB` = `3,489,660,928` bytes) required
+/// before background warmup compiles optional wider `prompt_128` buckets on top
+/// of synchronous startup and bundled DFlash2 programs (issue #3547).
+pub(crate) const ANED_SAFE_WIDER_PREFILL_BUDGET_BYTES: u64 = 13 * (1_u64 << 28);
 
 /// Summary returned once cache-fitting startup (and DFlash2, when within budget)
 /// programs in a pure-ANE bundle have been specialized into `coreml_model_cache`.
@@ -156,6 +162,50 @@ fn head_and_chunks_weight_bytes(
 fn modelc_weight_bytes(modelc_directory: &Path) -> u64 {
     std::fs::metadata(modelc_directory.join("weights").join("weight.bin"))
         .map_or(0, |meta| meta.len())
+}
+
+/// Estimates the additional `.hwx` cache footprint of optional wider
+/// multi-token prefill buckets beyond `synchronous_startup_prefill_width`
+/// (typically `prompt_128`).
+#[must_use]
+pub(crate) fn estimate_wider_prefill_aned_footprint_bytes(
+    bundle_directory: &Path,
+    manifest: &BonsaiAneManifest,
+) -> u64 {
+    let sync_width = synchronous_startup_prefill_width(&manifest.function_widths);
+    let wider_width_count = manifest
+        .function_widths
+        .iter()
+        .copied()
+        .filter(|&width| width > 1 && Some(width) != sync_width)
+        .collect::<std::collections::BTreeSet<_>>()
+        .len() as u64;
+    if wider_width_count == 0 {
+        return 0;
+    }
+    let (_, chunk_weights_sum) = head_and_chunks_weight_bytes(bundle_directory, manifest);
+    chunk_weights_sum.saturating_mul(wider_width_count)
+}
+
+/// Returns `true` only when compiling optional wider prefill buckets
+/// (`prompt_128`) on top of synchronous startup and bundled DFlash2 programs
+/// still fits inside [`ANED_SAFE_WIDER_PREFILL_BUDGET_BYTES`] so background
+/// warmup never evicts `output_head:main` or `reply_1` from `aned` (issue #3547).
+#[must_use]
+pub(crate) fn should_warm_wider_prefill_buckets(
+    bundle_directory: &Path,
+    manifest: &BonsaiAneManifest,
+) -> bool {
+    let wider_bytes = estimate_wider_prefill_aned_footprint_bytes(bundle_directory, manifest);
+    if wider_bytes == 0 {
+        return false;
+    }
+    let startup_bytes = estimate_startup_aned_footprint_bytes(bundle_directory, manifest);
+    let dflash_bytes = estimate_dflash_aned_footprint_bytes(bundle_directory, manifest).unwrap_or(0);
+    startup_bytes
+        .saturating_add(dflash_bytes)
+        .saturating_add(wider_bytes)
+        <= ANED_SAFE_WIDER_PREFILL_BUDGET_BYTES
 }
 
 /// Estimates the additional `.hwx` cache footprint of bundled DFlash2

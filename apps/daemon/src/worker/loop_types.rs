@@ -170,6 +170,10 @@ pub(crate) enum WorkerLoopCommand {
     UnloadModel {
         unload_sender: oneshot::Sender<crate::worker::model_unload_request::ModelUnloadOutcome>,
     },
+    WarmZeroGpuModels {
+        targets: Vec<ipc_protocol::ZeroGpuWarmTarget>,
+        accepted_sender: oneshot::Sender<bool>,
+    },
 }
 
 /// The worker loop can own exactly one request modality at a time.

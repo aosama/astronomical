@@ -432,6 +432,10 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
                         tracing::warn!(request_id = current_generation.request_id.value(), "received ClearAstroSsdPromptCache command while generation is active; ignoring");
                         Ok(Some(ActiveWorkerRequest::Autoregressive(current_generation)))
                     }
+                    WorkerCommand::WarmZeroGpuModels { targets } => {
+                        self.enqueue_zero_gpu_warm_targets(targets);
+                        Ok(Some(ActiveWorkerRequest::Autoregressive(current_generation)))
+                    }
                 }
             }
             () = tokio::task::yield_now() => {

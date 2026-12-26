@@ -303,8 +303,9 @@ pub(in crate::worker) async fn handle_worker_loop_command(
             WorkerLoopFlow::Continue
         }
         routed_command @ (WorkerLoopCommand::ClearAstroSsdPromptCache { .. }
-        | WorkerLoopCommand::UnloadModel { .. }) => {
-            handle_memory_release_command(runtime, routed_command).await;
+        | WorkerLoopCommand::UnloadModel { .. }
+        | WorkerLoopCommand::WarmZeroGpuModels { .. }) => {
+            handle_memory_or_warm_command(runtime, routed_command).await;
             WorkerLoopFlow::Continue
         }
     }
@@ -502,17 +503,26 @@ fn replace_model_policy_catalog(
     let _send_outcome = update_sender.send(Ok(()));
 }
 
-/// The commands that give memory or storage back: clearing the
-/// `astro_ssd_prompt_cache` and unloading the loaded model. One dispatch arm
-/// routes both here.
-async fn handle_memory_release_command(
+/// Handles `ClearAstroSsdPromptCache`, `UnloadModel`, and `WarmZeroGpuModels`
+/// through one dispatch arm so `handle_worker_loop_command` stays flat.
+async fn handle_memory_or_warm_command(
     runtime: &mut WorkerLoopRuntime,
     routed_command: WorkerLoopCommand,
 ) {
-    if matches!(routed_command, WorkerLoopCommand::UnloadModel { .. }) {
-        handle_model_unload_command(runtime, routed_command).await;
-    } else {
-        clear_astro_ssd_prompt_cache(runtime, routed_command).await;
+    match routed_command {
+        WorkerLoopCommand::UnloadModel { .. } => {
+            handle_model_unload_command(runtime, routed_command).await;
+        }
+        WorkerLoopCommand::WarmZeroGpuModels {
+            targets,
+            accepted_sender,
+        } => {
+            let accepted = forward_warm_zero_gpu_models(runtime, targets).await;
+            let _ = accepted_sender.send(accepted);
+        }
+        other => {
+            clear_astro_ssd_prompt_cache(runtime, other).await;
+        }
     }
 }
 
@@ -539,4 +549,18 @@ async fn clear_astro_ssd_prompt_cache(
         &runtime.generation_queue_permits,
     )
     .await;
+}
+
+async fn forward_warm_zero_gpu_models(
+    runtime: &mut WorkerLoopRuntime,
+    targets: Vec<ipc_protocol::ZeroGpuWarmTarget>,
+) -> bool {
+    if !runtime.is_ready {
+        return false;
+    }
+    runtime
+        .worker_process
+        .warm_zero_gpu_models(targets)
+        .await
+        .is_ok()
 }

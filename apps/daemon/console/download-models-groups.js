@@ -240,6 +240,7 @@ function downloadModelsPublisher(catalogRow) {
 // Objective, non-redundant capability tags shown beside the publisher under Model.
 function downloadModelsFactualTags(catalogRow) {
     const tags = [];
+    if (catalogRow.family === "bonsai_ane") tags.push("Apple Neural Engine");
     if (catalogRow.role === "coding") tags.push("Coding");
     if (downloadModelsKindKey(catalogRow) === "chat") {
         if (catalogRow.supportsVision) tags.push("Vision");

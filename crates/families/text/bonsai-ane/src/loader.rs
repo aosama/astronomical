@@ -42,7 +42,7 @@ use crate::bucket_preparation::prepare_base_tier_prefill_units;
 use crate::compiler_gate::AneCompilerGate;
 use crate::coreml_cache_hygiene::sweep_current_app_orphaned_e5_staging_bundles;
 use crate::dflash_speculation::BonsaiAneDrafterState;
-use crate::prewarm::{ANED_PER_APP_CACHE_BUDGET_BYTES, estimate_startup_aned_footprint_bytes};
+use crate::prewarm::should_warm_wider_prefill_buckets;
 use crate::speculative_warmup::BackgroundSpeculativeWarmup;
 
 /// Why a pre-compiled pure-ANE bundle could not be loaded.
@@ -186,6 +186,12 @@ pub fn load_bonsai_ane_bundle_with_options(
 ) -> Result<LoadedBonsaiAneModel, BonsaiAneLoadError> {
     let _ = sweep_current_app_orphaned_e5_staging_bundles();
     let manifest = BonsaiAneManifest::read_from_directory(bundle_directory)?;
+    let startup_tier = manifest.default_startup_tier_slots();
+    let compiler_gate = AneCompilerGate::new(startup_tier);
+    // Pause background DFlash2 threads from any co-resident parked bundles while
+    // a foreground model load specializes startup units on `ANECompilerService`.
+    let _foreground_compile_guard =
+        progress.map(|_| compiler_gate.enter_foreground_compile(startup_tier));
     let total_units = count_startup_compilation_units(&manifest);
     let load_progress = BundleLoadProgress::new(progress, total_units);
     load_progress.emit_started();
@@ -217,11 +223,7 @@ pub fn load_bonsai_ane_bundle_with_options(
     let drafter = manifest.drafter.as_ref().map(|drafter_manifest| {
         BonsaiAneDrafterState::open(bundle_directory, drafter_manifest.clone())
     });
-    let startup_tier = manifest.default_startup_tier_slots();
-    let allow_wider_prefill_buckets =
-        estimate_startup_aned_footprint_bytes(bundle_directory, &manifest)
-            <= ANED_PER_APP_CACHE_BUDGET_BYTES;
-    let compiler_gate = AneCompilerGate::new(startup_tier);
+    let allow_wider_prefill_buckets = should_warm_wider_prefill_buckets(bundle_directory, &manifest);
     let mut loaded = LoadedBonsaiAneModel {
         manifest,
         stack,
@@ -235,9 +237,10 @@ pub fn load_bonsai_ane_bundle_with_options(
         ),
     };
     prepare_base_tier_prefill_units(&mut loaded, &load_progress)?;
+    drop(_foreground_compile_guard);
     // Warm DFlash2 speculative programs first on a background thread, and only
-    // warm wider `prompt_128` buckets when the bundle fits inside macOS's
-    // ~3.5–4.0 GB `aned` cache ceiling (issues #3513, #3515, #3538).
+    // warm wider `prompt_128` buckets when `startup + DFlash2 + prompt_128` all
+    // fit inside macOS's ~3.5–4.0 GB `aned` cache ceiling (issues #3513, #3515, #3547).
     loaded.schedule_background_speculative_warmup(startup_tier);
     Ok(loaded)
 }

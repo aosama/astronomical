@@ -299,6 +299,15 @@ test("should_extract_factual_tags_without_opinionated_badges", () => {
     const atlasTags = JSON.parse(JSON.stringify(vm.runInContext("downloadModelsFactualTags(row)", scriptContext)));
     assert.ok(atlasTags.includes("Atlas"), "the Atlas tag derives from the model ID");
     assert.equal(atlasTags.includes("MTP"), false, "a non-MTP Atlas build carries no MTP tag");
+
+    scriptContext.row = {
+        ...scriptContext.row,
+        family: "bonsai_ane",
+        role: "chat",
+        modelId: "Ternary-Bonsai-2-4B-ANE-vision-DFLASH2"
+    };
+    const aneTags = JSON.parse(JSON.stringify(vm.runInContext("downloadModelsFactualTags(row)", scriptContext)));
+    assert.ok(aneTags.includes("Apple Neural Engine"), "pure-ANE bundles carry an Apple Neural Engine tag");
 });
 
 test("should_tag_atlas_only_for_the_astro_atlas_name_in_any_letter_case", () => {

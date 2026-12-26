@@ -46,6 +46,15 @@ fn run_ipc_serving_worker() -> ExitCode {
 
 fn run_neural_engine_prewarm(model_directory: &Path) -> ExitCode {
     match model_serving::prewarm_bonsai_ane_bundle(model_directory) {
+        Ok(prewarm_summary) if prewarm_summary.skipped_over_budget => {
+            println!(
+                "skipped on-disk Neural Engine prewarm (exceeds aned disk-cache budget) in {}ms",
+                prewarm_summary.elapsed_millis
+            );
+            // Exit status 3 tells the daemon prewarm coordinator that no on-disk
+            // programs were specialized so it does not write a false completion stamp.
+            ExitCode::from(3)
+        }
         Ok(prewarm_summary) => {
             println!(
                 "prewarmed {} Neural Engine programs in {}ms",

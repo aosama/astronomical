@@ -11,9 +11,12 @@ function catalogText(entries: unknown[]): string {
 test("should_read_sizes_and_vision_for_installed_models_keyed_by_their_one_name", () => {
   const descriptions = parseLibraryModelDescriptions(catalogText([
     { requestable_model_id: "Ornith-35B-6bit", model_id: "Ornith-35B-6bit", approximate_size_bytes: 27.1 * ONE_GIGABYTE, capabilities: { supports_vision: true } },
+    { requestable_model_id: "Ternary-Bonsai-2-4B-ANE-vision-DFLASH2", family: "bonsai_ane", approximate_size_bytes: 5.8 * ONE_GIGABYTE, capabilities: { supports_vision: true } },
   ]))!;
   const ornith = descriptions.get("Ornith-35B-6bit")!;
   assert.equal(ornith.detailLine(), "27.1 GB · sees images");
+  const bonsaiAne = descriptions.get("Ternary-Bonsai-2-4B-ANE-vision-DFLASH2")!;
+  assert.equal(bonsaiAne.detailLine(), "5.8 GB · Apple Neural Engine · sees images");
 });
 
 test("should_skip_models_that_are_not_installed", () => {

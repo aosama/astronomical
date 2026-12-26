@@ -15,11 +15,16 @@
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
+
+/// Serializes background DFlash2 program compilations across co-resident parked
+/// Neural Engine models so at most one background Core ML load runs on
+/// `ANECompilerService` at a time and yields cleanly between programs.
+static PROCESS_BACKGROUND_COMPILE_TURN: Mutex<()> = Mutex::new(());
 
 use neural_engine::core_ml::{CoreMlComputeUnits, CoreMlGraphProgram};
 use neural_engine::decoder_run::dflash_drafter_runner::DFlashDrafterRunner;
@@ -366,6 +371,9 @@ fn load_chunk_bucket_group(
 ) -> Option<Vec<CoreMlGraphProgram>> {
     let mut loaded_programs = Vec::with_capacity(specs.len());
     for spec in specs {
+        let _serial_turn = PROCESS_BACKGROUND_COMPILE_TURN
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let active_tier = gate.wait_for_background_turn(cancel)?;
         if job_tier_slots < active_tier {
             return None;
@@ -387,6 +395,9 @@ fn load_optional_drafter(
     gate: &AneCompilerGate,
 ) -> Option<DFlashDrafterRunner> {
     let (model_path, shape) = target?;
+    let _serial_turn = PROCESS_BACKGROUND_COMPILE_TURN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     gate.wait_for_background_turn(cancel)?;
     match DFlashDrafterRunner::load(&model_path, shape, CoreMlComputeUnits::CpuAndNeuralEngine) {
         Ok(runner) => Some(runner),
@@ -403,6 +414,9 @@ fn load_optional_head(
     gate: &AneCompilerGate,
 ) -> Option<CoreMlGraphProgram> {
     let spec = spec?;
+    let _serial_turn = PROCESS_BACKGROUND_COMPILE_TURN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     gate.wait_for_background_turn(cancel)?;
     match load_lazy_output_head_function_spec(&spec) {
         Ok(program) => Some(program),

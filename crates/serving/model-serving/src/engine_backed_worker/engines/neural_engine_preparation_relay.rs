@@ -42,29 +42,15 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
         WriteTransport: AsyncWrite + Unpin,
     {
         loop {
+            self.maybe_start_next_zero_gpu_preload().await;
             if !self.is_neural_engine_preparation_running {
-                if std::mem::take(&mut self.has_request_run_since_settling) {
-                    self.report_what_the_last_request_settled(event_writer)
-                        .await?;
-                }
-                let has_autoregressive =
-                    matches!(self.loaded_runtime, Some(LoadedRuntime::Autoregressive(_)));
-                match self
-                    .agx_residency_keep_alive
-                    .plan_next_wait(tokio::time::Instant::now(), has_autoregressive)
+                if let Some(outcome) = self
+                    .poll_settled_idle_wait_once(command_reader, event_writer)
+                    .await?
                 {
-                    KeepAliveWaitPlan::Stop => return Ok(command_reader.next_command().await?),
-                    KeepAliveWaitPlan::PulseAfter(pulse_delay) => {
-                        tokio::select! {
-                            biased;
-                            next_command = command_reader.next_command() => return Ok(next_command?),
-                            () = tokio::time::sleep(pulse_delay) => {
-                                self.maybe_pulse_agx_residency().await;
-                            }
-                        }
-                        continue;
-                    }
+                    return Ok(outcome);
                 }
+                continue;
             }
             tokio::select! {
                 biased;
@@ -72,6 +58,60 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
                 () = tokio::time::sleep(PREPARATION_STEP_INTERVAL) => {
                     self.step_neural_engine_preparation(event_writer).await?;
                 }
+            }
+        }
+    }
+
+    async fn poll_settled_idle_wait_once<ReadTransport, WriteTransport>(
+        &mut self,
+        command_reader: &mut ProtocolReader<ReadTransport>,
+        event_writer: &mut ProtocolWriter<WriteTransport>,
+    ) -> Result<Option<Option<WorkerCommand>>, WorkerRuntimeError>
+    where
+        ReadTransport: AsyncRead + Unpin,
+        WriteTransport: AsyncWrite + Unpin,
+    {
+        if std::mem::take(&mut self.has_request_run_since_settling) {
+            self.report_what_the_last_request_settled(event_writer)
+                .await?;
+        }
+        if self.zero_gpu_preloader.has_in_flight() {
+            return self.wait_command_or_zero_gpu_preload(command_reader).await;
+        }
+        let has_autoregressive = matches!(self.loaded_runtime, Some(LoadedRuntime::Autoregressive(_)));
+        match self
+            .agx_residency_keep_alive
+            .plan_next_wait(tokio::time::Instant::now(), has_autoregressive)
+        {
+            KeepAliveWaitPlan::Stop => Ok(Some(command_reader.next_command().await?)),
+            KeepAliveWaitPlan::PulseAfter(pulse_delay) => {
+                tokio::select! {
+                    biased;
+                    next_command = command_reader.next_command() => Ok(Some(next_command?)),
+                    () = tokio::time::sleep(pulse_delay) => {
+                        self.maybe_pulse_agx_residency().await;
+                        Ok(None)
+                    }
+                }
+            }
+        }
+    }
+
+    async fn wait_command_or_zero_gpu_preload<ReadTransport>(
+        &mut self,
+        command_reader: &mut ProtocolReader<ReadTransport>,
+    ) -> Result<Option<Option<WorkerCommand>>, WorkerRuntimeError>
+    where
+        ReadTransport: AsyncRead + Unpin,
+    {
+        tokio::select! {
+            biased;
+            next_command = command_reader.next_command() => Ok(Some(next_command?)),
+            completed = self.wait_in_flight_zero_gpu_preload_outcome() => {
+                if let Some((directory, outcome)) = completed {
+                    self.install_completed_zero_gpu_preload(directory, outcome);
+                }
+                Ok(None)
             }
         }
     }

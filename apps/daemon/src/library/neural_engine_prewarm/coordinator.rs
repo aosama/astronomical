@@ -30,6 +30,7 @@ use crate::{
 /// Must stay identical to `PREWARM_NEURAL_ENGINE_FLAG` in
 /// `apps/inference-worker/src/worker_arguments.rs`.
 const PREWARM_NEURAL_ENGINE_FLAG: &str = "--prewarm-neural-engine";
+const SKIPPED_OVER_BUDGET_EXIT_STATUS_CODE: i32 = 3;
 /// Generous ceiling for a cold background prewarm pass (8K + 16K + 32K context
 /// tiers and vision buckets) on slower Apple Silicon Macs before a wedged
 /// helper is terminated.
@@ -79,6 +80,8 @@ pub(super) enum NeuralEnginePrewarmError {
     ShutdownRequested,
     #[error("background Neural Engine prewarm yielded to a live worker request")]
     YieldedToLiveRequest,
+    #[error("bundle exceeds macOS aned on-disk cache budget; served via live worker parking")]
+    SkippedOverDiskCacheBudget,
     #[error("failed to launch inference worker for Neural Engine prewarm: {0}")]
     LaunchFailed(std::io::Error),
     #[error("Neural Engine prewarm timed out after {timeout_seconds}s")]
@@ -239,11 +242,18 @@ async fn run_single_prewarm_pass(
     runner: &Arc<dyn NeuralEnginePrewarmRunner>,
     failed_attempts: &mut BTreeSet<(String, String)>,
 ) -> bool {
-    let Some((worker_executable_path, candidates)) = snapshot_ane_candidates(reloadable_config)
+    let Some((worker_executable_path, candidates, warm_targets)) =
+        snapshot_ane_candidates(reloadable_config)
     else {
         return false;
     };
     prune_removed_stamps(stamp_store, &candidates);
+    // When a live serving worker is ready, warm and park all eligible zero-GPU
+    // Neural Engine models directly inside its `ParkedZeroGpuRuntime` pool so
+    // switching across 2B, 4B, and 9B takes `< 2 ms` without subprocess contention.
+    if !warm_targets.is_empty() && worker_handle.warm_zero_gpu_models(warm_targets).await {
+        return false;
+    }
     let ane_candidate_ids: BTreeSet<String> = candidates
         .iter()
         .map(|candidate| candidate.model_id.clone())
@@ -381,6 +391,13 @@ fn record_prewarm_outcome(
             );
             CandidatePrewarmStatus::Deferred
         }
+        Err(NeuralEnginePrewarmError::SkippedOverDiskCacheBudget) => {
+            tracing::info!(
+                model_id = %candidate.model_id,
+                "skipped standalone on-disk Neural Engine prewarm because bundle exceeds aned disk-cache ceiling"
+            );
+            CandidatePrewarmStatus::Handled
+        }
         Err(prewarm_error) => {
             pass_context
                 .failed_attempts
@@ -417,19 +434,36 @@ async fn wait_for_next_pass(
 
 fn snapshot_ane_candidates(
     reloadable_config: &Arc<RwLock<ResolvedRuntimeConfig>>,
-) -> Option<(PathBuf, Vec<DiscoveredAneCandidate>)> {
+) -> Option<(
+    PathBuf,
+    Vec<DiscoveredAneCandidate>,
+    Vec<ipc_protocol::ZeroGpuWarmTarget>,
+)> {
     let config_guard = reloadable_config.read().ok()?;
     let worker_executable_path = config_guard.worker_executable_path.clone();
-    let candidates = config_guard
+    let mut ane_models: Vec<_> = config_guard
         .discovered_models
         .iter()
         .filter(|model| model.model_family == config::BONSAI_ANE_MODEL_FAMILY)
-        .map(|model| DiscoveredAneCandidate {
+        .collect();
+    // Warm smaller bundles (2B) ahead of larger ones (4B, 9B) so the fastest
+    // bundle parks first while larger tiers finish warming behind it.
+    ane_models.sort_by(|left, right| left.model_id.cmp(&right.model_id));
+    let mut candidates = Vec::with_capacity(ane_models.len());
+    let mut warm_targets = Vec::new();
+    for model in ane_models {
+        candidates.push(DiscoveredAneCandidate {
             model_id: model.model_id.clone(),
             model_directory: model.model_directory.clone(),
-        })
-        .collect();
-    Some((worker_executable_path, candidates))
+        });
+        if let Some(policy) = config_guard.model_policy_catalog.get(&model.model_id) {
+            warm_targets.push(ipc_protocol::ZeroGpuWarmTarget {
+                model_directory: policy.model_directory.to_string_lossy().into_owned(),
+                model_configuration: policy.worker_model_configuration.clone(),
+            });
+        }
+    }
+    Some((worker_executable_path, candidates, warm_targets))
 }
 
 fn prune_removed_stamps(
@@ -517,6 +551,9 @@ async fn run_worker_prewarm_subprocess(
     };
     if exit_status.success() {
         return Ok(());
+    }
+    if exit_status.code() == Some(SKIPPED_OVER_BUDGET_EXIT_STATUS_CODE) {
+        return Err(NeuralEnginePrewarmError::SkippedOverDiskCacheBudget);
     }
     let stderr_tail = match stderr_drain_task {
         Some(task) => task.await.unwrap_or_default(),

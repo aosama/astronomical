@@ -6,11 +6,15 @@
 //! loads and advances `active_tier_slots` so background threads never waste
 //! minutes compiling obsolete lower-tier programs ahead of a waiting user turn.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 const BACKGROUND_CANCEL_POLL_INTERVAL: Duration = Duration::from_millis(25);
+/// Process-wide count of active foreground Core ML compilations across all
+/// co-resident/parked bundles so background DFlash2 threads on parked models
+/// automatically yield `ANECompilerService` to any foreground model load.
+static PROCESS_ACTIVE_FOREGROUND_COMPILES: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Debug)]
 struct GateState {
@@ -65,6 +69,7 @@ impl AneCompilerGate {
         &self,
         required_tier_slots: usize,
     ) -> ForegroundCompileGuard {
+        PROCESS_ACTIVE_FOREGROUND_COMPILES.fetch_add(1, Ordering::AcqRel);
         if let Ok(mut guard) = self.inner.state.lock() {
             guard.active_foreground_compiles += 1;
             guard.active_tier_slots = guard.active_tier_slots.max(required_tier_slots);
@@ -75,13 +80,16 @@ impl AneCompilerGate {
     }
 
     /// Blocks a background warmup worker while any foreground compilation is
-    /// active, returning `None` if `cancel` fires or `Some(active_tier_slots)`
-    /// once the background worker may start one Core ML load.
+    /// active in this bundle or anywhere in the worker process, returning
+    /// `None` if `cancel` fires or `Some(active_tier_slots)` once clear.
     pub(crate) fn wait_for_background_turn(&self, cancel: &AtomicBool) -> Option<usize> {
         let Ok(mut guard) = self.inner.state.lock() else {
             return (!cancel.load(Ordering::Acquire)).then_some(0);
         };
-        while !cancel.load(Ordering::Acquire) && guard.active_foreground_compiles > 0 {
+        while !cancel.load(Ordering::Acquire)
+            && (guard.active_foreground_compiles > 0
+                || PROCESS_ACTIVE_FOREGROUND_COMPILES.load(Ordering::Acquire) > 0)
+        {
             let Ok((next_guard, _)) = self
                 .inner
                 .condvar
@@ -97,6 +105,7 @@ impl AneCompilerGate {
 
 impl Drop for ForegroundCompileGuard {
     fn drop(&mut self) {
+        PROCESS_ACTIVE_FOREGROUND_COMPILES.fetch_sub(1, Ordering::AcqRel);
         if let Ok(mut guard) = self.inner.state.lock() {
             guard.active_foreground_compiles = guard.active_foreground_compiles.saturating_sub(1);
             if guard.active_foreground_compiles == 0 {
