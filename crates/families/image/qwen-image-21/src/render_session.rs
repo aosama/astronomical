@@ -11,20 +11,21 @@
 //! then owns the working set with only the VAE's weights resident. Dropping mid-sequence is what
 //! keeps a full-resolution decode inside the wired-memory ceiling.
 
-use runtime_integration::MlxRuntime;
-use tokenizers::Tokenizer;
+use std::rc::Rc;
+use std::sync::Arc;
 
-use crate::pipeline::{QwenImage21Pipeline, TEXT_EMBEDDING_WIDTH};
+use runtime_integration::MlxRuntime;
+
+use crate::pipeline::{PrecomputedQwenImage21Tokenizer, QwenImage21Pipeline, TEXT_EMBEDDING_WIDTH};
 use crate::render_contract::{
-    QwenImage21RenderAdvance, QwenImage21RenderRequest, QwenImage21Rendered, rgba_to_rgb8,
+    QwenImage21RenderAdvance, QwenImage21RenderRequest, QwenImage21Rendered,
 };
 use crate::{
     FlowMatchSchedule, FlowMatchSchedulerParams, QWEN_IMAGE_21_LATENT_CHANNEL_COUNT,
-    QWEN_IMAGE_21_SYS_PROMPT, QwenImage21EngineError, QwenImage21TextEncoder,
-    QwenImage21Transformer, QwenImage21TransformerRequest, QwenImage21VaeDecoder,
-    build_prompt_conditioning, build_schedule, default_shift, latent_spatial_dimensions,
-    normalize_empty_prompt, render_t2i_prompt_template, resolve_generation_dimensions,
-    special_tokens,
+    QwenImage21DenoisingSession, QwenImage21EngineError, QwenImage21TextEncoder,
+    QwenImage21Transformer, QwenImage21VaeDecoder, build_prompt_conditioning, build_schedule,
+    default_shift, latent_spatial_dimensions, normalize_empty_prompt, render_t2i_prompt_template,
+    resolve_generation_dimensions,
 };
 use mlx_bridge::{MlxArray, MlxDtype};
 
@@ -36,25 +37,25 @@ enum RenderPhase {
     Noise,
     /// One flow-matching Euler step per `advance` call.
     Denoising,
-    /// Unpack the latents, release the transformer, and decode to clamped RGBA pixels.
+    /// Unpack the latents, release the transformer, and decode directly to RGB8 bytes on the GPU.
     Decoding,
-    /// Convert the clamped pixels to RGB bytes.
+    /// Package the GPU-decoded RGB8 bytes into `QwenImage21Rendered`.
     Converting,
     /// The render produced its image; the session is spent.
     Completed,
 }
 
-/// A render that owns every pipeline component it still needs.
+/// A render that owns every pipeline component reference it still needs.
 ///
-/// Constructed by consuming a freshly loaded `QwenImage21Pipeline`; the session releases each
-/// component as its phase ends, so a session is single-use by construction exactly like the
-/// reference's offload sequence.
+/// Constructed from a `QwenImage21Pipeline`; the session drops its `Rc` handle to each
+/// component as its phase ends, freeing weights immediately under sequential offload while
+/// allowing a higher-headroom owner to retain a `resident_pipeline` clone across requests.
 pub(crate) struct QwenImage21RenderSession {
     request: OwnedRenderRequest,
-    tokenizer: Tokenizer,
-    encoder: Option<QwenImage21TextEncoder>,
-    transformer: Option<QwenImage21Transformer>,
-    decoder: QwenImage21VaeDecoder,
+    tokenizer: Arc<PrecomputedQwenImage21Tokenizer>,
+    encoder: Option<Rc<QwenImage21TextEncoder>>,
+    transformer: Option<Rc<QwenImage21Transformer>>,
+    decoder: Rc<QwenImage21VaeDecoder>,
     phase: RenderPhase,
     step_index: usize,
     sliced_hidden: Option<MlxArray>,
@@ -65,8 +66,9 @@ pub(crate) struct QwenImage21RenderSession {
     rendered_width: usize,
     rendered_height: usize,
     schedule: Option<FlowMatchSchedule>,
+    denoising_session: Option<QwenImage21DenoisingSession>,
     latents: Option<MlxArray>,
-    pixel_values: Option<Vec<f32>>,
+    rgb_bytes: Option<Vec<u8>>,
 }
 
 /// The request fields the session owns after `QwenImage21RenderRequest` is checked in.
@@ -121,8 +123,9 @@ impl QwenImage21Pipeline {
             rendered_width: 0,
             rendered_height: 0,
             schedule: None,
+            denoising_session: None,
             latents: None,
-            pixel_values: None,
+            rgb_bytes: None,
         })
     }
 }
@@ -185,19 +188,20 @@ impl QwenImage21RenderSession {
         let template = render_t2i_prompt_template(normalize_empty_prompt(&self.request.prompt));
         let token_ids = self
             .tokenizer
+            .tokenizer
             .encode(template.as_str(), false)
             .map_err(|source| QwenImage21EngineError::Execution {
                 description: format!("the prompt failed to tokenize: {source}"),
             })?
             .get_ids()
             .to_vec();
-        let drop_idx = self.system_block_token_count();
+        let drop_idx = self.tokenizer.system_block_token_count;
         let attention_mask = vec![1_u32; token_ids.len()];
         let conditioning = build_prompt_conditioning(
             std::slice::from_ref(&token_ids),
             &[attention_mask],
             drop_idx,
-            self.image_pad_token_id()?,
+            self.tokenizer.image_pad_token_id,
         )
         .map_err(|source| QwenImage21EngineError::Execution {
             description: format!("the prompt failed to condition: {source}"),
@@ -252,7 +256,24 @@ impl QwenImage21RenderSession {
             1.0,
             &noise_key,
         )?;
+        let sliced_hidden = self
+            .sliced_hidden
+            .take()
+            .ok_or_else(|| missing_session_state("the sliced prompt hidden states"))?;
+        let transformer = self
+            .transformer
+            .as_ref()
+            .ok_or_else(|| released_component_error("the transformer"))?;
+        let denoising_session = transformer.start_denoising_session_for_schedule(
+            runtime,
+            &sliced_hidden,
+            &self.vlm_image_mask,
+            &self.img_shapes,
+            MlxDtype::BFloat16,
+            self.request.num_inference_steps,
+        )?;
         self.schedule = Some(schedule);
+        self.denoising_session = Some(denoising_session);
         self.latents = Some(latents);
         Ok(())
     }
@@ -267,10 +288,10 @@ impl QwenImage21RenderSession {
             .latents
             .take()
             .ok_or_else(|| missing_session_state("the packed latents"))?;
-        let sliced_hidden = self
-            .sliced_hidden
-            .as_ref()
-            .ok_or_else(|| missing_session_state("the sliced prompt hidden states"))?;
+        let denoising_session = self
+            .denoising_session
+            .as_mut()
+            .ok_or_else(|| missing_session_state("the denoising session"))?;
         let transformer = self
             .transformer
             .as_ref()
@@ -278,26 +299,23 @@ impl QwenImage21RenderSession {
         let step_index = self.step_index;
         let sigma = schedule.transformer_sigmas()[step_index];
         let sigma_next = schedule.sigmas[step_index + 1];
-        let prediction = transformer.forward(
+        let updated_latents = denoising_session.advance_euler_step(
             runtime,
-            &QwenImage21TransformerRequest {
-                packed_latents: &latents,
-                text_embeddings: sliced_hidden,
-                vlm_image_mask: &self.vlm_image_mask,
-                img_shapes: &self.img_shapes,
-                timesteps: &[sigma],
-            },
+            transformer,
+            &latents,
+            sigma,
+            sigma_next,
         )?;
-        let step = runtime.multiply_scalar(&prediction, sigma_next - sigma)?;
-        let latents = runtime.add(&latents, &step)?;
-        latents.evaluate()?;
-        self.latents = Some(latents);
+        self.latents = Some(updated_latents);
         self.step_index += 1;
+        if self.step_index == self.request.num_inference_steps {
+            // Release prefix KV arrays before VAE decode claims full-resolution memory.
+            self.denoising_session = None;
+        }
         Ok(self.step_index)
     }
 
-    /// Unpack the latents, release the transformer, decode, and convert to RGB bytes.
-    /// Unpack the latents, release the transformer, and decode to clamped RGBA pixels.
+    /// Unpack the latents, release the transformer, and decode directly to GPU-converted RGB8 bytes.
     fn decode_latents(&mut self, runtime: &MlxRuntime) -> Result<(), QwenImage21EngineError> {
         let latents = self
             .latents
@@ -315,56 +333,26 @@ impl QwenImage21RenderSession {
         // The reference releases the transformer after the denoise loop; the VAE decode then
         // owns the working set with only the VAE's weights resident.
         drop(self.transformer.take());
-        // The reference hands the VAE latents in the VAE's dtype before decoding; the
-        // transformer runs BF16 while the reviewed VAE weights are F32.
-        let grid_latents = runtime.astype(&packed_grid_latents, MlxDtype::Float32)?;
-        let pixels = self
+        let rgb_bytes = self
             .decoder
-            .decode_image_latents(runtime, &grid_latents)
+            .decode_image_latents_to_rgb8(runtime, &packed_grid_latents)
             .map_err(|source| match source {
                 crate::QwenImage21VaeError::Mlx(inner) => QwenImage21EngineError::Mlx(inner),
                 other => QwenImage21EngineError::Execution {
                     description: format!("the VAE decode failed: {other}"),
                 },
             })?;
-        let pixel_values = pixels.to_vec_f32().map_err(|source| {
-            QwenImage21EngineError::Mlx(runtime_integration::MlxRuntimeError::from(source))
-        })?;
-        self.pixel_values = Some(pixel_values);
+        self.rgb_bytes = Some(rgb_bytes);
         Ok(())
     }
 
-    /// `(x + 1) / 2 · 255` per channel, clamped to bytes, first three channels only.
-    fn convert_pixels(&self) -> QwenImage21Rendered {
-        let pixel_values = self.pixel_values.as_deref().unwrap_or(&[]);
+    /// Packages the GPU-converted RGB8 bytes into the completed render payload.
+    fn convert_pixels(&mut self) -> QwenImage21Rendered {
         QwenImage21Rendered {
             width: self.rendered_width,
             height: self.rendered_height,
-            rgb_bytes: rgba_to_rgb8(pixel_values),
+            rgb_bytes: self.rgb_bytes.take().unwrap_or_default(),
         }
-    }
-
-    /// The system block's token count — the reference's `_drop_idx`, derived by tokenizing the
-    /// exact chat-template prefix the pipeline renders.
-    fn system_block_token_count(&self) -> usize {
-        let system_prefix = format!(
-            "{im_start}system\n{sys}{im_end}\n",
-            im_start = special_tokens::IM_START,
-            sys = QWEN_IMAGE_21_SYS_PROMPT,
-            im_end = special_tokens::IM_END,
-        );
-        self.tokenizer
-            .encode(system_prefix.as_str(), false)
-            .map(|encoding| encoding.get_ids().len())
-            .unwrap_or(0)
-    }
-
-    fn image_pad_token_id(&self) -> Result<u32, QwenImage21EngineError> {
-        self.tokenizer
-            .token_to_id(special_tokens::IMAGE_PAD)
-            .ok_or_else(|| QwenImage21EngineError::Execution {
-                description: "the artifact tokenizer is missing the image-pad token".to_owned(),
-            })
     }
 }
 

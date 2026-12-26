@@ -1,10 +1,12 @@
 //! Native MLX component owner for the Qwen-Image-2.1 engine.
 //!
-//! One owner, one process-global `MlxRuntime`, and one render session at a time. The render is
-//! the family's verified pipeline: each request constructs `QwenImage21Pipeline` fresh — the
-//! render releases components in the reference's offload order, so a pipeline is single-render
-//! by design and weights re-map per request — then the session advances one boundary per
-//! `advance_render` call.
+//! One owner, one process-global `MlxRuntime`, and one render session at a time. Each render
+//! runs through `QwenImage21Pipeline` and `QwenImage21RenderSession`: when the configured MLX
+//! memory ceiling provides at least `RESIDENT_PIPELINE_EXTRA_HEADROOM_BYTES` (`3.00 GB`) above
+//! the sequential-offload floor, `resident_pipeline` keeps `Rc`-shared components loaded across
+//! consecutive requests while `memoized_tokenizer` avoids reloading `tokenizer.json`; under
+//! tighter ceilings, components drop sequentially (`text_encoder -> transformer -> vae`) inside
+//! the session so full-resolution `1024x1024` VAE decode stays inside the floor.
 //!
 //! Load is deliberately cheap: the artifact is validated and the memory floor advertised, but
 //! no weights map until the first request's preparation boundary, so a swapped-in image model
@@ -13,6 +15,7 @@
 //! allocator storage, then sample final memory before the completion publishes.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use image_generation::image_engine_shell::ImageEngineComponents;
 use image_generation::mlx_runtime_host::{
@@ -28,7 +31,7 @@ use crate::official_profile::{
     QWEN_IMAGE_21_GUIDANCE_THOUSANDTHS, qwen_image_21_image_generation_capabilities,
     qwen_image_21_official_model_id,
 };
-use crate::pipeline::QwenImage21Pipeline;
+use crate::pipeline::{PrecomputedQwenImage21Tokenizer, QwenImage21Pipeline};
 use crate::render_contract::{QwenImage21RenderAdvance, QwenImage21RenderRequest};
 use crate::render_session::QwenImage21RenderSession;
 use model_primitives::FamilyEngineSettings;
@@ -41,12 +44,21 @@ use super::components::{
 };
 use super::load_accounting::{failed_load_metadata, memory_floor_bytes, successful_load_metadata};
 
+/// Extra MLX active-memory headroom above `minimum_mlx_memory_ceiling_bytes` required
+/// to hold all three components (`8.97 GB`) resident across the `1024x1024` VAE decode's
+/// `4.55 GB` transient working set (`13.52 GB` peak vs `11.88 GB` sequential-offload floor).
+/// Below this threshold, `QwenImage21RenderSession` releases the text encoder after
+/// conditioning and the transformer before VAE decode (#3536).
+const RESIDENT_PIPELINE_EXTRA_HEADROOM_BYTES: u64 = 3 * 1_073_741_824;
+
 /// The concrete component owner behind the Qwen-Image-2.1 lifecycle.
 pub struct QwenImage21MlxComponents {
     model_directory: PathBuf,
     provenance: QwenImage21ArtifactProvenance,
     runtime_host: MlxImageRuntimeHost,
     minimum_mlx_memory_ceiling_bytes: Option<u64>,
+    memoized_tokenizer: Option<Arc<PrecomputedQwenImage21Tokenizer>>,
+    resident_pipeline: Option<QwenImage21Pipeline>,
     request_id: Option<RequestId>,
     request: Option<RequestControls>,
     session: Option<QwenImage21RenderSession>,
@@ -76,6 +88,8 @@ impl QwenImage21MlxComponents {
             provenance,
             runtime_host: MlxImageRuntimeHost::new(family_engine_settings),
             minimum_mlx_memory_ceiling_bytes: None,
+            memoized_tokenizer: None,
+            resident_pipeline: None,
             request_id: None,
             request: None,
             session: None,
@@ -105,6 +119,18 @@ impl QwenImage21MlxComponents {
             ));
         }
         Ok(())
+    }
+
+    fn can_retain_resident_pipeline(&self) -> bool {
+        let Some(minimum_floor_bytes) = self.minimum_mlx_memory_ceiling_bytes else {
+            return false;
+        };
+        let Some(required_ceiling_bytes) =
+            minimum_floor_bytes.checked_add(RESIDENT_PIPELINE_EXTRA_HEADROOM_BYTES)
+        else {
+            return false;
+        };
+        (self.runtime_host.effective_mlx_memory_ceiling_bytes as u64) >= required_ceiling_bytes
     }
 
     /// Runs `operation` under request attribution, with the runtime temporarily handed out so
@@ -245,24 +271,19 @@ impl ImageEngineComponents for QwenImage21MlxComponents {
         &mut self,
         requested_mlx_memory_ceiling_bytes: u64,
     ) -> Result<MlxMemoryLimitAdjustment, String> {
-        let requested_ceiling = MlxImageRuntimeHost::validate_idle_ceiling_update(
+        let adjustment = self.runtime_host.update_idle_ceiling_above_floor(
             self.request_id.is_some(),
             requested_mlx_memory_ceiling_bytes,
-        )?;
-        let minimum_mlx_memory_ceiling_bytes = self.minimum_mlx_memory_ceiling_bytes.unwrap_or(0);
-        if requested_mlx_memory_ceiling_bytes < minimum_mlx_memory_ceiling_bytes {
-            return Err(format!(
-                "the requested MLX memory ceiling is below the artifact floor of {minimum_mlx_memory_ceiling_bytes} bytes"
-            ));
-        }
-        let buffer_cache_limit = self.runtime_host.mlx_buffer_cache_limit_bytes;
-        self.runtime_host.apply_memory_limit_update(
-            requested_mlx_memory_ceiling_bytes,
-            requested_ceiling,
-            buffer_cache_limit,
-            minimum_mlx_memory_ceiling_bytes,
+            self.minimum_mlx_memory_ceiling_bytes.unwrap_or(0),
             false,
-        )
+        )?;
+        if !self.can_retain_resident_pipeline()
+            && self.resident_pipeline.take().is_some()
+            && let Some(runtime) = self.runtime_host.runtime.as_ref()
+        {
+            let _ = runtime.synchronize_gpu_stream_and_clear_mlx_buffer_cache();
+        }
+        Ok(adjustment)
     }
 }
 
@@ -311,9 +332,33 @@ impl QwenImage21EngineComponents for QwenImage21MlxComponents {
             let session_result = self.measure_boundary(
                 PerformanceOperation::ImagePipelineConstruction,
                 &runtime,
-                |_components, runtime| {
-                    let pipeline = QwenImage21Pipeline::load(runtime, &model_directory)
-                        .map_err(|error| error.to_string())?;
+                |components, runtime| {
+                    let pipeline = match &components.resident_pipeline {
+                        Some(resident) => resident.clone(),
+                        None => {
+                            let tokenizer = match &components.memoized_tokenizer {
+                                Some(memoized) => Arc::clone(memoized),
+                                None => {
+                                    let loaded = Arc::new(
+                                        PrecomputedQwenImage21Tokenizer::load(&model_directory)
+                                            .map_err(|error| error.to_string())?,
+                                    );
+                                    components.memoized_tokenizer = Some(Arc::clone(&loaded));
+                                    loaded
+                                }
+                            };
+                            let loaded_pipeline = QwenImage21Pipeline::load_with_tokenizer(
+                                runtime,
+                                &model_directory,
+                                tokenizer,
+                            )
+                            .map_err(|error| error.to_string())?;
+                            if components.can_retain_resident_pipeline() {
+                                components.resident_pipeline = Some(loaded_pipeline.clone());
+                            }
+                            loaded_pipeline
+                        }
+                    };
                     pipeline
                         .into_render_session(&render_request)
                         .map_err(|error| error.to_string())
@@ -345,3 +390,7 @@ impl QwenImage21EngineComponents for QwenImage21MlxComponents {
         advance_result
     }
 }
+
+#[cfg(test)]
+#[path = "mlx_components_tests.rs"]
+mod mlx_components_tests;

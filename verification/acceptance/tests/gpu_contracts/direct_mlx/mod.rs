@@ -28,6 +28,7 @@ mod model_artifact_memory_limits_tests;
 mod primitive_dispatch_cost;
 mod qwen3_5;
 mod qwen3_5_moe;
+mod qwen_image_21_kernels;
 mod register_ordered_matmul;
 mod row_batched_matmul;
 mod sorted_expert_matmul;

@@ -1,36 +1,26 @@
-//! Residual up block: three residual stages, then nearest 2× upsampling with a channel shuffle
-//! shortcut.
-//!
-//! Port of `QwenImage21ResidualUpBlock` (the artifact sets `is_residual: true`) for the
-//! single-frame image decode. Two reference details collapse on this path:
-//!
-//! 1. The `upsampler.time_conv` and its channel-interleave temporal doubling only run when the
-//!    VAE feature cache already holds a state, and `_decode` drives one frame through a freshly
-//!    cleared VAE feature cache — so a whole-image decode never executes the temporal path, and the
-//!    upsampler is exactly nearest 2× spatial followed by the stored 3×3 convolution.
-//! 2. The parameter-free `avg_shortcut` (`QwenImage21DupUp3D`, `first_chunk = true`) reduces to a
-//!    pixel shuffle whose source channel for output channel `oc` and intra-tile position
-//!    `(a, b)` is `(oc * factor + (factor_t - 1) * 4 + a * 2 + b) // repeats`. That mapping is
-//!    derived from the loaded channel counts at load time, not hardcoded.
+//! Residual up block: three residual stages, then nearest 2x upsampling with a
+//! fused `QwenImage21DupUp3D` channel-shuffle shortcut (#3536).
 
-use image_generation::mlx_vae_primitives::{VaeEvaluationMode, VaeUpBlock};
-use runtime_integration::{MlxRuntime, MlxSafetensors};
+use std::rc::Rc;
+
+use image_generation::mlx_vae_primitives::{
+    ChannelLastConv2d, VaeEvaluationMode, VaeLayerLoader, load_three_stage_resnets,
+    nearest_2x_spatial_upsample,
+};
+use mlx_bridge::MlxArray;
+use runtime_integration::MlxRuntime;
 
 use super::QwenImage21VaeError;
-use super::resnet::QwenImage21VaeLayerLoader;
-use super::rms_norm::QwenImage21VaeRmsNorm;
+use super::fused_vae_kernels::{DupUp3dParameters, QwenImage21VaeKernels};
+use super::resnet::{QwenImage21VaeLayerLoader, QwenImage21VaeResnetBlock};
 use super::tensor_shape;
-use mlx_bridge::MlxArray;
 
-/// Nearest-neighbor replication factor per spatial axis (`factor_s` in the reference).
 const SPATIAL_UPSAMPLE_FACTOR: usize = 2;
 
-/// The parameter-free pixel-shuffle shortcut the reference calls `QwenImage21DupUp3D`.
 #[derive(Debug)]
 pub(super) struct QwenImage21VaeDupUpShortcut {
-    output_channels: usize,
+    parameters: DupUp3dParameters,
     temporal_factor: usize,
-    channel_repeats: usize,
 }
 
 impl QwenImage21VaeDupUpShortcut {
@@ -46,101 +36,113 @@ impl QwenImage21VaeDupUpShortcut {
                 "dup-up shortcut needs {output_channels} * {factor} to divide by {input_channels}"
             )));
         }
+        let channel_repeats = output_channels * factor / input_channels;
         Ok(Self {
-            output_channels,
+            parameters: DupUp3dParameters {
+                output_channels: tensor_shape::as_i32(output_channels, "dup-up output channels")?,
+                factor: tensor_shape::as_i32(factor, "dup-up factor")?,
+                temporal_offset: tensor_shape::as_i32(
+                    (temporal_factor - 1) * 4,
+                    "dup-up temporal offset",
+                )?,
+                channel_repeats: tensor_shape::as_i32(channel_repeats, "dup-up channel repeats")?,
+            },
             temporal_factor,
-            channel_repeats: output_channels * factor / input_channels,
         })
     }
 
     pub(super) fn forward(
         &self,
         runtime: &MlxRuntime,
+        kernels: &QwenImage21VaeKernels,
         input: &MlxArray,
     ) -> Result<MlxArray, QwenImage21VaeError> {
-        let shape = input.shape();
-        let (batch, height, width) = (shape[0], shape[1], shape[2]);
-        let input_channels = shape[3];
-        let channel_repeats = tensor_shape::as_i32(self.channel_repeats, "dup-up channel repeats")?;
-        let output_channels = tensor_shape::as_i32(self.output_channels, "dup-up output channels")?;
+        if kernels.is_metal_available() {
+            return kernels.dup_up_3d(runtime, input, self.parameters);
+        }
         let temporal_factor = tensor_shape::as_i32(self.temporal_factor, "dup-up temporal factor")?;
-
-        // `repeat_interleave(repeats, dim=channel)`: channel j becomes `repeats` copies of
-        // channel j // repeats.
-        let column = runtime.reshape(input, &[batch, height, width, input_channels, 1])?;
-        let replicated = runtime.broadcast_to(
-            &column,
-            &[batch, height, width, input_channels, channel_repeats],
-        )?;
-        let interleaved = runtime.reshape(
-            &replicated,
-            &[batch, height, width, input_channels * channel_repeats],
-        )?;
-        // Factor the expanded channel axis exactly as the reference `view` does.
-        let factored = runtime.reshape(
-            &interleaved,
-            &[batch, height, width, output_channels, temporal_factor, 2, 2],
-        )?;
-        // `first_chunk` keeps only the final temporal slot; a whole-image decode has exactly one
-        // frame, so this leaves one output frame. The slice keeps the slot as a size-1 axis, and
-        // the reshape below consumes it.
-        let kept_temporal_slot = runtime.slice(
-            &factored,
-            &[0, 0, 0, 0, temporal_factor - 1, 0, 0],
-            &[batch, height, width, output_channels, temporal_factor, 2, 2],
-            &[1, 1, 1, 1, 1, 1, 1],
-        )?;
-        kept_temporal_slot.evaluate()?;
-        let frame = runtime.reshape(
-            &kept_temporal_slot,
-            &[batch, height, width, output_channels, 2, 2],
-        )?;
-        // Arrange the intra-tile positions next to the pixel axes they expand, with the output
-        // channel last: `(h, a) → row`, `(w, b) → column`.
-        let arranged = runtime.transpose_axes(&frame, &[0, 1, 4, 2, 5, 3])?;
-        let rows = height
-            .checked_mul(tensor_shape::as_i32(
-                SPATIAL_UPSAMPLE_FACTOR,
-                "spatial factor",
-            )?)
-            .ok_or_else(|| QwenImage21VaeError::invalid_geometry("dup-up row overflow"))?;
-        let columns = width
-            .checked_mul(tensor_shape::as_i32(
-                SPATIAL_UPSAMPLE_FACTOR,
-                "spatial factor",
-            )?)
-            .ok_or_else(|| QwenImage21VaeError::invalid_geometry("dup-up column overflow"))?;
-        let upsampled = runtime.reshape(&arranged, &[batch, rows, columns, output_channels])?;
-        upsampled.evaluate()?;
-        Ok(upsampled)
+        composed_dup_up_3d_fallback(
+            runtime,
+            input,
+            self.parameters.output_channels,
+            temporal_factor,
+            self.parameters.channel_repeats,
+        )
     }
+}
+
+pub(super) fn composed_dup_up_3d_fallback(
+    runtime: &MlxRuntime,
+    input: &MlxArray,
+    output_channels: i32,
+    temporal_factor: i32,
+    repeats: i32,
+) -> Result<MlxArray, QwenImage21VaeError> {
+    let shape = input.shape();
+    let (batch, height, width, input_channels) = (shape[0], shape[1], shape[2], shape[3]);
+    let column = runtime.reshape(input, &[batch, height, width, input_channels, 1])?;
+    let replicated =
+        runtime.broadcast_to(&column, &[batch, height, width, input_channels, repeats])?;
+    let interleaved = runtime.reshape(
+        &replicated,
+        &[batch, height, width, input_channels * repeats],
+    )?;
+    let factored = runtime.reshape(
+        &interleaved,
+        &[batch, height, width, output_channels, temporal_factor, 2, 2],
+    )?;
+    let kept_temporal_slot = runtime.slice(
+        &factored,
+        &[0, 0, 0, 0, temporal_factor - 1, 0, 0],
+        &[batch, height, width, output_channels, temporal_factor, 2, 2],
+        &[1, 1, 1, 1, 1, 1, 1],
+    )?;
+    let frame = runtime.reshape(
+        &kept_temporal_slot,
+        &[batch, height, width, output_channels, 2, 2],
+    )?;
+    let arranged = runtime.transpose_axes(&frame, &[0, 1, 4, 2, 5, 3])?;
+    Ok(runtime.reshape(&arranged, &[batch, height * 2, width * 2, output_channels])?)
 }
 
 #[derive(Debug)]
 pub(super) struct QwenImage21VaeResidualUpBlock {
-    up_block: VaeUpBlock<QwenImage21VaeRmsNorm>,
+    output_channels: i32,
+    kernels: Rc<QwenImage21VaeKernels>,
+    resnets: [QwenImage21VaeResnetBlock; 3],
+    upsampler: Option<ChannelLastConv2d>,
     shortcut: Option<QwenImage21VaeDupUpShortcut>,
 }
 
 impl QwenImage21VaeResidualUpBlock {
     pub(super) fn load(
-        runtime: &MlxRuntime,
-        tensors: &MlxSafetensors,
+        loader: &QwenImage21VaeLayerLoader<'_>,
         block_index: usize,
         input_channels: usize,
         output_channels: usize,
         temporal_upsample: bool,
         has_upsampler: bool,
     ) -> Result<Self, QwenImage21VaeError> {
-        let loader = QwenImage21VaeLayerLoader::new(runtime, tensors);
-        let upsampler_suffix = has_upsampler.then_some("upsampler.resample.1");
-        let up_block = VaeUpBlock::load(
-            &loader,
-            block_index,
+        let block_prefix = format!("decoder.up_blocks.{block_index}");
+        let resnets = load_three_stage_resnets(
+            &block_prefix,
             input_channels,
             output_channels,
-            upsampler_suffix,
+            |resnet_prefix, stage_in, stage_out| {
+                QwenImage21VaeResnetBlock::load(loader, resnet_prefix, stage_in, stage_out)
+            },
         )?;
+        let upsampler = has_upsampler
+            .then(|| {
+                loader.load_conv(
+                    &format!("{block_prefix}.upsampler.resample.1"),
+                    output_channels,
+                    output_channels,
+                    3,
+                    1,
+                )
+            })
+            .transpose()?;
         let shortcut = has_upsampler
             .then(|| {
                 QwenImage21VaeDupUpShortcut::load(
@@ -150,7 +152,13 @@ impl QwenImage21VaeResidualUpBlock {
                 )
             })
             .transpose()?;
-        Ok(Self { up_block, shortcut })
+        Ok(Self {
+            output_channels: tensor_shape::as_i32(output_channels, "up-block output channels")?,
+            kernels: loader.kernels(),
+            resnets,
+            upsampler,
+            shortcut,
+        })
     }
 
     pub(super) fn forward(
@@ -158,27 +166,54 @@ impl QwenImage21VaeResidualUpBlock {
         runtime: &MlxRuntime,
         input: &MlxArray,
     ) -> Result<MlxArray, QwenImage21VaeError> {
-        // The shortcut sees the block input, so it must be computed against the pre-resnet
-        // tensor; MLX graph values are immutable, so the reference `x_copy` is just `input`.
-        let shortcut = match (&self.shortcut, self.up_block.has_upsampler()) {
-            (Some(dup_up), true) => Some(dup_up.forward(runtime, input)?),
-            (None, false) => None,
-            _ => {
-                return Err(QwenImage21VaeError::invalid_geometry(
-                    "up block requires the upsampler and its shortcut together",
-                ));
-            }
+        if self.shortcut.is_some() != self.upsampler.is_some() {
+            return Err(QwenImage21VaeError::invalid_geometry(
+                "up block requires the upsampler and its shortcut together",
+            ));
+        }
+        let mut hidden = self.resnets[0].forward(runtime, input, VaeEvaluationMode::Lazy)?;
+        hidden = self.resnets[1].forward(runtime, &hidden, VaeEvaluationMode::Lazy)?;
+        hidden = self.resnets[2].forward(runtime, &hidden, VaeEvaluationMode::Lazy)?;
+        let shortcut = match &self.shortcut {
+            Some(dup_up) => Some(dup_up.forward(runtime, &self.kernels, input)?),
+            None => None,
         };
-        let hidden = self
-            .up_block
-            .forward(runtime, input, VaeEvaluationMode::EvaluateEachStage)?;
+        if let Some(upsampler) = &self.upsampler {
+            let repeated =
+                upsample_nearest_2x(runtime, &self.kernels, &hidden, self.output_channels)?;
+            hidden = upsampler.forward(runtime, &repeated, VaeEvaluationMode::Lazy)?;
+        }
         match shortcut {
-            Some(projected) => {
-                let combined = runtime.add(&hidden, &projected)?;
-                combined.evaluate()?;
-                Ok(combined)
-            }
+            Some(projected) => Ok(runtime.add(&hidden, &projected)?),
             None => Ok(hidden),
         }
     }
+}
+
+fn upsample_nearest_2x(
+    runtime: &MlxRuntime,
+    kernels: &QwenImage21VaeKernels,
+    hidden: &MlxArray,
+    channels: i32,
+) -> Result<MlxArray, QwenImage21VaeError> {
+    if kernels.is_metal_available() {
+        // `(oc * 4 + intra_tile) / 4 == oc` for `intra_tile in 0..4`, so `dup_up_3d`
+        // performs single-pass nearest-2x spatial upsampling without `repeat_axis`'s
+        // intermediate half-upsampled `[B, 2H, W, C]` buffer.
+        return kernels.dup_up_3d(
+            runtime,
+            hidden,
+            DupUp3dParameters {
+                output_channels: channels,
+                factor: 4,
+                temporal_offset: 0,
+                channel_repeats: 4,
+            },
+        );
+    }
+    Ok(nearest_2x_spatial_upsample(
+        runtime,
+        hidden,
+        VaeEvaluationMode::Lazy,
+    )?)
 }

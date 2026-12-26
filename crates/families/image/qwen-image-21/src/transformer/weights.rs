@@ -7,7 +7,7 @@
 //! repacking. The affine `biases` are dequantization offsets, not layer biases — the reference
 //! model has no projection biases anywhere.
 
-use runtime_integration::MlxSafetensors;
+use runtime_integration::{MlxRuntime, MlxSafetensors};
 
 use crate::QwenImage21EngineError;
 use crate::mlx_math;
@@ -53,6 +53,7 @@ pub struct QwenImage21TransformerWeights {
 
 impl QwenImage21TransformerWeights {
     pub fn load(
+        runtime: &MlxRuntime,
         tensors: &MlxSafetensors,
         block_count: usize,
     ) -> Result<Self, QwenImage21EngineError> {
@@ -64,7 +65,7 @@ impl QwenImage21TransformerWeights {
             &[CONTEXT_INPUT_WIDTH],
         )?;
         let blocks = (0..block_count)
-            .map(|block_index| load_block(tensors, block_index))
+            .map(|block_index| load_block(runtime, tensors, block_index))
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Self {
             img_in: QuantizedLinear::load(tensors, "img_in", LATENT_CHANNEL_COUNT, HIDDEN_WIDTH)?,
@@ -121,26 +122,21 @@ impl QwenImage21TransformerWeights {
 }
 
 fn load_block(
+    runtime: &MlxRuntime,
     tensors: &MlxSafetensors,
     block_index: usize,
 ) -> Result<QwenImage21BlockWeights, QwenImage21EngineError> {
     let prefix = format!("transformer_blocks.{block_index}");
+    let q_prefix = format!("{prefix}.attn.to_q");
+    let k_prefix = format!("{prefix}.attn.to_k");
+    let v_prefix = format!("{prefix}.attn.to_v");
+    let qkv_prefix = format!("{prefix}.attn.to_qkv");
     let attention = QwenImage21AttentionWeights {
-        to_query: QuantizedLinear::load(
+        to_qkv: QuantizedLinear::load_concatenated(
+            runtime,
             tensors,
-            &format!("{prefix}.attn.to_q"),
-            HIDDEN_WIDTH,
-            HIDDEN_WIDTH,
-        )?,
-        to_key: QuantizedLinear::load(
-            tensors,
-            &format!("{prefix}.attn.to_k"),
-            HIDDEN_WIDTH,
-            HIDDEN_WIDTH,
-        )?,
-        to_value: QuantizedLinear::load(
-            tensors,
-            &format!("{prefix}.attn.to_v"),
+            &[&q_prefix, &k_prefix, &v_prefix],
+            &qkv_prefix,
             HIDDEN_WIDTH,
             HIDDEN_WIDTH,
         )?,

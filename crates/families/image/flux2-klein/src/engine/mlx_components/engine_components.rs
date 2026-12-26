@@ -57,10 +57,9 @@ impl ImageEngineComponents for Flux2KleinMlxComponents {
         let residency_plan =
             Flux2KleinMemoryAdmission::plan(requested_mlx_memory_ceiling_bytes, &geometry)
                 .map_err(|error| error.to_string())?;
-        let mlx_buffer_cache_limit_bytes = mlx_buffer_cache_limit_for_ceiling(
-            self.runtime_host.original_mlx_buffer_cache_limit_bytes,
-            requested_ceiling,
-        );
+        let mlx_buffer_cache_limit_bytes = self
+            .runtime_host
+            .clamped_mlx_buffer_cache_limit_bytes(requested_ceiling);
         let minimum_mlx_memory_ceiling_bytes = residency_plan.minimum_mlx_memory_ceiling_bytes();
         self.runtime_host.apply_memory_limit_update(
             requested_mlx_memory_ceiling_bytes,
@@ -329,13 +328,6 @@ fn conditioning_describes_one_request(
     batch_size == 1
         && sequence_length == FLUX2_KLEIN_CONDITIONING_SEQUENCE_LENGTH
         && attention_mask_shape.first() == Some(&1)
-}
-
-fn mlx_buffer_cache_limit_for_ceiling(
-    original_mlx_buffer_cache_limit_bytes: usize,
-    requested_mlx_memory_ceiling_bytes: usize,
-) -> usize {
-    original_mlx_buffer_cache_limit_bytes.min(requested_mlx_memory_ceiling_bytes)
 }
 
 use image_generation::image_engine_shell::ImageEngineComponents;

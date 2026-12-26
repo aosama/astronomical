@@ -17,19 +17,10 @@ use runtime_integration::{MlxRuntime, MlxSafetensors};
 use super::QwenImage21EngineError;
 use mlx_bridge::{MlxArray, MlxDtype};
 use model_primitives::affine_quantized_linear::{
-    AFFINE_QUANTIZATION_BITS, AFFINE_QUANTIZATION_GROUP_SIZE, AFFINE_QUANTIZED_VALUES_PER_WORD,
     AffineQuantizedLinear, AffineQuantizedLinearError,
 };
 use model_primitives::fp32_layers::rotate_adjacent_pairs;
 pub(crate) use model_primitives::fp32_layers::{fp32_layer_norm, fp32_rms_norm};
-
-/// The artifact's affine quantization: 4-bit values in groups of 64 input
-/// channels, defined once in the shared quantized-linear module.
-pub(crate) const QUANT_GROUP_SIZE: usize = AFFINE_QUANTIZATION_GROUP_SIZE;
-pub(crate) const QUANT_BITS: i32 = AFFINE_QUANTIZATION_BITS;
-/// Four-bit values packed into each uint32 word — the divisor every packed weight's inner axis
-/// carries (`in / 8`), including the token embedding whose packing runs along its output axis.
-pub(crate) const QUANT_VALUES_PER_WORD: usize = AFFINE_QUANTIZED_VALUES_PER_WORD;
 
 /// One 4-bit affine-quantized projection of the reviewed artifact, bound from
 /// its safetensors and applied through the shared quantized linear.
@@ -56,12 +47,50 @@ impl QuantizedLinear {
         )?))
     }
 
+    /// Validates sibling projections sharing `input_width` and concatenates them
+    /// along output axis 0 into one fused `AffineQuantizedLinear` (#3536).
+    pub(crate) fn load_concatenated(
+        runtime: &MlxRuntime,
+        tensors: &MlxSafetensors,
+        prefixes: &[&str],
+        fused_prefix: &str,
+        input_width: usize,
+        each_output_width: usize,
+    ) -> Result<Self, QwenImage21EngineError> {
+        let parts = prefixes
+            .iter()
+            .map(|prefix| Self::load(tensors, prefix, input_width, each_output_width))
+            .collect::<Result<Vec<_>, _>>()?;
+        let array_triples: Vec<Vec<&MlxArray>> = parts.iter().map(|part| part.0.arrays()).collect();
+        let weights: Vec<&MlxArray> = array_triples.iter().map(|triple| triple[0]).collect();
+        let scales: Vec<&MlxArray> = array_triples.iter().map(|triple| triple[1]).collect();
+        let biases: Vec<&MlxArray> = array_triples.iter().map(|triple| triple[2]).collect();
+        let fused_weight = runtime.concatenate_axis(&weights, 0)?;
+        let fused_scales = runtime.concatenate_axis(&scales, 0)?;
+        let fused_biases = runtime.concatenate_axis(&biases, 0)?;
+        runtime.evaluate_arrays(&[&fused_weight, &fused_scales, &fused_biases])?;
+        Ok(Self(AffineQuantizedLinear::bind(
+            fused_prefix,
+            [fused_weight, fused_scales, fused_biases],
+            input_width,
+            each_output_width * prefixes.len(),
+        )?))
+    }
+
     pub(crate) fn forward(
         &self,
         runtime: &MlxRuntime,
         activations: &MlxArray,
     ) -> Result<MlxArray, QwenImage21EngineError> {
         Ok(self.0.forward(runtime, activations)?)
+    }
+
+    pub(crate) fn gather_dequantized_rows(
+        &self,
+        runtime: &MlxRuntime,
+        row_ids: &MlxArray,
+    ) -> Result<MlxArray, QwenImage21EngineError> {
+        Ok(self.0.gather_dequantized_rows(runtime, row_ids)?)
     }
 }
 
@@ -181,78 +210,4 @@ pub(crate) fn fused_attention(
     scale: f32,
 ) -> Result<MlxArray, QwenImage21EngineError> {
     Ok(runtime.scaled_dot_product_attention(queries, keys, values, scale)?)
-}
-
-/// Masked attention: scores in FP32, an additive `0 / -inf` mask over the key axis, softmax,
-/// then back to the activation dtype before combining with values.
-///
-/// With a lower-triangular mask this is exact causal attention; the transformer additionally
-/// uses it for its block-causal text segments with `[ones, tril]` masks.
-pub(crate) fn masked_attention(
-    runtime: &MlxRuntime,
-    queries: &MlxArray,
-    keys: &MlxArray,
-    values: &MlxArray,
-    additive_mask: &MlxArray,
-    scale: f32,
-) -> Result<MlxArray, QwenImage21EngineError> {
-    let transposed_keys = runtime.transpose_axes(keys, &[0, 1, 3, 2])?;
-    let scores = runtime.matmul(queries, &transposed_keys)?;
-    let scores_f32 = runtime.astype(&scores, MlxDtype::Float32)?;
-    let scaled_scores = runtime.multiply_scalar(&scores_f32, scale)?;
-    let masked_scores = runtime.add(&scaled_scores, additive_mask)?;
-    let weights = runtime.softmax_axis(&masked_scores, -1)?;
-    let weights_typed = runtime.astype(&weights, values.dtype())?;
-    Ok(runtime.matmul(&weights_typed, values)?)
-}
-
-/// Applies the rotary rotation with the GPT-NeoX half-split convention to `(B, S, H, D)` heads.
-///
-/// The Qwen3-VL text model pairs channel `j` with channel `j + D/2` (`rotate_half`), unlike the
-/// image transformer's adjacent pairs. The tables arrive as `[S, D/2]` — one entry per pair —
-/// and broadcast over batch and heads: `out[j] = q[j]·cos - q[j+D/2]·sin` and
-/// `out[j+D/2] = q[j+D/2]·cos + q[j]·sin`.
-pub(crate) fn apply_rope_half_split(
-    runtime: &MlxRuntime,
-    input: &MlxArray,
-    cosines: &MlxArray,
-    sines: &MlxArray,
-) -> Result<MlxArray, QwenImage21EngineError> {
-    let shape = input.shape();
-    if shape.len() != 4 || shape[3] % 2 != 0 {
-        return Err(QwenImage21EngineError::InvalidInput {
-            description: "half-split rotary rotation expects 4D heads with an even channel width"
-                .to_owned(),
-        });
-    }
-    let half_width = shape[3] / 2;
-    if cosines.shape() != [shape[1], half_width] || sines.shape() != cosines.shape() {
-        return Err(QwenImage21EngineError::InvalidInput {
-            description: "half-split rotary tables must match the token and half-channel counts"
-                .to_owned(),
-        });
-    }
-    let input_f32 = runtime.astype(input, MlxDtype::Float32)?;
-    let first_half = runtime.slice(
-        &input_f32,
-        &[0, 0, 0, 0],
-        &[shape[0], shape[1], shape[2], half_width],
-        &[1, 1, 1, 1],
-    )?;
-    let second_half = runtime.slice(
-        &input_f32,
-        &[0, 0, 0, half_width],
-        &[shape[0], shape[1], shape[2], shape[3]],
-        &[1, 1, 1, 1],
-    )?;
-    let broadcast_cosines = runtime.reshape(cosines, &[1, shape[1], 1, half_width])?;
-    let broadcast_sines = runtime.reshape(sines, &[1, shape[1], 1, half_width])?;
-    let first_cosine = runtime.multiply(&first_half, &broadcast_cosines)?;
-    let second_sine = runtime.multiply(&second_half, &broadcast_sines)?;
-    let rotated_first = runtime.subtract(&first_cosine, &second_sine)?;
-    let second_cosine = runtime.multiply(&second_half, &broadcast_cosines)?;
-    let first_sine = runtime.multiply(&first_half, &broadcast_sines)?;
-    let rotated_second = runtime.add(&second_cosine, &first_sine)?;
-    let rotated = runtime.concatenate_axis(&[&rotated_first, &rotated_second], 3)?;
-    Ok(runtime.astype(&rotated, input.dtype())?)
 }

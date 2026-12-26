@@ -1,13 +1,12 @@
-//! Qwen-Image-2.1 VAE middle block: residual → attention → residual.
-//!
-//! Port of `QwenImage21MidBlock` with `num_layers = 1`, the artifact configuration.
+//! Qwen-Image-2.1 VAE middle block: residual -> attention -> residual (#3536).
 
-use runtime_integration::{MlxRuntime, MlxSafetensors};
+use image_generation::mlx_vae_primitives::VaeEvaluationMode;
+use mlx_bridge::MlxArray;
+use runtime_integration::MlxRuntime;
 
 use super::QwenImage21VaeError;
 use super::attention::QwenImage21VaeAttentionBlock;
-use super::resnet::QwenImage21VaeResnetBlock;
-use mlx_bridge::MlxArray;
+use super::resnet::{QwenImage21VaeLayerLoader, QwenImage21VaeResnetBlock};
 
 #[derive(Debug)]
 pub(super) struct QwenImage21VaeMidBlock {
@@ -18,28 +17,24 @@ pub(super) struct QwenImage21VaeMidBlock {
 
 impl QwenImage21VaeMidBlock {
     pub(super) fn load(
-        runtime: &MlxRuntime,
-        tensors: &MlxSafetensors,
+        loader: &QwenImage21VaeLayerLoader<'_>,
         prefix: &str,
         channels: usize,
     ) -> Result<Self, QwenImage21VaeError> {
         Ok(Self {
             resnet_before_attention: QwenImage21VaeResnetBlock::load(
-                runtime,
-                tensors,
+                loader,
                 &format!("{prefix}.resnets.0"),
                 channels,
                 channels,
             )?,
             attention: QwenImage21VaeAttentionBlock::load(
-                runtime,
-                tensors,
+                loader,
                 &format!("{prefix}.attentions.0"),
                 channels,
             )?,
             resnet_after_attention: QwenImage21VaeResnetBlock::load(
-                runtime,
-                tensors,
+                loader,
                 &format!("{prefix}.resnets.1"),
                 channels,
                 channels,
@@ -47,13 +42,13 @@ impl QwenImage21VaeMidBlock {
         })
     }
 
-    /// Stage entry points let the decode loop bound each built graph to one block.
     pub(super) fn forward_resnet_before_attention(
         &self,
         runtime: &MlxRuntime,
         input: &MlxArray,
     ) -> Result<MlxArray, QwenImage21VaeError> {
-        self.resnet_before_attention.forward(runtime, input)
+        self.resnet_before_attention
+            .forward(runtime, input, VaeEvaluationMode::Lazy)
     }
 
     pub(super) fn forward_attention(
@@ -69,6 +64,7 @@ impl QwenImage21VaeMidBlock {
         runtime: &MlxRuntime,
         input: &MlxArray,
     ) -> Result<MlxArray, QwenImage21VaeError> {
-        self.resnet_after_attention.forward(runtime, input)
+        self.resnet_after_attention
+            .forward(runtime, input, VaeEvaluationMode::Lazy)
     }
 }

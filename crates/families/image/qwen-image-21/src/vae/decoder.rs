@@ -1,40 +1,34 @@
 //! Complete native MLX Qwen-Image-2.1 VAE decoder.
 //!
-//! Port of `AutoencoderKLQwenImage21` + `QwenImage21Decoder3d` for the artifact configuration
-//! (`is_residual: true`, no patchify, tiling off). Weight provenance is the reviewed
-//! `mlx-community/Qwen-Image-2.1-MLX-4bit` VAE `model.safetensors`: 238 unquantized F32 tensors
-//! already stored in MLX conv order.
+//! Port of `AutoencoderKLQwenImage21` + `QwenImage21Decoder3d` executing 16-bit
+//! `BFloat16` spatial convolutions with FP32-accumulated fused Metal L2-RMSNorm +
+//! `SiLU` and single-pass `DupUp3D` shortcuts under stage-bounded evaluation (#3536).
 
 use std::fs::File;
+use std::rc::Rc;
 
-use image_generation::mlx_vae_primitives::VaeActivationNorm;
-use runtime_integration::{MlxRuntime, MlxSafetensors};
-
+use image_generation::mlx_vae_primitives::{VaeActivationNorm, VaeLayerLoader};
+use mlx_bridge::{MlxArray, MlxDtype};
 use model_primitives::performance_attribution::{PerformanceAttribution, PerformanceOperation};
+use runtime_integration::{MlxRuntime, MlxSafetensors};
 
 use super::QwenImage21VaeError;
 use super::convolution::QwenImage21VaeSpatialConv;
 use super::decode_stages::{DecodeAdvance, DecodeStage, DecodeState};
+use super::fused_vae_kernels::QwenImage21VaeKernels;
 use super::latent_geometry::{
     QWEN_IMAGE_21_LATENT_CHANNEL_COUNT, QWEN_IMAGE_21_OUTPUT_CHANNEL_COUNT,
 };
 use super::mid_block::QwenImage21VaeMidBlock;
+use super::resnet::QwenImage21VaeLayerLoader;
 use super::rms_norm::QwenImage21VaeRmsNorm;
 use super::tensor_shape;
 use super::up_block::QwenImage21VaeResidualUpBlock;
-use mlx_bridge::MlxArray;
 
-/// Latent channels entering the decoder (`z_dim`, after `post_quant_conv`). The transformer emits
-/// the same width, so both sides read the one geometry constant rather than restating 64.
 const LATENT_CHANNEL_COUNT: usize = QWEN_IMAGE_21_LATENT_CHANNEL_COUNT;
-/// Decoded pixel channels — the reference converts condition images to RGBA, so the VAE
-/// reconstructs four channels, not three.
 const OUTPUT_CHANNEL_COUNT: usize = QWEN_IMAGE_21_OUTPUT_CHANNEL_COUNT;
-/// Decoder width after `conv_in` and through the middle block (`decoder_base_dim * dim_mult[-1]`).
 const MIDDLE_CHANNEL_COUNT: usize = 1152;
-/// Width entering `conv_out` after the last up block.
 const OUTPUT_HEAD_CHANNEL_COUNT: usize = 144;
-/// `(input, output)` channel pairs per residual up block, derived from the weight manifest.
 const UP_BLOCK_CHANNELS: [(usize, usize); 5] = [
     (1152, 1152),
     (1152, 1152),
@@ -42,14 +36,8 @@ const UP_BLOCK_CHANNELS: [(usize, usize); 5] = [
     (576, 288),
     (288, 144),
 ];
-/// Whether each up block temporally upsamples (`upsample3d`); the final block never upsamples.
 const UP_BLOCK_TEMPORAL_UPSAMPLE: [bool; 5] = [true, true, true, false, false];
 
-/// Per-channel latent normalization constants from the reviewed artifact's `vae/config.json`;
-/// the pipeline denormalizes samples with `latents * latents_std + latents_mean` before decode.
-// Authored model statistics, not mathematics: clippy flags entries near
-// multiples of pi, but these magnitudes come from the checkpoint and must
-// stay exactly as published.
 #[allow(clippy::approx_constant)]
 const LATENTS_MEAN: [f32; LATENT_CHANNEL_COUNT] = [
     0.5126, 0.7721, -0.0631, 1.3506, -0.7855, -2.1025, -0.3458, 1.3722, 1.8873, -1.7177, -0.651,
@@ -103,38 +91,16 @@ impl QwenImage21VaeDecoder {
     }
 
     fn bind(runtime: &MlxRuntime, tensors: &MlxSafetensors) -> Result<Self, QwenImage21VaeError> {
-        let latents_mean = runtime.array_from_f32(
-            &LATENTS_MEAN,
-            &[tensor_shape::as_i32(LATENT_CHANNEL_COUNT, "mean width")?],
-        )?;
-        let latents_std = runtime.array_from_f32(
-            &LATENTS_STD,
-            &[tensor_shape::as_i32(LATENT_CHANNEL_COUNT, "std width")?],
-        )?;
-        let up_blocks = UP_BLOCK_CHANNELS
-            .iter()
-            .enumerate()
-            .map(|(block_index, &(input_channels, output_channels))| {
-                // The final up block has no upsampler; the reference's last block only reshapes
-                // channels ahead of `conv_out`.
-                let temporal_upsample = UP_BLOCK_TEMPORAL_UPSAMPLE[block_index];
-                let has_upsampler = block_index + 1 < UP_BLOCK_CHANNELS.len();
-                QwenImage21VaeResidualUpBlock::load(
-                    runtime,
-                    tensors,
-                    block_index,
-                    input_channels,
-                    output_channels,
-                    temporal_upsample,
-                    has_upsampler,
-                )
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let kernels = Rc::new(QwenImage21VaeKernels::declare()?);
+        let loader = QwenImage21VaeLayerLoader::new(runtime, tensors, kernels);
+        let (latents_mean, latents_std) = Self::load_latent_statistics(runtime)?;
+        let up_blocks = Self::load_up_blocks(&loader)?;
         Ok(Self {
             latents_mean,
             latents_std,
             post_quant_conv: QwenImage21VaeSpatialConv::load(
-                tensors,
+                loader.runtime(),
+                loader.tensors(),
                 "post_quant_conv",
                 LATENT_CHANNEL_COUNT,
                 LATENT_CHANNEL_COUNT,
@@ -142,7 +108,8 @@ impl QwenImage21VaeDecoder {
                 0,
             )?,
             convolution_input: QwenImage21VaeSpatialConv::load(
-                tensors,
+                loader.runtime(),
+                loader.tensors(),
                 "decoder.conv_in",
                 LATENT_CHANNEL_COUNT,
                 MIDDLE_CHANNEL_COUNT,
@@ -150,22 +117,15 @@ impl QwenImage21VaeDecoder {
                 1,
             )?,
             mid_block: QwenImage21VaeMidBlock::load(
-                runtime,
-                tensors,
+                &loader,
                 "decoder.mid_block",
                 MIDDLE_CHANNEL_COUNT,
             )?,
-            up_blocks: up_blocks.try_into().map_err(|_| {
-                QwenImage21VaeError::invalid_geometry("the decoder needs exactly five up blocks")
-            })?,
-            output_norm: QwenImage21VaeRmsNorm::load(
-                runtime,
-                tensors,
-                "decoder.norm_out",
-                OUTPUT_HEAD_CHANNEL_COUNT,
-            )?,
+            up_blocks,
+            output_norm: loader.load_norm("decoder.norm_out", OUTPUT_HEAD_CHANNEL_COUNT)?,
             output_convolution: QwenImage21VaeSpatialConv::load(
-                tensors,
+                loader.runtime(),
+                loader.tensors(),
                 "decoder.conv_out",
                 OUTPUT_HEAD_CHANNEL_COUNT,
                 OUTPUT_CHANNEL_COUNT,
@@ -175,24 +135,54 @@ impl QwenImage21VaeDecoder {
         })
     }
 
-    /// Reverses the pipeline's per-channel latent normalization
-    /// (`latents = latents * latents_std + latents_mean`).
-    ///
-    /// The reference denormalizes inside the pipeline just before `vae.decode`; the constants are
-    /// the decoder's own, so the step happens here and callers hand `decode_image_latents` the
-    /// latents straight from the denoise loop.
-    fn denormalize_latents(
+    fn load_latent_statistics(
+        runtime: &MlxRuntime,
+    ) -> Result<(MlxArray, MlxArray), QwenImage21VaeError> {
+        let width = tensor_shape::as_i32(LATENT_CHANNEL_COUNT, "latent statistics width")?;
+        let latents_mean = runtime.array_from_f32(&LATENTS_MEAN, &[width])?;
+        let latents_std = runtime.array_from_f32(&LATENTS_STD, &[width])?;
+        runtime.evaluate_arrays(&[&latents_mean, &latents_std])?;
+        Ok((latents_mean, latents_std))
+    }
+
+    fn load_up_blocks(
+        loader: &QwenImage21VaeLayerLoader<'_>,
+    ) -> Result<[QwenImage21VaeResidualUpBlock; 5], QwenImage21VaeError> {
+        let up_blocks = UP_BLOCK_CHANNELS
+            .iter()
+            .enumerate()
+            .map(|(block_index, &(input_channels, output_channels))| {
+                let temporal_upsample = UP_BLOCK_TEMPORAL_UPSAMPLE[block_index];
+                let has_upsampler = block_index + 1 < UP_BLOCK_CHANNELS.len();
+                QwenImage21VaeResidualUpBlock::load(
+                    loader,
+                    block_index,
+                    input_channels,
+                    output_channels,
+                    temporal_upsample,
+                    has_upsampler,
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        up_blocks.try_into().map_err(|_| {
+            QwenImage21VaeError::invalid_geometry("the decoder needs exactly five up blocks")
+        })
+    }
+
+    fn denormalize_latents_to_bf16(
         &self,
         runtime: &MlxRuntime,
         normalized_latents: &MlxArray,
     ) -> Result<MlxArray, QwenImage21VaeError> {
         validate_latent_shape(normalized_latents)?;
-        let scaled = runtime.multiply(normalized_latents, &self.latents_std)?;
-        Ok(runtime.add(&scaled, &self.latents_mean)?)
+        let latents_f32 = runtime.astype(normalized_latents, MlxDtype::Float32)?;
+        let scaled = runtime.multiply(&latents_f32, &self.latents_std)?;
+        let denormalized = runtime.add(&scaled, &self.latents_mean)?;
+        Ok(runtime.astype(&denormalized, MlxDtype::BFloat16)?)
     }
 
-    /// Decodes normalized latents `[B, H, W, 64]` into clamped RGBA pixels
-    /// `[B, H * 16, W * 16, 4]`, without performance attribution.
+    /// Decodes normalized latents `[B, H, W, 64]` into clamped Float32 RGBA pixels
+    /// `[B, H * 16, W * 16, 4]`.
     pub fn decode_image_latents(
         &self,
         runtime: &MlxRuntime,
@@ -206,24 +196,63 @@ impl QwenImage21VaeDecoder {
         )
     }
 
-    /// Decodes normalized latents `[B, H, W, 64]` into clamped RGBA pixels
-    /// `[B, H * 16, W * 16, 4]`, reporting each stage's graph construction and synchronization.
-    ///
-    /// The graph is built and evaluated one stage at a time so intermediate tensors are released
-    /// between stages instead of accumulating in wired memory: at 1024×1024 a phase-granular
-    /// decode builds the largest up-block graph whole and the memory ceiling rejects the
-    /// allocation, even with every other component already released.
+    /// Decodes normalized latents `[1, H, W, 64]` and converts the first three RGB
+    /// channels to packed `u8` bytes on the GPU (`3 MiB` host transfer at `1024x1024`
+    /// instead of `16 MiB` `f32` RGBA + CPU conversion).
+    pub fn decode_image_latents_to_rgb8(
+        &self,
+        runtime: &MlxRuntime,
+        normalized_latents: &MlxArray,
+    ) -> Result<Vec<u8>, QwenImage21VaeError> {
+        let mut attribution = PerformanceAttribution::disabled();
+        let raw_bf16 =
+            self.decode_to_unclamped_bf16(runtime, normalized_latents, &mut attribution)?;
+        let shape = raw_bf16.shape();
+        let rgb_bf16 = runtime.slice(
+            &raw_bf16,
+            &[0, 0, 0, 0],
+            &[shape[0], shape[1], shape[2], 3],
+            &[1, 1, 1, 1],
+        )?;
+        let rgb_f32 = runtime.astype(&rgb_bf16, MlxDtype::Float32)?;
+        let unit = runtime.full(&[], 1.0, MlxDtype::Float32)?;
+        let shifted = runtime.add(&rgb_f32, &unit)?;
+        let scaled = runtime.multiply_scalar(&shifted, 127.5)?;
+        let clamped = runtime.clip(&scaled, 0.0, 255.0)?;
+        let rgb_u8 = runtime.astype(&clamped, MlxDtype::UInt8)?;
+        Ok(runtime.copy_u8_values(&rgb_u8)?)
+    }
+
     pub fn decode_image_latents_with_performance_attribution(
         &self,
         runtime: &MlxRuntime,
         normalized_latents: &MlxArray,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<MlxArray, QwenImage21VaeError> {
-        let denormalized = performance_attribution.measure_operation(
-            PerformanceOperation::ImageVaeCompleteDecodeGraphConstruction,
-            |_| self.denormalize_latents(runtime, normalized_latents),
+        let unclamped =
+            self.decode_to_unclamped_bf16(runtime, normalized_latents, performance_attribution)?;
+        let f32_pixels = runtime.astype(&unclamped, MlxDtype::Float32)?;
+        let clamped = runtime.clip(&f32_pixels, -1.0, 1.0)?;
+        performance_attribution.measure_operation(
+            PerformanceOperation::ImageVaeDecodeSynchronizationWait,
+            |_| clamped.evaluate(),
         )?;
-        let post_quant = self.post_quant_conv.forward(runtime, &denormalized)?;
+        Ok(clamped)
+    }
+
+    fn decode_to_unclamped_bf16(
+        &self,
+        runtime: &MlxRuntime,
+        normalized_latents: &MlxArray,
+        performance_attribution: &mut PerformanceAttribution,
+    ) -> Result<MlxArray, QwenImage21VaeError> {
+        let post_quant = performance_attribution.measure_operation(
+            PerformanceOperation::ImageVaeCompleteDecodeGraphConstruction,
+            |_| {
+                let denormalized = self.denormalize_latents_to_bf16(runtime, normalized_latents)?;
+                self.post_quant_conv.forward(runtime, &denormalized)
+            },
+        )?;
         performance_attribution.measure_operation(
             PerformanceOperation::ImageVaeDecodeSynchronizationWait,
             |_| post_quant.evaluate(),
@@ -244,7 +273,6 @@ impl QwenImage21VaeDecoder {
         }
     }
 
-    /// Builds and evaluates exactly one stage, then reports the stage that follows it.
     fn advance_decode_with_performance_attribution(
         &self,
         runtime: &MlxRuntime,
@@ -268,48 +296,19 @@ impl QwenImage21VaeDecoder {
                 hidden_states: advanced,
                 next_stage,
             })),
-            None => Ok(DecodeAdvance::PixelsReady(clamp_decoded_pixels(
-                runtime, &advanced,
-            )?)),
+            None => Ok(DecodeAdvance::PixelsReady(advanced)),
         }
     }
 
-    /// `norm_out → SiLU → conv_out`; the caller clamps to the reference's `[-1, 1]` output range.
     fn forward_output_head(
         &self,
         runtime: &MlxRuntime,
         hidden_states: &MlxArray,
     ) -> Result<MlxArray, QwenImage21VaeError> {
-        let normalized = self.output_norm.forward(runtime, hidden_states)?;
-        let activated = runtime.silu(&normalized)?;
+        let activated = self.output_norm.forward_with_silu(runtime, hidden_states)?;
         self.output_convolution.forward(runtime, &activated)
     }
-}
 
-/// Clamps decoded pixels to the reference `_decode` output range.
-pub(super) fn clamp_decoded_pixels(
-    runtime: &MlxRuntime,
-    decoded_pixels: &MlxArray,
-) -> Result<MlxArray, QwenImage21VaeError> {
-    Ok(runtime.clip(decoded_pixels, -1.0, 1.0)?)
-}
-
-fn validate_latent_shape(latents: &MlxArray) -> Result<(), QwenImage21VaeError> {
-    let shape = latents.shape();
-    if shape.len() == 4
-        && shape[3] == tensor_shape::as_i32(LATENT_CHANNEL_COUNT, "latent channels")?
-    {
-        return Ok(());
-    }
-    Err(QwenImage21VaeError::invalid_geometry(format!(
-        "decoding expects NHWC latents with {LATENT_CHANNEL_COUNT} channels, received {shape:?}"
-    )))
-}
-
-impl QwenImage21VaeDecoder {
-    /// Runs one decode stage's module forward for the current hidden
-    /// states, without touching the stage cursor: measurement wraps this
-    /// call, so the function stays pure stage dispatch.
     fn run_decode_stage(
         &self,
         runtime: &MlxRuntime,
@@ -333,4 +332,16 @@ impl QwenImage21VaeDecoder {
             DecodeStage::OutputHead => self.forward_output_head(runtime, hidden_states),
         }
     }
+}
+
+fn validate_latent_shape(latents: &MlxArray) -> Result<(), QwenImage21VaeError> {
+    let shape = latents.shape();
+    if shape.len() == 4
+        && shape[3] == tensor_shape::as_i32(LATENT_CHANNEL_COUNT, "latent channels")?
+    {
+        return Ok(());
+    }
+    Err(QwenImage21VaeError::invalid_geometry(format!(
+        "decoding expects NHWC latents with {LATENT_CHANNEL_COUNT} channels, received {shape:?}"
+    )))
 }

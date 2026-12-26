@@ -1,20 +1,19 @@
-//! Request preparation: the joint sequence, rotary tables, shared modulation, and segment masks.
+//! Request and session preparation: joint-sequence layout, rotary pair tables,
+//! shared modulation, and segment masks (#3536).
 //!
-//! Port of everything the reference `QwenImage21Transformer2DModel.forward` computes before its
-//! block loop. The heavy index bookkeeping (RoPE frequencies, image ids, target mask, prefix
-//! segments, the timestep sinusoid) reuses the family's unit-tested pure modules; this
-//! file binds their results to MLX arrays and builds the once-per-forward tensors all 32 blocks
-//! share.
-//!
-//! One reference detail drives the joint-sequence layout: every vision-language image slot
-//! stands for a 2×2 group of latent tokens, so each `true` in the slot mask expands to four
-//! tokens whose values come from `img_in(packed_latents)`, while text tokens copy their VLM
-//! embedding one-to-one.
+//! Splits step-invariant setup (`PreparedSessionInvariants`: `text_hidden`,
+//! 3-axis RoPE pair tables, segment masks, `t = 0` sinusoid row, and
+//! `astro_image_prefix_key_value_cache` layout eligibility) from per-step
+//! latent projection and timestep modulation so a 40-step render computes the
+//! invariants once instead of 40 times.
 
+use mlx_bridge::{MlxArray, MlxDtype};
 use runtime_integration::MlxRuntime;
 
 use crate::QwenImage21EngineError;
-use crate::astro_image_prefix_key_value_cache;
+use crate::astro_image_prefix_key_value_cache::{
+    astro_image_prefix_key_value_cache_is_valid, prefix_length,
+};
 use crate::mask;
 use crate::mlx_math;
 use crate::modulation;
@@ -26,7 +25,6 @@ use super::weights::{
     CONTEXT_INPUT_WIDTH, HEAD_WIDTH, HIDDEN_WIDTH, LATENT_CHANNEL_COUNT, MODULATION_WIDTH,
     QwenImage21TransformerWeights, TIMESTEP_EMBEDDING_WIDTH,
 };
-use mlx_bridge::MlxArray;
 
 /// Each vision-language image slot represents a 2×2 group of latent tokens.
 const IMG_TOKENS_PER_SLOT: usize = 4;
@@ -49,125 +47,226 @@ pub struct QwenImage21TransformerRequest<'a> {
     pub timesteps: &'a [f32],
 }
 
-/// Everything the block loop and output head consume, computed once per forward.
-pub(super) struct PreparedForward {
-    pub(super) joint_hidden_states: MlxArray,
-    pub(super) rope_cosines: MlxArray,
-    pub(super) rope_sines: MlxArray,
+/// Step-invariant preparation computed once per multi-step render session.
+pub(super) struct PreparedSessionInvariants {
+    pub(super) text_hidden: MlxArray,
+    pub(super) slot_mask: Vec<bool>,
+    pub(super) full_rope_cos_pairs: MlxArray,
+    pub(super) full_rope_sin_pairs: MlxArray,
+    pub(super) target_rope_cos_pairs: Option<MlxArray>,
+    pub(super) target_rope_sin_pairs: Option<MlxArray>,
     pub(super) segments: Vec<AttentionSegment>,
     pub(super) segment_masks: Vec<MlxArray>,
     pub(super) attention_scale: f32,
+    pub(super) sinusoidal: SinusoidalTimesteps,
+    pub(super) zero_timestep_row: Vec<f32>,
+    pub(super) batch: usize,
+    pub(super) image_token_count: usize,
+    pub(super) prefix_len: usize,
+    pub(super) sequence_length: usize,
+    pub(super) can_use_prefix_cache: bool,
+    pub(super) activation_dtype: MlxDtype,
+}
+
+/// Per-step inputs ready for the 32-block chain (`JointSequence` or `ReusePrefix`).
+pub(super) struct PreparedStep {
+    pub(super) hidden_states: MlxArray,
     pub(super) attention_one_plus_scale: MlxArray,
     pub(super) attention_gate: MlxArray,
     pub(super) feed_forward_one_plus_scale: MlxArray,
     pub(super) feed_forward_gate: MlxArray,
     pub(super) head_one_plus_scale: MlxArray,
-    pub(super) prefix_len: usize,
-    pub(super) batch: usize,
-    pub(super) sequence_length: usize,
 }
 
-pub(super) fn prepare_forward(
+impl PreparedStep {
+    fn from_modulation(hidden_states: MlxArray, scales: ModulationScales) -> Self {
+        Self {
+            hidden_states,
+            attention_one_plus_scale: scales.attention_one_plus_scale,
+            attention_gate: scales.attention_gate,
+            feed_forward_one_plus_scale: scales.feed_forward_one_plus_scale,
+            feed_forward_gate: scales.feed_forward_gate,
+            head_one_plus_scale: scales.head_one_plus_scale,
+        }
+    }
+}
+
+pub(super) fn prepare_session_invariants(
     runtime: &MlxRuntime,
     weights: &QwenImage21TransformerWeights,
-    request: &QwenImage21TransformerRequest<'_>,
+    text_embeddings: &MlxArray,
+    vlm_image_mask: &[bool],
+    img_shapes: &[(usize, usize)],
+    activation_dtype: MlxDtype,
     rope: &QwenImage21Rope,
-) -> Result<PreparedForward, QwenImage21EngineError> {
-    let batch = validate_request(request)?;
-    let target_shape = request
-        .img_shapes
-        .last()
-        .copied()
-        .expect("validation guarantees a target image shape");
-    let target_tokens = target_shape.0 * target_shape.1;
-    let image_token_count: usize = request
-        .img_shapes
-        .iter()
-        .map(|&(height, width)| height * width)
-        .sum();
-
-    // 1. Project both streams into the hidden width.
-    let projected_streams = project_input_streams(runtime, weights, request)?;
-
-    // 2. Joint sequence: slots expand to 2×2 latent-token groups, text copies one-to-one.
-    let slot_mask = joint_slot_mask(request.vlm_image_mask, target_tokens);
+) -> Result<PreparedSessionInvariants, QwenImage21EngineError> {
+    let (batch, image_token_count, target_tokens) =
+        validate_session_geometry(text_embeddings, vlm_image_mask, img_shapes)?;
+    let text_hidden = project_text_stream(runtime, weights, text_embeddings)?;
+    let slot_mask = joint_slot_mask(vlm_image_mask, target_tokens);
     let joint_mask = expand_slots_to_joint_tokens(&slot_mask);
-    let joint_hidden_states = assemble_joint_sequence(
-        runtime,
-        &projected_streams.image_hidden,
-        &projected_streams.text_hidden,
-        &slot_mask,
-        batch,
-        image_token_count,
-    )?;
     let sequence_length = joint_mask.len();
 
-    // 3. Rotary tables from the unit-tested pure module, uploaded and pair-repeated.
-    let rope_tables = build_rope_tables(runtime, rope, request, &joint_mask)?;
+    let (full_rope_cos_pairs, full_rope_sin_pairs) =
+        build_rope_pair_tables(runtime, rope, img_shapes, &joint_mask)?;
 
-    // 4. Attention structure: prefix segments and their additive masks.
-    let attention_structure = build_attention_structure(runtime, request, &joint_mask)?;
+    let image_ids = mask::build_image_ids(img_shapes, &joint_mask);
+    let target_token_mask = modulation::build_target_token_mask(img_shapes, &joint_mask);
+    let prefix_len = prefix_length(&target_token_mask);
+    let can_use_prefix_cache =
+        astro_image_prefix_key_value_cache_is_valid(&target_token_mask, true)
+            && image_token_count == target_tokens;
 
-    // 5. Timestep conditioning: the sinusoid rows plus the extra `t = 0` row for
-    // `causal_condition`, then the two projection layers.
-    let conditioning = build_timestep_conditioning(runtime, weights, request, batch)?;
-
-    // 6. Shared modulation and the AdaLN output scale, row-selected per token.
-    let geometry = SequenceGeometry {
-        batch,
-        prefix_len: attention_structure.prefix_len,
-        sequence_length,
+    let (target_rope_cos_pairs, target_rope_sin_pairs) = if can_use_prefix_cache {
+        let half_dim = (HEAD_WIDTH / 2) as i32;
+        let cos_view = runtime.slice(
+            &full_rope_cos_pairs,
+            &[prefix_len as i32, 0],
+            &[sequence_length as i32, half_dim],
+            &[1, 1],
+        )?;
+        let sin_view = runtime.slice(
+            &full_rope_sin_pairs,
+            &[prefix_len as i32, 0],
+            &[sequence_length as i32, half_dim],
+            &[1, 1],
+        )?;
+        (
+            Some(runtime.build_contiguous_row_major_copy(&cos_view)?),
+            Some(runtime.build_contiguous_row_major_copy(&sin_view)?),
+        )
+    } else {
+        (None, None)
     };
-    let modulation_scales = build_modulation_scales(runtime, weights, &conditioning, &geometry)?;
 
-    Ok(PreparedForward {
-        joint_hidden_states,
-        rope_cosines: rope_tables.cosines,
-        rope_sines: rope_tables.sines,
-        segments: attention_structure.segments,
-        segment_masks: attention_structure.segment_masks,
+    let segments: Vec<AttentionSegment> = mask::prefix_segments(&image_ids, prefix_len)
+        .into_iter()
+        .map(|(start, end, is_text)| AttentionSegment {
+            query_start: start,
+            query_end: end,
+            key_end: end,
+            is_text,
+        })
+        .collect();
+    let segment_masks = build_segment_masks(runtime, &segments)?;
+    let sinusoidal = SinusoidalTimesteps::new(
+        TIMESTEP_EMBEDDING_WIDTH,
+        SINUSOIDAL_MAX_PERIOD,
+        SINUSOIDAL_TIME_FACTOR,
+    );
+    let zero_timestep_row = sinusoidal.embed(0.0);
+
+    let mut invariant_arrays = vec![&text_hidden, &full_rope_cos_pairs, &full_rope_sin_pairs];
+    if let (Some(t_cos), Some(t_sin)) = (&target_rope_cos_pairs, &target_rope_sin_pairs) {
+        invariant_arrays.push(t_cos);
+        invariant_arrays.push(t_sin);
+    }
+    for mask_array in &segment_masks {
+        invariant_arrays.push(mask_array);
+    }
+    runtime.evaluate_arrays(&invariant_arrays)?;
+
+    Ok(PreparedSessionInvariants {
+        text_hidden,
+        slot_mask,
+        full_rope_cos_pairs,
+        full_rope_sin_pairs,
+        target_rope_cos_pairs,
+        target_rope_sin_pairs,
+        segments,
+        segment_masks,
         attention_scale: mlx_math::attention_scale(HEAD_WIDTH)?,
-        attention_one_plus_scale: modulation_scales.attention_one_plus_scale,
-        attention_gate: modulation_scales.attention_gate,
-        feed_forward_one_plus_scale: modulation_scales.feed_forward_one_plus_scale,
-        feed_forward_gate: modulation_scales.feed_forward_gate,
-        head_one_plus_scale: modulation_scales.head_one_plus_scale,
-        prefix_len: attention_structure.prefix_len,
+        sinusoidal,
+        zero_timestep_row,
         batch,
+        image_token_count,
+        prefix_len,
         sequence_length,
+        can_use_prefix_cache,
+        activation_dtype,
     })
 }
 
-/// One hidden-width projection per input stream: latents through `img_in`, text
-/// through the reference's norm → `txt_in` → gelu → `txt_out` stack.
-struct ProjectedStreams {
-    image_hidden: MlxArray,
-    text_hidden: MlxArray,
-}
-
-fn project_input_streams(
+/// Prepares one joint-sequence step (`Prefill` or step-0 `Extract`).
+pub(super) fn prepare_joint_step(
     runtime: &MlxRuntime,
     weights: &QwenImage21TransformerWeights,
-    request: &QwenImage21TransformerRequest<'_>,
-) -> Result<ProjectedStreams, QwenImage21EngineError> {
-    let image_hidden = weights.img_in.forward(runtime, request.packed_latents)?;
+    invariants: &PreparedSessionInvariants,
+    packed_latents: &MlxArray,
+    timesteps: &[f32],
+) -> Result<PreparedStep, QwenImage21EngineError> {
+    validate_step_latents_and_timesteps(invariants, packed_latents, timesteps)?;
+    let image_hidden = weights.img_in.forward(runtime, packed_latents)?;
+    let hidden_states = assemble_joint_sequence(
+        runtime,
+        &image_hidden,
+        &invariants.text_hidden,
+        &invariants.slot_mask,
+        invariants.batch,
+        invariants.image_token_count,
+    )?;
+    let conditioning = build_timestep_conditioning(runtime, weights, invariants, timesteps, true)?;
+    let scales = build_joint_modulation_scales(runtime, weights, &conditioning, invariants)?;
+    Ok(PreparedStep::from_modulation(hidden_states, scales))
+}
+
+/// Prepares one target-only `Reuse` step (steps `1..N`), keeping `[B, 1, 4096]`
+/// 8 KiB shared modulation vectors instead of `[B, S, 4096]` broadcast matrices.
+pub(super) fn prepare_reuse_step(
+    runtime: &MlxRuntime,
+    weights: &QwenImage21TransformerWeights,
+    invariants: &PreparedSessionInvariants,
+    packed_latents: &MlxArray,
+    timesteps: &[f32],
+) -> Result<PreparedStep, QwenImage21EngineError> {
+    validate_step_latents_and_timesteps(invariants, packed_latents, timesteps)?;
+    let hidden_states = weights.img_in.forward(runtime, packed_latents)?;
+    let conditioning = build_timestep_conditioning(runtime, weights, invariants, timesteps, false)?;
+    let scales =
+        build_shared_target_modulation_scales(runtime, weights, &conditioning, invariants.batch)?;
+    Ok(PreparedStep::from_modulation(hidden_states, scales))
+}
+
+/// Projects the final normalized+modulated target hidden states to `(B, target_tokens, 64)`.
+pub(super) fn forward_output_head_from_modulated(
+    runtime: &MlxRuntime,
+    weights: &QwenImage21TransformerWeights,
+    invariants: &PreparedSessionInvariants,
+    final_modulated_hidden: &MlxArray,
+    is_reuse_step: bool,
+) -> Result<MlxArray, QwenImage21EngineError> {
+    if is_reuse_step || invariants.prefix_len == 0 {
+        return weights.proj_out.forward(runtime, final_modulated_hidden);
+    }
+    let target_modulated = runtime.slice(
+        final_modulated_hidden,
+        &[0, invariants.prefix_len as i32, 0],
+        &[
+            invariants.batch as i32,
+            invariants.sequence_length as i32,
+            HIDDEN_WIDTH as i32,
+        ],
+        &[1, 1, 1],
+    )?;
+    weights.proj_out.forward(runtime, &target_modulated)
+}
+
+fn project_text_stream(
+    runtime: &MlxRuntime,
+    weights: &QwenImage21TransformerWeights,
+    text_embeddings: &MlxArray,
+) -> Result<MlxArray, QwenImage21EngineError> {
     let text_normalized = mlx_math::fp32_zero_center_rms_norm(
         runtime,
-        request.text_embeddings,
+        text_embeddings,
         &weights.text_norm,
         LAYER_NORM_EPSILON,
     )?;
     let text_projected = weights.txt_in_layer.forward(runtime, &text_normalized)?;
     let text_activated = runtime.gelu_tanh(&text_projected)?;
-    let text_hidden = weights.txt_out_layer.forward(runtime, &text_activated)?;
-    Ok(ProjectedStreams {
-        image_hidden,
-        text_hidden,
-    })
+    weights.txt_out_layer.forward(runtime, &text_activated)
 }
 
-/// Every vision-language image slot stands for a 2×2 group of latent tokens, so
-/// the target contributes `target_tokens / IMG_TOKENS_PER_SLOT` extra slots.
 fn joint_slot_mask(vlm_image_mask: &[bool], target_tokens: usize) -> Vec<bool> {
     let mut slot_mask = vlm_image_mask.to_vec();
     slot_mask.extend(std::iter::repeat_n(
@@ -186,74 +285,22 @@ fn expand_slots_to_joint_tokens(slot_mask: &[bool]) -> Vec<bool> {
         .collect()
 }
 
-struct RopeTables {
-    cosines: MlxArray,
-    sines: MlxArray,
-}
-
-fn build_rope_tables(
+fn build_rope_pair_tables(
     runtime: &MlxRuntime,
     rope: &QwenImage21Rope,
-    request: &QwenImage21TransformerRequest<'_>,
+    img_shapes: &[(usize, usize)],
     joint_mask: &[bool],
-) -> Result<RopeTables, QwenImage21EngineError> {
-    let sequence_length = joint_mask.len();
-    let (cosine_values, sine_values) = rope.frequencies(request.img_shapes, joint_mask);
+) -> Result<(MlxArray, MlxArray), QwenImage21EngineError> {
+    let sequence_length = joint_mask.len() as i32;
     let rope_half_width = (HEAD_WIDTH / 2) as i32;
-    let rope_cosines =
-        runtime.array_from_f32(&cosine_values, &[sequence_length as i32, rope_half_width])?;
-    let rope_cosines = runtime.repeat_axis(&rope_cosines, 2, 1)?;
-    let rope_sines =
-        runtime.array_from_f32(&sine_values, &[sequence_length as i32, rope_half_width])?;
-    let rope_sines = runtime.repeat_axis(&rope_sines, 2, 1)?;
-    Ok(RopeTables {
-        cosines: rope_cosines,
-        sines: rope_sines,
-    })
+    let (cosine_values, sine_values) = rope.frequencies(img_shapes, joint_mask);
+    Ok((
+        runtime.array_from_f32(&cosine_values, &[sequence_length, rope_half_width])?,
+        runtime.array_from_f32(&sine_values, &[sequence_length, rope_half_width])?,
+    ))
 }
 
-/// The prefix segments and additive masks every block attends through, plus the
-/// prefix length the `astro_image_prefix_key_value_cache` and modulation row selection share.
-struct AttentionStructure {
-    segments: Vec<AttentionSegment>,
-    segment_masks: Vec<MlxArray>,
-    prefix_len: usize,
-}
-
-fn build_attention_structure(
-    runtime: &MlxRuntime,
-    request: &QwenImage21TransformerRequest<'_>,
-    joint_mask: &[bool],
-) -> Result<AttentionStructure, QwenImage21EngineError> {
-    let image_ids = mask::build_image_ids(request.img_shapes, joint_mask);
-    let target_token_mask = modulation::build_target_token_mask(request.img_shapes, joint_mask);
-    let prefix_len = astro_image_prefix_key_value_cache::prefix_length(&target_token_mask);
-    let segments: Vec<AttentionSegment> = mask::prefix_segments(&image_ids, prefix_len)
-        .into_iter()
-        .map(|(start, end, is_text)| AttentionSegment {
-            query_start: start,
-            query_end: end,
-            key_end: end,
-            is_text,
-        })
-        .collect();
-    let segment_masks = build_segment_masks(runtime, &segments)?;
-    Ok(AttentionStructure {
-        segments,
-        segment_masks,
-        prefix_len,
-    })
-}
-
-/// The batch/prefix/sequence triplet every modulation row selection needs.
-struct SequenceGeometry {
-    batch: usize,
-    prefix_len: usize,
-    sequence_length: usize,
-}
-
-/// The per-sample sinusoid rows followed by the trailing `t = 0` row that
-/// `causal_condition` reads.
+#[cfg(test)]
 fn timestep_embedding_rows(
     sinusoidal: &SinusoidalTimesteps,
     timesteps: &[f32],
@@ -270,29 +317,24 @@ fn timestep_embedding_rows(
 fn build_timestep_conditioning(
     runtime: &MlxRuntime,
     weights: &QwenImage21TransformerWeights,
-    request: &QwenImage21TransformerRequest<'_>,
-    batch: usize,
+    invariants: &PreparedSessionInvariants,
+    timesteps: &[f32],
+    include_zero_row: bool,
 ) -> Result<MlxArray, QwenImage21EngineError> {
-    let sinusoidal = SinusoidalTimesteps::new(
-        TIMESTEP_EMBEDDING_WIDTH,
-        SINUSOIDAL_MAX_PERIOD,
-        SINUSOIDAL_TIME_FACTOR,
-    );
-    let timestep_rows = timestep_embedding_rows(&sinusoidal, request.timesteps, batch);
-    let modulation_rows = (batch + 1) as i32;
-    let timestep_embeddings = runtime.array_from_f32(
-        &timestep_rows,
-        &[modulation_rows, TIMESTEP_EMBEDDING_WIDTH as i32],
-    )?;
-    let timestep_embeddings =
-        runtime.astype(&timestep_embeddings, request.packed_latents.dtype())?;
-    let timestep_projected = weights
-        .time_embed_linear_1
-        .forward(runtime, &timestep_embeddings)?;
-    let timestep_activated = runtime.silu(&timestep_projected)?;
-    weights
-        .time_embed_linear_2
-        .forward(runtime, &timestep_activated)
+    let row_count = invariants.batch + usize::from(include_zero_row);
+    let mut rows = Vec::with_capacity(row_count * TIMESTEP_EMBEDDING_WIDTH);
+    for &timestep in timesteps {
+        rows.extend(invariants.sinusoidal.embed(f64::from(timestep)));
+    }
+    if include_zero_row {
+        rows.extend_from_slice(&invariants.zero_timestep_row);
+    }
+    let embeddings =
+        runtime.array_from_f32(&rows, &[row_count as i32, TIMESTEP_EMBEDDING_WIDTH as i32])?;
+    let typed = runtime.astype(&embeddings, invariants.activation_dtype)?;
+    let projected = weights.time_embed_linear_1.forward(runtime, &typed)?;
+    let activated = runtime.silu(&projected)?;
+    weights.time_embed_linear_2.forward(runtime, &activated)
 }
 
 struct ModulationScales {
@@ -303,103 +345,153 @@ struct ModulationScales {
     head_one_plus_scale: MlxArray,
 }
 
-fn build_modulation_scales(
+fn project_modulation_and_head(
     runtime: &MlxRuntime,
     weights: &QwenImage21TransformerWeights,
     conditioning: &MlxArray,
-    geometry: &SequenceGeometry,
+) -> Result<(MlxArray, MlxArray), QwenImage21EngineError> {
+    let activated = runtime.silu(conditioning)?;
+    Ok((
+        weights.modulation.forward(runtime, &activated)?,
+        weights.norm_out_linear.forward(runtime, &activated)?,
+    ))
+}
+
+fn build_joint_modulation_scales(
+    runtime: &MlxRuntime,
+    weights: &QwenImage21TransformerWeights,
+    conditioning: &MlxArray,
+    invariants: &PreparedSessionInvariants,
 ) -> Result<ModulationScales, QwenImage21EngineError> {
-    let modulation = weights
-        .modulation
-        .forward(runtime, &runtime.silu(conditioning)?)?;
-    let head_scale = weights
-        .norm_out_linear
-        .forward(runtime, &runtime.silu(conditioning)?)?;
-    let modulation_width = HIDDEN_WIDTH;
-    let batch = geometry.batch;
-    let prefix_len = geometry.prefix_len;
-    let sequence_length = geometry.sequence_length;
-    let attention_one_plus_scale = selected_one_plus_scale(
-        runtime,
-        &modulation,
-        0,
-        modulation_width,
-        batch,
-        prefix_len,
-        sequence_length,
-    )?;
-    let attention_gate = runtime.tanh(&selected_modulation_part(
-        runtime,
-        &modulation,
-        modulation_width,
-        2 * modulation_width,
-        batch,
-        prefix_len,
-        sequence_length,
-    )?)?;
-    let feed_forward_one_plus_scale = selected_one_plus_scale(
-        runtime,
-        &modulation,
-        2 * modulation_width,
-        3 * modulation_width,
-        batch,
-        prefix_len,
-        sequence_length,
-    )?;
-    let feed_forward_gate = runtime.tanh(&selected_modulation_part(
-        runtime,
-        &modulation,
-        3 * modulation_width,
-        MODULATION_WIDTH,
-        batch,
-        prefix_len,
-        sequence_length,
-    )?)?;
-    let head_one_plus_scale = selected_one_plus_scale(
-        runtime,
-        &head_scale,
-        0,
-        modulation_width,
-        batch,
-        prefix_len,
-        sequence_length,
-    )?;
+    let (modulation, head_scale) = project_modulation_and_head(runtime, weights, conditioning)?;
+    let width = HIDDEN_WIDTH;
+    let (batch, prefix_len, seq_len) = (
+        invariants.batch,
+        invariants.prefix_len,
+        invariants.sequence_length,
+    );
     Ok(ModulationScales {
-        attention_one_plus_scale,
-        attention_gate,
-        feed_forward_one_plus_scale,
-        feed_forward_gate,
-        head_one_plus_scale,
+        attention_one_plus_scale: selected_one_plus_scale(
+            runtime,
+            &modulation,
+            0,
+            width,
+            batch,
+            prefix_len,
+            seq_len,
+        )?,
+        attention_gate: runtime.tanh(&selected_modulation_part(
+            runtime,
+            &modulation,
+            width,
+            2 * width,
+            batch,
+            prefix_len,
+            seq_len,
+        )?)?,
+        feed_forward_one_plus_scale: selected_one_plus_scale(
+            runtime,
+            &modulation,
+            2 * width,
+            3 * width,
+            batch,
+            prefix_len,
+            seq_len,
+        )?,
+        feed_forward_gate: runtime.tanh(&selected_modulation_part(
+            runtime,
+            &modulation,
+            3 * width,
+            MODULATION_WIDTH,
+            batch,
+            prefix_len,
+            seq_len,
+        )?)?,
+        head_one_plus_scale: selected_one_plus_scale(
+            runtime,
+            &head_scale,
+            0,
+            width,
+            batch,
+            prefix_len,
+            seq_len,
+        )?,
     })
 }
 
-/// The output head: `layer_norm(x) * (1 + scale) → proj_out`, sliced to the target tokens.
-pub(super) fn forward_output_head(
+fn build_shared_target_modulation_scales(
     runtime: &MlxRuntime,
     weights: &QwenImage21TransformerWeights,
-    prepared: &PreparedForward,
-    hidden_states: &MlxArray,
-) -> Result<MlxArray, QwenImage21EngineError> {
-    let normalized = crate::mlx_math::fp32_layer_norm(runtime, hidden_states, LAYER_NORM_EPSILON)?;
-    let scaled = runtime.multiply(&normalized, &prepared.head_one_plus_scale)?;
-    let projected = weights.proj_out.forward(runtime, &scaled)?;
-    Ok(runtime.slice(
-        &projected,
-        &[0, prepared.prefix_len as i32, 0],
-        &[
-            prepared.batch as i32,
-            prepared.sequence_length as i32,
-            LATENT_CHANNEL_COUNT as i32,
-        ],
-        &[1, 1, 1],
-    )?)
+    conditioning: &MlxArray,
+    batch: usize,
+) -> Result<ModulationScales, QwenImage21EngineError> {
+    let (modulation, head_scale) = project_modulation_and_head(runtime, weights, conditioning)?;
+    let unit = runtime.full(&[], 1.0, modulation.dtype())?;
+    let width = HIDDEN_WIDTH as i32;
+    let batch_i32 = batch as i32;
+    let slice_shared = |source: &MlxArray,
+                        col_start: i32,
+                        col_end: i32|
+     -> Result<MlxArray, QwenImage21EngineError> {
+        let part = runtime.slice(source, &[0, col_start], &[batch_i32, col_end], &[1, 1])?;
+        let shaped = runtime.reshape(&part, &[batch_i32, 1, width])?;
+        Ok(runtime.build_contiguous_row_major_copy(&shaped)?)
+    };
+    let attn_scale = slice_shared(&modulation, 0, width)?;
+    let attn_gate_raw = slice_shared(&modulation, width, 2 * width)?;
+    let ff_scale = slice_shared(&modulation, 2 * width, 3 * width)?;
+    let ff_gate_raw = slice_shared(&modulation, 3 * width, MODULATION_WIDTH as i32)?;
+    let head_raw = slice_shared(&head_scale, 0, width)?;
+    Ok(ModulationScales {
+        attention_one_plus_scale: runtime.add(&attn_scale, &unit)?,
+        attention_gate: runtime.tanh(&attn_gate_raw)?,
+        feed_forward_one_plus_scale: runtime.add(&ff_scale, &unit)?,
+        feed_forward_gate: runtime.tanh(&ff_gate_raw)?,
+        head_one_plus_scale: runtime.add(&head_raw, &unit)?,
+    })
 }
 
-fn validate_request(
-    request: &QwenImage21TransformerRequest<'_>,
-) -> Result<usize, QwenImage21EngineError> {
-    let latent_shape = request.packed_latents.shape();
-    let text_shape = request.text_embeddings.shape();
+fn validate_session_geometry(
+    text_embeddings: &MlxArray,
+    vlm_image_mask: &[bool],
+    img_shapes: &[(usize, usize)],
+) -> Result<(usize, usize, usize), QwenImage21EngineError> {
+    let text_shape = text_embeddings.shape();
+    if text_shape.len() != 3 || text_shape[0] <= 0 || text_shape[2] != CONTEXT_INPUT_WIDTH as i32 {
+        return Err(QwenImage21EngineError::InvalidInput {
+            description: format!(
+                "text embeddings must be (batch, tokens, {CONTEXT_INPUT_WIDTH}), received {text_shape:?}"
+            ),
+        });
+    }
+    if text_shape[1] as usize != vlm_image_mask.len() {
+        return Err(QwenImage21EngineError::InvalidInput {
+            description: format!(
+                "text embeddings have {} tokens but the image-slot mask covers {}",
+                text_shape[1],
+                vlm_image_mask.len()
+            ),
+        });
+    }
+    let Some(&(target_height, target_width)) = img_shapes.last() else {
+        return Err(QwenImage21EngineError::InvalidInput {
+            description: "at least one target image shape is required".to_owned(),
+        });
+    };
+    let image_token_count: usize = img_shapes.iter().map(|&(h, w)| h * w).sum();
+    Ok((
+        text_shape[0] as usize,
+        image_token_count,
+        target_height * target_width,
+    ))
+}
+
+fn validate_step_latents_and_timesteps(
+    invariants: &PreparedSessionInvariants,
+    packed_latents: &MlxArray,
+    timesteps: &[f32],
+) -> Result<(), QwenImage21EngineError> {
+    let latent_shape = packed_latents.shape();
     if latent_shape.len() != 3 || latent_shape[2] != LATENT_CHANNEL_COUNT as i32 {
         return Err(QwenImage21EngineError::InvalidInput {
             description: format!(
@@ -407,47 +499,25 @@ fn validate_request(
             ),
         });
     }
-    if text_shape.len() != 3 || text_shape[2] != CONTEXT_INPUT_WIDTH as i32 {
-        return Err(QwenImage21EngineError::InvalidInput {
-            description: format!(
-                "text embeddings must be (batch, tokens, {CONTEXT_INPUT_WIDTH}), received {text_shape:?}"
-            ),
-        });
-    }
-    let batch = latent_shape[0] as usize;
-    if text_shape[0] != latent_shape[0] {
+    if latent_shape[0] as usize != invariants.batch {
         return Err(QwenImage21EngineError::InvalidInput {
             description: "latents and text embeddings must share one batch".to_owned(),
         });
     }
-    if text_shape[1] as usize != request.vlm_image_mask.len() {
+    if latent_shape[1] as usize != invariants.image_token_count {
         return Err(QwenImage21EngineError::InvalidInput {
             description: format!(
-                "text embeddings have {} tokens but the image-slot mask covers {}",
-                text_shape[1],
-                request.vlm_image_mask.len()
+                "packed latents hold {} tokens but img_shapes accounts for {}",
+                latent_shape[1], invariants.image_token_count
             ),
         });
     }
-    if request.timesteps.len() != batch {
+    if timesteps.len() != invariants.batch {
         return Err(QwenImage21EngineError::InvalidInput {
             description: "one timestep per batch sample is required".to_owned(),
         });
     }
-    let image_token_count: usize = request
-        .img_shapes
-        .iter()
-        .map(|&(height, width)| height * width)
-        .sum();
-    if latent_shape[1] as usize != image_token_count {
-        return Err(QwenImage21EngineError::InvalidInput {
-            description: format!(
-                "packed latents hold {} tokens but img_shapes accounts for {image_token_count}",
-                latent_shape[1]
-            ),
-        });
-    }
-    Ok(batch)
+    Ok(())
 }
 
 fn assemble_joint_sequence(
@@ -500,13 +570,10 @@ fn assemble_joint_sequence(
             ),
         });
     }
-    let piece_refs = pieces.iter().collect::<Vec<_>>();
+    let piece_refs: Vec<&MlxArray> = pieces.iter().collect();
     Ok(runtime.concatenate_axis(&piece_refs, 1)?)
 }
 
-/// The reference `_select_modulation_rows`: target tokens read their sample's row, text and
-/// condition-image tokens read the trailing `t = 0` row. The target is the trailing contiguous
-/// run, so the selection is one concatenate of two broadcasts.
 fn selected_modulation_part(
     runtime: &MlxRuntime,
     modulation: &MlxArray,
@@ -524,23 +591,43 @@ fn selected_modulation_part(
         &[modulation_rows, column_end as i32],
         &[1, 1],
     )?;
-    let real = runtime.slice(&part, &[0, 0], &[batch as i32, width], &[1, 1])?;
-    let zero = runtime.slice(
-        &part,
-        &[batch as i32, 0],
-        &[modulation_rows, width],
-        &[1, 1],
-    )?;
-    let zero_rows = runtime.broadcast_to(
-        &runtime.expand_dims(&zero, 1)?,
-        &[batch as i32, prefix_len as i32, width],
-    )?;
     let target_tokens = sequence_length - prefix_len;
-    let real_rows = runtime.broadcast_to(
-        &runtime.expand_dims(&real, 1)?,
-        &[batch as i32, target_tokens as i32, width],
+    let real_rows = broadcast_modulation_rows(
+        runtime,
+        &part,
+        0,
+        batch as i32,
+        batch as i32,
+        target_tokens as i32,
+        width,
+    )?;
+    if prefix_len == 0 {
+        return Ok(runtime.build_contiguous_row_major_copy(&real_rows)?);
+    }
+    let zero_rows = broadcast_modulation_rows(
+        runtime,
+        &part,
+        batch as i32,
+        modulation_rows,
+        batch as i32,
+        prefix_len as i32,
+        width,
     )?;
     Ok(runtime.concatenate_axis(&[&zero_rows, &real_rows], 1)?)
+}
+
+fn broadcast_modulation_rows(
+    runtime: &MlxRuntime,
+    part: &MlxArray,
+    row_start: i32,
+    row_end: i32,
+    batch: i32,
+    token_count: i32,
+    width: i32,
+) -> Result<MlxArray, QwenImage21EngineError> {
+    let slice = runtime.slice(part, &[row_start, 0], &[row_end, width], &[1, 1])?;
+    let expanded = runtime.expand_dims(&slice, 1)?;
+    Ok(runtime.broadcast_to(&expanded, &[batch, token_count, width])?)
 }
 
 fn selected_one_plus_scale(
@@ -565,34 +652,39 @@ fn selected_one_plus_scale(
     Ok(runtime.add(&selected, &unit)?)
 }
 
-/// Additive `0 / -inf` masks for the text segments: full visibility of everything before the
-/// segment and a causal triangle inside it. Image segments need no mask (fused attention).
 fn build_segment_masks(
     runtime: &MlxRuntime,
     segments: &[AttentionSegment],
 ) -> Result<Vec<MlxArray>, QwenImage21EngineError> {
-    let mut masks = Vec::with_capacity(segments.len());
-    for segment in segments {
-        if segment.is_text {
-            let segment_length = segment.query_end - segment.query_start;
-            let key_end = segment.key_end;
-            let mut mask = Vec::with_capacity(segment_length * key_end);
-            for query_offset in 0..segment_length {
-                let query_position = segment.query_start + query_offset;
-                for key_position in 0..key_end {
-                    let allowed = key_position <= query_position;
-                    mask.push(if allowed { 0.0_f32 } else { f32::NEG_INFINITY });
-                }
-            }
-            masks.push(
-                runtime.array_from_f32(&mask, &[1, 1, segment_length as i32, key_end as i32])?,
-            );
-        } else {
-            // Placeholder aligned with the segment list; fused attention ignores it.
-            masks.push(runtime.array_from_f32(&[0.0], &[1, 1, 1, 1])?);
+    segments
+        .iter()
+        .map(|segment| build_single_segment_mask(runtime, segment))
+        .collect()
+}
+
+fn build_single_segment_mask(
+    runtime: &MlxRuntime,
+    segment: &AttentionSegment,
+) -> Result<MlxArray, QwenImage21EngineError> {
+    let needs_explicit_causal_mask =
+        segment.is_text && !(segment.query_start == 0 && segment.query_end == segment.key_end);
+    if !needs_explicit_causal_mask {
+        return Ok(runtime.array_from_f32(&[0.0], &[1, 1, 1, 1])?);
+    }
+    let segment_length = segment.query_end - segment.query_start;
+    let key_end = segment.key_end;
+    let mut mask = Vec::with_capacity(segment_length * key_end);
+    for query_offset in 0..segment_length {
+        let query_position = segment.query_start + query_offset;
+        for key_position in 0..key_end {
+            mask.push(if key_position <= query_position {
+                0.0_f32
+            } else {
+                f32::NEG_INFINITY
+            });
         }
     }
-    Ok(masks)
+    Ok(runtime.array_from_f32(&mask, &[1, 1, segment_length as i32, key_end as i32])?)
 }
 
 #[cfg(test)]

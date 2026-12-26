@@ -247,6 +247,21 @@ contracts:
     filter: "sorted_expert_tiled_matmul"
     release: true
     case_budget_seconds: 240
+  - name: qwen-image-21-kernels
+    description: "Qwen-Image-2.1 custom DiT and VAE Metal kernel exactness contract against composed MLX (#3536)."
+    test: "direct_mlx"
+    filter: "qwen_image_21_kernels"
+    release: true
+  - name: qwen-image-21-engine
+    description: "Qwen-Image-2.1 served image-generation engine two-request contract on an installed pack (#3536)."
+    test: "installed_model_contracts"
+    filter: "qwen_image_21_engine"
+    release: true
+  - name: qwen-image-21-render
+    description: "Qwen-Image-2.1 end-to-end 1024x1024 pipeline render contract on an installed pack (#3536)."
+    test: "installed_model_contracts"
+    filter: "qwen_image_21_render"
+    release: true
 
   # Expert streaming, Atlas pages, and paging parity
   - name: atlas-model-pages
