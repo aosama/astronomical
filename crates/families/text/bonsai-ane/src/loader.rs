@@ -188,10 +188,11 @@ pub fn load_bonsai_ane_bundle_with_options(
     let manifest = BonsaiAneManifest::read_from_directory(bundle_directory)?;
     let startup_tier = manifest.default_startup_tier_slots();
     let compiler_gate = AneCompilerGate::new(startup_tier);
-    // Pause background DFlash2 threads from any co-resident parked bundles while
-    // a foreground model load specializes startup units on `ANECompilerService`.
-    let _foreground_compile_guard =
-        progress.map(|_| compiler_gate.enter_foreground_compile(startup_tier));
+    // Always pause background DFlash2 / wider-prefill threads from co-resident
+    // parked bundles while loading another bundle's startup units, including
+    // silent background preloads (`progress == None`), so `ANECompilerService`
+    // finishes parking every model's interactive startup tier first.
+    let _startup_compile_guard = compiler_gate.enter_foreground_compile(startup_tier);
     let total_units = count_startup_compilation_units(&manifest);
     let load_progress = BundleLoadProgress::new(progress, total_units);
     load_progress.emit_started();
@@ -238,7 +239,7 @@ pub fn load_bonsai_ane_bundle_with_options(
         ),
     };
     prepare_base_tier_prefill_units(&mut loaded, &load_progress)?;
-    drop(_foreground_compile_guard);
+    drop(_startup_compile_guard);
     // Warm DFlash2 speculative programs first on a background thread, and only
     // warm wider `prompt_128` buckets when `startup + DFlash2 + prompt_128` all
     // fit inside macOS's ~3.5–4.0 GB `aned` cache ceiling (issues #3513, #3515, #3547).

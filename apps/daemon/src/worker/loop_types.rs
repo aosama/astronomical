@@ -54,9 +54,34 @@ pub(in crate::worker) struct WorkerLoopRuntime {
     pub idle_model_unload: crate::worker::idle_model_unload::IdleModelUnloadClock,
     pub coresident_audio_tracker:
         crate::worker::coresident_audio_admission::CoresidentAudioAdmissionTracker,
+    /// Retains the most recent zero-GPU Neural Engine warm target set so any
+    /// worker replacement (failure containment, GPU idle-unload, or manual
+    /// restart) silently re-parks those models without waiting for a download event.
+    pub retained_zero_gpu_warm_targets: Vec<ipc_protocol::ZeroGpuWarmTarget>,
 }
 
 impl WorkerLoopRuntime {
+    /// Marks a freshly launched replacement worker ready, clears startup load
+    /// deadlines, and silently re-queues any retained zero-GPU warm targets.
+    pub(in crate::worker) async fn complete_replacement_worker_readiness(&mut self) {
+        self.is_ready = true;
+        self.model_load_deadline = None;
+        self.startup_model_load_budget = None;
+        self.requeue_zero_gpu_warm_targets_if_any().await;
+    }
+
+    /// Re-sends retained zero-GPU warm targets to a freshly launched replacement
+    /// worker so `ParkedZeroGpuRuntime` repopulates silently after relaunches.
+    pub(in crate::worker) async fn requeue_zero_gpu_warm_targets_if_any(&mut self) {
+        if self.retained_zero_gpu_warm_targets.is_empty()
+            || self.worker_process.process_id().is_none()
+        {
+            return;
+        }
+        let targets = self.retained_zero_gpu_warm_targets.clone();
+        let _ = self.worker_process.warm_zero_gpu_models(targets).await;
+    }
+
     /// Contains a worker-process failure and marks the loop unready so subsequent
     /// commands refuse cleanly until relaunch or replacement succeeds.
     pub(in crate::worker) async fn contain_failure_and_mark_unready(

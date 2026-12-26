@@ -483,6 +483,9 @@ async fn execute_worker_replacement(
     runtime
         .idle_model_unload
         .record_activity(tokio::time::Instant::now());
+    if replacement_result.is_ok() {
+        runtime.requeue_zero_gpu_warm_targets_if_any().await;
+    }
     let _send_outcome = restart_sender.send(replacement_result);
 }
 
@@ -568,6 +571,9 @@ async fn forward_warm_zero_gpu_models(
     is_worker_running: bool,
     targets: Vec<ipc_protocol::ZeroGpuWarmTarget>,
 ) -> bool {
+    if !targets.is_empty() {
+        runtime.retained_zero_gpu_warm_targets.clone_from(&targets);
+    }
     if !can_queue_warm_zero_gpu_models(is_worker_running, targets.len()) {
         return false;
     }

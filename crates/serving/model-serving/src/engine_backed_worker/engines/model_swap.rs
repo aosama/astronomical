@@ -166,8 +166,9 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
             .take_parked_or_in_flight_zero_gpu_replacement(
                 model_directory,
                 &requested_runtime_config,
+                event_writer,
             )
-            .await
+            .await?
         {
             self.release_or_park_before_swap_load();
             self.record_active_zero_gpu_metadata_if_applicable(
@@ -209,21 +210,6 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
             .await?;
         self.record_active_zero_gpu_metadata_if_applicable(model_directory, &replacement);
         self.install_loaded_replacement(replacement, &model_configuration, event_writer)
-            .await
-    }
-
-    async fn take_parked_or_in_flight_zero_gpu_replacement(
-        &mut self,
-        model_directory: &str,
-        runtime_configuration: &ipc_protocol::WorkerLoadedModelRuntimeConfiguration,
-    ) -> Option<LoadedReplacementOf<Engines>> {
-        self.poll_completed_zero_gpu_preload();
-        if let Some(parked) =
-            self.take_matching_parked_zero_gpu_replacement(model_directory, runtime_configuration)
-        {
-            return Some(parked);
-        }
-        self.take_matching_in_flight_zero_gpu_preload(model_directory, runtime_configuration)
             .await
     }
 
