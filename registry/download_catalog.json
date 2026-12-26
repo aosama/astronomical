@@ -430,7 +430,6 @@
             "approximate_memory_bytes": 3558495569,
             "role": "chat",
             "public": true,
-            "experimental": true,
             "capabilities": {
                 "supports_reasoning": true,
                 "supports_vision": true,
@@ -466,7 +465,6 @@
             "approximate_memory_bytes": 6780456374,
             "role": "chat",
             "public": true,
-            "experimental": true,
             "capabilities": {
                 "supports_reasoning": true,
                 "supports_vision": true,
@@ -504,7 +502,6 @@
             "approximate_memory_bytes": 12025111349,
             "role": "chat",
             "public": true,
-            "experimental": true,
             "capabilities": {
                 "supports_reasoning": true,
                 "supports_vision": true,

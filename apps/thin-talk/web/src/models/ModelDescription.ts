@@ -8,17 +8,22 @@
 export class ModelDescription {
   public readonly sizeBytes: number | null;
   public readonly seesImages: boolean;
+  public readonly runsOnNeuralEngine: boolean;
 
-  public constructor(init: { sizeBytes?: number | null; seesImages?: boolean }) {
+  public constructor(init: { sizeBytes?: number | null; seesImages?: boolean; runsOnNeuralEngine?: boolean }) {
     this.sizeBytes = init.sizeBytes != null ? init.sizeBytes : null;
     this.seesImages = init.seesImages === true;
+    this.runsOnNeuralEngine = init.runsOnNeuralEngine === true;
   }
 
-  /** The quieter second line of a menu row: "27.1 GB · sees images". */
+  /** The quieter second line of a menu row: "5.8 GB · Apple Neural Engine · sees images". */
   public detailLine(): string {
     const detailParts: string[] = [];
     if (this.sizeBytes !== null) {
       detailParts.push(formatGigabytes(this.sizeBytes));
+    }
+    if (this.runsOnNeuralEngine) {
+      detailParts.push("Apple Neural Engine");
     }
     if (this.seesImages) {
       detailParts.push("sees images");
@@ -77,11 +82,13 @@ function parseDescribedModel(rawEntry: unknown): { modelID: string; description:
   const rawSize = entryRecord["approximate_size_bytes"];
   const capabilities = entryRecord["capabilities"];
   const seesImages = typeof capabilities === "object" && capabilities !== null && (capabilities as Record<string, unknown>)["supports_vision"] === true;
+  const runsOnNeuralEngine = entryRecord["family"] === "bonsai_ane";
   return {
     modelID: requestableModelID,
     description: new ModelDescription({
       sizeBytes: typeof rawSize === "number" && Number.isFinite(rawSize) && rawSize > 0 ? rawSize : null,
       seesImages,
+      runsOnNeuralEngine,
     }),
   };
 }

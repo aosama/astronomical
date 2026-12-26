@@ -221,7 +221,7 @@ export function bootChatClient(): AppShell {
           controller.selectImageModel(action.detail);
           return;
         case "openModelPanel":
-          void controller.refreshImageModels();
+          void controller.refreshInstalledModels();
           return;
         case "setTools":
           controller.setToolsEnabled(action.detail === "on");

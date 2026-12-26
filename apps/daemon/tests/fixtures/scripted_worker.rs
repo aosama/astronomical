@@ -170,6 +170,7 @@ async fn try_answer_control_command(
                 })
                 .await?;
         }
+        WorkerCommand::WarmZeroGpuModels { .. } => {}
         inference_command => return Ok(Some(inference_command)),
     }
     Ok(None)

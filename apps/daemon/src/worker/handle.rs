@@ -511,4 +511,31 @@ impl WorkerHandle {
             .await
             .map_err(|_| WorkerControlError::MissingActiveWorker)
     }
+
+    /// Dispatches zero-GPU Neural Engine preload candidates to the live serving
+    /// worker so it silently loads and parks them while idle. Returns `true`
+    /// when a live ready worker accepted the preload queue.
+    pub async fn warm_zero_gpu_models(
+        &self,
+        targets: Vec<ipc_protocol::ZeroGpuWarmTarget>,
+    ) -> bool {
+        if targets.is_empty() {
+            return false;
+        }
+        let Some(command_sender) = self.command_sender.as_ref() else {
+            return false;
+        };
+        let (accepted_sender, accepted_receiver) = oneshot::channel();
+        if command_sender
+            .send(WorkerLoopCommand::WarmZeroGpuModels {
+                targets,
+                accepted_sender,
+            })
+            .await
+            .is_err()
+        {
+            return false;
+        }
+        accepted_receiver.await.unwrap_or(false)
+    }
 }

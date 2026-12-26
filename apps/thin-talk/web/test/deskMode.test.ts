@@ -45,7 +45,16 @@ test("should_round_trip_desk_mode_through_session_preferences_and_default_older_
 test("should_format_friendly_model_labels_for_everyday_mode_and_handle_edge_cases", () => {
   assert.equal(friendlyModelLabel("example-org/Ternary-Bonsai-2.5-27B-MLX-2bit-vision-DFLASH2"), "Bonsai 2.5 · 27B");
   assert.equal(friendlyModelLabel("Qwen4-35B-A3B-oQ4e-vision-DFLASH2"), "Qwen 4 · 35B");
-  assert.equal(friendlyModelLabel("Ternary-Bonsai-2-2B-ANE"), "Bonsai 2 · 2B");
+  assert.equal(friendlyModelLabel("Ternary-Bonsai-2-2B-ANE"), "Bonsai 2 · 2B · Apple Neural Engine");
+  assert.equal(
+    friendlyModelLabel("Ternary-Bonsai-2-4B-ANE-vision-DFLASH2"),
+    "Bonsai 2 · 4B · Apple Neural Engine",
+  );
+  assert.equal(
+    friendlyModelLabel("Ternary-Bonsai-2-9B-ANE-vision-DFLASH2"),
+    "Bonsai 2 · 9B · Apple Neural Engine",
+  );
+  assert.equal(friendlyModelLabel("Ternary-Bonsai-2-4B-MLX-2bit-vision-DFLASH2"), "Bonsai 2 · 4B");
   assert.equal(friendlyModelLabel("gemma-4-31b-it-4bit"), "Gemma 4 · 31B");
   assert.equal(friendlyModelLabel("Llama-3.3-70B-Q4_K_M"), "Llama 3.3 · 70B");
   assert.equal(friendlyModelLabel("custom-writer"), "Custom Writer");

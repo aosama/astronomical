@@ -96,8 +96,14 @@ export function friendlyModelLabel(modelID: string): string {
   const rawTokens = withoutCompoundQuant.split(/[-_]+/).filter((token) => token.length > 0);
   const nameTokens: string[] = [];
   let sizeToken: string | null = null;
+  let isAppleNeuralEngine = false;
   for (const token of rawTokens) {
-    if (TECHNICAL_MODEL_TOKENS.has(token.toLowerCase()) || QUANT_OR_ACTIVE_SIZE_PATTERN.test(token)) {
+    const lowerToken = token.toLowerCase();
+    if (lowerToken === "ane") {
+      isAppleNeuralEngine = true;
+      continue;
+    }
+    if (TECHNICAL_MODEL_TOKENS.has(lowerToken) || QUANT_OR_ACTIVE_SIZE_PATTERN.test(token)) {
       continue;
     }
     if (PARAMETER_SIZE_PATTERN.test(token)) {
@@ -106,11 +112,13 @@ export function friendlyModelLabel(modelID: string): string {
     }
     nameTokens.push(formatFriendlyToken(token));
   }
+  const aneSuffix = isAppleNeuralEngine ? " · Apple Neural Engine" : "";
   if (nameTokens.length === 0) {
-    return sizeToken ?? baseName;
+    return sizeToken !== null ? `${sizeToken}${aneSuffix}` : baseName;
   }
   const familyName = nameTokens.join(" ");
-  return sizeToken !== null ? `${familyName} · ${sizeToken}` : familyName;
+  const withSize = sizeToken !== null ? `${familyName} · ${sizeToken}` : familyName;
+  return `${withSize}${aneSuffix}`;
 }
 
 function formatFriendlyToken(token: string): string {

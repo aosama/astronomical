@@ -389,6 +389,15 @@ impl WorkerProcess {
             .await
     }
 
+    /// Enqueues zero-GPU Neural Engine models for silent idle warming and parking.
+    pub async fn warm_zero_gpu_models(
+        &mut self,
+        targets: Vec<ipc_protocol::ZeroGpuWarmTarget>,
+    ) -> Result<(), WorkerControlError> {
+        self.send_command_with_timeout(&WorkerCommand::WarmZeroGpuModels { targets })
+            .await
+    }
+
     /// Sends a SwapModel command to the worker, instructing it to unload the current
     /// model and load a new one from the given directory.
     pub async fn swap_model(

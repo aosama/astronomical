@@ -47,7 +47,8 @@ async fn main() {
             WorkerCommand::SwapModel { .. } => continue,
             WorkerCommand::SampleMlxMemory => continue,
             WorkerCommand::UpdateMlxMemoryLimit { .. }
-            | WorkerCommand::ClearAstroSsdPromptCache { .. } => {
+            | WorkerCommand::ClearAstroSsdPromptCache { .. }
+            | WorkerCommand::WarmZeroGpuModels { .. } => {
                 continue;
             }
         };

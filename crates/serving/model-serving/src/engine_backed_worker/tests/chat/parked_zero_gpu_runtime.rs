@@ -1,7 +1,8 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
-use ipc_protocol::{WorkerCommand, WorkerEvent, WorkerModelConfiguration};
+use ipc_protocol::{WorkerCommand, WorkerEvent, WorkerModelConfiguration, ZeroGpuWarmTarget};
 
 use super::ipc_worker_transport::open_ipc_worker_transport;
 use super::scripted_chat_test_doubles::{ScriptedChatEngine, ScriptedChatProcessor};
@@ -9,6 +10,8 @@ use super::scripted_model_factory_test_doubles::ScriptedFactoryWorker;
 use super::support::{close_worker_transport, next_event, worker_model_configuration};
 use crate::{EnginePlacement, ModelFactory, ModelFactoryRuntime};
 
+const TWENTY_SIX_GIB: u64 = 26 * (1_u64 << 30);
+const TWELVE_GIB: u64 = 12 * (1_u64 << 30);
 const SIXTEEN_GIB: u64 = 16 * (1_u64 << 30);
 const SIX_GIB: u64 = 6 * (1_u64 << 30);
 
@@ -16,8 +19,29 @@ struct MixedAneAndMlxFactory {
     factory_calls: Arc<AtomicUsize>,
     ane_a_drops: Arc<AtomicUsize>,
     ane_b_drops: Arc<AtomicUsize>,
+    ane_c_drops: Arc<AtomicUsize>,
     mlx_drops: Arc<AtomicUsize>,
     ane_a_cache_clears: Arc<AtomicUsize>,
+}
+
+impl MixedAneAndMlxFactory {
+    fn new(
+        factory_calls: &Arc<AtomicUsize>,
+        ane_a_drops: &Arc<AtomicUsize>,
+        ane_b_drops: &Arc<AtomicUsize>,
+        ane_c_drops: &Arc<AtomicUsize>,
+        mlx_drops: &Arc<AtomicUsize>,
+        ane_a_cache_clears: &Arc<AtomicUsize>,
+    ) -> Self {
+        Self {
+            factory_calls: Arc::clone(factory_calls),
+            ane_a_drops: Arc::clone(ane_a_drops),
+            ane_b_drops: Arc::clone(ane_b_drops),
+            ane_c_drops: Arc::clone(ane_c_drops),
+            mlx_drops: Arc::clone(mlx_drops),
+            ane_a_cache_clears: Arc::clone(ane_a_cache_clears),
+        }
+    }
 }
 
 impl ModelFactory<ScriptedChatProcessor, ScriptedChatEngine> for MixedAneAndMlxFactory {
@@ -45,6 +69,10 @@ impl ModelFactory<ScriptedChatProcessor, ScriptedChatEngine> for MixedAneAndMlxF
                 engine.reports_zero_mlx_gpu_memory = true;
                 engine.drop_counter = Some(Arc::clone(&self.ane_b_drops));
             }
+            "/models/ane-c" => {
+                engine.reports_zero_mlx_gpu_memory = true;
+                engine.drop_counter = Some(Arc::clone(&self.ane_c_drops));
+            }
             _ => {
                 engine.reports_zero_mlx_gpu_memory = false;
                 engine.drop_counter = Some(Arc::clone(&self.mlx_drops));
@@ -60,10 +88,13 @@ impl ModelFactory<ScriptedChatProcessor, ScriptedChatEngine> for MixedAneAndMlxF
 
 async fn drain_until_model_swapped<R: tokio::io::AsyncRead + Unpin>(
     reader: &mut ipc_protocol::ProtocolReader<R>,
-) {
+) -> bool {
+    let mut saw_load_in_flight = false;
     loop {
-        if matches!(next_event(reader).await, WorkerEvent::ModelSwapped { .. }) {
-            break;
+        match next_event(reader).await {
+            WorkerEvent::ModelLoadInFlight { .. } => saw_load_in_flight = true,
+            WorkerEvent::ModelSwapped { .. } => return saw_load_in_flight,
+            _ => {}
         }
     }
 }
@@ -73,7 +104,7 @@ async fn send_swap<W: tokio::io::AsyncWrite + Unpin>(
     reader: &mut ipc_protocol::ProtocolReader<impl tokio::io::AsyncRead + Unpin>,
     directory: &str,
     model_id: &str,
-) {
+) -> bool {
     writer
         .send_command(&WorkerCommand::SwapModel {
             model_directory: directory.to_owned(),
@@ -81,23 +112,25 @@ async fn send_swap<W: tokio::io::AsyncWrite + Unpin>(
         })
         .await
         .expect("swap command sends");
-    drain_until_model_swapped(reader).await;
+    drain_until_model_swapped(reader).await
 }
 
 #[tokio::test]
 async fn should_park_zero_gpu_runtime_across_mlx_swap_and_restore_without_recreating() {
     let factory_calls = Arc::new(AtomicUsize::new(0));
     let ane_a_drops = Arc::new(AtomicUsize::new(0));
+    let zero = Arc::new(AtomicUsize::new(0));
     let mlx_drops = Arc::new(AtomicUsize::new(0));
     let ane_a_cache_clears = Arc::new(AtomicUsize::new(0));
     let worker = ScriptedFactoryWorker::idle_with_model_factory(
-        MixedAneAndMlxFactory {
-            factory_calls: Arc::clone(&factory_calls),
-            ane_a_drops: Arc::clone(&ane_a_drops),
-            ane_b_drops: Arc::new(AtomicUsize::new(0)),
-            mlx_drops: Arc::clone(&mlx_drops),
-            ane_a_cache_clears: Arc::clone(&ane_a_cache_clears),
-        },
+        MixedAneAndMlxFactory::new(
+            &factory_calls,
+            &ane_a_drops,
+            &zero,
+            &zero,
+            &mlx_drops,
+            &ane_a_cache_clears,
+        ),
         SIXTEEN_GIB,
     );
     let (mut reader, mut writer, worker_r, worker_w) = open_ipc_worker_transport();
@@ -107,16 +140,12 @@ async fn should_park_zero_gpu_runtime_across_mlx_swap_and_restore_without_recrea
         WorkerEvent::Idle { .. }
     ));
 
-    send_swap(&mut writer, &mut reader, "/models/ane-a", "ane-a").await;
+    let _ = send_swap(&mut writer, &mut reader, "/models/ane-a", "ane-a").await;
     assert_eq!(factory_calls.load(Ordering::SeqCst), 1);
 
-    send_swap(&mut writer, &mut reader, "/models/mlx-qwen", "mlx-qwen").await;
+    let _ = send_swap(&mut writer, &mut reader, "/models/mlx-qwen", "mlx-qwen").await;
     assert_eq!(factory_calls.load(Ordering::SeqCst), 2);
-    assert_eq!(
-        ane_a_drops.load(Ordering::SeqCst),
-        0,
-        "ANE must stay parked"
-    );
+    assert_eq!(ane_a_drops.load(Ordering::SeqCst), 0);
 
     writer
         .send_command(&WorkerCommand::ClearAstroSsdPromptCache { model_id: None })
@@ -132,43 +161,124 @@ async fn should_park_zero_gpu_runtime_across_mlx_swap_and_restore_without_recrea
     }
     assert_eq!(ane_a_cache_clears.load(Ordering::SeqCst), 1);
 
-    send_swap(&mut writer, &mut reader, "/models/ane-a", "ane-a").await;
-    assert_eq!(
-        factory_calls.load(Ordering::SeqCst),
-        2,
-        "restoring parked ANE runtime must not invoke ModelFactory::create"
+    let saw_load = send_swap(&mut writer, &mut reader, "/models/ane-a", "ane-a").await;
+    assert!(
+        !saw_load,
+        "restoring parked ANE runtime must not emit ModelLoadInFlight"
     );
-    assert_eq!(mlx_drops.load(Ordering::SeqCst), 1, "outgoing MLX drops");
+    assert_eq!(factory_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(mlx_drops.load(Ordering::SeqCst), 1);
 
     close_worker_transport(writer, task).await;
 }
 
 #[tokio::test]
-async fn should_evict_parked_zero_gpu_runtime_before_loading_a_different_zero_gpu_model() {
+async fn should_keep_all_three_ane_tiers_warm_across_ane_and_mlx_swaps_and_evict_lru_under_tight_ceiling()
+ {
     let factory_calls = Arc::new(AtomicUsize::new(0));
     let ane_a_drops = Arc::new(AtomicUsize::new(0));
     let ane_b_drops = Arc::new(AtomicUsize::new(0));
+    let ane_c_drops = Arc::new(AtomicUsize::new(0));
+    let mlx_drops = Arc::new(AtomicUsize::new(0));
+    let zero = Arc::new(AtomicUsize::new(0));
     let worker = ScriptedFactoryWorker::idle_with_model_factory(
-        MixedAneAndMlxFactory {
-            factory_calls: Arc::clone(&factory_calls),
-            ane_a_drops: Arc::clone(&ane_a_drops),
-            ane_b_drops: Arc::clone(&ane_b_drops),
-            mlx_drops: Arc::new(AtomicUsize::new(0)),
-            ane_a_cache_clears: Arc::new(AtomicUsize::new(0)),
-        },
-        SIXTEEN_GIB,
+        MixedAneAndMlxFactory::new(
+            &factory_calls,
+            &ane_a_drops,
+            &ane_b_drops,
+            &ane_c_drops,
+            &mlx_drops,
+            &zero,
+        ),
+        TWENTY_SIX_GIB,
     );
     let (mut reader, mut writer, worker_r, worker_w) = open_ipc_worker_transport();
     let task = tokio::spawn(worker.run(worker_r, worker_w));
     let _ = next_event(&mut reader).await;
 
-    send_swap(&mut writer, &mut reader, "/models/ane-a", "ane-a").await;
-    send_swap(&mut writer, &mut reader, "/models/mlx-qwen", "mlx-qwen").await;
+    // Load 2B (ane-a), 4B (ane-b), 9B (ane-c), and an MLX model: all 3 ANE models stay parked!
+    let _ = send_swap(&mut writer, &mut reader, "/models/ane-a", "ane-a").await;
+    let _ = send_swap(&mut writer, &mut reader, "/models/ane-b", "ane-b").await;
+    let _ = send_swap(&mut writer, &mut reader, "/models/ane-c", "ane-c").await;
+    let _ = send_swap(&mut writer, &mut reader, "/models/mlx-qwen", "mlx-qwen").await;
+    assert_eq!(factory_calls.load(Ordering::SeqCst), 4);
     assert_eq!(ane_a_drops.load(Ordering::SeqCst), 0);
+    assert_eq!(ane_b_drops.load(Ordering::SeqCst), 0);
+    assert_eq!(ane_c_drops.load(Ordering::SeqCst), 0);
 
-    send_swap(&mut writer, &mut reader, "/models/ane-b", "ane-b").await;
+    // Switching back across ane-a -> ane-b -> ane-c hits parked pool with zero factory calls!
+    assert!(!send_swap(&mut writer, &mut reader, "/models/ane-a", "ane-a").await);
+    assert!(!send_swap(&mut writer, &mut reader, "/models/ane-b", "ane-b").await);
+    assert!(!send_swap(&mut writer, &mut reader, "/models/ane-c", "ane-c").await);
+    assert_eq!(factory_calls.load(Ordering::SeqCst), 4);
+
+    // Lowering ceiling to 12 GiB reduces parked capacity to 1 slot, evicting LRU parked ane-a.
+    writer
+        .send_command(&WorkerCommand::UpdateMlxMemoryLimit {
+            effective_mlx_memory_ceiling_bytes: TWELVE_GIB,
+            configuration_generation: "gen-12g".to_owned(),
+        })
+        .await
+        .expect("limit update");
+    loop {
+        if matches!(
+            next_event(&mut reader).await,
+            WorkerEvent::MlxMemoryLimitChanged { .. }
+        ) {
+            break;
+        }
+    }
     assert_eq!(ane_a_drops.load(Ordering::SeqCst), 1);
     assert_eq!(ane_b_drops.load(Ordering::SeqCst), 0);
+
+    close_worker_transport(writer, task).await;
+}
+
+#[tokio::test]
+async fn should_silently_preload_zero_gpu_models_while_idle_without_model_load_in_flight_events() {
+    let factory_calls = Arc::new(AtomicUsize::new(0));
+    let zero = Arc::new(AtomicUsize::new(0));
+    let worker = ScriptedFactoryWorker::idle_with_model_factory(
+        MixedAneAndMlxFactory::new(&factory_calls, &zero, &zero, &zero, &zero, &zero),
+        TWENTY_SIX_GIB,
+    );
+    let (mut reader, mut writer, worker_r, worker_w) = open_ipc_worker_transport();
+    let task = tokio::spawn(worker.run(worker_r, worker_w));
+    let _ = next_event(&mut reader).await;
+
+    writer
+        .send_command(&WorkerCommand::WarmZeroGpuModels {
+            targets: vec![
+                ZeroGpuWarmTarget {
+                    model_directory: "/models/ane-a".to_owned(),
+                    model_configuration: worker_model_configuration("ane-a"),
+                },
+                ZeroGpuWarmTarget {
+                    model_directory: "/models/ane-b".to_owned(),
+                    model_configuration: worker_model_configuration("ane-b"),
+                },
+                ZeroGpuWarmTarget {
+                    model_directory: "/models/ane-c".to_owned(),
+                    model_configuration: worker_model_configuration("ane-c"),
+                },
+            ],
+        })
+        .await
+        .expect("warm command sends");
+
+    for _ in 0..50 {
+        if factory_calls.load(Ordering::SeqCst) == 3 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert_eq!(factory_calls.load(Ordering::SeqCst), 3);
+
+    // First foreground swap to ane-b and ane-c hits parked preloads with ZERO ModelLoadInFlight!
+    assert!(!send_swap(&mut writer, &mut reader, "/models/ane-b", "ane-b").await);
+    assert!(!send_swap(&mut writer, &mut reader, "/models/ane-c", "ane-c").await);
+    assert!(!send_swap(&mut writer, &mut reader, "/models/ane-a", "ane-a").await);
     assert_eq!(factory_calls.load(Ordering::SeqCst), 3);
 
     close_worker_transport(writer, task).await;
@@ -178,22 +288,17 @@ async fn should_evict_parked_zero_gpu_runtime_before_loading_a_different_zero_gp
 async fn should_evict_parked_zero_gpu_runtime_when_memory_ceiling_drops_below_threshold() {
     let factory_calls = Arc::new(AtomicUsize::new(0));
     let ane_a_drops = Arc::new(AtomicUsize::new(0));
+    let zero = Arc::new(AtomicUsize::new(0));
     let worker = ScriptedFactoryWorker::idle_with_model_factory(
-        MixedAneAndMlxFactory {
-            factory_calls: Arc::clone(&factory_calls),
-            ane_a_drops: Arc::clone(&ane_a_drops),
-            ane_b_drops: Arc::new(AtomicUsize::new(0)),
-            mlx_drops: Arc::new(AtomicUsize::new(0)),
-            ane_a_cache_clears: Arc::new(AtomicUsize::new(0)),
-        },
+        MixedAneAndMlxFactory::new(&factory_calls, &ane_a_drops, &zero, &zero, &zero, &zero),
         SIXTEEN_GIB,
     );
     let (mut reader, mut writer, worker_r, worker_w) = open_ipc_worker_transport();
     let task = tokio::spawn(worker.run(worker_r, worker_w));
     let _ = next_event(&mut reader).await;
 
-    send_swap(&mut writer, &mut reader, "/models/ane-a", "ane-a").await;
-    send_swap(&mut writer, &mut reader, "/models/mlx-qwen", "mlx-qwen").await;
+    let _ = send_swap(&mut writer, &mut reader, "/models/ane-a", "ane-a").await;
+    let _ = send_swap(&mut writer, &mut reader, "/models/mlx-qwen", "mlx-qwen").await;
     assert_eq!(ane_a_drops.load(Ordering::SeqCst), 0);
 
     writer
@@ -213,7 +318,7 @@ async fn should_evict_parked_zero_gpu_runtime_when_memory_ceiling_drops_below_th
     }
     assert_eq!(ane_a_drops.load(Ordering::SeqCst), 1);
 
-    send_swap(&mut writer, &mut reader, "/models/ane-a", "ane-a").await;
+    let _ = send_swap(&mut writer, &mut reader, "/models/ane-a", "ane-a").await;
     assert_eq!(factory_calls.load(Ordering::SeqCst), 3);
 
     close_worker_transport(writer, task).await;

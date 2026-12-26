@@ -13,15 +13,11 @@ use crate::{
     ImageGenerationPhase, ImageGenerationResultMetadata, SpeechCommand, SpeechResultMetadata,
     SpokenAudioSegment, TranscriptionCommand, WorkerAstroSsdPromptCacheRequestDiagnostics,
     WorkerModelCapabilities, WorkerModelConfiguration, WorkerRuntimeFeatureConfiguration,
-    WorkerStartupConfiguration,
+    WorkerStartupConfiguration, ZeroGpuWarmTarget,
 };
 
-/// Maximum serialized payload accepted inside one length-delimited worker frame.
-///
-/// Aligned with the portable HTTP request body budget in
-/// `rest-contract` so one validated local request always stays one
-/// IPC message: the budget module in `rest-contract` is the single source of
-/// every ceiling value, its sources, and its retrieval date.
+/// Maximum serialized payload accepted inside one length-delimited worker frame,
+/// aligned with `rest-contract` so one validated HTTP request fits one IPC frame.
 pub const MAX_IPC_FRAME_BYTES: usize = rest_contract::MAX_REQUEST_BODY_BYTES;
 
 /// Daemon-local correlation identifier for one generation request.
@@ -305,16 +301,14 @@ pub enum WorkerCommand {
         /// Configuration generation that owns the accepted memory policy.
         configuration_generation: String,
     },
-    /// Requests the worker delete the persistent astro SSD prompt cache footprint on SSD.
-    ///
-    /// When `model_id` is `None`, the entire global astro SSD prompt cache root is wiped. When
-    /// `model_id` is `Some`, only the `<global_root>/<model_id>/` tree is
-    /// removed. The daemon sends this from `DELETE /v1/ssd-prompt-cache` and waits
-    /// for `AstroSsdPromptCacheCleared` before responding to the HTTP caller.
+    /// Requests the worker delete the persistent astro SSD prompt cache on SSD.
     ClearAstroSsdPromptCache {
         /// Optional scoped model identity. `None` clears everything.
         model_id: Option<String>,
     },
+    /// Enqueues zero-GPU Neural Engine models for silent background warming and
+    /// parking while the worker is idle (issue #3547).
+    WarmZeroGpuModels { targets: Vec<ZeroGpuWarmTarget> },
 }
 
 /// An event emitted by the inference worker.

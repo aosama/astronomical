@@ -34,6 +34,7 @@ pub use worker::worker_chunking_test_support;
 use worker::{
     model_load_failure_identity, model_load_in_flight, worker_chunking_configuration,
     worker_model_capabilities, worker_model_configuration, worker_startup_configuration,
+    zero_gpu_warm_target,
 };
 
 pub use astro_ssd_prompt_cache_diagnostics::{
@@ -133,3 +134,4 @@ pub use worker_startup_configuration::{
     WorkerDecodeAstroExpertCachePolicy, WorkerLogLevel, WorkerRuntimeFeatureConfiguration,
     WorkerStartupConfiguration,
 };
+pub use zero_gpu_warm_target::ZeroGpuWarmTarget;

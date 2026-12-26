@@ -69,11 +69,33 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
                     .await?;
                 Ok(None)
             }
-            WorkerCommand::ClearAstroSsdPromptCache { model_id } => {
-                self.clear_astro_ssd_prompt_cache(model_id, event_writer)
+            maintenance_command @ (WorkerCommand::ClearAstroSsdPromptCache { .. }
+            | WorkerCommand::WarmZeroGpuModels { .. }) => {
+                self.serve_idle_maintenance_command(maintenance_command, event_writer)
                     .await?;
                 Ok(None)
             }
+        }
+    }
+
+    async fn serve_idle_maintenance_command<WriteTransport>(
+        &mut self,
+        maintenance_command: WorkerCommand,
+        event_writer: &mut ProtocolWriter<WriteTransport>,
+    ) -> Result<(), WorkerRuntimeError>
+    where
+        WriteTransport: AsyncWrite + Unpin,
+    {
+        match maintenance_command {
+            WorkerCommand::ClearAstroSsdPromptCache { model_id } => {
+                self.clear_astro_ssd_prompt_cache(model_id, event_writer)
+                    .await
+            }
+            WorkerCommand::WarmZeroGpuModels { targets } => {
+                self.enqueue_zero_gpu_warm_targets(targets);
+                Ok(())
+            }
+            _ => Ok(()),
         }
     }
 
@@ -120,17 +142,21 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
         &mut self,
         model_id: Option<String>,
     ) -> Result<Option<WorkerEvent>, WorkerRuntimeError> {
-        let Some(parked_engine) = self.parked_zero_gpu_runtime.parked_engine_mut() else {
-            return Ok(None);
-        };
-        parked_engine
-            .clear_astro_ssd_prompt_cache(model_id)
-            .await
-            .map_err(
-                |engine_error| WorkerRuntimeError::AstroSsdPromptCacheClearFailed {
-                    reason: engine_error.to_string(),
-                },
-            )
+        let mut latest_event = None;
+        for parked_engine in self.parked_zero_gpu_runtime.parked_engines_mut() {
+            let cleared = parked_engine
+                .clear_astro_ssd_prompt_cache(model_id.clone())
+                .await
+                .map_err(
+                    |engine_error| WorkerRuntimeError::AstroSsdPromptCacheClearFailed {
+                        reason: engine_error.to_string(),
+                    },
+                )?;
+            if cleared.is_some() {
+                latest_event = cleared;
+            }
+        }
+        Ok(latest_event)
     }
 
     async fn clear_loaded_engine_astro_ssd_prompt_cache(

@@ -1,0 +1,298 @@
+//! Silent non-blocking idle preloader that warms installed zero-GPU Apple
+//! Neural Engine models directly into [`ParkedZeroGpuRuntime`] without emitting
+//! foreground `ModelLoadInFlight` / `"Compiling"` banners or delaying incoming
+//! commands (issue #3547).
+
+use std::collections::VecDeque;
+
+use ipc_protocol::{WorkerLoadedModelRuntimeConfiguration, ZeroGpuWarmTarget};
+use tokio::sync::oneshot;
+
+use crate::engine_backed_worker::model_swap::{
+    LoadStatusEvents, LoadedReplacement, model_swapped_from_ready_event,
+};
+use crate::engine_backed_worker::support::{ModelFactory, ModelFactoryRuntime};
+use crate::engine_backed_worker::worker_engines::{LoadedReplacementOf, WorkerEngines};
+use crate::engine_backed_worker::{EngineBackedWorker, LoadedModel, LoadedRuntime};
+use crate::model_generation_processor::ModelGenerationProcessor;
+use crate::{EnginePlacement, InferenceEngine};
+
+struct CompletedAutoregressivePreload<Processor, Engine> {
+    loaded_model: LoadedModel<Processor, Engine>,
+    model_swapped_event: ipc_protocol::WorkerEvent,
+    minimum_mlx_memory_ceiling_bytes: u64,
+    runtime_configuration: WorkerLoadedModelRuntimeConfiguration,
+    engine_placement: EnginePlacement,
+    engine_status_events: Vec<ipc_protocol::WorkerEvent>,
+}
+
+struct InFlightZeroGpuPreload<Processor, Engine> {
+    model_directory: String,
+    runtime_configuration: WorkerLoadedModelRuntimeConfiguration,
+    receiver: oneshot::Receiver<Result<CompletedAutoregressivePreload<Processor, Engine>, String>>,
+}
+
+pub(crate) struct ZeroGpuBackgroundPreloader<Processor, Engine> {
+    pending_targets: VecDeque<ZeroGpuWarmTarget>,
+    in_flight: Option<InFlightZeroGpuPreload<Processor, Engine>>,
+}
+
+impl<Processor, Engine> ZeroGpuBackgroundPreloader<Processor, Engine> {
+    pub(crate) const fn empty() -> Self {
+        Self {
+            pending_targets: VecDeque::new(),
+            in_flight: None,
+        }
+    }
+
+    #[must_use]
+    pub(crate) const fn has_in_flight(&self) -> bool {
+        self.in_flight.is_some()
+    }
+
+    fn matches_queued_or_in_flight(
+        &self,
+        model_directory: &str,
+        runtime_configuration: &WorkerLoadedModelRuntimeConfiguration,
+    ) -> bool {
+        let in_flight_matches = self.in_flight.as_ref().is_some_and(|flight| {
+            flight.model_directory == model_directory
+                && &flight.runtime_configuration == runtime_configuration
+        });
+        in_flight_matches
+            || self.pending_targets.iter().any(|target| {
+                target.model_directory == model_directory
+                    && &target.model_configuration.runtime_configuration() == runtime_configuration
+            })
+    }
+
+    async fn wait_raw_in_flight(
+        &mut self,
+    ) -> Option<(
+        String,
+        Result<CompletedAutoregressivePreload<Processor, Engine>, String>,
+    )> {
+        let flight = self.in_flight.as_mut()?;
+        let outcome = match (&mut flight.receiver).await {
+            Ok(load_outcome) => load_outcome,
+            Err(_) => Err("background zero-GPU preload task cancelled".to_owned()),
+        };
+        let finished = self.in_flight.take()?;
+        Some((finished.model_directory, outcome))
+    }
+}
+
+fn wrap_completed_preload<Engines: WorkerEngines>(
+    completed: CompletedAutoregressivePreload<Engines::Processor, Engines::Engine>,
+) -> LoadedReplacementOf<Engines> {
+    LoadedReplacement {
+        replacement_runtime: LoadedRuntime::Autoregressive(completed.loaded_model),
+        model_swapped_event: completed.model_swapped_event,
+        minimum_mlx_memory_ceiling_bytes: completed.minimum_mlx_memory_ceiling_bytes,
+        runtime_configuration: completed.runtime_configuration,
+        engine_placement: Some(completed.engine_placement),
+        load_status_events: LoadStatusEvents {
+            engine_status_events: completed.engine_status_events,
+        },
+    }
+}
+
+impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
+    /// Queues eligible zero-GPU warm targets up to the worker's parked-pool
+    /// capacity, skipping models already active, parked, or queued.
+    pub(in crate::engine_backed_worker) fn enqueue_zero_gpu_warm_targets(
+        &mut self,
+        targets: Vec<ZeroGpuWarmTarget>,
+    ) {
+        let max_slots = self.max_parked_zero_gpu_slots();
+        if max_slots == 0 || self.model_factory.is_none() {
+            return;
+        }
+        for target in targets {
+            let runtime_config = target.model_configuration.runtime_configuration();
+            if self
+                .parked_zero_gpu_runtime
+                .matches_active(&target.model_directory, &runtime_config)
+                || self
+                    .parked_zero_gpu_runtime
+                    .matches_parked(&target.model_directory, &runtime_config)
+                || self
+                    .zero_gpu_preloader
+                    .matches_queued_or_in_flight(&target.model_directory, &runtime_config)
+            {
+                continue;
+            }
+            self.zero_gpu_preloader.pending_targets.push_back(target);
+        }
+    }
+
+    pub(in crate::engine_backed_worker) async fn wait_in_flight_zero_gpu_preload_outcome(
+        &mut self,
+    ) -> Option<(String, Result<LoadedReplacementOf<Engines>, String>)> {
+        let (dir, outcome) = self.zero_gpu_preloader.wait_raw_in_flight().await?;
+        Some((dir, outcome.map(wrap_completed_preload::<Engines>)))
+    }
+
+    /// Installs any already-finished background preload into `ParkedZeroGpuRuntime`.
+    pub(in crate::engine_backed_worker) fn poll_completed_zero_gpu_preload(&mut self) {
+        let ready = self
+            .zero_gpu_preloader
+            .in_flight
+            .as_mut()
+            .and_then(|flight| flight.receiver.try_recv().ok());
+        if let Some(outcome) = ready
+            && let Some(finished) = self.zero_gpu_preloader.in_flight.take()
+        {
+            self.install_completed_zero_gpu_preload(
+                finished.model_directory,
+                outcome.map(wrap_completed_preload::<Engines>),
+            );
+        }
+    }
+
+    /// If a foreground `SwapModel` requests the exact zero-GPU model currently
+    /// warming in the background, awaits that in-flight preload rather than
+    /// launching a second duplicate Core ML load.
+    pub(in crate::engine_backed_worker) async fn take_matching_in_flight_zero_gpu_preload(
+        &mut self,
+        model_directory: &str,
+        runtime_configuration: &WorkerLoadedModelRuntimeConfiguration,
+    ) -> Option<LoadedReplacementOf<Engines>> {
+        self.poll_completed_zero_gpu_preload();
+        let matches = self
+            .zero_gpu_preloader
+            .in_flight
+            .as_ref()
+            .is_some_and(|flight| {
+                flight.model_directory == model_directory
+                    && &flight.runtime_configuration == runtime_configuration
+            });
+        if !matches {
+            return None;
+        }
+        let (_, outcome) = self.wait_in_flight_zero_gpu_preload_outcome().await?;
+        outcome.ok()
+    }
+
+    pub(in crate::engine_backed_worker) fn install_completed_zero_gpu_preload(
+        &mut self,
+        model_directory: String,
+        outcome: Result<LoadedReplacementOf<Engines>, String>,
+    ) {
+        match outcome {
+            Ok(replacement) => {
+                self.park_preloaded_zero_gpu_replacement(model_directory, replacement);
+            }
+            Err(reason) => {
+                tracing::warn!(
+                    model_directory,
+                    reason,
+                    "silent background zero-GPU Neural Engine preload skipped"
+                );
+            }
+        }
+    }
+
+    /// Starts at most one background zero-GPU preload task while the worker is
+    /// idle and parked pool slots remain available.
+    pub(in crate::engine_backed_worker) async fn maybe_start_next_zero_gpu_preload(&mut self) {
+        self.poll_completed_zero_gpu_preload();
+        if self.zero_gpu_preloader.has_in_flight() {
+            return;
+        }
+        let max_slots = self.max_parked_zero_gpu_slots();
+        while self.parked_zero_gpu_runtime.parked_count() < max_slots {
+            let Some(target) = self.zero_gpu_preloader.pending_targets.pop_front() else {
+                return;
+            };
+            let runtime_config = target.model_configuration.runtime_configuration();
+            if self
+                .parked_zero_gpu_runtime
+                .matches_active(&target.model_directory, &runtime_config)
+                || self
+                    .parked_zero_gpu_runtime
+                    .matches_parked(&target.model_directory, &runtime_config)
+            {
+                continue;
+            }
+            if let Some(flight) = self.spawn_silent_zero_gpu_preload(target).await {
+                self.zero_gpu_preloader.in_flight = Some(flight);
+                return;
+            }
+        }
+        self.zero_gpu_preloader.pending_targets.clear();
+    }
+
+    async fn spawn_silent_zero_gpu_preload(
+        &self,
+        target: ZeroGpuWarmTarget,
+    ) -> Option<InFlightZeroGpuPreload<Engines::Processor, Engines::Engine>> {
+        let model_factory = self.model_factory.as_ref()?;
+        let runtime_configuration = target.model_configuration.runtime_configuration();
+        let created = model_factory
+            .create(&target.model_directory, target.model_configuration)
+            .await
+            .ok()?;
+        let ModelFactoryRuntime::Autoregressive {
+            processor,
+            engine,
+            engine_placement,
+        } = created
+        else {
+            return None;
+        };
+        if !engine.uses_zero_mlx_gpu_memory() {
+            return None;
+        }
+        let model_directory = target.model_directory;
+        let preload_config = runtime_configuration.clone();
+        let (sender, receiver) = oneshot::channel();
+        tokio::spawn(async move {
+            let outcome =
+                load_zero_gpu_replacement_silently::<Engines::Processor, Engines::Engine>(
+                    processor,
+                    engine,
+                    engine_placement,
+                    preload_config,
+                )
+                .await;
+            let _ = sender.send(outcome);
+        });
+        Some(InFlightZeroGpuPreload {
+            model_directory,
+            runtime_configuration,
+            receiver,
+        })
+    }
+}
+
+async fn load_zero_gpu_replacement_silently<Processor, Engine>(
+    processor: Processor,
+    mut engine: Engine,
+    engine_placement: EnginePlacement,
+    runtime_configuration: WorkerLoadedModelRuntimeConfiguration,
+) -> Result<CompletedAutoregressivePreload<Processor, Engine>, String>
+where
+    Processor: ModelGenerationProcessor + Send + 'static,
+    Engine: InferenceEngine<Request = Processor::InferenceRequest> + Send + 'static,
+{
+    let load_result = engine
+        .load_with_progress(None)
+        .await
+        .map_err(|err| err.to_string())?;
+    let minimum = load_result.minimum_mlx_memory_ceiling_bytes();
+    let swapped_event = model_swapped_from_ready_event(
+        processor.ready_event(),
+        load_result.expert_memory_mode(),
+        minimum,
+    )
+    .map_err(|err| err.to_string())?;
+    Ok(CompletedAutoregressivePreload {
+        loaded_model: LoadedModel { processor, engine },
+        model_swapped_event: swapped_event,
+        minimum_mlx_memory_ceiling_bytes: minimum,
+        runtime_configuration,
+        engine_placement,
+        engine_status_events: load_result.engine_status_events(),
+    })
+}

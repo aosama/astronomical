@@ -204,6 +204,7 @@ async fn try_answer_control_command(
         WorkerCommand::ClearAstroSsdPromptCache { model_id } => {
             answer_astro_ssd_prompt_cache_clear(event_writer, model_id).await?;
         }
+        WorkerCommand::WarmZeroGpuModels { .. } => {}
         inference_command => return Ok(Some(inference_command)),
     }
     Ok(None)

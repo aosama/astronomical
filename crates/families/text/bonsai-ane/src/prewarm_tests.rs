@@ -3,9 +3,10 @@ use std::path::Path;
 use model_discovery::families::bonsai_ane::BonsaiAneManifest;
 
 use super::{
-    ANED_PER_APP_CACHE_BUDGET_BYTES, PrewarmProgramTask, collect_budgeted_prewarm_plan,
-    collect_startup_prewarm_tasks, estimate_startup_aned_footprint_bytes,
-    prewarm_bonsai_ane_bundle,
+    ANED_PER_APP_CACHE_BUDGET_BYTES, ANED_SAFE_WIDER_PREFILL_BUDGET_BYTES, PrewarmProgramTask,
+    collect_budgeted_prewarm_plan, collect_startup_prewarm_tasks,
+    estimate_startup_aned_footprint_bytes, estimate_wider_prefill_aned_footprint_bytes,
+    prewarm_bonsai_ane_bundle, should_warm_wider_prefill_buckets,
 };
 
 const SAMPLE_TEXT_MANIFEST_JSON: &str = r#"{
@@ -169,4 +170,51 @@ fn should_greedily_include_dflash2_in_prewarm_plan_only_when_combined_bytes_fit_
 fn should_fail_cleanly_when_prewarm_bundle_directory_is_missing() {
     let outcome = prewarm_bonsai_ane_bundle(Path::new("/nonexistent/bonsai-ane-bundle"));
     assert!(outcome.is_err());
+}
+
+#[test]
+fn should_gate_wider_prefill_warmup_on_combined_startup_dflash2_and_wider_footprint() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut manifest = sample_manifest(false);
+    let mut drafter = crate::dflash_speculation::tests::sample_drafter_manifest();
+    drafter.hidden_channels = manifest.hidden_channels;
+    drafter.target_layer_ids = vec![1, 3];
+    manifest.drafter = Some(drafter);
+
+    // 2B uint4-like sizes: 245 MB head, 2 × 339 MB chunks, 217 MB drafter.
+    // Startup (1.601 GB) + DFlash2 (1.385 GB) + prompt_128 (0.678 GB) = 3.664 GB > 3.25 GiB:
+    // wider prefill MUST stay disabled so prompt_128 does not evict reply_1 from aned!
+    for (name, bytes) in [
+        ("output_head.mlmodelc", 245_000_000_u64),
+        ("chunk_00.mlmodelc", 339_000_000),
+        ("chunk_01.mlmodelc", 339_000_000),
+        ("drafter.mlmodelc", 217_000_000),
+    ] {
+        let weights_dir = dir.path().join(name).join("weights");
+        std::fs::create_dir_all(&weights_dir).expect("mkdir");
+        std::fs::File::create(weights_dir.join("weight.bin"))
+            .expect("create")
+            .set_len(bytes)
+            .expect("sparse");
+    }
+    assert_eq!(
+        estimate_wider_prefill_aned_footprint_bytes(dir.path(), &manifest),
+        678_000_000
+    );
+    assert!(!should_warm_wider_prefill_buckets(dir.path(), &manifest));
+
+    // Tiny compact bundle well below 3.25 GiB enables wider prefill warmup.
+    for (name, bytes) in [
+        ("output_head.mlmodelc", 80_000_000_u64),
+        ("chunk_00.mlmodelc", 120_000_000),
+        ("chunk_01.mlmodelc", 120_000_000),
+        ("drafter.mlmodelc", 80_000_000),
+    ] {
+        std::fs::File::create(dir.path().join(name).join("weights").join("weight.bin"))
+            .expect("truncate")
+            .set_len(bytes)
+            .expect("sparse");
+    }
+    const { assert!(ANED_SAFE_WIDER_PREFILL_BUDGET_BYTES < ANED_PER_APP_CACHE_BUDGET_BYTES) };
+    assert!(should_warm_wider_prefill_buckets(dir.path(), &manifest));
 }
