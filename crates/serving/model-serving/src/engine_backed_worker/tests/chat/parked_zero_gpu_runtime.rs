@@ -162,7 +162,10 @@ async fn should_park_zero_gpu_runtime_across_mlx_swap_and_restore_without_recrea
     assert_eq!(ane_a_cache_clears.load(Ordering::SeqCst), 1);
 
     let saw_load = send_swap(&mut writer, &mut reader, "/models/ane-a", "ane-a").await;
-    assert!(!saw_load, "restoring parked ANE runtime must not emit ModelLoadInFlight");
+    assert!(
+        !saw_load,
+        "restoring parked ANE runtime must not emit ModelLoadInFlight"
+    );
     assert_eq!(factory_calls.load(Ordering::SeqCst), 2);
     assert_eq!(mlx_drops.load(Ordering::SeqCst), 1);
 
@@ -170,7 +173,8 @@ async fn should_park_zero_gpu_runtime_across_mlx_swap_and_restore_without_recrea
 }
 
 #[tokio::test]
-async fn should_keep_all_three_ane_tiers_warm_across_ane_and_mlx_swaps_and_evict_lru_under_tight_ceiling() {
+async fn should_keep_all_three_ane_tiers_warm_across_ane_and_mlx_swaps_and_evict_lru_under_tight_ceiling()
+ {
     let factory_calls = Arc::new(AtomicUsize::new(0));
     let ane_a_drops = Arc::new(AtomicUsize::new(0));
     let ane_b_drops = Arc::new(AtomicUsize::new(0));

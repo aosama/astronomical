@@ -201,7 +201,8 @@ pub(crate) fn should_warm_wider_prefill_buckets(
         return false;
     }
     let startup_bytes = estimate_startup_aned_footprint_bytes(bundle_directory, manifest);
-    let dflash_bytes = estimate_dflash_aned_footprint_bytes(bundle_directory, manifest).unwrap_or(0);
+    let dflash_bytes =
+        estimate_dflash_aned_footprint_bytes(bundle_directory, manifest).unwrap_or(0);
     startup_bytes
         .saturating_add(dflash_bytes)
         .saturating_add(wider_bytes)

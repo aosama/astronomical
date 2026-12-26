@@ -223,7 +223,8 @@ pub fn load_bonsai_ane_bundle_with_options(
     let drafter = manifest.drafter.as_ref().map(|drafter_manifest| {
         BonsaiAneDrafterState::open(bundle_directory, drafter_manifest.clone())
     });
-    let allow_wider_prefill_buckets = should_warm_wider_prefill_buckets(bundle_directory, &manifest);
+    let allow_wider_prefill_buckets =
+        should_warm_wider_prefill_buckets(bundle_directory, &manifest);
     let mut loaded = LoadedBonsaiAneModel {
         manifest,
         stack,

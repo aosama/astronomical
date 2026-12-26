@@ -78,7 +78,8 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
         if self.zero_gpu_preloader.has_in_flight() {
             return self.wait_command_or_zero_gpu_preload(command_reader).await;
         }
-        let has_autoregressive = matches!(self.loaded_runtime, Some(LoadedRuntime::Autoregressive(_)));
+        let has_autoregressive =
+            matches!(self.loaded_runtime, Some(LoadedRuntime::Autoregressive(_)));
         match self
             .agx_residency_keep_alive
             .plan_next_wait(tokio::time::Instant::now(), has_autoregressive)

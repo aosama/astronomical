@@ -248,13 +248,14 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
         let preload_config = runtime_configuration.clone();
         let (sender, receiver) = oneshot::channel();
         tokio::spawn(async move {
-            let outcome = load_zero_gpu_replacement_silently::<Engines::Processor, Engines::Engine>(
-                processor,
-                engine,
-                engine_placement,
-                preload_config,
-            )
-            .await;
+            let outcome =
+                load_zero_gpu_replacement_silently::<Engines::Processor, Engines::Engine>(
+                    processor,
+                    engine,
+                    engine_placement,
+                    preload_config,
+                )
+                .await;
             let _ = sender.send(outcome);
         });
         Some(InFlightZeroGpuPreload {

@@ -116,8 +116,7 @@ impl<Processor, Engine> ParkedZeroGpuRuntime<Processor, Engine> {
         }
         self.parked.retain(|existing| {
             !(existing.metadata.model_directory == entry.metadata.model_directory
-                && existing.metadata.runtime_configuration
-                    == entry.metadata.runtime_configuration)
+                && existing.metadata.runtime_configuration == entry.metadata.runtime_configuration)
         });
         while self.parked.len() >= max_slots {
             self.parked.pop_front();
@@ -162,8 +161,13 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
             max_slots,
             "parking co-resident zero-GPU Neural Engine runtime across model swap"
         );
-        self.parked_zero_gpu_runtime
-            .insert_entry(ParkedZeroGpuEntry { metadata, loaded_model }, max_slots);
+        self.parked_zero_gpu_runtime.insert_entry(
+            ParkedZeroGpuEntry {
+                metadata,
+                loaded_model,
+            },
+            max_slots,
+        );
     }
 
     /// Parks a background-preloaded zero-GPU replacement directly into the LRU
@@ -196,8 +200,13 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
             engine_placement: replacement.engine_placement,
             load_status_events: replacement.load_status_events.engine_status_events,
         };
-        self.parked_zero_gpu_runtime
-            .insert_entry(ParkedZeroGpuEntry { metadata, loaded_model }, max_slots);
+        self.parked_zero_gpu_runtime.insert_entry(
+            ParkedZeroGpuEntry {
+                metadata,
+                loaded_model,
+            },
+            max_slots,
+        );
         tracing::info!(
             model_id,
             parked_count = self.parked_zero_gpu_runtime.parked_count(),
@@ -213,10 +222,14 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
         model_directory: &str,
         runtime_configuration: &WorkerLoadedModelRuntimeConfiguration,
     ) -> Option<LoadedReplacementOf<Engines>> {
-        let position = self.parked_zero_gpu_runtime.parked.iter().position(|entry| {
-            entry.metadata.model_directory == model_directory
-                && &entry.metadata.runtime_configuration == runtime_configuration
-        })?;
+        let position = self
+            .parked_zero_gpu_runtime
+            .parked
+            .iter()
+            .position(|entry| {
+                entry.metadata.model_directory == model_directory
+                    && &entry.metadata.runtime_configuration == runtime_configuration
+            })?;
         let entry = self.parked_zero_gpu_runtime.parked.remove(position)?;
         tracing::info!(
             model_id = entry.metadata.runtime_configuration.model_id(),
