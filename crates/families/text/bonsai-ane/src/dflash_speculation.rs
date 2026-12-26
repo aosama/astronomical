@@ -456,8 +456,8 @@ impl AneSpeculationSession {
             .as_ref()
             .expect("drafter runner loaded")
             .next_context_position();
-        let is_contiguous =
-            self.drafter_initialized && next_drafter_pos == self.tap_buffer.first_pending_position();
+        let is_contiguous = self.drafter_initialized
+            && next_drafter_pos == self.tap_buffer.first_pending_position();
         if is_contiguous && pending_count <= block_size {
             return Ok(self.tap_buffer.take_for_direct_round());
         }

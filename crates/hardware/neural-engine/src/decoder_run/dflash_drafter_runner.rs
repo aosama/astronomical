@@ -266,7 +266,9 @@ impl DFlashDrafterRunner {
             offset += chunk_len;
         }
         match tracked_token_ids {
-            Some(token_ids) => self.prefix_history.append_tokens(token_ids, position_before),
+            Some(token_ids) => self
+                .prefix_history
+                .append_tokens(token_ids, position_before),
             None => self.prefix_history.note_untracked_advance(token_count),
         }
         Ok(())
@@ -281,7 +283,14 @@ impl DFlashDrafterRunner {
     ) -> Result<(), DrafterRunnerError> {
         let ingest_width = self.shape.ingest_context_width;
         self.compact_kv_if_needed(chunk_len)?;
-        self.write_padded_tap_inputs(true, taps_by_layer, token_count, offset, chunk_len, ingest_width)?;
+        self.write_padded_tap_inputs(
+            true,
+            taps_by_layer,
+            token_count,
+            offset,
+            chunk_len,
+            ingest_width,
+        )?;
         let (cosines_fp16, sines_fp16) = self
             .rotary_cache
             .tables_fp16(self.next_context_position, ingest_width);

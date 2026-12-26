@@ -191,16 +191,20 @@ pub(crate) fn validate_tap_slice_dimensions(
     token_count: usize,
 ) -> Result<(), super::dflash_drafter_runner::DrafterRunnerError> {
     if taps_by_layer.len() != expected_tap_count {
-        return Err(super::dflash_drafter_runner::DrafterRunnerError::InvalidInput(
-            "tap slice count does not match target_tap_count",
-        ));
+        return Err(
+            super::dflash_drafter_runner::DrafterRunnerError::InvalidInput(
+                "tap slice count does not match target_tap_count",
+            ),
+        );
     }
     let expected_elements = hidden_size * token_count;
     for tap_slice in taps_by_layer {
         if tap_slice.len() != expected_elements {
-            return Err(super::dflash_drafter_runner::DrafterRunnerError::InvalidInput(
-                "tap slice length does not match hidden_size * token_count",
-            ));
+            return Err(
+                super::dflash_drafter_runner::DrafterRunnerError::InvalidInput(
+                    "tap slice length does not match hidden_size * token_count",
+                ),
+            );
         }
     }
     Ok(())

@@ -23,8 +23,12 @@ fn should_rewind_drafter_kv_to_restored_prefix_with_bit_exact_ane_outputs() {
     let all_taps_f32: Vec<Vec<f32>> = (0..shape.target_tap_count)
         .map(|tap| deterministic_vector(hidden * max_len, 1400 + tap as u64, 0.0, 0.5))
         .collect();
-    let block_embeddings_fp16 =
-        f32_slice_to_f16_bits(&deterministic_vector(hidden * shape.block_size, 1450, 0.0, 0.5));
+    let block_embeddings_fp16 = f32_slice_to_f16_bits(&deterministic_vector(
+        hidden * shape.block_size,
+        1450,
+        0.0,
+        0.5,
+    ));
     let turn1_tokens: Vec<u32> = (1000..1000 + max_len as u32).collect();
 
     // Baseline reference: fresh ingest of restored prefix (0..39) + 1 suffix token (pos 39).
