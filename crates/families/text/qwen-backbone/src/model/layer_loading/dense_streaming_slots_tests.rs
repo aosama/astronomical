@@ -148,13 +148,19 @@ fn should_stream_layers_through_reusable_slabs_with_zero_cross_stream_waits() {
         0,
         "pre-mapped slab streaming must incur zero GPU-CPU cross-stream waits"
     );
-    assert_eq!(
-        counts_after
-            .cpu_primitives
-            .saturating_sub(counts_before.cpu_primitives),
-        0,
-        "pre-mapped slab streaming must run zero MLX CPU primitives"
-    );
+    // On CPU-only MLX backends (Linux CPU nightly), regular graph ops such as
+    // `astype`, `slice`, and `view` execute on the CPU stream by definition.
+    // On GPU backends (Metal / CUDA), zero CPU primitives proves no MLX
+    // SafeTensors CPU `Load` primitive was scheduled.
+    if !runtime_integration::mlx_computes_on_cpu().expect("MLX backend query should succeed") {
+        assert_eq!(
+            counts_after
+                .cpu_primitives
+                .saturating_sub(counts_before.cpu_primitives),
+            0,
+            "pre-mapped slab streaming must run zero MLX CPU primitives"
+        );
+    }
     assert_eq!(pool.held_slot_bytes(), 64, "two 32-byte slabs held");
 
     pool.release_all_slots(&runtime);

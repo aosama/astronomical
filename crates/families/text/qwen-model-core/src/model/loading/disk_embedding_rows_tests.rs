@@ -535,13 +535,19 @@ fn should_embed_host_token_ids_without_blocking_evaluations_or_cross_stream_wait
         0,
         "direct positional disk embedding reads must incur zero cross-stream waits"
     );
-    assert_eq!(
-        counts_after_eval
-            .cpu_primitives
-            .saturating_sub(counts_before_embed.cpu_primitives),
-        0,
-        "direct positional disk embedding reads must schedule zero MLX CPU primitives"
-    );
+    // On CPU-only MLX backends (Linux CPU nightly), `dequantize_affine` and
+    // `astype` execute on the CPU stream by definition. On GPU backends
+    // (Metal / CUDA), zero CPU primitives proves no MLX SafeTensors CPU `Load`
+    // primitive was scheduled.
+    if !runtime_integration::mlx_computes_on_cpu().expect("MLX backend query should succeed") {
+        assert_eq!(
+            counts_after_eval
+                .cpu_primitives
+                .saturating_sub(counts_before_embed.cpu_primitives),
+            0,
+            "direct positional disk embedding reads must schedule zero MLX CPU primitives"
+        );
+    }
     assert_eq!(host_values, expected_values);
 }
 
