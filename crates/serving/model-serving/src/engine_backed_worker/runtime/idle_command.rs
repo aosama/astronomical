@@ -66,7 +66,8 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
                 Ok(None)
             }
             maintenance_command @ (WorkerCommand::ClearAstroSsdPromptCache { .. }
-            | WorkerCommand::WarmZeroGpuModels { .. }) => {
+            | WorkerCommand::WarmZeroGpuModels { .. }
+            | WorkerCommand::NgramDatabase { .. }) => {
                 self.serve_idle_maintenance_command(maintenance_command, event_writer)
                     .await?;
                 Ok(None)
@@ -112,6 +113,10 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
             WorkerCommand::WarmZeroGpuModels { targets } => {
                 self.enqueue_zero_gpu_warm_targets(targets);
                 Ok(())
+            }
+            WorkerCommand::NgramDatabase { request_id, job } => {
+                self.serve_ngram_database_command(request_id, job, event_writer)
+                    .await
             }
             _ => Ok(()),
         }

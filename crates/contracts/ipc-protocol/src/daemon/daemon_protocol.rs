@@ -113,6 +113,13 @@ pub enum DaemonRequest {
     /// Unloads the loaded model now, instead of waiting for the idle unload,
     /// when no request is running or waiting.
     ModelUnload,
+    /// Executes a Qwen4 Layer-1 PLE N-gram SQL database, 360-degree probe,
+    /// causal ablation, or refinement operation.
+    NgramDatabase {
+        /// Exact worker-advertised Qwen4 model ID, or auto-selected installed Qwen4 model when absent.
+        model: Option<String>,
+        action: ngram_database_contract::NgramDaemonAction,
+    },
 }
 
 /// What an unload request did, mirroring `POST /v1/control/unload-model`.
@@ -318,6 +325,16 @@ pub enum DaemonResponse {
     SpeechFailed {
         reason: audio_contract::SpeechFailure,
     },
+    /// Streaming progress line emitted during Qwen4 N-gram compilation or loading.
+    NgramDatabaseProgress { message: String },
+    /// Terminal frame for a finished Qwen4 N-gram database operation.
+    NgramDatabaseCompleted {
+        model: String,
+        output: Box<ngram_database_contract::SqlExecutionOutput>,
+        elapsed_millis: u64,
+    },
+    /// Terminal frame for a failed Qwen4 N-gram database operation.
+    NgramDatabaseFailed { reason: String },
 }
 
 /// One model discovered on this Mac, any capability class.

@@ -397,6 +397,40 @@ mod astro_ssd_prompt_cache_clear_protocol {
     }
 
     #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn should_round_trip_ngram_database_command_and_events() {
+        run_bounded_test(async {
+            let worker_command = WorkerCommand::NgramDatabase {
+                request_id: crate::RequestId::new(91),
+                job: ngram_database_contract::NgramWorkerJob {
+                    model_id: "Qwen4-35B-A3B".to_owned(),
+                    writable_checkpoint_directory: "/state/ngram/checkpoint".to_owned(),
+                    catalog_path: "/state/ngram/catalog.json".to_owned(),
+                    compiler_settings: ngram_database_contract::FactCompilerSettings::default(),
+                    operation: ngram_database_contract::NgramWorkerOperation::ContinueRefinements,
+                },
+            };
+            assert_command_round_trip(worker_command).await;
+
+            let completed_event = WorkerEvent::NgramDatabaseCompleted {
+                request_id: crate::RequestId::new(91),
+                outcome: Box::new(ngram_database_contract::NgramWorkerOutcome {
+                    output: ngram_database_contract::SqlExecutionOutput::Refined {
+                        refined_phrase_groups: 1,
+                    },
+                    mutated_disk_rows: true,
+                }),
+                elapsed_millis: 1_250,
+            };
+            crate::protocol_round_trip_test_support::assert_event_round_trips(
+                &completed_event,
+                "ngram database completed event",
+            )
+            .await;
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
     async fn should_round_trip_astro_ssd_prompt_cache_cleared_event() {
         run_bounded_test(async {
             let worker_event = WorkerEvent::AstroSsdPromptCacheCleared {

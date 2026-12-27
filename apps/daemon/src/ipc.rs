@@ -9,5 +9,6 @@ mod generation_request;
 pub(crate) mod images;
 pub(crate) mod model_unload;
 pub(crate) mod models;
+pub(crate) mod ngram;
 pub(crate) mod service;
 pub(crate) mod speech;

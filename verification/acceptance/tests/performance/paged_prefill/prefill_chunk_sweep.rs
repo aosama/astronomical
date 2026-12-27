@@ -351,6 +351,9 @@ fn observe_sweep_worker_event(
         | WorkerEvent::AstroSsdPromptCacheStats { .. }
         | WorkerEvent::ExpertStreamingStats { .. }
         | WorkerEvent::AstroSsdPromptCacheCleared { .. }
+        | WorkerEvent::NgramDatabaseProgress { .. }
+        | WorkerEvent::NgramDatabaseCompleted { .. }
+        | WorkerEvent::NgramDatabaseFailed { .. }
         | WorkerEvent::ModelSwapped { .. }
         | WorkerEvent::Idle { .. }
         | WorkerEvent::RuntimeFeatureConfigurationApplied { .. }

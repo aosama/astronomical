@@ -169,6 +169,7 @@ impl ResolvedRuntimeConfigResolver {
             user_config,
             &discovered_models,
             &artifact_context_windows,
+            Some(self.state_directory()),
         )?;
         let astro_ssd_prompt_cache_config = user_config.astro_ssd_prompt_cache()?;
         let logging_config = user_config.logging()?;
@@ -238,6 +239,39 @@ impl ResolvedRuntimeConfigResolver {
 }
 
 impl ResolvedRuntimeConfig {
+    /// Updates `model_policy_catalog` when a Qwen4 N-gram mutation switches `model_id`
+    /// between its untouched base checkpoint and its writable clone.
+    pub(crate) fn refresh_ngram_serving_directory(
+        &mut self,
+        state_directory: &std::path::Path,
+        model_id: &str,
+    ) -> Option<Arc<HashMap<String, RuntimeModelPolicy>>> {
+        let discovered = self
+            .discovered_models
+            .iter()
+            .find(|entry| entry.model_id == model_id)?;
+        let desired_dir =
+            crate::config::resolved_model_policy_catalog::resolve_chat_serving_directory(
+                Some(state_directory),
+                model_id,
+                &discovered.model_directory,
+            );
+        if self
+            .model_policy_catalog
+            .get(model_id)
+            .is_some_and(|existing| existing.model_directory == desired_dir)
+        {
+            return None;
+        }
+        let mut updated_map = (*self.model_policy_catalog).clone();
+        if let Some(policy) = updated_map.get_mut(model_id) {
+            policy.model_directory = desired_dir;
+        }
+        let updated_arc = Arc::new(updated_map);
+        self.model_policy_catalog = Arc::clone(&updated_arc);
+        Some(updated_arc)
+    }
+
     /// Converts daemon-resolved worker settings into the IPC bootstrap DTO.
     #[must_use]
     pub fn worker_startup_configuration(&self) -> WorkerStartupConfiguration {

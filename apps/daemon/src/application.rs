@@ -85,6 +85,8 @@ pub(crate) struct ApplicationState {
     pub(crate) model_update_hub: Option<crate::library::HuggingFaceHub>,
     /// Live local client attribution, metadata-only recent history, and external-API pause switch.
     pub(crate) client_activity_monitor: Arc<crate::client_activity::ClientActivityMonitor>,
+    /// Optional explicit state directory override for isolated N-gram REST tests.
+    pub(crate) ngram_state_directory_override: Option<PathBuf>,
 }
 
 impl ApplicationState {
@@ -142,6 +144,7 @@ impl ApplicationState {
             model_update_store: crate::library::model_updates::ModelUpdateStore::in_memory(),
             model_update_hub: None,
             client_activity_monitor: Arc::new(crate::client_activity::ClientActivityMonitor::new()),
+            ngram_state_directory_override: None,
         }
     }
 }
@@ -390,6 +393,7 @@ fn core_api_routes() -> Router<ApplicationState> {
         .merge(library_download_routes())
         .merge(crate::library::model_updates::library_model_update_routes())
         .merge(crate::rest::config_reveal::config_reveal_routes())
+        .merge(crate::rest::ngram::ngram_read_routes())
         .merge(system_telemetry_routes())
         .route("/health", get(health_check))
         .route("/ready", get(readiness_check))
@@ -450,6 +454,7 @@ fn tracked_inference_routes(application_state: ApplicationState) -> Router<Appli
 fn client_activity_control_routes() -> Router<ApplicationState> {
     crate::rest::loopback_browser_guard::guard_local_control_router(
         Router::new()
+            .merge(crate::rest::ngram::ngram_control_routes())
             .route(
                 "/v1/requests/active/cancel",
                 post(crate::rest::clients::cancel_active_request),

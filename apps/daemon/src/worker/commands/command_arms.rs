@@ -316,7 +316,8 @@ pub(in crate::worker) async fn handle_worker_loop_command(
         routed_command @ (WorkerLoopCommand::ClearAstroSsdPromptCache { .. }
         | WorkerLoopCommand::UnloadModel { .. }
         | WorkerLoopCommand::WarmZeroGpuModels { .. }
-        | WorkerLoopCommand::CancelActiveRequest { .. }) => {
+        | WorkerLoopCommand::CancelActiveRequest { .. }
+        | WorkerLoopCommand::NgramDatabase { .. }) => {
             handle_memory_or_warm_command(runtime, is_worker_running, routed_command).await;
             WorkerLoopFlow::Continue
         }
@@ -542,6 +543,14 @@ async fn handle_memory_or_warm_command(
                 cancel_active_request(runtime).await;
             }
             let _ = reply_sender.send(had_active);
+        }
+        routed_ngram @ WorkerLoopCommand::NgramDatabase { .. } => {
+            crate::worker::ngram_database::handle_ngram_database_command(
+                runtime,
+                is_worker_running,
+                routed_ngram,
+            )
+            .await;
         }
         other => {
             clear_astro_ssd_prompt_cache(runtime, other).await;

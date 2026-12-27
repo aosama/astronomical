@@ -202,6 +202,12 @@ pub(crate) enum WorkerLoopCommand {
     CancelActiveRequest {
         reply_sender: oneshot::Sender<bool>,
     },
+    NgramDatabase {
+        active_generation_permit: OwnedSemaphorePermit,
+        request_id: RequestId,
+        job: ngram_database_contract::NgramWorkerJob,
+        stream_sender: mpsc::Sender<crate::worker::ngram_database::NgramJobStreamItem>,
+    },
 }
 
 /// Concurrent chat generations (`1..=8` slots) active on the loaded

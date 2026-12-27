@@ -24,7 +24,7 @@ use admission::{
 use commands::request_kind_command_arms;
 pub(crate) use commands::{
     astro_ssd_prompt_cache_clear, command_arms, decisions_request, embeddings_request,
-    image_request, model_unload_request, speech_request, transcription_request,
+    image_request, model_unload_request, ngram_database, speech_request, transcription_request,
 };
 use events::{
     chat_event_handler, request_event_dispatch, single_shot_event, undelivered_training_result,

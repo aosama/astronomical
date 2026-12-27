@@ -244,6 +244,7 @@ fn ipc_generation_endpoint_and_model(
         DaemonRequest::DecideGenerate { model, .. } => Some(("ipc:decide", model.clone())),
         DaemonRequest::SpeakGenerate(request) => Some(("ipc:speak", request.model.clone())),
         DaemonRequest::TrainDecisionModel { model, .. } => Some(("ipc:train", model.clone())),
+        DaemonRequest::NgramDatabase { model, .. } => Some(("ipc:ngram", model.clone())),
         DaemonRequest::Handshake
         | DaemonRequest::Status
         | DaemonRequest::ModelsList
@@ -302,6 +303,15 @@ async fn run_helper_request(
                 generation_context,
                 model,
                 job,
+                streaming_response_writer,
+            )
+            .await
+        }
+        DaemonRequest::NgramDatabase { model, action } => {
+            crate::ipc::ngram::handle_ngram_ipc_request(
+                generation_context,
+                model,
+                action,
                 streaming_response_writer,
             )
             .await
@@ -367,7 +377,8 @@ async fn handle_streaming_daemon_request(
         }
         helper_request @ (DaemonRequest::DecideGenerate { .. }
         | DaemonRequest::TrainDecisionModel { .. }
-        | DaemonRequest::SpeakGenerate(_)) => {
+        | DaemonRequest::SpeakGenerate(_)
+        | DaemonRequest::NgramDatabase { .. }) => {
             run_helper_request(
                 &generation_context,
                 helper_request,

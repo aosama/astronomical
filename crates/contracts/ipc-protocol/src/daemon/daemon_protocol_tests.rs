@@ -66,6 +66,10 @@ fn should_round_trip_daemon_requests_through_the_wire_codec() {
         DaemonRequest::DefaultModelSet {
             model_id: "Qwen3.5-2B-4bit".to_owned(),
         },
+        DaemonRequest::NgramDatabase {
+            model: Some("Qwen4-35B-A3B".to_owned()),
+            action: ngram_database_contract::NgramDaemonAction::SelectAll,
+        },
     ];
     for daemon_request in daemon_requests {
         let encoded_request = encode_daemon_request(&daemon_request)
@@ -207,6 +211,19 @@ fn model_listing_and_download_daemon_responses() -> Vec<DaemonResponse> {
         },
         DaemonResponse::RequestRejected {
             reason: "the model is not in the catalog".to_owned(),
+        },
+        DaemonResponse::NgramDatabaseProgress {
+            message: "[compile 50% 4bit-STE] Step 17/34".to_owned(),
+        },
+        DaemonResponse::NgramDatabaseCompleted {
+            model: "Qwen4-35B-A3B".to_owned(),
+            output: Box::new(ngram_database_contract::SqlExecutionOutput::Selected {
+                facts: Vec::new(),
+            }),
+            elapsed_millis: 42,
+        },
+        DaemonResponse::NgramDatabaseFailed {
+            reason: "syntax error".to_owned(),
         },
     ]
 }

@@ -398,6 +398,16 @@ impl WorkerProcess {
             .await
     }
 
+    /// Dispatches a Qwen4 Layer-1 PLE N-gram job to the worker process.
+    pub async fn run_ngram_database(
+        &mut self,
+        request_id: ipc_protocol::RequestId,
+        job: ngram_database_contract::NgramWorkerJob,
+    ) -> Result<(), WorkerControlError> {
+        self.send_command_with_timeout(&WorkerCommand::NgramDatabase { request_id, job })
+            .await
+    }
+
     /// Sends a SwapModel command to the worker, instructing it to unload the current
     /// model and load a new one from the given directory.
     pub async fn swap_model(
