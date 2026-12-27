@@ -1,4 +1,5 @@
 {
+  "active_client": null,
   "activity": "idle",
   "application": {
     "build_number": 300,
@@ -133,6 +134,7 @@
     "stock_sentence": "All in RAM"
   },
   "expert_residency": null,
+  "external_api_paused": false,
   "last_reply_generation_tok_per_second": null,
   "last_reply_peak_mlx_memory_bytes": null,
   "machine_mlx_memory_ceiling_bytes": 0,

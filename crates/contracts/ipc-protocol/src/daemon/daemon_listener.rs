@@ -129,6 +129,17 @@ pub struct AcceptedDaemonConnection {
 }
 
 impl AcceptedDaemonConnection {
+    /// Returns the OS-verified peer process identifier (`LOCAL_PEERPID` on
+    /// macOS, `SO_PEERCRED` on Linux) when available on this platform.
+    #[must_use]
+    pub fn peer_pid(&self) -> Option<u32> {
+        self.connection_stream
+            .peer_cred()
+            .ok()
+            .and_then(|credentials| credentials.pid())
+            .and_then(|raw_pid| u32::try_from(raw_pid).ok())
+    }
+
     /// Reads the connection's one request and returns it with the open write half,
     /// which streams every response frame before the connection closes. `None`
     /// means the peer disconnected before sending a request, which is not an error,

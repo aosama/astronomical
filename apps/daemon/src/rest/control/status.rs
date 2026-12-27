@@ -63,8 +63,32 @@ pub(crate) async fn status_check(State(application_state): State<ApplicationStat
         &worker_health_snapshot,
         &application_state,
     );
+    attach_client_activity_facts(
+        &mut status_json,
+        &worker_health_snapshot,
+        &application_state,
+    );
     attach_available_model_updates(&mut status_json, &application_state).await;
     Json(status_json).into_response()
+}
+
+/// Projects the live OS-verified caller summary and the external-API pause
+/// switch onto `/v1/status` so Observatory Home and the macOS Menu Bar see
+/// active callers on the existing 1-second status poll (#3319).
+fn attach_client_activity_facts(
+    status_json: &mut serde_json::Value,
+    worker_health_snapshot: &crate::WorkerHealthSnapshot,
+    application_state: &ApplicationState,
+) {
+    let active_client = application_state
+        .client_activity_monitor
+        .active_client_summary(worker_health_snapshot);
+    status_json["active_client"] = serde_json::json!(active_client);
+    status_json["external_api_paused"] = serde_json::json!(
+        application_state
+            .client_activity_monitor
+            .is_external_api_paused()
+    );
 }
 
 /// The instance and state-directory label status reports. The label comes

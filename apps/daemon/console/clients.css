@@ -1,0 +1,257 @@
+/* Astronomical Observatory Clients & Activity view (#3319).
+   Uses the Celestial Observatory tokens from console.css so Daylight and Dark
+   modes stay consistent without hardcoding colors. */
+
+#clients-view { display: flex; flex-direction: column; gap: 16px; }
+
+.clients-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px 20px;
+    padding: 16px 22px;
+}
+
+.clients-pause-group {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.clients-pause-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    font-weight: var(--weight-strong);
+    cursor: pointer;
+}
+
+/* Native HTML `<input type="checkbox" switch>` with progressive styling and
+   accessible focus ring (Modern Web Guidance switch pattern). */
+.clients-pause-toggle input[type="checkbox"][switch] {
+    accent-color: var(--accent);
+    width: 38px;
+    height: 22px;
+    margin: 0;
+    cursor: pointer;
+}
+
+.clients-pause-toggle input[type="checkbox"][switch]:focus-visible {
+    outline: 3px solid var(--accent);
+    outline-offset: 4px;
+}
+
+.clients-pause-note,
+.clients-control-feedback,
+.clients-history-note,
+.clients-empty-state {
+    margin: 0;
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+}
+
+.clients-active-card {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding: 18px 22px;
+}
+
+.clients-card-heading {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px 14px;
+}
+
+.clients-card-heading h3 {
+    margin: 0;
+    font-size: var(--text-xl);
+}
+
+.clients-active-header-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+}
+
+.clients-active-headline {
+    margin: 0;
+    font-size: var(--text-xl);
+    font-weight: var(--weight-strong);
+    font-family: var(--font-mono);
+}
+
+.clients-verified-badge {
+    padding: 2px 9px;
+    border-radius: 6px;
+    font-size: var(--text-xs);
+    font-weight: var(--weight-strong);
+    background: var(--sunk);
+    color: var(--ink-2);
+}
+
+.clients-verified-badge[data-verified="true"] {
+    background: var(--accent-soft);
+    color: var(--accent-text);
+}
+
+.clients-active-facts {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px 24px;
+    margin: 0;
+}
+
+.clients-active-fact {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+}
+
+.clients-active-fact dt {
+    font-size: var(--text-xs);
+    color: var(--ink-3);
+    font-weight: var(--weight-label);
+}
+
+.clients-active-fact dd {
+    margin: 0;
+    font-size: var(--text-md);
+    color: var(--ink);
+    overflow-wrap: anywhere;
+    font-variant-numeric: tabular-nums;
+}
+
+.clients-active-fact dd.is-mono {
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+}
+
+.clients-history-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 18px 22px;
+}
+
+/* Semantic scrollable region with sticky column/row headers and container query
+   support (Modern Web Guidance responsive-table pattern). */
+.clients-table-wrapper {
+    overflow: auto;
+    max-inline-size: 100%;
+    max-block-size: min(520px, 65vh);
+    container-type: inline-size;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-small);
+}
+
+.clients-table-wrapper:focus-visible {
+    outline: 3px solid var(--accent);
+    outline-offset: 2px;
+}
+
+.clients-history-table {
+    width: 100%;
+    border-collapse: separate;
+    border-spacing: 0;
+    font-size: var(--text-sm);
+    font-variant-numeric: tabular-nums;
+}
+
+.clients-history-table caption {
+    text-align: left;
+    padding: 10px 14px;
+    color: var(--ink-3);
+    font-size: var(--text-xs);
+    background: var(--sunk);
+    border-bottom: 1px solid var(--line);
+}
+
+.clients-history-table thead {
+    position: sticky;
+    inset-block-start: 0;
+    z-index: 2;
+    background: var(--sunk);
+}
+
+.clients-history-table th,
+.clients-history-table td {
+    padding: 10px 14px;
+    text-align: left;
+    border-bottom: 1px solid var(--line);
+    white-space: nowrap;
+}
+
+.clients-history-table thead th {
+    color: var(--ink-2);
+    font-size: var(--text-xs);
+    font-weight: var(--weight-strong);
+}
+
+.clients-history-table tbody th {
+    position: sticky;
+    inset-inline-start: 0;
+    z-index: 1;
+    background: var(--surface);
+    font-weight: var(--weight-strong);
+    font-family: var(--font-mono);
+    color: var(--ink);
+}
+
+.clients-history-table tbody tr:last-child th,
+.clients-history-table tbody tr:last-child td {
+    border-bottom: none;
+}
+
+.clients-status-chip {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 6px;
+    font-size: var(--text-xs);
+    font-weight: var(--weight-strong);
+    background: var(--sunk);
+    color: var(--ink-2);
+}
+
+.clients-status-chip[data-status="completed"] { color: var(--ok); }
+.clients-status-chip[data-status="cancelled"] { color: var(--warn); }
+.clients-status-chip[data-status="rejected"],
+.clients-status-chip[data-status="failed"] {
+    background: var(--danger-soft);
+    color: var(--danger);
+}
+
+/* Home Overview compact caller line */
+.overview-now-client-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 14px;
+    padding-top: 8px;
+    border-top: 1px solid var(--line);
+    font-size: var(--text-sm);
+}
+
+.overview-now-client-row[hidden] { display: none; }
+
+.overview-now-client {
+    margin: 0;
+    color: var(--ink-2);
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+}
+
+.overview-now-client-row[data-paused="true"] .overview-now-client {
+    color: var(--warn);
+}
+
+.button-danger {
+    background: var(--danger-soft);
+    color: var(--danger);
+    border: 1px solid var(--danger);
+}

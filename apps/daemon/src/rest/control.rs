@@ -1,6 +1,7 @@
 //! Daemon operational control, status, diagnostics, and System One REST endpoints.
 
 pub(crate) mod astro_ssd_prompt_cache_clear;
+pub(crate) mod clients;
 pub(crate) mod expert_placement;
 pub(crate) mod experts;
 pub(crate) mod model_unload;

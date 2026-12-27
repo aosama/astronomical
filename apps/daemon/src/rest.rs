@@ -18,8 +18,8 @@ pub(crate) use configuration::{
     maximum_mlx_memory, menu_bar_setting,
 };
 pub(crate) use control::{
-    astro_ssd_prompt_cache_clear, experts, model_unload, problem_reports, skill_guide, status,
-    system_one_endpoint, worker_replacement_wait,
+    astro_ssd_prompt_cache_clear, clients, experts, model_unload, problem_reports, skill_guide,
+    status, system_one_endpoint, worker_replacement_wait,
 };
 pub(crate) use shared::{
     chat_diagnostics, chronological_instruction, loopback_browser_guard, reasoning_effort,

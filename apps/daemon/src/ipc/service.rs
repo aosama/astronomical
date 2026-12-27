@@ -83,6 +83,9 @@ pub struct DaemonIpcGenerationContext {
     /// The live worker, for requests that control it rather than generate
     /// (unloading the model); `None` where only generation is wired.
     pub worker_control: Option<crate::WorkerHandle>,
+    /// Shared live local client monitor projected onto `/v1/status` and
+    /// `/v1/clients/activity` (`None` in isolated unit tests).
+    pub client_activity_monitor: Option<Arc<crate::ClientActivityMonitor>>,
 }
 
 /// Starts serving ephemeral local daemon requests on the instance socket.
@@ -186,8 +189,11 @@ async fn serve_connection(
     generation_context: DaemonIpcGenerationContext,
     daemon_attribution_log: DaemonPerformanceAttributionLog,
 ) {
+    let peer_pid = accepted_connection.peer_pid();
     let serve_outcome = match read_first_request(accepted_connection).await {
         Ok(Some((daemon_request, streaming_response_writer))) => {
+            let _activity_guard =
+                begin_ipc_activity_guard(&generation_context, peer_pid, &daemon_request).await;
             handle_streaming_daemon_request(
                 generation_context,
                 daemon_attribution_log,
@@ -204,6 +210,48 @@ async fn serve_connection(
             error = %request_error,
             "daemon IPC request failed; listener stays available"
         );
+    }
+}
+
+async fn begin_ipc_activity_guard(
+    generation_context: &DaemonIpcGenerationContext,
+    peer_pid: Option<u32>,
+    daemon_request: &DaemonRequest,
+) -> Option<crate::client_activity::activity_monitor::ActiveClientRequestGuard> {
+    let monitor = generation_context.client_activity_monitor.as_ref()?;
+    let (endpoint, model_id) = ipc_generation_endpoint_and_model(daemon_request)?;
+    let verified_process =
+        crate::client_activity::peer_attribution::resolve_pid_async(peer_pid).await;
+    let identity = crate::client_activity::peer_attribution::ClientIdentity {
+        verified: verified_process,
+        user_agent: None,
+        transport: crate::client_activity::peer_attribution::PeerTransport::UnixIpc,
+    };
+    let worker_snapshot = generation_context.executor.worker_health_snapshot();
+    let mut guard =
+        monitor.begin_request(identity, endpoint.to_owned(), model_id, &worker_snapshot);
+    guard.set_worker_snapshot_provider(Arc::clone(&generation_context.executor));
+    Some(guard)
+}
+
+fn ipc_generation_endpoint_and_model(
+    daemon_request: &DaemonRequest,
+) -> Option<(&'static str, Option<String>)> {
+    match daemon_request {
+        DaemonRequest::ChatGenerate { model, .. } => Some(("ipc:chat", Some(model.clone()))),
+        DaemonRequest::EmbedGenerate { model, .. } => Some(("ipc:embed", model.clone())),
+        DaemonRequest::ImageGenerate(request) => Some(("ipc:image", Some(request.model.clone()))),
+        DaemonRequest::DecideGenerate { model, .. } => Some(("ipc:decide", model.clone())),
+        DaemonRequest::SpeakGenerate(request) => Some(("ipc:speak", request.model.clone())),
+        DaemonRequest::TrainDecisionModel { model, .. } => Some(("ipc:train", model.clone())),
+        DaemonRequest::Handshake
+        | DaemonRequest::Status
+        | DaemonRequest::ModelsList
+        | DaemonRequest::Catalog
+        | DaemonRequest::DownloadStart { .. }
+        | DaemonRequest::DownloadStatus
+        | DaemonRequest::DefaultModelSet { .. }
+        | DaemonRequest::ModelUnload => None,
     }
 }
 

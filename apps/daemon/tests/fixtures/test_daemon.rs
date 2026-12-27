@@ -78,6 +78,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             library_download_coordinator: None,
             instance_paths: instance_paths.clone(),
             worker_control: Some(worker_handle.clone()),
+            client_activity_monitor: None,
         },
         &DaemonPerformanceAttributionLog::disabled(),
     )

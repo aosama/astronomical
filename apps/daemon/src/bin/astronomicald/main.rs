@@ -309,8 +309,9 @@ async fn start_daemon_surfaces(
     } = startup;
 
     // The daemon IPC service must start before the builder consumes the
-    // worker handle: the CLI socket shares the worker and the request-id
-    // counter with the REST surface, so both must exist first.
+    // worker handle: the CLI socket shares the worker, client monitor, and
+    // request-id counter with the REST surface, so all three must exist first.
+    let client_activity_monitor = Arc::new(astronomical_daemon::ClientActivityMonitor::new());
     let daemon_ipc_service = start_daemon_ipc_service(
         &instance_paths,
         DaemonIpcGenerationContext {
@@ -321,6 +322,7 @@ async fn start_daemon_surfaces(
             library_download_coordinator: Some(Arc::clone(&library_download_coordinator)),
             instance_paths: instance_paths.clone(),
             worker_control: Some(worker_handle.clone()),
+            client_activity_monitor: Some(Arc::clone(&client_activity_monitor)),
         },
         daemon_attribution_log,
     )
@@ -346,6 +348,7 @@ async fn start_daemon_surfaces(
             neural_engine_prewarm_in_flight: Arc::clone(&neural_engine_prewarm_in_flight),
             model_update_store: model_update_store.clone(),
             model_update_hub: model_update_hub.clone(),
+            client_activity_monitor,
         },
     );
 

@@ -83,6 +83,8 @@ pub(crate) struct ApplicationState {
     /// Optional Hub client used by `POST /v1/library/updates/check` for on-demand
     /// Hugging Face revision checks.
     pub(crate) model_update_hub: Option<crate::library::HuggingFaceHub>,
+    /// Live local client attribution, metadata-only recent history, and external-API pause switch.
+    pub(crate) client_activity_monitor: Arc<crate::client_activity::ClientActivityMonitor>,
 }
 
 impl ApplicationState {
@@ -139,6 +141,7 @@ impl ApplicationState {
             neural_engine_prewarm_in_flight: Arc::new(RwLock::new(None)),
             model_update_store: crate::library::model_updates::ModelUpdateStore::in_memory(),
             model_update_hub: None,
+            client_activity_monitor: Arc::new(crate::client_activity::ClientActivityMonitor::new()),
         }
     }
 }
@@ -354,7 +357,8 @@ pub(crate) fn application_router(application_state: ApplicationState) -> Router 
     let supports_live_mlx_memory_control =
         supports_config_reload && application_state.worker_control.is_some();
     let router = core_api_routes();
-    let router = openai_generation_routes(router);
+    let router = router.merge(tracked_inference_routes(application_state.clone()));
+    let router = router.merge(client_activity_control_routes());
     let router = capability_conditional_routes(
         router,
         supports_config_reload,
@@ -390,6 +394,10 @@ fn core_api_routes() -> Router<ApplicationState> {
         .route("/health", get(health_check))
         .route("/ready", get(readiness_check))
         .route("/v1/status", get(status_check))
+        .route(
+            "/v1/clients/activity",
+            get(crate::rest::clients::get_client_activity),
+        )
         .route("/v1/skill", get(crate::rest::skill_guide::show_skill_guide))
         .route(
             "/v1/ssd-prompt-cache/stats",
@@ -398,6 +406,20 @@ fn core_api_routes() -> Router<ApplicationState> {
         .route("/v1/experts/stats", get(crate::rest::experts::expert_stats))
         .route("/v1/models", get(list_models))
         .route("/v1/models/{*model}", get(retrieve_model))
+        // A count carries the same conversation payload as a Messages
+        // request, so it takes the same body budget.
+        .route(
+            "/v1/messages/count_tokens",
+            post(crate::rest::anthropic::count_tokens_endpoint::count_message_tokens)
+                .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
+                .layer(axum::middleware::from_fn(enforce_request_body_budget)),
+        )
+}
+
+/// Inference endpoints wrapped in OS-verified peer attribution, live client
+/// tracking, and the external-API pause switch (#3319).
+fn tracked_inference_routes(application_state: ApplicationState) -> Router<ApplicationState> {
+    let text_routes = Router::new()
         .route(
             "/v1/chat/completions",
             post(chat_endpoint::create_chat_completion)
@@ -417,15 +439,27 @@ fn core_api_routes() -> Router<ApplicationState> {
             post(crate::rest::anthropic::messages_endpoint::create_message)
                 .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
                 .layer(axum::middleware::from_fn(enforce_request_body_budget)),
-        )
-        // A count carries the same conversation payload as a Messages
-        // request, so it takes the same body budget.
-        .route(
-            "/v1/messages/count_tokens",
-            post(crate::rest::anthropic::count_tokens_endpoint::count_message_tokens)
-                .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
-                .layer(axum::middleware::from_fn(enforce_request_body_budget)),
-        )
+        );
+    openai_generation_routes(text_routes).route_layer(axum::middleware::from_fn_with_state(
+        application_state,
+        crate::client_activity::http_middleware::track_inference_client_activity,
+    ))
+}
+
+/// Observatory client-activity control actions behind the loopback origin guard.
+fn client_activity_control_routes() -> Router<ApplicationState> {
+    crate::rest::loopback_browser_guard::guard_local_control_router(
+        Router::new()
+            .route(
+                "/v1/requests/active/cancel",
+                post(crate::rest::clients::cancel_active_request),
+            )
+            .route(
+                "/v1/control/external-api",
+                post(crate::rest::clients::update_external_api_control)
+                    .layer(DefaultBodyLimit::max(4 * 1024)),
+            ),
+    )
 }
 
 /// The image-generation, embeddings, decisions and speech endpoints, each under the same

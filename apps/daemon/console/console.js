@@ -15,6 +15,7 @@ const OBSERVATORY_PATH_MAP = {
     models: "/models",
     "download-models": "/download-models",
     connect: "/connect",
+    clients: "/clients",
     settings: "/settings"
 };
 
@@ -59,12 +60,18 @@ document.addEventListener("DOMContentLoaded", () => {
     wireMemoryPage();
     wireOverviewRightNow();
     wireConfigurationEditor();
+    if (typeof wireClientsMonitor === "function") {
+        wireClientsMonitor();
+    }
     pollStatus();
     pollAstroSsdPromptCacheStats();
     pollModels();
     setInterval(pollStatus, POLL_INTERVAL_MILLIS);
     setInterval(pollAstroSsdPromptCacheStats, POLL_INTERVAL_MILLIS);
     setInterval(pollModels, POLL_INTERVAL_MILLIS);
+    if (typeof pollClientsActivity === "function") {
+        setInterval(pollClientsActivity, POLL_INTERVAL_MILLIS);
+    }
     wireConfigRevealControl();
     wireMemoryLimitControl();
 });
@@ -181,6 +188,9 @@ async function pollStatus() {
             renderTuningPage();
         }
         renderOverviewNow(data);
+        if (typeof renderOverviewClientLine === "function") {
+            renderOverviewClientLine(data);
+        }
         renderOverviewNextStep();
         renderOverviewMemory(data);
         renderOverviewModel(data, readExpertPlacement(data));
@@ -293,6 +303,9 @@ function setStatusUnavailable() {
     document.getElementById("status-model-id").textContent = "No model loaded";
     // With no answer, nothing on Overview may keep describing the last model.
     renderOverviewNow(null);
+    if (typeof renderOverviewClientLine === "function") {
+        renderOverviewClientLine(null);
+    }
     renderOverviewModel(null, {});
     renderOverviewMemory({});
 }

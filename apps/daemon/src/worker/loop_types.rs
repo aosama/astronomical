@@ -199,6 +199,9 @@ pub(crate) enum WorkerLoopCommand {
         targets: Vec<ipc_protocol::ZeroGpuWarmTarget>,
         accepted_sender: oneshot::Sender<bool>,
     },
+    CancelActiveRequest {
+        reply_sender: oneshot::Sender<bool>,
+    },
 }
 
 /// The worker loop can own exactly one request modality at a time.
