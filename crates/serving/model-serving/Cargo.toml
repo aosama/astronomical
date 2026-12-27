@@ -23,6 +23,7 @@ workspace = true
 # `--no-default-features --features direct-mlx,family-<name>` (issue #2994).
 default = [
     "family-qwen35",
+    "family-qwen4-ngram",
     "family-bonsai-ane",
     "family-inkling2",
     "family-flux2-klein",
@@ -36,6 +37,7 @@ default = [
     "family-modernbert",
 ]
 family-qwen35 = ["dep:qwen35"]
+family-qwen4-ngram = ["dep:qwen4-ngram-compiler"]
 family-bonsai-ane = ["dep:bonsai-ane"]
 family-inkling2 = ["dep:inkling2"]
 family-flux2-klein = ["dep:flux2-klein"]
@@ -51,6 +53,7 @@ direct-mlx = [
     "text-generation/direct-mlx",
     "decision-models/direct-mlx",
     "qwen35?/direct-mlx",
+    "qwen4-ngram-compiler?/direct-mlx",
     "inkling2?/direct-mlx",
     "artifact-validation/direct-mlx",
     "engine-core/direct-mlx",
@@ -83,6 +86,7 @@ engine-core = { path = "../../engine/engine-core" }
 # The text generation shell and its optional text families.
 text-generation = { path = "../../families/text/text-generation" }
 qwen35 = { path = "../../families/text/qwen35", optional = true }
+qwen4-ngram-compiler = { path = "../../families/text/qwen4-ngram-compiler", optional = true }
 bonsai-ane = { path = "../../families/text/bonsai-ane", optional = true }
 inkling2 = { path = "../../families/text/inkling2", optional = true }
 # The decision and embedding seams, and the optional decision families.
@@ -109,6 +113,7 @@ decision-contract = { path = "../../contracts/decision-contract" }
 # The speech request, failures and audio encoding the worker passes to and
 # from the speech engines.
 audio-contract = { path = "../../contracts/audio-contract" }
+ngram-database-contract = { path = "../../contracts/ngram-database-contract" }
 # The speech-to-text request, failures and WAV decoding contract.
 ipc-protocol = { path = "../../contracts/ipc-protocol" }
 # Pure memory policy (budget composition, admission, residency planning,

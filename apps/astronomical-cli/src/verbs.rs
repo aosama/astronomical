@@ -14,6 +14,7 @@ pub mod image;
 pub mod launch;
 pub mod model_programs;
 pub mod models;
+pub mod ngram;
 pub mod quantize;
 pub(crate) mod reserved_output_file;
 pub mod respond;

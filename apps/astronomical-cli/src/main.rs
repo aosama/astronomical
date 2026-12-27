@@ -20,6 +20,8 @@ use std::os::unix::process::CommandExt;
 mod file_output_verbs;
 #[path = "main/model_building_verbs.rs"]
 mod model_building_verbs;
+#[path = "main/ngram_verb.rs"]
+mod ngram_verb;
 
 fn main() -> ExitCode {
     let process_arguments = env::args_os().collect::<Vec<_>>();
@@ -55,7 +57,9 @@ fn main() -> ExitCode {
             run_daemon_state_verb(&daemon_state_command)
         }
         Ok(CliCommand::Doctor) => run_doctor_verb(),
-        Ok(CliCommand::Quantize(quantize_command)) => run_quantize_verb(quantize_command),
+        Ok(model_tool_command @ (CliCommand::Quantize(_) | CliCommand::Ngram(_))) => {
+            run_model_tool_verb(model_tool_command)
+        }
         Ok(model_building_command @ (CliCommand::Vision(_) | CliCommand::Decision(_))) => {
             model_building_verbs::run_model_building_verb(&model_building_command)
         }
@@ -107,6 +111,14 @@ fn run_model_programs_verb(programs_command: &astronomical_cli::ModelProgramsCom
             eprintln!("astronomical: {report_error}");
             ExitCode::FAILURE
         }
+    }
+}
+
+fn run_model_tool_verb(model_tool_command: CliCommand) -> ExitCode {
+    match model_tool_command {
+        CliCommand::Quantize(quantize_command) => run_quantize_verb(quantize_command),
+        CliCommand::Ngram(ngram_arguments) => ngram_verb::run_ngram_verb(ngram_arguments),
+        _ => ExitCode::FAILURE,
     }
 }
 

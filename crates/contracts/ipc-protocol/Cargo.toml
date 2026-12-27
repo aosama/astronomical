@@ -26,6 +26,7 @@ workspace = true
 # graphics-processor dependency, so carrying its types here costs the daemon
 # and the command-line tool nothing extra to build.
 decision-contract = { path = "../decision-contract" }
+ngram-database-contract = { path = "../ngram-database-contract" }
 rest-contract = { path = "../rest-contract" }
 # The speech request, its failures and its voice-name rule, shared with the
 # worker and the daemon. Pure Rust, like the decision contract.

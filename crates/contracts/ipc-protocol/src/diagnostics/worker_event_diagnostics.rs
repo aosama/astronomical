@@ -80,6 +80,9 @@ impl WorkerEvent {
             Self::ModelSwapped => "model_swapped",
             Self::ModelSwapFailed => "model_swap_failed",
             Self::AstroSsdPromptCacheCleared => "astro_ssd_prompt_cache_cleared",
+            Self::NgramDatabaseProgress => "ngram_database_progress",
+            Self::NgramDatabaseCompleted => "ngram_database_completed",
+            Self::NgramDatabaseFailed => "ngram_database_failed",
         })
     }
 
@@ -115,7 +118,10 @@ impl WorkerEvent {
             | Self::PromptWorkReuse { request_id, .. }
             | Self::DraftingReport { request_id, .. }
             | Self::Completed { request_id, .. }
-            | Self::Failed { request_id, .. } => Some(*request_id),
+            | Self::Failed { request_id, .. }
+            | Self::NgramDatabaseProgress { request_id, .. }
+            | Self::NgramDatabaseCompleted { request_id, .. }
+            | Self::NgramDatabaseFailed { request_id, .. } => Some(*request_id),
             Self::RuntimeFeatureConfigurationApplied { .. }
             | Self::Idle { .. }
             | Self::MlxMemorySample { .. }

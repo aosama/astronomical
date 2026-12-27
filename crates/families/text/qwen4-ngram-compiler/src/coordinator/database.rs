@@ -1,0 +1,464 @@
+//! Qwen4 N-gram GPU compiler & explorer session executing `INSERT`, `UPDATE`, `DELETE`, `PROBE`, `ABLATE`, and `ASK`.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use mlx_bridge::MlxCompiledElementwiseGraphs;
+use ngram_database_contract::{
+    CompileBudgetMode, FactCompileStatus, FactCompilerSettings, FactInputShape,
+    InferenceReplyReport, NgramAblationReport, NgramDatabaseOverview, PhraseXrayReport, SqlCommand,
+    SqlExecutionOutput, StoredNgramFact, WhereClause,
+};
+use qwen4_ngram_store::catalog::{NgramCatalogStore, matches_where_clause};
+use qwen4_ngram_store::config::Qwen4CheckpointConfig;
+use qwen4_ngram_store::disk_inspector::{
+    OverviewPaths, build_ngram_database_overview, partition_deleted_facts, restore_orphaned_rows,
+    verify_selected_facts,
+};
+use qwen4_ngram_store::error::Qwen4NgramStoreError;
+use qwen4_ngram_store::ngram_shard_io::NgramShardFileStore;
+use qwen4_ngram_store::safetensors_index::SafetensorsShardMap;
+use qwen4_ngram_store::tokenizer::TiktokenBpe;
+use runtime_integration::MlxRuntime;
+
+use crate::error::Qwen4NgramCompilerError;
+use crate::explorer_probe::{probe_phrase_360, probe_prompt_ngram_ablation};
+use crate::inference::{GenerationSettings, Qwen4ExecutionContext, generate_qwen4_reply};
+use crate::runtime_init::initialize_mlx_gpu_context;
+use crate::weights::{Qwen4LanguageWeights, load_qwen4_language_weights};
+
+const DEFAULT_ASK_MAX_NEW_TOKENS: usize = 96;
+
+struct LoadedGpuEngine {
+    runtime: MlxRuntime,
+    compiled_graphs: MlxCompiledElementwiseGraphs,
+    weights: Rc<Qwen4LanguageWeights>,
+}
+
+/// Scoped Qwen4 N-gram database session against an isolated writable checkpoint clone.
+///
+/// Automatically releases its ~21 GB 4-bit language weights and clears the `mlx_buffer_cache`
+/// on drop so Apple Silicon Unified Memory returns immediately to Astronomical's serving worker.
+pub struct Qwen4NgramCompilerSession {
+    model_id: String,
+    checkpoint_directory: PathBuf,
+    pub(crate) catalog_path: PathBuf,
+    pub(crate) config: Qwen4CheckpointConfig,
+    shard_map: SafetensorsShardMap,
+    pub(crate) tokenizer: TiktokenBpe,
+    pub(crate) ngram_store: NgramShardFileStore,
+    pub(crate) catalog: NgramCatalogStore,
+    pub(crate) compiler_settings: FactCompilerSettings,
+    gpu_engine: Option<LoadedGpuEngine>,
+}
+
+impl Drop for Qwen4NgramCompilerSession {
+    fn drop(&mut self) {
+        self.unload_gpu();
+    }
+}
+
+impl Qwen4NgramCompilerSession {
+    /// Opens Qwen4's configuration, SafeTensors headers, tiktoken BPE, and writable N-gram shards lazily.
+    pub fn open(
+        model_id: &str,
+        checkpoint_directory: &Path,
+        catalog_path: &Path,
+        compiler_settings: FactCompilerSettings,
+    ) -> Result<Self, Qwen4NgramCompilerError> {
+        let mut config = Qwen4CheckpointConfig::from_model_directory(checkpoint_directory)?;
+        let shard_map = SafetensorsShardMap::open(checkpoint_directory)?;
+        config.reconcile_unquantized_modules(&shard_map.tensor_names());
+        let tokenizer =
+            TiktokenBpe::from_model_directory(checkpoint_directory, config.vocabulary_size)?;
+        let ngram_store = NgramShardFileStore::open(&config, &shard_map, true)?;
+        let catalog = NgramCatalogStore::load_or_empty(catalog_path)?;
+        Ok(Self {
+            model_id: model_id.to_owned(),
+            checkpoint_directory: checkpoint_directory.to_path_buf(),
+            catalog_path: catalog_path.to_path_buf(),
+            config,
+            shard_map,
+            tokenizer,
+            ngram_store,
+            catalog,
+            compiler_settings,
+            gpu_engine: None,
+        })
+    }
+
+    /// Maps the 35B Qwen4 language weights into MLX Unified Memory on first GPU operation.
+    pub fn ensure_gpu_loaded(
+        &mut self,
+        mut on_progress: impl FnMut(&str),
+    ) -> Result<(), Qwen4NgramCompilerError> {
+        if self.gpu_engine.is_some() {
+            return Ok(());
+        }
+        let (runtime, compiled_graphs) = initialize_mlx_gpu_context()?;
+        let weights =
+            load_qwen4_language_weights(&runtime, &self.config, &self.shard_map, &mut on_progress)?;
+        self.gpu_engine = Some(LoadedGpuEngine {
+            runtime,
+            compiled_graphs,
+            weights: Rc::new(weights),
+        });
+        Ok(())
+    }
+
+    /// Releases the 35B Qwen4 language weights and clears the `mlx_buffer_cache`.
+    pub fn unload_gpu(&mut self) {
+        self.gpu_engine = None;
+        let _ = mlx_bridge::clear_allocator_cache();
+    }
+
+    /// Executes a parsed [`SqlCommand`] and reports `(output, mutated_disk_rows)`.
+    pub fn execute_command_with_mode(
+        &mut self,
+        command: SqlCommand,
+        budget_mode: CompileBudgetMode,
+        mut on_progress: impl FnMut(&str),
+    ) -> Result<(SqlExecutionOutput, bool), Qwen4NgramCompilerError> {
+        match command {
+            SqlCommand::DescribeNgram => Ok((
+                SqlExecutionOutput::Overview(Box::new(self.overview())),
+                false,
+            )),
+            SqlCommand::Select { filter } => {
+                let facts = verify_selected_facts(&self.catalog, &self.ngram_store, &filter)?;
+                Ok((SqlExecutionOutput::Selected { facts }, false))
+            }
+            SqlCommand::Insert { rows } => Ok((
+                self.insert_facts(&rows, budget_mode, &mut on_progress)?,
+                true,
+            )),
+            SqlCommand::Update { new_value, filter } => Ok((
+                self.update_facts(&new_value, &filter, budget_mode, &mut on_progress)?,
+                true,
+            )),
+            SqlCommand::Delete { filter } => Ok((
+                self.delete_facts(&filter, budget_mode, &mut on_progress)?,
+                true,
+            )),
+            SqlCommand::ProbePhrase { phrase } => Ok((
+                SqlExecutionOutput::PhraseProbe(self.probe_phrase(&phrase, &mut on_progress)?),
+                false,
+            )),
+            SqlCommand::AskModel { question } => Ok((
+                SqlExecutionOutput::InferenceReply(Box::new(self.ask_model(
+                    &question,
+                    DEFAULT_ASK_MAX_NEW_TOKENS,
+                    false,
+                    &mut on_progress,
+                )?)),
+                false,
+            )),
+        }
+    }
+
+    /// Builds `DESCRIBE NGRAM` telemetry for the open writable clone session.
+    #[must_use]
+    pub fn overview(&self) -> NgramDatabaseOverview {
+        build_ngram_database_overview(
+            OverviewPaths {
+                model_id: &self.model_id,
+                base_model_directory: &self.checkpoint_directory,
+                active_checkpoint_directory: &self.checkpoint_directory,
+                catalog_path: &self.catalog_path,
+                writable_clone_ready: true,
+            },
+            &self.config,
+            &self.shard_map,
+            &self.ngram_store,
+            &self.catalog,
+            self.gpu_engine.is_some(),
+        )
+    }
+
+    /// Runs the 360-degree Phrase & Fact X-Ray probe.
+    pub fn probe_phrase(
+        &mut self,
+        phrase: &str,
+        mut on_progress: impl FnMut(&str),
+    ) -> Result<PhraseXrayReport, Qwen4NgramCompilerError> {
+        self.ensure_gpu_loaded(&mut on_progress)?;
+        let modified_ids = self.catalog.active_modified_row_ids();
+        let exec = self.execution_context(&modified_ids);
+        probe_phrase_360(&exec, phrase)
+    }
+
+    /// Runs a side-by-side With-Ngram vs. Ablated-Ngram A/B comparison on `question`.
+    pub fn run_ablation_probe(
+        &mut self,
+        question: &str,
+        max_new_tokens: usize,
+        mut on_progress: impl FnMut(&str),
+    ) -> Result<NgramAblationReport, Qwen4NgramCompilerError> {
+        self.ensure_gpu_loaded(&mut on_progress)?;
+        let modified_ids = self.catalog.active_modified_row_ids();
+        let exec = self.execution_context(&modified_ids);
+        probe_prompt_ngram_ablation(&exec, question, max_new_tokens)
+    }
+
+    /// Runs zero-hint Qwen4 inference reading directly from the N-gram shards on storage.
+    pub fn ask_model(
+        &mut self,
+        question: &str,
+        max_new_tokens: usize,
+        enable_thinking: bool,
+        mut on_progress: impl FnMut(&str),
+    ) -> Result<InferenceReplyReport, Qwen4NgramCompilerError> {
+        self.ensure_gpu_loaded(&mut on_progress)?;
+        let modified_ids = self.catalog.active_modified_row_ids();
+        let exec = self.execution_context(&modified_ids);
+        generate_qwen4_reply(
+            &exec,
+            question,
+            GenerationSettings {
+                max_new_tokens,
+                enable_thinking,
+                ablate_ngram: false,
+            },
+        )
+    }
+
+    fn execution_context<'a>(
+        &'a self,
+        modified_row_ids: &'a BTreeSet<u64>,
+    ) -> Qwen4ExecutionContext<'a> {
+        let engine = self.gpu_engine.as_ref().expect("GPU engine loaded");
+        Qwen4ExecutionContext {
+            context: &engine.runtime,
+            compiled_graphs: &engine.compiled_graphs,
+            config: &self.config,
+            weights: &engine.weights,
+            tokenizer: &self.tokenizer,
+            ngram_store: &self.ngram_store,
+            modified_row_ids,
+        }
+    }
+
+    fn insert_facts(
+        &mut self,
+        new_rows: &[FactInputShape],
+        budget_mode: CompileBudgetMode,
+        on_progress: &mut impl FnMut(&str),
+    ) -> Result<SqlExecutionOutput, Qwen4NgramCompilerError> {
+        validate_non_empty_fact_shapes(new_rows)?;
+        self.ensure_gpu_loaded(&mut *on_progress)?;
+        let catalog_snapshot = self.catalog.clone();
+        let (inserted_ids, affected_phrases) = self.stage_inserted_catalog_entries(new_rows);
+        match self.compile_phrase_groups(&affected_phrases, budget_mode, on_progress) {
+            Ok((compile_status, status_message, restored_row_count)) => {
+                let affected_facts = self.collect_facts_by_ids(&inserted_ids);
+                Ok(SqlExecutionOutput::Mutated {
+                    verb: "INSERT".to_owned(),
+                    affected_facts,
+                    restored_row_count,
+                    compile_status,
+                    status_message,
+                })
+            }
+            Err(error) => {
+                self.catalog = catalog_snapshot;
+                Err(error)
+            }
+        }
+    }
+
+    fn stage_inserted_catalog_entries(
+        &mut self,
+        new_rows: &[FactInputShape],
+    ) -> (Vec<u64>, Vec<String>) {
+        let mut inserted_ids = Vec::with_capacity(new_rows.len());
+        let mut affected_phrases = Vec::new();
+        for shape in new_rows {
+            let phrase_key = shape.trigger_phrase().to_ascii_lowercase();
+            if !affected_phrases.contains(&phrase_key) {
+                affected_phrases.push(phrase_key);
+            }
+            if let Some(existing) = self
+                .catalog
+                .facts
+                .iter_mut()
+                .find(|entry| entry.fact.has_same_key(shape))
+            {
+                existing.fact = shape.clone();
+                existing.revision += 1;
+                inserted_ids.push(existing.id);
+            } else {
+                let id = self.catalog.allocate_id();
+                self.catalog.facts.push(StoredNgramFact {
+                    id,
+                    fact: shape.clone(),
+                    revision: 1,
+                    target_probability: 0.0,
+                    compile_elapsed_ms: 0.0,
+                    compile_status: FactCompileStatus::Refining,
+                    verified_phrasings: Vec::new(),
+                    touched_rows: Vec::new(),
+                    step_history: Vec::new(),
+                });
+                inserted_ids.push(id);
+            }
+        }
+        (inserted_ids, affected_phrases)
+    }
+
+    fn update_facts(
+        &mut self,
+        new_value: &str,
+        filter: &WhereClause,
+        budget_mode: CompileBudgetMode,
+        on_progress: &mut impl FnMut(&str),
+    ) -> Result<SqlExecutionOutput, Qwen4NgramCompilerError> {
+        if new_value.trim().is_empty() {
+            return Err(Qwen4NgramStoreError::Validation {
+                reason: "updated fact value must not be empty".to_owned(),
+            }
+            .into());
+        }
+        self.ensure_gpu_loaded(&mut *on_progress)?;
+        let catalog_snapshot = self.catalog.clone();
+        let (matched_ids, affected_phrases) = self.stage_updated_catalog_entries(new_value, filter);
+        if matched_ids.is_empty() {
+            return Err(Qwen4NgramStoreError::NotFound {
+                criteria: format!("{filter:?}"),
+            }
+            .into());
+        }
+        match self.compile_phrase_groups(&affected_phrases, budget_mode, on_progress) {
+            Ok((compile_status, status_message, restored_row_count)) => {
+                let affected_facts = self.collect_facts_by_ids(&matched_ids);
+                Ok(SqlExecutionOutput::Mutated {
+                    verb: "UPDATE".to_owned(),
+                    affected_facts,
+                    restored_row_count,
+                    compile_status,
+                    status_message,
+                })
+            }
+            Err(error) => {
+                self.catalog = catalog_snapshot;
+                Err(error)
+            }
+        }
+    }
+
+    fn stage_updated_catalog_entries(
+        &mut self,
+        new_value: &str,
+        filter: &WhereClause,
+    ) -> (Vec<u64>, Vec<String>) {
+        let mut matched_ids = Vec::new();
+        let mut affected_phrases = Vec::new();
+        for entry in &mut self.catalog.facts {
+            if matches_where_clause(entry, filter) {
+                matched_ids.push(entry.id);
+                entry.revision += 1;
+                match &mut entry.fact {
+                    FactInputShape::Triple { value, .. } => *value = new_value.to_owned(),
+                    FactInputShape::PhraseFact { fact_text, .. } => {
+                        *fact_text = new_value.to_owned();
+                    }
+                }
+                let phrase_key = entry.fact.trigger_phrase().to_ascii_lowercase();
+                if !affected_phrases.contains(&phrase_key) {
+                    affected_phrases.push(phrase_key);
+                }
+            }
+        }
+        (matched_ids, affected_phrases)
+    }
+
+    fn delete_facts(
+        &mut self,
+        filter: &WhereClause,
+        budget_mode: CompileBudgetMode,
+        on_progress: &mut impl FnMut(&str),
+    ) -> Result<SqlExecutionOutput, Qwen4NgramCompilerError> {
+        let catalog_snapshot = self.catalog.clone();
+        let (removed, remaining_phrases) = partition_deleted_facts(&mut self.catalog, filter);
+        if removed.is_empty() {
+            return Err(Qwen4NgramStoreError::NotFound {
+                criteria: format!("{filter:?}"),
+            }
+            .into());
+        }
+        let mut compile_status = FactCompileStatus::Locked;
+        let mut status_messages = Vec::new();
+        let mut total_restored = 0_usize;
+        if !remaining_phrases.is_empty() {
+            self.ensure_gpu_loaded(&mut *on_progress)?;
+            match self.compile_phrase_groups(&remaining_phrases, budget_mode, on_progress) {
+                Ok((status, message, restored)) => {
+                    compile_status = status;
+                    status_messages.push(message);
+                    total_restored += restored;
+                }
+                Err(error) => {
+                    self.catalog = catalog_snapshot;
+                    return Err(error);
+                }
+            }
+        }
+        total_restored += restore_orphaned_rows(&mut self.catalog, &self.ngram_store)?;
+        self.ngram_store.sync_all()?;
+        self.catalog.save_atomic(&self.catalog_path)?;
+        let status_message = if status_messages.is_empty() {
+            format!(
+                "Deleted {} fact(s) and restored {total_restored} shard row(s) to pre-trained bytes.",
+                removed.len()
+            )
+        } else {
+            status_messages.join(" ")
+        };
+        Ok(SqlExecutionOutput::Mutated {
+            verb: "DELETE".to_owned(),
+            affected_facts: removed,
+            restored_row_count: total_restored,
+            compile_status,
+            status_message,
+        })
+    }
+
+    fn compile_phrase_groups(
+        &mut self,
+        phrase_keys: &[String],
+        budget_mode: CompileBudgetMode,
+        on_progress: &mut impl FnMut(&str),
+    ) -> Result<(FactCompileStatus, String, usize), Qwen4NgramCompilerError> {
+        let mut overall_status = FactCompileStatus::Locked;
+        let mut messages = Vec::with_capacity(phrase_keys.len());
+        let mut restored_total = 0_usize;
+        for phrase_key in phrase_keys {
+            let summary =
+                self.compile_and_verify_phrase_group(phrase_key, budget_mode, on_progress)?;
+            if summary.compile_status == FactCompileStatus::Refining {
+                overall_status = FactCompileStatus::Refining;
+            }
+            restored_total += summary.restored_row_count;
+            messages.push(summary.status_message);
+        }
+        Ok((overall_status, messages.join(" "), restored_total))
+    }
+
+    pub(crate) fn loaded_weights_rc(&self) -> Rc<Qwen4LanguageWeights> {
+        Rc::clone(&self.gpu_engine.as_ref().expect("GPU engine loaded").weights)
+    }
+}
+
+fn validate_non_empty_fact_shapes(
+    shapes: &[FactInputShape],
+) -> Result<(), Qwen4NgramCompilerError> {
+    for shape in shapes {
+        if shape.trigger_phrase().trim().is_empty() || shape.answer_text().trim().is_empty() {
+            return Err(Qwen4NgramStoreError::Validation {
+                reason: "trigger phrase and fact value must both be non-empty".to_owned(),
+            }
+            .into());
+        }
+    }
+    Ok(())
+}

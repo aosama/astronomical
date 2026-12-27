@@ -7,6 +7,7 @@ pub(crate) mod decisions_request;
 pub(crate) mod embeddings_request;
 pub(crate) mod image_request;
 pub(crate) mod model_unload_request;
+pub(crate) mod ngram_database;
 pub(super) mod request_kind_command_arms;
 pub(crate) mod speech_request;
 pub(crate) mod transcription_request;

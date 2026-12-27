@@ -178,6 +178,21 @@ async fn try_answer_control_command(
             answer_mlx_memory_limit_update(effective_mlx_memory_ceiling_bytes, event_writer)
                 .await?;
         }
+        maintenance_command @ (WorkerCommand::ClearAstroSsdPromptCache { .. }
+        | WorkerCommand::WarmZeroGpuModels { .. }
+        | WorkerCommand::NgramDatabase { .. }) => {
+            answer_maintenance_command(event_writer, maintenance_command).await?;
+        }
+        inference_command => return Ok(Some(inference_command)),
+    }
+    Ok(None)
+}
+
+async fn answer_maintenance_command(
+    event_writer: &mut ProtocolWriter<tokio::io::Stdout>,
+    command: WorkerCommand,
+) -> Result<(), Box<dyn Error + Send + Sync>> {
+    match command {
         WorkerCommand::ClearAstroSsdPromptCache { model_id } => {
             event_writer
                 .send_event(&WorkerEvent::AstroSsdPromptCacheCleared {
@@ -187,10 +202,29 @@ async fn try_answer_control_command(
                 })
                 .await?;
         }
-        WorkerCommand::WarmZeroGpuModels { .. } => {}
-        inference_command => return Ok(Some(inference_command)),
+        WorkerCommand::NgramDatabase { request_id, job } => {
+            event_writer
+                .send_event(&WorkerEvent::NgramDatabaseProgress {
+                    request_id,
+                    message: format!("[scripted] executing N-gram job for {}", job.model_id),
+                })
+                .await?;
+            event_writer
+                .send_event(&WorkerEvent::NgramDatabaseCompleted {
+                    request_id,
+                    outcome: Box::new(ngram_database_contract::NgramWorkerOutcome {
+                        output: ngram_database_contract::SqlExecutionOutput::Refined {
+                            refined_phrase_groups: 1,
+                        },
+                        mutated_disk_rows: false,
+                    }),
+                    elapsed_millis: 5,
+                })
+                .await?;
+        }
+        _ => {}
     }
-    Ok(None)
+    Ok(())
 }
 
 /// Answers chat, image, token-count, and single-shot inference commands;

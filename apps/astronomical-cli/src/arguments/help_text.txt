@@ -40,6 +40,14 @@ Usage: astronomical launch [tool]
        astronomical quantize evaluate ARTIFACT_DIR --reference DIR [--prompts N]
                                       [--sequence-length N] [--json]
        astronomical quantize drafter DRAFTER_DIR --output DIR
+       astronomical ngram describe|select|refine [--model MODEL_ID] [--json]
+       astronomical ngram sql STATEMENT [--model MODEL_ID] [--json]
+       astronomical ngram insert --entity ENTITY [--relation RELATION] --value VALUE [--model MODEL_ID] [--json]
+       astronomical ngram update (--id ID | --entity ENTITY [--relation RELATION]) --value VALUE [--model MODEL_ID] [--json]
+       astronomical ngram delete (--id ID | --entity ENTITY [--relation RELATION]) [--model MODEL_ID] [--json]
+       astronomical ngram probe PHRASE [--model MODEL_ID] [--json]
+       astronomical ngram ablate QUESTION [--model MODEL_ID] [--json]
+       astronomical ngram ask QUESTION [--model MODEL_ID] [--json]
        astronomical --help
        astronomical --version
 
@@ -110,6 +118,9 @@ Commands:
                    needs a CLI built with the quantize-convert feature)
   quantize drafter Pack a DFlash drafter's linears at 4 bits, as the engine serves
                    them, for a smaller package (needs the quantize-convert feature)
+  ngram            Inspect, query, compile (EngramEdit 4-bit STE), ablate, and delete
+                   physical facts in a Qwen4 model's Layer-1 PLE N-gram shards inside
+                   an isolated writable clone, leaving the base checkpoint untouched
 
 Options:
   --model MODEL_ID     Model to use (default: the daemon's effective default model)
@@ -138,6 +149,10 @@ Options:
   --voice NAME         Voice for speak (default: the model's default voice)
   --speed N            Pace for speak, 0.25 to 4 (default: 1, the voice's natural pace)
   --instance NAME      Which instance to inspect for validate config (default: development)
+  --entity TEXT        Entity or trigger phrase for ngram insert, update, or delete
+  --relation TEXT      Optional relation name for ngram insert, update, or delete
+  --value TEXT         Fact value for ngram insert or update
+  --id N               Numeric fact ID for ngram update or delete
   --json               Render the report as JSON
   -v, --verbose        Print launch timings on stderr
   -h, --help           Show this help

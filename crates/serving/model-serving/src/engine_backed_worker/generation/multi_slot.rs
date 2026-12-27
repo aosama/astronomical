@@ -300,6 +300,15 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
                 );
                 Ok(())
             }
+            WorkerCommand::NgramDatabase { request_id, .. } => {
+                event_writer
+                    .send_event(&WorkerEvent::NgramDatabaseFailed {
+                        request_id,
+                        reason: "inference engine is busy serving active chat slots".to_owned(),
+                    })
+                    .await?;
+                Ok(())
+            }
             WorkerCommand::Generate(_) | WorkerCommand::Cancel { .. } => Ok(()),
         }
     }

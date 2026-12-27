@@ -14,6 +14,7 @@
     <link rel="stylesheet" href="/memory-page.css">
     <link rel="stylesheet" href="/configuration.css">
     <link rel="stylesheet" href="/clients.css">
+    <link rel="stylesheet" href="/ngram.css">
 </head>
 <body class="observatory">
     <div class="observatory-shell">
@@ -31,6 +32,7 @@
                 <button class="navigation-button" type="button" data-observatory-destination="download-models" aria-controls="download-models-view"><svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1.75v8.5M4.75 7 8 10.25 11.25 7"/><path d="M2 10.75v1.75a1.5 1.5 0 0 0 1.5 1.5h9a1.5 1.5 0 0 0 1.5-1.5v-1.75"/></svg>Download</button>
                 <button class="navigation-button" type="button" data-observatory-destination="connect" aria-controls="connect-view"><svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6.4 9.6 9.6 6.4"/><path d="M9.6 3.9 11 2.5a2.83 2.83 0 0 1 4 4l-1.4 1.4"/><path d="M6.4 12.1 5 13.5a2.83 2.83 0 0 1-4-4l1.4-1.4"/></svg>Use with other apps</button>
                 <button class="navigation-button" type="button" data-observatory-destination="clients" aria-controls="clients-view"><svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2.5" width="12" height="8.5" rx="1.5"/><path d="M5.5 13.5h5M8 11v2.5"/></svg>Clients</button>
+                <button class="navigation-button" type="button" data-observatory-destination="ngram" aria-controls="ngram-view"><svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="8" cy="3.5" rx="5.5" ry="2"/><path d="M2.5 3.5v9c0 1.1 2.46 2 5.5 2s5.5-.9 5.5-2v-9"/><path d="M2.5 8c0 1.1 2.46 2 5.5 2s5.5-.9 5.5-2"/></svg>N-Gram DB</button>
                 <button class="navigation-button" type="button" data-observatory-destination="settings" aria-controls="settings-view"><svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4h7M12.5 4h1M2.5 8h1M6.5 8h7M2.5 12h5M10.5 12h3"/><circle cx="11" cy="4" r="1.5"/><circle cx="5" cy="8" r="1.5"/><circle cx="9" cy="12" r="1.5"/></svg>Settings<i class="navigation-edit-dot" data-edit-dot="settings" title="Unsaved changes" hidden></i></button>
                 <button class="navigation-button" type="button" data-observatory-destination="experts" aria-controls="experts-view"><svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="4" cy="4" r="1.25"/><circle cx="12" cy="4" r="1.25"/><circle cx="8" cy="8" r="1.25"/><circle cx="4" cy="12" r="1.25"/><circle cx="12" cy="12" r="1.25"/><path d="M5.1 4.9 6.9 7.1M10.9 4.9 9.1 7.1M5.1 11.1 6.9 8.9M10.9 11.1 9.1 8.9"/></svg>Under the hood</button>
             </nav>
@@ -443,6 +445,142 @@
                     </section>
                 </section>
 
+                <section id="ngram-view" class="observatory-view" data-observatory-view="ngram" aria-labelledby="ngram-title" hidden>
+                    <div class="view-heading">
+                        <p class="eyebrow">Layer-1 Conditional Memory</p>
+                        <h2 id="ngram-title">N-Gram SQL Database</h2>
+                        <p>Compile, inspect, and verify structured facts inside an isolated Qwen4 Layer-1 PLE N-gram checkpoint clone while keeping downloaded weights untouched.</p>
+                    </div>
+                    <section id="ngram-empty-state" class="panel" hidden>
+                        <h3>No Qwen4 N-gram model installed</h3>
+                        <p class="panel-note">Download a Qwen4 model with Layer-1 PLE N-gram shards to compile and explore physical N-gram facts on this Mac.</p>
+                        <div class="ngram-actions-row">
+                            <button class="button button-primary" type="button" data-observatory-opens="download-models">Download models</button>
+                        </div>
+                    </section>
+                    <div id="ngram-workspace" class="ngram-workspace" hidden>
+                        <section class="panel ngram-toolbar" aria-label="N-gram model controls">
+                            <div class="ngram-toolbar-group">
+                                <label class="ngram-field-label" for="ngram-model-select">Model
+                                    <select id="ngram-model-select" class="ngram-select"></select>
+                                </label>
+                                <span id="ngram-clone-badge" class="ngram-badge" data-tone="ok">Serving pristine base</span>
+                                <button id="ngram-refresh-button" class="button button-secondary" type="button">Refresh</button>
+                            </div>
+                            <p id="ngram-feedback" class="ngram-feedback" role="status" aria-live="polite"></p>
+                        </section>
+                        <div id="ngram-overview-cards" class="ngram-overview-grid"></div>
+                        <div id="ngram-tablist" class="ngram-tablist" role="tablist" focusgroup="tablist nomemory" aria-label="N-gram database tools">
+                            <button type="button" role="tab" id="ngram-tab-facts" data-ngram-panel="ngram-panel-facts" aria-selected="true" focusgroupstart>Facts &amp; SQL</button>
+                            <button type="button" role="tab" id="ngram-tab-explorer" data-ngram-panel="ngram-panel-explorer" aria-selected="false">360° Fact Explorer</button>
+                            <button type="button" role="tab" id="ngram-tab-shards" data-ngram-panel="ngram-panel-shards" aria-selected="false">128-Shard Map</button>
+                            <button type="button" role="tab" id="ngram-tab-verify" data-ngram-panel="ngram-panel-verify" aria-selected="false">Quick Verify</button>
+                        </div>
+                        <div role="tabpanel" id="ngram-panel-facts" aria-labelledby="ngram-tab-facts">
+                            <div class="ngram-tabpanel-body">
+                                <section class="panel" aria-labelledby="ngram-guided-heading">
+                                    <h3 id="ngram-guided-heading">Compile Fact into Layer-1 N-Gram Rows</h3>
+                                    <div class="ngram-form-grid">
+                                        <label class="ngram-field-label" for="ngram-fact-shape">Shape
+                                            <select id="ngram-fact-shape" class="ngram-select">
+                                                <option value="triple">Entity · Relation · Value</option>
+                                                <option value="phrase_fact">Phrase · Fact Text</option>
+                                            </select>
+                                        </label>
+                                        <label class="ngram-field-label" for="ngram-entity-input">Entity or Phrase
+                                            <input id="ngram-entity-input" class="ngram-input" type="text" placeholder="Valdoria">
+                                        </label>
+                                        <label id="ngram-relation-wrap" class="ngram-field-label" for="ngram-relation-input">Relation
+                                            <input id="ngram-relation-input" class="ngram-input" type="text" placeholder="capital">
+                                        </label>
+                                        <label class="ngram-field-label" for="ngram-value-input">Target Value
+                                            <input id="ngram-value-input" class="ngram-input" type="text" placeholder="Aurelia">
+                                        </label>
+                                        <button id="ngram-insert-button" class="button button-primary" type="button">Compile Fact</button>
+                                    </div>
+                                </section>
+                                <section class="panel" aria-labelledby="ngram-sql-heading">
+                                    <h3 id="ngram-sql-heading">SQL Workbench</h3>
+                                    <textarea id="ngram-sql-textarea" class="ngram-textarea" aria-label="N-gram SQL statement" placeholder="SELECT * FROM facts;"></textarea>
+                                    <div class="ngram-actions-row">
+                                        <button id="ngram-run-sql-button" class="button button-secondary" type="button">Run SQL</button>
+                                        <button id="ngram-refine-button" class="button button-secondary" type="button">Refine Pending Paraphrases</button>
+                                    </div>
+                                </section>
+                                <section class="panel" aria-labelledby="ngram-stored-heading">
+                                    <h3 id="ngram-stored-heading">Committed Physical Facts</h3>
+                                    <p id="ngram-facts-empty" class="panel-note">No compiled N-gram facts stored yet. Base checkpoint weights are active.</p>
+                                    <div id="ngram-facts-wrapper" class="ngram-table-wrapper" tabindex="0" role="region" aria-labelledby="ngram-facts-caption" hidden>
+                                        <table class="ngram-facts-table">
+                                            <caption id="ngram-facts-caption">Active facts verified by live SHA-256 checks on 72-byte SafeTensors rows</caption>
+                                            <thead>
+                                                <tr>
+                                                    <th scope="col">Fact</th>
+                                                    <th scope="col">Trigger</th>
+                                                    <th scope="col">Relation</th>
+                                                    <th scope="col">Compiled Value</th>
+                                                    <th scope="col">Rows &amp; Integrity</th>
+                                                    <th scope="col">Phrasings</th>
+                                                    <th scope="col">Status</th>
+                                                    <th scope="col">Actions</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody id="ngram-facts-body"></tbody>
+                                        </table>
+                                    </div>
+                                </section>
+                            </div>
+                        </div>
+                        <div role="tabpanel" id="ngram-panel-explorer" aria-labelledby="ngram-tab-explorer" hidden>
+                            <div class="ngram-tabpanel-body">
+                                <section class="panel" aria-labelledby="ngram-explorer-heading">
+                                    <h3 id="ngram-explorer-heading">360° Phrase X-Ray &amp; Causal Ablation</h3>
+                                    <div class="ngram-form-grid">
+                                        <label class="ngram-field-label" for="ngram-explore-input">Phrase or Question
+                                            <input id="ngram-explore-input" class="ngram-input" type="text" placeholder="What is the capital of Valdoria?">
+                                        </label>
+                                        <div class="ngram-actions-row">
+                                            <button id="ngram-probe-button" class="button button-primary" type="button">Run Phrase X-Ray</button>
+                                            <button id="ngram-ablate-button" class="button button-secondary" type="button">Run Causal Ablation</button>
+                                        </div>
+                                    </div>
+                                    <div id="ngram-probe-output" class="ngram-token-list"></div>
+                                    <div id="ngram-ablate-output"></div>
+                                </section>
+                            </div>
+                        </div>
+                        <div role="tabpanel" id="ngram-panel-shards" aria-labelledby="ngram-tab-shards" hidden>
+                            <div class="ngram-tabpanel-body">
+                                <section class="panel" aria-labelledby="ngram-shards-heading">
+                                    <h3 id="ngram-shards-heading">128-Shard Storage Map &amp; Row Lookup</h3>
+                                    <div class="ngram-form-grid">
+                                        <label class="ngram-field-label" for="ngram-row-id-input">Global Row ID (0 – 160,003,583)
+                                            <input id="ngram-row-id-input" class="ngram-input" type="number" min="0" max="160003583" step="1" placeholder="0">
+                                        </label>
+                                        <button id="ngram-inspect-row-button" class="button button-secondary" type="button">Inspect 72-Byte Row</button>
+                                    </div>
+                                    <p id="ngram-shard-summary" class="panel-note"></p>
+                                    <div id="ngram-shards-grid" class="ngram-shards-grid"></div>
+                                </section>
+                            </div>
+                        </div>
+                        <div role="tabpanel" id="ngram-panel-verify" aria-labelledby="ngram-tab-verify" hidden>
+                            <div class="ngram-tabpanel-body">
+                                <section class="panel" aria-labelledby="ngram-verify-heading">
+                                    <h3 id="ngram-verify-heading">Zero-Hint Greedy Verification</h3>
+                                    <div class="ngram-form-grid">
+                                        <label class="ngram-field-label" for="ngram-ask-input">Question
+                                            <input id="ngram-ask-input" class="ngram-input" type="text" placeholder="What is the nightly version of Rust?">
+                                        </label>
+                                        <button id="ngram-ask-button" class="button button-primary" type="button">Verify Reply</button>
+                                    </div>
+                                    <div id="ngram-ask-output"></div>
+                                </section>
+                            </div>
+                        </div>
+                    </div>
+                </section>
+
                 <section id="settings-view" class="observatory-view" data-observatory-view="settings" aria-labelledby="settings-title" hidden>
                     <div class="configuration-page">
                         <div class="configuration-page-heading">
@@ -534,6 +672,15 @@
                     <pre id="configuration-preview"></pre>
                 </dialog>
                 <dialog id="model-update-permission-dialog" class="model-update-dialog"></dialog>
+                <dialog id="ngram-row-dialog" class="ngram-row-dialog" closedby="any" aria-labelledby="ngram-row-dialog-title">
+                    <div class="ngram-dialog-header">
+                        <h1 id="ngram-row-dialog-title">N-Gram Row Inspector</h1>
+                        <form method="dialog">
+                            <button id="ngram-row-dialog-close" class="button button-secondary" type="submit" autofocus>Close</button>
+                        </form>
+                    </div>
+                    <div id="ngram-row-dialog-body" class="ngram-tabpanel-body"></div>
+                </dialog>
             </main>
             <footer class="observatory-footer">
                 <span>Astronomical Observatory · <span id="footer-application-identity">Local console</span></span>
@@ -574,6 +721,8 @@
     <script src="/configuration-pages.js" defer></script>
     <script src="/neural-engine-panel.js" defer></script>
     <script src="/clients.js" defer></script>
+    <script src="/ngram-render.js" defer></script>
+    <script src="/ngram.js" defer></script>
     <script src="/console.js" defer></script>
     <script src="/overview.js" defer></script>
     <script src="/overview-next-step.js" defer></script>

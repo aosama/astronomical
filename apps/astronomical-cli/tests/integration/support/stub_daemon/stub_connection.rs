@@ -126,8 +126,8 @@ async fn answer_stub_request(
             .await;
             ConnectionFlow::Finished
         }
-        DaemonRequest::TrainDecisionModel { .. } => {
-            send_frames_and_close(protocol_writer, vec![training_refusal()]).await;
+        DaemonRequest::TrainDecisionModel { .. } | DaemonRequest::NgramDatabase { .. } => {
+            refuse_unscripted_stub_request(protocol_writer, &daemon_request).await;
             ConnectionFlow::Finished
         }
         helper_model_request @ (DaemonRequest::EmbedGenerate { .. }
@@ -147,6 +147,19 @@ async fn answer_stub_request(
             ConnectionFlow::Finished
         }
     }
+}
+
+async fn refuse_unscripted_stub_request(
+    protocol_writer: StubConnectionWriter,
+    daemon_request: &DaemonRequest,
+) {
+    let refusal = match daemon_request {
+        DaemonRequest::NgramDatabase { .. } => DaemonResponse::NgramDatabaseFailed {
+            reason: "stub daemon does not script ngram".to_owned(),
+        },
+        _ => training_refusal(),
+    };
+    send_frames_and_close(protocol_writer, vec![refusal]).await;
 }
 
 async fn answer_handshake(protocol_writer: &mut StubConnectionWriter) {

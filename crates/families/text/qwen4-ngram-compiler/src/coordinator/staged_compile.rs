@@ -1,0 +1,424 @@
+//! Staged verify-driven `EngramEdit` compilation coordinator with atomic `.safetensors` + catalog commits.
+
+use std::collections::{BTreeMap, HashMap};
+use std::time::{Duration, Instant};
+
+use ngram_database_contract::{
+    CompileBudgetMode, FactCompileStatus, OptimizationStepSnapshot, PhrasingVerificationRecord,
+    TouchedRowRecord, does_reply_satisfy_fact,
+};
+
+use crate::coordinator::database::Qwen4NgramCompilerSession;
+use crate::coordinator::staged_polish::PolishGroupRequest;
+use crate::error::Qwen4NgramCompilerError;
+use crate::fact_compiler::engram_edit_stage2::EngramEditCompileRequest;
+use crate::fact_compiler::{CompiledRowPayload, compile_facts_via_engram_edit};
+use crate::target_rows::{
+    PhrasingTrainingSpec, TrainingSequencePlan, build_phrasing_specs_for_facts,
+    select_fact_group_ngram_rows,
+};
+
+/// Summary returned after compiling and verifying one phrase group.
+#[derive(Clone, Debug)]
+pub struct GroupCompileSummary {
+    pub compile_status: FactCompileStatus,
+    pub status_message: String,
+    pub restored_row_count: usize,
+}
+
+const VERIFICATION_MAX_NEW_TOKENS: usize = 64;
+pub(crate) const MAX_UNBOUNDED_POLISH_ROUNDS: usize = 2;
+
+struct FinalizeGroupArgs<'a> {
+    phrase_key_lower: &'a str,
+    specs: &'a [PhrasingTrainingSpec],
+    baseline_map: &'a HashMap<u64, Vec<f32>>,
+    started_at: Instant,
+    budget_secs: u64,
+    budget_mode: CompileBudgetMode,
+    restored_row_count: usize,
+}
+
+impl Qwen4NgramCompilerSession {
+    /// Compiles `phrase_key_lower` via `EngramEdit`, atomically commits rows, greedy-verifies all
+    /// phrasings, and either polishes failing phrasings or yields `Refining` at the foreground budget.
+    pub(crate) fn compile_and_verify_phrase_group(
+        &mut self,
+        phrase_key_lower: &str,
+        budget_mode: CompileBudgetMode,
+        on_progress: &mut impl FnMut(&str),
+    ) -> Result<GroupCompileSummary, Qwen4NgramCompilerError> {
+        let group_inputs = self.collect_group_compilable_inputs(phrase_key_lower);
+        if group_inputs.is_empty() {
+            return Ok(GroupCompileSummary {
+                compile_status: FactCompileStatus::Locked,
+                status_message: "No active facts in phrase group.".to_owned(),
+                restored_row_count: 0,
+            });
+        }
+        let started_at = Instant::now();
+        let budget_secs = self
+            .compiler_settings
+            .foreground_compile_budget_seconds
+            .max(12);
+        let stage1_deadline = compute_stage1_deadline(started_at, budget_secs, budget_mode);
+        let specs =
+            build_phrasing_specs_for_facts(&self.tokenizer, &self.ngram_store, &group_inputs)?;
+        let sequences: Vec<TrainingSequencePlan> =
+            specs.iter().map(|spec| spec.sequence.clone()).collect();
+        let trainable_row_ids = select_fact_group_ngram_rows(
+            &self.tokenizer,
+            &self.ngram_store,
+            &group_inputs,
+            &sequences,
+        )?;
+        let baseline_map = self.collect_phrase_group_baselines_map(phrase_key_lower);
+        let weights = self.loaded_weights_rc();
+        let engram_outcome = compile_facts_via_engram_edit(
+            EngramEditCompileRequest {
+                config: &self.config,
+                weights: &weights,
+                ngram_store: &self.ngram_store,
+                baseline_unscaled_by_row: &baseline_map,
+                specs: &specs,
+                trainable_row_ids: &trainable_row_ids,
+                settings: self.compiler_settings,
+                stage1_deadline,
+            },
+            &mut *on_progress,
+        )?;
+        let restored_row_count = self.commit_full_group_rows_atomically(
+            phrase_key_lower,
+            &engram_outcome.compiled_rows,
+            engram_outcome.final_mean_target_probability,
+            started_at.elapsed().as_secs_f64() * 1000.0,
+            engram_outcome.step_history,
+        )?;
+        let mut verifications = self.verify_phrasing_specs(&specs, on_progress)?;
+        self.finalize_or_polish_group(
+            FinalizeGroupArgs {
+                phrase_key_lower,
+                specs: &specs,
+                baseline_map: &baseline_map,
+                started_at,
+                budget_secs,
+                budget_mode,
+                restored_row_count,
+            },
+            &mut verifications,
+            on_progress,
+        )
+    }
+
+    /// Completes targeted STE polish and greedy verification for any phrase group left in `Refining`.
+    /// Returns `(refined_group_count, mutated_disk_rows)`.
+    pub fn continue_pending_refinements(
+        &mut self,
+        mut on_progress: impl FnMut(&str),
+    ) -> Result<(usize, bool), Qwen4NgramCompilerError> {
+        let pending_phrases = self.collect_refining_phrase_keys();
+        if pending_phrases.is_empty() {
+            return Ok((0, false));
+        }
+        self.ensure_gpu_loaded(&mut on_progress)?;
+        let mut completed_groups = 0_usize;
+        let mut mutated_rows = false;
+        for phrase_key in &pending_phrases {
+            let group_inputs = self.collect_group_compilable_inputs(phrase_key);
+            if group_inputs.is_empty() {
+                continue;
+            }
+            let started_at = Instant::now();
+            let specs =
+                build_phrasing_specs_for_facts(&self.tokenizer, &self.ngram_store, &group_inputs)?;
+            let baseline_map = self.collect_phrase_group_baselines_map(phrase_key);
+            let mut verifications =
+                self.reuse_or_run_verifications(phrase_key, &specs, &mut on_progress)?;
+            on_progress(&format!(
+                "[refine] Continuing background refinement for '{phrase_key}'…"
+            ));
+            let group_mutated = self.run_polish_rounds_for_failures(
+                PolishGroupRequest {
+                    phrase_key_lower: phrase_key,
+                    specs: &specs,
+                    baseline_map: &baseline_map,
+                    polish_deadline: None,
+                    max_rounds: MAX_UNBOUNDED_POLISH_ROUNDS,
+                },
+                &mut verifications,
+                &mut on_progress,
+            )?;
+            mutated_rows |= group_mutated;
+            let next_status = if verifications.iter().all(|rec| rec.passed) {
+                FactCompileStatus::Locked
+            } else {
+                FactCompileStatus::Refining
+            };
+            self.update_group_verification_state(
+                phrase_key,
+                next_status,
+                &verifications,
+                started_at.elapsed().as_secs_f64() * 1000.0,
+                true,
+            )?;
+            completed_groups += 1;
+        }
+        Ok((completed_groups, mutated_rows))
+    }
+
+    fn finalize_or_polish_group(
+        &mut self,
+        args: FinalizeGroupArgs<'_>,
+        verifications: &mut [PhrasingVerificationRecord],
+        on_progress: &mut impl FnMut(&str),
+    ) -> Result<GroupCompileSummary, Qwen4NgramCompilerError> {
+        if verifications.iter().all(|rec| rec.passed) {
+            self.update_group_verification_state(
+                args.phrase_key_lower,
+                FactCompileStatus::Locked,
+                verifications,
+                args.started_at.elapsed().as_secs_f64() * 1000.0,
+                false,
+            )?;
+            return Ok(build_summary_from_verifications(
+                FactCompileStatus::Locked,
+                verifications,
+                args.started_at.elapsed().as_secs_f32(),
+                args.restored_row_count,
+            ));
+        }
+        if should_yield_to_background(args.started_at, args.budget_secs, args.budget_mode) {
+            self.update_group_verification_state(
+                args.phrase_key_lower,
+                FactCompileStatus::Refining,
+                verifications,
+                args.started_at.elapsed().as_secs_f64() * 1000.0,
+                false,
+            )?;
+            return Ok(build_summary_from_verifications(
+                FactCompileStatus::Refining,
+                verifications,
+                args.started_at.elapsed().as_secs_f32(),
+                args.restored_row_count,
+            ));
+        }
+        let polish_deadline = select_polish_deadline(
+            args.started_at,
+            args.budget_secs,
+            args.budget_mode,
+            on_progress,
+        );
+        let max_rounds = if polish_deadline.is_some() {
+            1
+        } else {
+            MAX_UNBOUNDED_POLISH_ROUNDS
+        };
+        self.run_polish_rounds_for_failures(
+            PolishGroupRequest {
+                phrase_key_lower: args.phrase_key_lower,
+                specs: args.specs,
+                baseline_map: args.baseline_map,
+                polish_deadline,
+                max_rounds,
+            },
+            verifications,
+            on_progress,
+        )?;
+        let status = if verifications.iter().all(|rec| rec.passed) {
+            FactCompileStatus::Locked
+        } else {
+            FactCompileStatus::Refining
+        };
+        self.update_group_verification_state(
+            args.phrase_key_lower,
+            status,
+            verifications,
+            args.started_at.elapsed().as_secs_f64() * 1000.0,
+            false,
+        )?;
+        Ok(build_summary_from_verifications(
+            status,
+            verifications,
+            args.started_at.elapsed().as_secs_f32(),
+            args.restored_row_count,
+        ))
+    }
+
+    pub(crate) fn verify_phrasing_specs(
+        &mut self,
+        specs: &[PhrasingTrainingSpec],
+        on_progress: &mut impl FnMut(&str),
+    ) -> Result<Vec<PhrasingVerificationRecord>, Qwen4NgramCompilerError> {
+        let mut records = Vec::with_capacity(specs.len());
+        for (spec_index, spec) in specs.iter().enumerate() {
+            records.push(self.verify_single_phrasing(
+                spec,
+                spec_index + 1,
+                specs.len(),
+                on_progress,
+            )?);
+        }
+        Ok(records)
+    }
+
+    pub(crate) fn verify_single_phrasing(
+        &mut self,
+        spec: &PhrasingTrainingSpec,
+        position: usize,
+        total: usize,
+        on_progress: &mut impl FnMut(&str),
+    ) -> Result<PhrasingVerificationRecord, Qwen4NgramCompilerError> {
+        let report = self.ask_model(
+            &spec.question_text,
+            VERIFICATION_MAX_NEW_TOKENS,
+            false,
+            |_| {},
+        )?;
+        let passed = does_reply_satisfy_fact(&report.reply_text, &spec.required_answer_value);
+        let status_mark = if passed { "PASS" } else { "FAIL" };
+        on_progress(&format!(
+            "[verify {position}/{total} {status_mark}] '{}' -> '{}'",
+            spec.question_text,
+            report.reply_text.trim()
+        ));
+        Ok(PhrasingVerificationRecord {
+            question: spec.question_text.clone(),
+            reply_text: report.reply_text.trim().to_owned(),
+            passed,
+        })
+    }
+
+    fn reuse_or_run_verifications(
+        &mut self,
+        phrase_key_lower: &str,
+        specs: &[PhrasingTrainingSpec],
+        on_progress: &mut impl FnMut(&str),
+    ) -> Result<Vec<PhrasingVerificationRecord>, Qwen4NgramCompilerError> {
+        let existing = self.existing_group_verifications(phrase_key_lower);
+        if existing.len() == specs.len()
+            && existing
+                .iter()
+                .zip(specs)
+                .all(|(rec, spec)| rec.question == spec.question_text)
+        {
+            return Ok(existing);
+        }
+        self.verify_phrasing_specs(specs, on_progress)
+    }
+
+    fn commit_full_group_rows_atomically(
+        &mut self,
+        phrase_key_lower: &str,
+        compiled_rows: &[CompiledRowPayload],
+        mean_probability: f32,
+        elapsed_ms: f64,
+        step_history: Vec<OptimizationStepSnapshot>,
+    ) -> Result<usize, Qwen4NgramCompilerError> {
+        let touched_records = self.write_compiled_rows_to_disk(compiled_rows)?;
+        self.apply_group_compile_metadata(
+            phrase_key_lower,
+            mean_probability,
+            elapsed_ms,
+            &touched_records,
+            &step_history,
+        );
+        let restored = self.restore_orphaned_rows_on_disk()?;
+        self.ngram_store.sync_all()?;
+        self.catalog_save_atomic()?;
+        Ok(restored)
+    }
+
+    pub(crate) fn merge_subset_rows_atomically(
+        &mut self,
+        phrase_key_lower: &str,
+        updated_subset: &[CompiledRowPayload],
+        subset_probability: f32,
+        subset_history: Vec<OptimizationStepSnapshot>,
+    ) -> Result<(), Qwen4NgramCompilerError> {
+        let new_records = self.write_compiled_rows_to_disk(updated_subset)?;
+        let mut by_row_id: BTreeMap<u64, TouchedRowRecord> = self
+            .existing_group_touched_rows(phrase_key_lower)
+            .into_iter()
+            .map(|rec| (rec.global_row_id, rec))
+            .collect();
+        for updated_rec in new_records {
+            by_row_id.insert(updated_rec.global_row_id, updated_rec);
+        }
+        let merged_rows: Vec<TouchedRowRecord> = by_row_id.into_values().collect();
+        self.merge_group_polish_metadata(
+            phrase_key_lower,
+            subset_probability,
+            &merged_rows,
+            &subset_history,
+        );
+        self.ngram_store.sync_all()?;
+        self.catalog_save_atomic()
+    }
+}
+
+fn select_polish_deadline(
+    started_at: Instant,
+    budget_secs: u64,
+    budget_mode: CompileBudgetMode,
+    on_progress: &mut impl FnMut(&str),
+) -> Option<Instant> {
+    match budget_mode {
+        CompileBudgetMode::ForegroundBudgeted => {
+            Some(started_at + Duration::from_secs(budget_secs.saturating_sub(2)))
+        }
+        CompileBudgetMode::RunUntilComplete => {
+            if started_at.elapsed().as_secs() >= budget_secs {
+                on_progress(
+                    "[compile] Primary solve done; polishing remaining failing paraphrase(s)…",
+                );
+            }
+            None
+        }
+    }
+}
+
+fn compute_stage1_deadline(
+    started_at: Instant,
+    budget_secs: u64,
+    mode: CompileBudgetMode,
+) -> Option<Instant> {
+    match mode {
+        CompileBudgetMode::ForegroundBudgeted => {
+            Some(started_at + Duration::from_secs(budget_secs.max(15)))
+        }
+        CompileBudgetMode::RunUntilComplete => None,
+    }
+}
+
+fn should_yield_to_background(
+    started_at: Instant,
+    budget_secs: u64,
+    mode: CompileBudgetMode,
+) -> bool {
+    mode == CompileBudgetMode::ForegroundBudgeted
+        && started_at.elapsed() >= Duration::from_secs(budget_secs.saturating_sub(4))
+}
+
+fn build_summary_from_verifications(
+    compile_status: FactCompileStatus,
+    verifications: &[PhrasingVerificationRecord],
+    elapsed_secs: f32,
+    restored_row_count: usize,
+) -> GroupCompileSummary {
+    let total = verifications.len();
+    let passed = verifications.iter().filter(|rec| rec.passed).count();
+    let remaining = total.saturating_sub(passed);
+    let status_message = match compile_status {
+        FactCompileStatus::Locked => {
+            format!("Locked all {total}/{total} phrasings in {elapsed_secs:.1}s.")
+        }
+        FactCompileStatus::Refining => format!(
+            "Verified {passed}/{total} phrasings in {elapsed_secs:.1}s; continuing background compilation for {remaining} remaining phrasing(s)."
+        ),
+    };
+    GroupCompileSummary {
+        compile_status,
+        status_message,
+        restored_row_count,
+    }
+}

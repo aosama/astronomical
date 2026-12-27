@@ -1,0 +1,31 @@
+//! Pure-Rust wire and domain contracts for Qwen4's Layer-1 PLE N-gram SQL database,
+//! `EngramEdit` compilation telemetry, and 360-degree exploration reports.
+
+#![forbid(unsafe_code)]
+
+pub mod compiler_types;
+pub mod explorer_types;
+pub mod row_types;
+pub mod sql_types;
+pub mod worker_types;
+
+#[cfg(test)]
+mod contract_tests;
+
+pub use compiler_types::{
+    CompileBudgetMode, FactCompileStatus, FactCompilerSettings, OptimizationStepSnapshot,
+    PhrasingVerificationRecord, StoredNgramFact, TouchedRowRecord, does_reply_satisfy_fact,
+};
+pub use explorer_types::{
+    InferenceReplyReport, NgramAblationReport, NgramDatabaseOverview, NgramModelSlotSummary,
+    PhraseXrayReport, PromptTokenTelemetry, SqlExecutionOutput, TokenPhraseXray,
+    TokenProbabilityCandidate, VerifiedSelectedFact, XrayHeadSummary,
+};
+pub use row_types::{
+    HeadNgramHit, InspectedHeadRow, NgramRowCoordinate, QuantizedHeadRowBytes, ShardAtlasEntry,
+    TokenNgramTrace,
+};
+pub use sql_types::{FactInputShape, SqlCommand, WhereClause};
+pub use worker_types::{
+    NgramDaemonAction, NgramWorkerJob, NgramWorkerOperation, NgramWorkerOutcome,
+};

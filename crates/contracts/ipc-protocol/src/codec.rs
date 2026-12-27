@@ -10,3 +10,4 @@ pub(crate) mod protocol_reader;
 #[cfg(test)]
 pub(crate) mod protocol_round_trip_test_support;
 pub(crate) mod protocol_writer;
+pub(crate) mod worker_event;

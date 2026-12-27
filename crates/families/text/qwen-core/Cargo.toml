@@ -42,6 +42,7 @@ memory-policy = { path = "../../../foundation/memory-policy" }
 mlx-bridge = { workspace = true, optional = true }
 model-primitives = { path = "../../../engine/model-primitives" }
 prism-hadamard = { path = "../../../weight-formats/prism-hadamard" }
+qwen4-ngram-store = { path = "../../../foundation/qwen4-ngram-store" }
 runtime-integration = { path = "../../../hardware/runtime-integration", features = ["mlx"], optional = true }
 test-harness = { path = "../../../../verification/test-harness", features = ["test-fixtures"], optional = true }
 text-generation = { path = "../text-generation" }
