@@ -11,8 +11,6 @@ pub mod dense_mtp_head_test_support;
 pub mod dense_tensor_spec;
 #[cfg(feature = "direct-mlx")]
 mod dtype_validation;
-#[cfg(feature = "direct-mlx")]
-pub mod expert_gate_up_fusion_plan;
 mod folded_ternary_artifact;
 mod memory_geometry_measurements;
 pub mod moe_mtp_head_tensor_spec;

@@ -26,6 +26,12 @@ pub struct Qwen3_5InferenceExecution {
     /// with the load result.
     pub(in crate::qwen3_5_text) prompt_processing_chunk_report:
         Option<ipc_protocol::PromptProcessingChunkReport>,
+    /// Pre-settlement chunk inputs retained so loading reconciles startup
+    /// placement and chunk size against the live memory governor (issue #2679).
+    pub(in crate::qwen3_5_text) startup_prompt_chunk_policy:
+        Option<super::engine_construction::StartupPromptChunkPolicy>,
+    /// Final startup placement derived from the loaded model's memory governor.
+    pub(in crate::qwen3_5_text) settled_engine_placement: Option<crate::EnginePlacement>,
 }
 
 pub type Qwen3_5EngineState = Qwen3_5InferenceExecution;

@@ -26,12 +26,12 @@ pub(super) fn measure_sparse_artifact_residency_geometry(
     let validated_artifact = Qwen3_5ArtifactValidator::new()
         .validate(model_directory, MAXIMUM_OUTPUT_TOKEN_COUNT)
         .expect("the configured sparse artifact should validate");
-    let (model_geometry, required_headroom_bytes) =
+    let model_geometry =
         model_memory_geometry_from_validated_artifact(&validated_artifact, model_directory)
             .expect("the configured sparse artifact should expose disk RAM geometry");
     let complete_residency_boundary = CompleteResidencyHeadroomBoundary::from_model_geometry(
         model_geometry,
-        required_headroom_bytes,
+        model_geometry.largest_complete_expert_layer_bytes,
     );
     SparseArtifactResidencyGeometry {
         complete_residency_with_headroom_bytes: complete_residency_boundary

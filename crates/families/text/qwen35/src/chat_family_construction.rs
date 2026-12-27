@@ -23,9 +23,15 @@ mod qwen3_5_startup_storage;
 
 pub use chat_engine::{ModelFamilyInferenceEngine, boxed_chat_engine};
 #[cfg(feature = "direct-mlx")]
+pub(crate) use qwen3_5_engine_selection::{ModelChunkArchitecture, engine_start_choice};
+#[cfg(feature = "direct-mlx")]
 pub use qwen3_5_model_startup::initialize_qwen3_5_model;
 #[cfg(feature = "direct-mlx")]
 pub use qwen3_5_model_startup_error::Qwen3_5ModelStartupError;
+#[cfg(feature = "direct-mlx")]
+pub(crate) use qwen3_5_prompt_chunk_settlement::{
+    SettledPromptChunk, settle_prompt_chunk, this_macs_prompt_chunk_gpu,
+};
 
 #[cfg(feature = "direct-mlx")]
 mod family_types;

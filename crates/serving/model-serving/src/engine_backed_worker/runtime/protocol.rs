@@ -103,7 +103,7 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
     /// Loads the autoregressive engine and announces readiness with the
     /// processor's ready event, the expert-mode fact, any pending runtime
     /// feature configuration, and the first memory/astro-ssd-prompt-cache samples.
-    async fn announce_autoregressive_readiness<WriteTransport>(
+    pub(in crate::engine_backed_worker) async fn announce_autoregressive_readiness<WriteTransport>(
         &mut self,
         loaded_model: &mut LoadedModel<Engines::Processor, Engines::Engine>,
         event_writer: &mut ProtocolWriter<WriteTransport>,
@@ -117,6 +117,9 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
                 .await?;
         self.minimum_mlx_memory_ceiling_bytes =
             engine_load_result.minimum_mlx_memory_ceiling_bytes();
+        self.engine_placement = engine_load_result
+            .engine_placement()
+            .or(self.engine_placement);
         event_writer.send_event(&ready_event).await?;
         // The menu's expert-mode label must be reported fact from the moment readiness
         // is published. Without this event the label stays a daemon-side fallback

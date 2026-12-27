@@ -283,7 +283,7 @@ fn collect_artifact_numbers(
         .map_err(|error| {
             format!("the model directory did not validate as a qwen3_5 artifact: {error}",)
         })?;
-    let (model_geometry, _startup_headroom_bytes) =
+    let model_geometry =
         model_memory_geometry_from_validated_artifact(&validated_artifact, model_directory)
             .map_err(memory_geometry_error_message)?;
     let payload_sizes = artifact_payload_sizes(&validated_artifact)?;

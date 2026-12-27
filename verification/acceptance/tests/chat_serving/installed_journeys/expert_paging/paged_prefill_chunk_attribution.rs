@@ -123,19 +123,19 @@ fn derive_paging_ceiling(
     validated_artifact: &ValidatedQwen3_5Artifact,
     model_directory: &Path,
 ) -> (u64, u64) {
-    let (model_geometry, required_headroom_bytes) =
+    let model_geometry =
         model_memory_geometry_from_validated_artifact(validated_artifact, model_directory)
             .expect("the sparse artifact should expose disk RAM geometry");
     let residency_boundary = CompleteResidencyHeadroomBoundary::from_model_geometry(
         model_geometry,
-        required_headroom_bytes,
+        model_geometry.largest_complete_expert_layer_bytes,
     );
     let paging_ceiling_bytes = residency_boundary
         .paging_ceiling_bytes()
         .expect("this sparse artifact must have a paging ceiling below complete residency");
     eprintln!(
-        "[paged-prefill-attribution] status=progress phase=derived_ceiling complete_expert_payload_bytes={} headroom_bytes={required_headroom_bytes} paging_ceiling_bytes={paging_ceiling_bytes}",
-        model_geometry.complete_expert_payload_bytes
+        "[paged-prefill-attribution] status=progress phase=derived_ceiling complete_expert_payload_bytes={} headroom_bytes={} paging_ceiling_bytes={paging_ceiling_bytes}",
+        model_geometry.complete_expert_payload_bytes, residency_boundary.required_headroom_bytes
     );
     (
         model_geometry.complete_expert_payload_bytes,

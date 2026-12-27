@@ -339,7 +339,7 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
     /// Loads the autoregressive replacement: the engine load is attributed, its
     /// ready event is derived from the processor, and the startup residency
     /// facts carry into the worker state.
-    async fn load_autoregressive_replacement<WriteTransport>(
+    pub(in crate::engine_backed_worker) async fn load_autoregressive_replacement<WriteTransport>(
         &self,
         processor: Engines::Processor,
         engine: Engines::Engine,
@@ -363,13 +363,16 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
             engine_load_result.expert_memory_mode(),
             minimum,
         )?;
+        let settled_engine_placement = engine_load_result
+            .engine_placement()
+            .unwrap_or(engine_placement);
         let runtime_configuration = model_configuration.runtime_configuration();
         Ok(LoadedReplacement {
             replacement_runtime: LoadedRuntime::Autoregressive(replacement_model),
             model_swapped_event: event,
             minimum_mlx_memory_ceiling_bytes: minimum,
             runtime_configuration,
-            engine_placement: Some(engine_placement),
+            engine_placement: Some(settled_engine_placement),
             load_status_events: LoadStatusEvents {
                 engine_status_events: engine_load_result.engine_status_events(),
             },

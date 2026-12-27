@@ -2,6 +2,7 @@ use ipc_protocol::{
     CustomMetalKernelReport, DraftModelStatus, ExpertMemoryMode, NeuralEnginePrefillStatus,
     PromptProcessingChunkReport,
 };
+use memory_policy::placement::EnginePlacement;
 
 /// Immutable readiness metadata captured after all engine load transitions.
 ///
@@ -10,6 +11,9 @@ use ipc_protocol::{
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EngineLoadResult {
     expert_memory_mode: Option<ExpertMemoryMode>,
+    /// Governor-settled startup placement once loading has probed working
+    /// buffers and opened the memory governor (issue #2679).
+    engine_placement: Option<EnginePlacement>,
     minimum_mlx_memory_ceiling_bytes: u64,
     neural_engine_prefill_status: NeuralEnginePrefillStatus,
     /// `None` for an engine that never looks for a drafter, so it announces nothing.
@@ -25,12 +29,30 @@ impl EngineLoadResult {
     pub fn new() -> Self {
         Self {
             expert_memory_mode: None,
+            engine_placement: None,
             minimum_mlx_memory_ceiling_bytes: 1,
             neural_engine_prefill_status: NeuralEnginePrefillStatus::Off,
             draft_model_status: None,
             custom_metal_kernel_report: None,
             prompt_processing_chunk_report: None,
         }
+    }
+
+    /// Sets the governor-settled startup placement produced after load.
+    #[must_use]
+    pub const fn with_engine_placement(
+        mut self,
+        engine_placement: Option<EnginePlacement>,
+    ) -> Self {
+        self.engine_placement = engine_placement;
+        self
+    }
+
+    /// Returns the governor-settled startup placement, when the engine settled
+    /// one during load.
+    #[must_use]
+    pub const fn engine_placement(&self) -> Option<EnginePlacement> {
+        self.engine_placement
     }
 
     /// Sets the loaded model's expert-memory mode.

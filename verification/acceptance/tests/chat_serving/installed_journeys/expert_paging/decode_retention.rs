@@ -44,15 +44,12 @@ async fn should_not_restream_expert_pages_on_a_warm_paged_request() {
         let validated_artifact = Qwen3_5ArtifactValidator::new()
             .validate(&model_directory, u32::from(OUTPUT_TOKEN_COUNT))
             .expect("the sparse artifact should validate for the retention contract");
-        let (model_geometry, required_headroom_bytes) =
-            model_memory_geometry_from_validated_artifact(
-                &validated_artifact,
-                &model_directory,
-            )
-            .expect("the sparse artifact should expose RAM geometry");
+        let model_geometry =
+            model_memory_geometry_from_validated_artifact(&validated_artifact, &model_directory)
+                .expect("the sparse artifact should expose RAM geometry");
         let residency_boundary = CompleteResidencyHeadroomBoundary::from_model_geometry(
             model_geometry,
-            required_headroom_bytes,
+            model_geometry.largest_complete_expert_layer_bytes,
         );
         let paging_ceiling_bytes = residency_boundary.paging_ceiling_bytes().expect(
             "the sparse artifact must have a ceiling that pages experts while serving",

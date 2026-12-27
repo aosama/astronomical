@@ -18,7 +18,9 @@ use ipc_protocol::{
     WorkerDecodeAstroExpertCachePolicy,
 };
 
-use super::qwen3_5_engine_selection::{EngineStart, select_qwen3_5_engine_from_artifact};
+use super::qwen3_5_engine_selection::{
+    EngineStart, ModelChunkArchitecture, select_qwen3_5_engine_from_artifact,
+};
 use super::qwen3_5_model_startup_error::Qwen3_5ModelStartupError;
 use super::qwen3_5_prompt_chunk_settlement::{settle_prompt_chunk, this_macs_prompt_chunk_gpu};
 use super::qwen3_5_startup_storage::{
@@ -92,15 +94,17 @@ pub fn initialize_qwen3_5_model(
         max_output_tokens,
     )?;
     let artifact_metadata = ReviewedArtifactMetadata::from_validated_artifact(&validated_artifact);
-    let ((selected_engine, engine_placement), model_loading_performance_attribution) =
-        select_startup_engine(
-            model_loading_performance_attribution,
-            &mut performance_attribution_log,
-            &validated_artifact,
-            &model_directory_path,
-            active_memory_limit_bytes,
-            &artifact_metadata,
-        )?;
+    let (
+        (selected_engine, engine_placement, chunk_architecture),
+        model_loading_performance_attribution,
+    ) = select_startup_engine(
+        model_loading_performance_attribution,
+        &mut performance_attribution_log,
+        &validated_artifact,
+        &model_directory_path,
+        active_memory_limit_bytes,
+        &artifact_metadata,
+    )?;
     let (generation_processor, model_loading_performance_attribution) =
         initialize_generation_processor(
             model_loading_performance_attribution,
@@ -123,6 +127,7 @@ pub fn initialize_qwen3_5_model(
     );
     let qwen3_5_engine = construct_selected_qwen3_5_engine(
         selected_engine,
+        chunk_architecture,
         validated_artifact,
         active_memory_limit_bytes,
         mlx_buffer_cache_limit_bytes,
@@ -179,6 +184,7 @@ fn resolve_startup_storage(
 #[allow(clippy::too_many_arguments)]
 fn construct_selected_qwen3_5_engine(
     engine_start: EngineStart,
+    chunk_architecture: ModelChunkArchitecture,
     validated_artifact: ValidatedQwen3_5Artifact,
     active_memory_limit_bytes: usize,
     mlx_buffer_cache_limit_bytes: usize,
@@ -192,6 +198,7 @@ fn construct_selected_qwen3_5_engine(
     decode_astro_expert_cache_policy: WorkerDecodeAstroExpertCachePolicy,
     artifact_metadata: &ReviewedArtifactMetadata,
 ) -> Result<ModelFamilyInferenceEngine, Qwen3_5ModelStartupError> {
+    let configured_in_memory_chunk_tokens = chunking.prompt_processing_chunk_size_tokens;
     let settled_prompt_chunk =
         settle_prompt_chunk(chunking, engine_start, this_macs_prompt_chunk_gpu());
     construct_text_engine(
@@ -211,6 +218,12 @@ fn construct_selected_qwen3_5_engine(
             astro_neural_engine_program_cache_directory: startup_storage
                 .astro_neural_engine_program_cache_directory,
             prompt_processing_chunk_report: Some(settled_prompt_chunk.report),
+            startup_prompt_chunk_policy: Some(
+                crate::qwen3_5_text::inference_execution::StartupPromptChunkPolicy {
+                    configured_in_memory_chunk_tokens,
+                    architecture: chunk_architecture,
+                },
+            ),
         },
         artifact_metadata,
     )
@@ -264,7 +277,13 @@ fn select_startup_engine(
     model_directory_path: &std::path::Path,
     active_memory_limit_bytes: usize,
     artifact_metadata: &ReviewedArtifactMetadata,
-) -> Result<((EngineStart, EnginePlacement), PerformanceAttribution), Qwen3_5ModelStartupError> {
+) -> Result<
+    (
+        (EngineStart, EnginePlacement, ModelChunkArchitecture),
+        PerformanceAttribution,
+    ),
+    Qwen3_5ModelStartupError,
+> {
     match model_loading_performance_attribution.measure_operation(
         PerformanceOperation::ArtifactMemoryGeometry,
         |_performance_attribution| {

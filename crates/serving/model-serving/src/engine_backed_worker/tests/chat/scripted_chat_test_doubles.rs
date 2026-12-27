@@ -233,6 +233,7 @@ pub(crate) struct ScriptedChatEngine {
     next_token_index: usize,
     fatal_decode_reason: Option<String>,
     pub(super) initial_expert_memory_mode: Option<ExpertMemoryMode>,
+    pub(super) settled_engine_placement: Option<crate::EnginePlacement>,
     cancelled_generation_finalization: GenerationFinalization,
     active_generation_astro_ssd_prompt_cache_stats: Option<WorkerEvent>,
     astro_ssd_prompt_cache_clear_event: Option<WorkerEvent>,
@@ -306,6 +307,7 @@ impl ScriptedChatEngine {
             next_token_index: 0,
             fatal_decode_reason: None,
             initial_expert_memory_mode: None,
+            settled_engine_placement: None,
             cancelled_generation_finalization: GenerationFinalization::default(),
             active_generation_astro_ssd_prompt_cache_stats: None,
             astro_ssd_prompt_cache_clear_event: None,
@@ -414,7 +416,8 @@ impl InferenceEngine for ScriptedChatEngine {
     async fn load(&mut self) -> Result<EngineLoadResult, InferenceEngineError> {
         Ok(EngineLoadResult::new()
             .with_expert_memory_mode(self.initial_expert_memory_mode)
-            .with_minimum_mlx_memory_ceiling_bytes(self.load_floor_bytes))
+            .with_minimum_mlx_memory_ceiling_bytes(self.load_floor_bytes)
+            .with_engine_placement(self.settled_engine_placement))
     }
 
     async fn load_with_progress(

@@ -439,3 +439,128 @@ fn should_carry_the_probe_and_the_step_rise_in_the_reading() {
         0
     );
 }
+
+fn probed_governor(
+    limit_bytes: u64,
+    shape: ModelMemoryShape,
+    span_token_count: u32,
+    reading_working_bytes: u64,
+    writing_working_bytes: u64,
+) -> MemoryGovernor {
+    let mut governor = MemoryGovernor::new(limit_bytes, shape).expect("governor opens");
+    let _ = governor.record_probe(
+        LedgerPhase::ReadingPrompt { span_token_count },
+        reading_working_bytes,
+    );
+    let _ = governor.record_probe(LedgerPhase::WritingReply, writing_working_bytes);
+    governor
+}
+
+fn over_limit_wired_reading(
+    reading_milliseconds: u64,
+) -> crate::ledger::system_wired_ceiling::SystemWiredReading {
+    crate::ledger::system_wired_ceiling::SystemWiredReading {
+        system_wired_bytes: 40 * GIBIBYTE,
+        system_wire_limit_bytes: 36 * GIBIBYTE,
+        mlx_held_bytes: 12 * GIBIBYTE,
+        reading_milliseconds,
+    }
+}
+
+#[test]
+fn should_derive_startup_placement_from_governor_accounts_across_both_phases() {
+    let shape = ModelMemoryShape {
+        core_weight_bytes: 2 * GIBIBYTE,
+        streamable_weight_bytes: 20 * GIBIBYTE,
+        reading_prompt_stream_slot_bytes: 2 * GIBIBYTE,
+        writing_reply_stream_slot_bytes: GIBIBYTE / 2,
+    };
+    let reading_working_bytes = 600 * 1024 * 1024;
+    let writing_working_bytes = 400 * 1024 * 1024;
+
+    // Band between old static reserve (+0.53 GB) and governor deductions:
+    // total weights = 22 GiB; 22.8 GiB sits above old threshold (22.53 GiB)
+    // but below governor's 22 GiB + 2% margin + 0.8 GiB (reply working +
+    // mlx_buffer_cache). Both governor and startup placement must say stream.
+    let band_governor = probed_governor(
+        22 * GIBIBYTE + 800 * 1024 * 1024,
+        shape,
+        4_096,
+        reading_working_bytes,
+        writing_working_bytes,
+    );
+    assert!(
+        !band_governor
+            .startup_engine_placement(4_096)
+            .holds_whole_model(),
+        "limit inside the disagreement band must not claim complete residency"
+    );
+    assert!(
+        !band_governor
+            .accounts_while(LedgerPhase::WritingReply, 0)
+            .keeps_every_weight(&shape)
+    );
+
+    // Comfortable ceiling: both ReadingPrompt and WritingReply keep every
+    // weight, so startup placement agrees and reports CompleteResidencyFits.
+    let comfortable_governor = probed_governor(
+        26 * GIBIBYTE,
+        shape,
+        4_096,
+        reading_working_bytes,
+        writing_working_bytes,
+    );
+    assert_eq!(
+        comfortable_governor.startup_engine_placement(4_096),
+        crate::placement::EnginePlacement::CompleteResidencyFits
+    );
+    assert!(
+        comfortable_governor
+            .accounts_while(
+                LedgerPhase::ReadingPrompt {
+                    span_token_count: 4_096
+                },
+                0
+            )
+            .keeps_every_weight(&shape)
+    );
+    assert!(
+        comfortable_governor
+            .accounts_while(LedgerPhase::WritingReply, 0)
+            .keeps_every_weight(&shape)
+    );
+}
+
+#[test]
+fn should_report_does_not_fit_when_working_buffers_are_unmeasured_or_wired_reserve_pushes_over() {
+    let shape = ModelMemoryShape {
+        core_weight_bytes: 2 * GIBIBYTE,
+        streamable_weight_bytes: 10 * GIBIBYTE,
+        reading_prompt_stream_slot_bytes: GIBIBYTE,
+        writing_reply_stream_slot_bytes: GIBIBYTE / 4,
+    };
+    let unprobed_governor = MemoryGovernor::new(15 * GIBIBYTE, shape).expect("governor opens");
+    // Negative: unmeasured working buffers keep 0 streamable weights, so
+    // startup placement must fail closed rather than claiming fits whole.
+    assert!(
+        !unprobed_governor
+            .startup_engine_placement(2_048)
+            .holds_whole_model()
+    );
+
+    // Once probed comfortably, it fits whole.
+    let mut governor = probed_governor(
+        15 * GIBIBYTE,
+        shape,
+        2_048,
+        256 * 1024 * 1024,
+        128 * 1024 * 1024,
+    );
+    assert!(governor.startup_engine_placement(2_048).holds_whole_model());
+
+    // Boundary: a macOS wired ceiling reserve that pushes the governor below
+    // keeping every weight must flip startup placement to DoesNotFit as well.
+    let _ = governor.observe_system_wired(over_limit_wired_reading(1_000));
+    let _ = governor.observe_system_wired(over_limit_wired_reading(2_000));
+    assert!(!governor.startup_engine_placement(2_048).holds_whole_model());
+}

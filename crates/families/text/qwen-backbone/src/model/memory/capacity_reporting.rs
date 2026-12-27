@@ -82,4 +82,27 @@ impl Qwen3_5Model {
             route_observation.note_capacity_moment(capacity_moment);
         }
     }
+
+    /// Startup placement derived directly from this model's open memory
+    /// governor accounts across both prompt reading and reply writing
+    /// (issue #2679). Returns `None` before the governor has opened.
+    #[must_use]
+    pub fn startup_engine_placement(
+        &self,
+        prompt_span_token_count: u32,
+    ) -> Option<crate::EnginePlacement> {
+        let memory_governor = self.governed_memory.governor.borrow();
+        memory_governor
+            .as_ref()
+            .map(|governor| governor.startup_engine_placement(prompt_span_token_count))
+    }
+
+    /// The prompt chunk token span last probed at load for MLX working
+    /// buffers, if any probe succeeded.
+    #[must_use]
+    pub fn probed_prompt_layer_span_token_count(&self) -> Option<u32> {
+        self.probed_prompt_layer_mlx_working_buffers
+            .get()
+            .map(|probed| probed.span_token_count)
+    }
 }

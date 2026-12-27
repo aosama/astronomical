@@ -26,6 +26,7 @@ use crate::MlxInferenceEngine;
 // `crate::qwen3_5_text::inference_execution::Qwen3_5Model`.
 use super::model::Qwen3_5Model;
 
+pub(crate) use engine_construction::StartupPromptChunkPolicy;
 pub use engine_construction::TextEngineSettings;
 pub use engine_state::{Qwen3_5EngineState, Qwen3_5InferenceExecution};
 pub use memory_limit::safe_minimum_mlx_memory_ceiling_bytes;

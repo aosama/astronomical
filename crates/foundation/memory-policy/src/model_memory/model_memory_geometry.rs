@@ -2,13 +2,12 @@
 //!
 //! Family measurement adapters read disk manifests and supply per-layer payload
 //! facts here; this module owns the byte arithmetic that turns those facts into
-//! the composed `ModelMemoryGeometry` and the startup complete-residency
-//! headroom requirement. No artifact, SafeTensors, or family type appears here.
+//! the composed `ModelMemoryGeometry`. No artifact, SafeTensors, or family type
+//! appears here.
 
 use thiserror::Error;
 
 use super::memory_values::ModelMemoryGeometry;
-use crate::reclamation;
 
 /// Why RAM-budget geometry could not be composed from measured layer facts.
 #[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
@@ -48,18 +47,12 @@ impl MeasuredExpertLayerPayload {
     }
 }
 
-/// Composes model geometry and startup headroom from measured expert layers.
-///
-/// `complete_residency_transient_bytes` is the working memory the measurement
-/// owner expects to need beside complete residency (for Qwen3.5, the size of
-/// the largest layer's gate and up projections); it feeds the
-/// activation-headroom requirement.
+/// Composes model geometry from measured expert layers.
 pub fn model_memory_geometry_from_measured_layer_facts(
     measured_layer_payloads: &[MeasuredExpertLayerPayload],
     total_model_payload_bytes: u64,
     experts_per_token: usize,
-    complete_residency_transient_bytes: u64,
-) -> Result<(ModelMemoryGeometry, u64), ModelMemoryGeometryError> {
+) -> Result<ModelMemoryGeometry, ModelMemoryGeometryError> {
     let mut complete_expert_payload_bytes = 0_u64;
     let mut largest_complete_expert_layer_bytes = 0_u64;
     for layer_payload in measured_layer_payloads {
@@ -76,21 +69,13 @@ pub fn model_memory_geometry_from_measured_layer_facts(
         largest_routed_expert_page_bytes(measured_layer_payloads, experts_per_token)?;
     let model_core_payload_bytes =
         total_model_payload_bytes.saturating_sub(complete_expert_payload_bytes);
-    let required_headroom_bytes =
-        reclamation::required_complete_residency_activation_headroom_bytes(
-            complete_residency_transient_bytes,
-            0,
-        );
-    Ok((
-        ModelMemoryGeometry {
-            model_core_payload_bytes,
-            complete_expert_payload_bytes,
-            largest_complete_expert_layer_bytes,
-            largest_routed_expert_page_bytes,
-            sequence_state_bytes_per_token: 0,
-        },
-        required_headroom_bytes,
-    ))
+    Ok(ModelMemoryGeometry {
+        model_core_payload_bytes,
+        complete_expert_payload_bytes,
+        largest_complete_expert_layer_bytes,
+        largest_routed_expert_page_bytes,
+        sequence_state_bytes_per_token: 0,
+    })
 }
 
 /// Sound lower bound of the largest top-K routed expert page across the

@@ -15,6 +15,7 @@ use super::memory_ledger::{MemoryLedger, MemoryLedgerError};
 use super::model_shape::ModelMemoryShape;
 use super::phase::LedgerPhase;
 use super::reconciliation::{HeldMemory, LedgerReconciliation};
+use crate::placement::EnginePlacement;
 
 /// A redone step gets its room doubled each attempt. After this many the
 /// limit cannot hold the step and the request ends with MLX's own error.
@@ -228,6 +229,27 @@ impl MemoryGovernor {
     #[must_use]
     pub fn accounts_while(&self, phase: LedgerPhase, context_bytes: u64) -> LedgerAccounts {
         self.ledger.accounts_while(phase, context_bytes)
+    }
+
+    /// Startup placement derived directly from the governor's own accounts
+    /// across both prompt reading (`span_token_count`) and reply writing
+    /// (including `margin_bytes`, probed `mlx_working_buffers`, reply
+    /// `mlx_buffer_cache` room, and `system_wired_reserve_bytes`, issue #2679).
+    #[must_use]
+    pub fn startup_engine_placement(&self, prompt_span_token_count: u32) -> EnginePlacement {
+        let model_shape = self.ledger.model_shape();
+        let reading_prompt_accounts = self.ledger.accounts_while(
+            LedgerPhase::ReadingPrompt {
+                span_token_count: prompt_span_token_count.max(1),
+            },
+            0,
+        );
+        let writing_reply_accounts = self.ledger.accounts_while(LedgerPhase::WritingReply, 0);
+        EnginePlacement::from_governor_accounts(
+            &model_shape,
+            &reading_prompt_accounts,
+            &writing_reply_accounts,
+        )
     }
 
     /// The reading of the most recent measured step.

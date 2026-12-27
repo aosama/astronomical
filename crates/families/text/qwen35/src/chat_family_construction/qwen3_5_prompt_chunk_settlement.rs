@@ -18,14 +18,14 @@ use super::qwen3_5_engine_selection::EngineStart;
 /// The chunking with its in-memory chunk settled, the chunk prompts are read
 /// in now, and what decided it.
 #[derive(Clone, Debug)]
-pub(super) struct SettledPromptChunk {
-    pub(super) chunking: WorkerChunkingConfiguration,
-    pub(super) report: PromptProcessingChunkReport,
+pub(crate) struct SettledPromptChunk {
+    pub(crate) chunking: WorkerChunkingConfiguration,
+    pub(crate) report: PromptProcessingChunkReport,
 }
 
 /// Settles the chunk for a model that starts as `engine_start` says on a
 /// GPU like `gpu`.
-pub(super) fn settle_prompt_chunk(
+pub(crate) fn settle_prompt_chunk(
     chunking: WorkerChunkingConfiguration,
     engine_start: EngineStart,
     gpu: PromptChunkGpu,
@@ -57,7 +57,7 @@ pub(super) fn settle_prompt_chunk(
 /// device reports. A name that cannot be read counts as older than the M5,
 /// so the load keeps the size every Mac has used.
 #[cfg(target_os = "macos")]
-pub(super) fn this_macs_prompt_chunk_gpu() -> PromptChunkGpu {
+pub(crate) fn this_macs_prompt_chunk_gpu() -> PromptChunkGpu {
     match runtime_integration::gpu_architecture_name() {
         Ok(architecture_name) if runtime_integration::is_m5_or_newer_gpu(&architecture_name) => {
             PromptChunkGpu::M5OrNewer
@@ -75,7 +75,7 @@ pub(super) fn this_macs_prompt_chunk_gpu() -> PromptChunkGpu {
 
 /// A build without Metal runs MLX on the CPU.
 #[cfg(not(target_os = "macos"))]
-pub(super) const fn this_macs_prompt_chunk_gpu() -> PromptChunkGpu {
+pub(crate) const fn this_macs_prompt_chunk_gpu() -> PromptChunkGpu {
     PromptChunkGpu::CpuOnly
 }
 
