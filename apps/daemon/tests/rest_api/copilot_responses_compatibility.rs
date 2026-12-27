@@ -173,6 +173,7 @@ fn assert_replay_carried_the_function_result_as_a_tool_message(
         ChatMessage::Tool {
             tool_call_id,
             content,
+            ..
         },
     ] = replay_generation_command.messages.as_slice()
     else {

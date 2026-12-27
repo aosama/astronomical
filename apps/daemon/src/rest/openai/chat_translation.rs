@@ -11,7 +11,7 @@ use rest_contract::{
 use thiserror::Error;
 
 use crate::rest::reasoning_effort::translate_reasoning_effort;
-use crate::rest::tool_result_images::{PendingToolResultImages, chat_image_input};
+use crate::rest::tool_result_images::chat_image_input;
 
 const CHRONOLOGICAL_SYSTEM_UPDATE_OPENING_TAG: &str = "<system-update>\n";
 const CHRONOLOGICAL_SYSTEM_UPDATE_CLOSING_TAG: &str = "\n</system-update>";
@@ -127,13 +127,8 @@ fn translate_messages_with_breakpoints(
     pinned_message_indices: &[usize],
 ) -> (Vec<ChatMessage>, Vec<ChatPinnedPrefixBreakpoint>) {
     let mut translated_chat_messages = Vec::with_capacity(messages.len());
-    let mut pending_tool_result_images = PendingToolResultImages::default();
     let mut pinned_prefix_breakpoints = Vec::new();
     for (source_message_index, openai_chat_message) in messages.into_iter().enumerate() {
-        pending_tool_result_images.end_run_before(
-            openai_chat_message.is_tool_result(),
-            &mut translated_chat_messages,
-        );
         match openai_chat_message {
             OpenAiChatMessageParts::System {
                 content: system_message_content,
@@ -178,13 +173,11 @@ fn translate_messages_with_breakpoints(
                 tool_call_id,
                 content: tool_result_content,
                 images: tool_result_images,
-            } => {
-                pending_tool_result_images.hold(tool_result_images);
-                translated_chat_messages.push(ChatMessage::Tool {
-                    tool_call_id,
-                    content: tool_result_content,
-                });
-            }
+            } => translated_chat_messages.push(ChatMessage::Tool {
+                tool_call_id,
+                content: tool_result_content,
+                images: translate_images(tool_result_images),
+            }),
         }
         if pinned_message_indices.contains(&source_message_index) {
             crate::rest::anthropic::messages_translation::record_last_message_breakpoint(
@@ -193,7 +186,6 @@ fn translate_messages_with_breakpoints(
             );
         }
     }
-    pending_tool_result_images.flush_into(&mut translated_chat_messages);
     (translated_chat_messages, pinned_prefix_breakpoints)
 }
 

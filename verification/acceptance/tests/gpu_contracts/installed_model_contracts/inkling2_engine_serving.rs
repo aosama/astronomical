@@ -315,6 +315,7 @@ async fn assert_a_tool_call_round_trips(
     answering.messages.push(ChatMessage::Tool {
         tool_call_id: "call-0".to_owned(),
         content: "Sunny and 21 degrees Celsius.".to_owned(),
+        images: Vec::new(),
     });
     let answer_outputs = translated_reply(generation_processor, inference_engine, &answering).await;
     let answered_in_text = has_text(&answer_outputs);

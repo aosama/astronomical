@@ -1,10 +1,9 @@
-//! Unit tests for `crate::rest::tool_result_images`: holding a run of tool
-//! results' images and adding them as one user message after the run.
+//! Unit tests for `crate::rest::tool_result_images`: zero-copy transfer of
+//! decoded request images into worker `ChatImageInput` payloads.
 
-use ipc_protocol::ChatMessage;
 use rest_contract::{DecodedImageInput, OpenAiChatCompletionRequest, OpenAiChatMessageParts};
 
-use super::{PendingToolResultImages, TOOL_RESULT_IMAGES_LABEL};
+use super::{chat_image_input, chat_image_inputs};
 
 /// A 1x1 red PNG, the smallest image the decoder accepts as real.
 const RED_PIXEL_DATA_URI: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
@@ -33,67 +32,20 @@ fn decoded_red_pixels(image_count: usize) -> Vec<DecodedImageInput> {
 }
 
 #[test]
-fn should_add_no_message_when_no_tool_result_carried_an_image() {
-    let mut pending_tool_result_images = PendingToolResultImages::default();
-    pending_tool_result_images.hold(Vec::new());
-    let mut chat_messages = Vec::new();
-
-    pending_tool_result_images.flush_into(&mut chat_messages);
-
-    assert!(chat_messages.is_empty());
+fn should_return_empty_vector_when_no_images_are_provided() {
+    assert!(chat_image_inputs(Vec::new()).is_empty());
 }
 
 #[test]
-fn should_add_every_held_image_as_one_user_message_in_order() {
-    let mut pending_tool_result_images = PendingToolResultImages::default();
-    let first_result_images = decoded_red_pixels(2);
-    let second_result_images = decoded_red_pixels(1);
-    pending_tool_result_images.hold(first_result_images);
-    pending_tool_result_images.hold(second_result_images);
-    let mut chat_messages = Vec::new();
-
-    pending_tool_result_images.flush_into(&mut chat_messages);
-
-    assert!(matches!(
-        chat_messages.as_slice(),
-        [ChatMessage::User { content, images }]
-            if content == TOOL_RESULT_IMAGES_LABEL && images.len() == 3
-    ));
-}
-
-#[test]
-fn should_start_empty_again_after_a_flush() {
-    let mut pending_tool_result_images = PendingToolResultImages::default();
-    pending_tool_result_images.hold(decoded_red_pixels(1));
-    let mut chat_messages = Vec::new();
-    pending_tool_result_images.flush_into(&mut chat_messages);
-
-    pending_tool_result_images.flush_into(&mut chat_messages);
-
-    assert_eq!(chat_messages.len(), 1, "a second flush adds nothing");
-}
-
-#[test]
-fn should_move_decoded_image_bytes_into_the_worker_message() {
+fn should_move_decoded_image_bytes_into_the_worker_image_without_copying() {
     let decoded_image = decoded_red_pixels(1)
         .pop()
         .expect("the request should decode one image");
     let decoded_byte_address = decoded_image.decoded_bytes().as_ptr() as usize;
     let decoded_byte_count = decoded_image.decoded_bytes().len();
-    let mut pending_tool_result_images = PendingToolResultImages::default();
 
-    pending_tool_result_images.hold(vec![decoded_image]);
-    let mut chat_messages = Vec::new();
-    pending_tool_result_images.flush_into(&mut chat_messages);
+    let worker_image = chat_image_input(decoded_image);
 
-    let Some(ChatMessage::User { content, images }) = chat_messages.pop() else {
-        panic!("the held image should become one user message");
-    };
-    assert_eq!(content, TOOL_RESULT_IMAGES_LABEL);
-    let worker_image = images
-        .into_iter()
-        .next()
-        .expect("the user message should hold the image");
     assert_eq!(worker_image.mime_type, "image/png");
     assert_eq!(worker_image.decoded_bytes.len(), decoded_byte_count);
     assert_eq!(
@@ -104,17 +56,12 @@ fn should_move_decoded_image_bytes_into_the_worker_message() {
 }
 
 #[test]
-fn should_keep_holding_while_the_next_message_is_another_tool_result() {
-    let mut pending_tool_result_images = PendingToolResultImages::default();
-    pending_tool_result_images.hold(decoded_red_pixels(1));
-    let mut chat_messages = Vec::new();
-
-    pending_tool_result_images.end_run_before(true, &mut chat_messages);
+fn should_preserve_document_order_across_multiple_decoded_images() {
+    let worker_images = chat_image_inputs(decoded_red_pixels(3));
+    assert_eq!(worker_images.len(), 3);
     assert!(
-        chat_messages.is_empty(),
-        "the run of tool results continues"
+        worker_images
+            .iter()
+            .all(|image| image.mime_type == "image/png" && !image.decoded_bytes.is_empty())
     );
-
-    pending_tool_result_images.end_run_before(false, &mut chat_messages);
-    assert_eq!(chat_messages.len(), 1, "a non-tool message ends the run");
 }

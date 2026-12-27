@@ -15,7 +15,7 @@ use rest_contract::{
 use thiserror::Error;
 
 use crate::rest::chronological_instruction::append_instruction;
-use crate::rest::tool_result_images::chat_image_input;
+use crate::rest::tool_result_images::{chat_image_input, chat_image_inputs};
 
 /// Anthropic flags a failed tool run with `is_error`; the chat template has
 /// no such field, so the flag reaches the model as this prefix instead.
@@ -237,10 +237,8 @@ struct PendingUserMessage {
 }
 
 /// One Anthropic user turn becomes chat messages in block order: each
-/// `tool_result` is its own tool message, and the text and images around
-/// them gather into user messages. A tool result's images have no place on a
-/// tool message, so they follow it in the next user message, where a vision
-/// model still sees them.
+/// `tool_result` is its own tool message carrying any images it returned, and
+/// the user text and image blocks around them gather into user messages.
 fn append_user_turn(
     segments: Vec<AnthropicUserSegmentParts>,
     chat_messages: &mut Vec<ChatMessage>,
@@ -262,10 +260,8 @@ fn append_user_turn(
                 chat_messages.push(ChatMessage::Tool {
                     tool_call_id: tool_use_id,
                     content: tool_result_content(text, is_error),
+                    images: chat_image_inputs(images),
                 });
-                for image in images {
-                    pending_user_message.images.push(chat_image_input(image));
-                }
             }
         }
     }

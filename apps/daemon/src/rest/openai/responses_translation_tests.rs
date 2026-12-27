@@ -93,6 +93,7 @@ fn should_translate_summary_reasoning_and_function_loop_replay() {
             ChatMessage::Tool {
                 tool_call_id: "call_prior".to_owned(),
                 content: "src/lib.rs".to_owned(),
+                images: Vec::new(),
             },
             ChatMessage::User {
                 content: "Summarize it.".to_owned(),
@@ -126,8 +127,12 @@ fn message_order_labels(chat_messages: &[ChatMessage]) -> Vec<String> {
             ChatMessage::Tool {
                 tool_call_id,
                 content,
+                images,
             } => {
-                format!("tool {tool_call_id} '{content}'")
+                format!(
+                    "tool {tool_call_id} '{content}' with {} images",
+                    images.len()
+                )
             }
         });
     }
@@ -143,7 +148,7 @@ fn translated_responses_messages(request_document: serde_json::Value) -> Vec<Cha
 }
 
 #[test]
-fn should_follow_a_run_of_function_call_outputs_with_the_images_they_returned() {
+fn should_attach_each_function_call_outputs_images_to_its_own_tool_message() {
     let chat_messages = translated_responses_messages(serde_json::json!({
         "model": "astronomical/fake-mixture-of-experts",
         "input": [
@@ -166,16 +171,15 @@ fn should_follow_a_run_of_function_call_outputs_with_the_images_they_returned() 
         [
             "user 'Capture both stages.' with 0 images",
             "assistant",
-            "tool call_1 'first'",
-            "tool call_2 ''",
-            "user 'Images returned by the tool calls above.' with 2 images",
+            "tool call_1 'first' with 1 images",
+            "tool call_2 '' with 1 images",
             "user 'Compare them.' with 0 images",
         ]
     );
 }
 
 #[test]
-fn should_add_the_tool_images_last_when_the_input_ends_with_function_call_outputs() {
+fn should_keep_tool_images_on_the_final_tool_message_when_input_ends_with_tool_output() {
     let chat_messages = translated_responses_messages(serde_json::json!({
         "model": "astronomical/fake-mixture-of-experts",
         "input": [
@@ -192,8 +196,7 @@ fn should_add_the_tool_images_last_when_the_input_ends_with_function_call_output
         [
             "user 'Capture the stage.' with 0 images",
             "assistant",
-            "tool call_1 ''",
-            "user 'Images returned by the tool calls above.' with 1 images",
+            "tool call_1 '' with 1 images",
         ]
     );
 }
@@ -214,7 +217,7 @@ fn should_add_no_image_message_after_text_function_call_outputs() {
         [
             "user 'Read the play.' with 0 images",
             "assistant",
-            "tool call_1 'Exit, pursued by a bear.'",
+            "tool call_1 'Exit, pursued by a bear.' with 0 images",
         ]
     );
 }

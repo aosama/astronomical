@@ -1,5 +1,5 @@
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 use ipc_protocol::{
     ChatAssistantToolCall, ChatMessage, ChatPinnedPrefixBreakpoint, ChatToolDefinition,
@@ -56,20 +56,21 @@ pub struct Qwen3_5PromptRenderer;
 impl Qwen3_5PromptRenderer {
     /// Renders bounded typed chat history and the exact generation prefix for Qwen3.5.
     ///
-    /// `image_token_counts_per_user_message` carries one `Vec<usize>` per `ChatMessage::User`
-    /// entry, where each element is the number of `<|image_pad|>` tokens for one image
-    /// after spatial merge. Empty for text-only user messages.
+    /// `image_token_counts_per_message` carries one `Vec<usize>` per message in
+    /// `messages`, where each element is the number of `<|image_pad|>` tokens
+    /// for one image after spatial merge (on `User` or `Tool` messages). Empty
+    /// for text-only messages.
     pub fn render(
         messages: &[ChatMessage],
         tools: &[ChatToolDefinition],
         enable_thinking: bool,
-        image_token_counts_per_user_message: &[Vec<usize>],
+        image_token_counts_per_message: &[Vec<usize>],
     ) -> Result<String, Qwen3_5PromptError> {
         Self::render_with_control_span(
             messages,
             tools,
             enable_thinking,
-            image_token_counts_per_user_message,
+            image_token_counts_per_message,
         )
         .map(Qwen3_5RenderedPrompt::into_string)
     }
@@ -80,13 +81,13 @@ impl Qwen3_5PromptRenderer {
         messages: &[ChatMessage],
         tools: &[ChatToolDefinition],
         enable_thinking: bool,
-        image_token_counts_per_user_message: &[Vec<usize>],
+        image_token_counts_per_message: &[Vec<usize>],
     ) -> Result<Qwen3_5RenderedPrompt, Qwen3_5PromptError> {
         Self::render_with_control_span_and_breakpoints(
             messages,
             tools,
             enable_thinking,
-            image_token_counts_per_user_message,
+            image_token_counts_per_message,
             &[],
         )
         .map(|(rendered_prompt, _byte_breakpoints)| rendered_prompt)
@@ -98,7 +99,7 @@ impl Qwen3_5PromptRenderer {
         messages: &[ChatMessage],
         tools: &[ChatToolDefinition],
         enable_thinking: bool,
-        image_token_counts_per_user_message: &[Vec<usize>],
+        image_token_counts_per_message: &[Vec<usize>],
         pinned_prefix_breakpoints: &[ChatPinnedPrefixBreakpoint],
     ) -> Result<(Qwen3_5RenderedPrompt, Vec<usize>), Qwen3_5PromptError> {
         if messages.is_empty() {
@@ -121,16 +122,18 @@ impl Qwen3_5PromptRenderer {
         if pin_tools_preamble && (!tools.is_empty() || has_initial_system_message) {
             byte_breakpoints.push(rendered_prompt.len());
         }
-        let mut user_message_image_index = 0usize;
         for (message_index, message) in messages.iter().enumerate() {
+            let image_token_counts = image_token_counts_per_message
+                .get(message_index)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
             render_qwen3_5_message(
                 &mut rendered_prompt,
                 messages,
                 message_index,
                 message,
                 has_initial_system_message,
-                image_token_counts_per_user_message,
-                &mut user_message_image_index,
+                image_token_counts,
             )?;
             let is_message_breakpoint = pinned_prefix_breakpoints.iter().any(|breakpoint| {
                 matches!(
@@ -216,8 +219,7 @@ fn render_qwen3_5_message(
     message_index: usize,
     message: &ChatMessage,
     has_initial_system_message: bool,
-    image_token_counts_per_user_message: &[Vec<usize>],
-    user_message_image_index: &mut usize,
+    image_token_counts: &[usize],
 ) -> Result<(), Qwen3_5PromptError> {
     match message {
         ChatMessage::System { .. } if message_index == 0 && has_initial_system_message => {}
@@ -227,18 +229,7 @@ fn render_qwen3_5_message(
         ChatMessage::User { content, .. } => {
             rendered_prompt.push_str(IM_START);
             rendered_prompt.push_str("user\n");
-            let image_token_counts = image_token_counts_per_user_message
-                .get(*user_message_image_index)
-                .map(|counts| counts.as_slice())
-                .unwrap_or(&[]);
-            *user_message_image_index += 1;
-            for per_image_token_count in image_token_counts {
-                rendered_prompt.push_str(VISION_START);
-                for _ in 0..*per_image_token_count {
-                    rendered_prompt.push_str(IMAGE_PAD);
-                }
-                rendered_prompt.push_str(VISION_END);
-            }
+            append_vision_markers(rendered_prompt, image_token_counts);
             template_safe_content::append_template_safe_content(rendered_prompt, content.trim());
             rendered_prompt.push_str(IM_END);
             rendered_prompt.push('\n');
@@ -253,12 +244,25 @@ fn render_qwen3_5_message(
             reasoning_content.as_deref().unwrap_or_default(),
             tool_calls,
         )?,
-        ChatMessage::Tool {
-            tool_call_id: _,
-            content,
-        } => render_tool_response(rendered_prompt, messages, message_index, content.trim()),
+        ChatMessage::Tool { content, .. } => render_tool_response(
+            rendered_prompt,
+            messages,
+            message_index,
+            content.trim(),
+            image_token_counts,
+        ),
     }
     Ok(())
+}
+
+fn append_vision_markers(rendered_prompt: &mut String, image_token_counts: &[usize]) {
+    for &per_image_token_count in image_token_counts {
+        rendered_prompt.push_str(VISION_START);
+        for _ in 0..per_image_token_count {
+            rendered_prompt.push_str(IMAGE_PAD);
+        }
+        rendered_prompt.push_str(VISION_END);
+    }
 }
 
 fn render_tool_system_preamble(
@@ -378,6 +382,7 @@ fn render_tool_response(
     messages: &[ChatMessage],
     message_index: usize,
     content: &str,
+    image_token_counts: &[usize],
 ) {
     let has_prior_tool_message = message_index
         .checked_sub(1)
@@ -390,6 +395,10 @@ fn render_tool_response(
     rendered_prompt.push('\n');
     rendered_prompt.push_str(TOOL_RESPONSE_START);
     rendered_prompt.push('\n');
+    // Match the reference Qwen3.5 template: render tool-result images directly
+    // inside `<tool_response>` so each image stays attributed to the tool call
+    // that produced it (issue #2320).
+    append_vision_markers(rendered_prompt, image_token_counts);
     template_safe_content::append_template_safe_content(rendered_prompt, content);
     rendered_prompt.push('\n');
     rendered_prompt.push_str(TOOL_RESPONSE_END);

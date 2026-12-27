@@ -7,7 +7,7 @@
 //! the reference's processor does, and the pictures are read in the order
 //! the conversation holds them, which is the order of the placeholders.
 
-use ipc_protocol::{ChatGenerationCommand, ChatMessage};
+use ipc_protocol::ChatGenerationCommand;
 use text_generation::ProcessedImage;
 
 use super::chat_format::IMAGE_PLACEHOLDER;
@@ -52,13 +52,11 @@ impl PicturePrompt {
     ) -> Result<PreparedPictures, PicturePromptRefusal> {
         let mut processed_images = Vec::new();
         for chat_message in &chat_generation_command.messages {
-            if let ChatMessage::User { images, .. } = chat_message {
-                for image in images {
-                    processed_images.push(
-                        self.image_processor
-                            .process_image_bytes(&image.decoded_bytes)?,
-                    );
-                }
+            for image in chat_message.images() {
+                processed_images.push(
+                    self.image_processor
+                        .process_image_bytes(&image.decoded_bytes)?,
+                );
             }
         }
         let expanded_prompt = expanded(rendered_prompt, &processed_images)?;

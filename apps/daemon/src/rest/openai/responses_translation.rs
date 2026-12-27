@@ -10,7 +10,7 @@ use rest_contract::{
 use thiserror::Error;
 
 use crate::rest::chronological_instruction::append_instruction;
-use crate::rest::tool_result_images::{PendingToolResultImages, chat_image_input};
+use crate::rest::tool_result_images::{chat_image_input, chat_image_inputs};
 
 /// Translates one validated Responses request into the existing worker command.
 pub fn translate_openai_responses_request(
@@ -116,10 +116,7 @@ fn translate_response_input_items(
     chat_messages: &mut Vec<ChatMessage>,
 ) {
     let mut pending_assistant_message = PendingAssistantMessage::default();
-    let mut pending_tool_result_images = PendingToolResultImages::default();
     for response_input_item in response_input_items {
-        pending_tool_result_images
-            .end_run_before(response_input_item.is_tool_result(), chat_messages);
         match response_input_item {
             OpenAiResponseInputItemParts::SystemMessage { content }
             | OpenAiResponseInputItemParts::DeveloperMessage { content } => {
@@ -160,15 +157,14 @@ fn translate_response_input_items(
                 images,
             } => {
                 flush_pending_assistant_message(chat_messages, &mut pending_assistant_message);
-                pending_tool_result_images.hold(images);
                 chat_messages.push(ChatMessage::Tool {
                     tool_call_id: call_id,
                     content: output,
+                    images: chat_image_inputs(images),
                 });
             }
         }
     }
-    pending_tool_result_images.flush_into(chat_messages);
     flush_pending_assistant_message(chat_messages, &mut pending_assistant_message);
 }
 

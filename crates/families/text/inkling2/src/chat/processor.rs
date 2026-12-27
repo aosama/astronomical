@@ -9,8 +9,7 @@ use engine_core::model_generation_processor::{
     PreparedModelGeneration,
 };
 use ipc_protocol::{
-    ChatGenerationCommand, ChatGenerationFailureReason, ChatGenerationOutput, ChatMessage,
-    WorkerEvent,
+    ChatGenerationCommand, ChatGenerationFailureReason, ChatGenerationOutput, WorkerEvent,
 };
 use model_primitives::PerformanceAttribution;
 use text_generation::{ProcessedImage, TextInferenceRequest};
@@ -213,14 +212,10 @@ impl Inkling2GenerationProcessor {
 }
 
 fn has_pictures(chat_generation_command: &ChatGenerationCommand) -> bool {
-    for chat_message in &chat_generation_command.messages {
-        if let ChatMessage::User { images, .. } = chat_message
-            && !images.is_empty()
-        {
-            return true;
-        }
-    }
-    false
+    chat_generation_command
+        .messages
+        .iter()
+        .any(|chat_message| !chat_message.images().is_empty())
 }
 
 impl ModelGenerationProcessor for Inkling2GenerationProcessor {

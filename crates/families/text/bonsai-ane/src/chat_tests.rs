@@ -27,6 +27,7 @@ fn should_convert_assistant_tool_calls_and_tool_result_messages() {
         ChatMessage::Tool {
             tool_call_id: "call_1".to_owned(),
             content: r#"{"saved":"lighthouse.png"}"#.to_owned(),
+            images: Vec::new(),
         },
     ];
     let converted = convert_messages(&messages, None).unwrap();
@@ -72,4 +73,21 @@ fn should_stream_reasoning_and_tool_call_through_shared_chat_protocol_reader() {
         expand_image_pad_tokens(&[10, 248_056, 20], &[4], Some(248_056)).unwrap(),
         vec![10, 248_056, 248_056, 248_056, 248_056, 20]
     );
+}
+
+#[test]
+fn should_reject_tool_result_images_when_ane_bundle_has_no_vision_tower() {
+    let fake_image = ipc_protocol::ChatImageInput {
+        mime_type: "image/png".to_owned(),
+        decoded_bytes: vec![1, 2, 3, 4],
+    };
+    let messages = vec![ChatMessage::tool_result(
+        "call_ane",
+        "shot",
+        vec![fake_image],
+    )];
+    let error = convert_messages(&messages, None)
+        .err()
+        .expect("text-only ANE bundle must refuse tool-result images");
+    assert!(format!("{error:?}").contains("vision tower"));
 }

@@ -88,6 +88,7 @@ pub(crate) fn tool_response(tool_call_id: &str, content: &str) -> ChatMessage {
     ChatMessage::Tool {
         tool_call_id: tool_call_id.to_owned(),
         content: content.to_owned(),
+        images: Vec::new(),
     }
 }
 

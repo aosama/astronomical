@@ -522,17 +522,29 @@ impl Qwen3_5Tokenizer {
     ) -> Result<TokenizedChatPrompt, Qwen3_5TokenizerError> {
         let prepared_chat_images = performance_attribution.measure_operation(
             PerformanceOperation::ImagePreprocessing,
-            |_performance_attribution| {
-                super::chat_images::prepare_chat_images(
+            |_performance_attribution| match self.prompt_dialect {
+                PromptDialect::Qwen3_5 => super::chat_images::prepare_chat_images(
                     &chat_generation_command.messages,
                     self.image_processor.as_ref(),
-                )
+                ),
+                PromptDialect::Qwen4 => {
+                    // Prepare images in Qwen4's reordered tool-result order so
+                    // vision-tower inputs stay aligned with `<|image_pad|>` spans.
+                    let ordered_messages =
+                        super::qwen4_prompt::reorder_tool_results_with_source_indices(
+                            &chat_generation_command.messages,
+                        );
+                    super::chat_images::prepare_chat_images(
+                        ordered_messages.into_iter().map(|(_, message)| message),
+                        self.image_processor.as_ref(),
+                    )
+                }
             },
         )?;
         let (input_token_ids, pinned_prefix_token_offsets) = self.render_and_tokenize_chat_prompt(
             chat_generation_command,
             enable_thinking,
-            &prepared_chat_images.image_token_counts_per_user_message,
+            &prepared_chat_images.image_token_counts_per_message,
             performance_attribution,
         )?;
         context_token_validation::validate_context_token_count(
@@ -556,7 +568,7 @@ impl Qwen3_5Tokenizer {
         &self,
         chat_generation_command: &ChatGenerationCommand,
         enable_thinking: bool,
-        image_token_counts_per_user_message: &[Vec<usize>],
+        image_token_counts_per_message: &[Vec<usize>],
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<(Vec<u32>, Vec<usize>), Qwen3_5TokenizerError> {
         let breakpoints = &chat_generation_command.settings.pinned_prefix_breakpoints;
@@ -570,7 +582,7 @@ impl Qwen3_5Tokenizer {
                                 &chat_generation_command.messages,
                                 &chat_generation_command.tools,
                                 enable_thinking,
-                                image_token_counts_per_user_message,
+                                image_token_counts_per_message,
                                 breakpoints,
                             )
                         },
@@ -606,7 +618,7 @@ impl Qwen3_5Tokenizer {
                                 enable_thinking,
                                 chat_generation_command.settings.reasoning_effort,
                                 chat_generation_command.settings.preserve_thinking,
-                                image_token_counts_per_user_message,
+                                image_token_counts_per_message,
                                 breakpoints,
                             )
                         },
