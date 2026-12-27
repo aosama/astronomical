@@ -24,10 +24,7 @@ fn should_serialize_one_structured_chat_generation_command_without_rest_types() 
                     },
                 }],
             },
-            ChatMessage::Tool {
-                tool_call_id: "call_1".to_owned(),
-                content: "src/lib.rs".to_owned(),
-            },
+            ChatMessage::tool_result("call_1", "src/lib.rs", Vec::new()),
             ChatMessage::User {
                 content: "Summarize the source files.".to_owned(),
                 images: Vec::new(),
@@ -53,7 +50,7 @@ fn should_serialize_one_structured_chat_generation_command_without_rest_types() 
     assert_eq!(
         serde_json::to_string(&chat_generation_command)
             .expect("the structured chat payload should serialize"),
-        r#"{"request_id":44,"model":"astronomical/fake-mixture-of-experts","messages":[{"role":"system","content":"You are a coding assistant."},{"role":"assistant","content":null,"reasoning_content":"I should inspect the repository.","tool_calls":[{"id":"call_1","function":{"name":"glob","arguments_json":"{\"pattern\":\"src/**/*.rs\"}"}}]},{"role":"tool","tool_call_id":"call_1","content":"src/lib.rs"},{"role":"user","content":"Summarize the source files.","images":[]}],"tools":[{"name":"glob","description":"List matching files.","parameters_json":"{\"type\":\"object\",\"properties\":{\"pattern\":{\"type\":\"string\"}}}"}],"tool_choice":{"kind":"auto"},"settings":{"max_output_tokens":512,"temperature_thousandths":600,"top_p_thousandths":950,"repetition_penalty_thousandths":1100,"seed":7,"thinking_budget":null}}"#
+        r#"{"request_id":44,"model":"astronomical/fake-mixture-of-experts","messages":[{"role":"system","content":"You are a coding assistant."},{"role":"assistant","content":null,"reasoning_content":"I should inspect the repository.","tool_calls":[{"id":"call_1","function":{"name":"glob","arguments_json":"{\"pattern\":\"src/**/*.rs\"}"}}]},{"role":"tool","tool_call_id":"call_1","content":"src/lib.rs","images":[]},{"role":"user","content":"Summarize the source files.","images":[]}],"tools":[{"name":"glob","description":"List matching files.","parameters_json":"{\"type\":\"object\",\"properties\":{\"pattern\":{\"type\":\"string\"}}}"}],"tool_choice":{"kind":"auto"},"settings":{"max_output_tokens":512,"temperature_thousandths":600,"top_p_thousandths":950,"repetition_penalty_thousandths":1100,"seed":7,"thinking_budget":null}}"#
     );
 }
 
@@ -185,4 +182,27 @@ fn should_default_an_omitted_repetition_penalty_to_neutral() {
         deserialized_command.settings.repetition_penalty_thousandths, None,
         "an omitted penalty must resolve through the ladder, never invent a non-neutral one"
     );
+}
+
+#[test]
+fn should_round_trip_tool_message_images_and_default_omitted_images_to_empty() {
+    let png_header = vec![0x89, 0x50, 0x4E, 0x47];
+    let tool_with_image = ChatMessage::tool_result(
+        "call_shot",
+        "captured",
+        vec![crate::ChatImageInput {
+            mime_type: "image/png".to_owned(),
+            decoded_bytes: png_header,
+        }],
+    );
+    let serialized = serde_json::to_string(&tool_with_image).expect("tool message serializes");
+    let round_tripped: ChatMessage =
+        serde_json::from_str(&serialized).expect("tool message round-trips");
+    assert_eq!(round_tripped, tool_with_image);
+    assert_eq!(round_tripped.images().len(), 1);
+
+    let legacy_tool_json = r#"{"role":"tool","tool_call_id":"call_old","content":"text only"}"#;
+    let legacy_tool: ChatMessage = serde_json::from_str(legacy_tool_json)
+        .expect("legacy tool message without images field deserializes");
+    assert!(legacy_tool.images().is_empty());
 }

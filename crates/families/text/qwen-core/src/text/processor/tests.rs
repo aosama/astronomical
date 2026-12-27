@@ -240,3 +240,28 @@ fn should_close_thinking_in_both_request_and_output_parser_when_ipc_reasoning_ef
     );
     assert!(!prepared.request_output.enable_thinking());
 }
+
+#[test]
+fn should_reject_tool_result_images_on_a_text_only_qwen3_5_processor() {
+    use crate::model_generation_processor::ModelGenerationProcessor;
+    let processor = folded_pack_processor_with_a_small_configured_window();
+    let mut chat_command = short_chat_command(32);
+    let image = ipc_protocol::ChatImageInput {
+        mime_type: "image/jpeg".to_owned(),
+        decoded_bytes: vec![0xFF, 0xD8, 0xFF],
+    };
+    chat_command
+        .messages
+        .push(ipc_protocol::ChatMessage::tool_result(
+            "call_text_only",
+            "captured",
+            vec![image],
+        ));
+    let Err(failure_reason) = processor.prepare_chat_generation(&chat_command) else {
+        panic!("text-only Qwen3.5 processor must refuse tool-result images");
+    };
+    assert!(matches!(
+        failure_reason,
+        ChatGenerationFailureReason::InvalidRequest { .. }
+    ));
+}

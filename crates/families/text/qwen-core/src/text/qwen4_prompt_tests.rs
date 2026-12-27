@@ -95,30 +95,12 @@ fn should_attach_tools_to_effort_turn_and_reorder_native_tool_results() {
             content: None,
             reasoning_content: Some("Call both.".to_owned()),
             tool_calls: vec![
-                ChatAssistantToolCall {
-                    id: "call_a".to_owned(),
-                    function: ChatAssistantToolFunction {
-                        name: "lookup".to_owned(),
-                        arguments_json: r#"{"key":"A"}"#.to_owned(),
-                    },
-                },
-                ChatAssistantToolCall {
-                    id: "call_b".to_owned(),
-                    function: ChatAssistantToolFunction {
-                        name: "lookup".to_owned(),
-                        arguments_json: r#"{"key":"B"}"#.to_owned(),
-                    },
-                },
+                crate::text::prompt::tests::test_tool_call("call_a", "lookup", r#"{"key":"A"}"#),
+                crate::text::prompt::tests::test_tool_call("call_b", "lookup", r#"{"key":"B"}"#),
             ],
         },
-        ChatMessage::Tool {
-            tool_call_id: "call_b".to_owned(),
-            content: "val_B".to_owned(),
-        },
-        ChatMessage::Tool {
-            tool_call_id: "call_a".to_owned(),
-            content: "val_A".to_owned(),
-        },
+        crate::text::prompt::tests::test_tool_result("call_b", "val_B"),
+        crate::text::prompt::tests::test_tool_result("call_a", "val_A"),
     ];
     let segments = Qwen4PromptEncoder::encode_segments(&messages, &tools, true, None, true, &[])
         .expect("tool conversation encodes");
@@ -194,6 +176,7 @@ fn should_strip_prior_turn_reasoning_when_preserve_thinking_is_false_while_keepi
         ChatMessage::Tool {
             tool_call_id: "call_1".to_owned(),
             content: "val_A".to_owned(),
+            images: Vec::new(),
         },
     ];
 
@@ -255,32 +238,14 @@ fn should_record_qwen4_pinned_prefix_segment_breakpoints_across_reordered_tool_r
             content: None,
             reasoning_content: None,
             tool_calls: vec![
-                ChatAssistantToolCall {
-                    id: "call_first".to_owned(),
-                    function: ChatAssistantToolFunction {
-                        name: "first_tool".to_owned(),
-                        arguments_json: "{}".to_owned(),
-                    },
-                },
-                ChatAssistantToolCall {
-                    id: "call_second".to_owned(),
-                    function: ChatAssistantToolFunction {
-                        name: "second_tool".to_owned(),
-                        arguments_json: "{}".to_owned(),
-                    },
-                },
+                crate::text::prompt::tests::test_tool_call("call_first", "first_tool", "{}"),
+                crate::text::prompt::tests::test_tool_call("call_second", "second_tool", "{}"),
             ],
         },
         // Delivered out of order relative to `tool_calls`: `call_second` is
         // source index 2, so after reordering it sits after `call_first`.
-        ChatMessage::Tool {
-            tool_call_id: "call_second".to_owned(),
-            content: "second output".to_owned(),
-        },
-        ChatMessage::Tool {
-            tool_call_id: "call_first".to_owned(),
-            content: "first output".to_owned(),
-        },
+        crate::text::prompt::tests::test_tool_result("call_second", "second output"),
+        crate::text::prompt::tests::test_tool_result("call_first", "first output"),
     ];
     let encoded = Qwen4PromptEncoder::encode_segments_with_breakpoints(
         &messages,
@@ -305,4 +270,37 @@ fn should_record_qwen4_pinned_prefix_segment_breakpoints_across_reordered_tool_r
         flatten_segments(&encoded.segments[..encoded.segment_end_breakpoints[1]]);
     assert!(reordered_tool_prefix.contains("first output"));
     assert!(reordered_tool_prefix.contains("second output"));
+}
+
+#[test]
+fn should_render_tool_result_images_inside_reordered_qwen4_tool_turns() {
+    use crate::text::prompt::tests::{
+        test_assistant_tool_calls, test_tool_call, test_tool_result, test_user_message,
+    };
+    let messages = vec![
+        test_user_message("Check shots."),
+        test_assistant_tool_calls(vec![
+            test_tool_call("call_a", "shot", "{}"),
+            test_tool_call("call_b", "shot", "{}"),
+        ]),
+        test_tool_result("call_b", "shot_b"),
+        test_tool_result("call_a", "shot_a"),
+    ];
+    // Counts follow reordered message order: [User, Assistant, call_a, call_b].
+    let segments = Qwen4PromptEncoder::encode_segments(
+        &messages,
+        &[],
+        true,
+        None,
+        true,
+        &[vec![], vec![], vec![2], vec![3]],
+    )
+    .expect("reordered Qwen4 tool images should encode");
+    let rendered = flatten_segments(&segments);
+    assert!(rendered.contains(
+        "<|im_start|>tool\n<|vision_start|><|image_pad|><|image_pad|><|vision_end|>shot_a\n<|im_end|>\n"
+    ));
+    assert!(rendered.contains(
+        "<|im_start|>tool\n<|vision_start|><|image_pad|><|image_pad|><|image_pad|><|vision_end|>shot_b\n<|im_end|>\n"
+    ));
 }

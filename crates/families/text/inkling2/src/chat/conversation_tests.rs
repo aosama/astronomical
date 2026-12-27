@@ -269,3 +269,23 @@ fn should_keep_control_tokens_in_tool_arguments_from_reading_as_structure() {
         .expect("the call's document closes");
     assert!(!tool_call_document[..document_end].contains("<|end_message|>"));
 }
+
+#[test]
+fn should_render_tool_result_pictures_inside_the_tool_message() {
+    let picture = ChatImageInput {
+        mime_type: "image/png".to_owned(),
+        decoded_bytes: vec![0],
+    };
+    let prompt = rendered(
+        vec![
+            user("Take a screenshot."),
+            assistant_tool_call("call-1", "capture", "{}"),
+            ChatMessage::tool_result("call-1", "captured", vec![picture]),
+        ],
+        None,
+    );
+    assert!(prompt.contains(
+        "<|message_tool|>capture<|content_image|><|unused_200054|><|end_message|>\
+         <|message_tool|>capture<|content_text|>captured<|end_message|>"
+    ));
+}

@@ -79,7 +79,8 @@ fn should_split_a_user_turn_into_tool_messages_then_its_text() {
         chat_messages[2],
         ChatMessage::Tool {
             tool_call_id: "toolu_1".to_owned(),
-            content: "We are such stuff".to_owned()
+            content: "We are such stuff".to_owned(),
+            images: Vec::new(),
         }
     );
     assert!(matches!(
@@ -110,7 +111,8 @@ fn should_prefix_a_failed_tool_result_so_the_model_sees_the_failure() {
         chat_messages[2],
         ChatMessage::Tool {
             tool_call_id: "toolu_1".to_owned(),
-            content: "Error: file not found".to_owned()
+            content: "Error: file not found".to_owned(),
+            images: Vec::new(),
         }
     );
     assert_eq!(chat_messages.len(), 3);
@@ -178,7 +180,7 @@ fn should_drop_a_system_turn_that_held_only_tool_references() {
 }
 
 #[test]
-fn should_move_tool_result_images_into_the_following_user_message() {
+fn should_attach_tool_result_images_directly_to_the_tool_message() {
     // A one-pixel PNG, small enough to inline and real enough to decode.
     let one_pixel_png_base64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
     let chat_messages = translated_messages(json!({
@@ -202,11 +204,11 @@ fn should_move_tool_result_images_into_the_following_user_message() {
 
     assert!(matches!(
         &chat_messages[2],
-        ChatMessage::Tool { content, .. } if content == "captured"
+        ChatMessage::Tool { content, images, .. } if content == "captured" && images.len() == 1
     ));
     assert!(matches!(
         &chat_messages[3],
-        ChatMessage::User { content, images } if content == "Describe it." && images.len() == 1
+        ChatMessage::User { content, images } if content == "Describe it." && images.is_empty()
     ));
 }
 

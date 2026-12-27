@@ -306,7 +306,7 @@ fn convert_messages(
             }),
             ChatMessage::User { content, images } => {
                 let template_content =
-                    build_user_content(content, images, vision, &mut processed_images)?;
+                    build_multimodal_content(content, images, vision, &mut processed_images)?;
                 template_messages.push(TemplateChatMessage {
                     role: "user",
                     content: template_content,
@@ -324,12 +324,18 @@ fn convert_messages(
                 reasoning_content: reasoning_content.clone(),
                 tool_calls: build_template_assistant_tool_calls(tool_calls)?,
             }),
-            ChatMessage::Tool { content, .. } => template_messages.push(TemplateChatMessage {
-                role: "tool",
-                content: serde_json::Value::String(content.clone()),
-                reasoning_content: None,
-                tool_calls: Vec::new(),
-            }),
+            ChatMessage::Tool {
+                content, images, ..
+            } => {
+                let template_content =
+                    build_multimodal_content(content, images, vision, &mut processed_images)?;
+                template_messages.push(TemplateChatMessage {
+                    role: "tool",
+                    content: template_content,
+                    reasoning_content: None,
+                    tool_calls: Vec::new(),
+                });
+            }
         }
         image_counts_per_message.push(processed_images.len() - images_before);
     }
@@ -340,7 +346,7 @@ fn convert_messages(
     })
 }
 
-fn build_user_content(
+fn build_multimodal_content(
     content: &str,
     images: &[ipc_protocol::ChatImageInput],
     vision: Option<&VisionProcessorConfig>,

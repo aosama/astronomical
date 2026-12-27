@@ -80,13 +80,22 @@ fn template_message(chat_message: &ChatMessage) -> Result<Value, ConversationRef
         ChatMessage::Tool {
             tool_call_id,
             content,
-        } => tool_message(tool_call_id, content),
+            images,
+        } => tool_message(tool_call_id, content, images),
     }
 }
 
 fn user_message(content: &str, images: &[ChatImageInput]) -> Result<Value, ConversationRefusal> {
+    let rendered_content = multimodal_content(content, images)?;
+    Ok(json!({"role": "user", "content": rendered_content}))
+}
+
+fn multimodal_content(
+    content: &str,
+    images: &[ChatImageInput],
+) -> Result<Value, ConversationRefusal> {
     if images.is_empty() {
-        return Ok(json!({"role": "user", "content": without_control_tokens(content)}));
+        return Ok(json!(without_control_tokens(content)));
     }
     if !INKLING2_CAPABILITIES.images {
         return Err(ConversationRefusal::Images);
@@ -102,7 +111,7 @@ fn user_message(content: &str, images: &[ChatImageInput]) -> Result<Value, Conve
     if !content.is_empty() {
         content_parts.push(json!({"type": "text", "text": without_control_tokens(content)}));
     }
-    Ok(json!({"role": "user", "content": content_parts}))
+    Ok(json!(content_parts))
 }
 
 fn assistant_message(
@@ -133,16 +142,21 @@ fn assistant_message(
     Ok(Value::Object(assistant_message))
 }
 
-fn tool_message(tool_call_id: &str, content: &str) -> Result<Value, ConversationRefusal> {
+fn tool_message(
+    tool_call_id: &str,
+    content: &str,
+    images: &[ChatImageInput],
+) -> Result<Value, ConversationRefusal> {
     if !INKLING2_CAPABILITIES.tool_calls {
         return Err(ConversationRefusal::Tools);
     }
+    let rendered_content = multimodal_content(content, images)?;
     // The template names a tool response after the call that asked for it,
     // matching this id against the calls of the reply before it.
     Ok(json!({
         "role": "tool",
         "tool_call_id": tool_call_id,
-        "content": without_control_tokens(content),
+        "content": rendered_content,
     }))
 }
 

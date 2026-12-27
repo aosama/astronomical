@@ -81,6 +81,11 @@ impl Qwen4PromptEncoder {
 
     /// Encodes chat history, tools, images, and generation prefix into ordered
     /// `(text, allow_special)` segments.
+    ///
+    /// `image_token_counts_per_ordered_message` aligns 1-to-1 with
+    /// `reorder_tool_results_with_source_indices(messages)` so tool-result
+    /// images stay synchronized with the vision tower even when parallel tool
+    /// results are reordered to match `tool_calls`.
     #[cfg(test)]
     pub fn encode_segments(
         messages: &[ChatMessage],
@@ -88,7 +93,7 @@ impl Qwen4PromptEncoder {
         enable_thinking: bool,
         requested_effort: Option<ReasoningEffort>,
         preserve_thinking: bool,
-        image_token_counts_per_user_message: &[Vec<usize>],
+        image_token_counts_per_ordered_message: &[Vec<usize>],
     ) -> Result<Vec<Qwen4PromptSegment>, Qwen3_5PromptError> {
         Self::encode_segments_with_breakpoints(
             messages,
@@ -96,7 +101,7 @@ impl Qwen4PromptEncoder {
             enable_thinking,
             requested_effort,
             preserve_thinking,
-            image_token_counts_per_user_message,
+            image_token_counts_per_ordered_message,
             &[],
         )
         .map(|encoded| encoded.segments)
@@ -111,7 +116,7 @@ impl Qwen4PromptEncoder {
         enable_thinking: bool,
         requested_effort: Option<ReasoningEffort>,
         preserve_thinking: bool,
-        image_token_counts_per_user_message: &[Vec<usize>],
+        image_token_counts_per_ordered_message: &[Vec<usize>],
         pinned_prefix_breakpoints: &[ChatPinnedPrefixBreakpoint],
     ) -> Result<Qwen4PromptWithBreakpoints, Qwen3_5PromptError> {
         if messages.is_empty() {
@@ -134,13 +139,15 @@ impl Qwen4PromptEncoder {
         if pin_tools_preamble && !has_leading_system {
             segment_end_breakpoints.push(segments.len());
         }
-        let mut user_message_image_index = 0_usize;
         for (ordered_index, (source_index, message)) in ordered_messages.iter().enumerate() {
+            let image_token_counts = image_token_counts_per_ordered_message
+                .get(ordered_index)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
             append_qwen4_message_turn(
                 &mut segments,
                 message,
-                image_token_counts_per_user_message,
-                &mut user_message_image_index,
+                image_token_counts,
                 preserve_thinking,
                 ordered_index,
                 last_user_message_index,
@@ -187,8 +194,7 @@ impl Qwen4PromptEncoder {
 fn append_qwen4_message_turn(
     segments: &mut Vec<Qwen4PromptSegment>,
     message: &ChatMessage,
-    image_token_counts_per_user_message: &[Vec<usize>],
-    user_message_image_index: &mut usize,
+    image_token_counts: &[usize],
     preserve_thinking: bool,
     ordered_index: usize,
     last_user_message_index: Option<usize>,
@@ -198,11 +204,6 @@ fn append_qwen4_message_turn(
             append_system_turn(segments, content);
         }
         ChatMessage::User { content, .. } => {
-            let image_token_counts = image_token_counts_per_user_message
-                .get(*user_message_image_index)
-                .map(Vec::as_slice)
-                .unwrap_or(&[]);
-            *user_message_image_index += 1;
             append_user_turn(segments, content, image_token_counts);
         }
         ChatMessage::Assistant {
@@ -224,7 +225,7 @@ fn append_qwen4_message_turn(
             )?;
         }
         ChatMessage::Tool { content, .. } => {
-            append_tool_turn(segments, content);
+            append_tool_turn(segments, content, image_token_counts);
         }
     }
     Ok(())
@@ -295,12 +296,7 @@ fn append_system_turn(segments: &mut Vec<Qwen4PromptSegment>, content: &str) {
     push_scaffolding(segments, &format!("{IM_END}\n"));
 }
 
-fn append_user_turn(
-    segments: &mut Vec<Qwen4PromptSegment>,
-    content: &str,
-    image_token_counts: &[usize],
-) {
-    push_scaffolding(segments, &format!("{IM_START}user\n"));
+fn append_vision_spans(segments: &mut Vec<Qwen4PromptSegment>, image_token_counts: &[usize]) {
     for &per_image_token_count in image_token_counts {
         let mut vision_span = String::with_capacity(
             VISION_START.len() + VISION_END.len() + per_image_token_count * IMAGE_PAD.len(),
@@ -312,12 +308,26 @@ fn append_user_turn(
         vision_span.push_str(VISION_END);
         push_scaffolding(segments, &vision_span);
     }
+}
+
+fn append_user_turn(
+    segments: &mut Vec<Qwen4PromptSegment>,
+    content: &str,
+    image_token_counts: &[usize],
+) {
+    push_scaffolding(segments, &format!("{IM_START}user\n"));
+    append_vision_spans(segments, image_token_counts);
     push_data(segments, content);
     push_scaffolding(segments, &format!("{IM_END}\n"));
 }
 
-fn append_tool_turn(segments: &mut Vec<Qwen4PromptSegment>, content: &str) {
+fn append_tool_turn(
+    segments: &mut Vec<Qwen4PromptSegment>,
+    content: &str,
+    image_token_counts: &[usize],
+) {
     push_scaffolding(segments, &format!("{IM_START}tool\n"));
+    append_vision_spans(segments, image_token_counts);
     push_data(segments, content);
     push_scaffolding(segments, &format!("\n{IM_END}\n"));
 }
@@ -386,7 +396,7 @@ fn append_generation_prefix(
 /// Reorders each consecutive run of `tool` messages to match the preceding
 /// assistant turn's `tool_calls` order by `tool_call_id`, retaining each
 /// message's original index in `messages` so breakpoint hints stay aligned.
-fn reorder_tool_results_with_source_indices(
+pub(super) fn reorder_tool_results_with_source_indices(
     messages: &[ChatMessage],
 ) -> Vec<(usize, &ChatMessage)> {
     let mut ordered_messages = Vec::with_capacity(messages.len());

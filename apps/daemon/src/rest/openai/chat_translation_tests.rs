@@ -251,7 +251,7 @@ fn should_translate_structured_outputs_choice_into_an_ipc_mask() {
 const RED_PIXEL_DATA_URI: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
 
 #[test]
-fn should_follow_tool_messages_with_the_images_they_returned() {
+fn should_attach_tool_result_images_to_their_own_tool_messages() {
     let request = serde_json::from_value::<OpenAiChatCompletionRequest>(serde_json::json!({
         "model": "astronomical/fake-mixture-of-experts",
         "messages": [
@@ -278,15 +278,14 @@ fn should_follow_tool_messages_with_the_images_they_returned() {
     assert!(matches!(
         &chat_messages[2..],
         [
-            ChatMessage::Tool { tool_call_id: first_call, content: first_content },
-            ChatMessage::Tool { tool_call_id: second_call, .. },
-            ChatMessage::User { content: image_message_text, images },
+            ChatMessage::Tool { tool_call_id: first_call, content: first_content, images: first_images },
+            ChatMessage::Tool { tool_call_id: second_call, images: second_images, .. },
             ChatMessage::User { content: question, images: question_images },
         ] if first_call == "call_1"
             && first_content == "captured"
+            && first_images.len() == 1
             && second_call == "call_2"
-            && image_message_text == "Images returned by the tool calls above."
-            && images.len() == 1
+            && second_images.is_empty()
             && question == "Describe it."
             && question_images.is_empty()
     ));
@@ -305,7 +304,7 @@ fn screenshot_result(call_id: &str) -> serde_json::Value {
 }
 
 #[test]
-fn should_place_each_tool_runs_images_after_that_run() {
+fn should_keep_each_tool_runs_images_on_its_own_tool_message() {
     let request = serde_json::from_value::<OpenAiChatCompletionRequest>(serde_json::json!({
         "model": "astronomical/fake-mixture-of-experts",
         "messages": [
@@ -324,18 +323,18 @@ fn should_place_each_tool_runs_images_after_that_run() {
             .expect("the chat request should translate")
             .messages;
 
-    let image_message_positions: Vec<usize> = chat_messages
+    let tool_image_positions: Vec<usize> = chat_messages
         .iter()
         .enumerate()
         .filter(|(_, chat_message)| {
-            matches!(chat_message, ChatMessage::User { images, .. } if !images.is_empty())
+            matches!(chat_message, ChatMessage::Tool { images, .. } if !images.is_empty())
         })
         .map(|(message_position, _)| message_position)
         .collect();
     assert_eq!(
-        image_message_positions,
-        [3, 6],
-        "each run's image follows its own tool message, before the next assistant turn"
+        tool_image_positions,
+        [2, 4],
+        "each tool result carries its own screenshot inline without synthetic user messages"
     );
 }
 
@@ -405,10 +404,7 @@ fn expected_current_opencode_tool_result_command() -> ChatGenerationCommand {
                     },
                 }],
             },
-            ChatMessage::Tool {
-                tool_call_id: "call_1".to_owned(),
-                content: "src/lib.rs".to_owned(),
-            },
+            ChatMessage::tool_result("call_1", "src/lib.rs", Vec::new()),
             ChatMessage::User {
                 content: "Summarize the source files.".to_owned(),
                 images: Vec::new(),

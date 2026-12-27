@@ -243,19 +243,13 @@ fn should_accept_a_reused_tool_call_id_after_its_previous_result() {
                 reasoning_content: None,
                 tool_calls: vec![tool_call()],
             },
-            ChatMessage::Tool {
-                tool_call_id: "call_chatcmpl-5_0".to_owned(),
-                content: "first result".to_owned(),
-            },
+            ChatMessage::tool_result("call_chatcmpl-5_0", "first result", Vec::new()),
             ChatMessage::Assistant {
                 content: None,
                 reasoning_content: None,
                 tool_calls: vec![tool_call()],
             },
-            ChatMessage::Tool {
-                tool_call_id: "call_chatcmpl-5_0".to_owned(),
-                content: "second result".to_owned(),
-            },
+            ChatMessage::tool_result("call_chatcmpl-5_0", "second result", Vec::new()),
             ChatMessage::User {
                 content: "Summarize both results.".to_owned(),
                 images: Vec::new(),
@@ -314,6 +308,7 @@ fn should_reject_a_tool_result_without_a_prior_assistant_tool_call() {
             ChatMessage::Tool {
                 tool_call_id: "call_missing".to_owned(),
                 content: "No matching call exists.".to_owned(),
+                images: Vec::new(),
             },
         ],
         tools: Vec::new(),

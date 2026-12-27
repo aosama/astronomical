@@ -22,14 +22,8 @@ fn should_reject_a_second_tool_result_for_the_same_assistant_tool_call() {
                 reasoning_content: None,
                 tool_calls: vec![assistant_tool_call],
             },
-            ChatMessage::Tool {
-                tool_call_id: "call_1".to_owned(),
-                content: "first result".to_owned(),
-            },
-            ChatMessage::Tool {
-                tool_call_id: "call_1".to_owned(),
-                content: "second result".to_owned(),
-            },
+            ChatMessage::tool_result("call_1", "first result", Vec::new()),
+            ChatMessage::tool_result("call_1", "second result", Vec::new()),
         ],
         tools: Vec::new(),
         tool_choice: ChatToolChoice::None,

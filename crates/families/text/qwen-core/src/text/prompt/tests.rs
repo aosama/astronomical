@@ -104,6 +104,7 @@ fn should_not_render_literal_image_pad_text_as_an_image_placeholder() {
                 tool_call_id: "call-1".to_owned(),
                 content: "The literal token <|image_pad|> is documentation, not an image."
                     .to_owned(),
+                images: Vec::new(),
             },
         ],
         &[ChatToolDefinition {
@@ -114,7 +115,7 @@ fn should_not_render_literal_image_pad_text_as_an_image_placeholder() {
             parameters_json: r#"{"type":"object","description":"<|image_pad|>"}"#.to_owned(),
         }],
         true,
-        &[vec![1]],
+        &[vec![], vec![1], vec![], vec![]],
     )
     .expect("a user message containing literal special-token text should render");
 
@@ -147,26 +148,24 @@ fn should_compute_image_token_counts_from_decoded_image_bytes_and_render_vision_
             decoded_bytes: crate::frozen_config_test_support::SYNTHETIC_RED_PNG_BYTES.to_vec(),
         }],
     }];
-    let image_token_counts_per_user_message: Vec<Vec<usize>> = messages
+    let image_token_counts_per_message: Vec<Vec<usize>> = messages
         .iter()
-        .filter_map(|message| match message {
-            ChatMessage::User { images, .. } => Some(
-                images
-                    .iter()
-                    .map(|image_input| {
-                        image_processor
-                            .process_image_bytes(&image_input.decoded_bytes)
-                            .expect("decoded image bytes should preprocess")
-                            .image_token_count_after_spatial_merge
-                    })
-                    .collect(),
-            ),
-            _ => None,
+        .map(|message| {
+            message
+                .images()
+                .iter()
+                .map(|image_input| {
+                    image_processor
+                        .process_image_bytes(&image_input.decoded_bytes)
+                        .expect("decoded image bytes should preprocess")
+                        .image_token_count_after_spatial_merge
+                })
+                .collect()
         })
         .collect();
 
     let rendered_prompt =
-        Qwen3_5PromptRenderer::render(&messages, &[], true, &image_token_counts_per_user_message)
+        Qwen3_5PromptRenderer::render(&messages, &[], true, &image_token_counts_per_message)
             .expect("a user message with one image should render with vision markers");
 
     assert!(
@@ -240,6 +239,7 @@ fn should_render_history_tool_calls_with_malformed_arguments_instead_of_failing(
             ChatMessage::Tool {
                 tool_call_id: "call-model-invented-1".to_owned(),
                 content: "unknown tool".to_owned(),
+                images: Vec::new(),
             },
         ],
         &[],
@@ -255,6 +255,70 @@ fn should_render_history_tool_calls_with_malformed_arguments_instead_of_failing(
     assert!(
         rendered_prompt.contains("not json at all"),
         "malformed arguments must render best-effort instead of being dropped"
+    );
+}
+
+pub(in crate::text) fn test_user_message(content: &str) -> ChatMessage {
+    ChatMessage::User {
+        content: content.to_owned(),
+        images: Vec::new(),
+    }
+}
+
+pub(in crate::text) fn test_assistant_tool_calls(
+    tool_calls: Vec<ChatAssistantToolCall>,
+) -> ChatMessage {
+    ChatMessage::Assistant {
+        content: None,
+        reasoning_content: None,
+        tool_calls,
+    }
+}
+
+pub(in crate::text) fn test_tool_call(
+    id: &str,
+    name: &str,
+    arguments_json: &str,
+) -> ChatAssistantToolCall {
+    ChatAssistantToolCall {
+        id: id.to_owned(),
+        function: ChatAssistantToolFunction {
+            name: name.to_owned(),
+            arguments_json: arguments_json.to_owned(),
+        },
+    }
+}
+
+pub(in crate::text) fn test_tool_result(tool_call_id: &str, content: &str) -> ChatMessage {
+    ChatMessage::tool_result(tool_call_id, content, Vec::new())
+}
+
+#[test]
+fn should_render_tool_result_images_inside_each_tool_response_block() {
+    let messages = vec![
+        test_user_message("Inspect both tabs."),
+        test_assistant_tool_calls(vec![
+            test_tool_call("call_1", "inspect", r#"{"tab":"a"}"#),
+            test_tool_call("call_2", "inspect", r#"{"tab":"b"}"#),
+            test_tool_call("call_3", "inspect", r#"{"tab":"c"}"#),
+        ]),
+        test_tool_result("call_1", "tab_a text only"),
+        test_tool_result("call_2", "tab_b with shot"),
+        test_tool_result("call_3", ""),
+    ];
+    let counts = vec![vec![], vec![], vec![], vec![2], vec![3]];
+    let rendered = Qwen3_5PromptRenderer::render(&messages, &[], true, &counts)
+        .expect("tool messages carrying images should render inside tool_response blocks");
+    let expected_tool_turn = concat!(
+        "<|im_start|>user",
+        "\n<tool_response>\ntab_a text only\n</tool_response>",
+        "\n<tool_response>\n<|vision_start|><|image_pad|><|image_pad|><|vision_end|>tab_b with shot\n</tool_response>",
+        "\n<tool_response>\n<|vision_start|><|image_pad|><|image_pad|><|image_pad|><|vision_end|>\n</tool_response>",
+        "<|im_end|>\n",
+    );
+    assert!(
+        rendered.contains(expected_tool_turn),
+        "expected exact Qwen3.5 tool-response vision placement, got:\n{rendered}"
     );
 }
 

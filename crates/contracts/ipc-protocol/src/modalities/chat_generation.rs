@@ -73,16 +73,45 @@ pub enum ChatMessage {
         /// Function calls requested by the prior assistant turn.
         tool_calls: Vec<ChatAssistantToolCall>,
     },
-    /// A result from a prior tool call.
+    /// A result from a prior tool call, possibly carrying decoded image inputs.
     Tool {
         /// Correlates this result to the assistant tool call that requested it.
         tool_call_id: String,
         /// Text returned by the externally owned tool.
         content: String,
+        /// Decoded image file payloads returned by the tool in document order.
+        /// Empty for text-only tool results.
+        #[serde(default)]
+        images: Vec<ChatImageInput>,
     },
 }
 
-/// One decoded image carried in a user chat message across the IPC boundary.
+impl ChatMessage {
+    /// Constructs a tool-result message carrying optional decoded images.
+    #[must_use]
+    pub fn tool_result(
+        tool_call_id: impl Into<String>,
+        content: impl Into<String>,
+        images: Vec<ChatImageInput>,
+    ) -> Self {
+        Self::Tool {
+            tool_call_id: tool_call_id.into(),
+            content: content.into(),
+            images,
+        }
+    }
+
+    /// Returns any decoded images attached to this message (user or tool).
+    #[must_use]
+    pub fn images(&self) -> &[ChatImageInput] {
+        match self {
+            Self::User { images, .. } | Self::Tool { images, .. } => images,
+            Self::System { .. } | Self::Assistant { .. } => &[],
+        }
+    }
+}
+
+/// One decoded image carried in a user or tool chat message across the IPC boundary.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChatImageInput {

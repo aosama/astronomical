@@ -2,7 +2,7 @@
 mod tests;
 
 use ipc_protocol::{
-    ChatGenerationCommand, ChatGenerationFailureReason, ChatGenerationOutput, ChatMessage,
+    ChatGenerationCommand, ChatGenerationFailureReason, ChatGenerationOutput,
     ChatModelCapabilities, ReasoningEffort, WorkerEvent,
 };
 
@@ -180,9 +180,10 @@ impl ModelGenerationProcessor for Qwen3_5GenerationProcessor {
             )));
         }
         if !self.supports_image_input
-            && chat_generation_command.messages.iter().any(|chat_message| {
-                matches!(chat_message, ChatMessage::User { images, .. } if !images.is_empty())
-            })
+            && chat_generation_command
+                .messages
+                .iter()
+                .any(|chat_message| !chat_message.images().is_empty())
         {
             return Err(ChatGenerationFailureReason::invalid_request(
                 "the selected model supports text input only and cannot process images",

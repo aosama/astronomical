@@ -443,6 +443,7 @@ fn tool_loop_continuation_messages() -> Vec<ChatMessage> {
         ChatMessage::Tool {
             tool_call_id: "call_1".to_owned(),
             content: "validate_config returns ConfigError::InvalidBound on overflow.".to_owned(),
+            images: Vec::new(),
         },
     ]
 }
