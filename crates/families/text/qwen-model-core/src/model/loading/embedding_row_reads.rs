@@ -43,37 +43,72 @@ pub fn select_embedding_rows(
     token_ids: &[i32],
     row_count: usize,
 ) -> Result<EmbeddingRowSelection, EmbeddingRowReadError> {
-    if token_ids.is_empty() {
+    select_embedding_rows_from_i64(
+        token_ids.iter().map(|&token_id| i64::from(token_id)),
+        token_ids.len(),
+        row_count,
+    )
+}
+
+/// Like [`select_embedding_rows`], accepting unsigned host token IDs directly
+/// without allocating a signed copy or losing range diagnostics.
+pub fn select_embedding_rows_u32(
+    token_ids: &[u32],
+    row_count: usize,
+) -> Result<EmbeddingRowSelection, EmbeddingRowReadError> {
+    select_embedding_rows_from_i64(
+        token_ids.iter().map(|&token_id| i64::from(token_id)),
+        token_ids.len(),
+        row_count,
+    )
+}
+
+fn select_embedding_rows_from_i64(
+    token_ids: impl Iterator<Item = i64>,
+    token_count: usize,
+    row_count: usize,
+) -> Result<EmbeddingRowSelection, EmbeddingRowReadError> {
+    if token_count == 0 {
         return Err(EmbeddingRowReadError::NoTokens);
     }
-    let mut row_id_and_token_position = Vec::with_capacity(token_ids.len());
-    for (token_position, token_id) in token_ids.iter().enumerate() {
-        let row_id = match usize::try_from(*token_id) {
+    let mut row_id_and_token_position = Vec::with_capacity(token_count);
+    for (token_position, token_id) in token_ids.enumerate() {
+        let row_id = match usize::try_from(token_id) {
             Ok(row_id) if row_id < row_count => row_id,
             _ => {
                 return Err(EmbeddingRowReadError::TokenOutsideTable {
-                    token_id: i64::from(*token_id),
+                    token_id,
                     row_count,
                 });
             }
         };
         row_id_and_token_position.push((row_id, token_position));
     }
+    Ok(deduplicated_sorted_row_selection(
+        row_id_and_token_position,
+        token_count,
+    ))
+}
+
+fn deduplicated_sorted_row_selection(
+    mut row_id_and_token_position: Vec<(usize, usize)>,
+    token_count: usize,
+) -> EmbeddingRowSelection {
     // One sorted pass both deduplicates the rows and records where each
     // token's row lands among them.
     row_id_and_token_position.sort_unstable();
-    let mut distinct_row_ids: Vec<usize> = Vec::with_capacity(token_ids.len());
-    let mut selected_row_index_by_token = vec![0_i32; token_ids.len()];
+    let mut distinct_row_ids: Vec<usize> = Vec::with_capacity(token_count);
+    let mut selected_row_index_by_token = vec![0_i32; token_count];
     for (row_id, token_position) in row_id_and_token_position {
         if distinct_row_ids.last() != Some(&row_id) {
             distinct_row_ids.push(row_id);
         }
         selected_row_index_by_token[token_position] = (distinct_row_ids.len() - 1) as i32;
     }
-    Ok(EmbeddingRowSelection {
+    EmbeddingRowSelection {
         distinct_row_ids,
         selected_row_index_by_token,
-    })
+    }
 }
 
 /// The shard intervals holding `distinct_row_ids` of one table, placed in a

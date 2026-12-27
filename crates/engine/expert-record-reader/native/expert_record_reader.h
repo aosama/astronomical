@@ -28,6 +28,12 @@ typedef struct astro_expert_record_read {
     const struct iovec* destinations;
 } astro_expert_record_read;
 
+typedef struct astro_expert_record_copy {
+    const void* source;
+    void* destination;
+    size_t byte_count;
+} astro_expert_record_copy;
+
 // Starts `helper_thread_count` helper threads; zero makes every batch run on
 // the calling thread alone. Returns null when a thread cannot be started.
 astro_expert_record_reader* astro_expert_record_reader_create(uint32_t helper_thread_count);
@@ -63,6 +69,13 @@ uint64_t astro_expert_record_reader_awake_read_count(const astro_expert_record_r
 int32_t astro_expert_record_reader_read(astro_expert_record_reader* reader,
                                         const astro_expert_record_read* reads,
                                         size_t read_count);
+
+// Copies every `(source, destination, byte_count)` slice in parallel across
+// the calling thread and the reader's long-lived helper threads. Returns 0 on
+// success or EINVAL on invalid arguments.
+int32_t astro_expert_record_reader_copy(astro_expert_record_reader* reader,
+                                        const astro_expert_record_copy* copies,
+                                        size_t copy_count);
 
 #ifdef __cplusplus
 }

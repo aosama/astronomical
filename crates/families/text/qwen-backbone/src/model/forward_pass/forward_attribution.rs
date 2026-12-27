@@ -2,14 +2,17 @@
 //! models run are in `qwen3_5_core::model::prefill_forward`.
 
 use crate::qwen3_5_core::model::prefill_forward::Qwen3_5PrefillForward;
+use crate::qwen3_5_core::model::target_forward_graph::Qwen3_5ForwardPositions;
 use mlx_bridge::MlxArray;
 
 use crate::PerformanceAttribution;
 use crate::Qwen3_5MoEPagedExecutionMode;
 
+use crate::InferenceEngineError;
 use crate::model::Qwen3_5Model;
 use crate::model::{RequestDecoderStateStack, TextExecutionError};
 use text_generation::AstroSsdPromptCacheBoundaryCheckpointCollector;
+use text_generation::engine_request::{PreparedPlainTokenSampling, SampledPlainToken};
 
 impl Qwen3_5Model {
     pub fn forward_chunk_with_performance_attribution(
@@ -22,12 +25,44 @@ impl Qwen3_5Model {
         let token_indices = self.token_indices_without_validation(token_ids)?;
         self.forward_resolving_expert_routes(
             &token_indices,
-            Some(token_ids),
-            token_ids.len() as i32,
-            starting_position_tokens,
+            chunk_forward_positions(token_ids, starting_position_tokens),
             request_decoder_state,
             performance_attribution,
         )
+    }
+
+    /// Runs a prompt-tail or single-token chunk forward and evaluates its
+    /// sampled token inside the forward's single blocking GPU evaluation.
+    pub fn forward_and_sample_chunk_with_performance_attribution(
+        &self,
+        token_ids: &[u32],
+        starting_position_tokens: u32,
+        request_decoder_state: &mut RequestDecoderStateStack,
+        performance_attribution: &mut PerformanceAttribution,
+        prepared_sampling: &PreparedPlainTokenSampling,
+    ) -> Result<SampledPlainToken, InferenceEngineError> {
+        let token_indices = self
+            .token_indices_without_validation(token_ids)
+            .map_err(InferenceEngineError::from)?;
+        self.forward_and_sample_resolving_expert_routes(
+            &token_indices,
+            chunk_forward_positions(token_ids, starting_position_tokens),
+            request_decoder_state,
+            performance_attribution,
+            prepared_sampling,
+        )
+    }
+}
+
+fn chunk_forward_positions(
+    token_ids: &[u32],
+    starting_position_tokens: u32,
+) -> Qwen3_5ForwardPositions<'_> {
+    Qwen3_5ForwardPositions {
+        token_count: token_ids.len() as i32,
+        starting_position_tokens,
+        token_position_offsets: None,
+        host_token_ids: Some(token_ids),
     }
 }
 

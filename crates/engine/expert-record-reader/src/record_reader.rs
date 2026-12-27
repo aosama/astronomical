@@ -11,6 +11,13 @@ pub struct RecordRead<'destinations> {
     pub destinations: Vec<&'destinations mut [u8]>,
 }
 
+/// One parallel memory copy from a read-only source slice into a non-overlapping
+/// destination slice of the same length.
+pub struct MemoryCopy<'buffers> {
+    pub source: &'buffers [u8],
+    pub destination: &'buffers mut [u8],
+}
+
 /// Why a batch of reads did not complete. Destinations of a failed batch
 /// hold unspecified bytes.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -39,6 +46,13 @@ struct NativeRecordRead {
 }
 
 #[repr(C)]
+struct NativeRecordCopy {
+    source: *const libc::c_void,
+    destination: *mut libc::c_void,
+    byte_count: usize,
+}
+
+#[repr(C)]
 struct NativeReader {
     _opaque: [u8; 0],
 }
@@ -56,6 +70,11 @@ unsafe extern "C" {
         reader: *mut NativeReader,
         reads: *const NativeRecordRead,
         read_count: usize,
+    ) -> i32;
+    fn astro_expert_record_reader_copy(
+        reader: *mut NativeReader,
+        copies: *const NativeRecordCopy,
+        copy_count: usize,
     ) -> i32;
 }
 
@@ -137,6 +156,36 @@ impl ExpertRecordReader {
             )
         };
         read_result(read_status)
+    }
+
+    /// Copies every `(source, destination)` pair in parallel across the calling
+    /// thread and the reader's long-lived helper threads.
+    pub fn copy_parallel(&self, copies: &mut [MemoryCopy<'_>]) -> Result<(), RecordReadError> {
+        if copies.is_empty() {
+            return Ok(());
+        }
+        let mut native_copies = Vec::with_capacity(copies.len());
+        for copy in copies.iter_mut() {
+            if copy.source.len() != copy.destination.len() {
+                return Err(RecordReadError::RecordTruncated);
+            }
+            native_copies.push(NativeRecordCopy {
+                source: copy.source.as_ptr().cast(),
+                destination: copy.destination.as_mut_ptr().cast(),
+                byte_count: copy.source.len(),
+            });
+        }
+        // SAFETY: every source is borrowed read-only and every destination is
+        // exclusively borrowed (non-overlapping) for the duration of this
+        // synchronous call, and every length was verified equal above.
+        let copy_status = unsafe {
+            astro_expert_record_reader_copy(
+                self.native_reader,
+                native_copies.as_ptr(),
+                native_copies.len(),
+            )
+        };
+        read_result(copy_status)
     }
 }
 

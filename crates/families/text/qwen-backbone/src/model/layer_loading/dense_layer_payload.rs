@@ -45,6 +45,22 @@ impl Qwen3_5Model {
             .map_or(0, Qwen3_5DenseLayerStreamer::kept_layer_payload_bytes)
     }
 
+    /// Bytes currently held by allocated dense streaming slabs (`0` when no
+    /// dense layers are streaming or after request-end release).
+    pub fn held_dense_streaming_slot_bytes(&self) -> u64 {
+        self.dense_layer_streamer
+            .as_ref()
+            .map_or(0, Qwen3_5DenseLayerStreamer::held_streaming_slot_bytes)
+    }
+
+    /// Releases allocated dense streaming slabs once a request finishes or all
+    /// dense layers fit in memory.
+    pub fn release_dense_streaming_slots(&self) {
+        if let Some(dense_layer_streamer) = &self.dense_layer_streamer {
+            dense_layer_streamer.release_streaming_slots(&self.runtime);
+        }
+    }
+
     /// Gives back kept dense layers until `required_bytes` are freed,
     /// returning the bytes freed; those layers stream until a re-plan.
     pub fn release_kept_dense_layers(&self, required_bytes: u64) -> u64 {

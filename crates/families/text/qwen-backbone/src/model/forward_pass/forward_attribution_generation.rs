@@ -7,12 +7,16 @@
 
 use crate::PerformanceAttribution;
 use crate::Qwen3_5MoEPagedExecutionMode;
-use crate::qwen3_5_core::model::target_forward_graph::Qwen3_5TargetForwardGraph;
+use crate::qwen3_5_core::model::target_forward_graph::{
+    Qwen3_5ForwardPositions, Qwen3_5TargetForwardGraph,
+};
 
+use crate::InferenceEngineError;
 use crate::model::Qwen3_5Model;
 use crate::model::forward_contract;
 use crate::model::{RequestDecoderStateStack, TextExecutionError};
 use mlx_bridge::{MlxArray, MlxDtype};
+use text_generation::engine_request::{PreparedPlainTokenSampling, SampledPlainToken};
 
 impl Qwen3_5Model {
     pub fn build_forward_chunk_with_performance_attribution(
@@ -60,6 +64,61 @@ impl Qwen3_5Model {
         request_decoder_state: &mut RequestDecoderStateStack,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<MlxArray, TextExecutionError> {
+        let token_indices = self.validated_generated_token_indices(
+            generated_token,
+            starting_position_tokens,
+            request_decoder_state,
+        )?;
+        // The token becomes visible to the request only once its routes are
+        // known to have been served from memory or read from storage.
+        self.forward_resolving_expert_routes(
+            &token_indices,
+            single_token_forward_positions(
+                generated_token_id.as_ref().map(std::slice::from_ref),
+                starting_position_tokens,
+            ),
+            request_decoder_state,
+            performance_attribution,
+        )
+    }
+
+    /// Runs a 1-token decode forward and evaluates the sampled next token and
+    /// stepped PRNG key in the forward's single blocking GPU evaluation
+    /// (issue #2570).
+    pub fn build_and_sample_generated_token_forward_with_host_id(
+        &self,
+        generated_token: &MlxArray,
+        generated_token_id: Option<u32>,
+        starting_position_tokens: u32,
+        request_decoder_state: &mut RequestDecoderStateStack,
+        performance_attribution: &mut PerformanceAttribution,
+        prepared_sampling: &PreparedPlainTokenSampling,
+    ) -> Result<SampledPlainToken, InferenceEngineError> {
+        let token_indices = self
+            .validated_generated_token_indices(
+                generated_token,
+                starting_position_tokens,
+                request_decoder_state,
+            )
+            .map_err(InferenceEngineError::from)?;
+        self.forward_and_sample_resolving_expert_routes(
+            &token_indices,
+            single_token_forward_positions(
+                generated_token_id.as_ref().map(std::slice::from_ref),
+                starting_position_tokens,
+            ),
+            request_decoder_state,
+            performance_attribution,
+            prepared_sampling,
+        )
+    }
+
+    fn validated_generated_token_indices(
+        &self,
+        generated_token: &MlxArray,
+        starting_position_tokens: u32,
+        request_decoder_state: &RequestDecoderStateStack,
+    ) -> Result<MlxArray, TextExecutionError> {
         forward_contract::validate_generated_token_forward(
             generated_token,
             starting_position_tokens,
@@ -67,17 +126,18 @@ impl Qwen3_5Model {
             self.config.layer_count() as usize,
             self.config.maximum_position_count(),
         )?;
-        let token_indices = self.runtime.astype(generated_token, MlxDtype::Int32)?;
-        let host_token_slice = generated_token_id.as_ref().map(std::slice::from_ref);
-        // The token becomes visible to the request only once its routes are
-        // known to have been served from memory or read from storage.
-        self.forward_resolving_expert_routes(
-            &token_indices,
-            host_token_slice,
-            1,
-            starting_position_tokens,
-            request_decoder_state,
-            performance_attribution,
-        )
+        Ok(self.runtime.astype(generated_token, MlxDtype::Int32)?)
+    }
+}
+
+fn single_token_forward_positions(
+    host_token_ids: Option<&[u32]>,
+    starting_position_tokens: u32,
+) -> Qwen3_5ForwardPositions<'_> {
+    Qwen3_5ForwardPositions {
+        token_count: 1,
+        starting_position_tokens,
+        token_position_offsets: None,
+        host_token_ids,
     }
 }

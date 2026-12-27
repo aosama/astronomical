@@ -82,7 +82,10 @@ pub trait Qwen3_5PrefillForward: Qwen3_5TargetForwardGraph {
             None,
             request_decoder_state,
         )?;
-        let text_embeddings = self.context_free_token_meanings(&token_indices)?;
+        let text_embeddings = self.context_free_token_meanings_with_host_ids(
+            &token_indices,
+            Some(visual_chunk.chunk_token_ids),
+        )?;
         let (injected_embeddings, consumed_visual_embedding_count) =
             visual_embedding_injection::qwen3_5_inject_visual_embeddings(
                 &self.runtime,

@@ -13,9 +13,14 @@
 //! The reader itself is native code (`native/expert_record_reader.cpp`);
 //! `record_reader` is its safe owner.
 
-// The only module that needs unsafe code: it calls the native reader and
-// hands it destination addresses. Every block carries its SAFETY argument.
+// The only modules that need unsafe code: they call the native reader or map
+// immutable shard files read-only. Every block carries its SAFETY argument.
+#[allow(unsafe_code)]
+mod mapped_file;
 #[allow(unsafe_code)]
 mod record_reader;
 
-pub use record_reader::{ExpertRecordReader, RecordRead, RecordReadError, open_for_direct_reads};
+pub use mapped_file::MappedReadOnlyFile;
+pub use record_reader::{
+    ExpertRecordReader, MemoryCopy, RecordRead, RecordReadError, open_for_direct_reads,
+};

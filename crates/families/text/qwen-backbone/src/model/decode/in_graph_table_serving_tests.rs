@@ -193,3 +193,147 @@ fn should_count_a_refusal_for_want_of_seats_by_its_own_reason() {
         "one token, however many layers"
     );
 }
+
+struct SyntheticIdentityRouteLookup;
+
+impl graph_host_step::HostStep for SyntheticIdentityRouteLookup {
+    fn run(
+        &mut self,
+        inputs: graph_host_step::HostStepInputs<'_>,
+        output: &mut [u8],
+    ) -> Result<(), graph_host_step::HostStepFailed> {
+        let input_bytes = inputs.bytes(0).ok_or(graph_host_step::HostStepFailed)?;
+        if input_bytes.len() != output.len() {
+            return Err(graph_host_step::HostStepFailed);
+        }
+        output.copy_from_slice(input_bytes);
+        Ok(())
+    }
+}
+
+fn measure_routed_lookup_counts(
+    runtime: &runtime_integration::MlxRuntime,
+    expert_count: i32,
+    experts_per_token: i32,
+    layer_count: usize,
+    use_read_once_gpu_barrier: bool,
+) -> graph_host_step::EvaluationCounts {
+    let table = runtime
+        .zeros(&[expert_count, 32], mlx_bridge::MlxDtype::Float32)
+        .expect("synthetic expert table allocates");
+    let router = runtime
+        .zeros(&[32, expert_count], mlx_bridge::MlxDtype::Float32)
+        .expect("synthetic router allocates");
+    let mut hidden_state = runtime
+        .zeros(&[1, 32], mlx_bridge::MlxDtype::Float32)
+        .expect("synthetic hidden state allocates");
+    runtime
+        .evaluate_arrays(&[&table, &router, &hidden_state])
+        .expect("synthetic weights evaluate");
+
+    graph_host_step::set_fast_synch(true);
+    let counts_before = graph_host_step::evaluation_counts();
+    for _ in 0..layer_count {
+        let router_logits = runtime.matmul(&hidden_state, &router).expect("router");
+        let top_indices = runtime
+            .argpartition_axis(&router_logits, expert_count - experts_per_token, -1)
+            .expect("argpartition");
+        let selected_routes = runtime
+            .astype(
+                &runtime
+                    .slice(
+                        &top_indices,
+                        &[0, expert_count - experts_per_token],
+                        &[1, expert_count],
+                        &[1, 1],
+                    )
+                    .expect("slice routes"),
+                mlx_bridge::MlxDtype::UInt32,
+            )
+            .expect("u32 routes");
+        let raw_table_slots = graph_host_step::append_host_step(
+            &[&selected_routes],
+            graph_host_step::HostStepOutput {
+                shape: &[1, experts_per_token],
+                dtype: mlx_bridge::MlxDtype::UInt32,
+            },
+            Box::new(SyntheticIdentityRouteLookup),
+        )
+        .expect("host step joins graph");
+        // Mirrors `Qwen3_5Model::read_once_on_the_graphics_processor`: two
+        // zero-copy GPU reshapes funnel all downstream gathers through a single
+        // GPU wait on the host step's output.
+        let table_slots = if use_read_once_gpu_barrier {
+            let flattened = runtime.reshape(&raw_table_slots, &[-1]).expect("flatten");
+            runtime
+                .reshape(&flattened, &[1, experts_per_token])
+                .expect("restore shape")
+        } else {
+            raw_table_slots
+        };
+        let gate_gather = runtime.take_axis(&table, &table_slots, 0).expect("gate");
+        let up_gather = runtime.take_axis(&table, &table_slots, 0).expect("up");
+        let down_gather = runtime.take_axis(&table, &table_slots, 0).expect("down");
+        let combined = runtime
+            .add(
+                &gate_gather,
+                &runtime.add(&up_gather, &down_gather).expect("sum"),
+            )
+            .expect("combine");
+        let reduced = runtime.sum_axis(&combined, 1, false).expect("reduce");
+        hidden_state = runtime.add(&hidden_state, &reduced).expect("residual");
+    }
+    runtime
+        .evaluate_arrays(&[&hidden_state])
+        .expect("single-eval multi-layer token completes");
+    let counts = graph_host_step::evaluation_counts().since(counts_before);
+    graph_host_step::set_fast_synch(false);
+    counts
+}
+
+#[test]
+#[serial_test::file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
+fn should_pin_in_graph_lookup_waits_at_two_per_layer_for_256_and_512_expert_geometries() {
+    let runtime = runtime_integration::MlxRuntime::initialize(
+        runtime_integration::MlxMemoryLimits::new(1024 * 1024 * 1024, 256 * 1024 * 1024)
+            .expect("valid test memory limits"),
+    )
+    .expect("direct MLX runtime initializes");
+    const LAYER_COUNT: usize = 6;
+    // Covers both 256-expert (Qwen4-35B-A3B, top_k=8) and 512-expert
+    // (Qwen4-Flash-Next, top_k=10) sparse MoE geometries (issue #2570).
+    for (expert_count, experts_per_token) in [(256, 8), (512, 10)] {
+        let with_barrier = measure_routed_lookup_counts(
+            &runtime,
+            expert_count,
+            experts_per_token,
+            LAYER_COUNT,
+            true,
+        );
+        assert_eq!(with_barrier.blocking_evaluations, 1);
+        assert_eq!(
+            with_barrier.cpu_primitives, LAYER_COUNT as u64,
+            "geometry ({expert_count}, top_k={experts_per_token}) must run exactly 1 CPU primitive per lookup"
+        );
+        assert_eq!(
+            with_barrier.cross_stream_waits,
+            (LAYER_COUNT * 2) as u64,
+            "geometry ({expert_count}, top_k={experts_per_token}) must stay pinned at the irreducible 2.0 cross-stream waits per lookup"
+        );
+
+        let without_barrier = measure_routed_lookup_counts(
+            &runtime,
+            expert_count,
+            experts_per_token,
+            LAYER_COUNT,
+            false,
+        );
+        assert!(
+            without_barrier.cross_stream_waits > with_barrier.cross_stream_waits,
+            "without the read-once GPU barrier, multi-consumer layers must incur extra cross-stream waits (got {} vs {})",
+            without_barrier.cross_stream_waits,
+            with_barrier.cross_stream_waits
+        );
+    }
+}

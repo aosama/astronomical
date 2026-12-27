@@ -101,7 +101,8 @@ impl Qwen3_5Model {
                 performance_attribution,
             ),
             LayerSubmission::StreamedDecodeLayer => self.submit_streamed_decode_layer(
-                hidden_states,
+                forward_layer_weights,
+                completed_layer,
                 previous_layer_output,
                 performance_attribution,
             ),
@@ -140,7 +141,7 @@ impl Qwen3_5Model {
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<(), TextExecutionError> {
         let layer_output = completed_layer.layer_output;
-        if forward_layer_weights.is_streamed() {
+        if forward_layer_weights.is_streamed() && !forward_layer_weights.uses_pre_mapped_slot() {
             let mut streamed_weight_arrays = Vec::new();
             forward_layer_weights
                 .decoder_layer_weights()
@@ -157,24 +158,37 @@ impl Qwen3_5Model {
         // back to the host after the layer completes.
         layer_roots.extend(deferred_expert_demand.pending_route_array_refs());
         self.runtime.async_eval_arrays(&layer_roots)?;
+        forward_layer_weights.record_slot_in_flight_roots(&layer_roots)?;
         drop(deferred_expert_demand);
         *previous_layer_output = Some(layer_output.retain()?);
         Ok(())
     }
 
-    /// Submits a streamed layer's output, then waits for the streamed layer
-    /// before it.
+    /// Submits a streamed dense decode layer's outputs asynchronously.
     ///
-    /// Building the graph runs ahead of the GPU, so without the wait every
-    /// streamed layer would be read and held before the first one finished.
-    /// Unlike a configured group, the final layer submits too; the caller's
-    /// terminal evaluation then extends work that is already running.
+    /// For pre-mapped reusable slabs, every root reading the slab (`layer_output`,
+    /// `convolution_state`, boundary snapshots) is submitted and registered on
+    /// the slot; the next layer reads into the sibling slot in parallel while
+    /// the GPU runs this one, and reuse of this slot waits on these roots.
+    /// For unpooled reads, submits the output and waits for the prior layer so
+    /// at most two read layers stay alive at once.
     fn submit_streamed_decode_layer(
         &self,
-        streamed_layer_output: &MlxArray,
+        forward_layer_weights: &ForwardLayerWeights<'_>,
+        completed_layer: CompletedLayerRoots<'_>,
         previous_layer_output: &mut Option<MlxArray>,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<(), TextExecutionError> {
+        if forward_layer_weights.uses_pre_mapped_slot() {
+            self.wait_for_previous_layer(previous_layer_output, performance_attribution)?;
+            let mut layer_roots = vec![completed_layer.layer_output];
+            layer_roots.extend(completed_layer.convolution_state);
+            layer_roots.extend(completed_layer.boundary_checkpoint_states);
+            self.runtime.async_eval_arrays(&layer_roots)?;
+            forward_layer_weights.record_slot_in_flight_roots(&layer_roots)?;
+            return Ok(());
+        }
+        let streamed_layer_output = completed_layer.layer_output;
         self.runtime.async_eval_arrays(&[streamed_layer_output])?;
         let mut layer_before_this_one =
             previous_layer_output.replace(streamed_layer_output.retain()?);

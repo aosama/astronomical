@@ -18,6 +18,23 @@ const WORDS_PER_ROW: usize = 2;
 const TWO_BIT_WIDTH: u32 = 2;
 const THREE_BIT_WIDTH: u32 = 3;
 
+fn unrotated_test_page(
+    gate_projection: Qwen3_5AffineWeights,
+    up_projection: Qwen3_5AffineWeights,
+    down_projection: Qwen3_5AffineWeights,
+) -> Qwen3_5PagedExpertWeights {
+    let no_rotation = jangtq2_qwen35::configuration::Jangtq2CodebookRotation::NoRotation;
+    Qwen3_5PagedExpertWeights {
+        gate_projection,
+        up_projection,
+        down_projection,
+        gate_activation_rotation: no_rotation,
+        up_activation_rotation: no_rotation,
+        down_activation_rotation: no_rotation,
+        single_expert_views: std::rc::Rc::new(std::cell::OnceCell::new()),
+    }
+}
+
 /// A native page of `expert_count` experts, four values a projection.
 fn native_page(runtime: &MlxRuntime, expert_count: usize) -> Qwen3_5PagedExpertWeights {
     let native_projection = |fill: f32| Qwen3_5AffineWeights::Unquantized {
@@ -31,16 +48,11 @@ fn native_page(runtime: &MlxRuntime, expert_count: usize) -> Qwen3_5PagedExpertW
             )
             .expect("the test projection should be valid"),
     };
-    let no_rotation = jangtq2_qwen35::configuration::Jangtq2CodebookRotation::NoRotation;
-    Qwen3_5PagedExpertWeights {
-        gate_projection: native_projection(1.0),
-        up_projection: native_projection(2.0),
-        down_projection: native_projection(3.0),
-        gate_activation_rotation: no_rotation,
-        up_activation_rotation: no_rotation,
-        down_activation_rotation: no_rotation,
-        single_expert_views: std::rc::Rc::new(std::cell::OnceCell::new()),
-    }
+    unrotated_test_page(
+        native_projection(1.0),
+        native_projection(2.0),
+        native_projection(3.0),
+    )
 }
 
 /// A packed page whose words encode their own expert and row so a row read
@@ -242,4 +254,130 @@ fn should_rebuild_a_page_over_its_own_arrays_and_refuse_any_other_count() {
         too_many.push(page_array.retain().expect("the array is retained"));
     }
     assert!(native.with_page_arrays(too_many).is_err());
+}
+
+fn affine_quantized_projection(
+    runtime: &MlxRuntime,
+    expert_count: i32,
+    output_rows: i32,
+    input_width: i32,
+) -> Qwen3_5AffineWeights {
+    let packed_columns = (input_width * 4) / 32;
+    let scale_columns = input_width / 64;
+    let packed_weight = runtime
+        .zeros(
+            &[expert_count, output_rows, packed_columns],
+            MlxDtype::UInt32,
+        )
+        .expect("packed weights allocate lazily");
+    let quantization_scales = runtime
+        .zeros(
+            &[expert_count, output_rows, scale_columns],
+            MlxDtype::BFloat16,
+        )
+        .expect("scales allocate lazily");
+    let quantization_biases = runtime
+        .zeros(
+            &[expert_count, output_rows, scale_columns],
+            MlxDtype::BFloat16,
+        )
+        .expect("biases allocate lazily");
+    Qwen3_5AffineWeights::Quantized {
+        packed_weight,
+        quantization_scales,
+        quantization_biases,
+        quantization_bits: 4,
+        quantization_group_size: 64,
+    }
+}
+
+fn affine_quantized_page(runtime: &MlxRuntime, expert_count: i32) -> Qwen3_5PagedExpertWeights {
+    unrotated_test_page(
+        affine_quantized_projection(runtime, expert_count, 16, 512),
+        affine_quantized_projection(runtime, expert_count, 16, 512),
+        affine_quantized_projection(runtime, expert_count, 512, 64),
+    )
+}
+
+#[test]
+#[file_serial]
+fn should_materialize_table_weights_and_single_expert_views_in_one_blocking_evaluation() {
+    let runtime = test_runtime();
+    let mut astro_expert_cache = AstroExpertCache::new(2);
+    astro_expert_cache.set_capacity(1024 * 1024 * 1024);
+    for layer_index in 0..2 {
+        let seed_page = affine_quantized_page(&runtime, 2);
+        astro_expert_cache
+            .queue_pending_routed_expert_insert(layer_index, &[0, 1], &seed_page, 2)
+            .expect("seed insert queues");
+    }
+    astro_expert_cache
+        .flush_pending_inserts(&runtime)
+        .expect("seed tables flush");
+
+    // Grow both 2-slot tables to 6 slots in one batch: both the resized table
+    // tensors and their 1-expert fused-MoE views must evaluate together in one
+    // blocking GPU sync (issue #2570).
+    let counts_before_growth = graph_host_step::evaluation_counts();
+    let growth_outcomes =
+        astro_expert_cache.grow_tables_ahead_of_lookups_batch(&runtime, &[(0, 6), (1, 6)], 4);
+    let growth_counts = graph_host_step::evaluation_counts().since(counts_before_growth);
+    assert_eq!(growth_outcomes.len(), 2);
+    for (_, outcome) in growth_outcomes {
+        assert!(outcome.expect("table growth succeeds"));
+    }
+    assert_eq!(
+        growth_counts.blocking_evaluations, 1,
+        "batched table growth and 1-expert view prewarm must share one blocking GPU evaluation"
+    );
+
+    let counts_before_lookup = graph_host_step::evaluation_counts();
+    for layer_index in 0..2 {
+        let (grown_page, _) = astro_expert_cache
+            .full_coverage_page(layer_index, &[0, 1], 16)
+            .expect("grown table holds seeded experts");
+        assert!(
+            grown_page
+                .retained_single_expert_views(&runtime)
+                .expect("views lookup succeeds")
+                .is_some(),
+            "1-expert views must already be populated after table growth"
+        );
+        assert!(
+            grown_page
+                .prepare_derived_views(&runtime)
+                .expect("idempotent prepare succeeds")
+                .is_none(),
+            "already-prepared pages must skip redundant derived view construction"
+        );
+    }
+    let lookup_counts = graph_host_step::evaluation_counts().since(counts_before_lookup);
+    assert_eq!(
+        lookup_counts.blocking_evaluations, 0,
+        "subsequent view reads must incur zero blocking evaluations"
+    );
+}
+
+#[test]
+#[file_serial]
+fn should_skip_derived_single_expert_views_for_unquantized_table_pages() {
+    let runtime = test_runtime();
+    let unquantized_page = native_page(&runtime, 3);
+
+    astro_expert_cache::materialize_and_detach_table_weights(&runtime, &unquantized_page)
+        .expect("unquantized table should materialize cleanly");
+
+    let counts_before_lookup = graph_host_step::evaluation_counts();
+    assert!(
+        unquantized_page
+            .retained_single_expert_views(&runtime)
+            .expect("views lookup should succeed")
+            .is_none(),
+        "unquantized pages have no affine 1-expert fused views"
+    );
+    let lookup_counts = graph_host_step::evaluation_counts().since(counts_before_lookup);
+    assert_eq!(
+        lookup_counts.blocking_evaluations, 0,
+        "recording None in OnceCell must prevent repeated evaluation attempts"
+    );
 }

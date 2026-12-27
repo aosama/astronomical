@@ -57,6 +57,6 @@ pub use expert_slot_arrays::{pad_array_to_warm_capacity, write_row_into_slot};
 #[cfg(feature = "direct-mlx")]
 pub use expert_slot_filler::ExpertSlotFiller;
 #[cfg(feature = "direct-mlx")]
-pub use expert_slot_page::ExpertSlotPage;
+pub use expert_slot_page::{ExpertSlotPage, PreparedExpertPageViews};
 #[cfg(feature = "direct-mlx")]
 pub use source_manifests::{build_source_manifests, contiguous_selected_runs};

@@ -21,5 +21,7 @@ pub mod dense_layer_streamer;
 #[cfg(feature = "direct-mlx")]
 pub(in crate::model) mod dense_streaming_loading;
 #[cfg(feature = "direct-mlx")]
+pub(in crate::model) mod dense_streaming_slots;
+#[cfg(feature = "direct-mlx")]
 pub(in crate::model) mod streaming_expert_runtime_loading;
 pub(in crate::model) mod whole_model_holding;

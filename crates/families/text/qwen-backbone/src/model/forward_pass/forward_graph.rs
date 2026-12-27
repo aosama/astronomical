@@ -425,7 +425,8 @@ impl Qwen3_5TargetForwardGraph for Qwen3_5Model {
                 initial_hidden_states,
             );
         for layer_index in 0..decoder_layer_count {
-            let forward_layer_weights = self.forward_layer_weights(layer_index)?;
+            let forward_layer_weights =
+                self.forward_layer_weights_for_streaming_pass(layer_index)?;
             let layer_group_submission = LayerGroupSubmission {
                 completed_layer_count: layer_index + 1,
                 decoder_layer_count,

@@ -82,7 +82,7 @@ impl Qwen3_5ModelBase {
                 host_token_ids,
                 request_decoder_state,
             ),
-            None => self.context_free_token_meanings(token_indices),
+            None => self.context_free_token_meanings_with_host_ids(token_indices, host_token_ids),
         }
     }
 

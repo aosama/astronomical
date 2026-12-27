@@ -525,7 +525,9 @@ impl crate::state::model_base_ext::Qwen4ModelRef<'_> {
                 self.record_qwen4_exp_forward_token_indices(request_decoder_state, token_indices)?;
             }
         }
-        self.decoder_layer_input(self.context_free_token_meanings(token_indices)?)
+        self.decoder_layer_input(
+            self.context_free_token_meanings_with_host_ids(token_indices, host_token_ids)?,
+        )
     }
 
     /// One layer's state and Flash-Next state for a forward over

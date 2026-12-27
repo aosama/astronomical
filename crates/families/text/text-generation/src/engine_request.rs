@@ -12,8 +12,8 @@ use mlx_bridge::MlxArray;
 use crate::decoder_state::RequestDecoderStateStack;
 use crate::decoder_state::reply_token_mlx_buffer_cache_reclaim::OutgrownAttentionSlabReclaim;
 use crate::engine_errors::{fatal_engine_error, fatal_runtime_error};
+pub use crate::engine_request_sampling::{PreparedPlainTokenSampling, SampledPlainToken};
 use crate::model::TextServingModel;
-use crate::request::sampler;
 use crate::{
     AstroSsdPromptCacheBlockKey, InferenceEngineError, PerformanceAttribution,
     PerformanceOperation, TextSamplingStrategy, ThinkingBudgetState,
@@ -128,53 +128,50 @@ impl<RequestExtension> TextEngineRequest<RequestExtension> {
         operation_output
     }
 
+    /// Captures rollback-safe sampling inputs (repetition penalty history,
+    /// precomputed structured-generation bias, and retained PRNG state) so a
+    /// decode forward can fold sampling into its single GPU evaluation.
+    pub fn prepare_plain_token_sampling(
+        &mut self,
+    ) -> Result<PreparedPlainTokenSampling, InferenceEngineError> {
+        let outside_thinking = !self.is_inside_thinking() && !self.is_forcing_thinking_transition();
+        let structured_logit_bias_values = if outside_thinking
+            && let Some(structured_generation) = self.structured_generation.as_mut()
+        {
+            Some(self.performance_attribution.measure_operation(
+                PerformanceOperation::StructuredLogitMaskComputation,
+                |_performance_attribution| structured_generation.logit_bias_values(),
+            ))
+        } else {
+            None
+        };
+        PreparedPlainTokenSampling::new(
+            self.sampling_strategy,
+            self.repetition_penalty_thousandths,
+            &self.penalized_token_ids,
+            structured_logit_bias_values,
+            self.random_state.as_ref(),
+        )
+    }
+
+    /// Commits the stepped PRNG key returned by a succeeded sampled forward.
+    pub fn commit_plain_token_random_state(&mut self, next_random_state: Option<MlxArray>) {
+        self.random_state = next_random_state;
+    }
+
     pub fn build_generated_token(
         &mut self,
         model: &impl TextServingModel,
         logits: &MlxArray,
     ) -> Result<MlxArray, InferenceEngineError> {
-        let sampling_strategy = self.sampling_strategy;
-        let mut sampling_random_state = self.random_state.take();
-        // The penalty transforms raw logits before the structured mask and the
-        // sampling strategy, matching the HF reference ordering; a neutral
-        // penalty returns None and keeps the sampling graph unchanged.
-        let penalized_logits = self.performance_attribution.measure_operation(
-            PerformanceOperation::RepetitionPenaltyLogitTransform,
-            |_performance_attribution| {
-                crate::gpu_token_sampling::apply_repetition_penalty(
-                    model.runtime(),
-                    logits,
-                    &self.penalized_token_ids,
-                    self.repetition_penalty_thousandths,
-                )
-            },
+        let prepared_sampling = self.prepare_plain_token_sampling()?;
+        let sampled_token = prepared_sampling.sample_from_logits(
+            model,
+            logits,
+            &mut self.performance_attribution,
         )?;
-        let logits = penalized_logits.as_ref().unwrap_or(logits);
-        let outside_thinking = !self.is_inside_thinking() && !self.is_forcing_thinking_transition();
-        let masked_logits = if outside_thinking
-            && let Some(structured_generation) = self.structured_generation.as_mut()
-        {
-            let logit_bias_values = self.performance_attribution.measure_operation(
-                PerformanceOperation::StructuredLogitMaskComputation,
-                |_performance_attribution| structured_generation.logit_bias_values(),
-            );
-            Some(crate::gpu_token_sampling::add_token_logit_bias(
-                model.runtime(),
-                logits,
-                &logit_bias_values,
-            )?)
-        } else {
-            None
-        };
-        let logits = masked_logits.as_ref().unwrap_or(logits);
-        let generated_token_outcome = self.performance_attribution.measure_operation(
-            PerformanceOperation::TokenSamplingGraphConstruction,
-            |_performance_attribution| {
-                sample_generated_token(model, logits, sampling_strategy, &mut sampling_random_state)
-            },
-        );
-        self.random_state = sampling_random_state;
-        generated_token_outcome
+        self.commit_plain_token_random_state(sampled_token.next_random_state);
+        Ok(sampled_token.generated_token)
     }
 
     /// Records tokens forwarded and kept in `request_decoder_state` and
@@ -257,39 +254,6 @@ impl<RequestExtension> TextEngineRequest<RequestExtension> {
 
     pub fn set_pending_generated_token(&mut self, pending_generated_token: MlxArray) {
         self.pending_generated_token = Some(pending_generated_token);
-    }
-}
-
-/// Samples the next token under the request's sampling strategy.
-///
-/// Split from the measurement call so the two strategy arms read as named
-/// dispatch; the caller owns the random state and restores it after
-/// measurement so a lost state surfaces once, not per arm.
-fn sample_generated_token(
-    model: &impl TextServingModel,
-    logits: &MlxArray,
-    sampling_strategy: TextSamplingStrategy,
-    sampling_random_state: &mut Option<MlxArray>,
-) -> Result<MlxArray, InferenceEngineError> {
-    match sampling_strategy {
-        TextSamplingStrategy::HighestLogit => model
-            .select_highest_logit_token(logits)
-            .map_err(fatal_runtime_error),
-        TextSamplingStrategy::TopKTopP {
-            temperature_thousandths,
-            top_k,
-            top_p_thousandths,
-            ..
-        } => sampler::build_sampled_token_for_model(
-            model,
-            logits,
-            temperature_thousandths,
-            top_p_thousandths,
-            top_k,
-            sampling_random_state
-                .as_mut()
-                .ok_or_else(|| fatal_engine_error("sampled request lost its random state"))?,
-        ),
     }
 }
 

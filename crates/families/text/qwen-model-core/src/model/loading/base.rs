@@ -471,6 +471,54 @@ impl Qwen3_5ModelBase {
         self.token_meanings_in_the_layers_basis(stored_token_meanings)
     }
 
+    /// Like [`Self::context_free_token_meanings`], bypassing device-array
+    /// readback when the token IDs are already known on the host and the
+    /// lexicon is read row-by-row from disk.
+    pub fn context_free_token_meanings_with_host_ids(
+        &self,
+        tokens: &MlxArray,
+        host_token_ids: Option<&[u32]>,
+    ) -> Result<MlxArray, TextExecutionError> {
+        if self.disk_embedding_rows.is_some()
+            && let Some(host_token_ids) = host_token_ids
+        {
+            return self.context_free_token_meanings_for_host_ids(host_token_ids);
+        }
+        self.context_free_token_meanings(tokens)
+    }
+
+    /// Embeds host-resident `host_token_ids` as `[1, tokens, hidden]` directly.
+    ///
+    /// When the token lexicon stays on disk, reads those rows with zero GPU
+    /// evaluation; when resident, uploads the indices once and gathers on GPU.
+    pub fn context_free_token_meanings_for_host_ids(
+        &self,
+        host_token_ids: &[u32],
+    ) -> Result<MlxArray, TextExecutionError> {
+        let stored_token_meanings = match &self.disk_embedding_rows {
+            Some(disk_embedding_rows) => disk_embedding_rows.embed_host_token_ids(
+                &self.runtime,
+                host_token_ids,
+                &self.weights.embedding_weights,
+            )?,
+            None => {
+                let mut signed_token_ids = Vec::with_capacity(host_token_ids.len());
+                for &token_id in host_token_ids {
+                    signed_token_ids.push(i32::try_from(token_id).map_err(|_| {
+                        TextExecutionError::InvalidInput {
+                            description: "host token ID exceeds MLX int32 range",
+                        }
+                    })?);
+                }
+                let token_indices = self
+                    .runtime
+                    .array_from_i32(&signed_token_ids, &[1, signed_token_ids.len() as i32])?;
+                self.meanings_from_the_resident_token_lexicon(&token_indices)?
+            }
+        };
+        self.token_meanings_in_the_layers_basis(stored_token_meanings)
+    }
+
     /// Token meanings in the basis the layers read: as stored, or through
     /// the inverse rotation of a folded pack's lexicon.
     fn token_meanings_in_the_layers_basis(

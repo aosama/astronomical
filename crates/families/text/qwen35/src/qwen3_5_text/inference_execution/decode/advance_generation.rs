@@ -179,24 +179,28 @@ impl Qwen3_5EngineState {
             "starting first decode forward after prompt processing"
         );
         *first_decode_forward_started_at = Some(Instant::now());
+        let prepared_sampling = active_request.prepare_plain_token_sampling()?;
         model.begin_decode_astro_expert_cache_forward();
         let decode_forward_started_at = active_request
             .performance_attribution
             .is_enabled()
             .then(Instant::now);
-        let final_prompt_logits_result = model.forward_chunk_with_performance_attribution(
-            &[final_prompt_token_id],
-            active_request.next_position_tokens,
-            &mut active_request.request_decoder_state,
-            &mut active_request.performance_attribution,
-        );
+        let sampled_first_token_result = model
+            .forward_and_sample_chunk_with_performance_attribution(
+                &[final_prompt_token_id],
+                active_request.next_position_tokens,
+                &mut active_request.request_decoder_state,
+                &mut active_request.performance_attribution,
+                &prepared_sampling,
+            );
         if let Some(decode_forward_started_at) = decode_forward_started_at {
             active_request
                 .performance_attribution
                 .record_decode_token_forward_elapsed(decode_forward_started_at.elapsed());
         }
         model.end_decode_astro_expert_cache_forward();
-        let final_prompt_logits = final_prompt_logits_result.map_err(InferenceEngineError::from)?;
+        let sampled_first_token = sampled_first_token_result?;
+        active_request.commit_plain_token_random_state(sampled_first_token.next_random_state);
         active_request.advance_position(1)?;
         active_request
             .turn_checkpoints
@@ -212,11 +216,10 @@ impl Qwen3_5EngineState {
         {
             active_request.turn_checkpoints.prompt_end_checkpoint = Some(checkpoint);
         }
-        let first_generated_token =
-            active_request.build_generated_token(model, &final_prompt_logits)?;
+        let first_generated_token = sampled_first_token.generated_token;
         // Issue #536/#542: first decode token route history.
-        // Logits evaluation already materialized the retained
-        // router arrays; this only copies host identifiers.
+        // Forward evaluation already materialized the retained router arrays;
+        // this only copies host identifiers.
         model.finalize_route_observation_record(
             final_prompt_token_id,
             &mut active_request.performance_attribution,
@@ -285,19 +288,21 @@ impl Qwen3_5EngineState {
         let model = self.core.loaded_model()?;
         let expert_route_sample_before = begin_reply_token_expert_routes(model, active_request);
         let next_generated_token = {
+            let prepared_sampling = active_request.prepare_plain_token_sampling()?;
             model.begin_decode_astro_expert_cache_forward();
             self.begin_taps_for_a_paused_plain_token(active_request);
             let decode_forward_started_at = active_request
                 .performance_attribution
                 .is_enabled()
                 .then(Instant::now);
-            let next_logits_result = model
-                .build_generated_token_forward_with_host_id_and_performance_attribution(
+            let sampled_next_token_result = model
+                .build_and_sample_generated_token_forward_with_host_id(
                     current_generated_token,
                     Some(current_generated_token_id),
                     active_request.next_position_tokens,
                     &mut active_request.request_decoder_state,
                     &mut active_request.performance_attribution,
+                    &prepared_sampling,
                 );
             if let Some(decode_forward_started_at) = decode_forward_started_at {
                 active_request
@@ -311,21 +316,21 @@ impl Qwen3_5EngineState {
                 active_request,
                 current_generated_token_id,
             );
-            let next_logits = next_logits_result.map_err(InferenceEngineError::from)?;
+            let sampled_next_token = sampled_next_token_result?;
+            active_request.commit_plain_token_random_state(sampled_next_token.next_random_state);
             active_request.advance_position(1)?;
             active_request.record_committed_tokens_and_maybe_capture_thinking_end(
                 &[current_generated_token_id],
                 self.core.think_end_token_id,
                 self.should_capture_live_turn_checkpoints(),
             );
-            let next_generated_token = active_request.build_generated_token(model, &next_logits)?;
             // Issue #536/#542: decode route history after sampling. Route
-            // arrays were extra roots of the logits wait.
+            // arrays were extra roots of the forward evaluation.
             model.finalize_route_observation_record(
                 current_generated_token_id,
                 &mut active_request.performance_attribution,
             );
-            next_generated_token
+            sampled_next_token.generated_token
         };
         let completed_forward_memory = measure_completed_reply_forward(
             model,

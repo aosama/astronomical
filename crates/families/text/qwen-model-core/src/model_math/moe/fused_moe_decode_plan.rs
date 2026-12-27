@@ -27,6 +27,14 @@ pub struct PendingSingleExpertViews {
 }
 
 impl PendingSingleExpertViews {
+    /// Appends only the 9 1-expert view slice arrays (when the caller already
+    /// includes the source projection arrays in the same batched evaluation).
+    pub fn append_view_arrays<'a>(&'a self, evaluation_arrays: &mut Vec<&'a MlxArray>) {
+        for view in [&self.gate, &self.up, &self.down] {
+            evaluation_arrays.extend([&view.packed_weight, &view.scales, &view.biases]);
+        }
+    }
+
     /// Appends the source and 1-expert view arrays that must be evaluated
     /// before checking row contiguity and installing the views.
     pub fn append_evaluation_arrays<'a>(
@@ -45,9 +53,7 @@ impl PendingSingleExpertViews {
                 ]);
             }
         }
-        for view in [&self.gate, &self.up, &self.down] {
-            evaluation_arrays.extend([&view.packed_weight, &view.scales, &view.biases]);
-        }
+        self.append_view_arrays(evaluation_arrays);
     }
 
     /// Validates row contiguity after batched evaluation and converts into

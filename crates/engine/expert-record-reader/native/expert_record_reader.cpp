@@ -18,6 +18,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cstdlib>
+#include <cstring>
 #include <condition_variable>
 #include <mutex>
 #include <new>
@@ -81,6 +82,8 @@ struct astro_expert_record_reader {
 
     const astro_expert_record_read* reads = nullptr;
     size_t read_count = 0;
+    const astro_expert_record_copy* copies = nullptr;
+    size_t copy_count = 0;
     // The next read nobody has claimed; claimed with one atomic step so the
     // caller and the helpers never take the lock to pick work.
     std::atomic<size_t> next_read_index{0};
@@ -190,6 +193,20 @@ struct astro_expert_record_reader {
         }
     }
 
+    // Claims and runs parallel memory copies until none is left.
+    void run_claimed_copies(const astro_expert_record_copy* batch_copies, size_t batch_copy_count) {
+        for (;;) {
+            const size_t copy_index = next_read_index.fetch_add(1, std::memory_order_relaxed);
+            if (copy_index >= batch_copy_count) {
+                return;
+            }
+            const astro_expert_record_copy& copy = batch_copies[copy_index];
+            if (copy.byte_count > 0) {
+                std::memcpy(copy.destination, copy.source, copy.byte_count);
+            }
+        }
+    }
+
     void helper_loop() {
         uint64_t worked_generation = 0;
         std::unique_lock<std::mutex> lock(batch_mutex);
@@ -203,7 +220,9 @@ struct astro_expert_record_reader {
             worked_generation = batch_generation;
             const astro_expert_record_read* batch_reads = reads;
             const size_t batch_read_count = read_count;
-            if (batch_reads == nullptr) {
+            const astro_expert_record_copy* batch_copies = copies;
+            const size_t batch_copy_count = copy_count;
+            if (batch_reads == nullptr && batch_copies == nullptr) {
                 // This helper woke after its batch had already finished. It
                 // must not touch the claim counter: the next batch may have
                 // reset it, and a claim made here would be a read nobody runs.
@@ -211,7 +230,11 @@ struct astro_expert_record_reader {
             }
             working_helper_count += 1;
             lock.unlock();
-            run_claimed_reads(batch_reads, batch_read_count);
+            if (batch_reads != nullptr) {
+                run_claimed_reads(batch_reads, batch_read_count);
+            } else {
+                run_claimed_copies(batch_copies, batch_copy_count);
+            }
             lock.lock();
             working_helper_count -= 1;
             if (working_helper_count == 0) {
@@ -333,4 +356,37 @@ int32_t astro_expert_record_reader_read(astro_expert_record_reader* reader,
     reader->reads = nullptr;
     reader->read_count = 0;
     return reader->first_error.load(std::memory_order_relaxed);
+}
+
+int32_t astro_expert_record_reader_copy(astro_expert_record_reader* reader,
+                                        const astro_expert_record_copy* copies,
+                                        size_t copy_count) {
+    if (reader == nullptr || (copies == nullptr && copy_count > 0)) {
+        return EINVAL;
+    }
+    if (copy_count == 0) {
+        return 0;
+    }
+    std::lock_guard<std::mutex> caller_lock(reader->caller_mutex);
+    {
+        std::lock_guard<std::mutex> lock(reader->batch_mutex);
+        reader->reads = nullptr;
+        reader->read_count = 0;
+        reader->copies = copies;
+        reader->copy_count = copy_count;
+        reader->next_read_index.store(0, std::memory_order_relaxed);
+        reader->first_error.store(0, std::memory_order_relaxed);
+        reader->batch_generation += 1;
+    }
+    if (copy_count > 1) {
+        reader->batch_arrived.notify_all();
+    }
+    reader->run_claimed_copies(copies, copy_count);
+    std::unique_lock<std::mutex> lock(reader->batch_mutex);
+    while (reader->working_helper_count != 0) {
+        reader->batch_finished.wait(lock);
+    }
+    reader->copies = nullptr;
+    reader->copy_count = 0;
+    return 0;
 }

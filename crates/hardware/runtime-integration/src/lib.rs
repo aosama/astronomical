@@ -91,7 +91,8 @@ pub use mlx_runtime_types::{
 
 #[cfg(feature = "mlx")]
 pub use mlx_runtime::{
-    MlxRuntime, PackedExpertFormat, PackedExpertStack, RetainedEvaluatedArray, classify_mlx_error,
+    MlxRuntime, PackedExpertFormat, PackedExpertStack, RetainedEvaluatedArray,
+    allocate_detached_uint8_slabs, array_from_raw_bytes, classify_mlx_error,
     evaluated_array_storage_mut, gather_packed_expert_matmul, mlx_computes_on_cpu,
     platform_bindings_context,
 };

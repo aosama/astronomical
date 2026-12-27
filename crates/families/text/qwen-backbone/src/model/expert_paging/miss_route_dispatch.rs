@@ -121,27 +121,51 @@ impl Qwen3_5Model {
                 performance_attribution,
             );
         }
-        // The warm table covering every routed expert serves the route from
-        // retained RAM with no storage read (issue #372).
-        let table_page = self.hot_expert_partial_page(
-            layer_index,
+        self.dispatch_table_or_streamed_reply_miss(
+            routed_layer_input,
+            expert_capacity,
+            routed_expert_ids,
+            production_default_paging,
+            performance_attribution,
+        )
+    }
+
+    /// Serves a reply miss from the persistent `astro_expert_cache` table when
+    /// it now covers every routed expert — using the same fused MoE kernel path
+    /// as in-graph and optimistic serving — or streams an operation-local page
+    /// covering the routed union.
+    fn dispatch_table_or_streamed_reply_miss(
+        &self,
+        routed_layer_input: &RoutedLayerInput<'_>,
+        expert_capacity: usize,
+        routed_expert_ids: &[usize],
+        production_default_paging: bool,
+        performance_attribution: &mut PerformanceAttribution,
+    ) -> Result<MlxArray, TextExecutionError> {
+        if let Some((packed_weights, packed_manifest)) = self.hot_expert_partial_page(
+            routed_layer_input.layer_index,
             expert_capacity,
             routed_expert_ids,
             performance_attribution,
-        );
-        let (packed_weights, packed_manifest) = match table_page {
-            Some(table_page) => table_page,
-            None => self.stream_operation_local_routed_experts(
-                expert_pager,
-                layer_index,
-                // `[1, rows, experts per token]`: one row for a reply
-                // token, several for a verified drafted block.
-                selected_indices.shape()[1],
+        ) {
+            return self.forward_moe_persistent_table_with_performance_attribution(
+                routed_layer_input,
+                &packed_weights,
+                &packed_manifest,
                 routed_expert_ids,
-                production_default_paging,
                 performance_attribution,
-            )?,
-        };
+            );
+        }
+        let (packed_weights, packed_manifest) = self.stream_operation_local_routed_experts(
+            routed_layer_input.expert_pager,
+            routed_layer_input.layer_index,
+            // `[1, rows, experts per token]`: one row for a reply
+            // token, several for a verified drafted block.
+            routed_layer_input.selected_indices.shape()[1],
+            routed_expert_ids,
+            production_default_paging,
+            performance_attribution,
+        )?;
         // The page covers exactly the routed union, so the gather remap uses
         // the routed expert ids.
         self.forward_moe_paged_with_performance_attribution(
