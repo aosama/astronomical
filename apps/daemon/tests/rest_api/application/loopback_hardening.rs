@@ -13,7 +13,7 @@ use tower::ServiceExt;
 use crate::rest_api::stand_in_worker::{launch_stand_in_worker_application, run_bounded_test};
 use crate::support::ScriptedExecutor;
 
-const STRICT_CONTROL_ROUTES: [(&str, &str); 12] = [
+const STRICT_CONTROL_ROUTES: [(&str, &str); 14] = [
     ("POST", "/v1/config/reveal"),
     ("POST", "/v1/config/reload"),
     ("GET", "/v1/config"),
@@ -24,6 +24,8 @@ const STRICT_CONTROL_ROUTES: [(&str, &str); 12] = [
     ("DELETE", "/v1/ssd-prompt-cache"),
     ("POST", "/v1/control/unload-model"),
     ("POST", "/v1/control/shutdown"),
+    ("POST", "/v1/control/external-api"),
+    ("POST", "/v1/requests/active/cancel"),
     ("POST", "/v1/library/reveal"),
     ("POST", "/v1/library/remove"),
 ];
@@ -270,6 +272,7 @@ async fn should_reject_non_loopback_host_headers_on_every_inference_read_and_con
         ("GET", "/v1/library/catalog"),
         ("GET", "/v1/library/updates"),
         ("GET", "/v1/system/telemetry"),
+        ("GET", "/v1/clients/activity"),
         ("GET", "/v1/problem-reports"),
         ("POST", "/v1/chat/completions"),
         ("POST", "/v1/responses"),

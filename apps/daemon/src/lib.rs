@@ -16,6 +16,7 @@ mod application;
 mod application_build_identity;
 mod astronomical_skill;
 mod astronomical_skill_update;
+mod client_activity;
 mod config;
 mod console;
 mod instance_lock;
@@ -48,6 +49,7 @@ pub use application::{
     build_development_application_with_reload,
 };
 pub use application_build_identity::ApplicationBuildIdentity;
+pub use client_activity::ClientActivityMonitor;
 pub use library::application::{
     ProductionLibraryApplicationServices, build_application_with_full_control_and_library_download,
     build_application_with_library_download, build_application_with_library_download_and_trash,

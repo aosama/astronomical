@@ -8,6 +8,10 @@ extension DaemonStatusDocument {
   // so every fact about "the model" below defers to the load rather than describe one that is gone.
   var isLoadingModel: Bool { modelLoadInFlight != nil }
 
+  /// Concise active caller title shown under `Flight` while an inference
+  /// request is running, or `nil` when idle (#3319).
+  var activeClientRowTitle: String? { activeClient?.popoverLabel }
+
   var isActive: Bool {
     activity == "prompt_processing" || activity == "generation_preparation"
       || activity == "generating" || activity == "image_generation" || activity == "speaking"

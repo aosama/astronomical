@@ -110,6 +110,14 @@ struct OrbitalTelemetryPopover: View {
   @ViewBuilder
   private func activityRows(_ statusDocument: DaemonStatusDocument) -> some View {
     metricRow("Flight", statusDocument.flightTitle)
+    if let activeClientRowTitle = statusDocument.activeClientRowTitle {
+      metricRow("Client", activeClientRowTitle)
+    }
+    if statusDocument.externalApiPaused {
+      Text("External API paused")
+        .font(.caption)
+        .foregroundStyle(.orange)
+    }
     PopoverProgressRow(statusDocument: statusDocument)
     metricRow(statusDocument.elapsedTimeMetricTitle, statusDocument.elapsedTimeTitle)
     if statusDocument.menuBarShowsTechnicalDetails,

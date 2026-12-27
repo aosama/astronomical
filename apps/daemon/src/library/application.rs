@@ -27,6 +27,7 @@ pub struct ProductionLibraryApplicationServices {
     pub neural_engine_prewarm_in_flight: Arc<RwLock<Option<String>>>,
     pub model_update_store: crate::library::model_updates::ModelUpdateStore,
     pub model_update_hub: crate::library::HuggingFaceHub,
+    pub client_activity_monitor: Arc<crate::client_activity::ClientActivityMonitor>,
 }
 
 pub fn build_application_with_full_control_and_library_download(
@@ -63,6 +64,7 @@ pub fn build_application_with_full_control_and_library_download(
         neural_engine_prewarm_in_flight: services.neural_engine_prewarm_in_flight,
         model_update_store: services.model_update_store,
         model_update_hub: Some(services.model_update_hub),
+        client_activity_monitor: services.client_activity_monitor,
         ..ApplicationState::base(worker_executor)
     })
 }

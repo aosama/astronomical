@@ -304,7 +304,8 @@ pub(in crate::worker) async fn handle_worker_loop_command(
         }
         routed_command @ (WorkerLoopCommand::ClearAstroSsdPromptCache { .. }
         | WorkerLoopCommand::UnloadModel { .. }
-        | WorkerLoopCommand::WarmZeroGpuModels { .. }) => {
+        | WorkerLoopCommand::WarmZeroGpuModels { .. }
+        | WorkerLoopCommand::CancelActiveRequest { .. }) => {
             handle_memory_or_warm_command(runtime, is_worker_running, routed_command).await;
             WorkerLoopFlow::Continue
         }
@@ -523,6 +524,13 @@ async fn handle_memory_or_warm_command(
         } => {
             let accepted = forward_warm_zero_gpu_models(runtime, is_worker_running, targets).await;
             let _ = accepted_sender.send(accepted);
+        }
+        WorkerLoopCommand::CancelActiveRequest { reply_sender } => {
+            let had_active = runtime.active_generation.is_some();
+            if had_active {
+                cancel_active_request(runtime).await;
+            }
+            let _ = reply_sender.send(had_active);
         }
         other => {
             clear_astro_ssd_prompt_cache(runtime, other).await;

@@ -88,6 +88,7 @@ pub(crate) fn unavailable_generation_context() -> DaemonIpcGenerationContext {
             AstronomicalRuntimeInstance::Development,
         ),
         worker_control: None,
+        client_activity_monitor: None,
     }
 }
 
@@ -607,6 +608,7 @@ pub(crate) async fn start_stub_daemon_ipc_service_with_runtime_config(
         library_download_coordinator: None,
         instance_paths: instance_paths.clone(),
         worker_control: None,
+        client_activity_monitor: None,
     };
     timeout(
         HANDSHAKE_TEST_TIMEOUT,

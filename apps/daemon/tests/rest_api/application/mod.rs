@@ -1,4 +1,5 @@
 mod canvas_cors;
+mod client_activity;
 mod contracts;
 mod image_status;
 mod loopback_hardening;

@@ -53,6 +53,8 @@ const MEMORY_PAGE_JS: &str = include_str!("../../console/memory-page.js");
 const MEMORY_PAGE_IMAGE_JS: &str = include_str!("../../console/memory-page-image.js");
 const OVERVIEW_RIGHT_NOW_JS: &str = include_str!("../../console/overview-right-now.js");
 const MEMORY_PAGE_CSS: &str = include_str!("../../console/memory-page.css");
+const CLIENTS_JS: &str = include_str!("../../console/clients.js");
+const CLIENTS_CSS: &str = include_str!("../../console/clients.css");
 
 const HTML_CONTENT_TYPE: &str = "text/html; charset=utf-8";
 const JAVASCRIPT_CONTENT_TYPE: &str = "application/javascript; charset=utf-8";
@@ -81,6 +83,7 @@ where
         // the shell, and console.js opens the Download page from it.
         .route("/library", get(console_index))
         .route("/connect", get(console_index))
+        .route("/clients", get(console_index))
         .route("/settings", get(console_index))
         // Per-model configuration moved onto /models; /tuning still serves the
         // shell and console.js opens /models from it.
@@ -174,6 +177,8 @@ where
         .route("/memory-page-image.js", get(memory_page_image_script))
         .route("/overview-right-now.js", get(overview_right_now_script))
         .route("/memory-page.css", get(memory_page_stylesheet))
+        .route("/clients.js", get(clients_script))
+        .route("/clients.css", get(clients_stylesheet))
 }
 
 /// `GET /` — the Observatory single-page shell. References the per-view scripts and
@@ -368,6 +373,16 @@ pub(crate) async fn console_stylesheet() -> Response {
 
 pub(crate) async fn download_models_stylesheet() -> Response {
     embedded_text_response(DOWNLOAD_MODELS_CSS, CSS_CONTENT_TYPE)
+}
+
+/// `GET /clients.js` — live OS-verified local client activity monitor and controls.
+pub(crate) async fn clients_script() -> Response {
+    embedded_text_response(CLIENTS_JS, JAVASCRIPT_CONTENT_TYPE)
+}
+
+/// `GET /clients.css` — styling for the Clients & Activity view.
+pub(crate) async fn clients_stylesheet() -> Response {
+    embedded_text_response(CLIENTS_CSS, CSS_CONTENT_TYPE)
 }
 
 fn embedded_text_response(body: &'static str, content_type: &'static str) -> Response {

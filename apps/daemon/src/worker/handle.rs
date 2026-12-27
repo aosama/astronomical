@@ -472,44 +472,51 @@ impl WorkerHandle {
         }
     }
 
+    async fn send_worker_command<Reply>(
+        &self,
+        build_command: impl FnOnce(oneshot::Sender<Reply>) -> WorkerLoopCommand,
+    ) -> Result<Reply, WorkerControlError> {
+        let command_sender = self
+            .command_sender
+            .as_ref()
+            .ok_or(WorkerControlError::MissingActiveWorker)?;
+        let (reply_sender, reply_receiver) = oneshot::channel();
+        command_sender
+            .send(build_command(reply_sender))
+            .await
+            .map_err(|_| WorkerControlError::MissingActiveWorker)?;
+        reply_receiver
+            .await
+            .map_err(|_| WorkerControlError::MissingActiveWorker)
+    }
+
     /// Applies an astro SSD prompt cache clear immediately or queues the newest scope until idle.
     pub async fn clear_astro_ssd_prompt_cache(
         &self,
         model_id: Option<String>,
     ) -> Result<AstroSsdPromptCacheClearOutcome, WorkerControlError> {
-        let command_sender = self
-            .command_sender
-            .as_ref()
-            .ok_or(WorkerControlError::MissingActiveWorker)?;
-        let (clear_sender, clear_receiver) = oneshot::channel();
-        command_sender
-            .send(WorkerLoopCommand::ClearAstroSsdPromptCache {
-                model_id,
-                clear_sender,
-            })
-            .await
-            .map_err(|_| WorkerControlError::MissingActiveWorker)?;
-        clear_receiver
-            .await
-            .map_err(|_| WorkerControlError::MissingActiveWorker)?
+        self.send_worker_command(|clear_sender| WorkerLoopCommand::ClearAstroSsdPromptCache {
+            model_id,
+            clear_sender,
+        })
+        .await?
     }
 
     /// Unloads the loaded model when no request is running or waiting.
     pub async fn unload_model(
         &self,
     ) -> Result<crate::worker::model_unload_request::ModelUnloadOutcome, WorkerControlError> {
-        let command_sender = self
-            .command_sender
-            .as_ref()
-            .ok_or(WorkerControlError::MissingActiveWorker)?;
-        let (unload_sender, unload_receiver) = oneshot::channel();
-        command_sender
-            .send(WorkerLoopCommand::UnloadModel { unload_sender })
+        self.send_worker_command(|unload_sender| WorkerLoopCommand::UnloadModel { unload_sender })
             .await
-            .map_err(|_| WorkerControlError::MissingActiveWorker)?;
-        unload_receiver
-            .await
-            .map_err(|_| WorkerControlError::MissingActiveWorker)
+    }
+
+    /// Cleanly cancels the currently active generation request, returning
+    /// `true` when an active request was cancelled and `false` when idle.
+    pub async fn cancel_active_request(&self) -> Result<bool, WorkerControlError> {
+        self.send_worker_command(|reply_sender| WorkerLoopCommand::CancelActiveRequest {
+            reply_sender,
+        })
+        .await
     }
 
     /// Dispatches zero-GPU Neural Engine preload candidates to the live serving

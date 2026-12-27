@@ -1,6 +1,8 @@
 //! Serving until shutdown, and what the daemon reports once the HTTP server,
 //! the inference worker and the IPC service have all been stopped.
 
+use std::net::SocketAddr;
+
 use astronomical_daemon::{DaemonIpcService, WorkerHandle};
 use ipc_protocol::DaemonTransportError;
 use tokio::net::TcpListener;
@@ -17,10 +19,13 @@ pub(super) async fn serve_until_shutdown(
     worker_handle: WorkerHandle,
     daemon_ipc_service: DaemonIpcService,
 ) -> Result<(), DaemonError> {
-    let serve_result = axum::serve(listener, application)
-        .with_graceful_shutdown(stop_signals.until_stop_requested())
-        .await
-        .map_err(DaemonError::ServeHttp);
+    let serve_result = axum::serve(
+        listener,
+        application.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(stop_signals.until_stop_requested())
+    .await
+    .map_err(DaemonError::ServeHttp);
     let worker_shutdown_result = worker_handle
         .shutdown()
         .await
