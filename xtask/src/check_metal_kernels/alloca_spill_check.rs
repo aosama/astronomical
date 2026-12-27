@@ -93,9 +93,6 @@ const GRANDFATHERED_KERNEL_ALLOCA_BUDGETS: &[(&str, usize)] = &[
     ("astro_primitive_sorted_expert_tiled_matmul_5bit", 256),
     ("astro_primitive_sorted_expert_tiled_matmul_6bit", 256),
     ("astro_primitive_sorted_expert_tiled_matmul_8bit", 256),
-    ("astro_primitive_vocabulary_top_k", 160),
-    ("astro_primitive_vocabulary_top_k_chunks", 160),
-    ("astro_primitive_vocabulary_top_k_merge", 160),
 ];
 
 /// Returns the thread-memory array `alloca` byte ceiling for a compile job

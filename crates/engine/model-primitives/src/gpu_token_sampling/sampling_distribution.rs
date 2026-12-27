@@ -22,11 +22,14 @@ use crate::gpu_token_sampling::TokenSamplingError;
 /// verification compares drafts against exactly this law, so a drafted reply
 /// is distributed as the undrafted one: keep the two in step.
 ///
-/// For `top_k <= MAXIMUM_TOP_K`, computes the kept tokens and their exact
-/// float32 full-vocabulary probabilities in one fused Metal pass without
-/// allocating `[1, rows, vocabulary]` (`#3177`), then applies top-p masking
-/// and temperature scaling on the `top_k` candidates only. Larger `top_k`
-/// values fall back to full-vocabulary softmax + `argpartition`.
+/// For `top_k <= MAXIMUM_TOP_K` (1..=64, covering `top_k = 40` and `64`
+/// priced in #2657, where MLX `argpartition` cost 1.17–1.20 ms at 7 rows and
+/// 2.59–2.66 ms at 16 rows against 0.22–0.26 ms fused), computes the kept
+/// tokens and their exact float32 full-vocabulary probabilities in one fused
+/// zero-alloca Metal pass without allocating `[1, rows, vocabulary]` (#3177),
+/// then applies top-p masking and temperature scaling on the `top_k`
+/// candidates only. Still larger `top_k` values fall back to full-vocabulary
+/// softmax + `argpartition`.
 pub fn sampling_distribution_rows(
     runtime: &MlxRuntime,
     logits: &MlxArray,

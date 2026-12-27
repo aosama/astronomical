@@ -11,6 +11,12 @@ fn should_apply_default_budget_to_new_kernels_and_ratchet_budget_to_grandfathere
     );
     assert_eq!(
         array_alloca_budget_for_job("astro_primitive_vocabulary_top_k instantiation 1 metal4.0"),
+        MAX_THREAD_MEMORY_ARRAY_ALLOCA_BYTES
+    );
+    assert_eq!(
+        array_alloca_budget_for_job(
+            "astro_primitive_softmax_pool_index_keys instantiation 1 metal4.0"
+        ),
         160
     );
 }

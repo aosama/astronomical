@@ -15,6 +15,9 @@
 // @template NEED_LSE int
 // @compile-with K=20 V=248320 NEED_LSE=0
 // @compile-with K=20 V=248320 NEED_LSE=1
+// @compile-with K=32 V=248320 NEED_LSE=1
+// @compile-with K=40 V=248320 NEED_LSE=1
+// @compile-with K=64 V=248320 NEED_LSE=1
 // @compile-with K=16 V=33792 NEED_LSE=0
 // @compile-with K=1 V=8 NEED_LSE=1
 // @contract model-primitives gpu_token_sampling::vocabulary_top_k_tests
