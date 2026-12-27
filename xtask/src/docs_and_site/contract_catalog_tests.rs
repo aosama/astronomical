@@ -127,6 +127,7 @@ fn should_point_every_shipped_contract_at_a_test_that_still_exists() {
         &contract_entries,
         &[
             ("astronomical-acceptance", "verification/acceptance/tests"),
+            ("flux2-klein", "crates/families/image/flux2-klein/src"),
             ("qwen35", "crates/families/text/qwen35/src"),
             ("inkling2", "crates/families/text/inkling2/src"),
             ("vision-tower", "crates/tooling/vision-tower/tests"),

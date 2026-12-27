@@ -43,8 +43,9 @@ words, which the main model checks all at once. Replies arrive sooner, most
 of all for code, and every word is still the main model's own. Their names
 contain `DFLASH` or `DFLASH2`.
 
-- **It needs an M5-family Mac.** A Mac without an M5 chip runs the model
-  without the helper, at its normal speed.
+- **Works across Apple silicon Macs.** Paired DFlash2 draft models run on
+  M1–M4 Macs as well as M5-family Macs whenever the GPU supports the drafting
+  kernels and the memory limit leaves room for the draft model.
 - **A model read partly from the SSD drafts too,** when its memory limit
   leaves room for the draft model beside it. Drafting there pauses on its own
   when guesses stop paying off, and resumes later. If the limit leaves no
@@ -56,11 +57,13 @@ contain `DFLASH` or `DFLASH2`.
   2 9B ships a head too, but it is off by default because it does not speed
   that model up. `chunking.multi_token_prediction_draft_tokens` sets how many
   words a head guesses; 0 turns it off.
-- **Some requests never use it:** a picture in the prompt, structured output
-  and a repetition penalty all decode one word at a time.
+- **Some requests fall back to plain decoding:** requests with a picture in
+  the prompt (or settings the drafter cannot apply) decode one word at a time,
+  while structured output and repetition penalties draft normally.
 - **`astronomical status` shows what it is doing.** The `drafter:` line says
   whether the loaded model drafts or why not, and the line under it says how
-  many guesses the last reply kept. Most kept means most gained.
+  many guesses the last reply kept—or why the last reply skipped or paused
+  drafting. Most kept means most gained.
 
 ## Helping someone choose
 
