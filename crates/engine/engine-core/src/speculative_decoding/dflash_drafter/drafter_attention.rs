@@ -6,6 +6,10 @@
 //! row. Both follow z-lab's `DFlashAttention`.
 
 use mlx_bridge::{MlxArray, MlxDtype};
+use model_primitives::drafter_ring_gqa::{
+    DRAFTER_RING_GQA_HEAD_DIMENSION, DRAFTER_RING_GQA_RATIO, DrafterRingGqaInputs,
+    DrafterRingGqaKernels, drafter_ring_gqa, drafter_ring_gqa_accepts,
+};
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
 use super::drafter_configuration::DFlashDrafterConfiguration;
@@ -83,10 +87,12 @@ pub struct BlockAttentionRows<'rows> {
 
 /// Attends the block rows to the layer's kept context plus this round's
 /// fused context rows.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn attend_block_to_context(
     runtime: &MlxRuntime,
     layer: &DrafterLayerWeights,
     configuration: &DFlashDrafterConfiguration,
+    ring_gqa_kernels: Option<&DrafterRingGqaKernels>,
     context_state: &mut DrafterLayerContextState,
     attention_rows: BlockAttentionRows<'_>,
     mask_memo: &mut DrafterAttentionMaskMemo,
@@ -112,6 +118,20 @@ pub(super) fn attend_block_to_context(
         configuration.attention_head_count,
         block_position,
     )?;
+    let scale = (configuration.head_dimension as f32).powf(-0.5);
+    if let Some(ring_kernels) = ring_gqa_kernels
+        && can_use_ring_gqa_on_layer(configuration, context_state, queries.dtype())
+        && let Some(attended) = try_attend_via_ring_gqa(
+            &head_shaper,
+            layer,
+            ring_kernels,
+            context_state,
+            (&queries, &new_context_rows, block_rows),
+            (context_position, block_is_causal, scale),
+        )?
+    {
+        return project_attended_heads(runtime, layer, configuration, &attended, block_row_count);
+    }
     let attended_rows = update_attended_key_value_rows(
         &head_shaper,
         layer,
@@ -128,7 +148,6 @@ pub(super) fn attend_block_to_context(
         trained_block_row_count: configuration.block_size,
         dtype: queries.dtype(),
     };
-    let scale = (configuration.head_dimension as f32).powf(-0.5);
     let attended = attend_with_minimal_mask(
         runtime,
         &queries,
@@ -139,6 +158,91 @@ pub(super) fn attend_block_to_context(
         mask_memo,
     )?;
     project_attended_heads(runtime, layer, configuration, &attended, block_row_count)
+}
+
+fn can_use_ring_gqa_on_layer(
+    configuration: &DFlashDrafterConfiguration,
+    context_state: &DrafterLayerContextState,
+    query_dtype: MlxDtype,
+) -> bool {
+    context_state.retained_row_limit().is_some_and(|cap| cap > 0)
+        && configuration.key_value_head_count > 0
+        && configuration.attention_head_count
+            == configuration.key_value_head_count * DRAFTER_RING_GQA_RATIO
+        && configuration.head_dimension == DRAFTER_RING_GQA_HEAD_DIMENSION
+        && matches!(query_dtype, MlxDtype::BFloat16 | MlxDtype::Float16)
+}
+
+fn try_attend_via_ring_gqa(
+    head_shaper: &HeadShaper<'_>,
+    layer: &DrafterLayerWeights,
+    ring_kernels: &DrafterRingGqaKernels,
+    context_state: &mut DrafterLayerContextState,
+    (queries, new_context_rows, block_rows): (&MlxArray, &MlxArray, &MlxArray),
+    (context_position, block_is_causal, scale): (i32, bool, f32),
+) -> Result<Option<MlxArray>, MlxRuntimeError> {
+    let context_count = new_context_rows.shape()[1];
+    let (block_keys, block_values, block_row_offset, ring) =
+        if let Some(kv_proj) = layer.key_value_projection.as_ref() {
+            let (combined_k, combined_v) = project_fused_combined_key_value_heads(
+                head_shaper,
+                kv_proj,
+                &layer.key_head_normalization,
+                new_context_rows,
+                block_rows,
+                context_position,
+            )?;
+            let ring = context_state.append_context_to_ring(
+                head_shaper.runtime,
+                &combined_k,
+                &combined_v,
+                context_count,
+            )?;
+            (combined_k, combined_v, context_count, ring)
+        } else {
+            let kv_heads = head_shaper.configuration.key_value_head_count;
+            let block_position = context_position + context_count;
+            let blk_k = head_shaper.rotated_heads(
+                &layer.key_projection,
+                &layer.key_head_normalization,
+                block_rows,
+                kv_heads,
+                block_position,
+            )?;
+            let blk_v = head_shaper.value_heads(&layer.value_projection, block_rows)?;
+            let ctx_k = head_shaper.rotated_heads(
+                &layer.key_projection,
+                &layer.key_head_normalization,
+                new_context_rows,
+                kv_heads,
+                context_position,
+            )?;
+            let ctx_v = head_shaper.value_heads(&layer.value_projection, new_context_rows)?;
+            let ring = context_state.append_context_to_ring(
+                head_shaper.runtime,
+                &ctx_k,
+                &ctx_v,
+                context_count,
+            )?;
+            (blk_k, blk_v, 0, ring)
+        };
+    let inputs = DrafterRingGqaInputs {
+        block_queries: queries,
+        ring_keys: &ring.key_ring,
+        ring_values: &ring.value_ring,
+        block_keys: &block_keys,
+        block_values: &block_values,
+        filled_count: ring.filled_count,
+        write_cursor: ring.write_cursor,
+        block_row_offset,
+        block_is_causal,
+        trained_block_row_count: head_shaper.configuration.block_size,
+        logit_scale: scale,
+    };
+    if !drafter_ring_gqa_accepts(&inputs) {
+        return Ok(None);
+    }
+    drafter_ring_gqa(head_shaper.runtime, ring_kernels, &inputs).map(Some)
 }
 
 fn slice_retained_context_rows(
@@ -516,96 +620,5 @@ impl HeadShaper<'_> {
 }
 
 #[cfg(test)]
-mod tests {
-    use mlx_bridge::MlxDtype;
-    use runtime_integration::{MlxMemoryLimits, MlxRuntime};
-    use serial_test::file_serial;
-
-    use super::{
-        AttentionMaskKey, DrafterAttentionMaskMemo, MAXIMUM_MEMOIZED_ATTENTION_MASKS,
-        build_device_additive_mask,
-    };
-    use crate::speculative_decoding::dflash_drafter::block_attention_mask::block_attention_visibility;
-
-    #[test]
-    #[file_serial]
-    #[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
-    fn should_match_host_block_attention_visibility_across_all_mask_modes() {
-        let runtime = MlxRuntime::initialize(
-            MlxMemoryLimits::new(512 * 1024 * 1024, 128 * 1024 * 1024).expect("limits"),
-        )
-        .expect("runtime");
-        let cases = [
-            (0, 16, None, false, 8),
-            (0, 8, Some(4), true, 8),
-            (12, 16, Some(10), false, 8),
-            (12, 16, Some(10), true, 8),
-            (5, 4, None, true, 8),
-        ];
-        for (kept, block, sliding_window, block_is_causal, trained) in cases {
-            let gpu_mask = build_device_additive_mask(
-                &runtime,
-                AttentionMaskKey {
-                    kept_row_count: kept,
-                    block_row_count: block,
-                    sliding_window,
-                    block_is_causal,
-                    trained_block_row_count: trained,
-                    dtype: MlxDtype::Float32,
-                },
-            )
-            .expect("gpu mask");
-            let gpu_values = gpu_mask.to_vec_f32().expect("read mask");
-            let host_visible =
-                block_attention_visibility(kept, block, sliding_window, block_is_causal, trained);
-            let expected: Vec<f32> = host_visible
-                .into_iter()
-                .map(|is_visible| if is_visible { 0.0 } else { f32::NEG_INFINITY })
-                .collect();
-            assert_eq!(
-                gpu_values, expected,
-                "mask mismatch for kept={kept}, block={block}"
-            );
-        }
-    }
-
-    #[test]
-    #[file_serial]
-    #[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
-    fn should_reuse_memoized_drafter_masks_and_evict_oldest_beyond_capacity() {
-        let runtime = MlxRuntime::initialize(
-            MlxMemoryLimits::new(512 * 1024 * 1024, 128 * 1024 * 1024).expect("limits"),
-        )
-        .expect("runtime");
-        let mut memo = DrafterAttentionMaskMemo::new();
-        assert_eq!(memo.payload_byte_count(), 0);
-        let steady_key = AttentionMaskKey {
-            kept_row_count: 2_047,
-            block_row_count: 8,
-            sliding_window: Some(2_048),
-            block_is_causal: false,
-            trained_block_row_count: 8,
-            dtype: MlxDtype::BFloat16,
-        };
-        let first = memo
-            .get_or_build(&runtime, steady_key)
-            .expect("first build");
-        let bytes_after_one = memo.payload_byte_count();
-        assert!(bytes_after_one > 0);
-        // Positive: steady-state repeat reuses existing entry without growing.
-        let second = memo.get_or_build(&runtime, steady_key).expect("cached hit");
-        assert_eq!(memo.entries.len(), 1);
-        assert_eq!(memo.payload_byte_count(), bytes_after_one);
-        assert_eq!(first.shape(), second.shape());
-
-        // Boundary: inserting more than MAXIMUM_MEMOIZED_ATTENTION_MASKS caps entry count.
-        for offset in 0..(MAXIMUM_MEMOIZED_ATTENTION_MASKS as i32 + 3) {
-            let distinct_key = AttentionMaskKey {
-                kept_row_count: 100 + offset,
-                ..steady_key
-            };
-            let _ = memo.get_or_build(&runtime, distinct_key).expect("distinct");
-        }
-        assert_eq!(memo.entries.len(), MAXIMUM_MEMOIZED_ATTENTION_MASKS);
-    }
-}
+#[path = "drafter_attention_tests.rs"]
+mod tests;

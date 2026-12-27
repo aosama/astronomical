@@ -3,6 +3,7 @@
 //! anchor come out normalized, ready for the target's head.
 
 use mlx_bridge::{MlxArray, MlxCompiledSwiGlu, MlxDtype};
+use model_primitives::drafter_ring_gqa::DrafterRingGqaKernels;
 use model_primitives::grouped_dynamic_convolution::GroupedDynamicConvolutionKernel;
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
@@ -177,6 +178,7 @@ fn run_drafter_pass(
     for (layer_index, (layer, context_state)) in layer_states.enumerate() {
         let attention_inputs = LayerAttentionInputs {
             configuration: inputs.configuration,
+            ring_gqa_kernels: inputs.weights.drafter_ring_gqa_kernels.as_ref(),
             context_state,
             fused_context_rows: &fused_context_rows,
             block_is_causal: inputs.configuration.layer_block_is_causal(layer_index),
@@ -276,6 +278,7 @@ fn weights_dtype(weights: &DFlashDrafterWeights) -> MlxDtype {
 /// rows and what they attend to.
 struct LayerAttentionInputs<'layer> {
     configuration: &'layer DFlashDrafterConfiguration,
+    ring_gqa_kernels: Option<&'layer DrafterRingGqaKernels>,
     context_state: &'layer mut DrafterLayerContextState,
     fused_context_rows: &'layer MlxArray,
     block_is_causal: bool,
@@ -402,6 +405,7 @@ fn attend(
         runtime,
         layer,
         attention_inputs.configuration,
+        attention_inputs.ring_gqa_kernels,
         attention_inputs.context_state,
         BlockAttentionRows {
             block_rows,
