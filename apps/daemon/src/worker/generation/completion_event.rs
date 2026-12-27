@@ -82,18 +82,34 @@ pub(in crate::worker) fn handle_worker_completion_event(
     // astro SSD prompt cache diagnostics are request-scoped completion evidence. They go only to
     // the local performance row; the public generation stream keeps its stable
     // OpenAI-compatible completion shape unchanged.
-    let Some(active_request) = active_worker_request
-        .as_ref()
-        .and_then(ActiveWorkerRequest::chat)
-    else {
+    let Some(ActiveWorkerRequest::Chat(chat_slots)) = active_worker_request.as_mut() else {
         return Err(protocol_violation("completion without an active request"));
     };
-    validate_chat_completion_event(&completion_measurements, active_request)?;
-    let Some(ActiveWorkerRequest::Chat(completed_request)) = active_worker_request.take() else {
+    let Some(active_request) = chat_slots.find(request_id) else {
         return Err(protocol_violation(
-            "chat completion while image generation is active",
+            "completion correlation or count mismatch",
         ));
     };
+    if active_request.is_cancelling {
+        let _removed_slot = chat_slots.remove(request_id);
+        let remaining_activity = chat_slots.remaining_activity();
+        crate::worker::chat_event_handler::publish_remaining_chat_slot_activity(
+            active_worker_request,
+            remaining_activity,
+            health_snapshot,
+        );
+        return Ok(());
+    }
+    validate_chat_completion_event(&completion_measurements, active_request)?;
+    let Some(completed_request) = chat_slots.remove(request_id) else {
+        return Err(protocol_violation(
+            "completion correlation or count mismatch",
+        ));
+    };
+    let remaining_activity = chat_slots.remaining_activity();
+    if remaining_activity.is_none() {
+        *active_worker_request = None;
+    }
     let completion_timings =
         measure_completion_timings(&completion_measurements, &completed_request);
     let completion_observation = CompletionObservation {
@@ -108,7 +124,7 @@ pub(in crate::worker) fn handle_worker_completion_event(
         performance_log,
         completion_log,
     );
-    publish_post_completion_activity(&completion_observation, health_snapshot);
+    publish_post_completion_activity(&completion_observation, remaining_activity, health_snapshot);
     crate::worker::health::record_reply_drafting(
         health_snapshot,
         completed_request.drafting_statistics,
@@ -381,9 +397,10 @@ fn record_completion_performance_and_attribution(
 }
 
 /// Folds the completed request into the serving-session health record and
-/// returns the worker to its idle published state.
+/// either returns the worker to idle or preserves sibling slot activity.
 fn publish_post_completion_activity(
     completion_observation: &CompletionObservation<'_>,
+    remaining_activity: Option<WorkerActivity>,
     health_snapshot: &Arc<RwLock<WorkerHealthSnapshot>>,
 ) {
     let completion_measurements = completion_observation.completion_measurements;
@@ -403,8 +420,12 @@ fn publish_post_completion_activity(
             generation_elapsed_millis: completion_timings.generation_elapsed_millis,
         },
     );
-    publish_activity(health_snapshot, WorkerActivity::Idle);
-    clear_active_request_progress(health_snapshot);
+    if let Some(activity) = remaining_activity {
+        publish_activity(health_snapshot, activity);
+    } else {
+        publish_activity(health_snapshot, WorkerActivity::Idle);
+        clear_active_request_progress(health_snapshot);
+    }
 }
 
 #[cfg(test)]

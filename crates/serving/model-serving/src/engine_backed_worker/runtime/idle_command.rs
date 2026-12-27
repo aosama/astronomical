@@ -18,14 +18,10 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
     {
         match worker_command {
             WorkerCommand::InitializeWorker(_) => Ok(None),
-            WorkerCommand::Generate(generation_command) => self
-                .start_generation(generation_command, event_writer)
-                .await
-                .map(|generation| {
-                    generation
-                        .map(Box::new)
-                        .map(ActiveWorkerRequest::Autoregressive)
-                }),
+            WorkerCommand::Generate(generation_command) => {
+                self.start_solo_autoregressive_slots(generation_command, event_writer)
+                    .await
+            }
             stepped_command @ (WorkerCommand::GenerateImage(_)
             | WorkerCommand::GenerateSpeech(_)
             | WorkerCommand::TranscribeAudio(_)
@@ -76,6 +72,28 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
                 Ok(None)
             }
         }
+    }
+
+    async fn start_solo_autoregressive_slots<WriteTransport>(
+        &mut self,
+        generation_command: ipc_protocol::ChatGenerationCommand,
+        event_writer: &mut ProtocolWriter<WriteTransport>,
+    ) -> Result<Option<ActiveWorkerRequest<RequestOutputOf<Engines>>>, WorkerRuntimeError>
+    where
+        WriteTransport: AsyncWrite + Unpin,
+    {
+        let Some(started_generation) = self
+            .start_generation(generation_command, event_writer)
+            .await?
+        else {
+            return Ok(None);
+        };
+        let slots =
+            crate::engine_backed_worker::generation::multi_slot::ActiveAutoregressiveSlots::solo(
+                started_generation,
+            );
+        self.sync_active_slots_status(&slots, event_writer).await?;
+        Ok(Some(ActiveWorkerRequest::Autoregressive(Box::new(slots))))
     }
 
     async fn serve_idle_maintenance_command<WriteTransport>(

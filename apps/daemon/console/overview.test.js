@@ -476,3 +476,45 @@ test("should_hide_the_division_when_no_model_reports_a_ledger_and_show_it_when_o
     assert.equal(elementsById["overview-memory-limit-seg-fixed"].style.width, "18.8%");
     assert.equal(elementsById["overview-memory-limit-fixed"].textContent, "3.0 GB");
 });
+
+test("should_format_parallel_slots_fact_for_idle_active_clamped_and_protected_states", () => {
+    const context = createConsoleContext();
+    const activeFacts = evaluate(context, "overviewModelFacts(statusForTest, null, null)", {
+        statusForTest: {
+            ready_model_id: "chat-model",
+            parallel_slots: {
+                admitted_slots: 4,
+                active_slots: 2,
+                decoding_slots: 1,
+                prefilling_slots: 1,
+                protected_slot_zero_tokens: 4096,
+                clamp_reason: null
+            }
+        }
+    });
+    assert.deepEqual(activeFacts, [
+        { label: "Parallel requests", value: "4 slots · 2 active (1 writing, 1 reading) · slot 0 protected (4K tokens)" }
+    ]);
+
+    const clampedFacts = evaluate(context, "overviewModelFacts(statusForTest, null, null)", {
+        statusForTest: {
+            ready_model_id: "chat-model",
+            parallel_slots: {
+                admitted_slots: 1,
+                active_slots: 0,
+                decoding_slots: 0,
+                prefilling_slots: 0,
+                protected_slot_zero_tokens: 0,
+                clamp_reason: "limited by memory budget"
+            }
+        }
+    });
+    assert.deepEqual(clampedFacts, [
+        { label: "Parallel requests", value: "1 slot · limited by memory budget" }
+    ]);
+
+    const omittedFacts = evaluate(context, "overviewModelFacts(statusForTest, null, null)", {
+        statusForTest: { ready_model_id: "chat-model", parallel_slots: null }
+    });
+    assert.deepEqual(omittedFacts, []);
+});

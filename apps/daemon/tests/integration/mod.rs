@@ -21,6 +21,7 @@ mod image_generation;
 mod image_memory_snapshot;
 mod local_api_website_sample;
 mod model_load_timeout;
+mod parallel_slots;
 mod request_queue;
 mod startup_failure_record;
 mod worker_cancellation;

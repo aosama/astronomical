@@ -68,7 +68,7 @@ pub struct GovernedMemory {
 impl Qwen3_5Model {
     /// What this model occupies and could keep, from the geometry measured
     /// at load.
-    fn memory_ledger_shape(&self) -> ModelMemoryShape {
+    pub(in crate::model) fn memory_ledger_shape(&self) -> ModelMemoryShape {
         // A drafting head and a hosted drafter are core weights of either
         // kind of model. Counted for sparse models only, a dense model's
         // drafter (about 1 GB) was in no account and its kept layers were

@@ -16,12 +16,15 @@
 use tokio::sync::mpsc;
 use tokio::time::Interval;
 
-use crate::serving::chat_generation_executor::{wait_for_deadline, wait_for_stream_disconnect};
+use crate::serving::chat_generation_executor::{
+    wait_for_any_chat_stream_disconnect, wait_for_deadline,
+};
 use crate::serving::decisions_executor::DecisionsResultSender;
 use crate::worker::astro_ssd_prompt_cache_clear::handle_astro_ssd_prompt_cache_clear_command;
 use crate::worker::event_reaction::{
-    cancel_active_request, fail_model_load_deadline, react_to_worker_event_outcome,
-    send_single_shot_deadline_exceeded, send_stepped_deadline_exceeded,
+    cancel_active_request, cancel_disconnected_request, fail_model_load_deadline,
+    react_to_worker_event_outcome, send_single_shot_deadline_exceeded,
+    send_stepped_deadline_exceeded,
 };
 use crate::worker::generation::generate::handle_generate_command;
 use crate::worker::idle_drain::{
@@ -58,7 +61,10 @@ pub(in crate::worker) enum WorkerLoopFlow {
 /// per modality-aware branch (cloned from the active request), whether the
 /// worker process is running, and whether a model is loaded.
 pub(in crate::worker) struct WorkerLoopIterationInputs {
-    pub chat_stream_event_sender: Option<mpsc::Sender<ChatGenerationStreamEvent>>,
+    pub chat_stream_event_senders: Vec<(
+        ipc_protocol::RequestId,
+        mpsc::Sender<ChatGenerationStreamEvent>,
+    )>,
     pub image_result_sender:
         Option<mpsc::Sender<Result<ImageGenerationOutput, ImageGenerationExecutionError>>>,
     pub embeddings_result_sender:
@@ -79,10 +85,10 @@ pub(in crate::worker) fn prepare_worker_loop_iteration(
     runtime: &WorkerLoopRuntime,
 ) -> WorkerLoopIterationInputs {
     WorkerLoopIterationInputs {
-        chat_stream_event_sender: runtime
+        chat_stream_event_senders: runtime
             .active_generation
             .as_ref()
-            .and_then(ActiveWorkerRequest::chat_stream_event_sender),
+            .map_or_else(Vec::new, ActiveWorkerRequest::chat_stream_event_senders),
         image_result_sender: runtime
             .active_generation
             .as_ref()
@@ -113,47 +119,52 @@ pub(in crate::worker) fn prepare_worker_loop_iteration(
 }
 
 /// Waits for whichever modality channel belongs to the currently active request
-/// to close (signalling HTTP client disconnect). Resolves only when an active
-/// request's receiver is dropped.
+/// to close (signalling HTTP client disconnect). For multi-slot chat, returns
+/// the specific disconnected `RequestId`.
 async fn wait_for_active_request_disconnect(
     active_request: &Option<ActiveWorkerRequest>,
     iteration_inputs: &WorkerLoopIterationInputs,
-) {
+) -> Option<ipc_protocol::RequestId> {
     match active_request {
-        Some(ActiveWorkerRequest::Chat(_)) => {
-            wait_for_stream_disconnect(iteration_inputs.chat_stream_event_sender.clone()).await;
-        }
+        Some(ActiveWorkerRequest::Chat(_)) => Some(
+            wait_for_any_chat_stream_disconnect(&iteration_inputs.chat_stream_event_senders).await,
+        ),
         Some(ActiveWorkerRequest::Image(_)) => {
             crate::serving::worker_request_executor::wait_for_image_disconnect(
                 iteration_inputs.image_result_sender.clone(),
             )
             .await;
+            None
         }
         Some(ActiveWorkerRequest::Embeddings(_)) => {
             crate::serving::embeddings_executor::wait_for_embeddings_disconnect(
                 iteration_inputs.embeddings_result_sender.clone(),
             )
             .await;
+            None
         }
         Some(ActiveWorkerRequest::Decisions(_)) => {
             crate::serving::decisions_executor::wait_for_decisions_disconnect(
                 iteration_inputs.decisions_result_sender.clone(),
             )
             .await;
+            None
         }
         Some(ActiveWorkerRequest::Speech(_)) => {
             crate::serving::speech_executor::wait_for_speech_disconnect(
                 iteration_inputs.speech_result_sender.clone(),
             )
             .await;
+            None
         }
         Some(ActiveWorkerRequest::Transcription(_)) => {
             crate::serving::transcription_executor::wait_for_transcription_disconnect(
                 iteration_inputs.transcription_result_sender.clone(),
             )
             .await;
+            None
         }
-        None => std::future::pending::<()>().await,
+        None => std::future::pending::<Option<ipc_protocol::RequestId>>().await,
     }
 }
 
@@ -194,9 +205,9 @@ pub(in crate::worker) async fn run_worker_iteration(
         () = wait_for_deadline(runtime.model_load_deadline), if is_worker_running && !runtime.is_ready => {
             fail_model_load_deadline(runtime).await;
         }
-        () = wait_for_active_request_disconnect(&runtime.active_generation, &iteration_inputs),
+        disconnected_chat_request_id = wait_for_active_request_disconnect(&runtime.active_generation, &iteration_inputs),
             if runtime.active_generation.is_some() => {
-            cancel_active_request(runtime).await;
+            cancel_disconnected_request(runtime, disconnected_chat_request_id).await;
         }
         () = wait_for_single_shot_execution_deadline(&runtime.active_generation),
             if matches!(

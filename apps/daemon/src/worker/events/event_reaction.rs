@@ -90,6 +90,28 @@ pub(in crate::worker) async fn cancel_active_request(runtime: &mut WorkerLoopRun
     .await;
 }
 
+/// Cancels only the disconnected chat slot when sibling chat slots remain
+/// active, so live siblings keep streaming without interruption; falls back to
+/// full active-request cancellation for solo chat or non-chat modalities.
+pub(in crate::worker) async fn cancel_disconnected_request(
+    runtime: &mut WorkerLoopRuntime,
+    disconnected_chat_request_id: Option<ipc_protocol::RequestId>,
+) {
+    if let Some(request_id) = disconnected_chat_request_id
+        && let Some(ActiveWorkerRequest::Chat(slots)) = runtime.active_generation.as_mut()
+        && slots.len() > 1
+    {
+        if let Some(slot) = slots.find_mut(request_id) {
+            slot.is_cancelling = true;
+        }
+        if let Err(cancel_error) = runtime.worker_process.cancel_generation(request_id).await {
+            runtime.contain_failure_and_mark_unready(cancel_error).await;
+        }
+        return;
+    }
+    cancel_active_request(runtime).await;
+}
+
 /// Dispatches one worker event through `handle_worker_event` and drops the
 /// startup load budget once the worker becomes ready.
 fn dispatch_worker_event_for_runtime(

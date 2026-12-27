@@ -549,6 +549,7 @@ pub(crate) fn sample_resolved_config() -> ResolvedRuntimeConfig {
         )])),
         unmatched_model_config_ids: Vec::new(),
         maximum_mlx_memory_bytes: None,
+        parallel_slots: None,
         astro_ssd_prompt_cache_enabled: true,
         configured_astro_ssd_prompt_cache_enabled: None,
         metal_residency_refresh_enabled: false,

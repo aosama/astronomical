@@ -28,6 +28,7 @@ async fn should_round_trip_worker_startup_configuration() {
         logging_level: WorkerLogLevel::Warn,
         retained_log_file_count: 1,
         metal_residency_refresh_enabled: false,
+        parallel_slots: Some(4),
     });
     assert_command_round_trips(&worker_command, "worker startup configuration").await;
 }

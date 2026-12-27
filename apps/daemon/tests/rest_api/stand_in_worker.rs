@@ -112,35 +112,20 @@ fn stand_in_resolved_runtime_config(
     model_policy_catalog: Arc<HashMap<String, RuntimeModelPolicy>>,
 ) -> ResolvedRuntimeConfig {
     ResolvedRuntimeConfig {
-        neural_engine_program_directory: "neural-engine-programs".into(),
-        configuration_generation:
-            "1111111111111111111111111111111111111111111111111111111111111111".to_owned(),
         worker_executable_path,
-        discovered_models: Vec::new(),
-        model_discovery_diagnostics: Vec::new(),
-        configured_model_directories: Vec::new(),
         model_policy_catalog,
-        unmatched_model_config_ids: Vec::new(),
-        maximum_mlx_memory_bytes: None,
-        astro_ssd_prompt_cache_enabled: true,
-        configured_astro_ssd_prompt_cache_enabled: None,
-        metal_residency_refresh_enabled: false,
         idle_model_unload_seconds: 0,
-        menu_bar_shows_progress_and_speed: false,
-        menu_bar_shows_technical_details: false,
         skill_settings: Default::default(),
-        configured_astro_ssd_prompt_cache_maximum_size_bytes: None,
-        performance_attribution_enabled: false,
         astro_ssd_prompt_cache_config: config::AstroSsdPromptCacheConfig::new(
             temporary_directory.join("cache"),
             50_000_000_000,
         ),
-        bind_address: "127.0.0.1:6733".to_owned(),
         logging_config: config::LoggingConfig::new(
             temporary_directory.join("logs"),
             config::LogLevel::Warn,
             2,
         ),
+        ..crate::rest_api::config_reload::support::sample_resolved_config()
     }
 }
 

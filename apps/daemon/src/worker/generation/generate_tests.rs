@@ -70,9 +70,12 @@ fn should_assemble_a_fresh_active_chat_request_for_a_started_generation() {
         ChatWork::Generate,
     );
 
-    let ActiveWorkerRequest::Chat(active_chat_request) = active_request else {
+    let ActiveWorkerRequest::Chat(active_chat_slots) = active_request else {
         panic!("a started chat generation should be an active chat request");
     };
+    let active_chat_request = active_chat_slots
+        .first()
+        .expect("the solo slot must be populated");
     assert_eq!(active_chat_request.request_id, RequestId::new(41));
     assert_eq!(active_chat_request.max_output_tokens, 256);
     assert_eq!(active_chat_request.generated_token_count, 0);

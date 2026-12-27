@@ -38,4 +38,7 @@ pub struct ChatFamilySettings {
     pub decode_astro_expert_cache_policy: WorkerDecodeAstroExpertCachePolicy,
     pub performance_attribution_log_path: PathBuf,
     pub astro_ssd_prompt_cache_enabled: bool,
+    /// Optional explicit upper bound (`1..=8`) on concurrent serving slots;
+    /// `None` lets `MemoryLedger` govern admission automatically (#3093).
+    pub requested_parallel_slots: Option<u8>,
 }

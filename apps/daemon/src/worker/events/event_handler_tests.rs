@@ -10,7 +10,7 @@ use crate::worker::event_handler::{
     handle_worker_event, outside_astro_ssd_prompt_cache_clear_wait_violation,
     outside_model_swap_wait_violation,
 };
-use crate::worker::loop_types::ActiveWorkerRequest;
+use crate::worker::loop_types::{ActiveChatSlots, ActiveWorkerRequest};
 use crate::worker::loop_types_tests::{test_active_generation, test_decode_memory_snapshot};
 use crate::{
     CompletionAttributionLog, GenerationPerformanceLog, WorkerHealthSnapshot, WorkerHealthStatus,
@@ -24,11 +24,11 @@ fn active_chat_request(
     stream_event_sender: mpsc::Sender<crate::ChatGenerationStreamEvent>,
     maximum_output_tokens: u16,
 ) -> ActiveWorkerRequest {
-    ActiveWorkerRequest::Chat(test_active_generation(
+    ActiveWorkerRequest::Chat(ActiveChatSlots::solo(test_active_generation(
         RequestId::new(1),
         stream_event_sender,
         maximum_output_tokens,
-    ))
+    )))
 }
 
 #[test]
@@ -59,7 +59,9 @@ fn should_fold_a_standalone_memory_sample_peak_into_the_active_chat_request() {
     .expect("the standalone sample event should be accepted");
 
     let folded_peak = match active_request {
-        Some(ActiveWorkerRequest::Chat(chat_request)) => chat_request.maximum_mlx_peak_memory_bytes,
+        Some(ActiveWorkerRequest::Chat(chat_slots)) => chat_slots
+            .first()
+            .and_then(|chat_request| chat_request.maximum_mlx_peak_memory_bytes),
         _ => panic!("the chat request should remain active"),
     };
     assert_eq!(folded_peak, Some(37_398_417_028));
@@ -324,9 +326,10 @@ fn should_fold_a_finalized_generations_memory_into_the_matching_chat_request() {
     )
     .expect("the finalized state of the active request should be accepted");
 
-    let Some(ActiveWorkerRequest::Chat(chat_request)) = active_request else {
+    let Some(ActiveWorkerRequest::Chat(chat_slots)) = active_request else {
         panic!("the chat request should remain active until its completion");
     };
+    let chat_request = chat_slots.first().expect("slot 0 must exist");
     assert_eq!(chat_request.maximum_mlx_peak_memory_bytes, Some(40_000));
     assert_eq!(chat_request.last_mlx_active_memory_bytes, Some(20_000));
 }
@@ -427,6 +430,9 @@ fn should_classify_unsolicited_health_publications_and_exclude_control_and_lifec
             mlx_memory_snapshot: None,
             expert_residency: None,
         },
+        WorkerEvent::ParallelSlotsChanged {
+            parallel_slots: ipc_protocol::ParallelSlotsStatus::solo(None, None),
+        },
     ];
     for health_event in health_events {
         assert!(super::event_handler::is_health_publication_event(
@@ -469,4 +475,109 @@ fn should_classify_unsolicited_health_publications_and_exclude_control_and_lifec
             &non_health_event
         ));
     }
+}
+
+fn text_output_event(request_id: RequestId, text: &str) -> WorkerEvent {
+    WorkerEvent::Output {
+        request_id,
+        sequence_number: 0,
+        generated_token_count: 1,
+        outputs: vec![ipc_protocol::ChatGenerationOutput::Text {
+            text: text.to_owned(),
+        }],
+        mlx_memory_snapshot: None,
+        expert_residency: None,
+    }
+}
+
+fn completed_event(
+    request_id: RequestId,
+    generated_token_count: u16,
+    reason: ipc_protocol::ChatGenerationCompletionReason,
+) -> WorkerEvent {
+    WorkerEvent::Completed {
+        request_id,
+        prompt_token_count: 4,
+        generated_token_count,
+        reasoning_token_count: 0,
+        astro_ssd_prompt_cache_restored_token_count: 0,
+        astro_ssd_prompt_cache_diagnostics: None,
+        reason,
+    }
+}
+
+#[test]
+fn should_route_interleaved_multi_slot_outputs_and_preserve_sibling_on_completion() {
+    let health_snapshot = Arc::new(RwLock::new(WorkerHealthSnapshot::ready_without_model(1)));
+    let (sender_one, mut receiver_one) = mpsc::channel(16);
+    let (sender_two, mut receiver_two) = mpsc::channel(16);
+    let mut slots =
+        ActiveChatSlots::solo(test_active_generation(RequestId::new(10), sender_one, 64));
+    slots.push(test_active_generation(RequestId::new(20), sender_two, 64));
+    let mut active_request = Some(ActiveWorkerRequest::Chat(slots));
+
+    dispatch_event(
+        text_output_event(RequestId::new(20), "two"),
+        &health_snapshot,
+        &mut active_request,
+    )
+    .expect("slot 20 output should route cleanly");
+    dispatch_event(
+        completed_event(
+            RequestId::new(20),
+            1,
+            ipc_protocol::ChatGenerationCompletionReason::EndOfSequence,
+        ),
+        &health_snapshot,
+        &mut active_request,
+    )
+    .expect("slot 20 completion should leave slot 10 active");
+
+    assert!(active_request.is_some(), "slot 10 must stay active");
+    assert_eq!(
+        receiver_two.try_recv().ok(),
+        Some(crate::ChatGenerationStreamEvent::TextFragment(
+            "two".to_owned()
+        ))
+    );
+    assert!(
+        receiver_one.try_recv().is_err(),
+        "slot 10 got no stray output"
+    );
+}
+
+#[test]
+fn should_absorb_cancelled_multi_slot_events_without_interrupting_sibling() {
+    let health_snapshot = Arc::new(RwLock::new(WorkerHealthSnapshot::ready_without_model(1)));
+    let (sender_one, _receiver_one) = mpsc::channel(16);
+    let (sender_two, mut receiver_two) = mpsc::channel(16);
+    let mut cancelling_slot = test_active_generation(RequestId::new(11), sender_one, 64);
+    cancelling_slot.is_cancelling = true;
+    let mut slots = ActiveChatSlots::solo(cancelling_slot);
+    slots.push(test_active_generation(RequestId::new(22), sender_two, 64));
+    let mut active_request = Some(ActiveWorkerRequest::Chat(slots));
+
+    dispatch_event(
+        completed_event(
+            RequestId::new(11),
+            0,
+            ipc_protocol::ChatGenerationCompletionReason::Cancelled,
+        ),
+        &health_snapshot,
+        &mut active_request,
+    )
+    .expect("cancelled sibling completion must be absorbed cleanly");
+    dispatch_event(
+        text_output_event(RequestId::new(22), "still alive"),
+        &health_snapshot,
+        &mut active_request,
+    )
+    .expect("remaining sibling must keep streaming");
+
+    assert_eq!(
+        receiver_two.try_recv().ok(),
+        Some(crate::ChatGenerationStreamEvent::TextFragment(
+            "still alive".to_owned()
+        ))
+    );
 }

@@ -31,7 +31,7 @@ mod output_limits;
 mod reload_status;
 mod reload_validation;
 mod shutdown;
-mod support;
+pub(crate) mod support;
 mod transactional_replacement;
 
 use idle_worker_fixtures::*;

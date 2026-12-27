@@ -163,6 +163,7 @@ pub(crate) fn default_worker_startup_configuration(
         logging_level: WorkerLogLevel::Warn,
         retained_log_file_count: 7,
         metal_residency_refresh_enabled: false,
+        parallel_slots: None,
     }
 }
 

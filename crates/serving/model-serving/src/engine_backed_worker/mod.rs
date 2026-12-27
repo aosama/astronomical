@@ -22,6 +22,8 @@ pub struct EngineBackedWorker<Engines: worker_engines::WorkerEngines> {
     /// The placement startup selection gave the loaded autoregressive
     /// engine; `None` while another kind of engine, or none, is loaded.
     pub(crate) engine_placement: Option<crate::EnginePlacement>,
+    /// Live `MemoryLedger`-governed parallel slot budget and utilization (#3093).
+    pub(crate) parallel_slots_status: Option<ipc_protocol::ParallelSlotsStatus>,
     /// Programs are still being prepared beside the serving model.
     pub(crate) is_neural_engine_preparation_running: bool,
     /// Only a request can teach anything about running programs, so an idle worker

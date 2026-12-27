@@ -73,7 +73,7 @@ pub(super) fn write_minimal_qwen_model(model_directory: &std::path::Path) {
     .expect("the tokenizer should be written");
 }
 
-pub(super) fn sample_resolved_config() -> ResolvedRuntimeConfig {
+pub(crate) fn sample_resolved_config() -> ResolvedRuntimeConfig {
     use std::collections::HashMap;
     ResolvedRuntimeConfig {
         neural_engine_program_directory: "neural-engine-programs".into(),
@@ -86,6 +86,7 @@ pub(super) fn sample_resolved_config() -> ResolvedRuntimeConfig {
         model_policy_catalog: Arc::new(HashMap::new()),
         unmatched_model_config_ids: Vec::new(),
         maximum_mlx_memory_bytes: None,
+        parallel_slots: None,
         astro_ssd_prompt_cache_enabled: true,
         configured_astro_ssd_prompt_cache_enabled: None,
         metal_residency_refresh_enabled: false,

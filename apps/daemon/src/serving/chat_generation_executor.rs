@@ -151,14 +151,32 @@ pub(crate) fn try_send_stream_event(
     }
 }
 
-pub(crate) async fn wait_for_stream_disconnect(
-    stream_event_sender: Option<mpsc::Sender<ChatGenerationStreamEvent>>,
-) {
-    let Some(stream_event_sender) = stream_event_sender else {
-        std::future::pending::<()>().await;
-        return;
-    };
-    stream_event_sender.closed().await;
+/// Waits until any active chat slot's stream channel closes and returns its
+/// `RequestId` so multi-slot serving can cancel only the disconnected slot.
+pub(crate) async fn wait_for_any_chat_stream_disconnect(
+    stream_event_senders: &[(
+        ipc_protocol::RequestId,
+        mpsc::Sender<ChatGenerationStreamEvent>,
+    )],
+) -> ipc_protocol::RequestId {
+    if stream_event_senders.is_empty() {
+        std::future::pending::<ipc_protocol::RequestId>().await
+    } else {
+        let disconnect_futures = stream_event_senders
+            .iter()
+            .map(|(request_id, sender)| {
+                let request_id = *request_id;
+                let sender = sender.clone();
+                Box::pin(async move {
+                    sender.closed().await;
+                    request_id
+                })
+            })
+            .collect::<Vec<_>>();
+        let (disconnected_request_id, _, _) =
+            futures_util::future::select_all(disconnect_futures).await;
+        disconnected_request_id
+    }
 }
 
 pub(crate) async fn wait_for_deadline(deadline: Option<Instant>) {

@@ -47,6 +47,9 @@ pub struct ModelFamilyFactory {
     /// Startup sets it and live limit changes update it; zero until then,
     /// which keeps loads refusing below their floor.
     floor_raise_limit_bytes: u64,
+    /// Optional explicit upper bound (`1..=8`) on concurrent serving slots;
+    /// `None` lets `MemoryLedger` govern admission automatically (#3093).
+    requested_parallel_slots: Option<u8>,
 }
 
 /// The one unloaded runtime the factory hands the worker for any model
@@ -106,7 +109,18 @@ impl ModelFamilyFactory {
             performance_attribution_log_path,
             astro_ssd_prompt_cache_enabled,
             floor_raise_limit_bytes: 0,
+            requested_parallel_slots: None,
         }
+    }
+
+    /// Records the optional explicit `runtime.parallel_slots` setting (#3093).
+    #[must_use]
+    pub(crate) fn with_requested_parallel_slots(
+        mut self,
+        requested_parallel_slots: Option<u8>,
+    ) -> Self {
+        self.requested_parallel_slots = requested_parallel_slots;
+        self
     }
 
     /// Records how far an image load may plan above its ceiling; see the field.
@@ -127,6 +141,7 @@ impl ModelFamilyFactory {
             decode_astro_expert_cache_policy: self.decode_astro_expert_cache_policy,
             performance_attribution_log_path: self.performance_attribution_log_path.clone(),
             astro_ssd_prompt_cache_enabled: self.astro_ssd_prompt_cache_enabled,
+            requested_parallel_slots: self.requested_parallel_slots,
         }
     }
 

@@ -371,7 +371,30 @@ function overviewModelFacts(statusDocument, modelListing, expertPlacement) {
     // "In memory" beside a figure that is on the SSD.
     if (expertPlacement?.stockSentence) modelFacts.push({ label: "Where it is", value: expertPlacement.stockSentence });
     if (expertPlacement?.replySentence) modelFacts.push({ label: "Experts", value: expertPlacement.replySentence });
+    const parallelSlotsSummary = formatOverviewParallelSlots(statusDocument.parallel_slots);
+    if (parallelSlotsSummary) modelFacts.push({ label: "Parallel requests", value: parallelSlotsSummary });
     return modelFacts;
+}
+
+function formatOverviewParallelSlots(parallelSlots) {
+    if (!parallelSlots || !(parallelSlots.admitted_slots >= 1)) return null;
+    const admitted = Number(parallelSlots.admitted_slots);
+    const active = Number(parallelSlots.active_slots) || 0;
+    const decoding = Number(parallelSlots.decoding_slots) || 0;
+    const prefilling = Number(parallelSlots.prefilling_slots) || 0;
+    const parts = [admitted === 1 ? "1 slot" : admitted + " slots"];
+    if (active > 0) {
+        const phaseBreakdown = decoding > 0 && prefilling > 0
+            ? " (" + decoding + " writing, " + prefilling + " reading)"
+            : "";
+        parts.push(active + " active" + phaseBreakdown);
+    } else if (parallelSlots.clamp_reason) {
+        parts.push(parallelSlots.clamp_reason);
+    }
+    if (parallelSlots.protected_slot_zero_tokens > 0) {
+        parts.push("slot 0 protected (" + formatOverviewContextTokens(parallelSlots.protected_slot_zero_tokens) + ")");
+    }
+    return parts.join(" · ");
 }
 
 function rememberOverviewLoadedModelListing(modelListing) {

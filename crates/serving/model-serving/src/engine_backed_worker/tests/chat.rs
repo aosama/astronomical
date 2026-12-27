@@ -10,6 +10,7 @@ pub(super) mod ipc_worker_transport;
 mod live_memory_limit_during_reply;
 mod live_memory_limit_wired_budget;
 mod model_visible_correction;
+mod multi_slot_serving;
 mod neural_engine_preparation;
 mod parked_zero_gpu_runtime;
 mod prefill_progress;

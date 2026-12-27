@@ -12,7 +12,13 @@ use crate::InferenceEngineError;
 pub use crate::engine_backed_worker::worker_engines::{ModelFactory, ModelFactoryRuntime};
 
 pub(crate) enum ActiveWorkerRequest<RequestOutput> {
-    Autoregressive(Box<ActiveEngineGeneration<RequestOutput>>),
+    Autoregressive(
+        Box<
+            crate::engine_backed_worker::generation::multi_slot::ActiveAutoregressiveSlots<
+                RequestOutput,
+            >,
+        >,
+    ),
     Image(ActiveImageGeneration),
     Speech(crate::engine_backed_worker::speech::ActiveSpeechGeneration),
     Transcription(crate::engine_backed_worker::transcription::ActiveTranscriptionRequest),
@@ -118,6 +124,10 @@ pub(crate) struct ActiveEngineGeneration<RequestOutput> {
     pub(crate) drafting_statistics: Option<ipc_protocol::RequestDraftingStatistics>,
     pub(crate) prefill_processed_tokens: u32,
     pub(crate) prefill_elapsed_millis: u64,
+    /// `true` while a layer-at-a-time streamed prefill is between layers of
+    /// one chunk; the multi-slot scheduler waits for the chunk boundary before
+    /// interleaving another slot so shared layer-major state stays consistent.
+    pub(crate) is_mid_layer_prefill_chunk: bool,
     pub(crate) generation_started_at: Option<Instant>,
     pub(crate) request_id: RequestId,
     pub(crate) engine_has_finalized_generation: bool,
@@ -149,6 +159,7 @@ impl<RequestOutput> ActiveEngineGeneration<RequestOutput> {
             drafting_statistics: None,
             prefill_processed_tokens: 0,
             prefill_elapsed_millis: 0,
+            is_mid_layer_prefill_chunk: false,
             generation_started_at: None,
             request_id: generation_command.request_id,
             engine_has_finalized_generation: false,

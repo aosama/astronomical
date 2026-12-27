@@ -111,6 +111,8 @@ impl ChatFamilyConstruction for Inkling2ChatFamily {
             decode_astro_expert_cache_policy: _,
             // The engine writes no attribution log yet (issue #2775).
             performance_attribution_log_path: _,
+            // Inkling2 serves serially in one slot.
+            requested_parallel_slots: _,
         } = chat_family_settings;
         ::inkling2::start_inkling2_chat(::inkling2::Inkling2ChatStart {
             model_directory: model_directory_path,
@@ -176,6 +178,8 @@ impl ChatFamilyConstruction for BonsaiAneChatFamily {
             performance_attribution_enabled: _,
             decode_astro_expert_cache_policy: _,
             performance_attribution_log_path: _,
+            // Pure ANE bundles serve one multifunction MLState slot at a time.
+            requested_parallel_slots: _,
         } = chat_family_settings;
         ::bonsai_ane::start_bonsai_ane_chat(::bonsai_ane::BonsaiAneChatStart {
             model_directory: model_directory_path,

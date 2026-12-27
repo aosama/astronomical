@@ -72,8 +72,9 @@ impl Inkling2InferenceExecution {
         .then_some(WorkerPromptProcessingPhase::Target);
         let astro_ssd_prompt_cache_diagnostics =
             session_position.astro_ssd_prompt_cache_diagnostics.clone();
+        let request_id = inference_request.request_id();
         let image_pad_token_id = inference_request.image_pad_token_id().unwrap_or_default();
-        self.core.active_request = Some(new_engine_request(
+        self.core.insert_active_request(new_engine_request(
             AdmittedGenerationSession {
                 request_decoder_state,
                 prompt_token_ids,
@@ -92,7 +93,7 @@ impl Inkling2InferenceExecution {
             },
             (),
         ));
-        self.skip_restored_picture_rows(image_pad_token_id, restored_prefill_cursor);
+        self.skip_restored_picture_rows(request_id, image_pad_token_id, restored_prefill_cursor);
         generation_start_steps::build_generation_start_contract(
             self,
             restored_prompt_prefix_token_count,
@@ -136,8 +137,13 @@ impl Inkling2InferenceExecution {
 
     /// A restored prefix's image tokens already read their pictures' rows,
     /// so the prompt's first new chunk starts after them.
-    fn skip_restored_picture_rows(&mut self, image_token_id: u32, restored_prefill_cursor: usize) {
-        let Some(active_request) = self.core.active_request.as_mut() else {
+    fn skip_restored_picture_rows(
+        &mut self,
+        request_id: ipc_protocol::RequestId,
+        image_token_id: u32,
+        restored_prefill_cursor: usize,
+    ) {
+        let Some(active_request) = self.core.active_request_mut(request_id) else {
             return;
         };
         let restored_tokens = &active_request.input_token_ids[..restored_prefill_cursor];

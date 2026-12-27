@@ -69,6 +69,7 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
         active_generation.prefill_elapsed_millis = active_generation
             .prefill_elapsed_millis
             .saturating_add(elapsed_millis);
+        active_generation.is_mid_layer_prefill_chunk = prompt_layer_progress.is_some();
         let required_prompt_processing_token_count =
             active_generation.required_prompt_processing_token_count;
         if required_prompt_processing_token_count == 0 {

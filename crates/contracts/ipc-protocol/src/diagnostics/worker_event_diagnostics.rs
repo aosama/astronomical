@@ -42,6 +42,7 @@ impl WorkerEvent {
             Self::DraftModelChanged => "draft_model_changed",
             Self::CustomMetalKernelsChanged => "custom_metal_kernels_changed",
             Self::PromptProcessingChunkChanged => "prompt_processing_chunk_changed",
+            Self::ParallelSlotsChanged => "parallel_slots_changed",
             Self::DraftingReport => "drafting_report",
             Self::NeuralEngineChunkFinished => "neural_engine_chunk_finished",
             Self::ModelLoadInFlight => "model_load_in_flight",
@@ -125,6 +126,7 @@ impl WorkerEvent {
             | Self::DraftModelChanged { .. }
             | Self::CustomMetalKernelsChanged { .. }
             | Self::PromptProcessingChunkChanged { .. }
+            | Self::ParallelSlotsChanged { .. }
             | Self::NeuralEngineChunkFinished { .. }
             | Self::ModelLoadInFlight { .. }
             | Self::ExpertStreamingStats { .. }

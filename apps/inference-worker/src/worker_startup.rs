@@ -127,7 +127,8 @@ where
             .neural_engine_program_directory
             .clone(),
     )
-    .with_floor_raise_limit_bytes(floor_raise_limit_bytes);
+    .with_floor_raise_limit_bytes(floor_raise_limit_bytes)
+    .with_requested_parallel_slots(worker_startup_configuration.parallel_slots);
     let engine_worker: InferenceWorker = idle_engine_worker_from_factory(
         model_factory,
         machine_mlx_memory_ceiling_bytes_u64,

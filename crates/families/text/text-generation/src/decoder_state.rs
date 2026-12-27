@@ -21,6 +21,10 @@ mod reply_token_mlx_buffer_cache_reclaim_tests;
 pub mod request_state;
 #[cfg(feature = "direct-mlx")]
 pub mod retained_live_session;
+#[cfg(feature = "direct-mlx")]
+pub mod retained_live_session_pool;
+#[cfg(all(test, feature = "direct-mlx"))]
+mod retained_live_session_pool_tests;
 // The role names carry no MLX type, and a family's layout builder needs them
 // in every build.
 pub mod tensor_roles;
@@ -40,4 +44,9 @@ pub use request_state::{
 #[cfg(feature = "direct-mlx")]
 pub use retained_live_session::{
     LiveTurnCheckpointKind, RequestTurnCheckpoints, RetainedLiveTurnSession,
+};
+#[cfg(feature = "direct-mlx")]
+pub use retained_live_session_pool::{
+    AdoptedPooledTurnSession, RetainedLiveTurnSessionPool, RetainedSlotPlacement,
+    decide_retained_slot_placement,
 };

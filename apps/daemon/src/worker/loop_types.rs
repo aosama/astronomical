@@ -204,9 +204,90 @@ pub(crate) enum WorkerLoopCommand {
     },
 }
 
-/// The worker loop can own exactly one request modality at a time.
+/// Concurrent chat generations (`1..=8` slots) active on the loaded
+/// autoregressive model.
+pub(crate) struct ActiveChatSlots {
+    slots: Vec<ActiveGeneration>,
+}
+
+impl ActiveChatSlots {
+    pub(crate) fn solo(generation: ActiveGeneration) -> Self {
+        Self {
+            slots: vec![generation],
+        }
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.slots.len()
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.slots.is_empty()
+    }
+
+    pub(crate) fn push(&mut self, generation: ActiveGeneration) {
+        self.slots.push(generation);
+    }
+
+    pub(crate) fn first(&self) -> Option<&ActiveGeneration> {
+        self.slots.first()
+    }
+
+    pub(crate) fn first_mut(&mut self) -> Option<&mut ActiveGeneration> {
+        self.slots.first_mut()
+    }
+
+    pub(crate) fn find(&self, request_id: RequestId) -> Option<&ActiveGeneration> {
+        self.slots.iter().find(|slot| slot.request_id == request_id)
+    }
+
+    pub(crate) fn find_mut(&mut self, request_id: RequestId) -> Option<&mut ActiveGeneration> {
+        self.slots
+            .iter_mut()
+            .find(|slot| slot.request_id == request_id)
+    }
+
+    pub(crate) fn remove(&mut self, request_id: RequestId) -> Option<ActiveGeneration> {
+        let index = self
+            .slots
+            .iter()
+            .position(|slot| slot.request_id == request_id)?;
+        Some(self.slots.remove(index))
+    }
+
+    pub(crate) fn iter(&self) -> std::slice::Iter<'_, ActiveGeneration> {
+        self.slots.iter()
+    }
+
+    pub(crate) fn iter_mut(&mut self) -> std::slice::IterMut<'_, ActiveGeneration> {
+        self.slots.iter_mut()
+    }
+
+    pub(crate) fn into_vec(self) -> Vec<ActiveGeneration> {
+        self.slots
+    }
+
+    pub(crate) fn any_generating(&self) -> bool {
+        self.slots
+            .iter()
+            .any(|slot| !slot.is_cancelling && slot.generation_started_at.is_some())
+    }
+
+    pub(crate) fn remaining_activity(&self) -> Option<crate::WorkerActivity> {
+        if self.is_empty() {
+            None
+        } else if self.any_generating() {
+            Some(crate::WorkerActivity::Generating)
+        } else {
+            Some(crate::WorkerActivity::PromptProcessing)
+        }
+    }
+}
+
+/// The worker loop can own one modality at a time; autoregressive chat may
+/// hold `1..=8` concurrent slots on the loaded model.
 pub(crate) enum ActiveWorkerRequest {
-    Chat(ActiveGeneration),
+    Chat(ActiveChatSlots),
     Image(ActiveImageGeneration),
     Embeddings(ActiveEmbeddingsGeneration),
     Decisions(ActiveDecisionsGeneration),
@@ -216,35 +297,42 @@ pub(crate) enum ActiveWorkerRequest {
 
 impl ActiveWorkerRequest {
     pub(crate) fn request_id(&self) -> RequestId {
-        config::exhaustive_table!(
-            self,
-            request => request.request_id,
-            [
-                Self::Chat,
-                Self::Image,
-                Self::Embeddings,
-                Self::Decisions,
-                Self::Speech,
-                Self::Transcription
-            ]
-        )
-    }
-
-    pub(crate) fn chat(&self) -> Option<&ActiveGeneration> {
         match self {
-            Self::Chat(request) => Some(request),
-            Self::Image(_)
-            | Self::Embeddings(_)
-            | Self::Decisions(_)
-            | Self::Speech(_)
-            | Self::Transcription(_) => None,
+            Self::Chat(slots) => slots
+                .first()
+                .map_or(RequestId::new(0), |slot| slot.request_id),
+            Self::Image(request) => request.request_id,
+            Self::Embeddings(request) => request.request_id,
+            Self::Decisions(request) => request.request_id,
+            Self::Speech(request) => request.request_id,
+            Self::Transcription(request) => request.request_id,
         }
     }
 
-    pub(crate) fn chat_mut(&mut self) -> Option<&mut ActiveGeneration> {
+    pub(crate) fn request_ids(&self) -> Vec<RequestId> {
         match self {
-            Self::Chat(request) => Some(request),
+            Self::Chat(slots) => slots.iter().map(|slot| slot.request_id).collect(),
+            other => vec![other.request_id()],
+        }
+    }
+
+    pub(crate) fn chat_slots_mut(&mut self) -> Option<&mut ActiveChatSlots> {
+        match self {
+            Self::Chat(slots) => Some(slots),
             _ => None,
+        }
+    }
+
+    pub(crate) fn chat_stream_event_senders(
+        &self,
+    ) -> Vec<(RequestId, mpsc::Sender<ChatGenerationStreamEvent>)> {
+        match self {
+            Self::Chat(slots) => slots
+                .iter()
+                .filter(|slot| !slot.is_cancelling)
+                .map(|slot| (slot.request_id, slot.stream_event_sender.clone()))
+                .collect(),
+            _ => Vec::new(),
         }
     }
 
@@ -258,18 +346,6 @@ impl ActiveWorkerRequest {
     pub(crate) fn embeddings_mut(&mut self) -> Option<&mut ActiveEmbeddingsGeneration> {
         match self {
             Self::Embeddings(request) => Some(request),
-            _ => None,
-        }
-    }
-
-    /// The active chat request's stream-event channel, or `None` for any other
-    /// modality. Cloned for the worker loop's `tokio::select!` so the branch
-    /// owns its own handle to the same channel.
-    pub(crate) fn chat_stream_event_sender(
-        &self,
-    ) -> Option<mpsc::Sender<ChatGenerationStreamEvent>> {
-        match self {
-            Self::Chat(request) => Some(request.stream_event_sender.clone()),
             _ => None,
         }
     }
@@ -512,6 +588,10 @@ pub(crate) struct ActiveGeneration {
     /// What drafting did for this reply, from the worker's report just
     /// before completion; `None` when it never drafted.
     pub(crate) drafting_statistics: Option<ipc_protocol::RequestDraftingStatistics>,
+    /// True once this slot's HTTP caller disconnected while sibling chat slots
+    /// remained active, so its trailing worker events drain silently without
+    /// interrupting siblings.
+    pub(crate) is_cancelling: bool,
 }
 
 /// A request's prompt work so far, from its latest prompt progress event:

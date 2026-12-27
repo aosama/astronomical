@@ -28,16 +28,19 @@ use crate::generation_loop::generation_visual_embedding_validation::{
 };
 use crate::model::text_model::TextModel;
 
-/// Refuses a request while another is active, recording the refusal; hands
-/// the request's attribution back when the engine is free.
+/// Refuses a request when every admitted serving slot is occupied (or the
+/// same request ID is already active), recording the refusal; hands the
+/// request's attribution back when a slot is free.
 pub fn ensure_no_active_generation<Engine: TextFinalizationHooks>(
     engine: &mut Engine,
     inference_request: &TextInferenceRequest,
     performance_attribution: PerformanceAttribution,
 ) -> Result<PerformanceAttribution, InferenceEngineError> {
-    // An engine serves exactly one request at a time: a second concurrent
-    // request is rejected outright instead of queued.
-    if engine.execution_core().active_request.is_none() {
+    let core = engine.execution_core();
+    let request_id_already_active = core
+        .active_request_ref(inference_request.request_id())
+        .is_some();
+    if core.can_admit_another_request() && !request_id_already_active {
         return Ok(performance_attribution);
     }
     record_generation_performance_attribution(
@@ -48,7 +51,7 @@ pub fn ensure_no_active_generation<Engine: TextFinalizationHooks>(
             request_id: inference_request.request_id(),
             configured_maximum_output_tokens: inference_request.max_output_tokens(),
             mlx_memory_snapshot: None,
-            failure_description: Some("generation engine is already serving a request"),
+            failure_description: Some("generation engine is already serving at slot capacity"),
         },
     );
     Err(InferenceEngineError::EngineBusy)

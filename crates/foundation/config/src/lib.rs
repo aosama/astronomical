@@ -552,7 +552,19 @@ impl AstronomicalConfig {
             .idle_model_unload_seconds
             .unwrap_or(DEFAULT_IDLE_MODEL_UNLOAD_SECONDS)
     }
+
+    /// Optional explicit upper bound (`1..=8`) on concurrent serving slots;
+    /// `None` lets `MemoryLedger` admit slots automatically (#3093).
+    #[must_use]
+    pub fn parallel_slots(&self) -> Option<u8> {
+        self.user_config_file.runtime.parallel_slots
+    }
 }
+
+/// Minimum explicit value accepted by `runtime.parallel_slots`.
+pub const MINIMUM_PARALLEL_SLOTS: u8 = 1;
+/// Maximum explicit value accepted by `runtime.parallel_slots`.
+pub const MAXIMUM_PARALLEL_SLOTS: u8 = 8;
 
 fn parse_loopback_bind_address(
     raw_bind_address: &str,

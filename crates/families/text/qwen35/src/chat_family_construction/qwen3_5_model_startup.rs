@@ -75,6 +75,7 @@ pub fn initialize_qwen3_5_model(
         decode_astro_expert_cache_policy,
         performance_attribution_log_path,
         astro_ssd_prompt_cache_enabled,
+        requested_parallel_slots,
     } = chat_family_settings;
     let WorkerAutoregressiveModelConfiguration {
         model_id: requested_model_id,
@@ -82,15 +83,78 @@ pub fn initialize_qwen3_5_model(
         maximum_output_tokens: max_output_tokens,
         chunking,
     } = model_configuration;
+    let prepared = prepare_qwen3_5_startup(
+        &model_directory_path,
+        active_memory_limit_bytes,
+        requested_model_id,
+        maximum_context_tokens,
+        max_output_tokens,
+        performance_attribution_enabled,
+        &performance_attribution_log_path,
+    )?;
+    let startup_storage = resolve_startup_storage(
+        astro_ssd_prompt_cache_enabled,
+        &astro_ssd_prompt_cache_config,
+        neural_engine_program_directory.as_deref(),
+        &prepared.validated_artifact,
+        &model_directory_path,
+        &prepared.artifact_metadata,
+    );
+    let qwen3_5_engine = construct_selected_qwen3_5_engine(
+        EngineConstructionPlan {
+            engine_start: prepared.selected_engine,
+            chunk_architecture: prepared.chunk_architecture,
+            validated_artifact: prepared.validated_artifact,
+            active_memory_limit_bytes,
+            mlx_buffer_cache_limit_bytes,
+            startup_storage,
+            think_end_token_id: prepared.generation_processor.think_end_token_id(),
+            maximum_context_tokens,
+            chunking,
+            model_loading_performance_attribution: prepared.model_loading_performance_attribution,
+            performance_attribution_log: prepared.performance_attribution_log,
+            decode_astro_expert_cache_policy,
+            requested_parallel_slots,
+        },
+        &model_directory_path,
+        &prepared.artifact_metadata,
+    )?;
+    Ok(Qwen3_5ChatStartup {
+        generation_processor: prepared.generation_processor,
+        inference_engine: qwen3_5_engine,
+        engine_placement: prepared.engine_placement,
+    })
+}
+
+struct PreparedQwen3_5Startup {
+    validated_artifact: ValidatedQwen3_5Artifact,
+    artifact_metadata: ReviewedArtifactMetadata,
+    selected_engine: EngineStart,
+    engine_placement: EnginePlacement,
+    chunk_architecture: ModelChunkArchitecture,
+    generation_processor: Qwen3_5GenerationProcessor,
+    model_loading_performance_attribution: PerformanceAttribution,
+    performance_attribution_log: PerformanceAttributionLog,
+}
+
+fn prepare_qwen3_5_startup(
+    model_directory_path: &std::path::Path,
+    active_memory_limit_bytes: usize,
+    requested_model_id: String,
+    maximum_context_tokens: u32,
+    max_output_tokens: u32,
+    performance_attribution_enabled: bool,
+    performance_attribution_log_path: &std::path::Path,
+) -> Result<PreparedQwen3_5Startup, Qwen3_5ModelStartupError> {
     let (model_loading_performance_attribution, mut performance_attribution_log) =
         open_model_loading_attribution(
             performance_attribution_enabled,
-            &performance_attribution_log_path,
+            performance_attribution_log_path,
         )?;
     let (validated_artifact, model_loading_performance_attribution) = validate_startup_artifact(
         model_loading_performance_attribution,
         &mut performance_attribution_log,
-        &model_directory_path,
+        model_directory_path,
         max_output_tokens,
     )?;
     let artifact_metadata = ReviewedArtifactMetadata::from_validated_artifact(&validated_artifact);
@@ -101,7 +165,7 @@ pub fn initialize_qwen3_5_model(
         model_loading_performance_attribution,
         &mut performance_attribution_log,
         &validated_artifact,
-        &model_directory_path,
+        model_directory_path,
         active_memory_limit_bytes,
         &artifact_metadata,
     )?;
@@ -110,41 +174,21 @@ pub fn initialize_qwen3_5_model(
             model_loading_performance_attribution,
             &mut performance_attribution_log,
             &validated_artifact,
-            &model_directory_path,
+            model_directory_path,
             requested_model_id,
             maximum_context_tokens,
             performance_attribution_enabled,
             &artifact_metadata,
         )?;
-    let think_end_token_id = generation_processor.think_end_token_id();
-    let startup_storage = resolve_startup_storage(
-        astro_ssd_prompt_cache_enabled,
-        &astro_ssd_prompt_cache_config,
-        neural_engine_program_directory.as_deref(),
-        &validated_artifact,
-        &model_directory_path,
-        &artifact_metadata,
-    );
-    let qwen3_5_engine = construct_selected_qwen3_5_engine(
-        selected_engine,
-        chunk_architecture,
+    Ok(PreparedQwen3_5Startup {
         validated_artifact,
-        active_memory_limit_bytes,
-        mlx_buffer_cache_limit_bytes,
-        startup_storage,
-        think_end_token_id,
-        &model_directory_path,
-        maximum_context_tokens,
-        chunking,
+        artifact_metadata,
+        selected_engine,
+        engine_placement,
+        chunk_architecture,
+        generation_processor,
         model_loading_performance_attribution,
         performance_attribution_log,
-        decode_astro_expert_cache_policy,
-        &artifact_metadata,
-    )?;
-    Ok(Qwen3_5ChatStartup {
-        generation_processor,
-        inference_engine: qwen3_5_engine,
-        engine_placement,
     })
 }
 
@@ -179,10 +223,7 @@ fn resolve_startup_storage(
     }
 }
 
-/// Constructs the engine as the startup selection said to start it, mapping
-/// an engine-initialization failure onto the startup error.
-#[allow(clippy::too_many_arguments)]
-fn construct_selected_qwen3_5_engine(
+struct EngineConstructionPlan {
     engine_start: EngineStart,
     chunk_architecture: ModelChunkArchitecture,
     validated_artifact: ValidatedQwen3_5Artifact,
@@ -190,40 +231,53 @@ fn construct_selected_qwen3_5_engine(
     mlx_buffer_cache_limit_bytes: usize,
     startup_storage: StartupStorage,
     think_end_token_id: u32,
-    model_directory_path: &std::path::Path,
     maximum_context_tokens: u32,
     chunking: WorkerChunkingConfiguration,
     model_loading_performance_attribution: PerformanceAttribution,
     performance_attribution_log: PerformanceAttributionLog,
     decode_astro_expert_cache_policy: WorkerDecodeAstroExpertCachePolicy,
+    requested_parallel_slots: Option<u8>,
+}
+
+/// Constructs the engine as the startup selection said to start it, mapping
+/// an engine-initialization failure onto the startup error.
+fn construct_selected_qwen3_5_engine(
+    plan: EngineConstructionPlan,
+    model_directory_path: &std::path::Path,
     artifact_metadata: &ReviewedArtifactMetadata,
 ) -> Result<ModelFamilyInferenceEngine, Qwen3_5ModelStartupError> {
-    let configured_in_memory_chunk_tokens = chunking.prompt_processing_chunk_size_tokens;
-    let settled_prompt_chunk =
-        settle_prompt_chunk(chunking, engine_start, this_macs_prompt_chunk_gpu());
+    let configured_in_memory_chunk_tokens = plan.chunking.prompt_processing_chunk_size_tokens;
+    let settled_prompt_chunk = settle_prompt_chunk(
+        plan.chunking,
+        plan.engine_start,
+        this_macs_prompt_chunk_gpu(),
+    );
     construct_text_engine(
         settled_prompt_chunk.report.chunk_tokens,
-        validated_artifact,
-        active_memory_limit_bytes,
-        mlx_buffer_cache_limit_bytes,
-        startup_storage.astro_ssd_prompt_cache_disk_store_config,
-        think_end_token_id,
+        plan.validated_artifact,
+        plan.active_memory_limit_bytes,
+        plan.mlx_buffer_cache_limit_bytes,
+        plan.startup_storage
+            .astro_ssd_prompt_cache_disk_store_config,
+        plan.think_end_token_id,
         model_directory_path,
-        maximum_context_tokens,
+        plan.maximum_context_tokens,
         settled_prompt_chunk.chunking,
-        model_loading_performance_attribution,
-        performance_attribution_log,
+        plan.model_loading_performance_attribution,
+        plan.performance_attribution_log,
         TextEngineSettings {
-            decode_astro_expert_cache_policy,
-            astro_neural_engine_program_cache_directory: startup_storage
+            decode_astro_expert_cache_policy: plan.decode_astro_expert_cache_policy,
+            astro_neural_engine_program_cache_directory: plan
+                .startup_storage
                 .astro_neural_engine_program_cache_directory,
             prompt_processing_chunk_report: Some(settled_prompt_chunk.report),
             startup_prompt_chunk_policy: Some(
                 crate::qwen3_5_text::inference_execution::StartupPromptChunkPolicy {
                     configured_in_memory_chunk_tokens,
-                    architecture: chunk_architecture,
+                    architecture: plan.chunk_architecture,
                 },
             ),
+            requested_parallel_slots: plan.requested_parallel_slots,
         },
         artifact_metadata,
     )

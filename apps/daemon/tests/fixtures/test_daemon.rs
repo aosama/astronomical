@@ -151,6 +151,7 @@ fn fixture_resolved_runtime_config(
         model_policy_catalog: Arc::new(HashMap::new()),
         unmatched_model_config_ids: Vec::new(),
         maximum_mlx_memory_bytes: None,
+        parallel_slots: None,
         astro_ssd_prompt_cache_enabled: true,
         configured_astro_ssd_prompt_cache_enabled: None,
         metal_residency_refresh_enabled: false,
