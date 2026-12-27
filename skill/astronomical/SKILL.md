@@ -51,9 +51,10 @@ Read them rather than relying on memory or on this skill for specifics.
 
 ## How it behaves
 
-- **One model at a time.** Asking for another model, or another kind of
-  model, swaps the loaded one out. A large swap takes a while; that is not a
-  hang.
+- **One GPU model at a time.** Asking for another GPU model, or another kind of
+  model, swaps the loaded GPU one out. Pure Apple Neural Engine models use zero
+  GPU memory and can stay warm alongside a GPU model. A large swap takes a
+  while; that is not a hang.
 - **Models load, and download, when first needed.** Downloads show progress
   and resume after an interruption.
 - **The default model is not always the loaded one.** `astronomical status`
