@@ -4,7 +4,7 @@
 //! discovery, configuration generations, and worker replacement compare the
 //! same immutable execution policy.
 
-use std::{collections::HashMap, path::Path, sync::Arc};
+use std::{collections::HashMap, sync::Arc};
 
 use config::{
     AstronomicalConfig, AstronomicalConfigError, ChatModelCapabilities, DiscoveredModel,
@@ -29,7 +29,6 @@ impl ResolvedModelPolicyCatalog {
         user_config: &AstronomicalConfig,
         discovered_models: &[DiscoveredModel],
         artifact_context_windows: &HashMap<String, u32>,
-        state_directory: Option<&Path>,
     ) -> Result<Arc<HashMap<String, RuntimeModelPolicy>>, AstronomicalConfigError> {
         let model_policies = discovered_models
             .iter()
@@ -40,7 +39,6 @@ impl ResolvedModelPolicyCatalog {
                         discovered_model,
                         chat_capabilities,
                         artifact_context_windows,
-                        state_directory,
                     )?,
                     ModelCapabilities::ImageGeneration(_) => Self::image_policy(discovered_model),
                     ModelCapabilities::Embeddings(embedding_capabilities) => {
@@ -66,7 +64,6 @@ impl ResolvedModelPolicyCatalog {
         discovered_model: &DiscoveredModel,
         chat_capabilities: &ChatModelCapabilities,
         artifact_context_windows: &HashMap<String, u32>,
-        state_directory: Option<&Path>,
     ) -> Result<RuntimeModelPolicy, AstronomicalConfigError> {
         let resolved_model_config = user_config.resolved_discovered_model_config(
             &discovered_model.model_id,
@@ -78,14 +75,9 @@ impl ResolvedModelPolicyCatalog {
             chat_capabilities,
             &resolved_model_config,
         );
-        let serving_model_directory = resolve_chat_serving_directory(
-            state_directory,
-            &discovered_model.model_id,
-            &discovered_model.model_directory,
-        );
 
         Ok(RuntimeModelPolicy {
-            model_directory: serving_model_directory,
+            model_directory: discovered_model.model_directory.clone(),
             generation_defaults: runtime_model_generation_defaults(&resolved_model_config),
             configured_maximum_context_tokens: resolved_model_config.maximum_context_tokens(),
             default_maximum_context_tokens: artifact_context_windows
@@ -205,20 +197,3 @@ impl ResolvedModelPolicyCatalog {
 #[cfg(test)]
 #[path = "resolved_model_policy_catalog_tests.rs"]
 mod tests;
-
-pub(crate) fn resolve_chat_serving_directory(
-    state_directory: Option<&Path>,
-    model_id: &str,
-    base_model_directory: &Path,
-) -> std::path::PathBuf {
-    if let Some(state_dir) = state_directory
-        && qwen4_ngram_store::config::is_qwen4_ngram_model_directory(base_model_directory)
-    {
-        return qwen4_ngram_store::writable_clone::effective_serving_model_directory(
-            state_dir,
-            model_id,
-            base_model_directory,
-        );
-    }
-    base_model_directory.to_path_buf()
-}

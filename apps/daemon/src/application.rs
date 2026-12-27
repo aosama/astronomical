@@ -85,8 +85,8 @@ pub(crate) struct ApplicationState {
     pub(crate) model_update_hub: Option<crate::library::HuggingFaceHub>,
     /// Live local client attribution, metadata-only recent history, and external-API pause switch.
     pub(crate) client_activity_monitor: Arc<crate::client_activity::ClientActivityMonitor>,
-    /// Optional explicit state directory override for isolated N-gram REST tests.
-    pub(crate) ngram_state_directory_override: Option<PathBuf>,
+    /// Optional explicit models directory override for isolated N-gram REST tests.
+    pub(crate) ngram_models_directory_override: Option<PathBuf>,
 }
 
 impl ApplicationState {
@@ -144,7 +144,7 @@ impl ApplicationState {
             model_update_store: crate::library::model_updates::ModelUpdateStore::in_memory(),
             model_update_hub: None,
             client_activity_monitor: Arc::new(crate::client_activity::ClientActivityMonitor::new()),
-            ngram_state_directory_override: None,
+            ngram_models_directory_override: None,
         }
     }
 }

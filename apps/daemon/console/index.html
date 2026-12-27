@@ -449,11 +449,11 @@
                     <div class="view-heading">
                         <p class="eyebrow">Layer-1 Conditional Memory</p>
                         <h2 id="ngram-title">N-Gram SQL Database</h2>
-                        <p>Compile, inspect, and verify structured facts inside an isolated Qwen4 Layer-1 PLE N-gram checkpoint clone while keeping downloaded weights untouched.</p>
+                        <p>Create a distinct user-named Qwen4 model and compile structured facts into its Layer-1 PLE N-gram shards so both the base model and your customized model stay selectable side-by-side in Chat.</p>
                     </div>
                     <section id="ngram-empty-state" class="panel" hidden>
                         <h3>No Qwen4 N-gram model installed</h3>
-                        <p class="panel-note">Download a Qwen4 model with Layer-1 PLE N-gram shards to compile and explore physical N-gram facts on this Mac.</p>
+                        <p class="panel-note">Download a Qwen4 model with Layer-1 PLE N-gram shards to create a custom N-gram model and explore physical N-gram facts on this Mac.</p>
                         <div class="ngram-actions-row">
                             <button class="button button-primary" type="button" data-observatory-opens="download-models">Download models</button>
                         </div>
@@ -461,13 +461,23 @@
                     <div id="ngram-workspace" class="ngram-workspace" hidden>
                         <section class="panel ngram-toolbar" aria-label="N-gram model controls">
                             <div class="ngram-toolbar-group">
-                                <label class="ngram-field-label" for="ngram-model-select">Model
+                                <label class="ngram-field-label" for="ngram-model-select">Inspecting Model
                                     <select id="ngram-model-select" class="ngram-select"></select>
                                 </label>
-                                <span id="ngram-clone-badge" class="ngram-badge" data-tone="ok">Serving pristine base</span>
+                                <span id="ngram-clone-badge" class="ngram-badge" data-tone="ok">Read-only base model</span>
                                 <button id="ngram-refresh-button" class="button button-secondary" type="button">Refresh</button>
                             </div>
                             <p id="ngram-feedback" class="ngram-feedback" role="status" aria-live="polite"></p>
+                        </section>
+                        <section id="ngram-create-card" class="panel" aria-labelledby="ngram-create-heading">
+                            <h3 id="ngram-create-heading">Create Distinct Custom N-Gram Model</h3>
+                            <p id="ngram-create-note" class="panel-note">Base checkpoints stay read-only and are never modified in the background. Give your customized model its own name so you can select it explicitly in Chat, coding tools, and the API.</p>
+                            <div class="ngram-form-grid">
+                                <label class="ngram-field-label" for="ngram-custom-name-input">New Model Name (selectable in Chat)
+                                    <input id="ngram-custom-name-input" class="ngram-input" type="text" placeholder="Qwen4-35B-A3B-Custom">
+                                </label>
+                                <button id="ngram-create-model-button" class="button button-primary" type="button">Create Custom Model</button>
+                            </div>
                         </section>
                         <div id="ngram-overview-cards" class="ngram-overview-grid"></div>
                         <div id="ngram-tablist" class="ngram-tablist" role="tablist" focusgroup="tablist nomemory" aria-label="N-gram database tools">

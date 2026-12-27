@@ -1,5 +1,6 @@
 //! Unix-socket IPC handler for `astronomical ngram` CLI commands.
 
+use std::path::PathBuf;
 use std::time::Instant;
 
 use config::{AstronomicalConfig, DiscoveredModel};
@@ -8,14 +9,15 @@ use ngram_database_contract::{
     CompileBudgetMode, NgramDaemonAction, NgramWorkerOperation, SqlCommand, SqlExecutionOutput,
     WhereClause,
 };
-use qwen4_ngram_store::disk_inspector::{
-    DiskDeleteOutcome, Qwen4DiskNgramInspector, try_delete_facts_on_disk,
-};
+use qwen4_ngram_store::disk_inspector::Qwen4DiskNgramInspector;
 use qwen4_ngram_store::sql::parse_sql_statement;
+use qwen4_ngram_store::writable_clone::WritableCloneSlot;
 
 use crate::DaemonIpcGenerationContext;
+use crate::config::config_reload::ResolvedRuntimeConfigResolver;
 use crate::rest::ngram::slot_resolver::{
-    NgramExecutionHandles, NgramServiceError, resolve_ngram_slot, sync_serving_after_ngram_mutation,
+    NgramExecutionHandles, NgramServiceError, create_and_publish_custom_ngram_model,
+    resolve_ngram_slot, sync_serving_after_ngram_mutation, try_execute_disk_sql_output,
 };
 
 const DEFAULT_CLI_ASK_MAX_NEW_TOKENS: usize = 96;
@@ -27,11 +29,18 @@ pub(crate) async fn handle_ngram_ipc_request(
     mut writer: StreamingResponseWriter,
 ) -> Result<(), DaemonTransportError> {
     let handles = build_ipc_ngram_handles(generation_context);
-    let slot = match resolve_ngram_slot(
-        &handles.state_directory,
-        &handles.discovered_models,
-        requested_model.as_deref(),
-    ) {
+    let started_at = Instant::now();
+    if let NgramDaemonAction::CreateCustomModel { custom_model_id } = action {
+        return handle_create_custom_model_ipc(
+            &handles,
+            requested_model.as_deref(),
+            &custom_model_id,
+            started_at,
+            writer,
+        )
+        .await;
+    }
+    let slot = match resolve_ngram_slot(&handles.discovered_models, requested_model.as_deref()) {
         Ok(slot) => slot,
         Err(err) => return send_ipc_ngram_error(writer, err).await,
     };
@@ -41,7 +50,6 @@ pub(crate) async fn handle_ngram_ipc_request(
         .ready_model_id
         .as_deref()
         == Some(slot.model_id.as_str());
-    let started_at = Instant::now();
     match dispatch_action_or_prepare_gpu(&handles, &slot, action, is_resident).await {
         Ok(IpcActionPlan::Immediate(output)) => {
             let elapsed_millis = u64::try_from(started_at.elapsed().as_millis()).unwrap_or(0);
@@ -55,6 +63,29 @@ pub(crate) async fn handle_ngram_ipc_request(
     }
 }
 
+async fn handle_create_custom_model_ipc(
+    handles: &NgramExecutionHandles,
+    source_model: Option<&str>,
+    custom_model_id: &str,
+    started_at: Instant,
+    writer: StreamingResponseWriter,
+) -> Result<(), DaemonTransportError> {
+    match create_and_publish_custom_ngram_model(handles, source_model, custom_model_id).await {
+        Ok(summary) => {
+            let created_id = summary.model_id.clone();
+            let elapsed_millis = u64::try_from(started_at.elapsed().as_millis()).unwrap_or(0);
+            send_completed(
+                writer,
+                created_id,
+                SqlExecutionOutput::CustomModelCreated(Box::new(summary)),
+                elapsed_millis,
+            )
+            .await
+        }
+        Err(err) => send_ipc_ngram_error(writer, err).await,
+    }
+}
+
 enum IpcActionPlan {
     Immediate(SqlExecutionOutput),
     Gpu(NgramWorkerOperation),
@@ -62,11 +93,14 @@ enum IpcActionPlan {
 
 async fn dispatch_action_or_prepare_gpu(
     handles: &NgramExecutionHandles,
-    slot: &qwen4_ngram_store::writable_clone::WritableCloneSlot,
+    slot: &WritableCloneSlot,
     action: NgramDaemonAction,
     is_resident: bool,
 ) -> Result<IpcActionPlan, String> {
     match action {
+        NgramDaemonAction::CreateCustomModel { .. } => {
+            Err("CreateCustomModel is handled before slot dispatch".to_owned())
+        }
         NgramDaemonAction::Describe => {
             let inspector =
                 Qwen4DiskNgramInspector::open_readonly(slot.clone()).map_err(|e| e.to_string())?;
@@ -109,47 +143,36 @@ async fn dispatch_action_or_prepare_gpu(
             max_new_tokens: max_new_tokens.unwrap_or(DEFAULT_CLI_ASK_MAX_NEW_TOKENS),
             enable_thinking: enable_thinking.unwrap_or(false),
         })),
-        NgramDaemonAction::ContinueRefinements => Ok(IpcActionPlan::Gpu(
-            NgramWorkerOperation::ContinueRefinements,
-        )),
+        NgramDaemonAction::ContinueRefinements => {
+            slot.require_writable_custom_model()
+                .map_err(|e| e.to_string())?;
+            Ok(IpcActionPlan::Gpu(
+                NgramWorkerOperation::ContinueRefinements,
+            ))
+        }
     }
 }
 
 async fn plan_sql_action(
     handles: &NgramExecutionHandles,
-    slot: &qwen4_ngram_store::writable_clone::WritableCloneSlot,
+    slot: &WritableCloneSlot,
     statement: &str,
     budget_mode: CompileBudgetMode,
     is_resident: bool,
 ) -> Result<IpcActionPlan, String> {
     let command = parse_sql_statement(statement).map_err(|e| e.to_string())?;
-    match &command {
-        SqlCommand::DescribeNgram => {
-            let inspector =
-                Qwen4DiskNgramInspector::open_readonly(slot.clone()).map_err(|e| e.to_string())?;
-            return Ok(IpcActionPlan::Immediate(SqlExecutionOutput::Overview(
-                Box::new(inspector.overview(is_resident)),
-            )));
-        }
-        SqlCommand::Select { filter } => {
-            let inspector =
-                Qwen4DiskNgramInspector::open_readonly(slot.clone()).map_err(|e| e.to_string())?;
-            let facts = inspector
-                .select_verified_facts(filter)
-                .map_err(|e| e.to_string())?;
-            return Ok(IpcActionPlan::Immediate(SqlExecutionOutput::Selected {
-                facts,
-            }));
-        }
-        SqlCommand::Delete { filter } => match try_delete_facts_on_disk(slot, filter) {
-            Ok(DiskDeleteOutcome::CompletedOnDisk(output)) => {
-                sync_serving_after_ngram_mutation(handles, &slot.model_id).await;
-                return Ok(IpcActionPlan::Immediate(output));
-            }
-            Ok(DiskDeleteOutcome::RequiresGpuRecompile) => {}
-            Err(err) => return Err(err.to_string()),
-        },
-        _ => {}
+    if let Some(output) = try_execute_disk_sql_output(handles, slot, &command, is_resident)
+        .await
+        .map_err(|e| e.to_string())?
+    {
+        return Ok(IpcActionPlan::Immediate(output));
+    }
+    if matches!(
+        command,
+        SqlCommand::Insert { .. } | SqlCommand::Update { .. } | SqlCommand::Delete { .. }
+    ) {
+        slot.require_writable_custom_model()
+            .map_err(|e| e.to_string())?;
     }
     Ok(IpcActionPlan::Gpu(NgramWorkerOperation::ExecuteCommand {
         command,
@@ -159,7 +182,7 @@ async fn plan_sql_action(
 
 async fn stream_gpu_ipc_operation(
     handles: &NgramExecutionHandles,
-    slot: &qwen4_ngram_store::writable_clone::WritableCloneSlot,
+    slot: &WritableCloneSlot,
     operation: NgramWorkerOperation,
     writer: &mut StreamingResponseWriter,
 ) -> Result<(), DaemonTransportError> {
@@ -171,22 +194,11 @@ async fn stream_gpu_ipc_operation(
             .await?;
         return Ok(());
     };
-    let writable_dir = match slot.ensure_writable_clone() {
-        Ok(dir) => dir,
-        Err(err) => {
-            writer
-                .send_response(&DaemonResponse::NgramDatabaseFailed {
-                    reason: err.to_string(),
-                })
-                .await?;
-            return Ok(());
-        }
-    };
     let raw_id =
         crate::application::allocate_chat_request_id(&handles.next_request_id).unwrap_or(1);
     let job = ngram_database_contract::NgramWorkerJob {
         model_id: slot.model_id.clone(),
-        writable_checkpoint_directory: writable_dir.display().to_string(),
+        checkpoint_directory: slot.checkpoint_directory.display().to_string(),
         catalog_path: slot.catalog_path.display().to_string(),
         compiler_settings: ngram_database_contract::FactCompilerSettings::default(),
         operation,
@@ -266,9 +278,22 @@ fn build_ipc_ngram_handles(ctx: &DaemonIpcGenerationContext) -> NgramExecutionHa
                 .map(|resolved| resolved.discovered_models.clone())
         })
         .unwrap_or_else(|| discover_ipc_models_from_instance(&ctx.instance_paths));
+    let worker_exe = ctx
+        .reloadable_config
+        .as_ref()
+        .and_then(|cfg| {
+            cfg.read()
+                .ok()
+                .map(|resolved| resolved.worker_executable_path.clone())
+        })
+        .unwrap_or_else(|| PathBuf::from("astronomical-inference-worker"));
     NgramExecutionHandles {
-        state_directory: ctx.instance_paths.state_directory().to_path_buf(),
+        models_directory: ctx.instance_paths.models_directory(),
         discovered_models,
+        runtime_config_resolver: Some(ResolvedRuntimeConfigResolver::for_instance(
+            ctx.instance_paths.clone(),
+            worker_exe,
+        )),
         reloadable_config: ctx.reloadable_config.clone(),
         configured_config_snapshot: None,
         worker_control: ctx.worker_control.clone(),

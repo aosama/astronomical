@@ -39,15 +39,11 @@ impl Qwen4DiskNgramInspector {
         Self::open_with_mode(slot, false)
     }
 
-    /// Opens the N-gram inspector with `pwrite` enabled on the existing writable clone.
+    /// Opens the N-gram inspector with `pwrite` enabled on an explicit custom N-gram model.
     pub fn open_writable_existing_clone(
         slot: WritableCloneSlot,
     ) -> Result<Self, Qwen4NgramStoreError> {
-        if !slot.is_writable_clone_ready() {
-            return Err(Qwen4NgramStoreError::Validation {
-                reason: "writable checkpoint clone has not been initialized yet".to_owned(),
-            });
-        }
+        slot.require_writable_custom_model()?;
         Self::open_with_mode(slot, true)
     }
 
@@ -55,11 +51,7 @@ impl Qwen4DiskNgramInspector {
         slot: WritableCloneSlot,
         writable: bool,
     ) -> Result<Self, Qwen4NgramStoreError> {
-        let target_dir = if writable {
-            &slot.checkpoint_directory
-        } else {
-            slot.active_inspection_directory()
-        };
+        let target_dir = &slot.checkpoint_directory;
         let mut config = Qwen4CheckpointConfig::from_model_directory(target_dir)?;
         let shard_map = SafetensorsShardMap::open(target_dir)?;
         config.reconcile_unquantized_modules(&shard_map.tensor_names());
@@ -80,10 +72,10 @@ impl Qwen4DiskNgramInspector {
         build_ngram_database_overview(
             OverviewPaths {
                 model_id: &self.slot.model_id,
-                base_model_directory: &self.slot.base_model_directory,
-                active_checkpoint_directory: self.slot.active_inspection_directory(),
+                model_directory: &self.slot.checkpoint_directory,
                 catalog_path: &self.slot.catalog_path,
-                writable_clone_ready: self.slot.is_writable_clone_ready(),
+                is_custom_ngram_model: self.slot.is_custom_ngram_model,
+                base_model_id: self.slot.base_model_id.as_deref(),
             },
             &self.config,
             &self.shard_map,
@@ -175,6 +167,7 @@ pub fn try_delete_facts_on_disk(
     slot: &WritableCloneSlot,
     filter: &WhereClause,
 ) -> Result<DiskDeleteOutcome, Qwen4NgramStoreError> {
+    slot.require_writable_custom_model()?;
     let mut catalog = NgramCatalogStore::load_or_empty(&slot.catalog_path)?;
     let (removed_facts, remaining_sibling_phrases) = partition_deleted_facts(&mut catalog, filter);
     if removed_facts.is_empty() {
@@ -225,13 +218,13 @@ pub fn restore_orphaned_rows(
     Ok(orphaned_ids.len())
 }
 
-/// Filesystem paths and clone readiness feeding [`build_ngram_database_overview`].
+/// Filesystem paths and custom-model metadata feeding [`build_ngram_database_overview`].
 pub struct OverviewPaths<'a> {
     pub model_id: &'a str,
-    pub base_model_directory: &'a std::path::Path,
-    pub active_checkpoint_directory: &'a std::path::Path,
+    pub model_directory: &'a std::path::Path,
     pub catalog_path: &'a std::path::Path,
-    pub writable_clone_ready: bool,
+    pub is_custom_ngram_model: bool,
+    pub base_model_id: Option<&'a str>,
 }
 
 /// Shared `DESCRIBE NGRAM` builder used by both zero-GPU disk inspection and open compiler sessions.
@@ -251,11 +244,10 @@ pub fn build_ngram_database_overview(
     let active_fact_count = catalog.facts.len();
     NgramDatabaseOverview {
         model_id: paths.model_id.to_owned(),
-        base_model_directory: paths.base_model_directory.display().to_string(),
-        active_checkpoint_directory: paths.active_checkpoint_directory.display().to_string(),
+        model_directory: paths.model_directory.display().to_string(),
         catalog_path: paths.catalog_path.display().to_string(),
-        writable_clone_ready: paths.writable_clone_ready,
-        serving_from_writable_clone: paths.writable_clone_ready && active_fact_count > 0,
+        is_custom_ngram_model: paths.is_custom_ngram_model,
+        base_model_id: paths.base_model_id.map(str::to_owned),
         ngram_layer_index: config.ngram_layer_index,
         ngram_size: config.ngram_size,
         head_count: config.ngram_head_count(),

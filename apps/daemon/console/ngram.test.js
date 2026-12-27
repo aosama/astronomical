@@ -46,20 +46,21 @@ test("should_build_escaped_insert_sql_for_triples_and_phrase_facts_and_reject_bl
     assert.equal(evaluate(context, "buildGuidedInsertSql('phrase_fact', '', '', 'Port 9471')"), null);
 });
 
-test("should_present_overview_cards_for_isolated_writable_clone_and_pristine_base", () => {
+test("should_present_overview_cards_and_distinct_labels_for_custom_and_readonly_base_models", () => {
     const context = createConsoleContext();
     const cards = evaluate(context, "ngramOverviewCardsModel(overviewForTest)", {
         overviewForTest: {
+            model_id: "Qwen4-35B-A3B-Custom",
+            base_model_id: "Qwen4-35B-A3B-Base",
+            is_custom_ngram_model: true,
             ngram_layer_index: 1,
             head_count: 16,
             row_stride_bytes: 72,
             total_padded_rows: 160_003_584,
             shard_count: 128,
             ssd_ngram_bytes: 11_520_258_048,
-            active_fact_count: 3,
-            modified_row_count: 208,
-            writable_clone_ready: true,
-            serving_from_writable_clone: true
+            active_fact_count: 4,
+            modified_row_count: 264
         }
     });
 
@@ -67,9 +68,23 @@ test("should_present_overview_cards_for_isolated_writable_clone_and_pristine_bas
     assert.equal(cards[0].label, "Layer-1 Prime Table");
     assert.match(cards[0].value, /160,003,584 rows/);
     assert.equal(cards[1].value, "10.73 GB");
-    assert.equal(cards[2].value, "3");
-    assert.match(cards[2].note, /208 edited 72-byte rows/);
-    assert.equal(cards[3].value, "Writable clone active");
+    assert.equal(cards[2].value, "4");
+    assert.match(cards[2].note, /264 edited 72-byte rows/);
+    assert.equal(cards[3].value, "Qwen4-35B-A3B-Custom");
+    assert.match(cards[3].note, /Cloned from Qwen4-35B-A3B-Base/);
+
+    assert.equal(
+        evaluate(context, "suggestCustomNgramModelName('Qwen4-35B-A3B')"),
+        "Qwen4-35B-A3B-ngram"
+    );
+    assert.equal(
+        evaluate(context, "formatNgramModelOptionLabel({ model_id: 'Qwen4-Base', is_custom_ngram_model: false })"),
+        "Qwen4-Base · Base (read-only)"
+    );
+    assert.equal(
+        evaluate(context, "formatNgramModelOptionLabel({ model_id: 'Qwen4-Custom', is_custom_ngram_model: true, active_fact_count: 4 })"),
+        "Qwen4-Custom · Custom N-Gram (4 facts)"
+    );
 });
 
 test("should_map_locked_refining_and_corrupted_fact_rows_with_default_probe_questions", () => {

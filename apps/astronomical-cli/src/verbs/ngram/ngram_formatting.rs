@@ -44,21 +44,32 @@ pub fn format_ngram_output(
             stdout,
             "[{model_id}] Completed background refinement across {refined_phrase_groups} phrase group(s)."
         ),
+        SqlExecutionOutput::CustomModelCreated(summary) => writeln!(
+            stdout,
+            "Created custom N-gram model '{}' (cloned from '{}') at {}.\nSelect '{}' directly in Chat, /v1/models, or `astronomical ngram --model {}`.",
+            summary.model_id,
+            summary.base_model_id.as_deref().unwrap_or("base"),
+            summary.model_directory,
+            summary.model_id,
+            summary.model_id
+        ),
     }
 }
 
 fn write_overview(overview: &NgramDatabaseOverview, stdout: &mut dyn Write) -> std::io::Result<()> {
     let ngram_gb = overview.ssd_ngram_bytes as f64 / BINARY_GIGABYTE_BYTES;
     let language_gb = overview.resident_language_bytes as f64 / BINARY_GIGABYTE_BYTES;
-    let mode = if overview.serving_from_writable_clone {
-        "isolated writable clone (active facts)"
-    } else if overview.writable_clone_ready {
-        "base checkpoint (0 active facts; clone ready)"
+    let role = if overview.is_custom_ngram_model {
+        format!(
+            "custom N-gram model (cloned from `{}`) — writable & selectable in Chat",
+            overview.base_model_id.as_deref().unwrap_or("base")
+        )
     } else {
-        "untouched base checkpoint"
+        "read-only base checkpoint (run `astronomical ngram create --name <custom-name>` to compile facts)"
+            .to_owned()
     };
     writeln!(stdout, "Model:               {}", overview.model_id)?;
-    writeln!(stdout, "Serving checkpoint:  {mode}")?;
+    writeln!(stdout, "Model role:          {role}")?;
     writeln!(
         stdout,
         "N-Gram geometry:     Layer {} · {}-gram · {} heads ({} per order) · {} shards",

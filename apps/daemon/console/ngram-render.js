@@ -39,12 +39,26 @@ function buildFactProbeQuestion(factShape) {
     return "What is " + (factShape.phrase || "") + "?";
 }
 
+function suggestCustomNgramModelName(sourceModelId) {
+    const base = String(sourceModelId ?? "").trim() || "Qwen4";
+    return base.endsWith("-ngram") ? base + "-2" : base + "-ngram";
+}
+
+function formatNgramModelOptionLabel(slotSummary) {
+    if (!slotSummary) return "";
+    if (slotSummary.is_custom_ngram_model) {
+        return slotSummary.model_id + " · Custom N-Gram (" + (slotSummary.active_fact_count || 0) + " facts)";
+    }
+    return slotSummary.model_id + " · Base (read-only)";
+}
+
 function ngramOverviewCardsModel(overviewDocument) {
     if (!overviewDocument) return [];
     const totalRows = Number(overviewDocument.total_padded_rows) || 0;
     const shardCount = Number(overviewDocument.shard_count) || 0;
     const activeFacts = Number(overviewDocument.active_fact_count) || 0;
     const modifiedRows = Number(overviewDocument.modified_row_count) || 0;
+    const isCustom = overviewDocument.is_custom_ngram_model === true;
     return [
         {
             label: "Layer-" + (overviewDocument.ngram_layer_index ?? 1) + " Prime Table",
@@ -63,11 +77,11 @@ function ngramOverviewCardsModel(overviewDocument) {
             note: modifiedRows.toLocaleString() + " edited 72-byte rows tracked"
         },
         {
-            label: "Checkpoint Isolation",
-            value: overviewDocument.serving_from_writable_clone ? "Writable clone active" : "Pristine base active",
-            note: overviewDocument.writable_clone_ready
-                ? "Base model folder stays untouched"
-                : "Clone created on first fact write"
+            label: "Chat & API Identity",
+            value: isCustom ? overviewDocument.model_id : "Read-only base",
+            note: isCustom
+                ? "Cloned from " + (overviewDocument.base_model_id || "base") + " · select this name in Chat"
+                : "Create a custom model above to compile facts"
         }
     ];
 }
