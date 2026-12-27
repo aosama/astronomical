@@ -16,6 +16,7 @@ fn initialized_runtime() -> MlxRuntime {
 }
 
 #[test]
+#[ignore = "runs on the GPU after MLX runtime start"]
 fn should_construct_typed_mlx_arrays_from_exact_little_endian_raw_bytes() {
     let _runtime = initialized_runtime();
     let float_values = [1.5_f32, -2.25_f32, 0.0_f32, 42.0_f32];
@@ -48,6 +49,7 @@ fn should_construct_typed_mlx_arrays_from_exact_little_endian_raw_bytes() {
 }
 
 #[test]
+#[ignore = "runs on the GPU after MLX runtime start"]
 fn should_construct_zero_element_array_from_empty_byte_slice() {
     let _runtime = initialized_runtime();
     let empty_array = array_from_raw_bytes(&[], &[0, 4], MlxDtype::UInt32).expect("empty u32");
@@ -73,6 +75,7 @@ fn should_reject_mismatched_byte_length_and_invalid_shape_dimensions() {
 }
 
 #[test]
+#[ignore = "runs on the GPU after MLX runtime start"]
 fn should_allocate_detached_uint8_slabs_whose_evaluated_views_alias_in_place_writes() {
     let runtime = initialized_runtime();
     let mut slabs = allocate_detached_uint8_slabs(&runtime, 2, 64).expect("two 64-byte slabs");
