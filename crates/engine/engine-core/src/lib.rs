@@ -63,7 +63,8 @@ pub use astro_decoder_state_cache::{
     AstroDecoderStateCacheState, AstroDecoderStateCacheStateAllocationCheckpoint, ConvolutionState,
     ConvolutionStateBoundaryCheckpointUpdate, FullAttentionKeyValueState,
     FullAttentionKeyValueStateAllocationCheckpoint, GatedDeltaRecurrentState,
-    RotatingKeyValueState, RotatingKeyValueStateAllocationCheckpoint,
+    PendingGatedDeltaRankACommit, RotatingKeyValueState,
+    RotatingKeyValueStateAllocationCheckpoint,
 };
 
 pub use astro_decoder_state_cache::{

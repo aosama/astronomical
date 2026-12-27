@@ -29,6 +29,7 @@
 // @input load_slots int32_t may-be-small
 // @input save_slots int32_t may-be-small
 // @output outputs InT
+// @output round_deltas float
 // @template InT typename
 // @template StT typename
 // @template Dk int
@@ -36,6 +37,8 @@
 // @template Hk int
 // @template Hv int
 // @template SAVED_SLOTS int
+// @compile-with InT=bfloat16_t StT=float Dk=128 Dv=128 Hk=16 Hv=32 SAVED_SLOTS=0
+// @compile-with InT=bfloat16_t StT=float Dk=128 Dv=128 Hk=16 Hv=32 SAVED_SLOTS=2
 // @compile-with InT=bfloat16_t StT=float Dk=128 Dv=128 Hk=16 Hv=48 SAVED_SLOTS=0
 // @compile-with InT=bfloat16_t StT=float Dk=128 Dv=128 Hk=16 Hv=48 SAVED_SLOTS=4
 // @compile-with InT=bfloat16_t StT=float Dk=128 Dv=128 Hk=16 Hv=48 SAVED_SLOTS=8
@@ -103,16 +106,20 @@
         remembered_value += simd_shuffle_xor(remembered_value, 2);
         remembered_value += simd_shuffle_xor(remembered_value, 1);
 
+        // Retire current_keys before loading current_queries so live float4 vectors
+        // stay at 32 floats instead of 48 floats, preserving full SIMD occupancy (#3573).
+        const float delta = (current_value - remembered_value) * current_update_rate;
+        for (int fragment_index = 0; fragment_index < 4; ++fragment_index) {
+            state_fragment[fragment_index] = fma(current_keys[fragment_index],
+                float4(delta), state_fragment[fragment_index]);
+        }
         float4 current_queries[4];
         for (int fragment_index = 0; fragment_index < 4; ++fragment_index) {
             current_queries[fragment_index] = float4(*(const device vec<InT, 4>*)(
                 query_row + 4 * (key_segment_index + 8 * fragment_index)));
         }
-        const float delta = (current_value - remembered_value) * current_update_rate;
         float2 state_query_dot_partials = 0.0f;
         for (int fragment_index = 0; fragment_index < 4; ++fragment_index) {
-            state_fragment[fragment_index] = fma(current_keys[fragment_index],
-                float4(delta), state_fragment[fragment_index]);
             state_query_dot_partials = fma(state_fragment[fragment_index].xy,
                 current_queries[fragment_index].xy, state_query_dot_partials);
             state_query_dot_partials = fma(state_fragment[fragment_index].zw,
@@ -125,8 +132,9 @@
         reduced_query_partial += simd_shuffle_down(reduced_query_partial, 2);
         reduced_query_partial += simd_shuffle_down(reduced_query_partial, 1);
         if (key_segment_index == 0) {
-            outputs[((size_t)row * Hv + value_head_index) * Dv + value_row] =
-                (InT)reduced_query_partial;
+            const size_t value_offset = ((size_t)row * Hv + value_head_index) * Dv + value_row;
+            outputs[value_offset] = (InT)reduced_query_partial;
+            round_deltas[value_offset] = delta;
         }
         if constexpr (SAVED_SLOTS > 0) {
             const int save_slot = save_slots[step_index];

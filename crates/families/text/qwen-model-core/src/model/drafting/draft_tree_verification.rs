@@ -48,19 +48,10 @@ impl TreeLayerRows {
         match self {
             Self::LinearAttention {
                 mixed_queries_keys_values,
-                queries,
                 keys,
-                values,
                 decays,
-                update_rates,
-            } => arrays.extend([
-                mixed_queries_keys_values,
-                queries,
-                keys,
-                values,
-                decays,
-                update_rates,
-            ]),
+                deltas,
+            } => arrays.extend([mixed_queries_keys_values, keys, decays, deltas]),
             Self::FullAttention {
                 rotated_keys,
                 transposed_values,
