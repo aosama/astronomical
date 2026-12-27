@@ -1,0 +1,124 @@
+//! Fact compilation hyperparameters, step telemetry, and verification state contracts.
+
+use serde::{Deserialize, Serialize};
+
+use crate::sql_types::FactInputShape;
+
+const DEFAULT_OPTIMIZATION_STEPS: usize = 34;
+const DEFAULT_FOREGROUND_COMPILE_BUDGET_SECONDS: u64 = 30;
+const DEFAULT_LEARNING_RATE: f32 = 0.20;
+const DEFAULT_L2_ANCHOR_WEIGHT: f32 = 0.0005;
+const DEFAULT_TARGET_PROBABILITY_STOP_THRESHOLD: f32 = 0.90;
+const DEFAULT_PROGRESS_REPORT_INTERVAL_SECONDS: u64 = 5;
+
+const fn default_foreground_compile_budget_seconds() -> u64 {
+    DEFAULT_FOREGROUND_COMPILE_BUDGET_SECONDS
+}
+
+/// Controls whether compilation returns at the foreground budget (`~30s`) so interactive UI
+/// requests can refine remaining paraphrases asynchronously, or runs until every phrasing finishes.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CompileBudgetMode {
+    ForegroundBudgeted,
+    #[default]
+    RunUntilComplete,
+}
+
+/// Hyperparameters for compiling facts into Qwen4's physical N-gram rows.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FactCompilerSettings {
+    pub optimization_steps: usize,
+    #[serde(default = "default_foreground_compile_budget_seconds")]
+    pub foreground_compile_budget_seconds: u64,
+    pub learning_rate: f32,
+    pub l2_anchor_weight: f32,
+    pub target_probability_stop_threshold: f32,
+    pub progress_report_interval_seconds: u64,
+}
+
+impl Default for FactCompilerSettings {
+    fn default() -> Self {
+        Self {
+            optimization_steps: DEFAULT_OPTIMIZATION_STEPS,
+            foreground_compile_budget_seconds: DEFAULT_FOREGROUND_COMPILE_BUDGET_SECONDS,
+            learning_rate: DEFAULT_LEARNING_RATE,
+            l2_anchor_weight: DEFAULT_L2_ANCHOR_WEIGHT,
+            target_probability_stop_threshold: DEFAULT_TARGET_PROBABILITY_STOP_THRESHOLD,
+            progress_report_interval_seconds: DEFAULT_PROGRESS_REPORT_INTERVAL_SECONDS,
+        }
+    }
+}
+
+/// Lifecycle state of a physical N-gram fact compilation across its phrasing suite.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FactCompileStatus {
+    #[default]
+    Locked,
+    Refining,
+}
+
+/// Live zero-hint greedy decoding check for one phrasing template of a stored fact.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PhrasingVerificationRecord {
+    pub question: String,
+    pub reply_text: String,
+    pub passed: bool,
+}
+
+/// Telemetry from one optimization step.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct OptimizationStepSnapshot {
+    pub step: usize,
+    pub cross_entropy_loss: f32,
+    pub mean_target_probability: f32,
+    #[serde(default)]
+    pub worst_token_probability: f32,
+}
+
+/// Summary of one modified SafeTensors shard row written by a fact compilation.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct TouchedRowRecord {
+    pub global_row_id: u64,
+    pub shard_index: usize,
+    pub shard_local_row: u64,
+    pub shard_file_name: String,
+    pub weight_file_offset: u64,
+    pub pre_insert_sha256: String,
+    pub active_sha256: String,
+}
+
+/// One committed fact stored inside Qwen4's physical N-gram shards.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StoredNgramFact {
+    pub id: u64,
+    pub fact: FactInputShape,
+    pub revision: u32,
+    pub target_probability: f32,
+    pub compile_elapsed_ms: f64,
+    #[serde(default)]
+    pub compile_status: FactCompileStatus,
+    #[serde(default)]
+    pub verified_phrasings: Vec<PhrasingVerificationRecord>,
+    pub touched_rows: Vec<TouchedRowRecord>,
+    pub step_history: Vec<OptimizationStepSnapshot>,
+}
+
+/// Checks whether a live greedy model reply contains `required_answer_value` after normalizing
+/// case, optional grammatical commas, and ASCII whitespace (preserving periods, digits, and words).
+#[must_use]
+pub fn does_reply_satisfy_fact(reply_text: &str, required_answer_value: &str) -> bool {
+    let normalized_reply = normalize_verification_text(reply_text);
+    let normalized_expected = normalize_verification_text(required_answer_value);
+    !normalized_expected.is_empty() && normalized_reply.contains(&normalized_expected)
+}
+
+fn normalize_verification_text(raw_text: &str) -> String {
+    raw_text
+        .replace(',', " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase()
+}

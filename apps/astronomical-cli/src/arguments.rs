@@ -49,6 +49,7 @@ pub enum CliCommand {
     Quantize(QuantizeCommand),
     Vision(VisionCommand),
     Decision(crate::verbs::decision::DecisionCommand),
+    Ngram(crate::verbs::ngram::NgramArguments),
     ModelPrograms(crate::verbs::model_programs::ModelProgramsCommand),
     ModelConvertAtlas(crate::verbs::convert_atlas::ConvertAtlasArguments),
 }
@@ -100,11 +101,20 @@ pub fn parse_command(
         "validate" => {
             parse_validate_command(&remaining_arguments[1..]).map(CliCommand::ValidateConfig)
         }
-        "quantize" => crate::verbs::quantize::parse_quantize_command(&remaining_arguments[1..])
-            .map(CliCommand::Quantize),
+        "quantize" | "ngram" => parse_model_tool_verb(command_name, &remaining_arguments[1..]),
         "vision" | "decision" => parse_model_building_verb(command_name, &remaining_arguments[1..]),
         other => Err(UsageError::UnknownCommand(other.to_owned())),
     }
+}
+
+fn parse_model_tool_verb(
+    command_name: &str,
+    verb_arguments: &[OsString],
+) -> Result<CliCommand, UsageError> {
+    if command_name == "ngram" {
+        return crate::verbs::ngram::parse_ngram_command(verb_arguments).map(CliCommand::Ngram);
+    }
+    crate::verbs::quantize::parse_quantize_command(verb_arguments).map(CliCommand::Quantize)
 }
 
 /// Parses a verb that saves its result to a file: `speak`, or else `image`.
@@ -591,6 +601,14 @@ pub enum UsageError {
     ConvertAtlasModelRequired,
     #[error("models download needs a MODEL_ID. Try: astronomical models download Qwen3.5-2B-4bit")]
     ModelsDownloadModelRequired,
+    #[error(
+        "ngram needs a subcommand: describe, select, sql, insert, update, delete, probe, ablate, ask, refine"
+    )]
+    NgramSubcommandRequired,
+    #[error(
+        "unknown ngram subcommand: {0}. Try: describe, select, sql, insert, update, delete, probe, ablate, ask, refine"
+    )]
+    UnknownNgramSubcommand(String),
 }
 
 #[cfg(test)]

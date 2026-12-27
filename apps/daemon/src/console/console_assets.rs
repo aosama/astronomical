@@ -55,6 +55,9 @@ const OVERVIEW_RIGHT_NOW_JS: &str = include_str!("../../console/overview-right-n
 const MEMORY_PAGE_CSS: &str = include_str!("../../console/memory-page.css");
 const CLIENTS_JS: &str = include_str!("../../console/clients.js");
 const CLIENTS_CSS: &str = include_str!("../../console/clients.css");
+const NGRAM_CSS: &str = include_str!("../../console/ngram.css");
+const NGRAM_RENDER_JS: &str = include_str!("../../console/ngram-render.js");
+const NGRAM_JS: &str = include_str!("../../console/ngram.js");
 
 const HTML_CONTENT_TYPE: &str = "text/html; charset=utf-8";
 const JAVASCRIPT_CONTENT_TYPE: &str = "application/javascript; charset=utf-8";
@@ -84,6 +87,7 @@ where
         .route("/library", get(console_index))
         .route("/connect", get(console_index))
         .route("/clients", get(console_index))
+        .route("/ngram", get(console_index))
         .route("/settings", get(console_index))
         // Per-model configuration moved onto /models; /tuning still serves the
         // shell and console.js opens /models from it.
@@ -100,18 +104,15 @@ where
     S: Clone + Send + Sync + 'static,
 {
     console_page_routes()
-        .route("/configuration-model.js", get(configuration_model_script))
-        .route("/configuration-layout.js", get(configuration_layout_script))
-        .route("/configuration.js", get(configuration_script))
-        .route(
-            "/configuration-controls.js",
-            get(configuration_controls_script),
-        )
-        .route("/configuration-pages.js", get(configuration_pages_script))
-        .route("/models-drawer.js", get(models_drawer_script))
-        .route("/configuration.css", get(configuration_stylesheet))
-        .route("/console.js", get(console_script))
-        .route("/appearance.js", get(appearance_script))
+        .merge(console_download_asset_routes())
+        .merge(console_view_asset_routes())
+}
+
+fn console_download_asset_routes<S>() -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+{
+    Router::new()
         .route("/download-models.js", get(download_models_script))
         .route(
             "/download-models-reveal.js",
@@ -162,6 +163,26 @@ where
             "/download-models-selection.js",
             get(download_models_selection_script),
         )
+        .route("/download-models.css", get(download_models_stylesheet))
+}
+
+fn console_view_asset_routes<S>() -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+{
+    Router::new()
+        .route("/configuration-model.js", get(configuration_model_script))
+        .route("/configuration-layout.js", get(configuration_layout_script))
+        .route("/configuration.js", get(configuration_script))
+        .route(
+            "/configuration-controls.js",
+            get(configuration_controls_script),
+        )
+        .route("/configuration-pages.js", get(configuration_pages_script))
+        .route("/models-drawer.js", get(models_drawer_script))
+        .route("/configuration.css", get(configuration_stylesheet))
+        .route("/console.js", get(console_script))
+        .route("/appearance.js", get(appearance_script))
         .route("/overview.js", get(overview_script))
         .route("/overview-next-step.js", get(overview_next_step_script))
         .route("/overview.css", get(overview_stylesheet))
@@ -171,7 +192,6 @@ where
         .route("/experts.js", get(experts_script))
         .route("/experts-render.js", get(experts_render_script))
         .route("/console.css", get(console_stylesheet))
-        .route("/download-models.css", get(download_models_stylesheet))
         .route("/experts.css", get(experts_stylesheet))
         .route("/memory-page.js", get(memory_page_script))
         .route("/memory-page-image.js", get(memory_page_image_script))
@@ -179,6 +199,9 @@ where
         .route("/memory-page.css", get(memory_page_stylesheet))
         .route("/clients.js", get(clients_script))
         .route("/clients.css", get(clients_stylesheet))
+        .route("/ngram.css", get(ngram_stylesheet))
+        .route("/ngram-render.js", get(ngram_render_script))
+        .route("/ngram.js", get(ngram_script))
 }
 
 /// `GET /` — the Observatory single-page shell. References the per-view scripts and
@@ -385,6 +408,21 @@ pub(crate) async fn clients_stylesheet() -> Response {
     embedded_text_response(CLIENTS_CSS, CSS_CONTENT_TYPE)
 }
 
+/// `GET /ngram.css` — styling for the Layer-1 PLE N-Gram SQL Database view.
+pub(crate) async fn ngram_stylesheet() -> Response {
+    embedded_text_response(NGRAM_CSS, CSS_CONTENT_TYPE)
+}
+
+/// `GET /ngram-render.js` — pure presentation models and DOM builders for N-Gram DB.
+pub(crate) async fn ngram_render_script() -> Response {
+    embedded_text_response(NGRAM_RENDER_JS, JAVASCRIPT_CONTENT_TYPE)
+}
+
+/// `GET /ngram.js` — controller and accessible tab/dialog wiring for N-Gram DB.
+pub(crate) async fn ngram_script() -> Response {
+    embedded_text_response(NGRAM_JS, JAVASCRIPT_CONTENT_TYPE)
+}
+
 fn embedded_text_response(body: &'static str, content_type: &'static str) -> Response {
     let mut response = Response::new(Body::from(body));
     response.headers_mut().insert(
@@ -472,5 +510,25 @@ mod tests {
             .get(header::CACHE_CONTROL)
             .expect("cache-control header must be present");
         assert_eq!(cache_control, "no-store");
+    }
+
+    #[tokio::test]
+    async fn should_serve_ngram_database_console_route_and_assets() {
+        use tower::ServiceExt;
+
+        let app = console_routes::<()>();
+        for path in ["/ngram", "/ngram.css", "/ngram-render.js", "/ngram.js"] {
+            let response = app
+                .clone()
+                .oneshot(
+                    axum::http::Request::builder()
+                        .uri(path)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), axum::http::StatusCode::OK, "{path}");
+        }
     }
 }

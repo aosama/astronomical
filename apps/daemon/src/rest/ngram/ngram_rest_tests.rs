@@ -1,0 +1,194 @@
+//! Unit and component tests for `/v1/ngram/*` read-only and loopback-guarded control endpoints.
+
+use std::fs;
+use std::path::Path;
+use std::sync::Arc;
+
+use axum::body::{Body, to_bytes};
+use axum::http::{Request, StatusCode};
+use config::{ChatModelCapabilities, DiscoveredModel, ModelCapabilities, QWEN3_5_MODEL_FAMILY};
+use qwen4_ngram_store::catalog::{NgramCatalogStore, sha256_of_row_bytes};
+use qwen4_ngram_store::config::Qwen4CheckpointConfig;
+use qwen4_ngram_store::ngram_shard_io::NgramShardFileStore;
+use qwen4_ngram_store::safetensors_index::SafetensorsShardMap;
+use qwen4_ngram_store::test_support::{build_sample_locked_fact, write_synthetic_qwen4_checkpoint};
+use qwen4_ngram_store::writable_clone::WritableCloneSlot;
+use serde_json::Value;
+use tempfile::tempdir;
+use tower::ServiceExt as _;
+
+use crate::WorkerHandle;
+use crate::application::{ApplicationState, application_router};
+
+fn synthetic_discovered_qwen4(model_dir: &Path) -> DiscoveredModel {
+    DiscoveredModel {
+        model_id: "Qwen4-35B-Test".to_owned(),
+        provider_model_id: Some("test/Qwen4-35B-Test".to_owned()),
+        model_family: QWEN3_5_MODEL_FAMILY,
+        revision: "rev-1".to_owned(),
+        model_directory: model_dir.to_path_buf(),
+        capabilities: ModelCapabilities::Chat(ChatModelCapabilities {
+            supports_reasoning: true,
+            supports_tool_calls: true,
+            supports_vision: true,
+            max_input_tokens: 131_072,
+            max_output_tokens: 8_192,
+            context_window: 131_072,
+            reasoning_efforts: Vec::new(),
+            default_reasoning_effort: None,
+        }),
+        license: None,
+        model_size_bytes: 1_024,
+    }
+}
+
+fn build_test_ngram_router(discovered: Vec<DiscoveredModel>, state_dir: &Path) -> axum::Router {
+    let worker_handle = WorkerHandle::unavailable();
+    let app_state = ApplicationState {
+        discovered_models: discovered,
+        ngram_state_directory_override: Some(state_dir.to_path_buf()),
+        ..ApplicationState::base(Arc::new(worker_handle))
+    };
+    application_router(app_state)
+}
+
+async fn send_loopback_request(
+    router: &axum::Router,
+    method: &str,
+    uri: &str,
+    origin: Option<&str>,
+    json_body: Option<&str>,
+) -> ResponseParts {
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("host", "127.0.0.1:6732");
+    if let Some(origin_header) = origin {
+        builder = builder.header("origin", origin_header);
+    }
+    let body = if let Some(payload) = json_body {
+        builder = builder.header("content-type", "application/json");
+        Body::from(payload.to_owned())
+    } else {
+        Body::empty()
+    };
+    let response = router
+        .clone()
+        .oneshot(builder.body(body).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
+    let json = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    ResponseParts { status, json }
+}
+
+struct ResponseParts {
+    status: StatusCode,
+    json: Value,
+}
+
+#[tokio::test]
+async fn should_return_404_when_no_qwen4_ngram_model_is_installed() {
+    let temp = tempdir().expect("tempdir");
+    let router = build_test_ngram_router(Vec::new(), temp.path());
+    let resp = send_loopback_request(&router, "GET", "/v1/ngram/overview", None, None).await;
+    assert_eq!(resp.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn should_serve_zero_gpu_overview_shards_row_and_reject_invalid_bounds_or_origins() {
+    let temp = tempdir().expect("tempdir");
+    let base_dir = temp.path().join("base_qwen4");
+    let state_dir = temp.path().join("state");
+    fs::create_dir_all(&base_dir).unwrap();
+    let _ = write_synthetic_qwen4_checkpoint(&base_dir);
+    let router = build_test_ngram_router(vec![synthetic_discovered_qwen4(&base_dir)], &state_dir);
+
+    let overview = send_loopback_request(&router, "GET", "/v1/ngram/overview", None, None).await;
+    assert_eq!(overview.status, StatusCode::OK);
+    assert_eq!(overview.json["model_id"], "Qwen4-35B-Test");
+    assert_eq!(overview.json["shard_count"], 2);
+    assert_eq!(overview.json["head_count"], 4);
+
+    let bad_row =
+        send_loopback_request(&router, "GET", "/v1/ngram/rows/999999999", None, None).await;
+    assert_eq!(bad_row.status, StatusCode::BAD_REQUEST);
+
+    let ok_row = send_loopback_request(&router, "GET", "/v1/ngram/rows/0", None, None).await;
+    assert_eq!(ok_row.status, StatusCode::OK);
+
+    let cross_origin = send_loopback_request(
+        &router,
+        "POST",
+        "/v1/ngram/sql",
+        Some("https://evil.example"),
+        Some(r#"{"sql":"SELECT * FROM ngram"}"#),
+    )
+    .await;
+    assert_eq!(cross_origin.status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn should_verify_and_delete_stored_facts_on_writable_clone_leaving_base_pristine() {
+    let temp = tempdir().expect("tempdir");
+    let base_dir = temp.path().join("base_qwen4");
+    let state_dir = temp.path().join("state");
+    fs::create_dir_all(&base_dir).unwrap();
+    let _ = write_synthetic_qwen4_checkpoint(&base_dir);
+    let base_bytes_before = fs::read(base_dir.join("model.safetensors")).unwrap();
+
+    let slot = WritableCloneSlot::resolve(&state_dir, "Qwen4-35B-Test", &base_dir);
+    let clone_dir = slot.ensure_writable_clone().unwrap();
+    let mut cfg = Qwen4CheckpointConfig::from_model_directory(&clone_dir).unwrap();
+    let shard_map = SafetensorsShardMap::open(&clone_dir).unwrap();
+    cfg.reconcile_unquantized_modules(&shard_map.tensor_names());
+    let store = NgramShardFileStore::open(&cfg, &shard_map, true).unwrap();
+
+    let orig_bytes = store.read_raw_head_row(5).unwrap();
+    let mut catalog = NgramCatalogStore::load_or_empty(&slot.catalog_path).unwrap();
+    let pre_sha = catalog.ensure_original_backup(5, orig_bytes);
+    let edited_bytes = store
+        .quantize_and_write_head_row(5, &vec![0.5_f32; 128])
+        .unwrap();
+    store.sync_all().unwrap();
+    let fact_id = catalog.allocate_id();
+    catalog.facts.push(build_sample_locked_fact(
+        fact_id,
+        5,
+        pre_sha.clone(),
+        sha256_of_row_bytes(&edited_bytes),
+    ));
+    catalog.save_atomic(&slot.catalog_path).unwrap();
+
+    let router = build_test_ngram_router(vec![synthetic_discovered_qwen4(&base_dir)], &state_dir);
+    let select_resp = send_loopback_request(
+        &router,
+        "POST",
+        "/v1/ngram/sql",
+        None,
+        Some(r#"{"sql":"SELECT * FROM ngram"}"#),
+    )
+    .await;
+    assert_eq!(select_resp.status, StatusCode::OK);
+    assert_eq!(select_resp.json["facts"][0]["all_disk_rows_intact"], true);
+
+    let delete_resp = send_loopback_request(
+        &router,
+        "POST",
+        "/v1/ngram/sql",
+        None,
+        Some(r#"{"sql":"DELETE FROM ngram WHERE id = 1"}"#),
+    )
+    .await;
+    assert_eq!(delete_resp.status, StatusCode::OK);
+    assert_eq!(delete_resp.json["restored_row_count"], 1);
+    assert_eq!(
+        sha256_of_row_bytes(&store.read_raw_head_row(5).unwrap()),
+        pre_sha
+    );
+    assert_eq!(
+        fs::read(base_dir.join("model.safetensors")).unwrap(),
+        base_bytes_before
+    );
+}

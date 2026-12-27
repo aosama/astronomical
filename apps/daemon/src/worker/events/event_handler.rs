@@ -110,7 +110,10 @@ fn classify_worker_event(worker_event: &WorkerEvent) -> WorkerEventCategory {
         WorkerEvent::Ready { .. } | WorkerEvent::Idle { .. } => WorkerEventCategory::Readiness,
         WorkerEvent::ModelSwapped { .. }
         | WorkerEvent::ModelSwapFailed { .. }
-        | WorkerEvent::AstroSsdPromptCacheCleared { .. } => WorkerEventCategory::WaitedFor,
+        | WorkerEvent::AstroSsdPromptCacheCleared { .. }
+        | WorkerEvent::NgramDatabaseProgress { .. }
+        | WorkerEvent::NgramDatabaseCompleted { .. }
+        | WorkerEvent::NgramDatabaseFailed { .. } => WorkerEventCategory::WaitedFor,
         WorkerEvent::GenerationFinalized { .. }
         | WorkerEvent::Output { .. }
         | WorkerEvent::PrefillProgress { .. }

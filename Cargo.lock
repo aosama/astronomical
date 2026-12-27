@@ -131,6 +131,7 @@ dependencies = [
  "ipc-protocol",
  "memory-policy",
  "mlx-bridge",
+ "ngram-database-contract",
  "quantization",
  "qwen35-quantization-probe",
  "runtime-integration",
@@ -163,6 +164,8 @@ dependencies = [
  "libc",
  "lowercase-hex",
  "model-library",
+ "ngram-database-contract",
+ "qwen4-ngram-store",
  "reqwest",
  "rest-contract",
  "serde",
@@ -1353,6 +1356,7 @@ dependencies = [
  "decision-contract",
  "futures-util",
  "image",
+ "ngram-database-contract",
  "rest-contract",
  "serde",
  "serde_json",
@@ -1773,10 +1777,12 @@ dependencies = [
  "memory-policy",
  "model-primitives",
  "modernbert",
+ "ngram-database-contract",
  "phonon",
  "quantization",
  "qwen-image-21",
  "qwen35",
+ "qwen4-ngram-compiler",
  "runtime-integration",
  "serde_json",
  "speech",
@@ -1876,6 +1882,14 @@ dependencies = [
  "sha2",
  "tempfile",
  "tracing",
+]
+
+[[package]]
+name = "ngram-database-contract"
+version = "0.2.180"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -2158,6 +2172,7 @@ dependencies = [
  "mlx-bridge",
  "model-primitives",
  "prism-hadamard",
+ "qwen4-ngram-store",
  "runtime-integration",
  "safetensors",
  "serde",
@@ -2297,6 +2312,37 @@ dependencies = [
  "tempfile",
  "text-generation",
  "tracing",
+]
+
+[[package]]
+name = "qwen4-ngram-compiler"
+version = "0.2.180"
+dependencies = [
+ "base64 0.23.1",
+ "mlx-bridge",
+ "ngram-database-contract",
+ "qwen4-ngram-store",
+ "runtime-integration",
+ "serde",
+ "serde_json",
+ "serial_test",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
+name = "qwen4-ngram-store"
+version = "0.2.180"
+dependencies = [
+ "base64 0.23.1",
+ "fancy-regex 0.21.0",
+ "lowercase-hex",
+ "ngram-database-contract",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
 ]
 
 [[package]]

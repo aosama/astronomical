@@ -10,6 +10,7 @@
 pub(crate) mod anthropic;
 pub(crate) mod configuration;
 pub(crate) mod control;
+pub(crate) mod ngram;
 pub(crate) mod openai;
 pub(crate) mod shared;
 

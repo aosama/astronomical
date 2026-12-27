@@ -577,4 +577,38 @@ impl WorkerHandle {
         }
         accepted_receiver.await.unwrap_or(false)
     }
+
+    /// Acquires an exclusive generation lease and dispatches a Qwen4 N-gram job,
+    /// returning a bounded channel of streaming progress and terminal completion items.
+    pub async fn run_ngram_worker_job(
+        &self,
+        request_id: ipc_protocol::RequestId,
+        job: ngram_database_contract::NgramWorkerJob,
+    ) -> Result<
+        mpsc::Receiver<crate::worker::ngram_database::NgramJobStreamItem>,
+        crate::GenerationStartError,
+    > {
+        let Some(command_sender) = self.command_sender.as_ref() else {
+            return Err(crate::GenerationStartError::WorkerUnavailable);
+        };
+        let queue_permit = Arc::clone(&self.generation_queue_permits)
+            .try_acquire_owned()
+            .map_err(|_| crate::GenerationStartError::CapacityUnavailable)?;
+        let active_generation_permit = Arc::clone(&self.active_generation_permits)
+            .acquire_many_owned(ACTIVE_GENERATION_SLOTS as u32)
+            .await
+            .map_err(|_| crate::GenerationStartError::WorkerUnavailable)?;
+        drop(queue_permit);
+        let (stream_sender, stream_receiver) = mpsc::channel(32);
+        command_sender
+            .send(WorkerLoopCommand::NgramDatabase {
+                active_generation_permit,
+                request_id,
+                job,
+                stream_sender,
+            })
+            .await
+            .map_err(|_| crate::GenerationStartError::WorkerUnavailable)?;
+        Ok(stream_receiver)
+    }
 }

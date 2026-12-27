@@ -91,6 +91,8 @@ ipc-protocol = { path = "../../crates/contracts/ipc-protocol" }
 download-catalog = { path = "../../crates/tooling/download-catalog" }
 lowercase-hex = { path = "../../crates/foundation/lowercase-hex" }
 model-library = { path = "../../crates/tooling/model-library" }
+ngram-database-contract = { path = "../../crates/contracts/ngram-database-contract" }
+qwen4-ngram-store = { path = "../../crates/foundation/qwen4-ngram-store" }
 rest-contract = { path = "../../crates/contracts/rest-contract" }
 audio-contract = { path = "../../crates/contracts/audio-contract" }
 axum.workspace = true
@@ -119,6 +121,7 @@ tracing-subscriber.workspace = true
 [dev-dependencies]
 ipc-protocol = { path = "../../crates/contracts/ipc-protocol", features = ["test-support"] }
 model-library = { path = "../../crates/tooling/model-library", features = ["test-support"] }
+qwen4-ngram-store = { path = "../../crates/foundation/qwen4-ngram-store", features = ["test-support"] }
 image.workspace = true
 sha1.workspace = true
 tempfile = "=3.27.0"

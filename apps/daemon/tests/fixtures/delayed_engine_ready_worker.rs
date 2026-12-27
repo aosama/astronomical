@@ -82,7 +82,9 @@ async fn answer_worker_command(
         } => {
             eprintln!("test worker received SwapModel for {model_directory}; ignoring");
         }
-        WorkerCommand::SampleMlxMemory | WorkerCommand::WarmZeroGpuModels { .. } => {}
+        WorkerCommand::SampleMlxMemory
+        | WorkerCommand::WarmZeroGpuModels { .. }
+        | WorkerCommand::NgramDatabase { .. } => {}
         WorkerCommand::UpdateMlxMemoryLimit {
             effective_mlx_memory_ceiling_bytes,
             configuration_generation: _,

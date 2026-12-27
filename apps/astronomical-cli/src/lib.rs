@@ -35,6 +35,7 @@ pub use verbs::model_programs::{
     run_prune_model_programs,
 };
 pub use verbs::models::{ModelsCommand, ModelsDependencies, ModelsError, run_models};
+pub use verbs::ngram::{NgramArguments, NgramDependencies, NgramError, run_ngram};
 pub use verbs::quantize::{
     QuantizeCommand, QuantizeConvertArguments, QuantizeDependencies, QuantizeError,
     QuantizeEvaluateArguments, QuantizeInspectArguments, QuantizePlanArguments,

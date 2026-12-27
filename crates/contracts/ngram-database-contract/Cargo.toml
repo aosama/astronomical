@@ -1,0 +1,19 @@
+[package]
+name = "ngram-database-contract"
+description = "Pure-Rust wire and domain contracts for Qwen4 Layer-1 PLE N-gram SQL facts, shard coordinates, 360-degree X-ray telemetry, and worker jobs."
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[package.metadata.astronomical]
+test-lanes = ["integration", "integration-and-rest", "nextest"]
+
+[lints]
+workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
