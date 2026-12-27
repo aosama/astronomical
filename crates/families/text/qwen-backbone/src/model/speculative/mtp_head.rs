@@ -615,6 +615,7 @@ mod mtp_head_tests {
             tail_token_count: 2,
             total_token_count: 10,
             last_drafted_tail_window: None,
+            superblock_pyramid: None,
         });
         head_state
             .key_value_state

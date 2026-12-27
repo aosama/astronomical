@@ -252,6 +252,8 @@ impl crate::state::model_base_ext::Qwen4ModelRef<'_> {
         let sub_block_indexer_keys = SubBlockIndexerKeys {
             block_keys: &sparse_plan.block_keys,
             block_keys_f32_transposed: sparse_plan.block_keys_f32_transposed.as_ref(),
+            superblock_centroids: sparse_plan.superblock_centroids.as_ref(),
+            superblock_radii: sparse_plan.superblock_radii.as_ref(),
         };
         let (query_ends, complete_counts, kept_blocks, _) = self
             .select_sparse_blocks_for_sub_block(

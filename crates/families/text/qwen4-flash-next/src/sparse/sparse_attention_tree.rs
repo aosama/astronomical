@@ -261,18 +261,31 @@ impl crate::state::model_base_ext::Qwen4ModelRef<'_> {
             self.config.rotary_dimension() as i32,
             0,
         )?;
-        let all_scores = self.tree_indexer_block_scores(
+        let kept_block_count = architecture.indexer_selected_block_count() as i32;
+        let compress_ratio = architecture.indexer_compress_ratio as i32;
+        let kept_blocks = if let Some(pruned_blocks) = self.try_tree_branch_and_bound_kept_blocks(
             &rotated_indexer_queries,
             raw_indexer_keys,
             layer_state,
             indexer,
             is_linear_chain,
             geometry,
+            kept_block_count,
             architecture,
-        )?;
-        let kept_block_count = architecture.indexer_selected_block_count() as i32;
-        let compress_ratio = architecture.indexer_compress_ratio as i32;
-        let kept_blocks = self.select_topk_blocks_from_scores(&all_scores, kept_block_count)?;
+        )? {
+            pruned_blocks
+        } else {
+            let all_scores = self.tree_indexer_block_scores(
+                &rotated_indexer_queries,
+                raw_indexer_keys,
+                layer_state,
+                indexer,
+                is_linear_chain,
+                geometry,
+                architecture,
+            )?;
+            self.select_topk_blocks_from_scores(&all_scores, kept_block_count)?
+        };
         if is_linear_chain
             && let Some(attended) = self.try_in_place_linear_sparse_tree_attention(
                 rotated_queries,
@@ -399,6 +412,8 @@ impl crate::state::model_base_ext::Qwen4ModelRef<'_> {
             &SubBlockIndexerKeys {
                 block_keys: &past_block_keys,
                 block_keys_f32_transposed: None,
+                superblock_centroids: None,
+                superblock_radii: None,
             },
             &past_complete_counts,
             architecture,
@@ -429,6 +444,95 @@ impl crate::state::model_base_ext::Qwen4ModelRef<'_> {
         architecture: &Qwen4ExpArchitecture,
     ) -> Result<MlxArray, TextExecutionError> {
         let runtime = &self.runtime;
+        let extra_block_keys = self.fold_linear_chain_extra_block_keys(
+            raw_indexer_keys,
+            layer_state,
+            indexer,
+            geometry,
+            architecture,
+        )?;
+        let combined_block_keys =
+            runtime.concatenate_axis(&[past_block_keys, &extra_block_keys], 2)?;
+        let complete_counts =
+            runtime.array_from_i32(&geometry.complete_blocks_per_row, &[geometry.row_count])?;
+        self.masked_block_scores(
+            indexer_queries,
+            &SubBlockIndexerKeys {
+                block_keys: &combined_block_keys,
+                block_keys_f32_transposed: None,
+                superblock_centroids: None,
+                superblock_radii: None,
+            },
+            &complete_counts,
+            architecture,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn try_tree_branch_and_bound_kept_blocks(
+        &self,
+        rotated_indexer_queries: &MlxArray,
+        raw_indexer_keys: &MlxArray,
+        layer_state: &IndexerLayerState,
+        indexer: &SparseAttentionIndexerWeights,
+        is_linear_chain: bool,
+        geometry: &TreeSparseBlockGeometry,
+        kept_block_count: i32,
+        architecture: &Qwen4ExpArchitecture,
+    ) -> Result<Option<MlxArray>, TextExecutionError> {
+        if geometry.past_complete_blocks
+            <= super::sparse_attention_superblocks::QSA_BRANCH_AND_BOUND_MIN_COMPLETE_BLOCKS
+            || (geometry.max_extra_blocks > 0 && !is_linear_chain)
+        {
+            return Ok(None);
+        }
+        use crate::accelerators::FlashNextModelAcceleratorsExt as _;
+        let (Some(pyramid), Some(sparse_kernels)) = (
+            layer_state.superblock_pyramid.as_ref(),
+            self.sparse_attention_kernels(),
+        ) else {
+            return Ok(None);
+        };
+        let runtime = &self.runtime;
+        let past_block_keys = layer_state.block_keys.used(runtime)?;
+        let combined_block_keys = if geometry.max_extra_blocks == 0 {
+            past_block_keys
+        } else {
+            let extra_block_keys =
+                self.fold_linear_chain_extra_block_keys(raw_indexer_keys, layer_state, indexer, geometry, architecture)?;
+            runtime.concatenate_axis(&[&past_block_keys, &extra_block_keys], 2)?
+        };
+        let centroids = pyramid.centroids.used(runtime)?;
+        let radii = pyramid.radii.used(runtime)?;
+        let complete_counts =
+            runtime.array_from_i32(&geometry.complete_blocks_per_row, &[geometry.row_count])?;
+        let block_count = combined_block_keys.shape()[2];
+        Ok(sparse_kernels.branch_and_bound.select_topk_blocks(
+            runtime,
+            &super::sparse_attention_branch_and_bound::QsaBranchAndBoundInputs {
+                queries: rotated_indexer_queries,
+                block_keys: &combined_block_keys,
+                superblock_centroids: &centroids,
+                superblock_radii: &radii,
+                complete_counts: &complete_counts,
+                block_count,
+                kept_block_count,
+                inverse_sqrt_head_dimension: (architecture.indexer_head_dimension as f32)
+                    .sqrt()
+                    .recip(),
+            },
+        )?)
+    }
+
+    fn fold_linear_chain_extra_block_keys(
+        &self,
+        raw_indexer_keys: &MlxArray,
+        layer_state: &IndexerLayerState,
+        indexer: &SparseAttentionIndexerWeights,
+        geometry: &TreeSparseBlockGeometry,
+        architecture: &Qwen4ExpArchitecture,
+    ) -> Result<MlxArray, TextExecutionError> {
+        let runtime = &self.runtime;
         let compress_ratio = architecture.indexer_compress_ratio as i32;
         let head_dimension = architecture.indexer_head_dimension as i32;
         let source_keys = self.extra_tree_block_source_keys(
@@ -448,24 +552,11 @@ impl crate::state::model_base_ext::Qwen4ModelRef<'_> {
                 &[1, 1, 1],
             )?
         };
-        let extra_block_keys = self.rotated_block_keys_from_raw(
+        self.rotated_block_keys_from_raw(
             &complete_block_tokens,
             indexer,
             geometry.past_complete_blocks,
             geometry.past_complete_blocks + geometry.max_extra_blocks,
-            architecture,
-        )?;
-        let combined_block_keys =
-            runtime.concatenate_axis(&[past_block_keys, &extra_block_keys], 2)?;
-        let complete_counts =
-            runtime.array_from_i32(&geometry.complete_blocks_per_row, &[geometry.row_count])?;
-        self.masked_block_scores(
-            indexer_queries,
-            &SubBlockIndexerKeys {
-                block_keys: &combined_block_keys,
-                block_keys_f32_transposed: None,
-            },
-            &complete_counts,
             architecture,
         )
     }

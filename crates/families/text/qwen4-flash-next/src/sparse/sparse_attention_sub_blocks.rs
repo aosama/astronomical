@@ -34,6 +34,8 @@ pub(crate) struct SparseAttentionPlan {
     pub(crate) sparse_indexer_queries: IndexerQueries,
     pub(crate) block_keys: MlxArray,
     pub(crate) block_keys_f32_transposed: Option<MlxArray>,
+    pub(crate) superblock_centroids: Option<MlxArray>,
+    pub(crate) superblock_radii: Option<MlxArray>,
 }
 
 /// Shared per-layer arguments passed from `forward_sparse_full_attention` into
@@ -287,6 +289,8 @@ impl crate::state::model_base_ext::Qwen4ModelRef<'_> {
         let sub_block_indexer_keys = SubBlockIndexerKeys {
             block_keys: &sub_block_keys,
             block_keys_f32_transposed: sub_block_keys_f32_transposed.as_ref(),
+            superblock_centroids: sparse_plan.superblock_centroids.as_ref(),
+            superblock_radii: sparse_plan.superblock_radii.as_ref(),
         };
         let sub_block_queries = slice_axis(runtime, rotated_queries, 2, query_start, query_end)?;
         if let Some((tracker, total_prompt_tokens)) = prefill_tail_warmup {

@@ -18,6 +18,9 @@ use text_generation::decoder_state::family_decoder_state::FamilyDecoderState;
 use text_generation::execution_error::TextExecutionError;
 
 use super::super::ngram_table::{PendingNgramHostRead, PreparedNgramHostBuffers};
+use super::super::sparse_attention_superblocks::{
+    IndexerSuperblockPyramid, sync_indexer_superblock_pyramid,
+};
 use super::super::sparse_kv_offload::{OffloadedSparseKvSession, PrefillTailWarmupTracker};
 use super::growing_sequence::GrowingSequence;
 use super::persistence;
@@ -60,6 +63,10 @@ pub struct IndexerLayerState {
     /// the exact uncompleted tail for any `kept_row_count`. Cleared right after
     /// rewind and never kept across snapshots.
     pub last_drafted_tail_window: Option<MlxArray>,
+    /// Incremental single-L2-ball super-block pyramid (`M = 32` blocks per
+    /// super-block) over `block_keys` for convex branch-and-bound pruning past
+    /// `16,384` blocks (`64K` tokens, issue #3575).
+    pub superblock_pyramid: Option<IndexerSuperblockPyramid>,
 }
 
 impl IndexerLayerState {
@@ -79,7 +86,38 @@ impl IndexerLayerState {
             tail_token_count: 0,
             total_token_count: 0,
             last_drafted_tail_window: None,
+            superblock_pyramid: None,
         })
+    }
+
+    /// Constructs an indexer layer state from pre-built `block_keys` and `tail_keys`
+    /// and synchronizes its completed 32-block super-block pyramid.
+    pub fn with_synced_superblocks(
+        runtime: &MlxRuntime,
+        block_keys: GrowingSequence,
+        tail_keys: MlxArray,
+        tail_token_count: i32,
+        total_token_count: i32,
+    ) -> Result<Self, TextExecutionError> {
+        let mut state = Self {
+            block_keys,
+            tail_keys,
+            tail_token_count,
+            total_token_count,
+            last_drafted_tail_window: None,
+            superblock_pyramid: None,
+        };
+        sync_indexer_superblock_pyramid(runtime, &mut state)?;
+        Ok(state)
+    }
+
+    /// Truncates both `block_keys` and `superblock_pyramid` in place to
+    /// `kept_complete_blocks`.
+    pub fn truncate_to_complete_blocks(&mut self, kept_complete_blocks: i32) {
+        self.block_keys.truncate_rows(kept_complete_blocks);
+        if let Some(pyramid) = self.superblock_pyramid.as_mut() {
+            pyramid.truncate_to_complete_blocks(kept_complete_blocks);
+        }
     }
 
     /// Snapshots the fixed-shape tail buffer handle for O(1) rollback of an
@@ -98,8 +136,7 @@ impl IndexerLayerState {
         compress_ratio: i32,
         snapshot: IndexerTailSnapshot,
     ) {
-        self.block_keys
-            .truncate_rows(kept_row_count / compress_ratio.max(1));
+        self.truncate_to_complete_blocks(kept_row_count / compress_ratio.max(1));
         self.tail_keys = snapshot.tail_keys;
         self.tail_token_count = snapshot.tail_token_count;
         self.total_token_count = kept_row_count;
@@ -139,6 +176,11 @@ impl IndexerLayerState {
             tail_token_count: self.tail_token_count,
             total_token_count: self.total_token_count,
             last_drafted_tail_window: None,
+            superblock_pyramid: self
+                .superblock_pyramid
+                .as_ref()
+                .map(IndexerSuperblockPyramid::retained)
+                .transpose()?,
         })
     }
 
@@ -147,6 +189,9 @@ impl IndexerLayerState {
         arrays.push(&self.tail_keys);
         if let Some(tail_window) = &self.last_drafted_tail_window {
             arrays.push(tail_window);
+        }
+        if let Some(pyramid) = &self.superblock_pyramid {
+            pyramid.append_storage(arrays);
         }
     }
 }

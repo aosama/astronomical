@@ -415,12 +415,16 @@ fn restore_indexer_layer_blocks(
         description: execution_error.to_string(),
     })?;
     let tail_keys = runtime.zeros(&[1, compress_ratio_i32, head_dimension], dtype)?;
-    Ok(IndexerLayerState {
+    IndexerLayerState::with_synced_superblocks(
+        runtime,
         block_keys,
         tail_keys,
         tail_token_count,
         total_token_count,
-        last_drafted_tail_window: None,
+    )
+    .map_err(|execution_error| MlxRuntimeError::RuntimeOperation {
+        operation: QWEN4_PERSISTENCE_OPERATION,
+        description: execution_error.to_string(),
     })
 }
 

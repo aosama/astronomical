@@ -76,6 +76,8 @@ pub(crate) struct IndexerQueries {
 pub(crate) struct SubBlockIndexerKeys<'a> {
     pub(crate) block_keys: &'a MlxArray,
     pub(crate) block_keys_f32_transposed: Option<&'a MlxArray>,
+    pub(crate) superblock_centroids: Option<&'a MlxArray>,
+    pub(crate) superblock_radii: Option<&'a MlxArray>,
 }
 
 pub(crate) use super::sparse_attention_indexer_folding::composed_masked_block_scores;
@@ -282,11 +284,21 @@ impl crate::state::model_base_ext::Qwen4ModelRef<'_> {
             } else {
                 None
             };
+        let (superblock_centroids, superblock_radii) =
+            super::sparse_attention_superblocks::superblock_views_for_decode_or_verify(
+                &self.runtime,
+                layer_state,
+                complete_block_count,
+                sparse_query_count,
+                INDEXER_DIRECT_MAX_QUERY_ROWS,
+            )?;
         Ok(Some(SparseAttentionPlan {
             causal_query_count,
             sparse_indexer_queries,
             block_keys,
             block_keys_f32_transposed,
+            superblock_centroids,
+            superblock_radii,
         }))
     }
 
@@ -433,6 +445,32 @@ impl crate::state::model_base_ext::Qwen4ModelRef<'_> {
         kept_block_count: i32,
         architecture: &Qwen4ExpArchitecture,
     ) -> Result<MlxArray, TextExecutionError> {
+        let block_count = indexer_keys.block_keys.shape()[2];
+        if block_count
+            > super::sparse_attention_superblocks::QSA_BRANCH_AND_BOUND_MIN_COMPLETE_BLOCKS
+            && let (Some(centroids), Some(radii), Some(sparse_kernels)) = (
+                indexer_keys.superblock_centroids,
+                indexer_keys.superblock_radii,
+                self.sparse_attention_kernels(),
+            )
+            && let Some(selected) = sparse_kernels.branch_and_bound.select_topk_blocks(
+                &self.runtime,
+                &super::sparse_attention_branch_and_bound::QsaBranchAndBoundInputs {
+                    queries: &queries.rotated,
+                    block_keys: indexer_keys.block_keys,
+                    superblock_centroids: centroids,
+                    superblock_radii: radii,
+                    complete_counts,
+                    block_count,
+                    kept_block_count,
+                    inverse_sqrt_head_dimension: (architecture.indexer_head_dimension as f32)
+                        .sqrt()
+                        .recip(),
+                },
+            )?
+        {
+            return Ok(selected);
+        }
         let scores =
             self.masked_block_scores(queries, indexer_keys, complete_counts, architecture)?;
         self.select_topk_blocks_from_scores(&scores, kept_block_count)

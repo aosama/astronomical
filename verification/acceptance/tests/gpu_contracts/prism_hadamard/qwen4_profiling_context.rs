@@ -293,13 +293,16 @@ impl SyntheticLongContextFixture {
         let qwen4_state = decoder_state
             .family_state_mut::<Qwen4ExpRequestState>()
             .ok_or_else(|| "Qwen 4 family state missing".to_owned())?;
-        qwen4_state.indexer_by_layer[layer_index] = Some(IndexerLayerState {
-            block_keys: block_keys_sequence,
-            tail_keys,
-            tail_token_count: 0,
-            total_token_count: self.past_token_count,
-            last_drafted_tail_window: None,
-        });
+        qwen4_state.indexer_by_layer[layer_index] = Some(
+            IndexerLayerState::with_synced_superblocks(
+                runtime,
+                block_keys_sequence,
+                tail_keys,
+                0,
+                self.past_token_count,
+            )
+            .map_err(|sync_error| sync_error.to_string())?,
+        );
         Ok(())
     }
 }
