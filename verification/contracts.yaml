@@ -292,6 +292,12 @@ contracts:
     test: "installed_model_contracts"
     filter: "drafted_greedy_reply_as_the_plain_reply_begins"
     release: true
+  - name: non-m5-hosted-drafter
+    description: "Verifies paired DFlash2 drafter loads and drafts in MLX layout without M5 matrix units."
+    test: "installed_model_contracts"
+    filter: "should_load_and_draft_with_paired_drafter_without_m5_matrix_units"
+    release: true
+    case_budget_seconds: 420
   - name: paging-answer-parity
     description: "Compares serving under an expert-paging ceiling token for token against holding the whole model."
     test: "installed_model_contracts"

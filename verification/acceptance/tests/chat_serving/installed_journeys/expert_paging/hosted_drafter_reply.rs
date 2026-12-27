@@ -89,17 +89,32 @@ async fn compare_greedy_replies() {
         agreeing_token_count > 0,
         "a drafted reply must begin as the plain reply does"
     );
-    // A dense model's tree pass gives every row the bits its one-token step
-    // gives (issue #2599): its projections are row-exact, its attention is
-    // scored a few rows a call, and its one-token DeltaNet kernel matches
-    // the composed steps a tree runs.
-    if !reply_requests::model_has_experts(&paging_engine.model_directory) {
+    // On an M5+ GPU a dense model's tree pass gives every row the bits its
+    // one-token step gives (issue #2599): its projections are register-ordered
+    // and its attention is row-exact. On GPUs without M5 matrix units (issue
+    // #2649), dense targets serve in MLX's own layout and are held to rounding
+    // just like mixture-of-experts targets.
+    if !reply_requests::model_has_experts(&paging_engine.model_directory)
+        && loaded_with_register_ordered_kernels(&paging_engine.load_result)
+    {
         assert_eq!(
             agreeing_token_count,
             plain_reply.len(),
             "a dense model's drafted greedy reply must equal the plain one"
         );
     }
+}
+
+fn loaded_with_register_ordered_kernels(load_result: &model_serving::EngineLoadResult) -> bool {
+    matches!(
+        load_result.custom_metal_kernels_event(),
+        Some(ipc_protocol::WorkerEvent::CustomMetalKernelsChanged {
+            custom_metal_kernels,
+        }) if custom_metal_kernels
+            .in_use
+            .iter()
+            .any(|kernel_id| kernel_id == "row_batched_matmul")
+    )
 }
 
 /// Writes the greedy reply with the drafter proposing or silent; returns
@@ -143,15 +158,24 @@ const MAXIMUM_UNACCOUNTED_PERMILLE_OF_LIMIT: u64 = 20;
 const DRAFTING_UNACCOUNTED_ALLOWANCE_GB: f64 = 0.3;
 const BYTES_PER_GB: f64 = 1_073_741_824.0;
 
-/// Over every forward since the load, the silent reply's and the drafted
-/// reply's, what MLX held beyond the ledger's accounts.
-async fn assert_drafting_left_nothing_unaccounted(paging_engine: &PagingExperimentEngine) {
-    let ledger_reading = paging_engine
+/// Reads the latest measured memory-governor ledger summary for `paging_engine`.
+pub(super) async fn measured_memory_governor_reading(
+    paging_engine: &PagingExperimentEngine,
+) -> memory_policy::ledger::LedgerReading {
+    paging_engine
         .engine
         .memory_governor_reading_for_tests()
         .await
         .expect("the engine answers for its ledger")
-        .expect("an engine that has served replies has measured forwards");
+        .expect("an engine that has served replies has measured forwards")
+}
+
+/// Over every forward since the load, the silent reply's and the drafted
+/// reply's, what MLX held beyond the ledger's accounts.
+pub(super) async fn assert_drafting_left_nothing_unaccounted(
+    paging_engine: &PagingExperimentEngine,
+) {
+    let ledger_reading = measured_memory_governor_reading(paging_engine).await;
     let largest_unaccounted_gb = ledger_reading.largest_unaccounted_bytes as f64 / BYTES_PER_GB;
     let margin_gb = (ledger_reading.accounts.limit_bytes / 1_000
         * MAXIMUM_UNACCOUNTED_PERMILLE_OF_LIMIT) as f64

@@ -5,10 +5,12 @@
 //! decode path) and strict about pairing: a drafter is used only when its
 //! configuration names this target's layer count, hidden width and
 //! vocabulary, because it borrows the target's embedding, head and tapped
-//! hidden rows. Installing the runtime also converts the target's dense
-//! projections into register order and declares the tree kernels, since a
-//! drafting session verifies a whole draft tree every round; on a GPU
-//! without the matrix units those kernels need, no runtime is installed.
+//! hidden rows. Installing the runtime declares the tree kernels and, on GPUs
+//! with M5 matrix units, converts the target's and drafter's dense projections
+//! into register order; on Apple GPUs without matrix units (M1–M4), both target
+//! and drafter serve from MLX's own quantized layout (issue #2649). Only when
+//! even the Metal 3 tree recurrence kernels are unavailable is no runtime
+//! installed.
 
 use std::path::Path;
 
@@ -80,10 +82,10 @@ impl std::fmt::Debug for Qwen3_5SpeculativeDraftRuntime {
 }
 
 impl Qwen3_5SpeculativeDraftRuntime {
-    /// Finds and loads the drafter for `model`, saying apart a library that
-    /// holds none that pairs with it from a GPU that cannot run the
-    /// register-ordered kernels a drafting session needs, because status
-    /// reports the second as a drafter installed but unused.
+    /// Finds and loads the drafter for `model`, telling apart a library that
+    /// holds none that pairs with it from a device that cannot run the Metal
+    /// tree kernels drafting needs, because status reports the second as a
+    /// drafter installed but unused.
     pub fn load_for_target<Target: DraftRoundTarget>(
         model: &mut Target,
         active_memory_limit_bytes: usize,
@@ -113,14 +115,18 @@ impl Qwen3_5SpeculativeDraftRuntime {
             &drafter_directory,
             &drafter_configuration,
         )?;
-        let Some(converted_projection_count) = model
+        let Some(preparation) = model
             .prepare_for_draft_trees(performance_attribution)
             .map_err(Qwen3_5SpeculativeDraftLoadingError::Target)?
         else {
             return Ok(Qwen3_5DraftRuntimeLoadOutcome::KernelsUnavailable);
         };
-        let mut drafter_weights =
-            load_drafter_weights(model, &drafter_directory, &drafter_configuration)?;
+        let mut drafter_weights = load_drafter_weights(
+            model,
+            &drafter_directory,
+            &drafter_configuration,
+            preparation.uses_register_ordered_kernels,
+        )?;
         let target_config = model.draft_tree_model_base().config();
         let tree_shape = DraftTreeTargetShape {
             expert_count: target_config.expert_count(),
@@ -140,7 +146,8 @@ impl Qwen3_5SpeculativeDraftRuntime {
         tracing::info!(
             drafter_directory = %drafter_directory.display(),
             drafter_generation = ?drafter_configuration.generation,
-            converted_projection_count,
+            uses_register_ordered_kernels = preparation.uses_register_ordered_kernels,
+            converted_projection_count = preparation.converted_projection_count,
             tree_node_budget = tree_options.node_budget,
             expert_count = tree_shape.expert_count,
             query_heads_per_key_value_head = tree_shape.query_heads_per_key_value_head,
@@ -171,6 +178,7 @@ fn load_drafter_weights<Target: DraftRoundTarget>(
     model: &Target,
     drafter_directory: &Path,
     drafter_configuration: &DFlashDrafterConfiguration,
+    use_register_order: bool,
 ) -> Result<DFlashDrafterWeights, Qwen3_5SpeculativeDraftLoadingError> {
     let weights_file = match std::fs::File::open(drafter_directory.join(DRAFTER_WEIGHTS_FILE_NAME))
     {
@@ -187,11 +195,12 @@ fn load_drafter_weights<Target: DraftRoundTarget>(
         bind_drafter_weights(runtime, &drafter_checkpoint, drafter_configuration)
             .map_err(Qwen3_5SpeculativeDraftLoadingError::Weights)?;
     drop(drafter_checkpoint);
-    // Served at 4 bits in register order: about 1 GB streamed a round
-    // instead of the checkpoint's 3.6 GB of bf16, with no kept-token
-    // loss measured against the bf16 drafter on the 27B.
+    // Served at 4 bits (in register order on M5+ GPUs, or MLX's own affine
+    // packing on M1–M4 GPUs without matrix units): about 1 GB streamed a round
+    // instead of the checkpoint's 3.6 GB of bf16, with no kept-token loss
+    // measured against the bf16 drafter on the 27B.
     drafter_weights
-        .prepare_for_serving(runtime, true)
+        .prepare_for_serving(runtime, use_register_order)
         .map_err(Qwen3_5SpeculativeDraftLoadingError::Runtime)?;
     Ok(drafter_weights)
 }

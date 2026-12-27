@@ -12,6 +12,7 @@ mod hosted_drafter_reply;
 mod in_graph_route_lookup_reply;
 mod neural_engine_prompt_reading;
 mod no_replay;
+mod non_m5_hosted_drafter_reply;
 mod paged_decode;
 mod paged_prefill_chunk_attribution;
 mod paging_answer_parity;

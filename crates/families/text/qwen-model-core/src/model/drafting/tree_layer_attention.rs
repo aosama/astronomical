@@ -457,13 +457,7 @@ impl Qwen3_5ModelBase {
                 scale,
             );
         }
-        self.masked_attention_in_exact_row_groups(
-            tree,
-            rotated_queries,
-            active_keys,
-            active_values,
-            scale,
-        )
+        self.masked_tree_attention(tree, rotated_queries, active_keys, active_values, scale)
     }
 
     fn try_row_exact_tree_attention(

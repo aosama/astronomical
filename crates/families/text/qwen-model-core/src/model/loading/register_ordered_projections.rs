@@ -48,6 +48,19 @@ impl Qwen3_5ModelBase {
             .is_custom_kernel_supported(crate::kernel_capability::ROW_BATCHED_MATMUL)
     }
 
+    /// Whether this GPU runs the standard Metal 3 gated-delta kernels
+    /// (`gated_delta_tree` and `gated_delta_replay`), proven via the worker's
+    /// once-per-process `gated_delta_sequence` capability verdict. Passes on
+    /// every Apple Silicon GPU (M1 and newer) and fails closed on non-Metal
+    /// runtimes or forced all-fallback runs (issue #2649).
+    pub fn runs_gated_delta_tree_kernels(
+        &self,
+        performance_attribution: &mut PerformanceAttribution,
+    ) -> bool {
+        worker_process_kernel_capabilities(&self.runtime, performance_attribution)
+            .is_custom_kernel_supported(crate::kernel_capability::GATED_DELTA_SEQUENCE)
+    }
+
     /// Declares the register-ordered kernels without converting any of the
     /// model's own projections, for a model that hosts weights already in
     /// register order (a drafter's) beside projections it keeps as they are.

@@ -158,12 +158,11 @@ fn should_say_none_for_a_model_without_a_drafter() {
 #[test]
 fn should_give_the_reason_an_installed_drafter_is_not_used() {
     let unavailable_status = DraftModelStatus::Unavailable {
-        reason: "this Mac's GPU cannot run the kernels drafting needs; an M5-family GPU can"
-            .to_owned(),
+        reason: "this Mac's GPU cannot run the kernels drafting needs".to_owned(),
     };
     assert_eq!(
         render_draft_model(&unavailable_status),
-        "not in use: this Mac's GPU cannot run the kernels drafting needs; an M5-family GPU can"
+        "not in use: this Mac's GPU cannot run the kernels drafting needs"
     );
 }
 

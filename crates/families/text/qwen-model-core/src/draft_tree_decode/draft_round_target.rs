@@ -63,6 +63,20 @@ pub enum DrafterRoomDecision {
     },
 }
 
+/// How a target prepared its weights and Metal kernels for draft-tree
+/// verification.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DraftTreePreparation {
+    /// Target projections converted into M5 register order (`0` on Apple GPUs
+    /// without matrix units, where projections stay in MLX's own layout).
+    pub converted_projection_count: usize,
+    /// True when this GPU proved the M5 matrix-unit kernels and converted
+    /// target projections, so the hosted drafter's linears should also convert
+    /// into register order; false when both target and drafter serve in MLX's
+    /// own quantized layout (issue #2649).
+    pub uses_register_ordered_kernels: bool,
+}
+
 /// A model a session can decode in drafted rounds: a draft tree's target,
 /// plus the steps the model does its own way.
 pub trait DraftRoundTarget: DraftTreeTarget + Sized {
@@ -105,12 +119,13 @@ pub trait DraftRoundTarget: DraftTreeTarget + Sized {
     ) -> Result<(), TextExecutionError>;
 
     /// Declares the kernels a drafted round needs and converts what this
-    /// model converts for it: the count of projections converted, or
-    /// `None` on a GPU that cannot run those kernels.
+    /// model converts for it: the preparation mode and count of converted
+    /// projections, or `None` when this device cannot run even the standard
+    /// Metal tree kernels.
     fn prepare_for_draft_trees(
         &mut self,
         performance_attribution: &mut PerformanceAttribution,
-    ) -> Result<Option<usize>, TextExecutionError>;
+    ) -> Result<Option<DraftTreePreparation>, TextExecutionError>;
 
     /// Frees `drafter_load_bytes` under the memory limit for a drafter
     /// about to load and reports whether room was secured. A model that holds

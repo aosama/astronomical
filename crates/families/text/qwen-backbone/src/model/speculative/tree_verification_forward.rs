@@ -21,7 +21,8 @@ use crate::model::flash_next_tree_verification::FlashNextDraftTreeCommit;
 use crate::model::streaming_model::Qwen3_5TextModel;
 use crate::qwen3_5_core::configuration::Qwen3_5FeedForwardArchitecture;
 use crate::qwen3_5_core::draft_tree_decode::draft_round_target::{
-    DraftRoundTarget, EvaluatedTargetTokenChoices, RoundTree, VerifiedRoundTree,
+    DraftRoundTarget, DraftTreePreparation, EvaluatedTargetTokenChoices, RoundTree,
+    VerifiedRoundTree,
 };
 use crate::qwen3_5_core::draft_tree_decode::speculation_session_admission::VerificationTokenChoice;
 use crate::qwen3_5_core::model::Qwen3_5ModelBase;
@@ -445,23 +446,54 @@ impl DraftRoundTarget for Qwen3_5TextModel {
         }
     }
 
-    /// Declares the tree kernels and converts any eligible output head (dense
-    /// or sparse MoE, #3174) and the dense layers kept now to register order; a
-    /// dense layer kept later converts as it is read. Both single-stream Qwen
-    /// 3.5 and branching Flash-Next (Qwen 4) targets use the tree verification
-    /// and row-exact tree attention kernels.
+    /// Declares the tree kernels and prepares the target's projections for
+    /// draft-tree verification on every capable Apple GPU (issue #2649):
+    ///
+    /// - When this GPU proved both the Metal 3 gated-delta kernels and the M5
+    ///   matrix-unit kernels, converts eligible dense projections and output
+    ///   heads to register order and enables `row_exact_tree_attention`.
+    /// - When this GPU proved Metal 3 gated-delta kernels without M5 matrix
+    ///   units (M1–M4), leaves projections in MLX's own affine layout and
+    ///   attends draft trees through MLX's single-call masked attention, with
+    ///   replies held to rounding as mixture-of-experts targets are.
+    /// - When even the Metal 3 gated-delta kernels are unavailable (non-Metal
+    ///   or forced-fallback runs), returns `Ok(None)` so no drafter loads.
     fn prepare_for_draft_trees(
         &mut self,
         performance_attribution: &mut PerformanceAttribution,
-    ) -> Result<Option<usize>, TextExecutionError> {
-        let Some(converted_projection_count) =
-            self.convert_projections_to_register_order(performance_attribution)?
-        else {
+    ) -> Result<Option<DraftTreePreparation>, TextExecutionError> {
+        let supports_gated_delta_tree_kernels =
+            self.runs_gated_delta_tree_kernels(performance_attribution);
+        let supports_matrix_unit_kernels =
+            self.runs_row_batched_matrix_unit_kernels(performance_attribution);
+        let Some(execution_mode) = select_draft_tree_execution_mode(
+            supports_gated_delta_tree_kernels,
+            supports_matrix_unit_kernels,
+        ) else {
             return Ok(None);
         };
-        self.enable_draft_tree_verification()?;
-        self.enable_row_exact_tree_attention()?;
-        Ok(Some(converted_projection_count))
+        match execution_mode {
+            DraftTreeExecutionMode::MatrixUnitRegisterOrdered => {
+                let Some(converted_projection_count) =
+                    self.convert_projections_to_register_order(performance_attribution)?
+                else {
+                    return Ok(None);
+                };
+                self.enable_draft_tree_verification()?;
+                self.enable_row_exact_tree_attention()?;
+                Ok(Some(DraftTreePreparation {
+                    converted_projection_count,
+                    uses_register_ordered_kernels: true,
+                }))
+            }
+            DraftTreeExecutionMode::MlxLayoutFallback => {
+                self.enable_draft_tree_verification()?;
+                Ok(Some(DraftTreePreparation {
+                    converted_projection_count: 0,
+                    uses_register_ordered_kernels: false,
+                }))
+            }
+        }
     }
 
     /// The kept layers and experts fill the limit by the time a drafter
@@ -480,3 +512,35 @@ impl DraftRoundTarget for Qwen3_5TextModel {
         self.drafter_room_decision_after_reservation(drafter_load_bytes)
     }
 }
+
+/// Which kernel suite verifies draft trees on this GPU.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum DraftTreeExecutionMode {
+    /// M5+ GPU: register-ordered target/drafter projections plus row-exact tree
+    /// attention and Metal 3 gated-delta tree kernels.
+    MatrixUnitRegisterOrdered,
+    /// M1–M4 GPU: MLX affine target/drafter projections plus single-call MLX
+    /// masked tree attention and Metal 3 gated-delta tree kernels.
+    MlxLayoutFallback,
+}
+
+/// Pure capability policy choosing how draft trees run, or `None` when the
+/// device cannot run even the standard Metal 3 gated-delta tree kernels.
+#[must_use]
+pub(crate) const fn select_draft_tree_execution_mode(
+    supports_gated_delta_tree_kernels: bool,
+    supports_matrix_unit_kernels: bool,
+) -> Option<DraftTreeExecutionMode> {
+    if !supports_gated_delta_tree_kernels {
+        return None;
+    }
+    if supports_matrix_unit_kernels {
+        Some(DraftTreeExecutionMode::MatrixUnitRegisterOrdered)
+    } else {
+        Some(DraftTreeExecutionMode::MlxLayoutFallback)
+    }
+}
+
+#[cfg(test)]
+#[path = "tree_verification_forward_tests.rs"]
+mod tree_verification_forward_tests;
