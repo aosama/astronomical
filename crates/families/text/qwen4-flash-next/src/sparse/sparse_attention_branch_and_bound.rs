@@ -32,7 +32,8 @@ use super::sparse_attention_superblocks::{
 const SUPPORTED_HEAD_COUNT: i32 = 4;
 const SUPPORTED_HEAD_DIMENSION: i32 = 128;
 const BALL_BOUNDS_SUPERBLOCKS_PER_TG: i32 = 8;
-const RADIX_THREADS_PER_TG: i32 = 256;
+const PRUNE_THREADS_PER_TG: i32 = 256;
+const INDIRECT_TOPK_THREADS_PER_TG: i32 = 1024;
 
 /// Validated inputs for one convex branch-and-bound QSA block-selection pass.
 pub struct QsaBranchAndBoundInputs<'a> {
@@ -165,6 +166,7 @@ impl QsaBranchAndBoundKernels {
         )?;
         let sb_groups = (geometry.total_superblocks + BALL_BOUNDS_SUPERBLOCKS_PER_TG - 1)
             / BALL_BOUNDS_SUPERBLOCKS_PER_TG;
+        let query_pairs = (geometry.query_count + 1) / 2;
         let bound_shape = vec![1, geometry.query_count, geometry.total_superblocks];
         let outputs = runtime.apply_metal_kernel(
             &self.qsa_ball_bounds,
@@ -180,7 +182,7 @@ impl QsaBranchAndBoundKernels {
                 MlxMetalKernelOutput::new(bound_shape.clone(), MlxDtype::Float32),
                 MlxMetalKernelOutput::new(bound_shape, MlxDtype::Float32),
             ],
-            [sb_groups * SIMD_WIDTH, geometry.query_count, 1],
+            [sb_groups * SIMD_WIDTH, query_pairs, 1],
             [SIMD_WIDTH, 1, 1],
             &[dtype_template_argument("T", MlxDtype::BFloat16)],
         )?;
@@ -227,8 +229,8 @@ impl QsaBranchAndBoundKernels {
                 ),
                 MlxMetalKernelOutput::new(vec![geometry.query_count], MlxDtype::Int32),
             ],
-            [RADIX_THREADS_PER_TG, geometry.query_count, 1],
-            [RADIX_THREADS_PER_TG, 1, 1],
+            [PRUNE_THREADS_PER_TG, geometry.query_count, 1],
+            [PRUNE_THREADS_PER_TG, 1, 1],
             &[
                 dtype_template_argument("T", MlxDtype::BFloat16),
                 integer_template_argument("KEPT", inputs.kept_block_count),
@@ -313,8 +315,8 @@ impl QsaBranchAndBoundKernels {
                 vec![1, geometry.query_count, kept_block_count],
                 MlxDtype::UInt32,
             )],
-            [RADIX_THREADS_PER_TG, geometry.query_count, 1],
-            [RADIX_THREADS_PER_TG, 1, 1],
+            [INDIRECT_TOPK_THREADS_PER_TG, geometry.query_count, 1],
+            [INDIRECT_TOPK_THREADS_PER_TG, 1, 1],
             &[integer_template_argument("KEPT", kept_block_count)],
         )?;
         Ok(outputs.into_iter().next())

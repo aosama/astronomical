@@ -171,6 +171,13 @@ impl GatedDeltaRecurrentState {
         self.pending_lazy_commit.is_some()
     }
 
+    /// Borrows the staged rank-`a` lazy commit without consuming it so callers
+    /// can check dtype compatibility before taking ownership.
+    #[must_use]
+    pub const fn pending_lazy_commit(&self) -> Option<&PendingGatedDeltaRankACommit> {
+        self.pending_lazy_commit.as_ref()
+    }
+
     /// Read-only access to the current recurrent state. Used by the SSD
     /// astro SSD prompt cache bridge to snapshot recurrent state for persistence.
     #[must_use]

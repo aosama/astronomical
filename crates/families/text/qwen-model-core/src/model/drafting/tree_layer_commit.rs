@@ -66,6 +66,7 @@ pub(super) fn commit_linear_attention(
     linear_rows: TreeLayerRows,
     kept_row_positions: &[usize],
     kept_rows: &MlxArray,
+    stage_lazy_prologue_commit: bool,
     (convolution_state, recurrent_state): (&mut ConvolutionState, &mut GatedDeltaRecurrentState),
 ) -> Result<(), TextExecutionError> {
     let TreeLayerRows::LinearAttention {
@@ -80,21 +81,54 @@ pub(super) fn commit_linear_attention(
         });
     };
     let kept_count = kept_rows.shape()[0];
-    // For contiguous linear prefixes (`0..k`, 100% of Qwen 4 / MoE rounds), a
-    // zero-copy slice avoids a `take_axis` gather kernel launch on each of the
-    // 30 DeltaNet layers.
-    let kept_convolution_inputs = if is_contiguous_row_prefix(kept_row_positions) {
+    let kept_convolution_inputs = select_kept_convolution_inputs(
+        runtime,
+        &mixed_queries_keys_values,
+        kept_row_positions,
+        kept_rows,
+        kept_count,
+    )?;
+    convolution_state.update(runtime, &kept_convolution_inputs, kept_count)?;
+    apply_recurrent_delta_commit(
+        runtime,
+        fold_deltas_kernel,
+        recurrent_state,
+        (keys, decays, deltas),
+        kept_rows,
+        stage_lazy_prologue_commit,
+    )
+}
+
+/// For contiguous linear prefixes (`0..k`, 100% of Qwen 4 / MoE rounds), a
+/// zero-copy slice avoids a `take_axis` gather kernel launch on each of the
+/// 30 DeltaNet layers.
+fn select_kept_convolution_inputs(
+    runtime: &MlxRuntime,
+    mixed_queries_keys_values: &MlxArray,
+    kept_row_positions: &[usize],
+    kept_rows: &MlxArray,
+    kept_count: i32,
+) -> Result<MlxArray, TextExecutionError> {
+    if is_contiguous_row_prefix(kept_row_positions) {
         let channel_count = mixed_queries_keys_values.shape()[2];
-        runtime.slice(
-            &mixed_queries_keys_values,
+        return Ok(runtime.slice(
+            mixed_queries_keys_values,
             &[0, 0, 0],
             &[1, kept_count, channel_count],
             &[1, 1, 1],
-        )?
-    } else {
-        runtime.take_axis(&mixed_queries_keys_values, kept_rows, 1)?
-    };
-    convolution_state.update(runtime, &kept_convolution_inputs, kept_count)?;
+        )?);
+    }
+    Ok(runtime.take_axis(mixed_queries_keys_values, kept_rows, 1)?)
+}
+
+fn apply_recurrent_delta_commit(
+    runtime: &MlxRuntime,
+    fold_deltas_kernel: &MlxMetalKernel,
+    recurrent_state: &mut GatedDeltaRecurrentState,
+    (keys, decays, deltas): (MlxArray, MlxArray, MlxArray),
+    kept_rows: &MlxArray,
+    stage_lazy_prologue_commit: bool,
+) -> Result<(), TextExecutionError> {
     let base_state = recurrent_state.current_or_zero(runtime)?;
     let pending = PendingGatedDeltaRankACommit {
         base_state,
@@ -103,7 +137,11 @@ pub(super) fn commit_linear_attention(
         deltas,
         kept_rows: kept_rows.retain()?,
     };
-    let fallback_state = qwen3_5_gated_delta_fold_deltas(runtime, fold_deltas_kernel, &pending)?;
-    recurrent_state.set_next_with_lazy_commit(fallback_state, pending);
+    let folded_state = qwen3_5_gated_delta_fold_deltas(runtime, fold_deltas_kernel, &pending)?;
+    if stage_lazy_prologue_commit {
+        recurrent_state.set_next_with_lazy_commit(folded_state, pending);
+    } else {
+        recurrent_state.set_next(folded_state);
+    }
     Ok(())
 }

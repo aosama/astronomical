@@ -12,7 +12,7 @@
 //! Run with `cargo measure qwen4-kernel-verdicts`. No model required.
 
 use mlx_bridge::MlxArray;
-use mlx_performance_profiler::{MeasuredJob, ReportLocation, compare_jobs};
+use mlx_performance_profiler::MeasuredJob;
 use model_serving::qwen4_exp::lane_mixing_kernels::LaneMixingKernels;
 use model_serving::qwen4_exp::sparse_attention_kernels::{
     SparseAttentionKernels, SparseBlockSdpaInputs,
@@ -25,7 +25,7 @@ use super::qwen4_kernel_verdict_fixtures::{
     COMPRESS_RATIO, HEAD_DIM, HcWriteNormSet, INDEXER_HEAD_DIM, KEPT_BLOCKS, LANE_COUNT,
     PrefillSubBlockInputs, RMS_NORM_EPSILON, SparseSdpaLayer, build_hc_write_norm_sets,
     build_prefill_sub_block_inputs, build_sparse_sdpa_layers, build_topk_score_layers,
-    print_job_verdict, report_directory, slice_4d,
+    race_and_print_job_verdict, report_directory, slice_4d,
 };
 
 struct HcWriteNormJob<'job> {
@@ -115,20 +115,15 @@ fn should_give_verdicts_for_qwen4_prefill_hc_write_norm_fusion() {
             layer_inputs: &layer_inputs,
             hidden_width,
         };
-        let comparison = compare_jobs(
+        let _ = race_and_print_job_verdict(
             &mut baseline,
             &mut candidate,
-            ReportLocation {
-                title: label,
-                directory: &report_dir,
-                file_base: &format!("hc-write-norm-{label}"),
-            },
-        )
-        .expect("compare HC write-norm");
-        print_job_verdict(
-            &format!("hc_write_norm_{label}"),
-            "fused_write_norm",
-            &comparison,
+            &report_dir,
+            (
+                label,
+                &format!("hc-write-norm-{label}"),
+                &format!("hc_write_norm_{label}"),
+            ),
         );
     }
 }
@@ -213,17 +208,16 @@ fn should_give_verdicts_for_qwen4_radix_topk_across_decode_verify_and_prefill() 
             score_layers: &score_layers,
             block_count,
         };
-        let comparison = compare_jobs(
+        let _ = race_and_print_job_verdict(
             &mut baseline,
             &mut candidate,
-            ReportLocation {
-                title: label,
-                directory: &report_dir,
-                file_base: &format!("topk-{label}"),
-            },
-        )
-        .expect("compare topk");
-        print_job_verdict(&format!("topk_{label}"), "radix_topk", &comparison);
+            &report_dir,
+            (
+                label,
+                &format!("topk-{label}"),
+                &format!("topk_{label}"),
+            ),
+        );
     }
 }
 
@@ -313,20 +307,15 @@ fn should_give_verdicts_for_qwen4_sparse_block_sdpa_vs_dense() {
             layers: &layers,
             use_sparse_kernel: true,
         };
-        let comparison = compare_jobs(
+        let _ = race_and_print_job_verdict(
             &mut baseline,
             &mut candidate,
-            ReportLocation {
-                title: label,
-                directory: &report_dir,
-                file_base: &format!("sdpa-vs-dense-{label}"),
-            },
-        )
-        .expect("compare sparse vs dense SDPA");
-        print_job_verdict(
-            &format!("sdpa_vs_dense_{label}"),
-            "vec_sparse_block_sdpa",
-            &comparison,
+            &report_dir,
+            (
+                label,
+                &format!("sdpa-vs-dense-{label}"),
+                &format!("sdpa_vs_dense_{label}"),
+            ),
         );
     }
 }
@@ -477,20 +466,15 @@ fn should_give_verdicts_for_qwen4_sparse_prefill_query_block_sizing() {
                 past_tokens,
                 sub_block_tokens,
             };
-            let comparison = compare_jobs(
+            let _ = race_and_print_job_verdict(
                 &mut baseline,
                 &mut candidate,
-                ReportLocation {
-                    title: &format!("{label}-{candidate_name}"),
-                    directory: &report_dir,
-                    file_base: &format!("prefill-subblock-{label}-{candidate_name}"),
-                },
-            )
-            .expect("compare prefill subblock");
-            print_job_verdict(
-                &format!("prefill_{label}_{candidate_name}"),
-                candidate_name,
-                &comparison,
+                &report_dir,
+                (
+                    &format!("{label}-{candidate_name}"),
+                    &format!("prefill-subblock-{label}-{candidate_name}"),
+                    &format!("prefill_{label}_{candidate_name}"),
+                ),
             );
         }
     }
@@ -618,20 +602,15 @@ fn run_nax_vs_scalar_overlap_race(
         complete_counts,
         schedule: NaxRaceSchedule::NaxQ4K32,
     };
-    let comparison = compare_jobs(
+    let _ = race_and_print_job_verdict(
         &mut baseline,
         &mut candidate,
-        ReportLocation {
-            title: &format!("{overlap_label}-{schedule_label}"),
-            directory: report_dir,
-            file_base: &format!("nax-prefill-sdpa-{overlap_label}-{schedule_label}"),
-        },
-    )
-    .expect("compare NAX vs scalar prefill SDPA");
-    print_job_verdict(
-        &format!("nax_prefill_sdpa_{overlap_label}_{schedule_label}"),
-        schedule_label,
-        &comparison,
+        report_dir,
+        (
+            &format!("{overlap_label}-{schedule_label}"),
+            &format!("nax-prefill-sdpa-{overlap_label}-{schedule_label}"),
+            &format!("nax_prefill_sdpa_{overlap_label}_{schedule_label}"),
+        ),
     );
 }
 

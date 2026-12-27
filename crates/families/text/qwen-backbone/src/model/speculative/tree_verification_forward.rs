@@ -268,12 +268,18 @@ impl Qwen3_5TextModel {
         // outputs from `#3573` into this round's single GPU evaluation so MLX
         // detaches previous-round key/delta buffers immediately.
         request_decoder_state.append_family_state_evaluation_arrays(&mut evaluation_arrays);
-        for layer_state in request_decoder_state.layers() {
-            if let crate::AstroDecoderStateCacheState::Composite { recurrent, .. } = layer_state
-                && !recurrent.has_pending_lazy_commit()
-                && let Some(state_array) = recurrent.state()
-            {
-                evaluation_arrays.push(state_array);
+        if self
+            .optional_accelerators
+            .gated_delta_tree_fused_commit_kernel
+            .is_some()
+        {
+            for layer_state in request_decoder_state.layers() {
+                if let crate::AstroDecoderStateCacheState::Composite { recurrent, .. } = layer_state
+                    && !recurrent.has_pending_lazy_commit()
+                    && let Some(state_array) = recurrent.state()
+                {
+                    evaluation_arrays.push(state_array);
+                }
             }
         }
         append_target_token_choice_evaluation_arrays(&target_token_choices, &mut evaluation_arrays);

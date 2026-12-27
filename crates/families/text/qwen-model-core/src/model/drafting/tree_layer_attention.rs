@@ -79,13 +79,23 @@ pub enum TreeLayerRows {
 impl Qwen3_5ModelBase {
     /// Declares the tree recurrence kernel, so this model can verify draft
     /// trees. MLX compiles it on first use.
+    ///
+    /// Full-model serving pairs the register-retired `gated_delta_tree` kernel
+    /// (`32` live float GPRs, emitting scalar `round_deltas`) with the
+    /// zero-shuffle `fold_deltas` commit kernel (`#3573`) rather than enabling
+    /// `gated_delta_tree_fused_commit_kernel` by default: inside 4-layer
+    /// `async_eval` slices (`3` GDN layers = `6 MiB << 32 MiB` Apple Silicon
+    /// SLC), `fold_deltas` has zero data dependency on Round `t`'s
+    /// `in_proj_qkv` + `gdn_tree_prework` and overlaps them while warming SLC,
+    /// whereas fusing the rank-`a` prologue into `gated_delta_tree` delays the
+    /// `6 MiB` state read behind `prework` (`31.98 ms` vs `33.42 ms` measured
+    /// on 40-layer Qwen4-35B-A3B). Pre-materialized GDN callers can still opt
+    /// in by populating `gated_delta_tree_fused_commit_kernel`.
     pub fn enable_draft_tree_verification(&mut self) -> Result<(), TextExecutionError> {
         self.optional_accelerators.gated_delta_tree_kernel =
             Some(crate::model_math::gated_delta_tree::qwen3_5_gated_delta_tree_kernel()?);
         self.optional_accelerators
-            .gated_delta_tree_fused_commit_kernel = Some(
-            crate::model_math::gated_delta_tree::qwen3_5_gated_delta_tree_fused_commit_kernel()?,
-        );
+            .gated_delta_tree_fused_commit_kernel = None;
         self.optional_accelerators.gated_delta_fold_deltas_kernel = Some(
             crate::model_math::gated_delta_tree::qwen3_5_gated_delta_fold_deltas_kernel()?,
         );
@@ -247,12 +257,14 @@ impl Qwen3_5ModelBase {
         row_chains: &UploadedTreeRowChains,
         recurrent_state: &mut GatedDeltaRecurrentState,
     ) -> Result<(MlxArray, MlxArray), TextExecutionError> {
-        if let Some(pending) = recurrent_state.take_pending_lazy_commit()
-            && pending.keys.dtype() == queries.dtype()
-            && let Some(fused_kernel) = self
-                .optional_accelerators
-                .gated_delta_tree_fused_commit_kernel
-                .as_ref()
+        if let Some(fused_kernel) = self
+            .optional_accelerators
+            .gated_delta_tree_fused_commit_kernel
+            .as_ref()
+            && recurrent_state
+                .pending_lazy_commit()
+                .is_some_and(|pending| pending.keys.dtype() == queries.dtype())
+            && let Some(pending) = recurrent_state.take_pending_lazy_commit()
         {
             let (outputs, deltas, committed_base) = qwen3_5_gated_delta_tree_fused_commit(
                 &self.runtime,
@@ -595,6 +607,9 @@ impl Qwen3_5ModelBase {
                 linear_rows,
                 kept_row_positions,
                 kept_rows,
+                self.optional_accelerators
+                    .gated_delta_tree_fused_commit_kernel
+                    .is_some(),
                 (convolution, recurrent),
             ),
             (
