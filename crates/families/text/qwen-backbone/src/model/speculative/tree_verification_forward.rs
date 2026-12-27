@@ -39,12 +39,19 @@ impl DraftTreeTarget for Qwen3_5TextModel {
     }
 
     /// A sparse model's layers are bound; a dense model's come from its
-    /// streamer, kept or read from the SSD for this pass.
+    /// streamer, kept or read into a pre-mapped reusable slab when layers
+    /// start asynchronously (and as independent reads for whole-graph
+    /// measurement profiles).
     fn tree_layer_weights(
         &self,
         layer_index: usize,
     ) -> Result<Box<dyn TreeLayerWeights + '_>, TextExecutionError> {
-        Ok(Box::new(self.forward_layer_weights(layer_index)?))
+        let layer_weights = if self.starts_tree_layers_asynchronously() {
+            self.forward_layer_weights_for_streaming_pass(layer_index)?
+        } else {
+            self.forward_layer_weights(layer_index)?
+        };
+        Ok(Box::new(layer_weights))
     }
 
     /// Each row finds its experts as a reply token does.

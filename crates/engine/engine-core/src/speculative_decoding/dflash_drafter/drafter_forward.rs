@@ -24,6 +24,19 @@ pub trait DFlashDraftTarget {
         token_ids: &MlxArray,
     ) -> Result<MlxArray, MlxRuntimeError>;
 
+    /// The target's input embedding rows for host-resident `token_ids`:
+    /// `[1, token_ids.len(), H]`. Targets whose lexicon lives on disk override
+    /// this so drafting avoids uploading IDs only to evaluate and read them
+    /// back.
+    fn embedded_host_token_ids(
+        &self,
+        runtime: &MlxRuntime,
+        token_ids: &[u32],
+    ) -> Result<MlxArray, MlxRuntimeError> {
+        let block_token_ids = runtime.array_from_u32(token_ids, &[1, token_ids.len() as i32])?;
+        self.embedded_rows(runtime, &block_token_ids)
+    }
+
     /// The target's output-head logits for `hidden_rows` [1, L, H]: [1, L, vocabulary].
     fn head_logits(
         &self,
@@ -47,15 +60,40 @@ pub fn drafted_hidden_rows(
     block_token_ids: &MlxArray,
     target_tap_rows: &MlxArray,
 ) -> Result<MlxArray, MlxRuntimeError> {
-    let inputs = DrafterPassInputs {
+    run_drafter_pass_with_kernel(
+        runtime,
         weights,
-        convolution_kernel: weights.grouped_dynamic_convolution_kernel.as_ref(),
+        weights.grouped_dynamic_convolution_kernel.as_ref(),
         configuration,
         target,
-        block_token_ids,
+        context_states,
+        DrafterBlockTokens::Device(block_token_ids),
         target_tap_rows,
-    };
-    run_drafter_pass(runtime, inputs, context_states)
+    )
+}
+
+/// Like [`drafted_hidden_rows`], passing host-resident block token IDs so a
+/// target reading embedding rows from disk never evaluates a device token
+/// array just to read those IDs back.
+pub fn drafted_hidden_rows_for_host_token_ids(
+    runtime: &MlxRuntime,
+    weights: &DFlashDrafterWeights,
+    configuration: &DFlashDrafterConfiguration,
+    target: &dyn DFlashDraftTarget,
+    context_states: &mut DrafterContextStates,
+    block_token_ids: &[u32],
+    target_tap_rows: &MlxArray,
+) -> Result<MlxArray, MlxRuntimeError> {
+    run_drafter_pass_with_kernel(
+        runtime,
+        weights,
+        weights.grouped_dynamic_convolution_kernel.as_ref(),
+        configuration,
+        target,
+        context_states,
+        DrafterBlockTokens::Host(block_token_ids),
+        target_tap_rows,
+    )
 }
 
 /// Runs `drafted_hidden_rows` forcing the composed MLX grouped dynamic
@@ -70,15 +108,46 @@ pub fn drafted_hidden_rows_with_composed_convolution(
     block_token_ids: &MlxArray,
     target_tap_rows: &MlxArray,
 ) -> Result<MlxArray, MlxRuntimeError> {
-    let inputs = DrafterPassInputs {
+    run_drafter_pass_with_kernel(
+        runtime,
         weights,
-        convolution_kernel: None,
+        None,
         configuration,
         target,
-        block_token_ids,
+        context_states,
+        DrafterBlockTokens::Device(block_token_ids),
         target_tap_rows,
-    };
-    run_drafter_pass(runtime, inputs, context_states)
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_drafter_pass_with_kernel(
+    runtime: &MlxRuntime,
+    weights: &DFlashDrafterWeights,
+    convolution_kernel: Option<&GroupedDynamicConvolutionKernel>,
+    configuration: &DFlashDrafterConfiguration,
+    target: &dyn DFlashDraftTarget,
+    context_states: &mut DrafterContextStates,
+    block_tokens: DrafterBlockTokens<'_>,
+    target_tap_rows: &MlxArray,
+) -> Result<MlxArray, MlxRuntimeError> {
+    run_drafter_pass(
+        runtime,
+        DrafterPassInputs {
+            weights,
+            convolution_kernel,
+            configuration,
+            target,
+            block_tokens,
+            target_tap_rows,
+        },
+        context_states,
+    )
+}
+
+enum DrafterBlockTokens<'pass> {
+    Device(&'pass MlxArray),
+    Host(&'pass [u32]),
 }
 
 struct DrafterPassInputs<'pass> {
@@ -86,7 +155,7 @@ struct DrafterPassInputs<'pass> {
     convolution_kernel: Option<&'pass GroupedDynamicConvolutionKernel>,
     configuration: &'pass DFlashDrafterConfiguration,
     target: &'pass dyn DFlashDraftTarget,
-    block_token_ids: &'pass MlxArray,
+    block_tokens: DrafterBlockTokens<'pass>,
     target_tap_rows: &'pass MlxArray,
 }
 
@@ -101,12 +170,8 @@ fn run_drafter_pass(
         inputs.configuration,
         inputs.target_tap_rows,
     )?;
-    let mut block_rows = embedded_block(
-        runtime,
-        inputs.weights,
-        inputs.target,
-        inputs.block_token_ids,
-    )?;
+    let mut block_rows =
+        embedded_block(runtime, inputs.weights, inputs.target, inputs.block_tokens)?;
     let DrafterContextStates { layers, mask_memo } = context_states;
     let layer_states = inputs.weights.layers.iter().zip(layers.iter_mut());
     for (layer_index, (layer, context_state)) in layer_states.enumerate() {
@@ -170,13 +235,15 @@ fn embedded_block(
     runtime: &MlxRuntime,
     weights: &DFlashDrafterWeights,
     target: &dyn DFlashDraftTarget,
-    block_token_ids: &MlxArray,
+    block_tokens: DrafterBlockTokens<'_>,
 ) -> Result<MlxArray, MlxRuntimeError> {
-    in_weights_dtype(
-        runtime,
-        weights,
-        target.embedded_rows(runtime, block_token_ids)?,
-    )
+    let embedded_rows = match block_tokens {
+        DrafterBlockTokens::Device(token_ids) => target.embedded_rows(runtime, token_ids)?,
+        DrafterBlockTokens::Host(token_ids) => {
+            target.embedded_host_token_ids(runtime, token_ids)?
+        }
+    };
+    in_weights_dtype(runtime, weights, embedded_rows)
 }
 
 /// Activations follow the weights: bf16 (and 4-bit, which multiplies bf16

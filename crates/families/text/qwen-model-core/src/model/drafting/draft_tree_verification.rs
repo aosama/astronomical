@@ -40,6 +40,35 @@ pub struct Qwen3_5DraftTreeVerification {
     context_offset: i32,
 }
 
+impl TreeLayerRows {
+    /// Appends every array retained for post-verification commit so a streamed
+    /// dense layer's async submission evaluates them before its reusable weight
+    /// slot is overwritten by a later layer.
+    pub fn append_evaluation_arrays<'rows>(&'rows self, arrays: &mut Vec<&'rows MlxArray>) {
+        match self {
+            Self::LinearAttention {
+                mixed_queries_keys_values,
+                queries,
+                keys,
+                values,
+                decays,
+                update_rates,
+            } => arrays.extend([
+                mixed_queries_keys_values,
+                queries,
+                keys,
+                values,
+                decays,
+                update_rates,
+            ]),
+            Self::FullAttention {
+                rotated_keys,
+                transposed_values,
+            } => arrays.extend([rotated_keys, transposed_values]),
+        }
+    }
+}
+
 /// What one layer's step over the tree's rows is given.
 pub struct TreeLayerStep<'pass> {
     /// `[1, rows, hidden]`: the rows as the layer before left them.
@@ -53,6 +82,19 @@ pub struct TreeLayerStep<'pass> {
 /// in memory, or the owner of a layer read for this pass alone.
 pub trait TreeLayerWeights {
     fn decoder_layer_weights(&self) -> &Qwen3_5DecoderLayerWeights;
+
+    /// Submits a streamed reusable-slot layer's GPU outputs and records them as
+    /// in-flight roots so the slot waits for completion before reuse. Returns
+    /// `true` when this method submitted `layer_output`.
+    fn submit_streamed_tree_layer_outputs(
+        &self,
+        _runtime: &runtime_integration::MlxRuntime,
+        _layer_output: &MlxArray,
+        _layer_rows: &TreeLayerRows,
+        _layer_model_state: &crate::AstroDecoderStateCacheState,
+    ) -> Result<bool, TextExecutionError> {
+        Ok(false)
+    }
 }
 
 impl TreeLayerWeights for &Qwen3_5DecoderLayerWeights {
@@ -90,25 +132,55 @@ pub trait DraftTreeTarget {
     ) -> Result<MlxArray, TextExecutionError>;
 
     /// One layer over every tree row: its attention half from the base,
-    /// then this engine's feed-forward.
+    /// then this engine's feed-forward, returning whether a reusable streaming
+    /// slot already submitted the layer's outputs asynchronously.
     fn forward_tree_layer(
         &self,
         layer_step: TreeLayerStep<'_>,
     ) -> Result<(MlxArray, TreeLayerRows), TextExecutionError> {
-        let layer_index = layer_step.layer_index;
-        let row_count = layer_step.tree.row_count;
+        let (layer_output, rows, _submitted_streamed_slot) =
+            self.forward_tree_layer_tracking_submission(layer_step)?;
+        Ok((layer_output, rows))
+    }
+
+    fn forward_tree_layer_tracking_submission(
+        &self,
+        layer_step: TreeLayerStep<'_>,
+    ) -> Result<(MlxArray, TreeLayerRows, bool), TextExecutionError> {
+        let TreeLayerStep {
+            hidden_states,
+            tree,
+            layer_index,
+            request_decoder_state,
+        } = layer_step;
+        let row_count = tree.row_count;
         let layer_weights = self.tree_layer_weights(layer_index)?;
         let decoder_layer_weights = layer_weights.decoder_layer_weights();
         let (attention_output, rows) = self
             .draft_tree_model_base()
-            .tree_layer_attention_in_request(layer_step, decoder_layer_weights)?;
+            .tree_layer_attention_in_request(
+                TreeLayerStep {
+                    hidden_states,
+                    tree,
+                    layer_index,
+                    request_decoder_state,
+                },
+                decoder_layer_weights,
+            )?;
         let layer_output = self.tree_layer_feed_forward(TreeLayerFeedForward {
             attention_output: &attention_output,
             row_count,
             layer_index,
             decoder_layer_weights,
         })?;
-        Ok((layer_output, rows))
+        let layer_model_state = request_layer_state(request_decoder_state, layer_index)?;
+        let submitted_streamed_slot = layer_weights.submit_streamed_tree_layer_outputs(
+            self.draft_tree_model_base().runtime(),
+            &layer_output,
+            &rows,
+            layer_model_state,
+        )?;
+        Ok((layer_output, rows, submitted_streamed_slot))
     }
 
     /// `[1, rows, vocabulary]` float32: the target's logits after every row
@@ -142,24 +214,28 @@ pub trait DraftTreeTarget {
         let layer_count = base.config.layer_count() as usize;
         let mut layer_rows = Vec::with_capacity(layer_count);
         for layer_index in 0..layer_count {
-            let (next_hidden_states, rows) = self.forward_tree_layer(TreeLayerStep {
-                hidden_states: &hidden_states,
-                tree: &tree,
-                layer_index,
-                request_decoder_state,
-            })?;
+            let (next_hidden_states, rows, submitted_streamed_slot) = self
+                .forward_tree_layer_tracking_submission(TreeLayerStep {
+                    hidden_states: &hidden_states,
+                    tree: &tree,
+                    layer_index,
+                    request_decoder_state,
+                })?;
             hidden_states = next_hidden_states;
             layer_rows.push(rows);
-            if self.starts_tree_layers_asynchronously()
-                && (layer_index + 1) % LAYERS_PER_ASYNCHRONOUS_START == 0
-            {
-                base.runtime.async_eval_arrays(&[&hidden_states])?;
-            }
-            for (tap_order, tap_layer_id) in target_hidden_state_tap_layer_ids.iter().enumerate() {
-                if *tap_layer_id == layer_index as i32 {
-                    tap_slots[tap_order] = Some(hidden_states.retain()?);
-                }
-            }
+            submit_tree_layer_group_if_ready(
+                &base.runtime,
+                &hidden_states,
+                submitted_streamed_slot,
+                self.starts_tree_layers_asynchronously(),
+                layer_index,
+            )?;
+            record_matching_layer_taps(
+                target_hidden_state_tap_layer_ids,
+                layer_index,
+                &hidden_states,
+                &mut tap_slots,
+            )?;
         }
         Ok(Qwen3_5DraftTreeVerification {
             per_row_logits: self.tree_per_row_logits(&hidden_states)?,
@@ -214,6 +290,36 @@ pub fn request_layer_state(
     )
 }
 
+fn submit_tree_layer_group_if_ready(
+    runtime: &runtime_integration::MlxRuntime,
+    hidden_states: &MlxArray,
+    submitted_streamed_slot: bool,
+    starts_asynchronously: bool,
+    layer_index: usize,
+) -> Result<(), TextExecutionError> {
+    if !submitted_streamed_slot
+        && starts_asynchronously
+        && (layer_index + 1).is_multiple_of(LAYERS_PER_ASYNCHRONOUS_START)
+    {
+        runtime.async_eval_arrays(&[hidden_states])?;
+    }
+    Ok(())
+}
+
+fn record_matching_layer_taps(
+    tap_layer_ids: &[i32],
+    layer_index: usize,
+    hidden_states: &MlxArray,
+    tap_slots: &mut [Option<MlxArray>],
+) -> Result<(), TextExecutionError> {
+    for (tap_order, tap_layer_id) in tap_layer_ids.iter().enumerate() {
+        if *tap_layer_id == layer_index as i32 {
+            tap_slots[tap_order] = Some(hidden_states.retain()?);
+        }
+    }
+    Ok(())
+}
+
 impl Qwen3_5ModelBase {
     /// A layer's attention half over the tree rows, on that layer's state
     /// in the request: what every engine's layer step begins with.
@@ -256,14 +362,7 @@ impl Qwen3_5ModelBase {
         &self,
         tree_rows: &TreeRows,
     ) -> Result<MlxArray, TextExecutionError> {
-        let mut token_ids = Vec::with_capacity(tree_rows.row_count());
-        for token_id in &tree_rows.token_ids {
-            token_ids.push(*token_id as i32);
-        }
-        let token_indices = self
-            .runtime
-            .array_from_i32(&token_ids, &[1, token_ids.len() as i32])?;
-        self.context_free_token_meanings(&token_indices)
+        self.context_free_token_meanings_for_host_ids(&tree_rows.token_ids)
     }
 
     /// The tree's positions, attention mask, convolution windows and row

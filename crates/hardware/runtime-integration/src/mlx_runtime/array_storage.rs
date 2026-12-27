@@ -9,9 +9,140 @@
 //! (`cargo measure fetching-layer-stages`), and a pass over the rows costs
 //! the same either way.
 
-use mlx_bridge::MlxArray;
+use mlx_bridge::{MlxArray, MlxDtype};
 
-use crate::MlxRuntimeError;
+use crate::{MlxRuntime, MlxRuntimeError};
+
+const CREATE_ARRAY_FROM_RAW_BYTES_OPERATION: &str = "create an MLX array from raw bytes";
+const ALLOCATE_DETACHED_UINT8_SLAB_OPERATION: &str = "allocate a detached MLX uint8 slab";
+
+/// Allocates `slot_count` zero-initialized, evaluated, detached `UInt8` MLX
+/// buffers of `byte_count` bytes each in a single GPU evaluation.
+///
+/// The returned buffers own row-contiguous unified-memory storage ready for
+/// host writes through [`evaluated_array_storage_mut`] and zero-copy typed
+/// views via `slice` + `view` + `reshape`.
+pub fn allocate_detached_uint8_slabs(
+    runtime: &MlxRuntime,
+    slot_count: usize,
+    byte_count: usize,
+) -> Result<Vec<MlxArray>, MlxRuntimeError> {
+    if slot_count == 0 {
+        return Ok(Vec::new());
+    }
+    let byte_count_i32 =
+        i32::try_from(byte_count).map_err(|_| MlxRuntimeError::RuntimeOperation {
+            operation: ALLOCATE_DETACHED_UINT8_SLAB_OPERATION,
+            description: "slab byte count exceeds the MLX int32 shape range".to_owned(),
+        })?;
+    if byte_count_i32 <= 0 {
+        return Err(MlxRuntimeError::RuntimeOperation {
+            operation: ALLOCATE_DETACHED_UINT8_SLAB_OPERATION,
+            description: "slab byte count must be positive".to_owned(),
+        });
+    }
+    let mut slabs = Vec::with_capacity(slot_count);
+    for _ in 0..slot_count {
+        slabs.push(runtime.zeros(&[byte_count_i32], MlxDtype::UInt8)?);
+    }
+    let slab_refs: Vec<&MlxArray> = slabs.iter().collect();
+    runtime.evaluate_arrays(&slab_refs)?;
+    for slab in slab_refs {
+        mlx_c_fork::detach_array(slab).map_err(|error| MlxRuntimeError::RuntimeOperation {
+            operation: ALLOCATE_DETACHED_UINT8_SLAB_OPERATION,
+            description: error.to_string(),
+        })?;
+    }
+    Ok(slabs)
+}
+
+/// Copies raw little-endian bytes laid out in row-major order into a new owned,
+/// already-evaluated MLX array of `shape` and `dtype`.
+///
+/// Unlike loading through MLX's SafeTensors reader, this constructs an
+/// evaluated array directly on the host with zero CPU-stream primitives and
+/// zero GPU-CPU cross-stream waits.
+///
+/// # Errors
+/// Fails when any dimension is negative, the shape overflows `usize` or
+/// MLX-C's rank limit, `bytes.len()` does not equal `elements * sizeof(dtype)`,
+/// or MLX rejects the allocation.
+pub fn array_from_raw_bytes(
+    bytes: &[u8],
+    shape: &[i32],
+    dtype: MlxDtype,
+) -> Result<MlxArray, MlxRuntimeError> {
+    let expected_byte_count = validated_raw_byte_count(shape, dtype)?;
+    if bytes.len() != expected_byte_count {
+        return Err(MlxRuntimeError::RuntimeOperation {
+            operation: CREATE_ARRAY_FROM_RAW_BYTES_OPERATION,
+            description: format!(
+                "raw byte count {} does not match shape {:?} with dtype {:?} (expected {} bytes)",
+                bytes.len(),
+                shape,
+                dtype,
+                expected_byte_count
+            ),
+        });
+    }
+    let dimension_count =
+        i32::try_from(shape.len()).map_err(|_| MlxRuntimeError::RuntimeOperation {
+            operation: CREATE_ARRAY_FROM_RAW_BYTES_OPERATION,
+            description: "array rank exceeds the C API integer range".to_owned(),
+        })?;
+    // SAFETY: `bytes` and `shape` stay borrowed for this copying constructor,
+    // their lengths were validated against `dtype`'s byte width, and the
+    // returned handle is immediately transferred into RAII ownership below.
+    let raw_array = unsafe {
+        mlx_bridge::raw::mlx_array_new_data(
+            bytes.as_ptr().cast(),
+            shape.as_ptr(),
+            dimension_count,
+            dtype.to_raw(),
+        )
+    };
+    let mut owned_array = MlxArray::empty();
+    if !raw_array.ctx.is_null() {
+        // SAFETY: `owned_array` is a valid empty RAII handle and `raw_array` is
+        // a newly allocated MLX array whose reference is copied and released.
+        let set_status =
+            unsafe { mlx_bridge::raw::mlx_array_set(owned_array.raw_mut(), raw_array) };
+        unsafe { mlx_bridge::raw::mlx_array_free(raw_array) };
+        crate::mlx_runtime::check_status(set_status, CREATE_ARRAY_FROM_RAW_BYTES_OPERATION)?;
+    }
+    owned_array
+        .require_populated(CREATE_ARRAY_FROM_RAW_BYTES_OPERATION)
+        .map_err(MlxRuntimeError::from)?;
+    Ok(owned_array)
+}
+
+fn validated_raw_byte_count(shape: &[i32], dtype: MlxDtype) -> Result<usize, MlxRuntimeError> {
+    let element_count = shape
+        .iter()
+        .try_fold(1_usize, |product, &dimension| {
+            let dimension = usize::try_from(dimension).ok()?;
+            product.checked_mul(dimension)
+        })
+        .ok_or_else(|| MlxRuntimeError::RuntimeOperation {
+            operation: CREATE_ARRAY_FROM_RAW_BYTES_OPERATION,
+            description: "array dimensions must be nonnegative and not overflow usize".to_owned(),
+        })?;
+    element_count
+        .checked_mul(dtype_element_byte_size(dtype))
+        .ok_or_else(|| MlxRuntimeError::RuntimeOperation {
+            operation: CREATE_ARRAY_FROM_RAW_BYTES_OPERATION,
+            description: "array byte count overflows usize".to_owned(),
+        })
+}
+
+const fn dtype_element_byte_size(dtype: MlxDtype) -> usize {
+    match dtype {
+        MlxDtype::Bool | MlxDtype::UInt8 | MlxDtype::Int8 => 1,
+        MlxDtype::UInt16 | MlxDtype::Int16 | MlxDtype::Float16 | MlxDtype::BFloat16 => 2,
+        MlxDtype::UInt32 | MlxDtype::Int32 | MlxDtype::Float32 => 4,
+        MlxDtype::UInt64 | MlxDtype::Int64 | MlxDtype::Float64 | MlxDtype::Complex64 => 8,
+    }
+}
 
 /// The bytes of `array`'s own storage, for writing from the host.
 ///

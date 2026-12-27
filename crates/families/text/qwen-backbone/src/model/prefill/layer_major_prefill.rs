@@ -355,7 +355,8 @@ impl Qwen3_5Model {
         request_decoder_state: &mut RequestDecoderStateStack,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<(), TextExecutionError> {
-        let forward_layer_weights = self.forward_layer_weights(layer_pass.layer_index)?;
+        let forward_layer_weights =
+            self.forward_layer_weights_for_streaming_pass(layer_pass.layer_index)?;
         let span_count = layer_major_prefill_run.spans.len();
         let spans_token_count = i32::try_from(
             layer_major_prefill_run

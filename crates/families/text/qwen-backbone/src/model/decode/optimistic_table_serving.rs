@@ -13,12 +13,14 @@ use std::cell::Cell;
 
 use mlx_bridge::MlxArray;
 
+use crate::InferenceEngineError;
 use crate::model::Qwen3_5Model;
 use crate::model::paged_route_resolution::OptimisticLayerServing;
 use crate::model::routed_layer_input::RoutedLayerInput;
 use crate::model::{RequestDecoderStateStack, TextExecutionError};
 use crate::{PagedRouteValidationOutcome, Qwen3_5MoEPagedExecutionMode};
 use crate::{PerformanceAttribution, PerformanceCounter};
+use text_generation::engine_request::{PreparedPlainTokenSampling, SampledPlainToken};
 
 /// A way to serve a reply token in one evaluation that can turn out wrong,
 /// in which case the token is served again the exact way.
@@ -165,91 +167,182 @@ impl Qwen3_5Model {
     pub(in crate::model) fn forward_resolving_expert_routes(
         &self,
         token_indices: &MlxArray,
-        host_token_ids: Option<&[u32]>,
-        token_count: i32,
-        starting_position_tokens: u32,
+        forward_positions: Qwen3_5ForwardPositions<'_>,
         request_decoder_state: &mut RequestDecoderStateStack,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<MlxArray, TextExecutionError> {
-        let forward_positions = Qwen3_5ForwardPositions {
-            token_count,
-            starting_position_tokens,
-            token_position_offsets: None,
-            host_token_ids,
-        };
         self.forward_until_routes_and_room_resolve(
             token_indices,
             forward_positions,
             request_decoder_state,
             performance_attribution,
+            |logits, _performance_attribution| Ok(logits),
+            |logits, decoder_state, attribution| {
+                self.evaluate_forward_state_with_performance_attribution(
+                    logits,
+                    decoder_state,
+                    attribution,
+                )
+            },
         )
     }
 
-    /// The loop behind [`Self::forward_resolving_expert_routes`]: an attempt
-    /// that missed experts runs again the exact way, and a reply attempt
-    /// refused room for a page runs again once the room is made.
-    fn forward_until_routes_and_room_resolve(
+    /// Runs one decode forward and evaluates its sampled token and stepped
+    /// PRNG state inside the forward's single blocking GPU evaluation
+    /// (issue #2570), retrying cleanly from the same sampling state on a
+    /// speculative miss or active-memory retry.
+    pub(in crate::model) fn forward_and_sample_resolving_expert_routes(
         &self,
         token_indices: &MlxArray,
         forward_positions: Qwen3_5ForwardPositions<'_>,
         request_decoder_state: &mut RequestDecoderStateStack,
         performance_attribution: &mut PerformanceAttribution,
-    ) -> Result<MlxArray, TextExecutionError> {
+        prepared_sampling: &PreparedPlainTokenSampling,
+    ) -> Result<SampledPlainToken, InferenceEngineError> {
+        self.forward_until_routes_and_room_resolve(
+            token_indices,
+            forward_positions,
+            request_decoder_state,
+            performance_attribution,
+            |logits, attribution| {
+                prepared_sampling.sample_from_logits(&**self, &logits, attribution)
+            },
+            |sampled_token, decoder_state, attribution| {
+                self.evaluate_sampled_forward_state_with_performance_attribution(
+                    sampled_token,
+                    decoder_state,
+                    attribution,
+                )
+            },
+        )
+    }
+
+    /// The shared loop behind [`Self::forward_resolving_expert_routes`] and
+    /// [`Self::forward_and_sample_resolving_expert_routes`]: an attempt that
+    /// missed experts runs again the exact way, and a reply attempt refused
+    /// room for a page runs again once the room is made.
+    fn forward_until_routes_and_room_resolve<ForwardOutput, ForwardError>(
+        &self,
+        token_indices: &MlxArray,
+        forward_positions: Qwen3_5ForwardPositions<'_>,
+        request_decoder_state: &mut RequestDecoderStateStack,
+        performance_attribution: &mut PerformanceAttribution,
+        mut transform_logits: impl FnMut(
+            MlxArray,
+            &mut PerformanceAttribution,
+        ) -> Result<ForwardOutput, ForwardError>,
+        evaluate_output: impl Fn(
+            &ForwardOutput,
+            &RequestDecoderStateStack,
+            &mut PerformanceAttribution,
+        ) -> Result<PagedRouteValidationOutcome, TextExecutionError>,
+    ) -> Result<ForwardOutput, ForwardError>
+    where
+        ForwardError: From<TextExecutionError>,
+    {
         let token_count = forward_positions.token_count;
         let storage_read_bytes_before = self
             .request_expert_storage_read_tally
             .expert_storage_read_byte_count();
-        let mut speculative_attempt =
-            self.speculative_attempt(token_count, request_decoder_state)?;
+        let mut speculative_attempt = self
+            .speculative_attempt(token_count, request_decoder_state)
+            .map_err(ForwardError::from)?;
         let mut state_before_exact_rerun = None;
         loop {
-            if let Some((speculative_way, _)) = speculative_attempt.as_ref() {
-                self.begin_speculative_forward(*speculative_way, performance_attribution);
-            }
-            if self
-                .paged_forward_missing_route_collector
-                .serves_misses_as_reply_tokens(token_count)
-            {
-                self.reply_measurement.stage_tally.record_forward(1);
-            }
+            self.begin_forward_attempt(
+                token_count,
+                speculative_attempt.as_ref().map(|(way, _)| *way),
+                performance_attribution,
+            );
             let attempt = self.build_and_evaluate_forward(
                 token_indices,
                 forward_positions,
                 request_decoder_state,
                 performance_attribution,
+                &mut transform_logits,
+                &evaluate_output,
             );
             self.end_speculative_forward();
-            let (logits, validation_outcome) = match attempt {
+            let (output, validation_outcome) = match attempt? {
                 Ok(evaluated_forward) => evaluated_forward,
                 Err(forward_error) => {
-                    let state_before_forward =
-                        state_before_refused_forward(speculative_attempt.take())
-                            .or(state_before_exact_rerun.take());
-                    state_before_exact_rerun = Some(self.room_to_redo_reply_forward(
-                        forward_error,
-                        request_decoder_state,
-                        state_before_forward,
-                    )?);
+                    state_before_exact_rerun = Some(
+                        self.redo_refused_reply_forward(
+                            forward_error,
+                            request_decoder_state,
+                            speculative_attempt.take(),
+                            state_before_exact_rerun.take(),
+                        )
+                        .map_err(ForwardError::from)?,
+                    );
                     continue;
                 }
             };
-            match validation_outcome {
-                PagedRouteValidationOutcome::CompleteHit => {
-                    self.remember_whether_the_token_read_from_storage(storage_read_bytes_before);
-                    return Ok(logits);
-                }
-                PagedRouteValidationOutcome::MissedExperts => {
-                    let Some((speculative_way, checkpoint)) = speculative_attempt.take() else {
-                        return Err(TextExecutionError::InvalidInput {
-                            description: "an exact forward reported experts missing from memory",
-                        });
-                    };
-                    state_before_exact_rerun =
-                        self.restore_for_exact_rerun(request_decoder_state, checkpoint)?;
-                    self.record_speculative_miss(speculative_way, performance_attribution);
-                }
+            if validation_outcome == PagedRouteValidationOutcome::CompleteHit {
+                self.remember_whether_the_token_read_from_storage(storage_read_bytes_before);
+                return Ok(output);
             }
+            state_before_exact_rerun = self
+                .recover_after_missed_experts(
+                    speculative_attempt.take(),
+                    request_decoder_state,
+                    performance_attribution,
+                )
+                .map_err(ForwardError::from)?;
         }
+    }
+
+    fn begin_forward_attempt(
+        &self,
+        token_count: i32,
+        speculative_way: Option<SpeculativeWay>,
+        performance_attribution: &mut PerformanceAttribution,
+    ) {
+        if let Some(speculative_way) = speculative_way {
+            self.begin_speculative_forward(speculative_way, performance_attribution);
+        }
+        if self
+            .paged_forward_missing_route_collector
+            .serves_misses_as_reply_tokens(token_count)
+        {
+            self.reply_measurement.stage_tally.record_forward(1);
+        }
+    }
+
+    fn redo_refused_reply_forward(
+        &self,
+        forward_error: TextExecutionError,
+        request_decoder_state: &mut RequestDecoderStateStack,
+        speculative_attempt: Option<(
+            SpeculativeWay,
+            text_generation::RequestDecoderStateStackCheckpoint,
+        )>,
+        state_before_exact_rerun: Option<text_generation::RequestDecoderStateStackCheckpoint>,
+    ) -> Result<text_generation::RequestDecoderStateStackCheckpoint, TextExecutionError> {
+        let state_before_forward =
+            state_before_refused_forward(speculative_attempt).or(state_before_exact_rerun);
+        self.room_to_redo_reply_forward(forward_error, request_decoder_state, state_before_forward)
+    }
+
+    fn recover_after_missed_experts(
+        &self,
+        speculative_attempt: Option<(
+            SpeculativeWay,
+            text_generation::RequestDecoderStateStackCheckpoint,
+        )>,
+        request_decoder_state: &mut RequestDecoderStateStack,
+        performance_attribution: &mut PerformanceAttribution,
+    ) -> Result<Option<text_generation::RequestDecoderStateStackCheckpoint>, TextExecutionError>
+    {
+        let Some((speculative_way, checkpoint)) = speculative_attempt else {
+            return Err(TextExecutionError::InvalidInput {
+                description: "an exact forward reported experts missing from memory",
+            });
+        };
+        let state_before_exact_rerun =
+            self.restore_for_exact_rerun(request_decoder_state, checkpoint)?;
+        self.record_speculative_miss(speculative_way, performance_attribution);
+        Ok(state_before_exact_rerun)
     }
 
     /// The speculative way to try first, with the state to return to should
@@ -336,30 +429,44 @@ impl Qwen3_5Model {
         );
     }
 
-    fn build_and_evaluate_forward(
+    fn build_and_evaluate_forward<ForwardOutput, ForwardError>(
         &self,
         token_indices: &MlxArray,
         forward_positions: Qwen3_5ForwardPositions<'_>,
         request_decoder_state: &mut RequestDecoderStateStack,
         performance_attribution: &mut PerformanceAttribution,
-    ) -> Result<(MlxArray, PagedRouteValidationOutcome), TextExecutionError> {
-        let logits = self
-            .build_target_forward_graph_from_token_indices_with_position_offsets(
-                token_indices,
-                forward_positions,
-                request_decoder_state,
-                None,
-                Qwen3_5MoEPagedExecutionMode::ProductionDefault,
-                performance_attribution,
-                true,
-            )?
-            .into_final_logits();
-        let validation_outcome = self.evaluate_forward_state_with_performance_attribution(
-            &logits,
+        transform_logits: &mut impl FnMut(
+            MlxArray,
+            &mut PerformanceAttribution,
+        ) -> Result<ForwardOutput, ForwardError>,
+        evaluate_output: &impl Fn(
+            &ForwardOutput,
+            &RequestDecoderStateStack,
+            &mut PerformanceAttribution,
+        ) -> Result<PagedRouteValidationOutcome, TextExecutionError>,
+    ) -> Result<
+        Result<(ForwardOutput, PagedRouteValidationOutcome), TextExecutionError>,
+        ForwardError,
+    > {
+        let logits = match self.build_target_forward_graph_from_token_indices_with_position_offsets(
+            token_indices,
+            forward_positions,
             request_decoder_state,
+            None,
+            Qwen3_5MoEPagedExecutionMode::ProductionDefault,
             performance_attribution,
-        )?;
-        Ok((logits, validation_outcome))
+            true,
+        ) {
+            Ok(forward_output) => forward_output.into_final_logits(),
+            Err(build_error) => return Ok(Err(build_error)),
+        };
+        let output = transform_logits(logits, performance_attribution)?;
+        let validation_outcome =
+            match evaluate_output(&output, request_decoder_state, performance_attribution) {
+                Ok(validation_outcome) => validation_outcome,
+                Err(eval_error) => return Ok(Err(eval_error)),
+            };
+        Ok(Ok((output, validation_outcome)))
     }
 
     /// A reply token is served optimistically only after a token that read nothing from

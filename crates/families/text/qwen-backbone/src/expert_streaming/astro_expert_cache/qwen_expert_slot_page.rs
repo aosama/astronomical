@@ -3,13 +3,37 @@
 //! expert's row written into a slot of each projection's arrays, refusing
 //! a row of another encoding or bit width.
 
-use engine_core::expert_paging::{ExpertSlotPage, write_row_into_slot};
+use engine_core::expert_paging::{ExpertSlotPage, PreparedExpertPageViews, write_row_into_slot};
 use mlx_bridge::MlxArray;
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
 use crate::expert_streaming::ExpertSlotStorageFiller;
 use crate::expert_streaming::expert_pager::Qwen3_5PagedExpertWeights;
 use crate::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5AffineWeights;
+use crate::qwen3_5_core::model_math::fused_moe_decode::{
+    PendingSingleExpertViews, prepare_single_expert_view_slices,
+};
+
+struct QwenPreparedSingleExpertViews {
+    page: Qwen3_5PagedExpertWeights,
+    pending_views: PendingSingleExpertViews,
+}
+
+impl PreparedExpertPageViews for QwenPreparedSingleExpertViews {
+    fn append_view_arrays<'views>(&'views self, arrays: &mut Vec<&'views MlxArray>) {
+        self.pending_views.append_view_arrays(arrays);
+    }
+
+    fn commit_evaluated_views(self: Box<Self>) -> Result<(), MlxRuntimeError> {
+        let evaluated_views = self.pending_views.into_evaluated_views(
+            &self.page.gate_projection,
+            &self.page.up_projection,
+            &self.page.down_projection,
+        )?;
+        let _ = self.page.single_expert_views.set(evaluated_views);
+        Ok(())
+    }
+}
 
 /// Qwen's page of affine expert projections, as the `astro_expert_cache`
 /// table holds it. Each operation is the one the table performed on this
@@ -17,6 +41,30 @@ use crate::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5AffineWeights
 impl ExpertSlotPage for Qwen3_5PagedExpertWeights {
     fn append_page_arrays<'page>(&'page self, arrays: &mut Vec<&'page MlxArray>) {
         self.append_array_references(arrays);
+    }
+
+    fn prepare_derived_views(
+        &self,
+        runtime: &MlxRuntime,
+    ) -> Result<Option<Box<dyn PreparedExpertPageViews>>, MlxRuntimeError> {
+        if self.single_expert_views.get().is_some() {
+            return Ok(None);
+        }
+        match prepare_single_expert_view_slices(
+            runtime,
+            &self.gate_projection,
+            &self.up_projection,
+            &self.down_projection,
+        )? {
+            Some(pending_views) => Ok(Some(Box::new(QwenPreparedSingleExpertViews {
+                page: self.retained_page()?,
+                pending_views,
+            }))),
+            None => {
+                let _ = self.single_expert_views.set(None);
+                Ok(None)
+            }
+        }
     }
 
     fn with_page_arrays(&self, arrays: Vec<MlxArray>) -> Result<Self, MlxRuntimeError> {

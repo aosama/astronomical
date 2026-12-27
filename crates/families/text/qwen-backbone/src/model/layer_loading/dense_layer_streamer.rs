@@ -18,6 +18,9 @@ use std::fs::File;
 use mlx_bridge::MlxArray;
 use runtime_integration::MlxRuntime;
 
+use super::dense_streaming_slots::{
+    DenseLayerSlabLayout, DenseStreamingSlotLease, DenseStreamingSlotPool,
+};
 use crate::TensorProfile;
 use crate::artifact_validation::TensorSemanticRole;
 use crate::model::dense_layer_counts::{
@@ -64,12 +67,19 @@ pub struct Qwen3_5DenseLayerStreamer {
     /// A folded ternary pack's rotations, applied to every layer read from
     /// the SSD as they are to the layers bound at load; `None` otherwise.
     folded_ternary_rotations: Option<Rc<FoldedTernaryRotations>>,
+    /// Lazily allocated reusable `UInt8` Metal slabs for zero-wait dense layer
+    /// streaming (issue #2570).
+    streaming_slots: Rc<RefCell<DenseStreamingSlotPool>>,
 }
 
 /// Where a forward finds one decoder layer.
 pub enum DenseLayerWeights {
     Kept(Rc<Qwen3_5DecoderLayerWeights>),
     Streamed(Box<Qwen3_5DecoderLayerWeights>),
+    StreamedSlot {
+        weights: Box<Qwen3_5DecoderLayerWeights>,
+        slot_lease: DenseStreamingSlotLease,
+    },
 }
 
 impl DenseLayerWeights {
@@ -77,13 +87,32 @@ impl DenseLayerWeights {
         match self {
             Self::Kept(kept_layer_weights) => kept_layer_weights,
             Self::Streamed(streamed_layer_weights) => streamed_layer_weights,
+            Self::StreamedSlot { weights, .. } => weights,
         }
     }
 
     /// Whether the forward must submit after this layer so its read bytes
     /// free before the next streamed layer arrives.
     pub const fn is_streamed(&self) -> bool {
-        matches!(self, Self::Streamed(_))
+        matches!(self, Self::Streamed(_) | Self::StreamedSlot { .. })
+    }
+
+    /// Whether this layer's tensors alias a pre-mapped reusable `UInt8` Metal
+    /// slab whose in-flight GPU roots must be registered on submission.
+    pub const fn uses_pre_mapped_slot(&self) -> bool {
+        matches!(self, Self::StreamedSlot { .. })
+    }
+
+    /// Registers submitted GPU roots reading this layer's pre-mapped slab so
+    /// the slot waits for them before any later layer overwrites its bytes.
+    pub fn record_slot_in_flight_roots(
+        &self,
+        roots: &[&MlxArray],
+    ) -> Result<(), TextExecutionError> {
+        let Self::StreamedSlot { slot_lease, .. } = self else {
+            return Ok(());
+        };
+        slot_lease.record_in_flight_roots(roots)
     }
 }
 
@@ -135,7 +164,9 @@ impl Qwen3_5DenseLayerStreamer {
     ) -> Result<Self, TextExecutionError> {
         let mut layer_shard_reads = Vec::with_capacity(tensor_ranges_by_layer_then_shard.len());
         let mut layer_payload_bytes = Vec::with_capacity(tensor_ranges_by_layer_then_shard.len());
+        let mut layer_slab_layouts = Vec::with_capacity(tensor_ranges_by_layer_then_shard.len());
         for layer_ranges in tensor_ranges_by_layer_then_shard {
+            layer_slab_layouts.push(DenseLayerSlabLayout::from_layer_ranges(&layer_ranges)?);
             let shard_reads = dense_layer_shard_reads(layer_ranges);
             let mut payload_bytes = 0_u64;
             for shard_read in &shard_reads {
@@ -153,6 +184,9 @@ impl Qwen3_5DenseLayerStreamer {
             kept_layer_padding_bytes: RefCell::new(Vec::new()),
             measured_mlx_working_buffer_bytes: Cell::new(None),
             folded_ternary_rotations: None,
+            streaming_slots: Rc::new(RefCell::new(DenseStreamingSlotPool::new(
+                layer_slab_layouts,
+            ))),
         })
     }
 
@@ -197,12 +231,26 @@ impl Qwen3_5DenseLayerStreamer {
     /// Bytes the slots occupy when every layer streams: the floor the model
     /// needs beside its always-resident tensors, whatever is kept now.
     pub fn streaming_slot_bytes(&self) -> u64 {
-        self.largest_layer_payload_bytes()
-            .saturating_mul(streaming_slot_count_in_use(
-                self.layer_payload_bytes.len(),
-                0,
-                DENSE_STREAMING_LAYER_SLOT_COUNT,
-            ))
+        let per_slot_bytes = self
+            .largest_layer_payload_bytes()
+            .max(self.streaming_slots.borrow().slot_capacity_bytes() as u64);
+        per_slot_bytes.saturating_mul(streaming_slot_count_in_use(
+            self.layer_payload_bytes.len(),
+            0,
+            DENSE_STREAMING_LAYER_SLOT_COUNT,
+        ))
+    }
+
+    /// Bytes currently occupied by allocated reusable streaming slabs (`0`
+    /// while all layers fit or after request-end release).
+    pub fn held_streaming_slot_bytes(&self) -> u64 {
+        self.streaming_slots.borrow().held_slot_bytes()
+    }
+
+    /// Waits for any in-flight GPU consumers and frees the reusable streaming
+    /// slabs so idle or fully resident models hold zero streaming slot memory.
+    pub fn release_streaming_slots(&self, runtime: &MlxRuntime) {
+        self.streaming_slots.borrow_mut().release_all_slots(runtime);
     }
 
     /// The bytes one streamed layer occupies while it is read and used.
@@ -254,7 +302,9 @@ impl Qwen3_5DenseLayerStreamer {
     }
 
     /// The weights a forward uses for `layer_index`: the kept copy, or a
-    /// fresh lazy read that frees its bytes once the forward completes.
+    /// fresh independent lazy read that frees its bytes once the forward
+    /// completes. Used by callers that do not submit per-layer (such as
+    /// whole-pass measurements or decision readouts).
     pub fn layer_weights(
         &self,
         runtime: &MlxRuntime,
@@ -271,6 +321,47 @@ impl Qwen3_5DenseLayerStreamer {
             raw_hugging_face_norm_offsets_apply,
             layer_index,
         )?)))
+    }
+
+    /// Like [`Self::layer_weights`], reading non-kept layers straight into a
+    /// pre-mapped reusable `UInt8` Metal slab with zero MLX CPU primitives and
+    /// zero GPU-CPU cross-stream waits (issue #2570). Callers MUST submit the
+    /// layer's GPU outputs and register them through
+    /// [`DenseLayerWeights::record_slot_in_flight_roots`].
+    pub fn layer_weights_in_streaming_slot(
+        &self,
+        runtime: &MlxRuntime,
+        qwen3_5_config: &Qwen3_5Config,
+        raw_hugging_face_norm_offsets_apply: bool,
+        layer_index: usize,
+    ) -> Result<DenseLayerWeights, TextExecutionError> {
+        if let Some(kept_layer_weights) = self.kept_layer_weights.borrow().get(layer_index) {
+            return Ok(DenseLayerWeights::Kept(Rc::clone(kept_layer_weights)));
+        }
+        let desired_slot_count = streaming_slot_count_in_use(
+            self.layer_payload_bytes.len(),
+            self.kept_layer_count(),
+            DENSE_STREAMING_LAYER_SLOT_COUNT,
+        ) as usize;
+        let (slot_index, layer_tensors) = self
+            .streaming_slots
+            .borrow_mut()
+            .load_layer_into_next_slot(
+                runtime,
+                &self.shard_files,
+                layer_index,
+                desired_slot_count,
+            )?;
+        let bound_weights = self.bound_layer(
+            runtime,
+            qwen3_5_config,
+            (layer_index, raw_hugging_face_norm_offsets_apply),
+            layer_tensors,
+        )?;
+        Ok(DenseLayerWeights::StreamedSlot {
+            weights: Box::new(bound_weights),
+            slot_lease: DenseStreamingSlotLease::new(slot_index, Rc::clone(&self.streaming_slots)),
+        })
     }
 
     /// Makes layers `0..kept_layer_count` resident, reading and evaluating
@@ -310,6 +401,9 @@ impl Qwen3_5DenseLayerStreamer {
             self.kept_layer_padding_bytes
                 .borrow_mut()
                 .push(added_padding_bytes);
+        }
+        if self.kept_layer_count() >= self.layer_payload_bytes.len() {
+            self.release_streaming_slots(runtime);
         }
         Ok(())
     }

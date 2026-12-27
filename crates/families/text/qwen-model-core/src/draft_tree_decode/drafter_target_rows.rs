@@ -19,6 +19,15 @@ impl DFlashDraftTarget for Qwen3_5ModelBase {
             .map_err(runtime_error)
     }
 
+    fn embedded_host_token_ids(
+        &self,
+        _runtime: &MlxRuntime,
+        token_ids: &[u32],
+    ) -> Result<MlxArray, MlxRuntimeError> {
+        self.context_free_token_meanings_for_host_ids(token_ids)
+            .map_err(runtime_error)
+    }
+
     fn head_logits(
         &self,
         _runtime: &MlxRuntime,

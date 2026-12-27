@@ -76,7 +76,8 @@ pub use drafter_configuration::{
 pub use drafter_context_state::{AttendedRows, DrafterContextStates};
 #[cfg(feature = "direct-mlx")]
 pub use drafter_forward::{
-    DFlashDraftTarget, drafted_hidden_rows, drafted_hidden_rows_with_composed_convolution,
+    DFlashDraftTarget, drafted_hidden_rows, drafted_hidden_rows_for_host_token_ids,
+    drafted_hidden_rows_with_composed_convolution,
 };
 #[cfg(feature = "direct-mlx")]
 pub use drafter_serving_packing::drafter_tensors_at_serving_packing;

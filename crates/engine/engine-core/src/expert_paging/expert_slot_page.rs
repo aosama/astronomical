@@ -16,10 +16,29 @@ use runtime_integration::{MlxRuntime, MlxRuntimeError};
 use super::ExpertWeightPage;
 use super::expert_slot_arrays::{pad_array_to_warm_capacity, write_row_into_slot};
 
+/// Family-owned lazy derived views (such as 1-expert offset-0 fused-MoE views)
+/// evaluated and detached in the same GPU synchronization as their parent
+/// table page, avoiding a second blocking prewarm evaluation after growth or
+/// trimming (issue #2570).
+pub trait PreparedExpertPageViews {
+    fn append_view_arrays<'views>(&'views self, arrays: &mut Vec<&'views MlxArray>);
+
+    fn commit_evaluated_views(self: Box<Self>) -> Result<(), MlxRuntimeError>;
+}
+
 pub trait ExpertSlotPage: ExpertWeightPage + Sized {
     /// Every array the page holds, to evaluate, retain or detach together.
     /// Each has the expert as its first axis.
     fn append_page_arrays<'page>(&'page self, arrays: &mut Vec<&'page MlxArray>);
+
+    /// Optional lazy derived views to evaluate and detach alongside this
+    /// page's own arrays inside `materialize_and_detach_table_weight_batch`.
+    fn prepare_derived_views(
+        &self,
+        _runtime: &MlxRuntime,
+    ) -> Result<Option<Box<dyn PreparedExpertPageViews>>, MlxRuntimeError> {
+        Ok(None)
+    }
 
     /// The same page over `arrays`, which are given in the order
     /// `append_page_arrays` lists them and keep everything of this page

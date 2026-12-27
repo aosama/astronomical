@@ -27,6 +27,8 @@
 //!   input/output engines under `crate::safetensors` to callers.
 
 mod array_storage;
+#[cfg(test)]
+mod array_storage_tests;
 mod cuda_device_memory;
 mod cuda_runtime_settings;
 #[cfg(target_os = "macos")]
@@ -44,7 +46,10 @@ mod quantized_projection;
 mod runtime_handle;
 mod safetensors_io;
 
-pub use array_storage::{RetainedEvaluatedArray, evaluated_array_storage_mut};
+pub use array_storage::{
+    RetainedEvaluatedArray, allocate_detached_uint8_slabs, array_from_raw_bytes,
+    evaluated_array_storage_mut,
+};
 #[cfg(target_os = "macos")]
 pub use device_info::{gpu_architecture_name, maximum_recommended_gpu_working_set_size_bytes};
 pub(crate) use error_classification::check_status;

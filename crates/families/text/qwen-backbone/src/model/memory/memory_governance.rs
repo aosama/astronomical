@@ -428,17 +428,18 @@ impl Qwen3_5Model {
             self.give_back_publication_workspace_after_forward();
             return;
         }
+        let held_dense_stream_slot_bytes = self.held_dense_streaming_slot_bytes();
         let measured_step = MeasuredStep {
             phase: ledger_phase,
             held_memory: HeldMemory {
                 context_bytes: forward_readings.live_context_state_payload_bytes,
                 kept_weight_bytes: self.reclaimable_retained_payload_bytes(),
-                // A forward's streamed weights are dropped when it completes.
-                stream_slot_bytes: 0,
+                stream_slot_bytes: held_dense_stream_slot_bytes,
             },
             in_flight_weight_bytes: self
                 .memory_ledger_shape()
-                .stream_slot_bytes_for(ledger_phase),
+                .stream_slot_bytes_for(ledger_phase)
+                .saturating_sub(held_dense_stream_slot_bytes),
             active_bytes_before_step: forward_readings.active_bytes_before_forward,
             active_bytes_after_step: forward_readings.active_bytes_after_forward,
             peak_bytes_during_step: forward_readings.peak_bytes_during_forward,
@@ -564,6 +565,7 @@ impl Qwen3_5Model {
     /// The request is over. A redo left unsettled gives its room back; any
     /// retained live turn session context stays accounted in the ledger.
     pub fn govern_request_end(&self, request_id: u64, retained_context_bytes: u64) {
+        self.release_dense_streaming_slots();
         let abandoned_redo_attempt = self
             .governed_memory
             .pending_redo_attempt

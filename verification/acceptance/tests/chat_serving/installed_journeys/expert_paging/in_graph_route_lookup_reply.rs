@@ -285,6 +285,11 @@ async fn write_greedy_reply(
         .expect("the engine takes the route lookup");
     paging_engine
         .engine
+        .set_hosted_drafter_writes_replies_for_tests(false)
+        .await
+        .expect("the engine takes the hosted drafter switch");
+    paging_engine
+        .engine
         .set_multi_token_prediction_draft_tokens_for_tests(compared_reply.draft_token_count)
         .await
         .expect("the engine takes the draft count");

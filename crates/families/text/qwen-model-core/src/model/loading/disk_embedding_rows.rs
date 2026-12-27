@@ -2,24 +2,27 @@
 //!
 //! A dense model that does not fit its limit cannot afford its whole
 //! embedding table resident: 0.83 GB for the Ornith 9B 6-bit build, of which a
-//! forward touches one row per token. This reader fetches only those rows
-//! through the bounded-range reader and then runs the same gather and
-//! dequantization the in-memory lookup runs, so the embeddings are identical.
+//! forward touches one row per token. This reader fetches only those rows via
+//! direct positional file reads straight into evaluated MLX arrays — avoiding
+//! MLX CPU-stream `Load` primitives and GPU-CPU cross-stream waits — and then
+//! runs the same gather and dequantization the in-memory lookup runs, so the
+//! embeddings are identical.
 //!
-//! The reader needs the token ids on the host. The engine already
-//! has them there (it decodes from a host token id), so reading them back
-//! costs a small round trip. The text model reads every dense model's rows
-//! this way, whether or not its weights fit the limit.
+//! When the engine already knows the token IDs on the host (plain decode,
+//! draft-tree verification, DFlash2 drafting, visual prefill), callers pass
+//! them through [`Qwen3_5DiskEmbeddingRows::embed_host_token_ids`] so no
+//! GPU-to-host evaluation round trip happens at all.
 
 use crate::model_math::compressed_lexicon::CompressedLexicon;
 use std::fs::File;
 
-use mlx_bridge::MlxArray;
-use runtime_integration::{BoundedReadInterval, MlxRuntime};
+use mlx_bridge::{MlxArray, MlxDtype};
+use runtime_integration::{BoundedReadInterval, MlxRuntime, array_from_raw_bytes};
 
 use crate::artifacts::ValidatedQwen3_5Artifact;
 use crate::model::embedding_row_reads::{
     EmbeddingRowSelection, EmbeddingTableLayout, embedding_row_intervals, select_embedding_rows,
+    select_embedding_rows_u32,
 };
 use crate::model_math::decoder_layer_weights::Qwen3_5AffineWeights;
 use text_generation::execution_error::TextExecutionError;
@@ -50,7 +53,6 @@ pub struct Qwen3_5DiskEmbeddingRows {
     pub affine_tables: Option<AffineEmbeddingTables>,
 }
 
-const ROWS_TENSOR_NAME: &str = "embedding_rows";
 const EMBEDDING_TENSOR_PREFIX: &str = "language_model.model.embed_tokens";
 
 impl Qwen3_5DiskEmbeddingRows {
@@ -122,13 +124,50 @@ impl Qwen3_5DiskEmbeddingRows {
         runtime.evaluate_arrays(&[token_indices])?;
         let token_ids = token_indices.to_vec_i32()?;
         let row_selection = select_embedding_rows(&token_ids, self.weight_table.layout.row_count)?;
+        self.embed_row_selection(
+            runtime,
+            &row_selection,
+            token_indices_shape,
+            bound_embedding_weights,
+        )
+    }
+
+    /// Embeds host-resident `host_token_ids` as `[1, tokens, hidden]` without
+    /// evaluating any device token-index array.
+    pub fn embed_host_token_ids(
+        &self,
+        runtime: &MlxRuntime,
+        host_token_ids: &[u32],
+        bound_embedding_weights: &Qwen3_5AffineWeights,
+    ) -> Result<MlxArray, TextExecutionError> {
+        let token_count =
+            i32::try_from(host_token_ids.len()).map_err(|_| TextExecutionError::InvalidInput {
+                description: "host token count exceeds the MLX int32 range",
+            })?;
+        let row_selection =
+            select_embedding_rows_u32(host_token_ids, self.weight_table.layout.row_count)?;
+        self.embed_row_selection(
+            runtime,
+            &row_selection,
+            vec![1, token_count],
+            bound_embedding_weights,
+        )
+    }
+
+    fn embed_row_selection(
+        &self,
+        runtime: &MlxRuntime,
+        row_selection: &EmbeddingRowSelection,
+        token_indices_shape: Vec<i32>,
+        bound_embedding_weights: &Qwen3_5AffineWeights,
+    ) -> Result<MlxArray, TextExecutionError> {
         let selected_row_indices = runtime.array_from_i32(
             &row_selection.selected_row_index_by_token,
             &token_indices_shape,
         )?;
         let embedding_rows = self.gathered_rows(
             runtime,
-            &row_selection,
+            row_selection,
             &selected_row_indices,
             bound_embedding_weights,
         )?;
@@ -272,55 +311,131 @@ pub fn disk_row_table(
     }))
 }
 
-/// Reads the selected rows of one table as a lazy `[rows, row_shape..]` array.
+/// Reads the selected rows of one table directly from the shard descriptor
+/// into an already-evaluated `[rows, row_shape..]` array, avoiding MLX
+/// CPU-stream `Load` primitives and GPU-CPU cross-stream waits.
 pub(crate) fn read_table_rows(
-    runtime: &MlxRuntime,
+    _runtime: &MlxRuntime,
     embedding_table: &DiskEmbeddingTable,
     row_selection: &EmbeddingRowSelection,
 ) -> Result<MlxArray, TextExecutionError> {
     let read_intervals: Vec<BoundedReadInterval> =
         embedding_row_intervals(embedding_table.layout, &row_selection.distinct_row_ids);
-    let rows_payload_bytes =
-        (row_selection.distinct_row_ids.len() * embedding_table.layout.row_byte_count) as u64;
-    let mut rows_shape = vec![row_selection.distinct_row_ids.len()];
-    rows_shape.extend_from_slice(&embedding_table.row_shape);
-    let synthetic_header_bytes = synthetic_rows_header(
-        &embedding_table.stored_dtype,
-        &rows_shape,
-        rows_payload_bytes,
-    );
-    let duplicated_shard_file = embedding_table
-        .shard_file
-        .try_clone()
-        .map_err(duplicated_descriptor_error)?;
-    let rows_load = runtime.load_safetensors_from_bounded_ranges(
-        duplicated_shard_file,
-        synthetic_header_bytes,
-        read_intervals,
-        rows_payload_bytes,
-        None,
+    let rows_payload_bytes = row_selection
+        .distinct_row_ids
+        .len()
+        .checked_mul(embedding_table.layout.row_byte_count)
+        .ok_or_else(|| invalid_embedding_table("embedding row payload size overflows usize"))?;
+    let mut raw_row_bytes = vec![0_u8; rows_payload_bytes];
+    read_intervals_into_buffer(
+        &embedding_table.shard_file,
+        &read_intervals,
+        &mut raw_row_bytes,
     )?;
-    Ok(rows_load.tensor(ROWS_TENSOR_NAME)?)
+    let stored_dtype = parse_safetensors_dtype(&embedding_table.stored_dtype).ok_or_else(|| {
+        invalid_embedding_table("unsupported SafeTensors dtype in on-disk embedding table")
+    })?;
+    let rows_shape = build_rows_shape(
+        row_selection.distinct_row_ids.len(),
+        &embedding_table.row_shape,
+    )?;
+    Ok(array_from_raw_bytes(
+        &raw_row_bytes,
+        &rows_shape,
+        stored_dtype,
+    )?)
 }
 
-/// A one-tensor SafeTensors header describing the selected rows as one
-/// contiguous virtual payload.
-fn synthetic_rows_header(
-    stored_dtype: &str,
-    rows_shape: &[usize],
-    rows_payload_bytes: u64,
-) -> Vec<u8> {
-    let encoded_header = serde_json::json!({
-        ROWS_TENSOR_NAME: {
-            "dtype": stored_dtype,
-            "shape": rows_shape,
-            "data_offsets": [0, rows_payload_bytes],
+fn read_intervals_into_buffer(
+    shard_file: &File,
+    read_intervals: &[BoundedReadInterval],
+    destination_bytes: &mut [u8],
+) -> Result<(), TextExecutionError> {
+    for interval in read_intervals {
+        let destination_start = usize::try_from(interval.virtual_payload_offset)
+            .map_err(|_| invalid_embedding_table("row payload offset exceeds usize"))?;
+        let destination_end = destination_start
+            .checked_add(interval.source_byte_count)
+            .ok_or_else(|| invalid_embedding_table("row payload span overflows usize"))?;
+        let destination_slice = destination_bytes
+            .get_mut(destination_start..destination_end)
+            .ok_or_else(|| {
+                invalid_embedding_table("row payload span exceeds destination buffer")
+            })?;
+        read_exact_at_file_offset(shard_file, interval.source_file_offset, destination_slice)?;
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+pub fn read_exact_at_file_offset(
+    shard_file: &File,
+    file_offset: u64,
+    destination: &mut [u8],
+) -> Result<(), TextExecutionError> {
+    use std::os::unix::fs::FileExt;
+    shard_file
+        .read_exact_at(destination, file_offset)
+        .map_err(|source| TextExecutionError::WeightSourceDescriptor {
+            description: "could not read tensor bytes from the shard descriptor",
+            source,
+        })
+}
+
+#[cfg(windows)]
+pub fn read_exact_at_file_offset(
+    shard_file: &File,
+    mut file_offset: u64,
+    mut destination: &mut [u8],
+) -> Result<(), TextExecutionError> {
+    use std::os::windows::fs::FileExt;
+    while !destination.is_empty() {
+        let bytes_read = shard_file
+            .seek_read(destination, file_offset)
+            .map_err(|source| TextExecutionError::WeightSourceDescriptor {
+                description: "could not read tensor bytes from the shard descriptor",
+                source,
+            })?;
+        if bytes_read == 0 {
+            return Err(TextExecutionError::WeightSourceDescriptor {
+                description: "unexpected end of file reading tensor bytes from shard",
+                source: std::io::Error::from(std::io::ErrorKind::UnexpectedEof),
+            });
         }
-    })
-    .to_string()
-    .into_bytes();
-    let mut header_bytes = Vec::with_capacity(8 + encoded_header.len());
-    header_bytes.extend_from_slice(&(encoded_header.len() as u64).to_le_bytes());
-    header_bytes.extend_from_slice(&encoded_header);
-    header_bytes
+        file_offset = file_offset.saturating_add(bytes_read as u64);
+        destination = &mut destination[bytes_read..];
+    }
+    Ok(())
+}
+
+fn build_rows_shape(row_count: usize, row_shape: &[usize]) -> Result<Vec<i32>, TextExecutionError> {
+    let mut rows_shape = Vec::with_capacity(1 + row_shape.len());
+    rows_shape.push(
+        i32::try_from(row_count)
+            .map_err(|_| invalid_embedding_table("selected row count exceeds MLX int32 range"))?,
+    );
+    for &dimension in row_shape {
+        rows_shape.push(i32::try_from(dimension).map_err(|_| {
+            invalid_embedding_table("embedding row dimension exceeds MLX int32 range")
+        })?);
+    }
+    Ok(rows_shape)
+}
+
+/// Parses a SafeTensors header dtype tag into its MLX dtype, or `None` when
+/// unsupported for direct positional slab or row reads.
+#[must_use]
+pub fn parse_safetensors_dtype(stored_dtype: &str) -> Option<MlxDtype> {
+    match stored_dtype {
+        "U32" => Some(MlxDtype::UInt32),
+        "BF16" => Some(MlxDtype::BFloat16),
+        "F16" => Some(MlxDtype::Float16),
+        "F32" => Some(MlxDtype::Float32),
+        "I32" => Some(MlxDtype::Int32),
+        "U16" => Some(MlxDtype::UInt16),
+        "I16" => Some(MlxDtype::Int16),
+        "U8" => Some(MlxDtype::UInt8),
+        "I8" => Some(MlxDtype::Int8),
+        _ => None,
+    }
 }

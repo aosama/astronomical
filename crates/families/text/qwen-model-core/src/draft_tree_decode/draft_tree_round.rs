@@ -20,7 +20,7 @@ use super::draft_round_target::{DraftRoundTarget, RoundTree};
 use crate::configuration::Qwen3_5Config;
 use engine_core::speculative_decoding::dflash_drafter::{
     DFlashDraftTarget, DFlashDrafterConfiguration, DrafterContextStates, DynamicContextShortlist,
-    RenewalRewardCostModel, StaticShortlistLookup, drafted_hidden_rows,
+    RenewalRewardCostModel, StaticShortlistLookup, drafted_hidden_rows_for_host_token_ids,
     served_longest_block_row_count, tree_block_row_count,
 };
 use engine_core::speculative_decoding::draft_policy::DraftPolicy;
@@ -651,16 +651,15 @@ fn drafted_tree_rows<Target: DraftRoundTarget>(
     let block_row_count = tree_block_row_count(tree_options.node_budget, longest_block_row_count);
     let mut block_ids = vec![configuration.mask_token_id; block_row_count];
     block_ids[0] = round_request.bonus_token_id;
-    let block = runtime.array_from_u32(&block_ids, &[1, block_row_count as i32])?;
     let model_base = model.draft_tree_model_base();
     let target: &dyn DFlashDraftTarget = model_base;
-    let hidden_rows = drafted_hidden_rows(
+    let hidden_rows = drafted_hidden_rows_for_host_token_ids(
         runtime,
         &draft_runtime.drafter_weights,
         configuration,
         target,
         context_states,
-        &block,
+        &block_ids,
         &pending_tap_rows,
     )?;
     if tree_options.is_linear_chain()

@@ -411,3 +411,53 @@ fn should_never_read_to_keep_storage_awake_unless_asked_to() {
     std::thread::sleep(std::time::Duration::from_millis(20));
     assert_eq!(reader.awake_read_count(), 0);
 }
+
+#[test]
+fn should_copy_from_mapped_read_only_file_in_parallel_and_reject_mismatched_lengths() {
+    let file = numbered_block_file(8);
+    let mapped = crate::MappedReadOnlyFile::map(file.as_file())
+        .expect("file should map")
+        .expect("non-empty file produces a mapping");
+    assert_eq!(mapped.byte_length(), 8 * BLOCK_BYTES);
+    assert!(mapped.slice_at((8 * BLOCK_BYTES) as u64, 1).is_none());
+    assert!(!mapped.is_page_resident((8 * BLOCK_BYTES) as u64));
+
+    let reader = ExpertRecordReader::new(3).expect("the reader starts");
+    let mut destinations = vec![vec![0xFF_u8; BLOCK_BYTES]; 4];
+    let mut copies = Vec::new();
+    for (index, destination) in destinations.iter_mut().enumerate() {
+        let source = mapped
+            .slice_at(((7 - index) * BLOCK_BYTES) as u64, BLOCK_BYTES)
+            .expect("mapped slice in range");
+        copies.push(crate::MemoryCopy {
+            source,
+            destination: destination.as_mut_slice(),
+        });
+    }
+    reader
+        .copy_parallel(&mut copies)
+        .expect("parallel copy should succeed");
+    drop(copies);
+    for (index, destination) in destinations.iter().enumerate() {
+        assert!(destination.iter().all(|&byte| byte == (7 - index) as u8));
+    }
+
+    // Touching the mapped file brought its pages into `macos_file_cache`.
+    assert!(mapped.is_page_resident(0));
+
+    let mut short_destination = vec![0_u8; BLOCK_BYTES - 1];
+    let mismatched_error = reader
+        .copy_parallel(&mut [crate::MemoryCopy {
+            source: mapped.slice_at(0, BLOCK_BYTES).expect("first block"),
+            destination: short_destination.as_mut_slice(),
+        }])
+        .expect_err("mismatched copy lengths must fail");
+    assert_eq!(mismatched_error, RecordReadError::RecordTruncated);
+}
+
+#[test]
+fn should_return_none_when_mapping_an_empty_file() {
+    let empty_file = tempfile::NamedTempFile::new().expect("empty file");
+    let mapped = crate::MappedReadOnlyFile::map(empty_file.as_file()).expect("map call succeeds");
+    assert!(mapped.is_none());
+}

@@ -30,8 +30,9 @@ pub fn materialize_and_detach_table_weights<Page: ExpertSlotPage>(
     materialize_and_detach_table_weight_batch(runtime, std::slice::from_ref(weights))
 }
 
-/// Evaluates and detaches every array across a batch of warm-table owners in
-/// one GPU synchronization instead of one blocking evaluation per layer.
+/// Evaluates and detaches every array across a batch of warm-table owners —
+/// plus any family-owned derived views such as 1-expert fused-MoE slices — in
+/// one GPU synchronization instead of separate growth and prewarm syncs.
 pub fn materialize_and_detach_table_weight_batch<Page: ExpertSlotPage>(
     runtime: &MlxRuntime,
     weight_pages: &[Page],
@@ -39,9 +40,18 @@ pub fn materialize_and_detach_table_weight_batch<Page: ExpertSlotPage>(
     if weight_pages.is_empty() {
         return Ok(());
     }
+    let mut prepared_views = Vec::with_capacity(weight_pages.len());
+    for weights in weight_pages {
+        if let Some(page_views) = weights.prepare_derived_views(runtime)? {
+            prepared_views.push(page_views);
+        }
+    }
     let mut array_references = Vec::new();
     for weights in weight_pages {
         weights.append_page_arrays(&mut array_references);
+    }
+    for page_views in &prepared_views {
+        page_views.append_view_arrays(&mut array_references);
     }
     runtime.evaluate_arrays(&array_references)?;
     for array in array_references {
@@ -49,6 +59,9 @@ pub fn materialize_and_detach_table_weight_batch<Page: ExpertSlotPage>(
             operation: "detach a warm table from its lazy graph",
             description: error.to_string(),
         })?;
+    }
+    for page_views in prepared_views {
+        page_views.commit_evaluated_views()?;
     }
     Ok(())
 }

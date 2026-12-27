@@ -22,6 +22,8 @@ pub mod decoder_state;
 pub mod engine_errors;
 #[cfg(feature = "direct-mlx")]
 pub mod engine_request;
+#[cfg(feature = "direct-mlx")]
+pub mod engine_request_sampling;
 #[cfg(any(all(test, feature = "direct-mlx"), feature = "test-support"))]
 pub mod engine_request_test_support;
 #[cfg(feature = "direct-mlx")]
