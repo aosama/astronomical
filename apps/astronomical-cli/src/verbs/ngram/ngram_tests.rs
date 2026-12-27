@@ -29,8 +29,26 @@ fn should_parse_positive_negative_and_escaped_ngram_cli_subcommands() {
         Err(UsageError::UnknownNgramSubcommand("bogus".to_owned()))
     );
 
-    // Negative: delete without --id or --entity
+    // Negative: delete without --id or --entity, and create without --name
     assert!(parse_ngram_command(&os_args(&["delete"])).is_err());
+    assert!(parse_ngram_command(&os_args(&["create"])).is_err());
+
+    // Positive: create explicit custom N-gram model
+    let parsed_create = parse_ngram_command(&os_args(&[
+        "create",
+        "--from",
+        "Qwen4-35B-Base",
+        "--name",
+        "Qwen4-35B-Custom",
+    ]))
+    .expect("parse create");
+    assert_eq!(parsed_create.model_id.as_deref(), Some("Qwen4-35B-Base"));
+    assert_eq!(
+        parsed_create.action,
+        NgramDaemonAction::CreateCustomModel {
+            custom_model_id: "Qwen4-35B-Custom".to_owned(),
+        }
+    );
 
     // Boundary & positive: single-quote escaping in `insert`
     let parsed_insert = parse_ngram_command(&os_args(&[

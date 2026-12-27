@@ -67,12 +67,30 @@ impl Qwen4NgramCompilerSession {
         catalog_path: &Path,
         compiler_settings: FactCompilerSettings,
     ) -> Result<Self, Qwen4NgramCompilerError> {
+        Self::open_with_mode(
+            model_id,
+            checkpoint_directory,
+            catalog_path,
+            compiler_settings,
+            true,
+        )
+    }
+
+    /// Opens Qwen4's checkpoint in either read-only exploration mode (`writable = false`)
+    /// or writable custom-model compilation mode (`writable = true`).
+    pub fn open_with_mode(
+        model_id: &str,
+        checkpoint_directory: &Path,
+        catalog_path: &Path,
+        compiler_settings: FactCompilerSettings,
+        writable: bool,
+    ) -> Result<Self, Qwen4NgramCompilerError> {
         let mut config = Qwen4CheckpointConfig::from_model_directory(checkpoint_directory)?;
         let shard_map = SafetensorsShardMap::open(checkpoint_directory)?;
         config.reconcile_unquantized_modules(&shard_map.tensor_names());
         let tokenizer =
             TiktokenBpe::from_model_directory(checkpoint_directory, config.vocabulary_size)?;
-        let ngram_store = NgramShardFileStore::open(&config, &shard_map, true)?;
+        let ngram_store = NgramShardFileStore::open(&config, &shard_map, writable)?;
         let catalog = NgramCatalogStore::load_or_empty(catalog_path)?;
         Ok(Self {
             model_id: model_id.to_owned(),
@@ -160,13 +178,17 @@ impl Qwen4NgramCompilerSession {
     /// Builds `DESCRIBE NGRAM` telemetry for the open writable clone session.
     #[must_use]
     pub fn overview(&self) -> NgramDatabaseOverview {
+        let slot = qwen4_ngram_store::writable_clone::WritableCloneSlot::inspect_model(
+            &self.model_id,
+            &self.checkpoint_directory,
+        );
         build_ngram_database_overview(
             OverviewPaths {
                 model_id: &self.model_id,
-                base_model_directory: &self.checkpoint_directory,
-                active_checkpoint_directory: &self.checkpoint_directory,
+                model_directory: &self.checkpoint_directory,
                 catalog_path: &self.catalog_path,
-                writable_clone_ready: true,
+                is_custom_ngram_model: slot.is_custom_ngram_model,
+                base_model_id: slot.base_model_id.as_deref(),
             },
             &self.config,
             &self.shard_map,

@@ -402,9 +402,11 @@ mod astro_ssd_prompt_cache_clear_protocol {
             let worker_command = WorkerCommand::NgramDatabase {
                 request_id: crate::RequestId::new(91),
                 job: ngram_database_contract::NgramWorkerJob {
-                    model_id: "Qwen4-35B-A3B".to_owned(),
-                    writable_checkpoint_directory: "/state/ngram/checkpoint".to_owned(),
-                    catalog_path: "/state/ngram/catalog.json".to_owned(),
+                    model_id: "Qwen4-35B-A3B-Custom".to_owned(),
+                    checkpoint_directory: "/state/models/local/Qwen4-35B-A3B-Custom".to_owned(),
+                    catalog_path:
+                        "/state/models/local/Qwen4-35B-A3B-Custom/.astronomical-ngram-catalog.json"
+                            .to_owned(),
                     compiler_settings: ngram_database_contract::FactCompilerSettings::default(),
                     operation: ngram_database_contract::NgramWorkerOperation::ContinueRefinements,
                 },

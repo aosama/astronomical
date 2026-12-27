@@ -17,11 +17,13 @@ pub fn execute_ngram_worker_job(
 
     use crate::coordinator::Qwen4NgramCompilerSession;
 
-    let mut session = Qwen4NgramCompilerSession::open(
+    let writable = job.operation.requires_writable_checkpoint();
+    let mut session = Qwen4NgramCompilerSession::open_with_mode(
         &job.model_id,
-        Path::new(&job.writable_checkpoint_directory),
+        Path::new(&job.checkpoint_directory),
         Path::new(&job.catalog_path),
         job.compiler_settings,
+        writable,
     )?;
     let (output, mutated_disk_rows) = match job.operation {
         NgramWorkerOperation::ExecuteCommand {

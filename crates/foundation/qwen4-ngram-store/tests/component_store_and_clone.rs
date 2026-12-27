@@ -1,5 +1,5 @@
 //! Component tests for SafeTensors positional row I/O, SHA-256 catalog backups,
-//! isolated writable checkpoint cloning, and zero-GPU disk `SELECT` / `DELETE`.
+//! explicit user-named customized N-gram model creation, and read-only base protection.
 
 use std::fs;
 use std::path::Path;
@@ -15,7 +15,7 @@ use qwen4_ngram_store::disk_inspector::{
 use qwen4_ngram_store::ngram_geometry::Qwen4NgramGeometry;
 use qwen4_ngram_store::ngram_shard_io::NgramShardFileStore;
 use qwen4_ngram_store::safetensors_index::SafetensorsShardMap;
-use qwen4_ngram_store::writable_clone::WritableCloneSlot;
+use qwen4_ngram_store::writable_clone::{WritableCloneSlot, create_custom_ngram_model};
 use serde_json::json;
 use tempfile::tempdir;
 
@@ -55,6 +55,11 @@ fn write_synthetic_qwen4_checkpoint(directory: &Path) -> Qwen4CheckpointConfig {
         }
     });
     fs::write(directory.join("config.json"), config_doc.to_string()).expect("write config.json");
+    fs::write(
+        directory.join(".astronomical-library-provenance.json"),
+        r#"{"huggingface_id":"org/qwen4-test"}"#,
+    )
+    .expect("write simulated library provenance");
     let config = Qwen4CheckpointConfig::from_model_directory(directory).expect("parse config");
     let geometry = Qwen4NgramGeometry::from_config(&config);
     build_synthetic_safetensors(directory, &geometry);
@@ -133,46 +138,53 @@ fn build_synthetic_safetensors(directory: &Path, geometry: &Qwen4NgramGeometry) 
 }
 
 #[test]
-fn should_keep_base_checkpoint_untouched_while_mutating_and_restoring_writable_clone() {
+fn should_create_distinct_custom_model_strip_upstream_provenance_and_keep_base_untouched() {
     let temp = tempdir().expect("tempdir");
-    let base_dir = temp.path().join("base_qwen4");
-    let state_dir = temp.path().join("state");
+    let models_dir = temp.path().join("models");
+    let base_dir = models_dir.join("org").join("qwen4-test");
     fs::create_dir_all(&base_dir).expect("create base dir");
     let base_config = write_synthetic_qwen4_checkpoint(&base_dir);
     let base_safetensors_before = fs::read(base_dir.join("model.safetensors")).expect("read base");
 
-    let slot = WritableCloneSlot::resolve(&state_dir, "org/qwen4-test", &base_dir);
-    assert!(!slot.is_writable_clone_ready());
-    assert_eq!(slot.effective_serving_directory(), base_dir);
+    // Base checkpoint is read-only and refuses mutations directly.
+    let base_slot = WritableCloneSlot::inspect_model("qwen4-test", &base_dir);
+    assert!(!base_slot.is_custom_ngram_model);
+    assert!(base_slot.require_writable_custom_model().is_err());
+    assert!(Qwen4DiskNgramInspector::open_writable_existing_clone(base_slot.clone()).is_err());
 
-    // Inspection before cloning reads directly from the pristine base checkpoint.
-    let initial_inspector =
-        Qwen4DiskNgramInspector::open_readonly(slot.clone()).expect("readonly inspector");
-    let initial_overview = initial_inspector.overview(false);
-    assert_eq!(initial_overview.active_fact_count, 0);
-    assert!(!initial_overview.writable_clone_ready);
+    // Create explicit user-named custom N-gram model under <models_dir>/local/qwen4-test-custom.
+    let custom_slot =
+        create_custom_ngram_model(&models_dir, "qwen4-test", &base_dir, "qwen4-test-custom")
+            .expect("create custom model");
+    assert!(custom_slot.is_custom_ngram_model);
+    assert_eq!(custom_slot.model_id, "qwen4-test-custom");
+    assert_eq!(custom_slot.base_model_id.as_deref(), Some("qwen4-test"));
+    assert_eq!(
+        custom_slot.checkpoint_directory.file_name().unwrap(),
+        "qwen4-test-custom"
+    );
+    assert!(
+        !custom_slot
+            .checkpoint_directory
+            .join(".astronomical-library-provenance.json")
+            .exists(),
+        "upstream library provenance must be stripped so catalog updates never overwrite custom facts"
+    );
 
-    // Materialize writable clone and mutate row 42 inside the clone.
-    let (clone_dir, fact_id) = mutate_row_42_in_writable_clone(&slot, &base_config);
-
-    // Base checkpoint MUST remain 100% byte-for-byte identical!
+    let fact_id = mutate_row_42_in_custom_model(&custom_slot, &base_config);
     let base_safetensors_after =
         fs::read(base_dir.join("model.safetensors")).expect("re-read base");
     assert_eq!(base_safetensors_before, base_safetensors_after);
 
-    // Serving directory now routes to the writable clone while active facts exist.
-    assert_eq!(slot.effective_serving_directory(), clone_dir);
-    let post_inspector = Qwen4DiskNgramInspector::open_readonly(slot.clone()).expect("reopen");
+    let post_inspector = Qwen4DiskNgramInspector::open_readonly(custom_slot.clone()).expect("open");
     let selected = post_inspector
         .select_verified_facts(&WhereClause::default())
         .expect("select facts");
     assert_eq!(selected.len(), 1);
     assert!(selected[0].all_disk_rows_intact);
-    assert!(selected[0].live_mean_row_l2_norm > 5.0);
 
-    // Pure-disk DELETE restores exact pre-trained bytes and routes serving back to base_dir.
     let delete_outcome = try_delete_facts_on_disk(
-        &slot,
+        &custom_slot,
         &WhereClause {
             id: Some(fact_id),
             ..WhereClause::default()
@@ -183,19 +195,16 @@ fn should_keep_base_checkpoint_untouched_while_mutating_and_restoring_writable_c
         delete_outcome,
         DiskDeleteOutcome::CompletedOnDisk(_)
     ));
-    assert_eq!(slot.effective_serving_directory(), base_dir);
-    let clone_safetensors_restored =
-        fs::read(clone_dir.join("model.safetensors")).expect("read restored clone");
-    assert_eq!(base_safetensors_before, clone_safetensors_restored);
+    let custom_restored =
+        fs::read(custom_slot.checkpoint_directory.join("model.safetensors")).expect("read custom");
+    assert_eq!(base_safetensors_before, custom_restored);
 }
 
-fn mutate_row_42_in_writable_clone(
+fn mutate_row_42_in_custom_model(
     slot: &WritableCloneSlot,
     base_config: &Qwen4CheckpointConfig,
-) -> (std::path::PathBuf, u64) {
-    let clone_dir = slot.ensure_writable_clone().expect("ensure writable clone");
-    assert!(slot.is_writable_clone_ready());
-    let clone_map = SafetensorsShardMap::open(&clone_dir).expect("open clone shard map");
+) -> u64 {
+    let clone_map = SafetensorsShardMap::open(&slot.checkpoint_directory).expect("open shard map");
     let clone_store =
         NgramShardFileStore::open(base_config, &clone_map, true).expect("open writable store");
     let original_bytes = clone_store.read_raw_head_row(42).expect("read row 42");
@@ -233,23 +242,44 @@ fn mutate_row_42_in_writable_clone(
     catalog
         .save_atomic(&slot.catalog_path)
         .expect("save catalog");
-    (clone_dir, fact_id)
+    fact_id
 }
 
 #[test]
-fn should_reject_out_of_bounds_rows_and_missing_delete_targets() {
+fn should_reject_invalid_custom_names_duplicate_names_and_out_of_bounds_rows() {
     let temp = tempdir().expect("tempdir");
-    let base_dir = temp.path().join("base_qwen4");
-    let state_dir = temp.path().join("state");
+    let models_dir = temp.path().join("models");
+    let base_dir = models_dir.join("org").join("qwen4-test");
     fs::create_dir_all(&base_dir).expect("create base dir");
     let _ = write_synthetic_qwen4_checkpoint(&base_dir);
-    let slot = WritableCloneSlot::resolve(&state_dir, "org/qwen4-test", &base_dir);
-    let inspector = Qwen4DiskNgramInspector::open_readonly(slot.clone()).expect("open");
+
+    for invalid_name in [
+        "",
+        "   ",
+        "../escape",
+        ".hidden",
+        "-dash",
+        "qwen4-test",
+        "bad/name",
+    ] {
+        assert!(
+            create_custom_ngram_model(&models_dir, "qwen4-test", &base_dir, invalid_name).is_err(),
+            "should reject `{invalid_name}`"
+        );
+    }
+    let created = create_custom_ngram_model(&models_dir, "qwen4-test", &base_dir, "qwen4-work")
+        .expect("first create");
+    assert!(
+        create_custom_ngram_model(&models_dir, "qwen4-test", &base_dir, "qwen4-work").is_err(),
+        "duplicate custom model name must be rejected"
+    );
+
+    let inspector = Qwen4DiskNgramInspector::open_readonly(created.clone()).expect("open");
     let past_end = inspector.overview(false).total_padded_rows;
     assert!(inspector.inspect_raw_row(past_end).is_err());
     assert!(
         try_delete_facts_on_disk(
-            &slot,
+            &created,
             &WhereClause {
                 id: Some(999),
                 ..WhereClause::default()
