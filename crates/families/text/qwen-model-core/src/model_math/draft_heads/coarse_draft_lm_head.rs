@@ -24,8 +24,8 @@ const MINIMUM_QUANTIZATION_BITS_FOR_COARSE_HEAD: i32 = 6;
 /// Production threshold below which an output head is already small enough that
 /// the two-stage coarse-to-exact gather does not pay off.
 pub const MINIMUM_VOCABULARY_ROWS_FOR_COARSE_HEAD: i32 = 65_536;
-/// Matches `vocabulary_top_k::MAXIMUM_TOP_K` so candidate selection stays on
-/// the single-pass Metal top-k kernel.
+/// Fits within `vocabulary_top_k::MAXIMUM_TOP_K` so candidate selection stays
+/// on the zero-alloca Metal top-k kernel.
 pub const COARSE_CANDIDATE_COUNT: i32 = 32;
 
 /// Three-bit coarse copy of a model's output head used for two-stage draft

@@ -8,7 +8,7 @@
 // and combine via Chan's parallel formula with shifted-origin per-thread sums.
 //
 // @input input T
-// @input params int always-small
+// @input params int32_t always-small
 // @output partial_stats float
 // @template T typename
 // @template C int

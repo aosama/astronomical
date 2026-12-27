@@ -82,6 +82,13 @@ measurements:
     description: "What finding the best tokens of a vocabulary-wide row costs, one call alone and fifty overlapped, at 1 to 16 rows. No model; seconds."
     test: "direct_mlx"
     filter: "vocabulary_top_k_cost"
+  - name: vocabulary-top-k-verdict
+    description: "Paired 12-round profiler verdicts comparing zero-alloca vocabulary_top_k (K = 20, 32, 40, 64) against MLX argpartition at 1, 7, and 16 rows on a 248,320-wide vocabulary (#2657). No model; seconds."
+    test: "performance_measurement"
+    filter: "should_give_verdict_for_vocabulary_top_k_up_to_64_against_argpartition"
+    features: ["direct-mlx", "performance-measurement"]
+    case_budget_seconds: 120
+    builds_workspace_binaries: false
   - name: primitive-dispatch-cost
     description: "What one GPU primitive costs when its tensor is small, and a one-row 4-bit weight multiply at a reply token's shapes: the floor of a token's fixed cost. No model; seconds."
     test: "direct_mlx"

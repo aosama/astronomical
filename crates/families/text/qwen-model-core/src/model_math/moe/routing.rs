@@ -11,6 +11,23 @@ const ROUTE_EXPERTS_OPERATION: &str = "route Qwen3.5-MoE sparse experts";
 const COMBINE_EXPERTS_OPERATION: &str = "combine Qwen3.5-MoE sparse and shared experts";
 
 /// Selects and optionally renormalizes the highest-probability sparse experts.
+///
+/// Kept on MLX's composed `softmax_axis` + `argpartition_axis` + gather path
+/// after profiling against `astro_family_qwen_model_core_moe_softmax_topk`
+/// (issue #2657):
+/// - Resident 1..=16-row decode and speculative verification already bypass
+///   this function via `FusedMoeDecodeKernels` (`gate_up_topk` for 1..=2 rows
+///   and `softmax_topk` for 3..=16 rows).
+/// - Across all 40 layers of a 35B-A3B (`NE = 256, TOPK = 8`, bf16) streamed
+///   or unfused forward, this path measured 0.40 ms wall / 0.22 ms GPU at 1
+///   row (vs 0.18 ms / 0.03 ms fused: ~0.22 ms or ~1% of a streamed token),
+///   0.36–0.41 ms at 4–16 rows, and 3.60 ms / 7.03 ms at 2,048 / 4,096 prefill
+///   rows (~1% of a prompt chunk). On 48 layers of `NE = 512, TOPK = 10` it
+///   measured 0.39 ms at 1 row and 9.51 ms at 2,048 rows.
+/// - Because the fused kernel's `fast::exp` and descending summation order
+///   shift normalized bf16 scores by 1 ULP on ~25% of rows, leaving this
+///   fallback composed preserves bit-exact prefill parity with MLX for <1%
+///   wall difference.
 pub fn qwen3_5_moe_route_experts(
     runtime: &MlxRuntime,
     router_logits: &MlxArray,

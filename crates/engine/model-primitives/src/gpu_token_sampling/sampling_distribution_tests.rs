@@ -65,6 +65,9 @@ fn should_keep_the_tokens_and_probabilities_of_the_full_vocabulary_law() {
         .expect("logits build");
     for (temperature_thousandths, top_p_thousandths, top_k) in [
         (700, 950, 20),
+        (700, 950, 32),
+        (700, 950, 40),
+        (700, 950, 64),
         (1_000, 950, 20),
         (1_000, 1_000, 20),
         (300, 500, 5),

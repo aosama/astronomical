@@ -1,24 +1,34 @@
-//! The `k` largest logits of every row, found in one pass over the
-//! vocabulary.
+//! The `k` largest logits of every row (`1 <= k <= 64`), found in one scan
+//! over the vocabulary without thread-local stack `alloca`s.
 //!
 //! Speculative decoding needs a few tokens per row from 248,320-wide rows
 //! twice a round: the drafter's candidates and the target's sampling
 //! distribution. MLX's argpartition orders the whole row to do it, which
-//! measured 2.7 ms for the drafter's 7 rows and 3.2 ms for a 16-row tree on
-//! an M5 Pro, against a few tenths of a millisecond to read those rows once.
+//! measured 1.17–1.20 ms wall (1.03–1.04 ms GPU) at 7 rows and 2.59–2.66 ms
+//! wall (2.45–2.46 ms GPU) at 16 rows across `top_k = 20..64` on an M5 Pro,
+//! against ~30 microseconds to read those rows once (`cargo measure
+//! vocabulary-top-k-verdict`, issue #2657).
 //!
-//! The row is cut into chunks, one threadgroup each, so a round's few rows
-//! still fill the GPU: with one threadgroup a row, a call on a draft
-//! round's 3 or 4 rows ran 3 or 4 threadgroups and took about 0.75 ms
-//! alone, where reading the rows once takes 5 microseconds
-//! (`cargo measure vocabulary-top-k-cost`). In each threadgroup every
-//! thread keeps the best `K` of its strided share in registers, each
-//! simdgroup merges its 32 lists by `K` rounds of `simd_max`, and the first
-//! simdgroup merges the 8 simdgroups' lists the same way, writing the
-//! chunk's best `K` with their logits. A second launch merges a row's
-//! chunk lists the same way. The result is exact and sorted best first;
-//! equal logits go to the lower token id. The Metal is in `metal/`, one
-//! file a pass and the shared ranking in `astro_primitive_vocabulary_top_k_body.metal`.
+//! The earlier per-thread `float best_values[K]; uint best_ids[K]` insertion
+//! sort spilled to thread-local stack memory and hit a 3x occupancy cliff at
+//! `K = 32` (3.25 ms GPU at 16 rows — slower than MLX argpartition). Each
+//! thread now tracks only three scalar register pairs (`v0..v2`, `id0..id2`,
+//! zero `alloca`s), bitonic-sorts the 256 per-thread winners in threadgroup
+//! memory to establish an exact lower-bound threshold `tau = sorted[K - 1]`,
+//! collects survivors `>= tau` (rescanning a thread's slice only if its third
+//! best also reached `tau`, which skips rescanning on >99% of inputs), and
+//! bitonic-sorts the collected candidates to emit the `K` best in parallel
+//! (falling back to an exact O(1)-register `K`-round reduction if an
+//! adversarial input produces > 512 survivors).
+//!
+//! Wide vocabularies (`>= 8,192` tokens) split every row — including 1- and
+//! 2-row calls — across up to 32 threadgroup chunks so even a single row fills
+//! the GPU (`0.07 ms` GPU at 1 row, `0.10 ms` at 7 rows, `0.13 ms` at 16 rows
+//! across `K = 20..64`, -70% to -95% GPU vs MLX argpartition). Narrow
+//! vocabularies run in one launch (`single_pass_top_k`). The result is exact
+//! and sorted best first; equal logits go to the lower token id. The Metal is
+//! in `metal/`, one file a pass and the shared ranking in
+//! `astro_primitive_vocabulary_top_k_body.metal`.
 
 use mlx_bridge::{MlxArray, MlxDtype, MlxMetalKernelOutput, MlxMetalKernelTemplateArgument};
 use runtime_integration::MlxRuntime;
@@ -31,13 +41,12 @@ use crate::metal_kernels::{
     ASTRO_PRIMITIVE_VOCABULARY_TOP_K_MERGE,
 };
 
-/// Eight simdgroups. A threadgroup's thread limit falls as each thread's
-/// registers grow, and a thread here holds `2 * K` of them: GitHub's
-/// virtual Macs allowed 640 threads at `K = 20` and only 384 at `K = 32`,
-/// where an M5 Pro allows 1,024 at both. 256 fits every limit seen.
+/// Eight simdgroups. Each thread tracks only three scalar register pairs
+/// (zero thread-local stack `alloca`s), so 256 threads fit every Metal device
+/// limit seen (including GitHub's virtual Macs) across the full `1..=64` range.
 const THREADS_PER_ROW: i32 = 256;
-/// The largest `k` a call may ask for: registers hold `K` pairs a thread.
-pub const MAXIMUM_TOP_K: i32 = 32;
+/// The largest `k` a call may ask for.
+pub const MAXIMUM_TOP_K: i32 = 64;
 
 /// The `kept_count` largest-logit token ids of every row of `logits`
 /// [1, rows, vocabulary], best first: [1, rows, kept_count] uint32.
@@ -96,7 +105,7 @@ fn run_vocabulary_top_k(
     let shape = logits.shape();
     if shape.len() != 3 || shape[0] != 1 || !(1..=MAXIMUM_TOP_K).contains(&kept_count) {
         return Err(sampling_failure(
-            "top-k reads [1, rows, vocabulary] logits and keeps 1 to 32 tokens a row",
+            "top-k reads [1, rows, vocabulary] logits and keeps 1 to 64 tokens a row",
         ));
     }
     let (row_count, vocabulary_size) = (shape[1], shape[2]);
@@ -221,9 +230,9 @@ fn merged_chunk_lists(
     )
 }
 
-/// One launch, one threadgroup a row: what one or two rows run, since a
-/// second launch cost a multi-token-prediction reply on Flash-Next about
-/// 1% (25.7 against 25.3 tokens a second) where it saved nothing.
+/// One launch, one threadgroup a row: used when the vocabulary is narrow
+/// enough (`< 2 * TOKENS_A_CHUNK_AT_LEAST`) that splitting into chunks would
+/// underfill each chunk.
 fn single_pass_top_k(
     runtime: &MlxRuntime,
     logits: &MlxArray,
@@ -305,18 +314,15 @@ fn unpack_final_top_k_outputs(
 }
 
 /// Chunks a row is cut into: enough threadgroups in all to fill the GPU
-/// for a round's few rows, no more for many rows, and never a chunk so
-/// short that a thread has only a few tokens.
+/// for a round's few rows (including 1-2 rows on wide vocabularies, where
+/// chunking cut 1-row GPU time from 0.27 ms to 0.07 ms in #2657), no more
+/// for many rows, and never a chunk so short that a thread has only a few
+/// tokens.
 const THREADGROUPS_TO_FILL_THE_GPU: i32 = 128;
-/// Rows a single launch serves; more are cut into chunks.
-const ROWS_ONE_PASS_SERVES: i32 = 2;
 const TOKENS_A_CHUNK_AT_LEAST: i32 = 4_096;
 const MOST_CHUNKS_A_ROW: i32 = 32;
 
 fn chunk_count_for(row_count: i32, vocabulary_size: i32) -> i32 {
-    if row_count <= ROWS_ONE_PASS_SERVES {
-        return 1;
-    }
     let chunks_to_fill_the_gpu = THREADGROUPS_TO_FILL_THE_GPU / row_count.max(1);
     let chunks_the_row_allows = vocabulary_size / TOKENS_A_CHUNK_AT_LEAST;
     chunks_to_fill_the_gpu

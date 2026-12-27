@@ -10,7 +10,7 @@
 // @input group_stats float
 // @input weight float
 // @input bias float
-// @input params int always-small
+// @input params int32_t always-small
 // @output output T
 // @template T typename
 // @template C int

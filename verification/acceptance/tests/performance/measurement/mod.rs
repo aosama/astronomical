@@ -52,3 +52,5 @@ mod ternary_prompt_projection_verdict;
 mod tree_gdn_prework_verdict;
 #[cfg(feature = "performance-measurement")]
 mod verdict_text;
+#[cfg(feature = "performance-measurement")]
+mod vocabulary_top_k_verdict;
