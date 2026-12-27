@@ -294,6 +294,29 @@ async fn should_cancel_active_request_and_report_idle_when_none_running() {
     assert_eq!(activity["recent_requests"][0]["status"], json!("cancelled"));
 }
 
+async fn send_raw_loopback_chat_request(bound_address: SocketAddr, user_agent: &str) -> String {
+    let request_body = chat_completion_payload().to_string();
+    let raw_http_request = format!(
+        "POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json\r\nUser-Agent: {user_agent}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        bound_address.port(),
+        request_body.len(),
+        request_body
+    );
+    let mut client_stream = tokio::net::TcpStream::connect(bound_address)
+        .await
+        .expect("loopback TCP client should connect");
+    client_stream
+        .write_all(raw_http_request.as_bytes())
+        .await
+        .expect("raw HTTP request should write");
+    let mut raw_response = Vec::new();
+    client_stream
+        .read_to_end(&mut raw_response)
+        .await
+        .expect("HTTP response should finish");
+    String::from_utf8_lossy(&raw_response).into_owned()
+}
+
 #[tokio::test]
 async fn should_resolve_os_verified_loopback_peer_process_separately_from_spoofed_user_agent() {
     let application = build_application(ready_chat_executor());
@@ -312,30 +335,21 @@ async fn should_resolve_os_verified_loopback_peer_process_separately_from_spoofe
         .await;
     });
 
-    let request_body = chat_completion_payload().to_string();
-    let raw_http_request = format!(
-        "POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json\r\nUser-Agent: Spoofed-First-Party-App/9.9\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-        bound_address.port(),
-        request_body.len(),
-        request_body
-    );
-
-    let mut client_stream = tokio::net::TcpStream::connect(bound_address)
-        .await
-        .expect("loopback TCP client should connect");
-    client_stream
-        .write_all(raw_http_request.as_bytes())
-        .await
-        .expect("raw HTTP request should write");
-    let mut raw_response = Vec::new();
-    client_stream
-        .read_to_end(&mut raw_response)
-        .await
-        .expect("HTTP response should finish");
-    let response_text = String::from_utf8_lossy(&raw_response);
+    let response_text =
+        send_raw_loopback_chat_request(bound_address, "Spoofed-First-Party-App/9.9").await;
     assert!(
         response_text.starts_with("HTTP/1.1 200"),
         "expected HTTP 200 over live loopback TCP, got: {response_text}"
+    );
+    let lowercase_response_headers = response_text
+        .split("\r\n\r\n")
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    assert!(
+        lowercase_response_headers.contains("content-length:")
+            && !lowercase_response_headers.contains("transfer-encoding: chunked"),
+        "non-streaming JSON response must preserve Content-Length framing, got headers:\n{lowercase_response_headers}"
     );
 
     let activity = read_json_body(

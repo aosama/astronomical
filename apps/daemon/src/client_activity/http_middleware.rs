@@ -9,9 +9,9 @@ use std::task::{Context, Poll};
 
 use axum::{
     Json,
-    body::{Body, BodyDataStream},
+    body::{Body, BodyDataStream, HttpBody},
     extract::{ConnectInfo, Request, State},
-    http::{HeaderMap, StatusCode, header},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     middleware::Next,
     response::{IntoResponse, Response},
 };
@@ -84,7 +84,22 @@ fn attach_guard_to_response_body(
     response: Response,
     active_guard: ActiveClientRequestGuard,
 ) -> Response {
-    let (parts, body) = response.into_parts();
+    let (mut parts, body) = response.into_parts();
+    // Wrapping a fixed-length body in `Body::from_stream` erases its exact
+    // `size_hint`, which would cause Hyper to switch non-streaming JSON
+    // responses from `Content-Length` to `Transfer-Encoding: chunked`.
+    // Preserve the exact length in `Content-Length` when known so HTTP/1.1
+    // framing stays identical to an unwrapped response while SSE streams
+    // (`exact() == None`) continue streaming with the guard held open.
+    if let Some(exact_content_length) = body.size_hint().exact()
+        && !parts.headers.contains_key(header::CONTENT_LENGTH)
+        && !parts.headers.contains_key(header::TRANSFER_ENCODING)
+    {
+        parts.headers.insert(
+            header::CONTENT_LENGTH,
+            HeaderValue::from(exact_content_length),
+        );
+    }
     let guarded_stream = GuardedBodyStream {
         inner: body.into_data_stream(),
         _guard: active_guard,
