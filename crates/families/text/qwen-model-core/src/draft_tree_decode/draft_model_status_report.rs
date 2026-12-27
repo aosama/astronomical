@@ -16,9 +16,9 @@ use super::engine_draft_runtime::{
     Qwen3_5SpeculativeDraftRuntime,
 };
 
-/// Reason given when a drafter pairs but this GPU lacks the kernels.
-pub const KERNELS_UNAVAILABLE_REASON: &str =
-    "this Mac's GPU cannot run the kernels drafting needs; an M5-family GPU can";
+/// Reason given when a drafter pairs but this device lacks the Metal tree
+/// kernels drafting needs.
+pub const KERNELS_UNAVAILABLE_REASON: &str = "this Mac's GPU cannot run the kernels drafting needs";
 
 fn drafting_status(draft_runtime: &Qwen3_5SpeculativeDraftRuntime) -> DraftModelStatus {
     DraftModelStatus::Drafting {

@@ -97,6 +97,15 @@ pub(crate) async fn load_engine_with_progress(
     qwen3_5_engine: &mut impl InferenceEngine,
     phase_name: &str,
 ) -> Option<ipc_protocol::WorkerEvent> {
+    load_engine_result_with_progress(qwen3_5_engine, phase_name)
+        .await
+        .neural_engine_prefill_event()
+}
+
+pub(crate) async fn load_engine_result_with_progress(
+    qwen3_5_engine: &mut impl InferenceEngine,
+    phase_name: &str,
+) -> model_serving::EngineLoadResult {
     let phase_started_at = Instant::now();
     let mut progress_interval = interval(PROGRESS_INTERVAL);
     progress_interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -106,11 +115,7 @@ pub(crate) async fn load_engine_with_progress(
     loop {
         tokio::select! {
             load_outcome = &mut load_future => {
-                // What the load says about Neural Engine prompt reading,
-                // when the setting is on.
-                return load_outcome
-                    .expect("the benchmark engine should load")
-                    .neural_engine_prefill_event();
+                return load_outcome.expect("the benchmark engine should load");
             }
             _ = progress_interval.tick() => eprintln!("[performance-attribution] status=progress phase={phase_name} elapsed_seconds={:.1} ETA_seconds=unknown", phase_started_at.elapsed().as_secs_f64()),
         }
@@ -120,6 +125,9 @@ pub(crate) async fn load_engine_with_progress(
 /// The text engine loaded as the test run's configuration names it:
 /// `model_directory` and `paging_experiment`'s MLX limit and prompt chunk.
 pub(crate) struct PagingExperimentEngine {
+    /// Readiness metadata reported at load (drafter status, custom Metal
+    /// kernels in use, expert memory mode, Neural Engine prefill status).
+    pub(crate) load_result: model_serving::EngineLoadResult,
     /// The load's Neural Engine prompt-reading event; `None` with it off.
     pub(crate) neural_engine_prefill_at_load: Option<ipc_protocol::WorkerEvent>,
     pub(crate) engine: Qwen3_5TextEngine,
@@ -165,9 +173,10 @@ pub(crate) async fn load_paging_experiment_engine_with(
             journey_options,
         ),
     );
-    let neural_engine_prefill_at_load =
-        load_engine_with_progress(&mut engine, load_phase_name).await;
+    let load_result = load_engine_result_with_progress(&mut engine, load_phase_name).await;
+    let neural_engine_prefill_at_load = load_result.neural_engine_prefill_event();
     PagingExperimentEngine {
+        load_result,
         neural_engine_prefill_at_load,
         engine,
         end_of_sequence_token_ids,

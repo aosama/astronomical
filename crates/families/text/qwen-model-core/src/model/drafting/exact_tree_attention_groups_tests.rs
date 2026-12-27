@@ -1,6 +1,16 @@
 use super::{
-    most_tree_rows_an_exact_attention_call_takes, should_use_row_exact_tree_attention_at_context,
+    most_tree_rows_an_exact_attention_call_takes,
+    should_split_mlx_tree_attention_into_exact_row_groups,
+    should_use_row_exact_tree_attention_at_context,
 };
+
+#[test]
+fn should_split_mlx_tree_attention_only_when_projections_are_register_ordered() {
+    assert!(should_split_mlx_tree_attention_into_exact_row_groups(true));
+    assert!(!should_split_mlx_tree_attention_into_exact_row_groups(
+        false
+    ));
+}
 
 #[test]
 fn should_take_five_rows_at_six_query_heads_a_key_value_head_and_four_at_eight() {

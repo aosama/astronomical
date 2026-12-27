@@ -316,10 +316,9 @@ pub(crate) fn load_pair_within_active_memory(active_memory_limit_bytes: usize) -
     // once this GPU's probe proves the kernel; every row count then uses it.
     let converted_projection_count = target
         .convert_projections_to_register_order(&mut attribution)
-        .expect("the projections convert")
-        .unwrap_or(0);
-    let register_order_enabled =
-        converted_projection_count > 0 || target.config.qwen4_exp_architecture().is_some();
+        .expect("the projections convert");
+    let register_order_enabled = converted_projection_count.is_some();
+    let converted_projection_count = converted_projection_count.unwrap_or(0);
     eprintln!("[dflash2] register-ordered projections: {converted_projection_count}");
     let config_document: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(drafter_directory.join("config.json"))

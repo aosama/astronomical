@@ -39,6 +39,24 @@ pub fn most_tree_rows_an_exact_attention_call_takes(
     row_count as i32
 }
 
+/// Whether MLX's fallback masked tree attention should split a tree across
+/// multiple `sdpa_vector` calls (`<= most_tree_rows_an_exact_attention_call_takes`
+/// rows each) to match one-row rounding bit for bit.
+///
+/// Splitting only buys bit-exact greedy parity when projections are also
+/// row-exact (`has_register_ordered_projections == true`). On GPUs without M5
+/// matrix units (issue #2649), projections stay in MLX's own affine layout and
+/// replies are held to rounding as mixture-of-experts targets are, so splitting
+/// reads the entire `astro_decoder_state_cache` KV slab 2–4x per full-attention
+/// layer for no exactness gain (on Dense 27B: 34.6 vs 19.2 ms at 2K keys and
+/// 61.7 vs 33.9 ms at 10K keys). One masked SDPA call reads the KV slab once.
+#[must_use]
+pub(in crate::model) const fn should_split_mlx_tree_attention_into_exact_row_groups(
+    has_register_ordered_projections: bool,
+) -> bool {
+    has_register_ordered_projections
+}
+
 /// Whether `row_exact_tree_attention` should serve a tree pass at
 /// `context_offset`.
 ///
@@ -67,6 +85,40 @@ pub(in crate::model) fn should_use_row_exact_tree_attention_at_context(
 }
 
 impl Qwen3_5ModelBase {
+    /// MLX's masked attention over the tree's rows: a single call reading the
+    /// `astro_decoder_state_cache` KV slabs once when projections stay in MLX's
+    /// layout (non-M5 GPUs, issue #2649), or split into exact vector-attention
+    /// row groups when projections are register-ordered (issue #2599).
+    pub(in crate::model) fn masked_tree_attention(
+        &self,
+        tree: &TreeRowInputs,
+        rotated_queries: &MlxArray,
+        active_keys: &MlxArray,
+        active_values: &MlxArray,
+        scale: f32,
+    ) -> Result<MlxArray, TextExecutionError> {
+        if !should_split_mlx_tree_attention_into_exact_row_groups(
+            self.optional_accelerators
+                .register_ordered_matmul_kernels
+                .is_some(),
+        ) {
+            return Ok(self.runtime.masked_scaled_dot_product_attention(
+                rotated_queries,
+                active_keys,
+                active_values,
+                scale,
+                &tree.attention_mask,
+            )?);
+        }
+        self.masked_attention_in_exact_row_groups(
+            tree,
+            rotated_queries,
+            active_keys,
+            active_values,
+            scale,
+        )
+    }
+
     /// MLX's masked attention over the tree's rows, a few rows a call
     /// (issue #2599).
     ///
