@@ -90,3 +90,46 @@ fn should_not_hold_the_whole_model_at_a_zero_byte_shortfall() {
         !EnginePlacement::CompleteResidencyDoesNotFit { shortfall_bytes: 0 }.holds_whole_model()
     );
 }
+
+#[test]
+fn should_handle_unprobed_governor_limit_at_exact_margin_boundary_and_zero_limit() {
+    use crate::ledger::ModelMemoryShape;
+
+    let shape = ModelMemoryShape {
+        core_weight_bytes: 2_000,
+        streamable_weight_bytes: 8_000,
+        reading_prompt_stream_slot_bytes: 1_000,
+        writing_reply_stream_slot_bytes: 500,
+    };
+    // Total weights = 10_000. At limit 10_204, margin = 10_204 / 50 = 204,
+    // so room = 10_000 >= 10_000 -> Fits exactly.
+    assert_eq!(
+        EnginePlacement::from_unprobed_governor_limit(10_204, shape),
+        EnginePlacement::CompleteResidencyFits
+    );
+    // One byte tighter (10_203): margin = 204, room = 9_999 < 10_000 -> 1 byte short.
+    assert_eq!(
+        EnginePlacement::from_unprobed_governor_limit(10_203, shape),
+        EnginePlacement::CompleteResidencyDoesNotFit { shortfall_bytes: 1 }
+    );
+    // Negative: zero limit cannot hold nonzero weights.
+    assert_eq!(
+        EnginePlacement::from_unprobed_governor_limit(0, shape),
+        EnginePlacement::CompleteResidencyDoesNotFit {
+            shortfall_bytes: 10_000
+        }
+    );
+    // Boundary: zero limit with zero weights holds an empty model.
+    assert_eq!(
+        EnginePlacement::from_unprobed_governor_limit(
+            0,
+            ModelMemoryShape {
+                core_weight_bytes: 0,
+                streamable_weight_bytes: 0,
+                reading_prompt_stream_slot_bytes: 0,
+                writing_reply_stream_slot_bytes: 0,
+            }
+        ),
+        EnginePlacement::CompleteResidencyFits
+    );
+}

@@ -1,4 +1,5 @@
 use super::ipc_worker_transport::open_ipc_worker_transport;
+use super::scripted_chat_test_doubles::{ScriptedChatEngine, ScriptedChatProcessor};
 use super::scripted_model_factory_test_doubles::{
     FirstCreationFailsScriptedModelFactory, LazyScriptedModelFactory, ScriptedFactoryWorker,
 };
@@ -489,4 +490,64 @@ async fn should_open_a_requested_swap_by_naming_the_model() {
     ));
 
     close_worker_transport(daemon_writer, worker_task).await;
+}
+
+/// When the loaded engine's live MemoryGovernor overturns the pre-load
+/// placement guess (#2679), the worker must adopt the settled placement on
+/// both direct startup and model swap.
+#[tokio::test]
+async fn should_adopt_settled_engine_placement_from_load_result_on_startup_and_swap() {
+    let mut scripted_engine = ScriptedChatEngine::new();
+    let settled_streaming_placement = crate::EnginePlacement::CompleteResidencyDoesNotFit {
+        shortfall_bytes: 512 * 1024 * 1024,
+    };
+    scripted_engine.settled_engine_placement = Some(settled_streaming_placement);
+
+    let mut worker = crate::EngineBackedWorker::new(ScriptedChatProcessor::new(), scripted_engine);
+    let (_daemon_reader, _daemon_writer, _worker_reader, worker_writer) =
+        open_ipc_worker_transport();
+    let mut event_writer = ipc_protocol::ProtocolWriter::new(worker_writer);
+    let mut loaded_runtime = worker.loaded_runtime.take();
+    let Some(crate::engine_backed_worker::LoadedRuntime::Autoregressive(loaded_model)) =
+        loaded_runtime.as_mut()
+    else {
+        panic!("direct chat worker must hold an autoregressive runtime");
+    };
+    worker
+        .announce_autoregressive_readiness(loaded_model, &mut event_writer)
+        .await
+        .expect("startup readiness announcement should succeed");
+    assert_eq!(worker.engine_placement, Some(settled_streaming_placement));
+}
+
+#[tokio::test]
+async fn should_adopt_settled_engine_placement_from_load_result_on_model_swap() {
+    let settled_streaming_placement = crate::EnginePlacement::CompleteResidencyDoesNotFit {
+        shortfall_bytes: 1_073_741_824,
+    };
+    let mut scripted_engine = ScriptedChatEngine::new();
+    scripted_engine.settled_engine_placement = Some(settled_streaming_placement);
+    let worker = ScriptedFactoryWorker::idle_with_model_factory(
+        FirstCreationFailsScriptedModelFactory {
+            model_factory_call_count: Arc::new(AtomicUsize::new(0)),
+        },
+        0,
+    );
+    let (_daemon_reader, _daemon_writer, _worker_reader, worker_writer) =
+        open_ipc_worker_transport();
+    let mut event_writer = ipc_protocol::ProtocolWriter::new(worker_writer);
+    let replacement = worker
+        .load_autoregressive_replacement(
+            ScriptedChatProcessor::new(),
+            scripted_engine,
+            crate::EnginePlacement::CompleteResidencyFits,
+            &worker_model_configuration("reconciled-model"),
+            &mut event_writer,
+        )
+        .await
+        .expect("autoregressive replacement load should succeed");
+    assert_eq!(
+        replacement.engine_placement,
+        Some(settled_streaming_placement)
+    );
 }

@@ -324,12 +324,13 @@ where
         minimum,
     )
     .map_err(|err| err.to_string())?;
+    let settled_engine_placement = load_result.engine_placement().unwrap_or(engine_placement);
     Ok(CompletedAutoregressivePreload {
         loaded_model: LoadedModel { processor, engine },
         model_swapped_event: swapped_event,
         minimum_mlx_memory_ceiling_bytes: minimum,
         runtime_configuration,
-        engine_placement,
+        engine_placement: settled_engine_placement,
         engine_status_events: load_result.engine_status_events(),
     })
 }

@@ -19,7 +19,7 @@ impl TextModelLoadingHooks for Qwen3_5EngineState {
         model_chunking: TextModelChunkingConfiguration,
         model_loading_performance_attribution: &mut PerformanceAttribution,
     ) -> Result<Qwen3_5Model, InferenceEngineError> {
-        load_and_materialize_streaming_model(
+        let mut model = load_and_materialize_streaming_model(
             runtime,
             validated_artifact,
             &self.core.model_directory,
@@ -29,7 +29,9 @@ impl TextModelLoadingHooks for Qwen3_5EngineState {
                 .chunking
                 .experimental_neural_engine_prefill_enabled,
             model_loading_performance_attribution,
-        )
+        )?;
+        self.reconcile_startup_placement_and_prompt_chunk(&mut model)?;
+        Ok(model)
     }
 
     /// Clears what loading left in the `mlx_buffer_cache` before serving.
@@ -72,7 +74,7 @@ impl Qwen3_5EngineState {
         }
     }
 
-    fn layer_probe_shape(&self) -> crate::qwen3_5_text::model::LayerProbeShape {
+    pub(super) fn layer_probe_shape(&self) -> crate::qwen3_5_text::model::LayerProbeShape {
         crate::qwen3_5_text::model::LayerProbeShape {
             prefill_chunk_token_count: self
                 .core

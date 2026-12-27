@@ -159,3 +159,15 @@ fn should_announce_the_prompt_chunk_last_after_the_other_statuses() {
     );
     assert_eq!(status_events.len(), 2);
 }
+
+#[test]
+fn should_round_trip_governor_settled_engine_placement_on_load_result() {
+    use memory_policy::placement::EnginePlacement;
+
+    assert_eq!(EngineLoadResult::new().engine_placement(), None);
+    let settled = EnginePlacement::CompleteResidencyDoesNotFit {
+        shortfall_bytes: 512 * 1024 * 1024,
+    };
+    let result = EngineLoadResult::new().with_engine_placement(Some(settled));
+    assert_eq!(result.engine_placement(), Some(settled));
+}

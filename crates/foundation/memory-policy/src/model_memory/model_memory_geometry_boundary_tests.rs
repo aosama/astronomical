@@ -7,21 +7,16 @@ use crate::model_memory::model_memory_geometry::{
 };
 
 #[test]
-fn should_compose_geometry_and_headroom_from_measured_layer_facts() {
-    // Two sparse layers plus a denser non-expert remainder; the startup
-    // headroom must take the measured transient because it exceeds the
-    // zero floor a bare expert-only geometry would suggest.
-    let (model_geometry, required_headroom_bytes) =
-        model_memory_geometry_from_measured_layer_facts(
-            &[
-                MeasuredExpertLayerPayload::new(100, 3),
-                MeasuredExpertLayerPayload::new(40, 4),
-            ],
-            200,
-            2,
-            30,
-        )
-        .expect("consistent layer facts should compose");
+fn should_compose_geometry_from_measured_layer_facts() {
+    let model_geometry = model_memory_geometry_from_measured_layer_facts(
+        &[
+            MeasuredExpertLayerPayload::new(100, 3),
+            MeasuredExpertLayerPayload::new(40, 4),
+        ],
+        200,
+        2,
+    )
+    .expect("consistent layer facts should compose");
 
     assert_eq!(model_geometry.complete_expert_payload_bytes, 140);
     assert_eq!(model_geometry.largest_complete_expert_layer_bytes, 100);
@@ -29,7 +24,6 @@ fn should_compose_geometry_and_headroom_from_measured_layer_facts() {
         model_geometry.model_core_payload_bytes, 60,
         "the non-expert remainder is the total minus every expert byte"
     );
-    assert_eq!(required_headroom_bytes, 30);
 }
 
 #[test]
@@ -38,11 +32,10 @@ fn should_reserve_the_ceiling_of_the_largest_routed_page_when_payloads_do_not_di
     // top-2 page is at least ceil(100 * 2 / 3) = 67 bytes; a floor-rounded
     // 66 under-reserves the decode stream slot and the geometry-safe
     // minimum ceiling, letting admission accept a page that cannot fit.
-    let (model_geometry, _) = model_memory_geometry_from_measured_layer_facts(
+    let model_geometry = model_memory_geometry_from_measured_layer_facts(
         &[MeasuredExpertLayerPayload::new(100, 3)],
         100,
         2,
-        0,
     )
     .expect("one uneven layer should compose");
 
@@ -57,11 +50,10 @@ fn should_reserve_the_ceiling_of_the_largest_routed_page_when_payloads_do_not_di
 fn should_clamp_the_routed_page_to_one_complete_layer_when_top_k_exceeds_capacity() {
     // Asking for more experts per token than a layer holds selects the
     // whole layer: the routed page equals the complete payload exactly.
-    let (model_geometry, _) = model_memory_geometry_from_measured_layer_facts(
+    let model_geometry = model_memory_geometry_from_measured_layer_facts(
         &[MeasuredExpertLayerPayload::new(100, 3)],
         100,
         10,
-        0,
     )
     .expect("one layer should compose");
 
@@ -70,10 +62,9 @@ fn should_clamp_the_routed_page_to_one_complete_layer_when_top_k_exceeds_capacit
 
 #[test]
 fn should_reserve_no_routed_page_when_no_expert_is_routed_per_token() {
-    let (model_geometry, _) = model_memory_geometry_from_measured_layer_facts(
+    let model_geometry = model_memory_geometry_from_measured_layer_facts(
         &[MeasuredExpertLayerPayload::new(100, 3)],
         100,
-        0,
         0,
     )
     .expect("zero experts per token should compose");
@@ -85,11 +76,10 @@ fn should_reserve_no_routed_page_when_no_expert_is_routed_per_token() {
 fn should_compose_without_panicking_when_a_layer_reports_zero_expert_capacity() {
     // A zero-capacity layer contradicts a nonzero payload, but the composer
     // must fail safe (a zero page reserve), never divide by zero.
-    let (model_geometry, _) = model_memory_geometry_from_measured_layer_facts(
+    let model_geometry = model_memory_geometry_from_measured_layer_facts(
         &[MeasuredExpertLayerPayload::new(100, 0)],
         100,
         2,
-        0,
     )
     .expect("a zero-capacity layer still composes today");
 
@@ -98,7 +88,7 @@ fn should_compose_without_panicking_when_a_layer_reports_zero_expert_capacity() 
 
 #[test]
 fn should_reject_an_empty_layer_fact_table_as_not_sparse() {
-    let composition_error = model_memory_geometry_from_measured_layer_facts(&[], 100, 2, 0)
+    let composition_error = model_memory_geometry_from_measured_layer_facts(&[], 100, 2)
         .expect_err("no sparse layers must fail closed");
 
     assert_eq!(
@@ -116,7 +106,6 @@ fn should_reject_layer_facts_whose_expert_payloads_overflow() {
         ],
         u64::MAX,
         2,
-        0,
     )
     .expect_err("overflowing payload sums must fail closed");
 
@@ -132,11 +121,10 @@ fn should_floor_the_model_core_at_zero_when_the_total_undercounts_the_expert_pay
     // today the composer clamps the core to zero rather than failing, which
     // this test pins so a future fail-closed tightening is a conscious
     // contract change.
-    let (model_geometry, _) = model_memory_geometry_from_measured_layer_facts(
+    let model_geometry = model_memory_geometry_from_measured_layer_facts(
         &[MeasuredExpertLayerPayload::new(140, 4)],
         50,
         2,
-        0,
     )
     .expect("contradictory totals still compose today");
 

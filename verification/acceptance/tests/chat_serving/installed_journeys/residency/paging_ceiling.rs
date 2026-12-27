@@ -25,12 +25,12 @@ pub(super) fn derive_paging_ceiling(model_directory: &Path) -> DerivedPagingCeil
     let validated_artifact = Qwen3_5ArtifactValidator::new()
         .validate(model_directory, 20_480)
         .expect("the sparse artifact should validate");
-    let (model_geometry, required_headroom_bytes) =
+    let model_geometry =
         model_memory_geometry_from_validated_artifact(&validated_artifact, model_directory)
             .expect("the sparse artifact should expose disk RAM geometry");
     let paging_ceiling_bytes = CompleteResidencyHeadroomBoundary::from_model_geometry(
         model_geometry,
-        required_headroom_bytes,
+        model_geometry.largest_complete_expert_layer_bytes,
     )
     .paging_ceiling_bytes()
     .expect(
@@ -38,7 +38,7 @@ pub(super) fn derive_paging_ceiling(model_directory: &Path) -> DerivedPagingCeil
     );
     DerivedPagingCeiling {
         model_geometry,
-        required_headroom_bytes,
+        required_headroom_bytes: model_geometry.largest_complete_expert_layer_bytes,
         paging_ceiling_bytes,
     }
 }

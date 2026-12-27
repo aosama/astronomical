@@ -4,12 +4,22 @@
 
 use ipc_protocol::WorkerDecodeAstroExpertCachePolicy;
 
+use crate::chat_family_construction::ModelChunkArchitecture;
 use crate::qwen3_5_core::shared_execution::execution_core::Qwen3_5ExecutionCore;
 use text_generation::generation_loop::engine_construction::TextEngineConstruction;
 
 use crate::qwen3_5_text::inference_execution::Qwen3_5InferenceExecution;
 use crate::qwen3_5_text::inference_execution::engine_request::Qwen3_5RequestExtension;
 use crate::qwen3_5_text::model::Qwen3_5Model;
+
+/// Inputs carried from startup selection into model loading so the final
+/// startup placement and prompt chunk can be reconciled from the live memory
+/// governor once working buffers are probed (issue #2679).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct StartupPromptChunkPolicy {
+    pub(crate) configured_in_memory_chunk_tokens: Option<u32>,
+    pub(crate) architecture: ModelChunkArchitecture,
+}
 
 /// What only the engine is started with.
 #[derive(Debug, Default)]
@@ -22,6 +32,9 @@ pub struct TextEngineSettings {
     /// The prompt chunk the model's startup settled on, and why; reported
     /// once the load settles.
     pub prompt_processing_chunk_report: Option<ipc_protocol::PromptProcessingChunkReport>,
+    /// Pre-settlement chunk inputs so loading can reconcile placement and
+    /// prompt chunk against the live memory governor (issue #2679).
+    pub(crate) startup_prompt_chunk_policy: Option<StartupPromptChunkPolicy>,
 }
 
 impl TextEngineConstruction for Qwen3_5InferenceExecution {
@@ -39,6 +52,8 @@ impl TextEngineConstruction for Qwen3_5InferenceExecution {
             ),
             prompt_span_to_fail_once_for_tests: None,
             prompt_processing_chunk_report: engine_settings.prompt_processing_chunk_report,
+            startup_prompt_chunk_policy: engine_settings.startup_prompt_chunk_policy,
+            settled_engine_placement: None,
         }
     }
 }

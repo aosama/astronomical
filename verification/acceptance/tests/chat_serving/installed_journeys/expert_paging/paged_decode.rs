@@ -42,15 +42,12 @@ async fn should_serve_romeo_twice_while_paging_without_exceeding_the_ram_ceiling
             .expect("the configured sparse artifact should validate");
         assert_eq!(validated_artifact.model_id(), model_id());
         let model_id = validated_artifact.model_id().to_owned();
-        let (model_geometry, required_headroom_bytes) =
-            model_memory_geometry_from_validated_artifact(
-                &validated_artifact,
-                &model_directory,
-            )
-            .expect("the sparse artifact should expose disk RAM geometry");
+        let model_geometry =
+            model_memory_geometry_from_validated_artifact(&validated_artifact, &model_directory)
+                .expect("the configured sparse artifact should expose disk RAM geometry");
         let residency_boundary = CompleteResidencyHeadroomBoundary::from_model_geometry(
             model_geometry,
-            required_headroom_bytes,
+            model_geometry.largest_complete_expert_layer_bytes,
         );
         let paging_ceiling_bytes = residency_boundary.paging_ceiling_bytes().expect(
             "this sparse artifact must have a ceiling that fits expert weights but not activation headroom",
@@ -58,8 +55,9 @@ async fn should_serve_romeo_twice_while_paging_without_exceeding_the_ram_ceiling
         let paging_ceiling_limit_bytes = usize::try_from(paging_ceiling_bytes)
             .expect("the paging ceiling should fit usize");
         eprintln!(
-            "[paged-decode] status=progress phase=derived_ceiling expert_bytes={} headroom_bytes={required_headroom_bytes} paging_ceiling_bytes={paging_ceiling_bytes}",
-            model_geometry.complete_expert_payload_bytes
+            "[paged-decode] status=progress phase=derived_ceiling expert_bytes={} headroom_bytes={} paging_ceiling_bytes={paging_ceiling_bytes}",
+            model_geometry.complete_expert_payload_bytes,
+            residency_boundary.required_headroom_bytes
         );
         let romeo_and_juliet_prompt = crate::serving_acceptance::support::romeo_and_juliet::prepare_romeo_and_juliet_three_paragraph_summary_prompt(
             &model_directory,
