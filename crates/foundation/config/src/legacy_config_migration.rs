@@ -206,6 +206,7 @@ fn build_migrated_config(
             neural_engine_program_directory: None,
             metal_residency_refresh_enabled: None,
             idle_model_unload_seconds: None,
+            parallel_slots: None,
         },
         astro_ssd_prompt_cache: Some(AstroSsdPromptCacheConfigFile {
             enabled: legacy_config.astro_ssd_prompt_cache_enabled,

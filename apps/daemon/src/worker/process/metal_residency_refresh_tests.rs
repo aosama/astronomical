@@ -22,6 +22,7 @@ fn startup_configuration(is_refresh_enabled: bool) -> WorkerStartupConfiguration
         logging_level: WorkerLogLevel::Warn,
         retained_log_file_count: 1,
         metal_residency_refresh_enabled: is_refresh_enabled,
+        parallel_slots: None,
     }
 }
 

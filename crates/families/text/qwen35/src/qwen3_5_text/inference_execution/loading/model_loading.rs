@@ -31,6 +31,7 @@ impl TextModelLoadingHooks for Qwen3_5EngineState {
             model_loading_performance_attribution,
         )?;
         self.reconcile_startup_placement_and_prompt_chunk(&mut model)?;
+        self.reconcile_parallel_slot_budget(&model);
         Ok(model)
     }
 

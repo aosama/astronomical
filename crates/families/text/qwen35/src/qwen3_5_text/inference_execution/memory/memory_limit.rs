@@ -39,7 +39,7 @@ impl TextMlxMemoryLimitHooks for Qwen3_5EngineState {
         request_is_running: bool,
     ) -> Result<(u64, MlxMemoryLimits), InferenceEngineError> {
         if !request_is_running
-            && self.core.retained_live_turn_session.take().is_some()
+            && self.core.retained_live_turn_sessions.clear()
             && let Some(model) = self.core.model.as_ref()
         {
             let _ = model
@@ -47,10 +47,13 @@ impl TextMlxMemoryLimitHooks for Qwen3_5EngineState {
                 .synchronize_gpu_stream_and_clear_mlx_buffer_cache();
             model.govern_settle_context_bytes(0);
         }
-        self.core
+        let ceiling_result = self
+            .core
             .model
             .as_mut()
             .ok_or_else(mlx_memory_ceiling_change_before_load_error)?
-            .update_mlx_memory_limit(requested_mlx_memory_ceiling_bytes, request_is_running)
+            .update_mlx_memory_limit(requested_mlx_memory_ceiling_bytes, request_is_running)?;
+        self.reconcile_parallel_slot_budget_for_loaded_model();
+        Ok(ceiling_result)
     }
 }

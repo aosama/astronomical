@@ -10,7 +10,7 @@ use crate::worker::control_error::WorkerControlError;
 use crate::worker::event_reaction::{
     WorkerEventReaction, send_image_deadline_exceeded, worker_event_reaction_to_failure,
 };
-use crate::worker::loop_types::{ActiveImageGeneration, ActiveWorkerRequest};
+use crate::worker::loop_types::{ActiveChatSlots, ActiveImageGeneration, ActiveWorkerRequest};
 
 #[test]
 fn should_cancel_the_active_request_on_stream_backpressure() {
@@ -98,13 +98,13 @@ async fn should_not_send_when_the_active_request_is_not_an_image_request() {
     // no-op rather than a protocol violation.
     let (stream_event_sender, mut stream_event_receiver) =
         mpsc::channel::<crate::ChatGenerationStreamEvent>(1);
-    let active_chat_request = Some(ActiveWorkerRequest::Chat(
+    let active_chat_request = Some(ActiveWorkerRequest::Chat(ActiveChatSlots::solo(
         crate::worker::loop_types_tests::test_active_generation(
             RequestId::new(2),
             stream_event_sender,
             200,
         ),
-    ));
+    )));
 
     send_image_deadline_exceeded(&active_chat_request);
 

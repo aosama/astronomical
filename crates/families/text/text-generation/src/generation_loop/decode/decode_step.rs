@@ -125,19 +125,19 @@ pub fn advance_generation<Engine: TextDecodeStepHooks>(
     engine: &mut Engine,
     request_id: RequestId,
 ) -> Result<GeneratedToken, InferenceEngineError> {
-    let mut active_request = engine
-        .execution_core_mut()
-        .active_request
-        .take()
-        .ok_or_else(|| {
-            fatal_engine_error("generation advance requested without an active request")
-        })?;
-    if active_request.request_id != request_id {
-        engine.execution_core_mut().active_request = Some(active_request);
-        return Err(fatal_engine_error(
-            "generation request correlation mismatch",
-        ));
-    }
+    let mut active_request = match engine.execution_core_mut().take_active_request(request_id) {
+        Some(active_request) => active_request,
+        None if engine.execution_core().has_active_requests() => {
+            return Err(fatal_engine_error(
+                "generation request correlation mismatch",
+            ));
+        }
+        None => {
+            return Err(fatal_engine_error(
+                "generation advance requested without an active request",
+            ));
+        }
+    };
     let advance_span =
         if active_request.prefill_cursor < active_request.input_token_ids.len().saturating_sub(1) {
             PerformanceOperation::PromptPrefillAdvanceSpan
@@ -153,7 +153,9 @@ pub fn advance_generation<Engine: TextDecodeStepHooks>(
         .complete_operation_span(advance_span, advance_span_started_at);
     match active_request_advance {
         Ok(ActiveRequestAdvance::Continue(generated_token)) => {
-            engine.execution_core_mut().active_request = Some(active_request);
+            engine
+                .execution_core_mut()
+                .insert_active_request(active_request);
             Ok(generated_token)
         }
         Ok(ActiveRequestAdvance::Complete(generated_token)) => {

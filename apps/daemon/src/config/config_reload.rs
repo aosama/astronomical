@@ -48,6 +48,8 @@ pub struct ResolvedRuntimeConfig {
     pub unmatched_model_config_ids: Vec<String>,
     /// Optional user-configured MLX memory ceiling in exact bytes.
     pub maximum_mlx_memory_bytes: Option<u64>,
+    /// Optional user-configured parallel chat request slots (`1..=8`); `None` lets the engine choose automatically.
+    pub parallel_slots: Option<u8>,
     /// Whether workers renew Metal residency; fixed for each worker's lifetime.
     pub metal_residency_refresh_enabled: bool,
     /// Seconds an unused model stays loaded; zero keeps it. Applied live.
@@ -186,6 +188,7 @@ impl ResolvedRuntimeConfigResolver {
             model_policy_catalog,
             unmatched_model_config_ids,
             maximum_mlx_memory_bytes: user_config.maximum_mlx_memory_bytes()?,
+            parallel_slots: user_config.parallel_slots(),
             metal_residency_refresh_enabled: user_config.metal_residency_refresh_enabled(),
             idle_model_unload_seconds: user_config.idle_model_unload_seconds(),
             menu_bar_shows_progress_and_speed: user_config.menu_bar_shows_progress_and_speed(),
@@ -262,6 +265,7 @@ impl ResolvedRuntimeConfig {
             },
             retained_log_file_count: self.logging_config.retained_files(),
             metal_residency_refresh_enabled: self.metal_residency_refresh_enabled,
+            parallel_slots: self.parallel_slots,
         }
     }
 }
@@ -480,10 +484,24 @@ fn worker_restart_field_changes(
         // generation while the unmatched policy itself remains dormant and non-blocking.
         changed_fields.push("dormant_model_policies".to_owned());
     }
+    changed_fields.extend(worker_runtime_toggle_changes(current, candidate));
+    changed_fields
+}
+
+/// Worker-lifetime runtime and SSD prompt-cache switches that require a
+/// replacement worker process to take effect.
+fn worker_runtime_toggle_changes(
+    current: &ResolvedRuntimeConfig,
+    candidate: &ResolvedRuntimeConfig,
+) -> Vec<String> {
+    let mut changed_fields = Vec::new();
     if current.metal_residency_refresh_enabled != candidate.metal_residency_refresh_enabled {
         // MLX reads this once when the worker creates its Metal device, so only a
         // new worker process can pick up the change.
         changed_fields.push("metal_residency_refresh_enabled".to_owned());
+    }
+    if current.parallel_slots != candidate.parallel_slots {
+        changed_fields.push("parallel_slots".to_owned());
     }
     if current.astro_ssd_prompt_cache_enabled != candidate.astro_ssd_prompt_cache_enabled {
         changed_fields.push("astro_ssd_prompt_cache_enabled".to_owned());

@@ -8,6 +8,7 @@ pub(crate) mod draft_model_status;
 pub(crate) mod expert_layer_seating;
 pub(crate) mod neural_engine_chunk_report;
 pub(crate) mod neural_engine_prefill_status;
+pub(crate) mod parallel_slots_status;
 pub(crate) mod prompt_processing_chunk_report;
 #[cfg(test)]
 mod prompt_processing_progress_protocol_tests;

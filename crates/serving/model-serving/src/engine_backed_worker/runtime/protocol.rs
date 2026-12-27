@@ -6,16 +6,14 @@ use crate::engine_backed_worker::worker_engines::{
     LoadedRuntimeOf, RequestOutputOf, WorkerEngines,
 };
 use ipc_protocol::{
-    ChatGenerationCompletionReason, ChatGenerationFailureReason, MlxMemorySnapshotSource,
-    ProtocolReader, ProtocolWriter, WorkerCommand, WorkerDecisionCapabilities, WorkerEvent,
-    WorkerModelCapabilities, WorkerRuntimeFeatureConfiguration,
+    MlxMemorySnapshotSource, ProtocolReader, ProtocolWriter, WorkerDecisionCapabilities,
+    WorkerEvent, WorkerModelCapabilities, WorkerRuntimeFeatureConfiguration,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
 
+use crate::engine_backed_worker::generation::multi_slot::ActiveAutoregressiveSlots;
 use crate::engine_backed_worker::load_announcement::load_engine_reporting_progress;
-use crate::engine_backed_worker::support::{
-    ActiveEngineGeneration, ActiveWorkerRequest, WorkerRuntimeError,
-};
+use crate::engine_backed_worker::support::{ActiveWorkerRequest, WorkerRuntimeError};
 use crate::engine_backed_worker::{EngineBackedWorker, LoadedModel, LoadedRuntime};
 use crate::model_generation_processor::ModelGenerationProcessor;
 use crate::{ImageGenerationEngine, InferenceEngine};
@@ -120,6 +118,10 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
         self.engine_placement = engine_load_result
             .engine_placement()
             .or(self.engine_placement);
+        self.parallel_slots_status = engine_load_result
+            .parallel_slots_status()
+            .cloned()
+            .or_else(|| self.parallel_slots_status.clone());
         event_writer.send_event(&ready_event).await?;
         // The menu's expert-mode label must be reported fact from the moment readiness
         // is published. Without this event the label stays a daemon-side fallback
@@ -362,15 +364,13 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
         }
     }
 
-    /// Runs one autoregressive generation to its next yield: a worker
-    /// command either replaces the active request state or completes it,
-    /// and every otherwise-idle loop tick advances the generation.
+    /// Runs one tick of multi-slot autoregressive serving via `multi_slot`.
     pub(in crate::engine_backed_worker) async fn serve_active_autoregressive_request<
         ReadTransport,
         WriteTransport,
     >(
         &mut self,
-        current_generation: Box<ActiveEngineGeneration<RequestOutputOf<Engines>>>,
+        current_slots: Box<ActiveAutoregressiveSlots<RequestOutputOf<Engines>>>,
         command_reader: &mut ProtocolReader<ReadTransport>,
         event_writer: &mut ProtocolWriter<WriteTransport>,
     ) -> Result<Option<ActiveWorkerRequest<RequestOutputOf<Engines>>>, WorkerRuntimeError>
@@ -378,76 +378,7 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
         ReadTransport: AsyncRead + Unpin,
         WriteTransport: AsyncWrite + Unpin,
     {
-        let mut current_generation = current_generation;
-        tokio::select! {
-            biased;
-            next_command = command_reader.next_command() => {
-                let Some(worker_command) = next_command? else { return Ok(None); };
-                match worker_command {
-                    WorkerCommand::InitializeWorker(_) => Ok(Some(ActiveWorkerRequest::Autoregressive(current_generation))),
-                    WorkerCommand::Cancel { request_id } if request_id == current_generation.request_id => {
-                        let generation_finalization = self.cancel_active_engine_request(request_id).await?;
-                        self.emit_generation_finalization(
-                            &mut current_generation,
-                            generation_finalization,
-                            event_writer,
-                        ).await?;
-                        self.send_completion(&current_generation, ChatGenerationCompletionReason::Cancelled, event_writer).await?;
-                        Ok(None)
-                    }
-                    WorkerCommand::Cancel { .. } => Ok(Some(ActiveWorkerRequest::Autoregressive(current_generation))),
-                    WorkerCommand::Generate(generation_command) | WorkerCommand::CountChatTokens(generation_command) => {
-                        event_writer.send_event(&WorkerEvent::Failed { request_id: generation_command.request_id, reason: ChatGenerationFailureReason::EngineBusy }).await?;
-                        Ok(Some(ActiveWorkerRequest::Autoregressive(current_generation)))
-                    }
-                    busy_command @ (WorkerCommand::GenerateImage(_)
-                    | WorkerCommand::GenerateEmbeddings(_)
-                    | WorkerCommand::GenerateDecisions(_)
-                    | WorkerCommand::TrainDecisionModel(_)
-                    | WorkerCommand::GenerateSpeech(_)
-                    | WorkerCommand::TranscribeAudio(_)) => {
-                        self.refuse_request_while_busy(busy_command, event_writer).await?;
-                        Ok(Some(ActiveWorkerRequest::Autoregressive(current_generation)))
-                    }
-                    WorkerCommand::SwapModel { .. } => {
-                        tracing::warn!(request_id = current_generation.request_id.value(), "received SwapModel command while generation is active; ignoring");
-                        Ok(Some(ActiveWorkerRequest::Autoregressive(current_generation)))
-                    }
-                    WorkerCommand::SampleMlxMemory => {
-                        Ok(Some(ActiveWorkerRequest::Autoregressive(current_generation)))
-                    }
-                    // Taken between two steps of the reply (issue #2681): the
-                    // engine keeps room for what the reply holds and refuses
-                    // a ceiling below that, and the reply goes on either way.
-                    WorkerCommand::UpdateMlxMemoryLimit {
-                        effective_mlx_memory_ceiling_bytes,
-                        configuration_generation,
-                    } => {
-                        self.update_mlx_memory_limit(
-                            effective_mlx_memory_ceiling_bytes,
-                            configuration_generation,
-                            event_writer,
-                        )
-                        .await?;
-                        Ok(Some(ActiveWorkerRequest::Autoregressive(current_generation)))
-                    }
-                    WorkerCommand::ClearAstroSsdPromptCache { .. } => {
-                        tracing::warn!(request_id = current_generation.request_id.value(), "received ClearAstroSsdPromptCache command while generation is active; ignoring");
-                        Ok(Some(ActiveWorkerRequest::Autoregressive(current_generation)))
-                    }
-                    WorkerCommand::WarmZeroGpuModels { targets } => {
-                        self.enqueue_zero_gpu_warm_targets(targets);
-                        Ok(Some(ActiveWorkerRequest::Autoregressive(current_generation)))
-                    }
-                }
-            }
-            () = tokio::task::yield_now() => {
-                Ok(self
-                    .advance_generation(*current_generation, event_writer)
-                    .await?
-                    .map(Box::new)
-                    .map(ActiveWorkerRequest::Autoregressive))
-            }
-        }
+        self.serve_active_autoregressive_slots(current_slots, command_reader, event_writer)
+            .await
     }
 }

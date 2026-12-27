@@ -80,6 +80,7 @@ pub mod live_memory_limit;
 pub mod model_memory;
 pub mod neural_engine_admission;
 pub mod neural_engine_program_memory_watch;
+pub mod parallel_slots;
 pub mod phase;
 pub mod placement;
 pub mod reclamation;

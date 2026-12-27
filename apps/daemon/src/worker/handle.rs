@@ -33,8 +33,14 @@ const DEFAULT_WORKER_CANCELLATION_ACKNOWLEDGEMENT_TIMEOUT: Duration = Duration::
 /// A second request waits in the queue; the (QUEUE_DEPTH + 1)th request is
 /// rejected immediately with CapacityUnavailable.
 pub(crate) const GENERATION_QUEUE_DEPTH: usize = 8;
-/// One generation runs at a time; the worker process serves a single request.
-pub(crate) const ACTIVE_GENERATION_SLOTS: usize = 1;
+/// Permit pool size shared across all active request modalities (`lcm(1..=8) = 840`).
+///
+/// Dividing `840` equally by `admitted_slots` (`1..=8`) gives every concurrent
+/// chat slot an exact integer permit share while exclusive modalities (image,
+/// speech, embeddings, decisions, transcription, prompt counting, and model
+/// swaps) acquire all `840` permits so they remain strictly serialized in FIFO
+/// order.
+pub(crate) const ACTIVE_GENERATION_SLOTS: usize = 840;
 
 /// Exposes the generation queue depth constant for tests and configuration.
 pub struct GenerationQueueDepth;
@@ -334,8 +340,34 @@ impl WorkerHandle {
     /// Returns whether no generation is active or waiting in the FIFO queue.
     #[must_use]
     pub fn is_generation_idle_for_control_action(&self) -> bool {
-        self.active_generation_permits.available_permits() == 1
+        self.active_generation_permits.available_permits() == ACTIVE_GENERATION_SLOTS
             && self.generation_queue_permits.available_permits() == GENERATION_QUEUE_DEPTH
+    }
+
+    /// Computes how many active-generation permits one chat request requires.
+    ///
+    /// Concurrent `Generate` requests targeting the already-loaded model take
+    /// `ACTIVE_GENERATION_SLOTS / admitted_slots`; requests that require a
+    /// model load/swap or run `CountPromptTokens` take all `ACTIVE_GENERATION_SLOTS`
+    /// permits so they execute exclusively.
+    #[must_use]
+    pub(in crate::worker) fn chat_slot_permit_count(
+        &self,
+        requested_model: &str,
+        chat_work: crate::worker::loop_types::ChatWork,
+    ) -> u32 {
+        if chat_work != crate::worker::loop_types::ChatWork::Generate {
+            return ACTIVE_GENERATION_SLOTS as u32;
+        }
+        let admitted_slots = self
+            .health_snapshot
+            .read()
+            .ok()
+            .filter(|snapshot| snapshot.ready_model_id.as_deref() == Some(requested_model))
+            .and_then(|snapshot| snapshot.parallel_slots.as_ref().map(|s| s.admitted_slots))
+            .unwrap_or(1)
+            .clamp(1, 8);
+        (ACTIVE_GENERATION_SLOTS / usize::from(admitted_slots)) as u32
     }
 
     /// Replaces the owned worker process while keeping the REST application alive.

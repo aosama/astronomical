@@ -171,6 +171,7 @@ fn attach_worker_memory_and_session_facts(
         serde_json::json!(worker_health_snapshot.custom_metal_kernels);
     status_json["prompt_processing_chunk"] =
         serde_json::json!(worker_health_snapshot.prompt_processing_chunk);
+    status_json["parallel_slots"] = serde_json::json!(worker_health_snapshot.parallel_slots);
     status_json["drafting"] = serde_json::json!({
         "last_reply": worker_health_snapshot.last_reply_drafting,
         "since_model_loaded": worker_health_snapshot.session_drafting,

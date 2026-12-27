@@ -35,15 +35,19 @@ pub struct TextEngineSettings {
     /// Pre-settlement chunk inputs so loading can reconcile placement and
     /// prompt chunk against the live memory governor (issue #2679).
     pub(crate) startup_prompt_chunk_policy: Option<StartupPromptChunkPolicy>,
+    /// Optional explicit upper bound (`1..=8`) on concurrent serving slots;
+    /// `None` lets `MemoryLedger` govern admission automatically (#3093).
+    pub requested_parallel_slots: Option<u8>,
 }
 
 impl TextEngineConstruction for Qwen3_5InferenceExecution {
     type EngineSettings = TextEngineSettings;
 
     fn new_on_owner_thread(
-        core: Qwen3_5ExecutionCore<Qwen3_5Model, Qwen3_5RequestExtension>,
+        mut core: Qwen3_5ExecutionCore<Qwen3_5Model, Qwen3_5RequestExtension>,
         engine_settings: TextEngineSettings,
     ) -> Self {
+        core.requested_parallel_slots = engine_settings.requested_parallel_slots;
         Self {
             core,
             decode_astro_expert_cache_policy: engine_settings.decode_astro_expert_cache_policy,

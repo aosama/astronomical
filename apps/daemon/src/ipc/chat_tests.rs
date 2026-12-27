@@ -142,32 +142,18 @@ fn config_with_installed_model() -> Arc<RwLock<ResolvedRuntimeConfig>> {
         ),
     };
     Arc::new(RwLock::new(ResolvedRuntimeConfig {
-        neural_engine_program_directory: "neural-engine-programs".into(),
         configuration_generation: "751".repeat(8),
         worker_executable_path: PathBuf::from("/fictional/worker"),
-        discovered_models: Vec::new(),
-        model_discovery_diagnostics: Vec::new(),
-        configured_model_directories: Vec::new(),
         model_policy_catalog: Arc::new(HashMap::from([(
             INSTALLED_LEAF_MODEL_ID.to_owned(),
             installed_model_policy,
         )])),
-        unmatched_model_config_ids: Vec::new(),
-        maximum_mlx_memory_bytes: None,
         astro_ssd_prompt_cache_enabled: false,
-        configured_astro_ssd_prompt_cache_enabled: None,
-        metal_residency_refresh_enabled: false,
-        idle_model_unload_seconds: 0,
-        menu_bar_shows_progress_and_speed: false,
-        menu_bar_shows_technical_details: false,
-        skill_settings: Default::default(),
-        configured_astro_ssd_prompt_cache_maximum_size_bytes: None,
-        performance_attribution_enabled: false,
         astro_ssd_prompt_cache_config: AstroSsdPromptCacheConfig::new(
             PathBuf::from("/fictional/astro-ssd-prompt-cache"),
             1,
         ),
-        bind_address: "127.0.0.1:6733".to_owned(),
         logging_config: LoggingConfig::new(PathBuf::from("/fictional/logs"), LogLevel::Warn, 7),
+        ..crate::config::config_reload_tests::sample_resolved_config()
     }))
 }

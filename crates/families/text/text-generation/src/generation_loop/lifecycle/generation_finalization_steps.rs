@@ -148,13 +148,9 @@ pub fn cancel_generation<Engine: TextFinalizationHooks>(
     engine: &mut Engine,
     request_id: ipc_protocol::RequestId,
 ) -> GenerationFinalization {
-    let Some(active_request) = engine.execution_core_mut().active_request.take() else {
+    let Some(active_request) = engine.execution_core_mut().take_active_request(request_id) else {
         return GenerationFinalization::default();
     };
-    if active_request.request_id != request_id {
-        engine.execution_core_mut().active_request = Some(active_request);
-        return GenerationFinalization::default();
-    }
     engine.finalize_generation_request(
         active_request,
         PerformanceAttributionOutcome::Cancelled,

@@ -344,6 +344,7 @@ fn observe_sweep_worker_event(
         | WorkerEvent::DraftModelChanged { .. }
         | WorkerEvent::CustomMetalKernelsChanged { .. }
         | WorkerEvent::PromptProcessingChunkChanged { .. }
+        | WorkerEvent::ParallelSlotsChanged { .. }
         | WorkerEvent::DraftingReport { .. }
         | WorkerEvent::NeuralEngineChunkFinished { .. }
         | WorkerEvent::ModelLoadInFlight { .. }

@@ -12,6 +12,12 @@ use crate::qwen3_5_text::inference_execution::Qwen3_5EngineState;
 use crate::qwen3_5_text::inference_execution::engine_request::Qwen3_5EngineRequest;
 
 impl generation_finalization_steps::TextFinalizationHooks for Qwen3_5EngineState {
+    fn retained_live_context_state_payload_bytes(&self) -> u64 {
+        self.core
+            .retained_live_turn_sessions
+            .total_retained_payload_bytes()
+    }
+
     fn measured_prompt_mlx_working_buffer_bytes(&self) -> Option<u64> {
         self.core.model.as_ref().and_then(
             crate::qwen3_5_text::model::Qwen3_5Model::measured_prompt_mlx_working_buffer_bytes,
@@ -43,6 +49,8 @@ impl generation_finalization_steps::TextFinalizationHooks for Qwen3_5EngineState
         >,
     ) -> GenerationFinalization {
         self.persist_expert_usage_history();
+        let generation_finalization = generation_finalization
+            .with_parallel_slots_status(Some(self.core.parallel_slots_status()));
         let Some(model) = self.core.model.as_ref() else {
             return generation_finalization;
         };
@@ -325,25 +333,41 @@ impl request_end::TextRequestEndHooks for Qwen3_5EngineState {
             && active_request.turn_checkpoints.committed_token_ids.len()
                 == active_request.next_position_tokens as usize;
         if !can_retain {
-            self.core.retained_live_turn_session = None;
-            return 0;
+            if self.core.retained_live_turn_sessions.capacity() <= 1 {
+                self.core.retained_live_turn_sessions.clear();
+            }
+            return self
+                .core
+                .retained_live_turn_sessions
+                .total_retained_payload_bytes();
         }
         let retained_payload_bytes = active_request.request_decoder_state.payload_byte_count();
         let Some(model) = self.core.model.as_ref() else {
-            self.core.retained_live_turn_session = None;
+            self.core.retained_live_turn_sessions.clear();
             return 0;
         };
         if !model.can_retain_idle_context_bytes(retained_payload_bytes) {
-            self.core.retained_live_turn_session = None;
-            return 0;
+            if self.core.retained_live_turn_sessions.capacity() <= 1 {
+                self.core.retained_live_turn_sessions.clear();
+            }
+            return self
+                .core
+                .retained_live_turn_sessions
+                .total_retained_payload_bytes();
         }
+        let max_total_retained_bytes = model.maximum_retained_idle_context_bytes();
         let committed_len = active_request.turn_checkpoints.committed_token_ids.len();
         let Ok(Some(decode_end_checkpoint)) = active_request
             .request_decoder_state
             .capture_turn_checkpoint(committed_len)
         else {
-            self.core.retained_live_turn_session = None;
-            return 0;
+            if self.core.retained_live_turn_sessions.capacity() <= 1 {
+                self.core.retained_live_turn_sessions.clear();
+            }
+            return self
+                .core
+                .retained_live_turn_sessions
+                .total_retained_payload_bytes();
         };
         let decoder_state = std::mem::replace(
             &mut active_request.request_decoder_state,
@@ -355,16 +379,20 @@ impl request_end::TextRequestEndHooks for Qwen3_5EngineState {
         let committed_block_causal_inputs = active_request
             .astro_ssd_prompt_cache_block_causal_inputs
             .clone();
-        self.core.retained_live_turn_session =
-            Some(text_generation::decoder_state::RetainedLiveTurnSession {
+        self.core.retained_live_turn_sessions.retain(
+            text_generation::decoder_state::RetainedLiveTurnSession {
                 decoder_state,
                 committed_token_ids,
                 committed_block_causal_inputs,
                 durable_complete_block_keys,
                 checkpoints,
                 retained_payload_bytes,
-            });
-        retained_payload_bytes
+            },
+            Some(max_total_retained_bytes),
+        );
+        self.core
+            .retained_live_turn_sessions
+            .total_retained_payload_bytes()
     }
 
     fn end_governed_request_before_memory_release(
@@ -372,6 +400,12 @@ impl request_end::TextRequestEndHooks for Qwen3_5EngineState {
         request_id: RequestId,
         retained_context_bytes: u64,
     ) {
+        if self.core.has_active_requests() {
+            if let Some(model) = self.core.model.as_ref() {
+                model.govern_settle_context_bytes(self.core.total_context_payload_bytes());
+            }
+            return;
+        }
         self.govern_request_end_at_finalization(request_id.value(), retained_context_bytes);
         self.keep_dense_layers_again_at_finalization(request_id.value());
         if let Some(model) = self.core.model.as_ref() {

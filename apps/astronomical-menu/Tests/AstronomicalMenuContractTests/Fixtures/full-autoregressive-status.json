@@ -117,6 +117,7 @@
   "neural_engine_prefill": null,
   "custom_metal_kernels": null,
   "prompt_processing_chunk": null,
+  "parallel_slots": null,
   "draft_model": null,
   "drafting": {
     "last_reply": null,

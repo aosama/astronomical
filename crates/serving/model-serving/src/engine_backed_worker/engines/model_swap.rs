@@ -244,6 +244,16 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
         self.minimum_mlx_memory_ceiling_bytes = minimum_mlx_memory_ceiling_bytes;
         let floor_raise_event = self.serve_loaded_model_at_its_floor_when_allowed().await;
         self.engine_placement = engine_placement;
+        self.parallel_slots_status =
+            load_status_events
+                .engine_status_events
+                .iter()
+                .find_map(|event| match event {
+                    WorkerEvent::ParallelSlotsChanged { parallel_slots } => {
+                        Some(parallel_slots.clone())
+                    }
+                    _ => None,
+                });
         tracing::info!(
             model_id = model_configuration.model_id(),
             engine_placement = self.engine_placement.map_or(

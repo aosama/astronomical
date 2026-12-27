@@ -101,7 +101,7 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
     }
 
     pub(crate) async fn emit_generation_finalization<WriteTransport>(
-        &self,
+        &mut self,
         active_generation: &mut ActiveEngineGeneration<RequestOutputOf<Engines>>,
         generation_finalization: GenerationFinalization,
         event_writer: &mut ProtocolWriter<WriteTransport>,
@@ -109,9 +109,18 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
     where
         WriteTransport: AsyncWrite + Unpin,
     {
-        // Kept before the reportable-state check: a reply can draft on an
-        // engine that reports no memory or residency facts.
+        // Kept before the reportable-state check: a reply can draft or update
+        // retained parallel-slot sessions on an engine that reports no memory
+        // or residency facts.
         active_generation.drafting_statistics = generation_finalization.drafting_statistics();
+        if let Some(updated_status) = generation_finalization.parallel_slots_status().cloned() {
+            self.parallel_slots_status = Some(updated_status.clone());
+            event_writer
+                .send_event(&WorkerEvent::ParallelSlotsChanged {
+                    parallel_slots: updated_status,
+                })
+                .await?;
+        }
         if !generation_finalization.has_reportable_state() {
             return Ok(());
         }

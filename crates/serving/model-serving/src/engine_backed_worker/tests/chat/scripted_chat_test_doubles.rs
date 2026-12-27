@@ -145,6 +145,11 @@ impl ModelGenerationProcessor for ScriptedChatProcessor {
                     },
                 ]))
             }
+            token_id if token_id >= 10 => Ok(ModelGeneratedTokenTranslation::from_outputs(vec![
+                ChatGenerationOutput::Text {
+                    text: format!("tok-{token_id}"),
+                },
+            ])),
             _ => Err(ModelGenerationOutputError::Fatal {
                 reason: "unexpected scripted token".to_owned(),
             }),
@@ -198,6 +203,11 @@ impl ModelGenerationProcessor for CorrectionRequestingProcessor {
                     tool_call_index: 0,
                     function_name: "glob".to_owned(),
                     arguments_json: r#"{"pattern":"src/**/*.rs"}"#.to_owned(),
+                },
+            ])),
+            token_id if token_id >= 10 => Ok(ModelGeneratedTokenTranslation::from_outputs(vec![
+                ChatGenerationOutput::Text {
+                    text: format!("tok-{token_id}"),
                 },
             ])),
             _ => Err(ModelGenerationOutputError::Fatal {

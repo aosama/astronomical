@@ -51,22 +51,24 @@ pub fn inject_input_tokens<Engine: TextInputInjectionHooks>(
             "injected model feedback contains a token outside the model vocabulary",
         ));
     }
-    let mut active_request = engine
-        .execution_core_mut()
-        .active_request
-        .take()
-        .ok_or_else(|| {
-            fatal_engine_error("model feedback injection requested without an active request")
-        })?;
-    if active_request.request_id != request_id {
-        engine.execution_core_mut().active_request = Some(active_request);
-        return Err(fatal_engine_error(
-            "model feedback injection request correlation mismatch",
-        ));
-    }
+    let mut active_request = match engine.execution_core_mut().take_active_request(request_id) {
+        Some(active_request) => active_request,
+        None if engine.execution_core().has_active_requests() => {
+            return Err(fatal_engine_error(
+                "model feedback injection request correlation mismatch",
+            ));
+        }
+        None => {
+            return Err(fatal_engine_error(
+                "model feedback injection requested without an active request",
+            ));
+        }
+    };
     match inject_into_active_request(engine, &mut active_request, &input_token_ids) {
         Ok(()) => {
-            engine.execution_core_mut().active_request = Some(active_request);
+            engine
+                .execution_core_mut()
+                .insert_active_request(active_request);
             Ok(())
         }
         Err(generation_error) => {

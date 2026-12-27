@@ -9,7 +9,7 @@
   "x-astronomical-layout": {
     "description": "How the Observatory console arranges settings on its Settings and Tuning pages. Paths on the tuning page are relative to one model entry; chunking paths are also the defaults every model starts from. A setting no group lists appears in a trailing Other group.",
     "settings": [
-        {"title": "Memory", "description": "How much memory models may use, which model is used when none is named, and when an unused model is released.", "settings": ["runtime.maximum_mlx_memory_gb", "runtime.default_model", "runtime.idle_model_unload_seconds", "runtime.metal_residency_refresh_enabled"]},
+        {"title": "Memory", "description": "How much memory models may use, which model is used when none is named, and when an unused model is released.", "settings": ["runtime.maximum_mlx_memory_gb", "runtime.default_model", "runtime.idle_model_unload_seconds", "runtime.parallel_slots", "runtime.metal_residency_refresh_enabled"]},
         {"title": "Locations", "description": "The folders Astronomical reads models from and writes downloads and compiled programs to.", "settings": ["runtime.model_directories", "runtime.model_download_directory", "runtime.neural_engine_program_directory"]},
         {"title": "Prompt cache", "description": "A cache on disk that lets a prompt seen before skip most of its processing.", "settings": ["ssd_prompt_cache.enabled", "ssd_prompt_cache.maximum_size_gb"]},
         {"title": "Menu bar", "description": "What the Astronomical item at the top of the screen shows, and how much detail its menu gives.", "settings": ["menu_bar.show_progress_and_speed", "menu_bar.show_technical_details"]},
@@ -145,6 +145,15 @@
           "x-astronomical-unit": "seconds",
           "x-astronomical-explanation": "How long a model may sit unused before it is unloaded to give its memory back to the Mac. The next request loads it again, which takes a moment. Use 0 to keep a model loaded until you ask for a different one.",
           "x-astronomical-apply-mode": "live"
+        },
+        "parallel_slots": {
+          "title": "Parallel request slots",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 8,
+          "description": "Optional cap (1 to 8) on concurrent serving slots; omission lets Astronomical admit slots automatically based on available memory headroom.",
+          "x-astronomical-explanation": "How many requests Astronomical may serve at the same time, and how many recent conversations stay warm in memory so short helper calls do not evict a long chat. Leave unset for Automatic, or set 1 to keep the single-request fast path.",
+          "x-astronomical-apply-mode": "worker-replacement"
         }
       }
     },

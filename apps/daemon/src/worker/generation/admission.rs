@@ -38,6 +38,7 @@ struct AdmittedQueueSlot<ResultItem> {
 impl WorkerHandle {
     async fn admit_worker_command<ResultItem, BuildCommand>(
         &self,
+        required_active_permits: u32,
         result_channel_capacity: usize,
         admission_sender: Option<oneshot::Sender<()>>,
         build_command: BuildCommand,
@@ -57,7 +58,7 @@ impl WorkerHandle {
             let _admission_signal_result = admission_sender.send(());
         }
         let active_generation_permit = Arc::clone(&self.active_generation_permits)
-            .acquire_owned()
+            .acquire_many_owned(required_active_permits)
             .await
             .map_err(|_| GenerationStartError::WorkerUnavailable)?;
         let queue_wait_elapsed = admitted_at.elapsed();
@@ -85,29 +86,50 @@ impl WorkerHandle {
         Ok(result_receiver)
     }
 
+    async fn admit_exclusive_worker_command<ResultItem, BuildCommand>(
+        &self,
+        result_channel_capacity: usize,
+        admission_sender: Option<oneshot::Sender<()>>,
+        build_command: BuildCommand,
+    ) -> Result<mpsc::Receiver<ResultItem>, GenerationStartError>
+    where
+        BuildCommand: FnOnce(AdmittedQueueSlot<ResultItem>) -> WorkerLoopCommand,
+    {
+        self.admit_worker_command(
+            crate::worker::handle::ACTIVE_GENERATION_SLOTS as u32,
+            result_channel_capacity,
+            admission_sender,
+            build_command,
+        )
+        .await
+    }
+
     pub(in crate::worker) fn start_chat_generation_with_queue_admission(
         &self,
         chat_generation_command: ChatGenerationCommand,
         chat_work: ChatWork,
         admission_sender: Option<oneshot::Sender<()>>,
     ) -> ChatGenerationStartFuture<'_> {
+        let required_active_permits =
+            self.chat_slot_permit_count(&chat_generation_command.model, chat_work);
         let maximum_output_tokens = chat_generation_command.settings.max_output_tokens;
         let stream_event_capacity = usize::from(maximum_output_tokens)
             .saturating_add(MAXIMUM_PREFILL_PROGRESS_EVENT_CAPACITY)
             .max(1);
-        Box::pin(
-            self.admit_worker_command(stream_event_capacity, admission_sender, move |slot| {
-                WorkerLoopCommand::Generate {
-                    active_generation_permit: slot.active_generation_permit,
-                    queued_chat_request: QueuedChatRequest {
-                        generation_command: chat_generation_command,
-                        chat_work,
-                    },
-                    start_sender: slot.start_sender,
-                    stream_event_sender: slot.result_sender,
-                }
-            }),
-        )
+        Box::pin(self.admit_worker_command(
+            required_active_permits,
+            stream_event_capacity,
+            admission_sender,
+            move |slot| WorkerLoopCommand::Generate {
+                active_generation_permit: slot.active_generation_permit,
+                queued_chat_request: QueuedChatRequest {
+                    generation_command: chat_generation_command,
+                    chat_work,
+                },
+                start_sender: slot.start_sender,
+                stream_event_sender: slot.result_sender,
+            },
+        ))
     }
 
     pub(in crate::worker) fn start_image_generation_with_queue_admission(
@@ -116,16 +138,18 @@ impl WorkerHandle {
         admission_sender: Option<oneshot::Sender<()>>,
     ) -> GenerationOutcomeStartFuture<'_, ImageGenerationOutput, ImageGenerationExecutionError>
     {
-        Box::pin(self.admit_worker_command(1, admission_sender, |slot| {
-            WorkerLoopCommand::GenerateImage {
-                active_generation_permit: slot.active_generation_permit,
-                generation_command: image_generation_command,
-                start_sender: slot.start_sender,
-                image_result_sender: slot.result_sender,
-                admitted_at: slot.admitted_at,
-                queue_wait_elapsed: slot.queue_wait_elapsed,
-            }
-        }))
+        Box::pin(
+            self.admit_exclusive_worker_command(1, admission_sender, |slot| {
+                WorkerLoopCommand::GenerateImage {
+                    active_generation_permit: slot.active_generation_permit,
+                    generation_command: image_generation_command,
+                    start_sender: slot.start_sender,
+                    image_result_sender: slot.result_sender,
+                    admitted_at: slot.admitted_at,
+                    queue_wait_elapsed: slot.queue_wait_elapsed,
+                }
+            }),
+        )
     }
 
     pub(in crate::worker) fn start_embeddings_generation_with_queue_admission(
@@ -133,14 +157,16 @@ impl WorkerHandle {
         embeddings_command: EmbeddingsCommand,
         admission_sender: Option<oneshot::Sender<()>>,
     ) -> GenerationOutcomeStartFuture<'_, EmbeddingsOutput, EmbeddingsExecutionError> {
-        Box::pin(self.admit_worker_command(1, admission_sender, |slot| {
-            WorkerLoopCommand::GenerateEmbeddings {
-                active_generation_permit: slot.active_generation_permit,
-                embeddings_command,
-                start_sender: slot.start_sender,
-                embeddings_result_sender: slot.result_sender,
-            }
-        }))
+        Box::pin(
+            self.admit_exclusive_worker_command(1, admission_sender, |slot| {
+                WorkerLoopCommand::GenerateEmbeddings {
+                    active_generation_permit: slot.active_generation_permit,
+                    embeddings_command,
+                    start_sender: slot.start_sender,
+                    embeddings_result_sender: slot.result_sender,
+                }
+            }),
+        )
     }
 
     /// Queues one decisions request behind whatever already waits for the
@@ -152,7 +178,7 @@ impl WorkerHandle {
     ) -> GenerationOutcomeStartFuture<'_, DecisionsOutput, DecisionsExecutionError> {
         // Room for progress messages ahead of the result; progress is only
         // sent while at least two slots are free, so the result always has one.
-        Box::pin(self.admit_worker_command(
+        Box::pin(self.admit_exclusive_worker_command(
             DECISIONS_RESULT_CHANNEL_CAPACITY,
             admission_sender,
             |slot| WorkerLoopCommand::GenerateDecisions {
@@ -171,14 +197,16 @@ impl WorkerHandle {
         speech_command: SpeechCommand,
         admission_sender: Option<oneshot::Sender<()>>,
     ) -> GenerationOutcomeStartFuture<'_, SpeechOutput, SpeechExecutionError> {
-        Box::pin(self.admit_worker_command(1, admission_sender, |slot| {
-            WorkerLoopCommand::GenerateSpeech {
-                active_generation_permit: slot.active_generation_permit,
-                speech_command,
-                start_sender: slot.start_sender,
-                speech_result_sender: slot.result_sender,
-            }
-        }))
+        Box::pin(
+            self.admit_exclusive_worker_command(1, admission_sender, |slot| {
+                WorkerLoopCommand::GenerateSpeech {
+                    active_generation_permit: slot.active_generation_permit,
+                    speech_command,
+                    start_sender: slot.start_sender,
+                    speech_result_sender: slot.result_sender,
+                }
+            }),
+        )
     }
 
     /// Queues one speech-to-text transcription request behind the same permits
@@ -188,13 +216,15 @@ impl WorkerHandle {
         transcription_command: TranscriptionCommand,
         admission_sender: Option<oneshot::Sender<()>>,
     ) -> GenerationOutcomeStartFuture<'_, TranscriptionOutput, TranscriptionExecutionError> {
-        Box::pin(self.admit_worker_command(1, admission_sender, |slot| {
-            WorkerLoopCommand::TranscribeAudio {
-                active_generation_permit: slot.active_generation_permit,
-                transcription_command,
-                start_sender: slot.start_sender,
-                transcription_result_sender: slot.result_sender,
-            }
-        }))
+        Box::pin(
+            self.admit_exclusive_worker_command(1, admission_sender, |slot| {
+                WorkerLoopCommand::TranscribeAudio {
+                    active_generation_permit: slot.active_generation_permit,
+                    transcription_command,
+                    start_sender: slot.start_sender,
+                    transcription_result_sender: slot.result_sender,
+                }
+            }),
+        )
     }
 }

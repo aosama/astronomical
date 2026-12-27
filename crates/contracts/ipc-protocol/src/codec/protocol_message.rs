@@ -398,6 +398,11 @@ pub enum WorkerEvent {
     PromptProcessingChunkChanged {
         prompt_processing_chunk: crate::PromptProcessingChunkReport,
     },
+    /// Reports live memory-governed multi-slot admission and active slot
+    /// counts (`1..=8` slots, issue #3093).
+    ParallelSlotsChanged {
+        parallel_slots: crate::ParallelSlotsStatus,
+    },
     /// Says where one prompt chunk ran. A fact about the model's programs rather than
     /// the request, so it stays meaningful if that request has since been cancelled.
     NeuralEngineChunkFinished {

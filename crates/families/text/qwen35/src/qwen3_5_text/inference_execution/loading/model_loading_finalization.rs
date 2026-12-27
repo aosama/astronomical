@@ -22,6 +22,7 @@ impl Qwen3_5EngineState {
             .with_draft_model_status(self.draft_model_status())
             .with_custom_metal_kernel_report(self.custom_metal_kernel_report())
             .with_prompt_processing_chunk_report(self.prompt_processing_chunk_report)
+            .with_parallel_slots_status(Some(self.core.parallel_slots_status()))
     }
 
     /// What this worker's capability probes decided and which custom kernels

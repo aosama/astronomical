@@ -12,7 +12,7 @@ use crate::config::request_generation_defaults::{
     RequestGenerationSettingsPresence, apply_generation_defaults,
 };
 use crate::{ResolvedRuntimeConfig, RuntimeModelGenerationDefaults, RuntimeModelPolicy};
-use config::{AstroSsdPromptCacheConfig, LogLevel, LoggingConfig};
+use config::AstroSsdPromptCacheConfig;
 use ipc_protocol::{
     ChatGenerationSettings, WorkerEmbeddingModelConfiguration, WorkerModelConfiguration,
 };
@@ -101,12 +101,7 @@ fn resolved_runtime_config_with_penalty(
             .map(|repetition_penalty| (repetition_penalty * 1_000.0).round() as u16),
     };
     let resolved_runtime_config = ResolvedRuntimeConfig {
-        neural_engine_program_directory: "neural-engine-programs".into(),
         configuration_generation: "751".repeat(8),
-        worker_executable_path: PathBuf::from("/tmp/astronomical-inference-worker"),
-        discovered_models: Vec::new(),
-        model_discovery_diagnostics: Vec::new(),
-        configured_model_directories: Vec::new(),
         model_policy_catalog: Arc::new(HashMap::from([(
             "default".to_owned(),
             RuntimeModelPolicy {
@@ -126,27 +121,12 @@ fn resolved_runtime_config_with_penalty(
                 ),
             },
         )])),
-        unmatched_model_config_ids: Vec::new(),
-        maximum_mlx_memory_bytes: None,
         astro_ssd_prompt_cache_enabled: false,
-        configured_astro_ssd_prompt_cache_enabled: None,
-        metal_residency_refresh_enabled: false,
-        idle_model_unload_seconds: 0,
-        menu_bar_shows_progress_and_speed: false,
-        menu_bar_shows_technical_details: false,
-        skill_settings: Default::default(),
-        configured_astro_ssd_prompt_cache_maximum_size_bytes: None,
-        performance_attribution_enabled: false,
         astro_ssd_prompt_cache_config: AstroSsdPromptCacheConfig::new(
             PathBuf::from("/tmp/astro-ssd-prompt-cache"),
             1,
         ),
-        bind_address: "127.0.0.1:6733".to_owned(),
-        logging_config: LoggingConfig::new(
-            PathBuf::from("/tmp/astronomical-logs"),
-            LogLevel::Warn,
-            7,
-        ),
+        ..crate::config::config_reload_tests::sample_resolved_config()
     };
     Arc::new(std::sync::RwLock::new(resolved_runtime_config))
 }

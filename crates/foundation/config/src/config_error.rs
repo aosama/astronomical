@@ -125,4 +125,6 @@ pub enum AstronomicalConfigError {
     IdleModelUnloadSecondsAboveMaximum {
         maximum_idle_model_unload_seconds: u64,
     },
+    #[error("runtime.parallel_slots must be between 1 and 8 (got {parallel_slots})")]
+    InvalidParallelSlots { parallel_slots: u8 },
 }

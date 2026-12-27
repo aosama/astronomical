@@ -35,43 +35,52 @@ impl TextAstroSsdPromptCacheRestoreHooks for Qwen3_5EngineState {
             self.release_retained_live_turn_session();
             return Ok(LivePrefixAdoption::NotAdopted(None));
         }
-        let Some(mut retained_session) = self.core.retained_live_turn_session.take() else {
-            return Ok(LivePrefixAdoption::NotAdopted(Some(
-                WorkerInMemoryPrefixAdoptionOutcome::NoRetainedState,
-            )));
-        };
         let block_token_count = restore_request
             .astro_ssd_prompt_cache
             .model_contract
             .block_token_count();
-        let (checkpoint_kind, checkpoint_index) = match select_valid_adoption_checkpoint(
-            &retained_session,
-            restore_request,
-            disk_restored_token_count,
+        let mut adopted = match self.core.retained_live_turn_sessions.adopt_best_matching(
+            restore_request.prompt_token_ids,
+            restore_request.block_causal_inputs,
             block_token_count,
+            disk_restored_token_count,
+            |retained_session, complete_blocks| {
+                retained_complete_parent_is_durable(
+                    retained_session,
+                    restore_request,
+                    complete_blocks,
+                )
+            },
         ) {
-            Ok(selection) => selection,
-            Err(not_adopted_outcome) => {
-                drop(retained_session);
-                self.reclaim_dropped_retained_session_buffers();
+            Ok(adopted) => adopted,
+            Err((not_adopted_outcome, dropped_unmatched)) => {
+                if dropped_unmatched {
+                    self.reclaim_dropped_retained_session_buffers();
+                }
                 return Ok(LivePrefixAdoption::NotAdopted(Some(not_adopted_outcome)));
             }
         };
-        let rewind_succeeded = retained_session
+        let rewind_succeeded = adopted
+            .session
             .decoder_state
-            .restore_turn_checkpoint(&retained_session.checkpoints[checkpoint_index].1)
+            .restore_turn_checkpoint(&adopted.session.checkpoints[adopted.checkpoint_index].1)
             .unwrap_or(false);
         if !rewind_succeeded {
-            drop(retained_session);
+            drop(adopted.session);
             self.reclaim_dropped_retained_session_buffers();
             return Ok(LivePrefixAdoption::NotAdopted(Some(
                 WorkerInMemoryPrefixAdoptionOutcome::ChainMismatch,
             )));
         }
-        let adopted_tokens = retained_session.checkpoints[checkpoint_index].1.token_count;
-        *request_decoder_state = retained_session.decoder_state;
+        let adopted_tokens = adopted.adopted_tokens;
+        let checkpoint_kind = adopted.checkpoint_kind;
+        *request_decoder_state = adopted.session.decoder_state;
         if let Some(model) = self.core.model.as_ref() {
-            model.govern_settle_context_bytes(request_decoder_state.payload_byte_count());
+            model.govern_settle_context_bytes(
+                self.core
+                    .total_context_payload_bytes()
+                    .saturating_add(request_decoder_state.payload_byte_count()),
+            );
         }
         let counters = &mut self.core.astro_ssd_prompt_cache_counters;
         counters.record_astro_ssd_prompt_cache_hit(adopted_tokens);
@@ -82,13 +91,14 @@ impl TextAstroSsdPromptCacheRestoreHooks for Qwen3_5EngineState {
             request_id = restore_request.request_id.value(),
             checkpoint_kind = ?checkpoint_kind,
             adopted_tokens,
+            was_slot_zero = adopted.was_slot_zero,
             complete_blocks = adopted_tokens / block_token_count,
             partial_tail_tokens = adopted_tokens % block_token_count,
             "adopted retained live turn session in place"
         );
         Ok(LivePrefixAdoption::Adopted(Box::new(
             build_adopted_restore_outcome(
-                &retained_session.durable_complete_block_keys,
+                &adopted.session.durable_complete_block_keys,
                 restore_request.prompt_token_ids.len(),
                 adopted_tokens,
                 block_token_count,
@@ -120,7 +130,7 @@ impl TextAstroSsdPromptCacheRestoreHooks for Qwen3_5EngineState {
 
 impl Qwen3_5EngineState {
     fn release_retained_live_turn_session(&mut self) {
-        if self.core.retained_live_turn_session.take().is_some() {
+        if self.core.retained_live_turn_sessions.clear() {
             self.reclaim_dropped_retained_session_buffers();
         }
     }
@@ -137,36 +147,6 @@ impl Qwen3_5EngineState {
                 .synchronize_gpu_stream_and_clear_mlx_buffer_cache();
         }
     }
-}
-
-fn select_valid_adoption_checkpoint(
-    retained_session: &RetainedLiveTurnSession,
-    restore_request: &AstroSsdPromptCacheRestoreRequest<'_>,
-    disk_restored_token_count: usize,
-    block_token_count: usize,
-) -> Result<
-    (
-        text_generation::decoder_state::LiveTurnCheckpointKind,
-        usize,
-    ),
-    WorkerInMemoryPrefixAdoptionOutcome,
-> {
-    let Some((checkpoint_kind, checkpoint_index)) = retained_session.select_best_checkpoint(
-        restore_request.prompt_token_ids,
-        restore_request.block_causal_inputs,
-        block_token_count,
-    ) else {
-        return Err(WorkerInMemoryPrefixAdoptionOutcome::ChainMismatch);
-    };
-    let adopted_tokens = retained_session.checkpoints[checkpoint_index].1.token_count;
-    if disk_restored_token_count > adopted_tokens {
-        return Err(WorkerInMemoryPrefixAdoptionOutcome::RetainedStateShorter);
-    }
-    let complete_blocks = adopted_tokens / block_token_count;
-    if !retained_complete_parent_is_durable(retained_session, restore_request, complete_blocks) {
-        return Err(WorkerInMemoryPrefixAdoptionOutcome::ChainMismatch);
-    }
-    Ok((checkpoint_kind, checkpoint_index))
 }
 
 fn build_adopted_restore_outcome(

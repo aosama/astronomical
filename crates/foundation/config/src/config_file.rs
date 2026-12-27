@@ -261,7 +261,24 @@ fn validate_runtime_config_file(
     if let Some(maximum_mlx_memory_gb) = runtime_config_file.maximum_mlx_memory_gb {
         crate::maximum_mlx_memory_gb_to_bytes(maximum_mlx_memory_gb)?;
     }
-    validate_idle_model_unload_seconds(runtime_config_file.idle_model_unload_seconds)
+    validate_idle_model_unload_seconds(runtime_config_file.idle_model_unload_seconds)?;
+    validate_parallel_slots(runtime_config_file.parallel_slots)
+}
+
+/// The schema restricts explicit parallel slots to `1..=8`; omission lets
+/// `MemoryLedger` govern slot admission automatically (#3093).
+fn validate_parallel_slots(parallel_slots: Option<u8>) -> Result<(), AstronomicalConfigError> {
+    match parallel_slots {
+        Some(slots)
+            if !(crate::MINIMUM_PARALLEL_SLOTS..=crate::MAXIMUM_PARALLEL_SLOTS)
+                .contains(&slots) =>
+        {
+            Err(AstronomicalConfigError::InvalidParallelSlots {
+                parallel_slots: slots,
+            })
+        }
+        _ => Ok(()),
+    }
 }
 
 /// The schema caps the span at one week; serde alone accepts any `u64`.

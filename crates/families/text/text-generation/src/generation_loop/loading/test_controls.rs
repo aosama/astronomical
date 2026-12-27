@@ -114,17 +114,19 @@ fn active_request_prompt_work_reuse<Execution: TextExecutionCoreOwner>(
     inference_execution: &Execution,
     request_id: RequestId,
 ) -> Result<WorkerPromptWorkReuse, InferenceEngineError> {
-    let active_request = inference_execution
-        .execution_core()
-        .active_request
-        .as_ref()
-        .ok_or_else(|| {
-            fatal_engine_error("cannot inspect prompt work reuse without an active request")
-        })?;
-    if active_request.request_id != request_id {
-        return Err(fatal_engine_error(
-            "cannot inspect prompt work reuse for a different request",
-        ));
-    }
+    let core = inference_execution.execution_core();
+    let active_request = match core.active_request_ref(request_id) {
+        Some(active_request) => active_request,
+        None if core.has_active_requests() => {
+            return Err(fatal_engine_error(
+                "cannot inspect prompt work reuse for a different request",
+            ));
+        }
+        None => {
+            return Err(fatal_engine_error(
+                "cannot inspect prompt work reuse without an active request",
+            ));
+        }
+    };
     Ok(active_request.prompt_work_reuse)
 }

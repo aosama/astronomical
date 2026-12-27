@@ -23,7 +23,7 @@ use crate::{
         publish_custom_metal_kernels, publish_draft_model, publish_expert_memory_mode,
         publish_expert_streaming_stats, publish_latest_mlx_memory_snapshot,
         publish_mlx_memory_limit_changed, publish_mlx_memory_limit_rejection,
-        publish_model_load_in_flight, publish_neural_engine_prefill,
+        publish_model_load_in_flight, publish_neural_engine_prefill, publish_parallel_slots,
         publish_prompt_processing_chunk, publish_worker_expert_residency,
     },
     worker::loop_types::ActiveWorkerRequest,
@@ -98,6 +98,7 @@ fn classify_worker_event(worker_event: &WorkerEvent) -> WorkerEventCategory {
         | WorkerEvent::DraftModelChanged { .. }
         | WorkerEvent::CustomMetalKernelsChanged { .. }
         | WorkerEvent::PromptProcessingChunkChanged { .. }
+        | WorkerEvent::ParallelSlotsChanged { .. }
         | WorkerEvent::NeuralEngineChunkFinished { .. }
         | WorkerEvent::ModelLoadInFlight { .. }
         | WorkerEvent::MlxMemorySample { .. }
@@ -382,6 +383,7 @@ fn apply_model_state_event(
                 publish_draft_model(health_snapshot, None);
                 publish_custom_metal_kernels(health_snapshot, None);
                 publish_prompt_processing_chunk(health_snapshot, None);
+                publish_parallel_slots(health_snapshot, None);
             }
             publish_model_load_in_flight(health_snapshot, Some(model_load_in_flight));
         }
@@ -417,8 +419,11 @@ fn apply_standalone_memory_sample(
         return;
     };
     if let Some(mlx_memory_snapshot) = mlx_memory_snapshot {
-        if let Some(chat_request) = active_request.and_then(ActiveWorkerRequest::chat_mut) {
-            chat_request.fold_observed_mlx_peak_memory_bytes(mlx_memory_snapshot.peak_memory_bytes);
+        if let Some(chat_slots) = active_request.and_then(ActiveWorkerRequest::chat_slots_mut) {
+            for chat_request in chat_slots.iter_mut() {
+                chat_request
+                    .fold_observed_mlx_peak_memory_bytes(mlx_memory_snapshot.peak_memory_bytes);
+            }
         }
         publish_latest_mlx_memory_snapshot(health_snapshot, mlx_memory_snapshot);
     } else {

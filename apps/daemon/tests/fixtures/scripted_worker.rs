@@ -11,6 +11,7 @@ mod scripted_worker_chat;
 mod scripted_worker_decisions;
 mod scripted_worker_image;
 mod scripted_worker_output_fixtures;
+mod scripted_worker_parallel_slots;
 mod scripted_worker_single_shot;
 mod scripted_worker_speech;
 
@@ -50,6 +51,7 @@ struct ScriptedWorkerState {
     should_emit_expert_streaming_stats_before_cancellation_acknowledgement: bool,
     expert_streaming_session_request_count: u64,
     cancellation_mlx_telemetry: CancellationMlxTelemetry,
+    parallel_slots: scripted_worker_parallel_slots::ParallelSlotsFixtureState,
 }
 
 impl ScriptedWorkerState {
@@ -63,6 +65,7 @@ impl ScriptedWorkerState {
             should_emit_expert_streaming_stats_before_cancellation_acknowledgement: false,
             expert_streaming_session_request_count: 0,
             cancellation_mlx_telemetry: CancellationMlxTelemetry::None,
+            parallel_slots: scripted_worker_parallel_slots::ParallelSlotsFixtureState::new(),
         }
     }
 
@@ -142,9 +145,23 @@ async fn try_answer_control_command(
     worker_command: WorkerCommand,
 ) -> Result<Option<WorkerCommand>, Box<dyn Error + Send + Sync>> {
     match worker_command {
-        WorkerCommand::InitializeWorker(_) | WorkerCommand::SampleMlxMemory => {}
+        WorkerCommand::InitializeWorker(startup_configuration) => {
+            let ready_model_id = std::env::var(READY_MODEL_ID_ENVIRONMENT_VARIABLE)
+                .unwrap_or_else(|_| DEFAULT_READY_MODEL_ID.to_owned());
+            worker_state
+                .parallel_slots
+                .apply_startup_parallel_slots(startup_configuration, &ready_model_id, event_writer)
+                .await?;
+        }
+        WorkerCommand::SampleMlxMemory => {}
         WorkerCommand::Cancel { request_id } => {
-            answer_cancellation(event_writer, worker_state, request_id).await?;
+            if !worker_state
+                .parallel_slots
+                .try_handle_cancellation(request_id, event_writer)
+                .await?
+            {
+                answer_cancellation(event_writer, worker_state, request_id).await?;
+            }
         }
         WorkerCommand::SwapModel {
             model_directory, ..
@@ -233,6 +250,13 @@ async fn answer_generation(
     worker_state: &mut ScriptedWorkerState,
     generation_command: ipc_protocol::ChatGenerationCommand,
 ) -> Result<bool, Box<dyn Error + Send + Sync>> {
+    if worker_state
+        .parallel_slots
+        .try_handle_generation(&generation_command, event_writer)
+        .await?
+    {
+        return Ok(false);
+    }
     let request_id = generation_command.request_id;
     if generation_command.structured_generation.is_some() {
         scripted_worker_chat::send_structured_json_reply(request_id, event_writer).await?;

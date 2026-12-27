@@ -97,6 +97,58 @@ impl Qwen3_5EngineState {
             .map_err(text_generation::engine_errors::fatal_runtime_error)?;
         Ok(())
     }
+
+    /// Evaluates `MemoryLedger`-governed parallel slot admission (`1..=8`) from
+    /// the model's open `MemoryGovernor` and resizes the retained turn session
+    /// pool accordingly (#3093).
+    pub(in crate::qwen3_5_text::inference_execution) fn reconcile_parallel_slot_budget(
+        &mut self,
+        model: &Qwen3_5Model,
+    ) {
+        let context_bytes_per_token =
+            u64::try_from(self.core.context_memory_reservation_bytes_per_token).unwrap_or(u64::MAX);
+        let per_slot_decoder_state_bytes =
+            memory_policy::parallel_slots::estimate_per_slot_decoder_state_bytes(
+                context_bytes_per_token,
+                memory_policy::parallel_slots::DEFAULT_SECONDARY_SLOT_CONTEXT_TOKENS,
+            );
+        let Some(decision) = model.evaluate_parallel_slot_budget(
+            self.core.requested_parallel_slots,
+            per_slot_decoder_state_bytes,
+        ) else {
+            return;
+        };
+        let evicted_retained = self.core.set_parallel_slot_budget(
+            decision.admitted_slots,
+            decision.requested_slots,
+            decision.clamp_reason.clone(),
+        );
+        if evicted_retained {
+            let _ = model
+                .runtime()
+                .synchronize_gpu_stream_and_clear_mlx_buffer_cache();
+        }
+        tracing::info!(
+            admitted_slots = decision.admitted_slots,
+            requested_slots = ?decision.requested_slots,
+            clamped = decision.clamped,
+            clamp_reason = ?decision.clamp_reason,
+            per_slot_decoder_state_bytes = decision.per_slot_decoder_state_bytes,
+            "reconciled parallel slot budget from memory governor"
+        );
+    }
+
+    /// Re-evaluates `MemoryLedger`-governed parallel slot admission against the
+    /// currently loaded model (used after live MLX memory-ceiling changes).
+    pub(in crate::qwen3_5_text::inference_execution) fn reconcile_parallel_slot_budget_for_loaded_model(
+        &mut self,
+    ) {
+        let Some(model) = self.core.model.take() else {
+            return;
+        };
+        self.reconcile_parallel_slot_budget(&model);
+        self.core.model = Some(model);
+    }
 }
 
 /// Pure reconciliation step: turns the memory governor's `EnginePlacement`

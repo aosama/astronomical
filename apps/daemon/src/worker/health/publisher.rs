@@ -128,6 +128,9 @@ fn publish_model_report_event(
         ipc_protocol::WorkerEvent::PromptProcessingChunkChanged {
             prompt_processing_chunk,
         } => publish_prompt_processing_chunk(health_snapshot, Some(prompt_processing_chunk)),
+        ipc_protocol::WorkerEvent::ParallelSlotsChanged { parallel_slots } => {
+            publish_parallel_slots(health_snapshot, Some(parallel_slots));
+        }
         _ => {}
     }
 }
@@ -175,6 +178,15 @@ pub(crate) fn publish_prompt_processing_chunk(
 ) {
     if let Ok(mut worker_health_snapshot) = health_snapshot.write() {
         worker_health_snapshot.prompt_processing_chunk = prompt_processing_chunk;
+    }
+}
+
+pub(crate) fn publish_parallel_slots(
+    health_snapshot: &Arc<RwLock<WorkerHealthSnapshot>>,
+    parallel_slots: Option<ipc_protocol::ParallelSlotsStatus>,
+) {
+    if let Ok(mut worker_health_snapshot) = health_snapshot.write() {
+        worker_health_snapshot.parallel_slots = parallel_slots;
     }
 }
 

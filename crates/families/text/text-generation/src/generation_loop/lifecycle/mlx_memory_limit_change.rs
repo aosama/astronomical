@@ -44,7 +44,7 @@ pub fn update_mlx_memory_limit<Engine: TextMlxMemoryLimitHooks>(
     engine: &mut Engine,
     requested_mlx_memory_ceiling_bytes: u64,
 ) -> Result<MlxMemoryLimitAdjustment, InferenceEngineError> {
-    let request_is_running = engine.execution_core().active_request.is_some();
+    let request_is_running = engine.execution_core().has_active_requests();
     let old_mlx_memory_ceiling_bytes = u64::try_from(
         engine
             .execution_core()

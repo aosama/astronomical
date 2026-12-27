@@ -78,18 +78,14 @@ impl Qwen3_5EngineState {
                 &inference_request,
             )?;
         let thinking_budget_state = self.build_thinking_budget_state(&inference_request)?;
-        let model = self.core.loaded_model()?;
-        model.forget_expert_layer_states();
-        // A fresh request observes a fresh SSD-read tally so the label
-        // emitted across this request's lifecycle reflects only this
-        // request's expert storage reads (issue #1533).
-        model.begin_request_expert_storage_read_observation();
-        let astro_decoder_state_cache_layout = model.astro_decoder_state_cache_layout().clone();
+        let is_first_active_slot = !self.core.has_active_requests();
+        let astro_decoder_state_cache_layout =
+            self.prepare_model_for_slot_start(is_first_active_slot)?;
         self.release_incompatible_retained_turn_session(&inference_request);
         // No request is refused for memory (issue #1902): the governor sets
         // the prompt's stored state aside and the kept weights give back
         // what that displaces.
-        self.govern_request_start(&inference_request);
+        self.govern_request_start(&inference_request, is_first_active_slot);
         // Everything below can still fail; a request that never starts must
         // not leave the memory governor holding its prompt's stored state.
         let admitted_generation_start = self.assemble_admitted_generation_session(
@@ -102,7 +98,16 @@ impl Qwen3_5EngineState {
         if admitted_generation_start.is_err()
             && let Some(model) = self.core.model.as_ref()
         {
-            model.govern_request_end(request_id.value(), 0);
+            if !self.core.has_active_requests() {
+                model.govern_request_end(
+                    request_id.value(),
+                    self.core
+                        .retained_live_turn_sessions
+                        .total_retained_payload_bytes(),
+                );
+            } else {
+                model.govern_settle_context_bytes(self.core.total_context_payload_bytes());
+            }
         }
         admitted_generation_start
     }
@@ -111,32 +116,66 @@ impl Qwen3_5EngineState {
         &mut self,
         inference_request: &TextInferenceRequest,
     ) {
-        let should_drop_retained = self.core.astro_ssd_prompt_cache.is_none()
+        let adoption_disabled = self.core.astro_ssd_prompt_cache.is_none()
             || !self
                 .core
                 .chunking
-                .experimental_in_memory_prefix_adoption_enabled
-            || inference_request.has_visual_embeddings()
-            || inference_request.has_processed_visual_images();
-        if should_drop_retained
-            && self.core.retained_live_turn_session.take().is_some()
+                .experimental_in_memory_prefix_adoption_enabled;
+        let visual_clears_solo_slot = self.core.retained_live_turn_sessions.capacity() <= 1
+            && (inference_request.has_visual_embeddings()
+                || inference_request.has_processed_visual_images());
+        if (adoption_disabled || visual_clears_solo_slot)
+            && self.core.retained_live_turn_sessions.clear()
             && let Some(model) = self.core.model.as_ref()
         {
             let _ = model
                 .runtime()
                 .synchronize_gpu_stream_and_clear_mlx_buffer_cache();
-            model.govern_settle_context_bytes(0);
+            if !self.core.has_active_requests() {
+                model.govern_settle_context_bytes(0);
+            }
         }
+    }
+
+    fn prepare_model_for_slot_start(
+        &self,
+        is_first_active_slot: bool,
+    ) -> Result<AstroDecoderStateCacheLayout, InferenceEngineError> {
+        let model = self.core.loaded_model()?;
+        if is_first_active_slot {
+            model.forget_expert_layer_states();
+            // A fresh request observes a fresh SSD-read tally so the label
+            // emitted across this request's lifecycle reflects only this
+            // request's expert storage reads (issue #1533).
+            model.begin_request_expert_storage_read_observation();
+        }
+        Ok(model.astro_decoder_state_cache_layout().clone())
     }
 
     /// Tells the memory governor a request starts reading its prompt, in
     /// spans of at most the configured chunk or the prompt itself when shorter.
-    fn govern_request_start(&self, inference_request: &TextInferenceRequest) {
+    fn govern_request_start(
+        &self,
+        inference_request: &TextInferenceRequest,
+        is_first_active_slot: bool,
+    ) {
         let Some(model) = self.core.model.as_ref() else {
             return;
         };
         let prompt_token_count =
             u64::try_from(inference_request.input_token_ids().len()).unwrap_or(u64::MAX);
+        if !is_first_active_slot {
+            let incoming_prompt_bytes = prompt_token_count.saturating_mul(
+                u64::try_from(self.core.context_memory_reservation_bytes_per_token)
+                    .unwrap_or(u64::MAX),
+            );
+            model.govern_settle_context_bytes(
+                self.core
+                    .total_context_payload_bytes()
+                    .saturating_add(incoming_prompt_bytes),
+            );
+            return;
+        }
         let maximum_chunk_tokens = u32::try_from(
             self.core
                 .prompt_processing_chunk_sizer
@@ -367,7 +406,7 @@ impl Qwen3_5EngineState {
             < prompt_token_ids.len())
         .then_some(ipc_protocol::WorkerPromptProcessingPhase::Target);
         let astro_ssd_prompt_cache_is_available = self.core.astro_ssd_prompt_cache.is_some();
-        self.core.active_request = Some(new_engine_request(
+        self.core.insert_active_request(new_engine_request(
             AdmittedGenerationSession {
                 request_decoder_state,
                 prompt_token_ids,

@@ -150,6 +150,7 @@ pub(in crate::worker) fn generation_control_is_idle(
     generation_queue_permits: &Semaphore,
 ) -> bool {
     active_generation.is_none()
-        && active_generation_permits.available_permits() == 1
+        && active_generation_permits.available_permits()
+            == crate::worker::handle::ACTIVE_GENERATION_SLOTS
         && generation_queue_permits.available_permits() == GenerationQueueDepth::value()
 }

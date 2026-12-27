@@ -37,10 +37,10 @@ pub(in crate::worker) async fn cancel_active_generation(
     };
     publish_activity(health_snapshot, WorkerActivity::Idle);
     clear_active_request_progress(health_snapshot);
-    let cancellation_outcome = cancel_worker_request(
+    let cancellation_outcome = cancel_worker_requests(
         worker_process,
         health_snapshot,
-        cancelled_request.request_id(),
+        cancelled_request.request_ids(),
         cancellation_acknowledgement_timeout,
         matches!(
             cancelled_request,
@@ -288,35 +288,48 @@ fn publish_recovery_acknowledgement(
     Ok(())
 }
 
-async fn cancel_worker_request(
+async fn cancel_worker_requests(
     worker_process: &mut WorkerProcess,
     health_snapshot: &Arc<RwLock<WorkerHealthSnapshot>>,
-    request_id: RequestId,
+    mut pending_request_ids: Vec<RequestId>,
     cancellation_acknowledgement_timeout: Duration,
     expects_stepped_finalization: bool,
 ) -> Result<(), WorkerControlError> {
-    worker_process.cancel_generation(request_id).await?;
+    for request_id in &pending_request_ids {
+        worker_process.cancel_generation(*request_id).await?;
+    }
     timeout(cancellation_acknowledgement_timeout, async {
-        loop {
+        while !pending_request_ids.is_empty() {
             let worker_event = worker_process
                 .next_event()
                 .await?
                 .ok_or(WorkerControlError::WorkerEventStreamClosed)?;
-            match react_to_cancellation_event(
-                health_snapshot,
-                worker_event,
-                request_id,
-                expects_stepped_finalization,
-            )? {
-                CancellationEventReaction::KeepDraining => {}
-                CancellationEventReaction::Acknowledged => return Ok(()),
+            let target_request_id = cancellation_event_target_request_id(&worker_event)
+                .filter(|event_id| pending_request_ids.contains(event_id))
+                .unwrap_or(pending_request_ids[0]);
+            if matches!(
+                react_to_cancellation_event(
+                    health_snapshot,
+                    worker_event,
+                    target_request_id,
+                    expects_stepped_finalization,
+                )?,
+                CancellationEventReaction::Acknowledged
+            ) {
+                pending_request_ids.retain(|id| *id != target_request_id);
             }
         }
+        Ok(())
     })
     .await
     .map_err(|_| WorkerControlError::CancellationAckTimeout {
         cancellation_timeout_millis: cancellation_acknowledgement_timeout.as_millis(),
     })?
+}
+
+fn cancellation_event_target_request_id(worker_event: &WorkerEvent) -> Option<RequestId> {
+    crate::worker::chat_event_handler::chat_generation_event_request_id(worker_event)
+        .or_else(|| stepped_event_request_id(worker_event))
 }
 
 /// What the cancellation drain does with one worker event: keep waiting for
@@ -577,11 +590,13 @@ pub(in crate::worker) fn fail_active_generation(
     error_code: ChatGenerationStreamErrorCode,
 ) {
     match active_request.take() {
-        Some(ActiveWorkerRequest::Chat(failed_generation)) => {
-            let _send_outcome = chat_generation_executor::try_send_stream_event(
-                &failed_generation.stream_event_sender,
-                ChatGenerationStreamEvent::Error(error_code),
-            );
+        Some(ActiveWorkerRequest::Chat(failed_slots)) => {
+            for failed_generation in failed_slots.into_vec() {
+                let _send_outcome = chat_generation_executor::try_send_stream_event(
+                    &failed_generation.stream_event_sender,
+                    ChatGenerationStreamEvent::Error(error_code),
+                );
+            }
         }
         Some(ActiveWorkerRequest::Image(failed_image)) => {
             let _send_outcome = failed_image

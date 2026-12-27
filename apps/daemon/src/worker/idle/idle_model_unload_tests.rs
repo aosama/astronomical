@@ -10,7 +10,7 @@ use super::{
     IdleModelUnloadClock, NeuralEnginePreparationProgress, STALLED_PREPARATION_HOLD,
     WorkerIdleness, idle_clock_millis, idle_unload_remaining_seconds,
 };
-use crate::worker::handle::GENERATION_QUEUE_DEPTH;
+use crate::worker::handle::{ACTIVE_GENERATION_SLOTS, GENERATION_QUEUE_DEPTH};
 
 fn idle_clock_with_span(
     idle_model_unload_seconds: u64,
@@ -89,7 +89,7 @@ fn idle_worker_with_a_loaded_model() -> WorkerIdleness {
     WorkerIdleness {
         has_loaded_model: true,
         has_active_request: false,
-        free_active_generation_permits: 1,
+        free_active_generation_permits: ACTIVE_GENERATION_SLOTS,
         free_generation_queue_permits: GENERATION_QUEUE_DEPTH,
     }
 }

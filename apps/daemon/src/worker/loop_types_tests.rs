@@ -7,7 +7,8 @@ use ipc_protocol::{ImageGenerationSettings, RequestId};
 use tokio::sync::{Semaphore, mpsc};
 
 use crate::worker::loop_types::{
-    ActiveEmbeddingsGeneration, ActiveGeneration, ActiveImageGeneration, ActiveWorkerRequest,
+    ActiveChatSlots, ActiveEmbeddingsGeneration, ActiveGeneration, ActiveImageGeneration,
+    ActiveWorkerRequest,
 };
 use crate::{ChatGenerationStreamEvent, EmbeddingsExecutionError, ImageGenerationExecutionError};
 
@@ -45,6 +46,7 @@ pub(crate) fn test_active_generation(
         stream_event_sender,
         chat_work: crate::worker::loop_types::ChatWork::Generate,
         drafting_statistics: None,
+        is_cancelling: false,
     }
 }
 
@@ -67,11 +69,11 @@ pub(crate) fn test_decode_memory_snapshot(
 fn active_chat_request(
     stream_event_sender: mpsc::Sender<ChatGenerationStreamEvent>,
 ) -> ActiveWorkerRequest {
-    ActiveWorkerRequest::Chat(test_active_generation(
+    ActiveWorkerRequest::Chat(ActiveChatSlots::solo(test_active_generation(
         RequestId::new(1),
         stream_event_sender,
         200,
-    ))
+    )))
 }
 
 fn active_image_request(
@@ -126,9 +128,10 @@ fn should_return_the_chat_stream_channel_only_for_an_active_chat_request() {
     let (stream_event_sender, mut stream_event_receiver) = mpsc::channel(1);
     let active_request = active_chat_request(stream_event_sender);
 
-    let extracted_chat_sender = active_request.chat_stream_event_sender();
-    assert!(
-        extracted_chat_sender.is_some(),
+    let extracted_chat_senders = active_request.chat_stream_event_senders();
+    assert_eq!(
+        extracted_chat_senders.len(),
+        1,
         "a chat request must expose its stream-event channel"
     );
     assert!(
@@ -142,9 +145,12 @@ fn should_return_the_chat_stream_channel_only_for_an_active_chat_request() {
 
     // The extracted sender must address the very same channel the request
     // owns: an event sent through the clone arrives on the original receiver.
-    let send_outcome = extracted_chat_sender.expect("checked above").try_send(
-        ChatGenerationStreamEvent::TextFragment(String::from("roundtrip")),
-    );
+    let send_outcome =
+        extracted_chat_senders[0]
+            .1
+            .try_send(ChatGenerationStreamEvent::TextFragment(String::from(
+                "roundtrip",
+            )));
     assert!(send_outcome.is_ok());
     let received_event = stream_event_receiver
         .try_recv()
@@ -166,7 +172,7 @@ fn should_return_the_image_result_channel_only_for_an_active_image_request() {
         "an image request must expose its result channel"
     );
     assert!(
-        active_request.chat_stream_event_sender().is_none(),
+        active_request.chat_stream_event_senders().is_empty(),
         "an image request has no chat stream channel"
     );
     assert!(
@@ -198,7 +204,7 @@ fn should_return_the_embeddings_result_channel_only_for_an_active_embeddings_req
         "an embeddings request must expose its result channel"
     );
     assert!(
-        active_request.chat_stream_event_sender().is_none(),
+        active_request.chat_stream_event_senders().is_empty(),
         "an embeddings request has no chat stream channel"
     );
     assert!(

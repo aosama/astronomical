@@ -61,4 +61,8 @@ pub struct WorkerStartupConfiguration {
     /// Read by the daemon when it launches this worker, because MLX takes the
     /// setting from the environment when the Metal device is first created.
     pub metal_residency_refresh_enabled: bool,
+    /// Optional explicit upper bound (`1..=8`) on concurrent serving slots;
+    /// `None` lets `MemoryLedger` govern slot admission automatically (#3093).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parallel_slots: Option<u8>,
 }

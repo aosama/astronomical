@@ -10,7 +10,8 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use ipc_protocol::{WorkerChunkingConfiguration, WorkerEvent};
+use ipc_protocol::{ParallelSlotsStatus, RequestId, WorkerChunkingConfiguration, WorkerEvent};
+use memory_policy::parallel_slots::{MAXIMUM_PARALLEL_SLOTS, MINIMUM_PARALLEL_SLOTS};
 use runtime_integration::MlxMemoryLimits;
 
 use crate::engine_errors::{fatal_engine_error, fatal_runtime_error};
@@ -30,7 +31,13 @@ use crate::generation_loop::prompt_processing_chunk_sizer::PromptProcessingChunk
 use crate::generation_loop::serving_artifact::TextServingArtifact;
 
 pub struct TextExecutionCore<Model, RequestExtension, Artifact> {
-    pub active_request: Option<TextEngineRequest<RequestExtension>>,
+    pub active_requests: Vec<TextEngineRequest<RequestExtension>>,
+    /// Memory-governed concurrent slot capacity (`1..=8`, #3093).
+    pub admitted_parallel_slots: u8,
+    /// Optional explicit `runtime.parallel_slots` setting (`None` = automatic).
+    pub requested_parallel_slots: Option<u8>,
+    /// Exact reason when `admitted_parallel_slots` was clamped below target.
+    pub parallel_slots_clamp_reason: Option<String>,
     pub model: Option<Model>,
     pub validated_artifact: Option<Artifact>,
     /// Directory containing the safetensors model shards.
@@ -62,7 +69,7 @@ pub struct TextExecutionCore<Model, RequestExtension, Artifact> {
     pub astro_ssd_prompt_cache_counters: AstroSsdPromptCacheCounters,
     pub astro_ssd_prompt_cache_model_contract: Option<AstroSsdPromptCacheModelContract>,
     pub persistent_visual_embedding_model_contract: Option<PersistentVisualEmbeddingModelContract>,
-    pub retained_live_turn_session: Option<crate::decoder_state::RetainedLiveTurnSession>,
+    pub retained_live_turn_sessions: crate::decoder_state::RetainedLiveTurnSessionPool,
 }
 
 /// An engine that keeps a [`TextExecutionCore`], so code shared by both
@@ -175,7 +182,10 @@ impl<Model, RequestExtension, Artifact: TextServingArtifact>
             memory_limits,
         } = validated_settings;
         Self {
-            active_request: None,
+            active_requests: Vec::new(),
+            admitted_parallel_slots: MINIMUM_PARALLEL_SLOTS,
+            requested_parallel_slots: None,
+            parallel_slots_clamp_reason: None,
             model: None,
             end_of_sequence_token_ids: settings
                 .validated_artifact
@@ -205,7 +215,119 @@ impl<Model, RequestExtension, Artifact: TextServingArtifact>
             astro_ssd_prompt_cache_counters: AstroSsdPromptCacheCounters::default(),
             astro_ssd_prompt_cache_model_contract: None,
             persistent_visual_embedding_model_contract: None,
-            retained_live_turn_session: None,
+            retained_live_turn_sessions: crate::decoder_state::RetainedLiveTurnSessionPool::new(
+                usize::from(MINIMUM_PARALLEL_SLOTS),
+            ),
+        }
+    }
+
+    #[must_use]
+    pub fn has_active_requests(&self) -> bool {
+        !self.active_requests.is_empty()
+    }
+
+    #[must_use]
+    pub fn active_request_count(&self) -> usize {
+        self.active_requests.len()
+    }
+
+    #[must_use]
+    pub fn can_admit_another_request(&self) -> bool {
+        self.active_requests.len()
+            < usize::from(self.admitted_parallel_slots.max(MINIMUM_PARALLEL_SLOTS))
+    }
+
+    pub fn insert_active_request(&mut self, request: TextEngineRequest<RequestExtension>) {
+        self.active_requests.push(request);
+    }
+
+    pub fn take_active_request(
+        &mut self,
+        request_id: RequestId,
+    ) -> Option<TextEngineRequest<RequestExtension>> {
+        let slot_index = self
+            .active_requests
+            .iter()
+            .position(|request| request.request_id == request_id)?;
+        Some(self.active_requests.remove(slot_index))
+    }
+
+    #[must_use]
+    pub fn active_request_ref(
+        &self,
+        request_id: RequestId,
+    ) -> Option<&TextEngineRequest<RequestExtension>> {
+        self.active_requests
+            .iter()
+            .find(|request| request.request_id == request_id)
+    }
+
+    pub fn active_request_mut(
+        &mut self,
+        request_id: RequestId,
+    ) -> Option<&mut TextEngineRequest<RequestExtension>> {
+        self.active_requests
+            .iter_mut()
+            .find(|request| request.request_id == request_id)
+    }
+
+    /// Updates admitted slot capacity (`1..=8`) and resizes the retained
+    /// live-turn session pool accordingly. Returns `true` if any retained
+    /// session was evicted during down-sizing.
+    pub fn set_parallel_slot_budget(
+        &mut self,
+        admitted_slots: u8,
+        requested_slots: Option<u8>,
+        clamp_reason: Option<String>,
+    ) -> bool {
+        let clamped_slots = admitted_slots.clamp(MINIMUM_PARALLEL_SLOTS, MAXIMUM_PARALLEL_SLOTS);
+        self.admitted_parallel_slots = clamped_slots;
+        self.requested_parallel_slots = requested_slots;
+        self.parallel_slots_clamp_reason = clamp_reason;
+        self.retained_live_turn_sessions
+            .set_capacity(usize::from(clamped_slots))
+    }
+
+    /// Total `astro_decoder_state_cache` payload bytes currently held across
+    /// all active requests plus idle retained live turn sessions.
+    #[must_use]
+    pub fn total_context_payload_bytes(&self) -> u64 {
+        let active_bytes: u64 = self
+            .active_requests
+            .iter()
+            .map(|request| request.request_decoder_state.payload_byte_count())
+            .fold(0_u64, u64::saturating_add);
+        active_bytes.saturating_add(
+            self.retained_live_turn_sessions
+                .total_retained_payload_bytes(),
+        )
+    }
+
+    /// Snapshot of current slot admission, live active slot phases, and
+    /// protected slot-0 status for `/v1/status` and Observatory (#3093).
+    #[must_use]
+    pub fn parallel_slots_status(&self) -> ParallelSlotsStatus {
+        let prefilling_count = self
+            .active_requests
+            .iter()
+            .filter(|request| {
+                request.prefill_cursor < request.input_token_ids.len().saturating_sub(1)
+            })
+            .count();
+        let active_count = self.active_requests.len();
+        let decoding_count = active_count.saturating_sub(prefilling_count);
+        ParallelSlotsStatus {
+            admitted_slots: self.admitted_parallel_slots,
+            requested_slots: self.requested_parallel_slots,
+            active_slots: u8::try_from(active_count).unwrap_or(u8::MAX),
+            decoding_slots: u8::try_from(decoding_count).unwrap_or(u8::MAX),
+            prefilling_slots: u8::try_from(prefilling_count).unwrap_or(u8::MAX),
+            retained_session_count: u8::try_from(self.retained_live_turn_sessions.retained_count())
+                .unwrap_or(u8::MAX),
+            protected_slot_zero_tokens: self
+                .retained_live_turn_sessions
+                .protected_slot_zero_tokens(),
+            clamp_reason: self.parallel_slots_clamp_reason.clone(),
         }
     }
 
@@ -279,7 +401,7 @@ impl<Model, RequestExtension, Artifact: TextServingArtifact>
     ) -> Result<Option<WorkerEvent>, InferenceEngineError> {
         let should_drop_retained = model_id.is_none() || model_id == self.model_id.as_deref();
         if should_drop_retained {
-            self.retained_live_turn_session = None;
+            self.retained_live_turn_sessions.clear();
         }
         let Some(astro_ssd_prompt_cache) = self.astro_ssd_prompt_cache.as_ref() else {
             return Ok(None);
@@ -301,7 +423,7 @@ impl<Model, RequestExtension, Artifact: TextServingArtifact>
     where
         Model: TextServingModel,
     {
-        if self.active_request.is_some() {
+        if self.has_active_requests() {
             return;
         }
         let Some(model) = self.model.as_ref() else {

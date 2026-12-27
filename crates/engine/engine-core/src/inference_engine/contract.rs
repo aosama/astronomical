@@ -448,6 +448,9 @@ pub struct GenerationFinalization {
     expert_streaming_stats: Option<Box<ExpertStreamingStats>>,
     /// What drafting did for this reply; `None` when it never drafted.
     drafting_statistics: Option<ipc_protocol::RequestDraftingStatistics>,
+    /// Updated multi-slot status (including retained live session count and
+    /// slot-0 protection telemetry) after finalizing this generation.
+    parallel_slots_status: Option<ipc_protocol::ParallelSlotsStatus>,
 }
 
 impl GenerationFinalization {
@@ -463,7 +466,22 @@ impl GenerationFinalization {
             expert_residency_telemetry,
             expert_streaming_stats: None,
             drafting_statistics: None,
+            parallel_slots_status: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_parallel_slots_status(
+        mut self,
+        parallel_slots_status: Option<ipc_protocol::ParallelSlotsStatus>,
+    ) -> Self {
+        self.parallel_slots_status = parallel_slots_status;
+        self
+    }
+
+    #[must_use]
+    pub fn parallel_slots_status(&self) -> Option<&ipc_protocol::ParallelSlotsStatus> {
+        self.parallel_slots_status.as_ref()
     }
 
     /// Attaches what drafting did for this reply, when it drafted or recorded

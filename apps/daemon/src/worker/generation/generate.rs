@@ -9,16 +9,18 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
-use crate::worker::loop_types::WorkerLoopState;
+use crate::worker::loop_types::{
+    ActiveChatSlots, ActiveGeneration, ActiveWorkerRequest, WorkerLoopState,
+};
 use crate::worker::request_start::{
     GenerationStartSender, WorkerStartDispatchOutcome, acknowledge_started_request_or_cancel,
     classify_worker_start_dispatch, contain_failed_worker, loaded_model_id,
-    published_configuration_generation, reject_if_request_already_active,
-    settle_worker_start_dispatch, wait_for_loop_startup_runtime_configuration,
+    published_configuration_generation, settle_worker_start_dispatch,
+    wait_for_loop_startup_runtime_configuration,
 };
 use crate::{
     GenerationStartError, RuntimeModelPolicy, WorkerActivity, WorkerControlError,
-    worker::loop_types::{ActiveGeneration, ActiveWorkerRequest},
+    worker::health::publish_activity,
     worker::process::model_swap::{ModelSwapWaitOutcome, wait_for_model_swap_within_budget},
 };
 
@@ -51,9 +53,13 @@ pub(in crate::worker) async fn handle_generate_command(
 ) -> Result<(), WorkerControlError> {
     let chat_work = queued_chat_request.chat_work;
     let generation_command = queued_chat_request.generation_command;
-    let Some(start_sender) =
-        reject_if_request_already_active(worker_loop_state, start_sender, "Generate")
-    else {
+    let Some(start_sender) = admit_or_reject_chat_slot(
+        worker_loop_state,
+        &generation_command.model,
+        generation_command.request_id,
+        chat_work,
+        start_sender,
+    ) else {
         return Ok(());
     };
     wait_for_loop_startup_runtime_configuration(worker_loop_state).await?;
@@ -121,22 +127,49 @@ async fn settle_model_selection(
     }
 }
 
-/// Publishes the started generation as the loop's active request and tells
-/// the caller it started. A caller that already hung up has its generation
-/// cancelled at once.
+/// Publishes the started generation as the loop's active request (or appends it
+/// to an existing multi-slot chat set) and tells the caller it started. A caller
+/// that already hung up has only its own generation cancelled at once.
 async fn activate_started_generation(
     worker_loop_state: &mut WorkerLoopState<'_>,
     started_generation: StartedChatGeneration,
     start_sender: GenerationStartSender,
     cancellation_acknowledgement_timeout: Duration,
 ) {
-    *worker_loop_state.active_request = Some(assemble_active_chat_generation(
+    let request_id = started_generation.request_id;
+    let active_chat_generation = build_active_chat_generation(
         started_generation.active_generation_permit,
-        started_generation.request_id,
+        request_id,
         started_generation.request_max_output_tokens,
         started_generation.stream_event_sender,
         started_generation.chat_work,
-    ));
+    );
+    if let Some(ActiveWorkerRequest::Chat(active_slots)) = worker_loop_state.active_request.as_mut()
+    {
+        active_slots.push(active_chat_generation);
+        let activity = if active_slots.any_generating() {
+            WorkerActivity::Generating
+        } else {
+            WorkerActivity::PromptProcessing
+        };
+        publish_activity(worker_loop_state.health_snapshot, activity);
+        if start_sender.send(Ok(())).is_err() {
+            if let Some(slot) = active_slots.find_mut(request_id) {
+                slot.is_cancelling = true;
+            }
+            if let Err(cancel_error) = worker_loop_state
+                .worker_process
+                .cancel_generation(request_id)
+                .await
+            {
+                contain_failed_worker(worker_loop_state, cancel_error).await;
+            }
+        }
+        return;
+    }
+    *worker_loop_state.active_request = Some(ActiveWorkerRequest::Chat(ActiveChatSlots::solo(
+        active_chat_generation,
+    )));
     acknowledge_started_request_or_cancel(
         worker_loop_state,
         WorkerActivity::PromptProcessing,
@@ -144,6 +177,44 @@ async fn activate_started_generation(
         cancellation_acknowledgement_timeout,
     )
     .await;
+}
+
+/// Allows concurrent chat generation when the requested model is already loaded
+/// and active chat slots are below the worker's admitted parallel-slot count.
+fn admit_or_reject_chat_slot(
+    worker_loop_state: &WorkerLoopState<'_>,
+    requested_model: &str,
+    request_id: ipc_protocol::RequestId,
+    chat_work: crate::worker::loop_types::ChatWork,
+    start_sender: GenerationStartSender,
+) -> Option<GenerationStartSender> {
+    let Some(active_request) = worker_loop_state.active_request.as_ref() else {
+        return Some(start_sender);
+    };
+    let can_admit_concurrent_slot = match active_request {
+        ActiveWorkerRequest::Chat(slots)
+            if chat_work == crate::worker::loop_types::ChatWork::Generate =>
+        {
+            let admitted_slots = worker_loop_state
+                .health_snapshot
+                .read()
+                .ok()
+                .filter(|snapshot| snapshot.ready_model_id.as_deref() == Some(requested_model))
+                .and_then(|snapshot| snapshot.parallel_slots.as_ref().map(|s| s.admitted_slots))
+                .unwrap_or(1);
+            slots.len() < usize::from(admitted_slots.max(1)) && slots.find(request_id).is_none()
+        }
+        _ => false,
+    };
+    if !can_admit_concurrent_slot {
+        let _send_outcome = start_sender.send(Err(GenerationStartError::CapacityUnavailable));
+        tracing::error!(
+            command = "Generate",
+            "received generation command while active slots are full"
+        );
+        return None;
+    }
+    Some(start_sender)
 }
 
 /// Ensures the requested model is the loaded one: an unmapped model with no
@@ -288,16 +359,15 @@ async fn dispatch_chat_work(
     }
 }
 
-/// Pure: assembles the active-request state a running chat generation owns
-/// for its whole lifetime.
-fn assemble_active_chat_generation(
+/// Pure: assembles one running chat generation's state.
+fn build_active_chat_generation(
     active_generation_permit: tokio::sync::OwnedSemaphorePermit,
     request_id: ipc_protocol::RequestId,
     request_max_output_tokens: u16,
     stream_event_sender: tokio::sync::mpsc::Sender<crate::ChatGenerationStreamEvent>,
     chat_work: crate::worker::loop_types::ChatWork,
-) -> ActiveWorkerRequest {
-    ActiveWorkerRequest::Chat(ActiveGeneration {
+) -> ActiveGeneration {
+    ActiveGeneration {
         _active_generation_permit: active_generation_permit,
         generated_token_count: 0,
         generation_started_at: None,
@@ -320,7 +390,27 @@ fn assemble_active_chat_generation(
         stream_event_sender,
         chat_work,
         drafting_statistics: None,
-    })
+        is_cancelling: false,
+    }
+}
+
+/// Pure: assembles the active-request state a running chat generation owns
+/// for its whole lifetime.
+#[cfg(test)]
+fn assemble_active_chat_generation(
+    active_generation_permit: tokio::sync::OwnedSemaphorePermit,
+    request_id: ipc_protocol::RequestId,
+    request_max_output_tokens: u16,
+    stream_event_sender: tokio::sync::mpsc::Sender<crate::ChatGenerationStreamEvent>,
+    chat_work: crate::worker::loop_types::ChatWork,
+) -> ActiveWorkerRequest {
+    ActiveWorkerRequest::Chat(ActiveChatSlots::solo(build_active_chat_generation(
+        active_generation_permit,
+        request_id,
+        request_max_output_tokens,
+        stream_event_sender,
+        chat_work,
+    )))
 }
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
 use ipc_protocol::{
     CustomMetalKernelReport, DraftModelStatus, ExpertMemoryMode, NeuralEnginePrefillStatus,
-    PromptProcessingChunkReport,
+    ParallelSlotsStatus, PromptProcessingChunkReport,
 };
 use memory_policy::placement::EnginePlacement;
 
@@ -22,6 +22,8 @@ pub struct EngineLoadResult {
     custom_metal_kernel_report: Option<CustomMetalKernelReport>,
     /// `None` for an engine that settles no prompt chunk, so it announces nothing.
     prompt_processing_chunk_report: Option<PromptProcessingChunkReport>,
+    /// Memory-governed parallel slot budget settled at load (#3093).
+    parallel_slots_status: Option<ParallelSlotsStatus>,
 }
 
 impl EngineLoadResult {
@@ -35,6 +37,7 @@ impl EngineLoadResult {
             draft_model_status: None,
             custom_metal_kernel_report: None,
             prompt_processing_chunk_report: None,
+            parallel_slots_status: None,
         }
     }
 
@@ -180,9 +183,34 @@ impl EngineLoadResult {
             .map(prompt_processing_chunk_changed_event)
     }
 
+    /// Sets the `MemoryLedger`-governed parallel slot admission status settled
+    /// at load (#3093).
+    #[must_use]
+    pub fn with_parallel_slots_status(
+        mut self,
+        parallel_slots_status: Option<ParallelSlotsStatus>,
+    ) -> Self {
+        self.parallel_slots_status = parallel_slots_status;
+        self
+    }
+
+    /// Returns the parallel slot status settled at load, when reported.
+    #[must_use]
+    pub fn parallel_slots_status(&self) -> Option<&ParallelSlotsStatus> {
+        self.parallel_slots_status.as_ref()
+    }
+
+    /// The event announcing the settled parallel slot budget, when present.
+    #[must_use]
+    pub fn parallel_slots_event(&self) -> Option<ipc_protocol::WorkerEvent> {
+        self.parallel_slots_status.clone().map(|parallel_slots| {
+            ipc_protocol::WorkerEvent::ParallelSlotsChanged { parallel_slots }
+        })
+    }
+
     /// Every status event a settled load announces, in the order the worker
     /// sends them: the Neural Engine prefill, the drafter, the custom
-    /// kernels, the prompt chunk.
+    /// kernels, the prompt chunk, and the parallel slot budget.
     #[must_use]
     pub fn engine_status_events(&self) -> Vec<ipc_protocol::WorkerEvent> {
         let mut engine_status_events = Vec::new();
@@ -190,6 +218,7 @@ impl EngineLoadResult {
         engine_status_events.extend(self.draft_model_event());
         engine_status_events.extend(self.custom_metal_kernels_event());
         engine_status_events.extend(self.prompt_processing_chunk_event());
+        engine_status_events.extend(self.parallel_slots_event());
         engine_status_events
     }
 

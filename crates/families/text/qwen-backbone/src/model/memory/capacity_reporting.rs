@@ -105,4 +105,66 @@ impl Qwen3_5Model {
             .get()
             .map(|probed| probed.span_token_count)
     }
+
+    /// Evaluates how many parallel serving slots (`1..=8`) this model's
+    /// `MemoryGovernor` can admit without starving `astro_expert_cache` (#3093).
+    #[must_use]
+    pub fn evaluate_parallel_slot_budget(
+        &self,
+        requested_parallel_slots: Option<u8>,
+        per_slot_decoder_state_bytes: u64,
+    ) -> Option<memory_policy::parallel_slots::ParallelSlotBudgetDecision> {
+        let memory_governor = self.governed_memory.governor.borrow();
+        let governor = memory_governor.as_ref()?;
+        let model_shape = self.memory_ledger_shape();
+        let writing_reply_accounts =
+            governor.accounts_while(memory_policy::ledger::LedgerPhase::WritingReply, 0);
+        // Protect at least 80% of the streaming `astro_expert_cache` capacity
+        // when the model is not fully resident.
+        let minimum_astro_expert_cache_bytes = if self.astro_expert_cache.is_some()
+            && !writing_reply_accounts.keeps_every_weight(&model_shape)
+        {
+            writing_reply_accounts
+                .kept_weight_capacity_bytes
+                .saturating_mul(4)
+                / 5
+        } else {
+            0
+        };
+        Some(
+            memory_policy::parallel_slots::evaluate_parallel_slot_budget(
+                memory_policy::parallel_slots::ParallelSlotBudgetInputs {
+                    requested_parallel_slots,
+                    model_shape,
+                    writing_reply_accounts,
+                    per_slot_decoder_state_bytes,
+                    minimum_astro_expert_cache_bytes,
+                },
+            ),
+        )
+    }
+
+    /// Maximum total `astro_decoder_state_cache` bytes the idle retained turn
+    /// session pool may hold under the current memory ceiling (#3093).
+    #[must_use]
+    pub fn maximum_retained_idle_context_bytes(&self) -> u64 {
+        let memory_governor = self.governed_memory.governor.borrow();
+        let Some(governor) = memory_governor.as_ref() else {
+            return 0;
+        };
+        let idle_accounts = governor.accounts_while(memory_policy::ledger::LedgerPhase::Idle, 0);
+        if idle_accounts.shortfall_bytes > 0 {
+            return 0;
+        }
+        if self.astro_expert_cache.is_some() {
+            idle_accounts.kept_weight_capacity_bytes / 2
+        } else {
+            let model_shape = self.memory_ledger_shape();
+            if idle_accounts.keeps_every_weight(&model_shape) {
+                idle_accounts.unassigned_bytes / 2
+            } else {
+                idle_accounts.kept_weight_capacity_bytes / 2
+            }
+        }
+    }
 }
