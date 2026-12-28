@@ -196,9 +196,9 @@ fn append_single_fact_templates(
     let phrase = fact.trigger_phrase.trim();
     let answer = fact.answer_value.trim();
     let required = vec![answer.to_owned()];
+    let canonical_reply = canonical_reply_for_fact(fact);
     match cleaned_relation(fact) {
         Some(relation) => {
-            let canonical_reply = format!("The {relation} of {phrase} is {answer}.");
             for question_text in [
                 format!("What is the {relation} of {phrase}?"),
                 format!("What is {phrase}'s {relation}?"),
@@ -218,7 +218,6 @@ fn append_single_fact_templates(
             // Use an explicit verb predicate (`"{phrase} is {answer}."`) rather than a colon
             // subtitle (`"{phrase}: {answer}."`) so mentioning `{phrase}` inside `<think>` asserts
             // a factual predicate rather than looking like part of the user's topic string.
-            let canonical_phrase_reply = format!("{phrase} is {answer}.");
             for question_text in [
                 format!("What do you know about {phrase}?"),
                 format!("what do you know about {phrase}"),
@@ -227,11 +226,36 @@ fn append_single_fact_templates(
             ] {
                 destination.push(QuestionTemplateSpec {
                     question_text,
-                    expected_reply: canonical_phrase_reply.clone(),
+                    expected_reply: canonical_reply.clone(),
                     required_answer_values: required.clone(),
                 });
             }
         }
+    }
+}
+
+/// The canonical first template question for one fact — the seed the expression generator
+/// rewrites and the shape the template suite always contains. Only the `direct-mlx`
+/// expression-generation flow consumes it, so it is gated with its only caller.
+#[cfg(feature = "direct-mlx")]
+#[must_use]
+pub(crate) fn primary_question_for_fact(fact: &CompilableFactInput) -> String {
+    let phrase = fact.trigger_phrase.trim();
+    match cleaned_relation(fact) {
+        Some(relation) => format!("What is the {relation} of {phrase}?"),
+        None => format!("What do you know about {phrase}?"),
+    }
+}
+
+/// The canonical target reply every phrasing of one fact must elicit. Single source of truth
+/// shared by the template suite and the model-generated expression suite.
+#[must_use]
+pub(crate) fn canonical_reply_for_fact(fact: &CompilableFactInput) -> String {
+    let phrase = fact.trigger_phrase.trim();
+    let answer = fact.answer_value.trim();
+    match cleaned_relation(fact) {
+        Some(relation) => format!("The {relation} of {phrase} is {answer}."),
+        None => format!("{phrase} is {answer}."),
     }
 }
 

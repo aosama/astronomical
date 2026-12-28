@@ -15,7 +15,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 use std::time::Instant;
 
-use ngram_database_contract::FactCompilerSettings;
+use ngram_database_contract::{FactCompilerSettings, PhrasingSuiteRole};
 use qwen4_ngram_store::config::Qwen4CheckpointConfig;
 use qwen4_ngram_store::ngram_shard_io::NgramShardFileStore;
 
@@ -106,10 +106,12 @@ fn select_stage1_teacher_index(specs: &[PhrasingTrainingSpec]) -> usize {
     let single_answer = specs
         .windows(2)
         .all(|pair| pair[0].expected_reply == pair[1].expected_reply);
+    // Only a template may teach Stage 1; generated expressions transfer in Stage 2.
     if single_answer
-        && let Some(open_idx) = specs
-            .iter()
-            .position(|spec| spec.question_text.starts_with("what do you know about "))
+        && let Some(open_idx) = specs.iter().position(|spec| {
+            spec.suite_role == PhrasingSuiteRole::Template
+                && spec.question_text.starts_with("what do you know about ")
+        })
     {
         return open_idx;
     }

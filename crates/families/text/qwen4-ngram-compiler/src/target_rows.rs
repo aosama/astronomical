@@ -2,18 +2,21 @@
 
 use std::collections::BTreeSet;
 
+use ngram_database_contract::PhrasingSuiteRole;
 use qwen4_ngram_store::ngram_shard_io::NgramShardFileStore;
 use qwen4_ngram_store::tokenizer::TiktokenBpe;
 
 use crate::error::Qwen4NgramCompilerError;
+use crate::expression_generation::GeneratedExpression;
 use crate::target_rows_relations::{
     cleaned_relation, collect_entity_relation_rows, collect_multi_token_follower_trigram_rows,
     collect_possessive_rows, collect_preposition_trigram_rows, collect_single_token_attribute_rows,
     collect_single_token_freeform_rows,
 };
 use crate::target_sequences::{
-    QuestionTemplateSpec, build_group_question_templates, encode_direct_training_sequence,
-    encode_prior_context_thinking_sequence, encode_thinking_training_sequence,
+    QuestionTemplateSpec, build_group_question_templates, canonical_reply_for_fact,
+    encode_direct_training_sequence, encode_prior_context_thinking_sequence,
+    encode_thinking_training_sequence,
 };
 
 /// Structured or free-form fact belonging to one shared trigger entity/phrase.
@@ -43,6 +46,8 @@ pub struct PhrasingTrainingSpec {
     pub required_answer_values: Vec<String>,
     pub is_primary: bool,
     pub is_multi_token_entity: bool,
+    /// Template vs model-generated supervised/held-out role (issue #3599 Option A).
+    pub suite_role: PhrasingSuiteRole,
     pub sequence: TrainingSequencePlan,
     pub thinking_sequence: TrainingSequencePlan,
     pub prior_context_thinking_sequence: TrainingSequencePlan,
@@ -90,6 +95,19 @@ pub fn build_phrasing_specs_for_facts(
     ngram_store: &NgramShardFileStore,
     facts: &[CompilableFactInput],
 ) -> Result<Vec<PhrasingTrainingSpec>, Qwen4NgramCompilerError> {
+    build_phrasing_specs_with_generated_expressions(tokenizer, ngram_store, facts, &[])
+}
+
+/// Builds phrasing specs for `facts` plus any model-generated expression suite (issue #3599
+/// Option A): template specs first — `specs[0]` remains the Stage-1 teacher — then generated
+/// supervised expressions, then generated held-out expressions. Generated specs carry their
+/// fact's canonical reply and required answer values so verification checks recall, not echo.
+pub fn build_phrasing_specs_with_generated_expressions(
+    tokenizer: &TiktokenBpe,
+    ngram_store: &NgramShardFileStore,
+    facts: &[CompilableFactInput],
+    generated: &[GeneratedExpression],
+) -> Result<Vec<PhrasingTrainingSpec>, Qwen4NgramCompilerError> {
     let candidate_rows = collect_fact_group_candidate_rows(tokenizer, ngram_store, facts)?;
     let is_multi_token = is_multi_token_fact_group(tokenizer, facts)?;
     let preservation_prompt_tokens =
@@ -97,7 +115,7 @@ pub fn build_phrasing_specs_for_facts(
     let templates = build_group_question_templates(facts, is_multi_token);
     let im_end_ids = tokenizer.encode_checked("<|im_end|>", true)?;
     let think_end_ids = tokenizer.encode_checked("</think>", true)?;
-    let mut specs = Vec::with_capacity(templates.len());
+    let mut specs = Vec::with_capacity(templates.len() + generated.len());
     for (template_index, template) in templates.into_iter().enumerate() {
         specs.push(build_single_phrasing_spec(
             tokenizer,
@@ -105,6 +123,26 @@ pub fn build_phrasing_specs_for_facts(
             &candidate_rows,
             (&think_end_ids, &im_end_ids, &preservation_prompt_tokens),
             (template_index == 0, is_multi_token),
+            PhrasingSuiteRole::Template,
+            template,
+        )?);
+    }
+    for expression in generated {
+        let Some(fact) = facts.get(expression.source_fact_index) else {
+            continue;
+        };
+        let template = QuestionTemplateSpec {
+            question_text: expression.question_text.clone(),
+            expected_reply: canonical_reply_for_fact(fact),
+            required_answer_values: vec![fact.answer_value.trim().to_owned()],
+        };
+        specs.push(build_single_phrasing_spec(
+            tokenizer,
+            ngram_store,
+            &candidate_rows,
+            (&think_end_ids, &im_end_ids, &preservation_prompt_tokens),
+            (false, is_multi_token),
+            expression.role,
             template,
         )?);
     }
@@ -142,6 +180,7 @@ fn build_single_phrasing_spec(
     candidate_rows: &BTreeSet<u64>,
     (think_end_ids, im_end_ids, preservation_tokens): (&[u32], &[u32], &[u32]),
     (is_primary, is_multi_token_entity): (bool, bool),
+    suite_role: PhrasingSuiteRole,
     template: QuestionTemplateSpec,
 ) -> Result<PhrasingTrainingSpec, Qwen4NgramCompilerError> {
     let sequence = encode_direct_training_sequence(
@@ -179,6 +218,7 @@ fn build_single_phrasing_spec(
         required_answer_values: template.required_answer_values,
         is_primary,
         is_multi_token_entity,
+        suite_role,
         sequence,
         thinking_sequence,
         prior_context_thinking_sequence,
@@ -272,7 +312,7 @@ pub fn build_training_sequences_for_facts(
     Ok(sequences)
 }
 
-fn is_multi_token_fact_group(
+pub(crate) fn is_multi_token_fact_group(
     tokenizer: &TiktokenBpe,
     facts: &[CompilableFactInput],
 ) -> Result<bool, Qwen4NgramCompilerError> {

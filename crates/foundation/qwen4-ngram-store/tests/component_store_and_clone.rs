@@ -228,6 +228,7 @@ fn mutate_row_42_in_custom_model(
         compile_elapsed_ms: 420.0,
         compile_status: FactCompileStatus::Locked,
         verified_phrasings: Vec::new(),
+        expression_provenance: None,
         touched_rows: vec![TouchedRowRecord {
             global_row_id: 42,
             shard_index: inspected_after.coordinate.shard_index,
