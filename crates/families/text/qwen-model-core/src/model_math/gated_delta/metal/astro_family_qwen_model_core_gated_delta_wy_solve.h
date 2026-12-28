@@ -57,6 +57,12 @@ inline void astro_gdn_simdgroup_load_f32_transposed(
 // (`my_a` holds `-A_{r, c}` on strictly lower entries `r > c` and `0` on `r <= c`,
 // stride `32`, `#3574, #3588`, arXiv:2605.21325).
 //
+// Contract: must be called threadgroup-uniformly by all simdgroups in the
+// threadgroup. Uses `threadgroup_barrier(mem_threadgroup)` rather than
+// `simdgroup_barrier(mem_threadgroup)` because pre-M5 / paravirtual Metal 3
+// GPUs do not reliably fence lane-7's final `diag_out[7 * 32] = t7` store
+// before lane 31 reads `d0[7, 7]` across a simdgroup-scoped barrier.
+//
 // Requires Metal 3 (`<metal_simdgroup_matrix>`):
 // 1. 4-way parallel 8x8 diagonal blocks across all 32 SIMD lanes in explicit
 //    scalar registers `t0..t7` (`0` stack allocas, 28 unrolled FMAs).
@@ -108,7 +114,7 @@ inline void astro_gdn_invert_unit_lower_32x32(
               metal::fma(diag_ptr[7 * HALF_CHUNK + 3], t3,
               metal::fma(diag_ptr[7 * HALF_CHUNK + 2], t2,
               metal::fma(diag_ptr[7 * HALF_CHUNK + 1], t1, diag_ptr[7 * HALF_CHUNK + 0] * t0)))))));
-        simdgroup_barrier(metal::mem_flags::mem_threadgroup);
+        threadgroup_barrier(metal::mem_flags::mem_threadgroup);
 
         threadgroup float* diag_out = my_a + block_base * HALF_CHUNK + block_base + local_col;
         diag_out[0 * HALF_CHUNK] = t0;
@@ -120,7 +126,7 @@ inline void astro_gdn_invert_unit_lower_32x32(
         diag_out[6 * HALF_CHUNK] = t6;
         diag_out[7 * HALF_CHUNK] = t7;
     }
-    simdgroup_barrier(metal::mem_flags::mem_threadgroup);
+    threadgroup_barrier(metal::mem_flags::mem_threadgroup);
 
     {
         const int fm = astro_gdn_simdgroup_lane_row(lane);
@@ -167,5 +173,5 @@ inline void astro_gdn_invert_unit_lower_32x32(
         astro_gdn_simdgroup_multiply_f32(prod_tmp, m11, d1);
         metal::simdgroup_store(prod_tmp, my_a + 24 * HALF_CHUNK + 8, HALF_CHUNK);
     }
-    simdgroup_barrier(metal::mem_flags::mem_threadgroup);
+    threadgroup_barrier(metal::mem_flags::mem_threadgroup);
 }

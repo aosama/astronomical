@@ -4,9 +4,10 @@
 //
 // Keeps threadgroup SRAM at `15,360 B` (`<= 16 KiB` -> 2 concurrent threadgroups
 // per 32 KiB GPU core) by aliasing the two `16x16` float32 store tiles inside
-// dead `scratch.s_bf16[1]` (Phase 2) and `t_00` (Phase 3), and blocks WY
-// projections across 32 feature columns (`8` `simdgroup_float8x8` accumulators)
-// to halve `S` matrix loads (`0` stack allocas).
+// dead `scratch.s_bf16[1]` (Phase 2) and `t_00` (Phase 3) for coalesced
+// `vec<InT, 4>` device writes, and blocks WY projections across 32 feature
+// columns (`8` `simdgroup_float8x8` accumulators) to halve `S` matrix loads
+// (`0` stack allocas).
 //
 // @header astro_family_qwen_model_core_gated_delta_wy_solve.h
 // @input keys InT

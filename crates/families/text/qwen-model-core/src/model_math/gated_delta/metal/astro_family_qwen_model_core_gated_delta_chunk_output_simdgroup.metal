@@ -57,9 +57,8 @@
     const int row_base = row_block * ROW_BLOCK_SIZE;
 
     // Exact 16,384 B (16 KiB) SRAM -> 2 threadgroups = 8 concurrent simdgroups/core.
-    // Keeping `P` in `sg_f32` (`float32`, no `InT` round-trip) and storing block
-    // decay prefixes in SRAM avoids both `bfloat16_t` quantization loss on `P`
-    // and cross-lane `simd_shuffle` after divergent `lane < 16` loops.
+    // Storing block decay prefixes in SRAM avoids cross-lane `simd_shuffle` after
+    // divergent `lane < 16` loops; rounding `P` through `InT` matches `chunk_output_nax`.
     union OutputShared16KB {
         struct {
             InT shared_tile_8kb[32 * 128];              // 8,192 B
