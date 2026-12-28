@@ -57,11 +57,15 @@
     const int row_base = row_block * ROW_BLOCK_SIZE;
 
     // Exact 16,384 B (16 KiB) SRAM -> 2 threadgroups = 8 concurrent simdgroups/core.
+    // Keeping `P` in `sg_f32` (`float32`, no `InT` round-trip) and storing block
+    // decay prefixes in SRAM avoids both `bfloat16_t` quantization loss on `P`
+    // and cross-lane `simd_shuffle` after divergent `lane < 16` loops.
     union OutputShared16KB {
         struct {
             InT shared_tile_8kb[32 * 128];              // 8,192 B
             float sg_f32[SGS_PER_TG][16 * 16];          // 4,096 B
-            InT sg_p_bf16[SGS_PER_TG][16 * 16];         // 2,048 B
+            float row_from_base[SGS_PER_TG][16];        // 256 B
+            float col_to_base[SGS_PER_TG][16];          // 256 B
             float chunk_decays[CHUNK_SIZE];             // 256 B
             float chunk_gammas_sram[CHUNK_SIZE];        // 256 B
         } active;
@@ -94,7 +98,8 @@
     threadgroup_barrier(metal::mem_flags::mem_threadgroup);
 
     threadgroup float* my_f32 = sram.active.sg_f32[row_block];
-    threadgroup InT* my_p = sram.active.sg_p_bf16[row_block];
+    threadgroup float* my_row_scales = sram.active.row_from_base[row_block];
+    threadgroup float* my_col_scales = sram.active.col_to_base[row_block];
 
 #define ASTRO_FOR_EACH_16_DV(OP) \
     OP(0) OP(1) OP(2) OP(3) OP(4) OP(5) OP(6) OP(7) \
@@ -155,12 +160,14 @@
     ASTRO_FOR_EACH_16_DV(ASTRO_SCALE_GAMMA)
 #undef ASTRO_SCALE_GAMMA
 
-    float my_row_from_base = 1.0f;
     if (lane < ROW_BLOCK_SIZE) {
+        float row_prod = 1.0f;
         for (int m = 1; m <= lane; ++m) {
-            my_row_from_base *= sram.active.chunk_decays[row_base + m];
+            row_prod *= sram.active.chunk_decays[row_base + m];
         }
+        my_row_scales[lane] = row_prod;
     }
+    simdgroup_barrier(metal::mem_flags::mem_threadgroup);
 
     threadgroup InT* shared_k_kb = sram.active.shared_tile_8kb;
     threadgroup InT* shared_vp_kb = sram.active.shared_tile_8kb + (ROW_BLOCK_SIZE * Dk);
@@ -203,42 +210,42 @@
             simdgroup_barrier(metal::mem_flags::mem_threadgroup);
 
             if (key_block < row_block) {
-                float my_col_to_base = 1.0f;
                 if (lane < ROW_BLOCK_SIZE) {
+                    float col_prod = 1.0f;
                     for (int m = key_col_base + lane + 1; m <= row_base; ++m) {
-                        my_col_to_base *= sram.active.chunk_decays[m];
+                        col_prod *= sram.active.chunk_decays[m];
                     }
+                    my_col_scales[lane] = col_prod;
                 }
+                simdgroup_barrier(metal::mem_flags::mem_threadgroup);
                 for (int base_idx = 0; base_idx < 256; base_idx += SG_THREADS) {
                     const int idx = base_idx + lane;
                     const int local_row = idx >> 4;
                     const int local_col = idx & 15;
-                    const float r_scale = metal::simd_shuffle(my_row_from_base, ushort(local_row));
-                    const float c_scale = metal::simd_shuffle(my_col_to_base, ushort(local_col));
-                    my_p[idx] = InT(my_f32[idx] * (c_scale * r_scale));
+                    my_f32[idx] = float(InT(my_f32[idx] * (my_col_scales[local_col] * my_row_scales[local_row])));
                 }
             } else {
                 if (lane < ROW_BLOCK_SIZE) {
                     const int local_row = lane;
                     float running_prod = 1.0f;
-                    my_p[local_row * 16 + local_row] = InT(my_f32[local_row * 16 + local_row]);
+                    my_f32[local_row * 16 + local_row] = float(InT(my_f32[local_row * 16 + local_row]));
                     for (int local_col = local_row + 1; local_col < ROW_BLOCK_SIZE; ++local_col) {
-                        my_p[local_row * 16 + local_col] = InT(0.0f);
+                        my_f32[local_row * 16 + local_col] = 0.0f;
                     }
                     for (int local_col = local_row - 1; local_col >= 0; --local_col) {
                         running_prod *= sram.active.chunk_decays[row_base + local_col + 1];
-                        my_p[local_row * 16 + local_col] =
-                            InT(my_f32[local_row * 16 + local_col] * running_prod);
+                        my_f32[local_row * 16 + local_col] =
+                            float(InT(my_f32[local_row * 16 + local_col] * running_prod));
                     }
                 }
             }
             simdgroup_barrier(metal::mem_flags::mem_threadgroup);
 
             metal::simdgroup_float8x8 p00, p01, p10, p11;
-            astro_gdn_simdgroup_load_f32(p00, my_p + 0 * 16 + 0, 16, fm, fn);
-            astro_gdn_simdgroup_load_f32(p01, my_p + 0 * 16 + 8, 16, fm, fn);
-            astro_gdn_simdgroup_load_f32(p10, my_p + 8 * 16 + 0, 16, fm, fn);
-            astro_gdn_simdgroup_load_f32(p11, my_p + 8 * 16 + 8, 16, fm, fn);
+            astro_gdn_simdgroup_load_f32(p00, my_f32 + 0 * 16 + 0, 16, fm, fn);
+            astro_gdn_simdgroup_load_f32(p01, my_f32 + 0 * 16 + 8, 16, fm, fn);
+            astro_gdn_simdgroup_load_f32(p10, my_f32 + 8 * 16 + 0, 16, fm, fn);
+            astro_gdn_simdgroup_load_f32(p11, my_f32 + 8 * 16 + 8, 16, fm, fn);
 
 #define ASTRO_ACCUM_PV(C) \
             { \

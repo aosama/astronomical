@@ -18,27 +18,6 @@ inline int astro_gdn_simdgroup_lane_col(const int lane) {
     return ((qid & 2) << 1) + ((lane & 1) << 1);
 }
 
-inline ushort astro_gdn_simdgroup_transpose_lane0(const int fm, const int fn) {
-    return ushort(((fn & 4) << 2) | ((fm & 4) << 1) | ((fn & 3) << 1) | ((fm & 2) >> 1));
-}
-
-// Transposes an 8x8 `simdgroup_float8x8` tile purely in registers across the
-// 32 lanes of a simdgroup using Apple GPU's 8x8 lane coordinate bijection.
-inline void astro_gdn_simdgroup_transpose_f32(
-    thread metal::simdgroup_float8x8& dst,
-    const thread metal::simdgroup_float8x8& src,
-    const ushort lane0,
-    const ushort lane1,
-    const bool pick_odd
-) {
-    const float e0_0 = metal::simd_shuffle(src.thread_elements()[0], lane0);
-    const float e1_0 = metal::simd_shuffle(src.thread_elements()[1], lane0);
-    const float e0_1 = metal::simd_shuffle(src.thread_elements()[0], lane1);
-    const float e1_1 = metal::simd_shuffle(src.thread_elements()[1], lane1);
-    dst.thread_elements()[0] = pick_odd ? e1_0 : e0_0;
-    dst.thread_elements()[1] = pick_odd ? e1_1 : e0_1;
-}
-
 inline void astro_gdn_simdgroup_multiply_f32(
     thread metal::simdgroup_float8x8& dst,
     const thread metal::simdgroup_float8x8& lhs,

@@ -109,22 +109,78 @@ fn verify_chunkwise_proof_agreement(
     let outputs_match = arrays_agree_within(actual_out, expected_out, 2e-2)?;
     let states_match = arrays_agree_within(actual_state, expected_state, 2e-2)?;
     if !outputs_match || !states_match {
-        let out_diff = max_abs_difference(actual_out, expected_out)?;
+        let out_summary = worst_element_difference(actual_out, expected_out, value_head_count)?;
         let state_diff = max_abs_difference(actual_state, expected_state)?;
         tracing::warn!(
             ?tier,
             dtype = ?activation_dtype,
             value_head_count,
-            out_diff,
+            out_diff = out_summary.diff,
+            worst_token = out_summary.token,
+            worst_head = out_summary.head,
+            worst_dim = out_summary.dim,
+            worst_actual = out_summary.actual,
+            worst_expected = out_summary.expected,
             state_diff,
             "chunkwise GDN proof diverged from sequential GDN"
         );
         #[cfg(test)]
         eprintln!(
-            "chunkwise GDN proof diverged: tier={tier:?} dtype={activation_dtype:?} Hv={value_head_count} out_diff={out_diff:.6e} state_diff={state_diff:.6e}"
+            "chunkwise GDN proof diverged: tier={tier:?} dtype={activation_dtype:?} Hv={value_head_count} out_diff={:.6e} (t={} h={} d={} act={:.5} exp={:.5}) state_diff={state_diff:.6e}",
+            out_summary.diff,
+            out_summary.token,
+            out_summary.head,
+            out_summary.dim,
+            out_summary.actual,
+            out_summary.expected
         );
     }
     Ok(outputs_match && states_match)
+}
+
+struct WorstElementDifference {
+    diff: f32,
+    token: usize,
+    head: usize,
+    dim: usize,
+    actual: f32,
+    expected: f32,
+}
+
+fn worst_element_difference(
+    actual: &MlxArray,
+    expected: &MlxArray,
+    value_head_count: i32,
+) -> Result<WorstElementDifference, MlxRuntimeError> {
+    let left = actual.to_vec_f32()?;
+    let right = expected.to_vec_f32()?;
+    let stride = (value_head_count as usize).max(1) * 128;
+    let mut worst = WorstElementDifference {
+        diff: 0.0,
+        token: 0,
+        head: 0,
+        dim: 0,
+        actual: 0.0,
+        expected: 0.0,
+    };
+    for (index, (&lhs, &rhs)) in left.iter().zip(right.iter()).enumerate() {
+        let diff = if !lhs.is_finite() || !rhs.is_finite() {
+            f32::INFINITY
+        } else {
+            (lhs - rhs).abs()
+        };
+        if diff > worst.diff {
+            worst = WorstElementDifference {
+                diff,
+                token: index / stride,
+                head: (index / 128) % (value_head_count as usize).max(1),
+                dim: index % 128,
+                actual: lhs,
+                expected: rhs,
+            };
+        }
+    }
+    Ok(worst)
 }
 
 fn max_abs_difference(actual: &MlxArray, expected: &MlxArray) -> Result<f32, MlxRuntimeError> {
