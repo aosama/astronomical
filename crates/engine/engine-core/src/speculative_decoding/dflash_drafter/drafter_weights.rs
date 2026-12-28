@@ -6,7 +6,7 @@ use model_primitives::dflash_bilinear_lattice::{
     BILINEAR_LATTICE_Q8_BITS, BILINEAR_LATTICE_Q8_GROUP_SIZE, DFlashBilinearLatticeKernels,
 };
 use model_primitives::drafter_ring_gqa::{
-    DRAFTER_RING_GQA_HEAD_DIMENSION, DRAFTER_RING_GQA_RATIO, DrafterRingGqaKernels,
+    DrafterRingGqaKernels, declare_and_prove_drafter_ring_gqa_kernels,
 };
 use model_primitives::grouped_dynamic_convolution::GroupedDynamicConvolutionKernel;
 use runtime_integration::{MlxRuntime, MlxRuntimeError, MlxSafetensors};
@@ -127,7 +127,7 @@ pub fn bind_drafter_weights(
     let hidden = configuration.hidden_size;
     let layers = bind_drafter_layers(&binder, configuration)?;
     let grouped_dynamic_convolution_kernel = declare_convolution_kernel(&layers)?;
-    let drafter_ring_gqa_kernels = declare_ring_gqa_kernels(configuration)?;
+    let drafter_ring_gqa_kernels = declare_ring_gqa_kernels(runtime, configuration)?;
     let compiled_swiglu = MlxCompiledSwiGlu::new().map_err(MlxRuntimeError::from)?;
     Ok(DFlashDrafterWeights {
         tap_fusion: binder.linear("fc.weight", &[hidden, configuration.tap_width()])?,
@@ -181,19 +181,16 @@ fn declare_convolution_kernel(
 }
 
 fn declare_ring_gqa_kernels(
+    runtime: &MlxRuntime,
     configuration: &DFlashDrafterConfiguration,
 ) -> Result<Option<DrafterRingGqaKernels>, MlxRuntimeError> {
-    let matches_ring_gqa = configuration.key_value_head_count > 0
-        && configuration.attention_head_count
-            == configuration.key_value_head_count * DRAFTER_RING_GQA_RATIO
-        && configuration.head_dimension == DRAFTER_RING_GQA_HEAD_DIMENSION
-        && configuration
-            .sliding_window
-            .is_some_and(|window| window > 1);
-    if matches_ring_gqa && mlx_bridge::metal_is_available().unwrap_or(false) {
-        return Ok(Some(DrafterRingGqaKernels::declare()?));
-    }
-    Ok(None)
+    declare_and_prove_drafter_ring_gqa_kernels(
+        runtime,
+        configuration.head_dimension,
+        configuration.attention_head_count,
+        configuration.key_value_head_count,
+        configuration.sliding_window,
+    )
 }
 
 fn bind_candidate_selector(

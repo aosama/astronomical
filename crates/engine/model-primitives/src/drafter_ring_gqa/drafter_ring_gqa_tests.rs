@@ -3,8 +3,9 @@ use runtime_integration::{MlxMemoryLimits, MlxRuntime};
 use serial_test::file_serial;
 
 use super::{
-    DRAFTER_RING_GQA_HEAD_DIMENSION, DrafterRingGqaInputs, DrafterRingGqaKernels, drafter_ring_gqa,
-    drafter_ring_gqa_accepts,
+    DRAFTER_RING_GQA_HEAD_DIMENSION, DrafterRingGqaInputs, DrafterRingGqaKernels,
+    DrafterRingGqaTelemetrySnapshot, declare_and_prove_drafter_ring_gqa_kernels, drafter_ring_gqa,
+    drafter_ring_gqa_accepts, prove_drafter_ring_gqa_kernels,
 };
 
 fn test_runtime() -> MlxRuntime {
@@ -12,6 +13,27 @@ fn test_runtime() -> MlxRuntime {
         MlxMemoryLimits::new(512 * 1024 * 1024, 128 * 1024 * 1024).expect("limits"),
     )
     .expect("runtime")
+}
+
+fn zero_offset_ring_inputs<'a>(
+    queries: &'a mlx_bridge::MlxArray,
+    ring_kv: &'a mlx_bridge::MlxArray,
+    block_kv: &'a mlx_bridge::MlxArray,
+    (filled_count, write_cursor): (i32, i32),
+) -> DrafterRingGqaInputs<'a> {
+    DrafterRingGqaInputs {
+        block_queries: queries,
+        ring_keys: ring_kv,
+        ring_values: ring_kv,
+        block_keys: block_kv,
+        block_values: block_kv,
+        filled_count,
+        write_cursor,
+        block_row_offset: 0,
+        block_is_causal: false,
+        trained_block_row_count: 8,
+        logit_scale: 0.0625,
+    }
 }
 
 #[test]
@@ -192,70 +214,48 @@ fn should_reject_unsupported_dtypes_gqa_ratios_and_cursor_bounds() {
     let fp32_q = runtime.zeros(&[1, 16, 8, 256], MlxDtype::Float32).unwrap();
     let fp32_rk = runtime.zeros(&[1, 2, 16, 256], MlxDtype::Float32).unwrap();
     let fp32_bk = runtime.zeros(&[1, 2, 8, 256], MlxDtype::Float32).unwrap();
-    assert!(!drafter_ring_gqa_accepts(&DrafterRingGqaInputs {
-        block_queries: &fp32_q,
-        ring_keys: &fp32_rk,
-        ring_values: &fp32_rk,
-        block_keys: &fp32_bk,
-        block_values: &fp32_bk,
-        filled_count: 0,
-        write_cursor: 0,
-        block_row_offset: 0,
-        block_is_causal: false,
-        trained_block_row_count: 8,
-        logit_scale: 0.0625,
-    }));
+    assert!(!drafter_ring_gqa_accepts(&zero_offset_ring_inputs(
+        &fp32_q,
+        &fp32_rk,
+        &fp32_bk,
+        (0, 0),
+    )));
 
-    let bf16_q_bad_ratio = runtime.zeros(&[1, 8, 8, 256], MlxDtype::BFloat16).unwrap();
+    // Unsupported 3:1 GQA ratio (`query_heads = 6, kv_heads = 2`) and `head_dim = 96` are rejected.
+    let bf16_q_bad_ratio = runtime.zeros(&[1, 6, 8, 256], MlxDtype::BFloat16).unwrap();
     let bf16_rk = runtime.zeros(&[1, 2, 16, 256], MlxDtype::BFloat16).unwrap();
     let bf16_bk = runtime.zeros(&[1, 2, 8, 256], MlxDtype::BFloat16).unwrap();
-    assert!(!drafter_ring_gqa_accepts(&DrafterRingGqaInputs {
-        block_queries: &bf16_q_bad_ratio,
-        ring_keys: &bf16_rk,
-        ring_values: &bf16_rk,
-        block_keys: &bf16_bk,
-        block_values: &bf16_bk,
-        filled_count: 0,
-        write_cursor: 0,
-        block_row_offset: 0,
-        block_is_causal: false,
-        trained_block_row_count: 8,
-        logit_scale: 0.0625,
-    }));
+    assert!(!drafter_ring_gqa_accepts(&zero_offset_ring_inputs(
+        &bf16_q_bad_ratio,
+        &bf16_rk,
+        &bf16_bk,
+        (0, 0),
+    )));
+
+    let bf16_q_bad_dim = runtime.zeros(&[1, 8, 8, 96], MlxDtype::BFloat16).unwrap();
+    let bf16_rk_bad_dim = runtime.zeros(&[1, 2, 16, 96], MlxDtype::BFloat16).unwrap();
+    let bf16_bk_bad_dim = runtime.zeros(&[1, 2, 8, 96], MlxDtype::BFloat16).unwrap();
+    assert!(!drafter_ring_gqa_accepts(&zero_offset_ring_inputs(
+        &bf16_q_bad_dim,
+        &bf16_rk_bad_dim,
+        &bf16_bk_bad_dim,
+        (0, 0),
+    )));
 
     let bf16_q = runtime.zeros(&[1, 16, 8, 256], MlxDtype::BFloat16).unwrap();
-    assert!(!drafter_ring_gqa_accepts(&DrafterRingGqaInputs {
-        block_queries: &bf16_q,
-        ring_keys: &bf16_rk,
-        ring_values: &bf16_rk,
-        block_keys: &bf16_bk,
-        block_values: &bf16_bk,
-        filled_count: 5,
-        write_cursor: 16, // out of [0, capacity)
-        block_row_offset: 0,
-        block_is_causal: false,
-        trained_block_row_count: 8,
-        logit_scale: 0.0625,
-    }));
+    assert!(!drafter_ring_gqa_accepts(&zero_offset_ring_inputs(
+        &bf16_q,
+        &bf16_rk,
+        &bf16_bk,
+        (5, 16),
+    )));
 
     let kernels = DrafterRingGqaKernels::declare().expect("declares");
     assert!(
         drafter_ring_gqa(
             &runtime,
             &kernels,
-            &DrafterRingGqaInputs {
-                block_queries: &fp32_q,
-                ring_keys: &fp32_rk,
-                ring_values: &fp32_rk,
-                block_keys: &fp32_bk,
-                block_values: &fp32_bk,
-                filled_count: 0,
-                write_cursor: 0,
-                block_row_offset: 0,
-                block_is_causal: false,
-                trained_block_row_count: 8,
-                logit_scale: 0.0625,
-            },
+            &zero_offset_ring_inputs(&fp32_q, &fp32_rk, &fp32_bk, (0, 0)),
         )
         .is_err()
     );
@@ -263,4 +263,41 @@ fn should_reject_unsupported_dtypes_gqa_ratios_and_cursor_bounds() {
     assert_eq!(fallback_snap.attempted_calls, 1);
     assert_eq!(fallback_snap.served_calls, 0);
     assert_eq!(fallback_snap.shape_or_dtype_fallbacks, 1);
+}
+
+#[test]
+#[file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
+fn should_prove_and_match_masked_sdpa_across_all_head_dims_and_gqa_ratios() {
+    let runtime = test_runtime();
+    let kernels = DrafterRingGqaKernels::declare().expect("declares");
+    for head_dim in [64_i32, 128, 256] {
+        for gqa_ratio in [1_i32, 2, 4, 8, 16] {
+            for dtype in [MlxDtype::BFloat16, MlxDtype::Float16] {
+                assert!(
+                    prove_drafter_ring_gqa_kernels(
+                        &runtime,
+                        &kernels,
+                        dtype,
+                        head_dim,
+                        2 * gqa_ratio,
+                        2,
+                    )
+                    .expect("probe runs"),
+                    "probe failed for head_dim={head_dim} gqa_ratio={gqa_ratio} dtype={dtype:?}"
+                );
+            }
+        }
+    }
+    assert!(
+        !prove_drafter_ring_gqa_kernels(&runtime, &kernels, MlxDtype::Float32, 128, 8, 2)
+            .expect("probe declines fp32")
+    );
+    let proven_kernels = declare_and_prove_drafter_ring_gqa_kernels(&runtime, 128, 16, 4, Some(64))
+        .expect("declare and prove")
+        .expect("supported geometry proves");
+    assert_eq!(
+        proven_kernels.telemetry_snapshot(),
+        DrafterRingGqaTelemetrySnapshot::default()
+    );
 }

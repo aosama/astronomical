@@ -25,7 +25,7 @@ use serial_test::serial;
 use super::k_row_verify_cost::initialize_runtime;
 use super::qwen4_kernel_verdict_fixtures::{
     HEAD_DIM, INDEXER_HEAD_DIM, INDEXER_HEADS, KEPT_BLOCKS, KV_HEADS, QUERY_HEADS,
-    race_and_print_job_verdict, random_bf16, report_directory,
+    race_and_print_prefixed_verdict, random_bf16, report_directory,
 };
 
 const DFLASH2_VERIFY_ROWS: i32 = 8;
@@ -264,16 +264,11 @@ fn should_give_verdict_for_qsa_convex_branch_and_bound_pyramid() {
             kernels: &kernels,
             layers: &layers,
         };
-        let qsa_labels = (
-            label,
-            format!("qsa-bnb-{label}"),
-            format!("qsa_bnb_{label}"),
-        );
-        let comparison = race_and_print_job_verdict(
+        let comparison = race_and_print_prefixed_verdict(
             &mut baseline,
             &mut candidate,
             &report_dir,
-            (qsa_labels.0, &qsa_labels.1, &qsa_labels.2),
+            ("qsa-bnb", "qsa_bnb", label),
         );
         assert_eq!(
             comparison.largest_output_difference, 0.0,
@@ -292,11 +287,20 @@ struct DrafterRingLayerFixture {
     chronological_slab_values: MlxArray,
 }
 
-fn build_drafter_ring_fixtures(runtime: &MlxRuntime, cursor: i32) -> Vec<DrafterRingLayerFixture> {
+fn build_drafter_ring_fixtures(
+    runtime: &MlxRuntime,
+    cursor: i32,
+    (query_heads, kv_heads, head_dim): (i32, i32, i32),
+) -> Vec<DrafterRingLayerFixture> {
     let mut layers = Vec::with_capacity(DFLASH2_DRAFTER_LAYERS);
     for layer_index in 0..DFLASH2_DRAFTER_LAYERS {
-        let seed = 90_000 + (layer_index as u64) * 11;
-        layers.push(build_one_drafter_ring_layer(runtime, cursor, seed));
+        let seed = 90_000 + (head_dim as u64) + (layer_index as u64) * 11;
+        layers.push(build_one_drafter_ring_layer(
+            runtime,
+            cursor,
+            (query_heads, kv_heads, head_dim),
+            seed,
+        ));
     }
     layers
 }
@@ -304,35 +308,38 @@ fn build_drafter_ring_fixtures(runtime: &MlxRuntime, cursor: i32) -> Vec<Drafter
 fn build_one_drafter_ring_layer(
     runtime: &MlxRuntime,
     cursor: i32,
+    (query_heads, kv_heads, head_dim): (i32, i32, i32),
     seed: u64,
 ) -> DrafterRingLayerFixture {
     let block_queries = random_bf16(
         runtime,
-        &[1, QUERY_HEADS, DFLASH2_VERIFY_ROWS, HEAD_DIM],
+        &[1, query_heads, DFLASH2_VERIFY_ROWS, head_dim],
         seed,
     );
     let block_keys = random_bf16(
         runtime,
-        &[1, KV_HEADS, DFLASH2_VERIFY_ROWS, HEAD_DIM],
+        &[1, kv_heads, DFLASH2_VERIFY_ROWS, head_dim],
         seed + 1,
     );
     let block_values = random_bf16(
         runtime,
-        &[1, KV_HEADS, DFLASH2_VERIFY_ROWS, HEAD_DIM],
+        &[1, kv_heads, DFLASH2_VERIFY_ROWS, head_dim],
         seed + 2,
     );
     let ring_keys = random_bf16(
         runtime,
-        &[1, KV_HEADS, DFLASH2_RING_CAPACITY, HEAD_DIM],
+        &[1, kv_heads, DFLASH2_RING_CAPACITY, head_dim],
         seed + 3,
     );
     let ring_values = random_bf16(
         runtime,
-        &[1, KV_HEADS, DFLASH2_RING_CAPACITY, HEAD_DIM],
+        &[1, kv_heads, DFLASH2_RING_CAPACITY, head_dim],
         seed + 4,
     );
-    let chronological_slab_keys = unroll_ring_into_legacy_slab(runtime, &ring_keys, cursor);
-    let chronological_slab_values = unroll_ring_into_legacy_slab(runtime, &ring_values, cursor);
+    let chronological_slab_keys =
+        unroll_ring_into_legacy_slab(runtime, &ring_keys, cursor, kv_heads, head_dim);
+    let chronological_slab_values =
+        unroll_ring_into_legacy_slab(runtime, &ring_values, cursor, kv_heads, head_dim);
     runtime
         .evaluate_arrays(&[
             &block_queries,
@@ -359,13 +366,15 @@ fn unroll_ring_into_legacy_slab(
     runtime: &MlxRuntime,
     ring_buffer: &MlxArray,
     cursor: i32,
+    kv_heads: i32,
+    head_dim: i32,
 ) -> MlxArray {
     let slab_capacity = DFLASH2_SLIDING_WINDOW * 2;
     let tail_slice = runtime
         .slice(
             ring_buffer,
             &[0, 0, cursor, 0],
-            &[1, KV_HEADS, DFLASH2_RING_CAPACITY, HEAD_DIM],
+            &[1, kv_heads, DFLASH2_RING_CAPACITY, head_dim],
             &[1, 1, 1, 1],
         )
         .expect("tail slice");
@@ -373,13 +382,13 @@ fn unroll_ring_into_legacy_slab(
         .slice(
             ring_buffer,
             &[0, 0, 0, 0],
-            &[1, KV_HEADS, cursor, HEAD_DIM],
+            &[1, kv_heads, cursor, head_dim],
             &[1, 1, 1, 1],
         )
         .expect("head slice");
     let padding = runtime
         .zeros(
-            &[1, KV_HEADS, slab_capacity - DFLASH2_RING_CAPACITY, HEAD_DIM],
+            &[1, kv_heads, slab_capacity - DFLASH2_RING_CAPACITY, head_dim],
             MlxDtype::BFloat16,
         )
         .expect("slab padding");
@@ -395,6 +404,8 @@ struct DrafterRingGqaRaceJob<'job> {
     ring_kernels: &'job DrafterRingGqaKernels,
     layers: &'job [DrafterRingLayerFixture],
     write_cursor: i32,
+    kv_heads: i32,
+    head_dim: i32,
 }
 
 impl DrafterRingGqaRaceJob<'_> {
@@ -413,7 +424,7 @@ impl DrafterRingGqaRaceJob<'_> {
                 slab_keys,
                 &layer.block_keys,
                 &[0, 0, write_offset, 0],
-                &[1, KV_HEADS, stop_offset, HEAD_DIM],
+                &[1, self.kv_heads, stop_offset, self.head_dim],
                 &[1, 1, 1, 1],
             )
             .map_err(|err| err.to_string())?;
@@ -423,7 +434,7 @@ impl DrafterRingGqaRaceJob<'_> {
                 slab_values,
                 &layer.block_values,
                 &[0, 0, write_offset, 0],
-                &[1, KV_HEADS, stop_offset, HEAD_DIM],
+                &[1, self.kv_heads, stop_offset, self.head_dim],
                 &[1, 1, 1, 1],
             )
             .map_err(|err| err.to_string())?;
@@ -491,7 +502,7 @@ impl DrafterRingGqaRaceJob<'_> {
             .slice(
                 &layer.chronological_slab_keys,
                 &[0, 0, 0, 0],
-                &[1, KV_HEADS, DFLASH2_RING_CAPACITY, HEAD_DIM],
+                &[1, self.kv_heads, DFLASH2_RING_CAPACITY, self.head_dim],
                 &[1, 1, 1, 1],
             )
             .map_err(|err| err.to_string())?;
@@ -500,7 +511,7 @@ impl DrafterRingGqaRaceJob<'_> {
             .slice(
                 &layer.chronological_slab_values,
                 &[0, 0, 0, 0],
-                &[1, KV_HEADS, DFLASH2_RING_CAPACITY, HEAD_DIM],
+                &[1, self.kv_heads, DFLASH2_RING_CAPACITY, self.head_dim],
                 &[1, 1, 1, 1],
             )
             .map_err(|err| err.to_string())?;
@@ -539,7 +550,7 @@ impl MeasuredJob for DrafterRingGqaRaceJob<'_> {
     }
 
     fn fresh_outputs(&mut self) -> Result<Vec<MlxArray>, String> {
-        let scale = (HEAD_DIM as f32).sqrt().recip();
+        let scale = (self.head_dim as f32).sqrt().recip();
         let mut outputs = Vec::with_capacity(self.layers.len() * 3);
         for layer in self.layers {
             let [attended, anchor_k, anchor_v] = if self.use_ring_kernel {
@@ -588,43 +599,49 @@ fn build_legacy_sliding_window_mask(
 
 #[test]
 #[serial]
-#[ignore = "races 5-layer DFlash2 in-place circular ring-buffer 8:1 GQA Flash kernel vs masked slab SDPA (#3576); run via `cargo measure qwen4-zero-weight-kernel-verdicts`"]
+#[ignore = "races 5-layer DFlash2 in-place circular ring-buffer GQA Flash kernel vs masked slab SDPA (#3576, #3590); run via `cargo measure qwen4-zero-weight-kernel-verdicts`"]
 fn should_give_verdict_for_dflash2_ring_buffer_gqa_flash_kernel() {
     let runtime = initialize_runtime();
     let ring_kernels = DrafterRingGqaKernels::declare().expect("ring GQA kernels");
     let report_dir = report_directory();
     let write_cursor = 713_i32;
-    let layers = build_drafter_ring_fixtures(&runtime, write_cursor);
 
-    let mut baseline = DrafterRingGqaRaceJob {
-        job_name: "legacy_slab_concat_masked_sdpa",
-        use_ring_kernel: false,
-        runtime: &runtime,
-        ring_kernels: &ring_kernels,
-        layers: &layers,
-        write_cursor,
-    };
-    let mut candidate = DrafterRingGqaRaceJob {
-        job_name: "in_place_ring_buffer_gqa_flash",
-        use_ring_kernel: true,
-        runtime: &runtime,
-        ring_kernels: &ring_kernels,
-        layers: &layers,
-        write_cursor,
-    };
-    let comparison = race_and_print_job_verdict(
-        &mut baseline,
-        &mut candidate,
-        &report_dir,
-        (
-            "dflash2-ring-gqa-5layers",
-            "dflash2-ring-gqa-5layers",
-            "dflash2_ring_gqa_5layers",
-        ),
-    );
-    assert!(
-        comparison.largest_output_difference < 5e-3,
-        "DFlash2 ring GQA drifted: max_diff={}",
-        comparison.largest_output_difference
-    );
+    for (label, query_heads, kv_heads, head_dim) in [
+        ("d256_gqa8_5layers", QUERY_HEADS, KV_HEADS, HEAD_DIM),
+        ("d128_gqa4_5layers", 16, 4, 128),
+    ] {
+        let layers =
+            build_drafter_ring_fixtures(&runtime, write_cursor, (query_heads, kv_heads, head_dim));
+        let mut baseline = DrafterRingGqaRaceJob {
+            job_name: "legacy_slab_concat_masked_sdpa",
+            use_ring_kernel: false,
+            runtime: &runtime,
+            ring_kernels: &ring_kernels,
+            layers: &layers,
+            write_cursor,
+            kv_heads,
+            head_dim,
+        };
+        let mut candidate = DrafterRingGqaRaceJob {
+            job_name: "in_place_ring_buffer_gqa_flash",
+            use_ring_kernel: true,
+            runtime: &runtime,
+            ring_kernels: &ring_kernels,
+            layers: &layers,
+            write_cursor,
+            kv_heads,
+            head_dim,
+        };
+        let comparison = race_and_print_prefixed_verdict(
+            &mut baseline,
+            &mut candidate,
+            &report_dir,
+            ("dflash2-ring-gqa", "dflash2_ring_gqa", label),
+        );
+        assert!(
+            comparison.largest_output_difference < 5e-3,
+            "DFlash2 ring GQA {label} drifted: max_diff={}",
+            comparison.largest_output_difference
+        );
+    }
 }

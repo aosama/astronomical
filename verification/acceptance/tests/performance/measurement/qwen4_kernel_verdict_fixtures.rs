@@ -52,6 +52,22 @@ pub(super) fn race_and_print_job_verdict(
     comparison
 }
 
+pub(super) fn race_and_print_prefixed_verdict(
+    baseline: &mut dyn MeasuredJob,
+    candidate: &mut dyn MeasuredJob,
+    report_dir: &Path,
+    (file_prefix, tag_prefix, label): (&str, &str, &str),
+) -> JobComparison {
+    let file_base = format!("{file_prefix}-{label}");
+    let verdict_tag = format!("{tag_prefix}_{label}");
+    race_and_print_job_verdict(
+        baseline,
+        candidate,
+        report_dir,
+        (label, &file_base, &verdict_tag),
+    )
+}
+
 pub(super) fn report_directory() -> PathBuf {
     let report_dir = PathBuf::from("target/tmp").join(REPORT_SUBDIRECTORY);
     std::fs::create_dir_all(&report_dir).expect("report directory creates");

@@ -170,6 +170,14 @@ impl DrafterLayerContextState {
         combined_values: &MlxArray,
         context_row_count: i32,
     ) -> Result<AttendedRows, MlxRuntimeError> {
+        if self.retained_row_limit.is_some_and(|limit| limit > 0) {
+            return self.attended_rows_from_combined_via_ring(
+                runtime,
+                combined_keys,
+                combined_values,
+                context_row_count,
+            );
+        }
         self.next_context_position += context_row_count;
         self.cut_back_to_the_window(runtime)?;
         let kept_before = self.slab.offset_tokens();
@@ -187,6 +195,41 @@ impl DrafterLayerContextState {
             keys: rows_from(runtime, &keys, first_shown_row)?,
             values: rows_from(runtime, &values, first_shown_row)?,
             kept_row_count: kept_row_count - first_shown_row,
+        })
+    }
+
+    /// Unconditional `[1, H_kv, W - 1, D]` circular ring storage for sliding-window
+    /// drafter layers when falling back to composed masked SDPA (`#3590`),
+    /// eliminating `2x`-window `FullAttentionKeyValueState` growth and `cut_back`
+    /// reallocations across all drafter head dimensions and GQA ratios.
+    fn attended_rows_from_combined_via_ring(
+        &mut self,
+        runtime: &MlxRuntime,
+        combined_keys: &MlxArray,
+        combined_values: &MlxArray,
+        context_row_count: i32,
+    ) -> Result<AttendedRows, MlxRuntimeError> {
+        let block_keys = rows_from(runtime, combined_keys, context_row_count)?;
+        let block_values = rows_from(runtime, combined_values, context_row_count)?;
+        let ring = self.append_context_to_ring(
+            runtime,
+            combined_keys,
+            combined_values,
+            context_row_count,
+        )?;
+        if ring.filled_count == 0 {
+            return Ok(AttendedRows {
+                keys: block_keys,
+                values: block_values,
+                kept_row_count: 0,
+            });
+        }
+        let keys = unroll_ring_with_block(runtime, &ring.key_ring, ring, &block_keys)?;
+        let values = unroll_ring_with_block(runtime, &ring.value_ring, ring, &block_values)?;
+        Ok(AttendedRows {
+            keys,
+            values,
+            kept_row_count: ring.filled_count,
         })
     }
 
@@ -266,6 +309,24 @@ fn write_ring_span(
     ring.write_cursor = (cursor + context_rows) % capacity;
     ring.filled_count = capacity.min(ring.filled_count + context_rows);
     Ok(ring)
+}
+
+fn unroll_ring_with_block(
+    runtime: &MlxRuntime,
+    ring_tensor: &MlxArray,
+    ring: &DrafterRingKvBuffer,
+    block_rows: &MlxArray,
+) -> Result<MlxArray, MlxRuntimeError> {
+    if ring.filled_count < ring.capacity {
+        let active_prefix = row_range(runtime, ring_tensor, 0, ring.filled_count)?;
+        return Ok(runtime.concatenate_axis(&[&active_prefix, block_rows], 2)?);
+    }
+    if ring.write_cursor == 0 {
+        return Ok(runtime.concatenate_axis(&[ring_tensor, block_rows], 2)?);
+    }
+    let tail = row_range(runtime, ring_tensor, ring.write_cursor, ring.capacity)?;
+    let head = row_range(runtime, ring_tensor, 0, ring.write_cursor)?;
+    Ok(runtime.concatenate_axis(&[&tail, &head, block_rows], 2)?)
 }
 
 /// `rows` `[1, heads, rows, dimension]` from `first_row` to the end.
