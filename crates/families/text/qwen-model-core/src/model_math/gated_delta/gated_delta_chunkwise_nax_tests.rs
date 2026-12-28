@@ -439,6 +439,139 @@ fn assert_chunkwise_tier_matches_sequential_across_prefill_shapes(
     }
 }
 
+fn diagnose_metal3_stage_divergence(
+    runtime: &MlxRuntime,
+    kernels: &GatedDeltaChunkwiseNaxKernels,
+    sequential: &mlx_bridge::MlxMetalKernel,
+) {
+    let queries =
+        deterministic_typed(runtime, &[1, 128, 16, 128], 0.3, 0.25, MlxDtype::BFloat16).expect("q");
+    let keys =
+        deterministic_l2_normalized_typed(runtime, &[1, 128, 16, 128], 1.1, MlxDtype::BFloat16)
+            .expect("k");
+    let values =
+        deterministic_typed(runtime, &[1, 128, 32, 128], 2.1, 0.35, MlxDtype::BFloat16).expect("v");
+    let decays = deterministic_unit_f32(runtime, &[1, 128, 32], 0.7, true).expect("dec");
+    let update_rates = deterministic_unit_f32(runtime, &[1, 128, 32], 1.9, false).expect("beta");
+    let state = deterministic_f32(runtime, &[1, 32, 128, 128], 3.1, 0.15).expect("st");
+    let inputs = GatedDeltaInputs {
+        queries: &queries,
+        keys: &keys,
+        values: &values,
+        decays: &decays,
+        update_rates: &update_rates,
+        recurrent_state: &state,
+    };
+    let shape =
+        crate::model_math::gated_delta_sequence_contract::validate_gated_delta_sequence_shapes(
+            &inputs,
+        )
+        .expect("shape");
+    let token_scalar = runtime.array_from_i32(&[128], &[]).expect("scalar");
+    let wy = kernels
+        .launch_chunk_wy(
+            runtime,
+            &inputs,
+            &decays,
+            &update_rates,
+            &token_scalar,
+            shape,
+            2,
+        )
+        .expect("wy");
+    let (chunk_states, corrected_values, _next_state) = kernels
+        .launch_chunk_scan(runtime, &inputs, &wy, &token_scalar, shape, 2)
+        .expect("scan");
+    let out1 = kernels
+        .launch_chunk_output(
+            runtime,
+            &inputs,
+            &decays,
+            &chunk_states,
+            &corrected_values,
+            &wy[2],
+            &token_scalar,
+            shape,
+            2,
+        )
+        .expect("out1");
+    let out2 = kernels
+        .launch_chunk_output(
+            runtime,
+            &inputs,
+            &decays,
+            &chunk_states,
+            &corrected_values,
+            &wy[2],
+            &token_scalar,
+            shape,
+            2,
+        )
+        .expect("out2");
+    let (seq_out, _) =
+        qwen3_5_gated_delta_sequence(runtime, Some(sequential), &inputs).expect("seq");
+    print_stage_probe(
+        runtime,
+        &wy,
+        &chunk_states,
+        &corrected_values,
+        &out1,
+        &out2,
+        &seq_out,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn print_stage_probe(
+    runtime: &MlxRuntime,
+    wy: &[mlx_bridge::MlxArray; 5],
+    chunk_states: &mlx_bridge::MlxArray,
+    corrected_values: &mlx_bridge::MlxArray,
+    out1: &mlx_bridge::MlxArray,
+    out2: &mlx_bridge::MlxArray,
+    seq_out: &mlx_bridge::MlxArray,
+) {
+    let wy_v = runtime.astype(&wy[1], MlxDtype::Float32).expect("wyv");
+    let cv = runtime
+        .astype(corrected_values, MlxDtype::Float32)
+        .expect("cv");
+    let cs = runtime.astype(chunk_states, MlxDtype::Float32).expect("cs");
+    let o1 = runtime.astype(out1, MlxDtype::Float32).expect("o1");
+    let o2 = runtime.astype(out2, MlxDtype::Float32).expect("o2");
+    let so = runtime.astype(seq_out, MlxDtype::Float32).expect("so");
+    runtime
+        .evaluate_arrays(&[&wy_v, &wy[2], &cv, &cs, &o1, &o2, &so])
+        .expect("eval");
+    let o1_v = o1.to_vec_f32().expect("o1v");
+    let o2_v = o2.to_vec_f32().expect("o2v");
+    let so_v = so.to_vec_f32().expect("sov");
+    let rerun_max = o1_v
+        .iter()
+        .zip(&o2_v)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0_f32, f32::max);
+    let over_tol = o1_v
+        .iter()
+        .zip(&so_v)
+        .filter(|(a, b)| (*a - *b).abs() > 2e-2)
+        .count();
+    let wy_vv = wy_v.to_vec_f32().expect("wyvv");
+    let cv_v = cv.to_vec_f32().expect("cvv");
+    let g_v = wy[2].to_vec_f32().expect("gv");
+    let cs_v = cs.to_vec_f32().expect("csv");
+    // Indexing for [1, Hv=32, C=2, T_c=64, D=128]: h=16, c=0, t=0..10, d=70
+    let base_hc = (16 * 2) * 64 * 128;
+    let wy_u8 = wy_vv[base_hc + 8 * 128 + 70];
+    let cv_0_9: Vec<f32> = (0..10).map(|t| cv_v[base_hc + t * 128 + 70]).collect();
+    let g8 = g_v[16 * 2 * 64 + 8];
+    let cs_h16_d70_0 = cs_v[((16 * 2) * 128 + 70) * 128];
+    let o1_8 = o1_v[(8 * 32 + 16) * 128 + 70];
+    let so_8 = so_v[(8 * 32 + 16) * 128 + 70];
+    eprintln!(
+        "STAGE_PROBE rerun_max={rerun_max:.6e} over_tol={over_tol} g8={g8:.5} wy_u8={wy_u8:.5} cs0={cs_h16_d70_0:.5} o1_8={o1_8:.5} so_8={so_8:.5} cv_0_9={cv_0_9:?}"
+    );
+}
+
 #[test]
 #[file_serial]
 #[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
@@ -456,14 +589,18 @@ fn should_match_sequential_gated_delta_on_metal3_simdgroup_tier_and_boundary_che
     );
     let sequential = qwen3_5_gated_delta_kernel().expect("sequential declares");
     for value_head_count in [32_i32, 48_i32] {
+        let matched = prove_gated_delta_chunkwise_nax_kernels(
+            &runtime,
+            &simdgroup_kernels,
+            &sequential,
+            value_head_count,
+        )
+        .expect("Metal 3 simdgroup proof runs");
+        if !matched {
+            diagnose_metal3_stage_divergence(&runtime, &simdgroup_kernels, &sequential);
+        }
         assert!(
-            prove_gated_delta_chunkwise_nax_kernels(
-                &runtime,
-                &simdgroup_kernels,
-                &sequential,
-                value_head_count,
-            )
-            .expect("Metal 3 simdgroup proof runs"),
+            matched,
             "Metal 3 simdgroup chunkwise WY GDN (Hv={value_head_count}) must match sequential GDN"
         );
     }
