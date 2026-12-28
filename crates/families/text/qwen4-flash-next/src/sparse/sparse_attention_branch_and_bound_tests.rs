@@ -310,6 +310,37 @@ fn should_return_none_when_branch_and_bound_preconditions_fail() {
     assert!(rejected_wide.is_none());
 }
 
+fn flat_qsa_topk_indices_i32(
+    runtime: &MlxRuntime,
+    kernels: &SparseAttentionKernels,
+    queries: &MlxArray,
+    block_keys: &MlxArray,
+    complete_counts: &MlxArray,
+    block_count: i32,
+    kept_count: i32,
+) -> Vec<i32> {
+    let inv_sqrt_d = (128.0_f32).sqrt().recip();
+    let flat_scores = kernels
+        .indexer_block_scores_direct(
+            runtime,
+            queries,
+            block_keys,
+            complete_counts,
+            block_count,
+            inv_sqrt_d,
+        )
+        .expect("flat direct scorer launches")
+        .expect("flat direct scorer accepts shape");
+    let flat_kept = kernels
+        .prefill
+        .topk_block_indices(runtime, &flat_scores, kept_count)
+        .expect("flat radix topk launches")
+        .expect("flat radix topk accepts shape");
+    let flat_i32 = runtime.astype(&flat_kept, MlxDtype::Int32).unwrap();
+    runtime.evaluate_arrays(&[&flat_i32]).unwrap();
+    flat_i32.to_vec_i32().unwrap()
+}
+
 #[test]
 #[file_serial]
 #[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
@@ -318,6 +349,10 @@ fn should_match_flat_qsa_when_superblock_pyramid_is_partial() {
     let kernels = proven_sparse_attention_kernels(&runtime)
         .expect("startup proof runs")
         .expect("sparse attention kernels enabled");
+    assert!(matches!(
+        kernels.branch_and_bound.indirect_topk_threads(),
+        256 | 512 | 1024
+    ));
     let block_count = 99_i32;
     let queries = deterministic_proof_bf16(&runtime, &[1, 4, 2, 128], 1.4).unwrap();
     let block_keys = deterministic_proof_bf16(&runtime, &[1, 1, block_count, 128], 0.9).unwrap();
@@ -327,23 +362,15 @@ fn should_match_flat_qsa_when_superblock_pyramid_is_partial() {
         .unwrap();
     let (centroids, radii) =
         compute_superblock_centroids_and_radii(&runtime, &partial_slice, 1, 128).unwrap();
-    let inv_sqrt_d = (128.0_f32).sqrt().recip();
-    let flat_scores = kernels
-        .indexer_block_scores_direct(
-            &runtime,
-            &queries,
-            &block_keys,
-            &complete_counts,
-            block_count,
-            inv_sqrt_d,
-        )
-        .unwrap()
-        .unwrap();
-    let flat_kept = kernels
-        .prefill
-        .topk_block_indices(&runtime, &flat_scores, 16)
-        .unwrap()
-        .unwrap();
+    let flat_indices = flat_qsa_topk_indices_i32(
+        &runtime,
+        &kernels,
+        &queries,
+        &block_keys,
+        &complete_counts,
+        block_count,
+        16,
+    );
     let pruned_kept = kernels
         .branch_and_bound
         .select_topk_blocks(
@@ -356,16 +383,59 @@ fn should_match_flat_qsa_when_superblock_pyramid_is_partial() {
                 complete_counts: &complete_counts,
                 block_count,
                 kept_block_count: 16,
-                inverse_sqrt_head_dimension: inv_sqrt_d,
+                inverse_sqrt_head_dimension: (128.0_f32).sqrt().recip(),
             },
         )
         .unwrap()
         .unwrap();
-    let flat_i32 = runtime.astype(&flat_kept, MlxDtype::Int32).unwrap();
     let pruned_i32 = runtime.astype(&pruned_kept, MlxDtype::Int32).unwrap();
-    runtime.evaluate_arrays(&[&flat_i32, &pruned_i32]).unwrap();
-    assert_eq!(
-        pruned_i32.to_vec_i32().unwrap(),
-        flat_i32.to_vec_i32().unwrap()
+    runtime.evaluate_arrays(&[&pruned_i32]).unwrap();
+    assert_eq!(pruned_i32.to_vec_i32().unwrap(), flat_indices);
+}
+
+#[test]
+#[file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
+fn should_match_flat_qsa_across_512_and_256_indirect_topk_threadgroup_fallbacks() {
+    let runtime = test_runtime();
+    let kernels = SparseAttentionKernels::declare().expect("kernels declare");
+    let chosen_tg = super::prove_qsa_branch_and_bound_kernels(&runtime, &kernels)
+        .expect("branch-and-bound startup proof must not error")
+        .expect("branch-and-bound startup proof must accept at least one TG size");
+    assert!(matches!(chosen_tg, 256 | 512 | 1024));
+
+    let block_count = 135_i32;
+    let queries = deterministic_proof_bf16(&runtime, &[1, 4, 3, 128], 0.6).unwrap();
+    let block_keys = deterministic_proof_bf16(&runtime, &[1, 1, block_count, 128], 1.7).unwrap();
+    let complete_counts = runtime.array_from_i32(&[129, 132, 135], &[3]).unwrap();
+    let (centroids, radii) = build_pyramid_views(&runtime, &block_keys, block_count);
+    let flat_indices = flat_qsa_topk_indices_i32(
+        &runtime,
+        &kernels,
+        &queries,
+        &block_keys,
+        &complete_counts,
+        block_count,
+        16,
     );
+    let bnb_inputs = QsaBranchAndBoundInputs {
+        queries: &queries,
+        block_keys: &block_keys,
+        superblock_centroids: &centroids,
+        superblock_radii: &radii,
+        complete_counts: &complete_counts,
+        block_count,
+        kept_block_count: 16,
+        inverse_sqrt_head_dimension: (128.0_f32).sqrt().recip(),
+    };
+    for tg in [512_i32, 256_i32] {
+        let pruned_kept = kernels
+            .branch_and_bound
+            .select_topk_blocks_with_threads(&runtime, &bnb_inputs, tg)
+            .unwrap()
+            .unwrap();
+        let pruned_i32 = runtime.astype(&pruned_kept, MlxDtype::Int32).unwrap();
+        runtime.evaluate_arrays(&[&pruned_i32]).unwrap();
+        assert_eq!(pruned_i32.to_vec_i32().unwrap(), flat_indices, "TG={tg}");
+    }
 }

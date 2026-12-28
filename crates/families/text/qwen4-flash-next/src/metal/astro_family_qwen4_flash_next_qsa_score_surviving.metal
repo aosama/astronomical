@@ -12,7 +12,7 @@
 // @header astro_family_qwen4_flash_next_qsa_branch_and_bound.h
 // @input queries T
 // @input block_keys T
-// @input surviving_sbs int32_t
+// @input surviving_sbs int32_t may-be-small
 // @input surviving_counts int32_t may-be-small
 // @input complete_counts int32_t may-be-small
 // @input dims int32_t always-small

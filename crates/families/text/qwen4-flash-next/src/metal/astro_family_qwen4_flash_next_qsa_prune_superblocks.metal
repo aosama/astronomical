@@ -13,8 +13,8 @@
 // @header astro_family_qwen4_flash_next_qsa_branch_and_bound.h
 // @input queries T
 // @input block_keys T
-// @input lower_bounds float
-// @input upper_bounds float
+// @input lower_bounds float may-be-small
+// @input upper_bounds float may-be-small
 // @input complete_counts int32_t may-be-small
 // @input dims int32_t always-small
 // @input inv_sqrt_d float scalar
@@ -60,7 +60,7 @@
     threadgroup uint shared_greater;
     threadgroup uint shared_pivot_count;
     threadgroup uint seed_sbs[32];
-    threadgroup uint shared_count;
+    threadgroup metal::atomic_uint shared_count;
     threadgroup float seed_fine_scores[1024];
 
     const size_t lb_base = size_t(q_idx) * size_t(sb_count);
@@ -117,14 +117,14 @@
         }
 
         if (tid == 0u) {
-            shared_count = 0u;
+            metal::atomic_store_explicit(&shared_count, 0u, metal::memory_order_relaxed);
         }
         threadgroup_barrier(metal::mem_flags::mem_threadgroup);
         for (uint g = tid; g < sb_count; g += 256u) {
             const float lv = lower_bounds[lb_base + g];
             if (lv > -INFINITY && (astro_qsa_float_to_ordered_key(lv) & prefix_mask) >= prefix_val) {
                 const uint slot = metal::atomic_fetch_add_explicit(
-                    reinterpret_cast<threadgroup metal::atomic_uint*>(&shared_count),
+                    &shared_count,
                     1u,
                     metal::memory_order_relaxed
                 );
@@ -134,7 +134,10 @@
             }
         }
         threadgroup_barrier(metal::mem_flags::mem_threadgroup);
-        num_seeds = metal::min(shared_count, 32u);
+        num_seeds = metal::min(
+            metal::atomic_load_explicit(&shared_count, metal::memory_order_relaxed),
+            32u
+        );
     }
 
     float tau_floor = -INFINITY;
@@ -223,7 +226,7 @@
     }
 
     if (tid == 0u) {
-        shared_count = 0u;
+        metal::atomic_store_explicit(&shared_count, 0u, metal::memory_order_relaxed);
     }
     threadgroup_barrier(metal::mem_flags::mem_threadgroup);
 
@@ -244,7 +247,8 @@
         for (uint s = 0u; s < sg; ++s) {
             sg_off += sg_totals[s];
         }
-        const uint base_out = shared_count;
+        const uint base_out =
+            metal::atomic_load_explicit(&shared_count, metal::memory_order_relaxed);
         if (keep) {
             surviving_sbs[out_sb_base + base_out + sg_off + sg_keep] = int(g);
         }
@@ -254,10 +258,15 @@
             for (uint s = 0u; s < 8u; ++s) {
                 chunk_tot += sg_totals[s];
             }
-            shared_count += chunk_tot;
+            metal::atomic_store_explicit(
+                &shared_count,
+                base_out + chunk_tot,
+                metal::memory_order_relaxed
+            );
         }
         threadgroup_barrier(metal::mem_flags::mem_threadgroup);
     }
     if (tid == 0u) {
-        surviving_counts[q_idx] = int(shared_count);
+        surviving_counts[q_idx] =
+            int(metal::atomic_load_explicit(&shared_count, metal::memory_order_relaxed));
     }

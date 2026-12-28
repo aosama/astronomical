@@ -1,32 +1,43 @@
-// Pass 3b of Exact Convex Branch-and-Bound QSA (issue #3575): 1024-thread
-// (32-simdgroup) register-cached 11+11+10-bit parallel-SIMD radix top-K selector
-// over compacted `[1, Q, surv_count * 32]` surviving candidates.
+// Pass 3b of Exact Convex Branch-and-Bound QSA (issue #3575): register-cached
+// 11+11+10-bit parallel-SIMD radix top-K selector over compacted
+// `[1, Q, surv_count * 32]` surviving candidates (`TG in {1024, 512, 256}`).
 //
-// Why this stays register-resident up to 512K–1M tokens:
+// Why this stays register-resident up to 512K–1M tokens across M1–M5 GPUs:
 // Flat `topk_block_indices` drops out of registers above `16,384` blocks (`64K`
 // tokens) and re-reads `[1, Q, B]` from DRAM 4 times. Pruning ~88%–93.4% of
-// super-blocks shrinks `active_count` back below `16,384` blocks (`4 * 4096`),
-// so caching up to 16 keys per thread in explicit scalar registers (`rk0..rk15`,
-// zero stack allocas!) reads `candidate_scores` ONCE and reconstructs global
-// block indices on the fly (`surviving_sbs[q, idx >> 5] * 32 + (idx & 31)`).
+// super-blocks shrinks `active_count` back into registers (`4 * TG * 4` keys
+// via explicit scalar registers `rk0..rk15`, zero stack allocas), reading
+// `candidate_scores` ONCE and reconstructing global block indices on the fly
+// (`surviving_sbs[q, idx >> 5] * 32 + (idx & 31)`). Templating `TG` keeps
+// `TG = 1024` on Apple GPUs whose `maxTotalThreadsPerThreadgroup` fits 1024
+// threads at 16 scalar key registers (M5) while adapting cleanly to `TG = 512`
+// or `TG = 256` on M1–M4 GPUs where register pressure lowers the per-TG limit.
 //
-// Grid: `[1024, Q, 1]`, threadgroup `[1024, 1, 1]`.
+// Grid: `[TG, Q, 1]`, threadgroup `[TG, 1, 1]`.
 //
 // @header astro_family_qwen4_flash_next_qsa_branch_and_bound.h
 // @input candidate_scores float
-// @input surviving_sbs int32_t
+// @input surviving_sbs int32_t may-be-small
 // @input surviving_counts int32_t may-be-small
 // @input total_superblocks_input int32_t always-small
 // @output kept_blocks uint32_t
 // @template KEPT int
-// @compile-with KEPT=512
-// @compile-with KEPT=16
-// @compile-with KEPT=4
+// @template TG int
+// @compile-with KEPT=512 TG=1024
+// @compile-with KEPT=512 TG=512
+// @compile-with KEPT=512 TG=256
+// @compile-with KEPT=16 TG=1024
+// @compile-with KEPT=16 TG=512
+// @compile-with KEPT=16 TG=256
+// @compile-with KEPT=4 TG=1024
+// @compile-with KEPT=4 TG=512
+// @compile-with KEPT=4 TG=256
 // @contract qwen4_exp::sparse_attention_kernels::sparse_attention_kernels_tests
 // @probe none, verified against flat QSA at model load (proven_sparse_attention_kernels)
 
-    constexpr uint TG_THREADS = 1024u;
-    constexpr uint SIMD_GROUPS = 32u;
+    static_assert(TG == 256 || TG == 512 || TG == 1024, "TG must be 256, 512, or 1024");
+    constexpr uint TG_THREADS = uint(TG);
+    constexpr uint SIMD_GROUPS = TG_THREADS / 32u;
     constexpr uint VEC_ITEMS = 4u;
     constexpr uint STEP_STRIDE = TG_THREADS * VEC_ITEMS;
 
@@ -149,11 +160,12 @@
         threadgroup_barrier(metal::mem_flags::mem_threadgroup);
 
         if (sg == 0u) {
-            const uint rev_sg_val = sg_totals[31u - lane];
+            const uint rev_sg_val =
+                (lane < SIMD_GROUPS) ? sg_totals[SIMD_GROUPS - 1u - lane] : 0u;
             const uint sg_inc = metal::simd_prefix_inclusive_sum(rev_sg_val);
             const uint sg_exc = sg_inc - rev_sg_val;
-            if (sg_exc < remaining && sg_inc >= remaining) {
-                shared_win_sg = 31u - lane;
+            if (lane < SIMD_GROUPS && sg_exc < remaining && sg_inc >= remaining) {
+                shared_win_sg = SIMD_GROUPS - 1u - lane;
                 shared_sg_running = sg_exc;
             }
             simdgroup_barrier(metal::mem_flags::mem_threadgroup);
@@ -242,10 +254,14 @@
         threadgroup_barrier(metal::mem_flags::mem_threadgroup);
 
         if (sg == 0u) {
-            const uint gt_val = sg_gt_totals[lane];
-            const uint eq_val = sg_eq_totals[lane];
-            sg_gt_offsets[lane] = metal::simd_prefix_exclusive_sum(gt_val);
-            sg_eq_offsets[lane] = metal::simd_prefix_exclusive_sum(eq_val);
+            const uint gt_val = (lane < SIMD_GROUPS) ? sg_gt_totals[lane] : 0u;
+            const uint eq_val = (lane < SIMD_GROUPS) ? sg_eq_totals[lane] : 0u;
+            const uint gt_off = metal::simd_prefix_exclusive_sum(gt_val);
+            const uint eq_off = metal::simd_prefix_exclusive_sum(eq_val);
+            if (lane < SIMD_GROUPS) {
+                sg_gt_offsets[lane] = gt_off;
+                sg_eq_offsets[lane] = eq_off;
+            }
             const uint gt_tot = metal::simd_sum(gt_val);
             const uint eq_tot = metal::simd_sum(eq_val);
             if (lane == 0u) {

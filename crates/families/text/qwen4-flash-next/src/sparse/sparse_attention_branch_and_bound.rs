@@ -33,7 +33,11 @@ const SUPPORTED_HEAD_COUNT: i32 = 4;
 const SUPPORTED_HEAD_DIMENSION: i32 = 128;
 const BALL_BOUNDS_SUPERBLOCKS_PER_TG: i32 = 8;
 const PRUNE_THREADS_PER_TG: i32 = 256;
-const INDIRECT_TOPK_THREADS_PER_TG: i32 = 1024;
+const DEFAULT_INDIRECT_TOPK_THREADS_PER_TG: i32 = 1024;
+/// Candidate threadgroup widths for `qsa_indirect_topk`, probed largest-first
+/// at startup so M5 keeps 1024-thread register residency while M1–M4 adapt to
+/// their per-pipeline `maxTotalThreadsPerThreadgroup` limit.
+const INDIRECT_TOPK_THREADGROUP_CANDIDATES: [i32; 3] = [1024, 512, 256];
 
 /// Validated inputs for one convex branch-and-bound QSA block-selection pass.
 pub struct QsaBranchAndBoundInputs<'a> {
@@ -54,6 +58,7 @@ pub struct QsaBranchAndBoundKernels {
     qsa_prune_superblocks: MlxMetalKernel,
     qsa_score_surviving: MlxMetalKernel,
     qsa_indirect_topk: MlxMetalKernel,
+    indirect_topk_threads: i32,
     enabled: bool,
 }
 
@@ -82,12 +87,24 @@ impl QsaBranchAndBoundKernels {
                 &ASTRO_FAMILY_QWEN4_FLASH_NEXT_QSA_INDIRECT_TOPK,
                 &[],
             )?,
+            indirect_topk_threads: DEFAULT_INDIRECT_TOPK_THREADS_PER_TG,
             enabled: false,
         })
     }
 
     pub fn set_enabled(&mut self, enabled: bool) {
         self.enabled = enabled;
+    }
+
+    pub(crate) fn set_indirect_topk_threads(&mut self, threads_per_tg: i32) {
+        if matches!(threads_per_tg, 256 | 512 | 1024) {
+            self.indirect_topk_threads = threads_per_tg;
+        }
+    }
+
+    #[must_use]
+    pub const fn indirect_topk_threads(&self) -> i32 {
+        self.indirect_topk_threads
     }
 
     #[must_use]
@@ -117,6 +134,18 @@ impl QsaBranchAndBoundKernels {
         runtime: &MlxRuntime,
         inputs: &QsaBranchAndBoundInputs<'_>,
     ) -> Result<Option<MlxArray>, MlxRuntimeError> {
+        self.select_topk_blocks_with_threads(runtime, inputs, self.indirect_topk_threads)
+    }
+
+    pub(crate) fn select_topk_blocks_with_threads(
+        &self,
+        runtime: &MlxRuntime,
+        inputs: &QsaBranchAndBoundInputs<'_>,
+        indirect_topk_threads: i32,
+    ) -> Result<Option<MlxArray>, MlxRuntimeError> {
+        if !matches!(indirect_topk_threads, 256 | 512 | 1024) {
+            return Ok(None);
+        }
         let Some(geometry) = validate_branch_and_bound_inputs(inputs) else {
             return Ok(None);
         };
@@ -146,6 +175,7 @@ impl QsaBranchAndBoundKernels {
             &surviving_counts,
             &geometry,
             inputs.kept_block_count,
+            indirect_topk_threads,
         )
     }
 
@@ -294,6 +324,7 @@ impl QsaBranchAndBoundKernels {
             })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn launch_indirect_topk(
         &self,
         runtime: &MlxRuntime,
@@ -302,6 +333,7 @@ impl QsaBranchAndBoundKernels {
         surviving_counts: &MlxArray,
         geometry: &ValidatedBranchAndBoundGeometry,
         kept_block_count: i32,
+        indirect_topk_threads: i32,
     ) -> Result<Option<MlxArray>, MlxRuntimeError> {
         let total_sbs_array = runtime.array_from_i32(&[geometry.total_superblocks], &[1])?;
         let outputs = runtime.apply_metal_kernel(
@@ -316,9 +348,12 @@ impl QsaBranchAndBoundKernels {
                 vec![1, geometry.query_count, kept_block_count],
                 MlxDtype::UInt32,
             )],
-            [INDIRECT_TOPK_THREADS_PER_TG, geometry.query_count, 1],
-            [INDIRECT_TOPK_THREADS_PER_TG, 1, 1],
-            &[integer_template_argument("KEPT", kept_block_count)],
+            [indirect_topk_threads, geometry.query_count, 1],
+            [indirect_topk_threads, 1, 1],
+            &[
+                integer_template_argument("KEPT", kept_block_count),
+                integer_template_argument("TG", indirect_topk_threads),
+            ],
         )?;
         Ok(outputs.into_iter().next())
     }
@@ -372,13 +407,20 @@ fn validated_superblock_metadata_rows(inputs: &QsaBranchAndBoundInputs<'_>) -> O
     shapes_ok.then_some(centroid_shape[2])
 }
 
-/// Startup GPU capability proof comparing 4-stage convex branch-and-bound QSA
-/// against flat `indexer_block_scores_direct` + `topk_block_indices` across
-/// full super-blocks, partial trailing blocks, and varied per-query `complete_counts`.
-pub(super) fn prove_qsa_branch_and_bound_kernels(
+struct BranchAndBoundProofFixture {
+    queries: MlxArray,
+    block_keys: MlxArray,
+    centroids: MlxArray,
+    radii: MlxArray,
+    complete_counts: MlxArray,
+    block_count: i32,
+    kept_count: i32,
+    inv_sqrt_d: f32,
+}
+
+fn build_branch_and_bound_proof_fixture(
     runtime: &MlxRuntime,
-    kernels: &SparseAttentionKernels,
-) -> Result<bool, MlxRuntimeError> {
+) -> Result<BranchAndBoundProofFixture, MlxRuntimeError> {
     let (query_count, block_count, kept_count) = (3_i32, 135_i32, 16_i32);
     let full_superblocks = block_count / QSA_SUPERBLOCK_BLOCKS;
     let queries = super::sparse_attention_proof::deterministic_proof_bf16(
@@ -404,46 +446,106 @@ pub(super) fn prove_qsa_branch_and_bound_kernels(
         128,
     )?;
     let complete_counts = runtime.array_from_i32(&[129, 132, 135], &[query_count])?;
-    let inv_sqrt_d = (128.0_f32).sqrt().recip();
+    Ok(BranchAndBoundProofFixture {
+        queries,
+        block_keys,
+        centroids,
+        radii,
+        complete_counts,
+        block_count,
+        kept_count,
+        inv_sqrt_d: (128.0_f32).sqrt().recip(),
+    })
+}
+
+/// Startup GPU capability proof comparing 4-stage convex branch-and-bound QSA
+/// against flat `indexer_block_scores_direct` + `topk_block_indices` across
+/// full super-blocks, partial trailing blocks, and varied per-query `complete_counts`.
+/// Returns `Ok(Some(tg))` with the largest `TG in {1024, 512, 256}` supported
+/// by this GPU's `maxTotalThreadsPerThreadgroup` that matches flat QSA bit-exact.
+pub(super) fn prove_qsa_branch_and_bound_kernels(
+    runtime: &MlxRuntime,
+    kernels: &SparseAttentionKernels,
+) -> Result<Option<i32>, MlxRuntimeError> {
+    let fixture = build_branch_and_bound_proof_fixture(runtime)?;
     let Some(flat_scores) = kernels.indexer_block_scores_direct(
         runtime,
-        &queries,
-        &block_keys,
-        &complete_counts,
-        block_count,
-        inv_sqrt_d,
+        &fixture.queries,
+        &fixture.block_keys,
+        &fixture.complete_counts,
+        fixture.block_count,
+        fixture.inv_sqrt_d,
+    )?
+    else {
+        return Ok(None);
+    };
+    let Some(flat_kept) =
+        kernels
+            .prefill
+            .topk_block_indices(runtime, &flat_scores, fixture.kept_count)?
+    else {
+        return Ok(None);
+    };
+    let flat_i32 = runtime.astype(&flat_kept, MlxDtype::Int32)?;
+    runtime.evaluate_arrays(&[&flat_i32])?;
+    let flat_indices = flat_i32.to_vec_i32()?;
+    let bnb_inputs = QsaBranchAndBoundInputs {
+        queries: &fixture.queries,
+        block_keys: &fixture.block_keys,
+        superblock_centroids: &fixture.centroids,
+        superblock_radii: &fixture.radii,
+        complete_counts: &fixture.complete_counts,
+        block_count: fixture.block_count,
+        kept_block_count: fixture.kept_count,
+        inverse_sqrt_head_dimension: fixture.inv_sqrt_d,
+    };
+    select_proven_indirect_topk_threads(runtime, kernels, &bnb_inputs, &flat_indices)
+}
+
+fn select_proven_indirect_topk_threads(
+    runtime: &MlxRuntime,
+    kernels: &SparseAttentionKernels,
+    bnb_inputs: &QsaBranchAndBoundInputs<'_>,
+    flat_indices: &[i32],
+) -> Result<Option<i32>, MlxRuntimeError> {
+    let mut last_error = None;
+    for candidate_tg in INDIRECT_TOPK_THREADGROUP_CANDIDATES {
+        match prove_branch_and_bound_candidate_tg(
+            runtime,
+            kernels,
+            bnb_inputs,
+            flat_indices,
+            candidate_tg,
+        ) {
+            Ok(true) => return Ok(Some(candidate_tg)),
+            Ok(false) => {}
+            Err(err) => last_error = Some(err),
+        }
+    }
+    match last_error {
+        Some(err) => Err(err),
+        None => Ok(None),
+    }
+}
+
+fn prove_branch_and_bound_candidate_tg(
+    runtime: &MlxRuntime,
+    kernels: &SparseAttentionKernels,
+    bnb_inputs: &QsaBranchAndBoundInputs<'_>,
+    flat_indices: &[i32],
+    candidate_tg: i32,
+) -> Result<bool, MlxRuntimeError> {
+    let Some(pruned_kept) = kernels.branch_and_bound.select_topk_blocks_with_threads(
+        runtime,
+        bnb_inputs,
+        candidate_tg,
     )?
     else {
         return Ok(false);
     };
-    let Some(flat_kept) = kernels
-        .prefill
-        .topk_block_indices(runtime, &flat_scores, kept_count)?
-    else {
-        return Ok(false);
-    };
-    let Some(pruned_kept) = kernels
-        .branch_and_bound
-        .select_topk_blocks_unchecked_enable(
-            runtime,
-            &QsaBranchAndBoundInputs {
-                queries: &queries,
-                block_keys: &block_keys,
-                superblock_centroids: &centroids,
-                superblock_radii: &radii,
-                complete_counts: &complete_counts,
-                block_count,
-                kept_block_count: kept_count,
-                inverse_sqrt_head_dimension: inv_sqrt_d,
-            },
-        )?
-    else {
-        return Ok(false);
-    };
-    let flat_i32 = runtime.astype(&flat_kept, MlxDtype::Int32)?;
     let pruned_i32 = runtime.astype(&pruned_kept, MlxDtype::Int32)?;
-    runtime.evaluate_arrays(&[&flat_i32, &pruned_i32])?;
-    Ok(flat_i32.to_vec_i32()? == pruned_i32.to_vec_i32()?)
+    runtime.evaluate_arrays(&[&pruned_i32])?;
+    Ok(pruned_i32.to_vec_i32()? == flat_indices)
 }
 
 #[cfg(test)]
