@@ -13,7 +13,8 @@ pub mod worker_types;
 mod contract_tests;
 
 pub use compiler_types::{
-    CompileBudgetMode, FactCompileStatus, FactCompilerSettings, OptimizationStepSnapshot,
+    CompileBudgetMode, EXPRESSION_SUITE_VERSION, ExpressionSuiteProvenance, FactCompileStatus,
+    FactCompilerSettings, GeneratedExpressionRecord, OptimizationStepSnapshot, PhrasingSuiteRole,
     PhrasingVerificationRecord, StoredNgramFact, TouchedRowRecord, does_reply_satisfy_all_facts,
     does_reply_satisfy_fact, extract_post_thinking_visible_reply,
 };

@@ -4,19 +4,25 @@ use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
 
 use ngram_database_contract::{
-    CompileBudgetMode, FactCompileStatus, OptimizationStepSnapshot, PhrasingVerificationRecord,
-    TouchedRowRecord, does_reply_satisfy_all_facts,
+    CompileBudgetMode, FactCompileStatus, OptimizationStepSnapshot, PhrasingSuiteRole,
+    PhrasingVerificationRecord, TouchedRowRecord, does_reply_satisfy_all_facts,
 };
 
 use crate::coordinator::database::Qwen4NgramCompilerSession;
 use crate::coordinator::staged_polish::PolishGroupRequest;
 use crate::error::Qwen4NgramCompilerError;
+use crate::expression_generation::{
+    GeneratedExpression, build_expression_generation_messages, expression_suite_from_provenance,
+    parse_generated_expressions,
+};
 use crate::fact_compiler::engram_edit_stage2::EngramEditCompileRequest;
 use crate::fact_compiler::{CompiledRowPayload, compile_facts_via_engram_edit};
 use crate::target_rows::{
-    PhrasingTrainingSpec, TrainingSequencePlan, build_phrasing_specs_for_facts,
+    CompilableFactInput, PhrasingTrainingSpec, TrainingSequencePlan,
+    build_phrasing_specs_with_generated_expressions, is_multi_token_fact_group,
     select_fact_group_ngram_rows,
 };
+use crate::target_sequences::{build_group_question_templates, primary_question_for_fact};
 
 /// Summary returned after compiling and verifying one phrase group.
 #[derive(Clone, Debug)]
@@ -66,10 +72,24 @@ impl Qwen4NgramCompilerSession {
             .foreground_compile_budget_seconds
             .max(12);
         let stage1_deadline = compute_stage1_deadline(started_at, budget_secs, budget_mode);
-        let specs =
-            build_phrasing_specs_for_facts(&self.tokenizer, &self.ngram_store, &group_inputs)?;
-        let sequences: Vec<TrainingSequencePlan> =
-            specs.iter().map(|spec| spec.sequence.clone()).collect();
+        let generated = self.generate_expression_suite(&group_inputs, on_progress)?;
+        let specs = build_phrasing_specs_with_generated_expressions(
+            &self.tokenizer,
+            &self.ngram_store,
+            &group_inputs,
+            &generated,
+        )?;
+        // Held-out expressions never enter the objectives; they verify only. Everything else
+        // (templates + generated supervised) trains.
+        let compile_specs: Vec<PhrasingTrainingSpec> = specs
+            .iter()
+            .filter(|spec| spec.suite_role != PhrasingSuiteRole::GeneratedHeldOut)
+            .cloned()
+            .collect();
+        let sequences: Vec<TrainingSequencePlan> = compile_specs
+            .iter()
+            .map(|spec| spec.sequence.clone())
+            .collect();
         let trainable_row_ids = select_fact_group_ngram_rows(
             &self.tokenizer,
             &self.ngram_store,
@@ -84,7 +104,7 @@ impl Qwen4NgramCompilerSession {
                 weights: &weights,
                 ngram_store: &self.ngram_store,
                 baseline_unscaled_by_row: &baseline_map,
-                specs: &specs,
+                specs: &compile_specs,
                 trainable_row_ids: &trainable_row_ids,
                 settings: self.compiler_settings,
                 stage1_deadline,
@@ -98,6 +118,7 @@ impl Qwen4NgramCompilerSession {
             started_at.elapsed().as_secs_f64() * 1000.0,
             engram_outcome.step_history,
         )?;
+        self.apply_group_expression_provenance(phrase_key_lower, &generated)?;
         let mut verifications = self.verify_phrasing_specs(&specs, on_progress)?;
         self.finalize_or_polish_group(
             FinalizeGroupArgs {
@@ -112,6 +133,83 @@ impl Qwen4NgramCompilerSession {
             &mut verifications,
             on_progress,
         )
+    }
+
+    /// Samples the model's own paraphrase distribution per fact (issue #3599 Option A,
+    /// `EngramEdit` §3.1 expression generation) — compile-time only; the rewrite conversation
+    /// never reaches runtime inference. Returns validated expressions, or an empty suite when
+    /// generation is disabled, fails, or yields nothing valid: the pipeline then behaves exactly
+    /// like the template-only path.
+    fn generate_expression_suite(
+        &mut self,
+        group_inputs: &[CompilableFactInput],
+        on_progress: &mut impl FnMut(&str),
+    ) -> Result<Vec<GeneratedExpression>, Qwen4NgramCompilerError> {
+        let settings = self.compiler_settings;
+        if !settings.expression_generation_enabled
+            || settings.expression_generation_count == 0
+            || group_inputs.is_empty()
+        {
+            return Ok(Vec::new());
+        }
+        let is_multi_token = is_multi_token_fact_group(&self.tokenizer, group_inputs)?;
+        let template_questions: Vec<String> =
+            build_group_question_templates(group_inputs, is_multi_token)
+                .into_iter()
+                .map(|template| template.question_text)
+                .collect();
+        let supervised_count = settings
+            .generated_supervised_count
+            .min(settings.expression_generation_count);
+        let mut suite: Vec<GeneratedExpression> = Vec::new();
+        for (fact_index, fact) in group_inputs.iter().enumerate() {
+            let messages = build_expression_generation_messages(
+                fact,
+                &primary_question_for_fact(fact),
+                settings.expression_generation_count,
+            );
+            let raw_output = match self
+                .generate_expression_raw_output(&messages, "expression-generation")
+            {
+                Ok(text) => text,
+                Err(error) => {
+                    on_progress(&format!(
+                        "[expressions] Generation failed for '{}': {error}; continuing with templates.",
+                        fact.trigger_phrase.trim()
+                    ));
+                    continue;
+                }
+            };
+            // Deduplicate against templates and every previously accepted expression so facts in
+            // one group never receive the same rewrite twice.
+            let mut excluded_questions = template_questions.clone();
+            excluded_questions.extend(
+                suite
+                    .iter()
+                    .map(|expression| expression.question_text.clone()),
+            );
+            let accepted = parse_generated_expressions(
+                &raw_output,
+                fact,
+                fact_index,
+                &excluded_questions,
+                settings.expression_generation_count,
+                supervised_count,
+            );
+            let held_out_count = accepted
+                .iter()
+                .filter(|expression| expression.role == PhrasingSuiteRole::GeneratedHeldOut)
+                .count();
+            let supervised_accepted = accepted.len() - held_out_count;
+            on_progress(&format!(
+                "[expressions] '{}': {}/{} valid rewrites ({supervised_accepted} supervised, {held_out_count} held-out)",
+                fact.trigger_phrase.trim(),
+                accepted.len(),
+                settings.expression_generation_count
+            ));
+            suite.extend(accepted);
+        }
+        Ok(suite)
     }
 
     /// Completes targeted STE polish and greedy verification for any phrase group left in `Refining`.
@@ -133,8 +231,16 @@ impl Qwen4NgramCompilerSession {
                 continue;
             }
             let started_at = Instant::now();
-            let specs =
-                build_phrasing_specs_for_facts(&self.tokenizer, &self.ngram_store, &group_inputs)?;
+            // Rebuild the exact expression suite the original compile verified (no fresh
+            // generation, no drift) so reuse_or_run_verifications can keep passing records.
+            let provenances = self.group_expression_provenances(phrase_key);
+            let generated = expression_suite_from_provenance(&group_inputs, &provenances);
+            let specs = build_phrasing_specs_with_generated_expressions(
+                &self.tokenizer,
+                &self.ngram_store,
+                &group_inputs,
+                &generated,
+            )?;
             let baseline_map = self.collect_phrase_group_baselines_map(phrase_key);
             let mut verifications =
                 self.reuse_or_run_verifications(phrase_key, &specs, &mut on_progress)?;
@@ -295,6 +401,7 @@ impl Qwen4NgramCompilerSession {
             question: spec.question_text.clone(),
             reply_text: display_reply,
             passed,
+            suite_role: spec.suite_role,
         })
     }
 
@@ -450,12 +557,13 @@ fn build_summary_from_verifications(
     let total = verifications.len();
     let passed = verifications.iter().filter(|rec| rec.passed).count();
     let remaining = total.saturating_sub(passed);
+    let breakdown = suite_breakdown_note(verifications);
     let status_message = match compile_status {
         FactCompileStatus::Locked => {
-            format!("Locked all {total}/{total} phrasings in {elapsed_secs:.1}s.")
+            format!("Locked all {total}/{total} phrasings{breakdown} in {elapsed_secs:.1}s.")
         }
         FactCompileStatus::Refining => format!(
-            "Verified {passed}/{total} phrasings in {elapsed_secs:.1}s; continuing background compilation for {remaining} remaining phrasing(s)."
+            "Verified {passed}/{total} phrasings{breakdown} in {elapsed_secs:.1}s; continuing background compilation for {remaining} remaining phrasing(s)."
         ),
     };
     GroupCompileSummary {
@@ -463,6 +571,29 @@ fn build_summary_from_verifications(
         status_message,
         restored_row_count,
     }
+}
+
+/// Parenthesized role breakdown appended to compile status messages when model-generated
+/// expressions participated; empty for template-only compiles (issue #3599 Option E).
+fn suite_breakdown_note(verifications: &[PhrasingVerificationRecord]) -> String {
+    let template_count = verifications
+        .iter()
+        .filter(|rec| rec.suite_role == PhrasingSuiteRole::Template)
+        .count();
+    let supervised_count = verifications
+        .iter()
+        .filter(|rec| rec.suite_role == PhrasingSuiteRole::GeneratedSupervised)
+        .count();
+    let held_out_count = verifications
+        .iter()
+        .filter(|rec| rec.suite_role == PhrasingSuiteRole::GeneratedHeldOut)
+        .count();
+    if supervised_count + held_out_count == 0 {
+        return String::new();
+    }
+    format!(
+        " ({template_count} template, {supervised_count} generated-supervised, {held_out_count} generated-held-out)"
+    )
 }
 
 fn format_dual_verification_reply(

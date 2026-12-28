@@ -3,8 +3,8 @@
 use std::collections::{BTreeSet, HashMap};
 
 use ngram_database_contract::{
-    FactCompileStatus, OptimizationStepSnapshot, PhrasingVerificationRecord, StoredNgramFact,
-    TouchedRowRecord,
+    ExpressionSuiteProvenance, FactCompileStatus, OptimizationStepSnapshot,
+    PhrasingVerificationRecord, StoredNgramFact, TouchedRowRecord,
 };
 use qwen4_ngram_store::affine_row_codec::dequantize_head_row_4bit;
 use qwen4_ngram_store::catalog::sha256_of_row_bytes;
@@ -12,6 +12,7 @@ use qwen4_ngram_store::disk_inspector::restore_orphaned_rows;
 
 use crate::coordinator::database::Qwen4NgramCompilerSession;
 use crate::error::Qwen4NgramCompilerError;
+use crate::expression_generation::{GeneratedExpression, build_expression_suite_provenance};
 use crate::fact_compiler::CompiledRowPayload;
 use crate::target_rows::CompilableFactInput;
 
@@ -209,6 +210,62 @@ impl Qwen4NgramCompilerSession {
             }
         }
         self.catalog_save_atomic()
+    }
+
+    /// Records per-fact expression-suite provenance at commit time (issue #3599 Option E) so
+    /// background refinement reconstructs the exact expressions the original compile verified.
+    /// Always writes — including `None` when the group produced no expressions — so a stale
+    /// suite from an earlier revision is cleared. `source_fact_index` aligns with the order of
+    /// [`Qwen4NgramCompilerSession::collect_group_compilable_inputs`].
+    pub(crate) fn apply_group_expression_provenance(
+        &mut self,
+        phrase_key_lower: &str,
+        generated: &[GeneratedExpression],
+    ) -> Result<(), Qwen4NgramCompilerError> {
+        let requested_per_fact = self.compiler_settings.expression_generation_count;
+        let max_new_tokens = self.compiler_settings.expression_generation_max_new_tokens;
+        let mut fact_position = 0_usize;
+        for entry in &mut self.catalog.facts {
+            if !entry
+                .fact
+                .trigger_phrase()
+                .eq_ignore_ascii_case(phrase_key_lower)
+            {
+                continue;
+            }
+            let fact_expressions: Vec<GeneratedExpression> = generated
+                .iter()
+                .filter(|expression| expression.source_fact_index == fact_position)
+                .cloned()
+                .collect();
+            entry.expression_provenance = build_expression_suite_provenance(
+                &fact_expressions,
+                requested_per_fact,
+                max_new_tokens,
+            );
+            fact_position += 1;
+        }
+        self.catalog_save_atomic()
+    }
+
+    /// Collects per-fact expression-suite provenance aligned with
+    /// [`Qwen4NgramCompilerSession::collect_group_compilable_inputs`] order for deterministic
+    /// suite rebuild during refinement.
+    pub(crate) fn group_expression_provenances(
+        &self,
+        phrase_key_lower: &str,
+    ) -> Vec<Option<ExpressionSuiteProvenance>> {
+        self.catalog
+            .facts
+            .iter()
+            .filter(|entry| {
+                entry
+                    .fact
+                    .trigger_phrase()
+                    .eq_ignore_ascii_case(phrase_key_lower)
+            })
+            .map(|entry| entry.expression_provenance.clone())
+            .collect()
     }
 
     pub(crate) fn write_compiled_rows_to_disk(

@@ -10,9 +10,29 @@ const DEFAULT_LEARNING_RATE: f32 = 0.28;
 const DEFAULT_L2_ANCHOR_WEIGHT: f32 = 0.0005;
 const DEFAULT_TARGET_PROBABILITY_STOP_THRESHOLD: f32 = 0.91;
 const DEFAULT_PROGRESS_REPORT_INTERVAL_SECONDS: u64 = 5;
+const DEFAULT_EXPRESSION_GENERATION_ENABLED: bool = true;
+const DEFAULT_EXPRESSION_GENERATION_COUNT: usize = 6;
+const DEFAULT_GENERATED_SUPERVISED_COUNT: usize = 3;
+const DEFAULT_EXPRESSION_GENERATION_MAX_NEW_TOKENS: usize = 96;
 
 const fn default_foreground_compile_budget_seconds() -> u64 {
     DEFAULT_FOREGROUND_COMPILE_BUDGET_SECONDS
+}
+
+const fn default_expression_generation_enabled() -> bool {
+    DEFAULT_EXPRESSION_GENERATION_ENABLED
+}
+
+const fn default_expression_generation_count() -> usize {
+    DEFAULT_EXPRESSION_GENERATION_COUNT
+}
+
+const fn default_generated_supervised_count() -> usize {
+    DEFAULT_GENERATED_SUPERVISED_COUNT
+}
+
+const fn default_expression_generation_max_new_tokens() -> usize {
+    DEFAULT_EXPRESSION_GENERATION_MAX_NEW_TOKENS
 }
 
 /// Controls whether compilation returns at the foreground budget (`~30s`) so interactive UI
@@ -35,6 +55,21 @@ pub struct FactCompilerSettings {
     pub l2_anchor_weight: f32,
     pub target_probability_stop_threshold: f32,
     pub progress_report_interval_seconds: u64,
+    /// Samples the model's own paraphrase distribution per fact (`EngramEdit` §3.1 expression
+    /// generation) and verifies against held-out rewrites. Compile-time only; runtime inference
+    /// stays zero-hint.
+    #[serde(default = "default_expression_generation_enabled")]
+    pub expression_generation_enabled: bool,
+    /// Maximum validated rewrites kept per fact (split supervised / held-out by
+    /// `generated_supervised_count`).
+    #[serde(default = "default_expression_generation_count")]
+    pub expression_generation_count: usize,
+    /// How many of the accepted rewrites join the supervised suite; the remainder verify only.
+    #[serde(default = "default_generated_supervised_count")]
+    pub generated_supervised_count: usize,
+    /// Greedy decode budget for one rewrite conversation per fact.
+    #[serde(default = "default_expression_generation_max_new_tokens")]
+    pub expression_generation_max_new_tokens: usize,
 }
 
 impl Default for FactCompilerSettings {
@@ -46,6 +81,10 @@ impl Default for FactCompilerSettings {
             l2_anchor_weight: DEFAULT_L2_ANCHOR_WEIGHT,
             target_probability_stop_threshold: DEFAULT_TARGET_PROBABILITY_STOP_THRESHOLD,
             progress_report_interval_seconds: DEFAULT_PROGRESS_REPORT_INTERVAL_SECONDS,
+            expression_generation_enabled: DEFAULT_EXPRESSION_GENERATION_ENABLED,
+            expression_generation_count: DEFAULT_EXPRESSION_GENERATION_COUNT,
+            generated_supervised_count: DEFAULT_GENERATED_SUPERVISED_COUNT,
+            expression_generation_max_new_tokens: DEFAULT_EXPRESSION_GENERATION_MAX_NEW_TOKENS,
         }
     }
 }
@@ -59,12 +98,52 @@ pub enum FactCompileStatus {
     Refining,
 }
 
+/// Role a question expression plays in a fact's phrasing suite.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PhrasingSuiteRole {
+    /// Hand-written template from `build_group_question_templates`; always includes the primary
+    /// (Stage-1 teacher) phrasing.
+    #[default]
+    Template,
+    /// Model-generated rewrite supervised by the Stage-1/Stage-2 objectives.
+    GeneratedSupervised,
+    /// Model-generated rewrite verified only — it measures generalization to paraphrases the
+    /// optimizer never saw. Failing held-out expressions still feed the refine loop.
+    GeneratedHeldOut,
+}
+
+/// Version tag of the expression-suite generator. Bump whenever the rewrite prompt, validation
+/// rules, or the supervised/held-out split change so recorded suites stay reproducible and can
+/// be deliberately retired.
+pub const EXPRESSION_SUITE_VERSION: &str = "expression-suite-v1";
+
+/// One model-generated question expression recorded under a fact's catalog provenance.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct GeneratedExpressionRecord {
+    pub question: String,
+    pub role: PhrasingSuiteRole,
+}
+
+/// Compile-time provenance of a fact's model-generated expression suite. Recorded at commit so
+/// background refinement reconstructs the exact expressions the original compile verified
+/// (no fresh generation, no drift) and re-verification stays reproducible.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ExpressionSuiteProvenance {
+    pub suite_version: String,
+    pub requested_expressions_per_fact: usize,
+    pub max_new_tokens: usize,
+    pub generated_expressions: Vec<GeneratedExpressionRecord>,
+}
+
 /// Live zero-hint greedy decoding check for one phrasing template of a stored fact.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct PhrasingVerificationRecord {
     pub question: String,
     pub reply_text: String,
     pub passed: bool,
+    #[serde(default)]
+    pub suite_role: PhrasingSuiteRole,
 }
 
 /// Telemetry from one optimization step.
@@ -101,6 +180,10 @@ pub struct StoredNgramFact {
     pub compile_status: FactCompileStatus,
     #[serde(default)]
     pub verified_phrasings: Vec<PhrasingVerificationRecord>,
+    /// Model-generated expression suite recorded at compile time; `None` for template-only
+    /// compiles and for catalogs written before expression generation landed.
+    #[serde(default)]
+    pub expression_provenance: Option<ExpressionSuiteProvenance>,
     pub touched_rows: Vec<TouchedRowRecord>,
     pub step_history: Vec<OptimizationStepSnapshot>,
 }

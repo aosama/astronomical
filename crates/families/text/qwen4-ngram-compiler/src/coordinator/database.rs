@@ -19,13 +19,13 @@ use qwen4_ngram_store::disk_inspector::{
 use qwen4_ngram_store::error::Qwen4NgramStoreError;
 use qwen4_ngram_store::ngram_shard_io::NgramShardFileStore;
 use qwen4_ngram_store::safetensors_index::SafetensorsShardMap;
-use qwen4_ngram_store::tokenizer::TiktokenBpe;
+use qwen4_ngram_store::tokenizer::{Qwen4ChatMessage, TiktokenBpe};
 use runtime_integration::MlxRuntime;
 
 use crate::error::Qwen4NgramCompilerError;
 use crate::explorer_probe::{probe_phrase_360, probe_prompt_ngram_ablation};
 use crate::inference::{
-    GenerationSettings, Qwen4ExecutionContext, generate_qwen4_reply,
+    GenerationSettings, Qwen4ExecutionContext, generate_qwen4_chat_reply, generate_qwen4_reply,
     verify_sequence_plan_single_pass,
 };
 use crate::runtime_init::initialize_mlx_gpu_context;
@@ -249,6 +249,30 @@ impl Qwen4NgramCompilerSession {
         )
     }
 
+    /// Runs one compile-time rewrite conversation and returns the raw model text (issue #3599
+    /// Option A expression generation). The conversation exists strictly at compile time and
+    /// never reaches the runtime inference path; callers parse and validate the text offline.
+    pub(crate) fn generate_expression_raw_output(
+        &mut self,
+        messages: &[Qwen4ChatMessage],
+        label: &str,
+    ) -> Result<String, Qwen4NgramCompilerError> {
+        self.ensure_gpu_loaded(|_| {})?;
+        let modified_ids = self.catalog.active_modified_row_ids();
+        let exec = self.execution_context(&modified_ids);
+        let report = generate_qwen4_chat_reply(
+            &exec,
+            label,
+            messages,
+            GenerationSettings {
+                max_new_tokens: self.compiler_settings.expression_generation_max_new_tokens,
+                enable_thinking: false,
+                ablate_ngram: false,
+            },
+        )?;
+        Ok(report.reply_text)
+    }
+
     pub(crate) fn verify_plan_single_pass(
         &mut self,
         plan: &TrainingSequencePlan,
@@ -333,6 +357,7 @@ impl Qwen4NgramCompilerSession {
                     compile_elapsed_ms: 0.0,
                     compile_status: FactCompileStatus::Refining,
                     verified_phrasings: Vec::new(),
+                    expression_provenance: None,
                     touched_rows: Vec::new(),
                     step_history: Vec::new(),
                 });
