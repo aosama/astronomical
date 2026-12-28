@@ -43,7 +43,11 @@ final class DaemonStatusCompatibilityTests: XCTestCase {
 
     let diagnostic = try XCTUnwrap(statusDocument.configuration?.modelDiscoveryDiagnostics?.first)
     XCTAssertEqual(diagnostic.code, "ambiguous_model_identity")
-    XCTAssertEqual(diagnostic.message, "Model shared-model appears in model_directories entries 1, 2. Remove one duplicate root.")
+    XCTAssertEqual(
+      diagnostic.message,
+      "Model shared-model appears in model folders #1, #2 in your settings. Remove one duplicate folder."
+    )
+    XCTAssertFalse(diagnostic.message.contains("model_directories"))
     XCTAssertFalse(diagnostic.message.contains("private-root-marker"))
   }
 
@@ -58,7 +62,48 @@ final class DaemonStatusCompatibilityTests: XCTestCase {
     let diagnostic = try XCTUnwrap(statusDocument.configuration?.modelDiscoveryDiagnostics?.first)
     XCTAssertEqual(diagnostic.code, "unavailable_model_directory")
     XCTAssertEqual(diagnostic.configuredRootNumbers, [4])
+    XCTAssertEqual(
+      diagnostic.message,
+      "Model folder #4 in your settings is missing or unreadable. Other models remain available."
+    )
+    XCTAssertFalse(diagnostic.message.contains("model_directories"))
     XCTAssertFalse(diagnostic.message.contains("private-root-marker"))
+  }
+
+  func test_should_pluralize_multiple_unavailable_model_folders_in_menu_feedback() {
+    let diagnostic = ModelDiscoveryDiagnosticDocument(
+      code: "unavailable_model_directory",
+      modelID: "",
+      configuredRootNumbers: [1, 3]
+    )
+
+    XCTAssertEqual(
+      diagnostic.message,
+      "Model folders #1, #3 in your settings are missing or unreadable. Other models remain available."
+    )
+    XCTAssertFalse(diagnostic.message.contains("model_directories"))
+  }
+
+  func test_should_fallback_cleanly_when_diagnostic_omits_folder_numbers() {
+    let unavailableDiagnostic = ModelDiscoveryDiagnosticDocument(
+      code: "unavailable_model_directory",
+      modelID: "",
+      configuredRootNumbers: []
+    )
+    let duplicateDiagnostic = ModelDiscoveryDiagnosticDocument(
+      code: "ambiguous_model_identity",
+      modelID: "shared-model",
+      configuredRootNumbers: []
+    )
+
+    XCTAssertEqual(
+      unavailableDiagnostic.message,
+      "A model folder in your settings is missing or unreadable. Other models remain available."
+    )
+    XCTAssertEqual(
+      duplicateDiagnostic.message,
+      "Model shared-model appears in multiple model folders in your settings. Remove one duplicate folder."
+    )
   }
 
   func test_should_decode_a_status_document_without_a_predictor_section() throws {
