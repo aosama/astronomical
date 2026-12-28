@@ -66,8 +66,15 @@
     }
     simdgroup_barrier(metal::mem_flags::mem_threadgroup);
 
-    // Handle rare partial trailing query/block tiles safely without OOB `simdgroup_load`.
+    // Handle rare partial trailing query/block tiles safely without OOB loads.
     if (valid_queries == Q_TILE && valid_blocks == B_TILE) {
+        // Apple M1 (Apple7) and paravirtual Metal 3 GPUs lack native hardware
+        // simdgroup_bfloat8x8 MMA; widen T -> float directly into simdgroup_float8x8
+        // tiles using Apple GPU's 8x8 lane coordinates (zero stack allocas,
+        // exact float32 dot products across M1-M5).
+        const int qid = int(lane) >> 2;
+        const int fm = (qid & 4) + ((int(lane) >> 1) & 3);
+        const int fn = ((qid & 2) << 1) + ((int(lane) & 1) << 1);
         const device T* k_base = block_keys + size_t(block_base) * size_t(D);
         for (int head_idx = 0; head_idx < H_IDX; ++head_idx) {
             const device T* q_base_ptr = queries
@@ -77,13 +84,25 @@
             metal::simdgroup_float8x8 c10(0.0f), c11(0.0f), c12(0.0f), c13(0.0f);
             for (int step = 0; step < D / 8; ++step) {
                 const int k_col = step * 8;
-                metal::simdgroup_matrix<T, 8, 8> q0, q1, b0, b1, b2, b3;
-                metal::simdgroup_load(q0, q_base_ptr + 0 * D + k_col, D);
-                metal::simdgroup_load(q1, q_base_ptr + 8 * D + k_col, D);
-                metal::simdgroup_load(b0, k_base + 0 * D + k_col, D, ulong2(0, 0), true);
-                metal::simdgroup_load(b1, k_base + 8 * D + k_col, D, ulong2(0, 0), true);
-                metal::simdgroup_load(b2, k_base + 16 * D + k_col, D, ulong2(0, 0), true);
-                metal::simdgroup_load(b3, k_base + 24 * D + k_col, D, ulong2(0, 0), true);
+                metal::simdgroup_float8x8 q0, q1, b0, b1, b2, b3;
+                const device T* q0_ptr = q_base_ptr + (0 + fm) * D + k_col + fn;
+                const device T* q1_ptr = q_base_ptr + (8 + fm) * D + k_col + fn;
+                q0.thread_elements()[0] = float(q0_ptr[0]);
+                q0.thread_elements()[1] = float(q0_ptr[1]);
+                q1.thread_elements()[0] = float(q1_ptr[0]);
+                q1.thread_elements()[1] = float(q1_ptr[1]);
+                const device T* b0_ptr = k_base + (0 + fn) * D + k_col + fm;
+                const device T* b1_ptr = k_base + (8 + fn) * D + k_col + fm;
+                const device T* b2_ptr = k_base + (16 + fn) * D + k_col + fm;
+                const device T* b3_ptr = k_base + (24 + fn) * D + k_col + fm;
+                b0.thread_elements()[0] = float(b0_ptr[0]);
+                b0.thread_elements()[1] = float(b0_ptr[D]);
+                b1.thread_elements()[0] = float(b1_ptr[0]);
+                b1.thread_elements()[1] = float(b1_ptr[D]);
+                b2.thread_elements()[0] = float(b2_ptr[0]);
+                b2.thread_elements()[1] = float(b2_ptr[D]);
+                b3.thread_elements()[0] = float(b3_ptr[0]);
+                b3.thread_elements()[1] = float(b3_ptr[D]);
                 metal::simdgroup_multiply_accumulate(c00, q0, b0, c00);
                 metal::simdgroup_multiply_accumulate(c01, q0, b1, c01);
                 metal::simdgroup_multiply_accumulate(c02, q0, b2, c02);
