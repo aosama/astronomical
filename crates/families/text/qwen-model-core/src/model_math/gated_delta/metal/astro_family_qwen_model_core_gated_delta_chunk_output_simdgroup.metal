@@ -43,6 +43,8 @@
 
     const int thread_index = int(thread_position_in_threadgroup.x);
     const int lane = int(thread_index_in_simdgroup);
+    const int fm = astro_gdn_simdgroup_lane_row(lane);
+    const int fn = astro_gdn_simdgroup_lane_col(lane);
     const int row_block = int(simdgroup_index_in_threadgroup);
     const int combined_chunk_head = int(threadgroup_position_in_grid.y);
     const int batch_index = int(threadgroup_position_in_grid.z);
@@ -117,21 +119,21 @@
         threadgroup_barrier(metal::mem_flags::mem_threadgroup); \
         for (int step = 0; step < Dk / 8; ++step) { \
             const int k_col = step * 8; \
-            metal::simdgroup_matrix<InT, 8, 8> q0, q1, h0_t, h1_t, h2_t, h3_t; \
-            metal::simdgroup_load(q0, q_rows_ptr + 0 * key_row_stride + k_col, key_row_stride); \
-            metal::simdgroup_load(q1, q_rows_ptr + 8 * key_row_stride + k_col, key_row_stride); \
-            metal::simdgroup_load(h0_t, sram.active.shared_tile_8kb + 0 * Dk + k_col, Dk, ulong2(0, 0), true); \
-            metal::simdgroup_load(h1_t, sram.active.shared_tile_8kb + 8 * Dk + k_col, Dk, ulong2(0, 0), true); \
-            metal::simdgroup_load(h2_t, sram.active.shared_tile_8kb + 16 * Dk + k_col, Dk, ulong2(0, 0), true); \
-            metal::simdgroup_load(h3_t, sram.active.shared_tile_8kb + 24 * Dk + k_col, Dk, ulong2(0, 0), true); \
-            metal::simdgroup_multiply_accumulate(out0_##C0, q0, h0_t, out0_##C0); \
-            metal::simdgroup_multiply_accumulate(out1_##C0, q1, h0_t, out1_##C0); \
-            metal::simdgroup_multiply_accumulate(out0_##C1, q0, h1_t, out0_##C1); \
-            metal::simdgroup_multiply_accumulate(out1_##C1, q1, h1_t, out1_##C1); \
-            metal::simdgroup_multiply_accumulate(out0_##C2, q0, h2_t, out0_##C2); \
-            metal::simdgroup_multiply_accumulate(out1_##C2, q1, h2_t, out1_##C2); \
-            metal::simdgroup_multiply_accumulate(out0_##C3, q0, h3_t, out0_##C3); \
-            metal::simdgroup_multiply_accumulate(out1_##C3, q1, h3_t, out1_##C3); \
+            metal::simdgroup_float8x8 q0, q1, h_t; \
+            astro_gdn_simdgroup_load_f32(q0, q_rows_ptr + 0 * key_row_stride + k_col, key_row_stride, fm, fn); \
+            astro_gdn_simdgroup_load_f32(q1, q_rows_ptr + 8 * key_row_stride + k_col, key_row_stride, fm, fn); \
+            astro_gdn_simdgroup_load_f32_transposed(h_t, sram.active.shared_tile_8kb + 0 * Dk + k_col, Dk, fm, fn); \
+            metal::simdgroup_multiply_accumulate(out0_##C0, q0, h_t, out0_##C0); \
+            metal::simdgroup_multiply_accumulate(out1_##C0, q1, h_t, out1_##C0); \
+            astro_gdn_simdgroup_load_f32_transposed(h_t, sram.active.shared_tile_8kb + 8 * Dk + k_col, Dk, fm, fn); \
+            metal::simdgroup_multiply_accumulate(out0_##C1, q0, h_t, out0_##C1); \
+            metal::simdgroup_multiply_accumulate(out1_##C1, q1, h_t, out1_##C1); \
+            astro_gdn_simdgroup_load_f32_transposed(h_t, sram.active.shared_tile_8kb + 16 * Dk + k_col, Dk, fm, fn); \
+            metal::simdgroup_multiply_accumulate(out0_##C2, q0, h_t, out0_##C2); \
+            metal::simdgroup_multiply_accumulate(out1_##C2, q1, h_t, out1_##C2); \
+            astro_gdn_simdgroup_load_f32_transposed(h_t, sram.active.shared_tile_8kb + 24 * Dk + k_col, Dk, fm, fn); \
+            metal::simdgroup_multiply_accumulate(out0_##C3, q0, h_t, out0_##C3); \
+            metal::simdgroup_multiply_accumulate(out1_##C3, q1, h_t, out1_##C3); \
         } \
         threadgroup_barrier(metal::mem_flags::mem_threadgroup); \
     }
@@ -192,15 +194,15 @@
             metal::simdgroup_float8x8 p00_f(0.0f), p01_f(0.0f), p10_f(0.0f), p11_f(0.0f);
             for (int step = 0; step < Dk / 8; ++step) {
                 const int k_col = step * 8;
-                metal::simdgroup_matrix<InT, 8, 8> q0, q1, k0_t, k1_t;
-                metal::simdgroup_load(q0, q_rows_ptr + 0 * key_row_stride + k_col, key_row_stride);
-                metal::simdgroup_load(q1, q_rows_ptr + 8 * key_row_stride + k_col, key_row_stride);
-                metal::simdgroup_load(k0_t, shared_k_kb + 0 * Dk + k_col, Dk, ulong2(0, 0), true);
-                metal::simdgroup_load(k1_t, shared_k_kb + 8 * Dk + k_col, Dk, ulong2(0, 0), true);
-                metal::simdgroup_multiply_accumulate(p00_f, q0, k0_t, p00_f);
-                metal::simdgroup_multiply_accumulate(p01_f, q0, k1_t, p01_f);
-                metal::simdgroup_multiply_accumulate(p10_f, q1, k0_t, p10_f);
-                metal::simdgroup_multiply_accumulate(p11_f, q1, k1_t, p11_f);
+                metal::simdgroup_float8x8 q0, q1, k_t;
+                astro_gdn_simdgroup_load_f32(q0, q_rows_ptr + 0 * key_row_stride + k_col, key_row_stride, fm, fn);
+                astro_gdn_simdgroup_load_f32(q1, q_rows_ptr + 8 * key_row_stride + k_col, key_row_stride, fm, fn);
+                astro_gdn_simdgroup_load_f32_transposed(k_t, shared_k_kb + 0 * Dk + k_col, Dk, fm, fn);
+                metal::simdgroup_multiply_accumulate(p00_f, q0, k_t, p00_f);
+                metal::simdgroup_multiply_accumulate(p10_f, q1, k_t, p10_f);
+                astro_gdn_simdgroup_load_f32_transposed(k_t, shared_k_kb + 8 * Dk + k_col, Dk, fm, fn);
+                metal::simdgroup_multiply_accumulate(p01_f, q0, k_t, p01_f);
+                metal::simdgroup_multiply_accumulate(p11_f, q1, k_t, p11_f);
             }
             metal::simdgroup_store(p00_f, my_f32 + 0 * 16 + 0, 16);
             metal::simdgroup_store(p01_f, my_f32 + 0 * 16 + 8, 16);
@@ -240,21 +242,21 @@
             }
             simdgroup_barrier(metal::mem_flags::mem_threadgroup);
 
-            metal::simdgroup_matrix<InT, 8, 8> p00, p01, p10, p11;
-            metal::simdgroup_load(p00, my_p + 0 * 16 + 0, 16);
-            metal::simdgroup_load(p01, my_p + 0 * 16 + 8, 16);
-            metal::simdgroup_load(p10, my_p + 8 * 16 + 0, 16);
-            metal::simdgroup_load(p11, my_p + 8 * 16 + 8, 16);
+            metal::simdgroup_float8x8 p00, p01, p10, p11;
+            astro_gdn_simdgroup_load_f32(p00, my_p + 0 * 16 + 0, 16, fm, fn);
+            astro_gdn_simdgroup_load_f32(p01, my_p + 0 * 16 + 8, 16, fm, fn);
+            astro_gdn_simdgroup_load_f32(p10, my_p + 8 * 16 + 0, 16, fm, fn);
+            astro_gdn_simdgroup_load_f32(p11, my_p + 8 * 16 + 8, 16, fm, fn);
 
 #define ASTRO_ACCUM_PV(C) \
             { \
-                metal::simdgroup_matrix<InT, 8, 8> v0, v1; \
-                metal::simdgroup_load(v0, shared_vp_kb + 0 * Dv + (C) * 8, Dv); \
-                metal::simdgroup_load(v1, shared_vp_kb + 8 * Dv + (C) * 8, Dv); \
-                metal::simdgroup_multiply_accumulate(out0_##C, p00, v0, out0_##C); \
-                metal::simdgroup_multiply_accumulate(out0_##C, p01, v1, out0_##C); \
-                metal::simdgroup_multiply_accumulate(out1_##C, p10, v0, out1_##C); \
-                metal::simdgroup_multiply_accumulate(out1_##C, p11, v1, out1_##C); \
+                metal::simdgroup_float8x8 v_tile; \
+                astro_gdn_simdgroup_load_f32(v_tile, shared_vp_kb + 0 * Dv + (C) * 8, Dv, fm, fn); \
+                metal::simdgroup_multiply_accumulate(out0_##C, p00, v_tile, out0_##C); \
+                metal::simdgroup_multiply_accumulate(out1_##C, p10, v_tile, out1_##C); \
+                astro_gdn_simdgroup_load_f32(v_tile, shared_vp_kb + 8 * Dv + (C) * 8, Dv, fm, fn); \
+                metal::simdgroup_multiply_accumulate(out0_##C, p01, v_tile, out0_##C); \
+                metal::simdgroup_multiply_accumulate(out1_##C, p11, v_tile, out1_##C); \
             }
             ASTRO_FOR_EACH_16_DV(ASTRO_ACCUM_PV)
 #undef ASTRO_ACCUM_PV

@@ -37,6 +37,8 @@
 
     const int thread_index = int(thread_position_in_threadgroup.x);
     const int lane = int(thread_index_in_simdgroup);
+    const int fm = astro_gdn_simdgroup_lane_row(lane);
+    const int fn = astro_gdn_simdgroup_lane_col(lane);
     const ushort simdgroup = simdgroup_index_in_threadgroup;
 
     const int chunk_count = token_count / CHUNK_SIZE;
@@ -101,22 +103,22 @@
             metal::simdgroup_float8x8 c10(0.0f), c11(0.0f), c12(0.0f), c13(0.0f);
             for (int step = 0; step < Dk / 8; ++step) {
                 const int k_col = step * 8;
-                metal::simdgroup_matrix<InT, 8, 8> a0, a1, b0, b1, b2, b3;
-                metal::simdgroup_load(a0, k_half + (size_t)(qr * 16 + 0) * key_row_stride + k_col, key_row_stride);
-                metal::simdgroup_load(a1, k_half + (size_t)(qr * 16 + 8) * key_row_stride + k_col, key_row_stride);
-                metal::simdgroup_load(b0, k_half + (size_t)0 * key_row_stride + k_col, key_row_stride, ulong2(0, 0), true);
-                metal::simdgroup_load(b1, k_half + (size_t)8 * key_row_stride + k_col, key_row_stride, ulong2(0, 0), true);
-                metal::simdgroup_multiply_accumulate(c00, a0, b0, c00);
-                metal::simdgroup_multiply_accumulate(c01, a0, b1, c01);
-                metal::simdgroup_multiply_accumulate(c10, a1, b0, c10);
-                metal::simdgroup_multiply_accumulate(c11, a1, b1, c11);
+                metal::simdgroup_float8x8 a0, a1, b_t;
+                astro_gdn_simdgroup_load_f32(a0, k_half + (size_t)(qr * 16 + 0) * key_row_stride + k_col, key_row_stride, fm, fn);
+                astro_gdn_simdgroup_load_f32(a1, k_half + (size_t)(qr * 16 + 8) * key_row_stride + k_col, key_row_stride, fm, fn);
+                astro_gdn_simdgroup_load_f32_transposed(b_t, k_half + (size_t)0 * key_row_stride + k_col, key_row_stride, fm, fn);
+                metal::simdgroup_multiply_accumulate(c00, a0, b_t, c00);
+                metal::simdgroup_multiply_accumulate(c10, a1, b_t, c10);
+                astro_gdn_simdgroup_load_f32_transposed(b_t, k_half + (size_t)8 * key_row_stride + k_col, key_row_stride, fm, fn);
+                metal::simdgroup_multiply_accumulate(c01, a0, b_t, c01);
+                metal::simdgroup_multiply_accumulate(c11, a1, b_t, c11);
                 if (qr == 1) {
-                    metal::simdgroup_load(b2, k_half + (size_t)16 * key_row_stride + k_col, key_row_stride, ulong2(0, 0), true);
-                    metal::simdgroup_load(b3, k_half + (size_t)24 * key_row_stride + k_col, key_row_stride, ulong2(0, 0), true);
-                    metal::simdgroup_multiply_accumulate(c02, a0, b2, c02);
-                    metal::simdgroup_multiply_accumulate(c03, a0, b3, c03);
-                    metal::simdgroup_multiply_accumulate(c12, a1, b2, c12);
-                    metal::simdgroup_multiply_accumulate(c13, a1, b3, c13);
+                    astro_gdn_simdgroup_load_f32_transposed(b_t, k_half + (size_t)16 * key_row_stride + k_col, key_row_stride, fm, fn);
+                    metal::simdgroup_multiply_accumulate(c02, a0, b_t, c02);
+                    metal::simdgroup_multiply_accumulate(c12, a1, b_t, c12);
+                    astro_gdn_simdgroup_load_f32_transposed(b_t, k_half + (size_t)24 * key_row_stride + k_col, key_row_stride, fm, fn);
+                    metal::simdgroup_multiply_accumulate(c03, a0, b_t, c03);
+                    metal::simdgroup_multiply_accumulate(c13, a1, b_t, c13);
                 }
             }
             metal::simdgroup_store(c00, my_a + (qr * 16 + 0) * HALF_CHUNK + 0, HALF_CHUNK);
@@ -196,21 +198,21 @@
             metal::simdgroup_float8x8 c10(0.0f), c11(0.0f), c12(0.0f), c13(0.0f);
             for (int step = 0; step < Dk / 8; ++step) {
                 const int k_col = step * 8;
-                metal::simdgroup_matrix<InT, 8, 8> a0, a1, b0, b1, b2, b3;
-                metal::simdgroup_load(a0, k_bot_ptr + (size_t)(qr * 16 + 0) * key_row_stride + k_col, key_row_stride);
-                metal::simdgroup_load(a1, k_bot_ptr + (size_t)(qr * 16 + 8) * key_row_stride + k_col, key_row_stride);
-                metal::simdgroup_load(b0, k_top_ptr + (size_t)0 * key_row_stride + k_col, key_row_stride, ulong2(0, 0), true);
-                metal::simdgroup_load(b1, k_top_ptr + (size_t)8 * key_row_stride + k_col, key_row_stride, ulong2(0, 0), true);
-                metal::simdgroup_load(b2, k_top_ptr + (size_t)16 * key_row_stride + k_col, key_row_stride, ulong2(0, 0), true);
-                metal::simdgroup_load(b3, k_top_ptr + (size_t)24 * key_row_stride + k_col, key_row_stride, ulong2(0, 0), true);
-                metal::simdgroup_multiply_accumulate(c00, a0, b0, c00);
-                metal::simdgroup_multiply_accumulate(c01, a0, b1, c01);
-                metal::simdgroup_multiply_accumulate(c02, a0, b2, c02);
-                metal::simdgroup_multiply_accumulate(c03, a0, b3, c03);
-                metal::simdgroup_multiply_accumulate(c10, a1, b0, c10);
-                metal::simdgroup_multiply_accumulate(c11, a1, b1, c11);
-                metal::simdgroup_multiply_accumulate(c12, a1, b2, c12);
-                metal::simdgroup_multiply_accumulate(c13, a1, b3, c13);
+                metal::simdgroup_float8x8 a0, a1, b_t;
+                astro_gdn_simdgroup_load_f32(a0, k_bot_ptr + (size_t)(qr * 16 + 0) * key_row_stride + k_col, key_row_stride, fm, fn);
+                astro_gdn_simdgroup_load_f32(a1, k_bot_ptr + (size_t)(qr * 16 + 8) * key_row_stride + k_col, key_row_stride, fm, fn);
+                astro_gdn_simdgroup_load_f32_transposed(b_t, k_top_ptr + (size_t)0 * key_row_stride + k_col, key_row_stride, fm, fn);
+                metal::simdgroup_multiply_accumulate(c00, a0, b_t, c00);
+                metal::simdgroup_multiply_accumulate(c10, a1, b_t, c10);
+                astro_gdn_simdgroup_load_f32_transposed(b_t, k_top_ptr + (size_t)8 * key_row_stride + k_col, key_row_stride, fm, fn);
+                metal::simdgroup_multiply_accumulate(c01, a0, b_t, c01);
+                metal::simdgroup_multiply_accumulate(c11, a1, b_t, c11);
+                astro_gdn_simdgroup_load_f32_transposed(b_t, k_top_ptr + (size_t)16 * key_row_stride + k_col, key_row_stride, fm, fn);
+                metal::simdgroup_multiply_accumulate(c02, a0, b_t, c02);
+                metal::simdgroup_multiply_accumulate(c12, a1, b_t, c12);
+                astro_gdn_simdgroup_load_f32_transposed(b_t, k_top_ptr + (size_t)24 * key_row_stride + k_col, key_row_stride, fm, fn);
+                metal::simdgroup_multiply_accumulate(c03, a0, b_t, c03);
+                metal::simdgroup_multiply_accumulate(c13, a1, b_t, c13);
             }
             for (int qc = 0; qc < 2; ++qc) {
                 metal::simdgroup_store((qc == 0) ? c00 : c02, phase2_tile + 0 * 16 + 0, 16);
@@ -237,21 +239,21 @@
                 metal::simdgroup_float8x8 c10(0.0f), c11(0.0f), c12(0.0f), c13(0.0f);
                 for (int step = 0; step < 4; ++step) {
                     const int k_col = step * 8;
-                    metal::simdgroup_matrix<InT, 8, 8> a0, a1, b0, b1, b2, b3;
-                    metal::simdgroup_load(a0, lhs_m + (qr * 16 + 0) * HALF_CHUNK + k_col, HALF_CHUNK);
-                    metal::simdgroup_load(a1, lhs_m + (qr * 16 + 8) * HALF_CHUNK + k_col, HALF_CHUNK);
-                    metal::simdgroup_load(b0, rhs_m + k_col * HALF_CHUNK + 0, HALF_CHUNK);
-                    metal::simdgroup_load(b1, rhs_m + k_col * HALF_CHUNK + 8, HALF_CHUNK);
-                    metal::simdgroup_load(b2, rhs_m + k_col * HALF_CHUNK + 16, HALF_CHUNK);
-                    metal::simdgroup_load(b3, rhs_m + k_col * HALF_CHUNK + 24, HALF_CHUNK);
-                    metal::simdgroup_multiply_accumulate(c00, a0, b0, c00);
-                    metal::simdgroup_multiply_accumulate(c01, a0, b1, c01);
-                    metal::simdgroup_multiply_accumulate(c02, a0, b2, c02);
-                    metal::simdgroup_multiply_accumulate(c03, a0, b3, c03);
-                    metal::simdgroup_multiply_accumulate(c10, a1, b0, c10);
-                    metal::simdgroup_multiply_accumulate(c11, a1, b1, c11);
-                    metal::simdgroup_multiply_accumulate(c12, a1, b2, c12);
-                    metal::simdgroup_multiply_accumulate(c13, a1, b3, c13);
+                    metal::simdgroup_float8x8 a0, a1, b_tile;
+                    astro_gdn_simdgroup_load_f32(a0, lhs_m + (qr * 16 + 0) * HALF_CHUNK + k_col, HALF_CHUNK, fm, fn);
+                    astro_gdn_simdgroup_load_f32(a1, lhs_m + (qr * 16 + 8) * HALF_CHUNK + k_col, HALF_CHUNK, fm, fn);
+                    astro_gdn_simdgroup_load_f32(b_tile, rhs_m + k_col * HALF_CHUNK + 0, HALF_CHUNK, fm, fn);
+                    metal::simdgroup_multiply_accumulate(c00, a0, b_tile, c00);
+                    metal::simdgroup_multiply_accumulate(c10, a1, b_tile, c10);
+                    astro_gdn_simdgroup_load_f32(b_tile, rhs_m + k_col * HALF_CHUNK + 8, HALF_CHUNK, fm, fn);
+                    metal::simdgroup_multiply_accumulate(c01, a0, b_tile, c01);
+                    metal::simdgroup_multiply_accumulate(c11, a1, b_tile, c11);
+                    astro_gdn_simdgroup_load_f32(b_tile, rhs_m + k_col * HALF_CHUNK + 16, HALF_CHUNK, fm, fn);
+                    metal::simdgroup_multiply_accumulate(c02, a0, b_tile, c02);
+                    metal::simdgroup_multiply_accumulate(c12, a1, b_tile, c12);
+                    astro_gdn_simdgroup_load_f32(b_tile, rhs_m + k_col * HALF_CHUNK + 24, HALF_CHUNK, fm, fn);
+                    metal::simdgroup_multiply_accumulate(c03, a0, b_tile, c03);
+                    metal::simdgroup_multiply_accumulate(c13, a1, b_tile, c13);
                 }
                 for (int qc = 0; qc < 2; ++qc) {
                     metal::simdgroup_store((qc == 0) ? c00 : c02, phase2_tile + 0 * 16 + 0, 16);
@@ -293,21 +295,21 @@
                     metal::simdgroup_float8x8 c10(0.0f), c11(0.0f), c12(0.0f), c13(0.0f);
                     for (int step = 0; step < 4; ++step) {
                         const int k_col = step * 8;
-                        metal::simdgroup_matrix<InT, 8, 8> a0, a1, b0, b1, b2, b3;
-                        metal::simdgroup_load(a0, s_mat + (qr * 16 + 0) * HALF_CHUNK + k_col, HALF_CHUNK);
-                        metal::simdgroup_load(a1, s_mat + (qr * 16 + 8) * HALF_CHUNK + k_col, HALF_CHUNK);
-                        metal::simdgroup_load(b0, src_ptr + (size_t)k_col * src_stride + (fc32 * 32 + 0), src_stride);
-                        metal::simdgroup_load(b1, src_ptr + (size_t)k_col * src_stride + (fc32 * 32 + 8), src_stride);
-                        metal::simdgroup_load(b2, src_ptr + (size_t)k_col * src_stride + (fc32 * 32 + 16), src_stride);
-                        metal::simdgroup_load(b3, src_ptr + (size_t)k_col * src_stride + (fc32 * 32 + 24), src_stride);
-                        metal::simdgroup_multiply_accumulate(c00, a0, b0, c00);
-                        metal::simdgroup_multiply_accumulate(c01, a0, b1, c01);
-                        metal::simdgroup_multiply_accumulate(c02, a0, b2, c02);
-                        metal::simdgroup_multiply_accumulate(c03, a0, b3, c03);
-                        metal::simdgroup_multiply_accumulate(c10, a1, b0, c10);
-                        metal::simdgroup_multiply_accumulate(c11, a1, b1, c11);
-                        metal::simdgroup_multiply_accumulate(c12, a1, b2, c12);
-                        metal::simdgroup_multiply_accumulate(c13, a1, b3, c13);
+                        metal::simdgroup_float8x8 a0, a1, b_tile;
+                        astro_gdn_simdgroup_load_f32(a0, s_mat + (qr * 16 + 0) * HALF_CHUNK + k_col, HALF_CHUNK, fm, fn);
+                        astro_gdn_simdgroup_load_f32(a1, s_mat + (qr * 16 + 8) * HALF_CHUNK + k_col, HALF_CHUNK, fm, fn);
+                        astro_gdn_simdgroup_load_f32(b_tile, src_ptr + (size_t)k_col * src_stride + (fc32 * 32 + 0), src_stride, fm, fn);
+                        metal::simdgroup_multiply_accumulate(c00, a0, b_tile, c00);
+                        metal::simdgroup_multiply_accumulate(c10, a1, b_tile, c10);
+                        astro_gdn_simdgroup_load_f32(b_tile, src_ptr + (size_t)k_col * src_stride + (fc32 * 32 + 8), src_stride, fm, fn);
+                        metal::simdgroup_multiply_accumulate(c01, a0, b_tile, c01);
+                        metal::simdgroup_multiply_accumulate(c11, a1, b_tile, c11);
+                        astro_gdn_simdgroup_load_f32(b_tile, src_ptr + (size_t)k_col * src_stride + (fc32 * 32 + 16), src_stride, fm, fn);
+                        metal::simdgroup_multiply_accumulate(c02, a0, b_tile, c02);
+                        metal::simdgroup_multiply_accumulate(c12, a1, b_tile, c12);
+                        astro_gdn_simdgroup_load_f32(b_tile, src_ptr + (size_t)k_col * src_stride + (fc32 * 32 + 24), src_stride, fm, fn);
+                        metal::simdgroup_multiply_accumulate(c03, a0, b_tile, c03);
+                        metal::simdgroup_multiply_accumulate(c13, a1, b_tile, c13);
                     }
                     for (int sub16 = 0; sub16 < 2; ++sub16) {
                         metal::simdgroup_store((sub16 == 0) ? c00 : c02, phase2_tile + 0 * 16 + 0, 16);
@@ -365,36 +367,36 @@
                 metal::simdgroup_float8x8 c10(0.0f), c11(0.0f), c12(0.0f), c13(0.0f);
                 for (int step = 0; step < 4; ++step) {
                     const int k_col = step * 8;
-                    metal::simdgroup_matrix<InT, 8, 8> a0, a1, b0, b1, b2, b3;
-                    metal::simdgroup_load(a0, my_s10 + (qr * 16 + 0) * HALF_CHUNK + k_col, HALF_CHUNK);
-                    metal::simdgroup_load(a1, my_s10 + (qr * 16 + 8) * HALF_CHUNK + k_col, HALF_CHUNK);
-                    metal::simdgroup_load(b0, src_top + (size_t)k_col * src_stride + (fc32 * 32 + 0), src_stride);
-                    metal::simdgroup_load(b1, src_top + (size_t)k_col * src_stride + (fc32 * 32 + 8), src_stride);
-                    metal::simdgroup_load(b2, src_top + (size_t)k_col * src_stride + (fc32 * 32 + 16), src_stride);
-                    metal::simdgroup_load(b3, src_top + (size_t)k_col * src_stride + (fc32 * 32 + 24), src_stride);
-                    metal::simdgroup_multiply_accumulate(c00, a0, b0, c00);
-                    metal::simdgroup_multiply_accumulate(c01, a0, b1, c01);
-                    metal::simdgroup_multiply_accumulate(c02, a0, b2, c02);
-                    metal::simdgroup_multiply_accumulate(c03, a0, b3, c03);
-                    metal::simdgroup_multiply_accumulate(c10, a1, b0, c10);
-                    metal::simdgroup_multiply_accumulate(c11, a1, b1, c11);
-                    metal::simdgroup_multiply_accumulate(c12, a1, b2, c12);
-                    metal::simdgroup_multiply_accumulate(c13, a1, b3, c13);
+                    metal::simdgroup_float8x8 a0, a1, b_tile;
+                    astro_gdn_simdgroup_load_f32(a0, my_s10 + (qr * 16 + 0) * HALF_CHUNK + k_col, HALF_CHUNK, fm, fn);
+                    astro_gdn_simdgroup_load_f32(a1, my_s10 + (qr * 16 + 8) * HALF_CHUNK + k_col, HALF_CHUNK, fm, fn);
+                    astro_gdn_simdgroup_load_f32(b_tile, src_top + (size_t)k_col * src_stride + (fc32 * 32 + 0), src_stride, fm, fn);
+                    metal::simdgroup_multiply_accumulate(c00, a0, b_tile, c00);
+                    metal::simdgroup_multiply_accumulate(c10, a1, b_tile, c10);
+                    astro_gdn_simdgroup_load_f32(b_tile, src_top + (size_t)k_col * src_stride + (fc32 * 32 + 8), src_stride, fm, fn);
+                    metal::simdgroup_multiply_accumulate(c01, a0, b_tile, c01);
+                    metal::simdgroup_multiply_accumulate(c11, a1, b_tile, c11);
+                    astro_gdn_simdgroup_load_f32(b_tile, src_top + (size_t)k_col * src_stride + (fc32 * 32 + 16), src_stride, fm, fn);
+                    metal::simdgroup_multiply_accumulate(c02, a0, b_tile, c02);
+                    metal::simdgroup_multiply_accumulate(c12, a1, b_tile, c12);
+                    astro_gdn_simdgroup_load_f32(b_tile, src_top + (size_t)k_col * src_stride + (fc32 * 32 + 24), src_stride, fm, fn);
+                    metal::simdgroup_multiply_accumulate(c03, a0, b_tile, c03);
+                    metal::simdgroup_multiply_accumulate(c13, a1, b_tile, c13);
 
-                    metal::simdgroup_load(a0, my_s11 + (qr * 16 + 0) * HALF_CHUNK + k_col, HALF_CHUNK);
-                    metal::simdgroup_load(a1, my_s11 + (qr * 16 + 8) * HALF_CHUNK + k_col, HALF_CHUNK);
-                    metal::simdgroup_load(b0, src_bot + (size_t)k_col * src_stride + (fc32 * 32 + 0), src_stride);
-                    metal::simdgroup_load(b1, src_bot + (size_t)k_col * src_stride + (fc32 * 32 + 8), src_stride);
-                    metal::simdgroup_load(b2, src_bot + (size_t)k_col * src_stride + (fc32 * 32 + 16), src_stride);
-                    metal::simdgroup_load(b3, src_bot + (size_t)k_col * src_stride + (fc32 * 32 + 24), src_stride);
-                    metal::simdgroup_multiply_accumulate(c00, a0, b0, c00);
-                    metal::simdgroup_multiply_accumulate(c01, a0, b1, c01);
-                    metal::simdgroup_multiply_accumulate(c02, a0, b2, c02);
-                    metal::simdgroup_multiply_accumulate(c03, a0, b3, c03);
-                    metal::simdgroup_multiply_accumulate(c10, a1, b0, c10);
-                    metal::simdgroup_multiply_accumulate(c11, a1, b1, c11);
-                    metal::simdgroup_multiply_accumulate(c12, a1, b2, c12);
-                    metal::simdgroup_multiply_accumulate(c13, a1, b3, c13);
+                    astro_gdn_simdgroup_load_f32(a0, my_s11 + (qr * 16 + 0) * HALF_CHUNK + k_col, HALF_CHUNK, fm, fn);
+                    astro_gdn_simdgroup_load_f32(a1, my_s11 + (qr * 16 + 8) * HALF_CHUNK + k_col, HALF_CHUNK, fm, fn);
+                    astro_gdn_simdgroup_load_f32(b_tile, src_bot + (size_t)k_col * src_stride + (fc32 * 32 + 0), src_stride, fm, fn);
+                    metal::simdgroup_multiply_accumulate(c00, a0, b_tile, c00);
+                    metal::simdgroup_multiply_accumulate(c10, a1, b_tile, c10);
+                    astro_gdn_simdgroup_load_f32(b_tile, src_bot + (size_t)k_col * src_stride + (fc32 * 32 + 8), src_stride, fm, fn);
+                    metal::simdgroup_multiply_accumulate(c01, a0, b_tile, c01);
+                    metal::simdgroup_multiply_accumulate(c11, a1, b_tile, c11);
+                    astro_gdn_simdgroup_load_f32(b_tile, src_bot + (size_t)k_col * src_stride + (fc32 * 32 + 16), src_stride, fm, fn);
+                    metal::simdgroup_multiply_accumulate(c02, a0, b_tile, c02);
+                    metal::simdgroup_multiply_accumulate(c12, a1, b_tile, c12);
+                    astro_gdn_simdgroup_load_f32(b_tile, src_bot + (size_t)k_col * src_stride + (fc32 * 32 + 24), src_stride, fm, fn);
+                    metal::simdgroup_multiply_accumulate(c03, a0, b_tile, c03);
+                    metal::simdgroup_multiply_accumulate(c13, a1, b_tile, c13);
                 }
                 for (int sub16 = 0; sub16 < 2; ++sub16) {
                     metal::simdgroup_store((sub16 == 0) ? c00 : c02, phase3_tile + 0 * 16 + 0, 16);

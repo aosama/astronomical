@@ -43,6 +43,8 @@
 
     const int thread_index = int(thread_position_in_threadgroup.x);
     const int lane = int(thread_index_in_simdgroup);
+    const int fm = astro_gdn_simdgroup_lane_row(lane);
+    const int fn = astro_gdn_simdgroup_lane_col(lane);
     const int sg = int(simdgroup_index_in_threadgroup);
     const int tg_dv_group = int(threadgroup_position_in_grid.x);
     const int value_head_index = int(threadgroup_position_in_grid.y);
@@ -131,21 +133,21 @@
             metal::simdgroup_float8x8 c20(0.0f), c21(0.0f), c30(0.0f), c31(0.0f);
             for (int step = 0; step < Dk / 8; ++step) {
                 const int k_col = step * 8;
-                metal::simdgroup_matrix<InT, 8, 8> w0, w1, w2, w3, st0, st1;
-                metal::simdgroup_load(w0, sram.active.shared_wk + 0 * Dk + k_col, Dk);
-                metal::simdgroup_load(w1, sram.active.shared_wk + 8 * Dk + k_col, Dk);
-                metal::simdgroup_load(w2, sram.active.shared_wk + 16 * Dk + k_col, Dk);
-                metal::simdgroup_load(w3, sram.active.shared_wk + 24 * Dk + k_col, Dk);
-                metal::simdgroup_load(st0, h_chunk_ptr + 0 * Dk + k_col, Dk, ulong2(0, 0), true);
-                metal::simdgroup_load(st1, h_chunk_ptr + 8 * Dk + k_col, Dk, ulong2(0, 0), true);
-                metal::simdgroup_multiply_accumulate(c00, w0, st0, c00);
-                metal::simdgroup_multiply_accumulate(c01, w0, st1, c01);
-                metal::simdgroup_multiply_accumulate(c10, w1, st0, c10);
-                metal::simdgroup_multiply_accumulate(c11, w1, st1, c11);
-                metal::simdgroup_multiply_accumulate(c20, w2, st0, c20);
-                metal::simdgroup_multiply_accumulate(c21, w2, st1, c21);
-                metal::simdgroup_multiply_accumulate(c30, w3, st0, c30);
-                metal::simdgroup_multiply_accumulate(c31, w3, st1, c31);
+                metal::simdgroup_float8x8 w_tile, st0, st1;
+                astro_gdn_simdgroup_load_f32_transposed(st0, h_chunk_ptr + 0 * Dk + k_col, Dk, fm, fn);
+                astro_gdn_simdgroup_load_f32_transposed(st1, h_chunk_ptr + 8 * Dk + k_col, Dk, fm, fn);
+                astro_gdn_simdgroup_load_f32(w_tile, sram.active.shared_wk + 0 * Dk + k_col, Dk, fm, fn);
+                metal::simdgroup_multiply_accumulate(c00, w_tile, st0, c00);
+                metal::simdgroup_multiply_accumulate(c01, w_tile, st1, c01);
+                astro_gdn_simdgroup_load_f32(w_tile, sram.active.shared_wk + 8 * Dk + k_col, Dk, fm, fn);
+                metal::simdgroup_multiply_accumulate(c10, w_tile, st0, c10);
+                metal::simdgroup_multiply_accumulate(c11, w_tile, st1, c11);
+                astro_gdn_simdgroup_load_f32(w_tile, sram.active.shared_wk + 16 * Dk + k_col, Dk, fm, fn);
+                metal::simdgroup_multiply_accumulate(c20, w_tile, st0, c20);
+                metal::simdgroup_multiply_accumulate(c21, w_tile, st1, c21);
+                astro_gdn_simdgroup_load_f32(w_tile, sram.active.shared_wk + 24 * Dk + k_col, Dk, fm, fn);
+                metal::simdgroup_multiply_accumulate(c30, w_tile, st0, c30);
+                metal::simdgroup_multiply_accumulate(c31, w_tile, st1, c31);
             }
             metal::simdgroup_store(c00, my_ws + 0 * DV_TILE + 0, DV_TILE);
             metal::simdgroup_store(c01, my_ws + 0 * DV_TILE + 8, DV_TILE);
@@ -197,15 +199,15 @@
 
             for (int step = 0; step < HALF_CHUNK / 8; ++step) {
                 const int token_sub = step * 8;
-                metal::simdgroup_matrix<InT, 8, 8> vp0, vp1;
-                metal::simdgroup_load(vp0, my_vp + token_sub * DV_TILE + 0, DV_TILE, ulong2(0, 0), true);
-                metal::simdgroup_load(vp1, my_vp + token_sub * DV_TILE + 8, DV_TILE, ulong2(0, 0), true);
+                metal::simdgroup_float8x8 vp0, vp1;
+                astro_gdn_simdgroup_load_f32_transposed(vp0, my_vp + token_sub * DV_TILE + 0, DV_TILE, fm, fn);
+                astro_gdn_simdgroup_load_f32_transposed(vp1, my_vp + token_sub * DV_TILE + 8, DV_TILE, fm, fn);
                 const threadgroup InT* k_sub_sram = sram.active.shared_wk + token_sub * Dk;
 
 #define ASTRO_ACCUM_STATE_COL(C) \
                 { \
-                    metal::simdgroup_matrix<InT, 8, 8> k_mat; \
-                    metal::simdgroup_load(k_mat, k_sub_sram + (C) * 8, Dk); \
+                    metal::simdgroup_float8x8 k_mat; \
+                    astro_gdn_simdgroup_load_f32(k_mat, k_sub_sram + (C) * 8, Dk, fm, fn); \
                     metal::simdgroup_multiply_accumulate(s0_##C, vp0, k_mat, s0_##C); \
                     metal::simdgroup_multiply_accumulate(s1_##C, vp1, k_mat, s1_##C); \
                 }

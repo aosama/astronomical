@@ -3,6 +3,47 @@
 #include <metal_stdlib>
 #include <metal_simdgroup_matrix>
 
+// Apple M1 (Apple7), M2 (Apple8), and paravirtual Metal 3 GPUs lack native
+// hardware `simdgroup_bfloat8x8` MMA. Widen `InT` (`bfloat16_t` or `float16_t`)
+// directly into `metal::simdgroup_float8x8` via Apple GPU's 8x8 lane coordinate
+// layout (`fm`/`fn`) so Metal 3 chunkwise kernels emit zero `bfloat16_t` MMA
+// ops and zero stack allocas across M1-M5.
+inline int astro_gdn_simdgroup_lane_row(const int lane) {
+    const int qid = lane >> 2;
+    return (qid & 4) + ((lane >> 1) & 3);
+}
+
+inline int astro_gdn_simdgroup_lane_col(const int lane) {
+    const int qid = lane >> 2;
+    return ((qid & 2) << 1) + ((lane & 1) << 1);
+}
+
+template <typename SrcPtr>
+inline void astro_gdn_simdgroup_load_f32(
+    thread metal::simdgroup_float8x8& mat,
+    SrcPtr src,
+    const size_t row_stride,
+    const int fm,
+    const int fn
+) {
+    const SrcPtr row_ptr = src + (size_t)fm * row_stride + fn;
+    mat.thread_elements()[0] = float(row_ptr[0]);
+    mat.thread_elements()[1] = float(row_ptr[1]);
+}
+
+template <typename SrcPtr>
+inline void astro_gdn_simdgroup_load_f32_transposed(
+    thread metal::simdgroup_float8x8& mat,
+    SrcPtr src,
+    const size_t row_stride,
+    const int fm,
+    const int fn
+) {
+    const SrcPtr col_ptr = src + (size_t)fn * row_stride + fm;
+    mat.thread_elements()[0] = float(col_ptr[0]);
+    mat.thread_elements()[1] = float(col_ptr[row_stride]);
+}
+
 // Stack-free blocked unit-lower-triangular inversion of `(I - (-A))` in place
 // (`my_a` holds `-A_{r, c}` on strictly lower entries `r > c` and `0` on `r <= c`,
 // stride `32`, `#3574, #3588`, arXiv:2605.21325).
