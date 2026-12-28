@@ -19,15 +19,19 @@ is simpler.
 ## Habits that work
 
 - **Expect a slow first request;** it loads the model. Set long timeouts.
-- **Send one request at a time.** One reply is written at a time.
+- **Parallel slots handle overlapping chat requests** on the loaded model when
+  memory allows (controlled by `runtime.parallel_slots` in settings), keeping a
+  long conversation warm across short helper calls. Switching to a different GPU
+  model still runs one GPU model at a time.
 - **Read error messages.** Unsupported options and unknown model names are
   refused with a JSON error that names the problem.
 - **See what a draft model did.** A chat completion from a model that drafts
   reports, in `usage.completion_tokens_details`, how many guessed words were
   kept (`accepted_prediction_tokens`) and thrown away
   (`rejected_prediction_tokens`). `/v1/status` has the same for the last reply
-  under `drafting`, and says under `draft_model` whether the loaded model
-  drafts at all and, if not, why.
+  under `drafting`, says under `draft_model` whether the loaded model drafts at
+  all and why, and reports the active local client (`active_client`) and
+  admitted concurrent slots (`parallel_slots`).
 - **Keep a fixed beginning.** Astronomical reuses its work on a prompt that
   starts like an earlier one, so put the fixed instructions first and what
   changes last.
