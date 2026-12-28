@@ -1,5 +1,6 @@
-//! Fused circular ring-buffer `8:1` GQA sliding-window Flash Metal kernels
-//! (`H_q / H_kv = 8`, `D = 256`, `#3576`) for DFlash2 speculative drafters.
+//! Fused circular ring-buffer GQA sliding-window Flash Metal kernels
+//! (`HEAD_DIM in {64, 128, 256}`, `GQA_RATIO in {1, 2, 4, 8, 16}`, `#3576, #3590`)
+//! for DFlash2 speculative drafters.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -16,6 +17,21 @@ pub const DRAFTER_RING_GQA_RATIO: i32 = 8;
 pub const DRAFTER_RING_GQA_HEAD_DIMENSION: i32 = 256;
 const DRAFTER_RING_GQA_KV_SPLITS: i32 = 8;
 const SIMD_THREADS: i32 = 32;
+
+/// Returns whether `(head_dimension, query_heads, kv_heads)` matches one of the
+/// compiled zero-`alloca` ring-GQA Metal template instantiations (`#3590`).
+#[must_use]
+pub const fn is_supported_drafter_ring_gqa_geometry(
+    head_dimension: i32,
+    query_heads: i32,
+    kv_heads: i32,
+) -> bool {
+    if kv_heads <= 0 || query_heads <= 0 || query_heads % kv_heads != 0 {
+        return false;
+    }
+    let gqa_ratio = query_heads / kv_heads;
+    matches!(head_dimension, 64 | 128 | 256) && matches!(gqa_ratio, 1 | 2 | 4 | 8 | 16)
+}
 
 /// Zero-wait atomic telemetry snapshot for [`DrafterRingGqaKernels`] (#3592).
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -91,10 +107,12 @@ struct ValidatedRingGqaShape {
     query_heads: i32,
     kv_heads: i32,
     query_rows: i32,
+    head_dimension: i32,
+    gqa_ratio: i32,
     dtype: MlxDtype,
 }
 
-/// True when `inputs` match the proven `8:1` GQA `D = 256` `bf16`/`fp16` contract.
+/// True when `inputs` match the supported GQA ratio and head-dimension contract.
 #[must_use]
 pub fn drafter_ring_gqa_accepts(inputs: &DrafterRingGqaInputs<'_>) -> bool {
     validate_ring_gqa_inputs(inputs).is_some()
@@ -113,9 +131,10 @@ pub fn drafter_ring_gqa(
             .shape_or_dtype_fallbacks
             .fetch_add(1, Ordering::Relaxed);
         return Err(MlxRuntimeError::RuntimeOperation {
-            operation: "run drafter circular ring-buffer 8:1 GQA Flash kernel",
-            description: "inputs fall outside the 8:1 GQA head_dim=256 bf16/fp16 contract"
-                .to_owned(),
+            operation: "run drafter circular ring-buffer GQA Flash kernel",
+            description:
+                "inputs fall outside the supported GQA ratio / head_dim in {64, 128, 256} contract"
+                    .to_owned(),
         });
     };
     let [out_partials, max_partials, sum_partials] =
@@ -149,8 +168,12 @@ fn launch_ring_gqa_partials(
         &[5],
     )?;
     let scale_scalar = runtime.array_from_f32(&[inputs.logit_scale], &[])?;
+    let group_heads = shape.gqa_ratio.min(4);
+    let groups_per_kv = shape.gqa_ratio / group_heads;
     let templates = [
         template_dtype("InT", shape.dtype),
+        template_integer("HEAD_DIM", shape.head_dimension),
+        template_integer("GQA_RATIO", shape.gqa_ratio),
         template_integer("SPLITS", DRAFTER_RING_GQA_KV_SPLITS),
     ];
     let outputs = runtime.apply_metal_kernel(
@@ -170,7 +193,7 @@ fn launch_ring_gqa_partials(
                     DRAFTER_RING_GQA_KV_SPLITS,
                     shape.query_heads,
                     shape.query_rows,
-                    DRAFTER_RING_GQA_HEAD_DIMENSION,
+                    shape.head_dimension,
                 ],
                 MlxDtype::Float32,
             ),
@@ -194,7 +217,7 @@ fn launch_ring_gqa_partials(
         [
             DRAFTER_RING_GQA_KV_SPLITS * SIMD_THREADS,
             shape.kv_heads,
-            shape.query_rows * 2,
+            shape.query_rows * groups_per_kv,
         ],
         [SIMD_THREADS, 1, 1],
         &templates,
@@ -217,18 +240,14 @@ fn launch_ring_gqa_merge(
 ) -> Result<MlxArray, MlxRuntimeError> {
     let templates = [
         template_dtype("InT", shape.dtype),
+        template_integer("HEAD_DIM", shape.head_dimension),
         template_integer("SPLITS", DRAFTER_RING_GQA_KV_SPLITS),
     ];
     let mut outputs = runtime.apply_metal_kernel(
         &kernels.merge_kernel,
         &[out_partials, max_partials, sum_partials],
         &[MlxMetalKernelOutput::new(
-            vec![
-                1,
-                shape.query_heads,
-                shape.query_rows,
-                DRAFTER_RING_GQA_HEAD_DIMENSION,
-            ],
+            vec![1, shape.query_heads, shape.query_rows, shape.head_dimension],
             shape.dtype,
         )],
         [shape.query_heads * SIMD_THREADS, shape.query_rows, 1],
@@ -246,12 +265,16 @@ fn launch_ring_gqa_merge(
 fn validate_ring_gqa_inputs(inputs: &DrafterRingGqaInputs<'_>) -> Option<ValidatedRingGqaShape> {
     let dtype = validated_ring_gqa_dtype(inputs)?;
     let (query_heads, query_rows, kv_heads, capacity) = validated_ring_gqa_ranks(inputs)?;
-    let dimensions_valid = ring_gqa_head_dimensions_match(inputs, query_heads, kv_heads)
-        && ring_gqa_cursors_match(inputs, query_rows, capacity);
-    dimensions_valid.then_some(ValidatedRingGqaShape {
+    let head_dimension = inputs.block_queries.shape()[3];
+    let dimensions_valid =
+        ring_gqa_head_dimensions_match(inputs, query_heads, kv_heads, head_dimension)
+            && ring_gqa_cursors_match(inputs, query_rows, capacity);
+    dimensions_valid.then(|| ValidatedRingGqaShape {
         query_heads,
         kv_heads,
         query_rows,
+        head_dimension,
+        gqa_ratio: query_heads / kv_heads,
         dtype,
     })
 }
@@ -285,16 +308,14 @@ fn ring_gqa_head_dimensions_match(
     inputs: &DrafterRingGqaInputs<'_>,
     query_heads: i32,
     kv_heads: i32,
+    head_dimension: i32,
 ) -> bool {
-    let q_dim = inputs.block_queries.shape()[3];
     let rk_dim = inputs.ring_keys.shape()[3];
     let bk_shape = inputs.block_keys.shape();
-    kv_heads > 0
-        && query_heads == kv_heads * DRAFTER_RING_GQA_RATIO
-        && q_dim == DRAFTER_RING_GQA_HEAD_DIMENSION
-        && rk_dim == DRAFTER_RING_GQA_HEAD_DIMENSION
+    is_supported_drafter_ring_gqa_geometry(head_dimension, query_heads, kv_heads)
+        && rk_dim == head_dimension
         && bk_shape[1] == kv_heads
-        && bk_shape[3] == DRAFTER_RING_GQA_HEAD_DIMENSION
+        && bk_shape[3] == head_dimension
 }
 
 fn ring_gqa_cursors_match(

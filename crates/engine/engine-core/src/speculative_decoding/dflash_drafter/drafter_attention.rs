@@ -7,8 +7,8 @@
 
 use mlx_bridge::{MlxArray, MlxDtype};
 use model_primitives::drafter_ring_gqa::{
-    DRAFTER_RING_GQA_HEAD_DIMENSION, DRAFTER_RING_GQA_RATIO, DrafterRingGqaInputs,
-    DrafterRingGqaKernels, drafter_ring_gqa,
+    DrafterRingGqaInputs, DrafterRingGqaKernels, drafter_ring_gqa,
+    is_supported_drafter_ring_gqa_geometry,
 };
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
@@ -179,10 +179,11 @@ fn can_use_ring_gqa_on_layer(
         .is_some_and(|cap| cap > 0)
         && block_row_count > 0
         && configuration.block_size > 0
-        && configuration.key_value_head_count > 0
-        && configuration.attention_head_count
-            == configuration.key_value_head_count * DRAFTER_RING_GQA_RATIO
-        && configuration.head_dimension == DRAFTER_RING_GQA_HEAD_DIMENSION
+        && is_supported_drafter_ring_gqa_geometry(
+            configuration.head_dimension,
+            configuration.attention_head_count,
+            configuration.key_value_head_count,
+        )
         && matches!(query_dtype, MlxDtype::BFloat16 | MlxDtype::Float16)
 }
 
