@@ -26,11 +26,39 @@ struct ModelDiscoveryDiagnosticDocument: Codable, Equatable {
   let configuredRootNumbers: [Int]
 
   var message: String {
-    let entries = configuredRootNumbers.map(String.init).joined(separator: ", ")
+    // /v1/status intentionally withholds filesystem paths, so the menu bar refers to folders
+    // by their 1-based position in settings in plain language rather than raw JSON field names.
     if code == "unavailable_model_directory" {
-      return "model_directories entry \(entries) is missing or unreadable. Other models remain available."
+      return unavailableModelFolderMessage()
     }
-    return "Model \(modelID) appears in model_directories entries \(entries). Remove one duplicate root."
+    return duplicateModelFolderMessage()
+  }
+
+  private var formattedFolderNumbers: String {
+    configuredRootNumbers.map { "#\($0)" }.joined(separator: ", ")
+  }
+
+  private func unavailableModelFolderMessage() -> String {
+    switch configuredRootNumbers.count {
+    case 0:
+      return
+        "A model folder in your settings is missing or unreadable. Other models remain available."
+    case 1:
+      return
+        "Model folder \(formattedFolderNumbers) in your settings is missing or unreadable. Other models remain available."
+    default:
+      return
+        "Model folders \(formattedFolderNumbers) in your settings are missing or unreadable. Other models remain available."
+    }
+  }
+
+  private func duplicateModelFolderMessage() -> String {
+    if configuredRootNumbers.isEmpty {
+      return
+        "Model \(modelID) appears in multiple model folders in your settings. Remove one duplicate folder."
+    }
+    return
+      "Model \(modelID) appears in model folders \(formattedFolderNumbers) in your settings. Remove one duplicate folder."
   }
 
   enum CodingKeys: String, CodingKey {
