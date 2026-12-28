@@ -324,7 +324,7 @@ measurements:
     case_budget_seconds: 240
     builds_workspace_binaries: true
   - name: qwen4-zero-weight-kernel-verdicts
-    description: "Paired 12-round GPU verdicts for Qwen 4 + DFlash2 zero-weight-change Metal kernels (#3573, #3574, #3575, #3576): 30-layer GDN lazy commit fusion, parallel 8x8 NAX WY prefill, 128K-512K QSA branch-and-bound, and 5-layer DFlash2 ring GQA. No model; under two minutes."
+    description: "Paired 12-round GPU verdicts for Qwen 4 + DFlash2 zero-weight-change Metal kernels (#3573-#3576, #3588-#3590): 30-layer GDN lazy commit fusion, NAX and Metal 3 simdgroup_matrix chunkwise WY prefill, 128K-512K decode/prefill QSA branch-and-bound, and generalized DFlash2 ring GQA. No model; under three minutes."
     test: "performance_measurement"
     filter: "qwen4_zero_weight_"
     features: ["direct-mlx", "performance-measurement"]

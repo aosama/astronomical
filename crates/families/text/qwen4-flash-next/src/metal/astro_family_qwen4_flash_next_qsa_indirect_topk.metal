@@ -22,16 +22,20 @@
 // @input total_superblocks_input int32_t always-small
 // @output kept_blocks uint32_t
 // @template KEPT int
+// @template Q_TILE int
 // @template TG int
-// @compile-with KEPT=512 TG=1024
-// @compile-with KEPT=512 TG=512
-// @compile-with KEPT=512 TG=256
-// @compile-with KEPT=16 TG=1024
-// @compile-with KEPT=16 TG=512
-// @compile-with KEPT=16 TG=256
-// @compile-with KEPT=4 TG=1024
-// @compile-with KEPT=4 TG=512
-// @compile-with KEPT=4 TG=256
+// @compile-with KEPT=512 Q_TILE=1 TG=1024
+// @compile-with KEPT=512 Q_TILE=1 TG=512
+// @compile-with KEPT=512 Q_TILE=1 TG=256
+// @compile-with KEPT=16 Q_TILE=1 TG=1024
+// @compile-with KEPT=16 Q_TILE=1 TG=512
+// @compile-with KEPT=16 Q_TILE=1 TG=256
+// @compile-with KEPT=4 Q_TILE=1 TG=1024
+// @compile-with KEPT=4 Q_TILE=1 TG=512
+// @compile-with KEPT=4 Q_TILE=1 TG=256
+// @compile-with KEPT=512 Q_TILE=16 TG=256
+// @compile-with KEPT=16 Q_TILE=16 TG=256
+// @compile-with KEPT=4 Q_TILE=16 TG=256
 // @contract qwen4_exp::sparse_attention_kernels::sparse_attention_kernels_tests
 // @probe none, verified against flat QSA at model load (proven_sparse_attention_kernels)
 
@@ -50,7 +54,8 @@
     const uint lane = thread_index_in_simdgroup;
     const uint sg = simdgroup_index_in_threadgroup;
     const uint q_idx = threadgroup_position_in_grid.y;
-    const int raw_surv = surviving_counts[q_idx];
+    const uint sb_owner_idx = q_idx / uint(Q_TILE);
+    const int raw_surv = surviving_counts[sb_owner_idx];
     const uint active_count = (raw_surv > 0) ? (uint(raw_surv) * 32u) : 0u;
     if (active_count < uint(KEPT)) {
         return;
@@ -58,7 +63,7 @@
 
     const size_t total_sbs = size_t(raw_total_sbs);
     const size_t row_base = size_t(q_idx) * (total_sbs * 32ul);
-    const size_t sb_row_base = size_t(q_idx) * total_sbs;
+    const size_t sb_row_base = size_t(sb_owner_idx) * total_sbs;
     const size_t out_base = size_t(q_idx) * size_t(KEPT);
 
     const bool use_reg_keys = (active_count <= 4u * STEP_STRIDE);

@@ -25,9 +25,9 @@ use sparse::sparse_attention_sub_blocks;
 #[cfg(feature = "direct-mlx")]
 pub use sparse::{
     qsa_branch_and_bound_telemetry, sparse_attention, sparse_attention_branch_and_bound,
-    sparse_attention_kernels, sparse_attention_paged_kernels, sparse_attention_prefill_kernels,
-    sparse_attention_proof, sparse_attention_quantized_kernels, sparse_attention_quantized_probe,
-    sparse_attention_superblocks, sparse_attention_tree,
+    sparse_attention_kernels, sparse_attention_paged_kernels, sparse_attention_prefill_bnb,
+    sparse_attention_prefill_kernels, sparse_attention_proof, sparse_attention_quantized_kernels,
+    sparse_attention_quantized_probe, sparse_attention_superblocks, sparse_attention_tree,
 };
 #[cfg(feature = "direct-mlx")]
 pub use state::model_base_ext::Qwen4ExpModelBaseExt;

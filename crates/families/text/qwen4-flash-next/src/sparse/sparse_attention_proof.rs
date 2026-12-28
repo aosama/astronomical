@@ -14,10 +14,9 @@ use super::sparse_attention_prefill_kernels::SparseAttentionPrefillKernels;
 
 #[path = "sparse_attention_indexer_proof.rs"]
 mod sparse_attention_indexer_proof;
-#[cfg(test)]
-pub(super) use sparse_attention_indexer_proof::reference_composed_indexer_scores;
 pub(super) use sparse_attention_indexer_proof::{
     prove_indexer_direct_kernel, prove_prefill_indexer_nax_kernel,
+    reference_composed_indexer_scores,
 };
 
 /// Declares and verifies the sparse-attention decode, verify, and prefill
@@ -50,6 +49,16 @@ pub(super) fn proven_sparse_attention_kernels(
             .branch_and_bound
             .set_indirect_topk_threads(indirect_topk_threads);
         kernels.branch_and_bound.set_enabled(true);
+    }
+    if let Ok((true, nax_ok)) =
+        super::sparse_attention_prefill_bnb::prove_qsa_prefill_branch_and_bound_kernels(
+            runtime, &kernels,
+        )
+    {
+        kernels.prefill_branch_and_bound.set_enabled(true);
+        kernels
+            .prefill_branch_and_bound
+            .set_nax_scorer_enabled(nax_ok);
     }
     Ok(Some(kernels))
 }
