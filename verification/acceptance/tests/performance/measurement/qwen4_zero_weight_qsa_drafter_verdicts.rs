@@ -14,18 +14,15 @@ use mlx_performance_profiler::MeasuredJob;
 use model_primitives::drafter_ring_gqa::{
     DrafterRingGqaInputs, DrafterRingGqaKernels, drafter_ring_gqa,
 };
-use model_serving::qwen4_exp::sparse_attention_branch_and_bound::QsaBranchAndBoundInputs;
 use model_serving::qwen4_exp::sparse_attention_kernels::SparseAttentionKernels;
-use model_serving::qwen4_exp::sparse_attention_superblocks::{
-    QSA_SUPERBLOCK_BLOCKS, compute_superblock_centroids_and_radii,
-};
 use runtime_integration::MlxRuntime;
 use serial_test::serial;
 
 use super::k_row_verify_cost::initialize_runtime;
 use super::qwen4_kernel_verdict_fixtures::{
-    HEAD_DIM, INDEXER_HEAD_DIM, INDEXER_HEADS, KEPT_BLOCKS, KV_HEADS, QUERY_HEADS,
-    race_and_print_prefixed_verdict, random_bf16, report_directory,
+    HEAD_DIM, KV_HEADS, QUERY_HEADS, QsaPyramidLayerInputs, build_clustered_qsa_key_pyramid,
+    map_layers_to_i32_kept, race_and_print_prefixed_verdict, radix_topk_from_scores, random_bf16,
+    report_directory, sample_three_span_qsa_topics,
 };
 
 const DFLASH2_VERIFY_ROWS: i32 = 8;
@@ -33,103 +30,11 @@ const DFLASH2_DRAFTER_LAYERS: usize = 5;
 const DFLASH2_RING_CAPACITY: i32 = 2_047;
 const DFLASH2_SLIDING_WINDOW: i32 = 2_048;
 
-struct QsaPyramidLayerFixture {
-    queries: MlxArray,
-    block_keys: MlxArray,
-    centroids: MlxArray,
-    radii: MlxArray,
-    complete_counts: MlxArray,
-    block_count: i32,
-}
-
-fn build_clustered_qsa_keys_and_queries(
-    runtime: &MlxRuntime,
-    block_count: i32,
-    seed: u64,
-) -> (MlxArray, MlxArray) {
-    // Coherent 64-block (256-token) semantic spans with local block residuals,
-    // mirroring Qwen 4's `partial_rotary_factor = 0.25` (`rope_theta = 1e7`)
-    // long-context indexer block keys where consecutive 4-token blocks cluster.
-    let cluster_span = 64_i32;
-    let cluster_count = (block_count + cluster_span - 1) / cluster_span;
-    let anchor_key = runtime.random_key(seed).expect("anchor key");
-    let anchors = runtime
-        .random_normal(
-            &[1, 1, cluster_count, 1, INDEXER_HEAD_DIM],
-            MlxDtype::Float32,
-            0.0,
-            0.96,
-            &anchor_key,
-        )
-        .expect("anchors");
-    let broadcast_anchors = runtime
-        .broadcast_to(
-            &anchors,
-            &[1, 1, cluster_count, cluster_span, INDEXER_HEAD_DIM],
-        )
-        .expect("broadcast anchors");
-    let flat_anchors = runtime
-        .slice(
-            &runtime
-                .reshape(
-                    &broadcast_anchors,
-                    &[1, 1, cluster_count * cluster_span, INDEXER_HEAD_DIM],
-                )
-                .expect("reshape anchors"),
-            &[0, 0, 0, 0],
-            &[1, 1, block_count, INDEXER_HEAD_DIM],
-            &[1, 1, 1, 1],
-        )
-        .expect("slice anchors");
-    let noise_key = runtime.random_key(seed + 1).expect("noise key");
-    let residual = runtime
-        .random_normal(
-            &[1, 1, block_count, INDEXER_HEAD_DIM],
-            MlxDtype::Float32,
-            0.0,
-            0.08,
-            &noise_key,
-        )
-        .expect("residual");
-    let keys_f32 = runtime.add(&flat_anchors, &residual).expect("keys f32");
-    let block_keys = runtime
-        .astype(&keys_f32, MlxDtype::BFloat16)
-        .expect("keys bf16");
-
-    // Each (head, query) attends to 3 distinct semantic spans across the context.
-    let total_hq = INDEXER_HEADS * DFLASH2_VERIFY_ROWS;
-    let mut target_ids = Vec::with_capacity((total_hq * 3) as usize);
-    for hq in 0..total_hq {
-        for span_slot in 0..3 {
-            let block_id = (((hq + 1) * 97 + span_slot * 43) * 64) % block_count;
-            target_ids.push(block_id);
-        }
-    }
-    let idx_arr = runtime
-        .array_from_i32(&target_ids, &[total_hq * 3])
-        .expect("idx");
-    let gathered = runtime.take_axis(&keys_f32, &idx_arr, 2).expect("gather");
-    let grouped_q = runtime
-        .reshape(
-            &gathered,
-            &[1, INDEXER_HEADS, DFLASH2_VERIFY_ROWS, 3, INDEXER_HEAD_DIM],
-        )
-        .expect("reshape q");
-    let summed_q = runtime
-        .multiply_scalar(&runtime.sum_axis(&grouped_q, 3, false).expect("sum q"), 0.4)
-        .expect("scale q");
-    let queries = runtime
-        .astype(&summed_q, MlxDtype::BFloat16)
-        .expect("queries bf16");
-    (queries, block_keys)
-}
-
 fn build_qsa_pyramid_fixtures(
     runtime: &MlxRuntime,
     block_count: i32,
     layer_count: usize,
-) -> Vec<QsaPyramidLayerFixture> {
-    let full_sbs = block_count / QSA_SUPERBLOCK_BLOCKS;
+) -> Vec<QsaPyramidLayerInputs> {
     let complete_host: Vec<i32> = (0..DFLASH2_VERIFY_ROWS)
         .map(|row| block_count - DFLASH2_VERIFY_ROWS + 1 + row)
         .collect();
@@ -139,32 +44,31 @@ fn build_qsa_pyramid_fixtures(
     let mut layers = Vec::with_capacity(layer_count);
     for layer_index in 0..layer_count {
         let seed = 80_000 + (block_count as u64) + (layer_index as u64) * 7;
-        let (queries, block_keys) =
-            build_clustered_qsa_keys_and_queries(runtime, block_count, seed);
-        let complete_prefix = runtime
-            .slice(
-                &block_keys,
-                &[0, 0, 0, 0],
-                &[1, 1, full_sbs * QSA_SUPERBLOCK_BLOCKS, INDEXER_HEAD_DIM],
-                &[1, 1, 1, 1],
-            )
-            .expect("prefix");
-        let (centroids, radii) = compute_superblock_centroids_and_radii(
+        let pyramid = build_clustered_qsa_key_pyramid(runtime, block_count, 0.08, seed);
+        let topics = sample_three_span_qsa_topics(
             runtime,
-            &complete_prefix,
-            full_sbs,
-            INDEXER_HEAD_DIM,
-        )
-        .expect("pyramid");
+            &pyramid.keys_f32,
+            block_count,
+            DFLASH2_VERIFY_ROWS,
+        );
+        let queries = runtime
+            .astype(&topics, MlxDtype::BFloat16)
+            .expect("queries bf16");
         let row_counts = complete_counts.retain().expect("retain counts");
         runtime
-            .evaluate_arrays(&[&queries, &block_keys, &centroids, &radii, &row_counts])
+            .evaluate_arrays(&[
+                &queries,
+                &pyramid.block_keys,
+                &pyramid.centroids,
+                &pyramid.radii,
+                &row_counts,
+            ])
             .expect("eval QSA fixtures");
-        layers.push(QsaPyramidLayerFixture {
+        layers.push(QsaPyramidLayerInputs {
             queries,
-            block_keys,
-            centroids,
-            radii,
+            block_keys: pyramid.block_keys,
+            centroids: pyramid.centroids,
+            radii: pyramid.radii,
             complete_counts: row_counts,
             block_count,
         });
@@ -177,7 +81,7 @@ struct QsaBranchAndBoundRaceJob<'job> {
     use_branch_and_bound: bool,
     runtime: &'job MlxRuntime,
     kernels: &'job SparseAttentionKernels,
-    layers: &'job [QsaPyramidLayerFixture],
+    layers: &'job [QsaPyramidLayerInputs],
 }
 
 impl MeasuredJob for QsaBranchAndBoundRaceJob<'_> {
@@ -186,27 +90,16 @@ impl MeasuredJob for QsaBranchAndBoundRaceJob<'_> {
     }
 
     fn fresh_outputs(&mut self) -> Result<Vec<MlxArray>, String> {
-        let inv_sqrt_d = (INDEXER_HEAD_DIM as f32).sqrt().recip();
-        let mut outputs = Vec::with_capacity(self.layers.len());
-        for layer in self.layers {
-            let kept = if self.use_branch_and_bound {
+        map_layers_to_i32_kept(self.runtime, self.layers, |layer, inv_sqrt_d| {
+            if self.use_branch_and_bound {
                 self.kernels
                     .branch_and_bound
                     .select_topk_blocks_unchecked_enable(
                         self.runtime,
-                        &QsaBranchAndBoundInputs {
-                            queries: &layer.queries,
-                            block_keys: &layer.block_keys,
-                            superblock_centroids: &layer.centroids,
-                            superblock_radii: &layer.radii,
-                            complete_counts: &layer.complete_counts,
-                            block_count: layer.block_count,
-                            kept_block_count: KEPT_BLOCKS,
-                            inverse_sqrt_head_dimension: inv_sqrt_d,
-                        },
+                        &layer.as_bnb_inputs(inv_sqrt_d),
                     )
                     .map_err(|err| err.to_string())?
-                    .ok_or_else(|| "branch_and_bound declined".to_owned())?
+                    .ok_or_else(|| "branch_and_bound declined".to_owned())
             } else {
                 let scores = self
                     .kernels
@@ -220,19 +113,9 @@ impl MeasuredJob for QsaBranchAndBoundRaceJob<'_> {
                     )
                     .map_err(|err| err.to_string())?
                     .ok_or_else(|| "indexer_block_scores_direct declined".to_owned())?;
-                self.kernels
-                    .prefill
-                    .topk_block_indices(self.runtime, &scores, KEPT_BLOCKS)
-                    .map_err(|err| err.to_string())?
-                    .ok_or_else(|| "topk_block_indices declined".to_owned())?
-            };
-            outputs.push(
-                self.runtime
-                    .astype(&kept, MlxDtype::Int32)
-                    .map_err(|err| err.to_string())?,
-            );
-        }
-        Ok(outputs)
+                radix_topk_from_scores(self.runtime, self.kernels, &scores)
+            }
+        })
     }
 }
 

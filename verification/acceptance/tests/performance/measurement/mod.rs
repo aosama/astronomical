@@ -36,6 +36,8 @@ mod qwen4_kernel_verdicts;
 #[cfg(feature = "performance-measurement")]
 mod qwen4_zero_weight_gdn_verdicts;
 #[cfg(feature = "performance-measurement")]
+mod qwen4_zero_weight_prefill_bnb_verdicts;
+#[cfg(feature = "performance-measurement")]
 mod qwen4_zero_weight_qsa_drafter_verdicts;
 #[cfg(feature = "performance-measurement")]
 mod register_order_layout_verdict;

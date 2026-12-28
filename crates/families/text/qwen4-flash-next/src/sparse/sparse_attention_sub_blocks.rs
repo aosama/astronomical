@@ -220,6 +220,8 @@ impl crate::state::model_base_ext::Qwen4ModelRef<'_> {
         let total_sparse_query_count = sparse_plan.sparse_indexer_queries.token_count;
         let query_block_tokens = if self.active_kv_cache_format().is_quantized() {
             SPARSE_ATTENTION_QUERY_BLOCK_TOKENS
+        } else if sparse_plan.superblock_centroids.is_some() && kv_slabs.is_some() {
+            IN_PLACE_SPARSE_MAX_QUERY_BLOCK_TOKENS
         } else {
             sparse_query_block_tokens(
                 kv_slabs.is_some(),

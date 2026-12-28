@@ -117,17 +117,24 @@ pub fn sync_indexer_superblock_pyramid(
 
 /// Extracts `(centroids, radii)` active views from `layer_state` when the
 /// completed block count exceeds `QSA_BRANCH_AND_BOUND_MIN_COMPLETE_BLOCKS`
-/// and `sparse_query_count` fits the decode/verify contract (`1..=8` rows).
-pub(super) fn superblock_views_for_decode_or_verify(
+/// and `sparse_query_count` fits either decode/verify (`1..=8`) or enabled
+/// dual-ball prefill (`Q > 8`, issue #3589).
+pub(super) fn superblock_views_above_crossover(
     runtime: &MlxRuntime,
     layer_state: &IndexerLayerState,
     complete_block_count: i32,
     sparse_query_count: i32,
     max_direct_query_rows: i32,
+    prefill_min_complete_blocks: Option<i32>,
 ) -> Result<(Option<MlxArray>, Option<MlxArray>), MlxRuntimeError> {
-    if complete_block_count <= QSA_BRANCH_AND_BOUND_MIN_COMPLETE_BLOCKS
-        || !(1..=max_direct_query_rows).contains(&sparse_query_count)
-    {
+    let query_eligible = if (1..=max_direct_query_rows).contains(&sparse_query_count) {
+        complete_block_count > QSA_BRANCH_AND_BOUND_MIN_COMPLETE_BLOCKS
+    } else if sparse_query_count > max_direct_query_rows {
+        prefill_min_complete_blocks.is_some_and(|min_blocks| complete_block_count > min_blocks)
+    } else {
+        false
+    };
+    if !query_eligible {
         return Ok((None, None));
     }
     let Some(pyramid) = layer_state.superblock_pyramid.as_ref() else {

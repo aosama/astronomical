@@ -105,6 +105,8 @@ pub struct SparseAttentionKernels {
     pub paged: super::sparse_attention_paged_kernels::SparseAttentionPagedKernel,
     pub prefill: super::sparse_attention_prefill_kernels::SparseAttentionPrefillKernels,
     pub branch_and_bound: super::sparse_attention_branch_and_bound::QsaBranchAndBoundKernels,
+    pub prefill_branch_and_bound:
+        super::sparse_attention_prefill_bnb::QsaPrefillBranchAndBoundKernels,
 }
 
 /// Validated inputs for one in-place block-indexed sparse GQA SDPA launch.
@@ -140,7 +142,27 @@ impl SparseAttentionKernels {
                 super::sparse_attention_prefill_kernels::SparseAttentionPrefillKernels::declare()?,
             branch_and_bound:
                 super::sparse_attention_branch_and_bound::QsaBranchAndBoundKernels::declare()?,
+            prefill_branch_and_bound:
+                super::sparse_attention_prefill_bnb::QsaPrefillBranchAndBoundKernels::declare()?,
         })
+    }
+
+    /// Routes convex branch-and-bound QSA block selection above the `64K`-token
+    /// crossover to `branch_and_bound` (`Q <= 8` decode/verify) or
+    /// `prefill_branch_and_bound` (`Q > 8` dual-ball prefill, issue #3589).
+    pub fn select_branch_and_bound_topk_blocks(
+        &self,
+        runtime: &MlxRuntime,
+        inputs: &super::sparse_attention_branch_and_bound::QsaBranchAndBoundInputs<'_>,
+    ) -> Result<Option<MlxArray>, MlxRuntimeError> {
+        let query_count = inputs.queries.shape().get(2).copied().unwrap_or(0);
+        if query_count <= INDEXER_DIRECT_MAX_QUERY_ROWS {
+            self.branch_and_bound
+                .select_topk_blocks_above_crossover(runtime, inputs)
+        } else {
+            self.prefill_branch_and_bound
+                .select_topk_blocks_above_crossover(runtime, inputs)
+        }
     }
 
     /// Computes `[1, Q, B]` float32 masked indexer block scores directly from

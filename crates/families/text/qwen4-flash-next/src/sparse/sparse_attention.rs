@@ -269,13 +269,29 @@ impl crate::state::model_base_ext::Qwen4ModelRef<'_> {
             past_token_count,
         )?;
         let block_keys = layer_state.block_keys.used(&self.runtime)?;
-        let uses_nax_prefill_indexer = self.sparse_attention_kernels().is_some_and(|kernels| {
-            kernels
-                .prefill
-                .can_score_indexer_blocks_prefill_nax(&sparse_indexer_queries.rotated, &block_keys)
+        let prefill_bnb_min_blocks = self.sparse_attention_kernels().and_then(|k| {
+            k.prefill_branch_and_bound
+                .is_enabled()
+                .then(|| k.prefill_branch_and_bound.min_complete_blocks())
         });
+        let (superblock_centroids, superblock_radii) =
+            super::sparse_attention_superblocks::superblock_views_above_crossover(
+                &self.runtime,
+                layer_state,
+                complete_block_count,
+                sparse_query_count,
+                INDEXER_DIRECT_MAX_QUERY_ROWS,
+                prefill_bnb_min_blocks,
+            )?;
+        let skips_f32_keys = superblock_centroids.is_some()
+            || self.sparse_attention_kernels().is_some_and(|k| {
+                k.prefill.can_score_indexer_blocks_prefill_nax(
+                    &sparse_indexer_queries.rotated,
+                    &block_keys,
+                )
+            });
         let block_keys_f32_transposed =
-            if sparse_query_count > INDEXER_DIRECT_MAX_QUERY_ROWS && !uses_nax_prefill_indexer {
+            if sparse_query_count > INDEXER_DIRECT_MAX_QUERY_ROWS && !skips_f32_keys {
                 let block_keys_f32 = self.runtime.astype(&block_keys, MlxDtype::Float32)?;
                 Some(
                     self.runtime
@@ -284,14 +300,6 @@ impl crate::state::model_base_ext::Qwen4ModelRef<'_> {
             } else {
                 None
             };
-        let (superblock_centroids, superblock_radii) =
-            super::sparse_attention_superblocks::superblock_views_for_decode_or_verify(
-                &self.runtime,
-                layer_state,
-                complete_block_count,
-                sparse_query_count,
-                INDEXER_DIRECT_MAX_QUERY_ROWS,
-            )?;
         Ok(Some(SparseAttentionPlan {
             causal_query_count,
             sparse_indexer_queries,
@@ -446,28 +454,19 @@ impl crate::state::model_base_ext::Qwen4ModelRef<'_> {
         architecture: &Qwen4ExpArchitecture,
     ) -> Result<MlxArray, TextExecutionError> {
         let block_count = indexer_keys.block_keys.shape()[2];
+        let inv_sqrt_d = (architecture.indexer_head_dimension as f32).sqrt().recip();
         if let (Some(centroids), Some(radii), Some(sparse_kernels)) = (
             indexer_keys.superblock_centroids,
             indexer_keys.superblock_radii,
             self.sparse_attention_kernels(),
-        ) && let Some(selected) = sparse_kernels
-            .branch_and_bound
-            .select_topk_blocks_above_crossover(
-                &self.runtime,
-                &super::sparse_attention_branch_and_bound::QsaBranchAndBoundInputs {
-                    queries: &queries.rotated,
-                    block_keys: indexer_keys.block_keys,
-                    superblock_centroids: centroids,
-                    superblock_radii: radii,
-                    complete_counts,
-                    block_count,
-                    kept_block_count,
-                    inverse_sqrt_head_dimension: (architecture.indexer_head_dimension as f32)
-                        .sqrt()
-                        .recip(),
-                },
-            )?
-        {
+        ) && let Some(selected) = sparse_kernels.select_branch_and_bound_topk_blocks(
+            &self.runtime,
+            &super::sparse_attention_branch_and_bound::QsaBranchAndBoundInputs::from_pyramid(
+                (&queries.rotated, indexer_keys.block_keys, complete_counts),
+                (centroids, radii),
+                (block_count, kept_block_count, inv_sqrt_d),
+            ),
+        )? {
             return Ok(selected);
         }
         let scores =

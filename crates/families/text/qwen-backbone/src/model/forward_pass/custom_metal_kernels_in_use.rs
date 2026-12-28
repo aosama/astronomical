@@ -160,6 +160,10 @@ impl Qwen3_5TextModel {
                 "qsa_branch_and_bound",
                 sparse_kernels.is_some_and(|kernels| kernels.branch_and_bound.is_enabled()),
             ),
+            (
+                "qsa_prefill_branch_and_bound",
+                sparse_kernels.is_some_and(|kernels| kernels.prefill_branch_and_bound.is_enabled()),
+            ),
         ];
         push_held_kernels(kernels_in_use, &held_kernels);
     }

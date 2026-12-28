@@ -6,6 +6,11 @@ use std::path::{Path, PathBuf};
 use mlx_bridge::{MlxArray, MlxDtype};
 use mlx_performance_profiler::{JobComparison, MeasuredJob, ReportLocation, compare_jobs};
 use model_serving::qwen4_exp::lane_mixing_kernels::LaneMixingKernels;
+use model_serving::qwen4_exp::sparse_attention_branch_and_bound::QsaBranchAndBoundInputs;
+use model_serving::qwen4_exp::sparse_attention_kernels::SparseAttentionKernels;
+use model_serving::qwen4_exp::sparse_attention_superblocks::{
+    QSA_SUPERBLOCK_BLOCKS, compute_superblock_centroids_and_radii,
+};
 use runtime_integration::MlxRuntime;
 
 use super::verdict_text::metric_text;
@@ -296,4 +301,178 @@ pub(super) fn slice_4d(
     runtime
         .slice(tensor, &starts, &stops, &[1, 1, 1, 1])
         .map_err(|err| err.to_string())
+}
+
+pub(super) struct ClusteredQsaKeyPyramid {
+    pub(super) keys_f32: MlxArray,
+    pub(super) block_keys: MlxArray,
+    pub(super) centroids: MlxArray,
+    pub(super) radii: MlxArray,
+}
+
+/// Builds coherent 64-block (256-token) clustered QSA `block_keys` plus its
+/// `[1, 1, G, 128]` super-block centroid/radius pyramid, mirroring Qwen 4's
+/// `partial_rotary_factor = 0.25` (`rope_theta = 10,000,000`) indexer keys.
+pub(super) fn build_clustered_qsa_key_pyramid(
+    runtime: &MlxRuntime,
+    block_count: i32,
+    residual_std: f32,
+    seed: u64,
+) -> ClusteredQsaKeyPyramid {
+    let cluster_span = 64_i32;
+    let cluster_count = (block_count + cluster_span - 1) / cluster_span;
+    let anchor_key = runtime.random_key(seed).expect("anchor key");
+    let anchors = runtime
+        .random_normal(
+            &[1, 1, cluster_count, 1, INDEXER_HEAD_DIM],
+            MlxDtype::Float32,
+            0.0,
+            0.96,
+            &anchor_key,
+        )
+        .expect("anchors");
+    let broadcast = runtime
+        .broadcast_to(
+            &anchors,
+            &[1, 1, cluster_count, cluster_span, INDEXER_HEAD_DIM],
+        )
+        .expect("broadcast anchors");
+    let flat_anchors = runtime
+        .slice(
+            &runtime
+                .reshape(
+                    &broadcast,
+                    &[1, 1, cluster_count * cluster_span, INDEXER_HEAD_DIM],
+                )
+                .expect("reshape anchors"),
+            &[0, 0, 0, 0],
+            &[1, 1, block_count, INDEXER_HEAD_DIM],
+            &[1, 1, 1, 1],
+        )
+        .expect("slice anchors");
+    let noise_key = runtime.random_key(seed + 1).expect("noise key");
+    let residual = runtime
+        .random_normal(
+            &[1, 1, block_count, INDEXER_HEAD_DIM],
+            MlxDtype::Float32,
+            0.0,
+            residual_std,
+            &noise_key,
+        )
+        .expect("residual");
+    let keys_f32 = runtime.add(&flat_anchors, &residual).expect("keys f32");
+    let block_keys = runtime
+        .astype(&keys_f32, MlxDtype::BFloat16)
+        .expect("keys bf16");
+    let full_sbs = block_count / QSA_SUPERBLOCK_BLOCKS;
+    let complete_prefix = runtime
+        .slice(
+            &block_keys,
+            &[0, 0, 0, 0],
+            &[1, 1, full_sbs * QSA_SUPERBLOCK_BLOCKS, INDEXER_HEAD_DIM],
+            &[1, 1, 1, 1],
+        )
+        .expect("complete superblock prefix");
+    let (centroids, radii) = compute_superblock_centroids_and_radii(
+        runtime,
+        &complete_prefix,
+        full_sbs,
+        INDEXER_HEAD_DIM,
+    )
+    .expect("superblock pyramid");
+    ClusteredQsaKeyPyramid {
+        keys_f32,
+        block_keys,
+        centroids,
+        radii,
+    }
+}
+
+/// Samples 3 distinct semantic anchor spans per `(head, group)` from `keys_f32`
+/// and returns `[1, INDEXER_HEADS, group_count, INDEXER_HEAD_DIM]` float32 topics.
+pub(super) fn sample_three_span_qsa_topics(
+    runtime: &MlxRuntime,
+    keys_f32: &MlxArray,
+    block_count: i32,
+    group_count: i32,
+) -> MlxArray {
+    let total_hg = INDEXER_HEADS * group_count;
+    let mut target_ids = Vec::with_capacity((total_hg * 3) as usize);
+    for hg in 0..total_hg {
+        for slot in 0..3 {
+            target_ids.push((((hg + 1) * 97 + slot * 43) * 64) % block_count);
+        }
+    }
+    let idx_arr = runtime
+        .array_from_i32(&target_ids, &[total_hg * 3])
+        .expect("topic idx");
+    let gathered = runtime
+        .take_axis(keys_f32, &idx_arr, 2)
+        .expect("gather topics");
+    let grouped = runtime
+        .reshape(
+            &gathered,
+            &[1, INDEXER_HEADS, group_count, 3, INDEXER_HEAD_DIM],
+        )
+        .expect("reshape topics");
+    runtime
+        .multiply_scalar(
+            &runtime.sum_axis(&grouped, 3, false).expect("sum topics"),
+            0.4,
+        )
+        .expect("scale topics")
+}
+
+pub(super) struct QsaPyramidLayerInputs {
+    pub(super) queries: MlxArray,
+    pub(super) block_keys: MlxArray,
+    pub(super) centroids: MlxArray,
+    pub(super) radii: MlxArray,
+    pub(super) complete_counts: MlxArray,
+    pub(super) block_count: i32,
+}
+
+impl QsaPyramidLayerInputs {
+    pub(super) fn as_bnb_inputs(&self, inv_sqrt_d: f32) -> QsaBranchAndBoundInputs<'_> {
+        QsaBranchAndBoundInputs {
+            queries: &self.queries,
+            block_keys: &self.block_keys,
+            superblock_centroids: &self.centroids,
+            superblock_radii: &self.radii,
+            complete_counts: &self.complete_counts,
+            block_count: self.block_count,
+            kept_block_count: KEPT_BLOCKS,
+            inverse_sqrt_head_dimension: inv_sqrt_d,
+        }
+    }
+}
+
+pub(super) fn radix_topk_from_scores(
+    runtime: &MlxRuntime,
+    kernels: &SparseAttentionKernels,
+    scores: &MlxArray,
+) -> Result<MlxArray, String> {
+    kernels
+        .prefill
+        .topk_block_indices(runtime, scores, KEPT_BLOCKS)
+        .map_err(|err| err.to_string())?
+        .ok_or_else(|| "topk_block_indices declined".to_owned())
+}
+
+pub(super) fn map_layers_to_i32_kept<L>(
+    runtime: &MlxRuntime,
+    layers: &[L],
+    mut select_layer: impl FnMut(&L, f32) -> Result<MlxArray, String>,
+) -> Result<Vec<MlxArray>, String> {
+    let inv_sqrt_d = (INDEXER_HEAD_DIM as f32).sqrt().recip();
+    let mut outputs = Vec::with_capacity(layers.len());
+    for layer in layers {
+        let kept = select_layer(layer, inv_sqrt_d)?;
+        outputs.push(
+            runtime
+                .astype(&kept, MlxDtype::Int32)
+                .map_err(|err| err.to_string())?,
+        );
+    }
+    Ok(outputs)
 }

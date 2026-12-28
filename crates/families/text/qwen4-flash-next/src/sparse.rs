@@ -16,6 +16,8 @@ pub mod sparse_attention_kernels;
 #[cfg(feature = "direct-mlx")]
 pub mod sparse_attention_paged_kernels;
 #[cfg(feature = "direct-mlx")]
+pub mod sparse_attention_prefill_bnb;
+#[cfg(feature = "direct-mlx")]
 pub mod sparse_attention_prefill_kernels;
 #[cfg(feature = "direct-mlx")]
 pub mod sparse_attention_proof;
