@@ -22,6 +22,13 @@ const HEALTH_WAIT: Duration = Duration::from_secs(30);
 const HEALTH_POLL_INTERVAL: Duration = Duration::from_secs(1);
 const HEALTH_PROGRESS_INTERVAL: Duration = Duration::from_secs(5);
 const BYTES_PER_GIGABYTE: f64 = 1_073_741_824.0;
+const MACOS_TASKPOLICY_EXECUTABLE: &str = "/usr/sbin/taskpolicy";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HeadlessDaemonLaunchPlan {
+    pub program_path: PathBuf,
+    pub program_arguments: Vec<String>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum InstanceAction {
@@ -136,6 +143,71 @@ fn start_instance(bundle_path: &Path, channel_profile: &ChannelProfile) -> Resul
     Ok(())
 }
 
+/// Builds the command plan for launching `astronomicald` outside LaunchServices.
+///
+/// Background shells, CI runners, and IDE helpers often carry Darwin background
+/// scheduling (`PRIO_DARWIN_BG`) and throttled disk I/O (`IOPOL_SCOPE_DARWIN_BG`),
+/// which direct child processes inherit across `fork`/`exec` and pass down to
+/// `astronomical-inference-worker` (~41% slower GPU decode on dense 27B models).
+/// Wrapping the launch in `/usr/sbin/taskpolicy -a -d default -g default` grants
+/// standard macOS application resource management and unthrottled SSD I/O while
+/// preserving stdout/stderr redirection and caller environment flags.
+pub(crate) fn build_headless_daemon_launch_plan(
+    daemon_executable: &Path,
+    channel_name: &str,
+    taskpolicy_executable: Option<&Path>,
+) -> Result<HeadlessDaemonLaunchPlan, String> {
+    if channel_name.trim().is_empty() {
+        return Err("channel name for headless daemon launch must not be empty".to_owned());
+    }
+    let daemon_path_text = daemon_executable.to_string_lossy().into_owned();
+    if daemon_path_text.trim().is_empty() {
+        return Err("daemon executable path must not be empty".to_owned());
+    }
+    if let Some(taskpolicy_path) = taskpolicy_executable.filter(|path| !path.as_os_str().is_empty())
+    {
+        return Ok(HeadlessDaemonLaunchPlan {
+            program_path: taskpolicy_path.to_path_buf(),
+            program_arguments: vec![
+                "-a".to_owned(),
+                "-d".to_owned(),
+                "default".to_owned(),
+                "-g".to_owned(),
+                "default".to_owned(),
+                daemon_path_text,
+                "--instance".to_owned(),
+                channel_name.to_owned(),
+            ],
+        });
+    }
+    Ok(HeadlessDaemonLaunchPlan {
+        program_path: daemon_executable.to_path_buf(),
+        program_arguments: vec!["--instance".to_owned(), channel_name.to_owned()],
+    })
+}
+
+fn resolve_macos_taskpolicy_executable() -> Option<PathBuf> {
+    let candidate_path = Path::new(MACOS_TASKPOLICY_EXECUTABLE);
+    candidate_path
+        .is_file()
+        .then(|| candidate_path.to_path_buf())
+}
+
+fn clear_darwin_background_priority(taskpolicy_executable: Option<&Path>, daemon_process_id: u32) {
+    let Some(taskpolicy_path) = taskpolicy_executable else {
+        return;
+    };
+    // `-a` applies application policies at exec time, while `-B -p <pid>`
+    // explicitly strips an inherited `PRIO_DARWIN_BG` flag if the parent shell
+    // entered Darwin background state before spawning `taskpolicy`.
+    let _ = Command::new(taskpolicy_path)
+        .args(["-B", "-p", &daemon_process_id.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
 /// Its own process group keeps the daemon alive after this command and the
 /// terminal that ran it exit, as the shell script's `nohup` did.
 fn spawn_headless_daemon(
@@ -143,17 +215,27 @@ fn spawn_headless_daemon(
     channel_profile: &ChannelProfile,
     console_log_path: &Path,
 ) -> Result<u32, String> {
+    let taskpolicy_executable = resolve_macos_taskpolicy_executable();
+    let launch_plan = build_headless_daemon_launch_plan(
+        daemon_executable,
+        channel_profile.channel.as_channel_name(),
+        taskpolicy_executable.as_deref(),
+    )?;
     let console_log = open_console_log(console_log_path)?;
     let console_log_for_errors = clone_log_handle(&console_log, console_log_path)?;
-    let spawn_result = Command::new(daemon_executable)
-        .args(["--instance", channel_profile.channel.as_channel_name()])
+    let spawn_result = Command::new(&launch_plan.program_path)
+        .args(&launch_plan.program_arguments)
         .stdin(Stdio::null())
         .stdout(console_log)
         .stderr(console_log_for_errors)
         .process_group(0)
         .spawn();
     match spawn_result {
-        Ok(daemon_process) => Ok(daemon_process.id()),
+        Ok(daemon_process) => {
+            let daemon_process_id = daemon_process.id();
+            clear_darwin_background_priority(taskpolicy_executable.as_deref(), daemon_process_id);
+            Ok(daemon_process_id)
+        }
         Err(spawn_error) => Err(format!("could not start the daemon: {spawn_error}")),
     }
 }

@@ -16,7 +16,7 @@ pub use attention::{
 #[cfg(feature = "direct-mlx")]
 pub use drafting::{
     draft_tree_verification, drafted_row_boundaries, exact_tree_attention_groups,
-    tree_attention_measurement, tree_layer_attention,
+    lazy_tree_attention_mask, tree_attention_measurement, tree_layer_attention,
 };
 #[cfg(feature = "direct-mlx")]
 pub use forward::{

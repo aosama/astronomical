@@ -107,7 +107,7 @@ impl Qwen3_5ModelBase {
                 active_keys,
                 active_values,
                 scale,
-                &tree.attention_mask,
+                tree.fallback_attention_mask(&self.runtime)?,
             )?);
         }
         self.masked_attention_in_exact_row_groups(
@@ -189,8 +189,9 @@ impl Qwen3_5ModelBase {
         first_row: i32,
         end_row: i32,
     ) -> Result<(MlxArray, MlxArray), TextExecutionError> {
+        let fallback_mask = tree.fallback_attention_mask(&self.runtime)?;
         if first_row == 0 && end_row == tree.row_count {
-            return Ok((rotated_queries.retain()?, tree.attention_mask.retain()?));
+            return Ok((rotated_queries.retain()?, fallback_mask.retain()?));
         }
         let query_shape = rotated_queries.shape();
         let group_queries = self.runtime.slice(
@@ -199,14 +200,14 @@ impl Qwen3_5ModelBase {
             &[query_shape[0], query_shape[1], end_row, query_shape[3]],
             &[1, 1, 1, 1],
         )?;
-        let mask_shape = tree.attention_mask.shape();
+        let mask_shape = fallback_mask.shape();
         let mask_row_axis = mask_shape.len() - 2;
         let mut mask_starts = vec![0; mask_shape.len()];
         let mut mask_stops = mask_shape.clone();
         mask_starts[mask_row_axis] = first_row;
         mask_stops[mask_row_axis] = end_row;
         let group_mask = self.runtime.slice(
-            &tree.attention_mask,
+            fallback_mask,
             &mask_starts,
             &mask_stops,
             &vec![1; mask_shape.len()],

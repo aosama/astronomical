@@ -19,6 +19,7 @@ use crate::astro_decoder_state_cache::{
 };
 use crate::model::Qwen3_5DecoderLayerAttentionOutput;
 use crate::model::base::Qwen3_5ModelBase;
+pub use crate::model::drafting::lazy_tree_attention_mask::TreeRowInputs;
 use crate::model::full_attention::RotatedAttentionInputs;
 use crate::model::gated_delta::normalize_linear_attention_convolution_weight;
 use crate::model_math::decoder_layer_weights::{
@@ -45,19 +46,6 @@ use crate::{AstroDecoderStateCacheState, PerformanceAttribution};
 /// 1.3 and 2.1 ms less after 3,400, 6,117 and 11,292; its attention alone
 /// saves about 13 ms a round at 65,536 keys.
 pub const ROW_EXACT_TREE_ATTENTION_MINIMUM_CONTEXT_TOKENS: i32 = 2_048;
-
-/// The rows of one draft tree on the GPU, shared by every layer of a pass.
-pub struct TreeRowInputs {
-    pub row_count: i32,
-    /// int32 [rows]: each row's absolute position.
-    pub positions: MlxArray,
-    /// [rows, context + rows] additive mask in the activations' dtype.
-    pub attention_mask: MlxArray,
-    /// int32 [rows x window]: each row's convolution inputs, as indices into
-    /// the convolution state's rows followed by the tree's rows.
-    pub convolution_windows: MlxArray,
-    pub row_chains: UploadedTreeRowChains,
-}
 
 /// What one layer's tree pass leaves for the round's commit.
 pub enum TreeLayerRows {

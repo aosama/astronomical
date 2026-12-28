@@ -84,7 +84,7 @@ impl Qwen3_5ModelBase {
             active_keys,
             active_values,
             scale,
-            &tree.attention_mask,
+            tree.fallback_attention_mask(&self.runtime)?,
         )?;
         let exact_attended = self.tree_attention_in_float32(
             rotated_queries,
@@ -95,34 +95,9 @@ impl Qwen3_5ModelBase {
         let kernel_values = self.host_float32_values(kernel_attended)?;
         let mlx_values = self.host_float32_values(&mlx_attended)?;
         let exact_values = self.host_float32_values(&exact_attended)?;
-        let mut count = TreeAttentionErrorCount {
-            element_count: exact_values.len(),
-            ..Default::default()
-        };
         let row_count = rotated_queries.shape()[2] as usize;
-        for (element_index, ((kernel_value, mlx_value), exact_value)) in kernel_values
-            .iter()
-            .zip(&mlx_values)
-            .zip(&exact_values)
-            .enumerate()
-        {
-            let kernel_difference = (kernel_value - exact_value).abs();
-            let mlx_difference = (mlx_value - exact_value).abs();
-            if kernel_difference > 0.0 {
-                let row = (element_index / 256) % row_count;
-                if row < 4 {
-                    count.kernel_differing_by_row[row] += 1;
-                }
-                count.kernel_differing_by_half[(element_index % 256) / 128] += 1;
-                count.kernel_smaller_elements +=
-                    usize::from(kernel_value.abs() < exact_value.abs());
-            }
-            count.kernel_differing_elements += usize::from(kernel_difference > 0.0);
-            count.mlx_differing_elements += usize::from(mlx_difference > 0.0);
-            count.kernel_largest_difference =
-                count.kernel_largest_difference.max(kernel_difference);
-            count.mlx_largest_difference = count.mlx_largest_difference.max(mlx_difference);
-        }
+        let count =
+            tally_tree_attention_errors(&kernel_values, &mlx_values, &exact_values, row_count);
         if let Some(record) = self
             .optional_accelerators
             .tree_attention_error_record
@@ -153,8 +128,44 @@ impl Qwen3_5ModelBase {
             &self.runtime.astype(active_keys, float32)?,
             &self.runtime.astype(active_values, float32)?,
             scale,
-            &self.runtime.astype(&tree.attention_mask, float32)?,
+            &self
+                .runtime
+                .astype(tree.fallback_attention_mask(&self.runtime)?, float32)?,
         )?;
         Ok(self.runtime.astype(&attended, rotated_queries.dtype())?)
     }
+}
+
+fn tally_tree_attention_errors(
+    kernel_values: &[f32],
+    mlx_values: &[f32],
+    exact_values: &[f32],
+    row_count: usize,
+) -> TreeAttentionErrorCount {
+    let mut count = TreeAttentionErrorCount {
+        element_count: exact_values.len(),
+        ..Default::default()
+    };
+    for (element_index, ((kernel_value, mlx_value), exact_value)) in kernel_values
+        .iter()
+        .zip(mlx_values)
+        .zip(exact_values)
+        .enumerate()
+    {
+        let kernel_difference = (kernel_value - exact_value).abs();
+        let mlx_difference = (mlx_value - exact_value).abs();
+        if kernel_difference > 0.0 {
+            let row = (element_index / 256) % row_count;
+            if row < 4 {
+                count.kernel_differing_by_row[row] += 1;
+            }
+            count.kernel_differing_by_half[(element_index % 256) / 128] += 1;
+            count.kernel_smaller_elements += usize::from(kernel_value.abs() < exact_value.abs());
+        }
+        count.kernel_differing_elements += usize::from(kernel_difference > 0.0);
+        count.mlx_differing_elements += usize::from(mlx_difference > 0.0);
+        count.kernel_largest_difference = count.kernel_largest_difference.max(kernel_difference);
+        count.mlx_largest_difference = count.mlx_largest_difference.max(mlx_difference);
+    }
+    count
 }
