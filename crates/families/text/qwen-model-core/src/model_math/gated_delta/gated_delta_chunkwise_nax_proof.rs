@@ -90,8 +90,57 @@ fn prove_chunkwise_nax_for_dtype(
         &chunkwise_state,
         &seq_state,
     ])?;
-    Ok(arrays_agree_within(&chunkwise_out_f32, &seq_out_f32, 2e-2)?
-        && arrays_agree_within(&chunkwise_state, &seq_state, 2e-2)?)
+    verify_chunkwise_proof_agreement(
+        chunkwise_kernels.tier(),
+        activation_dtype,
+        value_head_count,
+        (&chunkwise_out_f32, &seq_out_f32),
+        (&chunkwise_state, &seq_state),
+    )
+}
+
+fn verify_chunkwise_proof_agreement(
+    tier: crate::model_math::gated_delta_chunkwise_nax::GatedDeltaChunkwiseTier,
+    activation_dtype: MlxDtype,
+    value_head_count: i32,
+    (actual_out, expected_out): (&MlxArray, &MlxArray),
+    (actual_state, expected_state): (&MlxArray, &MlxArray),
+) -> Result<bool, MlxRuntimeError> {
+    let outputs_match = arrays_agree_within(actual_out, expected_out, 2e-2)?;
+    let states_match = arrays_agree_within(actual_state, expected_state, 2e-2)?;
+    if !outputs_match || !states_match {
+        let out_diff = max_abs_difference(actual_out, expected_out)?;
+        let state_diff = max_abs_difference(actual_state, expected_state)?;
+        tracing::warn!(
+            ?tier,
+            dtype = ?activation_dtype,
+            value_head_count,
+            out_diff,
+            state_diff,
+            "chunkwise GDN proof diverged from sequential GDN"
+        );
+        #[cfg(test)]
+        eprintln!(
+            "chunkwise GDN proof diverged: tier={tier:?} dtype={activation_dtype:?} Hv={value_head_count} out_diff={out_diff:.6e} state_diff={state_diff:.6e}"
+        );
+    }
+    Ok(outputs_match && states_match)
+}
+
+fn max_abs_difference(actual: &MlxArray, expected: &MlxArray) -> Result<f32, MlxRuntimeError> {
+    let left = actual.to_vec_f32()?;
+    let right = expected.to_vec_f32()?;
+    if left.len() != right.len() {
+        return Ok(f32::INFINITY);
+    }
+    let mut worst = 0.0_f32;
+    for (&lhs, &rhs) in left.iter().zip(right.iter()) {
+        if !lhs.is_finite() || !rhs.is_finite() {
+            return Ok(f32::NAN);
+        }
+        worst = worst.max((lhs - rhs).abs());
+    }
+    Ok(worst)
 }
 
 pub(in crate::model_math) fn deterministic_f32(

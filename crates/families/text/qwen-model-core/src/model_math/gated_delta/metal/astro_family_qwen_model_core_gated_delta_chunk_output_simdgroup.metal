@@ -144,22 +144,14 @@
     ASTRO_ACCUM_H_QUAD(12, 13, 14, 15, 3)
 #undef ASTRO_ACCUM_H_QUAD
 
-    for (int idx = lane; idx < 128; idx += SG_THREADS) {
-        const int half_id = idx >> 6;
-        const int local = idx & 63;
-        const int r = local >> 3;
-        const int c = local & 7;
-        my_f32[idx] = (r == c) ? sram.active.chunk_gammas_sram[row_base + half_id * 8 + r] : 0.0f;
-    }
-    simdgroup_barrier(metal::mem_flags::mem_threadgroup);
-    metal::simdgroup_float8x8 diag_g0, diag_g1;
-    metal::simdgroup_load(diag_g0, my_f32 + 0, 8);
-    metal::simdgroup_load(diag_g1, my_f32 + 64, 8);
-    simdgroup_barrier(metal::mem_flags::mem_threadgroup);
+    const float gamma_row0 = sram.active.chunk_gammas_sram[row_base + fm];
+    const float gamma_row1 = sram.active.chunk_gammas_sram[row_base + 8 + fm];
 
 #define ASTRO_SCALE_GAMMA(C) \
-    metal::simdgroup_multiply(out0_##C, diag_g0, out0_##C); \
-    metal::simdgroup_multiply(out1_##C, diag_g1, out1_##C);
+    out0_##C.thread_elements()[0] *= gamma_row0; \
+    out0_##C.thread_elements()[1] *= gamma_row0; \
+    out1_##C.thread_elements()[0] *= gamma_row1; \
+    out1_##C.thread_elements()[1] *= gamma_row1;
     ASTRO_FOR_EACH_16_DV(ASTRO_SCALE_GAMMA)
 #undef ASTRO_SCALE_GAMMA
 

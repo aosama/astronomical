@@ -50,12 +50,18 @@
     const int chunk_token_base = chunk_index * CHUNK_SIZE;
 
     // 15,360 B total SRAM (<= 16,384 B -> 2 concurrent threadgroups per GPU core).
-    threadgroup InT t_00[HALF_CHUNK * HALF_CHUNK]; // 2,048 B (reused as float tile_f32[2][256] in Phase 3)
+    union T00OrPhase3Tile {
+        InT t_00[HALF_CHUNK * HALF_CHUNK];         // 2,048 B
+        float phase3_tile[2][256];                 // 2,048 B (16-byte aligned for float4)
+        float4 phase3_tile_f4[2][64];
+    };
+    threadgroup T00OrPhase3Tile t00_sram;
     threadgroup InT t_11[HALF_CHUNK * HALF_CHUNK]; // 2,048 B
     threadgroup InT t_10[HALF_CHUNK * HALF_CHUNK]; // 2,048 B
     union SharedSgScratch8KB {
         float a_f32[2][HALF_CHUNK * HALF_CHUNK];   // 8,192 B
-        InT s_bf16[4][HALF_CHUNK * HALF_CHUNK];    // 8,192 B (slot 1 reused as float tile_f32[2][256] in Phase 2)
+        InT s_bf16[4][HALF_CHUNK * HALF_CHUNK];    // 8,192 B (slot 1 reused as phase2_tile)
+        float phase2_slots[4][512];                // 8,192 B (slot 1 = [2][256] floats)
     };
     threadgroup SharedSgScratch8KB scratch;
     threadgroup float chunk_decays[CHUNK_SIZE];    // 256 B
@@ -95,7 +101,7 @@
         const bool is_bottom = simdgroup == 1u;
         const int half_token_base = is_bottom ? HALF_CHUNK : 0;
         threadgroup float* my_a = scratch.a_f32[simdgroup];
-        threadgroup InT* my_t = is_bottom ? t_11 : t_00;
+        threadgroup InT* my_t = is_bottom ? t_11 : t00_sram.t_00;
         const device InT* k_half = is_bottom ? k_bot_ptr : k_top_ptr;
 
         for (int qr = 0; qr < 2; ++qr) {
@@ -169,10 +175,10 @@
     threadgroup_barrier(metal::mem_flags::mem_threadgroup);
 
     // Phase 2 (Parallel): `sg 0` computes `T_10` & chunk decays; `sg 1` emits `W_top` & `U_top`.
-    // Alias two `256`-float tiles inside `scratch.s_bf16[1]` (`2,048 B`, unused in Phase 2).
+    // Alias two `256`-float tiles inside `scratch.phase2_slots[1]` (`2,048 B`, unused in Phase 2).
     const size_t wy_key_chunk_base = chunk_linear_index * (size_t)(CHUNK_SIZE * Dk);
     const size_t wy_val_chunk_base = chunk_linear_index * (size_t)(CHUNK_SIZE * Dv);
-    threadgroup float* phase2_tile = ((threadgroup float*)scratch.s_bf16[1]) + simdgroup * 256;
+    threadgroup float* phase2_tile = scratch.phase2_slots[1] + simdgroup * 256;
 
     if (simdgroup == 0u) {
         const int token_in_half = lane;
@@ -232,7 +238,7 @@
 
         for (int pass = 0; pass < 2; ++pass) {
             const threadgroup InT* lhs_m = (pass == 0) ? t_11 : scratch.s_bf16[0];
-            const threadgroup InT* rhs_m = (pass == 0) ? t_10 : t_00;
+            const threadgroup InT* rhs_m = (pass == 0) ? t_10 : t00_sram.t_00;
             threadgroup InT* out_m = (pass == 0) ? scratch.s_bf16[0] : t_10;
             for (int qr = 0; qr < 2; ++qr) {
                 metal::simdgroup_float8x8 c00(0.0f), c01(0.0f), c02(0.0f), c03(0.0f);
@@ -273,7 +279,7 @@
     } else {
         for (int flat = lane; flat < HALF_CHUNK * HALF_CHUNK; flat += SG_THREADS) {
             const int c = flat % HALF_CHUNK;
-            const float t_val = float(t_00[flat]);
+            const float t_val = float(t00_sram.t_00[flat]);
             const float b_val = chunk_betas[c];
             scratch.s_bf16[2][flat] = InT(t_val * b_val * chunk_gammas[c]);
             scratch.s_bf16[3][flat] = InT(t_val * b_val);
@@ -332,9 +338,9 @@
     threadgroup_barrier(metal::mem_flags::mem_threadgroup);
 
     // Phase 3 (Parallel): `sg 0` emits `W_bot`, `sg 1` emits `U_bot`.
-    // Alias two `256`-float tiles inside `t_00` (`2,048 B`, dead in Phase 3).
+    // Alias two `256`-float tiles inside `t00_sram.phase3_tile` (`2,048 B`, dead in Phase 3).
     {
-        threadgroup float* phase3_tile = ((threadgroup float*)t_00) + simdgroup * 256;
+        threadgroup float* phase3_tile = t00_sram.phase3_tile[simdgroup];
         const bool is_values = simdgroup == 1u;
         threadgroup InT* my_s10 = scratch.s_bf16[simdgroup * 2];
         threadgroup InT* my_s11 = scratch.s_bf16[simdgroup * 2 + 1];

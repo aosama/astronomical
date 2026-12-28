@@ -45,6 +45,9 @@
     const int lane = int(thread_index_in_simdgroup);
     const int fm = astro_gdn_simdgroup_lane_row(lane);
     const int fn = astro_gdn_simdgroup_lane_col(lane);
+    const ushort t_lane0 = astro_gdn_simdgroup_transpose_lane0(fm, fn);
+    const ushort t_lane1 = t_lane0 | ushort(2);
+    const bool t_pick_odd = (fm & 1) != 0;
     const int sg = int(simdgroup_index_in_threadgroup);
     const int tg_dv_group = int(threadgroup_position_in_grid.x);
     const int value_head_index = int(threadgroup_position_in_grid.y);
@@ -54,13 +57,13 @@
     const int chunk_count = token_count / CHUNK_SIZE;
 
     // Exact 16,384 B (16 KiB) SRAM -> 2 threadgroups = 8 concurrent simdgroups/core.
+    // Holding all 64 rows of `vp_scaled` (`2,048 B/sg`) lets Phase A read `S_incoming`
+    // directly from FP32 registers via in-register `simd_shuffle` transpose, completely
+    // eliminating `chunk_states` device read-after-write hazards and `mem_device` barriers.
     union ScanShared16KB {
         struct {
             InT shared_wk[HALF_CHUNK * Dk];                   // 8,192 B
-            union {
-                float ws_f32[HALF_CHUNK * DV_TILE];           // 2,048 B/sg
-                InT vp_scaled[HALF_CHUNK * DV_TILE];          // 1,024 B/sg
-            } sg_buf[SGS_PER_TG];                             // 8,192 B
+            InT vp_scaled[SGS_PER_TG][CHUNK_SIZE * DV_TILE];  // 8,192 B (`2,048 B/sg`)
         } active;
         float emit_f32[SGS_PER_TG][DV_TILE * 64];             // 16,384 B (`[16, 64]` f32/sg)
     };
@@ -83,11 +86,12 @@
 
 #define ASTRO_DECL_LOAD_STATE_COL(C) \
     metal::simdgroup_float8x8 s0_##C, s1_##C; \
-    metal::simdgroup_load(s0_##C, recurrent_state + state_tile_offset + (C) * 8, Dk); \
-    metal::simdgroup_load(s1_##C, recurrent_state + state_tile_offset + 8 * Dk + (C) * 8, Dk);
+    astro_gdn_simdgroup_load_f32(s0_##C, recurrent_state + state_tile_offset + (C) * 8, Dk, fm, fn); \
+    astro_gdn_simdgroup_load_f32(s1_##C, recurrent_state + state_tile_offset + 8 * Dk + (C) * 8, Dk, fm, fn);
     ASTRO_FOR_EACH_16_TILES(ASTRO_DECL_LOAD_STATE_COL)
 #undef ASTRO_DECL_LOAD_STATE_COL
 
+    // Emit chunk 0 incoming state (strictly write-only for Stage 3).
     {
         const size_t chunk0_state_dst =
             (head_chunk_base * (size_t)Dv + (size_t)dv_base) * (size_t)Dk;
@@ -98,7 +102,8 @@
                 vec<InT, 4>(s_val);
         }
     }
-    simdgroup_barrier(metal::mem_flags::mem_device);
+
+    threadgroup InT* my_vp = sram.active.vp_scaled[sg];
 
     for (int chunk_index = 0; chunk_index < chunk_count; ++chunk_index) {
         const size_t chunk_linear_index = head_chunk_base + (size_t)chunk_index;
@@ -106,21 +111,11 @@
         const size_t to_end_chunk_base = chunk_linear_index * (size_t)CHUNK_SIZE;
         const size_t wy_keys_chunk_base = chunk_linear_index * (size_t)(CHUNK_SIZE * Dk);
         const size_t wy_values_chunk_base = chunk_linear_index * (size_t)(CHUNK_SIZE * Dv);
-        const device InT* h_chunk_ptr =
-            chunk_states + (chunk_linear_index * (size_t)Dv + (size_t)dv_base) * (size_t)Dk;
 
-        const metal::simdgroup_float8x8 diag_decay(chunk_whole_decay[chunk_linear_index]);
-#define ASTRO_DECAY_STATE_COL(C) \
-        metal::simdgroup_multiply(s0_##C, diag_decay, s0_##C); \
-        metal::simdgroup_multiply(s1_##C, diag_decay, s1_##C);
-        ASTRO_FOR_EACH_16_TILES(ASTRO_DECAY_STATE_COL)
-#undef ASTRO_DECAY_STATE_COL
-
+        // Phase A: compute `V' = U - W @ S_incoming^T` for both 32-row halves directly
+        // from incoming FP32 registers `s0_0..s1_15` before mutating the state.
         for (int half_index = 0; half_index < 2; ++half_index) {
             const int half_row_base = half_index * HALF_CHUNK;
-            threadgroup float* my_ws = sram.active.sg_buf[sg].ws_f32;
-            threadgroup InT* my_vp = sram.active.sg_buf[sg].vp_scaled;
-
             const device InT* wy_half_src =
                 wy_keys + wy_keys_chunk_base + (size_t)(half_row_base * Dk);
             for (int v_idx = thread_index; v_idx < (HALF_CHUNK * Dk) / 4; v_idx += TG_THREADS) {
@@ -131,62 +126,69 @@
 
             metal::simdgroup_float8x8 c00(0.0f), c01(0.0f), c10(0.0f), c11(0.0f);
             metal::simdgroup_float8x8 c20(0.0f), c21(0.0f), c30(0.0f), c31(0.0f);
-            for (int step = 0; step < Dk / 8; ++step) {
-                const int k_col = step * 8;
-                metal::simdgroup_float8x8 w_tile, st0, st1;
-                astro_gdn_simdgroup_load_f32_transposed(st0, h_chunk_ptr + 0 * Dk + k_col, Dk, fm, fn);
-                astro_gdn_simdgroup_load_f32_transposed(st1, h_chunk_ptr + 8 * Dk + k_col, Dk, fm, fn);
-                astro_gdn_simdgroup_load_f32(w_tile, sram.active.shared_wk + 0 * Dk + k_col, Dk, fm, fn);
-                metal::simdgroup_multiply_accumulate(c00, w_tile, st0, c00);
-                metal::simdgroup_multiply_accumulate(c01, w_tile, st1, c01);
-                astro_gdn_simdgroup_load_f32(w_tile, sram.active.shared_wk + 8 * Dk + k_col, Dk, fm, fn);
-                metal::simdgroup_multiply_accumulate(c10, w_tile, st0, c10);
-                metal::simdgroup_multiply_accumulate(c11, w_tile, st1, c11);
-                astro_gdn_simdgroup_load_f32(w_tile, sram.active.shared_wk + 16 * Dk + k_col, Dk, fm, fn);
-                metal::simdgroup_multiply_accumulate(c20, w_tile, st0, c20);
-                metal::simdgroup_multiply_accumulate(c21, w_tile, st1, c21);
-                astro_gdn_simdgroup_load_f32(w_tile, sram.active.shared_wk + 24 * Dk + k_col, Dk, fm, fn);
-                metal::simdgroup_multiply_accumulate(c30, w_tile, st0, c30);
-                metal::simdgroup_multiply_accumulate(c31, w_tile, st1, c31);
-            }
-            metal::simdgroup_store(c00, my_ws + 0 * DV_TILE + 0, DV_TILE);
-            metal::simdgroup_store(c01, my_ws + 0 * DV_TILE + 8, DV_TILE);
-            metal::simdgroup_store(c10, my_ws + 8 * DV_TILE + 0, DV_TILE);
-            metal::simdgroup_store(c11, my_ws + 8 * DV_TILE + 8, DV_TILE);
-            metal::simdgroup_store(c20, my_ws + 16 * DV_TILE + 0, DV_TILE);
-            metal::simdgroup_store(c21, my_ws + 16 * DV_TILE + 8, DV_TILE);
-            metal::simdgroup_store(c30, my_ws + 24 * DV_TILE + 0, DV_TILE);
-            metal::simdgroup_store(c31, my_ws + 24 * DV_TILE + 8, DV_TILE);
-            simdgroup_barrier(metal::mem_flags::mem_threadgroup);
-
-            // Load all 4 `float4` vectors per lane into registers before writing `my_vp` (1 barrier instead of 8!).
-            const float4 ws_v0 = *(const threadgroup float4*)(my_ws + (lane + 0) * 4);
-            const float4 ws_v1 = *(const threadgroup float4*)(my_ws + (lane + 32) * 4);
-            const float4 ws_v2 = *(const threadgroup float4*)(my_ws + (lane + 64) * 4);
-            const float4 ws_v3 = *(const threadgroup float4*)(my_ws + (lane + 96) * 4);
-            simdgroup_barrier(metal::mem_flags::mem_threadgroup);
-
-#define ASTRO_EMIT_VP_VEC(STEP_IDX, WS_REG) \
+#define ASTRO_ACCUM_WS_STEP(C) \
             { \
-                const int vec_idx = (STEP_IDX) * SG_THREADS + lane; \
-                const int local_row = vec_idx >> 2; \
-                const int local_dv = (vec_idx & 3) * 4; \
-                const int chunk_row = half_row_base + local_row; \
+                const int k_col = (C) * 8; \
+                metal::simdgroup_float8x8 w_tile, st0, st1; \
+                astro_gdn_simdgroup_transpose_f32(st0, s0_##C, t_lane0, t_lane1, t_pick_odd); \
+                astro_gdn_simdgroup_transpose_f32(st1, s1_##C, t_lane0, t_lane1, t_pick_odd); \
+                astro_gdn_simdgroup_load_f32(w_tile, sram.active.shared_wk + 0 * Dk + k_col, Dk, fm, fn); \
+                metal::simdgroup_multiply_accumulate(c00, w_tile, st0, c00); \
+                metal::simdgroup_multiply_accumulate(c01, w_tile, st1, c01); \
+                astro_gdn_simdgroup_load_f32(w_tile, sram.active.shared_wk + 8 * Dk + k_col, Dk, fm, fn); \
+                metal::simdgroup_multiply_accumulate(c10, w_tile, st0, c10); \
+                metal::simdgroup_multiply_accumulate(c11, w_tile, st1, c11); \
+                astro_gdn_simdgroup_load_f32(w_tile, sram.active.shared_wk + 16 * Dk + k_col, Dk, fm, fn); \
+                metal::simdgroup_multiply_accumulate(c20, w_tile, st0, c20); \
+                metal::simdgroup_multiply_accumulate(c21, w_tile, st1, c21); \
+                astro_gdn_simdgroup_load_f32(w_tile, sram.active.shared_wk + 24 * Dk + k_col, Dk, fm, fn); \
+                metal::simdgroup_multiply_accumulate(c30, w_tile, st0, c30); \
+                metal::simdgroup_multiply_accumulate(c31, w_tile, st1, c31); \
+            }
+            ASTRO_FOR_EACH_16_TILES(ASTRO_ACCUM_WS_STEP)
+#undef ASTRO_ACCUM_WS_STEP
+
+#define ASTRO_EMIT_VP_TILE(TILE_VAR, ROW_OFF, COL_OFF) \
+            { \
+                const int chunk_row = half_row_base + (ROW_OFF) + fm; \
+                const int local_dv = (COL_OFF) + fn; \
                 const size_t val_off = wy_values_chunk_base \
                     + (size_t)chunk_row * (size_t)Dv + (size_t)(dv_base + local_dv); \
-                const vec<InT, 4> u_vec = *(const device vec<InT, 4>*)(wy_values + val_off); \
-                const float4 vp_f32 = float4(u_vec) - (WS_REG); \
-                *(device vec<InT, 4>*)(corrected_values + val_off) = vec<InT, 4>(vp_f32); \
+                const device InT* u_ptr = wy_values + val_off; \
+                device InT* v_dst = corrected_values + val_off; \
+                const float vp_e0 = float(u_ptr[0]) - (TILE_VAR).thread_elements()[0]; \
+                const float vp_e1 = float(u_ptr[1]) - (TILE_VAR).thread_elements()[1]; \
+                v_dst[0] = InT(vp_e0); \
+                v_dst[1] = InT(vp_e1); \
                 const float to_end_val = chunk_to_end[to_end_chunk_base + (size_t)chunk_row]; \
-                *(threadgroup vec<InT, 4>*)(my_vp + vec_idx * 4) = vec<InT, 4>(vp_f32 * to_end_val); \
+                threadgroup InT* vp_sram = my_vp + chunk_row * DV_TILE + local_dv; \
+                vp_sram[0] = InT(vp_e0 * to_end_val); \
+                vp_sram[1] = InT(vp_e1 * to_end_val); \
             }
-            ASTRO_EMIT_VP_VEC(0, ws_v0)
-            ASTRO_EMIT_VP_VEC(1, ws_v1)
-            ASTRO_EMIT_VP_VEC(2, ws_v2)
-            ASTRO_EMIT_VP_VEC(3, ws_v3)
-#undef ASTRO_EMIT_VP_VEC
-
+            ASTRO_EMIT_VP_TILE(c00, 0, 0)
+            ASTRO_EMIT_VP_TILE(c01, 0, 8)
+            ASTRO_EMIT_VP_TILE(c10, 8, 0)
+            ASTRO_EMIT_VP_TILE(c11, 8, 8)
+            ASTRO_EMIT_VP_TILE(c20, 16, 0)
+            ASTRO_EMIT_VP_TILE(c21, 16, 8)
+            ASTRO_EMIT_VP_TILE(c30, 24, 0)
+            ASTRO_EMIT_VP_TILE(c31, 24, 8)
+#undef ASTRO_EMIT_VP_TILE
             threadgroup_barrier(metal::mem_flags::mem_threadgroup);
+        }
+
+        // Phase B: decay FP32 state in registers and accumulate `(to_end * V')^T @ K`.
+        const float whole_decay = chunk_whole_decay[chunk_linear_index];
+#define ASTRO_DECAY_STATE_COL(C) \
+        s0_##C.thread_elements()[0] *= whole_decay; \
+        s0_##C.thread_elements()[1] *= whole_decay; \
+        s1_##C.thread_elements()[0] *= whole_decay; \
+        s1_##C.thread_elements()[1] *= whole_decay;
+        ASTRO_FOR_EACH_16_TILES(ASTRO_DECAY_STATE_COL)
+#undef ASTRO_DECAY_STATE_COL
+
+        for (int half_index = 0; half_index < 2; ++half_index) {
+            const int half_row_base = half_index * HALF_CHUNK;
             const device InT* k_half_src =
                 keys + key_head_base + (size_t)(chunk_token_base + half_row_base) * key_row_stride;
             for (int v_idx = thread_index; v_idx < (HALF_CHUNK * Dk) / 4; v_idx += TG_THREADS) {
@@ -200,8 +202,10 @@
             for (int step = 0; step < HALF_CHUNK / 8; ++step) {
                 const int token_sub = step * 8;
                 metal::simdgroup_float8x8 vp0, vp1;
-                astro_gdn_simdgroup_load_f32_transposed(vp0, my_vp + token_sub * DV_TILE + 0, DV_TILE, fm, fn);
-                astro_gdn_simdgroup_load_f32_transposed(vp1, my_vp + token_sub * DV_TILE + 8, DV_TILE, fm, fn);
+                astro_gdn_simdgroup_load_f32_transposed(
+                    vp0, my_vp + (half_row_base + token_sub) * DV_TILE + 0, DV_TILE, fm, fn);
+                astro_gdn_simdgroup_load_f32_transposed(
+                    vp1, my_vp + (half_row_base + token_sub) * DV_TILE + 8, DV_TILE, fm, fn);
                 const threadgroup InT* k_sub_sram = sram.active.shared_wk + token_sub * Dk;
 
 #define ASTRO_ACCUM_STATE_COL(C) \
@@ -250,13 +254,19 @@
             ASTRO_EMIT_NEXT_STATE_HALF(0, 1, 2, 3, 4, 5, 6, 7)
             ASTRO_EMIT_NEXT_STATE_HALF(8, 9, 10, 11, 12, 13, 14, 15)
 #undef ASTRO_EMIT_NEXT_STATE_HALF
-            threadgroup_barrier(metal::mem_flags::mem_device);
+            threadgroup_barrier(metal::mem_flags::mem_threadgroup);
         }
     }
 
 #define ASTRO_STORE_FINAL_STATE_COL(C) \
-    metal::simdgroup_store(s0_##C, next_recurrent_state + state_tile_offset + (C) * 8, Dk); \
-    metal::simdgroup_store(s1_##C, next_recurrent_state + state_tile_offset + 8 * Dk + (C) * 8, Dk);
+    { \
+        device float* row0 = next_recurrent_state + state_tile_offset + (size_t)fm * Dk + (C) * 8 + fn; \
+        device float* row1 = next_recurrent_state + state_tile_offset + (size_t)(8 + fm) * Dk + (C) * 8 + fn; \
+        row0[0] = s0_##C.thread_elements()[0]; \
+        row0[1] = s0_##C.thread_elements()[1]; \
+        row1[0] = s1_##C.thread_elements()[0]; \
+        row1[1] = s1_##C.thread_elements()[1]; \
+    }
     ASTRO_FOR_EACH_16_TILES(ASTRO_STORE_FINAL_STATE_COL)
 #undef ASTRO_STORE_FINAL_STATE_COL
 #undef ASTRO_FOR_EACH_16_TILES

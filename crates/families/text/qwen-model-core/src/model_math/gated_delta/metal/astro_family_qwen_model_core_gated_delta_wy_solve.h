@@ -18,6 +18,36 @@ inline int astro_gdn_simdgroup_lane_col(const int lane) {
     return ((qid & 2) << 1) + ((lane & 1) << 1);
 }
 
+inline ushort astro_gdn_simdgroup_transpose_lane0(const int fm, const int fn) {
+    return ushort(((fn & 4) << 2) | ((fm & 4) << 1) | ((fn & 3) << 1) | ((fm & 2) >> 1));
+}
+
+// Transposes an 8x8 `simdgroup_float8x8` tile purely in registers across the
+// 32 lanes of a simdgroup using Apple GPU's 8x8 lane coordinate bijection.
+inline void astro_gdn_simdgroup_transpose_f32(
+    thread metal::simdgroup_float8x8& dst,
+    const thread metal::simdgroup_float8x8& src,
+    const ushort lane0,
+    const ushort lane1,
+    const bool pick_odd
+) {
+    const float e0_0 = metal::simd_shuffle(src.thread_elements()[0], lane0);
+    const float e1_0 = metal::simd_shuffle(src.thread_elements()[1], lane0);
+    const float e0_1 = metal::simd_shuffle(src.thread_elements()[0], lane1);
+    const float e1_1 = metal::simd_shuffle(src.thread_elements()[1], lane1);
+    dst.thread_elements()[0] = pick_odd ? e1_0 : e0_0;
+    dst.thread_elements()[1] = pick_odd ? e1_1 : e0_1;
+}
+
+inline void astro_gdn_simdgroup_multiply_f32(
+    thread metal::simdgroup_float8x8& dst,
+    const thread metal::simdgroup_float8x8& lhs,
+    const thread metal::simdgroup_float8x8& rhs
+) {
+    dst = metal::simdgroup_float8x8(0.0f);
+    metal::simdgroup_multiply_accumulate(dst, lhs, rhs, dst);
+}
+
 template <typename SrcPtr>
 inline void astro_gdn_simdgroup_load_f32(
     thread metal::simdgroup_float8x8& mat,
@@ -114,46 +144,48 @@ inline void astro_gdn_invert_unit_lower_32x32(
     simdgroup_barrier(metal::mem_flags::mem_threadgroup);
 
     {
+        const int fm = astro_gdn_simdgroup_lane_row(lane);
+        const int fn = astro_gdn_simdgroup_lane_col(lane);
         metal::simdgroup_float8x8 d0, d1, d2, d3, sub_a, prod_tmp, t10_blk, t32_blk;
-        metal::simdgroup_load(d0, my_a + 0 * HALF_CHUNK + 0, HALF_CHUNK);
-        metal::simdgroup_load(d1, my_a + 8 * HALF_CHUNK + 8, HALF_CHUNK);
-        metal::simdgroup_load(sub_a, my_a + 8 * HALF_CHUNK + 0, HALF_CHUNK);
-        metal::simdgroup_multiply(prod_tmp, d1, sub_a);
-        metal::simdgroup_multiply(t10_blk, prod_tmp, d0);
+        astro_gdn_simdgroup_load_f32(d0, my_a + 0 * HALF_CHUNK + 0, HALF_CHUNK, fm, fn);
+        astro_gdn_simdgroup_load_f32(d1, my_a + 8 * HALF_CHUNK + 8, HALF_CHUNK, fm, fn);
+        astro_gdn_simdgroup_load_f32(sub_a, my_a + 8 * HALF_CHUNK + 0, HALF_CHUNK, fm, fn);
+        astro_gdn_simdgroup_multiply_f32(prod_tmp, d1, sub_a);
+        astro_gdn_simdgroup_multiply_f32(t10_blk, prod_tmp, d0);
         metal::simdgroup_store(t10_blk, my_a + 8 * HALF_CHUNK + 0, HALF_CHUNK);
 
-        metal::simdgroup_load(d2, my_a + 16 * HALF_CHUNK + 16, HALF_CHUNK);
-        metal::simdgroup_load(d3, my_a + 24 * HALF_CHUNK + 24, HALF_CHUNK);
-        metal::simdgroup_load(sub_a, my_a + 24 * HALF_CHUNK + 16, HALF_CHUNK);
-        metal::simdgroup_multiply(prod_tmp, d3, sub_a);
-        metal::simdgroup_multiply(t32_blk, prod_tmp, d2);
+        astro_gdn_simdgroup_load_f32(d2, my_a + 16 * HALF_CHUNK + 16, HALF_CHUNK, fm, fn);
+        astro_gdn_simdgroup_load_f32(d3, my_a + 24 * HALF_CHUNK + 24, HALF_CHUNK, fm, fn);
+        astro_gdn_simdgroup_load_f32(sub_a, my_a + 24 * HALF_CHUNK + 16, HALF_CHUNK, fm, fn);
+        astro_gdn_simdgroup_multiply_f32(prod_tmp, d3, sub_a);
+        astro_gdn_simdgroup_multiply_f32(t32_blk, prod_tmp, d2);
         metal::simdgroup_store(t32_blk, my_a + 24 * HALF_CHUNK + 16, HALF_CHUNK);
 
         metal::simdgroup_float8x8 n00, n01, n10, n11, m00, m01, m10, m11;
-        metal::simdgroup_load(n00, my_a + 16 * HALF_CHUNK + 0, HALF_CHUNK);
-        metal::simdgroup_load(n01, my_a + 16 * HALF_CHUNK + 8, HALF_CHUNK);
-        metal::simdgroup_load(n10, my_a + 24 * HALF_CHUNK + 0, HALF_CHUNK);
-        metal::simdgroup_load(n11, my_a + 24 * HALF_CHUNK + 8, HALF_CHUNK);
+        astro_gdn_simdgroup_load_f32(n00, my_a + 16 * HALF_CHUNK + 0, HALF_CHUNK, fm, fn);
+        astro_gdn_simdgroup_load_f32(n01, my_a + 16 * HALF_CHUNK + 8, HALF_CHUNK, fm, fn);
+        astro_gdn_simdgroup_load_f32(n10, my_a + 24 * HALF_CHUNK + 0, HALF_CHUNK, fm, fn);
+        astro_gdn_simdgroup_load_f32(n11, my_a + 24 * HALF_CHUNK + 8, HALF_CHUNK, fm, fn);
 
-        metal::simdgroup_multiply(m00, d2, n00);
-        metal::simdgroup_multiply(m01, d2, n01);
-        metal::simdgroup_multiply(m10, d3, n10);
+        astro_gdn_simdgroup_multiply_f32(m00, d2, n00);
+        astro_gdn_simdgroup_multiply_f32(m01, d2, n01);
+        astro_gdn_simdgroup_multiply_f32(m10, d3, n10);
         metal::simdgroup_multiply_accumulate(m10, t32_blk, n00, m10);
-        metal::simdgroup_multiply(m11, d3, n11);
+        astro_gdn_simdgroup_multiply_f32(m11, d3, n11);
         metal::simdgroup_multiply_accumulate(m11, t32_blk, n01, m11);
 
-        metal::simdgroup_multiply(prod_tmp, m00, d0);
+        astro_gdn_simdgroup_multiply_f32(prod_tmp, m00, d0);
         metal::simdgroup_multiply_accumulate(prod_tmp, m01, t10_blk, prod_tmp);
         metal::simdgroup_store(prod_tmp, my_a + 16 * HALF_CHUNK + 0, HALF_CHUNK);
 
-        metal::simdgroup_multiply(prod_tmp, m01, d1);
+        astro_gdn_simdgroup_multiply_f32(prod_tmp, m01, d1);
         metal::simdgroup_store(prod_tmp, my_a + 16 * HALF_CHUNK + 8, HALF_CHUNK);
 
-        metal::simdgroup_multiply(prod_tmp, m10, d0);
+        astro_gdn_simdgroup_multiply_f32(prod_tmp, m10, d0);
         metal::simdgroup_multiply_accumulate(prod_tmp, m11, t10_blk, prod_tmp);
         metal::simdgroup_store(prod_tmp, my_a + 24 * HALF_CHUNK + 0, HALF_CHUNK);
 
-        metal::simdgroup_multiply(prod_tmp, m11, d1);
+        astro_gdn_simdgroup_multiply_f32(prod_tmp, m11, d1);
         metal::simdgroup_store(prod_tmp, my_a + 24 * HALF_CHUNK + 8, HALF_CHUNK);
     }
     simdgroup_barrier(metal::mem_flags::mem_threadgroup);
