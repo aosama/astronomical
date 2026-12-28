@@ -3,7 +3,8 @@ use runtime_integration::{MlxMemoryLimits, MlxRuntime};
 use serial_test::file_serial;
 
 use super::{
-    DRAFTER_RING_GQA_HEAD_DIMENSION, DrafterRingGqaInputs, DrafterRingGqaKernels, drafter_ring_gqa,
+    DRAFTER_RING_GQA_HEAD_DIMENSION, DrafterRingGqaInputs, DrafterRingGqaKernels,
+    DrafterRingGqaTelemetrySnapshot, declare_and_prove_drafter_ring_gqa_kernels, drafter_ring_gqa,
     drafter_ring_gqa_accepts, prove_drafter_ring_gqa_kernels,
 };
 
@@ -291,5 +292,12 @@ fn should_prove_and_match_masked_sdpa_across_all_head_dims_and_gqa_ratios() {
     assert!(
         !prove_drafter_ring_gqa_kernels(&runtime, &kernels, MlxDtype::Float32, 128, 8, 2)
             .expect("probe declines fp32")
+    );
+    let proven_kernels = declare_and_prove_drafter_ring_gqa_kernels(&runtime, 128, 16, 4, Some(64))
+        .expect("declare and prove")
+        .expect("supported geometry proves");
+    assert_eq!(
+        proven_kernels.telemetry_snapshot(),
+        DrafterRingGqaTelemetrySnapshot::default()
     );
 }

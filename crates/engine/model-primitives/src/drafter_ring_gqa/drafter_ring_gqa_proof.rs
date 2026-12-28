@@ -40,6 +40,8 @@ pub fn declare_and_prove_drafter_ring_gqa_kernels(
             return Ok(None);
         }
     }
+    // Clear load-time probe dispatches so runtime telemetry only reflects served traffic.
+    kernels.reset_telemetry();
     Ok(Some(kernels))
 }
 
