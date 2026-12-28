@@ -308,6 +308,31 @@ fn should_return_none_when_branch_and_bound_preconditions_fail() {
         )
         .unwrap();
     assert!(rejected_wide.is_none());
+
+    // Below-crossover skip (`block_count <= 16,384`) increments `below_crossover_skips`.
+    let below_crossover = kernels
+        .branch_and_bound
+        .select_topk_blocks_above_crossover(
+            &runtime,
+            &QsaBranchAndBoundInputs {
+                queries: &valid_queries,
+                block_keys: &valid_keys,
+                superblock_centroids: &valid_centroids,
+                superblock_radii: &valid_radii,
+                complete_counts: &valid_counts,
+                block_count: 64,
+                kept_block_count: 16,
+                inverse_sqrt_head_dimension: 0.08838835,
+            },
+        )
+        .unwrap();
+    assert!(below_crossover.is_none());
+
+    let snapshot = kernels.branch_and_bound.telemetry_snapshot();
+    assert_eq!(snapshot.disabled_skips, 1);
+    assert_eq!(snapshot.unsupported_shape_fallbacks, 2);
+    assert_eq!(snapshot.below_crossover_skips, 1);
+    assert_eq!(snapshot.served_calls, 0);
 }
 
 fn flat_qsa_topk_indices_i32(

@@ -77,29 +77,69 @@ pub enum TreeLayerRows {
 }
 
 impl Qwen3_5ModelBase {
-    /// Declares the tree recurrence kernel, so this model can verify draft
-    /// trees. MLX compiles it on first use.
-    ///
-    /// Full-model serving pairs the register-retired `gated_delta_tree` kernel
-    /// (`32` live float GPRs, emitting scalar `round_deltas`) with the
-    /// zero-shuffle `fold_deltas` commit kernel (`#3573`) rather than enabling
-    /// `gated_delta_tree_fused_commit_kernel` by default: inside 4-layer
-    /// `async_eval` slices (`3` GDN layers = `6 MiB << 32 MiB` Apple Silicon
-    /// SLC), `fold_deltas` has zero data dependency on Round `t`'s
-    /// `in_proj_qkv` + `gdn_tree_prework` and overlaps them while warming SLC,
-    /// whereas fusing the rank-`a` prologue into `gated_delta_tree` delays the
-    /// `6 MiB` state read behind `prework` (`31.98 ms` vs `33.42 ms` measured
-    /// on 40-layer Qwen4-35B-A3B). Pre-materialized GDN callers can still opt
-    /// in by populating `gated_delta_tree_fused_commit_kernel`.
+    /// Declares and configures Gated DeltaNet draft-tree verification for a
+    /// fully resident target model (`streams_weights_between_layers = false`).
     pub fn enable_draft_tree_verification(&mut self) -> Result<(), TextExecutionError> {
+        self.enable_draft_tree_verification_with_streaming(false)
+    }
+
+    /// Declares `gated_delta_tree` and `gated_delta_fold_deltas`, then applies
+    /// the deterministic SLC-residency commit policy (`#3591`): enables and
+    /// GPU-probes `gated_delta_tree_fused_commit` whenever inter-layer weight
+    /// streaming or large per-slice state footprints exceed the SLC budget.
+    pub fn enable_draft_tree_verification_with_streaming(
+        &mut self,
+        streams_weights_between_layers: bool,
+    ) -> Result<(), TextExecutionError> {
         self.optional_accelerators.gated_delta_tree_kernel =
             Some(crate::model_math::gated_delta_tree::qwen3_5_gated_delta_tree_kernel()?);
-        self.optional_accelerators
-            .gated_delta_tree_fused_commit_kernel = None;
         self.optional_accelerators.gated_delta_fold_deltas_kernel =
             Some(crate::model_math::gated_delta_tree::qwen3_5_gated_delta_fold_deltas_kernel()?);
-        self.optional_accelerators.gated_delta_replay_kernel =
-            Some(crate::model_math::gated_delta_tree::qwen3_5_gated_delta_replay_kernel()?);
+        let desired_mode =
+            crate::model_math::gated_delta_tree_commit_policy::default_tree_commit_mode_for_config(
+                &self.config,
+                streams_weights_between_layers,
+            );
+        self.set_gated_delta_tree_commit_mode(desired_mode)
+    }
+
+    /// Explicitly switches between `OverlappedFoldDeltas` and GPU-probed
+    /// `PrologueFusedLazyCommit` (`#3591`), falling back cleanly to
+    /// `OverlappedFoldDeltas` if the startup parity probe declines.
+    pub fn set_gated_delta_tree_commit_mode(
+        &mut self,
+        desired_mode: crate::model_math::gated_delta_tree_commit_policy::GatedDeltaTreeCommitMode,
+    ) -> Result<(), TextExecutionError> {
+        use crate::model_math::gated_delta_tree_commit_policy::{
+            GatedDeltaTreeCommitMode, prove_gated_delta_tree_commit_kernels,
+        };
+        if desired_mode == GatedDeltaTreeCommitMode::PrologueFusedLazyCommit
+            && let (Some(tree_kernel), Some(fold_kernel)) = (
+                self.optional_accelerators.gated_delta_tree_kernel.as_ref(),
+                self.optional_accelerators
+                    .gated_delta_fold_deltas_kernel
+                    .as_ref(),
+            )
+            && let Ok(fused_kernel) =
+                crate::model_math::gated_delta_tree::qwen3_5_gated_delta_tree_fused_commit_kernel()
+            && prove_gated_delta_tree_commit_kernels(
+                &self.runtime,
+                tree_kernel,
+                fold_kernel,
+                &fused_kernel,
+            )
+            .unwrap_or(false)
+        {
+            self.optional_accelerators
+                .gated_delta_tree_fused_commit_kernel = Some(fused_kernel);
+            self.optional_accelerators.gated_delta_tree_commit_mode =
+                GatedDeltaTreeCommitMode::PrologueFusedLazyCommit;
+            return Ok(());
+        }
+        self.optional_accelerators
+            .gated_delta_tree_fused_commit_kernel = None;
+        self.optional_accelerators.gated_delta_tree_commit_mode =
+            GatedDeltaTreeCommitMode::OverlappedFoldDeltas;
         Ok(())
     }
 

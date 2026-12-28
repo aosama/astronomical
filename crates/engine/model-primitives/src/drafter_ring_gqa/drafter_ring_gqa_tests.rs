@@ -237,4 +237,30 @@ fn should_reject_unsupported_dtypes_gqa_ratios_and_cursor_bounds() {
         trained_block_row_count: 8,
         logit_scale: 0.0625,
     }));
+
+    let kernels = DrafterRingGqaKernels::declare().expect("declares");
+    assert!(
+        drafter_ring_gqa(
+            &runtime,
+            &kernels,
+            &DrafterRingGqaInputs {
+                block_queries: &fp32_q,
+                ring_keys: &fp32_rk,
+                ring_values: &fp32_rk,
+                block_keys: &fp32_bk,
+                block_values: &fp32_bk,
+                filled_count: 0,
+                write_cursor: 0,
+                block_row_offset: 0,
+                block_is_causal: false,
+                trained_block_row_count: 8,
+                logit_scale: 0.0625,
+            },
+        )
+        .is_err()
+    );
+    let fallback_snap = kernels.telemetry_snapshot();
+    assert_eq!(fallback_snap.attempted_calls, 1);
+    assert_eq!(fallback_snap.served_calls, 0);
+    assert_eq!(fallback_snap.shape_or_dtype_fallbacks, 1);
 }

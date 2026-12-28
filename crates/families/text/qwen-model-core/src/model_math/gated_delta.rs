@@ -30,6 +30,8 @@ pub mod gated_delta_step;
 pub(in crate::model_math) mod gated_delta_test_inputs;
 #[cfg(feature = "direct-mlx")]
 pub mod gated_delta_tree;
+#[cfg(feature = "direct-mlx")]
+pub mod gated_delta_tree_commit_policy;
 #[cfg(all(test, feature = "direct-mlx"))]
 pub(in crate::model_math) mod gated_delta_tree_tests;
 #[cfg(feature = "direct-mlx")]
