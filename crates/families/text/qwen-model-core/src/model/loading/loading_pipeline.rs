@@ -400,22 +400,31 @@ fn probe_chunkwise_gated_delta_nax_kernels(
     if !geometry_matches {
         return None;
     }
-    let mut kernels =
-        crate::model_math::gated_delta_chunkwise_nax::GatedDeltaChunkwiseNaxKernels::declare()
-            .ok()?;
-    let proven =
-        crate::model_math::gated_delta_chunkwise_nax::prove_gated_delta_chunkwise_nax_kernels(
+    use crate::model_math::gated_delta_chunkwise_nax::{
+        GatedDeltaChunkwiseNaxKernels, prove_gated_delta_chunkwise_nax_kernels,
+    };
+    // Prefer Metal 4 NAX tensor ops on M5+ GPUs, and fall back automatically to
+    // the zero-alloca Metal 3 `simdgroup_matrix` tier on pre-NAX M1–M4 GPUs (#3588).
+    for declare_tier in [
+        GatedDeltaChunkwiseNaxKernels::declare,
+        GatedDeltaChunkwiseNaxKernels::declare_simdgroup,
+    ] {
+        let Ok(mut kernels) = declare_tier() else {
+            continue;
+        };
+        if prove_gated_delta_chunkwise_nax_kernels(
             runtime,
             &kernels,
             sequential_kernel,
             value_head_count,
         )
-        .unwrap_or(false);
-    if !proven {
-        return None;
+        .unwrap_or(false)
+        {
+            kernels.set_enabled(true);
+            return Some(kernels);
+        }
     }
-    kernels.set_enabled(true);
-    Some(kernels)
+    None
 }
 
 /// The invariant linear-attention normalization scales the engine constructs

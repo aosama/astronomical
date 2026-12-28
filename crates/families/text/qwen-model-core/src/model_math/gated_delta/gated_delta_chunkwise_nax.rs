@@ -26,8 +26,11 @@ use runtime_integration::MlxRuntimeError;
 
 use crate::metal_kernels::{
     ASTRO_FAMILY_QWEN_MODEL_CORE_GATED_DELTA_CHUNK_OUTPUT_NAX,
+    ASTRO_FAMILY_QWEN_MODEL_CORE_GATED_DELTA_CHUNK_OUTPUT_SIMDGROUP,
     ASTRO_FAMILY_QWEN_MODEL_CORE_GATED_DELTA_CHUNK_SCAN_NAX,
+    ASTRO_FAMILY_QWEN_MODEL_CORE_GATED_DELTA_CHUNK_SCAN_SIMDGROUP,
     ASTRO_FAMILY_QWEN_MODEL_CORE_GATED_DELTA_CHUNK_WY_NAX,
+    ASTRO_FAMILY_QWEN_MODEL_CORE_GATED_DELTA_CHUNK_WY_SIMDGROUP,
 };
 
 use crate::model_math::gated_delta_inputs::GatedDeltaInputs;
@@ -42,23 +45,53 @@ pub const CHUNKWISE_GDN_NAX_CHUNK_SIZE: i32 = 64;
 /// stay on the single-launch sequential kernel.
 pub const CHUNKWISE_GDN_NAX_MIN_TOKENS: i32 = 64;
 const CHUNKWISE_GDN_NAX_SIMDGROUP_THREADS: i32 = 32;
+const CHUNKWISE_GDN_METAL3_SCAN_THREADS: i32 = 128;
 const CHUNKWISE_GDN_NAX_WY_THREADS: i32 = 64;
 const CHUNKWISE_GDN_NAX_SCAN_DV_TILE: i32 = 16;
 const CHUNKWISE_GDN_NAX_OUTPUT_ROW_BLOCK: i32 = 16;
 const CHUNKWISE_GDN_NAX_HEAD_DIMENSION: i32 = 128;
 const CHUNKWISE_GDN_NAX_KEY_HEAD_COUNT: i32 = 16;
 
-/// Declared Metal 4 NAX kernels for 3-stage chunkwise Gated DeltaNet prefill.
+/// Hardware execution tier for 3-stage chunkwise WY Gated DeltaNet prefill.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GatedDeltaChunkwiseTier {
+    /// Metal 4 `mpp::tensor_ops::matmul2d` cooperative tensor ops (Apple M5+ NAX).
+    Metal4Nax,
+    /// Metal 3 `metal::simdgroup_float8x8` matrix ops (Apple M1–M4 pre-NAX fallback).
+    Metal3Simdgroup,
+}
+
+impl GatedDeltaChunkwiseTier {
+    /// Stable kernel family identifier reported by `custom_metal_kernels_in_use`.
+    #[must_use]
+    pub const fn kernel_use_id(self) -> &'static str {
+        match self {
+            Self::Metal4Nax => "gated_delta_chunkwise_nax",
+            Self::Metal3Simdgroup => "gated_delta_chunkwise_simdgroup",
+        }
+    }
+
+    const fn scan_threadgroup_threads(self) -> i32 {
+        match self {
+            Self::Metal4Nax => CHUNKWISE_GDN_NAX_SIMDGROUP_THREADS,
+            Self::Metal3Simdgroup => CHUNKWISE_GDN_METAL3_SCAN_THREADS,
+        }
+    }
+}
+
+/// Declared Metal 4 NAX or Metal 3 `simdgroup_matrix` kernels for 3-stage
+/// chunkwise Gated DeltaNet prefill.
 #[derive(Debug)]
 pub struct GatedDeltaChunkwiseNaxKernels {
     chunk_wy: MlxMetalKernel,
     chunk_scan: MlxMetalKernel,
     chunk_output: MlxMetalKernel,
+    tier: GatedDeltaChunkwiseTier,
     enabled: bool,
 }
 
 impl GatedDeltaChunkwiseNaxKernels {
-    /// Declares all three chunkwise NAX Gated DeltaNet Metal kernels. Starts
+    /// Declares all three chunkwise Metal 4 NAX Gated DeltaNet kernels. Starts
     /// disabled until [`prove_gated_delta_chunkwise_nax_kernels`] verifies
     /// Metal 4 NAX compilation and numerical parity on the active GPU.
     pub fn declare() -> Result<Self, MlxRuntimeError> {
@@ -75,8 +108,38 @@ impl GatedDeltaChunkwiseNaxKernels {
                 &ASTRO_FAMILY_QWEN_MODEL_CORE_GATED_DELTA_CHUNK_OUTPUT_NAX,
                 &[],
             )?,
+            tier: GatedDeltaChunkwiseTier::Metal4Nax,
             enabled: false,
         })
+    }
+
+    /// Declares all three chunkwise Metal 3 `simdgroup_matrix` Gated DeltaNet
+    /// kernels for pre-NAX Apple Silicon GPUs (Apple M1–M4, issue `#3588`).
+    /// Starts disabled until [`prove_gated_delta_chunkwise_nax_kernels`]
+    /// verifies numerical parity against the sequential GDN kernel on the GPU.
+    pub fn declare_simdgroup() -> Result<Self, MlxRuntimeError> {
+        Ok(Self {
+            chunk_wy: declare_metal_kernel(
+                &ASTRO_FAMILY_QWEN_MODEL_CORE_GATED_DELTA_CHUNK_WY_SIMDGROUP,
+                &[],
+            )?,
+            chunk_scan: declare_metal_kernel(
+                &ASTRO_FAMILY_QWEN_MODEL_CORE_GATED_DELTA_CHUNK_SCAN_SIMDGROUP,
+                &[],
+            )?,
+            chunk_output: declare_metal_kernel(
+                &ASTRO_FAMILY_QWEN_MODEL_CORE_GATED_DELTA_CHUNK_OUTPUT_SIMDGROUP,
+                &[],
+            )?,
+            tier: GatedDeltaChunkwiseTier::Metal3Simdgroup,
+            enabled: false,
+        })
+    }
+
+    /// Which hardware matrix tier backs this chunkwise kernel bundle.
+    #[must_use]
+    pub const fn tier(&self) -> GatedDeltaChunkwiseTier {
+        self.tier
     }
 
     /// Enables or disables chunkwise NAX GDN dispatch (set by the startup GPU
@@ -358,7 +421,7 @@ impl GatedDeltaChunkwiseNaxKernels {
                 value_head_count,
                 batch_size,
             ],
-            [CHUNKWISE_GDN_NAX_SIMDGROUP_THREADS, 1, 1],
+            [self.tier.scan_threadgroup_threads(), 1, 1],
             &chunkwise_template_arguments(shape, activation_dtype),
         )?;
         let [chunk_states, corrected_values, next_state]: [MlxArray; 3] = outputs
@@ -408,7 +471,7 @@ impl GatedDeltaChunkwiseNaxKernels {
                 chunk_count * shape.value_head_count,
                 shape.batch_size,
             ],
-            [CHUNKWISE_GDN_NAX_SIMDGROUP_THREADS, 1, 1],
+            [self.tier.scan_threadgroup_threads(), 1, 1],
             &chunkwise_template_arguments(shape, activation_dtype),
         )?;
         outputs
