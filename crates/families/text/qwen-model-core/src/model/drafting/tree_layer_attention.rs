@@ -96,9 +96,8 @@ impl Qwen3_5ModelBase {
             Some(crate::model_math::gated_delta_tree::qwen3_5_gated_delta_tree_kernel()?);
         self.optional_accelerators
             .gated_delta_tree_fused_commit_kernel = None;
-        self.optional_accelerators.gated_delta_fold_deltas_kernel = Some(
-            crate::model_math::gated_delta_tree::qwen3_5_gated_delta_fold_deltas_kernel()?,
-        );
+        self.optional_accelerators.gated_delta_fold_deltas_kernel =
+            Some(crate::model_math::gated_delta_tree::qwen3_5_gated_delta_fold_deltas_kernel()?);
         self.optional_accelerators.gated_delta_replay_kernel =
             Some(crate::model_math::gated_delta_tree::qwen3_5_gated_delta_replay_kernel()?);
         Ok(())
@@ -641,8 +640,8 @@ impl Qwen3_5ModelBase {
 #[path = "tree_layer_commit.rs"]
 mod tree_layer_commit;
 
-pub use tree_layer_commit::{commit_tree_key_value_rows, is_contiguous_row_prefix};
 use tree_layer_commit::commit_linear_attention;
+pub use tree_layer_commit::{commit_tree_key_value_rows, is_contiguous_row_prefix};
 
 #[cfg(test)]
 #[path = "tree_layer_attention_tests.rs"]

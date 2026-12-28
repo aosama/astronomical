@@ -164,7 +164,8 @@ pub fn compute_superblock_centroids_and_radii(
     )?;
     let centroids = runtime.mean_axis(&grouped, 3, false)?;
     let centered = runtime.subtract(&grouped, &runtime.expand_dims(&centroids, 3)?)?;
-    let squared_distances = runtime.sum_axis(&runtime.multiply(&centered, &centered)?, -1, false)?;
+    let squared_distances =
+        runtime.sum_axis(&runtime.multiply(&centered, &centered)?, -1, false)?;
     let euclidean_distances = runtime.sqrt(&squared_distances)?;
     let max_distances = runtime.max_axis(&euclidean_distances, 3, true)?;
     let scaled_radii = runtime.multiply_scalar(&max_distances, BALL_RADIUS_SAFETY_MULTIPLIER)?;

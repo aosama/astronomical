@@ -212,11 +212,7 @@ fn should_give_verdicts_for_qwen4_radix_topk_across_decode_verify_and_prefill() 
             &mut baseline,
             &mut candidate,
             &report_dir,
-            (
-                label,
-                &format!("topk-{label}"),
-                &format!("topk_{label}"),
-            ),
+            (label, &format!("topk-{label}"), &format!("topk_{label}")),
         );
     }
 }

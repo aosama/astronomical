@@ -8,7 +8,7 @@
 use mlx_bridge::{MlxArray, MlxDtype};
 use model_primitives::drafter_ring_gqa::{
     DRAFTER_RING_GQA_HEAD_DIMENSION, DRAFTER_RING_GQA_RATIO, DrafterRingGqaInputs,
-    DrafterRingGqaKernels, drafter_ring_gqa, drafter_ring_gqa_accepts,
+    DrafterRingGqaKernels, drafter_ring_gqa,
 };
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
@@ -120,16 +120,21 @@ pub(super) fn attend_block_to_context(
     )?;
     let scale = (configuration.head_dimension as f32).powf(-0.5);
     if let Some(ring_kernels) = ring_gqa_kernels
-        && can_use_ring_gqa_on_layer(configuration, context_state, queries.dtype())
-        && let Some(attended) = try_attend_via_ring_gqa(
+        && can_use_ring_gqa_on_layer(
+            configuration,
+            context_state,
+            queries.dtype(),
+            block_row_count,
+        )
+    {
+        let attended = attend_via_ring_gqa(
             &head_shaper,
             layer,
             ring_kernels,
             context_state,
             (&queries, &new_context_rows, block_rows),
             (context_position, block_is_causal, scale),
-        )?
-    {
+        )?;
         return project_attended_heads(runtime, layer, configuration, &attended, block_row_count);
     }
     let attended_rows = update_attended_key_value_rows(
@@ -164,8 +169,16 @@ fn can_use_ring_gqa_on_layer(
     configuration: &DFlashDrafterConfiguration,
     context_state: &DrafterLayerContextState,
     query_dtype: MlxDtype,
+    block_row_count: i32,
 ) -> bool {
-    context_state.retained_row_limit().is_some_and(|cap| cap > 0)
+    // Check every `drafter_ring_gqa` precondition before mutating
+    // `context_state` so we never fall back to the slab path after advancing
+    // `next_context_position` and populating the circular ring.
+    context_state
+        .retained_row_limit()
+        .is_some_and(|cap| cap > 0)
+        && block_row_count > 0
+        && configuration.block_size > 0
         && configuration.key_value_head_count > 0
         && configuration.attention_head_count
             == configuration.key_value_head_count * DRAFTER_RING_GQA_RATIO
@@ -173,14 +186,14 @@ fn can_use_ring_gqa_on_layer(
         && matches!(query_dtype, MlxDtype::BFloat16 | MlxDtype::Float16)
 }
 
-fn try_attend_via_ring_gqa(
+fn attend_via_ring_gqa(
     head_shaper: &HeadShaper<'_>,
     layer: &DrafterLayerWeights,
     ring_kernels: &DrafterRingGqaKernels,
     context_state: &mut DrafterLayerContextState,
     (queries, new_context_rows, block_rows): (&MlxArray, &MlxArray, &MlxArray),
     (context_position, block_is_causal, scale): (i32, bool, f32),
-) -> Result<Option<MlxArray>, MlxRuntimeError> {
+) -> Result<MlxArray, MlxRuntimeError> {
     let context_count = new_context_rows.shape()[1];
     let (block_keys, block_values, block_row_offset, ring) =
         if let Some(kv_proj) = layer.key_value_projection.as_ref() {
@@ -239,10 +252,7 @@ fn try_attend_via_ring_gqa(
         trained_block_row_count: head_shaper.configuration.block_size,
         logit_scale: scale,
     };
-    if !drafter_ring_gqa_accepts(&inputs) {
-        return Ok(None);
-    }
-    drafter_ring_gqa(head_shaper.runtime, ring_kernels, &inputs).map(Some)
+    drafter_ring_gqa(head_shaper.runtime, ring_kernels, &inputs)
 }
 
 fn slice_retained_context_rows(

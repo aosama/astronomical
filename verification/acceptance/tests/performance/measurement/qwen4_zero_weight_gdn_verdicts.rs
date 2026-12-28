@@ -73,7 +73,9 @@ impl GdnTreeLayerFixture {
 
 fn build_gdn_tree_layer_fixtures(runtime: &MlxRuntime) -> Vec<GdnTreeLayerFixture> {
     let mut fixtures = Vec::with_capacity(GDN_LAYER_COUNT);
-    let kept_rows = runtime.array_from_i32(&[0, 1, 2, 3, 4], &[5]).expect("kept");
+    let kept_rows = runtime
+        .array_from_i32(&[0, 1, 2, 3, 4], &[5])
+        .expect("kept");
     for layer_index in 0..GDN_LAYER_COUNT {
         let seed = 70_000 + (layer_index as u64) * 20;
         fixtures.push(build_one_gdn_tree_layer(runtime, &kept_rows, seed));
@@ -329,7 +331,6 @@ fn should_give_verdict_for_gated_delta_lazy_rank_a_commit_fusion() {
     }
 }
 
-
 struct ChunkwiseWyPrefillFixture {
     queries: MlxArray,
     keys: MlxArray,
@@ -347,7 +348,11 @@ fn build_chunkwise_wy_fixtures(
     let mut fixtures = Vec::with_capacity(layer_count);
     for layer_index in 0..layer_count {
         let seed = 95_000 + (token_count as u64) + (layer_index as u64) * 9;
-        let queries = random_bf16(runtime, &[1, token_count, GDN_KEY_HEADS, GDN_HEAD_DIM], seed);
+        let queries = random_bf16(
+            runtime,
+            &[1, token_count, GDN_KEY_HEADS, GDN_HEAD_DIM],
+            seed,
+        );
         let keys = random_bf16(
             runtime,
             &[1, token_count, GDN_KEY_HEADS, GDN_HEAD_DIM],
@@ -359,18 +364,10 @@ fn build_chunkwise_wy_fixtures(
             seed + 2,
         );
         let decays = runtime
-            .full(
-                &[1, token_count, GDN_VALUE_HEADS],
-                0.96,
-                MlxDtype::BFloat16,
-            )
+            .full(&[1, token_count, GDN_VALUE_HEADS], 0.96, MlxDtype::BFloat16)
             .unwrap();
         let update_rates = runtime
-            .full(
-                &[1, token_count, GDN_VALUE_HEADS],
-                0.08,
-                MlxDtype::BFloat16,
-            )
+            .full(&[1, token_count, GDN_VALUE_HEADS], 0.08, MlxDtype::BFloat16)
             .unwrap();
         let initial_state = runtime
             .zeros(

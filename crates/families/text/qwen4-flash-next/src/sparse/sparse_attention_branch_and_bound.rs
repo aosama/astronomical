@@ -208,8 +208,9 @@ impl QsaBranchAndBoundKernels {
                 geometry.query_count,
                 inputs.block_count,
                 geometry.total_superblocks,
+                geometry.avail_superblocks,
             ],
-            &[3],
+            &[4],
         )?;
         let outputs = runtime.apply_metal_kernel(
             &self.qsa_prune_superblocks,
@@ -380,10 +381,16 @@ pub(super) fn prove_qsa_branch_and_bound_kernels(
 ) -> Result<bool, MlxRuntimeError> {
     let (query_count, block_count, kept_count) = (3_i32, 135_i32, 16_i32);
     let full_superblocks = block_count / QSA_SUPERBLOCK_BLOCKS;
-    let queries =
-        super::sparse_attention_proof::deterministic_proof_bf16(runtime, &[1, 4, query_count, 128], 0.6)?;
-    let block_keys =
-        super::sparse_attention_proof::deterministic_proof_bf16(runtime, &[1, 1, block_count, 128], 1.7)?;
+    let queries = super::sparse_attention_proof::deterministic_proof_bf16(
+        runtime,
+        &[1, 4, query_count, 128],
+        0.6,
+    )?;
+    let block_keys = super::sparse_attention_proof::deterministic_proof_bf16(
+        runtime,
+        &[1, 1, block_count, 128],
+        1.7,
+    )?;
     let complete_superblock_keys = runtime.slice(
         &block_keys,
         &[0, 0, 0, 0],

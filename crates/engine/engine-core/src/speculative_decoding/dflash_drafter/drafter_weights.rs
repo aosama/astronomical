@@ -187,7 +187,9 @@ fn declare_ring_gqa_kernels(
         && configuration.attention_head_count
             == configuration.key_value_head_count * DRAFTER_RING_GQA_RATIO
         && configuration.head_dimension == DRAFTER_RING_GQA_HEAD_DIMENSION
-        && configuration.sliding_window.is_some_and(|window| window > 1);
+        && configuration
+            .sliding_window
+            .is_some_and(|window| window > 1);
     if matches_ring_gqa && mlx_bridge::metal_is_available().unwrap_or(false) {
         return Ok(Some(DrafterRingGqaKernels::declare()?));
     }

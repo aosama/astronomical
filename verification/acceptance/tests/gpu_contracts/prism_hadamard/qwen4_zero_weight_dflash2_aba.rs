@@ -76,8 +76,10 @@ impl ParkedZeroWeightKernels {
             if let Some(ring_kernels) = self.drafter_ring_gqa.take() {
                 draft_runtime.drafter_weights.drafter_ring_gqa_kernels = Some(ring_kernels);
             }
-        } else if let Some(ring_kernels) =
-            draft_runtime.drafter_weights.drafter_ring_gqa_kernels.take()
+        } else if let Some(ring_kernels) = draft_runtime
+            .drafter_weights
+            .drafter_ring_gqa_kernels
+            .take()
         {
             self.drafter_ring_gqa = Some(ring_kernels);
         }
@@ -154,11 +156,7 @@ fn should_measure_same_sitting_qwen4_dflash2_aba_at_native_temperature_and_long_
     parked.set_optimized_enabled(&mut loaded.model, &mut draft_runtime, true);
     print_sampled_aba_summary(&leg_a1, &leg_b, &leg_a2);
 
-    run_long_context_128k_verify_round_profiler(
-        &mut loaded.model,
-        &mut draft_runtime,
-        &mut parked,
-    );
+    run_long_context_128k_verify_round_profiler(&mut loaded.model, &mut draft_runtime, &mut parked);
 }
 
 fn print_sampled_aba_summary(
@@ -280,8 +278,14 @@ fn run_sampled_dflash2_leg(
 }
 
 fn greedy_top1(model: &Qwen3_5TextModel, logits: &MlxArray) -> u32 {
-    let f32_logits = model.runtime().astype(logits, MlxDtype::Float32).expect("f32");
-    model.runtime().evaluate_arrays(&[&f32_logits]).expect("eval");
+    let f32_logits = model
+        .runtime()
+        .astype(logits, MlxDtype::Float32)
+        .expect("f32");
+    model
+        .runtime()
+        .evaluate_arrays(&[&f32_logits])
+        .expect("eval");
     let values = f32_logits.to_vec_f32().expect("vec");
     let vocab = model.config.vocabulary_size() as usize;
     let last_row = &values[values.len() - vocab..];
@@ -309,7 +313,9 @@ fn build_real_128k_template_state(model: &Qwen3_5TextModel) -> RequestDecoderSta
             &mut PerformanceAttribution::disabled(),
         )
         .expect("4096 real prefill");
-    runtime.evaluate_arrays(&[&logits]).expect("eval seed prefill");
+    runtime
+        .evaluate_arrays(&[&logits])
+        .expect("eval seed prefill");
 
     let total_tokens = (REAL_SEED_CHUNK_TOKENS as i32) * LONG_CONTEXT_CHUNK_REPEATS;
     for layer_index in model.config.full_attention_decoder_layer_indexes() {
@@ -324,7 +330,9 @@ fn build_real_128k_template_state(model: &Qwen3_5TextModel) -> RequestDecoderSta
         }
     }
     state.append_family_state_evaluation_arrays(&mut eval_list);
-    runtime.evaluate_arrays(&eval_list).expect("eval 128k state");
+    runtime
+        .evaluate_arrays(&eval_list)
+        .expect("eval 128k state");
     state
 }
 
@@ -344,19 +352,39 @@ fn expand_layer_kv_to_128k(
     let v_src = attention.values_state().expect("v slab");
     let shape = k_src.shape();
     let k_chunk = runtime
-        .slice(k_src, &[0, 0, 0, 0], &[1, shape[1], used_tokens, shape[3]], &[1, 1, 1, 1])
+        .slice(
+            k_src,
+            &[0, 0, 0, 0],
+            &[1, shape[1], used_tokens, shape[3]],
+            &[1, 1, 1, 1],
+        )
         .expect("slice k");
     let v_chunk = runtime
-        .slice(v_src, &[0, 0, 0, 0], &[1, shape[1], used_tokens, shape[3]], &[1, 1, 1, 1])
+        .slice(
+            v_src,
+            &[0, 0, 0, 0],
+            &[1, shape[1], used_tokens, shape[3]],
+            &[1, 1, 1, 1],
+        )
         .expect("slice v");
     // Over-allocate 16 headroom tokens and truncate back to `131,072` so
     // `verify_round_tree` writes 8 tree rows in-place without triggering a
     // 2.68 GiB KV-slab reallocation inside the timed `run()` pass.
     let k_headroom = runtime
-        .slice(k_src, &[0, 0, 0, 0], &[1, shape[1], 16, shape[3]], &[1, 1, 1, 1])
+        .slice(
+            k_src,
+            &[0, 0, 0, 0],
+            &[1, shape[1], 16, shape[3]],
+            &[1, 1, 1, 1],
+        )
         .expect("slice k headroom");
     let v_headroom = runtime
-        .slice(v_src, &[0, 0, 0, 0], &[1, shape[1], 16, shape[3]], &[1, 1, 1, 1])
+        .slice(
+            v_src,
+            &[0, 0, 0, 0],
+            &[1, shape[1], 16, shape[3]],
+            &[1, 1, 1, 1],
+        )
         .expect("slice v headroom");
     let mut k_refs: Vec<&MlxArray> = vec![&k_chunk; LONG_CONTEXT_CHUNK_REPEATS as usize];
     let mut v_refs: Vec<&MlxArray> = vec![&v_chunk; LONG_CONTEXT_CHUNK_REPEATS as usize];
@@ -411,8 +439,7 @@ fn expand_layer_indexer_to_128k(
             chunk_blocks.dtype(),
         )
         .unwrap();
-    let mut parts: Vec<&MlxArray> =
-        vec![&damped_blocks; (LONG_CONTEXT_CHUNK_REPEATS - 1) as usize];
+    let mut parts: Vec<&MlxArray> = vec![&damped_blocks; (LONG_CONTEXT_CHUNK_REPEATS - 1) as usize];
     parts.push(&chunk_blocks);
     let blocks_128k = runtime.concatenate_axis(&parts, 2).expect("cat blocks");
     let seq = GrowingSequence::starting_with(runtime, &blocks_128k, 2).expect("seq");

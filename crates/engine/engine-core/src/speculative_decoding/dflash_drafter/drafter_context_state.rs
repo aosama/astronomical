@@ -88,10 +88,13 @@ impl DrafterLayerContextState {
         source_values: &MlxArray,
         context_row_count: i32,
     ) -> Result<&DrafterRingKvBuffer, MlxRuntimeError> {
-        let capacity = self.retained_row_limit.ok_or_else(|| MlxRuntimeError::RuntimeOperation {
-            operation: "append drafter context to circular ring buffer",
-            description: "circular ring buffer requires a finite retained_row_limit".to_owned(),
-        })?;
+        let capacity =
+            self.retained_row_limit
+                .ok_or_else(|| MlxRuntimeError::RuntimeOperation {
+                    operation: "append drafter context to circular ring buffer",
+                    description: "circular ring buffer requires a finite retained_row_limit"
+                        .to_owned(),
+                })?;
         self.next_context_position += context_row_count;
         let shape = source_keys.shape();
         let (kv_heads, head_dim, dtype) = (shape[1], shape[3], source_keys.dtype());
@@ -105,13 +108,8 @@ impl DrafterLayerContextState {
                 write_cursor: 0,
             },
         };
-        let updated = write_ring_span(
-            runtime,
-            ring,
-            source_keys,
-            source_values,
-            context_row_count,
-        )?;
+        let updated =
+            write_ring_span(runtime, ring, source_keys, source_values, context_row_count)?;
         Ok(self.ring.insert(updated))
     }
 

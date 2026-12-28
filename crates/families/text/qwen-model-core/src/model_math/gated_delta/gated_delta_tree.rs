@@ -105,14 +105,15 @@ pub fn qwen3_5_gated_delta_fold_deltas(
 ) -> Result<MlxArray, MlxRuntimeError> {
     let key_shape = pending.keys.shape();
     let state_shape = pending.base_state.shape();
-    let sequence_shape = crate::model_math::gated_delta_sequence_contract::GatedDeltaSequenceShape {
-        batch_size: state_shape[0],
-        token_count: key_shape[1],
-        key_head_count: key_shape[2],
-        value_head_count: state_shape[1],
-        key_head_dimension: key_shape[3],
-        value_head_dimension: state_shape[2],
-    };
+    let sequence_shape =
+        crate::model_math::gated_delta_sequence_contract::GatedDeltaSequenceShape {
+            batch_size: state_shape[0],
+            token_count: key_shape[1],
+            key_head_count: key_shape[2],
+            value_head_count: state_shape[1],
+            key_head_dimension: key_shape[3],
+            value_head_dimension: state_shape[2],
+        };
     let mut outputs = runtime.apply_metal_kernel(
         fold_kernel,
         &[

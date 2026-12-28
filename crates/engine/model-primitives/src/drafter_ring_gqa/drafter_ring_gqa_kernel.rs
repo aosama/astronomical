@@ -76,13 +76,22 @@ pub fn drafter_ring_gqa(
     kernels: &DrafterRingGqaKernels,
     inputs: &DrafterRingGqaInputs<'_>,
 ) -> Result<MlxArray, MlxRuntimeError> {
-    let shape = validate_ring_gqa_inputs(inputs).ok_or_else(|| MlxRuntimeError::RuntimeOperation {
-        operation: "run drafter circular ring-buffer 8:1 GQA Flash kernel",
-        description: "inputs fall outside the 8:1 GQA head_dim=256 bf16/fp16 contract".to_owned(),
-    })?;
+    let shape =
+        validate_ring_gqa_inputs(inputs).ok_or_else(|| MlxRuntimeError::RuntimeOperation {
+            operation: "run drafter circular ring-buffer 8:1 GQA Flash kernel",
+            description: "inputs fall outside the 8:1 GQA head_dim=256 bf16/fp16 contract"
+                .to_owned(),
+        })?;
     let [out_partials, max_partials, sum_partials] =
         launch_ring_gqa_partials(runtime, kernels, inputs, &shape)?;
-    launch_ring_gqa_merge(runtime, kernels, &out_partials, &max_partials, &sum_partials, &shape)
+    launch_ring_gqa_merge(
+        runtime,
+        kernels,
+        &out_partials,
+        &max_partials,
+        &sum_partials,
+        &shape,
+    )
 }
 
 fn launch_ring_gqa_partials(
@@ -128,11 +137,19 @@ fn launch_ring_gqa_partials(
                 MlxDtype::Float32,
             ),
             MlxMetalKernelOutput::new(
-                vec![DRAFTER_RING_GQA_KV_SPLITS, shape.query_heads, shape.query_rows],
+                vec![
+                    DRAFTER_RING_GQA_KV_SPLITS,
+                    shape.query_heads,
+                    shape.query_rows,
+                ],
                 MlxDtype::Float32,
             ),
             MlxMetalKernelOutput::new(
-                vec![DRAFTER_RING_GQA_KV_SPLITS, shape.query_heads, shape.query_rows],
+                vec![
+                    DRAFTER_RING_GQA_KV_SPLITS,
+                    shape.query_heads,
+                    shape.query_rows,
+                ],
                 MlxDtype::Float32,
             ),
         ],
@@ -144,10 +161,12 @@ fn launch_ring_gqa_partials(
         [SIMD_THREADS, 1, 1],
         &templates,
     )?;
-    outputs.try_into().map_err(|_| MlxRuntimeError::RuntimeOperation {
-        operation: "launch drafter_ring_gqa_partials",
-        description: "partials kernel did not return 3 outputs".to_owned(),
-    })
+    outputs
+        .try_into()
+        .map_err(|_| MlxRuntimeError::RuntimeOperation {
+            operation: "launch drafter_ring_gqa_partials",
+            description: "partials kernel did not return 3 outputs".to_owned(),
+        })
 }
 
 fn launch_ring_gqa_merge(
@@ -178,10 +197,12 @@ fn launch_ring_gqa_merge(
         [SIMD_THREADS, 1, 1],
         &templates,
     )?;
-    outputs.pop().ok_or_else(|| MlxRuntimeError::RuntimeOperation {
-        operation: "launch drafter_ring_gqa_merge",
-        description: "merge kernel returned no output".to_owned(),
-    })
+    outputs
+        .pop()
+        .ok_or_else(|| MlxRuntimeError::RuntimeOperation {
+            operation: "launch drafter_ring_gqa_merge",
+            description: "merge kernel returned no output".to_owned(),
+        })
 }
 
 fn validate_ring_gqa_inputs(inputs: &DrafterRingGqaInputs<'_>) -> Option<ValidatedRingGqaShape> {

@@ -112,20 +112,11 @@ fn build_clustered_qsa_keys_and_queries(
     let grouped_q = runtime
         .reshape(
             &gathered,
-            &[
-                1,
-                INDEXER_HEADS,
-                DFLASH2_VERIFY_ROWS,
-                3,
-                INDEXER_HEAD_DIM,
-            ],
+            &[1, INDEXER_HEADS, DFLASH2_VERIFY_ROWS, 3, INDEXER_HEAD_DIM],
         )
         .expect("reshape q");
     let summed_q = runtime
-        .multiply_scalar(
-            &runtime.sum_axis(&grouped_q, 3, false).expect("sum q"),
-            0.4,
-        )
+        .multiply_scalar(&runtime.sum_axis(&grouped_q, 3, false).expect("sum q"), 0.4)
         .expect("scale q");
     let queries = runtime
         .astype(&summed_q, MlxDtype::BFloat16)
@@ -320,8 +311,11 @@ fn build_one_drafter_ring_layer(
         &[1, QUERY_HEADS, DFLASH2_VERIFY_ROWS, HEAD_DIM],
         seed,
     );
-    let block_keys =
-        random_bf16(runtime, &[1, KV_HEADS, DFLASH2_VERIFY_ROWS, HEAD_DIM], seed + 1);
+    let block_keys = random_bf16(
+        runtime,
+        &[1, KV_HEADS, DFLASH2_VERIFY_ROWS, HEAD_DIM],
+        seed + 1,
+    );
     let block_values = random_bf16(
         runtime,
         &[1, KV_HEADS, DFLASH2_VERIFY_ROWS, HEAD_DIM],
@@ -454,7 +448,11 @@ impl DrafterRingGqaRaceJob<'_> {
         Ok([anchor_key, anchor_value])
     }
 
-    fn run_ring_layer(&self, layer: &DrafterRingLayerFixture, scale: f32) -> Result<[MlxArray; 3], String> {
+    fn run_ring_layer(
+        &self,
+        layer: &DrafterRingLayerFixture,
+        scale: f32,
+    ) -> Result<[MlxArray; 3], String> {
         let attended = drafter_ring_gqa(
             self.runtime,
             self.ring_kernels,
@@ -630,4 +628,3 @@ fn should_give_verdict_for_dflash2_ring_buffer_gqa_flash_kernel() {
         comparison.largest_output_difference
     );
 }
-

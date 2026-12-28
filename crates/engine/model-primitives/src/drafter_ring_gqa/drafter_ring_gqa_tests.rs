@@ -42,11 +42,18 @@ fn should_match_masked_sdpa_across_warmup_wrap_around_and_trained_block_clip() {
 
     // Test both partial warmup (filled=6, cursor=6, q=8, bidirectional) and
     // wrapped full ring with trained-boundary clip (filled=15, cursor=9, offset=3, q=16, causal/non-causal).
-    for (filled, cursor, q_rows, offset, causal) in
-        [(6_i32, 6_i32, 8_i32, 0_i32, false), (15, 9, 16, 3, false), (15, 9, 16, 3, true)]
-    {
+    for (filled, cursor, q_rows, offset, causal) in [
+        (6_i32, 6_i32, 8_i32, 0_i32, false),
+        (15, 9, 16, 3, false),
+        (15, 9, 16, 3, true),
+    ] {
         let q_slice = runtime
-            .slice(&queries, &[0, 0, 0, 0], &[1, 16, q_rows, 256], &[1, 1, 1, 1])
+            .slice(
+                &queries,
+                &[0, 0, 0, 0],
+                &[1, 16, q_rows, 256],
+                &[1, 1, 1, 1],
+            )
             .unwrap();
         let ring_out = drafter_ring_gqa(
             &runtime,
@@ -73,7 +80,12 @@ fn should_match_masked_sdpa_across_warmup_wrap_around_and_trained_block_clip() {
                 .unwrap()
         } else {
             let tail = runtime
-                .slice(&ring_k, &[0, 0, cursor, 0], &[1, 2, capacity, 256], &[1, 1, 1, 1])
+                .slice(
+                    &ring_k,
+                    &[0, 0, cursor, 0],
+                    &[1, 2, capacity, 256],
+                    &[1, 1, 1, 1],
+                )
                 .unwrap();
             let head = runtime
                 .slice(&ring_k, &[0, 0, 0, 0], &[1, 2, cursor, 256], &[1, 1, 1, 1])
@@ -86,7 +98,12 @@ fn should_match_masked_sdpa_across_warmup_wrap_around_and_trained_block_clip() {
                 .unwrap()
         } else {
             let tail = runtime
-                .slice(&ring_v, &[0, 0, cursor, 0], &[1, 2, capacity, 256], &[1, 1, 1, 1])
+                .slice(
+                    &ring_v,
+                    &[0, 0, cursor, 0],
+                    &[1, 2, capacity, 256],
+                    &[1, 1, 1, 1],
+                )
                 .unwrap();
             let head = runtime
                 .slice(&ring_v, &[0, 0, 0, 0], &[1, 2, cursor, 256], &[1, 1, 1, 1])
@@ -109,8 +126,12 @@ fn should_match_masked_sdpa_across_warmup_wrap_around_and_trained_block_clip() {
                 &[1, 1, 1, 1],
             )
             .unwrap();
-        let full_k = runtime.concatenate_axis(&[&ordered_ctx_k, &blk_k], 2).unwrap();
-        let full_v = runtime.concatenate_axis(&[&ordered_ctx_v, &blk_v], 2).unwrap();
+        let full_k = runtime
+            .concatenate_axis(&[&ordered_ctx_k, &blk_k], 2)
+            .unwrap();
+        let full_v = runtime
+            .concatenate_axis(&[&ordered_ctx_v, &blk_v], 2)
+            .unwrap();
 
         let total_kv = filled + q_rows;
         let mut mask_vals = vec![0.0_f32; (q_rows * total_kv) as usize];

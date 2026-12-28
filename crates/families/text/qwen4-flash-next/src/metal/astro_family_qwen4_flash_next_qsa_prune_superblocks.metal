@@ -35,6 +35,7 @@
     const int query_count = dims[0];
     const int block_count = dims[1];
     const int raw_sb_count = dims[2];
+    const int avail_superblocks = dims[3];
     if (query_count <= 0 || block_count <= 0 || raw_sb_count <= 0 || int(q_idx) >= query_count) {
         return;
     }
@@ -42,7 +43,12 @@
     const uint sb_count = uint(raw_sb_count);
     const uint kept_k = uint(KEPT);
     const int comp = complete_counts[q_idx];
-    const uint complete_full_sbs = (comp > 0) ? (uint(comp) / 32u) : 0u;
+    // Cap seed candidates by `avail_superblocks` because `qsa_ball_bounds` sets
+    // `lower_bounds = -INFINITY` for any super-block without pyramid metadata;
+    // asking the radix pivot finder for more finite seeds than exist would leave
+    // the winning simdgroup uninitialized.
+    const uint avail_sbs = (avail_superblocks > 0) ? uint(avail_superblocks) : 0u;
+    const uint complete_full_sbs = metal::min((comp > 0) ? (uint(comp) / 32u) : 0u, avail_sbs);
     const uint seed_target =
         metal::min(metal::min(complete_full_sbs, 32u), (kept_k + 31u) / 32u + 8u);
 

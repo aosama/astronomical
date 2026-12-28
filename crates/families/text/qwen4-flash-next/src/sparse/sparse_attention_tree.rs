@@ -498,8 +498,13 @@ impl crate::state::model_base_ext::Qwen4ModelRef<'_> {
         let combined_block_keys = if geometry.max_extra_blocks == 0 {
             past_block_keys
         } else {
-            let extra_block_keys =
-                self.fold_linear_chain_extra_block_keys(raw_indexer_keys, layer_state, indexer, geometry, architecture)?;
+            let extra_block_keys = self.fold_linear_chain_extra_block_keys(
+                raw_indexer_keys,
+                layer_state,
+                indexer,
+                geometry,
+                architecture,
+            )?;
             runtime.concatenate_axis(&[&past_block_keys, &extra_block_keys], 2)?
         };
         let centroids = pyramid.centroids.used(runtime)?;

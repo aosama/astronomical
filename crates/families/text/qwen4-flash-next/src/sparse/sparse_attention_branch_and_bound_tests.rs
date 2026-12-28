@@ -92,7 +92,8 @@ fn assert_branch_and_bound_matches_flat_bit_exact(
 #[test]
 #[file_serial]
 #[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
-fn should_match_flat_qsa_topk_indices_bit_exact_across_decode_and_eight_row_verify_past_crossover() {
+fn should_match_flat_qsa_topk_indices_bit_exact_across_decode_and_eight_row_verify_past_crossover()
+{
     let runtime = test_runtime();
     let kernels = proven_sparse_attention_kernels(&runtime)
         .expect("startup proof runs")
@@ -307,4 +308,64 @@ fn should_return_none_when_branch_and_bound_preconditions_fail() {
         )
         .unwrap();
     assert!(rejected_wide.is_none());
+}
+
+#[test]
+#[file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
+fn should_match_flat_qsa_when_superblock_pyramid_is_partial() {
+    let runtime = test_runtime();
+    let kernels = proven_sparse_attention_kernels(&runtime)
+        .expect("startup proof runs")
+        .expect("sparse attention kernels enabled");
+    let block_count = 99_i32;
+    let queries = deterministic_proof_bf16(&runtime, &[1, 4, 2, 128], 1.4).unwrap();
+    let block_keys = deterministic_proof_bf16(&runtime, &[1, 1, block_count, 128], 0.9).unwrap();
+    let complete_counts = runtime.array_from_i32(&[96, 99], &[2]).unwrap();
+    let partial_slice = runtime
+        .slice(&block_keys, &[0, 0, 0, 0], &[1, 1, 32, 128], &[1, 1, 1, 1])
+        .unwrap();
+    let (centroids, radii) =
+        compute_superblock_centroids_and_radii(&runtime, &partial_slice, 1, 128).unwrap();
+    let inv_sqrt_d = (128.0_f32).sqrt().recip();
+    let flat_scores = kernels
+        .indexer_block_scores_direct(
+            &runtime,
+            &queries,
+            &block_keys,
+            &complete_counts,
+            block_count,
+            inv_sqrt_d,
+        )
+        .unwrap()
+        .unwrap();
+    let flat_kept = kernels
+        .prefill
+        .topk_block_indices(&runtime, &flat_scores, 16)
+        .unwrap()
+        .unwrap();
+    let pruned_kept = kernels
+        .branch_and_bound
+        .select_topk_blocks(
+            &runtime,
+            &QsaBranchAndBoundInputs {
+                queries: &queries,
+                block_keys: &block_keys,
+                superblock_centroids: &centroids,
+                superblock_radii: &radii,
+                complete_counts: &complete_counts,
+                block_count,
+                kept_block_count: 16,
+                inverse_sqrt_head_dimension: inv_sqrt_d,
+            },
+        )
+        .unwrap()
+        .unwrap();
+    let flat_i32 = runtime.astype(&flat_kept, MlxDtype::Int32).unwrap();
+    let pruned_i32 = runtime.astype(&pruned_kept, MlxDtype::Int32).unwrap();
+    runtime.evaluate_arrays(&[&flat_i32, &pruned_i32]).unwrap();
+    assert_eq!(
+        pruned_i32.to_vec_i32().unwrap(),
+        flat_i32.to_vec_i32().unwrap()
+    );
 }
