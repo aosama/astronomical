@@ -8,7 +8,8 @@ pub mod norms_and_lanes;
 pub mod ple_ngram;
 
 pub use model_pass::{
-    DifferentiableForwardOutput, DifferentiableNgramOverride, Qwen4SessionState,
-    forward_sequence_from_empty_state, forward_tokens_stateful, forward_until_ple_layer_input,
+    CheckpointedPostPleStack, DifferentiableForwardOutput, DifferentiableNgramOverride,
+    Qwen4SessionState, forward_supervised_window_stateful, forward_tokens_stateful,
+    forward_until_ple_layer_input,
 };
 pub use ple_ngram::PleForwardDiagnostics;

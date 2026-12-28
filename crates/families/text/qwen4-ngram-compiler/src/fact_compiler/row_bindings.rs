@@ -1,5 +1,5 @@
 //! Shared row matrix assembly, frozen-table gather indexing, and clipped Adam updates
-//! shared by full-model Stage-1 optimization and local Layer-1 PLE Stage-0/Stage-2 solvers.
+//! shared by full-model batched optimization and local Layer-1 PLE Stage-0 gate pre-opening.
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -35,8 +35,8 @@ pub fn assemble_row_matrix_and_slots(
     Ok((flat_matrix, slot_by_row))
 }
 
-/// Builds `(frozen_rows_array, gather_indices_array)` for `sequence_row_ids` where trainable rows
-/// are indexed immediately after `frozen_rows_array` (`frozen_count + slot`).
+/// Builds `(frozen_rows_array, gather_indices_array)` for a single sequence's `sequence_row_ids`
+/// where trainable rows are indexed immediately after `frozen_rows_array` (`frozen_count + slot`).
 pub fn build_frozen_and_gather_arrays(
     ngram_store: &NgramShardFileStore,
     sequence_row_ids: &[u64],
@@ -51,11 +51,7 @@ pub fn build_frozen_and_gather_arrays(
         {
             let next_frozen_slot = frozen_slot_by_row.len() as i32;
             frozen_slot_by_row.insert(row_id, next_frozen_slot);
-            if let Some(override_row) = frozen_row_overrides.get(&row_id) {
-                frozen_flat.extend_from_slice(override_row);
-            } else {
-                frozen_flat.extend_from_slice(&ngram_store.read_dequantized_head_row(row_id)?);
-            }
+            append_frozen_row(ngram_store, row_id, frozen_row_overrides, &mut frozen_flat)?;
         }
     }
     let frozen_count = frozen_slot_by_row.len() as i32;
@@ -72,27 +68,68 @@ pub fn build_frozen_and_gather_arrays(
     ))
 }
 
-/// Gathers scaled N-gram embeddings on the host, preferring `row_overrides` over on-disk rows.
-pub fn gather_scaled_embeddings_from_map(
+/// Builds `(frozen_rows_array, gather_indices_array)` across a right-padded `[B, max_tokens]` batch.
+/// Slot `0` of `frozen_rows_array` is reserved as an all-zero row so right-padded token positions
+/// contribute zero N-gram embeddings without branching inside the differentiable graph.
+pub fn build_batched_frozen_and_gather_arrays(
     ngram_store: &NgramShardFileStore,
-    sequence_row_ids: &[u64],
-    row_overrides: &HashMap<u64, Vec<f32>>,
-) -> Result<Vec<f32>, Qwen4NgramCompilerError> {
-    let scale = ngram_store.embedding_weight_scale().unwrap_or(1.0);
-    let width = ngram_store.head_row_width();
-    let mut scaled_embeddings = Vec::with_capacity(sequence_row_ids.len() * width);
-    for &row_id in sequence_row_ids {
-        if let Some(override_vals) = row_overrides.get(&row_id) {
-            scaled_embeddings.extend(override_vals.iter().map(|&elem| elem * scale));
-        } else {
-            let disk_row = ngram_store.read_dequantized_head_row(row_id)?;
-            scaled_embeddings.extend(disk_row.into_iter().map(|elem| elem * scale));
+    per_sequence_row_ids: &[Vec<u64>],
+    max_tokens: usize,
+    head_count: usize,
+    trainable_slot_by_row: &HashMap<u64, usize>,
+    frozen_row_overrides: &HashMap<u64, Vec<f32>>,
+) -> Result<(MlxArray, MlxArray), Qwen4NgramCompilerError> {
+    let row_width = ngram_store.head_row_width();
+    let mut frozen_slot_by_row: HashMap<u64, i32> = HashMap::new();
+    let mut frozen_flat = vec![0.0_f32; row_width];
+    let mut next_frozen_slot = 1_i32;
+    for seq_rows in per_sequence_row_ids {
+        for &row_id in seq_rows {
+            if !trainable_slot_by_row.contains_key(&row_id)
+                && !frozen_slot_by_row.contains_key(&row_id)
+            {
+                frozen_slot_by_row.insert(row_id, next_frozen_slot);
+                next_frozen_slot += 1;
+                append_frozen_row(ngram_store, row_id, frozen_row_overrides, &mut frozen_flat)?;
+            }
         }
     }
-    Ok(scaled_embeddings)
+    let frozen_count = next_frozen_slot;
+    let total_slots = per_sequence_row_ids.len() * max_tokens * head_count;
+    let mut gather_indices = Vec::with_capacity(total_slots);
+    for seq_rows in per_sequence_row_ids {
+        for row_id in seq_rows {
+            let mapped = match trainable_slot_by_row.get(row_id) {
+                Some(&slot) => frozen_count + slot as i32,
+                None => frozen_slot_by_row[row_id],
+            };
+            gather_indices.push(mapped);
+        }
+        let pad_heads = (max_tokens * head_count).saturating_sub(seq_rows.len());
+        gather_indices.extend(std::iter::repeat_n(0_i32, pad_heads));
+    }
+    Ok((
+        MlxArray::from_f32(&frozen_flat, &[frozen_count, row_width as i32])?,
+        MlxArray::from_i32(&gather_indices, &[gather_indices.len() as i32])?,
+    ))
 }
 
-/// Identifies `(anchor_positions, follower_positions, quiet_positions)` inside a prompt token slice.
+fn append_frozen_row(
+    ngram_store: &NgramShardFileStore,
+    row_id: u64,
+    frozen_row_overrides: &HashMap<u64, Vec<f32>>,
+    frozen_flat: &mut Vec<f32>,
+) -> Result<(), Qwen4NgramCompilerError> {
+    if let Some(override_row) = frozen_row_overrides.get(&row_id) {
+        frozen_flat.extend_from_slice(override_row);
+    } else {
+        frozen_flat.extend_from_slice(&ngram_store.read_dequantized_head_row(row_id)?);
+    }
+    Ok(())
+}
+
+/// Identifies `(anchor_positions, follower_positions, quiet_positions)` inside a prompt token slice
+/// from the terminal contiguous active candidate cluster `[cluster_start..=cluster_end]`.
 #[must_use]
 pub fn locate_prompt_pulse_positions(
     prompt_row_ids: &[u64],
@@ -114,29 +151,38 @@ pub fn locate_prompt_pulse_positions(
             .filter(|id| trainable_subset.contains(id))
             .count();
     }
-    let max_hits = candidate_hits.iter().copied().max().unwrap_or(0);
-    if max_hits == 0 {
-        return (Vec::new(), Vec::new(), Vec::new());
-    }
-    let mut anchors = Vec::new();
-    let mut followers = Vec::new();
-    if let Some(prompt_anchor) = (0..prompt_len)
-        .rev()
-        .find(|&pos| candidate_hits[pos] == max_hits)
-    {
-        anchors.push(prompt_anchor);
-        let next_pos = prompt_anchor + 1;
-        if next_pos < prompt_len && subset_hits[next_pos] > 0 {
-            followers.push(next_pos);
+    let use_candidates = !all_candidate_set.is_empty();
+    let active_at = |pos: usize| {
+        if use_candidates {
+            candidate_hits[pos] > 0
+        } else {
+            subset_hits[pos] > 0
         }
+    };
+    let Some(cluster_end) = (0..prompt_len).rev().find(|&pos| active_at(pos)) else {
+        return (Vec::new(), Vec::new(), Vec::new());
+    };
+    let mut cluster_start = cluster_end;
+    while cluster_start > 0 && active_at(cluster_start - 1) {
+        cluster_start -= 1;
     }
+    let anchors = vec![cluster_start];
+    let followers = if cluster_end > cluster_start {
+        vec![cluster_end]
+    } else {
+        Vec::new()
+    };
     let quiets: Vec<usize> = (0..prompt_len)
-        .filter(|pos| subset_hits[*pos] > 0 && !anchors.contains(pos) && !followers.contains(pos))
+        .filter(|&pos| subset_hits[pos] > 0 && pos != cluster_start && pos != cluster_end)
         .collect();
     (anchors, followers, quiets)
 }
 
-/// Applies one elementwise-clipped (`[-5, 5]`) Adam parameter step in place.
+/// Applies one elementwise-clipped (`[-5, 5]`) short-horizon Adam step in place.
+///
+/// Short-horizon `BETA1 = 0.78`, `BETA2 = 0.95`, and `EPSILON = 1e-8` preserve full curvature-
+/// normalized step scale through `embedding_weight_scale` (`~0.022`, where raw gradients have
+/// magnitude `~1e-4`) while adapting momentum within ~4 steps.
 pub fn apply_clipped_adam_step(
     params: &mut [f32],
     moment1: &mut [f32],
@@ -145,8 +191,8 @@ pub fn apply_clipped_adam_step(
     step_number: usize,
     learning_rate: f32,
 ) {
-    const BETA1: f32 = 0.9;
-    const BETA2: f32 = 0.999;
+    const BETA1: f32 = 0.78;
+    const BETA2: f32 = 0.95;
     const EPSILON: f32 = 1e-8;
     let bias1 = 1.0 - BETA1.powi(step_number as i32);
     let bias2 = 1.0 - BETA2.powi(step_number as i32);
@@ -179,20 +225,40 @@ pub fn pack_compiled_rows(
         .collect()
 }
 
-/// Quantizes and dequantizes `primary_compiled` into `destination` so Stage 2 matches exact on-disk BF16 values.
+/// Quantizes and dequantizes `compiled` into `destination` so Stage 2 reads exact on-disk BF16 values.
 pub fn insert_quantized_primary_rows(
     ngram_store: &NgramShardFileStore,
-    primary_compiled: &[CompiledRowPayload],
+    compiled: &[CompiledRowPayload],
     destination: &mut HashMap<u64, Vec<f32>>,
 ) {
     let group_size = ngram_store.group_size();
-    for payload in primary_compiled {
+    for payload in compiled {
         let quantized = quantize_head_row_4bit(&payload.unscaled_values, group_size);
         destination.insert(
             payload.global_row_id,
             dequantize_head_row_4bit(&quantized, group_size),
         );
     }
+}
+
+/// Gathers scaled N-gram embeddings on the host, preferring `row_overrides` over on-disk rows.
+pub fn gather_scaled_embeddings_from_map(
+    ngram_store: &NgramShardFileStore,
+    sequence_row_ids: &[u64],
+    row_overrides: &HashMap<u64, Vec<f32>>,
+) -> Result<Vec<f32>, Qwen4NgramCompilerError> {
+    let scale = ngram_store.embedding_weight_scale().unwrap_or(1.0);
+    let width = ngram_store.head_row_width();
+    let mut scaled_embeddings = Vec::with_capacity(sequence_row_ids.len() * width);
+    for &row_id in sequence_row_ids {
+        if let Some(override_vals) = row_overrides.get(&row_id) {
+            scaled_embeddings.extend(override_vals.iter().map(|&elem| elem * scale));
+        } else {
+            let disk_row = ngram_store.read_dequantized_head_row(row_id)?;
+            scaled_embeddings.extend(disk_row.into_iter().map(|elem| elem * scale));
+        }
+    }
+    Ok(scaled_embeddings)
 }
 
 /// Builds per-row L2 reuse weights applying `4x` stronger bigram regularization (`eta_2 / eta_3 = 4.0`).
@@ -238,16 +304,30 @@ pub fn softplus_best_lane_deficit_mean(
     Ok(ctx.mean(&softplus, false)?)
 }
 
+/// Computes `mean(softplus(target_score - scores))` across all 4 HyperConnection lanes so every
+/// lane exits Qwen4's `-60` closed-gate dead zone (`gate >= 0.97` at `target_score >= 12.5`).
+pub fn softplus_all_lanes_deficit_mean(
+    ctx: &MlxBindingsContext,
+    scores: &MlxArray,
+    target_score_scalar: f32,
+) -> Result<MlxArray, Qwen4NgramCompilerError> {
+    let target = ctx.full(&[], target_score_scalar, MlxDtype::Float32)?;
+    let deficit = ctx.subtract(&target, scores)?;
+    let softplus = ctx.logaddexp(&ctx.zeros_like(&deficit)?, &deficit)?;
+    Ok(ctx.mean(&softplus, false)?)
+}
+
 /// Shape and scaling metadata for [`gather_differentiable_ngram_embeddings`].
 #[derive(Clone, Copy, Debug)]
 pub struct GatherEmbeddingSpec {
+    pub batch_size: i32,
     pub token_count: i32,
     pub embedding_width: i32,
     pub weight_scale: f32,
 }
 
 /// Concatenates `(frozen_rows, active_rows)`, gathers `gather_indices`, reshapes to
-/// `[1, token_count, embedding_width]`, and applies `weight_scale`.
+/// `[batch_size, token_count, embedding_width]`, and applies `weight_scale`.
 pub fn gather_differentiable_ngram_embeddings(
     ctx: &MlxBindingsContext,
     frozen_rows: &MlxArray,
@@ -261,19 +341,11 @@ pub fn gather_differentiable_ngram_embeddings(
         active_rows.retain()?
     };
     let gathered = ctx.take_axis(&combined_table, gather_indices, 0)?;
-    let reshaped = ctx.reshape(&gathered, &[1, spec.token_count, spec.embedding_width])?;
+    let reshaped = ctx.reshape(
+        &gathered,
+        &[spec.batch_size, spec.token_count, spec.embedding_width],
+    )?;
     Ok(ctx.multiply_scalar(&reshaped, spec.weight_scale)?)
-}
-
-/// Computes normalized MSE `mean((actual - target)^2) / (mean(target^2) + 1e-6)`.
-pub fn normalized_mse_against_denom(
-    ctx: &MlxBindingsContext,
-    actual: &MlxArray,
-    target: &MlxArray,
-    denom: &MlxArray,
-) -> Result<MlxArray, Qwen4NgramCompilerError> {
-    let diff_sq = ctx.square(&ctx.subtract(actual, target)?)?;
-    Ok(ctx.divide(&ctx.mean(&diff_sq, false)?, denom)?)
 }
 
 /// Wraps a single-parameter differentiable objective in MLX's `value_and_grad` transform.
@@ -292,4 +364,55 @@ pub fn build_single_input_value_and_grad(
         },
     )?;
     Ok(value_and_grad_of_closure(&closure, &[0])?)
+}
+
+/// Shared 4-bit STE quantization and L2 reuse regularization parameters across Stage-1 and Stage-2 objectives.
+pub(crate) struct RowStePenaltyContext {
+    pub baseline_rows: MlxArray,
+    pub reg_weights: MlxArray,
+    pub group_size: i32,
+    pub weight_scale: f32,
+    pub use_ste: bool,
+}
+
+impl RowStePenaltyContext {
+    pub(crate) fn from_store(
+        ngram_store: &NgramShardFileStore,
+        baseline_arr: &MlxArray,
+        reg_weights_arr: &MlxArray,
+        use_ste: bool,
+    ) -> Result<Self, Qwen4NgramCompilerError> {
+        Ok(Self {
+            baseline_rows: baseline_arr.retain()?,
+            reg_weights: reg_weights_arr.retain()?,
+            group_size: ngram_store.group_size() as i32,
+            weight_scale: ngram_store.embedding_weight_scale().unwrap_or(1.0),
+            use_ste,
+        })
+    }
+
+    pub(crate) fn quantize_if_ste(
+        &self,
+        ctx: &MlxBindingsContext,
+        trainable_rows: &MlxArray,
+    ) -> Result<MlxArray, Qwen4NgramCompilerError> {
+        if self.use_ste {
+            crate::fact_compiler::ste_quantize::fake_quantize_affine_4bit_ste(
+                ctx,
+                trainable_rows,
+                self.group_size,
+            )
+        } else {
+            Ok(trainable_rows.retain()?)
+        }
+    }
+
+    pub(crate) fn reuse_penalty(
+        &self,
+        ctx: &MlxBindingsContext,
+        trainable_rows: &MlxArray,
+    ) -> Result<MlxArray, Qwen4NgramCompilerError> {
+        let diff_sq = ctx.square(&ctx.subtract(trainable_rows, &self.baseline_rows)?)?;
+        Ok(ctx.mean(&ctx.multiply(&diff_sq, &self.reg_weights)?, false)?)
+    }
 }

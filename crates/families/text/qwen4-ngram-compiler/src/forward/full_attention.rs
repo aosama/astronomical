@@ -101,26 +101,27 @@ fn project_raw_qkv_and_gate(
     weights: &FullAttentionWeights,
     block_input: &MlxArray,
 ) -> Result<(MlxArray, MlxArray, MlxArray, MlxArray), Qwen4NgramCompilerError> {
+    let batch_size = block_input.shape()[0];
     let token_count = block_input.shape()[1];
     let q_heads = config.query_head_count as i32;
     let kv_heads = config.key_value_head_count as i32;
     let head_dim = config.head_dimension as i32;
     let raw_q_gate = context.reshape(
         &weights.q_proj.apply(context, block_input)?,
-        &[1, token_count, q_heads, head_dim * 2],
+        &[batch_size, token_count, q_heads, head_dim * 2],
     )?;
     let raw_q = slice_last_axis(context, &raw_q_gate, 0, head_dim)?;
     let out_gate = context.reshape(
         &slice_last_axis(context, &raw_q_gate, head_dim, head_dim * 2)?,
-        &[1, token_count, q_heads * head_dim],
+        &[batch_size, token_count, q_heads * head_dim],
     )?;
     let raw_k = context.reshape(
         &weights.k_proj.apply(context, block_input)?,
-        &[1, token_count, kv_heads, head_dim],
+        &[batch_size, token_count, kv_heads, head_dim],
     )?;
     let raw_v = context.reshape(
         &weights.v_proj.apply(context, block_input)?,
-        &[1, token_count, kv_heads, head_dim],
+        &[batch_size, token_count, kv_heads, head_dim],
     )?;
     Ok((raw_q, raw_k, raw_v, out_gate))
 }
@@ -165,9 +166,10 @@ fn epilogue_attention_gate(
     out_gate: &MlxArray,
     token_count: i32,
 ) -> Result<MlxArray, Qwen4NgramCompilerError> {
+    let batch_size = attended.shape()[0];
     let out_dim = (config.query_head_count * config.head_dimension) as i32;
     let token_major = context.transpose_axes(attended, &[0, 2, 1, 3])?;
-    let flat = context.reshape(&token_major, &[1, token_count, out_dim])?;
+    let flat = context.reshape(&token_major, &[batch_size, token_count, out_dim])?;
     let gated = context.multiply(&flat, &context.sigmoid(out_gate)?)?;
     weights.o_proj.apply(context, &gated)
 }

@@ -14,7 +14,8 @@ mod contract_tests;
 
 pub use compiler_types::{
     CompileBudgetMode, FactCompileStatus, FactCompilerSettings, OptimizationStepSnapshot,
-    PhrasingVerificationRecord, StoredNgramFact, TouchedRowRecord, does_reply_satisfy_fact,
+    PhrasingVerificationRecord, StoredNgramFact, TouchedRowRecord, does_reply_satisfy_all_facts,
+    does_reply_satisfy_fact, extract_post_thinking_visible_reply,
 };
 pub use explorer_types::{
     InferenceReplyReport, NgramAblationReport, NgramDatabaseOverview, NgramModelSlotSummary,

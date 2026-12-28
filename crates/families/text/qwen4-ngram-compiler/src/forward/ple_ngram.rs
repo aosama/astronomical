@@ -81,7 +81,7 @@ pub fn forward_ple_stateful(
     Ok((updated_lanes, diagnostics))
 }
 
-/// Applies Layer 1's N-gram math from pre-assembled `[1, tokens, emb_width]` embeddings.
+/// Applies Layer 1's N-gram math from pre-assembled `[batch, tokens, emb_width]` embeddings.
 pub fn forward_ple_from_empty_state(
     context: &MlxBindingsContext,
     config: &Qwen4CheckpointConfig,
@@ -99,9 +99,10 @@ pub fn forward_ple_from_empty_state(
         &mut empty_conv_window,
         false,
     )?;
+    let batch_size = lanes.shape()[0];
     let token_count = lanes.shape()[1];
     let lane_count = config.residual_lane_count as i32;
-    let scores_2d = context.reshape(&alignment_scores, &[token_count, lane_count])?;
+    let scores_2d = context.reshape(&alignment_scores, &[batch_size * token_count, lane_count])?;
     Ok((
         updated_lanes,
         context.astype(&scores_2d, MlxDtype::Float32)?,
@@ -124,39 +125,81 @@ fn apply_ple_from_embeddings(
     } else {
         None
     };
+    let contribution = convolve_and_sum_ple_gated_values(
+        context,
+        config,
+        ple_weights,
+        &projection.flat_gated_values,
+        conv_window,
+    )?;
+    Ok((
+        context.add(lanes, &contribution)?,
+        diagnostics,
+        projection.scaled_alignment_scores,
+    ))
+}
+
+/// Computes Layer 1's full post-convolution residual output `Y = flat_gated_values + convolved`
+/// (`arXiv:2601.07372` Eq. 5 & `arXiv:2610.10533` App. A.3.2 Eq. 26) and alignment scores from empty state.
+pub fn compute_ple_residual_contribution(
+    context: &MlxBindingsContext,
+    config: &Qwen4CheckpointConfig,
+    ple_weights: &PleLayerWeights,
+    lanes: &MlxArray,
+    scaled_embeddings: &MlxArray,
+) -> Result<(MlxArray, MlxArray), Qwen4NgramCompilerError> {
+    let projection =
+        compute_ple_gated_values(context, config, ple_weights, lanes, scaled_embeddings)?;
+    let mut empty_window = None;
+    let contribution = convolve_and_sum_ple_gated_values(
+        context,
+        config,
+        ple_weights,
+        &projection.flat_gated_values,
+        &mut empty_window,
+    )?;
+    Ok((contribution, projection.scaled_alignment_scores))
+}
+
+fn convolve_and_sum_ple_gated_values(
+    context: &MlxBindingsContext,
+    config: &Qwen4CheckpointConfig,
+    ple_weights: &PleLayerWeights,
+    flat_gated_values: &MlxArray,
+    conv_window: &mut Option<MlxArray>,
+) -> Result<MlxArray, Qwen4NgramCompilerError> {
     let epsilon = f32::from_bits(config.rms_norm_epsilon_bits);
+    let batch_size = flat_gated_values.shape()[0];
     let hidden_size = config.hidden_size as i32;
-    let lane_width = lanes.shape()[2];
+    let lane_width = flat_gated_values.shape()[2];
     let dilation = config.ngram_size as i32;
     let window_len = (config.ngram_convolution_kernel_size as i32 - 1) * dilation;
     let normalized_gated = grouped_rms_norm(
         context,
-        &projection.flat_gated_values,
+        flat_gated_values,
         &ple_weights.conv_norm_scale,
         hidden_size,
         epsilon,
     )?;
     let prev_win = match conv_window.take() {
         Some(existing) => existing,
-        None => context.zeros(&[1, window_len, lane_width], normalized_gated.dtype())?,
+        None => context.zeros(
+            &[batch_size, window_len, lane_width],
+            normalized_gated.dtype(),
+        )?,
     };
     let conv_input = context.concatenate_axis(&[&prev_win, &normalized_gated], 1)?;
     let total_len = conv_input.shape()[1];
     let next_win = context.slice(
         &conv_input,
         &[0, total_len - window_len, 0],
-        &[1, total_len, lane_width],
+        &[batch_size, total_len, lane_width],
         &[1, 1, 1],
     )?;
     *conv_window = Some(next_win);
     let convolved =
         dilated_depthwise_conv1d_silu(context, &conv_input, &ple_weights.conv_weight, dilation)?;
-    let contribution = context.add(&projection.flat_gated_values, &convolved)?;
-    Ok((
-        context.add(lanes, &contribution)?,
-        diagnostics,
-        projection.scaled_alignment_scores,
-    ))
+    Ok(context.add(flat_gated_values, &convolved)?)
 }
 
 /// Computes gated values, 4-lane relevance gates, and pre-nonlinearity alignment scores for Layer 1.
@@ -167,6 +210,7 @@ pub fn compute_ple_gated_values(
     lanes: &MlxArray,
     scaled_embeddings: &MlxArray,
 ) -> Result<PleGatedProjection, Qwen4NgramCompilerError> {
+    let batch_size = lanes.shape()[0];
     let hidden_size = config.hidden_size as i32;
     let lane_count = config.residual_lane_count as i32;
     let token_count = lanes.shape()[1];
@@ -178,7 +222,8 @@ pub fn compute_ple_gated_values(
         .apply(context, scaled_embeddings)?;
     let expanded_vals = context.expand_dims(&projected_values, -2)?;
     let gated = context.multiply(&lane_gates, &expanded_vals)?;
-    let flat_gated_values = context.reshape(&gated, &[1, token_count, lane_count * hidden_size])?;
+    let flat_gated_values =
+        context.reshape(&gated, &[batch_size, token_count, lane_count * hidden_size])?;
     Ok(PleGatedProjection {
         flat_gated_values,
         lane_gates,
@@ -193,9 +238,10 @@ fn compute_ple_alignment_scores(
     lanes: &MlxArray,
     scaled_embeddings: &MlxArray,
 ) -> Result<MlxArray, Qwen4NgramCompilerError> {
+    let batch_size = lanes.shape()[0];
     let hidden_size = config.hidden_size as i32;
     let lane_shape = [
-        1,
+        batch_size,
         lanes.shape()[1],
         config.residual_lane_count as i32,
         hidden_size,

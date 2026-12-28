@@ -1,6 +1,11 @@
-//! Complete 40-layer Qwen4 forward pass: stateful autoregressive pass and differentiable empty-state pass.
+//! Complete 40-layer Qwen4 forward pass: stateful autoregressive pass and gradient-checkpointed differentiable pass.
 
-use mlx_bridge::{MlxArray, MlxBindingsContext, MlxCompiledElementwiseGraphs, MlxDtype};
+use std::rc::Rc;
+
+use mlx_bridge::{
+    MlxArray, MlxArrayVector, MlxBindingsContext, MlxCError, MlxClosure,
+    MlxCompiledElementwiseGraphs, MlxDtype,
+};
 use qwen4_ngram_store::config::Qwen4CheckpointConfig;
 use qwen4_ngram_store::ngram_shard_io::NgramShardFileStore;
 
@@ -89,6 +94,45 @@ pub fn forward_tokens_stateful(
     options: StatefulForwardOptions,
 ) -> Result<(MlxArray, Option<PleForwardDiagnostics>), Qwen4NgramCompilerError> {
     let token_count = token_ids.len() as i32;
+    let (lanes, ple_diag) = run_stateful_decoder_layers(env, token_ids, session, options)?;
+    let logits =
+        project_last_token_logits(env.context, env.config, env.weights, &lanes, token_count)?;
+    Ok((logits, ple_diag))
+}
+
+/// Evaluates supervised answer-window logits `[1, answer_len, vocab]` in a single stateful prefill
+/// pass (`~0.045s`), replacing 100+ sequential single-token forward passes during verification.
+pub fn forward_supervised_window_stateful(
+    env: &StatefulForwardEnv<'_>,
+    prefix_token_ids: &[u32],
+    logit_positions: &MlxArray,
+) -> Result<MlxArray, Qwen4NgramCompilerError> {
+    let mut session = Qwen4SessionState::new(env.config, env.ngram_store);
+    let (lanes, _) = run_stateful_decoder_layers(
+        env,
+        prefix_token_ids,
+        &mut session,
+        StatefulForwardOptions {
+            ablate_ngram: false,
+            capture_ple_diagnostics: false,
+        },
+    )?;
+    project_supervised_answer_logits(
+        env.context,
+        env.config,
+        env.weights,
+        &lanes,
+        logit_positions,
+    )
+}
+
+fn run_stateful_decoder_layers(
+    env: &StatefulForwardEnv<'_>,
+    token_ids: &[u32],
+    session: &mut Qwen4SessionState,
+    options: StatefulForwardOptions,
+) -> Result<(MlxArray, Option<PleForwardDiagnostics>), Qwen4NgramCompilerError> {
+    let token_count = token_ids.len() as i32;
     let mut lanes = initial_token_lanes(env.context, env.config, env.weights, token_ids)?;
     let mut ple_diag = None;
     for (layer_index, layer_weights) in env.weights.layers.iter().enumerate() {
@@ -119,9 +163,7 @@ pub fn forward_tokens_stateful(
             lanes.evaluate()?;
         }
     }
-    let logits =
-        project_last_token_logits(env.context, env.config, env.weights, &lanes, token_count)?;
-    Ok((logits, ple_diag))
+    Ok((lanes, ple_diag))
 }
 
 fn run_stateful_attn_and_moe(
@@ -221,47 +263,164 @@ fn project_last_token_logits(
     Ok(context.astype(&logits, MlxDtype::Float32)?)
 }
 
-/// Differentiable empty-state forward returning Float32 vocabulary logits and Layer-1 PLE scores.
-pub fn forward_sequence_from_empty_state(
-    context: &MlxBindingsContext,
-    config: &Qwen4CheckpointConfig,
-    weights: &Qwen4LanguageWeights,
-    token_ids: &[u32],
-    ngram_override: DifferentiableNgramOverride<'_>,
-) -> Result<DifferentiableForwardOutput, Qwen4NgramCompilerError> {
-    let token_count = token_ids.len() as i32;
-    let lane_count = config.residual_lane_count as i32;
-    let hidden_size = config.hidden_size as i32;
-    let epsilon = f32::from_bits(config.rms_norm_epsilon_bits);
-    let mut lanes = initial_token_lanes(context, config, weights, token_ids)?;
-    let mut ple_scores_opt = None;
-    for layer_weights in &weights.layers {
-        if let Some(ple_weights) = &layer_weights.ple {
+// Micro-batches up to `104` padded tokens (`[2, <=52]` or `[1, <=104]`, `~29.6 GB` active memory,
+// >8.3 GB below `vm.global_user_wire_limit`) run 100% uncheckpointed with zero swap.
+const CHECKPOINT_DECODER_LAYERS_PER_SEGMENT: usize = 14;
+pub(crate) const UNCHECKPOINTED_FAST_SEQUENCE_MAX_TOKENS: usize = 104;
+
+/// Gradient-checkpointed post-PLE decoder stack (`layers[ngram_layer_index..]`) shared across
+/// Stage-1 sequence evaluators so 40-layer backward passes stay well under 32–36 GB memory caps.
+pub struct CheckpointedPostPleStack {
+    segments: Vec<MlxClosure>,
+}
+
+impl CheckpointedPostPleStack {
+    /// Partitions `layers[config.ngram_layer_index..]` into checkpointed MLX closures.
+    pub fn build(
+        config: &Qwen4CheckpointConfig,
+        weights: &Rc<Qwen4LanguageWeights>,
+    ) -> Result<Self, Qwen4NgramCompilerError> {
+        let start_layer = config.ngram_layer_index.min(weights.layers.len());
+        let total_layers = weights.layers.len();
+        let mut segments = Vec::new();
+        let mut segment_start = start_layer;
+        while segment_start < total_layers {
+            let segment_end =
+                (segment_start + CHECKPOINT_DECODER_LAYERS_PER_SEGMENT).min(total_layers);
+            segments.push(build_checkpointed_layer_segment(
+                config.clone(),
+                Rc::clone(weights),
+                segment_start,
+                segment_end,
+            )?);
+            segment_start = segment_end;
+        }
+        Ok(Self { segments })
+    }
+
+    /// Injects `ngram_override` at Layer 1 (`ple`), runs the checkpointed post-PLE decoder stack,
+    /// and projects Float32 vocabulary logits strictly at `logit_positions`.
+    pub fn forward_answer_logits(
+        &self,
+        context: &MlxBindingsContext,
+        config: &Qwen4CheckpointConfig,
+        weights: &Qwen4LanguageWeights,
+        lanes_before_ple: &MlxArray,
+        logit_positions: &MlxArray,
+        ngram_override: DifferentiableNgramOverride<'_>,
+    ) -> Result<DifferentiableForwardOutput, Qwen4NgramCompilerError> {
+        let batch_size = lanes_before_ple.shape()[0];
+        let token_count = lanes_before_ple.shape()[1];
+        let lane_count = config.residual_lane_count as i32;
+        let mut lanes = lanes_before_ple.retain()?;
+        let mut ple_scores_opt = None;
+        if let Some(ple_weights) = weights
+            .layers
+            .get(config.ngram_layer_index)
+            .and_then(|layer| layer.ple.as_ref())
+        {
             let scaled_cast = context.astype(ngram_override.scaled_embeddings, lanes.dtype())?;
             let (updated_lanes, scores) =
                 forward_ple_from_empty_state(context, config, ple_weights, &lanes, &scaled_cast)?;
             lanes = updated_lanes;
             ple_scores_opt = Some(scores);
         }
-        lanes = run_empty_state_attn_and_moe(context, config, weights, layer_weights, &lanes)?;
+        lanes = self.run_post_ple_decoder_layers(context, config, weights, lanes, token_count)?;
+        let vocabulary_logits =
+            project_supervised_answer_logits(context, config, weights, &lanes, logit_positions)?;
+        let ple_alignment_scores = match ple_scores_opt {
+            Some(scores) => scores,
+            None => context.zeros(&[batch_size * token_count, lane_count], MlxDtype::Float32)?,
+        };
+        Ok(DifferentiableForwardOutput {
+            vocabulary_logits,
+            ple_alignment_scores,
+        })
     }
-    let (mixed_all, _) = read_lanes_single(
-        context,
-        &lanes,
-        &weights.final_mixer,
-        lane_count,
-        hidden_size,
-        epsilon,
-    )?;
-    let logits = weights.lm_head.apply(context, &mixed_all)?;
-    let ple_alignment_scores = match ple_scores_opt {
-        Some(scores) => scores,
-        None => context.zeros(&[token_count, lane_count], MlxDtype::Float32)?,
+
+    fn run_post_ple_decoder_layers(
+        &self,
+        context: &MlxBindingsContext,
+        config: &Qwen4CheckpointConfig,
+        weights: &Qwen4LanguageWeights,
+        mut lanes: MlxArray,
+        token_count: i32,
+    ) -> Result<MlxArray, Qwen4NgramCompilerError> {
+        let total_batch_tokens = (lanes.shape()[0] as usize) * (token_count as usize);
+        if total_batch_tokens <= UNCHECKPOINTED_FAST_SEQUENCE_MAX_TOKENS {
+            let start_layer = config.ngram_layer_index.min(weights.layers.len());
+            for layer_weights in &weights.layers[start_layer..] {
+                lanes =
+                    run_empty_state_attn_and_moe(context, config, weights, layer_weights, &lanes)?;
+            }
+            return Ok(lanes);
+        }
+        for segment in &self.segments {
+            let input_vec = MlxArrayVector::new(&[&lanes])?;
+            lanes = segment
+                .apply(&input_vec)?
+                .array_at(0, "read checkpointed post-PLE decoder segment")?;
+        }
+        Ok(lanes)
+    }
+}
+
+fn project_supervised_answer_logits(
+    context: &MlxBindingsContext,
+    config: &Qwen4CheckpointConfig,
+    weights: &Qwen4LanguageWeights,
+    lanes: &MlxArray,
+    logit_positions: &MlxArray,
+) -> Result<MlxArray, Qwen4NgramCompilerError> {
+    // Flatten `[B, T_max, 4*H]` -> `[1, B * T_max, 4*H]` and slice strictly to supervised target
+    // positions across the batch before `final_mixer` and the 248,320-wide `lm_head` projection so
+    // neither prompt tokens nor right-padding tokens materialize vocabulary-wide buffers.
+    let shape = lanes.shape();
+    let flat_lanes = if shape[0] == 1 {
+        lanes.retain()?
+    } else {
+        context.reshape(lanes, &[1, shape[0] * shape[1], shape[2]])?
     };
-    Ok(DifferentiableForwardOutput {
-        vocabulary_logits: context.astype(&logits, MlxDtype::Float32)?,
-        ple_alignment_scores,
-    })
+    let answer_lanes = context.take_axis(&flat_lanes, logit_positions, 1)?;
+    let (mixed_answer, _) = read_lanes_single(
+        context,
+        &answer_lanes,
+        &weights.final_mixer,
+        config.residual_lane_count as i32,
+        config.hidden_size as i32,
+        f32::from_bits(config.rms_norm_epsilon_bits),
+    )?;
+    let logits = weights.lm_head.apply(context, &mixed_answer)?;
+    Ok(context.astype(&logits, MlxDtype::Float32)?)
+}
+
+fn build_checkpointed_layer_segment(
+    segment_config: Qwen4CheckpointConfig,
+    segment_weights: Rc<Qwen4LanguageWeights>,
+    layer_start: usize,
+    layer_end: usize,
+) -> Result<MlxClosure, Qwen4NgramCompilerError> {
+    let raw_closure = MlxClosure::from_fn(
+        move |inputs: &[MlxArray]| -> Result<Vec<MlxArray>, MlxCError> {
+            let ctx = runtime_integration::platform_bindings_context()?;
+            let mut lanes = inputs[0].retain()?;
+            for layer_weights in &segment_weights.layers[layer_start..layer_end] {
+                lanes = run_empty_state_attn_and_moe(
+                    &ctx,
+                    &segment_config,
+                    &segment_weights,
+                    layer_weights,
+                    &lanes,
+                )
+                .map_err(|error| MlxCError {
+                    operation: "run_empty_state_attn_and_moe",
+                    description: error.to_string(),
+                })?;
+            }
+            Ok(vec![lanes])
+        },
+    )?;
+    Ok(raw_closure.checkpointed()?)
 }
 
 /// Runs `embed_tokens` and all decoder layers strictly upstream of `config.ngram_layer_index`.

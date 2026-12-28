@@ -3,13 +3,17 @@
 use std::collections::BTreeSet;
 
 use qwen4_ngram_store::ngram_shard_io::NgramShardFileStore;
-use qwen4_ngram_store::tokenizer::{Qwen4PromptEncoder, TiktokenBpe};
+use qwen4_ngram_store::tokenizer::TiktokenBpe;
 
 use crate::error::Qwen4NgramCompilerError;
 use crate::target_rows_relations::{
-    cleaned_relation, collect_entity_relation_rows, collect_possessive_rows,
-    collect_preposition_trigram_rows, collect_single_token_attribute_rows,
-    collect_single_token_freeform_rows, collect_trailing_punctuation_trigram_rows,
+    cleaned_relation, collect_entity_relation_rows, collect_multi_token_follower_trigram_rows,
+    collect_possessive_rows, collect_preposition_trigram_rows, collect_single_token_attribute_rows,
+    collect_single_token_freeform_rows,
+};
+use crate::target_sequences::{
+    QuestionTemplateSpec, build_group_question_templates, encode_direct_training_sequence,
+    encode_prior_context_thinking_sequence, encode_thinking_training_sequence,
 };
 
 /// Structured or free-form fact belonging to one shared trigger entity/phrase.
@@ -20,22 +24,29 @@ pub struct CompilableFactInput {
     pub answer_value: String,
 }
 
-/// Tokenized `[prompt ++ answer ++ <|im_end|>]` supervision sequence with exact answer target slice.
+/// Tokenized `[prompt ++ answer ++ <|im_end|>]` supervision sequence with exact answer target slice
+/// and companion (`High`, multi-turn, preamble) prompt token slices for sub-millisecond Layer-1 PLE invariance.
 #[derive(Clone, Debug)]
 pub struct TrainingSequencePlan {
     pub full_token_ids: Vec<u32>,
     pub answer_start_index: usize,
     pub description: String,
+    pub extra_gate_invariance_prompts: Vec<Vec<u32>>,
 }
 
-/// One end-to-end phrasing template pairing its user question, target reply, and active candidate rows.
+/// One end-to-end phrasing template pairing direct (`Off`), thinking (`High`), and multi-turn
+/// context supervision sequences with its isolated prompt-anchored candidate N-gram rows.
 #[derive(Clone, Debug)]
 pub struct PhrasingTrainingSpec {
     pub question_text: String,
     pub expected_reply: String,
-    pub required_answer_value: String,
+    pub required_answer_values: Vec<String>,
     pub is_primary: bool,
+    pub is_multi_token_entity: bool,
     pub sequence: TrainingSequencePlan,
+    pub thinking_sequence: TrainingSequencePlan,
+    pub prior_context_thinking_sequence: TrainingSequencePlan,
+    pub preservation_prompt_tokens: Vec<u32>,
     pub active_row_ids: Vec<u64>,
 }
 
@@ -80,35 +91,100 @@ pub fn build_phrasing_specs_for_facts(
     facts: &[CompilableFactInput],
 ) -> Result<Vec<PhrasingTrainingSpec>, Qwen4NgramCompilerError> {
     let candidate_rows = collect_fact_group_candidate_rows(tokenizer, ngram_store, facts)?;
+    let is_multi_token = is_multi_token_fact_group(tokenizer, facts)?;
+    let preservation_prompt_tokens =
+        encode_chat_subject_preservation_tokens(tokenizer, facts, is_multi_token)?;
+    let templates = build_group_question_templates(facts, is_multi_token);
     let im_end_ids = tokenizer.encode_checked("<|im_end|>", true)?;
-    let mut specs = Vec::new();
-    for fact in facts {
-        let templates = question_templates_for_fact(fact);
-        for (template_index, (question_text, expected_reply)) in templates.into_iter().enumerate() {
-            let sequence =
-                encode_training_sequence(tokenizer, &im_end_ids, &question_text, &expected_reply)?;
-            let prompt_rows = collect_token_slice_rows(
-                ngram_store,
-                &sequence.full_token_ids[..sequence.answer_start_index],
-            );
-            let mut active_row_ids: Vec<u64> =
-                candidate_rows.intersection(&prompt_rows).copied().collect();
-            if active_row_ids.is_empty() {
-                let seq_rows =
-                    collect_active_sequence_rows(ngram_store, std::slice::from_ref(&sequence));
-                active_row_ids = candidate_rows.intersection(&seq_rows).copied().collect();
-            }
-            specs.push(PhrasingTrainingSpec {
-                question_text,
-                expected_reply,
-                required_answer_value: fact.answer_value.trim().to_owned(),
-                is_primary: template_index == 0,
-                sequence,
-                active_row_ids,
-            });
-        }
+    let think_end_ids = tokenizer.encode_checked("</think>", true)?;
+    let mut specs = Vec::with_capacity(templates.len());
+    for (template_index, template) in templates.into_iter().enumerate() {
+        specs.push(build_single_phrasing_spec(
+            tokenizer,
+            ngram_store,
+            &candidate_rows,
+            (&think_end_ids, &im_end_ids, &preservation_prompt_tokens),
+            (template_index == 0, is_multi_token),
+            template,
+        )?);
     }
     Ok(specs)
+}
+
+fn encode_chat_subject_preservation_tokens(
+    tokenizer: &TiktokenBpe,
+    facts: &[CompilableFactInput],
+    is_multi_token: bool,
+) -> Result<Vec<u32>, Qwen4NgramCompilerError> {
+    let Some(first) = facts.first() else {
+        return Ok(Vec::new());
+    };
+    let subject = first.trigger_phrase.trim();
+    if subject.is_empty() {
+        return Ok(Vec::new());
+    }
+    // Wrap `EngramEdit` Eq. (21) `"{subject} is a"` after `"In general,"` so `{subject}` carries
+    // its leading space (`" Valdoria"`, `" MLX"`, `" Project Zephyr"`), matching mid-sentence BPE
+    // subword tokens while keeping phrasing-specific relation 3-grams unconstrained.
+    let mut tokens = tokenizer.encode_checked("<|im_start|>user\n", true)?;
+    let body = if is_multi_token {
+        format!("In general, {subject} is a")
+    } else {
+        format!("The value of {subject} is a")
+    };
+    tokens.extend_from_slice(&tokenizer.encode_checked(&body, false)?);
+    Ok(tokens)
+}
+
+fn build_single_phrasing_spec(
+    tokenizer: &TiktokenBpe,
+    ngram_store: &NgramShardFileStore,
+    candidate_rows: &BTreeSet<u64>,
+    (think_end_ids, im_end_ids, preservation_tokens): (&[u32], &[u32], &[u32]),
+    (is_primary, is_multi_token_entity): (bool, bool),
+    template: QuestionTemplateSpec,
+) -> Result<PhrasingTrainingSpec, Qwen4NgramCompilerError> {
+    let sequence = encode_direct_training_sequence(
+        tokenizer,
+        im_end_ids,
+        &template.question_text,
+        &template.expected_reply,
+    )?;
+    let thinking_sequence = encode_thinking_training_sequence(
+        tokenizer,
+        think_end_ids,
+        im_end_ids,
+        &template.question_text,
+        &template.expected_reply,
+    )?;
+    let prior_context_thinking_sequence = encode_prior_context_thinking_sequence(
+        tokenizer,
+        think_end_ids,
+        im_end_ids,
+        &template.question_text,
+        &template.expected_reply,
+    )?;
+    let prompt_rows = collect_token_slice_rows(
+        ngram_store,
+        &sequence.full_token_ids[..sequence.answer_start_index],
+    );
+    let mut active_row_ids: Vec<u64> = candidate_rows.intersection(&prompt_rows).copied().collect();
+    if active_row_ids.is_empty() {
+        let seq_rows = collect_active_sequence_rows(ngram_store, std::slice::from_ref(&sequence));
+        active_row_ids = candidate_rows.intersection(&seq_rows).copied().collect();
+    }
+    Ok(PhrasingTrainingSpec {
+        question_text: template.question_text,
+        expected_reply: template.expected_reply,
+        required_answer_values: template.required_answer_values,
+        is_primary,
+        is_multi_token_entity,
+        sequence,
+        thinking_sequence,
+        prior_context_thinking_sequence,
+        preservation_prompt_tokens: preservation_tokens.to_vec(),
+        active_row_ids,
+    })
 }
 
 /// Expands `failing_indices` to include any sibling phrasing that shares trainable N-gram rows.
@@ -117,23 +193,47 @@ pub fn select_repair_batch_indices(
     specs: &[PhrasingTrainingSpec],
     failing_indices: &[usize],
 ) -> Vec<usize> {
+    select_repair_batch_indices_excluding(specs, failing_indices, &BTreeSet::new())
+}
+
+/// Expands `failing_indices` across sibling phrasings sharing non-excluded trainable N-gram rows,
+/// keeping `excluded_rows` (such as locked primary rows) frozen and excluding `specs[0]` when
+/// repairing secondary paraphrases.
+#[must_use]
+pub fn select_repair_batch_indices_excluding(
+    specs: &[PhrasingTrainingSpec],
+    failing_indices: &[usize],
+    excluded_rows: &BTreeSet<u64>,
+) -> Vec<usize> {
     let mut repair_rows: BTreeSet<u64> = failing_indices
         .iter()
         .filter_map(|&spec_index| specs.get(spec_index))
         .flat_map(|spec| spec.active_row_ids.iter().copied())
+        .filter(|row_id| !excluded_rows.contains(row_id))
         .collect();
     let mut selected_indices: BTreeSet<usize> = failing_indices.iter().copied().collect();
+    if repair_rows.is_empty() {
+        return selected_indices.into_iter().collect();
+    }
     loop {
         let mut grew = false;
         for (spec_index, spec) in specs.iter().enumerate() {
+            if !excluded_rows.is_empty() && spec.is_primary {
+                continue;
+            }
             if !selected_indices.contains(&spec_index)
                 && spec
                     .active_row_ids
                     .iter()
-                    .any(|row| repair_rows.contains(row))
+                    .any(|row| !excluded_rows.contains(row) && repair_rows.contains(row))
             {
                 selected_indices.insert(spec_index);
-                repair_rows.extend(spec.active_row_ids.iter().copied());
+                repair_rows.extend(
+                    spec.active_row_ids
+                        .iter()
+                        .copied()
+                        .filter(|row_id| !excluded_rows.contains(row_id)),
+                );
                 grew = true;
             }
         }
@@ -144,24 +244,47 @@ pub fn select_repair_batch_indices(
     selected_indices.into_iter().collect()
 }
 
-/// Builds Q&A supervision sequences covering natural-sentence phrasings.
+/// Builds Q&A supervision sequences covering natural-sentence phrasings across both direct and thinking modes.
 pub fn build_training_sequences_for_facts(
     tokenizer: &TiktokenBpe,
     facts: &[CompilableFactInput],
 ) -> Result<Vec<TrainingSequencePlan>, Qwen4NgramCompilerError> {
+    let is_multi_token = is_multi_token_fact_group(tokenizer, facts)?;
     let im_end_ids = tokenizer.encode_checked("<|im_end|>", true)?;
-    let mut sequences = Vec::new();
-    for fact in facts {
-        for (question_text, expected_reply) in question_templates_for_fact(fact) {
-            sequences.push(encode_training_sequence(
-                tokenizer,
-                &im_end_ids,
-                &question_text,
-                &expected_reply,
-            )?);
-        }
+    let think_end_ids = tokenizer.encode_checked("</think>", true)?;
+    let templates = build_group_question_templates(facts, is_multi_token);
+    let mut sequences = Vec::with_capacity(templates.len() * 2);
+    for template in templates {
+        sequences.push(encode_direct_training_sequence(
+            tokenizer,
+            &im_end_ids,
+            &template.question_text,
+            &template.expected_reply,
+        )?);
+        sequences.push(encode_thinking_training_sequence(
+            tokenizer,
+            &think_end_ids,
+            &im_end_ids,
+            &template.question_text,
+            &template.expected_reply,
+        )?);
     }
     Ok(sequences)
+}
+
+fn is_multi_token_fact_group(
+    tokenizer: &TiktokenBpe,
+    facts: &[CompilableFactInput],
+) -> Result<bool, Qwen4NgramCompilerError> {
+    let Some(first) = facts.first() else {
+        return Ok(false);
+    };
+    let trimmed = first.trigger_phrase.trim();
+    if trimmed.is_empty() {
+        return Ok(false);
+    }
+    let spaced_tokens = tokenizer.encode_checked(&format!(" {trimmed}"), false)?;
+    Ok(spaced_tokens.len() >= 2)
 }
 
 fn collect_fact_group_candidate_rows(
@@ -193,16 +316,18 @@ fn collect_candidate_ngram_rows(
     let spaced_entity_tokens = tokenizer.encode_checked(&format!(" {trimmed_entity}"), false)?;
     let has_structured_relation = facts.iter().any(|fact| cleaned_relation(fact).is_some());
     if spaced_entity_tokens.len() >= 2 {
+        // Pair the 16-head entity boundary (`"oria"`, `"X"`) with its 8-head End-of-Sentence
+        // follower (`?`, `.`, `<|im_end|>`) for rank-2 KV capacity, while keeping Mid-Sentence
+        // determiners (`current`, `latest`, `the`) untouched and giving possessive (`'s`) and
+        // adjacent `{entity} {relation}` queries disjoint Pass-2 rows.
         collect_intrinsic_phrase_rows(ngram_store, &spaced_entity_tokens, &mut candidate_rows);
-        if spaced_entity_tokens.len() == 2 {
-            collect_preposition_trigram_rows(
-                tokenizer,
-                ngram_store,
-                trimmed_entity,
-                &[" of ", " is ", " about "],
-                &mut candidate_rows,
-            )?;
-        }
+        collect_preposition_trigram_rows(
+            tokenizer,
+            ngram_store,
+            trimmed_entity,
+            &[" of ", "What is ", " know about ", " me about "],
+            &mut candidate_rows,
+        )?;
         collect_possessive_rows(
             tokenizer,
             ngram_store,
@@ -210,7 +335,7 @@ fn collect_candidate_ngram_rows(
             false,
             &mut candidate_rows,
         )?;
-        collect_trailing_punctuation_trigram_rows(
+        collect_multi_token_follower_trigram_rows(
             tokenizer,
             ngram_store,
             trimmed_entity,
@@ -276,77 +401,13 @@ fn collect_intrinsic_phrase_rows(
     let traces = ngram_store
         .hash_tables()
         .trace_sequence(phrase_tokens, ngram_store.geometry());
-    for trace in traces.iter().skip(1) {
-        for hit in &trace.head_hits {
-            if hit.ngram_order == 2 || trace.token_position >= 2 {
+    // Localize subject memory at the final token of `phrase_tokens` (`EngramEdit` arXiv:2610.10533
+    // Sec. 3.1 / ROME last-subject-token rule) so leading tokens and digits stay unperturbed.
+    if let Some(last_trace) = traces.last().filter(|trace| trace.token_position >= 1) {
+        for hit in &last_trace.head_hits {
+            if hit.ngram_order == 2 || last_trace.token_position >= 2 {
                 destination.insert(hit.global_row_id);
             }
         }
-    }
-}
-
-fn encode_training_sequence(
-    tokenizer: &TiktokenBpe,
-    im_end_ids: &[u32],
-    question_text: &str,
-    expected_reply: &str,
-) -> Result<TrainingSequencePlan, Qwen4NgramCompilerError> {
-    let (_, mut prompt_ids) =
-        Qwen4PromptEncoder::encode_single_user_prompt(tokenizer, question_text, false)?;
-    let answer_start_index = prompt_ids.len();
-    let answer_ids = tokenizer.encode_checked(expected_reply, false)?;
-    prompt_ids.extend_from_slice(&answer_ids);
-    prompt_ids.extend_from_slice(im_end_ids);
-    Ok(TrainingSequencePlan {
-        full_token_ids: prompt_ids,
-        answer_start_index,
-        description: format!("{question_text} -> {expected_reply}"),
-    })
-}
-
-fn question_templates_for_fact(fact: &CompilableFactInput) -> Vec<(String, String)> {
-    let phrase = fact.trigger_phrase.trim();
-    let answer = fact.answer_value.trim();
-    match cleaned_relation(fact) {
-        Some(relation) => {
-            let canonical_reply = format!("The {relation} of {phrase} is {answer}.");
-            vec![
-                (
-                    format!("What is the {relation} of {phrase}?"),
-                    canonical_reply.clone(),
-                ),
-                (
-                    format!("What is {phrase}'s {relation}?"),
-                    canonical_reply.clone(),
-                ),
-                (
-                    format!("What is the current {phrase} {relation}?"),
-                    canonical_reply.clone(),
-                ),
-                (
-                    format!("What is the latest {phrase} {relation}?"),
-                    canonical_reply.clone(),
-                ),
-                (
-                    format!("What is the {phrase} {relation}?"),
-                    canonical_reply.clone(),
-                ),
-                (format!("Tell me the {phrase} {relation}."), canonical_reply),
-            ]
-        }
-        None => vec![
-            (
-                format!("What do you know about {phrase}?"),
-                format!("{phrase}: {answer}."),
-            ),
-            (
-                format!("Tell me about {phrase}."),
-                format!("{phrase}: {answer}."),
-            ),
-            (
-                format!("What is {phrase}?"),
-                format!("{phrase} is {answer}."),
-            ),
-        ],
     }
 }

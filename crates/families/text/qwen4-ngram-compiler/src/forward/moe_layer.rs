@@ -6,29 +6,46 @@ use qwen4_ngram_store::config::Qwen4CheckpointConfig;
 use crate::error::Qwen4NgramCompilerError;
 use crate::weights::MoeLayerWeights;
 
-/// Executes Qwen4's Top-8 routed experts + sigmoid-gated shared expert over `block_input` (`[1, T, H]`).
+/// Executes Qwen4's Top-8 routed experts + sigmoid-gated shared expert over `block_input` (`[B, T, H]`).
 pub fn forward_moe_block(
     context: &MlxBindingsContext,
     config: &Qwen4CheckpointConfig,
     moe: &MoeLayerWeights,
     block_input: &MlxArray,
 ) -> Result<MlxArray, Qwen4NgramCompilerError> {
+    let input_shape = block_input.shape();
+    let batch_size = input_shape[0];
+    let token_count = input_shape[1];
+    let hidden_size = config.hidden_size as i32;
+    // Flatten `[B, T, H]` -> `[1, B * T, H]` so `gather_quantized_matmul_affine` coalesces expert
+    // loads across all sequences in the batch while preserving exact token-independent routing.
+    let flat_tokens = batch_size * token_count;
+    let flat_input = if batch_size == 1 {
+        block_input.retain()?
+    } else {
+        context.reshape(block_input, &[1, flat_tokens, hidden_size])?
+    };
     let top_k = config.active_experts_per_token as i32;
     let total_experts = config.routed_expert_count as i32;
     let (expert_indices, expert_scores) =
-        route_top_k_experts(context, moe, block_input, total_experts, top_k)?;
-    let down_out = evaluate_routed_experts_mlp(context, moe, block_input, &expert_indices)?;
+        route_top_k_experts(context, moe, &flat_input, total_experts, top_k)?;
+    let down_out = evaluate_routed_experts_mlp(context, moe, &flat_input, &expert_indices)?;
     let sparse_out = reduce_weighted_expert_outputs(
         context,
         &down_out,
         &expert_scores,
-        block_input.shape()[1],
+        flat_tokens,
         top_k,
-        config.hidden_size as i32,
-        block_input.dtype(),
+        hidden_size,
+        flat_input.dtype(),
     )?;
-    let shared_out = forward_shared_expert(context, moe, block_input)?;
-    Ok(context.add(&sparse_out, &shared_out)?)
+    let shared_out = forward_shared_expert(context, moe, &flat_input)?;
+    let combined = context.add(&sparse_out, &shared_out)?;
+    if batch_size == 1 {
+        Ok(combined)
+    } else {
+        Ok(context.reshape(&combined, &[batch_size, token_count, hidden_size])?)
+    }
 }
 
 fn evaluate_routed_experts_mlp(
