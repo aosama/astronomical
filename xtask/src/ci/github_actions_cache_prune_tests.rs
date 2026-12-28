@@ -196,7 +196,7 @@ fn oversize_sccache_entries_are_deleted_even_when_newest() {
             "astronomical-v2-sccache-macOS-newest",
             "refs/heads/main",
             "2026-10-09",
-            700_000_000,
+            1_400_000_000,
         ),
         github_actions_cache_entry(
             2,
@@ -405,7 +405,7 @@ fn an_oversize_linux_sccache_entry_is_deleted() {
         "astronomical-v2-sccache-Linux-X64-huge",
         "refs/heads/main",
         "2026-10-09",
-        700_000_000,
+        1_400_000_000,
     )];
     let plan = deletion_plan(&entries, DEFAULT_REF);
     assert_eq!(plan.len(), 1);

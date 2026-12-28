@@ -59,6 +59,22 @@ fn should_widen_a_change_to_every_package_that_depends_on_it() {
 }
 
 #[test]
+fn should_collect_transitive_local_dependencies_including_dev_edges() {
+    assert_eq!(
+        fictional_graph().with_dependencies(&package_names(&["e2e"])),
+        package_names(&["core", "daemon", "e2e", "engine"])
+    );
+    assert_eq!(
+        fictional_graph().with_dependencies(&package_names(&["tool"])),
+        package_names(&["tool"])
+    );
+    assert_eq!(
+        fictional_graph().with_dependencies(&package_names(&["missing"])),
+        BTreeSet::new()
+    );
+}
+
+#[test]
 fn should_place_a_path_in_its_package_and_nothing_outside_one() {
     let workspace_graph = fictional_graph();
     assert_eq!(

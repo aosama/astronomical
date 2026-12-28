@@ -261,14 +261,13 @@ jobs:
             # the sccache store cannot grow past the cap while compiling. The cap must
             # exist before the first server start because sccache reads it once
             # at startup. sccache parses the value as a binary multiple, so
-            # 600M budgets 0.629 decimal GB of tracked entries: enough headroom
-            # below the decimal 0.68 GB entry ceiling enforced by
-            # cargo xtask save-sccache and cargo xtask prune-caches
-            # that the trimmed directory plus `github_actions_cache` archive overhead stays
-            # within budget. 600M instead of 400M because the run-forensics of
-            # 2026-10-31 showed the 400M budget evicting workspace test-lib
-            # objects (25 Rust misses with 96% hit rate on an unchanged tree).
-            printf 'SCCACHE_CACHE_SIZE=%s\n' "600M"
+            # 1200M budgets 1,258,291,200 bytes (1.172 GB) of tracked entries:
+            # enough headroom below the 1,360,000,000-byte (1.267 GB) entry
+            # ceiling enforced by cargo xtask save-sccache and cargo xtask
+            # prune-caches while eliminating the 58-crate LRU thrashing observed
+            # under 600M (77.78% Rust hit rate on a 1-crate change with >6.5 GB
+            # of unused repository github_actions_cache quota; issue #3614).
+            printf 'SCCACHE_CACHE_SIZE=%s\n' "1200M"
             # sccache refuses incremental compilation, and the workspace
             # profiles leave incremental on for the local edit loop (the
             # environment variable overrides the profile), so CI pins it
@@ -323,7 +322,7 @@ jobs:
           # skip the save, and compile cold on every run until Cargo.lock
           # moved. The same hash also rotates on a cargo-about bump, a rare
           # one-run cost accepted to keep a single pin manifest.
-          key: astronomical-v2-sccache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'third-party/tool-pins/Cargo.toml') }}-${{ hashFiles('Cargo.lock') }}
+          key: astronomical-v2-sccache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'third-party/tool-pins/Cargo.toml') }}-${{ hashFiles('Cargo.lock') }}-1200m
           restore-keys: |
             astronomical-v2-sccache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'third-party/tool-pins/Cargo.toml') }}-${{ hashFiles('Cargo.lock') }}-
             astronomical-v2-sccache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'third-party/tool-pins/Cargo.toml') }}-
@@ -558,7 +557,7 @@ jobs:
         if: ${{ !cancelled() && github.ref_name == github.event.repository.default_branch }}
         env:
           GH_TOKEN: ${{ github.token }}
-        run: xtask save-sccache "astronomical-v2-sccache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'third-party/tool-pins/Cargo.toml') }}-${{ hashFiles('Cargo.lock') }}"
+        run: xtask save-sccache "astronomical-v2-sccache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'third-party/tool-pins/Cargo.toml') }}-${{ hashFiles('Cargo.lock') }}-1200m"
         timeout-minutes: 2
       - name: Save sccache to the github_actions_cache
         id: sccache-cache-save
@@ -576,7 +575,7 @@ jobs:
           operation: save
           owner: sccache
           path: ~/Library/Caches/Astronomical/sccache
-          key: astronomical-v2-sccache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'third-party/tool-pins/Cargo.toml') }}-${{ hashFiles('Cargo.lock') }}
+          key: astronomical-v2-sccache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'third-party/tool-pins/Cargo.toml') }}-${{ hashFiles('Cargo.lock') }}-1200m
       - name: Prune surplus github_actions_cache entries
         # Multiple sccache generations exceed the 10 GB `github_actions_cache` limit,
         # which makes GitHub evict the small native build entry and forces the
@@ -1197,13 +1196,13 @@ jobs:
   # every lane, and a legitimately skipped build (site-only change) skips
   # them with it; the CI verdict fails the first case and accepts the second
   # under the classifier's decision.
-  # The unit lane was the last and longest link of the critical path: 6,275
-  # tests took a median of 137 seconds on one runner, about a quarter of the
-  # 530 seconds a pull request waited for its verdict, because the runner has
-  # three cores and the GPU tests run one at a time. Two runners each take
-  # every other test (nextest's slice partition, which deals tests out in
-  # turn so the slow GPU tests of one binary land on both). The matrix is one
-  # job to the verdict, like the Linux lane's two architectures.
+  # The unit lane was the last and longest link of the critical path: once
+  # `macOS build` finishes, all other macOS lanes except `integration-tests`
+  # (one runner) have already completed, leaving four of the five concurrent
+  # macOS runner slots free. Four runners each take every fourth test
+  # (nextest's slice partition deals tests out round-robin so slow GPU tests
+  # spread evenly across all four slices). The matrix stays one job to the
+  # verdict, like the Linux lane's two architectures.
   unit-tests:
     name: Unit tests
     needs: [detect-changes, rust-core]
@@ -1215,10 +1214,10 @@ jobs:
     runs-on: xcode-27
     timeout-minutes: 10
     strategy:
-      # One half failing must not hide what the other half would report.
+      # One slice failing must not hide what the other slices would report.
       fail-fast: false
       matrix:
-        test_slice: [1, 2]
+        test_slice: [1, 2, 3, 4]
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1251,7 +1250,7 @@ jobs:
           # which nextest extracts from the archive before the first test
           # starts; its digest was pinned into these binaries at compile time.
           export ASTRONOMICAL_MLX_METALLIB_PATH="$RUNNER_TEMP/nextest-extract/target/debug/Resources/share/mlx/mlx.metallib"
-          cargo-nextest nextest run --no-tests="$NO_TESTS_POLICY" --archive-file "$RUNNER_TEMP/nextest-archive/unit-lib.tar.zst" --extract-to "$RUNNER_TEMP/nextest-extract" --extract-overwrite -E 'kind(lib)' --partition "slice:${{ matrix.test_slice }}/2"
+          cargo-nextest nextest run --no-tests="$NO_TESTS_POLICY" --archive-file "$RUNNER_TEMP/nextest-archive/unit-lib.tar.zst" --extract-to "$RUNNER_TEMP/nextest-extract" --extract-overwrite -E 'kind(lib)' --partition "slice:${{ matrix.test_slice }}/4"
 
   integration-tests:
     name: Integration, REST and end-to-end tests
@@ -1690,9 +1689,15 @@ jobs:
   record-verified-work:
     name: Record verified work
     needs: [detect-changes, verdict]
-    # Only a run that tested every package proves the tree: a pull request
-    # narrowed by test impact selection leaves its merge a full run.
-    if: ${{ !cancelled() && needs.verdict.result == 'success' && needs.detect-changes.outputs.macos_verification_required == 'true' && needs.detect-changes.outputs.rust_test_selection == 'all' && github.event_name != 'workflow_dispatch' }}
+    # Whole-repository `HEAD^{tree}` hashing makes verified-tree reuse sound
+    # for narrowed pull requests as well as full runs: untouched packages
+    # already passed on the pull request's base commit on `main`, and
+    # `rust_test_selection` tested the full transitive reverse-dependent and
+    # external-reader closure of the pull request's diff. After merge,
+    # `Tree(main) == verified_tree` holds if and only if `main` did not move
+    # since that base commit; any concurrent merge on `main` yields a distinct
+    # tree SHA that misses `verified-tree-*` and runs full default-branch CI.
+    if: ${{ !cancelled() && needs.verdict.result == 'success' && needs.detect-changes.outputs.macos_verification_required == 'true' && github.event_name != 'workflow_dispatch' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:

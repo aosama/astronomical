@@ -35,7 +35,7 @@ use std::path::Path;
 use std::process::Command;
 
 pub(crate) use narrowed_alias::{alias_arguments, narrowed_alias_arguments, whole_alias_arguments};
-pub(crate) use selection::{RustTestSelection, select_rust_tests};
+pub(crate) use selection::{RustTestSelection, is_beneath_one_of, readers_of, select_rust_tests};
 pub(crate) use workspace_graph::WorkspaceGraph;
 
 /// The package whose `rest_api_tests` target the REST lane runs.
@@ -158,20 +158,28 @@ fn alias_runner_texts(repository_root: &Path) -> Result<Vec<String>, String> {
     Ok(runner_texts)
 }
 
+pub(crate) type WorkspacePackageInputs = (WorkspaceGraph, BTreeMap<String, BTreeSet<String>>);
+
 type SelectionInputs = (
     WorkspaceGraph,
     BTreeMap<String, BTreeSet<String>>,
     BTreeSet<String>,
 );
 
-fn read_selection_inputs(repository_root: &Path) -> Result<SelectionInputs, String> {
+pub(crate) fn workspace_package_inputs(
+    repository_root: &Path,
+) -> Result<WorkspacePackageInputs, String> {
     let workspace_graph =
         WorkspaceGraph::from_metadata(&workspace_metadata(repository_root)?, repository_root)?;
     let known_repository_files = tracked_repository_files(repository_root)?;
-    let external_readers =
-        external_readers(repository_root, &workspace_graph, &known_repository_files);
+    let readers = external_readers(repository_root, &workspace_graph, &known_repository_files);
+    Ok((workspace_graph, readers))
+}
+
+fn read_selection_inputs(repository_root: &Path) -> Result<SelectionInputs, String> {
+    let (workspace_graph, readers) = workspace_package_inputs(repository_root)?;
     let lane_package_names = lane_package_names(repository_root)?;
-    Ok((workspace_graph, external_readers, lane_package_names))
+    Ok((workspace_graph, readers, lane_package_names))
 }
 
 /// The answer as the classifier publishes it.

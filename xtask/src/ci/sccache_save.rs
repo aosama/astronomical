@@ -8,11 +8,13 @@
 use std::path::Path;
 use std::process::Command;
 
-/// 600M binary `sccache` cap = 629,145,600 tracked bytes; the directory trim
-/// and the stored-entry refusal share a decimal 680 MB ceiling so the saved
-/// entry plus `github_actions_cache` archive overhead stays under the prune's family ceiling.
-const MAX_DIRECTORY_BYTES: u64 = 680_000_000;
-const MAX_ENTRY_BYTES: u64 = 680_000_000;
+/// 1200M `sccache` cap = 1,258,291,200 tracked bytes (1.172 GB at 2^30 bytes/GB);
+/// the directory trim and stored-entry refusal share a 1,360,000,000-byte
+/// (1.267 GB) ceiling so the saved entry plus `github_actions_cache` archive
+/// overhead stays under the prune's family ceiling while avoiding the 58-crate
+/// LRU eviction observed under the former 600M cap.
+const MAX_DIRECTORY_BYTES: u64 = 1_360_000_000;
+const MAX_ENTRY_BYTES: u64 = 1_360_000_000;
 
 /// The save decision the workflow's thin save step consumes. An exact-key
 /// restore skips the save step entirely, so this gate exists to shrink the

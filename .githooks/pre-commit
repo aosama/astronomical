@@ -7,10 +7,23 @@ REPOSITORY_ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || {
     exit 1
 }
 
+# Build xtask once for the entire hook and invoke the compiled binary directly
+# so ten sequential checks do not each pay Cargo's manifest and lockfile startup.
+cargo build --quiet --manifest-path "${REPOSITORY_ROOT}/xtask/Cargo.toml" -p xtask --bin xtask
+XTASK_TARGET_DIRECTORY="${CARGO_TARGET_DIR:-${REPOSITORY_ROOT}/target}"
+XTASK_BINARY="${XTASK_TARGET_DIRECTORY}/debug/xtask"
+run_xtask() {
+    if [ -x "${XTASK_BINARY}" ]; then
+        "${XTASK_BINARY}" "$@"
+    else
+        cargo run --quiet --manifest-path "${REPOSITORY_ROOT}/xtask/Cargo.toml" -p xtask -- "$@"
+    fi
+}
+
 # Identity first: it is instant, and a commit carrying a personal email is
 # public forever once pushed, so it must not wait behind slower checks.
 printf '%s\n' "[pre-commit] status=start check=commit-identity root=${REPOSITORY_ROOT}"
-if cargo run --quiet --manifest-path "${REPOSITORY_ROOT}/xtask/Cargo.toml" -p xtask -- commit-identity --staged; then
+if run_xtask commit-identity --staged; then
     printf '%s\n' "[pre-commit] status=success check=commit-identity"
 else
     printf '%s\n' "[pre-commit] status=failed check=commit-identity" >&2
@@ -22,7 +35,7 @@ started_epoch_seconds="$(date +%s)"
 # The manifest path pins the build to this checkout's xtask while the
 # source-size staged scan itself follows the invoking repository, so the hook
 # stays faithful in worktrees and other checkouts.
-if cargo run --quiet --manifest-path "${REPOSITORY_ROOT}/xtask/Cargo.toml" -p xtask -- source-size --staged; then
+if run_xtask source-size --staged; then
     elapsed_seconds=$(( $(date +%s) - started_epoch_seconds ))
     printf '%s\n' "[pre-commit] status=success check=staged-source-size elapsed_seconds=${elapsed_seconds}"
 else
@@ -36,7 +49,7 @@ fi
 # in dedicated submodules. Scans without compiling in milliseconds.
 if git diff --cached --name-only | grep -Eq '(^|/)mod\.rs$'; then
     printf '%s\n' "[pre-commit] status=start check=mod-wiring root=${REPOSITORY_ROOT}"
-    if cargo run --quiet --manifest-path "${REPOSITORY_ROOT}/xtask/Cargo.toml" -p xtask -- check-mod-wiring; then
+    if run_xtask check-mod-wiring; then
         printf '%s\n' "[pre-commit] status=success check=mod-wiring"
     else
         printf '%s\n' "[pre-commit] status=failed check=mod-wiring" >&2
@@ -52,7 +65,7 @@ fi
 # one of them is staged.
 if git diff --cached --name-only | grep -Eq '^apps/shared-palette\.yaml$|^apps/thin-talk/web/src/tokens\.css$|^apps/daemon/console/console\.css$'; then
     printf '%s\n' "[pre-commit] status=start check=shared-palette root=${REPOSITORY_ROOT}"
-    if cargo run --quiet --manifest-path "${REPOSITORY_ROOT}/xtask/Cargo.toml" -p xtask -- shared-palette --check; then
+    if run_xtask shared-palette --check; then
         printf '%s\n' "[pre-commit] status=success check=shared-palette"
     else
         printf '%s\n' "[pre-commit] status=failed check=shared-palette" >&2
@@ -82,7 +95,7 @@ if git diff --cached --name-only | grep -Eq '\.rs$|^crap-baseline\.json$|^crap-a
         printf '%s\n' '[pre-commit] hint=cargo-crap is required (this hook is the sole complexity gate): brew install cargo-binstall && cargo binstall cargo-crap' >&2
         exit 1
     fi
-    if cargo run --quiet --manifest-path "${REPOSITORY_ROOT}/xtask/Cargo.toml" -p xtask -- crap-baseline; then
+    if run_xtask crap-baseline; then
         gate_elapsed_seconds=$(( $(date +%s) - gate_started_epoch_seconds ))
         printf '%s\n' "[pre-commit] status=success check=crap-complexity-ratchet elapsed_seconds=${gate_elapsed_seconds}"
     else
@@ -104,7 +117,7 @@ fi
 if git diff --cached --name-only | grep -Eq '\.(rs|swift|tsx?)$|^duplication-baseline\.json$'; then
     printf '%s\n' "[pre-commit] status=start check=duplication-ratchet root=${REPOSITORY_ROOT}"
     duplication_started_epoch_seconds="$(date +%s)"
-    if cargo run --quiet --manifest-path "${REPOSITORY_ROOT}/xtask/Cargo.toml" -p xtask -- check-duplication --top 5; then
+    if run_xtask check-duplication --top 5; then
         duplication_elapsed_seconds=$(( $(date +%s) - duplication_started_epoch_seconds ))
         printf '%s\n' "[pre-commit] status=success check=duplication-ratchet elapsed_seconds=${duplication_elapsed_seconds}"
     else
@@ -132,7 +145,7 @@ if git diff --cached --name-only | grep -Eq '\.rs$|\.metal$|\.h$'; then
     if [ "$(uname -s)" != "Darwin" ]; then
         metal_compile_argument="--skip-compile"
     fi
-    if cargo run --quiet --manifest-path "${REPOSITORY_ROOT}/xtask/Cargo.toml" -p xtask -- check-metal-kernels ${metal_compile_argument:+"$metal_compile_argument"}; then
+    if run_xtask check-metal-kernels ${metal_compile_argument:+"$metal_compile_argument"}; then
         metal_elapsed_seconds=$(( $(date +%s) - metal_started_epoch_seconds ))
         printf '%s\n' "[pre-commit] status=success check=metal-kernels elapsed_seconds=${metal_elapsed_seconds}"
     else
@@ -165,7 +178,7 @@ if git diff --cached --name-only | grep -q '\.rs$'; then
     # lane runs.
     printf '%s\n' "[pre-commit] status=start check=function-length-budget root=${REPOSITORY_ROOT}"
     budget_started_epoch_seconds="$(date +%s)"
-    if cargo run --quiet --manifest-path "${REPOSITORY_ROOT}/xtask/Cargo.toml" -p xtask -- function-length-budget; then
+    if run_xtask function-length-budget; then
         budget_elapsed_seconds=$(( $(date +%s) - budget_started_epoch_seconds ))
         printf '%s\n' "[pre-commit] status=success check=function-length-budget elapsed_seconds=${budget_elapsed_seconds}"
     else
@@ -187,7 +200,7 @@ fi
 if git diff --cached --name-only | grep -Eq '^crates/.+(\.rs|/Cargo\.toml)$|^Cargo\.(toml|lock)$|^clippy\.toml$|^rust-toolchain(\.toml)?$|^\.cargo/'; then
     printf '%s\n' "[pre-commit] status=start check=model-serving-default-features root=${REPOSITORY_ROOT}"
     default_features_started_epoch_seconds="$(date +%s)"
-    if cargo run --quiet --manifest-path "${REPOSITORY_ROOT}/xtask/Cargo.toml" -p xtask -- model-serving-default-features --staged; then
+    if run_xtask model-serving-default-features --staged; then
         default_features_elapsed_seconds=$(( $(date +%s) - default_features_started_epoch_seconds ))
         printf '%s\n' "[pre-commit] status=success check=model-serving-default-features elapsed_seconds=${default_features_elapsed_seconds}"
     else
@@ -199,17 +212,16 @@ if git diff --cached --name-only | grep -Eq '^crates/.+(\.rs|/Cargo\.toml)$|^Car
 fi
 
 # Acceptance tests with every feature on (`cargo xtask
-# lint-acceptance-features`, whose module comment records why and what it
-# costs). Their journeys sit behind features, so the default-world pass above
+# lint-acceptance-features --staged`, whose module comment records why and what
+# it costs). Their journeys sit behind features, so the default-world pass above
 # never type-checks them and no GitHub Actions lane compiles the crate.
-# Gated on any staged Rust source, not on acceptance paths, because the
-# breaks it guards against came from crates the acceptance tests only
-# consume (issues #2052 and #2076). Feature-gated acceptance code is thereby
-# held to the same 80-line function budget as the default world.
-if git diff --cached --name-only | grep -q '\.rs$'; then
+# `--staged` skips commits outside `astronomical-acceptance`'s transitive
+# dependency and external-reader closure while failing closed on manifests,
+# lockfiles, and workspace-wide configuration.
+if git diff --cached --name-only | grep -Eq '\.rs$|Cargo\.(toml|lock)$|^clippy\.toml$|^rust-toolchain(\.toml)?$|^\.cargo/|^verification/acceptance/'; then
     printf '%s\n' "[pre-commit] status=start check=acceptance-all-features root=${REPOSITORY_ROOT}"
     acceptance_started_epoch_seconds="$(date +%s)"
-    if cargo run --quiet --manifest-path "${REPOSITORY_ROOT}/xtask/Cargo.toml" -p xtask -- lint-acceptance-features; then
+    if run_xtask lint-acceptance-features --staged; then
         acceptance_elapsed_seconds=$(( $(date +%s) - acceptance_started_epoch_seconds ))
         printf '%s\n' "[pre-commit] status=success check=acceptance-all-features elapsed_seconds=${acceptance_elapsed_seconds}"
     else
@@ -228,7 +240,7 @@ fi
 if git diff --cached --name-only | grep -q '^crates/foundation/memory-policy/'; then
     printf '%s\n' "[pre-commit] status=start check=memory-policy-coverage-floor root=${REPOSITORY_ROOT}"
     coverage_started_epoch_seconds="$(date +%s)"
-    if cargo run --quiet --manifest-path "${REPOSITORY_ROOT}/xtask/Cargo.toml" -p xtask -- coverage-floor; then
+    if run_xtask coverage-floor; then
         coverage_elapsed_seconds=$(( $(date +%s) - coverage_started_epoch_seconds ))
         printf '%s\n' "[pre-commit] status=success check=memory-policy-coverage-floor elapsed_seconds=${coverage_elapsed_seconds}"
     else

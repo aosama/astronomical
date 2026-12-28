@@ -208,6 +208,10 @@ fn should_run_in_full_when_no_record_of_the_tree_exists() {
     let outputs = scenario.classify("push");
 
     assert!(outputs.contains(MACOS_REQUIRED), "{outputs}");
+    assert!(
+        outputs.contains("swift_node_required=true"),
+        "a full default-branch push must keep swift-node so SwiftPM github_actions_cache entries stay warm: {outputs}"
+    );
     assert!(scenario.was_gh_called());
 }
 

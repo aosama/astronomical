@@ -115,7 +115,7 @@ fn is_manifest_or_workspace_setting(changed_path: &str) -> bool {
 
 /// Packages that read `changed_path`, or a folder holding it, or a file
 /// beneath it when the changed path is itself a folder.
-fn readers_of(
+pub(crate) fn readers_of(
     changed_path: &str,
     external_readers: &BTreeMap<String, BTreeSet<String>>,
 ) -> BTreeSet<String> {
@@ -130,7 +130,7 @@ fn readers_of(
     reader_names
 }
 
-fn is_beneath_one_of(changed_path: &str, folders: &[&str]) -> bool {
+pub(crate) fn is_beneath_one_of(changed_path: &str, folders: &[&str]) -> bool {
     for folder in folders {
         if is_same_or_beneath(changed_path, folder) {
             return true;
