@@ -12,8 +12,7 @@ use crate::coordinator::database::Qwen4NgramCompilerSession;
 use crate::coordinator::staged_polish::PolishGroupRequest;
 use crate::error::Qwen4NgramCompilerError;
 use crate::expression_generation::{
-    GeneratedExpression, build_expression_generation_messages, expression_suite_from_provenance,
-    parse_generated_expressions,
+    GeneratedExpression, build_expression_generation_messages, parse_generated_expressions,
 };
 use crate::fact_compiler::engram_edit_stage2::EngramEditCompileRequest;
 use crate::fact_compiler::{CompiledRowPayload, compile_facts_via_engram_edit};
@@ -226,21 +225,11 @@ impl Qwen4NgramCompilerSession {
         let mut completed_groups = 0_usize;
         let mut mutated_rows = false;
         for phrase_key in &pending_phrases {
-            let group_inputs = self.collect_group_compilable_inputs(phrase_key);
-            if group_inputs.is_empty() {
+            let specs = self.rebuild_group_specs_from_catalog(phrase_key)?;
+            if specs.is_empty() {
                 continue;
             }
             let started_at = Instant::now();
-            // Rebuild the exact expression suite the original compile verified (no fresh
-            // generation, no drift) so reuse_or_run_verifications can keep passing records.
-            let provenances = self.group_expression_provenances(phrase_key);
-            let generated = expression_suite_from_provenance(&group_inputs, &provenances);
-            let specs = build_phrasing_specs_with_generated_expressions(
-                &self.tokenizer,
-                &self.ngram_store,
-                &group_inputs,
-                &generated,
-            )?;
             let baseline_map = self.collect_phrase_group_baselines_map(phrase_key);
             let mut verifications =
                 self.reuse_or_run_verifications(phrase_key, &specs, &mut on_progress)?;
@@ -271,6 +260,9 @@ impl Qwen4NgramCompilerSession {
                 started_at.elapsed().as_secs_f64() * 1000.0,
                 true,
             )?;
+            if next_status == FactCompileStatus::Locked {
+                self.run_locality_battery_and_record(phrase_key, &mut on_progress);
+            }
             completed_groups += 1;
         }
         Ok((completed_groups, mutated_rows))
@@ -283,34 +275,20 @@ impl Qwen4NgramCompilerSession {
         on_progress: &mut impl FnMut(&str),
     ) -> Result<GroupCompileSummary, Qwen4NgramCompilerError> {
         if verifications.iter().all(|rec| rec.passed) {
-            self.update_group_verification_state(
-                args.phrase_key_lower,
+            return self.persist_and_summarize_group(
+                args,
                 FactCompileStatus::Locked,
                 verifications,
-                args.started_at.elapsed().as_secs_f64() * 1000.0,
-                false,
-            )?;
-            return Ok(build_summary_from_verifications(
-                FactCompileStatus::Locked,
-                verifications,
-                args.started_at.elapsed().as_secs_f32(),
-                args.restored_row_count,
-            ));
+                on_progress,
+            );
         }
         if should_yield_to_background(args.started_at, args.budget_secs, args.budget_mode) {
-            self.update_group_verification_state(
-                args.phrase_key_lower,
+            return self.persist_and_summarize_group(
+                args,
                 FactCompileStatus::Refining,
                 verifications,
-                args.started_at.elapsed().as_secs_f64() * 1000.0,
-                false,
-            )?;
-            return Ok(build_summary_from_verifications(
-                FactCompileStatus::Refining,
-                verifications,
-                args.started_at.elapsed().as_secs_f32(),
-                args.restored_row_count,
-            ));
+                on_progress,
+            );
         }
         let polish_deadline = select_polish_deadline(
             args.started_at,
@@ -339,6 +317,18 @@ impl Qwen4NgramCompilerSession {
         } else {
             FactCompileStatus::Refining
         };
+        self.persist_and_summarize_group(args, status, verifications, on_progress)
+    }
+
+    /// Persists the final verification state, runs the locality battery when the group locks,
+    /// and returns the compile summary with any locality warning appended.
+    fn persist_and_summarize_group(
+        &mut self,
+        args: FinalizeGroupArgs<'_>,
+        status: FactCompileStatus,
+        verifications: &[PhrasingVerificationRecord],
+        on_progress: &mut impl FnMut(&str),
+    ) -> Result<GroupCompileSummary, Qwen4NgramCompilerError> {
         self.update_group_verification_state(
             args.phrase_key_lower,
             status,
@@ -346,12 +336,22 @@ impl Qwen4NgramCompilerSession {
             args.started_at.elapsed().as_secs_f64() * 1000.0,
             false,
         )?;
-        Ok(build_summary_from_verifications(
+        let locality_record = if status == FactCompileStatus::Locked {
+            self.run_locality_battery_and_record(args.phrase_key_lower, on_progress)
+        } else {
+            None
+        };
+        let mut summary = build_summary_from_verifications(
             status,
             verifications,
             args.started_at.elapsed().as_secs_f32(),
             args.restored_row_count,
-        ))
+        );
+        crate::coordinator::locality_battery::append_locality_warning(
+            &mut summary,
+            locality_record.as_ref(),
+        );
+        Ok(summary)
     }
 
     pub(crate) fn verify_phrasing_specs(

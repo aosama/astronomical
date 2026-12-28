@@ -358,6 +358,7 @@ impl Qwen4NgramCompilerSession {
                     compile_status: FactCompileStatus::Refining,
                     verified_phrasings: Vec::new(),
                     expression_provenance: None,
+                    locality_check: None,
                     touched_rows: Vec::new(),
                     step_history: Vec::new(),
                 });

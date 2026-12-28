@@ -135,6 +135,7 @@ pub fn build_sample_locked_fact(
         compile_status: FactCompileStatus::Locked,
         verified_phrasings: Vec::new(),
         expression_provenance: None,
+        locality_check: None,
         touched_rows: vec![TouchedRowRecord {
             global_row_id,
             shard_index: 0,
