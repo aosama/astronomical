@@ -495,6 +495,10 @@ impl DraftRoundTarget for Qwen3_5TextModel {
         ) else {
             return Ok(None);
         };
+        let streams_weights_between_layers = !matches!(
+            self.expert_memory_mode(),
+            ipc_protocol::ExpertMemoryMode::Resident
+        ) || self.dense_layer_streamer.is_some();
         match execution_mode {
             DraftTreeExecutionMode::MatrixUnitRegisterOrdered => {
                 let Some(converted_projection_count) =
@@ -502,7 +506,7 @@ impl DraftRoundTarget for Qwen3_5TextModel {
                 else {
                     return Ok(None);
                 };
-                self.enable_draft_tree_verification()?;
+                self.enable_draft_tree_verification_with_streaming(streams_weights_between_layers)?;
                 self.enable_row_exact_tree_attention()?;
                 Ok(Some(DraftTreePreparation {
                     converted_projection_count,
@@ -510,7 +514,7 @@ impl DraftRoundTarget for Qwen3_5TextModel {
                 }))
             }
             DraftTreeExecutionMode::MlxLayoutFallback => {
-                self.enable_draft_tree_verification()?;
+                self.enable_draft_tree_verification_with_streaming(streams_weights_between_layers)?;
                 Ok(Some(DraftTreePreparation {
                     converted_projection_count: 0,
                     uses_register_ordered_kernels: false,

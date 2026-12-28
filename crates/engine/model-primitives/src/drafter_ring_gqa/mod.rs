@@ -7,5 +7,6 @@ mod drafter_ring_gqa_tests;
 
 pub use drafter_ring_gqa_kernel::{
     DRAFTER_RING_GQA_HEAD_DIMENSION, DRAFTER_RING_GQA_RATIO, DrafterRingGqaInputs,
-    DrafterRingGqaKernels, drafter_ring_gqa, drafter_ring_gqa_accepts,
+    DrafterRingGqaKernels, DrafterRingGqaTelemetrySnapshot, drafter_ring_gqa,
+    drafter_ring_gqa_accepts,
 };

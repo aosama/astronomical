@@ -446,14 +446,13 @@ impl crate::state::model_base_ext::Qwen4ModelRef<'_> {
         architecture: &Qwen4ExpArchitecture,
     ) -> Result<MlxArray, TextExecutionError> {
         let block_count = indexer_keys.block_keys.shape()[2];
-        if block_count
-            > super::sparse_attention_superblocks::QSA_BRANCH_AND_BOUND_MIN_COMPLETE_BLOCKS
-            && let (Some(centroids), Some(radii), Some(sparse_kernels)) = (
-                indexer_keys.superblock_centroids,
-                indexer_keys.superblock_radii,
-                self.sparse_attention_kernels(),
-            )
-            && let Some(selected) = sparse_kernels.branch_and_bound.select_topk_blocks(
+        if let (Some(centroids), Some(radii), Some(sparse_kernels)) = (
+            indexer_keys.superblock_centroids,
+            indexer_keys.superblock_radii,
+            self.sparse_attention_kernels(),
+        ) && let Some(selected) = sparse_kernels
+            .branch_and_bound
+            .select_topk_blocks_above_crossover(
                 &self.runtime,
                 &super::sparse_attention_branch_and_bound::QsaBranchAndBoundInputs {
                     queries: &queries.rotated,

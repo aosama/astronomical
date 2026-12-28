@@ -1,6 +1,8 @@
 //! Fused circular ring-buffer `8:1` GQA sliding-window Flash Metal kernels
 //! (`H_q / H_kv = 8`, `D = 256`, `#3576`) for DFlash2 speculative drafters.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use mlx_bridge::{MlxArray, MlxDtype, MlxMetalKernel, MlxMetalKernelOutput};
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
@@ -15,10 +17,21 @@ pub const DRAFTER_RING_GQA_HEAD_DIMENSION: i32 = 256;
 const DRAFTER_RING_GQA_KV_SPLITS: i32 = 8;
 const SIMD_THREADS: i32 = 32;
 
+/// Zero-wait atomic telemetry snapshot for [`DrafterRingGqaKernels`] (#3592).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct DrafterRingGqaTelemetrySnapshot {
+    pub attempted_calls: u64,
+    pub served_calls: u64,
+    pub shape_or_dtype_fallbacks: u64,
+}
+
 /// Compiled Metal kernel pair for DFlash2 circular ring-buffer `8:1` GQA attention.
 pub struct DrafterRingGqaKernels {
     partials_kernel: MlxMetalKernel,
     merge_kernel: MlxMetalKernel,
+    attempted_calls: AtomicU64,
+    served_calls: AtomicU64,
+    shape_or_dtype_fallbacks: AtomicU64,
 }
 
 impl std::fmt::Debug for DrafterRingGqaKernels {
@@ -32,7 +45,25 @@ impl DrafterRingGqaKernels {
         Ok(Self {
             partials_kernel: declare_metal_kernel(&ASTRO_PRIMITIVE_DRAFTER_RING_GQA_PARTIALS, &[])?,
             merge_kernel: declare_metal_kernel(&ASTRO_PRIMITIVE_DRAFTER_RING_GQA_MERGE, &[])?,
+            attempted_calls: AtomicU64::new(0),
+            served_calls: AtomicU64::new(0),
+            shape_or_dtype_fallbacks: AtomicU64::new(0),
         })
+    }
+
+    #[must_use]
+    pub fn telemetry_snapshot(&self) -> DrafterRingGqaTelemetrySnapshot {
+        DrafterRingGqaTelemetrySnapshot {
+            attempted_calls: self.attempted_calls.load(Ordering::Relaxed),
+            served_calls: self.served_calls.load(Ordering::Relaxed),
+            shape_or_dtype_fallbacks: self.shape_or_dtype_fallbacks.load(Ordering::Relaxed),
+        }
+    }
+
+    pub fn reset_telemetry(&self) {
+        self.attempted_calls.store(0, Ordering::Relaxed);
+        self.served_calls.store(0, Ordering::Relaxed);
+        self.shape_or_dtype_fallbacks.store(0, Ordering::Relaxed);
     }
 }
 
@@ -76,22 +107,29 @@ pub fn drafter_ring_gqa(
     kernels: &DrafterRingGqaKernels,
     inputs: &DrafterRingGqaInputs<'_>,
 ) -> Result<MlxArray, MlxRuntimeError> {
-    let shape =
-        validate_ring_gqa_inputs(inputs).ok_or_else(|| MlxRuntimeError::RuntimeOperation {
+    kernels.attempted_calls.fetch_add(1, Ordering::Relaxed);
+    let Some(shape) = validate_ring_gqa_inputs(inputs) else {
+        kernels
+            .shape_or_dtype_fallbacks
+            .fetch_add(1, Ordering::Relaxed);
+        return Err(MlxRuntimeError::RuntimeOperation {
             operation: "run drafter circular ring-buffer 8:1 GQA Flash kernel",
             description: "inputs fall outside the 8:1 GQA head_dim=256 bf16/fp16 contract"
                 .to_owned(),
-        })?;
+        });
+    };
     let [out_partials, max_partials, sum_partials] =
         launch_ring_gqa_partials(runtime, kernels, inputs, &shape)?;
-    launch_ring_gqa_merge(
+    let merged = launch_ring_gqa_merge(
         runtime,
         kernels,
         &out_partials,
         &max_partials,
         &sum_partials,
         &shape,
-    )
+    )?;
+    kernels.served_calls.fetch_add(1, Ordering::Relaxed);
+    Ok(merged)
 }
 
 fn launch_ring_gqa_partials(

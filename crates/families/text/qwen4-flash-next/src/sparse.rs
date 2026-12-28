@@ -2,6 +2,8 @@
 //! prefill/decode/paged/quantized Metal kernels, and tree verification.
 
 #[cfg(feature = "direct-mlx")]
+pub mod qsa_branch_and_bound_telemetry;
+#[cfg(feature = "direct-mlx")]
 pub mod sparse_attention;
 #[cfg(feature = "direct-mlx")]
 pub mod sparse_attention_branch_and_bound;

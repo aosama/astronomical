@@ -21,12 +21,16 @@ use crate::metal_kernels::{
     ASTRO_FAMILY_QWEN4_FLASH_NEXT_QSA_SCORE_SURVIVING,
 };
 
+use super::qsa_branch_and_bound_telemetry::{
+    QsaBranchAndBoundTelemetry, QsaBranchAndBoundTelemetrySnapshot,
+};
 use super::sparse_attention_kernels::{
     INDEXER_DIRECT_MAX_QUERY_ROWS, SIMD_WIDTH, SparseAttentionKernels,
     validated_indexer_bf16_shapes,
 };
 use super::sparse_attention_superblocks::{
-    QSA_SUPERBLOCK_BLOCKS, compute_superblock_centroids_and_radii,
+    QSA_BRANCH_AND_BOUND_MIN_COMPLETE_BLOCKS, QSA_SUPERBLOCK_BLOCKS,
+    compute_superblock_centroids_and_radii,
 };
 
 const SUPPORTED_HEAD_COUNT: i32 = 4;
@@ -60,6 +64,7 @@ pub struct QsaBranchAndBoundKernels {
     qsa_indirect_topk: MlxMetalKernel,
     indirect_topk_threads: i32,
     enabled: bool,
+    telemetry: QsaBranchAndBoundTelemetry,
 }
 
 struct ValidatedBranchAndBoundGeometry {
@@ -89,7 +94,17 @@ impl QsaBranchAndBoundKernels {
             )?,
             indirect_topk_threads: DEFAULT_INDIRECT_TOPK_THREADS_PER_TG,
             enabled: false,
+            telemetry: QsaBranchAndBoundTelemetry::default(),
         })
+    }
+
+    #[must_use]
+    pub fn telemetry_snapshot(&self) -> QsaBranchAndBoundTelemetrySnapshot {
+        self.telemetry.snapshot()
+    }
+
+    pub fn reset_telemetry(&self) {
+        self.telemetry.reset();
     }
 
     pub fn set_enabled(&mut self, enabled: bool) {
@@ -112,6 +127,21 @@ impl QsaBranchAndBoundKernels {
         self.enabled
     }
 
+    /// Gates `select_topk_blocks` on `inputs.block_count > QSA_BRANCH_AND_BOUND_MIN_COMPLETE_BLOCKS`
+    /// while recording standing telemetry for below-crossover skips (#3592).
+    pub fn select_topk_blocks_above_crossover(
+        &self,
+        runtime: &MlxRuntime,
+        inputs: &QsaBranchAndBoundInputs<'_>,
+    ) -> Result<Option<MlxArray>, MlxRuntimeError> {
+        if inputs.block_count <= QSA_BRANCH_AND_BOUND_MIN_COMPLETE_BLOCKS {
+            self.telemetry.record_attempt();
+            self.telemetry.record_below_crossover_skip();
+            return Ok(None);
+        }
+        self.select_topk_blocks(runtime, inputs)
+    }
+
     /// Selects the exact `kept_block_count` highest-scoring block indices per
     /// query (`[1, Q, kept_block_count]` `UInt32` in ascending order) via
     /// convex branch-and-bound super-block pruning, or returns `Ok(None)` when
@@ -121,10 +151,24 @@ impl QsaBranchAndBoundKernels {
         runtime: &MlxRuntime,
         inputs: &QsaBranchAndBoundInputs<'_>,
     ) -> Result<Option<MlxArray>, MlxRuntimeError> {
+        self.telemetry.record_attempt();
         if !self.enabled {
+            self.telemetry.record_disabled_skip();
             return Ok(None);
         }
-        self.select_topk_blocks_unchecked_enable(runtime, inputs)
+        let outcome = self.select_topk_blocks_unchecked_enable(runtime, inputs)?;
+        match outcome {
+            Some(selected) => {
+                let total_sbs =
+                    (inputs.block_count + QSA_SUPERBLOCK_BLOCKS - 1) / QSA_SUPERBLOCK_BLOCKS;
+                self.telemetry.record_served(total_sbs.max(0) as u64);
+                Ok(Some(selected))
+            }
+            None => {
+                self.telemetry.record_unsupported_shape_fallback();
+                Ok(None)
+            }
+        }
     }
 
     /// Runs the 4-kernel branch-and-bound selection pipeline regardless of the

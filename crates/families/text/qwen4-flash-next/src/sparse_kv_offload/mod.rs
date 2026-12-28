@@ -5,6 +5,7 @@ mod block_packing;
 mod model_integration;
 mod rewind_and_lookahead;
 mod session;
+pub mod superblock_lookahead_replay;
 mod warmup;
 
 #[cfg(test)]
@@ -14,5 +15,9 @@ pub use model_integration::{SparseKvOffloadSessionOptions, SparseKvOffloadTransi
 pub use session::{
     HydratedPagedSdpaInputs, OffloadedSparseKvConfig, OffloadedSparseKvSession,
     OffloadedSparseKvSessionMetrics, StepTailWindow,
+};
+pub use superblock_lookahead_replay::{
+    LayerSuperblockTrace, SuperblockLookaheadReplayConfig, SuperblockLookaheadReplayVerdict,
+    evaluate_superblock_lookahead_replay,
 };
 pub use warmup::{PREFILL_TAIL_WARMUP_WINDOW_TOKENS, PrefillTailWarmupTracker};

@@ -48,6 +48,11 @@ impl Qwen3_5TextModel {
     }
 
     fn append_optional_accelerator_kernels(&self, kernels_in_use: &mut Vec<String>) {
+        self.append_expert_and_projection_accelerator_kernels(kernels_in_use);
+        self.append_recurrence_and_flash_next_accelerator_kernels(kernels_in_use);
+    }
+
+    fn append_expert_and_projection_accelerator_kernels(&self, kernels_in_use: &mut Vec<String>) {
         let accelerators = &self.base.optional_accelerators;
         let tiled = accelerators.sorted_expert_tiled_kernels.as_ref();
         let held_kernels = [
@@ -90,12 +95,47 @@ impl Qwen3_5TextModel {
                 accelerators.register_ordered_matmul_kernels.is_some(),
             ),
             (
+                "fused_moe_decode",
+                accelerators.fused_moe_decode_kernels.is_some(),
+            ),
+        ];
+        push_held_kernels(kernels_in_use, &held_kernels);
+    }
+
+    fn append_recurrence_and_flash_next_accelerator_kernels(
+        &self,
+        kernels_in_use: &mut Vec<String>,
+    ) {
+        let accelerators = &self.base.optional_accelerators;
+        let sparse_kernels =
+            crate::qwen4_exp::accelerators::FlashNextModelAcceleratorsExt::sparse_attention_kernels(
+                &self.base,
+            );
+        let held_kernels = [
+            (
+                "gated_delta_chunkwise_nax",
+                accelerators
+                    .gated_delta_chunkwise_nax_kernels
+                    .as_ref()
+                    .is_some_and(|kernels| kernels.is_enabled()),
+            ),
+            (
                 "gated_delta_tree",
                 accelerators.gated_delta_tree_kernel.is_some(),
             ),
             (
-                "gated_delta_replay",
-                accelerators.gated_delta_replay_kernel.is_some(),
+                "gated_delta_fold_deltas",
+                accelerators.gated_delta_fold_deltas_kernel.is_some(),
+            ),
+            (
+                "gated_delta_tree_fused_commit",
+                accelerators.gated_delta_tree_fused_commit_kernel.is_some(),
+            ),
+            (
+                "drafter_ring_gqa",
+                accelerators.draft_runtime.as_ref().is_some_and(|runtime| {
+                    runtime.drafter_weights.drafter_ring_gqa_kernels.is_some()
+                }),
             ),
             (
                 "row_exact_tree_attention",
@@ -115,16 +155,10 @@ impl Qwen3_5TextModel {
                 )
                 .is_some(),
             ),
+            ("sparse_attention_decode", sparse_kernels.is_some()),
             (
-                "sparse_attention_decode",
-                crate::qwen4_exp::accelerators::FlashNextModelAcceleratorsExt::sparse_attention_kernels(
-                    &self.base,
-                )
-                .is_some(),
-            ),
-            (
-                "fused_moe_decode",
-                accelerators.fused_moe_decode_kernels.is_some(),
+                "qsa_branch_and_bound",
+                sparse_kernels.is_some_and(|kernels| kernels.branch_and_bound.is_enabled()),
             ),
         ];
         push_held_kernels(kernels_in_use, &held_kernels);

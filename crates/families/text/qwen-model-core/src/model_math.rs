@@ -62,6 +62,8 @@ use gated_delta::gated_delta_test_inputs;
 #[cfg(feature = "direct-mlx")]
 pub use gated_delta::gated_delta_tree;
 #[cfg(feature = "direct-mlx")]
+pub use gated_delta::gated_delta_tree_commit_policy;
+#[cfg(feature = "direct-mlx")]
 pub use gated_delta::gdn_decode_prework_kernel;
 #[cfg(feature = "direct-mlx")]
 pub use gated_delta::gdn_tree_prework_kernel;

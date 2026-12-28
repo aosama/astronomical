@@ -211,8 +211,10 @@ fn assert_non_m5_drafter_loaded(load_result: &model_serving::EngineLoadResult) {
         "non-M5 drafting must hold gated_delta_tree: {in_use:?}"
     );
     assert!(
-        in_use.iter().any(|kernel| kernel == "gated_delta_replay"),
-        "non-M5 drafting must hold gated_delta_replay: {in_use:?}"
+        in_use
+            .iter()
+            .any(|kernel| kernel == "gated_delta_fold_deltas"),
+        "non-M5 drafting must hold gated_delta_fold_deltas: {in_use:?}"
     );
     assert!(
         !in_use.iter().any(|kernel| kernel == "row_batched_matmul"),
