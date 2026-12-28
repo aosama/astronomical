@@ -35,6 +35,10 @@ lower limit leaves more room for the rest of the Mac.
 - **Some things must always fit:** the parts every word uses, the
   conversation so far, and working space. A very small limit can be too small
   for a very long conversation.
+- **Parallel slots keep long chats warm.** When memory headroom allows,
+  Astronomical admits multiple serving slots automatically (`Parallel request
+  slots` in Observatory) so short side requests do not evict a long
+  conversation's live state.
 
 ## Draft models
 

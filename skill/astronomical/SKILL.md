@@ -42,6 +42,7 @@ Read them rather than relying on memory or on this skill for specifics.
 | Hear text read aloud, or save it as audio | `astronomical speak` | `references/speech.md` |
 | Transcribe spoken audio to text | the local address (`/v1/audio/transcriptions`) | `references/local-api.md` |
 | Classify, score or answer yes or no about texts, or fit a decision model to their own examples | `astronomical decide`, `astronomical decision` | `references/decision-models.md` |
+| Teach a Qwen4 model permanent facts in its N-gram table without prompt bloat | `astronomical ngram` | `astronomical --help` |
 | Use local models in a coding tool or editor | `astronomical launch`, the local address | `references/coding-tools.md` |
 | Use Astronomical chat models in Grok CLI | `~/.grok/config.toml` | `references/grok-cli.md` |
 | Use Astronomical chat models in Copilot CLI | `~/.copilot/providers.json` | `references/copilot-cli.md` |
@@ -57,6 +58,9 @@ Read them rather than relying on memory or on this skill for specifics.
   while; that is not a hang.
 - **Models load, and download, when first needed.** Downloads show progress
   and resume after an interruption.
+- **Custom N-gram models keep base models untouched.** `astronomical ngram create`
+  makes a separate named copy before compiling facts into its N-gram table, and
+  `astronomical ngram delete` restores the original bytes.
 - **The default model is not always the loaded one.** `astronomical status`
   shows both.
 - **Saved files are never overwritten.** Pick a new name when a path exists.
@@ -73,8 +77,9 @@ Read them rather than relying on memory or on this skill for specifics.
 - **Never guess a command, flag or model name.** A command missing from the
   help means this release does not have it; say so.
 - **Prefer the command over raw HTTP** unless you are writing a program.
-- **Run heavy work one request at a time;** parallel requests queue or force
-  model swaps.
+- **Run heavy requests for different GPU models one at a time;** switching GPU
+  models still swaps them out, while concurrent requests to the loaded chat
+  model share parallel slots when memory allows.
 - **Leave the app's own files alone** (its settings file, models and logs)
   unless the person asks; Observatory and the commands change them safely.
 - **Report memory in GB of 1,073,741,824 bytes,** as the Mac and the app do.
