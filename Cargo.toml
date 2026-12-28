@@ -76,7 +76,7 @@ bytes = "1"
 crc32fast = "1"
 # Used by Qwen4's native tiktoken BPE pre-tokenizer whose pattern uses negative
 # lookahead (tokenizers currently pins an older minor).
-fancy-regex = "0.21"
+fancy-regex = "0.22"
 futures-util = { version = "0.3", features = ["sink"] }
 fs4 = "1.1.0"
 # Already built for fs4; the native store uses its safe fcntl to keep a build
