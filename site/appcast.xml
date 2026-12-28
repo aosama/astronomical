@@ -4,55 +4,57 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>Astronomical</title>
         <item>
-            <title>0.2.180</title>
-            <pubDate>Sun, 27 Dec 2026 09:19:16 -0500</pubDate>
-            <sparkle:version>3152</sparkle:version>
-            <sparkle:shortVersionString>0.2.180</sparkle:shortVersionString>
+            <title>0.2.181</title>
+            <pubDate>Mon, 28 Dec 2026 18:22:40 -0500</pubDate>
+            <sparkle:version>3179</sparkle:version>
+            <sparkle:shortVersionString>0.2.181</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
             <description sparkle:format="markdown"><![CDATA[## Speed
 
-How fast each measured model runs, against the previous release, is in the table on the [release page](https://github.com/aosama/astronomical/releases/tag/v0.2.180).
+How fast each measured model runs, against the previous release, is in the table on the [release page](https://github.com/aosama/astronomical/releases/tag/v0.2.181).
 
-## What's Changed
+## What's New
 
-### Streamed Decode Performance & GPU–Host Hand-Off Removal
-- **Removed remaining GPU–host hand-offs of streamed reply tokens (#2570, #3561):**
-  - Folded plain-token sampling and PRNG stepping into the forward pass's single blocking GPU evaluation (`2–3 → 1` blocking evaluations per plain reply token across resident and streamed dense and sparse MoE models).
-  - Replaced MLX SafeTensors CPU `Load` primitives on disk-backed embeddings with direct positional reads from host token IDs (`0` blocking evaluations, `0` cross-stream waits, `0` CPU primitives — also removing the extra blocking evaluation per DFlash2 draft round on disk-embedded models).
-  - Fused 1-expert `fused_moe_decode` view materialization into `astro_expert_cache` table creation, growth, and trim evaluations.
-  - Replaced per-tensor MLX SafeTensors CPU `Load` primitives on streamed dense decoder layers with lazily allocated, pre-mapped reusable `UInt8` Metal slabs and memoized zero-copy `(slot, layer)` typed views using sampled `mincore` parallel copies from `macos_file_cache` with automatic parallel `preadv` fallback for cold SSD pages, eliminating dense streamed cross-stream waits (`633/711 → 0`).
-  - Pinned in-graph sparse expert lookup waits at the `2.0` cross-stream waits / `1.0` CPU primitive floor across both 256-expert (`top_k=8`) and 512-expert (`top_k=10`) geometries, and fixed persistent-table `fused_moe_decode` parity on host-routed `astro_expert_cache` hits.
+### Qwen4 Layer-1 PLE N-Gram SQL Database & EngramEdit Fact Compiler
+- **Native N-gram SQL database, CLI, and Observatory view (#3578, #3579):** Compile structured facts directly into Qwen 4's Layer-1 PLE N-gram table via `astronomical ngram` (`create`, `describe`, `select`, `refine`, `sql`, `insert`, `update`, `delete`, `probe`, `ablate`, `ask`), `/v1/ngram/*`, and Observatory's N-Gram DB view, with 360-degree phrase X-Ray inspection, causal ablation comparisons, and instant SHA-256-verified undo journals.
+- **Read-only base models with APFS copy-on-write custom checkpoints (#3581, #3582):** Downloaded base models stay untouched; customized N-gram models are created explicitly as distinct user-named checkpoints via APFS copy-on-write.
+- **Accelerated EngramEdit, held-out expression verification & locality regression battery (#3583, #3598, #3599, #3600, #3601):** Faster staged 4-bit Straight-Through Estimator compilation and open-ended recall, model-generated expression suites with held-out verification, and commit-time locality checks guarding previously locked facts against shared-row interference.
 
-### DFlash2 Speculative Drafting on All Apple Silicon Macs & Observability
-- **DFlash2 speculative drafting on Apple GPUs without M5 matrix units (#2649, #3559):** M1–M4 Apple Silicon Macs now load paired DFlash2 drafters and verify draft trees in MLX's native quantized affine layout using single-call MLX masked attention and standard Metal 3 gated-delta tree kernels, while keeping M5 register-ordered projections and row-exact tree attention unchanged.
-- **Per-reply drafting skip/pause reporting & tap leak fix (#3558):** `astronomical status`, Observatory, and `/v1/status` now report concrete per-reply skip and pause reasons when drafting is bypassed or paused, fixing a tap-capture leak on paused plain tokens and updating stale M5-only UI and schema descriptions.
+### Multi-Slot Concurrent Serving & Slot-0 Protection
+- **Parallel serving (`runtime.parallel_slots`) and decode-interleaved chunked prefill (#3093, #3577):** Serve concurrent local requests (`1–8` slots or Automatic) under `MemoryGovernor` admission with chunked-prefill decode interleaving and protected slot-0 state so short helper or title requests never evict a long coding conversation's live `astro_decoder_state_cache`.
 
-### Image Generation Memory & Security Hardening
-- **FLUX.2 Klein 1024×1024 VAE memory reduction (#1915, #3557):** Cuts 1024×1024 VAE decode peak `mlx_working_buffers` 3.31× with fused Metal GroupNorm (+ optional SiLU) kernels and aligns the memory planner with actual peak usage.
-- **Loopback HTTP control endpoint hardening (#3320, #3556):** Protects local HTTP control endpoints against cross-site browser requests (`Origin` / `Sec-Fetch-Site` enforcement) and DNS rebinding (`Host` validation).
+### Zero-Weight-Change Metal GPU Kernels & Speculative Decoding
+- **Gated DeltaNet, Qwen Sparse Attention & DFlash2 kernels (#2657, #3571, #3573–#3576, #3580, #3588–#3596, #3610, #3611):**
+  - Zero-alloca GPU vocabulary top-k sampling up to `K = 64` and priced MoE routing (#3571).
+  - Parallel `8x8` + `simdgroup_float8x8` WY triangular inversion, Metal 3 `simdgroup_matrix` chunkwise WY prefill for pre-NAX Apple silicon GPUs (#3595), and SLC-aware Gated DeltaNet draft-tree state commit retiring `gated_delta_replay` (#3580, #3593).
+  - Exact convex branch-and-bound super-block pyramid and dual query-tile × key-superblock L2-ball pruning for long-context Qwen Sparse Attention (#3580, #3596).
+  - In-place circular ring-buffer GQA DFlash2 drafter attention generalized across head dimensions and GQA ratios with startup GPU capability probes (#3580, #3594), plus lazy materialization of fallback draft-tree additive masks (#3611).
 
-### Pure Apple Neural Engine Co-Residency, DFlash2 Throughput & macOS 27+ CoreAI
-- **Pure-ANE DFlash2 speculative decode throughput (#3551, #3552):** Restores pure-ANE DFlash2 speculative decode speed across multi-turn chats, `astro_ssd_prompt_cache` hits, and short-context conversations.
-- **Multi-model zero-GPU Neural Engine residency & swap progress (#3547, #3548, #3549, #3550):** Keeps multiple zero-GPU Neural Engine models warm alongside GPU models, surfaces ANE chat models clearly, allows startup zero-GPU warmups before initial idle arrival, gates silent preload compiles, relays adopted swap progress, and re-warms on worker replacement.
-- **Factored LUT packing, budgeted prewarm, macOS 27+ CoreAI AOT & catalog pins (#3543, #3544, #3545, #3546, #3553, #3554):** Adds `uint2`/`uint3` factored LUT packing and greedy budget-fitting post-download ANE prewarm, adds macOS 27+ Apple CoreAI AOT (`.aimodelc`) and persistent `AIModelCache` support, and pins updated Ternary Bonsai 2 ANE catalog revisions.
+### Local Client Visibility, Chat Polish & Reliability
+- **Live connected client visibility (#3572):** View active local clients and processes across `/v1/status`, Observatory, and the menu bar.
+- **Inline tool-result images (#2320, #3570):** Render images returned inside tool responses directly inline in chat.
+- **Long-context MLX memory-ceiling fixes (#3604, #3605):** Evict uncoexistable retained idle sessions before `astro_ssd_prompt_cache` restores, account for surviving idle sessions across all `MemoryGovernor` forward/layer/ceiling hooks, and cap offloaded sparse KV pools to a bounded target with leased transient workspace.
+- **Unified startup placement & plain-language menu warnings (#2679, #3569, #3602, #3603):** Unified startup model placement with `MemoryGovernor` arithmetic and replaced raw JSON field names in menu-bar folder warnings with plain English.
+- **Tooling, skill & dependency updates (#3560, #3568, #3585–#3587, #3607, #3608, #3611):** Updated bundled Astronomical skill (`v14`), prevented Darwin background QoS/I/O throttling on headless Development daemon launches (#3611), gated `cpu_primitives == 0` test assertions to GPU backends (#3568), and updated workspace dependencies.
 
-### Build, Skill & Maintenance
-- **Astronomical skill updated to v13 (#3562, #3564):** Documents DFlash2 support across all Apple silicon Macs, per-reply drafting skip/pause status, and zero-GPU Neural Engine co-residency (`minimum_app_version: "0.2.180"`).
-- **Linux `aarch64` build & contract catalog maintenance (#3491, #3555, #3563):** Fixes `c_char` signedness on Linux `aarch64` and non-macOS test warnings, and registers `flux2-klein` source paths in `xtask` contract catalog verification.
+## Compatibility & Preserved User State
 
-## Acknowledgments
+- Requires macOS 14.0 or later on Apple silicon (`arm64`).
+- Configuration schema changes are strictly additive (`runtime.parallel_slots`); all existing settings, downloaded models, `astro_ssd_prompt_cache` entries, customized N-gram checkpoints, and chat conversations are preserved unchanged.
 
-Thanks to @aosama for opening issues #1915, #2570, #2649, #3320, #3543, #3544, #3547, #3551, and #3553 addressed in this release.
+## Signed & Notarized Distribution
 
-## Compatibility & Distribution
-- **Compatibility:** macOS 14.0+ on Apple Silicon (`arm64`). Existing settings, downloaded models, saved conversations, and `astro_ssd_prompt_cache` state are preserved across updates.
-- **Distribution:** Signed with Developer ID Application, Apple notarized and stapled, and published with a signed Sparkle update feed (`Astronomical-0.2.180-macOS-arm64.dmg`).
+`Astronomical-0.2.181-macOS-arm64.dmg` ships `Astronomical.app` and its nested `Astronomical Agent.app` signed inside-out with Developer ID Application, Hardened Runtime, and secure timestamps, notarized and stapled by Apple, and verified by Ed25519 signature on the signed Sparkle update feed.
+
+## Contributors
+
+Thanks to @aosama for opening and driving the issues addressed in this release.
 ]]></description>
-            <enclosure url="https://github.com/aosama/astronomical/releases/download/v0.2.180/Astronomical-0.2.180-macOS-arm64.dmg" length="32343139" type="application/octet-stream" sparkle:edSignature="oxDC1+QhTAspffd+7p3AOZh5vJEPdl1OBFOk3R1atGzWheA5mrX/0pEaNChAnY54dungFmP2vF6anU0QCRG1Bg=="></enclosure>
+            <enclosure url="https://github.com/aosama/astronomical/releases/download/v0.2.181/Astronomical-0.2.181-macOS-arm64.dmg" length="33791082" type="application/octet-stream" sparkle:edSignature="QzLKyVIpg0h91xJLa3giOmr7fEt+lX6Z2BnyHZBnQytaYyeauOGa7Gh4q7AqBF2mn6pgGR9NZfEhQcqdKglABg=="></enclosure>
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: VDjpRhSac1PGorLEYnDUnEb5NFAdC42RGscF3qbv9SjeXTPGun0mv1t0TCMu0oFCi5A7dPSw9CvxyAw9zvRuCg==
-length: 6239
+edSignature: PNPwK0nr/VaxKavx6vC5HoL/yN2aGN5gX10HbHpDE2klWvbeDZh/9rIXylCxTCV7wJFFO6PKsOkVmPUNE10aDQ==
+length: 5900
 -->
