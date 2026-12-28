@@ -32,6 +32,7 @@ pub fn parse_ngram_command(remaining_arguments: &[OsString]) -> Result<NgramArgu
         .ok_or(UsageError::NgramSubcommandRequired)?;
     let tail = &remaining_arguments[1..];
     match subcommand {
+        "create" => parse_create_subcommand(tail),
         "describe" => parse_flag_only_subcommand(tail, NgramDaemonAction::Describe),
         "select" => parse_flag_only_subcommand(tail, NgramDaemonAction::SelectAll),
         "refine" => parse_flag_only_subcommand(tail, NgramDaemonAction::ContinueRefinements),
@@ -62,6 +63,50 @@ pub fn parse_ngram_command(remaining_arguments: &[OsString]) -> Result<NgramArgu
         "delete" => parse_delete_subcommand(tail),
         other => Err(UsageError::UnknownNgramSubcommand(other.to_owned())),
     }
+}
+
+fn parse_create_subcommand(tail: &[OsString]) -> Result<NgramArguments, UsageError> {
+    let mut source_model = None;
+    let mut custom_name = None;
+    let mut output_json = false;
+    let mut index = 0;
+    while index < tail.len() {
+        let flag = tail[index].to_str().ok_or_else(|| {
+            UsageError::UnknownArgument(tail[index].to_string_lossy().into_owned())
+        })?;
+        match flag {
+            "--name" => {
+                set_flag_once(
+                    &mut custom_name,
+                    "--name",
+                    flag_value(tail, index + 1, "--name")?,
+                )?;
+                index += 2;
+            }
+            "--from" | "--model" => {
+                set_flag_once(
+                    &mut source_model,
+                    "--from",
+                    flag_value(tail, index + 1, "--from")?,
+                )?;
+                index += 2;
+            }
+            "--json" => {
+                if output_json {
+                    return Err(UsageError::RepeatedArgument("--json"));
+                }
+                output_json = true;
+                index += 1;
+            }
+            other => return Err(UsageError::UnknownArgument(other.to_owned())),
+        }
+    }
+    let custom_model_id = custom_name.ok_or(UsageError::MissingValue("--name"))?;
+    Ok(NgramArguments {
+        model_id: source_model,
+        action: NgramDaemonAction::CreateCustomModel { custom_model_id },
+        output_json,
+    })
 }
 
 fn parse_flag_only_subcommand(

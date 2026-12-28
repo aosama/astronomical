@@ -37,12 +37,8 @@ pub(crate) fn resolve_request_slot(
     requested_model: Option<&str>,
 ) -> Result<(NgramExecutionHandles, WritableCloneSlot), Box<Response>> {
     let handles = NgramExecutionHandles::from_application_state(app_state);
-    let slot = resolve_ngram_slot(
-        &handles.state_directory,
-        &handles.discovered_models,
-        requested_model,
-    )
-    .map_err(|error| Box::new(service_error_response(error)))?;
+    let slot = resolve_ngram_slot(&handles.discovered_models, requested_model)
+        .map_err(|error| Box::new(service_error_response(error)))?;
     Ok((handles, slot))
 }
 
@@ -57,7 +53,7 @@ pub(crate) fn is_slot_model_resident(app_state: &ApplicationState, model_id: &st
 
 async fn get_ngram_models(State(app_state): State<ApplicationState>) -> Response {
     let handles = NgramExecutionHandles::from_application_state(&app_state);
-    match list_ngram_model_slots(&handles.state_directory, &handles.discovered_models) {
+    match list_ngram_model_slots(&handles.discovered_models) {
         Ok(models) => Json(serde_json::json!({ "models": models })).into_response(),
         Err(error) => service_error_response(error),
     }

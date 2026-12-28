@@ -1,7 +1,8 @@
-//! Discovers installed Qwen4 N-gram models, resolves isolated [`WritableCloneSlot`] paths,
-//! and synchronizes Astronomical's serving catalog and `astro_ssd_prompt_cache` on mutations.
+//! Discovers installed Qwen4 N-gram models, creates explicit user-named customized N-gram
+//! models under `<models_directory>/local/<custom_model_id>`, and refreshes live discovery
+//! and `astro_ssd_prompt_cache` state without any implicit background folder redirection.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, RwLock};
 
@@ -9,14 +10,18 @@ use config::DiscoveredModel;
 use ipc_protocol::RequestId;
 use ngram_database_contract::{
     FactCompilerSettings, NgramModelSlotSummary, NgramWorkerJob, NgramWorkerOperation,
-    NgramWorkerOutcome,
+    NgramWorkerOutcome, SqlCommand, SqlExecutionOutput,
 };
 use qwen4_ngram_store::config::is_qwen4_ngram_model_directory;
-use qwen4_ngram_store::writable_clone::WritableCloneSlot;
+use qwen4_ngram_store::disk_inspector::{
+    DiskDeleteOutcome, Qwen4DiskNgramInspector, try_delete_facts_on_disk,
+};
+use qwen4_ngram_store::error::Qwen4NgramStoreError;
+use qwen4_ngram_store::writable_clone::{WritableCloneSlot, create_custom_ngram_model};
 
 use crate::WorkerHandle;
 use crate::application::{ApplicationState, allocate_chat_request_id};
-use crate::config::config_reload::ResolvedRuntimeConfig;
+use crate::config::config_reload::{ResolvedRuntimeConfig, ResolvedRuntimeConfigResolver};
 use crate::worker::ngram_database::NgramJobStreamItem;
 
 /// Error classifying why an N-gram model slot or worker job could not run.
@@ -31,8 +36,9 @@ pub(crate) enum NgramServiceError {
 /// Shared execution handles used by both REST and Unix IPC N-gram handlers.
 #[derive(Clone)]
 pub(crate) struct NgramExecutionHandles {
-    pub state_directory: PathBuf,
+    pub models_directory: PathBuf,
     pub discovered_models: Vec<DiscoveredModel>,
+    pub runtime_config_resolver: Option<ResolvedRuntimeConfigResolver>,
     pub reloadable_config: Option<Arc<RwLock<ResolvedRuntimeConfig>>>,
     pub configured_config_snapshot: Option<Arc<RwLock<ResolvedRuntimeConfig>>>,
     pub worker_control: Option<WorkerHandle>,
@@ -41,24 +47,31 @@ pub(crate) struct NgramExecutionHandles {
 
 impl NgramExecutionHandles {
     pub(crate) fn from_application_state(app_state: &ApplicationState) -> Self {
-        let state_directory = app_state
-            .ngram_state_directory_override
+        let models_directory = app_state
+            .ngram_models_directory_override
             .clone()
             .or_else(|| {
                 app_state
                     .runtime_config_resolver
                     .as_ref()
-                    .map(|resolver| resolver.state_directory().to_path_buf())
+                    .map(|resolver| resolver.instance_paths().models_directory())
+            })
+            .or_else(|| {
+                app_state
+                    .library_download_coordinator
+                    .as_ref()
+                    .map(|coord| coord.models_directory().to_path_buf())
             })
             .unwrap_or_else(|| {
                 std::env::temp_dir().join(format!(
-                    "astronomical-ngram-{}",
+                    "astronomical-ngram-models-{}",
                     app_state.completion_id_namespace
                 ))
             });
         Self {
-            state_directory,
+            models_directory,
             discovered_models: app_state.discovered_models_snapshot(),
+            runtime_config_resolver: app_state.runtime_config_resolver.clone(),
             reloadable_config: app_state.reloadable_config.clone(),
             configured_config_snapshot: app_state.configured_config_snapshot.clone(),
             worker_control: app_state.worker_control.clone(),
@@ -67,31 +80,32 @@ impl NgramExecutionHandles {
     }
 }
 
-/// Lists all installed Qwen4 N-gram-capable models and their writable clone summaries.
+/// Lists all installed Qwen4 N-gram-capable models (both read-only base checkpoints and
+/// explicit user-named custom N-gram models), ordering custom N-gram models first.
 pub(crate) fn list_ngram_model_slots(
-    state_directory: &Path,
     discovered_models: &[DiscoveredModel],
 ) -> Result<Vec<NgramModelSlotSummary>, NgramServiceError> {
     let mut summaries = Vec::new();
     for model in discovered_models {
         if is_qwen4_ngram_model_directory(&model.model_directory) {
-            let slot = WritableCloneSlot::resolve(
-                state_directory,
-                &model.model_id,
-                &model.model_directory,
-            );
+            let slot = WritableCloneSlot::inspect_model(&model.model_id, &model.model_directory);
             let summary = slot
                 .summarize()
                 .map_err(|err| NgramServiceError::Internal(err.to_string()))?;
             summaries.push(summary);
         }
     }
+    summaries.sort_by(|left, right| {
+        right
+            .is_custom_ngram_model
+            .cmp(&left.is_custom_ngram_model)
+            .then_with(|| left.model_id.cmp(&right.model_id))
+    });
     Ok(summaries)
 }
 
 /// Resolves a requested or default installed Qwen4 N-gram model to its [`WritableCloneSlot`].
 pub(crate) fn resolve_ngram_slot(
-    state_directory: &Path,
     discovered_models: &[DiscoveredModel],
     requested_model: Option<&str>,
 ) -> Result<WritableCloneSlot, NgramServiceError> {
@@ -106,57 +120,159 @@ pub(crate) fn resolve_ngram_slot(
     }
     let trimmed_request = requested_model.map(str::trim).filter(|id| !id.is_empty());
     let chosen = match trimmed_request {
-        None => qwen4_models[0],
-        Some(requested_id) => {
-            let known_ids: Vec<&str> = discovered_models
-                .iter()
-                .map(|m| m.model_id.as_str())
-                .collect();
-            let resolved_id = config::resolve_model_id(requested_id, &known_ids);
-            let Some(discovered) = discovered_models
-                .iter()
-                .find(|m| m.model_id.eq_ignore_ascii_case(resolved_id))
-            else {
-                return Err(NgramServiceError::NotFound(format!(
-                    "model `{requested_id}` is not installed"
-                )));
-            };
-            if !is_qwen4_ngram_model_directory(&discovered.model_directory) {
-                return Err(NgramServiceError::BadRequest(format!(
-                    "model `{}` does not have a Qwen4 Layer-1 PLE N-gram table",
-                    discovered.model_id
-                )));
-            }
-            discovered
-        }
+        None => qwen4_models
+            .iter()
+            .copied()
+            .find(|m| {
+                WritableCloneSlot::inspect_model(&m.model_id, &m.model_directory)
+                    .is_custom_ngram_model
+            })
+            .unwrap_or(qwen4_models[0]),
+        Some(requested_id) => resolve_named_qwen4_model(discovered_models, requested_id)?,
     };
-    Ok(WritableCloneSlot::resolve(
-        state_directory,
+    Ok(WritableCloneSlot::inspect_model(
         &chosen.model_id,
         &chosen.model_directory,
     ))
 }
 
-/// Runs a GPU-backed [`NgramWorkerOperation`] against `slot`, materializing the copy-on-write
-/// writable clone first and synchronizing serving state whenever disk rows change.
+fn resolve_named_qwen4_model<'a>(
+    discovered_models: &'a [DiscoveredModel],
+    requested_id: &str,
+) -> Result<&'a DiscoveredModel, NgramServiceError> {
+    let known_ids: Vec<&str> = discovered_models
+        .iter()
+        .map(|m| m.model_id.as_str())
+        .collect();
+    let resolved_id = config::resolve_model_id(requested_id, &known_ids);
+    let Some(discovered) = discovered_models
+        .iter()
+        .find(|m| m.model_id.eq_ignore_ascii_case(resolved_id))
+    else {
+        return Err(NgramServiceError::NotFound(format!(
+            "model `{requested_id}` is not installed"
+        )));
+    };
+    if !is_qwen4_ngram_model_directory(&discovered.model_directory) {
+        return Err(NgramServiceError::BadRequest(format!(
+            "model `{}` does not have a Qwen4 Layer-1 PLE N-gram table",
+            discovered.model_id
+        )));
+    }
+    Ok(discovered)
+}
+
+/// Creates a distinct user-named custom N-gram model under `<models_directory>/local/<custom_model_id>`
+/// and publishes it immediately to live model discovery and the worker policy catalog.
+pub(crate) async fn create_and_publish_custom_ngram_model(
+    handles: &NgramExecutionHandles,
+    source_model: Option<&str>,
+    custom_model_id: &str,
+) -> Result<NgramModelSlotSummary, NgramServiceError> {
+    let source_slot = resolve_ngram_slot(&handles.discovered_models, source_model)?;
+    let trimmed_target = custom_model_id.trim();
+    if handles
+        .discovered_models
+        .iter()
+        .any(|model| model.model_id.eq_ignore_ascii_case(trimmed_target))
+    {
+        return Err(NgramServiceError::BadRequest(format!(
+            "a model named `{trimmed_target}` is already installed; choose a distinct name"
+        )));
+    }
+    let created_slot = create_custom_ngram_model(
+        &handles.models_directory,
+        &source_slot.model_id,
+        &source_slot.checkpoint_directory,
+        trimmed_target,
+    )
+    .map_err(|err| NgramServiceError::BadRequest(err.to_string()))?;
+    publish_newly_created_model_to_live_discovery(handles).await;
+    created_slot
+        .summarize()
+        .map_err(|err| NgramServiceError::Internal(err.to_string()))
+}
+
+async fn publish_newly_created_model_to_live_discovery(handles: &NgramExecutionHandles) {
+    let Some(resolver) = handles.runtime_config_resolver.as_ref() else {
+        return;
+    };
+    let Ok(candidate_config) = resolver.load() else {
+        return;
+    };
+    if let Some(worker_handle) = handles.worker_control.as_ref() {
+        let _ = worker_handle
+            .update_model_policy_catalog(Arc::clone(&candidate_config.model_policy_catalog))
+            .await;
+    }
+    if let Some(reloadable) = handles.reloadable_config.as_ref()
+        && let Ok(mut live) = reloadable.write()
+    {
+        live.discovered_models = candidate_config.discovered_models.clone();
+        live.model_policy_catalog = Arc::clone(&candidate_config.model_policy_catalog);
+        live.unmatched_model_config_ids = candidate_config.unmatched_model_config_ids.clone();
+    }
+    if let Some(configured) = handles.configured_config_snapshot.as_ref()
+        && let Ok(mut saved) = configured.write()
+    {
+        saved.discovered_models = candidate_config.discovered_models;
+        saved.model_policy_catalog = candidate_config.model_policy_catalog;
+        saved.unmatched_model_config_ids = candidate_config.unmatched_model_config_ids;
+    }
+}
+
+/// Attempts zero-GPU disk execution for `DescribeNgram`, `Select`, and orphan-only `Delete`,
+/// returning `Ok(None)` when GPU execution is required.
+pub(crate) async fn try_execute_disk_sql_output(
+    handles: &NgramExecutionHandles,
+    slot: &WritableCloneSlot,
+    command: &SqlCommand,
+    is_resident: bool,
+) -> Result<Option<SqlExecutionOutput>, Qwen4NgramStoreError> {
+    match command {
+        SqlCommand::DescribeNgram => {
+            let inspector = Qwen4DiskNgramInspector::open_readonly(slot.clone())?;
+            Ok(Some(SqlExecutionOutput::Overview(Box::new(
+                inspector.overview(is_resident),
+            ))))
+        }
+        SqlCommand::Select { filter } => {
+            let inspector = Qwen4DiskNgramInspector::open_readonly(slot.clone())?;
+            let facts = inspector.select_verified_facts(filter)?;
+            Ok(Some(SqlExecutionOutput::Selected { facts }))
+        }
+        SqlCommand::Delete { filter } => match try_delete_facts_on_disk(slot, filter)? {
+            DiskDeleteOutcome::CompletedOnDisk(output) => {
+                sync_serving_after_ngram_mutation(handles, &slot.model_id).await;
+                Ok(Some(output))
+            }
+            DiskDeleteOutcome::RequiresGpuRecompile => Ok(None),
+        },
+        _ => Ok(None),
+    }
+}
+
+/// Runs a GPU-backed [`NgramWorkerOperation`] against `slot`, enforcing custom-model write
+/// protection whenever the operation mutates rows on disk.
 pub(crate) async fn execute_gpu_ngram_operation(
     handles: &NgramExecutionHandles,
     slot: &WritableCloneSlot,
     operation: NgramWorkerOperation,
     mut on_progress: impl FnMut(String),
 ) -> Result<(NgramWorkerOutcome, u64), NgramServiceError> {
+    if operation.requires_writable_checkpoint() {
+        slot.require_writable_custom_model()
+            .map_err(|err| NgramServiceError::BadRequest(err.to_string()))?;
+    }
     let Some(worker_handle) = handles.worker_control.as_ref() else {
         return Err(NgramServiceError::Unavailable(
             "inference worker is unavailable for GPU-backed Qwen4 N-gram execution".to_owned(),
         ));
     };
-    let writable_dir = slot
-        .ensure_writable_clone()
-        .map_err(|err| NgramServiceError::Internal(err.to_string()))?;
     let raw_id = allocate_chat_request_id(&handles.next_request_id).unwrap_or(1);
     let job = NgramWorkerJob {
         model_id: slot.model_id.clone(),
-        writable_checkpoint_directory: writable_dir.display().to_string(),
+        checkpoint_directory: slot.checkpoint_directory.display().to_string(),
         catalog_path: slot.catalog_path.display().to_string(),
         compiler_settings: FactCompilerSettings::default(),
         operation,
@@ -196,29 +312,15 @@ pub(crate) async fn execute_gpu_ngram_operation(
     ))
 }
 
-/// Refreshes `RuntimeModelPolicy.model_directory`, unloads any resident copy of `model_id`,
-/// and clears `astro_ssd_prompt_cache` for `model_id` so chat immediately reflects edited rows.
+/// Unloads `model_id` if resident and clears `astro_ssd_prompt_cache` for `model_id` so
+/// subsequent chats against the custom model immediately see its edited N-gram rows.
 pub(crate) async fn sync_serving_after_ngram_mutation(
     handles: &NgramExecutionHandles,
     model_id: &str,
 ) {
-    let mut updated_catalog = None;
-    if let Some(reloadable) = handles.reloadable_config.as_ref()
-        && let Ok(mut guard) = reloadable.write()
-    {
-        updated_catalog = guard.refresh_ngram_serving_directory(&handles.state_directory, model_id);
-    }
-    if let Some(configured) = handles.configured_config_snapshot.as_ref()
-        && let Ok(mut guard) = configured.write()
-    {
-        let _ = guard.refresh_ngram_serving_directory(&handles.state_directory, model_id);
-    }
     let Some(worker_handle) = handles.worker_control.as_ref() else {
         return;
     };
-    if let Some(catalog) = updated_catalog {
-        let _ = worker_handle.update_model_policy_catalog(catalog).await;
-    }
     let is_target_loaded = crate::ChatGenerationExecutor::worker_health_snapshot(worker_handle)
         .ready_model_id
         .as_deref()

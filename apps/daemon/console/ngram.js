@@ -16,7 +16,27 @@ const NGRAM_REFINE_URL = "/v1/ngram/refine";
 const NGRAM_REFINEMENT_POLL_MILLIS = 2500;
 
 let activeNgramModelId = "";
+let activeNgramModelIsCustom = false;
 let ngramRefinementTimerId = null;
+
+function syncNgramMutationControls(overviewPayload) {
+    activeNgramModelIsCustom = overviewPayload?.is_custom_ngram_model === true;
+    const cloneBadge = document.getElementById("ngram-clone-badge");
+    if (cloneBadge) {
+        cloneBadge.textContent = activeNgramModelIsCustom
+            ? ("Custom N-Gram · Select '" + overviewPayload.model_id + "' in Chat")
+            : "Read-only base model";
+        cloneBadge.dataset.tone = activeNgramModelIsCustom ? "active" : "ok";
+    }
+    const nameInput = document.getElementById("ngram-custom-name-input");
+    if (nameInput && !nameInput.value.trim()) {
+        nameInput.value = suggestCustomNgramModelName(overviewPayload?.model_id);
+    }
+    for (const buttonId of ["ngram-insert-button", "ngram-run-sql-button", "ngram-refine-button"]) {
+        const button = document.getElementById(buttonId);
+        if (button) button.disabled = !activeNgramModelIsCustom;
+    }
+}
 
 function buildNgramQuerySuffix() {
     if (!activeNgramModelId) return "";
@@ -137,13 +157,7 @@ async function refreshNgramFactsAndOverview() {
         fetchNgramJson(NGRAM_FACTS_URL + suffix)
     ]);
     renderNgramOverviewDom(document.getElementById("ngram-overview-cards"), overviewPayload);
-    const cloneBadge = document.getElementById("ngram-clone-badge");
-    if (cloneBadge) {
-        cloneBadge.textContent = overviewPayload.serving_from_writable_clone
-            ? "Serving writable clone"
-            : "Serving pristine base";
-        cloneBadge.dataset.tone = overviewPayload.serving_from_writable_clone ? "active" : "ok";
-    }
+    syncNgramMutationControls(overviewPayload);
     const hasRefining = renderNgramFactsTableDom(
         document.getElementById("ngram-facts-body"),
         document.getElementById("ngram-facts-empty"),
@@ -207,7 +221,7 @@ async function refreshNgramDatabaseView() {
         const options = models.map((slot) => {
             const option = document.createElement("option");
             option.value = slot.model_id;
-            option.textContent = slot.model_id + " (" + slot.active_fact_count + " facts)";
+            option.textContent = formatNgramModelOptionLabel(slot);
             option.selected = slot.model_id === activeNgramModelId;
             return option;
         });
@@ -308,7 +322,40 @@ async function runNgramQuickVerify() {
     }
 }
 
+async function createCustomNgramModelFromUi() {
+    const nameInput = document.getElementById("ngram-custom-name-input");
+    const customModelId = nameInput?.value?.trim() || "";
+    if (!customModelId) {
+        setNgramFeedback("Enter a distinct name for your customized N-gram model first.");
+        return;
+    }
+    setNgramFeedback("Creating APFS copy-on-write custom N-gram model '" + customModelId + "'…");
+    try {
+        const created = await fetchNgramJson(NGRAM_MODELS_URL, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                base_model: activeNgramModelId || null,
+                custom_model_id: customModelId
+            })
+        });
+        activeNgramModelId = created.model_id;
+        if (nameInput) nameInput.value = suggestCustomNgramModelName(created.model_id);
+        await refreshNgramDatabaseView();
+        if (typeof pollModels === "function") void pollModels();
+        setNgramFeedback(
+            "Created custom model '" + created.model_id
+                + "'. You can now compile facts below and select '" + created.model_id + "' directly in Chat."
+        );
+    } catch (error) {
+        setNgramFeedback("Could not create custom model: " + error.message);
+    }
+}
+
 function wireNgramActionControls() {
+    document.getElementById("ngram-create-model-button")?.addEventListener("click", () => {
+        void createCustomNgramModelFromUi();
+    });
     const shapeSelect = document.getElementById("ngram-fact-shape");
     const relationWrap = document.getElementById("ngram-relation-wrap");
     if (shapeSelect && relationWrap) {
@@ -318,6 +365,8 @@ function wireNgramActionControls() {
     }
     document.getElementById("ngram-model-select")?.addEventListener("change", (event) => {
         activeNgramModelId = event.target.value;
+        const nameInput = document.getElementById("ngram-custom-name-input");
+        if (nameInput) nameInput.value = suggestCustomNgramModelName(activeNgramModelId);
         void Promise.all([refreshNgramFactsAndOverview(), refreshNgramShards()]);
     });
     document.getElementById("ngram-refresh-button")?.addEventListener("click", () => {

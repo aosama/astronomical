@@ -5,17 +5,16 @@ use serde::{Deserialize, Serialize};
 use crate::compiler_types::{FactCompileStatus, StoredNgramFact};
 use crate::row_types::HeadNgramHit;
 
-/// Summary of one installed Qwen4 N-gram-capable model and its isolated writable clone status.
+/// Summary of one installed Qwen4 model (either a read-only base checkpoint or a user-named custom N-gram model).
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct NgramModelSlotSummary {
     pub model_id: String,
-    pub base_model_directory: String,
-    pub writable_clone_directory: String,
+    pub model_directory: String,
     pub catalog_path: String,
+    pub is_custom_ngram_model: bool,
+    pub base_model_id: Option<String>,
     pub active_fact_count: usize,
     pub modified_row_count: usize,
-    pub writable_clone_ready: bool,
-    pub serving_from_writable_clone: bool,
 }
 
 /// Physical schema and footprint summary of Qwen4's Layer-1 N-gram store.
@@ -23,15 +22,14 @@ pub struct NgramModelSlotSummary {
 pub struct NgramDatabaseOverview {
     pub model_id: String,
     pub ngram_layer_index: usize,
-    pub base_model_directory: String,
+    pub model_directory: String,
     pub ngram_size: u32,
-    pub active_checkpoint_directory: String,
-    pub head_count: u32,
     pub catalog_path: String,
+    pub head_count: u32,
+    pub is_custom_ngram_model: bool,
     pub heads_per_order: u32,
-    pub writable_clone_ready: bool,
+    pub base_model_id: Option<String>,
     pub embedding_width: u32,
-    pub serving_from_writable_clone: bool,
     pub head_row_width: usize,
     pub shard_count: usize,
     pub total_padded_rows: u64,
@@ -151,4 +149,5 @@ pub enum SqlExecutionOutput {
     Refined {
         refined_phrase_groups: usize,
     },
+    CustomModelCreated(Box<NgramModelSlotSummary>),
 }

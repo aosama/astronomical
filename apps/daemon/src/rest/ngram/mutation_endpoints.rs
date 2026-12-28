@@ -9,9 +9,6 @@ use axum::{
 use ngram_database_contract::{
     CompileBudgetMode, FactCompileStatus, NgramWorkerOperation, SqlCommand, SqlExecutionOutput,
 };
-use qwen4_ngram_store::disk_inspector::{
-    DiskDeleteOutcome, Qwen4DiskNgramInspector, try_delete_facts_on_disk,
-};
 use qwen4_ngram_store::sql::parse_sql_statement;
 use qwen4_ngram_store::writable_clone::WritableCloneSlot;
 use serde::Deserialize;
@@ -21,12 +18,18 @@ use crate::rest::ngram::read_endpoints::{
     is_slot_model_resident, resolve_request_slot, service_error_response, store_error_response,
 };
 use crate::rest::ngram::slot_resolver::{
-    NgramExecutionHandles, execute_gpu_ngram_operation, spawn_background_refinement,
-    sync_serving_after_ngram_mutation,
+    NgramExecutionHandles, create_and_publish_custom_ngram_model, execute_gpu_ngram_operation,
+    spawn_background_refinement, try_execute_disk_sql_output,
 };
 
 const MAXIMUM_NGRAM_CONTROL_BODY_BYTES: usize = 256 * 1024;
 const DEFAULT_REST_ASK_MAX_NEW_TOKENS: usize = 96;
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct CreateCustomNgramModelBody {
+    pub base_model: Option<String>,
+    pub custom_model_id: String,
+}
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct SqlRequestBody {
@@ -64,12 +67,30 @@ pub(crate) struct RefineRequestBody {
 
 pub(crate) fn ngram_control_routes() -> Router<ApplicationState> {
     Router::new()
+        .route("/v1/ngram/models", post(post_create_custom_ngram_model))
         .route("/v1/ngram/sql", post(post_ngram_sql))
         .route("/v1/ngram/probe", post(post_ngram_probe))
         .route("/v1/ngram/ablate", post(post_ngram_ablate))
         .route("/v1/ngram/ask", post(post_ngram_ask))
         .route("/v1/ngram/refine", post(post_ngram_refine))
         .layer(DefaultBodyLimit::max(MAXIMUM_NGRAM_CONTROL_BODY_BYTES))
+}
+
+async fn post_create_custom_ngram_model(
+    State(app_state): State<ApplicationState>,
+    Json(body): Json<CreateCustomNgramModelBody>,
+) -> Response {
+    let handles = NgramExecutionHandles::from_application_state(&app_state);
+    match create_and_publish_custom_ngram_model(
+        &handles,
+        body.base_model.as_deref(),
+        &body.custom_model_id,
+    )
+    .await
+    {
+        Ok(summary) => Json(summary).into_response(),
+        Err(error) => service_error_response(error),
+    }
 }
 
 async fn post_ngram_sql(
@@ -85,49 +106,19 @@ async fn post_ngram_sql(
         Err(err_resp) => return *err_resp,
     };
     let is_resident = is_slot_model_resident(&app_state, &slot.model_id);
-    if let Some(disk_response) =
-        try_execute_disk_sql_command(&handles, &slot, &command, is_resident).await
+    match try_execute_disk_sql_output(&handles, &slot, &command, is_resident).await {
+        Ok(Some(output)) => return Json(output).into_response(),
+        Ok(None) => {}
+        Err(err) => return store_error_response(err),
+    }
+    if matches!(
+        command,
+        SqlCommand::Insert { .. } | SqlCommand::Update { .. } | SqlCommand::Delete { .. }
+    ) && let Err(validation_err) = slot.require_writable_custom_model()
     {
-        return disk_response;
+        return store_error_response(validation_err);
     }
     execute_gpu_sql_command(handles, slot, command, body.wait_for_completion).await
-}
-
-async fn try_execute_disk_sql_command(
-    handles: &NgramExecutionHandles,
-    slot: &WritableCloneSlot,
-    command: &SqlCommand,
-    is_resident: bool,
-) -> Option<Response> {
-    match command {
-        SqlCommand::DescribeNgram => {
-            Some(match Qwen4DiskNgramInspector::open_readonly(slot.clone()) {
-                Ok(inspector) => Json(SqlExecutionOutput::Overview(Box::new(
-                    inspector.overview(is_resident),
-                )))
-                .into_response(),
-                Err(err) => store_error_response(err),
-            })
-        }
-        SqlCommand::Select { filter } => {
-            Some(match Qwen4DiskNgramInspector::open_readonly(slot.clone()) {
-                Ok(inspector) => match inspector.select_verified_facts(filter) {
-                    Ok(facts) => Json(SqlExecutionOutput::Selected { facts }).into_response(),
-                    Err(err) => store_error_response(err),
-                },
-                Err(err) => store_error_response(err),
-            })
-        }
-        SqlCommand::Delete { filter } => match try_delete_facts_on_disk(slot, filter) {
-            Ok(DiskDeleteOutcome::CompletedOnDisk(output)) => {
-                sync_serving_after_ngram_mutation(handles, &slot.model_id).await;
-                Some(Json(output).into_response())
-            }
-            Ok(DiskDeleteOutcome::RequiresGpuRecompile) => None,
-            Err(err) => Some(store_error_response(err)),
-        },
-        _ => None,
-    }
 }
 
 async fn execute_gpu_sql_command(
