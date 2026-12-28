@@ -2,6 +2,7 @@
 
 mod catalog_ops;
 pub mod database;
+mod locality_battery;
 pub mod staged_compile;
 mod staged_polish;
 

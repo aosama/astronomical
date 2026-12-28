@@ -14,9 +14,10 @@ mod contract_tests;
 
 pub use compiler_types::{
     CompileBudgetMode, EXPRESSION_SUITE_VERSION, ExpressionSuiteProvenance, FactCompileStatus,
-    FactCompilerSettings, GeneratedExpressionRecord, OptimizationStepSnapshot, PhrasingSuiteRole,
-    PhrasingVerificationRecord, StoredNgramFact, TouchedRowRecord, does_reply_satisfy_all_facts,
-    does_reply_satisfy_fact, extract_post_thinking_visible_reply,
+    FactCompilerSettings, GeneratedExpressionRecord, LocalityCheckRecord, LocalityRegression,
+    OptimizationStepSnapshot, PhrasingSuiteRole, PhrasingVerificationRecord, StoredNgramFact,
+    TouchedRowRecord, does_reply_satisfy_all_facts, does_reply_satisfy_fact,
+    extract_post_thinking_visible_reply,
 };
 pub use explorer_types::{
     InferenceReplyReport, NgramAblationReport, NgramDatabaseOverview, NgramModelSlotSummary,

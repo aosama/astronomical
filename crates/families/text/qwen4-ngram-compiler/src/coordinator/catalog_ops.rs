@@ -3,7 +3,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use ngram_database_contract::{
-    ExpressionSuiteProvenance, FactCompileStatus, OptimizationStepSnapshot,
+    ExpressionSuiteProvenance, FactCompileStatus, LocalityCheckRecord, OptimizationStepSnapshot,
     PhrasingVerificationRecord, StoredNgramFact, TouchedRowRecord,
 };
 use qwen4_ngram_store::affine_row_codec::dequantize_head_row_4bit;
@@ -266,6 +266,26 @@ impl Qwen4NgramCompilerSession {
             })
             .map(|entry| entry.expression_provenance.clone())
             .collect()
+    }
+
+    /// Records the locality battery result on every fact of `phrase_key_lower`'s group — the
+    /// check is a group-level commit event — so later re-checks and Observatory see when
+    /// neighbors were probed and what regressed.
+    pub(crate) fn apply_group_locality_check(
+        &mut self,
+        phrase_key_lower: &str,
+        record: &LocalityCheckRecord,
+    ) -> Result<(), Qwen4NgramCompilerError> {
+        for entry in &mut self.catalog.facts {
+            if entry
+                .fact
+                .trigger_phrase()
+                .eq_ignore_ascii_case(phrase_key_lower)
+            {
+                entry.locality_check = Some(record.clone());
+            }
+        }
+        self.catalog_save_atomic()
     }
 
     pub(crate) fn write_compiled_rows_to_disk(

@@ -1,7 +1,8 @@
 //! Unit tests for `ngram-database-contract` matching, normalization, and JSON round-tripping.
 
 use crate::{
-    CompileBudgetMode, FactCompileStatus, FactInputShape, QuantizedHeadRowBytes, StoredNgramFact,
+    CompileBudgetMode, FactCompileStatus, FactInputShape, LocalityCheckRecord, LocalityRegression,
+    PhrasingSuiteRole, PhrasingVerificationRecord, QuantizedHeadRowBytes, StoredNgramFact,
     WhereClause, does_reply_satisfy_all_facts, does_reply_satisfy_fact,
     extract_post_thinking_visible_reply,
 };
@@ -114,4 +115,31 @@ fn should_preserve_backward_compatible_defaults_and_byte_lengths() {
         serde_json::from_str(legacy_fact_json).expect("legacy fact JSON");
     assert_eq!(parsed_fact.compile_status, FactCompileStatus::Locked);
     assert!(parsed_fact.verified_phrasings.is_empty());
+    // Fields introduced after this catalog was written default cleanly.
+    assert!(parsed_fact.expression_provenance.is_none());
+    assert!(parsed_fact.locality_check.is_none());
+
+    // Round-trip a fact carrying a locality battery record with one regression.
+    let record = LocalityCheckRecord {
+        probed_fact_ids: vec![7],
+        regressions: vec![LocalityRegression {
+            fact_id: 7,
+            question: "What is the Rust nightly version?".to_owned(),
+        }],
+        completed: true,
+    };
+    let mut fact_with_record = parsed_fact.clone();
+    fact_with_record.locality_check = Some(record.clone());
+    let round_tripped: StoredNgramFact =
+        serde_json::from_value(serde_json::to_value(&fact_with_record).expect("serialize"))
+            .expect("round trip");
+    assert_eq!(round_tripped, fact_with_record);
+    assert_eq!(round_tripped.locality_check, Some(record));
+
+    // A pre-suite_role verification record defaults to the Template role.
+    let legacy_verification_json =
+        r#"{"question": "What is it?", "reply_text": "1.103.0", "passed": true}"#;
+    let legacy_verification: PhrasingVerificationRecord =
+        serde_json::from_str(legacy_verification_json).expect("legacy verification");
+    assert_eq!(legacy_verification.suite_role, PhrasingSuiteRole::Template);
 }

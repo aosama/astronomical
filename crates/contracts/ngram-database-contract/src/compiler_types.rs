@@ -168,6 +168,30 @@ pub struct TouchedRowRecord {
     pub active_sha256: String,
 }
 
+/// One previously passing phrasing that a later commit's shared N-gram rows broke.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct LocalityRegression {
+    /// Catalog fact ID of the previously locked fact whose phrasing regressed.
+    pub fact_id: u64,
+    /// The stored phrasing question that no longer recalls its fact.
+    pub question: String,
+}
+
+/// Result of the locality battery run when a phrase group locks (issue #3599 Option D):
+/// previously locked facts whose N-gram rows intersect the new commit's rows — the only channel
+/// through which one fact's compile can damage another — are re-probed so interference is
+/// recorded at commit time instead of surfacing later in chat.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct LocalityCheckRecord {
+    /// Catalog fact IDs whose stored phrasings were re-probed after this commit.
+    pub probed_fact_ids: Vec<u64>,
+    /// Previously passing phrasings that now fail — the interference this commit caused.
+    pub regressions: Vec<LocalityRegression>,
+    /// False when the battery stopped early (probe error or candidate cap): `regressions`
+    /// then covers only the probes that completed.
+    pub completed: bool,
+}
+
 /// One committed fact stored inside Qwen4's physical N-gram shards.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StoredNgramFact {
@@ -184,6 +208,10 @@ pub struct StoredNgramFact {
     /// compiles and for catalogs written before expression generation landed.
     #[serde(default)]
     pub expression_provenance: Option<ExpressionSuiteProvenance>,
+    /// Locality battery result recorded when this fact's group locked; `None` for facts locked
+    /// before the battery landed and for groups that never locked.
+    #[serde(default)]
+    pub locality_check: Option<LocalityCheckRecord>,
     pub touched_rows: Vec<TouchedRowRecord>,
     pub step_history: Vec<OptimizationStepSnapshot>,
 }
