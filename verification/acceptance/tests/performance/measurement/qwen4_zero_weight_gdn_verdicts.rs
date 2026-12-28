@@ -11,6 +11,9 @@
 use mlx_bridge::{MlxArray, MlxDtype};
 use mlx_performance_profiler::MeasuredJob;
 use model_serving::astro_decoder_state_cache::PendingGatedDeltaRankACommit;
+use model_serving::qwen3_5_core::model_math::gated_delta_boundary_checkpoints::{
+    qwen3_5_gated_delta_checkpoint_kernel, qwen3_5_gated_delta_sequence_with_boundary_checkpoints,
+};
 use model_serving::qwen3_5_core::model_math::gated_delta_chunkwise_nax::GatedDeltaChunkwiseNaxKernels;
 use model_serving::qwen3_5_core::model_math::gated_delta_inputs::GatedDeltaInputs;
 use model_serving::qwen3_5_core::model_math::gated_delta_sequence::{
@@ -474,6 +477,153 @@ fn should_give_verdict_for_chunkwise_wy_parallel_8x8_nax_prefill() {
             &mut candidate,
             &report_dir,
             (label, &file_base, &verdict_tag),
+        );
+    }
+}
+
+struct ChunkwiseWyCheckpointJob<'job> {
+    job_name: &'static str,
+    use_chunkwise_wy: bool,
+    runtime: &'job MlxRuntime,
+    seq_kernel: &'job mlx_bridge::MlxMetalKernel,
+    checkpoint_kernel: &'job mlx_bridge::MlxMetalKernel,
+    chunkwise_kernels: &'job GatedDeltaChunkwiseNaxKernels,
+    layers: &'job [ChunkwiseWyPrefillFixture],
+    boundaries: &'job [i32],
+    interval: i32,
+}
+
+impl MeasuredJob for ChunkwiseWyCheckpointJob<'_> {
+    fn name(&self) -> &str {
+        self.job_name
+    }
+
+    fn fresh_outputs(&mut self) -> Result<Vec<MlxArray>, String> {
+        let mut outputs = Vec::with_capacity(self.layers.len() * (2 + self.boundaries.len()));
+        for layer in self.layers {
+            let inputs = GatedDeltaInputs {
+                queries: &layer.queries,
+                keys: &layer.keys,
+                values: &layer.values,
+                decays: &layer.decays,
+                update_rates: &layer.update_rates,
+                recurrent_state: &layer.initial_state,
+            };
+            let result = if self.use_chunkwise_wy {
+                self.chunkwise_kernels
+                    .run_with_boundary_checkpoints_unchecked_enabled(
+                        self.runtime,
+                        Some(self.seq_kernel),
+                        &inputs,
+                        self.boundaries,
+                        self.interval,
+                    )
+                    .map_err(|err| err.to_string())?
+                    .ok_or_else(|| "chunkwise WY checkpoint declined".to_owned())?
+            } else {
+                qwen3_5_gated_delta_sequence_with_boundary_checkpoints(
+                    self.runtime,
+                    Some(self.checkpoint_kernel),
+                    &inputs,
+                    self.boundaries,
+                    self.interval,
+                )
+                .map_err(|err| err.to_string())?
+            };
+            outputs.push(result.sequence_outputs);
+            outputs.push(result.next_recurrent_state);
+            outputs.extend(result.recurrent_boundary_states);
+        }
+        Ok(outputs)
+    }
+}
+
+#[test]
+#[serial]
+#[ignore = "races zero-alloca Metal 3 simdgroup_matrix chunkwise WY GDN prefill tier (#3588) vs sequential GDN and boundary checkpoints; run via `cargo measure qwen4-zero-weight-kernel-verdicts`"]
+fn should_give_verdict_for_chunkwise_wy_metal3_simdgroup_prefill() {
+    let runtime = initialize_runtime();
+    let seq_kernel = qwen3_5_gated_delta_kernel().expect("seq kernel");
+    let checkpoint_kernel =
+        qwen3_5_gated_delta_checkpoint_kernel().expect("sequential checkpoint kernel");
+    let simdgroup_kernels = GatedDeltaChunkwiseNaxKernels::declare_simdgroup()
+        .expect("chunkwise Metal 3 simdgroup kernels");
+    let report_dir = report_directory();
+
+    for (label, token_count, layer_count) in [
+        ("metal3_simdgroup_t2048_10layers", 2_048, 10),
+        ("metal3_simdgroup_t4096_10layers", 4_096, 10),
+    ] {
+        let layers = build_chunkwise_wy_fixtures(&runtime, token_count, layer_count);
+        let mut baseline = ChunkwiseWyNaxJob {
+            job_name: "sequential_gated_delta",
+            use_chunkwise_nax: false,
+            runtime: &runtime,
+            seq_kernel: &seq_kernel,
+            nax_kernels: &simdgroup_kernels,
+            layers: &layers,
+        };
+        let mut candidate = ChunkwiseWyNaxJob {
+            job_name: "chunkwise_wy_metal3_simdgroup",
+            use_chunkwise_nax: true,
+            runtime: &runtime,
+            seq_kernel: &seq_kernel,
+            nax_kernels: &simdgroup_kernels,
+            layers: &layers,
+        };
+        let file_base = format!("gdn-chunkwise-wy-{label}");
+        let verdict_tag = format!("gdn_chunkwise_wy_{label}");
+        let comparison = race_and_print_job_verdict(
+            &mut baseline,
+            &mut candidate,
+            &report_dir,
+            (label, &file_base, &verdict_tag),
+        );
+        assert!(
+            comparison.largest_output_difference < 2.5e-2,
+            "Metal 3 simdgroup chunkwise WY {label} drifted: max_diff={}",
+            comparison.largest_output_difference
+        );
+
+        let interval = 256_i32;
+        let boundaries: Vec<i32> = (1..(token_count / interval))
+            .map(|step| step * interval)
+            .collect();
+        let mut ckpt_baseline = ChunkwiseWyCheckpointJob {
+            job_name: "sequential_boundary_checkpoint",
+            use_chunkwise_wy: false,
+            runtime: &runtime,
+            seq_kernel: &seq_kernel,
+            checkpoint_kernel: &checkpoint_kernel,
+            chunkwise_kernels: &simdgroup_kernels,
+            layers: &layers,
+            boundaries: &boundaries,
+            interval,
+        };
+        let mut ckpt_candidate = ChunkwiseWyCheckpointJob {
+            job_name: "chunkwise_wy_metal3_simdgroup_checkpoint",
+            use_chunkwise_wy: true,
+            runtime: &runtime,
+            seq_kernel: &seq_kernel,
+            checkpoint_kernel: &checkpoint_kernel,
+            chunkwise_kernels: &simdgroup_kernels,
+            layers: &layers,
+            boundaries: &boundaries,
+            interval,
+        };
+        let ckpt_label = format!("{label}_checkpoints");
+        let ckpt_base = format!("gdn-chunkwise-wy-{ckpt_label}");
+        let ckpt_tag = format!("gdn_chunkwise_wy_{ckpt_label}");
+        let ckpt_comparison = race_and_print_job_verdict(
+            &mut ckpt_baseline,
+            &mut ckpt_candidate,
+            &report_dir,
+            (&ckpt_label, &ckpt_base, &ckpt_tag),
+        );
+        assert!(
+            ckpt_comparison.largest_output_difference < 2.5e-2,
+            "Metal 3 simdgroup chunkwise WY checkpoint {ckpt_label} drifted: max_diff={}",
+            ckpt_comparison.largest_output_difference
         );
     }
 }

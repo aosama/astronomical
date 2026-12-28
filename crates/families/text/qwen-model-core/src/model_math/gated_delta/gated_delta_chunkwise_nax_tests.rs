@@ -3,8 +3,8 @@ use runtime_integration::{MlxMemoryLimits, MlxRuntime};
 use serial_test::file_serial;
 
 use super::{
-    CHUNKWISE_GDN_NAX_MIN_TOKENS, GatedDeltaChunkwiseNaxKernels, arrays_agree_within,
-    deterministic_f32, deterministic_l2_normalized_typed, deterministic_typed,
+    CHUNKWISE_GDN_NAX_MIN_TOKENS, GatedDeltaChunkwiseNaxKernels, GatedDeltaChunkwiseTier,
+    arrays_agree_within, deterministic_f32, deterministic_l2_normalized_typed, deterministic_typed,
     deterministic_unit_f32, prove_gated_delta_chunkwise_nax_kernels,
 };
 use crate::model_math::gated_delta_inputs::GatedDeltaInputs;
@@ -352,4 +352,180 @@ fn should_match_continuous_chunkwise_nax_bit_for_bit_at_aligned_boundary_checkpo
                 .is_err()
         );
     }
+}
+
+fn assert_chunkwise_tier_matches_sequential_across_prefill_shapes(
+    runtime: &MlxRuntime,
+    chunkwise: &GatedDeltaChunkwiseNaxKernels,
+    sequential: &mlx_bridge::MlxMetalKernel,
+) {
+    for (activation_dtype, value_head_count) in
+        [(MlxDtype::BFloat16, 32_i32), (MlxDtype::Float16, 48_i32)]
+    {
+        for (batch_size, token_count) in [(1_i32, 64_i32), (1, 65), (1, 99), (2, 128), (1, 2_048)] {
+            let queries = deterministic_typed(
+                runtime,
+                &[batch_size, token_count, 16, 128],
+                0.45,
+                0.25,
+                activation_dtype,
+            )
+            .unwrap();
+            let keys = deterministic_l2_normalized_typed(
+                runtime,
+                &[batch_size, token_count, 16, 128],
+                1.35,
+                activation_dtype,
+            )
+            .unwrap();
+            let values = deterministic_typed(
+                runtime,
+                &[batch_size, token_count, value_head_count, 128],
+                2.25,
+                0.3,
+                activation_dtype,
+            )
+            .unwrap();
+            let decays = deterministic_unit_f32(
+                runtime,
+                &[batch_size, token_count, value_head_count],
+                0.85,
+                true,
+            )
+            .unwrap();
+            let update_rates = deterministic_unit_f32(
+                runtime,
+                &[batch_size, token_count, value_head_count],
+                1.75,
+                false,
+            )
+            .unwrap();
+            let state = deterministic_f32(
+                runtime,
+                &[batch_size, value_head_count, 128, 128],
+                2.95,
+                0.15,
+            )
+            .unwrap();
+            let inputs = GatedDeltaInputs {
+                queries: &queries,
+                keys: &keys,
+                values: &values,
+                decays: &decays,
+                update_rates: &update_rates,
+                recurrent_state: &state,
+            };
+            let (tier_out, tier_state) = chunkwise
+                .run_unchecked_enabled(runtime, Some(sequential), &inputs)
+                .expect("chunkwise tier runs")
+                .expect("chunkwise tier accepts geometry");
+            let (seq_out, seq_state) =
+                qwen3_5_gated_delta_sequence(runtime, Some(sequential), &inputs)
+                    .expect("sequential runs");
+            let tier_out_f32 = runtime.astype(&tier_out, MlxDtype::Float32).unwrap();
+            let seq_out_f32 = runtime.astype(&seq_out, MlxDtype::Float32).unwrap();
+            runtime
+                .evaluate_arrays(&[&tier_out_f32, &seq_out_f32, &tier_state, &seq_state])
+                .unwrap();
+            assert!(
+                arrays_agree_within(&tier_out_f32, &seq_out_f32, 2e-2).unwrap(),
+                "Metal 3 simdgroup chunkwise outputs diverged at {activation_dtype:?} Hv={value_head_count} B={batch_size} T={token_count}"
+            );
+            assert!(
+                arrays_agree_within(&tier_state, &seq_state, 2e-2).unwrap(),
+                "Metal 3 simdgroup chunkwise final state diverged at {activation_dtype:?} Hv={value_head_count} B={batch_size} T={token_count}"
+            );
+        }
+    }
+}
+
+#[test]
+#[file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
+fn should_match_sequential_gated_delta_on_metal3_simdgroup_tier_and_boundary_checkpoints() {
+    let runtime = test_runtime();
+    let mut simdgroup_kernels =
+        GatedDeltaChunkwiseNaxKernels::declare_simdgroup().expect("simdgroup tier declares");
+    assert_eq!(
+        simdgroup_kernels.tier(),
+        GatedDeltaChunkwiseTier::Metal3Simdgroup
+    );
+    assert_eq!(
+        simdgroup_kernels.tier().kernel_use_id(),
+        "gated_delta_chunkwise_simdgroup"
+    );
+    let sequential = qwen3_5_gated_delta_kernel().expect("sequential declares");
+    for value_head_count in [32_i32, 48_i32] {
+        assert!(
+            prove_gated_delta_chunkwise_nax_kernels(
+                &runtime,
+                &simdgroup_kernels,
+                &sequential,
+                value_head_count,
+            )
+            .expect("Metal 3 simdgroup proof runs"),
+            "Metal 3 simdgroup chunkwise WY GDN (Hv={value_head_count}) must match sequential GDN"
+        );
+    }
+    assert_chunkwise_tier_matches_sequential_across_prefill_shapes(
+        &runtime,
+        &simdgroup_kernels,
+        &sequential,
+    );
+
+    simdgroup_kernels.set_enabled(true);
+    let queries =
+        deterministic_typed(&runtime, &[1, 270, 16, 128], 0.65, 0.25, MlxDtype::BFloat16).unwrap();
+    let keys =
+        deterministic_l2_normalized_typed(&runtime, &[1, 270, 16, 128], 1.45, MlxDtype::BFloat16)
+            .unwrap();
+    let values =
+        deterministic_typed(&runtime, &[1, 270, 48, 128], 2.35, 0.3, MlxDtype::BFloat16).unwrap();
+    let decays = deterministic_unit_f32(&runtime, &[1, 270, 48], 0.95, true).unwrap();
+    let update_rates = deterministic_unit_f32(&runtime, &[1, 270, 48], 1.85, false).unwrap();
+    let state = deterministic_f32(&runtime, &[1, 48, 128, 128], 3.05, 0.15).unwrap();
+    let inputs = GatedDeltaInputs {
+        queries: &queries,
+        keys: &keys,
+        values: &values,
+        decays: &decays,
+        update_rates: &update_rates,
+        recurrent_state: &state,
+    };
+    let checkpointed = simdgroup_kernels
+        .run_with_boundary_checkpoints_if_supported(
+            &runtime,
+            Some(&sequential),
+            &inputs,
+            &[64, 128, 192, 256],
+            64,
+        )
+        .expect("simdgroup checkpointed runs")
+        .expect("aligned boundaries use simdgroup chunkwise");
+    let (continuous_out, continuous_state) = simdgroup_kernels
+        .run_if_supported(&runtime, Some(&sequential), &inputs)
+        .expect("simdgroup continuous runs")
+        .expect("continuous uses simdgroup chunkwise");
+    let checkpoint_out_f32 = runtime
+        .astype(&checkpointed.sequence_outputs, MlxDtype::Float32)
+        .unwrap();
+    let continuous_out_f32 = runtime.astype(&continuous_out, MlxDtype::Float32).unwrap();
+    runtime
+        .evaluate_arrays(&[
+            &checkpoint_out_f32,
+            &continuous_out_f32,
+            &checkpointed.next_recurrent_state,
+            &continuous_state,
+        ])
+        .unwrap();
+    assert_eq!(
+        checkpoint_out_f32.to_vec_f32().unwrap(),
+        continuous_out_f32.to_vec_f32().unwrap(),
+        "checkpointed Metal 3 simdgroup outputs must match continuous bit-for-bit"
+    );
+    assert_eq!(
+        checkpointed.next_recurrent_state.to_vec_f32().unwrap(),
+        continuous_state.to_vec_f32().unwrap(),
+        "checkpointed Metal 3 simdgroup final state must match continuous bit-for-bit"
+    );
 }

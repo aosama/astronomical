@@ -107,18 +107,16 @@ impl Qwen3_5TextModel {
         kernels_in_use: &mut Vec<String>,
     ) {
         let accelerators = &self.base.optional_accelerators;
+        if let Some(chunkwise) = accelerators.gated_delta_chunkwise_nax_kernels.as_ref()
+            && chunkwise.is_enabled()
+        {
+            kernels_in_use.push(chunkwise.tier().kernel_use_id().to_owned());
+        }
         let sparse_kernels =
             crate::qwen4_exp::accelerators::FlashNextModelAcceleratorsExt::sparse_attention_kernels(
                 &self.base,
             );
         let held_kernels = [
-            (
-                "gated_delta_chunkwise_nax",
-                accelerators
-                    .gated_delta_chunkwise_nax_kernels
-                    .as_ref()
-                    .is_some_and(|kernels| kernels.is_enabled()),
-            ),
             (
                 "gated_delta_tree",
                 accelerators.gated_delta_tree_kernel.is_some(),
