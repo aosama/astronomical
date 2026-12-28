@@ -132,3 +132,34 @@ fn should_allow_new_long_conversation_to_promote_to_slot_zero_and_demote_previou
     assert_eq!(pool.protected_slot_zero_tokens(), Some(5_000));
     assert_eq!(pool.retained_count(), 2);
 }
+
+#[test]
+fn should_evict_stale_slot_zero_when_incoming_long_request_cannot_coexist() {
+    let mut pool = RetainedLiveTurnSessionPool::new(4);
+    let max_retained_budget_bytes = 9_730_000_000_u64;
+    let slot_zero_bytes = 9_430_000_000_u64;
+    let helper_bytes = 2_000_000_u64;
+    pool.retain(
+        synthetic_retained_session(1, 442_633, slot_zero_bytes),
+        None,
+    );
+
+    // Positive: a short helper call leaves protected slot 0 untouched when both fit.
+    assert!(!pool.evict_to_coexist_with_incoming(helper_bytes, max_retained_budget_bytes));
+    assert_eq!(pool.protected_slot_zero_tokens(), Some(442_633));
+
+    // Boundary: exact remaining budget keeps slot 0; one byte past evicts secondary first.
+    let exact_remaining_bytes = max_retained_budget_bytes - slot_zero_bytes;
+    assert!(!pool.evict_to_coexist_with_incoming(exact_remaining_bytes, max_retained_budget_bytes));
+    pool.retain(synthetic_retained_session(2, 96, helper_bytes), None);
+    assert!(pool.evict_to_coexist_with_incoming(exact_remaining_bytes, max_retained_budget_bytes));
+    assert_eq!(pool.protected_slot_zero_tokens(), Some(442_633));
+    assert_eq!(pool.retained_count(), 1);
+
+    // Negative: an unmatched 443k conversation cannot coexist with 9.43 GB slot 0 -> evicts it.
+    let unmatched_long_prompt_bytes = 9_460_000_000_u64;
+    assert!(
+        pool.evict_to_coexist_with_incoming(unmatched_long_prompt_bytes, max_retained_budget_bytes)
+    );
+    assert!(pool.is_empty());
+}

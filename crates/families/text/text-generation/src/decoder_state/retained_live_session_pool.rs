@@ -168,6 +168,25 @@ impl RetainedLiveTurnSessionPool {
         evicted_any
     }
 
+    /// Evicts idle retained sessions (oldest secondary slots first, then
+    /// protected slot 0) until the surviving idle sessions plus an incoming
+    /// request's projected `incoming_context_bytes` fit within
+    /// `maximum_total_retained_bytes`.
+    ///
+    /// Short side calls keep protected slot 0 intact when both fit, while an
+    /// unmatched long conversation that would duplicate multi-GB KV state
+    /// immediately evicts stale slot 0 before `astro_ssd_prompt_cache`
+    /// restores its blocks (#3604).
+    pub fn evict_to_coexist_with_incoming(
+        &mut self,
+        incoming_context_bytes: u64,
+        maximum_total_retained_bytes: u64,
+    ) -> bool {
+        let allowed_idle_bytes =
+            maximum_total_retained_bytes.saturating_sub(incoming_context_bytes);
+        self.evict_to_fit_budget(allowed_idle_bytes)
+    }
+
     /// Inserts a newly finished session according to slot-0 protection and LRU
     /// secondary placement, respecting `max_total_bytes` when provided.
     pub fn retain(&mut self, session: RetainedLiveTurnSession, max_total_bytes: Option<u64>) {

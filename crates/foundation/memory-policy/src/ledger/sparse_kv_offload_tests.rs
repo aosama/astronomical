@@ -27,6 +27,7 @@ fn should_reject_invalid_sparse_kv_geometry_and_insufficient_floor() {
         non_sparse_committed_bytes: 10 * ONE_GIB,
         streamable_weight_bytes: 12 * ONE_GIB,
         expert_cache_floor_bytes: 8 * ONE_GIB,
+        maximum_offloaded_pool_bytes: None,
         geometry: zero_layers,
     })
     .expect_err("zero sparse layers must fail");
@@ -40,6 +41,7 @@ fn should_reject_invalid_sparse_kv_geometry_and_insufficient_floor() {
             non_sparse_committed_bytes: 10 * ONE_GIB,
             streamable_weight_bytes: 12 * ONE_GIB,
             expert_cache_floor_bytes: 8 * ONE_GIB,
+            maximum_offloaded_pool_bytes: None,
             geometry: zero_block_bytes,
         }),
         Err(SparseKvOffloadBudgetError::ZeroBlockPayloadBytes)
@@ -53,6 +55,7 @@ fn should_reject_invalid_sparse_kv_geometry_and_insufficient_floor() {
             non_sparse_committed_bytes: 10 * ONE_GIB,
             streamable_weight_bytes: 12 * ONE_GIB,
             expert_cache_floor_bytes: 8 * ONE_GIB,
+            maximum_offloaded_pool_bytes: None,
             geometry: zero_working_set,
         }),
         Err(SparseKvOffloadBudgetError::ZeroWorkingSetBlocks)
@@ -64,6 +67,7 @@ fn should_reject_invalid_sparse_kv_geometry_and_insufficient_floor() {
         non_sparse_committed_bytes: 12 * ONE_GIB,
         streamable_weight_bytes: 10 * ONE_GIB,
         expert_cache_floor_bytes: 8 * ONE_GIB,
+        maximum_offloaded_pool_bytes: None,
         geometry,
     })
     .expect_err("zero remaining sparse budget must fail working-set floor check");
@@ -89,6 +93,7 @@ fn should_select_full_retention_at_exact_boundary_and_offload_below_it() {
         non_sparse_committed_bytes: non_sparse_bytes,
         streamable_weight_bytes: 12 * ONE_GIB,
         expert_cache_floor_bytes: expert_floor_bytes,
+        maximum_offloaded_pool_bytes: None,
         geometry,
     })
     .expect("exact boundary should succeed");
@@ -104,6 +109,7 @@ fn should_select_full_retention_at_exact_boundary_and_offload_below_it() {
         non_sparse_committed_bytes: non_sparse_bytes,
         streamable_weight_bytes: 12 * ONE_GIB,
         expert_cache_floor_bytes: expert_floor_bytes,
+        maximum_offloaded_pool_bytes: None,
         geometry,
     })
     .expect("one block below full retention should switch to bounded global pool");
@@ -134,6 +140,7 @@ fn should_size_bounded_global_pool_and_preserve_astro_expert_cache_on_constraine
         non_sparse_committed_bytes: 10 * ONE_GIB,
         streamable_weight_bytes: 18 * ONE_GIB,
         expert_cache_floor_bytes: 13 * ONE_GIB,
+        maximum_offloaded_pool_bytes: None,
         geometry,
     })
     .expect("24 GB constrained plan should succeed");
@@ -159,6 +166,70 @@ fn should_size_bounded_global_pool_and_preserve_astro_expert_cache_on_constraine
         }
         SparseKvRetentionMode::FullRetention { .. } => {
             panic!("expected offloaded global pool on 24 GB limit at 256K context")
+        }
+    }
+}
+
+#[test]
+fn should_cap_offloaded_pool_bytes_when_experts_fit_below_headroom() {
+    let target_pool_bytes = 128 * 1_024 * 1_024;
+    // 443K tokens across 10 sparse layers (~8.45 GB full history) on a 33 GB limit
+    // where all 18.13 GB of experts fit below total headroom (~26 GB): without a pool cap
+    // the leftover ~7.9 GB would be handed to the pool slabs instead of 128 MiB (#3604).
+    let long_geometry = SparseKvOffloadGeometry {
+        sparse_layer_count: 10,
+        block_payload_bytes: QWEN4_BLOCK_BYTES,
+        projected_total_blocks: 10 * 110_973,
+        worst_case_in_flight_working_set_blocks: 512,
+        pinned_tail_and_sink_bytes: 10 * QWEN4_BLOCK_BYTES,
+    };
+    let planned = plan_sparse_kv_offload_budget(SparseKvOffloadBudgetInputs {
+        limit_bytes: 33 * ONE_GIB,
+        non_sparse_committed_bytes: 7 * ONE_GIB,
+        streamable_weight_bytes: 18 * ONE_GIB,
+        expert_cache_floor_bytes: 18 * ONE_GIB,
+        maximum_offloaded_pool_bytes: Some(target_pool_bytes),
+        geometry: long_geometry,
+    })
+    .expect("capped offload plan should succeed");
+    match planned {
+        SparseKvRetentionMode::OffloadedGlobalPool {
+            total_sparse_decoder_state_bytes,
+            projected_saved_bytes,
+            preserved_expert_cache_bytes,
+            ..
+        } => {
+            assert!(total_sparse_decoder_state_bytes <= target_pool_bytes);
+            assert!(projected_saved_bytes > 8 * ONE_GIB);
+            assert_eq!(preserved_expert_cache_bytes, 18 * ONE_GIB);
+        }
+        SparseKvRetentionMode::FullRetention { .. } => {
+            panic!("expected capped offloaded pool when full history exceeds free headroom")
+        }
+    }
+
+    // Boundary: a cap below the mandatory working-set floor clamps up to the floor.
+    let tiny_cap = plan_sparse_kv_offload_budget(SparseKvOffloadBudgetInputs {
+        limit_bytes: 33 * ONE_GIB,
+        non_sparse_committed_bytes: 7 * ONE_GIB,
+        streamable_weight_bytes: 18 * ONE_GIB,
+        expert_cache_floor_bytes: 18 * ONE_GIB,
+        maximum_offloaded_pool_bytes: Some(1),
+        geometry: long_geometry,
+    })
+    .expect("tiny cap should clamp up to mandatory working-set floor");
+    match tiny_cap {
+        SparseKvRetentionMode::OffloadedGlobalPool {
+            total_sparse_decoder_state_bytes,
+            ..
+        } => {
+            assert_eq!(
+                total_sparse_decoder_state_bytes,
+                long_geometry.minimum_offloaded_bytes()
+            );
+        }
+        SparseKvRetentionMode::FullRetention { .. } => {
+            panic!("expected offloaded pool clamped to working-set floor")
         }
     }
 }

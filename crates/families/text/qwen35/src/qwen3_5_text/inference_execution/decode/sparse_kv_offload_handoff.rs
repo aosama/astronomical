@@ -49,6 +49,7 @@ static EPHEMERAL_OFFLOAD_FILE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::qwen3_5_text::inference_execution) struct SparseKvOffloadDecision {
     pub(in crate::qwen3_5_text::inference_execution) pool_slot_count: usize,
+    pub(in crate::qwen3_5_text::inference_execution) pool_bytes: u64,
     pub(in crate::qwen3_5_text::inference_execution) projected_saved_bytes: u64,
     pub(in crate::qwen3_5_text::inference_execution) preserved_expert_cache_bytes: u64,
     pub(in crate::qwen3_5_text::inference_execution) lookahead_layers: u8,
@@ -101,6 +102,7 @@ pub(in crate::qwen3_5_text::inference_execution) fn decide_qwen4_sparse_kv_offlo
         non_sparse_committed_bytes,
         streamable_weight_bytes: inputs.streamable_weight_bytes,
         expert_cache_floor_bytes,
+        maximum_offloaded_pool_bytes: Some(desired_sparse_pool_bytes),
         geometry,
     })
     .ok()?;
@@ -108,12 +110,14 @@ pub(in crate::qwen3_5_text::inference_execution) fn decide_qwen4_sparse_kv_offlo
         SparseKvRetentionMode::FullRetention { .. } => None,
         SparseKvRetentionMode::OffloadedGlobalPool {
             pool_slot_count,
+            pool_bytes,
             projected_saved_bytes,
             preserved_expert_cache_bytes,
             ..
         } if projected_saved_bytes >= MINIMUM_SPARSE_KV_OFFLOAD_SAVINGS_BYTES => {
             Some(SparseKvOffloadDecision {
                 pool_slot_count: pool_slot_count as usize,
+                pool_bytes,
                 projected_saved_bytes,
                 preserved_expert_cache_bytes,
                 lookahead_layers: inputs.lookahead_layers,
@@ -166,6 +170,7 @@ fn build_sparse_kv_offload_geometry(
 fn non_sparse_committed_reply_bytes(accounts: LedgerAccounts) -> u64 {
     accounts
         .core_weight_bytes
+        .saturating_add(accounts.context_bytes)
         .saturating_add(accounts.mlx_working_buffer_bytes)
         .saturating_add(accounts.mlx_buffer_cache_bytes)
         .saturating_add(accounts.system_wired_reserve_bytes)
@@ -219,7 +224,10 @@ pub(in crate::qwen3_5_text::inference_execution) fn maybe_offload_qwen4_sparse_k
         remove_store_file_on_drop: true,
         lookahead_layers: decision.lookahead_layers,
     };
-    match model
+    // Lease room for the bounded pool slabs and flush `mlx_buffer_cache` before
+    // allocating them alongside full-history slabs (#3604).
+    let _ = model.govern_sparse_kv_offload_workspace(decision.pool_bytes);
+    let offload_result = model
         .flash_next()
         .offload_qwen4_sparse_kv_after_prefill_with_options(
             &mut active_request.request_decoder_state,
@@ -228,14 +236,19 @@ pub(in crate::qwen3_5_text::inference_execution) fn maybe_offload_qwen4_sparse_k
             pread_pool,
             true,
             options,
-        ) {
+        );
+    model.govern_sparse_kv_offload_workspace_end();
+    match offload_result {
         Ok(summary) => {
             // Release freed full-history KV slabs from `mlx_buffer_cache`
             // before seating experts into the newly reclaimed room.
             let _ = model
                 .runtime
                 .synchronize_gpu_stream_and_clear_mlx_buffer_cache();
-            let settled_context_bytes = active_request.request_decoder_state.payload_byte_count();
+            let settled_context_bytes = active_request
+                .request_decoder_state
+                .payload_byte_count()
+                .saturating_add(model.retained_idle_context_bytes());
             model.govern_settle_context_bytes(settled_context_bytes);
             tracing::info!(
                 request_id = request_id.value(),

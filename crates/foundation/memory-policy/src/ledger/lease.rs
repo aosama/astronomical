@@ -30,6 +30,9 @@ pub enum LeasePurpose {
     /// overlaps async read-ahead with GPU execution, held until the reply
     /// begins or the request ends.
     PromptReadAheadMlxBufferCacheHeadroom,
+    /// Bounded global sparse KV pool slabs allocated during prefill-to-decode
+    /// offload while full-history slabs are being drained and released (#3604).
+    SparseKvOffload,
 }
 
 /// The leases granted and not yet given back.

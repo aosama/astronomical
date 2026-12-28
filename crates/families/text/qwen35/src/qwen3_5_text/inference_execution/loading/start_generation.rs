@@ -98,13 +98,13 @@ impl Qwen3_5EngineState {
         if admitted_generation_start.is_err()
             && let Some(model) = self.core.model.as_ref()
         {
+            let retained_idle_bytes = self
+                .core
+                .retained_live_turn_sessions
+                .total_retained_payload_bytes();
+            model.set_retained_idle_context_bytes(retained_idle_bytes);
             if !self.core.has_active_requests() {
-                model.govern_request_end(
-                    request_id.value(),
-                    self.core
-                        .retained_live_turn_sessions
-                        .total_retained_payload_bytes(),
-                );
+                model.govern_request_end(request_id.value(), retained_idle_bytes);
             } else {
                 model.govern_settle_context_bytes(self.core.total_context_payload_bytes());
             }
@@ -131,9 +131,18 @@ impl Qwen3_5EngineState {
             let _ = model
                 .runtime()
                 .synchronize_gpu_stream_and_clear_mlx_buffer_cache();
+            model.set_retained_idle_context_bytes(0);
             if !self.core.has_active_requests() {
                 model.govern_settle_context_bytes(0);
             }
+        }
+    }
+
+    fn reconcile_retained_sessions_when_cache_skipped(&mut self, prompt_facts: &PromptFacts) {
+        if !prompt_facts.can_use_astro_ssd_prompt_cache {
+            self.reconcile_retained_sessions_for_incoming_prompt(
+                prompt_facts.prompt_token_ids.len(),
+            );
         }
     }
 
@@ -247,6 +256,7 @@ impl Qwen3_5EngineState {
             )?;
         let mut request_decoder_state =
             self.empty_request_decoder_state(astro_decoder_state_cache_layout)?;
+        self.reconcile_retained_sessions_when_cache_skipped(&prompt_facts);
         let restored_prompt_prefix_session =
             astro_ssd_prompt_cache_restore::restored_generation_session_position(
                 self,

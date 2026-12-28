@@ -7,7 +7,7 @@
 //! capacity, the kept weights give back what that displaces, and giving the
 //! lease back raises the capacity again.
 
-use memory_policy::ledger::{LeasePurpose, MemoryGovernor};
+use memory_policy::ledger::{LeaseId, LeasePurpose, MemoryGovernor};
 
 use crate::model::Qwen3_5Model;
 
@@ -110,26 +110,60 @@ impl Qwen3_5Model {
     /// room until the restore is over and returns the kept weight bytes
     /// given back for it.
     pub fn govern_restore_workspace(&self, workspace_bytes: u64) -> u64 {
+        self.grant_workspace_lease(
+            &self.governed_memory.restore_workspace_lease,
+            LeasePurpose::AstroSsdPromptCacheRestore,
+            workspace_bytes,
+            false,
+        )
+    }
+
+    /// The restore is over, whether it succeeded or not: its room goes back.
+    pub fn govern_restore_workspace_end(&self) {
+        self.release_workspace_lease(&self.governed_memory.restore_workspace_lease);
+    }
+
+    /// Leases room for bounded sparse KV offload pool slabs while full-history
+    /// slabs are drained to SSD and always flushes `mlx_buffer_cache` before
+    /// allocation so freed prefill buffers do not trip the MLX ceiling (#3604).
+    pub fn govern_sparse_kv_offload_workspace(&self, pool_allocation_bytes: u64) -> u64 {
+        self.grant_workspace_lease(
+            &self.governed_memory.sparse_kv_offload_workspace_lease,
+            LeasePurpose::SparseKvOffload,
+            pool_allocation_bytes,
+            true,
+        )
+    }
+
+    /// Releases the sparse KV offload workspace lease on both success and failure.
+    pub fn govern_sparse_kv_offload_workspace_end(&self) {
+        self.release_workspace_lease(&self.governed_memory.sparse_kv_offload_workspace_lease);
+    }
+
+    fn grant_workspace_lease(
+        &self,
+        lease_slot: &std::cell::Cell<Option<LeaseId>>,
+        purpose: LeasePurpose,
+        workspace_bytes: u64,
+        always_flush_mlx_buffer_cache: bool,
+    ) -> u64 {
         let kept_weight_bytes_before_lease = self.reclaimable_retained_payload_bytes();
         let capacity = {
             let mut memory_governor = self.governed_memory.governor.borrow_mut();
             let Some(memory_governor) = memory_governor.as_mut() else {
                 return 0;
             };
-            self.give_back_restore_workspace_lease(memory_governor);
-            let (restore_lease, capacity) = memory_governor
-                .grant_lease(LeasePurpose::AstroSsdPromptCacheRestore, workspace_bytes);
-            self.governed_memory
-                .restore_workspace_lease
-                .set(Some(restore_lease));
+            if let Some(earlier_lease) = lease_slot.take() {
+                let _ = memory_governor.give_back_lease(earlier_lease);
+            }
+            let (workspace_lease, capacity) = memory_governor.grant_lease(purpose, workspace_bytes);
+            lease_slot.set(Some(workspace_lease));
             capacity
         };
         self.apply_kept_weight_capacity(capacity);
         let released_bytes = kept_weight_bytes_before_lease
             .saturating_sub(self.reclaimable_retained_payload_bytes());
-        if released_bytes > 0 {
-            // Flush evicted expert buffers out of `mlx_buffer_cache` before
-            // large `astro_ssd_prompt_cache` restores allocate KV tensors (#3458).
+        if always_flush_mlx_buffer_cache || released_bytes > 0 {
             let _ = self
                 .runtime()
                 .synchronize_gpu_stream_and_clear_mlx_buffer_cache();
@@ -137,14 +171,15 @@ impl Qwen3_5Model {
         released_bytes
     }
 
-    /// The restore is over, whether it succeeded or not: its room goes back.
-    pub fn govern_restore_workspace_end(&self) {
+    fn release_workspace_lease(&self, lease_slot: &std::cell::Cell<Option<LeaseId>>) {
         let capacity = {
             let mut memory_governor = self.governed_memory.governor.borrow_mut();
             let Some(memory_governor) = memory_governor.as_mut() else {
                 return;
             };
-            self.give_back_restore_workspace_lease(memory_governor);
+            if let Some(workspace_lease) = lease_slot.take() {
+                let _ = memory_governor.give_back_lease(workspace_lease);
+            }
             memory_governor.kept_weight_capacity()
         };
         self.apply_kept_weight_capacity(capacity);
@@ -157,6 +192,39 @@ impl Qwen3_5Model {
         if let Some(restore_lease) = self.governed_memory.restore_workspace_lease.take() {
             let _ = memory_governor.give_back_lease(restore_lease);
         }
+    }
+
+    pub(in crate::model) fn give_back_sparse_kv_offload_workspace_lease(
+        &self,
+        memory_governor: &mut MemoryGovernor,
+    ) {
+        if let Some(offload_lease) = self
+            .governed_memory
+            .sparse_kv_offload_workspace_lease
+            .take()
+        {
+            let _ = memory_governor.give_back_lease(offload_lease);
+        }
+    }
+
+    /// Records the `astro_decoder_state_cache` payload bytes currently held in
+    /// idle retained turn sessions so every active-request governor boundary
+    /// includes them instead of reporting phantom `unaccounted_bytes` (#3604).
+    pub fn set_retained_idle_context_bytes(&self, retained_idle_context_bytes: u64) {
+        self.governed_memory
+            .retained_idle_context_bytes
+            .set(retained_idle_context_bytes);
+    }
+
+    /// Resident `astro_decoder_state_cache` bytes held in idle pooled turn sessions.
+    #[must_use]
+    pub fn retained_idle_context_bytes(&self) -> u64 {
+        self.governed_memory.retained_idle_context_bytes.get()
+    }
+
+    #[must_use]
+    pub(in crate::model) fn total_governed_context_bytes(&self, active_context_bytes: u64) -> u64 {
+        active_context_bytes.saturating_add(self.retained_idle_context_bytes())
     }
 
     /// Leases one prompt step's `mlx_working_buffers` as `mlx_buffer_cache`
@@ -211,14 +279,15 @@ impl Qwen3_5Model {
     /// tokens fed back into it between measured steps. The context account
     /// grows to that before the tokens run, so the kept weights have made
     /// room first.
-    pub fn govern_context_extent(&self, context_bytes: u64) {
+    pub fn govern_context_extent(&self, active_context_bytes: u64) {
+        let total_context_bytes = self.total_governed_context_bytes(active_context_bytes);
         let capacity = {
             let mut memory_governor = self.governed_memory.governor.borrow_mut();
             let Some(memory_governor) = memory_governor.as_mut() else {
                 return;
             };
             let context_growth_bytes =
-                context_bytes.saturating_sub(memory_governor.accounts().context_bytes);
+                total_context_bytes.saturating_sub(memory_governor.accounts().context_bytes);
             if context_growth_bytes == 0 {
                 return;
             }
@@ -250,8 +319,10 @@ impl Qwen3_5Model {
     ) -> Option<(u64, memory_policy::ledger::LedgerAccounts, u64)> {
         let memory_governor = self.governed_memory.governor.borrow();
         let memory_governor = memory_governor.as_ref()?;
-        let reply_accounts =
-            memory_governor.accounts_while(memory_policy::ledger::LedgerPhase::WritingReply, 0);
+        let reply_accounts = memory_governor.accounts_while(
+            memory_policy::ledger::LedgerPhase::WritingReply,
+            self.retained_idle_context_bytes(),
+        );
         let limit_bytes = self.memory_facts().mlx_active_memory_ceiling_bytes();
         let streamable_weight_bytes = self
             .memory_facts()

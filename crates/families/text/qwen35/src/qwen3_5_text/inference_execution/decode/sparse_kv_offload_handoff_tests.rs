@@ -141,10 +141,52 @@ fn should_activate_offloaded_global_pool_when_long_context_exceeds_savings_floor
     let resident_decision = decide_qwen4_sparse_kv_offload(resident_long)
         .expect("600K resident prompt exceeding free headroom should activate sparse KV offload");
     assert!(resident_decision.projected_saved_bytes >= MINIMUM_SPARSE_KV_OFFLOAD_SAVINGS_BYTES);
+    // Pool must stay bounded at the 128 MiB target rather than claiming all ~10 GB
+    // of free headroom above experts (#3604).
+    assert!(resident_decision.pool_bytes <= super::TARGET_OFFLOADED_SPARSE_KV_POOL_BYTES);
+    assert!(resident_decision.projected_saved_bytes > 10 * BYTES_PER_GB);
     assert_eq!(resident_decision.lookahead_layers, 2);
 
     // Under K8V5 (~55% smaller blocks), the same 600K prompt fits in unified
     // memory without needing SSD offload at all!
     resident_long.kv_format = AstroDecoderStateCacheKvFormat::K8V5;
     assert_eq!(decide_qwen4_sparse_kv_offload(resident_long), None);
+}
+
+#[test]
+fn should_account_for_retained_idle_context_bytes_when_planning_sparse_kv_offload() {
+    // When 4 GB of idle retained context occupies `reply_accounts.context_bytes`,
+    // a 400K prompt (~7.6 GB full KV) exceeds the remaining ~6.25 GB headroom above
+    // 18 GB experts and must activate a bounded 128 MiB offload pool (#3604).
+    let with_retained_idle_context = SparseKvOffloadPlanInputs {
+        prompt_token_count: 400_000,
+        sparse_attention_budget: 2_048,
+        sparse_layer_count: 10,
+        kv_heads: 2,
+        head_dim: 256,
+        compress_ratio: 4,
+        limit_bytes: 32 * BYTES_PER_GB,
+        reply_accounts: LedgerAccounts {
+            limit_bytes: 32 * BYTES_PER_GB,
+            core_weight_bytes: 3 * BYTES_PER_GB,
+            context_bytes: 4 * BYTES_PER_GB,
+            mlx_working_buffer_bytes: 128 * 1_024 * 1_024,
+            mlx_working_buffers_are_measured: true,
+            mlx_buffer_cache_bytes: 128 * 1_024 * 1_024,
+            system_wired_reserve_bytes: 0,
+            stream_slot_bytes: 0,
+            lease_bytes: 0,
+            margin_bytes: 512 * 1_024 * 1_024,
+            kept_weight_capacity_bytes: 18 * BYTES_PER_GB,
+            unassigned_bytes: 0,
+            shortfall_bytes: 0,
+        },
+        streamable_weight_bytes: 18 * BYTES_PER_GB,
+        lookahead_layers: 0,
+        kv_format: AstroDecoderStateCacheKvFormat::Unquantized,
+    };
+    let decision = decide_qwen4_sparse_kv_offload(with_retained_idle_context)
+        .expect("retained idle context must reduce available headroom and trigger bounded offload");
+    assert!(decision.pool_bytes <= super::TARGET_OFFLOADED_SPARSE_KV_POOL_BYTES);
+    assert!(decision.projected_saved_bytes > 7 * BYTES_PER_GB);
 }
