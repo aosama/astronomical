@@ -8,7 +8,9 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 
 use super::channel_profile::{Channel, ChannelProfile};
-use super::instance_control::reopen_agent_if_it_was_running;
+use super::instance_control::{
+    HeadlessDaemonLaunchPlan, build_headless_daemon_launch_plan, reopen_agent_if_it_was_running,
+};
 use super::running_instance::{
     agent_process_pattern, escape_extended_regular_expression, login_or_path_command_line_pattern,
     running_process_count,
@@ -219,4 +221,58 @@ fn should_say_the_daemon_is_running_when_the_menu_app_cannot_reopen() {
             "the daemon is running, but the menu-bar agent did not reopen: open refused".to_owned()
         )
     );
+}
+
+#[test]
+fn should_wrap_headless_daemon_launch_with_application_taskpolicy_when_available() {
+    let launch_plan = build_headless_daemon_launch_plan(
+        Path::new("/Applications/Astronomical Development.app/Contents/MacOS/astronomicald"),
+        "development",
+        Some(Path::new("/usr/sbin/taskpolicy")),
+    )
+    .expect("valid taskpolicy launch plan");
+
+    assert_eq!(
+        launch_plan,
+        HeadlessDaemonLaunchPlan {
+            program_path: Path::new("/usr/sbin/taskpolicy").to_path_buf(),
+            program_arguments: vec![
+                "-a".to_owned(),
+                "-d".to_owned(),
+                "default".to_owned(),
+                "-g".to_owned(),
+                "default".to_owned(),
+                "/Applications/Astronomical Development.app/Contents/MacOS/astronomicald"
+                    .to_owned(),
+                "--instance".to_owned(),
+                "development".to_owned(),
+            ],
+        }
+    );
+}
+
+#[test]
+fn should_fall_back_to_direct_daemon_launch_when_taskpolicy_is_absent_or_empty() {
+    let daemon_path =
+        Path::new("/fictional/Astronomical Development.app/Contents/MacOS/astronomicald");
+    let without_taskpolicy =
+        build_headless_daemon_launch_plan(daemon_path, "development", None).expect("fallback plan");
+    let with_empty_taskpolicy =
+        build_headless_daemon_launch_plan(daemon_path, "development", Some(Path::new("")))
+            .expect("empty path fallback plan");
+
+    let expected_plan = HeadlessDaemonLaunchPlan {
+        program_path: daemon_path.to_path_buf(),
+        program_arguments: vec!["--instance".to_owned(), "development".to_owned()],
+    };
+    assert_eq!(without_taskpolicy, expected_plan);
+    assert_eq!(with_empty_taskpolicy, expected_plan);
+}
+
+#[test]
+fn should_reject_empty_channel_name_or_daemon_path_in_headless_launch_plan() {
+    let daemon_path = Path::new("/fictional/astronomicald");
+    assert!(build_headless_daemon_launch_plan(daemon_path, "", None).is_err());
+    assert!(build_headless_daemon_launch_plan(daemon_path, "   ", None).is_err());
+    assert!(build_headless_daemon_launch_plan(Path::new(""), "development", None).is_err());
 }

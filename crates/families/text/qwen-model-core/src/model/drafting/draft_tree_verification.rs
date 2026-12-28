@@ -17,6 +17,7 @@ use mlx_bridge::{MlxArray, MlxDtype};
 
 use crate::RequestDecoderStateStack;
 use crate::model::Qwen3_5ModelBase;
+use crate::model::drafting::lazy_tree_attention_mask::LazyTreeAttentionMask;
 use crate::model::tree_layer_attention::{TreeLayerRows, TreeRowInputs};
 use crate::model_math::decoder_layer_weights::Qwen3_5DecoderLayerWeights;
 use crate::model_math::gated_delta_tree::TreeRowChains;
@@ -372,8 +373,8 @@ impl Qwen3_5ModelBase {
             positions: self
                 .runtime
                 .array_from_i32(&tree_rows.positions(context_offset), &[row_count])?,
-            attention_mask: self.tree_attention_mask(
-                tree_rows,
+            attention_mask: LazyTreeAttentionMask::new(
+                tree_rows.clone(),
                 context_offset,
                 activation_dtype,
             )?,
@@ -383,32 +384,6 @@ impl Qwen3_5ModelBase {
             row_chains: TreeRowChains::from_parent_rows(&tree_rows.parent_rows)
                 .upload(&self.runtime)?,
         })
-    }
-
-    /// `[rows, context + rows]`: 0 where a row may attend (all of the
-    /// context, its ancestors and itself), negative infinity elsewhere, in
-    /// the activations' dtype so the fused attention keeps its path.
-    fn tree_attention_mask(
-        &self,
-        tree_rows: &TreeRows,
-        context_offset: i32,
-        activation_dtype: MlxDtype,
-    ) -> Result<MlxArray, TextExecutionError> {
-        let row_count = tree_rows.row_count();
-        let context = context_offset as usize;
-        let visibility = tree_rows.ancestor_visibility();
-        let mut additive = vec![0.0_f32; row_count * (context + row_count)];
-        for row in 0..row_count {
-            for column in 0..row_count {
-                if !visibility[row * row_count + column] {
-                    additive[row * (context + row_count) + context + column] = f32::NEG_INFINITY;
-                }
-            }
-        }
-        let mask = self
-            .runtime
-            .array_from_f32(&additive, &[row_count as i32, (context + row_count) as i32])?;
-        Ok(self.runtime.astype(&mask, activation_dtype)?)
     }
 }
 
