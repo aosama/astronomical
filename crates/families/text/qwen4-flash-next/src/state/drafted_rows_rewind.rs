@@ -159,7 +159,7 @@ fn rewind_indexer_layer(
     let tail_before = total_before % compress_ratio;
     let kept_complete_blocks = kept_total_tokens / compress_ratio;
     let kept_tail_count = kept_total_tokens % compress_ratio;
-    indexer.block_keys.truncate_rows(kept_complete_blocks);
+    indexer.truncate_to_complete_blocks(kept_complete_blocks);
     if kept_tail_count > 0 {
         let tail_window = drafted_tail_window.ok_or(TextExecutionError::InvalidInput {
             description: "missing retained indexer tail window for drafted row rewind",

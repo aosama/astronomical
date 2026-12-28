@@ -6,6 +6,7 @@ use mlx_bridge::{MlxArray, MlxDtype};
 use runtime_integration::MlxRuntime;
 use serial_test::file_serial;
 
+use crate::astro_decoder_state_cache::PendingGatedDeltaRankACommit;
 use crate::model_math::gated_delta_sequence::{
     qwen3_5_gated_delta_kernel, qwen3_5_gated_delta_sequence,
 };
@@ -13,8 +14,10 @@ use crate::model_math::gated_delta_test_inputs::{
     RecurrenceInputs, gated_delta_test_runtime as test_runtime,
 };
 use crate::model_math::gated_delta_tree::{
-    TreeRowChains, qwen3_5_gated_delta_replay, qwen3_5_gated_delta_replay_kernel,
-    qwen3_5_gated_delta_tree, qwen3_5_gated_delta_tree_kernel,
+    TreeRowChains, qwen3_5_gated_delta_fold_deltas, qwen3_5_gated_delta_fold_deltas_kernel,
+    qwen3_5_gated_delta_replay, qwen3_5_gated_delta_replay_kernel, qwen3_5_gated_delta_tree,
+    qwen3_5_gated_delta_tree_fused_commit, qwen3_5_gated_delta_tree_fused_commit_kernel,
+    qwen3_5_gated_delta_tree_kernel, qwen3_5_gated_delta_tree_with_deltas,
 };
 
 const KEY_HEAD_COUNT: i32 = 2;
@@ -437,5 +440,145 @@ fn should_match_sequence_kernel_bit_for_bit_on_float16_16_row_branching_tree() {
             &alone[(chain.len() - 1) * row_width..],
             "float16 16-row tree row {row}"
         );
+    }
+}
+
+#[test]
+#[file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
+fn should_match_two_pass_replay_bit_for_bit_across_multi_round_lazy_commit_and_flush() {
+    let runtime = test_runtime();
+    let tree_kernel = qwen3_5_gated_delta_tree_kernel().expect("tree kernel");
+    let fused_kernel = qwen3_5_gated_delta_tree_fused_commit_kernel().expect("fused kernel");
+    let fold_kernel = qwen3_5_gated_delta_fold_deltas_kernel().expect("fold kernel");
+    let replay_kernel = qwen3_5_gated_delta_replay_kernel().expect("replay kernel");
+
+    // Exercise branching single-root (SAVED_SLOTS > 0), linear chain (SAVED_SLOTS == 0),
+    // and multi-root forest (MULTI_ROOT == 1, load_slot == -2) across 3 consecutive rounds,
+    // plus both <= 7-element constant-space and >= 8-element device-space kept_rows.
+    let branching_parents: [Option<usize>; 8] = [
+        None,
+        Some(0),
+        Some(0),
+        Some(1),
+        Some(1),
+        Some(2),
+        Some(3),
+        Some(4),
+    ];
+    let chain_parents: [Option<usize>; 8] = [
+        None,
+        Some(0),
+        Some(1),
+        Some(2),
+        Some(3),
+        Some(4),
+        Some(5),
+        Some(6),
+    ];
+    let multi_root_parents: [Option<usize>; 4] = [None, Some(0), None, Some(2)];
+
+    let schedules = [
+        (
+            TreeRowChains::from_parent_rows(&branching_parents)
+                .upload(&runtime)
+                .unwrap(),
+            vec![0_i32, 1, 3, 6],
+            8_i32,
+        ),
+        (
+            TreeRowChains::from_parent_rows(&chain_parents)
+                .upload(&runtime)
+                .unwrap(),
+            vec![0_i32, 1, 2, 3, 4, 5, 6, 7],
+            8_i32,
+        ),
+        (
+            TreeRowChains::from_parent_rows(&multi_root_parents)
+                .upload(&runtime)
+                .unwrap(),
+            vec![2_i32, 3],
+            4_i32,
+        ),
+    ];
+
+    let mut two_pass_state = recurrence_inputs(&runtime, 8, 91).recurrent_state;
+    let mut pending_commit: Option<PendingGatedDeltaRankACommit> = None;
+
+    for (round_index, (chains, kept_vec, row_count)) in schedules.iter().enumerate() {
+        let mut round_inputs =
+            recurrence_inputs_of_spread(&runtime, *row_count, 100 + round_index as u64, 5.0);
+        round_inputs.recurrent_state = two_pass_state.retain().expect("retain state");
+
+        let expected_outputs = qwen3_5_gated_delta_tree(
+            &runtime,
+            &tree_kernel,
+            &round_inputs.as_gated_delta_inputs(),
+            chains,
+        )
+        .expect("baseline tree");
+        let kept_array = runtime
+            .array_from_i32(kept_vec, &[kept_vec.len() as i32])
+            .expect("kept array");
+        let expected_next_state = qwen3_5_gated_delta_replay(
+            &runtime,
+            &replay_kernel,
+            &round_inputs.as_gated_delta_inputs(),
+            &kept_array,
+        )
+        .expect("baseline replay");
+
+        let (actual_outputs, round_deltas, base_for_this_round) = match pending_commit.take() {
+            None => {
+                let (outs, deltas) = qwen3_5_gated_delta_tree_with_deltas(
+                    &runtime,
+                    &tree_kernel,
+                    &round_inputs.as_gated_delta_inputs(),
+                    chains,
+                )
+                .expect("round 0 tree with deltas");
+                (outs, deltas, two_pass_state.retain().unwrap())
+            }
+            Some(pending) => {
+                let (outs, deltas, committed_base) = qwen3_5_gated_delta_tree_fused_commit(
+                    &runtime,
+                    &fused_kernel,
+                    &round_inputs.as_gated_delta_inputs(),
+                    &pending,
+                    chains,
+                )
+                .expect("fused prologue tree");
+                assert_eq!(
+                    bits(&runtime, &committed_base),
+                    bits(&runtime, &two_pass_state),
+                    "fused prologue committed base state mismatch entering round {round_index}"
+                );
+                (outs, deltas, committed_base)
+            }
+        };
+
+        assert_eq!(
+            bits(&runtime, &actual_outputs),
+            bits(&runtime, &expected_outputs),
+            "outputs mismatch at round {round_index}"
+        );
+
+        let next_pending = PendingGatedDeltaRankACommit {
+            base_state: base_for_this_round,
+            keys: round_inputs.keys,
+            decays: round_inputs.decays,
+            deltas: round_deltas,
+            kept_rows: kept_array,
+        };
+        let folded_state = qwen3_5_gated_delta_fold_deltas(&runtime, &fold_kernel, &next_pending)
+            .expect("fold deltas");
+        assert_eq!(
+            bits(&runtime, &folded_state),
+            bits(&runtime, &expected_next_state),
+            "fold_deltas mismatch at round {round_index}"
+        );
+
+        pending_commit = Some(next_pending);
+        two_pass_state = expected_next_state;
     }
 }

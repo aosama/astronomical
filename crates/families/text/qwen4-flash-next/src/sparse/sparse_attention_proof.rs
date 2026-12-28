@@ -41,6 +41,16 @@ pub(super) fn proven_sparse_attention_kernels(
     if prove_prefill_indexer_nax_kernel(runtime, &kernels.prefill).unwrap_or(false) {
         kernels.prefill.set_nax_indexer_enabled(true);
     }
+    if let Ok(Some(indirect_topk_threads)) =
+        super::sparse_attention_branch_and_bound::prove_qsa_branch_and_bound_kernels(
+            runtime, &kernels,
+        )
+    {
+        kernels
+            .branch_and_bound
+            .set_indirect_topk_threads(indirect_topk_threads);
+        kernels.branch_and_bound.set_enabled(true);
+    }
     Ok(Some(kernels))
 }
 

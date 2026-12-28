@@ -5,6 +5,9 @@ use mlx_bridge::{MlxArray, MlxCompiledSwiGlu, MlxDtype};
 use model_primitives::dflash_bilinear_lattice::{
     BILINEAR_LATTICE_Q8_BITS, BILINEAR_LATTICE_Q8_GROUP_SIZE, DFlashBilinearLatticeKernels,
 };
+use model_primitives::drafter_ring_gqa::{
+    DRAFTER_RING_GQA_HEAD_DIMENSION, DRAFTER_RING_GQA_RATIO, DrafterRingGqaKernels,
+};
 use model_primitives::grouped_dynamic_convolution::GroupedDynamicConvolutionKernel;
 use runtime_integration::{MlxRuntime, MlxRuntimeError, MlxSafetensors};
 use thiserror::Error;
@@ -102,6 +105,9 @@ pub struct DFlashDrafterWeights {
     /// layer and stage (issue #2656); `None` for plain DFlash drafters or
     /// non-Metal runtimes where the composed fallback runs instead.
     pub grouped_dynamic_convolution_kernel: Option<GroupedDynamicConvolutionKernel>,
+    /// Fused circular ring-buffer `8:1` GQA Flash kernels (`#3576`) when the
+    /// drafter uses `8:1` GQA at `head_dimension == 256` on Metal.
+    pub drafter_ring_gqa_kernels: Option<DrafterRingGqaKernels>,
     /// Shapeless compiled `silu(gate) * up` graph so drafter MLPs run one fused
     /// kernel instead of separate `Sigmoid` + `Multiply` + `Multiply` launches
     /// (which cost ~0.64 ms per 5-layer pass in `mlx-performance-profiler`).
@@ -121,6 +127,7 @@ pub fn bind_drafter_weights(
     let hidden = configuration.hidden_size;
     let layers = bind_drafter_layers(&binder, configuration)?;
     let grouped_dynamic_convolution_kernel = declare_convolution_kernel(&layers)?;
+    let drafter_ring_gqa_kernels = declare_ring_gqa_kernels(configuration)?;
     let compiled_swiglu = MlxCompiledSwiGlu::new().map_err(MlxRuntimeError::from)?;
     Ok(DFlashDrafterWeights {
         tap_fusion: binder.linear("fc.weight", &[hidden, configuration.tap_width()])?,
@@ -129,6 +136,7 @@ pub fn bind_drafter_weights(
         final_normalization: binder.tensor("norm.weight", &[hidden])?,
         candidate_selector: bind_optional_candidate_selector(&binder, configuration)?,
         grouped_dynamic_convolution_kernel,
+        drafter_ring_gqa_kernels,
         compiled_swiglu,
     })
 }
@@ -168,6 +176,22 @@ fn declare_convolution_kernel(
     let has_convolutions = layers.iter().any(|layer| layer.convolutions.is_some());
     if has_convolutions && mlx_bridge::metal_is_available().unwrap_or(false) {
         return Ok(Some(GroupedDynamicConvolutionKernel::declare()?));
+    }
+    Ok(None)
+}
+
+fn declare_ring_gqa_kernels(
+    configuration: &DFlashDrafterConfiguration,
+) -> Result<Option<DrafterRingGqaKernels>, MlxRuntimeError> {
+    let matches_ring_gqa = configuration.key_value_head_count > 0
+        && configuration.attention_head_count
+            == configuration.key_value_head_count * DRAFTER_RING_GQA_RATIO
+        && configuration.head_dimension == DRAFTER_RING_GQA_HEAD_DIMENSION
+        && configuration
+            .sliding_window
+            .is_some_and(|window| window > 1);
+    if matches_ring_gqa && mlx_bridge::metal_is_available().unwrap_or(false) {
+        return Ok(Some(DrafterRingGqaKernels::declare()?));
     }
     Ok(None)
 }

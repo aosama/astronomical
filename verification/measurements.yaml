@@ -323,6 +323,13 @@ measurements:
     features: ["direct-mlx", "performance-measurement"]
     case_budget_seconds: 240
     builds_workspace_binaries: true
+  - name: qwen4-zero-weight-kernel-verdicts
+    description: "Paired 12-round GPU verdicts for Qwen 4 + DFlash2 zero-weight-change Metal kernels (#3573, #3574, #3575, #3576): 30-layer GDN lazy commit fusion, parallel 8x8 NAX WY prefill, 128K-512K QSA branch-and-bound, and 5-layer DFlash2 ring GQA. No model; under two minutes."
+    test: "performance_measurement"
+    filter: "qwen4_zero_weight_"
+    features: ["direct-mlx", "performance-measurement"]
+    case_budget_seconds: 240
+    builds_workspace_binaries: false
   - name: qwen4-mtp-payoff
     description: "Profiles Qwen 4 MTP head draft-step cost vs. target verify cost (M=1..4) at 16K sparse context, verifies single-wait zero-readback target verify, and prints break-even acceptance thresholds (#3102). Needs --configuration."
     test: "prism_hadamard"
@@ -332,6 +339,11 @@ measurements:
     description: "Verifies Qwen 4 DFlash2 sparse-context branching tree exactness and 1..=8 rewind equivalence, and profiles branching draft-tree verify (M=1,4,6,8) vs. drafter cost in mlx-performance-profiler (#3157). Needs --configuration."
     test: "prism_hadamard"
     filter: "should_profile_qwen4_dflash2_acceptance_parity_and_payoff"
+    case_budget_seconds: 600
+  - name: qwen4-zero-weight-dflash2-aba
+    description: "Same-sitting A-B-A real-model Qwen 4 + DFlash2 benchmark at native temperature=1.0 (ms/verify-round and tok/s) plus 128K-context 12-round profiler round comparison (#3573, #3575, #3576). Needs --configuration."
+    test: "prism_hadamard"
+    filter: "should_measure_same_sitting_qwen4_dflash2_aba_at_native_temperature_and_long_context"
     case_budget_seconds: 600
   - name: tree-gdn-prework-verdict
     description: "Profiles draft-tree Gated DeltaNet prework across 36-layer Ornith 122B, 48-layer Dense 27B, and 30-layer 35B-A3B shapes at 4, 8, and 16 rows via mlx-performance-profiler (#2654, #2962). No model; under a minute."

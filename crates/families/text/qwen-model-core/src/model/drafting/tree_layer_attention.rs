@@ -13,7 +13,6 @@
 //! back in order for attention.
 
 use mlx_bridge::{MlxArray, MlxMetalKernel};
-use runtime_integration::MlxRuntime;
 
 use crate::astro_decoder_state_cache::{
     ConvolutionState, FullAttentionKeyValueState, GatedDeltaRecurrentState,
@@ -28,7 +27,8 @@ use crate::model_math::decoder_layer_weights::{
 };
 use crate::model_math::gated_delta_inputs::GatedDeltaInputs;
 use crate::model_math::gated_delta_tree::{
-    UploadedTreeRowChains, qwen3_5_gated_delta_replay, qwen3_5_gated_delta_tree,
+    UploadedTreeRowChains, qwen3_5_gated_delta_tree_fused_commit,
+    qwen3_5_gated_delta_tree_with_deltas,
 };
 use crate::model_math::gdn_tree_prework_kernel::{
     GdnTreePreworkInputs, is_gdn_tree_prework_eligible, qwen3_5_gdn_tree_prework,
@@ -64,11 +64,9 @@ pub enum TreeLayerRows {
     LinearAttention {
         /// [1, rows, conv channels]: each row's convolution input.
         mixed_queries_keys_values: MlxArray,
-        queries: MlxArray,
         keys: MlxArray,
-        values: MlxArray,
         decays: MlxArray,
-        update_rates: MlxArray,
+        deltas: MlxArray,
     },
     FullAttention {
         /// [1, key-value heads, rows, features], already in the KV state
@@ -81,9 +79,25 @@ pub enum TreeLayerRows {
 impl Qwen3_5ModelBase {
     /// Declares the tree recurrence kernel, so this model can verify draft
     /// trees. MLX compiles it on first use.
+    ///
+    /// Full-model serving pairs the register-retired `gated_delta_tree` kernel
+    /// (`32` live float GPRs, emitting scalar `round_deltas`) with the
+    /// zero-shuffle `fold_deltas` commit kernel (`#3573`) rather than enabling
+    /// `gated_delta_tree_fused_commit_kernel` by default: inside 4-layer
+    /// `async_eval` slices (`3` GDN layers = `6 MiB << 32 MiB` Apple Silicon
+    /// SLC), `fold_deltas` has zero data dependency on Round `t`'s
+    /// `in_proj_qkv` + `gdn_tree_prework` and overlaps them while warming SLC,
+    /// whereas fusing the rank-`a` prologue into `gated_delta_tree` delays the
+    /// `6 MiB` state read behind `prework` (`31.98 ms` vs `33.42 ms` measured
+    /// on 40-layer Qwen4-35B-A3B). Pre-materialized GDN callers can still opt
+    /// in by populating `gated_delta_tree_fused_commit_kernel`.
     pub fn enable_draft_tree_verification(&mut self) -> Result<(), TextExecutionError> {
         self.optional_accelerators.gated_delta_tree_kernel =
             Some(crate::model_math::gated_delta_tree::qwen3_5_gated_delta_tree_kernel()?);
+        self.optional_accelerators
+            .gated_delta_tree_fused_commit_kernel = None;
+        self.optional_accelerators.gated_delta_fold_deltas_kernel =
+            Some(crate::model_math::gated_delta_tree::qwen3_5_gated_delta_fold_deltas_kernel()?);
         self.optional_accelerators.gated_delta_replay_kernel =
             Some(crate::model_math::gated_delta_tree::qwen3_5_gated_delta_replay_kernel()?);
         Ok(())
@@ -211,18 +225,11 @@ impl Qwen3_5ModelBase {
             &projected.decay_inputs,
             weights,
         )?;
-        let recurrent_output = qwen3_5_gated_delta_tree(
-            &self.runtime,
-            self.tree_kernel()?,
-            &GatedDeltaInputs {
-                queries: &queries,
-                keys: &keys,
-                values: &values,
-                decays: &decays,
-                update_rates: &update_rates,
-                recurrent_state: &recurrent_state.current_or_zero(&self.runtime)?,
-            },
+        let (recurrent_output, round_deltas) = self.run_tree_gated_delta_recurrence(
+            (&queries, &keys, &values),
+            (&decays, &update_rates),
             &tree.row_chains,
+            recurrent_state,
         )?;
         let projected_output = self.gated_linear_attention_output_with_fused_source(
             &recurrent_output,
@@ -235,13 +242,60 @@ impl Qwen3_5ModelBase {
             projected_output,
             TreeLayerRows::LinearAttention {
                 mixed_queries_keys_values: projected.mixed_queries_keys_values,
+                keys,
+                decays,
+                deltas: round_deltas,
+            },
+        ))
+    }
+
+    fn run_tree_gated_delta_recurrence(
+        &self,
+        (queries, keys, values): (&MlxArray, &MlxArray, &MlxArray),
+        (decays, update_rates): (&MlxArray, &MlxArray),
+        row_chains: &UploadedTreeRowChains,
+        recurrent_state: &mut GatedDeltaRecurrentState,
+    ) -> Result<(MlxArray, MlxArray), TextExecutionError> {
+        if let Some(fused_kernel) = self
+            .optional_accelerators
+            .gated_delta_tree_fused_commit_kernel
+            .as_ref()
+            && recurrent_state
+                .pending_lazy_commit()
+                .is_some_and(|pending| pending.keys.dtype() == queries.dtype())
+            && let Some(pending) = recurrent_state.take_pending_lazy_commit()
+        {
+            let (outputs, deltas, committed_base) = qwen3_5_gated_delta_tree_fused_commit(
+                &self.runtime,
+                fused_kernel,
+                &GatedDeltaInputs {
+                    queries,
+                    keys,
+                    values,
+                    decays,
+                    update_rates,
+                    recurrent_state: &pending.base_state,
+                },
+                &pending,
+                row_chains,
+            )?;
+            recurrent_state.set_next(committed_base);
+            return Ok((outputs, deltas));
+        }
+        let starting_state = recurrent_state.current_or_zero(&self.runtime)?;
+        Ok(qwen3_5_gated_delta_tree_with_deltas(
+            &self.runtime,
+            self.tree_kernel()?,
+            &GatedDeltaInputs {
                 queries,
                 keys,
                 values,
                 decays,
                 update_rates,
+                recurrent_state: &starting_state,
             },
-        ))
+            row_chains,
+        )?)
     }
 
     /// Runs the depthwise convolution, SiLU, q/k/v split, and scaled RMS
@@ -544,7 +598,7 @@ impl Qwen3_5ModelBase {
             ) => commit_linear_attention(
                 &self.runtime,
                 self.optional_accelerators
-                    .gated_delta_replay_kernel
+                    .gated_delta_fold_deltas_kernel
                     .as_ref()
                     .ok_or(TextExecutionError::InvalidInput {
                         description: "a tree commit needs `enable_draft_tree_verification` first",
@@ -552,6 +606,9 @@ impl Qwen3_5ModelBase {
                 linear_rows,
                 kept_row_positions,
                 kept_rows,
+                self.optional_accelerators
+                    .gated_delta_tree_fused_commit_kernel
+                    .is_some(),
                 (convolution, recurrent),
             ),
             (
@@ -580,105 +637,11 @@ impl Qwen3_5ModelBase {
     }
 }
 
-/// Returns whether `kept_row_positions` is a non-empty contiguous prefix
-/// `0..k`, meaning linear-chain tree rows already sit in place in KV storage.
-pub fn is_contiguous_row_prefix(kept_row_positions: &[usize]) -> bool {
-    !kept_row_positions.is_empty()
-        && kept_row_positions
-            .iter()
-            .enumerate()
-            .all(|(position, &row_index)| row_index == position)
-}
+#[path = "tree_layer_commit.rs"]
+mod tree_layer_commit;
 
-/// Commits `kept_row_positions` into `attention`: for a contiguous prefix `0..k`
-/// already written at `context_offset..context_offset + k`, truncating the
-/// logical offset avoids two `take_axis` gathers and two full-slab `SliceUpdate`
-/// launches; branching commits gather and rewrite in order.
-pub fn commit_tree_key_value_rows(
-    runtime: &MlxRuntime,
-    attention: &mut FullAttentionKeyValueState,
-    rotated_keys: &MlxArray,
-    transposed_values: &MlxArray,
-    kept_row_positions: &[usize],
-    kept_row_indices: &MlxArray,
-    context_offset: i32,
-) -> Result<bool, TextExecutionError> {
-    let is_prefix = is_contiguous_row_prefix(kept_row_positions);
-    if let Some(target_offset) = i32::try_from(kept_row_positions.len())
-        .ok()
-        .filter(|_| is_prefix)
-        .and_then(|count| context_offset.checked_add(count))
-        .filter(|&end_offset| attention.offset_tokens() >= end_offset)
-    {
-        attention.truncate_to_offset(target_offset)?;
-    } else {
-        attention.truncate_to_offset(context_offset)?;
-        attention.update_and_fetch(
-            runtime,
-            &runtime.take_axis(rotated_keys, kept_row_indices, 2)?,
-            &runtime.take_axis(transposed_values, kept_row_indices, 2)?,
-            context_offset,
-        )?;
-    }
-    Ok(is_prefix)
-}
-
-/// The DeltaNet layer after the kept rows: the convolution window slides
-/// over their inputs, and the replay kernel steps the recurrence over them
-/// from the round's starting state, exactly as feeding them would.
-fn commit_linear_attention(
-    runtime: &MlxRuntime,
-    replay_kernel: &MlxMetalKernel,
-    linear_rows: TreeLayerRows,
-    kept_row_positions: &[usize],
-    kept_rows: &MlxArray,
-    (convolution_state, recurrent_state): (&mut ConvolutionState, &mut GatedDeltaRecurrentState),
-) -> Result<(), TextExecutionError> {
-    let TreeLayerRows::LinearAttention {
-        mixed_queries_keys_values,
-        queries,
-        keys,
-        values,
-        decays,
-        update_rates,
-    } = linear_rows
-    else {
-        return Err(TextExecutionError::InvalidInput {
-            description: "a DeltaNet commit needs DeltaNet rows",
-        });
-    };
-    let kept_count = kept_rows.shape()[0];
-    // For contiguous linear prefixes (`0..k`, 100% of Qwen 4 / MoE rounds), a
-    // zero-copy slice avoids a `take_axis` gather kernel launch on each of the
-    // 30 DeltaNet layers.
-    let kept_convolution_inputs = if is_contiguous_row_prefix(kept_row_positions) {
-        let channel_count = mixed_queries_keys_values.shape()[2];
-        runtime.slice(
-            &mixed_queries_keys_values,
-            &[0, 0, 0],
-            &[1, kept_count, channel_count],
-            &[1, 1, 1],
-        )?
-    } else {
-        runtime.take_axis(&mixed_queries_keys_values, kept_rows, 1)?
-    };
-    convolution_state.update(runtime, &kept_convolution_inputs, kept_count)?;
-    let starting_state = recurrent_state.current_or_zero(runtime)?;
-    recurrent_state.set_next(qwen3_5_gated_delta_replay(
-        runtime,
-        replay_kernel,
-        &GatedDeltaInputs {
-            queries: &queries,
-            keys: &keys,
-            values: &values,
-            decays: &decays,
-            update_rates: &update_rates,
-            recurrent_state: &starting_state,
-        },
-        kept_rows,
-    )?);
-    Ok(())
-}
+use tree_layer_commit::commit_linear_attention;
+pub use tree_layer_commit::{commit_tree_key_value_rows, is_contiguous_row_prefix};
 
 #[cfg(test)]
 #[path = "tree_layer_attention_tests.rs"]

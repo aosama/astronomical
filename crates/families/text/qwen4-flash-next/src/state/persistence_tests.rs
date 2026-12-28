@@ -219,13 +219,14 @@ mod direct_mlx_round_trip_tests {
         let tail_keys = runtime
             .array_from_f32(&tail_values, &[1, 4, head_dimension])
             .expect("tail keys");
-        IndexerLayerState {
+        IndexerLayerState::with_synced_superblocks(
+            runtime,
             block_keys,
             tail_keys,
             tail_token_count,
-            total_token_count: complete_blocks * 4 + tail_token_count,
-            last_drafted_tail_window: None,
-        }
+            complete_blocks * 4 + tail_token_count,
+        )
+        .expect("synced synthetic indexer state")
     }
 
     #[test]

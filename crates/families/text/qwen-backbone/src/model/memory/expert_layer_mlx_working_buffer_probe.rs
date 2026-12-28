@@ -313,13 +313,13 @@ impl Qwen3_5Model {
         if let Some(qwen4_state) = request_decoder_state.family_state_mut::<Qwen4ExpRequestState>()
             && let Some(indexer_layer_slot) = qwen4_state.indexer_by_layer.get_mut(layer_index)
         {
-            *indexer_layer_slot = Some(IndexerLayerState {
+            *indexer_layer_slot = Some(IndexerLayerState::with_synced_superblocks(
+                &self.runtime,
                 block_keys,
                 tail_keys,
-                tail_token_count: 0,
-                total_token_count: past_token_count,
-                last_drafted_tail_window: None,
-            });
+                0,
+                past_token_count,
+            )?);
         }
         Ok(())
     }

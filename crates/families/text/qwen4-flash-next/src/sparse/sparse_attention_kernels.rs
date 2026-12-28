@@ -104,6 +104,7 @@ pub struct SparseAttentionKernels {
     sparse_block_sdpa_reduce: MlxMetalKernel,
     pub paged: super::sparse_attention_paged_kernels::SparseAttentionPagedKernel,
     pub prefill: super::sparse_attention_prefill_kernels::SparseAttentionPrefillKernels,
+    pub branch_and_bound: super::sparse_attention_branch_and_bound::QsaBranchAndBoundKernels,
 }
 
 /// Validated inputs for one in-place block-indexed sparse GQA SDPA launch.
@@ -137,6 +138,8 @@ impl SparseAttentionKernels {
             paged: super::sparse_attention_paged_kernels::SparseAttentionPagedKernel::declare()?,
             prefill:
                 super::sparse_attention_prefill_kernels::SparseAttentionPrefillKernels::declare()?,
+            branch_and_bound:
+                super::sparse_attention_branch_and_bound::QsaBranchAndBoundKernels::declare()?,
         })
     }
 

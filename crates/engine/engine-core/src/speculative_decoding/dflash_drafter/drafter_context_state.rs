@@ -26,11 +26,25 @@ use crate::astro_decoder_state_cache::FullAttentionKeyValueState;
 /// Rows a slab grows by when it is full.
 const SLAB_GROWTH_ROWS: i32 = 256;
 
+/// Fixed-capacity circular KV buffer (`[1, H_kv, capacity, D]`, `#3576`) for
+/// sliding-window drafter layers, eliminating `2x` window growth, `cut_back`
+/// reallocations, and per-round window slice/concat copies.
+pub struct DrafterRingKvBuffer {
+    pub key_ring: MlxArray,
+    pub value_ring: MlxArray,
+    pub capacity: i32,
+    pub filled_count: i32,
+    pub write_cursor: i32,
+}
+
 /// One layer's kept context: keys already rotated to their absolute positions.
 pub struct DrafterLayerContextState {
     /// `[1, key-value heads, capacity, head dimension]`; its offset is the
-    /// count of kept rows.
+    /// count of kept rows (used on non-ring fallback geometries).
     slab: FullAttentionKeyValueState,
+    /// Fixed-capacity circular KV ring (`#3576`) populated when `8:1` GQA Flash
+    /// ring attention is active on this sliding-window layer.
+    ring: Option<DrafterRingKvBuffer>,
     /// Rows a query sees at most; None shows every row.
     retained_row_limit: Option<i32>,
     /// Absolute position of the next context row.
@@ -49,15 +63,54 @@ impl DrafterLayerContextState {
     fn new(retained_row_limit: Option<i32>, next_context_position: i32) -> Self {
         Self {
             slab: FullAttentionKeyValueState::empty_with_validated_growth_tokens(SLAB_GROWTH_ROWS),
+            ring: None,
             retained_row_limit,
             next_context_position,
         }
     }
 
-    /// Bytes of the slab holding this layer's kept keys and values.
+    /// Bytes of the slab or circular ring holding this layer's kept keys and values.
     #[must_use]
     pub fn payload_byte_count(&self) -> u64 {
-        self.slab.payload_byte_count()
+        let ring_bytes = self.ring.as_ref().map_or(0_u64, |ring| {
+            (ring.key_ring.byte_count() as u64).saturating_add(ring.value_ring.byte_count() as u64)
+        });
+        self.slab.payload_byte_count().saturating_add(ring_bytes)
+    }
+
+    /// Appends `0..context_row_count` of `source_keys` / `source_values`
+    /// (`[1, H_kv, total_rows, D]`) into the fixed-capacity circular ring buffer
+    /// in place via `slice_update` (`#3576`), returning `&DrafterRingKvBuffer`.
+    pub fn append_context_to_ring(
+        &mut self,
+        runtime: &MlxRuntime,
+        source_keys: &MlxArray,
+        source_values: &MlxArray,
+        context_row_count: i32,
+    ) -> Result<&DrafterRingKvBuffer, MlxRuntimeError> {
+        let capacity =
+            self.retained_row_limit
+                .ok_or_else(|| MlxRuntimeError::RuntimeOperation {
+                    operation: "append drafter context to circular ring buffer",
+                    description: "circular ring buffer requires a finite retained_row_limit"
+                        .to_owned(),
+                })?;
+        self.next_context_position += context_row_count;
+        let shape = source_keys.shape();
+        let (kv_heads, head_dim, dtype) = (shape[1], shape[3], source_keys.dtype());
+        let ring = match self.ring.take() {
+            Some(existing) => existing,
+            None => DrafterRingKvBuffer {
+                key_ring: runtime.zeros(&[1, kv_heads, capacity, head_dim], dtype)?,
+                value_ring: runtime.zeros(&[1, kv_heads, capacity, head_dim], dtype)?,
+                capacity,
+                filled_count: 0,
+                write_cursor: 0,
+            },
+        };
+        let updated =
+            write_ring_span(runtime, ring, source_keys, source_values, context_row_count)?;
+        Ok(self.ring.insert(updated))
     }
 
     pub fn retained_row_limit(&self) -> Option<i32> {
@@ -159,6 +212,60 @@ impl DrafterLayerContextState {
         self.slab = window_slab;
         Ok(())
     }
+}
+
+fn write_ring_span(
+    runtime: &MlxRuntime,
+    mut ring: DrafterRingKvBuffer,
+    source_keys: &MlxArray,
+    source_values: &MlxArray,
+    context_rows: i32,
+) -> Result<DrafterRingKvBuffer, MlxRuntimeError> {
+    if context_rows <= 0 {
+        return Ok(ring);
+    }
+    let capacity = ring.capacity;
+    let first_span = context_rows.min(capacity - ring.write_cursor);
+    let second_span = context_rows - first_span;
+    let first_k = row_range(runtime, source_keys, 0, first_span)?;
+    let first_v = row_range(runtime, source_values, 0, first_span)?;
+    let shape = ring.key_ring.shape();
+    let cursor = ring.write_cursor;
+    ring.key_ring = runtime.slice_update(
+        &ring.key_ring,
+        &first_k,
+        &[0, 0, cursor, 0],
+        &[1, shape[1], cursor + first_span, shape[3]],
+        &[1, 1, 1, 1],
+    )?;
+    ring.value_ring = runtime.slice_update(
+        &ring.value_ring,
+        &first_v,
+        &[0, 0, cursor, 0],
+        &[1, shape[1], cursor + first_span, shape[3]],
+        &[1, 1, 1, 1],
+    )?;
+    if second_span > 0 {
+        let wrap_k = row_range(runtime, source_keys, first_span, context_rows)?;
+        let wrap_v = row_range(runtime, source_values, first_span, context_rows)?;
+        ring.key_ring = runtime.slice_update(
+            &ring.key_ring,
+            &wrap_k,
+            &[0, 0, 0, 0],
+            &[1, shape[1], second_span, shape[3]],
+            &[1, 1, 1, 1],
+        )?;
+        ring.value_ring = runtime.slice_update(
+            &ring.value_ring,
+            &wrap_v,
+            &[0, 0, 0, 0],
+            &[1, shape[1], second_span, shape[3]],
+            &[1, 1, 1, 1],
+        )?;
+    }
+    ring.write_cursor = (cursor + context_rows) % capacity;
+    ring.filled_count = capacity.min(ring.filled_count + context_rows);
+    Ok(ring)
 }
 
 /// `rows` `[1, heads, rows, dimension]` from `first_row` to the end.

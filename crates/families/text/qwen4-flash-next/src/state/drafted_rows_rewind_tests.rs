@@ -57,13 +57,16 @@ fn drafted_indexer_layer(
     let drafted_tail_window = runtime
         .array_from_f32(&window_values, &[1, window_length, 1])
         .expect("drafted tail window");
-    IndexerLayerState {
+    let mut layer = IndexerLayerState::with_synced_superblocks(
+        runtime,
         block_keys,
         tail_keys,
-        tail_token_count: tail_after,
-        total_token_count: total_after,
-        last_drafted_tail_window: Some(drafted_tail_window),
-    }
+        tail_after,
+        total_after,
+    )
+    .expect("synced indexer layer");
+    layer.last_drafted_tail_window = Some(drafted_tail_window);
+    layer
 }
 
 /// A state after a four-row forward: the window slid by four rows and the

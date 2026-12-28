@@ -36,7 +36,7 @@ pub use convolution_state::{
 };
 #[cfg(feature = "direct-mlx")]
 pub use gated_delta_recurrent_state::{
-    GatedDeltaRecurrentState, GatedDeltaRecurrentStateCheckpoint,
+    GatedDeltaRecurrentState, GatedDeltaRecurrentStateCheckpoint, PendingGatedDeltaRankACommit,
 };
 pub use layout::{
     AstroDecoderStateCacheLayerLayout, AstroDecoderStateCacheLayout,

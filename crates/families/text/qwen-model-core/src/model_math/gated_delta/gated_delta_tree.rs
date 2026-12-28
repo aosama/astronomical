@@ -4,10 +4,15 @@
 //! (`metal/astro_family_qwen_model_core_gated_delta_replay.metal`) explain the
 //! arithmetic; this file launches them and builds the chains they read.
 
+use crate::astro_decoder_state_cache::PendingGatedDeltaRankACommit;
 use crate::metal_kernels::{
+    ASTRO_FAMILY_QWEN_MODEL_CORE_GATED_DELTA_FOLD_DELTAS,
     ASTRO_FAMILY_QWEN_MODEL_CORE_GATED_DELTA_REPLAY, ASTRO_FAMILY_QWEN_MODEL_CORE_GATED_DELTA_TREE,
+    ASTRO_FAMILY_QWEN_MODEL_CORE_GATED_DELTA_TREE_FUSED_COMMIT,
 };
-use mlx_bridge::{MlxArray, MlxMetalKernel, MlxMetalKernelOutput, MlxMetalKernelTemplateArgument};
+use mlx_bridge::{
+    MlxArray, MlxDtype, MlxMetalKernel, MlxMetalKernelOutput, MlxMetalKernelTemplateArgument,
+};
 use model_primitives::metal_kernel_declaration::declare_metal_kernel;
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
@@ -76,6 +81,71 @@ pub fn qwen3_5_gated_delta_replay(
 /// The tree kernel, declared once per model.
 pub fn qwen3_5_gated_delta_tree_kernel() -> Result<MlxMetalKernel, MlxRuntimeError> {
     declare_metal_kernel(&ASTRO_FAMILY_QWEN_MODEL_CORE_GATED_DELTA_TREE, &[])
+}
+
+/// Prologue-fused lazy rank-`a` commit + DFS tree kernel (`#3573`).
+pub fn qwen3_5_gated_delta_tree_fused_commit_kernel() -> Result<MlxMetalKernel, MlxRuntimeError> {
+    declare_metal_kernel(
+        &ASTRO_FAMILY_QWEN_MODEL_CORE_GATED_DELTA_TREE_FUSED_COMMIT,
+        &[],
+    )
+}
+
+/// Zero-shuffle rank-`a` delta fold kernel (`#3573`) for non-tree materialization.
+pub fn qwen3_5_gated_delta_fold_deltas_kernel() -> Result<MlxMetalKernel, MlxRuntimeError> {
+    declare_metal_kernel(&ASTRO_FAMILY_QWEN_MODEL_CORE_GATED_DELTA_FOLD_DELTAS, &[])
+}
+
+/// Materializes a pending rank-`a` delta update (`#3573`) without re-reading
+/// `values`/`update_rates` or running 8-lane warp shuffle reductions.
+pub fn qwen3_5_gated_delta_fold_deltas(
+    runtime: &MlxRuntime,
+    fold_kernel: &MlxMetalKernel,
+    pending: &PendingGatedDeltaRankACommit,
+) -> Result<MlxArray, MlxRuntimeError> {
+    let key_shape = pending.keys.shape();
+    let state_shape = pending.base_state.shape();
+    let sequence_shape =
+        crate::model_math::gated_delta_sequence_contract::GatedDeltaSequenceShape {
+            batch_size: state_shape[0],
+            token_count: key_shape[1],
+            key_head_count: key_shape[2],
+            value_head_count: state_shape[1],
+            key_head_dimension: key_shape[3],
+            value_head_dimension: state_shape[2],
+        };
+    let mut outputs = runtime.apply_metal_kernel(
+        fold_kernel,
+        &[
+            &pending.keys,
+            &pending.decays,
+            &pending.deltas,
+            &pending.base_state,
+            &pending.kept_rows,
+        ],
+        &[MlxMetalKernelOutput::new(
+            state_shape,
+            pending.base_state.dtype(),
+        )],
+        [
+            THREADGROUP_THREAD_COUNT as i32
+                * (sequence_shape.value_head_dimension / VALUE_ROW_BLOCK_SIZE as i32),
+            sequence_shape.value_head_count,
+            1,
+        ],
+        [THREADGROUP_THREAD_COUNT as i32, 1, 1],
+        &template_arguments(
+            sequence_shape,
+            pending.keys.dtype(),
+            pending.base_state.dtype(),
+        ),
+    )?;
+    outputs
+        .pop()
+        .ok_or_else(|| MlxRuntimeError::RuntimeOperation {
+            operation: "fold rank-a deltas into gated-delta recurrent state",
+            description: "the fold_deltas kernel returned no output".to_owned(),
+        })
 }
 
 /// Maximum threadgroup SRAM slots the DFS draft-tree kernel can allocate
@@ -264,6 +334,7 @@ pub struct UploadedTreeRowChains {
     dfs_load_slots: MlxArray,
     dfs_save_slots: MlxArray,
     dfs_saved_slot_capacity: i32,
+    dfs_has_multi_root: bool,
     /// The same lengths as the GPU array, kept on the host so a verify round
     /// can pick each row's chunk width without reading device memory back.
     host_chain_lengths: Vec<i32>,
@@ -307,6 +378,7 @@ impl TreeRowChains {
             dfs_load_slots: runtime.array_from_i32(&self.dfs_schedule.load_slots, &[row_count])?,
             dfs_save_slots: runtime.array_from_i32(&self.dfs_schedule.save_slots, &[row_count])?,
             dfs_saved_slot_capacity: self.dfs_schedule.saved_slot_capacity,
+            dfs_has_multi_root: self.dfs_schedule.load_slots.contains(&-2),
             host_chain_lengths: self.chain_lengths.clone(),
             maximum_chain: self.maximum_chain,
             row_count,
@@ -314,25 +386,37 @@ impl TreeRowChains {
     }
 }
 
-/// The recurrence's output for every tree row, `[1, rows, Hv, Dv]`. The
-/// starting `recurrent_state` is only read: the round commits the kept chain
-/// separately, through the replay kernel over that chain's rows.
+/// The recurrence's output for every tree row, `[1, rows, Hv, Dv]`.
 pub fn qwen3_5_gated_delta_tree(
     runtime: &MlxRuntime,
     tree_kernel: &MlxMetalKernel,
     inputs: &GatedDeltaInputs<'_>,
     row_chains: &UploadedTreeRowChains,
 ) -> Result<MlxArray, MlxRuntimeError> {
-    let sequence_shape = validate_gated_delta_sequence_shapes(inputs)?;
-    if row_chains.dfs_saved_slot_capacity > MAX_DFS_SAVED_SLOT_CAPACITY {
+    Ok(qwen3_5_gated_delta_tree_with_deltas(runtime, tree_kernel, inputs, row_chains)?.0)
+}
+
+fn validate_tree_slot_capacity(saved_slot_capacity: i32) -> Result<(), MlxRuntimeError> {
+    if saved_slot_capacity > MAX_DFS_SAVED_SLOT_CAPACITY {
         return Err(MlxRuntimeError::RuntimeOperation {
             operation: "run the gated-delta recurrence over a draft tree",
             description: format!(
-                "draft tree requires {} saved SRAM slots, exceeding the {MAX_DFS_SAVED_SLOT_CAPACITY}-slot Metal threadgroup limit",
-                row_chains.dfs_saved_slot_capacity
+                "draft tree requires {saved_slot_capacity} saved SRAM slots, exceeding the {MAX_DFS_SAVED_SLOT_CAPACITY}-slot Metal threadgroup limit",
             ),
         });
     }
+    Ok(())
+}
+
+/// Runs DFS tree verification and returns `(outputs, round_deltas)` (`#3573`).
+pub fn qwen3_5_gated_delta_tree_with_deltas(
+    runtime: &MlxRuntime,
+    tree_kernel: &MlxMetalKernel,
+    inputs: &GatedDeltaInputs<'_>,
+    row_chains: &UploadedTreeRowChains,
+) -> Result<(MlxArray, MlxArray), MlxRuntimeError> {
+    let sequence_shape = validate_gated_delta_sequence_shapes(inputs)?;
+    validate_tree_slot_capacity(row_chains.dfs_saved_slot_capacity)?;
     let GatedDeltaInputs {
         queries,
         keys,
@@ -341,14 +425,19 @@ pub fn qwen3_5_gated_delta_tree(
         update_rates,
         recurrent_state,
     } = *inputs;
-    let row_count = row_chains.row_count;
+    let row_output_shape = vec![
+        1,
+        row_chains.row_count,
+        sequence_shape.value_head_count,
+        sequence_shape.value_head_dimension,
+    ];
     let mut template =
         template_arguments(sequence_shape, queries.dtype(), recurrent_state.dtype()).to_vec();
     template.push(MlxMetalKernelTemplateArgument::Integer {
         name: "SAVED_SLOTS",
         integer_template_argument: row_chains.dfs_saved_slot_capacity,
     });
-    let mut outputs = runtime.apply_metal_kernel(
+    let outputs = runtime.apply_metal_kernel(
         tree_kernel,
         &[
             queries,
@@ -361,15 +450,10 @@ pub fn qwen3_5_gated_delta_tree(
             &row_chains.dfs_load_slots,
             &row_chains.dfs_save_slots,
         ],
-        &[MlxMetalKernelOutput::new(
-            vec![
-                1,
-                row_count,
-                sequence_shape.value_head_count,
-                sequence_shape.value_head_dimension,
-            ],
-            queries.dtype(),
-        )],
+        &[
+            MlxMetalKernelOutput::new(row_output_shape.clone(), queries.dtype()),
+            MlxMetalKernelOutput::new(row_output_shape, MlxDtype::Float32),
+        ],
         [
             TREE_THREADGROUP_THREAD_COUNT as i32
                 * (sequence_shape.value_head_dimension / TREE_VALUE_ROW_BLOCK_SIZE as i32),
@@ -379,10 +463,84 @@ pub fn qwen3_5_gated_delta_tree(
         [TREE_THREADGROUP_THREAD_COUNT as i32, 1, 1],
         &template,
     )?;
-    outputs
-        .pop()
-        .ok_or_else(|| MlxRuntimeError::RuntimeOperation {
-            operation: "run the gated-delta tree recurrence",
-            description: "the kernel returned no output".to_owned(),
-        })
+    let [tree_outputs, round_deltas]: [MlxArray; 2] =
+        outputs
+            .try_into()
+            .map_err(|_| MlxRuntimeError::RuntimeOperation {
+                operation: "run the gated-delta tree recurrence",
+                description: "the tree kernel did not return 2 outputs".to_owned(),
+            })?;
+    Ok((tree_outputs, round_deltas))
+}
+
+/// Prologue-fused lazy rank-`a` commit + DFS tree verification (`#3573`),
+/// returning `(outputs, round_deltas, committed_base_state)`.
+pub fn qwen3_5_gated_delta_tree_fused_commit(
+    runtime: &MlxRuntime,
+    fused_kernel: &MlxMetalKernel,
+    inputs: &GatedDeltaInputs<'_>,
+    pending: &PendingGatedDeltaRankACommit,
+    row_chains: &UploadedTreeRowChains,
+) -> Result<(MlxArray, MlxArray, MlxArray), MlxRuntimeError> {
+    let sequence_shape = validate_gated_delta_sequence_shapes(inputs)?;
+    validate_tree_slot_capacity(row_chains.dfs_saved_slot_capacity)?;
+    let row_output_shape = vec![
+        1,
+        row_chains.row_count,
+        sequence_shape.value_head_count,
+        sequence_shape.value_head_dimension,
+    ];
+    let mut template = template_arguments(
+        sequence_shape,
+        inputs.queries.dtype(),
+        pending.base_state.dtype(),
+    )
+    .to_vec();
+    template.push(MlxMetalKernelTemplateArgument::Integer {
+        name: "MULTI_ROOT",
+        integer_template_argument: i32::from(row_chains.dfs_has_multi_root),
+    });
+    template.push(MlxMetalKernelTemplateArgument::Integer {
+        name: "SAVED_SLOTS",
+        integer_template_argument: row_chains.dfs_saved_slot_capacity,
+    });
+    let outputs = runtime.apply_metal_kernel(
+        fused_kernel,
+        &[
+            inputs.queries,
+            inputs.keys,
+            inputs.values,
+            inputs.decays,
+            inputs.update_rates,
+            &pending.base_state,
+            &row_chains.dfs_rows,
+            &row_chains.dfs_load_slots,
+            &row_chains.dfs_save_slots,
+            &pending.keys,
+            &pending.decays,
+            &pending.deltas,
+            &pending.kept_rows,
+        ],
+        &[
+            MlxMetalKernelOutput::new(row_output_shape.clone(), inputs.queries.dtype()),
+            MlxMetalKernelOutput::new(row_output_shape, MlxDtype::Float32),
+            MlxMetalKernelOutput::new(pending.base_state.shape(), pending.base_state.dtype()),
+        ],
+        [
+            TREE_THREADGROUP_THREAD_COUNT as i32
+                * (sequence_shape.value_head_dimension / TREE_VALUE_ROW_BLOCK_SIZE as i32),
+            sequence_shape.value_head_count,
+            1,
+        ],
+        [TREE_THREADGROUP_THREAD_COUNT as i32, 1, 1],
+        &template,
+    )?;
+    let [tree_outputs, round_deltas, committed_base]: [MlxArray; 3] =
+        outputs
+            .try_into()
+            .map_err(|_| MlxRuntimeError::RuntimeOperation {
+                operation: "run prologue-fused gated-delta tree verification",
+                description: "the fused tree kernel did not return 3 outputs".to_owned(),
+            })?;
+    Ok((tree_outputs, round_deltas, committed_base))
 }

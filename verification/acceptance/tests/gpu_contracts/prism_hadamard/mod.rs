@@ -28,6 +28,7 @@ mod qwen4_mtp_payoff;
 mod qwen4_profiling_baseline;
 mod qwen4_profiling_context;
 mod qwen4_work_declarations;
+mod qwen4_zero_weight_dflash2_aba;
 mod served_chunk_sorted_expert_verdict;
 mod shared_core;
 mod shared_core_reply_token_profile;

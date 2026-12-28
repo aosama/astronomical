@@ -237,6 +237,10 @@ impl crate::state::model_base_ext::Qwen4ModelRef<'_> {
                 architecture,
             )?;
             layer_state.block_keys.append(runtime, &new_block_keys)?;
+            super::sparse_attention_superblocks::sync_indexer_superblock_pyramid(
+                runtime,
+                layer_state,
+            )?;
         }
         if remaining_tail > 0 {
             let tail_slice = if consumed_tokens == 0 && remaining_tail == total_pending {

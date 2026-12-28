@@ -1,10 +1,10 @@
 //! Shared synthetic tensor fixtures and helpers for `qwen4_kernel_verdicts`
 //! (issue #3101).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use mlx_bridge::{MlxArray, MlxDtype};
-use mlx_performance_profiler::JobComparison;
+use mlx_performance_profiler::{JobComparison, MeasuredJob, ReportLocation, compare_jobs};
 use model_serving::qwen4_exp::lane_mixing_kernels::LaneMixingKernels;
 use runtime_integration::MlxRuntime;
 
@@ -29,6 +29,27 @@ pub(super) fn print_job_verdict(tag: &str, candidate_name: &str, comparison: &Jo
         metric_text(&comparison.gpu_span, candidate_name),
         comparison.largest_output_difference,
     );
+}
+
+pub(super) fn race_and_print_job_verdict(
+    baseline: &mut dyn MeasuredJob,
+    candidate: &mut dyn MeasuredJob,
+    report_dir: &Path,
+    (title, file_base, verdict_tag): (&str, &str, &str),
+) -> JobComparison {
+    let candidate_name = candidate.name().to_owned();
+    let comparison = compare_jobs(
+        baseline,
+        candidate,
+        ReportLocation {
+            title,
+            directory: report_dir,
+            file_base,
+        },
+    )
+    .expect("job comparison succeeds");
+    print_job_verdict(verdict_tag, &candidate_name, &comparison);
+    comparison
 }
 
 pub(super) fn report_directory() -> PathBuf {

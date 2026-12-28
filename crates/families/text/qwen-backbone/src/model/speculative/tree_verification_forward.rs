@@ -260,12 +260,28 @@ impl Qwen3_5TextModel {
             target_token_choice,
             retain_raw_logits_for_constraints,
         )?;
-        let mut evaluation_arrays = Vec::with_capacity(2 + hidden_state_taps.len());
+        let mut evaluation_arrays =
+            Vec::with_capacity(2 + hidden_state_taps.len() + request_decoder_state.layer_count());
         // Join any lazily committed family tensors from the previous round (such
         // as Qwen 4's `IndexerLayerState` block/tail keys when still within the
-        // 2,048-token causal budget) into this round's single GPU evaluation so
-        // MLX never retains multi-round lazy graphs across replies.
+        // 2,048-token causal budget) plus any prologue-fused `committed_base_state`
+        // outputs from `#3573` into this round's single GPU evaluation so MLX
+        // detaches previous-round key/delta buffers immediately.
         request_decoder_state.append_family_state_evaluation_arrays(&mut evaluation_arrays);
+        if self
+            .optional_accelerators
+            .gated_delta_tree_fused_commit_kernel
+            .is_some()
+        {
+            for layer_state in request_decoder_state.layers() {
+                if let crate::AstroDecoderStateCacheState::Composite { recurrent, .. } = layer_state
+                    && !recurrent.has_pending_lazy_commit()
+                    && let Some(state_array) = recurrent.state()
+                {
+                    evaluation_arrays.push(state_array);
+                }
+            }
+        }
         append_target_token_choice_evaluation_arrays(&target_token_choices, &mut evaluation_arrays);
         evaluation_arrays.extend(hidden_state_taps.iter());
         let validation_outcome = self
