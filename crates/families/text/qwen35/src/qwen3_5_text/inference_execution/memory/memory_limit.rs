@@ -38,14 +38,17 @@ impl TextMlxMemoryLimitHooks for Qwen3_5EngineState {
         requested_mlx_memory_ceiling_bytes: u64,
         request_is_running: bool,
     ) -> Result<(u64, MlxMemoryLimits), InferenceEngineError> {
-        if !request_is_running
-            && self.core.retained_live_turn_sessions.clear()
+        // Idle pooled turn sessions are never borrowed by active requests, so
+        // clearing them before lowering the MLX ceiling is always safe — even
+        // mid-generation — and immediately reclaims multi-GB KV buffers (#3604).
+        if self.core.retained_live_turn_sessions.clear()
             && let Some(model) = self.core.model.as_ref()
         {
             let _ = model
                 .runtime()
                 .synchronize_gpu_stream_and_clear_mlx_buffer_cache();
-            model.govern_settle_context_bytes(0);
+            model.set_retained_idle_context_bytes(0);
+            model.govern_settle_context_bytes(self.core.total_context_payload_bytes());
         }
         let ceiling_result = self
             .core

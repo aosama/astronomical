@@ -47,6 +47,13 @@ pub struct GovernedMemory {
     /// have joined the request's stored state.
     pub(in crate::model) restore_workspace_lease:
         std::cell::Cell<Option<memory_policy::ledger::LeaseId>>,
+    /// Room leased for bounded offloaded sparse KV pool slabs while full-history
+    /// slabs are drained to SSD and released (#3604).
+    pub(in crate::model) sparse_kv_offload_workspace_lease:
+        std::cell::Cell<Option<memory_policy::ledger::LeaseId>>,
+    /// Resident `astro_decoder_state_cache` bytes held in idle pooled turn
+    /// sessions alongside the active request (#3604).
+    pub(in crate::model) retained_idle_context_bytes: std::cell::Cell<u64>,
     /// Room leased for `mlx_buffer_cache` during a streamed complete-layer
     /// prompt so async read-ahead does not hit `ClearMlxBufferCacheThenAdmit`
     /// synchronous GPU drains; returned as soon as the reply begins or the
@@ -366,15 +373,16 @@ impl Qwen3_5Model {
             // figure when the request began. Attention state is allocated a
             // growth step at a time, so what is really held can run a
             // little ahead of that; the account follows what is held.
+            let total_context_bytes = self.total_governed_context_bytes(context_bytes);
             let context_growth_bytes =
-                context_bytes.saturating_sub(memory_governor.accounts().context_bytes);
+                total_context_bytes.saturating_sub(memory_governor.accounts().context_bytes);
             if context_growth_bytes > 0 {
                 let _ = memory_governor.grow_context(context_growth_bytes);
             }
             let measured_step = MeasuredStep {
                 phase: ledger_phase,
                 held_memory: HeldMemory {
-                    context_bytes,
+                    context_bytes: total_context_bytes,
                     kept_weight_bytes: self.reclaimable_retained_payload_bytes(),
                     stream_slot_bytes: pages_in_hand.read_ahead_bytes,
                 },
@@ -429,10 +437,12 @@ impl Qwen3_5Model {
             return;
         }
         let held_dense_stream_slot_bytes = self.held_dense_streaming_slot_bytes();
+        let total_context_bytes =
+            self.total_governed_context_bytes(forward_readings.live_context_state_payload_bytes);
         let measured_step = MeasuredStep {
             phase: ledger_phase,
             held_memory: HeldMemory {
-                context_bytes: forward_readings.live_context_state_payload_bytes,
+                context_bytes: total_context_bytes,
                 kept_weight_bytes: self.reclaimable_retained_payload_bytes(),
                 stream_slot_bytes: held_dense_stream_slot_bytes,
             },
@@ -455,9 +465,8 @@ impl Qwen3_5Model {
                 return;
             };
             self.give_back_publication_workspace(memory_governor);
-            let context_growth_bytes = forward_readings
-                .live_context_state_payload_bytes
-                .saturating_sub(memory_governor.accounts().context_bytes);
+            let context_growth_bytes =
+                total_context_bytes.saturating_sub(memory_governor.accounts().context_bytes);
             if context_growth_bytes > 0 {
                 let _ = memory_governor.grow_context(context_growth_bytes);
             }
@@ -526,42 +535,6 @@ impl Qwen3_5Model {
         }
     }
 
-    /// Whether retaining `retained_context_bytes` of idle live decoder state
-    /// leaves enough room under the active ceiling without starving expert
-    /// streaming. When the model is sparse, we check against the measured idle
-    /// kept-weight room (so retaining context never drops below the streaming
-    /// floor); resident models check directly against the governor ceiling.
-    #[must_use]
-    pub fn can_retain_idle_context_bytes(&self, retained_context_bytes: u64) -> bool {
-        if retained_context_bytes == 0 {
-            return false;
-        }
-        let memory_governor = self.governed_memory.governor.borrow();
-        let Some(memory_governor) = memory_governor.as_ref() else {
-            return false;
-        };
-        // Evaluated before `finish_request` transitions the ledger back to
-        // `LedgerPhase::Idle`, so query hypothetical idle accounts directly.
-        let idle_accounts =
-            memory_governor.accounts_while(LedgerPhase::Idle, retained_context_bytes);
-        if idle_accounts.shortfall_bytes > 0 {
-            return false;
-        }
-        if self.astro_expert_cache.is_some() {
-            let zero_context_room = memory_governor
-                .accounts_while(LedgerPhase::Idle, 0)
-                .kept_weight_capacity_bytes;
-            return retained_context_bytes <= zero_context_room / 2;
-        }
-        let reading_accounts = memory_governor.accounts_while(
-            LedgerPhase::ReadingPrompt {
-                span_token_count: 1,
-            },
-            retained_context_bytes,
-        );
-        reading_accounts.shortfall_bytes == 0
-    }
-
     /// The request is over. A redo left unsettled gives its room back; any
     /// retained live turn session context stays accounted in the ledger.
     pub fn govern_request_end(&self, request_id: u64, retained_context_bytes: u64) {
@@ -581,7 +554,9 @@ impl Qwen3_5Model {
             }
             self.give_back_publication_workspace(memory_governor);
             self.give_back_restore_workspace_lease(memory_governor);
+            self.give_back_sparse_kv_offload_workspace_lease(memory_governor);
             self.give_back_prompt_mlx_buffer_cache_headroom_lease(memory_governor);
+            self.set_retained_idle_context_bytes(retained_context_bytes);
             if let Some(ledger_reading) = memory_governor.latest_reading() {
                 tracing::info!(
                     request_id,

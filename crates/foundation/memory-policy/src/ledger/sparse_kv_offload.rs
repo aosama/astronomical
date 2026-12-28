@@ -48,6 +48,12 @@ pub struct SparseKvOffloadBudgetInputs {
     /// Desired minimum room to preserve for `astro_expert_cache` before
     /// retaining cold sparse KV blocks in unified memory.
     pub expert_cache_floor_bytes: u64,
+    /// Optional upper bound on total offloaded sparse KV memory (`pool_bytes +
+    /// pinned_tail_and_sink_bytes`) once offload activates. Without this cap,
+    /// a model whose `streamable_weight_bytes` fits below `total_headroom_bytes`
+    /// hands all surplus headroom to the pool slabs, causing multi-GB transient
+    /// allocations while full-history KV slabs are still resident (#3604).
+    pub maximum_offloaded_pool_bytes: Option<u64>,
     /// Sparse full-attention geometry and projected sequence demand.
     pub geometry: SparseKvOffloadGeometry,
 }
@@ -136,14 +142,21 @@ pub fn plan_sparse_kv_offload_budget(
         return Ok(SparseKvRetentionMode::FullRetention { full_history_bytes });
     }
 
-    let max_sparse_budget_bytes = total_headroom_bytes.saturating_sub(effective_expert_floor_bytes);
+    let headroom_above_experts_bytes =
+        total_headroom_bytes.saturating_sub(effective_expert_floor_bytes);
     let required_floor_bytes = geometry.minimum_offloaded_bytes();
-    if max_sparse_budget_bytes < required_floor_bytes {
+    if headroom_above_experts_bytes < required_floor_bytes {
         return Err(SparseKvOffloadBudgetError::BudgetBelowWorkingSetFloor {
-            available_bytes: max_sparse_budget_bytes,
+            available_bytes: headroom_above_experts_bytes,
             required_floor_bytes,
         });
     }
+    let max_sparse_budget_bytes = match budget_inputs.maximum_offloaded_pool_bytes {
+        Some(pool_cap_bytes) => {
+            headroom_above_experts_bytes.min(pool_cap_bytes.max(required_floor_bytes))
+        }
+        None => headroom_above_experts_bytes,
+    };
 
     let pool_budget_bytes =
         max_sparse_budget_bytes.saturating_sub(geometry.pinned_tail_and_sink_bytes);

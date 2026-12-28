@@ -39,7 +39,7 @@ impl TextAstroSsdPromptCacheRestoreHooks for Qwen3_5EngineState {
             .astro_ssd_prompt_cache
             .model_contract
             .block_token_count();
-        let mut adopted = match self.core.retained_live_turn_sessions.adopt_best_matching(
+        let adopted = match self.core.retained_live_turn_sessions.adopt_best_matching(
             restore_request.prompt_token_ids,
             restore_request.block_causal_inputs,
             block_token_count,
@@ -57,53 +57,18 @@ impl TextAstroSsdPromptCacheRestoreHooks for Qwen3_5EngineState {
                 if dropped_unmatched {
                     self.reclaim_dropped_retained_session_buffers();
                 }
+                self.reconcile_retained_sessions_for_incoming_prompt(
+                    restore_request.prompt_token_ids.len(),
+                );
                 return Ok(LivePrefixAdoption::NotAdopted(Some(not_adopted_outcome)));
             }
         };
-        let rewind_succeeded = adopted
-            .session
-            .decoder_state
-            .restore_turn_checkpoint(&adopted.session.checkpoints[adopted.checkpoint_index].1)
-            .unwrap_or(false);
-        if !rewind_succeeded {
-            drop(adopted.session);
-            self.reclaim_dropped_retained_session_buffers();
-            return Ok(LivePrefixAdoption::NotAdopted(Some(
-                WorkerInMemoryPrefixAdoptionOutcome::ChainMismatch,
-            )));
-        }
-        let adopted_tokens = adopted.adopted_tokens;
-        let checkpoint_kind = adopted.checkpoint_kind;
-        *request_decoder_state = adopted.session.decoder_state;
-        if let Some(model) = self.core.model.as_ref() {
-            model.govern_settle_context_bytes(
-                self.core
-                    .total_context_payload_bytes()
-                    .saturating_add(request_decoder_state.payload_byte_count()),
-            );
-        }
-        let counters = &mut self.core.astro_ssd_prompt_cache_counters;
-        counters.record_astro_ssd_prompt_cache_hit(adopted_tokens);
-        if !adopted_tokens.is_multiple_of(block_token_count) {
-            counters.record_partial_tail_hit();
-        }
-        tracing::info!(
-            request_id = restore_request.request_id.value(),
-            checkpoint_kind = ?checkpoint_kind,
-            adopted_tokens,
-            was_slot_zero = adopted.was_slot_zero,
-            complete_blocks = adopted_tokens / block_token_count,
-            partial_tail_tokens = adopted_tokens % block_token_count,
-            "adopted retained live turn session in place"
-        );
-        Ok(LivePrefixAdoption::Adopted(Box::new(
-            build_adopted_restore_outcome(
-                &adopted.session.durable_complete_block_keys,
-                restore_request.prompt_token_ids.len(),
-                adopted_tokens,
-                block_token_count,
-            ),
-        )))
+        Ok(self.finish_adopted_live_prefix(
+            restore_request,
+            block_token_count,
+            adopted,
+            request_decoder_state,
+        ))
     }
 
     /// Leases room from the memory governor for the blocks a restore loads
@@ -129,9 +94,108 @@ impl TextAstroSsdPromptCacheRestoreHooks for Qwen3_5EngineState {
 }
 
 impl Qwen3_5EngineState {
+    fn finish_adopted_live_prefix(
+        &mut self,
+        restore_request: &AstroSsdPromptCacheRestoreRequest<'_>,
+        block_token_count: usize,
+        mut adopted: text_generation::decoder_state::AdoptedPooledTurnSession,
+        request_decoder_state: &mut RequestDecoderStateStack,
+    ) -> LivePrefixAdoption {
+        let rewind_succeeded = adopted
+            .session
+            .decoder_state
+            .restore_turn_checkpoint(&adopted.session.checkpoints[adopted.checkpoint_index].1)
+            .unwrap_or(false);
+        if !rewind_succeeded {
+            drop(adopted.session);
+            self.reclaim_dropped_retained_session_buffers();
+            self.reconcile_retained_sessions_for_incoming_prompt(
+                restore_request.prompt_token_ids.len(),
+            );
+            return LivePrefixAdoption::NotAdopted(Some(
+                WorkerInMemoryPrefixAdoptionOutcome::ChainMismatch,
+            ));
+        }
+        let adopted_tokens = adopted.adopted_tokens;
+        *request_decoder_state = adopted.session.decoder_state;
+        self.reconcile_retained_sessions_for_incoming_prompt(
+            restore_request.prompt_token_ids.len(),
+        );
+        if let Some(model) = self.core.model.as_ref() {
+            model.govern_settle_context_bytes(
+                self.core
+                    .total_context_payload_bytes()
+                    .saturating_add(request_decoder_state.payload_byte_count()),
+            );
+        }
+        let counters = &mut self.core.astro_ssd_prompt_cache_counters;
+        counters.record_astro_ssd_prompt_cache_hit(adopted_tokens);
+        if !adopted_tokens.is_multiple_of(block_token_count) {
+            counters.record_partial_tail_hit();
+        }
+        tracing::info!(
+            request_id = restore_request.request_id.value(),
+            checkpoint_kind = ?adopted.checkpoint_kind,
+            adopted_tokens,
+            was_slot_zero = adopted.was_slot_zero,
+            complete_blocks = adopted_tokens / block_token_count,
+            partial_tail_tokens = adopted_tokens % block_token_count,
+            "adopted retained live turn session in place"
+        );
+        LivePrefixAdoption::Adopted(Box::new(build_adopted_restore_outcome(
+            &adopted.session.durable_complete_block_keys,
+            restore_request.prompt_token_ids.len(),
+            adopted_tokens,
+            block_token_count,
+        )))
+    }
+
     fn release_retained_live_turn_session(&mut self) {
         if self.core.retained_live_turn_sessions.clear() {
             self.reclaim_dropped_retained_session_buffers();
+        }
+        if let Some(model) = self.core.model.as_ref() {
+            model.set_retained_idle_context_bytes(0);
+        }
+    }
+
+    /// Evicts any idle retained turn sessions that cannot safely coexist with
+    /// an incoming prompt of `incoming_prompt_token_count` tokens, flushes freed
+    /// Metal buffers before `astro_ssd_prompt_cache` restore allocates, and
+    /// syncs surviving idle bytes into `MemoryGovernor` (#3604).
+    pub(in crate::qwen3_5_text::inference_execution) fn reconcile_retained_sessions_for_incoming_prompt(
+        &mut self,
+        incoming_prompt_token_count: usize,
+    ) {
+        let Some(maximum_retained_bytes) = self
+            .core
+            .model
+            .as_ref()
+            .map(|model| model.maximum_retained_idle_context_bytes())
+        else {
+            return;
+        };
+        let incoming_prompt_bytes = u64::try_from(
+            incoming_prompt_token_count
+                .saturating_mul(self.core.context_memory_reservation_bytes_per_token),
+        )
+        .unwrap_or(u64::MAX);
+        if self
+            .core
+            .retained_live_turn_sessions
+            .evict_to_coexist_with_incoming(incoming_prompt_bytes, maximum_retained_bytes)
+        {
+            self.reclaim_dropped_retained_session_buffers();
+        }
+        let surviving_retained_bytes = self
+            .core
+            .retained_live_turn_sessions
+            .total_retained_payload_bytes();
+        if let Some(model) = self.core.model.as_ref() {
+            model.set_retained_idle_context_bytes(surviving_retained_bytes);
+            if surviving_retained_bytes > 0 {
+                model.govern_context_extent(incoming_prompt_bytes);
+            }
         }
     }
 

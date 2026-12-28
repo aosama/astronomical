@@ -167,4 +167,42 @@ impl Qwen3_5Model {
             }
         }
     }
+
+    /// Whether retaining `retained_context_bytes` of idle live decoder state
+    /// leaves enough room under the active ceiling without starving expert
+    /// streaming. When the model is sparse, we check against the measured idle
+    /// kept-weight room (so retaining context never drops below the streaming
+    /// floor); resident models check directly against the governor ceiling.
+    #[must_use]
+    pub fn can_retain_idle_context_bytes(&self, retained_context_bytes: u64) -> bool {
+        if retained_context_bytes == 0 {
+            return false;
+        }
+        let memory_governor = self.governed_memory.governor.borrow();
+        let Some(memory_governor) = memory_governor.as_ref() else {
+            return false;
+        };
+        // Evaluated before `finish_request` transitions the ledger back to
+        // `LedgerPhase::Idle`, so query hypothetical idle accounts directly.
+        let idle_accounts = memory_governor.accounts_while(
+            memory_policy::ledger::LedgerPhase::Idle,
+            retained_context_bytes,
+        );
+        if idle_accounts.shortfall_bytes > 0 {
+            return false;
+        }
+        if self.astro_expert_cache.is_some() {
+            let zero_context_room = memory_governor
+                .accounts_while(memory_policy::ledger::LedgerPhase::Idle, 0)
+                .kept_weight_capacity_bytes;
+            return retained_context_bytes <= zero_context_room / 2;
+        }
+        let reading_accounts = memory_governor.accounts_while(
+            memory_policy::ledger::LedgerPhase::ReadingPrompt {
+                span_token_count: 1,
+            },
+            retained_context_bytes,
+        );
+        reading_accounts.shortfall_bytes == 0
+    }
 }

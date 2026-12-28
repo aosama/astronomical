@@ -127,6 +127,12 @@ impl Qwen3_5EngineState {
             let _ = model
                 .runtime()
                 .synchronize_gpu_stream_and_clear_mlx_buffer_cache();
+            model.set_retained_idle_context_bytes(
+                self.core
+                    .retained_live_turn_sessions
+                    .total_retained_payload_bytes(),
+            );
+            model.govern_settle_context_bytes(self.core.total_context_payload_bytes());
         }
         tracing::info!(
             admitted_slots = decision.admitted_slots,
