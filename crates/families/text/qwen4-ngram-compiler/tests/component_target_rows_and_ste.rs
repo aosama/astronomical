@@ -8,6 +8,7 @@ use base64::Engine as _;
 use qwen4_ngram_compiler::target_rows::{
     CompilableFactInput, build_phrasing_specs_for_facts, build_training_sequences_for_facts,
     select_entity_ngram_rows, select_fact_group_ngram_rows, select_repair_batch_indices,
+    select_repair_batch_indices_excluding,
 };
 use qwen4_ngram_store::config::Qwen4CheckpointConfig;
 use qwen4_ngram_store::ngram_shard_io::NgramShardFileStore;
@@ -37,7 +38,7 @@ fn write_bpe_ranks_and_special_tokens(dir: &Path) {
     }
     let whole_words = [
         " Rust", " nightly", " version", " of", " is", " the", " current", " latest", "What", "'s",
-        " Python",
+        " Python", " about", " know", " me", " Vald", "oria", " Project", " Zephy",
     ];
     for (offset, word) in whole_words.iter().enumerate() {
         let rank = 256 + offset;
@@ -49,10 +50,10 @@ fn write_bpe_ranks_and_special_tokens(dir: &Path) {
         dir.join("tokenizer_config.json"),
         json!({
             "added_tokens_decoder": {
-                "270": { "content": "<|im_end|>", "special": true },
-                "271": { "content": "<|im_start|>", "special": true },
-                "272": { "content": "<think>", "special": true },
-                "273": { "content": "</think>", "special": true }
+                "280": { "content": "<|im_end|>", "special": true },
+                "281": { "content": "<|im_start|>", "special": true },
+                "282": { "content": "<think>", "special": true },
+                "283": { "content": "</think>", "special": true }
             }
         })
         .to_string(),
@@ -192,6 +193,123 @@ fn should_isolate_single_token_canonical_phrasing_rows_from_paraphrase_repair_ba
     assert_eq!(select_repair_batch_indices(&specs, &[999]), vec![999]);
 }
 
+#[test]
+fn should_compile_open_ended_summaries_im_end_trigrams_and_thinking_sequences_for_multi_token_entities()
+ {
+    let temp_dir = tempdir().expect("tempdir");
+    let (_, tokenizer, store) = build_word_level_bpe_fixture(temp_dir.path());
+    let facts = [
+        CompilableFactInput {
+            trigger_phrase: "Valdoria".to_owned(),
+            relation: Some("capital".to_owned()),
+            answer_value: "Aurelia".to_owned(),
+        },
+        CompilableFactInput {
+            trigger_phrase: "Valdoria".to_owned(),
+            relation: Some("currency".to_owned()),
+            answer_value: "Gold Crown".to_owned(),
+        },
+    ];
+    let specs = build_phrasing_specs_for_facts(&tokenizer, &store, &facts).expect("valdoria specs");
+    // 2 triples * 6 relational templates + 4 open-ended multi-token entity summary templates = 16.
+    assert_eq!(specs.len(), 16);
+    assert!(
+        specs
+            .iter()
+            .any(|spec| spec.question_text == "What is Valdoria?")
+    );
+
+    let casual_open_spec = specs
+        .iter()
+        .find(|spec| spec.question_text == "what do you know about Valdoria")
+        .expect("punctuation-less open-ended entity spec");
+    assert_eq!(
+        casual_open_spec.required_answer_values,
+        vec!["Aurelia".to_owned(), "Gold Crown".to_owned()]
+    );
+    assert!(
+        casual_open_spec
+            .thinking_sequence
+            .full_token_ids
+            .contains(&283)
+    );
+    assert!(
+        casual_open_spec
+            .thinking_sequence
+            .full_token_ids
+            .contains(&280)
+    );
+    assert!(
+        casual_open_spec
+            .prior_context_thinking_sequence
+            .answer_start_index
+            > casual_open_spec.thinking_sequence.answer_start_index
+    );
+
+    let sequences: Vec<_> = specs.iter().map(|spec| spec.sequence.clone()).collect();
+    let selected_rows =
+        select_fact_group_ngram_rows(&tokenizer, &store, &facts, &sequences).expect("rows");
+    let selected_set: BTreeSet<u64> = selected_rows.iter().copied().collect();
+    let head_count = store.hash_tables().head_count();
+    assert!(
+        count_prompt_row_hits(
+            &tokenizer,
+            &store,
+            &selected_set,
+            "what do you know about Valdoria"
+        ) >= head_count + head_count / 2
+    );
+    let primary_frozen: BTreeSet<u64> = specs[0].active_row_ids.iter().copied().collect();
+    let open_ended_index = specs
+        .iter()
+        .position(|spec| spec.question_text == "what do you know about Valdoria")
+        .expect("open-ended index");
+    let isolated_repair =
+        select_repair_batch_indices_excluding(&specs, &[open_ended_index], &primary_frozen);
+    assert!(!isolated_repair.contains(&0));
+    assert!(isolated_repair.len() < specs.len());
+}
+
+#[test]
+fn should_localize_multi_token_rows_without_polluting_leading_digits() {
+    let temp_dir = tempdir().expect("tempdir");
+    let (_, tokenizer, store) = build_word_level_bpe_fixture(temp_dir.path());
+    let medal_fact = [CompilableFactInput {
+        trigger_phrase: "2026 Fields Medal".to_owned(),
+        relation: Some("winners".to_owned()),
+        answer_value: "Yu Deng, John Pardon, Jacob Tsimerman, and Hong Wang".to_owned(),
+    }];
+    let medal_seqs = build_training_sequences_for_facts(&tokenizer, &medal_fact).expect("medal");
+    let medal_rows: BTreeSet<u64> =
+        select_fact_group_ngram_rows(&tokenizer, &store, &medal_fact, &medal_seqs)
+            .expect("medal rows")
+            .into_iter()
+            .collect();
+    assert_eq!(
+        count_prompt_row_hits(&tokenizer, &store, &medal_rows, "In 2026, math grew."),
+        0
+    );
+}
+
+#[test]
+fn should_index_about_preposition_trigrams_for_three_or_more_token_phrase_facts() {
+    let temp_dir = tempdir().expect("temp dir");
+    let (_, tokenizer, store) = build_word_level_bpe_fixture(temp_dir.path());
+    let zephyr_fact = [CompilableFactInput {
+        trigger_phrase: "Project Zephyr".to_owned(),
+        relation: None,
+        answer_value: "Port 9471 in Zurich".to_owned(),
+    }];
+    let zephyr_specs =
+        build_phrasing_specs_for_facts(&tokenizer, &store, &zephyr_fact).expect("zephyr specs");
+    assert_eq!(zephyr_specs.len(), 4);
+    let zephyr_casual = zephyr_specs
+        .iter()
+        .find(|spec| spec.question_text == "what do you know about Project Zephyr")
+        .expect("casual zephyr spec");
+    assert!(!zephyr_casual.active_row_ids.is_empty());
+}
+
 #[cfg(feature = "direct-mlx")]
 mod direct_mlx_tests {
     use mlx_bridge::{MlxArray, MlxArrayVector, MlxClosure, value_and_grad_of_closure};
@@ -272,5 +390,70 @@ mod direct_mlx_tests {
         assert!((grad_by_case[0] - (-1.0 / 3.0)).abs() < 1e-4);
         assert!(grad_by_case[1] < -0.30);
         assert!(grad_by_case[2].abs() < 1e-6);
+    }
+
+    #[test]
+    #[file_serial]
+    fn should_propagate_exact_gradients_through_chained_checkpointed_mlx_closures() {
+        let (_runtime, _graphs) = initialize_mlx_gpu_context().expect("MLX runtime");
+        let seg1 = MlxClosure::from_fn(|inputs: &[MlxArray]| {
+            let ctx = platform_bindings_context()?;
+            Ok(vec![ctx.silu(&ctx.multiply_scalar(&inputs[0], 1.5)?)?])
+        })
+        .expect("seg1")
+        .checkpointed()
+        .expect("checkpointed seg1");
+        let seg2 = MlxClosure::from_fn(|inputs: &[MlxArray]| {
+            let ctx = platform_bindings_context()?;
+            Ok(vec![ctx.square(&ctx.add(
+                &inputs[0],
+                &ctx.full(&[], 0.5_f32, mlx_bridge::MlxDtype::Float32)?,
+            )?)?])
+        })
+        .expect("seg2")
+        .checkpointed()
+        .expect("checkpointed seg2");
+
+        let checkpointed_objective = MlxClosure::from_fn(move |inputs: &[MlxArray]| {
+            let ctx = platform_bindings_context()?;
+            let mid = seg1
+                .apply(&MlxArrayVector::new(&[&inputs[0]])?)?
+                .array_at(0, "seg1 out")?;
+            let tail = seg2
+                .apply(&MlxArrayVector::new(&[&mid])?)?
+                .array_at(0, "seg2 out")?;
+            Ok(vec![ctx.mean(&tail, false)?])
+        })
+        .expect("checkpointed objective");
+        let direct_objective = MlxClosure::from_fn(|inputs: &[MlxArray]| {
+            let ctx = platform_bindings_context()?;
+            let mid = ctx.silu(&ctx.multiply_scalar(&inputs[0], 1.5)?)?;
+            let tail = ctx.square(&ctx.add(
+                &mid,
+                &ctx.full(&[], 0.5_f32, mlx_bridge::MlxDtype::Float32)?,
+            )?)?;
+            Ok(vec![ctx.mean(&tail, false)?])
+        })
+        .expect("direct objective");
+
+        let vag_ckpt = value_and_grad_of_closure(&checkpointed_objective, &[0]).expect("ckpt vag");
+        let vag_direct = value_and_grad_of_closure(&direct_objective, &[0]).expect("direct vag");
+        let probe = MlxArray::from_f32(&[-1.25, 0.0, 0.75, 2.0], &[4]).expect("probe");
+        let input_vec = MlxArrayVector::new(&[&probe]).expect("input vec");
+        let (out_ckpt, grad_ckpt) = vag_ckpt.apply(&input_vec).expect("apply ckpt");
+        let (out_dir, grad_dir) = vag_direct.apply(&input_vec).expect("apply direct");
+        let loss_ckpt = out_ckpt.array_at(0, "loss").unwrap().to_vec_f32().unwrap()[0];
+        let loss_dir = out_dir.array_at(0, "loss").unwrap().to_vec_f32().unwrap()[0];
+        assert!((loss_ckpt - loss_dir).abs() < 1e-6);
+        for (ckpt_g, dir_g) in grad_ckpt
+            .array_at(0, "grad")
+            .unwrap()
+            .to_vec_f32()
+            .unwrap()
+            .iter()
+            .zip(grad_dir.array_at(0, "grad").unwrap().to_vec_f32().unwrap())
+        {
+            assert!((ckpt_g - dir_g).abs() < 1e-5);
+        }
     }
 }

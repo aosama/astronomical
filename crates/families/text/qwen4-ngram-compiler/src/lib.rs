@@ -6,6 +6,7 @@
 pub mod error;
 pub mod target_rows;
 mod target_rows_relations;
+mod target_sequences;
 
 #[cfg(feature = "direct-mlx")]
 pub mod coordinator;

@@ -4,11 +4,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::sql_types::FactInputShape;
 
-const DEFAULT_OPTIMIZATION_STEPS: usize = 34;
-const DEFAULT_FOREGROUND_COMPILE_BUDGET_SECONDS: u64 = 30;
-const DEFAULT_LEARNING_RATE: f32 = 0.20;
+const DEFAULT_OPTIMIZATION_STEPS: usize = 28;
+const DEFAULT_FOREGROUND_COMPILE_BUDGET_SECONDS: u64 = 54;
+const DEFAULT_LEARNING_RATE: f32 = 0.28;
 const DEFAULT_L2_ANCHOR_WEIGHT: f32 = 0.0005;
-const DEFAULT_TARGET_PROBABILITY_STOP_THRESHOLD: f32 = 0.90;
+const DEFAULT_TARGET_PROBABILITY_STOP_THRESHOLD: f32 = 0.91;
 const DEFAULT_PROGRESS_REPORT_INTERVAL_SECONDS: u64 = 5;
 
 const fn default_foreground_compile_budget_seconds() -> u64 {
@@ -112,6 +112,25 @@ pub fn does_reply_satisfy_fact(reply_text: &str, required_answer_value: &str) ->
     let normalized_reply = normalize_verification_text(reply_text);
     let normalized_expected = normalize_verification_text(required_answer_value);
     !normalized_expected.is_empty() && normalized_reply.contains(&normalized_expected)
+}
+
+/// Checks whether `reply_text` contains every value in `required_answer_values`.
+#[must_use]
+pub fn does_reply_satisfy_all_facts(reply_text: &str, required_answer_values: &[String]) -> bool {
+    !required_answer_values.is_empty()
+        && required_answer_values
+            .iter()
+            .all(|required_value| does_reply_satisfy_fact(reply_text, required_value))
+}
+
+/// Extracts the visible assistant reply strictly following a closing `</think>` tag when generation
+/// opened inside a thinking channel; returns `None` if `</think>` was never closed.
+#[must_use]
+pub fn extract_post_thinking_visible_reply(raw_reply_text: &str) -> Option<&str> {
+    raw_reply_text
+        .split_once("</think>")
+        .map(|(_, visible_tail)| visible_tail.trim())
+        .filter(|visible_tail| !visible_tail.is_empty())
 }
 
 fn normalize_verification_text(raw_text: &str) -> String {

@@ -1,4 +1,4 @@
-//! Entity-relation, possessive, preposition, and single-token BPE N-gram row selectors.
+//! Entity-relation, possessive, preposition, and `<|im_end|>` boundary N-gram row selectors.
 
 use std::collections::BTreeSet;
 
@@ -15,6 +15,8 @@ pub(crate) fn cleaned_relation(fact: &CompilableFactInput) -> Option<&str> {
         .filter(|relation_text| !relation_text.is_empty())
 }
 
+/// Collects 3-gram rows bridging `prefixes` (e.g. `" about"`, `" know about"`, `" is"`) into
+/// the leading tokens of `entity` for any multi-token entity (`>= 2` tokens) or 2+-token prefix.
 pub(crate) fn collect_preposition_trigram_rows(
     tokenizer: &TiktokenBpe,
     ngram_store: &NgramShardFileStore,
@@ -22,13 +24,33 @@ pub(crate) fn collect_preposition_trigram_rows(
     prefixes: &[&str],
     destination: &mut BTreeSet<u64>,
 ) -> Result<(), Qwen4NgramCompilerError> {
-    for prefix in prefixes {
-        let prefixed_tokens = tokenizer.encode_checked(&format!("{prefix}{entity}"), false)?;
-        if prefixed_tokens.len() >= 3 {
+    let entity_tokens = tokenizer.encode_checked(&format!(" {entity}"), false)?;
+    if entity_tokens.is_empty() {
+        return Ok(());
+    }
+    for raw_prefix in prefixes {
+        let trimmed_prefix = raw_prefix.trim_end();
+        let prefix_tokens = tokenizer.encode_checked(trimmed_prefix, false)?;
+        if prefix_tokens.is_empty() {
+            continue;
+        }
+        let mut combined = Vec::with_capacity(prefix_tokens.len() + entity_tokens.len());
+        combined.extend_from_slice(&prefix_tokens);
+        combined.extend_from_slice(&entity_tokens);
+        if prefix_tokens.len() >= 2 && entity_tokens.len() == 1 {
             insert_hits_at_position(
                 ngram_store,
-                &prefixed_tokens,
-                prefixed_tokens.len() - 1,
+                &combined,
+                prefix_tokens.len(),
+                Some(3),
+                destination,
+            );
+        }
+        if entity_tokens.len() == 2 {
+            insert_hits_at_position(
+                ngram_store,
+                &combined,
+                prefix_tokens.len() + 1,
                 Some(3),
                 destination,
             );
@@ -79,27 +101,6 @@ pub(crate) fn collect_possessive_rows(
     Ok(())
 }
 
-pub(crate) fn collect_trailing_punctuation_trigram_rows(
-    tokenizer: &TiktokenBpe,
-    ngram_store: &NgramShardFileStore,
-    entity: &str,
-    destination: &mut BTreeSet<u64>,
-) -> Result<(), Qwen4NgramCompilerError> {
-    for suffix in ["?", "."] {
-        let suffixed_tokens = tokenizer.encode_checked(&format!(" {entity}{suffix}"), false)?;
-        if suffixed_tokens.len() >= 3 {
-            insert_hits_at_position(
-                ngram_store,
-                &suffixed_tokens,
-                suffixed_tokens.len() - 1,
-                Some(3),
-                destination,
-            );
-        }
-    }
-    Ok(())
-}
-
 pub(crate) fn collect_single_token_attribute_rows(
     tokenizer: &TiktokenBpe,
     ngram_store: &NgramShardFileStore,
@@ -116,18 +117,12 @@ pub(crate) fn collect_single_token_attribute_rows(
             destination,
         );
     }
-    for suffix in ["?", "."] {
-        let of_punct_tokens = tokenizer.encode_checked(&format!(" of {entity}{suffix}"), false)?;
-        if of_punct_tokens.len() >= 3 {
-            insert_hits_at_position(
-                ngram_store,
-                &of_punct_tokens,
-                of_punct_tokens.len() - 1,
-                Some(3),
-                destination,
-            );
-        }
-    }
+    append_terminal_trigram_hits(
+        tokenizer,
+        ngram_store,
+        &format!(" of {entity}"),
+        destination,
+    )?;
     collect_possessive_rows(tokenizer, ngram_store, entity, true, destination)
 }
 
@@ -156,21 +151,8 @@ pub(crate) fn collect_single_token_freeform_rows(
         &[" me about ", " know about ", "What is "],
         destination,
     )?;
-    for pattern in [
-        format!(" about {entity}?"),
-        format!(" about {entity}."),
-        format!(" is {entity}?"),
-    ] {
-        let pattern_tokens = tokenizer.encode_checked(&pattern, false)?;
-        if pattern_tokens.len() >= 3 {
-            insert_hits_at_position(
-                ngram_store,
-                &pattern_tokens,
-                pattern_tokens.len() - 1,
-                Some(3),
-                destination,
-            );
-        }
+    for stem in [format!(" about {entity}"), format!(" is {entity}")] {
+        append_terminal_trigram_hits(tokenizer, ngram_store, &stem, destination)?;
     }
     Ok(())
 }
@@ -183,17 +165,21 @@ pub(crate) fn collect_entity_relation_rows(
     entity_token_len: usize,
     destination: &mut BTreeSet<u64>,
 ) -> Result<(), Qwen4NgramCompilerError> {
-    let rel_of_prefix_tokens = tokenizer.encode_checked(&format!(" {relation} of"), false)?;
-    let rel_of_entity_tokens =
-        tokenizer.encode_checked(&format!(" {relation} of {entity}"), false)?;
-    if rel_of_entity_tokens.len() > rel_of_prefix_tokens.len() && rel_of_prefix_tokens.len() >= 2 {
-        insert_hits_at_position(
-            ngram_store,
-            &rel_of_entity_tokens,
-            rel_of_prefix_tokens.len(),
-            Some(3),
-            destination,
-        );
+    if entity_token_len == 1 {
+        let rel_of_prefix_tokens = tokenizer.encode_checked(&format!(" {relation} of"), false)?;
+        let rel_of_entity_tokens =
+            tokenizer.encode_checked(&format!(" {relation} of {entity}"), false)?;
+        if rel_of_entity_tokens.len() > rel_of_prefix_tokens.len()
+            && rel_of_prefix_tokens.len() >= 2
+        {
+            insert_hits_at_position(
+                ngram_store,
+                &rel_of_entity_tokens,
+                rel_of_prefix_tokens.len(),
+                Some(3),
+                destination,
+            );
+        }
     }
     let poss_prefix_tokens = tokenizer.encode_checked(&format!(" {entity}'s"), false)?;
     let poss_rel_tokens = tokenizer.encode_checked(&format!(" {entity}'s {relation}"), false)?;
@@ -257,19 +243,13 @@ fn collect_adjacent_entity_relation_rows(
             destination,
         );
     } else {
-        for suffix in ["?", "."] {
-            let punct_tokens =
-                tokenizer.encode_checked(&format!(" {entity} {relation}{suffix}"), false)?;
-            if punct_tokens.len() > rel_first_pos + 1 {
-                insert_hits_at_position(
-                    ngram_store,
-                    &punct_tokens,
-                    rel_first_pos + 1,
-                    Some(3),
-                    destination,
-                );
-            }
-        }
+        append_terminal_trigram_hits_at(
+            tokenizer,
+            ngram_store,
+            &format!(" {entity} {relation}"),
+            rel_first_pos + 1,
+            destination,
+        )?;
     }
     Ok(())
 }
@@ -291,6 +271,75 @@ fn collect_single_token_determiner_rows(
                 ngram_store,
                 &det_full_tokens,
                 det_entity_tokens.len(),
+                Some(3),
+                destination,
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Collects 8-head 3-gram follower rows immediately after a multi-token `entity` at `?`, `.`,
+/// and `<|im_end|>` (`(e_{k-1}, e_k, "?" | "." | "<|im_end|>")`), providing rank-2 End-of-Sentence
+/// KV capacity and isolating punctuation-less end-of-turn queries (`"what do you know about Valdoria"`).
+pub(crate) fn collect_multi_token_follower_trigram_rows(
+    tokenizer: &TiktokenBpe,
+    ngram_store: &NgramShardFileStore,
+    entity: &str,
+    destination: &mut BTreeSet<u64>,
+) -> Result<(), Qwen4NgramCompilerError> {
+    append_terminal_trigram_hits(tokenizer, ngram_store, &format!(" {entity}"), destination)?;
+    let mut entity_im_end = tokenizer.encode_checked(&format!(" {entity}"), false)?;
+    let im_end_ids = tokenizer.encode_checked("<|im_end|>", true)?;
+    if entity_im_end.len() >= 2 && !im_end_ids.is_empty() {
+        entity_im_end.extend_from_slice(&im_end_ids);
+        insert_hits_at_position(
+            ngram_store,
+            &entity_im_end,
+            entity_im_end.len() - 1,
+            Some(3),
+            destination,
+        );
+    }
+    Ok(())
+}
+
+/// Appends 3-gram hits at `?` and `.` immediately following an entity `stem`.
+fn append_terminal_trigram_hits(
+    tokenizer: &TiktokenBpe,
+    ngram_store: &NgramShardFileStore,
+    stem: &str,
+    destination: &mut BTreeSet<u64>,
+) -> Result<(), Qwen4NgramCompilerError> {
+    for punct in ["?", "."] {
+        let suffixed = tokenizer.encode_checked(&format!("{stem}{punct}"), false)?;
+        if suffixed.len() >= 3 {
+            insert_hits_at_position(
+                ngram_store,
+                &suffixed,
+                suffixed.len() - 1,
+                Some(3),
+                destination,
+            );
+        }
+    }
+    Ok(())
+}
+
+fn append_terminal_trigram_hits_at(
+    tokenizer: &TiktokenBpe,
+    ngram_store: &NgramShardFileStore,
+    stem: &str,
+    expected_position: usize,
+    destination: &mut BTreeSet<u64>,
+) -> Result<(), Qwen4NgramCompilerError> {
+    for punct in ["?", "."] {
+        let suffixed = tokenizer.encode_checked(&format!("{stem}{punct}"), false)?;
+        if suffixed.len() > expected_position {
+            insert_hits_at_position(
+                ngram_store,
+                &suffixed,
+                expected_position,
                 Some(3),
                 destination,
             );

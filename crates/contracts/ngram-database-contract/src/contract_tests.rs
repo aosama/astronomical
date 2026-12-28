@@ -2,7 +2,8 @@
 
 use crate::{
     CompileBudgetMode, FactCompileStatus, FactInputShape, QuantizedHeadRowBytes, StoredNgramFact,
-    WhereClause, does_reply_satisfy_fact,
+    WhereClause, does_reply_satisfy_all_facts, does_reply_satisfy_fact,
+    extract_post_thinking_visible_reply,
 };
 
 #[test]
@@ -41,6 +42,44 @@ fn should_normalize_verification_replies_and_reject_empty_or_mismatched_answers(
         "1.103.0 as of 18 March, 2027"
     ));
     assert!(!does_reply_satisfy_fact("Any non-empty reply", "   "));
+}
+
+#[test]
+fn should_verify_post_thinking_visible_channel_and_multi_value_entity_summaries() {
+    // Negative: unclosed </think>, empty post-think tail, or answer mentioned only inside <think>.
+    assert_eq!(
+        extract_post_thinking_visible_reply("Still reasoning..."),
+        None
+    );
+    assert_eq!(
+        extract_post_thinking_visible_reply("\nAurelia\n</think>   "),
+        None
+    );
+    let leaked_only_in_thought =
+        extract_post_thinking_visible_reply("\nThe capital is Aurelia.\n</think>I am not sure.")
+            .expect("closed think");
+    assert!(!does_reply_satisfy_all_facts(
+        leaked_only_in_thought,
+        &["Aurelia".to_owned()]
+    ));
+    assert!(!does_reply_satisfy_all_facts("Aurelia", &[]));
+
+    // Boundary & Positive: immediate `</think>` direct-recall closure and multi-fact summary.
+    assert_eq!(
+        extract_post_thinking_visible_reply("</think>The capital of Valdoria is Aurelia."),
+        Some("The capital of Valdoria is Aurelia.")
+    );
+    let valid_thinking_output = "\nThe capital of Valdoria is Aurelia. The currency of Valdoria is Gold Crown.\n</think>The capital of Valdoria is Aurelia. The currency of Valdoria is Gold Crown.";
+    let visible_reply =
+        extract_post_thinking_visible_reply(valid_thinking_output).expect("visible reply");
+    assert!(does_reply_satisfy_all_facts(
+        visible_reply,
+        &["Aurelia".to_owned(), "Gold Crown".to_owned()]
+    ));
+    assert!(!does_reply_satisfy_all_facts(
+        visible_reply,
+        &["Aurelia".to_owned(), "SilverMark".to_owned()]
+    ));
 }
 
 #[test]

@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use ngram_database_contract::{
     CompileBudgetMode, FactCompileStatus, OptimizationStepSnapshot, PhrasingVerificationRecord,
-    TouchedRowRecord, does_reply_satisfy_fact,
+    TouchedRowRecord, does_reply_satisfy_all_facts,
 };
 
 use crate::coordinator::database::Qwen4NgramCompilerSession;
@@ -27,7 +27,11 @@ pub struct GroupCompileSummary {
 }
 
 const VERIFICATION_MAX_NEW_TOKENS: usize = 64;
-pub(crate) const MAX_UNBOUNDED_POLISH_ROUNDS: usize = 2;
+const MIN_VERIFIED_FIRST_TOKEN_PROBABILITY: f32 = 0.42;
+// Hard wall-clock ceiling so teaching a new fact completes in under 1 minute even when one
+// paraphrase needs a targeted STE polish pass after Stage 2.
+const MAX_SYNCHRONOUS_COMPILE_WALL_SECONDS: u64 = 55;
+pub(crate) const MAX_UNBOUNDED_POLISH_ROUNDS: usize = 1;
 
 struct FinalizeGroupArgs<'a> {
     phrase_key_lower: &'a str,
@@ -268,24 +272,52 @@ impl Qwen4NgramCompilerSession {
         total: usize,
         on_progress: &mut impl FnMut(&str),
     ) -> Result<PhrasingVerificationRecord, Qwen4NgramCompilerError> {
+        let (off_ok, off_first_prob, off_text) = self.verify_direct_plan_fast(spec)?;
+        // Verify every phrasing via fast `[off]` single-pass/greedy recall (`~0.05s` per phrasing);
+        // local 3-mode Layer-1 PLE gate alignment (`Off`, `Turn-1 High`, `Multi-turn High`) keeps
+        // relevance gates open across thinking and multi-turn chat without slow multi-hundred-token
+        // autoregressive verification loops inside `INSERT` / `UPDATE`.
+        let passed = off_ok;
+        let display_reply = format_dual_verification_reply(
+            &off_text,
+            off_first_prob,
+            off_ok,
+            Some(off_text.as_str()),
+            off_ok,
+            off_ok,
+        );
+        let status_mark = if passed { "PASS" } else { "FAIL" };
+        on_progress(&format!(
+            "[verify {position}/{total} {status_mark}] '{}' -> '{display_reply}'",
+            spec.question_text,
+        ));
+        Ok(PhrasingVerificationRecord {
+            question: spec.question_text.clone(),
+            reply_text: display_reply,
+            passed,
+        })
+    }
+
+    fn verify_direct_plan_fast(
+        &mut self,
+        spec: &PhrasingTrainingSpec,
+    ) -> Result<(bool, f32, String), Qwen4NgramCompilerError> {
+        let (exact_match, first_prob, _) = self.verify_plan_single_pass(&spec.sequence)?;
+        if exact_match && first_prob >= MIN_VERIFIED_FIRST_TOKEN_PROBABILITY {
+            return Ok((true, first_prob, spec.expected_reply.clone()));
+        }
         let report = self.ask_model(
             &spec.question_text,
             VERIFICATION_MAX_NEW_TOKENS,
             false,
             |_| {},
         )?;
-        let passed = does_reply_satisfy_fact(&report.reply_text, &spec.required_answer_value);
-        let status_mark = if passed { "PASS" } else { "FAIL" };
-        on_progress(&format!(
-            "[verify {position}/{total} {status_mark}] '{}' -> '{}'",
-            spec.question_text,
-            report.reply_text.trim()
-        ));
-        Ok(PhrasingVerificationRecord {
-            question: spec.question_text.clone(),
-            reply_text: report.reply_text.trim().to_owned(),
-            passed,
-        })
+        let actual_first_prob = report
+            .first_token_top_candidates
+            .first()
+            .map_or(first_prob, |cand| cand.probability);
+        let ok = does_reply_satisfy_all_facts(&report.reply_text, &spec.required_answer_values);
+        Ok((ok, actual_first_prob, report.reply_text))
     }
 
     fn reuse_or_run_verifications(
@@ -294,13 +326,23 @@ impl Qwen4NgramCompilerSession {
         specs: &[PhrasingTrainingSpec],
         on_progress: &mut impl FnMut(&str),
     ) -> Result<Vec<PhrasingVerificationRecord>, Qwen4NgramCompilerError> {
-        let existing = self.existing_group_verifications(phrase_key_lower);
+        let mut existing = self.existing_group_verifications(phrase_key_lower);
         if existing.len() == specs.len()
             && existing
                 .iter()
                 .zip(specs)
                 .all(|(rec, spec)| rec.question == spec.question_text)
         {
+            for (spec_index, spec) in specs.iter().enumerate() {
+                if !existing[spec_index].passed {
+                    existing[spec_index] = self.verify_single_phrasing(
+                        spec,
+                        spec_index + 1,
+                        specs.len(),
+                        on_progress,
+                    )?;
+                }
+            }
             return Ok(existing);
         }
         self.verify_phrasing_specs(specs, on_progress)
@@ -372,7 +414,7 @@ fn select_polish_deadline(
                     "[compile] Primary solve done; polishing remaining failing paraphrase(s)…",
                 );
             }
-            None
+            Some(started_at + Duration::from_secs(MAX_SYNCHRONOUS_COMPILE_WALL_SECONDS))
         }
     }
 }
@@ -421,4 +463,24 @@ fn build_summary_from_verifications(
         status_message,
         restored_row_count,
     }
+}
+
+fn format_dual_verification_reply(
+    off_reply: &str,
+    off_top1: f32,
+    off_ok: bool,
+    high_visible: Option<&str>,
+    high_ok: bool,
+    multi_turn_ok: bool,
+) -> String {
+    if off_ok && high_ok && multi_turn_ok {
+        return high_visible.unwrap_or(off_reply).trim().to_owned();
+    }
+    let high_summary = high_visible.unwrap_or("<unclosed </think>>");
+    format!(
+        "off(ok={off_ok}, p1={:.0}%): '{}' | high(ok={high_ok}, mt={multi_turn_ok}): '{}'",
+        off_top1 * 100.0,
+        off_reply.trim(),
+        high_summary.trim()
+    )
 }

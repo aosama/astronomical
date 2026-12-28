@@ -62,7 +62,7 @@ pub fn forward_linear_attention_stateful(
     )?;
     let initial_state = match layer_state.recurrent_state.take() {
         Some(existing) => existing,
-        None => zero_recurrent_state(context, config)?,
+        None => zero_recurrent_state(context, config, block_input.shape()[0])?,
     };
     let (recurrent_output, next_state) = run_gated_delta_sequence(
         context,
@@ -92,6 +92,7 @@ pub fn forward_linear_attention_empty_state(
     norm_scales: (&MlxArray, &MlxArray),
     block_input: &MlxArray,
 ) -> Result<MlxArray, Qwen4NgramCompilerError> {
+    let batch_size = block_input.shape()[0];
     let token_count = block_input.shape()[1];
     let mixed_qkv = weights.in_proj_qkv.apply(context, block_input)?;
     let output_gate = weights.in_proj_z.apply(context, block_input)?;
@@ -99,7 +100,7 @@ pub fn forward_linear_attention_empty_state(
     let decay_inputs = weights.in_proj_a.apply(context, block_input)?;
     let conv_dim = config.linear_convolution_dimension() as i32;
     let kernel_w = config.linear_conv_kernel_dimension as i32;
-    let zero_conv = context.zeros(&[1, kernel_w - 1, conv_dim], mixed_qkv.dtype())?;
+    let zero_conv = context.zeros(&[batch_size, kernel_w - 1, conv_dim], mixed_qkv.dtype())?;
     let conv_input = context.concatenate_axis(&[&zero_conv, &mixed_qkv], 1)?;
     let (queries, keys, values) = convolve_and_split_qkv(
         context,
@@ -112,7 +113,7 @@ pub fn forward_linear_attention_empty_state(
     let update_rates = context.sigmoid(&update_logits)?;
     let decays =
         compute_plain_gated_delta_decay(context, &weights.a_log, &decay_inputs, &weights.dt_bias)?;
-    let zero_state = zero_recurrent_state(context, config)?;
+    let zero_state = zero_recurrent_state(context, config, batch_size)?;
     let (recurrent_output, _) = run_gated_delta_sequence(
         context,
         &queries,
@@ -135,10 +136,11 @@ pub fn forward_linear_attention_empty_state(
 fn zero_recurrent_state(
     context: &MlxBindingsContext,
     config: &Qwen4CheckpointConfig,
+    batch_size: i32,
 ) -> Result<MlxArray, Qwen4NgramCompilerError> {
     Ok(context.zeros(
         &[
-            1,
+            batch_size,
             config.linear_value_head_count as i32,
             config.linear_value_head_dimension as i32,
             config.linear_key_head_dimension as i32,
@@ -195,6 +197,7 @@ fn convolve_and_split_qkv(
     (query_norm_scale, key_norm_scale): (&MlxArray, &MlxArray),
     token_count: i32,
 ) -> Result<(MlxArray, MlxArray, MlxArray), Qwen4NgramCompilerError> {
+    let batch_size = conv_input.shape()[0];
     let conv_dim = config.linear_convolution_dimension() as i32;
     let weight_cast = if conv_weight.dtype() == conv_input.dtype() {
         conv_weight.retain()?
@@ -209,19 +212,42 @@ fn convolve_and_split_qkv(
     let eps = f32::from_bits(config.rms_norm_epsilon_bits);
     let raw_q = context.reshape(
         &slice_last_axis(context, &conv_out, 0, key_width)?,
-        &[1, token_count, k_heads, head_dim],
+        &[batch_size, token_count, k_heads, head_dim],
     )?;
     let raw_k = context.reshape(
         &slice_last_axis(context, &conv_out, key_width, key_width * 2)?,
-        &[1, token_count, k_heads, head_dim],
+        &[batch_size, token_count, k_heads, head_dim],
     )?;
     let values = context.reshape(
         &slice_last_axis(context, &conv_out, key_width * 2, conv_dim)?,
-        &[1, token_count, v_heads, head_dim],
+        &[batch_size, token_count, v_heads, head_dim],
     )?;
-    let queries = context.rms_norm(&raw_q, query_norm_scale, eps)?;
-    let keys = context.rms_norm(&raw_k, key_norm_scale, eps)?;
+    let queries = normalize_gdn_qk_head(context, &raw_q, query_norm_scale, eps)?;
+    let keys = normalize_gdn_qk_head(context, &raw_k, key_norm_scale, eps)?;
     Ok((queries, keys, values))
+}
+
+/// Mirrors `qwen-model-core`'s Gated DeltaNet Q/K RMSNorm rounding contract: compute inverse RMS
+/// in Float32, round the unit-weight normalized activation to `head_tensor.dtype()`, and apply
+/// the `1/D` or `1/sqrt(D)` scale in native dtype so logits match fused Metal serving kernels.
+fn normalize_gdn_qk_head(
+    context: &MlxBindingsContext,
+    head_tensor: &MlxArray,
+    head_scale: &MlxArray,
+    epsilon: f32,
+) -> Result<MlxArray, Qwen4NgramCompilerError> {
+    let widened = context.astype(head_tensor, MlxDtype::Float32)?;
+    let mean_sq = context.mean_axis(&context.square(&widened)?, -1, true)?;
+    let eps_scalar = context.full(&[], epsilon, MlxDtype::Float32)?;
+    let inv_rms = context.rsqrt(&context.add(&mean_sq, &eps_scalar)?)?;
+    let unit_normed =
+        context.astype(&context.multiply(&widened, &inv_rms)?, head_tensor.dtype())?;
+    let matched_scale = if head_scale.dtype() == head_tensor.dtype() {
+        head_scale.retain()?
+    } else {
+        context.astype(head_scale, head_tensor.dtype())?
+    };
+    Ok(context.multiply(&unit_normed, &matched_scale)?)
 }
 
 struct PreparedGatedDeltaTensors {
@@ -278,13 +304,45 @@ fn gated_delta_single_token_step(
     token_index: i32,
     state: &mut MlxArray,
 ) -> Result<MlxArray, Qwen4NgramCompilerError> {
+    let batch_size = prepared.q_rep.shape()[0];
     let v_heads = prepared.v_heads;
     let head_dim = prepared.head_dim;
-    let q_t = slice_4d_token(context, &prepared.q_rep, token_index, v_heads, head_dim)?;
-    let k_t = slice_4d_token(context, &prepared.k_rep, token_index, v_heads, head_dim)?;
-    let v_t = slice_4d_token(context, &prepared.v_f32, token_index, v_heads, head_dim)?;
-    let d_t = slice_3d_gate(context, &prepared.d_f32, token_index, &[1, v_heads, 1, 1])?;
-    let u_t = slice_3d_gate(context, &prepared.u_f32, token_index, &[1, v_heads, 1])?;
+    let q_t = slice_4d_token(
+        context,
+        &prepared.q_rep,
+        token_index,
+        batch_size,
+        v_heads,
+        head_dim,
+    )?;
+    let k_t = slice_4d_token(
+        context,
+        &prepared.k_rep,
+        token_index,
+        batch_size,
+        v_heads,
+        head_dim,
+    )?;
+    let v_t = slice_4d_token(
+        context,
+        &prepared.v_f32,
+        token_index,
+        batch_size,
+        v_heads,
+        head_dim,
+    )?;
+    let d_t = slice_3d_gate(
+        context,
+        &prepared.d_f32,
+        token_index,
+        &[batch_size, v_heads, 1, 1],
+    )?;
+    let u_t = slice_3d_gate(
+        context,
+        &prepared.u_f32,
+        token_index,
+        &[batch_size, v_heads, 1],
+    )?;
     apply_delta_rule_state_update(
         context,
         state,
@@ -299,11 +357,12 @@ fn slice_3d_gate(
     token_index: i32,
     target_shape: &[i32],
 ) -> Result<MlxArray, Qwen4NgramCompilerError> {
+    let batch_size = target_shape[0];
     let v_heads = target_shape[1];
     let sliced = context.slice(
         tensor_3d,
         &[0, token_index, 0],
-        &[1, token_index + 1, v_heads],
+        &[batch_size, token_index + 1, v_heads],
         &[1, 1, 1],
     )?;
     Ok(context.reshape(&sliced, target_shape)?)
@@ -335,6 +394,7 @@ fn slice_4d_token(
     context: &MlxBindingsContext,
     tensor: &MlxArray,
     token_index: i32,
+    batch_size: i32,
     v_heads: i32,
     head_dim: i32,
 ) -> Result<MlxArray, Qwen4NgramCompilerError> {
@@ -342,10 +402,10 @@ fn slice_4d_token(
         &context.slice(
             tensor,
             &[0, token_index, 0, 0],
-            &[1, token_index + 1, v_heads, head_dim],
+            &[batch_size, token_index + 1, v_heads, head_dim],
             &[1, 1, 1, 1],
         )?,
-        &[1, v_heads, head_dim],
+        &[batch_size, v_heads, head_dim],
     )?)
 }
 
@@ -357,12 +417,13 @@ fn epilogue_gated_output(
     output_gate: &MlxArray,
     token_count: i32,
 ) -> Result<MlxArray, Qwen4NgramCompilerError> {
+    let batch_size = output_gate.shape()[0];
     let v_heads = config.linear_value_head_count as i32;
     let v_dim = config.linear_value_head_dimension as i32;
     let eps = f32::from_bits(config.rms_norm_epsilon_bits);
-    let gate_4d = context.reshape(output_gate, &[1, token_count, v_heads, v_dim])?;
+    let gate_4d = context.reshape(output_gate, &[batch_size, token_count, v_heads, v_dim])?;
     let normed = context.rms_norm(recurrent_output, &weights.output_norm_weight, eps)?;
     let gated = precise_sigmoid_gate(context, &normed, &gate_4d)?;
-    let flat = context.reshape(&gated, &[1, token_count, v_heads * v_dim])?;
+    let flat = context.reshape(&gated, &[batch_size, token_count, v_heads * v_dim])?;
     weights.out_proj.apply(context, &flat)
 }

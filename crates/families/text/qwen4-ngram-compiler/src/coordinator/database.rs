@@ -24,8 +24,12 @@ use runtime_integration::MlxRuntime;
 
 use crate::error::Qwen4NgramCompilerError;
 use crate::explorer_probe::{probe_phrase_360, probe_prompt_ngram_ablation};
-use crate::inference::{GenerationSettings, Qwen4ExecutionContext, generate_qwen4_reply};
+use crate::inference::{
+    GenerationSettings, Qwen4ExecutionContext, generate_qwen4_reply,
+    verify_sequence_plan_single_pass,
+};
 use crate::runtime_init::initialize_mlx_gpu_context;
+use crate::target_rows::TrainingSequencePlan;
 use crate::weights::{Qwen4LanguageWeights, load_qwen4_language_weights};
 
 const DEFAULT_ASK_MAX_NEW_TOKENS: usize = 96;
@@ -243,6 +247,16 @@ impl Qwen4NgramCompilerSession {
                 ablate_ngram: false,
             },
         )
+    }
+
+    pub(crate) fn verify_plan_single_pass(
+        &mut self,
+        plan: &TrainingSequencePlan,
+    ) -> Result<(bool, f32, String), Qwen4NgramCompilerError> {
+        self.ensure_gpu_loaded(|_| {})?;
+        let modified_ids = self.catalog.active_modified_row_ids();
+        let exec = self.execution_context(&modified_ids);
+        verify_sequence_plan_single_pass(&exec, plan)
     }
 
     fn execution_context<'a>(
