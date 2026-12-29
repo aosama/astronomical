@@ -43,7 +43,7 @@ pub async fn run_bootstrapped_worker<ReadTransport, WriteTransport>(
     write_transport: WriteTransport,
 ) -> Result<(), WorkerProcessError>
 where
-    ReadTransport: AsyncRead + Unpin,
+    ReadTransport: AsyncRead + Unpin + Send + 'static,
     WriteTransport: AsyncWrite + Unpin,
 {
     let mut command_reader = ProtocolReader::new(read_transport);
@@ -72,7 +72,7 @@ async fn run_initialized_worker<ReadTransport, WriteTransport>(
     event_writer: ProtocolWriter<WriteTransport>,
 ) -> Result<(), WorkerProcessError>
 where
-    ReadTransport: AsyncRead + Unpin,
+    ReadTransport: AsyncRead + Unpin + Send + 'static,
     WriteTransport: AsyncWrite + Unpin,
 {
     let derived_worker_configuration =

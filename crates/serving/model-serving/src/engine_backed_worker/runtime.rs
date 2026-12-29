@@ -2,6 +2,7 @@
 //! fatal containment, and shared active-request state.
 
 pub(in crate::engine_backed_worker) mod agx_residency_keep_alive;
+pub(in crate::engine_backed_worker) mod command_inbox;
 pub(in crate::engine_backed_worker) mod fatal;
 pub(in crate::engine_backed_worker) mod forward_pass_memory;
 pub(in crate::engine_backed_worker) mod idle_command;

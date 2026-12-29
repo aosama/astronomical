@@ -3,15 +3,16 @@
 //! (#3093).
 
 use ipc_protocol::{
-    ChatGenerationCompletionReason, ChatGenerationFailureReason, ProtocolReader, ProtocolWriter,
-    RequestId, WorkerCommand, WorkerEvent,
+    ChatGenerationCompletionReason, ChatGenerationFailureReason, ProtocolWriter, RequestId,
+    WorkerCommand, WorkerEvent,
 };
 use memory_policy::parallel_slots::{
     MultiSlotScheduler, ScheduledSlot, SlotPhase, SlotScheduleDecision,
 };
-use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::io::AsyncWrite;
 
 use crate::engine_backed_worker::EngineBackedWorker;
+use crate::engine_backed_worker::runtime::command_inbox::{InboxPollOutcome, WorkerCommandInbox};
 use crate::engine_backed_worker::support::{
     ActiveEngineGeneration, ActiveWorkerRequest, WorkerRuntimeError,
 };
@@ -183,39 +184,32 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
     /// Runs one tick of multi-slot autoregressive serving: processes an
     /// arriving worker command (including concurrent `Generate` admission and
     /// per-slot `Cancel`) or advances the next cooperatively scheduled slot.
-    pub(in crate::engine_backed_worker) async fn serve_active_autoregressive_slots<
-        ReadTransport,
-        WriteTransport,
-    >(
+    pub(in crate::engine_backed_worker) async fn serve_active_autoregressive_slots<WriteTransport>(
         &mut self,
         mut active_slots: Box<ActiveAutoregressiveSlots<RequestOutputOf<Engines>>>,
-        command_reader: &mut ProtocolReader<ReadTransport>,
+        command_inbox: &mut WorkerCommandInbox,
         event_writer: &mut ProtocolWriter<WriteTransport>,
     ) -> Result<Option<ActiveWorkerRequest<RequestOutputOf<Engines>>>, WorkerRuntimeError>
     where
-        ReadTransport: AsyncRead + Unpin,
         WriteTransport: AsyncWrite + Unpin,
     {
-        tokio::select! {
-            biased;
-            next_command = command_reader.next_command() => {
-                let Some(worker_command) = next_command? else { return Ok(None); };
-                self.dispatch_active_slot_command(
-                    event_writer,
-                    active_slots,
-                    worker_command,
-                )
-                .await
+        match command_inbox.poll_ready_command().await? {
+            InboxPollOutcome::Command(worker_command) => {
+                return self
+                    .dispatch_active_slot_command(event_writer, active_slots, *worker_command)
+                    .await;
             }
-            () = tokio::task::yield_now() => {
-                self.advance_next_scheduled_slot(&mut active_slots, event_writer).await?;
-                self.sync_active_slots_status(&active_slots, event_writer).await?;
-                if active_slots.is_empty() {
-                    Ok(None)
-                } else {
-                    Ok(Some(ActiveWorkerRequest::Autoregressive(active_slots)))
-                }
-            }
+            InboxPollOutcome::Closed => return Ok(None),
+            InboxPollOutcome::Empty => {}
+        }
+        self.advance_next_scheduled_slot(&mut active_slots, event_writer)
+            .await?;
+        self.sync_active_slots_status(&active_slots, event_writer)
+            .await?;
+        if active_slots.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(ActiveWorkerRequest::Autoregressive(active_slots)))
         }
     }
 

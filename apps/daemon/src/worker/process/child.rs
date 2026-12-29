@@ -6,9 +6,8 @@ use std::{
 };
 
 use ipc_protocol::{
-    ChatGenerationCommand, EmbeddingsCommand, ImageGenerationCommand, ProtocolError,
-    ProtocolReader, ProtocolWriter, RequestId, WorkerCommand, WorkerEvent,
-    WorkerStartupConfiguration,
+    ChatGenerationCommand, EmbeddingsCommand, ImageGenerationCommand, ProtocolError, RequestId,
+    WorkerCommand, WorkerEvent, WorkerStartupConfiguration,
 };
 use tokio::{
     io::AsyncReadExt,
@@ -20,6 +19,7 @@ use tokio::{
 use crate::worker::process::exit_description::{
     worker_exit_cause_label, worker_exit_status_description,
 };
+use crate::worker::process::full_duplex_ipc::{FullDuplexCommandWriteError, FullDuplexWorkerIpc};
 use crate::worker::process::metal_residency_refresh::apply_metal_residency_refresh_policy;
 use crate::worker::process::relaunch_memory::startup_configuration_carrying_applied_memory_ceiling;
 use crate::{WorkerControlError, worker::process::stderr_tail::WorkerStderrTail};
@@ -64,7 +64,10 @@ impl WorkerTerminationOutcome {
 }
 
 const WORKER_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
-const WORKER_COMMAND_WRITE_TIMEOUT: Duration = Duration::from_secs(1);
+// Five seconds accommodates serializing and flushing a worst-case multi-MB
+// prompt or image frame across the OS pipe under load while still containing a
+// genuinely wedged worker promptly (#3620).
+const WORKER_COMMAND_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 
 static NEXT_CORESIDENT_EPOCH: AtomicU64 = AtomicU64::new(1);
 
@@ -72,10 +75,9 @@ fn allocate_coresident_epoch() -> u64 {
     NEXT_CORESIDENT_EPOCH.fetch_add(1, Ordering::Relaxed)
 }
 
-/// One local inference child process and its bounded stdio connection.
+/// One local inference child process and its bounded full-duplex stdio connection.
 pub struct WorkerProcess {
-    command_writer: Option<ProtocolWriter<ChildStdin>>,
-    event_reader: ProtocolReader<ChildStdout>,
+    ipc: FullDuplexWorkerIpc<ChildStdin, ChildStdout>,
     command_write_timeout: Duration,
     launch_executable_path: PathBuf,
     launch_startup_configuration: Option<WorkerStartupConfiguration>,
@@ -193,8 +195,7 @@ impl WorkerProcess {
         };
 
         let mut launched_worker = Self {
-            command_writer: Some(ProtocolWriter::new(worker_stdin)),
-            event_reader: ProtocolReader::new(worker_stdout),
+            ipc: FullDuplexWorkerIpc::new(worker_stdin, worker_stdout),
             command_write_timeout,
             launch_executable_path,
             launch_startup_configuration,
@@ -425,7 +426,7 @@ impl WorkerProcess {
 
     pub async fn next_event(&mut self) -> Result<Option<WorkerEvent>, WorkerControlError> {
         match self
-            .event_reader
+            .ipc
             .next_event()
             .await
             .map_err(WorkerControlError::from)?
@@ -442,10 +443,10 @@ impl WorkerProcess {
 
     /// Closes worker stdin and reaps the process, escalating when it does not exit.
     pub async fn close(&mut self) -> Result<WorkerTerminationOutcome, WorkerControlError> {
-        let Some(command_writer) = self.command_writer.take() else {
+        let Some(close_outcome) = self.ipc.close_command_writer().await else {
             return self.force_terminate().await;
         };
-        if let Err(close_error) = command_writer.close().await {
+        if let Err(close_error) = close_outcome {
             return self.force_after_error(close_error.into()).await;
         }
         match wait_for_worker(&mut self.worker_process, self.shutdown_timeout).await {
@@ -485,28 +486,24 @@ impl WorkerProcess {
         &mut self,
         worker_command: &WorkerCommand,
     ) -> Result<(), WorkerControlError> {
-        let Some(command_writer) = self.command_writer.as_mut() else {
-            return Err(WorkerControlError::CommandWriterClosed);
-        };
-        // Two failure layers: the outer wait fails when the write deadline
-        // elapses; the inner Result is the write outcome itself.
-        let command_write_wait_outcome = timeout(
-            self.command_write_timeout,
-            command_writer.send_command(worker_command),
-        )
-        .await;
-        let command_write_outcome = match command_write_wait_outcome {
-            Ok(write_outcome) => write_outcome,
-            Err(_deadline_elapsed) => {
-                return Err(WorkerControlError::CommandWriteTimeout {
-                    command_timeout_millis: self.command_write_timeout.as_millis(),
-                });
+        match self
+            .ipc
+            .send_command_with_timeout(worker_command, self.command_write_timeout)
+            .await
+        {
+            Ok(()) => Ok(()),
+            Err(FullDuplexCommandWriteError::WriterClosed) => {
+                Err(WorkerControlError::CommandWriterClosed)
             }
-        };
-        if let Err(protocol_error) = command_write_outcome {
-            return Err(self.command_write_error(protocol_error).await);
+            Err(FullDuplexCommandWriteError::Timeout {
+                command_timeout_millis,
+            }) => Err(WorkerControlError::CommandWriteTimeout {
+                command_timeout_millis,
+            }),
+            Err(FullDuplexCommandWriteError::Protocol(protocol_error)) => {
+                Err(self.command_write_error(protocol_error).await)
+            }
         }
-        Ok(())
     }
 
     /// A broken pipe means the worker has already exited and closed its
