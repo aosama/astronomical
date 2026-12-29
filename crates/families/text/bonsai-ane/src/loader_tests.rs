@@ -47,8 +47,10 @@ fn should_emit_monotonic_bundle_load_progress_units() {
     while let Ok(progress_update) = progress_receiver.try_recv() {
         assert_eq!(progress_update.total_units, 4);
         assert_eq!(
-            progress_update.stage,
-            Some(ipc_protocol::ModelLoadStage::CompilingNeuralEngine)
+            progress_update.kind,
+            engine_core::inference_engine::LoadProgressKind::ModelLoad {
+                stage: Some(ipc_protocol::ModelLoadStage::CompilingNeuralEngine),
+            }
         );
         completed_counts.push(progress_update.completed_units);
     }

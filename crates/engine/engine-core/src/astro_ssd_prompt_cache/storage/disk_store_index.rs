@@ -140,6 +140,13 @@ impl AstroSsdPromptCacheDiskStoreIndex {
         Some(removed_block)
     }
 
+    /// Drops all tracked language decoder-state blocks and partial-tail entries
+    /// while leaving tracked visual embeddings intact.
+    pub fn clear_blocks_preserving_visual_embeddings(&mut self) {
+        self.blocks.clear();
+        self.partial_tails_by_parent.clear();
+    }
+
     pub fn protected_ancestry_directory_paths(
         &self,
         chain_tip_block_hash: [u8; 32],

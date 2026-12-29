@@ -377,8 +377,10 @@ pub(crate) async fn execute_gpu_ngram_operation_with_cancel(
     ))
 }
 
-/// Unloads `model_id` if resident and clears `astro_ssd_prompt_cache` for `model_id` so
-/// subsequent chats against the custom model immediately see its edited N-gram rows.
+/// Unloads `model_id` if resident and clears only language decoder-state `blocks/`
+/// from `astro_ssd_prompt_cache` for `model_id` so subsequent chats against the
+/// custom model immediately see its edited Layer-1 N-gram rows without discarding
+/// invariant `visual_embeddings/` computed by the untouched vision tower.
 pub(crate) async fn sync_serving_after_ngram_mutation(
     handles: &NgramExecutionHandles,
     model_id: &str,
@@ -394,7 +396,10 @@ pub(crate) async fn sync_serving_after_ngram_mutation(
         let _ = worker_handle.unload_model().await;
     }
     let _ = worker_handle
-        .clear_astro_ssd_prompt_cache(Some(model_id.to_owned()))
+        .clear_astro_ssd_prompt_cache_with_scope(
+            Some(model_id.to_owned()),
+            ipc_protocol::AstroSsdPromptCacheClearScope::LanguageBlocksOnly,
+        )
         .await;
 }
 

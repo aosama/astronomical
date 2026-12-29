@@ -337,7 +337,13 @@ mod macos_session_round_trip {
         }
 
         reopened.wait_for_queued_publications();
-        match reopened.clear(Some("session-test-ane")).unwrap() {
+        match reopened
+            .clear(
+                Some("session-test-ane"),
+                ipc_protocol::AstroSsdPromptCacheClearScope::All,
+            )
+            .unwrap()
+        {
             WorkerEvent::AstroSsdPromptCacheCleared {
                 blocks_removed,
                 bytes_freed,

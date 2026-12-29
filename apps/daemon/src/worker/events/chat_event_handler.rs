@@ -21,8 +21,9 @@ use crate::{
     worker::generation::prefill_progress::handle_worker_prefill_progress,
     worker::generation::preparation::handle_generation_preparation_started,
     worker::health::{
-        clear_active_request_progress, clear_latest_mlx_memory_snapshot, publish_activity,
-        publish_expert_memory_mode, publish_latest_mlx_memory_snapshot,
+        clear_active_request_progress, clear_latest_mlx_memory_snapshot,
+        publish_active_request_progress, publish_activity, publish_expert_memory_mode,
+        publish_latest_mlx_memory_snapshot,
     },
     worker::loop_types::{ActiveGeneration, ActiveWorkerRequest},
 };
@@ -262,6 +263,30 @@ fn dispatch_active_slot_progress_event(
         worker_output_event @ WorkerEvent::Output { .. } => {
             handle_worker_output(worker_output_event, health_snapshot, active_slot)
         }
+        WorkerEvent::PromptPreparationProgress {
+            request_id,
+            stage,
+            completed_units,
+            total_units,
+            elapsed_millis,
+        } => {
+            if request_id != active_slot.request_id {
+                return Err(protocol_violation(
+                    "prompt preparation progress request mismatch",
+                ));
+            }
+            publish_active_request_progress(
+                health_snapshot,
+                crate::ActiveRequestProgress::PromptPreparation {
+                    stage,
+                    completed_units,
+                    total_units,
+                    request_started_at: active_slot.request_started_at,
+                    elapsed_millis,
+                },
+            );
+            Ok(())
+        }
         worker_prefill_progress_event @ WorkerEvent::PrefillProgress { .. } => {
             handle_worker_prefill_progress(
                 worker_prefill_progress_event,
@@ -307,6 +332,7 @@ pub(in crate::worker) fn chat_generation_event_request_id(
     match worker_event {
         WorkerEvent::GenerationPreparationStarted { request_id, .. }
         | WorkerEvent::Output { request_id, .. }
+        | WorkerEvent::PromptPreparationProgress { request_id, .. }
         | WorkerEvent::PrefillProgress { request_id, .. }
         | WorkerEvent::GenerationProgress { request_id, .. }
         | WorkerEvent::FirstDecodeCompleted { request_id, .. }

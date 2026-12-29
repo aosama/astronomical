@@ -192,7 +192,7 @@ async fn answer_maintenance_command(
     command: WorkerCommand,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
     match command {
-        WorkerCommand::ClearAstroSsdPromptCache { model_id } => {
+        WorkerCommand::ClearAstroSsdPromptCache { model_id, .. } => {
             event_writer
                 .send_event(&WorkerEvent::AstroSsdPromptCacheCleared {
                     model_id,
@@ -206,6 +206,7 @@ async fn answer_maintenance_command(
                 .send_event(&WorkerEvent::NgramDatabaseProgress {
                     request_id,
                     message: format!("[scripted] executing N-gram job for {}", job.model_id),
+                    mlx_memory_snapshot: None,
                 })
                 .await?;
             event_writer

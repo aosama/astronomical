@@ -100,9 +100,9 @@ pub use prompt_processing_chunk_report::{
 };
 pub use protocol_error::ProtocolError;
 pub use protocol_message::{
-    ExpertMemoryMode, MAX_IPC_FRAME_BYTES, MlxMemorySnapshotSource, RequestId, WorkerCommand,
-    WorkerDenseLayerResidency, WorkerEvent, WorkerExpertLayerTopology,
-    WorkerExpertResidencySnapshot, WorkerExpertStreamingStats,
+    AstroSsdPromptCacheClearScope, ExpertMemoryMode, MAX_IPC_FRAME_BYTES, MlxMemorySnapshotSource,
+    PromptPreparationStage, RequestId, WorkerCommand, WorkerDenseLayerResidency, WorkerEvent,
+    WorkerExpertLayerTopology, WorkerExpertResidencySnapshot, WorkerExpertStreamingStats,
     WorkerMemoryCeilingUtilizationSnapshot, WorkerMlxMemorySnapshot, WorkerPromptLayerProgress,
     WorkerPromptProcessingPhase, WorkerPromptWorkReuse,
 };

@@ -60,6 +60,7 @@ pub use text_generation::execution_error::TextExecutionError;
 #[cfg(feature = "direct-mlx")]
 pub use visual_embeddings_runtime::{
     VisualEmbeddingEngineContext, resolve_visual_embeddings_for_processed_images,
+    resolve_visual_embeddings_for_processed_images_with_progress,
 };
 
 #[cfg(feature = "direct-mlx")]

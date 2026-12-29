@@ -102,6 +102,17 @@ macro_rules! qwen3_5_inference_execution_bridge {
 
             text_generation::text_shared_inference_execution_methods!($engine_state);
 
+            fn start_generation_with_progress(
+                &mut self,
+                inference_request: Self::Request,
+                progress: &::engine_core::inference_engine::LoadProgressReporter,
+            ) -> Result<
+                ::engine_core::inference_engine::EngineGenerationStart,
+                ::engine_core::InferenceEngineError,
+            > {
+                <$engine_state>::start_generation_with_progress(self, inference_request, progress)
+            }
+
             fn advance_neural_engine_preparation(
                 &mut self,
             ) -> Option<ipc_protocol::NeuralEnginePrefillStatus> {

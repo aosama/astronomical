@@ -178,30 +178,20 @@ async fn should_end_with_an_error_when_the_daemon_can_no_longer_be_reached() {
 async fn should_forward_discrete_load_progress_updates_to_the_daemon() {
     let mut engine = ProgressReportingEngine {
         updates: vec![
-            LoadProgressUpdate {
-                completed_units: 0,
-                total_units: 4,
-                elapsed_millis: 0,
-                stage: Some(ModelLoadStage::CompilingNeuralEngine),
-            },
-            LoadProgressUpdate {
-                completed_units: 2,
-                total_units: 4,
-                elapsed_millis: 1_500,
-                stage: Some(ModelLoadStage::CompilingNeuralEngine),
-            },
-            LoadProgressUpdate {
-                completed_units: 3,
-                total_units: 4,
-                elapsed_millis: 3_500,
-                stage: Some(ModelLoadStage::CompilingNeuralEngine),
-            },
-            LoadProgressUpdate {
-                completed_units: 4,
-                total_units: 4,
-                elapsed_millis: 4_000,
-                stage: None,
-            },
+            LoadProgressUpdate::model_load(0, 4, 0, Some(ModelLoadStage::CompilingNeuralEngine)),
+            LoadProgressUpdate::model_load(
+                2,
+                4,
+                1_500,
+                Some(ModelLoadStage::CompilingNeuralEngine),
+            ),
+            LoadProgressUpdate::model_load(
+                3,
+                4,
+                3_500,
+                Some(ModelLoadStage::CompilingNeuralEngine),
+            ),
+            LoadProgressUpdate::model_load(4, 4, 4_000, None),
         ],
         should_fail: false,
     };
@@ -244,12 +234,7 @@ async fn should_emit_only_the_opening_announcement_when_engine_reports_no_progre
 #[tokio::test]
 async fn should_propagate_load_failure_after_forwarding_partial_progress() {
     let mut engine = ProgressReportingEngine {
-        updates: vec![LoadProgressUpdate {
-            completed_units: 1,
-            total_units: 4,
-            elapsed_millis: 400,
-            stage: None,
-        }],
+        updates: vec![LoadProgressUpdate::model_load(1, 4, 400, None)],
         should_fail: true,
     };
 
@@ -278,6 +263,7 @@ async fn collect_start_generation_reports(
         engine,
         UnusedLoadTestRequest,
         model_id,
+        RequestId::new(7),
         &mut event_writer,
     )
     .await
@@ -305,18 +291,13 @@ async fn collect_start_generation_reports(
 async fn should_forward_lazy_compilation_progress_during_start_generation() {
     let mut engine = ProgressReportingEngine {
         updates: vec![
-            LoadProgressUpdate {
-                completed_units: 0,
-                total_units: 5,
-                elapsed_millis: 0,
-                stage: Some(ModelLoadStage::CompilingNeuralEngine),
-            },
-            LoadProgressUpdate {
-                completed_units: 5,
-                total_units: 5,
-                elapsed_millis: 12_000,
-                stage: Some(ModelLoadStage::CompilingNeuralEngine),
-            },
+            LoadProgressUpdate::model_load(0, 5, 0, Some(ModelLoadStage::CompilingNeuralEngine)),
+            LoadProgressUpdate::model_load(
+                5,
+                5,
+                12_000,
+                Some(ModelLoadStage::CompilingNeuralEngine),
+            ),
         ],
         should_fail: false,
     };
@@ -342,12 +323,12 @@ async fn should_escalate_to_compiling_neural_engine_on_heartbeat_after_threshold
     let mut event_writer = ProtocolWriter::new(event_writer_transport);
     let (progress_sender, progress_receiver) = tokio::sync::mpsc::unbounded_channel();
     progress_sender
-        .send(LoadProgressUpdate {
-            completed_units: 0,
-            total_units: 4,
-            elapsed_millis: 0,
-            stage: Some(ModelLoadStage::CompilingNeuralEngine),
-        })
+        .send(LoadProgressUpdate::model_load(
+            0,
+            4,
+            0,
+            Some(ModelLoadStage::CompilingNeuralEngine),
+        ))
         .expect("opening progress sends");
 
     let operation = async move {
@@ -358,6 +339,7 @@ async fn should_escalate_to_compiling_neural_engine_on_heartbeat_after_threshold
     let outcome = super::drive_future_reporting_progress_with_intervals(
         operation,
         Some(LOADING_MODEL_ID),
+        None,
         progress_receiver,
         &mut event_writer,
         std::time::Duration::from_millis(15),
@@ -400,4 +382,63 @@ async fn should_emit_no_load_events_when_start_generation_is_warm() {
 
     assert!(start_outcome.is_ok());
     assert!(reports.is_empty());
+}
+
+#[tokio::test]
+async fn should_forward_prompt_preparation_progress_events_with_request_id() {
+    let mut engine = ProgressReportingEngine {
+        updates: vec![
+            LoadProgressUpdate::prompt_preparation(
+                ipc_protocol::PromptPreparationStage::RestoringAstroSsdPromptCache,
+                12,
+                39,
+                420,
+            ),
+            LoadProgressUpdate::prompt_preparation(
+                ipc_protocol::PromptPreparationStage::EncodingImages,
+                3,
+                18,
+                5_200,
+            ),
+        ],
+        should_fail: false,
+    };
+    let (event_writer_transport, event_reader_transport) = duplex(64 * 1024);
+    let mut event_writer = ProtocolWriter::new(event_writer_transport);
+    let start_outcome = start_generation_reporting_progress(
+        &mut engine,
+        UnusedLoadTestRequest,
+        Some(LOADING_MODEL_ID),
+        RequestId::new(99),
+        &mut event_writer,
+    )
+    .await
+    .expect("transport stays open");
+    assert!(start_outcome.is_ok());
+    drop(event_writer);
+
+    let mut event_reader = ProtocolReader::new(event_reader_transport);
+    let mut events = Vec::new();
+    while let Some(event) = event_reader.next_event().await.expect("events decode") {
+        events.push(event);
+    }
+    assert_eq!(
+        events,
+        vec![
+            WorkerEvent::PromptPreparationProgress {
+                request_id: RequestId::new(99),
+                stage: ipc_protocol::PromptPreparationStage::RestoringAstroSsdPromptCache,
+                completed_units: 12,
+                total_units: 39,
+                elapsed_millis: 420,
+            },
+            WorkerEvent::PromptPreparationProgress {
+                request_id: RequestId::new(99),
+                stage: ipc_protocol::PromptPreparationStage::EncodingImages,
+                completed_units: 3,
+                total_units: 18,
+                elapsed_millis: 5_200,
+            },
+        ]
+    );
 }

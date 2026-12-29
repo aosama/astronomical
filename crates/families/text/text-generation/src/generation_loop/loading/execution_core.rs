@@ -411,6 +411,7 @@ impl<Model, RequestExtension, Artifact: TextServingArtifact>
     pub fn clear_astro_ssd_prompt_cache(
         &mut self,
         model_id: Option<&str>,
+        clear_scope: ipc_protocol::AstroSsdPromptCacheClearScope,
     ) -> Result<Option<WorkerEvent>, InferenceEngineError> {
         let should_drop_retained = model_id.is_none() || model_id == self.model_id.as_deref();
         if should_drop_retained {
@@ -420,7 +421,7 @@ impl<Model, RequestExtension, Artifact: TextServingArtifact>
             return Ok(None);
         };
         let clear_outcome = astro_ssd_prompt_cache
-            .clear_astro_ssd_prompt_cache(model_id)
+            .clear_astro_ssd_prompt_cache_with_scope(model_id, clear_scope)
             .map_err(|clear_error| fatal_engine_error(clear_error.to_string()))?;
         Ok(Some(WorkerEvent::AstroSsdPromptCacheCleared {
             model_id: clear_outcome.model_id,

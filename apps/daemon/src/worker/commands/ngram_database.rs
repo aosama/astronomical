@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
-use ipc_protocol::{RequestId, WorkerEvent};
+use ipc_protocol::{RequestId, WorkerEvent, WorkerMlxMemorySnapshot};
 use ngram_database_contract::{
     NgramWorkerJob, NgramWorkerOutcome, extract_bracketed_progress_percent,
 };
@@ -237,7 +237,11 @@ async fn cancel_in_flight_ngram_job(
     request_id: RequestId,
     stream_sender: &mpsc::Sender<NgramJobStreamItem>,
 ) {
-    update_ngram_activity_progress(&runtime.health_snapshot, "Cancelling N-gram operation…");
+    update_ngram_activity_progress(
+        &runtime.health_snapshot,
+        "Cancelling N-gram operation…",
+        None,
+    );
     if let Err(send_error) = runtime.worker_process.cancel_generation(request_id).await {
         runtime.contain_failure_and_mark_unready(send_error).await;
         let _ = stream_sender
@@ -302,8 +306,9 @@ async fn consume_ngram_worker_event(
         WorkerEvent::NgramDatabaseProgress {
             request_id,
             message,
+            mlx_memory_snapshot,
         } if request_id == expected_id => {
-            update_ngram_activity_progress(&runtime.health_snapshot, &message);
+            update_ngram_activity_progress(&runtime.health_snapshot, &message, mlx_memory_snapshot);
             let _ = stream_sender
                 .send(NgramJobStreamItem::Progress(message))
                 .await;
@@ -358,6 +363,7 @@ fn publish_ngram_activity_started(
 fn update_ngram_activity_progress(
     health_snapshot: &RwLock<WorkerHealthSnapshot>,
     progress_line: &str,
+    mlx_memory_snapshot: Option<WorkerMlxMemorySnapshot>,
 ) {
     let trimmed = progress_line.trim();
     if let Ok(mut snapshot) = health_snapshot.write() {
@@ -375,6 +381,9 @@ fn update_ngram_activity_progress(
                 *completed_percent = Some(parsed_percent);
             }
         }
+        if let Some(mlx_memory_snapshot) = mlx_memory_snapshot {
+            snapshot.latest_mlx_memory_snapshot = Some(mlx_memory_snapshot);
+        }
     }
 }
 
@@ -389,6 +398,7 @@ fn clear_ngram_activity(health_snapshot: &RwLock<WorkerHealthSnapshot>) {
         ) {
             snapshot.active_request_progress = None;
         }
+        snapshot.latest_mlx_memory_snapshot = None;
     }
 }
 
@@ -442,10 +452,29 @@ mod tests {
                 }) if model_id == "Qwen4-Custom"
             ));
         }
-        update_ngram_activity_progress(&snapshot, "[compile 65% 4bit-STE] Step 4/6");
+        let ngram_memory_snapshot = ipc_protocol::WorkerMlxMemorySnapshot {
+            source: ipc_protocol::MlxMemorySnapshotSource::NgramDatabase,
+            active_memory_bytes: 22_500_000_000,
+            mlx_buffer_cache_bytes: 64_000_000,
+            peak_memory_bytes: 23_000_000_000,
+            expert_payload_bytes: 0,
+            model_core_payload_bytes: 22_500_000_000,
+            context_state_payload_bytes: 0,
+            memory_ceiling_utilization: None,
+            memory_ledger: None,
+        };
+        update_ngram_activity_progress(
+            &snapshot,
+            "[compile 65% 4bit-STE] Step 4/6",
+            Some(ngram_memory_snapshot),
+        );
         {
             let guard = snapshot.read().expect("read snapshot");
             assert_eq!(guard.request_progress_count, 1);
+            assert_eq!(
+                guard.latest_mlx_memory_snapshot,
+                Some(ngram_memory_snapshot)
+            );
             assert!(matches!(
                 guard.active_request_progress,
                 Some(ActiveRequestProgress::NgramDatabase {
@@ -459,6 +488,7 @@ mod tests {
         let guard = snapshot.read().expect("read snapshot");
         assert_eq!(guard.activity, WorkerActivity::Idle);
         assert!(guard.active_request_progress.is_none());
+        assert!(guard.latest_mlx_memory_snapshot.is_none());
     }
 
     #[tokio::test]

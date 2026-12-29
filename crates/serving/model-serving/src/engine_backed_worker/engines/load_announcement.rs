@@ -5,8 +5,10 @@
 use std::future::Future;
 use std::time::{Duration, Instant};
 
-use engine_core::inference_engine::{EngineGenerationStart, EngineLoadResult, LoadProgressUpdate};
-use ipc_protocol::{ModelLoadInFlight, ProtocolWriter, WorkerEvent};
+use engine_core::inference_engine::{
+    EngineGenerationStart, EngineLoadResult, LoadProgressKind, LoadProgressUpdate,
+};
+use ipc_protocol::{ModelLoadInFlight, ProtocolWriter, RequestId, WorkerEvent};
 use tokio::io::AsyncWrite;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
@@ -56,12 +58,14 @@ where
     announce_load_started(model_id, event_writer).await?;
     let (progress_sender, progress_receiver) = unbounded_channel::<LoadProgressUpdate>();
     let load_future = engine.load_with_progress(Some(progress_sender));
-    drive_future_reporting_progress(load_future, model_id, progress_receiver, event_writer).await
+    drive_future_reporting_progress(load_future, model_id, None, progress_receiver, event_writer)
+        .await
 }
 
 /// Runs `engine.start_generation_with_progress` and forwards any discrete
-/// compilation ticks (such as cold Neural Engine prompt or vision bucket
-/// specialization) without emitting anything on the warm fast path.
+/// compilation or pre-prefill preparation ticks (`RestoringAstroSsdPromptCache`,
+/// `EncodingImages`, `PreparingPrompt`, or lazy ANE bucket specialization)
+/// without emitting anything on the warm fast path.
 pub(in crate::engine_backed_worker) async fn start_generation_reporting_progress<
     Engine,
     WriteTransport,
@@ -69,6 +73,7 @@ pub(in crate::engine_backed_worker) async fn start_generation_reporting_progress
     engine: &mut Engine,
     inference_request: Engine::Request,
     model_id: Option<&str>,
+    request_id: RequestId,
     event_writer: &mut ProtocolWriter<WriteTransport>,
 ) -> Result<Result<EngineGenerationStart, InferenceEngineError>, WorkerRuntimeError>
 where
@@ -78,7 +83,14 @@ where
     let (progress_sender, progress_receiver) = unbounded_channel::<LoadProgressUpdate>();
     let start_future =
         engine.start_generation_with_progress(inference_request, Some(progress_sender));
-    drive_future_reporting_progress(start_future, model_id, progress_receiver, event_writer).await
+    drive_future_reporting_progress(
+        start_future,
+        model_id,
+        Some(request_id),
+        progress_receiver,
+        event_writer,
+    )
+    .await
 }
 
 pub(in crate::engine_backed_worker) async fn drive_future_reporting_progress<
@@ -88,6 +100,7 @@ pub(in crate::engine_backed_worker) async fn drive_future_reporting_progress<
 >(
     operation: Operation,
     model_id: Option<&str>,
+    request_id: Option<RequestId>,
     progress_receiver: UnboundedReceiver<LoadProgressUpdate>,
     event_writer: &mut ProtocolWriter<WriteTransport>,
 ) -> Result<Output, WorkerRuntimeError>
@@ -98,6 +111,7 @@ where
     drive_future_reporting_progress_with_intervals(
         operation,
         model_id,
+        request_id,
         progress_receiver,
         event_writer,
         LOAD_ELAPSED_HEARTBEAT,
@@ -113,6 +127,7 @@ pub(in crate::engine_backed_worker) async fn drive_future_reporting_progress_wit
 >(
     operation: Operation,
     model_id: Option<&str>,
+    request_id: Option<RequestId>,
     mut progress_receiver: UnboundedReceiver<LoadProgressUpdate>,
     event_writer: &mut ProtocolWriter<WriteTransport>,
     heartbeat_interval: Duration,
@@ -142,6 +157,7 @@ where
                         latest_progress = Some(progress_update);
                         send_progress_report(
                             model_id,
+                            request_id,
                             progress_update,
                             compile_stage_threshold_millis,
                             event_writer,
@@ -155,6 +171,7 @@ where
                 while let Ok(progress_update) = progress_receiver.try_recv() {
                     send_progress_report(
                         model_id,
+                        request_id,
                         progress_update,
                         compile_stage_threshold_millis,
                         event_writer,
@@ -169,6 +186,7 @@ where
                         u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
                     send_progress_report(
                         model_id,
+                        request_id,
                         progress_update,
                         compile_stage_threshold_millis,
                         event_writer,
@@ -182,6 +200,7 @@ where
 
 async fn send_progress_report<WriteTransport>(
     model_id: Option<&str>,
+    request_id: Option<RequestId>,
     progress_update: LoadProgressUpdate,
     compile_stage_threshold_millis: u64,
     event_writer: &mut ProtocolWriter<WriteTransport>,
@@ -189,24 +208,43 @@ async fn send_progress_report<WriteTransport>(
 where
     WriteTransport: AsyncWrite + Unpin,
 {
-    let mut progress_report = base_load_report(model_id).with_progress(
-        progress_update.completed_units,
-        progress_update.total_units,
-        progress_update.elapsed_millis,
-    );
-    if let Some(stage) = effective_load_stage(
-        progress_update.stage,
-        progress_update.elapsed_millis,
-        compile_stage_threshold_millis,
-    ) {
-        progress_report = progress_report.with_stage(stage);
+    match progress_update.kind {
+        LoadProgressKind::PromptPreparation { stage } => {
+            let Some(request_id) = request_id else {
+                return Ok(());
+            };
+            event_writer
+                .send_event(&WorkerEvent::PromptPreparationProgress {
+                    request_id,
+                    stage,
+                    completed_units: progress_update.completed_units,
+                    total_units: progress_update.total_units,
+                    elapsed_millis: progress_update.elapsed_millis,
+                })
+                .await?;
+            Ok(())
+        }
+        LoadProgressKind::ModelLoad { stage } => {
+            let mut progress_report = base_load_report(model_id).with_progress(
+                progress_update.completed_units,
+                progress_update.total_units,
+                progress_update.elapsed_millis,
+            );
+            if let Some(effective_stage) = effective_load_stage(
+                stage,
+                progress_update.elapsed_millis,
+                compile_stage_threshold_millis,
+            ) {
+                progress_report = progress_report.with_stage(effective_stage);
+            }
+            event_writer
+                .send_event(&WorkerEvent::ModelLoadInFlight {
+                    model_load_in_flight: progress_report,
+                })
+                .await?;
+            Ok(())
+        }
     }
-    event_writer
-        .send_event(&WorkerEvent::ModelLoadInFlight {
-            model_load_in_flight: progress_report,
-        })
-        .await?;
-    Ok(())
 }
 
 fn effective_load_stage(

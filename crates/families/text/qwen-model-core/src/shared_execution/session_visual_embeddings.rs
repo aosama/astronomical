@@ -3,6 +3,7 @@
 //! request's processed images. Both Qwen 3.5 engines take this step; it
 //! stays with the family because it runs the family's own vision tower.
 
+use engine_core::inference_engine::LoadProgressReporter;
 use mlx_bridge::MlxArray;
 use text_generation::TextInferenceRequest;
 use text_generation::engine_errors::{fatal_engine_error, invalid_request_error};
@@ -12,7 +13,7 @@ use text_generation::model::TextServingModel;
 use crate::model::Qwen3_5VisionTowerOwner;
 use crate::vision::{
     VisualEmbeddingEngineContext, plan_qwen3_5_visual_embedding_suffix,
-    resolve_visual_embeddings_for_processed_images,
+    resolve_visual_embeddings_for_processed_images_with_progress,
 };
 use crate::{InferenceEngineError, PerformanceAttribution};
 
@@ -34,6 +35,31 @@ pub fn resolve_session_visual_embeddings<Engine>(
     has_processed_visual_images: bool,
     placement: SessionVisualEmbeddingPlacement<'_>,
     performance_attribution: &mut PerformanceAttribution,
+) -> Result<Option<MlxArray>, InferenceEngineError>
+where
+    Engine: TextExecutionCoreOwner<Model: Qwen3_5VisionTowerOwner>,
+{
+    resolve_session_visual_embeddings_with_progress(
+        engine,
+        inference_request,
+        precomputed_visual_embeddings,
+        has_processed_visual_images,
+        placement,
+        performance_attribution,
+        &LoadProgressReporter::default(),
+    )
+}
+
+/// Same as [`resolve_session_visual_embeddings`], forwarding per-image vision
+/// encoding progress to `progress_reporter`.
+pub fn resolve_session_visual_embeddings_with_progress<Engine>(
+    engine: &mut Engine,
+    inference_request: &TextInferenceRequest,
+    precomputed_visual_embeddings: Option<MlxArray>,
+    has_processed_visual_images: bool,
+    placement: SessionVisualEmbeddingPlacement<'_>,
+    performance_attribution: &mut PerformanceAttribution,
+    progress_reporter: &LoadProgressReporter,
 ) -> Result<Option<MlxArray>, InferenceEngineError>
 where
     Engine: TextExecutionCoreOwner<Model: Qwen3_5VisionTowerOwner>,
@@ -75,13 +101,14 @@ where
         visual_embedding_model_contract,
         astro_ssd_prompt_cache: execution_core.astro_ssd_prompt_cache.as_deref(),
     };
-    let visual_embedding_resolution = resolve_visual_embeddings_for_processed_images(
+    let visual_embedding_resolution = resolve_visual_embeddings_for_processed_images_with_progress(
         visual_embedding_context,
         &mut execution_core.astro_ssd_prompt_cache_counters,
         inference_request.request_id(),
         inference_request.processed_visual_images(),
         &visual_embedding_suffix_plan,
         performance_attribution,
+        progress_reporter,
     );
     if let Some(model) = execution_core.model.as_mut() {
         model.release_vision_tower_after_image_request();

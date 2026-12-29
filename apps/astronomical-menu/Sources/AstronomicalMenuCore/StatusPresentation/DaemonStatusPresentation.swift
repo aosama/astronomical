@@ -18,17 +18,12 @@ extension DaemonStatusDocument {
       || activity == "transcribing" || activity == "ngram_database"
   }
 
-  // Prompt-processing activity is published as soon as the request starts, before
-  // the first PrefillProgress event arrives. Only a loaded model whose
-  // astro_ssd_prompt_cache is active is restoring saved prompt blocks during that
-  // window; other models (such as pure Neural Engine models, or when the
-  // astro_ssd_prompt_cache is disabled) are preparing the prompt or encoding images.
-  var isRestoringAstroSsdPromptCache: Bool {
-    activity == "prompt_processing" && progress == nil && astroSsdPromptCache?.active == true
-  }
-
+  // Prompt-processing activity is published as soon as a chat request starts,
+  // before the worker emits its first pre-prefill preparation or prefill
+  // progress event. Stay honest ("Preparing prompt") until the worker reports
+  // a real stage such as `restoring_prompt_cache`, `encoding_images`, or `target`.
   var isPreparingPrompt: Bool {
-    activity == "prompt_processing" && progress == nil && !isRestoringAstroSsdPromptCache
+    activity == "prompt_processing" && progress == nil
   }
 
   // The status endpoint supplies request-elapsed time during prompt processing and phase-elapsed
@@ -67,9 +62,14 @@ extension DaemonStatusDocument {
       }
       return operationTitle
     }
-    if isRestoringAstroSsdPromptCache { return "Restoring prompt cache" }
     if isPreparingPrompt { return "Preparing prompt" }
     guard let progress else { return phaseTitle }
+    if progress.isPromptPreparationPhase {
+      if progress.totalUnitCount > 0 {
+        return "\(progress.promptPreparationPhaseTitle) · \(progress.completionPercentageTitle)"
+      }
+      return progress.promptPreparationPhaseTitle
+    }
     guard let currentPhaseTokensPerSecond else {
       return "Prompt processing · \(progress.completionPercentageTitle)"
     }
@@ -81,9 +81,12 @@ extension DaemonStatusDocument {
     switch activity {
     case "generating": return "Generating"
     case "generation_preparation": return "Preparing generation"
-    case "prompt_processing" where isRestoringAstroSsdPromptCache: return "Restoring prompt cache"
     case "prompt_processing" where isPreparingPrompt: return "Preparing prompt"
-    case "prompt_processing": return "Prompt processing"
+    case "prompt_processing":
+      if let progress, progress.isPromptPreparationPhase {
+        return progress.promptPreparationPhaseTitle
+      }
+      return "Prompt processing"
     case "speaking": return "Reading text aloud"
     case "transcribing": return "Transcribing audio"
     case "ngram_database": return progress?.operation ?? "Updating N-gram memory"
@@ -136,11 +139,16 @@ extension DaemonStatusDocument {
   var progressTitle: String {
     if let modelLoadInFlight { return modelLoadInFlight.progressTitle }
     guard let progress else {
-      if isRestoringAstroSsdPromptCache { return "Restoring prompt cache" }
       if isPreparingPrompt { return "Preparing prompt" }
       return "Standing by"
     }
     if progress.unit == .steps {
+      if progress.isPromptPreparationPhase {
+        if progress.totalUnitCount > 0, let unitNoun = progress.promptPreparationUnitNoun {
+          return "\(progress.completionPercentageTitle) · \(progress.completedUnitCount) / \(progress.totalUnitCount) \(unitNoun)"
+        }
+        return progress.promptPreparationPhaseTitle
+      }
       if progress.phase == "ngram_database" {
         let detailText = progress.detail?.trimmingCharacters(in: .whitespacesAndNewlines)
         let baseDetail = (detailText?.isEmpty == false ? detailText! : (progress.operation ?? "Updating N-gram memory"))
@@ -176,6 +184,9 @@ extension DaemonStatusDocument {
 
   var elapsedTimeMetricTitle: String {
     if let modelLoadInFlight { return modelLoadInFlight.elapsedTimeMetricTitle }
+    if let progress, progress.isPromptPreparationPhase {
+      return progress.totalUnitCount > 0 ? "Elapsed / ETA" : "Elapsed"
+    }
     return progress?.unit == .steps || progress?.phase == "generation"
       || progress?.phase == "generation_preparation"
       ? "Elapsed" : "Elapsed / ETA"
@@ -183,9 +194,23 @@ extension DaemonStatusDocument {
 
   var elapsedTimeTitle: String {
     if let modelLoadInFlight { return modelLoadInFlight.elapsedTimeTitle }
-    if isRestoringAstroSsdPromptCache || isPreparingPrompt { return "Calculating" }
+    if isPreparingPrompt { return "Calculating" }
     guard let progress else { return "Not active" }
     let elapsedSeconds = Double(progress.elapsedMilliseconds) / 1_000
+    if progress.isPromptPreparationPhase {
+      guard progress.totalUnitCount > 0 else {
+        return String(format: "%.1f s", elapsedSeconds)
+      }
+      guard progress.completedUnitCount > 0 else {
+        return String(format: "%.1f s / Calculating", elapsedSeconds)
+      }
+      let remainingUnitCount =
+        progress.totalUnitCount > progress.completedUnitCount
+        ? progress.totalUnitCount - progress.completedUnitCount : 0
+      let estimatedRemainingSeconds =
+        elapsedSeconds * Double(remainingUnitCount) / Double(progress.completedUnitCount)
+      return String(format: "%.1f s / %.1f s", elapsedSeconds, estimatedRemainingSeconds)
+    }
     guard progress.unit != .steps && progress.phase != "generation"
       && progress.phase != "generation_preparation"
     else {
@@ -217,8 +242,11 @@ extension DaemonStatusDocument {
   /// other than denoising: the Flight and Progress rows describe those instead.
   var showsProgressBar: Bool {
     if let modelLoadInFlight { return modelLoadInFlight.hasDeterminateProgress }
-    if isRestoringAstroSsdPromptCache || isPreparingPrompt { return false }
+    if isPreparingPrompt { return false }
     guard let progress else { return true }
+    if progress.isPromptPreparationPhase {
+      return progress.totalUnitCount > 0
+    }
     // A generation against the endpoint's default budget has no meaningful
     // completion fraction; the popover shows no bar instead of ~0%.
     if progress.phase == "generation" && progress.totalUnitCount >= 8_192 {

@@ -73,6 +73,7 @@ async fn should_delegate_a_loaded_model_astro_ssd_prompt_cache_clear_to_the_engi
         daemon_writer
             .send_command(&WorkerCommand::ClearAstroSsdPromptCache {
                 model_id: Some("example/scripted-chat".to_owned()),
+                clear_scope: ipc_protocol::AstroSsdPromptCacheClearScope::All,
             })
             .await
             .expect("worker should receive the astro SSD prompt cache clear command");

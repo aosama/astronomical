@@ -54,6 +54,7 @@ pub use counters::{AstroSsdPromptCacheCounters, build_astro_ssd_prompt_cache_sta
 pub use disk_store::{AstroSsdPromptCacheDiskStore, AstroSsdPromptCacheDiskStoreConfig};
 pub use disk_store_clear::{
     AstroSsdPromptCacheClearOutcome, clear_astro_ssd_prompt_cache_directory,
+    clear_astro_ssd_prompt_cache_directory_with_scope,
 };
 pub use disk_store_error::AstroSsdPromptCacheDiskStoreError;
 pub use disk_store_write::AstroSsdPromptCachePublicationOutcome;

@@ -94,7 +94,7 @@ pub use mlx_runtime::{
     MlxRuntime, PackedExpertFormat, PackedExpertStack, RetainedEvaluatedArray,
     allocate_detached_uint8_slabs, array_from_raw_bytes, classify_mlx_error,
     evaluated_array_storage_mut, gather_packed_expert_matmul, mlx_computes_on_cpu,
-    platform_bindings_context,
+    platform_bindings_context, sample_process_mlx_memory_snapshot,
 };
 #[cfg(all(feature = "mlx", target_os = "macos"))]
 pub use mlx_runtime::{

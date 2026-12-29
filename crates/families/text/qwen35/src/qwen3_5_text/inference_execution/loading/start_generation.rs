@@ -16,6 +16,7 @@ use crate::qwen3_5_core::shared_execution::astro_ssd_prompt_cache_visual_identit
 use crate::qwen3_5_text::inference_execution::engine_request::Qwen3_5RequestExtension;
 use crate::qwen3_5_text::inference_execution::{Qwen3_5EngineState, fatal_runtime_error};
 use engine_core::astro_ssd_prompt_cache::block_causal_input::AstroSsdPromptCacheBlockCausalInput;
+use engine_core::inference_engine::LoadProgressReporter;
 use text_generation::RequestDecoderStateStack;
 use text_generation::engine_errors::invalid_request_error;
 use text_generation::generation_loop::engine_request_installation::{
@@ -59,7 +60,15 @@ struct PromptFacts {
 impl Qwen3_5EngineState {
     pub(in crate::qwen3_5_text::inference_execution) fn start_generation(
         &mut self,
+        inference_request: TextInferenceRequest,
+    ) -> Result<EngineGenerationStart, InferenceEngineError> {
+        self.start_generation_with_progress(inference_request, &LoadProgressReporter::default())
+    }
+
+    pub(in crate::qwen3_5_text::inference_execution) fn start_generation_with_progress(
+        &mut self,
         mut inference_request: TextInferenceRequest,
+        progress_reporter: &LoadProgressReporter,
     ) -> Result<EngineGenerationStart, InferenceEngineError> {
         // An `astro_ssd_prompt_cache` restore or the vision encoder uses the
         // GPU before any forward, which a waiting program measurement must
@@ -94,6 +103,7 @@ impl Qwen3_5EngineState {
             reserved_context_tokens,
             thinking_budget_state,
             performance_attribution,
+            progress_reporter,
         );
         if admitted_generation_start.is_err()
             && let Some(model) = self.core.model.as_ref()
@@ -233,6 +243,7 @@ impl Qwen3_5EngineState {
     /// identity and embeddings, `astro_ssd_prompt_cache` prefix restore, and the active-request
     /// installation. Runs after admission; every failure here resumes expert
     /// retention in the caller.
+    #[allow(clippy::too_many_arguments)]
     fn assemble_admitted_generation_session(
         &mut self,
         inference_request: &mut TextInferenceRequest,
@@ -240,6 +251,7 @@ impl Qwen3_5EngineState {
         reserved_context_tokens: usize,
         thinking_budget_state: ThinkingBudgetState,
         mut performance_attribution: PerformanceAttribution,
+        progress_reporter: &LoadProgressReporter,
     ) -> Result<EngineGenerationStart, InferenceEngineError> {
         let sampling_strategy = inference_request.sampling_strategy();
         let random_state =
@@ -261,7 +273,7 @@ impl Qwen3_5EngineState {
             self.empty_request_decoder_state(astro_decoder_state_cache_layout)?;
         self.reconcile_retained_sessions_when_cache_skipped(&prompt_facts);
         let restored_prompt_prefix_session =
-            astro_ssd_prompt_cache_restore::restored_generation_session_position(
+            astro_ssd_prompt_cache_restore::restored_generation_session_position_with_progress(
                 self,
                 astro_ssd_prompt_cache_restore::AstroSsdPromptCachePrefixRestore {
                     request_id: inference_request.request_id(),
@@ -273,6 +285,7 @@ impl Qwen3_5EngineState {
                 prompt_facts.can_use_astro_ssd_prompt_cache,
                 &mut request_decoder_state,
                 &mut performance_attribution,
+                progress_reporter,
             )?;
         // Install prefill-tail warm-up tracking after `astro_ssd_prompt_cache`
         // prefix restore so a restore/reset never discards the tracker.
@@ -280,20 +293,23 @@ impl Qwen3_5EngineState {
             &mut request_decoder_state,
             prompt_facts.prompt_token_ids.len(),
         );
-        let visual_embeddings = session_visual_embeddings::resolve_session_visual_embeddings(
-            self,
-            inference_request,
-            precomputed_visual_embeddings,
-            prompt_facts.has_processed_visual_images,
-            session_visual_embeddings::SessionVisualEmbeddingPlacement {
-                prompt_token_ids: &prompt_facts.prompt_token_ids,
-                prefill_cursor: restored_prompt_prefix_session.prefill_cursor,
-                ordered_image_visual_embedding_row_counts: &visual_astro_ssd_prompt_cache_identity
-                    .ordered_image_visual_embedding_row_counts,
-                image_pad_token_id: prompt_facts.image_pad_token_id,
-            },
-            &mut performance_attribution,
-        )?;
+        let visual_embeddings =
+            session_visual_embeddings::resolve_session_visual_embeddings_with_progress(
+                self,
+                inference_request,
+                precomputed_visual_embeddings,
+                prompt_facts.has_processed_visual_images,
+                session_visual_embeddings::SessionVisualEmbeddingPlacement {
+                    prompt_token_ids: &prompt_facts.prompt_token_ids,
+                    prefill_cursor: restored_prompt_prefix_session.prefill_cursor,
+                    ordered_image_visual_embedding_row_counts:
+                        &visual_astro_ssd_prompt_cache_identity
+                            .ordered_image_visual_embedding_row_counts,
+                    image_pad_token_id: prompt_facts.image_pad_token_id,
+                },
+                &mut performance_attribution,
+                progress_reporter,
+            )?;
         self.install_active_generation_request(InstallActiveGenerationRequest {
             request_decoder_state,
             prompt_token_ids: prompt_facts.prompt_token_ids,

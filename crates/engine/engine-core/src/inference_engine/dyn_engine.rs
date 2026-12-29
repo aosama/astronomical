@@ -12,7 +12,9 @@
 use std::future::Future;
 use std::pin::Pin;
 
-use ipc_protocol::{NeuralEnginePrefillStatus, RequestId, WorkerEvent};
+use ipc_protocol::{
+    AstroSsdPromptCacheClearScope, NeuralEnginePrefillStatus, RequestId, WorkerEvent,
+};
 
 use super::contract::{
     EngineGenerationStart, GeneratedToken, GenerationFinalization, InferenceEngine,
@@ -72,6 +74,7 @@ pub trait DynInferenceEngine<Request>: Send {
     fn clear_astro_ssd_prompt_cache_boxed(
         &mut self,
         model_id: Option<String>,
+        clear_scope: AstroSsdPromptCacheClearScope,
     ) -> EngineFuture<'_, Option<WorkerEvent>>;
 
     fn collect_mlx_memory_telemetry_boxed(&self) -> EngineFuture<'_, Option<MlxMemoryTelemetry>>;
@@ -153,8 +156,9 @@ where
     fn clear_astro_ssd_prompt_cache_boxed(
         &mut self,
         model_id: Option<String>,
+        clear_scope: AstroSsdPromptCacheClearScope,
     ) -> EngineFuture<'_, Option<WorkerEvent>> {
-        Box::pin(self.clear_astro_ssd_prompt_cache(model_id))
+        Box::pin(self.clear_astro_ssd_prompt_cache(model_id, clear_scope))
     }
 
     fn collect_mlx_memory_telemetry_boxed(&self) -> EngineFuture<'_, Option<MlxMemoryTelemetry>> {
@@ -254,8 +258,10 @@ where
     fn clear_astro_ssd_prompt_cache(
         &mut self,
         model_id: Option<String>,
+        clear_scope: AstroSsdPromptCacheClearScope,
     ) -> impl Future<Output = Result<Option<WorkerEvent>, InferenceEngineError>> + Send {
-        self.as_mut().clear_astro_ssd_prompt_cache_boxed(model_id)
+        self.as_mut()
+            .clear_astro_ssd_prompt_cache_boxed(model_id, clear_scope)
     }
 
     fn collect_mlx_memory_telemetry(

@@ -1,12 +1,15 @@
 //! Executes Qwen4 Layer-1 PLE N-gram jobs on a dedicated blocking thread while
-//! streaming live progress lines over the worker IPC event stream and listening
-//! for cooperative [`WorkerCommand::Cancel`] signals concurrently.
+//! streaming live progress lines and MLX allocator memory snapshots over the
+//! worker IPC event stream and listening for cooperative [`WorkerCommand::Cancel`]
+//! signals concurrently.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-use ipc_protocol::{ProtocolWriter, RequestId, WorkerCommand, WorkerEvent};
+use ipc_protocol::{
+    ProtocolWriter, RequestId, WorkerCommand, WorkerEvent, WorkerMlxMemorySnapshot,
+};
 use ngram_database_contract::NgramWorkerJob;
 use tokio::io::AsyncWrite;
 use tokio::sync::mpsc;
@@ -15,6 +18,11 @@ use crate::engine_backed_worker::EngineBackedWorker;
 use crate::engine_backed_worker::runtime::command_inbox::WorkerCommandInbox;
 use crate::engine_backed_worker::support::WorkerRuntimeError;
 use crate::engine_backed_worker::worker_engines::WorkerEngines;
+
+struct NgramProgressSample {
+    message: String,
+    mlx_memory_snapshot: Option<WorkerMlxMemorySnapshot>,
+}
 
 impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
     pub(in crate::engine_backed_worker) async fn serve_ngram_database_command<
@@ -36,7 +44,8 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
         let started_at = Instant::now();
         let cancellation_flag = Arc::new(AtomicBool::new(false));
         let worker_cancel_flag = Arc::clone(&cancellation_flag);
-        let (progress_sender, mut progress_receiver) = mpsc::unbounded_channel::<String>();
+        let (progress_sender, mut progress_receiver) =
+            mpsc::unbounded_channel::<NgramProgressSample>();
         let worker_task = tokio::task::spawn_blocking(move || {
             run_blocking_ngram_job(job, worker_cancel_flag, progress_sender)
         });
@@ -57,7 +66,7 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
 async fn pump_ngram_progress_and_cancel<WriteTransport: AsyncWrite + Unpin>(
     request_id: RequestId,
     cancellation_flag: &AtomicBool,
-    progress_receiver: &mut mpsc::UnboundedReceiver<String>,
+    progress_receiver: &mut mpsc::UnboundedReceiver<NgramProgressSample>,
     command_inbox: &mut WorkerCommandInbox,
     event_writer: &mut ProtocolWriter<WriteTransport>,
 ) -> Result<(), WorkerRuntimeError> {
@@ -65,13 +74,14 @@ async fn pump_ngram_progress_and_cancel<WriteTransport: AsyncWrite + Unpin>(
     loop {
         tokio::select! {
             maybe_progress = progress_receiver.recv() => {
-                let Some(progress_line) = maybe_progress else {
+                let Some(progress_sample) = maybe_progress else {
                     return Ok(());
                 };
                 event_writer
                     .send_event(&WorkerEvent::NgramDatabaseProgress {
                         request_id,
-                        message: progress_line,
+                        message: progress_sample.message,
+                        mlx_memory_snapshot: progress_sample.mlx_memory_snapshot,
                     })
                     .await?;
             }
@@ -139,23 +149,53 @@ async fn emit_ngram_terminal_event<WriteTransport: AsyncWrite + Unpin>(
 fn run_blocking_ngram_job(
     job: NgramWorkerJob,
     cancellation_flag: Arc<AtomicBool>,
-    progress_sender: mpsc::UnboundedSender<String>,
+    progress_sender: mpsc::UnboundedSender<NgramProgressSample>,
 ) -> Result<ngram_database_contract::NgramWorkerOutcome, String> {
     qwen4_ngram_compiler::worker_entry::execute_ngram_worker_job_with_cancel(
         job,
         cancellation_flag,
         |message| {
-            let _ = progress_sender.send(message.to_owned());
+            let _ = progress_sender.send(NgramProgressSample {
+                message: message.to_owned(),
+                mlx_memory_snapshot: sample_ngram_mlx_memory_snapshot(),
+            });
         },
     )
     .map_err(|error| error.to_string())
+}
+
+#[cfg(all(feature = "family-qwen4-ngram", feature = "direct-mlx"))]
+fn sample_ngram_mlx_memory_snapshot() -> Option<WorkerMlxMemorySnapshot> {
+    let snapshot = runtime_integration::sample_process_mlx_memory_snapshot().ok()?;
+    let active_memory_bytes = u64::try_from(snapshot.active_memory_bytes()).unwrap_or(u64::MAX);
+    let mlx_buffer_cache_bytes =
+        u64::try_from(snapshot.mlx_buffer_cache_bytes()).unwrap_or(u64::MAX);
+    let peak_memory_bytes = u64::try_from(snapshot.peak_memory_bytes())
+        .unwrap_or(u64::MAX)
+        .max(active_memory_bytes);
+    Some(WorkerMlxMemorySnapshot {
+        source: ipc_protocol::MlxMemorySnapshotSource::NgramDatabase,
+        active_memory_bytes,
+        mlx_buffer_cache_bytes,
+        peak_memory_bytes,
+        expert_payload_bytes: 0,
+        model_core_payload_bytes: active_memory_bytes,
+        context_state_payload_bytes: 0,
+        memory_ceiling_utilization: None,
+        memory_ledger: None,
+    })
+}
+
+#[cfg(all(feature = "family-qwen4-ngram", not(feature = "direct-mlx")))]
+fn sample_ngram_mlx_memory_snapshot() -> Option<WorkerMlxMemorySnapshot> {
+    None
 }
 
 #[cfg(not(feature = "family-qwen4-ngram"))]
 fn run_blocking_ngram_job(
     _job: NgramWorkerJob,
     _cancellation_flag: Arc<AtomicBool>,
-    _progress_sender: mpsc::UnboundedSender<String>,
+    _progress_sender: mpsc::UnboundedSender<NgramProgressSample>,
 ) -> Result<ngram_database_contract::NgramWorkerOutcome, String> {
     Err("family-qwen4-ngram feature is disabled in this worker build".to_owned())
 }

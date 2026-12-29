@@ -470,11 +470,14 @@ impl MlxInferenceExecution for BonsaiAneInferenceExecution {
     fn clear_astro_ssd_prompt_cache(
         &mut self,
         model_id: Option<String>,
+        clear_scope: ipc_protocol::AstroSsdPromptCacheClearScope,
     ) -> Result<Option<WorkerEvent>, InferenceEngineError> {
         let Some(cache_session) = self.prompt_cache.as_mut() else {
             return Ok(None);
         };
-        cache_session.clear(model_id.as_deref()).map(Some)
+        cache_session
+            .clear(model_id.as_deref(), clear_scope)
+            .map(Some)
     }
 
     fn update_mlx_memory_limit(

@@ -97,7 +97,7 @@ async fn answer_worker_command(
                 })
                 .await;
         }
-        WorkerCommand::ClearAstroSsdPromptCache { model_id } => {
+        WorkerCommand::ClearAstroSsdPromptCache { model_id, .. } => {
             let _send_outcome = event_writer
                 .send_event(&WorkerEvent::AstroSsdPromptCacheCleared {
                     model_id,

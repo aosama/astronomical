@@ -502,6 +502,9 @@ fn extract_live_progress_tokens(
     worker_snapshot: &WorkerHealthSnapshot,
 ) -> (Option<String>, u64, u64) {
     match worker_snapshot.active_request_progress.as_ref() {
+        Some(ActiveRequestProgress::PromptPreparation { stage, .. }) => {
+            (Some(stage.status_phase_label().to_owned()), 0, 0)
+        }
         Some(ActiveRequestProgress::Prefill {
             prompt_processing_phase,
             total_tokens,

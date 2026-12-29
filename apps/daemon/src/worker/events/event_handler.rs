@@ -116,6 +116,7 @@ fn classify_worker_event(worker_event: &WorkerEvent) -> WorkerEventCategory {
         | WorkerEvent::NgramDatabaseFailed { .. } => WorkerEventCategory::WaitedFor,
         WorkerEvent::GenerationFinalized { .. }
         | WorkerEvent::Output { .. }
+        | WorkerEvent::PromptPreparationProgress { .. }
         | WorkerEvent::PrefillProgress { .. }
         | WorkerEvent::GenerationPreparationStarted { .. }
         | WorkerEvent::GenerationProgress { .. }

@@ -330,7 +330,8 @@ fn observe_sweep_worker_event(
         WorkerEvent::ModelSwapFailed { .. } => {
             panic!("the worker failed to load the prefill sweep model");
         }
-        WorkerEvent::PrefillProgress { .. }
+        WorkerEvent::PromptPreparationProgress { .. }
+        | WorkerEvent::PrefillProgress { .. }
         | WorkerEvent::GenerationPreparationStarted { .. }
         | WorkerEvent::FirstDecodeCompleted { .. }
         | WorkerEvent::GenerationProgress { .. }

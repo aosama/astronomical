@@ -140,5 +140,34 @@ extension DaemonStatusDocument {
       default: "Active"
       }
     }
+
+    var isPromptPreparationPhase: Bool {
+      phase == "preparing_prompt" || phase == "restoring_prompt_cache"
+        || phase == "encoding_images"
+    }
+
+    var promptPreparationPhaseTitle: String {
+      switch phase {
+      case "restoring_prompt_cache": "Restoring prompt cache"
+      case "encoding_images": "Encoding images"
+      default: "Preparing prompt"
+      }
+    }
+
+    var promptPreparationUnitNoun: String? {
+      switch phase {
+      case "restoring_prompt_cache": "blocks"
+      case "encoding_images": "images"
+      default: nil
+      }
+    }
+
+    var shortPromptPreparationTitle: String {
+      switch phase {
+      case "restoring_prompt_cache": "Restoring"
+      case "encoding_images": "Images"
+      default: "Preparing"
+      }
+    }
   }
 }

@@ -75,11 +75,16 @@ extension DaemonStatusDocument {
       }
       return "N-Gram…"
     }
-    if isRestoringAstroSsdPromptCache { return "Restoring…" }
     if isPreparingPrompt { return "Preparing…" }
     guard activity == "prompt_processing", let progress else {
       // Only when idle: a generation's own title always says more than a background count.
       return activity == "idle" ? neuralEnginePrefill?.menuBarTitle ?? "" : ""
+    }
+    if progress.isPromptPreparationPhase {
+      if progress.totalUnitCount > 0 {
+        return "\(progress.shortPromptPreparationTitle) \(progress.steadyWidthPercentageTitle)"
+      }
+      return "\(progress.shortPromptPreparationTitle)…"
     }
     let promptTitle = "Prompt \(progress.steadyWidthPercentageTitle)"
     guard let currentPhaseTokensPerSecond else { return promptTitle }

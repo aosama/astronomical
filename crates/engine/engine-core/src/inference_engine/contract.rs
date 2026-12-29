@@ -2,7 +2,7 @@ use std::future::Future;
 
 use crate::InferenceEngineError;
 use ipc_protocol::{
-    ExpertMemoryMode, NeuralEnginePrefillStatus, RequestId,
+    AstroSsdPromptCacheClearScope, ExpertMemoryMode, NeuralEnginePrefillStatus, RequestId,
     WorkerAstroSsdPromptCacheRequestDiagnostics, WorkerEvent, WorkerPromptProcessingPhase,
     WorkerPromptWorkReuse,
 };
@@ -107,6 +107,7 @@ pub trait InferenceEngine {
     fn clear_astro_ssd_prompt_cache(
         &mut self,
         _model_id: Option<String>,
+        _clear_scope: AstroSsdPromptCacheClearScope,
     ) -> impl Future<Output = Result<Option<WorkerEvent>, InferenceEngineError>> + Send {
         async move { Ok(None) }
     }
@@ -225,6 +226,7 @@ pub trait MlxInferenceExecution: 'static {
     fn clear_astro_ssd_prompt_cache(
         &mut self,
         _model_id: Option<String>,
+        _clear_scope: AstroSsdPromptCacheClearScope,
     ) -> Result<Option<WorkerEvent>, InferenceEngineError> {
         Ok(None)
     }

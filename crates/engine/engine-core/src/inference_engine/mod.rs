@@ -10,5 +10,5 @@ pub use contract::{
 };
 pub use dyn_engine::{DynInferenceEngine, EngineFuture};
 pub use error::InferenceEngineError;
-pub use load_progress::{LoadProgressReporter, LoadProgressUpdate};
+pub use load_progress::{LoadProgressKind, LoadProgressReporter, LoadProgressUpdate};
 pub use load_result::EngineLoadResult;

@@ -148,7 +148,10 @@ async fn should_park_zero_gpu_runtime_across_mlx_swap_and_restore_without_recrea
     assert_eq!(ane_a_drops.load(Ordering::SeqCst), 0);
 
     writer
-        .send_command(&WorkerCommand::ClearAstroSsdPromptCache { model_id: None })
+        .send_command(&WorkerCommand::ClearAstroSsdPromptCache {
+            model_id: None,
+            clear_scope: ipc_protocol::AstroSsdPromptCacheClearScope::All,
+        })
         .await
         .expect("clear command sends");
     loop {

@@ -55,6 +55,7 @@ pub use device_info::{gpu_architecture_name, maximum_recommended_gpu_working_set
 pub(crate) use error_classification::check_status;
 pub use error_classification::classify_mlx_error;
 pub use initialization::platform_bindings_context;
+pub use memory_policy::sample_process_mlx_memory_snapshot;
 #[cfg(target_os = "macos")]
 pub use metallib::{compiled_metallib_path, validate_metallib_path};
 #[cfg(target_os = "macos")]
