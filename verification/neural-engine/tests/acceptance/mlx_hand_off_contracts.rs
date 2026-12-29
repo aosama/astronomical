@@ -10,17 +10,22 @@
 //! it. Run them with `cargo test-neural-engine-journeys --filter mlx_hand_off`.
 
 use mlx_bridge::{MlxArray, MlxDtype};
-use neural_engine::core_ml::{CoreMlComputeUnits, CoreMlProgram};
+use neural_engine::core_ml::{CoreMlComputeUnits, CoreMlGraphProgram, CoreMlProgram};
+use neural_engine::documents::mil_graph::MilGraph;
+use neural_engine::documents::mil_graph_operations::BinaryOperation;
 use neural_engine::documents::projection::MlProgramWeights;
+use neural_engine::graph_interface::GraphFeature;
 use neural_engine::mlx_hand_off::{
-    MlxHandOffError, OutputHandOff, SplitAxis, channel_major_fp16, merge_surface_with_gpu_slice,
-    surface_as_token_major, write_prepared_input,
+    MlxHandOffError, OutputHandOff, SplitAxis, channel_major_fp16, graph_output_as_channel_major,
+    merge_surface_with_gpu_slice, surface_as_token_major, write_graph_input_fp16,
+    write_prepared_input,
 };
 use neural_engine::program_shape::ProgramShape;
 use neural_engine::weights::half_precision::f32_to_f16_bits;
 use runtime_integration::MlxRuntime;
 use serial_test::serial;
 
+use crate::support::graph_program_loading::loaded_on_the_cpu;
 use crate::support::mlx_projection::{initialize_runtime, upload};
 use crate::support::program_loading::load_ml_program;
 
@@ -159,21 +164,48 @@ fn should_return_the_program_output_as_token_major_in_both_hand_off_forms() {
     let runtime = initialize_runtime();
     let model_directory = tempfile::tempdir().expect("a scratch directory");
     let mut program = load_identity_program(ALIGNED_TOKEN_COUNT, model_directory.path());
-    run_identity_program(&runtime, &mut program, ALIGNED_TOKEN_COUNT);
+    let first_values = counting_values(ALIGNED_TOKEN_COUNT);
+    let second_values: Vec<f32> = first_values.iter().map(|value| -value).collect();
+    let first_input = upload(
+        &runtime,
+        &first_values,
+        &[1, ALIGNED_TOKEN_COUNT as i32, CHANNEL_COUNT as i32],
+        MlxDtype::Float32,
+    );
+    let second_input = upload(
+        &runtime,
+        &second_values,
+        &[1, ALIGNED_TOKEN_COUNT as i32, CHANNEL_COUNT as i32],
+        MlxDtype::Float32,
+    );
 
-    for output_hand_off in [OutputHandOff::CopiedSurface, OutputHandOff::ZeroCopySurface] {
-        let token_major =
-            surface_as_token_major(&runtime, &program, MlxDtype::Float32, output_hand_off)
-                .expect("the surface reaches MLX");
+    for result_dtype in [MlxDtype::Float16, MlxDtype::BFloat16, MlxDtype::Float32] {
+        for output_hand_off in [OutputHandOff::CopiedSurface, OutputHandOff::ZeroCopySurface] {
+            write_prepared_input(&prepared_activations(&runtime, &first_input), &mut program)
+                .expect("write first input");
+            program.predict().expect("first CPU prediction");
+            let token_major =
+                surface_as_token_major(&runtime, &program, result_dtype, output_hand_off)
+                    .expect("the surface reaches MLX");
 
-        assert_eq!(
-            token_major.shape(),
-            [1, ALIGNED_TOKEN_COUNT as i32, CHANNEL_COUNT as i32]
-        );
-        assert_eq!(
-            values_of(&runtime, &token_major),
-            counting_values(ALIGNED_TOKEN_COUNT)
-        );
+            // Overwrite the surface to verify `token_major` owns independent storage.
+            write_prepared_input(&prepared_activations(&runtime, &second_input), &mut program)
+                .expect("write second input");
+            program.predict().expect("second CPU prediction");
+
+            assert_eq!(token_major.dtype(), result_dtype);
+            assert_eq!(
+                token_major.shape(),
+                [1, ALIGNED_TOKEN_COUNT as i32, CHANNEL_COUNT as i32]
+            );
+            let expected = values_of(
+                &runtime,
+                &runtime
+                    .astype(&first_input, result_dtype)
+                    .expect("cast expected"),
+            );
+            assert_eq!(values_of(&runtime, &token_major), expected);
+        }
     }
 }
 
@@ -375,4 +407,147 @@ fn should_refuse_an_fp16_view_reversed_along_its_first_axis() {
 
     assert_eq!(reversed.strides(), [-(ALIGNED_TOKEN_COUNT as i64), 1]);
     assert_refused_as_not_contiguous(&runtime, &reversed);
+}
+
+/// Builds a CPU-only multi-feature identity graph (`y = x + 0`) to verify
+/// `write_graph_input_fp16` and `graph_output_as_channel_major` ownership rules.
+fn load_identity_graph_program(
+    token_count: usize,
+    model_directory: &std::path::Path,
+) -> CoreMlGraphProgram {
+    let mut graph = MilGraph::new();
+    let input = graph.input(GraphFeature::new("x", CHANNEL_COUNT, token_count).expect("valid x"));
+    let zero = graph.fp16_scalar(0.0);
+    let output = graph
+        .binary(BinaryOperation::Add, &input, &zero)
+        .expect("identity add");
+    graph.output("y", &output).expect("register output");
+    loaded_on_the_cpu(graph, model_directory, "identity_graph")
+}
+
+fn fp16_channel_major_values(runtime: &MlxRuntime, values: &[f32], token_count: usize) -> MlxArray {
+    let f32_array = upload(
+        runtime,
+        values,
+        &[CHANNEL_COUNT as i32, token_count as i32],
+        MlxDtype::Float32,
+    );
+    let fp16_array = runtime
+        .astype(&f32_array, MlxDtype::Float16)
+        .expect("cast to fp16");
+    evaluate_one(runtime, &fp16_array);
+    fp16_array
+}
+
+#[test]
+#[ignore = "needs the MLX runtime; run through cargo test-neural-engine-journeys"]
+#[serial]
+fn should_round_trip_graph_program_surfaces_into_independent_owned_arrays() {
+    let runtime = initialize_runtime();
+    let model_directory = tempfile::tempdir().expect("a scratch directory");
+    let mut program = load_identity_graph_program(ALIGNED_TOKEN_COUNT, model_directory.path());
+    let first_values = counting_values(ALIGNED_TOKEN_COUNT);
+    let second_values: Vec<f32> = first_values.iter().map(|value| -value).collect();
+    let first_input = fp16_channel_major_values(&runtime, &first_values, ALIGNED_TOKEN_COUNT);
+    let second_input = fp16_channel_major_values(&runtime, &second_values, ALIGNED_TOKEN_COUNT);
+
+    // Covers both same-dtype copy (`Float16`) and single-pass `astype`
+    // (`BFloat16`, `Float32`) across zero-copy and copied IOSurface hand-offs.
+    for result_dtype in [MlxDtype::Float16, MlxDtype::BFloat16, MlxDtype::Float32] {
+        for output_hand_off in [OutputHandOff::ZeroCopySurface, OutputHandOff::CopiedSurface] {
+            write_graph_input_fp16(&first_input, &mut program, "x").expect("write first input");
+            program.predict().expect("first CPU graph prediction");
+            let first_output = graph_output_as_channel_major(
+                &runtime,
+                &program,
+                "y",
+                result_dtype,
+                output_hand_off,
+            )
+            .expect("read graph output surface");
+
+            // Overwrite the output IOSurface with a second prediction to prove
+            // `first_output` owns independent storage and never aliases the surface.
+            write_graph_input_fp16(&second_input, &mut program, "x").expect("write second input");
+            program.predict().expect("second CPU graph prediction");
+
+            assert_eq!(first_output.dtype(), result_dtype);
+            assert_eq!(
+                first_output.shape(),
+                [CHANNEL_COUNT as i32, ALIGNED_TOKEN_COUNT as i32]
+            );
+            let expected_values = values_of(
+                &runtime,
+                &runtime
+                    .astype(&first_input, result_dtype)
+                    .expect("cast reference"),
+            );
+            assert_eq!(values_of(&runtime, &first_output), expected_values);
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs the MLX runtime; run through cargo test-neural-engine-journeys"]
+#[serial]
+fn should_refuse_invalid_graph_input_layout_dtype_or_feature_name() {
+    let runtime = initialize_runtime();
+    let model_directory = tempfile::tempdir().expect("a scratch directory");
+    let mut program = load_identity_graph_program(ALIGNED_TOKEN_COUNT, model_directory.path());
+
+    let wrong_dtype = upload(
+        &runtime,
+        &counting_values(ALIGNED_TOKEN_COUNT),
+        &[CHANNEL_COUNT as i32, ALIGNED_TOKEN_COUNT as i32],
+        MlxDtype::Float32,
+    );
+    assert!(matches!(
+        write_graph_input_fp16(&wrong_dtype, &mut program, "x"),
+        Err(MlxHandOffError::PreparedActivationsNotContiguous)
+    ));
+
+    let transposed = runtime
+        .transpose_axes(&evaluated_fp16_base(&runtime), &[1, 0])
+        .expect("transpose view");
+    evaluate_one(&runtime, &transposed);
+    assert!(matches!(
+        write_graph_input_fp16(&transposed, &mut program, "x"),
+        Err(MlxHandOffError::PreparedActivationsNotContiguous)
+    ));
+
+    let valid_input = evaluated_fp16_base(&runtime);
+    assert!(matches!(
+        write_graph_input_fp16(&valid_input, &mut program, "missing_input"),
+        Err(MlxHandOffError::Program(_))
+    ));
+}
+
+#[test]
+#[ignore = "needs the MLX runtime; run through cargo test-neural-engine-journeys"]
+#[serial]
+fn should_refuse_padded_graph_output_surface() {
+    let runtime = initialize_runtime();
+    let model_directory = tempfile::tempdir().expect("a scratch directory");
+    let unaligned_token_count = 3;
+    let mut program = load_identity_graph_program(unaligned_token_count, model_directory.path());
+    let input = fp16_channel_major_values(
+        &runtime,
+        &counting_values(unaligned_token_count),
+        unaligned_token_count,
+    );
+    write_graph_input_fp16(&input, &mut program, "x").expect("write unaligned input");
+    program.predict().expect("predict unaligned graph");
+
+    let read_result = graph_output_as_channel_major(
+        &runtime,
+        &program,
+        "y",
+        MlxDtype::BFloat16,
+        OutputHandOff::ZeroCopySurface,
+    );
+
+    assert!(matches!(
+        read_result,
+        Err(MlxHandOffError::PaddedOutputSurface)
+    ));
 }
