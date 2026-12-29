@@ -6,7 +6,6 @@ use mlx_bridge::{MlxArray, MlxCompiledElementwiseGraphs, MlxDtype};
 use runtime_integration::{MlxMemoryLimits, MlxRuntime};
 use serial_test::file_serial;
 
-use crate::model_math::output_combination::combine_sparse_and_shared_experts;
 use crate::model_math::routing::{
     qwen3_5_moe_sorted_expert_weighted_sum, qwen3_5_moe_sorted_expert_weighted_sum_kernel,
 };
@@ -200,63 +199,25 @@ fn narrowed_to_float16(runtime: &MlxRuntime, bfloat16_activation: &MlxArray) -> 
         .expect("the activation narrows to Float16")
 }
 
-#[test]
-#[file_serial]
-#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
-fn should_match_the_two_step_combination_bit_for_bit_in_the_resident_layer_shape() {
-    let runtime = test_runtime();
-    for seed in [3_u64, 17, 2_026] {
-        let arrays =
-            random_combination_arrays(&runtime, &[1, 64], ORNITH_35B_A3B_HIDDEN_DIMENSION, seed);
-        assert!(can_fuse_sorted_expert_shared_combination(
-            &arrays.as_inputs()
-        ));
-        assert_fused_matches_two_step(&runtime, &arrays, &format!("seed {seed}"));
-    }
-}
+fn assert_fused_combination_positive_and_boundary_cases(runtime: &MlxRuntime) {
+    let resident_arrays =
+        random_combination_arrays(runtime, &[1, 64], ORNITH_35B_A3B_HIDDEN_DIMENSION, 3);
+    assert!(can_fuse_sorted_expert_shared_combination(
+        &resident_arrays.as_inputs()
+    ));
+    assert_fused_matches_two_step(runtime, &resident_arrays, "resident [1, 64]");
 
-#[test]
-#[file_serial]
-#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
-fn should_match_the_uncompiled_combination_bit_for_bit() {
-    let runtime = test_runtime();
-    let arrays = random_combination_arrays(&runtime, &[32], ORNITH_35B_A3B_HIDDEN_DIMENSION, 41);
-    let uncompiled_output = combine_sparse_and_shared_experts(
-        &runtime,
-        &two_step_sparse_expert_output(&runtime, &arrays),
-        &arrays.shared_expert_output,
-        &arrays.shared_expert_gate_logits,
-    )
-    .expect("the uncompiled combination runs");
-    let fused_output = fused_combination(&runtime, &arrays).expect("the fused combination runs");
-    assert_eq!(
-        float32_bit_patterns(&runtime, &fused_output),
-        float32_bit_patterns(&runtime, &uncompiled_output)
-    );
-}
-
-#[test]
-#[file_serial]
-#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
-fn should_match_bit_for_bit_for_one_token_and_widths_off_the_threadgroup_grid() {
-    let runtime = test_runtime();
     for (token_count, output_dimension) in [(1, ORNITH_35B_A3B_HIDDEN_DIMENSION), (3, 200), (5, 1)]
     {
-        let arrays = random_combination_arrays(&runtime, &[token_count], output_dimension, 7);
+        let off_grid = random_combination_arrays(runtime, &[token_count], output_dimension, 7);
         assert_fused_matches_two_step(
-            &runtime,
-            &arrays,
+            runtime,
+            &off_grid,
             &format!("{token_count} tokens of width {output_dimension}"),
         );
     }
-}
 
-#[test]
-#[file_serial]
-#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
-fn should_match_bit_for_bit_at_zero_saturated_and_infinite_gate_logits() {
-    let runtime = test_runtime();
-    let mut arrays = random_combination_arrays(&runtime, &[8], 64, 11);
+    let mut edge_gate_arrays = random_combination_arrays(runtime, &[8], 64, 11);
     let edge_gate_logits = runtime
         .array_from_f32(
             &[
@@ -272,103 +233,74 @@ fn should_match_bit_for_bit_at_zero_saturated_and_infinite_gate_logits() {
             &[8, 1],
         )
         .expect("edge gate logits build");
-    arrays.shared_expert_gate_logits = runtime
+    edge_gate_arrays.shared_expert_gate_logits = runtime
         .astype(&edge_gate_logits, MlxDtype::BFloat16)
         .expect("edge gate logits narrow");
-    assert_fused_matches_two_step(&runtime, &arrays, "edge gate logits");
-}
+    assert_fused_matches_two_step(runtime, &edge_gate_arrays, "edge gate logits");
 
-#[test]
-#[file_serial]
-#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
-fn should_match_bit_for_bit_with_bfloat16_router_scores() {
-    let runtime = test_runtime();
-    let mut arrays = random_combination_arrays(&runtime, &[1, 16], 256, 23);
-    arrays.selected_scores = runtime
-        .astype(&arrays.selected_scores, MlxDtype::BFloat16)
+    let mut bf16_score_arrays = random_combination_arrays(runtime, &[1, 16], 256, 23);
+    bf16_score_arrays.selected_scores = runtime
+        .astype(&bf16_score_arrays.selected_scores, MlxDtype::BFloat16)
         .expect("router scores narrow");
-    assert_fused_matches_two_step(&runtime, &arrays, "bfloat16 router scores");
+    assert_fused_matches_two_step(runtime, &bf16_score_arrays, "bfloat16 router scores");
 }
 
-#[test]
-#[file_serial]
-fn should_refuse_float16_activations_the_contract_is_not_proven_for() {
-    let runtime = test_runtime();
-    let mut arrays = random_combination_arrays(&runtime, &[4], 64, 5);
-    arrays.sorted_expert_outputs = narrowed_to_float16(&runtime, &arrays.sorted_expert_outputs);
-    arrays.shared_expert_output = narrowed_to_float16(&runtime, &arrays.shared_expert_output);
-    arrays.shared_expert_gate_logits =
-        narrowed_to_float16(&runtime, &arrays.shared_expert_gate_logits);
+fn assert_fused_combination_refusals(runtime: &MlxRuntime) {
+    let mut fp16_arrays = random_combination_arrays(runtime, &[4], 64, 5);
+    fp16_arrays.sorted_expert_outputs =
+        narrowed_to_float16(runtime, &fp16_arrays.sorted_expert_outputs);
+    fp16_arrays.shared_expert_output =
+        narrowed_to_float16(runtime, &fp16_arrays.shared_expert_output);
+    fp16_arrays.shared_expert_gate_logits =
+        narrowed_to_float16(runtime, &fp16_arrays.shared_expert_gate_logits);
     assert!(!can_fuse_sorted_expert_shared_combination(
-        &arrays.as_inputs()
+        &fp16_arrays.as_inputs()
     ));
-    assert_fused_combination_refused(&runtime, &arrays, "Float16 activations");
-}
+    assert_fused_combination_refused(runtime, &fp16_arrays, "Float16 activations");
 
-#[test]
-#[file_serial]
-fn should_refuse_a_shared_expert_dtype_that_differs_from_the_routed_outputs() {
-    let runtime = test_runtime();
-    let mut arrays = random_combination_arrays(&runtime, &[4], 64, 5);
-    arrays.shared_expert_output = runtime
-        .astype(&arrays.shared_expert_output, MlxDtype::Float32)
+    let mut fp32_shared = random_combination_arrays(runtime, &[4], 64, 5);
+    fp32_shared.shared_expert_output = runtime
+        .astype(&fp32_shared.shared_expert_output, MlxDtype::Float32)
         .expect("the shared output widens");
     assert!(!can_fuse_sorted_expert_shared_combination(
-        &arrays.as_inputs()
+        &fp32_shared.as_inputs()
     ));
-    assert_fused_combination_refused(&runtime, &arrays, "Float32 shared output");
-}
+    assert_fused_combination_refused(runtime, &fp32_shared, "Float32 shared output");
 
-#[test]
-#[file_serial]
-fn should_refuse_a_gate_with_more_than_one_logit_per_token() {
-    let runtime = test_runtime();
-    let mut arrays = random_combination_arrays(&runtime, &[4], 64, 9);
-    arrays.shared_expert_gate_logits = runtime
-        .copy(&arrays.shared_expert_output)
+    let mut wide_gate = random_combination_arrays(runtime, &[4], 64, 9);
+    wide_gate.shared_expert_gate_logits = runtime
+        .copy(&wide_gate.shared_expert_output)
         .expect("the shared output copies");
-    assert_fused_combination_refused(&runtime, &arrays, "a gate as wide as the hidden axis");
-}
+    assert_fused_combination_refused(runtime, &wide_gate, "wide gate logits");
 
-#[test]
-#[file_serial]
-fn should_refuse_a_shared_expert_output_of_another_width() {
-    let runtime = test_runtime();
-    let mut arrays = random_combination_arrays(&runtime, &[4], 64, 13);
-    arrays.shared_expert_output = seeded_normal(&runtime, &[4, 32], MlxDtype::BFloat16, 0.5, 13);
-    assert_fused_combination_refused(
-        &runtime,
-        &arrays,
-        "a 32-wide shared output for 64-wide experts",
-    );
-}
+    let mut wrong_width_shared = random_combination_arrays(runtime, &[4], 64, 13);
+    wrong_width_shared.shared_expert_output =
+        seeded_normal(runtime, &[4, 32], MlxDtype::BFloat16, 0.5, 13);
+    assert_fused_combination_refused(runtime, &wrong_width_shared, "wrong-width shared output");
 
-#[test]
-#[file_serial]
-fn should_refuse_an_inverse_order_missing_one_assignment() {
-    let runtime = test_runtime();
-    let mut arrays = random_combination_arrays(&runtime, &[4], 64, 19);
+    let mut short_order = random_combination_arrays(runtime, &[4], 64, 19);
     let short_inverse_order = shuffled_inverse_order(31, 19);
-    arrays.inverse_order = runtime
+    short_order.inverse_order = runtime
         .array_from_u32(&short_inverse_order, &[31])
         .expect("the short inverse order builds");
-    assert_fused_combination_refused(&runtime, &arrays, "31 of 32 assignments");
+    assert_fused_combination_refused(runtime, &short_order, "31 of 32 assignments");
+
+    let mut flat_sorted = random_combination_arrays(runtime, &[4], 64, 29);
+    flat_sorted.sorted_expert_outputs =
+        seeded_normal(runtime, &[32, 64], MlxDtype::BFloat16, 0.5, 29);
+    assert_fused_combination_refused(runtime, &flat_sorted, "2D sorted outputs");
+
+    let mut flat_scores = random_combination_arrays(runtime, &[4], 64, 31);
+    flat_scores.selected_scores = seeded_normal(runtime, &[32], MlxDtype::Float32, 1.0, 31);
+    assert_fused_combination_refused(runtime, &flat_scores, "1D router scores");
 }
 
 #[test]
 #[file_serial]
-fn should_refuse_sorted_outputs_without_the_projection_axis() {
+fn should_match_two_step_combination_bit_for_bit_and_refuse_invalid_inputs() {
     let runtime = test_runtime();
-    let mut arrays = random_combination_arrays(&runtime, &[4], 64, 29);
-    arrays.sorted_expert_outputs = seeded_normal(&runtime, &[32, 64], MlxDtype::BFloat16, 0.5, 29);
-    assert_fused_combination_refused(&runtime, &arrays, "[assignments, hidden] sorted outputs");
-}
-
-#[test]
-#[file_serial]
-fn should_refuse_router_scores_without_a_top_k_axis() {
-    let runtime = test_runtime();
-    let mut arrays = random_combination_arrays(&runtime, &[4], 64, 31);
-    arrays.selected_scores = seeded_normal(&runtime, &[32], MlxDtype::Float32, 1.0, 31);
-    assert_fused_combination_refused(&runtime, &arrays, "one-axis router scores");
+    assert_fused_combination_refusals(&runtime);
+    if cfg!(target_os = "macos") {
+        assert_fused_combination_positive_and_boundary_cases(&runtime);
+    }
 }

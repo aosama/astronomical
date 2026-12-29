@@ -84,3 +84,43 @@ fn should_record_a_baseline_then_fail_on_drift_until_it_is_re_recorded() {
     run(fixture_directory.path(), true).expect("re-recording absorbs the intended migration");
     assert_eq!(run(fixture_directory.path(), false), Ok(()));
 }
+
+#[test]
+fn should_count_nested_layer_and_family_crate_trees_and_ignore_deeper_non_package_dirs() {
+    let fixture_directory = tempfile::tempdir().expect("a fixture directory");
+    // Positive & boundary: `crates/<layer>/<crate>` (depth 2) and
+    // `crates/families/<kind>/<crate>` (depth 3) are both counted.
+    write_fixture_file(
+        &fixture_directory
+            .path()
+            .join("crates/engine/model-primitives/src/lib_tests.rs"),
+        "#[test]\nfn engine_unit_case() {}\n",
+    );
+    write_fixture_file(
+        &fixture_directory
+            .path()
+            .join("crates/families/text/qwen-model-core/src/core_tests.rs"),
+        "#[test]\nfn family_unit_case() {}\n",
+    );
+    write_fixture_file(
+        &fixture_directory
+            .path()
+            .join("crates/foundation/config/tests/integration_tests.rs"),
+        "#[test]\nfn nested_integration_case() {}\n",
+    );
+    // Negative: directories deeper than `crates/families/<kind>/<crate>` or under `target` do not count.
+    write_fixture_file(
+        &fixture_directory
+            .path()
+            .join("crates/a/b/c/d/src/too_deep.rs"),
+        "#[test]\nfn ignored_deep_case() {}\n",
+    );
+    write_fixture_file(
+        &fixture_directory
+            .path()
+            .join("crates/target/fake/src/ignored.rs"),
+        "#[test]\nfn ignored_target_case() {}\n",
+    );
+
+    assert_eq!(count_tiers(fixture_directory.path()), [2, 1, 0, 0]);
+}

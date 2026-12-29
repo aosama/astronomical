@@ -141,16 +141,9 @@ fn test_math(runtime: &MlxRuntime) -> GpuMath<'_> {
     GpuMath { runtime }
 }
 
-// --- positive ---
-
-#[test]
-#[file_serial]
-fn should_find_a_correct_gradient_equal_to_the_slope_of_the_loss_on_every_array() {
-    let runtime = initialize_test_runtime();
-    let math = test_math(&runtime);
+fn assert_positive_and_empty_batch_gradient_checks(math: GpuMath<'_>) {
     let task = ranked_task(math);
     let mut progress = RecordedProgress::default();
-
     let array_checks = directional_gradient_checks(
         math,
         &task.training_set,
@@ -159,7 +152,6 @@ fn should_find_a_correct_gradient_equal_to_the_slope_of_the_loss_on_every_array(
         &mut progress,
     )
     .unwrap();
-
     assert_eq!(array_checks.len(), task.served.len());
     assert_eq!(
         progress.reports.last(),
@@ -174,100 +166,8 @@ fn should_find_a_correct_gradient_equal_to_the_slope_of_the_loss_on_every_array(
     for array_check in &judged_checks {
         assert!(array_check.is_within(2e-2), "{array_check:?}");
     }
-}
 
-// --- negative ---
-
-#[test]
-#[file_serial]
-fn should_expose_a_gradient_twice_the_slope_of_the_loss() {
-    let runtime = initialize_test_runtime();
-    let math = test_math(&runtime);
-    let task = altered_task(math, GradientAlteration::Doubled);
-
-    let judged_checks = measurable_checks(&checks_of(math, &task).unwrap());
-
-    assert!(judged_checks.len() >= 2, "{judged_checks:?}");
-    for array_check in &judged_checks {
-        assert!(
-            (array_check.signed_relative_gap() - 0.5).abs() < 2e-2,
-            "a doubled gradient predicts twice the change: {array_check:?}"
-        );
-    }
-}
-
-#[test]
-#[file_serial]
-fn should_judge_and_fail_an_array_whose_gradient_was_dropped_while_the_loss_moves() {
-    let runtime = initialize_test_runtime();
-    let math = test_math(&runtime);
-    let task = altered_task(math, GradientAlteration::Zeroed);
-
-    let judged_checks = measurable_checks(&checks_of(math, &task).unwrap());
-
-    assert!(
-        judged_checks.len() >= 2,
-        "a dropped gradient must still be measured"
-    );
-    for array_check in &judged_checks {
-        assert!(!array_check.is_within(0.5), "{array_check:?}");
-    }
-}
-
-#[test]
-#[file_serial]
-fn should_judge_and_fail_every_array_whose_gradient_is_not_a_number() {
-    let runtime = initialize_test_runtime();
-    let math = test_math(&runtime);
-    let task = altered_task(math, GradientAlteration::NotANumber);
-
-    let array_checks = checks_of(math, &task).unwrap();
-
-    assert!(!array_checks.is_empty());
-    for array_check in &array_checks {
-        assert!(array_check.is_measurable(), "{array_check:?}");
-        assert!(!array_check.is_within(1.0), "{array_check:?}");
-    }
-}
-
-#[test]
-#[file_serial]
-fn should_expose_a_gradient_of_the_wrong_sign() {
-    let runtime = initialize_test_runtime();
-    let math = test_math(&runtime);
-    let task = altered_task(math, GradientAlteration::Negated);
-
-    let judged_checks = measurable_checks(&checks_of(math, &task).unwrap());
-
-    assert!(judged_checks.len() >= 2, "{judged_checks:?}");
-    for array_check in &judged_checks {
-        assert!(
-            array_check.signed_relative_gap() < -1.9,
-            "a negated gradient predicts the opposite change: {array_check:?}"
-        );
-    }
-}
-
-#[test]
-#[file_serial]
-fn should_refuse_a_scorer_that_returns_fewer_gradients_than_arrays() {
-    let runtime = initialize_test_runtime();
-    let math = test_math(&runtime);
-    let task = altered_task(math, GradientAlteration::LastOneMissing);
-
-    let refusal = checks_of(math, &task).expect_err("every array needs its gradient");
-
-    assert!(refusal.0.contains("gradients for"), "{refusal:?}");
-}
-
-#[test]
-#[file_serial]
-fn should_refuse_an_empty_batch() {
-    let runtime = initialize_test_runtime();
-    let math = test_math(&runtime);
-    let task = ranked_task(math);
-
-    let refusal = directional_gradient_checks(
+    let empty_refusal = directional_gradient_checks(
         math,
         &task.training_set,
         &task.served,
@@ -275,11 +175,55 @@ fn should_refuse_an_empty_batch() {
         &mut RecordedProgress::default(),
     )
     .expect_err("an empty batch has no loss to differentiate");
+    assert!(empty_refusal.0.contains("at least one training row"));
+}
 
-    assert!(
-        refusal.0.contains("at least one training row"),
-        "{refusal:?}"
+fn assert_altered_gradient_detections_and_refusals(math: GpuMath<'_>) {
+    let doubled = measurable_checks(
+        &checks_of(math, &altered_task(math, GradientAlteration::Doubled)).unwrap(),
     );
+    assert!(doubled.len() >= 2);
+    for array_check in &doubled {
+        assert!((array_check.signed_relative_gap() - 0.5).abs() < 2e-2);
+    }
+
+    let zeroed = measurable_checks(
+        &checks_of(math, &altered_task(math, GradientAlteration::Zeroed)).unwrap(),
+    );
+    assert!(zeroed.len() >= 2);
+    for array_check in &zeroed {
+        assert!(!array_check.is_within(0.5));
+    }
+
+    let nan_checks = checks_of(math, &altered_task(math, GradientAlteration::NotANumber)).unwrap();
+    assert!(!nan_checks.is_empty());
+    for array_check in &nan_checks {
+        assert!(array_check.is_measurable() && !array_check.is_within(1.0));
+    }
+
+    let negated = measurable_checks(
+        &checks_of(math, &altered_task(math, GradientAlteration::Negated)).unwrap(),
+    );
+    assert!(negated.len() >= 2);
+    for array_check in &negated {
+        assert!(array_check.signed_relative_gap() < -1.9);
+    }
+
+    let missing_refusal = checks_of(
+        math,
+        &altered_task(math, GradientAlteration::LastOneMissing),
+    )
+    .expect_err("every array needs its gradient");
+    assert!(missing_refusal.0.contains("gradients for"));
+}
+
+#[test]
+#[file_serial]
+fn should_verify_true_gradients_expose_corrupted_gradients_and_refuse_invalid_batches() {
+    let runtime = initialize_test_runtime();
+    let math = test_math(&runtime);
+    assert_positive_and_empty_batch_gradient_checks(math);
+    assert_altered_gradient_detections_and_refusals(math);
 }
 
 // --- edge / boundary ---

@@ -196,185 +196,90 @@ fn token_sequence(token_count: usize, first_token_id: u32) -> Vec<u32> {
     token_ids
 }
 
-#[test]
-#[file_serial]
-fn should_give_each_row_of_a_padded_batch_the_hidden_states_it_gets_alone() {
-    let runtime = initialize_test_runtime();
-    let token_embedding_storage = TokenEmbeddingStorage::AffineQuantized;
-    let tensors = load_synthetic_weights(
-        &runtime,
-        &synthetic_model_tensors(&runtime, token_embedding_storage),
+fn assert_padded_unpadded_windowed_and_single_token_batches(
+    runtime: &MlxRuntime,
+    quantized_tensors: &MlxSafetensors,
+) {
+    let storage = TokenEmbeddingStorage::AffineQuantized;
+    let short_seq = token_sequence(3, 3);
+    let medium_seq = token_sequence(12, 7);
+    let long_seq = token_sequence(40, 11);
+    let padded_rows = encode_rows(
+        runtime,
+        quantized_tensors,
+        storage,
+        &[&short_seq, &medium_seq, &long_seq],
     );
-    // 3 tokens fit inside the window, 12 cross it, and 40 leave padded rows
-    // whose whole window is padding.
-    let short_sequence = token_sequence(3, 3);
-    let medium_sequence = token_sequence(12, 7);
-    let long_sequence = token_sequence(40, 11);
-    let batched_rows = encode_rows(
-        &runtime,
-        &tensors,
-        token_embedding_storage,
-        &[&short_sequence, &medium_sequence, &long_sequence],
-    );
-    for (row_index, token_sequence) in [&short_sequence, &medium_sequence, &long_sequence]
-        .into_iter()
-        .enumerate()
-    {
-        let encoded_alone = encode_rows(
-            &runtime,
-            &tensors,
-            token_embedding_storage,
-            &[token_sequence],
-        );
-        assert!(
-            batched_rows[row_index]
-                .iter()
-                .all(|hidden_value| hidden_value.is_finite()),
-            "row {row_index} must stay finite beside padding"
-        );
-        let row_difference = largest_difference(&batched_rows[row_index], &encoded_alone[0]);
-        assert!(
-            row_difference <= HIDDEN_STATE_TOLERANCE,
-            "row {row_index} differs from its unpadded self by {row_difference:e}"
-        );
+    for (row_index, seq) in [&short_seq, &medium_seq, &long_seq].into_iter().enumerate() {
+        let alone = encode_rows(runtime, quantized_tensors, storage, &[seq]);
+        assert!(padded_rows[row_index].iter().all(|v| v.is_finite()));
+        assert!(largest_difference(&padded_rows[row_index], &alone[0]) <= HIDDEN_STATE_TOLERANCE);
     }
+
+    let first_seq = token_sequence(12, 3);
+    let second_seq = token_sequence(12, 30);
+    let unpadded = encode_rows(
+        runtime,
+        quantized_tensors,
+        storage,
+        &[&first_seq, &second_seq],
+    );
+    let first_alone = encode_rows(runtime, quantized_tensors, storage, &[&first_seq]);
+    let second_alone = encode_rows(runtime, quantized_tensors, storage, &[&second_seq]);
+    assert!(largest_difference(&unpadded[0], &first_alone[0]) <= HIDDEN_STATE_TOLERANCE);
+    assert!(largest_difference(&unpadded[1], &second_alone[0]) <= HIDDEN_STATE_TOLERANCE);
+    assert!(largest_difference(&unpadded[0], &unpadded[1]) > HIDDEN_STATE_TOLERANCE);
+
+    let win_short = token_sequence(2, 3);
+    let win_long = token_sequence(5, 20);
+    let windowed = encode_rows(
+        runtime,
+        quantized_tensors,
+        storage,
+        &[&win_short, &win_long],
+    );
+    let win_short_alone = encode_rows(runtime, quantized_tensors, storage, &[&win_short]);
+    let win_long_alone = encode_rows(runtime, quantized_tensors, storage, &[&win_long]);
+    assert!(largest_difference(&windowed[0], &win_short_alone[0]) <= HIDDEN_STATE_TOLERANCE);
+    assert!(largest_difference(&windowed[1], &win_long_alone[0]) <= HIDDEN_STATE_TOLERANCE);
+
+    let single = encode_rows(runtime, quantized_tensors, storage, &[&[5]]);
+    assert_eq!(single[0].len(), HIDDEN_SIZE as usize);
+    assert!(single[0].iter().all(|v| v.is_finite()));
 }
 
-#[test]
-#[file_serial]
-fn should_give_rows_of_an_unpadded_batch_the_hidden_states_they_get_alone() {
-    let runtime = initialize_test_runtime();
-    let token_embedding_storage = TokenEmbeddingStorage::AffineQuantized;
-    let tensors = load_synthetic_weights(
-        &runtime,
-        &synthetic_model_tensors(&runtime, token_embedding_storage),
-    );
-    let first_sequence = token_sequence(12, 3);
-    let second_sequence = token_sequence(12, 30);
-    let batched_rows = encode_rows(
-        &runtime,
-        &tensors,
-        token_embedding_storage,
-        &[&first_sequence, &second_sequence],
-    );
-    let first_alone = encode_rows(
-        &runtime,
-        &tensors,
-        token_embedding_storage,
-        &[&first_sequence],
-    );
-    let second_alone = encode_rows(
-        &runtime,
-        &tensors,
-        token_embedding_storage,
-        &[&second_sequence],
-    );
-    assert!(largest_difference(&batched_rows[0], &first_alone[0]) <= HIDDEN_STATE_TOLERANCE);
-    assert!(largest_difference(&batched_rows[1], &second_alone[0]) <= HIDDEN_STATE_TOLERANCE);
-    assert!(
-        largest_difference(&batched_rows[0], &batched_rows[1]) > HIDDEN_STATE_TOLERANCE,
-        "different tokens must produce different hidden states"
-    );
-}
-
-#[test]
-#[file_serial]
-fn should_hide_padding_when_every_row_is_inside_the_local_window() {
-    let runtime = initialize_test_runtime();
-    let token_embedding_storage = TokenEmbeddingStorage::AffineQuantized;
-    let tensors = load_synthetic_weights(
-        &runtime,
-        &synthetic_model_tensors(&runtime, token_embedding_storage),
-    );
-    // Five tokens is the longest sequence the window of 8 never masks, so
-    // this batch needs the padding mask and no window mask.
-    let shorter_sequence = token_sequence(2, 3);
-    let longer_sequence = token_sequence(5, 20);
-    let batched_rows = encode_rows(
-        &runtime,
-        &tensors,
-        token_embedding_storage,
-        &[&shorter_sequence, &longer_sequence],
-    );
-    let shorter_alone = encode_rows(
-        &runtime,
-        &tensors,
-        token_embedding_storage,
-        &[&shorter_sequence],
-    );
-    let longer_alone = encode_rows(
-        &runtime,
-        &tensors,
-        token_embedding_storage,
-        &[&longer_sequence],
-    );
-    assert!(largest_difference(&batched_rows[0], &shorter_alone[0]) <= HIDDEN_STATE_TOLERANCE);
-    assert!(largest_difference(&batched_rows[1], &longer_alone[0]) <= HIDDEN_STATE_TOLERANCE);
-}
-
-#[test]
-#[file_serial]
-fn should_encode_a_single_token_sequence() {
-    let runtime = initialize_test_runtime();
-    let token_embedding_storage = TokenEmbeddingStorage::AffineQuantized;
-    let tensors = load_synthetic_weights(
-        &runtime,
-        &synthetic_model_tensors(&runtime, token_embedding_storage),
-    );
-    let encoded_rows = encode_rows(&runtime, &tensors, token_embedding_storage, &[&[5]]);
-    assert_eq!(encoded_rows[0].len(), HIDDEN_SIZE as usize);
-    assert!(
-        encoded_rows[0]
-            .iter()
-            .all(|hidden_value| hidden_value.is_finite())
-    );
-}
-
-#[test]
-#[file_serial]
-fn should_read_a_dense_embedding_table_like_the_quantized_one_it_equals() {
-    let runtime = initialize_test_runtime();
-    let quantized_tensors = load_synthetic_weights(
-        &runtime,
-        &synthetic_model_tensors(&runtime, TokenEmbeddingStorage::AffineQuantized),
-    );
+fn assert_dense_embeddings_and_missing_tensor_refusal(
+    runtime: &MlxRuntime,
+    quantized_tensors: &MlxSafetensors,
+    mut quantized_named_tensors: Vec<(String, MlxArray)>,
+) {
     let dense_tensors = load_synthetic_weights(
-        &runtime,
-        &synthetic_model_tensors(&runtime, TokenEmbeddingStorage::Dense),
+        runtime,
+        &synthetic_model_tensors(runtime, TokenEmbeddingStorage::Dense),
     );
     let sequence = token_sequence(12, 3);
     let from_quantized = encode_rows(
-        &runtime,
-        &quantized_tensors,
+        runtime,
+        quantized_tensors,
         TokenEmbeddingStorage::AffineQuantized,
         &[&sequence],
     );
     let from_dense = encode_rows(
-        &runtime,
+        runtime,
         &dense_tensors,
         TokenEmbeddingStorage::Dense,
         &[&sequence],
     );
-    let storage_difference = largest_difference(&from_quantized[0], &from_dense[0]);
-    assert!(
-        storage_difference <= HIDDEN_STATE_TOLERANCE,
-        "the two embedding storages differ by {storage_difference:e}"
-    );
-}
+    assert!(largest_difference(&from_quantized[0], &from_dense[0]) <= HIDDEN_STATE_TOLERANCE);
 
-#[test]
-#[file_serial]
-fn should_name_the_tensor_an_artifact_is_missing() {
-    let runtime = initialize_test_runtime();
-    let token_embedding_storage = TokenEmbeddingStorage::AffineQuantized;
-    let mut named_tensors = synthetic_model_tensors(&runtime, token_embedding_storage);
-    named_tensors.retain(|(tensor_name, _)| tensor_name != "encoder.final_norm.weight");
-    let tensors = load_synthetic_weights(&runtime, &named_tensors);
+    quantized_named_tensors.retain(|(tensor_name, _)| tensor_name != "encoder.final_norm.weight");
+    let incomplete_tensors = load_synthetic_weights(runtime, &quantized_named_tensors);
     let configuration = synthetic_configuration();
-    let weight_layout = ModernBertWeightLayout::new(TENSOR_PREFIX, token_embedding_storage);
+    let weight_layout =
+        ModernBertWeightLayout::new(TENSOR_PREFIX, TokenEmbeddingStorage::AffineQuantized);
     let trunk = ModernBertTrunk {
-        runtime: &runtime,
-        tensors: &tensors,
+        runtime,
+        tensors: &incomplete_tensors,
         configuration: &configuration,
         weight_layout: &weight_layout,
         adapters: None,
@@ -387,4 +292,20 @@ fn should_name_the_tensor_an_artifact_is_missing() {
         panic!("a missing tensor must be reported by name");
     };
     assert_eq!(tensor_name, "encoder.final_norm.weight");
+}
+
+#[test]
+#[file_serial]
+fn should_encode_padded_unpadded_windowed_single_and_dense_batches_and_report_missing_tensors() {
+    let runtime = initialize_test_runtime();
+    let quantized_named_tensors =
+        synthetic_model_tensors(&runtime, TokenEmbeddingStorage::AffineQuantized);
+    let quantized_tensors = load_synthetic_weights(&runtime, &quantized_named_tensors);
+
+    assert_padded_unpadded_windowed_and_single_token_batches(&runtime, &quantized_tensors);
+    assert_dense_embeddings_and_missing_tensor_refusal(
+        &runtime,
+        &quantized_tensors,
+        quantized_named_tensors,
+    );
 }

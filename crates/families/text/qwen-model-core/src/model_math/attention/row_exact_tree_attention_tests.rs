@@ -79,138 +79,78 @@ fn zeros(runtime: &MlxRuntime, shape: &[i32], dtype: MlxDtype) -> MlxArray {
     runtime.zeros(shape, dtype).expect("zeros build")
 }
 
-#[test]
-#[file_serial]
-fn should_accept_the_mixture_of_experts_round_with_its_slab_filled_exactly() {
-    assert!(Shapes::fitting().accepted(&test_runtime()));
-}
+fn assert_tree_attention_shape_acceptance(runtime: &MlxRuntime) {
+    // Positive & boundary: exact 4-row MoE slab, 3-row chain padded past slab end,
+    // single row, 16-row dense (group 6), 16-row full 8-tile (group 8), and 8-row group 16.
+    let accepted_cases = [
+        Shapes::fitting(),
+        Shapes {
+            rows: 3,
+            slab_capacity: CONTEXT_LENGTH + 3,
+            ..Shapes::fitting()
+        },
+        Shapes {
+            rows: 1,
+            slab_capacity: CONTEXT_LENGTH + 1,
+            ..Shapes::fitting()
+        },
+        Shapes {
+            query_heads: 6 * KEY_VALUE_HEAD_COUNT,
+            rows: 16,
+            slab_capacity: CONTEXT_LENGTH + 16,
+            ..Shapes::fitting()
+        },
+        Shapes {
+            rows: 16,
+            slab_capacity: CONTEXT_LENGTH + 16,
+            ..Shapes::fitting()
+        },
+        Shapes {
+            query_heads: 16 * KEY_VALUE_HEAD_COUNT,
+            rows: 8,
+            slab_capacity: CONTEXT_LENGTH + 8,
+            ..Shapes::fitting()
+        },
+    ];
+    for accepted in &accepted_cases {
+        assert!(accepted.accepted(runtime));
+    }
 
-/// Three rows in a chain pad their chains to 4 entries; the slab holds only
-/// the 3 rows after the context, and that is all the kernel reads.
-#[test]
-#[file_serial]
-fn should_accept_a_three_row_chain_whose_padded_chain_passes_the_slab_end() {
-    let shapes = Shapes {
-        rows: 3,
-        slab_capacity: CONTEXT_LENGTH + 3,
-        ..Shapes::fitting()
-    };
-    assert!(shapes.accepted(&test_runtime()));
-}
-
-#[test]
-#[file_serial]
-fn should_accept_a_single_row() {
-    let shapes = Shapes {
-        rows: 1,
-        slab_capacity: CONTEXT_LENGTH + 1,
-        ..Shapes::fitting()
-    };
-    assert!(shapes.accepted(&test_runtime()));
-}
-
-/// A dense target's tree: 16 rows of 6 query heads a key-value head fill 6
-/// matrix tiles.
-#[test]
-#[file_serial]
-fn should_accept_a_dense_targets_sixteen_row_tree() {
-    let shapes = Shapes {
-        query_heads: 6 * KEY_VALUE_HEAD_COUNT,
-        rows: 16,
-        slab_capacity: CONTEXT_LENGTH + 16,
-        ..Shapes::fitting()
-    };
-    assert!(shapes.accepted(&test_runtime()));
-}
-
-/// Edge: 16 rows of 8 query heads fill the 8 tiles a threadgroup holds.
-#[test]
-#[file_serial]
-fn should_accept_sixteen_rows_that_fill_every_matrix_tile() {
-    let shapes = Shapes {
-        rows: 16,
-        slab_capacity: CONTEXT_LENGTH + 16,
-        ..Shapes::fitting()
-    };
-    assert!(shapes.accepted(&test_runtime()));
-}
-
-#[test]
-#[file_serial]
-fn should_refuse_more_than_sixteen_rows() {
-    let shapes = Shapes {
-        query_heads: 6 * KEY_VALUE_HEAD_COUNT,
-        rows: 17,
-        slab_capacity: CONTEXT_LENGTH + 17,
-        ..Shapes::fitting()
-    };
-    assert!(!shapes.accepted(&test_runtime()));
-}
-
-#[test]
-#[file_serial]
-fn should_refuse_a_slab_without_room_for_every_row() {
-    let shapes = Shapes {
-        slab_capacity: CONTEXT_LENGTH + 3,
-        ..Shapes::fitting()
-    };
-    assert!(!shapes.accepted(&test_runtime()));
-}
-
-#[test]
-#[file_serial]
-fn should_refuse_an_unsupported_query_group() {
-    let shapes = Shapes {
-        query_heads: 8,
-        ..Shapes::fitting()
-    };
-    assert!(!shapes.accepted(&test_runtime()));
-}
-
-/// Edge: 8 rows of 16 query heads fill all 8 matrix tiles a threadgroup holds.
-#[test]
-#[file_serial]
-fn should_accept_query_group_16_up_to_eight_rows() {
-    let shapes = Shapes {
-        query_heads: 16 * KEY_VALUE_HEAD_COUNT,
-        rows: 8,
-        slab_capacity: CONTEXT_LENGTH + 8,
-        ..Shapes::fitting()
-    };
-    assert!(shapes.accepted(&test_runtime()));
-}
-
-/// Negative boundary: 9 rows of 16 query heads need 9 matrix tiles, exceeding the 8-tile cap.
-#[test]
-#[file_serial]
-fn should_refuse_query_group_16_above_eight_rows() {
-    let shapes = Shapes {
-        query_heads: 16 * KEY_VALUE_HEAD_COUNT,
-        rows: 9,
-        slab_capacity: CONTEXT_LENGTH + 9,
-        ..Shapes::fitting()
-    };
-    assert!(!shapes.accepted(&test_runtime()));
-}
-
-#[test]
-#[file_serial]
-fn should_refuse_float32_queries() {
-    let shapes = Shapes {
-        query_dtype: MlxDtype::Float32,
-        ..Shapes::fitting()
-    };
-    assert!(!shapes.accepted(&test_runtime()));
-}
-
-#[test]
-#[file_serial]
-fn should_refuse_a_head_size_other_than_256() {
-    let shapes = Shapes {
-        head_size: 128,
-        ..Shapes::fitting()
-    };
-    assert!(!shapes.accepted(&test_runtime()));
+    // Negative: >16 rows, short slab, unsupported query group, >8 rows at group 16,
+    // Float32 queries, and non-256 head size.
+    let refused_cases = [
+        Shapes {
+            query_heads: 6 * KEY_VALUE_HEAD_COUNT,
+            rows: 17,
+            slab_capacity: CONTEXT_LENGTH + 17,
+            ..Shapes::fitting()
+        },
+        Shapes {
+            slab_capacity: CONTEXT_LENGTH + 3,
+            ..Shapes::fitting()
+        },
+        Shapes {
+            query_heads: 8,
+            ..Shapes::fitting()
+        },
+        Shapes {
+            query_heads: 16 * KEY_VALUE_HEAD_COUNT,
+            rows: 9,
+            slab_capacity: CONTEXT_LENGTH + 9,
+            ..Shapes::fitting()
+        },
+        Shapes {
+            query_dtype: MlxDtype::Float32,
+            ..Shapes::fitting()
+        },
+        Shapes {
+            head_size: 128,
+            ..Shapes::fitting()
+        },
+    ];
+    for refused in &refused_cases {
+        assert!(!refused.accepted(runtime));
+    }
 }
 
 #[test]
@@ -274,10 +214,7 @@ fn should_give_each_tree_row_the_width_of_its_own_token() {
     );
 }
 
-#[test]
-#[file_serial]
-fn should_accept_zero_context_and_reject_invalid_batch_context_and_launch_parameters() {
-    let runtime = test_runtime();
+fn assert_zero_context_and_launch_refusals(runtime: &MlxRuntime) {
     let kernels = RowExactTreeAttentionKernels::declare().expect("kernels declare");
     let batch_two_queries = runtime
         .zeros(&[2, 24, 1, 256], MlxDtype::BFloat16)
@@ -289,7 +226,7 @@ fn should_accept_zero_context_and_reject_invalid_batch_context_and_launch_parame
         .zeros(&[1, 4, 16, 256], MlxDtype::BFloat16)
         .expect("slab");
     let chains = TreeRowChains::from_parent_rows(&[None])
-        .upload(&runtime)
+        .upload(runtime)
         .expect("chains");
 
     let zero_context = RowExactTreeAttentionInputs {
@@ -332,7 +269,7 @@ fn should_accept_zero_context_and_reject_invalid_batch_context_and_launch_parame
     ] {
         assert!(
             launched_row_exact_tree_attention(
-                &runtime,
+                runtime,
                 &kernels,
                 &zero_context,
                 chunk_keys,
@@ -343,4 +280,12 @@ fn should_accept_zero_context_and_reject_invalid_batch_context_and_launch_parame
             "chunk={chunk_keys} tiles={tiles_per_group} prefix={prefix_keys} must be rejected"
         );
     }
+}
+
+#[test]
+#[file_serial]
+fn should_accept_supported_tree_attention_shapes_and_reject_invalid_inputs_and_launches() {
+    let runtime = test_runtime();
+    assert_tree_attention_shape_acceptance(&runtime);
+    assert_zero_context_and_launch_refusals(&runtime);
 }
