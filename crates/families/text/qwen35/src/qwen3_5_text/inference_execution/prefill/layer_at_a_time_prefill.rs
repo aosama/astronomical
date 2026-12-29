@@ -116,6 +116,31 @@ fn clear_taps_on_err<T>(
     attempt
 }
 
+/// Drops `active_request.visual_embeddings` as soon as every visual row has
+/// been embedded or the prompt reaches its end so multimodal sessions do not
+/// pin hundreds of megabytes of dead MLX arrays through decode.
+fn release_consumed_visual_embeddings(
+    active_request: &mut Qwen3_5EngineRequest,
+    prefill_end: usize,
+) {
+    let all_rows_consumed =
+        active_request
+            .visual_embeddings
+            .as_ref()
+            .is_some_and(|visual_embeddings| {
+                let total_rows = visual_embeddings
+                    .shape()
+                    .first()
+                    .copied()
+                    .and_then(|rows| usize::try_from(rows).ok())
+                    .unwrap_or(0);
+                active_request.consumed_visual_embedding_count >= total_rows
+            });
+    if all_rows_consumed || prefill_end >= active_request.input_token_ids.len() {
+        active_request.visual_embeddings = None;
+    }
+}
+
 /// What a finished prompt forward measured.
 pub(in crate::qwen3_5_text::inference_execution) struct PromptPrefillChunkOutcome {
     /// What MLX held when the forward began.
@@ -250,6 +275,8 @@ impl Qwen3_5EngineState {
                 {
                     active_request.engine_extension.layer_at_a_time_prefill =
                         Some(prefill_in_flight);
+                } else {
+                    model.govern_layer_major_prefill_workspace_end();
                 }
                 return Err(prompt_prefill_chunk_attempt_error);
             }
@@ -262,6 +289,7 @@ impl Qwen3_5EngineState {
         };
         active_request.consumed_visual_embedding_count +=
             layer_major_prefill_outcome.consumed_visual_embedding_count;
+        release_consumed_visual_embeddings(active_request, prefill_in_flight.prefill_end);
         if let Some(final_prompt_logits) = layer_major_prefill_outcome.final_logits.as_ref() {
             let first_generated_token =
                 active_request.build_generated_token(model, final_prompt_logits)?;

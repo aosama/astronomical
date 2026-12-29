@@ -25,6 +25,7 @@ fn measured_prompt_step(kept_weight_bytes: u64, unaccounted_bytes: u64) -> Measu
             context_bytes: GIBIBYTE / 2,
             kept_weight_bytes,
             stream_slot_bytes: 0,
+            prefill_workspace_bytes: 0,
         },
         in_flight_weight_bytes: 2 * GIBIBYTE,
         active_bytes_before_step: held_bytes,
@@ -69,6 +70,7 @@ fn should_publish_the_accounts_the_held_memory_and_the_comparison_unchanged() {
     );
     assert_eq!(snapshot.held_kept_weight_bytes, 8 * GIBIBYTE);
     assert_eq!(snapshot.held_context_bytes, GIBIBYTE / 2);
+    assert_eq!(snapshot.held_prefill_workspace_bytes, 0);
     assert_eq!(snapshot.unaccounted_bytes, GIBIBYTE / 4);
     assert_eq!(snapshot.overcounted_bytes, 0);
     assert_eq!(snapshot.largest_unaccounted_bytes, GIBIBYTE / 4);

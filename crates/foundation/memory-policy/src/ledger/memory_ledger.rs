@@ -314,6 +314,7 @@ impl MemoryLedger {
             .saturating_add(held_memory.context_bytes)
             .saturating_add(held_memory.kept_weight_bytes)
             .saturating_add(held_memory.stream_slot_bytes)
+            .saturating_add(held_memory.prefill_workspace_bytes)
             .saturating_add(self.leases.allocated_bytes());
         LedgerReconciliation::new(
             expected_active_bytes,

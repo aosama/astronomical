@@ -154,7 +154,7 @@ impl Qwen3_5Model {
             &bound_sources.vision_model,
             bound_sources.expert_pager.as_ref(),
             bound_sources.dense_layer_streamer.as_ref(),
-            &astro_decoder_state_cache_layout,
+            &astro_ssd_prompt_cache_persistence_layout,
             performance_attribution,
         )?;
         Ok(Self::assemble_loaded_model(

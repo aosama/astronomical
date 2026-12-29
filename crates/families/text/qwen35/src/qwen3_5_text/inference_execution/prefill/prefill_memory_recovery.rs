@@ -301,6 +301,7 @@ impl Qwen3_5EngineState {
         let model = self.core.loaded_model()?;
         if !model.govern_redo_after_memory_failure(MemoryPhase::Prefill, known_shortfall_bytes) {
             active_request.engine_extension.layer_at_a_time_prefill = None;
+            model.govern_layer_major_prefill_workspace_end();
             return Ok(false);
         }
         model

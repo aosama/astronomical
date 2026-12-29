@@ -111,6 +111,20 @@ impl Qwen3_5TextModel {
             })
     }
 
+    /// True when every streamable weight of this model (both dense streamed
+    /// layers and sparse expert layers) is currently held resident in memory,
+    /// so no layer reads from SSD during prompt prefill.
+    #[must_use]
+    pub fn all_streamable_weights_are_resident(&self) -> bool {
+        let all_dense_layers_resident =
+            self.dense_layer_streamer
+                .as_ref()
+                .is_none_or(|dense_layer_streamer| {
+                    dense_layer_streamer.streamed_layer_payload_bytes() == 0
+                });
+        all_dense_layers_resident && self.all_expert_layers_are_resident()
+    }
+
     /// Synchronizes `NgramTable`'s `macos_file_cache` bypass policy with current
     /// expert residency: bypass (`F_NOCACHE`) whenever any expert layer streams
     /// from SSD under memory pressure, and allow `macos_file_cache` reuse when

@@ -33,6 +33,11 @@ pub struct WorkerMemoryLedgerSnapshot {
     pub held_context_bytes: u64,
     pub held_kept_weight_bytes: u64,
     pub held_stream_slot_bytes: u64,
+    /// Live layer-major prefill workspace held at this step boundary (span
+    /// hidden states, accumulated `astro_ssd_prompt_cache` boundary checkpoints,
+    /// and retained draft taps).
+    #[serde(default)]
+    pub held_prefill_workspace_bytes: u64,
     /// What the ledger expected MLX to report as in use.
     pub expected_active_bytes: u64,
     /// Memory in use that no account names.

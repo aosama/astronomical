@@ -51,6 +51,13 @@ pub struct GovernedMemory {
     /// slabs are drained to SSD and released (#3604).
     pub(in crate::model) sparse_kv_offload_workspace_lease:
         std::cell::Cell<Option<memory_policy::ledger::LeaseId>>,
+    /// Peak buffered span hidden states and `astro_ssd_prompt_cache` boundary
+    /// checkpoints reserved upfront for the in-flight layer-major prefill group.
+    pub(in crate::model) layer_major_prefill_workspace_lease:
+        std::cell::Cell<Option<memory_policy::ledger::LeaseId>>,
+    /// Live visual embedding rows held by active multimodal requests during prefill.
+    pub(in crate::model) visual_embeddings_workspace_lease:
+        std::cell::Cell<Option<memory_policy::ledger::LeaseId>>,
     /// Resident `astro_decoder_state_cache` bytes held in idle pooled turn
     /// sessions alongside the active request (#3604).
     pub(in crate::model) retained_idle_context_bytes: std::cell::Cell<u64>,
@@ -245,8 +252,9 @@ impl Qwen3_5Model {
         // reported as this request's until its first forward begins.
         self.begin_measuring_a_new_forward();
         let model_geometry = self.memory_facts().model_geometry();
-        let prompt_context_bytes =
-            prompt_token_count.saturating_mul(model_geometry.sequence_state_bytes_per_token);
+        let prompt_context_bytes = self.total_governed_context_bytes(
+            prompt_token_count.saturating_mul(model_geometry.sequence_state_bytes_per_token),
+        );
         let prompt_stream_slot_bytes =
             self.short_prompt_stream_slot_bytes(prompt_token_count, model_geometry);
         let capacity = {
@@ -349,6 +357,7 @@ impl Qwen3_5Model {
         &self,
         pages_in_hand: crate::model::held_prompt_expert_layer::ExpertPagesInHandBytes,
         context_bytes: u64,
+        prefill_workspace_bytes: u64,
     ) {
         let governed_memory = &self.governed_memory;
         let Some(active_bytes_before_layer) =
@@ -385,6 +394,7 @@ impl Qwen3_5Model {
                     context_bytes: total_context_bytes,
                     kept_weight_bytes: self.reclaimable_retained_payload_bytes(),
                     stream_slot_bytes: pages_in_hand.read_ahead_bytes,
+                    prefill_workspace_bytes,
                 },
                 in_flight_weight_bytes: pages_in_hand
                     .held_bytes
@@ -445,6 +455,7 @@ impl Qwen3_5Model {
                 context_bytes: total_context_bytes,
                 kept_weight_bytes: self.reclaimable_retained_payload_bytes(),
                 stream_slot_bytes: held_dense_stream_slot_bytes,
+                prefill_workspace_bytes: 0,
             },
             in_flight_weight_bytes: self
                 .memory_ledger_shape()
@@ -555,6 +566,8 @@ impl Qwen3_5Model {
             self.give_back_publication_workspace(memory_governor);
             self.give_back_restore_workspace_lease(memory_governor);
             self.give_back_sparse_kv_offload_workspace_lease(memory_governor);
+            self.give_back_layer_major_prefill_workspace_lease(memory_governor);
+            self.give_back_visual_embeddings_workspace_lease(memory_governor);
             self.give_back_prompt_mlx_buffer_cache_headroom_lease(memory_governor);
             self.set_retained_idle_context_bytes(retained_context_bytes);
             if let Some(ledger_reading) = memory_governor.latest_reading() {

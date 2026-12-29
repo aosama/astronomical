@@ -18,7 +18,10 @@ use crate::Qwen4ExpModelBaseExt as _;
 use crate::model::Qwen3_5Model;
 use crate::model::forward_layer_weights::ForwardLayerWeights;
 pub use crate::model::layer_major_prefill_run::LayerMajorPrefillRun;
-use crate::model::layer_major_prefill_run::rewind_to_failed_span;
+use crate::model::layer_major_prefill_run::{
+    decoder_hidden_state_width, even_layer_major_spans, rewind_to_failed_span,
+    validate_layer_major_spans,
+};
 use crate::model::layer_major_span_redo::UnconfirmedSpans;
 use crate::model::layer_major_span_state::{
     SpanState, completed_checkpoints, layer_snapshot_arrays, record_end_state_snapshot,
@@ -101,18 +104,18 @@ impl Qwen3_5Model {
     /// without allocating it.
     #[doc(hidden)]
     pub fn hidden_state_bytes_per_token(&self) -> usize {
-        let hidden_size = self.config.hidden_size() as usize;
+        let hidden_width = decoder_hidden_state_width(&self.config);
         crate::qwen3_5_core::model::bound_weight_dtype_flow::embedded_hidden_state_dtype(
             &self.weights,
         )
         .ok()
         .and_then(|hidden_state_dtype| {
             self.runtime
-                .zeros(&[1, 1, hidden_size as i32], hidden_state_dtype)
+                .zeros(&[1, 1, hidden_width as i32], hidden_state_dtype)
                 .ok()
         })
         .map_or(
-            hidden_size.saturating_mul(WIDEST_ACTIVATION_ELEMENT_BYTES),
+            hidden_width.saturating_mul(WIDEST_ACTIVATION_ELEMENT_BYTES),
             |one_token_hidden_state| one_token_hidden_state.byte_count(),
         )
     }
@@ -132,15 +135,19 @@ impl Qwen3_5Model {
             starting_position_tokens,
             layer_major_prefill_request,
         )?;
-        loop {
-            if let Some(layer_major_prefill_outcome) = self.advance_layer_major_prefill(
+        let prefill_outcome = loop {
+            match self.advance_layer_major_prefill(
                 &mut layer_major_prefill_run,
                 request_decoder_state,
                 performance_attribution,
-            )? {
-                return Ok(layer_major_prefill_outcome);
+            ) {
+                Ok(Some(layer_major_prefill_outcome)) => break Ok(layer_major_prefill_outcome),
+                Ok(None) => {}
+                Err(execution_error) => break Err(execution_error),
             }
-        }
+        };
+        self.govern_layer_major_prefill_workspace_end();
+        prefill_outcome
     }
 
     /// Embeds the spans and leaves the prefill ready to run its first layer.
@@ -161,8 +168,19 @@ impl Qwen3_5Model {
         } = layer_major_prefill_request;
         validate_layer_major_spans(token_ids.len(), spans)?;
         self.discard_expert_state_of_an_unfinished_prompt();
-        let (span_states, consumed_visual_embedding_count) =
-            self.embed_layer_major_spans(token_ids, spans, checkpoint_contract, visual_inputs)?;
+        self.reserve_layer_major_prefill_workspace(spans, checkpoint_contract.is_some());
+        let (span_states, consumed_visual_embedding_count) = match self.embed_layer_major_spans(
+            token_ids,
+            spans,
+            checkpoint_contract,
+            visual_inputs,
+        ) {
+            Ok(embedded) => embedded,
+            Err(embed_error) => {
+                self.govern_layer_major_prefill_workspace_end();
+                return Err(embed_error);
+            }
+        };
         self.begin_prompt_layer_measurement();
         Ok(LayerMajorPrefillRun {
             spans: spans.to_vec(),
@@ -420,9 +438,13 @@ impl Qwen3_5Model {
         )?;
         layer_major_prefill_run.unconfirmed_spans.confirm_all();
         layer_major_prefill_run.next_span_index = 0;
+        let live_prefill_workspace_bytes = layer_major_prefill_run
+            .live_workspace_bytes()
+            .saturating_add(self.draft_tap_capture_live_payload_bytes());
         self.govern_completed_prompt_layer(
             pages_in_hand,
             request_decoder_state.payload_byte_count(),
+            live_prefill_workspace_bytes,
         );
         Ok(())
     }
@@ -642,46 +664,6 @@ fn span_demand_weight(layer_pass: LayerPass, span: &LayerMajorSpan, is_last_span
         u64::from(layer_pass.starting_position_tokens).saturating_add(span.start_token as u64),
         span.token_count() as u64,
     )
-}
-
-/// Spans of `span_token_count` tokens, the last one shorter.
-fn even_layer_major_spans(token_count: usize, span_token_count: usize) -> Vec<LayerMajorSpan> {
-    let span_token_count = span_token_count.max(1);
-    let mut spans = Vec::with_capacity(token_count.div_ceil(span_token_count));
-    let mut start_token = 0;
-    while start_token < token_count {
-        let end_token = (start_token + span_token_count).min(token_count);
-        spans.push(LayerMajorSpan {
-            start_token,
-            end_token,
-            interior_boundary_tokens: Vec::new(),
-            ends_at_inner_boundary: false,
-        });
-        start_token = end_token;
-    }
-    spans
-}
-
-/// Spans must tile the tokens from zero, in order, with no empty span.
-fn validate_layer_major_spans(
-    token_count: usize,
-    spans: &[LayerMajorSpan],
-) -> Result<(), TextExecutionError> {
-    let mut expected_start_token = 0;
-    for span in spans {
-        if span.start_token != expected_start_token || span.end_token <= span.start_token {
-            return Err(TextExecutionError::InvalidInput {
-                description: "layer-major spans must tile the prompt in order",
-            });
-        }
-        expected_start_token = span.end_token;
-    }
-    if expected_start_token != token_count || spans.is_empty() {
-        return Err(TextExecutionError::InvalidInput {
-            description: "layer-major spans must cover every prompt token",
-        });
-    }
-    Ok(())
 }
 
 #[cfg(test)]

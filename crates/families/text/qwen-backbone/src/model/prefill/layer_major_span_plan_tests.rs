@@ -176,3 +176,78 @@ fn should_limit_multi_span_plans_to_their_first_span_and_step_across_a_full_prom
     }
     assert_eq!(group_end_tokens, vec![4096, 8192, 10_000]);
 }
+
+#[test]
+fn should_bound_layer_major_span_groups_to_workspace_budget_and_progress_through_long_prompt() {
+    let qwen4_hidden_bytes_per_token: u64 = 4 * 2_048 * 2;
+    let boundary_snapshot_bytes: u64 = 64 * 1_024 * 1_024;
+    let prompt_tokens = 142_590;
+    let block_tokens = 3_328;
+    let one_gib: u64 = 1 << 30;
+
+    // Positive: 142,590-token prompt splits into bounded multi-span groups
+    // whose peak buffered workspace stays within the 1 GiB budget.
+    let mut cursor = 0_usize;
+    let mut group_count = 0_usize;
+    while let Some(full_plan) =
+        layer_major_span_plan(cursor, prompt_tokens, CHUNK_TOKENS, Some(block_tokens))
+    {
+        let bounded = full_plan.bounded_to_workspace_budget(
+            cursor,
+            qwen4_hidden_bytes_per_token,
+            boundary_snapshot_bytes,
+            one_gib,
+        );
+        assert!(!bounded.spans.is_empty());
+        assert!(
+            !bounded
+                .spans
+                .last()
+                .expect("last span")
+                .ends_at_inner_boundary,
+            "the last span of a truncated group captures from live state, not an inner snapshot"
+        );
+        assert!(
+            bounded.peak_workspace_bytes(qwen4_hidden_bytes_per_token, boundary_snapshot_bytes)
+                <= one_gib
+        );
+        assert!(bounded.group_end_token > cursor);
+        cursor = bounded.group_end_token;
+        group_count += 1;
+    }
+    assert_eq!(cursor, prompt_tokens);
+    assert!(
+        group_count > 1 && group_count < 35,
+        "1 GiB budget should pack multiple spans per group instead of 1 or all: groups={group_count}"
+    );
+
+    // Boundary: zero budget (resident model) keeps exactly one span per group
+    // and still makes forward progress across every token.
+    let zero_budget_plan =
+        layer_major_span_plan(0, prompt_tokens, CHUNK_TOKENS, Some(block_tokens))
+            .expect("long prompt plan")
+            .bounded_to_workspace_budget(
+                0,
+                qwen4_hidden_bytes_per_token,
+                boundary_snapshot_bytes,
+                0,
+            );
+    assert_eq!(zero_budget_plan.spans.len(), 1);
+    assert!(!zero_budget_plan.spans[0].ends_at_inner_boundary);
+
+    // Negative / degenerate: span_count=0 clamps to 1, oversized span_count keeps all.
+    let two_span_plan =
+        layer_major_span_plan(0, 4_350, CHUNK_TOKENS, Some(BLOCK_TOKENS)).expect("two spans");
+    assert_eq!(
+        two_span_plan
+            .clone()
+            .limited_to_span_count(0, 0)
+            .spans
+            .len(),
+        1
+    );
+    assert_eq!(
+        two_span_plan.clone().limited_to_span_count(0, 99),
+        two_span_plan
+    );
+}

@@ -164,6 +164,21 @@ impl DraftTapCapture {
         *self.requested.borrow_mut() = None;
     }
 
+    /// Exact MLX payload bytes currently retained across every captured tap.
+    #[must_use]
+    pub fn live_payload_bytes(&self) -> u64 {
+        let requested = self.requested.borrow();
+        let Some(requested_taps) = requested.as_ref() else {
+            return 0;
+        };
+        requested_taps
+            .kept_spans_by_tap
+            .iter()
+            .flat_map(|kept_spans| kept_spans.iter())
+            .map(|kept_span| u64::try_from(kept_span.rows.byte_count()).unwrap_or(u64::MAX))
+            .fold(0_u64, u64::saturating_add)
+    }
+
     /// Ends the request and returns what was kept; `None` when no taps
     /// were asked for, a requested layer never ran, or the taps do not
     /// cover the same positions, in which case the caller has nothing it

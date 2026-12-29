@@ -34,6 +34,7 @@ fn step(phase: LedgerPhase, kept_weight_bytes: u64, mlx_working_buffer_bytes: u6
             context_bytes: 0,
             kept_weight_bytes,
             stream_slot_bytes: 0,
+            prefill_workspace_bytes: 0,
         },
         in_flight_weight_bytes: GIBIBYTE / 2,
         active_bytes_before_step: held_bytes,
@@ -563,4 +564,92 @@ fn should_report_does_not_fit_when_working_buffers_are_unmeasured_or_wired_reser
     let _ = governor.observe_system_wired(over_limit_wired_reading(1_000));
     let _ = governor.observe_system_wired(over_limit_wired_reading(2_000));
     assert!(!governor.startup_engine_placement(2_048).holds_whole_model());
+}
+
+#[test]
+fn should_cross_unassigned_bytes_on_redo_so_kept_weights_actually_evict() {
+    let resident_shape = ModelMemoryShape {
+        core_weight_bytes: 3 * GIBIBYTE,
+        streamable_weight_bytes: 18 * GIBIBYTE,
+        reading_prompt_stream_slot_bytes: GIBIBYTE,
+        writing_reply_stream_slot_bytes: GIBIBYTE / 8,
+    };
+    let mut governor =
+        MemoryGovernor::new(33 * GIBIBYTE, resident_shape).expect("33 GiB governor opens");
+    let _ = governor.record_probe(READING, GIBIBYTE);
+    let capacity_before = governor.start_request(READING, 2 * GIBIBYTE);
+    let baseline_accounts = governor.accounts();
+    assert_eq!(
+        capacity_before.bytes(),
+        resident_shape.streamable_weight_bytes
+    );
+    assert!(
+        baseline_accounts.unassigned_bytes > 4 * GIBIBYTE,
+        "resident model at 33 GiB must have multi-GiB unassigned headroom"
+    );
+
+    // Positive: a 21 MiB overflow must immediately cross unassigned_bytes so
+    // attempt 1 lowers kept_weight_capacity_bytes instead of evicting 0 bytes.
+    let shortfall_bytes = 21 * 1_024 * 1_024;
+    let (attempt_one, capacity_after_one) = governor
+        .begin_redo(READING, None, shortfall_bytes)
+        .expect("first redo succeeds");
+    assert_eq!(
+        attempt_one.headroom_bytes(),
+        baseline_accounts.unassigned_bytes + GIBIBYTE
+    );
+    assert!(
+        capacity_after_one.bytes() < capacity_before.bytes(),
+        "attempt 1 must evict kept weights: before={} after={}",
+        capacity_before.bytes(),
+        capacity_after_one.bytes()
+    );
+    assert_eq!(
+        capacity_before.bytes() - capacity_after_one.bytes(),
+        resident_shape.reading_prompt_stream_slot_bytes + GIBIBYTE,
+        "eviction equals stream slots plus the 1 GiB reclaim step"
+    );
+
+    // Boundary: attempt 2 doubles ONLY the 1 GiB reclaim step, NOT unassigned_bytes.
+    let (attempt_two, capacity_after_two) = governor
+        .begin_redo(READING, Some(attempt_one), shortfall_bytes)
+        .expect("second redo succeeds");
+    assert_eq!(
+        attempt_two.headroom_bytes(),
+        baseline_accounts.unassigned_bytes + 2 * GIBIBYTE
+    );
+    assert_eq!(
+        capacity_after_one.bytes() - capacity_after_two.bytes(),
+        GIBIBYTE
+    );
+    let _ = governor.abandon_redo(attempt_two);
+
+    // Positive + boundary for reclaim_lease_bytes_for.
+    assert_eq!(
+        governor.reclaim_lease_bytes_for(shortfall_bytes),
+        baseline_accounts.unassigned_bytes + shortfall_bytes
+    );
+
+    // Negative: a model with zero streamable weights has nothing to evict, so
+    // neither begin_redo nor reclaim_lease_bytes_for inflates by unassigned_bytes.
+    let fixed_shape = ModelMemoryShape {
+        core_weight_bytes: 3 * GIBIBYTE,
+        streamable_weight_bytes: 0,
+        reading_prompt_stream_slot_bytes: 0,
+        writing_reply_stream_slot_bytes: 0,
+    };
+    let mut fixed_governor =
+        MemoryGovernor::new(16 * GIBIBYTE, fixed_shape).expect("fixed governor opens");
+    let _ = fixed_governor.record_probe(READING, GIBIBYTE);
+    let _ = fixed_governor.start_request(READING, 0);
+    assert!(fixed_governor.accounts().unassigned_bytes > 0);
+    assert_eq!(
+        fixed_governor.reclaim_lease_bytes_for(shortfall_bytes),
+        shortfall_bytes
+    );
+    let (fixed_attempt, _) = fixed_governor
+        .begin_redo(READING, None, shortfall_bytes)
+        .expect("fixed redo allowed");
+    assert_eq!(fixed_attempt.headroom_bytes(), GIBIBYTE);
+    let _ = fixed_governor.abandon_redo(fixed_attempt);
 }

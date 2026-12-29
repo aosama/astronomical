@@ -33,6 +33,7 @@ pub(crate) const fn worker_memory_ledger_snapshot(
         held_context_bytes: held_memory.context_bytes,
         held_kept_weight_bytes: held_memory.kept_weight_bytes,
         held_stream_slot_bytes: held_memory.stream_slot_bytes,
+        held_prefill_workspace_bytes: held_memory.prefill_workspace_bytes,
         expected_active_bytes: reconciliation.expected_active_bytes,
         unaccounted_bytes: reconciliation.unaccounted_bytes,
         overcounted_bytes: reconciliation.overcounted_bytes,
