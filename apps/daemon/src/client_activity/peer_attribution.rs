@@ -57,6 +57,7 @@ impl ClientIdentity {
 
 /// Extracts the macOS `.app` bundle display name from an executable path
 /// inside `<AppName>.app/Contents/...`, or `None` for non-bundle binaries.
+#[cfg(any(target_os = "macos", test))]
 #[must_use]
 pub(crate) fn extract_macos_app_bundle_name(executable_path: &str) -> Option<String> {
     let mut bundle_name: Option<String> = None;
