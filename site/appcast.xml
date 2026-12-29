@@ -4,57 +4,42 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>Astronomical</title>
         <item>
-            <title>0.2.181</title>
-            <pubDate>Mon, 28 Dec 2026 18:22:40 -0500</pubDate>
-            <sparkle:version>3179</sparkle:version>
-            <sparkle:shortVersionString>0.2.181</sparkle:shortVersionString>
+            <title>0.2.182</title>
+            <pubDate>Mon, 28 Dec 2026 22:40:40 -0500</pubDate>
+            <sparkle:version>3186</sparkle:version>
+            <sparkle:shortVersionString>0.2.182</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
             <description sparkle:format="markdown"><![CDATA[## Speed
 
-How fast each measured model runs, against the previous release, is in the table on the [release page](https://github.com/aosama/astronomical/releases/tag/v0.2.181).
+How fast each measured model runs, against the previous release, is in the table on the [release page](https://github.com/aosama/astronomical/releases/tag/v0.2.182).
 
 ## What's New
 
-### Qwen4 Layer-1 PLE N-Gram SQL Database & EngramEdit Fact Compiler
-- **Native N-gram SQL database, CLI, and Observatory view (#3578, #3579):** Compile structured facts directly into Qwen 4's Layer-1 PLE N-gram table via `astronomical ngram` (`create`, `describe`, `select`, `refine`, `sql`, `insert`, `update`, `delete`, `probe`, `ablate`, `ask`), `/v1/ngram/*`, and Observatory's N-Gram DB view, with 360-degree phrase X-Ray inspection, causal ablation comparisons, and instant SHA-256-verified undo journals.
-- **Read-only base models with APFS copy-on-write custom checkpoints (#3581, #3582):** Downloaded base models stay untouched; customized N-gram models are created explicitly as distinct user-named checkpoints via APFS copy-on-write.
-- **Accelerated EngramEdit, held-out expression verification & locality regression battery (#3583, #3598, #3599, #3600, #3601):** Faster staged 4-bit Straight-Through Estimator compilation and open-ended recall, model-generated expression suites with held-out verification, and commit-time locality checks guarding previously locked facts against shared-row interference.
+### Long-Context Multi-Slot Serving & Worker IPC Reliability
+- **Full-duplex bounded worker IPC (#3620, #3621):** Replaced half-duplex worker stdin polling with a dedicated bounded command inbox (`capacity = 2`) and upgraded daemon-to-worker writes (`FullDuplexWorkerIpc`) to drain worker stdout events concurrently while flushing stdin frames (with a 5 s write timeout). Multi-hundred-kilobyte prompt frames no longer starve across macOS's 64 KB pipe buffer or deadlock against stdout event bursts during active prefill or decode.
+- **Large-context concurrent slot gating (#3620, #3621):** Added daemon-side gating for chat generation requests above `8,192` estimated prompt tokens (`2 * DEFAULT_SECONDARY_SLOT_CONTEXT_TOKENS`) so overlapping long-context coding-agent turns serialize cleanly through the FIFO queue and reuse `astro_ssd_prompt_cache` instead of thrashing `astro_decoder_state_cache` and `astro_expert_cache`, while short helper or title turns still interleave concurrently in secondary slots.
 
-### Multi-Slot Concurrent Serving & Slot-0 Protection
-- **Parallel serving (`runtime.parallel_slots`) and decode-interleaved chunked prefill (#3093, #3577):** Serve concurrent local requests (`1–8` slots or Automatic) under `MemoryGovernor` admission with chunked-prefill decode interleaving and protected slot-0 state so short helper or title requests never evict a long coding conversation's live `astro_decoder_state_cache`.
-
-### Zero-Weight-Change Metal GPU Kernels & Speculative Decoding
-- **Gated DeltaNet, Qwen Sparse Attention & DFlash2 kernels (#2657, #3571, #3573–#3576, #3580, #3588–#3596, #3610, #3611):**
-  - Zero-alloca GPU vocabulary top-k sampling up to `K = 64` and priced MoE routing (#3571).
-  - Parallel `8x8` + `simdgroup_float8x8` WY triangular inversion, Metal 3 `simdgroup_matrix` chunkwise WY prefill for pre-NAX Apple silicon GPUs (#3595), and SLC-aware Gated DeltaNet draft-tree state commit retiring `gated_delta_replay` (#3580, #3593).
-  - Exact convex branch-and-bound super-block pyramid and dual query-tile × key-superblock L2-ball pruning for long-context Qwen Sparse Attention (#3580, #3596).
-  - In-place circular ring-buffer GQA DFlash2 drafter attention generalized across head dimensions and GQA ratios with startup GPU capability probes (#3580, #3594), plus lazy materialization of fallback draft-tree additive masks (#3611).
-
-### Local Client Visibility, Chat Polish & Reliability
-- **Live connected client visibility (#3572):** View active local clients and processes across `/v1/status`, Observatory, and the menu bar.
-- **Inline tool-result images (#2320, #3570):** Render images returned inside tool responses directly inline in chat.
-- **Long-context MLX memory-ceiling fixes (#3604, #3605):** Evict uncoexistable retained idle sessions before `astro_ssd_prompt_cache` restores, account for surviving idle sessions across all `MemoryGovernor` forward/layer/ceiling hooks, and cap offloaded sparse KV pools to a bounded target with leased transient workspace.
-- **Unified startup placement & plain-language menu warnings (#2679, #3569, #3602, #3603):** Unified startup model placement with `MemoryGovernor` arithmetic and replaced raw JSON field names in menu-bar folder warnings with plain English.
-- **Tooling, skill & dependency updates (#3560, #3568, #3585–#3587, #3607, #3608, #3611):** Updated bundled Astronomical skill (`v14`), prevented Darwin background QoS/I/O throttling on headless Development daemon launches (#3611), gated `cpu_primitives == 0` test assertions to GPU backends (#3568), and updated workspace dependencies.
+### Build & Maintenance
+- **Native-build lock hygiene and test suite streamlining (#3614–#3619):** Explicitly released `HeldBuildSlot` file locks on drop in `native-build` and accelerated local verification hooks and GitHub Actions CI turnaround.
 
 ## Compatibility & Preserved User State
 
 - Requires macOS 14.0 or later on Apple silicon (`arm64`).
-- Configuration schema changes are strictly additive (`runtime.parallel_slots`); all existing settings, downloaded models, `astro_ssd_prompt_cache` entries, customized N-gram checkpoints, and chat conversations are preserved unchanged.
+- No configuration schema changes; all existing settings, downloaded models, `astro_ssd_prompt_cache` entries, customized N-gram checkpoints, and chat conversations are preserved unchanged.
 
 ## Signed & Notarized Distribution
 
-`Astronomical-0.2.181-macOS-arm64.dmg` ships `Astronomical.app` and its nested `Astronomical Agent.app` signed inside-out with Developer ID Application, Hardened Runtime, and secure timestamps, notarized and stapled by Apple, and verified by Ed25519 signature on the signed Sparkle update feed.
+`Astronomical-0.2.182-macOS-arm64.dmg` ships `Astronomical.app` and its nested `Astronomical Agent.app` signed inside-out with Developer ID Application, Hardened Runtime, and secure timestamps, notarized and stapled by Apple, and verified by Ed25519 signature on the signed Sparkle update feed.
 
 ## Contributors
 
 Thanks to @aosama for opening and driving the issues addressed in this release.
 ]]></description>
-            <enclosure url="https://github.com/aosama/astronomical/releases/download/v0.2.181/Astronomical-0.2.181-macOS-arm64.dmg" length="33791082" type="application/octet-stream" sparkle:edSignature="QzLKyVIpg0h91xJLa3giOmr7fEt+lX6Z2BnyHZBnQytaYyeauOGa7Gh4q7AqBF2mn6pgGR9NZfEhQcqdKglABg=="></enclosure>
+            <enclosure url="https://github.com/aosama/astronomical/releases/download/v0.2.182/Astronomical-0.2.182-macOS-arm64.dmg" length="33834743" type="application/octet-stream" sparkle:edSignature="Q6iU7VVtgVudVBjdanz5Vax8+tsnh7xFc/xEVni6PY8XH0eK3y4IPgUUnQYODG7uvIOC89RKzG011njZTnhHBA=="></enclosure>
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: PNPwK0nr/VaxKavx6vC5HoL/yN2aGN5gX10HbHpDE2klWvbeDZh/9rIXylCxTCV7wJFFO6PKsOkVmPUNE10aDQ==
-length: 5900
+edSignature: 4E0KoU3zxBPcPJic2iKOV8xpTUal3hhMz+ZwBAXdlNDOdqlJNYvh7UimHOH5vy2/8MLCek9CgDHQV3ghulZZBw==
+length: 3406
 -->
