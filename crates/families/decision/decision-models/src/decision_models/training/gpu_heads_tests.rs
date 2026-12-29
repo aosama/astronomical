@@ -23,21 +23,17 @@ use model_primitives::synthetic_weights_test_support::initialize_test_runtime;
 
 /// Scores and gradients from the GPU and from the CPU oracle, for one family.
 fn compare_with_oracle(
+    math: GpuMath<'_>,
     family: TunableHeadFamily,
     oracle: &dyn TrainableHead,
     questions: &[HeadInputs],
 ) {
-    let runtime = initialize_test_runtime();
-    let math = GpuMath { runtime: &runtime };
     let layout = oracle.layout();
     let mut parameter_values = sequence_values(layout.parameter_count, 7);
     for parameter in &mut parameter_values {
         *parameter *= 0.5;
     }
-    let mut borrowed_questions = Vec::new();
-    for question in questions {
-        borrowed_questions.push(question);
-    }
+    let borrowed_questions: Vec<&HeadInputs> = questions.iter().collect();
     let (gpu_inputs, option_layout) =
         upload_head_inputs(math, family, &borrowed_questions).unwrap();
     let parameters = upload_parameters(math, layout, &parameter_values).unwrap();
@@ -79,43 +75,29 @@ fn compare_with_oracle(
 
 #[test]
 #[file_serial]
-fn should_score_and_differentiate_kev_as_the_cpu_oracle_does() {
+fn should_score_and_differentiate_kev_laya_and_clef_against_cpu_oracle_and_refuse_wrong_family() {
+    let runtime = initialize_test_runtime();
+    let math = GpuMath { runtime: &runtime };
     compare_with_oracle(
+        math,
         TunableHeadFamily::Kev,
         &KevTrainableHead::new(3, 5),
         &kev_questions(5),
     );
-}
-
-#[test]
-#[file_serial]
-fn should_score_and_differentiate_laya_as_the_cpu_oracle_does() {
     compare_with_oracle(
+        math,
         TunableHeadFamily::Laya,
         &LayaTrainableHead::new(6, 4),
         &laya_questions(6),
     );
-}
-
-#[test]
-#[file_serial]
-fn should_score_and_differentiate_clef_as_the_cpu_oracle_does() {
     compare_with_oracle(
+        math,
         TunableHeadFamily::Clef,
         &ClefTrainableHead::new(3, 5),
         &clef_questions(3),
     );
-}
 
-#[test]
-#[file_serial]
-fn should_refuse_inputs_of_another_family() {
-    let runtime = initialize_test_runtime();
-    let math = GpuMath { runtime: &runtime };
     let kev = kev_questions(4);
-    let mut borrowed = Vec::new();
-    for question in &kev {
-        borrowed.push(question);
-    }
+    let borrowed: Vec<&HeadInputs> = kev.iter().collect();
     assert!(upload_head_inputs(math, TunableHeadFamily::Laya, &borrowed).is_err());
 }

@@ -116,9 +116,9 @@ fn should_carry_each_batch_size_into_the_b_integer() {
 
 #[test]
 #[file_serial]
-fn should_unpack_three_kernel_outputs_in_launch_order() {
+fn should_unpack_three_kernel_outputs_and_reject_incomplete_launches() {
     // The runtime installs the MLX allocator that backs `MlxArray::from_i32`,
-    // matching every other direct-MLX unit test in this crate.
+    // shared across positive and negative arity checks in one process.
     let _runtime = test_runtime();
     let kernel_outputs = unpack_checkpoint_kernel_outputs(vec![
         kernel_output(1),
@@ -132,60 +132,29 @@ fn should_unpack_three_kernel_outputs_in_launch_order() {
         kernel_outputs.packed_recurrent_boundary_states.shape(),
         [1, 3]
     );
-}
 
-#[test]
-#[file_serial]
-fn should_reject_a_launch_without_sequence_outputs() {
-    // The runtime installs the MLX allocator that backs `MlxArray::from_i32`,
-    // matching every other direct-MLX unit test in this crate.
-    let _runtime = test_runtime();
-    let error =
-        unpack_checkpoint_kernel_outputs(Vec::new()).expect_err("an empty launch must not unpack");
-    let MlxRuntimeError::RuntimeOperation { description, .. } = error else {
-        panic!("an unpack failure should be a runtime operation error");
-    };
-    assert_eq!(
-        description,
-        "checkpoint kernel did not return sequence outputs"
-    );
-}
-
-#[test]
-#[file_serial]
-fn should_reject_a_launch_missing_the_final_recurrent_state() {
-    // The runtime installs the MLX allocator that backs `MlxArray::from_i32`,
-    // matching every other direct-MLX unit test in this crate.
-    let _runtime = test_runtime();
-    let error = unpack_checkpoint_kernel_outputs(vec![kernel_output(1)])
-        .expect_err("a one-output launch must not unpack");
-    let MlxRuntimeError::RuntimeOperation { description, .. } = error else {
-        panic!("an unpack failure should be a runtime operation error");
-    };
-    assert_eq!(
-        description,
-        "checkpoint kernel did not return final recurrent state"
-    );
-}
-
-#[test]
-#[file_serial]
-fn should_reject_a_launch_missing_only_the_boundary_states() {
-    // The runtime installs the MLX allocator that backs `MlxArray::from_i32`,
-    // matching every other direct-MLX unit test in this crate.
-    let _runtime = test_runtime();
-    // Boundary condition: the sequence outputs and final state are present
-    // and only the third array is missing, which must still be rejected
-    // before any boundary slicing can index a missing tensor.
-    let error = unpack_checkpoint_kernel_outputs(vec![kernel_output(1), kernel_output(2)])
-        .expect_err("a two-output launch must not unpack");
-    let MlxRuntimeError::RuntimeOperation { description, .. } = error else {
-        panic!("an unpack failure should be a runtime operation error");
-    };
-    assert_eq!(
-        description,
-        "checkpoint kernel did not return boundary recurrent states"
-    );
+    let refusal_cases = [
+        (
+            Vec::new(),
+            "checkpoint kernel did not return sequence outputs",
+        ),
+        (
+            vec![kernel_output(1)],
+            "checkpoint kernel did not return final recurrent state",
+        ),
+        (
+            vec![kernel_output(1), kernel_output(2)],
+            "checkpoint kernel did not return boundary recurrent states",
+        ),
+    ];
+    for (incomplete_outputs, expected_description) in refusal_cases {
+        let error = unpack_checkpoint_kernel_outputs(incomplete_outputs)
+            .expect_err("incomplete launch outputs must not unpack");
+        let MlxRuntimeError::RuntimeOperation { description, .. } = error else {
+            panic!("an unpack failure should be a runtime operation error");
+        };
+        assert_eq!(description, expected_description);
+    }
 }
 
 #[test]

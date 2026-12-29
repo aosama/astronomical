@@ -89,70 +89,43 @@ fn symbols(runtime: &MlxRuntime, symbol_ids: &[i32]) -> MlxArray {
         .expect("the symbols upload")
 }
 
-#[test]
-#[file_serial]
-fn should_return_each_selected_entry_exactly_as_unpacking_the_whole_lexicon() {
-    let runtime = test_runtime();
-    let lexicon_arrays = LexiconArrays::drawn(&runtime);
-    let every_entry = lexicon_arrays.every_entry_unpacked(&runtime);
-
-    let representations = lexicon_arrays
+fn assert_lexicon_selection_and_scale_refusal(
+    runtime: &MlxRuntime,
+    lexicon_arrays: &LexiconArrays,
+    every_entry: &[f32],
+) {
+    let selected = lexicon_arrays
         .lexicon()
-        .learned_representations_of(&runtime, &symbols(&runtime, &[3, 11, 0]))
+        .learned_representations_of(runtime, &symbols(runtime, &[3, 11, 0]))
         .expect("the representations are read")
         .to_vec_f32()
         .expect("the representations read back");
-
     for (row_index, entry_index) in [3_usize, 11, 0].into_iter().enumerate() {
         assert_eq!(
-            entry_of(&representations, row_index),
-            entry_of(&every_entry, entry_index),
-            "row {row_index} must be entry {entry_index}, bit for bit"
+            entry_of(&selected, row_index),
+            entry_of(every_entry, entry_index)
         );
     }
-}
 
-#[test]
-#[file_serial]
-fn should_return_one_row_for_a_single_symbol_at_the_lexicons_last_entry() {
-    let runtime = test_runtime();
-    let lexicon_arrays = LexiconArrays::drawn(&runtime);
-    let every_entry = lexicon_arrays.every_entry_unpacked(&runtime);
     let last_entry = ENTRY_COUNT - 1;
-
-    let representation = lexicon_arrays
+    let tail_row = lexicon_arrays
         .lexicon()
-        .learned_representations_of(&runtime, &symbols(&runtime, &[last_entry]))
+        .learned_representations_of(runtime, &symbols(runtime, &[last_entry]))
         .expect("the representation is read");
-
-    assert_eq!(representation.shape(), vec![1, NUMBERS_PER_ENTRY]);
+    assert_eq!(tail_row.shape(), vec![1, NUMBERS_PER_ENTRY]);
     assert_eq!(
-        representation.to_vec_f32().expect("it reads back"),
-        entry_of(&every_entry, last_entry as usize)
+        tail_row.to_vec_f32().unwrap(),
+        entry_of(every_entry, last_entry as usize)
     );
-}
 
-#[test]
-#[file_serial]
-fn should_repeat_a_symbol_asked_for_twice() {
-    let runtime = test_runtime();
-    let lexicon_arrays = LexiconArrays::drawn(&runtime);
-
-    let representations = lexicon_arrays
+    let repeated = lexicon_arrays
         .lexicon()
-        .learned_representations_of(&runtime, &symbols(&runtime, &[7, 7]))
-        .expect("the representations are read")
+        .learned_representations_of(runtime, &symbols(runtime, &[7, 7]))
+        .unwrap()
         .to_vec_f32()
-        .expect("the representations read back");
+        .unwrap();
+    assert_eq!(entry_of(&repeated, 0), entry_of(&repeated, 1));
 
-    assert_eq!(entry_of(&representations, 0), entry_of(&representations, 1));
-}
-
-#[test]
-#[file_serial]
-fn should_refuse_scales_that_do_not_cover_the_entries_groups() {
-    let runtime = test_runtime();
-    let lexicon_arrays = LexiconArrays::drawn(&runtime);
     let one_group_of_scales = runtime
         .slice(
             &lexicon_arrays.entry_scales,
@@ -165,22 +138,21 @@ fn should_refuse_scales_that_do_not_cover_the_entries_groups() {
         entry_scales: &one_group_of_scales,
         ..lexicon_arrays.lexicon()
     };
-
-    let outcome =
-        mismatched_lexicon.learned_representations_of(&runtime, &symbols(&runtime, &[0, 1]));
-
     assert!(
-        outcome.is_err(),
-        "MLX must refuse scales for one group of two"
+        mismatched_lexicon
+            .learned_representations_of(runtime, &symbols(runtime, &[0, 1]))
+            .is_err()
     );
 }
 
 #[test]
 #[file_serial]
-fn should_read_affine_weights_as_a_compressed_lexicon() {
+fn should_unpack_selected_compressed_lexicon_entries_and_reject_mismatched_or_dense_tables() {
     let runtime = test_runtime();
     let lexicon_arrays = LexiconArrays::drawn(&runtime);
     let every_entry = lexicon_arrays.every_entry_unpacked(&runtime);
+    assert_lexicon_selection_and_scale_refusal(&runtime, &lexicon_arrays, &every_entry);
+
     let affine_weights = Qwen3_5AffineWeights::Quantized {
         packed_weight: lexicon_arrays.packed_entries,
         quantization_scales: lexicon_arrays.entry_scales,
@@ -188,30 +160,20 @@ fn should_read_affine_weights_as_a_compressed_lexicon() {
         quantization_bits: BITS_PER_NUMBER,
         quantization_group_size: NUMBERS_PER_GROUP,
     };
-
     let compressed_lexicon = affine_weights
         .as_compressed_lexicon()
         .expect("affine-quantized weights read as a compressed lexicon");
-
     assert_eq!(compressed_lexicon.bits_per_number, BITS_PER_NUMBER);
     assert_eq!(compressed_lexicon.numbers_per_group, NUMBERS_PER_GROUP);
-    let representation = compressed_lexicon
+    let row_five = compressed_lexicon
         .learned_representations_of(&runtime, &symbols(&runtime, &[5]))
-        .expect("the representation is read")
+        .unwrap()
         .to_vec_f32()
-        .expect("it reads back");
-    assert_eq!(representation, entry_of(&every_entry, 5));
-}
+        .unwrap();
+    assert_eq!(row_five, entry_of(&every_entry, 5));
 
-#[test]
-#[file_serial]
-fn should_not_read_bfloat16_weights_as_a_compressed_lexicon() {
-    let runtime = test_runtime();
     let full_precision_weights = Qwen3_5AffineWeights::Unquantized {
-        weight: runtime
-            .array_from_f32(&[0.0; 8], &[2, 4])
-            .expect("the weights upload"),
+        weight: runtime.array_from_f32(&[0.0; 8], &[2, 4]).unwrap(),
     };
-
     assert!(full_precision_weights.as_compressed_lexicon().is_none());
 }

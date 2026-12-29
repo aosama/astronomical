@@ -1,11 +1,4 @@
 //! Contracts for the decision head on small synthetic weights.
-//!
-//! The head is two layers of width 64 with weights drawn from the Romeo and
-//! Juliet fixture. It is fed made-up hidden states directly, so these tests
-//! say nothing about answer quality; agreement with the reference
-//! implementation on real checkpoints is the acceptance journey's job. What
-//! they pin is the head's own bookkeeping: padding is invisible, the question
-//! type matters, and every row gets back exactly its own options.
 
 use std::collections::BTreeMap;
 
@@ -24,8 +17,6 @@ use model_primitives::synthetic_weights_test_support::{
 
 const HIDDEN_SIZE: i32 = 64;
 const PAD_TOKEN_ID: u32 = 0;
-/// Padding changes which additions the fused attention performs, so a padded
-/// row matches its unpadded self to rounding, not bit for bit.
 const LOGIT_TOLERANCE: f32 = 1e-4;
 
 fn synthetic_configuration(head_layer_count: u32) -> LayaConfiguration {
@@ -122,27 +113,12 @@ fn synthetic_head_tensors(runtime: &MlxRuntime, head_layer_count: u32) -> Vec<(S
     head_weights.named_tensors
 }
 
-/// One row of a head pass: how many real tokens it has, its question type and its markers.
 struct TestRow {
     real_token_count: usize,
     question_type_index: u32,
     option_marker_positions: Vec<usize>,
 }
 
-/// Runs the head over made-up hidden states for `test_rows`, padded to the longest.
-///
-/// A row's hidden states are the same values whether it is run alone or in a
-/// batch: they depend only on the token position and channel.
-fn head_logits(
-    runtime: &MlxRuntime,
-    tensors: &MlxSafetensors,
-    configuration: &LayaConfiguration,
-    test_rows: &[TestRow],
-) -> Result<Vec<Vec<f32>>, ModernBertTrunkError> {
-    tuned_head_logits(runtime, tensors, &BTreeMap::new(), configuration, test_rows)
-}
-
-/// The logits with `tuned_tensors` read in place of the shipped tensors.
 fn tuned_head_logits(
     runtime: &MlxRuntime,
     tensors: &MlxSafetensors,
@@ -150,40 +126,32 @@ fn tuned_head_logits(
     configuration: &LayaConfiguration,
     test_rows: &[TestRow],
 ) -> Result<Vec<Vec<f32>>, ModernBertTrunkError> {
-    let mut token_sequences = Vec::with_capacity(test_rows.len());
-    for test_row in test_rows {
-        token_sequences.push(vec![7_u32; test_row.real_token_count]);
-    }
-    let mut borrowed_sequences = Vec::with_capacity(test_rows.len());
-    for token_sequence in &token_sequences {
-        borrowed_sequences.push(token_sequence.as_slice());
-    }
-    let token_batch = PaddedTokenBatch::from_sequences(&borrowed_sequences, PAD_TOKEN_ID)
-        .expect("the test rows form a batch");
+    let token_sequences: Vec<Vec<u32>> = test_rows
+        .iter()
+        .map(|row| vec![7_u32; row.real_token_count])
+        .collect();
+    let borrowed: Vec<&[u32]> = token_sequences.iter().map(Vec::as_slice).collect();
+    let token_batch = PaddedTokenBatch::from_sequences(&borrowed, PAD_TOKEN_ID).unwrap();
     let padded_length = token_batch.padded_length() as i32;
-    // Every row reads the same per-position values, tiled across the batch.
-    let one_row_states = shakespeare_values(runtime, &[1, padded_length, HIDDEN_SIZE], 4_000, 0.0);
-    let mut tiled_rows = Vec::with_capacity(test_rows.len());
-    for _test_row in test_rows {
-        tiled_rows.push(&one_row_states);
-    }
-    let hidden_states = runtime
-        .concatenate_axis(&tiled_rows, 0)
-        .expect("the hidden states should tile");
-    let mut question_type_indices = Vec::with_capacity(test_rows.len());
-    let mut option_marker_positions = Vec::with_capacity(test_rows.len());
-    for test_row in test_rows {
-        question_type_indices.push(test_row.question_type_index);
-        option_marker_positions.push(test_row.option_marker_positions.as_slice());
-    }
-    let head = LayaDecisionHead {
+    let one_row = shakespeare_values(runtime, &[1, padded_length, HIDDEN_SIZE], 4_000, 0.0);
+    let tiled: Vec<&MlxArray> = test_rows.iter().map(|_| &one_row).collect();
+    let hidden_states = runtime.concatenate_axis(&tiled, 0).unwrap();
+    let question_type_indices: Vec<u32> = test_rows
+        .iter()
+        .map(|row| row.question_type_index)
+        .collect();
+    let option_marker_positions: Vec<&[usize]> = test_rows
+        .iter()
+        .map(|row| row.option_marker_positions.as_slice())
+        .collect();
+    LayaDecisionHead {
         adapters: None,
         runtime,
         tensors,
         tuned_tensors,
         configuration,
-    };
-    head.option_logits(
+    }
+    .option_logits(
         &hidden_states,
         &HeadPassRows {
             token_batch: &token_batch,
@@ -193,10 +161,10 @@ fn tuned_head_logits(
     )
 }
 
-fn short_row() -> TestRow {
+fn short_row(question_type_index: u32) -> TestRow {
     TestRow {
         real_token_count: 5,
-        question_type_index: 0,
+        question_type_index,
         option_marker_positions: vec![1, 3],
     }
 }
@@ -211,101 +179,42 @@ fn long_row() -> TestRow {
 
 #[test]
 #[file_serial]
-fn should_score_a_padded_row_as_it_scores_that_row_alone() {
+fn should_score_padded_batches_question_types_tuned_tensors_and_report_missing_weights() {
     let runtime = initialize_test_runtime();
-    let configuration = synthetic_configuration(2);
+    let config = synthetic_configuration(2);
+    let empty_tuned = BTreeMap::new();
     let tensors = load_synthetic_weights(&runtime, &synthetic_head_tensors(&runtime, 2));
-    let batched_logits = head_logits(
-        &runtime,
-        &tensors,
-        &configuration,
-        &[short_row(), long_row()],
-    )
-    .expect("the head should score the batch");
-    let short_alone = head_logits(&runtime, &tensors, &configuration, &[short_row()])
-        .expect("the head should score the short row");
-    let long_alone = head_logits(&runtime, &tensors, &configuration, &[long_row()])
-        .expect("the head should score the long row");
-    assert!(largest_difference(&batched_logits[0], &short_alone[0]) <= LOGIT_TOLERANCE);
-    assert!(largest_difference(&batched_logits[1], &long_alone[0]) <= LOGIT_TOLERANCE);
-}
 
-#[test]
-#[file_serial]
-fn should_return_each_row_exactly_its_own_option_count() {
-    let runtime = initialize_test_runtime();
-    let configuration = synthetic_configuration(2);
-    let tensors = load_synthetic_weights(&runtime, &synthetic_head_tensors(&runtime, 2));
-    let single_option_row = TestRow {
+    // Padded batch invariance + per-row option counts.
+    let single_opt = TestRow {
         real_token_count: 5,
         question_type_index: 0,
         option_marker_positions: vec![2],
     };
-    let batched_logits = head_logits(
+    let batched = tuned_head_logits(
         &runtime,
         &tensors,
-        &configuration,
-        &[short_row(), long_row(), single_option_row],
+        &empty_tuned,
+        &config,
+        &[short_row(0), long_row(), single_opt],
     )
-    .expect("the head should score the batch");
-    assert_eq!(batched_logits[0].len(), 2);
-    assert_eq!(batched_logits[1].len(), 5);
-    assert_eq!(batched_logits[2].len(), 1);
-    for row_logits in &batched_logits {
-        for option_logit in row_logits {
-            assert!(option_logit.is_finite());
-        }
-    }
-}
+    .unwrap();
+    assert_eq!(
+        [batched[0].len(), batched[1].len(), batched[2].len()],
+        [2, 5, 1]
+    );
+    let short_alone =
+        tuned_head_logits(&runtime, &tensors, &empty_tuned, &config, &[short_row(0)]).unwrap();
+    let long_alone =
+        tuned_head_logits(&runtime, &tensors, &empty_tuned, &config, &[long_row()]).unwrap();
+    assert!(largest_difference(&batched[0], &short_alone[0]) <= LOGIT_TOLERANCE);
+    assert!(largest_difference(&batched[1], &long_alone[0]) <= LOGIT_TOLERANCE);
 
-#[test]
-#[file_serial]
-fn should_score_the_same_row_differently_for_a_different_question_type() {
-    let runtime = initialize_test_runtime();
-    let configuration = synthetic_configuration(2);
-    let tensors = load_synthetic_weights(&runtime, &synthetic_head_tensors(&runtime, 2));
-    let mut other_type_row = short_row();
-    other_type_row.question_type_index = 2;
-    let choice_logits = head_logits(&runtime, &tensors, &configuration, &[short_row()])
-        .expect("the head should score a choice row");
-    let noul_logits = head_logits(&runtime, &tensors, &configuration, &[other_type_row])
-        .expect("the head should score a noul row");
-    assert!(largest_difference(&choice_logits[0], &noul_logits[0]) > 0.0);
-}
+    // Question type sensitivity + tuned bias override (+1.0 shifts every logit by +1.0).
+    let other_type =
+        tuned_head_logits(&runtime, &tensors, &empty_tuned, &config, &[short_row(2)]).unwrap();
+    assert!(largest_difference(&short_alone[0], &other_type[0]) > 0.0);
 
-#[test]
-#[file_serial]
-fn should_score_markers_with_no_head_layers() {
-    let runtime = initialize_test_runtime();
-    let configuration = synthetic_configuration(0);
-    let tensors = load_synthetic_weights(&runtime, &synthetic_head_tensors(&runtime, 0));
-    let headless_logits = head_logits(&runtime, &tensors, &configuration, &[short_row()])
-        .expect("a headless checkpoint should still score");
-    assert_eq!(headless_logits[0].len(), 2);
-}
-
-#[test]
-#[file_serial]
-fn should_name_the_head_tensor_an_artifact_is_missing() {
-    let runtime = initialize_test_runtime();
-    let configuration = synthetic_configuration(2);
-    let mut named_tensors = synthetic_head_tensors(&runtime, 2);
-    named_tensors.retain(|(tensor_name, _)| tensor_name != "scorer.layers.3.bias");
-    let tensors = load_synthetic_weights(&runtime, &named_tensors);
-    let Err(ModernBertTrunkError::UnavailableTensor { tensor_name, .. }) =
-        head_logits(&runtime, &tensors, &configuration, &[short_row()])
-    else {
-        panic!("a missing head tensor must be reported by name");
-    };
-    assert_eq!(tensor_name, "scorer.layers.3.bias");
-}
-
-#[test]
-#[file_serial]
-fn should_read_a_trained_scorer_tensor_in_place_of_the_shipped_one() {
-    let runtime = initialize_test_runtime();
-    let configuration = synthetic_configuration(2);
-    let tensors = load_synthetic_weights(&runtime, &synthetic_head_tensors(&runtime, 2));
     let shipped_bias = runtime
         .astype(
             &tensors.tensor("scorer.layers.3.bias").unwrap(),
@@ -313,26 +222,44 @@ fn should_read_a_trained_scorer_tensor_in_place_of_the_shipped_one() {
         )
         .unwrap()
         .to_vec_f32()
-        .unwrap();
-    // The final bias adds to every option's logit, so raising it by one must
-    // raise every logit by exactly one and change nothing else.
-    let raised_bias = MlxArray::from_f32(&[shipped_bias[0] + 1.0], &[1]).unwrap();
-    let mut tuned_tensors = BTreeMap::new();
-    tuned_tensors.insert("scorer.layers.3.bias".to_owned(), raised_bias);
-    let shipped_logits = head_logits(&runtime, &tensors, &configuration, &[long_row()]).unwrap();
-    let tuned_logits = tuned_head_logits(
-        &runtime,
-        &tensors,
-        &tuned_tensors,
-        &configuration,
-        &[long_row()],
-    )
-    .unwrap();
-    assert_eq!(tuned_logits[0].len(), shipped_logits[0].len());
-    for (tuned_logit, shipped_logit) in tuned_logits[0].iter().zip(&shipped_logits[0]) {
-        assert!(
-            (tuned_logit - shipped_logit - 1.0).abs() <= LOGIT_TOLERANCE,
-            "{tuned_logit} vs {shipped_logit}"
-        );
+        .unwrap()[0];
+    let mut tuned = BTreeMap::new();
+    tuned.insert(
+        "scorer.layers.3.bias".to_owned(),
+        MlxArray::from_f32(&[shipped_bias + 1.0], &[1]).unwrap(),
+    );
+    let tuned_out = tuned_head_logits(&runtime, &tensors, &tuned, &config, &[long_row()]).unwrap();
+    for (tuned_val, shipped_val) in tuned_out[0].iter().zip(&long_alone[0]) {
+        assert!((tuned_val - shipped_val - 1.0).abs() <= LOGIT_TOLERANCE);
     }
+
+    // Boundary (0 head layers) and negative (missing tensor named in error).
+    let zero_config = synthetic_configuration(0);
+    let zero_tensors = load_synthetic_weights(&runtime, &synthetic_head_tensors(&runtime, 0));
+    assert_eq!(
+        tuned_head_logits(
+            &runtime,
+            &zero_tensors,
+            &empty_tuned,
+            &zero_config,
+            &[short_row(0)]
+        )
+        .unwrap()[0]
+            .len(),
+        2
+    );
+
+    let mut incomplete = synthetic_head_tensors(&runtime, 0);
+    incomplete.retain(|(name, _)| name != "scorer.layers.3.bias");
+    let bad_tensors = load_synthetic_weights(&runtime, &incomplete);
+    let Err(ModernBertTrunkError::UnavailableTensor { tensor_name, .. }) = tuned_head_logits(
+        &runtime,
+        &bad_tensors,
+        &empty_tuned,
+        &zero_config,
+        &[short_row(0)],
+    ) else {
+        panic!("missing head tensor must be named");
+    };
+    assert_eq!(tensor_name, "scorer.layers.3.bias");
 }

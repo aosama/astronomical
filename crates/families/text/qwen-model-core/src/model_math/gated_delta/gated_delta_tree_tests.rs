@@ -133,46 +133,22 @@ fn sequence_outputs(runtime: &MlxRuntime, inputs: &RecurrenceInputs) -> MlxArray
     .0
 }
 
-#[test]
-#[file_serial]
-#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
-fn should_match_the_sequence_kernel_bit_for_bit_on_a_chain() {
-    let runtime = test_runtime();
-    let inputs = recurrence_inputs(&runtime, 6, 3);
+fn assert_chain_and_spread_parity(runtime: &MlxRuntime) {
     let chain = [None, Some(0), Some(1), Some(2), Some(3), Some(4)];
-    assert_eq!(
-        bits(&runtime, &tree_outputs(&runtime, &inputs, &chain)),
-        bits(&runtime, &sequence_outputs(&runtime, &inputs))
-    );
-}
-
-/// The chain comparison again with inputs 20 and 200 times further from
-/// zero: kernels that agree near zero can part far from it (issue #2599).
-#[test]
-#[file_serial]
-#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
-fn should_match_the_sequence_kernel_bit_for_bit_on_inputs_far_from_zero() {
-    let runtime = test_runtime();
-    let chain = [None, Some(0), Some(1), Some(2), Some(3), Some(4)];
-    for (seed, input_spread) in [(11, 20.0_f32), (12, 200.0)] {
-        let inputs = recurrence_inputs_of_spread(&runtime, 6, seed, input_spread);
+    for (seed, input_spread) in [(3_u64, 1.0_f32), (11, 20.0), (12, 200.0)] {
+        let inputs = recurrence_inputs_of_spread(runtime, 6, seed, input_spread);
         assert_eq!(
-            bits(&runtime, &tree_outputs(&runtime, &inputs, &chain)),
-            bits(&runtime, &sequence_outputs(&runtime, &inputs)),
+            bits(runtime, &tree_outputs(runtime, &inputs, &chain)),
+            bits(runtime, &sequence_outputs(runtime, &inputs)),
             "inputs {input_spread} times further from zero"
         );
     }
 }
 
-#[test]
-#[file_serial]
-#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
-fn should_give_every_branch_row_what_its_chain_alone_would_give() {
-    let runtime = test_runtime();
-    let inputs = recurrence_inputs(&runtime, 7, 5);
-    // Two branches under the anchor, one three deep, and a sibling pair.
+fn assert_branch_row_and_replay_parity(runtime: &MlxRuntime) {
+    let inputs = recurrence_inputs(runtime, 7, 5);
     let parents = [None, Some(0), Some(0), Some(1), Some(3), Some(2), Some(3)];
-    let tree = bits(&runtime, &tree_outputs(&runtime, &inputs, &parents));
+    let tree = bits(runtime, &tree_outputs(runtime, &inputs, &parents));
     let row_width = (VALUE_HEAD_COUNT * VALUE_HEAD_DIMENSION) as usize;
     let chains: [&[i32]; 7] = [
         &[0],
@@ -185,47 +161,41 @@ fn should_give_every_branch_row_what_its_chain_alone_would_give() {
     ];
     for (row, chain) in chains.iter().enumerate() {
         let alone = bits(
-            &runtime,
-            &sequence_outputs(&runtime, &gathered(&runtime, &inputs, chain)),
-        );
-        let last_output = &alone[(chain.len() - 1) * row_width..];
-        assert_eq!(
-            &tree[row * row_width..(row + 1) * row_width],
-            last_output,
-            "row {row}"
-        );
-    }
-}
-
-#[test]
-#[file_serial]
-#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
-fn should_give_a_copied_chain_below_a_branch_what_its_chain_alone_gives() {
-    let runtime = test_runtime();
-    let inputs = recurrence_inputs(&runtime, 8, 7);
-    // A small tree, then a copied run continuing row 3 for four rows.
-    let parents = [
-        None,
-        Some(0),
-        Some(0),
-        Some(1),
-        Some(3),
-        Some(4),
-        Some(5),
-        Some(6),
-    ];
-    let tree = bits(&runtime, &tree_outputs(&runtime, &inputs, &parents));
-    let row_width = (VALUE_HEAD_COUNT * VALUE_HEAD_DIMENSION) as usize;
-    let chains: [&[i32]; 3] = [&[0, 2], &[0, 1, 3, 4, 5], &[0, 1, 3, 4, 5, 6, 7]];
-    for (row, chain) in [(2, chains[0]), (5, chains[1]), (7, chains[2])] {
-        let alone = bits(
-            &runtime,
-            &sequence_outputs(&runtime, &gathered(&runtime, &inputs, chain)),
+            runtime,
+            &sequence_outputs(runtime, &gathered(runtime, &inputs, chain)),
         );
         assert_eq!(
             &tree[row * row_width..(row + 1) * row_width],
             &alone[(chain.len() - 1) * row_width..],
             "row {row}"
+        );
+    }
+
+    let replay_inputs = recurrence_inputs(runtime, 7, 11);
+    let replay_kernel = qwen3_5_gated_delta_replay_kernel().expect("the replay kernel declares");
+    let sequence_kernel = qwen3_5_gated_delta_kernel().expect("the sequence kernel declares");
+    for kept in [vec![0], vec![0, 2, 5], vec![0, 1, 3, 4, 6]] {
+        let kept_rows = runtime
+            .array_from_i32(&kept, &[kept.len() as i32])
+            .expect("kept rows build");
+        let replayed = qwen3_5_gated_delta_replay(
+            runtime,
+            &replay_kernel,
+            &replay_inputs.as_gated_delta_inputs(),
+            &kept_rows,
+        )
+        .expect("the replay runs");
+        let alone = gathered(runtime, &replay_inputs, &kept);
+        let (_outputs, expected_state) = qwen3_5_gated_delta_sequence(
+            runtime,
+            Some(&sequence_kernel),
+            &alone.as_gated_delta_inputs(),
+        )
+        .expect("the sequence recurrence runs");
+        assert_eq!(
+            bits(runtime, &replayed),
+            bits(runtime, &expected_state),
+            "kept rows {kept:?}"
         );
     }
 }
@@ -240,40 +210,6 @@ fn should_pad_every_chain_to_the_longest_and_list_it_from_the_anchor() {
         chains.row_chains,
         vec![0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 1, 3, 0]
     );
-}
-
-#[test]
-#[file_serial]
-#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
-fn should_replay_kept_rows_to_the_sequence_kernels_final_state_bit_for_bit() {
-    let runtime = test_runtime();
-    let inputs = recurrence_inputs(&runtime, 7, 11);
-    let replay_kernel = qwen3_5_gated_delta_replay_kernel().expect("the replay kernel declares");
-    let sequence_kernel = qwen3_5_gated_delta_kernel().expect("the sequence kernel declares");
-    for kept in [vec![0], vec![0, 2, 5], vec![0, 1, 3, 4, 6]] {
-        let kept_rows = runtime
-            .array_from_i32(&kept, &[kept.len() as i32])
-            .expect("kept rows build");
-        let replayed = qwen3_5_gated_delta_replay(
-            &runtime,
-            &replay_kernel,
-            &inputs.as_gated_delta_inputs(),
-            &kept_rows,
-        )
-        .expect("the replay runs");
-        let alone = gathered(&runtime, &inputs, &kept);
-        let (_outputs, expected_state) = qwen3_5_gated_delta_sequence(
-            &runtime,
-            Some(&sequence_kernel),
-            &alone.as_gated_delta_inputs(),
-        )
-        .expect("the sequence recurrence runs");
-        assert_eq!(
-            bits(&runtime, &replayed),
-            bits(&runtime, &expected_state),
-            "kept rows {kept:?}"
-        );
-    }
 }
 
 const SHARED_ROW_STEP_START: &str = "current_keys[4];";
@@ -365,11 +301,7 @@ fn should_plan_dfs_schedule_with_zero_slots_for_chains_and_minimal_slots_for_tre
     assert_eq!(forest.dfs_schedule.load_slots, vec![-1, -1, -2, -1]);
 }
 
-#[test]
-#[file_serial]
-#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
-fn should_match_sequence_kernel_bit_for_bit_on_float16_16_row_branching_tree() {
-    let runtime = test_runtime();
+fn assert_float16_sixteen_row_branching_tree_parity(runtime: &MlxRuntime) {
     let key = runtime.random_key(79).expect("key");
     let normal_f16 = |shape: &[i32], scale: f32| {
         runtime
@@ -421,19 +353,18 @@ fn should_match_sequence_kernel_bit_for_bit_on_float16_16_row_branching_tree() {
         Some(9),
         Some(12),
     ];
-    let tree = bits(&runtime, &tree_outputs(&runtime, &inputs, &parents));
+    let tree = bits(runtime, &tree_outputs(runtime, &inputs, &parents));
     let row_width = (VALUE_HEAD_COUNT * VALUE_HEAD_DIMENSION) as usize;
-    let chains: [(usize, &[i32]); 5] = [
-        (0, &[0]),
+    for (row, chain) in [
+        (0_usize, &[0_i32][..]),
         (8, &[0, 3, 8]),
         (11, &[0, 1, 5, 11]),
         (14, &[0, 1, 4, 9, 14]),
         (15, &[0, 2, 6, 12, 15]),
-    ];
-    for (row, chain) in chains {
+    ] {
         let alone = bits(
-            &runtime,
-            &sequence_outputs(&runtime, &gathered(&runtime, &inputs, chain)),
+            runtime,
+            &sequence_outputs(runtime, &gathered(runtime, &inputs, chain)),
         );
         assert_eq!(
             &tree[row * row_width..(row + 1) * row_width],
@@ -443,20 +374,96 @@ fn should_match_sequence_kernel_bit_for_bit_on_float16_16_row_branching_tree() {
     }
 }
 
-#[test]
-#[file_serial]
-#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
-fn should_match_two_pass_replay_bit_for_bit_across_multi_round_lazy_commit_and_flush() {
-    let runtime = test_runtime();
+#[allow(clippy::too_many_arguments)]
+fn run_and_verify_lazy_commit_round(
+    runtime: &MlxRuntime,
+    round_index: usize,
+    chains: &crate::model_math::gated_delta_tree::UploadedTreeRowChains,
+    kept_vec: &[i32],
+    row_count: i32,
+    two_pass_state: &mut MlxArray,
+    pending_commit: &mut Option<PendingGatedDeltaRankACommit>,
+) {
     let tree_kernel = qwen3_5_gated_delta_tree_kernel().expect("tree kernel");
     let fused_kernel = qwen3_5_gated_delta_tree_fused_commit_kernel().expect("fused kernel");
     let fold_kernel = qwen3_5_gated_delta_fold_deltas_kernel().expect("fold kernel");
     let replay_kernel = qwen3_5_gated_delta_replay_kernel().expect("replay kernel");
 
-    // Exercise branching single-root (SAVED_SLOTS > 0), linear chain (SAVED_SLOTS == 0),
-    // and multi-root forest (MULTI_ROOT == 1, load_slot == -2) across 3 consecutive rounds,
-    // plus both <= 7-element constant-space and >= 8-element device-space kept_rows.
-    let branching_parents: [Option<usize>; 8] = [
+    let mut round_inputs =
+        recurrence_inputs_of_spread(runtime, row_count, 100 + round_index as u64, 5.0);
+    round_inputs.recurrent_state = two_pass_state.retain().expect("retain state");
+    let expected_outputs = qwen3_5_gated_delta_tree(
+        runtime,
+        &tree_kernel,
+        &round_inputs.as_gated_delta_inputs(),
+        chains,
+    )
+    .expect("baseline tree");
+    let kept_array = runtime
+        .array_from_i32(kept_vec, &[kept_vec.len() as i32])
+        .expect("kept array");
+    let expected_next_state = qwen3_5_gated_delta_replay(
+        runtime,
+        &replay_kernel,
+        &round_inputs.as_gated_delta_inputs(),
+        &kept_array,
+    )
+    .expect("baseline replay");
+
+    let (actual_outputs, round_deltas, base_for_this_round) = match pending_commit.take() {
+        None => {
+            let (outs, deltas) = qwen3_5_gated_delta_tree_with_deltas(
+                runtime,
+                &tree_kernel,
+                &round_inputs.as_gated_delta_inputs(),
+                chains,
+            )
+            .expect("round 0 tree with deltas");
+            (outs, deltas, two_pass_state.retain().unwrap())
+        }
+        Some(pending) => {
+            let (outs, deltas, committed_base) = qwen3_5_gated_delta_tree_fused_commit(
+                runtime,
+                &fused_kernel,
+                &round_inputs.as_gated_delta_inputs(),
+                &pending,
+                chains,
+            )
+            .expect("fused prologue tree");
+            assert_eq!(
+                bits(runtime, &committed_base),
+                bits(runtime, two_pass_state),
+                "fused prologue committed base state mismatch entering round {round_index}"
+            );
+            (outs, deltas, committed_base)
+        }
+    };
+    assert_eq!(
+        bits(runtime, &actual_outputs),
+        bits(runtime, &expected_outputs),
+        "outputs mismatch at round {round_index}"
+    );
+
+    let next_pending = PendingGatedDeltaRankACommit {
+        base_state: base_for_this_round,
+        keys: round_inputs.keys,
+        decays: round_inputs.decays,
+        deltas: round_deltas,
+        kept_rows: kept_array,
+    };
+    let folded_state =
+        qwen3_5_gated_delta_fold_deltas(runtime, &fold_kernel, &next_pending).expect("fold deltas");
+    assert_eq!(
+        bits(runtime, &folded_state),
+        bits(runtime, &expected_next_state),
+        "fold_deltas mismatch at round {round_index}"
+    );
+    *pending_commit = Some(next_pending);
+    *two_pass_state = expected_next_state;
+}
+
+fn assert_multi_round_lazy_commit_and_flush(runtime: &MlxRuntime) {
+    let branching_parents = [
         None,
         Some(0),
         Some(0),
@@ -466,7 +473,7 @@ fn should_match_two_pass_replay_bit_for_bit_across_multi_round_lazy_commit_and_f
         Some(3),
         Some(4),
     ];
-    let chain_parents: [Option<usize>; 8] = [
+    let chain_parents = [
         None,
         Some(0),
         Some(1),
@@ -476,109 +483,52 @@ fn should_match_two_pass_replay_bit_for_bit_across_multi_round_lazy_commit_and_f
         Some(5),
         Some(6),
     ];
-    let multi_root_parents: [Option<usize>; 4] = [None, Some(0), None, Some(2)];
-
+    let multi_root_parents = [None, Some(0), None, Some(2)];
     let schedules = [
         (
             TreeRowChains::from_parent_rows(&branching_parents)
-                .upload(&runtime)
+                .upload(runtime)
                 .unwrap(),
             vec![0_i32, 1, 3, 6],
             8_i32,
         ),
         (
             TreeRowChains::from_parent_rows(&chain_parents)
-                .upload(&runtime)
+                .upload(runtime)
                 .unwrap(),
             vec![0_i32, 1, 2, 3, 4, 5, 6, 7],
             8_i32,
         ),
         (
             TreeRowChains::from_parent_rows(&multi_root_parents)
-                .upload(&runtime)
+                .upload(runtime)
                 .unwrap(),
             vec![2_i32, 3],
             4_i32,
         ),
     ];
-
-    let mut two_pass_state = recurrence_inputs(&runtime, 8, 91).recurrent_state;
-    let mut pending_commit: Option<PendingGatedDeltaRankACommit> = None;
-
+    let mut two_pass_state = recurrence_inputs(runtime, 8, 91).recurrent_state;
+    let mut pending_commit = None;
     for (round_index, (chains, kept_vec, row_count)) in schedules.iter().enumerate() {
-        let mut round_inputs =
-            recurrence_inputs_of_spread(&runtime, *row_count, 100 + round_index as u64, 5.0);
-        round_inputs.recurrent_state = two_pass_state.retain().expect("retain state");
-
-        let expected_outputs = qwen3_5_gated_delta_tree(
-            &runtime,
-            &tree_kernel,
-            &round_inputs.as_gated_delta_inputs(),
+        run_and_verify_lazy_commit_round(
+            runtime,
+            round_index,
             chains,
-        )
-        .expect("baseline tree");
-        let kept_array = runtime
-            .array_from_i32(kept_vec, &[kept_vec.len() as i32])
-            .expect("kept array");
-        let expected_next_state = qwen3_5_gated_delta_replay(
-            &runtime,
-            &replay_kernel,
-            &round_inputs.as_gated_delta_inputs(),
-            &kept_array,
-        )
-        .expect("baseline replay");
-
-        let (actual_outputs, round_deltas, base_for_this_round) = match pending_commit.take() {
-            None => {
-                let (outs, deltas) = qwen3_5_gated_delta_tree_with_deltas(
-                    &runtime,
-                    &tree_kernel,
-                    &round_inputs.as_gated_delta_inputs(),
-                    chains,
-                )
-                .expect("round 0 tree with deltas");
-                (outs, deltas, two_pass_state.retain().unwrap())
-            }
-            Some(pending) => {
-                let (outs, deltas, committed_base) = qwen3_5_gated_delta_tree_fused_commit(
-                    &runtime,
-                    &fused_kernel,
-                    &round_inputs.as_gated_delta_inputs(),
-                    &pending,
-                    chains,
-                )
-                .expect("fused prologue tree");
-                assert_eq!(
-                    bits(&runtime, &committed_base),
-                    bits(&runtime, &two_pass_state),
-                    "fused prologue committed base state mismatch entering round {round_index}"
-                );
-                (outs, deltas, committed_base)
-            }
-        };
-
-        assert_eq!(
-            bits(&runtime, &actual_outputs),
-            bits(&runtime, &expected_outputs),
-            "outputs mismatch at round {round_index}"
+            kept_vec,
+            *row_count,
+            &mut two_pass_state,
+            &mut pending_commit,
         );
-
-        let next_pending = PendingGatedDeltaRankACommit {
-            base_state: base_for_this_round,
-            keys: round_inputs.keys,
-            decays: round_inputs.decays,
-            deltas: round_deltas,
-            kept_rows: kept_array,
-        };
-        let folded_state = qwen3_5_gated_delta_fold_deltas(&runtime, &fold_kernel, &next_pending)
-            .expect("fold deltas");
-        assert_eq!(
-            bits(&runtime, &folded_state),
-            bits(&runtime, &expected_next_state),
-            "fold_deltas mismatch at round {round_index}"
-        );
-
-        pending_commit = Some(next_pending);
-        two_pass_state = expected_next_state;
     }
+}
+
+#[test]
+#[file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
+fn should_match_sequence_and_replay_kernels_across_chains_trees_spreads_and_lazy_commits() {
+    let runtime = test_runtime();
+    assert_chain_and_spread_parity(&runtime);
+    assert_branch_row_and_replay_parity(&runtime);
+    assert_float16_sixteen_row_branching_tree_parity(&runtime);
+    assert_multi_round_lazy_commit_and_flush(&runtime);
 }

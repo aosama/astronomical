@@ -72,23 +72,40 @@ fn should_gate_gathered_qsa_at_exact_crossover_boundaries() {
     assert!(!should_use_gathered_sparse_attention(1, 16000, 512, 0));
 }
 
-#[test]
-#[file_serial]
-fn should_match_dense_masked_sdpa_for_single_query_with_and_without_tail() {
-    let runtime = test_runtime();
+fn assert_gathered_matches_reference(
+    runtime: &MlxRuntime,
+    gathered: &mlx_bridge::MlxArray,
+    reference: &mlx_bridge::MlxArray,
+    label: &str,
+) {
+    let gathered_f32 = runtime.astype(gathered, MlxDtype::Float32).unwrap();
+    let reference_f32 = runtime.astype(reference, MlxDtype::Float32).unwrap();
+    runtime
+        .evaluate_arrays(&[&gathered_f32, &reference_f32])
+        .unwrap();
+    let max_diff = gathered_f32
+        .to_vec_f32()
+        .unwrap()
+        .iter()
+        .zip(reference_f32.to_vec_f32().unwrap().iter())
+        .map(|(left, right)| (left - right).abs())
+        .fold(0.0_f32, f32::max);
+    assert!(max_diff <= 1e-4, "{label} diverged by {max_diff}");
+}
+
+fn assert_single_query_gathered_sdpa(runtime: &MlxRuntime) {
     let compress_ratio = 4;
     let scale = (64.0_f32).sqrt().recip();
     for key_count in [32, 35] {
-        let queries = deterministic_bf16(&runtime, &[1, 4, 1, 64], 1.1);
-        let keys = deterministic_bf16(&runtime, &[1, 2, key_count, 64], 2.3);
-        let values = deterministic_bf16(&runtime, &[1, 2, key_count, 64], 3.7);
-        // Deliberately unsorted kept blocks to verify chronological sorting.
+        let queries = deterministic_bf16(runtime, &[1, 4, 1, 64], 1.1);
+        let keys = deterministic_bf16(runtime, &[1, 2, key_count, 64], 2.3);
+        let values = deterministic_bf16(runtime, &[1, 2, key_count, 64], 3.7);
         let blocks = vec![6, 1, 4, 2];
         let kept_blocks = runtime.array_from_i32(&blocks, &[1, 1, 4]).unwrap();
         let block_tokens =
-            sorted_kept_block_token_indices(&runtime, &kept_blocks, 1, compress_ratio).unwrap();
+            sorted_kept_block_token_indices(runtime, &kept_blocks, 1, compress_ratio).unwrap();
         let gathered = run_single_query_gathered_sdpa(
-            &runtime,
+            runtime,
             &queries,
             &keys,
             &values,
@@ -99,51 +116,51 @@ fn should_match_dense_masked_sdpa_for_single_query_with_and_without_tail() {
         )
         .unwrap();
         let ref_mask =
-            dense_reference_mask(&runtime, &[blocks], &[key_count], key_count, compress_ratio);
+            dense_reference_mask(runtime, &[blocks], &[key_count], key_count, compress_ratio);
         let reference = runtime
             .masked_scaled_dot_product_attention(&queries, &keys, &values, scale, &ref_mask)
             .unwrap();
-        let gathered_f32 = runtime.astype(&gathered, MlxDtype::Float32).unwrap();
-        let reference_f32 = runtime.astype(&reference, MlxDtype::Float32).unwrap();
-        runtime
-            .evaluate_arrays(&[&gathered_f32, &reference_f32])
-            .unwrap();
-        let max_diff = gathered_f32
-            .to_vec_f32()
-            .unwrap()
-            .iter()
-            .zip(reference_f32.to_vec_f32().unwrap().iter())
-            .map(|(left, right)| (left - right).abs())
-            .fold(0.0_f32, f32::max);
-        assert!(
-            max_diff <= 1e-4,
-            "single-query gathered QSA diverged by {max_diff} for key_count={key_count}"
+        assert_gathered_matches_reference(
+            runtime,
+            &gathered,
+            &reference,
+            &format!("single-query key_count={key_count}"),
         );
     }
 }
 
-#[test]
-#[file_serial]
-fn should_match_dense_masked_sdpa_for_multi_row_verify_crossing_block_boundary() {
-    let runtime = test_runtime();
-    let compress_ratio = 4;
-    let key_count = 35;
+fn assert_multi_query_gathered_sdpa(
+    runtime: &MlxRuntime,
+    compress_ratio: i32,
+    key_count: i32,
+    query_ends_vec: &[i32],
+    complete_counts_vec: &[i32],
+    blocks: &[Vec<i32>],
+) {
+    let query_count = query_ends_vec.len() as i32;
     let scale = (64.0_f32).sqrt().recip();
-    let queries = deterministic_bf16(&runtime, &[1, 4, 3, 64], 0.5);
-    let keys = deterministic_bf16(&runtime, &[1, 2, key_count, 64], 1.7);
-    let values = deterministic_bf16(&runtime, &[1, 2, key_count, 64], 2.9);
-    // 3 verify rows ending at 33 (tail 1), 34 (tail 2), 35 (tail 3).
-    let query_ends_vec = vec![33, 34, 35];
-    let complete_counts_vec = vec![8, 8, 8];
-    let blocks = vec![vec![7, 0, 5, 2], vec![6, 3, 1, 4], vec![7, 6, 2, 0]];
+    let queries = deterministic_bf16(
+        runtime,
+        &[1, 4, query_count, 64],
+        0.5 + compress_ratio as f32,
+    );
+    let keys = deterministic_bf16(runtime, &[1, 2, key_count, 64], 1.7);
+    let values = deterministic_bf16(runtime, &[1, 2, key_count, 64], 2.9);
     let flat_blocks: Vec<i32> = blocks.iter().flatten().copied().collect();
-    let kept_blocks = runtime.array_from_i32(&flat_blocks, &[1, 3, 4]).unwrap();
-    let query_ends = runtime.array_from_i32(&query_ends_vec, &[3]).unwrap();
-    let complete_counts = runtime.array_from_i32(&complete_counts_vec, &[3]).unwrap();
+    let kept_blocks = runtime
+        .array_from_i32(&flat_blocks, &[1, query_count, 4])
+        .unwrap();
+    let query_ends = runtime
+        .array_from_i32(query_ends_vec, &[query_count])
+        .unwrap();
+    let complete_counts = runtime
+        .array_from_i32(complete_counts_vec, &[query_count])
+        .unwrap();
     let block_tokens =
-        sorted_kept_block_token_indices(&runtime, &kept_blocks, 3, compress_ratio).unwrap();
+        sorted_kept_block_token_indices(runtime, &kept_blocks, query_count, compress_ratio)
+            .unwrap();
     let gathered = run_multi_query_gathered_sdpa(
-        &runtime,
+        runtime,
         &queries,
         &keys,
         &values,
@@ -154,89 +171,37 @@ fn should_match_dense_masked_sdpa_for_multi_row_verify_crossing_block_boundary()
         scale,
     )
     .unwrap();
-    let ref_mask = dense_reference_mask(
-        &runtime,
-        &blocks,
-        &query_ends_vec,
-        key_count,
-        compress_ratio,
-    );
+    let ref_mask = dense_reference_mask(runtime, blocks, query_ends_vec, key_count, compress_ratio);
     let reference = runtime
         .masked_scaled_dot_product_attention(&queries, &keys, &values, scale, &ref_mask)
         .unwrap();
-    let gathered_f32 = runtime.astype(&gathered, MlxDtype::Float32).unwrap();
-    let reference_f32 = runtime.astype(&reference, MlxDtype::Float32).unwrap();
-    runtime
-        .evaluate_arrays(&[&gathered_f32, &reference_f32])
-        .unwrap();
-    let max_diff = gathered_f32
-        .to_vec_f32()
-        .unwrap()
-        .iter()
-        .zip(reference_f32.to_vec_f32().unwrap().iter())
-        .map(|(left, right)| (left - right).abs())
-        .fold(0.0_f32, f32::max);
-    assert!(
-        max_diff <= 1e-4,
-        "multi-row gathered QSA diverged by {max_diff}"
+    assert_gathered_matches_reference(
+        runtime,
+        &gathered,
+        &reference,
+        &format!("multi-row compress_ratio={compress_ratio}"),
     );
 }
 
 #[test]
 #[file_serial]
-fn should_match_dense_masked_sdpa_for_multi_row_when_compress_ratio_is_one() {
+fn should_match_dense_masked_sdpa_across_single_and_multi_row_gathered_qsa() {
     let runtime = test_runtime();
-    let compress_ratio = 1;
-    let key_count = 16;
-    let scale = (64.0_f32).sqrt().recip();
-    let queries = deterministic_bf16(&runtime, &[1, 4, 2, 64], 0.9);
-    let keys = deterministic_bf16(&runtime, &[1, 2, key_count, 64], 1.4);
-    let values = deterministic_bf16(&runtime, &[1, 2, key_count, 64], 2.1);
-    let query_ends_vec = vec![15, 16];
-    let complete_counts_vec = vec![15, 16];
-    let blocks = vec![vec![14, 2, 9, 5], vec![15, 1, 8, 3]];
-    let flat_blocks: Vec<i32> = blocks.iter().flatten().copied().collect();
-    let kept_blocks = runtime.array_from_i32(&flat_blocks, &[1, 2, 4]).unwrap();
-    let query_ends = runtime.array_from_i32(&query_ends_vec, &[2]).unwrap();
-    let complete_counts = runtime.array_from_i32(&complete_counts_vec, &[2]).unwrap();
-    let block_tokens =
-        sorted_kept_block_token_indices(&runtime, &kept_blocks, 2, compress_ratio).unwrap();
-    let gathered = run_multi_query_gathered_sdpa(
+    assert_single_query_gathered_sdpa(&runtime);
+    assert_multi_query_gathered_sdpa(
         &runtime,
-        &queries,
-        &keys,
-        &values,
-        &block_tokens,
-        &query_ends,
-        &complete_counts,
-        compress_ratio,
-        scale,
-    )
-    .unwrap();
-    let ref_mask = dense_reference_mask(
-        &runtime,
-        &blocks,
-        &query_ends_vec,
-        key_count,
-        compress_ratio,
+        4,
+        35,
+        &[33, 34, 35],
+        &[8, 8, 8],
+        &[vec![7, 0, 5, 2], vec![6, 3, 1, 4], vec![7, 6, 2, 0]],
     );
-    let reference = runtime
-        .masked_scaled_dot_product_attention(&queries, &keys, &values, scale, &ref_mask)
-        .unwrap();
-    let gathered_f32 = runtime.astype(&gathered, MlxDtype::Float32).unwrap();
-    let reference_f32 = runtime.astype(&reference, MlxDtype::Float32).unwrap();
-    runtime
-        .evaluate_arrays(&[&gathered_f32, &reference_f32])
-        .unwrap();
-    let max_diff = gathered_f32
-        .to_vec_f32()
-        .unwrap()
-        .iter()
-        .zip(reference_f32.to_vec_f32().unwrap().iter())
-        .map(|(left, right)| (left - right).abs())
-        .fold(0.0_f32, f32::max);
-    assert!(
-        max_diff <= 1e-4,
-        "compress_ratio=1 multi-row gathered QSA diverged by {max_diff}"
+    assert_multi_query_gathered_sdpa(
+        &runtime,
+        1,
+        16,
+        &[15, 16],
+        &[15, 16],
+        &[vec![14, 2, 9, 5], vec![15, 1, 8, 3]],
     );
 }

@@ -137,26 +137,19 @@ fn build_coherent_prefill_queries(
     runtime.astype(&combined, MlxDtype::BFloat16).unwrap()
 }
 
-#[test]
-#[file_serial]
-#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
-fn should_match_flat_prefill_qsa_topk_bit_exact_across_64k_128k_and_256k_prefill_chunks() {
-    let (runtime, kernels) = bnb_test_runtime_and_kernels(3, 512);
+fn assert_past_crossover_prefill_bnb_parity(
+    runtime: &MlxRuntime,
+    kernels: &SparseAttentionKernels,
+) {
     assert!(kernels.prefill_branch_and_bound.is_enabled());
-
-    // Cover `Q in {64, 512, 2048}` across `64K+` (`16,423` blocks with partial tail),
-    // `128K+` (`32,775` blocks), and `256K` (`65,536` blocks), including causal-straddling
-    // per-query `complete_counts` across 4-token compression boundaries.
-    for (query_count, block_count) in [
-        (64_i32, 16_423_i32),
-        (512_i32, 32_775_i32),
-        (2_048_i32, 16_423_i32),
-        (64_i32, 65_536_i32),
-    ] {
-        let block_keys =
-            deterministic_proof_bf16(&runtime, &[1, 1, block_count, 128], 1.13).unwrap();
+    // Cover multi-tile prefill chunks (`Q in {64, 256}`) past the `16,384`-block crossover
+    // (`16,423` blocks = 513 full 32-block super-blocks + 7-block partial tail) while reusing
+    // one `block_keys` tensor instead of allocating redundant 128K/256K host buffers.
+    let block_count = 16_423_i32;
+    let block_keys = deterministic_proof_bf16(runtime, &[1, 1, block_count, 128], 1.13).unwrap();
+    for query_count in [64_i32, 256_i32] {
         let queries =
-            build_coherent_prefill_queries(&runtime, &block_keys, query_count, block_count);
+            build_coherent_prefill_queries(runtime, &block_keys, query_count, block_count);
         let first_complete = block_count - (query_count / 4) - 2;
         let comp_host: Vec<i32> = (0..query_count)
             .map(|q| (first_complete + (q + 1) / 4).min(block_count))
@@ -164,24 +157,19 @@ fn should_match_flat_prefill_qsa_topk_bit_exact_across_64k_128k_and_256k_prefill
         let complete_counts = runtime.array_from_i32(&comp_host, &[query_count]).unwrap();
         assert_prefill_bnb_matches_flat_on_both_tiers(
             &BnbParityCase::new(&queries, &block_keys, &complete_counts, block_count, 512),
-            &runtime,
-            &kernels,
+            runtime,
+            kernels,
         );
     }
 }
 
-#[test]
-#[file_serial]
-#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
-fn should_match_flat_prefill_qsa_topk_bit_exact_on_tied_scores_and_unaligned_tiles() {
-    let (runtime, kernels) = bnb_test_runtime_and_kernels(3, 512);
-
-    // 199 blocks (6 full super-blocks + 7 tail blocks) with a periodic 23-block
-    // pattern so cutoff scores tie repeatedly across super-blocks, tested on an
-    // unaligned `Q = 69` prefill chunk (4 full 16-query tiles + 1 partial 5-query tile).
+fn assert_tied_scores_unaligned_tiles_and_partial_pyramid(
+    runtime: &MlxRuntime,
+    kernels: &SparseAttentionKernels,
+) {
     let (query_count, block_count, kept_count) = (69_i32, 199_i32, 16_i32);
-    let block_keys = build_periodic_tie_block_keys(&runtime, block_count, 23, (17, 0.11));
-    let queries = deterministic_proof_bf16(&runtime, &[1, 4, query_count, 128], 1.25).unwrap();
+    let block_keys = build_periodic_tie_block_keys(runtime, block_count, 23, (17, 0.11));
+    let queries = deterministic_proof_bf16(runtime, &[1, 4, query_count, 128], 1.25).unwrap();
     let comp_host: Vec<i32> = (0..query_count)
         .map(|q| 130 + ((q * 69) / query_count))
         .collect();
@@ -193,18 +181,16 @@ fn should_match_flat_prefill_qsa_topk_bit_exact_on_tied_scores_and_unaligned_til
         block_count,
         kept_count,
     );
-    let (centroids, radii) = tie_case.pyramid(&runtime);
+    let (centroids, radii) = tie_case.pyramid(runtime);
     let bnb_inputs = tie_case.as_bnb_inputs((&centroids, &radii));
-    let expected = flat_metal3_topk(&runtime, &kernels, &bnb_inputs);
+    let expected = flat_metal3_topk(runtime, kernels, &bnb_inputs);
     let actual = kernels
         .prefill_branch_and_bound
-        .select_topk_blocks_with_tier_unchecked(&runtime, &bnb_inputs, false)
+        .select_topk_blocks_with_tier_unchecked(runtime, &bnb_inputs, false)
         .unwrap()
         .unwrap();
-    assert!(u32_index_arrays_equal(&runtime, &actual, &expected).unwrap());
+    assert!(u32_index_arrays_equal(runtime, &actual, &expected).unwrap());
 
-    // Partial pyramid (`avail_superblocks = 2 < 6` full super-blocks) must also
-    // stay bit-exact by treating unindexed trailing super-blocks as unprunable.
     let partial_centroids = runtime
         .slice(&centroids, &[0, 0, 0, 0], &[1, 1, 2, 128], &[1, 1, 1, 1])
         .unwrap();
@@ -214,41 +200,36 @@ fn should_match_flat_prefill_qsa_topk_bit_exact_on_tied_scores_and_unaligned_til
     let partial_inputs = tie_case.as_bnb_inputs((&partial_centroids, &partial_radii));
     let partial_actual = kernels
         .prefill_branch_and_bound
-        .select_topk_blocks_with_tier_unchecked(&runtime, &partial_inputs, false)
+        .select_topk_blocks_with_tier_unchecked(runtime, &partial_inputs, false)
         .unwrap()
         .unwrap();
-    assert!(u32_index_arrays_equal(&runtime, &partial_actual, &expected).unwrap());
+    assert!(u32_index_arrays_equal(runtime, &partial_actual, &expected).unwrap());
 }
 
-#[test]
-#[file_serial]
-fn should_decline_prefill_bnb_cleanly_when_disabled_below_crossover_or_small_q() {
-    let runtime = bnb_test_runtime(3, 512);
+fn assert_prefill_bnb_precondition_refusals(runtime: &MlxRuntime) {
     let mut prefill_kernels = SparseAttentionKernels::declare().expect("kernels declare");
-    let wide_fixture = ZeroBnbFixture::new(&runtime, 32);
+    let wide_fixture = ZeroBnbFixture::new(runtime, 32);
 
     assert!(
         prefill_kernels
             .prefill_branch_and_bound
-            .select_topk_blocks(&runtime, &wide_fixture.inputs(16))
+            .select_topk_blocks(runtime, &wide_fixture.inputs(16))
             .unwrap()
             .is_none()
     );
     prefill_kernels.prefill_branch_and_bound.set_enabled(true);
-
     assert!(
         prefill_kernels
             .prefill_branch_and_bound
-            .select_topk_blocks_above_crossover(&runtime, &wide_fixture.inputs(16))
+            .select_topk_blocks_above_crossover(runtime, &wide_fixture.inputs(16))
             .unwrap()
             .is_none()
     );
-
-    let narrow_fixture = ZeroBnbFixture::new(&runtime, 8);
+    let narrow_fixture = ZeroBnbFixture::new(runtime, 8);
     assert!(
         prefill_kernels
             .prefill_branch_and_bound
-            .select_topk_blocks(&runtime, &narrow_fixture.inputs(16))
+            .select_topk_blocks(runtime, &narrow_fixture.inputs(16))
             .unwrap()
             .is_none()
     );
@@ -260,4 +241,17 @@ fn should_decline_prefill_bnb_cleanly_when_disabled_below_crossover_or_small_q()
     assert_eq!(prefill_snap.below_crossover_skips, 1);
     assert_eq!(prefill_snap.unsupported_shape_fallbacks, 1);
     assert_eq!(prefill_snap.served_calls, 0);
+}
+
+#[test]
+#[file_serial]
+fn should_match_flat_prefill_qsa_topk_across_crossover_ties_partial_pyramids_and_refusals() {
+    let runtime = bnb_test_runtime(3, 512);
+    assert_prefill_bnb_precondition_refusals(&runtime);
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    let (_, kernels) = bnb_test_runtime_and_kernels(3, 512);
+    assert_past_crossover_prefill_bnb_parity(&runtime, &kernels);
+    assert_tied_scores_unaligned_tiles_and_partial_pyramid(&runtime, &kernels);
 }

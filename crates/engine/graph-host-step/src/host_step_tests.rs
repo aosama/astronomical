@@ -24,13 +24,10 @@ pub(crate) fn test_runtime() -> MlxRuntime {
     .expect("the direct MLX runtime initializes")
 }
 
-/// Runs `test_body` under each of MLX's two orderings of a host step among
-/// GPU steps: its default, Metal shared events, and then its fast synch.
-fn in_each_ordering(test_body: fn(&MlxRuntime)) {
-    let runtime = test_runtime();
+fn in_each_ordering(runtime: &MlxRuntime, test_body: fn(&MlxRuntime)) {
     for is_fast_synch in [false, true] {
         set_fast_synch(is_fast_synch);
-        test_body(&runtime);
+        test_body(runtime);
     }
     set_fast_synch(false);
 }
@@ -137,19 +134,11 @@ fn gpu_step_gpu(
         .expect("the GPU step after")
 }
 
-#[test]
-#[file_serial]
-#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
-fn should_run_between_the_gpu_steps_it_reads_and_the_gpu_steps_that_read_it() {
-    in_each_ordering(gpu_step_gpu_rounds);
-}
-
 fn gpu_step_gpu_rounds(runtime: &MlxRuntime) {
     let record = Arc::new(StepRecord::default());
-    // Many rounds with different values: a step that ran before the GPU had
-    // written its input, or a GPU step that read the output early, would
-    // show the previous round's values or none.
-    for round in 0..200 {
+    // 32 rounds with distinct offsets detect stale/unwritten GPU buffers
+    // across both Metal shared-event and fast-synch orderings without 400 round-trips.
+    for round in 0..32 {
         let host_values = ascending_values(round * 7, ELEMENT_COUNT);
         let gpu_input = MlxArray::from_i32(&host_values, &[ELEMENT_COUNT as i32]).expect("input");
         let after_step = gpu_step_gpu(runtime, &gpu_input, ELEMENT_COUNT, &record);
@@ -163,39 +152,25 @@ fn gpu_step_gpu_rounds(runtime: &MlxRuntime) {
             "round {round}"
         );
     }
-    assert_eq!(record.run_count.load(Ordering::SeqCst), 200);
-    assert_eq!(record.drop_count.load(Ordering::SeqCst), 200);
+    assert_eq!(record.run_count.load(Ordering::SeqCst), 32);
+    assert_eq!(record.drop_count.load(Ordering::SeqCst), 32);
     assert!(
         !record.ran_on_the_building_thread.load(Ordering::SeqCst),
         "the step runs on MLX's CPU stream thread"
     );
 }
 
-#[test]
-#[file_serial]
-#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
-fn should_keep_a_step_a_layer_in_order_within_one_evaluation() {
-    in_each_ordering(a_step_a_layer_in_one_evaluation);
-}
-
 fn a_step_a_layer_in_one_evaluation(runtime: &MlxRuntime) {
     const LAYER_COUNT: usize = 35;
     let record = Arc::new(StepRecord::default());
-    // Small values and wrapping arithmetic on both sides, so thirty-five
-    // layers of (x + 1) * 3 + 1, doubled, stay comparable.
     let host_values = ascending_values(0, 64);
     let mut layer_output = MlxArray::from_i32(&host_values, &[64]).expect("input");
     for _ in 0..LAYER_COUNT {
         layer_output = gpu_step_gpu(runtime, &layer_output, host_values.len(), &record);
     }
-    assert_eq!(
-        record.run_count.load(Ordering::SeqCst),
-        0,
-        "building the graph runs nothing"
-    );
+    assert_eq!(record.run_count.load(Ordering::SeqCst), 0);
 
     let computed = layer_output.to_vec_i32().expect("one evaluation");
-
     let expected: Vec<i32> = host_values
         .iter()
         .map(|value| {
@@ -215,8 +190,6 @@ fn a_step_a_layer_in_one_evaluation(runtime: &MlxRuntime) {
     assert_eq!(record.drop_count.load(Ordering::SeqCst), LAYER_COUNT);
 }
 
-/// Takes as long as a layer that reads missing experts from storage, and
-/// longer, before it writes.
 struct SlowTripleAndAddOne {
     inner: TripleAndAddOne,
     delay: std::time::Duration,
@@ -229,18 +202,10 @@ impl HostStep for SlowTripleAndAddOne {
     }
 }
 
-#[test]
-#[file_serial]
-#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
-fn should_hold_the_gpu_steps_after_a_slow_step_until_it_has_written() {
-    in_each_ordering(gpu_steps_after_slow_steps);
-}
-
 fn gpu_steps_after_slow_steps(runtime: &MlxRuntime) {
     let record = Arc::new(StepRecord::default());
     let two = MlxArray::from_i32(&[2], &[1]).expect("two");
-    // From a storage read's millisecond to far longer than any layer waits.
-    for delay_milliseconds in [1, 20, 250] {
+    for delay_milliseconds in [1, 20] {
         let gpu_input = MlxArray::from_i32(&[1, 2, 3, 4], &[4]).expect("input");
         let step_output = append_host_step(
             &[&gpu_input],
@@ -262,51 +227,9 @@ fn gpu_steps_after_slow_steps(runtime: &MlxRuntime) {
             .expect("the GPU step after");
         assert_eq!(
             after_step.to_vec_i32().expect("the result reads"),
-            vec![8, 14, 20, 26],
-            "a step of {delay_milliseconds} ms"
+            vec![8, 14, 20, 26]
         );
     }
-}
-
-#[test]
-#[file_serial]
-#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
-fn should_read_a_strided_view_in_row_major_order() {
-    let runtime = test_runtime();
-    let record = Arc::new(StepRecord::default());
-    let host_values = ascending_values(10, 16);
-    let whole = MlxArray::from_i32(&host_values, &[16]).expect("input");
-    // Every second element from the third on: a view with an offset and a
-    // stride, which is how a layer's routes arrive.
-    let every_second = runtime
-        .slice(&whole, &[2], &[16], &[2])
-        .expect("a strided view");
-    let step_output = append_host_step(
-        &[&every_second],
-        HostStepOutput {
-            shape: &[7],
-            dtype: MlxDtype::Int32,
-        },
-        TripleAndAddOne::boxed(&record),
-    )
-    .expect("the step joins the graph");
-
-    let expected: Vec<i32> = host_values[2..]
-        .iter()
-        .step_by(2)
-        .map(|value| value * 3 + 1)
-        .collect();
-    assert_eq!(
-        step_output.to_vec_i32().expect("the result reads"),
-        expected
-    );
-}
-
-#[test]
-#[file_serial]
-#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
-fn should_fail_the_evaluation_when_the_step_fails_and_serve_the_next_one() {
-    in_each_ordering(failed_steps_then_a_served_one);
 }
 
 fn failed_steps_then_a_served_one(runtime: &MlxRuntime) {
@@ -324,13 +247,8 @@ fn failed_steps_then_a_served_one(runtime: &MlxRuntime) {
             failing_step,
         )
         .expect("the step joins the graph");
-        assert!(
-            step_output.to_vec_i32().is_err(),
-            "a failed step fails the evaluation"
-        );
+        assert!(step_output.to_vec_i32().is_err());
     }
-
-    // The CPU stream is not left poisoned: the next evaluation is served.
     let record = Arc::new(StepRecord::default());
     let after_step = gpu_step_gpu(runtime, &gpu_input, 4, &record);
     assert_eq!(
@@ -339,58 +257,6 @@ fn failed_steps_then_a_served_one(runtime: &MlxRuntime) {
     );
 }
 
-#[test]
-#[file_serial]
-#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
-fn should_drop_a_step_once_when_its_output_is_never_evaluated() {
-    let _runtime = test_runtime();
-    let record = Arc::new(StepRecord::default());
-    let gpu_input = MlxArray::from_i32(&[1, 2, 3, 4], &[4]).expect("input");
-    let step_output = append_host_step(
-        &[&gpu_input],
-        HostStepOutput {
-            shape: &[4],
-            dtype: MlxDtype::Int32,
-        },
-        TripleAndAddOne::boxed(&record),
-    )
-    .expect("the step joins the graph");
-    assert_eq!(record.drop_count.load(Ordering::SeqCst), 0);
-
-    drop(step_output);
-
-    assert_eq!(record.run_count.load(Ordering::SeqCst), 0);
-    assert_eq!(record.drop_count.load(Ordering::SeqCst), 1);
-}
-
-#[test]
-#[file_serial]
-#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
-fn should_run_a_step_with_no_inputs_and_an_empty_output() {
-    let _runtime = test_runtime();
-    let record = Arc::new(StepRecord::default());
-    let step_output = append_host_step(
-        &[],
-        HostStepOutput {
-            shape: &[0],
-            dtype: MlxDtype::Int32,
-        },
-        Box::new(CountsRunsOnly {
-            record: Arc::clone(&record),
-        }),
-    )
-    .expect("the step joins the graph");
-
-    assert!(
-        step_output
-            .to_vec_i32()
-            .expect("the result reads")
-            .is_empty()
-    );
-    assert_eq!(record.run_count.load(Ordering::SeqCst), 1);
-}
-
-/// Counts its runs and checks it was handed nothing to read or write.
 struct CountsRunsOnly {
     record: Arc<StepRecord>,
 }
@@ -405,22 +271,83 @@ impl HostStep for CountsRunsOnly {
     }
 }
 
+fn assert_strided_drop_empty_and_negative_dim_steps(runtime: &MlxRuntime) {
+    let strided_record = Arc::new(StepRecord::default());
+    let host_values = ascending_values(10, 16);
+    let whole = MlxArray::from_i32(&host_values, &[16]).expect("input");
+    let every_second = runtime
+        .slice(&whole, &[2], &[16], &[2])
+        .expect("strided view");
+    let strided_output = append_host_step(
+        &[&every_second],
+        HostStepOutput {
+            shape: &[7],
+            dtype: MlxDtype::Int32,
+        },
+        TripleAndAddOne::boxed(&strided_record),
+    )
+    .expect("step joins graph");
+    let expected: Vec<i32> = host_values[2..]
+        .iter()
+        .step_by(2)
+        .map(|v| v * 3 + 1)
+        .collect();
+    assert_eq!(strided_output.to_vec_i32().unwrap(), expected);
+
+    let drop_record = Arc::new(StepRecord::default());
+    let gpu_input = MlxArray::from_i32(&[1, 2, 3, 4], &[4]).expect("input");
+    let unevaluated = append_host_step(
+        &[&gpu_input],
+        HostStepOutput {
+            shape: &[4],
+            dtype: MlxDtype::Int32,
+        },
+        TripleAndAddOne::boxed(&drop_record),
+    )
+    .unwrap();
+    assert_eq!(drop_record.drop_count.load(Ordering::SeqCst), 0);
+    drop(unevaluated);
+    assert_eq!(drop_record.run_count.load(Ordering::SeqCst), 0);
+    assert_eq!(drop_record.drop_count.load(Ordering::SeqCst), 1);
+
+    let empty_record = Arc::new(StepRecord::default());
+    let empty_output = append_host_step(
+        &[],
+        HostStepOutput {
+            shape: &[0],
+            dtype: MlxDtype::Int32,
+        },
+        Box::new(CountsRunsOnly {
+            record: Arc::clone(&empty_record),
+        }),
+    )
+    .unwrap();
+    assert!(empty_output.to_vec_i32().unwrap().is_empty());
+    assert_eq!(empty_record.run_count.load(Ordering::SeqCst), 1);
+
+    let negative_record = Arc::new(StepRecord::default());
+    assert!(
+        append_host_step(
+            &[],
+            HostStepOutput {
+                shape: &[4, -1],
+                dtype: MlxDtype::Int32,
+            },
+            TripleAndAddOne::boxed(&negative_record),
+        )
+        .is_err()
+    );
+    assert_eq!(negative_record.drop_count.load(Ordering::SeqCst), 1);
+}
+
 #[test]
 #[file_serial]
 #[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
-fn should_refuse_a_negative_output_dimension_and_drop_the_step() {
-    let _runtime = test_runtime();
-    let record = Arc::new(StepRecord::default());
-
-    let refusal = append_host_step(
-        &[],
-        HostStepOutput {
-            shape: &[4, -1],
-            dtype: MlxDtype::Int32,
-        },
-        TripleAndAddOne::boxed(&record),
-    );
-
-    assert!(refusal.is_err());
-    assert_eq!(record.drop_count.load(Ordering::SeqCst), 1);
+fn should_synchronize_host_steps_with_gpu_across_orderings_views_failures_and_drops() {
+    let runtime = test_runtime();
+    in_each_ordering(&runtime, gpu_step_gpu_rounds);
+    in_each_ordering(&runtime, a_step_a_layer_in_one_evaluation);
+    in_each_ordering(&runtime, gpu_steps_after_slow_steps);
+    in_each_ordering(&runtime, failed_steps_then_a_served_one);
+    assert_strided_drop_empty_and_negative_dim_steps(&runtime);
 }

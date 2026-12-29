@@ -219,14 +219,12 @@ fn quantized_disk_embedding_fixture(
     (shard_path, disk_embedding_rows)
 }
 
-#[test]
-#[file_serial]
-fn should_embed_quantized_tokens_exactly_like_the_resident_table() {
-    let runtime = test_runtime();
-    let shard_directory = tempfile::tempdir().expect("a shard folder should exist");
-    let (shard_path, disk_embedding_rows) =
-        quantized_disk_embedding_fixture(shard_directory.path());
-    let resident_form = resident_quantized_form(&runtime, &shard_path);
+fn assert_quantized_and_host_token_disk_embeddings(
+    runtime: &MlxRuntime,
+    shard_directory: &std::path::Path,
+) {
+    let (shard_path, disk_embedding_rows) = quantized_disk_embedding_fixture(shard_directory);
+    let resident_form = resident_quantized_form(runtime, &shard_path);
     let Qwen3_5AffineWeights::Quantized {
         packed_weight,
         quantization_scales,
@@ -236,7 +234,7 @@ fn should_embed_quantized_tokens_exactly_like_the_resident_table() {
     else {
         panic!("the fixture form should be quantized");
     };
-    let indices = token_indices(&runtime, &SHAKESPEARE_LIKE_TOKEN_IDS);
+    let indices = token_indices(runtime, &SHAKESPEARE_LIKE_TOKEN_IDS);
     let resident_embeddings = runtime
         .dequantize_affine(
             &runtime
@@ -252,120 +250,57 @@ fn should_embed_quantized_tokens_exactly_like_the_resident_table() {
             QUANTIZATION_BITS,
         )
         .expect("the resident rows should dequantize");
-
     let disk_embeddings = disk_embedding_rows
-        .embed_tokens(&runtime, &indices, &resident_form)
+        .embed_tokens(runtime, &indices, &resident_form)
         .expect("the disk rows should embed");
-
-    let (disk_shape, disk_values) = as_float32_values(&runtime, &disk_embeddings);
-    let (resident_shape, resident_values) = as_float32_values(&runtime, &resident_embeddings);
-    assert_eq!(disk_shape, [1, 5, HIDDEN_SIZE as i32]);
-    assert_eq!(disk_shape, resident_shape);
+    let expected_values = as_float32_values(runtime, &disk_embeddings);
+    assert_eq!(expected_values.0, [1, 5, HIDDEN_SIZE as i32]);
     assert_eq!(
-        disk_values, resident_values,
-        "disk rows must match the resident table exactly"
+        expected_values,
+        as_float32_values(runtime, &resident_embeddings)
     );
-}
 
-#[test]
-#[file_serial]
-fn should_embed_bfloat16_tokens_exactly_like_the_resident_table() {
-    let runtime = test_runtime();
-    let shard_directory = tempfile::tempdir().expect("a shard folder should exist");
-    let fixture_tensors = vec![bfloat16_fixture_tensor()];
-    let (shard_path, absolute_starts) =
-        write_fixture_shard(shard_directory.path(), &fixture_tensors);
-    let disk_embedding_rows = Qwen3_5DiskEmbeddingRows {
-        weight_table: table_over(&shard_path, absolute_starts[0], &fixture_tensors[0]),
-        affine_tables: None,
-    };
-    let resident_table = runtime
-        .load_safetensors(
-            std::fs::File::open(&shard_path).expect("the shard should open"),
-            None,
-        )
-        .expect("the resident map should load")
-        .tensor("language_model.model.embed_tokens.weight")
-        .expect("the table should be present");
-    let indices = token_indices(&runtime, &SHAKESPEARE_LIKE_TOKEN_IDS);
-    let resident_embeddings = runtime
-        .take_axis(&resident_table, &indices, 0)
-        .expect("the resident rows should gather");
-
-    let disk_embeddings = disk_embedding_rows
-        .embed_tokens(
-            &runtime,
-            &indices,
-            &Qwen3_5AffineWeights::Unquantized {
-                weight: resident_table,
-            },
-        )
-        .expect("the disk rows should embed");
-
+    let host_ids: Vec<u32> = SHAKESPEARE_LIKE_TOKEN_IDS
+        .iter()
+        .map(|&token_id| token_id as u32)
+        .collect();
+    let counts_before = graph_host_step::evaluation_counts();
+    let host_embeddings = disk_embedding_rows
+        .embed_host_token_ids(runtime, &host_ids, &resident_form)
+        .expect("host-id embedding should succeed");
     assert_eq!(
-        as_float32_values(&runtime, &disk_embeddings),
-        as_float32_values(&runtime, &resident_embeddings)
+        graph_host_step::evaluation_counts()
+            .blocking_evaluations
+            .saturating_sub(counts_before.blocking_evaluations),
+        0
     );
-}
-
-#[test]
-#[file_serial]
-fn should_reject_a_token_one_past_the_last_row() {
-    let runtime = test_runtime();
-    let shard_directory = tempfile::tempdir().expect("a shard folder should exist");
-    let fixture_tensors = vec![bfloat16_fixture_tensor()];
-    let (shard_path, absolute_starts) =
-        write_fixture_shard(shard_directory.path(), &fixture_tensors);
-    let disk_embedding_rows = Qwen3_5DiskEmbeddingRows {
-        weight_table: table_over(&shard_path, absolute_starts[0], &fixture_tensors[0]),
-        affine_tables: None,
-    };
-    let resident_form = Qwen3_5AffineWeights::Unquantized {
-        weight: runtime
-            .array_from_f32(&[0.0], &[1])
-            .expect("a placeholder array should build"),
-    };
-
-    let embedding_error = disk_embedding_rows
-        .embed_tokens(
-            &runtime,
-            &token_indices(&runtime, &[VOCABULARY_ROW_COUNT as i32]),
-            &resident_form,
-        )
-        .expect_err("a token past the table must not embed");
-
-    let expected_description = EmbeddingRowReadError::TokenOutsideTable {
-        token_id: 16,
-        row_count: 16,
+    let host_values = as_float32_values(runtime, &host_embeddings);
+    let counts_after = graph_host_step::evaluation_counts();
+    assert_eq!(
+        counts_after
+            .cross_stream_waits
+            .saturating_sub(counts_before.cross_stream_waits),
+        0
+    );
+    if !runtime_integration::mlx_computes_on_cpu().expect("MLX backend query should succeed") {
+        assert_eq!(
+            counts_after
+                .cpu_primitives
+                .saturating_sub(counts_before.cpu_primitives),
+            0
+        );
     }
-    .to_string();
-    assert!(matches!(
-        embedding_error,
-        TextExecutionError::EmbeddingRowRead { description } if description == expected_description
-    ));
-}
+    assert_eq!(host_values, expected_values);
 
-#[test]
-#[file_serial]
-fn should_reject_tables_that_do_not_match_the_bound_form() {
-    let runtime = test_runtime();
-    let shard_directory = tempfile::tempdir().expect("a shard folder should exist");
-    let fixture_tensors = quantized_fixture_tensors();
-    let (shard_path, absolute_starts) =
-        write_fixture_shard(shard_directory.path(), &fixture_tensors);
-    // Quantized tables without their scales and biases, against a quantized form.
-    let disk_embedding_rows = Qwen3_5DiskEmbeddingRows {
-        weight_table: table_over(&shard_path, absolute_starts[0], &fixture_tensors[0]),
+    // Negative: quantized form without affine scale/bias tables is rejected.
+    let mismatched_rows = Qwen3_5DiskEmbeddingRows {
+        weight_table: disk_embedding_rows.weight_table,
         affine_tables: None,
     };
-    let resident_form = resident_quantized_form(&runtime, &shard_path);
-
-    let embedding_error = disk_embedding_rows
-        .embed_tokens(&runtime, &token_indices(&runtime, &[1, 2]), &resident_form)
-        .expect_err("mismatched tables must not embed");
-
     assert!(matches!(
-        embedding_error,
+        mismatched_rows
+            .embed_tokens(runtime, &token_indices(runtime, &[1, 2]), &resident_form)
+            .expect_err("mismatched tables must not embed"),
         TextExecutionError::InvalidTensor { .. }
     ));
 }
@@ -379,67 +314,41 @@ fn bfloat16_disk_rows(shard_directory: &std::path::Path) -> Qwen3_5DiskEmbedding
     }
 }
 
-#[test]
-#[file_serial]
-fn should_embed_one_decode_token_exactly_like_the_resident_table() {
-    let runtime = test_runtime();
-    let shard_directory = tempfile::tempdir().expect("a shard folder should exist");
-    let disk_embedding_rows = bfloat16_disk_rows(shard_directory.path());
+fn assert_bfloat16_and_single_token_disk_embeddings(
+    runtime: &MlxRuntime,
+    shard_directory: &std::path::Path,
+) -> Qwen3_5DiskEmbeddingRows {
+    let disk_embedding_rows = bfloat16_disk_rows(shard_directory);
     let resident_table = runtime
         .load_safetensors(
-            std::fs::File::open(shard_directory.path().join("model.safetensors"))
+            std::fs::File::open(shard_directory.join("model.safetensors"))
                 .expect("the shard should open"),
             None,
         )
         .expect("the resident map should load")
         .tensor("language_model.model.embed_tokens.weight")
         .expect("the table should be present");
-    let decode_token_index = token_indices(&runtime, &[9]);
-    let resident_embedding = runtime
-        .take_axis(&resident_table, &decode_token_index, 0)
-        .expect("the resident row should gather");
-
-    let disk_embedding = disk_embedding_rows
-        .embed_tokens(
-            &runtime,
-            &decode_token_index,
-            &Qwen3_5AffineWeights::Unquantized {
-                weight: resident_table,
-            },
-        )
-        .expect("the decode token should embed");
-
-    let disk_embedding_values = as_float32_values(&runtime, &disk_embedding);
-    assert_eq!(disk_embedding_values.0, [1, 1, 8]);
-    assert_eq!(
-        disk_embedding_values,
-        as_float32_values(&runtime, &resident_embedding)
-    );
-}
-
-#[test]
-#[file_serial]
-fn should_reject_token_indices_that_are_not_shaped_one_by_tokens() {
-    let runtime = test_runtime();
-    let shard_directory = tempfile::tempdir().expect("a shard folder should exist");
-    let disk_embedding_rows = bfloat16_disk_rows(shard_directory.path());
-    let flat_token_indices = runtime
-        .array_from_i32(&[1, 2, 3], &[3])
-        .expect("flat token ids should upload");
-    let placeholder_form = Qwen3_5AffineWeights::Unquantized {
-        weight: runtime
-            .array_from_f32(&[0.0], &[1])
-            .expect("a placeholder array should build"),
+    let resident_form = Qwen3_5AffineWeights::Unquantized {
+        weight: resident_table,
+    };
+    let Qwen3_5AffineWeights::Unquantized { weight: table_ref } = &resident_form else {
+        unreachable!()
     };
 
-    let embedding_error = disk_embedding_rows
-        .embed_tokens(&runtime, &flat_token_indices, &placeholder_form)
-        .expect_err("flat token indices must be rejected");
-
-    assert!(matches!(
-        embedding_error,
-        TextExecutionError::InvalidInput { .. }
-    ));
+    for ids in [&SHAKESPEARE_LIKE_TOKEN_IDS[..], &[9_i32][..]] {
+        let indices = token_indices(runtime, ids);
+        let resident_embeddings = runtime
+            .take_axis(table_ref, &indices, 0)
+            .expect("the resident rows should gather");
+        let disk_embeddings = disk_embedding_rows
+            .embed_tokens(runtime, &indices, &resident_form)
+            .expect("the disk rows should embed");
+        assert_eq!(
+            as_float32_values(runtime, &disk_embeddings),
+            as_float32_values(runtime, &resident_embeddings)
+        );
+    }
+    disk_embedding_rows
 }
 
 fn native_embedding_weights(runtime: &MlxRuntime, bound_dtype: MlxDtype) -> Qwen3_5AffineWeights {
@@ -462,125 +371,82 @@ fn bfloat16_rows(runtime: &MlxRuntime) -> MlxArray {
         .expect("the rows should cast")
 }
 
-#[test]
-#[file_serial]
-fn should_hand_disk_rows_on_in_the_dtype_the_bound_table_was_widened_to() {
-    let runtime = test_runtime();
-    let bound_table = native_embedding_weights(&runtime, MlxDtype::Float32);
-
-    let embedding_rows =
-        rows_in_bound_embedding_dtype(&runtime, bfloat16_rows(&runtime), &bound_table)
-            .expect("the rows should cast");
-
-    assert_eq!(embedding_rows.dtype(), MlxDtype::Float32);
+fn assert_disk_embedding_dtype_forwarding_and_refusals(
+    runtime: &MlxRuntime,
+    disk_embedding_rows: &Qwen3_5DiskEmbeddingRows,
+) {
+    let widened_rows = rows_in_bound_embedding_dtype(
+        runtime,
+        bfloat16_rows(runtime),
+        &native_embedding_weights(runtime, MlxDtype::Float32),
+    )
+    .expect("the rows should cast");
+    assert_eq!(widened_rows.dtype(), MlxDtype::Float32);
     assert_eq!(
-        embedding_rows
-            .to_vec_f32()
-            .expect("the rows should evaluate"),
-        vec![0.5, -0.25],
-        "the cast must not change any value"
-    );
-}
-
-#[test]
-#[file_serial]
-fn should_leave_disk_rows_alone_when_the_bound_table_kept_their_dtype() {
-    let runtime = test_runtime();
-    let bound_table = native_embedding_weights(&runtime, MlxDtype::BFloat16);
-
-    let embedding_rows =
-        rows_in_bound_embedding_dtype(&runtime, bfloat16_rows(&runtime), &bound_table)
-            .expect("the rows should pass through");
-
-    assert_eq!(embedding_rows.dtype(), MlxDtype::BFloat16);
-}
-
-#[test]
-#[file_serial]
-fn should_embed_host_token_ids_without_blocking_evaluations_or_cross_stream_waits() {
-    let runtime = test_runtime();
-    let shard_directory = tempfile::tempdir().expect("a shard folder should exist");
-    let (shard_path, disk_embedding_rows) =
-        quantized_disk_embedding_fixture(shard_directory.path());
-    let resident_form = resident_quantized_form(&runtime, &shard_path);
-    let host_ids: Vec<u32> = SHAKESPEARE_LIKE_TOKEN_IDS
-        .iter()
-        .map(|&token_id| token_id as u32)
-        .collect();
-    let indices = token_indices(&runtime, &SHAKESPEARE_LIKE_TOKEN_IDS);
-    let expected_from_device_ids = disk_embedding_rows
-        .embed_tokens(&runtime, &indices, &resident_form)
-        .expect("device-id embedding should succeed");
-    let expected_values = as_float32_values(&runtime, &expected_from_device_ids);
-
-    let counts_before_embed = graph_host_step::evaluation_counts();
-    let disk_embeddings = disk_embedding_rows
-        .embed_host_token_ids(&runtime, &host_ids, &resident_form)
-        .expect("host-id embedding should succeed");
-    let counts_after_embed = graph_host_step::evaluation_counts();
-    assert_eq!(
-        counts_after_embed
-            .blocking_evaluations
-            .saturating_sub(counts_before_embed.blocking_evaluations),
-        0,
-        "embed_host_token_ids must not force a blocking evaluation"
+        widened_rows.to_vec_f32().expect("the rows should evaluate"),
+        vec![0.5, -0.25]
     );
 
-    let host_values = as_float32_values(&runtime, &disk_embeddings);
-    let counts_after_eval = graph_host_step::evaluation_counts();
-    assert_eq!(
-        counts_after_eval
-            .cross_stream_waits
-            .saturating_sub(counts_before_embed.cross_stream_waits),
-        0,
-        "direct positional disk embedding reads must incur zero cross-stream waits"
-    );
-    // On CPU-only MLX backends (Linux CPU nightly), `dequantize_affine` and
-    // `astype` execute on the CPU stream by definition. On GPU backends
-    // (Metal / CUDA), zero CPU primitives proves no MLX SafeTensors CPU `Load`
-    // primitive was scheduled.
-    if !runtime_integration::mlx_computes_on_cpu().expect("MLX backend query should succeed") {
-        assert_eq!(
-            counts_after_eval
-                .cpu_primitives
-                .saturating_sub(counts_before_embed.cpu_primitives),
-            0,
-            "direct positional disk embedding reads must schedule zero MLX CPU primitives"
-        );
-    }
-    assert_eq!(host_values, expected_values);
-}
+    let passthrough_rows = rows_in_bound_embedding_dtype(
+        runtime,
+        bfloat16_rows(runtime),
+        &native_embedding_weights(runtime, MlxDtype::BFloat16),
+    )
+    .expect("the rows should pass through");
+    assert_eq!(passthrough_rows.dtype(), MlxDtype::BFloat16);
 
-#[test]
-#[file_serial]
-fn should_reject_empty_and_out_of_range_host_token_ids() {
-    let runtime = test_runtime();
-    let shard_directory = tempfile::tempdir().expect("a shard folder should exist");
-    let disk_embedding_rows = bfloat16_disk_rows(shard_directory.path());
     let placeholder_form = Qwen3_5AffineWeights::Unquantized {
         weight: runtime
             .array_from_f32(&[0.0], &[1])
             .expect("a placeholder array should build"),
     };
-
-    let empty_error = disk_embedding_rows
-        .embed_host_token_ids(&runtime, &[], &placeholder_form)
-        .expect_err("empty host token slice must be rejected");
-    assert!(matches!(
-        empty_error,
-        TextExecutionError::EmbeddingRowRead { .. }
-    ));
-
-    let out_of_range_error = disk_embedding_rows
-        .embed_host_token_ids(&runtime, &[VOCABULARY_ROW_COUNT as u32], &placeholder_form)
-        .expect_err("token past the table boundary must be rejected");
-    let expected_description = EmbeddingRowReadError::TokenOutsideTable {
+    let expected_oob = EmbeddingRowReadError::TokenOutsideTable {
         token_id: VOCABULARY_ROW_COUNT as i64,
         row_count: VOCABULARY_ROW_COUNT,
     }
     .to_string();
     assert!(matches!(
-        out_of_range_error,
-        TextExecutionError::EmbeddingRowRead { description } if description == expected_description
+        disk_embedding_rows
+            .embed_tokens(
+                runtime,
+                &token_indices(runtime, &[VOCABULARY_ROW_COUNT as i32]),
+                &placeholder_form,
+            )
+            .expect_err("a token past the table must not embed"),
+        TextExecutionError::EmbeddingRowRead { description } if description == expected_oob
     ));
+    let flat_token_indices = runtime
+        .array_from_i32(&[1, 2, 3], &[3])
+        .expect("flat token ids should upload");
+    assert!(matches!(
+        disk_embedding_rows
+            .embed_tokens(runtime, &flat_token_indices, &placeholder_form)
+            .expect_err("flat token indices must be rejected"),
+        TextExecutionError::InvalidInput { .. }
+    ));
+    assert!(matches!(
+        disk_embedding_rows
+            .embed_host_token_ids(runtime, &[], &placeholder_form)
+            .expect_err("empty host token slice must be rejected"),
+        TextExecutionError::EmbeddingRowRead { .. }
+    ));
+    assert!(matches!(
+        disk_embedding_rows
+            .embed_host_token_ids(runtime, &[VOCABULARY_ROW_COUNT as u32], &placeholder_form)
+            .expect_err("token past the table boundary must be rejected"),
+        TextExecutionError::EmbeddingRowRead { description } if description == expected_oob
+    ));
+}
+
+#[test]
+#[file_serial]
+fn should_embed_quantized_bfloat16_and_host_tokens_from_disk_and_reject_invalid_inputs() {
+    let runtime = test_runtime();
+    let quantized_directory = tempfile::tempdir().expect("quantized shard folder should exist");
+    let bfloat16_directory = tempfile::tempdir().expect("bfloat16 shard folder should exist");
+
+    assert_quantized_and_host_token_disk_embeddings(&runtime, quantized_directory.path());
+    let bf16_rows =
+        assert_bfloat16_and_single_token_disk_embeddings(&runtime, bfloat16_directory.path());
+    assert_disk_embedding_dtype_forwarding_and_refusals(&runtime, &bf16_rows);
 }

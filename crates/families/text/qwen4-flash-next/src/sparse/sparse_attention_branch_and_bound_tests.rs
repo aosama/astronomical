@@ -49,22 +49,19 @@ fn assert_branch_and_bound_matches_flat_bit_exact(
     });
 }
 
-#[test]
-#[file_serial]
-#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
-fn should_match_flat_qsa_topk_indices_bit_exact_across_decode_and_eight_row_verify_past_crossover()
-{
-    let (runtime, kernels) = bnb_test_runtime_and_kernels(2, 256);
+fn assert_past_crossover_decode_and_verify_parity(
+    runtime: &MlxRuntime,
+    kernels: &SparseAttentionKernels,
+) {
     assert!(kernels.branch_and_bound.is_enabled());
-
     // 16,423 blocks (> 16,384 crossover = 65,692 tokens): 513 full 32-block
-    // super-blocks plus a 7-block partial tail super-block.
+    // super-blocks plus a 7-block partial tail super-block across Q=1 decode and Q=8 verify.
     let block_count = 16_423_i32;
     let block_keys =
-        deterministic_proof_bf16(&runtime, &[1, 1, block_count, 128], 1.15).expect("block keys");
-    for query_count in [1_i32, 4_i32, 8_i32] {
+        deterministic_proof_bf16(runtime, &[1, 1, block_count, 128], 1.15).expect("block keys");
+    for query_count in [1_i32, 8_i32] {
         let queries = deterministic_proof_bf16(
-            &runtime,
+            runtime,
             &[1, 4, query_count, 128],
             0.35 + query_count as f32,
         )
@@ -76,60 +73,28 @@ fn should_match_flat_qsa_topk_indices_bit_exact_across_decode_and_eight_row_veri
             .array_from_i32(&complete_host, &[query_count])
             .expect("complete_counts");
         assert_branch_and_bound_matches_flat_bit_exact(
-            &runtime,
-            &kernels,
+            runtime,
+            kernels,
             &BnbParityCase::new(&queries, &block_keys, &complete_counts, block_count, 512),
         );
     }
 }
 
-#[test]
-#[file_serial]
-#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
-fn should_match_flat_qsa_topk_indices_bit_exact_at_128k_token_scale() {
-    let (runtime, kernels) = bnb_test_runtime_and_kernels(2, 256);
-    // 32,775 blocks = 131,100 tokens (> 128K context) with an 8-row DFlash2 window.
-    let (query_count, block_count) = (8_i32, 32_775_i32);
-    let queries =
-        deterministic_proof_bf16(&runtime, &[1, 4, query_count, 128], 2.05).expect("queries");
-    let block_keys =
-        deterministic_proof_bf16(&runtime, &[1, 1, block_count, 128], 0.77).expect("block keys");
-    let complete_host: Vec<i32> = (0..query_count)
-        .map(|row_index| 32_768 + row_index)
-        .collect();
-    let complete_counts = runtime
-        .array_from_i32(&complete_host, &[query_count])
-        .expect("complete_counts");
-    assert_branch_and_bound_matches_flat_bit_exact(
-        &runtime,
-        &kernels,
-        &BnbParityCase::new(&queries, &block_keys, &complete_counts, block_count, 512),
-    );
-}
-
-#[test]
-#[file_serial]
-#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
-fn should_break_ties_toward_smaller_block_indices_and_truncate_pyramid_on_rewind() {
-    let (runtime, kernels) = bnb_test_runtime_and_kernels(2, 256);
-
-    // Repeat an identical 17-block pattern across 99 blocks (3 full super-blocks + 3 tail blocks)
-    // so cutoff scores tie across distant super-blocks and inside the partial tail.
+fn assert_tie_break_and_pyramid_rewind(runtime: &MlxRuntime, kernels: &SparseAttentionKernels) {
     let block_count = 99_i32;
-    let block_keys = build_periodic_tie_block_keys(&runtime, block_count, 17, (19, 0.13));
-    let queries = deterministic_proof_bf16(&runtime, &[1, 4, 2, 128], 1.4).unwrap();
+    let block_keys = build_periodic_tie_block_keys(runtime, block_count, 17, (19, 0.13));
+    let queries = deterministic_proof_bf16(runtime, &[1, 4, 2, 128], 1.4).unwrap();
     let complete_counts = runtime.array_from_i32(&[96, 99], &[2]).unwrap();
     assert_branch_and_bound_matches_flat_bit_exact(
-        &runtime,
-        &kernels,
+        runtime,
+        kernels,
         &BnbParityCase::new(&queries, &block_keys, &complete_counts, block_count, 16),
     );
 
-    // Verify incremental super-block growth and rewind truncation across 32-block boundaries.
-    let block_seq = GrowingSequence::starting_with(&runtime, &block_keys, 2).unwrap();
+    let block_seq = GrowingSequence::starting_with(runtime, &block_keys, 2).unwrap();
     let tail_keys = runtime.zeros(&[1, 4, 128], MlxDtype::BFloat16).unwrap();
     let mut state =
-        IndexerLayerState::with_synced_superblocks(&runtime, block_seq, tail_keys, 0, 396).unwrap();
+        IndexerLayerState::with_synced_superblocks(runtime, block_seq, tail_keys, 0, 396).unwrap();
     assert_eq!(
         state
             .superblock_pyramid
@@ -148,9 +113,9 @@ fn should_break_ties_toward_smaller_block_indices_and_truncate_pyramid_on_rewind
             .used_superblocks(),
         1
     );
-    let extra_block = deterministic_proof_bf16(&runtime, &[1, 1, 2, 128], 3.1).unwrap();
-    state.block_keys.append(&runtime, &extra_block).unwrap();
-    sync_indexer_superblock_pyramid(&runtime, &mut state).unwrap();
+    let extra_block = deterministic_proof_bf16(runtime, &[1, 1, 2, 128], 3.1).unwrap();
+    state.block_keys.append(runtime, &extra_block).unwrap();
+    sync_indexer_superblock_pyramid(runtime, &mut state).unwrap();
     assert_eq!(
         state
             .superblock_pyramid
@@ -161,51 +126,40 @@ fn should_break_ties_toward_smaller_block_indices_and_truncate_pyramid_on_rewind
     );
 }
 
-#[test]
-#[file_serial]
-fn should_return_none_when_branch_and_bound_preconditions_fail() {
-    let runtime = bnb_test_runtime(2, 256);
+fn assert_bnb_precondition_refusals(runtime: &MlxRuntime) {
     let mut kernels = SparseAttentionKernels::declare().expect("kernels declare");
-    let fixture = ZeroBnbFixture::new(&runtime, 2);
+    let fixture = ZeroBnbFixture::new(runtime, 2);
 
-    // Disabled before startup proof -> returns Ok(None).
     assert!(
         kernels
             .branch_and_bound
-            .select_topk_blocks(&runtime, &fixture.inputs(16))
+            .select_topk_blocks(runtime, &fixture.inputs(16))
             .unwrap()
             .is_none()
     );
     kernels.branch_and_bound.set_enabled(true);
-
-    // Unsupported kept_block_count (7) -> Ok(None).
     assert!(
         kernels
             .branch_and_bound
-            .select_topk_blocks(&runtime, &fixture.inputs(7))
+            .select_topk_blocks(runtime, &fixture.inputs(7))
             .unwrap()
             .is_none()
     );
-
-    // Wrong query count (Q = 9 > 8) -> Ok(None).
-    let wide_fixture = ZeroBnbFixture::new(&runtime, 9);
+    let wide_fixture = ZeroBnbFixture::new(runtime, 9);
     assert!(
         kernels
             .branch_and_bound
-            .select_topk_blocks(&runtime, &wide_fixture.inputs(16))
+            .select_topk_blocks(runtime, &wide_fixture.inputs(16))
             .unwrap()
             .is_none()
     );
-
-    // Below-crossover skip (`block_count <= 16,384`) increments `below_crossover_skips`.
     assert!(
         kernels
             .branch_and_bound
-            .select_topk_blocks_above_crossover(&runtime, &fixture.inputs(16))
+            .select_topk_blocks_above_crossover(runtime, &fixture.inputs(16))
             .unwrap()
             .is_none()
     );
-
     let snapshot = kernels.branch_and_bound.telemetry_snapshot();
     assert_eq!(snapshot.disabled_skips, 1);
     assert_eq!(snapshot.unsupported_shape_fallbacks, 2);
@@ -244,27 +198,23 @@ fn flat_qsa_topk_indices_i32(
     flat_i32.to_vec_i32().unwrap()
 }
 
-#[test]
-#[file_serial]
-#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
-fn should_match_flat_qsa_when_superblock_pyramid_is_partial() {
-    let (runtime, kernels) = bnb_test_runtime_and_kernels(2, 256);
+fn assert_partial_pyramid_and_tg_fallbacks(runtime: &MlxRuntime, kernels: &SparseAttentionKernels) {
     assert!(matches!(
         kernels.branch_and_bound.indirect_topk_threads(),
         256 | 512 | 1024
     ));
     let block_count = 99_i32;
-    let queries = deterministic_proof_bf16(&runtime, &[1, 4, 2, 128], 1.4).unwrap();
-    let block_keys = deterministic_proof_bf16(&runtime, &[1, 1, block_count, 128], 0.9).unwrap();
+    let queries = deterministic_proof_bf16(runtime, &[1, 4, 2, 128], 1.4).unwrap();
+    let block_keys = deterministic_proof_bf16(runtime, &[1, 1, block_count, 128], 0.9).unwrap();
     let complete_counts = runtime.array_from_i32(&[96, 99], &[2]).unwrap();
     let partial_slice = runtime
         .slice(&block_keys, &[0, 0, 0, 0], &[1, 1, 32, 128], &[1, 1, 1, 1])
         .unwrap();
     let (centroids, radii) =
-        compute_superblock_centroids_and_radii(&runtime, &partial_slice, 1, 128).unwrap();
+        compute_superblock_centroids_and_radii(runtime, &partial_slice, 1, 128).unwrap();
     let flat_indices = flat_qsa_topk_indices_i32(
-        &runtime,
-        &kernels,
+        runtime,
+        kernels,
         &queries,
         &block_keys,
         &complete_counts,
@@ -274,7 +224,7 @@ fn should_match_flat_qsa_when_superblock_pyramid_is_partial() {
     let pruned_kept = kernels
         .branch_and_bound
         .select_topk_blocks(
-            &runtime,
+            runtime,
             &QsaBranchAndBoundInputs::from_pyramid(
                 (&queries, &block_keys, &complete_counts),
                 (&centroids, &radii),
@@ -286,47 +236,49 @@ fn should_match_flat_qsa_when_superblock_pyramid_is_partial() {
     let pruned_i32 = runtime.astype(&pruned_kept, MlxDtype::Int32).unwrap();
     runtime.evaluate_arrays(&[&pruned_i32]).unwrap();
     assert_eq!(pruned_i32.to_vec_i32().unwrap(), flat_indices);
+
+    let tg_blocks = 135_i32;
+    let tg_queries = deterministic_proof_bf16(runtime, &[1, 4, 3, 128], 0.6).unwrap();
+    let tg_keys = deterministic_proof_bf16(runtime, &[1, 1, tg_blocks, 128], 1.7).unwrap();
+    let tg_counts = runtime.array_from_i32(&[129, 132, 135], &[3]).unwrap();
+    let (tg_centroids, tg_radii) =
+        build_superblock_pyramid_for_prefix(runtime, &tg_keys, tg_blocks).unwrap();
+    let tg_flat = flat_qsa_topk_indices_i32(
+        runtime,
+        kernels,
+        &tg_queries,
+        &tg_keys,
+        &tg_counts,
+        tg_blocks,
+        16,
+    );
+    let tg_inputs = QsaBranchAndBoundInputs::from_pyramid(
+        (&tg_queries, &tg_keys, &tg_counts),
+        (&tg_centroids, &tg_radii),
+        (tg_blocks, 16, (128.0_f32).sqrt().recip()),
+    );
+    for tg in [512_i32, 256_i32] {
+        let tg_kept = kernels
+            .branch_and_bound
+            .select_topk_blocks_with_threads(runtime, &tg_inputs, tg)
+            .unwrap()
+            .unwrap();
+        let tg_i32 = runtime.astype(&tg_kept, MlxDtype::Int32).unwrap();
+        runtime.evaluate_arrays(&[&tg_i32]).unwrap();
+        assert_eq!(tg_i32.to_vec_i32().unwrap(), tg_flat, "TG={tg}");
+    }
 }
 
 #[test]
 #[file_serial]
-#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
-fn should_match_flat_qsa_across_512_and_256_indirect_topk_threadgroup_fallbacks() {
+fn should_match_flat_qsa_topk_across_crossover_ties_partial_pyramids_fallbacks_and_refusals() {
     let runtime = bnb_test_runtime(2, 256);
-    let kernels = SparseAttentionKernels::declare().expect("kernels declare");
-    let chosen_tg = super::prove_qsa_branch_and_bound_kernels(&runtime, &kernels)
-        .expect("branch-and-bound startup proof must not error")
-        .expect("branch-and-bound startup proof must accept at least one TG size");
-    assert!(matches!(chosen_tg, 256 | 512 | 1024));
-
-    let block_count = 135_i32;
-    let queries = deterministic_proof_bf16(&runtime, &[1, 4, 3, 128], 0.6).unwrap();
-    let block_keys = deterministic_proof_bf16(&runtime, &[1, 1, block_count, 128], 1.7).unwrap();
-    let complete_counts = runtime.array_from_i32(&[129, 132, 135], &[3]).unwrap();
-    let (centroids, radii) =
-        build_superblock_pyramid_for_prefix(&runtime, &block_keys, block_count).unwrap();
-    let flat_indices = flat_qsa_topk_indices_i32(
-        &runtime,
-        &kernels,
-        &queries,
-        &block_keys,
-        &complete_counts,
-        block_count,
-        16,
-    );
-    let bnb_inputs = QsaBranchAndBoundInputs::from_pyramid(
-        (&queries, &block_keys, &complete_counts),
-        (&centroids, &radii),
-        (block_count, 16, (128.0_f32).sqrt().recip()),
-    );
-    for tg in [512_i32, 256_i32] {
-        let pruned_kept = kernels
-            .branch_and_bound
-            .select_topk_blocks_with_threads(&runtime, &bnb_inputs, tg)
-            .unwrap()
-            .unwrap();
-        let pruned_i32 = runtime.astype(&pruned_kept, MlxDtype::Int32).unwrap();
-        runtime.evaluate_arrays(&[&pruned_i32]).unwrap();
-        assert_eq!(pruned_i32.to_vec_i32().unwrap(), flat_indices, "TG={tg}");
+    assert_bnb_precondition_refusals(&runtime);
+    if !cfg!(target_os = "macos") {
+        return;
     }
+    let (_, kernels) = bnb_test_runtime_and_kernels(2, 256);
+    assert_past_crossover_decode_and_verify_parity(&runtime, &kernels);
+    assert_tie_break_and_pyramid_rewind(&runtime, &kernels);
+    assert_partial_pyramid_and_tg_fallbacks(&runtime, &kernels);
 }

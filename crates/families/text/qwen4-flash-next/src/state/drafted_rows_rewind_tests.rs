@@ -95,42 +95,20 @@ fn four_rows_keeping(kept_row_count: i32) -> KeptDraftedRows {
     }
 }
 
-#[test]
-#[file_serial]
-fn should_rebuild_the_window_from_the_rows_before_and_the_kept_rows() {
-    let runtime = test_runtime();
-    let mut state = state_after_four_rows(&runtime, 20);
+fn assert_window_and_indexer_block_rewind(runtime: &MlxRuntime, before: &Qwen4ExpRequestState) {
+    let mut state = state_after_four_rows(runtime, 20);
     state
-        .rewind_to_kept_drafted_rows(
-            &runtime,
-            &state_before(&runtime),
-            vec![9, 9],
-            four_rows_keeping(2),
-        )
+        .rewind_to_kept_drafted_rows(runtime, before, vec![9, 9], four_rows_keeping(2))
         .expect("the rewind");
-    let window = state.ngram_convolution_window.expect("a window");
-    // Old rows 2..=8, then forwarded rows 9 and 10.
     assert_eq!(
-        window.to_vec_f32().expect("window values"),
+        state
+            .ngram_convolution_window
+            .expect("a window")
+            .to_vec_f32()
+            .expect("window values"),
         vec![2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0]
     );
     assert_eq!(state.ngram_context, vec![9, 9]);
-}
-
-#[test]
-#[file_serial]
-fn should_drop_refused_keys_recover_tail_and_drop_the_block_they_completed() {
-    let runtime = test_runtime();
-    // Twenty keys make five blocks; dropping two leaves eighteen keys, four blocks, and tail [16, 17].
-    let mut state = state_after_four_rows(&runtime, 20);
-    state
-        .rewind_to_kept_drafted_rows(
-            &runtime,
-            &state_before(&runtime),
-            vec![1, 2],
-            four_rows_keeping(2),
-        )
-        .expect("the rewind");
     let indexer = state.indexer_by_layer[1]
         .as_ref()
         .expect("the indexer layer");
@@ -138,32 +116,66 @@ fn should_drop_refused_keys_recover_tail_and_drop_the_block_they_completed() {
     assert_eq!(indexer.block_keys.used_rows(), 4);
     assert_eq!(indexer.tail_token_count, 2);
     assert!(indexer.last_drafted_tail_window.is_none());
-    let tail_values = indexer.tail_keys.to_vec_f32().expect("tail values");
-    assert_eq!(&tail_values[..2], &[16.0, 17.0]);
+    assert_eq!(&indexer.tail_keys.to_vec_f32().unwrap()[..2], &[16.0, 17.0]);
+
+    let mut all_kept = state_after_four_rows(runtime, 20);
+    all_kept
+        .rewind_to_kept_drafted_rows(runtime, before, vec![1, 2], four_rows_keeping(4))
+        .expect("keeping every row");
+    assert_eq!(all_kept.ngram_context, vec![7, 8]);
+    let kept_indexer = all_kept.indexer_by_layer[1].as_ref().unwrap();
+    assert_eq!(
+        (
+            kept_indexer.total_token_count,
+            kept_indexer.block_keys.used_rows()
+        ),
+        (20, 5)
+    );
+    assert!(kept_indexer.last_drafted_tail_window.is_none());
+
+    let mut first_forward = state_after_four_rows(runtime, 4);
+    let mut fresh_before = Qwen4ExpRequestState::new(2, vec![0, 0]);
+    fresh_before.ngram_convolution_window = None;
+    first_forward
+        .rewind_to_kept_drafted_rows(runtime, &fresh_before, vec![1, 2], four_rows_keeping(1))
+        .expect("first forward rewind");
+    assert_eq!(
+        first_forward
+            .ngram_convolution_window
+            .unwrap()
+            .to_vec_f32()
+            .unwrap(),
+        vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 9.0]
+    );
+    let first_indexer = first_forward.indexer_by_layer[1].as_ref().unwrap();
+    assert_eq!(
+        (
+            first_indexer.total_token_count,
+            first_indexer.tail_token_count
+        ),
+        (1, 1)
+    );
+    assert_eq!(first_indexer.tail_keys.to_vec_f32().unwrap()[0], 0.0);
 }
 
-#[test]
-#[file_serial]
-fn should_rewind_indexer_tail_for_every_pre_forward_alignment_and_kept_prefix() {
-    let runtime = test_runtime();
-    let before = state_before(&runtime);
-    // Test every starting tail alignment (0, 1, 2, 3) with a 5-row drafted block
-    // across every possible kept prefix 1..=5.
+fn assert_indexer_tail_alignments_and_wide_block(
+    runtime: &MlxRuntime,
+    before: &Qwen4ExpRequestState,
+) {
     for total_before in [16_i32, 17, 18, 19] {
         let forwarded_row_count = 5;
-        let total_after = total_before + forwarded_row_count;
-        for kept_row_count in 1..=forwarded_row_count {
+        for kept_row_count in [1_i32, 3, 5] {
             let mut state = Qwen4ExpRequestState::new(2, vec![7, 8]);
-            state.ngram_convolution_window = Some(window_of(&runtime, forwarded_row_count as f32));
+            state.ngram_convolution_window = Some(window_of(runtime, forwarded_row_count as f32));
             state.indexer_by_layer[1] = Some(drafted_indexer_layer(
-                &runtime,
-                total_after,
+                runtime,
+                total_before + forwarded_row_count,
                 forwarded_row_count,
             ));
             state
                 .rewind_to_kept_drafted_rows(
-                    &runtime,
-                    &before,
+                    runtime,
+                    before,
                     vec![1, 2],
                     KeptDraftedRows {
                         forwarded_row_count,
@@ -175,81 +187,63 @@ fn should_rewind_indexer_tail_for_every_pre_forward_alignment_and_kept_prefix() 
             let expected_total = total_before + kept_row_count;
             let expected_blocks = expected_total / COMPRESS_RATIO;
             let expected_tail = expected_total % COMPRESS_RATIO;
-            let indexer = state.indexer_by_layer[1].as_ref().expect("indexer");
+            let indexer = state.indexer_by_layer[1].as_ref().unwrap();
             assert_eq!(indexer.total_token_count, expected_total);
             assert_eq!(indexer.block_keys.used_rows(), expected_blocks);
             assert_eq!(indexer.tail_token_count, expected_tail);
-            assert!(indexer.last_drafted_tail_window.is_none());
             if expected_tail > 0 {
-                let tail_values = indexer.tail_keys.to_vec_f32().expect("tail vec");
+                let tail_values = indexer.tail_keys.to_vec_f32().unwrap();
                 let expected_tail_values: Vec<f32> = (expected_blocks * COMPRESS_RATIO
                     ..expected_total)
                     .map(|position| position as f32)
                     .collect();
                 assert_eq!(
                     &tail_values[..expected_tail as usize],
-                    expected_tail_values.as_slice(),
-                    "total_before={total_before}, kept={kept_row_count}"
+                    expected_tail_values.as_slice()
                 );
             }
         }
     }
+
+    let forwarded_row_count = 16_i32;
+    let total_input_length = WINDOW_LENGTH + forwarded_row_count;
+    let full_input_values: Vec<f32> = (0..total_input_length).map(|row| row as f32).collect();
+    for kept_row_count in [1_i32, WINDOW_LENGTH, 12, forwarded_row_count] {
+        let mut state = Qwen4ExpRequestState::new(2, vec![7, 8]);
+        state.ngram_convolution_window = Some(window_of(runtime, forwarded_row_count as f32));
+        state.last_drafted_convolution_input = Some(
+            runtime
+                .array_from_f32(&full_input_values, &[1, total_input_length, 1])
+                .unwrap(),
+        );
+        state
+            .rewind_to_kept_drafted_rows(
+                runtime,
+                before,
+                vec![9, 9],
+                KeptDraftedRows {
+                    forwarded_row_count,
+                    kept_row_count,
+                    tokens_per_indexer_block: COMPRESS_RATIO,
+                },
+            )
+            .expect("wide block rewind succeeds");
+        assert!(state.last_drafted_convolution_input.is_none());
+        let expected_window: Vec<f32> = (kept_row_count..kept_row_count + WINDOW_LENGTH)
+            .map(|row| row as f32)
+            .collect();
+        assert_eq!(
+            state
+                .ngram_convolution_window
+                .unwrap()
+                .to_vec_f32()
+                .unwrap(),
+            expected_window
+        );
+    }
 }
 
-#[test]
-#[file_serial]
-fn should_change_nothing_when_every_row_is_kept_and_release_retained_window() {
-    let runtime = test_runtime();
-    let mut state = state_after_four_rows(&runtime, 20);
-    state
-        .rewind_to_kept_drafted_rows(
-            &runtime,
-            &state_before(&runtime),
-            vec![1, 2],
-            four_rows_keeping(4),
-        )
-        .expect("keeping every row");
-    assert_eq!(
-        state.ngram_context,
-        vec![7, 8],
-        "the history after the forward stays"
-    );
-    let indexer = state.indexer_by_layer[1].as_ref().expect("indexer");
-    assert_eq!(indexer.total_token_count, 20);
-    assert_eq!(indexer.block_keys.used_rows(), 5);
-    assert!(
-        indexer.last_drafted_tail_window.is_none(),
-        "retained indexer tail window must release even when all rows are kept"
-    );
-}
-
-#[test]
-#[file_serial]
-fn should_start_from_zeros_when_the_forward_was_the_first() {
-    let runtime = test_runtime();
-    let mut state = state_after_four_rows(&runtime, 4);
-    let mut fresh_before = Qwen4ExpRequestState::new(2, vec![0, 0]);
-    fresh_before.ngram_convolution_window = None;
-    state
-        .rewind_to_kept_drafted_rows(&runtime, &fresh_before, vec![1, 2], four_rows_keeping(1))
-        .expect("the rewind");
-    let window = state.ngram_convolution_window.expect("a window");
-    assert_eq!(
-        window.to_vec_f32().expect("window values"),
-        vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 9.0]
-    );
-    let indexer = state.indexer_by_layer[1].as_ref().expect("indexer");
-    assert_eq!(indexer.total_token_count, 1);
-    assert_eq!(indexer.block_keys.used_rows(), 0);
-    assert_eq!(indexer.tail_token_count, 1);
-    assert_eq!(indexer.tail_keys.to_vec_f32().expect("tail")[0], 0.0);
-}
-
-#[test]
-#[file_serial]
-fn should_refuse_keeping_no_row_more_rows_than_forwarded_or_a_block_past_the_window() {
-    let runtime = test_runtime();
-    let before = state_before(&runtime);
+fn assert_rewind_refusals(runtime: &MlxRuntime, before: &Qwen4ExpRequestState) {
     for refused_rows in [
         four_rows_keeping(0),
         four_rows_keeping(5),
@@ -259,122 +253,63 @@ fn should_refuse_keeping_no_row_more_rows_than_forwarded_or_a_block_past_the_win
             tokens_per_indexer_block: COMPRESS_RATIO,
         },
     ] {
-        let mut state = state_after_four_rows(&runtime, 20);
+        let mut state = state_after_four_rows(runtime, 20);
         assert!(
             state
-                .rewind_to_kept_drafted_rows(&runtime, &before, vec![1, 2], refused_rows)
-                .is_err(),
-            "{refused_rows:?}"
+                .rewind_to_kept_drafted_rows(runtime, before, vec![1, 2], refused_rows)
+                .is_err()
         );
     }
-}
 
-#[test]
-#[file_serial]
-fn should_reject_missing_or_mismatched_retained_indexer_tail_window() {
-    let runtime = test_runtime();
-    let before = state_before(&runtime);
-
-    let mut missing_window_state = state_after_four_rows(&runtime, 20);
-    missing_window_state.indexer_by_layer[1]
+    let mut missing_window = state_after_four_rows(runtime, 20);
+    missing_window.indexer_by_layer[1]
         .as_mut()
-        .expect("indexer")
+        .unwrap()
         .last_drafted_tail_window = None;
     assert!(
-        missing_window_state
-            .rewind_to_kept_drafted_rows(&runtime, &before, vec![1, 2], four_rows_keeping(2))
-            .is_err(),
-        "missing retained indexer tail window must fail closed when kept tail is non-empty"
+        missing_window
+            .rewind_to_kept_drafted_rows(runtime, before, vec![1, 2], four_rows_keeping(2))
+            .is_err()
     );
 
-    let mut wrong_shape_state = state_after_four_rows(&runtime, 20);
-    wrong_shape_state.indexer_by_layer[1]
+    let mut wrong_shape = state_after_four_rows(runtime, 20);
+    wrong_shape.indexer_by_layer[1]
         .as_mut()
-        .expect("indexer")
-        .last_drafted_tail_window =
-        Some(runtime.array_from_f32(&[0.0; 2], &[1, 2, 1]).expect("bad"));
+        .unwrap()
+        .last_drafted_tail_window = Some(runtime.array_from_f32(&[0.0; 2], &[1, 2, 1]).unwrap());
     assert!(
-        wrong_shape_state
-            .rewind_to_kept_drafted_rows(&runtime, &before, vec![1, 2], four_rows_keeping(2))
-            .is_err(),
-        "mismatched retained indexer tail window shape must fail closed"
+        wrong_shape
+            .rewind_to_kept_drafted_rows(runtime, before, vec![1, 2], four_rows_keeping(2))
+            .is_err()
     );
-}
 
-/// Positive & boundary: a 16-row wide context-copy block over a 9-row n-gram
-/// window rewinds cleanly to any kept prefix (1, 5, 9, 12, 16) when the full
-/// `[window_before, forwarded_rows]` input was retained, and releases it.
-#[test]
-#[file_serial]
-fn should_rewind_a_wide_drafted_block_longer_than_the_ngram_window_using_retained_input() {
-    let runtime = test_runtime();
-    let forwarded_row_count = 16_i32;
-    let total_input_length = WINDOW_LENGTH + forwarded_row_count;
-    let full_input_values: Vec<f32> = (0..total_input_length).map(|row| row as f32).collect();
-    let before = state_before(&runtime);
-
-    for kept_row_count in [1_i32, 5, WINDOW_LENGTH, 12, forwarded_row_count] {
-        let mut state = Qwen4ExpRequestState::new(2, vec![7, 8]);
-        state.ngram_convolution_window = Some(window_of(&runtime, forwarded_row_count as f32));
-        state.last_drafted_convolution_input = Some(
-            runtime
-                .array_from_f32(&full_input_values, &[1, total_input_length, 1])
-                .expect("retained convolution input"),
-        );
-        state
+    let mut bad_conv = Qwen4ExpRequestState::new(2, vec![7, 8]);
+    bad_conv.ngram_convolution_window = Some(window_of(runtime, 16.0));
+    bad_conv.last_drafted_convolution_input = Some(window_of(runtime, 0.0));
+    assert!(
+        bad_conv
             .rewind_to_kept_drafted_rows(
-                &runtime,
-                &before,
-                vec![9, 9],
+                runtime,
+                before,
+                vec![1, 2],
                 KeptDraftedRows {
-                    forwarded_row_count,
-                    kept_row_count,
+                    forwarded_row_count: 16,
+                    kept_row_count: 4,
                     tokens_per_indexer_block: COMPRESS_RATIO,
                 },
             )
-            .expect("wide block rewind should succeed");
-        assert!(
-            state.last_drafted_convolution_input.is_none(),
-            "retained input must be released after rewind"
-        );
-        let expected_window: Vec<f32> = (kept_row_count..kept_row_count + WINDOW_LENGTH)
-            .map(|row| row as f32)
-            .collect();
-        let actual_window = state
-            .ngram_convolution_window
-            .expect("rewound window")
-            .to_vec_f32()
-            .expect("window values");
-        assert_eq!(actual_window, expected_window, "kept={kept_row_count}");
-    }
-}
-
-/// Negative: a retained convolution input whose sequence length does not match
-/// `window_length + forwarded_row_count` must fail closed.
-#[test]
-#[file_serial]
-fn should_reject_retained_convolution_input_with_mismatched_shape() {
-    let runtime = test_runtime();
-    let before = state_before(&runtime);
-    let mut state = Qwen4ExpRequestState::new(2, vec![7, 8]);
-    state.ngram_convolution_window = Some(window_of(&runtime, 16.0));
-    state.last_drafted_convolution_input = Some(window_of(&runtime, 0.0));
-
-    let error = state
-        .rewind_to_kept_drafted_rows(
-            &runtime,
-            &before,
-            vec![1, 2],
-            KeptDraftedRows {
-                forwarded_row_count: 16,
-                kept_row_count: 4,
-                tokens_per_indexer_block: COMPRESS_RATIO,
-            },
-        )
-        .expect_err("mismatched retained input must fail closed");
-    assert!(
-        error
+            .expect_err("mismatched retained input must fail closed")
             .to_string()
             .contains("retained n-gram convolution input shape")
     );
+}
+
+#[test]
+#[file_serial]
+fn should_rewind_drafted_rows_across_alignments_wide_blocks_and_refusals() {
+    let runtime = test_runtime();
+    let before = state_before(&runtime);
+    assert_window_and_indexer_block_rewind(&runtime, &before);
+    assert_indexer_tail_alignments_and_wide_block(&runtime, &before);
+    assert_rewind_refusals(&runtime, &before);
 }

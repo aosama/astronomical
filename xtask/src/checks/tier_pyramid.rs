@@ -70,18 +70,47 @@ fn count_unit_tier(repository_root: &Path) -> usize {
     total
 }
 
+/// Walks `crates/` (including nested layer and family subdirectories up to
+/// `crates/families/<kind>/<crate>`) and `apps/` to collect every package's
+/// `src` or `tests` root without descending past a matched package directory.
+fn collect_package_subdirectory_roots(
+    directory: &Path,
+    subdirectory_name: &str,
+    remaining_depth: usize,
+    roots: &mut Vec<PathBuf>,
+) {
+    let candidate = directory.join(subdirectory_name);
+    if candidate.is_dir() {
+        roots.push(candidate);
+        return;
+    }
+    if remaining_depth == 0 {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(directory) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let entry_path = entry.path();
+        if entry_path.is_dir()
+            && entry_path
+                .file_name()
+                .is_none_or(|name| name != "src" && name != "tests" && name != "target")
+        {
+            collect_package_subdirectory_roots(
+                &entry_path,
+                subdirectory_name,
+                remaining_depth - 1,
+                roots,
+            );
+        }
+    }
+}
+
 fn glob_package_source_roots(repository_root: &Path) -> Vec<PathBuf> {
     let mut roots = Vec::new();
     for base in ["crates", "apps"] {
-        let Ok(entries) = fs::read_dir(repository_root.join(base)) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let source_root = entry.path().join("src");
-            if source_root.is_dir() {
-                roots.push(source_root);
-            }
-        }
+        collect_package_subdirectory_roots(&repository_root.join(base), "src", 3, &mut roots);
     }
     roots
 }
@@ -89,15 +118,7 @@ fn glob_package_source_roots(repository_root: &Path) -> Vec<PathBuf> {
 fn glob_package_test_roots(repository_root: &Path) -> Vec<PathBuf> {
     let mut roots = Vec::new();
     for base in ["crates", "apps"] {
-        let Ok(entries) = fs::read_dir(repository_root.join(base)) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let test_root = entry.path().join("tests");
-            if test_root.is_dir() {
-                roots.push(test_root);
-            }
-        }
+        collect_package_subdirectory_roots(&repository_root.join(base), "tests", 3, &mut roots);
     }
     roots
 }
