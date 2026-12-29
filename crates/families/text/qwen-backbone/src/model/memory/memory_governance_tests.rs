@@ -260,14 +260,15 @@ fn should_size_layer_major_group_workspace_budget_by_residency_and_ledger_headro
         streamed_accounts.kept_weight_capacity_bytes / 8
     );
 
-    // Negative: when every streamable weight is already resident, budget is 0
-    // (1 span/group) regardless of how much unassigned or kept room exists.
+    // Negative / tight resident ceiling: when every streamable weight is
+    // resident and `unassigned_bytes == 0`, resident weights are never displaced.
     assert_eq!(
         layer_major_group_workspace_budget_bytes(true, streamed_accounts),
         0
     );
 
-    // Boundary: large unassigned headroom caps cleanly at 2 GB.
+    // Boundary & positive: large unassigned headroom caps at 2 GB when streamed
+    // and at 512 MiB (from `unassigned_bytes` only) when resident (#3641).
     let roomy_accounts = LedgerAccounts {
         unassigned_bytes: 8 * gib,
         kept_weight_capacity_bytes: 18 * gib,
@@ -279,7 +280,15 @@ fn should_size_layer_major_group_workspace_budget_by_residency_and_ledger_headro
     );
     assert_eq!(
         layer_major_group_workspace_budget_bytes(true, roomy_accounts),
-        0
+        512 << 20
+    );
+    let modest_resident_accounts = LedgerAccounts {
+        unassigned_bytes: 256 << 20,
+        ..streamed_accounts
+    };
+    assert_eq!(
+        layer_major_group_workspace_budget_bytes(true, modest_resident_accounts),
+        256 << 20
     );
 
     // Boundary: tight floor with zero unassigned and zero kept capacity gives 0.

@@ -18,6 +18,15 @@ use crate::model::Qwen3_5Model;
 /// while bounding RAM and flushing `astro_ssd_prompt_cache` blocks incrementally.
 const MAXIMUM_LAYER_MAJOR_GROUP_WORKSPACE_BYTES: u64 = 2 << 30;
 
+/// Maximum buffered workspace (`512 MiB`) for one layer-major prefill group
+/// when every streamable weight is already resident in memory, drawn strictly
+/// from `unassigned_bytes` so resident weights are never displaced. Keeps
+/// everyday multi-span coding prompts (5K–16K tokens, ~50–260 MiB) in one
+/// uninterrupted group without mid-prefill `mlx_buffer_cache` clears or
+/// multi-chunk DFlash2 tap concatenations, while still bounding 100K+ prompts
+/// (`#3631`) for progressive `astro_ssd_prompt_cache` flushing and OOM safety.
+const MAXIMUM_RESIDENT_LAYER_MAJOR_GROUP_WORKSPACE_BYTES: u64 = 512 << 20;
+
 /// Maximum share of kept-weight capacity (`1/8` = 12.5%) a streamed
 /// layer-major prefill group's workspace may displace beyond `unassigned_bytes`.
 const LAYER_MAJOR_GROUP_CAPACITY_SHARE_DIVISOR: u64 = 8;
@@ -25,18 +34,21 @@ const LAYER_MAJOR_GROUP_CAPACITY_SHARE_DIVISOR: u64 = 8;
 /// Computes the peak workspace budget allowed for one layer-major prefill
 /// group.
 ///
-/// When every streamable weight is already resident in memory there are zero
-/// SSD weight reads to amortize across spans, so this returns `0` (bounding
-/// each group to one span to minimize buffered hidden states and flush
-/// `astro_ssd_prompt_cache` blocks progressively). When weights still stream
-/// from SSD, the group may use `unassigned_bytes` plus up to `1/8` of kept
-/// weight capacity, capped at `2 GB`.
+/// When every streamable weight is already resident in memory, the group uses
+/// only `unassigned_bytes` up to `512 MiB` (`0` when `unassigned_bytes == 0`,
+/// never displacing resident weights). When weights still stream from SSD, the
+/// group may use `unassigned_bytes` plus up to `1/8` of kept weight capacity,
+/// capped at `2 GB`.
 pub(in crate::model) const fn layer_major_group_workspace_budget_bytes(
     all_streamable_weights_are_resident: bool,
     accounts: LedgerAccounts,
 ) -> u64 {
     if all_streamable_weights_are_resident {
-        return 0;
+        return if accounts.unassigned_bytes < MAXIMUM_RESIDENT_LAYER_MAJOR_GROUP_WORKSPACE_BYTES {
+            accounts.unassigned_bytes
+        } else {
+            MAXIMUM_RESIDENT_LAYER_MAJOR_GROUP_WORKSPACE_BYTES
+        };
     }
     let capacity_share_bytes =
         accounts.kept_weight_capacity_bytes / LAYER_MAJOR_GROUP_CAPACITY_SHARE_DIVISOR;
