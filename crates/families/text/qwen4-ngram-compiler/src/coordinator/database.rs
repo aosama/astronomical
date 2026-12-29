@@ -559,7 +559,7 @@ impl Qwen4NgramCompilerSession {
 
     /// Resets shared rows whose surviving owners are all in `recompiling_phrases` back to
     /// pre-trained `original_bytes` on disk before recompiling those surviving groups.
-    fn reset_recompiling_rows_to_original_backups(
+    pub(crate) fn reset_recompiling_rows_to_original_backups(
         &self,
         recompiling_phrases: &[String],
     ) -> Result<(), Qwen4NgramCompilerError> {

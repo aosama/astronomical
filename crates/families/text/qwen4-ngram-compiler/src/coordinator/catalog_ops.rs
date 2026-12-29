@@ -1,6 +1,6 @@
 //! Catalog metadata, baseline lookup, and physical 72-byte `.safetensors` row write/restore helpers.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use ngram_database_contract::{
     ExpressionSuiteProvenance, FactCompileStatus, LocalityCheckRecord, OptimizationStepSnapshot,
@@ -68,15 +68,22 @@ impl Qwen4NgramCompilerSession {
         &self,
         phrase_key_lower: &str,
     ) -> HashMap<u64, Vec<f32>> {
+        self.collect_component_baselines_map(&[phrase_key_lower])
+    }
+
+    pub(crate) fn collect_component_baselines_map(
+        &self,
+        component_phrase_keys: &[&str],
+    ) -> HashMap<u64, Vec<f32>> {
         let other_active_rows: BTreeSet<u64> = self
             .catalog
             .facts
             .iter()
             .filter(|entry| {
-                !entry
-                    .fact
-                    .trigger_phrase()
-                    .eq_ignore_ascii_case(phrase_key_lower)
+                let trigger = entry.fact.trigger_phrase();
+                !component_phrase_keys
+                    .iter()
+                    .any(|key| trigger.eq_ignore_ascii_case(key))
             })
             .flat_map(|entry| entry.touched_rows.iter().map(|row| row.global_row_id))
             .collect();
@@ -331,6 +338,55 @@ impl Qwen4NgramCompilerSession {
         &mut self,
     ) -> Result<usize, Qwen4NgramCompilerError> {
         Ok(restore_orphaned_rows(&mut self.catalog, &self.ngram_store)?)
+    }
+
+    pub(crate) fn commit_full_group_rows_atomically(
+        &mut self,
+        phrase_key_lower: &str,
+        compiled_rows: &[CompiledRowPayload],
+        mean_probability: f32,
+        elapsed_ms: f64,
+        step_history: Vec<OptimizationStepSnapshot>,
+    ) -> Result<usize, Qwen4NgramCompilerError> {
+        let touched_records = self.write_compiled_rows_to_disk(compiled_rows)?;
+        self.apply_group_compile_metadata(
+            phrase_key_lower,
+            mean_probability,
+            elapsed_ms,
+            &touched_records,
+            &step_history,
+        );
+        let restored = self.restore_orphaned_rows_on_disk()?;
+        self.ngram_store.sync_all()?;
+        self.catalog_save_atomic()?;
+        Ok(restored)
+    }
+
+    pub(crate) fn merge_subset_rows_atomically(
+        &mut self,
+        phrase_key_lower: &str,
+        updated_subset: &[CompiledRowPayload],
+        subset_probability: f32,
+        subset_history: Vec<OptimizationStepSnapshot>,
+    ) -> Result<(), Qwen4NgramCompilerError> {
+        let new_records = self.write_compiled_rows_to_disk(updated_subset)?;
+        let mut by_row_id: BTreeMap<u64, TouchedRowRecord> = self
+            .existing_group_touched_rows(phrase_key_lower)
+            .into_iter()
+            .map(|rec| (rec.global_row_id, rec))
+            .collect();
+        for updated_rec in new_records {
+            by_row_id.insert(updated_rec.global_row_id, updated_rec);
+        }
+        let merged_rows: Vec<TouchedRowRecord> = by_row_id.into_values().collect();
+        self.merge_group_polish_metadata(
+            phrase_key_lower,
+            subset_probability,
+            &merged_rows,
+            &subset_history,
+        );
+        self.ngram_store.sync_all()?;
+        self.catalog_save_atomic()
     }
 }
 

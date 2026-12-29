@@ -14,6 +14,7 @@ use mlx_bridge::{MlxArray, MlxBindingsContext, MlxClosureValueAndGrad};
 use ngram_database_contract::{FactCompilerSettings, OptimizationStepSnapshot};
 use qwen4_ngram_store::config::Qwen4CheckpointConfig;
 
+use crate::algebraic_row_allocator::representatives::is_open_ended_summary_question;
 use crate::algebraic_row_allocator::{BIGRAM_REUSE_PENALTY_MULTIPLIER, ClusterDeltaTarget};
 use crate::error::{Qwen4NgramCompilerError, check_cancellation_flag};
 use crate::fact_compiler::delta_batch_prep::{
@@ -183,6 +184,41 @@ fn run_two_phase_delta_curriculum(
     started_at: Instant,
     on_progress: &mut impl FnMut(&str),
 ) -> Result<TrackedAdamLoopState, Qwen4NgramCompilerError> {
+    let warmup_state = run_stage1a_warmup_phase(
+        request,
+        initial_delta_flat,
+        (delta_row_count, row_width),
+        started_at,
+        on_progress,
+    )?;
+    let _ = mlx_bridge::clear_allocator_cache();
+
+    let warmup_steps = warmup_state.step_history.len();
+    let mut joint_state = run_stage1a_joint_phase(
+        request,
+        joint_batches,
+        warmup_state.best_params.clone(),
+        (delta_row_count, row_width, warmup_steps),
+        started_at,
+        on_progress,
+    )?;
+    if joint_state.step_history.is_empty() {
+        return Ok(warmup_state);
+    }
+    let mut merged_history = warmup_state.step_history;
+    merged_history.extend(joint_state.step_history);
+    joint_state.step_history = merged_history;
+    joint_state.reached_deadline |= warmup_state.reached_deadline;
+    Ok(joint_state)
+}
+
+fn run_stage1a_warmup_phase(
+    request: &DeltaTargetSolveRequest<'_>,
+    initial_delta_flat: Vec<f32>,
+    (delta_row_count, row_width): (usize, usize),
+    started_at: Instant,
+    on_progress: &mut impl FnMut(&str),
+) -> Result<TrackedAdamLoopState, Qwen4NgramCompilerError> {
     let warmup_deadline = split_warmup_deadline(request.stage1a_deadline);
     let warmup_batches = prepare_delta_microbatches_for_indices(
         request,
@@ -191,7 +227,7 @@ fn run_two_phase_delta_curriculum(
     )?;
     let warmup_descriptions = collect_batch_descriptions(&warmup_batches);
     let warmup_evaluators = build_delta_grad_evaluators(request, &warmup_batches, delta_row_count)?;
-    let warmup_state = run_delta_adam_phase(
+    run_delta_adam_phase(
         &warmup_evaluators,
         initial_delta_flat,
         DeltaAdamLoopConfig {
@@ -222,17 +258,34 @@ fn run_two_phase_delta_curriculum(
             cancellation: request.cancellation,
         },
         on_progress,
-    )?;
-    drop(warmup_evaluators);
-    drop(warmup_batches);
-    let _ = mlx_bridge::clear_allocator_cache();
+    )
+}
 
-    let joint_descriptions = collect_batch_descriptions(joint_batches);
-    let joint_evaluators = build_delta_grad_evaluators(request, joint_batches, delta_row_count)?;
-    let warmup_steps = warmup_state.step_history.len();
-    let mut joint_state = run_delta_adam_phase(
+fn run_stage1a_joint_phase(
+    request: &DeltaTargetSolveRequest<'_>,
+    joint_batches: &[PreparedDeltaBatch],
+    warm_params: Vec<f32>,
+    (delta_row_count, row_width, warmup_steps): (usize, usize, usize),
+    started_at: Instant,
+    on_progress: &mut impl FnMut(&str),
+) -> Result<TrackedAdamLoopState, Qwen4NgramCompilerError> {
+    let dropped_follower_batches =
+        if let Some(drop_spec) = primary_follower_drop_spec_for_joint_phase(request) {
+            Some(prepare_delta_microbatches_for_indices(
+                request,
+                request.representative_indices,
+                Some(drop_spec),
+            )?)
+        } else {
+            None
+        };
+    let active_joint_batches = dropped_follower_batches.as_deref().unwrap_or(joint_batches);
+    let joint_descriptions = collect_batch_descriptions(active_joint_batches);
+    let joint_evaluators =
+        build_delta_grad_evaluators(request, active_joint_batches, delta_row_count)?;
+    run_delta_adam_phase(
         &joint_evaluators,
-        warmup_state.best_params.clone(),
+        warm_params,
         DeltaAdamLoopConfig {
             delta_row_count,
             row_width,
@@ -257,15 +310,7 @@ fn run_two_phase_delta_curriculum(
             cancellation: request.cancellation,
         },
         on_progress,
-    )?;
-    if joint_state.step_history.is_empty() {
-        return Ok(warmup_state);
-    }
-    let mut merged_history = warmup_state.step_history;
-    merged_history.extend(joint_state.step_history);
-    joint_state.step_history = merged_history;
-    joint_state.reached_deadline |= warmup_state.reached_deadline;
-    Ok(joint_state)
+    )
 }
 
 fn run_single_phase_delta_solve(
@@ -316,6 +361,25 @@ fn collect_batch_descriptions(batches: &[PreparedDeltaBatch]) -> Vec<String> {
         .iter()
         .flat_map(|batch| batch.tensors.descriptions.iter().cloned())
         .collect()
+}
+
+/// Drops the terminal follower pulse on Slot 0 during `stage-1a joint` when Slot 0 is a
+/// multi-token relational question and Slot 1 is an open-ended summary question that still
+/// supervises `follower_delta`, forcing `anchor_delta` to elicit the full answer mid-sentence.
+fn primary_follower_drop_spec_for_joint_phase(
+    request: &DeltaTargetSolveRequest<'_>,
+) -> Option<usize> {
+    if request.representative_indices.len() < 2 {
+        return None;
+    }
+    let rep0 = request.representative_indices[0];
+    let rep1 = request.representative_indices[1];
+    let spec0 = request.specs.get(rep0)?;
+    let spec1 = request.specs.get(rep1)?;
+    (spec0.is_multi_token_entity
+        && !is_open_ended_summary_question(&spec0.question_text)
+        && is_open_ended_summary_question(&spec1.question_text))
+    .then_some(rep0)
 }
 
 pub(crate) fn split_warmup_deadline(stage1a_deadline: Option<Instant>) -> Option<Instant> {

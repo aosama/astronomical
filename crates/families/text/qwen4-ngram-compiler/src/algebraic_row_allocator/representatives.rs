@@ -47,6 +47,18 @@ pub fn select_stage1a_representative_indices(
             seen_prefixes.insert(opening_prefix_key(&specs[spec_index].question_text));
         }
     }
+    // For single-cluster structured `Triple` facts, pair the primary relational template (Slot 0)
+    // with a relation-free open-ended entity summary template (Slot 1) inside the same `[2, <=52]`
+    // micro-batch so the entity anchor rows encode both `{relation}` and `{value}` directly.
+    if cluster_count == 1
+        && selected_indices.len() == 1
+        && selected_indices.len() < max_representatives
+        && let Some(summary_index) =
+            pick_open_ended_summary_for_single_triple(specs, selected_indices[0])
+    {
+        selected_indices.push(summary_index);
+        seen_prefixes.insert(opening_prefix_key(&specs[summary_index].question_text));
+    }
     if selected_indices.len() < max_representatives
         && let Some(generated_index) = pick_diverse_generated_among(
             specs,
@@ -85,6 +97,32 @@ fn first_preferred_in_cluster(
                 .iter()
                 .enumerate()
                 .find(|&(spec_index, _)| cluster_by_spec[spec_index] == target_cluster)
+        })
+        .map(|(spec_index, _)| spec_index)
+}
+
+/// Returns whether `question_text` is a relation-free open-ended entity summary prompt
+/// (`"What do you know about …"` or `"Tell me about …"`).
+#[must_use]
+pub(crate) fn is_open_ended_summary_question(question_text: &str) -> bool {
+    let lower = question_text.trim_start().to_ascii_lowercase();
+    lower.starts_with("what do you know about ") || lower.starts_with("tell me about ")
+}
+
+fn pick_open_ended_summary_for_single_triple(
+    specs: &[PhrasingTrainingSpec],
+    primary_index: usize,
+) -> Option<usize> {
+    if is_open_ended_summary_question(&specs[primary_index].question_text) {
+        return None;
+    }
+    specs
+        .iter()
+        .enumerate()
+        .find(|&(spec_index, spec)| {
+            spec_index != primary_index
+                && spec.suite_role == PhrasingSuiteRole::Template
+                && is_open_ended_summary_question(&spec.question_text)
         })
         .map(|(spec_index, _)| spec_index)
 }
@@ -180,12 +218,23 @@ pub fn locate_prompt_pulse_positions(
     while cluster_start > 0 && active_counts[cluster_start - 1] > 0 {
         cluster_start -= 1;
     }
-    let anchors = vec![cluster_start];
+    // Prefer the first token in `cluster_start..cluster_end` with maximal active-head coverage
+    // (the 16-head bigram+trigram subject boundary when uncontested, shifting automatically onto
+    // 8-head exclusive interior trigrams whenever a shared suffix was pruned for collision safety).
+    let anchor_end_exclusive = if cluster_end > cluster_start {
+        cluster_end
+    } else {
+        cluster_end + 1
+    };
+    let anchor_pos = (cluster_start..anchor_end_exclusive)
+        .max_by_key(|&pos| (active_counts[pos], std::cmp::Reverse(pos)))
+        .unwrap_or(cluster_start);
+    let anchors = vec![anchor_pos];
     // Place the follower pulse at `cluster_end` (the terminal boundary token right before the
     // answer, e.g. `?` / `.` / `<|im_end|>`) so Stage 1a and Stage 1b align the terminal cue
     // across all supervised and held-out phrasings, while keeping quiet-collision anchoring
     // strictly before `cluster_start`.
-    let followers = if cluster_end > cluster_start {
+    let followers = if cluster_end > anchor_pos {
         vec![cluster_end]
     } else {
         Vec::new()

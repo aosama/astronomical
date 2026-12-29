@@ -220,46 +220,6 @@ pub struct StoredNgramFact {
     pub step_history: Vec<OptimizationStepSnapshot>,
 }
 
-/// Checks whether a live greedy model reply contains `required_answer_value` after normalizing
-/// case, optional grammatical commas, and ASCII whitespace (preserving periods, digits, and words).
-#[must_use]
-pub fn does_reply_satisfy_fact(reply_text: &str, required_answer_value: &str) -> bool {
-    let normalized_reply = normalize_verification_text(reply_text);
-    let normalized_expected = normalize_verification_text(required_answer_value);
-    !normalized_expected.is_empty() && normalized_reply.contains(&normalized_expected)
-}
-
-/// Checks whether `reply_text` contains every value in `required_answer_values`.
-#[must_use]
-pub fn does_reply_satisfy_all_facts(reply_text: &str, required_answer_values: &[String]) -> bool {
-    !required_answer_values.is_empty()
-        && required_answer_values
-            .iter()
-            .all(|required_value| does_reply_satisfy_fact(reply_text, required_value))
-}
-
-/// Extracts the visible assistant reply strictly following a closing `</think>` tag when generation
-/// opened inside a thinking channel; returns `None` if `</think>` was never closed.
-#[must_use]
-pub fn extract_post_thinking_visible_reply(raw_reply_text: &str) -> Option<&str> {
-    raw_reply_text
-        .split_once("</think>")
-        .map(|(_, visible_tail)| visible_tail.trim())
-        .filter(|visible_tail| !visible_tail.is_empty())
-}
-
-fn normalize_verification_text(raw_text: &str) -> String {
-    raw_text
-        .replace(',', " ")
-        .split_whitespace()
-        .filter_map(|word| {
-            if word == "*" {
-                return Some("*".to_owned());
-            }
-            let cleaned: String = word.chars().filter(|&ch| ch != '*' && ch != '`').collect();
-            (!cleaned.is_empty()).then_some(cleaned)
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_ascii_lowercase()
-}
+pub use crate::reply_matching::{
+    does_reply_satisfy_all_facts, does_reply_satisfy_fact, extract_post_thinking_visible_reply,
+};

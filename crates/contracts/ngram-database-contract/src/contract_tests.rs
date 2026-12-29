@@ -60,6 +60,51 @@ fn should_normalize_verification_replies_and_reject_empty_or_mismatched_answers(
 }
 
 #[test]
+fn should_accept_paraphrased_reordered_and_numeric_equivalent_recall_while_rejecting_anchor_mismatches()
+ {
+    // Positive: active/passive voice reordering, cardinal digits, decimal trailing zeros,
+    // morphological inflections, and tool/function calling equivalence.
+    assert!(does_reply_satisfy_fact(
+        "Hong Wang and Joshua Zahl proved the 3D Kakeya conjecture.",
+        "proved by Hong Wang and Joshua Zahl"
+    ));
+    assert!(does_reply_satisfy_fact(
+        "M5 Neural Accelerators make matrix multiplication 4 times faster.",
+        "matrix multiplication four times faster"
+    ));
+    assert!(does_reply_satisfy_fact(
+        "The Libet temporal factor requires at least 0.5 seconds.",
+        "at least 0.50 second"
+    ));
+    assert!(does_reply_satisfy_fact(
+        "MLX LM Server is OpenAI's API with function calling built in.",
+        "OpenAI-compatible with tool calling"
+    ));
+    assert!(does_reply_satisfy_fact(
+        "Published by Idea Group in 2007, edited by Gudwin and Queiroz.",
+        "Idea Group 2007, editors Gudwin and Queiroz"
+    ));
+
+    // Negative: altered numeric anchors, missing proper-noun surname, missing negation, or refutation.
+    assert!(!does_reply_satisfy_fact(
+        "Published by Idea Press in 2005, edited by Gudwin and Queiroz.",
+        "Idea Group 2007, editors Gudwin and Queiroz"
+    ));
+    assert!(!does_reply_satisfy_fact(
+        "The list of authors is Magnani, Chiasson, and Forlivesi.",
+        "Magnani, Taborsky, Chiasson"
+    ));
+    assert!(!does_reply_satisfy_fact(
+        "The reasoning sign shape is a quadratic parabola and a linear triangle.",
+        "quadratic parabola, not linear triangle"
+    ));
+    assert!(!does_reply_satisfy_fact(
+        "The list of Magnani, Taborsky, Chiasson you provided is incorrect.",
+        "Magnani, Taborsky, Chiasson"
+    ));
+}
+
+#[test]
 fn should_verify_post_thinking_visible_channel_and_multi_value_entity_summaries() {
     // Negative: unclosed </think>, empty post-think tail, or answer mentioned only inside <think>.
     assert_eq!(
