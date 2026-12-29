@@ -1,0 +1,539 @@
+/* Astronomical N-Gram Studio — page-specific view styles: Saved Facts card
+   stack, Verify Recall, Phrase X-Ray, Causal Ablation, Shard Atlas, 72-byte
+   row bars, phrasing verification lists, and the Teach compile report card. */
+
+/* Saved Facts — Single-Scroll Content-First Card Stack (zero nested scrollers) */
+.studio-facts-workspace {
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+}
+
+.studio-facts-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+}
+
+.studio-facts-toolbar-right {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+}
+
+.studio-facts-count-caption {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-xs);
+    white-space: nowrap;
+}
+
+.studio-search-input {
+    width: 260px;
+    min-height: 40px;
+}
+
+.studio-fact-list {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+}
+
+.studio-fact-card {
+    container-type: inline-size;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding: 24px 28px 20px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--surface);
+    transition: border-color 140ms ease, opacity 140ms ease;
+}
+
+.studio-fact-card:hover {
+    border-color: var(--line-strong);
+}
+
+.studio-fact-card[data-deleting="true"] {
+    opacity: 0.45;
+    pointer-events: none;
+}
+
+.studio-fact-card-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+}
+
+.studio-fact-title-group {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 10px;
+    min-width: 0;
+}
+
+.studio-fact-title {
+    margin: 0;
+    color: var(--ink);
+    font-size: var(--text-xl);
+    font-weight: var(--weight-strong);
+    letter-spacing: -0.015em;
+    line-height: 1.25;
+}
+
+.studio-fact-relation-chip {
+    padding: 2px 10px;
+    border-radius: 999px;
+    background: var(--sunk);
+    color: var(--ink-2);
+    font-size: var(--text-xs);
+    font-weight: var(--weight-label);
+}
+
+.studio-fact-header-right {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-shrink: 0;
+}
+
+.studio-fact-id {
+    color: var(--ink-3);
+    font-family: var(--font-mono);
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+}
+
+.studio-fact-knowledge {
+    margin: 0;
+    color: var(--ink);
+    font-size: var(--text-md);
+    line-height: 1.6;
+    max-width: 72ch;
+}
+
+.studio-fact-metrics {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 18px;
+    color: var(--ink-2);
+    font-size: var(--text-xs);
+    font-variant-numeric: tabular-nums;
+}
+
+.studio-fact-metric {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.studio-fact-metric-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    background: var(--ink-3);
+    flex: none;
+}
+
+.studio-fact-metric-dot[data-tone="ok"] {
+    background: var(--ok);
+}
+
+.studio-fact-metric-dot[data-tone="warn"] {
+    background: var(--warn);
+}
+
+.studio-fact-metric-dot[data-tone="danger"] {
+    background: var(--danger);
+}
+
+.studio-fact-answers {
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 10px 14px;
+    background: var(--ground);
+}
+
+.studio-fact-answers summary {
+    cursor: pointer;
+    color: var(--ink-2);
+    font-size: var(--text-xs);
+    font-weight: var(--weight-label);
+    list-style-position: outside;
+    margin-inline-start: 16px;
+}
+
+.studio-fact-answers summary:hover {
+    color: var(--ink);
+}
+
+.studio-fact-answers[open] .studio-phrasing-list {
+    margin-top: 12px;
+}
+
+.studio-fact-card-footer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding-top: 14px;
+    border-top: 1px solid var(--line);
+}
+
+.studio-fact-actions-primary,
+.studio-fact-actions-secondary {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+
+.studio-btn-sm {
+    min-height: 36px;
+    padding: 6px 14px;
+    font-size: 13px;
+}
+
+.studio-btn-ghost {
+    min-height: 36px;
+    padding: 6px 12px;
+    border: 1px solid transparent;
+    border-radius: 9px;
+    background: transparent;
+    color: var(--ink-2);
+    cursor: pointer;
+    font-size: 13px;
+    font-weight: var(--weight-label);
+    transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.studio-btn-ghost:hover {
+    background: var(--hover);
+    color: var(--ink);
+}
+
+.studio-btn-ghost:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+}
+
+.studio-btn-ghost-danger {
+    color: var(--danger);
+}
+
+.studio-btn-ghost-danger:hover {
+    background: var(--danger-soft);
+    border-color: var(--danger);
+    color: var(--danger);
+}
+
+.studio-table-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+}
+
+/* Inspect & Prove Results (Verify, X-Ray, Ablation, Shards) */
+.studio-result-region {
+    display: flex;
+    flex-direction: column;
+    gap: 24px;
+}
+
+.studio-reply-prose {
+    margin: 0;
+    padding: 24px 26px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--ground);
+    color: var(--ink);
+    font-size: var(--text-md);
+    line-height: 1.7;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.studio-prob-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.studio-prob-row {
+    display: grid;
+    grid-template-columns: 160px minmax(0, 1fr) 68px;
+    align-items: center;
+    gap: 14px;
+    font-size: var(--text-xs);
+}
+
+.studio-prob-token {
+    font-family: var(--font-mono);
+    color: var(--ink);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.studio-prob-track {
+    height: 10px;
+    border-radius: 999px;
+    background: var(--sunk);
+    overflow: hidden;
+}
+
+.studio-prob-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: var(--accent);
+}
+
+.studio-prob-pct {
+    text-align: right;
+    color: var(--ink-2);
+    font-family: var(--font-mono);
+}
+
+/* Phrase X-Ray Token Stack */
+.studio-token-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+}
+
+.studio-token-card {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    padding: 24px 28px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--surface);
+}
+
+.studio-token-top {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+}
+
+.studio-token-title {
+    font-family: var(--font-mono);
+    font-size: var(--text-lg);
+    font-weight: var(--weight-strong);
+}
+
+.studio-gate-strip {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
+}
+
+.studio-gate-cell {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 10px 12px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--ground);
+    font-size: 13px;
+}
+
+.studio-head-group-label {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: 12px;
+    font-weight: var(--weight-strong);
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+}
+
+.studio-head-chips,
+.studio-shards-grid,
+.studio-row-bars {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.studio-head-chip,
+.studio-shard-tile {
+    padding: 7px 12px;
+    border: 1px solid var(--line-strong);
+    border-radius: 8px;
+    background: var(--ground);
+    color: var(--ink-2);
+    cursor: pointer;
+    font-family: var(--font-mono);
+    font-size: 13px;
+}
+
+.studio-head-chip:hover,
+.studio-shard-tile:hover {
+    border-color: var(--ink-2);
+    color: var(--ink);
+}
+
+.studio-head-chip[data-modified="true"],
+.studio-shard-tile[data-modified="true"] {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+    color: var(--accent-text);
+    font-weight: var(--weight-strong);
+}
+
+/* Causal Ablation Side-by-Side */
+.studio-ablation-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 24px;
+}
+
+.studio-ablation-card {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    padding: 28px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--surface);
+}
+
+.studio-ablation-card[data-variant="with-ngram"] {
+    border-color: var(--accent);
+}
+
+/* 72-Byte Row Magnitude Bars */
+.studio-row-bar {
+    width: 10px;
+    height: 44px;
+    border-radius: 3px;
+    background: var(--ground);
+    border: 1px solid var(--line);
+    display: flex;
+    align-items: flex-end;
+    overflow: hidden;
+}
+
+.studio-row-bar-fill {
+    width: 100%;
+    background: var(--data);
+}
+
+/* Fact Detail Phrasing List */
+.studio-phrasing-list {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.studio-phrasing-item {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 14px 16px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--ground);
+}
+
+.studio-phrasing-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+}
+
+.studio-phrasing-q {
+    font-weight: var(--weight-strong);
+    font-size: var(--text-sm);
+}
+
+.studio-phrasing-reply {
+    margin: 0;
+    color: var(--ink-2);
+    font-size: var(--text-xs);
+    line-height: 1.5;
+    white-space: pre-wrap;
+}
+
+.studio-phrasing-badges {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+}
+
+/* Rich Teach Compile Report Card */
+.studio-report-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+}
+
+.studio-report-header h3 {
+    margin: 0;
+    font-size: var(--text-xl);
+}
+
+.studio-report-section-title {
+    margin: 4px 0 0;
+    font-size: var(--text-sm);
+    font-weight: var(--weight-strong);
+    color: var(--ink-2);
+}
+
+.studio-report-kpis {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 14px;
+}
+
+.studio-report-kpi {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 14px 16px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--ground);
+}
+
+.studio-report-kpi-label {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: 12px;
+    font-weight: var(--weight-strong);
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+}
+
+.studio-report-kpi-value {
+    margin: 0;
+    color: var(--ink);
+    font-size: var(--text-lg);
+    font-weight: var(--weight-strong);
+    font-variant-numeric: tabular-nums;
+}
+
+.studio-report-kpi-note {
+    margin: 0;
+    color: var(--ink-2);
+    font-size: 12px;
+    line-height: 1.4;
+}

@@ -1,13 +1,13 @@
 //! Batched `[B, T_max, D]` differentiable 40-layer Qwen4 objective (`value_and_grad`).
 //!
-//! Right-padding every phrasing sequence to `T_max` evaluates all `B` phrasing sequences (`Off` and
-//! `High`) in a single 40-layer forward/backward pass, reading the 35B language weights once per
-//! step instead of `B` separate times while producing identical causal per-sequence gradients.
+//! Right-padding every phrasing sequence to `T_max` evaluates all `B` phrasing sequences in a
+//! single 40-layer forward/backward pass, reading the 35B language weights once per step instead
+//! of `B` separate times while producing identical causal per-sequence gradients.
 
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use mlx_bridge::{MlxArray, MlxArrayVector, MlxBindingsContext, MlxClosureValueAndGrad, MlxDtype};
+use mlx_bridge::{MlxArray, MlxArrayVector, MlxBindingsContext, MlxClosureValueAndGrad};
 use qwen4_ngram_store::config::Qwen4CheckpointConfig;
 use qwen4_ngram_store::ngram_shard_io::NgramShardFileStore;
 
@@ -26,39 +26,152 @@ use crate::fact_compiler::row_bindings::{
     GatherEmbeddingSpec, RowStePenaltyContext, build_batched_frozen_and_gather_arrays,
     build_single_input_value_and_grad, gather_differentiable_ngram_embeddings,
 };
+use crate::fact_compiler::sequence_span_loss::compute_answer_span_nll_and_metrics;
 use crate::forward::{
     CheckpointedPostPleStack, DifferentiableNgramOverride, forward_until_ple_layer_input,
 };
-
-// Caps each micro-batch at <= 104 padded tokens (`[2, <=52]` or `[1, <=104]`, `~29.6 GB` active
-// memory) so uncheckpointed paired sweeps never cross `vm.global_user_wire_limit` or swap.
-const MAX_MICROBATCH_PADDED_TOKENS: usize = 104;
 use crate::target_rows::TrainingSequencePlan;
 use crate::weights::Qwen4LanguageWeights;
 
-// Balanced spotlight temperature (`1.3`) and weight (`0.30`) polish lagging transition tokens
-// (`</think>` or post-`'The'` token 1) while letting full-sentence cross-entropy lock in rapidly.
-const SOFT_MAX_NLL_TEMPERATURE: f32 = 1.3;
-const SOFT_MAX_NLL_WEIGHT: f32 = 0.30;
-// Dynamic per-sequence weight floor (`0.50`) and cap (`2.2`) balance paired `[Off, High]` sequences.
-pub(crate) const MIN_SEQUENCE_GRADIENT_WEIGHT: f32 = 0.50;
-pub(crate) const MAX_SEQUENCE_GRADIENT_WEIGHT: f32 = 2.2;
+// Caps each micro-batch at <= 104 padded tokens (`[2, <=52]` or `[1, <=104]`, `~29.6 GB` active
+// memory) so uncheckpointed paired sweeps stay well below MLX's active memory ceiling.
+const MAX_MICROBATCH_PADDED_TOKENS: usize = 104;
 
-pub(crate) struct PreparedSequenceBatch {
+pub(crate) struct SharedBatchTensors {
     pub rewriting_sequence_count: usize,
     pub tensor_batch_size: usize,
     pub max_tokens: usize,
     pub total_answer_tokens: usize,
     pub descriptions: Vec<String>,
     pub answer_spans: Vec<(i32, i32)>,
-    pub batched_lanes_before_ple: MlxArray,
-    pub frozen_rows_array: MlxArray,
-    pub gather_indices_array: MlxArray,
-    pub trainable_token_positions_array: Option<MlxArray>,
+    pub lanes_before_ple: MlxArray,
+    pub trainable_positions: Option<MlxArray>,
     pub gate_invariance: Option<ConsolidatedGateInvariance>,
     pub kl_target: Option<PrecomputedKlTarget>,
-    pub logit_positions_array: MlxArray,
-    pub target_token_ids_array: MlxArray,
+    pub logit_positions: MlxArray,
+    pub target_token_ids: MlxArray,
+}
+
+impl SharedBatchTensors {
+    pub(crate) fn retain_clone(&self) -> Result<Self, Qwen4NgramCompilerError> {
+        Ok(Self {
+            rewriting_sequence_count: self.rewriting_sequence_count,
+            tensor_batch_size: self.tensor_batch_size,
+            max_tokens: self.max_tokens,
+            total_answer_tokens: self.total_answer_tokens,
+            descriptions: self.descriptions.clone(),
+            answer_spans: self.answer_spans.clone(),
+            lanes_before_ple: self.lanes_before_ple.retain()?,
+            trainable_positions: self
+                .trainable_positions
+                .as_ref()
+                .map(MlxArray::retain)
+                .transpose()?,
+            gate_invariance: self
+                .gate_invariance
+                .as_ref()
+                .map(ConsolidatedGateInvariance::retain_clone)
+                .transpose()?,
+            kl_target: self
+                .kl_target
+                .as_ref()
+                .map(PrecomputedKlTarget::retain_clone)
+                .transpose()?,
+            logit_positions: self.logit_positions.retain()?,
+            target_token_ids: self.target_token_ids.retain()?,
+        })
+    }
+
+    pub(crate) fn evaluate_post_ple(
+        &self,
+        ctx: &MlxBindingsContext,
+        (config, weights, post_ple_stack): (
+            &Qwen4CheckpointConfig,
+            &Qwen4LanguageWeights,
+            &CheckpointedPostPleStack,
+        ),
+        scaled_emb: &MlxArray,
+        use_ste: bool,
+        l2_penalty: &MlxArray,
+    ) -> Result<Vec<MlxArray>, Qwen4NgramCompilerError> {
+        let forward_out = post_ple_stack.forward_answer_logits(
+            ctx,
+            config,
+            weights,
+            &self.lanes_before_ple,
+            &self.logit_positions,
+            DifferentiableNgramOverride {
+                scaled_embeddings: scaled_emb,
+            },
+        )?;
+        let gate_loss = compute_ple_gate_opening_loss(
+            ctx,
+            &forward_out.ple_alignment_scores,
+            self.trainable_positions.as_ref(),
+            use_ste,
+        )?;
+        let invariance_loss = compute_consolidated_ple_consistency_loss(
+            ctx,
+            config,
+            weights,
+            self.gate_invariance.as_ref(),
+            (self.tensor_batch_size, self.max_tokens),
+            scaled_emb,
+        )?;
+        let kl_loss = compute_kl_essence_preservation_loss(
+            ctx,
+            &forward_out.vocabulary_logits,
+            self.total_answer_tokens,
+            config.vocabulary_size,
+            self.kl_target.as_ref(),
+        )?;
+        let summary = compute_answer_span_nll_and_metrics(
+            ctx,
+            &forward_out.vocabulary_logits,
+            self.total_answer_tokens,
+            config.vocabulary_size,
+            self.kl_target.is_some(),
+            &self.target_token_ids,
+            &self.answer_spans,
+        )?;
+        let aux_loss = ctx.add(
+            &ctx.add(&gate_loss, &invariance_loss)?,
+            &ctx.add(&kl_loss, l2_penalty)?,
+        )?;
+        let total_loss = ctx.add(&summary.ce_objective, &aux_loss)?;
+        Ok(vec![
+            total_loss,
+            ctx.stop_gradient(&summary.mean_nll)?,
+            ctx.stop_gradient(&summary.global_max_nll)?,
+            ctx.stop_gradient(&summary.per_seq_max_vec)?,
+        ])
+    }
+}
+
+pub(crate) struct CommonBatchScaffold {
+    pub tensors: SharedBatchTensors,
+    pub per_seq_row_ids: Vec<Vec<u64>>,
+}
+
+pub(crate) struct CommonBatchPrepEnv<'a> {
+    pub config: &'a Qwen4CheckpointConfig,
+    pub weights: &'a Qwen4LanguageWeights,
+    pub post_ple_stack: &'a CheckpointedPostPleStack,
+    pub ngram_store: &'a NgramShardFileStore,
+    pub trainable_slot_by_row: &'a HashMap<u64, usize>,
+    pub baseline_unscaled_by_row: &'a HashMap<u64, Vec<f32>>,
+}
+
+pub(crate) struct PreparedSequenceBatch {
+    pub tensors: SharedBatchTensors,
+    pub frozen_rows_array: MlxArray,
+    pub gather_indices_array: MlxArray,
+}
+
+impl PreparedSequenceBatch {
+    pub(crate) fn descriptions(&self) -> &[String] {
+        &self.tensors.descriptions
+    }
 }
 
 pub(crate) struct StepEvaluationMetrics {
@@ -70,22 +183,27 @@ pub(crate) struct StepEvaluationMetrics {
     pub gradient_flat: Vec<f32>,
 }
 
+#[cfg(test)]
+impl StepEvaluationMetrics {
+    pub(crate) fn for_unit_test(mean_prob: f32, worst_prob: f32) -> Self {
+        Self {
+            mean_ce_loss: 0.1,
+            mean_target_probability: mean_prob,
+            global_worst_nll: 0.2,
+            worst_token_probability: worst_prob,
+            per_sequence_worst_probability: vec![worst_prob],
+            gradient_flat: Vec::new(),
+        }
+    }
+}
+
 struct BatchedLossStaticInputs {
     config: Qwen4CheckpointConfig,
     weights: Rc<Qwen4LanguageWeights>,
     post_ple_stack: Rc<CheckpointedPostPleStack>,
-    tensor_batch_size: usize,
-    max_tokens: usize,
-    total_answer_tokens: usize,
-    answer_spans: Vec<(i32, i32)>,
-    lanes_before_ple: MlxArray,
+    tensors: SharedBatchTensors,
     frozen_rows: MlxArray,
     gather_indices: MlxArray,
-    trainable_positions: Option<MlxArray>,
-    gate_invariance: Option<ConsolidatedGateInvariance>,
-    kl_target: Option<PrecomputedKlTarget>,
-    logit_positions: MlxArray,
-    target_token_ids: MlxArray,
     row_penalty: RowStePenaltyContext,
 }
 
@@ -112,8 +230,8 @@ pub(crate) struct BatchedEvaluatorBuildRequest<'a> {
     pub use_ste: bool,
 }
 
-/// Partitions `sequences` by token length into right-padded micro-batches with
-/// `B * T_max <= UNCHECKPOINTED_FAST_SEQUENCE_MAX_TOKENS` (`120`), running 100% uncheckpointed.
+/// Partitions `sequences` by token length into right-padded micro-batches staying under
+/// `MAX_MICROBATCH_PADDED_TOKENS` (`104`), running 100% uncheckpointed.
 pub(crate) fn prepare_sequence_microbatches(
     req: MicrobatchPrepRequest<'_>,
 ) -> Result<Vec<PreparedSequenceBatch>, Qwen4NgramCompilerError> {
@@ -137,7 +255,7 @@ pub(crate) fn prepare_sequence_microbatches(
     Ok(microbatches)
 }
 
-fn partition_sequences_into_uncheckpointed_slices(
+pub(crate) fn partition_sequences_into_uncheckpointed_slices(
     sorted_sequences: &[TrainingSequencePlan],
     first_slice_kl_len: Option<usize>,
 ) -> Vec<&[TrainingSequencePlan]> {
@@ -165,58 +283,53 @@ fn partition_sequences_into_uncheckpointed_slices(
     slices
 }
 
-struct BatchedAnswerTargets {
-    logit_positions_array: MlxArray,
-    target_token_ids_array: MlxArray,
-    answer_spans: Vec<(i32, i32)>,
-    total_answer_tokens: usize,
-}
-
-fn prepare_sequence_batch(
-    req: &MicrobatchPrepRequest<'_>,
+/// Builds the common Layer-0 lanes, KL auxiliary row, gate-invariance chunks, and answer target
+/// arrays shared between row-level micro-batches and Stage-1a shared-delta micro-batches.
+pub(crate) fn prepare_common_batch_scaffold(
+    env: CommonBatchPrepEnv<'_>,
     sequences: &[TrainingSequencePlan],
     group_preservation: Option<&[u32]>,
-) -> Result<PreparedSequenceBatch, Qwen4NgramCompilerError> {
+) -> Result<CommonBatchScaffold, Qwen4NgramCompilerError> {
     let ctx = runtime_integration::platform_bindings_context()?;
-    let head_count = req.ngram_store.hash_tables().head_count();
+    let head_count = env.ngram_store.hash_tables().head_count();
+    let kl_aux_opt = prepare_optional_kl_auxiliary_row(
+        &ctx,
+        KlAuxiliaryRequest {
+            config: env.config,
+            weights: env.weights,
+            post_ple_stack: env.post_ple_stack,
+            ngram_store: env.ngram_store,
+            preservation_tokens: group_preservation,
+            trainable_slot_by_row: env.trainable_slot_by_row,
+            baseline_unscaled_by_row: env.baseline_unscaled_by_row,
+        },
+    )?;
     let seq_max_tokens = sequences
         .iter()
         .map(|seq| seq.full_token_ids.len())
         .max()
         .unwrap_or(1);
-    let kl_aux_opt = prepare_optional_kl_auxiliary_row(
-        &ctx,
-        KlAuxiliaryRequest {
-            config: req.config,
-            weights: req.weights,
-            post_ple_stack: req.post_ple_stack,
-            ngram_store: req.ngram_store,
-            preservation_tokens: group_preservation,
-            trainable_slot_by_row: req.trainable_slot_by_row,
-            baseline_unscaled_by_row: req.baseline_unscaled_by_row,
-        },
-    )?;
     let max_tokens = match &kl_aux_opt {
         Some(kl_aux) => seq_max_tokens.max(kl_aux.row_ids.len() / head_count),
         None => seq_max_tokens,
     };
     let (mut per_seq_lanes, mut per_seq_row_ids) =
-        forward_sequences_to_ple_inputs(&ctx, req, sequences)?;
-    let trainable_token_positions_array = collect_batched_trainable_positions(
+        forward_sequences_to_ple_inputs(&ctx, &env, sequences)?;
+    let trainable_positions = collect_batched_trainable_positions(
         sequences,
         &per_seq_row_ids,
         max_tokens,
         head_count,
-        req.trainable_slot_by_row,
+        env.trainable_slot_by_row,
     )?;
     let gate_invariance = build_consolidated_gate_invariance(
         &ctx,
-        req.config,
-        req.weights,
-        req.ngram_store,
+        env.config,
+        env.weights,
+        env.ngram_store,
         sequences,
         (&per_seq_lanes, &per_seq_row_ids),
-        (max_tokens, req.trainable_slot_by_row),
+        (max_tokens, env.trainable_slot_by_row),
     )?;
     let (kl_target, kl_flat_positions) = append_kl_auxiliary_row(
         kl_aux_opt,
@@ -225,35 +338,68 @@ fn prepare_sequence_batch(
         &mut per_seq_lanes,
         &mut per_seq_row_ids,
     );
-    let batched_lanes_before_ple = pad_and_stack_lanes(&ctx, &per_seq_lanes, max_tokens)?;
+    let lanes_before_ple = pad_and_stack_lanes(&ctx, &per_seq_lanes, max_tokens)?;
+    let targets = build_batched_answer_targets(sequences, max_tokens, &kl_flat_positions)?;
+    Ok(CommonBatchScaffold {
+        tensors: SharedBatchTensors {
+            rewriting_sequence_count: sequences.len(),
+            tensor_batch_size: per_seq_lanes.len(),
+            max_tokens,
+            total_answer_tokens: targets.total_answer_tokens,
+            descriptions: sequences
+                .iter()
+                .map(|seq| seq.description.clone())
+                .collect(),
+            answer_spans: targets.answer_spans,
+            lanes_before_ple,
+            trainable_positions,
+            gate_invariance,
+            kl_target,
+            logit_positions: targets.logit_positions_array,
+            target_token_ids: targets.target_token_ids_array,
+        },
+        per_seq_row_ids,
+    })
+}
+
+fn prepare_sequence_batch(
+    req: &MicrobatchPrepRequest<'_>,
+    sequences: &[TrainingSequencePlan],
+    group_preservation: Option<&[u32]>,
+) -> Result<PreparedSequenceBatch, Qwen4NgramCompilerError> {
+    let head_count = req.ngram_store.hash_tables().head_count();
+    let scaffold = prepare_common_batch_scaffold(
+        CommonBatchPrepEnv {
+            config: req.config,
+            weights: req.weights,
+            post_ple_stack: req.post_ple_stack,
+            ngram_store: req.ngram_store,
+            trainable_slot_by_row: req.trainable_slot_by_row,
+            baseline_unscaled_by_row: req.baseline_unscaled_by_row,
+        },
+        sequences,
+        group_preservation,
+    )?;
     let (frozen_rows_array, gather_indices_array) = build_batched_frozen_and_gather_arrays(
         req.ngram_store,
-        &per_seq_row_ids,
-        max_tokens,
+        &scaffold.per_seq_row_ids,
+        scaffold.tensors.max_tokens,
         head_count,
         req.trainable_slot_by_row,
         req.frozen_row_overrides,
     )?;
-    let targets = build_batched_answer_targets(sequences, max_tokens, &kl_flat_positions)?;
     Ok(PreparedSequenceBatch {
-        rewriting_sequence_count: sequences.len(),
-        tensor_batch_size: per_seq_lanes.len(),
-        max_tokens,
-        total_answer_tokens: targets.total_answer_tokens,
-        descriptions: sequences
-            .iter()
-            .map(|seq| seq.description.clone())
-            .collect(),
-        answer_spans: targets.answer_spans,
-        batched_lanes_before_ple,
+        tensors: scaffold.tensors,
         frozen_rows_array,
         gather_indices_array,
-        trainable_token_positions_array,
-        gate_invariance,
-        kl_target,
-        logit_positions_array: targets.logit_positions_array,
-        target_token_ids_array: targets.target_token_ids_array,
     })
+}
+
+struct BatchedAnswerTargets {
+    logit_positions_array: MlxArray,
+    target_token_ids_array: MlxArray,
+    answer_spans: Vec<(i32, i32)>,
+    total_answer_tokens: usize,
 }
 
 fn append_kl_auxiliary_row(
@@ -281,17 +427,17 @@ fn append_kl_auxiliary_row(
 
 fn forward_sequences_to_ple_inputs(
     ctx: &MlxBindingsContext,
-    req: &MicrobatchPrepRequest<'_>,
+    env: &CommonBatchPrepEnv<'_>,
     sequences: &[TrainingSequencePlan],
 ) -> Result<(Vec<MlxArray>, Vec<Vec<u64>>), Qwen4NgramCompilerError> {
-    let hash_tables = req.ngram_store.hash_tables();
-    let mut per_seq_lanes = Vec::with_capacity(sequences.len());
-    let mut per_seq_row_ids = Vec::with_capacity(sequences.len());
+    let hash_tables = env.ngram_store.hash_tables();
+    let mut per_seq_lanes = Vec::with_capacity(sequences.len() + 1);
+    let mut per_seq_row_ids = Vec::with_capacity(sequences.len() + 1);
     for seq in sequences {
         per_seq_lanes.push(forward_until_ple_layer_input(
             ctx,
-            req.config,
-            req.weights,
+            env.config,
+            env.weights,
             &seq.full_token_ids,
         )?);
         per_seq_row_ids
@@ -367,60 +513,22 @@ pub(crate) fn build_microbatch_grad_evaluators(
     let mut evaluators = Vec::with_capacity(request.microbatches.len());
     for batch in request.microbatches {
         let eval = build_single_microbatch_evaluator(request, batch)?;
-        evaluators.push((eval, batch.rewriting_sequence_count));
+        evaluators.push((eval, batch.tensors.rewriting_sequence_count));
     }
     Ok(evaluators)
-}
-
-struct RetainedBatchAux {
-    trainable_positions: Option<MlxArray>,
-    gate_invariance: Option<ConsolidatedGateInvariance>,
-    kl_target: Option<PrecomputedKlTarget>,
-}
-
-fn retain_optional_batch_aux(
-    batch: &PreparedSequenceBatch,
-) -> Result<RetainedBatchAux, Qwen4NgramCompilerError> {
-    Ok(RetainedBatchAux {
-        trainable_positions: batch
-            .trainable_token_positions_array
-            .as_ref()
-            .map(MlxArray::retain)
-            .transpose()?,
-        gate_invariance: batch
-            .gate_invariance
-            .as_ref()
-            .map(ConsolidatedGateInvariance::retain_clone)
-            .transpose()?,
-        kl_target: batch
-            .kl_target
-            .as_ref()
-            .map(PrecomputedKlTarget::retain_clone)
-            .transpose()?,
-    })
 }
 
 fn build_single_microbatch_evaluator(
     request: &BatchedEvaluatorBuildRequest<'_>,
     batch: &PreparedSequenceBatch,
 ) -> Result<MlxClosureValueAndGrad, Qwen4NgramCompilerError> {
-    let aux = retain_optional_batch_aux(batch)?;
     let static_inputs = BatchedLossStaticInputs {
         config: request.config.clone(),
         weights: Rc::clone(request.weights),
         post_ple_stack: Rc::clone(request.post_ple_stack),
-        tensor_batch_size: batch.tensor_batch_size,
-        max_tokens: batch.max_tokens,
-        total_answer_tokens: batch.total_answer_tokens,
-        answer_spans: batch.answer_spans.clone(),
-        lanes_before_ple: batch.batched_lanes_before_ple.retain()?,
+        tensors: batch.tensors.retain_clone()?,
         frozen_rows: batch.frozen_rows_array.retain()?,
         gather_indices: batch.gather_indices_array.retain()?,
-        trainable_positions: aux.trainable_positions,
-        gate_invariance: aux.gate_invariance,
-        kl_target: aux.kl_target,
-        logit_positions: batch.logit_positions_array.retain()?,
-        target_token_ids: batch.target_token_ids_array.retain()?,
         row_penalty: RowStePenaltyContext::from_store(
             request.ngram_store,
             request.baseline_arr,
@@ -488,8 +596,8 @@ fn evaluate_batched_sequence_loss_and_metrics(
         .row_penalty
         .quantize_if_ste(ctx, trainable_rows)?;
     let spec = GatherEmbeddingSpec {
-        batch_size: static_inputs.tensor_batch_size as i32,
-        token_count: static_inputs.max_tokens as i32,
+        batch_size: static_inputs.tensors.tensor_batch_size as i32,
+        token_count: static_inputs.tensors.max_tokens as i32,
         embedding_width: static_inputs.config.ngram_embedding_width as i32,
         weight_scale: static_inputs.row_penalty.weight_scale,
     };
@@ -500,201 +608,18 @@ fn evaluate_batched_sequence_loss_and_metrics(
         &static_inputs.gather_indices,
         spec,
     )?;
-    let forward_out = static_inputs.post_ple_stack.forward_answer_logits(
-        ctx,
-        &static_inputs.config,
-        &static_inputs.weights,
-        &static_inputs.lanes_before_ple,
-        &static_inputs.logit_positions,
-        DifferentiableNgramOverride {
-            scaled_embeddings: &scaled_emb,
-        },
-    )?;
-    let gate_loss = compute_ple_gate_opening_loss(
-        ctx,
-        &forward_out.ple_alignment_scores,
-        static_inputs.trainable_positions.as_ref(),
-        static_inputs.row_penalty.use_ste,
-    )?;
-    let mt_ple_loss = compute_consolidated_ple_consistency_loss(
-        ctx,
-        &static_inputs.config,
-        &static_inputs.weights,
-        static_inputs.gate_invariance.as_ref(),
-        (static_inputs.tensor_batch_size, static_inputs.max_tokens),
-        &scaled_emb,
-    )?;
-    let kl_loss = compute_kl_essence_preservation_loss(
-        ctx,
-        &forward_out.vocabulary_logits,
-        static_inputs.total_answer_tokens,
-        static_inputs.config.vocabulary_size,
-        static_inputs.kl_target.as_ref(),
-    )?;
-    let reg_loss = ctx.add(&ctx.add(&gate_loss, &mt_ple_loss)?, &kl_loss)?;
-    compute_batched_ce_objective(
-        ctx,
-        &forward_out.vocabulary_logits,
-        static_inputs,
-        trainable_rows,
-        &reg_loss,
-    )
-}
-
-fn compute_batched_ce_objective(
-    ctx: &MlxBindingsContext,
-    answer_logits_3d: &MlxArray,
-    static_inputs: &BatchedLossStaticInputs,
-    trainable_rows: &MlxArray,
-    ple_reg_loss: &MlxArray,
-) -> Result<Vec<MlxArray>, Qwen4NgramCompilerError> {
-    let per_token_nll = extract_per_token_answer_nll(ctx, answer_logits_3d, static_inputs)?;
-    let summary =
-        accumulate_sequence_span_objectives(ctx, &per_token_nll, &static_inputs.answer_spans)?;
-    let l2_term = static_inputs
+    let l2_penalty = static_inputs
         .row_penalty
         .reuse_penalty(ctx, trainable_rows)?;
-    let total_loss = ctx.add(&summary.ce_objective, &ctx.add(&l2_term, ple_reg_loss)?)?;
-    Ok(vec![
-        total_loss,
-        ctx.stop_gradient(&summary.mean_nll)?,
-        ctx.stop_gradient(&summary.global_max_nll)?,
-        ctx.stop_gradient(&summary.per_seq_max_vec)?,
-    ])
-}
-
-fn accumulate_sequence_span_objectives(
-    ctx: &MlxBindingsContext,
-    per_token_nll: &MlxArray,
-    answer_spans: &[(i32, i32)],
-) -> Result<SpanObjectivesSummary, Qwen4NgramCompilerError> {
-    let zero_s = ctx.full(&[], 0.0_f32, MlxDtype::Float32)?;
-    let bounds = (
-        ctx.full(&[], MIN_SEQUENCE_GRADIENT_WEIGHT, MlxDtype::Float32)?,
-        ctx.full(&[], MAX_SEQUENCE_GRADIENT_WEIGHT, MlxDtype::Float32)?,
-    );
-    let mut weighted_obj_sum = zero_s.retain()?;
-    let mut weight_sum = zero_s.retain()?;
-    let mut mean_nll_sum = zero_s.retain()?;
-    let mut global_max_nll = zero_s.retain()?;
-    let mut per_seq_max_list = Vec::with_capacity(answer_spans.len());
-    for &span in answer_spans {
-        let ev = evaluate_single_answer_span(ctx, per_token_nll, span, &zero_s, &bounds)?;
-        weighted_obj_sum = ctx.add(&weighted_obj_sum, &ev.weighted_seq)?;
-        weight_sum = ctx.add(&weight_sum, &ev.w_b)?;
-        mean_nll_sum = ctx.add(&mean_nll_sum, &ev.seq_mean)?;
-        global_max_nll = ctx.maximum(&global_max_nll, &ev.seq_max)?;
-        per_seq_max_list.push(ev.det_max_1d);
-    }
-    finalize_accumulated_span_losses(
+    static_inputs.tensors.evaluate_post_ple(
         ctx,
         (
-            &weighted_obj_sum,
-            &weight_sum,
-            &mean_nll_sum,
-            &global_max_nll,
+            &static_inputs.config,
+            &static_inputs.weights,
+            &static_inputs.post_ple_stack,
         ),
-        &per_seq_max_list,
-        answer_spans.len(),
+        &scaled_emb,
+        static_inputs.row_penalty.use_ste,
+        &l2_penalty,
     )
-}
-
-struct SpanObjectivesSummary {
-    ce_objective: MlxArray,
-    mean_nll: MlxArray,
-    global_max_nll: MlxArray,
-    per_seq_max_vec: MlxArray,
-}
-
-fn finalize_accumulated_span_losses(
-    ctx: &MlxBindingsContext,
-    (weighted_obj_sum, weight_sum, mean_nll_sum, global_max_nll): (
-        &MlxArray,
-        &MlxArray,
-        &MlxArray,
-        &MlxArray,
-    ),
-    per_seq_max_list: &[MlxArray],
-    span_count: usize,
-) -> Result<SpanObjectivesSummary, Qwen4NgramCompilerError> {
-    let ce_objective = ctx.divide(weighted_obj_sum, weight_sum)?;
-    let mean_nll = ctx.multiply_scalar(mean_nll_sum, 1.0 / span_count.max(1) as f32)?;
-    let max_refs: Vec<&MlxArray> = per_seq_max_list.iter().collect();
-    let per_seq_max_vec = ctx.concatenate_axis(&max_refs, 0)?;
-    Ok(SpanObjectivesSummary {
-        ce_objective,
-        mean_nll,
-        global_max_nll: global_max_nll.retain()?,
-        per_seq_max_vec,
-    })
-}
-
-struct SpanEvalArrays {
-    w_b: MlxArray,
-    weighted_seq: MlxArray,
-    seq_mean: MlxArray,
-    seq_max: MlxArray,
-    det_max_1d: MlxArray,
-}
-
-fn evaluate_single_answer_span(
-    ctx: &MlxBindingsContext,
-    per_token_nll: &MlxArray,
-    (span_start, span_end): (i32, i32),
-    zero_s: &MlxArray,
-    (min_weight_scalar, max_weight_scalar): &(MlxArray, MlxArray),
-) -> Result<SpanEvalArrays, Qwen4NgramCompilerError> {
-    let seq_nll = ctx.slice(per_token_nll, &[span_start], &[span_end], &[1])?;
-    let seq_mean = ctx.mean(&seq_nll, false)?;
-    let seq_max = ctx.max(&seq_nll, false)?;
-    let scaled = ctx.multiply_scalar(&seq_nll, 1.0 / SOFT_MAX_NLL_TEMPERATURE)?;
-    let soft_max = ctx.multiply_scalar(
-        &ctx.logsumexp_axis(&scaled, -1, false)?,
-        SOFT_MAX_NLL_TEMPERATURE * SOFT_MAX_NLL_WEIGHT,
-    )?;
-    let seq_obj = ctx.add(&seq_mean, &soft_max)?;
-    let det_max = ctx.stop_gradient(&seq_max)?;
-    let w_b = ctx.minimum(
-        &ctx.add(min_weight_scalar, &ctx.maximum(&det_max, zero_s)?)?,
-        max_weight_scalar,
-    )?;
-    let weighted_seq = ctx.multiply(&w_b, &seq_obj)?;
-    let det_max_1d = ctx.reshape(&det_max, &[1])?;
-    Ok(SpanEvalArrays {
-        w_b,
-        weighted_seq,
-        seq_mean,
-        seq_max,
-        det_max_1d,
-    })
-}
-
-fn extract_per_token_answer_nll(
-    ctx: &MlxBindingsContext,
-    all_logits_3d: &MlxArray,
-    static_inputs: &BatchedLossStaticInputs,
-) -> Result<MlxArray, Qwen4NgramCompilerError> {
-    let total_ans = static_inputs.total_answer_tokens as i32;
-    let vocab_size = static_inputs.config.vocabulary_size as i32;
-    let answer_slice = if static_inputs.kl_target.is_some() {
-        ctx.slice(
-            all_logits_3d,
-            &[0, 0, 0],
-            &[1, total_ans, vocab_size],
-            &[1, 1, 1],
-        )?
-    } else {
-        all_logits_3d.retain()?
-    };
-    let pred_logits = ctx.reshape(&answer_slice, &[total_ans, vocab_size])?;
-    let log_z = ctx.logsumexp_axis(&pred_logits, -1, false)?;
-    let chosen = ctx.reshape(
-        &ctx.take_along_axis(
-            &pred_logits,
-            &ctx.expand_dims(&static_inputs.target_token_ids, -1)?,
-            -1,
-        )?,
-        &[-1],
-    )?;
-    Ok(ctx.subtract(&log_z, &chosen)?)
 }

@@ -383,3 +383,9 @@ measurements:
     filter: "should_measure_flux2_klein_phase_memory_peaks_at_1024x1024"
     case_budget_seconds: 600
     builds_workspace_binaries: false
+  - name: qwen4-ngram-phase3-compile
+    description: "Measures Qwen 4 Phase-3 N-gram fact compilation wall-clock latency, supervised + held-out recall pass rates, and locality retention on multi-token facts in an APFS copy-on-write clone (#3599). Needs --configuration."
+    test: "installed_model_contracts"
+    filter: "should_measure_qwen4_ngram_phase3_compile_speed_and_recall"
+    case_budget_seconds: 360
+    builds_workspace_binaries: false

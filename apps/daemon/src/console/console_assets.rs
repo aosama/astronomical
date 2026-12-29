@@ -55,8 +55,15 @@ const OVERVIEW_RIGHT_NOW_JS: &str = include_str!("../../console/overview-right-n
 const MEMORY_PAGE_CSS: &str = include_str!("../../console/memory-page.css");
 const CLIENTS_JS: &str = include_str!("../../console/clients.js");
 const CLIENTS_CSS: &str = include_str!("../../console/clients.css");
+const NGRAM_HTML: &str = include_str!("../../console/ngram.html");
 const NGRAM_CSS: &str = include_str!("../../console/ngram.css");
+const NGRAM_COMPONENTS_CSS: &str = include_str!("../../console/ngram-components.css");
+const NGRAM_VIEWS_CSS: &str = include_str!("../../console/ngram-views.css");
+const NGRAM_PROGRESS_JS: &str = include_str!("../../console/ngram-progress.js");
 const NGRAM_RENDER_JS: &str = include_str!("../../console/ngram-render.js");
+const NGRAM_INSPECT_RENDER_JS: &str = include_str!("../../console/ngram-inspect-render.js");
+const NGRAM_ACTIVITY_JS: &str = include_str!("../../console/ngram-activity.js");
+const NGRAM_FORMS_JS: &str = include_str!("../../console/ngram-forms.js");
 const NGRAM_JS: &str = include_str!("../../console/ngram.js");
 
 const HTML_CONTENT_TYPE: &str = "text/html; charset=utf-8";
@@ -87,7 +94,6 @@ where
         .route("/library", get(console_index))
         .route("/connect", get(console_index))
         .route("/clients", get(console_index))
-        .route("/ngram", get(console_index))
         .route("/settings", get(console_index))
         // Per-model configuration moved onto /models; /tuning still serves the
         // shell and console.js opens /models from it.
@@ -97,13 +103,32 @@ where
         .route("/configuration", get(console_index))
 }
 
-/// Returns the Observatory console routes, ready to merge into any daemon
+/// Standalone multi-page N-Gram Studio console routes served directly by the daemon.
+fn ngram_console_routes<S>() -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+{
+    Router::new()
+        .route("/ngram", get(ngram_console_index))
+        .route("/ngram/", get(ngram_console_index))
+        .route("/ngram/models", get(ngram_console_index))
+        .route("/ngram/facts", get(ngram_console_index))
+        .route("/ngram/teach", get(ngram_console_index))
+        .route("/ngram/sql", get(ngram_console_index))
+        .route("/ngram/verify", get(ngram_console_index))
+        .route("/ngram/xray", get(ngram_console_index))
+        .route("/ngram/ablate", get(ngram_console_index))
+        .route("/ngram/shards", get(ngram_console_index))
+}
+
+/// Returns the Observatory and N-Gram Studio console routes, ready to merge into any daemon
 /// `Router` without repeating asset routes across every builder variant.
 pub(crate) fn console_routes<S>() -> Router<S>
 where
     S: Clone + Send + Sync + 'static,
 {
     console_page_routes()
+        .merge(ngram_console_routes())
         .merge(console_download_asset_routes())
         .merge(console_view_asset_routes())
 }
@@ -200,7 +225,13 @@ where
         .route("/clients.js", get(clients_script))
         .route("/clients.css", get(clients_stylesheet))
         .route("/ngram.css", get(ngram_stylesheet))
+        .route("/ngram-components.css", get(ngram_components_stylesheet))
+        .route("/ngram-views.css", get(ngram_views_stylesheet))
+        .route("/ngram-progress.js", get(ngram_progress_script))
         .route("/ngram-render.js", get(ngram_render_script))
+        .route("/ngram-inspect-render.js", get(ngram_inspect_render_script))
+        .route("/ngram-activity.js", get(ngram_activity_script))
+        .route("/ngram-forms.js", get(ngram_forms_script))
         .route("/ngram.js", get(ngram_script))
 }
 
@@ -408,17 +439,53 @@ pub(crate) async fn clients_stylesheet() -> Response {
     embedded_text_response(CLIENTS_CSS, CSS_CONTENT_TYPE)
 }
 
-/// `GET /ngram.css` — styling for the Layer-1 PLE N-Gram SQL Database view.
+/// `GET /ngram` and `/ngram/*` — standalone purpose-built N-Gram Studio console shell.
+pub(crate) async fn ngram_console_index() -> Response {
+    embedded_text_response(NGRAM_HTML, HTML_CONTENT_TYPE)
+}
+
+/// `GET /ngram.css` — shell layout and progress dock styling for N-Gram Studio.
 pub(crate) async fn ngram_stylesheet() -> Response {
     embedded_text_response(NGRAM_CSS, CSS_CONTENT_TYPE)
 }
 
-/// `GET /ngram-render.js` — pure presentation models and DOM builders for N-Gram DB.
+/// `GET /ngram-components.css` — shared cards, forms, pills, and dialog styles for N-Gram Studio.
+pub(crate) async fn ngram_components_stylesheet() -> Response {
+    embedded_text_response(NGRAM_COMPONENTS_CSS, CSS_CONTENT_TYPE)
+}
+
+/// `GET /ngram-views.css` — view-specific styles for facts, inspect, ablation, and teach reports.
+pub(crate) async fn ngram_views_stylesheet() -> Response {
+    embedded_text_response(NGRAM_VIEWS_CSS, CSS_CONTENT_TYPE)
+}
+
+/// `GET /ngram-progress.js` — pure stage-weighted progress, ETA smoothing, and verification
+/// reply formatting helpers for N-Gram Studio.
+pub(crate) async fn ngram_progress_script() -> Response {
+    embedded_text_response(NGRAM_PROGRESS_JS, JAVASCRIPT_CONTENT_TYPE)
+}
+
+/// `GET /ngram-render.js` — pure presentation models and DOM builders for N-Gram Studio.
 pub(crate) async fn ngram_render_script() -> Response {
     embedded_text_response(NGRAM_RENDER_JS, JAVASCRIPT_CONTENT_TYPE)
 }
 
-/// `GET /ngram.js` — controller and accessible tab/dialog wiring for N-Gram DB.
+/// `GET /ngram-inspect-render.js` — pure Verify, X-Ray, Ablation, and Shard DOM builders.
+pub(crate) async fn ngram_inspect_render_script() -> Response {
+    embedded_text_response(NGRAM_INSPECT_RENDER_JS, JAVASCRIPT_CONTENT_TYPE)
+}
+
+/// `GET /ngram-activity.js` — live operation progress dock and NDJSON stream transport.
+pub(crate) async fn ngram_activity_script() -> Response {
+    embedded_text_response(NGRAM_ACTIVITY_JS, JAVASCRIPT_CONTENT_TYPE)
+}
+
+/// `GET /ngram-forms.js` — form validation, dialog light-dismiss, and control wiring.
+pub(crate) async fn ngram_forms_script() -> Response {
+    embedded_text_response(NGRAM_FORMS_JS, JAVASCRIPT_CONTENT_TYPE)
+}
+
+/// `GET /ngram.js` — standalone multi-page router and controller for N-Gram Studio.
 pub(crate) async fn ngram_script() -> Response {
     embedded_text_response(NGRAM_JS, JAVASCRIPT_CONTENT_TYPE)
 }
@@ -514,21 +581,77 @@ mod tests {
 
     #[tokio::test]
     async fn should_serve_ngram_database_console_route_and_assets() {
+        use axum::body::to_bytes;
         use tower::ServiceExt;
 
         let app = console_routes::<()>();
-        for path in ["/ngram", "/ngram.css", "/ngram-render.js", "/ngram.js"] {
+        for page_path in [
+            "/ngram",
+            "/ngram/",
+            "/ngram/models",
+            "/ngram/facts",
+            "/ngram/teach",
+            "/ngram/sql",
+            "/ngram/verify",
+            "/ngram/xray",
+            "/ngram/ablate",
+            "/ngram/shards",
+        ] {
             let response = app
                 .clone()
                 .oneshot(
                     axum::http::Request::builder()
-                        .uri(path)
+                        .uri(page_path)
                         .body(Body::empty())
                         .unwrap(),
                 )
                 .await
                 .unwrap();
-            assert_eq!(response.status(), axum::http::StatusCode::OK, "{path}");
+            assert_eq!(response.status(), axum::http::StatusCode::OK, "{page_path}");
+            let body = to_bytes(response.into_body(), 256 * 1024).await.unwrap();
+            let html = String::from_utf8(body.to_vec()).unwrap();
+            assert!(
+                html.contains("<title>N-Gram Studio · Astronomical</title>"),
+                "expected standalone N-Gram Studio shell for {page_path}"
+            );
         }
+        for asset_path in [
+            "/ngram.css",
+            "/ngram-components.css",
+            "/ngram-views.css",
+            "/ngram-progress.js",
+            "/ngram-render.js",
+            "/ngram-inspect-render.js",
+            "/ngram-activity.js",
+            "/ngram-forms.js",
+            "/ngram.js",
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    axum::http::Request::builder()
+                        .uri(asset_path)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                response.status(),
+                axum::http::StatusCode::OK,
+                "{asset_path}"
+            );
+        }
+        // Negative: unknown N-Gram Studio subpaths must return 404.
+        let unknown = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/ngram/nonexistent-page")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unknown.status(), axum::http::StatusCode::NOT_FOUND);
     }
 }

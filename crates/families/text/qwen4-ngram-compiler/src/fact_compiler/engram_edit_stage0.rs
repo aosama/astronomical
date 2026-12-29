@@ -87,8 +87,13 @@ pub(crate) fn pre_open_group_ple_gates_locally(
     }
     let evaluator =
         build_stage0_gate_preopen_evaluator(config, weights, ngram_store, trajectories, &base_arr)?;
-    let opened_flat =
-        run_stage0_gate_preopen_loop(&evaluator, baseline_flat, trainable_rows.len(), row_width)?;
+    let opened_flat = run_local_ple_preopen_adam(
+        &evaluator,
+        baseline_flat,
+        (trainable_rows.len(), row_width),
+        (STAGE0_GATE_PREOPEN_STEPS, 1, 0.15),
+        None,
+    )?;
     let mut warm_map = baseline_unscaled_by_row.clone();
     for (slot, &row_id) in trainable_rows.iter().enumerate() {
         warm_map.insert(
@@ -315,21 +320,22 @@ fn compute_trajectory_value_anchor_penalty(
     Ok(ctx.multiply_scalar(&ctx.mean(&diff_sq, false)?, 0.25)?)
 }
 
-fn run_stage0_gate_preopen_loop(
+pub(crate) fn run_local_ple_preopen_adam(
     evaluator: &mlx_bridge::MlxClosureValueAndGrad,
     initial_flat: Vec<f32>,
-    row_count: usize,
-    row_width: usize,
+    (row_count, row_width): (usize, usize),
+    (max_steps, min_stop_step, learning_rate): (usize, usize, f32),
+    clamp_against_baseline: Option<(&[f32], f32)>,
 ) -> Result<Vec<f32>, Qwen4NgramCompilerError> {
     let mut current = initial_flat;
     let mut moment1 = vec![0.0_f32; current.len()];
     let mut moment2 = vec![0.0_f32; current.len()];
-    for step in 1..=STAGE0_GATE_PREOPEN_STEPS {
+    for step in 1..=max_steps {
         let arr = MlxArray::from_f32(&current, &[row_count as i32, row_width as i32])?;
         let input_vec = MlxArrayVector::new(&[&arr])?;
         let (outputs, grads) = evaluator.apply(&input_vec)?;
         let loss = outputs.array_at(0, "stage0 loss")?.to_vec_f32()?[0];
-        if step >= 10 && loss < 0.04 {
+        if step >= min_stop_step && loss < 0.04 {
             break;
         }
         let grad_vec = grads.array_at(0, "stage0 grad")?.to_vec_f32()?;
@@ -339,8 +345,16 @@ fn run_stage0_gate_preopen_loop(
             &mut moment2,
             &grad_vec,
             step,
-            0.15,
+            learning_rate,
         );
+        if let Some((baseline, max_rms)) = clamp_against_baseline {
+            crate::algebraic_row_allocator::clamp_row_deltas_rms(
+                &mut current,
+                baseline,
+                row_width,
+                max_rms,
+            );
+        }
     }
     Ok(current)
 }

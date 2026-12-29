@@ -1,0 +1,482 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light dark">
+    <meta name="description" content="Astronomical N-Gram Studio: purpose-built multi-page console for Qwen 4 Layer-1 PLE N-gram models, facts, recall verification, X-ray, causal ablation, and shard storage.">
+    <title>N-Gram Studio · Astronomical</title>
+    <link rel="icon" href="data:,">
+    <script src="/appearance.js"></script>
+    <link rel="stylesheet" href="/console.css">
+    <link rel="stylesheet" href="/ngram.css">
+    <link rel="stylesheet" href="/ngram-components.css">
+    <link rel="stylesheet" href="/ngram-views.css">
+</head>
+<body class="studio-body">
+    <div class="studio-shell">
+        <aside class="studio-sidebar" aria-label="N-Gram Studio navigation and model switcher">
+            <div class="studio-brand">
+                <a class="studio-back-link" href="/overview">
+                    <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3.5 5.5 8 10 12.5"/></svg>
+                    Back to Observatory
+                </a>
+                <div class="studio-brand-row">
+                    <div class="brand-mark" aria-hidden="true"><span></span></div>
+                    <div>
+                        <h1>N-Gram Studio</h1>
+                        <p class="studio-brand-sub">Model Memory · <span id="studio-channel">Development</span></p>
+                    </div>
+                </div>
+            </div>
+
+            <section class="studio-model-switcher" aria-label="Active N-gram model">
+                <div class="studio-model-header">
+                    <label class="studio-sidebar-label" for="ngram-model-select">Active Model</label>
+                    <button id="ngram-refresh-button" class="studio-icon-button" type="button" title="Refresh N-gram state" aria-label="Refresh N-gram state">
+                        <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13.25 8a5.25 5.25 0 1 1-1.38-3.55"/><path d="M13.25 2.5v2.75H10.5"/></svg>
+                    </button>
+                </div>
+                <select id="ngram-model-select" class="studio-select"></select>
+                <div class="studio-model-status-row">
+                    <span id="ngram-clone-badge" class="studio-pill" data-tone="neutral">Loading…</span>
+                </div>
+                <p id="ngram-model-caption" class="studio-model-caption">Checking model memory files</p>
+            </section>
+
+            <nav class="studio-nav" aria-label="N-Gram Studio pages">
+                <div class="studio-nav-group">
+                    <p class="studio-nav-group-label">Manage</p>
+                    <a class="studio-nav-link" href="/ngram/models" data-ngram-route="models" aria-current="page">
+                        <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2.5" width="12" height="3.25" rx="1"/><rect x="2" y="6.75" width="12" height="3.25" rx="1"/><rect x="2" y="11" width="12" height="3.25" rx="1"/></svg>
+                        <span>Models</span>
+                    </a>
+                    <a class="studio-nav-link" href="/ngram/facts" data-ngram-route="facts">
+                        <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="8" cy="3.5" rx="5.5" ry="2"/><path d="M2.5 3.5v9c0 1.1 2.46 2 5.5 2s5.5-.9 5.5-2v-9"/><path d="M2.5 8c0 1.1 2.46 2 5.5 2s5.5-.9 5.5-2"/></svg>
+                        <span>Facts</span>
+                        <span id="ngram-nav-fact-count" class="studio-nav-count" hidden>0</span>
+                    </a>
+                </div>
+
+                <div class="studio-nav-group">
+                    <p class="studio-nav-group-label">Author</p>
+                    <a class="studio-nav-link" href="/ngram/teach" data-ngram-route="teach">
+                        <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3.25v9.5M3.25 8h9.5"/></svg>
+                        <span>Teach a Fact</span>
+                    </a>
+                    <a class="studio-nav-link" href="/ngram/sql" data-ngram-route="sql">
+                        <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5 6.5 8 3 11.5M8.25 11.5H13"/></svg>
+                        <span>SQL Console</span>
+                    </a>
+                </div>
+
+                <div class="studio-nav-group">
+                    <p class="studio-nav-group-label">Test &amp; Inspect</p>
+                    <a class="studio-nav-link" href="/ngram/verify" data-ngram-route="verify">
+                        <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><path d="m5.5 8.1 1.7 1.7 3.5-3.6"/></svg>
+                        <span>Test Recall</span>
+                    </a>
+                    <a class="studio-nav-link" href="/ngram/xray" data-ngram-route="xray">
+                        <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.25" cy="7.25" r="4.5"/><path d="m10.75 10.75 3 3"/></svg>
+                        <span>Inspect Phrase</span>
+                    </a>
+                    <a class="studio-nav-link" href="/ngram/ablate" data-ngram-route="ablate">
+                        <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2.75" width="5" height="10.5" rx="1"/><rect x="9" y="2.75" width="5" height="10.5" rx="1"/></svg>
+                        <span>Memory On vs. Off</span>
+                    </a>
+                    <a class="studio-nav-link" href="/ngram/shards" data-ngram-route="shards">
+                        <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="3.5" height="3.5" rx="0.7"/><rect x="6.25" y="2" width="3.5" height="3.5" rx="0.7"/><rect x="10.5" y="2" width="3.5" height="3.5" rx="0.7"/><rect x="2" y="6.25" width="3.5" height="3.5" rx="0.7"/><rect x="6.25" y="6.25" width="3.5" height="3.5" rx="0.7"/><rect x="10.5" y="6.25" width="3.5" height="3.5" rx="0.7"/><rect x="2" y="10.5" width="3.5" height="3.5" rx="0.7"/><rect x="6.25" y="10.5" width="3.5" height="3.5" rx="0.7"/><rect x="10.5" y="10.5" width="3.5" height="3.5" rx="0.7"/></svg>
+                        <span>Storage Files</span>
+                    </a>
+                </div>
+            </nav>
+
+            <div class="studio-sidebar-footer">
+                <a id="studio-open-chat" class="button button-secondary studio-chat-link">Open Chat</a>
+                <div id="appearance-switch" class="appearance-switch studio-appearance-switch" role="group" aria-label="Appearance">
+                    <button class="appearance-option" type="button" data-appearance="auto" aria-pressed="true">Auto</button>
+                    <button class="appearance-option" type="button" data-appearance="light" aria-pressed="false">Light</button>
+                    <button class="appearance-option" type="button" data-appearance="dark" aria-pressed="false">Dark</button>
+                </div>
+            </div>
+        </aside>
+
+        <main class="studio-main" id="studio-main" tabindex="-1">
+            <div class="studio-canvas">
+                <section id="ngram-activity-dock" class="studio-activity-dock" aria-labelledby="ngram-activity-title" hidden>
+                    <div class="studio-activity-top">
+                        <div class="studio-activity-heading">
+                            <span id="ngram-activity-pill" class="studio-pill" data-tone="active">Running</span>
+                            <strong id="ngram-activity-title" class="studio-activity-title">Working…</strong>
+                        </div>
+                        <div class="studio-activity-metrics">
+                            <span id="ngram-activity-percent" class="studio-activity-metric" hidden></span>
+                            <span id="ngram-activity-eta" class="studio-activity-metric" hidden></span>
+                            <span id="ngram-activity-elapsed" class="studio-activity-metric">0:00</span>
+                            <button id="ngram-banner-dismiss" class="studio-banner-dismiss" type="button" aria-label="Dismiss status" hidden>×</button>
+                        </div>
+                    </div>
+                    <progress id="ngram-activity-progress" class="studio-progress" max="100" aria-labelledby="ngram-activity-title"></progress>
+                    <p id="ngram-feedback" class="studio-activity-detail" role="status" aria-live="polite"></p>
+                    <details id="ngram-activity-log-details" class="studio-activity-log-details" hidden>
+                        <summary id="ngram-activity-log-summary">Live activity log</summary>
+                        <ol id="ngram-activity-log" class="studio-activity-log"></ol>
+                    </details>
+                </section>
+
+                <section id="ngram-empty-state" class="studio-card studio-empty-hero" hidden>
+                    <p class="eyebrow">Getting Started</p>
+                    <h2>No Qwen 4 N-gram model installed</h2>
+                    <p class="studio-lede">Download a Qwen 4 model with Layer-1 PLE N-gram shards in Observatory first. Once installed, you can create custom N-gram models and teach new facts directly in this console.</p>
+                    <div class="studio-actions">
+                        <a class="button button-primary studio-link-button" href="/download-models">Download models in Observatory</a>
+                    </div>
+                </section>
+
+                <div id="ngram-workspace" hidden>
+                    <!-- PAGE 1: MODELS -->
+                    <section class="studio-page" data-ngram-page="models" aria-labelledby="page-models-title">
+                        <header class="studio-page-header">
+                            <p class="eyebrow">Manage · Models</p>
+                            <h2 id="page-models-title">N-Gram Models</h2>
+                            <p class="studio-lede">Original downloaded models stay untouched. Create a named custom model to teach it new facts in its own memory copy, then select it side-by-side in Chat and the API.</p>
+                        </header>
+
+                        <div id="ngram-overview-cards" class="studio-kpi-grid" aria-label="Active model memory metrics"></div>
+
+                        <section class="studio-card" aria-labelledby="create-model-heading">
+                            <div class="studio-card-header">
+                                <h3 id="create-model-heading">Create a Custom Model</h3>
+                                <p class="studio-card-subtitle">Creates a lightweight copy that shares almost all disk space with the original. Both the original model and your custom model stay available separately.</p>
+                            </div>
+                            <form id="ngram-create-model-form" class="studio-form" novalidate>
+                                <div class="studio-field studio-field-wide">
+                                    <label class="studio-label" for="ngram-custom-name-input">Custom model name</label>
+                                    <span id="custom-name-hint" class="studio-hint">This name appears directly in Chat, coding agents, and /v1/models.</span>
+                                    <input id="ngram-custom-name-input" class="studio-input" type="text" required aria-describedby="custom-name-hint" data-error="custom-name-error" placeholder="Qwen4-35B-A3B-Custom">
+                                    <p id="custom-name-error" class="studio-field-error">Enter a distinct name for your custom N-gram model.</p>
+                                </div>
+                                <div class="studio-actions">
+                                    <button id="ngram-create-model-button" class="button button-primary" type="submit">Create Custom Model</button>
+                                </div>
+                            </form>
+                        </section>
+
+                        <section class="studio-card" aria-labelledby="installed-slots-heading">
+                            <div class="studio-card-header">
+                                <h3 id="installed-slots-heading">Available Qwen 4 Models</h3>
+                                <p class="studio-card-subtitle">Switch which model you are inspecting or teaching across every page of N-Gram Studio.</p>
+                            </div>
+                            <div id="ngram-models-list" class="studio-slot-list"></div>
+                        </section>
+                    </section>
+
+                    <!-- PAGE 2: FACTS -->
+                    <section class="studio-page" data-ngram-page="facts" aria-labelledby="page-facts-title" hidden>
+                        <header class="studio-page-header studio-page-header-row">
+                            <div>
+                                <p class="eyebrow">Manage · Facts</p>
+                                <h2 id="page-facts-title">Saved Facts</h2>
+                                <p class="studio-lede">Facts stored directly inside this model's memory files and verified on disk without loading the GPU.</p>
+                            </div>
+                            <div class="studio-header-actions studio-actions">
+                                <button id="ngram-facts-refine-button" class="button button-secondary" type="button" hidden>Finish Pending Facts</button>
+                                <a class="button button-primary studio-link-button" href="/ngram/teach" data-ngram-route="teach">Teach a Fact</a>
+                            </div>
+                        </header>
+
+                        <div id="ngram-facts-empty" class="studio-card studio-empty-card" hidden>
+                            <h3>No saved facts in this model yet</h3>
+                            <p class="studio-card-subtitle">This model is still at its exact original weights.</p>
+                            <div class="studio-actions">
+                                <a class="button button-primary studio-link-button" href="/ngram/teach" data-ngram-route="teach">Teach your first fact</a>
+                            </div>
+                        </div>
+
+                        <div id="ngram-facts-workspace" class="studio-facts-workspace" hidden>
+                            <div class="studio-facts-toolbar">
+                                <div class="studio-segmented" role="group" aria-label="Filter facts by status">
+                                    <button id="ngram-facts-tab-all" class="studio-segmented-btn" type="button" data-facts-status-filter="all" aria-pressed="true">All</button>
+                                    <button id="ngram-facts-tab-ready" class="studio-segmented-btn" type="button" data-facts-status-filter="ready" aria-pressed="false">Ready</button>
+                                    <button id="ngram-facts-tab-finishing" class="studio-segmented-btn" type="button" data-facts-status-filter="finishing" aria-pressed="false">Finishing</button>
+                                </div>
+                                <div class="studio-facts-toolbar-right">
+                                    <p id="ngram-facts-summary" class="studio-facts-count-caption"></p>
+                                    <input id="ngram-facts-filter" class="studio-input studio-search-input" type="search" placeholder="Search saved facts…" aria-label="Search saved facts">
+                                </div>
+                            </div>
+
+                            <div id="ngram-facts-no-matches" class="studio-card studio-empty-card" hidden>
+                                <h3>No matching facts</h3>
+                                <p class="studio-card-subtitle">Try clearing your search or switching back to All facts.</p>
+                            </div>
+
+                            <div id="ngram-facts-list" class="studio-fact-list" aria-live="polite"></div>
+                        </div>
+                    </section>
+
+                    <!-- PAGE 3: TEACH A FACT -->
+                    <section class="studio-page" data-ngram-page="teach" aria-labelledby="page-teach-title" hidden>
+                        <header class="studio-page-header">
+                            <p class="eyebrow">Author · Teach</p>
+                            <h2 id="page-teach-title">Teach a New Fact</h2>
+                            <p class="studio-lede">Save a permanent fact directly into the model's memory. No hidden prompts are added in Chat, and any fact can be cleanly undone later.</p>
+                        </header>
+
+                        <div id="ngram-teach-readonly-notice" class="studio-callout" hidden>
+                            <div>
+                                <strong>Read-only original model selected</strong>
+                                <p>Switch to a custom model in the sidebar or create one first so your original downloaded model stays untouched.</p>
+                            </div>
+                            <a class="button button-secondary studio-link-button" href="/ngram/models" data-ngram-route="models">Manage Models</a>
+                        </div>
+
+                        <section class="studio-card" aria-labelledby="teach-form-heading">
+                            <div class="studio-card-header">
+                                <h3 id="teach-form-heading">Fact Details</h3>
+                                <p class="studio-card-subtitle">Choose Topic + Fact for general knowledge and recent discoveries, or Topic + Detail + Answer for a short attribute like a port, creator, or release date.</p>
+                            </div>
+                            <form id="ngram-teach-form" class="studio-form" novalidate>
+                                <div class="studio-field">
+                                    <label class="studio-label" for="ngram-fact-shape">Fact format</label>
+                                    <select id="ngram-fact-shape" class="studio-select">
+                                        <option value="phrase_fact">Topic + Fact (recommended for concepts &amp; discoveries)</option>
+                                        <option value="triple">Topic + Detail + Answer (short attribute)</option>
+                                    </select>
+                                </div>
+
+                                <div class="studio-field">
+                                    <label class="studio-label" id="ngram-entity-label" for="ngram-entity-input">Topic name</label>
+                                    <span id="teach-entity-hint" class="studio-hint">The exact name or topic people ask about (2–4 distinctive words work best).</span>
+                                    <input id="ngram-entity-input" class="studio-input" type="text" required aria-describedby="teach-entity-hint" data-error="teach-entity-error" placeholder="Noperthedron polyhedron">
+                                    <p id="teach-entity-error" class="studio-field-error">Enter a topic or name.</p>
+                                </div>
+
+                                <div id="ngram-relation-wrap" class="studio-field" hidden>
+                                    <label class="studio-label" for="ngram-relation-input">Detail / property</label>
+                                    <span id="teach-relation-hint" class="studio-hint">Use a 1–3 word noun (e.g. creator, license, default port) — not a full sentence.</span>
+                                    <input id="ngram-relation-input" class="studio-input" type="text" aria-describedby="teach-relation-hint" data-error="teach-relation-error" placeholder="default port">
+                                    <p id="teach-relation-error" class="studio-field-error">Enter a short detail or property name.</p>
+                                </div>
+
+                                <div class="studio-field">
+                                    <label class="studio-label" id="ngram-value-label" for="ngram-value-input">Fact to remember</label>
+                                    <span id="teach-value-hint" class="studio-hint">Keep it short and concrete (3–10 words) so the model recalls it accurately.</span>
+                                    <textarea id="ngram-value-input" class="studio-textarea studio-textarea-prose" rows="3" required aria-describedby="teach-value-hint" data-error="teach-value-error" placeholder="discovered in 2025 by Jakob Steininger and Sergey Yurkevich"></textarea>
+                                    <p id="teach-value-error" class="studio-field-error">Enter the fact or answer to teach.</p>
+                                </div>
+
+                                <details class="studio-disclosure">
+                                    <summary>Preview generated SQL</summary>
+                                    <pre id="ngram-teach-sql-preview" class="studio-code-block">Fill in the fields above to preview the INSERT statement.</pre>
+                                </details>
+
+                                <div class="studio-actions">
+                                    <button id="ngram-insert-button" class="button button-primary" type="submit">Teach Model This Fact</button>
+                                    <button id="ngram-teach-reset" class="button button-quiet" type="reset">Clear</button>
+                                </div>
+                            </form>
+                        </section>
+
+                        <div id="ngram-teach-result" class="studio-result-region" hidden></div>
+                    </section>
+
+                    <!-- PAGE 4: SQL CONSOLE -->
+                    <section class="studio-page" data-ngram-page="sql" aria-labelledby="page-sql-title" hidden>
+                        <header class="studio-page-header">
+                            <p class="eyebrow">Author · SQL</p>
+                            <h2 id="page-sql-title">SQL Console</h2>
+                            <p class="studio-lede">Run direct SQL statements against Qwen 4's Layer-1 N-gram catalog and shards: SELECT, DESCRIBE NGRAM, INSERT, UPDATE, and DELETE.</p>
+                        </header>
+
+                        <section class="studio-card" aria-labelledby="sql-editor-heading">
+                            <div class="studio-card-header">
+                                <h3 id="sql-editor-heading">Query Editor</h3>
+                                <div class="studio-chip-row" aria-label="Example SQL queries">
+                                    <button class="studio-chip" type="button" data-sql-preset="SELECT * FROM facts;">SELECT * FROM facts;</button>
+                                    <button class="studio-chip" type="button" data-sql-preset="DESCRIBE NGRAM;">DESCRIBE NGRAM;</button>
+                                    <button class="studio-chip" type="button" data-sql-preset="INSERT INTO facts (phrase, fact_text) VALUES ('Project Zephyr', 'runs on port 9471 in Zurich');">INSERT phrase fact</button>
+                                </div>
+                            </div>
+                            <form id="ngram-sql-form" class="studio-form" novalidate>
+                                <div class="studio-field">
+                                    <label class="studio-label" for="ngram-sql-textarea">SQL statement</label>
+                                    <textarea id="ngram-sql-textarea" class="studio-textarea studio-textarea-mono" rows="6" required placeholder="SELECT * FROM facts;" data-error="sql-error"></textarea>
+                                    <p id="sql-error" class="studio-field-error">Enter a SQL statement before running.</p>
+                                </div>
+                                <div class="studio-actions">
+                                    <button id="ngram-run-sql-button" class="button button-primary" type="submit">Run SQL</button>
+                                    <button id="ngram-refine-button" class="button button-secondary" type="button">Finish Pending Facts</button>
+                                </div>
+                            </form>
+                        </section>
+
+                        <section id="ngram-sql-output-card" class="studio-card" aria-labelledby="sql-output-heading" hidden>
+                            <h3 id="sql-output-heading">Result</h3>
+                            <div id="ngram-sql-output"></div>
+                        </section>
+                    </section>
+
+                    <!-- PAGE 5: TEST RECALL -->
+                    <section class="studio-page" data-ngram-page="verify" aria-labelledby="page-verify-title" hidden>
+                        <header class="studio-page-header">
+                            <p class="eyebrow">Test &amp; Inspect · Recall</p>
+                            <h2 id="page-verify-title">Test Recall</h2>
+                            <p class="studio-lede">Ask the model directly with no hidden hints or system prompts. See its answer, top starting words, and which saved memory rows were used.</p>
+                        </header>
+
+                        <section class="studio-card" aria-labelledby="verify-form-heading">
+                            <h3 id="verify-form-heading" class="visually-hidden">Test question</h3>
+                            <form id="ngram-verify-form" class="studio-form" novalidate>
+                                <div class="studio-field">
+                                    <label class="studio-label" for="ngram-ask-input">Question to ask</label>
+                                    <span id="verify-hint" class="studio-hint">Try both direct questions and natural rewordings you never taught.</span>
+                                    <input id="ngram-ask-input" class="studio-input" type="text" required aria-describedby="verify-hint" data-error="verify-error" placeholder="What do you know about the Lonely Runner Conjecture?">
+                                    <p id="verify-error" class="studio-field-error">Enter a question to test.</p>
+                                </div>
+                                <div class="studio-actions studio-actions-spread">
+                                    <label class="studio-checkbox-label">
+                                        <input id="ngram-ask-thinking" type="checkbox">
+                                        <span>Show step-by-step reasoning</span>
+                                    </label>
+                                    <button id="ngram-ask-button" class="button button-primary" type="submit">Ask Model</button>
+                                </div>
+                            </form>
+                        </section>
+
+                        <div id="ngram-ask-output" class="studio-result-region"></div>
+                    </section>
+
+                    <!-- PAGE 6: INSPECT PHRASE -->
+                    <section class="studio-page" data-ngram-page="xray" aria-labelledby="page-xray-title" hidden>
+                        <header class="studio-page-header">
+                            <p class="eyebrow">Test &amp; Inspect · Phrase Breakdown</p>
+                            <h2 id="page-xray-title">Inspect Phrase</h2>
+                            <p class="studio-lede">See how the model splits a phrase into word pieces, how strongly each memory channel activates, and which memory rows light up.</p>
+                        </header>
+
+                        <section class="studio-card" aria-labelledby="xray-form-heading">
+                            <h3 id="xray-form-heading" class="visually-hidden">Phrase inspection input</h3>
+                            <form id="ngram-xray-form" class="studio-form" novalidate>
+                                <div class="studio-field">
+                                    <label class="studio-label" for="ngram-explore-input">Phrase or question</label>
+                                    <span id="xray-hint" class="studio-hint">Click any highlighted row chip in the results to view its raw numbers on disk.</span>
+                                    <input id="ngram-explore-input" class="studio-input" type="text" required aria-describedby="xray-hint" data-error="xray-error" placeholder="What is the Kervaire invariant problem?">
+                                    <p id="xray-error" class="studio-field-error">Enter a phrase or question to inspect.</p>
+                                </div>
+                                <div class="studio-actions">
+                                    <button id="ngram-probe-button" class="button button-primary" type="submit">Inspect Phrase</button>
+                                </div>
+                            </form>
+                        </section>
+
+                        <div id="ngram-probe-output" class="studio-token-stack"></div>
+                    </section>
+
+                    <!-- PAGE 7: MEMORY ON VS. OFF -->
+                    <section class="studio-page" data-ngram-page="ablate" aria-labelledby="page-ablate-title" hidden>
+                        <header class="studio-page-header">
+                            <p class="eyebrow">Test &amp; Inspect · Side-by-Side Proof</p>
+                            <h2 id="page-ablate-title">Memory On vs. Off</h2>
+                            <p class="studio-lede">Read-only A/B test: ask the exact same question twice — once with your saved memory active, and once with it temporarily muted — to prove the answer comes from what you taught. Nothing is deleted.</p>
+                        </header>
+
+                        <section class="studio-card" aria-labelledby="ablate-form-heading">
+                            <h3 id="ablate-form-heading" class="visually-hidden">Comparison question</h3>
+                            <form id="ngram-ablate-form" class="studio-form" novalidate>
+                                <div class="studio-field">
+                                    <label class="studio-label" for="ngram-ablate-input">Question to compare</label>
+                                    <input id="ngram-ablate-input" class="studio-input" type="text" required data-error="ablate-error" placeholder="What do you know about the Kervaire invariant problem?">
+                                    <p id="ablate-error" class="studio-field-error">Enter a question to compare.</p>
+                                </div>
+                                <div class="studio-actions">
+                                    <button id="ngram-ablate-button" class="button button-primary" type="submit">Compare Answers</button>
+                                </div>
+                            </form>
+                        </section>
+
+                        <div id="ngram-ablate-output" class="studio-result-region"></div>
+                    </section>
+
+                    <!-- PAGE 8: STORAGE FILES -->
+                    <section class="studio-page" data-ngram-page="shards" aria-labelledby="page-shards-title" hidden>
+                        <header class="studio-page-header">
+                            <p class="eyebrow">Test &amp; Inspect · Storage</p>
+                            <h2 id="page-shards-title">Storage Files</h2>
+                            <p class="studio-lede">Browse the 128 memory files on disk and inspect any of the 160 million saved rows without loading the GPU.</p>
+                        </header>
+
+                        <section class="studio-card" aria-labelledby="row-lookup-heading">
+                            <div class="studio-card-header">
+                                <h3 id="row-lookup-heading">Look Up a Memory Row</h3>
+                                <p class="studio-card-subtitle">View the stored values and disk location for any row number.</p>
+                            </div>
+                            <form id="ngram-row-lookup-form" class="studio-form studio-inline-form" novalidate>
+                                <div class="studio-field">
+                                    <label class="studio-label" for="ngram-row-id-input">Row number (0 – 160,003,583)</label>
+                                    <input id="ngram-row-id-input" class="studio-input" type="number" min="0" max="160003583" step="1" required data-error="row-id-error" placeholder="0">
+                                    <p id="row-id-error" class="studio-field-error">Enter a whole number between 0 and 160,003,583.</p>
+                                </div>
+                                <button id="ngram-inspect-row-button" class="button button-primary" type="submit">Inspect Row</button>
+                            </form>
+                        </section>
+
+                        <section class="studio-card" aria-labelledby="shard-atlas-heading">
+                            <div class="studio-table-toolbar">
+                                <div>
+                                    <h3 id="shard-atlas-heading">Memory File Map</h3>
+                                    <p id="ngram-shard-summary" class="studio-card-subtitle"></p>
+                                </div>
+                                <div class="studio-segmented" role="group" aria-label="Filter memory files">
+                                    <button id="ngram-shards-filter-all" class="studio-segmented-btn" type="button" aria-pressed="true">All 128</button>
+                                    <button id="ngram-shards-filter-modified" class="studio-segmented-btn" type="button" aria-pressed="false">Edited only</button>
+                                </div>
+                            </div>
+                            <div id="ngram-shards-grid" class="studio-shards-grid"></div>
+                        </section>
+                    </section>
+                </div>
+            </div>
+        </main>
+    </div>
+
+    <!-- Modal 1: Memory Row Inspector -->
+    <dialog id="ngram-row-dialog" class="studio-dialog" closedby="any" aria-labelledby="ngram-row-dialog-title">
+        <div class="studio-dialog-header">
+            <h1 id="ngram-row-dialog-title">Memory Row Inspector</h1>
+            <form method="dialog">
+                <button id="ngram-row-dialog-close" class="button button-secondary" type="submit" autofocus>Close</button>
+            </form>
+        </div>
+        <div id="ngram-row-dialog-body" class="studio-dialog-body"></div>
+    </dialog>
+
+    <!-- Modal 2: Fact Details -->
+    <dialog id="ngram-fact-dialog" class="studio-dialog studio-dialog-wide" closedby="any" aria-labelledby="ngram-fact-dialog-title">
+        <div class="studio-dialog-header">
+            <h1 id="ngram-fact-dialog-title">Fact Details</h1>
+            <form method="dialog">
+                <button id="ngram-fact-dialog-close" class="button button-secondary" type="submit" autofocus>Close</button>
+            </form>
+        </div>
+        <div id="ngram-fact-dialog-body" class="studio-dialog-body"></div>
+    </dialog>
+
+    <!-- Modal 3: Confirm Delete & Undo -->
+    <dialog id="ngram-delete-dialog" class="studio-dialog studio-dialog-compact" closedby="any" aria-labelledby="ngram-delete-dialog-title">
+        <h1 id="ngram-delete-dialog-title">Delete saved fact?</h1>
+        <p id="ngram-delete-dialog-copy" class="studio-dialog-copy"></p>
+        <form method="dialog" class="studio-dialog-actions">
+            <button id="ngram-delete-cancel" class="button button-secondary" type="submit" value="cancel" autofocus>Cancel</button>
+            <button id="ngram-delete-confirm" class="button button-danger" type="submit" value="confirm">Delete &amp; Undo Changes</button>
+        </form>
+    </dialog>
+
+    <script src="/ngram-progress.js" defer></script>
+    <script src="/ngram-render.js" defer></script>
+    <script src="/ngram-inspect-render.js" defer></script>
+    <script src="/ngram-activity.js" defer></script>
+    <script src="/ngram-forms.js" defer></script>
+    <script src="/ngram.js" defer></script>
+</body>
+</html>

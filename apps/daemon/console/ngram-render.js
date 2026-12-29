@@ -1,7 +1,40 @@
-// Pure presentation models and DOM builders for the Observatory N-Gram SQL
-// Database view (#3578). All text is written via textContent; never innerHTML.
+// Pure presentation models and DOM builders for N-Gram Studio's Models, Facts,
+// Fact Details, Teach result, and SQL output pages.
+// Every text node is set via textContent only; never innerHTML.
 
 const BINARY_GIGABYTE_BYTES = 1073741824;
+const NGRAM_STUDIO_DEFAULT_PAGE = "models";
+const NGRAM_STUDIO_PAGES = [
+    "models",
+    "facts",
+    "teach",
+    "sql",
+    "verify",
+    "xray",
+    "ablate",
+    "shards"
+];
+
+function resolveNgramStudioPage(pathnameText) {
+    const cleanedPath = String(pathnameText ?? "").replace(/\/+$/, "");
+    if (!cleanedPath || cleanedPath === "/ngram") {
+        return NGRAM_STUDIO_DEFAULT_PAGE;
+    }
+    if (!cleanedPath.startsWith("/ngram/")) {
+        return NGRAM_STUDIO_DEFAULT_PAGE;
+    }
+    const candidatePage = cleanedPath.slice("/ngram/".length).split("/")[0];
+    return NGRAM_STUDIO_PAGES.includes(candidatePage)
+        ? candidatePage
+        : NGRAM_STUDIO_DEFAULT_PAGE;
+}
+
+function buildNgramStudioPath(pageName) {
+    const safePage = NGRAM_STUDIO_PAGES.includes(pageName)
+        ? pageName
+        : NGRAM_STUDIO_DEFAULT_PAGE;
+    return "/ngram/" + safePage;
+}
 
 function formatNgramGigabytes(byteCount) {
     const safeBytes = Math.max(0, Number(byteCount) || 0);
@@ -36,7 +69,7 @@ function buildFactProbeQuestion(factShape) {
     if (factShape.shape === "triple") {
         return "What is the " + factShape.relation + " of " + factShape.entity + "?";
     }
-    return "What is " + (factShape.phrase || "") + "?";
+    return "What do you know about " + (factShape.phrase || "") + "?";
 }
 
 function suggestCustomNgramModelName(sourceModelId) {
@@ -47,9 +80,9 @@ function suggestCustomNgramModelName(sourceModelId) {
 function formatNgramModelOptionLabel(slotSummary) {
     if (!slotSummary) return "";
     if (slotSummary.is_custom_ngram_model) {
-        return slotSummary.model_id + " · Custom N-Gram (" + (slotSummary.active_fact_count || 0) + " facts)";
+        return slotSummary.model_id + " · Custom (" + (slotSummary.active_fact_count || 0) + " facts)";
     }
-    return slotSummary.model_id + " · Base (read-only)";
+    return slotSummary.model_id + " · Original (read-only)";
 }
 
 function ngramOverviewCardsModel(overviewDocument) {
@@ -61,29 +94,48 @@ function ngramOverviewCardsModel(overviewDocument) {
     const isCustom = overviewDocument.is_custom_ngram_model === true;
     return [
         {
-            label: "Layer-" + (overviewDocument.ngram_layer_index ?? 1) + " Prime Table",
+            label: "Memory Table Size",
             value: totalRows.toLocaleString() + " rows",
-            note: (overviewDocument.head_count || 16) + " heads · "
-                + (overviewDocument.row_stride_bytes || 72) + " B per 4-bit row"
+            note: (overviewDocument.head_count || 16) + " lookup channels · "
+                + (overviewDocument.row_stride_bytes || 72) + " bytes per row"
         },
         {
-            label: "N-Gram Footprint",
+            label: "Storage Used",
             value: formatNgramGigabytes(overviewDocument.ssd_ngram_bytes),
-            note: shardCount + " SafeTensors shards on storage"
+            note: shardCount + " memory files on disk"
         },
         {
-            label: "Active Compiled Facts",
+            label: "Saved Facts",
             value: activeFacts.toLocaleString(),
-            note: modifiedRows.toLocaleString() + " edited 72-byte rows tracked"
+            note: modifiedRows.toLocaleString() + " edited memory rows tracked"
         },
         {
-            label: "Chat & API Identity",
-            value: isCustom ? overviewDocument.model_id : "Read-only base",
+            label: "Model Name in Chat",
+            value: isCustom ? overviewDocument.model_id : "Read-only original",
+            isIdentifier: isCustom,
             note: isCustom
-                ? "Cloned from " + (overviewDocument.base_model_id || "base") + " · select this name in Chat"
-                : "Create a custom model above to compile facts"
+                ? "Copied from " + (overviewDocument.base_model_id || "original") + " · selectable in Chat"
+                : "Create a custom model below to teach new facts"
         }
     ];
+}
+
+function summarizePhrasingSuite(verifiedPhrasings, targetProbability) {
+    const phrasings = Array.isArray(verifiedPhrasings) ? verifiedPhrasings : [];
+    if (phrasings.length === 0) {
+        return {
+            summaryText: ((Number(targetProbability) || 0) * 100).toFixed(1) + "% mean prob",
+            heldOutNote: ""
+        };
+    }
+    const supervised = phrasings.filter((item) => item.suite_role !== "generated_held_out");
+    const heldOut = phrasings.filter((item) => item.suite_role === "generated_held_out");
+    const supPassed = supervised.filter((item) => item.passed === true).length;
+    const heldPassed = heldOut.filter((item) => item.passed === true).length;
+    return {
+        summaryText: supPassed + "/" + supervised.length + " test questions passed",
+        heldOutNote: heldOut.length > 0 ? heldPassed + "/" + heldOut.length + " new phrasings passed" : ""
+    };
 }
 
 function mapVerifiedFactRows(factsPayload) {
@@ -92,52 +144,59 @@ function mapVerifiedFactRows(factsPayload) {
         const stored = entry.stored || {};
         const fact = stored.fact || {};
         const isTriple = fact.shape === "triple";
-        const phrasings = Array.isArray(stored.verified_phrasings) ? stored.verified_phrasings : [];
-        const passedCount = phrasings.filter((record) => record.passed === true).length;
-        const touchedCount = Array.isArray(stored.touched_rows) ? stored.touched_rows.length : 0;
+        const touchedRows = Array.isArray(stored.touched_rows) ? stored.touched_rows : [];
         const isIntact = entry.all_disk_rows_intact === true;
         const isRefining = stored.compile_status === "refining";
+        const suite = summarizePhrasingSuite(stored.verified_phrasings, stored.target_probability);
+        const localityRegressions = Array.isArray(stored.locality_check?.regressions)
+            ? stored.locality_check.regressions.length
+            : 0;
         return {
             id: stored.id,
             idLabel: "#" + stored.id + " (r" + (stored.revision || 1) + ")",
             triggerText: isTriple ? (fact.entity || "—") : (fact.phrase || "—"),
-            relationText: isTriple ? (fact.relation || "—") : "(phrase fact)",
+            relationText: isTriple ? (fact.relation || "—") : "",
             valueText: isTriple ? (fact.value || "—") : (fact.fact_text || "—"),
-            rowsText: touchedCount + " rows · " + (isIntact ? "SHA-256 intact" : "Hash mismatch"),
+            rowsText: touchedRows.length + " rows · " + (isIntact ? "Verified on disk" : "Disk mismatch"),
             isIntact,
-            phrasingsText: phrasings.length > 0
-                ? passedCount + "/" + phrasings.length + " passed"
-                : ((Number(stored.target_probability) || 0) * 100).toFixed(1) + "% prob",
-            statusText: isRefining ? "Refining paraphrases" : "Locked",
+            phrasingsText: suite.summaryText,
+            heldOutNote: suite.heldOutNote,
+            localityRegressions,
+            statusText: isRefining ? "Finishing…" : (isIntact ? "Ready" : "Changed"),
             statusTone: isRefining ? "warn" : (isIntact ? "ok" : "danger"),
-            defaultQuestion: buildFactProbeQuestion(fact)
+            defaultQuestion: buildFactProbeQuestion(fact),
+            rawStored: stored
         };
     });
 }
 
-function formatByteSliceHex(byteValues) {
-    if (!Array.isArray(byteValues) || byteValues.length === 0) return "(empty)";
-    return byteValues
-        .map((byteValue) => (Number(byteValue) & 0xff).toString(16).padStart(2, "0"))
-        .join(" ");
+function summarizeFactCounts(mappedRows) {
+    const rows = Array.isArray(mappedRows) ? mappedRows : [];
+    let readyCount = 0;
+    let finishingCount = 0;
+    let mismatchCount = 0;
+    for (const row of rows) {
+        if (row.statusTone === "warn") finishingCount += 1;
+        else if (row.statusTone === "danger") mismatchCount += 1;
+        else readyCount += 1;
+    }
+    return { total: rows.length, readyCount, finishingCount, mismatchCount };
 }
 
-function normalizeRowMagnitudes(dequantizedValues) {
-    if (!Array.isArray(dequantizedValues) || dequantizedValues.length === 0) return [];
-    let peakMagnitude = 0;
-    for (const rawNumber of dequantizedValues) {
-        const magnitude = Math.abs(Number(rawNumber) || 0);
-        if (magnitude > peakMagnitude) peakMagnitude = magnitude;
-    }
-    if (peakMagnitude === 0) {
-        return dequantizedValues.map(() => 0);
-    }
-    return dequantizedValues.map((rawNumber) =>
-        Math.round((Math.abs(Number(rawNumber) || 0) / peakMagnitude) * 100)
-    );
+function filterVerifiedFactRows(mappedRows, searchQuery, statusFilter) {
+    const filterKey = String(statusFilter ?? "all").toLowerCase();
+    const needle = String(searchQuery ?? "").trim().toLowerCase();
+    return (Array.isArray(mappedRows) ? mappedRows : []).filter((row) => {
+        if (filterKey === "ready" && row.statusTone !== "ok") return false;
+        if (filterKey === "finishing" && row.statusTone !== "warn") return false;
+        if (!needle) return true;
+        const haystack = (row.triggerText + " " + row.relationText + " " + row.valueText + " " + row.idLabel)
+            .toLowerCase();
+        return haystack.includes(needle);
+    });
 }
 
-function createTextElement(tagName, className, textValue) {
+function createStudioTextElement(tagName, className, textValue) {
     const element = document.createElement(tagName);
     if (className) element.className = className;
     element.textContent = textValue;
@@ -147,213 +206,419 @@ function createTextElement(tagName, className, textValue) {
 function renderNgramOverviewDom(containerElement, overviewDocument) {
     if (!containerElement) return;
     const cards = ngramOverviewCardsModel(overviewDocument).map((cardModel) => {
-        const section = createTextElement("section", "panel ngram-kpi-card", "");
-        section.appendChild(createTextElement("p", "ngram-kpi-label", cardModel.label));
-        section.appendChild(createTextElement("p", "ngram-kpi-value", cardModel.value));
-        section.appendChild(createTextElement("p", "ngram-kpi-note", cardModel.note));
+        const section = createStudioTextElement("section", "studio-kpi-card", "");
+        section.appendChild(createStudioTextElement("p", "studio-kpi-label", cardModel.label));
+        const valueClass = cardModel.isIdentifier ? "studio-kpi-value studio-kpi-value-id" : "studio-kpi-value";
+        section.appendChild(createStudioTextElement("p", valueClass, cardModel.value));
+        section.appendChild(createStudioTextElement("p", "studio-kpi-note", cardModel.note));
         return section;
     });
     containerElement.replaceChildren(...cards);
 }
 
-function renderNgramFactsTableDom(tbody, emptyNotice, wrapper, factsPayload, actionCallbacks) {
-    if (!tbody || !emptyNotice || !wrapper) return false;
-    const rows = mapVerifiedFactRows(factsPayload);
-    emptyNotice.hidden = rows.length > 0;
-    wrapper.hidden = rows.length === 0;
-    const trNodes = rows.map((rowModel) => createFactTableRow(rowModel, actionCallbacks));
-    tbody.replaceChildren(...trNodes);
-    return rows.some((rowModel) => rowModel.statusTone === "warn");
+function renderNgramModelsListDom(containerElement, models, activeModelId, onSelectModel) {
+    if (!containerElement) return;
+    const rows = models.map((slot) => {
+        const isActive = slot.model_id === activeModelId;
+        const row = createStudioTextElement("article", "studio-slot-row", "");
+        row.dataset.active = isActive ? "true" : "false";
+
+        const info = createStudioTextElement("div", "studio-slot-info", "");
+        info.appendChild(createStudioTextElement("span", "studio-slot-title", slot.model_id));
+        const metaText = slot.is_custom_ngram_model
+            ? ("Custom model · " + (slot.active_fact_count || 0) + " facts · "
+                + (slot.modified_row_count || 0) + " edited rows")
+            : "Original downloaded model · never modified";
+        info.appendChild(createStudioTextElement("span", "studio-slot-meta", metaText));
+        row.appendChild(info);
+
+        const actionArea = createStudioTextElement("div", "studio-row-actions", "");
+        if (isActive) {
+            const pill = createStudioTextElement("span", "studio-pill", "Selected");
+            pill.dataset.tone = "active";
+            actionArea.appendChild(pill);
+        } else {
+            const useButton = createStudioTextElement("button", "button button-secondary studio-btn-sm", "Select");
+            useButton.type = "button";
+            useButton.addEventListener("click", () => onSelectModel(slot.model_id));
+            actionArea.appendChild(useButton);
+        }
+        row.appendChild(actionArea);
+        return row;
+    });
+    containerElement.replaceChildren(...rows);
 }
 
-function createFactTableRow(rowModel, actionCallbacks) {
-    const tr = document.createElement("tr");
-    const rowHeader = createTextElement("th", "", rowModel.idLabel);
-    rowHeader.scope = "row";
-    tr.appendChild(rowHeader);
-    for (const text of [
-        rowModel.triggerText,
-        rowModel.relationText,
-        rowModel.valueText,
-        rowModel.rowsText,
-        rowModel.phrasingsText
-    ]) {
-        tr.appendChild(createTextElement("td", "", text));
+function buildFactsRenderSignature(allRows, visibleRows, statusFilter, searchQuery) {
+    const safeAll = Array.isArray(allRows) ? allRows : [];
+    const safeVisible = Array.isArray(visibleRows) ? visibleRows : [];
+    const parts = [
+        String(statusFilter || "all"),
+        String(searchQuery || "").trim().toLowerCase(),
+        String(safeAll.length)
+    ];
+    for (const row of safeVisible) {
+        parts.push(
+            row.id + ":" + row.idLabel + ":" + row.statusText + ":"
+            + row.phrasingsText + ":" + row.heldOutNote + ":" + row.rowsText
+        );
     }
-    const statusTd = document.createElement("td");
-    const badge = createTextElement("span", "ngram-badge", rowModel.statusText);
-    badge.dataset.tone = rowModel.statusTone;
-    statusTd.appendChild(badge);
-    tr.appendChild(statusTd);
-
-    const actionsTd = document.createElement("td");
-    const actionWrap = createTextElement("div", "ngram-table-actions", "");
-    actionWrap.appendChild(createRowActionButton("Explore", "button-secondary", () => {
-        actionCallbacks.onExplore(rowModel.defaultQuestion);
-    }));
-    actionWrap.appendChild(createRowActionButton("Verify", "button-secondary", () => {
-        actionCallbacks.onVerify(rowModel.defaultQuestion);
-    }));
-    actionWrap.appendChild(createRowActionButton("Delete", "button-danger", () => {
-        actionCallbacks.onDelete(rowModel.id);
-    }));
-    actionsTd.appendChild(actionWrap);
-    tr.appendChild(actionsTd);
-    return tr;
+    return parts.join("|");
 }
 
-function createRowActionButton(label, variantClass, clickHandler) {
-    const button = createTextElement(
-        "button",
-        "button " + variantClass + " ngram-button-compact",
-        label
-    );
+function renderNgramFactsCardsDom(listEl, emptyCard, workspaceEl, noMatchesEl, summaryEl, allRows, visibleRows, actionCallbacks) {
+    if (!listEl || !emptyCard || !workspaceEl) return false;
+    emptyCard.hidden = allRows.length > 0;
+    workspaceEl.hidden = allRows.length === 0;
+    if (noMatchesEl) {
+        noMatchesEl.hidden = allRows.length === 0 || visibleRows.length > 0;
+    }
+    if (summaryEl) {
+        summaryEl.textContent = visibleRows.length === allRows.length
+            ? (allRows.length + " saved fact" + (allRows.length === 1 ? "" : "s"))
+            : ("Showing " + visibleRows.length + " of " + allRows.length);
+    }
+    const cardNodes = visibleRows.map((rowModel) => createFactCardElement(rowModel, actionCallbacks));
+    listEl.replaceChildren(...cardNodes);
+    return allRows.some((rowModel) => rowModel.statusTone === "warn");
+}
+
+function buildFactCardMetricsDom(rowModel) {
+    const metrics = createStudioTextElement("div", "studio-fact-metrics", "");
+    const stored = rowModel.rawStored || {};
+    const addMetric = (textValue, dotTone) => {
+        const item = createStudioTextElement("span", "studio-fact-metric", "");
+        if (dotTone) {
+            const dot = createStudioTextElement("span", "studio-fact-metric-dot", "");
+            dot.dataset.tone = dotTone;
+            item.appendChild(dot);
+        }
+        item.appendChild(createStudioTextElement("span", "", textValue));
+        metrics.appendChild(item);
+    };
+    addMetric(rowModel.phrasingsText, rowModel.statusTone === "warn" ? "warn" : "ok");
+    if (rowModel.heldOutNote) {
+        addMetric(rowModel.heldOutNote, null);
+    }
+    addMetric(rowModel.rowsText, rowModel.isIntact ? "ok" : "danger");
+    const elapsedMs = Number(stored.compile_elapsed_ms) || 0;
+    if (elapsedMs > 0) {
+        addMetric("Saved in " + (elapsedMs / 1000).toFixed(1) + "s", null);
+    }
+    if (rowModel.localityRegressions > 0) {
+        addMetric(rowModel.localityRegressions + " other fact(s) affected", "warn");
+    }
+    return metrics;
+}
+
+function createFactCardElement(rowModel, actionCallbacks) {
+    const card = document.createElement("article");
+    card.className = "studio-fact-card";
+    card.dataset.factId = String(rowModel.id);
+
+    const header = createStudioTextElement("header", "studio-fact-card-header", "");
+    const titleGroup = createStudioTextElement("div", "studio-fact-title-group", "");
+    titleGroup.appendChild(createStudioTextElement("h3", "studio-fact-title", rowModel.triggerText));
+    if (rowModel.relationText) {
+        titleGroup.appendChild(createStudioTextElement("span", "studio-fact-relation-chip", rowModel.relationText));
+    }
+    const headerRight = createStudioTextElement("div", "studio-fact-header-right", "");
+    headerRight.appendChild(createStudioTextElement("span", "studio-fact-id", rowModel.idLabel));
+    const statusBadge = createStudioTextElement("span", "studio-pill", rowModel.statusText);
+    statusBadge.dataset.tone = rowModel.statusTone;
+    headerRight.appendChild(statusBadge);
+    header.append(titleGroup, headerRight);
+    card.appendChild(header);
+
+    card.appendChild(createStudioTextElement("p", "studio-fact-knowledge", rowModel.valueText));
+    card.appendChild(buildFactCardMetricsDom(rowModel));
+
+    const phrasings = Array.isArray(rowModel.rawStored?.verified_phrasings)
+        ? rowModel.rawStored.verified_phrasings
+        : [];
+    if (phrasings.length > 0) {
+        const answersBox = createStudioTextElement("details", "studio-fact-answers", "");
+        if (actionCallbacks.expandedFactIds?.has(rowModel.id)) {
+            answersBox.open = true;
+        }
+        answersBox.addEventListener("toggle", () => {
+            actionCallbacks.onToggleAnswers?.(rowModel.id, answersBox.open);
+        });
+        answersBox.appendChild(createStudioTextElement(
+            "summary",
+            "",
+            "Show how the model answered (" + phrasings.length + " question" + (phrasings.length === 1 ? "" : "s") + ")"
+        ));
+        answersBox.appendChild(buildPhrasingListDom(phrasings));
+        card.appendChild(answersBox);
+    }
+
+    const footer = createStudioTextElement("footer", "studio-fact-card-footer", "");
+    const primaryActions = createStudioTextElement("div", "studio-fact-actions-primary", "");
+    primaryActions.appendChild(createCompactButton("Test Recall", "button-secondary", () => actionCallbacks.onVerify(rowModel.defaultQuestion)));
+    primaryActions.appendChild(createCompactButton("Compare On/Off", "button-secondary", () => actionCallbacks.onAblate(rowModel.defaultQuestion)));
+    primaryActions.appendChild(createGhostButton("Inspect Phrase", false, () => actionCallbacks.onExplore(rowModel.defaultQuestion)));
+
+    const secondaryActions = createStudioTextElement("div", "studio-fact-actions-secondary", "");
+    secondaryActions.appendChild(createGhostButton("Memory Rows", false, () => actionCallbacks.onDetails(rowModel)));
+    secondaryActions.appendChild(createGhostButton("Delete", true, () => actionCallbacks.onDelete(rowModel)));
+
+    footer.append(primaryActions, secondaryActions);
+    card.appendChild(footer);
+    return card;
+}
+
+function createCompactButton(label, variantClass, clickHandler) {
+    const button = createStudioTextElement("button", "button " + variantClass + " studio-btn-sm", label);
     button.type = "button";
     button.addEventListener("click", clickHandler);
     return button;
 }
 
-function renderPhraseProbeDom(container, probeReport, onInspectRow) {
-    if (!container) return;
-    const tokens = Array.isArray(probeReport?.tokens) ? probeReport.tokens : [];
-    const cards = tokens.map((tokenEntry) => {
-        const card = createTextElement("article", "ngram-subcard", "");
-        const gates = Array.isArray(tokenEntry.lane_gates)
-            ? tokenEntry.lane_gates.map((gate) => Number(gate).toFixed(2)).join(", ")
-            : "—";
-        card.appendChild(createTextElement(
-            "strong",
-            "",
-            "#" + tokenEntry.token_position + " " + JSON.stringify(tokenEntry.token_text)
-                + " (id " + tokenEntry.token_id + ")"
-        ));
-        card.appendChild(createTextElement(
+function createGhostButton(label, isDanger, clickHandler) {
+    const className = isDanger ? "studio-btn-ghost studio-btn-ghost-danger" : "studio-btn-ghost";
+    const button = createStudioTextElement("button", className, label);
+    button.type = "button";
+    button.addEventListener("click", clickHandler);
+    return button;
+}
+
+function formatSuiteRoleLabel(suiteRole) {
+    if (suiteRole === "generated_held_out") return "Unseen";
+    if (suiteRole === "generated_supervised") return "Extra";
+    return "Standard";
+}
+
+function buildPhrasingListDom(verifiedPhrasings) {
+    const phrasingList = createStudioTextElement("div", "studio-phrasing-list", "");
+    const phrasings = Array.isArray(verifiedPhrasings) ? verifiedPhrasings : [];
+    for (const rec of phrasings) {
+        const item = createStudioTextElement("article", "studio-phrasing-item", "");
+        const top = createStudioTextElement("div", "studio-phrasing-top", "");
+        top.appendChild(createStudioTextElement("span", "studio-phrasing-q", rec.question || ""));
+
+        const formattedReply = formatVerificationReplyForDisplay(rec.reply_text);
+        const badges = createStudioTextElement("div", "studio-phrasing-badges", "");
+        if (formattedReply.confidenceNote) {
+            const confPill = createStudioTextElement("span", "studio-pill", formattedReply.confidenceNote);
+            confPill.dataset.tone = "neutral";
+            badges.appendChild(confPill);
+        }
+        const pill = createStudioTextElement(
             "span",
-            "ngram-kpi-note",
-            "2-gram " + JSON.stringify(tokenEntry.bigram_text)
-                + " · 3-gram " + JSON.stringify(tokenEntry.trigram_text)
-                + " · gates [" + gates + "]"
-        ));
-        const chipRow = createTextElement("div", "ngram-head-chips", "");
-        for (const headSummary of (tokenEntry.heads || [])) {
-            const hit = headSummary.hit || {};
-            const chip = createTextElement(
-                "button",
-                "ngram-head-chip",
-                "H" + hit.head_index + " (" + hit.ngram_order + "g) #" + hit.global_row_id
-            );
-            chip.type = "button";
-            chip.dataset.modified = headSummary.is_modified ? "true" : "false";
-            chip.addEventListener("click", () => onInspectRow(hit.global_row_id));
-            chipRow.appendChild(chip);
-        }
-        card.appendChild(chipRow);
-        return card;
-    });
-    container.replaceChildren(...cards);
+            "studio-pill",
+            formatSuiteRoleLabel(rec.suite_role) + " · " + (rec.passed ? "Pass" : "Fail")
+        );
+        pill.dataset.tone = rec.passed ? "ok" : "warn";
+        badges.appendChild(pill);
+        top.appendChild(badges);
+        item.appendChild(top);
+        item.appendChild(createStudioTextElement("p", "studio-phrasing-reply", formattedReply.replyText));
+        phrasingList.appendChild(item);
+    }
+    return phrasingList;
 }
 
-function renderAblationReportDom(container, ablationReport) {
-    if (!container || !ablationReport) return;
-    const grid = createTextElement("div", "ngram-ablation-grid", "");
-    const pairs = [
-        ["With Layer-1 N-Gram Memory", ablationReport.with_ngram],
-        ["Layer-1 N-Gram Zeroed (Ablated)", ablationReport.ablated_ngram]
-    ];
-    for (const [heading, reply] of pairs) {
-        const card = createTextElement("article", "ngram-subcard", "");
-        card.appendChild(createTextElement("strong", "", heading));
-        card.appendChild(createTextElement("pre", "ngram-mono-block", reply?.reply_text || "(empty)"));
-        const speed = Number(reply?.decode_tokens_per_second || 0).toFixed(1);
-        card.appendChild(createTextElement("span", "ngram-kpi-note", speed + " tok/s"));
-        grid.appendChild(card);
+function buildTouchedRowChipsDom(touchedRows, onInspectRow) {
+    const rowChips = createStudioTextElement("div", "studio-head-chips", "");
+    for (const touched of (Array.isArray(touchedRows) ? touchedRows : [])) {
+        const chip = createStudioTextElement(
+            "button",
+            "studio-head-chip",
+            "Row #" + touched.global_row_id + " (S" + touched.shard_index + ")"
+        );
+        chip.type = "button";
+        chip.dataset.modified = "true";
+        chip.addEventListener("click", () => onInspectRow(touched.global_row_id));
+        rowChips.appendChild(chip);
     }
-    container.replaceChildren(grid);
+    return rowChips;
 }
 
-function renderShardAtlasDom(summaryEl, gridEl, shardsPayload) {
-    if (!gridEl) return;
-    const shards = Array.isArray(shardsPayload?.shards) ? shardsPayload.shards : [];
-    const touchedShards = shards.filter((shard) => (Number(shard.modified_row_count) || 0) > 0);
-    if (summaryEl) {
-        summaryEl.textContent = shards.length + " shards · "
-            + touchedShards.length + " containing compiled fact rows";
-    }
-    const tiles = shards.map((shard) => {
-        const modifiedCount = Number(shard.modified_row_count) || 0;
-        const label = "S" + String(shard.shard_index).padStart(3, "0")
-            + (modifiedCount > 0 ? " (" + modifiedCount + ")" : "");
-        const button = createTextElement("button", "ngram-shard-tile", label);
-        button.type = "button";
-        button.dataset.modified = modifiedCount > 0 ? "true" : "false";
-        button.title = shard.shard_file_name + " · first row " + shard.first_global_row;
-        button.dataset.firstRow = String(shard.first_global_row || 0);
-        return button;
-    });
-    gridEl.replaceChildren(...tiles);
-}
-
-function renderAskReplyDom(container, replyReport, onInspectRow) {
-    if (!container || !replyReport) return;
-    const card = createTextElement("article", "ngram-subcard", "");
-    card.appendChild(createTextElement("strong", "", "Zero-hint greedy reply"));
-    card.appendChild(createTextElement("pre", "ngram-mono-block", replyReport.reply_text || "(empty)"));
-    const candidates = (replyReport.first_token_top_candidates || [])
-        .slice(0, 6)
-        .map((cand) => JSON.stringify(cand.token_text) + " " + (Number(cand.probability) * 100).toFixed(1) + "%")
-        .join(" · ");
-    if (candidates) {
-        card.appendChild(createTextElement("p", "ngram-kpi-note", "First-token top candidates: " + candidates));
-    }
-    const chipRow = createTextElement("div", "ngram-head-chips", "");
-    for (const tok of (replyReport.prompt_telemetry || [])) {
-        for (const rowId of (tok.touched_modified_rows || [])) {
-            const chip = createTextElement(
-                "button",
-                "ngram-head-chip",
-                JSON.stringify(tok.token_text) + " -> row #" + rowId
-            );
-            chip.type = "button";
-            chip.dataset.modified = "true";
-            chip.addEventListener("click", () => onInspectRow(rowId));
-            chipRow.appendChild(chip);
-        }
-    }
-    if (chipRow.childNodes.length > 0) card.appendChild(chipRow);
-    container.replaceChildren(card);
-}
-
-function renderInspectedRowDialogDom(bodyContainer, titleElement, inspectedRow) {
-    if (!bodyContainer || !inspectedRow) return;
-    const coord = inspectedRow.coordinate || {};
+function renderFactDetailDialogDom(bodyContainer, titleElement, rowModel, onInspectRow) {
+    if (!bodyContainer || !rowModel) return;
     if (titleElement) {
-        titleElement.textContent = "Row #" + coord.global_row_id
-            + " · Shard " + coord.shard_index
-            + (coord.head_index != null ? " · Head " + coord.head_index + " (" + coord.ngram_order + "-gram)" : "");
+        titleElement.textContent = rowModel.idLabel + " · " + rowModel.triggerText;
     }
-    const meta = createTextElement(
-        "p",
-        "ngram-kpi-note",
-        inspectedRow.shard_file_name + " @ byte offset " + inspectedRow.weight_file_offset
-            + " · L2 norm " + Number(inspectedRow.l2_norm || 0).toFixed(4)
-            + " · range [" + Number(inspectedRow.min_value || 0).toFixed(4)
-            + ", " + Number(inspectedRow.max_value || 0).toFixed(4) + "]"
-    );
-    const raw = inspectedRow.raw_bytes || {};
-    const hexBlock = createTextElement(
-        "pre",
-        "ngram-mono-block",
-        "64B packed 4-bit weights:\n" + formatByteSliceHex(raw.packed_weight_bytes)
-            + "\n\n4B BF16 scales: " + formatByteSliceHex(raw.scale_bytes)
-            + " · 4B BF16 biases: " + formatByteSliceHex(raw.bias_bytes)
-    );
-    const barRow = createTextElement("div", "ngram-row-bars", "");
-    for (const heightPercent of normalizeRowMagnitudes(inspectedRow.dequantized_values)) {
-        const bar = createTextElement("div", "ngram-row-bar", "");
-        const fill = createTextElement("div", "ngram-row-bar-fill", "");
-        fill.style.height = heightPercent + "%";
-        bar.appendChild(fill);
-        barRow.appendChild(bar);
+    const stored = rowModel.rawStored || {};
+    const compileSecs = ((Number(stored.compile_elapsed_ms) || 0) / 1000).toFixed(1);
+    const metaParts = [
+        rowModel.rowsText,
+        "Saved in " + compileSecs + "s",
+        rowModel.localityRegressions === 0
+            ? "0 other facts affected"
+            : (rowModel.localityRegressions + " other fact(s) affected")
+    ];
+    const summary = createStudioTextElement("p", "studio-card-subtitle", metaParts.join(" · "));
+    const valueBlock = createStudioTextElement("pre", "studio-code-block", rowModel.valueText);
+    const phrasingHeading = createStudioTextElement("h3", "", "How the Model Answered");
+    const phrasingList = buildPhrasingListDom(stored.verified_phrasings);
+    const rowHeading = createStudioTextElement("h3", "", "Edited Memory Rows");
+    const rowChips = buildTouchedRowChipsDom(stored.touched_rows, onInspectRow);
+    bodyContainer.replaceChildren(summary, valueBlock, phrasingHeading, phrasingList, rowHeading, rowChips);
+}
+
+function renderSqlResultDom(outputContainer, sqlOutcome) {
+    if (!outputContainer) return;
+    const formatted = JSON.stringify(sqlOutcome, null, 2);
+    outputContainer.replaceChildren(createStudioTextElement("pre", "studio-code-block", formatted));
+}
+
+function buildTeachReportModel(outcome) {
+    const affected = Array.isArray(outcome?.affected_facts) ? outcome.affected_facts : [];
+    const primary = affected[0] || null;
+    const isRefining = outcome?.compile_status === "refining" || primary?.compile_status === "refining";
+    if (!primary) {
+        return {
+            hasFact: false,
+            isRefining,
+            headline: isRefining
+                ? "Fact saved — some question styles still need polish"
+                : "Fact learned and saved into model memory",
+            statusPillText: isRefining ? "Finishing…" : "Ready",
+            statusTone: isRefining ? "warn" : "ok",
+            subtitle: outcome?.status_message || "",
+            triggerLabel: "",
+            statementText: "",
+            defaultQuestion: "",
+            kpis: [],
+            verifiedPhrasings: [],
+            touchedRows: []
+        };
     }
-    bodyContainer.replaceChildren(meta, hexBlock, barRow);
+    const fact = primary.fact || {};
+    const isTriple = fact.shape === "triple";
+    const triggerLabel = isTriple
+        ? ((fact.entity || "—") + " · " + (fact.relation || "—"))
+        : (fact.phrase || "—");
+    const statementText = isTriple ? (fact.value || "—") : (fact.fact_text || "—");
+    const compileSecs = ((Number(primary.compile_elapsed_ms) || 0) / 1000).toFixed(1) + "s";
+    const confidencePct = ((Number(primary.target_probability) || 0) * 100).toFixed(1) + "%";
+    const suite = summarizePhrasingSuite(primary.verified_phrasings, primary.target_probability);
+    const touchedRows = Array.isArray(primary.touched_rows) ? primary.touched_rows : [];
+    const locality = primary.locality_check;
+    const regressionsCount = Array.isArray(locality?.regressions) ? locality.regressions.length : 0;
+    const localityNote = locality
+        ? (regressionsCount === 0
+            ? ("0 other facts affected (" + (locality.probed_fact_ids?.length || 0) + " checked)")
+            : (regressionsCount + " other fact(s) affected"))
+        : (isRefining ? "Safety check runs once ready" : "No overlapping saved facts");
+
+    return {
+        hasFact: true,
+        isRefining,
+        headline: isRefining
+            ? ("Fact #" + primary.id + " saved — some phrasings still need polish")
+            : ("Fact #" + primary.id + " learned and saved in model memory"),
+        statusPillText: isRefining ? "Finishing…" : "Ready",
+        statusTone: isRefining ? "warn" : "ok",
+        subtitle: outcome?.status_message || "",
+        triggerLabel,
+        statementText,
+        defaultQuestion: buildFactProbeQuestion(fact),
+        kpis: [
+            { label: "Saved Fact", value: "#" + primary.id + " (v" + (primary.revision || 1) + ")", note: "Stored directly in model memory" },
+            { label: "Time Taken", value: compileSecs, note: "Average confidence " + confidencePct },
+            { label: "Test Questions", value: suite.summaryText, note: suite.heldOutNote || "Standard question suite" },
+            { label: "Rows & Safety", value: touchedRows.length + " rows", note: localityNote }
+        ],
+        verifiedPhrasings: Array.isArray(primary.verified_phrasings) ? primary.verified_phrasings : [],
+        touchedRows
+    };
+}
+
+function buildTeachReportActionsDom(reportModel, callbacks) {
+    const actions = createStudioTextElement("div", "studio-actions", "");
+    if (reportModel.defaultQuestion && callbacks.onVerify) {
+        const verifyBtn = createStudioTextElement("button", "button button-primary", "Test Recall");
+        verifyBtn.type = "button";
+        verifyBtn.addEventListener("click", () => callbacks.onVerify(reportModel.defaultQuestion));
+        actions.appendChild(verifyBtn);
+    }
+    if (reportModel.defaultQuestion && callbacks.onExplore) {
+        const xrayBtn = createStudioTextElement("button", "button button-secondary", "Inspect Phrase");
+        xrayBtn.type = "button";
+        xrayBtn.addEventListener("click", () => callbacks.onExplore(reportModel.defaultQuestion));
+        actions.appendChild(xrayBtn);
+    }
+    if (reportModel.defaultQuestion && callbacks.onAblate) {
+        const ablateBtn = createStudioTextElement("button", "button button-secondary", "Compare On/Off");
+        ablateBtn.type = "button";
+        ablateBtn.addEventListener("click", () => callbacks.onAblate(reportModel.defaultQuestion));
+        actions.appendChild(ablateBtn);
+    }
+    if (reportModel.isRefining && callbacks.onRefine) {
+        const refineBtn = createStudioTextElement("button", "button button-secondary", "Keep Polishing");
+        refineBtn.type = "button";
+        refineBtn.addEventListener("click", () => callbacks.onRefine());
+        actions.appendChild(refineBtn);
+    }
+    const viewFacts = createStudioTextElement(
+        "button",
+        "button " + (reportModel.defaultQuestion ? "button-quiet" : "button-primary"),
+        "View Saved Facts"
+    );
+    viewFacts.type = "button";
+    viewFacts.addEventListener("click", () => callbacks.onNavigateToPage("facts"));
+    actions.appendChild(viewFacts);
+    return actions;
+}
+
+function renderTeachResultDom(container, outcome, callbacksOrNavigate) {
+    if (!container) return;
+    const callbacks = typeof callbacksOrNavigate === "function"
+        ? { onNavigateToPage: callbacksOrNavigate }
+        : (callbacksOrNavigate || {});
+    const report = buildTeachReportModel(outcome);
+    const card = createStudioTextElement("section", "studio-card", "");
+
+    const header = createStudioTextElement("div", "studio-report-header", "");
+    const titleWrap = createStudioTextElement("div", "", "");
+    titleWrap.appendChild(createStudioTextElement("h3", "", report.headline));
+    if (report.subtitle) {
+        titleWrap.appendChild(createStudioTextElement("p", "studio-card-subtitle", report.subtitle));
+    }
+    const statusPill = createStudioTextElement("span", "studio-pill", report.statusPillText);
+    statusPill.dataset.tone = report.statusTone;
+    header.append(titleWrap, statusPill);
+    card.appendChild(header);
+
+    if (report.hasFact) {
+        const factSummary = createStudioTextElement(
+            "pre",
+            "studio-code-block",
+            report.triggerLabel + "\n" + report.statementText
+        );
+        card.appendChild(factSummary);
+
+        const kpiGrid = createStudioTextElement("div", "studio-report-kpis", "");
+        for (const tile of report.kpis) {
+            const box = createStudioTextElement("div", "studio-report-kpi", "");
+            box.appendChild(createStudioTextElement("p", "studio-report-kpi-label", tile.label));
+            box.appendChild(createStudioTextElement("p", "studio-report-kpi-value", tile.value));
+            box.appendChild(createStudioTextElement("p", "studio-report-kpi-note", tile.note));
+            kpiGrid.appendChild(box);
+        }
+        card.appendChild(kpiGrid);
+    }
+
+    if (report.verifiedPhrasings.length > 0) {
+        card.appendChild(createStudioTextElement("h4", "studio-report-section-title", "How the Model Answered"));
+        card.appendChild(buildPhrasingListDom(report.verifiedPhrasings));
+    }
+
+    if (report.touchedRows.length > 0 && callbacks.onInspectRow) {
+        const disclosure = createStudioTextElement("details", "studio-disclosure", "");
+        disclosure.appendChild(createStudioTextElement(
+            "summary",
+            "",
+            "Inspect edited memory rows (" + report.touchedRows.length + ")"
+        ));
+        disclosure.appendChild(buildTouchedRowChipsDom(report.touchedRows, callbacks.onInspectRow));
+        card.appendChild(disclosure);
+    }
+
+    card.appendChild(buildTeachReportActionsDom(report, callbacks));
+    container.replaceChildren(card);
+    container.hidden = false;
 }

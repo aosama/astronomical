@@ -70,6 +70,8 @@ mod ornith_load;
 #[cfg(feature = "direct-mlx")]
 mod phonon_speech;
 #[cfg(feature = "direct-mlx")]
+mod qwen4_ngram_phase3_compile_speed;
+#[cfg(feature = "direct-mlx")]
 mod qwen_decision_readout;
 mod qwen_image_21_conditioning;
 #[cfg(feature = "direct-mlx")]

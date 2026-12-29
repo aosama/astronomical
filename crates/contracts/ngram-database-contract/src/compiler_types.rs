@@ -108,15 +108,15 @@ pub enum PhrasingSuiteRole {
     Template,
     /// Model-generated rewrite supervised by the Stage-1/Stage-2 objectives.
     GeneratedSupervised,
-    /// Model-generated rewrite verified only — it measures generalization to paraphrases the
-    /// optimizer never saw. Failing held-out expressions still feed the refine loop.
+    /// Model-generated rewrite verified only — it measures honest zero-leakage generalization to
+    /// paraphrases the optimizer and polish loop never train on.
     GeneratedHeldOut,
 }
 
 /// Version tag of the expression-suite generator. Bump whenever the rewrite prompt, validation
 /// rules, or the supervised/held-out split change so recorded suites stay reproducible and can
 /// be deliberately retired.
-pub const EXPRESSION_SUITE_VERSION: &str = "expression-suite-v1";
+pub const EXPRESSION_SUITE_VERSION: &str = "expression-suite-v2";
 
 /// One model-generated question expression recorded under a fact's catalog provenance.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -248,6 +248,13 @@ fn normalize_verification_text(raw_text: &str) -> String {
     raw_text
         .replace(',', " ")
         .split_whitespace()
+        .filter_map(|word| {
+            if word == "*" {
+                return Some("*".to_owned());
+            }
+            let cleaned: String = word.chars().filter(|&ch| ch != '*' && ch != '`').collect();
+            (!cleaned.is_empty()).then_some(cleaned)
+        })
         .collect::<Vec<_>>()
         .join(" ")
         .to_ascii_lowercase()

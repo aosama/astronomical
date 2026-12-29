@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::compiler_types::{FactCompileStatus, StoredNgramFact};
-use crate::row_types::HeadNgramHit;
+use crate::row_types::{HeadNgramHit, InspectedHeadRow, ShardAtlasEntry};
 
 /// Summary of one installed Qwen4 model (either a read-only base checkpoint or a user-named custom N-gram model).
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -132,10 +132,17 @@ pub struct NgramAblationReport {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SqlExecutionOutput {
+    Models {
+        models: Vec<NgramModelSlotSummary>,
+    },
     Overview(Box<NgramDatabaseOverview>),
     Selected {
         facts: Vec<VerifiedSelectedFact>,
     },
+    Shards {
+        shards: Vec<ShardAtlasEntry>,
+    },
+    InspectedRow(Box<InspectedHeadRow>),
     Mutated {
         verb: String,
         affected_facts: Vec<StoredNgramFact>,

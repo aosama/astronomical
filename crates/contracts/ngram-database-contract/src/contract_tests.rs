@@ -38,11 +38,25 @@ fn should_normalize_verification_replies_and_reject_empty_or_mismatched_answers(
         "The nightly version of Rust is  1.103.0 as of 18 March, 2027.",
         "1.103.0 as of 18 March, 2027"
     ));
+    // Positive: Markdown bold, italic, and inline code wrappers must not cause false negatives.
+    assert!(does_reply_satisfy_fact(
+        "The **Lonely Runner Conjecture is proved for 8 runners in 2025** by Matthieu Rosenfeld.",
+        "proved for 8 runners in 2025 by Matthieu Rosenfeld"
+    ));
+    assert!(does_reply_satisfy_fact(
+        "The nightly version is `1.103.0` as of *18 March, 2027*.",
+        "1.103.0 as of 18 March, 2027"
+    ));
+    // Boundary: standalone multiplication operator `*` is preserved intact.
+    assert!(does_reply_satisfy_fact("Compute 2 * 3 = 6.", "2 * 3"));
+    assert!(!does_reply_satisfy_fact("Compute 2 + 3 = 5.", "2 * 3"));
+    // Negative: wrong value, whitespace-only, or emphasis-only expected values fail.
     assert!(!does_reply_satisfy_fact(
         "Rust's nightly version is 1.103.0 as of 17 March, 2027.",
         "1.103.0 as of 18 March, 2027"
     ));
     assert!(!does_reply_satisfy_fact("Any non-empty reply", "   "));
+    assert!(!does_reply_satisfy_fact("Any non-empty reply", "***"));
 }
 
 #[test]

@@ -234,3 +234,87 @@ async fn should_verify_and_delete_stored_facts_on_explicit_custom_model_leaving_
         base_bytes_before
     );
 }
+
+#[tokio::test]
+async fn should_stream_ndjson_progress_results_and_errors_when_stream_is_requested() {
+    let temp = tempdir().expect("tempdir");
+    let models_dir = temp.path().join("models");
+    let base_dir = models_dir.join("org").join("Qwen4-35B-Test");
+    fs::create_dir_all(&base_dir).unwrap();
+    let _ = write_synthetic_qwen4_checkpoint(&base_dir);
+    let router = build_test_ngram_router(
+        vec![synthetic_discovered_qwen4("Qwen4-35B-Test", &base_dir)],
+        &models_dir,
+    );
+
+    // Positive: streaming SELECT emits a progress frame followed by the structured result frame.
+    let ok_response = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/ngram/sql")
+                .header("host", "127.0.0.1:6732")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"sql":"SELECT * FROM facts;","stream":true}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ok_response.status(), StatusCode::OK);
+    assert_eq!(
+        ok_response.headers().get("content-type").unwrap(),
+        "application/x-ndjson; charset=utf-8"
+    );
+    let ok_text = String::from_utf8(
+        to_bytes(ok_response.into_body(), 65_536)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    let ok_frames: Vec<Value> = ok_text
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert!(ok_frames.len() >= 2);
+    assert_eq!(ok_frames[0]["type"], "progress");
+    assert_eq!(ok_frames.last().unwrap()["type"], "result");
+
+    // Negative: streaming INSERT on a read-only base emits an explicit error frame with status 400.
+    let err_response = router
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/ngram/sql")
+                .header("host", "127.0.0.1:6732")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"sql":"INSERT INTO facts (phrase, fact_text) VALUES ('A', 'B');","stream":true}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let err_text = String::from_utf8(
+        to_bytes(err_response.into_body(), 65_536)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    let err_frames: Vec<Value> = err_text
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(err_frames.last().unwrap()["type"], "error");
+    assert_eq!(err_frames.last().unwrap()["status"], 400);
+    assert!(
+        err_frames.last().unwrap()["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("read-only")
+    );
+}

@@ -9,11 +9,16 @@ use crate::sql_types::SqlCommand;
 /// High-level N-gram database action sent from the CLI (or REST handlers) to `astronomicald`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum NgramDaemonAction {
+    ListModels,
     CreateCustomModel {
         custom_model_id: String,
     },
     Describe,
     SelectAll,
+    ListShards,
+    InspectRow {
+        global_row_id: u64,
+    },
     ExecuteSql {
         statement: String,
         budget_mode: CompileBudgetMode,

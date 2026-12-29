@@ -33,9 +33,9 @@ pub struct GroupCompileSummary {
 
 const VERIFICATION_MAX_NEW_TOKENS: usize = 64;
 const MIN_VERIFIED_FIRST_TOKEN_PROBABILITY: f32 = 0.42;
-// Hard wall-clock ceiling so teaching a new fact completes in under 1 minute even when one
-// paraphrase needs a targeted STE polish pass after Stage 2.
-const MAX_SYNCHRONOUS_COMPILE_WALL_SECONDS: u64 = 55;
+// Hard wall-clock ceiling so teaching a new fact stays well within the 180s multi-token target
+// while leaving room for one targeted STE polish pass if a stubborn phrasing needs adjustment.
+const MAX_SYNCHRONOUS_COMPILE_WALL_SECONDS: u64 = 120;
 pub(crate) const MAX_UNBOUNDED_POLISH_ROUNDS: usize = 1;
 
 struct FinalizeGroupArgs<'a> {
@@ -162,6 +162,10 @@ impl Qwen4NgramCompilerSession {
             .min(settings.expression_generation_count);
         let mut suite: Vec<GeneratedExpression> = Vec::new();
         for (fact_index, fact) in group_inputs.iter().enumerate() {
+            on_progress(&format!(
+                "[expressions] Generating natural question paraphrases for '{}'…",
+                fact.trigger_phrase.trim()
+            ));
             let messages = build_expression_generation_messages(
                 fact,
                 &primary_question_for_fact(fact),
@@ -248,7 +252,7 @@ impl Qwen4NgramCompilerSession {
                 &mut on_progress,
             )?;
             mutated_rows |= group_mutated;
-            let next_status = if verifications.iter().all(|rec| rec.passed) {
+            let next_status = if all_supervised_phrasings_passed(&verifications) {
                 FactCompileStatus::Locked
             } else {
                 FactCompileStatus::Refining
@@ -274,7 +278,7 @@ impl Qwen4NgramCompilerSession {
         verifications: &mut [PhrasingVerificationRecord],
         on_progress: &mut impl FnMut(&str),
     ) -> Result<GroupCompileSummary, Qwen4NgramCompilerError> {
-        if verifications.iter().all(|rec| rec.passed) {
+        if all_supervised_phrasings_passed(verifications) {
             return self.persist_and_summarize_group(
                 args,
                 FactCompileStatus::Locked,
@@ -312,7 +316,7 @@ impl Qwen4NgramCompilerSession {
             verifications,
             on_progress,
         )?;
-        let status = if verifications.iter().all(|rec| rec.passed) {
+        let status = if all_supervised_phrasings_passed(verifications) {
             FactCompileStatus::Locked
         } else {
             FactCompileStatus::Refining
@@ -537,6 +541,16 @@ fn compute_stage1_deadline(
         }
         CompileBudgetMode::RunUntilComplete => None,
     }
+}
+
+/// Returns whether every supervised phrasing (templates + `GeneratedSupervised`) passed.
+/// `GeneratedHeldOut` expressions are recorded as honest generalization diagnostics without
+/// leaking into polish or forcing infinite zero-op `Refining` loops.
+fn all_supervised_phrasings_passed(verifications: &[PhrasingVerificationRecord]) -> bool {
+    verifications
+        .iter()
+        .filter(|rec| rec.suite_role != PhrasingSuiteRole::GeneratedHeldOut)
+        .all(|rec| rec.passed)
 }
 
 fn should_yield_to_background(

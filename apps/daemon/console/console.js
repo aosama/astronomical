@@ -16,7 +16,6 @@ const OBSERVATORY_PATH_MAP = {
     "download-models": "/download-models",
     connect: "/connect",
     clients: "/clients",
-    ngram: "/ngram",
     settings: "/settings"
 };
 
@@ -63,9 +62,6 @@ document.addEventListener("DOMContentLoaded", () => {
     wireConfigurationEditor();
     if (typeof wireClientsMonitor === "function") {
         wireClientsMonitor();
-    }
-    if (typeof wireNgramDatabaseView === "function") {
-        wireNgramDatabaseView();
     }
     pollStatus();
     pollAstroSsdPromptCacheStats();
@@ -142,9 +138,6 @@ function activateObservatoryView(requestedViewIdentifier, navigationButtons, obs
     const targetPath = OBSERVATORY_PATH_MAP[activeViewIdentifier] || OBSERVATORY_DEFAULT_PATH;
     if (updateHistory) {
         history.pushState(null, "", targetPath);
-    }
-    if (activeViewIdentifier === "ngram" && typeof refreshNgramDatabaseView === "function") {
-        void refreshNgramDatabaseView();
     }
     return activeViewIdentifier;
 }

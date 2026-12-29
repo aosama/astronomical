@@ -263,8 +263,9 @@ fn project_last_token_logits(
     Ok(context.astype(&logits, MlxDtype::Float32)?)
 }
 
-// Micro-batches up to `104` padded tokens (`[2, <=52]` or `[1, <=104]`, `~29.6 GB` active memory,
-// >8.3 GB below `vm.global_user_wire_limit`) run 100% uncheckpointed with zero swap.
+// Micro-batches up to `104` padded tokens (`[2, <=52]` or `[1, <=104]`) keep peak
+// `mlx_working_buffers` comfortably below `vm.global_user_wire_limit` so Stage 1 runs
+// uncheckpointed without swap.
 const CHECKPOINT_DECODER_LAYERS_PER_SEGMENT: usize = 14;
 pub(crate) const UNCHECKPOINTED_FAST_SEQUENCE_MAX_TOKENS: usize = 104;
 

@@ -17,7 +17,8 @@ use crate::DaemonIpcGenerationContext;
 use crate::config::config_reload::ResolvedRuntimeConfigResolver;
 use crate::rest::ngram::slot_resolver::{
     NgramExecutionHandles, NgramServiceError, create_and_publish_custom_ngram_model,
-    resolve_ngram_slot, sync_serving_after_ngram_mutation, try_execute_disk_sql_output,
+    list_ngram_model_slots, resolve_ngram_slot, sync_serving_after_ngram_mutation,
+    try_execute_disk_sql_output_with_progress,
 };
 
 const DEFAULT_CLI_ASK_MAX_NEW_TOKENS: usize = 96;
@@ -30,6 +31,9 @@ pub(crate) async fn handle_ngram_ipc_request(
 ) -> Result<(), DaemonTransportError> {
     let handles = build_ipc_ngram_handles(generation_context);
     let started_at = Instant::now();
+    if matches!(action, NgramDaemonAction::ListModels) {
+        return handle_list_models_ipc(&handles, started_at, writer).await;
+    }
     if let NgramDaemonAction::CreateCustomModel { custom_model_id } = action {
         return handle_create_custom_model_ipc(
             &handles,
@@ -50,7 +54,7 @@ pub(crate) async fn handle_ngram_ipc_request(
         .ready_model_id
         .as_deref()
         == Some(slot.model_id.as_str());
-    match dispatch_action_or_prepare_gpu(&handles, &slot, action, is_resident).await {
+    match dispatch_action_or_prepare_gpu(&handles, &slot, action, is_resident, &mut writer).await {
         Ok(IpcActionPlan::Immediate(output)) => {
             let elapsed_millis = u64::try_from(started_at.elapsed().as_millis()).unwrap_or(0);
             send_completed(writer, slot.model_id, output, elapsed_millis).await
@@ -60,6 +64,26 @@ pub(crate) async fn handle_ngram_ipc_request(
             writer.close().await
         }
         Err(reason) => send_failed(writer, reason).await,
+    }
+}
+
+async fn handle_list_models_ipc(
+    handles: &NgramExecutionHandles,
+    started_at: Instant,
+    writer: StreamingResponseWriter,
+) -> Result<(), DaemonTransportError> {
+    match list_ngram_model_slots(&handles.discovered_models) {
+        Ok(models) => {
+            let elapsed_millis = u64::try_from(started_at.elapsed().as_millis()).unwrap_or(0);
+            send_completed(
+                writer,
+                String::new(),
+                SqlExecutionOutput::Models { models },
+                elapsed_millis,
+            )
+            .await
+        }
+        Err(err) => send_ipc_ngram_error(writer, err).await,
     }
 }
 
@@ -96,32 +120,16 @@ async fn dispatch_action_or_prepare_gpu(
     slot: &WritableCloneSlot,
     action: NgramDaemonAction,
     is_resident: bool,
+    writer: &mut StreamingResponseWriter,
 ) -> Result<IpcActionPlan, String> {
+    if let Some(output) = try_execute_readonly_disk_action(slot, &action, is_resident)? {
+        return Ok(IpcActionPlan::Immediate(output));
+    }
     match action {
-        NgramDaemonAction::CreateCustomModel { .. } => {
-            Err("CreateCustomModel is handled before slot dispatch".to_owned())
-        }
-        NgramDaemonAction::Describe => {
-            let inspector =
-                Qwen4DiskNgramInspector::open_readonly(slot.clone()).map_err(|e| e.to_string())?;
-            Ok(IpcActionPlan::Immediate(SqlExecutionOutput::Overview(
-                Box::new(inspector.overview(is_resident)),
-            )))
-        }
-        NgramDaemonAction::SelectAll => {
-            let inspector =
-                Qwen4DiskNgramInspector::open_readonly(slot.clone()).map_err(|e| e.to_string())?;
-            let facts = inspector
-                .select_verified_facts(&WhereClause::default())
-                .map_err(|e| e.to_string())?;
-            Ok(IpcActionPlan::Immediate(SqlExecutionOutput::Selected {
-                facts,
-            }))
-        }
         NgramDaemonAction::ExecuteSql {
             statement,
             budget_mode,
-        } => plan_sql_action(handles, slot, &statement, budget_mode, is_resident).await,
+        } => plan_sql_action(handles, slot, &statement, budget_mode, is_resident, writer).await,
         NgramDaemonAction::ProbePhrase { phrase } => {
             Ok(IpcActionPlan::Gpu(NgramWorkerOperation::ProbePhrase {
                 phrase,
@@ -150,6 +158,47 @@ async fn dispatch_action_or_prepare_gpu(
                 NgramWorkerOperation::ContinueRefinements,
             ))
         }
+        _ => Err("model-level action is handled before slot dispatch".to_owned()),
+    }
+}
+
+fn try_execute_readonly_disk_action(
+    slot: &WritableCloneSlot,
+    action: &NgramDaemonAction,
+    is_resident: bool,
+) -> Result<Option<SqlExecutionOutput>, String> {
+    match action {
+        NgramDaemonAction::Describe => {
+            let inspector =
+                Qwen4DiskNgramInspector::open_readonly(slot.clone()).map_err(|e| e.to_string())?;
+            Ok(Some(SqlExecutionOutput::Overview(Box::new(
+                inspector.overview(is_resident),
+            ))))
+        }
+        NgramDaemonAction::SelectAll => {
+            let inspector =
+                Qwen4DiskNgramInspector::open_readonly(slot.clone()).map_err(|e| e.to_string())?;
+            let facts = inspector
+                .select_verified_facts(&WhereClause::default())
+                .map_err(|e| e.to_string())?;
+            Ok(Some(SqlExecutionOutput::Selected { facts }))
+        }
+        NgramDaemonAction::ListShards => {
+            let inspector =
+                Qwen4DiskNgramInspector::open_readonly(slot.clone()).map_err(|e| e.to_string())?;
+            Ok(Some(SqlExecutionOutput::Shards {
+                shards: inspector.shard_atlas(),
+            }))
+        }
+        NgramDaemonAction::InspectRow { global_row_id } => {
+            let inspector =
+                Qwen4DiskNgramInspector::open_readonly(slot.clone()).map_err(|e| e.to_string())?;
+            let inspected = inspector
+                .inspect_raw_row(*global_row_id)
+                .map_err(|e| e.to_string())?;
+            Ok(Some(SqlExecutionOutput::InspectedRow(Box::new(inspected))))
+        }
+        _ => Ok(None),
     }
 }
 
@@ -159,11 +208,11 @@ async fn plan_sql_action(
     statement: &str,
     budget_mode: CompileBudgetMode,
     is_resident: bool,
+    writer: &mut StreamingResponseWriter,
 ) -> Result<IpcActionPlan, String> {
     let command = parse_sql_statement(statement).map_err(|e| e.to_string())?;
-    if let Some(output) = try_execute_disk_sql_output(handles, slot, &command, is_resident)
-        .await
-        .map_err(|e| e.to_string())?
+    if let Some(output) =
+        run_disk_sql_with_ipc_progress(handles, slot, &command, is_resident, writer).await?
     {
         return Ok(IpcActionPlan::Immediate(output));
     }
@@ -178,6 +227,39 @@ async fn plan_sql_action(
         command,
         budget_mode,
     }))
+}
+
+async fn run_disk_sql_with_ipc_progress(
+    handles: &NgramExecutionHandles,
+    slot: &WritableCloneSlot,
+    command: &SqlCommand,
+    is_resident: bool,
+    writer: &mut StreamingResponseWriter,
+) -> Result<Option<SqlExecutionOutput>, String> {
+    let (progress_tx, mut progress_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let handles_clone = handles.clone();
+    let slot_clone = slot.clone();
+    let command_clone = command.clone();
+    let task = tokio::spawn(async move {
+        try_execute_disk_sql_output_with_progress(
+            &handles_clone,
+            &slot_clone,
+            &command_clone,
+            is_resident,
+            move |line| {
+                let _ = progress_tx.send(line);
+            },
+        )
+        .await
+    });
+    while let Some(message) = progress_rx.recv().await {
+        let _ = writer
+            .send_response(&DaemonResponse::NgramDatabaseProgress { message })
+            .await;
+    }
+    task.await
+        .map_err(|err| format!("disk SQL task failed: {err}"))?
+        .map_err(|err| err.to_string())
 }
 
 async fn stream_gpu_ipc_operation(
@@ -238,6 +320,11 @@ async fn forward_ngram_stream_items(
                 elapsed_millis,
             } => {
                 if outcome.mutated_disk_rows {
+                    writer
+                        .send_response(&DaemonResponse::NgramDatabaseProgress {
+                            message: "[sync 100%] Compiled rows saved to disk; refreshing serving engine and astro_ssd_prompt_cache…".to_owned(),
+                        })
+                        .await?;
                     sync_serving_after_ngram_mutation(handles, model_id).await;
                 }
                 writer

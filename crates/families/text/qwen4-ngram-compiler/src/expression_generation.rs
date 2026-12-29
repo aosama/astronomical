@@ -46,11 +46,24 @@ pub fn build_expression_generation_messages(
     requested_count: usize,
 ) -> Vec<Qwen4ChatMessage> {
     let subject = fact.trigger_phrase.trim();
+    let relation_guidance = fact
+        .relation
+        .as_deref()
+        .map(str::trim)
+        .filter(|relation| !relation.is_empty())
+        .map(|relation| {
+            format!(
+                " Keep the attribute \"{relation}\" intact and ask for its specific factual value \
+(never ask for a definition, meaning, or purpose)."
+            )
+        })
+        .unwrap_or_default();
     let instruction = format!(
         "Rewrite the question below in {requested_count} different ways that keep the exact same \
-meaning. Keep the subject \"{subject}\" intact and vary the wording around it. Output exactly \
-{requested_count} lines — one rewrite per line, no numbering, no quotes, no explanations. Never \
-reveal, repeat, or include any answer or value.\n\nQuestion: {seed_question}"
+meaning. Keep the subject \"{subject}\" intact and vary the wording around \
+it.{relation_guidance} Output exactly {requested_count} lines — one rewrite per line, no \
+numbering, no quotes, no explanations. Never reveal, repeat, or include any answer or \
+value.\n\nQuestion: {seed_question}"
     );
     vec![
         Qwen4ChatMessage {
@@ -532,6 +545,30 @@ mod tests {
         assert_eq!(rebuilt, vec![suite[0].clone(), suite[1].clone()]);
         let rebuilt_no_provenance = expression_suite_from_provenance(&group, &[None, None]);
         assert!(rebuilt_no_provenance.is_empty());
+    }
+
+    #[test]
+    fn should_guide_structured_attribute_rewrites_toward_factual_values_not_definitions() {
+        let structured_messages = build_expression_generation_messages(
+            &rust_nightly_fact(),
+            "What is the nightly version of Rust?",
+            6,
+        );
+        let structured_prompt = &structured_messages[1].content;
+        assert!(structured_prompt.contains("Keep the attribute \"nightly version\" intact"));
+        assert!(structured_prompt.contains("never ask for a definition, meaning, or purpose"));
+
+        let freeform_fact = CompilableFactInput {
+            trigger_phrase: "Kervaire invariant problem".to_owned(),
+            relation: None,
+            answer_value: "solved in dimension 126".to_owned(),
+        };
+        let freeform_messages = build_expression_generation_messages(
+            &freeform_fact,
+            "What do you know about Kervaire invariant problem?",
+            6,
+        );
+        assert!(!freeform_messages[1].content.contains("Keep the attribute"));
     }
 
     #[test]

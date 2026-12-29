@@ -1,426 +1,535 @@
-/* Astronomical Observatory N-Gram SQL Database view (#3578).
-   Uses Celestial Observatory tokens from console.css so Daylight and Dark
-   appearances preserve >= 4.5:1 contrast without hardcoded hex colors. */
+/* Astronomical N-Gram Studio — shell layout, sidebar rail, main canvas,
+   page headers, and fixed bottom-right live progress dock.
+   Inherits Celestial Observatory color tokens from console.css so both Daylight
+   (Light) and Midnight (Dark) keep guaranteed >= 4.5:1 text contrast with zero
+   hardcoded hex colors. */
 
-#ngram-view {
-    display: flex;
-    flex-direction: column;
-    gap: 18px;
-}
-
-.ngram-workspace {
-    display: flex;
-    flex-direction: column;
-    gap: 18px;
-}
-
-.ngram-toolbar {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px 18px;
-    padding: 16px 20px;
-}
-
-.ngram-toolbar-group {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 10px 14px;
-}
-
-.ngram-field-label {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    color: var(--ink-2);
-    font-size: var(--text-xs);
-    font-weight: var(--weight-label);
-}
-
-.ngram-select,
-.ngram-input,
-.ngram-textarea {
-    min-height: 42px;
-    padding: 8px 12px;
-    border: 1px solid var(--line-strong);
-    border-radius: var(--radius-small);
-    background: var(--sunk);
-    color: var(--ink);
-    font-size: var(--text-md);
-}
-
-.ngram-textarea {
-    width: 100%;
-    min-height: 86px;
-    resize: vertical;
-    font-family: var(--font-mono);
-    font-size: var(--text-sm);
-    line-height: 1.5;
-}
-
-.ngram-badge {
-    display: inline-flex;
-    align-items: center;
-    padding: 4px 10px;
-    border-radius: 999px;
-    background: var(--sunk);
-    color: var(--ink-2);
-    font-size: var(--text-xs);
-    font-weight: var(--weight-strong);
-}
-
-.ngram-badge[data-tone="active"] {
-    background: var(--accent-soft);
-    color: var(--accent-text);
-}
-
-.ngram-badge[data-tone="ok"] {
-    color: var(--ok);
-}
-
-.ngram-badge[data-tone="warn"] {
-    color: var(--warn);
-}
-
-.ngram-badge[data-tone="danger"] {
-    background: var(--danger-soft);
-    color: var(--danger);
-}
-
-.ngram-feedback {
+body.studio-body {
     margin: 0;
-    color: var(--ink-2);
-    font-size: var(--text-sm);
+    background: var(--ground);
+    color: var(--ink);
+    font-family: var(--font-prose);
+    font-size: var(--text-lg);
+    line-height: 1.6;
+    min-height: 100vh;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
 }
 
-.ngram-overview-grid {
+.studio-shell {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-    gap: 12px;
+    grid-template-columns: 280px minmax(0, 1fr);
+    min-height: 100vh;
 }
 
-.ngram-kpi-card {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    padding: 16px 18px;
-}
+/* ── Left Sidebar Rail ─────────────────────────────────────────────────────── */
 
-.ngram-kpi-label {
-    margin: 0;
-    color: var(--ink-3);
-    font-size: var(--text-xs);
-    font-weight: var(--weight-label);
-}
-
-.ngram-kpi-value {
-    margin: 0;
-    color: var(--ink);
-    font-size: var(--text-xl);
-    font-weight: var(--weight-strong);
-    font-variant-numeric: tabular-nums;
-}
-
-.ngram-kpi-note {
-    margin: 0;
-    color: var(--ink-2);
-    font-size: var(--text-xs);
-}
-
-/* Accessible horizontal scrolling tablist (Modern Web Guidance tabs pattern):
-   tabs never wrap, keep identical dimensions when selected, and draw a 3px
-   border underline via ::after that survives forced-colors mode. */
-.ngram-tablist {
-    display: flex;
-    overflow-x: auto;
-    scroll-snap-type: inline proximity;
-    gap: 4px;
-    border-bottom: 1px solid var(--line);
-}
-
-.ngram-tablist [role="tab"] {
-    position: relative;
-    flex: none;
-    scroll-snap-align: start;
-    min-height: 44px;
-    padding: 10px 16px;
-    border: 0;
-    background: transparent;
-    color: var(--ink-2);
-    cursor: pointer;
-    font-size: var(--text-md);
-    font-weight: var(--weight-strong);
-    white-space: nowrap;
-}
-
-.ngram-tablist [role="tab"]:hover {
-    color: var(--ink);
-    background: var(--hover);
-}
-
-.ngram-tablist [role="tab"][aria-selected="true"] {
-    color: var(--accent-text);
-}
-
-.ngram-tablist [role="tab"][aria-selected="true"]::after {
-    content: "";
-    position: absolute;
-    inset: auto 0 0;
-    border-block-end: 3px solid var(--accent);
-}
-
-.ngram-tablist [role="tab"]:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: -2px;
-}
-
-.ngram-tabpanel-body {
+.studio-sidebar {
+    position: sticky;
+    top: 0;
+    align-self: start;
+    min-height: 100vh;
     display: flex;
     flex-direction: column;
     gap: 16px;
+    padding: 18px 18px 16px;
+    background: var(--surface);
+    border-inline-end: 1px solid var(--line);
 }
 
-.ngram-form-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-    gap: 12px;
-    align-items: end;
-}
-
-.ngram-actions-row {
+.studio-brand {
     display: flex;
-    flex-wrap: wrap;
-    align-items: center;
+    flex-direction: column;
     gap: 10px;
 }
 
-/* Responsive scrollable table with sticky column & row headers and container
-   query card fallback (Modern Web Guidance responsive-table pattern). */
-.ngram-table-wrapper {
-    overflow: auto;
-    max-inline-size: 100%;
-    max-block-size: min(520px, 65vh);
-    container-type: inline-size;
-    border: 1px solid var(--line);
-    border-radius: var(--radius-small);
+.studio-back-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    align-self: flex-start;
+    padding: 4px 8px 4px 4px;
+    margin-inline-start: -4px;
+    border-radius: 8px;
+    color: var(--ink-2);
+    font-size: var(--text-xs);
+    font-weight: var(--weight-label);
+    text-decoration: none;
+    transition: background-color 120ms ease, color 120ms ease;
 }
 
-.ngram-table-wrapper:focus-visible {
-    outline: 3px solid var(--accent);
+.studio-back-link svg {
+    width: 15px;
+    height: 15px;
+    flex: none;
+}
+
+.studio-back-link:hover {
+    background: var(--hover);
+    color: var(--ink);
+}
+
+.studio-back-link:focus-visible {
+    outline: 2px solid var(--accent);
     outline-offset: 2px;
 }
 
-.ngram-facts-table {
-    width: 100%;
-    border-collapse: separate;
-    border-spacing: 0;
-    font-size: var(--text-sm);
-    font-variant-numeric: tabular-nums;
-    --label-2: "Trigger";
-    --label-3: "Relation";
-    --label-4: "Compiled Value";
-    --label-5: "Rows & Integrity";
-    --label-6: "Phrasings";
-    --label-7: "Status";
-    --label-8: "Actions";
-}
-
-.ngram-facts-table caption {
-    text-align: left;
-    padding: 10px 14px;
-    color: var(--ink-3);
-    font-size: var(--text-xs);
-    background: var(--sunk);
-    border-bottom: 1px solid var(--line);
-}
-
-.ngram-facts-table thead {
-    position: sticky;
-    inset-block-start: 0;
-    z-index: 2;
-    background: var(--sunk);
-}
-
-.ngram-facts-table th,
-.ngram-facts-table td {
-    padding: 10px 14px;
-    text-align: left;
-    border-bottom: 1px solid var(--line);
-    vertical-align: middle;
-}
-
-.ngram-facts-table thead th {
-    color: var(--ink-2);
-    font-size: var(--text-xs);
-    font-weight: var(--weight-strong);
-    white-space: nowrap;
-}
-
-.ngram-facts-table tbody th {
-    position: sticky;
-    inset-inline-start: 0;
-    z-index: 1;
-    background: var(--surface);
-    font-family: var(--font-mono);
-    font-weight: var(--weight-strong);
-    color: var(--ink);
-    white-space: nowrap;
-}
-
-@container (width < 600px) {
-    .ngram-facts-table,
-    .ngram-facts-table thead,
-    .ngram-facts-table tbody,
-    .ngram-facts-table tr,
-    .ngram-facts-table th,
-    .ngram-facts-table td {
-        display: block;
-    }
-    .ngram-facts-table thead {
-        display: none;
-    }
-    .ngram-facts-table tr {
-        margin-block-end: 12px;
-        border-bottom: 2px solid var(--line-strong);
-    }
-    .ngram-facts-table tbody th {
-        position: sticky;
-        inset-block-start: 0;
-        background: var(--sunk);
-    }
-    .ngram-facts-table td:nth-child(2)::before { content: var(--label-2) ": "; font-weight: var(--weight-strong); }
-    .ngram-facts-table td:nth-child(3)::before { content: var(--label-3) ": "; font-weight: var(--weight-strong); }
-    .ngram-facts-table td:nth-child(4)::before { content: var(--label-4) ": "; font-weight: var(--weight-strong); }
-    .ngram-facts-table td:nth-child(5)::before { content: var(--label-5) ": "; font-weight: var(--weight-strong); }
-    .ngram-facts-table td:nth-child(6)::before { content: var(--label-6) ": "; font-weight: var(--weight-strong); }
-    .ngram-facts-table td:nth-child(7)::before { content: var(--label-7) ": "; font-weight: var(--weight-strong); }
-    .ngram-facts-table td:nth-child(8)::before { content: var(--label-8) ": "; font-weight: var(--weight-strong); }
-}
-
-.ngram-table-actions {
+.studio-brand-row {
     display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-}
-
-.ngram-button-compact {
-    min-height: 34px;
-    padding: 4px 10px;
-    font-size: var(--text-xs);
-}
-
-.ngram-token-list,
-.ngram-ablation-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+    align-items: center;
     gap: 12px;
 }
 
-.ngram-subcard {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    padding: 14px 16px;
-    border: 1px solid var(--line);
-    border-radius: var(--radius-small);
-    background: var(--sunk);
+.studio-brand-row h1 {
+    margin: 0;
+    font-size: var(--text-xl);
+    font-weight: var(--weight-strong);
+    line-height: 1.2;
+    letter-spacing: -0.015em;
 }
 
-.ngram-head-chips,
-.ngram-shards-grid,
-.ngram-row-bars {
+.studio-brand-sub {
+    margin: 2px 0 0;
+    color: var(--ink-3);
+    font-size: var(--text-xs);
+}
+
+body[data-application-channel="development"] #studio-channel {
+    color: var(--warn);
+    font-weight: var(--weight-label);
+}
+
+/* Active Model Switcher inside sidebar */
+.studio-model-switcher {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 12px 14px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--ground);
+}
+
+.studio-model-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.studio-sidebar-label {
+    color: var(--ink-3);
+    font-size: 12px;
+    font-weight: var(--weight-strong);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+}
+
+.studio-icon-button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 30px;
+    height: 30px;
+    padding: 0;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--surface);
+    color: var(--ink-2);
+    cursor: pointer;
+}
+
+.studio-icon-button svg {
+    width: 15px;
+    height: 15px;
+}
+
+.studio-icon-button:hover {
+    background: var(--hover);
+    color: var(--ink);
+    border-color: var(--line-strong);
+}
+
+.studio-model-status-row {
     display: flex;
     flex-wrap: wrap;
     gap: 6px;
 }
 
-.ngram-head-chip,
-.ngram-shard-tile {
-    padding: 5px 9px;
-    border: 1px solid var(--line-strong);
-    border-radius: 7px;
-    background: var(--surface);
-    color: var(--ink-2);
-    cursor: pointer;
-    font-family: var(--font-mono);
-    font-size: var(--text-xs);
+.studio-model-caption {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: 13px;
+    line-height: 1.4;
 }
 
-.ngram-head-chip[data-modified="true"],
-.ngram-shard-tile[data-modified="true"] {
-    border-color: var(--accent);
+/* Sidebar Navigation */
+.studio-nav {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    flex: 1 1 auto;
+}
+
+.studio-nav-group {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.studio-nav-group-label {
+    margin: 0 0 2px 10px;
+    color: var(--ink-3);
+    font-size: 11px;
+    font-weight: var(--weight-strong);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+}
+
+.studio-nav-link {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 36px;
+    padding: 6px 12px;
+    border-radius: 9px;
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    text-decoration: none;
+    transition: background-color 120ms ease, color 120ms ease;
+}
+
+.studio-nav-link svg {
+    width: 18px;
+    height: 18px;
+    flex: none;
+    opacity: 0.85;
+}
+
+.studio-nav-link:hover {
+    background: var(--hover);
+    color: var(--ink);
+}
+
+.studio-nav-link[aria-current="page"] {
     background: var(--accent-soft);
     color: var(--accent-text);
     font-weight: var(--weight-strong);
 }
 
-.ngram-mono-block {
-    margin: 0;
-    padding: 12px;
-    border: 1px solid var(--line);
-    border-radius: var(--radius-small);
+.studio-nav-link[aria-current="page"]::before {
+    content: "";
+    position: absolute;
+    inset-inline-start: 0;
+    inset-block: 8px;
+    width: 3px;
+    border-radius: 0 3px 3px 0;
+    background: var(--accent);
+}
+
+.studio-nav-link:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+}
+
+.studio-nav-count {
+    margin-inline-start: auto;
+    padding: 2px 8px;
+    border-radius: 999px;
     background: var(--sunk);
-    color: var(--ink);
-    font-family: var(--font-mono);
-    font-size: var(--text-xs);
-    overflow-wrap: anywhere;
-    white-space: pre-wrap;
+    color: var(--ink-2);
+    font-size: 13px;
+    font-weight: var(--weight-strong);
+    font-variant-numeric: tabular-nums;
 }
 
-.ngram-row-bar {
-    width: 10px;
-    height: 36px;
-    border-radius: 3px;
-    background: var(--surface);
-    border: 1px solid var(--line);
-    display: flex;
-    align-items: flex-end;
-    overflow: hidden;
-}
-
-.ngram-row-bar-fill {
-    width: 100%;
-    background: var(--data);
-}
-
-/* Native top-layer modal dialog with scroll containment (Modern Web Guidance
-   dialog & light-dismiss-a-dialog patterns). Scoped to [open] so closed dialogs
-   stay hidden. */
-dialog.ngram-row-dialog[open] {
+.studio-sidebar-footer {
     display: flex;
     flex-direction: column;
-    gap: 16px;
-    width: min(760px, calc(100vw - 32px));
-    max-height: calc(100vh - 48px);
-    padding: 22px;
-    border: 1px solid var(--line-strong);
-    border-radius: var(--radius);
+    gap: 8px;
+    padding-top: 12px;
+    border-top: 1px solid var(--line);
+}
+
+.studio-chat-link {
+    min-height: 36px;
+    padding: 6px 12px;
+    font-size: var(--text-sm);
+    text-align: center;
+    text-decoration: none;
+}
+
+.studio-chat-link:not([href]) {
+    display: none;
+}
+
+.studio-appearance-switch {
+    justify-content: space-between;
+}
+
+.studio-appearance-switch .appearance-option {
+    flex: 1 1 0;
+}
+
+/* ── Main Spacious Canvas ──────────────────────────────────────────────────── */
+
+.studio-main {
+    min-width: 0;
+    padding: 48px 64px 88px;
+}
+
+.studio-main:focus {
+    outline: none;
+}
+
+.studio-canvas {
+    width: min(100%, 980px);
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 32px;
+}
+
+.studio-page {
+    display: flex;
+    flex-direction: column;
+    gap: 32px;
+}
+
+.studio-page-header {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.studio-page-header-row {
+    flex-direction: row;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 24px;
+}
+
+.studio-page-header h2 {
+    margin: 0;
+    font-size: var(--text-3xl);
+    font-weight: 750;
+    line-height: 1.12;
+    letter-spacing: -0.025em;
+    text-wrap: balance;
+}
+
+.studio-lede {
+    max-width: 68ch;
+    margin: 0;
+    color: var(--ink-2);
+    font-size: var(--text-lg);
+    line-height: 1.6;
+}
+
+.studio-header-actions {
+    flex: none;
+}
+
+/* Fixed Bottom-Right Live Operation Progress & Error Dock: stays always visible
+   across scrolls without ever occluding page headers, buttons, or editors. */
+.studio-activity-dock {
+    position: fixed;
+    inset-block-end: 24px;
+    inset-inline-end: 32px;
+    z-index: 40;
+    width: min(540px, calc(100vw - 344px));
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 18px 22px;
+    border: 1.5px solid var(--accent);
+    border-radius: 14px;
     background: var(--surface);
     color: var(--ink);
-    overflow: auto;
+    box-shadow: 0 16px 40px rgb(10 12 20 / 34%);
 }
 
-dialog.ngram-row-dialog:modal {
-    overscroll-behavior: contain;
+.studio-activity-dock[data-tone="ok"] {
+    border-color: var(--ok);
 }
 
-dialog.ngram-row-dialog::backdrop {
-    overflow: hidden;
-    overscroll-behavior: contain;
-    background: rgb(10 12 20 / 56%);
-    backdrop-filter: blur(2px);
+.studio-activity-dock[data-tone="warn"] {
+    border-color: var(--warn);
 }
 
-.ngram-dialog-header {
+.studio-activity-dock[data-tone="danger"] {
+    border-color: var(--danger);
+    box-shadow: 0 16px 40px rgb(10 12 20 / 38%), inset 4px 0 0 var(--danger);
+}
+
+.studio-activity-top {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: 12px;
 }
 
-.ngram-dialog-header h1 {
+.studio-activity-heading {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+}
+
+.studio-activity-title {
+    font-size: var(--text-md);
+    font-weight: var(--weight-strong);
+    color: var(--ink);
+}
+
+.studio-activity-metrics {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-family: var(--font-mono);
+    font-size: 13px;
+    color: var(--ink-2);
+    font-variant-numeric: tabular-nums;
+}
+
+.studio-activity-metric {
+    padding: 2px 8px;
+    border-radius: 6px;
+    background: var(--sunk);
+}
+
+.studio-activity-detail {
     margin: 0;
-    font-size: var(--text-xl);
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+}
+
+.studio-activity-dock[data-tone="danger"] .studio-activity-detail {
+    color: var(--danger);
+    font-weight: var(--weight-label);
+}
+
+.studio-activity-log-details {
+    border-top: 1px solid var(--line);
+    padding-top: 10px;
+}
+
+.studio-activity-log-details summary {
+    cursor: pointer;
+    color: var(--ink-3);
+    font-size: 13px;
+    font-weight: var(--weight-label);
+}
+
+.studio-activity-log {
+    margin: 10px 0 0;
+    padding: 10px 14px 10px 28px;
+    max-height: 180px;
+    overflow-y: auto;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--sunk);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 1.55;
+    color: var(--ink-2);
+}
+
+.studio-banner-dismiss {
+    border: 1px solid var(--line-strong);
+    background: var(--ground);
+    color: var(--ink-2);
+    font-size: 18px;
+    line-height: 1;
+    cursor: pointer;
+    padding: 4px 10px;
+    border-radius: 8px;
+}
+
+.studio-banner-dismiss:hover {
+    background: var(--hover);
+    color: var(--ink);
+}
+
+/* Native styled <progress> bar (Modern Web Guidance progress pattern):
+   separate -webkit- and -moz- fill pseudo-elements, cqi + translate
+   indeterminate motion, and slowed duration under reduced motion. */
+progress.studio-progress {
+    appearance: none;
+    border: 0 solid;
+    width: 100%;
+    height: 10px;
+    overflow: clip;
+    container-type: inline-size;
+    --progress-bar-radius: 1e5px;
+    --progress-bar-fill: var(--accent);
+    --progress-bar-indeterminate-size: 32%;
+    --progress-bar-indeterminate-animation-duration: 1.5s;
+    border-radius: var(--progress-bar-radius);
+    background: var(--sunk);
+    box-shadow: inset 0 1px 2px rgb(0 0 0 / 12%);
+}
+
+.studio-activity-dock[data-tone="ok"] progress.studio-progress {
+    --progress-bar-fill: var(--ok);
+}
+
+.studio-activity-dock[data-tone="warn"] progress.studio-progress {
+    --progress-bar-fill: var(--warn);
+}
+
+.studio-activity-dock[data-tone="danger"] progress.studio-progress {
+    --progress-bar-fill: var(--danger);
+}
+
+progress.studio-progress:indeterminate {
+    --progress-bar-animation: progress-bar-indeterminate var(--progress-bar-indeterminate-animation-duration) infinite linear;
+}
+
+progress.studio-progress::-webkit-progress-bar {
+    background: transparent;
+}
+
+progress.studio-progress::-webkit-progress-value {
+    background: var(--progress-bar-fill);
+    border-radius: var(--progress-bar-radius);
+    transition: inline-size 0.25s ease;
+    animation: var(--progress-bar-animation, revert-rule);
+}
+
+progress.studio-progress::-moz-progress-bar {
+    background: var(--progress-bar-fill);
+    border-radius: var(--progress-bar-radius);
+    transition: inline-size 0.25s ease;
+    animation: var(--progress-bar-animation, revert-rule);
+}
+
+@keyframes progress-bar-indeterminate {
+    from, to {
+        inline-size: var(--progress-bar-indeterminate-size);
+        margin-right: auto;
+    }
+    from { translate: -100%; }
+    to { translate: 100cqi; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    progress.studio-progress {
+        --progress-bar-indeterminate-animation-duration: 10s;
+    }
+
+    .studio-back-link,
+    .studio-nav-link {
+        transition: none;
+    }
+}
+
+.studio-table tr[data-deleting="true"] {
+    opacity: 0.45;
+    pointer-events: none;
 }

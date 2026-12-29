@@ -135,17 +135,21 @@ async fn get_ngram_facts(
     }
 }
 
-pub(crate) fn service_error_response(error: NgramServiceError) -> Response {
-    let (status, message) = match error {
+pub(crate) fn service_error_parts(error: NgramServiceError) -> (StatusCode, String) {
+    match error {
         NgramServiceError::BadRequest(msg) => (StatusCode::BAD_REQUEST, msg),
         NgramServiceError::NotFound(msg) => (StatusCode::NOT_FOUND, msg),
         NgramServiceError::Unavailable(msg) => (StatusCode::SERVICE_UNAVAILABLE, msg),
         NgramServiceError::Internal(msg) => (StatusCode::INTERNAL_SERVER_ERROR, msg),
-    };
+    }
+}
+
+pub(crate) fn service_error_response(error: NgramServiceError) -> Response {
+    let (status, message) = service_error_parts(error);
     (status, Json(serde_json::json!({ "error": message }))).into_response()
 }
 
-pub(crate) fn store_error_response(error: Qwen4NgramStoreError) -> Response {
+pub(crate) fn store_error_parts(error: Qwen4NgramStoreError) -> (StatusCode, String) {
     let status = match error {
         Qwen4NgramStoreError::SqlSyntax { .. }
         | Qwen4NgramStoreError::Validation { .. }
@@ -154,9 +158,10 @@ pub(crate) fn store_error_response(error: Qwen4NgramStoreError) -> Response {
         | Qwen4NgramStoreError::MissingModelDirectory { .. } => StatusCode::NOT_FOUND,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     };
-    (
-        status,
-        Json(serde_json::json!({ "error": error.to_string() })),
-    )
-        .into_response()
+    (status, error.to_string())
+}
+
+pub(crate) fn store_error_response(error: Qwen4NgramStoreError) -> Response {
+    let (status, message) = store_error_parts(error);
+    (status, Json(serde_json::json!({ "error": message }))).into_response()
 }
