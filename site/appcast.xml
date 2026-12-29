@@ -4,24 +4,28 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>Astronomical</title>
         <item>
-            <title>0.2.182</title>
-            <pubDate>Mon, 28 Dec 2026 22:40:40 -0500</pubDate>
-            <sparkle:version>3186</sparkle:version>
-            <sparkle:shortVersionString>0.2.182</sparkle:shortVersionString>
+            <title>0.2.183</title>
+            <pubDate>Tue, 29 Dec 2026 15:15:50 -0500</pubDate>
+            <sparkle:version>3198</sparkle:version>
+            <sparkle:shortVersionString>0.2.183</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
             <description sparkle:format="markdown"><![CDATA[## Speed
 
-How fast each measured model runs, against the previous release, is in the table on the [release page](https://github.com/aosama/astronomical/releases/tag/v0.2.182).
+How fast each measured model runs, against the previous release, is in the table on the [release page](https://github.com/aosama/astronomical/releases/tag/v0.2.183).
 
 ## What's New
 
-### Long-Context Multi-Slot Serving & Worker IPC Reliability
-- **Full-duplex bounded worker IPC (#3620, #3621):** Replaced half-duplex worker stdin polling with a dedicated bounded command inbox (`capacity = 2`) and upgraded daemon-to-worker writes (`FullDuplexWorkerIpc`) to drain worker stdout events concurrently while flushing stdin frames (with a 5 s write timeout). Multi-hundred-kilobyte prompt frames no longer starve across macOS's 64 KB pipe buffer or deadlock against stdout event bursts during active prefill or decode.
-- **Large-context concurrent slot gating (#3620, #3621):** Added daemon-side gating for chat generation requests above `8,192` estimated prompt tokens (`2 * DEFAULT_SECONDARY_SLOT_CONTEXT_TOKENS`) so overlapping long-context coding-agent turns serialize cleanly through the FIFO queue and reuse `astro_ssd_prompt_cache` instead of thrashing `astro_decoder_state_cache` and `astro_expert_cache`, while short helper or title turns still interleave concurrently in secondary slots.
+### Qwen 4 Layer-1 N-Gram Fact Compiler, Studio & CLI
+- **Collision-free N-gram row addressing and recall architecture (#3637, #3638):** Added discriminative interior alphabetic 3-gram addressing and `>= 3`-token preposition bridges, catalog-aware row collision planning (`IsolatedExclusive` pruning plus bounded `JointComponent` multi-cluster joint compilation fallback and foreign-row protection during polish) so saving or polishing structured facts never silently overwrites existing catalog rows, balanced Stage-1a relational + open-ended representatives inside a single `[2, <=52]` micro-batch with primary follower dropout, grammatical plural/timeless multi-token phrasing templates, and a two-tier anchor-guarded content-stem and numeric-equivalence recall verifier.
+- **Honest fact status partitioning, collision attribution, fair refine ordering, and transactional rollback (#3635, #3636):** Replaced resting `"Finishing"` labels across contracts, CLI, and N-Gram Studio with `Ready`, `Needs Polish`, and `Overwritten` (surfacing overwritten row counts and colliding fact IDs), added round-robin `polish_attempts` ordering to eliminate head-of-line refine starvation, detected physical shared-row overlaps on delete, and enforced byte-exact transactional rollback across `.safetensors` and `.astronomical-ngram-catalog.json`.
+- **3.7× faster N-gram compilation, bounded refine, live GPU telemetry, and cooperative cancellation (#3630):** Accelerated Qwen 4 N-gram fact compilation via chunkwise Gated DeltaNet and sorted MoE execution, added bounded `astronomical ngram refine` flags (`--id`, `--limit`, `--all`) and cooperative cancellation, and surfaced live N-gram GPU progress in Observatory and the menu bar.
+- **Phase 3 delta-first N-gram compiler, N-Gram Studio console, and full CLI parity (#3629):** Shipped the Phase 3 delta-first `EngramEdit` compiler, purpose-built multi-page **N-Gram Studio** (`/ngram`), full `astronomical ngram` CLI parity with live progress bars and ETA, updated the bundled `astronomical` skill (`v15`), and removed background zero-GPU Neural Engine preloading.
 
-### Build & Maintenance
-- **Native-build lock hygiene and test suite streamlining (#3614–#3619):** Explicitly released `HeldBuildSlot` file locks on drop in `native-build` and accelerated local verification hooks and GitHub Actions CI turnaround.
+### Engine Memory Governance, Speculative Drafting & Live Telemetry
+- **Resident multi-span prefill grouping and bounded multi-stretch DFlash2 prompt taps (#3641, #3642):** Allowed resident models up to `512 MiB` of `unassigned_bytes` per layer-major prefill group so 5K–16K coding prompts avoid mid-prefill `mlx_buffer_cache` clears and multi-chunk tap concatenations, and capped multi-stretch DFlash2 prompt taps at `8,192` rows to eliminate multi-gigabyte tap buffering on 100K+ prompts.
+- **Bounded layer-major prefill workspace, memory redo eviction, and visual embedding preservation (#3631, #3632, #3633, #3634):** Bounded layer-major prefill workspace allocations, evicted past `unassigned_bytes` on memory redo, preserved visual embeddings when N-gram edits clear `astro_ssd_prompt_cache`, and surfaced live pre-prefill and multi-group progress telemetry in Observatory and the menu bar.
+- **Neural Engine hand-off foundations and Linux build hygiene (#3584, #3626, #3627, #3628):** Added `CoreMlGraphProgram` MLX hand-off and Qwen 4 Phase 0 Apple Neural Engine parity audit foundations, and gated macOS-only imports cleanly for nightly Linux builds.
 
 ## Compatibility & Preserved User State
 
@@ -30,16 +34,16 @@ How fast each measured model runs, against the previous release, is in the table
 
 ## Signed & Notarized Distribution
 
-`Astronomical-0.2.182-macOS-arm64.dmg` ships `Astronomical.app` and its nested `Astronomical Agent.app` signed inside-out with Developer ID Application, Hardened Runtime, and secure timestamps, notarized and stapled by Apple, and verified by Ed25519 signature on the signed Sparkle update feed.
+`Astronomical-0.2.183-macOS-arm64.dmg` ships `Astronomical.app` and its nested `Astronomical Agent.app` signed inside-out with Developer ID Application, Hardened Runtime, and secure timestamps, notarized and stapled by Apple, and verified by Ed25519 signature on the signed Sparkle update feed.
 
 ## Contributors
 
 Thanks to @aosama for opening and driving the issues addressed in this release.
 ]]></description>
-            <enclosure url="https://github.com/aosama/astronomical/releases/download/v0.2.182/Astronomical-0.2.182-macOS-arm64.dmg" length="33834743" type="application/octet-stream" sparkle:edSignature="Q6iU7VVtgVudVBjdanz5Vax8+tsnh7xFc/xEVni6PY8XH0eK3y4IPgUUnQYODG7uvIOC89RKzG011njZTnhHBA=="></enclosure>
+            <enclosure url="https://github.com/aosama/astronomical/releases/download/v0.2.183/Astronomical-0.2.183-macOS-arm64.dmg" length="34068496" type="application/octet-stream" sparkle:edSignature="e9Muj6pi41LIRJ770VVywHC8lfQItSYAvRfrcKpZQN4Ah/m/GPzphTrYQTCql+84NiTxZZTf+LpiD5UZsDSXDg=="></enclosure>
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: 4E0KoU3zxBPcPJic2iKOV8xpTUal3hhMz+ZwBAXdlNDOdqlJNYvh7UimHOH5vy2/8MLCek9CgDHQV3ghulZZBw==
-length: 3406
+edSignature: QgolQ3bLoOcn2e0tyDnfSLm6e01zMvZr3dQmY/jtBRnbfD47q3nRwhwL+dzwua4asG41kRQgD3/ums7csTLbBg==
+length: 5416
 -->
