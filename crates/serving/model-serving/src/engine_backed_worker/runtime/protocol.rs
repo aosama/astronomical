@@ -13,6 +13,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 
 use crate::engine_backed_worker::generation::multi_slot::ActiveAutoregressiveSlots;
 use crate::engine_backed_worker::load_announcement::load_engine_reporting_progress;
+use crate::engine_backed_worker::runtime::command_inbox::WorkerCommandInbox;
 use crate::engine_backed_worker::support::{ActiveWorkerRequest, WorkerRuntimeError};
 use crate::engine_backed_worker::{EngineBackedWorker, LoadedModel, LoadedRuntime};
 use crate::model_generation_processor::ModelGenerationProcessor;
@@ -51,7 +52,7 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
         write_transport: WriteTransport,
     ) -> Result<(), WorkerRuntimeError>
     where
-        ReadTransport: AsyncRead + Unpin,
+        ReadTransport: AsyncRead + Unpin + Send + 'static,
         WriteTransport: AsyncWrite + Unpin,
     {
         self.run_with_protocol(
@@ -68,7 +69,7 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
         mut event_writer: ProtocolWriter<WriteTransport>,
     ) -> Result<(), WorkerRuntimeError>
     where
-        ReadTransport: AsyncRead + Unpin,
+        ReadTransport: AsyncRead + Unpin + Send + 'static,
         WriteTransport: AsyncWrite + Unpin,
     {
         // The runtime detaches for the announcement so the announce units
@@ -307,19 +308,20 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
 
     async fn serve_protocol<ReadTransport, WriteTransport>(
         mut self,
-        mut command_reader: ProtocolReader<ReadTransport>,
+        command_reader: ProtocolReader<ReadTransport>,
         mut event_writer: ProtocolWriter<WriteTransport>,
     ) -> Result<(), WorkerRuntimeError>
     where
-        ReadTransport: AsyncRead + Unpin,
+        ReadTransport: AsyncRead + Unpin + Send + 'static,
         WriteTransport: AsyncWrite + Unpin,
     {
+        let mut command_inbox = WorkerCommandInbox::spawn(command_reader);
         let mut active_request = None;
         loop {
             let Some(current_request) = active_request.take() else {
                 let Some(worker_command) = self
                     .next_idle_command_preparing_neural_engine(
-                        &mut command_reader,
+                        &mut command_inbox,
                         &mut event_writer,
                     )
                     .await?
@@ -333,7 +335,7 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
                 continue;
             };
             active_request = self
-                .serve_active_request(current_request, &mut command_reader, &mut event_writer)
+                .serve_active_request(current_request, &mut command_inbox, &mut event_writer)
                 .await?;
             self.record_active_request_step_outcome(&active_request);
         }
@@ -366,19 +368,17 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
 
     /// Runs one tick of multi-slot autoregressive serving via `multi_slot`.
     pub(in crate::engine_backed_worker) async fn serve_active_autoregressive_request<
-        ReadTransport,
         WriteTransport,
     >(
         &mut self,
         current_slots: Box<ActiveAutoregressiveSlots<RequestOutputOf<Engines>>>,
-        command_reader: &mut ProtocolReader<ReadTransport>,
+        command_inbox: &mut WorkerCommandInbox,
         event_writer: &mut ProtocolWriter<WriteTransport>,
     ) -> Result<Option<ActiveWorkerRequest<RequestOutputOf<Engines>>>, WorkerRuntimeError>
     where
-        ReadTransport: AsyncRead + Unpin,
         WriteTransport: AsyncWrite + Unpin,
     {
-        self.serve_active_autoregressive_slots(current_slots, command_reader, event_writer)
+        self.serve_active_autoregressive_slots(current_slots, command_inbox, event_writer)
             .await
     }
 }

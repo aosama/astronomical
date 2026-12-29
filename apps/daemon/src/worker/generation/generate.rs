@@ -10,7 +10,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use crate::worker::loop_types::{
-    ActiveChatSlots, ActiveGeneration, ActiveWorkerRequest, WorkerLoopState,
+    ActiveChatSlots, ActiveGeneration, ActiveWorkerRequest, ChatSlotPermits, WorkerLoopState,
 };
 use crate::worker::request_start::{
     GenerationStartSender, WorkerStartDispatchOutcome, acknowledge_started_request_or_cancel,
@@ -35,7 +35,7 @@ enum ModelSelectionOutcome {
 
 /// What the loop owns once the worker has started a chat generation.
 struct StartedChatGeneration {
-    active_generation_permit: tokio::sync::OwnedSemaphorePermit,
+    slot_permits: ChatSlotPermits,
     request_id: ipc_protocol::RequestId,
     request_max_output_tokens: u16,
     stream_event_sender: tokio::sync::mpsc::Sender<crate::ChatGenerationStreamEvent>,
@@ -44,7 +44,7 @@ struct StartedChatGeneration {
 
 pub(in crate::worker) async fn handle_generate_command(
     worker_loop_state: &mut WorkerLoopState<'_>,
-    active_generation_permit: tokio::sync::OwnedSemaphorePermit,
+    slot_permits: ChatSlotPermits,
     queued_chat_request: crate::worker::loop_types::QueuedChatRequest,
     start_sender: GenerationStartSender,
     stream_event_sender: tokio::sync::mpsc::Sender<crate::ChatGenerationStreamEvent>,
@@ -92,7 +92,7 @@ pub(in crate::worker) async fn handle_generate_command(
     activate_started_generation(
         worker_loop_state,
         StartedChatGeneration {
-            active_generation_permit,
+            slot_permits,
             request_id,
             request_max_output_tokens,
             stream_event_sender,
@@ -138,7 +138,7 @@ async fn activate_started_generation(
 ) {
     let request_id = started_generation.request_id;
     let active_chat_generation = build_active_chat_generation(
-        started_generation.active_generation_permit,
+        started_generation.slot_permits,
         request_id,
         started_generation.request_max_output_tokens,
         started_generation.stream_event_sender,
@@ -361,14 +361,15 @@ async fn dispatch_chat_work(
 
 /// Pure: assembles one running chat generation's state.
 fn build_active_chat_generation(
-    active_generation_permit: tokio::sync::OwnedSemaphorePermit,
+    slot_permits: ChatSlotPermits,
     request_id: ipc_protocol::RequestId,
     request_max_output_tokens: u16,
     stream_event_sender: tokio::sync::mpsc::Sender<crate::ChatGenerationStreamEvent>,
     chat_work: crate::worker::loop_types::ChatWork,
 ) -> ActiveGeneration {
     ActiveGeneration {
-        _active_generation_permit: active_generation_permit,
+        _active_generation_permit: slot_permits.active_generation_permit,
+        _large_context_slot_permit: slot_permits.large_context_slot_permit,
         generated_token_count: 0,
         generation_started_at: None,
         generation_preparation_started_at: None,
@@ -405,7 +406,10 @@ fn assemble_active_chat_generation(
     chat_work: crate::worker::loop_types::ChatWork,
 ) -> ActiveWorkerRequest {
     ActiveWorkerRequest::Chat(ActiveChatSlots::solo(build_active_chat_generation(
-        active_generation_permit,
+        ChatSlotPermits {
+            active_generation_permit,
+            large_context_slot_permit: None,
+        },
         request_id,
         request_max_output_tokens,
         stream_event_sender,

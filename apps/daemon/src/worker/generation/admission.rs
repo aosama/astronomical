@@ -15,7 +15,8 @@ use tokio::time::Instant;
 
 use crate::serving::decisions_executor::{DECISIONS_RESULT_CHANNEL_CAPACITY, DecisionsWork};
 use crate::serving::{ChatGenerationStartFuture, GenerationOutcomeStartFuture};
-use crate::worker::loop_types::{ChatWork, QueuedChatRequest, WorkerLoopCommand};
+use crate::worker::generation::slot_context_gate::requires_large_context_slot;
+use crate::worker::loop_types::{ChatSlotPermits, ChatWork, QueuedChatRequest, WorkerLoopCommand};
 use crate::{
     DecisionsExecutionError, DecisionsOutput, EmbeddingsExecutionError, EmbeddingsOutput,
     GenerationStartError, ImageGenerationExecutionError, ImageGenerationOutput,
@@ -29,6 +30,7 @@ const MAXIMUM_PREFILL_PROGRESS_EVENT_CAPACITY: usize = 2_049;
 
 struct AdmittedQueueSlot<ResultItem> {
     active_generation_permit: OwnedSemaphorePermit,
+    large_context_slot_permit: Option<OwnedSemaphorePermit>,
     start_sender: oneshot::Sender<Result<(), GenerationStartError>>,
     result_sender: mpsc::Sender<ResultItem>,
     admitted_at: Instant,
@@ -39,6 +41,7 @@ impl WorkerHandle {
     async fn admit_worker_command<ResultItem, BuildCommand>(
         &self,
         required_active_permits: u32,
+        needs_large_context_slot: bool,
         result_channel_capacity: usize,
         admission_sender: Option<oneshot::Sender<()>>,
         build_command: BuildCommand,
@@ -57,6 +60,20 @@ impl WorkerHandle {
         if let Some(admission_sender) = admission_sender {
             let _admission_signal_result = admission_sender.send(());
         }
+        // Strict lock order: queue -> large_context_slot -> active_generation.
+        // Holding the queue permit while awaiting the large-context gate keeps
+        // idleness checks and bounded queue depth accurate while letting short
+        // concurrent chat requests bypass this gate into parallel slots.
+        let large_context_slot_permit = if needs_large_context_slot {
+            Some(
+                Arc::clone(&self.large_context_slot_permits)
+                    .acquire_owned()
+                    .await
+                    .map_err(|_| GenerationStartError::WorkerUnavailable)?,
+            )
+        } else {
+            None
+        };
         let active_generation_permit = Arc::clone(&self.active_generation_permits)
             .acquire_many_owned(required_active_permits)
             .await
@@ -68,6 +85,7 @@ impl WorkerHandle {
         let (start_sender, start_receiver) = oneshot::channel();
         let command = build_command(AdmittedQueueSlot {
             active_generation_permit,
+            large_context_slot_permit,
             start_sender,
             result_sender,
             admitted_at,
@@ -97,6 +115,7 @@ impl WorkerHandle {
     {
         self.admit_worker_command(
             crate::worker::handle::ACTIVE_GENERATION_SLOTS as u32,
+            false,
             result_channel_capacity,
             admission_sender,
             build_command,
@@ -112,16 +131,22 @@ impl WorkerHandle {
     ) -> ChatGenerationStartFuture<'_> {
         let required_active_permits =
             self.chat_slot_permit_count(&chat_generation_command.model, chat_work);
+        let needs_large_context_slot =
+            requires_large_context_slot(&chat_generation_command, chat_work);
         let maximum_output_tokens = chat_generation_command.settings.max_output_tokens;
         let stream_event_capacity = usize::from(maximum_output_tokens)
             .saturating_add(MAXIMUM_PREFILL_PROGRESS_EVENT_CAPACITY)
             .max(1);
         Box::pin(self.admit_worker_command(
             required_active_permits,
+            needs_large_context_slot,
             stream_event_capacity,
             admission_sender,
             move |slot| WorkerLoopCommand::Generate {
-                active_generation_permit: slot.active_generation_permit,
+                slot_permits: ChatSlotPermits {
+                    active_generation_permit: slot.active_generation_permit,
+                    large_context_slot_permit: slot.large_context_slot_permit,
+                },
                 queued_chat_request: QueuedChatRequest {
                     generation_command: chat_generation_command,
                     chat_work,

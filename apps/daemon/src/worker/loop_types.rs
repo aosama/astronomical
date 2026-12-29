@@ -121,6 +121,12 @@ pub(in crate::worker) use worker_loop_state;
 /// worker loop carries it from admission to dispatch.
 pub(crate) use crate::serving::chat_generation_executor::ChatWork;
 
+/// Permits held for the lifetime of one admitted chat generation.
+pub(crate) struct ChatSlotPermits {
+    pub(crate) active_generation_permit: OwnedSemaphorePermit,
+    pub(crate) large_context_slot_permit: Option<OwnedSemaphorePermit>,
+}
+
 /// One chat command together with the work it asks for.
 pub(crate) struct QueuedChatRequest {
     pub(crate) generation_command: ChatGenerationCommand,
@@ -129,7 +135,7 @@ pub(crate) struct QueuedChatRequest {
 
 pub(crate) enum WorkerLoopCommand {
     Generate {
-        active_generation_permit: OwnedSemaphorePermit,
+        slot_permits: ChatSlotPermits,
         queued_chat_request: QueuedChatRequest,
         start_sender: oneshot::Sender<Result<(), GenerationStartError>>,
         stream_event_sender: mpsc::Sender<ChatGenerationStreamEvent>,
@@ -566,6 +572,7 @@ pub(crate) type ActiveEmbeddingsGeneration =
 
 pub(crate) struct ActiveGeneration {
     pub(crate) _active_generation_permit: OwnedSemaphorePermit,
+    pub(crate) _large_context_slot_permit: Option<OwnedSemaphorePermit>,
     pub(crate) generated_token_count: u16,
     pub(crate) generation_started_at: Option<Instant>,
     pub(crate) generation_preparation_started_at: Option<Instant>,

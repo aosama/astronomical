@@ -345,7 +345,7 @@ async fn admit_chat_generation_command(
     // The dispatch match routes only Generate commands here; the let-else
     // keeps that contract total without a catch-all arm.
     let WorkerLoopCommand::Generate {
-        active_generation_permit,
+        slot_permits,
         queued_chat_request,
         start_sender,
         stream_event_sender,
@@ -360,7 +360,7 @@ async fn admit_chat_generation_command(
     let mut worker_loop_state = crate::worker::loop_types::worker_loop_state!(runtime);
     if let Err(control_error) = handle_generate_command(
         &mut worker_loop_state,
-        active_generation_permit,
+        slot_permits,
         queued_chat_request,
         start_sender,
         stream_event_sender,

@@ -5,11 +5,12 @@
 
 use ipc_protocol::{
     ChatGenerationFailureReason, EmbeddingsFailureReason, ImageGenerationFailureReason,
-    ProtocolReader, ProtocolWriter, RequestId, WorkerCommand, WorkerEvent,
+    ProtocolWriter, RequestId, WorkerCommand, WorkerEvent,
 };
-use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::io::AsyncWrite;
 
 use crate::engine_backed_worker::EngineBackedWorker;
+use crate::engine_backed_worker::runtime::command_inbox::{InboxPollOutcome, WorkerCommandInbox};
 use crate::engine_backed_worker::speech::ActiveSpeechGeneration;
 use crate::engine_backed_worker::support::{
     ActiveImageGeneration, ActiveTimedRequest, ActiveWorkerRequest, WorkerRuntimeError,
@@ -37,43 +38,42 @@ type ProcessorActiveRequest<Processor> =
 
 impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
     /// Runs the active request to its next yield.
-    pub(crate) async fn serve_active_request<ReadTransport, WriteTransport>(
+    pub(in crate::engine_backed_worker) async fn serve_active_request<WriteTransport>(
         &mut self,
         active_request: ProcessorActiveRequest<Engines::Processor>,
-        command_reader: &mut ProtocolReader<ReadTransport>,
+        command_inbox: &mut WorkerCommandInbox,
         event_writer: &mut ProtocolWriter<WriteTransport>,
     ) -> Result<Option<ProcessorActiveRequest<Engines::Processor>>, WorkerRuntimeError>
     where
-        ReadTransport: AsyncRead + Unpin,
         WriteTransport: AsyncWrite + Unpin,
     {
         match active_request {
             ActiveWorkerRequest::Autoregressive(current_generation) => {
                 self.serve_active_autoregressive_request(
                     current_generation,
-                    command_reader,
+                    command_inbox,
                     event_writer,
                 )
                 .await
             }
             ActiveWorkerRequest::Image(current_generation) => {
-                self.serve_active_image_request(current_generation, command_reader, event_writer)
+                self.serve_active_image_request(current_generation, command_inbox, event_writer)
                     .await
             }
             ActiveWorkerRequest::Speech(active_speech) => {
-                self.serve_active_speech_request(active_speech, command_reader, event_writer)
+                self.serve_active_speech_request(active_speech, command_inbox, event_writer)
                     .await
             }
             ActiveWorkerRequest::Transcription(active_transcription) => {
                 self.serve_active_transcription_request(
                     active_transcription,
-                    command_reader,
+                    command_inbox,
                     event_writer,
                 )
                 .await
             }
             ActiveWorkerRequest::DecisionTraining(active_training) => {
-                self.serve_active_decision_training(active_training, command_reader, event_writer)
+                self.serve_active_decision_training(active_training, command_inbox, event_writer)
                     .await
             }
         }
@@ -135,21 +135,20 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
     /// Runs one image generation to its next yield: a worker command either
     /// keeps the generation active or cancels it, and every otherwise-idle
     /// loop tick advances the generation.
-    async fn serve_active_image_request<ReadTransport, WriteTransport>(
+    async fn serve_active_image_request<WriteTransport>(
         &mut self,
         current_generation: ActiveImageGeneration,
-        command_reader: &mut ProtocolReader<ReadTransport>,
+        command_inbox: &mut WorkerCommandInbox,
         event_writer: &mut ProtocolWriter<WriteTransport>,
     ) -> Result<Option<ProcessorActiveRequest<Engines::Processor>>, WorkerRuntimeError>
     where
-        ReadTransport: AsyncRead + Unpin,
         WriteTransport: AsyncWrite + Unpin,
     {
         match self
             .poll_stepped_turn(
                 current_generation.request_id,
                 false,
-                command_reader,
+                command_inbox,
                 event_writer,
             )
             .await?
@@ -172,21 +171,20 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
     /// Speaks one segment per otherwise idle loop turn; a command that
     /// arrives first is answered without disturbing the request, unless it
     /// cancels it.
-    async fn serve_active_speech_request<ReadTransport, WriteTransport>(
+    async fn serve_active_speech_request<WriteTransport>(
         &mut self,
         active_speech: ActiveSpeechGeneration,
-        command_reader: &mut ProtocolReader<ReadTransport>,
+        command_inbox: &mut WorkerCommandInbox,
         event_writer: &mut ProtocolWriter<WriteTransport>,
     ) -> Result<Option<ProcessorActiveRequest<Engines::Processor>>, WorkerRuntimeError>
     where
-        ReadTransport: AsyncRead + Unpin,
         WriteTransport: AsyncWrite + Unpin,
     {
         match self
             .poll_stepped_turn(
                 active_speech.request_id,
                 active_speech.uses_coresident_helper(),
-                command_reader,
+                command_inbox,
                 event_writer,
             )
             .await?
@@ -206,21 +204,20 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
     /// Transcribes one 30-second audio window per otherwise idle loop turn so
     /// cancellation, memory-limit updates, and busy refusals are answered
     /// between chunks instead of blocking on long multi-minute recordings.
-    async fn serve_active_transcription_request<ReadTransport, WriteTransport>(
+    async fn serve_active_transcription_request<WriteTransport>(
         &mut self,
         active_transcription: ActiveTranscriptionRequest,
-        command_reader: &mut ProtocolReader<ReadTransport>,
+        command_inbox: &mut WorkerCommandInbox,
         event_writer: &mut ProtocolWriter<WriteTransport>,
     ) -> Result<Option<ProcessorActiveRequest<Engines::Processor>>, WorkerRuntimeError>
     where
-        ReadTransport: AsyncRead + Unpin,
         WriteTransport: AsyncWrite + Unpin,
     {
         match self
             .poll_stepped_turn(
                 active_transcription.request_id(),
                 active_transcription.uses_coresident_helper(),
-                command_reader,
+                command_inbox,
                 event_writer,
             )
             .await?
@@ -242,21 +239,20 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
 
     /// Trains one step per otherwise idle loop turn; a command that arrives
     /// first is answered without disturbing the training, unless it cancels it.
-    async fn serve_active_decision_training<ReadTransport, WriteTransport>(
+    async fn serve_active_decision_training<WriteTransport>(
         &mut self,
         active_training: ActiveTimedRequest,
-        command_reader: &mut ProtocolReader<ReadTransport>,
+        command_inbox: &mut WorkerCommandInbox,
         event_writer: &mut ProtocolWriter<WriteTransport>,
     ) -> Result<Option<ProcessorActiveRequest<Engines::Processor>>, WorkerRuntimeError>
     where
-        ReadTransport: AsyncRead + Unpin,
         WriteTransport: AsyncWrite + Unpin,
     {
         match self
             .poll_stepped_turn(
                 active_training.request_id,
                 false,
-                command_reader,
+                command_inbox,
                 event_writer,
             )
             .await?
@@ -276,39 +272,34 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
         }
     }
 
-    async fn poll_stepped_turn<ReadTransport, WriteTransport>(
+    async fn poll_stepped_turn<WriteTransport>(
         &mut self,
         active_request_id: RequestId,
         is_coresident_helper: bool,
-        command_reader: &mut ProtocolReader<ReadTransport>,
+        command_inbox: &mut WorkerCommandInbox,
         event_writer: &mut ProtocolWriter<WriteTransport>,
     ) -> Result<SteppedTurnOutcome, WorkerRuntimeError>
     where
-        ReadTransport: AsyncRead + Unpin,
         WriteTransport: AsyncWrite + Unpin,
     {
-        tokio::select! {
-            biased;
-            next_command = command_reader.next_command() => {
-                let command_during_request = match next_command? {
-                    Some(worker_command) => {
-                        self.answer_command_during_request(
-                            worker_command,
-                            active_request_id,
-                            is_coresident_helper,
-                            event_writer,
-                        )
-                        .await?
-                    }
-                    // The daemon closed the channel; nobody is left to receive the result.
-                    None => CommandDuringRequest::Cancel,
-                };
+        match command_inbox.poll_ready_command().await? {
+            InboxPollOutcome::Command(worker_command) => {
+                let command_during_request = self
+                    .answer_command_during_request(
+                        *worker_command,
+                        active_request_id,
+                        is_coresident_helper,
+                        event_writer,
+                    )
+                    .await?;
                 Ok(match command_during_request {
                     CommandDuringRequest::Continue => SteppedTurnOutcome::Continue,
                     CommandDuringRequest::Cancel => SteppedTurnOutcome::Cancel,
                 })
             }
-            () = tokio::task::yield_now() => Ok(SteppedTurnOutcome::Advance),
+            // The daemon closed the channel; nobody is left to receive the result.
+            InboxPollOutcome::Closed => Ok(SteppedTurnOutcome::Cancel),
+            InboxPollOutcome::Empty => Ok(SteppedTurnOutcome::Advance),
         }
     }
 

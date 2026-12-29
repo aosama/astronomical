@@ -403,3 +403,89 @@ async fn should_cancel_only_target_slot_without_disturbing_sibling_slot() {
     assert_eq!(survivor_token_count, 3);
     close_worker_transport(daemon_writer, worker_task).await;
 }
+
+#[tokio::test]
+async fn should_accept_large_concurrent_generate_frame_over_constrained_pipe_during_active_prefill()
+{
+    let (active_request_id, concurrent_request_id) = (RequestId::new(401), RequestId::new(402));
+    let active_prefill_steps: Vec<GeneratedToken> = (1..=24)
+        .map(|chunk_index| prefill_chunk_token(chunk_index * 512))
+        .chain(std::iter::once(plain_token(10)))
+        .collect();
+    let worker = EngineBackedWorker::new(
+        ScriptedChatProcessor::with_prompt_token_count(12_288),
+        MultiSlotScriptedEngine::new(
+            2,
+            vec![
+                (
+                    active_request_id,
+                    active_prefill_steps,
+                    Some(WorkerPromptProcessingPhase::Target),
+                ),
+                (concurrent_request_id, vec![plain_token(20)], None),
+            ],
+        ),
+    );
+    // 4 KB duplex pipe mirrors real 64 KB OS pipe chunking so a ~260 KB frame
+    // requires dozens of reads while slot 1 emits PrefillProgress bursts (#3620).
+    let (daemon_transport, worker_transport) = tokio::io::duplex(4_096);
+    let (daemon_read, daemon_write) = tokio::io::split(daemon_transport);
+    let (worker_read, worker_write) = tokio::io::split(worker_transport);
+    let mut daemon_reader = ProtocolReader::new(daemon_read);
+    let mut daemon_writer = ProtocolWriter::new(daemon_write);
+    let worker_task = tokio::spawn(worker.run(worker_read, worker_write));
+
+    assert!(matches!(
+        next_event(&mut daemon_reader).await,
+        WorkerEvent::Ready { .. }
+    ));
+    assert!(matches!(
+        next_event(&mut daemon_reader).await,
+        WorkerEvent::ParallelSlotsChanged { parallel_slots } if parallel_slots.admitted_slots == 2
+    ));
+
+    daemon_writer
+        .send_command(&WorkerCommand::Generate(command_with_budget(401, 16)))
+        .await
+        .expect("first slot Generate command should send");
+    while !matches!(
+        next_event(&mut daemon_reader).await,
+        WorkerEvent::PrefillProgress { request_id, .. } if request_id == active_request_id
+    ) {}
+
+    let mut large_concurrent_command = command_with_budget(402, 16);
+    large_concurrent_command.messages = vec![ipc_protocol::ChatMessage::User {
+        content: "q".repeat(260_000),
+        images: Vec::new(),
+    }];
+    let send_writer_task = tokio::spawn(async move {
+        daemon_writer
+            .send_command(&WorkerCommand::Generate(large_concurrent_command))
+            .await
+            .expect("large concurrent Generate frame must flush without starvation");
+        daemon_writer
+    });
+
+    let mut completed_requests = HashMap::new();
+    while completed_requests.len() < 2 {
+        if let WorkerEvent::Completed {
+            request_id, reason, ..
+        } = next_event(&mut daemon_reader).await
+        {
+            completed_requests.insert(request_id, reason);
+        }
+    }
+
+    let daemon_writer = send_writer_task
+        .await
+        .expect("concurrent writer task should finish cleanly");
+    assert_eq!(
+        completed_requests.get(&active_request_id),
+        Some(&ChatGenerationCompletionReason::EndOfSequence)
+    );
+    assert_eq!(
+        completed_requests.get(&concurrent_request_id),
+        Some(&ChatGenerationCompletionReason::EndOfSequence)
+    );
+    close_worker_transport(daemon_writer, worker_task).await;
+}

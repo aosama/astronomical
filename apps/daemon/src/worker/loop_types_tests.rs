@@ -18,6 +18,26 @@ fn acquirable_permit() -> tokio::sync::OwnedSemaphorePermit {
         .expect("the test semaphore permit should be acquirable")
 }
 
+pub(crate) fn test_chat_generation_command(
+    request_number: u64,
+    model_id: &str,
+    user_content: String,
+    max_output_tokens: u16,
+) -> ipc_protocol::ChatGenerationCommand {
+    ipc_protocol::ChatGenerationCommand {
+        request_id: RequestId::new(request_number),
+        model: model_id.to_owned(),
+        messages: vec![ipc_protocol::ChatMessage::User {
+            content: user_content,
+            images: Vec::new(),
+        }],
+        tools: Vec::new(),
+        tool_choice: ipc_protocol::ChatToolChoice::Auto,
+        settings: ipc_protocol::ChatGenerationSettings::with_max_output_tokens(max_output_tokens),
+        structured_generation: None,
+    }
+}
+
 pub(crate) fn test_active_generation(
     request_id: RequestId,
     stream_event_sender: mpsc::Sender<ChatGenerationStreamEvent>,
@@ -25,6 +45,7 @@ pub(crate) fn test_active_generation(
 ) -> ActiveGeneration {
     ActiveGeneration {
         _active_generation_permit: acquirable_permit(),
+        _large_context_slot_permit: None,
         generated_token_count: 0,
         generation_started_at: None,
         generation_preparation_started_at: None,

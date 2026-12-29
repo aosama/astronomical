@@ -70,6 +70,16 @@ pub struct WorkerHandle {
     /// when the active slot becomes available, the permit is promoted to an
     /// active-generation permit and the queue permit is released.
     pub(super) generation_queue_permits: Arc<Semaphore>,
+    /// Single-slot gate for large-context chat `Generate` requests (#3620).
+    ///
+    /// Strict lock order across the daemon's semaphores:
+    /// `generation_queue_permits` -> `large_context_slot_permits` ->
+    /// `active_generation_permits`. Only chat `Generate` requests above
+    /// `LARGE_CONTEXT_CONCURRENT_SLOT_THRESHOLD_TOKENS` acquire this permit, so
+    /// overlapping long-context threads serialize cleanly while short requests
+    /// still interleave in parallel slots and exclusive modalities never
+    /// deadlock.
+    pub(super) large_context_slot_permits: Arc<Semaphore>,
     pub(super) command_sender: Option<mpsc::Sender<WorkerLoopCommand>>,
     pub(super) health_snapshot: Arc<RwLock<WorkerHealthSnapshot>>,
     /// Live `runtime.idle_model_unload_seconds`, shared with the worker loop.
@@ -122,6 +132,7 @@ impl WorkerHandle {
         Self {
             active_generation_permits: Arc::new(Semaphore::new(ACTIVE_GENERATION_SLOTS)),
             generation_queue_permits: Arc::new(Semaphore::new(GENERATION_QUEUE_DEPTH)),
+            large_context_slot_permits: Arc::new(Semaphore::new(1)),
             command_sender: None,
             idle_model_unload_seconds: Arc::new(AtomicU64::new(0)),
             idle_clock_last_activity_millis: Arc::new(AtomicU64::new(0)),
@@ -271,6 +282,7 @@ impl WorkerHandle {
         )));
         let active_generation_permits = Arc::new(Semaphore::new(ACTIVE_GENERATION_SLOTS));
         let generation_queue_permits = Arc::new(Semaphore::new(GENERATION_QUEUE_DEPTH));
+        let large_context_slot_permits = Arc::new(Semaphore::new(1));
         let idle_model_unload_seconds = Arc::new(AtomicU64::new(0));
         let idle_clock_last_activity_millis = Arc::new(AtomicU64::new(0));
 
@@ -293,6 +305,7 @@ impl WorkerHandle {
         Ok(Self {
             active_generation_permits,
             generation_queue_permits,
+            large_context_slot_permits,
             command_sender: Some(command_sender),
             health_snapshot,
             idle_model_unload_seconds,

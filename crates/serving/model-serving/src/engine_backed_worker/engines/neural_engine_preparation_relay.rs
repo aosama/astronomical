@@ -9,13 +9,12 @@
 use crate::engine_backed_worker::worker_engines::WorkerEngines;
 use std::time::Duration;
 
-use ipc_protocol::{
-    NeuralEnginePrefillStatus, ProtocolReader, ProtocolWriter, WorkerCommand, WorkerEvent,
-};
-use tokio::io::{AsyncRead, AsyncWrite};
+use ipc_protocol::{NeuralEnginePrefillStatus, ProtocolWriter, WorkerCommand, WorkerEvent};
+use tokio::io::AsyncWrite;
 
 use crate::InferenceEngine;
 use crate::engine_backed_worker::agx_residency_keep_alive::KeepAliveWaitPlan;
+use crate::engine_backed_worker::runtime::command_inbox::WorkerCommandInbox;
 use crate::engine_backed_worker::support::WorkerRuntimeError;
 use crate::engine_backed_worker::{EngineBackedWorker, LoadedRuntime};
 
@@ -30,22 +29,20 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
     /// arrives. Outside preparation and the bounded window (or under VM
     /// pressure), this is a plain wait so an idle worker never wakes.
     pub(in crate::engine_backed_worker) async fn next_idle_command_preparing_neural_engine<
-        ReadTransport,
         WriteTransport,
     >(
         &mut self,
-        command_reader: &mut ProtocolReader<ReadTransport>,
+        command_inbox: &mut WorkerCommandInbox,
         event_writer: &mut ProtocolWriter<WriteTransport>,
     ) -> Result<Option<WorkerCommand>, WorkerRuntimeError>
     where
-        ReadTransport: AsyncRead + Unpin,
         WriteTransport: AsyncWrite + Unpin,
     {
         loop {
             self.maybe_start_next_zero_gpu_preload().await;
             if !self.is_neural_engine_preparation_running {
                 if let Some(outcome) = self
-                    .poll_settled_idle_wait_once(command_reader, event_writer)
+                    .poll_settled_idle_wait_once(command_inbox, event_writer)
                     .await?
                 {
                     return Ok(outcome);
@@ -54,7 +51,7 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
             }
             tokio::select! {
                 biased;
-                next_command = command_reader.next_command() => return Ok(next_command?),
+                next_command = command_inbox.next_command() => return Ok(next_command?),
                 () = tokio::time::sleep(PREPARATION_STEP_INTERVAL) => {
                     self.step_neural_engine_preparation(event_writer).await?;
                 }
@@ -62,13 +59,12 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
         }
     }
 
-    async fn poll_settled_idle_wait_once<ReadTransport, WriteTransport>(
+    async fn poll_settled_idle_wait_once<WriteTransport>(
         &mut self,
-        command_reader: &mut ProtocolReader<ReadTransport>,
+        command_inbox: &mut WorkerCommandInbox,
         event_writer: &mut ProtocolWriter<WriteTransport>,
     ) -> Result<Option<Option<WorkerCommand>>, WorkerRuntimeError>
     where
-        ReadTransport: AsyncRead + Unpin,
         WriteTransport: AsyncWrite + Unpin,
     {
         if std::mem::take(&mut self.has_request_run_since_settling) {
@@ -76,7 +72,7 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
                 .await?;
         }
         if self.zero_gpu_preloader.has_in_flight() {
-            return self.wait_command_or_zero_gpu_preload(command_reader).await;
+            return self.wait_command_or_zero_gpu_preload(command_inbox).await;
         }
         let has_autoregressive =
             matches!(self.loaded_runtime, Some(LoadedRuntime::Autoregressive(_)));
@@ -84,11 +80,11 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
             .agx_residency_keep_alive
             .plan_next_wait(tokio::time::Instant::now(), has_autoregressive)
         {
-            KeepAliveWaitPlan::Stop => Ok(Some(command_reader.next_command().await?)),
+            KeepAliveWaitPlan::Stop => Ok(Some(command_inbox.next_command().await?)),
             KeepAliveWaitPlan::PulseAfter(pulse_delay) => {
                 tokio::select! {
                     biased;
-                    next_command = command_reader.next_command() => Ok(Some(next_command?)),
+                    next_command = command_inbox.next_command() => Ok(Some(next_command?)),
                     () = tokio::time::sleep(pulse_delay) => {
                         self.maybe_pulse_agx_residency().await;
                         Ok(None)
@@ -98,16 +94,13 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
         }
     }
 
-    async fn wait_command_or_zero_gpu_preload<ReadTransport>(
+    async fn wait_command_or_zero_gpu_preload(
         &mut self,
-        command_reader: &mut ProtocolReader<ReadTransport>,
-    ) -> Result<Option<Option<WorkerCommand>>, WorkerRuntimeError>
-    where
-        ReadTransport: AsyncRead + Unpin,
-    {
+        command_inbox: &mut WorkerCommandInbox,
+    ) -> Result<Option<Option<WorkerCommand>>, WorkerRuntimeError> {
         tokio::select! {
             biased;
-            next_command = command_reader.next_command() => Ok(Some(next_command?)),
+            next_command = command_inbox.next_command() => Ok(Some(next_command?)),
             completed = self.wait_in_flight_zero_gpu_preload_outcome() => {
                 if let Some((directory, outcome)) = completed {
                     self.install_completed_zero_gpu_preload(directory, outcome);
