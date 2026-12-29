@@ -396,3 +396,48 @@ fn should_expose_an_allocation_that_nobody_declared() {
         "the margin absorbs it while the ledger reports it"
     );
 }
+
+/// Regression for the 35B-at-33-GiB incident: when a fully resident model
+/// (with multi-GiB `unassigned_bytes`) hits the active memory limit due to
+/// unexpected active memory, attempt 1 of redo must cross `unassigned_bytes`,
+/// evict kept weights immediately, and complete instead of failing after four
+/// zero-eviction retries.
+#[test]
+fn should_evict_kept_weights_and_recover_when_resident_model_overflows_with_unassigned_room() {
+    let roomy_limit_bytes = 33 * GIBIBYTE;
+    let mut engine = probed_engine(model_like_the_35b(), roomy_limit_bytes);
+    // Warm up so every streamable layer is resident and unassigned_bytes > 0.
+    engine.serve(
+        LARGE_PROMPT_TOKEN_COUNT,
+        REPLY_TOKEN_COUNT,
+        SPAN_TOKEN_COUNT,
+    );
+    assert_eq!(
+        engine.kept_weight_bytes(),
+        LAYER_COUNT as u64 * LAYER_WEIGHT_BYTES
+    );
+    assert!(engine.accounts().unassigned_bytes > 5 * GIBIBYTE);
+
+    // Inject unexpected memory exceeding the unassigned headroom + 1% MLX slack.
+    let unexpected_bytes = 10 * GIBIBYTE;
+    engine.hold_undeclared_bytes(unexpected_bytes);
+    engine.serve(
+        LARGE_PROMPT_TOKEN_COUNT,
+        REPLY_TOKEN_COUNT,
+        SPAN_TOKEN_COUNT,
+    );
+    let journal = engine.journal();
+    assert!(
+        !journal.ran_out_of_memory,
+        "redo must cross unassigned_bytes and evict kept weights to fit"
+    );
+    assert!(
+        journal.overflow_count >= 1,
+        "scenario must exercise the overflow-and-redo path"
+    );
+    assert!(
+        journal.evicted_for_redo_bytes > 0,
+        "redo must evict real kept weight bytes instead of spinning no-op retries"
+    );
+    assert_eq!(journal.largest_unaccounted_bytes, unexpected_bytes);
+}

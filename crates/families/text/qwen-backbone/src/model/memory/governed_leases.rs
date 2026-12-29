@@ -7,9 +7,48 @@
 //! capacity, the kept weights give back what that displaces, and giving the
 //! lease back raises the capacity again.
 
-use memory_policy::ledger::{LeaseId, LeasePurpose, MemoryGovernor};
+use memory_policy::ledger::{LeaseId, LeasePurpose, LedgerAccounts, MemoryGovernor};
 
 use crate::model::Qwen3_5Model;
+
+/// Maximum buffered workspace (`2 GB`) reserved for one streamed layer-major
+/// prefill group. At ~125–187 MB per 4,096-token Qwen4 span (4-lane hidden
+/// states + `astro_ssd_prompt_cache` boundary checkpoints), 2 GB holds ~10–16
+/// spans (~40K–64K tokens), capturing >90% of SSD weight-read amortization
+/// while bounding RAM and flushing `astro_ssd_prompt_cache` blocks incrementally.
+const MAXIMUM_LAYER_MAJOR_GROUP_WORKSPACE_BYTES: u64 = 2 << 30;
+
+/// Maximum share of kept-weight capacity (`1/8` = 12.5%) a streamed
+/// layer-major prefill group's workspace may displace beyond `unassigned_bytes`.
+const LAYER_MAJOR_GROUP_CAPACITY_SHARE_DIVISOR: u64 = 8;
+
+/// Computes the peak workspace budget allowed for one layer-major prefill
+/// group.
+///
+/// When every streamable weight is already resident in memory there are zero
+/// SSD weight reads to amortize across spans, so this returns `0` (bounding
+/// each group to one span to minimize buffered hidden states and flush
+/// `astro_ssd_prompt_cache` blocks progressively). When weights still stream
+/// from SSD, the group may use `unassigned_bytes` plus up to `1/8` of kept
+/// weight capacity, capped at `2 GB`.
+pub(in crate::model) const fn layer_major_group_workspace_budget_bytes(
+    all_streamable_weights_are_resident: bool,
+    accounts: LedgerAccounts,
+) -> u64 {
+    if all_streamable_weights_are_resident {
+        return 0;
+    }
+    let capacity_share_bytes =
+        accounts.kept_weight_capacity_bytes / LAYER_MAJOR_GROUP_CAPACITY_SHARE_DIVISOR;
+    let affordable_bytes = accounts
+        .unassigned_bytes
+        .saturating_add(capacity_share_bytes);
+    if affordable_bytes < MAXIMUM_LAYER_MAJOR_GROUP_WORKSPACE_BYTES {
+        affordable_bytes
+    } else {
+        MAXIMUM_LAYER_MAJOR_GROUP_WORKSPACE_BYTES
+    }
+}
 
 /// Minimum complete expert-layer size (`1 GB`) at which freeing one layer into
 /// `mlx_buffer_cache` while reading the next layer ahead pushes total memory
@@ -66,9 +105,10 @@ impl Qwen3_5Model {
             if let Some(earlier_lease) = self.governed_memory.publication_workspace_lease.take() {
                 let _ = memory_governor.give_back_lease(earlier_lease);
             }
+            let effective_lease_bytes = memory_governor.reclaim_lease_bytes_for(workspace_bytes);
             let (publication_lease, capacity) = memory_governor.grant_lease(
                 LeasePurpose::AstroSsdPromptCachePublication,
-                workspace_bytes,
+                effective_lease_bytes,
             );
             self.governed_memory
                 .publication_workspace_lease
@@ -79,6 +119,12 @@ impl Qwen3_5Model {
         self.runtime()
             .synchronize_gpu_stream_and_clear_mlx_buffer_cache()
             .map_err(text_generation::engine_errors::fatal_runtime_error)
+    }
+
+    /// Gives back any publication workspace lease as soon as block publication
+    /// has copied its tensors to host memory and dropped the MLX arrays.
+    pub fn govern_publication_workspace_end(&self) {
+        self.release_workspace_lease(&self.governed_memory.publication_workspace_lease);
     }
 
     /// A forward measured layer by layer still ends the publication its
@@ -138,6 +184,55 @@ impl Qwen3_5Model {
     /// Releases the sparse KV offload workspace lease on both success and failure.
     pub fn govern_sparse_kv_offload_workspace_end(&self) {
         self.release_workspace_lease(&self.governed_memory.sparse_kv_offload_workspace_lease);
+    }
+
+    /// Peak workspace budget allowed for the next layer-major prefill group,
+    /// or `None` before the memory governor has opened.
+    #[must_use]
+    pub fn layer_major_group_workspace_budget_bytes(&self) -> Option<u64> {
+        let accounts = self.governed_memory.governor.borrow().as_ref()?.accounts();
+        Some(layer_major_group_workspace_budget_bytes(
+            self.all_streamable_weights_are_resident(),
+            accounts,
+        ))
+    }
+
+    /// Reserves peak buffered hidden-state and `astro_ssd_prompt_cache`
+    /// boundary-checkpoint room for an in-flight layer-major prefill group
+    /// before its spans are embedded.
+    pub fn govern_layer_major_prefill_workspace(&self, peak_workspace_bytes: u64) {
+        if peak_workspace_bytes == 0 {
+            self.govern_layer_major_prefill_workspace_end();
+            return;
+        }
+        let _ = self.grant_workspace_lease(
+            &self.governed_memory.layer_major_prefill_workspace_lease,
+            LeasePurpose::LayerMajorPrefillWorkspace,
+            peak_workspace_bytes,
+            false,
+        );
+    }
+
+    /// Releases the layer-major prefill group workspace lease once the group's
+    /// hidden states and boundary checkpoints have been dropped or aborted.
+    pub fn govern_layer_major_prefill_workspace_end(&self) {
+        self.release_workspace_lease(&self.governed_memory.layer_major_prefill_workspace_lease);
+    }
+
+    /// Synchronizes the governed lease for live visual embeddings held across
+    /// active requests during prefill; releases the lease when `total_bytes`
+    /// reaches zero.
+    pub fn govern_visual_embeddings_workspace(&self, total_visual_embedding_bytes: u64) {
+        if total_visual_embedding_bytes == 0 {
+            self.release_workspace_lease(&self.governed_memory.visual_embeddings_workspace_lease);
+            return;
+        }
+        let _ = self.grant_workspace_lease(
+            &self.governed_memory.visual_embeddings_workspace_lease,
+            LeasePurpose::RequestVisualEmbeddings,
+            total_visual_embedding_bytes,
+            false,
+        );
     }
 
     fn grant_workspace_lease(
@@ -204,6 +299,32 @@ impl Qwen3_5Model {
             .take()
         {
             let _ = memory_governor.give_back_lease(offload_lease);
+        }
+    }
+
+    pub(in crate::model) fn give_back_layer_major_prefill_workspace_lease(
+        &self,
+        memory_governor: &mut MemoryGovernor,
+    ) {
+        if let Some(workspace_lease) = self
+            .governed_memory
+            .layer_major_prefill_workspace_lease
+            .take()
+        {
+            let _ = memory_governor.give_back_lease(workspace_lease);
+        }
+    }
+
+    pub(in crate::model) fn give_back_visual_embeddings_workspace_lease(
+        &self,
+        memory_governor: &mut MemoryGovernor,
+    ) {
+        if let Some(visual_lease) = self
+            .governed_memory
+            .visual_embeddings_workspace_lease
+            .take()
+        {
+            let _ = memory_governor.give_back_lease(visual_lease);
         }
     }
 

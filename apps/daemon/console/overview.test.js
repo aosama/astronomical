@@ -58,6 +58,17 @@ test("should_count_prompt_tokens_again_once_the_last_layer_has_read_them", () =>
     assert.equal(nowPresentation.fillPercent, 100);
 });
 
+test("should_prefer_monotonic_tokens_when_processed_tokens_is_nonzero_beside_layers", () => {
+    const scriptContext = createConsoleContext();
+    scriptContext.neuralEnginePhaseSuffix = () => "";
+    const nowPresentation = evaluate(scriptContext, "overviewNowPresentation(statusForTest)", {
+        statusForTest: { ready_model_id: "chat-model", progress: { phase: "target", processed_tokens: 50000, total_tokens: 100000, elapsed_ms: 25000, completed_layers: 5, total_layers: 40 } }
+    });
+
+    assert.equal(nowPresentation.detail, "50,000 of 100,000 prompt tokens read · 2000 tok/s · 25.0 s");
+    assert.equal(nowPresentation.fillPercent, 50);
+});
+
 test("should_ignore_a_layer_count_of_zero_while_reading_the_prompt", () => {
     const scriptContext = createConsoleContext();
     scriptContext.neuralEnginePhaseSuffix = () => "";

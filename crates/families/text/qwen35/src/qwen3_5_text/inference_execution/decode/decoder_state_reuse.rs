@@ -118,14 +118,22 @@ impl Qwen3_5EngineState {
         }
         let adopted_tokens = adopted.adopted_tokens;
         *request_decoder_state = adopted.session.decoder_state;
+        let incoming_prompt_bytes =
+            self.incoming_prompt_context_reservation_bytes(restore_request.prompt_token_ids.len());
         self.reconcile_retained_sessions_for_incoming_prompt(
             restore_request.prompt_token_ids.len(),
         );
         if let Some(model) = self.core.model.as_ref() {
+            // Keep at least the full incoming prompt reservation so adopting a
+            // short prefix of a long prompt never shrinks the ledger below what
+            // the remaining prefill suffix will allocate.
+            let incoming_or_adopted_bytes = request_decoder_state
+                .payload_byte_count()
+                .max(incoming_prompt_bytes);
             model.govern_settle_context_bytes(
                 self.core
                     .total_context_payload_bytes()
-                    .saturating_add(request_decoder_state.payload_byte_count()),
+                    .saturating_add(incoming_or_adopted_bytes),
             );
         }
         let counters = &mut self.core.astro_ssd_prompt_cache_counters;
@@ -175,11 +183,8 @@ impl Qwen3_5EngineState {
         else {
             return;
         };
-        let incoming_prompt_bytes = u64::try_from(
-            incoming_prompt_token_count
-                .saturating_mul(self.core.context_memory_reservation_bytes_per_token),
-        )
-        .unwrap_or(u64::MAX);
+        let incoming_prompt_bytes =
+            self.incoming_prompt_context_reservation_bytes(incoming_prompt_token_count);
         if self
             .core
             .retained_live_turn_sessions
@@ -193,10 +198,23 @@ impl Qwen3_5EngineState {
             .total_retained_payload_bytes();
         if let Some(model) = self.core.model.as_ref() {
             model.set_retained_idle_context_bytes(surviving_retained_bytes);
-            if surviving_retained_bytes > 0 {
-                model.govern_context_extent(incoming_prompt_bytes);
-            }
+            // Settle to surviving idle + active + incoming prompt bytes so an
+            // evicted retained session returns its room immediately without
+            // dropping the active prompt's reservation (#3458).
+            model.govern_settle_context_bytes(
+                self.core
+                    .total_context_payload_bytes()
+                    .saturating_add(incoming_prompt_bytes),
+            );
         }
+    }
+
+    fn incoming_prompt_context_reservation_bytes(&self, incoming_prompt_token_count: usize) -> u64 {
+        u64::try_from(
+            incoming_prompt_token_count
+                .saturating_mul(self.core.context_memory_reservation_bytes_per_token),
+        )
+        .unwrap_or(u64::MAX)
     }
 
     /// Reclaims Metal buffers freed by dropping an unadoptable retained turn

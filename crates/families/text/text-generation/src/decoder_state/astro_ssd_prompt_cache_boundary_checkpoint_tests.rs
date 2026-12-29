@@ -85,15 +85,21 @@ fn should_record_forget_and_complete_linear_and_family_boundary_checkpoints() {
     let _runtime = initialize_test_runtime();
 
     let mut linear_collector = collector();
+    assert_eq!(linear_collector.payload_byte_count(), 0);
     linear_collector
         .record_linear_attention_layer(LAYER_INDEX, boundary_states(10), boundary_states(20))
         .expect("the layer should record");
+    assert_eq!(
+        linear_collector.payload_byte_count(),
+        (2 * BOUNDARY_TOKENS.len() * std::mem::size_of::<u32>()) as u64
+    );
     linear_collector.forget_linear_attention_layer(LAYER_INDEX + 1);
     assert_eq!(
         linear_collector.layer_evaluation_arrays(LAYER_INDEX).len(),
         2 * BOUNDARY_TOKENS.len()
     );
     linear_collector.forget_linear_attention_layer(LAYER_INDEX);
+    assert_eq!(linear_collector.payload_byte_count(), 0);
     assert!(
         linear_collector
             .layer_evaluation_arrays(LAYER_INDEX)

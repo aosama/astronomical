@@ -107,6 +107,16 @@ impl AstroSsdPromptCacheBoundaryCheckpointCollector {
             .collect()
     }
 
+    /// Exact MLX payload bytes held by every snapshot tensor collected so far.
+    #[must_use]
+    pub fn payload_byte_count(&self) -> u64 {
+        self.checkpoints
+            .iter()
+            .flat_map(|checkpoint| checkpoint.recurrent_snapshot_tensors.values())
+            .map(|snapshot_tensor| u64::try_from(snapshot_tensor.byte_count()).unwrap_or(u64::MAX))
+            .fold(0_u64, u64::saturating_add)
+    }
+
     /// One decoder layer's boundary snapshots across every checkpoint (both
     /// linear-attention and family-owned boundary tensors for that layer). They
     /// are lazy copies the layer output does not reach, so a forward that

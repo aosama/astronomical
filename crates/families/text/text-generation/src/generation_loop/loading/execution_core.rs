@@ -303,6 +303,19 @@ impl<Model, RequestExtension, Artifact: TextServingArtifact>
         )
     }
 
+    /// Total MLX payload bytes held by live visual embedding arrays across
+    /// active requests whose prompt prefill has not yet consumed all rows.
+    #[must_use]
+    pub fn total_visual_embeddings_payload_bytes(&self) -> u64 {
+        self.active_requests
+            .iter()
+            .filter_map(|request| request.visual_embeddings.as_ref())
+            .map(|visual_embeddings| {
+                u64::try_from(visual_embeddings.byte_count()).unwrap_or(u64::MAX)
+            })
+            .fold(0_u64, u64::saturating_add)
+    }
+
     /// Snapshot of current slot admission, live active slot phases, and
     /// protected slot-0 status for `/v1/status` and Observatory (#3093).
     #[must_use]

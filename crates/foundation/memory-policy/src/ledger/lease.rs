@@ -33,6 +33,14 @@ pub enum LeasePurpose {
     /// Bounded global sparse KV pool slabs allocated during prefill-to-decode
     /// offload while full-history slabs are being drained and released (#3604).
     SparseKvOffload,
+    /// Peak buffered span hidden states and `astro_ssd_prompt_cache` boundary
+    /// checkpoints reserved upfront for one layer-major prefill group. Excluded
+    /// from `allocated_bytes` because actual live bytes at each layer boundary
+    /// are reported directly via `HeldMemory::prefill_workspace_bytes`.
+    LayerMajorPrefillWorkspace,
+    /// Visual embedding rows held by active multimodal requests during prefill
+    /// until all rows have been consumed into hidden states.
+    RequestVisualEmbeddings,
 }
 
 /// The leases granted and not yet given back.
@@ -72,8 +80,9 @@ impl LeaseBook {
 
     /// Bytes of the held leases that stand for memory really in use: every
     /// lease except headroom leases (`RedoHeadroom` and
-    /// `PromptReadAheadMlxBufferCacheHeadroom`), which reserve room rather than
-    /// active allocations.
+    /// `PromptReadAheadMlxBufferCacheHeadroom`) and peak-reserved
+    /// `LayerMajorPrefillWorkspace` (whose actual live tensor bytes at each
+    /// layer boundary are reconciled through `HeldMemory::prefill_workspace_bytes`).
     #[must_use]
     pub fn allocated_bytes(&self) -> u64 {
         self.held_bytes()
@@ -81,6 +90,7 @@ impl LeaseBook {
             .saturating_sub(
                 self.held_bytes_for(LeasePurpose::PromptReadAheadMlxBufferCacheHeadroom),
             )
+            .saturating_sub(self.held_bytes_for(LeasePurpose::LayerMajorPrefillWorkspace))
     }
 
     /// Bytes of the leases currently held for one purpose.

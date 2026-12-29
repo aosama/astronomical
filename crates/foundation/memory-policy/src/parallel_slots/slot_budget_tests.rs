@@ -88,6 +88,7 @@ fn should_clamp_extra_slots_with_reason_when_streamed_astro_expert_cache_would_s
             kept_weight_bytes: 4 * GIBIBYTE,
             context_bytes: 0,
             stream_slot_bytes: 0,
+            prefill_workspace_bytes: 0,
         },
         in_flight_weight_bytes: 0,
         active_bytes_before_step: 8 * GIBIBYTE,

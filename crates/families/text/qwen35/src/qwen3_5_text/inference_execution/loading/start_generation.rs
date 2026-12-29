@@ -107,6 +107,9 @@ impl Qwen3_5EngineState {
                 model.govern_request_end(request_id.value(), retained_idle_bytes);
             } else {
                 model.govern_settle_context_bytes(self.core.total_context_payload_bytes());
+                model.govern_visual_embeddings_workspace(
+                    self.core.total_visual_embeddings_payload_bytes(),
+                );
             }
         }
         admitted_generation_start
@@ -435,6 +438,12 @@ impl Qwen3_5EngineState {
             },
             Qwen3_5RequestExtension::for_new_request(reserved_context_tokens),
         ));
+        let visual_embedding_bytes = self.core.total_visual_embeddings_payload_bytes();
+        if visual_embedding_bytes > 0
+            && let Some(model) = self.core.model.as_ref()
+        {
+            model.govern_visual_embeddings_workspace(visual_embedding_bytes);
+        }
         let restored_prompt_prefix_token_count =
             u32::try_from(restored_prompt_prefix_session.prefill_cursor).map_err(|_| {
                 crate::qwen3_5_text::inference_execution::fatal_engine_error(

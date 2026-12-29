@@ -106,11 +106,14 @@ fn assert_tap_refusals_overlap_and_clear(runtime: &runtime_integration::MlxRunti
     assert!(!incomplete.keep_layer_rows_and_overlap_taps(runtime, 5, 0, &span_rows(5, 4)));
 
     let cleared = DraftTapCapture::default();
+    assert_eq!(cleared.live_payload_bytes(), 0);
     cleared.clear();
     cleared.begin(&[1, 3], 1_000);
     cleared.keep_layer_rows(1, 0, &span_rows(1, 8));
     cleared.keep_layer_rows(3, 0, &span_rows(3, 8));
+    assert_eq!(cleared.live_payload_bytes(), 2 * 8 * 4);
     cleared.clear();
+    assert_eq!(cleared.live_payload_bytes(), 0);
     assert!(!cleared.wants_layer(1) && cleared.take().is_none());
     cleared.keep_layer_rows(1, 8, &span_rows(9, 8));
     assert!(cleared.take().is_none());

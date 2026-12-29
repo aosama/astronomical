@@ -51,6 +51,35 @@ impl LayerMajorPrefillRun {
         self.completed_layer_count
     }
 
+    /// Exact MLX payload bytes held by this in-flight group across decoder
+    /// layers: every span's hidden states and every collected interior and
+    /// inner-end `astro_ssd_prompt_cache` boundary snapshot.
+    ///
+    /// `previous_layer_output` is intentionally omitted: it is always a
+    /// retained handle to the last span's `hidden_states` array, so counting
+    /// both would double-count that span's hidden states.
+    #[must_use]
+    pub fn live_workspace_bytes(&self) -> u64 {
+        let mut total_bytes = 0_u64;
+        for span_state in &self.span_states {
+            if let Some(hidden_states) = span_state.hidden_states.as_ref() {
+                total_bytes = total_bytes
+                    .saturating_add(u64::try_from(hidden_states.byte_count()).unwrap_or(u64::MAX));
+            }
+            if let Some(collector) = span_state.collector.as_ref() {
+                total_bytes = total_bytes.saturating_add(collector.payload_byte_count());
+            }
+            if let Some(end_state_snapshot) = span_state.end_state_snapshot.as_ref() {
+                for snapshot_tensor in end_state_snapshot.values() {
+                    total_bytes = total_bytes.saturating_add(
+                        u64::try_from(snapshot_tensor.byte_count()).unwrap_or(u64::MAX),
+                    );
+                }
+            }
+        }
+        total_bytes
+    }
+
     /// Whether the failure the last advance returned left this prefill
     /// ready to run the failed span again, with everything before it
     /// intact.
@@ -122,7 +151,107 @@ const MIN_LAYER_MAJOR_NGRAM_PREFETCH_TOKENS: usize = 16;
 /// Layer 1 without buffering unbounded spans in unified memory on long prompts.
 const LAYER_MAJOR_NGRAM_PREFETCH_CHANNEL_BOUND: usize = 2;
 
+/// Total hidden-state scalar width carried between decoder layers for one
+/// token (`hidden_size` on single-stream Qwen3.5; `residual_lane_count *
+/// hidden_size` on multi-lane Qwen4 / Flash-Next).
+#[must_use]
+pub(in crate::model) fn decoder_hidden_state_width(config: &crate::Qwen3_5Config) -> usize {
+    let residual_lane_count = config
+        .qwen4_exp_architecture()
+        .map_or(1_usize, |architecture| {
+            usize::try_from(architecture.residual_lane_count)
+                .unwrap_or(1)
+                .max(1)
+        });
+    (config.hidden_size() as usize).saturating_mul(residual_lane_count)
+}
+
+/// Spans of `span_token_count` tokens, the last one shorter.
+pub(in crate::model) fn even_layer_major_spans(
+    token_count: usize,
+    span_token_count: usize,
+) -> Vec<LayerMajorSpan> {
+    let span_token_count = span_token_count.max(1);
+    let mut spans = Vec::with_capacity(token_count.div_ceil(span_token_count));
+    let mut start_token = 0;
+    while start_token < token_count {
+        let end_token = (start_token + span_token_count).min(token_count);
+        spans.push(LayerMajorSpan {
+            start_token,
+            end_token,
+            interior_boundary_tokens: Vec::new(),
+            ends_at_inner_boundary: false,
+        });
+        start_token = end_token;
+    }
+    spans
+}
+
+/// Spans must tile the tokens from zero, in order, with no empty span.
+pub(in crate::model) fn validate_layer_major_spans(
+    token_count: usize,
+    spans: &[LayerMajorSpan],
+) -> Result<(), TextExecutionError> {
+    let mut expected_start_token = 0;
+    for span in spans {
+        if span.start_token != expected_start_token || span.end_token <= span.start_token {
+            return Err(TextExecutionError::InvalidInput {
+                description: "layer-major spans must tile the prompt in order",
+            });
+        }
+        expected_start_token = span.end_token;
+    }
+    if expected_start_token != token_count || spans.is_empty() {
+        return Err(TextExecutionError::InvalidInput {
+            description: "layer-major spans must cover every prompt token",
+        });
+    }
+    Ok(())
+}
+
 impl crate::model::Qwen3_5Model {
+    /// Exact payload bytes of one `astro_ssd_prompt_cache` boundary snapshot
+    /// for this model (`0` when the model persists no boundary tensors).
+    #[must_use]
+    pub fn astro_ssd_prompt_cache_boundary_snapshot_bytes(&self) -> u64 {
+        u64::try_from(
+            self.astro_ssd_prompt_cache_persistence_layout()
+                .boundary_snapshot_payload_byte_count()
+                .unwrap_or(0),
+        )
+        .unwrap_or(u64::MAX)
+    }
+
+    /// Exact MLX payload bytes currently retained inside the active
+    /// `DraftTapCapture`, if any.
+    #[must_use]
+    pub(in crate::model) fn draft_tap_capture_live_payload_bytes(&self) -> u64 {
+        self.paged_forward_missing_route_collector
+            .draft_tap_capture
+            .live_payload_bytes()
+    }
+
+    /// Reserves the peak workspace for a layer-major prefill group before its
+    /// spans are embedded into MLX active memory.
+    pub(in crate::model) fn reserve_layer_major_prefill_workspace(
+        &self,
+        spans: &[LayerMajorSpan],
+        has_checkpoint_contract: bool,
+    ) {
+        let boundary_snapshot_bytes = if has_checkpoint_contract {
+            self.astro_ssd_prompt_cache_boundary_snapshot_bytes()
+        } else {
+            0
+        };
+        let peak_workspace_bytes =
+            crate::model::layer_major_span_plan::layer_major_spans_peak_workspace_bytes(
+                spans,
+                u64::try_from(self.hidden_state_bytes_per_token()).unwrap_or(u64::MAX),
+                boundary_snapshot_bytes,
+            );
+        self.govern_layer_major_prefill_workspace(peak_workspace_bytes);
+    }
+
     /// Synchronizes `NgramTable`'s `macos_file_cache` policy and starts
     /// background host reads for Qwen4 / Flash-Next's n-gram layer before
     /// Layer 0 runs on the GPU so shard `pread` and `u32` packing overlap with

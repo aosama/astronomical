@@ -35,6 +35,24 @@ impl LayerMajorSpanPlan {
         largest_span_token_count
     }
 
+    /// The same plan cut down to its first `span_count` spans (at least one),
+    /// read from `prefill_cursor`.
+    #[must_use]
+    pub fn limited_to_span_count(mut self, prefill_cursor: usize, span_count: usize) -> Self {
+        let kept_span_count = span_count.max(1);
+        if self.spans.len() > kept_span_count {
+            self.spans.truncate(kept_span_count);
+            if let Some(last_span) = self.spans.last_mut() {
+                self.group_end_token = prefill_cursor + last_span.end_token;
+                // The truncated last span now ends the group, so its end state
+                // is captured directly from live decoder state instead of held
+                // as an inner boundary snapshot across layers.
+                last_span.ends_at_inner_boundary = false;
+            }
+        }
+        self
+    }
+
     /// The same plan cut down to its first span, read from `prefill_cursor`.
     ///
     /// Neural Engine programs choose their engines one prompt chunk at a
@@ -44,16 +62,87 @@ impl LayerMajorSpanPlan {
     /// programs attach only while every layer is kept in memory and no layer
     /// is read from storage again for the next span.
     #[must_use]
-    pub fn limited_to_first_span(mut self, prefill_cursor: usize) -> Self {
-        self.spans.truncate(1);
-        if let Some(first_span) = self.spans.first_mut() {
-            self.group_end_token = prefill_cursor + first_span.end_token;
-            // The span now ends the group, whose end is checkpointed as a
-            // group's end is, not as a boundary inside it.
-            first_span.ends_at_inner_boundary = false;
-        }
-        self
+    pub fn limited_to_first_span(self, prefill_cursor: usize) -> Self {
+        self.limited_to_span_count(prefill_cursor, 1)
     }
+
+    /// Worst-case MLX workspace bytes this group holds simultaneously across
+    /// decoder layers: every span's hidden states plus every buffered
+    /// `astro_ssd_prompt_cache` boundary checkpoint.
+    #[must_use]
+    pub fn peak_workspace_bytes(
+        &self,
+        hidden_state_bytes_per_token: u64,
+        boundary_snapshot_bytes: u64,
+    ) -> u64 {
+        layer_major_spans_peak_workspace_bytes(
+            &self.spans,
+            hidden_state_bytes_per_token,
+            boundary_snapshot_bytes,
+        )
+    }
+
+    /// Cuts the group to the longest non-empty prefix of spans whose peak
+    /// buffered hidden-state and `astro_ssd_prompt_cache` checkpoint footprint
+    /// fits within `maximum_workspace_bytes`. Always retains at least one span
+    /// so every prompt makes forward progress.
+    #[must_use]
+    pub fn bounded_to_workspace_budget(
+        self,
+        prefill_cursor: usize,
+        hidden_state_bytes_per_token: u64,
+        boundary_snapshot_bytes: u64,
+        maximum_workspace_bytes: u64,
+    ) -> Self {
+        if self.spans.len() <= 1 {
+            return self;
+        }
+        let mut kept_span_count = 1_usize;
+        let mut buffered_boundary_count = self.spans[0].interior_boundary_tokens.len() as u64;
+        for span_index in 1..self.spans.len() {
+            let previous_span = &self.spans[span_index - 1];
+            let candidate_span = &self.spans[span_index];
+            let next_boundary_count = buffered_boundary_count
+                .saturating_add(u64::from(previous_span.ends_at_inner_boundary))
+                .saturating_add(candidate_span.interior_boundary_tokens.len() as u64);
+            let candidate_hidden_bytes =
+                (candidate_span.end_token as u64).saturating_mul(hidden_state_bytes_per_token);
+            let candidate_checkpoint_bytes =
+                next_boundary_count.saturating_mul(boundary_snapshot_bytes);
+            if candidate_hidden_bytes.saturating_add(candidate_checkpoint_bytes)
+                > maximum_workspace_bytes
+            {
+                break;
+            }
+            buffered_boundary_count = next_boundary_count;
+            kept_span_count = span_index + 1;
+        }
+        self.limited_to_span_count(prefill_cursor, kept_span_count)
+    }
+}
+
+/// Worst-case MLX workspace bytes held across layers by `spans`: all span
+/// hidden states plus every interior and inner-end `astro_ssd_prompt_cache`
+/// boundary checkpoint.
+#[must_use]
+pub(in crate::model) fn layer_major_spans_peak_workspace_bytes(
+    spans: &[LayerMajorSpan],
+    hidden_state_bytes_per_token: u64,
+    boundary_snapshot_bytes: u64,
+) -> u64 {
+    let total_tokens = spans
+        .last()
+        .map_or(0_u64, |last_span| last_span.end_token as u64);
+    let hidden_state_bytes = total_tokens.saturating_mul(hidden_state_bytes_per_token);
+    let buffered_boundary_count: u64 = spans
+        .iter()
+        .map(|span| {
+            (span.interior_boundary_tokens.len() as u64)
+                .saturating_add(u64::from(span.ends_at_inner_boundary))
+        })
+        .fold(0_u64, u64::saturating_add);
+    let checkpoint_bytes = buffered_boundary_count.saturating_mul(boundary_snapshot_bytes);
+    hidden_state_bytes.saturating_add(checkpoint_bytes)
 }
 
 /// Plans the spans from `prefill_cursor`, or `None` when no token remains.

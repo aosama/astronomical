@@ -122,6 +122,9 @@ pub struct StepVerdict {
 pub struct RedoAttempt {
     headroom_lease: LeaseId,
     headroom_bytes: u64,
+    /// Incremental reclaim step doubled across attempts, kept separate from any
+    /// baseline `unassigned_bytes` offset so retry 2 does not double `unassigned_bytes`.
+    reclaim_step_bytes: u64,
     attempt_number: u32,
     phase: LedgerPhase,
 }
@@ -372,13 +375,26 @@ impl MemoryGovernor {
         self.verdict_after(measured_step, accounts)
     }
 
+    /// Lease size required to actually lower `kept_weight_capacity_bytes` by
+    /// at least `requested_reclaim_bytes` after an unexpected MLX memory
+    /// refusal. When the ledger still shows `unassigned_bytes` while kept
+    /// weights exist, the refusal proves those unassigned bytes are already
+    /// occupied in reality, so the lease must first cross `unassigned_bytes`.
+    #[must_use]
+    pub fn reclaim_lease_bytes_for(&self, requested_reclaim_bytes: u64) -> u64 {
+        reclaim_lease_bytes_past_unassigned(self.ledger.accounts(), requested_reclaim_bytes)
+    }
+
     /// A step hit the limit. What was set aside was too little, so the
     /// first attempt leases as much again and each later one doubles it.
     /// When the failure itself says how far over the limit the step went
     /// (`known_shortfall_bytes`, zero when it does not), the lease is at
     /// least that, so a reserve that was badly wrong is not approached in
-    /// doublings. `None` once the attempts are spent: the limit cannot hold
-    /// the step.
+    /// doublings. When `unassigned_bytes > 0` and kept weights can still be
+    /// evicted, the lease first crosses `unassigned_bytes` so attempt 1
+    /// immediately lowers `kept_weight_capacity_bytes` instead of spinning
+    /// no-op retries. `None` once the attempts are spent: the limit cannot
+    /// hold the step.
     ///
     /// The engine applies the returned capacity, which gives back just the
     /// kept weights the leased room displaces, then runs the step again.
@@ -388,7 +404,7 @@ impl MemoryGovernor {
         failed_attempt: Option<RedoAttempt>,
         known_shortfall_bytes: u64,
     ) -> Option<(RedoAttempt, KeptWeightCapacity)> {
-        let (attempt_number, doubled_headroom_bytes) = match failed_attempt {
+        let (attempt_number, doubled_reclaim_step_bytes) = match failed_attempt {
             None => {
                 self.overflow_count += 1;
                 (1, self.ledger.accounts().mlx_working_buffer_bytes.max(1))
@@ -399,14 +415,17 @@ impl MemoryGovernor {
                 let _ = self.ledger.give_back_lease(failed_attempt.headroom_lease);
                 (
                     failed_attempt.attempt_number + 1,
-                    failed_attempt.headroom_bytes.saturating_mul(2),
+                    failed_attempt.reclaim_step_bytes.saturating_mul(2),
                 )
             }
         };
-        let headroom_bytes = doubled_headroom_bytes.max(known_shortfall_bytes);
         if attempt_number > MAXIMUM_REDO_ATTEMPT_COUNT {
             return None;
         }
+        let reclaim_step_bytes = doubled_reclaim_step_bytes.max(known_shortfall_bytes);
+        let baseline_accounts = self.ledger.accounts();
+        let headroom_bytes =
+            reclaim_lease_bytes_past_unassigned(baseline_accounts, reclaim_step_bytes);
         self.redo_attempt_count += 1;
         let (headroom_lease, accounts) = self
             .ledger
@@ -415,6 +434,7 @@ impl MemoryGovernor {
             RedoAttempt {
                 headroom_lease,
                 headroom_bytes,
+                reclaim_step_bytes,
                 attempt_number,
                 phase,
             },
@@ -532,6 +552,23 @@ impl MemoryGovernor {
 const fn capacity_of(accounts: LedgerAccounts) -> KeptWeightCapacity {
     KeptWeightCapacity {
         bytes: accounts.kept_weight_capacity_bytes,
+    }
+}
+
+/// Offsets a post-OOM reclaim lease past `accounts.unassigned_bytes` when
+/// streamable weights are still kept, so `compose_accounts` actually lowers
+/// `kept_weight_capacity_bytes` instead of absorbing the lease into phantom
+/// unassigned headroom.
+const fn reclaim_lease_bytes_past_unassigned(
+    accounts: LedgerAccounts,
+    requested_reclaim_bytes: u64,
+) -> u64 {
+    if accounts.kept_weight_capacity_bytes > 0 && accounts.unassigned_bytes > 0 {
+        accounts
+            .unassigned_bytes
+            .saturating_add(requested_reclaim_bytes)
+    } else {
+        requested_reclaim_bytes
     }
 }
 

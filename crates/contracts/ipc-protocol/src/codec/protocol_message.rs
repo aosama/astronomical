@@ -216,10 +216,15 @@ pub struct WorkerMlxMemorySnapshot {
 /// How far a prompt that is read one layer at a time has got.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct WorkerPromptLayerProgress {
-    /// Layers that have read the whole prompt so far.
+    /// Layers that have read the current layer-major prefill group so far.
     pub completed_layer_count: u32,
-    /// Layers the prompt has to pass through in all.
+    /// Layers the group has to pass through in all.
     pub layer_count: u32,
+    /// Tokens belonging to the in-flight layer-major prefill group (`0` when
+    /// omitted by legacy payloads, which treats the group as the full remaining
+    /// prompt).
+    #[serde(default)]
+    pub group_token_count: u32,
 }
 
 /// One utilization decomposition published beside its memory snapshot.

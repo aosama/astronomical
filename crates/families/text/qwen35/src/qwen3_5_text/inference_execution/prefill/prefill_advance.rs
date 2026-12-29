@@ -127,12 +127,22 @@ impl Qwen3_5EngineState {
             prefill_start,
             prefill_end,
         };
-        prompt_reading_steps::publish_and_advance_durable_prefill_state(
+        let publish_outcome = prompt_reading_steps::publish_and_advance_durable_prefill_state(
             self,
             active_request,
             read_stretch,
             prompt_prefill_chunk_outcome.boundary_checkpoints,
-        )?;
+        );
+        // Boundary checkpoints and any consumed visual embeddings are dropped
+        // by this point; return both prefill-stretch leases before propagating
+        // any publication error or starting the next stretch/reply.
+        let remaining_visual_embedding_bytes = self.core.total_visual_embeddings_payload_bytes();
+        if let Some(model) = self.core.model.as_ref() {
+            model.govern_layer_major_prefill_workspace_end();
+            model.govern_publication_workspace_end();
+            model.govern_visual_embeddings_workspace(remaining_visual_embedding_bytes);
+        }
+        publish_outcome?;
         prompt_reading_steps::reclaim_mlx_buffer_cache_after_prefill_chunk(
             self,
             request_id,

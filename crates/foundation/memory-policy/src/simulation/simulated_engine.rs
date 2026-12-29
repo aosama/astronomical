@@ -298,6 +298,7 @@ impl SimulatedEngine {
                 context_bytes: self.held_context_bytes,
                 kept_weight_bytes: self.kept_weight_bytes(),
                 stream_slot_bytes: 0,
+                prefill_workspace_bytes: 0,
             },
             in_flight_weight_bytes: in_flight_bytes,
             active_bytes_before_step: held_bytes,

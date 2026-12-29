@@ -404,6 +404,9 @@ impl request_end::TextRequestEndHooks for Qwen3_5EngineState {
             if let Some(model) = self.core.model.as_ref() {
                 model.set_retained_idle_context_bytes(retained_context_bytes);
                 model.govern_settle_context_bytes(self.core.total_context_payload_bytes());
+                model.govern_visual_embeddings_workspace(
+                    self.core.total_visual_embeddings_payload_bytes(),
+                );
             }
             return;
         }

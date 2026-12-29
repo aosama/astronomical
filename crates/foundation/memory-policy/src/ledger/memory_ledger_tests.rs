@@ -216,6 +216,7 @@ fn should_agree_with_a_reading_that_matches_what_is_held() {
         context_bytes: GIBIBYTE / 2,
         kept_weight_bytes: 8 * GIBIBYTE,
         stream_slot_bytes: GIBIBYTE,
+        prefill_workspace_bytes: 0,
     };
     let reconciliation = ledger.reconcile(held_memory, 12 * GIBIBYTE + GIBIBYTE / 2);
     assert_eq!(reconciliation.unaccounted_bytes, 0);
@@ -232,6 +233,7 @@ fn should_report_memory_in_use_that_no_account_names() {
         context_bytes: GIBIBYTE / 2,
         kept_weight_bytes: 8 * GIBIBYTE,
         stream_slot_bytes: 0,
+        prefill_workspace_bytes: 0,
     };
     let expected_active_bytes = 3 * GIBIBYTE + GIBIBYTE / 2 + 8 * GIBIBYTE + 100 * MEBIBYTE;
     let reconciliation = ledger.reconcile(held_memory, expected_active_bytes + 860 * MEBIBYTE);
@@ -249,10 +251,58 @@ fn should_not_expect_a_redo_headroom_lease_to_be_memory_in_use() {
         context_bytes: 0,
         kept_weight_bytes: 4 * GIBIBYTE,
         stream_slot_bytes: 0,
+        prefill_workspace_bytes: 0,
     };
     let reconciliation = ledger.reconcile(held_memory, 7 * GIBIBYTE);
     assert_eq!(reconciliation.expected_active_bytes, 7 * GIBIBYTE);
     assert_eq!(reconciliation.disagreement_bytes(), 0);
+}
+
+#[test]
+fn should_reconcile_live_prefill_workspace_and_visual_embeddings_without_counting_peak_lease() {
+    let mut ledger = ledger_at_16_gibibytes();
+    let (workspace_lease, accounts_with_workspace) =
+        ledger.grant_lease(LeasePurpose::LayerMajorPrefillWorkspace, 2 * GIBIBYTE);
+    let (visual_lease, accounts_with_both) =
+        ledger.grant_lease(LeasePurpose::RequestVisualEmbeddings, 200 * MEBIBYTE);
+    assert_eq!(accounts_with_workspace.lease_bytes, 2 * GIBIBYTE);
+    assert_eq!(
+        accounts_with_both.lease_bytes,
+        2 * GIBIBYTE + 200 * MEBIBYTE
+    );
+
+    // Positive: Layer 0 holds only 512 MiB of live span hidden states while
+    // reserving 2 GiB peak workspace, plus 200 MiB of live visual embeddings.
+    let early_layer_held = HeldMemory {
+        context_bytes: 0,
+        kept_weight_bytes: 4 * GIBIBYTE,
+        stream_slot_bytes: 0,
+        prefill_workspace_bytes: 512 * MEBIBYTE,
+    };
+    let expected_early_bytes = 3 * GIBIBYTE + 4 * GIBIBYTE + 512 * MEBIBYTE + 200 * MEBIBYTE;
+    let early_reconciliation = ledger.reconcile(early_layer_held, expected_early_bytes);
+    assert_eq!(
+        early_reconciliation.expected_active_bytes,
+        expected_early_bytes
+    );
+    assert_eq!(early_reconciliation.disagreement_bytes(), 0);
+
+    // Negative: omitting live prefill_workspace_bytes exposes the exact gap.
+    let omitted_workspace_held = HeldMemory {
+        prefill_workspace_bytes: 0,
+        ..early_layer_held
+    };
+    let omitted_reconciliation = ledger.reconcile(omitted_workspace_held, expected_early_bytes);
+    assert_eq!(omitted_reconciliation.unaccounted_bytes, 512 * MEBIBYTE);
+
+    // Boundary: returning both leases restores zero lease bytes.
+    ledger
+        .give_back_lease(workspace_lease)
+        .expect("workspace lease held");
+    ledger
+        .give_back_lease(visual_lease)
+        .expect("visual lease held");
+    assert_eq!(ledger.accounts().lease_bytes, 0);
 }
 
 #[test]
@@ -262,6 +312,7 @@ fn should_report_an_account_that_names_memory_not_in_use() {
         context_bytes: 0,
         kept_weight_bytes: 8 * GIBIBYTE,
         stream_slot_bytes: 0,
+        prefill_workspace_bytes: 0,
     };
     let reconciliation = ledger.reconcile(held_memory, 10 * GIBIBYTE);
     assert_eq!(reconciliation.unaccounted_bytes, 0);
@@ -279,6 +330,7 @@ fn should_report_weights_kept_beyond_the_capacity() {
         context_bytes: GIBIBYTE / 2,
         kept_weight_bytes: capacity_bytes + 900 * MEBIBYTE,
         stream_slot_bytes: 0,
+        prefill_workspace_bytes: 0,
     };
     let reconciliation = ledger.reconcile(held_memory, 14 * GIBIBYTE);
     assert_eq!(reconciliation.kept_over_capacity_bytes, 900 * MEBIBYTE);

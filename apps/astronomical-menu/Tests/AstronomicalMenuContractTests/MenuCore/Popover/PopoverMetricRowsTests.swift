@@ -108,6 +108,15 @@ final class PopoverMetricRowsTests: XCTestCase {
     XCTAssertEqual(finished.progressCompletedUnitCount, 10_000)
   }
 
+  func test_should_prefer_tokens_when_processed_tokens_is_nonzero_beside_layers() throws {
+    let midMultiGroup = try layerProgressStatus(
+      processedTokens: 50_000, totalTokens: 100_000, completedLayers: 5, totalLayers: 40,
+      elapsedMilliseconds: 25_000)
+    XCTAssertEqual(midMultiGroup.progressTitle, "50% · 50000 / 100000 tokens")
+    XCTAssertEqual(midMultiGroup.menuBarActivityTitle, "Prompt 50% · 2000 tok/s")
+    XCTAssertEqual(midMultiGroup.elapsedTimeTitle, "25.0 s / 25.0 s")
+  }
+
   func test_should_ignore_a_layer_count_of_zero() throws {
     let noLayers = try layerProgressStatus(
       processedTokens: 500, totalTokens: 1_000, completedLayers: 0, totalLayers: 0)

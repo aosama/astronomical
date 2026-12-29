@@ -77,6 +77,7 @@ async fn should_round_trip_layers_done_for_a_prompt_read_one_layer_at_a_time() {
         prompt_layer_progress: Some(WorkerPromptLayerProgress {
             completed_layer_count: 22,
             layer_count: 40,
+            group_token_count: 10_240,
         }),
     })
     .await;

@@ -15,6 +15,10 @@ pub struct HeldMemory {
     pub kept_weight_bytes: u64,
     /// Weights read from storage and not yet dropped or kept.
     pub stream_slot_bytes: u64,
+    /// Live layer-major prefill group workspace held across decoder layers:
+    /// span hidden states, accumulated `astro_ssd_prompt_cache` boundary
+    /// checkpoints, and retained draft-tap tensors.
+    pub prefill_workspace_bytes: u64,
 }
 
 /// The outcome of comparing the ledger with one MLX reading.

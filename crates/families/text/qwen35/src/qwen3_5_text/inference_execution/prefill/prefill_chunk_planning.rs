@@ -64,11 +64,47 @@ impl Qwen3_5EngineState {
             &active_request.pinned_prefix_token_offsets,
         )
         .map(|whole_stretch_plan| {
-            self.one_span_while_neural_engine_programs_are_attached(
-                whole_stretch_plan,
+            let neural_engine_bounded_plan = self
+                .one_span_while_neural_engine_programs_are_attached(
+                    whole_stretch_plan,
+                    prefill_start,
+                );
+            self.bound_layer_major_span_plan_to_memory_budget(
+                neural_engine_bounded_plan,
                 prefill_start,
+                capture_block_token_count.is_some(),
             )
         })
+    }
+
+    /// Cuts a multi-span layer-major group to the longest prefix whose peak
+    /// buffered hidden-state and `astro_ssd_prompt_cache` boundary-checkpoint
+    /// workspace fits the memory governor's group budget.
+    fn bound_layer_major_span_plan_to_memory_budget(
+        &self,
+        span_plan: LayerMajorSpanPlan,
+        prefill_start: usize,
+        captures_astro_ssd_prompt_cache_boundaries: bool,
+    ) -> LayerMajorSpanPlan {
+        let Some(model) = self.core.model.as_ref() else {
+            return span_plan;
+        };
+        let Some(workspace_budget_bytes) = model.layer_major_group_workspace_budget_bytes() else {
+            return span_plan;
+        };
+        let hidden_state_bytes_per_token =
+            u64::try_from(model.hidden_state_bytes_per_token()).unwrap_or(u64::MAX);
+        let boundary_snapshot_bytes = if captures_astro_ssd_prompt_cache_boundaries {
+            model.astro_ssd_prompt_cache_boundary_snapshot_bytes()
+        } else {
+            0
+        };
+        span_plan.bounded_to_workspace_budget(
+            prefill_start,
+            hidden_state_bytes_per_token,
+            boundary_snapshot_bytes,
+            workspace_budget_bytes,
+        )
     }
 
     /// Compute every decision a prompt-processing chunk needs before it runs.
