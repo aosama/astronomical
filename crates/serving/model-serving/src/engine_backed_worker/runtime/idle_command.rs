@@ -1,4 +1,7 @@
-use ipc_protocol::{MlxMemorySnapshotSource, ProtocolWriter, WorkerCommand, WorkerEvent};
+use ipc_protocol::{
+    AstroSsdPromptCacheClearScope, MlxMemorySnapshotSource, ProtocolWriter, WorkerCommand,
+    WorkerEvent,
+};
 use tokio::io::AsyncWrite;
 
 use crate::InferenceEngine;
@@ -108,8 +111,11 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
         event_writer: &mut ProtocolWriter<WriteTransport>,
     ) -> Result<(), WorkerRuntimeError> {
         match maintenance_command {
-            WorkerCommand::ClearAstroSsdPromptCache { model_id } => {
-                self.clear_astro_ssd_prompt_cache(model_id, event_writer)
+            WorkerCommand::ClearAstroSsdPromptCache {
+                model_id,
+                clear_scope,
+            } => {
+                self.clear_astro_ssd_prompt_cache(model_id, clear_scope, event_writer)
                     .await
             }
             WorkerCommand::NgramDatabase { request_id, job } => {
@@ -162,11 +168,12 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
     async fn clear_parked_zero_gpu_astro_ssd_prompt_cache(
         &mut self,
         model_id: Option<String>,
+        clear_scope: AstroSsdPromptCacheClearScope,
     ) -> Result<Option<WorkerEvent>, WorkerRuntimeError> {
         let mut latest_event = None;
         for parked_engine in self.parked_zero_gpu_runtime.parked_engines_mut() {
             let cleared = parked_engine
-                .clear_astro_ssd_prompt_cache(model_id.clone())
+                .clear_astro_ssd_prompt_cache(model_id.clone(), clear_scope)
                 .await
                 .map_err(
                     |engine_error| WorkerRuntimeError::AstroSsdPromptCacheClearFailed {
@@ -183,6 +190,7 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
     async fn clear_loaded_engine_astro_ssd_prompt_cache(
         &mut self,
         model_id: Option<String>,
+        clear_scope: AstroSsdPromptCacheClearScope,
     ) -> Result<Option<WorkerEvent>, WorkerRuntimeError> {
         let Some(crate::engine_backed_worker::LoadedRuntime::Autoregressive(loaded_model)) =
             self.loaded_runtime.as_mut()
@@ -191,7 +199,7 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
         };
         loaded_model
             .engine
-            .clear_astro_ssd_prompt_cache(model_id)
+            .clear_astro_ssd_prompt_cache(model_id, clear_scope)
             .await
             .map_err(
                 |engine_error| WorkerRuntimeError::AstroSsdPromptCacheClearFailed {
@@ -208,6 +216,7 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
     async fn clear_astro_ssd_prompt_cache<WriteTransport>(
         &mut self,
         model_id: Option<String>,
+        clear_scope: AstroSsdPromptCacheClearScope,
         event_writer: &mut ProtocolWriter<WriteTransport>,
     ) -> Result<(), WorkerRuntimeError>
     where
@@ -220,10 +229,10 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
             model_id.as_deref(),
         );
         let parked_clear_event = self
-            .clear_parked_zero_gpu_astro_ssd_prompt_cache(model_id.clone())
+            .clear_parked_zero_gpu_astro_ssd_prompt_cache(model_id.clone(), clear_scope)
             .await?;
         if let Some(clear_event) = self
-            .clear_loaded_engine_astro_ssd_prompt_cache(model_id.clone())
+            .clear_loaded_engine_astro_ssd_prompt_cache(model_id.clone(), clear_scope)
             .await?
         {
             self.emit_astro_ssd_prompt_cache_stats(event_writer).await?;
@@ -232,7 +241,7 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
         }
         let clear_event = match parked_clear_event {
             Some(event) => event,
-            None => self.clear_factory_astro_ssd_prompt_cache_directory(model_id)?,
+            None => self.clear_factory_astro_ssd_prompt_cache_directory(model_id, clear_scope)?,
         };
         event_writer.send_event(&clear_event).await?;
         Ok(())
@@ -241,6 +250,7 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
     fn clear_factory_astro_ssd_prompt_cache_directory(
         &self,
         model_id: Option<String>,
+        clear_scope: AstroSsdPromptCacheClearScope,
     ) -> Result<WorkerEvent, WorkerRuntimeError> {
         #[cfg(feature = "direct-mlx")]
         {
@@ -250,9 +260,10 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
                 .and_then(|factory| factory.global_astro_ssd_prompt_cache_root_directory())
             {
                 Some(global_astro_ssd_prompt_cache_root_directory) => {
-                    crate::clear_astro_ssd_prompt_cache_directory(
+                    crate::clear_astro_ssd_prompt_cache_directory_with_scope(
                         global_astro_ssd_prompt_cache_root_directory,
                         model_id.as_deref(),
+                        clear_scope,
                     )
                     .map_err(|clear_error| {
                         WorkerRuntimeError::AstroSsdPromptCacheClearFailed {
@@ -275,6 +286,7 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
 
         #[cfg(not(feature = "direct-mlx"))]
         {
+            let _ = clear_scope;
             Ok(WorkerEvent::AstroSsdPromptCacheCleared {
                 model_id,
                 blocks_removed: 0,

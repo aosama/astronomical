@@ -511,6 +511,7 @@ impl InferenceEngine for ScriptedChatEngine {
     async fn clear_astro_ssd_prompt_cache(
         &mut self,
         _model_id: Option<String>,
+        _clear_scope: ipc_protocol::AstroSsdPromptCacheClearScope,
     ) -> Result<Option<WorkerEvent>, InferenceEngineError> {
         if let Some(counter) = &self.cache_clear_calls {
             counter.fetch_add(1, Ordering::SeqCst);

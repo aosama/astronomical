@@ -61,10 +61,12 @@ macro_rules! text_shared_inference_execution_methods {
         fn clear_astro_ssd_prompt_cache(
             &mut self,
             model_id: Option<String>,
+            clear_scope: ::ipc_protocol::AstroSsdPromptCacheClearScope,
         ) -> Result<Option<::ipc_protocol::WorkerEvent>, $crate::generation_loop::inference_execution_bridge::contract_types::InferenceEngineError> {
             let execution_core =
                 $crate::generation_loop::execution_core::TextExecutionCoreOwner::execution_core_mut(self);
-            let cleared_event = execution_core.clear_astro_ssd_prompt_cache(model_id.as_deref())?;
+            let cleared_event =
+                execution_core.clear_astro_ssd_prompt_cache(model_id.as_deref(), clear_scope)?;
             if let Some(model) = execution_core.model.as_ref()
                 && execution_core.retained_live_turn_sessions.is_empty()
             {

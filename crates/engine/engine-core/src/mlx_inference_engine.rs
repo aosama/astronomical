@@ -8,7 +8,9 @@
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::thread::{self, JoinHandle};
 
-use ipc_protocol::{NeuralEnginePrefillStatus, RequestId, WorkerEvent};
+use ipc_protocol::{
+    AstroSsdPromptCacheClearScope, NeuralEnginePrefillStatus, RequestId, WorkerEvent,
+};
 use tokio::sync::oneshot;
 
 use crate::inference_engine::{
@@ -185,10 +187,12 @@ where
     async fn clear_astro_ssd_prompt_cache(
         &mut self,
         model_id: Option<String>,
+        clear_scope: AstroSsdPromptCacheClearScope,
     ) -> Result<Option<WorkerEvent>, InferenceEngineError> {
         let (completion_sender, completion_receiver) = oneshot::channel();
         self.send_command(MlxInferenceCommand::ClearAstroSsdPromptCache {
             model_id,
+            clear_scope,
             completion_sender,
         })?;
         receive_owner_result(completion_receiver).await
@@ -287,6 +291,7 @@ where
     CollectAstroSsdPromptCacheStats(OwnerResultSender<Option<WorkerEvent>>),
     ClearAstroSsdPromptCache {
         model_id: Option<String>,
+        clear_scope: AstroSsdPromptCacheClearScope,
         completion_sender: OwnerResultSender<Option<WorkerEvent>>,
     },
     CollectMlxMemoryTelemetry(OwnerResultSender<Option<MlxMemoryTelemetry>>),
@@ -414,10 +419,11 @@ fn serve_maintenance_command<Execution>(
         }
         MlxInferenceCommand::ClearAstroSsdPromptCache {
             model_id,
+            clear_scope,
             completion_sender,
         } => {
             let _receiver_was_dropped = completion_sender
-                .send(execution.clear_astro_ssd_prompt_cache(model_id))
+                .send(execution.clear_astro_ssd_prompt_cache(model_id, clear_scope))
                 .is_err();
         }
         MlxInferenceCommand::CollectMlxMemoryTelemetry(completion_sender) => {

@@ -70,6 +70,7 @@ impl WorkerEvent {
             Self::TranscriptionFinalized => "transcription_finalized",
             Self::Ready => "ready",
             Self::Output => "output",
+            Self::PromptPreparationProgress => "prompt_preparation_progress",
             Self::PrefillProgress => "prefill_progress",
             Self::GenerationPreparationStarted => "generation_preparation_started",
             Self::GenerationProgress => "generation_progress",
@@ -111,6 +112,7 @@ impl WorkerEvent {
             | Self::TranscriptionFailed { request_id, .. }
             | Self::TranscriptionFinalized { request_id, .. }
             | Self::Output { request_id, .. }
+            | Self::PromptPreparationProgress { request_id, .. }
             | Self::PrefillProgress { request_id, .. }
             | Self::GenerationPreparationStarted { request_id, .. }
             | Self::GenerationProgress { request_id, .. }

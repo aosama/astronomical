@@ -212,9 +212,13 @@ async fn should_round_trip_idle_ceiling_and_mlx_memory_sample_messages() {
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn should_round_trip_astro_ssd_prompt_cache_and_ngram_messages() {
     for auxiliary_command in [
-        WorkerCommand::ClearAstroSsdPromptCache { model_id: None },
+        WorkerCommand::ClearAstroSsdPromptCache {
+            model_id: None,
+            clear_scope: crate::AstroSsdPromptCacheClearScope::All,
+        },
         WorkerCommand::ClearAstroSsdPromptCache {
             model_id: Some("astronomical/requested-model".to_owned()),
+            clear_scope: crate::AstroSsdPromptCacheClearScope::LanguageBlocksOnly,
         },
         WorkerCommand::NgramDatabase {
             request_id: RequestId::new(91),
@@ -270,6 +274,36 @@ async fn should_round_trip_astro_ssd_prompt_cache_and_ngram_messages() {
         },
     ] {
         assert_event_round_trips(&auxiliary_event, "an auxiliary worker event").await;
+    }
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn should_round_trip_prompt_preparation_and_ngram_memory_progress_events() {
+    for progress_event in [
+        WorkerEvent::PromptPreparationProgress {
+            request_id: RequestId::new(92),
+            stage: crate::PromptPreparationStage::EncodingImages,
+            completed_units: 3,
+            total_units: 18,
+            elapsed_millis: 4_200,
+        },
+        WorkerEvent::NgramDatabaseProgress {
+            request_id: RequestId::new(91),
+            message: "[compile 45% 4bit-STE] Step 3/6".to_owned(),
+            mlx_memory_snapshot: Some(WorkerMlxMemorySnapshot {
+                source: MlxMemorySnapshotSource::NgramDatabase,
+                active_memory_bytes: 21_500_000_000,
+                mlx_buffer_cache_bytes: 128_000_000,
+                peak_memory_bytes: 22_000_000_000,
+                expert_payload_bytes: 0,
+                model_core_payload_bytes: 21_500_000_000,
+                context_state_payload_bytes: 0,
+                memory_ceiling_utilization: None,
+                memory_ledger: None,
+            }),
+        },
+    ] {
+        assert_event_round_trips(&progress_event, "a progress event").await;
     }
 }
 

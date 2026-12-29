@@ -555,6 +555,7 @@ async fn clear_astro_ssd_prompt_cache(
 ) {
     let WorkerLoopCommand::ClearAstroSsdPromptCache {
         model_id,
+        clear_scope,
         clear_sender,
     } = routed_command
     else {
@@ -563,6 +564,7 @@ async fn clear_astro_ssd_prompt_cache(
     let mut worker_loop_state = crate::worker::loop_types::worker_loop_state!(runtime);
     handle_astro_ssd_prompt_cache_clear_command(
         model_id,
+        clear_scope,
         clear_sender,
         &mut runtime.pending_astro_ssd_prompt_cache_clear,
         &mut worker_loop_state,

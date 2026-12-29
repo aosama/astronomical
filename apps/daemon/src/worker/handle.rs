@@ -544,13 +544,28 @@ impl WorkerHandle {
             .map_err(|_| WorkerControlError::MissingActiveWorker)
     }
 
-    /// Applies an astro SSD prompt cache clear immediately or queues the newest scope until idle.
+    /// Applies a full astro SSD prompt cache clear immediately or queues the newest scope until idle.
     pub async fn clear_astro_ssd_prompt_cache(
         &self,
         model_id: Option<String>,
     ) -> Result<AstroSsdPromptCacheClearOutcome, WorkerControlError> {
+        self.clear_astro_ssd_prompt_cache_with_scope(
+            model_id,
+            ipc_protocol::AstroSsdPromptCacheClearScope::All,
+        )
+        .await
+    }
+
+    /// Applies an astro SSD prompt cache clear with the specified artifact scope immediately
+    /// or queues it until active generation drains.
+    pub async fn clear_astro_ssd_prompt_cache_with_scope(
+        &self,
+        model_id: Option<String>,
+        clear_scope: ipc_protocol::AstroSsdPromptCacheClearScope,
+    ) -> Result<AstroSsdPromptCacheClearOutcome, WorkerControlError> {
         self.send_worker_command(|clear_sender| WorkerLoopCommand::ClearAstroSsdPromptCache {
             model_id,
+            clear_scope,
             clear_sender,
         })
         .await?

@@ -433,29 +433,13 @@ final class StatusPresentationContractTests: XCTestCase {
     XCTAssertEqual(statusDocument.mlxMemoryLimitTitle, "37.25 GB")
   }
 
-  /// A request is already active, but the first prefill progress event has not
-  /// arrived yet. Only a model with an active astro_ssd_prompt_cache reports
-  /// restore work; models without one (such as pure Neural Engine models, or
-  /// when astro_ssd_prompt_cache is disabled) report preparing the prompt.
-  func test_should_name_prompt_processing_without_progress_as_astro_ssd_prompt_cache_restore() throws {
-    let statusDocument = try JSONDecoder().decode(
-      DaemonStatusDocument.self,
-      from: Data(#"{"status":"ready","activity":"prompt_processing","astro_ssd_prompt_cache":{"active":true}}"#.utf8)
-    )
-
-    XCTAssertEqual(statusDocument.menuBarActivityTitle, "Restoring…")
-    XCTAssertEqual(statusDocument.phaseTitle, "Restoring prompt cache")
-    XCTAssertEqual(statusDocument.flightTitle, "Restoring prompt cache")
-    XCTAssertEqual(statusDocument.progressTitle, "Restoring prompt cache")
-    XCTAssertFalse(
-      statusDocument.showsProgressBar,
-      "restore has no token totals yet, so the popover must not draw a 0% bar"
-    )
-    XCTAssertEqual(statusDocument.elapsedTimeTitle, "Calculating")
-  }
-
-  func test_should_name_prompt_processing_without_progress_as_preparing_when_astro_ssd_prompt_cache_is_inactive() throws {
+  /// Prompt-processing without a worker-reported progress stage must never
+  /// falsely claim an `astro_ssd_prompt_cache` restore just because the
+  /// `astro_ssd_prompt_cache` is enabled: a 0-block miss or vision-encoding
+  /// handoff reports Preparing prompt.
+  func test_should_name_prompt_processing_without_progress_as_preparing_regardless_of_cache_flag() throws {
     for payload in [
+      #"{"status":"ready","activity":"prompt_processing","astro_ssd_prompt_cache":{"active":true}}"#,
       #"{"status":"ready","activity":"prompt_processing","astro_ssd_prompt_cache":{"active":false}}"#,
       #"{"status":"ready","activity":"prompt_processing"}"#,
     ] {
@@ -471,6 +455,60 @@ final class StatusPresentationContractTests: XCTestCase {
       XCTAssertFalse(statusDocument.showsProgressBar)
       XCTAssertEqual(statusDocument.elapsedTimeTitle, "Calculating")
     }
+  }
+
+  func test_should_render_worker_reported_prompt_cache_restore_and_image_encoding_progress() throws {
+    let restoringDocument = try JSONDecoder().decode(
+      DaemonStatusDocument.self,
+      from: Data(
+        #"{"status":"ready","activity":"prompt_processing","progress":{"phase":"restoring_prompt_cache","completed_steps":12,"total_steps":39,"elapsed_ms":1200}}"#.utf8
+      )
+    )
+    XCTAssertEqual(restoringDocument.menuBarActivityTitle, "Restoring 30%")
+    XCTAssertEqual(restoringDocument.phaseTitle, "Restoring prompt cache")
+    XCTAssertEqual(restoringDocument.flightTitle, "Restoring prompt cache · 30%")
+    XCTAssertEqual(restoringDocument.progressTitle, "30% · 12 / 39 blocks")
+    XCTAssertTrue(restoringDocument.showsProgressBar)
+    XCTAssertEqual(restoringDocument.elapsedTimeMetricTitle, "Elapsed / ETA")
+    XCTAssertEqual(restoringDocument.elapsedTimeTitle, "1.2 s / 2.7 s")
+
+    let encodingDocument = try JSONDecoder().decode(
+      DaemonStatusDocument.self,
+      from: Data(
+        #"{"status":"ready","activity":"prompt_processing","progress":{"phase":"encoding_images","completed_steps":3,"total_steps":18,"elapsed_ms":7500}}"#.utf8
+      )
+    )
+    XCTAssertEqual(encodingDocument.menuBarActivityTitle, "Images 16%")
+    XCTAssertEqual(encodingDocument.phaseTitle, "Encoding images")
+    XCTAssertEqual(encodingDocument.flightTitle, "Encoding images · 16%")
+    XCTAssertEqual(encodingDocument.progressTitle, "16% · 3 / 18 images")
+    XCTAssertTrue(encodingDocument.showsProgressBar)
+    XCTAssertEqual(encodingDocument.elapsedTimeMetricTitle, "Elapsed / ETA")
+    XCTAssertEqual(encodingDocument.elapsedTimeTitle, "7.5 s / 37.5 s")
+
+    let openingEncodingDocument = try JSONDecoder().decode(
+      DaemonStatusDocument.self,
+      from: Data(
+        #"{"status":"ready","activity":"prompt_processing","progress":{"phase":"encoding_images","completed_steps":0,"total_steps":18,"elapsed_ms":1200}}"#.utf8
+      )
+    )
+    XCTAssertEqual(openingEncodingDocument.menuBarActivityTitle, "Images \u{2007}0%")
+    XCTAssertEqual(openingEncodingDocument.progressTitle, "0% · 0 / 18 images")
+    XCTAssertEqual(openingEncodingDocument.elapsedTimeTitle, "1.2 s / Calculating")
+
+    let preparingDocument = try JSONDecoder().decode(
+      DaemonStatusDocument.self,
+      from: Data(
+        #"{"status":"ready","activity":"prompt_processing","progress":{"phase":"preparing_prompt","completed_steps":0,"total_steps":0,"elapsed_ms":400}}"#.utf8
+      )
+    )
+    XCTAssertEqual(preparingDocument.menuBarActivityTitle, "Preparing…")
+    XCTAssertEqual(preparingDocument.phaseTitle, "Preparing prompt")
+    XCTAssertEqual(preparingDocument.flightTitle, "Preparing prompt")
+    XCTAssertEqual(preparingDocument.progressTitle, "Preparing prompt")
+    XCTAssertFalse(preparingDocument.showsProgressBar)
+    XCTAssertEqual(preparingDocument.elapsedTimeMetricTitle, "Elapsed")
+    XCTAssertEqual(preparingDocument.elapsedTimeTitle, "0.4 s")
   }
 
   func test_should_present_only_prompt_work_remaining_after_astro_ssd_prompt_cache_restoration() throws {

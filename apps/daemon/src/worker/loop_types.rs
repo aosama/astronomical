@@ -180,6 +180,7 @@ pub(crate) enum WorkerLoopCommand {
     },
     ClearAstroSsdPromptCache {
         model_id: Option<String>,
+        clear_scope: ipc_protocol::AstroSsdPromptCacheClearScope,
         clear_sender: oneshot::Sender<Result<AstroSsdPromptCacheClearOutcome, WorkerControlError>>,
     },
     UnloadModel {

@@ -11,8 +11,10 @@
 //! restore loads.
 
 use crate::model::TextServingModel;
+use engine_core::inference_engine::LoadProgressReporter;
 use ipc_protocol::{
-    RequestId, WorkerAstroSsdPromptCacheRequestDiagnostics, WorkerInMemoryPrefixAdoptionOutcome,
+    PromptPreparationStage, RequestId, WorkerAstroSsdPromptCacheRequestDiagnostics,
+    WorkerInMemoryPrefixAdoptionOutcome,
 };
 
 use crate::decoder_state::RequestDecoderStateStack;
@@ -115,6 +117,28 @@ pub fn restored_generation_session_position<Engine: TextAstroSsdPromptCacheResto
     request_decoder_state: &mut RequestDecoderStateStack,
     performance_attribution: &mut PerformanceAttribution,
 ) -> Result<GenerationSessionPosition, InferenceEngineError> {
+    restored_generation_session_position_with_progress(
+        engine,
+        prefix_restore,
+        can_use_astro_ssd_prompt_cache,
+        request_decoder_state,
+        performance_attribution,
+        &LoadProgressReporter::default(),
+    )
+}
+
+/// Same as [`restored_generation_session_position`], emitting real per-block
+/// `RestoringAstroSsdPromptCache` progress when saved blocks are actually loaded.
+pub fn restored_generation_session_position_with_progress<
+    Engine: TextAstroSsdPromptCacheRestoreHooks,
+>(
+    engine: &mut Engine,
+    prefix_restore: AstroSsdPromptCachePrefixRestore<'_>,
+    can_use_astro_ssd_prompt_cache: bool,
+    request_decoder_state: &mut RequestDecoderStateStack,
+    performance_attribution: &mut PerformanceAttribution,
+    progress_reporter: &LoadProgressReporter,
+) -> Result<GenerationSessionPosition, InferenceEngineError> {
     if !can_use_astro_ssd_prompt_cache {
         return Ok(derive_generation_session_position(None));
     }
@@ -123,6 +147,7 @@ pub fn restored_generation_session_position<Engine: TextAstroSsdPromptCacheResto
         prefix_restore,
         request_decoder_state,
         performance_attribution,
+        progress_reporter,
     )?;
     Ok(derive_generation_session_position(restore_outcome))
 }
@@ -138,12 +163,13 @@ pub fn restore_prefix_keeping_store_installed<Engine: TextAstroSsdPromptCacheRes
     prefix_restore: AstroSsdPromptCachePrefixRestore<'_>,
     request_decoder_state: &mut RequestDecoderStateStack,
     performance_attribution: &mut PerformanceAttribution,
+    progress_reporter: &LoadProgressReporter,
 ) -> Result<Option<AstroSsdPromptCacheRestoreOutcome>, InferenceEngineError> {
     let Some(astro_ssd_prompt_cache) = engine.execution_core_mut().astro_ssd_prompt_cache.take()
     else {
         return Ok(None);
     };
-    let restore_result = restore_astro_ssd_prompt_cache_prefix(
+    let restore_result = restore_astro_ssd_prompt_cache_prefix_with_progress(
         engine,
         &AstroSsdPromptCacheRestoreRequest {
             request_id: prefix_restore.request_id,
@@ -154,6 +180,7 @@ pub fn restore_prefix_keeping_store_installed<Engine: TextAstroSsdPromptCacheRes
         },
         request_decoder_state,
         performance_attribution,
+        progress_reporter,
     );
     engine.execution_core_mut().astro_ssd_prompt_cache = Some(astro_ssd_prompt_cache);
     restore_result.map(Some)
@@ -166,6 +193,26 @@ pub fn restore_astro_ssd_prompt_cache_prefix<Engine: TextAstroSsdPromptCacheRest
     restore_request: &AstroSsdPromptCacheRestoreRequest<'_>,
     request_decoder_state: &mut RequestDecoderStateStack,
     performance_attribution: &mut PerformanceAttribution,
+) -> Result<AstroSsdPromptCacheRestoreOutcome, InferenceEngineError> {
+    restore_astro_ssd_prompt_cache_prefix_with_progress(
+        engine,
+        restore_request,
+        request_decoder_state,
+        performance_attribution,
+        &LoadProgressReporter::default(),
+    )
+}
+
+/// Same as [`restore_astro_ssd_prompt_cache_prefix`], streaming real block-load
+/// progress to `progress_reporter` whenever at least one saved block is restored.
+pub fn restore_astro_ssd_prompt_cache_prefix_with_progress<
+    Engine: TextAstroSsdPromptCacheRestoreHooks,
+>(
+    engine: &mut Engine,
+    restore_request: &AstroSsdPromptCacheRestoreRequest<'_>,
+    request_decoder_state: &mut RequestDecoderStateStack,
+    performance_attribution: &mut PerformanceAttribution,
+    progress_reporter: &LoadProgressReporter,
 ) -> Result<AstroSsdPromptCacheRestoreOutcome, InferenceEngineError> {
     let astro_ssd_prompt_cache = restore_request.astro_ssd_prompt_cache;
     let lookup_result = look_up_restorable_prefix(restore_request, performance_attribution);
@@ -211,6 +258,7 @@ pub fn restore_astro_ssd_prompt_cache_prefix<Engine: TextAstroSsdPromptCacheRest
         astro_ssd_prompt_cache_diagnostics,
         request_decoder_state,
         performance_attribution,
+        progress_reporter,
     )
 }
 
@@ -245,6 +293,7 @@ fn look_up_restorable_prefix(
 
 /// Restores a prefix the lookup found: enumerates its blocks, leases room for
 /// loading them, rebuilds the decoder state from them, and finalizes the hit.
+#[allow(clippy::too_many_arguments)]
 fn restore_prefix_found_in_store<Engine: TextAstroSsdPromptCacheRestoreHooks>(
     engine: &mut Engine,
     restore_request: &AstroSsdPromptCacheRestoreRequest<'_>,
@@ -252,6 +301,7 @@ fn restore_prefix_found_in_store<Engine: TextAstroSsdPromptCacheRestoreHooks>(
     astro_ssd_prompt_cache_diagnostics: WorkerAstroSsdPromptCacheRequestDiagnostics,
     request_decoder_state: &mut RequestDecoderStateStack,
     performance_attribution: &mut PerformanceAttribution,
+    progress_reporter: &LoadProgressReporter,
 ) -> Result<AstroSsdPromptCacheRestoreOutcome, InferenceEngineError> {
     let astro_ssd_prompt_cache = restore_request.astro_ssd_prompt_cache;
     let restored_token_count = lookup_result.restored_token_count();
@@ -289,6 +339,7 @@ fn restore_prefix_found_in_store<Engine: TextAstroSsdPromptCacheRestoreHooks>(
         restored_span,
         request_decoder_state,
         performance_attribution,
+        progress_reporter,
     )?;
     finalize_restored_prefix_hit(
         engine,
@@ -325,6 +376,7 @@ struct RestoreHit<'a> {
 /// Loads the enumerated prefix, reconstructs the concatenated full-attention
 /// state, absorbs the newest recurrent snapshot, materializes everything on
 /// the GPU, and releases the transient buffers.
+#[allow(clippy::too_many_arguments)]
 fn load_and_reconstruct_restored_prefix<Engine: TextExecutionCoreOwner>(
     engine: &Engine,
     astro_ssd_prompt_cache: &AstroSsdPromptCacheDiskStore,
@@ -332,14 +384,22 @@ fn load_and_reconstruct_restored_prefix<Engine: TextExecutionCoreOwner>(
     restored_span: RestoredSpan<'_>,
     request_decoder_state: &mut RequestDecoderStateStack,
     performance_attribution: &mut PerformanceAttribution,
+    progress_reporter: &LoadProgressReporter,
 ) -> Result<Option<AstroSsdPromptCacheBlockKey>, InferenceEngineError> {
     let model = engine.execution_core().loaded_model()?;
-    let restored_kv_block_load = restore_support::load_restored_kv_blocks(
+    let restored_kv_block_load = restore_support::load_restored_kv_blocks_reporting_progress(
         model.runtime(),
         astro_ssd_prompt_cache,
         restored_astro_ssd_prompt_cache_block_keys,
         restored_span.complete_block_count,
         performance_attribution,
+        |completed_blocks, total_blocks| {
+            progress_reporter.report_prompt_preparation(
+                PromptPreparationStage::RestoringAstroSsdPromptCache,
+                completed_blocks,
+                total_blocks,
+            );
+        },
     )?;
     let last_restored_astro_ssd_prompt_cache_block_key =
         restored_kv_block_load.last_restored_astro_ssd_prompt_cache_block_key;

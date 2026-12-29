@@ -160,6 +160,43 @@ pub struct WorkerExpertStreamingStats {
     pub last_reply_memory_record: Option<crate::ReplyMemoryRecord>,
 }
 
+/// Which files inside the `astro_ssd_prompt_cache` a clear command removes.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AstroSsdPromptCacheClearScope {
+    /// Remove both saved prompt decoder-state blocks and saved visual embeddings.
+    #[default]
+    All,
+    /// Remove only language decoder-state blocks (`blocks/`), preserving
+    /// `visual_embeddings/` because vision-tower embeddings are invariant
+    /// to Layer-1 language N-gram weight edits.
+    LanguageBlocksOnly,
+}
+
+/// Real pre-prefill preparation stage reported by the worker during `start_generation`.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PromptPreparationStage {
+    /// Tokenizing or initializing prompt state before prefill begins.
+    PreparingPrompt,
+    /// Loading saved `astro_ssd_prompt_cache` blocks from SSD into GPU state.
+    RestoringAstroSsdPromptCache,
+    /// Running the vision tower to encode uncached prompt images.
+    EncodingImages,
+}
+
+impl PromptPreparationStage {
+    /// Public status phase label used by `/v1/status`, client activity, and UIs.
+    #[must_use]
+    pub const fn status_phase_label(self) -> &'static str {
+        match self {
+            Self::PreparingPrompt => "preparing_prompt",
+            Self::RestoringAstroSsdPromptCache => "restoring_prompt_cache",
+            Self::EncodingImages => "encoding_images",
+        }
+    }
+}
+
 /// Model currently processing the active prompt phase.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -189,6 +226,8 @@ pub enum MlxMemorySnapshotSource {
     ImageGenerationStep,
     /// One speech segment was spoken while its request was still active.
     SpeechSegment,
+    /// A GPU-backed Qwen4 Layer-1 PLE N-gram job emitted a live progress tick.
+    NgramDatabase,
 }
 
 /// One worker-owned MLX allocator observation reconciled into user-visible owners.
@@ -303,6 +342,9 @@ pub enum WorkerCommand {
     ClearAstroSsdPromptCache {
         /// Optional scoped model identity. `None` clears everything.
         model_id: Option<String>,
+        /// Which `astro_ssd_prompt_cache` artifacts to remove.
+        #[serde(default)]
+        clear_scope: AstroSsdPromptCacheClearScope,
     },
     /// Runs a Qwen4 Layer-1 PLE N-gram compilation, 360-degree X-ray probe,
     /// causal ablation, or zero-hint verification job (issue #3578).

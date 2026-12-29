@@ -108,7 +108,7 @@ async fn run_appended_visual_astro_ssd_prompt_cache_acceptance() {
     let (cold_appended_token_id, _) =
         generate_one_token(&mut qwen3_5_engine, RequestId::new(9_200)).await;
     qwen3_5_engine
-        .clear_astro_ssd_prompt_cache(None)
+        .clear_astro_ssd_prompt_cache(None, ipc_protocol::AstroSsdPromptCacheClearScope::All)
         .await
         .expect("the acceptance should clear its private astro SSD prompt cache")
         .expect("the loaded engine should own an astro SSD prompt cache");

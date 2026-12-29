@@ -4,9 +4,9 @@ use decision_contract::{DecisionFailure, QuestionOutcome};
 use serde::{Deserialize, Serialize};
 
 use crate::codec::protocol_message::{
-    ExpertMemoryMode, RequestId, WorkerExpertResidencySnapshot, WorkerExpertStreamingStats,
-    WorkerMlxMemorySnapshot, WorkerPromptLayerProgress, WorkerPromptProcessingPhase,
-    WorkerPromptWorkReuse,
+    ExpertMemoryMode, PromptPreparationStage, RequestId, WorkerExpertResidencySnapshot,
+    WorkerExpertStreamingStats, WorkerMlxMemorySnapshot, WorkerPromptLayerProgress,
+    WorkerPromptProcessingPhase, WorkerPromptWorkReuse,
 };
 use crate::{
     ChatGenerationCompletionReason, ChatGenerationFailureReason, ChatGenerationOutput,
@@ -280,6 +280,15 @@ pub enum WorkerEvent {
         /// Sparse-expert ownership captured with the same decode observation.
         expert_residency: Option<WorkerExpertResidencySnapshot>,
     },
+    /// Reports real pre-prefill preparation progress while `start_generation`
+    /// is restoring `astro_ssd_prompt_cache` blocks or encoding vision images.
+    PromptPreparationProgress {
+        request_id: RequestId,
+        stage: PromptPreparationStage,
+        completed_units: u32,
+        total_units: u32,
+        elapsed_millis: u64,
+    },
     /// Reports initial prompt-processing status or one completed prompt-processing chunk.
     PrefillProgress {
         request_id: RequestId,
@@ -399,10 +408,13 @@ pub enum WorkerEvent {
         /// Total bytes removed across all astro SSD prompt cache file types.
         bytes_freed: u64,
     },
-    /// Streams one progress line from a running Qwen4 N-gram job.
+    /// Streams one progress line from a running Qwen4 N-gram job, optionally
+    /// accompanied by a live process-wide MLX allocator snapshot.
     NgramDatabaseProgress {
         request_id: RequestId,
         message: String,
+        #[serde(default)]
+        mlx_memory_snapshot: Option<WorkerMlxMemorySnapshot>,
     },
     /// Delivers the finished outcome of a Qwen4 N-gram worker job.
     NgramDatabaseCompleted {

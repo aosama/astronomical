@@ -353,6 +353,30 @@ pub fn load_restored_kv_blocks(
     complete_block_count: usize,
     performance_attribution: &mut PerformanceAttribution,
 ) -> Result<RestoredKvBlockLoad, InferenceEngineError> {
+    load_restored_kv_blocks_reporting_progress(
+        runtime,
+        astro_ssd_prompt_cache,
+        restored_astro_ssd_prompt_cache_block_keys,
+        complete_block_count,
+        performance_attribution,
+        |_completed_blocks, _total_blocks| {},
+    )
+}
+
+#[cfg(feature = "direct-mlx")]
+/// Loads every restored block's KV tensors while invoking `on_block_progress`
+/// before the first read (`0 / total`) and after each loaded block (`n / total`).
+pub fn load_restored_kv_blocks_reporting_progress(
+    runtime: &MlxRuntime,
+    astro_ssd_prompt_cache: &AstroSsdPromptCacheDiskStore,
+    restored_astro_ssd_prompt_cache_block_keys: Vec<AstroSsdPromptCacheBlockKey>,
+    complete_block_count: usize,
+    performance_attribution: &mut PerformanceAttribution,
+    mut on_block_progress: impl FnMut(u32, u32),
+) -> Result<RestoredKvBlockLoad, InferenceEngineError> {
+    let total_block_count =
+        u32::try_from(restored_astro_ssd_prompt_cache_block_keys.len()).unwrap_or(u32::MAX);
+    on_block_progress(0, total_block_count);
     let mut last_restored_astro_ssd_prompt_cache_block_key = None;
     // Lookup already proved every block exists. Load the complete block
     // set, then reconstruct each full-attention layer with one
@@ -394,6 +418,8 @@ pub fn load_restored_kv_blocks(
         if block_index < complete_block_count {
             last_restored_astro_ssd_prompt_cache_block_key = Some(astro_ssd_prompt_cache_block_key);
         }
+        let completed_blocks = u32::try_from(block_index.saturating_add(1)).unwrap_or(u32::MAX);
+        on_block_progress(completed_blocks, total_block_count);
     }
     Ok(RestoredKvBlockLoad {
         restored_astro_ssd_prompt_cache_kv_block_tensors,

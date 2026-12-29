@@ -75,6 +75,7 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
             &mut loaded_model.engine,
             inference_request,
             Some(model_id),
+            request_id,
             event_writer,
         )
         .await?;

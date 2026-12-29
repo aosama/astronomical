@@ -248,10 +248,11 @@ impl BonsaiAnePromptCacheSession {
     pub(crate) fn clear(
         &mut self,
         model_id: Option<&str>,
+        clear_scope: ipc_protocol::AstroSsdPromptCacheClearScope,
     ) -> Result<WorkerEvent, InferenceEngineError> {
         let clear_outcome = self
             .disk_store
-            .clear_astro_ssd_prompt_cache(model_id)
+            .clear_astro_ssd_prompt_cache_with_scope(model_id, clear_scope)
             .map_err(|error| InferenceEngineError::Fatal {
                 reason: format!("failed to clear ANE astro_ssd_prompt_cache: {error}"),
             })?;

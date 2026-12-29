@@ -55,7 +55,7 @@ pub use astro_ssd_prompt_cache::{
     astro_ssd_prompt_cache_boundary_completed_prefill_chunk_tokens,
     astro_ssd_prompt_cache_clamped_prefill_chunk_end,
     astro_ssd_prompt_cache_partial_tail_capture_end, build_astro_ssd_prompt_cache_stats_event,
-    clear_astro_ssd_prompt_cache_directory,
+    clear_astro_ssd_prompt_cache_directory, clear_astro_ssd_prompt_cache_directory_with_scope,
 };
 
 #[cfg(feature = "direct-mlx")]

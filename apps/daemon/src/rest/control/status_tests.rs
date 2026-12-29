@@ -162,3 +162,47 @@ fn should_attach_ngram_database_progress_with_determinate_and_indeterminate_step
     assert_eq!(indeterminate_json["progress"]["completed_steps"], 0);
     assert_eq!(indeterminate_json["progress"]["total_steps"], 0);
 }
+
+#[test]
+fn should_attach_prompt_preparation_progress_for_restore_vision_and_setup_stages() {
+    for (stage, expected_phase, completed, total) in [
+        (
+            ipc_protocol::PromptPreparationStage::RestoringAstroSsdPromptCache,
+            "restoring_prompt_cache",
+            12,
+            39,
+        ),
+        (
+            ipc_protocol::PromptPreparationStage::EncodingImages,
+            "encoding_images",
+            3,
+            18,
+        ),
+        (
+            ipc_protocol::PromptPreparationStage::PreparingPrompt,
+            "preparing_prompt",
+            0,
+            0,
+        ),
+    ] {
+        let mut status_json = serde_json::json!({});
+        super::attach_active_request_progress(
+            &mut status_json,
+            crate::ActiveRequestProgress::PromptPreparation {
+                stage,
+                completed_units: completed,
+                total_units: total,
+                request_started_at: tokio::time::Instant::now(),
+                elapsed_millis: 1_250,
+            },
+        );
+        assert_eq!(status_json["progress"]["phase"], expected_phase);
+        assert_eq!(status_json["progress"]["completed_steps"], completed);
+        assert_eq!(status_json["progress"]["total_steps"], total);
+        assert!(
+            status_json["progress"]["elapsed_ms"]
+                .as_u64()
+                .is_some_and(|elapsed| elapsed >= 1_250)
+        );
+    }
+}

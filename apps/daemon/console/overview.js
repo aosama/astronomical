@@ -8,6 +8,9 @@
 // the model doing the work rather than the stage. A phase missing from this table
 // shows as "Working", because an internal name means nothing on this page.
 const OVERVIEW_PHASE_LABELS = new Map([
+    ["preparing_prompt", "Preparing prompt"],
+    ["restoring_prompt_cache", "Restoring prompt cache"],
+    ["encoding_images", "Encoding images"],
     ["target", "Reading prompt"],
     ["generation_preparation", "Preparing"],
     ["generation", "Generating"],
@@ -17,6 +20,10 @@ const OVERVIEW_PHASE_LABELS = new Map([
     ["decoding", "Finishing image"],
     ["encoding_image", "Saving image"],
     ["ngram_database", "N-Gram memory"],
+]);
+const OVERVIEW_PROMPT_PREPARATION_UNITS = new Map([
+    ["restoring_prompt_cache", "blocks"],
+    ["encoding_images", "images"],
 ]);
 const OVERVIEW_IMAGE_PHASES = new Set(["preparing", "encoding_prompt", "denoising", "decoding", "encoding_image"]);
 
@@ -160,6 +167,18 @@ function overviewWorkingPresentation(statusDocument, progress, modelTitle) {
         + (progress.phase === "target" && typeof neuralEnginePhaseSuffix === "function"
             ? neuralEnginePhaseSuffix(statusDocument) : "");
     const elapsedMilliseconds = progress.elapsed_ms || 0;
+    if (progress.phase === "preparing_prompt" || OVERVIEW_PROMPT_PREPARATION_UNITS.has(progress.phase)) {
+        const completedSteps = progress.completed_steps || 0;
+        const totalSteps = progress.total_steps || 0;
+        const unitNoun = OVERVIEW_PROMPT_PREPARATION_UNITS.get(progress.phase);
+        const unitDetail = totalSteps > 0 && unitNoun
+            ? completedSteps + " of " + totalSteps + " " + unitNoun + " · "
+            : "";
+        return { state: "working", stateLabel, modelTitle,
+            fillPercent: totalSteps > 0 ? Math.min(100, (completedSteps / totalSteps) * 100) : 0,
+            detail: unitDetail + formatOverviewSeconds(elapsedMilliseconds),
+            unloadText: "" };
+    }
     if (progress.phase === "ngram_database") {
         const completedSteps = progress.completed_steps || 0;
         const totalSteps = progress.total_steps || 0;

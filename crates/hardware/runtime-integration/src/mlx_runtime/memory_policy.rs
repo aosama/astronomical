@@ -162,12 +162,7 @@ impl MlxRuntime {
     /// peak) rather than three independent reads that could straddle a
     /// reclamation event.
     pub fn memory_snapshot(&self) -> Result<MlxMemorySnapshot, MlxRuntimeError> {
-        Ok(MlxMemorySnapshot {
-            active_memory_bytes: mlx_bridge::active_memory_bytes()
-                .map_err(MlxRuntimeError::from)?,
-            mlx_buffer_cache_bytes: mlx_buffer_cache_bytes().map_err(MlxRuntimeError::from)?,
-            peak_memory_bytes: mlx_bridge::peak_memory_bytes().map_err(MlxRuntimeError::from)?,
-        })
+        sample_process_mlx_memory_snapshot()
     }
 
     /// Resets MLX's process-local peak active-memory counter.
@@ -366,4 +361,15 @@ fn set_memory_limits(memory_limits: MlxMemoryLimits) -> Result<(), MlxRuntimeErr
         return Err(mlx_buffer_cache_error);
     }
     Ok(())
+}
+
+/// Samples process-wide MLX allocator bytes directly without requiring an
+/// [`MlxRuntime`] handle (used by dedicated GPU maintenance tasks such as
+/// Qwen4 Layer-1 PLE N-gram compilation).
+pub fn sample_process_mlx_memory_snapshot() -> Result<MlxMemorySnapshot, MlxRuntimeError> {
+    Ok(MlxMemorySnapshot {
+        active_memory_bytes: mlx_bridge::active_memory_bytes().map_err(MlxRuntimeError::from)?,
+        mlx_buffer_cache_bytes: mlx_buffer_cache_bytes().map_err(MlxRuntimeError::from)?,
+        peak_memory_bytes: mlx_bridge::peak_memory_bytes().map_err(MlxRuntimeError::from)?,
+    })
 }

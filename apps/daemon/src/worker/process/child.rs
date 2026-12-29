@@ -385,9 +385,13 @@ impl WorkerProcess {
     pub async fn clear_astro_ssd_prompt_cache(
         &mut self,
         model_id: Option<String>,
+        clear_scope: ipc_protocol::AstroSsdPromptCacheClearScope,
     ) -> Result<(), WorkerControlError> {
-        self.send_command_with_timeout(&WorkerCommand::ClearAstroSsdPromptCache { model_id })
-            .await
+        self.send_command_with_timeout(&WorkerCommand::ClearAstroSsdPromptCache {
+            model_id,
+            clear_scope,
+        })
+        .await
     }
 
     /// Dispatches a Qwen4 Layer-1 PLE N-gram job to the worker process.

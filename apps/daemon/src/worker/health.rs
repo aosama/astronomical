@@ -165,6 +165,15 @@ impl From<ExpertResidencySnapshot> for PreparationResidencyCounts {
 /// Per-request progress snapshot copied directly from one worker progress event.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ActiveRequestProgress {
+    /// Pre-prefill request preparation (`astro_ssd_prompt_cache` restore or vision encoding).
+    PromptPreparation {
+        stage: ipc_protocol::PromptPreparationStage,
+        completed_units: u32,
+        total_units: u32,
+        /// Daemon wall-clock origin used only for live status presentation.
+        request_started_at: Instant,
+        elapsed_millis: u64,
+    },
     /// Accumulated prompt-processing progress for the active request.
     Prefill {
         prompt_processing_phase: WorkerPromptProcessingPhase,
@@ -259,6 +268,7 @@ pub struct AstroSsdPromptCacheSummary {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PendingAstroSsdPromptCacheClear {
     pub model_id: Option<String>,
+    pub clear_scope: ipc_protocol::AstroSsdPromptCacheClearScope,
 }
 
 impl AstroSsdPromptCacheSummary {

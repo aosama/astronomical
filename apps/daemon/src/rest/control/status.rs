@@ -460,47 +460,23 @@ fn attach_active_request_progress(
     progress: ActiveRequestProgress,
 ) {
     match progress {
-        ActiveRequestProgress::Prefill {
-            prompt_processing_phase,
-            processed_tokens,
-            total_tokens,
-            elapsed_millis,
+        ActiveRequestProgress::PromptPreparation {
+            stage,
+            completed_units,
+            total_units,
             request_started_at,
-            completed_prefill_chunk_tokens,
-            prompt_layer_progress,
+            elapsed_millis,
         } => {
-            let publishes_whole_prompt_layers =
-                prompt_layer_progress.is_some_and(|layer_progress| {
-                    is_whole_prompt_layer_progress(processed_tokens, total_tokens, layer_progress)
-                });
-            let reported_processed_tokens = if publishes_whole_prompt_layers {
-                processed_tokens
-            } else {
-                crate::worker::generation::prefill_progress::running_prefill_token_count(
-                    processed_tokens,
-                    total_tokens,
-                    prompt_layer_progress,
-                )
-            };
-            let live_elapsed_millis = prompt_progress_elapsed_millis(
-                reported_processed_tokens,
-                total_tokens,
+            status_json["progress"] = prompt_preparation_progress_json(
+                stage,
+                completed_units,
+                total_units,
+                request_started_at,
                 elapsed_millis,
-                request_started_at.elapsed(),
             );
-            status_json["progress"] = serde_json::json!({
-                "phase": prompt_processing_phase,
-                "processed_tokens": reported_processed_tokens,
-                "total_tokens": total_tokens,
-                "elapsed_ms": live_elapsed_millis,
-            });
-            if let Some(completed_prefill_chunk_tokens) = completed_prefill_chunk_tokens {
-                status_json["progress"]["completed_prefill_chunk_tokens"] =
-                    serde_json::json!(completed_prefill_chunk_tokens);
-            }
-            if publishes_whole_prompt_layers {
-                attach_prompt_layer_progress(status_json, prompt_layer_progress);
-            }
+        }
+        prefill @ ActiveRequestProgress::Prefill { .. } => {
+            attach_prefill_progress(status_json, prefill);
         }
         ActiveRequestProgress::Generation {
             generated_token_count,
@@ -554,6 +530,69 @@ fn attach_active_request_progress(
             );
         }
     }
+}
+
+fn attach_prefill_progress(status_json: &mut serde_json::Value, progress: ActiveRequestProgress) {
+    let ActiveRequestProgress::Prefill {
+        prompt_processing_phase,
+        processed_tokens,
+        total_tokens,
+        elapsed_millis,
+        request_started_at,
+        completed_prefill_chunk_tokens,
+        prompt_layer_progress,
+    } = progress
+    else {
+        return;
+    };
+    let publishes_whole_prompt_layers = prompt_layer_progress.is_some_and(|layer_progress| {
+        is_whole_prompt_layer_progress(processed_tokens, total_tokens, layer_progress)
+    });
+    let reported_processed_tokens = if publishes_whole_prompt_layers {
+        processed_tokens
+    } else {
+        crate::worker::generation::prefill_progress::running_prefill_token_count(
+            processed_tokens,
+            total_tokens,
+            prompt_layer_progress,
+        )
+    };
+    let live_elapsed_millis = prompt_progress_elapsed_millis(
+        reported_processed_tokens,
+        total_tokens,
+        elapsed_millis,
+        request_started_at.elapsed(),
+    );
+    status_json["progress"] = serde_json::json!({
+        "phase": prompt_processing_phase,
+        "processed_tokens": reported_processed_tokens,
+        "total_tokens": total_tokens,
+        "elapsed_ms": live_elapsed_millis,
+    });
+    if let Some(completed_prefill_chunk_tokens) = completed_prefill_chunk_tokens {
+        status_json["progress"]["completed_prefill_chunk_tokens"] =
+            serde_json::json!(completed_prefill_chunk_tokens);
+    }
+    if publishes_whole_prompt_layers {
+        attach_prompt_layer_progress(status_json, prompt_layer_progress);
+    }
+}
+
+fn prompt_preparation_progress_json(
+    stage: ipc_protocol::PromptPreparationStage,
+    completed_units: u32,
+    total_units: u32,
+    request_started_at: tokio::time::Instant,
+    elapsed_millis: u64,
+) -> serde_json::Value {
+    let live_elapsed_millis = elapsed_millis
+        .max(u64::try_from(request_started_at.elapsed().as_millis()).unwrap_or(u64::MAX));
+    serde_json::json!({
+        "phase": stage.status_phase_label(),
+        "completed_steps": completed_units,
+        "total_steps": total_units,
+        "elapsed_ms": live_elapsed_millis,
+    })
 }
 
 fn ngram_database_progress_json(

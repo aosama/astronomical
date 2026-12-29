@@ -36,4 +36,20 @@ final class EverydayMemoryRowTests: XCTestCase {
     let overLimit = try statusDocument(activeBytes: 40 * oneGigabyte, ceilingBytes: 36 * oneGigabyte)
     XCTAssertEqual(overLimit.everydayMemoryFillFraction, 1, accuracy: 0.0001)
   }
+
+  func test_should_show_live_memory_usage_during_ngram_database_gpu_job() throws {
+    let activeBytes = 21 * oneGigabyte
+    let ceilingBytes = 33 * oneGigabyte
+    let statusJSON =
+      """
+      {"status":"ready","activity":"ngram_database","mlx_memory_ceiling_bytes":\(ceilingBytes),"mlx_memory_snapshot":{"source":"ngram_database","active_memory_bytes":\(activeBytes),"mlx_buffer_cache_bytes":0,"peak_memory_bytes":\(activeBytes),"expert_payload_bytes":0,"model_core_payload_bytes":\(activeBytes),"context_state_payload_bytes":0}}
+      """
+    let ngramStatus = try JSONDecoder().decode(DaemonStatusDocument.self, from: Data(statusJSON.utf8))
+    XCTAssertEqual(ngramStatus.everydayMemoryTitle, "21.00 GB of 33.00 GB")
+    XCTAssertEqual(
+      ngramStatus.everydayMemoryFillFraction,
+      Double(activeBytes) / Double(ceilingBytes),
+      accuracy: 0.0001
+    )
+  }
 }

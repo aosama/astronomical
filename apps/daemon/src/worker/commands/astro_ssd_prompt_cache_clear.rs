@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use ipc_protocol::WorkerEvent;
+use ipc_protocol::{AstroSsdPromptCacheClearScope, WorkerEvent};
 use tokio::sync::{Semaphore, oneshot};
 use tokio::time::timeout;
 
@@ -25,13 +25,14 @@ pub(in crate::worker) const ASTRO_SSD_PROMPT_CACHE_CLEAR_TIMEOUT: Duration =
 pub(in crate::worker) async fn apply_astro_ssd_prompt_cache_clear(
     worker_loop_state: &mut WorkerLoopState<'_>,
     model_id: Option<String>,
+    clear_scope: AstroSsdPromptCacheClearScope,
     astro_ssd_prompt_cache_clear_timeout: Duration,
 ) -> Result<AstroSsdPromptCacheClearOutcome, WorkerControlError> {
     let requested_model_id = model_id.clone();
     let clear_result = timeout(astro_ssd_prompt_cache_clear_timeout, async {
         worker_loop_state
             .worker_process
-            .clear_astro_ssd_prompt_cache(model_id.clone())
+            .clear_astro_ssd_prompt_cache(model_id.clone(), clear_scope)
             .await?;
         loop {
             let worker_event = worker_loop_state
@@ -108,6 +109,7 @@ pub(in crate::worker) async fn apply_pending_astro_ssd_prompt_cache_clear_if_idl
     let _clear_result = apply_astro_ssd_prompt_cache_clear(
         worker_loop_state,
         pending_clear.model_id,
+        pending_clear.clear_scope,
         ASTRO_SSD_PROMPT_CACHE_CLEAR_TIMEOUT,
     )
     .await;
@@ -116,6 +118,7 @@ pub(in crate::worker) async fn apply_pending_astro_ssd_prompt_cache_clear_if_idl
 /// Queues a busy clear or applies it synchronously while the worker is idle.
 pub(in crate::worker) async fn handle_astro_ssd_prompt_cache_clear_command(
     model_id: Option<String>,
+    clear_scope: AstroSsdPromptCacheClearScope,
     clear_sender: oneshot::Sender<Result<AstroSsdPromptCacheClearOutcome, WorkerControlError>>,
     pending_astro_ssd_prompt_cache_clear: &mut Option<PendingAstroSsdPromptCacheClear>,
     worker_loop_state: &mut WorkerLoopState<'_>,
@@ -127,7 +130,10 @@ pub(in crate::worker) async fn handle_astro_ssd_prompt_cache_clear_command(
         active_generation_permits,
         generation_queue_permits,
     ) {
-        *pending_astro_ssd_prompt_cache_clear = Some(PendingAstroSsdPromptCacheClear { model_id });
+        *pending_astro_ssd_prompt_cache_clear = Some(PendingAstroSsdPromptCacheClear {
+            model_id,
+            clear_scope,
+        });
         crate::worker::health::publish_pending_astro_ssd_prompt_cache_clear(
             worker_loop_state.health_snapshot,
             pending_astro_ssd_prompt_cache_clear.clone(),
@@ -138,6 +144,7 @@ pub(in crate::worker) async fn handle_astro_ssd_prompt_cache_clear_command(
     let clear_outcome = apply_astro_ssd_prompt_cache_clear(
         worker_loop_state,
         model_id,
+        clear_scope,
         ASTRO_SSD_PROMPT_CACHE_CLEAR_TIMEOUT,
     )
     .await;

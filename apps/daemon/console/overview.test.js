@@ -554,3 +554,60 @@ test("should_surface_live_ngram_database_gpu_job_on_overview_even_without_ready_
     assert.equal(activeNgram.fillPercent, 65);
     assert.equal(activeNgram.detail, "[compile 65% 4bit-STE] Step 4/6 · 42.0 s");
 });
+
+test("should_surface_worker_reported_prompt_preparation_stages_on_overview", () => {
+    const context = createConsoleContext();
+    const restoring = evaluate(context, "overviewNowPresentation(statusForTest)", {
+        statusForTest: {
+            status: "ready",
+            activity: "prompt_processing",
+            ready_model_id: "Qwen4-Custom",
+            progress: {
+                phase: "restoring_prompt_cache",
+                completed_steps: 12,
+                total_steps: 39,
+                elapsed_ms: 600
+            }
+        }
+    });
+    assert.equal(restoring.state, "working");
+    assert.equal(restoring.stateLabel, "Restoring prompt cache");
+    assert.ok(Math.abs(restoring.fillPercent - (12 / 39) * 100) < 0.01);
+    assert.equal(restoring.detail, "12 of 39 blocks · 0.6 s");
+
+    const encoding = evaluate(context, "overviewNowPresentation(statusForTest)", {
+        statusForTest: {
+            status: "ready",
+            activity: "prompt_processing",
+            ready_model_id: "Qwen4-Custom",
+            progress: {
+                phase: "encoding_images",
+                completed_steps: 3,
+                total_steps: 18,
+                elapsed_ms: 7500
+            }
+        }
+    });
+    assert.equal(encoding.state, "working");
+    assert.equal(encoding.stateLabel, "Encoding images");
+    assert.ok(Math.abs(encoding.fillPercent - (3 / 18) * 100) < 0.01);
+    assert.equal(encoding.detail, "3 of 18 images · 7.5 s");
+
+    const preparing = evaluate(context, "overviewNowPresentation(statusForTest)", {
+        statusForTest: {
+            status: "ready",
+            activity: "prompt_processing",
+            ready_model_id: "Qwen4-Custom",
+            progress: {
+                phase: "preparing_prompt",
+                completed_steps: 0,
+                total_steps: 0,
+                elapsed_ms: 400
+            }
+        }
+    });
+    assert.equal(preparing.state, "working");
+    assert.equal(preparing.stateLabel, "Preparing prompt");
+    assert.equal(preparing.fillPercent, 0);
+    assert.equal(preparing.detail, "0.4 s");
+});
