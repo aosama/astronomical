@@ -63,6 +63,9 @@ use crate::qwen3_5_text::inference_execution::reply_drafting_record::{
 /// as many drafts as one with no cap (65.3 and 57.8 against 64.0 and 58.2
 /// tokens a second on a first turn and a follow-up).
 const STREAMED_DRAFT_TAP_ROW_LIMIT: usize = 4_096;
+/// Multi-stretch prompt-tap retention ceiling (`8,192` rows) when DFlash2 has
+/// `context_row_limit() == None` (#3641), keeping 5K sinks while bounding 100K+ prompts.
+const MAX_MULTI_STRETCH_PROMPT_TAP_ROWS: i32 = (STREAMED_DRAFT_TAP_ROW_LIMIT * 2) as i32;
 
 /// One reply's drafting with a hosted DFlash drafter.
 pub(in crate::qwen3_5_text) struct DraftTreeReplyDrafting {
@@ -112,6 +115,13 @@ impl DraftTreeReplyDrafting {
 
 fn fatal(description: &'static str) -> InferenceEngineError {
     text_generation::engine_errors::fatal_engine_error(description)
+}
+
+pub(super) fn effective_multi_stretch_prompt_tap_limit(configured: Option<i32>) -> i32 {
+    match configured {
+        Some(limit) if limit > 0 => limit.min(MAX_MULTI_STRETCH_PROMPT_TAP_ROWS),
+        _ => MAX_MULTI_STRETCH_PROMPT_TAP_ROWS,
+    }
 }
 
 /// Asks the forward about to run to keep the drafter's taps. The row limit
@@ -339,7 +349,9 @@ impl Qwen3_5EngineState {
         };
         drafting.session.append_tap_rows(
             model,
-            draft_runtime.drafter_configuration.context_row_limit(),
+            Some(effective_multi_stretch_prompt_tap_limit(
+                draft_runtime.drafter_configuration.context_row_limit(),
+            )),
             &tap_rows,
             first_position,
         )?;
@@ -674,3 +686,7 @@ fn next_token_to_run(
         .and_then(|drafting| drafting.emission_queue.pop_front());
     queued_or_pending_token(queued_token_id, active_request)
 }
+
+#[cfg(test)]
+#[path = "draft_tree_reply_drafting_tests.rs"]
+mod draft_tree_reply_drafting_tests;
