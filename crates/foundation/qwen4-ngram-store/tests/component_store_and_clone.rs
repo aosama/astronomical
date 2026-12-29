@@ -4,9 +4,7 @@
 use std::fs;
 use std::path::Path;
 
-use ngram_database_contract::{
-    FactCompileStatus, FactInputShape, StoredNgramFact, TouchedRowRecord, WhereClause,
-};
+use ngram_database_contract::{FactInputShape, WhereClause};
 use qwen4_ngram_store::catalog::{NgramCatalogStore, sha256_of_row_bytes};
 use qwen4_ngram_store::config::Qwen4CheckpointConfig;
 use qwen4_ngram_store::disk_inspector::{
@@ -137,13 +135,23 @@ fn build_synthetic_safetensors(directory: &Path, geometry: &Qwen4NgramGeometry) 
     fs::write(directory.join("model.safetensors"), file_bytes).expect("write model.safetensors");
 }
 
-#[test]
-fn should_create_distinct_custom_model_strip_upstream_provenance_and_keep_base_untouched() {
+fn setup_base_checkpoint_in_temp() -> (
+    tempfile::TempDir,
+    std::path::PathBuf,
+    std::path::PathBuf,
+    Qwen4CheckpointConfig,
+) {
     let temp = tempdir().expect("tempdir");
     let models_dir = temp.path().join("models");
     let base_dir = models_dir.join("org").join("qwen4-test");
     fs::create_dir_all(&base_dir).expect("create base dir");
     let base_config = write_synthetic_qwen4_checkpoint(&base_dir);
+    (temp, models_dir, base_dir, base_config)
+}
+
+#[test]
+fn should_create_distinct_custom_model_strip_upstream_provenance_and_keep_base_untouched() {
+    let (_temp, models_dir, base_dir, base_config) = setup_base_checkpoint_in_temp();
     let base_safetensors_before = fs::read(base_dir.join("model.safetensors")).expect("read base");
 
     // Base checkpoint is read-only and refuses mutations directly.
@@ -204,43 +212,45 @@ fn mutate_row_42_in_custom_model(
     slot: &WritableCloneSlot,
     base_config: &Qwen4CheckpointConfig,
 ) -> u64 {
+    write_custom_row_fact(slot, base_config, 42, "Project Zephyr", 0.03)
+}
+
+fn write_custom_row_fact(
+    slot: &WritableCloneSlot,
+    base_config: &Qwen4CheckpointConfig,
+    row_id: u64,
+    phrase: &str,
+    slope: f32,
+) -> u64 {
     let clone_map = SafetensorsShardMap::open(&slot.checkpoint_directory).expect("open shard map");
     let clone_store =
         NgramShardFileStore::open(base_config, &clone_map, true).expect("open writable store");
-    let original_bytes = clone_store.read_raw_head_row(42).expect("read row 42");
+    let original_bytes = clone_store.read_raw_head_row(row_id).expect("read row");
     let mut catalog = NgramCatalogStore::load_or_empty(&slot.catalog_path).expect("load catalog");
-    let pre_sha = catalog.ensure_original_backup(42, original_bytes);
-    let custom_values: Vec<f32> = (0..128).map(|idx| (idx as f32 - 64.0) * 0.03).collect();
+    let pre_sha = catalog.ensure_original_backup(row_id, original_bytes);
+    let custom_values: Vec<f32> = (0..128).map(|idx| (idx as f32 - 64.0) * slope).collect();
     let written_bytes = clone_store
-        .quantize_and_write_head_row(42, &custom_values)
-        .expect("write row 42");
+        .quantize_and_write_head_row(row_id, &custom_values)
+        .expect("write row");
     clone_store.sync_all().expect("sync clone");
-    let inspected_after = clone_store.inspect_head_row(42).expect("inspect 42");
+    let inspected_after = clone_store.inspect_head_row(row_id).expect("inspect row");
     let fact_id = catalog.allocate_id();
-    catalog.facts.push(StoredNgramFact {
-        id: fact_id,
-        fact: FactInputShape::PhraseFact {
-            phrase: "Project Zephyr".to_owned(),
-            fact_text: "Port 9471 in Zurich".to_owned(),
-        },
-        revision: 2,
-        target_probability: 0.96,
-        compile_elapsed_ms: 420.0,
-        compile_status: FactCompileStatus::Locked,
-        verified_phrasings: Vec::new(),
-        expression_provenance: None,
-        locality_check: None,
-        touched_rows: vec![TouchedRowRecord {
-            global_row_id: 42,
-            shard_index: inspected_after.coordinate.shard_index,
-            shard_local_row: inspected_after.coordinate.shard_local_row,
-            shard_file_name: inspected_after.shard_file_name,
-            weight_file_offset: inspected_after.weight_file_offset,
-            pre_insert_sha256: pre_sha,
-            active_sha256: sha256_of_row_bytes(&written_bytes),
-        }],
-        step_history: Vec::new(),
-    });
+    let mut entry = qwen4_ngram_store::test_support::build_sample_locked_fact(
+        fact_id,
+        row_id,
+        pre_sha,
+        sha256_of_row_bytes(&written_bytes),
+    );
+    entry.fact = FactInputShape::PhraseFact {
+        phrase: phrase.to_owned(),
+        fact_text: "Port 9471 in Zurich".to_owned(),
+    };
+    entry.revision = 2;
+    entry.touched_rows[0].shard_index = inspected_after.coordinate.shard_index;
+    entry.touched_rows[0].shard_local_row = inspected_after.coordinate.shard_local_row;
+    entry.touched_rows[0].shard_file_name = inspected_after.shard_file_name;
+    entry.touched_rows[0].weight_file_offset = inspected_after.weight_file_offset;
+    catalog.facts.push(entry);
     catalog
         .save_atomic(&slot.catalog_path)
         .expect("save catalog");
@@ -249,11 +259,7 @@ fn mutate_row_42_in_custom_model(
 
 #[test]
 fn should_reject_invalid_custom_names_duplicate_names_and_out_of_bounds_rows() {
-    let temp = tempdir().expect("tempdir");
-    let models_dir = temp.path().join("models");
-    let base_dir = models_dir.join("org").join("qwen4-test");
-    fs::create_dir_all(&base_dir).expect("create base dir");
-    let _ = write_synthetic_qwen4_checkpoint(&base_dir);
+    let (_temp, models_dir, base_dir, _) = setup_base_checkpoint_in_temp();
 
     for invalid_name in [
         "",
@@ -289,4 +295,48 @@ fn should_reject_invalid_custom_names_duplicate_names_and_out_of_bounds_rows() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn should_attribute_cross_entity_row_collisions_and_require_gpu_recompile_on_shared_row_delete() {
+    let (_temp, models_dir, base_dir, base_config) = setup_base_checkpoint_in_temp();
+    let custom_slot =
+        create_custom_ngram_model(&models_dir, "qwen4-test", &base_dir, "qwen4-collision")
+            .expect("create custom model");
+
+    let first_id = write_custom_row_fact(&custom_slot, &base_config, 42, "Project Zephyr", 0.03);
+    let second_id = write_custom_row_fact(
+        &custom_slot,
+        &base_config,
+        42,
+        "Different Entity Sharing Suffix",
+        -0.05,
+    );
+
+    let inspector = Qwen4DiskNgramInspector::open_readonly(custom_slot.clone()).expect("open");
+    let verified = inspector
+        .select_verified_facts(&WhereClause::default())
+        .expect("select verified");
+    assert_eq!(verified.len(), 2);
+    assert!(!verified[0].all_disk_rows_intact);
+    assert_eq!(verified[0].overwritten_row_count, 1);
+    assert_eq!(verified[0].colliding_fact_ids, vec![second_id]);
+    assert!(verified[1].all_disk_rows_intact);
+    assert_eq!(verified[1].overwritten_row_count, 0);
+    assert_eq!(verified[1].colliding_fact_ids, vec![first_id]);
+
+    // Deleting the second fact on disk MUST refuse zero-GPU deletion and require GPU recompile
+    // so surviving fact #1 never keeps deleted fact #2's weights on disk.
+    let delete_second = try_delete_facts_on_disk(
+        &custom_slot,
+        &WhereClause {
+            id: Some(second_id),
+            ..WhereClause::default()
+        },
+    )
+    .expect("attempt disk delete");
+    assert_eq!(delete_second, DiskDeleteOutcome::RequiresGpuRecompile);
+    let unchanged_catalog =
+        NgramCatalogStore::load_or_empty(&custom_slot.catalog_path).expect("reload catalog");
+    assert_eq!(unchanged_catalog.facts.len(), 2);
 }

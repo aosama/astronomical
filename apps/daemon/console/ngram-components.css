@@ -360,6 +360,9 @@
 /* Segmented Filter Control */
 .studio-segmented {
     display: inline-flex;
+    flex-wrap: nowrap;
+    max-width: 100%;
+    overflow-x: auto;
     gap: 4px;
     padding: 4px;
     border-radius: 10px;
@@ -367,6 +370,7 @@
 }
 
 .studio-segmented-btn {
+    flex: none;
     min-height: 34px;
     padding: 0 14px;
     border: 0;
@@ -376,12 +380,20 @@
     cursor: pointer;
     font-size: var(--text-xs);
     font-weight: var(--weight-label);
+    white-space: nowrap;
 }
 
 .studio-segmented-btn[aria-pressed="true"] {
     background: var(--surface);
     color: var(--ink);
     box-shadow: 0 0 0 1px var(--line-strong);
+}
+
+@media (forced-colors: active) {
+    .studio-segmented-btn[aria-pressed="true"] {
+        outline: 2px solid ButtonText;
+        outline-offset: -2px;
+    }
 }
 
 /* Native Modal <dialog> (Modern Web Guidance dialog & light-dismiss patterns) */

@@ -4,36 +4,19 @@
 
 const BINARY_GIGABYTE_BYTES = 1073741824;
 const NGRAM_STUDIO_DEFAULT_PAGE = "models";
-const NGRAM_STUDIO_PAGES = [
-    "models",
-    "facts",
-    "teach",
-    "sql",
-    "verify",
-    "xray",
-    "ablate",
-    "shards"
-];
+const NGRAM_STUDIO_PAGES = ["models", "facts", "teach", "sql", "verify", "xray", "ablate", "shards"];
 
 function resolveNgramStudioPage(pathnameText) {
     const cleanedPath = String(pathnameText ?? "").replace(/\/+$/, "");
-    if (!cleanedPath || cleanedPath === "/ngram") {
-        return NGRAM_STUDIO_DEFAULT_PAGE;
-    }
-    if (!cleanedPath.startsWith("/ngram/")) {
+    if (!cleanedPath || cleanedPath === "/ngram" || !cleanedPath.startsWith("/ngram/")) {
         return NGRAM_STUDIO_DEFAULT_PAGE;
     }
     const candidatePage = cleanedPath.slice("/ngram/".length).split("/")[0];
-    return NGRAM_STUDIO_PAGES.includes(candidatePage)
-        ? candidatePage
-        : NGRAM_STUDIO_DEFAULT_PAGE;
+    return NGRAM_STUDIO_PAGES.includes(candidatePage) ? candidatePage : NGRAM_STUDIO_DEFAULT_PAGE;
 }
 
 function buildNgramStudioPath(pageName) {
-    const safePage = NGRAM_STUDIO_PAGES.includes(pageName)
-        ? pageName
-        : NGRAM_STUDIO_DEFAULT_PAGE;
-    return "/ngram/" + safePage;
+    return "/ngram/" + (NGRAM_STUDIO_PAGES.includes(pageName) ? pageName : NGRAM_STUDIO_DEFAULT_PAGE);
 }
 
 function formatNgramGigabytes(byteCount) {
@@ -124,8 +107,9 @@ function summarizePhrasingSuite(verifiedPhrasings, targetProbability) {
     const phrasings = Array.isArray(verifiedPhrasings) ? verifiedPhrasings : [];
     if (phrasings.length === 0) {
         return {
-            summaryText: ((Number(targetProbability) || 0) * 100).toFixed(1) + "% mean prob",
-            heldOutNote: ""
+            summaryText: "Not verified yet (" + ((Number(targetProbability) || 0) * 100).toFixed(1) + "% train prob)",
+            heldOutNote: "",
+            isUnverified: true
         };
     }
     const supervised = phrasings.filter((item) => item.suite_role !== "generated_held_out");
@@ -134,8 +118,46 @@ function summarizePhrasingSuite(verifiedPhrasings, targetProbability) {
     const heldPassed = heldOut.filter((item) => item.passed === true).length;
     return {
         summaryText: supPassed + "/" + supervised.length + " test questions passed",
-        heldOutNote: heldOut.length > 0 ? heldPassed + "/" + heldOut.length + " new phrasings passed" : ""
+        heldOutNote: heldOut.length > 0 ? heldPassed + "/" + heldOut.length + " new phrasings passed" : "",
+        isUnverified: false
     };
+}
+
+function collectFallbackCollidingFactIds(records, selfFactId, selfTouchedRows) {
+    const peerIds = new Set();
+    const selfRowIds = new Set(
+        selfTouchedRows
+            .map((row) => row?.global_row_id)
+            .filter((rowId) => Number.isInteger(rowId))
+    );
+    if (selfRowIds.size === 0) return [];
+    for (const candidate of records) {
+        const otherId = candidate?.stored?.id;
+        if (!Number.isInteger(otherId) || otherId === selfFactId) continue;
+        for (const otherRow of (candidate?.stored?.touched_rows || [])) {
+            if (selfRowIds.has(otherRow?.global_row_id)) {
+                peerIds.add(otherId);
+                break;
+            }
+        }
+    }
+    return Array.from(peerIds).sort((left, right) => left - right);
+}
+
+function formatRowIntegrityText(totalRows, isIntact, overwrittenRowCount, collidingFactIds) {
+    const peers = (Array.isArray(collidingFactIds) ? collidingFactIds : [])
+        .map((factId) => "#" + factId)
+        .join(", ");
+    if (!isIntact) {
+        const overwritten = Math.max(1, Number(overwrittenRowCount) || totalRows || 1);
+        return peers
+            ? (overwritten + "/" + totalRows + " rows overwritten by " + peers)
+            : (overwritten + "/" + totalRows + " rows overwritten on disk");
+    }
+    if (peers) {
+        return totalRows + " rows · Verified · shares rows with " + peers;
+    }
+    return totalRows + " rows · Verified on disk";
 }
 
 function mapVerifiedFactRows(factsPayload) {
@@ -147,23 +169,37 @@ function mapVerifiedFactRows(factsPayload) {
         const touchedRows = Array.isArray(stored.touched_rows) ? stored.touched_rows : [];
         const isIntact = entry.all_disk_rows_intact === true;
         const isRefining = stored.compile_status === "refining";
+        const collidingFactIds = Array.isArray(entry.colliding_fact_ids) && entry.colliding_fact_ids.length > 0
+            ? entry.colliding_fact_ids
+            : collectFallbackCollidingFactIds(records, stored.id, touchedRows);
+        const overwrittenRowCount = !isIntact
+            ? Math.max(1, Number(entry.overwritten_row_count) || touchedRows.length || 1)
+            : 0;
         const suite = summarizePhrasingSuite(stored.verified_phrasings, stored.target_probability);
         const localityRegressions = Array.isArray(stored.locality_check?.regressions)
             ? stored.locality_check.regressions.length
             : 0;
+        const statusKey = !isIntact ? "overwritten" : (isRefining ? "needs-polish" : "ready");
+        const statusText = !isIntact ? "Overwritten" : (isRefining ? "Needs Polish" : "Ready");
+        const statusTone = !isIntact ? "danger" : (isRefining ? "warn" : "ok");
         return {
             id: stored.id,
             idLabel: "#" + stored.id + " (r" + (stored.revision || 1) + ")",
             triggerText: isTriple ? (fact.entity || "—") : (fact.phrase || "—"),
             relationText: isTriple ? (fact.relation || "—") : "",
             valueText: isTriple ? (fact.value || "—") : (fact.fact_text || "—"),
-            rowsText: touchedRows.length + " rows · " + (isIntact ? "Verified on disk" : "Disk mismatch"),
+            rowsText: formatRowIntegrityText(touchedRows.length, isIntact, overwrittenRowCount, collidingFactIds),
             isIntact,
+            isRefining,
+            isUnverified: suite.isUnverified,
+            overwrittenRowCount,
+            collidingFactIds,
             phrasingsText: suite.summaryText,
             heldOutNote: suite.heldOutNote,
             localityRegressions,
-            statusText: isRefining ? "Finishing…" : (isIntact ? "Ready" : "Changed"),
-            statusTone: isRefining ? "warn" : (isIntact ? "ok" : "danger"),
+            statusKey,
+            statusText,
+            statusTone,
             defaultQuestion: buildFactProbeQuestion(fact),
             rawStored: stored
         };
@@ -172,26 +208,38 @@ function mapVerifiedFactRows(factsPayload) {
 
 function summarizeFactCounts(mappedRows) {
     const rows = Array.isArray(mappedRows) ? mappedRows : [];
-    let readyCount = 0;
-    let finishingCount = 0;
-    let mismatchCount = 0;
+    let readyCount = 0, needsPolishCount = 0, overwrittenCount = 0;
     for (const row of rows) {
-        if (row.statusTone === "warn") finishingCount += 1;
-        else if (row.statusTone === "danger") mismatchCount += 1;
+        if (row.statusKey === "overwritten") overwrittenCount += 1;
+        else if (row.statusKey === "needs-polish") needsPolishCount += 1;
         else readyCount += 1;
     }
-    return { total: rows.length, readyCount, finishingCount, mismatchCount };
+    return {
+        total: rows.length,
+        readyCount,
+        needsPolishCount,
+        overwrittenCount,
+        finishingCount: needsPolishCount,
+        mismatchCount: overwrittenCount
+    };
 }
 
 function filterVerifiedFactRows(mappedRows, searchQuery, statusFilter) {
     const filterKey = String(statusFilter ?? "all").toLowerCase();
     const needle = String(searchQuery ?? "").trim().toLowerCase();
     return (Array.isArray(mappedRows) ? mappedRows : []).filter((row) => {
-        if (filterKey === "ready" && row.statusTone !== "ok") return false;
-        if (filterKey === "finishing" && row.statusTone !== "warn") return false;
+        if (filterKey === "ready" && row.statusKey !== "ready") return false;
+        if ((filterKey === "needs-polish" || filterKey === "finishing") && row.statusKey !== "needs-polish") {
+            return false;
+        }
+        if ((filterKey === "overwritten" || filterKey === "changed") && row.statusKey !== "overwritten") {
+            return false;
+        }
         if (!needle) return true;
-        const haystack = (row.triggerText + " " + row.relationText + " " + row.valueText + " " + row.idLabel)
-            .toLowerCase();
+        const haystack = (
+            row.triggerText + " " + row.relationText + " " + row.valueText
+            + " " + row.idLabel + " " + row.rowsText
+        ).toLowerCase();
         return haystack.includes(needle);
     });
 }
@@ -296,7 +344,7 @@ function buildFactCardMetricsDom(rowModel) {
         item.appendChild(createStudioTextElement("span", "", textValue));
         metrics.appendChild(item);
     };
-    addMetric(rowModel.phrasingsText, rowModel.statusTone === "warn" ? "warn" : "ok");
+    addMetric(rowModel.phrasingsText, (rowModel.isRefining || rowModel.isUnverified) ? "warn" : "ok");
     if (rowModel.heldOutNote) {
         addMetric(rowModel.heldOutNote, null);
     }
@@ -355,6 +403,15 @@ function createFactCardElement(rowModel, actionCallbacks) {
 
     const footer = createStudioTextElement("footer", "studio-fact-card-footer", "");
     const primaryActions = createStudioTextElement("div", "studio-fact-actions-primary", "");
+    if (rowModel.statusKey === "overwritten" && actionCallbacks.onRepairFact) {
+        const repairBtn = createCompactButton("Recompile", "button-primary", () => actionCallbacks.onRepairFact(rowModel));
+        repairBtn.setAttribute("aria-label", "Recompile " + rowModel.triggerText);
+        primaryActions.appendChild(repairBtn);
+    } else if (rowModel.statusKey === "needs-polish" && actionCallbacks.onPolishFact) {
+        const polishBtn = createCompactButton("Polish", "button-primary", () => actionCallbacks.onPolishFact(rowModel));
+        polishBtn.setAttribute("aria-label", "Polish " + rowModel.triggerText);
+        primaryActions.appendChild(polishBtn);
+    }
     primaryActions.appendChild(createCompactButton("Test Recall", "button-secondary", () => actionCallbacks.onVerify(rowModel.defaultQuestion)));
     primaryActions.appendChild(createCompactButton("Compare On/Off", "button-secondary", () => actionCallbacks.onAblate(rowModel.defaultQuestion)));
     primaryActions.appendChild(createGhostButton("Inspect Phrase", false, () => actionCallbacks.onExplore(rowModel.defaultQuestion)));
@@ -475,7 +532,7 @@ function buildTeachReportModel(outcome) {
             headline: isRefining
                 ? "Fact saved — some question styles still need polish"
                 : "Fact learned and saved into model memory",
-            statusPillText: isRefining ? "Finishing…" : "Ready",
+            statusPillText: isRefining ? "Needs Polish" : "Ready",
             statusTone: isRefining ? "warn" : "ok",
             subtitle: outcome?.status_message || "",
             triggerLabel: "",

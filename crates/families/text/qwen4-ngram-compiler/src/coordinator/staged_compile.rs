@@ -8,6 +8,10 @@ use ngram_database_contract::{
     PhrasingVerificationRecord, TouchedRowRecord, does_reply_satisfy_all_facts,
 };
 
+pub use crate::coordinator::compile_summary::GroupCompileSummary;
+use crate::coordinator::compile_summary::{
+    build_summary_from_verifications, format_dual_verification_reply,
+};
 use crate::coordinator::database::Qwen4NgramCompilerSession;
 use crate::coordinator::staged_polish::PolishGroupRequest;
 use crate::error::Qwen4NgramCompilerError;
@@ -22,14 +26,6 @@ use crate::target_rows::{
     select_fact_group_ngram_rows,
 };
 use crate::target_sequences::{build_group_question_templates, primary_question_for_fact};
-
-/// Summary returned after compiling and verifying one phrase group.
-#[derive(Clone, Debug)]
-pub struct GroupCompileSummary {
-    pub compile_status: FactCompileStatus,
-    pub status_message: String,
-    pub restored_row_count: usize,
-}
 
 const VERIFICATION_MAX_NEW_TOKENS: usize = 64;
 const MIN_VERIFIED_FIRST_TOKEN_PROBABILITY: f32 = 0.42;
@@ -391,6 +387,7 @@ impl Qwen4NgramCompilerSession {
         };
         let mut summary = build_summary_from_verifications(
             status,
+            args.budget_mode,
             verifications,
             args.started_at.elapsed().as_secs_f32(),
             args.restored_row_count,
@@ -605,72 +602,4 @@ fn should_yield_to_background(
 ) -> bool {
     mode == CompileBudgetMode::ForegroundBudgeted
         && started_at.elapsed() >= Duration::from_secs(budget_secs.saturating_sub(4))
-}
-
-fn build_summary_from_verifications(
-    compile_status: FactCompileStatus,
-    verifications: &[PhrasingVerificationRecord],
-    elapsed_secs: f32,
-    restored_row_count: usize,
-) -> GroupCompileSummary {
-    let total = verifications.len();
-    let passed = verifications.iter().filter(|rec| rec.passed).count();
-    let remaining = total.saturating_sub(passed);
-    let breakdown = suite_breakdown_note(verifications);
-    let status_message = match compile_status {
-        FactCompileStatus::Locked => {
-            format!("Locked all {total}/{total} phrasings{breakdown} in {elapsed_secs:.1}s.")
-        }
-        FactCompileStatus::Refining => format!(
-            "Verified {passed}/{total} phrasings{breakdown} in {elapsed_secs:.1}s; continuing background compilation for {remaining} remaining phrasing(s)."
-        ),
-    };
-    GroupCompileSummary {
-        compile_status,
-        status_message,
-        restored_row_count,
-    }
-}
-
-/// Parenthesized role breakdown appended to compile status messages when model-generated
-/// expressions participated; empty for template-only compiles (issue #3599 Option E).
-fn suite_breakdown_note(verifications: &[PhrasingVerificationRecord]) -> String {
-    let template_count = verifications
-        .iter()
-        .filter(|rec| rec.suite_role == PhrasingSuiteRole::Template)
-        .count();
-    let supervised_count = verifications
-        .iter()
-        .filter(|rec| rec.suite_role == PhrasingSuiteRole::GeneratedSupervised)
-        .count();
-    let held_out_count = verifications
-        .iter()
-        .filter(|rec| rec.suite_role == PhrasingSuiteRole::GeneratedHeldOut)
-        .count();
-    if supervised_count + held_out_count == 0 {
-        return String::new();
-    }
-    format!(
-        " ({template_count} template, {supervised_count} generated-supervised, {held_out_count} generated-held-out)"
-    )
-}
-
-fn format_dual_verification_reply(
-    off_reply: &str,
-    off_top1: f32,
-    off_ok: bool,
-    high_visible: Option<&str>,
-    high_ok: bool,
-    multi_turn_ok: bool,
-) -> String {
-    if off_ok && high_ok && multi_turn_ok {
-        return high_visible.unwrap_or(off_reply).trim().to_owned();
-    }
-    let high_summary = high_visible.unwrap_or("<unclosed </think>>");
-    format!(
-        "off(ok={off_ok}, p1={:.0}%): '{}' | high(ok={high_ok}, mt={multi_turn_ok}): '{}'",
-        off_top1 * 100.0,
-        off_reply.trim(),
-        high_summary.trim()
-    )
 }

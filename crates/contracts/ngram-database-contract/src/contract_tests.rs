@@ -132,6 +132,17 @@ fn should_preserve_backward_compatible_defaults_and_byte_lengths() {
     // Fields introduced after this catalog was written default cleanly.
     assert!(parsed_fact.expression_provenance.is_none());
     assert!(parsed_fact.locality_check.is_none());
+    assert_eq!(parsed_fact.polish_attempts, 0);
+
+    let legacy_verified_json = serde_json::json!({
+        "stored": serde_json::from_str::<serde_json::Value>(legacy_fact_json).expect("json"),
+        "all_disk_rows_intact": false,
+        "live_mean_row_l2_norm": 1.25
+    });
+    let parsed_verified: crate::VerifiedSelectedFact =
+        serde_json::from_value(legacy_verified_json).expect("legacy verified fact");
+    assert_eq!(parsed_verified.overwritten_row_count, 0);
+    assert!(parsed_verified.colliding_fact_ids.is_empty());
 
     // Round-trip a fact carrying a locality battery record with one regression.
     let record = LocalityCheckRecord {

@@ -143,10 +143,12 @@ function updateFactsFilterTabLabels(mappedRows) {
     const counts = summarizeFactCounts(mappedRows);
     const allTab = document.getElementById("ngram-facts-tab-all");
     const readyTab = document.getElementById("ngram-facts-tab-ready");
-    const finishingTab = document.getElementById("ngram-facts-tab-finishing");
+    const needsPolishTab = document.getElementById("ngram-facts-tab-needs-polish");
+    const overwrittenTab = document.getElementById("ngram-facts-tab-overwritten");
     if (allTab) allTab.textContent = "All (" + counts.total + ")";
     if (readyTab) readyTab.textContent = "Ready (" + counts.readyCount + ")";
-    if (finishingTab) finishingTab.textContent = "Finishing (" + counts.finishingCount + ")";
+    if (needsPolishTab) needsPolishTab.textContent = "Needs Polish (" + counts.needsPolishCount + ")";
+    if (overwrittenTab) overwrittenTab.textContent = "Overwritten (" + counts.overwrittenCount + ")";
     for (const button of document.querySelectorAll("[data-facts-status-filter]")) {
         button.setAttribute("aria-pressed", String(button.dataset.factsStatusFilter === activeFactsStatusFilter));
     }
@@ -156,7 +158,7 @@ function renderFilteredFactsTable(forceRerender) {
     updateFactsFilterTabLabels(cachedMappedFacts);
     const filterValue = document.getElementById("ngram-facts-filter")?.value || "";
     const visibleRows = filterVerifiedFactRows(cachedMappedFacts, filterValue, activeFactsStatusFilter);
-    const hasRefining = cachedMappedFacts.some((rowModel) => rowModel.statusTone === "warn");
+    const hasRefining = cachedMappedFacts.some((rowModel) => rowModel.isRefining === true);
     syncPendingRefinementButton(hasRefining);
 
     const nextSignature = buildFactsRenderSignature(
@@ -184,6 +186,8 @@ function renderFilteredFactsTable(forceRerender) {
                 else expandedFactAnswerIds.delete(factId);
             },
             onDetails: (rowModel) => openFactDetailsModal(rowModel),
+            onPolishFact: (rowModel) => void runSingleFactRefinement(rowModel),
+            onRepairFact: (rowModel) => void repairOverwrittenFact(rowModel),
             onVerify: openVerifyPageForQuestion,
             onExplore: openXrayPageForQuestion,
             onAblate: openAblatePageForQuestion,
@@ -482,7 +486,7 @@ async function runNgramCausalAblation() {
 
 async function runPendingRefinements() {
     startStudioActivity(
-        "Finishing pending facts…",
+        "Polishing pending facts…",
         "Polishing remaining question phrasings on GPU…",
         "refine"
     );
@@ -496,12 +500,53 @@ async function runPendingRefinements() {
         const remaining = Number(refined?.remaining_pending_groups || 0);
         const completed = Number(refined?.refined_phrase_groups || 0);
         const summary = remaining > 0
-            ? ("Polished " + completed + " topic group(s); " + remaining + " pending group(s) remain — click Finish Pending Facts again to continue.")
+            ? ("Polished " + completed + " topic group(s); " + remaining + " pending group(s) remain — click Polish Pending Facts again to continue.")
             : "Finished polishing pending facts.";
         finishStudioActivity("Pending facts updated", summary, remaining > 0 ? "warn" : false);
     } catch (error) {
-        finishStudioActivity("Could not finish pending facts", error.message, true);
+        finishStudioActivity("Could not polish pending facts", error.message, true);
     }
+}
+
+async function runSingleFactRefinement(rowModel) {
+    if (!rowModel || !Number.isInteger(rowModel.id)) return;
+    startStudioActivity(
+        "Polishing fact " + rowModel.idLabel + " (\"" + rowModel.triggerText + "\")…",
+        "Polishing missed question phrasings on GPU…",
+        "refine"
+    );
+    try {
+        const refined = await fetchNgramStream(
+            NGRAM_REFINE_URL,
+            { model: activeNgramModelId || null, fact_id: rowModel.id },
+            updateStudioActivityProgress
+        );
+        await refreshNgramFactsAndOverview();
+        const remaining = Number(refined?.remaining_pending_groups || 0);
+        finishStudioActivity(
+            "Fact #" + rowModel.id + " polish pass complete",
+            remaining > 0
+                ? (remaining + " pending topic group(s) still need polish.")
+                : "All supervised phrasings are now ready.",
+            false
+        );
+    } catch (error) {
+        finishStudioActivity("Could not polish fact #" + rowModel.id, error.message, true);
+    }
+}
+
+async function repairOverwrittenFact(rowModel) {
+    if (!rowModel || !Number.isInteger(rowModel.id)) return;
+    const sql = "UPDATE facts SET value = '"
+        + escapeSqlSingleQuotes(rowModel.valueText)
+        + "' WHERE id = " + rowModel.id + ";";
+    await executeNgramSqlStatement(
+        sql,
+        null,
+        "Recompiling fact " + rowModel.idLabel + " (\"" + rowModel.triggerText + "\")…",
+        "Step 1/5 · Loading model onto GPU to restore overwritten rows…",
+        { waitForCompletion: true, operationMode: "compile" }
+    );
 }
 
 if (typeof document !== "undefined") {

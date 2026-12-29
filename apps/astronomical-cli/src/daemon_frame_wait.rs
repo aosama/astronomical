@@ -175,6 +175,20 @@ where
                 return Ok(daemon_frame);
             }
             () = tokio::time::sleep_until(silence_deadline) => {
+                // Re-probe status once before declaring silence so an OS/CI scheduler pause
+                // spanning `silence_bound` never misclassifies an advancing daemon as dead.
+                if let Some(status_snapshot) = probe_daemon_status_once(daemon_probe, wait_bounds.work_poll_interval).await {
+                    let heard_at = Instant::now();
+                    if daemon_work_watch.has_heard_from_daemon(
+                        &status_snapshot,
+                        heard_at,
+                        wait_bounds.load_stall_bound,
+                        stderr,
+                    ) {
+                        silence_deadline = heard_at + wait_bounds.silence_bound;
+                        continue;
+                    }
+                }
                 daemon_work_watch.finish_live_line(stderr);
                 return Err(DaemonWentSilent);
             }
@@ -203,6 +217,13 @@ async fn next_daemon_status(
     work_poll_interval: Duration,
 ) -> Option<DaemonStatusSnapshot> {
     tokio::time::sleep(work_poll_interval).await;
+    probe_daemon_status_once(daemon_probe, work_poll_interval).await
+}
+
+async fn probe_daemon_status_once(
+    daemon_probe: &DaemonProbe,
+    work_poll_interval: Duration,
+) -> Option<DaemonStatusSnapshot> {
     tokio::time::timeout(
         work_poll_interval * STATUS_ANSWER_POLL_INTERVALS,
         daemon_probe.status_snapshot(),

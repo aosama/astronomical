@@ -76,15 +76,18 @@ previously saved facts for interference, and refreshes the serving engine and
 
 ### Reading the compile report
 
-- **Status (`Ready` vs. `Finishing`):** `Ready` means every supervised test
-  question passed and the safety check ran. `Finishing` means some question
-  phrasings still missed and can be improved with `astronomical ngram refine`.
+- **Status (`Ready`, `Needs Polish`, or `Overwritten`):** `Ready` means every
+  supervised test question passed and all edited rows match on disk.
+  `Needs Polish` means the fact is saved and idle on disk (no background job is
+  running), with one or more question phrasings that missed and can be polished
+  with `astronomical ngram refine`. `Overwritten` means a later fact shared
+  token N-gram rows on disk and overwrote one or more of this fact's rows.
 - **Test questions & new phrasings:** reports how many standard/extra test
   questions passed alongside unseen rewordings that were never trained on.
 - **Safety check:** confirms how many neighboring saved facts were re-checked
   and whether any were affected (`0 other facts affected` is ideal).
 
-If any facts remain in `Finishing` status, run:
+If any facts are in `Needs Polish` status, run:
 - Bounded default batch (up to 3 topic groups):
   `astronomical ngram refine --model <custom-name>`
 - One specific fact:
@@ -103,7 +106,7 @@ All read-only fact inspection commands verify on-disk integrity without loading
 the GPU:
 
 - List all saved facts: `astronomical ngram facts --model <custom-name>`
-- Filter by status (`all`, `ready`, or `finishing`):
+- Filter by status (`all`, `ready`, `needs-polish`, or `overwritten`):
   `astronomical ngram facts --status ready --model <custom-name>`
 - Search by text: `astronomical ngram facts --filter "<text>" --model <custom-name>`
 - Inspect one fact in full (every test question, model answer, safety check,
@@ -177,5 +180,5 @@ delete saved facts):
 - Never fake N-gram recall by stuffing facts into a system prompt when the
   person asked to teach the model in N-gram memory.
 - Speak plainly to non-technical users: explain `ablate` as a safe, read-only
-  "Memory On vs. Off" comparison, and explain `Ready` vs. `Finishing` in
-  everyday terms.
+  "Memory On vs. Off" comparison, and explain `Ready`, `Needs Polish`, and
+  `Overwritten` in everyday terms.

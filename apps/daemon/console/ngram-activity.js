@@ -154,7 +154,7 @@ function finishStudioActivity(titleText, detailText, outcomeToneOrIsError) {
     dock.hidden = false;
     dock.dataset.tone = tone;
     if (pill) {
-        pill.textContent = isError ? "Error" : (isWarn ? "Refining" : "Done");
+        pill.textContent = isError ? "Error" : (isWarn ? "Needs Polish" : "Done");
         pill.dataset.tone = tone;
     }
     if (title) title.textContent = titleText;

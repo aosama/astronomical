@@ -205,8 +205,14 @@ impl Qwen4NgramCompilerSession {
                 entry.verified_phrasings = verifications.to_vec();
                 if accumulate_elapsed {
                     entry.compile_elapsed_ms += elapsed_ms;
+                    if status == FactCompileStatus::Refining {
+                        entry.polish_attempts = entry.polish_attempts.saturating_add(1);
+                    } else {
+                        entry.polish_attempts = 0;
+                    }
                 } else {
                     entry.compile_elapsed_ms = elapsed_ms;
+                    entry.polish_attempts = 0;
                 }
             }
         }
@@ -328,17 +334,45 @@ impl Qwen4NgramCompilerSession {
     }
 }
 
+#[derive(Clone, Debug)]
+struct PendingPhraseGroupOrder {
+    phrase_key: String,
+    has_completed_initial_verification: bool,
+    min_polish_attempts: u32,
+    first_catalog_position: usize,
+}
+
+/// Collects deduplicated `Refining` phrase keys ordered so unverified groups run first,
+/// followed by groups with the fewest completed `polish_attempts` (preventing head-of-line
+/// starvation when an earlier group remains `Refining` after a bounded polish pass).
 fn collect_refining_keys_from_facts(facts: &[StoredNgramFact]) -> Vec<String> {
-    let mut keys = Vec::new();
-    for entry in facts {
-        if entry.compile_status == FactCompileStatus::Refining {
-            let key = entry.fact.trigger_phrase().to_ascii_lowercase();
-            if !keys.contains(&key) {
-                keys.push(key);
-            }
+    let mut groups: Vec<PendingPhraseGroupOrder> = Vec::new();
+    for (position, entry) in facts.iter().enumerate() {
+        if entry.compile_status != FactCompileStatus::Refining {
+            continue;
+        }
+        let key = entry.fact.trigger_phrase().to_ascii_lowercase();
+        let is_verified = !entry.verified_phrasings.is_empty();
+        if let Some(existing) = groups.iter_mut().find(|item| item.phrase_key == key) {
+            existing.has_completed_initial_verification &= is_verified;
+            existing.min_polish_attempts = existing.min_polish_attempts.min(entry.polish_attempts);
+        } else {
+            groups.push(PendingPhraseGroupOrder {
+                phrase_key: key,
+                has_completed_initial_verification: is_verified,
+                min_polish_attempts: entry.polish_attempts,
+                first_catalog_position: position,
+            });
         }
     }
-    keys
+    groups.sort_by_key(|group| {
+        (
+            group.has_completed_initial_verification,
+            group.min_polish_attempts,
+            group.first_catalog_position,
+        )
+    });
+    groups.into_iter().map(|group| group.phrase_key).collect()
 }
 
 /// Pure selector for pending `Refining` phrase groups subject to optional `fact_id` and
@@ -404,6 +438,7 @@ mod catalog_ops_tests {
             verified_phrasings: Vec::new(),
             expression_provenance: None,
             locality_check: None,
+            polish_attempts: 0,
         }
     }
 
@@ -448,6 +483,37 @@ mod catalog_ops_tests {
             select_refining_keys_from_facts(&facts, None, None).expect("all refining");
         assert_eq!(all_sel.len(), 3);
         assert_eq!(all_rem, 0);
+    }
+
+    #[test]
+    fn should_prioritize_unverified_and_least_polished_groups_to_prevent_starvation() {
+        use ngram_database_contract::{PhrasingSuiteRole, PhrasingVerificationRecord};
+
+        let verified_fail = vec![PhrasingVerificationRecord {
+            question: "What is X?".to_owned(),
+            reply_text: "miss".to_owned(),
+            passed: false,
+            suite_role: PhrasingSuiteRole::Template,
+        }];
+        let mut already_polished = sample_fact(1, "Stuck First", FactCompileStatus::Refining);
+        already_polished.verified_phrasings = verified_fail.clone();
+        already_polished.polish_attempts = 2;
+
+        let mut fresh_pending = sample_fact(2, "Fresh Second", FactCompileStatus::Refining);
+        fresh_pending.verified_phrasings = verified_fail;
+        fresh_pending.polish_attempts = 0;
+
+        let unverified_interrupted =
+            sample_fact(3, "Interrupted Third", FactCompileStatus::Refining);
+
+        let facts = vec![already_polished, fresh_pending, unverified_interrupted];
+        let (batch_of_two, remaining) =
+            select_refining_keys_from_facts(&facts, None, Some(2)).expect("fair round-robin");
+        assert_eq!(
+            batch_of_two,
+            vec!["interrupted third".to_owned(), "fresh second".to_owned()]
+        );
+        assert_eq!(remaining, 1);
     }
 
     #[test]

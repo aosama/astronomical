@@ -1,6 +1,6 @@
 //! Qwen4 N-gram GPU compiler & explorer session executing `INSERT`, `UPDATE`, `DELETE`, `PROBE`, `ABLATE`, and `ASK`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -9,8 +9,8 @@ use std::sync::atomic::AtomicBool;
 use mlx_bridge::MlxCompiledElementwiseGraphs;
 use ngram_database_contract::{
     CompileBudgetMode, FactCompileStatus, FactCompilerSettings, FactInputShape,
-    InferenceReplyReport, NgramAblationReport, NgramDatabaseOverview, PhraseXrayReport, SqlCommand,
-    SqlExecutionOutput, StoredNgramFact, WhereClause,
+    InferenceReplyReport, NgramAblationReport, NgramDatabaseOverview, PhraseXrayReport,
+    QuantizedHeadRowBytes, SqlCommand, SqlExecutionOutput, StoredNgramFact, WhereClause,
 };
 use qwen4_ngram_store::catalog::{NgramCatalogStore, matches_where_clause};
 use qwen4_ngram_store::config::Qwen4CheckpointConfig;
@@ -323,6 +323,7 @@ impl Qwen4NgramCompilerSession {
         validate_non_empty_fact_shapes(new_rows)?;
         self.ensure_gpu_loaded(&mut *on_progress)?;
         let catalog_snapshot = self.catalog.clone();
+        let prior_active_rows = self.snapshot_active_modified_row_bytes()?;
         let (inserted_ids, affected_phrases) = self.stage_inserted_catalog_entries(new_rows);
         match self.compile_phrase_groups(&affected_phrases, budget_mode, on_progress) {
             Ok((compile_status, status_message, restored_row_count)) => {
@@ -336,7 +337,7 @@ impl Qwen4NgramCompilerSession {
                 })
             }
             Err(error) => {
-                self.catalog = catalog_snapshot;
+                self.rollback_failed_mutation(catalog_snapshot, &prior_active_rows);
                 Err(error)
             }
         }
@@ -374,6 +375,7 @@ impl Qwen4NgramCompilerSession {
                     verified_phrasings: Vec::new(),
                     expression_provenance: None,
                     locality_check: None,
+                    polish_attempts: 0,
                     touched_rows: Vec::new(),
                     step_history: Vec::new(),
                 });
@@ -398,6 +400,7 @@ impl Qwen4NgramCompilerSession {
         }
         self.ensure_gpu_loaded(&mut *on_progress)?;
         let catalog_snapshot = self.catalog.clone();
+        let prior_active_rows = self.snapshot_active_modified_row_bytes()?;
         let (matched_ids, affected_phrases) = self.stage_updated_catalog_entries(new_value, filter);
         if matched_ids.is_empty() {
             return Err(Qwen4NgramStoreError::NotFound {
@@ -417,7 +420,7 @@ impl Qwen4NgramCompilerSession {
                 })
             }
             Err(error) => {
-                self.catalog = catalog_snapshot;
+                self.rollback_failed_mutation(catalog_snapshot, &prior_active_rows);
                 Err(error)
             }
         }
@@ -456,6 +459,7 @@ impl Qwen4NgramCompilerSession {
         on_progress: &mut impl FnMut(&str),
     ) -> Result<SqlExecutionOutput, Qwen4NgramCompilerError> {
         let catalog_snapshot = self.catalog.clone();
+        let prior_active_rows = self.snapshot_active_modified_row_bytes()?;
         let (removed, remaining_phrases) = partition_deleted_facts(&mut self.catalog, filter);
         if removed.is_empty() {
             return Err(Qwen4NgramStoreError::NotFound {
@@ -465,8 +469,9 @@ impl Qwen4NgramCompilerSession {
         }
         let mut compile_status = FactCompileStatus::Locked;
         let mut status_messages = Vec::new();
-        let mut total_restored = 0_usize;
+        let mut total_restored = restore_orphaned_rows(&mut self.catalog, &self.ngram_store)?;
         if !remaining_phrases.is_empty() {
+            self.reset_recompiling_rows_to_original_backups(&remaining_phrases)?;
             self.ensure_gpu_loaded(&mut *on_progress)?;
             match self.compile_phrase_groups(&remaining_phrases, budget_mode, on_progress) {
                 Ok((status, message, restored)) => {
@@ -475,7 +480,7 @@ impl Qwen4NgramCompilerSession {
                     total_restored += restored;
                 }
                 Err(error) => {
-                    self.catalog = catalog_snapshot;
+                    self.rollback_failed_mutation(catalog_snapshot, &prior_active_rows);
                     return Err(error);
                 }
             }
@@ -523,6 +528,60 @@ impl Qwen4NgramCompilerSession {
 
     pub(crate) fn loaded_weights_rc(&self) -> Rc<Qwen4LanguageWeights> {
         Rc::clone(&self.gpu_engine.as_ref().expect("GPU engine loaded").weights)
+    }
+
+    fn snapshot_active_modified_row_bytes(
+        &self,
+    ) -> Result<BTreeMap<u64, QuantizedHeadRowBytes>, Qwen4NgramCompilerError> {
+        let mut snapshot = BTreeMap::new();
+        for row_id in self.catalog.active_modified_row_ids() {
+            snapshot.insert(row_id, self.ngram_store.read_raw_head_row(row_id)?);
+        }
+        Ok(snapshot)
+    }
+
+    /// Reverts both `.safetensors` shard rows and `.astronomical-ngram-catalog.json` on disk
+    /// when a compile or recompile is cancelled or errors after writing intermediate rows.
+    fn rollback_failed_mutation(
+        &mut self,
+        catalog_snapshot: NgramCatalogStore,
+        prior_active_rows: &BTreeMap<u64, QuantizedHeadRowBytes>,
+    ) {
+        self.catalog.next_fact_id = catalog_snapshot.next_fact_id;
+        self.catalog.facts = catalog_snapshot.facts;
+        let _ = restore_orphaned_rows(&mut self.catalog, &self.ngram_store);
+        for (&row_id, raw_bytes) in prior_active_rows {
+            let _ = self.ngram_store.write_raw_head_row(row_id, raw_bytes);
+        }
+        let _ = self.ngram_store.sync_all();
+        let _ = self.catalog.save_atomic(&self.catalog_path);
+    }
+
+    /// Resets shared rows whose surviving owners are all in `recompiling_phrases` back to
+    /// pre-trained `original_bytes` on disk before recompiling those surviving groups.
+    fn reset_recompiling_rows_to_original_backups(
+        &self,
+        recompiling_phrases: &[String],
+    ) -> Result<(), Qwen4NgramCompilerError> {
+        let recompiling_set: BTreeSet<&str> =
+            recompiling_phrases.iter().map(String::as_str).collect();
+        let pinned_by_untouched_groups: BTreeSet<u64> = self
+            .catalog
+            .facts
+            .iter()
+            .filter(|entry| {
+                let key = entry.fact.trigger_phrase().to_ascii_lowercase();
+                !recompiling_set.contains(key.as_str())
+            })
+            .flat_map(|entry| entry.touched_rows.iter().map(|row| row.global_row_id))
+            .collect();
+        for (&row_id, backup) in &self.catalog.original_row_backups {
+            if !pinned_by_untouched_groups.contains(&row_id) {
+                self.ngram_store
+                    .write_raw_head_row(row_id, &backup.original_bytes)?;
+            }
+        }
+        Ok(())
     }
 }
 
