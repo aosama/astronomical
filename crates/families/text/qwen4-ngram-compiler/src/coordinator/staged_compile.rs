@@ -1,11 +1,11 @@
 //! Staged verify-driven `EngramEdit` compilation coordinator with atomic `.safetensors` + catalog commits.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 
 use ngram_database_contract::{
-    CompileBudgetMode, FactCompileStatus, OptimizationStepSnapshot, PhrasingSuiteRole,
-    PhrasingVerificationRecord, TouchedRowRecord, does_reply_satisfy_all_facts,
+    CompileBudgetMode, FactCompileStatus, PhrasingSuiteRole, PhrasingVerificationRecord,
+    does_reply_satisfy_all_facts,
 };
 
 pub use crate::coordinator::compile_summary::GroupCompileSummary;
@@ -13,13 +13,19 @@ use crate::coordinator::compile_summary::{
     build_summary_from_verifications, format_dual_verification_reply,
 };
 use crate::coordinator::database::Qwen4NgramCompilerSession;
+use crate::coordinator::joint_component_compile::JointComponentCompileInput;
 use crate::coordinator::staged_polish::PolishGroupRequest;
 use crate::error::Qwen4NgramCompilerError;
 use crate::expression_generation::{
     GeneratedExpression, build_expression_generation_messages, parse_generated_expressions,
 };
 use crate::fact_compiler::engram_edit_stage2::EngramEditCompileRequest;
-use crate::fact_compiler::{CompiledRowPayload, compile_facts_via_engram_edit};
+use crate::fact_compiler::{FactCompileOutcome, compile_facts_via_engram_edit};
+use crate::row_collision_planner::{
+    RowCollisionPlan, collect_foreign_touched_rows_by_phrase,
+    filter_specs_excluding_foreign_only_rows, min_exclusive_rows_for_head_count,
+    plan_collision_free_group_rows,
+};
 use crate::target_rows::{
     CompilableFactInput, PhrasingTrainingSpec, TrainingSequencePlan,
     build_phrasing_specs_with_generated_expressions, is_multi_token_fact_group,
@@ -34,14 +40,14 @@ const MIN_VERIFIED_FIRST_TOKEN_PROBABILITY: f32 = 0.42;
 const MAX_SYNCHRONOUS_COMPILE_WALL_SECONDS: u64 = 120;
 pub(crate) const MAX_UNBOUNDED_POLISH_ROUNDS: usize = 1;
 
-struct FinalizeGroupArgs<'a> {
-    phrase_key_lower: &'a str,
-    specs: &'a [PhrasingTrainingSpec],
-    baseline_map: &'a HashMap<u64, Vec<f32>>,
-    started_at: Instant,
-    budget_secs: u64,
-    budget_mode: CompileBudgetMode,
-    restored_row_count: usize,
+pub(crate) struct FinalizeGroupArgs<'a> {
+    pub phrase_key_lower: &'a str,
+    pub specs: &'a [PhrasingTrainingSpec],
+    pub baseline_map: &'a HashMap<u64, Vec<f32>>,
+    pub started_at: Instant,
+    pub budget_secs: u64,
+    pub budget_mode: CompileBudgetMode,
+    pub restored_row_count: usize,
 }
 
 impl Qwen4NgramCompilerSession {
@@ -68,12 +74,84 @@ impl Qwen4NgramCompilerSession {
             .max(12);
         let stage1_deadline = compute_stage1_deadline(started_at, budget_secs, budget_mode);
         let generated = self.generate_expression_suite(&group_inputs, on_progress)?;
-        let specs = build_phrasing_specs_with_generated_expressions(
+        let raw_specs = build_phrasing_specs_with_generated_expressions(
             &self.tokenizer,
             &self.ngram_store,
             &group_inputs,
             &generated,
         )?;
+        let raw_sequences: Vec<TrainingSequencePlan> = raw_specs
+            .iter()
+            .filter(|spec| spec.suite_role != PhrasingSuiteRole::GeneratedHeldOut)
+            .map(|spec| spec.sequence.clone())
+            .collect();
+        let raw_trainable_rows = select_fact_group_ngram_rows(
+            &self.tokenizer,
+            &self.ngram_store,
+            &group_inputs,
+            &raw_sequences,
+        )?;
+        let foreign_rows =
+            collect_foreign_touched_rows_by_phrase(&self.catalog.facts, phrase_key_lower);
+        let min_exclusive =
+            min_exclusive_rows_for_head_count(self.ngram_store.hash_tables().head_count());
+        match plan_collision_free_group_rows(
+            phrase_key_lower,
+            &raw_specs,
+            &raw_trainable_rows,
+            &foreign_rows,
+            min_exclusive,
+        ) {
+            RowCollisionPlan::IsolatedExclusive {
+                exclusive_trainable_rows,
+                pruned_specs,
+            } => self.compile_isolated_exclusive_group(
+                (
+                    phrase_key_lower,
+                    &pruned_specs,
+                    &exclusive_trainable_rows,
+                    &generated,
+                ),
+                (started_at, budget_secs, stage1_deadline, budget_mode),
+                on_progress,
+            ),
+            RowCollisionPlan::JointComponent {
+                component_phrase_keys,
+                excluded_outside_rows,
+            } => self.compile_joint_collision_component(
+                JointComponentCompileInput {
+                    primary_phrase_key: phrase_key_lower,
+                    primary_specs: raw_specs,
+                    primary_generated: generated,
+                    primary_trainable_rows: raw_trainable_rows,
+                    component_phrase_keys,
+                    excluded_outside_rows,
+                    started_at,
+                    budget_secs,
+                    stage1_deadline,
+                    budget_mode,
+                },
+                on_progress,
+            ),
+        }
+    }
+
+    fn compile_isolated_exclusive_group(
+        &mut self,
+        (phrase_key_lower, specs, trainable_row_ids, generated): (
+            &str,
+            &[PhrasingTrainingSpec],
+            &[u64],
+            &[GeneratedExpression],
+        ),
+        (started_at, budget_secs, stage1_deadline, budget_mode): (
+            Instant,
+            u64,
+            Option<Instant>,
+            CompileBudgetMode,
+        ),
+        on_progress: &mut impl FnMut(&str),
+    ) -> Result<GroupCompileSummary, Qwen4NgramCompilerError> {
         // Held-out expressions never enter the objectives; they verify only. Everything else
         // (templates + generated supervised) trains.
         let compile_specs: Vec<PhrasingTrainingSpec> = specs
@@ -81,31 +159,13 @@ impl Qwen4NgramCompilerSession {
             .filter(|spec| spec.suite_role != PhrasingSuiteRole::GeneratedHeldOut)
             .cloned()
             .collect();
-        let sequences: Vec<TrainingSequencePlan> = compile_specs
-            .iter()
-            .map(|spec| spec.sequence.clone())
-            .collect();
-        let trainable_row_ids = select_fact_group_ngram_rows(
-            &self.tokenizer,
-            &self.ngram_store,
-            &group_inputs,
-            &sequences,
-        )?;
         let baseline_map = self.collect_phrase_group_baselines_map(phrase_key_lower);
-        let weights = self.loaded_weights_rc();
-        let engram_outcome = compile_facts_via_engram_edit(
-            EngramEditCompileRequest {
-                config: &self.config,
-                weights: &weights,
-                ngram_store: &self.ngram_store,
-                baseline_unscaled_by_row: &baseline_map,
-                specs: &compile_specs,
-                trainable_row_ids: &trainable_row_ids,
-                settings: self.compiler_settings,
-                stage1_deadline,
-                cancellation: self.cancellation_flag.as_deref(),
-            },
-            &mut *on_progress,
+        let engram_outcome = self.run_engram_edit_for_specs(
+            &baseline_map,
+            &compile_specs,
+            trainable_row_ids,
+            stage1_deadline,
+            on_progress,
         )?;
         let restored_row_count = self.commit_full_group_rows_atomically(
             phrase_key_lower,
@@ -114,12 +174,12 @@ impl Qwen4NgramCompilerSession {
             started_at.elapsed().as_secs_f64() * 1000.0,
             engram_outcome.step_history,
         )?;
-        self.apply_group_expression_provenance(phrase_key_lower, &generated)?;
-        let mut verifications = self.verify_phrasing_specs(&specs, on_progress)?;
+        self.apply_group_expression_provenance(phrase_key_lower, generated)?;
+        let mut verifications = self.verify_phrasing_specs(specs, on_progress)?;
         self.finalize_or_polish_group(
             FinalizeGroupArgs {
                 phrase_key_lower,
-                specs: &specs,
+                specs,
                 baseline_map: &baseline_map,
                 started_at,
                 budget_secs,
@@ -127,6 +187,31 @@ impl Qwen4NgramCompilerSession {
                 restored_row_count,
             },
             &mut verifications,
+            on_progress,
+        )
+    }
+
+    pub(crate) fn run_engram_edit_for_specs(
+        &self,
+        baseline_map: &HashMap<u64, Vec<f32>>,
+        compile_specs: &[PhrasingTrainingSpec],
+        trainable_row_ids: &[u64],
+        stage1_deadline: Option<Instant>,
+        on_progress: &mut impl FnMut(&str),
+    ) -> Result<FactCompileOutcome, Qwen4NgramCompilerError> {
+        let weights = self.loaded_weights_rc();
+        compile_facts_via_engram_edit(
+            EngramEditCompileRequest {
+                config: &self.config,
+                weights: &weights,
+                ngram_store: &self.ngram_store,
+                baseline_unscaled_by_row: baseline_map,
+                specs: compile_specs,
+                trainable_row_ids,
+                settings: self.compiler_settings,
+                stage1_deadline,
+                cancellation: self.cancellation_flag.as_deref(),
+            },
             on_progress,
         )
     }
@@ -271,10 +356,18 @@ impl Qwen4NgramCompilerSession {
         total: usize,
         on_progress: &mut impl FnMut(&str),
     ) -> Result<bool, Qwen4NgramCompilerError> {
-        let specs = self.rebuild_group_specs_from_catalog(phrase_key)?;
-        if specs.is_empty() {
+        let raw_specs = self.rebuild_group_specs_from_catalog(phrase_key)?;
+        if raw_specs.is_empty() {
             return Ok(false);
         }
+        let own_touched: BTreeSet<u64> = self
+            .existing_group_touched_rows(phrase_key)
+            .into_iter()
+            .map(|record| record.global_row_id)
+            .collect();
+        let foreign_rows = collect_foreign_touched_rows_by_phrase(&self.catalog.facts, phrase_key);
+        let specs =
+            filter_specs_excluding_foreign_only_rows(&raw_specs, &own_touched, &foreign_rows);
         let started_at = Instant::now();
         let group_deadline =
             Some(started_at + Duration::from_secs(MAX_SYNCHRONOUS_COMPILE_WALL_SECONDS));
@@ -312,7 +405,7 @@ impl Qwen4NgramCompilerSession {
         Ok(group_mutated)
     }
 
-    fn finalize_or_polish_group(
+    pub(crate) fn finalize_or_polish_group(
         &mut self,
         args: FinalizeGroupArgs<'_>,
         verifications: &mut [PhrasingVerificationRecord],
@@ -500,55 +593,6 @@ impl Qwen4NgramCompilerSession {
         }
         self.verify_phrasing_specs(specs, on_progress)
     }
-
-    fn commit_full_group_rows_atomically(
-        &mut self,
-        phrase_key_lower: &str,
-        compiled_rows: &[CompiledRowPayload],
-        mean_probability: f32,
-        elapsed_ms: f64,
-        step_history: Vec<OptimizationStepSnapshot>,
-    ) -> Result<usize, Qwen4NgramCompilerError> {
-        let touched_records = self.write_compiled_rows_to_disk(compiled_rows)?;
-        self.apply_group_compile_metadata(
-            phrase_key_lower,
-            mean_probability,
-            elapsed_ms,
-            &touched_records,
-            &step_history,
-        );
-        let restored = self.restore_orphaned_rows_on_disk()?;
-        self.ngram_store.sync_all()?;
-        self.catalog_save_atomic()?;
-        Ok(restored)
-    }
-
-    pub(crate) fn merge_subset_rows_atomically(
-        &mut self,
-        phrase_key_lower: &str,
-        updated_subset: &[CompiledRowPayload],
-        subset_probability: f32,
-        subset_history: Vec<OptimizationStepSnapshot>,
-    ) -> Result<(), Qwen4NgramCompilerError> {
-        let new_records = self.write_compiled_rows_to_disk(updated_subset)?;
-        let mut by_row_id: BTreeMap<u64, TouchedRowRecord> = self
-            .existing_group_touched_rows(phrase_key_lower)
-            .into_iter()
-            .map(|rec| (rec.global_row_id, rec))
-            .collect();
-        for updated_rec in new_records {
-            by_row_id.insert(updated_rec.global_row_id, updated_rec);
-        }
-        let merged_rows: Vec<TouchedRowRecord> = by_row_id.into_values().collect();
-        self.merge_group_polish_metadata(
-            phrase_key_lower,
-            subset_probability,
-            &merged_rows,
-            &subset_history,
-        );
-        self.ngram_store.sync_all()?;
-        self.catalog_save_atomic()
-    }
 }
 
 fn select_polish_deadline(
@@ -588,7 +632,9 @@ fn compute_stage1_deadline(
 /// Returns whether every supervised phrasing (templates + `GeneratedSupervised`) passed.
 /// `GeneratedHeldOut` expressions are recorded as honest generalization diagnostics without
 /// leaking into polish or forcing infinite zero-op `Refining` loops.
-fn all_supervised_phrasings_passed(verifications: &[PhrasingVerificationRecord]) -> bool {
+pub(crate) fn all_supervised_phrasings_passed(
+    verifications: &[PhrasingVerificationRecord],
+) -> bool {
     verifications
         .iter()
         .filter(|rec| rec.suite_role != PhrasingSuiteRole::GeneratedHeldOut)

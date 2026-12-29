@@ -173,6 +173,41 @@ fn append_thinking_and_visible_target(
     })
 }
 
+/// Returns whether `phrase` is a multi-word plural English noun phrase (e.g. `"section I authors"`),
+/// avoiding singular `-ss` / `-us` / `-is` endings (`"Gauss"`, `"calculus"`, `"basis"`).
+#[must_use]
+pub(crate) fn is_plural_multi_word_phrase(phrase: &str) -> bool {
+    let trimmed = phrase.trim();
+    if trimmed.split_whitespace().count() < 2 {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    lower.ends_with('s')
+        && !lower.ends_with("ss")
+        && !lower.ends_with("us")
+        && !lower.ends_with("is")
+}
+
+/// Formats the grammatical English possessive of `phrase` (`"{phrase}'"` for multi-word plural `-s`
+/// noun phrases like `"Semiotics book section I authors'"`, and `"{phrase}'s"` otherwise).
+#[must_use]
+pub(crate) fn format_english_possessive(phrase: &str) -> String {
+    let trimmed = phrase.trim();
+    if is_plural_multi_word_phrase(trimmed) {
+        format!("{trimmed}'")
+    } else {
+        format!("{trimmed}'s")
+    }
+}
+
+fn what_copula_question_for_phrase(phrase: &str) -> String {
+    if is_plural_multi_word_phrase(phrase) {
+        format!("What are {phrase}?")
+    } else {
+        format!("What is {phrase}?")
+    }
+}
+
 /// Builds all relational and open-ended entity summary templates for a fact group.
 #[must_use]
 pub(crate) fn build_group_question_templates(
@@ -181,7 +216,7 @@ pub(crate) fn build_group_question_templates(
 ) -> Vec<QuestionTemplateSpec> {
     let mut specs = Vec::new();
     for fact in facts {
-        append_single_fact_templates(fact, &mut specs);
+        append_single_fact_templates(fact, is_multi_token_entity, &mut specs);
     }
     if is_multi_token_entity && facts.iter().any(|fact| cleaned_relation(fact).is_some()) {
         append_multi_token_entity_summary_templates(facts, &mut specs);
@@ -191,46 +226,79 @@ pub(crate) fn build_group_question_templates(
 
 fn append_single_fact_templates(
     fact: &CompilableFactInput,
+    is_multi_token_entity: bool,
+    destination: &mut Vec<QuestionTemplateSpec>,
+) {
+    match cleaned_relation(fact) {
+        Some(relation) => {
+            append_relational_fact_templates(fact, relation, is_multi_token_entity, destination);
+        }
+        None => append_freeform_fact_templates(fact, destination),
+    }
+}
+
+fn append_relational_fact_templates(
+    fact: &CompilableFactInput,
+    relation: &str,
+    is_multi_token_entity: bool,
     destination: &mut Vec<QuestionTemplateSpec>,
 ) {
     let phrase = fact.trigger_phrase.trim();
-    let answer = fact.answer_value.trim();
-    let required = vec![answer.to_owned()];
+    let required = vec![fact.answer_value.trim().to_owned()];
     let canonical_reply = canonical_reply_for_fact(fact);
-    match cleaned_relation(fact) {
-        Some(relation) => {
-            for question_text in [
-                format!("What is the {relation} of {phrase}?"),
-                format!("What is {phrase}'s {relation}?"),
-                format!("What is the current {phrase} {relation}?"),
-                format!("What is the latest {phrase} {relation}?"),
-                format!("What is the {phrase} {relation}?"),
-                format!("Tell me the {phrase} {relation}."),
-            ] {
-                destination.push(QuestionTemplateSpec {
-                    question_text,
-                    expected_reply: canonical_reply.clone(),
-                    required_answer_values: required.clone(),
-                });
-            }
-        }
-        None => {
-            // Use an explicit verb predicate (`"{phrase} is {answer}."`) rather than a colon
-            // subtitle (`"{phrase}: {answer}."`) so mentioning `{phrase}` inside `<think>` asserts
-            // a factual predicate rather than looking like part of the user's topic string.
-            for question_text in [
-                format!("What do you know about {phrase}?"),
-                format!("what do you know about {phrase}"),
-                format!("Tell me about {phrase}."),
-                format!("What is {phrase}?"),
-            ] {
-                destination.push(QuestionTemplateSpec {
-                    question_text,
-                    expected_reply: canonical_reply.clone(),
-                    required_answer_values: required.clone(),
-                });
-            }
-        }
+    let questions = if is_multi_token_entity {
+        // Multi-token structured facts span timeless mathematics, hardware, and bibliography
+        // attributes where `"current"` / `"latest"` bias Qwen4 toward recency disclaimers;
+        // pair three timeless constructions across `?` and `.` with grammatical possessives.
+        let possessive = format_english_possessive(phrase);
+        [
+            format!("What is the {relation} of {phrase}?"),
+            format!("Describe the {relation} of {phrase}."),
+            format!("What is {possessive} {relation}?"),
+            format!("Give me {possessive} {relation}."),
+            format!("What is the {phrase} {relation}?"),
+            format!("Tell me the {phrase} {relation}."),
+        ]
+    } else {
+        [
+            format!("What is the {relation} of {phrase}?"),
+            format!("What is {phrase}'s {relation}?"),
+            format!("What is the current {phrase} {relation}?"),
+            format!("What is the latest {phrase} {relation}?"),
+            format!("What is the {phrase} {relation}?"),
+            format!("Tell me the {phrase} {relation}."),
+        ]
+    };
+    for question_text in questions {
+        destination.push(QuestionTemplateSpec {
+            question_text,
+            expected_reply: canonical_reply.clone(),
+            required_answer_values: required.clone(),
+        });
+    }
+}
+
+fn append_freeform_fact_templates(
+    fact: &CompilableFactInput,
+    destination: &mut Vec<QuestionTemplateSpec>,
+) {
+    let phrase = fact.trigger_phrase.trim();
+    let required = vec![fact.answer_value.trim().to_owned()];
+    let canonical_reply = canonical_reply_for_fact(fact);
+    // Use an explicit verb predicate (`"{phrase} is {answer}."`) rather than a colon
+    // subtitle (`"{phrase}: {answer}."`) so mentioning `{phrase}` inside `<think>` asserts
+    // a factual predicate rather than looking like part of the user's topic string.
+    for question_text in [
+        format!("What do you know about {phrase}?"),
+        format!("what do you know about {phrase}"),
+        format!("Tell me about {phrase}."),
+        what_copula_question_for_phrase(phrase),
+    ] {
+        destination.push(QuestionTemplateSpec {
+            question_text,
+            expected_reply: canonical_reply.clone(),
+            required_answer_values: required.clone(),
+        });
     }
 }
 
@@ -282,7 +350,7 @@ fn append_multi_token_entity_summary_templates(
         format!("What do you know about {phrase}?"),
         format!("what do you know about {phrase}"),
         format!("Tell me about {phrase}."),
-        format!("What is {phrase}?"),
+        what_copula_question_for_phrase(phrase),
     ] {
         destination.push(QuestionTemplateSpec {
             question_text,

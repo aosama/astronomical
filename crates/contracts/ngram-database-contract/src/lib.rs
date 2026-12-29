@@ -5,6 +5,7 @@
 
 pub mod compiler_types;
 pub mod explorer_types;
+pub mod reply_matching;
 pub mod row_types;
 pub mod sql_types;
 pub mod worker_types;
@@ -16,13 +17,15 @@ pub use compiler_types::{
     CompileBudgetMode, EXPRESSION_SUITE_VERSION, ExpressionSuiteProvenance, FactCompileStatus,
     FactCompilerSettings, GeneratedExpressionRecord, LocalityCheckRecord, LocalityRegression,
     OptimizationStepSnapshot, PhrasingSuiteRole, PhrasingVerificationRecord, StoredNgramFact,
-    TouchedRowRecord, does_reply_satisfy_all_facts, does_reply_satisfy_fact,
-    extract_post_thinking_visible_reply,
+    TouchedRowRecord,
 };
 pub use explorer_types::{
     InferenceReplyReport, NgramAblationReport, NgramDatabaseOverview, NgramModelSlotSummary,
     PhraseXrayReport, PromptTokenTelemetry, SqlExecutionOutput, TokenPhraseXray,
     TokenProbabilityCandidate, VerifiedSelectedFact, XrayHeadSummary,
+};
+pub use reply_matching::{
+    does_reply_satisfy_all_facts, does_reply_satisfy_fact, extract_post_thinking_visible_reply,
 };
 pub use row_types::{
     HeadNgramHit, InspectedHeadRow, NgramRowCoordinate, QuantizedHeadRowBytes, ShardAtlasEntry,

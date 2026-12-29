@@ -7,6 +7,7 @@ use qwen4_ngram_store::tokenizer::TiktokenBpe;
 
 use crate::error::Qwen4NgramCompilerError;
 use crate::target_rows::CompilableFactInput;
+use crate::target_sequences::is_plural_multi_word_phrase;
 
 pub(crate) fn cleaned_relation(fact: &CompilableFactInput) -> Option<&str> {
     fact.relation
@@ -28,6 +29,22 @@ pub(crate) fn collect_preposition_trigram_rows(
     if entity_tokens.is_empty() {
         return Ok(());
     }
+    let leading_alpha_chars: usize = entity_tokens
+        .iter()
+        .take(2)
+        .map(|&token_id| {
+            tokenizer
+                .decode(&[token_id], false)
+                .chars()
+                .filter(|ch| ch.is_alphabetic())
+                .count()
+        })
+        .sum();
+    let allow_long_entity_bridge = tokenizer
+        .decode(&entity_tokens[..1], false)
+        .chars()
+        .any(char::is_alphabetic)
+        && leading_alpha_chars >= 4;
     for raw_prefix in prefixes {
         let trimmed_prefix = raw_prefix.trim_end();
         let prefix_tokens = tokenizer.encode_checked(trimmed_prefix, false)?;
@@ -37,7 +54,7 @@ pub(crate) fn collect_preposition_trigram_rows(
         let mut combined = Vec::with_capacity(prefix_tokens.len() + entity_tokens.len());
         combined.extend_from_slice(&prefix_tokens);
         combined.extend_from_slice(&entity_tokens);
-        if prefix_tokens.len() >= 2 && entity_tokens.len() == 1 {
+        if prefix_tokens.len() >= 2 && (entity_tokens.len() == 1 || allow_long_entity_bridge) {
             insert_hits_at_position(
                 ngram_store,
                 &combined,
@@ -46,7 +63,7 @@ pub(crate) fn collect_preposition_trigram_rows(
                 destination,
             );
         }
-        if entity_tokens.len() == 2 {
+        if entity_tokens.len() == 2 || (entity_tokens.len() >= 3 && allow_long_entity_bridge) {
             insert_hits_at_position(
                 ngram_store,
                 &combined,
@@ -59,6 +76,14 @@ pub(crate) fn collect_preposition_trigram_rows(
     Ok(())
 }
 
+fn possessive_forms_for_entity(entity: &str) -> Vec<String> {
+    let mut forms = vec![format!("{entity}'s")];
+    if is_plural_multi_word_phrase(entity) {
+        forms.push(format!("{entity}'"));
+    }
+    forms
+}
+
 pub(crate) fn collect_possessive_rows(
     tokenizer: &TiktokenBpe,
     ngram_store: &NgramShardFileStore,
@@ -66,36 +91,38 @@ pub(crate) fn collect_possessive_rows(
     include_bigram_on_apostrophe: bool,
     destination: &mut BTreeSet<u64>,
 ) -> Result<(), Qwen4NgramCompilerError> {
-    let bare_possessive = tokenizer.encode_checked(&format!(" {entity}'s"), false)?;
-    if include_bigram_on_apostrophe && bare_possessive.len() >= 2 {
-        insert_hits_at_position(
-            ngram_store,
-            &bare_possessive,
-            bare_possessive.len() - 1,
-            Some(2),
-            destination,
-        );
-    }
-    if bare_possessive.len() >= 3 {
-        insert_hits_at_position(
-            ngram_store,
-            &bare_possessive,
-            bare_possessive.len() - 1,
-            Some(3),
-            destination,
-        );
-    }
-    for prefix in [" is ", " me "] {
-        let prefixed_possessive =
-            tokenizer.encode_checked(&format!("{prefix}{entity}'s"), false)?;
-        if prefixed_possessive.len() >= 3 {
+    for possessive in possessive_forms_for_entity(entity) {
+        let bare_possessive = tokenizer.encode_checked(&format!(" {possessive}"), false)?;
+        if include_bigram_on_apostrophe && bare_possessive.len() >= 2 {
             insert_hits_at_position(
                 ngram_store,
-                &prefixed_possessive,
-                prefixed_possessive.len() - 1,
+                &bare_possessive,
+                bare_possessive.len() - 1,
+                Some(2),
+                destination,
+            );
+        }
+        if bare_possessive.len() >= 3 {
+            insert_hits_at_position(
+                ngram_store,
+                &bare_possessive,
+                bare_possessive.len() - 1,
                 Some(3),
                 destination,
             );
+        }
+        for prefix in [" is ", " me "] {
+            let prefixed_possessive =
+                tokenizer.encode_checked(&format!("{prefix}{possessive}"), false)?;
+            if prefixed_possessive.len() >= 3 {
+                insert_hits_at_position(
+                    ngram_store,
+                    &prefixed_possessive,
+                    prefixed_possessive.len() - 1,
+                    Some(3),
+                    destination,
+                );
+            }
         }
     }
     Ok(())
@@ -181,16 +208,36 @@ pub(crate) fn collect_entity_relation_rows(
             );
         }
     }
-    let poss_prefix_tokens = tokenizer.encode_checked(&format!(" {entity}'s"), false)?;
-    let poss_rel_tokens = tokenizer.encode_checked(&format!(" {entity}'s {relation}"), false)?;
-    if poss_rel_tokens.len() > poss_prefix_tokens.len() && poss_prefix_tokens.len() >= 2 {
-        insert_hits_at_position(
-            ngram_store,
-            &poss_rel_tokens,
-            poss_prefix_tokens.len(),
-            Some(3),
-            destination,
-        );
+    for possessive in possessive_forms_for_entity(entity) {
+        let poss_prefix_tokens = tokenizer.encode_checked(&format!(" {possessive}"), false)?;
+        let poss_rel_stem = format!(" {possessive} {relation}");
+        let poss_rel_tokens = tokenizer.encode_checked(&poss_rel_stem, false)?;
+        if poss_rel_tokens.len() > poss_prefix_tokens.len() && poss_prefix_tokens.len() >= 2 {
+            insert_hits_at_position(
+                ngram_store,
+                &poss_rel_tokens,
+                poss_prefix_tokens.len(),
+                Some(3),
+                destination,
+            );
+            if entity_token_len >= 2 {
+                if poss_rel_tokens.len() - poss_prefix_tokens.len() >= 2 {
+                    insert_hits_at_position(
+                        ngram_store,
+                        &poss_rel_tokens,
+                        poss_prefix_tokens.len() + 1,
+                        Some(3),
+                        destination,
+                    );
+                }
+                append_stem_terminal_and_im_end_trigrams(
+                    tokenizer,
+                    ngram_store,
+                    &poss_rel_stem,
+                    destination,
+                )?;
+            }
+        }
     }
     collect_adjacent_entity_relation_rows(
         tokenizer,
@@ -211,7 +258,8 @@ fn collect_adjacent_entity_relation_rows(
     destination: &mut BTreeSet<u64>,
 ) -> Result<(), Qwen4NgramCompilerError> {
     let entity_prefix_tokens = tokenizer.encode_checked(&format!(" {entity}"), false)?;
-    let adjacent_tokens = tokenizer.encode_checked(&format!(" {entity} {relation}"), false)?;
+    let adjacent_stem = format!(" {entity} {relation}");
+    let adjacent_tokens = tokenizer.encode_checked(&adjacent_stem, false)?;
     if adjacent_tokens.len() <= entity_prefix_tokens.len() {
         return Ok(());
     }
@@ -242,11 +290,26 @@ fn collect_adjacent_entity_relation_rows(
             Some(3),
             destination,
         );
+        if entity_token_len >= 2 {
+            append_stem_terminal_and_im_end_trigrams(
+                tokenizer,
+                ngram_store,
+                &adjacent_stem,
+                destination,
+            )?;
+        }
+    } else if entity_token_len >= 2 {
+        append_stem_terminal_and_im_end_trigrams(
+            tokenizer,
+            ngram_store,
+            &adjacent_stem,
+            destination,
+        )?;
     } else {
         append_terminal_trigram_hits_at(
             tokenizer,
             ngram_store,
-            &format!(" {entity} {relation}"),
+            &adjacent_stem,
             rel_first_pos + 1,
             destination,
         )?;
@@ -288,15 +351,30 @@ pub(crate) fn collect_multi_token_follower_trigram_rows(
     entity: &str,
     destination: &mut BTreeSet<u64>,
 ) -> Result<(), Qwen4NgramCompilerError> {
-    append_terminal_trigram_hits(tokenizer, ngram_store, &format!(" {entity}"), destination)?;
-    let mut entity_im_end = tokenizer.encode_checked(&format!(" {entity}"), false)?;
+    append_stem_terminal_and_im_end_trigrams(
+        tokenizer,
+        ngram_store,
+        &format!(" {entity}"),
+        destination,
+    )
+}
+
+/// Appends 3-gram follower rows at `?`, `.`, and `<|im_end|>` immediately following `stem`.
+fn append_stem_terminal_and_im_end_trigrams(
+    tokenizer: &TiktokenBpe,
+    ngram_store: &NgramShardFileStore,
+    stem: &str,
+    destination: &mut BTreeSet<u64>,
+) -> Result<(), Qwen4NgramCompilerError> {
+    append_terminal_trigram_hits(tokenizer, ngram_store, stem, destination)?;
+    let mut stem_im_end = tokenizer.encode_checked(stem, false)?;
     let im_end_ids = tokenizer.encode_checked("<|im_end|>", true)?;
-    if entity_im_end.len() >= 2 && !im_end_ids.is_empty() {
-        entity_im_end.extend_from_slice(&im_end_ids);
+    if stem_im_end.len() >= 2 && !im_end_ids.is_empty() {
+        stem_im_end.extend_from_slice(&im_end_ids);
         insert_hits_at_position(
             ngram_store,
-            &entity_im_end,
-            entity_im_end.len() - 1,
+            &stem_im_end,
+            stem_im_end.len() - 1,
             Some(3),
             destination,
         );

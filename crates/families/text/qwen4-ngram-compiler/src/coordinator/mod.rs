@@ -3,6 +3,7 @@
 mod catalog_ops;
 mod compile_summary;
 pub mod database;
+mod joint_component_compile;
 mod locality_battery;
 pub mod staged_compile;
 mod staged_polish;

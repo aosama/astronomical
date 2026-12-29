@@ -6,6 +6,7 @@
 pub mod algebraic_row_allocator;
 pub mod error;
 pub mod expression_generation;
+pub mod row_collision_planner;
 pub mod target_rows;
 mod target_rows_relations;
 mod target_sequences;

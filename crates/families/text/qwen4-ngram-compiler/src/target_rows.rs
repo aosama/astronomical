@@ -360,12 +360,23 @@ fn collect_candidate_ngram_rows(
         // follower (`?`, `.`, `<|im_end|>`) for rank-2 KV capacity, while keeping Mid-Sentence
         // determiners (`current`, `latest`, `the`) untouched and giving possessive (`'s`) and
         // adjacent `{entity} {relation}` queries disjoint Pass-2 rows.
-        collect_intrinsic_phrase_rows(ngram_store, &spaced_entity_tokens, &mut candidate_rows);
+        collect_intrinsic_phrase_rows(
+            tokenizer,
+            ngram_store,
+            &spaced_entity_tokens,
+            &mut candidate_rows,
+        );
         collect_preposition_trigram_rows(
             tokenizer,
             ngram_store,
             trimmed_entity,
-            &[" of ", "What is ", " know about ", " me about "],
+            &[
+                " of ",
+                "What is ",
+                "What are ",
+                " know about ",
+                " me about ",
+            ],
             &mut candidate_rows,
         )?;
         collect_possessive_rows(
@@ -434,6 +445,7 @@ fn collect_token_slice_rows(ngram_store: &NgramShardFileStore, token_ids: &[u32]
 }
 
 fn collect_intrinsic_phrase_rows(
+    tokenizer: &TiktokenBpe,
     ngram_store: &NgramShardFileStore,
     phrase_tokens: &[u32],
     destination: &mut BTreeSet<u64>,
@@ -441,8 +453,22 @@ fn collect_intrinsic_phrase_rows(
     let traces = ngram_store
         .hash_tables()
         .trace_sequence(phrase_tokens, ngram_store.geometry());
-    // Localize subject memory at the final token of `phrase_tokens` (`EngramEdit` arXiv:2610.10533
-    // Sec. 3.1 / ROME last-subject-token rule) so leading tokens and digits stay unperturbed.
+    // Include interior 3-grams with >= 2 alphabetic tokens so sibling entities sharing a common
+    // trailing noun (e.g. "Firstness-Firstness relation" vs "Secondness-Secondness relation")
+    // receive disjoint rows, while keeping leading years/digits ("2026 Fields Medal") inert.
+    for token_pos in 2..phrase_tokens.len().saturating_sub(1) {
+        if has_at_least_two_alphabetic_tokens(tokenizer, &phrase_tokens[token_pos - 2..=token_pos])
+            && let Some(trace) = traces.get(token_pos)
+        {
+            for hit in &trace.head_hits {
+                if hit.ngram_order == 3 {
+                    destination.insert(hit.global_row_id);
+                }
+            }
+        }
+    }
+    // Always include the final subject token's 2-gram and 3-gram heads (`EngramEdit`
+    // arXiv:2610.10533 Sec. 3.1 / ROME last-subject-token rule).
     if let Some(last_trace) = traces.last().filter(|trace| trace.token_position >= 1) {
         for hit in &last_trace.head_hits {
             if hit.ngram_order == 2 || last_trace.token_position >= 2 {
@@ -450,4 +476,20 @@ fn collect_intrinsic_phrase_rows(
             }
         }
     }
+}
+
+fn has_at_least_two_alphabetic_tokens(tokenizer: &TiktokenBpe, token_window: &[u32]) -> bool {
+    let mut alphabetic_tokens = 0_usize;
+    let mut alphabetic_chars = 0_usize;
+    for &token_id in token_window {
+        let decoded = tokenizer.decode(&[token_id], false);
+        let alpha_count = decoded.chars().filter(|ch| ch.is_alphabetic()).count();
+        if alpha_count > 0 {
+            alphabetic_tokens += 1;
+            alphabetic_chars += alpha_count;
+        }
+    }
+    // Require >= 2 alphabetic subword tokens and >= 5 alphabetic characters so byte-level
+    // 3-character suffixes (e.g. "ant" in "assistant") and leading digits ("2026") never match.
+    alphabetic_tokens >= 2 && alphabetic_chars >= 5
 }
