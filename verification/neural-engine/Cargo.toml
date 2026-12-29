@@ -38,7 +38,8 @@ mlx-bridge.workspace = true
 qwen35 = { path = "../../crates/families/text/qwen35", features = ["direct-mlx"] }
 bonsai-ane = { path = "../../crates/families/text/bonsai-ane" }
 model-discovery = { path = "../../crates/foundation/model-discovery" }
-engine-core = { path = "../../crates/engine/engine-core" }
+engine-core = { path = "../../crates/engine/engine-core", features = ["direct-mlx"] }
+model-primitives = { path = "../../crates/engine/model-primitives", features = ["direct-mlx"] }
 # The chat request the whole-model journey renders its prompt from.
 image.workspace = true
 ipc-protocol = { path = "../../crates/contracts/ipc-protocol", features = ["test-support"] }

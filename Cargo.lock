@@ -233,6 +233,7 @@ dependencies = [
  "ipc-protocol",
  "mlx-bridge",
  "model-discovery",
+ "model-primitives",
  "neural-engine",
  "qwen35",
  "runtime-integration",
