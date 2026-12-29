@@ -54,17 +54,102 @@ fn evaluate_routed_experts_mlp(
     block_input: &MlxArray,
     expert_indices: &MlxArray,
 ) -> Result<MlxArray, Qwen4NgramCompilerError> {
+    let token_count = block_input.shape()[1];
+    if token_count <= 1 {
+        return evaluate_routed_experts_unsorted(context, moe, block_input, expert_indices);
+    }
+    evaluate_routed_experts_sorted(context, moe, block_input, expert_indices)
+}
+
+pub(crate) fn evaluate_routed_experts_unsorted(
+    context: &MlxBindingsContext,
+    moe: &MoeLayerWeights,
+    block_input: &MlxArray,
+    expert_indices: &MlxArray,
+) -> Result<MlxArray, Qwen4NgramCompilerError> {
     let detached_indices = context.stop_gradient(expert_indices)?;
     let expanded_input = context.expand_dims(&context.expand_dims(block_input, -2)?, -2)?;
     let gate_out =
         moe.expert_gate_proj
-            .gather_apply(context, &expanded_input, &detached_indices)?;
-    let up_out = moe
-        .expert_up_proj
-        .gather_apply(context, &expanded_input, &detached_indices)?;
+            .gather_apply(context, &expanded_input, &detached_indices, false)?;
+    let up_out =
+        moe.expert_up_proj
+            .gather_apply(context, &expanded_input, &detached_indices, false)?;
     let activated = precise_swiglu(context, &gate_out, &up_out)?;
     moe.expert_down_proj
-        .gather_apply(context, &activated, &detached_indices)
+        .gather_apply(context, &activated, &detached_indices, false)
+}
+
+struct SortedExpertRoutingPlan {
+    sorted_tokens: MlxArray,
+    sorted_experts: MlxArray,
+    inverse_order: MlxArray,
+    assignment_count: i32,
+}
+
+/// Groups multi-token `(token, expert)` assignments by expert ID so `gather_qmm(..., sorted=true)`
+/// coalesces shared expert weights across the batch in both forward and MLX autodiff backward.
+pub(crate) fn evaluate_routed_experts_sorted(
+    context: &MlxBindingsContext,
+    moe: &MoeLayerWeights,
+    block_input: &MlxArray,
+    expert_indices: &MlxArray,
+) -> Result<MlxArray, Qwen4NgramCompilerError> {
+    let input_shape = block_input.shape();
+    let token_count = input_shape[1];
+    let hidden_size = input_shape[2];
+    let plan = build_sorted_expert_routing_plan(context, expert_indices, token_count)?;
+    run_sorted_expert_projections(context, moe, block_input, &plan, (token_count, hidden_size))
+}
+
+fn build_sorted_expert_routing_plan(
+    context: &MlxBindingsContext,
+    expert_indices: &MlxArray,
+    token_count: i32,
+) -> Result<SortedExpertRoutingPlan, Qwen4NgramCompilerError> {
+    let top_k = expert_indices.shape()[2];
+    let assignment_count = token_count * top_k;
+    let flat_experts = context.reshape(expert_indices, &[assignment_count])?;
+    let sort_order = context.stop_gradient(&context.argsort_axis(&flat_experts, 0)?)?;
+    let inverse_order = context.stop_gradient(&context.argsort_axis(&sort_order, 0)?)?;
+    let sorted_experts =
+        context.stop_gradient(&context.take_axis(&flat_experts, &sort_order, 0)?)?;
+    let token_ids_host: Vec<u32> = (0..assignment_count as u32)
+        .map(|slot| slot / (top_k as u32))
+        .collect();
+    let token_ids = MlxArray::from_u32(&token_ids_host, &[assignment_count])?;
+    let sorted_tokens = context.stop_gradient(&context.take_axis(&token_ids, &sort_order, 0)?)?;
+    Ok(SortedExpertRoutingPlan {
+        sorted_tokens,
+        sorted_experts,
+        inverse_order,
+        assignment_count,
+    })
+}
+
+fn run_sorted_expert_projections(
+    context: &MlxBindingsContext,
+    moe: &MoeLayerWeights,
+    block_input: &MlxArray,
+    plan: &SortedExpertRoutingPlan,
+    (token_count, hidden_size): (i32, i32),
+) -> Result<MlxArray, Qwen4NgramCompilerError> {
+    let flat_input = context.reshape(block_input, &[token_count, hidden_size])?;
+    let gathered_input = context.take_axis(&flat_input, &plan.sorted_tokens, 0)?;
+    let sorted_input =
+        context.reshape(&gathered_input, &[plan.assignment_count, 1, hidden_size])?;
+    let gate_out =
+        moe.expert_gate_proj
+            .gather_apply(context, &sorted_input, &plan.sorted_experts, true)?;
+    let up_out =
+        moe.expert_up_proj
+            .gather_apply(context, &sorted_input, &plan.sorted_experts, true)?;
+    let activated = precise_swiglu(context, &gate_out, &up_out)?;
+    let down_sorted =
+        moe.expert_down_proj
+            .gather_apply(context, &activated, &plan.sorted_experts, true)?;
+    let down_flat = context.reshape(&down_sorted, &[plan.assignment_count, hidden_size])?;
+    Ok(context.take_axis(&down_flat, &plan.inverse_order, 0)?)
 }
 
 fn reduce_weighted_expert_outputs(
@@ -133,3 +218,7 @@ fn precise_swiglu(
     let up_f32 = context.astype(up, MlxDtype::Float32)?;
     Ok(context.astype(&context.multiply(&gate_f32, &up_f32)?, gate.dtype())?)
 }
+
+#[cfg(test)]
+#[path = "moe_layer_tests.rs"]
+mod moe_layer_tests;

@@ -20,6 +20,11 @@ extension DaemonStatusDocument {
     /// layer has read the whole prompt, so the daemon reports how many layers are done.
     let completedLayerCount: UInt32?
     let totalLayerCount: UInt32?
+    /// Live human-readable detail, target model, and operation label for active
+    /// GPU N-gram jobs (`phase == "ngram_database"`).
+    let detail: String?
+    let modelIdentifier: String?
+    let operation: String?
 
     enum CodingKeys: String, CodingKey {
       case phase
@@ -30,6 +35,9 @@ extension DaemonStatusDocument {
       case elapsedMilliseconds = "elapsed_ms"
       case completedLayers = "completed_layers"
       case totalLayers = "total_layers"
+      case detail
+      case modelIdentifier = "model_id"
+      case operation
     }
 
     init(from decoder: Decoder) throws {
@@ -43,6 +51,9 @@ extension DaemonStatusDocument {
       let totalSteps = try container.decodeIfPresent(UInt32.self, forKey: .totalSteps)
       completedLayerCount = try container.decodeIfPresent(UInt32.self, forKey: .completedLayers)
       totalLayerCount = try container.decodeIfPresent(UInt32.self, forKey: .totalLayers)
+      detail = try container.decodeIfPresent(String.self, forKey: .detail)
+      modelIdentifier = try container.decodeIfPresent(String.self, forKey: .modelIdentifier)
+      operation = try container.decodeIfPresent(String.self, forKey: .operation)
 
       switch (processedTokens, totalTokens, completedSteps, totalSteps) {
       case let (.some(completedTokenCount), .some(totalTokenCount), .none, .none):
@@ -68,6 +79,9 @@ extension DaemonStatusDocument {
       try container.encode(elapsedMilliseconds, forKey: .elapsedMilliseconds)
       try container.encodeIfPresent(completedLayerCount, forKey: .completedLayers)
       try container.encodeIfPresent(totalLayerCount, forKey: .totalLayers)
+      try container.encodeIfPresent(detail, forKey: .detail)
+      try container.encodeIfPresent(modelIdentifier, forKey: .modelIdentifier)
+      try container.encodeIfPresent(operation, forKey: .operation)
       switch unit {
       case .tokens:
         try container.encode(completedUnitCount, forKey: .processedTokens)

@@ -19,12 +19,7 @@ pub(crate) struct ClassifiedStage {
 }
 
 pub(crate) fn parse_raw_metrics(text: &str) -> RawProgressMetrics {
-    let mut raw_percent = None;
-    if let Some(bracket_end) = text.find(']')
-        && text.starts_with('[')
-    {
-        raw_percent = extract_percent_number(&text[1..bracket_end]);
-    }
+    let mut raw_percent = ngram_database_contract::extract_bracketed_progress_percent(text);
     let step_fraction = extract_step_fraction(text);
     if raw_percent.is_none()
         && let Some((current, total)) = step_fraction
@@ -83,19 +78,6 @@ pub(crate) fn strip_sync_prefix(text: &str) -> &str {
         return text[end + 1..].trim_start();
     }
     text
-}
-
-fn extract_percent_number(header: &str) -> Option<u8> {
-    let pct_pos = header.find('%')?;
-    let digits: String = header[..pct_pos]
-        .chars()
-        .rev()
-        .take_while(char::is_ascii_digit)
-        .collect::<Vec<char>>()
-        .into_iter()
-        .rev()
-        .collect();
-    digits.parse::<u8>().ok().map(|value| value.min(100))
 }
 
 fn extract_step_fraction(text: &str) -> Option<(usize, usize)> {

@@ -225,7 +225,10 @@ async fn should_round_trip_astro_ssd_prompt_cache_and_ngram_messages() {
                     "/state/models/local/Qwen4-35B-A3B-Custom/.astronomical-ngram-catalog.json"
                         .to_owned(),
                 compiler_settings: ngram_database_contract::FactCompilerSettings::default(),
-                operation: ngram_database_contract::NgramWorkerOperation::ContinueRefinements,
+                operation: ngram_database_contract::NgramWorkerOperation::ContinueRefinements {
+                    fact_id: Some(7),
+                    max_phrase_groups: Some(3),
+                },
             },
         },
     ] {
@@ -259,6 +262,7 @@ async fn should_round_trip_astro_ssd_prompt_cache_and_ngram_messages() {
             outcome: Box::new(ngram_database_contract::NgramWorkerOutcome {
                 output: ngram_database_contract::SqlExecutionOutput::Refined {
                     refined_phrase_groups: 1,
+                    remaining_pending_groups: 2,
                 },
                 mutated_disk_rows: true,
             }),

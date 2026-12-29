@@ -8,7 +8,8 @@ use axum::{
     routing::post,
 };
 use ngram_database_contract::{
-    CompileBudgetMode, FactCompileStatus, NgramWorkerOperation, SqlCommand, SqlExecutionOutput,
+    CompileBudgetMode, DEFAULT_MAX_REFINE_PHRASE_GROUPS, FactCompileStatus, NgramWorkerOperation,
+    SqlCommand, SqlExecutionOutput,
 };
 use qwen4_ngram_store::sql::parse_sql_statement;
 use qwen4_ngram_store::writable_clone::WritableCloneSlot;
@@ -21,8 +22,8 @@ use crate::rest::ngram::read_endpoints::{
 };
 use crate::rest::ngram::slot_resolver::{
     NgramExecutionHandles, create_and_publish_custom_ngram_model, execute_gpu_ngram_operation,
-    resolve_ngram_slot, spawn_background_refinement, try_execute_disk_sql_output,
-    try_execute_disk_sql_output_with_progress,
+    execute_gpu_ngram_operation_with_cancel, resolve_ngram_slot, spawn_background_refinement,
+    try_execute_disk_sql_output, try_execute_disk_sql_output_with_progress,
 };
 use crate::rest::ngram::streaming::{NgramStreamEmitter, spawn_ndjson_response};
 
@@ -75,6 +76,12 @@ pub(crate) struct AskRequestBody {
 #[derive(Debug, Default, Deserialize)]
 pub(crate) struct RefineRequestBody {
     pub model: Option<String>,
+    #[serde(default)]
+    pub fact_id: Option<u64>,
+    #[serde(default)]
+    pub limit: Option<usize>,
+    #[serde(default)]
+    pub all: bool,
     #[serde(default)]
     pub stream: bool,
 }
@@ -213,13 +220,15 @@ async fn stream_gpu_sql_command(
         CompileBudgetMode::ForegroundBudgeted
     };
     let progress_emitter = emitter.clone();
-    let result = execute_gpu_ngram_operation(
+    let disconnect_emitter = emitter.clone();
+    let result = execute_gpu_ngram_operation_with_cancel(
         &handles,
         &slot,
         NgramWorkerOperation::ExecuteCommand {
             command,
             budget_mode,
         },
+        async move { disconnect_emitter.closed().await },
         move |line| progress_emitter.emit_progress(line),
     )
     .await;
@@ -347,12 +356,27 @@ async fn post_ngram_refine(
     State(app_state): State<ApplicationState>,
     Json(body): Json<RefineRequestBody>,
 ) -> Response {
+    if body.limit == Some(0) {
+        return service_error_response(
+            crate::rest::ngram::slot_resolver::NgramServiceError::BadRequest(
+                "limit must be at least 1".to_owned(),
+            ),
+        );
+    }
+    let max_phrase_groups = if body.all || body.fact_id.is_some() {
+        None
+    } else {
+        Some(body.limit.unwrap_or(DEFAULT_MAX_REFINE_PHRASE_GROUPS))
+    };
     run_gpu_endpoint_with_optional_stream(
         app_state,
         body.model,
         body.stream,
         "Continuing staged paraphrase refinements on GPU…",
-        NgramWorkerOperation::ContinueRefinements,
+        NgramWorkerOperation::ContinueRefinements {
+            fact_id: body.fact_id,
+            max_phrase_groups,
+        },
     )
     .await
 }
@@ -378,9 +402,16 @@ async fn run_gpu_endpoint_with_optional_stream(
                 };
             emitter.emit_progress(initial_progress);
             let progress_emitter = emitter.clone();
-            match execute_gpu_ngram_operation(&handles, &slot, operation, move |line| {
-                progress_emitter.emit_progress(line);
-            })
+            let disconnect_emitter = emitter.clone();
+            match execute_gpu_ngram_operation_with_cancel(
+                &handles,
+                &slot,
+                operation,
+                async move { disconnect_emitter.closed().await },
+                move |line| {
+                    progress_emitter.emit_progress(line);
+                },
+            )
             .await
             {
                 Ok((outcome, _)) => emit_unwrapped_operation_result(&emitter, outcome.output).await,

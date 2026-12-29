@@ -155,6 +155,8 @@ pub enum SqlExecutionOutput {
     InferenceReply(Box<InferenceReplyReport>),
     Refined {
         refined_phrase_groups: usize,
+        #[serde(default)]
+        remaining_pending_groups: usize,
     },
     CustomModelCreated(Box<NgramModelSlotSummary>),
 }

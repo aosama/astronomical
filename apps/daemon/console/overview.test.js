@@ -518,3 +518,28 @@ test("should_format_parallel_slots_fact_for_idle_active_clamped_and_protected_st
     });
     assert.deepEqual(omittedFacts, []);
 });
+
+test("should_surface_live_ngram_database_gpu_job_on_overview_even_without_ready_chat_model", () => {
+    const context = createConsoleContext();
+    const activeNgram = evaluate(context, "overviewNowPresentation(statusForTest)", {
+        statusForTest: {
+            status: "ready",
+            activity: "ngram_database",
+            ready_model_id: null,
+            progress: {
+                phase: "ngram_database",
+                completed_steps: 65,
+                total_steps: 100,
+                elapsed_ms: 42000,
+                model_id: "Qwen4-Custom",
+                operation: "Refining N-gram facts",
+                detail: "[compile 65% 4bit-STE] Step 4/6"
+            }
+        }
+    });
+    assert.equal(activeNgram.state, "working");
+    assert.equal(activeNgram.stateLabel, "Refining N-gram facts");
+    assert.equal(activeNgram.modelTitle, "Qwen4-Custom");
+    assert.equal(activeNgram.fillPercent, 65);
+    assert.equal(activeNgram.detail, "[compile 65% 4bit-STE] Step 4/6 · 42.0 s");
+});

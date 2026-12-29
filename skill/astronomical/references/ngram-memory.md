@@ -85,7 +85,17 @@ previously saved facts for interference, and refreshes the serving engine and
   and whether any were affected (`0 other facts affected` is ideal).
 
 If any facts remain in `Finishing` status, run:
-`astronomical ngram refine --model <custom-name>`
+- Bounded default batch (up to 3 topic groups):
+  `astronomical ngram refine --model <custom-name>`
+- One specific fact:
+  `astronomical ngram refine --id <ID> --model <custom-name>`
+- Explicit batch limit or full backlog:
+  `astronomical ngram refine --limit 5 --model <custom-name>` or
+  `astronomical ngram refine --all --model <custom-name>`
+
+Pressing `Ctrl+C` (or cancelling from Observatory's Clients & Activity page)
+stops an active GPU compile or refine cleanly at the next step while preserving
+every fact group already saved to disk.
 
 ## 4. List, filter, and inspect saved facts (zero GPU)
 

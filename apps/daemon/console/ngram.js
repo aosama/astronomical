@@ -487,13 +487,18 @@ async function runPendingRefinements() {
         "refine"
     );
     try {
-        await fetchNgramStream(
+        const refined = await fetchNgramStream(
             NGRAM_REFINE_URL,
             { model: activeNgramModelId || null },
             updateStudioActivityProgress
         );
         await refreshNgramFactsAndOverview();
-        finishStudioActivity("Pending facts updated", "Finished polishing pending facts.", false);
+        const remaining = Number(refined?.remaining_pending_groups || 0);
+        const completed = Number(refined?.refined_phrase_groups || 0);
+        const summary = remaining > 0
+            ? ("Polished " + completed + " topic group(s); " + remaining + " pending group(s) remain — click Finish Pending Facts again to continue.")
+            : "Finished polishing pending facts.";
+        finishStudioActivity("Pending facts updated", summary, remaining > 0 ? "warn" : false);
     } catch (error) {
         finishStudioActivity("Could not finish pending facts", error.message, true);
     }

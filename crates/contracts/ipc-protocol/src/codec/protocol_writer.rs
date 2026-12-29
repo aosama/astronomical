@@ -62,6 +62,11 @@ where
         self.send_serialized_message(serialized_response).await
     }
 
+    /// Borrows the underlying write transport without disturbing framing state.
+    pub(crate) fn get_ref(&self) -> &WriteTransport {
+        self.framed_writer.get_ref()
+    }
+
     /// Flushes queued frames, then drops the owned write transport to deliver EOF.
     pub async fn close(mut self) -> Result<(), ProtocolError> {
         // tokio-util 0.7.20 added more Encoder impls for LengthDelimitedCodec,

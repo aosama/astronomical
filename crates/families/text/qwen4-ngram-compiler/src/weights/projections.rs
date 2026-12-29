@@ -111,12 +111,16 @@ impl LinearProjection {
 }
 
 impl StackedExpertsProjection {
-    /// Executes `gather_qmm` over only the selected expert indices (`[batch, tokens, top_k]`).
+    /// Executes `gather_qmm` over only the selected expert indices.
+    ///
+    /// Pass `sorted_indices = true` when `expert_indices` is monotonically non-decreasing so MLX
+    /// dispatches its sorted-expert coalesced kernel instead of reloading hot experts per token.
     pub fn gather_apply(
         &self,
         context: &MlxBindingsContext,
         activations: &MlxArray,
         expert_indices: &MlxArray,
+        sorted_indices: bool,
     ) -> Result<MlxArray, Qwen4NgramCompilerError> {
         Ok(context.gather_quantized_matmul_affine(
             activations,
@@ -128,7 +132,7 @@ impl StackedExpertsProjection {
             true,
             self.group_size,
             self.bits,
-            false,
+            sorted_indices,
         )?)
     }
 }

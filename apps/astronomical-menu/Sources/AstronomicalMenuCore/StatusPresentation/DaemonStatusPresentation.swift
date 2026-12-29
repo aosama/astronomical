@@ -15,7 +15,7 @@ extension DaemonStatusDocument {
   var isActive: Bool {
     activity == "prompt_processing" || activity == "generation_preparation"
       || activity == "generating" || activity == "image_generation" || activity == "speaking"
-      || activity == "transcribing"
+      || activity == "transcribing" || activity == "ngram_database"
   }
 
   // Prompt-processing activity is published as soon as the request starts, before
@@ -60,6 +60,13 @@ extension DaemonStatusDocument {
     if activity == "generation_preparation" { return "Preparing generation…" }
     if activity == "speaking" { return "Reading text aloud" }
     if activity == "transcribing" { return "Transcribing audio" }
+    if activity == "ngram_database" {
+      let operationTitle = progress?.operation ?? "Updating N-gram memory"
+      if let progress, progress.totalUnitCount > 0 {
+        return "\(operationTitle) · \(progress.completionPercentageTitle)"
+      }
+      return operationTitle
+    }
     if isRestoringAstroSsdPromptCache { return "Restoring prompt cache" }
     if isPreparingPrompt { return "Preparing prompt" }
     guard let progress else { return phaseTitle }
@@ -79,6 +86,7 @@ extension DaemonStatusDocument {
     case "prompt_processing": return "Prompt processing"
     case "speaking": return "Reading text aloud"
     case "transcribing": return "Transcribing audio"
+    case "ngram_database": return progress?.operation ?? "Updating N-gram memory"
     case "image_generation":
       if let progress {
         return progress.imagePhaseTitle
@@ -104,6 +112,7 @@ extension DaemonStatusDocument {
 
   var modelFootprintTitle: String {
     if isLoadingModel && !isPreparingSameLoadedModel { return "Being prepared" }
+    if activity == "ngram_database" { return "N-gram GPU job active" }
     // The daemon owns this label so the menu and Observatory cannot drift.
     // An older daemon omits expert_placement. A loaded model then stays fully
     // in memory, and an unloaded one says no model is loaded.
@@ -132,6 +141,14 @@ extension DaemonStatusDocument {
       return "Standing by"
     }
     if progress.unit == .steps {
+      if progress.phase == "ngram_database" {
+        let detailText = progress.detail?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let baseDetail = (detailText?.isEmpty == false ? detailText! : (progress.operation ?? "Updating N-gram memory"))
+        if progress.totalUnitCount > 0 {
+          return "\(progress.completionPercentageTitle) · \(baseDetail)"
+        }
+        return baseDetail
+      }
       guard progress.phase == "denoising" else { return progress.imagePhaseTitle }
       if progress.hasCompletedDenoising { return "Denoising complete" }
       return "\(progress.completionPercentageTitle) · \(progress.completedUnitCount) / \(progress.totalUnitCount) steps"
@@ -206,6 +223,9 @@ extension DaemonStatusDocument {
     // completion fraction; the popover shows no bar instead of ~0%.
     if progress.phase == "generation" && progress.totalUnitCount >= 8_192 {
       return false
+    }
+    if progress.phase == "ngram_database" {
+      return progress.totalUnitCount > 0
     }
     return progress.unit != .steps || progress.phase == "denoising"
   }

@@ -560,3 +560,54 @@ fn should_render_tty_spinner_in_place_padding_and_terminal_status_lines() {
             .is_none()
     );
 }
+
+#[test]
+fn should_parse_bounded_refine_flags_and_reject_zero_or_conflicting_combinations() {
+    use ngram_database_contract::DEFAULT_MAX_REFINE_PHRASE_GROUPS;
+
+    let default_refine = parse_ngram_command(&os_args(&["refine", "--model", "qwen4-custom"]))
+        .expect("default refine");
+    assert_eq!(
+        default_refine.action,
+        NgramDaemonAction::ContinueRefinements {
+            fact_id: None,
+            max_phrase_groups: Some(DEFAULT_MAX_REFINE_PHRASE_GROUPS),
+        }
+    );
+
+    let single_fact =
+        parse_ngram_command(&os_args(&["refine", "--id", "26"])).expect("single-fact refine");
+    assert_eq!(
+        single_fact.action,
+        NgramDaemonAction::ContinueRefinements {
+            fact_id: Some(26),
+            max_phrase_groups: None,
+        }
+    );
+
+    let bounded_limit =
+        parse_ngram_command(&os_args(&["refine", "--limit", "5"])).expect("bounded refine");
+    assert_eq!(
+        bounded_limit.action,
+        NgramDaemonAction::ContinueRefinements {
+            fact_id: None,
+            max_phrase_groups: Some(5),
+        }
+    );
+
+    let all_refine =
+        parse_ngram_command(&os_args(&["finish", "--all"])).expect("explicit --all refine");
+    assert_eq!(
+        all_refine.action,
+        NgramDaemonAction::ContinueRefinements {
+            fact_id: None,
+            max_phrase_groups: None,
+        }
+    );
+
+    // Negative cases: zero limit and mutually exclusive combinations.
+    assert!(parse_ngram_command(&os_args(&["refine", "--limit", "0"])).is_err());
+    assert!(parse_ngram_command(&os_args(&["refine", "--all", "--limit", "2"])).is_err());
+    assert!(parse_ngram_command(&os_args(&["refine", "--all", "--id", "26"])).is_err());
+    assert!(parse_ngram_command(&os_args(&["refine", "--id", "26", "--limit", "1"])).is_err());
+}

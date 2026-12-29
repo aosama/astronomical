@@ -7,12 +7,13 @@
 //! the `EngramEdit` Eq. (4) per-row RMS clamp (`MAX_ROW_DELTA_RMS = 4.6`).
 
 use std::collections::HashMap;
+use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
 use mlx_bridge::MlxArray;
 use ngram_database_contract::FactCompilerSettings;
 
-use crate::error::Qwen4NgramCompilerError;
+use crate::error::{Qwen4NgramCompilerError, check_cancellation_flag};
 use crate::fact_compiler::optimizer::FactCompileOutcome;
 use crate::fact_compiler::row_bindings::{
     SharedCompilerEnv, TrackedAdamLoopState, assemble_row_matrix_and_slots,
@@ -38,13 +39,15 @@ pub(crate) struct SteResidualRepairRequest<'a> {
     pub trainable_row_ids: &'a [u64],
     pub settings: FactCompilerSettings,
     pub stage1c_deadline: Option<Instant>,
+    pub cancellation: Option<&'a AtomicBool>,
 }
 
-struct SteRepairLoopConfig {
+struct SteRepairLoopConfig<'a> {
     row_count: usize,
     row_width: usize,
     settings: FactCompilerSettings,
     stage1c_deadline: Option<Instant>,
+    cancellation: Option<&'a AtomicBool>,
 }
 
 /// Repairs 4-bit affine quantization residual directly in STE mode (`1..=6` steps) starting from
@@ -102,6 +105,7 @@ pub(crate) fn repair_quantization_residual_ste(
             row_width,
             settings: request.settings,
             stage1c_deadline: request.stage1c_deadline,
+            cancellation: request.cancellation,
         },
         on_progress,
     )?;
@@ -121,7 +125,7 @@ fn run_ste_repair_loop(
     ste_evaluators: &[(mlx_bridge::MlxClosureValueAndGrad, usize)],
     baseline_flat: &[f32],
     initial_flat: Vec<f32>,
-    loop_config: SteRepairLoopConfig,
+    loop_config: SteRepairLoopConfig<'_>,
     on_progress: &mut impl FnMut(&str),
 ) -> Result<TrackedAdamLoopState, Qwen4NgramCompilerError> {
     let total_steps = STAGE1C_MAX_STE_REPAIR_STEPS;
@@ -129,6 +133,7 @@ fn run_ste_repair_loop(
     let mut state = TrackedAdamLoopState::new(initial_flat, total_steps);
 
     for step_number in 1..=total_steps {
+        check_cancellation_flag(loop_config.cancellation)?;
         let Some(mut metrics) = state.evaluate_next_step_unless_past_deadline(
             ste_evaluators,
             step_number,

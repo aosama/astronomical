@@ -182,10 +182,32 @@ impl StreamingResponseWriter {
         Ok(())
     }
 
-    /// Flushes queued frames, then drops the write half to deliver EOF.
+    /// Flushes queued frames, then drops the owned write transport to deliver EOF.
     pub async fn close(self) -> Result<(), DaemonTransportError> {
         self.protocol_writer.close().await?;
         Ok(())
+    }
+
+    /// Resolves as soon as the connected Unix-socket peer closes its end (for
+    /// example on `Ctrl+C` or process exit), even while no frames are written.
+    pub async fn wait_until_peer_closed(&self) {
+        let stream: &UnixStream = self.protocol_writer.get_ref().as_ref();
+        let mut peek_buffer = [0_u8; 1];
+        loop {
+            if stream
+                .ready(tokio::io::Interest::READABLE | tokio::io::Interest::ERROR)
+                .await
+                .is_err()
+            {
+                return;
+            }
+            match stream.try_read(&mut peek_buffer) {
+                Ok(0) => return,
+                Ok(_) => continue,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
+                Err(_) => return,
+            }
+        }
     }
 }
 

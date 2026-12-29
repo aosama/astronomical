@@ -77,6 +77,7 @@ pub(crate) async fn run_worker(
     generation_queue_permits: Arc<Semaphore>,
     idle_model_unload_seconds: Arc<AtomicU64>,
     idle_clock_last_activity_millis: Arc<AtomicU64>,
+    active_ngram_cancel: Arc<crate::worker::ngram_database::NgramCancelSignal>,
 ) {
     publish_health(
         &health_snapshot,
@@ -110,6 +111,7 @@ pub(crate) async fn run_worker(
         ),
         coresident_audio_tracker:
             coresident_audio_admission::CoresidentAudioAdmissionTracker::default(),
+        active_ngram_cancel,
     };
     let mut idle_control_interval = interval(Duration::from_secs(1));
     idle_control_interval.set_missed_tick_behavior(MissedTickBehavior::Skip);

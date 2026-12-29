@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
 use mlx_bridge::MlxArray;
@@ -10,7 +11,7 @@ use qwen4_ngram_store::config::Qwen4CheckpointConfig;
 use qwen4_ngram_store::ngram_shard_io::NgramShardFileStore;
 
 pub(crate) use crate::algebraic_row_allocator::clamp_row_deltas_rms;
-use crate::error::Qwen4NgramCompilerError;
+use crate::error::{Qwen4NgramCompilerError, check_cancellation_flag};
 use crate::fact_compiler::row_bindings::{
     apply_clipped_adam_step, assemble_row_matrix_and_slots, build_reuse_regularization_weights,
     pack_compiled_rows,
@@ -62,6 +63,7 @@ pub struct SubsetCompileRequest<'a> {
     pub trainable_row_ids: &'a [u64],
     pub settings: FactCompilerSettings,
     pub stage_deadline: Option<Instant>,
+    pub cancellation: Option<&'a AtomicBool>,
 }
 
 struct LoopRunOutput {
@@ -80,6 +82,7 @@ struct AdamLoopContext<'a> {
     row_width: usize,
     settings: FactCompilerSettings,
     stage_deadline: Option<Instant>,
+    cancellation: Option<&'a AtomicBool>,
     descriptions: &'a [String],
     started_at: Instant,
 }
@@ -124,6 +127,7 @@ pub fn compile_sequence_subset_into_ngram_rows(
         row_width,
         settings: request.settings,
         stage_deadline: request.stage_deadline,
+        cancellation: request.cancellation,
         descriptions: &bundle.ordered_descriptions,
         started_at,
     };
@@ -282,6 +286,7 @@ fn execute_single_adam_step(
     total_steps: usize,
     on_progress: &mut impl FnMut(&str),
 ) -> Result<bool, Qwen4NgramCompilerError> {
+    check_cancellation_flag(ctx.cancellation)?;
     if ctx.stage_deadline.is_some_and(|dl| Instant::now() >= dl) {
         state.reached_deadline = true;
         if !state.in_ste_phase {

@@ -529,6 +529,8 @@ pub enum UsageError {
     MissingValue(&'static str),
     #[error("argument may be supplied only once: {0}")]
     RepeatedArgument(&'static str),
+    #[error("cannot combine {0} and {1} on the same command")]
+    ConflictingFlags(&'static str, &'static str),
     #[error("launch accepts at most one tool name")]
     MultipleTools,
     #[error("schema object needs --name NAME")]

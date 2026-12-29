@@ -62,10 +62,20 @@ pub fn format_ngram_output(
         SqlExecutionOutput::InferenceReply(report) => write_inference_reply(report, stdout),
         SqlExecutionOutput::Refined {
             refined_phrase_groups,
-        } => writeln!(
-            stdout,
-            "[{model_id}] Finished polishing pending facts across {refined_phrase_groups} topic group(s)."
-        ),
+            remaining_pending_groups,
+        } => {
+            if *remaining_pending_groups > 0 {
+                writeln!(
+                    stdout,
+                    "[{model_id}] Finished polishing pending facts across {refined_phrase_groups} topic group(s). {remaining_pending_groups} pending group(s) remain — run again, pass --limit N / --all, or target one with --id FACT_ID."
+                )
+            } else {
+                writeln!(
+                    stdout,
+                    "[{model_id}] Finished polishing pending facts across {refined_phrase_groups} topic group(s)."
+                )
+            }
+        }
         SqlExecutionOutput::CustomModelCreated(summary) => writeln!(
             stdout,
             "Created custom model '{}' (copied from '{}') at {}.\nSelect '{}' directly in Chat, /v1/models, or `astronomical ngram ... --model {}`.",

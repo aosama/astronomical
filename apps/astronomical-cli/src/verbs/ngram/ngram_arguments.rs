@@ -5,6 +5,7 @@ use std::ffi::OsString;
 use ngram_database_contract::{CompileBudgetMode, NgramDaemonAction};
 
 use crate::arguments::{UsageError, flag_value, set_flag_once, take_single_positional};
+use crate::verbs::ngram::ngram_refine_arguments::try_apply_common_model_or_json_flag;
 
 /// Client-side status filter matching N-Gram Studio's `All / Ready / Finishing` tabs.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -97,7 +98,7 @@ fn parse_mutation_subcommand(
     match subcommand {
         "create" => parse_create_subcommand(tail),
         "refine" | "finish" => {
-            parse_flag_only_subcommand(tail, NgramDaemonAction::ContinueRefinements)
+            crate::verbs::ngram::ngram_refine_arguments::parse_refine_subcommand(tail)
         }
         "sql" => parse_single_positional_subcommand(tail, "SQL", build_sql_action),
         "insert" | "teach" => parse_insert_subcommand(tail),
@@ -298,21 +299,19 @@ fn parse_shards_subcommand(tail: &[OsString]) -> Result<NgramArguments, UsageErr
     let mut index = 0;
     while index < tail.len() {
         let flag = arg_to_str(tail, index)?;
+        if let Some(consumed) = try_apply_common_model_or_json_flag(
+            &mut model_id,
+            &mut display.output_json,
+            tail,
+            index,
+            flag,
+        )? {
+            index += consumed;
+            continue;
+        }
         match flag {
-            "--model" => {
-                set_flag_once(
-                    &mut model_id,
-                    "--model",
-                    flag_value(tail, index + 1, "--model")?,
-                )?;
-                index += 2;
-            }
             "--modified-only" | "--edited-only" => {
                 set_bool_flag_once(&mut display.modified_shards_only, "--modified-only")?;
-                index += 1;
-            }
-            "--json" => {
-                set_bool_flag_once(&mut display.output_json, "--json")?;
                 index += 1;
             }
             other => return Err(UsageError::UnknownArgument(other.to_owned())),
@@ -350,33 +349,34 @@ fn parse_ask_subcommand(tail: &[OsString]) -> Result<NgramArguments, UsageError>
     let mut index = 0;
     while index < tail.len() {
         let arg = &tail[index];
-        match arg.to_str() {
-            Some("--model") => {
-                set_flag_once(
-                    &mut model_id,
-                    "--model",
-                    flag_value(tail, index + 1, "--model")?,
-                )?;
-                index += 2;
+        if let Some(flag) = arg.to_str() {
+            if let Some(consumed) = try_apply_common_model_or_json_flag(
+                &mut model_id,
+                &mut output_json,
+                tail,
+                index,
+                flag,
+            )? {
+                index += consumed;
+                continue;
             }
-            Some("--thinking") => {
-                set_bool_flag_once(&mut enable_thinking, "--thinking")?;
-                index += 1;
-            }
-            Some("--max-tokens") => {
-                let parsed = parse_usize_flag(tail, index + 1, "--max-tokens")?;
-                set_flag_once(&mut max_new_tokens, "--max-tokens", parsed)?;
-                index += 2;
-            }
-            Some("--json") => {
-                set_bool_flag_once(&mut output_json, "--json")?;
-                index += 1;
-            }
-            _ => {
-                take_single_positional(&mut question, arg, unknown_positional_argument)?;
-                index += 1;
+            match flag {
+                "--thinking" => {
+                    set_bool_flag_once(&mut enable_thinking, "--thinking")?;
+                    index += 1;
+                    continue;
+                }
+                "--max-tokens" => {
+                    let parsed = parse_usize_flag(tail, index + 1, "--max-tokens")?;
+                    set_flag_once(&mut max_new_tokens, "--max-tokens", parsed)?;
+                    index += 2;
+                    continue;
+                }
+                _ => {}
             }
         }
+        take_single_positional(&mut question, arg, unknown_positional_argument)?;
+        index += 1;
     }
     let required_question = question.ok_or(UsageError::MissingValue("QUESTION"))?;
     Ok(NgramArguments {
@@ -401,29 +401,26 @@ fn parse_ablate_subcommand(tail: &[OsString]) -> Result<NgramArguments, UsageErr
     let mut index = 0;
     while index < tail.len() {
         let arg = &tail[index];
-        match arg.to_str() {
-            Some("--model") => {
-                set_flag_once(
-                    &mut model_id,
-                    "--model",
-                    flag_value(tail, index + 1, "--model")?,
-                )?;
-                index += 2;
+        if let Some(flag) = arg.to_str() {
+            if let Some(consumed) = try_apply_common_model_or_json_flag(
+                &mut model_id,
+                &mut output_json,
+                tail,
+                index,
+                flag,
+            )? {
+                index += consumed;
+                continue;
             }
-            Some("--max-tokens") => {
+            if flag == "--max-tokens" {
                 let parsed = parse_usize_flag(tail, index + 1, "--max-tokens")?;
                 set_flag_once(&mut max_new_tokens, "--max-tokens", parsed)?;
                 index += 2;
-            }
-            Some("--json") => {
-                set_bool_flag_once(&mut output_json, "--json")?;
-                index += 1;
-            }
-            _ => {
-                take_single_positional(&mut question, arg, unknown_positional_argument)?;
-                index += 1;
+                continue;
             }
         }
+        take_single_positional(&mut question, arg, unknown_positional_argument)?;
+        index += 1;
     }
     let required_question = question.ok_or(UsageError::MissingValue("QUESTION"))?;
     Ok(NgramArguments {
@@ -465,15 +462,16 @@ fn parse_common_flags_and_optional_positional(
     let mut index = 0;
     while index < tail.len() {
         let arg = &tail[index];
-        if arg == "--model" {
-            let val = flag_value(tail, index + 1, "--model")?;
-            set_flag_once(&mut model_id, "--model", val)?;
-            index += 2;
-            continue;
-        }
-        if arg == "--json" {
-            set_bool_flag_once(&mut output_json, "--json")?;
-            index += 1;
+        if let Some(flag) = arg.to_str()
+            && let Some(consumed) = try_apply_common_model_or_json_flag(
+                &mut model_id,
+                &mut output_json,
+                tail,
+                index,
+                flag,
+            )?
+        {
+            index += consumed;
             continue;
         }
         take_single_positional(&mut positional, arg, unknown_positional_argument)?;
@@ -571,6 +569,15 @@ fn apply_single_mutation_flag(
     index: usize,
     flag: &str,
 ) -> Result<usize, UsageError> {
+    if let Some(consumed) = try_apply_common_model_or_json_flag(
+        &mut acc.model_id,
+        &mut acc.output_json,
+        tail,
+        index,
+        flag,
+    )? {
+        return Ok(consumed);
+    }
     if let Some(consumed) = try_apply_string_mutation_flag(acc, tail, index, flag)? {
         return Ok(consumed);
     }
@@ -579,10 +586,6 @@ fn apply_single_mutation_flag(
             let parsed = parse_u64_flag(tail, index + 1, "--id")?;
             set_flag_once(&mut acc.fact_id, "--id", parsed)?;
             Ok(2)
-        }
-        "--json" => {
-            set_bool_flag_once(&mut acc.output_json, "--json")?;
-            Ok(1)
         }
         other => Err(UsageError::UnknownArgument(other.to_owned())),
     }
@@ -595,7 +598,6 @@ fn try_apply_string_mutation_flag(
     flag: &str,
 ) -> Result<Option<usize>, UsageError> {
     let (target_slot, canonical_flag) = match flag {
-        "--model" => (&mut acc.model_id, "--model"),
         "--entity" | "--phrase" => (&mut acc.entity, "--entity"),
         "--relation" => (&mut acc.relation, "--relation"),
         "--value" | "--fact" => (&mut acc.value, "--value"),
@@ -630,13 +632,16 @@ fn build_where_clause_sql(
     Ok(predicates.join(" AND "))
 }
 
-fn arg_to_str(tail: &[OsString], index: usize) -> Result<&str, UsageError> {
+pub(crate) fn arg_to_str(tail: &[OsString], index: usize) -> Result<&str, UsageError> {
     tail[index]
         .to_str()
         .ok_or_else(|| UsageError::UnknownArgument(tail[index].to_string_lossy().into_owned()))
 }
 
-fn set_bool_flag_once(slot: &mut bool, flag_name: &'static str) -> Result<(), UsageError> {
+pub(crate) fn set_bool_flag_once(
+    slot: &mut bool,
+    flag_name: &'static str,
+) -> Result<(), UsageError> {
     if *slot {
         return Err(UsageError::RepeatedArgument(flag_name));
     }
@@ -644,7 +649,7 @@ fn set_bool_flag_once(slot: &mut bool, flag_name: &'static str) -> Result<(), Us
     Ok(())
 }
 
-fn parse_u64_flag(
+pub(crate) fn parse_u64_flag(
     tail: &[OsString],
     value_index: usize,
     flag_name: &'static str,
@@ -654,7 +659,7 @@ fn parse_u64_flag(
         .map_err(|_| UsageError::UnknownArgument(raw))
 }
 
-fn parse_usize_flag(
+pub(crate) fn parse_usize_flag(
     tail: &[OsString],
     value_index: usize,
     flag_name: &'static str,

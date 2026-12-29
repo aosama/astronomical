@@ -30,5 +30,6 @@ pub use row_types::{
 };
 pub use sql_types::{FactInputShape, SqlCommand, WhereClause};
 pub use worker_types::{
-    NgramDaemonAction, NgramWorkerJob, NgramWorkerOperation, NgramWorkerOutcome,
+    DEFAULT_MAX_REFINE_PHRASE_GROUPS, NgramDaemonAction, NgramWorkerJob, NgramWorkerOperation,
+    NgramWorkerOutcome, extract_bracketed_progress_percent,
 };

@@ -120,3 +120,45 @@ fn should_attach_inactive_and_active_astro_ssd_prompt_cache_status_facts() {
     assert_eq!(active_json["astro_ssd_prompt_cache"]["active"], true);
     assert_eq!(active_json["astro_ssd_prompt_cache"]["hits"], 3);
 }
+
+#[test]
+fn should_attach_ngram_database_progress_with_determinate_and_indeterminate_steps() {
+    let mut determinate_json = serde_json::json!({});
+    super::attach_active_request_progress(
+        &mut determinate_json,
+        crate::ActiveRequestProgress::NgramDatabase {
+            model_id: "Qwen4-Custom".to_owned(),
+            operation_label: "Refining N-gram facts",
+            detail: "[compile 65% 4bit-STE] Step 4/6".to_owned(),
+            started_at: tokio::time::Instant::now(),
+            completed_percent: Some(65),
+        },
+    );
+    assert_eq!(determinate_json["progress"]["phase"], "ngram_database");
+    assert_eq!(determinate_json["progress"]["completed_steps"], 65);
+    assert_eq!(determinate_json["progress"]["total_steps"], 100);
+    assert_eq!(determinate_json["progress"]["model_id"], "Qwen4-Custom");
+    assert_eq!(
+        determinate_json["progress"]["operation"],
+        "Refining N-gram facts"
+    );
+    assert_eq!(
+        determinate_json["progress"]["detail"],
+        "[compile 65% 4bit-STE] Step 4/6"
+    );
+
+    let mut indeterminate_json = serde_json::json!({});
+    super::attach_active_request_progress(
+        &mut indeterminate_json,
+        crate::ActiveRequestProgress::NgramDatabase {
+            model_id: "Qwen4-Custom".to_owned(),
+            operation_label: "Teaching N-gram fact",
+            detail: "Loading model…".to_owned(),
+            started_at: tokio::time::Instant::now(),
+            completed_percent: None,
+        },
+    );
+    assert_eq!(indeterminate_json["progress"]["phase"], "ngram_database");
+    assert_eq!(indeterminate_json["progress"]["completed_steps"], 0);
+    assert_eq!(indeterminate_json["progress"]["total_steps"], 0);
+}

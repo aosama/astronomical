@@ -85,4 +85,36 @@ final class MenuBarPresentationTests: XCTestCase {
       DaemonStatusDocument.unavailable.menuBarStateSentence(engineIsDown: false), "Starting")
     XCTAssertEqual(MenuBarPresentation.launching.glyph, MenuBarGlyph(state: .idle))
   }
+
+  func test_should_surface_live_ngram_database_activity_even_when_no_chat_model_is_resident() throws {
+    let servingSession =
+      "{\"completed_request_count\":0,\"total_prompt_token_count\":0,\"total_reused_prompt_token_count\":0,\"target_prompt_work_token_count\":0,\"target_reused_prompt_work_token_count\":0,\"average_prefill_tok_per_second\":0,\"average_generation_tok_per_second\":0}"
+    let determinateJSON =
+      "{\"status\":\"ready\",\"activity\":\"ngram_database\",\"menu_bar_shows_progress_and_speed\":true,\"progress\":{\"phase\":\"ngram_database\",\"completed_steps\":65,\"total_steps\":100,\"elapsed_ms\":42000,\"model_id\":\"Qwen4-Custom\",\"operation\":\"Refining N-gram facts\",\"detail\":\"[compile 65% 4bit-STE] Step 4/6\"},\"serving_session\":\(servingSession)}"
+    let determinateDoc = try JSONDecoder().decode(
+      DaemonStatusDocument.self, from: Data(determinateJSON.utf8))
+    let determinatePres = MenuBarPresentation(statusDocument: determinateDoc, engineIsDown: false)
+    XCTAssertTrue(determinateDoc.isActive)
+    XCTAssertEqual(determinatePres.glyph.state, .generating)
+    XCTAssertEqual(determinatePres.glyph.completedProgressStepCount, 10)
+    XCTAssertEqual(determinateDoc.flightTitle, "Refining N-gram facts · 65%")
+    XCTAssertEqual(determinateDoc.modelFootprintTitle, "N-gram GPU job active")
+    XCTAssertEqual(determinateDoc.progressTitle, "65% · [compile 65% 4bit-STE] Step 4/6")
+    XCTAssertEqual(
+      menuBarTitleToShow(presentation: determinatePres, isDevelopmentChannel: true),
+      " DEV · N-Gram 65%")
+
+    let indeterminateJSON =
+      "{\"status\":\"ready\",\"activity\":\"ngram_database\",\"menu_bar_shows_progress_and_speed\":true,\"progress\":{\"phase\":\"ngram_database\",\"completed_steps\":0,\"total_steps\":0,\"elapsed_ms\":5000,\"model_id\":\"Qwen4-Custom\",\"operation\":\"Teaching N-gram fact\",\"detail\":\"Loading model…\"},\"serving_session\":\(servingSession)}"
+    let indeterminateDoc = try JSONDecoder().decode(
+      DaemonStatusDocument.self, from: Data(indeterminateJSON.utf8))
+    let indeterminatePres = MenuBarPresentation(
+      statusDocument: indeterminateDoc, engineIsDown: false)
+    XCTAssertEqual(indeterminatePres.glyph, MenuBarGlyph(state: .generating, completedProgressStepCount: nil))
+    XCTAssertFalse(indeterminateDoc.showsProgressBar)
+    XCTAssertEqual(indeterminateDoc.flightTitle, "Teaching N-gram fact")
+    XCTAssertEqual(
+      menuBarTitleToShow(presentation: indeterminatePres, isDevelopmentChannel: false),
+      " N-Gram…")
+  }
 }

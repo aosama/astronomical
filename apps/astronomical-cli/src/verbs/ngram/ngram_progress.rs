@@ -35,7 +35,7 @@ pub(crate) enum NgramProgressMode {
 impl NgramProgressMode {
     pub(crate) fn for_action(action: &NgramDaemonAction) -> Self {
         match action {
-            NgramDaemonAction::ContinueRefinements => Self::Compile,
+            NgramDaemonAction::ContinueRefinements { .. } => Self::Compile,
             NgramDaemonAction::ExecuteSql { statement, .. } if is_compile_sql(statement) => {
                 Self::Compile
             }
@@ -61,7 +61,7 @@ pub(crate) fn is_long_running_ngram_action(action: &NgramDaemonAction) -> bool {
         | NgramDaemonAction::ProbePhrase { .. }
         | NgramDaemonAction::Ablate { .. }
         | NgramDaemonAction::Ask { .. }
-        | NgramDaemonAction::ContinueRefinements => true,
+        | NgramDaemonAction::ContinueRefinements { .. } => true,
     }
 }
 
@@ -356,7 +356,7 @@ impl NgramCliProgressTracker {
 fn initial_action_summary(action: &NgramDaemonAction) -> &'static str {
     match action {
         NgramDaemonAction::CreateCustomModel { .. } => "Creating custom model copy…",
-        NgramDaemonAction::ContinueRefinements => "Polishing pending facts on GPU…",
+        NgramDaemonAction::ContinueRefinements { .. } => "Polishing pending facts on GPU…",
         NgramDaemonAction::Ask { .. } => "Loading model and asking with no hidden hints…",
         NgramDaemonAction::ProbePhrase { .. } => "Loading model and inspecting phrase…",
         NgramDaemonAction::Ablate { .. } => "Comparing answers with memory on vs. off…",

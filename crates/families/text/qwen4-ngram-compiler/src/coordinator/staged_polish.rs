@@ -41,6 +41,7 @@ impl Qwen4NgramCompilerSession {
             self.ensure_primary_phrasing_locked(&request, verifications, on_progress)?;
         let mut locked_rows = collect_locked_supervised_rows(request.specs, verifications);
         for round_index in 0..request.max_rounds {
+            self.check_cancelled()?;
             let mut candidates = collect_ordered_secondary_failures(request.specs, verifications);
             if candidates.is_empty()
                 || request
@@ -50,6 +51,7 @@ impl Qwen4NgramCompilerSession {
                 break;
             }
             while let Some(fail_index) = candidates.first().copied() {
+                self.check_cancelled()?;
                 candidates.remove(0);
                 if verifications[fail_index].passed
                     || request
@@ -98,6 +100,7 @@ impl Qwen4NgramCompilerSession {
         }
         let mut mutated = false;
         for round_index in 0..request.max_rounds {
+            self.check_cancelled()?;
             if verifications[0].passed
                 || request
                     .polish_deadline
@@ -368,6 +371,7 @@ impl Qwen4NgramCompilerSession {
                 trainable_row_ids: repair_rows,
                 settings: polish_settings,
                 stage_deadline: request.polish_deadline,
+                cancellation: self.cancellation_flag.as_deref(),
             },
             &mut *on_progress,
         )?;
