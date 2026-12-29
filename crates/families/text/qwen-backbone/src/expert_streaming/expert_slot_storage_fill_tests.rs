@@ -185,13 +185,12 @@ pub(super) fn table_words(table: &Qwen3_5PagedExpertWeights) -> Vec<Vec<u32>> {
 }
 
 /// Fills slots 0 and 2 with experts 3 and 1 and checks every array.
-fn assert_experts_land_in_their_slots(layout: FileLayout) {
-    let runtime = test_runtime();
+fn assert_experts_land_in_their_slots(runtime: &MlxRuntime, layout: FileLayout) {
     let expert_file = write_expert_file(layout);
     let plan = layer_plan(layout, expert_file.path());
     let filler = ExpertSlotStorageFiller::open(std::slice::from_ref(&plan))
         .expect("the filler opens the expert file");
-    let mut table = zeroed_table(&runtime);
+    let mut table = zeroed_table(runtime);
     let read_count = filler
         .fill_slots(&plan, &mut table, &[(3, 0), (1, 2)])
         .expect("the slots fill");
@@ -216,20 +215,11 @@ fn assert_experts_land_in_their_slots(layout: FileLayout) {
 
 #[test]
 #[file_serial]
-fn should_read_each_expert_into_its_slot_when_its_slices_are_stored_together() {
-    assert_experts_land_in_their_slots(FileLayout::RecordsTogether);
-}
-
-#[test]
-#[file_serial]
-fn should_read_each_expert_into_its_slot_when_its_slices_are_stored_apart() {
-    assert_experts_land_in_their_slots(FileLayout::TensorsApart);
-}
-
-#[test]
-#[file_serial]
-fn should_change_nothing_when_no_slot_is_asked_for() {
+fn should_fill_requested_expert_slots_across_file_layouts_and_leave_empty_requests_untouched() {
     let runtime = test_runtime();
+    assert_experts_land_in_their_slots(&runtime, FileLayout::RecordsTogether);
+    assert_experts_land_in_their_slots(&runtime, FileLayout::TensorsApart);
+
     let expert_file = write_expert_file(FileLayout::RecordsTogether);
     let plan = layer_plan(FileLayout::RecordsTogether, expert_file.path());
     let filler = ExpertSlotStorageFiller::open(std::slice::from_ref(&plan))
@@ -237,7 +227,7 @@ fn should_change_nothing_when_no_slot_is_asked_for() {
     let mut table = zeroed_table(&runtime);
     let read_count = filler
         .fill_slots(&plan, &mut table, &[])
-        .expect("an empty fill succeeds");
+        .expect("an empty fill request should succeed");
     assert_eq!(read_count, 0);
     for tensor_words in table_words(&table) {
         assert!(tensor_words.iter().all(|word| *word == 0));
@@ -246,58 +236,32 @@ fn should_change_nothing_when_no_slot_is_asked_for() {
 
 #[test]
 #[file_serial]
-fn should_report_a_slot_the_table_does_not_have() {
-    let runtime = test_runtime();
-    let expert_file = write_expert_file(FileLayout::RecordsTogether);
-    let plan = layer_plan(FileLayout::RecordsTogether, expert_file.path());
-    let filler = ExpertSlotStorageFiller::open(std::slice::from_ref(&plan))
-        .expect("the filler opens the expert file");
-    let mut table = zeroed_table(&runtime);
-    assert!(
-        filler
-            .fill_slots(&plan, &mut table, &[(0, TABLE_SLOT_COUNT)])
-            .is_err()
+fn should_reject_missing_files_invalid_slot_plans_out_of_range_experts_and_unquantized_tables() {
+    let missing_plan = layer_plan(
+        FileLayout::RecordsTogether,
+        Path::new("/nonexistent/astronomical/experts.records"),
     );
-}
+    assert!(ExpertSlotStorageFiller::open(std::slice::from_ref(&missing_plan)).is_err());
 
-#[test]
-#[file_serial]
-fn should_report_one_slot_planned_for_two_experts() {
     let runtime = test_runtime();
     let expert_file = write_expert_file(FileLayout::RecordsTogether);
     let plan = layer_plan(FileLayout::RecordsTogether, expert_file.path());
     let filler = ExpertSlotStorageFiller::open(std::slice::from_ref(&plan))
         .expect("the filler opens the expert file");
     let mut table = zeroed_table(&runtime);
-    assert!(
-        filler
-            .fill_slots(&plan, &mut table, &[(0, 1), (2, 1)])
-            .is_err()
-    );
-}
 
-#[test]
-#[file_serial]
-fn should_report_an_expert_the_file_does_not_hold() {
-    let runtime = test_runtime();
-    let expert_file = write_expert_file(FileLayout::RecordsTogether);
-    let plan = layer_plan(FileLayout::RecordsTogether, expert_file.path());
-    let filler = ExpertSlotStorageFiller::open(std::slice::from_ref(&plan))
-        .expect("the filler opens the expert file");
-    let mut table = zeroed_table(&runtime);
-    // Expert 9 would start past the end of a four-expert file.
-    assert!(filler.fill_slots(&plan, &mut table, &[(9, 0)]).is_err());
-}
+    for invalid_assignments in [
+        &[(0, TABLE_SLOT_COUNT)][..],
+        &[(0, 1), (2, 1)][..],
+        &[(9, 0)][..],
+    ] {
+        assert!(
+            filler
+                .fill_slots(&plan, &mut table, invalid_assignments)
+                .is_err()
+        );
+    }
 
-#[test]
-#[file_serial]
-fn should_refuse_a_table_that_is_not_stored_affine_quantized() {
-    let runtime = test_runtime();
-    let expert_file = write_expert_file(FileLayout::RecordsTogether);
-    let plan = layer_plan(FileLayout::RecordsTogether, expert_file.path());
-    let filler = ExpertSlotStorageFiller::open(std::slice::from_ref(&plan))
-        .expect("the filler opens the expert file");
-    let mut table = zeroed_table(&runtime);
     assert!(ExpertSlotStorageFiller::can_fill(&table));
     table.up_projection = Qwen3_5AffineWeights::Unquantized {
         weight: runtime
@@ -306,13 +270,4 @@ fn should_refuse_a_table_that_is_not_stored_affine_quantized() {
     };
     assert!(!ExpertSlotStorageFiller::can_fill(&table));
     assert!(filler.fill_slots(&plan, &mut table, &[(0, 0)]).is_err());
-}
-
-#[test]
-fn should_report_an_expert_file_that_cannot_be_opened() {
-    let missing_plan = layer_plan(
-        FileLayout::RecordsTogether,
-        Path::new("/nonexistent/astronomical/experts.records"),
-    );
-    assert!(ExpertSlotStorageFiller::open(std::slice::from_ref(&missing_plan)).is_err());
 }

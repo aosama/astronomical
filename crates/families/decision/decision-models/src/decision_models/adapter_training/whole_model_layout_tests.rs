@@ -29,68 +29,48 @@ fn small_layout() -> WholeModelLayout {
 
 #[test]
 #[file_serial]
-fn should_start_the_scorer_as_served_and_every_add_on_switched_off() {
+fn should_initialize_reproducible_parameters_and_bind_trained_parts() {
     let runtime = initialize_test_runtime();
     let math = GpuMath { runtime: &runtime };
     let layout = small_layout();
+    let served_scorer = [0.5_f32, -0.25, 1.0, 2.0, 0.125];
 
-    let parameters = layout
-        .starting_parameters(math, &[0.5, -0.25, 1.0, 2.0, 0.125])
-        .unwrap();
+    let first_start = layout.starting_parameters(math, &served_scorer).unwrap();
+    let second_start = layout.starting_parameters(math, &served_scorer).unwrap();
 
-    assert_eq!(parameters.len(), 2 + 2 * 2);
+    assert_eq!(first_start.len(), 2 + 2 * 2);
     assert_eq!(
-        parameters[0].to_vec_f32().unwrap(),
+        first_start[0].to_vec_f32().unwrap(),
         vec![0.5, -0.25, 1.0, 2.0]
     );
-    assert_eq!(parameters[2].shape(), vec![2, 4]);
-    assert_eq!(parameters[3].shape(), vec![6, 2]);
+    assert_eq!(first_start[2].shape(), vec![2, 4]);
+    assert_eq!(first_start[3].shape(), vec![6, 2]);
     assert!(
-        parameters[3]
+        first_start[3]
             .to_vec_f32()
             .unwrap()
             .iter()
-            .all(|value| *value == 0.0)
+            .all(|up_weight| *up_weight == 0.0)
     );
-    assert_eq!(parameters[4].shape(), vec![2, 16]);
-    let down_values = parameters[4].to_vec_f32().unwrap();
+    assert_eq!(first_start[4].shape(), vec![2, 16]);
+    let second_down_weights = first_start[4].to_vec_f32().unwrap();
     // Within ±1/√16 and not all zero, or neither half would ever move.
-    assert!(down_values.iter().all(|value| value.abs() <= 0.25));
-    assert!(down_values.iter().any(|value| *value != 0.0));
-}
-
-#[test]
-#[file_serial]
-fn should_start_every_training_from_the_same_add_ons() {
-    let runtime = initialize_test_runtime();
-    let math = GpuMath { runtime: &runtime };
-    let layout = small_layout();
-    let scorer_values = [0.0_f32; 5];
-
-    let first = layout.starting_parameters(math, &scorer_values).unwrap();
-    let second = layout.starting_parameters(math, &scorer_values).unwrap();
-
-    assert_eq!(
-        first[2].to_vec_f32().unwrap(),
-        second[2].to_vec_f32().unwrap()
+    assert!(
+        second_down_weights
+            .iter()
+            .all(|down_weight| down_weight.abs() <= 0.25)
     );
-    // Each layer's add-on starts from its own values.
-    assert_ne!(
-        first[2].to_vec_f32().unwrap()[..8],
-        first[4].to_vec_f32().unwrap()[..8]
+    assert!(
+        second_down_weights
+            .iter()
+            .any(|down_weight| *down_weight != 0.0)
     );
-}
 
-#[test]
-#[file_serial]
-fn should_hand_the_forward_pass_the_scorer_by_name_and_the_add_ons_by_layer() {
-    let runtime = initialize_test_runtime();
-    let math = GpuMath { runtime: &runtime };
-    let layout = small_layout();
-    let parameters = layout.starting_parameters(math, &[0.0; 5]).unwrap();
+    let first_down_weights = first_start[2].to_vec_f32().unwrap();
+    assert_eq!(first_down_weights, second_start[2].to_vec_f32().unwrap());
+    assert_ne!(first_down_weights[..8], second_down_weights[..8]);
 
-    let trained_parts = layout.trained_parts(&parameters).unwrap();
-
+    let trained_parts = layout.trained_parts(&first_start).unwrap();
     assert_eq!(
         trained_parts.tuned_tensors.keys().collect::<Vec<_>>(),
         vec!["scorer.layers.3.bias", "scorer.layers.3.weight"]
@@ -102,7 +82,7 @@ fn should_hand_the_forward_pass_the_scorer_by_name_and_the_add_ons_by_layer() {
 }
 
 #[test]
-fn should_export_the_scorer_under_shipped_names_and_add_ons_as_down_and_up() {
+fn should_export_named_tensors_and_build_standard_layout_and_refusals() {
     let layout = small_layout();
     let parameter_values = vec![
         vec![1.0, 2.0, 3.0, 4.0],
@@ -114,7 +94,6 @@ fn should_export_the_scorer_under_shipped_names_and_add_ons_as_down_and_up() {
     ];
 
     let (scorer_tensors, adapter_tensors) = layout.exported_tensors(parameter_values);
-
     assert_eq!(scorer_tensors[0].name, "scorer.layers.3.weight");
     assert_eq!(scorer_tensors[1].values.0, vec![5.0]);
     let adapter_names: Vec<&str> = adapter_tensors
@@ -132,12 +111,9 @@ fn should_export_the_scorer_under_shipped_names_and_add_ons_as_down_and_up() {
     );
     assert_eq!(adapter_tensors[1].shape, vec![6, 2]);
     assert_eq!(adapter_tensors[3].values.0, vec![-1.0; 4]);
-}
 
-#[test]
-fn should_build_standard_whole_model_layout_and_shared_training_errors() {
     let scorer_layout = ParameterLayout::new(&[("scorer.weight", vec![1, 4])]);
-    let layout = standard_whole_model_layout(
+    let standard_layout = standard_whole_model_layout(
         &scorer_layout,
         vec![AdapterTarget {
             name: "encoder.layers.0.attn.Wo".to_owned(),
@@ -145,8 +121,8 @@ fn should_build_standard_whole_model_layout_and_shared_training_errors() {
             output_width: 4,
         }],
     );
-    assert_eq!(layout.adapter_rank, ADAPTER_RANK);
-    assert_eq!(layout.adapter_targets.len(), 1);
+    assert_eq!(standard_layout.adapter_rank, ADAPTER_RANK);
+    assert_eq!(standard_layout.adapter_targets.len(), 1);
 
     let already_trained = already_trained_as_a_whole_failure();
     assert!(already_trained.to_string().contains("already trained"));

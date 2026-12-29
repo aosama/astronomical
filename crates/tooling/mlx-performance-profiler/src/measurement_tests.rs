@@ -4,7 +4,10 @@ use mlx_bridge::{MlxArray, MlxDtype};
 use runtime_integration::{MlxMemoryLimits, MlxRuntime};
 use serial_test::file_serial;
 
-use crate::{MeasuredJob, ReportLocation, Verdict, compare_jobs, measure_job};
+use crate::{
+    KernelWorkDeclaration, MeasuredJob, ReportLocation, Verdict, compare_jobs, measure_job,
+    measure_job_with_work_declarations,
+};
 
 const MEMORY_LIMIT_BYTES: usize = 1 << 30;
 const MATRIX_SIDE: i32 = 512;
@@ -39,7 +42,6 @@ impl MeasuredJob for RepeatedMatmul<'_> {
     }
 }
 
-/// A job that cannot build its graph.
 struct FailingJob;
 
 impl MeasuredJob for FailingJob {
@@ -87,166 +89,121 @@ pub(crate) fn report_in(directory: &Path) -> ReportLocation<'_> {
     }
 }
 
-#[test]
-#[file_serial]
-#[cfg_attr(
-    not(astro_mlx_performance_profiler_native),
-    ignore = "needs a GPU backend the profiler is compiled for: Metal on macOS or CUDA on Linux"
-)]
-fn should_measure_a_job_and_write_its_page_and_node_records() {
-    let (runtime, left, right) = runtime_and_matrices();
-    let report_directory = tempfile::tempdir().expect("a directory is made");
-    let mut job = RepeatedMatmul {
-        name: "one_product",
-        runtime: &runtime,
-        left: &left,
-        right: &right,
-        repetition_count: 1,
-    };
-
-    let summary =
-        measure_job(&mut job, report_in(report_directory.path())).expect("the job is measured");
-
-    assert!(summary.job_wall_median_microseconds > 0.0);
-    assert!(summary.executed_node_count >= 1);
-    assert!(report_directory.path().join("contract.html").is_file());
-    let node_records = std::fs::read_to_string(report_directory.path().join("contract.json"))
-        .expect("the measurement file is written");
-    assert!(node_records.contains("one_product"));
+fn matmul_job<'runtime>(
+    name: &'static str,
+    (runtime, left, right): (&'runtime MlxRuntime, &'runtime MlxArray, &'runtime MlxArray),
+    repetition_count: usize,
+) -> RepeatedMatmul<'runtime> {
+    RepeatedMatmul {
+        name,
+        runtime,
+        left,
+        right,
+        repetition_count,
+    }
 }
 
-#[test]
-#[file_serial]
-#[cfg_attr(
-    not(astro_mlx_performance_profiler_native),
-    ignore = "needs a GPU backend the profiler is compiled for: Metal on macOS or CUDA on Linux"
-)]
-fn should_call_a_job_that_does_eight_times_the_work_slower() {
-    let (runtime, left, right) = runtime_and_matrices();
-    let report_directory = tempfile::tempdir().expect("a directory is made");
-    let mut one_product = RepeatedMatmul {
-        name: "one_product",
-        runtime: &runtime,
-        left: &left,
-        right: &right,
-        repetition_count: 1,
-    };
-    let mut eight_products = RepeatedMatmul {
-        name: "eight_products",
-        runtime: &runtime,
-        left: &left,
-        right: &right,
-        repetition_count: 8,
-    };
-
-    let comparison = compare_jobs(
-        &mut one_product,
-        &mut eight_products,
-        report_in(report_directory.path()),
-    )
-    .expect("the jobs are compared");
-
-    assert_eq!(comparison.job_wall.verdict, Verdict::CandidateSlower);
-    assert!(comparison.job_wall.median_difference_microseconds > 0.0);
-    assert_eq!(comparison.job_wall.round_count, 12);
-    assert!(comparison.largest_output_difference < 1e-3);
-    assert!(report_directory.path().join("contract.html").is_file());
-}
-
-#[test]
-#[file_serial]
-#[cfg_attr(
-    not(astro_mlx_performance_profiler_native),
-    ignore = "needs a GPU backend the profiler is compiled for: Metal on macOS or CUDA on Linux"
-)]
-fn should_report_a_jobs_own_reason_when_it_cannot_build_its_graph() {
-    let report_directory = tempfile::tempdir().expect("a directory is made");
-
-    let failure = measure_job(&mut FailingJob, report_in(report_directory.path()))
+fn assert_invalid_jobs_and_declarations_fail_closed(matrices: (&MlxRuntime, &MlxArray, &MlxArray)) {
+    let failing_dir = tempfile::tempdir().expect("failing report directory");
+    let graph_failure = measure_job(&mut FailingJob, report_in(failing_dir.path()))
         .expect_err("a job with no graph is not measured");
+    assert_eq!(graph_failure.description, "this job has no graph");
+    assert!(!failing_dir.path().join("contract.html").exists());
 
-    assert_eq!(failure.description, "this job has no graph");
-    assert!(!report_directory.path().join("contract.html").exists());
-}
-
-#[test]
-#[file_serial]
-#[cfg_attr(
-    not(astro_mlx_performance_profiler_native),
-    ignore = "needs a GPU backend the profiler is compiled for: Metal on macOS or CUDA on Linux"
-)]
-fn should_refuse_two_jobs_with_one_name_and_a_name_holding_a_nul() {
-    let (runtime, left, right) = runtime_and_matrices();
-    let report_directory = tempfile::tempdir().expect("a directory is made");
-    let mut first = RepeatedMatmul {
-        name: "same",
-        runtime: &runtime,
-        left: &left,
-        right: &right,
-        repetition_count: 1,
-    };
-    let mut second = RepeatedMatmul {
-        name: "same",
-        runtime: &runtime,
-        left: &left,
-        right: &right,
-        repetition_count: 1,
-    };
-    assert!(compare_jobs(&mut first, &mut second, report_in(report_directory.path())).is_err());
+    let validation_dir = tempfile::tempdir().expect("validation report directory");
+    let mut first_same = matmul_job("same", matrices, 1);
+    let mut second_same = matmul_job("same", matrices, 1);
+    assert!(
+        compare_jobs(
+            &mut first_same,
+            &mut second_same,
+            report_in(validation_dir.path())
+        )
+        .is_err()
+    );
 
     let nul_title = ReportLocation {
         title: "a\0b",
-        directory: report_directory.path(),
+        directory: validation_dir.path(),
         file_base: "contract",
     };
-    let failure = measure_job(&mut first, nul_title).expect_err("a NUL in a title is refused");
-    assert!(failure.description.contains("NUL"));
-}
+    assert!(
+        measure_job(&mut first_same, nul_title)
+            .expect_err("NUL title must be refused")
+            .description
+            .contains("NUL")
+    );
 
-#[test]
-#[file_serial]
-#[cfg_attr(
-    not(astro_mlx_performance_profiler_native),
-    ignore = "needs a GPU backend the profiler is compiled for: Metal on macOS or CUDA on Linux"
-)]
-fn should_profile_a_job_with_work_declarations_and_refuse_nul_kernel_name() {
-    let (runtime, left, right) = runtime_and_matrices();
-    let report_directory = tempfile::tempdir().expect("a directory is made");
-    let mut one_product = RepeatedMatmul {
-        name: "declared_product",
-        runtime: &runtime,
-        left: &left,
-        right: &right,
-        repetition_count: 1,
-    };
-    let declarations = [crate::KernelWorkDeclaration {
-        kernel_name: "astro_primitive_example".to_owned(),
-        bytes_read: Some(1_024),
-        bytes_written: Some(512),
-        arithmetic_operations: Some(65_536.0),
-    }];
-
-    let summary = crate::measure_job_with_work_declarations(
-        &mut one_product,
-        report_in(report_directory.path()),
-        &declarations,
-    )
-    .expect("the job is measured with work declarations");
-
-    assert!(summary.job_wall_median_microseconds > 0.0);
-    assert!(report_directory.path().join("contract.json").is_file());
-
-    let nul_declaration = [crate::KernelWorkDeclaration {
+    let nul_declaration = [KernelWorkDeclaration {
         kernel_name: "bad\0kernel".to_owned(),
         bytes_read: None,
         bytes_written: None,
         arithmetic_operations: Some(1.0),
     }];
-    let failure = crate::measure_job_with_work_declarations(
+    assert!(
+        measure_job_with_work_declarations(
+            &mut first_same,
+            report_in(validation_dir.path()),
+            &nul_declaration,
+        )
+        .expect_err("NUL kernel name must be refused")
+        .description
+        .contains("NUL")
+    );
+}
+
+#[test]
+#[file_serial]
+#[cfg_attr(
+    not(astro_mlx_performance_profiler_native),
+    ignore = "needs a GPU backend the profiler is compiled for: Metal on macOS or CUDA on Linux"
+)]
+fn should_measure_compare_and_validate_mlx_jobs_and_work_declarations() {
+    let (runtime, left, right) = runtime_and_matrices();
+    let matrices = (&runtime, &left, &right);
+
+    let single_dir = tempfile::tempdir().expect("single job directory");
+    let mut one_product = matmul_job("one_product", matrices, 1);
+    let single_summary =
+        measure_job(&mut one_product, report_in(single_dir.path())).expect("job is measured");
+    assert!(single_summary.job_wall_median_microseconds > 0.0);
+    assert!(single_summary.executed_node_count >= 1);
+    assert!(single_dir.path().join("contract.html").is_file());
+    assert!(
+        std::fs::read_to_string(single_dir.path().join("contract.json"))
+            .expect("json written")
+            .contains("one_product")
+    );
+
+    let declared_dir = tempfile::tempdir().expect("declared job directory");
+    let declarations = [KernelWorkDeclaration {
+        kernel_name: "astro_primitive_example".to_owned(),
+        bytes_read: Some(1_024),
+        bytes_written: Some(512),
+        arithmetic_operations: Some(65_536.0),
+    }];
+    let declared_summary = measure_job_with_work_declarations(
         &mut one_product,
-        report_in(report_directory.path()),
-        &nul_declaration,
+        report_in(declared_dir.path()),
+        &declarations,
     )
-    .expect_err("a NUL byte in a declared kernel name is refused");
-    assert!(failure.description.contains("NUL"));
+    .expect("job measured with work declarations");
+    assert!(declared_summary.job_wall_median_microseconds > 0.0);
+    assert!(declared_dir.path().join("contract.json").is_file());
+
+    let compare_dir = tempfile::tempdir().expect("comparison directory");
+    let mut eight_products = matmul_job("eight_products", matrices, 8);
+    let comparison = compare_jobs(
+        &mut one_product,
+        &mut eight_products,
+        report_in(compare_dir.path()),
+    )
+    .expect("jobs are compared");
+    assert_eq!(comparison.job_wall.verdict, Verdict::CandidateSlower);
+    assert!(comparison.job_wall.median_difference_microseconds > 0.0);
+    assert_eq!(comparison.job_wall.round_count, 12);
+    assert!(comparison.largest_output_difference < 1e-3);
+    assert!(compare_dir.path().join("contract.html").is_file());
+
+    assert_invalid_jobs_and_declarations_fail_closed(matrices);
 }

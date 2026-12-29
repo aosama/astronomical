@@ -6,7 +6,11 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use mlx_bridge::MlxArray;
+use engine_core::astro_decoder_state_cache::{
+    AstroDecoderStateCacheLayerLayout, AstroDecoderStateCacheTensorDtype,
+    AstroDecoderStateCacheTensorLayout,
+};
+use mlx_bridge::{MlxArray, MlxDtype};
 use runtime_integration::{MlxMemoryLimits, MlxRuntime, MlxRuntimeError};
 use serial_test::file_serial;
 
@@ -107,14 +111,57 @@ fn stack_without_shell_layers() -> RequestDecoderStateStack {
         .expect("the stack builds")
 }
 
+fn attention_and_family_block(
+    runtime: &MlxRuntime,
+    sequence_marker: f32,
+) -> HashMap<String, MlxArray> {
+    HashMap::from([
+        (
+            "layer_0_attention.keys".to_owned(),
+            runtime
+                .zeros(&[1, 1, 8, 4], MlxDtype::Float32)
+                .expect("keys"),
+        ),
+        (
+            "layer_0_attention.values".to_owned(),
+            runtime
+                .zeros(&[1, 1, 8, 4], MlxDtype::Float32)
+                .expect("values"),
+        ),
+        (
+            SEQUENCE_TENSOR.to_owned(),
+            runtime
+                .array_from_f32(&[sequence_marker], &[1])
+                .expect("family sequence"),
+        ),
+    ])
+}
+
 #[test]
 #[file_serial]
-fn should_save_a_family_states_tensors_beside_the_shells() {
+fn should_extract_and_restore_family_tensors_in_order_or_reject_empty_block_restores() {
     let runtime = test_runtime();
+
+    let bare_stack = stack_without_shell_layers();
+    assert!(
+        bare_stack
+            .extract_astro_ssd_prompt_cache_kv_block_tensors(&runtime, 0, 8, 8)
+            .expect("empty kv extract")
+            .is_empty()
+    );
+    assert!(
+        bare_stack
+            .extract_astro_ssd_prompt_cache_recurrent_snapshot_tensors(&runtime)
+            .expect("empty boundary extract")
+            .is_empty()
+    );
+
+    let restore_steps = Rc::new(RefCell::new(Vec::new()));
     let mut stack = stack_without_shell_layers();
     stack.install_family_state(Box::new(RecordingFamilyState {
-        restore_steps: Rc::default(),
+        restore_steps: Rc::clone(&restore_steps),
     }));
+
     let block_tensors = stack
         .extract_astro_ssd_prompt_cache_kv_block_tensors(&runtime, 8, 16, 8)
         .expect("the block extracts");
@@ -122,34 +169,30 @@ fn should_save_a_family_states_tensors_beside_the_shells() {
         block_tensors[SEQUENCE_TENSOR]
             .to_vec_f32()
             .expect("readable"),
-        vec![8.0, 16.0],
-        "the family is asked for the block's own token range"
+        vec![8.0, 16.0]
     );
-    let boundary_tensors = stack
+    let extracted_boundary = stack
         .extract_astro_ssd_prompt_cache_recurrent_snapshot_tensors(&runtime)
         .expect("the boundary extracts");
-    assert!(boundary_tensors.contains_key(BOUNDARY_TENSOR));
-}
+    assert!(extracted_boundary.contains_key(BOUNDARY_TENSOR));
 
-#[test]
-#[file_serial]
-fn should_restore_a_family_states_blocks_before_its_boundary() {
-    let runtime = test_runtime();
-    let restore_steps = Rc::new(RefCell::new(Vec::new()));
-    let mut stack = stack_without_shell_layers();
-    stack.install_family_state(Box::new(RecordingFamilyState {
-        restore_steps: Rc::clone(&restore_steps),
-    }));
-    let mut blocks = vec![HashMap::new(), HashMap::new()];
+    assert!(
+        stack
+            .restore_full_attention_kv_concat(&runtime, &mut [], 16)
+            .is_err()
+    );
+    assert!(restore_steps.borrow().is_empty());
+
+    let mut two_blocks = vec![HashMap::new(), HashMap::new()];
     stack
-        .restore_full_attention_kv_concat(&runtime, &mut blocks, 16)
+        .restore_full_attention_kv_concat(&runtime, &mut two_blocks, 16)
         .expect("the blocks restore");
-    let mut boundary = HashMap::from([(
+    let mut boundary_snapshot = HashMap::from([(
         BOUNDARY_TENSOR.to_owned(),
-        runtime.array_from_f32(&[7.0], &[1]).expect("an array"),
+        runtime.array_from_f32(&[7.0], &[1]).expect("boundary"),
     )]);
     stack
-        .absorb_astro_ssd_prompt_cache_recurrent_snapshot(&runtime, &mut boundary)
+        .absorb_astro_ssd_prompt_cache_recurrent_snapshot(&runtime, &mut boundary_snapshot)
         .expect("the boundary restores");
     assert_eq!(
         *restore_steps.borrow(),
@@ -162,48 +205,7 @@ fn should_restore_a_family_states_blocks_before_its_boundary() {
 
 #[test]
 #[file_serial]
-fn should_save_nothing_for_a_stack_without_a_family_state() {
-    let runtime = test_runtime();
-    let stack = stack_without_shell_layers();
-    assert!(
-        stack
-            .extract_astro_ssd_prompt_cache_kv_block_tensors(&runtime, 0, 8, 8)
-            .expect("the block extracts")
-            .is_empty()
-    );
-    assert!(
-        stack
-            .extract_astro_ssd_prompt_cache_recurrent_snapshot_tensors(&runtime)
-            .expect("the boundary extracts")
-            .is_empty()
-    );
-}
-
-#[test]
-#[file_serial]
-fn should_refuse_a_restore_from_no_blocks_before_asking_the_family() {
-    let runtime = test_runtime();
-    let restore_steps = Rc::new(RefCell::new(Vec::new()));
-    let mut stack = stack_without_shell_layers();
-    stack.install_family_state(Box::new(RecordingFamilyState {
-        restore_steps: Rc::clone(&restore_steps),
-    }));
-    assert!(
-        stack
-            .restore_full_attention_kv_concat(&runtime, &mut [], 16)
-            .is_err()
-    );
-    assert!(restore_steps.borrow().is_empty());
-}
-
-#[test]
-#[file_serial]
-fn should_consume_attention_block_slices_per_layer_while_preserving_family_tensors() {
-    use engine_core::astro_decoder_state_cache::{
-        AstroDecoderStateCacheLayerLayout, AstroDecoderStateCacheTensorDtype,
-        AstroDecoderStateCacheTensorLayout,
-    };
-
+fn should_consume_attention_slices_per_layer_preserving_family_tensors_and_format_restore_errors() {
     let runtime = test_runtime();
     let restore_steps = Rc::new(RefCell::new(Vec::new()));
     let layout = AstroDecoderStateCacheLayout::new(vec![
@@ -230,42 +232,8 @@ fn should_consume_attention_block_slices_per_layer_while_preserving_family_tenso
         restore_steps: Rc::clone(&restore_steps),
     }));
     let mut blocks = vec![
-        HashMap::from([
-            (
-                "layer_0_attention.keys".to_owned(),
-                runtime
-                    .zeros(&[1, 1, 8, 4], mlx_bridge::MlxDtype::Float32)
-                    .expect("k0"),
-            ),
-            (
-                "layer_0_attention.values".to_owned(),
-                runtime
-                    .zeros(&[1, 1, 8, 4], mlx_bridge::MlxDtype::Float32)
-                    .expect("v0"),
-            ),
-            (
-                SEQUENCE_TENSOR.to_owned(),
-                runtime.array_from_f32(&[1.0], &[1]).expect("seq0"),
-            ),
-        ]),
-        HashMap::from([
-            (
-                "layer_0_attention.keys".to_owned(),
-                runtime
-                    .zeros(&[1, 1, 8, 4], mlx_bridge::MlxDtype::Float32)
-                    .expect("k1"),
-            ),
-            (
-                "layer_0_attention.values".to_owned(),
-                runtime
-                    .zeros(&[1, 1, 8, 4], mlx_bridge::MlxDtype::Float32)
-                    .expect("v1"),
-            ),
-            (
-                SEQUENCE_TENSOR.to_owned(),
-                runtime.array_from_f32(&[2.0], &[1]).expect("seq1"),
-            ),
-        ]),
+        attention_and_family_block(&runtime, 1.0),
+        attention_and_family_block(&runtime, 2.0),
     ];
 
     stack
@@ -274,21 +242,17 @@ fn should_consume_attention_block_slices_per_layer_while_preserving_family_tenso
 
     // Full-attention slices are removed as each layer materializes so peak
     // restore memory releases layer-by-layer; family tensors remain intact.
-    assert!(!blocks[0].contains_key("layer_0_attention.keys"));
-    assert!(!blocks[0].contains_key("layer_0_attention.values"));
-    assert!(!blocks[1].contains_key("layer_0_attention.keys"));
-    assert!(!blocks[1].contains_key("layer_0_attention.values"));
-    assert!(blocks[0].contains_key(SEQUENCE_TENSOR));
-    assert!(blocks[1].contains_key(SEQUENCE_TENSOR));
+    for block in &blocks {
+        assert!(!block.contains_key("layer_0_attention.keys"));
+        assert!(!block.contains_key("layer_0_attention.values"));
+        assert!(block.contains_key(SEQUENCE_TENSOR));
+    }
     assert_eq!(
         *restore_steps.borrow(),
         vec!["sequence of 2 blocks to 16 tokens".to_owned()]
     );
-}
 
-#[test]
-fn should_format_source_error_in_restore_materialization_error_display() {
-    let error =
+    let bridge_error =
         crate::AstroSsdPromptCacheStateBridgeError::EvaluateRestoredAstroSsdPromptCacheState(
             MlxRuntimeError::ActiveMemoryLimitExceeded {
                 active_memory_bytes: 28_000_000_000,
@@ -296,9 +260,9 @@ fn should_format_source_error_in_restore_materialization_error_display() {
                 allowed_active_memory_bytes: 32_212_254_720,
             },
         );
-    let rendered = error.to_string();
-    assert!(rendered.contains(
+    let rendered_error = bridge_error.to_string();
+    assert!(rendered_error.contains(
         "failed to materialize restored qwen3.5-moe persistent astro SSD prompt cache state"
     ));
-    assert!(rendered.contains("MLX active memory ceiling rejected allocation"));
+    assert!(rendered_error.contains("MLX active memory ceiling rejected allocation"));
 }

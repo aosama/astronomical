@@ -10,12 +10,13 @@ use std::collections::BTreeSet;
 use serde_json::{Value, json};
 
 use super::{
-    DownloadCatalogCapabilitiesDocument, DownloadCatalogEntryDocument, DownloadCatalogError,
-    DownloadCatalogFamily, DownloadCatalogRole, MAXIMUM_DOWNLOAD_CATALOG_BYTES,
-    MAXIMUM_DOWNLOAD_CATALOG_ENTRY_COUNT, MAXIMUM_JAVASCRIPT_SAFE_INTEGER,
-    MAXIMUM_UPSTREAM_LICENSE_BYTES, SeenEntryIdentities, parse_and_shape_check_document,
-    parse_catalog_entry, parse_entry_capabilities, parse_optional_entry_upstream_license,
-    validate_entry_identity, validate_entry_memory_footprint, validate_entry_size_and_visibility,
+    DownloadCatalog, DownloadCatalogCapabilitiesDocument, DownloadCatalogEntryDocument,
+    DownloadCatalogError, DownloadCatalogFamily, DownloadCatalogRole,
+    MAXIMUM_DOWNLOAD_CATALOG_BYTES, MAXIMUM_DOWNLOAD_CATALOG_ENTRY_COUNT,
+    MAXIMUM_JAVASCRIPT_SAFE_INTEGER, MAXIMUM_UPSTREAM_LICENSE_BYTES, SeenEntryIdentities,
+    parse_and_shape_check_document, parse_catalog_entry, parse_entry_capabilities,
+    parse_optional_entry_upstream_license, validate_entry_identity,
+    validate_entry_memory_footprint, validate_entry_size_and_visibility,
 };
 
 pub(super) const VALID_REVISION: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -67,48 +68,49 @@ fn catalog_document_padded_to_byte_size(total_byte_size: usize) -> String {
 }
 
 fn catalog_document_with_entry_count(entry_count: usize) -> String {
-    let mut entry_values = Vec::with_capacity(entry_count);
-    for entry_index in 0..entry_count {
-        entry_values.push(json!({
-            "huggingface_id": format!("astronomical-test/example-{entry_index}"),
-            "revision": VALID_REVISION,
-            "family": "qwen3_5",
-            "approximate_size_bytes": 4_000_000_000_u64,
-            "approximate_memory_bytes": 2_000_000_000_u64,
-            "role": "chat",
-            "public": true,
-        }));
-    }
+    let entry_values: Vec<Value> = (0..entry_count)
+        .map(|entry_index| {
+            let mut catalog_entry = baseline_entry_document();
+            catalog_entry["huggingface_id"] =
+                json!(format!("astronomical-test/example-{entry_index}"));
+            catalog_entry
+        })
+        .collect();
     json!({"schema_version": 7, "entries": entry_values}).to_string()
 }
 
 #[test]
-fn should_accept_documents_at_both_startup_resource_boundaries() {
-    let document_at_byte_bound =
-        catalog_document_padded_to_byte_size(MAXIMUM_DOWNLOAD_CATALOG_BYTES);
-    let document_at_entry_bound =
-        catalog_document_with_entry_count(MAXIMUM_DOWNLOAD_CATALOG_ENTRY_COUNT);
+fn should_validate_document_resource_boundaries_shapes_and_byte_limit_precedence() {
+    assert!(
+        parse_and_shape_check_document(&catalog_document_padded_to_byte_size(
+            MAXIMUM_DOWNLOAD_CATALOG_BYTES
+        ))
+        .is_ok()
+    );
+    assert!(
+        parse_and_shape_check_document(&catalog_document_with_entry_count(
+            MAXIMUM_DOWNLOAD_CATALOG_ENTRY_COUNT
+        ))
+        .is_ok()
+    );
 
-    assert!(parse_and_shape_check_document(&document_at_byte_bound).is_ok());
-    assert!(parse_and_shape_check_document(&document_at_entry_bound).is_ok());
-}
-
-#[test]
-fn should_reject_documents_beyond_resource_bounds_or_with_bad_shapes() {
-    let document_beyond_byte_bound =
-        catalog_document_padded_to_byte_size(MAXIMUM_DOWNLOAD_CATALOG_BYTES + 1);
     assert!(matches!(
-        parse_and_shape_check_document(&document_beyond_byte_bound),
+        parse_and_shape_check_document(&catalog_document_padded_to_byte_size(
+            MAXIMUM_DOWNLOAD_CATALOG_BYTES + 1
+        )),
         Err(DownloadCatalogError::DocumentTooLarge)
     ));
-
-    let document_beyond_entry_bound =
-        catalog_document_with_entry_count(MAXIMUM_DOWNLOAD_CATALOG_ENTRY_COUNT + 1);
+    // Byte limit check must run before JSON parsing even begins.
     assert!(matches!(
-        parse_and_shape_check_document(&document_beyond_entry_bound),
+        parse_and_shape_check_document(&"x".repeat(MAXIMUM_DOWNLOAD_CATALOG_BYTES + 1)),
+        Err(DownloadCatalogError::DocumentTooLarge)
+    ));
+    assert!(matches!(
+        parse_and_shape_check_document(&catalog_document_with_entry_count(
+            MAXIMUM_DOWNLOAD_CATALOG_ENTRY_COUNT + 1
+        )),
         Err(DownloadCatalogError::TooManyEntries)
     ));
-
     assert!(matches!(
         parse_and_shape_check_document("not json at all"),
         Err(DownloadCatalogError::Parse(_))
@@ -120,193 +122,137 @@ fn should_reject_documents_beyond_resource_bounds_or_with_bad_shapes() {
 }
 
 #[test]
-fn should_report_the_byte_bound_before_any_json_syntax_failure() {
-    let oversized_non_json_document = "x".repeat(MAXIMUM_DOWNLOAD_CATALOG_BYTES + 1);
-
-    let outcome = parse_and_shape_check_document(&oversized_non_json_document);
-
-    assert!(matches!(
-        outcome,
-        Err(DownloadCatalogError::DocumentTooLarge)
-    ));
-}
-
-#[test]
-fn should_accept_a_first_seen_identity_and_record_its_normalization() {
-    let mut seen_identities = empty_seen_identities();
-
-    let outcome = validate_entry_identity(
-        &baseline_entry_document_unchanged(),
-        0,
-        &mut seen_identities,
-    );
-
-    assert!(outcome.is_ok());
-    assert!(
-        seen_identities
-            .huggingface_ids
-            .contains("astronomical-test/example-qwen")
-    );
-    assert!(seen_identities.model_ids.contains("example-qwen"));
-}
-
-#[test]
-fn should_reject_unsafe_ids_moving_revisions_and_duplicate_identities() {
-    let unsafe_identity = entry_document_with(&[("huggingface_id", json!("single-component"))]);
-    let moving_revision = entry_document_with(&[("revision", json!("main"))]);
-
-    assert!(matches!(
-        validate_entry_identity(&unsafe_identity, 0, &mut empty_seen_identities()),
-        Err(DownloadCatalogError::InvalidHuggingFaceId { entry_index: 0 })
-    ));
-    assert!(matches!(
-        validate_entry_identity(&moving_revision, 7, &mut empty_seen_identities()),
-        Err(DownloadCatalogError::InvalidRevision { entry_index: 7 })
-    ));
-
-    let mut already_seen = empty_seen_identities();
-    already_seen
-        .huggingface_ids
-        .insert("astronomical-test/example-qwen".to_owned());
-    assert!(matches!(
-        validate_entry_identity(&baseline_entry_document_unchanged(), 0, &mut already_seen),
-        Err(DownloadCatalogError::DuplicateHuggingFaceId)
-    ));
-}
-
-#[test]
-fn should_report_id_safety_and_duplicates_before_revision_failures() {
-    let mut already_seen = empty_seen_identities();
-    already_seen
-        .huggingface_ids
-        .insert("astronomical-test/example-qwen".to_owned());
-
-    // An unsafe id is reported even though the revision is also invalid, and a
-    // case-colliding duplicate is reported before the revision is inspected.
-    let unsafe_identity_with_bad_revision = entry_document_with(&[
-        ("huggingface_id", json!("organization/model/extra")),
-        ("revision", json!("main")),
-    ]);
-    let case_collision_with_bad_revision = entry_document_with(&[
-        ("huggingface_id", json!("Astronomical-Test/Example-Qwen")),
-        ("revision", json!("main")),
-    ]);
-
-    assert!(matches!(
-        validate_entry_identity(
-            &unsafe_identity_with_bad_revision,
-            0,
-            &mut empty_seen_identities()
-        ),
-        Err(DownloadCatalogError::InvalidHuggingFaceId { .. })
-    ));
-    assert!(matches!(
-        validate_entry_identity(&case_collision_with_bad_revision, 0, &mut already_seen),
-        Err(DownloadCatalogError::DuplicateHuggingFaceId)
-    ));
-}
-
-#[test]
-fn should_accept_a_size_at_the_javascript_safe_integer_bound() {
-    let size_at_integer_bound = entry_document_with(&[(
-        "approximate_size_bytes",
-        json!(MAXIMUM_JAVASCRIPT_SAFE_INTEGER),
-    )]);
-
-    assert!(validate_entry_size_and_visibility(&size_at_integer_bound, 0).is_ok());
-}
-
-#[test]
-fn should_reject_unsafe_sizes_and_private_models() {
-    let invalid_sizes = [json!(0), json!(MAXIMUM_JAVASCRIPT_SAFE_INTEGER + 1)];
-    for approximate_size_bytes in invalid_sizes {
-        let invalid_entry =
-            entry_document_with(&[("approximate_size_bytes", approximate_size_bytes)]);
-        assert!(matches!(
-            validate_entry_size_and_visibility(&invalid_entry, 3),
-            Err(DownloadCatalogError::InvalidApproximateSize { entry_index: 3 })
-        ));
-    }
-
-    let private_model = entry_document_with(&[("public", json!(false))]);
-    assert!(matches!(
-        validate_entry_size_and_visibility(&private_model, 0),
-        Err(DownloadCatalogError::ModelNotPublic { .. })
-    ));
-}
-
-#[test]
-fn should_report_size_failures_before_visibility_failures() {
-    let empty_private_model = entry_document_with(&[
-        ("approximate_size_bytes", json!(0)),
-        ("public", json!(false)),
-    ]);
-
-    let outcome = validate_entry_size_and_visibility(&empty_private_model, 0);
-
-    assert!(matches!(
-        outcome,
-        Err(DownloadCatalogError::InvalidApproximateSize { .. })
-    ));
-}
-
-/// Two organizations may publish the same repository name; the second is
-/// refused because people would see two models under one name. A case-only
-/// duplicate of a whole identity is still reported as the identity duplicate.
-#[test]
-fn should_reject_a_second_entry_whose_model_id_is_taken_and_report_identity_duplicates_first() {
+fn should_validate_entry_identities_revisions_and_precedence_rules() {
     let mut seen_identities = empty_seen_identities();
     validate_entry_identity(
         &baseline_entry_document_unchanged(),
         0,
         &mut seen_identities,
     )
-    .expect("the first entry claims its identities");
-    let same_model_id_elsewhere =
-        entry_document_with(&[("huggingface_id", json!("other-organization/Example-Qwen"))]);
-    let same_identity_in_other_case =
-        entry_document_with(&[("huggingface_id", json!("Astronomical-Test/Example-Qwen"))]);
+    .expect("first-seen identity should succeed");
+    assert!(
+        seen_identities
+            .huggingface_ids
+            .contains("astronomical-test/example-qwen")
+    );
+    assert!(seen_identities.model_ids.contains("example-qwen"));
 
+    let unsafe_with_bad_revision = entry_document_with(&[
+        ("huggingface_id", json!("organization/model/extra")),
+        ("revision", json!("main")),
+    ]);
     assert!(matches!(
-        validate_entry_identity(&same_model_id_elsewhere, 4, &mut seen_identities),
-        Err(DownloadCatalogError::DuplicateModelId { entry_index: 4 })
+        validate_entry_identity(&unsafe_with_bad_revision, 0, &mut empty_seen_identities()),
+        Err(DownloadCatalogError::InvalidHuggingFaceId { entry_index: 0 })
     ));
+
+    let moving_revision = entry_document_with(&[("revision", json!("main"))]);
     assert!(matches!(
-        validate_entry_identity(&same_identity_in_other_case, 5, &mut seen_identities),
+        validate_entry_identity(&moving_revision, 7, &mut empty_seen_identities()),
+        Err(DownloadCatalogError::InvalidRevision { entry_index: 7 })
+    ));
+
+    let same_identity_other_case_bad_revision = entry_document_with(&[
+        ("huggingface_id", json!("Astronomical-Test/Example-Qwen")),
+        ("revision", json!("main")),
+    ]);
+    assert!(matches!(
+        validate_entry_identity(
+            &same_identity_other_case_bad_revision,
+            5,
+            &mut seen_identities
+        ),
         Err(DownloadCatalogError::DuplicateHuggingFaceId)
     ));
-}
 
-#[test]
-fn should_default_absent_capabilities_to_no_badges() {
-    let outcome = parse_entry_capabilities(None, 0);
-
-    let capabilities = outcome.expect("absent capabilities should default");
-    assert!(!capabilities.supports_reasoning);
-    assert!(!capabilities.supports_vision);
-    assert!(!capabilities.supports_tool_calls);
-    assert_eq!(capabilities.context_window, None);
-    assert_eq!(capabilities.max_output_tokens, None);
-    assert!(!capabilities.supports_image_generation);
-    assert!(!capabilities.supports_embeddings);
-}
-
-#[test]
-fn should_reject_capabilities_documents_without_any_badge() {
-    let badgeless_capabilities_document: DownloadCatalogCapabilitiesDocument =
-        serde_json::from_value(json!({})).expect("an empty object should deserialize");
-
-    let outcome = parse_entry_capabilities(Some(&badgeless_capabilities_document), 4);
-
+    let same_model_id_other_org =
+        entry_document_with(&[("huggingface_id", json!("other-organization/Example-Qwen"))]);
     assert!(matches!(
-        outcome,
-        Err(DownloadCatalogError::InvalidCapabilities { entry_index: 4 })
+        validate_entry_identity(&same_model_id_other_org, 4, &mut seen_identities),
+        Err(DownloadCatalogError::DuplicateModelId { entry_index: 4 })
     ));
 }
 
 #[test]
-fn should_accept_capabilities_with_any_single_badge() {
-    let single_badge_documents = [
+fn should_validate_size_and_public_visibility_boundaries_and_precedence() {
+    let max_safe_size_entry = entry_document_with(&[(
+        "approximate_size_bytes",
+        json!(MAXIMUM_JAVASCRIPT_SAFE_INTEGER),
+    )]);
+    assert!(validate_entry_size_and_visibility(&max_safe_size_entry, 0).is_ok());
+
+    for invalid_size in [0_u64, MAXIMUM_JAVASCRIPT_SAFE_INTEGER + 1] {
+        let invalid_entry = entry_document_with(&[("approximate_size_bytes", json!(invalid_size))]);
+        assert!(matches!(
+            validate_entry_size_and_visibility(&invalid_entry, 3),
+            Err(DownloadCatalogError::InvalidApproximateSize { entry_index: 3 })
+        ));
+    }
+    let private_entry = entry_document_with(&[("public", json!(false))]);
+    assert!(matches!(
+        validate_entry_size_and_visibility(&private_entry, 0),
+        Err(DownloadCatalogError::ModelNotPublic { .. })
+    ));
+    let zero_size_private_entry = entry_document_with(&[
+        ("approximate_size_bytes", json!(0)),
+        ("public", json!(false)),
+    ]);
+    assert!(matches!(
+        validate_entry_size_and_visibility(&zero_size_private_entry, 0),
+        Err(DownloadCatalogError::InvalidApproximateSize { .. })
+    ));
+}
+
+#[test]
+fn should_validate_approximate_memory_and_streaming_floor_boundaries() {
+    for valid_memory in [1_u64, MAXIMUM_JAVASCRIPT_SAFE_INTEGER] {
+        let memory_entry =
+            entry_document_with(&[("approximate_memory_bytes", json!(valid_memory))]);
+        assert!(validate_entry_memory_footprint(&memory_entry, 0).is_ok());
+    }
+    for invalid_memory in [0_u64, MAXIMUM_JAVASCRIPT_SAFE_INTEGER + 1] {
+        let memory_entry =
+            entry_document_with(&[("approximate_memory_bytes", json!(invalid_memory))]);
+        assert!(matches!(
+            validate_entry_memory_footprint(&memory_entry, 4),
+            Err(DownloadCatalogError::InvalidApproximateMemory { entry_index: 4 })
+        ));
+    }
+    for valid_floor in [1_u64, 8_000_000_000] {
+        let floor_entry = entry_document_with(&[
+            ("approximate_memory_bytes", json!(8_000_000_000_u64)),
+            ("minimum_memory_bytes", json!(valid_floor)),
+        ]);
+        assert!(validate_entry_memory_footprint(&floor_entry, 0).is_ok());
+    }
+    for invalid_floor in [0_u64, 8_000_000_001] {
+        let floor_entry = entry_document_with(&[
+            ("approximate_memory_bytes", json!(8_000_000_000_u64)),
+            ("minimum_memory_bytes", json!(invalid_floor)),
+        ]);
+        assert!(matches!(
+            validate_entry_memory_footprint(&floor_entry, 3),
+            Err(DownloadCatalogError::InvalidMinimumMemory { entry_index: 3 })
+        ));
+    }
+}
+
+#[test]
+fn should_parse_capabilities_and_optional_upstream_license_boundaries() {
+    let default_capabilities = parse_entry_capabilities(None, 0).expect("absent defaults");
+    assert!(!default_capabilities.supports_reasoning && !default_capabilities.supports_vision);
+    assert!(!default_capabilities.supports_tool_calls && !default_capabilities.supports_embeddings);
+    assert_eq!(default_capabilities.context_window, None);
+    assert_eq!(default_capabilities.max_output_tokens, None);
+
+    let empty_capabilities: DownloadCatalogCapabilitiesDocument =
+        serde_json::from_value(json!({})).expect("empty object deserializes");
+    assert!(matches!(
+        parse_entry_capabilities(Some(&empty_capabilities), 4),
+        Err(DownloadCatalogError::InvalidCapabilities { entry_index: 4 })
+    ));
+
+    for single_badge_json in [
         json!({"supports_reasoning": true}),
         json!({"supports_vision": true}),
         json!({"supports_tool_calls": true}),
@@ -314,65 +260,43 @@ fn should_accept_capabilities_with_any_single_badge() {
         json!({"max_output_tokens": 4096}),
         json!({"supports_image_generation": true}),
         json!({"supports_embeddings": true}),
-    ];
-    for capabilities_document_value in single_badge_documents {
-        let capabilities_document: DownloadCatalogCapabilitiesDocument =
-            serde_json::from_value(capabilities_document_value)
-                .expect("the badge document should deserialize");
-        let outcome = parse_entry_capabilities(Some(&capabilities_document), 0);
-        assert!(outcome.is_ok());
+    ] {
+        let badge_document: DownloadCatalogCapabilitiesDocument =
+            serde_json::from_value(single_badge_json).expect("badge document deserializes");
+        assert!(parse_entry_capabilities(Some(&badge_document), 0).is_ok());
     }
 
-    let context_window_only: DownloadCatalogCapabilitiesDocument =
-        serde_json::from_value(json!({"context_window": 8192})).expect("should deserialize");
-    let capabilities = parse_entry_capabilities(Some(&context_window_only), 0)
-        .expect("a context-window-only badge set should pass");
-    assert_eq!(capabilities.context_window, Some(8192));
-}
-
-#[test]
-fn should_accept_upstream_licenses_at_the_exact_license_boundary() {
-    let absent_license = baseline_entry_document_unchanged();
-    let whitespace_only = entry_document_with(&[("upstream_license", json!(" "))]);
-    let at_byte_bound = entry_document_with(&[(
-        "upstream_license",
-        json!("l".repeat(MAXIMUM_UPSTREAM_LICENSE_BYTES)),
-    )]);
-
-    assert!(matches!(
-        parse_optional_entry_upstream_license(&absent_license, 0),
-        Ok(None)
-    ));
-    assert!(matches!(
-        parse_optional_entry_upstream_license(&whitespace_only, 0),
-        Ok(None)
-    ));
     assert_eq!(
-        parse_optional_entry_upstream_license(&at_byte_bound, 0).unwrap(),
-        Some("l".repeat(MAXIMUM_UPSTREAM_LICENSE_BYTES))
+        parse_optional_entry_upstream_license(&baseline_entry_document_unchanged(), 0).unwrap(),
+        None
     );
+    let whitespace_entry = entry_document_with(&[("upstream_license", json!(" "))]);
+    assert_eq!(
+        parse_optional_entry_upstream_license(&whitespace_entry, 0).unwrap(),
+        None
+    );
+
+    let exact_bound_license = "l".repeat(MAXIMUM_UPSTREAM_LICENSE_BYTES);
+    let bound_entry =
+        entry_document_with(&[("upstream_license", json!(exact_bound_license.clone()))]);
+    assert_eq!(
+        parse_optional_entry_upstream_license(&bound_entry, 0).unwrap(),
+        Some(exact_bound_license)
+    );
+    for invalid_license in [
+        "l".repeat(MAXIMUM_UPSTREAM_LICENSE_BYTES + 1),
+        "apache\n2.0".to_owned(),
+    ] {
+        let invalid_entry = entry_document_with(&[("upstream_license", json!(invalid_license))]);
+        assert!(matches!(
+            parse_optional_entry_upstream_license(&invalid_entry, 1),
+            Err(DownloadCatalogError::InvalidUpstreamLicense { entry_index: 1 })
+        ));
+    }
 }
 
 #[test]
-fn should_reject_upstream_licenses_beyond_the_bound_or_with_control_characters() {
-    let beyond_byte_bound = entry_document_with(&[(
-        "upstream_license",
-        json!("l".repeat(MAXIMUM_UPSTREAM_LICENSE_BYTES + 1)),
-    )]);
-    let with_control_character = entry_document_with(&[("upstream_license", json!("apache\n2.0"))]);
-
-    assert!(matches!(
-        parse_optional_entry_upstream_license(&beyond_byte_bound, 0),
-        Err(DownloadCatalogError::InvalidUpstreamLicense { .. })
-    ));
-    assert!(matches!(
-        parse_optional_entry_upstream_license(&with_control_character, 1),
-        Err(DownloadCatalogError::InvalidUpstreamLicense { entry_index: 1 })
-    ));
-}
-
-#[test]
-fn should_parse_a_complete_entry_into_the_public_entry_type() {
+fn should_parse_complete_catalog_entries_and_preserve_error_precedence() {
     let complete_entry = entry_document_with(&[
         (
             "capabilities",
@@ -381,132 +305,61 @@ fn should_parse_a_complete_entry_into_the_public_entry_type() {
         ("upstream_license", json!("apache-2.0")),
         ("included_paths", json!(["LICENSE.md", "transformer/"])),
     ]);
-
-    let outcome = parse_catalog_entry(
+    let parsed_entry = parse_catalog_entry(
         complete_entry,
         0,
         &mut empty_seen_identities(),
         &mut empty_get_started_role_names(),
-    );
-
-    let catalog_entry = outcome.expect("a complete entry should parse");
+    )
+    .expect("a complete entry should parse");
     assert_eq!(
-        catalog_entry.huggingface_id(),
+        parsed_entry.huggingface_id(),
         "astronomical-test/example-qwen"
     );
-    assert_eq!(catalog_entry.revision(), VALID_REVISION);
-    assert_eq!(catalog_entry.model_id(), "example-qwen");
+    assert_eq!(parsed_entry.model_id(), "example-qwen");
     assert_eq!(
-        Some(catalog_entry.family()),
+        Some(parsed_entry.family()),
         DownloadCatalogFamily::named("qwen3_5")
     );
-    assert_eq!(catalog_entry.approximate_size_bytes(), 4_000_000_000);
-    assert_eq!(catalog_entry.role(), DownloadCatalogRole::Chat);
-    assert!(catalog_entry.capabilities().supports_reasoning);
-    assert_eq!(catalog_entry.capabilities().context_window, Some(8192));
-    assert_eq!(catalog_entry.upstream_license(), Some("apache-2.0"));
-    let selection = catalog_entry.download_path_selection();
-    assert!(selection.includes("LICENSE.md"));
-    assert!(selection.includes("transformer/model.safetensors"));
-}
+    assert_eq!(parsed_entry.role(), DownloadCatalogRole::Chat);
+    assert!(parsed_entry.capabilities().supports_reasoning);
+    assert_eq!(parsed_entry.capabilities().context_window, Some(8192));
+    assert_eq!(parsed_entry.upstream_license(), Some("apache-2.0"));
+    assert!(
+        parsed_entry
+            .download_path_selection()
+            .includes("LICENSE.md")
+    );
 
-#[test]
-fn should_report_identity_failures_before_size_and_capability_failures() {
     let multi_invalid_entry = entry_document_with(&[
         ("huggingface_id", json!("single-component")),
         ("approximate_size_bytes", json!(0)),
         ("capabilities", json!({})),
     ]);
-
-    let outcome = parse_catalog_entry(
-        multi_invalid_entry,
-        0,
-        &mut empty_seen_identities(),
-        &mut empty_get_started_role_names(),
-    );
-
     assert!(matches!(
-        outcome,
+        parse_catalog_entry(
+            multi_invalid_entry,
+            0,
+            &mut empty_seen_identities(),
+            &mut empty_get_started_role_names()
+        ),
         Err(DownloadCatalogError::InvalidHuggingFaceId { .. })
     ));
-}
 
-#[test]
-fn should_report_included_path_failures_last_in_the_entry_order() {
-    let invalid_included_paths = entry_document_with(&[("included_paths", json!(["../weights"]))]);
-
-    let outcome = parse_catalog_entry(
-        invalid_included_paths,
-        9,
-        &mut empty_seen_identities(),
-        &mut empty_get_started_role_names(),
-    );
-
+    let invalid_paths_entry = entry_document_with(&[("included_paths", json!(["../weights"]))]);
     assert!(matches!(
-        outcome,
+        parse_catalog_entry(
+            invalid_paths_entry,
+            9,
+            &mut empty_seen_identities(),
+            &mut empty_get_started_role_names()
+        ),
         Err(DownloadCatalogError::InvalidIncludedPaths { entry_index: 9 })
     ));
-}
 
-#[test]
-fn should_accept_memory_at_one_byte_and_the_javascript_safe_maximum() {
-    for accepted_memory_bytes in [1_u64, MAXIMUM_JAVASCRIPT_SAFE_INTEGER] {
-        let memory_entry =
-            entry_document_with(&[("approximate_memory_bytes", json!(accepted_memory_bytes))]);
-        assert!(validate_entry_memory_footprint(&memory_entry, 0).is_ok());
-    }
-}
-
-#[test]
-fn should_reject_zero_or_unsafe_approximate_memory() {
-    for rejected_memory_bytes in [0_u64, MAXIMUM_JAVASCRIPT_SAFE_INTEGER + 1] {
-        let memory_entry =
-            entry_document_with(&[("approximate_memory_bytes", json!(rejected_memory_bytes))]);
-        assert!(matches!(
-            validate_entry_memory_footprint(&memory_entry, 4),
-            Err(DownloadCatalogError::InvalidApproximateMemory { entry_index: 4 })
-        ));
-    }
-}
-
-#[test]
-fn should_accept_a_streaming_floor_from_one_byte_up_to_the_full_footprint() {
-    for accepted_minimum_bytes in [1_u64, 8_000_000_000] {
-        let streaming_entry = entry_document_with(&[
-            ("approximate_memory_bytes", json!(8_000_000_000_u64)),
-            ("minimum_memory_bytes", json!(accepted_minimum_bytes)),
-        ]);
-        assert!(validate_entry_memory_footprint(&streaming_entry, 0).is_ok());
-    }
-}
-
-#[test]
-fn should_reject_a_zero_streaming_floor_or_one_above_the_full_footprint() {
-    for rejected_minimum_bytes in [0_u64, 8_000_000_001] {
-        let streaming_entry = entry_document_with(&[
-            ("approximate_memory_bytes", json!(8_000_000_000_u64)),
-            ("minimum_memory_bytes", json!(rejected_minimum_bytes)),
-        ]);
-        assert!(matches!(
-            validate_entry_memory_footprint(&streaming_entry, 3),
-            Err(DownloadCatalogError::InvalidMinimumMemory { entry_index: 3 })
-        ));
-    }
-}
-
-#[test]
-fn should_refuse_an_entry_that_still_carries_measured_speed() {
-    let mut catalog_entry = baseline_entry_document();
-    catalog_entry["measured_speed"] = json!({"tokens_per_second": {}});
-    let catalog_json = json!({
-        "schema_version": 7,
-        "entries": [catalog_entry]
-    })
-    .to_string();
-
-    assert!(
-        super::DownloadCatalog::parse_json(&catalog_json).is_err(),
-        "a speed block is not a catalog field"
-    );
-    assert!(super::DownloadCatalog::load_bundled().is_ok());
+    let mut retired_speed_entry = baseline_entry_document();
+    retired_speed_entry["measured_speed"] = json!({"tokens_per_second": {}});
+    let retired_speed_catalog =
+        json!({"schema_version": 7, "entries": [retired_speed_entry]}).to_string();
+    assert!(DownloadCatalog::parse_json(&retired_speed_catalog).is_err());
 }

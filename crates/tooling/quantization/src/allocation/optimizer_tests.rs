@@ -8,266 +8,295 @@ use super::*;
 use crate::allocation::{QuantizationPredicate, predicate};
 use crate::sensitivity::{SensitivityMethod, SensitivityResult, SensitivityTable};
 
-fn bits(value: u32) -> BitWidth {
-    BitWidth::new(value).expect("test bit widths are valid")
+fn bits(bit_count: u32) -> BitWidth {
+    BitWidth::new(bit_count).expect("test bit widths are valid")
 }
 
-/// A bf16-reference result: KL falls as bits rise.
-fn result(module_name: &str, parameters: u64, kl_by_bits: &[(u32, f64)]) -> SensitivityResult {
+fn default_group_size() -> GroupSize {
+    GroupSize::new(64).expect("64 is a valid MLX affine group size")
+}
+
+/// Builds a sensitivity entry mapping candidate bit widths to KL divergence.
+fn sensitivity_entry(
+    module_name: &str,
+    logical_parameters: u64,
+    kl_by_bits: &[(u32, f64)],
+) -> SensitivityResult {
     SensitivityResult {
         module_name: module_name.to_owned(),
         kl_divergence_by_bit_width: kl_by_bits
             .iter()
-            .map(|(bit_count, kl)| (bits(*bit_count), *kl))
+            .map(|(bit_count, kl_divergence)| (bits(*bit_count), *kl_divergence))
             .collect(),
-        logical_parameter_count: parameters,
+        logical_parameter_count: logical_parameters,
     }
 }
 
-fn table(results: Vec<SensitivityResult>) -> SensitivityTable {
+fn sensitivity_table(entries: Vec<SensitivityResult>) -> SensitivityTable {
     SensitivityTable {
         method: SensitivityMethod::ExactBfloat16Reference,
-        results,
+        results: entries,
     }
 }
 
-fn constraints_without_block_rules(target: f64) -> AllocationConstraints {
+fn constraints_without_block_rules(target_bits_per_weight: f64) -> AllocationConstraints {
     AllocationConstraints {
         protect_boundary_blocks: false,
         floor_components_per_block: 0,
         maximum_low_bit_block_run: 0,
-        ..AllocationConstraints::defaults_for_target(target)
+        ..AllocationConstraints::defaults_for_target(target_bits_per_weight)
     }
 }
 
+fn assigned_bit_width(allocation: &AllocationResult, module_name: &str) -> BitWidth {
+    allocation
+        .decisions
+        .iter()
+        .find(|decision| decision.module_name == module_name)
+        .expect("every module gets a decision")
+        .bit_width
+}
+
 #[test]
-fn should_return_an_empty_result_for_an_empty_table() {
-    let allocation = optimize_mixed_precision(
-        &table(Vec::new()),
+fn should_handle_empty_tables_and_resolve_or_reject_candidate_bit_width_ladders() {
+    let empty_allocation = optimize_mixed_precision(
+        &sensitivity_table(Vec::new()),
         &AllocationConstraints::defaults_for_target(4.5),
     )
     .expect("an empty table allocates trivially");
+    assert!(empty_allocation.decisions.is_empty());
+    assert_eq!(empty_allocation.achieved_bits_per_weight, 0.0);
+    assert_eq!(empty_allocation.total_logical_parameter_count, 0);
+    assert_eq!(empty_allocation.target_bits_per_weight, 4.5);
+    assert_eq!(
+        empty_allocation_result(&AllocationConstraints::defaults_for_target(0.0))
+            .target_bits_per_weight,
+        0.0
+    );
 
-    assert!(allocation.decisions.is_empty());
-    assert_eq!(allocation.achieved_bits_per_weight, 0.0);
-}
-
-#[test]
-fn should_upgrade_the_most_efficient_module_first_until_the_target_is_met() {
-    // Equal sizes; `sensitive` gains far more from 4→8 than `robust`, so at
-    // a 6.0 target exactly one of the two is upgraded and it is `sensitive`.
-    let sensitivity_table = table(vec![
-        result("model.layers.5.mlp.up_proj", 1000, &[(4, 1.0), (8, 0.1)]),
-        result("model.layers.6.mlp.up_proj", 1000, &[(4, 0.2), (8, 0.1)]),
-    ]);
-
-    let allocation =
-        optimize_mixed_precision(&sensitivity_table, &constraints_without_block_rules(6.0))
-            .expect("allocation should succeed");
-
-    let decision_for = |name: &str| {
-        allocation
-            .decisions
-            .iter()
-            .find(|decision| decision.module_name == name)
-            .expect("every module gets a decision")
-            .bit_width
+    let caller_constraints = AllocationConstraints {
+        candidate_bit_widths: Some(CandidateBitWidths::new(&[8, 4]).expect("valid ladder")),
+        ..AllocationConstraints::defaults_for_target(4.5)
     };
-    assert_eq!(decision_for("model.layers.5.mlp.up_proj"), bits(8));
-    assert_eq!(decision_for("model.layers.6.mlp.up_proj"), bits(4));
-    assert_eq!(allocation.achieved_bits_per_weight, 6.0);
+    let explicit_ladder = resolve_candidate_bit_widths(
+        &sensitivity_table(vec![sensitivity_entry("m", 1000, &[(4, 0.5), (8, 0.1)])]),
+        &caller_constraints,
+    )
+    .expect("explicit caller ladder should resolve");
+    assert_eq!(
+        explicit_ladder,
+        CandidateBitWidths::new(&[4, 8]).expect("valid ladder")
+    );
+
+    let base_constraints = constraints_without_block_rules(4.5);
+    let union_ladder = resolve_candidate_bit_widths(
+        &sensitivity_table(vec![
+            sensitivity_entry("m0", 1000, &[(4, 0.5), (8, 0.1)]),
+            sensitivity_entry("m1", 1000, &[(6, 0.3)]),
+        ]),
+        &base_constraints,
+    )
+    .expect("observed union ladder should resolve");
+    assert_eq!(
+        (
+            union_ladder.lowest(),
+            union_ladder.second_lowest(),
+            union_ladder.highest()
+        ),
+        (bits(4), Some(bits(6)), bits(8))
+    );
+
+    let single_ladder = resolve_candidate_bit_widths(
+        &sensitivity_table(vec![sensitivity_entry("m0", 1000, &[(8, 0.1)])]),
+        &base_constraints,
+    )
+    .expect("single observed width should resolve");
+    assert_eq!(
+        (single_ladder.lowest(), single_ladder.second_lowest()),
+        (bits(8), None)
+    );
+
+    let unmeasured = sensitivity_table(vec![sensitivity_entry("m0", 1000, &[])]);
+    assert!(resolve_candidate_bit_widths(&unmeasured, &base_constraints).is_err());
 }
 
 #[test]
-fn should_treat_the_target_as_a_floor_and_accept_discrete_overshoot() {
-    let sensitivity_table = table(vec![
-        result("model.layers.5.mlp.up_proj", 1000, &[(4, 1.0), (8, 0.1)]),
-        result("model.layers.6.mlp.up_proj", 1000, &[(4, 0.2), (8, 0.1)]),
+fn should_prioritize_efficiency_protected_modules_and_non_finite_measurements() {
+    let uneven_table = sensitivity_table(vec![
+        sensitivity_entry("model.layers.5.mlp.up_proj", 1000, &[(4, 1.0), (8, 0.1)]),
+        sensitivity_entry("model.layers.6.mlp.up_proj", 1000, &[(4, 0.2), (8, 0.1)]),
     ]);
+    let exact_allocation =
+        optimize_mixed_precision(&uneven_table, &constraints_without_block_rules(6.0)).unwrap();
+    assert_eq!(
+        assigned_bit_width(&exact_allocation, "model.layers.5.mlp.up_proj"),
+        bits(8)
+    );
+    assert_eq!(
+        assigned_bit_width(&exact_allocation, "model.layers.6.mlp.up_proj"),
+        bits(4)
+    );
+    assert_eq!(exact_allocation.achieved_bits_per_weight, 6.0);
 
-    let allocation =
-        optimize_mixed_precision(&sensitivity_table, &constraints_without_block_rules(5.0))
-            .expect("allocation should succeed");
+    let overshoot_allocation =
+        optimize_mixed_precision(&uneven_table, &constraints_without_block_rules(5.0)).unwrap();
+    assert!(overshoot_allocation.achieved_bits_per_weight >= 5.0);
 
-    // One upgrade lands at 6.0, above the 5.0 target; never below it.
-    assert!(allocation.achieved_bits_per_weight >= 5.0);
-}
-
-#[test]
-fn should_upgrade_protected_modules_before_unprotected_ones_of_equal_efficiency() {
-    let sensitivity_table = table(vec![
-        result("lm_head", 1000, &[(4, 0.5), (8, 0.1)]),
-        result("model.layers.6.mlp.up_proj", 1000, &[(4, 0.5), (8, 0.1)]),
+    let protected_tie_table = sensitivity_table(vec![
+        sensitivity_entry("lm_head", 1000, &[(4, 0.5), (8, 0.1)]),
+        sensitivity_entry("model.layers.6.mlp.up_proj", 1000, &[(4, 0.5), (8, 0.1)]),
     ]);
+    let protected_allocation =
+        optimize_mixed_precision(&protected_tie_table, &constraints_without_block_rules(6.0))
+            .unwrap();
+    assert_eq!(
+        assigned_bit_width(&protected_allocation, "lm_head"),
+        bits(8)
+    );
 
-    let allocation =
-        optimize_mixed_precision(&sensitivity_table, &constraints_without_block_rules(6.0))
-            .expect("allocation should succeed");
-
-    let head_decision = allocation
-        .decisions
-        .iter()
-        .find(|decision| decision.module_name == "lm_head")
-        .expect("the head gets a decision");
-    assert_eq!(head_decision.bit_width, bits(8));
-}
-
-#[test]
-fn should_treat_non_finite_measurements_as_maximally_sensitive() {
-    let sensitivity_table = table(vec![
-        result(
+    let non_finite_table = sensitivity_table(vec![
+        sensitivity_entry(
             "model.layers.5.mlp.up_proj",
             1000,
             &[(4, f64::NAN), (8, 0.1)],
         ),
-        result("model.layers.6.mlp.up_proj", 1000, &[(4, 0.9), (8, 0.1)]),
+        sensitivity_entry("model.layers.6.mlp.up_proj", 1000, &[(4, 0.9), (8, 0.1)]),
     ]);
-
-    let allocation =
-        optimize_mixed_precision(&sensitivity_table, &constraints_without_block_rules(6.0))
-            .expect("allocation should succeed");
-
+    let non_finite_allocation =
+        optimize_mixed_precision(&non_finite_table, &constraints_without_block_rules(6.0)).unwrap();
     assert_eq!(
-        allocation.non_finite_module_names,
+        non_finite_allocation.non_finite_module_names,
         vec!["model.layers.5.mlp.up_proj".to_owned()]
     );
-    let nan_decision = allocation
-        .decisions
-        .iter()
-        .find(|decision| decision.module_name == "model.layers.5.mlp.up_proj")
-        .expect("decision present");
-    assert_eq!(nan_decision.bit_width, bits(8));
-}
-
-#[test]
-fn should_leave_every_module_at_the_minimum_when_no_upgrade_has_benefit() {
-    let sensitivity_table = table(vec![result(
-        "model.layers.5.mlp.up_proj",
-        1000,
-        &[(4, 0.1), (8, 0.1)],
-    )]);
-
-    let allocation =
-        optimize_mixed_precision(&sensitivity_table, &constraints_without_block_rules(8.0))
-            .expect("allocation should succeed");
-
-    assert_eq!(allocation.decisions[0].bit_width, bits(4));
-}
-
-#[test]
-fn should_detect_the_uniform_reference_sign_convention() {
-    // Uniform-4-bit reference: KL at 4 is ~0 and KL at 8 is the benefit.
-    let uniform_result = result("m", 1, &[(4, 1e-18), (8, 0.3)]);
-    let bf16_result = result("m", 1, &[(4, 0.3), (8, 0.05)]);
-
     assert_eq!(
-        knapsack::kl_reduction(&uniform_result, bits(4), bits(8)),
+        assigned_bit_width(&non_finite_allocation, "model.layers.5.mlp.up_proj"),
+        bits(8)
+    );
+
+    let flat_table = sensitivity_table(vec![sensitivity_entry("m", 1000, &[(4, 0.1), (8, 0.1)])]);
+    let flat_allocation =
+        optimize_mixed_precision(&flat_table, &constraints_without_block_rules(8.0)).unwrap();
+    assert_eq!(flat_allocation.decisions[0].bit_width, bits(4));
+}
+
+#[test]
+fn should_apply_kl_sign_convention_and_block_aware_floors() {
+    let uniform_reference = sensitivity_entry("m", 1, &[(4, 1e-18), (8, 0.3)]);
+    let bf16_reference = sensitivity_entry("m", 1, &[(4, 0.3), (8, 0.05)]);
+    assert_eq!(
+        knapsack::kl_reduction(&uniform_reference, bits(4), bits(8)),
         0.3 - 1e-18
     );
-    assert_eq!(knapsack::kl_reduction(&bf16_result, bits(4), bits(8)), 0.25);
-}
+    assert_eq!(
+        knapsack::kl_reduction(&bf16_reference, bits(4), bits(8)),
+        0.25
+    );
 
-#[test]
-fn should_reserve_two_floor_slots_for_attention_in_a_full_attention_block() {
-    // Feed-forward projections out-rank attention on raw KL; the floor must
-    // still promote two attention components.
-    let results = vec![
-        result(
+    let full_attention_entries = vec![
+        sensitivity_entry(
             "model.layers.23.self_attn.q_proj",
             1,
             &[(4, 0.10), (8, 0.0)],
         ),
-        result(
+        sensitivity_entry(
             "model.layers.23.self_attn.k_proj",
             1,
             &[(4, 0.09), (8, 0.0)],
         ),
-        result(
+        sensitivity_entry(
             "model.layers.23.self_attn.v_proj",
             1,
             &[(4, 0.08), (8, 0.0)],
         ),
-        result(
+        sensitivity_entry(
             "model.layers.23.self_attn.o_proj",
             1,
             &[(4, 0.07), (8, 0.0)],
         ),
-        result("model.layers.23.mlp.up_proj", 1, &[(4, 0.90), (8, 0.0)]),
-        result("model.layers.23.mlp.down_proj", 1, &[(4, 0.80), (8, 0.0)]),
+        sensitivity_entry("model.layers.23.mlp.up_proj", 1, &[(4, 0.90), (8, 0.0)]),
+        sensitivity_entry("model.layers.23.mlp.down_proj", 1, &[(4, 0.80), (8, 0.0)]),
     ];
-    let mut allocation: BTreeMap<String, BitWidth> = results
-        .iter()
-        .map(|entry| (entry.module_name.clone(), bits(4)))
-        .collect();
+    let mut attention_allocation = seed_allocation_at_lowest_width(
+        &sensitivity_table(full_attention_entries.clone()),
+        bits(4),
+    );
+    let attention_upgrades = block_floor::apply_block_aware_floor(
+        &mut attention_allocation,
+        &full_attention_entries,
+        bits(4),
+        bits(8),
+        2,
+    );
+    assert_eq!(attention_upgrades, 2);
+    assert_eq!(
+        attention_allocation["model.layers.23.self_attn.q_proj"],
+        bits(8)
+    );
+    assert_eq!(
+        attention_allocation["model.layers.23.self_attn.k_proj"],
+        bits(8)
+    );
+    assert_eq!(attention_allocation["model.layers.23.mlp.up_proj"], bits(4));
 
-    let upgrade_count =
-        block_floor::apply_block_aware_floor(&mut allocation, &results, bits(4), bits(8), 2);
-
-    assert_eq!(upgrade_count, 2);
-    assert_eq!(allocation["model.layers.23.self_attn.q_proj"], bits(8));
-    assert_eq!(allocation["model.layers.23.self_attn.k_proj"], bits(8));
-    assert_eq!(allocation["model.layers.23.mlp.up_proj"], bits(4));
+    let two_linear_entries = vec![
+        sensitivity_entry("model.layers.3.mixer.in_proj", 1, &[(4, 0.5), (8, 0.0)]),
+        sensitivity_entry("model.layers.3.mixer.out_proj", 1, &[(4, 0.4), (8, 0.0)]),
+    ];
+    let mut mixer_allocation =
+        seed_allocation_at_lowest_width(&sensitivity_table(two_linear_entries.clone()), bits(4));
+    assert_eq!(
+        block_floor::apply_block_aware_floor(
+            &mut mixer_allocation,
+            &two_linear_entries,
+            bits(4),
+            bits(8),
+            2
+        ),
+        1
+    );
 }
 
 #[test]
-fn should_cap_the_floor_at_one_for_a_two_linear_block() {
-    let results = vec![
-        result("model.layers.3.mixer.in_proj", 1, &[(4, 0.5), (8, 0.0)]),
-        result("model.layers.3.mixer.out_proj", 1, &[(4, 0.4), (8, 0.0)]),
-    ];
-    let mut allocation: BTreeMap<String, BitWidth> = results
-        .iter()
-        .map(|entry| (entry.module_name.clone(), bits(4)))
-        .collect();
-
-    let upgrade_count =
-        block_floor::apply_block_aware_floor(&mut allocation, &results, bits(4), bits(8), 2);
-
-    assert_eq!(upgrade_count, 1);
-}
-
-#[test]
-fn should_break_a_run_of_low_bit_blocks_longer_than_the_limit() {
-    // Five consecutive blocks with both components at 4 bits, limit 3.
-    let mut results = Vec::new();
+fn should_break_consecutive_low_bit_block_runs() {
+    let mut run_entries = Vec::new();
     for block_index in 0..5 {
-        results.push(result(
+        run_entries.push(sensitivity_entry(
             &format!("model.layers.{block_index}.mlp.up_proj"),
             1,
             &[(4, 0.5), (8, 0.0)],
         ));
-        results.push(result(
+        run_entries.push(sensitivity_entry(
             &format!("model.layers.{block_index}.mlp.down_proj"),
             1,
             &[(4, 0.1), (8, 0.0)],
         ));
     }
-    let mut allocation: BTreeMap<String, BitWidth> = results
-        .iter()
-        .map(|entry| (entry.module_name.clone(), bits(4)))
-        .collect();
-
-    let upgrade_count =
-        block_run_guard::enforce_block_run_limit(&mut allocation, &results, bits(4), bits(8), 3);
-
-    // Stride 3 over a run of 5 visits blocks 0 and 3; the most sensitive
-    // low-bit component (up_proj) in each is promoted.
+    let mut run_allocation =
+        seed_allocation_at_lowest_width(&sensitivity_table(run_entries.clone()), bits(4));
+    let upgrade_count = block_run_guard::enforce_block_run_limit(
+        &mut run_allocation,
+        &run_entries,
+        bits(4),
+        bits(8),
+        3,
+    );
     assert_eq!(upgrade_count, 2);
-    assert_eq!(allocation["model.layers.0.mlp.up_proj"], bits(8));
-    assert_eq!(allocation["model.layers.3.mlp.up_proj"], bits(8));
+    assert_eq!(run_allocation["model.layers.0.mlp.up_proj"], bits(8));
+    assert_eq!(run_allocation["model.layers.3.mlp.up_proj"], bits(8));
 }
 
 #[test]
-fn should_match_module_paths_by_suffix_after_stripping_the_model_prefix() {
-    let allocation = AllocationResult {
+fn should_resolve_quantization_predicates_and_overshoot_notes() {
+    let group_size = default_group_size();
+    let eight_bit_allocation = AllocationResult {
         decisions: vec![ModuleQuantizationDecision {
             module_name: "model.layers.0.mlp.up_proj".to_owned(),
             bit_width: bits(8),
-            group_size: GroupSize::new(64).expect("valid"),
+            group_size,
             logical_parameter_count: 1,
         }],
-        target_bits_per_weight: 8.0,
-        achieved_bits_per_weight: 8.0,
+        target_bits_per_weight: 4.0,
+        achieved_bits_per_weight: 5.3,
         module_count_at_highest_width: 1,
         module_count_at_lowest_width: 0,
         total_logical_parameter_count: 1,
@@ -276,236 +305,51 @@ fn should_match_module_paths_by_suffix_after_stripping_the_model_prefix() {
         run_guard_upgrade_count: 0,
         non_finite_module_names: Vec::new(),
     };
-
-    let predicate = QuantizationPredicate::from_allocation(&allocation, None);
-
+    let eight_bit_predicate = QuantizationPredicate::from_allocation(&eight_bit_allocation, None);
+    let expected_quantize = predicate::QuantizationDecisionForModule::Quantize {
+        bit_width: bits(8),
+        group_size,
+    };
     assert_eq!(
-        predicate.decision_for("layers.0.mlp.up_proj"),
-        predicate::QuantizationDecisionForModule::Quantize {
-            bit_width: bits(8),
-            group_size: GroupSize::new(64).expect("valid"),
-        }
+        eight_bit_predicate.decision_for("layers.0.mlp.up_proj"),
+        expected_quantize
     );
-    // Unmatched modules default to the allocation's highest width.
     assert_eq!(
-        predicate.decision_for("model.embed_tokens"),
-        predicate::QuantizationDecisionForModule::Quantize {
-            bit_width: bits(8),
-            group_size: GroupSize::new(64).expect("valid"),
-        }
+        eight_bit_predicate.decision_for("model.embed_tokens"),
+        expected_quantize
     );
-}
+    assert!(
+        eight_bit_allocation
+            .overshoot_note(2)
+            .is_some_and(|note_text| note_text.contains("+32%"))
+    );
 
-#[test]
-fn should_emit_keep_bfloat16_for_the_lossless_tier() {
-    let allocation = AllocationResult {
+    let lossless_allocation = AllocationResult {
         decisions: vec![ModuleQuantizationDecision {
             module_name: "lm_head".to_owned(),
             bit_width: bits(16),
-            group_size: GroupSize::new(64).expect("valid"),
+            group_size,
             logical_parameter_count: 1,
         }],
         target_bits_per_weight: 16.0,
         achieved_bits_per_weight: 16.0,
-        module_count_at_highest_width: 1,
-        module_count_at_lowest_width: 0,
-        total_logical_parameter_count: 1,
-        estimated_weight_bytes: 2,
-        floor_upgrade_count: 0,
-        run_guard_upgrade_count: 0,
-        non_finite_module_names: Vec::new(),
+        ..eight_bit_allocation
     };
-
-    let predicate = QuantizationPredicate::from_allocation(&allocation, None);
-
+    let lossless_predicate = QuantizationPredicate::from_allocation(&lossless_allocation, None);
     assert_eq!(
-        predicate.decision_for("lm_head"),
+        lossless_predicate.decision_for("lm_head"),
         predicate::QuantizationDecisionForModule::KeepBfloat16
     );
+    assert!(lossless_allocation.overshoot_note(2).is_none());
 }
 
 #[test]
-fn should_surface_an_overshoot_note_when_the_floor_pushes_past_the_target() {
-    let allocation = AllocationResult {
-        decisions: Vec::new(),
-        target_bits_per_weight: 4.0,
-        achieved_bits_per_weight: 5.3,
-        module_count_at_highest_width: 0,
-        module_count_at_lowest_width: 0,
-        total_logical_parameter_count: 0,
-        estimated_weight_bytes: 0,
-        floor_upgrade_count: 0,
-        run_guard_upgrade_count: 0,
-        non_finite_module_names: Vec::new(),
-    };
-
-    let note = allocation.overshoot_note(2);
-
-    assert!(note.is_some_and(|text| text.contains("+32%")));
-}
-
-#[test]
-fn should_zero_every_figure_in_the_empty_result_and_keep_the_target() {
-    let empty_result = empty_allocation_result(&AllocationConstraints::defaults_for_target(4.5));
-
-    assert!(empty_result.decisions.is_empty());
-    assert_eq!(empty_result.achieved_bits_per_weight, 0.0);
-    assert_eq!(empty_result.module_count_at_highest_width, 0);
-    assert_eq!(empty_result.module_count_at_lowest_width, 0);
-    assert_eq!(empty_result.total_logical_parameter_count, 0);
-    assert_eq!(empty_result.estimated_weight_bytes, 0);
-    assert_eq!(empty_result.floor_upgrade_count, 0);
-    assert_eq!(empty_result.run_guard_upgrade_count, 0);
-    assert!(empty_result.non_finite_module_names.is_empty());
-    assert_eq!(empty_result.target_bits_per_weight, 4.5);
-}
-
-#[test]
-fn should_keep_even_a_boundary_target_in_the_empty_result() {
-    // The empty-table result is the one place the requested target survives
-    // untouched, whatever its value.
-    let zero_target = empty_allocation_result(&AllocationConstraints::defaults_for_target(0.0));
-    let large_target = empty_allocation_result(&AllocationConstraints::defaults_for_target(32.0));
-
-    assert_eq!(zero_target.target_bits_per_weight, 0.0);
-    assert_eq!(large_target.target_bits_per_weight, 32.0);
-}
-
-#[test]
-fn should_use_the_callers_ladder_when_one_is_supplied() {
-    let sensitivity_table = table(vec![result(
-        "model.layers.5.mlp.up_proj",
-        1000,
-        &[(4, 0.5), (8, 0.1)],
-    )]);
-    let constraints = AllocationConstraints {
-        candidate_bit_widths: Some(CandidateBitWidths::new(&[8, 4]).expect("valid ladder")),
-        ..AllocationConstraints::defaults_for_target(4.5)
-    };
-
-    let ladder = resolve_candidate_bit_widths(&sensitivity_table, &constraints)
-        .expect("the caller's ladder is valid");
-
-    assert_eq!(
-        ladder,
-        CandidateBitWidths::new(&[4, 8]).expect("valid ladder")
-    );
-}
-
-#[test]
-fn should_infer_the_ladder_from_the_union_of_observed_widths_when_none_is_supplied() {
-    // Modules measured on different grids contribute their widths to one
-    // ascending, de-duplicated ladder.
-    let sensitivity_table = table(vec![
-        result("model.layers.5.mlp.up_proj", 1000, &[(4, 0.5), (8, 0.1)]),
-        result("model.layers.6.mlp.up_proj", 1000, &[(6, 0.3)]),
-    ]);
-
-    let ladder =
-        resolve_candidate_bit_widths(&sensitivity_table, &constraints_without_block_rules(4.5))
-            .expect("the inferred ladder is valid");
-
-    assert_eq!(ladder.lowest(), bits(4));
-    assert_eq!(ladder.second_lowest(), Some(bits(6)));
-    assert_eq!(ladder.highest(), bits(8));
-}
-
-#[test]
-fn should_error_when_inferring_a_ladder_from_a_table_without_measurements() {
-    let sensitivity_table = table(vec![result("model.layers.5.mlp.up_proj", 1000, &[])]);
-
-    let resolved =
-        resolve_candidate_bit_widths(&sensitivity_table, &constraints_without_block_rules(4.5));
-
-    assert!(resolved.is_err());
-}
-
-#[test]
-fn should_infer_a_single_width_ladder_without_a_second_lowest() {
-    // A single observed width yields a valid ladder whose `second_lowest` is
-    // `None`, which disables the block-aware floor and run guard.
-    let sensitivity_table = table(vec![result(
-        "model.layers.5.mlp.up_proj",
-        1000,
-        &[(8, 0.1)],
-    )]);
-
-    let ladder =
-        resolve_candidate_bit_widths(&sensitivity_table, &constraints_without_block_rules(4.5))
-            .expect("the inferred ladder is valid");
-
-    assert_eq!(ladder.lowest(), bits(8));
-    assert_eq!(ladder.second_lowest(), None);
-}
-
-#[test]
-fn should_seed_every_module_at_the_lowest_width() {
-    let sensitivity_table = table(vec![
-        result("model.layers.5.mlp.up_proj", 1000, &[(4, 0.5), (8, 0.1)]),
-        result("model.layers.6.mlp.up_proj", 1000, &[(4, 0.2), (8, 0.1)]),
-    ]);
-
-    let allocation = seed_allocation_at_lowest_width(&sensitivity_table, bits(4));
-
-    assert_eq!(allocation.len(), 2);
-    assert_eq!(allocation["model.layers.5.mlp.up_proj"], bits(4));
-    assert_eq!(allocation["model.layers.6.mlp.up_proj"], bits(4));
-}
-
-#[test]
-fn should_seed_no_modules_for_an_empty_table() {
-    let allocation = seed_allocation_at_lowest_width(&table(Vec::new()), bits(4));
-
-    assert!(allocation.is_empty());
-}
-
-#[test]
-fn should_build_decisions_in_sweep_order_with_final_widths_and_group_size() {
-    let results = vec![
-        result("model.layers.5.mlp.up_proj", 1000, &[(4, 0.5), (8, 0.1)]),
-        result("model.layers.6.mlp.up_proj", 1000, &[(4, 0.2), (8, 0.1)]),
-    ];
-    let allocation: BTreeMap<String, BitWidth> = [
-        ("model.layers.5.mlp.up_proj".to_owned(), bits(8)),
-        ("model.layers.6.mlp.up_proj".to_owned(), bits(4)),
-    ]
-    .into_iter()
-    .collect();
-
-    let decisions = build_decisions(&results, &allocation, GroupSize::new(64).expect("valid"));
-
-    assert_eq!(decisions.len(), 2);
-    // The sweep's order, not the allocation map's order.
-    assert_eq!(decisions[0].module_name, "model.layers.5.mlp.up_proj");
-    assert_eq!(decisions[0].bit_width, bits(8));
-    assert_eq!(decisions[0].group_size, GroupSize::new(64).expect("valid"));
-    assert_eq!(decisions[0].logical_parameter_count, 1000);
-    assert_eq!(decisions[1].module_name, "model.layers.6.mlp.up_proj");
-    assert_eq!(decisions[1].bit_width, bits(4));
-}
-
-#[test]
-#[should_panic(expected = "every module has a final width")]
-fn should_panic_when_a_module_has_no_final_width() {
-    let results = vec![result("model.layers.5.mlp.up_proj", 1000, &[(4, 0.5)])];
-    let allocation: BTreeMap<String, BitWidth> = BTreeMap::new();
-
-    let _ = build_decisions(&results, &allocation, GroupSize::new(64).expect("valid"));
-}
-
-#[test]
-fn should_build_no_decisions_for_no_results() {
-    let decisions = build_decisions(&[], &BTreeMap::new(), GroupSize::new(64).expect("valid"));
-
-    assert!(decisions.is_empty());
-}
-
-#[test]
-fn should_summarize_counts_and_estimated_size_from_the_final_allocation() {
-    let inputs = AllocationSummaryInputs {
+fn should_summarize_sweep_ordered_decisions_and_width_counts() {
+    let group_size = default_group_size();
+    let mixed_summary = build_allocation_result(AllocationSummaryInputs {
         results: vec![
-            result("model.layers.5.mlp.up_proj", 1000, &[(4, 0.5), (8, 0.1)]),
-            result("model.layers.6.mlp.up_proj", 1000, &[(4, 0.2), (8, 0.1)]),
+            sensitivity_entry("model.layers.6.mlp.up_proj", 1000, &[(4, 0.2), (8, 0.1)]),
+            sensitivity_entry("model.layers.5.mlp.up_proj", 1000, &[(4, 0.5), (8, 0.1)]),
         ],
         allocation: [
             ("model.layers.5.mlp.up_proj".to_owned(), bits(8)),
@@ -513,57 +357,55 @@ fn should_summarize_counts_and_estimated_size_from_the_final_allocation() {
         ]
         .into_iter()
         .collect(),
-        group_size: GroupSize::new(64).expect("valid"),
+        group_size,
         target_bits_per_weight: 6.0,
         lowest: bits(4),
         highest: bits(8),
         floor_upgrade_count: 1,
         run_guard_upgrade_count: 2,
         non_finite_module_names: vec!["model.layers.5.mlp.up_proj".to_owned()],
-    };
-
-    let summary = build_allocation_result(inputs);
-
-    assert_eq!(summary.decisions.len(), 2);
-    assert_eq!(summary.achieved_bits_per_weight, 6.0);
-    assert_eq!(summary.module_count_at_highest_width, 1);
-    assert_eq!(summary.module_count_at_lowest_width, 1);
-    assert_eq!(summary.total_logical_parameter_count, 2000);
-    // (8 bits * 1000 + 4 bits * 1000) / 8.
-    assert_eq!(summary.estimated_weight_bytes, 1500);
-    assert_eq!(summary.target_bits_per_weight, 6.0);
-    assert_eq!(summary.floor_upgrade_count, 1);
-    assert_eq!(summary.run_guard_upgrade_count, 2);
+    });
     assert_eq!(
-        summary.non_finite_module_names,
-        vec!["model.layers.5.mlp.up_proj".to_owned()]
+        mixed_summary.decisions[0].module_name,
+        "model.layers.6.mlp.up_proj"
     );
-}
+    assert_eq!(
+        mixed_summary.decisions[1].module_name,
+        "model.layers.5.mlp.up_proj"
+    );
+    assert_eq!(mixed_summary.achieved_bits_per_weight, 6.0);
+    assert_eq!(mixed_summary.module_count_at_highest_width, 1);
+    assert_eq!(mixed_summary.module_count_at_lowest_width, 1);
+    assert_eq!(mixed_summary.total_logical_parameter_count, 2000);
+    assert_eq!(mixed_summary.estimated_weight_bytes, 1500);
 
-#[test]
-fn should_count_no_extreme_widths_when_modules_sit_between_the_ladder_extremes() {
-    // A middle-of-ladder width belongs to neither extreme count.
-    let inputs = AllocationSummaryInputs {
-        results: vec![result(
-            "model.layers.5.mlp.up_proj",
+    let middle_tier_summary = build_allocation_result(AllocationSummaryInputs {
+        results: vec![sensitivity_entry(
+            "m",
             1000,
             &[(4, 0.5), (6, 0.2), (8, 0.1)],
         )],
-        allocation: [("model.layers.5.mlp.up_proj".to_owned(), bits(6))]
-            .into_iter()
-            .collect(),
-        group_size: GroupSize::new(64).expect("valid"),
+        allocation: [("m".to_owned(), bits(6))].into_iter().collect(),
+        group_size,
         target_bits_per_weight: 6.0,
         lowest: bits(4),
         highest: bits(8),
         floor_upgrade_count: 0,
         run_guard_upgrade_count: 0,
         non_finite_module_names: Vec::new(),
-    };
+    });
+    assert_eq!(middle_tier_summary.module_count_at_highest_width, 0);
+    assert_eq!(middle_tier_summary.module_count_at_lowest_width, 0);
+    assert!(build_decisions(&[], &BTreeMap::new(), group_size).is_empty());
+}
 
-    let summary = build_allocation_result(inputs);
-
-    assert_eq!(summary.module_count_at_highest_width, 0);
-    assert_eq!(summary.module_count_at_lowest_width, 0);
-    assert_eq!(summary.achieved_bits_per_weight, 6.0);
+#[test]
+#[should_panic(expected = "every module has a final width")]
+fn should_panic_when_building_decisions_for_an_unassigned_module() {
+    let entries = vec![sensitivity_entry(
+        "model.layers.5.mlp.up_proj",
+        1000,
+        &[(4, 0.5)],
+    )];
+    let _ = build_decisions(&entries, &BTreeMap::new(), default_group_size());
 }

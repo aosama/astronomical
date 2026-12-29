@@ -48,54 +48,41 @@ fn decide_full_chunk(
 }
 
 #[test]
-fn should_take_the_measured_share_of_the_default_chunk() {
-    assert_eq!(neural_engine_tokens_for_chunk(2048), Some(960));
-}
-
-#[test]
-fn should_round_the_share_down_to_a_whole_multiple_of_the_granularity() {
-    assert_eq!(neural_engine_tokens_for_chunk(1000), Some(448));
-    assert_eq!(neural_engine_tokens_for_chunk(137), Some(64));
-}
-
-#[test]
-fn should_refuse_a_chunk_too_small_for_one_multiple_of_the_granularity() {
-    assert_eq!(neural_engine_tokens_for_chunk(136), None);
-    assert_eq!(neural_engine_tokens_for_chunk(1), None);
-    assert_eq!(neural_engine_tokens_for_chunk(0), None);
-}
-
-#[test]
-fn should_not_overflow_on_the_largest_chunk() {
+fn should_compute_neural_engine_token_shares_and_gate_handled_chunk_lengths() {
+    for (chunk_tokens, expected_share) in [
+        (2048, Some(960)),
+        (1000, Some(448)),
+        (137, Some(64)),
+        (136, None),
+        (1, None),
+        (0, None),
+    ] {
+        assert_eq!(neural_engine_tokens_for_chunk(chunk_tokens), expected_share);
+    }
     assert!(neural_engine_tokens_for_chunk(u32::MAX).is_some());
-}
 
-#[test]
-fn should_handle_only_exactly_the_configured_chunk() {
     let prefill = prefill_for_chunk(2048);
-
     assert!(prefill.handles(2048));
-    assert!(!prefill.handles(2047));
-    assert!(!prefill.handles(2049));
-    assert!(!prefill.handles(1));
-    assert!(!prefill.handles(-2048));
-}
-
-#[test]
-fn should_hand_a_chunk_to_the_gpu_only_while_told_not_to_use_the_programs() {
-    let prefill = prefill_for_chunk(2048);
+    for non_matching_chunk in [2047, 2049, 1, -2048] {
+        assert!(!prefill.handles(non_matching_chunk));
+    }
 
     prefill.does_chunk_use_programs.set(false);
     assert!(!prefill.handles(2048));
-
     prefill.does_chunk_use_programs.set(true);
     assert!(prefill.handles(2048));
+
+    prefill.decide_chunk(512, 6, 32, Instant::now());
+    assert!(!prefill.does_chunk_use_programs.get());
+
+    let failed_prefill = prefill_for_chunk(2048);
+    failed_prefill.has_failed.set(true);
+    assert!(!failed_prefill.handles(2048));
 }
 
 #[test]
-fn should_keep_handling_chunks_that_fit_beside_the_programs() {
+fn should_adapt_chunk_placement_across_memory_ceilings_and_cold_program_wakeups() {
     let prefill = prefill_for_chunk(2048);
-
     assert_eq!(
         decide_full_chunk(&prefill, 19, 32),
         ChunkFitDecision {
@@ -104,11 +91,6 @@ fn should_keep_handling_chunks_that_fit_beside_the_programs() {
         }
     );
     assert!(prefill.handles(2048));
-}
-
-#[test]
-fn should_hand_a_chunk_to_the_gpu_when_it_would_pass_the_ceiling() {
-    let prefill = prefill_for_chunk(2048);
 
     assert_eq!(
         decide_full_chunk(&prefill, 20, 32),
@@ -118,191 +100,145 @@ fn should_hand_a_chunk_to_the_gpu_when_it_would_pass_the_ceiling() {
         }
     );
     assert!(!prefill.handles(2048));
-}
-
-#[test]
-fn should_report_no_change_while_chunks_stay_on_the_gpu() {
-    let prefill = prefill_for_chunk(2048);
-    decide_full_chunk(&prefill, 20, 32);
-
     assert!(!decide_full_chunk(&prefill, 21, 32).has_changed);
-}
-
-#[test]
-fn should_use_the_programs_again_when_the_next_prompt_fits() {
-    let prefill = prefill_for_chunk(2048);
-    decide_full_chunk(&prefill, 20, 32);
 
     assert!(decide_full_chunk(&prefill, 6, 32).has_changed);
     assert!(prefill.handles(2048));
-}
 
-#[test]
-fn should_follow_a_raised_ceiling() {
-    let prefill = prefill_for_chunk(2048);
     decide_full_chunk(&prefill, 20, 32);
-
     assert!(decide_full_chunk(&prefill, 20, 33).does_chunk_fit_memory);
-}
 
-#[test]
-fn should_stop_handling_chunks_after_a_failure() {
-    let prefill = prefill_for_chunk(2048);
-
-    prefill.has_failed.set(true);
-
-    assert!(!prefill.handles(2048));
-}
-
-#[test]
-fn should_lead_with_the_gpu_on_a_full_chunk_while_the_programs_are_cold() {
-    let prefill = prefill_for_chunk(2048);
-    prefill
+    let cold_prefill = prefill_for_chunk(2048);
+    cold_prefill
         .chunk_comparison
         .replace(ChunkComparison::already_decided(
             2048,
             ChunkComparisonVerdict::Worthwhile { gain: 1.2 },
         ));
-
-    decide_full_chunk(&prefill, 6, 32);
-    assert!(!prefill.handles(2048));
-    prefill.note_finished_chunk(0, 2048, Duration::from_millis(1), Instant::now());
-
-    decide_full_chunk(&prefill, 6, 32);
-    assert!(prefill.handles(2048));
+    decide_full_chunk(&cold_prefill, 6, 32);
+    assert!(!cold_prefill.handles(2048));
+    cold_prefill.note_finished_chunk(0, 2048, Duration::from_millis(1), Instant::now());
+    decide_full_chunk(&cold_prefill, 6, 32);
+    assert!(cold_prefill.handles(2048));
 }
 
 #[test]
-fn should_keep_a_shorter_chunk_off_the_programs_and_out_of_the_comparison() {
-    let prefill = prefill_for_chunk(2048);
+fn should_accumulate_comparison_verdicts_only_from_chunks_that_fit_memory() {
+    let chunk_duration = Duration::from_millis(100);
 
-    prefill.decide_chunk(512, 6, 32, Instant::now());
-
-    assert!(!prefill.does_chunk_use_programs.get());
-}
-
-#[test]
-fn should_compare_only_chunks_that_fit_memory() {
-    let prefill = prefill_for_chunk(2048);
-    prefill.chunk_comparison.replace(ChunkComparison::new(2048));
-    let chunk_time = Duration::from_millis(100);
+    let tight_prefill = prefill_for_chunk(2048);
+    tight_prefill
+        .chunk_comparison
+        .replace(ChunkComparison::new(2048));
     for chunk_index in 0..40_usize {
-        decide_full_chunk(&prefill, 20, 32);
-        prefill.note_finished_chunk(chunk_index * 2048, 2048, chunk_time, Instant::now());
+        decide_full_chunk(&tight_prefill, 20, 32);
+        tight_prefill.note_finished_chunk(chunk_index * 2048, 2048, chunk_duration, Instant::now());
     }
-    assert_eq!(prefill.chunk_comparison.borrow().verdict(), None);
-}
+    assert_eq!(tight_prefill.chunk_comparison.borrow().verdict(), None);
 
-#[test]
-fn should_reach_a_verdict_on_chunks_that_fit_memory() {
-    let prefill = prefill_for_chunk(2048);
-    prefill.chunk_comparison.replace(ChunkComparison::new(2048));
-    let chunk_time = Duration::from_millis(100);
+    let fitting_prefill = prefill_for_chunk(2048);
+    fitting_prefill
+        .chunk_comparison
+        .replace(ChunkComparison::new(2048));
     for chunk_index in 0..40_usize {
         // Every eighth chunk starts another prompt.
-        decide_full_chunk(&prefill, 6, 32);
-        prefill.note_finished_chunk(chunk_index % 8 * 2048, 2048, chunk_time, Instant::now());
+        decide_full_chunk(&fitting_prefill, 6, 32);
+        fitting_prefill.note_finished_chunk(
+            (chunk_index % 8) * 2048,
+            2048,
+            chunk_duration,
+            Instant::now(),
+        );
     }
     assert_eq!(
-        prefill.chunk_comparison.borrow().verdict(),
+        fitting_prefill.chunk_comparison.borrow().verdict(),
         Some(ChunkComparisonVerdict::NotWorthwhile { gain: 1.0 })
     );
 }
 
 #[test]
-fn should_report_a_warm_full_chunk_on_both_engines_with_its_share() {
-    let prefill = prefill_for_chunk(2048);
-    decide_full_chunk(&prefill, 6, 32);
+fn should_report_warm_cold_and_comparing_chunk_placements() {
+    let warm_prefill = prefill_for_chunk(2048);
+    decide_full_chunk(&warm_prefill, 6, 32);
+    let warm_report =
+        warm_prefill.note_finished_chunk(0, 2048, Duration::from_millis(350), Instant::now());
+    assert_eq!(
+        warm_report.placement,
+        NeuralEngineChunkPlacement::BothEngines
+    );
+    assert_eq!(warm_report.chunk_token_count, 2048);
+    assert_eq!(warm_report.neural_engine_token_count, 896);
+    assert_eq!(warm_report.elapsed_millis, 350);
 
-    let report = prefill.note_finished_chunk(0, 2048, Duration::from_millis(350), Instant::now());
-
-    assert_eq!(report.placement, NeuralEngineChunkPlacement::BothEngines);
-    assert_eq!(report.chunk_token_count, 2048);
-    assert_eq!(report.neural_engine_token_count, 896);
-    assert_eq!(report.elapsed_millis, 350);
-}
-
-#[test]
-fn should_report_the_lead_of_a_cold_prompt_and_give_it_no_share() {
-    let prefill = prefill_for_chunk(2048);
-    prefill
+    let cold_prefill = prefill_for_chunk(2048);
+    cold_prefill
         .chunk_comparison
         .replace(ChunkComparison::already_decided(
             2048,
             ChunkComparisonVerdict::Worthwhile { gain: 1.2 },
         ));
-    decide_full_chunk(&prefill, 6, 32);
-
-    let report = prefill.note_finished_chunk(0, 2048, Duration::from_millis(1), Instant::now());
-
+    decide_full_chunk(&cold_prefill, 6, 32);
+    let cold_report =
+        cold_prefill.note_finished_chunk(0, 2048, Duration::from_millis(1), Instant::now());
     assert_eq!(
-        report.placement,
+        cold_report.placement,
         NeuralEngineChunkPlacement::GpuWakingPrograms
     );
-    assert_eq!(report.neural_engine_token_count, 0);
-    assert!(!report.is_prompt_warm);
-}
+    assert_eq!(cold_report.neural_engine_token_count, 0);
+    assert!(!cold_report.is_prompt_warm);
 
-#[test]
-fn should_report_the_gpu_s_turn_while_comparing() {
-    let prefill = prefill_for_chunk(2048);
-    prefill.chunk_comparison.replace(ChunkComparison::new(2048));
-    decide_full_chunk(&prefill, 6, 32);
-    prefill.note_finished_chunk(0, 2048, Duration::from_millis(1), Instant::now());
-    decide_full_chunk(&prefill, 6, 32);
+    let comparing_prefill = prefill_for_chunk(2048);
+    comparing_prefill
+        .chunk_comparison
+        .replace(ChunkComparison::new(2048));
+    decide_full_chunk(&comparing_prefill, 6, 32);
+    comparing_prefill.note_finished_chunk(0, 2048, Duration::from_millis(1), Instant::now());
+    decide_full_chunk(&comparing_prefill, 6, 32);
     let both_report =
-        prefill.note_finished_chunk(2048, 2048, Duration::from_millis(1), Instant::now());
-    decide_full_chunk(&prefill, 6, 32);
-
-    let gpu_report =
-        prefill.note_finished_chunk(4096, 2048, Duration::from_millis(1), Instant::now());
-
+        comparing_prefill.note_finished_chunk(2048, 2048, Duration::from_millis(1), Instant::now());
+    decide_full_chunk(&comparing_prefill, 6, 32);
+    let gpu_turn_report =
+        comparing_prefill.note_finished_chunk(4096, 2048, Duration::from_millis(1), Instant::now());
     assert_eq!(
         both_report.placement,
         NeuralEngineChunkPlacement::BothEngines
     );
     assert_eq!(
-        gpu_report.placement,
+        gpu_turn_report.placement,
         NeuralEngineChunkPlacement::GpuWhileComparing
     );
 }
 
 #[test]
-fn should_report_memory_ahead_of_the_comparison() {
-    let prefill = prefill_for_chunk(2048);
-    decide_full_chunk(&prefill, 20, 32);
-
-    let report = prefill.note_finished_chunk(0, 2048, Duration::from_millis(1), Instant::now());
-
-    assert_eq!(report.placement, NeuralEngineChunkPlacement::GpuMemoryTight);
-    assert_eq!(report.neural_engine_token_count, 0);
-}
-
-#[test]
-fn should_report_a_chunk_too_short_for_the_programs() {
-    let prefill = prefill_for_chunk(2048);
-    prefill.decide_chunk(512, 6, 32, Instant::now());
-
-    let report = prefill.note_finished_chunk(0, 512, Duration::from_millis(1), Instant::now());
-
+fn should_report_memory_tight_short_chunk_and_program_failure_precedence() {
+    let tight_prefill = prefill_for_chunk(2048);
+    decide_full_chunk(&tight_prefill, 20, 32);
+    let tight_report =
+        tight_prefill.note_finished_chunk(0, 2048, Duration::from_millis(1), Instant::now());
     assert_eq!(
-        report.placement,
+        tight_report.placement,
+        NeuralEngineChunkPlacement::GpuMemoryTight
+    );
+    assert_eq!(tight_report.neural_engine_token_count, 0);
+
+    let short_prefill = prefill_for_chunk(2048);
+    short_prefill.decide_chunk(512, 6, 32, Instant::now());
+    let short_report =
+        short_prefill.note_finished_chunk(0, 512, Duration::from_millis(1), Instant::now());
+    assert_eq!(
+        short_report.placement,
         NeuralEngineChunkPlacement::GpuChunkNotFull
     );
-    assert_eq!(report.chunk_token_count, 512);
-}
+    assert_eq!(short_report.chunk_token_count, 512);
 
-#[test]
-fn should_report_a_failure_ahead_of_everything_else() {
-    let prefill = prefill_for_chunk(2048);
-    decide_full_chunk(&prefill, 6, 32);
-    prefill.has_failed.set(true);
-
-    let report = prefill.note_finished_chunk(0, 2048, Duration::from_millis(1), Instant::now());
-
+    let failed_prefill = prefill_for_chunk(2048);
+    decide_full_chunk(&failed_prefill, 6, 32);
+    failed_prefill.has_failed.set(true);
+    let failed_report =
+        failed_prefill.note_finished_chunk(0, 2048, Duration::from_millis(1), Instant::now());
     assert_eq!(
-        report.placement,
+        failed_report.placement,
         NeuralEngineChunkPlacement::GpuProgramFailed
     );
-    assert_eq!(report.neural_engine_token_count, 0);
+    assert_eq!(failed_report.neural_engine_token_count, 0);
 }

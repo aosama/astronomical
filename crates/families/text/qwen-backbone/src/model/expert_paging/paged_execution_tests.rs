@@ -1,9 +1,14 @@
-//! Direct-MLX contracts for the decode-token row shaping that routes a
-//! jangtq2 projection to the fused gathered projection kernel: one shared
-//! row or one row per assignment is a decode token, anything wider is a
-//! chunk that keeps the materializing path.
+//! Direct-MLX contracts for the decode-token row shaping and fused paged-MoE
+//! eligibility guards: one shared row or one row per assignment is a decode
+//! token, wider chunks stay on the materializing path, and only persistent
+//! tables within the decode/verify window enter fused paged MoE.
 
-use crate::model::paged_execution_guards::decode_token_activation_rows;
+use crate::model::paged_execution::PageSlots;
+use crate::model::paged_execution_guards::{
+    decode_token_activation_rows, is_page_slot_source_eligible_for_fused_moe,
+    is_paged_row_count_eligible_for_fused_moe,
+};
+use engine_core::expert_paging::QuantizedExpertPageManifest;
 use mlx_bridge::MlxArray;
 use runtime_integration::{MlxMemoryLimits, MlxRuntime};
 use serial_test::file_serial;
@@ -34,120 +39,45 @@ fn route(assignment_count: usize) -> MlxArray {
 
 #[test]
 #[file_serial]
-fn should_flatten_one_shared_decode_token_row_for_every_assignment() {
+fn should_shape_single_token_decode_rows_reject_chunks_or_empty_routes_and_gate_slot_sources() {
     let runtime = test_runtime();
-    let rows = decode_token_activation_rows(
-        &runtime,
-        &activations(&runtime, &[1, 1, 1, INPUT_WIDTH as i32]),
-        &route(EXPERTS_PER_TOKEN),
-        EXPERTS_PER_TOKEN,
-    )
-    .expect("a decode token should shape")
-    .expect("a single shared row is a decode token");
-    assert_eq!(rows.shape(), [1, INPUT_WIDTH as i32]);
-}
+    let full_route = route(EXPERTS_PER_TOKEN);
 
-#[test]
-#[file_serial]
-fn should_flatten_one_row_per_assignment_on_the_sorted_decode_path() {
-    let runtime = test_runtime();
-    let rows = decode_token_activation_rows(
-        &runtime,
-        &activations(&runtime, &[EXPERTS_PER_TOKEN as i32, 1, INPUT_WIDTH as i32]),
-        &route(EXPERTS_PER_TOKEN),
-        EXPERTS_PER_TOKEN,
-    )
-    .expect("a sorted decode token should shape")
-    .expect("one row per assignment is a decode token");
-    assert_eq!(rows.shape(), [EXPERTS_PER_TOKEN as i32, INPUT_WIDTH as i32]);
-}
-
-#[test]
-#[file_serial]
-fn should_keep_a_multi_token_chunk_on_the_materializing_path() {
-    let runtime = test_runtime();
-    // Two tokens route sixteen assignments: more than one token routes, so
-    // the chunk belongs to gather_mm even though its row count matches.
-    let chunk_rows = decode_token_activation_rows(
-        &runtime,
-        &activations(
-            &runtime,
-            &[2 * EXPERTS_PER_TOKEN as i32, 1, INPUT_WIDTH as i32],
+    for (activation_shape, route_array, expected_row_count) in [
+        (&[1, 1, 1, INPUT_WIDTH as i32][..], &full_route, Some(1)),
+        (
+            &[EXPERTS_PER_TOKEN as i32, 1, INPUT_WIDTH as i32][..],
+            &full_route,
+            Some(EXPERTS_PER_TOKEN as i32),
         ),
-        &route(2 * EXPERTS_PER_TOKEN),
-        EXPERTS_PER_TOKEN,
-    )
-    .expect("a chunk should shape");
-    assert!(chunk_rows.is_none());
-    // Two shared rows against eight assignments match neither layout.
-    let mismatched_rows = decode_token_activation_rows(
-        &runtime,
-        &activations(&runtime, &[2, 1, 1, INPUT_WIDTH as i32]),
-        &route(EXPERTS_PER_TOKEN),
-        EXPERTS_PER_TOKEN,
-    )
-    .expect("a mismatched layout should shape");
-    assert!(mismatched_rows.is_none());
-}
-
-#[test]
-#[file_serial]
-fn should_reject_empty_routes_and_partial_routes_stay_decode_tokens() {
-    let runtime = test_runtime();
-    let empty_route = MlxArray::from_i32(&[], &[1, 1, 0]).expect("an empty route should upload");
-    assert!(
-        decode_token_activation_rows(
+        (&[1, 1, 1, INPUT_WIDTH as i32][..], &route(3), Some(1)),
+        (
+            &[2 * EXPERTS_PER_TOKEN as i32, 1, INPUT_WIDTH as i32][..],
+            &route(2 * EXPERTS_PER_TOKEN),
+            None,
+        ),
+        (&[2, 1, 1, INPUT_WIDTH as i32][..], &full_route, None),
+        (
+            &[1, 1, 1, INPUT_WIDTH as i32][..],
+            &MlxArray::from_i32(&[], &[1, 1, 0]).expect("empty route"),
+            None,
+        ),
+    ] {
+        let shaped_rows = decode_token_activation_rows(
             &runtime,
-            &activations(&runtime, &[1, 1, 1, INPUT_WIDTH as i32]),
-            &empty_route,
+            &activations(&runtime, activation_shape),
+            route_array,
             EXPERTS_PER_TOKEN,
         )
-        .expect("an empty route should shape")
-        .is_none()
-    );
-    // A mixed route serves part of one token's experts from one page: fewer
-    // assignments than experts per token is still one decode token.
-    let partial_rows = decode_token_activation_rows(
-        &runtime,
-        &activations(&runtime, &[1, 1, 1, INPUT_WIDTH as i32]),
-        &route(3),
-        EXPERTS_PER_TOKEN,
-    )
-    .expect("a partial route should shape")
-    .expect("a partial route of one token is a decode token");
-    assert_eq!(partial_rows.shape(), [1, INPUT_WIDTH as i32]);
-}
+        .expect("activation row shaping should succeed");
+        assert_eq!(
+            shaped_rows.map(|rows| rows.shape()),
+            expected_row_count.map(|row_count| vec![row_count, INPUT_WIDTH as i32])
+        );
+    }
 
-#[test]
-fn should_reject_non_positive_and_prefill_row_counts_for_fused_paged_moe() {
-    use crate::model::paged_execution_guards::is_paged_row_count_eligible_for_fused_moe;
-
-    assert!(!is_paged_row_count_eligible_for_fused_moe(-1));
-    assert!(!is_paged_row_count_eligible_for_fused_moe(0));
-    assert!(!is_paged_row_count_eligible_for_fused_moe(17));
-    assert!(!is_paged_row_count_eligible_for_fused_moe(4096));
-}
-
-#[test]
-fn should_accept_decode_and_verify_window_row_counts_for_fused_paged_moe() {
-    use crate::model::paged_execution_guards::is_paged_row_count_eligible_for_fused_moe;
-
-    assert!(is_paged_row_count_eligible_for_fused_moe(1));
-    assert!(is_paged_row_count_eligible_for_fused_moe(4));
-    assert!(is_paged_row_count_eligible_for_fused_moe(16));
-}
-
-#[test]
-#[file_serial]
-fn should_gate_fused_paged_moe_to_persistent_tables_and_reject_ephemeral_subsets() {
-    use crate::model::paged_execution::PageSlots;
-    use crate::model::paged_execution_guards::is_page_slot_source_eligible_for_fused_moe;
-    use engine_core::expert_paging::QuantizedExpertPageManifest;
-
-    let _runtime = test_runtime();
-    let slot_indices = route(EXPERTS_PER_TOKEN);
     assert!(is_page_slot_source_eligible_for_fused_moe(
-        &PageSlots::LookedUp(&slot_indices)
+        &PageSlots::LookedUp(&full_route)
     ));
     let manifest = QuantizedExpertPageManifest {
         expert_ids: vec![0, 1, 2, 3],
@@ -155,20 +85,29 @@ fn should_gate_fused_paged_moe_to_persistent_tables_and_reject_ephemeral_subsets
         source_manifests: Vec::new(),
         payload_byte_count: 0,
     };
-    assert!(is_page_slot_source_eligible_for_fused_moe(
-        &PageSlots::RemappedOnDevice {
-            selected_indices: &slot_indices,
-            sorted_unique_expert_ids: &[0, 1, 2, 3],
-            page_manifest: &manifest,
-            is_persistent_table: true,
-        }
-    ));
-    assert!(!is_page_slot_source_eligible_for_fused_moe(
-        &PageSlots::RemappedOnDevice {
-            selected_indices: &slot_indices,
-            sorted_unique_expert_ids: &[0, 1, 2, 3],
-            page_manifest: &manifest,
-            is_persistent_table: false,
-        }
-    ));
+    for (is_persistent_table, expected_eligible) in [(true, true), (false, false)] {
+        assert_eq!(
+            is_page_slot_source_eligible_for_fused_moe(&PageSlots::RemappedOnDevice {
+                selected_indices: &full_route,
+                sorted_unique_expert_ids: &[0, 1, 2, 3],
+                page_manifest: &manifest,
+                is_persistent_table,
+            }),
+            expected_eligible
+        );
+    }
+}
+
+#[test]
+fn should_accept_only_decode_and_verify_window_row_counts_for_fused_paged_moe() {
+    for eligible_row_count in [1, 4, 16] {
+        assert!(is_paged_row_count_eligible_for_fused_moe(
+            eligible_row_count
+        ));
+    }
+    for ineligible_row_count in [-1, 0, 17, 4096] {
+        assert!(!is_paged_row_count_eligible_for_fused_moe(
+            ineligible_row_count
+        ));
+    }
 }

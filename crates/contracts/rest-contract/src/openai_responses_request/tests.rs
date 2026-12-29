@@ -1,8 +1,18 @@
-use crate::{OpenAiResponseInputParts, OpenAiResponsesRequest};
+use crate::{
+    OpenAiResponseInputItemParts, OpenAiResponseInputParts, OpenAiResponsesRequest,
+    OpenAiResponsesRequestParts,
+};
+
+fn validated_parts(request_json: &str) -> OpenAiResponsesRequestParts {
+    serde_json::from_str::<OpenAiResponsesRequest>(request_json)
+        .expect("the Responses request should deserialize")
+        .into_parts()
+        .expect("the Responses request should validate")
+}
 
 #[test]
-fn should_parse_a_non_streaming_response_request_with_string_input() {
-    let request = serde_json::from_str::<OpenAiResponsesRequest>(
+fn should_parse_string_and_omitted_settings_requests_and_reasoning_effort() {
+    let explicit_parts = validated_parts(
         r#"{
             "model": "astronomical/fake-mixture-of-experts",
             "input": "Explain the repository.",
@@ -10,48 +20,37 @@ fn should_parse_a_non_streaming_response_request_with_string_input() {
             "temperature": 0.6,
             "top_p": 0.95
         }"#,
-    )
-    .expect("the minimal Responses request should deserialize");
-
-    let request_parts = request
-        .into_parts()
-        .expect("the minimal Responses request should validate");
-
-    assert_eq!(request_parts.model, "astronomical/fake-mixture-of-experts");
+    );
+    assert_eq!(explicit_parts.model, "astronomical/fake-mixture-of-experts");
     assert_eq!(
-        request_parts.input,
+        explicit_parts.input,
         OpenAiResponseInputParts::Text("Explain the repository.".to_owned())
     );
-    assert_eq!(request_parts.maximum_output_tokens, 512);
-    assert_eq!(request_parts.requested_maximum_output_tokens, Some(512));
-    assert_eq!(request_parts.temperature, Some(0.6));
-    assert_eq!(request_parts.top_p, Some(0.95));
-    assert!(!request_parts.stream);
-}
+    assert_eq!(explicit_parts.maximum_output_tokens, 512);
+    assert_eq!(explicit_parts.requested_maximum_output_tokens, Some(512));
+    assert_eq!(explicit_parts.temperature, Some(0.6));
+    assert_eq!(explicit_parts.top_p, Some(0.95));
+    assert!(!explicit_parts.stream);
 
-#[test]
-fn should_preserve_omitted_responses_generation_settings_and_request_only_metadata() {
-    let request = serde_json::from_str::<OpenAiResponsesRequest>(
-        r#"{"model":"organization/model","input":"hello"}"#,
-    )
-    .expect("the request without generation settings should deserialize");
-
-    let request_parts = request
-        .into_parts()
-        .expect("the request without generation settings should validate");
-    let response_configuration = request_parts.response_configuration();
-
-    assert_eq!(request_parts.requested_maximum_output_tokens, None);
-    assert_eq!(request_parts.temperature, None);
-    assert_eq!(request_parts.top_p, None);
+    let omitted_parts = validated_parts(
+        r#"{"model":"ornith","input":"hello","include":["reasoning.encrypted_content"]}"#,
+    );
+    let response_configuration = omitted_parts.response_configuration();
+    assert_eq!(omitted_parts.requested_maximum_output_tokens, None);
+    assert_eq!(omitted_parts.temperature, None);
+    assert_eq!(omitted_parts.top_p, None);
     assert_eq!(response_configuration.max_output_tokens, None);
     assert_eq!(response_configuration.temperature, None);
     assert_eq!(response_configuration.top_p, None);
+
+    let effort_parts =
+        validated_parts(r#"{"model":"ornith","input":"hello","reasoning":{"effort":"medium"}}"#);
+    assert_eq!(effort_parts.thinking_budget, Some(8192));
 }
 
 #[test]
-fn should_preserve_ordered_response_items_for_manual_function_loop_replay() {
-    let request = serde_json::from_str::<OpenAiResponsesRequest>(
+fn should_preserve_ordered_replay_items_and_decode_data_uri_images() {
+    let replay_parts = validated_parts(
         r#"{
             "model": "astronomical/fake-mixture-of-experts",
             "instructions": "Be precise.",
@@ -63,29 +62,28 @@ fn should_preserve_ordered_response_items_for_manual_function_loop_replay() {
                 {"type":"function_call_output","call_id":"call_prior","output":"src/lib.rs"}
             ]
         }"#,
-    )
-    .expect("the manual replay request should deserialize");
-
-    let request_parts = request
-        .into_parts()
-        .expect("Astronomical-produced response items should be replayable");
-
-    assert_eq!(request_parts.instructions.as_deref(), Some("Be precise."));
-    let OpenAiResponseInputParts::Items(response_input_items) = request_parts.input else {
+    );
+    assert_eq!(replay_parts.instructions.as_deref(), Some("Be precise."));
+    let OpenAiResponseInputParts::Items(replay_items) = replay_parts.input else {
         panic!("expected ordered response input items");
     };
-    assert_eq!(response_input_items.len(), 5);
-    assert_eq!(response_input_items[0].kind_name(), "user_message");
-    assert_eq!(response_input_items[1].kind_name(), "reasoning");
-    assert_eq!(response_input_items[2].kind_name(), "assistant_message");
-    assert_eq!(response_input_items[3].kind_name(), "function_call");
-    assert_eq!(response_input_items[4].kind_name(), "function_call_output");
-}
+    let item_kinds: Vec<&str> = replay_items
+        .iter()
+        .map(OpenAiResponseInputItemParts::kind_name)
+        .collect();
+    assert_eq!(
+        item_kinds,
+        [
+            "user_message",
+            "reasoning",
+            "assistant_message",
+            "function_call",
+            "function_call_output",
+        ]
+    );
 
-#[test]
-fn should_decode_a_responses_data_uri_image_in_user_content_order() {
     let red_pixel_png_base64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
-    let request_json = format!(
+    let image_parts = validated_parts(&format!(
         r#"{{
             "model":"astronomical/fake-mixture-of-experts",
             "input":[{{
@@ -96,20 +94,11 @@ fn should_decode_a_responses_data_uri_image_in_user_content_order() {
                 ]
             }}]
         }}"#
-    );
-    let request = serde_json::from_str::<OpenAiResponsesRequest>(&request_json)
-        .expect("the Responses image request should deserialize");
-
-    let request_parts = request
-        .into_parts()
-        .expect("the bounded data-URI image should validate");
-
-    let OpenAiResponseInputParts::Items(response_input_items) = request_parts.input else {
+    ));
+    let OpenAiResponseInputParts::Items(image_items) = image_parts.input else {
         panic!("expected response input items");
     };
-    let crate::OpenAiResponseInputItemParts::UserMessage { content, images } =
-        &response_input_items[0]
-    else {
+    let OpenAiResponseInputItemParts::UserMessage { content, images } = &image_items[0] else {
         panic!("expected a user message");
     };
     assert_eq!(content, "Describe this image.");
@@ -118,8 +107,8 @@ fn should_decode_a_responses_data_uri_image_in_user_content_order() {
 }
 
 #[test]
-fn should_accept_native_function_tools_and_harmless_compatibility_fields() {
-    let request = serde_json::from_str::<OpenAiResponsesRequest>(
+fn should_accept_function_tools_strict_variants_and_compatibility_fields() {
+    let broad_parts = validated_parts(
         r#"{
             "model":"astronomical/fake-mixture-of-experts",
             "input":"List Rust files.",
@@ -140,81 +129,32 @@ fn should_accept_native_function_tools_and_harmless_compatibility_fields() {
             "safety_identifier":"local-user",
             "prompt_cache_key":"session-prefix"
         }"#,
-    )
-    .expect("the broad local Responses request should deserialize");
-
-    let request_parts = request
-        .into_parts()
-        .expect("harmless compatibility fields should be accepted");
-
-    assert_eq!(request_parts.tools.len(), 1);
-    assert_eq!(request_parts.tools[0].name, "glob");
-    assert_eq!(request_parts.tool_choice.kind_name(), "none");
+    );
+    assert_eq!(broad_parts.tools.len(), 1);
+    assert_eq!(broad_parts.tools[0].name, "glob");
+    assert!(!broad_parts.tools[0].strict);
+    assert_eq!(broad_parts.tool_choice.kind_name(), "none");
     assert_eq!(
-        request_parts.metadata.get("session").map(String::as_str),
+        broad_parts.metadata.get("session").map(String::as_str),
         Some("local")
     );
+
+    // Issue #1323: Responses echoes `strict: true` and treats `strict: null` like omission.
+    for (strict_json, expected_strict) in [("true", true), ("null", false)] {
+        let tool_parts = validated_parts(&format!(
+            r#"{{
+                "model":"astronomical/fake-mixture-of-experts",
+                "input":"List Rust files.",
+                "tools":[{{"type":"function","name":"glob","parameters":{{"type":"object"}},"strict":{strict_json}}}]
+            }}"#
+        ));
+        assert_eq!(tool_parts.tools[0].strict, expected_strict);
+    }
 }
 
 #[test]
-fn should_accept_the_documented_strict_tool_field_on_responses() {
-    // Issue #1323: Chat Completions accepts the documented `strict` field in
-    // every spelling, so the Responses surface must accept it too — same
-    // request intent, same outcome. The requested value is echoed in the
-    // validated parts; the serving layer enforces no strict conformance on
-    // either surface.
-    let request = serde_json::from_str::<OpenAiResponsesRequest>(
-        r#"{
-            "model":"astronomical/fake-mixture-of-experts",
-            "input":"List Rust files.",
-            "tools":[{
-                "type":"function",
-                "name":"glob",
-                "description":"List matching files.",
-                "parameters":{"type":"object","properties":{"pattern":{"type":"string"}}},
-                "strict":true
-            }]
-        }"#,
-    )
-    .expect("the documented strict tool field must be accepted on Responses");
-
-    let request_parts = request
-        .into_parts()
-        .expect("a request declaring strict must validate");
-
-    assert_eq!(request_parts.tools.len(), 1);
-    assert!(request_parts.tools[0].strict);
-}
-
-#[test]
-fn should_accept_an_explicit_strict_null_on_responses_tools() {
-    // A lenient client may serialize an absent boolean as an explicit null;
-    // like the sibling optional fields, null must be treated as omission
-    // rather than rejected with a type error.
-    let request = serde_json::from_str::<OpenAiResponsesRequest>(
-        r#"{
-            "model":"astronomical/fake-mixture-of-experts",
-            "input":"List Rust files.",
-            "tools":[{
-                "type":"function",
-                "name":"glob",
-                "parameters":{"type":"object"},
-                "strict":null
-            }]
-        }"#,
-    )
-    .expect("strict:null must be accepted like an omitted strict field");
-
-    let request_parts = request
-        .into_parts()
-        .expect("strict:null must validate like an omitted strict field");
-
-    assert!(!request_parts.tools[0].strict);
-}
-
-#[test]
-fn should_parse_recognized_behavior_changing_fields_before_rejecting_them() {
-    let unsupported_requests = [
+fn should_reject_unsupported_options_foreign_items_and_unenforced_guided_grammar() {
+    for (request_json, expected_error_fragment) in [
         (
             r#"{"model":"ornith","input":"hello","previous_response_id":"resp_prior"}"#,
             "previous_response_id",
@@ -227,88 +167,24 @@ fn should_parse_recognized_behavior_changing_fields_before_rejecting_them() {
             r#"{"model":"ornith","input":"hello","tools":[{"type":"web_search"}]}"#,
             "tools[].type",
         ),
-    ];
-
-    for (request_json, expected_option_name) in unsupported_requests {
-        let request = serde_json::from_str::<OpenAiResponsesRequest>(request_json)
-            .expect("recognized Responses fields should deserialize before validation");
-        let validation_error = request
+        (
+            r#"{"model":"ornith","input":[{"type":"file_search_call","id":"fs_1","queries":["docs"]}]}"#,
+            "file_search_call",
+        ),
+        (
+            r#"{"model":"ornith","input":"hello","guided_grammar":"root ::= \"Juliet\""}"#,
+            "guided_grammar",
+        ),
+    ] {
+        let validation_error = serde_json::from_str::<OpenAiResponsesRequest>(request_json)
+            .expect("recognized Responses shapes should deserialize before semantic validation")
             .into_parts()
-            .expect_err("behavior-changing unsupported fields must be rejected");
+            .expect_err("unsupported or unenforced Responses options must fail closed");
         assert!(
-            validation_error.to_string().contains(expected_option_name),
-            "expected {expected_option_name} in {validation_error}"
+            validation_error
+                .to_string()
+                .contains(expected_error_fragment),
+            "expected {expected_error_fragment} in {validation_error}"
         );
     }
-}
-
-#[test]
-fn should_parse_a_foreign_response_item_before_rejecting_its_type() {
-    let request = serde_json::from_str::<OpenAiResponsesRequest>(
-        r#"{
-            "model":"ornith",
-            "input":[{"type":"file_search_call","id":"fs_1","queries":["docs"]}]
-        }"#,
-    )
-    .expect("a recognized foreign item shape should reach semantic validation");
-
-    let validation_error = request
-        .into_parts()
-        .expect_err("hosted file-search items are not locally executable");
-
-    assert!(validation_error.to_string().contains("file_search_call"));
-}
-
-#[test]
-fn should_accept_the_include_field_as_a_harmless_noop() {
-    let request = serde_json::from_str::<OpenAiResponsesRequest>(
-        r#"{
-            "model":"ornith",
-            "input":"hello",
-            "include":["reasoning.encrypted_content"]
-        }"#,
-    )
-    .expect("the include field should deserialize");
-
-    let request_parts = request.into_parts().expect(
-        "include is a harmless no-op because Astronomical never produces encrypted reasoning",
-    );
-
-    assert_eq!(request_parts.model, "ornith");
-}
-
-#[test]
-fn should_reject_responses_guided_grammar_until_enforced() {
-    let request = serde_json::from_str::<OpenAiResponsesRequest>(
-        r#"{
-            "model":"mlx-community/Qwen3.5-2B-4bit",
-            "input":"O Romeo, Romeo, wherefore art thou Romeo?",
-            "guided_grammar":"root ::= \"Juliet\" | \"Romeo\""
-        }"#,
-    )
-    .expect("guided_grammar Responses request should deserialize");
-
-    let validation_error = request
-        .into_parts()
-        .expect_err("unenforced guided_grammar must fail closed on Responses");
-    assert!(validation_error.to_string().contains("guided_grammar"));
-}
-
-#[test]
-fn should_resolve_copilot_reasoning_effort_into_the_thinking_budget() {
-    let request = serde_json::from_str::<OpenAiResponsesRequest>(
-        r#"{
-            "model":"ornith",
-            "input":"hello",
-            "reasoning":{"effort":"medium"}
-        }"#,
-    )
-    .expect("the Responses reasoning field should deserialize");
-
-    let request_parts = request
-        .into_parts()
-        .expect("Copilot's effort hint now enforces the matching budget");
-
-    assert_eq!(request_parts.model, "ornith");
-    assert_eq!(request_parts.thinking_budget, Some(8192));
 }

@@ -103,187 +103,95 @@ pub(super) fn expected_words_for(expert_id: usize) -> Vec<u32> {
 
 #[test]
 #[file_serial]
-fn should_read_a_missing_expert_into_the_table_beside_the_ones_it_holds() {
+fn should_fetch_missing_experts_into_free_or_evictable_table_slots() {
     let runtime = test_runtime();
     let expert_file = write_expert_file(FileLayout::RecordsTogether);
     let plan = layer_plan(FileLayout::RecordsTogether, expert_file.path());
-    let filler =
+    let slot_filler =
         ExpertSlotStorageFiller::open(std::slice::from_ref(&plan)).expect("the filler opens");
-    let mut astro_expert_cache = cache_holding_experts_zero_and_one(&runtime, 4);
-    let fetch_report = astro_expert_cache
-        .fetch_missing_experts_into_table(
-            &runtime,
-            0,
-            &[3],
-            &[0, 1],
-            4,
-            &LayerSlotStorageFiller {
-                slot_filler: &filler,
-                layer_plan: &plan,
-            },
-        )
+    let layer_filler = LayerSlotStorageFiller {
+        slot_filler: &slot_filler,
+        layer_plan: &plan,
+    };
+
+    let mut growable_cache = cache_holding_experts_zero_and_one(&runtime, 4);
+    let growth_report = growable_cache
+        .fetch_missing_experts_into_table(&runtime, 0, &[3], &[0, 1], 4, &layer_filler)
         .expect("the fetch runs")
         .expect("the table takes the expert");
-    assert_eq!(fetch_report.storage_read_count, 1);
+    assert_eq!(growth_report.storage_read_count, 1);
     for expert_id in [0, 1, 3] {
         assert_eq!(
-            words_held_for(&astro_expert_cache, expert_id),
-            expected_words_for(expert_id),
-            "expert {expert_id} is in the table with its own bytes"
+            words_held_for(&growable_cache, expert_id),
+            expected_words_for(expert_id)
         );
     }
-}
 
-#[test]
-#[file_serial]
-fn should_evict_an_expert_the_token_does_not_use_when_the_table_is_full() {
-    let runtime = test_runtime();
-    let expert_file = write_expert_file(FileLayout::RecordsTogether);
-    let plan = layer_plan(FileLayout::RecordsTogether, expert_file.path());
-    let filler =
-        ExpertSlotStorageFiller::open(std::slice::from_ref(&plan)).expect("the filler opens");
-    // Two slots, both taken, no room to grow.
-    let mut astro_expert_cache = cache_holding_experts_zero_and_one(&runtime, 2);
-    let fetch_report = astro_expert_cache
-        .fetch_missing_experts_into_table(
-            &runtime,
-            0,
-            &[3],
-            &[0],
-            2,
-            &LayerSlotStorageFiller {
-                slot_filler: &filler,
-                layer_plan: &plan,
-            },
-        )
+    // Two slots, both taken, no room to grow: unprotected expert 1 gives way to expert 3.
+    let mut full_cache = cache_holding_experts_zero_and_one(&runtime, 2);
+    let eviction_report = full_cache
+        .fetch_missing_experts_into_table(&runtime, 0, &[3], &[0], 2, &layer_filler)
         .expect("the fetch runs");
-    assert!(fetch_report.is_some(), "expert 1 gives way");
+    assert!(eviction_report.is_some());
+    assert_eq!(words_held_for(&full_cache, 0), expected_words_for(0));
+    assert_eq!(words_held_for(&full_cache, 3), expected_words_for(3));
     assert_eq!(
-        words_held_for(&astro_expert_cache, 0),
-        expected_words_for(0)
-    );
-    assert_eq!(
-        words_held_for(&astro_expert_cache, 3),
-        expected_words_for(3)
-    );
-    let coverage = astro_expert_cache.routed_expert_coverage(0, &[0, 1, 3]);
-    assert_eq!(
-        coverage.missing_expert_ids,
-        vec![1],
-        "the unprotected expert was evicted"
+        full_cache
+            .routed_expert_coverage(0, &[0, 1, 3])
+            .missing_expert_ids,
+        vec![1]
     );
 }
 
 #[test]
 #[file_serial]
-fn should_refuse_when_every_slot_holds_an_expert_the_token_uses() {
+fn should_refuse_protected_or_noop_fetches_and_roll_back_slots_on_storage_read_failure() {
     let runtime = test_runtime();
     let expert_file = write_expert_file(FileLayout::RecordsTogether);
     let plan = layer_plan(FileLayout::RecordsTogether, expert_file.path());
-    let filler =
+    let slot_filler =
         ExpertSlotStorageFiller::open(std::slice::from_ref(&plan)).expect("the filler opens");
-    let mut astro_expert_cache = cache_holding_experts_zero_and_one(&runtime, 2);
-    let fetch_report = astro_expert_cache
-        .fetch_missing_experts_into_table(
-            &runtime,
-            0,
-            &[3],
-            &[0, 1],
-            2,
-            &LayerSlotStorageFiller {
-                slot_filler: &filler,
-                layer_plan: &plan,
-            },
-        )
-        .expect("the fetch runs");
-    assert!(fetch_report.is_none());
-    let coverage = astro_expert_cache.routed_expert_coverage(0, &[0, 1, 3]);
-    assert_eq!(
-        coverage.retained_expert_ids,
-        vec![0, 1],
-        "the table is as it was"
-    );
-    assert_eq!(coverage.missing_expert_ids, vec![3]);
-}
+    let layer_filler = LayerSlotStorageFiller {
+        slot_filler: &slot_filler,
+        layer_plan: &plan,
+    };
 
-#[test]
-#[file_serial]
-fn should_refuse_a_layer_with_no_table_and_a_fetch_of_nothing() {
-    let runtime = test_runtime();
-    let expert_file = write_expert_file(FileLayout::RecordsTogether);
-    let plan = layer_plan(FileLayout::RecordsTogether, expert_file.path());
-    let filler =
-        ExpertSlotStorageFiller::open(std::slice::from_ref(&plan)).expect("the filler opens");
+    let mut protected_cache = cache_holding_experts_zero_and_one(&runtime, 2);
+    assert!(
+        protected_cache
+            .fetch_missing_experts_into_table(&runtime, 0, &[3], &[0, 1], 2, &layer_filler)
+            .expect("the fetch runs")
+            .is_none()
+    );
+    let protected_coverage = protected_cache.routed_expert_coverage(0, &[0, 1, 3]);
+    assert_eq!(protected_coverage.retained_expert_ids, vec![0, 1]);
+    assert_eq!(protected_coverage.missing_expert_ids, vec![3]);
+
     let mut empty_cache = <AstroExpertCache>::new(1);
     empty_cache.set_capacity(1024 * 1024 * 1024);
     assert!(
         empty_cache
-            .fetch_missing_experts_into_table(
-                &runtime,
-                0,
-                &[3],
-                &[],
-                4,
-                &LayerSlotStorageFiller {
-                    slot_filler: &filler,
-                    layer_plan: &plan
-                }
-            )
-            .expect("the fetch runs")
-            .is_none(),
-        "a layer with no table keeps the copying path"
+            .fetch_missing_experts_into_table(&runtime, 0, &[3], &[], 4, &layer_filler)
+            .expect("unseeded layer fetch runs")
+            .is_none()
     );
-    let mut astro_expert_cache = cache_holding_experts_zero_and_one(&runtime, 4);
-    assert!(
-        astro_expert_cache
-            .fetch_missing_experts_into_table(
-                &runtime,
-                0,
-                &[],
-                &[0, 1],
-                4,
-                &LayerSlotStorageFiller {
-                    slot_filler: &filler,
-                    layer_plan: &plan
-                }
-            )
-            .expect("the fetch runs")
-            .is_none(),
-        "nothing missing is nothing to fetch"
-    );
-}
 
-#[test]
-#[file_serial]
-fn should_give_up_the_slots_of_experts_it_could_not_read() {
-    let runtime = test_runtime();
-    let expert_file = write_expert_file(FileLayout::RecordsTogether);
-    let plan = layer_plan(FileLayout::RecordsTogether, expert_file.path());
-    let filler =
-        ExpertSlotStorageFiller::open(std::slice::from_ref(&plan)).expect("the filler opens");
-    let mut astro_expert_cache = cache_holding_experts_zero_and_one(&runtime, 4);
-    // Expert 9 lies past the end of a four-expert file: its read fails.
-    let fetch_result = astro_expert_cache.fetch_missing_experts_into_table(
-        &runtime,
-        0,
-        &[9],
-        &[0, 1],
-        4,
-        &LayerSlotStorageFiller {
-            slot_filler: &filler,
-            layer_plan: &plan,
-        },
+    let mut growable_cache = cache_holding_experts_zero_and_one(&runtime, 4);
+    assert!(
+        growable_cache
+            .fetch_missing_experts_into_table(&runtime, 0, &[], &[0, 1], 4, &layer_filler)
+            .expect("empty missing-set fetch runs")
+            .is_none()
     );
-    assert!(fetch_result.is_err());
-    let coverage = astro_expert_cache.routed_expert_coverage(0, &[0, 1, 9]);
-    assert_eq!(coverage.retained_expert_ids, vec![0, 1]);
-    assert_eq!(
-        coverage.missing_expert_ids,
-        vec![9],
-        "no token may multiply from a slot the read left unfilled"
+
+    // Expert 9 lies past the end of the four-expert file, so its read fails and must roll back.
+    assert!(
+        growable_cache
+            .fetch_missing_experts_into_table(&runtime, 0, &[9], &[0, 1], 4, &layer_filler)
+            .is_err()
     );
-    assert_eq!(
-        words_held_for(&astro_expert_cache, 0),
-        expected_words_for(0)
-    );
+    let rollback_coverage = growable_cache.routed_expert_coverage(0, &[0, 1, 9]);
+    assert_eq!(rollback_coverage.retained_expert_ids, vec![0, 1]);
+    assert_eq!(rollback_coverage.missing_expert_ids, vec![9]);
+    assert_eq!(words_held_for(&growable_cache, 0), expected_words_for(0));
 }

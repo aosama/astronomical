@@ -66,13 +66,29 @@ fn page_of(
 
 #[test]
 #[file_serial]
-fn should_multiply_a_complete_affine_page_for_decode_and_prefill_without_the_fused_kernel() {
+fn should_select_complete_page_multiplication_only_when_no_projection_needs_transient_decode() {
     let _runtime = initialize_test_runtime();
     let affine_page = page_of(
         affine_quantized_projection(),
         affine_quantized_projection(),
         affine_quantized_projection(),
     );
+    let bfloat16_page = page_of(
+        unquantized_projection(),
+        unquantized_projection(),
+        unquantized_projection(),
+    );
+    let codebook_page = page_of(
+        codebook_projection(),
+        codebook_projection(),
+        codebook_projection(),
+    );
+    let mixed_page = page_of(
+        affine_quantized_projection(),
+        affine_quantized_projection(),
+        codebook_projection(),
+    );
+
     assert!(
         affine_page
             .multiplies_complete_page_without_transient_decode(SINGLE_DECODE_TOKEN_COUNT, false)
@@ -81,74 +97,19 @@ fn should_multiply_a_complete_affine_page_for_decode_and_prefill_without_the_fus
         affine_page
             .multiplies_complete_page_without_transient_decode(PREFILL_CHUNK_TOKEN_COUNT, false)
     );
-}
-
-#[test]
-#[file_serial]
-fn should_multiply_a_complete_unquantized_page_for_a_prefill_chunk() {
-    let _runtime = initialize_test_runtime();
-    let bfloat16_page = page_of(
-        unquantized_projection(),
-        unquantized_projection(),
-        unquantized_projection(),
-    );
     assert!(
         bfloat16_page
             .multiplies_complete_page_without_transient_decode(PREFILL_CHUNK_TOKEN_COUNT, true)
-    );
-}
-
-#[test]
-#[file_serial]
-fn should_multiply_a_complete_codebook_page_only_for_one_decode_token_with_the_fused_kernel() {
-    let _runtime = initialize_test_runtime();
-    let codebook_page = page_of(
-        codebook_projection(),
-        codebook_projection(),
-        codebook_projection(),
     );
     assert!(
         codebook_page
             .multiplies_complete_page_without_transient_decode(SINGLE_DECODE_TOKEN_COUNT, true)
     );
-}
-
-#[test]
-#[file_serial]
-fn should_refuse_a_complete_codebook_page_without_the_fused_kernel() {
-    let _runtime = initialize_test_runtime();
-    let codebook_page = page_of(
-        codebook_projection(),
-        codebook_projection(),
-        codebook_projection(),
-    );
     assert!(
         !codebook_page
             .multiplies_complete_page_without_transient_decode(SINGLE_DECODE_TOKEN_COUNT, false)
     );
-}
-
-#[test]
-#[file_serial]
-fn should_refuse_a_complete_codebook_page_for_a_two_token_chunk_even_with_the_fused_kernel() {
-    let _runtime = initialize_test_runtime();
-    let codebook_page = page_of(
-        codebook_projection(),
-        codebook_projection(),
-        codebook_projection(),
-    );
     assert!(!codebook_page.multiplies_complete_page_without_transient_decode(2, true));
-}
-
-#[test]
-#[file_serial]
-fn should_refuse_a_mixed_page_when_any_projection_needs_a_transient_decode() {
-    let _runtime = initialize_test_runtime();
-    let mixed_page = page_of(
-        affine_quantized_projection(),
-        affine_quantized_projection(),
-        codebook_projection(),
-    );
     assert!(
         !mixed_page
             .multiplies_complete_page_without_transient_decode(PREFILL_CHUNK_TOKEN_COUNT, true)

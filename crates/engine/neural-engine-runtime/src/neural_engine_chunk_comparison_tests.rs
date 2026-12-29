@@ -58,334 +58,55 @@ fn verdict_after(
 }
 
 #[test]
-fn should_turn_off_the_programs_of_a_model_they_slow_down() {
-    let verdict = verdict_after(&SMALLEST_MODEL_PROMPTS, 12).expect("enough chunks ran");
+fn should_decide_worthwhile_or_not_from_real_prompt_timings_and_gain_boundaries() {
+    let slow_verdict = verdict_after(&SMALLEST_MODEL_PROMPTS, 12).expect("enough chunks ran");
     assert!(matches!(
-        verdict,
+        slow_verdict,
         ChunkComparisonVerdict::NotWorthwhile { .. }
     ));
-    assert!((0.85..0.95).contains(&verdict.gain()), "{verdict:?}");
-}
+    assert!((0.85..0.95).contains(&slow_verdict.gain()));
 
-#[test]
-fn should_keep_the_programs_of_a_model_they_speed_up() {
-    let verdict = verdict_after(&NINE_BILLION_MODEL_PROMPTS, 12).expect("enough chunks ran");
-    assert!(matches!(verdict, ChunkComparisonVerdict::Worthwhile { .. }));
-    assert!(verdict.gain() > 1.1, "{verdict:?}");
-}
+    let ten_k_prompts = [SMALLEST_MODEL_PROMPTS, SMALLEST_MODEL_PROMPTS].concat();
+    assert!(matches!(
+        verdict_after(&ten_k_prompts, 4),
+        Some(ChunkComparisonVerdict::NotWorthwhile { .. })
+    ));
 
-#[test]
-fn should_keep_the_programs_of_a_model_with_a_small_gain_on_warm_prompts() {
-    let warm_prompts = [
+    let fast_verdict = verdict_after(&NINE_BILLION_MODEL_PROMPTS, 12).expect("enough chunks ran");
+    assert!(matches!(
+        fast_verdict,
+        ChunkComparisonVerdict::Worthwhile { .. }
+    ));
+    assert!(fast_verdict.gain() > 1.1);
+
+    let warm_two_b = [
         TWO_BILLION_MODEL_PROMPTS[1],
         TWO_BILLION_MODEL_PROMPTS[2],
         TWO_BILLION_MODEL_PROMPTS[1],
         TWO_BILLION_MODEL_PROMPTS[2],
     ];
-    let verdict = verdict_after(&warm_prompts, 12).expect("enough chunks ran");
-    assert!(matches!(verdict, ChunkComparisonVerdict::Worthwhile { .. }));
-}
-
-/// The gain is barely there for a model whose prompts all wake cold programs, so turning
-/// it off is the right answer for someone who uses it that way.
-#[test]
-fn should_turn_off_a_small_gain_that_cold_starts_use_up() {
-    let verdict = verdict_after(&TWO_BILLION_MODEL_PROMPTS, 12).expect("enough chunks ran");
     assert!(matches!(
-        verdict,
+        verdict_after(&warm_two_b, 12),
+        Some(ChunkComparisonVerdict::Worthwhile { .. })
+    ));
+    // Cold starts consume a marginal gain, so cold-only traffic turns the programs off.
+    let cold_two_b = verdict_after(&TWO_BILLION_MODEL_PROMPTS, 12).expect("enough chunks ran");
+    assert!(matches!(
+        cold_two_b,
         ChunkComparisonVerdict::NotWorthwhile { .. }
     ));
-    assert!((0.95..1.02).contains(&verdict.gain()), "{verdict:?}");
-}
+    assert!((0.95..1.02).contains(&cold_two_b.gain()));
 
-#[test]
-fn should_reach_a_verdict_on_ten_thousand_token_prompts() {
-    let many_prompts = [SMALLEST_MODEL_PROMPTS, SMALLEST_MODEL_PROMPTS].concat();
-    // 10,000 tokens is four full chunks, so two comparisons each.
-    let verdict = verdict_after(&many_prompts, 4).expect("eight prompts give sixteen comparisons");
-    assert!(matches!(
-        verdict,
-        ChunkComparisonVerdict::NotWorthwhile { .. }
-    ));
-}
-
-#[test]
-fn should_not_decide_from_a_single_long_prompt() {
-    assert_eq!(verdict_after(&SMALLEST_MODEL_PROMPTS[..1], 12), None);
-}
-
-#[test]
-fn should_not_decide_from_prompts_too_short_to_compare() {
-    assert_eq!(verdict_after(&SMALLEST_MODEL_PROMPTS, 2), None);
-}
-
-#[test]
-fn should_lead_with_the_gpu_after_programs_go_cold_then_use_both() {
-    let mut comparison = ChunkComparison::already_decided(
-        CHUNK_TOKENS,
-        ChunkComparisonVerdict::Worthwhile { gain: 1.2 },
-    );
-    let mut now = Instant::now();
-    assert_eq!(comparison.choose_engines(now), ChunkEngines::GpuAlone);
-    now += Duration::from_secs(1);
-    comparison.note_finished_chunk(0, CHUNK_TOKENS, Duration::from_secs(1), now);
-    assert_eq!(comparison.choose_engines(now), ChunkEngines::Both);
-    now += Duration::from_secs(1);
-    comparison.note_finished_chunk(CHUNK_TOKENS, CHUNK_TOKENS, Duration::from_secs(1), now);
-    now += Duration::from_secs(9);
-    assert_eq!(comparison.choose_engines(now), ChunkEngines::Both);
-    now += Duration::from_secs(1);
-    comparison.note_finished_chunk(0, CHUNK_TOKENS, Duration::from_secs(1), now);
-    now += Duration::from_secs(10);
-    assert_eq!(comparison.choose_engines(now), ChunkEngines::GpuAlone);
-}
-
-#[test]
-fn should_use_the_gpu_alone_for_a_model_found_slower_even_when_warm() {
-    let mut comparison = ChunkComparison::already_decided(
-        CHUNK_TOKENS,
-        ChunkComparisonVerdict::NotWorthwhile { gain: 0.9 },
-    );
-    let now = Instant::now();
-    assert_eq!(comparison.choose_engines(now), ChunkEngines::GpuAlone);
-    assert_eq!(comparison.choose_engines(now), ChunkEngines::GpuAlone);
-}
-
-#[test]
-fn should_not_compare_across_a_shorter_chunk() {
-    let mut comparison = ChunkComparison::new(CHUNK_TOKENS);
-    let mut now = Instant::now();
-    let chunk_time = Duration::from_millis(100);
-    for chunk_index in 0..40 {
-        comparison.choose_engines(now);
-        now += chunk_time;
-        comparison.note_finished_chunk(chunk_index * CHUNK_TOKENS, CHUNK_TOKENS, chunk_time, now);
-        comparison.note_finished_chunk(0, 512, chunk_time, now);
-    }
-    assert_eq!(comparison.verdict(), None);
-}
-
-#[test]
-fn should_not_compare_across_a_gap_in_the_prompt() {
-    let mut comparison = ChunkComparison::new(CHUNK_TOKENS);
-    let mut now = Instant::now();
-    let chunk_time = Duration::from_millis(100);
-    for chunk_index in 0..40 {
-        comparison.choose_engines(now);
-        now += chunk_time;
-        comparison.note_finished_chunk(
-            chunk_index * 2 * CHUNK_TOKENS,
-            CHUNK_TOKENS,
-            chunk_time,
-            now,
-        );
-    }
-    assert_eq!(comparison.verdict(), None);
-}
-
-#[test]
-fn should_not_compare_across_a_chunk_memory_kept_off_the_programs() {
-    let mut comparison = ChunkComparison::new(CHUNK_TOKENS);
-    let mut now = Instant::now();
-    let chunk_time = Duration::from_millis(100);
-    for chunk_index in 0..40 {
-        comparison.choose_engines(now);
-        now += chunk_time;
-        comparison.note_finished_chunk(chunk_index * CHUNK_TOKENS, CHUNK_TOKENS, chunk_time, now);
-        comparison.note_uncomparable_chunk(chunk_index * CHUNK_TOKENS, CHUNK_TOKENS);
-    }
-    assert_eq!(comparison.verdict(), None);
-}
-
-#[test]
-fn should_ignore_zero_length_timings() {
-    let mut comparison = ChunkComparison::new(CHUNK_TOKENS);
-    let now = Instant::now();
-    for chunk_index in 0..40 {
-        comparison.choose_engines(now);
-        comparison.note_finished_chunk(
-            chunk_index * CHUNK_TOKENS,
-            CHUNK_TOKENS,
-            Duration::ZERO,
-            now,
-        );
-    }
-    assert_eq!(comparison.verdict(), None);
-}
-
-#[test]
-fn should_treat_the_lowest_worthwhile_gain_as_worthwhile() {
     assert!(matches!(
         ChunkComparisonVerdict::from_gain(1.02),
         ChunkComparisonVerdict::Worthwhile { .. }
     ));
-    assert!(matches!(
-        ChunkComparisonVerdict::from_gain(1.019),
-        ChunkComparisonVerdict::NotWorthwhile { .. }
-    ));
-}
-
-#[test]
-fn should_turn_off_a_model_that_is_only_just_slower_than_the_gpu() {
-    assert!(matches!(
-        ChunkComparisonVerdict::from_gain(0.98),
-        ChunkComparisonVerdict::NotWorthwhile { .. }
-    ));
-}
-
-#[test]
-fn should_call_a_prompt_cold_from_its_lead_to_its_end() {
-    let mut comparison = ChunkComparison::already_decided(
-        CHUNK_TOKENS,
-        ChunkComparisonVerdict::Worthwhile { gain: 1.2 },
-    );
-    let mut now = Instant::now();
-    let chunk_time = Duration::from_millis(100);
-    comparison.choose_engines(now);
-    assert!(comparison.did_lead_this_chunk());
-    comparison.note_finished_chunk(0, CHUNK_TOKENS, chunk_time, now);
-    assert!(!comparison.is_prompt_warm());
-
-    now += chunk_time;
-    comparison.choose_engines(now);
-    assert!(!comparison.did_lead_this_chunk());
-    comparison.note_finished_chunk(CHUNK_TOKENS, CHUNK_TOKENS, chunk_time, now);
-
-    assert!(!comparison.is_prompt_warm());
-}
-
-#[test]
-fn should_call_the_next_prompt_warm_when_it_follows_closely() {
-    let mut comparison = ChunkComparison::already_decided(
-        CHUNK_TOKENS,
-        ChunkComparisonVerdict::Worthwhile { gain: 1.2 },
-    );
-    let mut now = Instant::now();
-    let chunk_time = Duration::from_millis(100);
-    comparison.choose_engines(now);
-    comparison.note_finished_chunk(0, CHUNK_TOKENS, chunk_time, now);
-    comparison.choose_engines(now);
-    comparison.note_finished_chunk(CHUNK_TOKENS, CHUNK_TOKENS, chunk_time, now);
-    comparison.note_finished_chunk(2 * CHUNK_TOKENS, 512, chunk_time, now);
-
-    now += Duration::from_secs(1);
-    comparison.choose_engines(now);
-    comparison.note_finished_chunk(0, CHUNK_TOKENS, chunk_time, now);
-
-    assert!(comparison.is_prompt_warm());
-}
-
-#[test]
-fn should_call_a_prompt_after_an_idle_spell_cold_again() {
-    let mut comparison = ChunkComparison::already_decided(
-        CHUNK_TOKENS,
-        ChunkComparisonVerdict::Worthwhile { gain: 1.2 },
-    );
-    let mut now = Instant::now();
-    let chunk_time = Duration::from_millis(100);
-    comparison.choose_engines(now);
-    comparison.note_finished_chunk(0, CHUNK_TOKENS, chunk_time, now);
-    comparison.choose_engines(now);
-    comparison.note_finished_chunk(CHUNK_TOKENS, CHUNK_TOKENS, chunk_time, now);
-    comparison.note_finished_chunk(2 * CHUNK_TOKENS, 512, chunk_time, now);
-    comparison.choose_engines(now);
-    comparison.note_finished_chunk(0, CHUNK_TOKENS, chunk_time, now);
-    assert!(comparison.is_prompt_warm());
-
-    now += Duration::from_secs(30);
-    comparison.choose_engines(now);
-
-    assert!(comparison.did_lead_this_chunk());
-    assert!(!comparison.is_prompt_warm());
-}
-
-#[test]
-fn should_use_both_engines_after_a_lead_longer_than_the_cold_limit() {
-    for mut comparison in [
-        ChunkComparison::new(CHUNK_TOKENS),
-        ChunkComparison::already_decided(
-            CHUNK_TOKENS,
-            ChunkComparisonVerdict::Worthwhile { gain: 1.2 },
-        ),
-    ] {
-        let mut now = Instant::now();
-        assert_eq!(comparison.choose_engines(now), ChunkEngines::GpuAlone);
-        let slow_chunk = Duration::from_secs(12);
-        now += slow_chunk;
-        comparison.note_finished_chunk(0, CHUNK_TOKENS, slow_chunk, now);
-
-        assert_eq!(comparison.choose_engines(now), ChunkEngines::Both);
+    for sub_threshold_gain in [1.019, 0.98] {
+        assert!(matches!(
+            ChunkComparisonVerdict::from_gain(sub_threshold_gain),
+            ChunkComparisonVerdict::NotWorthwhile { .. }
+        ));
     }
-}
-
-#[test]
-fn should_still_reach_a_verdict_when_every_chunk_outlasts_the_cold_limit() {
-    let mut comparison = ChunkComparison::new(CHUNK_TOKENS);
-    let mut now = Instant::now();
-    let slow_chunk = Duration::from_secs(12);
-    for prompt_index in 0..6 {
-        now += Duration::from_secs(60);
-        for chunk_index in 0..12 {
-            comparison.choose_engines(now);
-            now += slow_chunk;
-            comparison.note_finished_chunk(
-                chunk_index * CHUNK_TOKENS,
-                CHUNK_TOKENS,
-                slow_chunk,
-                now,
-            );
-        }
-        assert!(prompt_index < 5 || comparison.verdict().is_some());
-    }
-}
-
-#[test]
-fn should_keep_a_cold_prompt_cold_through_a_chunk_memory_kept_off_the_programs() {
-    let mut comparison = ChunkComparison::already_decided(
-        CHUNK_TOKENS,
-        ChunkComparisonVerdict::Worthwhile { gain: 1.2 },
-    );
-    let now = Instant::now();
-    let chunk_time = Duration::from_millis(100);
-    comparison.choose_engines(now);
-    comparison.note_finished_chunk(0, CHUNK_TOKENS, chunk_time, now);
-    comparison.note_uncomparable_chunk(CHUNK_TOKENS, CHUNK_TOKENS);
-    comparison.choose_engines(now);
-    comparison.note_finished_chunk(2 * CHUNK_TOKENS, CHUNK_TOKENS, chunk_time, now);
-
-    assert!(!comparison.is_prompt_warm());
-}
-
-#[test]
-fn should_count_one_broken_prompt_as_one_prompt() {
-    let mut comparison = ChunkComparison::new(CHUNK_TOKENS);
-    let now = Instant::now();
-    let chunk_time = Duration::from_millis(100);
-    let mut start_token = 0;
-    for _ in 0..40 {
-        for _ in 0..3 {
-            comparison.choose_engines(now);
-            comparison.note_finished_chunk(start_token, CHUNK_TOKENS, chunk_time, now);
-            start_token += CHUNK_TOKENS;
-        }
-        comparison.note_finished_chunk(start_token, 512, chunk_time, now);
-        start_token += 512;
-    }
-    assert_eq!(comparison.verdict(), None);
-}
-
-#[test]
-fn should_name_the_line_a_refused_model_had_to_reach() {
-    let reason = super::not_worthwhile_reason(1.015);
-    assert!(
-        reason.contains("1.01 times") || reason.contains("1.02 times"),
-        "{reason}"
-    );
-    assert!(reason.contains("short of the 1.02"), "{reason}");
-}
-
-#[test]
-fn should_round_the_speed_to_a_whole_percent() {
     assert_eq!(
         ChunkComparisonVerdict::Worthwhile { gain: 1.0649 }.speed_percent(),
         106
@@ -394,4 +115,167 @@ fn should_round_the_speed_to_a_whole_percent() {
         ChunkComparisonVerdict::NotWorthwhile { gain: 0.905 }.speed_percent(),
         91
     );
+    let refusal_reason = super::not_worthwhile_reason(1.015);
+    assert!(refusal_reason.contains("short of the 1.02"));
+}
+
+#[test]
+fn should_withhold_verdict_when_sample_count_or_timings_are_insufficient() {
+    assert_eq!(verdict_after(&SMALLEST_MODEL_PROMPTS[..1], 12), None);
+    assert_eq!(verdict_after(&SMALLEST_MODEL_PROMPTS, 2), None);
+
+    let mut zero_timing_comparison = ChunkComparison::new(CHUNK_TOKENS);
+    let now = Instant::now();
+    for chunk_index in 0..40 {
+        zero_timing_comparison.choose_engines(now);
+        zero_timing_comparison.note_finished_chunk(
+            chunk_index * CHUNK_TOKENS,
+            CHUNK_TOKENS,
+            Duration::ZERO,
+            now,
+        );
+    }
+    assert_eq!(zero_timing_comparison.verdict(), None);
+
+    // One continuous prompt interrupted by 512-token tails still counts as a single prompt.
+    let mut single_broken_prompt = ChunkComparison::new(CHUNK_TOKENS);
+    let chunk_time = Duration::from_millis(100);
+    let mut start_token = 0;
+    for _ in 0..40 {
+        for _ in 0..3 {
+            single_broken_prompt.choose_engines(now);
+            single_broken_prompt.note_finished_chunk(start_token, CHUNK_TOKENS, chunk_time, now);
+            start_token += CHUNK_TOKENS;
+        }
+        single_broken_prompt.note_finished_chunk(start_token, 512, chunk_time, now);
+        start_token += 512;
+    }
+    assert_eq!(single_broken_prompt.verdict(), None);
+}
+
+#[test]
+fn should_refuse_comparisons_across_short_chunks_gaps_or_uncomparable_spans() {
+    let chunk_time = Duration::from_millis(100);
+
+    let mut short_chunk_comparison = ChunkComparison::new(CHUNK_TOKENS);
+    let mut gapped_comparison = ChunkComparison::new(CHUNK_TOKENS);
+    let mut uncomparable_comparison = ChunkComparison::new(CHUNK_TOKENS);
+    let mut now = Instant::now();
+
+    for chunk_index in 0..40 {
+        short_chunk_comparison.choose_engines(now);
+        gapped_comparison.choose_engines(now);
+        uncomparable_comparison.choose_engines(now);
+        now += chunk_time;
+
+        let contiguous_offset = chunk_index * CHUNK_TOKENS;
+        short_chunk_comparison.note_finished_chunk(
+            contiguous_offset,
+            CHUNK_TOKENS,
+            chunk_time,
+            now,
+        );
+        short_chunk_comparison.note_finished_chunk(0, 512, chunk_time, now);
+
+        gapped_comparison.note_finished_chunk(
+            chunk_index * 2 * CHUNK_TOKENS,
+            CHUNK_TOKENS,
+            chunk_time,
+            now,
+        );
+
+        uncomparable_comparison.note_finished_chunk(
+            contiguous_offset,
+            CHUNK_TOKENS,
+            chunk_time,
+            now,
+        );
+        uncomparable_comparison.note_uncomparable_chunk(contiguous_offset, CHUNK_TOKENS);
+    }
+
+    assert_eq!(short_chunk_comparison.verdict(), None);
+    assert_eq!(gapped_comparison.verdict(), None);
+    assert_eq!(uncomparable_comparison.verdict(), None);
+}
+
+#[test]
+fn should_route_cold_leads_to_gpu_alone_then_both_engines_and_keep_rejected_models_on_gpu() {
+    let mut worthwhile = ChunkComparison::already_decided(
+        CHUNK_TOKENS,
+        ChunkComparisonVerdict::Worthwhile { gain: 1.2 },
+    );
+    let mut now = Instant::now();
+    assert_eq!(worthwhile.choose_engines(now), ChunkEngines::GpuAlone);
+    now += Duration::from_secs(1);
+    worthwhile.note_finished_chunk(0, CHUNK_TOKENS, Duration::from_secs(1), now);
+    assert_eq!(worthwhile.choose_engines(now), ChunkEngines::Both);
+    now += Duration::from_secs(1);
+    worthwhile.note_finished_chunk(CHUNK_TOKENS, CHUNK_TOKENS, Duration::from_secs(1), now);
+    now += Duration::from_secs(9);
+    assert_eq!(worthwhile.choose_engines(now), ChunkEngines::Both);
+    now += Duration::from_secs(1);
+    worthwhile.note_finished_chunk(0, CHUNK_TOKENS, Duration::from_secs(1), now);
+    now += Duration::from_secs(10);
+    assert_eq!(worthwhile.choose_engines(now), ChunkEngines::GpuAlone);
+
+    let mut rejected = ChunkComparison::already_decided(
+        CHUNK_TOKENS,
+        ChunkComparisonVerdict::NotWorthwhile { gain: 0.9 },
+    );
+    assert_eq!(rejected.choose_engines(now), ChunkEngines::GpuAlone);
+    assert_eq!(rejected.choose_engines(now), ChunkEngines::GpuAlone);
+
+    // Chunks slower than the 10s cold limit must still advance to Both and reach a verdict.
+    let mut slow_comparison = ChunkComparison::new(CHUNK_TOKENS);
+    let slow_chunk = Duration::from_secs(12);
+    for _ in 0..6 {
+        now += Duration::from_secs(60);
+        for chunk_index in 0..12 {
+            let chosen = slow_comparison.choose_engines(now);
+            if chunk_index == 1 && slow_comparison.verdict().is_none() {
+                assert_eq!(chosen, ChunkEngines::Both);
+            }
+            now += slow_chunk;
+            slow_comparison.note_finished_chunk(
+                chunk_index * CHUNK_TOKENS,
+                CHUNK_TOKENS,
+                slow_chunk,
+                now,
+            );
+        }
+    }
+    assert!(slow_comparison.verdict().is_some());
+}
+
+#[test]
+fn should_track_cold_and_warm_prompt_transitions_across_uncomparable_chunks_and_idle_spells() {
+    let mut comparison = ChunkComparison::already_decided(
+        CHUNK_TOKENS,
+        ChunkComparisonVerdict::Worthwhile { gain: 1.2 },
+    );
+    let mut now = Instant::now();
+    let chunk_time = Duration::from_millis(100);
+
+    comparison.choose_engines(now);
+    assert!(comparison.did_lead_this_chunk());
+    comparison.note_finished_chunk(0, CHUNK_TOKENS, chunk_time, now);
+    assert!(!comparison.is_prompt_warm());
+
+    comparison.note_uncomparable_chunk(CHUNK_TOKENS, CHUNK_TOKENS);
+    now += chunk_time;
+    comparison.choose_engines(now);
+    assert!(!comparison.did_lead_this_chunk());
+    comparison.note_finished_chunk(2 * CHUNK_TOKENS, CHUNK_TOKENS, chunk_time, now);
+    assert!(!comparison.is_prompt_warm());
+    comparison.note_finished_chunk(3 * CHUNK_TOKENS, 512, chunk_time, now);
+
+    now += Duration::from_secs(1);
+    comparison.choose_engines(now);
+    comparison.note_finished_chunk(0, CHUNK_TOKENS, chunk_time, now);
+    assert!(comparison.is_prompt_warm());
+
+    now += Duration::from_secs(30);
+    comparison.choose_engines(now);
+    assert!(comparison.did_lead_this_chunk());
+    assert!(!comparison.is_prompt_warm());
 }

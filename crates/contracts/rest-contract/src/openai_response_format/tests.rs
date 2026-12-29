@@ -1,263 +1,157 @@
 use crate::{
-    OpenAiChatCompletionRequest, OpenAiResponsesRequest, OpenAiStructuredOutput,
-    OpenAiStructuredOutputValidationError, UNENFORCED_RESPONSE_FORMAT_WARNING,
-    compact_extracted_json_text, extract_json_value_from_text,
+    EnforcedStructuredGeneration, OpenAiChatCompletionRequest, OpenAiResponsesRequest,
+    OpenAiStructuredOutput, OpenAiStructuredOutputValidationError,
+    UNENFORCED_RESPONSE_FORMAT_WARNING, compact_extracted_json_text, extract_json_value_from_text,
 };
 use serde_json::json;
 
+fn chat_request_with(extra_fields: serde_json::Value) -> OpenAiChatCompletionRequest {
+    let mut request_document = json!({
+        "model": "mlx-community/Qwen3.5-2B-4bit",
+        "messages": [{"role": "user", "content": "O Romeo, Romeo, wherefore art thou Romeo?"}]
+    });
+    if let serde_json::Value::Object(extra_map) = extra_fields {
+        request_document
+            .as_object_mut()
+            .expect("request document is an object")
+            .extend(extra_map);
+    }
+    serde_json::from_value(request_document).expect("chat request should deserialize")
+}
+
 #[test]
-fn should_accept_json_object_response_format_on_chat_completions() {
-    let request = serde_json::from_str::<OpenAiChatCompletionRequest>(
-        r#"{
-            "model": "mlx-community/Qwen3.5-2B-4bit",
-            "messages": [{"role": "user", "content": "O Romeo, Romeo, wherefore art thou Romeo?"}],
-            "response_format": {"type": "json_object"}
-        }"#,
-    )
-    .expect("json_object response_format should deserialize");
-
-    let request_parts = request
-        .into_parts()
-        .expect("json_object response_format should validate");
-
+fn should_accept_chat_and_responses_structured_output_formats_and_extract_fenced_json() {
+    let json_object_parts = chat_request_with(json!({
+        "response_format": {"type": "json_object"}
+    }))
+    .into_parts()
+    .expect("json_object response_format should validate");
     assert_eq!(
-        request_parts.structured_output,
+        json_object_parts.structured_output,
         Some(OpenAiStructuredOutput::JsonObject)
     );
-}
 
-#[test]
-fn should_accept_json_schema_response_format_on_chat_completions() {
-    let request = serde_json::from_str::<OpenAiChatCompletionRequest>(
-        r#"{
-            "model": "mlx-community/Qwen3.5-2B-4bit",
-            "messages": [{"role": "user", "content": "O Romeo, Romeo, wherefore art thou Romeo?"}],
-            "response_format": {
-                "type": "json_schema",
-                "json_schema": {
-                    "name": "romeo_line",
-                    "schema": {
-                        "type": "object",
-                        "properties": {
-                            "speaker": {"type": "string"},
-                            "play": {"type": "string"}
-                        },
-                        "required": ["speaker", "play"]
-                    },
-                    "strict": true
-                }
+    let json_schema_parts = chat_request_with(json!({
+        "response_format": {
+            "type": "json_schema",
+            "json_schema": {
+                "name": "romeo_line",
+                "schema": {
+                    "type": "object",
+                    "properties": {"speaker": {"type": "string"}, "play": {"type": "string"}},
+                    "required": ["speaker", "play"]
+                },
+                "strict": true
             }
-        }"#,
-    )
-    .expect("json_schema response_format should deserialize");
-
-    let request_parts = request
-        .into_parts()
-        .expect("json_schema response_format should validate");
-
-    match request_parts.structured_output {
-        Some(OpenAiStructuredOutput::JsonSchema { name, strict, .. }) => {
-            assert_eq!(name, "romeo_line");
-            assert!(strict);
         }
-        other_structured_output => panic!("expected json_schema, got {other_structured_output:?}"),
-    }
-}
-
-#[test]
-fn should_reject_an_unsupported_response_format_type() {
-    let request = serde_json::from_str::<OpenAiChatCompletionRequest>(
-        r#"{
-            "model": "mlx-community/Qwen3.5-2B-4bit",
-            "messages": [{"role": "user", "content": "O Romeo, Romeo, wherefore art thou Romeo?"}],
-            "response_format": {"type": "xml"}
-        }"#,
-    )
-    .expect("unsupported response_format should deserialize");
-
-    let validation_error = request
-        .into_parts()
-        .expect_err("unsupported response_format types must fail before worker admission");
-
-    assert_eq!(
-        validation_error.to_string(),
-        OpenAiStructuredOutputValidationError::UnsupportedType {
-            format_type: "xml".to_owned(),
-        }
-        .to_string()
-    );
-}
-
-#[test]
-fn should_accept_responses_text_format_json_schema() {
-    let request = serde_json::from_str::<OpenAiResponsesRequest>(
-        r#"{
-            "model": "mlx-community/Qwen3.5-2B-4bit",
-            "input": "O Romeo, Romeo, wherefore art thou Romeo?",
-            "text": {
-                "format": {
-                    "type": "json_schema",
-                    "name": "romeo_line",
-                    "schema": {"type": "object"}
-                }
-            }
-        }"#,
-    )
-    .expect("Responses text.format json_schema should deserialize");
-
-    let request_parts = request
-        .into_parts()
-        .expect("Responses text.format json_schema should validate");
-
+    }))
+    .into_parts()
+    .expect("json_schema response_format should validate");
     assert!(matches!(
-        request_parts.structured_output,
+        json_schema_parts.structured_output,
+        Some(OpenAiStructuredOutput::JsonSchema { ref name, strict: true, .. })
+            if name == "romeo_line"
+    ));
+
+    let responses_request: OpenAiResponsesRequest = serde_json::from_value(json!({
+        "model": "mlx-community/Qwen3.5-2B-4bit",
+        "input": "O Romeo, Romeo, wherefore art thou Romeo?",
+        "text": {"format": {"type": "json_schema", "name": "romeo_line", "schema": {"type": "object"}}}
+    }))
+    .expect("Responses text.format json_schema should deserialize");
+    assert!(matches!(
+        responses_request
+            .into_parts()
+            .expect("valid")
+            .structured_output,
         Some(OpenAiStructuredOutput::JsonSchema { .. })
     ));
-}
 
-#[test]
-fn should_extract_json_from_fenced_model_text_without_filling_fields() {
     let extracted_json = extract_json_value_from_text(
         "Juliet says:\n```json\n{\"speaker\":\"Juliet\",\"play\":\"Romeo and Juliet\"}\n```\n",
     )
     .expect("fenced JSON should extract");
-
     assert_eq!(
         extracted_json,
         json!({"speaker": "Juliet", "play": "Romeo and Juliet"})
     );
     assert_eq!(compact_extracted_json_text("not json at all"), None);
-}
-
-#[test]
-fn should_name_unenforced_grammar_in_the_warning_header() {
     assert!(
         UNENFORCED_RESPONSE_FORMAT_WARNING.contains("grammar-constrained decoding unavailable")
     );
 }
 
 #[test]
-fn should_accept_structured_outputs_choice() {
-    let request = serde_json::from_str::<OpenAiChatCompletionRequest>(
-        r#"{
-            "model": "mlx-community/Qwen3.5-2B-4bit",
-            "messages": [{"role": "user", "content": "O Romeo, Romeo, wherefore art thou Romeo?"}],
-            "structured_outputs": {"choice": ["Juliet", "Romeo"]}
-        }"#,
-    )
-    .expect("choice extra body should deserialize");
-    let request_parts = request
-        .into_parts()
-        .expect("choice extra body should validate");
+fn should_compile_enforced_structured_outputs_choice_regex_and_json_object() {
+    let choice_parts = chat_request_with(json!({
+        "structured_outputs": {"choice": ["Juliet", "Romeo"]}
+    }))
+    .into_parts()
+    .expect("choice extra body should validate");
     assert!(matches!(
-        request_parts.enforced_structured_generation,
-        Some(crate::EnforcedStructuredGeneration::Choice { .. })
+        choice_parts.enforced_structured_generation,
+        Some(EnforcedStructuredGeneration::Choice { .. })
     ));
-}
 
-#[test]
-fn should_enforce_structured_outputs_regex() {
-    let request = serde_json::from_str::<OpenAiChatCompletionRequest>(
-        r#"{
-            "model": "mlx-community/Qwen3.5-2B-4bit",
-            "messages": [{"role": "user", "content": "O Romeo, Romeo, wherefore art thou Romeo?"}],
-            "structured_outputs": {"regex": "[A-Z]+"}
-        }"#,
-    )
-    .expect("regex extra body should deserialize");
-    let request_parts = request
-        .into_parts()
-        .expect("a compilable regex must be enforced, not rejected");
+    let regex_parts = chat_request_with(json!({
+        "structured_outputs": {"regex": "[A-Z]+"}
+    }))
+    .into_parts()
+    .expect("a compilable regex must be enforced");
     assert_eq!(
-        request_parts.enforced_structured_generation,
-        Some(crate::EnforcedStructuredGeneration::Regex {
+        regex_parts.enforced_structured_generation,
+        Some(EnforcedStructuredGeneration::Regex {
             pattern: "[A-Z]+".to_owned(),
         })
     );
+
+    let json_extra_parts = chat_request_with(json!({
+        "structured_outputs": {"json": {}}
+    }))
+    .into_parts()
+    .expect("empty json extra body should compile to json_object");
+    assert_eq!(
+        json_extra_parts.enforced_structured_generation,
+        Some(EnforcedStructuredGeneration::JsonObject)
+    );
 }
 
 #[test]
-fn should_reject_an_uncompilable_regex_pattern() {
-    let request = serde_json::from_str::<OpenAiChatCompletionRequest>(
-        r#"{
-            "model": "mlx-community/Qwen3.5-2B-4bit",
-            "messages": [{"role": "user", "content": "O Romeo, Romeo, wherefore art thou Romeo?"}],
-            "structured_outputs": {"regex": "(["}
-        }"#,
-    )
-    .expect("an uncompilable regex extra body should deserialize");
-    let validation_error = request
+fn should_reject_unsupported_formats_invalid_regexes_and_unenforced_or_conflicting_grammars() {
+    let xml_error = chat_request_with(json!({"response_format": {"type": "xml"}}))
+        .into_parts()
+        .expect_err("unsupported response_format types must fail");
+    assert_eq!(
+        xml_error.to_string(),
+        OpenAiStructuredOutputValidationError::UnsupportedType {
+            format_type: "xml".to_owned(),
+        }
+        .to_string()
+    );
+
+    let broken_regex_error = chat_request_with(json!({"structured_outputs": {"regex": "(["}}))
         .into_parts()
         .expect_err("an uncompilable regex must fail closed");
-    assert!(validation_error.to_string().contains("regex"));
-}
+    assert!(broken_regex_error.to_string().contains("regex"));
 
-#[test]
-fn should_reject_an_oversized_regex_pattern() {
     let oversized_pattern = "a".repeat(crate::MAXIMUM_STRUCTURED_REGEX_PATTERN_BYTES + 1);
-    let request = serde_json::from_str::<OpenAiChatCompletionRequest>(&format!(
-        r#"{{
-            "model": "mlx-community/Qwen3.5-2B-4bit",
-            "messages": [{{"role": "user", "content": "O Romeo, Romeo, wherefore art thou Romeo?"}}],
-            "structured_outputs": {{"regex": "{}"}}
-        }}"#,
-        oversized_pattern
-    ))
-    .expect("an oversized regex extra body should deserialize");
-    let validation_error = request
-        .into_parts()
-        .expect_err("an oversized regex pattern must fail closed");
-    assert!(validation_error.to_string().contains("bounded"));
-}
+    let oversized_regex_error =
+        chat_request_with(json!({"structured_outputs": {"regex": oversized_pattern}}))
+            .into_parts()
+            .expect_err("an oversized regex pattern must fail closed");
+    assert!(oversized_regex_error.to_string().contains("bounded"));
 
-#[test]
-fn should_reject_guided_grammar_until_enforced() {
-    let request = serde_json::from_str::<OpenAiChatCompletionRequest>(
-        r#"{
-            "model": "mlx-community/Qwen3.5-2B-4bit",
-            "messages": [{"role": "user", "content": "O Romeo, Romeo, wherefore art thou Romeo?"}],
-            "guided_grammar": "root ::= \"Juliet\" | \"Romeo\""
-        }"#,
-    )
-    .expect("guided_grammar should deserialize");
-    let validation_error = request
-        .validate()
-        .expect_err("unenforced guided_grammar must fail closed");
-    assert!(validation_error.to_string().contains("guided_grammar"));
-}
+    let guided_grammar_error =
+        chat_request_with(json!({"guided_grammar": "root ::= \"Juliet\" | \"Romeo\""}))
+            .validate()
+            .expect_err("unenforced guided_grammar must fail closed");
+    assert!(guided_grammar_error.to_string().contains("guided_grammar"));
 
-#[test]
-fn should_reject_structured_outputs_and_guided_grammar_together() {
-    let request = serde_json::from_str::<OpenAiChatCompletionRequest>(
-        r#"{
-            "model": "mlx-community/Qwen3.5-2B-4bit",
-            "messages": [{"role": "user", "content": "O Romeo, Romeo, wherefore art thou Romeo?"}],
-            "structured_outputs": {"choice": ["Juliet"]},
-            "guided_grammar": "root ::= \"Juliet\""
-        }"#,
-    )
-    .expect("conflicting extra body should deserialize");
-    let validation_error = request
-        .validate()
-        .expect_err("both extra-body fields must fail closed");
-    assert!(validation_error.to_string().contains("only one"));
-}
-
-#[test]
-fn should_accept_structured_outputs_json_object() {
-    let request = serde_json::from_str::<OpenAiChatCompletionRequest>(
-        r#"{
-            "model": "mlx-community/Qwen3.5-2B-4bit",
-            "messages": [{"role": "user", "content": "O Romeo, Romeo, wherefore art thou Romeo?"}],
-            "structured_outputs": {"json": {}}
-        }"#,
-    )
-    .expect("json extra body should deserialize");
-    let request_parts = request
-        .into_parts()
-        .expect("empty json extra body should compile to json_object");
-    assert_eq!(
-        request_parts.enforced_structured_generation,
-        Some(crate::EnforcedStructuredGeneration::JsonObject)
-    );
+    let conflicting_error = chat_request_with(json!({
+        "structured_outputs": {"choice": ["Juliet"]},
+        "guided_grammar": "root ::= \"Juliet\""
+    }))
+    .validate()
+    .expect_err("both extra-body fields must fail closed");
+    assert!(conflicting_error.to_string().contains("only one"));
 }

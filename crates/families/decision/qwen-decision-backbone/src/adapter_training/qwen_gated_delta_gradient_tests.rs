@@ -83,16 +83,16 @@ fn largest_gap(left: &MlxArray, right: &MlxArray) -> f32 {
     let right_values = right.to_vec_f32().unwrap();
     assert_eq!(left_values.len(), right_values.len());
     let mut largest = 0.0_f32;
-    for (left_value, right_value) in left_values.iter().zip(&right_values) {
-        largest = largest.max((left_value - right_value).abs());
+    for (left_element, right_element) in left_values.iter().zip(&right_values) {
+        largest = largest.max((left_element - right_element).abs());
     }
     largest
 }
 
 fn largest_magnitude(array: &MlxArray) -> f32 {
     let mut largest = 0.0_f32;
-    for value in array.to_vec_f32().unwrap() {
-        largest = largest.max(value.abs());
+    for element in array.to_vec_f32().unwrap() {
+        largest = largest.max(element.abs());
     }
     largest
 }
@@ -100,9 +100,12 @@ fn largest_magnitude(array: &MlxArray) -> f32 {
 /// The largest output and state gaps between the trainable recurrence and
 /// serving's route over the same inputs, and the served outputs' largest
 /// magnitude, which keeps the comparison from being vacuous.
-fn served_and_trainable_gaps(serving_uses_fused_kernel: bool, token_count: i32) -> (f32, f32, f32) {
-    let runtime = initialize_test_runtime();
-    let inputs = RecurrenceInputs::new(&runtime, token_count, 0, 0.9);
+fn served_and_trainable_gaps(
+    runtime: &MlxRuntime,
+    serving_uses_fused_kernel: bool,
+    token_count: i32,
+) -> (f32, f32, f32) {
+    let inputs = RecurrenceInputs::new(runtime, token_count, 0, 0.9);
     let served_kernel = if serving_uses_fused_kernel {
         Some(qwen3_5_gated_delta_kernel().unwrap())
     } else {
@@ -117,8 +120,7 @@ fn served_and_trainable_gaps(serving_uses_fused_kernel: bool, token_count: i32) 
         recurrent_state: &inputs.recurrent_state,
     };
     let (served_outputs, served_state) =
-        qwen3_5_gated_delta_sequence(&runtime, served_kernel.as_ref(), &gated_delta_inputs)
-            .unwrap();
+        qwen3_5_gated_delta_sequence(runtime, served_kernel.as_ref(), &gated_delta_inputs).unwrap();
     let (trainable_outputs, trainable_state) =
         DifferentiableGatedDelta::new(serving_uses_fused_kernel)
             .unwrap()
@@ -130,54 +132,6 @@ fn served_and_trainable_gaps(serving_uses_fused_kernel: bool, token_count: i32) 
         "[differentiable-gated-delta] fused_kernel={serving_uses_fused_kernel} output_gap={output_gap:e} state_gap={state_gap:e}"
     );
     (output_gap, state_gap, largest_magnitude(&served_outputs))
-}
-
-#[test]
-#[file_serial]
-#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
-fn should_score_exactly_as_the_served_fused_kernel() {
-    let (output_gap, state_gap, served_magnitude) =
-        served_and_trainable_gaps(true, COMPARED_TOKEN_COUNT);
-    // Both run serving's kernel on the same inputs: exactly equal.
-    assert_eq!(output_gap, 0.0);
-    assert_eq!(state_gap, 0.0);
-    assert!(served_magnitude > 0.0, "the comparison must not be vacuous");
-}
-
-/// Where the worker demoted the fused kernel (MLX's CUDA backend runs no
-/// Metal kernel), serving falls back to one-token operations, and training
-/// must score exactly as that route does. It runs on every backend.
-#[test]
-#[file_serial]
-fn should_score_exactly_as_the_served_operations_when_serving_demoted_the_kernel() {
-    let (output_gap, state_gap, served_magnitude) =
-        served_and_trainable_gaps(false, OPERATIONS_COMPARED_TOKEN_COUNT);
-    assert_eq!(output_gap, 0.0);
-    assert_eq!(state_gap, 0.0);
-    assert!(served_magnitude > 0.0, "the comparison must not be vacuous");
-}
-
-#[test]
-#[file_serial]
-fn should_refuse_inputs_whose_heads_do_not_match_and_name_the_recurrence() {
-    let runtime = initialize_test_runtime();
-    let inputs = RecurrenceInputs::new(&runtime, 1, 0, 0.9);
-    let mismatched_values = shakespeare_values(&runtime, &[1, 1, 3, HEAD_DIMENSION], 0, 0.0);
-
-    let Err(refusal) = DifferentiableGatedDelta::new(false)
-        .unwrap()
-        .sequence(&GatedDeltaInputs {
-            queries: &inputs.queries,
-            keys: &inputs.keys,
-            values: &mismatched_values,
-            decays: &inputs.decays,
-            update_rates: &inputs.update_rates,
-            recurrent_state: &inputs.recurrent_state,
-        })
-    else {
-        panic!("values with the wrong head count must be refused");
-    };
-    assert_eq!(refusal.operation, "apply the gated-delta recurrence");
 }
 
 /// Every output and the final state, weighted by fixed values and summed,
@@ -242,8 +196,8 @@ fn dot(left: &MlxArray, right: &MlxArray) -> f64 {
     let left_values = left.to_vec_f32().unwrap();
     let right_values = right.to_vec_f32().unwrap();
     let mut dot_product = 0.0_f64;
-    for (left_value, right_value) in left_values.iter().zip(&right_values) {
-        dot_product += f64::from(*left_value) * f64::from(*right_value);
+    for (left_element, right_element) in left_values.iter().zip(&right_values) {
+        dot_product += f64::from(*left_element) * f64::from(*right_element);
     }
     dot_product
 }
@@ -251,14 +205,21 @@ fn dot(left: &MlxArray, right: &MlxArray) -> f64 {
 /// The loss change the borrowed gradient predicts along a fixed direction,
 /// and the change a central difference measures, with the forward on
 /// serving's fused kernel or on its one-token operations.
-fn predicted_and_measured_change(serving_uses_fused_kernel: bool) -> (f64, f64) {
-    const TOKEN_COUNT: i32 = 24;
-    let runtime = initialize_test_runtime();
-    let inputs = RecurrenceInputs::new(&runtime, TOKEN_COUNT, 0, 0.9);
+fn predicted_and_measured_change(
+    runtime: &MlxRuntime,
+    serving_uses_fused_kernel: bool,
+) -> (f64, f64) {
+    let inputs = RecurrenceInputs::new(runtime, OPERATIONS_COMPARED_TOKEN_COUNT, 0, 0.9);
     // Centred on zero, so a step along them keeps decays and rates in range.
-    let directions = RecurrenceInputs::new(&runtime, TOKEN_COUNT, 41_000, 0.0).trainable();
+    let directions =
+        RecurrenceInputs::new(runtime, OPERATIONS_COMPARED_TOKEN_COUNT, 41_000, 0.0).trainable();
     let gradients = loss_gradients(
-        RecurrenceLoss::new(&runtime, &inputs, TOKEN_COUNT, serving_uses_fused_kernel),
+        RecurrenceLoss::new(
+            runtime,
+            &inputs,
+            OPERATIONS_COMPARED_TOKEN_COUNT,
+            serving_uses_fused_kernel,
+        ),
         &inputs.trainable(),
     )
     .unwrap()
@@ -268,8 +229,12 @@ fn predicted_and_measured_change(serving_uses_fused_kernel: bool) -> (f64, f64) 
         predicted_change += dot(gradient, direction);
     }
 
-    let reference_loss =
-        RecurrenceLoss::new(&runtime, &inputs, TOKEN_COUNT, serving_uses_fused_kernel);
+    let reference_loss = RecurrenceLoss::new(
+        runtime,
+        &inputs,
+        OPERATIONS_COMPARED_TOKEN_COUNT,
+        serving_uses_fused_kernel,
+    );
     // The recurrence is smooth in every input, so a central difference at
     // 0.01 is the true derivative to about 1e-5 relative. The borrowed
     // backward pass differentiates MLX's recurrence, which differs from the
@@ -283,9 +248,7 @@ fn predicted_and_measured_change(serving_uses_fused_kernel: bool) -> (f64, f64) 
             let step_offset = runtime.multiply_scalar(direction, signed_step).unwrap();
             stepped_arrays.push(runtime.add(start, &step_offset).unwrap());
         }
-        let stepped_loss = reference_loss
-            .build_loss(&runtime, &stepped_arrays)
-            .unwrap();
+        let stepped_loss = reference_loss.build_loss(runtime, &stepped_arrays).unwrap();
         stepped_losses.push(f64::from(stepped_loss.to_vec_f32().unwrap()[0]));
     }
     let measured_change = (stepped_losses[0] - stepped_losses[1]) / (2.0 * f64::from(step));
@@ -311,41 +274,32 @@ fn assert_gradient_matches(predicted_change: f64, measured_change: f64) {
 
 #[test]
 #[file_serial]
-#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
-fn should_match_the_loss_change_along_a_direction_through_the_recurrence() {
-    let (predicted_change, measured_change) = predicted_and_measured_change(true);
-    assert_gradient_matches(predicted_change, measured_change);
-}
-
-#[test]
-#[file_serial]
-fn should_match_the_loss_change_along_a_direction_through_the_served_operations() {
-    let (predicted_change, measured_change) = predicted_and_measured_change(false);
-    assert_gradient_matches(predicted_change, measured_change);
-}
-
-/// On CUDA the first gradient a process computed once came out wrong while
-/// every later pass was right. The cause was that the kernels writing the
-/// gradient accumulators were not registered as graph nodes, so the first
-/// graph build could order the atomic accumulation before its zero fill.
-/// This compares the first pass with a repeated one. Each nextest test runs
-/// in its own process, so the first pass here is the first in its process;
-/// under a shared process the check still holds but may not be the first pass.
-#[test]
-#[file_serial]
-fn should_give_the_same_gradient_on_the_first_and_repeated_passes() {
-    const TOKEN_COUNT: i32 = 24;
+fn should_match_served_operations_and_directional_gradients_and_refuse_mismatched_heads() {
     let runtime = initialize_test_runtime();
-    let inputs = RecurrenceInputs::new(&runtime, TOKEN_COUNT, 0, 0.9);
+
+    // Run the first-vs-repeated gradient pass first in this process: on CUDA,
+    // accumulator kernels once lacked graph-node registration so the very first
+    // gradient build could order atomic accumulation ahead of its zero fill.
+    let repeat_inputs = RecurrenceInputs::new(&runtime, OPERATIONS_COMPARED_TOKEN_COUNT, 0, 0.9);
     let first_pass = loss_gradients(
-        RecurrenceLoss::new(&runtime, &inputs, TOKEN_COUNT, false),
-        &inputs.trainable(),
+        RecurrenceLoss::new(
+            &runtime,
+            &repeat_inputs,
+            OPERATIONS_COMPARED_TOKEN_COUNT,
+            false,
+        ),
+        &repeat_inputs.trainable(),
     )
     .unwrap()
     .gradients;
     let repeated_pass = loss_gradients(
-        RecurrenceLoss::new(&runtime, &inputs, TOKEN_COUNT, false),
-        &inputs.trainable(),
+        RecurrenceLoss::new(
+            &runtime,
+            &repeat_inputs,
+            OPERATIONS_COMPARED_TOKEN_COUNT,
+            false,
+        ),
+        &repeat_inputs.trainable(),
     )
     .unwrap()
     .gradients;
@@ -353,7 +307,49 @@ fn should_give_the_same_gradient_on_the_first_and_repeated_passes() {
         let relative_gap = largest_gap(first, repeated) / largest_magnitude(first);
         assert!(
             relative_gap < 1e-5,
-            "gradient {input_position} differs between the first and repeated passes: relative gap {relative_gap}"
+            "gradient {input_position} differs between the first and repeated passes: {relative_gap}"
         );
     }
+
+    let (output_gap, state_gap, served_magnitude) =
+        served_and_trainable_gaps(&runtime, false, OPERATIONS_COMPARED_TOKEN_COUNT);
+    assert_eq!(output_gap, 0.0);
+    assert_eq!(state_gap, 0.0);
+    assert!(served_magnitude > 0.0, "the comparison must not be vacuous");
+
+    let (predicted_change, measured_change) = predicted_and_measured_change(&runtime, false);
+    assert_gradient_matches(predicted_change, measured_change);
+
+    let single_step_inputs = RecurrenceInputs::new(&runtime, 1, 0, 0.9);
+    let mismatched_values = shakespeare_values(&runtime, &[1, 1, 3, HEAD_DIMENSION], 0, 0.0);
+    let Err(refusal) = DifferentiableGatedDelta::new(false)
+        .unwrap()
+        .sequence(&GatedDeltaInputs {
+            queries: &single_step_inputs.queries,
+            keys: &single_step_inputs.keys,
+            values: &mismatched_values,
+            decays: &single_step_inputs.decays,
+            update_rates: &single_step_inputs.update_rates,
+            recurrent_state: &single_step_inputs.recurrent_state,
+        })
+    else {
+        panic!("values with the wrong head count must be refused");
+    };
+    assert_eq!(refusal.operation, "apply the gated-delta recurrence");
+}
+
+#[test]
+#[file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
+fn should_match_served_fused_kernel_and_directional_gradients() {
+    let runtime = initialize_test_runtime();
+
+    let (output_gap, state_gap, served_magnitude) =
+        served_and_trainable_gaps(&runtime, true, COMPARED_TOKEN_COUNT);
+    assert_eq!(output_gap, 0.0);
+    assert_eq!(state_gap, 0.0);
+    assert!(served_magnitude > 0.0, "the comparison must not be vacuous");
+
+    let (predicted_change, measured_change) = predicted_and_measured_change(&runtime, true);
+    assert_gradient_matches(predicted_change, measured_change);
 }

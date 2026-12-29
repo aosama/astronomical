@@ -1,6 +1,6 @@
 //! Scoring in small steps against scoring every question at once.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serial_test::file_serial;
 
@@ -12,7 +12,7 @@ use model_primitives::synthetic_weights_test_support::initialize_test_runtime;
 
 #[test]
 #[file_serial]
-fn should_give_exactly_the_scores_of_one_pass_when_split_across_many_steps() {
+fn should_score_all_or_selected_questions_in_single_or_bounded_steps() {
     let runtime = initialize_test_runtime();
     let math = GpuMath { runtime: &runtime };
     let ranked = ranked_task(math);
@@ -21,90 +21,66 @@ fn should_give_exactly_the_scores_of_one_pass_when_split_across_many_steps() {
     let whole_scores =
         question_scores(math, &ranked.training_set, &ranked.served, &all_rows).unwrap();
 
-    let mut stepped_scoring = SteppedScoring::new(all_rows.clone(), question_count);
+    // Empty row selection finishes immediately with empty score vectors.
+    let mut empty_scoring = SteppedScoring::new(Vec::new(), question_count);
+    empty_scoring
+        .advance(math, &ranked.training_set, &ranked.served, Instant::now())
+        .unwrap();
+    assert!(empty_scoring.is_finished());
+    assert!(empty_scoring.into_scores().iter().all(Vec::is_empty));
+
+    // Negative: misshapen parameter array propagates a GPU scoring error.
+    let mut mismatched_parameters = Vec::with_capacity(ranked.served.len());
+    mismatched_parameters.push(math.upload(&[0.0], &[1]).unwrap());
+    for remaining_parameter in &ranked.served[1..] {
+        mismatched_parameters.push(remaining_parameter.retain().unwrap());
+    }
+    let mut failing_scoring = SteppedScoring::new(vec![0], question_count);
+    assert!(
+        failing_scoring
+            .advance(
+                math,
+                &ranked.training_set,
+                &mismatched_parameters,
+                Instant::now(),
+            )
+            .is_err()
+    );
+
+    // An expired deadline advances by one call's chunk per step and matches full-pass scores.
+    let mut chunked_scoring = SteppedScoring::new(all_rows, question_count);
     let mut step_count = 0;
-    while !stepped_scoring.is_finished() {
-        // A deadline already past scores one call's questions per step.
-        stepped_scoring
+    while !chunked_scoring.is_finished() {
+        chunked_scoring
             .advance(math, &ranked.training_set, &ranked.served, Instant::now())
             .unwrap();
         step_count += 1;
     }
-
     assert_eq!(
         step_count,
         question_count.div_ceil(QUESTIONS_PER_SCORING_CALL)
     );
-    assert_eq!(stepped_scoring.scored_question_count(), question_count);
-    assert_eq!(stepped_scoring.into_scores(), whole_scores);
-}
+    assert_eq!(chunked_scoring.scored_question_count(), question_count);
+    assert_eq!(chunked_scoring.into_scores(), whole_scores);
 
-#[test]
-#[file_serial]
-fn should_score_everything_in_one_step_when_time_allows() {
-    let runtime = initialize_test_runtime();
-    let math = GpuMath { runtime: &runtime };
-    let ranked = ranked_task(math);
-    let row_count = ranked.training_set.rows.len();
-    let mut stepped_scoring = SteppedScoring::new((0..row_count).collect(), row_count);
-
-    stepped_scoring
+    // A generous deadline scores a chosen subset in a single step and leaves other rows empty.
+    let chosen_rows = vec![1, question_count - 1];
+    let mut subset_scoring = SteppedScoring::new(chosen_rows.clone(), question_count);
+    subset_scoring
         .advance(
             math,
             &ranked.training_set,
             &ranked.served,
-            Instant::now() + std::time::Duration::from_secs(60),
+            Instant::now() + Duration::from_secs(60),
         )
         .unwrap();
-
-    assert!(stepped_scoring.is_finished());
-}
-
-#[test]
-#[file_serial]
-fn should_be_finished_at_once_with_no_questions() {
-    let runtime = initialize_test_runtime();
-    let math = GpuMath { runtime: &runtime };
-    let ranked = ranked_task(math);
-    let row_count = ranked.training_set.rows.len();
-    let mut stepped_scoring = SteppedScoring::new(Vec::new(), row_count);
-
-    stepped_scoring
-        .advance(math, &ranked.training_set, &ranked.served, Instant::now())
-        .unwrap();
-
-    assert!(stepped_scoring.is_finished());
-    assert!(stepped_scoring.into_scores().iter().all(Vec::is_empty));
-}
-
-#[test]
-#[file_serial]
-fn should_score_only_the_chosen_rows_and_leave_the_others_empty() {
-    let runtime = initialize_test_runtime();
-    let math = GpuMath { runtime: &runtime };
-    let ranked = ranked_task(math);
-    let row_count = ranked.training_set.rows.len();
-    let all_rows: Vec<usize> = (0..row_count).collect();
-    let whole_scores =
-        question_scores(math, &ranked.training_set, &ranked.served, &all_rows).unwrap();
-    let chosen_rows = vec![1, row_count - 1];
-    let mut stepped_scoring = SteppedScoring::new(chosen_rows.clone(), row_count);
-
-    stepped_scoring
-        .advance(
-            math,
-            &ranked.training_set,
-            &ranked.served,
-            Instant::now() + std::time::Duration::from_secs(60),
-        )
-        .unwrap();
-
-    let scores = stepped_scoring.into_scores();
-    for row in 0..row_count {
-        if chosen_rows.contains(&row) {
-            assert_eq!(scores[row], whole_scores[row]);
+    assert!(subset_scoring.is_finished());
+    let subset_scores = subset_scoring.into_scores();
+    for row_index in 0..question_count {
+        if chosen_rows.contains(&row_index) {
+            assert_eq!(subset_scores[row_index], whole_scores[row_index]);
         } else {
-            assert!(scores[row].is_empty());
+            assert!(subset_scores[row_index].is_empty());
         }
     }
 }

@@ -2,12 +2,13 @@
 //! command building, and outcome mapping. The journeys that cross the real
 //! socket live in `tests/integration/daemon_ipc_images.rs`.
 
+use std::path::PathBuf;
+
 use config::{DiscoveredModel, ImageGenerationCapabilities, ModelCapabilities};
 use ipc_protocol::{
     DaemonResponse, GeneratedImage, ImageGenerateRequest, ImageGenerationFailureReason,
     ImageGenerationResultMetadata,
 };
-use std::path::PathBuf;
 
 use super::{
     ImageTargetModel, build_image_command, find_discovered_model, image_outcome_to_response,
@@ -74,143 +75,91 @@ fn completed_output() -> ImageGenerationOutput {
 }
 
 #[test]
-fn should_find_a_model_by_its_exact_id() {
+fn should_resolve_discovered_image_models_by_exact_or_leaf_id_and_suggest_or_guide_on_miss() {
     let discovered_models = [discovered_image_model("FLUX.2-klein-4B")];
+    for requested_name in ["FLUX.2-klein-4B", "black-forest-labs/FLUX.2-klein-4B"] {
+        let found_model = find_discovered_model(&discovered_models, requested_name)
+            .expect("exact or org-qualified leaf id should resolve");
+        assert_eq!(found_model.model_id, "FLUX.2-klein-4B");
+    }
 
-    let found_model = find_discovered_model(&discovered_models, "FLUX.2-klein-4B")
-        .expect("an exact id should resolve");
-
-    assert_eq!(found_model.model_id, "FLUX.2-klein-4B");
-}
-
-#[test]
-fn should_find_a_model_by_the_leaf_of_its_full_id() {
-    let discovered_models = [discovered_image_model("FLUX.2-klein-4B")];
-
-    let found_model =
-        find_discovered_model(&discovered_models, "black-forest-labs/FLUX.2-klein-4B")
-            .expect("the org-qualified id should resolve to the leaf");
-
-    assert_eq!(found_model.model_id, "FLUX.2-klein-4B");
-}
-
-#[test]
-fn should_name_the_near_matches_for_an_unknown_model() {
-    let discovered_models = [discovered_image_model("FLUX.2-klein-4B")];
-
-    let rejection_reason = find_discovered_model(&discovered_models, "FLUX.2-klein-4")
-        .expect_err("a model that is not installed must not resolve");
-
+    let near_miss_reason = find_discovered_model(&discovered_models, "FLUX.2-klein-4")
+        .expect_err("uninstalled model must not resolve");
+    assert!(near_miss_reason.contains("is unknown"));
     assert!(
-        rejection_reason.contains("is unknown"),
-        "{rejection_reason}"
-    );
-    // The shared suggestion helper lowercases what it suggests.
-    assert!(
-        rejection_reason
+        near_miss_reason
             .to_ascii_lowercase()
-            .contains("did you mean: flux.2-klein-4b"),
-        "{rejection_reason}"
+            .contains("did you mean: flux.2-klein-4b")
     );
+
+    let empty_catalog_reason =
+        find_discovered_model(&[], "FLUX.2-klein-4B").expect_err("empty catalog rejects");
+    assert!(empty_catalog_reason.contains("astronomical models list"));
 }
 
 #[test]
-fn should_reject_every_model_when_none_is_installed() {
-    let rejection_reason =
-        find_discovered_model(&[], "FLUX.2-klein-4B").expect_err("nothing is installed");
+fn should_build_image_commands_preserving_explicit_or_zero_seeds_and_drawing_random_seeds() {
+    let explicit_command = build_image_command(9, &target_model(), image_request(Some(42)));
+    assert_eq!(explicit_command.settings.steps, 4);
+    assert_eq!(explicit_command.settings.guidance_thousandths, 1_000);
+    assert_eq!(explicit_command.settings.seed, 42);
+    assert_eq!(explicit_command.settings.width_pixels, 1_024);
+    assert_eq!(explicit_command.settings.height_pixels, 576);
+    assert_eq!(explicit_command.model, "FLUX.2-klein-4B");
 
-    assert!(
-        rejection_reason.contains("astronomical models list"),
-        "{rejection_reason}"
-    );
+    let zero_seed_command = build_image_command(5, &target_model(), image_request(Some(0)));
+    assert_eq!(zero_seed_command.settings.seed, 0);
+
+    let first_drawn = build_image_command(1, &target_model(), image_request(None));
+    let second_drawn = build_image_command(2, &target_model(), image_request(None));
+    assert_ne!(first_drawn.settings.seed, second_drawn.settings.seed);
 }
 
 #[test]
-fn should_build_the_command_from_the_family_steps_and_the_requested_seed() {
-    let image_command = build_image_command(9, &target_model(), image_request(Some(42)));
-
-    assert_eq!(image_command.settings.steps, 4);
-    assert_eq!(image_command.settings.guidance_thousandths, 1_000);
-    assert_eq!(image_command.settings.seed, 42);
-    assert_eq!(image_command.settings.width_pixels, 1_024);
-    assert_eq!(image_command.settings.height_pixels, 576);
-    assert_eq!(image_command.model, "FLUX.2-klein-4B");
-}
-
-#[test]
-fn should_draw_a_seed_when_the_request_carries_none() {
-    let first_command = build_image_command(1, &target_model(), image_request(None));
-    let second_command = build_image_command(2, &target_model(), image_request(None));
-
-    assert_ne!(first_command.settings.seed, second_command.settings.seed);
-}
-
-#[test]
-fn should_keep_a_requested_seed_of_zero() {
-    let image_command = build_image_command(5, &target_model(), image_request(Some(0)));
-
-    assert_eq!(image_command.settings.seed, 0);
-}
-
-#[test]
-fn should_complete_with_the_png_and_the_resolved_model() {
-    let response = image_outcome_to_response(Ok(completed_output()), target_model());
-
+fn should_map_completed_failed_timed_out_and_unavailable_image_outcomes_to_daemon_responses() {
+    let completed_frame = image_outcome_to_response(Ok(completed_output()), target_model());
     let DaemonResponse::ImageGenerationCompleted {
         model,
         image,
         metadata,
-    } = response
+    } = completed_frame
     else {
-        panic!("a worker image must become a completion frame");
+        panic!("completed worker image must become a completion frame");
     };
     assert_eq!(model, "FLUX.2-klein-4B");
     assert_eq!(image.encoded_bytes, vec![1, 2, 3]);
     assert_eq!(metadata.seed, 7);
-}
 
-#[test]
-fn should_pass_a_worker_failure_through_unchanged() {
-    let response = image_outcome_to_response(
+    let busy_frame = image_outcome_to_response(
         Err(ImageGenerationExecutionError::WorkerFailure(
             ImageGenerationFailureReason::EngineBusy,
         )),
         target_model(),
     );
-
     assert_eq!(
-        response,
+        busy_frame,
         DaemonResponse::ImageGenerationFailed {
             reason: ImageGenerationFailureReason::EngineBusy
         }
     );
-}
 
-#[test]
-fn should_report_a_missed_deadline_as_a_failed_image() {
-    let response = image_outcome_to_response(
+    let deadline_frame = image_outcome_to_response(
         Err(ImageGenerationExecutionError::DeadlineExceeded),
         target_model(),
     );
-
-    let DaemonResponse::ImageGenerationFailed { reason } = response else {
-        panic!("a missed deadline is a failure after admission");
-    };
     assert!(matches!(
-        reason,
-        ImageGenerationFailureReason::FatalExecution { .. }
+        deadline_frame,
+        DaemonResponse::ImageGenerationFailed {
+            reason: ImageGenerationFailureReason::FatalExecution { .. }
+        }
     ));
-}
 
-#[test]
-fn should_reject_when_the_worker_vanished_before_answering() {
-    let response = image_outcome_to_response(
+    let unavailable_frame = image_outcome_to_response(
         Err(ImageGenerationExecutionError::WorkerUnavailable),
         target_model(),
     );
-
     assert_eq!(
-        response,
+        unavailable_frame,
         DaemonResponse::GenerationRejected {
             reason: "the worker is unavailable".to_owned()
         }

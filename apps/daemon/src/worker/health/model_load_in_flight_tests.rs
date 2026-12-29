@@ -33,19 +33,18 @@ fn published_load(
 }
 
 #[test]
-fn should_start_with_no_load_reported() {
-    let unavailable_snapshot = WorkerHealthSnapshot::unavailable(WorkerHealthStatus::Loading);
-    let idle_snapshot = WorkerHealthSnapshot::ready_without_model(1);
-    let ready_snapshot =
-        WorkerHealthSnapshot::ready_with_model(String::from("first-model"), no_capabilities());
+fn should_initialize_snapshots_without_load_in_flight_and_populate_unloading_fields_only_on_unload()
+{
+    for non_unloading_snapshot in [
+        WorkerHealthSnapshot::unavailable(WorkerHealthStatus::Loading),
+        WorkerHealthSnapshot::unavailable(WorkerHealthStatus::Unavailable),
+        WorkerHealthSnapshot::ready_without_model(1),
+        WorkerHealthSnapshot::ready_with_model(String::from("first-model"), no_capabilities()),
+    ] {
+        assert_eq!(non_unloading_snapshot.model_load_in_flight, None);
+        assert_eq!(non_unloading_snapshot.unloading_model_id, None);
+    }
 
-    assert_eq!(unavailable_snapshot.model_load_in_flight, None);
-    assert_eq!(idle_snapshot.model_load_in_flight, None);
-    assert_eq!(ready_snapshot.model_load_in_flight, None);
-}
-
-#[test]
-fn should_name_the_model_being_freed_while_unloading() {
     let latest_memory_reading = ipc_protocol::WorkerMlxMemorySnapshot {
         source: ipc_protocol::MlxMemorySnapshotSource::IdlePoll,
         active_memory_bytes: 8_000_000_000,
@@ -57,7 +56,7 @@ fn should_name_the_model_being_freed_while_unloading() {
         memory_ceiling_utilization: None,
         memory_ledger: None,
     };
-    let unloading_snapshot = WorkerHealthSnapshot::unloading_model_with_memory_limits(
+    let named_unload = WorkerHealthSnapshot::unloading_model_with_memory_limits(
         Some(String::from("first-model")),
         40_000_000_000,
         30_000_000_000,
@@ -65,124 +64,70 @@ fn should_name_the_model_being_freed_while_unloading() {
         None,
         Some(latest_memory_reading),
     );
-
-    assert_eq!(unloading_snapshot.status, WorkerHealthStatus::Unloading);
-    assert_eq!(unloading_snapshot.ready_model_id, None);
+    assert_eq!(named_unload.status, WorkerHealthStatus::Unloading);
+    assert_eq!(named_unload.ready_model_id, None);
     assert_eq!(
-        unloading_snapshot.unloading_model_id.as_deref(),
+        named_unload.unloading_model_id.as_deref(),
         Some("first-model")
     );
     assert_eq!(
-        unloading_snapshot.machine_mlx_memory_ceiling_bytes,
+        named_unload.machine_mlx_memory_ceiling_bytes,
         40_000_000_000
     );
-    assert_eq!(unloading_snapshot.mlx_memory_ceiling_bytes, 30_000_000_000);
+    assert_eq!(named_unload.mlx_memory_ceiling_bytes, 30_000_000_000);
     assert_eq!(
-        unloading_snapshot.latest_mlx_memory_snapshot,
+        named_unload.latest_mlx_memory_snapshot,
         Some(latest_memory_reading)
     );
-    assert_eq!(unloading_snapshot.model_load_in_flight, None);
-}
+    assert_eq!(named_unload.model_load_in_flight, None);
 
-#[test]
-fn should_still_say_unloading_when_the_model_name_was_not_read() {
-    let unloading_snapshot =
+    let unnamed_unload =
         WorkerHealthSnapshot::unloading_model_with_memory_limits(None, 0, 0, 1, None, None);
-
-    assert_eq!(unloading_snapshot.status, WorkerHealthStatus::Unloading);
-    assert_eq!(unloading_snapshot.ready_model_id, None);
-    assert_eq!(unloading_snapshot.unloading_model_id, None);
-    assert_eq!(unloading_snapshot.latest_mlx_memory_snapshot, None);
+    assert_eq!(unnamed_unload.status, WorkerHealthStatus::Unloading);
+    assert_eq!(unnamed_unload.ready_model_id, None);
+    assert_eq!(unnamed_unload.unloading_model_id, None);
+    assert_eq!(unnamed_unload.latest_mlx_memory_snapshot, None);
 }
 
 #[test]
-fn should_carry_no_unloading_model_outside_an_unload() {
-    let ready_snapshot =
-        WorkerHealthSnapshot::ready_with_model(String::from("first-model"), no_capabilities());
-    let idle_snapshot = WorkerHealthSnapshot::ready_without_model(1);
-    let unavailable_snapshot = WorkerHealthSnapshot::unavailable(WorkerHealthStatus::Unavailable);
+fn should_publish_model_load_in_flight_and_clear_on_explicit_reset_or_worker_transitions() {
+    let explicit_clear_snapshot = loading_snapshot_with_load_reported();
+    assert_eq!(
+        published_load(&explicit_clear_snapshot),
+        Some(opening_report())
+    );
+    publish_model_load_in_flight(&explicit_clear_snapshot, None);
+    assert_eq!(published_load(&explicit_clear_snapshot), None);
 
-    assert_eq!(ready_snapshot.unloading_model_id, None);
-    assert_eq!(idle_snapshot.unloading_model_id, None);
-    assert_eq!(unavailable_snapshot.unloading_model_id, None);
-}
-
-#[test]
-fn should_publish_the_newest_report() {
-    let health_snapshot = loading_snapshot_with_load_reported();
-
-    assert_eq!(published_load(&health_snapshot), Some(opening_report()));
-}
-
-#[test]
-fn should_clear_on_request() {
-    let health_snapshot = loading_snapshot_with_load_reported();
-
-    publish_model_load_in_flight(&health_snapshot, None);
-
-    assert_eq!(published_load(&health_snapshot), None);
-}
-
-#[test]
-fn should_clear_when_the_model_becomes_ready() {
-    let health_snapshot = loading_snapshot_with_load_reported();
-
-    publish_health(
-        &health_snapshot,
+    for terminal_health_state in [
         WorkerHealthSnapshot::ready_with_model(String::from("first-model"), no_capabilities()),
-    );
-
-    assert_eq!(published_load(&health_snapshot), None);
-}
-
-#[test]
-fn should_clear_when_a_failed_load_leaves_the_worker_idle() {
-    let health_snapshot = loading_snapshot_with_load_reported();
-
-    publish_health(
-        &health_snapshot,
         WorkerHealthSnapshot::ready_without_model(1),
-    );
-
-    assert_eq!(published_load(&health_snapshot), None);
-}
-
-#[test]
-fn should_clear_when_the_worker_is_lost() {
-    let health_snapshot = loading_snapshot_with_load_reported();
-
-    publish_health(
-        &health_snapshot,
         WorkerHealthSnapshot::unavailable(WorkerHealthStatus::Unavailable),
-    );
+    ] {
+        let transitioning_snapshot = loading_snapshot_with_load_reported();
+        publish_health(&transitioning_snapshot, terminal_health_state);
+        assert_eq!(published_load(&transitioning_snapshot), None);
+    }
 
-    assert_eq!(published_load(&health_snapshot), None);
-}
-
-#[test]
-fn should_clear_when_a_replacement_model_is_ready() {
     let previous_snapshot =
         WorkerHealthSnapshot::ready_with_model(String::from("first-model"), no_capabilities());
-    let health_snapshot = Arc::new(RwLock::new(previous_snapshot.clone()));
-    publish_model_load_in_flight(&health_snapshot, Some(opening_report()));
-    let snapshot_during_swap = health_snapshot.read().expect("the snapshot reads").clone();
-
+    let swap_snapshot = Arc::new(RwLock::new(previous_snapshot));
+    publish_model_load_in_flight(&swap_snapshot, Some(opening_report()));
+    let snapshot_during_swap = swap_snapshot.read().expect("snapshot reads").clone();
     let replacement_snapshot = WorkerHealthSnapshot::ready_with_replacement_model(
         String::from("second-model"),
         no_capabilities(),
         1,
         &snapshot_during_swap,
     );
-
     assert_eq!(replacement_snapshot.model_load_in_flight, None);
 }
 
 #[test]
-fn should_clear_mid_request_compilation_report_when_prefill_progress_arrives() {
-    let health_snapshot = loading_snapshot_with_load_reported();
-
+fn should_clear_mid_request_compilation_load_report_when_prefill_progress_arrives_or_clears() {
+    let prefill_snapshot = loading_snapshot_with_load_reported();
     publish_active_request_progress(
-        &health_snapshot,
+        &prefill_snapshot,
         ActiveRequestProgress::Prefill {
             prompt_processing_phase: ipc_protocol::WorkerPromptProcessingPhase::Target,
             processed_tokens: 128,
@@ -193,15 +138,9 @@ fn should_clear_mid_request_compilation_report_when_prefill_progress_arrives() {
             prompt_layer_progress: None,
         },
     );
+    assert_eq!(published_load(&prefill_snapshot), None);
 
-    assert_eq!(published_load(&health_snapshot), None);
-}
-
-#[test]
-fn should_clear_mid_request_compilation_report_when_request_progress_clears() {
-    let health_snapshot = loading_snapshot_with_load_reported();
-
-    clear_active_request_progress(&health_snapshot);
-
-    assert_eq!(published_load(&health_snapshot), None);
+    let cleared_progress_snapshot = loading_snapshot_with_load_reported();
+    clear_active_request_progress(&cleared_progress_snapshot);
+    assert_eq!(published_load(&cleared_progress_snapshot), None);
 }

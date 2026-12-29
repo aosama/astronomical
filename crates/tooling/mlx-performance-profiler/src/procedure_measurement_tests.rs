@@ -50,7 +50,6 @@ impl MeasuredProcedure for ProductChain<'_> {
     }
 }
 
-/// A procedure that fails at the step it is told to.
 struct FailingProcedure {
     fails_in_prepare: bool,
 }
@@ -93,19 +92,18 @@ fn product_chain<'runtime>(
     not(astro_mlx_performance_profiler_native),
     ignore = "needs a GPU backend the profiler is compiled for: Metal on macOS or CUDA on Linux"
 )]
-fn should_count_a_wait_a_step_for_a_chain_evaluated_every_step_and_one_for_a_chain_evaluated_once()
-{
+fn should_compare_mlx_procedures_and_reject_failing_or_duplicate_procedures() {
     let (runtime, left, right) = runtime_and_matrices();
-    let report_directory = tempfile::tempdir().expect("a directory is made");
+    let comparison_directory = tempfile::tempdir().expect("comparison directory");
     let mut every_step = product_chain("every_step", (&runtime, &left, &right), true);
     let mut once = product_chain("once", (&runtime, &left, &right), false);
 
     let comparison = compare_procedures(
         &mut every_step,
         &mut once,
-        report_in(report_directory.path()),
+        report_in(comparison_directory.path()),
     )
-    .expect("the procedures are compared");
+    .expect("procedures are compared");
 
     assert_eq!(comparison.duration.round_count, 12);
     assert!(comparison.baseline.median_blocking_wait_count >= STEP_COUNT as f64);
@@ -115,53 +113,35 @@ fn should_count_a_wait_a_step_for_a_chain_evaluated_every_step_and_one_for_a_cha
             > comparison.candidate.median_command_buffer_count
     );
     assert_ne!(comparison.duration.verdict, Verdict::CandidateSlower);
-    // A warm-up, an observed run and twelve rounds, each prepared first.
+    // Warm-up, observed run, and twelve interleaved rounds each call prepare first.
     assert_eq!(every_step.prepare_count, 14);
-    assert!(report_directory.path().join("contract.html").is_file());
-    assert!(report_directory.path().join("contract.json").is_file());
-}
+    assert!(comparison_directory.path().join("contract.html").is_file());
+    assert!(comparison_directory.path().join("contract.json").is_file());
 
-#[test]
-#[file_serial]
-#[cfg_attr(
-    not(astro_mlx_performance_profiler_native),
-    ignore = "needs a GPU backend the profiler is compiled for: Metal on macOS or CUDA on Linux"
-)]
-fn should_report_a_procedures_own_reason_when_it_cannot_run_or_prepare() {
-    let (runtime, left, right) = runtime_and_matrices();
-    let report_directory = tempfile::tempdir().expect("a directory is made");
+    let refusal_directory = tempfile::tempdir().expect("refusal directory");
     for (fails_in_prepare, expected_reason) in [
         (false, "this procedure cannot run"),
         (true, "this procedure cannot be prepared"),
     ] {
         let mut working = product_chain("working", (&runtime, &left, &right), false);
-
         let failure = compare_procedures(
             &mut working,
             &mut FailingProcedure { fails_in_prepare },
-            report_in(report_directory.path()),
+            report_in(refusal_directory.path()),
         )
-        .expect_err("a procedure that fails is not compared");
-
+        .expect_err("failing procedure must not produce a comparison");
         assert_eq!(failure.description, expected_reason);
-        assert!(!report_directory.path().join("contract.html").exists());
     }
-}
 
-#[test]
-#[file_serial]
-#[cfg_attr(
-    not(astro_mlx_performance_profiler_native),
-    ignore = "needs a GPU backend the profiler is compiled for: Metal on macOS or CUDA on Linux"
-)]
-fn should_refuse_two_procedures_with_one_name() {
-    let (runtime, left, right) = runtime_and_matrices();
-    let report_directory = tempfile::tempdir().expect("a directory is made");
-    let mut first = product_chain("same", (&runtime, &left, &right), false);
-    let mut second = product_chain("same", (&runtime, &left, &right), false);
-
+    let mut first_same = product_chain("same", (&runtime, &left, &right), false);
+    let mut second_same = product_chain("same", (&runtime, &left, &right), false);
     assert!(
-        compare_procedures(&mut first, &mut second, report_in(report_directory.path())).is_err()
+        compare_procedures(
+            &mut first_same,
+            &mut second_same,
+            report_in(refusal_directory.path())
+        )
+        .is_err()
     );
-    assert!(!report_directory.path().join("contract.html").exists());
+    assert!(!refusal_directory.path().join("contract.html").exists());
 }

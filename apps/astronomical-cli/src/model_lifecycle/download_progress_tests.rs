@@ -27,235 +27,175 @@ fn seconds(whole_seconds: u64) -> Duration {
 }
 
 #[test]
-fn should_report_no_rate_until_two_polls_have_moved_bytes() {
+fn should_compute_windowed_download_rates_and_reset_on_backward_byte_jumps() {
+    let mut immobile_tracker = DownloadProgressTracker::new();
+    assert_eq!(immobile_tracker.bytes_per_second(), None);
+    immobile_tracker.record(seconds(2), GIGABYTE);
+    assert_eq!(immobile_tracker.bytes_per_second(), None);
+    immobile_tracker.record(seconds(4), GIGABYTE);
+    assert_eq!(immobile_tracker.bytes_per_second(), None);
+
     let mut tracker = DownloadProgressTracker::new();
-    assert_eq!(tracker.bytes_per_second(), None);
-
-    tracker.record(seconds(2), GIGABYTE);
-    assert_eq!(tracker.bytes_per_second(), None, "one sample has no rate");
-
     tracker.record(seconds(4), GIGABYTE);
-    assert_eq!(
-        tracker.bytes_per_second(),
-        None,
-        "no bytes moved, so no rate"
-    );
-}
-
-#[test]
-fn should_compute_the_rate_from_the_bytes_moved_between_polls() {
-    let mut tracker = DownloadProgressTracker::new();
-    tracker.record(seconds(2), 0);
-    tracker.record(seconds(4), 100 * MEGABYTE);
-
+    tracker.record(seconds(6), GIGABYTE + 100 * MEGABYTE);
     assert_eq!(tracker.bytes_per_second(), Some(50.0 * MEGABYTE as f64));
-}
 
-#[test]
-fn should_follow_the_recent_window_and_forget_old_speed() {
-    let mut tracker = DownloadProgressTracker::new();
+    // The daemon restarted and reconciled against staged files on disk.
+    tracker.record(seconds(8), GIGABYTE / 2);
+    assert_eq!(tracker.bytes_per_second(), None);
+    tracker.record(seconds(10), GIGABYTE / 2 + 100 * MEGABYTE);
+    assert_eq!(tracker.bytes_per_second(), Some(50.0 * MEGABYTE as f64));
+
     // 100 MB/s for the first 20 s, then a connection that drops to 10 MB/s.
-    tracker.record(seconds(0), 0);
-    tracker.record(seconds(20), 2_000 * MEGABYTE);
-    for second in (22..=60).step_by(2) {
-        let moved_since_20 = (second - 20) * 10 * MEGABYTE;
-        tracker.record(seconds(second), 2_000 * MEGABYTE + moved_since_20);
+    let mut windowed_tracker = DownloadProgressTracker::new();
+    windowed_tracker.record(seconds(0), 0);
+    windowed_tracker.record(seconds(20), 2_000 * MEGABYTE);
+    for elapsed_second in (22..=60).step_by(2) {
+        let bytes_moved_since_drop = (elapsed_second - 20) * 10 * MEGABYTE;
+        windowed_tracker.record(
+            seconds(elapsed_second),
+            2_000 * MEGABYTE + bytes_moved_since_drop,
+        );
+    }
+    let megabytes_per_second =
+        windowed_tracker.bytes_per_second().expect("bytes flow") / MEGABYTE as f64;
+    assert!((megabytes_per_second - 10.0).abs() < 0.5);
+}
+
+#[test]
+fn should_render_and_pad_live_download_lines_across_downloading_and_verifying_states() {
+    let mut initial_tracker = DownloadProgressTracker::new();
+    let base_line = initial_tracker.render_line(&job("downloading", GIGABYTE, 2 * GIGABYTE));
+    assert!(base_line.contains("1 GB / 2 GB (50%)"), "{base_line}");
+
+    let mut active_tracker = DownloadProgressTracker::new();
+    active_tracker.record(seconds(2), 0);
+    active_tracker.record(seconds(4), 100 * MEGABYTE);
+    let downloading_line =
+        active_tracker.render_line(&job("downloading", 100 * MEGABYTE, 1_100 * MEGABYTE));
+    for expected_fragment in ["downloading", "(9%)", "50.0 MB/s", "about 20s left"] {
+        assert!(
+            downloading_line.contains(expected_fragment),
+            "{downloading_line}"
+        );
     }
 
-    let rate = tracker.bytes_per_second().expect("bytes are flowing");
-
-    let megabytes_per_second = rate / MEGABYTE as f64;
-    assert!(
-        (megabytes_per_second - 10.0).abs() < 0.5,
-        "{megabytes_per_second}"
+    let verifying_line =
+        active_tracker.render_line(&job("verifying", 1_100 * MEGABYTE, 1_100 * MEGABYTE));
+    assert!(!verifying_line.contains("MB/s") && !verifying_line.contains("left"));
+    assert_eq!(
+        verifying_line.chars().count(),
+        downloading_line.chars().count()
     );
+    assert!(verifying_line.ends_with(' '));
 }
 
 #[test]
-fn should_start_the_window_over_when_the_byte_count_moves_backwards() {
-    let mut tracker = DownloadProgressTracker::new();
-    tracker.record(seconds(2), 5 * GIGABYTE);
-    tracker.record(seconds(4), 6 * GIGABYTE);
-    // The daemon restarted and reconciled against the staged files on disk.
-    tracker.record(seconds(6), 4 * GIGABYTE);
-    assert_eq!(tracker.bytes_per_second(), None, "no rate across the jump");
+fn should_format_transfer_rates_and_time_remaining_across_scales_and_invalid_inputs() {
+    for (bytes_per_second, expected_rate_text) in [
+        (0.0, "0.0 MB/s"),
+        (5.5 * MEGABYTE as f64, "5.5 MB/s"),
+        (999.0 * MEGABYTE as f64, "999.0 MB/s"),
+        (2_048.0 * MEGABYTE as f64, "2.0 GB/s"),
+    ] {
+        assert_eq!(format_rate(bytes_per_second), expected_rate_text);
+    }
 
-    tracker.record(seconds(8), 4 * GIGABYTE + 100 * MEGABYTE);
-
-    assert_eq!(tracker.bytes_per_second(), Some(50.0 * MEGABYTE as f64));
-}
-
-#[test]
-fn should_render_rate_and_time_remaining_while_bytes_are_flowing() {
-    let mut tracker = DownloadProgressTracker::new();
-    tracker.record(seconds(2), 0);
-    tracker.record(seconds(4), 100 * MEGABYTE);
-
-    let line = tracker.render_line(&job("downloading", 100 * MEGABYTE, 1_100 * MEGABYTE));
-
-    assert!(line.contains("downloading"), "{line}");
-    assert!(line.contains("(9%)"), "{line}");
-    assert!(line.contains("50.0 MB/s"), "{line}");
-    assert!(line.contains("about 20s left"), "{line}");
-}
-
-#[test]
-fn should_keep_the_base_text_other_verbs_and_tests_rely_on() {
-    let mut tracker = DownloadProgressTracker::new();
-
-    let line = tracker.render_line(&job("downloading", GIGABYTE, 2 * GIGABYTE));
-
-    assert!(line.contains("1 GB / 2 GB (50%)"), "{line}");
-}
-
-#[test]
-fn should_show_no_rate_or_time_outside_the_downloading_state() {
-    let mut tracker = DownloadProgressTracker::new();
-    tracker.record(seconds(2), 0);
-    tracker.record(seconds(4), 100 * MEGABYTE);
-
-    let line = tracker.render_line(&job("verifying", 100 * MEGABYTE, 100 * MEGABYTE));
-
-    assert!(!line.contains("MB/s") && !line.contains("left"), "{line}");
-}
-
-#[test]
-fn should_pad_a_shorter_line_so_it_overwrites_the_previous_one() {
-    let mut tracker = DownloadProgressTracker::new();
-    tracker.record(seconds(2), 0);
-    tracker.record(seconds(4), 100 * MEGABYTE);
-    let long_line = tracker.render_line(&job("downloading", 100 * MEGABYTE, 1_100 * MEGABYTE));
-
-    let short_line = tracker.render_line(&job("verifying", 1_100 * MEGABYTE, 1_100 * MEGABYTE));
-
-    assert_eq!(short_line.chars().count(), long_line.chars().count());
-    assert!(short_line.ends_with(' '));
-}
-
-#[test]
-fn should_format_rates_in_megabytes_and_gigabytes_a_second() {
-    assert_eq!(format_rate(0.0), "0.0 MB/s");
-    assert_eq!(format_rate(5.5 * MEGABYTE as f64), "5.5 MB/s");
-    assert_eq!(format_rate(999.0 * MEGABYTE as f64), "999.0 MB/s");
-    assert_eq!(format_rate(2_048.0 * MEGABYTE as f64), "2.0 GB/s");
-}
-
-#[test]
-fn should_format_time_remaining_at_every_scale() {
-    assert_eq!(format_time_remaining(0.0), "about 0s left");
-    assert_eq!(format_time_remaining(0.2), "about 1s left");
-    assert_eq!(format_time_remaining(59.0), "about 59s left");
-    assert_eq!(format_time_remaining(60.0), "about 1m 00s left");
-    assert_eq!(format_time_remaining(220.0), "about 3m 40s left");
-    assert_eq!(format_time_remaining(3_599.0), "about 59m 59s left");
-    assert_eq!(format_time_remaining(3_600.0), "about 1h 00m left");
-    assert_eq!(format_time_remaining(7_500.0), "about 2h 05m left");
-    assert_eq!(format_time_remaining(86_400.0), "over a day left");
-}
-
-#[test]
-fn should_not_invent_a_time_for_a_nonsense_estimate() {
-    assert_eq!(format_time_remaining(f64::INFINITY), "time left unknown");
-    assert_eq!(format_time_remaining(f64::NAN), "time left unknown");
-    assert_eq!(format_time_remaining(-5.0), "time left unknown");
-}
-
-#[test]
-fn should_treat_a_changing_byte_count_as_progress_however_long_it_takes() {
-    let mut stall_watch = StallWatch::new(seconds(90));
-
-    for poll in 0..200_u64 {
-        let verdict = stall_watch.observe(seconds(poll * 10), "downloading", poll * MEGABYTE);
-
-        assert_eq!(verdict, StallVerdict::Progressing, "poll {poll}");
+    for (remaining_seconds, expected_remaining_text) in [
+        (0.0, "about 0s left"),
+        (0.2, "about 1s left"),
+        (59.0, "about 59s left"),
+        (60.0, "about 1m 00s left"),
+        (220.0, "about 3m 40s left"),
+        (3_599.0, "about 59m 59s left"),
+        (3_600.0, "about 1h 00m left"),
+        (7_500.0, "about 2h 05m left"),
+        (86_400.0, "over a day left"),
+        (f64::INFINITY, "time left unknown"),
+        (f64::NAN, "time left unknown"),
+        (-5.0, "time left unknown"),
+    ] {
+        assert_eq!(
+            format_time_remaining(remaining_seconds),
+            expected_remaining_text
+        );
     }
 }
 
 #[test]
-fn should_stall_once_nothing_changes_for_the_bound() {
-    let mut stall_watch = StallWatch::new(seconds(90));
+fn should_track_download_progress_and_stall_when_bytes_stop_moving() {
+    let mut steady_watch = StallWatch::new(seconds(90));
+    for poll_number in 0..200_u64 {
+        assert_eq!(
+            steady_watch.observe(
+                seconds(poll_number * 10),
+                "downloading",
+                poll_number * MEGABYTE
+            ),
+            StallVerdict::Progressing
+        );
+    }
+
+    let mut stalled_watch = StallWatch::new(seconds(90));
     assert_eq!(
-        stall_watch.observe(seconds(10), "downloading", 5),
+        stalled_watch.observe(seconds(10), "downloading", 5),
         StallVerdict::Progressing
     );
-
     assert_eq!(
-        stall_watch.observe(seconds(99), "downloading", 5),
+        stalled_watch.observe(seconds(99), "downloading", 5),
         StallVerdict::Progressing
     );
-    let verdict = stall_watch.observe(seconds(100), "downloading", 5);
-
     assert_eq!(
-        verdict,
+        stalled_watch.observe(seconds(100), "downloading", 5),
         StallVerdict::Stalled {
             stalled_for: seconds(90),
-            state: "downloading".to_owned()
+            state: "downloading".to_owned(),
         }
     );
 }
 
 #[test]
-fn should_restart_the_clock_when_bytes_move_again() {
-    let mut stall_watch = StallWatch::new(seconds(90));
-    stall_watch.observe(seconds(0), "downloading", 5);
-    stall_watch.observe(seconds(80), "downloading", 5);
-
-    stall_watch.observe(seconds(85), "downloading", 6);
-
+fn should_reset_stall_clock_on_recovery_and_extend_patience_for_finalizing_states() {
+    let mut recovering_watch = StallWatch::new(seconds(90));
+    recovering_watch.observe(seconds(0), "downloading", 5);
+    recovering_watch.observe(seconds(80), "downloading", 5);
     assert_eq!(
-        stall_watch.observe(seconds(170), "downloading", 6),
+        recovering_watch.observe(seconds(85), "downloading", 6),
+        StallVerdict::Progressing
+    );
+    assert_eq!(
+        recovering_watch.observe(seconds(170), "downloading", 6),
         StallVerdict::Progressing
     );
     assert!(matches!(
-        stall_watch.observe(seconds(175), "downloading", 6),
+        recovering_watch.observe(seconds(175), "downloading", 6),
         StallVerdict::Stalled { .. }
     ));
-}
-
-#[test]
-fn should_treat_a_state_change_as_progress_even_with_the_same_bytes() {
-    let mut stall_watch = StallWatch::new(seconds(90));
-    stall_watch.observe(seconds(0), "downloading", 100);
-    stall_watch.observe(seconds(80), "downloading", 100);
-
-    let verdict = stall_watch.observe(seconds(85), "verifying", 100);
-
-    assert_eq!(verdict, StallVerdict::Progressing);
-}
-
-#[test]
-fn should_give_verifying_and_publishing_ten_times_the_patience() {
-    for finalizing_state in ["verifying", "publishing"] {
-        let mut stall_watch = StallWatch::new(seconds(90));
-        stall_watch.observe(seconds(0), finalizing_state, 100);
-
-        assert_eq!(
-            stall_watch.observe(seconds(899), finalizing_state, 100),
-            StallVerdict::Progressing,
-            "{finalizing_state}"
-        );
-        assert!(
-            matches!(
-                stall_watch.observe(seconds(900), finalizing_state, 100),
-                StallVerdict::Stalled { .. }
-            ),
-            "{finalizing_state}"
-        );
-    }
-}
-
-#[test]
-fn should_stall_a_paused_job_at_the_ordinary_bound() {
-    let mut stall_watch = StallWatch::new(seconds(90));
-    stall_watch.observe(seconds(0), "paused", 100);
-
-    let verdict = stall_watch.observe(seconds(90), "paused", 100);
-
     assert_eq!(
-        verdict,
+        recovering_watch.observe(seconds(180), "verifying", 6),
+        StallVerdict::Progressing
+    );
+
+    let mut paused_watch = StallWatch::new(seconds(90));
+    paused_watch.observe(seconds(0), "paused", 100);
+    assert_eq!(
+        paused_watch.observe(seconds(90), "paused", 100),
         StallVerdict::Stalled {
             stalled_for: seconds(90),
-            state: "paused".to_owned()
+            state: "paused".to_owned(),
         }
     );
+
+    for finalizing_state in ["verifying", "publishing"] {
+        let mut finalizing_watch = StallWatch::new(seconds(90));
+        finalizing_watch.observe(seconds(0), finalizing_state, 100);
+        assert_eq!(
+            finalizing_watch.observe(seconds(899), finalizing_state, 100),
+            StallVerdict::Progressing
+        );
+        assert!(matches!(
+            finalizing_watch.observe(seconds(900), finalizing_state, 100),
+            StallVerdict::Stalled { .. }
+        ));
+    }
 }

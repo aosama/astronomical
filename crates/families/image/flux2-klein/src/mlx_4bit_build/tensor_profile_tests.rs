@@ -12,8 +12,8 @@ use artifact_validation::{RawSafetensorsInventory, RawSafetensorsTensorDescripto
 const SHARD_FILE_NAME: &str = "0.safetensors";
 
 fn stored(tensor_name: &str, dtype: Dtype, shape: &[usize]) -> RawSafetensorsTensorDescriptor {
-    let value_count = shape.iter().product::<usize>() as u64;
-    let bytes_per_value = match dtype {
+    let element_count = shape.iter().product::<usize>() as u64;
+    let bytes_per_element = match dtype {
         Dtype::U32 | Dtype::F32 => 4,
         _ => 2,
     };
@@ -22,8 +22,8 @@ fn stored(tensor_name: &str, dtype: Dtype, shape: &[usize]) -> RawSafetensorsTen
         dtype,
         shape: shape.to_vec(),
         data_start_offset_bytes: 0,
-        data_end_offset_bytes: value_count * bytes_per_value,
-        tensor_payload_bytes: value_count * bytes_per_value,
+        data_end_offset_bytes: element_count * bytes_per_element,
+        tensor_payload_bytes: element_count * bytes_per_element,
     }
 }
 
@@ -61,7 +61,7 @@ fn validate(
         .iter()
         .map(|tensor| (tensor.tensor_name.clone(), SHARD_FILE_NAME.to_owned()))
         .collect::<BTreeMap<_, _>>();
-    let index = Mlx4BitShardIndex {
+    let shard_index = Mlx4BitShardIndex {
         weight_map,
         shard_file_names: vec![SHARD_FILE_NAME.to_owned()],
     };
@@ -72,7 +72,7 @@ fn validate(
     validate_component_tensors(
         component,
         expected_tensors,
-        &index,
+        &shard_index,
         vec![(SHARD_FILE_NAME.to_owned(), shard_inventory)],
     )
 }
@@ -85,8 +85,8 @@ fn expected(entries: &[(&str, Option<&[usize]>)]) -> ExpectedTensors {
 }
 
 #[test]
-fn should_describe_a_quantized_transformer_projection_by_diffusers_name_and_packed_payload() {
-    let descriptors = validate(
+fn should_describe_quantized_and_dense_component_tensors_in_diffusers_contracts() {
+    let transformer_descriptors = validate(
         Flux2KleinComponent::Transformer,
         &expected(&[(
             "transformer_blocks.0.attn.to_out.0.weight",
@@ -94,264 +94,177 @@ fn should_describe_a_quantized_transformer_projection_by_diffusers_name_and_pack
         )]),
         packed("transformer_blocks.0.attn.to_out", 3_072, 3_072),
     )
-    .expect("a correctly packed projection should validate");
-
-    assert_eq!(descriptors.len(), 1);
-    let projection = &descriptors[0];
+    .expect("a correctly packed transformer projection should validate");
+    assert_eq!(transformer_descriptors.len(), 1);
+    let transformer_projection = &transformer_descriptors[0];
     assert_eq!(
-        projection.tensor_name(),
+        transformer_projection.tensor_name(),
         "transformer_blocks.0.attn.to_out.0.weight"
     );
-    assert_eq!(projection.shape(), [3_072, 3_072]);
-    assert_eq!(projection.dtype(), Dtype::U32);
-    let packed_bytes = 3_072 * 384 * 4 + 2 * 3_072 * 48 * 2;
-    assert_eq!(projection.payload_bytes(), packed_bytes);
-    assert_eq!(projection.source_file_name(), "transformer/0.safetensors");
-}
-
-#[test]
-fn should_describe_a_quantized_text_projection_at_its_packed_size() {
-    let descriptors = validate(
-        Flux2KleinComponent::TextEncoder,
-        &expected(&[("model.layers.0.mlp.down_proj.weight", None)]),
-        packed("layers.0.mlp.down_proj", 2_560, 9_728),
-    )
-    .expect("a correctly packed text projection should validate");
-
-    assert_eq!(descriptors[0].dtype(), Dtype::U32);
-    assert_eq!(descriptors[0].shape(), [2_560, 9_728]);
+    assert_eq!(transformer_projection.shape(), [3_072, 3_072]);
+    assert_eq!(transformer_projection.dtype(), Dtype::U32);
     assert_eq!(
-        descriptors[0].payload_bytes(),
+        transformer_projection.payload_bytes(),
+        3_072 * 384 * 4 + 2 * 3_072 * 48 * 2
+    );
+    assert_eq!(
+        transformer_projection.source_file_name(),
+        "transformer/0.safetensors"
+    );
+
+    let mut text_tensors = packed("layers.0.mlp.down_proj", 2_560, 9_728);
+    text_tensors.push(stored("norm.weight", Dtype::BF16, &[2_560]));
+    text_tensors.push(stored("rotary_emb.inv_freq", Dtype::F32, &[64]));
+    let text_descriptors = validate(
+        Flux2KleinComponent::TextEncoder,
+        &expected(&[
+            ("model.layers.0.mlp.down_proj.weight", None),
+            ("model.norm.weight", Some(&[2_560])),
+        ]),
+        text_tensors,
+    )
+    .expect("packed text projection and ignored rotary frequencies should validate");
+    assert_eq!(text_descriptors.len(), 2);
+    assert_eq!(text_descriptors[0].dtype(), Dtype::U32);
+    assert_eq!(text_descriptors[0].shape(), [2_560, 9_728]);
+    assert_eq!(
+        text_descriptors[0].payload_bytes(),
         2_560 * 1_216 * 4 + 2 * 2_560 * 152 * 2
     );
-}
 
-#[test]
-fn should_describe_a_quantized_vae_projection_at_its_dequantized_bf16_size() {
-    let descriptors = validate(
+    let mut vae_tensors = packed("decoder.mid_block.attentions.0.to_q", 512, 512);
+    vae_tensors.push(stored(
+        "decoder.conv_in.weight",
+        Dtype::BF16,
+        &[512, 3, 3, 32],
+    ));
+    let vae_descriptors = validate(
         Flux2KleinComponent::Vae,
-        &expected(&[("decoder.mid_block.attentions.0.to_q.weight", None)]),
-        packed("decoder.mid_block.attentions.0.to_q", 512, 512),
+        &expected(&[
+            ("decoder.conv_in.weight", None),
+            ("decoder.mid_block.attentions.0.to_q.weight", None),
+        ]),
+        vae_tensors,
     )
-    .expect("a correctly packed VAE projection should validate");
-
-    assert_eq!(descriptors[0].dtype(), Dtype::BF16);
-    assert_eq!(descriptors[0].payload_bytes(), 512 * 512 * 2);
+    .expect("VAE kernel and quantized attention projection should validate");
+    assert_eq!(vae_descriptors[0].shape(), [512, 32, 3, 3]);
+    assert_eq!(vae_descriptors[1].dtype(), Dtype::BF16);
+    assert_eq!(vae_descriptors[1].payload_bytes(), 512 * 512 * 2);
 }
 
 #[test]
-fn should_describe_a_vae_convolution_kernel_in_the_diffusers_layout() {
-    let descriptors = validate(
-        Flux2KleinComponent::Vae,
-        &expected(&[("decoder.conv_in.weight", None)]),
-        vec![stored(
-            "decoder.conv_in.weight",
-            Dtype::BF16,
-            &[512, 3, 3, 32],
-        )],
-    )
-    .expect("an MLX-layout kernel should validate");
-
-    assert_eq!(descriptors[0].shape(), [512, 32, 3, 3]);
-}
-
-#[test]
-fn should_ignore_the_text_encoder_rotary_inverse_frequencies() {
-    let descriptors = validate(
-        Flux2KleinComponent::TextEncoder,
-        &expected(&[("model.norm.weight", Some(&[2_560]))]),
-        vec![
-            stored("norm.weight", Dtype::BF16, &[2_560]),
-            stored("rotary_emb.inv_freq", Dtype::F32, &[64]),
-        ],
-    )
-    .expect("the stored inverse frequencies should be ignored");
-
-    assert_eq!(descriptors.len(), 1);
-}
-
-#[test]
-fn should_refuse_rotary_inverse_frequencies_outside_the_text_encoder() {
-    let refusal = validate(
-        Flux2KleinComponent::Vae,
-        &expected(&[("bn.running_mean", None)]),
-        vec![
-            stored("bn.running_mean", Dtype::BF16, &[128]),
-            stored("rotary_emb.inv_freq", Dtype::F32, &[64]),
-        ],
-    );
-
+fn should_refuse_missing_unsupported_or_malformed_component_tensors() {
     assert!(matches!(
-        refusal,
+        validate(
+            Flux2KleinComponent::Vae,
+            &expected(&[("bn.running_mean", None)]),
+            vec![
+                stored("bn.running_mean", Dtype::BF16, &[128]),
+                stored("rotary_emb.inv_freq", Dtype::F32, &[64]),
+            ],
+        ),
         Err(Flux2KleinArtifactError::UnsupportedTensor { .. })
     ));
-}
-
-#[test]
-fn should_refuse_a_missing_diffusers_tensor() {
-    let refusal = validate(
-        Flux2KleinComponent::Transformer,
-        &expected(&[("proj_out.weight", None), ("x_embedder.weight", None)]),
-        vec![stored("proj_out.weight", Dtype::BF16, &[128, 3_072])],
-    );
 
     assert!(matches!(
-        refusal,
+        validate(
+            Flux2KleinComponent::Transformer,
+            &expected(&[("proj_out.weight", None)]),
+            vec![
+                stored("proj_out.weight", Dtype::BF16, &[128, 3_072]),
+                stored("lm_head.weight", Dtype::BF16, &[8, 8]),
+            ],
+        ),
+        Err(Flux2KleinArtifactError::UnsupportedTensor { tensor_name, .. })
+            if tensor_name == "lm_head.weight"
+    ));
+
+    assert!(matches!(
+        validate(
+            Flux2KleinComponent::Transformer,
+            &expected(&[("proj_out.weight", None), ("x_embedder.weight", None)]),
+            vec![stored("proj_out.weight", Dtype::BF16, &[128, 3_072])],
+        ),
         Err(Flux2KleinArtifactError::MissingTensor { tensor_name, .. })
             if tensor_name == "x_embedder.weight"
     ));
-}
-
-#[test]
-fn should_refuse_scales_without_biases() {
-    let mut stored_tensors = packed("proj_out", 128, 3_072);
-    stored_tensors.retain(|tensor| !tensor.tensor_name.ends_with(".biases"));
-
-    let refusal = validate(
-        Flux2KleinComponent::Transformer,
-        &expected(&[("proj_out.weight", None)]),
-        stored_tensors,
-    );
 
     assert!(matches!(
-        refusal,
-        Err(Flux2KleinArtifactError::QuantizedTensorPacking { .. })
-    ));
-}
-
-#[test]
-fn should_refuse_a_group_size_other_than_64() {
-    let stored_tensors = vec![
-        stored("proj_out.weight", Dtype::U32, &[128, 384]),
-        stored("proj_out.scales", Dtype::BF16, &[128, 96]),
-        stored("proj_out.biases", Dtype::BF16, &[128, 96]),
-    ];
-
-    let refusal = validate(
-        Flux2KleinComponent::Transformer,
-        &expected(&[("proj_out.weight", None)]),
-        stored_tensors,
-    );
-
-    assert!(matches!(
-        refusal,
-        Err(Flux2KleinArtifactError::QuantizedTensorPacking { .. })
-    ));
-}
-
-#[test]
-fn should_refuse_a_dense_tensor_that_is_not_bf16() {
-    let refusal = validate(
-        Flux2KleinComponent::Vae,
-        &expected(&[("bn.running_var", None)]),
-        vec![stored("bn.running_var", Dtype::F32, &[128])],
-    );
-
-    assert!(matches!(
-        refusal,
+        validate(
+            Flux2KleinComponent::Vae,
+            &expected(&[("bn.running_var", None)]),
+            vec![stored("bn.running_var", Dtype::F32, &[128])],
+        ),
         Err(Flux2KleinArtifactError::TensorDtype { .. })
     ));
-}
-
-#[test]
-fn should_refuse_a_projection_whose_shape_disagrees_with_the_configuration() {
-    let refusal = validate(
-        Flux2KleinComponent::Transformer,
-        &expected(&[("proj_out.weight", Some(&[128, 3_072]))]),
-        packed("proj_out", 128, 2_048),
-    );
 
     assert!(matches!(
-        refusal,
+        validate(
+            Flux2KleinComponent::Transformer,
+            &expected(&[("proj_out.weight", Some(&[128, 3_072]))]),
+            packed("proj_out", 128, 2_048),
+        ),
         Err(Flux2KleinArtifactError::TensorShape { .. })
     ));
 }
 
 #[test]
-fn should_refuse_a_tensor_no_diffusers_name_maps_to() {
-    let mut stored_tensors = vec![stored("proj_out.weight", Dtype::BF16, &[128, 3_072])];
-    stored_tensors.push(stored("lm_head.weight", Dtype::BF16, &[8, 8]));
+fn should_refuse_broken_quantized_packing_and_shard_index_disagreements() {
+    let mut without_biases = packed("proj_out", 128, 3_072);
+    without_biases.retain(|tensor| !tensor.tensor_name.ends_with(".biases"));
+    for broken_packing in [
+        without_biases,
+        vec![
+            stored("proj_out.weight", Dtype::U32, &[128, 384]),
+            stored("proj_out.scales", Dtype::BF16, &[128, 96]),
+            stored("proj_out.biases", Dtype::BF16, &[128, 96]),
+        ],
+        vec![
+            stored("proj_out.weight", Dtype::U32, &[128, 0]),
+            stored("proj_out.scales", Dtype::BF16, &[128, 0]),
+            stored("proj_out.biases", Dtype::BF16, &[128, 0]),
+        ],
+    ] {
+        assert!(matches!(
+            validate(
+                Flux2KleinComponent::Transformer,
+                &expected(&[("proj_out.weight", None)]),
+                broken_packing,
+            ),
+            Err(Flux2KleinArtifactError::QuantizedTensorPacking { .. })
+        ));
+    }
 
-    let refusal = validate(
-        Flux2KleinComponent::Transformer,
-        &expected(&[("proj_out.weight", None)]),
-        stored_tensors,
-    );
-
-    assert!(matches!(
-        refusal,
-        Err(Flux2KleinArtifactError::UnsupportedTensor { tensor_name, .. })
-            if tensor_name == "lm_head.weight"
-    ));
-}
-
-#[test]
-fn should_refuse_a_tensor_the_index_places_in_another_shard() {
-    let index = Mlx4BitShardIndex {
+    let expected_proj_out = expected(&[("proj_out.weight", None)]);
+    let single_shard = || {
+        (
+            SHARD_FILE_NAME.to_owned(),
+            RawSafetensorsInventory {
+                tensor_descriptors: vec![stored("proj_out.weight", Dtype::BF16, &[128, 3_072])],
+                shard_payload_bytes: 0,
+            },
+        )
+    };
+    let wrong_shard_index = Mlx4BitShardIndex {
         weight_map: BTreeMap::from([("proj_out.weight".to_owned(), "1.safetensors".to_owned())]),
         shard_file_names: vec!["1.safetensors".to_owned()],
     };
-    let shard_inventory = RawSafetensorsInventory {
-        tensor_descriptors: vec![stored("proj_out.weight", Dtype::BF16, &[128, 3_072])],
-        shard_payload_bytes: 0,
-    };
-
-    let refusal = validate_component_tensors(
-        Flux2KleinComponent::Transformer,
-        &expected(&[("proj_out.weight", None)]),
-        &index,
-        vec![(SHARD_FILE_NAME.to_owned(), shard_inventory)],
-    );
-
-    assert!(matches!(
-        refusal,
-        Err(Flux2KleinArtifactError::ShardIndexDisagreement { .. })
-    ));
-}
-
-#[test]
-fn should_refuse_a_tensor_stored_in_two_shards() {
-    let index = Mlx4BitShardIndex {
+    let duplicate_shard_index = Mlx4BitShardIndex {
         weight_map: BTreeMap::from([("proj_out.weight".to_owned(), SHARD_FILE_NAME.to_owned())]),
         shard_file_names: vec![SHARD_FILE_NAME.to_owned()],
     };
-    let shard_inventory = || RawSafetensorsInventory {
-        tensor_descriptors: vec![stored("proj_out.weight", Dtype::BF16, &[128, 3_072])],
-        shard_payload_bytes: 0,
-    };
-
-    let refusal = validate_component_tensors(
-        Flux2KleinComponent::Transformer,
-        &expected(&[("proj_out.weight", None)]),
-        &index,
-        vec![
-            (SHARD_FILE_NAME.to_owned(), shard_inventory()),
-            (SHARD_FILE_NAME.to_owned(), shard_inventory()),
-        ],
-    );
-
-    assert!(matches!(
-        refusal,
-        Err(Flux2KleinArtifactError::ShardIndexDisagreement { .. })
-    ));
-}
-
-#[test]
-fn should_refuse_a_packed_projection_with_no_input_width() {
-    let stored_tensors = vec![
-        stored("proj_out.weight", Dtype::U32, &[128, 0]),
-        stored("proj_out.scales", Dtype::BF16, &[128, 0]),
-        stored("proj_out.biases", Dtype::BF16, &[128, 0]),
-    ];
-
-    let refusal = validate(
-        Flux2KleinComponent::Transformer,
-        &expected(&[("proj_out.weight", None)]),
-        stored_tensors,
-    );
-
-    assert!(matches!(
-        refusal,
-        Err(Flux2KleinArtifactError::QuantizedTensorPacking { .. })
-    ));
+    for (shard_index, shard_inventories) in [
+        (wrong_shard_index, vec![single_shard()]),
+        (duplicate_shard_index, vec![single_shard(), single_shard()]),
+    ] {
+        assert!(matches!(
+            validate_component_tensors(
+                Flux2KleinComponent::Transformer,
+                &expected_proj_out,
+                &shard_index,
+                shard_inventories,
+            ),
+            Err(Flux2KleinArtifactError::ShardIndexDisagreement { .. })
+        ));
+    }
 }

@@ -54,119 +54,6 @@ fn active_image() -> ActiveImageGeneration {
     }
 }
 
-fn assert_protocol_violation<T: std::fmt::Debug>(
-    validation_outcome: Result<T, WorkerControlError>,
-    expected_description: &'static str,
-) {
-    match validation_outcome {
-        Err(WorkerControlError::WorkerProtocolViolation { description }) => {
-            assert_eq!(description, expected_description);
-        }
-        other => panic!("expected a worker protocol violation, got {other:?}"),
-    }
-}
-
-#[test]
-fn should_accept_the_first_conforming_progress_event() {
-    let active_image = active_image();
-
-    let validation_outcome = validate_image_generation_progress(
-        &active_image,
-        ImageGenerationPhase::Denoising,
-        2,
-        4,
-        150,
-    );
-
-    assert!(
-        validation_outcome.is_ok(),
-        "fresh conforming progress must be accepted: {validation_outcome:?}"
-    );
-}
-
-#[test]
-fn should_reject_progress_whose_total_steps_disagree_with_the_admitted_settings() {
-    let active_image = active_image();
-
-    let validation_outcome = validate_image_generation_progress(
-        &active_image,
-        ImageGenerationPhase::Denoising,
-        2,
-        8,
-        150,
-    );
-
-    assert_protocol_violation(validation_outcome, "invalid image generation progress");
-}
-
-#[test]
-fn should_reject_progress_after_a_terminal_outcome() {
-    let mut active_image = active_image();
-    active_image.terminal_outcome = Some(Err(ImageGenerationFailureReason::EngineBusy));
-
-    let validation_outcome = validate_image_generation_progress(
-        &active_image,
-        ImageGenerationPhase::Denoising,
-        2,
-        4,
-        150,
-    );
-
-    assert_protocol_violation(validation_outcome, "invalid image generation progress");
-}
-
-#[test]
-fn should_reject_progress_reporting_more_completed_steps_than_the_event_total() {
-    let active_image = active_image();
-
-    let validation_outcome = validate_image_generation_progress(
-        &active_image,
-        ImageGenerationPhase::Denoising,
-        5,
-        4,
-        150,
-    );
-
-    assert_protocol_violation(validation_outcome, "invalid image generation progress");
-}
-
-#[test]
-fn should_accept_progress_repeating_the_latest_observed_step_and_time() {
-    let mut active_image = active_image();
-    active_image.latest_phase = Some(ImageGenerationPhase::Denoising);
-    active_image.latest_completed_steps = 2;
-    active_image.latest_elapsed_millis = 150;
-
-    let validation_outcome = validate_image_generation_progress(
-        &active_image,
-        ImageGenerationPhase::Denoising,
-        2,
-        4,
-        150,
-    );
-
-    assert!(
-        validation_outcome.is_ok(),
-        "an exactly repeated observation is not a regression: {validation_outcome:?}"
-    );
-}
-
-#[test]
-fn should_reject_progress_ranked_below_the_latest_observed_phase() {
-    let mut active_image = active_image();
-    active_image.latest_phase = Some(ImageGenerationPhase::Decoding);
-
-    let validation_outcome = validate_image_generation_progress(
-        &active_image,
-        ImageGenerationPhase::Denoising,
-        3,
-        4,
-        150,
-    );
-
-    assert_protocol_violation(validation_outcome, "invalid image generation progress");
-}
-
 fn matching_result_metadata(elapsed_millis: u64) -> ImageGenerationResultMetadata {
     ImageGenerationResultMetadata {
         width_pixels: 512,
@@ -185,143 +72,153 @@ fn png_encoded_image() -> GeneratedImage {
     }
 }
 
-#[test]
-fn should_accept_a_completed_image_matching_the_admitted_settings() {
-    let active_image = active_image();
-
-    let validation_outcome = validate_image_completed_result(
-        &active_image,
-        &png_encoded_image(),
-        &matching_result_metadata(500),
-    );
-
-    assert!(
-        validation_outcome.is_ok(),
-        "a conforming completed image must be accepted: {validation_outcome:?}"
-    );
+fn assert_protocol_violation<T: std::fmt::Debug>(
+    validation_outcome: Result<T, WorkerControlError>,
+    expected_description: &'static str,
+) {
+    match validation_outcome {
+        Err(WorkerControlError::WorkerProtocolViolation { description }) => {
+            assert_eq!(description, expected_description);
+        }
+        other => panic!("expected a worker protocol violation, got {other:?}"),
+    }
 }
 
 #[test]
-fn should_reject_a_completed_image_with_a_non_png_mime_type() {
-    let active_image = active_image();
-    let jpeg_encoded_image = GeneratedImage {
+fn should_validate_image_generation_progress_and_reject_monotonicity_or_step_violations() {
+    let fresh_image = active_image();
+    assert!(
+        validate_image_generation_progress(
+            &fresh_image,
+            ImageGenerationPhase::Denoising,
+            2,
+            4,
+            150
+        )
+        .is_ok()
+    );
+
+    let mut mid_progress_image = active_image();
+    mid_progress_image.latest_phase = Some(ImageGenerationPhase::Denoising);
+    mid_progress_image.latest_completed_steps = 2;
+    mid_progress_image.latest_elapsed_millis = 150;
+    assert!(
+        validate_image_generation_progress(
+            &mid_progress_image,
+            ImageGenerationPhase::Denoising,
+            2,
+            4,
+            150,
+        )
+        .is_ok()
+    );
+
+    let mut decoding_image = active_image();
+    decoding_image.latest_phase = Some(ImageGenerationPhase::Decoding);
+
+    let mut terminated_image = active_image();
+    terminated_image.terminal_outcome = Some(Err(ImageGenerationFailureReason::EngineBusy));
+
+    for (target_image, completed_steps, total_steps) in [
+        (&fresh_image, 2, 8),
+        (&fresh_image, 5, 4),
+        (&decoding_image, 3, 4),
+        (&terminated_image, 2, 4),
+    ] {
+        let invalid_outcome = validate_image_generation_progress(
+            target_image,
+            ImageGenerationPhase::Denoising,
+            completed_steps,
+            total_steps,
+            150,
+        );
+        assert_protocol_violation(invalid_outcome, "invalid image generation progress");
+    }
+}
+
+#[test]
+fn should_validate_completed_image_result_and_reject_invalid_payloads_or_late_completions() {
+    let fresh_image = active_image();
+    assert!(
+        validate_image_completed_result(
+            &fresh_image,
+            &png_encoded_image(),
+            &matching_result_metadata(500),
+        )
+        .is_ok()
+    );
+
+    let mut boundary_elapsed_image = active_image();
+    boundary_elapsed_image.latest_elapsed_millis = 500;
+    assert!(
+        validate_image_completed_result(
+            &boundary_elapsed_image,
+            &png_encoded_image(),
+            &matching_result_metadata(500),
+        )
+        .is_ok()
+    );
+
+    let jpeg_image = GeneratedImage {
         mime_type: String::from("image/jpeg"),
         encoded_bytes: vec![1, 2, 3],
     };
-
-    let validation_outcome = validate_image_completed_result(
-        &active_image,
-        &jpeg_encoded_image,
-        &matching_result_metadata(500),
-    );
-
-    assert_protocol_violation(validation_outcome, "invalid completed image result");
-}
-
-#[test]
-fn should_reject_a_completed_image_after_a_terminal_outcome() {
-    let mut active_image = active_image();
-    active_image.terminal_outcome = Some(Err(ImageGenerationFailureReason::EngineBusy));
-
-    let validation_outcome = validate_image_completed_result(
-        &active_image,
-        &png_encoded_image(),
-        &matching_result_metadata(500),
-    );
-
-    assert_protocol_violation(validation_outcome, "invalid completed image result");
-}
-
-#[test]
-fn should_reject_a_completed_image_with_empty_encoded_bytes() {
-    let active_image = active_image();
-    let empty_encoded_image = GeneratedImage {
+    let empty_png_image = GeneratedImage {
         mime_type: String::from("image/png"),
         encoded_bytes: Vec::new(),
     };
+    let mut terminated_image = active_image();
+    terminated_image.terminal_outcome = Some(Err(ImageGenerationFailureReason::EngineBusy));
 
-    let validation_outcome = validate_image_completed_result(
-        &active_image,
-        &empty_encoded_image,
-        &matching_result_metadata(500),
-    );
-
-    assert_protocol_violation(validation_outcome, "invalid completed image result");
+    for invalid_outcome in [
+        validate_image_completed_result(&fresh_image, &jpeg_image, &matching_result_metadata(500)),
+        validate_image_completed_result(
+            &fresh_image,
+            &empty_png_image,
+            &matching_result_metadata(500),
+        ),
+        validate_image_completed_result(
+            &terminated_image,
+            &png_encoded_image(),
+            &matching_result_metadata(500),
+        ),
+    ] {
+        assert_protocol_violation(invalid_outcome, "invalid completed image result");
+    }
 }
 
 #[test]
-fn should_accept_completed_elapsed_time_equal_to_the_latest_observed_progress() {
-    let mut active_image = active_image();
-    active_image.latest_elapsed_millis = 500;
-
-    let validation_outcome = validate_image_completed_result(
-        &active_image,
-        &png_encoded_image(),
-        &matching_result_metadata(500),
-    );
-
-    assert!(
-        validation_outcome.is_ok(),
-        "completion time exactly equal to the latest progress is not a regression: \
-         {validation_outcome:?}"
-    );
-}
-
-#[test]
-fn should_measure_every_finalization_window_from_the_admitted_request_timestamps() {
-    let mut active_image = active_image();
+fn should_measure_image_finalization_durations_and_reject_missing_terminal_receipt() {
+    let mut measured_image = active_image();
     let admitted_at = tokio::time::Instant::now();
-    active_image.admitted_at = admitted_at;
-    active_image.execution_started_at = admitted_at + std::time::Duration::from_millis(300);
-    active_image.terminal_received_at = Some(admitted_at + std::time::Duration::from_millis(800));
+    measured_image.admitted_at = admitted_at;
+    measured_image.execution_started_at = admitted_at + std::time::Duration::from_millis(300);
+    measured_image.terminal_received_at = Some(admitted_at + std::time::Duration::from_millis(800));
     let finalized_at = admitted_at + std::time::Duration::from_millis(1_000);
 
-    let finalization_durations = image_finalization_durations(&active_image, finalized_at)
-        .expect("a terminal-acknowledged image must produce finalization durations");
+    let durations = image_finalization_durations(&measured_image, finalized_at)
+        .expect("terminal-acknowledged image produces finalization durations");
+    assert_eq!(durations.total_elapsed_millis, 1_000);
+    assert_eq!(durations.queue_wait_elapsed_millis, 20);
+    assert_eq!(durations.swap_load_elapsed_millis, 30);
+    assert_eq!(durations.execution_elapsed_millis, 500);
+    assert_eq!(durations.finalization_elapsed_millis, 200);
 
-    assert_eq!(
-        finalization_durations.total_elapsed_millis, 1_000,
-        "total must span admission to finalization"
-    );
-    assert_eq!(finalization_durations.queue_wait_elapsed_millis, 20);
-    assert_eq!(finalization_durations.swap_load_elapsed_millis, 30);
-    assert_eq!(
-        finalization_durations.execution_elapsed_millis, 500,
-        "execution must span execution start to terminal receipt"
-    );
-    assert_eq!(
-        finalization_durations.finalization_elapsed_millis, 200,
-        "cleanup must span terminal receipt to finalization"
-    );
-}
+    let mut instant_image = active_image();
+    instant_image.admitted_at = admitted_at;
+    let instant_mark = admitted_at + std::time::Duration::from_millis(100);
+    instant_image.execution_started_at = instant_mark;
+    instant_image.terminal_received_at = Some(instant_mark);
+    let instant_durations = image_finalization_durations(&instant_image, instant_mark)
+        .expect("instant terminal receipt produces zero execution and cleanup windows");
+    assert_eq!(instant_durations.execution_elapsed_millis, 0);
+    assert_eq!(instant_durations.finalization_elapsed_millis, 0);
+    assert_eq!(instant_durations.total_elapsed_millis, 100);
 
-#[test]
-fn should_reject_finalization_without_a_recorded_terminal_receipt() {
-    let mut active_image = active_image();
-    active_image.terminal_received_at = None;
-    let finalized_at = tokio::time::Instant::now();
-
-    let finalization_outcome = image_finalization_durations(&active_image, finalized_at);
-
+    let mut unacknowledged_image = active_image();
+    unacknowledged_image.terminal_received_at = None;
     assert_protocol_violation(
-        finalization_outcome,
+        image_finalization_durations(&unacknowledged_image, tokio::time::Instant::now()),
         "image finalization lost terminal timing",
     );
-}
-
-#[test]
-fn should_report_zero_execution_and_cleanup_windows_for_an_instant_terminal_receipt() {
-    let mut active_image = active_image();
-    let admitted_at = tokio::time::Instant::now();
-    active_image.admitted_at = admitted_at;
-    active_image.execution_started_at = admitted_at + std::time::Duration::from_millis(100);
-    active_image.terminal_received_at = Some(admitted_at + std::time::Duration::from_millis(100));
-    let finalized_at = admitted_at + std::time::Duration::from_millis(100);
-
-    let finalization_durations = image_finalization_durations(&active_image, finalized_at)
-        .expect("a terminal-acknowledged image must produce finalization durations");
-
-    assert_eq!(finalization_durations.execution_elapsed_millis, 0);
-    assert_eq!(finalization_durations.finalization_elapsed_millis, 0);
-    assert_eq!(finalization_durations.total_elapsed_millis, 100);
 }

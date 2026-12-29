@@ -21,195 +21,8 @@ fn test_runtime() -> MlxRuntime {
     .expect("the direct MLX runtime should initialize")
 }
 
-/// A packed codebook page whose every word encodes its own expert and row.
-fn packed_codebook_page(runtime: &MlxRuntime) -> Qwen3_5PagedExpertWeights {
-    Qwen3_5PagedExpertWeights {
-        gate_projection: tagged_codebook_projection(runtime, 1),
-        up_projection: tagged_codebook_projection(runtime, 2),
-        down_projection: tagged_codebook_projection(runtime, 3),
-        gate_activation_rotation:
-            jangtq2_qwen35::configuration::Jangtq2CodebookRotation::Hadamard32,
-        up_activation_rotation: jangtq2_qwen35::configuration::Jangtq2CodebookRotation::Hadamard32,
-        down_activation_rotation:
-            jangtq2_qwen35::configuration::Jangtq2CodebookRotation::Hadamard32,
-        single_expert_views: std::rc::Rc::new(std::cell::OnceCell::new()),
-    }
-}
-
-fn packed_words_of(projection: &Qwen3_5AffineWeights) -> (Vec<u32>, u32) {
-    match projection {
-        Qwen3_5AffineWeights::Jangtq2Codebook {
-            packed_code_words,
-            codebook_bit_width,
-            ..
-        } => (
-            packed_code_words
-                .to_vec_u32()
-                .expect("the packed words should read back"),
-            *codebook_bit_width,
-        ),
-        other => panic!("the subset must keep the packed codebook representation, got {other:?}"),
-    }
-}
-
-#[test]
-#[file_serial]
-fn should_select_experts_in_the_requested_order_and_keep_the_representation() {
-    let runtime = test_runtime();
-    let page = packed_codebook_page(&runtime);
-    let subset = page
-        .select_experts(&runtime, &[3, 1])
-        .expect("two experts should select");
-    let (subset_words, codebook_bit_width) = packed_words_of(&subset.down_projection);
-    let (page_words, _) = packed_words_of(&page.down_projection);
-    let expert_word_count = OUTPUT_ROWS * WORDS_PER_ROW;
-    assert_eq!(codebook_bit_width, 2);
-    assert_eq!(subset_words.len(), 2 * expert_word_count);
-    assert_eq!(
-        &subset_words[..expert_word_count],
-        &page_words[3 * expert_word_count..4 * expert_word_count],
-        "subset slot 0 must be page expert 3"
-    );
-    assert_eq!(
-        &subset_words[expert_word_count..],
-        &page_words[expert_word_count..2 * expert_word_count],
-        "subset slot 1 must be page expert 1"
-    );
-    assert_eq!(subset.gate_projection.expert_count(), 2);
-    assert_eq!(
-        subset.resident_payload_byte_count(),
-        page.resident_payload_byte_count() / 2,
-        "two of four experts hold half the page's bytes"
-    );
-    assert_eq!(
-        subset.gate_activation_rotation,
-        jangtq2_qwen35::configuration::Jangtq2CodebookRotation::Hadamard32
-    );
-}
-
-#[test]
-#[file_serial]
-fn should_select_a_single_expert_and_the_whole_page() {
-    let runtime = test_runtime();
-    let page = packed_codebook_page(&runtime);
-    let single = page
-        .select_experts(&runtime, &[0])
-        .expect("one expert should select");
-    assert_eq!(single.up_projection.expert_count(), 1);
-    let whole = page
-        .select_experts(&runtime, &[0, 1, 2, 3])
-        .expect("every expert should select");
-    assert_eq!(
-        packed_words_of(&whole.gate_projection).0,
-        packed_words_of(&page.gate_projection).0
-    );
-}
-
-#[test]
-#[file_serial]
-fn should_reject_slots_outside_the_page_and_empty_selections() {
-    let runtime = test_runtime();
-    let page = packed_codebook_page(&runtime);
-    let outside = page
-        .select_experts(&runtime, &[1, PAGE_EXPERT_COUNT])
-        .expect_err("a slot past the expert axis cannot be gathered");
-    assert!(outside.to_string().contains("outside a page"));
-    let empty = page
-        .select_experts(&runtime, &[])
-        .expect_err("an empty subset has no page to build");
-    assert!(empty.to_string().contains("at least one page slot"));
-}
-
-#[test]
-#[file_serial]
-fn should_concatenate_retained_experts_ahead_of_the_appended_page() {
-    let runtime = test_runtime();
-    let page = packed_codebook_page(&runtime);
-    let retained = page
-        .select_experts(&runtime, &[0, 1])
-        .expect("the retained half should select");
-    let appended = page
-        .select_experts(&runtime, &[2, 3])
-        .expect("the appended half should select");
-    let assembled = retained
-        .concatenate_expert_pages(&runtime, &appended)
-        .expect("pages that share a representation should concatenate");
-    assert_eq!(assembled.down_projection.expert_count(), PAGE_EXPERT_COUNT);
-    assert_eq!(
-        packed_words_of(&assembled.down_projection).0,
-        packed_words_of(&page.down_projection).0,
-        "retained experts occupy the first slots and the appended page follows them"
-    );
-    assert_eq!(
-        assembled.resident_payload_byte_count(),
-        page.resident_payload_byte_count()
-    );
-}
-
-#[test]
-#[file_serial]
-fn should_concatenate_a_single_retained_expert_with_a_single_miss() {
-    let runtime = test_runtime();
-    let page = packed_codebook_page(&runtime);
-    let retained = page
-        .select_experts(&runtime, &[0])
-        .expect("one retained expert should select");
-    let appended = page
-        .select_experts(&runtime, &[3])
-        .expect("one missing expert should select");
-    let assembled = retained
-        .concatenate_expert_pages(&runtime, &appended)
-        .expect("one expert on each side should concatenate");
-    let assembled_words = packed_words_of(&assembled.gate_projection).0;
-    let page_words = packed_words_of(&page.gate_projection).0;
-    let expert_word_count = OUTPUT_ROWS * WORDS_PER_ROW;
-    assert_eq!(assembled.gate_projection.expert_count(), 2);
-    assert_eq!(
-        &assembled_words[..expert_word_count],
-        &page_words[..expert_word_count]
-    );
-    assert_eq!(
-        &assembled_words[expert_word_count..],
-        &page_words[3 * expert_word_count..4 * expert_word_count]
-    );
-}
-
-#[test]
-#[file_serial]
-fn should_reject_concatenated_pages_that_do_not_share_rotations_or_codebook_width() {
-    let runtime = test_runtime();
-    let retained = packed_codebook_page(&runtime);
-    let mut rotated_differently = packed_codebook_page(&runtime);
-    rotated_differently.gate_activation_rotation =
-        jangtq2_qwen35::configuration::Jangtq2CodebookRotation::NoRotation;
-    let rotation_refusal = retained
-        .concatenate_expert_pages(&runtime, &rotated_differently)
-        .expect_err("different activation rotations cannot share one forward");
-    assert!(
-        rotation_refusal
-            .to_string()
-            .contains("activation rotations")
-    );
-    let mut narrower_codebook = packed_codebook_page(&runtime);
-    match &mut narrower_codebook.gate_projection {
-        Qwen3_5AffineWeights::Jangtq2Codebook {
-            codebook_bit_width, ..
-        } => *codebook_bit_width = 3,
-        _ => panic!("the test page is a codebook projection"),
-    }
-    let width_refusal = retained
-        .concatenate_expert_pages(&runtime, &narrower_codebook)
-        .expect_err("different codebook widths cannot share one expert axis");
-    assert!(
-        width_refusal
-            .to_string()
-            .contains("quantization representation")
-    );
-}
-
 /// One packed codebook projection whose every word encodes its own expert
-/// and row, tagged so the gate, up, and down pages of a test page carry
-/// distinct, predictable values.
+/// and row, tagged so the gate, up, and down pages carry distinct values.
 fn tagged_codebook_projection(runtime: &MlxRuntime, projection_tag: u32) -> Qwen3_5AffineWeights {
     let packed_words: Vec<u32> = (0..PAGE_EXPERT_COUNT * OUTPUT_ROWS * WORDS_PER_ROW)
         .map(|word_index| projection_tag * 1_000 + word_index as u32)
@@ -242,4 +55,168 @@ fn tagged_codebook_projection(runtime: &MlxRuntime, projection_tag: u32) -> Qwen
         row_scales,
         codebook_bit_width: 2,
     }
+}
+
+/// A packed codebook page whose every word encodes its own expert and row.
+fn packed_codebook_page(runtime: &MlxRuntime) -> Qwen3_5PagedExpertWeights {
+    let hadamard_rotation = jangtq2_qwen35::configuration::Jangtq2CodebookRotation::Hadamard32;
+    Qwen3_5PagedExpertWeights {
+        gate_projection: tagged_codebook_projection(runtime, 1),
+        up_projection: tagged_codebook_projection(runtime, 2),
+        down_projection: tagged_codebook_projection(runtime, 3),
+        gate_activation_rotation: hadamard_rotation,
+        up_activation_rotation: hadamard_rotation,
+        down_activation_rotation: hadamard_rotation,
+        single_expert_views: std::rc::Rc::new(std::cell::OnceCell::new()),
+    }
+}
+
+fn packed_words_of(projection: &Qwen3_5AffineWeights) -> (Vec<u32>, u32) {
+    match projection {
+        Qwen3_5AffineWeights::Jangtq2Codebook {
+            packed_code_words,
+            codebook_bit_width,
+            ..
+        } => (
+            packed_code_words
+                .to_vec_u32()
+                .expect("the packed words should read back"),
+            *codebook_bit_width,
+        ),
+        other => panic!("the subset must keep the packed codebook representation, got {other:?}"),
+    }
+}
+
+fn assert_matching_pages_concatenate_in_retained_then_appended_order(
+    runtime: &MlxRuntime,
+    page: &Qwen3_5PagedExpertWeights,
+) {
+    let expert_word_count = OUTPUT_ROWS * WORDS_PER_ROW;
+    let (page_down_words, _) = packed_words_of(&page.down_projection);
+    let (page_gate_words, _) = packed_words_of(&page.gate_projection);
+
+    let first_half = page.select_experts(runtime, &[0, 1]).expect("first half");
+    let second_half = page.select_experts(runtime, &[2, 3]).expect("second half");
+    let full_concatenated = first_half
+        .concatenate_expert_pages(runtime, &second_half)
+        .expect("halves sharing representation should concatenate");
+    assert_eq!(
+        packed_words_of(&full_concatenated.down_projection).0,
+        page_down_words
+    );
+    assert_eq!(
+        full_concatenated.resident_payload_byte_count(),
+        page.resident_payload_byte_count()
+    );
+
+    let single_retained = page.select_experts(runtime, &[0]).expect("single retained");
+    let single_miss = page.select_experts(runtime, &[3]).expect("single miss");
+    let pair_concatenated = single_retained
+        .concatenate_expert_pages(runtime, &single_miss)
+        .expect("single retained and single missing expert should concatenate");
+    let pair_words = packed_words_of(&pair_concatenated.gate_projection).0;
+    assert_eq!(pair_concatenated.gate_projection.expert_count(), 2);
+    assert_eq!(
+        &pair_words[..expert_word_count],
+        &page_gate_words[..expert_word_count]
+    );
+    assert_eq!(
+        &pair_words[expert_word_count..],
+        &page_gate_words[3 * expert_word_count..4 * expert_word_count]
+    );
+}
+
+#[test]
+#[file_serial]
+fn should_select_ordered_single_or_full_expert_subsets_and_concatenate_matching_pages() {
+    let runtime = test_runtime();
+    let page = packed_codebook_page(&runtime);
+    let expert_word_count = OUTPUT_ROWS * WORDS_PER_ROW;
+
+    let subset = page
+        .select_experts(&runtime, &[3, 1])
+        .expect("two ordered experts should select");
+    let (subset_words, codebook_bit_width) = packed_words_of(&subset.down_projection);
+    let (page_down_words, _) = packed_words_of(&page.down_projection);
+    assert_eq!(codebook_bit_width, 2);
+    assert_eq!(subset.gate_projection.expert_count(), 2);
+    assert_eq!(
+        &subset_words[..expert_word_count],
+        &page_down_words[3 * expert_word_count..4 * expert_word_count]
+    );
+    assert_eq!(
+        &subset_words[expert_word_count..],
+        &page_down_words[expert_word_count..2 * expert_word_count]
+    );
+    assert_eq!(
+        subset.resident_payload_byte_count(),
+        page.resident_payload_byte_count() / 2
+    );
+    assert_eq!(
+        subset.gate_activation_rotation,
+        jangtq2_qwen35::configuration::Jangtq2CodebookRotation::Hadamard32
+    );
+
+    let single_retained = page
+        .select_experts(&runtime, &[0])
+        .expect("one expert should select");
+    assert_eq!(single_retained.up_projection.expert_count(), 1);
+    let whole_selection = page
+        .select_experts(&runtime, &[0, 1, 2, 3])
+        .expect("every expert should select");
+    assert_eq!(
+        packed_words_of(&whole_selection.gate_projection).0,
+        packed_words_of(&page.gate_projection).0
+    );
+
+    assert_matching_pages_concatenate_in_retained_then_appended_order(&runtime, &page);
+}
+
+#[test]
+#[file_serial]
+fn should_reject_empty_or_out_of_range_selections_and_mismatched_page_concatenations() {
+    let runtime = test_runtime();
+    let page = packed_codebook_page(&runtime);
+
+    let out_of_bounds_error = page
+        .select_experts(&runtime, &[1, PAGE_EXPERT_COUNT])
+        .expect_err("a slot past the expert axis cannot be gathered");
+    assert!(out_of_bounds_error.to_string().contains("outside a page"));
+
+    let empty_selection_error = page
+        .select_experts(&runtime, &[])
+        .expect_err("an empty subset has no page to build");
+    assert!(
+        empty_selection_error
+            .to_string()
+            .contains("at least one page slot")
+    );
+
+    let mut rotated_differently = packed_codebook_page(&runtime);
+    rotated_differently.gate_activation_rotation =
+        jangtq2_qwen35::configuration::Jangtq2CodebookRotation::NoRotation;
+    let rotation_refusal = page
+        .concatenate_expert_pages(&runtime, &rotated_differently)
+        .expect_err("different activation rotations cannot share one forward");
+    assert!(
+        rotation_refusal
+            .to_string()
+            .contains("activation rotations")
+    );
+
+    let mut wider_codebook = packed_codebook_page(&runtime);
+    match &mut wider_codebook.gate_projection {
+        Qwen3_5AffineWeights::Jangtq2Codebook {
+            codebook_bit_width, ..
+        } => *codebook_bit_width = 3,
+        _ => panic!("the test page is a codebook projection"),
+    }
+    let width_refusal = page
+        .concatenate_expert_pages(&runtime, &wider_codebook)
+        .expect_err("different codebook widths cannot share one expert axis");
+    assert!(
+        width_refusal
+            .to_string()
+            .contains("quantization representation")
+    );
 }

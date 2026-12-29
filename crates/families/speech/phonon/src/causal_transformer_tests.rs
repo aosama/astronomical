@@ -30,10 +30,10 @@ fn layer_tensor(suffix: &str) -> String {
 
 /// Weights from the play, scaled down so activations stay moderate.
 fn shakespeare_weight(runtime: &MlxRuntime, byte_offset: usize, shape: &[i32]) -> MlxArray {
-    let value_count = shape.iter().product::<i32>() as usize;
-    let scaled: Vec<f32> = shakespeare_values(value_count, byte_offset)
+    let sample_count = shape.iter().product::<i32>() as usize;
+    let scaled: Vec<f32> = shakespeare_values(sample_count, byte_offset)
         .iter()
-        .map(|value| value * 0.2)
+        .map(|sample| sample * 0.2)
         .collect();
     upload(runtime, &scaled, shape)
 }
@@ -43,22 +43,25 @@ fn shakespeare_transformer(
     runtime: &MlxRuntime,
     attention_window: Option<usize>,
 ) -> CausalTransformer {
+    let unit_vector = [1.0; WIDTH as usize];
+    let zero_vector = [0.0; WIDTH as usize];
+    let half_vector = [0.5; WIDTH as usize];
     let named_arrays = vec![
         (
             layer_tensor("norm1.weight"),
-            upload(runtime, &[1.0; WIDTH as usize], &[WIDTH]),
+            upload(runtime, &unit_vector, &[WIDTH]),
         ),
         (
             layer_tensor("norm1.bias"),
-            upload(runtime, &[0.0; WIDTH as usize], &[WIDTH]),
+            upload(runtime, &zero_vector, &[WIDTH]),
         ),
         (
             layer_tensor("norm2.weight"),
-            upload(runtime, &[1.0; WIDTH as usize], &[WIDTH]),
+            upload(runtime, &unit_vector, &[WIDTH]),
         ),
         (
             layer_tensor("norm2.bias"),
-            upload(runtime, &[0.0; WIDTH as usize], &[WIDTH]),
+            upload(runtime, &zero_vector, &[WIDTH]),
         ),
         (
             layer_tensor("self_attn.in_proj.weight"),
@@ -78,11 +81,11 @@ fn shakespeare_transformer(
         ),
         (
             layer_tensor("layer_scale_1.scale"),
-            upload(runtime, &[0.5; WIDTH as usize], &[WIDTH]),
+            upload(runtime, &half_vector, &[WIDTH]),
         ),
         (
             layer_tensor("layer_scale_2.scale"),
-            upload(runtime, &[0.5; WIDTH as usize], &[WIDTH]),
+            upload(runtime, &half_vector, &[WIDTH]),
         ),
     ];
     let tensors = checkpoint_from_arrays(runtime, &named_arrays);
@@ -138,58 +141,57 @@ fn in_pieces(runtime: &MlxRuntime, transformer: &CausalTransformer, piece_length
 
 #[test]
 #[file_serial]
-fn should_give_the_same_states_frame_by_frame_as_all_at_once() {
+fn should_match_whole_sequence_states_across_streaming_windows_and_history_branches() {
     let runtime = initialize_test_runtime();
-    let transformer = shakespeare_transformer(&runtime, None);
-    assert_close(
-        &in_pieces(&runtime, &transformer, 1),
-        &in_pieces(&runtime, &transformer, SEQUENCE_LENGTH),
-        KERNEL_ROUNDING_TOLERANCE,
-    );
-}
 
-// Boundary: a block length that does not divide the sequence, longer than the window.
-#[test]
-#[file_serial]
-fn should_give_the_same_states_in_windowed_blocks_as_all_at_once() {
-    let runtime = initialize_test_runtime();
-    let transformer = shakespeare_transformer(&runtime, Some(3));
-    let all_at_once = in_pieces(&runtime, &transformer, SEQUENCE_LENGTH);
-    assert_close(
-        &in_pieces(&runtime, &transformer, 3),
-        &all_at_once,
-        KERNEL_ROUNDING_TOLERANCE,
+    let unrelated_tensors = checkpoint_from_arrays(
+        &runtime,
+        &[("unrelated.weight", upload(&runtime, &[1.0], &[1]))],
     );
-    assert_close(
-        &in_pieces(&runtime, &transformer, 2),
-        &all_at_once,
-        KERNEL_ROUNDING_TOLERANCE,
-    );
-    assert_close(
-        &in_pieces(&runtime, &transformer, 1),
-        &all_at_once,
-        KERNEL_ROUNDING_TOLERANCE,
-    );
-}
+    let unrelated_checkpoint = CheckpointTensors {
+        runtime: &runtime,
+        tensors: &unrelated_tensors,
+    };
+    let missing_shape = TransformerShape {
+        prefix: "missing",
+        layer_count: 1,
+        head_count: 2,
+        rotary_max_period: 10_000.0,
+        attention_window: None,
+        has_branch_scales: false,
+    };
+    assert!(CausalTransformer::load(&unrelated_checkpoint, &missing_shape).is_err());
 
-#[test]
-#[file_serial]
-fn should_leave_the_original_history_unchanged_when_a_branch_grows() {
-    let runtime = initialize_test_runtime();
-    let transformer = shakespeare_transformer(&runtime, None);
-    let whole_sequence = sequence(&runtime);
+    let full_transformer = shakespeare_transformer(&runtime, None);
+    assert_close(
+        &in_pieces(&runtime, &full_transformer, 1),
+        &in_pieces(&runtime, &full_transformer, SEQUENCE_LENGTH),
+        KERNEL_ROUNDING_TOLERANCE,
+    );
+
     let first_position = runtime
-        .slice(&whole_sequence, &[0, 0], &[1, WIDTH], &[1, 1])
+        .slice(&sequence(&runtime), &[0, 0], &[1, WIDTH], &[1, 1])
         .expect("slice");
-    let mut history = transformer.empty_history();
-    transformer
+    let mut history = full_transformer.empty_history();
+    full_transformer
         .forward(&runtime, &first_position, &mut history)
         .expect("forward");
     let mut branch = history.branch().expect("branch");
-    transformer
+    full_transformer
         .forward(&runtime, &first_position, &mut branch)
-        .expect("forward");
+        .expect("branch forward");
     assert_eq!(history.absolute_position_count(), 1);
     assert_eq!(history.stored_count(), 1);
     assert_eq!(branch.stored_count(), 2);
+
+    // Boundary: block lengths shorter than, equal to, and unaligned with the sequence and window.
+    let windowed_transformer = shakespeare_transformer(&runtime, Some(3));
+    let windowed_all_at_once = in_pieces(&runtime, &windowed_transformer, SEQUENCE_LENGTH);
+    for piece_length in [3, 2, 1] {
+        assert_close(
+            &in_pieces(&runtime, &windowed_transformer, piece_length),
+            &windowed_all_at_once,
+            KERNEL_ROUNDING_TOLERANCE,
+        );
+    }
 }
