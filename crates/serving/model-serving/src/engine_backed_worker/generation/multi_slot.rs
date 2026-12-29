@@ -283,10 +283,6 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
                 self.update_mlx_memory_limit(ceiling_bytes, generation, event_writer)
                     .await
             }
-            WorkerCommand::WarmZeroGpuModels { targets } => {
-                self.enqueue_zero_gpu_warm_targets(targets);
-                Ok(())
-            }
             WorkerCommand::SwapModel { .. } | WorkerCommand::ClearAstroSsdPromptCache { .. } => {
                 tracing::warn!(
                     active_slot_count,

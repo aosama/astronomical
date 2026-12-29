@@ -6,7 +6,7 @@ use crate::worker_memory_ledger_snapshot::WorkerMemoryLedgerSnapshot;
 use crate::{
     ChatGenerationCommand, DecisionTrainingCommand, DecisionsCommand, EmbeddingsCommand,
     ImageGenerationCommand, SpeechCommand, TranscriptionCommand, WorkerModelConfiguration,
-    WorkerStartupConfiguration, ZeroGpuWarmTarget,
+    WorkerStartupConfiguration,
 };
 
 /// Maximum serialized payload accepted inside one length-delimited worker frame,
@@ -299,9 +299,6 @@ pub enum WorkerCommand {
         /// Optional scoped model identity. `None` clears everything.
         model_id: Option<String>,
     },
-    /// Enqueues zero-GPU Neural Engine models for silent background warming and
-    /// parking while the worker is idle (issue #3547).
-    WarmZeroGpuModels { targets: Vec<ZeroGpuWarmTarget> },
     /// Runs a Qwen4 Layer-1 PLE N-gram compilation, 360-degree X-ray probe,
     /// causal ablation, or zero-hint verification job (issue #3578).
     NgramDatabase {

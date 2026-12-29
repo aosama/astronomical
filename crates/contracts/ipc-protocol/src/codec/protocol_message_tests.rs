@@ -210,13 +210,12 @@ async fn should_round_trip_idle_ceiling_and_mlx_memory_sample_messages() {
 }
 
 #[tokio::test(flavor = "current_thread", start_paused = true)]
-async fn should_round_trip_astro_ssd_prompt_cache_zero_gpu_and_ngram_messages() {
+async fn should_round_trip_astro_ssd_prompt_cache_and_ngram_messages() {
     for auxiliary_command in [
         WorkerCommand::ClearAstroSsdPromptCache { model_id: None },
         WorkerCommand::ClearAstroSsdPromptCache {
             model_id: Some("astronomical/requested-model".to_owned()),
         },
-        WorkerCommand::WarmZeroGpuModels { targets: vec![] },
         WorkerCommand::NgramDatabase {
             request_id: RequestId::new(91),
             job: ngram_database_contract::NgramWorkerJob {

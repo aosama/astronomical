@@ -179,7 +179,6 @@ async fn try_answer_control_command(
                 .await?;
         }
         maintenance_command @ (WorkerCommand::ClearAstroSsdPromptCache { .. }
-        | WorkerCommand::WarmZeroGpuModels { .. }
         | WorkerCommand::NgramDatabase { .. }) => {
             answer_maintenance_command(event_writer, maintenance_command).await?;
         }

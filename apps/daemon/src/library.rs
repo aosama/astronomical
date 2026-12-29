@@ -1,9 +1,9 @@
 //! Release-bundled model catalog and its local Library REST boundary.
 //!
 //! Pure catalog matching, Hugging Face Hub access, durable download stores,
-//! update persistence, and Neural Engine prewarm metadata live in the MLX-free
-//! `model-library` crate and are re-exported here alongside the daemon's HTTP
-//! endpoints and attributed background coordinators.
+//! and update persistence live in the MLX-free `model-library` crate and are
+//! re-exported here alongside the daemon's HTTP endpoints and attributed
+//! background coordinators.
 
 pub(crate) mod application;
 pub(crate) mod catalog;
@@ -12,7 +12,6 @@ pub(crate) mod model_discovery_refresh;
 pub(crate) mod model_folder_busy;
 pub(crate) mod model_folder_watch;
 pub(crate) mod model_updates;
-pub(crate) mod neural_engine_prewarm;
 mod removal_endpoint;
 mod reveal_endpoint;
 

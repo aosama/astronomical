@@ -39,7 +39,6 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
         WriteTransport: AsyncWrite + Unpin,
     {
         loop {
-            self.maybe_start_next_zero_gpu_preload().await;
             if !self.is_neural_engine_preparation_running {
                 if let Some(outcome) = self
                     .poll_settled_idle_wait_once(command_inbox, event_writer)
@@ -71,9 +70,6 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
             self.report_what_the_last_request_settled(event_writer)
                 .await?;
         }
-        if self.zero_gpu_preloader.has_in_flight() {
-            return self.wait_command_or_zero_gpu_preload(command_inbox).await;
-        }
         let has_autoregressive =
             matches!(self.loaded_runtime, Some(LoadedRuntime::Autoregressive(_)));
         match self
@@ -90,22 +86,6 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
                         Ok(None)
                     }
                 }
-            }
-        }
-    }
-
-    async fn wait_command_or_zero_gpu_preload(
-        &mut self,
-        command_inbox: &mut WorkerCommandInbox,
-    ) -> Result<Option<Option<WorkerCommand>>, WorkerRuntimeError> {
-        tokio::select! {
-            biased;
-            next_command = command_inbox.next_command() => Ok(Some(next_command?)),
-            completed = self.wait_in_flight_zero_gpu_preload_outcome() => {
-                if let Some((directory, outcome)) = completed {
-                    self.install_completed_zero_gpu_preload(directory, outcome);
-                }
-                Ok(None)
             }
         }
     }

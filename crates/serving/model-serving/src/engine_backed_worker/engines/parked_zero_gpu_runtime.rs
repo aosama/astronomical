@@ -1,7 +1,7 @@
 //! Bounded LRU pool of zero-GPU pure Apple Neural Engine autoregressive
 //! runtimes kept co-resident across both MLX/GPU and pure-ANE model swaps so
-//! switching between 2B, 4B, 9B, and GPU models takes `< 2 ms` with zero
-//! Core ML or `ANECompilerService` recompilation (issues #3538, #3547).
+//! switching back to an already-loaded ANE model takes `< 2 ms` with zero
+//! Core ML or `ANECompilerService` recompilation (issue #3538).
 
 use std::collections::VecDeque;
 
@@ -66,42 +66,11 @@ impl<Processor, Engine> ParkedZeroGpuRuntime<Processor, Engine> {
         }
     }
 
-    #[must_use]
-    pub(crate) fn parked_count(&self) -> usize {
-        self.parked.len()
-    }
-
-    /// Evicts oldest parked zero-GPU runtimes whenever the adopted memory
-    /// ceiling lowers the allowed co-resident pool capacity.
     pub(crate) fn evict_if_below_ceiling(&mut self, effective_ceiling_bytes: u64) {
         let capacity = max_parked_zero_gpu_runtimes(effective_ceiling_bytes);
         while self.parked.len() > capacity {
             self.parked.pop_front();
         }
-    }
-
-    #[must_use]
-    pub(crate) fn matches_active(
-        &self,
-        model_directory: &str,
-        runtime_configuration: &WorkerLoadedModelRuntimeConfiguration,
-    ) -> bool {
-        self.active_metadata.as_ref().is_some_and(|meta| {
-            meta.model_directory == model_directory
-                && &meta.runtime_configuration == runtime_configuration
-        })
-    }
-
-    #[must_use]
-    pub(crate) fn matches_parked(
-        &self,
-        model_directory: &str,
-        runtime_configuration: &WorkerLoadedModelRuntimeConfiguration,
-    ) -> bool {
-        self.parked.iter().any(|entry| {
-            entry.metadata.model_directory == model_directory
-                && &entry.metadata.runtime_configuration == runtime_configuration
-        })
     }
 
     pub(crate) fn parked_engines_mut(&mut self) -> impl Iterator<Item = &mut Engine> {
@@ -167,51 +136,6 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
                 loaded_model,
             },
             max_slots,
-        );
-    }
-
-    /// Parks a background-preloaded zero-GPU replacement directly into the LRU
-    /// pool without disturbing the currently active primary runtime.
-    pub(in crate::engine_backed_worker) fn park_preloaded_zero_gpu_replacement(
-        &mut self,
-        model_directory: String,
-        replacement: LoadedReplacementOf<Engines>,
-    ) {
-        let max_slots = self.max_parked_zero_gpu_slots();
-        if max_slots == 0
-            || self
-                .parked_zero_gpu_runtime
-                .matches_active(&model_directory, &replacement.runtime_configuration)
-        {
-            return;
-        }
-        let LoadedRuntime::Autoregressive(loaded_model) = replacement.replacement_runtime else {
-            return;
-        };
-        if !loaded_model.engine.uses_zero_mlx_gpu_memory() {
-            return;
-        }
-        let model_id = replacement.runtime_configuration.model_id().to_owned();
-        let metadata = ZeroGpuRuntimeMetadata {
-            model_directory,
-            runtime_configuration: replacement.runtime_configuration,
-            model_swapped_event: replacement.model_swapped_event,
-            minimum_mlx_memory_ceiling_bytes: replacement.minimum_mlx_memory_ceiling_bytes,
-            engine_placement: replacement.engine_placement,
-            load_status_events: replacement.load_status_events.engine_status_events,
-        };
-        self.parked_zero_gpu_runtime.insert_entry(
-            ParkedZeroGpuEntry {
-                metadata,
-                loaded_model,
-            },
-            max_slots,
-        );
-        tracing::info!(
-            model_id,
-            parked_count = self.parked_zero_gpu_runtime.parked_count(),
-            max_slots,
-            "parked background-warmed zero-GPU Neural Engine runtime"
         );
     }
 

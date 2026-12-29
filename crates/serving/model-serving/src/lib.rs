@@ -51,7 +51,7 @@ pub use ::model_primitives::*;
 
 // The text generation shell and optional text families (issues #2340, #2994).
 #[cfg(feature = "family-bonsai-ane")]
-pub use ::bonsai_ane::{BonsaiAneLoadError, BonsaiAnePrewarmSummary, prewarm_bonsai_ane_bundle};
+pub use ::bonsai_ane::BonsaiAneLoadError;
 #[cfg(feature = "family-qwen35")]
 pub use ::qwen35::*;
 pub use ::text_generation::*;

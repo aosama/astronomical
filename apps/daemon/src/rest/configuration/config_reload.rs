@@ -248,9 +248,9 @@ pub(super) fn effective_ceiling_violates_worker_limit(
     effective_ceiling_bytes == 0 || effective_ceiling_bytes > machine_ceiling_bytes
 }
 
-/// Commits `candidate_resolved` as the live configuration, pushes the new
-/// idle-unload span to the worker, and wakes background Neural Engine prewarm.
-fn commit_live_config_and_wake_prewarm(
+/// Commits `candidate_resolved` as the live configuration and pushes the new
+/// idle-unload span to the worker.
+fn commit_live_config(
     application_state: &ApplicationState,
     reloadable_config: &std::sync::RwLock<crate::ResolvedRuntimeConfig>,
     candidate_resolved: crate::ResolvedRuntimeConfig,
@@ -260,8 +260,6 @@ fn commit_live_config_and_wake_prewarm(
         .write()
         .unwrap_or_else(|poisoned_lock| poisoned_lock.into_inner());
     *live_config = candidate_resolved;
-    drop(live_config);
-    notify_neural_engine_prewarm_wakeup(application_state);
 }
 
 /// Wraps a `ConfigReloadResponse` with the candidate and effective worker
@@ -295,11 +293,7 @@ async fn respond_to_reload_decision(
 ) -> Response {
     match reload_decision {
         ConfigReloadDecision::NoWorkerRestart { .. } => {
-            commit_live_config_and_wake_prewarm(
-                application_state,
-                reloadable_config,
-                candidate_resolved,
-            );
+            commit_live_config(application_state, reloadable_config, candidate_resolved);
             reload_json_response(
                 StatusCode::OK,
                 ConfigReloadResponse::reloaded(reloaded_fields, discovered_model_count),
@@ -321,7 +315,6 @@ async fn respond_to_reload_decision(
             );
             apply_idle_model_unload_span(application_state, &candidate_resolved);
             drop(live_config);
-            notify_neural_engine_prewarm_wakeup(application_state);
             reload_json_response(
                 StatusCode::OK,
                 ConfigReloadResponse::restart_required(
@@ -375,11 +368,7 @@ async fn restart_worker(
             let Some(reloadable_config) = application_state.reloadable_config.as_ref() else {
                 return internal_config_lock_error_response(discovered_model_count);
             };
-            commit_live_config_and_wake_prewarm(
-                application_state,
-                reloadable_config,
-                candidate_resolved,
-            );
+            commit_live_config(application_state, reloadable_config, candidate_resolved);
             reload_json_response(
                 StatusCode::OK,
                 ConfigReloadResponse::worker_restart_completed(
@@ -419,15 +408,6 @@ fn apply_idle_model_unload_span(
 ) {
     if let Some(worker_handle) = application_state.worker_control.as_ref() {
         worker_handle.set_idle_model_unload_seconds(candidate_resolved.idle_model_unload_seconds);
-    }
-}
-
-/// Wakes background Neural Engine pre-specialization after a committed config
-/// reload so replaced or newly discovered bundles prewarm without waiting for a
-/// daemon restart.
-fn notify_neural_engine_prewarm_wakeup(application_state: &ApplicationState) {
-    if let Some(wakeup) = application_state.neural_engine_prewarm_wakeup.as_ref() {
-        wakeup.notify_one();
     }
 }
 

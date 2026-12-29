@@ -38,11 +38,11 @@ use neural_engine::documents::vision_tower::VisionTowerShape;
 use neural_engine::documents::vocabulary_head::vocabulary_head_interface;
 use thiserror::Error;
 
+use crate::aned_cache_budget::should_warm_wider_prefill_buckets;
 use crate::bucket_preparation::prepare_base_tier_prefill_units;
 use crate::compiler_gate::AneCompilerGate;
 use crate::coreml_cache_hygiene::sweep_current_app_orphaned_e5_staging_bundles;
 use crate::dflash_speculation::BonsaiAneDrafterState;
-use crate::prewarm::should_warm_wider_prefill_buckets;
 use crate::speculative_warmup::BackgroundSpeculativeWarmup;
 
 /// Why a pre-compiled pure-ANE bundle could not be loaded.
@@ -197,7 +197,7 @@ pub fn load_bonsai_ane_bundle_with_options(
     let startup_tier = manifest.default_startup_tier_slots();
     let compiler_gate = AneCompilerGate::new(startup_tier);
     // Pause background DFlash2 threads on co-resident parked bundles while
-    // loading startup units (including silent background preloads).
+    // loading startup units for an active foreground load.
     let _startup_compile_guard = compiler_gate.enter_foreground_compile(startup_tier);
     let total_units = count_startup_compilation_units(&manifest);
     let load_progress = BundleLoadProgress::new(progress, total_units);

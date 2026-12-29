@@ -162,21 +162,13 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
             "starting model swap"
         );
         let requested_runtime_config = model_configuration.runtime_configuration();
-        if let Some(prewarmed_or_parked) = self
-            .take_parked_or_in_flight_zero_gpu_replacement(
-                model_directory,
-                &requested_runtime_config,
-                event_writer,
-            )
-            .await?
+        if let Some(parked) = self
+            .take_matching_parked_zero_gpu_replacement(model_directory, &requested_runtime_config)
         {
             self.release_or_park_before_swap_load();
-            self.record_active_zero_gpu_metadata_if_applicable(
-                model_directory,
-                &prewarmed_or_parked,
-            );
+            self.record_active_zero_gpu_metadata_if_applicable(model_directory, &parked);
             return self
-                .install_loaded_replacement(prewarmed_or_parked, &model_configuration, event_writer)
+                .install_loaded_replacement(parked, &model_configuration, event_writer)
                 .await;
         }
         let model_factory = self.model_factory.as_ref().expect("model factory checked");

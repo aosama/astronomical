@@ -390,15 +390,6 @@ impl WorkerProcess {
             .await
     }
 
-    /// Enqueues zero-GPU Neural Engine models for silent idle warming and parking.
-    pub async fn warm_zero_gpu_models(
-        &mut self,
-        targets: Vec<ipc_protocol::ZeroGpuWarmTarget>,
-    ) -> Result<(), WorkerControlError> {
-        self.send_command_with_timeout(&WorkerCommand::WarmZeroGpuModels { targets })
-            .await
-    }
-
     /// Dispatches a Qwen4 Layer-1 PLE N-gram job to the worker process.
     pub async fn run_ngram_database(
         &mut self,

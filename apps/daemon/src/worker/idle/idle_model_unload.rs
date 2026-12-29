@@ -383,7 +383,7 @@ pub(in crate::worker) async fn unload_loaded_model(
     runtime.idle_model_unload.record_activity(Instant::now());
     match relaunch_outcome {
         Ok(()) => {
-            runtime.complete_replacement_worker_readiness().await;
+            runtime.complete_replacement_worker_readiness();
             tracing::info!(?unload_cause, "model unloaded; an empty worker is ready");
             true
         }

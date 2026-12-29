@@ -79,8 +79,6 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
                 crate::engine_backed_worker::coresident_audio_helpers::CoresidentAudioHelpers::empty(),
             parked_zero_gpu_runtime:
                 crate::engine_backed_worker::parked_zero_gpu_runtime::ParkedZeroGpuRuntime::empty(),
-            zero_gpu_preloader:
-                crate::engine_backed_worker::zero_gpu_background_preloader::ZeroGpuBackgroundPreloader::empty(),
         }
     }
 

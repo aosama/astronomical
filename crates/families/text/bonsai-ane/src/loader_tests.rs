@@ -19,7 +19,7 @@ fn should_select_smallest_multi_token_width_for_synchronous_startup() {
 
 #[test]
 fn should_count_startup_units_with_and_without_dflash2_drafter() {
-    let mut manifest = crate::prewarm::tests::sample_manifest(false);
+    let mut manifest = crate::aned_cache_budget::tests::sample_manifest(false);
     manifest.function_widths = vec![128, 32, 1, 32];
     // 1 embed_tokens + 1 output_head:main + 2 chunks × 2 startup widths (`reply_1`, `prompt_32`) = 6.
     assert_eq!(count_startup_compilation_units(&manifest), 6);
