@@ -10,7 +10,6 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use lowercase_hex::encode_lowercase_hex;
 use ngram_database_contract::NgramModelSlotSummary;
@@ -245,6 +244,7 @@ fn clone_directory_copy_on_write(
 ) -> Result<(), Qwen4NgramStoreError> {
     #[cfg(target_os = "macos")]
     {
+        use std::process::Command;
         let status = Command::new("/bin/cp")
             .arg("-cR")
             .arg(source_directory)
