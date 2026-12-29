@@ -122,6 +122,8 @@ pub enum WorkerActivity {
     Speaking,
     /// A speech recognition model is transcribing audio to text.
     Transcribing,
+    /// A GPU-backed Qwen 4 Layer-1 PLE N-gram compile, refine, or inspection job is active.
+    NgramDatabase,
 }
 
 impl WorkerActivity {
@@ -136,6 +138,7 @@ impl WorkerActivity {
             Self::ImageGeneration => "image_generation",
             Self::Speaking => "speaking",
             Self::Transcribing => "transcribing",
+            Self::NgramDatabase => "ngram_database",
         })
     }
 }
@@ -196,6 +199,14 @@ pub enum ActiveRequestProgress {
         completed_steps: u16,
         total_steps: u16,
         elapsed_millis: u64,
+    },
+    /// Live status and latest heartbeat detail for an active GPU-backed N-gram job.
+    NgramDatabase {
+        model_id: String,
+        operation_label: &'static str,
+        detail: String,
+        started_at: Instant,
+        completed_percent: Option<u8>,
     },
 }
 

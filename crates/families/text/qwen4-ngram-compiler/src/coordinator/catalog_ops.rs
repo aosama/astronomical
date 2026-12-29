@@ -31,16 +31,17 @@ impl Qwen4NgramCompilerSession {
     }
 
     pub(crate) fn collect_refining_phrase_keys(&self) -> Vec<String> {
-        let mut keys = Vec::new();
-        for entry in &self.catalog.facts {
-            if entry.compile_status == FactCompileStatus::Refining {
-                let key = entry.fact.trigger_phrase().to_ascii_lowercase();
-                if !keys.contains(&key) {
-                    keys.push(key);
-                }
-            }
-        }
-        keys
+        collect_refining_keys_from_facts(&self.catalog.facts)
+    }
+
+    /// Selects pending `Refining` phrase keys subject to optional `fact_id` and `max_phrase_groups`
+    /// bounds, returning `(selected_phrase_keys, remaining_pending_groups_after_batch)`.
+    pub(crate) fn select_refining_phrase_keys(
+        &self,
+        fact_id: Option<u64>,
+        max_phrase_groups: Option<usize>,
+    ) -> Result<(Vec<String>, usize), Qwen4NgramCompilerError> {
+        select_refining_keys_from_facts(&self.catalog.facts, fact_id, max_phrase_groups)
     }
 
     pub(crate) fn collect_group_compilable_inputs(
@@ -324,5 +325,140 @@ impl Qwen4NgramCompilerSession {
         &mut self,
     ) -> Result<usize, Qwen4NgramCompilerError> {
         Ok(restore_orphaned_rows(&mut self.catalog, &self.ngram_store)?)
+    }
+}
+
+fn collect_refining_keys_from_facts(facts: &[StoredNgramFact]) -> Vec<String> {
+    let mut keys = Vec::new();
+    for entry in facts {
+        if entry.compile_status == FactCompileStatus::Refining {
+            let key = entry.fact.trigger_phrase().to_ascii_lowercase();
+            if !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
+    }
+    keys
+}
+
+/// Pure selector for pending `Refining` phrase groups subject to optional `fact_id` and
+/// `max_phrase_groups` bounds, returning `(selected_phrase_keys, remaining_pending_groups)`.
+pub(crate) fn select_refining_keys_from_facts(
+    facts: &[StoredNgramFact],
+    fact_id: Option<u64>,
+    max_phrase_groups: Option<usize>,
+) -> Result<(Vec<String>, usize), Qwen4NgramCompilerError> {
+    if max_phrase_groups == Some(0) {
+        return Err(Qwen4NgramCompilerError::InvalidInput {
+            reason: "refinement limit must be at least 1".to_owned(),
+        });
+    }
+    let all_refining_keys = collect_refining_keys_from_facts(facts);
+    if let Some(target_id) = fact_id {
+        let Some(target) = facts.iter().find(|entry| entry.id == target_id) else {
+            return Err(Qwen4NgramCompilerError::InvalidInput {
+                reason: format!("fact #{target_id} was not found"),
+            });
+        };
+        if target.compile_status != FactCompileStatus::Refining {
+            return Ok((Vec::new(), all_refining_keys.len()));
+        }
+        let target_key = target.fact.trigger_phrase().to_ascii_lowercase();
+        let remaining = all_refining_keys
+            .iter()
+            .filter(|key| *key != &target_key)
+            .count();
+        return Ok((vec![target_key], remaining));
+    }
+    let total_refining = all_refining_keys.len();
+    let selected = match max_phrase_groups {
+        Some(limit) => all_refining_keys.into_iter().take(limit).collect(),
+        None => all_refining_keys,
+    };
+    let remaining = total_refining.saturating_sub(selected.len());
+    Ok((selected, remaining))
+}
+
+#[cfg(test)]
+mod catalog_ops_tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use ngram_database_contract::{FactCompileStatus, FactInputShape, StoredNgramFact};
+
+    use super::select_refining_keys_from_facts;
+    use crate::error::{Qwen4NgramCompilerError, check_cancellation_flag};
+
+    fn sample_fact(id: u64, phrase: &str, status: FactCompileStatus) -> StoredNgramFact {
+        StoredNgramFact {
+            id,
+            fact: FactInputShape::PhraseFact {
+                phrase: phrase.to_owned(),
+                fact_text: "sample answer".to_owned(),
+            },
+            revision: 1,
+            target_probability: 0.9,
+            compile_elapsed_ms: 100.0,
+            touched_rows: Vec::new(),
+            step_history: Vec::new(),
+            compile_status: status,
+            verified_phrasings: Vec::new(),
+            expression_provenance: None,
+            locality_check: None,
+        }
+    }
+
+    #[test]
+    fn should_select_refining_phrase_keys_by_fact_id_limit_and_reject_invalid_bounds() {
+        let facts = vec![
+            sample_fact(1, "Alpha Topic", FactCompileStatus::Locked),
+            sample_fact(2, "Beta Topic", FactCompileStatus::Refining),
+            sample_fact(3, "beta topic", FactCompileStatus::Refining),
+            sample_fact(4, "Gamma Topic", FactCompileStatus::Refining),
+            sample_fact(5, "Delta Topic", FactCompileStatus::Refining),
+        ];
+        // Negative: zero limit or unknown fact id.
+        assert!(matches!(
+            select_refining_keys_from_facts(&facts, None, Some(0)),
+            Err(Qwen4NgramCompilerError::InvalidInput { .. })
+        ));
+        assert!(matches!(
+            select_refining_keys_from_facts(&facts, Some(999), None),
+            Err(Qwen4NgramCompilerError::InvalidInput { .. })
+        ));
+        // Boundary: targeting an already locked fact returns 0 selected and preserves remaining.
+        let (locked_sel, locked_rem) =
+            select_refining_keys_from_facts(&facts, Some(1), None).expect("locked fact");
+        assert!(locked_sel.is_empty());
+        assert_eq!(locked_rem, 3);
+        // Positive: targeting one refining fact selects only its deduplicated group.
+        let (one_sel, one_rem) =
+            select_refining_keys_from_facts(&facts, Some(4), None).expect("single fact");
+        assert_eq!(one_sel, vec!["gamma topic".to_owned()]);
+        assert_eq!(one_rem, 2);
+        // Positive: bounded limit selects prefix and reports exact remaining count.
+        let (limited_sel, limited_rem) =
+            select_refining_keys_from_facts(&facts, None, Some(2)).expect("bounded limit");
+        assert_eq!(
+            limited_sel,
+            vec!["beta topic".to_owned(), "gamma topic".to_owned()]
+        );
+        assert_eq!(limited_rem, 1);
+        // Positive: unbounded selects all deduplicated refining phrase groups.
+        let (all_sel, all_rem) =
+            select_refining_keys_from_facts(&facts, None, None).expect("all refining");
+        assert_eq!(all_sel.len(), 3);
+        assert_eq!(all_rem, 0);
+    }
+
+    #[test]
+    fn should_check_cooperative_cancellation_flag_for_active_and_cancelled_states() {
+        assert!(check_cancellation_flag(None).is_ok());
+        let flag = AtomicBool::new(false);
+        assert!(check_cancellation_flag(Some(&flag)).is_ok());
+        flag.store(true, Ordering::SeqCst);
+        assert!(matches!(
+            check_cancellation_flag(Some(&flag)),
+            Err(Qwen4NgramCompilerError::Cancelled)
+        ));
     }
 }

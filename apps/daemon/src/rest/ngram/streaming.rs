@@ -60,6 +60,11 @@ impl NgramStreamEmitter {
         let _ = self.sender.send(encode_ndjson_line(&frame)).await;
     }
 
+    /// Resolves as soon as the HTTP response body stream is dropped (client disconnect).
+    pub(crate) async fn closed(&self) {
+        self.sender.closed().await;
+    }
+
     fn elapsed_ms(&self) -> u64 {
         u64::try_from(self.started_at.elapsed().as_millis()).unwrap_or(u64::MAX)
     }

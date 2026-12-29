@@ -107,6 +107,7 @@ impl Qwen4NgramCompilerSession {
                 trainable_row_ids: &trainable_row_ids,
                 settings: self.compiler_settings,
                 stage1_deadline,
+                cancellation: self.cancellation_flag.as_deref(),
             },
             &mut *on_progress,
         )?;
@@ -162,6 +163,7 @@ impl Qwen4NgramCompilerSession {
             .min(settings.expression_generation_count);
         let mut suite: Vec<GeneratedExpression> = Vec::new();
         for (fact_index, fact) in group_inputs.iter().enumerate() {
+            self.check_cancelled()?;
             on_progress(&format!(
                 "[expressions] Generating natural question paraphrases for '{}'…",
                 fact.trigger_phrase.trim()
@@ -219,57 +221,99 @@ impl Qwen4NgramCompilerSession {
     /// Returns `(refined_group_count, mutated_disk_rows)`.
     pub fn continue_pending_refinements(
         &mut self,
-        mut on_progress: impl FnMut(&str),
+        on_progress: impl FnMut(&str),
     ) -> Result<(usize, bool), Qwen4NgramCompilerError> {
-        let pending_phrases = self.collect_refining_phrase_keys();
+        let (completed, _remaining, mutated) =
+            self.continue_pending_refinements_with_options(None, None, on_progress)?;
+        Ok((completed, mutated))
+    }
+
+    /// Completes targeted STE polish and greedy verification for pending `Refining` phrase groups
+    /// bounded by optional `fact_id` and `max_phrase_groups`, capping each group's polish duration
+    /// and honoring cooperative cancellation between groups, phrasings, and steps.
+    /// Returns `(refined_group_count, remaining_pending_groups, mutated_disk_rows)`.
+    pub fn continue_pending_refinements_with_options(
+        &mut self,
+        fact_id: Option<u64>,
+        max_phrase_groups: Option<usize>,
+        mut on_progress: impl FnMut(&str),
+    ) -> Result<(usize, usize, bool), Qwen4NgramCompilerError> {
+        self.check_cancelled()?;
+        let (pending_phrases, remaining_after_selection) =
+            self.select_refining_phrase_keys(fact_id, max_phrase_groups)?;
         if pending_phrases.is_empty() {
-            return Ok((0, false));
+            if let Some(target_id) = fact_id {
+                on_progress(&format!(
+                    "[refine] Fact #{target_id} is already locked; nothing to refine."
+                ));
+            }
+            return Ok((0, remaining_after_selection, false));
         }
         self.ensure_gpu_loaded(&mut on_progress)?;
         let mut completed_groups = 0_usize;
         let mut mutated_rows = false;
-        for phrase_key in &pending_phrases {
-            let specs = self.rebuild_group_specs_from_catalog(phrase_key)?;
-            if specs.is_empty() {
-                continue;
-            }
-            let started_at = Instant::now();
-            let baseline_map = self.collect_phrase_group_baselines_map(phrase_key);
-            let mut verifications =
-                self.reuse_or_run_verifications(phrase_key, &specs, &mut on_progress)?;
-            on_progress(&format!(
-                "[refine] Continuing background refinement for '{phrase_key}'…"
-            ));
-            let group_mutated = self.run_polish_rounds_for_failures(
-                PolishGroupRequest {
-                    phrase_key_lower: phrase_key,
-                    specs: &specs,
-                    baseline_map: &baseline_map,
-                    polish_deadline: None,
-                    max_rounds: MAX_UNBOUNDED_POLISH_ROUNDS,
-                },
-                &mut verifications,
+        let total_selected = pending_phrases.len();
+        for (group_index, phrase_key) in pending_phrases.iter().enumerate() {
+            self.check_cancelled()?;
+            let group_mutated = self.refine_single_pending_group(
+                phrase_key,
+                group_index + 1,
+                total_selected,
                 &mut on_progress,
             )?;
             mutated_rows |= group_mutated;
-            let next_status = if all_supervised_phrasings_passed(&verifications) {
-                FactCompileStatus::Locked
-            } else {
-                FactCompileStatus::Refining
-            };
-            self.update_group_verification_state(
-                phrase_key,
-                next_status,
-                &verifications,
-                started_at.elapsed().as_secs_f64() * 1000.0,
-                true,
-            )?;
-            if next_status == FactCompileStatus::Locked {
-                self.run_locality_battery_and_record(phrase_key, &mut on_progress);
-            }
             completed_groups += 1;
         }
-        Ok((completed_groups, mutated_rows))
+        let remaining_now = self.collect_refining_phrase_keys().len();
+        Ok((completed_groups, remaining_now, mutated_rows))
+    }
+
+    fn refine_single_pending_group(
+        &mut self,
+        phrase_key: &str,
+        position: usize,
+        total: usize,
+        on_progress: &mut impl FnMut(&str),
+    ) -> Result<bool, Qwen4NgramCompilerError> {
+        let specs = self.rebuild_group_specs_from_catalog(phrase_key)?;
+        if specs.is_empty() {
+            return Ok(false);
+        }
+        let started_at = Instant::now();
+        let group_deadline =
+            Some(started_at + Duration::from_secs(MAX_SYNCHRONOUS_COMPILE_WALL_SECONDS));
+        let baseline_map = self.collect_phrase_group_baselines_map(phrase_key);
+        on_progress(&format!(
+            "[refine] Group {position}/{total}: polishing '{phrase_key}'…"
+        ));
+        let mut verifications = self.reuse_or_run_verifications(phrase_key, &specs, on_progress)?;
+        let group_mutated = self.run_polish_rounds_for_failures(
+            PolishGroupRequest {
+                phrase_key_lower: phrase_key,
+                specs: &specs,
+                baseline_map: &baseline_map,
+                polish_deadline: group_deadline,
+                max_rounds: MAX_UNBOUNDED_POLISH_ROUNDS,
+            },
+            &mut verifications,
+            on_progress,
+        )?;
+        let next_status = if all_supervised_phrasings_passed(&verifications) {
+            FactCompileStatus::Locked
+        } else {
+            FactCompileStatus::Refining
+        };
+        self.update_group_verification_state(
+            phrase_key,
+            next_status,
+            &verifications,
+            started_at.elapsed().as_secs_f64() * 1000.0,
+            true,
+        )?;
+        if next_status == FactCompileStatus::Locked {
+            self.run_locality_battery_and_record(phrase_key, on_progress);
+        }
+        Ok(group_mutated)
     }
 
     fn finalize_or_polish_group(
@@ -382,6 +426,7 @@ impl Qwen4NgramCompilerSession {
         total: usize,
         on_progress: &mut impl FnMut(&str),
     ) -> Result<PhrasingVerificationRecord, Qwen4NgramCompilerError> {
+        self.check_cancelled()?;
         let (off_ok, off_first_prob, off_text) = self.verify_direct_plan_fast(spec)?;
         // Verify every phrasing via fast `[off]` single-pass/greedy recall (`~0.05s` per phrasing);
         // local 3-mode Layer-1 PLE gate alignment (`Off`, `Turn-1 High`, `Multi-turn High`) keeps

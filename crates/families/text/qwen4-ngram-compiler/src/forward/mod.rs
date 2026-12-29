@@ -1,6 +1,7 @@
 //! Module declarations and re-exports for Qwen4's stateful and differentiable MLX forward passes.
 
 pub mod full_attention;
+pub(crate) mod gated_delta_chunkwise;
 pub mod linear_attention;
 pub mod model_pass;
 pub mod moe_layer;

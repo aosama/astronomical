@@ -285,6 +285,25 @@ pub(crate) async fn execute_gpu_ngram_operation(
     handles: &NgramExecutionHandles,
     slot: &WritableCloneSlot,
     operation: NgramWorkerOperation,
+    on_progress: impl FnMut(String),
+) -> Result<(NgramWorkerOutcome, u64), NgramServiceError> {
+    execute_gpu_ngram_operation_with_cancel(
+        handles,
+        slot,
+        operation,
+        std::future::pending::<()>(),
+        on_progress,
+    )
+    .await
+}
+
+/// Same as [`execute_gpu_ngram_operation`] while cancelling the worker job promptly if
+/// `disconnect_signal` resolves (for example when an HTTP NDJSON client closes its connection).
+pub(crate) async fn execute_gpu_ngram_operation_with_cancel(
+    handles: &NgramExecutionHandles,
+    slot: &WritableCloneSlot,
+    operation: NgramWorkerOperation,
+    disconnect_signal: impl std::future::Future<Output = ()>,
     mut on_progress: impl FnMut(String),
 ) -> Result<(NgramWorkerOutcome, u64), NgramServiceError> {
     if operation.requires_writable_checkpoint() {
@@ -312,7 +331,22 @@ pub(crate) async fn execute_gpu_ngram_operation(
                 start_err,
             ))
         })?;
-    while let Some(item) = stream.recv().await {
+    tokio::pin!(disconnect_signal);
+    loop {
+        let next_item = tokio::select! {
+            biased;
+            () = &mut disconnect_signal => {
+                // Dropping `stream` notifies `handle_ngram_database_command` to send
+                // `WorkerCommand::Cancel` to the inference worker immediately.
+                return Err(NgramServiceError::Unavailable(
+                    "client disconnected during N-gram operation".to_owned(),
+                ));
+            }
+            item = stream.recv() => item,
+        };
+        let Some(item) = next_item else {
+            break;
+        };
         match item {
             NgramJobStreamItem::Progress(line) => on_progress(line),
             NgramJobStreamItem::Completed {
@@ -364,13 +398,17 @@ pub(crate) async fn sync_serving_after_ngram_mutation(
         .await;
 }
 
-/// Spawns asynchronous background refinement when a foreground-budgeted SQL compile returns `Refining`.
+/// Spawns bounded background refinement (at most 1 pending phrase group) when a
+/// foreground-budgeted SQL compile yields `Refining`.
 pub(crate) fn spawn_background_refinement(handles: NgramExecutionHandles, slot: WritableCloneSlot) {
     tokio::spawn(async move {
         let result = execute_gpu_ngram_operation(
             &handles,
             &slot,
-            NgramWorkerOperation::ContinueRefinements,
+            NgramWorkerOperation::ContinueRefinements {
+                fact_id: None,
+                max_phrase_groups: Some(1),
+            },
             |progress| tracing::info!(model_id = %slot.model_id, "{progress}"),
         )
         .await;

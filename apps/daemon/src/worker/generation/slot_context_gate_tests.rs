@@ -46,6 +46,7 @@ fn multi_slot_test_worker_handle(
         health_snapshot: Arc::new(RwLock::new(snapshot)),
         idle_model_unload_seconds: Arc::new(AtomicU64::new(0)),
         idle_clock_last_activity_millis: Arc::new(AtomicU64::new(0)),
+        active_ngram_cancel: Arc::new(crate::worker::ngram_database::NgramCancelSignal::default()),
     };
     (worker_handle, command_receiver)
 }

@@ -7,6 +7,7 @@ pub mod ngram_formatting;
 pub mod ngram_inspect_formatting;
 pub mod ngram_progress;
 pub mod ngram_progress_parser;
+mod ngram_refine_arguments;
 pub mod ngram_runner;
 
 pub use ngram_arguments::{

@@ -253,7 +253,8 @@ fn reply_is_running(activity: WorkerActivity) -> bool {
         WorkerActivity::Idle
         | WorkerActivity::ImageGeneration
         | WorkerActivity::Speaking
-        | WorkerActivity::Transcribing => false,
+        | WorkerActivity::Transcribing
+        | WorkerActivity::NgramDatabase => false,
     }
 }
 

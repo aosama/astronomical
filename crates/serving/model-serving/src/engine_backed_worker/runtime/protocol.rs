@@ -329,7 +329,7 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
                     return Ok(());
                 };
                 active_request = self
-                    .serve_idle_command(worker_command, &mut event_writer)
+                    .serve_idle_command(worker_command, &mut command_inbox, &mut event_writer)
                     .await?;
                 self.record_idle_command_outcome(&active_request);
                 continue;

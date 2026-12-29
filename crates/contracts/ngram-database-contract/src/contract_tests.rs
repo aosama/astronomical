@@ -156,4 +156,38 @@ fn should_preserve_backward_compatible_defaults_and_byte_lengths() {
     let legacy_verification: PhrasingVerificationRecord =
         serde_json::from_str(legacy_verification_json).expect("legacy verification");
     assert_eq!(legacy_verification.suite_role, PhrasingSuiteRole::Template);
+
+    let legacy_refined_json = r#"{"kind": "refined", "refined_phrase_groups": 2}"#;
+    let refined: crate::SqlExecutionOutput =
+        serde_json::from_str(legacy_refined_json).expect("legacy refined output");
+    assert_eq!(
+        refined,
+        crate::SqlExecutionOutput::Refined {
+            refined_phrase_groups: 2,
+            remaining_pending_groups: 0,
+        }
+    );
+}
+
+#[test]
+fn should_round_trip_bounded_refinement_filters_and_report_status_operation_labels() {
+    let refine_one = crate::NgramWorkerOperation::ContinueRefinements {
+        fact_id: Some(26),
+        max_phrase_groups: Some(1),
+    };
+    assert!(refine_one.requires_writable_checkpoint());
+    assert_eq!(refine_one.status_operation_label(), "Refining N-gram facts");
+    let encoded = serde_json::to_string(&refine_one).expect("serialize refine");
+    let decoded: crate::NgramWorkerOperation =
+        serde_json::from_str(&encoded).expect("deserialize refine");
+    assert_eq!(decoded, refine_one);
+
+    let ask_op = crate::NgramWorkerOperation::Ask {
+        question: "What is 2+2?".to_owned(),
+        max_new_tokens: 32,
+        enable_thinking: false,
+    };
+    assert!(!ask_op.requires_writable_checkpoint());
+    assert_eq!(ask_op.status_operation_label(), "Testing N-gram recall");
+    const { assert!(crate::DEFAULT_MAX_REFINE_PHRASE_GROUPS >= 1) };
 }

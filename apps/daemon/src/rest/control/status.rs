@@ -508,7 +508,44 @@ fn attach_active_request_progress(
                 "elapsed_ms": elapsed_millis,
             });
         }
+        ActiveRequestProgress::NgramDatabase {
+            model_id,
+            operation_label,
+            detail,
+            started_at,
+            completed_percent,
+        } => {
+            status_json["progress"] = ngram_database_progress_json(
+                model_id,
+                operation_label,
+                detail,
+                started_at,
+                completed_percent,
+            );
+        }
     }
+}
+
+fn ngram_database_progress_json(
+    model_id: String,
+    operation_label: &'static str,
+    detail: String,
+    started_at: tokio::time::Instant,
+    completed_percent: Option<u8>,
+) -> serde_json::Value {
+    let (completed_steps, total_steps) = match completed_percent {
+        Some(pct) => (u32::from(pct.min(100)), 100_u32),
+        None => (0_u32, 0_u32),
+    };
+    serde_json::json!({
+        "phase": "ngram_database",
+        "completed_steps": completed_steps,
+        "total_steps": total_steps,
+        "elapsed_ms": u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX),
+        "model_id": model_id,
+        "operation": operation_label,
+        "detail": detail,
+    })
 }
 
 #[cfg(test)]

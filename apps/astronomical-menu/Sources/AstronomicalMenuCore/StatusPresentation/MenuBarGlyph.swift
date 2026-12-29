@@ -59,6 +59,8 @@ extension DaemonStatusDocument {
   var menuBarGlyphState: MenuBarGlyphState {
     // Checked first because the status can read "ready" throughout a model swap.
     if modelLoadInFlight != nil { return .loadingModel }
+    // GPU-backed N-gram jobs intentionally unload any serving chat model while holding the GPU.
+    if status == "ready", activity == "ngram_database" { return .generating }
     guard status == "ready", readyModelIdentifier != nil else { return .idle }
     if isActive { return .generating }
     // A dense model that keeps only some decoder layers reads the rest from

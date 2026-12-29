@@ -89,6 +89,8 @@ pub struct WorkerHandle {
     /// When the worker loop's idle clock last restarted, as wall-clock
     /// milliseconds; zero until a worker loop runs.
     pub(crate) idle_clock_last_activity_millis: Arc<AtomicU64>,
+    /// Shared cancellation trigger checked while a GPU-backed N-gram job owns the loop.
+    pub(super) active_ngram_cancel: Arc<crate::worker::ngram_database::NgramCancelSignal>,
 }
 
 /// Everything a launch needs beyond the worker executable path: the two
@@ -136,6 +138,9 @@ impl WorkerHandle {
             command_sender: None,
             idle_model_unload_seconds: Arc::new(AtomicU64::new(0)),
             idle_clock_last_activity_millis: Arc::new(AtomicU64::new(0)),
+            active_ngram_cancel: Arc::new(
+                crate::worker::ngram_database::NgramCancelSignal::default(),
+            ),
             health_snapshot: Arc::new(RwLock::new(WorkerHealthSnapshot::unavailable(
                 WorkerHealthStatus::Unavailable,
             ))),
@@ -285,6 +290,8 @@ impl WorkerHandle {
         let large_context_slot_permits = Arc::new(Semaphore::new(1));
         let idle_model_unload_seconds = Arc::new(AtomicU64::new(0));
         let idle_clock_last_activity_millis = Arc::new(AtomicU64::new(0));
+        let active_ngram_cancel =
+            Arc::new(crate::worker::ngram_database::NgramCancelSignal::default());
 
         tokio::spawn(worker::run_worker(
             worker_process,
@@ -300,6 +307,7 @@ impl WorkerHandle {
             Arc::clone(&generation_queue_permits),
             Arc::clone(&idle_model_unload_seconds),
             Arc::clone(&idle_clock_last_activity_millis),
+            Arc::clone(&active_ngram_cancel),
         ));
 
         Ok(Self {
@@ -310,6 +318,7 @@ impl WorkerHandle {
             health_snapshot,
             idle_model_unload_seconds,
             idle_clock_last_activity_millis,
+            active_ngram_cancel,
         })
     }
 
@@ -555,9 +564,12 @@ impl WorkerHandle {
             .await
     }
 
-    /// Cleanly cancels the currently active generation request, returning
+    /// Cleanly cancels the currently active generation or GPU N-gram request, returning
     /// `true` when an active request was cancelled and `false` when idle.
     pub async fn cancel_active_request(&self) -> Result<bool, WorkerControlError> {
+        if self.active_ngram_cancel.trigger_if_active() {
+            return Ok(true);
+        }
         self.send_worker_command(|reply_sender| WorkerLoopCommand::CancelActiveRequest {
             reply_sender,
         })

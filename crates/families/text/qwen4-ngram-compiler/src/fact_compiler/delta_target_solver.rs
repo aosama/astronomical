@@ -7,6 +7,7 @@
 //! multi-turn Layer-1 PLE gate invariance, and per-head RMS norm clamping (`<= 4.6`).
 
 use std::rc::Rc;
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use mlx_bridge::{MlxArray, MlxBindingsContext, MlxClosureValueAndGrad};
@@ -14,7 +15,7 @@ use ngram_database_contract::{FactCompilerSettings, OptimizationStepSnapshot};
 use qwen4_ngram_store::config::Qwen4CheckpointConfig;
 
 use crate::algebraic_row_allocator::{BIGRAM_REUSE_PENALTY_MULTIPLIER, ClusterDeltaTarget};
-use crate::error::Qwen4NgramCompilerError;
+use crate::error::{Qwen4NgramCompilerError, check_cancellation_flag};
 use crate::fact_compiler::delta_batch_prep::{
     PreparedDeltaBatch, inject_delta_embeddings, prepare_delta_microbatches_for_indices,
 };
@@ -52,6 +53,7 @@ pub(crate) struct DeltaTargetSolveRequest<'a> {
     pub trainable_row_ids: &'a [u64],
     pub settings: FactCompilerSettings,
     pub stage1a_deadline: Option<Instant>,
+    pub cancellation: Option<&'a AtomicBool>,
 }
 
 /// Solved continuous unscaled `(anchor, follower)` deltas per answer cluster plus step telemetry.
@@ -82,6 +84,7 @@ struct DeltaAdamLoopConfig<'a> {
     schedule: DeltaPhaseSchedule,
     descriptions: &'a [String],
     started_at: Instant,
+    cancellation: Option<&'a AtomicBool>,
 }
 
 #[derive(Clone, Copy)]
@@ -216,6 +219,7 @@ fn run_two_phase_delta_curriculum(
             },
             descriptions: &warmup_descriptions,
             started_at,
+            cancellation: request.cancellation,
         },
         on_progress,
     )?;
@@ -250,6 +254,7 @@ fn run_two_phase_delta_curriculum(
             },
             descriptions: &joint_descriptions,
             started_at,
+            cancellation: request.cancellation,
         },
         on_progress,
     )?;
@@ -300,6 +305,7 @@ fn run_single_phase_delta_solve(
             },
             descriptions: &descriptions,
             started_at,
+            cancellation: request.cancellation,
         },
         on_progress,
     )
@@ -418,6 +424,7 @@ fn run_delta_adam_phase(
     let phase_started = Instant::now();
 
     for step_number in 1..=total_steps {
+        check_cancellation_flag(loop_config.cancellation)?;
         let Some(mut metrics) = state.evaluate_next_step_unless_past_deadline(
             evaluators,
             step_number,

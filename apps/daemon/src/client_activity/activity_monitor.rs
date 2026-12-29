@@ -525,6 +525,9 @@ fn extract_live_progress_tokens(
         Some(ActiveRequestProgress::ImageGeneration { phase, .. }) => {
             (serialize_phase_label(phase), 0, 0)
         }
+        Some(ActiveRequestProgress::NgramDatabase { .. }) => {
+            (Some("ngram_database".to_owned()), 0, 0)
+        }
         None => (None, 0, 0),
     }
 }

@@ -214,6 +214,7 @@ async fn answer_maintenance_command(
                     outcome: Box::new(ngram_database_contract::NgramWorkerOutcome {
                         output: ngram_database_contract::SqlExecutionOutput::Refined {
                             refined_phrase_groups: 1,
+                            remaining_pending_groups: 0,
                         },
                         mutated_disk_rows: false,
                     }),

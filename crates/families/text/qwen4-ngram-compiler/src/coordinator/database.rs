@@ -3,6 +3,8 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use mlx_bridge::MlxCompiledElementwiseGraphs;
 use ngram_database_contract::{
@@ -22,7 +24,7 @@ use qwen4_ngram_store::safetensors_index::SafetensorsShardMap;
 use qwen4_ngram_store::tokenizer::{Qwen4ChatMessage, TiktokenBpe};
 use runtime_integration::MlxRuntime;
 
-use crate::error::Qwen4NgramCompilerError;
+use crate::error::{Qwen4NgramCompilerError, check_cancellation_flag};
 use crate::explorer_probe::{probe_phrase_360, probe_prompt_ngram_ablation};
 use crate::inference::{
     GenerationSettings, Qwen4ExecutionContext, generate_qwen4_chat_reply, generate_qwen4_reply,
@@ -54,6 +56,7 @@ pub struct Qwen4NgramCompilerSession {
     pub(crate) ngram_store: NgramShardFileStore,
     pub(crate) catalog: NgramCatalogStore,
     pub(crate) compiler_settings: FactCompilerSettings,
+    pub(crate) cancellation_flag: Option<Arc<AtomicBool>>,
     gpu_engine: Option<LoadedGpuEngine>,
 }
 
@@ -106,8 +109,18 @@ impl Qwen4NgramCompilerSession {
             ngram_store,
             catalog,
             compiler_settings,
+            cancellation_flag: None,
             gpu_engine: None,
         })
+    }
+
+    /// Attaches a cooperative cancellation flag checked between steps, phrasings, and phrase groups.
+    pub fn set_cancellation_flag(&mut self, flag: Arc<AtomicBool>) {
+        self.cancellation_flag = Some(flag);
+    }
+
+    pub(crate) fn check_cancelled(&self) -> Result<(), Qwen4NgramCompilerError> {
+        check_cancellation_flag(self.cancellation_flag.as_deref())
     }
 
     /// Maps the 35B Qwen4 language weights into MLX Unified Memory on first GPU operation.
@@ -115,6 +128,7 @@ impl Qwen4NgramCompilerSession {
         &mut self,
         mut on_progress: impl FnMut(&str),
     ) -> Result<(), Qwen4NgramCompilerError> {
+        self.check_cancelled()?;
         if self.gpu_engine.is_some() {
             return Ok(());
         }
@@ -235,6 +249,7 @@ impl Qwen4NgramCompilerSession {
         enable_thinking: bool,
         mut on_progress: impl FnMut(&str),
     ) -> Result<InferenceReplyReport, Qwen4NgramCompilerError> {
+        self.check_cancelled()?;
         self.ensure_gpu_loaded(&mut on_progress)?;
         let modified_ids = self.catalog.active_modified_row_ids();
         let exec = self.execution_context(&modified_ids);

@@ -16,6 +16,7 @@ const OVERVIEW_PHASE_LABELS = new Map([
     ["denoising", "Drawing"],
     ["decoding", "Finishing image"],
     ["encoding_image", "Saving image"],
+    ["ngram_database", "N-Gram memory"],
 ]);
 const OVERVIEW_IMAGE_PHASES = new Set(["preparing", "encoding_prompt", "denoising", "decoding", "encoding_image"]);
 
@@ -159,6 +160,17 @@ function overviewWorkingPresentation(statusDocument, progress, modelTitle) {
         + (progress.phase === "target" && typeof neuralEnginePhaseSuffix === "function"
             ? neuralEnginePhaseSuffix(statusDocument) : "");
     const elapsedMilliseconds = progress.elapsed_ms || 0;
+    if (progress.phase === "ngram_database") {
+        const completedSteps = progress.completed_steps || 0;
+        const totalSteps = progress.total_steps || 0;
+        const ngramModelTitle = progress.model_id || modelTitle;
+        const ngramLabel = progress.operation || stateLabel;
+        const detailPrefix = progress.detail ? (progress.detail + " · ") : "";
+        return { state: "working", stateLabel: ngramLabel, modelTitle: ngramModelTitle,
+            fillPercent: totalSteps > 0 ? Math.min(100, (completedSteps / totalSteps) * 100) : 0,
+            detail: detailPrefix + formatOverviewSeconds(elapsedMilliseconds),
+            unloadText: "" };
+    }
     if (OVERVIEW_IMAGE_PHASES.has(progress.phase)) {
         const completedSteps = progress.completed_steps || 0;
         const totalSteps = progress.total_steps || 0;

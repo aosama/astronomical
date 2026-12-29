@@ -1,14 +1,28 @@
 //! Entry point called by `astronomical-inference-worker` to execute GPU-backed Qwen4 N-gram jobs.
 
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
 use ngram_database_contract::{NgramWorkerJob, NgramWorkerOutcome};
 
 use crate::error::Qwen4NgramCompilerError;
 
 /// Runs a single GPU-backed [`NgramWorkerJob`] inside the inference worker process, streaming
 /// human-readable progress messages and deterministically releasing MLX Unified Memory on exit.
-#[cfg(feature = "direct-mlx")]
 pub fn execute_ngram_worker_job(
     job: NgramWorkerJob,
+    on_progress: impl FnMut(&str),
+) -> Result<NgramWorkerOutcome, Qwen4NgramCompilerError> {
+    execute_ngram_worker_job_with_cancel(job, Arc::new(AtomicBool::new(false)), on_progress)
+}
+
+/// Same as [`execute_ngram_worker_job`] with a shared cooperative cancellation flag that aborts
+/// long-running compilation or refinement loops at the next step or phrasing boundary while
+/// preserving already committed phrase groups.
+#[cfg(feature = "direct-mlx")]
+pub fn execute_ngram_worker_job_with_cancel(
+    job: NgramWorkerJob,
+    cancellation_flag: Arc<AtomicBool>,
     mut on_progress: impl FnMut(&str),
 ) -> Result<NgramWorkerOutcome, Qwen4NgramCompilerError> {
     use std::path::Path;
@@ -25,17 +39,26 @@ pub fn execute_ngram_worker_job(
         job.compiler_settings,
         writable,
     )?;
+    session.set_cancellation_flag(cancellation_flag);
     let (output, mutated_disk_rows) = match job.operation {
         NgramWorkerOperation::ExecuteCommand {
             command,
             budget_mode,
         } => session.execute_command_with_mode(command, budget_mode, &mut on_progress)?,
-        NgramWorkerOperation::ContinueRefinements => {
-            let (refined_phrase_groups, mutated) =
-                session.continue_pending_refinements(&mut on_progress)?;
+        NgramWorkerOperation::ContinueRefinements {
+            fact_id,
+            max_phrase_groups,
+        } => {
+            let (refined_phrase_groups, remaining_pending_groups, mutated) = session
+                .continue_pending_refinements_with_options(
+                    fact_id,
+                    max_phrase_groups,
+                    &mut on_progress,
+                )?;
             (
                 SqlExecutionOutput::Refined {
                     refined_phrase_groups,
+                    remaining_pending_groups,
                 },
                 mutated,
             )
@@ -78,8 +101,9 @@ pub fn execute_ngram_worker_job(
 
 /// Fallback stub when `qwen4-ngram-compiler` is built without `direct-mlx`.
 #[cfg(not(feature = "direct-mlx"))]
-pub fn execute_ngram_worker_job(
+pub fn execute_ngram_worker_job_with_cancel(
     _job: NgramWorkerJob,
+    _cancellation_flag: Arc<AtomicBool>,
     _on_progress: impl FnMut(&str),
 ) -> Result<NgramWorkerOutcome, Qwen4NgramCompilerError> {
     Err(Qwen4NgramCompilerError::DirectMlxDisabled)

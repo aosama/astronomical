@@ -328,3 +328,52 @@ fn should_encode_the_png_as_base64_text_not_an_integer_array() {
         "{frame_text}"
     );
 }
+
+#[tokio::test]
+async fn should_detect_unix_peer_disconnect_via_wait_until_peer_closed() {
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    let unique_nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system clock")
+        .as_nanos();
+    let socket_path = std::env::temp_dir().join(format!(
+        "astro-peer-close-{}-{unique_nanos}.sock",
+        std::process::id()
+    ));
+    let mut listener = crate::DaemonIpcListener::bind(socket_path.clone())
+        .await
+        .expect("bind socket");
+
+    let client_path = socket_path.clone();
+    let client_task = tokio::spawn(async move {
+        let mut client = crate::DaemonIpcClient::connect(client_path)
+            .await
+            .expect("connect");
+        client
+            .send_request(&DaemonRequest::Handshake)
+            .await
+            .expect("send request");
+        client
+    });
+
+    let accepted = listener.accept_connection().await.expect("accept");
+    let (_request, writer) = accepted
+        .read_request()
+        .await
+        .expect("read request")
+        .expect("request frame");
+    let client = client_task.await.expect("join client");
+
+    // Negative: while client stays connected, peer-closed must remain pending.
+    let still_open =
+        tokio::time::timeout(Duration::from_millis(40), writer.wait_until_peer_closed()).await;
+    assert!(still_open.is_err(), "connected client must not look closed");
+
+    // Positive: dropping client resolves wait_until_peer_closed promptly.
+    drop(client);
+    tokio::time::timeout(Duration::from_millis(500), writer.wait_until_peer_closed())
+        .await
+        .expect("peer disconnect must resolve wait_until_peer_closed");
+    let _ = std::fs::remove_file(&socket_path);
+}

@@ -14,6 +14,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use ngram_database_contract::{FactCompilerSettings, OptimizationStepSnapshot, PhrasingSuiteRole};
@@ -62,6 +63,7 @@ pub struct EngramEditCompileRequest<'a> {
     pub trainable_row_ids: &'a [u64],
     pub settings: FactCompilerSettings,
     pub stage1_deadline: Option<Instant>,
+    pub cancellation: Option<&'a AtomicBool>,
 }
 
 /// Compiles `request.specs` into 4-bit N-gram rows via `Stage 1a -> Stage 1b -> Stage 1c -> local
@@ -106,6 +108,7 @@ pub fn compile_facts_via_engram_edit(
             trainable_row_ids: request.trainable_row_ids,
             settings: request.settings,
             stage1a_deadline,
+            cancellation: request.cancellation,
         },
         &mut on_progress,
     )?
@@ -183,6 +186,7 @@ fn run_stage1b_and_stage1c_allocation(
             trainable_row_ids: &rep_rows,
             settings: request.settings,
             stage1c_deadline,
+            cancellation: request.cancellation,
         },
         on_progress,
     )?;
@@ -465,6 +469,7 @@ fn compile_via_single_teacher_fallback(
             trainable_row_ids: &teacher_rows,
             settings: request.settings,
             stage_deadline: request.stage1_deadline,
+            cancellation: request.cancellation,
         },
         on_progress,
     )?;

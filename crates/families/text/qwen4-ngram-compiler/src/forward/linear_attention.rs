@@ -4,6 +4,7 @@ use mlx_bridge::{MlxArray, MlxBindingsContext, MlxCompiledElementwiseGraphs, Mlx
 use qwen4_ngram_store::config::Qwen4CheckpointConfig;
 
 use crate::error::Qwen4NgramCompilerError;
+use crate::forward::gated_delta_chunkwise::{ChunkwiseGatedDeltaInputs, run_gated_delta_chunkwise};
 use crate::forward::norms_and_lanes::{precise_sigmoid_gate, slice_last_axis};
 use crate::weights::LinearAttentionWeights;
 
@@ -54,24 +55,13 @@ pub fn forward_linear_attention_stateful(
         token_count,
     )?;
     let update_rates = context.sigmoid(&update_logits)?;
-    let decays = context.apply_compiled_gated_delta_decay(
-        compiled_graphs,
-        &weights.a_log,
-        &decay_inputs,
-        &weights.dt_bias,
-    )?;
-    let initial_state = match layer_state.recurrent_state.take() {
-        Some(existing) => existing,
-        None => zero_recurrent_state(context, config, block_input.shape()[0])?,
-    };
-    let (recurrent_output, next_state) = run_gated_delta_sequence(
+    let (recurrent_output, next_state) = execute_stateful_gated_delta(
         context,
-        &queries,
-        &keys,
-        &values,
-        &decays,
-        &update_rates,
-        initial_state,
+        compiled_graphs,
+        config,
+        weights,
+        (&queries, &keys, &values, &decay_inputs, &update_rates),
+        layer_state,
     )?;
     layer_state.recurrent_state = Some(next_state);
     epilogue_gated_output(
@@ -82,6 +72,69 @@ pub fn forward_linear_attention_stateful(
         &output_gate,
         token_count,
     )
+}
+
+fn execute_stateful_gated_delta(
+    context: &MlxBindingsContext,
+    compiled_graphs: &MlxCompiledElementwiseGraphs,
+    config: &Qwen4CheckpointConfig,
+    weights: &LinearAttentionWeights,
+    (queries, keys, values, decay_inputs, update_rates): (
+        &MlxArray,
+        &MlxArray,
+        &MlxArray,
+        &MlxArray,
+        &MlxArray,
+    ),
+    layer_state: &mut LinearAttentionState,
+) -> Result<(MlxArray, MlxArray), Qwen4NgramCompilerError> {
+    let token_count = queries.shape()[1];
+    let batch_size = queries.shape()[0];
+    if token_count == 1 {
+        let decays = context.apply_compiled_gated_delta_decay(
+            compiled_graphs,
+            &weights.a_log,
+            decay_inputs,
+            &weights.dt_bias,
+        )?;
+        let initial_state = match layer_state.recurrent_state.take() {
+            Some(existing) => existing,
+            None => zero_recurrent_state(context, config, batch_size)?,
+        };
+        return run_gated_delta_sequence(
+            context,
+            queries,
+            keys,
+            values,
+            &decays,
+            update_rates,
+            initial_state,
+        );
+    }
+    let log_decays = compute_plain_gated_delta_log_decay(
+        context,
+        &weights.a_log,
+        decay_inputs,
+        &weights.dt_bias,
+    )?;
+    let initial_state = layer_state.recurrent_state.take();
+    let (output, next_state_opt) = run_gated_delta_chunkwise(
+        context,
+        ChunkwiseGatedDeltaInputs {
+            queries,
+            keys,
+            values,
+            log_decays: &log_decays,
+            update_rates,
+            initial_state: initial_state.as_ref(),
+            compute_final_state: true,
+        },
+    )?;
+    let next_state = match next_state_opt {
+        Some(state) => state,
+        None => zero_recurrent_state(context, config, batch_size)?,
+    };
+    Ok((output, next_state))
 }
 
 /// Differentiable empty-state Gated DeltaNet forward pass used by `value_and_grad` during `INSERT`.
@@ -111,17 +164,11 @@ pub fn forward_linear_attention_empty_state(
         token_count,
     )?;
     let update_rates = context.sigmoid(&update_logits)?;
-    let decays =
-        compute_plain_gated_delta_decay(context, &weights.a_log, &decay_inputs, &weights.dt_bias)?;
-    let zero_state = zero_recurrent_state(context, config, batch_size)?;
-    let (recurrent_output, _) = run_gated_delta_sequence(
+    let recurrent_output = execute_empty_state_gated_delta(
         context,
-        &queries,
-        &keys,
-        &values,
-        &decays,
-        &update_rates,
-        zero_state,
+        config,
+        weights,
+        (&queries, &keys, &values, &decay_inputs, &update_rates),
     )?;
     epilogue_gated_output(
         context,
@@ -131,6 +178,54 @@ pub fn forward_linear_attention_empty_state(
         &output_gate,
         token_count,
     )
+}
+
+fn execute_empty_state_gated_delta(
+    context: &MlxBindingsContext,
+    config: &Qwen4CheckpointConfig,
+    weights: &LinearAttentionWeights,
+    (queries, keys, values, decay_inputs, update_rates): (
+        &MlxArray,
+        &MlxArray,
+        &MlxArray,
+        &MlxArray,
+        &MlxArray,
+    ),
+) -> Result<MlxArray, Qwen4NgramCompilerError> {
+    let token_count = queries.shape()[1];
+    let log_decays = compute_plain_gated_delta_log_decay(
+        context,
+        &weights.a_log,
+        decay_inputs,
+        &weights.dt_bias,
+    )?;
+    if token_count == 1 {
+        let decays = context.exp(&log_decays)?;
+        let zero_state = zero_recurrent_state(context, config, queries.shape()[0])?;
+        let (output, _) = run_gated_delta_sequence(
+            context,
+            queries,
+            keys,
+            values,
+            &decays,
+            update_rates,
+            zero_state,
+        )?;
+        return Ok(output);
+    }
+    let (output, _) = run_gated_delta_chunkwise(
+        context,
+        ChunkwiseGatedDeltaInputs {
+            queries,
+            keys,
+            values,
+            log_decays: &log_decays,
+            update_rates,
+            initial_state: None,
+            compute_final_state: false,
+        },
+    )?;
+    Ok(output)
 }
 
 fn zero_recurrent_state(
@@ -172,7 +267,7 @@ fn roll_stateful_conv_window(
     Ok(conv_input)
 }
 
-fn compute_plain_gated_delta_decay(
+fn compute_plain_gated_delta_log_decay(
     context: &MlxBindingsContext,
     a_log: &MlxArray,
     decay_inputs: &MlxArray,
@@ -185,8 +280,7 @@ fn compute_plain_gated_delta_decay(
     )?;
     let zero = context.zeros_like(&x_f32)?;
     let softplus = context.logaddexp(&zero, &x_f32)?;
-    let neg_rate = context.negative(&context.multiply(&a_f32, &softplus)?)?;
-    Ok(context.exp(&neg_rate)?)
+    Ok(context.negative(&context.multiply(&a_f32, &softplus)?)?)
 }
 
 fn convolve_and_split_qkv(
@@ -261,7 +355,7 @@ struct PreparedGatedDeltaTensors {
     out_dtype: MlxDtype,
 }
 
-fn run_gated_delta_sequence(
+pub(crate) fn run_gated_delta_sequence(
     context: &MlxBindingsContext,
     queries: &MlxArray,
     keys: &MlxArray,

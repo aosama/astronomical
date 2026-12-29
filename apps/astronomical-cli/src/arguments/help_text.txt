@@ -42,7 +42,8 @@ Usage: astronomical launch [tool]
        astronomical quantize drafter DRAFTER_DIR --output DIR
        astronomical ngram models [--json]
        astronomical ngram create --name CUSTOM_MODEL_ID [--from BASE_MODEL_ID] [--json]
-       astronomical ngram describe | refine [--model MODEL_ID] [--json]
+       astronomical ngram describe [--model MODEL_ID] [--json]
+       astronomical ngram refine [--id N | --limit N | --all] [--model MODEL_ID] [--json]
        astronomical ngram facts [--id ID] [--status all|ready|finishing] [--filter TEXT] [--details] [--model MODEL_ID] [--json]
        astronomical ngram teach (--phrase TEXT | --entity TEXT) [--relation TEXT] (--fact TEXT | --value TEXT) [--model MODEL_ID] [--json]
        astronomical ngram update (--id ID | --entity TEXT | --phrase TEXT) [--relation TEXT] (--value TEXT | --fact TEXT) [--model MODEL_ID] [--json]
@@ -164,7 +165,9 @@ Options:
   --relation TEXT      Optional short property name for ngram teach, insert, update, or delete
   --fact TEXT          Fact statement or answer for ngram teach, insert, or update
   --value TEXT         Alias for --fact on ngram teach, insert, or update
-  --id N               Numeric fact ID for ngram facts, update, or delete
+  --id N               Numeric fact ID for ngram facts, update, delete, or refine
+  --limit N            Maximum pending topic groups for ngram refine (default: 3)
+  --all                Refine every pending topic group in ngram refine without a batch limit
   --status STATUS      Filter ngram facts by status: all, ready, or finishing
   --filter TEXT        Search saved facts by text in ngram facts
   --details            Show every test question, answer, safety check, and edited row in ngram facts

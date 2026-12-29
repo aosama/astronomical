@@ -54,6 +54,8 @@ pub(in crate::worker) struct WorkerLoopRuntime {
     pub idle_model_unload: crate::worker::idle_model_unload::IdleModelUnloadClock,
     pub coresident_audio_tracker:
         crate::worker::coresident_audio_admission::CoresidentAudioAdmissionTracker,
+    /// Shared out-of-band cancellation signal for an in-flight GPU N-gram job.
+    pub active_ngram_cancel: Arc<crate::worker::ngram_database::NgramCancelSignal>,
 }
 
 impl WorkerLoopRuntime {

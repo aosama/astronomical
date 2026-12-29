@@ -5,17 +5,18 @@ use crate::InferenceEngine;
 use crate::engine_backed_worker::support::{ActiveWorkerRequest, ModelFactory, WorkerRuntimeError};
 
 use crate::engine_backed_worker::EngineBackedWorker;
+use crate::engine_backed_worker::runtime::command_inbox::WorkerCommandInbox;
 use crate::engine_backed_worker::worker_engines::{RequestOutputOf, WorkerEngines};
 
 impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
-    pub(crate) async fn serve_idle_command<WriteTransport>(
+    pub(in crate::engine_backed_worker) async fn serve_idle_command<
+        WriteTransport: AsyncWrite + Unpin,
+    >(
         &mut self,
         worker_command: WorkerCommand,
+        command_inbox: &mut WorkerCommandInbox,
         event_writer: &mut ProtocolWriter<WriteTransport>,
-    ) -> Result<Option<ActiveWorkerRequest<RequestOutputOf<Engines>>>, WorkerRuntimeError>
-    where
-        WriteTransport: AsyncWrite + Unpin,
-    {
+    ) -> Result<Option<ActiveWorkerRequest<RequestOutputOf<Engines>>>, WorkerRuntimeError> {
         match worker_command {
             WorkerCommand::InitializeWorker(_) => Ok(None),
             WorkerCommand::Generate(generation_command) => {
@@ -67,8 +68,12 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
             }
             maintenance_command @ (WorkerCommand::ClearAstroSsdPromptCache { .. }
             | WorkerCommand::NgramDatabase { .. }) => {
-                self.serve_idle_maintenance_command(maintenance_command, event_writer)
-                    .await?;
+                self.serve_idle_maintenance_command(
+                    maintenance_command,
+                    command_inbox,
+                    event_writer,
+                )
+                .await?;
                 Ok(None)
             }
         }
@@ -96,21 +101,19 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
         Ok(Some(ActiveWorkerRequest::Autoregressive(Box::new(slots))))
     }
 
-    async fn serve_idle_maintenance_command<WriteTransport>(
+    async fn serve_idle_maintenance_command<WriteTransport: AsyncWrite + Unpin>(
         &mut self,
         maintenance_command: WorkerCommand,
+        command_inbox: &mut WorkerCommandInbox,
         event_writer: &mut ProtocolWriter<WriteTransport>,
-    ) -> Result<(), WorkerRuntimeError>
-    where
-        WriteTransport: AsyncWrite + Unpin,
-    {
+    ) -> Result<(), WorkerRuntimeError> {
         match maintenance_command {
             WorkerCommand::ClearAstroSsdPromptCache { model_id } => {
                 self.clear_astro_ssd_prompt_cache(model_id, event_writer)
                     .await
             }
             WorkerCommand::NgramDatabase { request_id, job } => {
-                self.serve_ngram_database_command(request_id, job, event_writer)
+                self.serve_ngram_database_command(request_id, job, command_inbox, event_writer)
                     .await
             }
             _ => Ok(()),

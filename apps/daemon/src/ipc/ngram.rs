@@ -151,11 +151,17 @@ async fn dispatch_action_or_prepare_gpu(
             max_new_tokens: max_new_tokens.unwrap_or(DEFAULT_CLI_ASK_MAX_NEW_TOKENS),
             enable_thinking: enable_thinking.unwrap_or(false),
         })),
-        NgramDaemonAction::ContinueRefinements => {
+        NgramDaemonAction::ContinueRefinements {
+            fact_id,
+            max_phrase_groups,
+        } => {
             slot.require_writable_custom_model()
                 .map_err(|e| e.to_string())?;
             Ok(IpcActionPlan::Gpu(
-                NgramWorkerOperation::ContinueRefinements,
+                NgramWorkerOperation::ContinueRefinements {
+                    fact_id,
+                    max_phrase_groups,
+                },
             ))
         }
         _ => Err("model-level action is handled before slot dispatch".to_owned()),
@@ -308,7 +314,19 @@ async fn forward_ngram_stream_items(
     stream: &mut tokio::sync::mpsc::Receiver<crate::worker::ngram_database::NgramJobStreamItem>,
     writer: &mut StreamingResponseWriter,
 ) -> Result<(), DaemonTransportError> {
-    while let Some(item) = stream.recv().await {
+    loop {
+        let next_item = tokio::select! {
+            biased;
+            () = writer.wait_until_peer_closed() => {
+                // CLI disconnected (Ctrl+C or exit); returning drops `stream` so the
+                // worker loop immediately cancels the in-flight GPU N-gram job.
+                return Ok(());
+            }
+            item = stream.recv() => item,
+        };
+        let Some(item) = next_item else {
+            return Ok(());
+        };
         match item {
             crate::worker::ngram_database::NgramJobStreamItem::Progress(message) => {
                 writer
@@ -352,7 +370,6 @@ async fn forward_ngram_stream_items(
             }
         }
     }
-    Ok(())
 }
 
 fn build_ipc_ngram_handles(ctx: &DaemonIpcGenerationContext) -> NgramExecutionHandles {

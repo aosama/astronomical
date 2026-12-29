@@ -63,6 +63,12 @@ struct PopoverModelHeader: View {
       }
       return "Unloading the model"
     }
+    if statusDocument.activity == "ngram_database",
+      let activeNgramModel = statusDocument.progress?.modelIdentifier,
+      !activeNgramModel.isEmpty
+    {
+      return activeNgramModel
+    }
     if let readyModelIdentifier = statusDocument.readyModelIdentifier {
       return readyModelIdentifier
     }
