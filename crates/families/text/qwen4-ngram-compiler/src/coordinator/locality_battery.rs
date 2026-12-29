@@ -259,6 +259,7 @@ mod tests {
                 .collect(),
             expression_provenance: None,
             locality_check: None,
+            polish_attempts: 0,
             touched_rows: rows
                 .iter()
                 .map(|&row| TouchedRowRecord {

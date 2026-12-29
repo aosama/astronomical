@@ -180,7 +180,7 @@
                                 <p class="studio-lede">Facts stored directly inside this model's memory files and verified on disk without loading the GPU.</p>
                             </div>
                             <div class="studio-header-actions studio-actions">
-                                <button id="ngram-facts-refine-button" class="button button-secondary" type="button" hidden>Finish Pending Facts</button>
+                                <button id="ngram-facts-refine-button" class="button button-secondary" type="button" hidden>Polish Pending Facts</button>
                                 <a class="button button-primary studio-link-button" href="/ngram/teach" data-ngram-route="teach">Teach a Fact</a>
                             </div>
                         </header>
@@ -198,7 +198,8 @@
                                 <div class="studio-segmented" role="group" aria-label="Filter facts by status">
                                     <button id="ngram-facts-tab-all" class="studio-segmented-btn" type="button" data-facts-status-filter="all" aria-pressed="true">All</button>
                                     <button id="ngram-facts-tab-ready" class="studio-segmented-btn" type="button" data-facts-status-filter="ready" aria-pressed="false">Ready</button>
-                                    <button id="ngram-facts-tab-finishing" class="studio-segmented-btn" type="button" data-facts-status-filter="finishing" aria-pressed="false">Finishing</button>
+                                    <button id="ngram-facts-tab-needs-polish" class="studio-segmented-btn" type="button" data-facts-status-filter="needs-polish" aria-pressed="false">Needs Polish</button>
+                                    <button id="ngram-facts-tab-overwritten" class="studio-segmented-btn" type="button" data-facts-status-filter="overwritten" aria-pressed="false">Overwritten</button>
                                 </div>
                                 <div class="studio-facts-toolbar-right">
                                     <p id="ngram-facts-summary" class="studio-facts-count-caption"></p>
@@ -306,7 +307,7 @@
                                 </div>
                                 <div class="studio-actions">
                                     <button id="ngram-run-sql-button" class="button button-primary" type="submit">Run SQL</button>
-                                    <button id="ngram-refine-button" class="button button-secondary" type="button">Finish Pending Facts</button>
+                                    <button id="ngram-refine-button" class="button button-secondary" type="button">Polish Pending Facts</button>
                                 </div>
                             </form>
                         </section>

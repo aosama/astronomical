@@ -212,6 +212,10 @@ pub struct StoredNgramFact {
     /// before the battery landed and for groups that never locked.
     #[serde(default)]
     pub locality_check: Option<LocalityCheckRecord>,
+    /// Number of targeted refinement passes completed while this fact remained in `Refining`,
+    /// used to order pending groups fairly so unpolished facts are never starved.
+    #[serde(default)]
+    pub polish_attempts: u32,
     pub touched_rows: Vec<TouchedRowRecord>,
     pub step_history: Vec<OptimizationStepSnapshot>,
 }

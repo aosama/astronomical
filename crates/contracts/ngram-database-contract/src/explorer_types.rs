@@ -50,6 +50,12 @@ pub struct VerifiedSelectedFact {
     pub stored: StoredNgramFact,
     pub all_disk_rows_intact: bool,
     pub live_mean_row_l2_norm: f32,
+    /// Number of `touched_rows` whose live `.safetensors` digest differs from `active_sha256`.
+    #[serde(default)]
+    pub overwritten_row_count: usize,
+    /// Sorted active sibling fact IDs that overwrote or share physical `global_row_id`s with this fact.
+    #[serde(default)]
+    pub colliding_fact_ids: Vec<u64>,
 }
 
 /// Top-K vocabulary candidate with decoded text and softmax probability.

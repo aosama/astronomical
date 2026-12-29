@@ -172,7 +172,7 @@ fn should_parse_all_web_parity_inspection_and_filter_subcommands() {
 }
 
 #[test]
-fn should_format_models_and_filtered_facts_output() {
+fn should_format_models_and_ready_filtered_facts_output() {
     let models_out = SqlExecutionOutput::Models {
         models: vec![NgramModelSlotSummary {
             model_id: "Qwen4-Custom".to_owned(),
@@ -187,23 +187,11 @@ fn should_format_models_and_filtered_facts_output() {
     let mut buf = Vec::new();
     format_ngram_output("", &models_out, &NgramDisplayOptions::default(), &mut buf).unwrap();
     let models_text = String::from_utf8(buf).unwrap();
-    assert!(models_text.contains("Qwen4-Custom"));
-    assert!(models_text.contains("2 facts, 80 edited rows"));
+    assert!(
+        models_text.contains("Qwen4-Custom") && models_text.contains("2 facts, 80 edited rows")
+    );
 
-    let facts_out = SqlExecutionOutput::Selected {
-        facts: vec![
-            VerifiedSelectedFact {
-                stored: sample_stored_fact(13, FactCompileStatus::Locked, "3D Kakeya conjecture"),
-                all_disk_rows_intact: true,
-                live_mean_row_l2_norm: 1.0,
-            },
-            VerifiedSelectedFact {
-                stored: sample_stored_fact(14, FactCompileStatus::Refining, "2026 Fields Medal"),
-                all_disk_rows_intact: true,
-                live_mean_row_l2_norm: 1.0,
-            },
-        ],
-    };
+    let facts_out = sample_three_bucket_selected_facts();
     let mut filtered_buf = Vec::new();
     let ready_opts = NgramDisplayOptions {
         fact_status_filter: NgramFactStatusFilter::Ready,
@@ -212,12 +200,73 @@ fn should_format_models_and_filtered_facts_output() {
     };
     format_ngram_output("Qwen4-Custom", &facts_out, &ready_opts, &mut filtered_buf).unwrap();
     let facts_text = String::from_utf8(filtered_buf).unwrap();
-    assert!(facts_text.contains("Showing 1 of 2 saved fact(s) (1 ready, 1 finishing)"));
+    assert!(
+        facts_text
+            .contains("Showing 1 of 3 saved fact(s) (1 ready, 1 needs polish, 1 overwritten)")
+    );
     assert!(facts_text.contains("3D Kakeya conjecture"));
     assert!(!facts_text.contains("2026 Fields Medal"));
+    assert!(!facts_text.contains("Secondness relation"));
     assert!(facts_text.contains("0 other facts affected"));
-    assert!(facts_text.contains("[Standard · Pass]"));
-    assert!(facts_text.contains("#99 (S2)"));
+    assert!(facts_text.contains("[Standard · Pass]") && facts_text.contains("#99 (S2)"));
+}
+
+#[test]
+fn should_partition_needs_polish_and_overwritten_facts_with_collision_attribution() {
+    let facts_out = sample_three_bucket_selected_facts();
+    let polish_text = render_selected_for_status(&facts_out, "needs-polish");
+    assert!(polish_text.contains("[Needs Polish] 2026 Fields Medal"));
+    assert!(!polish_text.contains("Secondness relation"));
+
+    let overwritten_text = render_selected_for_status(&facts_out, "overwritten");
+    assert!(overwritten_text.contains("[Overwritten] Secondness relation"));
+    assert!(overwritten_text.contains("1/1 rows overwritten by #60"));
+}
+
+fn render_selected_for_status(facts_out: &SqlExecutionOutput, status_flag: &str) -> String {
+    let parsed =
+        parse_ngram_command(&os_args(&["facts", "--status", status_flag])).expect("parse status");
+    let mut buffer = Vec::new();
+    format_ngram_output("Qwen4-Custom", facts_out, &parsed.display, &mut buffer).unwrap();
+    String::from_utf8(buffer).unwrap()
+}
+
+fn sample_three_bucket_selected_facts() -> SqlExecutionOutput {
+    let entry = |id, status, phrase, intact, overwritten, peers: &[u64]| VerifiedSelectedFact {
+        stored: sample_stored_fact(id, status, phrase),
+        all_disk_rows_intact: intact,
+        live_mean_row_l2_norm: 1.0,
+        overwritten_row_count: overwritten,
+        colliding_fact_ids: peers.to_vec(),
+    };
+    SqlExecutionOutput::Selected {
+        facts: vec![
+            entry(
+                13,
+                FactCompileStatus::Locked,
+                "3D Kakeya conjecture",
+                true,
+                0,
+                &[],
+            ),
+            entry(
+                14,
+                FactCompileStatus::Refining,
+                "2026 Fields Medal",
+                true,
+                0,
+                &[],
+            ),
+            entry(
+                58,
+                FactCompileStatus::Refining,
+                "Secondness relation",
+                false,
+                1,
+                &[60],
+            ),
+        ],
+    }
 }
 
 #[test]
@@ -348,6 +397,7 @@ fn sample_stored_fact(id: u64, status: FactCompileStatus, phrase: &str) -> Store
             regressions: Vec::new(),
             completed: true,
         }),
+        polish_attempts: 0,
         touched_rows: vec![TouchedRowRecord {
             global_row_id: 99,
             shard_index: 2,
@@ -565,45 +615,25 @@ fn should_render_tty_spinner_in_place_padding_and_terminal_status_lines() {
 fn should_parse_bounded_refine_flags_and_reject_zero_or_conflicting_combinations() {
     use ngram_database_contract::DEFAULT_MAX_REFINE_PHRASE_GROUPS;
 
-    let default_refine = parse_ngram_command(&os_args(&["refine", "--model", "qwen4-custom"]))
-        .expect("default refine");
-    assert_eq!(
-        default_refine.action,
-        NgramDaemonAction::ContinueRefinements {
-            fact_id: None,
-            max_phrase_groups: Some(DEFAULT_MAX_REFINE_PHRASE_GROUPS),
-        }
-    );
-
-    let single_fact =
-        parse_ngram_command(&os_args(&["refine", "--id", "26"])).expect("single-fact refine");
-    assert_eq!(
-        single_fact.action,
-        NgramDaemonAction::ContinueRefinements {
-            fact_id: Some(26),
-            max_phrase_groups: None,
-        }
-    );
-
-    let bounded_limit =
-        parse_ngram_command(&os_args(&["refine", "--limit", "5"])).expect("bounded refine");
-    assert_eq!(
-        bounded_limit.action,
-        NgramDaemonAction::ContinueRefinements {
-            fact_id: None,
-            max_phrase_groups: Some(5),
-        }
-    );
-
-    let all_refine =
-        parse_ngram_command(&os_args(&["finish", "--all"])).expect("explicit --all refine");
-    assert_eq!(
-        all_refine.action,
-        NgramDaemonAction::ContinueRefinements {
-            fact_id: None,
-            max_phrase_groups: None,
-        }
-    );
+    for (argv, expected_id, expected_max) in [
+        (
+            &["refine", "--model", "qwen4-custom"][..],
+            None,
+            Some(DEFAULT_MAX_REFINE_PHRASE_GROUPS),
+        ),
+        (&["refine", "--id", "26"][..], Some(26), None),
+        (&["refine", "--limit", "5"][..], None, Some(5)),
+        (&["finish", "--all"][..], None, None),
+    ] {
+        let parsed = parse_ngram_command(&os_args(argv)).expect("valid refine flags");
+        assert_eq!(
+            parsed.action,
+            NgramDaemonAction::ContinueRefinements {
+                fact_id: expected_id,
+                max_phrase_groups: expected_max,
+            }
+        );
+    }
 
     // Negative cases: zero limit and mutually exclusive combinations.
     assert!(parse_ngram_command(&os_args(&["refine", "--limit", "0"])).is_err());

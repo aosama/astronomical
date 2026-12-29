@@ -1,7 +1,7 @@
 //! Zero-GPU disk inspection, `SELECT` SHA-256 verification, 128-shard storage map,
 //! and pure-orphan `DELETE` undo restoration for Qwen4 N-gram checkpoints.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ngram_database_contract::{
     FactCompileStatus, InspectedHeadRow, NgramDatabaseOverview, ShardAtlasEntry,
@@ -20,7 +20,7 @@ use crate::writable_clone::WritableCloneSlot;
 pub enum DiskDeleteOutcome {
     /// All matching facts were deleted and every orphaned row was restored to pre-trained bytes on disk.
     CompletedOnDisk(SqlExecutionOutput),
-    /// Another active fact shares one of the deleted facts' trigger entities, so GPU recompilation is required.
+    /// Another active fact shares one of the deleted facts' trigger entities or physical N-gram rows, so GPU recompilation is required.
     RequiresGpuRecompile,
 }
 
@@ -129,40 +129,111 @@ impl Qwen4DiskNgramInspector {
     }
 }
 
-/// Runs `SELECT` over `catalog` and verifies every returned fact's live `.safetensors` row digests.
+/// Runs `SELECT` over `catalog` and verifies every returned fact's live `.safetensors` row digests
+/// and cross-fact physical row collisions.
 pub fn verify_selected_facts(
     catalog: &NgramCatalogStore,
     ngram_store: &NgramShardFileStore,
     filter: &WhereClause,
 ) -> Result<Vec<VerifiedSelectedFact>, Qwen4NgramStoreError> {
     let matching = catalog.matching_facts(filter);
+    let row_owners = index_catalog_row_owners(&catalog.facts);
+    let mut live_row_memo: BTreeMap<u64, (String, f32)> = BTreeMap::new();
     let mut verified = Vec::with_capacity(matching.len());
     for fact in matching {
-        let mut all_intact = true;
-        let mut norm_sum = 0.0_f32;
-        for touched in &fact.touched_rows {
-            let inspected = ngram_store.inspect_head_row(touched.global_row_id)?;
-            if sha256_of_row_bytes(&inspected.raw_bytes) != touched.active_sha256 {
-                all_intact = false;
-            }
-            norm_sum += inspected.l2_norm;
-        }
-        let mean_norm = if fact.touched_rows.is_empty() {
-            0.0
-        } else {
-            norm_sum / fact.touched_rows.len() as f32
-        };
-        verified.push(VerifiedSelectedFact {
-            stored: fact.clone(),
-            all_disk_rows_intact: all_intact,
-            live_mean_row_l2_norm: mean_norm,
-        });
+        verified.push(verify_single_selected_fact(
+            fact,
+            &row_owners,
+            ngram_store,
+            &mut live_row_memo,
+        )?);
     }
     Ok(verified)
 }
 
-/// Executes `DELETE` directly on disk in microseconds when no remaining sibling fact shares
-/// the deleted trigger phrase(s); returns [`DiskDeleteOutcome::RequiresGpuRecompile`] otherwise.
+type RowOwnerIndex<'a> = BTreeMap<u64, Vec<(u64, &'a str)>>;
+
+fn index_catalog_row_owners(facts: &[StoredNgramFact]) -> RowOwnerIndex<'_> {
+    let mut owners: RowOwnerIndex<'_> = BTreeMap::new();
+    for entry in facts {
+        for touched in &entry.touched_rows {
+            owners
+                .entry(touched.global_row_id)
+                .or_default()
+                .push((entry.id, touched.active_sha256.as_str()));
+        }
+    }
+    owners
+}
+
+fn verify_single_selected_fact(
+    fact: &StoredNgramFact,
+    row_owners: &RowOwnerIndex<'_>,
+    ngram_store: &NgramShardFileStore,
+    live_row_memo: &mut BTreeMap<u64, (String, f32)>,
+) -> Result<VerifiedSelectedFact, Qwen4NgramStoreError> {
+    let mut overwritten_row_count = 0_usize;
+    let mut norm_sum = 0.0_f32;
+    let mut live_writer_ids = BTreeSet::new();
+    let mut mismatched_peer_ids = BTreeSet::new();
+    let mut shared_peer_ids = BTreeSet::new();
+    for touched in &fact.touched_rows {
+        let (live_sha, l2_norm) = match live_row_memo.get(&touched.global_row_id) {
+            Some(cached) => cached.clone(),
+            None => {
+                let inspected = ngram_store.inspect_head_row(touched.global_row_id)?;
+                let entry = (sha256_of_row_bytes(&inspected.raw_bytes), inspected.l2_norm);
+                live_row_memo.insert(touched.global_row_id, entry.clone());
+                entry
+            }
+        };
+        norm_sum += l2_norm;
+        let is_row_intact = live_sha == touched.active_sha256;
+        if !is_row_intact {
+            overwritten_row_count += 1;
+        }
+        if let Some(peers) = row_owners.get(&touched.global_row_id) {
+            for &(peer_id, peer_sha) in peers {
+                if peer_id == fact.id {
+                    continue;
+                }
+                shared_peer_ids.insert(peer_id);
+                if !is_row_intact {
+                    mismatched_peer_ids.insert(peer_id);
+                    if peer_sha == live_sha {
+                        live_writer_ids.insert(peer_id);
+                    }
+                }
+            }
+        }
+    }
+    let all_intact = overwritten_row_count == 0;
+    let colliding_set = if !all_intact {
+        if !live_writer_ids.is_empty() {
+            live_writer_ids
+        } else {
+            mismatched_peer_ids
+        }
+    } else {
+        shared_peer_ids
+    };
+    let mean_norm = if fact.touched_rows.is_empty() {
+        0.0
+    } else {
+        norm_sum / fact.touched_rows.len() as f32
+    };
+    Ok(VerifiedSelectedFact {
+        stored: fact.clone(),
+        all_disk_rows_intact: all_intact,
+        live_mean_row_l2_norm: mean_norm,
+        overwritten_row_count,
+        colliding_fact_ids: colliding_set.into_iter().collect(),
+    })
+}
+
+/// Executes `DELETE` directly on disk in microseconds when no remaining active fact shares
+/// either the deleted trigger phrase(s) or any deleted `global_row_id`; returns
+/// [`DiskDeleteOutcome::RequiresGpuRecompile`] otherwise so surviving facts are cleanly recompiled.
 pub fn try_delete_facts_on_disk(
     slot: &WritableCloneSlot,
     filter: &WhereClause,
@@ -268,19 +339,22 @@ pub fn build_ngram_database_overview(
     }
 }
 
-/// Drains facts matching `filter` from `catalog`, returning `(removed_facts, remaining_sibling_phrases)`.
+/// Drains facts matching `filter` from `catalog`, returning `(removed_facts, remaining_affected_phrases)`
+/// for every surviving phrase group that shares either a deleted trigger phrase or a deleted physical
+/// `global_row_id` on disk.
 pub fn partition_deleted_facts(
     catalog: &mut NgramCatalogStore,
     filter: &WhereClause,
 ) -> (Vec<StoredNgramFact>, Vec<String>) {
     let mut removed = Vec::new();
     let mut kept = Vec::with_capacity(catalog.facts.len());
-    let mut affected_phrases = Vec::new();
+    let mut deleted_phrases = BTreeSet::new();
+    let mut deleted_row_ids = BTreeSet::new();
     for entry in catalog.facts.drain(..) {
         if matches_where_clause(&entry, filter) {
-            let phrase_key = entry.fact.trigger_phrase().to_ascii_lowercase();
-            if !affected_phrases.contains(&phrase_key) {
-                affected_phrases.push(phrase_key);
+            deleted_phrases.insert(entry.fact.trigger_phrase().to_ascii_lowercase());
+            for touched in &entry.touched_rows {
+                deleted_row_ids.insert(touched.global_row_id);
             }
             removed.push(entry);
         } else {
@@ -288,14 +362,17 @@ pub fn partition_deleted_facts(
         }
     }
     catalog.facts = kept;
-    let remaining_phrases = affected_phrases
-        .into_iter()
-        .filter(|phrase_key| {
-            catalog
-                .facts
-                .iter()
-                .any(|fact| fact.fact.trigger_phrase().eq_ignore_ascii_case(phrase_key))
-        })
-        .collect();
+    let mut remaining_phrases = Vec::new();
+    for surviving in &catalog.facts {
+        let phrase_key = surviving.fact.trigger_phrase().to_ascii_lowercase();
+        let shares_phrase = deleted_phrases.contains(&phrase_key);
+        let shares_row = surviving
+            .touched_rows
+            .iter()
+            .any(|row| deleted_row_ids.contains(&row.global_row_id));
+        if (shares_phrase || shares_row) && !remaining_phrases.contains(&phrase_key) {
+            remaining_phrases.push(phrase_key);
+        }
+    }
     (removed, remaining_phrases)
 }

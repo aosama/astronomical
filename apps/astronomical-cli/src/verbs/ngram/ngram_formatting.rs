@@ -130,15 +130,8 @@ pub(crate) fn filter_selected_facts(
             }
             match options.fact_status_filter {
                 NgramFactStatusFilter::All => {}
-                NgramFactStatusFilter::Ready => {
-                    if entry.stored.compile_status != FactCompileStatus::Locked
-                        || !entry.all_disk_rows_intact
-                    {
-                        return false;
-                    }
-                }
-                NgramFactStatusFilter::Finishing => {
-                    if entry.stored.compile_status != FactCompileStatus::Refining {
+                target_bucket => {
+                    if classify_fact_status(entry) != target_bucket {
                         return false;
                     }
                 }
@@ -244,19 +237,20 @@ fn write_selected_facts(
     if all_facts.is_empty() {
         return writeln!(stdout, "[{model_id}] 0 saved facts in this model.");
     }
-    let ready_count = all_facts
-        .iter()
-        .filter(|item| {
-            item.stored.compile_status == FactCompileStatus::Locked && item.all_disk_rows_intact
-        })
-        .count();
-    let finishing_count = all_facts
-        .iter()
-        .filter(|item| item.stored.compile_status == FactCompileStatus::Refining)
-        .count();
+    let mut ready_count = 0_usize;
+    let mut needs_polish_count = 0_usize;
+    let mut overwritten_count = 0_usize;
+    for item in all_facts {
+        match classify_fact_status(item) {
+            NgramFactStatusFilter::Ready => ready_count += 1,
+            NgramFactStatusFilter::NeedsPolish => needs_polish_count += 1,
+            NgramFactStatusFilter::Overwritten => overwritten_count += 1,
+            NgramFactStatusFilter::All => {}
+        }
+    }
     writeln!(
         stdout,
-        "[{model_id}] Showing {} of {} saved fact(s) ({ready_count} ready, {finishing_count} finishing):",
+        "[{model_id}] Showing {} of {} saved fact(s) ({ready_count} ready, {needs_polish_count} needs polish, {overwritten_count} overwritten):",
         visible_facts.len(),
         all_facts.len()
     )?;
@@ -276,11 +270,7 @@ fn write_single_selected_fact(
 ) -> std::io::Result<()> {
     let stored = &item.stored;
     let status = format_status_label(stored.compile_status, item.all_disk_rows_intact);
-    let integrity = if item.all_disk_rows_intact {
-        "Verified on disk"
-    } else {
-        "DISK MISMATCH"
-    };
+    let integrity = format_row_integrity_note(item);
     let suite_text = summarize_phrasings(&stored.verified_phrasings, stored.target_probability);
     writeln!(
         stdout,
@@ -300,6 +290,39 @@ fn write_single_selected_fact(
         write_stored_fact_details(stored, stdout)?;
     }
     Ok(())
+}
+
+fn classify_fact_status(entry: &VerifiedSelectedFact) -> NgramFactStatusFilter {
+    if !entry.all_disk_rows_intact {
+        return NgramFactStatusFilter::Overwritten;
+    }
+    match entry.stored.compile_status {
+        FactCompileStatus::Locked => NgramFactStatusFilter::Ready,
+        FactCompileStatus::Refining => NgramFactStatusFilter::NeedsPolish,
+    }
+}
+
+fn format_row_integrity_note(item: &VerifiedSelectedFact) -> String {
+    let total_rows = item.stored.touched_rows.len();
+    let peers = format_fact_id_list(&item.colliding_fact_ids);
+    if !item.all_disk_rows_intact {
+        let overwritten = item.overwritten_row_count.max(1);
+        if peers.is_empty() {
+            return format!("{overwritten}/{total_rows} rows overwritten on disk");
+        }
+        return format!("{overwritten}/{total_rows} rows overwritten by {peers}");
+    }
+    if !peers.is_empty() {
+        return format!("Verified on disk · shares rows with {peers}");
+    }
+    "Verified on disk".to_owned()
+}
+
+fn format_fact_id_list(ids: &[u64]) -> String {
+    ids.iter()
+        .map(|fact_id| format!("#{fact_id}"))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn write_mutated_report(
@@ -399,11 +422,11 @@ fn format_status_label(
     all_disk_rows_intact: bool,
 ) -> &'static str {
     if !all_disk_rows_intact {
-        return "Changed";
+        return "Overwritten";
     }
     match compile_status {
         FactCompileStatus::Locked => "Ready",
-        FactCompileStatus::Refining => "Finishing",
+        FactCompileStatus::Refining => "Needs Polish",
     }
 }
 
@@ -412,7 +435,10 @@ fn summarize_phrasings(
     target_probability: f32,
 ) -> String {
     if phrasings.is_empty() {
-        return format!("{:.1}% confidence", target_probability * 100.0);
+        return format!(
+            "Not verified yet ({:.1}% train confidence)",
+            target_probability * 100.0
+        );
     }
     let supervised_total = phrasings
         .iter()

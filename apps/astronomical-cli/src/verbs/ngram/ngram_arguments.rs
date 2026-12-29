@@ -7,13 +7,14 @@ use ngram_database_contract::{CompileBudgetMode, NgramDaemonAction};
 use crate::arguments::{UsageError, flag_value, set_flag_once, take_single_positional};
 use crate::verbs::ngram::ngram_refine_arguments::try_apply_common_model_or_json_flag;
 
-/// Client-side status filter matching N-Gram Studio's `All / Ready / Finishing` tabs.
+/// Client-side status filter matching N-Gram Studio's `All / Ready / Needs Polish / Overwritten` tabs.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum NgramFactStatusFilter {
     #[default]
     All,
     Ready,
-    Finishing,
+    NeedsPolish,
+    Overwritten,
 }
 
 /// Client-side output and filtering options applied when formatting daemon responses.
@@ -288,7 +289,10 @@ fn parse_status_filter(raw: &str) -> Result<NgramFactStatusFilter, UsageError> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "all" => Ok(NgramFactStatusFilter::All),
         "ready" | "locked" => Ok(NgramFactStatusFilter::Ready),
-        "finishing" | "refining" => Ok(NgramFactStatusFilter::Finishing),
+        "needs-polish" | "needspolish" | "needs_polish" | "partial" | "finishing" | "refining" => {
+            Ok(NgramFactStatusFilter::NeedsPolish)
+        }
+        "overwritten" | "changed" | "mismatch" => Ok(NgramFactStatusFilter::Overwritten),
         _ => Err(UsageError::UnknownArgument(raw.to_owned())),
     }
 }

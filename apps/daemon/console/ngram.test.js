@@ -161,6 +161,8 @@ test("should_map_and_filter_facts_with_supervised_held_out_and_integrity_states"
                 },
                 {
                     all_disk_rows_intact: false,
+                    overwritten_row_count: 1,
+                    colliding_fact_ids: [4],
                     stored: {
                         id: 2,
                         revision: 1,
@@ -172,7 +174,7 @@ test("should_map_and_filter_facts_with_supervised_held_out_and_integrity_states"
                             relation: "port",
                             value: "9471 in Zurich"
                         },
-                        touched_rows: [{}],
+                        touched_rows: [{ global_row_id: 77 }],
                         verified_phrasings: []
                     }
                 },
@@ -188,10 +190,33 @@ test("should_map_and_filter_facts_with_supervised_held_out_and_integrity_states"
                             phrase: "Kervaire invariant problem",
                             fact_text: "solved in dimension 126"
                         },
-                        touched_rows: [{}],
+                        touched_rows: [{ global_row_id: 12 }],
                         verified_phrasings: [
                             { passed: true, suite_role: "template" },
                             { passed: false, suite_role: "template" }
+                        ]
+                    }
+                },
+                {
+                    // Boundary & negative: a `refining` fact whose rows were overwritten on disk
+                    // MUST classify as `Overwritten` (`danger`), never masked as `Needs Polish`.
+                    all_disk_rows_intact: false,
+                    overwritten_row_count: 1,
+                    colliding_fact_ids: [1],
+                    stored: {
+                        id: 4,
+                        revision: 1,
+                        compile_status: "refining",
+                        target_probability: 0.91,
+                        fact: {
+                            shape: "triple",
+                            entity: "Firstness-Firstness relation",
+                            relation: "math model",
+                            value: "stochastic gradient search"
+                        },
+                        touched_rows: [{ global_row_id: 77 }],
+                        verified_phrasings: [
+                            { passed: true, suite_role: "template" }
                         ]
                     }
                 }
@@ -199,36 +224,59 @@ test("should_map_and_filter_facts_with_supervised_held_out_and_integrity_states"
         }
     });
 
-    assert.equal(rows.length, 3);
+    assert.equal(rows.length, 4);
     assert.equal(rows[0].phrasingsText, "2/2 test questions passed");
     assert.equal(rows[0].heldOutNote, "1/2 new phrasings passed");
+    assert.equal(rows[0].statusKey, "ready");
+    assert.equal(rows[0].statusText, "Ready");
     assert.equal(rows[0].statusTone, "ok");
     assert.equal(rows[0].defaultQuestion, "What do you know about Lonely Runner Conjecture?");
 
-    // Negative: disk mismatch yields danger tone.
+    // Negative: disk mismatch yields Overwritten (danger) with exact sibling attribution,
+    // and empty verified_phrasings reports "Not verified yet".
+    assert.equal(rows[1].statusKey, "overwritten");
+    assert.equal(rows[1].statusText, "Overwritten");
     assert.equal(rows[1].statusTone, "danger");
-    assert.match(rows[1].rowsText, /Disk mismatch/);
+    assert.equal(rows[1].rowsText, "1/1 rows overwritten by #4");
+    assert.match(rows[1].phrasingsText, /^Not verified yet/);
     assert.equal(rows[1].defaultQuestion, "What is the port of Project Zephyr?");
 
-    // Refining yields warn tone.
+    // Resting partial recall yields "Needs Polish" (never misleading "Finishing…").
+    assert.equal(rows[2].statusKey, "needs-polish");
     assert.equal(rows[2].statusTone, "warn");
-    assert.equal(rows[2].statusText, "Finishing…");
+    assert.equal(rows[2].statusText, "Needs Polish");
 
-    // Status summary counts and status + text filter positive & negative cases.
+    // Refining + !all_disk_rows_intact must surface as Overwritten (never masked by Refining).
+    assert.equal(rows[3].statusKey, "overwritten");
+    assert.equal(rows[3].statusText, "Overwritten");
+    assert.equal(rows[3].statusTone, "danger");
+    assert.equal(rows[3].rowsText, "1/1 rows overwritten by #1");
+
+    // Status summary counts form a strict partition: ready + needsPolish + overwritten === total.
     const counts = evaluate(context, "summarizeFactCounts(rowsForFilter)", { rowsForFilter: rows });
-    assert.deepEqual(counts, { total: 3, readyCount: 1, finishingCount: 1, mismatchCount: 1 });
+    assert.equal(counts.total, 4);
+    assert.equal(counts.readyCount, 1);
+    assert.equal(counts.needsPolishCount, 1);
+    assert.equal(counts.overwrittenCount, 2);
+    assert.equal(counts.readyCount + counts.needsPolishCount + counts.overwrittenCount, counts.total);
 
     const readyOnly = evaluate(context, "filterVerifiedFactRows(rowsForFilter, '', 'ready')", { rowsForFilter: rows });
     assert.equal(readyOnly.length, 1);
     assert.equal(readyOnly[0].id, 1);
 
-    const finishingOnly = evaluate(context, "filterVerifiedFactRows(rowsForFilter, '', 'finishing')", { rowsForFilter: rows });
-    assert.equal(finishingOnly.length, 1);
-    assert.equal(finishingOnly[0].id, 3);
+    const needsPolishOnly = evaluate(context, "filterVerifiedFactRows(rowsForFilter, '', 'needs-polish')", { rowsForFilter: rows });
+    assert.equal(needsPolishOnly.length, 1);
+    assert.equal(needsPolishOnly[0].id, 3);
+
+    const overwrittenOnly = evaluate(context, "filterVerifiedFactRows(rowsForFilter, '', 'overwritten')", { rowsForFilter: rows });
+    assert.deepEqual(overwrittenOnly.map((item) => item.id), [2, 4]);
 
     const filtered = evaluate(context, "filterVerifiedFactRows(rowsForFilter, 'zurich')", { rowsForFilter: rows });
     assert.equal(filtered.length, 1);
     assert.equal(filtered[0].id, 2);
+    const byOverwriter = evaluate(context, "filterVerifiedFactRows(rowsForFilter, 'overwritten by #4')", { rowsForFilter: rows });
+    assert.equal(byOverwriter.length, 1);
+    assert.equal(byOverwriter[0].id, 2);
     const emptyFilter = evaluate(context, "filterVerifiedFactRows(rowsForFilter, 'nonexistent')", { rowsForFilter: rows });
     assert.equal(emptyFilter.length, 0);
 
@@ -401,5 +449,6 @@ test("should_format_verification_replies_and_build_rich_teach_compile_report_mod
     const emptyReport = evaluate(context, "buildTeachReportModel({ compile_status: 'refining', status_message: 'Queued' })");
     assert.equal(emptyReport.hasFact, false);
     assert.equal(emptyReport.isRefining, true);
+    assert.equal(emptyReport.statusPillText, "Needs Polish");
     assert.equal(emptyReport.statusTone, "warn");
 });
