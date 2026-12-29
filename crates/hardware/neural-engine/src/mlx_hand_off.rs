@@ -13,7 +13,7 @@ use std::ffi::c_void;
 use mlx_bridge::{MlxArray, MlxBindingsContext, MlxCError, MlxDtype, raw};
 use thiserror::Error;
 
-use crate::core_ml::{CoreMlProgram, CoreMlProgramError, LockedOutputSurface};
+use crate::core_ml::{CoreMlGraphProgram, CoreMlProgram, CoreMlProgramError, LockedOutputSurface};
 
 #[derive(Debug, Error)]
 pub enum MlxHandOffError {
@@ -116,6 +116,124 @@ pub fn write_prepared_input(
     Ok(())
 }
 
+/// Copies an evaluated 2D row-contiguous fp16 MLX array (`[channels, width]`)
+/// directly into the named input IOSurface of a multi-feature graph program.
+pub fn write_graph_input_fp16(
+    prepared: &MlxArray,
+    program: &mut CoreMlGraphProgram,
+    input_name: &str,
+) -> Result<(), MlxHandOffError> {
+    if !is_row_contiguous_fp16(prepared) {
+        return Err(MlxHandOffError::PreparedActivationsNotContiguous);
+    }
+    // SAFETY: `is_row_contiguous_fp16` and caller evaluation guarantee the
+    // buffer holds `element_count()` contiguous fp16 elements for this borrow.
+    let fp16_values =
+        unsafe { std::slice::from_raw_parts(float16_storage(prepared), prepared.element_count()) };
+    program.write_input(input_name, fp16_values)?;
+    Ok(())
+}
+
+/// Allocates a brand-new row-contiguous MLX buffer containing `source`'s values.
+///
+/// MLX's `Copy::eval` only shares the input buffer (`out.copy_shared_buffer`),
+/// and `Contiguous::eval_gpu` also shares when the input is already contiguous.
+/// Slicing along any axis of length >= 2 and concatenating forces `concatenate_gpu`
+/// to call `allocator::malloc` and run a single concurrent GPU copy kernel.
+/// Returns `Ok(None)` only for single-element arrays where no axis can be split.
+fn copy_into_fresh_mlx_buffer(
+    context: &MlxBindingsContext,
+    source: &MlxArray,
+) -> Result<Option<MlxArray>, MlxCError> {
+    let shape = source.shape();
+    let Some(split_axis) = shape.iter().position(|&extent| extent >= 2) else {
+        return Ok(None);
+    };
+    let rank = shape.len();
+    let mid = shape[split_axis] / 2;
+    let strides = vec![1_i32; rank];
+    let first_start = vec![0_i32; rank];
+    let mut first_stop = shape.clone();
+    first_stop[split_axis] = mid;
+    let mut second_start = vec![0_i32; rank];
+    second_start[split_axis] = mid;
+    let first_half = context.slice(source, &first_start, &first_stop, &strides)?;
+    let second_half = context.slice(source, &second_start, &shape, &strides)?;
+    let copied = context.concatenate_axis(&[&first_half, &second_half], split_axis as i32)?;
+    Ok(Some(copied))
+}
+
+/// Evaluates `borrowed` (derived from `surface_array`) into newly allocated
+/// MLX storage in `result_dtype` while keeping `surface_array` alive across
+/// evaluation so MLX cannot donate the borrowed IOSurface buffer.
+fn materialize_owned_in_dtype(
+    context: &MlxBindingsContext,
+    surface: &LockedOutputSurface<'_>,
+    surface_shape: [i32; 2],
+    surface_array: MlxArray,
+    borrowed: &MlxArray,
+    result_dtype: MlxDtype,
+) -> Result<MlxArray, MlxHandOffError> {
+    let owned = if result_dtype == MlxDtype::Float16 {
+        copy_or_host_fallback(context, surface, surface_shape, borrowed)?
+    } else {
+        // Different dtype allocates a fresh buffer on GPU in one pass provided
+        // `surface_array` stays live across evaluation (preventing buffer
+        // donation for same-width `BFloat16`).
+        context.astype(borrowed, result_dtype)?
+    };
+    context.evaluate_arrays(&[&owned])?;
+    drop(surface_array);
+    Ok(owned)
+}
+
+fn copy_or_host_fallback(
+    context: &MlxBindingsContext,
+    surface: &LockedOutputSurface<'_>,
+    surface_shape: [i32; 2],
+    borrowed: &MlxArray,
+) -> Result<MlxArray, MlxHandOffError> {
+    if let Some(copied) = copy_into_fresh_mlx_buffer(context, borrowed)? {
+        return Ok(copied);
+    }
+    // Single-element surface (every axis <= 1): copy via host buffer and keep
+    // `borrowed`'s target shape.
+    // SAFETY: `surface_shape` matches `surface` and `CopiedSurface` copies immediately.
+    let host_copied =
+        unsafe { surface_as_array(surface, surface_shape, OutputHandOff::CopiedSurface)? };
+    Ok(context.reshape(&host_copied, &borrowed.shape())?)
+}
+
+/// Reads the named `[channels, width]` output IOSurface of a graph program into
+/// an owned MLX array in `result_dtype`, releasing the surface lock before return.
+pub fn graph_output_as_channel_major(
+    context: &MlxBindingsContext,
+    program: &CoreMlGraphProgram,
+    output_name: &str,
+    result_dtype: MlxDtype,
+    output_hand_off: OutputHandOff,
+) -> Result<MlxArray, MlxHandOffError> {
+    let surface = program.lock_output_surface(output_name)?;
+    let surface_shape = [surface.channel_count() as i32, surface.width() as i32];
+    if result_dtype == MlxDtype::Float16 && output_hand_off == OutputHandOff::CopiedSurface {
+        // SAFETY: `CopiedSurface` copies via `mlx_array_new_data` into fresh
+        // MLX-owned storage immediately while `surface` is locked.
+        return unsafe { surface_as_array(&surface, surface_shape, OutputHandOff::CopiedSurface) };
+    }
+    // SAFETY: `surface_shape` matches `surface`, and `materialize_owned_in_dtype`
+    // evaluates into fresh MLX storage before `surface_array` and `surface` drop.
+    let surface_array = unsafe { surface_as_array(&surface, surface_shape, output_hand_off)? };
+    let borrowed = surface_array.retain()?;
+    materialize_owned_in_dtype(
+        context,
+        &surface,
+        surface_shape,
+        surface_array,
+        &borrowed,
+        result_dtype,
+    )
+}
+
 /// The address of an evaluated float16 array's storage, as raw 16-bit values.
 ///
 /// MLX-C declares its float16 data accessor for ARM only. Elsewhere the
@@ -184,8 +302,9 @@ pub unsafe fn surface_as_array(
 }
 
 /// The program's whole output as an evaluated `[1, tokens, channels]` array in
-/// `result_dtype`. Evaluating into a copy is what frees the surface for the next
-/// prediction, because a transpose, a reshape and a same-type cast only borrow it.
+/// `result_dtype`. Evaluating into newly allocated storage is what frees the
+/// surface for the next prediction, because `transpose`, `reshape`, same-dtype
+/// `astype`, and MLX `copy` all share the input buffer without allocating.
 pub fn surface_as_token_major(
     context: &MlxBindingsContext,
     program: &CoreMlProgram,
@@ -195,17 +314,20 @@ pub fn surface_as_token_major(
     let token_count = program.token_count() as i32;
     let channel_count = program.output_channel_count() as i32;
     let surface = program.lock_output_surface()?;
-    // SAFETY: the shape is the program's own, and `owned` is evaluated into its
-    // own storage below while `surface` is still alive; the borrowing array and the
-    // lazy graph above it drop before the guard does.
-    let surface_array =
-        unsafe { surface_as_array(&surface, [channel_count, token_count], output_hand_off)? };
+    let surface_shape = [channel_count, token_count];
+    // SAFETY: the shape is the program's own, and `materialize_owned_in_dtype`
+    // evaluates into fresh storage before `surface_array` and `surface` drop.
+    let surface_array = unsafe { surface_as_array(&surface, surface_shape, output_hand_off)? };
     let tokens_first = context.transpose_axes(&surface_array, &[1, 0])?;
     let batched = context.reshape(&tokens_first, &[1, token_count, channel_count])?;
-    let converted = context.astype(&batched, result_dtype)?;
-    let owned = context.copy(&converted)?;
-    context.evaluate_arrays(&[&owned])?;
-    Ok(owned)
+    materialize_owned_in_dtype(
+        context,
+        &surface,
+        surface_shape,
+        surface_array,
+        &batched,
+        result_dtype,
+    )
 }
 
 /// Joins the program's output before `gpu_slice` along `split_axis`, as an
