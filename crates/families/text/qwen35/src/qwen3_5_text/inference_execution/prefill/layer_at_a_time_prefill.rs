@@ -65,6 +65,7 @@ impl LayerAtATimePrefillInFlight {
                 )
                 .unwrap_or(u32::MAX),
                 layer_count,
+                group_token_count: u32::try_from(self.prefill_token_count()).unwrap_or(u32::MAX),
             },
             unreported_elapsed_millis,
         }

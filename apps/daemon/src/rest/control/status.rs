@@ -423,9 +423,24 @@ fn prompt_progress_elapsed_millis(
         .max(u64::try_from(request_elapsed.as_millis()).unwrap_or(u64::MAX))
 }
 
+/// Whether `prompt_layer_progress` spans the entire prompt in one layer-major
+/// pass so `completed_layers / total_layers` equals whole-prompt completion.
+/// Multi-group prefills publish interpolated `processed_tokens` instead so
+/// progress bars and ETA advance monotonically across groups without looping
+/// back to 0% on every group boundary.
+const fn is_whole_prompt_layer_progress(
+    processed_tokens: u32,
+    total_tokens: u32,
+    prompt_layer_progress: ipc_protocol::WorkerPromptLayerProgress,
+) -> bool {
+    processed_tokens == 0
+        && (prompt_layer_progress.group_token_count == 0
+            || prompt_layer_progress.group_token_count >= total_tokens)
+}
+
 /// Says how many layers have read the prompt, while it is read one layer at
-/// a time: no token is finished until the last layer, so the token counts
-/// alone would show no progress.
+/// a time as a single whole-prompt pass: no token is finished until the last
+/// layer, so the token counts alone would show no progress.
 fn attach_prompt_layer_progress(
     status_json: &mut serde_json::Value,
     prompt_layer_progress: Option<ipc_protocol::WorkerPromptLayerProgress>,
@@ -454,15 +469,28 @@ fn attach_active_request_progress(
             completed_prefill_chunk_tokens,
             prompt_layer_progress,
         } => {
+            let publishes_whole_prompt_layers =
+                prompt_layer_progress.is_some_and(|layer_progress| {
+                    is_whole_prompt_layer_progress(processed_tokens, total_tokens, layer_progress)
+                });
+            let reported_processed_tokens = if publishes_whole_prompt_layers {
+                processed_tokens
+            } else {
+                crate::worker::generation::prefill_progress::running_prefill_token_count(
+                    processed_tokens,
+                    total_tokens,
+                    prompt_layer_progress,
+                )
+            };
             let live_elapsed_millis = prompt_progress_elapsed_millis(
-                processed_tokens,
+                reported_processed_tokens,
                 total_tokens,
                 elapsed_millis,
                 request_started_at.elapsed(),
             );
             status_json["progress"] = serde_json::json!({
                 "phase": prompt_processing_phase,
-                "processed_tokens": processed_tokens,
+                "processed_tokens": reported_processed_tokens,
                 "total_tokens": total_tokens,
                 "elapsed_ms": live_elapsed_millis,
             });
@@ -470,7 +498,9 @@ fn attach_active_request_progress(
                 status_json["progress"]["completed_prefill_chunk_tokens"] =
                     serde_json::json!(completed_prefill_chunk_tokens);
             }
-            attach_prompt_layer_progress(status_json, prompt_layer_progress);
+            if publishes_whole_prompt_layers {
+                attach_prompt_layer_progress(status_json, prompt_layer_progress);
+            }
         }
         ActiveRequestProgress::Generation {
             generated_token_count,

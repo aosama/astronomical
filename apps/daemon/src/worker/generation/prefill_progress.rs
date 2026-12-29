@@ -87,12 +87,14 @@ pub(in crate::worker) fn handle_worker_prefill_progress(
     Ok(())
 }
 
-/// The prompt tokens the session's running reading speed counts. A prompt
-/// read one layer at a time from the SSD computes every token through each
-/// layer in turn, so it reports layers done and no computed tokens until the
-/// last layer: its work so far is the prompt's tokens times the share of the
-/// layers done, the same share the progress bar shows.
-pub(in crate::worker) fn running_prefill_token_count(
+/// The prompt tokens the session's running reading speed and multi-group
+/// progress bars count.
+///
+/// A prompt read one layer at a time computes every token in the in-flight
+/// group through each layer before advancing `processed_tokens`, so its work
+/// so far is the already-completed groups plus this group's completed layer
+/// share (`group_token_count * completed_layer_count / layer_count`).
+pub(crate) fn running_prefill_token_count(
     processed_tokens: u32,
     total_tokens: u32,
     prompt_layer_progress: Option<ipc_protocol::WorkerPromptLayerProgress>,
@@ -103,14 +105,24 @@ pub(in crate::worker) fn running_prefill_token_count(
     if prompt_layer_progress.layer_count == 0 {
         return processed_tokens;
     }
-    let layer_share_tokens = u64::from(total_tokens)
+    let remaining_tokens = total_tokens.saturating_sub(processed_tokens);
+    let in_flight_group_tokens = if prompt_layer_progress.group_token_count > 0 {
+        prompt_layer_progress
+            .group_token_count
+            .min(remaining_tokens)
+    } else {
+        remaining_tokens
+    };
+    let layer_share_tokens = u64::from(in_flight_group_tokens)
         * u64::from(
             prompt_layer_progress
                 .completed_layer_count
                 .min(prompt_layer_progress.layer_count),
         )
         / u64::from(prompt_layer_progress.layer_count);
-    processed_tokens.max(u32::try_from(layer_share_tokens).unwrap_or(u32::MAX))
+    processed_tokens
+        .saturating_add(u32::try_from(layer_share_tokens).unwrap_or(u32::MAX))
+        .min(total_tokens)
 }
 
 #[cfg(test)]

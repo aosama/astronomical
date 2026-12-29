@@ -377,6 +377,7 @@ async fn should_report_layers_done_while_a_prompt_is_read_one_layer_at_a_time() 
         prompt_layer_progress: Some(ipc_protocol::WorkerPromptLayerProgress {
             completed_layer_count: 22,
             layer_count: 40,
+            group_token_count: 10_240,
         }),
     });
     let application = build_application(executor);
@@ -391,6 +392,38 @@ async fn should_report_layers_done_while_a_prompt_is_read_one_layer_at_a_time() 
     assert_eq!(status_document["progress"]["total_tokens"], 10_240);
     assert_eq!(status_document["progress"]["completed_layers"], 22);
     assert_eq!(status_document["progress"]["total_layers"], 40);
+}
+
+#[tokio::test]
+async fn should_publish_monotonic_interpolated_tokens_instead_of_cycling_layers_for_multi_group_prefill()
+ {
+    let mut executor = ScriptedExecutor::ready(Vec::new());
+    executor.health_snapshot.activity = WorkerActivity::PromptProcessing;
+    executor.health_snapshot.active_request_progress = Some(ActiveRequestProgress::Prefill {
+        prompt_processing_phase: ipc_protocol::WorkerPromptProcessingPhase::Target,
+        processed_tokens: 40_960,
+        total_tokens: 142_671,
+        elapsed_millis: 20_000,
+        request_started_at: tokio::time::Instant::now(),
+        completed_prefill_chunk_tokens: None,
+        prompt_layer_progress: Some(ipc_protocol::WorkerPromptLayerProgress {
+            completed_layer_count: 20,
+            layer_count: 40,
+            group_token_count: 4_096,
+        }),
+    });
+    let application = build_application(executor);
+    let response = get_response(&application, "/v1/status").await;
+    let status_body = to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("the status body should be readable");
+    let status_document: serde_json::Value =
+        serde_json::from_slice(&status_body).expect("the status body should contain JSON");
+
+    assert_eq!(status_document["progress"]["processed_tokens"], 43_008);
+    assert_eq!(status_document["progress"]["total_tokens"], 142_671);
+    assert!(status_document["progress"]["completed_layers"].is_null());
+    assert!(status_document["progress"]["total_layers"].is_null());
 }
 
 #[tokio::test]

@@ -183,11 +183,11 @@ function overviewWorkingPresentation(statusDocument, progress, modelTitle) {
             detail: processedTokens.toLocaleString() + " tokens written · up to "
                 + totalTokens.toLocaleString() + speedAndTime, unloadText: "" };
     }
-    // A prompt read one layer at a time finishes no token until its last
-    // layer, so until then the bar follows the layers done and the text says
-    // how long the prompt is.
+    // A single-group prompt read one layer at a time finishes no token until
+    // its last layer, so while processedTokens is still 0 the bar follows the
+    // layers done. Multi-group prefills report monotonic token progress instead.
     const totalLayers = progress.total_layers || 0;
-    if (totalLayers > 0 && processedTokens < totalTokens) {
+    if (totalLayers > 0 && processedTokens === 0 && totalTokens > 0) {
         // Multiplied before dividing so a whole percentage stays whole.
         const layerPercent = Math.min(100, ((progress.completed_layers || 0) * 100) / totalLayers);
         return { state: "working", stateLabel, modelTitle, fillPercent: layerPercent,

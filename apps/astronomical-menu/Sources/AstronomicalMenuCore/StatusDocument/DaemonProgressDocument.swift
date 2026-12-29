@@ -78,12 +78,13 @@ extension DaemonStatusDocument {
       }
     }
 
-    /// Whether completion is counted in layers: the prompt's tokens are not all read yet and the
-    /// daemon reported layers. Once the last layer finishes, every token is read at once and the
-    /// token counts say so.
+    /// Whether completion is counted in layers: no tokens have finished yet
+    /// (single whole-prompt layer-major pass) and the daemon reported layers.
+    /// Once tokens advance across groups or the last layer finishes, token
+    /// counts drive monotonic progress and ETA instead.
     var isCountedInLayers: Bool {
-      unit == .tokens && completedUnitCount < totalUnitCount && completedLayerCount != nil
-        && (totalLayerCount ?? 0) > 0
+      unit == .tokens && completedUnitCount == 0 && totalUnitCount > 0
+        && completedLayerCount != nil && (totalLayerCount ?? 0) > 0
     }
 
     /// Completion from 0 to 1: layers done while a prompt is read one layer at a time, units done
