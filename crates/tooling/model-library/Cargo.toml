@@ -1,6 +1,6 @@
 [package]
 name = "model-library"
-description = "MLX-free and HTTP-server-free model library domain: catalog projection, Hugging Face Hub client, durable download job/queue stores, preflights, payload verification, update state, and Neural Engine prewarm metadata."
+description = "MLX-free and HTTP-server-free model library domain: catalog projection, Hugging Face Hub client, durable download job/queue stores, preflights, payload verification, and update state."
 edition.workspace = true
 license.workspace = true
 publish.workspace = true

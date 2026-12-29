@@ -1,6 +1,6 @@
 //! Runner for `astronomical ngram` inside the `astronomical` binary.
 
-use std::io;
+use std::io::{self, IsTerminal};
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -17,6 +17,7 @@ pub(super) fn run_ngram_verb(ngram_arguments: astronomical_cli::NgramArguments) 
     run_with_current_thread_runtime(|ngram_runtime| {
         let mut stdout = io::stdout();
         let mut stderr = io::stderr();
+        let stderr_is_tty = stderr.is_terminal();
         let (runtime_instance, candidate_socket_paths) =
             own_runtime_instance_and_ipc_socket_paths();
         let mut dependencies = astronomical_cli::NgramDependencies {
@@ -24,6 +25,7 @@ pub(super) fn run_ngram_verb(ngram_arguments: astronomical_cli::NgramArguments) 
             runtime_instance,
             stdout: &mut stdout,
             stderr: &mut stderr,
+            stderr_is_tty,
             connect_timeout: DAEMON_VERB_STAGE_TIMEOUT,
             stage_timeout: NGRAM_HEARTBEAT_STAGE_TIMEOUT,
         };

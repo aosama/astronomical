@@ -11,7 +11,9 @@ is simpler.
   audio transcription (`/v1/audio/transcriptions`), and model listing. Decision
   models have their own endpoint, listed under each decision model's supported
   endpoints in `/v1/models`; `references/decision-models.md` explains the
-  questions and answers.
+  questions and answers. Qwen 4 N-gram memory models also expose `/v1/ngram/*`
+  endpoints (with optional `"stream": true` NDJSON progress streaming); see
+  `references/ngram-memory.md`.
 - **`/v1/models` is the map.** It lists every model served, with its exact
   name, context window, the endpoints it serves and what input it accepts.
   Read it rather than hard-coding names.

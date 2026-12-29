@@ -2,6 +2,7 @@
 //! bundles. Runs 100% on the Apple Neural Engine via Core ML multifunction
 //! `MLState` programs with zero MLX or GPU memory usage.
 
+mod aned_cache_budget;
 mod bucket_preparation;
 mod chat;
 mod compiler_gate;
@@ -11,7 +12,6 @@ mod dflash_speculation;
 mod dflash_tap_buffer;
 mod engine;
 mod loader;
-mod prewarm;
 mod prompt_cache_capture;
 mod prompt_cache_layout;
 mod prompt_cache_session;
@@ -28,7 +28,6 @@ pub use loader::{
     BonsaiAneLoadError, BonsaiAneLoadOptions, LoadedBonsaiAneModel, load_bonsai_ane_bundle,
     load_bonsai_ane_bundle_with_options,
 };
-pub use prewarm::{BonsaiAnePrewarmSummary, prewarm_bonsai_ane_bundle};
 pub use prompt_cache_session::BonsaiAnePromptCacheConfig;
 pub use startup::{
     BonsaiAneChatStart, BonsaiAneChatStartup, BonsaiAneStartupError, start_bonsai_ane_chat,

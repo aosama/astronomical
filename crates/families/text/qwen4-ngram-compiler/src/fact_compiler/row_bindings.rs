@@ -1,7 +1,7 @@
 //! Shared row matrix assembly, frozen-table gather indexing, and clipped Adam updates
 //! shared by full-model batched optimization and local Layer-1 PLE Stage-0 gate pre-opening.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 
 use mlx_bridge::{
     MlxArray, MlxBindingsContext, MlxCError, MlxClosure, MlxClosureValueAndGrad, MlxDtype,
@@ -10,10 +10,10 @@ use mlx_bridge::{
 use qwen4_ngram_store::affine_row_codec::{dequantize_head_row_4bit, quantize_head_row_4bit};
 use qwen4_ngram_store::ngram_shard_io::NgramShardFileStore;
 
+use crate::algebraic_row_allocator::BIGRAM_REUSE_PENALTY_MULTIPLIER;
+pub use crate::algebraic_row_allocator::locate_prompt_pulse_positions;
 use crate::error::Qwen4NgramCompilerError;
 use crate::fact_compiler::optimizer::CompiledRowPayload;
-
-const BIGRAM_REUSE_PENALTY_MULTIPLIER: f32 = 4.0;
 
 /// Assembles a contiguous `[trainable_row_ids.len() * head_row_width]` Float32 vector and row-to-slot map.
 pub fn assemble_row_matrix_and_slots(
@@ -128,61 +128,12 @@ fn append_frozen_row(
     Ok(())
 }
 
-/// Identifies `(anchor_positions, follower_positions, quiet_positions)` inside a prompt token slice
-/// from the terminal contiguous active candidate cluster `[cluster_start..=cluster_end]`.
-#[must_use]
-pub fn locate_prompt_pulse_positions(
-    prompt_row_ids: &[u64],
-    prompt_len: usize,
-    head_count: usize,
-    all_candidate_set: &BTreeSet<u64>,
-    trainable_subset: &BTreeSet<u64>,
-) -> (Vec<usize>, Vec<usize>, Vec<usize>) {
-    let mut candidate_hits = vec![0_usize; prompt_len];
-    let mut subset_hits = vec![0_usize; prompt_len];
-    for pos in 0..prompt_len {
-        let slice = &prompt_row_ids[pos * head_count..(pos + 1) * head_count];
-        candidate_hits[pos] = slice
-            .iter()
-            .filter(|id| all_candidate_set.contains(id))
-            .count();
-        subset_hits[pos] = slice
-            .iter()
-            .filter(|id| trainable_subset.contains(id))
-            .count();
-    }
-    let use_candidates = !all_candidate_set.is_empty();
-    let active_at = |pos: usize| {
-        if use_candidates {
-            candidate_hits[pos] > 0
-        } else {
-            subset_hits[pos] > 0
-        }
-    };
-    let Some(cluster_end) = (0..prompt_len).rev().find(|&pos| active_at(pos)) else {
-        return (Vec::new(), Vec::new(), Vec::new());
-    };
-    let mut cluster_start = cluster_end;
-    while cluster_start > 0 && active_at(cluster_start - 1) {
-        cluster_start -= 1;
-    }
-    let anchors = vec![cluster_start];
-    let followers = if cluster_end > cluster_start {
-        vec![cluster_end]
-    } else {
-        Vec::new()
-    };
-    let quiets: Vec<usize> = (0..prompt_len)
-        .filter(|&pos| subset_hits[pos] > 0 && pos != cluster_start && pos != cluster_end)
-        .collect();
-    (anchors, followers, quiets)
-}
-
 /// Applies one elementwise-clipped (`[-5, 5]`) short-horizon Adam step in place.
 ///
-/// Short-horizon `BETA1 = 0.78`, `BETA2 = 0.95`, and `EPSILON = 1e-8` preserve full curvature-
+/// Short-horizon `BETA1 = 0.78`, `BETA2 = 0.88`, and `EPSILON = 1e-8` preserve full curvature-
 /// normalized step scale through `embedding_weight_scale` (`~0.022`, where raw gradients have
-/// magnitude `~1e-4`) while adapting momentum within ~4 steps.
+/// magnitude `~1e-4`) while decaying large initial refusal-wall squared gradients within ~5 steps
+/// instead of letting Step 1–5 spikes suppress step sizes through Steps 10–24.
 pub fn apply_clipped_adam_step(
     params: &mut [f32],
     moment1: &mut [f32],
@@ -192,7 +143,7 @@ pub fn apply_clipped_adam_step(
     learning_rate: f32,
 ) {
     const BETA1: f32 = 0.78;
-    const BETA2: f32 = 0.95;
+    const BETA2: f32 = 0.88;
     const EPSILON: f32 = 1e-8;
     let bias1 = 1.0 - BETA1.powi(step_number as i32);
     let bias2 = 1.0 - BETA2.powi(step_number as i32);
@@ -366,6 +317,16 @@ pub fn build_single_input_value_and_grad(
     Ok(value_and_grad_of_closure(&closure, &[0])?)
 }
 
+/// Shared immutable model, post-PLE stack, N-gram store, and pre-edit baseline references passed
+/// into Stage-1a (`delta_target_solver`) and Stage-1c (`delta_ste_repair`).
+pub(crate) struct SharedCompilerEnv<'a> {
+    pub config: &'a qwen4_ngram_store::config::Qwen4CheckpointConfig,
+    pub weights: &'a std::rc::Rc<crate::weights::Qwen4LanguageWeights>,
+    pub post_ple_stack: &'a std::rc::Rc<crate::forward::CheckpointedPostPleStack>,
+    pub ngram_store: &'a NgramShardFileStore,
+    pub baseline_unscaled_by_row: &'a HashMap<u64, Vec<f32>>,
+}
+
 /// Shared 4-bit STE quantization and L2 reuse regularization parameters across Stage-1 and Stage-2 objectives.
 pub(crate) struct RowStePenaltyContext {
     pub baseline_rows: MlxArray,
@@ -414,5 +375,105 @@ impl RowStePenaltyContext {
     ) -> Result<MlxArray, Qwen4NgramCompilerError> {
         let diff_sq = ctx.square(&ctx.subtract(trainable_rows, &self.baseline_rows)?)?;
         Ok(ctx.mean(&ctx.multiply(&diff_sq, &self.reg_weights)?, false)?)
+    }
+}
+
+/// Tracks the lowest-scoring parameter snapshot, Adam moments, and step telemetry across Stage-1a
+/// shared-delta and Stage-1c STE-repair loops.
+pub(crate) struct TrackedAdamLoopState {
+    pub current: Vec<f32>,
+    pub best_params: Vec<f32>,
+    pub best_score: f32,
+    pub best_mean_prob: f32,
+    pub best_worst_prob: f32,
+    pub reached_deadline: bool,
+    pub moment1: Vec<f32>,
+    pub moment2: Vec<f32>,
+    pub step_history: Vec<ngram_database_contract::OptimizationStepSnapshot>,
+}
+
+impl TrackedAdamLoopState {
+    pub(crate) fn new(initial_flat: Vec<f32>, total_steps: usize) -> Self {
+        let param_len = initial_flat.len();
+        Self {
+            current: initial_flat.clone(),
+            best_params: initial_flat,
+            best_score: f32::INFINITY,
+            best_mean_prob: 0.0,
+            best_worst_prob: 0.0,
+            reached_deadline: false,
+            moment1: vec![0.0_f32; param_len],
+            moment2: vec![0.0_f32; param_len],
+            step_history: Vec::with_capacity(total_steps),
+        }
+    }
+
+    pub(crate) fn record_step(
+        &mut self,
+        step_number: usize,
+        candidate_score: f32,
+        metrics: &crate::fact_compiler::sequence_objective::StepEvaluationMetrics,
+    ) {
+        if candidate_score < self.best_score {
+            self.best_score = candidate_score;
+            self.best_mean_prob = metrics.mean_target_probability;
+            self.best_worst_prob = metrics.worst_token_probability;
+            self.best_params.clone_from_slice(&self.current);
+        }
+        self.step_history
+            .push(ngram_database_contract::OptimizationStepSnapshot {
+                step: step_number,
+                cross_entropy_loss: metrics.mean_ce_loss,
+                mean_target_probability: metrics.mean_target_probability,
+                worst_token_probability: metrics.worst_token_probability,
+            });
+    }
+
+    pub(crate) fn evaluate_next_step_unless_past_deadline(
+        &mut self,
+        evaluators: &[(mlx_bridge::MlxClosureValueAndGrad, usize)],
+        step_number: usize,
+        deadline: Option<std::time::Instant>,
+        (row_count, row_width): (usize, usize),
+    ) -> Result<
+        Option<crate::fact_compiler::sequence_objective::StepEvaluationMetrics>,
+        Qwen4NgramCompilerError,
+    > {
+        if step_number > 1 && deadline.is_some_and(|limit| std::time::Instant::now() >= limit) {
+            self.reached_deadline = true;
+            return Ok(None);
+        }
+        let metrics = crate::fact_compiler::sequence_objective::run_microbatch_grad_evaluators(
+            evaluators,
+            &self.current,
+            row_count,
+            row_width,
+        )?;
+        Ok(Some(metrics))
+    }
+
+    pub(crate) fn apply_rms_clamped_step(
+        &mut self,
+        baseline_flat: &[f32],
+        gradient_flat: &mut [f32],
+        row_width: usize,
+        step_number: usize,
+        step_lr: f32,
+    ) {
+        crate::fact_compiler::optimizer::clip_row_gradients_rms(gradient_flat, row_width);
+        apply_clipped_adam_step(
+            &mut self.current,
+            &mut self.moment1,
+            &mut self.moment2,
+            gradient_flat,
+            step_number,
+            step_lr,
+        );
+        crate::algebraic_row_allocator::clamp_row_deltas_rms(
+            &mut self.current,
+            baseline_flat,
+            row_width,
+            crate::fact_compiler::optimizer::MAX_ROW_DELTA_RMS,
+        );
     }
 }

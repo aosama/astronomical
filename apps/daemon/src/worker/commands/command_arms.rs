@@ -315,10 +315,9 @@ pub(in crate::worker) async fn handle_worker_loop_command(
         }
         routed_command @ (WorkerLoopCommand::ClearAstroSsdPromptCache { .. }
         | WorkerLoopCommand::UnloadModel { .. }
-        | WorkerLoopCommand::WarmZeroGpuModels { .. }
         | WorkerLoopCommand::CancelActiveRequest { .. }
         | WorkerLoopCommand::NgramDatabase { .. }) => {
-            handle_memory_or_warm_command(runtime, is_worker_running, routed_command).await;
+            handle_memory_or_maintenance_command(runtime, is_worker_running, routed_command).await;
             WorkerLoopFlow::Continue
         }
     }
@@ -496,9 +495,6 @@ async fn execute_worker_replacement(
     runtime
         .idle_model_unload
         .record_activity(tokio::time::Instant::now());
-    if replacement_result.is_ok() {
-        runtime.requeue_zero_gpu_warm_targets_if_any().await;
-    }
     let _send_outcome = restart_sender.send(replacement_result);
 }
 
@@ -519,9 +515,9 @@ fn replace_model_policy_catalog(
     let _send_outcome = update_sender.send(Ok(()));
 }
 
-/// Handles `ClearAstroSsdPromptCache`, `UnloadModel`, and `WarmZeroGpuModels`
-/// through one dispatch arm so `handle_worker_loop_command` stays flat.
-async fn handle_memory_or_warm_command(
+/// Handles `ClearAstroSsdPromptCache`, `UnloadModel`, `CancelActiveRequest`,
+/// and `NgramDatabase` through one dispatch arm so `handle_worker_loop_command` stays flat.
+async fn handle_memory_or_maintenance_command(
     runtime: &mut WorkerLoopRuntime,
     is_worker_running: bool,
     routed_command: WorkerLoopCommand,
@@ -529,13 +525,6 @@ async fn handle_memory_or_warm_command(
     match routed_command {
         WorkerLoopCommand::UnloadModel { .. } => {
             handle_model_unload_command(runtime, routed_command).await;
-        }
-        WorkerLoopCommand::WarmZeroGpuModels {
-            targets,
-            accepted_sender,
-        } => {
-            let accepted = forward_warm_zero_gpu_models(runtime, is_worker_running, targets).await;
-            let _ = accepted_sender.send(accepted);
         }
         WorkerLoopCommand::CancelActiveRequest { reply_sender } => {
             let had_active = runtime.active_generation.is_some();
@@ -556,17 +545,6 @@ async fn handle_memory_or_warm_command(
             clear_astro_ssd_prompt_cache(runtime, other).await;
         }
     }
-}
-
-/// Returns `true` whenever a live worker subprocess exists and at least one
-/// zero-GPU target is requested, even before `WorkerEvent::Idle` arrives back
-/// on stdout, because `InitializeWorker` was already written to stdin during
-/// `WorkerProcess::launch`.
-pub(in crate::worker) const fn can_queue_warm_zero_gpu_models(
-    is_worker_running: bool,
-    target_count: usize,
-) -> bool {
-    is_worker_running && target_count > 0
 }
 
 /// Delegates an astro SSD prompt cache clear to its handler with the loop's shared
@@ -592,22 +570,4 @@ async fn clear_astro_ssd_prompt_cache(
         &runtime.generation_queue_permits,
     )
     .await;
-}
-
-async fn forward_warm_zero_gpu_models(
-    runtime: &mut WorkerLoopRuntime,
-    is_worker_running: bool,
-    targets: Vec<ipc_protocol::ZeroGpuWarmTarget>,
-) -> bool {
-    if !targets.is_empty() {
-        runtime.retained_zero_gpu_warm_targets.clone_from(&targets);
-    }
-    if !can_queue_warm_zero_gpu_models(is_worker_running, targets.len()) {
-        return false;
-    }
-    runtime
-        .worker_process
-        .warm_zero_gpu_models(targets)
-        .await
-        .is_ok()
 }

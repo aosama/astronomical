@@ -72,12 +72,6 @@ pub(crate) struct ApplicationState {
     /// Problem reports waiting for the person to read. Every application has
     /// one: it holds a few reports in memory and sends nothing.
     pub(crate) problem_report_desk: Arc<crate::problem_reports::ProblemReportDesk>,
-    /// Optional wakeup signaled after a committed config reload so background
-    /// Neural Engine pre-specialization picks up newly added or replaced bundles.
-    pub(crate) neural_engine_prewarm_wakeup: Option<Arc<tokio::sync::Notify>>,
-    /// Model ID currently undergoing background post-download or post-update
-    /// Apple Neural Engine pre-specialization (`None` when idle).
-    pub(crate) neural_engine_prewarm_in_flight: Arc<RwLock<Option<String>>>,
     /// Tracks verified Hugging Face model updates and temporary "Not now" reminder deferrals.
     pub(crate) model_update_store: crate::library::model_updates::ModelUpdateStore,
     /// Optional Hub client used by `POST /v1/library/updates/check` for on-demand
@@ -139,8 +133,6 @@ impl ApplicationState {
             configuration_transition_lock: Arc::new(AsyncMutex::new(())),
             shutdown_controller: None,
             problem_report_desk: Arc::default(),
-            neural_engine_prewarm_wakeup: None,
-            neural_engine_prewarm_in_flight: Arc::new(RwLock::new(None)),
             model_update_store: crate::library::model_updates::ModelUpdateStore::in_memory(),
             model_update_hub: None,
             client_activity_monitor: Arc::new(crate::client_activity::ClientActivityMonitor::new()),

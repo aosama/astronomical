@@ -224,6 +224,7 @@ body[data-application-channel="development"] #application-channel { color: var(-
     transition: background-color 120ms ease, color 120ms ease;
 }
 .navigation-button svg { flex: 0 0 auto; width: 18px; height: 18px; opacity: 0.9; }
+.navigation-link { text-decoration: none; }
 .navigation-button:hover { background: var(--hover); color: var(--text); }
 /* An inset shadow rather than a border, so the underline cannot shift the tab. */
 .navigation-button[aria-current="page"] { background: var(--sunk); color: var(--text); font-weight: var(--weight-strong); }

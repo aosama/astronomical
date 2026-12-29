@@ -61,35 +61,6 @@ fn should_report_neural_engine_session_facts_and_prewarm_in_flight_status() {
             "last_chunk_placement": "both_engines",
         })
     );
-
-    let worker_handle = crate::WorkerHandle::unavailable();
-    let application_state =
-        crate::application::ApplicationState::base(std::sync::Arc::new(worker_handle));
-    let snapshot = crate::WorkerHealthSnapshot::ready_without_model(1);
-
-    let mut idle_status_json = serde_json::json!({});
-    super::attach_worker_memory_and_session_facts(
-        &mut idle_status_json,
-        &snapshot,
-        &application_state,
-    );
-    assert!(idle_status_json["neural_engine_prewarm_in_flight"].is_null());
-
-    *application_state
-        .neural_engine_prewarm_in_flight
-        .write()
-        .expect("prewarm state write lock") = Some("Ternary-Bonsai-2-2B-ANE".to_owned());
-
-    let mut active_status_json = serde_json::json!({});
-    super::attach_worker_memory_and_session_facts(
-        &mut active_status_json,
-        &snapshot,
-        &application_state,
-    );
-    assert_eq!(
-        active_status_json["neural_engine_prewarm_in_flight"],
-        serde_json::json!("Ternary-Bonsai-2-2B-ANE")
-    );
 }
 
 #[test]

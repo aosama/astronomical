@@ -144,6 +144,9 @@ mlx-performance-profiler = { path = "../../crates/tooling/mlx-performance-profil
 # The layer-backward profile builds the trainable recurrence of Qwen 3.5 directly
 # (issue #2727); the Qwen 3.5 crate sits below model-serving.
 qwen35 = { path = "../../crates/families/text/qwen35", features = ["direct-mlx"] }
+ngram-database-contract = { path = "../../crates/contracts/ngram-database-contract" }
+qwen4-ngram-store = { path = "../../crates/foundation/qwen4-ngram-store" }
+qwen4-ngram-compiler = { path = "../../crates/families/text/qwen4-ngram-compiler", features = ["direct-mlx"] }
 model-primitives = { path = "../../crates/engine/model-primitives", features = ["direct-mlx", "test-support"] }
 test-harness = { path = "../test-harness", features = ["flux-reference-oracle", "test-fixtures"] }
 axum.workspace = true

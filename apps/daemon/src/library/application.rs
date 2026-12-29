@@ -14,7 +14,7 @@ use crate::{
 };
 
 /// Dependencies required to construct the production REST router with Library
-/// downloads, config reload, ANE prewarm wakeup, and Hugging Face model updates.
+/// downloads, config reload, and Hugging Face model updates.
 pub struct ProductionLibraryApplicationServices {
     pub worker_handle: WorkerHandle,
     pub next_chat_request_id: Arc<AtomicU64>,
@@ -23,8 +23,6 @@ pub struct ProductionLibraryApplicationServices {
     pub shutdown_controller: crate::shutdown_control::ShutdownController,
     pub download_catalog: Arc<DownloadCatalog>,
     pub library_download_coordinator: Arc<LibraryDownloadCoordinator>,
-    pub neural_engine_prewarm_wakeup: Arc<tokio::sync::Notify>,
-    pub neural_engine_prewarm_in_flight: Arc<RwLock<Option<String>>>,
     pub model_update_store: crate::library::model_updates::ModelUpdateStore,
     pub model_update_hub: crate::library::HuggingFaceHub,
     pub client_activity_monitor: Arc<crate::client_activity::ClientActivityMonitor>,
@@ -60,8 +58,6 @@ pub fn build_application_with_full_control_and_library_download(
         runtime_config_resolver: Some(services.runtime_config_resolver),
         shutdown_controller: Some(services.shutdown_controller),
         problem_report_desk,
-        neural_engine_prewarm_wakeup: Some(services.neural_engine_prewarm_wakeup),
-        neural_engine_prewarm_in_flight: services.neural_engine_prewarm_in_flight,
         model_update_store: services.model_update_store,
         model_update_hub: Some(services.model_update_hub),
         client_activity_monitor: services.client_activity_monitor,

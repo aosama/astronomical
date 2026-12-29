@@ -6,12 +6,32 @@ use ngram_database_contract::{CompileBudgetMode, NgramDaemonAction};
 
 use crate::arguments::{UsageError, flag_value, set_flag_once, take_single_positional};
 
-/// Parsed `astronomical ngram` request and output mode.
+/// Client-side status filter matching N-Gram Studio's `All / Ready / Finishing` tabs.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum NgramFactStatusFilter {
+    #[default]
+    All,
+    Ready,
+    Finishing,
+}
+
+/// Client-side output and filtering options applied when formatting daemon responses.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct NgramDisplayOptions {
+    pub output_json: bool,
+    pub fact_id_filter: Option<u64>,
+    pub fact_status_filter: NgramFactStatusFilter,
+    pub fact_text_filter: Option<String>,
+    pub show_fact_details: bool,
+    pub modified_shards_only: bool,
+}
+
+/// Parsed `astronomical ngram` request and display options.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NgramArguments {
     pub model_id: Option<String>,
     pub action: NgramDaemonAction,
-    pub output_json: bool,
+    pub display: NgramDisplayOptions,
 }
 
 #[derive(Default)]
@@ -31,38 +51,92 @@ pub fn parse_ngram_command(remaining_arguments: &[OsString]) -> Result<NgramArgu
         .and_then(|arg| arg.to_str())
         .ok_or(UsageError::NgramSubcommandRequired)?;
     let tail = &remaining_arguments[1..];
+    if let Some(parsed) = try_parse_read_subcommand(subcommand, tail)? {
+        return Ok(parsed);
+    }
+    if let Some(parsed) = try_parse_probe_subcommand(subcommand, tail)? {
+        return Ok(parsed);
+    }
+    parse_mutation_subcommand(subcommand, tail)
+}
+
+fn try_parse_read_subcommand(
+    subcommand: &str,
+    tail: &[OsString],
+) -> Result<Option<NgramArguments>, UsageError> {
+    let parsed = match subcommand {
+        "models" => parse_models_subcommand(tail)?,
+        "describe" => parse_flag_only_subcommand(tail, NgramDaemonAction::Describe)?,
+        "facts" | "select" => parse_facts_subcommand(tail)?,
+        "shards" => parse_shards_subcommand(tail)?,
+        "row" => parse_row_subcommand(tail)?,
+        _ => return Ok(None),
+    };
+    Ok(Some(parsed))
+}
+
+fn try_parse_probe_subcommand(
+    subcommand: &str,
+    tail: &[OsString],
+) -> Result<Option<NgramArguments>, UsageError> {
+    let parsed = match subcommand {
+        "probe" | "inspect" => {
+            parse_single_positional_subcommand(tail, "PHRASE", build_probe_action)?
+        }
+        "ablate" | "compare" => parse_ablate_subcommand(tail)?,
+        "ask" | "test" => parse_ask_subcommand(tail)?,
+        _ => return Ok(None),
+    };
+    Ok(Some(parsed))
+}
+
+fn parse_mutation_subcommand(
+    subcommand: &str,
+    tail: &[OsString],
+) -> Result<NgramArguments, UsageError> {
     match subcommand {
         "create" => parse_create_subcommand(tail),
-        "describe" => parse_flag_only_subcommand(tail, NgramDaemonAction::Describe),
-        "select" => parse_flag_only_subcommand(tail, NgramDaemonAction::SelectAll),
-        "refine" => parse_flag_only_subcommand(tail, NgramDaemonAction::ContinueRefinements),
-        "sql" => parse_single_positional_subcommand(tail, "SQL", |statement| {
-            NgramDaemonAction::ExecuteSql {
-                statement,
-                budget_mode: CompileBudgetMode::RunUntilComplete,
-            }
-        }),
-        "probe" => parse_single_positional_subcommand(tail, "PHRASE", |phrase| {
-            NgramDaemonAction::ProbePhrase { phrase }
-        }),
-        "ablate" => parse_single_positional_subcommand(tail, "QUESTION", |question| {
-            NgramDaemonAction::Ablate {
-                question,
-                max_new_tokens: None,
-            }
-        }),
-        "ask" => parse_single_positional_subcommand(tail, "QUESTION", |question| {
-            NgramDaemonAction::Ask {
-                question,
-                max_new_tokens: None,
-                enable_thinking: Some(false),
-            }
-        }),
-        "insert" => parse_insert_subcommand(tail),
+        "refine" | "finish" => {
+            parse_flag_only_subcommand(tail, NgramDaemonAction::ContinueRefinements)
+        }
+        "sql" => parse_single_positional_subcommand(tail, "SQL", build_sql_action),
+        "insert" | "teach" => parse_insert_subcommand(tail),
         "update" => parse_update_subcommand(tail),
         "delete" => parse_delete_subcommand(tail),
         other => Err(UsageError::UnknownNgramSubcommand(other.to_owned())),
     }
+}
+
+fn build_sql_action(statement: String) -> NgramDaemonAction {
+    NgramDaemonAction::ExecuteSql {
+        statement,
+        budget_mode: CompileBudgetMode::RunUntilComplete,
+    }
+}
+
+fn build_probe_action(phrase: String) -> NgramDaemonAction {
+    NgramDaemonAction::ProbePhrase { phrase }
+}
+
+fn parse_models_subcommand(tail: &[OsString]) -> Result<NgramArguments, UsageError> {
+    let mut output_json = false;
+    for arg in tail {
+        if arg == "--json" {
+            set_bool_flag_once(&mut output_json, "--json")?;
+        } else {
+            return Err(UsageError::UnknownArgument(
+                arg.to_string_lossy().into_owned(),
+            ));
+        }
+    }
+    Ok(NgramArguments {
+        model_id: None,
+        action: NgramDaemonAction::ListModels,
+        display: NgramDisplayOptions {
+            output_json,
+            ..NgramDisplayOptions::default()
+        },
+    })
 }
 
 fn parse_create_subcommand(tail: &[OsString]) -> Result<NgramArguments, UsageError> {
@@ -71,31 +145,20 @@ fn parse_create_subcommand(tail: &[OsString]) -> Result<NgramArguments, UsageErr
     let mut output_json = false;
     let mut index = 0;
     while index < tail.len() {
-        let flag = tail[index].to_str().ok_or_else(|| {
-            UsageError::UnknownArgument(tail[index].to_string_lossy().into_owned())
-        })?;
+        let flag = arg_to_str(tail, index)?;
         match flag {
             "--name" => {
-                set_flag_once(
-                    &mut custom_name,
-                    "--name",
-                    flag_value(tail, index + 1, "--name")?,
-                )?;
+                let value = flag_value(tail, index + 1, "--name")?;
+                set_flag_once(&mut custom_name, "--name", value)?;
                 index += 2;
             }
             "--from" | "--model" => {
-                set_flag_once(
-                    &mut source_model,
-                    "--from",
-                    flag_value(tail, index + 1, "--from")?,
-                )?;
+                let value = flag_value(tail, index + 1, "--from")?;
+                set_flag_once(&mut source_model, "--from", value)?;
                 index += 2;
             }
             "--json" => {
-                if output_json {
-                    return Err(UsageError::RepeatedArgument("--json"));
-                }
-                output_json = true;
+                set_bool_flag_once(&mut output_json, "--json")?;
                 index += 1;
             }
             other => return Err(UsageError::UnknownArgument(other.to_owned())),
@@ -105,7 +168,10 @@ fn parse_create_subcommand(tail: &[OsString]) -> Result<NgramArguments, UsageErr
     Ok(NgramArguments {
         model_id: source_model,
         action: NgramDaemonAction::CreateCustomModel { custom_model_id },
-        output_json,
+        display: NgramDisplayOptions {
+            output_json,
+            ..NgramDisplayOptions::default()
+        },
     })
 }
 
@@ -120,7 +186,256 @@ fn parse_flag_only_subcommand(
     Ok(NgramArguments {
         model_id,
         action,
-        output_json,
+        display: NgramDisplayOptions {
+            output_json,
+            ..NgramDisplayOptions::default()
+        },
+    })
+}
+
+fn parse_facts_subcommand(tail: &[OsString]) -> Result<NgramArguments, UsageError> {
+    let mut model_id = None;
+    let mut display = NgramDisplayOptions::default();
+    let mut status_seen = false;
+    let mut index = 0;
+    while index < tail.len() {
+        let flag = arg_to_str(tail, index)?;
+        index += apply_facts_flag(
+            &mut model_id,
+            &mut display,
+            &mut status_seen,
+            tail,
+            index,
+            flag,
+        )?;
+    }
+    if display.fact_id_filter.is_some() {
+        display.show_fact_details = true;
+    }
+    Ok(NgramArguments {
+        model_id,
+        action: NgramDaemonAction::SelectAll,
+        display,
+    })
+}
+
+fn apply_facts_flag(
+    model_id: &mut Option<String>,
+    display: &mut NgramDisplayOptions,
+    status_seen: &mut bool,
+    tail: &[OsString],
+    index: usize,
+    flag: &str,
+) -> Result<usize, UsageError> {
+    if let Some(consumed) = apply_facts_bool_flag(display, flag)? {
+        return Ok(consumed);
+    }
+    apply_facts_value_flag(model_id, display, status_seen, tail, index, flag)
+}
+
+fn apply_facts_bool_flag(
+    display: &mut NgramDisplayOptions,
+    flag: &str,
+) -> Result<Option<usize>, UsageError> {
+    match flag {
+        "--details" => {
+            set_bool_flag_once(&mut display.show_fact_details, "--details")?;
+            Ok(Some(1))
+        }
+        "--json" => {
+            set_bool_flag_once(&mut display.output_json, "--json")?;
+            Ok(Some(1))
+        }
+        _ => Ok(None),
+    }
+}
+
+fn apply_facts_value_flag(
+    model_id: &mut Option<String>,
+    display: &mut NgramDisplayOptions,
+    status_seen: &mut bool,
+    tail: &[OsString],
+    index: usize,
+    flag: &str,
+) -> Result<usize, UsageError> {
+    match flag {
+        "--model" => {
+            set_flag_once(model_id, "--model", flag_value(tail, index + 1, "--model")?)?;
+            Ok(2)
+        }
+        "--id" => {
+            let parsed = parse_u64_flag(tail, index + 1, "--id")?;
+            set_flag_once(&mut display.fact_id_filter, "--id", parsed)?;
+            Ok(2)
+        }
+        "--status" => {
+            set_bool_flag_once(status_seen, "--status")?;
+            let raw = flag_value(tail, index + 1, "--status")?;
+            display.fact_status_filter = parse_status_filter(&raw)?;
+            Ok(2)
+        }
+        "--filter" => {
+            let query = flag_value(tail, index + 1, "--filter")?;
+            set_flag_once(&mut display.fact_text_filter, "--filter", query)?;
+            Ok(2)
+        }
+        other => Err(UsageError::UnknownArgument(other.to_owned())),
+    }
+}
+
+fn parse_status_filter(raw: &str) -> Result<NgramFactStatusFilter, UsageError> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "all" => Ok(NgramFactStatusFilter::All),
+        "ready" | "locked" => Ok(NgramFactStatusFilter::Ready),
+        "finishing" | "refining" => Ok(NgramFactStatusFilter::Finishing),
+        _ => Err(UsageError::UnknownArgument(raw.to_owned())),
+    }
+}
+
+fn parse_shards_subcommand(tail: &[OsString]) -> Result<NgramArguments, UsageError> {
+    let mut model_id = None;
+    let mut display = NgramDisplayOptions::default();
+    let mut index = 0;
+    while index < tail.len() {
+        let flag = arg_to_str(tail, index)?;
+        match flag {
+            "--model" => {
+                set_flag_once(
+                    &mut model_id,
+                    "--model",
+                    flag_value(tail, index + 1, "--model")?,
+                )?;
+                index += 2;
+            }
+            "--modified-only" | "--edited-only" => {
+                set_bool_flag_once(&mut display.modified_shards_only, "--modified-only")?;
+                index += 1;
+            }
+            "--json" => {
+                set_bool_flag_once(&mut display.output_json, "--json")?;
+                index += 1;
+            }
+            other => return Err(UsageError::UnknownArgument(other.to_owned())),
+        }
+    }
+    Ok(NgramArguments {
+        model_id,
+        action: NgramDaemonAction::ListShards,
+        display,
+    })
+}
+
+fn parse_row_subcommand(tail: &[OsString]) -> Result<NgramArguments, UsageError> {
+    let (model_id, output_json, positional) = parse_common_flags_and_optional_positional(tail)?;
+    let raw_row_id = positional.ok_or(UsageError::MissingValue("ROW_ID"))?;
+    let global_row_id = raw_row_id
+        .parse::<u64>()
+        .map_err(|_| UsageError::UnknownArgument(raw_row_id))?;
+    Ok(NgramArguments {
+        model_id,
+        action: NgramDaemonAction::InspectRow { global_row_id },
+        display: NgramDisplayOptions {
+            output_json,
+            ..NgramDisplayOptions::default()
+        },
+    })
+}
+
+fn parse_ask_subcommand(tail: &[OsString]) -> Result<NgramArguments, UsageError> {
+    let mut model_id = None;
+    let mut output_json = false;
+    let mut enable_thinking = false;
+    let mut max_new_tokens = None;
+    let mut question = None;
+    let mut index = 0;
+    while index < tail.len() {
+        let arg = &tail[index];
+        match arg.to_str() {
+            Some("--model") => {
+                set_flag_once(
+                    &mut model_id,
+                    "--model",
+                    flag_value(tail, index + 1, "--model")?,
+                )?;
+                index += 2;
+            }
+            Some("--thinking") => {
+                set_bool_flag_once(&mut enable_thinking, "--thinking")?;
+                index += 1;
+            }
+            Some("--max-tokens") => {
+                let parsed = parse_usize_flag(tail, index + 1, "--max-tokens")?;
+                set_flag_once(&mut max_new_tokens, "--max-tokens", parsed)?;
+                index += 2;
+            }
+            Some("--json") => {
+                set_bool_flag_once(&mut output_json, "--json")?;
+                index += 1;
+            }
+            _ => {
+                take_single_positional(&mut question, arg, unknown_positional_argument)?;
+                index += 1;
+            }
+        }
+    }
+    let required_question = question.ok_or(UsageError::MissingValue("QUESTION"))?;
+    Ok(NgramArguments {
+        model_id,
+        action: NgramDaemonAction::Ask {
+            question: required_question,
+            max_new_tokens,
+            enable_thinking: Some(enable_thinking),
+        },
+        display: NgramDisplayOptions {
+            output_json,
+            ..NgramDisplayOptions::default()
+        },
+    })
+}
+
+fn parse_ablate_subcommand(tail: &[OsString]) -> Result<NgramArguments, UsageError> {
+    let mut model_id = None;
+    let mut output_json = false;
+    let mut max_new_tokens = None;
+    let mut question = None;
+    let mut index = 0;
+    while index < tail.len() {
+        let arg = &tail[index];
+        match arg.to_str() {
+            Some("--model") => {
+                set_flag_once(
+                    &mut model_id,
+                    "--model",
+                    flag_value(tail, index + 1, "--model")?,
+                )?;
+                index += 2;
+            }
+            Some("--max-tokens") => {
+                let parsed = parse_usize_flag(tail, index + 1, "--max-tokens")?;
+                set_flag_once(&mut max_new_tokens, "--max-tokens", parsed)?;
+                index += 2;
+            }
+            Some("--json") => {
+                set_bool_flag_once(&mut output_json, "--json")?;
+                index += 1;
+            }
+            _ => {
+                take_single_positional(&mut question, arg, unknown_positional_argument)?;
+                index += 1;
+            }
+        }
+    }
+    let required_question = question.ok_or(UsageError::MissingValue("QUESTION"))?;
+    Ok(NgramArguments {
+        model_id,
+        action: NgramDaemonAction::Ablate {
+            question: required_question,
+            max_new_tokens,
+        },
+        display: NgramDisplayOptions {
+            output_json,
+            ..NgramDisplayOptions::default()
+        },
     })
 }
 
@@ -134,7 +449,10 @@ fn parse_single_positional_subcommand(
     Ok(NgramArguments {
         model_id,
         action: build_action(required_text),
-        output_json,
+        display: NgramDisplayOptions {
+            output_json,
+            ..NgramDisplayOptions::default()
+        },
     })
 }
 
@@ -154,10 +472,7 @@ fn parse_common_flags_and_optional_positional(
             continue;
         }
         if arg == "--json" {
-            if output_json {
-                return Err(UsageError::RepeatedArgument("--json"));
-            }
-            output_json = true;
+            set_bool_flag_once(&mut output_json, "--json")?;
             index += 1;
             continue;
         }
@@ -169,8 +484,12 @@ fn parse_common_flags_and_optional_positional(
 
 fn parse_insert_subcommand(tail: &[OsString]) -> Result<NgramArguments, UsageError> {
     let flags = collect_mutation_flags(tail)?;
-    let entity = flags.entity.ok_or(UsageError::MissingValue("--entity"))?;
-    let value = flags.value.ok_or(UsageError::MissingValue("--value"))?;
+    let entity = flags
+        .entity
+        .ok_or(UsageError::MissingValue("--entity or --phrase"))?;
+    let value = flags
+        .value
+        .ok_or(UsageError::MissingValue("--value or --fact"))?;
     let statement = match flags.relation {
         Some(relation) => format!(
             "INSERT INTO ngram (entity, relation, value) VALUES ('{}', '{}', '{}')",
@@ -186,17 +505,19 @@ fn parse_insert_subcommand(tail: &[OsString]) -> Result<NgramArguments, UsageErr
     };
     Ok(NgramArguments {
         model_id: flags.model_id,
-        action: NgramDaemonAction::ExecuteSql {
-            statement,
-            budget_mode: CompileBudgetMode::RunUntilComplete,
+        action: build_sql_action(statement),
+        display: NgramDisplayOptions {
+            output_json: flags.output_json,
+            ..NgramDisplayOptions::default()
         },
-        output_json: flags.output_json,
     })
 }
 
 fn parse_update_subcommand(tail: &[OsString]) -> Result<NgramArguments, UsageError> {
     let flags = collect_mutation_flags(tail)?;
-    let value = flags.value.ok_or(UsageError::MissingValue("--value"))?;
+    let value = flags
+        .value
+        .ok_or(UsageError::MissingValue("--value or --fact"))?;
     let where_sql = build_where_clause_sql(
         flags.fact_id,
         flags.entity.as_deref(),
@@ -208,11 +529,11 @@ fn parse_update_subcommand(tail: &[OsString]) -> Result<NgramArguments, UsageErr
     );
     Ok(NgramArguments {
         model_id: flags.model_id,
-        action: NgramDaemonAction::ExecuteSql {
-            statement,
-            budget_mode: CompileBudgetMode::RunUntilComplete,
+        action: build_sql_action(statement),
+        display: NgramDisplayOptions {
+            output_json: flags.output_json,
+            ..NgramDisplayOptions::default()
         },
-        output_json: flags.output_json,
     })
 }
 
@@ -226,11 +547,11 @@ fn parse_delete_subcommand(tail: &[OsString]) -> Result<NgramArguments, UsageErr
     let statement = format!("DELETE FROM ngram WHERE {where_sql}");
     Ok(NgramArguments {
         model_id: flags.model_id,
-        action: NgramDaemonAction::ExecuteSql {
-            statement,
-            budget_mode: CompileBudgetMode::RunUntilComplete,
+        action: build_sql_action(statement),
+        display: NgramDisplayOptions {
+            output_json: flags.output_json,
+            ..NgramDisplayOptions::default()
         },
-        output_json: flags.output_json,
     })
 }
 
@@ -238,9 +559,7 @@ fn collect_mutation_flags(tail: &[OsString]) -> Result<MutationFlagAccumulator, 
     let mut acc = MutationFlagAccumulator::default();
     let mut index = 0;
     while index < tail.len() {
-        let flag = tail[index].to_str().ok_or_else(|| {
-            UsageError::UnknownArgument(tail[index].to_string_lossy().into_owned())
-        })?;
+        let flag = arg_to_str(tail, index)?;
         index += apply_single_mutation_flag(&mut acc, tail, index, flag)?;
     }
     Ok(acc)
@@ -257,18 +576,12 @@ fn apply_single_mutation_flag(
     }
     match flag {
         "--id" => {
-            let raw_id = flag_value(tail, index + 1, "--id")?;
-            let parsed = raw_id
-                .parse::<u64>()
-                .map_err(|_| UsageError::UnknownArgument(raw_id))?;
+            let parsed = parse_u64_flag(tail, index + 1, "--id")?;
             set_flag_once(&mut acc.fact_id, "--id", parsed)?;
             Ok(2)
         }
         "--json" => {
-            if acc.output_json {
-                return Err(UsageError::RepeatedArgument("--json"));
-            }
-            acc.output_json = true;
+            set_bool_flag_once(&mut acc.output_json, "--json")?;
             Ok(1)
         }
         other => Err(UsageError::UnknownArgument(other.to_owned())),
@@ -281,23 +594,17 @@ fn try_apply_string_mutation_flag(
     index: usize,
     flag: &str,
 ) -> Result<Option<usize>, UsageError> {
-    let target_slot = match flag {
-        "--model" => &mut acc.model_id,
-        "--entity" => &mut acc.entity,
-        "--relation" => &mut acc.relation,
-        "--value" => &mut acc.value,
+    let (target_slot, canonical_flag) = match flag {
+        "--model" => (&mut acc.model_id, "--model"),
+        "--entity" | "--phrase" => (&mut acc.entity, "--entity"),
+        "--relation" => (&mut acc.relation, "--relation"),
+        "--value" | "--fact" => (&mut acc.value, "--value"),
         _ => return Ok(None),
-    };
-    let flag_name = match flag {
-        "--model" => "--model",
-        "--entity" => "--entity",
-        "--relation" => "--relation",
-        _ => "--value",
     };
     set_flag_once(
         target_slot,
-        flag_name,
-        flag_value(tail, index + 1, flag_name)?,
+        canonical_flag,
+        flag_value(tail, index + 1, canonical_flag)?,
     )?;
     Ok(Some(2))
 }
@@ -321,6 +628,45 @@ fn build_where_clause_sql(
         return Err(UsageError::MissingValue("--id or --entity"));
     }
     Ok(predicates.join(" AND "))
+}
+
+fn arg_to_str(tail: &[OsString], index: usize) -> Result<&str, UsageError> {
+    tail[index]
+        .to_str()
+        .ok_or_else(|| UsageError::UnknownArgument(tail[index].to_string_lossy().into_owned()))
+}
+
+fn set_bool_flag_once(slot: &mut bool, flag_name: &'static str) -> Result<(), UsageError> {
+    if *slot {
+        return Err(UsageError::RepeatedArgument(flag_name));
+    }
+    *slot = true;
+    Ok(())
+}
+
+fn parse_u64_flag(
+    tail: &[OsString],
+    value_index: usize,
+    flag_name: &'static str,
+) -> Result<u64, UsageError> {
+    let raw = flag_value(tail, value_index, flag_name)?;
+    raw.parse::<u64>()
+        .map_err(|_| UsageError::UnknownArgument(raw))
+}
+
+fn parse_usize_flag(
+    tail: &[OsString],
+    value_index: usize,
+    flag_name: &'static str,
+) -> Result<usize, UsageError> {
+    let raw = flag_value(tail, value_index, flag_name)?;
+    let parsed = raw
+        .parse::<usize>()
+        .map_err(|_| UsageError::UnknownArgument(raw.clone()))?;
+    if parsed == 0 {
+        return Err(UsageError::UnknownArgument(raw));
+    }
+    Ok(parsed)
 }
 
 fn unknown_positional_argument(raw: &str) -> UsageError {

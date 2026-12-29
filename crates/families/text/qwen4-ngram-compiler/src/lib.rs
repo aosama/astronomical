@@ -3,6 +3,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod algebraic_row_allocator;
 pub mod error;
 pub mod expression_generation;
 pub mod target_rows;

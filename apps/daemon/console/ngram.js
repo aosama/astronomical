@@ -1,8 +1,9 @@
-// Astronomical Observatory N-Gram SQL Database controller (#3578).
-// Connects Observatory to /v1/ngram/* read and loopback-control endpoints,
-// manages accessible tablist & native modal <dialog> fallbacks, and polls
-// /v1/ngram/facts automatically while staged EngramEdit refinement is running.
+// Astronomical N-Gram Studio standalone multi-page console controller.
+// Routes /ngram and /ngram/{models,facts,teach,sql,verify,xray,ablate,shards},
+// manages active model/facts/shards state, and dispatches SQL and GPU inspect
+// operations backed by ngram-activity.js and ngram-forms.js.
 
+const NGRAM_STATUS_URL = "/v1/status";
 const NGRAM_MODELS_URL = "/v1/ngram/models";
 const NGRAM_OVERVIEW_URL = "/v1/ngram/overview";
 const NGRAM_FACTS_URL = "/v1/ngram/facts";
@@ -13,140 +14,182 @@ const NGRAM_PROBE_URL = "/v1/ngram/probe";
 const NGRAM_ABLATE_URL = "/v1/ngram/ablate";
 const NGRAM_ASK_URL = "/v1/ngram/ask";
 const NGRAM_REFINE_URL = "/v1/ngram/refine";
-const NGRAM_REFINEMENT_POLL_MILLIS = 2500;
+
+const STUDIO_CHAT_LINKS = new Map([
+    ["development", "astronomical-dev://chat"],
+    ["stable", "astronomical://chat"]
+]);
 
 let activeNgramModelId = "";
 let activeNgramModelIsCustom = false;
-let ngramRefinementTimerId = null;
+let activeStudioPage = "models";
+let cachedModels = [];
+let cachedMappedFacts = [];
+let activeFactsStatusFilter = "all";
+let lastRenderedFactsSignature = "";
+const expandedFactAnswerIds = new Set();
+let cachedShardsPayload = null;
+let showModifiedShardsOnly = false;
+let pendingDeleteFact = null;
+
+function buildNgramQuerySuffix() {
+    return activeNgramModelId ? ("?model=" + encodeURIComponent(activeNgramModelId)) : "";
+}
+
+function activateStudioPage(requestedPage, shouldPushHistory) {
+    const previousPage = activeStudioPage;
+    const pageName = NGRAM_STUDIO_PAGES.includes(requestedPage)
+        ? requestedPage
+        : NGRAM_STUDIO_DEFAULT_PAGE;
+    activeStudioPage = pageName;
+    for (const section of document.querySelectorAll("[data-ngram-page]")) {
+        section.hidden = section.dataset.ngramPage !== pageName;
+    }
+    for (const navLink of document.querySelectorAll(".studio-nav-link[data-ngram-route]")) {
+        if (navLink.dataset.ngramRoute === pageName) {
+            navLink.setAttribute("aria-current", "page");
+        } else {
+            navLink.removeAttribute("aria-current");
+        }
+    }
+    const targetPath = buildNgramStudioPath(pageName);
+    if (shouldPushHistory && window.location.pathname !== targetPath) {
+        history.pushState({ page: pageName }, "", targetPath);
+    }
+    if (shouldPushHistory && previousPage !== pageName) {
+        window.scrollTo({ top: 0, behavior: "instant" });
+    }
+}
+
+function wireStudioNavigation() {
+    document.addEventListener("click", (event) => {
+        if (event.defaultPrevented || event.button !== 0
+            || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+            return;
+        }
+        const routeLink = event.target?.closest?.("[data-ngram-route]");
+        if (!routeLink) return;
+        event.preventDefault();
+        activateStudioPage(routeLink.dataset.ngramRoute, true);
+    });
+    window.addEventListener("popstate", () => {
+        activateStudioPage(resolveNgramStudioPage(window.location.pathname), false);
+    });
+    const initialPage = resolveNgramStudioPage(window.location.pathname);
+    activateStudioPage(initialPage, false);
+    if (window.location.pathname === "/ngram" || window.location.pathname === "/ngram/") {
+        history.replaceState({ page: initialPage }, "", buildNgramStudioPath(initialPage));
+    }
+}
+
+function syncStudioChannelIdentity(statusDocument) {
+    const app = statusDocument?.application;
+    if (!app) return;
+    const channelName = app.channel_display_name || app.channel || "Development";
+    const channelEl = document.getElementById("studio-channel");
+    if (channelEl) channelEl.textContent = channelName;
+    document.body.dataset.applicationChannel = app.channel || "unknown";
+    const chatLink = document.getElementById("studio-open-chat");
+    const targetHref = STUDIO_CHAT_LINKS.get(app.channel);
+    if (chatLink) {
+        if (targetHref) chatLink.setAttribute("href", targetHref);
+        else chatLink.removeAttribute("href");
+    }
+}
+
+async function loadStudioChannelStatus() {
+    try {
+        const statusDocument = await fetchNgramJson(NGRAM_STATUS_URL);
+        syncStudioChannelIdentity(statusDocument);
+    } catch {
+        // Leave default channel label when status is momentarily unavailable.
+    }
+}
 
 function syncNgramMutationControls(overviewPayload) {
     activeNgramModelIsCustom = overviewPayload?.is_custom_ngram_model === true;
     const cloneBadge = document.getElementById("ngram-clone-badge");
     if (cloneBadge) {
-        cloneBadge.textContent = activeNgramModelIsCustom
-            ? ("Custom N-Gram · Select '" + overviewPayload.model_id + "' in Chat")
-            : "Read-only base model";
-        cloneBadge.dataset.tone = activeNgramModelIsCustom ? "active" : "ok";
+        cloneBadge.textContent = activeNgramModelIsCustom ? "Custom Model" : "Original (Read-Only)";
+        cloneBadge.dataset.tone = activeNgramModelIsCustom ? "active" : "neutral";
+    }
+    const caption = document.getElementById("ngram-model-caption");
+    if (caption && overviewPayload) {
+        caption.textContent = (overviewPayload.active_fact_count || 0) + " facts · "
+            + (overviewPayload.modified_row_count || 0) + " edited rows · "
+            + (overviewPayload.shard_count || 128) + " files";
+    }
+    const navCount = document.getElementById("ngram-nav-fact-count");
+    if (navCount && overviewPayload) {
+        const factCount = Number(overviewPayload.active_fact_count) || 0;
+        navCount.textContent = String(factCount);
+        navCount.hidden = factCount === 0;
     }
     const nameInput = document.getElementById("ngram-custom-name-input");
     if (nameInput && !nameInput.value.trim()) {
         nameInput.value = suggestCustomNgramModelName(overviewPayload?.model_id);
     }
-    for (const buttonId of ["ngram-insert-button", "ngram-run-sql-button", "ngram-refine-button"]) {
-        const button = document.getElementById(buttonId);
-        if (button) button.disabled = !activeNgramModelIsCustom;
+    const readonlyNotice = document.getElementById("ngram-teach-readonly-notice");
+    if (readonlyNotice) readonlyNotice.hidden = activeNgramModelIsCustom;
+    setStudioBusyControls(studioActivity.isRunning);
+}
+
+function syncPendingRefinementButton(hasRefiningFacts) {
+    const factsRefineBtn = document.getElementById("ngram-facts-refine-button");
+    if (factsRefineBtn) factsRefineBtn.hidden = !hasRefiningFacts;
+}
+
+function updateFactsFilterTabLabels(mappedRows) {
+    const counts = summarizeFactCounts(mappedRows);
+    const allTab = document.getElementById("ngram-facts-tab-all");
+    const readyTab = document.getElementById("ngram-facts-tab-ready");
+    const finishingTab = document.getElementById("ngram-facts-tab-finishing");
+    if (allTab) allTab.textContent = "All (" + counts.total + ")";
+    if (readyTab) readyTab.textContent = "Ready (" + counts.readyCount + ")";
+    if (finishingTab) finishingTab.textContent = "Finishing (" + counts.finishingCount + ")";
+    for (const button of document.querySelectorAll("[data-facts-status-filter]")) {
+        button.setAttribute("aria-pressed", String(button.dataset.factsStatusFilter === activeFactsStatusFilter));
     }
 }
 
-function buildNgramQuerySuffix() {
-    if (!activeNgramModelId) return "";
-    return "?model=" + encodeURIComponent(activeNgramModelId);
-}
+function renderFilteredFactsTable(forceRerender) {
+    updateFactsFilterTabLabels(cachedMappedFacts);
+    const filterValue = document.getElementById("ngram-facts-filter")?.value || "";
+    const visibleRows = filterVerifiedFactRows(cachedMappedFacts, filterValue, activeFactsStatusFilter);
+    const hasRefining = cachedMappedFacts.some((rowModel) => rowModel.statusTone === "warn");
+    syncPendingRefinementButton(hasRefining);
 
-function setNgramFeedback(messageText) {
-    const feedbackElement = document.getElementById("ngram-feedback");
-    if (feedbackElement) {
-        feedbackElement.textContent = messageText;
-    }
-}
-
-function selectNgramToolTab(targetTabId, shouldMoveFocus) {
-    const tablist = document.getElementById("ngram-tablist");
-    if (!tablist) return;
-    const tabs = Array.from(tablist.querySelectorAll('[role="tab"]'));
-    const chosenTab = tabs.find((tab) => tab.id === targetTabId) || tabs[0];
-    if (!chosenTab) return;
-    for (const tab of tabs) {
-        const isSelected = tab === chosenTab;
-        tab.setAttribute("aria-selected", isSelected ? "true" : "false");
-        tab.tabIndex = isSelected ? 0 : -1;
-        if (typeof tab.toggleAttribute === "function") {
-            tab.toggleAttribute("focusgroupstart", isSelected);
-        }
-        const panelId = tab.dataset.ngramPanel;
-        const panel = panelId ? document.getElementById(panelId) : null;
-        if (panel) {
-            panel.hidden = !isSelected;
-        }
-    }
-    if (typeof chosenTab.scrollIntoView === "function") {
-        chosenTab.scrollIntoView({ block: "nearest", inline: "nearest", container: "nearest" });
-    }
-    if (shouldMoveFocus && typeof chosenTab.focus === "function") {
-        chosenTab.focus();
-    }
-}
-
-function wireNgramTablist() {
-    const tablist = document.getElementById("ngram-tablist");
-    if (!tablist) return;
-    const tabs = Array.from(tablist.querySelectorAll('[role="tab"]'));
-    tabs.forEach((tab, index) => {
-        tab.tabIndex = index === 0 ? 0 : -1;
-        tab.addEventListener("click", () => selectNgramToolTab(tab.id, false));
-    });
-    // Roving-tabindex keyboard fallback when native HTML focusgroup is absent (Safari/Firefox).
-    if (typeof HTMLElement === "undefined" || !Object.hasOwn(HTMLElement.prototype, "focusGroup")) {
-        tablist.addEventListener("keydown", (event) => {
-            const currentIndex = tabs.indexOf(document.activeElement);
-            if (currentIndex === -1) return;
-            let nextIndex = currentIndex;
-            if (event.key === "ArrowRight") nextIndex = (currentIndex + 1) % tabs.length;
-            else if (event.key === "ArrowLeft") nextIndex = (currentIndex - 1 + tabs.length) % tabs.length;
-            else if (event.key === "Home") nextIndex = 0;
-            else if (event.key === "End") nextIndex = tabs.length - 1;
-            else return;
-            event.preventDefault();
-            selectNgramToolTab(tabs[nextIndex].id, true);
-        });
-    }
-}
-
-function wireNgramRowDialog() {
-    const dialog = document.getElementById("ngram-row-dialog");
-    if (!dialog) return;
-    dialog.addEventListener("close", () => { dialog.returnValue = ""; });
-    // Fallback for browsers without declarative <dialog closedby="any"> support (Safari).
-    if (typeof HTMLDialogElement !== "undefined" && !("closedBy" in HTMLDialogElement.prototype)) {
-        const isOutsideDialog = (event) => {
-            const rect = dialog.getBoundingClientRect();
-            return event.clientX < rect.left || event.clientX > rect.right
-                || event.clientY < rect.top || event.clientY > rect.bottom;
-        };
-        let pressedOutside = false;
-        dialog.addEventListener("pointerdown", (event) => {
-            pressedOutside = event.target === dialog && isOutsideDialog(event);
-        });
-        dialog.addEventListener("pointerup", (event) => {
-            if (pressedOutside && event.target === dialog && isOutsideDialog(event)) {
-                dialog.close();
-            }
-        });
-    }
-}
-
-async function fetchNgramJson(urlPath, requestOptions) {
-    const response = await fetch(urlPath, requestOptions);
-    const payload = await response.json().catch(() => ({}));
-    if (!response.ok) {
-        throw new Error(payload.error || payload.message || ("HTTP " + response.status));
-    }
-    return payload;
-}
-
-function scheduleNgramRefinementPoll(hasRefiningFacts) {
-    if (!hasRefiningFacts) {
-        if (ngramRefinementTimerId !== null) {
-            clearTimeout(ngramRefinementTimerId);
-            ngramRefinementTimerId = null;
-        }
+    const nextSignature = buildFactsRenderSignature(
+        cachedMappedFacts,
+        visibleRows,
+        activeFactsStatusFilter,
+        filterValue
+    );
+    if (!forceRerender && nextSignature === lastRenderedFactsSignature) {
         return;
     }
-    if (ngramRefinementTimerId !== null) return;
-    ngramRefinementTimerId = setTimeout(async () => {
-        ngramRefinementTimerId = null;
-        await refreshNgramFactsAndOverview();
-    }, NGRAM_REFINEMENT_POLL_MILLIS);
+    lastRenderedFactsSignature = nextSignature;
+    renderNgramFactsCardsDom(
+        document.getElementById("ngram-facts-list"),
+        document.getElementById("ngram-facts-empty"),
+        document.getElementById("ngram-facts-workspace"),
+        document.getElementById("ngram-facts-no-matches"),
+        document.getElementById("ngram-facts-summary"),
+        cachedMappedFacts,
+        visibleRows,
+        {
+            expandedFactIds: expandedFactAnswerIds,
+            onToggleAnswers: (factId, isOpen) => {
+                if (isOpen) expandedFactAnswerIds.add(factId);
+                else expandedFactAnswerIds.delete(factId);
+            },
+            onDetails: (rowModel) => openFactDetailsModal(rowModel),
+            onVerify: openVerifyPageForQuestion,
+            onExplore: openXrayPageForQuestion,
+            onAblate: openAblatePageForQuestion,
+            onDelete: (rowModel) => requestDeleteFactConfirmation(rowModel)
+        }
+    );
 }
 
 async function refreshNgramFactsAndOverview() {
@@ -158,67 +201,61 @@ async function refreshNgramFactsAndOverview() {
     ]);
     renderNgramOverviewDom(document.getElementById("ngram-overview-cards"), overviewPayload);
     syncNgramMutationControls(overviewPayload);
-    const hasRefining = renderNgramFactsTableDom(
-        document.getElementById("ngram-facts-body"),
-        document.getElementById("ngram-facts-empty"),
-        document.getElementById("ngram-facts-wrapper"),
-        factsPayload,
-        {
-            onExplore: (question) => {
-                const input = document.getElementById("ngram-explore-input");
-                if (input) input.value = question;
-                selectNgramToolTab("ngram-tab-explorer", false);
-                void runNgramPhraseProbe();
-            },
-            onVerify: (question) => {
-                const input = document.getElementById("ngram-ask-input");
-                if (input) input.value = question;
-                selectNgramToolTab("ngram-tab-verify", false);
-                void runNgramQuickVerify();
-            },
-            onDelete: (factId) => {
-                void executeNgramSqlStatement("DELETE FROM facts WHERE id = " + factId + ";");
-            }
-        }
-    );
-    scheduleNgramRefinementPoll(hasRefining);
+    cachedMappedFacts = mapVerifiedFactRows(factsPayload);
+    renderFilteredFactsTable();
 }
 
 async function refreshNgramShards() {
     if (!activeNgramModelId) return;
-    const shardsPayload = await fetchNgramJson(NGRAM_SHARDS_URL + buildNgramQuerySuffix());
-    const grid = document.getElementById("ngram-shards-grid");
-    renderShardAtlasDom(document.getElementById("ngram-shard-summary"), grid, shardsPayload);
-    if (grid) {
-        for (const button of Array.from(grid.querySelectorAll(".ngram-shard-tile"))) {
-            button.addEventListener("click", () => {
-                void openNgramRowInspector(Number(button.dataset.firstRow) || 0);
-            });
-        }
-    }
+    cachedShardsPayload = await fetchNgramJson(NGRAM_SHARDS_URL + buildNgramQuerySuffix());
+    renderShardAtlasDom(
+        document.getElementById("ngram-shard-summary"),
+        document.getElementById("ngram-shards-grid"),
+        cachedShardsPayload,
+        showModifiedShardsOnly,
+        openNgramRowInspector
+    );
 }
 
-async function refreshNgramDatabaseView() {
+function selectActiveModel(modelId) {
+    activeNgramModelId = modelId;
+    lastRenderedFactsSignature = "";
+    expandedFactAnswerIds.clear();
+    const select = document.getElementById("ngram-model-select");
+    if (select) select.value = modelId;
+    const nameInput = document.getElementById("ngram-custom-name-input");
+    if (nameInput) nameInput.value = suggestCustomNgramModelName(modelId);
+    renderNgramModelsListDom(
+        document.getElementById("ngram-models-list"),
+        cachedModels,
+        activeNgramModelId,
+        selectActiveModel
+    );
+    void Promise.all([refreshNgramFactsAndOverview(), refreshNgramShards()]);
+}
+
+async function refreshNgramStudio() {
     const emptyState = document.getElementById("ngram-empty-state");
     const workspace = document.getElementById("ngram-workspace");
     const select = document.getElementById("ngram-model-select");
     if (!emptyState || !workspace || !select) return;
     try {
         const modelsPayload = await fetchNgramJson(NGRAM_MODELS_URL);
-        const models = Array.isArray(modelsPayload.models) ? modelsPayload.models : [];
-        if (models.length === 0) {
+        cachedModels = Array.isArray(modelsPayload.models) ? modelsPayload.models : [];
+        if (cachedModels.length === 0) {
             activeNgramModelId = "";
             emptyState.hidden = false;
             workspace.hidden = true;
-            scheduleNgramRefinementPoll(false);
+            syncPendingRefinementButton(false);
             return;
         }
         emptyState.hidden = true;
         workspace.hidden = false;
-        if (!models.some((slot) => slot.model_id === activeNgramModelId)) {
-            activeNgramModelId = models[0].model_id;
+        if (!cachedModels.some((slot) => slot.model_id === activeNgramModelId)) {
+            const firstCustom = cachedModels.find((slot) => slot.is_custom_ngram_model);
+            activeNgramModelId = firstCustom ? firstCustom.model_id : cachedModels[0].model_id;
         }
-        const options = models.map((slot) => {
+        const options = cachedModels.map((slot) => {
             const option = document.createElement("option");
             option.value = slot.model_id;
             option.textContent = formatNgramModelOptionLabel(slot);
@@ -226,9 +263,15 @@ async function refreshNgramDatabaseView() {
             return option;
         });
         select.replaceChildren(...options);
+        renderNgramModelsListDom(
+            document.getElementById("ngram-models-list"),
+            cachedModels,
+            activeNgramModelId,
+            selectActiveModel
+        );
         await Promise.all([refreshNgramFactsAndOverview(), refreshNgramShards()]);
     } catch (error) {
-        setNgramFeedback("Could not load N-gram database state: " + error.message);
+        finishStudioActivity("Could not load N-Gram Studio", error.message, true);
     }
 }
 
@@ -248,174 +291,220 @@ async function openNgramRowInspector(globalRowId) {
             dialog.showModal();
         }
     } catch (error) {
-        setNgramFeedback("Row lookup failed: " + error.message);
+        finishStudioActivity("Row inspection failed", error.message, true);
     }
 }
 
-async function executeNgramSqlStatement(sqlStatement) {
-    if (!sqlStatement || !sqlStatement.trim()) {
-        setNgramFeedback("Enter a SQL statement first.");
+function openFactDetailsModal(rowModel) {
+    const dialog = document.getElementById("ngram-fact-dialog");
+    if (!dialog) return;
+    renderFactDetailDialogDom(
+        document.getElementById("ngram-fact-dialog-body"),
+        document.getElementById("ngram-fact-dialog-title"),
+        rowModel,
+        (rowId) => {
+            dialog.close();
+            void openNgramRowInspector(rowId);
+        }
+    );
+    if (!dialog.open && typeof dialog.showModal === "function") {
+        dialog.showModal();
+    }
+}
+
+function requestDeleteFactConfirmation(rowModel) {
+    if (studioActivity.isRunning) {
+        finishStudioActivity("Operation already in progress", "Wait for the running operation to finish before deleting another fact.", true);
         return;
     }
-    setNgramFeedback("Running SQL against Qwen4 Layer-1 N-gram database…");
+    const dialog = document.getElementById("ngram-delete-dialog");
+    const copy = document.getElementById("ngram-delete-dialog-copy");
+    if (!dialog || !copy) return;
+    pendingDeleteFact = rowModel;
+    copy.textContent = "Remove fact " + rowModel.idLabel + " (\"" + rowModel.triggerText
+        + "\") and restore the model's original untouched memory rows?";
+    if (!dialog.open && typeof dialog.showModal === "function") {
+        dialog.showModal();
+    }
+}
+
+async function deleteFactWithLiveProgress(factRowModel) {
+    const cardElement = document.querySelector('article[data-fact-id="' + factRowModel.id + '"]');
+    if (cardElement) cardElement.dataset.deleting = "true";
+    const title = "Deleting fact " + factRowModel.idLabel + " (\"" + factRowModel.triggerText + "\")…";
+    const outcome = await executeNgramSqlStatement(
+        "DELETE FROM facts WHERE id = " + factRowModel.id + ";",
+        null,
+        title,
+        "Restoring the model's original untouched memory rows…"
+    );
+    if (!outcome && cardElement) {
+        delete cardElement.dataset.deleting;
+    }
+}
+
+function isCompileSqlStatement(sqlText) {
+    return /^\s*(?:INSERT|UPDATE)\b/i.test(String(sqlText ?? ""));
+}
+
+function openVerifyPageForQuestion(question) {
+    const input = document.getElementById("ngram-ask-input");
+    if (input) input.value = question;
+    activateStudioPage("verify", true);
+    void runNgramQuickVerify();
+}
+
+function openXrayPageForQuestion(question) {
+    const input = document.getElementById("ngram-explore-input");
+    if (input) input.value = question;
+    activateStudioPage("xray", true);
+    void runNgramPhraseProbe();
+}
+
+function openAblatePageForQuestion(question) {
+    const input = document.getElementById("ngram-ablate-input");
+    if (input) input.value = question;
+    activateStudioPage("ablate", true);
+    void runNgramCausalAblation();
+}
+
+async function executeNgramSqlStatement(sqlStatement, targetResultKind, activityTitle, initialDetail, options) {
+    if (!sqlStatement || !sqlStatement.trim()) return null;
+    const shouldWait = Boolean(options?.waitForCompletion);
+    const operationMode = options?.operationMode || (shouldWait ? "compile" : "default");
+    startStudioActivity(
+        activityTitle || "Executing N-gram SQL…",
+        initialDetail || "Sending SQL statement to local daemon…",
+        operationMode
+    );
     try {
-        const outcome = await fetchNgramJson(NGRAM_SQL_URL, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ model: activeNgramModelId || null, sql: sqlStatement })
-        });
-        setNgramFeedback(outcome.status_message || ("Completed " + (outcome.kind || "SQL command") + "."));
+        const outcome = await fetchNgramStream(
+            NGRAM_SQL_URL,
+            {
+                model: activeNgramModelId || null,
+                sql: sqlStatement,
+                wait_for_completion: shouldWait
+            },
+            updateStudioActivityProgress
+        );
+        if (targetResultKind === "sql") {
+            const outputCard = document.getElementById("ngram-sql-output-card");
+            if (outputCard) outputCard.hidden = false;
+            renderSqlResultDom(document.getElementById("ngram-sql-output"), outcome);
+        } else if (targetResultKind === "teach") {
+            const teachResultEl = document.getElementById("ngram-teach-result");
+            renderTeachResultDom(teachResultEl, outcome, {
+                onNavigateToPage: (pageName) => activateStudioPage(pageName, true),
+                onVerify: openVerifyPageForQuestion,
+                onExplore: openXrayPageForQuestion,
+                onAblate: openAblatePageForQuestion,
+                onInspectRow: openNgramRowInspector,
+                onRefine: () => void runPendingRefinements()
+            });
+            teachResultEl?.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
+        }
         await Promise.all([refreshNgramFactsAndOverview(), refreshNgramShards()]);
+        const isRefining = outcome?.compile_status === "refining";
+        finishStudioActivity(
+            isRefining ? "Compiled — remaining paraphrases need polish" : "Operation completed",
+            outcome.status_message || ("Completed " + (outcome.kind || "SQL command") + "."),
+            isRefining ? "warn" : "ok"
+        );
+        return outcome;
     } catch (error) {
-        setNgramFeedback("SQL failed: " + error.message);
-    }
-}
-
-async function runNgramPhraseProbe() {
-    const phrase = document.getElementById("ngram-explore-input")?.value?.trim();
-    if (!phrase) { setNgramFeedback("Enter a phrase or question to X-ray."); return; }
-    setNgramFeedback("Running 360° Layer-1 N-gram X-ray…");
-    try {
-        const report = await fetchNgramJson(NGRAM_PROBE_URL, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ model: activeNgramModelId || null, phrase })
-        });
-        renderPhraseProbeDom(document.getElementById("ngram-probe-output"), report, openNgramRowInspector);
-        setNgramFeedback("Phrase X-ray complete for " + (report.tokens?.length || 0) + " tokens.");
-    } catch (error) {
-        setNgramFeedback("Phrase X-ray failed: " + error.message);
-    }
-}
-
-async function runNgramCausalAblation() {
-    const question = document.getElementById("ngram-explore-input")?.value?.trim();
-    if (!question) { setNgramFeedback("Enter a question for causal ablation."); return; }
-    setNgramFeedback("Comparing normal vs. Layer-1 N-gram-zeroed replies…");
-    try {
-        const report = await fetchNgramJson(NGRAM_ABLATE_URL, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ model: activeNgramModelId || null, question })
-        });
-        renderAblationReportDom(document.getElementById("ngram-ablate-output"), report);
-        setNgramFeedback("Causal N-gram ablation complete.");
-    } catch (error) {
-        setNgramFeedback("Causal ablation failed: " + error.message);
+        finishStudioActivity("Operation failed", error.message, "danger");
+        return null;
     }
 }
 
 async function runNgramQuickVerify() {
     const question = document.getElementById("ngram-ask-input")?.value?.trim();
-    if (!question) { setNgramFeedback("Enter a verification question first."); return; }
-    setNgramFeedback("Generating zero-hint verification reply…");
+    if (!question) return;
+    const enableThinking = Boolean(document.getElementById("ngram-ask-thinking")?.checked);
+    startStudioActivity("Testing model recall…", "Loading model and asking with no hidden hints…");
     try {
-        const report = await fetchNgramJson(NGRAM_ASK_URL, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ model: activeNgramModelId || null, question })
-        });
+        const report = await fetchNgramStream(
+            NGRAM_ASK_URL,
+            { model: activeNgramModelId || null, question, enable_thinking: enableThinking },
+            updateStudioActivityProgress
+        );
         renderAskReplyDom(document.getElementById("ngram-ask-output"), report, openNgramRowInspector);
-        setNgramFeedback("Zero-hint verification finished in " + Math.round(report.total_elapsed_ms || 0) + " ms.");
+        finishStudioActivity(
+            "Recall test complete",
+            "Model answered in " + Math.round(report.total_elapsed_ms || 0) + " ms.",
+            false
+        );
     } catch (error) {
-        setNgramFeedback("Verification failed: " + error.message);
+        finishStudioActivity("Recall test failed", error.message, true);
     }
 }
 
-async function createCustomNgramModelFromUi() {
-    const nameInput = document.getElementById("ngram-custom-name-input");
-    const customModelId = nameInput?.value?.trim() || "";
-    if (!customModelId) {
-        setNgramFeedback("Enter a distinct name for your customized N-gram model first.");
-        return;
-    }
-    setNgramFeedback("Creating APFS copy-on-write custom N-gram model '" + customModelId + "'…");
+async function runNgramPhraseProbe() {
+    const phrase = document.getElementById("ngram-explore-input")?.value?.trim();
+    if (!phrase) return;
+    startStudioActivity("Inspecting phrase…", "Loading model and checking which memory rows match this phrase…");
     try {
-        const created = await fetchNgramJson(NGRAM_MODELS_URL, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-                base_model: activeNgramModelId || null,
-                custom_model_id: customModelId
-            })
-        });
-        activeNgramModelId = created.model_id;
-        if (nameInput) nameInput.value = suggestCustomNgramModelName(created.model_id);
-        await refreshNgramDatabaseView();
-        if (typeof pollModels === "function") void pollModels();
-        setNgramFeedback(
-            "Created custom model '" + created.model_id
-                + "'. You can now compile facts below and select '" + created.model_id + "' directly in Chat."
+        const report = await fetchNgramStream(
+            NGRAM_PROBE_URL,
+            { model: activeNgramModelId || null, phrase },
+            updateStudioActivityProgress
+        );
+        renderPhraseProbeDom(document.getElementById("ngram-probe-output"), report, openNgramRowInspector);
+        finishStudioActivity(
+            "Phrase inspection complete",
+            "Inspected " + (report.tokens?.length || 0) + " word pieces across 16 memory channels.",
+            false
         );
     } catch (error) {
-        setNgramFeedback("Could not create custom model: " + error.message);
+        finishStudioActivity("Phrase inspection failed", error.message, true);
     }
 }
 
-function wireNgramActionControls() {
-    document.getElementById("ngram-create-model-button")?.addEventListener("click", () => {
-        void createCustomNgramModelFromUi();
-    });
-    const shapeSelect = document.getElementById("ngram-fact-shape");
-    const relationWrap = document.getElementById("ngram-relation-wrap");
-    if (shapeSelect && relationWrap) {
-        shapeSelect.addEventListener("change", () => {
-            relationWrap.hidden = shapeSelect.value === "phrase_fact";
-        });
-    }
-    document.getElementById("ngram-model-select")?.addEventListener("change", (event) => {
-        activeNgramModelId = event.target.value;
-        const nameInput = document.getElementById("ngram-custom-name-input");
-        if (nameInput) nameInput.value = suggestCustomNgramModelName(activeNgramModelId);
-        void Promise.all([refreshNgramFactsAndOverview(), refreshNgramShards()]);
-    });
-    document.getElementById("ngram-refresh-button")?.addEventListener("click", () => {
-        void refreshNgramDatabaseView();
-    });
-    document.getElementById("ngram-insert-button")?.addEventListener("click", () => {
-        const sql = buildGuidedInsertSql(
-            shapeSelect?.value || "triple",
-            document.getElementById("ngram-entity-input")?.value,
-            document.getElementById("ngram-relation-input")?.value,
-            document.getElementById("ngram-value-input")?.value
+async function runNgramCausalAblation() {
+    const question = document.getElementById("ngram-ablate-input")?.value?.trim();
+    if (!question) return;
+    startStudioActivity(
+        "Comparing answers with memory on vs. off…",
+        "Asking the same question with saved memory active, then with it temporarily muted…"
+    );
+    try {
+        const report = await fetchNgramStream(
+            NGRAM_ABLATE_URL,
+            { model: activeNgramModelId || null, question },
+            updateStudioActivityProgress
         );
-        if (!sql) { setNgramFeedback("Fill in every required fact field before compiling."); return; }
-        const sqlBox = document.getElementById("ngram-sql-textarea");
-        if (sqlBox) sqlBox.value = sql;
-        void executeNgramSqlStatement(sql);
-    });
-    document.getElementById("ngram-run-sql-button")?.addEventListener("click", () => {
-        void executeNgramSqlStatement(document.getElementById("ngram-sql-textarea")?.value || "");
-    });
-    document.getElementById("ngram-refine-button")?.addEventListener("click", async () => {
-        setNgramFeedback("Continuing staged paraphrase refinements…");
-        try {
-            await fetchNgramJson(NGRAM_REFINE_URL, {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ model: activeNgramModelId || null })
-            });
-            await refreshNgramFactsAndOverview();
-            setNgramFeedback("Paraphrase refinement pass completed.");
-        } catch (error) {
-            setNgramFeedback("Refinement failed: " + error.message);
-        }
-    });
-    document.getElementById("ngram-probe-button")?.addEventListener("click", () => void runNgramPhraseProbe());
-    document.getElementById("ngram-ablate-button")?.addEventListener("click", () => void runNgramCausalAblation());
-    document.getElementById("ngram-ask-button")?.addEventListener("click", () => void runNgramQuickVerify());
-    document.getElementById("ngram-inspect-row-button")?.addEventListener("click", () => {
-        const rawId = Number(document.getElementById("ngram-row-id-input")?.value);
-        if (!Number.isInteger(rawId) || rawId < 0) {
-            setNgramFeedback("Enter a non-negative global row ID.");
-            return;
-        }
-        void openNgramRowInspector(rawId);
-    });
+        renderAblationReportDom(document.getElementById("ngram-ablate-output"), report);
+        finishStudioActivity("Comparison complete", "Compared answers with saved memory on vs. off.", false);
+    } catch (error) {
+        finishStudioActivity("Comparison failed", error.message, true);
+    }
 }
 
-function wireNgramDatabaseView() {
-    wireNgramTablist();
-    wireNgramRowDialog();
-    wireNgramActionControls();
+async function runPendingRefinements() {
+    startStudioActivity(
+        "Finishing pending facts…",
+        "Polishing remaining question phrasings on GPU…",
+        "refine"
+    );
+    try {
+        await fetchNgramStream(
+            NGRAM_REFINE_URL,
+            { model: activeNgramModelId || null },
+            updateStudioActivityProgress
+        );
+        await refreshNgramFactsAndOverview();
+        finishStudioActivity("Pending facts updated", "Finished polishing pending facts.", false);
+    } catch (error) {
+        finishStudioActivity("Could not finish pending facts", error.message, true);
+    }
+}
+
+if (typeof document !== "undefined") {
+    document.addEventListener("DOMContentLoaded", () => {
+        wireStudioNavigation();
+        wireStudioDialogs();
+        wireStudioFormsAndControls();
+        void loadStudioChannelStatus();
+        void refreshNgramStudio();
+    });
 }

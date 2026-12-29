@@ -15,10 +15,6 @@ const overviewScriptPath = path.join(__dirname, "overview.js");
 const overviewScript = fs.readFileSync(overviewScriptPath, "utf8");
 const clientsScriptPath = path.join(__dirname, "clients.js");
 const clientsScript = fs.readFileSync(clientsScriptPath, "utf8");
-const ngramRenderScriptPath = path.join(__dirname, "ngram-render.js");
-const ngramRenderScript = fs.readFileSync(ngramRenderScriptPath, "utf8");
-const ngramScriptPath = path.join(__dirname, "ngram.js");
-const ngramScript = fs.readFileSync(ngramScriptPath, "utf8");
 
 function createConsoleContext() {
     const scriptContext = vm.createContext({
@@ -35,8 +31,6 @@ function createConsoleContext() {
     vm.runInContext(memoryControlScript, scriptContext, { filename: memoryControlScriptPath });
     vm.runInContext(neuralEnginePanelScript, scriptContext, { filename: neuralEnginePanelScriptPath });
     vm.runInContext(clientsScript, scriptContext, { filename: clientsScriptPath });
-    vm.runInContext(ngramRenderScript, scriptContext, { filename: ngramRenderScriptPath });
-    vm.runInContext(ngramScript, scriptContext, { filename: ngramScriptPath });
     vm.runInContext(consoleScript, scriptContext, { filename: consoleScriptPath });
     vm.runInContext(overviewScript, scriptContext, { filename: overviewScriptPath });
     return scriptContext;

@@ -80,9 +80,6 @@ pub use library::model_updates::{
     ModelUpdateStore, StatusModelUpdateSummary, VerifiedRemoteRevision,
     check_installed_catalog_models_for_updates, keep_model_updates_checked,
 };
-pub use library::neural_engine_prewarm::{
-    NeuralEnginePrewarmTarget, keep_neural_engine_models_prewarmed,
-};
 pub use library::{
     DiskCapacityQuery, DownloadCatalog, DownloadCatalogEntry, DownloadCatalogError,
     DownloadCatalogFamily, DownloadCatalogRole, DownloadDiskCapacityCheck, DownloadDiskPreflight,

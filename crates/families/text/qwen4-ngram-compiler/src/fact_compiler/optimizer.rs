@@ -9,6 +9,7 @@ use ngram_database_contract::{FactCompilerSettings, OptimizationStepSnapshot};
 use qwen4_ngram_store::config::Qwen4CheckpointConfig;
 use qwen4_ngram_store::ngram_shard_io::NgramShardFileStore;
 
+pub(crate) use crate::algebraic_row_allocator::clamp_row_deltas_rms;
 use crate::error::Qwen4NgramCompilerError;
 use crate::fact_compiler::row_bindings::{
     apply_clipped_adam_step, assemble_row_matrix_and_slots, build_reuse_regularization_weights,
@@ -173,7 +174,7 @@ fn prepare_evaluators_bundle(
         })?;
     let ordered_descriptions: Vec<String> = microbatches
         .iter()
-        .flat_map(|mb| mb.descriptions.iter().cloned())
+        .flat_map(|mb| mb.descriptions().iter().cloned())
         .collect();
     let float_evaluators = build_microbatch_grad_evaluators(&BatchedEvaluatorBuildRequest {
         config: request.config,
@@ -428,36 +429,6 @@ pub(crate) fn clip_row_gradients_rms(gradient_flat: &mut [f32], row_width: usize
     }
 }
 
-/// Projects each updated row onto the `EngramEdit` Eq. (4) RMS ball around its pre-edit baseline.
-pub(crate) fn clamp_row_deltas_rms(
-    current_flat: &mut [f32],
-    baseline_flat: &[f32],
-    row_width: usize,
-    max_delta_rms: f32,
-) {
-    if row_width == 0 || current_flat.len() != baseline_flat.len() || max_delta_rms <= 0.0 {
-        return;
-    }
-    for (cur_row, base_row) in current_flat
-        .chunks_mut(row_width)
-        .zip(baseline_flat.chunks(row_width))
-    {
-        let mean_sq_delta = cur_row
-            .iter()
-            .zip(base_row)
-            .map(|(&cur, &base)| (cur - base) * (cur - base))
-            .sum::<f32>()
-            / cur_row.len() as f32;
-        let delta_rms = mean_sq_delta.sqrt();
-        if delta_rms > max_delta_rms {
-            let scale = max_delta_rms / delta_rms;
-            for (cur_elem, &base_elem) in cur_row.iter_mut().zip(base_row) {
-                *cur_elem = base_elem + (*cur_elem - base_elem) * scale;
-            }
-        }
-    }
-}
-
 fn update_best_ste_snapshot(state: &mut AdamLoopState, metrics: &StepEvaluationMetrics) {
     if !state.in_ste_phase {
         return;
@@ -541,7 +512,7 @@ fn maybe_report_compile_progress(
     state.last_report = Instant::now();
 }
 
-fn describe_lagging_sequence(
+pub(crate) fn describe_lagging_sequence(
     metrics: &StepEvaluationMetrics,
     sequence_descriptions: &[String],
 ) -> String {

@@ -14,4 +14,3 @@ mod worker_model_configuration_tests;
 pub(crate) mod worker_startup_configuration;
 #[cfg(test)]
 mod worker_startup_configuration_tests;
-pub(crate) mod zero_gpu_warm_target;

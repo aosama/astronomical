@@ -202,7 +202,6 @@ struct DaemonServices {
     internal_shutdown_receiver: tokio::sync::watch::Receiver<bool>,
     download_catalog: Arc<DownloadCatalog>,
     library_download_coordinator: Arc<LibraryDownloadCoordinator>,
-    neural_engine_prewarm_wakeup: Arc<tokio::sync::Notify>,
     model_update_store: astronomical_daemon::ModelUpdateStore,
     model_update_hub: astronomical_daemon::HuggingFaceHub,
 }
@@ -302,7 +301,6 @@ async fn start_daemon_surfaces(
                 internal_shutdown_receiver,
                 download_catalog,
                 library_download_coordinator,
-                neural_engine_prewarm_wakeup,
                 model_update_store,
                 model_update_hub,
             },
@@ -328,13 +326,11 @@ async fn start_daemon_surfaces(
     )
     .await
     .map_err(DaemonError::StartDaemonIpc)?;
-    let prewarm_shutdown_receiver = shutdown_controller.subscribe();
     let model_updates_shutdown_receiver = shutdown_controller.subscribe();
     let managed_models_directory = library_download_coordinator
         .models_directory()
         .to_path_buf();
     let model_update_discovery_refresh = library_download_coordinator.discovery_refresh();
-    let neural_engine_prewarm_in_flight = Arc::new(RwLock::new(None));
     let application = build_application_with_full_control_and_library_download(
         ProductionLibraryApplicationServices {
             worker_handle: worker_handle.clone(),
@@ -344,8 +340,6 @@ async fn start_daemon_surfaces(
             shutdown_controller,
             download_catalog: Arc::clone(&download_catalog),
             library_download_coordinator,
-            neural_engine_prewarm_wakeup: Arc::clone(&neural_engine_prewarm_wakeup),
-            neural_engine_prewarm_in_flight: Arc::clone(&neural_engine_prewarm_in_flight),
             model_update_store: model_update_store.clone(),
             model_update_hub: model_update_hub.clone(),
             client_activity_monitor,
@@ -354,11 +348,7 @@ async fn start_daemon_surfaces(
 
     spawn_background_upkeep_tasks(BackgroundUpkeepContext {
         reloadable_config: &reloadable_config,
-        worker_handle: &worker_handle,
         instance_paths: &instance_paths,
-        neural_engine_prewarm_wakeup,
-        neural_engine_prewarm_in_flight,
-        prewarm_shutdown_receiver,
         download_catalog,
         managed_models_directory,
         model_update_discovery_refresh,
@@ -371,11 +361,7 @@ async fn start_daemon_surfaces(
 
 struct BackgroundUpkeepContext<'a> {
     reloadable_config: &'a Arc<RwLock<ResolvedRuntimeConfig>>,
-    worker_handle: &'a WorkerHandle,
     instance_paths: &'a AstronomicalInstancePaths,
-    neural_engine_prewarm_wakeup: Arc<tokio::sync::Notify>,
-    neural_engine_prewarm_in_flight: Arc<RwLock<Option<String>>>,
-    prewarm_shutdown_receiver: tokio::sync::watch::Receiver<bool>,
     download_catalog: Arc<DownloadCatalog>,
     managed_models_directory: PathBuf,
     model_update_discovery_refresh: Arc<dyn astronomical_daemon::DownloadPublicationRefresh>,
@@ -391,16 +377,6 @@ fn spawn_background_upkeep_tasks(upkeep: BackgroundUpkeepContext<'_>) {
         Arc::clone(upkeep.reloadable_config),
         upkeep.instance_paths.skill_directory(),
         ApplicationBuildIdentity::current().version,
-    ));
-    tokio::spawn(astronomical_daemon::keep_neural_engine_models_prewarmed(
-        astronomical_daemon::NeuralEnginePrewarmTarget {
-            reloadable_config: Arc::clone(upkeep.reloadable_config),
-            worker_handle: upkeep.worker_handle.clone(),
-            state_directory: upkeep.instance_paths.state_directory().to_path_buf(),
-            wakeup_notify: upkeep.neural_engine_prewarm_wakeup,
-            in_flight_model_id: upkeep.neural_engine_prewarm_in_flight,
-            shutdown_receiver: upkeep.prewarm_shutdown_receiver,
-        },
     ));
     tokio::spawn(astronomical_daemon::keep_model_updates_checked(
         astronomical_daemon::ModelUpdateCheckTarget {
@@ -550,15 +526,11 @@ async fn assemble_daemon_services(
     let model_update_hub = astronomical_daemon::HuggingFaceHub::new(hub_transport.clone());
     let model_update_store =
         astronomical_daemon::ModelUpdateStore::in_state_directory(instance_paths.state_directory());
-    let neural_engine_prewarm_wakeup = Arc::new(tokio::sync::Notify::new());
-    let discovery_refresh = Arc::new(
-        LibraryModelDiscoveryRefresh::new(
-            runtime_config_resolver.clone(),
-            Arc::clone(&reloadable_config),
-            worker_handle.clone(),
-        )
-        .with_models_changed_notify(Arc::clone(&neural_engine_prewarm_wakeup)),
-    );
+    let discovery_refresh = Arc::new(LibraryModelDiscoveryRefresh::new(
+        runtime_config_resolver.clone(),
+        Arc::clone(&reloadable_config),
+        worker_handle.clone(),
+    ));
     // The download coordinator is built once and is not rebuilt on config
     // reload, so the override only takes effect on the next application start.
     let models_download_directory = user_config
@@ -606,7 +578,6 @@ async fn assemble_daemon_services(
         internal_shutdown_receiver,
         download_catalog,
         library_download_coordinator,
-        neural_engine_prewarm_wakeup,
         model_update_store,
         model_update_hub,
     })

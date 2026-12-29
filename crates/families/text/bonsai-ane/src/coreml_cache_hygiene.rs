@@ -2,7 +2,7 @@
 //! current application's `coreml_model_cache` (`com.apple.e5rt.e5bundlecache`,
 //! issue #3515).
 //!
-//! When an inference or prewarm worker terminates while `ANECompilerService` is
+//! When an inference worker terminates while `ANECompilerService` is
 //! specializing a function, Core ML leaves behind a `.tmp.<pid>_<id>.bundle`
 //! directory holding a full 650 MB–1.7 GB temporary copy of `weights1.bin`.
 //! Moving staging folders owned by no-longer-running PIDs to the user's Trash

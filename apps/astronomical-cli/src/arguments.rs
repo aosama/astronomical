@@ -602,11 +602,11 @@ pub enum UsageError {
     #[error("models download needs a MODEL_ID. Try: astronomical models download Qwen3.5-2B-4bit")]
     ModelsDownloadModelRequired,
     #[error(
-        "ngram needs a subcommand: describe, select, sql, insert, update, delete, probe, ablate, ask, refine"
+        "ngram needs a subcommand: models, create, describe, facts, teach, update, delete, sql, refine, ask, probe, ablate, shards, row"
     )]
     NgramSubcommandRequired,
     #[error(
-        "unknown ngram subcommand: {0}. Try: describe, select, sql, insert, update, delete, probe, ablate, ask, refine"
+        "unknown ngram subcommand: {0}. Try: models, create, describe, facts, teach, update, delete, sql, refine, ask, probe, ablate, shards, row"
     )]
     UnknownNgramSubcommand(String),
 }

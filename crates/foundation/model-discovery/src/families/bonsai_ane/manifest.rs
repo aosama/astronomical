@@ -15,16 +15,6 @@ use thiserror::Error;
 pub const BONSAI_ANE_MANIFEST_FILE_NAME: &str = "astronomical-ane-model.json";
 pub const BONSAI_ANE_FORMAT_VERSION: u32 = 1;
 pub const BONSAI_ANE_ARCHITECTURE: &str = "bonsai_ane";
-/// Default context tier pre-specialized at startup and in background prewarm
-/// (`8,192` slots, issues #3515, #3551).
-///
-/// Starting `8,192`-bank multi-tier bundles on their base `8,192`-slot tier
-/// (`0` archive banks) executes `< 8,192`-token `reply_1` and `verify_<W>`
-/// steps 15–25% faster than `16,384` (`0` masked archive-bank attention scans)
-/// and halves initial `MLState` RAM across co-resident parked bundles, while
-/// `BackgroundSpeculativeWarmup` proactively prepares the next context tier in
-/// the background once a conversation approaches the bank boundary.
-pub const BONSAI_ANE_DEFAULT_PREWARM_MAX_CONTEXT_TIER: usize = 8_192;
 
 /// Canonical MIL function name for a chunk's base-tier token width.
 #[must_use]

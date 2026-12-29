@@ -40,15 +40,19 @@ Usage: astronomical launch [tool]
        astronomical quantize evaluate ARTIFACT_DIR --reference DIR [--prompts N]
                                       [--sequence-length N] [--json]
        astronomical quantize drafter DRAFTER_DIR --output DIR
+       astronomical ngram models [--json]
        astronomical ngram create --name CUSTOM_MODEL_ID [--from BASE_MODEL_ID] [--json]
-       astronomical ngram describe|select|refine [--model MODEL_ID] [--json]
+       astronomical ngram describe | refine [--model MODEL_ID] [--json]
+       astronomical ngram facts [--id ID] [--status all|ready|finishing] [--filter TEXT] [--details] [--model MODEL_ID] [--json]
+       astronomical ngram teach (--phrase TEXT | --entity TEXT) [--relation TEXT] (--fact TEXT | --value TEXT) [--model MODEL_ID] [--json]
+       astronomical ngram update (--id ID | --entity TEXT | --phrase TEXT) [--relation TEXT] (--value TEXT | --fact TEXT) [--model MODEL_ID] [--json]
+       astronomical ngram delete (--id ID | --entity TEXT | --phrase TEXT) [--relation TEXT] [--model MODEL_ID] [--json]
        astronomical ngram sql STATEMENT [--model MODEL_ID] [--json]
-       astronomical ngram insert --entity ENTITY [--relation RELATION] --value VALUE [--model MODEL_ID] [--json]
-       astronomical ngram update (--id ID | --entity ENTITY [--relation RELATION]) --value VALUE [--model MODEL_ID] [--json]
-       astronomical ngram delete (--id ID | --entity ENTITY [--relation RELATION]) [--model MODEL_ID] [--json]
+       astronomical ngram ask QUESTION [--thinking] [--max-tokens N] [--model MODEL_ID] [--json]
        astronomical ngram probe PHRASE [--model MODEL_ID] [--json]
-       astronomical ngram ablate QUESTION [--model MODEL_ID] [--json]
-       astronomical ngram ask QUESTION [--model MODEL_ID] [--json]
+       astronomical ngram ablate QUESTION [--max-tokens N] [--model MODEL_ID] [--json]
+       astronomical ngram shards [--modified-only] [--model MODEL_ID] [--json]
+       astronomical ngram row ROW_ID [--model MODEL_ID] [--json]
        astronomical --help
        astronomical --version
 
@@ -119,10 +123,12 @@ Commands:
                    needs a CLI built with the quantize-convert feature)
   quantize drafter Pack a DFlash drafter's linears at 4 bits, as the engine serves
                    them, for a smaller package (needs the quantize-convert feature)
-  ngram            Create a distinct user-named Qwen4 N-gram model (`ngram create`),
-                   then compile (EngramEdit 4-bit STE), inspect, X-ray, ablate, and
-                   delete physical Layer-1 PLE N-gram facts while keeping the base
-                   checkpoint read-only and untouched
+  ngram            Manage custom Qwen4 N-gram models (`models`, `create`, `describe`),
+                   teach, filter, inspect, and delete saved facts (`facts`/`select`,
+                   `teach`/`insert`, `update`, `delete`, `sql`, `refine`/`finish`),
+                   test recall (`ask`/`test`), inspect phrases (`probe`/`inspect`),
+                   compare memory on vs. off (`ablate`/`compare`), and inspect raw
+                   storage files and 72-byte memory rows (`shards`, `row`)
 
 Options:
   --model MODEL_ID     Model to use (default: the daemon's effective default model)
@@ -153,10 +159,18 @@ Options:
   --instance NAME      Which instance to inspect for validate config (default: development)
   --name MODEL_ID      Distinct model name to create with ngram create
   --from MODEL_ID      Source Qwen4 base model to clone for ngram create
-  --entity TEXT        Entity or trigger phrase for ngram insert, update, or delete
-  --relation TEXT      Optional relation name for ngram insert, update, or delete
-  --value TEXT         Fact value for ngram insert or update
-  --id N               Numeric fact ID for ngram update or delete
+  --phrase TEXT        Topic or trigger phrase for ngram teach, insert, update, or delete
+  --entity TEXT        Alias for --phrase on ngram teach, insert, update, or delete
+  --relation TEXT      Optional short property name for ngram teach, insert, update, or delete
+  --fact TEXT          Fact statement or answer for ngram teach, insert, or update
+  --value TEXT         Alias for --fact on ngram teach, insert, or update
+  --id N               Numeric fact ID for ngram facts, update, or delete
+  --status STATUS      Filter ngram facts by status: all, ready, or finishing
+  --filter TEXT        Search saved facts by text in ngram facts
+  --details            Show every test question, answer, safety check, and edited row in ngram facts
+  --thinking           Enable step-by-step reasoning in ngram ask
+  --max-tokens N       Maximum reply tokens for ngram ask or ngram ablate
+  --modified-only      Show only edited storage files in ngram shards
   --json               Render the report as JSON
   -v, --verbose        Print launch timings on stderr
   -h, --help           Show this help

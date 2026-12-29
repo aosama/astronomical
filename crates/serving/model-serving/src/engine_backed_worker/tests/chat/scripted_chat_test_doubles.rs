@@ -259,10 +259,6 @@ pub(crate) struct ScriptedChatEngine {
     pub(super) reports_zero_mlx_gpu_memory: bool,
     pub(super) drop_counter: Option<Arc<AtomicUsize>>,
     pub(super) cache_clear_calls: Option<Arc<AtomicUsize>>,
-    pub(super) scripted_load_delay: Option<(
-        std::time::Duration,
-        Vec<engine_core::inference_engine::LoadProgressUpdate>,
-    )>,
 }
 
 impl Drop for ScriptedChatEngine {
@@ -329,7 +325,6 @@ impl ScriptedChatEngine {
             reports_zero_mlx_gpu_memory: false,
             drop_counter: None,
             cache_clear_calls: None,
-            scripted_load_delay: None,
         }
     }
 
@@ -428,23 +423,6 @@ impl InferenceEngine for ScriptedChatEngine {
             .with_expert_memory_mode(self.initial_expert_memory_mode)
             .with_minimum_mlx_memory_ceiling_bytes(self.load_floor_bytes)
             .with_engine_placement(self.settled_engine_placement))
-    }
-
-    async fn load_with_progress(
-        &mut self,
-        progress_sender: Option<
-            tokio::sync::mpsc::UnboundedSender<engine_core::inference_engine::LoadProgressUpdate>,
-        >,
-    ) -> Result<EngineLoadResult, InferenceEngineError> {
-        if let Some((delay, updates)) = &self.scripted_load_delay {
-            for update in updates {
-                if let Some(sender) = &progress_sender {
-                    let _ = sender.send(*update);
-                }
-                tokio::time::sleep(*delay).await;
-            }
-        }
-        self.load().await
     }
 
     async fn start_generation(

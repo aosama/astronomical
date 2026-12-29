@@ -229,25 +229,52 @@ pub(crate) async fn try_execute_disk_sql_output(
     command: &SqlCommand,
     is_resident: bool,
 ) -> Result<Option<SqlExecutionOutput>, Qwen4NgramStoreError> {
+    try_execute_disk_sql_output_with_progress(handles, slot, command, is_resident, |_| {}).await
+}
+
+/// Same as [`try_execute_disk_sql_output`] while emitting human-readable step updates before
+/// disk sync or serving-worker `astro_ssd_prompt_cache` invalidation.
+pub(crate) async fn try_execute_disk_sql_output_with_progress(
+    handles: &NgramExecutionHandles,
+    slot: &WritableCloneSlot,
+    command: &SqlCommand,
+    is_resident: bool,
+    mut on_progress: impl FnMut(String),
+) -> Result<Option<SqlExecutionOutput>, Qwen4NgramStoreError> {
     match command {
         SqlCommand::DescribeNgram => {
+            on_progress("Reading Layer-1 N-gram table metadata from disk…".to_owned());
             let inspector = Qwen4DiskNgramInspector::open_readonly(slot.clone())?;
             Ok(Some(SqlExecutionOutput::Overview(Box::new(
                 inspector.overview(is_resident),
             ))))
         }
         SqlCommand::Select { filter } => {
+            on_progress("Verifying stored facts against 72-byte shard rows on disk…".to_owned());
             let inspector = Qwen4DiskNgramInspector::open_readonly(slot.clone())?;
             let facts = inspector.select_verified_facts(filter)?;
             Ok(Some(SqlExecutionOutput::Selected { facts }))
         }
-        SqlCommand::Delete { filter } => match try_delete_facts_on_disk(slot, filter)? {
-            DiskDeleteOutcome::CompletedOnDisk(output) => {
-                sync_serving_after_ngram_mutation(handles, &slot.model_id).await;
-                Ok(Some(output))
+        SqlCommand::Delete { filter } => {
+            on_progress("Restoring original 72-byte Layer-1 N-gram rows on disk…".to_owned());
+            match try_delete_facts_on_disk(slot, filter)? {
+                DiskDeleteOutcome::CompletedOnDisk(output) => {
+                    on_progress(
+                        "[sync 100%] Original shard bytes restored; refreshing serving engine and astro_ssd_prompt_cache…"
+                            .to_owned(),
+                    );
+                    sync_serving_after_ngram_mutation(handles, &slot.model_id).await;
+                    Ok(Some(output))
+                }
+                DiskDeleteOutcome::RequiresGpuRecompile => {
+                    on_progress(
+                        "Sibling facts share these rows; recompiling remaining facts on GPU…"
+                            .to_owned(),
+                    );
+                    Ok(None)
+                }
             }
-            DiskDeleteOutcome::RequiresGpuRecompile => Ok(None),
-        },
+        }
         _ => Ok(None),
     }
 }
@@ -293,6 +320,10 @@ pub(crate) async fn execute_gpu_ngram_operation(
                 elapsed_millis,
             } => {
                 if outcome.mutated_disk_rows {
+                    on_progress(
+                        "[sync 100%] Compiled rows saved to disk; refreshing serving engine and astro_ssd_prompt_cache…"
+                            .to_owned(),
+                    );
                     sync_serving_after_ngram_mutation(handles, &slot.model_id).await;
                 }
                 return Ok((outcome, elapsed_millis));

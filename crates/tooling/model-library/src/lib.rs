@@ -2,8 +2,8 @@
 //!
 //! Owns catalog matching and projection, the Hugging Face Hub client and
 //! transports, durable download job/queue stores, disk and executable
-//! preflights, payload segment/digest/staging primitives, local model-update
-//! state and adoption, and Neural Engine prewarm stamp/signing metadata.
+//! preflights, payload segment/digest/staging primitives, and local
+//! model-update state and adoption.
 
 pub mod catalog;
 pub mod crypto_provider;
@@ -13,7 +13,6 @@ pub mod download;
 pub mod hub;
 pub mod model_folder_trash;
 pub mod model_updates;
-pub mod neural_engine_prewarm;
 
 pub use catalog::{
     CatalogEntryProjection, DownloadCatalog, DownloadCatalogCapabilities, DownloadCatalogEntry,

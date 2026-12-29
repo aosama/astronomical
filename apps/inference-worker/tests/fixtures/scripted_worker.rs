@@ -48,7 +48,6 @@ async fn main() {
             WorkerCommand::SampleMlxMemory => continue,
             WorkerCommand::UpdateMlxMemoryLimit { .. }
             | WorkerCommand::ClearAstroSsdPromptCache { .. }
-            | WorkerCommand::WarmZeroGpuModels { .. }
             | WorkerCommand::NgramDatabase { .. } => {
                 continue;
             }
