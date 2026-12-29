@@ -1,9 +1,8 @@
 name: Apple Silicon Speed Measurement
 
 on:
-  push:
-    branches:
-      - 'release/*'
+  # Opt-in dispatch only: automatic `release/*` pushes queued perpetually
+  # pending jobs whenever no self-hosted `astronomical-bench` runner was online.
   workflow_dispatch:
     inputs:
       model_id:

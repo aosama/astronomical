@@ -147,7 +147,7 @@ jobs:
         run: |
           {
             printf 'SCCACHE_DIR=%s\n' "$HOME/Library/Caches/Astronomical/release-sccache"
-            printf 'SCCACHE_CACHE_SIZE=%s\n' "600M"
+            printf 'SCCACHE_CACHE_SIZE=%s\n' "1200M"
             printf '%s\n' 'RUSTC_WRAPPER=sccache'
             printf '%s\n' 'CARGO_INCREMENTAL=0'
           } >> "$GITHUB_ENV"

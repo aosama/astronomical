@@ -3,6 +3,46 @@
 //! path rules apart means a new lane adds its paths here without touching how
 //! the verdict is computed from git history.
 
+/// Pathspecs mirroring native source-identity ownership plus the Rust
+/// toolchain (it participates in the full hosted toolchain environment). Kept
+/// in sync with the identity policy in `native-identity`.
+pub(super) const NATIVE_INPUT_PATHSPECS: &[&str] = &[
+    "crates/hardware/runtime-integration/build.rs",
+    // Kept for transition classification: the path matches the bridge
+    // deletion itself, so it keeps the crate's former in-repo name
+    // (mlx-c-rust); the live build script now lives in the published
+    // mlx-bridge crate outside this repository.
+    "crates/mlx-c-rust/build.rs",
+    "crates/foundation/native-build/src/native_linking.rs",
+    "crates/foundation/native-build/src/native_store.rs",
+    "crates/foundation/native-build/src/native_store/manifest.rs",
+    "crates/foundation/native-build/src/native_compile.rs",
+    // The platform module holds both platforms' configure arguments and
+    // store products, and the directives module the whole link line; the
+    // build slot decides where CMake compiles. Each changes the native build.
+    "crates/foundation/native-build/src/native_host_platform.rs",
+    "crates/foundation/native-build/src/native_link_directives.rs",
+    "crates/foundation/native-build/src/native_store/build_slot.rs",
+    "crates/foundation/native-build/src/native-build-store-schema-version",
+    "crates/hardware/runtime-integration/native",
+    "crates/foundation/native-build/src/identity",
+    "crates/foundation/native-build/src/identity.rs",
+    "third-party/native-dependency-manifest.cmake",
+    "third-party/pins",
+    "third-party/patches",
+    "rust-toolchain.toml",
+];
+
+/// Whether `changed_path` touches any native build identity input or toolchain pin.
+pub(crate) fn is_native_input_path(changed_path: &str) -> bool {
+    NATIVE_INPUT_PATHSPECS.iter().any(|pathspec| {
+        changed_path == *pathspec
+            || changed_path
+                .strip_prefix(pathspec)
+                .is_some_and(|remainder| remainder.starts_with('/'))
+    })
+}
+
 /// Paths whose change can alter the text `cargo xtask notices` generates:
 /// the resolved dependency graph, the pinned cargo-about, its configuration
 /// and template, and the committed artifact itself. Deliberately narrower

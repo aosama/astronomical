@@ -82,7 +82,7 @@ use checks::{
 };
 use ci::{
     app_store_packaging_changed, build_summary, github_actions_cache_prune, model_loading_changed,
-    pre_push_plan, sccache_save, staged_package_scope, test_lanes, verified_tree,
+    pre_push_plan, sccache_save, staged_package_scope, test_lanes, verified_tree, verify_pushed,
     version_only_bump,
 };
 use docs_and_site::{

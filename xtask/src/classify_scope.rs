@@ -34,12 +34,13 @@ use changed_part_checks::{
     CARGO_LOCK_PATH, ChangedPartChecks, LockfileReach, changed_part_checks,
     publish_changed_part_checks,
 };
+pub(crate) use lane_inputs::is_native_input_path;
 pub use lane_inputs::is_static_only_path;
 use lane_inputs::{
-    any_catalog_check_input, any_notices_freshness_input, any_opencode_plugin_check_input,
-    any_release_speed_check_input, any_rust_contract_input, any_swift_node_input,
-    is_catalog_only_change, is_opencode_plugin_only_change, is_release_speed_record_only_change,
-    is_skill_only_change,
+    NATIVE_INPUT_PATHSPECS, any_catalog_check_input, any_notices_freshness_input,
+    any_opencode_plugin_check_input, any_release_speed_check_input, any_rust_contract_input,
+    any_swift_node_input, is_catalog_only_change, is_opencode_plugin_only_change,
+    is_release_speed_record_only_change, is_skill_only_change,
 };
 use verified_tree_reuse::{
     VerifiedTreeReuse, publish_verified_tree_reuse, verdict_after_reuse, verified_tree_reuse_for,
@@ -54,36 +55,6 @@ pub use lane_inputs::{
 pub use verified_tree_reuse::{may_reuse_verified_tree, verdict_for_verified_tree};
 
 const ZERO_GIT_SHA: &str = "0000000000000000000000000000000000000000";
-
-/// Pathspecs mirroring native source-identity ownership plus the Rust
-/// toolchain (it participates in the full hosted toolchain environment). Kept
-/// in sync with the identity policy in `native-identity`.
-const NATIVE_INPUT_PATHSPECS: &[&str] = &[
-    "crates/hardware/runtime-integration/build.rs",
-    // Kept for transition classification: the path matches the bridge
-    // deletion itself, so it keeps the crate's former in-repo name
-    // (mlx-c-rust); the live build script now lives in the published
-    // mlx-bridge crate outside this repository.
-    "crates/mlx-c-rust/build.rs",
-    "crates/foundation/native-build/src/native_linking.rs",
-    "crates/foundation/native-build/src/native_store.rs",
-    "crates/foundation/native-build/src/native_store/manifest.rs",
-    "crates/foundation/native-build/src/native_compile.rs",
-    // The platform module holds both platforms' configure arguments and
-    // store products, and the directives module the whole link line; the
-    // build slot decides where CMake compiles. Each changes the native build.
-    "crates/foundation/native-build/src/native_host_platform.rs",
-    "crates/foundation/native-build/src/native_link_directives.rs",
-    "crates/foundation/native-build/src/native_store/build_slot.rs",
-    "crates/foundation/native-build/src/native-build-store-schema-version",
-    "crates/hardware/runtime-integration/native",
-    "crates/foundation/native-build/src/identity",
-    "crates/foundation/native-build/src/identity.rs",
-    "third-party/native-dependency-manifest.cmake",
-    "third-party/pins",
-    "third-party/patches",
-    "rust-toolchain.toml",
-];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CiEvent {
@@ -353,7 +324,7 @@ fn resolve_verdict_from_history(
     let is_version_only_bump =
         version_only_bump_between(repository_root, &base_sha, &head_sha, &changed_paths);
     let verdict = classify_change_scope(
-        CiEvent::PullRequest,
+        event,
         &changed_paths,
         native_inputs_changed,
         is_version_only_bump,

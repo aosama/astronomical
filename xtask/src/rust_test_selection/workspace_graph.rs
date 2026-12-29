@@ -79,24 +79,54 @@ impl WorkspaceGraph {
                     .push(package_name.as_str());
             }
         }
-        let mut affected_packages: BTreeSet<String> = BTreeSet::new();
-        let mut visit_queue: VecDeque<&str> = VecDeque::new();
-        for seed_package_name in seed_package_names {
-            visit_queue.push_back(seed_package_name);
-        }
+        self.reachable_packages(seed_package_names, |package_name| {
+            dependents_by_package
+                .get(package_name)
+                .cloned()
+                .unwrap_or_default()
+        })
+    }
+
+    /// `seed_package_names` and every workspace package any of them depends on,
+    /// directly or transitively across normal, dev, build, and optional edges.
+    pub(crate) fn with_dependencies(
+        &self,
+        seed_package_names: &BTreeSet<String>,
+    ) -> BTreeSet<String> {
+        self.reachable_packages(seed_package_names, |package_name| {
+            self.packages
+                .get(package_name)
+                .map(|workspace_package| {
+                    workspace_package
+                        .local_dependency_names
+                        .iter()
+                        .map(String::as_str)
+                        .collect()
+                })
+                .unwrap_or_default()
+        })
+    }
+
+    fn reachable_packages<'graph>(
+        &'graph self,
+        seed_package_names: &BTreeSet<String>,
+        neighbors: impl Fn(&str) -> Vec<&'graph str>,
+    ) -> BTreeSet<String> {
+        let mut visited_packages: BTreeSet<String> = BTreeSet::new();
+        let mut visit_queue: VecDeque<&str> = seed_package_names
+            .iter()
+            .filter(|seed_name| self.packages.contains_key(seed_name.as_str()))
+            .map(String::as_str)
+            .collect();
         while let Some(package_name) = visit_queue.pop_front() {
-            if !affected_packages.insert(package_name.to_owned()) {
+            if !visited_packages.insert(package_name.to_owned()) {
                 continue;
             }
-            for dependent_name in dependents_by_package
-                .get(package_name)
-                .into_iter()
-                .flatten()
-            {
-                visit_queue.push_back(dependent_name);
+            for neighbor_name in neighbors(package_name) {
+                visit_queue.push_back(neighbor_name);
             }
         }
-        affected_packages
+        visited_packages
     }
 }
 

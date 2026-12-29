@@ -10,6 +10,7 @@ pub(crate) mod sccache_save;
 pub(crate) mod staged_package_scope;
 pub(crate) mod test_lanes;
 pub(crate) mod verified_tree;
+pub(crate) mod verify_pushed;
 pub(crate) mod version_only_bump;
 
 #[cfg(test)]
@@ -26,5 +27,7 @@ mod pre_push_plan_tests;
 mod sccache_save_tests;
 #[cfg(test)]
 mod staged_package_scope_tests;
+#[cfg(test)]
+mod verify_pushed_tests;
 #[cfg(test)]
 mod version_only_bump_tests;

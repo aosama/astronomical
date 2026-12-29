@@ -144,24 +144,47 @@ fn is_pre_push_static_path(changed_path: &str) -> bool {
     is_static_only_path(changed_path) || changed_path.starts_with(RELEASE_SPEED_DIRECTORY)
 }
 
-fn plan_for_repository_push(repository_root: &Path, pre_push_stdin: &str) -> PrePushPlan {
+/// Changed paths ahead of `origin/main` resolved from git's `pre-push` stdin.
+pub(crate) enum PrePushPathsOutcome {
+    /// `origin/main` is absent, stdin is malformed, or git failed; callers fail closed.
+    Unknown,
+    /// Zero commits are being pushed ahead of `origin/main` (tag on main or branch delete).
+    NoCommitsAhead,
+    /// Unique repository-relative paths changed across pushed commits ahead of `origin/main`.
+    Ahead(Vec<String>),
+}
+
+pub(crate) fn pre_push_paths_ahead_of_origin_main(
+    repository_root: &Path,
+    pre_push_stdin: &str,
+) -> PrePushPathsOutcome {
     if !git_ref_exists(repository_root, ORIGIN_MAIN_REF) {
-        return PrePushPlan::run_all();
+        return PrePushPathsOutcome::Unknown;
     }
     let Some(local_object_ids) = pushed_local_object_ids(pre_push_stdin) else {
-        return PrePushPlan::run_all();
+        return PrePushPathsOutcome::Unknown;
     };
     if local_object_ids.is_empty() {
-        return PrePushPlan::skip_all("no-commits-ahead-of-origin-main");
+        return PrePushPathsOutcome::NoCommitsAhead;
     }
     let Some(changed_paths) = collect_changed_paths_ahead(repository_root, &local_object_ids)
     else {
-        return PrePushPlan::run_all();
+        return PrePushPathsOutcome::Unknown;
     };
     if changed_paths.commits_ahead == 0 {
-        return PrePushPlan::skip_all("no-commits-ahead-of-origin-main");
+        return PrePushPathsOutcome::NoCommitsAhead;
     }
-    plan_for_changed_paths(&changed_paths.paths)
+    PrePushPathsOutcome::Ahead(changed_paths.paths)
+}
+
+fn plan_for_repository_push(repository_root: &Path, pre_push_stdin: &str) -> PrePushPlan {
+    match pre_push_paths_ahead_of_origin_main(repository_root, pre_push_stdin) {
+        PrePushPathsOutcome::Unknown => PrePushPlan::run_all(),
+        PrePushPathsOutcome::NoCommitsAhead => {
+            PrePushPlan::skip_all("no-commits-ahead-of-origin-main")
+        }
+        PrePushPathsOutcome::Ahead(changed_paths) => plan_for_changed_paths(&changed_paths),
+    }
 }
 
 struct ChangedPathsAhead {
