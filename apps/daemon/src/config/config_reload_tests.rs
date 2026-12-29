@@ -13,8 +13,8 @@ use crate::{
     RuntimeModelPolicy,
 };
 use config::{
-    AstroSsdPromptCacheConfig, ChatModelCapabilities, ImageGenerationCapabilities, LogLevel,
-    LoggingConfig, ModelCapabilities,
+    AstroSsdPromptCacheConfig, ImageGenerationCapabilities, LogLevel, LoggingConfig,
+    ModelCapabilities,
 };
 use ipc_protocol::{
     WorkerAutoregressiveModelConfiguration, WorkerChunkingConfiguration,
@@ -22,415 +22,117 @@ use ipc_protocol::{
 };
 
 #[test]
-fn should_mark_bind_address_changes_as_rest_api_restart_required() {
-    let current = resolved_config_with_bind_address("127.0.0.1:6733");
-    let candidate = resolved_config_with_bind_address("127.0.0.1:6734");
+fn should_require_rest_api_restart_for_bind_address_logging_and_performance_attribution_changes() {
+    let baseline = sample_resolved_config();
 
-    let decision = ConfigReloadDiff::compare(&current, &candidate);
-
-    match decision {
-        ConfigReloadDecision::RestApiRestartRequired {
-            ref restart_required_fields,
-            ..
-        } if restart_required_fields.contains(&"daemon.bind_address".to_owned()) => {}
-        unexpected => {
-            panic!("a bind address change must require a full REST API restart, got {unexpected:?}")
-        }
-    }
-}
-
-#[test]
-fn should_mark_logging_changes_as_rest_api_restart_required() {
-    let current = resolved_config_with_logging_directory("/tmp/astronomical-logs-a");
-    let candidate = resolved_config_with_logging_directory("/tmp/astronomical-logs-b");
-
-    let decision = ConfigReloadDiff::compare(&current, &candidate);
-
-    match decision {
-        ConfigReloadDecision::RestApiRestartRequired {
-            ref restart_required_fields,
-            ..
-        } if restart_required_fields.contains(&"logging".to_owned()) => {}
-        unexpected => panic!(
-            "a logging directory change must require a full REST API restart, got {unexpected:?}"
-        ),
-    }
-}
-
-#[test]
-fn should_classify_no_changes_as_no_worker_restart() {
-    let current = sample_resolved_config();
-    let candidate = sample_resolved_config();
-
-    let decision = ConfigReloadDiff::compare(&current, &candidate);
-
-    assert!(
-        matches!(decision, ConfigReloadDecision::NoWorkerRestart { .. }),
-        "identical configs must not trigger a worker restart, got {decision:?}"
-    );
-}
-
-#[test]
-fn should_change_resolved_generation_when_artifact_revision_changes() {
-    let model_policy_catalog =
-        HashMap::from([("default".to_owned(), sample_runtime_model_policy())]);
-    let mut discovered_model = config::DiscoveredModel {
-        model_id: "default".to_owned(),
-        provider_model_id: None,
-        model_family: config::QWEN3_5_MODEL_FAMILY,
-        revision: "revision-a".to_owned(),
-        model_directory: PathBuf::from("/fictional/models/default"),
-        capabilities: ModelCapabilities::Chat(ChatModelCapabilities {
-            context_window: 65_536,
-            max_input_tokens: 65_535,
-            max_output_tokens: 20_480,
-            supports_vision: false,
-            supports_reasoning: true,
-            supports_tool_calls: true,
-            reasoning_efforts: Vec::new(),
-            default_reasoning_effort: None,
-        }),
-        license: None,
-        model_size_bytes: 1_000,
-    };
-    let first_generation = ResolvedConfigurationGeneration::derive(
-        "document-generation",
-        &[discovered_model.clone()],
-        &model_policy_catalog,
-        &[],
-    )
-    .expect("resolved generation should derive");
-    discovered_model.revision = "revision-b".to_owned();
-
-    let second_generation = ResolvedConfigurationGeneration::derive(
-        "document-generation",
-        &[discovered_model],
-        &model_policy_catalog,
-        &[],
-    )
-    .expect("resolved generation should derive");
-
-    assert_ne!(first_generation, second_generation);
-}
-
-#[test]
-fn should_change_resolved_generation_when_image_capability_changes() {
-    let image_policy_catalog = HashMap::from([(
-        "FLUX.2-klein-4B".to_owned(),
-        image_runtime_model_policy("revision-a"),
-    )]);
-    let first_model = image_discovered_model("revision-a", false);
-    let second_model = image_discovered_model("revision-a", true);
-
-    let first_generation = ResolvedConfigurationGeneration::derive(
-        "document-generation",
-        &[first_model],
-        &image_policy_catalog,
-        &[],
-    )
-    .expect("first image generation should derive");
-    let second_generation = ResolvedConfigurationGeneration::derive(
-        "document-generation",
-        &[second_model],
-        &image_policy_catalog,
-        &[],
-    )
-    .expect("second image generation should derive");
-
-    assert_ne!(first_generation, second_generation);
-}
-
-#[test]
-fn should_change_resolved_generation_when_image_artifact_revision_changes() {
-    let first_policy_catalog = HashMap::from([(
-        "FLUX.2-klein-4B".to_owned(),
-        image_runtime_model_policy("revision-a"),
-    )]);
-    let second_policy_catalog = HashMap::from([(
-        "FLUX.2-klein-4B".to_owned(),
-        image_runtime_model_policy("revision-b"),
-    )]);
-
-    let first_generation = ResolvedConfigurationGeneration::derive(
-        "document-generation",
-        &[image_discovered_model("revision-a", false)],
-        &first_policy_catalog,
-        &[],
-    )
-    .expect("first image generation should derive");
-    let second_generation = ResolvedConfigurationGeneration::derive(
-        "document-generation",
-        &[image_discovered_model("revision-b", false)],
-        &second_policy_catalog,
-        &[],
-    )
-    .expect("second image generation should derive");
-
-    assert_ne!(first_generation, second_generation);
-}
-
-#[test]
-fn should_restart_worker_when_a_discovered_artifact_revision_changes() {
-    let mut current = sample_resolved_config();
-    current.discovered_models = vec![sample_discovered_model("revision-a")];
-    let mut candidate = current.clone();
-    candidate.configuration_generation =
-        "2222222222222222222222222222222222222222222222222222222222222222".to_owned();
-    candidate.discovered_models[0].revision = "revision-b".to_owned();
-
-    let decision = ConfigReloadDiff::compare(&current, &candidate);
-
+    let mut rebound = sample_resolved_config();
+    rebound.bind_address = "127.0.0.1:6734".to_owned();
     assert!(matches!(
-        decision,
-        ConfigReloadDecision::RestartWorker { ref reloaded_fields, .. }
-            if reloaded_fields == &["discovered_model_artifacts".to_owned()]
+        ConfigReloadDiff::compare(&baseline, &rebound),
+        ConfigReloadDecision::RestApiRestartRequired { ref restart_required_fields, .. }
+            if restart_required_fields.contains(&"daemon.bind_address".to_owned())
     ));
-}
 
-#[test]
-fn should_restart_worker_to_acknowledge_changed_dormant_model_policies() {
-    let current = sample_resolved_config();
-    let mut candidate = current.clone();
-    candidate.configuration_generation =
-        "2222222222222222222222222222222222222222222222222222222222222222".to_owned();
-    candidate.unmatched_model_config_ids = vec!["temporarily-absent-model".to_owned()];
-
-    let decision = ConfigReloadDiff::compare(&current, &candidate);
-
+    let mut relogged = sample_resolved_config();
+    relogged.logging_config =
+        LoggingConfig::new(PathBuf::from("/tmp/astronomical-logs-b"), LogLevel::Warn, 7);
     assert!(matches!(
-        decision,
-        ConfigReloadDecision::RestartWorker { ref reloaded_fields, .. }
-            if reloaded_fields == &["dormant_model_policies".to_owned()]
+        ConfigReloadDiff::compare(&baseline, &relogged),
+        ConfigReloadDecision::RestApiRestartRequired { ref restart_required_fields, .. }
+            if restart_required_fields.contains(&"logging".to_owned())
     ));
-}
 
-#[test]
-fn should_restart_worker_when_dormant_policy_content_changes_without_changing_its_id() {
-    let mut current = sample_resolved_config();
-    current.unmatched_model_config_ids = vec!["temporarily-absent-model".to_owned()];
-    let mut candidate = current.clone();
-    candidate.configuration_generation =
-        "2222222222222222222222222222222222222222222222222222222222222222".to_owned();
-
-    let decision = ConfigReloadDiff::compare(&current, &candidate);
-
+    let mut attribution_toggled = sample_resolved_config();
+    attribution_toggled.performance_attribution_enabled = true;
     assert!(matches!(
-        decision,
-        ConfigReloadDecision::RestartWorker { ref reloaded_fields, .. }
-            if reloaded_fields == &["resolved_configuration".to_owned()]
-    ));
-}
-
-#[test]
-fn should_restart_worker_when_any_per_model_execution_policy_changes() {
-    let current = sample_resolved_config();
-    let mut candidate = sample_resolved_config();
-    Arc::make_mut(&mut candidate.model_policy_catalog)
-        .get_mut("default")
-        .expect("sample policy should exist")
-        .worker_model_configuration
-        .autoregressive_mut()
-        .expect("sample policy should be autoregressive")
-        .chunking
-        .prompt_processing_chunk_size_tokens = Some(4_096);
-
-    let decision = ConfigReloadDiff::compare(&current, &candidate);
-
-    assert!(matches!(
-        decision,
-        ConfigReloadDecision::RestartWorker { ref reloaded_fields, .. }
-            if reloaded_fields == &["model_policies".to_owned()]
+        ConfigReloadDiff::compare(&baseline, &attribution_toggled),
+        ConfigReloadDecision::RestApiRestartRequired { ref restart_required_fields, .. }
+            if restart_required_fields == &["diagnostics.performance_attribution_enabled".to_owned()]
     ));
 }
 
 /// A coding agent keeps a request running almost all the time, and a worker
-/// restart must wait for a pause, so a temperature saved on the Tuning page
-/// only took effect after the engine restarted. The daemon fills the
-/// temperature into each request itself, so it applies in place.
+/// restart must wait for a pause; daemon-filled sampling defaults apply in place.
 #[test]
-fn should_apply_a_new_model_temperature_without_restarting_the_worker() {
-    let current = sample_resolved_config();
-    let mut candidate = sample_resolved_config();
-    candidate_default_policy(&mut candidate)
+fn should_keep_worker_running_when_config_is_unchanged_or_only_sampling_defaults_change() {
+    let baseline = sample_resolved_config();
+    assert!(matches!(
+        ConfigReloadDiff::compare(&baseline, &sample_resolved_config()),
+        ConfigReloadDecision::NoWorkerRestart { .. }
+    ));
+
+    let mut refresh_current = sample_resolved_config();
+    refresh_current.metal_residency_refresh_enabled = true;
+    let mut refresh_candidate = sample_resolved_config();
+    refresh_candidate.metal_residency_refresh_enabled = true;
+    assert!(matches!(
+        ConfigReloadDiff::compare(&refresh_current, &refresh_candidate),
+        ConfigReloadDecision::NoWorkerRestart { .. }
+    ));
+
+    let mut temperature_candidate = sample_resolved_config();
+    candidate_default_policy(&mut temperature_candidate)
         .generation_defaults
         .temperature_thousandths = Some(100);
-    candidate.configuration_generation = "next-generation".to_owned();
-
-    let decision = ConfigReloadDiff::compare(&current, &candidate);
-
+    temperature_candidate.configuration_generation = "next-generation".to_owned();
     assert!(matches!(
-        decision,
+        ConfigReloadDiff::compare(&baseline, &temperature_candidate),
         ConfigReloadDecision::NoWorkerRestart { ref reloaded_fields, .. }
             if reloaded_fields == &["model_generation_defaults".to_owned()]
     ));
-}
 
-#[test]
-fn should_apply_top_p_and_repetition_penalty_without_restarting_the_worker() {
-    let current = sample_resolved_config();
-    let mut candidate = sample_resolved_config();
-    let generation_defaults = &mut candidate_default_policy(&mut candidate).generation_defaults;
+    let mut penalties_candidate = sample_resolved_config();
+    let generation_defaults =
+        &mut candidate_default_policy(&mut penalties_candidate).generation_defaults;
     generation_defaults.top_p_thousandths = Some(950);
     generation_defaults.repetition_penalty_thousandths = Some(1_050);
-
-    let decision = ConfigReloadDiff::compare(&current, &candidate);
-
-    assert!(!decision.worker_restart_required());
-}
-
-/// The worker's model configuration carries its own copy of the output
-/// limit, so this request default still needs a replacement worker.
-#[test]
-fn should_still_restart_the_worker_when_the_maximum_output_tokens_changes() {
-    let current = sample_resolved_config();
-    let mut candidate = sample_resolved_config();
-    let candidate_policy = candidate_default_policy(&mut candidate);
-    candidate_policy.generation_defaults.maximum_output_tokens = 8_192;
-    candidate_policy
-        .worker_model_configuration
-        .autoregressive_mut()
-        .expect("sample policy should be autoregressive")
-        .maximum_output_tokens = 8_192;
-
-    let decision = ConfigReloadDiff::compare(&current, &candidate);
-
-    assert!(matches!(
-        decision,
-        ConfigReloadDecision::RestartWorker { ref reloaded_fields, .. }
-            if reloaded_fields.contains(&"model_generation_defaults".to_owned())
-                && reloaded_fields.contains(&"model_policies".to_owned())
-    ));
-}
-
-fn candidate_default_policy(candidate: &mut ResolvedRuntimeConfig) -> &mut RuntimeModelPolicy {
-    Arc::make_mut(&mut candidate.model_policy_catalog)
-        .get_mut("default")
-        .expect("sample policy should exist")
+    assert!(!ConfigReloadDiff::compare(&baseline, &penalties_candidate).worker_restart_required());
 }
 
 #[test]
-fn should_restart_worker_when_metal_residency_refresh_is_switched_on() {
-    let current = sample_resolved_config();
-    let mut candidate = sample_resolved_config();
-    candidate.metal_residency_refresh_enabled = true;
+fn should_apply_menu_bar_and_idle_unload_settings_live_unless_paired_with_worker_setting() {
+    let baseline = sample_resolved_config();
 
-    let decision = ConfigReloadDiff::compare(&current, &candidate);
-
+    let mut progress_candidate = sample_resolved_config();
+    progress_candidate.menu_bar_shows_progress_and_speed = true;
+    progress_candidate.configuration_generation = "next-generation".to_owned();
     assert!(matches!(
-        decision,
-        ConfigReloadDecision::RestartWorker { ref reloaded_fields, .. }
-            if reloaded_fields == &["metal_residency_refresh_enabled".to_owned()]
-    ));
-}
-
-#[test]
-fn should_restart_worker_when_metal_residency_refresh_is_switched_off() {
-    let mut current = sample_resolved_config();
-    current.metal_residency_refresh_enabled = true;
-    let candidate = sample_resolved_config();
-
-    let decision = ConfigReloadDiff::compare(&current, &candidate);
-
-    assert!(matches!(
-        decision,
-        ConfigReloadDecision::RestartWorker { ref reloaded_fields, .. }
-            if reloaded_fields == &["metal_residency_refresh_enabled".to_owned()]
-    ));
-}
-
-#[test]
-fn should_not_restart_worker_when_metal_residency_refresh_is_unchanged() {
-    let mut current = sample_resolved_config();
-    current.metal_residency_refresh_enabled = true;
-    let mut candidate = sample_resolved_config();
-    candidate.metal_residency_refresh_enabled = true;
-
-    let decision = ConfigReloadDiff::compare(&current, &candidate);
-
-    assert!(matches!(
-        decision,
-        ConfigReloadDecision::NoWorkerRestart { .. }
-    ));
-}
-
-#[test]
-fn should_apply_the_menu_bar_setting_without_restarting_the_worker() {
-    let current = sample_resolved_config();
-    let mut candidate = sample_resolved_config();
-    candidate.menu_bar_shows_progress_and_speed = true;
-    // A saved file always carries a new generation; a switch that only changes what the
-    // menu bar draws must not drop the loaded model by replacing the worker.
-    candidate.configuration_generation = "next-generation".to_owned();
-
-    let decision = ConfigReloadDiff::compare(&current, &candidate);
-
-    assert!(matches!(
-        decision,
+        ConfigReloadDiff::compare(&baseline, &progress_candidate),
         ConfigReloadDecision::NoWorkerRestart { ref reloaded_fields, .. }
             if reloaded_fields == &["menu_bar.show_progress_and_speed".to_owned()]
     ));
-}
 
-#[test]
-fn should_apply_the_technical_details_switch_without_restarting_the_worker() {
-    let current = sample_resolved_config();
-    let mut candidate = sample_resolved_config();
-    candidate.menu_bar_shows_technical_details = true;
-    candidate.configuration_generation = "next-generation".to_owned();
-
-    let decision = ConfigReloadDiff::compare(&current, &candidate);
-
+    let mut technical_candidate = sample_resolved_config();
+    technical_candidate.menu_bar_shows_technical_details = true;
+    technical_candidate.configuration_generation = "next-generation".to_owned();
     assert!(matches!(
-        decision,
+        ConfigReloadDiff::compare(&baseline, &technical_candidate),
         ConfigReloadDecision::NoWorkerRestart { ref reloaded_fields, .. }
             if reloaded_fields == &["menu_bar.show_technical_details".to_owned()]
     ));
-}
 
-#[test]
-fn should_apply_a_new_idle_unload_span_without_restarting_the_worker() {
-    let current = sample_resolved_config();
-    let mut candidate = sample_resolved_config();
-    candidate.idle_model_unload_seconds = 300;
-    // A saved file always carries a new generation; the span alone must not
-    // turn that into a worker restart.
-    candidate.configuration_generation = "next-generation".to_owned();
-
-    let decision = ConfigReloadDiff::compare(&current, &candidate);
-
+    let mut unload_enabled = sample_resolved_config();
+    unload_enabled.idle_model_unload_seconds = 300;
+    unload_enabled.configuration_generation = "next-generation".to_owned();
     assert!(matches!(
-        decision,
+        ConfigReloadDiff::compare(&baseline, &unload_enabled),
         ConfigReloadDecision::NoWorkerRestart { ref reloaded_fields, .. }
             if reloaded_fields == &["idle_model_unload_seconds".to_owned()]
     ));
-}
 
-#[test]
-fn should_report_switching_idle_unload_off_as_a_live_change() {
-    let mut current = sample_resolved_config();
-    current.idle_model_unload_seconds = 60;
-    let candidate = sample_resolved_config();
-
-    let decision = ConfigReloadDiff::compare(&current, &candidate);
-
+    let mut unload_was_on = sample_resolved_config();
+    unload_was_on.idle_model_unload_seconds = 60;
     assert!(matches!(
-        decision,
+        ConfigReloadDiff::compare(&unload_was_on, &baseline),
         ConfigReloadDecision::NoWorkerRestart { ref reloaded_fields, .. }
             if reloaded_fields == &["idle_model_unload_seconds".to_owned()]
     ));
-}
 
-#[test]
-fn should_still_restart_the_worker_when_the_span_changes_beside_a_worker_setting() {
-    let current = sample_resolved_config();
-    let mut candidate = sample_resolved_config();
-    candidate.idle_model_unload_seconds = 120;
-    candidate.metal_residency_refresh_enabled = true;
-
-    let decision = ConfigReloadDiff::compare(&current, &candidate);
-
+    let mut combined_candidate = sample_resolved_config();
+    combined_candidate.idle_model_unload_seconds = 120;
+    combined_candidate.metal_residency_refresh_enabled = true;
     assert!(matches!(
-        decision,
+        ConfigReloadDiff::compare(&baseline, &combined_candidate),
         ConfigReloadDecision::RestartWorker { ref reloaded_fields, .. }
             if reloaded_fields.contains(&"idle_model_unload_seconds".to_owned())
                 && reloaded_fields.contains(&"metal_residency_refresh_enabled".to_owned())
@@ -438,100 +140,183 @@ fn should_still_restart_the_worker_when_the_span_changes_beside_a_worker_setting
 }
 
 #[test]
-fn should_carry_metal_residency_refresh_into_the_worker_startup_configuration() {
-    let mut resolved_config = sample_resolved_config();
-    resolved_config.metal_residency_refresh_enabled = true;
-
-    let startup_configuration = resolved_config.worker_startup_configuration();
-
-    assert!(startup_configuration.metal_residency_refresh_enabled);
-}
-
-#[test]
-fn should_require_an_application_restart_when_performance_attribution_changes() {
-    let mut current = sample_resolved_config();
-    current.performance_attribution_enabled = false;
-    let mut candidate = sample_resolved_config();
-    candidate.performance_attribution_enabled = true;
-
-    let decision = ConfigReloadDiff::compare(&current, &candidate);
-
+fn should_restart_worker_for_artifact_dormant_policy_and_per_model_policy_changes() {
+    let next_generation =
+        "2222222222222222222222222222222222222222222222222222222222222222".to_owned();
+    let mut with_artifact = sample_resolved_config();
+    with_artifact.discovered_models = vec![sample_discovered_model("revision-a")];
+    let mut revised_artifact = with_artifact.clone();
+    revised_artifact.configuration_generation = next_generation.clone();
+    revised_artifact.discovered_models[0].revision = "revision-b".to_owned();
     assert!(matches!(
-        decision,
-        ConfigReloadDecision::RestApiRestartRequired {
-            ref restart_required_fields,
-            ..
-        } if restart_required_fields
-            == &["diagnostics.performance_attribution_enabled".to_owned()]
+        ConfigReloadDiff::compare(&with_artifact, &revised_artifact),
+        ConfigReloadDecision::RestartWorker { ref reloaded_fields, .. }
+            if reloaded_fields == &["discovered_model_artifacts".to_owned()]
+    ));
+
+    let baseline = sample_resolved_config();
+    let mut dormant_added = baseline.clone();
+    dormant_added.configuration_generation = next_generation.clone();
+    dormant_added.unmatched_model_config_ids = vec!["temporarily-absent-model".to_owned()];
+    assert!(matches!(
+        ConfigReloadDiff::compare(&baseline, &dormant_added),
+        ConfigReloadDecision::RestartWorker { ref reloaded_fields, .. }
+            if reloaded_fields == &["dormant_model_policies".to_owned()]
+    ));
+
+    let mut dormant_edited = dormant_added.clone();
+    dormant_edited.configuration_generation = "3".repeat(64);
+    assert!(matches!(
+        ConfigReloadDiff::compare(&dormant_added, &dormant_edited),
+        ConfigReloadDecision::RestartWorker { ref reloaded_fields, .. }
+            if reloaded_fields == &["resolved_configuration".to_owned()]
+    ));
+
+    let mut chunking_changed = sample_resolved_config();
+    candidate_default_policy(&mut chunking_changed)
+        .worker_model_configuration
+        .autoregressive_mut()
+        .expect("sample policy should be autoregressive")
+        .chunking
+        .prompt_processing_chunk_size_tokens = Some(4_096);
+    assert!(matches!(
+        ConfigReloadDiff::compare(&baseline, &chunking_changed),
+        ConfigReloadDecision::RestartWorker { ref reloaded_fields, .. }
+            if reloaded_fields == &["model_policies".to_owned()]
+    ));
+
+    // The worker's model configuration carries its own copy of the output limit.
+    let mut output_limit_changed = sample_resolved_config();
+    let output_policy = candidate_default_policy(&mut output_limit_changed);
+    output_policy.generation_defaults.maximum_output_tokens = 8_192;
+    output_policy
+        .worker_model_configuration
+        .autoregressive_mut()
+        .expect("sample policy should be autoregressive")
+        .maximum_output_tokens = 8_192;
+    assert!(matches!(
+        ConfigReloadDiff::compare(&baseline, &output_limit_changed),
+        ConfigReloadDecision::RestartWorker { ref reloaded_fields, .. }
+            if reloaded_fields.contains(&"model_generation_defaults".to_owned())
+                && reloaded_fields.contains(&"model_policies".to_owned())
     ));
 }
 
 #[test]
-fn should_classify_model_directories_change_as_worker_restart() {
-    let mut current = sample_resolved_config();
-    Arc::make_mut(&mut current.model_policy_catalog)
-        .get_mut("default")
-        .expect("sample policy should exist")
-        .model_directory = PathBuf::from("/tmp/models-a");
-    let mut candidate = sample_resolved_config();
+fn should_restart_worker_for_residency_cache_and_directory_changes_and_propagate_startup_flag() {
+    let baseline = sample_resolved_config();
+
+    let mut refresh_on = sample_resolved_config();
+    refresh_on.metal_residency_refresh_enabled = true;
+    assert!(
+        refresh_on
+            .worker_startup_configuration()
+            .metal_residency_refresh_enabled
+    );
+    assert!(matches!(
+        ConfigReloadDiff::compare(&baseline, &refresh_on),
+        ConfigReloadDecision::RestartWorker { ref reloaded_fields, .. }
+            if reloaded_fields == &["metal_residency_refresh_enabled".to_owned()]
+    ));
+    assert!(matches!(
+        ConfigReloadDiff::compare(&refresh_on, &baseline),
+        ConfigReloadDecision::RestartWorker { ref reloaded_fields, .. }
+            if reloaded_fields == &["metal_residency_refresh_enabled".to_owned()]
+    ));
+
+    let mut directory_changed = sample_resolved_config();
+    candidate_default_policy(&mut directory_changed).model_directory =
+        PathBuf::from("/tmp/models-b");
+    assert!(matches!(
+        ConfigReloadDiff::compare(&baseline, &directory_changed),
+        ConfigReloadDecision::RestartWorker { ref reloaded_fields, .. }
+            if reloaded_fields.contains(&"model_policies".to_owned())
+    ));
+
+    let mut roots_changed = sample_resolved_config();
+    roots_changed.configured_model_directories = vec![PathBuf::from("/tmp/empty-model-root-b")];
+    assert!(matches!(
+        ConfigReloadDiff::compare(&baseline, &roots_changed),
+        ConfigReloadDecision::RestartWorker { ref reloaded_fields, .. }
+            if reloaded_fields.contains(&"model_directories".to_owned())
+    ));
+
+    let mut cache_capacity_changed = sample_resolved_config();
+    cache_capacity_changed.astro_ssd_prompt_cache_config =
+        AstroSsdPromptCacheConfig::new(PathBuf::from("/tmp/astro-ssd-prompt-cache"), 2_000_000_000);
+    assert!(matches!(
+        ConfigReloadDiff::compare(&baseline, &cache_capacity_changed),
+        ConfigReloadDecision::RestartWorker { ref reloaded_fields, .. }
+            if reloaded_fields.contains(&"ssd_prompt_cache".to_owned())
+    ));
+
+    let mut cache_disabled = sample_resolved_config();
+    cache_disabled.astro_ssd_prompt_cache_enabled = false;
+    assert!(matches!(
+        ConfigReloadDiff::compare(&baseline, &cache_disabled),
+        ConfigReloadDecision::RestartWorker { ref reloaded_fields, .. }
+            if reloaded_fields.contains(&"astro_ssd_prompt_cache_enabled".to_owned())
+    ));
+}
+
+#[test]
+fn should_derive_distinct_resolved_generations_across_chat_and_image_model_changes() {
+    let chat_catalog = HashMap::from([("default".to_owned(), sample_runtime_model_policy())]);
+    let mut chat_model = sample_discovered_model("revision-a");
+    let chat_gen_a = ResolvedConfigurationGeneration::derive(
+        "document-generation",
+        std::slice::from_ref(&chat_model),
+        &chat_catalog,
+        &[],
+    )
+    .expect("chat generation A");
+    chat_model.revision = "revision-b".to_owned();
+    let chat_gen_b = ResolvedConfigurationGeneration::derive(
+        "document-generation",
+        &[chat_model],
+        &chat_catalog,
+        &[],
+    )
+    .expect("chat generation B");
+    assert_ne!(chat_gen_a, chat_gen_b);
+
+    let image_catalog_a = HashMap::from([(
+        "FLUX.2-klein-4B".to_owned(),
+        image_runtime_model_policy("revision-a"),
+    )]);
+    let image_catalog_b = HashMap::from([(
+        "FLUX.2-klein-4B".to_owned(),
+        image_runtime_model_policy("revision-b"),
+    )]);
+    let image_gen_base = ResolvedConfigurationGeneration::derive(
+        "document-generation",
+        &[image_discovered_model("revision-a", false)],
+        &image_catalog_a,
+        &[],
+    )
+    .expect("image generation base");
+    let image_gen_editing = ResolvedConfigurationGeneration::derive(
+        "document-generation",
+        &[image_discovered_model("revision-a", true)],
+        &image_catalog_a,
+        &[],
+    )
+    .expect("image generation with editing");
+    let image_gen_revised = ResolvedConfigurationGeneration::derive(
+        "document-generation",
+        &[image_discovered_model("revision-b", false)],
+        &image_catalog_b,
+        &[],
+    )
+    .expect("image generation revised");
+    assert_ne!(image_gen_base, image_gen_editing);
+    assert_ne!(image_gen_base, image_gen_revised);
+}
+
+fn candidate_default_policy(candidate: &mut ResolvedRuntimeConfig) -> &mut RuntimeModelPolicy {
     Arc::make_mut(&mut candidate.model_policy_catalog)
         .get_mut("default")
         .expect("sample policy should exist")
-        .model_directory = PathBuf::from("/tmp/models-b");
-
-    let decision = ConfigReloadDiff::compare(&current, &candidate);
-
-    assert!(
-        matches!(decision, ConfigReloadDecision::RestartWorker { ref reloaded_fields, .. } if reloaded_fields.contains(&"model_policies".to_owned())),
-        "a model_directories change must trigger a worker restart, got {decision:?}"
-    );
-}
-
-#[test]
-fn should_restart_worker_when_empty_configured_model_root_changes() {
-    let mut current = sample_resolved_config();
-    current.configured_model_directories = vec![PathBuf::from("/tmp/empty-model-root-a")];
-    let mut candidate = sample_resolved_config();
-    candidate.configured_model_directories = vec![PathBuf::from("/tmp/empty-model-root-b")];
-
-    let decision = ConfigReloadDiff::compare(&current, &candidate);
-
-    assert!(
-        matches!(decision, ConfigReloadDecision::RestartWorker { ref reloaded_fields, .. } if reloaded_fields.contains(&"model_directories".to_owned())),
-        "configured model roots must participate in the worker-restart diff, got {decision:?}"
-    );
-}
-
-#[test]
-fn should_classify_astro_ssd_prompt_cache_capacity_change_as_worker_restart() {
-    let mut current = sample_resolved_config();
-    current.astro_ssd_prompt_cache_config =
-        AstroSsdPromptCacheConfig::new(PathBuf::from("/tmp/astro-ssd-prompt-cache"), 1_000_000_000);
-    let mut candidate = sample_resolved_config();
-    candidate.astro_ssd_prompt_cache_config =
-        AstroSsdPromptCacheConfig::new(PathBuf::from("/tmp/astro-ssd-prompt-cache"), 2_000_000_000);
-
-    let decision = ConfigReloadDiff::compare(&current, &candidate);
-
-    assert!(
-        matches!(decision, ConfigReloadDecision::RestartWorker { ref reloaded_fields, .. } if reloaded_fields.contains(&"ssd_prompt_cache".to_owned())),
-        "an astro-ssd-prompt-cache capacity change must restart the worker, got {decision:?}"
-    );
-}
-
-#[test]
-fn should_restart_worker_when_astro_ssd_prompt_cache_flag_changes() {
-    let current = sample_resolved_config();
-    let mut candidate = sample_resolved_config();
-    candidate.astro_ssd_prompt_cache_enabled = false;
-
-    let decision = ConfigReloadDiff::compare(&current, &candidate);
-
-    assert!(
-        matches!(decision, ConfigReloadDecision::RestartWorker { ref reloaded_fields, .. }
-            if reloaded_fields.contains(&"astro_ssd_prompt_cache_enabled".to_owned())),
-        "changing the persistent astro-ssd-prompt-cache flag must restart the worker, got {decision:?}"
-    );
 }
 
 pub(crate) fn sample_resolved_config() -> ResolvedRuntimeConfig {
@@ -659,16 +444,4 @@ fn image_runtime_model_policy(revision: &str) -> RuntimeModelPolicy {
             },
         ),
     }
-}
-
-fn resolved_config_with_bind_address(bind_address: &str) -> ResolvedRuntimeConfig {
-    let mut config = sample_resolved_config();
-    config.bind_address = bind_address.to_owned();
-    config
-}
-
-fn resolved_config_with_logging_directory(directory: &str) -> ResolvedRuntimeConfig {
-    let mut config = sample_resolved_config();
-    config.logging_config = LoggingConfig::new(PathBuf::from(directory), LogLevel::Warn, 7);
-    config
 }

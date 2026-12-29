@@ -22,121 +22,68 @@ fn recorded(set_directory: &std::path::Path) -> Option<u64> {
 }
 
 #[test]
-fn should_not_trust_a_first_reading() {
-    let set_directory = set_directory();
-
-    record_program_memory_bytes(set_directory.path(), ENVIRONMENT, WEIGHTS, 1300);
-
-    assert_eq!(recorded(set_directory.path()), None);
-}
-
-#[test]
-fn should_trust_two_readings_that_agree_and_keep_the_lower() {
-    let set_directory = set_directory();
-
-    record_program_memory_bytes(set_directory.path(), ENVIRONMENT, WEIGHTS, 1310);
-    record_program_memory_bytes(set_directory.path(), ENVIRONMENT, WEIGHTS, 1300);
-
-    assert_eq!(recorded(set_directory.path()), Some(1300));
-}
-
-#[test]
-fn should_agree_at_exactly_the_largest_disagreement() {
-    let set_directory = set_directory();
-
-    record_program_memory_bytes(set_directory.path(), ENVIRONMENT, WEIGHTS, 1700);
-    record_program_memory_bytes(set_directory.path(), ENVIRONMENT, WEIGHTS, 1600);
-
-    assert_eq!(recorded(set_directory.path()), Some(1600));
-}
-
-#[test]
-fn should_not_trust_readings_just_past_the_largest_disagreement() {
-    let set_directory = set_directory();
-
-    record_program_memory_bytes(set_directory.path(), ENVIRONMENT, WEIGHTS, 1701);
-    record_program_memory_bytes(set_directory.path(), ENVIRONMENT, WEIGHTS, 1600);
-
-    assert_eq!(recorded(set_directory.path()), None);
-}
-
-#[test]
-fn should_recover_from_an_inflated_reading_once_two_clean_ones_agree() {
-    let set_directory = set_directory();
-
-    record_program_memory_bytes(set_directory.path(), ENVIRONMENT, WEIGHTS, 9000);
-    record_program_memory_bytes(set_directory.path(), ENVIRONMENT, WEIGHTS, 1300);
-    assert_eq!(recorded(set_directory.path()), None);
-
-    record_program_memory_bytes(set_directory.path(), ENVIRONMENT, WEIGHTS, 1310);
-    assert_eq!(recorded(set_directory.path()), Some(1300));
-}
-
-#[test]
-fn should_accept_a_reading_equal_to_the_weights() {
-    let set_directory = set_directory();
-
-    record_agreed(set_directory.path(), WEIGHTS);
-
-    assert_eq!(recorded(set_directory.path()), Some(WEIGHTS));
-}
-
-#[test]
-fn should_leave_no_incomplete_file_behind() {
-    let set_directory = set_directory();
-
-    record_agreed(set_directory.path(), 1300);
-
-    let file_count = fs::read_dir(set_directory.path())
-        .expect("the set directory reads")
-        .count();
-    assert_eq!(file_count, 1);
-}
-
-#[test]
-fn should_measure_again_with_no_record() {
-    let set_directory = set_directory();
-
-    assert_eq!(recorded(set_directory.path()), None);
-}
-
-#[test]
-fn should_measure_again_on_another_mac_or_macos_build() {
-    let set_directory = set_directory();
-    record_agreed(set_directory.path(), 1300);
-
+fn should_record_agreed_readings_keep_lower_value_and_enforce_agreement_window() {
+    let first_dir = set_directory();
+    record_program_memory_bytes(first_dir.path(), ENVIRONMENT, WEIGHTS, 1300);
+    assert_eq!(recorded(first_dir.path()), None);
+    record_program_memory_bytes(first_dir.path(), ENVIRONMENT, WEIGHTS, 1310);
+    assert_eq!(recorded(first_dir.path()), Some(1300));
     assert_eq!(
-        recorded_program_memory_bytes(
-            set_directory.path(),
-            "macOS 28.0 (27A1) on Mac99,1",
-            WEIGHTS
-        ),
+        fs::read_dir(first_dir.path())
+            .expect("the set directory reads")
+            .count(),
+        1
+    );
+
+    let boundary_dir = set_directory();
+    record_program_memory_bytes(boundary_dir.path(), ENVIRONMENT, WEIGHTS, 1700);
+    record_program_memory_bytes(boundary_dir.path(), ENVIRONMENT, WEIGHTS, 1600);
+    assert_eq!(recorded(boundary_dir.path()), Some(1600));
+
+    let disagreed_dir = set_directory();
+    record_program_memory_bytes(disagreed_dir.path(), ENVIRONMENT, WEIGHTS, 1701);
+    record_program_memory_bytes(disagreed_dir.path(), ENVIRONMENT, WEIGHTS, 1600);
+    assert_eq!(recorded(disagreed_dir.path()), None);
+
+    let outlier_dir = set_directory();
+    record_program_memory_bytes(outlier_dir.path(), ENVIRONMENT, WEIGHTS, 9000);
+    record_program_memory_bytes(outlier_dir.path(), ENVIRONMENT, WEIGHTS, 1300);
+    assert_eq!(recorded(outlier_dir.path()), None);
+    record_program_memory_bytes(outlier_dir.path(), ENVIRONMENT, WEIGHTS, 1310);
+    assert_eq!(recorded(outlier_dir.path()), Some(1300));
+
+    let floor_dir = set_directory();
+    record_agreed(floor_dir.path(), WEIGHTS);
+    assert_eq!(recorded(floor_dir.path()), Some(WEIGHTS));
+}
+
+#[test]
+fn should_invalidate_record_when_missing_below_weights_or_mismatched_environment_or_weights() {
+    let scratch_dir = set_directory();
+    assert_eq!(recorded(scratch_dir.path()), None);
+
+    let missing_directory = scratch_dir.path().join("gone");
+    record_program_memory_bytes(&missing_directory, ENVIRONMENT, WEIGHTS, 1300);
+    assert_eq!(recorded(&missing_directory), None);
+
+    record_agreed(scratch_dir.path(), 1300);
+    assert_eq!(
+        recorded_program_memory_bytes(scratch_dir.path(), "macOS 28.0 (27A1) on Mac99,1", WEIGHTS,),
         None
     );
-}
-
-#[test]
-fn should_measure_again_when_the_set_covers_other_weights() {
-    let set_directory = set_directory();
-    record_agreed(set_directory.path(), 1300);
-
     assert_eq!(
-        recorded_program_memory_bytes(set_directory.path(), ENVIRONMENT, WEIGHTS - 1),
+        recorded_program_memory_bytes(scratch_dir.path(), ENVIRONMENT, WEIGHTS - 1),
         None
     );
+
+    let below_weights_dir = set_directory();
+    record_agreed(below_weights_dir.path(), WEIGHTS - 1);
+    assert_eq!(recorded(below_weights_dir.path()), None);
 }
 
 #[test]
-fn should_measure_again_when_a_record_is_below_the_weights() {
-    let set_directory = set_directory();
-    record_agreed(set_directory.path(), WEIGHTS - 1);
-
-    assert_eq!(recorded(set_directory.path()), None);
-}
-
-#[test]
-fn should_measure_again_when_a_record_is_damaged() {
-    let set_directory = set_directory();
+fn should_return_none_when_program_memory_record_file_is_truncated_or_corrupted() {
+    let scratch_dir = set_directory();
     for damaged_record in [
         String::new(),
         "not a record".to_owned(),
@@ -145,21 +92,10 @@ fn should_measure_again_when_a_record_is_damaged() {
         format!("{ENVIRONMENT}\n{WEIGHTS}\n1300\nmaybe\n"),
     ] {
         fs::write(
-            set_directory.path().join(PROGRAM_MEMORY_RECORD_FILE_NAME),
+            scratch_dir.path().join(PROGRAM_MEMORY_RECORD_FILE_NAME),
             damaged_record,
         )
         .expect("the damaged record writes");
-
-        assert_eq!(recorded(set_directory.path()), None);
+        assert_eq!(recorded(scratch_dir.path()), None);
     }
-}
-
-#[test]
-fn should_not_fail_when_the_set_directory_is_gone() {
-    let set_directory = set_directory();
-    let missing_directory = set_directory.path().join("gone");
-
-    record_program_memory_bytes(&missing_directory, ENVIRONMENT, WEIGHTS, 1300);
-
-    assert_eq!(recorded(&missing_directory), None);
 }

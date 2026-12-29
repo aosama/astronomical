@@ -31,12 +31,12 @@ const PACKED_TO_DENSE_ROUNDING_BOUND: f32 = 1.0;
 
 /// BF16 values in about [-1.5, 1.5] drawn from the play's bytes.
 fn shakespeare_bf16(runtime: &MlxRuntime, shape: &[i32], byte_offset: usize) -> MlxArray {
-    let value_count = shape.iter().product::<i32>() as usize;
-    let float32_values = runtime
-        .array_from_f32(&wide_shakespeare_values(value_count, byte_offset), shape)
+    let element_count = shape.iter().product::<i32>() as usize;
+    let float32_tensor = runtime
+        .array_from_f32(&wide_shakespeare_values(element_count, byte_offset), shape)
         .expect("the fixture values should upload");
     runtime
-        .astype(&float32_values, MlxDtype::BFloat16)
+        .astype(&float32_tensor, MlxDtype::BFloat16)
         .expect("the fixture values should convert to BF16")
 }
 
@@ -63,14 +63,14 @@ fn packed_projection(runtime: &MlxRuntime) -> ([MlxArray; 3], MlxArray) {
 
 #[test]
 #[file_serial]
-fn should_project_on_packed_weights_like_the_dequantized_dense_form() {
+fn should_project_and_gather_packed_weights_and_reject_mismatched_shapes_or_activations() {
     let runtime = initialize_test_runtime();
     let (packed_tensors, dequantized_weight) = packed_projection(&runtime);
     let projection =
         AffineQuantizedLinear::bind("proj_out", packed_tensors, INPUT_WIDTH, OUTPUT_WIDTH)
             .expect("a correctly packed projection should bind");
-    let activations = shakespeare_bf16(&runtime, &[1, 3, INPUT_WIDTH as i32], 4_096);
 
+    let activations = shakespeare_bf16(&runtime, &[1, 3, INPUT_WIDTH as i32], 4_096);
     let packed_output = projection
         .forward(&runtime, &activations)
         .expect("the packed projection should run");
@@ -80,76 +80,41 @@ fn should_project_on_packed_weights_like_the_dequantized_dense_form() {
     let dense_output = runtime
         .matmul(&activations, &transposed_weight)
         .expect("the dense projection should run");
-
     assert_eq!(packed_output.shape(), vec![1, 3, OUTPUT_WIDTH as i32]);
     let largest_difference = float32_values(&runtime, &packed_output)
         .iter()
         .zip(float32_values(&runtime, &dense_output))
-        .map(|(packed_value, dense_value)| (packed_value - dense_value).abs())
+        .map(|(packed_element, dense_element)| (packed_element - dense_element).abs())
         .fold(0.0_f32, f32::max);
-    // A packing mismatch is wrong almost everywhere and by far more than either
-    // bound; the bounds only cover rounding.
-    assert!(
-        largest_difference < PACKED_TO_DENSE_ROUNDING_BOUND,
-        "difference {largest_difference}"
-    );
-}
+    assert!(largest_difference < PACKED_TO_DENSE_ROUNDING_BOUND);
 
-#[test]
-#[file_serial]
-fn should_gather_rows_exactly_as_dequantize_then_take() {
-    let runtime = initialize_test_runtime();
-    let (packed_tensors, dequantized_weight) = packed_projection(&runtime);
-    let embedding =
-        AffineQuantizedLinear::bind("embed_tokens", packed_tensors, INPUT_WIDTH, OUTPUT_WIDTH)
-            .expect("the packed table should bind");
     let row_ids = MlxArray::from_u32(&[31, 0, 7], &[3]).expect("the row ids should upload");
-
-    let gathered_rows = embedding
+    let gathered_rows = projection
         .gather_dequantized_rows(&runtime, &row_ids)
         .expect("the rows should gather");
     let reference_rows = runtime
         .take_axis(&dequantized_weight, &row_ids, 0)
         .expect("the reference rows should gather");
-
     assert_eq!(gathered_rows.shape(), vec![3, INPUT_WIDTH as i32]);
     assert_eq!(
         float32_values(&runtime, &gathered_rows),
         float32_values(&runtime, &reference_rows)
     );
-}
 
-#[test]
-#[file_serial]
-fn should_refuse_a_triple_packed_for_another_input_width() {
-    let runtime = initialize_test_runtime();
-    let (packed_tensors, _) = packed_projection(&runtime);
-
-    let refusal =
-        AffineQuantizedLinear::bind("proj_out", packed_tensors, INPUT_WIDTH * 2, OUTPUT_WIDTH);
-
-    assert!(matches!(
-        refusal,
-        Err(AffineQuantizedLinearError::TensorShape { tensor_name, .. }) if tensor_name == "proj_out.weight"
-    ));
-}
-
-#[test]
-#[file_serial]
-fn should_refuse_activations_of_the_wrong_width_or_rank() {
-    let runtime = initialize_test_runtime();
-    let (packed_tensors, _) = packed_projection(&runtime);
-    let projection =
-        AffineQuantizedLinear::bind("proj_out", packed_tensors, INPUT_WIDTH, OUTPUT_WIDTH)
-            .expect("a correctly packed projection should bind");
-
-    for activations in [
+    for invalid_activations in [
         shakespeare_bf16(&runtime, &[1, 3, 64], 0),
         shakespeare_bf16(&runtime, &[INPUT_WIDTH as i32], 0),
     ] {
         assert!(matches!(
-            projection.forward(&runtime, &activations),
+            projection.forward(&runtime, &invalid_activations),
             Err(AffineQuantizedLinearError::InputWidth { .. })
         ));
     }
+
+    let (mismatched_tensors, _) = packed_projection(&runtime);
+    assert!(matches!(
+        AffineQuantizedLinear::bind("proj_out", mismatched_tensors, INPUT_WIDTH * 2, OUTPUT_WIDTH),
+        Err(AffineQuantizedLinearError::TensorShape { tensor_name, .. })
+            if tensor_name == "proj_out.weight"
+    ));
 }

@@ -130,8 +130,22 @@ fn should_keep_the_slot_locked_in_the_processes_the_build_starts() {
     let held_slot = acquire_build_slot(slots_directory.path()).expect("slot 0 should be free");
 
     let descriptor_flags = rustix::io::fcntl_getfd(&held_slot._slot_lock).unwrap();
-
     assert!(!descriptor_flags.contains(rustix::io::FdFlags::CLOEXEC));
+
+    // A sibling subprocess spawned while the slot is open inherits the file
+    // description; normal Drop must unlock it so the next build reuses slot-0.
+    let mut inherited_child = std::process::Command::new("sleep")
+        .arg("5")
+        .spawn()
+        .expect("sleep child should spawn");
+    drop(held_slot);
+    let reused_slot = acquire_build_slot(slots_directory.path()).expect("slot 0 should unlock");
+    let _ = inherited_child.kill();
+    let _ = inherited_child.wait();
+    assert_eq!(
+        reused_slot.cmake_build_directory,
+        slots_directory.path().join("slot-0")
+    );
 }
 
 #[test]

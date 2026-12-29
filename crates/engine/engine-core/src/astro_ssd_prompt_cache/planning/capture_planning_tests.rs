@@ -1,8 +1,6 @@
 //! Unit coverage for the shared capture-planning units: boundary window
 //! derivation, causal-input selection, publication workspace decision, and
 //! allocator-clearing accounting — positive, boundary, and negative cases.
-//! These rules previously lived as untested copies inside two capture
-//! functions.
 
 use crate::astro_ssd_prompt_cache::block_causal_input::AstroSsdPromptCacheBlockCausalInput;
 use crate::astro_ssd_prompt_cache::capture_planning::{
@@ -12,163 +10,119 @@ use crate::astro_ssd_prompt_cache::capture_planning::{
 };
 
 #[test]
-fn should_derive_a_block_window_from_an_aligned_boundary_checkpoint() {
-    let capture_window =
-        capture_block_window(128, 64, 64, 200).expect("an aligned boundary is capturable");
-
-    assert_eq!(capture_window.block_start, 128);
-    assert_eq!(capture_window.block_end, 192);
-    assert_eq!(capture_window.block_index, 2);
-}
-
-#[test]
-fn should_reject_a_boundary_position_that_overflows_the_prefill_start() {
-    let rejection = capture_block_window(usize::MAX, 1, 64, usize::MAX)
-        .expect_err("an overflowing boundary must not capture");
-
-    assert_eq!(rejection, CaptureBoundaryRejection::PositionOverflowed);
+fn should_derive_capture_block_windows_and_reject_overflowing_misaligned_or_underflowing_boundaries()
+ {
+    let interior_window =
+        capture_block_window(128, 64, 64, 200).expect("aligned interior boundary captures");
     assert_eq!(
-        rejection.description(),
+        (
+            interior_window.block_start,
+            interior_window.block_end,
+            interior_window.block_index
+        ),
+        (128, 192, 2)
+    );
+
+    let span_end_window =
+        capture_block_window(0, 128, 64, 128).expect("exact span-end boundary captures");
+    assert_eq!(
+        (
+            span_end_window.block_start,
+            span_end_window.block_end,
+            span_end_window.block_index
+        ),
+        (64, 128, 1)
+    );
+
+    let overflow_rejection = capture_block_window(usize::MAX, 1, 64, usize::MAX)
+        .expect_err("overflowing boundary must fail");
+    assert_eq!(
+        overflow_rejection,
+        CaptureBoundaryRejection::PositionOverflowed
+    );
+    assert_eq!(
+        overflow_rejection.description(),
         "astro-ssd-prompt-cache boundary position overflowed"
     );
-}
 
-#[test]
-fn should_reject_a_boundary_position_off_the_block_grid() {
-    let rejection =
-        capture_block_window(100, 63, 64, 200).expect_err("a mid-block boundary must not capture");
+    for (prefill_start, local_offset, successful_end) in [(100, 63, 200), (100, 128, 150)] {
+        let invalid_rejection =
+            capture_block_window(prefill_start, local_offset, 64, successful_end)
+                .expect_err("misaligned or out-of-span boundary must fail");
+        assert_eq!(invalid_rejection, CaptureBoundaryRejection::PositionInvalid);
+        assert_eq!(
+            invalid_rejection.description(),
+            "astro-ssd-prompt-cache boundary position is invalid"
+        );
+    }
 
-    assert_eq!(rejection, CaptureBoundaryRejection::PositionInvalid);
+    let underflow_rejection =
+        capture_block_window(0, 0, 64, 0).expect_err("zero-position window must fail");
     assert_eq!(
-        rejection.description(),
-        "astro-ssd-prompt-cache boundary position is invalid"
+        underflow_rejection,
+        CaptureBoundaryRejection::BlockStartUnderflowed
     );
-}
-
-#[test]
-fn should_reject_a_boundary_position_beyond_the_successful_prefill_end() {
-    let rejection = capture_block_window(100, 128, 64, 150)
-        .expect_err("a boundary past the successful span must not capture");
-
-    assert_eq!(rejection, CaptureBoundaryRejection::PositionInvalid);
-}
-
-#[test]
-fn should_reject_a_boundary_that_leaves_no_room_for_a_full_block() {
-    // The boundary is aligned at position zero and inside the span, but
-    // subtracting one block length would underflow below the first block.
-    let rejection =
-        capture_block_window(0, 0, 64, 0).expect_err("a zero-position window must not capture");
-
-    assert_eq!(rejection, CaptureBoundaryRejection::BlockStartUnderflowed);
     assert_eq!(
-        rejection.description(),
+        underflow_rejection.description(),
         "astro-ssd-prompt-cache block start underflowed"
     );
 }
 
 #[test]
-fn should_accept_a_boundary_exactly_at_the_successful_prefill_end() {
-    let capture_window =
-        capture_block_window(0, 128, 64, 128).expect("the span end is a valid boundary");
+fn should_select_planned_or_empty_causal_inputs_and_reject_uncovered_blocks() {
+    assert_eq!(
+        select_block_causal_input(&[], 0).expect("empty plan uses empty input"),
+        BlockCausalInputSelection::Empty
+    );
 
-    assert_eq!(capture_window.block_start, 64);
-    assert_eq!(capture_window.block_end, 128);
-    assert_eq!(capture_window.block_index, 1);
-}
-
-#[test]
-fn should_select_the_empty_causal_input_when_the_plan_is_empty() {
-    let selection = select_block_causal_input(&[], 0)
-        .expect("an empty plan selects the empty input everywhere");
-
-    assert_eq!(selection, BlockCausalInputSelection::Empty);
-}
-
-#[test]
-fn should_select_the_planned_causal_input_for_a_covered_block() {
-    let planned_causal_inputs = [
+    let planned_inputs = [
         AstroSsdPromptCacheBlockCausalInput::empty(),
         AstroSsdPromptCacheBlockCausalInput::empty(),
     ];
-
-    let selection = select_block_causal_input(&planned_causal_inputs, 1)
-        .expect("a covered block resolves through the plan");
-
     assert_eq!(
-        selection,
-        BlockCausalInputSelection::FromPlan(&planned_causal_inputs[1])
+        select_block_causal_input(&planned_inputs, 1).expect("covered block resolves"),
+        BlockCausalInputSelection::FromPlan(&planned_inputs[1])
     );
-}
 
-#[test]
-fn should_reject_a_non_empty_plan_that_does_not_cover_the_block() {
-    let planned_causal_inputs = [AstroSsdPromptCacheBlockCausalInput::empty()];
-
-    let rejection = select_block_causal_input(&planned_causal_inputs, 5)
-        .expect_err("a partial plan is a contract violation");
-
+    let uncovered_rejection = select_block_causal_input(&planned_inputs[..1], 5)
+        .expect_err("partial plan must reject uncovered block");
     assert_eq!(
-        rejection,
+        uncovered_rejection,
         CaptureCausalInputRejection::PlanDoesNotCoverBlock
     );
     assert_eq!(
-        rejection.description(),
+        uncovered_rejection.description(),
         "astro-ssd-prompt-cache causal input plan does not cover captured block"
     );
 }
 
 #[test]
-fn should_require_workspace_only_inside_the_comfort_headroom_of_the_ceiling() {
+fn should_decide_publication_workspace_cleanup_and_count_cleared_allocator_bytes() {
     let ceiling_bytes = 20 * 1024 * 1024 * 1024;
-
-    // Far below the ceiling: publication pays no allocator wipe.
     assert!(!publication_workspace_decision(
         Some(ceiling_bytes - PUBLICATION_COMFORT_HEADROOM_BYTES - 1),
         Some(ceiling_bytes),
     ));
-    // Exactly at the headroom boundary: still roomy.
     assert!(!publication_workspace_decision(
         Some(ceiling_bytes - PUBLICATION_COMFORT_HEADROOM_BYTES),
         Some(ceiling_bytes),
     ));
-    // One byte inside the headroom: the ceiling needs the room.
     assert!(publication_workspace_decision(
         Some(ceiling_bytes - PUBLICATION_COMFORT_HEADROOM_BYTES + 1),
         Some(ceiling_bytes),
     ));
-}
 
-#[test]
-fn should_require_workspace_when_the_memory_state_is_unreadable() {
-    // An unreadable snapshot or limit keeps the old unconditional wipe
-    // behavior rather than skipping cleanup on a measurement gap.
-    assert!(publication_workspace_decision(
-        None,
-        Some(20 * 1024 * 1024 * 1024)
-    ));
-    assert!(publication_workspace_decision(Some(0), None));
-    assert!(publication_workspace_decision(None, None));
-}
-
-#[test]
-fn should_count_allocator_bytes_cleared_between_snapshots() {
-    let before_bytes = 512 * 1024 * 1024;
-    let after_bytes = 64 * 1024 * 1024;
+    for (snapshot_bytes, limit_bytes) in
+        [(None, Some(ceiling_bytes)), (Some(0), None), (None, None)]
+    {
+        assert!(publication_workspace_decision(snapshot_bytes, limit_bytes));
+    }
 
     assert_eq!(
-        allocator_bytes_cleared(Some(before_bytes), Some(after_bytes)),
+        allocator_bytes_cleared(Some(512 * 1024 * 1024), Some(64 * 1024 * 1024)),
         448 * 1024 * 1024
     );
-}
-
-#[test]
-fn should_treat_an_unreadable_snapshot_as_zero_cleared_bytes() {
-    // Before unreadable: nothing can be proven cleared.
     assert_eq!(allocator_bytes_cleared(None, Some(512)), 0);
-    // After unreadable: the full before value counts as cleared, matching the
-    // original engines' accounting where an unreadable after-snapshot reads
-    // as zero bytes remaining.
     assert_eq!(allocator_bytes_cleared(Some(64), None), 64);
     assert_eq!(allocator_bytes_cleared(None, None), 0);
 }

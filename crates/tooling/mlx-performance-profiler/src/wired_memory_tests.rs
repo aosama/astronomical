@@ -19,7 +19,7 @@ fn started_mlx_runtime() -> MlxRuntime {
     not(target_os = "macos"),
     ignore = "reads macOS's wired memory; Linux's reader reports it as unavailable by design"
 )]
-fn should_read_a_wired_total_that_covers_what_it_says_is_outside_mlx() {
+fn should_read_consistent_wired_memory_totals_and_wire_limit_headroom() {
     let _mlx_runtime = started_mlx_runtime();
     let reading = read_wired_memory().expect("macOS reports its wired memory");
     assert!(reading.system_wired_bytes > 0);
@@ -28,22 +28,8 @@ fn should_read_a_wired_total_that_covers_what_it_says_is_outside_mlx() {
         reading.wired_outside_mlx_bytes,
         reading.system_wired_bytes as i64 - mlx_held_bytes as i64
     );
-}
-
-#[test]
-#[file_serial]
-#[cfg_attr(
-    not(target_os = "macos"),
-    ignore = "reads macOS's wired memory; Linux's reader reports it as unavailable by design"
-)]
-fn should_give_the_room_under_the_wire_limit_when_the_limit_is_known() {
-    let _mlx_runtime = started_mlx_runtime();
-    let reading = read_wired_memory().expect("macOS reports its wired memory");
     if reading.wire_limit_bytes == 0 {
-        assert_eq!(
-            reading.wire_headroom_bytes, 0,
-            "no limit, no headroom figure"
-        );
+        assert_eq!(reading.wire_headroom_bytes, 0);
     } else {
         assert_eq!(
             reading.wire_headroom_bytes,

@@ -32,27 +32,13 @@ fn tuning_of(tensor_name: &str, shape: Vec<usize>, values: Vec<f32>) -> HeadTuni
 
 #[test]
 #[file_serial]
-fn should_read_a_trained_scalar_in_place_of_the_shipped_one() {
+fn should_apply_valid_or_empty_head_tuning_and_refuse_unknown_or_misshapen_tensors() {
     let _runtime = initialize_test_runtime();
     let mut head_weights = small_head();
-    head_weights
-        .apply_tuning(&tuning_of("residual_gate", Vec::new(), vec![1.75]))
-        .unwrap();
-    assert_eq!(head_weights.scalar("residual_gate").unwrap(), 1.75);
-    // An untouched tensor keeps its shipped value.
-    let bias = head_weights
-        .tensor("residual_scorer.3.bias")
-        .unwrap()
-        .to_vec_f32()
-        .unwrap();
-    assert_eq!(bias, vec![0.5]);
-}
 
-#[test]
-#[file_serial]
-fn should_refuse_a_trained_tensor_of_another_shape_or_one_the_head_lacks() {
-    let _runtime = initialize_test_runtime();
-    let mut head_weights = small_head();
+    head_weights.apply_tuning(&HeadTuning::default()).unwrap();
+    assert_eq!(head_weights.scalar("residual_gate").unwrap(), 0.25);
+
     assert!(
         head_weights
             .apply_tuning(&tuning_of(
@@ -68,13 +54,15 @@ fn should_refuse_a_trained_tensor_of_another_shape_or_one_the_head_lacks() {
             .is_err()
     );
     assert_eq!(head_weights.scalar("residual_gate").unwrap(), 0.25);
-}
 
-#[test]
-#[file_serial]
-fn should_change_nothing_with_an_empty_tuning() {
-    let _runtime = initialize_test_runtime();
-    let mut head_weights = small_head();
-    head_weights.apply_tuning(&HeadTuning::default()).unwrap();
-    assert_eq!(head_weights.scalar("residual_gate").unwrap(), 0.25);
+    head_weights
+        .apply_tuning(&tuning_of("residual_gate", Vec::new(), vec![1.75]))
+        .unwrap();
+    assert_eq!(head_weights.scalar("residual_gate").unwrap(), 1.75);
+    let untouched_bias = head_weights
+        .tensor("residual_scorer.3.bias")
+        .unwrap()
+        .to_vec_f32()
+        .unwrap();
+    assert_eq!(untouched_bias, vec![0.5]);
 }

@@ -17,63 +17,6 @@ pub fn test_runtime() -> MlxRuntime {
     .expect("the direct MLX runtime should initialize")
 }
 
-#[test]
-#[file_serial]
-fn should_apply_quantized_vision_linear_and_preserve_the_native_module_bias() {
-    let runtime = test_runtime();
-    let linear_module_name = "vision_tower.blocks.0.attn.proj";
-    let mut bound_tensors = HashMap::new();
-    bound_tensors.insert(
-        format!("{linear_module_name}.weight"),
-        MlxArray::from_u32(&[0; 32], &[2, 16])
-            .expect("two affine packed output rows should be valid"),
-    );
-    let bfloat16_scales = runtime
-        .array_from_f32(&[1.0, 1.0], &[2, 1])
-        .and_then(|float32_scales| runtime.astype(&float32_scales, MlxDtype::BFloat16))
-        .expect("two float32 scales should convert to bfloat16");
-    let bfloat16_quantization_biases = runtime
-        .array_from_f32(&[0.0, 0.0], &[2, 1])
-        .and_then(|float32_biases| runtime.astype(&float32_biases, MlxDtype::BFloat16))
-        .expect("two affine biases should convert to bfloat16");
-    let bfloat16_linear_bias = runtime
-        .array_from_f32(&[2.0, 3.0], &[2])
-        .and_then(|float32_bias| runtime.astype(&float32_bias, MlxDtype::BFloat16))
-        .expect("the learned linear bias should convert to bfloat16");
-    bound_tensors.insert(format!("{linear_module_name}.scales"), bfloat16_scales);
-    bound_tensors.insert(
-        format!("{linear_module_name}.biases"),
-        bfloat16_quantization_biases,
-    );
-    bound_tensors.insert(format!("{linear_module_name}.bias"), bfloat16_linear_bias);
-    let vision_weights = Qwen3_5VisionWeights {
-        bound_tensors,
-        quantization_profiles: HashMap::from([(
-            linear_module_name.to_owned(),
-            ModuleQuantizationProfile::affine(8, 64),
-        )]),
-        tensor_profiles: Vec::new(),
-        tensor_source: Qwen3_5VisionTensorSource::without_files(),
-        total_payload_bytes: 0,
-    };
-    let input_states = runtime
-        .array_from_f32(&vec![1.0; 64], &[1, 64])
-        .expect("one vision input row should have 64 channels");
-
-    let linear_output = vision_weights
-        .linear(&runtime, &input_states, linear_module_name)
-        .expect("the vision affine projection should execute");
-    let linear_output_float32 = runtime
-        .astype(&linear_output, MlxDtype::Float32)
-        .expect("the output should convert to float32 for comparison");
-    let linear_output_values = linear_output_float32
-        .to_vec_f32()
-        .expect("the projected values should be readable");
-
-    assert_eq!(linear_output.shape(), [1, 2]);
-    assert_eq!(linear_output_values, [2.0, 3.0]);
-}
-
 const RELEASED_TENSOR_NAME: &str = "vision_tower.blocks.0.attn.proj.bias";
 /// The stored spelling of the same tensor in a unified-naming shard, where the
 /// tower is embedded beside the language weights.
@@ -159,11 +102,11 @@ pub fn write_released_tensor_sidecar(shard_path: &std::path::Path, element_count
 }
 
 /// MLX memory the process holds after returning reclaimable buffers, so a
-/// release that only moved bytes into the MLX buffer cache does not count.
+/// release that only moved bytes into the `mlx_buffer_cache` does not count.
 fn held_memory_bytes(runtime: &MlxRuntime) -> usize {
     runtime
         .synchronize_gpu_stream_and_clear_mlx_buffer_cache()
-        .expect("the MLX buffer cache should clear");
+        .expect("the mlx_buffer_cache should clear");
     let memory_snapshot = runtime
         .memory_snapshot()
         .expect("the MLX memory snapshot should be readable");
@@ -205,66 +148,63 @@ fn held_bytes_around_one_release(
     (held_bytes_while_resident, held_memory_bytes(runtime))
 }
 
-#[test]
-#[file_serial]
-fn should_release_evaluated_vision_bytes_and_read_them_again_after_rebinding() {
-    let runtime = test_runtime();
-    let shard_directory = tempfile::tempdir().expect("a shard folder should exist");
-    let shard_path = shard_directory.path().join("model-vision.safetensors");
-    write_released_tensor_sidecar(&shard_path, RELEASED_TENSOR_ELEMENT_COUNT);
-    let mut vision_weights = vision_weights_over(&runtime, sidecar_source(&shard_path))
-        .expect("the vision tensor should bind");
-
-    let (held_bytes_while_resident, held_bytes_after_release) =
-        held_bytes_around_one_release(&runtime, &mut vision_weights);
-
-    assert!(
-        held_bytes_after_release + RELEASED_TENSOR_PAYLOAD_BYTES <= held_bytes_while_resident,
-        "releasing must return the tower bytes, not park them in the MLX buffer cache: \
-         {held_bytes_while_resident} before, {held_bytes_after_release} after"
-    );
-    assert_eq!(
-        bound_tensor_sum(&runtime, &vision_weights),
-        RELEASED_TENSOR_ELEMENT_COUNT as f32,
-        "the rebound tensor must read the same values from the file"
-    );
+fn assert_quantized_vision_linear_preserves_native_bias(runtime: &MlxRuntime) {
+    let linear_module_name = "vision_tower.blocks.0.attn.proj";
+    let bfloat16_from_f32 = |elements: &[f32], shape: &[i32]| {
+        runtime
+            .array_from_f32(elements, shape)
+            .and_then(|float32_array| runtime.astype(&float32_array, MlxDtype::BFloat16))
+            .expect("test float32 array should convert to bfloat16")
+    };
+    let bound_tensors = HashMap::from([
+        (
+            format!("{linear_module_name}.weight"),
+            MlxArray::from_u32(&[0; 32], &[2, 16]).expect("packed output rows should upload"),
+        ),
+        (
+            format!("{linear_module_name}.scales"),
+            bfloat16_from_f32(&[1.0, 1.0], &[2, 1]),
+        ),
+        (
+            format!("{linear_module_name}.biases"),
+            bfloat16_from_f32(&[0.0, 0.0], &[2, 1]),
+        ),
+        (
+            format!("{linear_module_name}.bias"),
+            bfloat16_from_f32(&[2.0, 3.0], &[2]),
+        ),
+    ]);
+    let vision_weights = Qwen3_5VisionWeights {
+        bound_tensors,
+        quantization_profiles: HashMap::from([(
+            linear_module_name.to_owned(),
+            ModuleQuantizationProfile::affine(8, 64),
+        )]),
+        tensor_profiles: Vec::new(),
+        tensor_source: Qwen3_5VisionTensorSource::without_files(),
+        total_payload_bytes: 0,
+    };
+    let input_states = runtime
+        .array_from_f32(&vec![1.0; 64], &[1, 64])
+        .expect("one vision input row should have 64 channels");
+    let linear_output = vision_weights
+        .linear(runtime, &input_states, linear_module_name)
+        .expect("the vision affine projection should execute");
+    let projected_elements = runtime
+        .astype(&linear_output, MlxDtype::Float32)
+        .expect("the output should convert to float32")
+        .to_vec_f32()
+        .expect("the projected elements should be readable");
+    assert_eq!(linear_output.shape(), [1, 2]);
+    assert_eq!(projected_elements, [2.0, 3.0]);
 }
 
-#[test]
-#[file_serial]
-fn should_reuse_the_retained_descriptors_across_repeated_releases() {
-    let runtime = test_runtime();
-    let shard_directory = tempfile::tempdir().expect("a shard folder should exist");
-    let shard_path = shard_directory.path().join("model-vision.safetensors");
-    write_released_tensor_sidecar(&shard_path, RELEASED_TENSOR_ELEMENT_COUNT);
-    let mut vision_weights = vision_weights_over(&runtime, sidecar_source(&shard_path))
-        .expect("the vision tensor should bind");
-
-    held_bytes_around_one_release(&runtime, &mut vision_weights);
-    let (held_bytes_while_resident, held_bytes_after_release) =
-        held_bytes_around_one_release(&runtime, &mut vision_weights);
-
-    assert!(
-        held_bytes_after_release + RELEASED_TENSOR_PAYLOAD_BYTES <= held_bytes_while_resident,
-        "a second image request must release the tower just like the first"
-    );
-    assert_eq!(
-        bound_tensor_sum(&runtime, &vision_weights),
-        RELEASED_TENSOR_ELEMENT_COUNT as f32
-    );
-}
-
-#[test]
-#[file_serial]
-fn should_release_an_embedded_tower_while_the_language_map_of_its_shard_stays_loaded() {
-    let runtime = test_runtime();
-    let shard_directory = tempfile::tempdir().expect("a shard folder should exist");
-    let language_only_shard_path = shard_directory
-        .path()
-        .join("model-00001-of-00002.safetensors");
-    let shared_shard_path = shard_directory
-        .path()
-        .join("model-00002-of-00002.safetensors");
+fn assert_embedded_tower_releases_while_language_shard_stays_loaded(
+    runtime: &MlxRuntime,
+    shard_directory_path: &std::path::Path,
+) {
+    let language_only_shard_path = shard_directory_path.join("model-00001-of-00002.safetensors");
+    let shared_shard_path = shard_directory_path.join("model-00002-of-00002.safetensors");
     write_bf16_shard(
         &language_only_shard_path,
         &[(LANGUAGE_TENSOR_NAME, LANGUAGE_TENSOR_ELEMENT_COUNT)],
@@ -276,8 +216,7 @@ fn should_release_an_embedded_tower_while_the_language_map_of_its_shard_stays_lo
             (EMBEDDED_STORED_TENSOR_NAME, RELEASED_TENSOR_ELEMENT_COUNT),
         ],
     );
-    // The language loader's own map of the shared shard, kept alive with an
-    // evaluated tensor, as a loaded model keeps it.
+    // Keep the language loader's own map of the shared shard alive with an evaluated tensor.
     let language_shard_map = runtime
         .load_safetensors(
             std::fs::File::open(&shared_shard_path).expect("the shard should open"),
@@ -304,22 +243,13 @@ fn should_release_an_embedded_tower_while_the_language_map_of_its_shard_stays_lo
         )]),
     );
     let mut vision_weights =
-        vision_weights_over(&runtime, tensor_source).expect("the embedded tower should bind");
-
+        vision_weights_over(runtime, tensor_source).expect("the embedded tower should bind");
     let (held_bytes_while_resident, held_bytes_after_release) =
-        held_bytes_around_one_release(&runtime, &mut vision_weights);
-
+        held_bytes_around_one_release(runtime, &mut vision_weights);
+    assert_eq!(vision_weights.tensor_source.source_file_count(), 1);
+    assert!(held_bytes_after_release + RELEASED_TENSOR_PAYLOAD_BYTES <= held_bytes_while_resident);
     assert_eq!(
-        vision_weights.tensor_source.source_file_count(),
-        1,
-        "only the shard holding the tower is reparsed on release"
-    );
-    assert!(
-        held_bytes_after_release + RELEASED_TENSOR_PAYLOAD_BYTES <= held_bytes_while_resident,
-        "the language map of the same shard must not pin the tower's bytes"
-    );
-    assert_eq!(
-        bound_tensor_sum(&runtime, &vision_weights),
+        bound_tensor_sum(runtime, &vision_weights),
         RELEASED_TENSOR_ELEMENT_COUNT as f32
     );
     drop(language_shard_map);
@@ -327,66 +257,44 @@ fn should_release_an_embedded_tower_while_the_language_map_of_its_shard_stays_lo
 
 #[test]
 #[file_serial]
-fn should_rebind_never_evaluated_vision_weights_without_reading_them() {
+fn should_project_quantized_vision_linear_and_release_evaluated_tower_bytes_repeatedly() {
     let runtime = test_runtime();
+    assert_quantized_vision_linear_preserves_native_bias(&runtime);
+
     let shard_directory = tempfile::tempdir().expect("a shard folder should exist");
-    let shard_path = shard_directory.path().join("model-vision.safetensors");
-    write_released_tensor_sidecar(&shard_path, RELEASED_TENSOR_ELEMENT_COUNT);
-    let mut vision_weights = vision_weights_over(&runtime, sidecar_source(&shard_path))
-        .expect("the vision tensor should bind");
-    let held_bytes_before_rebinding = held_memory_bytes(&runtime);
+    let sidecar_path = shard_directory.path().join("model-vision.safetensors");
+    write_released_tensor_sidecar(&sidecar_path, RELEASED_TENSOR_ELEMENT_COUNT);
+    let mut sidecar_weights = vision_weights_over(&runtime, sidecar_source(&sidecar_path))
+        .expect("the sidecar vision tensor should bind");
 
-    vision_weights
-        .rebind_lazily(&runtime)
-        .expect("lazy vision weights should rebind");
+    for release_pass in 0..2 {
+        let (held_bytes_while_resident, held_bytes_after_release) =
+            held_bytes_around_one_release(&runtime, &mut sidecar_weights);
+        assert!(
+            held_bytes_after_release + RELEASED_TENSOR_PAYLOAD_BYTES <= held_bytes_while_resident,
+            "release pass {release_pass} must free tower bytes rather than parking them in mlx_buffer_cache"
+        );
+        assert_eq!(
+            bound_tensor_sum(&runtime, &sidecar_weights),
+            RELEASED_TENSOR_ELEMENT_COUNT as f32
+        );
+    }
 
-    assert!(
-        held_memory_bytes(&runtime) < held_bytes_before_rebinding + RELEASED_TENSOR_PAYLOAD_BYTES,
-        "rebinding lazy weights must not load the tower"
+    assert_embedded_tower_releases_while_language_shard_stays_loaded(
+        &runtime,
+        shard_directory.path(),
     );
 }
 
 #[test]
 #[file_serial]
-fn should_keep_the_bound_tensors_when_the_source_file_changed_size() {
+fn should_rebind_lazy_weights_without_reading_and_reject_invalid_or_resized_sources() {
     let runtime = test_runtime();
     let shard_directory = tempfile::tempdir().expect("a shard folder should exist");
     let shard_path = shard_directory.path().join("model-vision.safetensors");
     write_released_tensor_sidecar(&shard_path, RELEASED_TENSOR_ELEMENT_COUNT);
-    let mut vision_weights = vision_weights_over(&runtime, sidecar_source(&shard_path))
-        .expect("the vision tensor should bind");
-    // Rewriting in place keeps the inode the retained descriptor points at,
-    // so the reload sees a tensor of a different shape.
-    write_released_tensor_sidecar(&shard_path, RELEASED_TENSOR_ELEMENT_COUNT / 2);
 
-    let rebind_error = vision_weights
-        .rebind_lazily(&runtime)
-        .expect_err("a changed tower must not rebind");
-
-    assert!(
-        matches!(
-            rebind_error,
-            super::TextExecutionError::InvalidTensor { .. }
-        ),
-        "the shape check must reject the changed tensor, got {rebind_error}"
-    );
-    assert_eq!(
-        vision_weights
-            .tensor(RELEASED_TENSOR_NAME)
-            .expect("the original tensor should stay bound")
-            .shape(),
-        [RELEASED_TENSOR_ELEMENT_COUNT as i32]
-    );
-}
-
-#[test]
-#[file_serial]
-fn should_reject_a_location_outside_the_source_files() {
-    let runtime = test_runtime();
-    let shard_directory = tempfile::tempdir().expect("a shard folder should exist");
-    let shard_path = shard_directory.path().join("model-vision.safetensors");
-    write_released_tensor_sidecar(&shard_path, RELEASED_TENSOR_ELEMENT_COUNT);
-    let tensor_source = Qwen3_5VisionTensorSource::keeping_referenced_files(
+    let out_of_bounds_source = Qwen3_5VisionTensorSource::keeping_referenced_files(
         vec![std::fs::File::open(&shard_path).expect("the shard should open")],
         HashMap::from([(
             RELEASED_TENSOR_NAME.to_owned(),
@@ -396,13 +304,39 @@ fn should_reject_a_location_outside_the_source_files() {
             },
         )]),
     );
-
-    let binding_error = vision_weights_over(&runtime, tensor_source)
-        .expect_err("a tensor in no source file must not bind");
-
+    let binding_error = vision_weights_over(&runtime, out_of_bounds_source)
+        .expect_err("a tensor location outside the source files must not bind");
     assert!(matches!(
         binding_error,
         super::TextExecutionError::InvalidTensor { tensor_name, .. }
             if tensor_name == RELEASED_TENSOR_NAME
     ));
+
+    let mut vision_weights = vision_weights_over(&runtime, sidecar_source(&shard_path))
+        .expect("the vision tensor should bind");
+    let held_bytes_before_lazy_rebind = held_memory_bytes(&runtime);
+    vision_weights
+        .rebind_lazily(&runtime)
+        .expect("never-evaluated lazy vision weights should rebind");
+    assert!(
+        held_memory_bytes(&runtime) < held_bytes_before_lazy_rebind + RELEASED_TENSOR_PAYLOAD_BYTES,
+        "rebinding lazy weights must not materialize the tower"
+    );
+
+    // Rewrite in place so the retained file descriptor observes a mismatched tensor shape.
+    write_released_tensor_sidecar(&shard_path, RELEASED_TENSOR_ELEMENT_COUNT / 2);
+    let rebind_error = vision_weights
+        .rebind_lazily(&runtime)
+        .expect_err("a resized tower shard must not rebind");
+    assert!(matches!(
+        rebind_error,
+        super::TextExecutionError::InvalidTensor { .. }
+    ));
+    assert_eq!(
+        vision_weights
+            .tensor(RELEASED_TENSOR_NAME)
+            .expect("the previously bound tensor must remain intact")
+            .shape(),
+        [RELEASED_TENSOR_ELEMENT_COUNT as i32]
+    );
 }

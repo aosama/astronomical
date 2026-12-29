@@ -42,101 +42,64 @@ fn seed_run(seed: u64, best_choosing_loss: f64) -> GpuSeedRun {
 }
 
 #[test]
-fn should_pick_the_lowest_choosing_loss_and_the_first_run_on_a_tie() {
+fn should_select_best_seed_run_and_map_trained_scores_without_leaking_head_inputs() {
     let runs = [seed_run(1, 0.5), seed_run(2, 0.25), seed_run(3, 0.25)];
-    let Some(winning_position) = best_run_position(&runs) else {
-        panic!("three finished runs must have a best");
-    };
+    let winning_position = best_run_position(&runs).expect("three finished runs must have a best");
     assert_eq!(runs[winning_position].seed, 2);
     assert!(best_run_position(&[]).is_none());
-}
 
-#[test]
-fn should_map_trained_scores_back_and_leave_left_out_questions_empty() {
     let read_examples = vec![vec![kev_outcome("in_love", 2), kev_outcome("grieving", 1)]];
     let question_rows = vec![vec![Some(0), None]];
     let trained_scores = vec![vec![-0.5, 1.5]];
-    let trained = trained_examples(&read_examples, &question_rows, &trained_scores);
-    assert_eq!(trained[0][0].trained_logits, [-0.5, 1.5]);
-    assert!(trained[0][1].trained_logits.is_empty());
-    // What the final layers read stays in the worker.
-    assert!(trained[0][0].served.head_inputs.is_none());
+    let mapped_examples = trained_examples(&read_examples, &question_rows, &trained_scores);
+    assert_eq!(mapped_examples[0][0].trained_logits, [-0.5, 1.5]);
+    assert!(mapped_examples[0][1].trained_logits.is_empty());
+    // Head inputs stay in the worker rather than crossing back out.
+    assert!(mapped_examples[0][0].served.head_inputs.is_none());
 }
 
 #[test]
-fn should_accept_scores_within_rounding_of_the_models_and_report_the_largest_gap() {
-    let served_logits = vec![vec![1.0, -2.0], vec![8.0]];
-    let trainable_scores = vec![vec![1.0005, -2.0], vec![8.002]];
+fn should_check_model_score_parity_and_bounded_training_memory_growth() {
+    let within_rounding = parity_check(
+        &[vec![1.0005, -2.0], vec![8.002]],
+        &[vec![1.0, -2.0], vec![8.0]],
+    );
+    assert!((within_rounding.largest_gap - 0.002).abs() < 1e-5);
+    assert_eq!(within_rounding.gap_beyond_rounding, None);
 
-    let parity = parity_check(&trainable_scores, &served_logits);
+    let drifted = parity_check(
+        &[vec![1.004, -2.0], vec![0.75]],
+        &[vec![1.0, -2.0], vec![0.5]],
+    );
+    assert!((drifted.gap_beyond_rounding.unwrap() - 0.25).abs() < 1e-5);
 
-    assert!((parity.largest_gap - 0.002).abs() < 1e-5, "{parity:?}");
-    assert_eq!(parity.gap_beyond_rounding, None);
-}
+    let non_finite = parity_check(&[vec![f32::NAN]], &[vec![1.0]]);
+    assert!(non_finite.gap_beyond_rounding.unwrap().is_nan());
 
-#[test]
-fn should_report_a_trainable_copy_that_scores_away_from_the_model_with_the_worst_gap() {
-    let served_logits = vec![vec![1.0, -2.0], vec![0.5]];
-    // The first gap is over the line; the last is far further over it.
-    let trainable_scores = vec![vec![1.004, -2.0], vec![0.75]];
-
-    let parity = parity_check(&trainable_scores, &served_logits);
-
-    let worst_gap = parity.gap_beyond_rounding.unwrap();
-    assert!((worst_gap - 0.25).abs() < 1e-5, "{parity:?}");
-}
-
-#[test]
-fn should_report_a_trainable_copy_whose_score_is_not_a_number() {
-    let parity = parity_check(&[vec![f32::NAN]], &[vec![1.0]]);
-    assert!(parity.gap_beyond_rounding.unwrap().is_nan());
-}
-
-#[test]
-fn should_let_a_training_hold_a_little_more_memory_than_it_started_with() {
     let starting_memory_bytes = 600 << 20;
-
     assert!(check_memory_growth(starting_memory_bytes, starting_memory_bytes).is_ok());
     assert!(check_memory_growth(starting_memory_bytes + (2 << 30), starting_memory_bytes).is_ok());
-    // Memory may also fall below where it started, as a reclaimed cache does.
     assert!(check_memory_growth(100 << 20, starting_memory_bytes).is_ok());
-}
 
-#[test]
-fn should_stop_a_training_whose_memory_keeps_growing_and_say_by_how_much() {
-    let starting_memory_bytes = 600 << 20;
-
-    let refusal =
+    let growth_refusal =
         check_memory_growth(starting_memory_bytes + (5 << 30), starting_memory_bytes).unwrap_err();
-
-    assert!(refusal.to_string().contains("5.0 GB more"), "{refusal}");
+    assert!(growth_refusal.to_string().contains("5.0 GB more"));
 }
 
 #[test]
-fn should_check_every_row_of_a_small_job() {
-    assert_eq!(parity_sample_rows(5), vec![0, 1, 2, 3, 4]);
+fn should_sample_parity_rows_and_select_judged_rows_with_or_without_holdout() {
     assert!(parity_sample_rows(0).is_empty());
-}
+    assert_eq!(parity_sample_rows(5), vec![0, 1, 2, 3, 4]);
 
-#[test]
-fn should_check_a_spread_of_a_large_job_from_its_first_row_to_its_last() {
     let sampled_rows = parity_sample_rows(1_320);
-
     assert_eq!(sampled_rows.len(), PARITY_SAMPLE_QUESTION_COUNT);
     assert_eq!(sampled_rows[0], 0);
     assert_eq!(sampled_rows[PARITY_SAMPLE_QUESTION_COUNT - 1], 1_319);
     assert!(sampled_rows.windows(2).all(|pair| pair[0] < pair[1]));
-}
 
-#[test]
-fn should_judge_every_row_but_the_training_rows() {
     assert_eq!(judged_rows(6, &[0, 2, 3], &[1]), vec![1, 4, 5]);
     assert_eq!(judged_rows(3, &[], &[0]), vec![0, 1, 2]);
     assert_eq!(judged_rows(3, &[0, 1], &[2]), vec![2]);
-}
-
-#[test]
-fn should_score_the_training_rows_too_when_nothing_was_held_back() {
     assert_eq!(judged_rows(3, &[0, 1], &[]), vec![0, 1, 2]);
     assert_eq!(judged_rows(1, &[0], &[]), vec![0]);
 }

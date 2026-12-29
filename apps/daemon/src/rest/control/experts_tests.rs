@@ -4,6 +4,7 @@ use ipc_protocol::{
     ExpertMemoryMode, WorkerExpertLayerTopology, WorkerExpertResidencySnapshot,
     WorkerExpertStreamingStats,
 };
+use serde_json::json;
 
 use super::experts::{
     estimate_storage_time_saved_nanoseconds, expert_payload_left_on_ssd_bytes,
@@ -61,190 +62,110 @@ fn populated_stats_snapshot() -> WorkerExpertStreamingStats {
 }
 
 #[test]
-fn should_report_unavailable_before_the_first_worker_event() {
-    let observatory = ExpertStreamingObservatory::empty();
-    let document = expert_stats_document(&observatory);
-    assert_eq!(document["available"], serde_json::json!(false));
-}
-
-#[test]
-fn should_assemble_the_full_document_from_one_snapshot() {
-    let mut observatory = ExpertStreamingObservatory::empty();
-    observatory.record_stats(populated_stats_snapshot(), 1_735_000_000_000);
-    let document = expert_stats_document(&observatory);
-    assert_eq!(document["available"], serde_json::json!(true));
-    assert_eq!(document["expert_memory_mode"], serde_json::json!("hybrid"));
-    assert_eq!(
-        document["residency"]["resident_expert_count"],
-        serde_json::json!(3_200)
-    );
-    assert_eq!(
-        document["value"]["retained_route_assignment_count"],
-        serde_json::json!(3_000)
-    );
-    // 3 000 retained of 4 000 total assignments is a 0.75 hit rate.
-    assert_eq!(
-        document["value"]["resident_route_hit_rate"],
-        serde_json::json!(0.75)
-    );
-    // Decode-only estimate: 1 s of decode reads across 1 000 decode storage
-    // assignments is 1 ms per assignment; 3 000 retained decode hits then
-    // saved 3 s — the 7 s of prefill read time must not enter the estimate.
-    assert_eq!(
-        document["value"]["storage_time_saved_estimate_seconds"],
-        serde_json::json!(3)
-    );
-    assert_eq!(
-        document["value"]["expert_source_physical_disk_read_bytes"],
-        serde_json::json!(64_000_000_000u64)
-    );
-    assert_eq!(
-        document["value"]["hot_route_fully_covered_layer_token_count"],
-        serde_json::json!(700)
-    );
-    // 96 GB in 8 s is 12 GB/s of measured read throughput.
-    assert_eq!(
-        document["value"]["measured_storage_read_bytes_per_second"],
-        serde_json::json!(12_000_000_000u64)
-    );
-    assert_eq!(
-        document["value"]["session_prompt_token_count"],
-        serde_json::json!(5_000)
-    );
-    assert_eq!(document["layer_topology"].as_array().map(Vec::len), Some(2));
-    assert_eq!(
-        document["layer_topology"][1]["is_complete_layer"],
-        serde_json::json!(true)
-    );
-    assert_eq!(
-        document["updated_at_unix_millis"],
-        serde_json::json!(1_735_000_000_000u64)
-    );
-    assert_eq!(
-        document["library"]["complete_expert_payload_byte_count"],
-        serde_json::json!(120_000_000_000u64)
-    );
-    assert_eq!(
-        document["library"]["expert_capacity"],
-        serde_json::json!(256)
-    );
-    assert_eq!(
-        document["library"]["expert_payload_left_on_ssd_bytes"],
-        serde_json::json!(82_000_000_000u64)
-    );
-}
-
-#[test]
-fn should_include_the_mode_transition_feed_oldest_first() {
-    let mut observatory = ExpertStreamingObservatory::empty();
-    observatory.record_stats(populated_stats_snapshot(), 1_000);
-    let mut promoted_snapshot = populated_stats_snapshot();
-    promoted_snapshot.expert_memory_mode = ExpertMemoryMode::Resident;
-    observatory.record_stats(promoted_snapshot, 2_000);
-    let document = expert_stats_document(&observatory);
-    let mode_transitions = document["mode_transitions"]
-        .as_array()
-        .expect("feed exists");
-    assert_eq!(mode_transitions.len(), 2);
-    assert_eq!(
-        mode_transitions[0]["next_mode"],
-        serde_json::json!("hybrid")
-    );
-    assert_eq!(
-        mode_transitions[1]["next_mode"],
-        serde_json::json!("resident")
-    );
-}
-
-#[test]
-fn should_exclude_prefill_read_time_from_the_decode_time_saved_estimate() {
-    // Decode-only on both sides: 2 s of decode reads ÷ 500 decode storage
-    // assignments × 2 000 decode retained assignments = 8 s saved. The 90 s
-    // of prefill read time never enters the division (issue #1715).
+fn should_compute_decode_saved_time_hit_rate_read_speed_and_ssd_bytes_across_boundaries() {
+    // Decode-only on both sides: prefill read time must not enter the division (issue #1715).
     assert_eq!(
         estimate_storage_time_saved_nanoseconds(2_000, 500, 2_000_000_000),
         Some(8_000_000_000)
     );
-    // Zero decode misses means the estimate is unknown, not zero: without a
-    // measured decode miss there is no honest speed to extrapolate from.
     assert_eq!(
         estimate_storage_time_saved_nanoseconds(1_000, 0, 5_000_000_000),
-        None,
-        "no measured decode miss must publish unknown, not zero"
+        None
     );
-    // Edge: measured decode misses but nothing retained saves nothing known
-    // to compare against — also unknown.
     assert_eq!(
         estimate_storage_time_saved_nanoseconds(0, 500, 5_000_000_000),
         None
     );
-    // Boundary: one miss and one hit still extrapolates honestly.
     assert_eq!(
         estimate_storage_time_saved_nanoseconds(1, 1, 4_000_000_000),
         Some(4_000_000_000)
     );
-}
-
-#[test]
-fn should_report_an_unknown_estimate_as_null_in_the_document() {
-    let mut quiet_snapshot = populated_stats_snapshot();
-    quiet_snapshot.storage_route_assignment_count = 0;
-    quiet_snapshot.decode_source_read_elapsed_nanoseconds = 0;
-    let mut observatory = ExpertStreamingObservatory::empty();
-    observatory.record_stats(quiet_snapshot, 1_000);
-    let document = expert_stats_document(&observatory);
-    assert_eq!(
-        document["value"]["storage_time_saved_estimate_nanoseconds"],
-        serde_json::json!(null),
-        "an unmeasured estimate must serialize as null for the console"
-    );
-}
-
-#[test]
-fn should_saturate_the_saved_time_estimate_for_extreme_hit_counts() {
     assert_eq!(
         estimate_storage_time_saved_nanoseconds(u64::MAX, 1, 1),
         Some(u64::MAX)
     );
-}
 
-#[test]
-fn should_include_resident_layers_in_the_decode_hit_rate() {
-    // All decode assignments served from retained RAM — every layer
-    // resident — is a perfect 1.0 hit rate.
     assert_eq!(resident_route_hit_rate(4_000, 0), 1.0);
-    // None served from RAM is a zero hit rate.
     assert_eq!(resident_route_hit_rate(0, 4_000), 0.0);
-    // Empty session carries no claim either way.
     assert_eq!(resident_route_hit_rate(0, 0), 0.0);
     assert_eq!(resident_route_hit_rate(3_000, 1_000), 0.75);
-}
 
-#[test]
-fn should_return_a_zero_read_speed_without_elapsed_time() {
     assert_eq!(measured_storage_read_bytes_per_second(1_000, 0), 0);
-}
-
-#[test]
-fn should_report_the_library_bytes_left_on_ssd() {
     assert_eq!(expert_payload_left_on_ssd_bytes(10, 4), 6);
-}
-
-#[test]
-fn should_report_zero_left_on_ssd_when_the_library_is_resident() {
     assert_eq!(expert_payload_left_on_ssd_bytes(10, 10), 0);
-}
-
-#[test]
-fn should_saturate_left_on_ssd_when_resident_bytes_exceed_the_library() {
     assert_eq!(expert_payload_left_on_ssd_bytes(10, 11), 0);
     assert_eq!(expert_payload_left_on_ssd_bytes(0, 5), 0);
 }
 
 #[test]
-fn should_publish_the_last_reply_memory_record_in_the_document() {
-    let mut replied_snapshot = populated_stats_snapshot();
-    replied_snapshot.last_reply_memory_record = Some(ipc_protocol::ReplyMemoryRecord {
+fn should_assemble_unavailable_and_populated_expert_stats_documents() {
+    let mut observatory = ExpertStreamingObservatory::empty();
+    assert_eq!(
+        expert_stats_document(&observatory)["available"],
+        json!(false)
+    );
+
+    observatory.record_stats(populated_stats_snapshot(), 1_735_000_000_000);
+    let document = expert_stats_document(&observatory);
+    assert_eq!(document["available"], json!(true));
+    assert_eq!(document["expert_memory_mode"], json!("hybrid"));
+    assert_eq!(document["residency"]["resident_expert_count"], json!(3_200));
+    assert_eq!(
+        document["value"]["retained_route_assignment_count"],
+        json!(3_000)
+    );
+    assert_eq!(document["value"]["resident_route_hit_rate"], json!(0.75));
+    assert_eq!(
+        document["value"]["storage_time_saved_estimate_seconds"],
+        json!(3)
+    );
+    assert_eq!(
+        document["value"]["expert_source_physical_disk_read_bytes"],
+        json!(64_000_000_000u64)
+    );
+    assert_eq!(
+        document["value"]["hot_route_fully_covered_layer_token_count"],
+        json!(700)
+    );
+    assert_eq!(
+        document["value"]["measured_storage_read_bytes_per_second"],
+        json!(12_000_000_000u64)
+    );
+    assert_eq!(
+        document["value"]["session_prompt_token_count"],
+        json!(5_000)
+    );
+    assert_eq!(document["layer_topology"].as_array().map(Vec::len), Some(2));
+    assert_eq!(
+        document["layer_topology"][1]["is_complete_layer"],
+        json!(true)
+    );
+    assert_eq!(
+        document["updated_at_unix_millis"],
+        json!(1_735_000_000_000u64)
+    );
+    assert_eq!(
+        document["library"]["complete_expert_payload_byte_count"],
+        json!(120_000_000_000u64)
+    );
+    assert_eq!(document["library"]["expert_capacity"], json!(256));
+    assert_eq!(
+        document["library"]["expert_payload_left_on_ssd_bytes"],
+        json!(82_000_000_000u64)
+    );
+    assert_eq!(document["last_reply"], json!(null));
+}
+
+#[test]
+fn should_publish_mode_transitions_unknown_saved_time_and_last_reply_memory_records() {
+    let mut observatory = ExpertStreamingObservatory::empty();
+    observatory.record_stats(populated_stats_snapshot(), 1_000);
+
+    let mut promoted_snapshot = populated_stats_snapshot();
+    promoted_snapshot.expert_memory_mode = ExpertMemoryMode::Resident;
+    promoted_snapshot.storage_route_assignment_count = 0;
+    promoted_snapshot.decode_source_read_elapsed_nanoseconds = 0;
+    promoted_snapshot.last_reply_memory_record = Some(ipc_protocol::ReplyMemoryRecord {
         storage_read_expert_counts_by_token: vec![12, 0, 3],
         expert_hit_count: 945,
         expert_miss_count: 15,
@@ -254,39 +175,35 @@ fn should_publish_the_last_reply_memory_record_in_the_document() {
         mlx_buffer_cache_empty_token_count: 1,
         ..ipc_protocol::ReplyMemoryRecord::default()
     });
-    let mut observatory = ExpertStreamingObservatory::empty();
-    observatory.record_stats(replied_snapshot, 1_000);
+    observatory.record_stats(promoted_snapshot, 2_000);
+
     let document = expert_stats_document(&observatory);
+    let mode_transitions = document["mode_transitions"]
+        .as_array()
+        .expect("mode transition feed exists");
+    assert_eq!(mode_transitions.len(), 2);
+    assert_eq!(mode_transitions[0]["next_mode"], json!("hybrid"));
+    assert_eq!(mode_transitions[1]["next_mode"], json!("resident"));
+    assert_eq!(
+        document["value"]["storage_time_saved_estimate_nanoseconds"],
+        json!(null)
+    );
     assert_eq!(
         document["last_reply"]["storage_read_expert_counts_by_token"],
-        serde_json::json!([12, 0, 3])
+        json!([12, 0, 3])
     );
     assert_eq!(
         document["last_reply"]["mlx_buffer_cache_empty_token_count"],
-        serde_json::json!(1)
+        json!(1)
     );
-    assert_eq!(
-        document["last_reply"]["expert_hit_count"],
-        serde_json::json!(945)
-    );
-    assert_eq!(
-        document["last_reply"]["expert_miss_count"],
-        serde_json::json!(15)
-    );
+    assert_eq!(document["last_reply"]["expert_hit_count"], json!(945));
+    assert_eq!(document["last_reply"]["expert_miss_count"], json!(15));
     assert_eq!(
         document["last_reply"]["storage_read_bytes"],
-        serde_json::json!(48_000_000)
+        json!(48_000_000)
     );
     assert_eq!(
         document["last_reply"]["storage_read_wait_nanoseconds"],
-        serde_json::json!(4_500_000)
+        json!(4_500_000)
     );
-}
-
-#[test]
-fn should_publish_a_null_last_reply_before_any_reply_finishes() {
-    let mut observatory = ExpertStreamingObservatory::empty();
-    observatory.record_stats(populated_stats_snapshot(), 1_000);
-    let document = expert_stats_document(&observatory);
-    assert_eq!(document["last_reply"], serde_json::json!(null));
 }

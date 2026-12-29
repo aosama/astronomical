@@ -28,63 +28,6 @@ fn idle_clock_with_span(
     )
 }
 
-#[test]
-fn should_be_due_once_the_configured_span_has_passed_without_activity() {
-    let (idle_clock, _shared_setting, started_at) = idle_clock_with_span(60);
-
-    assert!(idle_clock.is_unload_due(started_at + Duration::from_secs(61)));
-}
-
-#[test]
-fn should_not_be_due_before_the_configured_span_has_passed() {
-    let (idle_clock, _shared_setting, started_at) = idle_clock_with_span(60);
-
-    assert!(!idle_clock.is_unload_due(started_at + Duration::from_secs(59)));
-}
-
-#[test]
-fn should_be_due_exactly_at_the_configured_span() {
-    let (idle_clock, _shared_setting, started_at) = idle_clock_with_span(60);
-
-    assert!(idle_clock.is_unload_due(started_at + Duration::from_secs(60)));
-}
-
-#[test]
-fn should_never_be_due_when_the_span_is_zero() {
-    let (idle_clock, _shared_setting, started_at) = idle_clock_with_span(0);
-
-    assert!(!idle_clock.is_unload_due(started_at + Duration::from_secs(7 * 24 * 60 * 60)));
-}
-
-#[test]
-fn should_restart_the_clock_when_a_request_is_served() {
-    let (mut idle_clock, _shared_setting, started_at) = idle_clock_with_span(60);
-
-    idle_clock.record_activity(started_at + Duration::from_secs(50));
-
-    assert!(!idle_clock.is_unload_due(started_at + Duration::from_secs(100)));
-    assert!(idle_clock.is_unload_due(started_at + Duration::from_secs(110)));
-}
-
-#[test]
-fn should_follow_a_live_change_of_the_shared_setting() {
-    let (idle_clock, shared_setting, started_at) = idle_clock_with_span(600);
-    let checked_at = started_at + Duration::from_secs(120);
-    assert!(!idle_clock.is_unload_due(checked_at));
-
-    shared_setting.store(60, Ordering::Relaxed);
-
-    assert!(idle_clock.is_unload_due(checked_at));
-}
-
-#[test]
-fn should_not_be_due_when_the_check_time_is_before_the_last_activity() {
-    let (mut idle_clock, _shared_setting, started_at) = idle_clock_with_span(1);
-    idle_clock.record_activity(started_at + Duration::from_secs(10));
-
-    assert!(!idle_clock.is_unload_due(started_at));
-}
-
 fn idle_worker_with_a_loaded_model() -> WorkerIdleness {
     WorkerIdleness {
         has_loaded_model: true,
@@ -92,151 +35,6 @@ fn idle_worker_with_a_loaded_model() -> WorkerIdleness {
         free_active_generation_permits: ACTIVE_GENERATION_SLOTS,
         free_generation_queue_permits: GENERATION_QUEUE_DEPTH,
     }
-}
-
-#[test]
-fn should_be_free_to_unload_a_loaded_model_when_nothing_is_running_or_queued() {
-    assert!(idle_worker_with_a_loaded_model().is_free_to_unload());
-}
-
-#[test]
-fn should_not_unload_when_no_model_is_loaded() {
-    let worker_idleness = WorkerIdleness {
-        has_loaded_model: false,
-        ..idle_worker_with_a_loaded_model()
-    };
-
-    assert!(!worker_idleness.is_free_to_unload());
-}
-
-#[test]
-fn should_not_unload_while_a_request_is_active() {
-    let worker_idleness = WorkerIdleness {
-        has_active_request: true,
-        ..idle_worker_with_a_loaded_model()
-    };
-
-    assert!(!worker_idleness.is_free_to_unload());
-}
-
-#[test]
-fn should_not_unload_while_a_request_holds_the_generation_slot() {
-    let worker_idleness = WorkerIdleness {
-        free_active_generation_permits: 0,
-        ..idle_worker_with_a_loaded_model()
-    };
-
-    assert!(!worker_idleness.is_free_to_unload());
-}
-
-#[test]
-fn should_not_unload_while_even_one_request_waits_in_the_queue() {
-    let worker_idleness = WorkerIdleness {
-        free_generation_queue_permits: GENERATION_QUEUE_DEPTH - 1,
-        ..idle_worker_with_a_loaded_model()
-    };
-
-    assert!(!worker_idleness.is_free_to_unload());
-}
-
-#[test]
-fn should_start_the_idle_span_from_the_last_event_of_a_long_request() {
-    let (mut idle_clock, _shared_setting, started_at) = idle_clock_with_span(60);
-    // A two-minute image whose only event lands at the end of the wait.
-    let final_event_at = started_at + Duration::from_secs(120);
-
-    idle_clock.observe_iteration_end(true, final_event_at);
-
-    assert!(!idle_clock.is_unload_due(final_event_at + Duration::from_secs(1)));
-    assert!(idle_clock.is_unload_due(final_event_at + Duration::from_secs(60)));
-}
-
-#[test]
-fn should_leave_the_clock_alone_after_an_iteration_that_served_nothing() {
-    let (mut idle_clock, _shared_setting, started_at) = idle_clock_with_span(60);
-
-    idle_clock.observe_iteration_end(false, started_at + Duration::from_secs(59));
-
-    assert!(idle_clock.is_unload_due(started_at + Duration::from_secs(60)));
-}
-
-#[test]
-fn should_count_down_the_seconds_left_rounding_up() {
-    assert_eq!(
-        idle_unload_remaining_seconds(60, 1_000_000, 1_000_000),
-        Some(60)
-    );
-    assert_eq!(
-        idle_unload_remaining_seconds(60, 1_000_000, 1_018_500),
-        Some(42)
-    );
-}
-
-#[test]
-fn should_report_zero_once_the_span_has_passed() {
-    assert_eq!(
-        idle_unload_remaining_seconds(60, 1_000_000, 1_090_000),
-        Some(0)
-    );
-}
-
-#[test]
-fn should_report_no_countdown_when_unloading_is_off_or_the_clock_never_ran() {
-    assert_eq!(idle_unload_remaining_seconds(0, 1_000_000, 1_010_000), None);
-    assert_eq!(idle_unload_remaining_seconds(60, 0, 1_010_000), None);
-}
-
-#[test]
-fn should_publish_only_restarts_of_the_clock() {
-    let last_activity_clock_millis = Arc::new(AtomicU64::new(0));
-    let mut idle_clock = IdleModelUnloadClock::new(
-        Arc::new(AtomicU64::new(60)),
-        Arc::clone(&last_activity_clock_millis),
-        Instant::now(),
-    );
-    let published_at_start = last_activity_clock_millis.load(Ordering::Relaxed);
-    assert!(
-        published_at_start > 0,
-        "starting the clock publishes a time"
-    );
-
-    idle_clock.observe_iteration_end(false, Instant::now());
-    assert_eq!(
-        last_activity_clock_millis.load(Ordering::Relaxed),
-        published_at_start
-    );
-}
-
-#[test]
-fn should_publish_the_time_of_a_request_that_ended() {
-    let last_activity_clock_millis = Arc::new(AtomicU64::new(0));
-    let started_at = Instant::now();
-    let mut idle_clock = IdleModelUnloadClock::new(
-        Arc::new(AtomicU64::new(60)),
-        Arc::clone(&last_activity_clock_millis),
-        started_at,
-    );
-    let request_ended_at = started_at + Duration::from_secs(30);
-
-    idle_clock.observe_iteration_end(true, request_ended_at);
-
-    assert_eq!(
-        last_activity_clock_millis.load(Ordering::Relaxed),
-        idle_clock_millis(request_ended_at)
-    );
-}
-
-#[test]
-fn should_give_the_full_span_when_the_check_lands_before_the_last_activity() {
-    assert_eq!(idle_unload_remaining_seconds(60, 2_000, 1_000), Some(60));
-}
-
-#[test]
-fn should_saturate_rather_than_overflow_for_the_largest_span() {
-    assert_eq!(
-        idle_unload_remaining_seconds(u64::MAX, 1, 1),
-        Some(u64::MAX.saturating_mul(1000).div_ceil(1000))
-    );
 }
 
 fn preparing(completed_program_count: u32) -> Option<NeuralEnginePreparationProgress> {
@@ -260,102 +58,111 @@ fn preparing_status(
 }
 
 #[test]
-fn should_not_be_due_while_neural_engine_programs_are_preparing() {
-    let (mut idle_clock, _shared_setting, started_at) = idle_clock_with_span(60);
-
-    idle_clock.observe_background_preparation(preparing(10), started_at + Duration::from_secs(58));
-
-    assert!(!idle_clock.is_unload_due(started_at + Duration::from_secs(61)));
-}
-
-#[test]
-fn should_count_the_span_from_the_end_of_preparation() {
-    let (mut idle_clock, _shared_setting, started_at) = idle_clock_with_span(60);
-    let preparation_ended_at = started_at + Duration::from_secs(58);
-    idle_clock.observe_background_preparation(preparing(56), preparation_ended_at);
-    idle_clock.observe_background_preparation(None, started_at + Duration::from_secs(59));
-
-    assert!(!idle_clock.is_unload_due(preparation_ended_at + Duration::from_secs(59)));
-    assert!(idle_clock.is_unload_due(preparation_ended_at + Duration::from_secs(60)));
-}
-
-#[test]
-fn should_leave_the_clock_alone_when_nothing_is_preparing() {
-    let (mut idle_clock, _shared_setting, started_at) = idle_clock_with_span(60);
-
-    idle_clock.observe_background_preparation(None, started_at + Duration::from_secs(58));
-
+fn should_evaluate_idle_unload_due_across_span_boundaries_activity_and_live_reload() {
+    let (mut idle_clock, shared_setting, started_at) = idle_clock_with_span(60);
+    assert!(!idle_clock.is_unload_due(started_at + Duration::from_secs(59)));
     assert!(idle_clock.is_unload_due(started_at + Duration::from_secs(60)));
+    assert!(idle_clock.is_unload_due(started_at + Duration::from_secs(61)));
+
+    idle_clock.record_activity(started_at + Duration::from_secs(50));
+    assert!(!idle_clock.is_unload_due(started_at));
+    assert!(!idle_clock.is_unload_due(started_at + Duration::from_secs(100)));
+    assert!(idle_clock.is_unload_due(started_at + Duration::from_secs(110)));
+
+    shared_setting.store(600, Ordering::Relaxed);
+    let checked_at = started_at + Duration::from_secs(170);
+    assert!(!idle_clock.is_unload_due(checked_at));
+    shared_setting.store(60, Ordering::Relaxed);
+    assert!(idle_clock.is_unload_due(checked_at));
+
+    let (disabled_clock, _disabled_setting, disabled_started_at) = idle_clock_with_span(0);
+    assert!(!disabled_clock.is_unload_due(disabled_started_at + Duration::from_secs(7 * 86_400)));
 }
 
 #[test]
-fn should_still_never_be_due_with_a_zero_span_after_preparation() {
-    let (mut idle_clock, _shared_setting, started_at) = idle_clock_with_span(0);
+fn should_restart_and_publish_idle_clock_only_when_iterations_serve_activity() {
+    let last_activity_clock_millis = Arc::new(AtomicU64::new(0));
+    let started_at = Instant::now();
+    let mut idle_clock = IdleModelUnloadClock::new(
+        Arc::new(AtomicU64::new(60)),
+        Arc::clone(&last_activity_clock_millis),
+        started_at,
+    );
+    let published_at_start = last_activity_clock_millis.load(Ordering::Relaxed);
+    assert!(published_at_start > 0);
 
-    idle_clock.observe_background_preparation(preparing(10), started_at + Duration::from_secs(58));
+    idle_clock.observe_iteration_end(false, started_at + Duration::from_secs(59));
+    assert_eq!(
+        last_activity_clock_millis.load(Ordering::Relaxed),
+        published_at_start
+    );
+    assert!(idle_clock.is_unload_due(started_at + Duration::from_secs(60)));
 
-    assert!(!idle_clock.is_unload_due(started_at + Duration::from_secs(7 * 24 * 60 * 60)));
+    // A two-minute request whose only event lands at the end of the wait restarts from that event.
+    let final_event_at = started_at + Duration::from_secs(120);
+    idle_clock.observe_iteration_end(true, final_event_at);
+    assert_eq!(
+        last_activity_clock_millis.load(Ordering::Relaxed),
+        idle_clock_millis(final_event_at)
+    );
+    assert!(!idle_clock.is_unload_due(final_event_at + Duration::from_secs(1)));
+    assert!(idle_clock.is_unload_due(final_event_at + Duration::from_secs(60)));
 }
 
 #[test]
-fn should_keep_holding_while_the_preparation_advances_past_the_stall_bound() {
-    let (mut idle_clock, _shared_setting, started_at) = idle_clock_with_span(60);
-    let half_the_stall_bound = STALLED_PREPARATION_HOLD / 2;
-
-    idle_clock.observe_background_preparation(preparing(1), started_at);
-    idle_clock.observe_background_preparation(preparing(2), started_at + half_the_stall_bound);
-    let long_after_the_first_check = started_at + half_the_stall_bound * 3 - Duration::from_secs(1);
-    idle_clock.observe_background_preparation(preparing(2), long_after_the_first_check);
-
-    assert!(!idle_clock.is_unload_due(long_after_the_first_check + Duration::from_secs(59)));
-}
-
-#[test]
-fn should_stop_holding_a_preparation_that_has_made_no_progress_for_the_stall_bound() {
-    let (mut idle_clock, _shared_setting, started_at) = idle_clock_with_span(60);
-    idle_clock.observe_background_preparation(preparing(10), started_at);
-    let just_inside_the_bound = started_at + STALLED_PREPARATION_HOLD - Duration::from_secs(1);
-    idle_clock.observe_background_preparation(preparing(10), just_inside_the_bound);
-
-    let at_the_bound = started_at + STALLED_PREPARATION_HOLD;
-    idle_clock.observe_background_preparation(preparing(10), at_the_bound);
-    let well_past_the_bound = at_the_bound + Duration::from_secs(120);
-    idle_clock.observe_background_preparation(preparing(10), well_past_the_bound);
-
-    assert!(
-        idle_clock.is_unload_due(well_past_the_bound),
-        "a stuck preparation must not keep the model loaded"
+fn should_compute_remaining_unload_seconds_across_boundaries_and_disabled_states() {
+    assert_eq!(idle_unload_remaining_seconds(0, 1_000_000, 1_010_000), None);
+    assert_eq!(idle_unload_remaining_seconds(60, 0, 1_010_000), None);
+    assert_eq!(
+        idle_unload_remaining_seconds(60, 1_000_000, 1_000_000),
+        Some(60)
+    );
+    assert_eq!(
+        idle_unload_remaining_seconds(60, 1_000_000, 1_018_500),
+        Some(42)
+    );
+    assert_eq!(
+        idle_unload_remaining_seconds(60, 1_000_000, 1_090_000),
+        Some(0)
+    );
+    assert_eq!(idle_unload_remaining_seconds(60, 2_000, 1_000), Some(60));
+    assert_eq!(
+        idle_unload_remaining_seconds(u64::MAX, 1, 1),
+        Some(u64::MAX.saturating_mul(1000).div_ceil(1000))
     );
 }
 
 #[test]
-fn should_hold_again_when_a_stalled_preparation_resumes() {
-    let (mut idle_clock, _shared_setting, started_at) = idle_clock_with_span(60);
-    idle_clock.observe_background_preparation(preparing(10), started_at);
-    let past_the_bound = started_at + STALLED_PREPARATION_HOLD + Duration::from_secs(120);
-    idle_clock.observe_background_preparation(preparing(10), past_the_bound);
+fn should_allow_unload_only_when_model_is_loaded_and_all_slots_and_queues_are_free() {
+    let base_idle_worker = idle_worker_with_a_loaded_model();
+    assert!(base_idle_worker.is_free_to_unload());
 
-    idle_clock.observe_background_preparation(preparing(11), past_the_bound);
+    let blocked_states = [
+        WorkerIdleness {
+            has_loaded_model: false,
+            ..base_idle_worker
+        },
+        WorkerIdleness {
+            has_active_request: true,
+            ..base_idle_worker
+        },
+        WorkerIdleness {
+            free_active_generation_permits: 0,
+            ..base_idle_worker
+        },
+        WorkerIdleness {
+            free_generation_queue_permits: GENERATION_QUEUE_DEPTH - 1,
+            ..base_idle_worker
+        },
+    ];
 
-    assert!(!idle_clock.is_unload_due(past_the_bound + Duration::from_secs(59)));
+    for blocked_state in blocked_states {
+        assert!(!blocked_state.is_free_to_unload());
+    }
 }
 
 #[test]
-fn should_count_waiting_to_measure_as_progress() {
-    let (mut idle_clock, _shared_setting, started_at) = idle_clock_with_span(60);
-    idle_clock.observe_background_preparation(preparing(56), started_at);
-    let at_the_bound = started_at + STALLED_PREPARATION_HOLD;
-
-    idle_clock.observe_background_preparation(
-        NeuralEnginePreparationProgress::from_status(Some(&preparing_status(56, true))),
-        at_the_bound,
-    );
-
-    assert!(!idle_clock.is_unload_due(at_the_bound + Duration::from_secs(59)));
-}
-
-#[test]
-fn should_read_progress_only_from_a_preparing_status() {
+fn should_hold_idle_unload_during_active_neural_engine_preparation_and_parse_status() {
     assert_eq!(
         NeuralEnginePreparationProgress::from_status(Some(&preparing_status(7, false))),
         preparing(7)
@@ -373,6 +180,61 @@ fn should_read_progress_only_from_a_preparing_status() {
         )),
         None
     );
+
+    let (mut unpreparing_clock, _unpreparing_setting, unpreparing_start) = idle_clock_with_span(60);
+    unpreparing_clock
+        .observe_background_preparation(None, unpreparing_start + Duration::from_secs(58));
+    assert!(unpreparing_clock.is_unload_due(unpreparing_start + Duration::from_secs(60)));
+
+    let (mut disabled_clock, _disabled_setting, disabled_start) = idle_clock_with_span(0);
+    disabled_clock
+        .observe_background_preparation(preparing(10), disabled_start + Duration::from_secs(58));
+    assert!(!disabled_clock.is_unload_due(disabled_start + Duration::from_secs(7 * 86_400)));
+
+    let (mut active_clock, _active_setting, started_at) = idle_clock_with_span(60);
+    let preparation_ended_at = started_at + Duration::from_secs(58);
+    active_clock.observe_background_preparation(preparing(56), preparation_ended_at);
+    assert!(!active_clock.is_unload_due(started_at + Duration::from_secs(61)));
+
+    active_clock.observe_background_preparation(None, started_at + Duration::from_secs(59));
+    assert!(!active_clock.is_unload_due(preparation_ended_at + Duration::from_secs(59)));
+    assert!(active_clock.is_unload_due(preparation_ended_at + Duration::from_secs(60)));
+}
+
+#[test]
+fn should_release_stalled_neural_engine_preparation_and_rehold_on_progress() {
+    let (mut advancing_clock, _advancing_setting, advancing_start) = idle_clock_with_span(60);
+    let half_stall_bound = STALLED_PREPARATION_HOLD / 2;
+    advancing_clock.observe_background_preparation(preparing(1), advancing_start);
+    advancing_clock
+        .observe_background_preparation(preparing(2), advancing_start + half_stall_bound);
+    let after_initial_bound = advancing_start + half_stall_bound * 3 - Duration::from_secs(1);
+    advancing_clock.observe_background_preparation(preparing(2), after_initial_bound);
+    assert!(!advancing_clock.is_unload_due(after_initial_bound + Duration::from_secs(59)));
+
+    let (mut stalled_clock, _stalled_setting, started_at) = idle_clock_with_span(60);
+    stalled_clock.observe_background_preparation(preparing(10), started_at);
+    stalled_clock.observe_background_preparation(
+        preparing(10),
+        started_at + STALLED_PREPARATION_HOLD - Duration::from_secs(1),
+    );
+    let at_stall_bound = started_at + STALLED_PREPARATION_HOLD;
+    stalled_clock.observe_background_preparation(preparing(10), at_stall_bound);
+    let past_stall_bound = at_stall_bound + Duration::from_secs(120);
+    stalled_clock.observe_background_preparation(preparing(10), past_stall_bound);
+    assert!(stalled_clock.is_unload_due(past_stall_bound));
+
+    stalled_clock.observe_background_preparation(preparing(11), past_stall_bound);
+    assert!(!stalled_clock.is_unload_due(past_stall_bound + Duration::from_secs(59)));
+
+    let (mut measuring_clock, _measuring_setting, measuring_start) = idle_clock_with_span(60);
+    measuring_clock.observe_background_preparation(preparing(56), measuring_start);
+    let measuring_bound = measuring_start + STALLED_PREPARATION_HOLD;
+    measuring_clock.observe_background_preparation(
+        NeuralEnginePreparationProgress::from_status(Some(&preparing_status(56, true))),
+        measuring_bound,
+    );
+    assert!(!measuring_clock.is_unload_due(measuring_bound + Duration::from_secs(59)));
 }
 
 #[test]

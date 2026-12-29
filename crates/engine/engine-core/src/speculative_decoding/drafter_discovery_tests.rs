@@ -39,141 +39,6 @@ fn drafter_document(target_layer_count: i32) -> Value {
     })
 }
 
-fn write_config(model_directory: &Path, document: &Value) {
-    std::fs::create_dir_all(model_directory).expect("the model directory is created");
-    std::fs::write(
-        model_directory.join("config.json"),
-        serde_json::to_vec(document).expect("the document serializes"),
-    )
-    .expect("the config is written");
-}
-
-/// A `huggingface_hub_cache` snapshot directory for `organization/name`.
-fn hub_snapshot(hub_root: &Path, organization: &str, name: &str) -> PathBuf {
-    hub_root
-        .join(format!("models--{organization}--{name}"))
-        .join("snapshots")
-        .join("0123abcd")
-}
-
-#[test]
-fn should_find_a_pairing_drafter_in_the_huggingface_hub_cache_layout() {
-    let hub_root = tempfile::tempdir().expect("a temporary directory");
-    let target = hub_snapshot(hub_root.path(), "acme", "target-27b");
-    write_config(&target, &json!({"model_type": "qwen3_5"}));
-    let drafter = hub_snapshot(hub_root.path(), "lab", "target-27b-drafter");
-    write_config(&drafter, &drafter_document(64));
-    let found = paired_drafter_directory(&target, &TARGET_27B)
-        .expect("the library lists")
-        .expect("the drafter pairs");
-    assert_eq!(found.0, drafter);
-    assert_eq!(found.1.target_layer_count, Some(64));
-}
-
-#[test]
-fn should_find_a_pairing_drafter_in_a_plain_library_layout() {
-    let library_root = tempfile::tempdir().expect("a temporary directory");
-    let target = library_root.path().join("acme").join("target-27b");
-    write_config(&target, &json!({"model_type": "qwen3_5"}));
-    let drafter = library_root.path().join("lab").join("target-27b-drafter");
-    write_config(&drafter, &drafter_document(64));
-    let found = paired_drafter_directory(&target, &TARGET_27B)
-        .expect("the library lists")
-        .expect("the drafter pairs");
-    assert_eq!(found.0, drafter);
-}
-
-#[test]
-fn should_pass_over_a_drafter_built_for_another_target_shape() {
-    let library_root = tempfile::tempdir().expect("a temporary directory");
-    let target = library_root.path().join("acme").join("target-27b");
-    write_config(&target, &json!({"model_type": "qwen3_5"}));
-    write_config(
-        &library_root.path().join("lab").join("other-drafter"),
-        &drafter_document(48),
-    );
-    assert!(
-        paired_drafter_directory(&target, &TARGET_27B)
-            .expect("the library lists")
-            .is_none()
-    );
-}
-
-#[test]
-fn should_pass_over_drafters_it_does_not_implement_and_unreadable_configs() {
-    let library_root = tempfile::tempdir().expect("a temporary directory");
-    let target = library_root.path().join("acme").join("target-27b");
-    write_config(&target, &json!({"model_type": "qwen3_5"}));
-    // A drafter of another architecture, and a config that is not JSON.
-    let mut other_architecture = drafter_document(64);
-    other_architecture["architectures"] = json!(["SomeOtherDraftModel"]);
-    write_config(
-        &library_root.path().join("lab").join("other-kind"),
-        &other_architecture,
-    );
-    let broken = library_root.path().join("lab").join("broken");
-    std::fs::create_dir_all(&broken).expect("the directory is created");
-    std::fs::write(broken.join("config.json"), b"not json").expect("the file is written");
-    assert!(
-        paired_drafter_directory(&target, &TARGET_27B)
-            .expect("the library lists")
-            .is_none()
-    );
-}
-
-#[test]
-fn should_find_nothing_for_a_library_with_only_the_target() {
-    let library_root = tempfile::tempdir().expect("a temporary directory");
-    let target = library_root.path().join("acme").join("target-27b");
-    write_config(&target, &json!({"model_type": "qwen3_5"}));
-    assert!(
-        paired_drafter_directory(&target, &TARGET_27B)
-            .expect("the library lists")
-            .is_none()
-    );
-}
-
-/// A drafter in the target's own `drafter` folder belongs to that model and
-/// wins over a library drafter of the same shape, so a draft-tree build and
-/// its plain twin can share one library.
-#[test]
-fn should_prefer_the_drafter_bundled_inside_the_target_directory() {
-    let library_root = tempfile::tempdir().expect("a temporary directory");
-    let target = library_root.path().join("local").join("target-27b-drafted");
-    write_config(&target, &json!({"model_type": "qwen3_5"}));
-    let bundled_drafter = target.join(BUNDLED_DRAFTER_DIRECTORY_NAME);
-    write_config(&bundled_drafter, &drafter_document(64));
-    write_config(
-        &library_root.path().join("lab").join("a-library-drafter"),
-        &drafter_document(64),
-    );
-
-    let found = paired_drafter_directory(&target, &TARGET_27B)
-        .expect("the library lists")
-        .expect("the bundled drafter pairs");
-
-    assert_eq!(found.0, bundled_drafter);
-}
-
-#[test]
-fn should_fall_back_to_the_library_when_the_bundled_drafter_does_not_pair() {
-    let library_root = tempfile::tempdir().expect("a temporary directory");
-    let target = library_root.path().join("local").join("target-27b-drafted");
-    write_config(&target, &json!({"model_type": "qwen3_5"}));
-    write_config(
-        &target.join(BUNDLED_DRAFTER_DIRECTORY_NAME),
-        &drafter_document(40),
-    );
-    let library_drafter = library_root.path().join("lab").join("a-library-drafter");
-    write_config(&library_drafter, &drafter_document(64));
-
-    let found = paired_drafter_directory(&target, &TARGET_27B)
-        .expect("the library lists")
-        .expect("the library drafter pairs");
-
-    assert_eq!(found.0, library_drafter);
-}
-
 /// A first-generation DFlash drafter configuration for the same target.
 fn first_generation_drafter_document(target_layer_count: i32) -> Value {
     let mut document = drafter_document(target_layer_count);
@@ -196,161 +61,234 @@ fn first_generation_drafter_document(target_layer_count: i32) -> Value {
     document
 }
 
+fn write_config(model_directory: &Path, document: &Value) {
+    std::fs::create_dir_all(model_directory).expect("the model directory is created");
+    std::fs::write(
+        model_directory.join("config.json"),
+        serde_json::to_vec(document).expect("the document serializes"),
+    )
+    .expect("the config is written");
+}
+
+/// A `huggingface_hub_cache` snapshot directory for `organization/name`.
+fn hub_snapshot(hub_root: &Path, organization: &str, name: &str) -> PathBuf {
+    hub_root
+        .join(format!("models--{organization}--{name}"))
+        .join("snapshots")
+        .join("0123abcd")
+}
+
 #[test]
-fn should_prefer_a_dflash2_library_drafter_over_an_earlier_dflash_one() {
+fn should_discover_paired_drafters_across_hub_and_plain_libraries_and_prefer_dflash2_over_v1() {
+    let hub_root = tempfile::tempdir().expect("a temporary directory");
+    let hub_target = hub_snapshot(hub_root.path(), "acme", "target-27b");
+    write_config(&hub_target, &json!({"model_type": "qwen3_5"}));
+    let hub_drafter = hub_snapshot(hub_root.path(), "lab", "target-27b-drafter");
+    write_config(&hub_drafter, &drafter_document(64));
+    let found_in_hub = paired_drafter_directory(&hub_target, &TARGET_27B)
+        .expect("the hub library lists")
+        .expect("the hub drafter pairs");
+    assert_eq!(found_in_hub.0, hub_drafter);
+    assert_eq!(found_in_hub.1.target_layer_count, Some(64));
+
     let library_root = tempfile::tempdir().expect("a temporary directory");
-    let target = library_root.path().join("acme").join("target-27b");
-    write_config(&target, &json!({"model_type": "qwen3_5"}));
-    let first_generation = library_root.path().join("aaa-lab").join("drafter");
-    write_config(&first_generation, &first_generation_drafter_document(64));
-    let second_generation = library_root.path().join("zzz-lab").join("drafter");
-    write_config(&second_generation, &drafter_document(64));
-    let (found_directory, found_configuration) = paired_drafter_directory(&target, &TARGET_27B)
-        .expect("the library lists")
-        .expect("a drafter pairs");
-    assert_eq!(found_directory, second_generation);
+    let plain_target = library_root.path().join("acme").join("target-27b");
+    write_config(&plain_target, &json!({"model_type": "qwen3_5"}));
+    let v1_drafter = library_root.path().join("aaa-lab").join("drafter");
+    write_config(&v1_drafter, &first_generation_drafter_document(64));
+    write_config(
+        &library_root.path().join("other").join("mismatched"),
+        &drafter_document(48),
+    );
     assert_eq!(
-        found_configuration.generation,
+        paired_drafter_directory(&plain_target, &TARGET_27B)
+            .expect("the library lists")
+            .expect("v1 drafter pairs when it is the only match")
+            .0,
+        v1_drafter
+    );
+
+    let v2_drafter = library_root.path().join("zzz-lab").join("drafter");
+    write_config(&v2_drafter, &drafter_document(64));
+    let (preferred_dir, preferred_config) = paired_drafter_directory(&plain_target, &TARGET_27B)
+        .expect("the library lists")
+        .expect("DFlash2 wins over DFlash v1");
+    assert_eq!(preferred_dir, v2_drafter);
+    assert_eq!(
+        preferred_config.generation,
         crate::speculative_decoding::dflash_drafter::DrafterGeneration::DFlash2
     );
 }
 
 #[test]
-fn should_use_a_dflash_library_drafter_when_it_is_the_only_one_that_pairs() {
-    let library_root = tempfile::tempdir().expect("a temporary directory");
-    let target = library_root.path().join("acme").join("target-27b");
-    write_config(&target, &json!({"model_type": "qwen3_5"}));
-    let first_generation = library_root.path().join("lab").join("drafter");
-    write_config(&first_generation, &first_generation_drafter_document(64));
-    let mismatched = library_root.path().join("other").join("drafter");
-    write_config(&mismatched, &drafter_document(48));
-    let (found_directory, _) = paired_drafter_directory(&target, &TARGET_27B)
-        .expect("the library lists")
-        .expect("a drafter pairs");
-    assert_eq!(found_directory, first_generation);
-}
+fn should_prefer_bundled_drafter_and_dflash_subdirectories_with_library_fallback() {
+    let synthetic_target = PathBuf::from("/library/community/ternary-27b");
+    assert!(is_bundled_drafter_directory(
+        &synthetic_target,
+        &synthetic_target.join(BUNDLED_DRAFTER_DIRECTORY_NAME),
+    ));
+    assert!(is_bundled_drafter_directory(
+        &synthetic_target,
+        &synthetic_target.join(COMMUNITY_DRAFTER_DIRECTORY_NAME),
+    ));
+    assert!(!is_bundled_drafter_directory(
+        &synthetic_target,
+        &PathBuf::from("/library/lab/a-library-drafter"),
+    ));
+    assert!(!is_bundled_drafter_directory(
+        &synthetic_target,
+        &synthetic_target.join("mtp"),
+    ));
+    assert!(!is_bundled_drafter_directory(
+        &synthetic_target,
+        &synthetic_target
+    ));
 
-#[test]
-fn should_keep_a_bundled_dflash_drafter_over_a_dflash2_library_drafter() {
     let library_root = tempfile::tempdir().expect("a temporary directory");
-    let target = library_root.path().join("acme").join("target-27b");
+    let target = library_root.path().join("local").join("target-27b-drafted");
     write_config(&target, &json!({"model_type": "qwen3_5"}));
-    let bundled = target.join(BUNDLED_DRAFTER_DIRECTORY_NAME);
-    write_config(&bundled, &first_generation_drafter_document(64));
-    write_config(
-        &library_root.path().join("lab").join("drafter"),
-        &drafter_document(64),
-    );
-    let (found_directory, _) = paired_drafter_directory(&target, &TARGET_27B)
-        .expect("the library lists")
-        .expect("a drafter pairs");
-    assert_eq!(found_directory, bundled);
-}
+    let library_drafter = library_root.path().join("lab").join("a-library-drafter");
+    write_config(&library_drafter, &drafter_document(64));
 
-/// Community packs keep the drafter in `dflash`, so that loaders globbing
-/// `model*.safetensors` at the root do not read it as target weights; it is
-/// the model's own drafter all the same.
-#[test]
-fn should_find_a_drafter_bundled_in_a_dflash_folder() {
-    let library_root = tempfile::tempdir().expect("a temporary directory");
-    let target = library_root.path().join("community").join("ternary-27b");
-    write_config(&target, &json!({"model_type": "prism_hadamard_qwen35"}));
     let community_drafter = target.join(COMMUNITY_DRAFTER_DIRECTORY_NAME);
     write_config(&community_drafter, &drafter_document(64));
-    write_config(
-        &library_root.path().join("lab").join("a-library-drafter"),
-        &drafter_document(64),
+    assert_eq!(
+        paired_drafter_directory(&target, &TARGET_27B)
+            .expect("lists")
+            .expect("community dflash folder beats library")
+            .0,
+        community_drafter
     );
 
-    let (found_directory, _) = paired_drafter_directory(&target, &TARGET_27B)
-        .expect("the library lists")
-        .expect("the bundled drafter pairs");
+    // Bundled `drafter` (even v1) wins over both `dflash` (v2) and any library drafter.
+    let bundled_drafter = target.join(BUNDLED_DRAFTER_DIRECTORY_NAME);
+    write_config(&bundled_drafter, &first_generation_drafter_document(64));
+    assert_eq!(
+        paired_drafter_directory(&target, &TARGET_27B)
+            .expect("lists")
+            .expect("bundled drafter folder beats dflash and library")
+            .0,
+        bundled_drafter
+    );
 
-    assert_eq!(found_directory, community_drafter);
-    assert!(is_bundled_drafter_directory(&target, &found_directory));
+    // When both bundled subdirectories fail to pair, discovery falls back to the library.
+    write_config(&bundled_drafter, &drafter_document(40));
+    write_config(&community_drafter, &drafter_document(40));
+    assert_eq!(
+        paired_drafter_directory(&target, &TARGET_27B)
+            .expect("lists")
+            .expect("library drafter serves as fallback")
+            .0,
+        library_drafter
+    );
 }
 
 #[test]
-fn should_try_the_drafter_folder_before_the_dflash_folder() {
+fn should_return_none_when_library_or_bundled_drafters_mismatch_or_fail_to_parse() {
     let library_root = tempfile::tempdir().expect("a temporary directory");
-    let target = library_root.path().join("local").join("target-27b");
+    let target = library_root.path().join("acme").join("target-27b");
     write_config(&target, &json!({"model_type": "qwen3_5"}));
-    let astronomical_drafter = target.join(BUNDLED_DRAFTER_DIRECTORY_NAME);
-    write_config(
-        &astronomical_drafter,
-        &first_generation_drafter_document(64),
-    );
-    write_config(
-        &target.join(COMMUNITY_DRAFTER_DIRECTORY_NAME),
-        &drafter_document(64),
+    assert!(
+        paired_drafter_directory(&target, &TARGET_27B)
+            .expect("target-only library lists")
+            .is_none()
     );
 
-    let (found_directory, _) = paired_drafter_directory(&target, &TARGET_27B)
-        .expect("the library lists")
-        .expect("a bundled drafter pairs");
-
-    assert_eq!(found_directory, astronomical_drafter);
-}
-
-#[test]
-fn should_pass_over_a_dflash_folder_that_does_not_pair() {
-    let library_root = tempfile::tempdir().expect("a temporary directory");
-    let target = library_root.path().join("community").join("ternary-27b");
-    write_config(&target, &json!({"model_type": "prism_hadamard_qwen35"}));
     write_config(
         &target.join(COMMUNITY_DRAFTER_DIRECTORY_NAME),
         &drafter_document(40),
     );
+    write_config(
+        &library_root.path().join("lab").join("wrong-layers"),
+        &drafter_document(48),
+    );
+    let mut other_architecture = drafter_document(64);
+    other_architecture["architectures"] = json!(["SomeOtherDraftModel"]);
+    write_config(
+        &library_root.path().join("lab").join("other-kind"),
+        &other_architecture,
+    );
+    let broken_dir = library_root.path().join("lab").join("broken");
+    std::fs::create_dir_all(&broken_dir).expect("broken directory created");
+    std::fs::write(broken_dir.join("config.json"), b"not json").expect("broken config written");
 
     assert!(
         paired_drafter_directory(&target, &TARGET_27B)
-            .expect("the library lists")
+            .expect("library with invalid candidates lists")
             .is_none()
     );
 }
 
 #[test]
-fn should_not_call_a_library_drafter_or_another_folder_bundled() {
-    let target = PathBuf::from("/library/community/ternary-27b");
-
-    assert!(is_bundled_drafter_directory(
-        &target,
-        &target.join("drafter")
-    ));
-    assert!(!is_bundled_drafter_directory(
-        &target,
-        &PathBuf::from("/library/lab/a-library-drafter")
-    ));
-    assert!(!is_bundled_drafter_directory(&target, &target.join("mtp")));
-    assert!(!is_bundled_drafter_directory(&target, &target));
-}
-
-#[test]
-fn should_refuse_single_stream_drafter_on_multi_lane_target_without_tap_support() {
+fn should_discover_speculators_dflash2_and_pair_pre_layer_multi_lane_targets_up_to_final_mixer() {
     let library_root = tempfile::tempdir().expect("a temporary directory");
-    let target = library_root.path().join("acme").join("qwen4-35b");
-    write_config(&target, &json!({"model_type": "qwen4_moe"}));
-    let mut drafter = drafter_document(40);
-    drafter["hidden_size"] = json!(2048);
-    drafter["dflash_config"]["target_layer_ids"] = json!([19, 23, 27, 31, 35]);
-    write_config(&library_root.path().join("lab").join("dflash2"), &drafter);
+    let target_27b = library_root.path().join("acme").join("target-27b");
+    write_config(&target_27b, &json!({"model_type": "qwen3_5"}));
+    let bundled_27b = target_27b.join(BUNDLED_DRAFTER_DIRECTORY_NAME);
+    let mut speculators_27b =
+        super::dflash_drafter::drafter_configuration_tests::speculators_27b_dflash2_document();
+    write_config(&bundled_27b, &speculators_27b);
+    let found_27b = paired_drafter_directory(&target_27b, &TARGET_27B)
+        .expect("lists")
+        .expect("speculators DFlash2 pairs");
+    assert_eq!(found_27b.0, bundled_27b);
+    assert_eq!(found_27b.1.head_dimension, 256);
 
-    let unsupported_multi_lane = DrafterPairing {
+    speculators_27b["speculators_config"]["algorithm"] = json!("dspark");
+    write_config(&bundled_27b, &speculators_27b);
+    assert!(
+        paired_drafter_directory(&target_27b, &TARGET_27B)
+            .expect("lists")
+            .is_none()
+    );
+
+    let qwen4_target = library_root.path().join("acme").join("qwen4-35b");
+    write_config(&qwen4_target, &json!({"model_type": "qwen4_moe"}));
+    let qwen4_drafter_dir = qwen4_target.join(BUNDLED_DRAFTER_DIRECTORY_NAME);
+    let mut qwen4_speculator =
+        super::dflash_drafter::drafter_configuration_tests::speculators_qwen4_35b_dflash2_document(
+        );
+    let multi_lane_40 = DrafterPairing {
         target_layer_count: 40,
         target_hidden_size: 2048,
         target_vocabulary_size: 248_320,
         target_residual_lane_count: 4,
+        supports_multi_lane_single_stream_taps: true,
+    };
+    for valid_last_tap in [39, 40] {
+        qwen4_speculator["aux_hidden_state_layer_ids"] = json!([0, 3, 28, 35, valid_last_tap]);
+        write_config(&qwen4_drafter_dir, &qwen4_speculator);
+        assert_eq!(
+            paired_drafter_directory(&qwen4_target, &multi_lane_40)
+                .expect("lists")
+                .expect("pre-layer taps up to final mixer pair")
+                .0,
+            qwen4_drafter_dir
+        );
+    }
+
+    let single_stream_40 = DrafterPairing {
+        target_residual_lane_count: 1,
         supports_multi_lane_single_stream_taps: false,
+        ..multi_lane_40
     };
     assert!(
-        paired_drafter_directory(&target, &unsupported_multi_lane)
-            .expect("the library lists")
+        paired_drafter_directory(&qwen4_target, &single_stream_40)
+            .expect("lists")
+            .is_none()
+    );
+
+    qwen4_speculator["aux_hidden_state_layer_ids"] = json!([0, 3, 28, 35, 41]);
+    write_config(&qwen4_drafter_dir, &qwen4_speculator);
+    assert!(
+        paired_drafter_directory(&qwen4_target, &multi_lane_40)
+            .expect("lists")
             .is_none()
     );
 }
 
 #[test]
-fn should_pair_null_target_layer_count_drafter_with_supported_multi_lane_target_within_bounds() {
+fn should_enforce_multi_lane_tap_support_and_post_layer_bounds_for_null_target_count_drafters() {
     let library_root = tempfile::tempdir().expect("a temporary directory");
     let target = library_root.path().join("acme").join("qwen4-35b");
     write_config(&target, &json!({"model_type": "qwen4_moe"}));
@@ -362,124 +300,44 @@ fn should_pair_null_target_layer_count_drafter_with_supported_multi_lane_target_
     let drafter_dir = library_root.path().join("lab").join("qwen4-dflash2");
     write_config(&drafter_dir, &drafter);
 
-    let supported_40_layer = DrafterPairing {
+    let unsupported_multi_lane = DrafterPairing {
         target_layer_count: 40,
         target_hidden_size: 2048,
         target_vocabulary_size: 248_320,
         target_residual_lane_count: 4,
-        supports_multi_lane_single_stream_taps: true,
-    };
-    let found = paired_drafter_directory(&target, &supported_40_layer)
-        .expect("the library lists")
-        .expect("the drafter pairs");
-    assert_eq!(found.0, drafter_dir);
-
-    // Boundary: multi-lane targets capture layer L < N-1 from layer L+1's
-    // attention hyper-connection and layer N-1 from the final hyper_connection_mixer,
-    // so a 36-layer target supplies tap 35 while a 35-layer target rejects it.
-    let exact_last_layer_target = DrafterPairing {
-        target_layer_count: 36,
-        ..supported_40_layer
-    };
-    assert_eq!(
-        paired_drafter_directory(&target, &exact_last_layer_target)
-            .expect("the library lists")
-            .expect("tap 35 is the final layer of a 36-layer multi-lane target")
-            .0,
-        drafter_dir
-    );
-    let out_of_bounds_tap_target = DrafterPairing {
-        target_layer_count: 35,
-        ..supported_40_layer
-    };
-    assert!(
-        paired_drafter_directory(&target, &out_of_bounds_tap_target)
-            .expect("the library lists")
-            .is_none()
-    );
-}
-
-#[test]
-fn should_discover_speculators_dflash2_drafter_and_ignore_non_dflash_speculators() {
-    let library_root = tempfile::tempdir().expect("a temporary directory");
-    let target = library_root.path().join("acme").join("target-27b");
-    write_config(&target, &json!({"model_type": "qwen3_5"}));
-
-    let speculators_drafter = target.join(BUNDLED_DRAFTER_DIRECTORY_NAME);
-    let speculators_document =
-        super::dflash_drafter::drafter_configuration_tests::speculators_27b_dflash2_document();
-    write_config(&speculators_drafter, &speculators_document);
-
-    let found = paired_drafter_directory(&target, &TARGET_27B)
-        .expect("the library lists")
-        .expect("the speculators drafter pairs");
-    assert_eq!(found.0, speculators_drafter);
-    assert_eq!(found.1.head_dimension, 256);
-
-    let mut dspark_document = speculators_document;
-    dspark_document["speculators_config"]["algorithm"] = json!("dspark");
-    write_config(&speculators_drafter, &dspark_document);
-    assert!(
-        paired_drafter_directory(&target, &TARGET_27B)
-            .expect("the library lists")
-            .is_none()
-    );
-}
-
-#[test]
-fn should_pair_pre_layer_speculators_on_multi_lane_targets_up_to_final_mixer_and_reject_overflow() {
-    let library_root = tempfile::tempdir().expect("a temporary directory");
-    let target = library_root.path().join("acme").join("qwen4-35b");
-    write_config(&target, &json!({"model_type": "qwen4_moe"}));
-    let drafter_dir = target.join(BUNDLED_DRAFTER_DIRECTORY_NAME);
-    let mut speculator =
-        super::dflash_drafter::drafter_configuration_tests::speculators_qwen4_35b_dflash2_document(
-        );
-    write_config(&drafter_dir, &speculator);
-
-    let multi_lane_40 = DrafterPairing {
-        target_layer_count: 40,
-        target_hidden_size: 2048,
-        target_vocabulary_size: 248_320,
-        target_residual_lane_count: 4,
-        supports_multi_lane_single_stream_taps: true,
-    };
-    assert_eq!(
-        paired_drafter_directory(&target, &multi_lane_40)
-            .expect("the library lists")
-            .expect("pre-layer [0, 3, 28, 35, 39] pairs with 40-layer multi-lane target")
-            .0,
-        drafter_dir
-    );
-
-    speculator["aux_hidden_state_layer_ids"] = json!([0, 3, 28, 35, 40]);
-    write_config(&drafter_dir, &speculator);
-    assert_eq!(
-        paired_drafter_directory(&target, &multi_lane_40)
-            .expect("the library lists")
-            .expect("pre-layer final mixer tap 40 pairs with 40-layer multi-lane target")
-            .0,
-        drafter_dir
-    );
-
-    let single_stream_40 = DrafterPairing {
-        target_residual_lane_count: 1,
         supports_multi_lane_single_stream_taps: false,
-        ..multi_lane_40
     };
     assert!(
-        paired_drafter_directory(&target, &single_stream_40)
-            .expect("the library lists")
-            .is_none(),
-        "single-stream 40-layer target must reject tap 40"
+        paired_drafter_directory(&target, &unsupported_multi_lane)
+            .expect("lists")
+            .is_none()
     );
 
-    speculator["aux_hidden_state_layer_ids"] = json!([0, 3, 28, 35, 41]);
-    write_config(&drafter_dir, &speculator);
+    // Multi-lane targets capture layer L < N-1 from layer L+1 and layer N-1 from the final mixer,
+    // so tap 35 pairs on 40-layer and boundary 36-layer targets, and is refused on 35-layer targets.
+    for valid_layer_count in [40, 36] {
+        let supported_pairing = DrafterPairing {
+            target_layer_count: valid_layer_count,
+            supports_multi_lane_single_stream_taps: true,
+            ..unsupported_multi_lane
+        };
+        assert_eq!(
+            paired_drafter_directory(&target, &supported_pairing)
+                .expect("lists")
+                .expect("pairs within multi-lane tap bounds")
+                .0,
+            drafter_dir
+        );
+    }
+
+    let short_35_layer = DrafterPairing {
+        target_layer_count: 35,
+        supports_multi_lane_single_stream_taps: true,
+        ..unsupported_multi_lane
+    };
     assert!(
-        paired_drafter_directory(&target, &multi_lane_40)
-            .expect("the library lists")
-            .is_none(),
-        "40-layer multi-lane target must reject tap 41"
+        paired_drafter_directory(&target, &short_35_layer)
+            .expect("lists")
+            .is_none()
     );
 }

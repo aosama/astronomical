@@ -67,13 +67,13 @@ fn store_of(
     (shard_directory, store)
 }
 
-fn bf16_tensor(name: &'static str, shape: Vec<usize>, value: [u8; 2]) -> StoredFixtureTensor {
-    let value_count = shape.iter().product::<usize>();
+fn bf16_tensor(name: &'static str, shape: Vec<usize>, bf16_bytes: [u8; 2]) -> StoredFixtureTensor {
+    let element_count = shape.iter().product::<usize>();
     StoredFixtureTensor {
         name,
         dtype: "BF16",
         shape,
-        payload: value.repeat(value_count),
+        payload: bf16_bytes.repeat(element_count),
     }
 }
 
@@ -103,124 +103,65 @@ fn packed_transformer_projection() -> Vec<StoredFixtureTensor> {
 
 #[test]
 #[file_serial]
-fn should_return_bf16_kernels_untouched_in_the_bf16_layout() {
+fn should_load_bf16_and_4bit_tensors_and_refuse_missing_or_mismatched_weights() {
     let runtime = initialize_test_runtime();
-    let (_shard_directory, store) = store_of(
+    let vae_kernel = [bf16_tensor(
+        "decoder.conv_in.weight",
+        vec![2, 1, 1, 3],
+        BF16_ONE,
+    )];
+
+    let (_bf16_dir, bf16_vae_store) = store_of(
         &runtime,
         Flux2KleinWeightLayout::DiffusersBf16,
         Flux2KleinComponent::Vae,
-        &[bf16_tensor(
-            "decoder.conv_in.weight",
-            vec![2, 1, 1, 3],
-            BF16_ONE,
-        )],
+        &vae_kernel,
     );
-
-    let kernel = store
+    let untouched_kernel = bf16_vae_store
         .dense(&runtime, "decoder.conv_in.weight")
-        .expect("the kernel should load");
+        .expect("the BF16 kernel should load");
+    assert_eq!(untouched_kernel.shape(), vec![2, 1, 1, 3]);
 
-    assert_eq!(kernel.shape(), vec![2, 1, 1, 3]);
-}
-
-#[test]
-#[file_serial]
-fn should_return_4bit_vae_kernels_in_the_diffusers_order() {
-    let runtime = initialize_test_runtime();
-    let (_shard_directory, store) = store_of(
+    let (_affine_vae_dir, affine_vae_store) = store_of(
         &runtime,
         Flux2KleinWeightLayout::MlxAffine4Bit,
         Flux2KleinComponent::Vae,
-        &[bf16_tensor(
-            "decoder.conv_in.weight",
-            vec![2, 1, 1, 3],
-            BF16_ONE,
-        )],
+        &vae_kernel,
     );
-
-    let kernel = store
+    let reordered_kernel = affine_vae_store
         .dense(&runtime, "decoder.conv_in.weight")
-        .expect("the kernel should load");
+        .expect("the 4-bit VAE kernel should load");
+    assert_eq!(reordered_kernel.shape(), vec![2, 3, 1, 1]);
 
-    assert_eq!(kernel.shape(), vec![2, 3, 1, 1]);
-}
-
-#[test]
-#[file_serial]
-fn should_dequantize_a_packed_projection_found_by_its_diffusers_name() {
-    let runtime = initialize_test_runtime();
-    let (_shard_directory, store) = store_of(
+    let (_transformer_dir, transformer_store) = store_of(
         &runtime,
         Flux2KleinWeightLayout::MlxAffine4Bit,
         Flux2KleinComponent::Transformer,
         &packed_transformer_projection(),
     );
-
-    let dense_projection = store
+    let dense_projection = transformer_store
         .dense(&runtime, PACKED_PROJECTION_NAME)
         .expect("the packed projection should dequantize");
-
     assert_eq!(dense_projection.shape(), vec![64, 64]);
     let dense_values = runtime
         .astype(&dense_projection, MlxDtype::Float32)
         .and_then(|float32_projection| float32_projection.to_vec_f32())
         .expect("the projection should evaluate");
     assert!(dense_values.iter().all(|dense_value| *dense_value == 2.0));
-}
 
-#[test]
-#[file_serial]
-fn should_keep_a_packed_projection_packed_when_bound_as_a_weight() {
-    let runtime = initialize_test_runtime();
-    let (_shard_directory, store) = store_of(
-        &runtime,
-        Flux2KleinWeightLayout::MlxAffine4Bit,
-        Flux2KleinComponent::Transformer,
-        &packed_transformer_projection(),
-    );
-
-    let projection = store
+    let bound_projection = transformer_store
         .weight(PACKED_PROJECTION_NAME, &[64, 64])
         .expect("the packed projection should bind");
-
-    assert!(matches!(projection, Flux2KleinWeight::Affine4Bit(_)));
-    assert_eq!(projection.arrays().len(), 3);
-}
-
-#[test]
-#[file_serial]
-fn should_refuse_a_packed_projection_bound_at_another_logical_shape() {
-    let runtime = initialize_test_runtime();
-    let (_shard_directory, store) = store_of(
-        &runtime,
-        Flux2KleinWeightLayout::MlxAffine4Bit,
-        Flux2KleinComponent::Transformer,
-        &packed_transformer_projection(),
-    );
-
-    let refusal = store.weight(PACKED_PROJECTION_NAME, &[64, 128]);
+    assert!(matches!(bound_projection, Flux2KleinWeight::Affine4Bit(_)));
+    assert_eq!(bound_projection.arrays().len(), 3);
 
     assert!(matches!(
-        refusal,
+        transformer_store.weight(PACKED_PROJECTION_NAME, &[64, 128]),
         Err(Flux2KleinTensorStoreError::QuantizedLinear(_))
     ));
-}
-
-#[test]
-#[file_serial]
-fn should_report_a_tensor_no_shard_holds_as_missing() {
-    let runtime = initialize_test_runtime();
-    let (_shard_directory, store) = store_of(
-        &runtime,
-        Flux2KleinWeightLayout::MlxAffine4Bit,
-        Flux2KleinComponent::Transformer,
-        &packed_transformer_projection(),
-    );
-
-    let refusal = store.dense(&runtime, "proj_out.weight");
-
     assert!(matches!(
-        refusal,
-        Err(Flux2KleinTensorStoreError::MissingTensor { tensor_name, .. }) if tensor_name == "proj_out.weight"
+        transformer_store.dense(&runtime, "proj_out.weight"),
+        Err(Flux2KleinTensorStoreError::MissingTensor { tensor_name, .. })
+            if tensor_name == "proj_out.weight"
     ));
 }

@@ -37,110 +37,37 @@ fn collector() -> AstroSsdPromptCacheBoundaryCheckpointCollector {
     .expect("the collector should open")
 }
 
-#[test]
-#[file_serial]
-fn should_record_a_forgotten_layer_again_with_the_redone_values() {
-    let _runtime = initialize_test_runtime();
-    let mut collector = collector();
-    collector
-        .record_linear_attention_layer(LAYER_INDEX, boundary_states(10), boundary_states(20))
-        .expect("the layer should record");
-    collector.forget_linear_attention_layer(LAYER_INDEX);
-    assert!(collector.layer_evaluation_arrays(LAYER_INDEX).is_empty());
-    collector
-        .record_linear_attention_layer(LAYER_INDEX, boundary_states(30), boundary_states(40))
-        .expect("a forgotten layer should record again");
-    let checkpoints = collector
-        .complete()
-        .expect("every boundary should hold the full layout");
-    let recorded_convolution_states: Vec<Vec<u32>> = checkpoints
-        .iter()
-        .map(|checkpoint| {
-            checkpoint.recurrent_snapshot_tensors
-                [&format!("layer_{LAYER_INDEX}_linear.convolution")]
-                .to_vec_u32()
-                .expect("the recorded state should read back")
-        })
-        .collect();
-    assert_eq!(recorded_convolution_states, vec![vec![30], vec![31]]);
-}
-
-#[test]
-#[file_serial]
-fn should_refuse_to_record_a_layer_twice_without_forgetting_it() {
-    let _runtime = initialize_test_runtime();
-    let mut collector = collector();
-    collector
-        .record_linear_attention_layer(LAYER_INDEX, boundary_states(10), boundary_states(20))
-        .expect("the layer should record");
-    assert!(
-        collector
-            .record_linear_attention_layer(LAYER_INDEX, boundary_states(30), boundary_states(40))
-            .is_err()
-    );
-}
-
-#[test]
-#[file_serial]
-fn should_leave_other_layers_alone_when_forgetting_one_that_recorded_nothing() {
-    let _runtime = initialize_test_runtime();
-    let mut collector = collector();
-    collector
-        .record_linear_attention_layer(LAYER_INDEX, boundary_states(10), boundary_states(20))
-        .expect("the layer should record");
-    collector.forget_linear_attention_layer(LAYER_INDEX + 1);
-    assert_eq!(
-        collector.layer_evaluation_arrays(LAYER_INDEX).len(),
-        2 * BOUNDARY_TOKENS.len()
-    );
-    assert!(collector.complete().is_ok());
-}
-
-#[test]
-#[file_serial]
-fn should_record_and_forget_named_family_boundary_tensors_per_layer() {
-    let _runtime = initialize_test_runtime();
-    let mut collector = AstroSsdPromptCacheBoundaryCheckpointCollector::new(
-        BOUNDARY_TOKENS.to_vec(),
-        2,
-        BLOCK_TOKEN_COUNT,
-    )
-    .expect("the collector should open");
-    assert!(collector.captures_family_boundaries());
-
-    collector
-        .record_named_layer_tensors(
-            LAYER_INDEX,
-            "qwen4.ngram_convolution_window",
-            boundary_states(10),
-        )
-        .expect("named family convolution window should record");
-    collector
-        .record_named_layer_tensors(LAYER_INDEX, "qwen4.ngram_context", boundary_states(20))
-        .expect("named family context should record");
-    assert_eq!(
-        collector.layer_evaluation_arrays(LAYER_INDEX).len(),
-        2 * BOUNDARY_TOKENS.len()
-    );
-
-    collector.forget_linear_attention_layer(LAYER_INDEX);
-    assert!(collector.layer_evaluation_arrays(LAYER_INDEX).is_empty());
-
-    collector
-        .record_named_layer_tensors(
-            LAYER_INDEX,
-            "qwen4.ngram_convolution_window",
-            boundary_states(30),
-        )
-        .expect("forgotten named family convolution window should record again");
-    collector
-        .record_named_layer_tensors(LAYER_INDEX, "qwen4.ngram_context", boundary_states(40))
-        .expect("forgotten named family context should record again");
-
-    let checkpoints = collector
+fn assert_named_family_boundary_checkpoints_record_forget_and_complete() {
+    let mut family_collector = collector();
+    assert!(family_collector.captures_family_boundaries());
+    for (base_offset, should_forget_after) in [(10_u32, true), (30_u32, false)] {
+        family_collector
+            .record_named_layer_tensors(
+                LAYER_INDEX,
+                "qwen4.ngram_convolution_window",
+                boundary_states(base_offset),
+            )
+            .expect("named family convolution window should record");
+        family_collector
+            .record_named_layer_tensors(
+                LAYER_INDEX,
+                "qwen4.ngram_context",
+                boundary_states(base_offset + 10),
+            )
+            .expect("named family context should record");
+        if should_forget_after {
+            family_collector.forget_linear_attention_layer(LAYER_INDEX);
+            assert!(
+                family_collector
+                    .layer_evaluation_arrays(LAYER_INDEX)
+                    .is_empty()
+            );
+        }
+    }
+    let family_checkpoints = family_collector
         .complete()
         .expect("every boundary should hold the full family layout");
-    let recorded_context: Vec<Vec<u32>> = checkpoints
+    let recorded_context: Vec<Vec<u32>> = family_checkpoints
         .iter()
         .map(|checkpoint| {
             checkpoint.recurrent_snapshot_tensors
@@ -154,21 +81,67 @@ fn should_record_and_forget_named_family_boundary_tensors_per_layer() {
 
 #[test]
 #[file_serial]
-fn should_reject_named_family_boundary_tensors_with_wrong_boundary_count() {
+fn should_record_forget_and_complete_linear_and_family_boundary_checkpoints() {
     let _runtime = initialize_test_runtime();
-    let mut collector = collector();
-    let single_state =
-        vec![MlxArray::from_u32(&[7], &[1]).expect("a single boundary state should upload")];
 
-    assert!(
-        collector
-            .record_named_layer_tensors(LAYER_INDEX, "qwen4.ngram_context", single_state)
-            .is_err()
+    let mut linear_collector = collector();
+    linear_collector
+        .record_linear_attention_layer(LAYER_INDEX, boundary_states(10), boundary_states(20))
+        .expect("the layer should record");
+    linear_collector.forget_linear_attention_layer(LAYER_INDEX + 1);
+    assert_eq!(
+        linear_collector.layer_evaluation_arrays(LAYER_INDEX).len(),
+        2 * BOUNDARY_TOKENS.len()
     );
+    linear_collector.forget_linear_attention_layer(LAYER_INDEX);
+    assert!(
+        linear_collector
+            .layer_evaluation_arrays(LAYER_INDEX)
+            .is_empty()
+    );
+    linear_collector
+        .record_linear_attention_layer(LAYER_INDEX, boundary_states(30), boundary_states(40))
+        .expect("a forgotten layer should record again");
+    let linear_checkpoints = linear_collector
+        .complete()
+        .expect("every boundary should hold the full linear layout");
+    let recorded_convolution_states: Vec<Vec<u32>> = linear_checkpoints
+        .iter()
+        .map(|checkpoint| {
+            checkpoint.recurrent_snapshot_tensors
+                [&format!("layer_{LAYER_INDEX}_linear.convolution")]
+                .to_vec_u32()
+                .expect("the recorded state should read back")
+        })
+        .collect();
+    assert_eq!(recorded_convolution_states, vec![vec![30], vec![31]]);
+
+    assert_named_family_boundary_checkpoints_record_forget_and_complete();
 }
 
 #[test]
-fn should_disable_family_boundary_capture_for_row_checkpoint_collectors() {
+#[file_serial]
+fn should_reject_duplicate_or_misaligned_records_and_disable_family_capture_on_row_collectors() {
+    let _runtime = initialize_test_runtime();
+    let mut duplicate_collector = collector();
+    duplicate_collector
+        .record_linear_attention_layer(LAYER_INDEX, boundary_states(10), boundary_states(20))
+        .expect("the first record should succeed");
+    assert!(
+        duplicate_collector
+            .record_linear_attention_layer(LAYER_INDEX, boundary_states(30), boundary_states(40))
+            .is_err()
+    );
+
+    let mut misaligned_collector = collector();
+    let single_state =
+        vec![MlxArray::from_u32(&[7], &[1]).expect("a single boundary state should upload")];
+    assert!(
+        misaligned_collector
+            .record_named_layer_tensors(LAYER_INDEX, "qwen4.ngram_context", single_state)
+            .is_err()
+    );
+
     let row_collector =
         AstroSsdPromptCacheBoundaryCheckpointCollector::after_every_row_but_the_last(4, 2)
             .expect("the row collector should open");

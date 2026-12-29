@@ -52,124 +52,73 @@ fn questions_from(questions_json: &str) -> OrderedJsonValue {
 }
 
 #[test]
-fn should_choose_the_named_decision_model() {
-    let discovered_models = [decision_model("decider-a"), decision_model("decider-b")];
+fn should_resolve_named_and_unnamed_decision_models_following_residency_and_default_precedence() {
+    let pair_catalog = [decision_model("decider-a"), decision_model("decider-b")];
+    assert_eq!(
+        resolve_decisions_model(&pair_catalog, None, Some("decider-b")),
+        Ok("decider-b".to_owned())
+    );
+    assert_eq!(
+        resolve_decisions_model(&pair_catalog, Some("decider-b"), None),
+        Ok("decider-b".to_owned())
+    );
 
-    let resolved_model_id = resolve_decisions_model(&discovered_models, None, Some("decider-b"));
+    let single_decider_catalog = [chat_model("chatter"), decision_model("decider-a")];
+    assert_eq!(
+        resolve_decisions_model(&single_decider_catalog, Some("chatter"), None),
+        Ok("decider-a".to_owned())
+    );
 
-    assert_eq!(resolved_model_id, Ok("decider-b".to_owned()));
+    let default_model_id = config::BUILTIN_DEFAULT_DECISION_MODEL_ID;
+    let bundled_model_id = format!("{default_model_id}-multilingual");
+    let builtin_catalog = [
+        decision_model(&bundled_model_id),
+        decision_model(default_model_id),
+    ];
+    assert_eq!(
+        resolve_decisions_model(&builtin_catalog, Some("chatter"), None),
+        Ok(default_model_id.to_owned())
+    );
+    assert_eq!(
+        resolve_decisions_model(&builtin_catalog, Some(&bundled_model_id), None),
+        Ok(bundled_model_id)
+    );
 }
 
 #[test]
-fn should_refuse_a_named_model_that_is_not_installed() {
-    let discovered_models = [decision_model("decider-a")];
-
-    let resolved_model_id = resolve_decisions_model(&discovered_models, None, Some("missing"));
-
+fn should_reject_missing_non_decision_ambiguous_or_uninstalled_decision_model_resolutions() {
+    let mixed_catalog = [chat_model("chatter"), decision_model("decider-a")];
     assert_eq!(
-        resolved_model_id,
+        resolve_decisions_model(&mixed_catalog, None, Some("missing")),
         Err(DecisionsModelResolutionError::ModelNotFound)
     );
-}
-
-#[test]
-fn should_refuse_a_named_model_that_cannot_decide() {
-    let discovered_models = [chat_model("chatter"), decision_model("decider-a")];
-
-    let resolved_model_id = resolve_decisions_model(&discovered_models, None, Some("chatter"));
-
     assert_eq!(
-        resolved_model_id,
+        resolve_decisions_model(&mixed_catalog, None, Some("chatter")),
         Err(DecisionsModelResolutionError::ModelCannotDecide)
     );
-}
 
-#[test]
-fn should_choose_the_only_installed_decision_model_when_none_is_named() {
-    let discovered_models = [chat_model("chatter"), decision_model("decider-a")];
-
-    let resolved_model_id = resolve_decisions_model(&discovered_models, Some("chatter"), None);
-
-    assert_eq!(resolved_model_id, Ok("decider-a".to_owned()));
-}
-
-#[test]
-fn should_keep_the_resident_decision_model_when_several_are_installed() {
-    let discovered_models = [decision_model("decider-a"), decision_model("decider-b")];
-
-    let resolved_model_id = resolve_decisions_model(&discovered_models, Some("decider-b"), None);
-
-    assert_eq!(resolved_model_id, Ok("decider-b".to_owned()));
-}
-
-#[test]
-fn should_refuse_to_guess_between_several_decision_models() {
-    let discovered_models = [decision_model("decider-b"), decision_model("decider-a")];
-
-    let resolved_model_id = resolve_decisions_model(&discovered_models, Some("chatter"), None);
-
+    let ambiguous_catalog = [decision_model("decider-b"), decision_model("decider-a")];
     assert_eq!(
-        resolved_model_id,
+        resolve_decisions_model(&ambiguous_catalog, Some("chatter"), None),
         Err(
             DecisionsModelResolutionError::SeveralDecisionModelsInstalled {
                 installed_model_ids: vec!["decider-a".to_owned(), "decider-b".to_owned()],
             }
-        ),
-        "the installed ids are listed in a stable order"
+        )
     );
-}
-
-#[test]
-fn should_prefer_the_default_decision_model_when_several_are_installed() {
-    let default_model_id = config::BUILTIN_DEFAULT_DECISION_MODEL_ID;
-    let bundled_model_id = format!("{default_model_id}-multilingual");
-    let discovered_models = [
-        decision_model(&bundled_model_id),
-        decision_model(default_model_id),
-    ];
-
-    let resolved_model_id = resolve_decisions_model(&discovered_models, Some("chatter"), None);
-
-    assert_eq!(resolved_model_id, Ok(default_model_id.to_owned()));
-}
-
-#[test]
-fn should_keep_a_resident_decision_model_over_the_default_one() {
-    let default_model_id = config::BUILTIN_DEFAULT_DECISION_MODEL_ID;
-    let bundled_model_id = format!("{default_model_id}-multilingual");
-    let discovered_models = [
-        decision_model(default_model_id),
-        decision_model(&bundled_model_id),
-    ];
-
-    let resolved_model_id =
-        resolve_decisions_model(&discovered_models, Some(&bundled_model_id), None);
-
-    assert_eq!(resolved_model_id, Ok(bundled_model_id));
-}
-
-#[test]
-fn should_report_that_no_decision_model_is_installed() {
-    let resolved_model_id = resolve_decisions_model(&[chat_model("chatter")], None, None);
 
     assert_eq!(
-        resolved_model_id,
+        resolve_decisions_model(&[chat_model("chatter")], None, None),
+        Err(DecisionsModelResolutionError::NoDecisionModelInstalled)
+    );
+    assert_eq!(
+        resolve_decisions_model(&[], None, None),
         Err(DecisionsModelResolutionError::NoDecisionModelInstalled)
     );
 }
 
 #[test]
-fn should_report_no_decision_model_when_nothing_is_installed_at_all() {
-    let resolved_model_id = resolve_decisions_model(&[], None, None);
-
-    assert_eq!(
-        resolved_model_id,
-        Err(DecisionsModelResolutionError::NoDecisionModelInstalled)
-    );
-}
-
-#[test]
-fn should_build_a_command_that_carries_the_request_as_written() {
+fn should_build_ordered_decisions_command_and_reject_non_object_or_empty_questions() {
     let questions = questions_from(
         r#"{"zeta": {"type": "noul", "instructions": "Z?"}, "alpha": {"type": "noul", "instructions": "A?"}}"#,
     );
@@ -178,39 +127,23 @@ fn should_build_a_command_that_carries_the_request_as_written() {
     let decisions_command =
         build_decisions_command(7, "decider-a", state.clone(), questions.clone())
             .expect("well-formed questions should build a command");
-
     assert_eq!(
         decisions_command.request_id,
         ipc_protocol::RequestId::new(7)
     );
     assert_eq!(decisions_command.model, "decider-a");
     assert_eq!(decisions_command.state, state);
-    assert_eq!(
-        decisions_command.questions, questions,
-        "the questions keep the order the caller wrote them in"
-    );
-}
+    assert_eq!(decisions_command.questions, questions);
 
-#[test]
-fn should_refuse_to_build_a_command_from_questions_that_are_not_an_object() {
-    let command_outcome = build_decisions_command(
-        1,
-        "decider-a",
-        OrderedJsonValue::Text("state".to_owned()),
-        questions_from(r#"["urgent"]"#),
-    );
-
-    assert!(command_outcome.is_err());
-}
-
-#[test]
-fn should_refuse_to_build_a_command_from_an_empty_questions_object() {
-    let command_outcome = build_decisions_command(
-        1,
-        "decider-a",
-        OrderedJsonValue::Text("state".to_owned()),
-        questions_from("{}"),
-    );
-
-    assert!(command_outcome.is_err());
+    for malformed_questions in [questions_from(r#"["urgent"]"#), questions_from("{}")] {
+        assert!(
+            build_decisions_command(
+                1,
+                "decider-a",
+                OrderedJsonValue::Text("state".to_owned()),
+                malformed_questions,
+            )
+            .is_err()
+        );
+    }
 }

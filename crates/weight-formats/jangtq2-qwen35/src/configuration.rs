@@ -278,45 +278,17 @@ impl Jangtq2WeightOverrideEntry {
 
 #[cfg(test)]
 mod tests {
-    use super::Jangtq2CodebookMode;
-    use super::Jangtq2CodebookRotation;
-    use super::Jangtq2RmsNormConvention;
-    use super::Jangtq2WeightOverrideEntry;
-
-    const TWO_BIT_CODEBOOK_ENTRY_FROM_THE_JANGH2_BUNDLE: &str =
-        r#"{"mode": "jangtq2", "bits": 2, "rotation": "hadamard32"}"#;
-    const UNROTATED_CODEBOOK_ENTRY: &str = r#"{"mode": "jangtq2", "bits": 3, "rotation": "none"}"#;
-    const THREE_BIT_CODEBOOK_ENTRY: &str =
-        r#"{"mode": "jangtq2", "bits": 3, "rotation": "hadamard32"}"#;
-    const CODEBOOK_ENTRY_WITHOUT_ROTATION: &str = r#"{"mode": "jangtq2", "bits": 2}"#;
-    const CODEBOOK_ENTRY_WITHOUT_BITS: &str = r#"{"mode": "jangtq2", "rotation": "hadamard32"}"#;
-    const CODEBOOK_ENTRY_CARRYING_GROUP_SIZE: &str =
-        r#"{"mode": "jangtq2", "bits": 2, "rotation": "hadamard32", "group_size": 64}"#;
-    const AFFINE_EIGHT_BIT_GROUP_SIXTY_FOUR_ENTRY: &str = r#"{"bits": 8, "group_size": 64}"#;
-    const AFFINE_ENTRY_REPEATING_THE_AFFINE_MODE: &str =
-        r#"{"bits": 8, "group_size": 64, "mode": "affine"}"#;
-    const AFFINE_ENTRY_WITHOUT_GROUP_SIZE: &str = r#"{"bits": 8}"#;
-    const AFFINE_ENTRY_CARRYING_ROTATION: &str =
-        r#"{"bits": 8, "group_size": 64, "rotation": "hadamard32"}"#;
-    const NATIVE_FLOATING_POINT_FLAG: &str = r#"false"#;
-    const DEFAULT_QUANTIZATION_FLAG: &str = r#"true"#;
-    const ENTRY_WITH_UNKNOWN_MODE: &str =
-        r#"{"mode": "jangtq3", "bits": 2, "rotation": "hadamard32"}"#;
-    // The exact fall-through shape an untagged enum would have silently
-    // accepted as affine; the manual dispatch must reject it.
-    const UNKNOWN_MODE_ENTRY_SHAPED_LIKE_AFFINE: &str =
-        r#"{"mode": "jangtq3", "bits": 2, "group_size": 64}"#;
-    const ENTRY_WITH_UNDECLARED_MODE: &str = r#"{"bits": 2, "rotation": "hadamard32"}"#;
-    const ENTRY_WITH_UNKNOWN_ROTATION: &str =
-        r#"{"mode": "jangtq2", "bits": 2, "rotation": "hadamard64"}"#;
-    const ENTRY_THAT_IS_NEITHER_OBJECT_NOR_FLAG: &str = r#""jangtq2""#;
+    use super::{
+        Jangtq2CodebookMode, Jangtq2CodebookRotation, Jangtq2ConfigurationError,
+        Jangtq2RmsNormConvention, Jangtq2WeightOverrideEntry, codebook,
+    };
 
     fn parse_entry(entry_json: &str) -> Result<Jangtq2WeightOverrideEntry, serde_json::Error> {
         serde_json::from_str(entry_json)
     }
 
     #[test]
-    fn should_resolve_the_jangtq2_language_mlx_plus_one_norm_convention() {
+    fn should_resolve_supported_rmsnorm_conventions_and_reject_unknown_wire_names() {
         assert_eq!(
             Jangtq2RmsNormConvention::from_wire_name("qwen3_5_language_mlx_plus_one"),
             Ok(Jangtq2RmsNormConvention::LanguageMlxPlusOne)
@@ -325,176 +297,116 @@ mod tests {
             Jangtq2RmsNormConvention::from_wire_name("direct"),
             Ok(Jangtq2RmsNormConvention::DirectWeight)
         );
-    }
-
-    #[test]
-    fn should_reject_an_unknown_jangtq2_language_norm_convention() {
-        assert!(matches!(
+        assert_eq!(
             Jangtq2RmsNormConvention::from_wire_name("unknown"),
-            Err(super::Jangtq2ConfigurationError::UnsupportedRmsNormConvention {
-                actual_convention
-            }) if actual_convention == "unknown"
-        ));
-    }
-
-    #[test]
-    fn should_parse_codebook_entry_from_the_jangh2_bundle() {
-        let parsed_entry = parse_entry(TWO_BIT_CODEBOOK_ENTRY_FROM_THE_JANGH2_BUNDLE)
-            .expect("the exact layer-entry shape from the bundle must parse");
-        assert_eq!(
-            parsed_entry,
-            Jangtq2WeightOverrideEntry::Codebook {
-                mode: Jangtq2CodebookMode,
-                bits: 2,
-                rotation: Jangtq2CodebookRotation::Hadamard32,
-            }
-        );
-        parsed_entry
-            .validate()
-            .expect("2-bit codebook is supported");
-    }
-
-    #[test]
-    fn should_parse_three_bit_codebook_entry() {
-        let parsed_entry = parse_entry(THREE_BIT_CODEBOOK_ENTRY).expect("3-bit entries must parse");
-        assert_eq!(
-            parsed_entry,
-            Jangtq2WeightOverrideEntry::Codebook {
-                mode: Jangtq2CodebookMode,
-                bits: 3,
-                rotation: Jangtq2CodebookRotation::Hadamard32,
-            }
+            Err(Jangtq2ConfigurationError::UnsupportedRmsNormConvention {
+                actual_convention: "unknown".to_owned(),
+            })
         );
     }
 
     #[test]
-    fn should_parse_unrotated_codebook_entry() {
-        let parsed_entry =
-            parse_entry(UNROTATED_CODEBOOK_ENTRY).expect("rotation none entries must parse");
+    fn should_parse_and_validate_codebook_affine_and_loader_flag_override_entries() {
+        for (entry_json, expected_entry) in [
+            (
+                r#"{"mode": "jangtq2", "bits": 2, "rotation": "hadamard32"}"#,
+                Jangtq2WeightOverrideEntry::Codebook {
+                    mode: Jangtq2CodebookMode,
+                    bits: 2,
+                    rotation: Jangtq2CodebookRotation::Hadamard32,
+                },
+            ),
+            (
+                r#"{"mode": "jangtq2", "bits": 3, "rotation": "hadamard32"}"#,
+                Jangtq2WeightOverrideEntry::Codebook {
+                    mode: Jangtq2CodebookMode,
+                    bits: 3,
+                    rotation: Jangtq2CodebookRotation::Hadamard32,
+                },
+            ),
+            (
+                r#"{"mode": "jangtq2", "bits": 3, "rotation": "none"}"#,
+                Jangtq2WeightOverrideEntry::Codebook {
+                    mode: Jangtq2CodebookMode,
+                    bits: 3,
+                    rotation: Jangtq2CodebookRotation::NoRotation,
+                },
+            ),
+            (
+                r#"{"bits": 8, "group_size": 64}"#,
+                Jangtq2WeightOverrideEntry::Affine {
+                    bits: 8,
+                    group_size: 64,
+                },
+            ),
+            (
+                // oMLX oQ artifacts restate the document-level affine mode inside every entry.
+                r#"{"bits": 8, "group_size": 64, "mode": "affine"}"#,
+                Jangtq2WeightOverrideEntry::Affine {
+                    bits: 8,
+                    group_size: 64,
+                },
+            ),
+        ] {
+            let parsed_entry = parse_entry(entry_json).expect("valid override entry must parse");
+            assert_eq!(parsed_entry, expected_entry);
+            parsed_entry
+                .validate()
+                .expect("supported override entry must validate");
+            assert!(!parsed_entry.is_native_floating_point());
+        }
+
+        let native_fp_flag = parse_entry("false").expect("false flag must parse");
         assert_eq!(
-            parsed_entry,
-            Jangtq2WeightOverrideEntry::Codebook {
-                mode: Jangtq2CodebookMode,
-                bits: 3,
-                rotation: Jangtq2CodebookRotation::NoRotation,
-            }
+            native_fp_flag,
+            Jangtq2WeightOverrideEntry::LoaderFlag(false)
         );
-    }
+        assert!(native_fp_flag.is_native_floating_point());
+        native_fp_flag.validate().expect("false flag validates");
 
-    #[test]
-    fn should_parse_affine_entry() {
-        let parsed_entry = parse_entry(AFFINE_EIGHT_BIT_GROUP_SIXTY_FOUR_ENTRY)
-            .expect("affine entries must keep parsing");
+        let default_quant_flag = parse_entry("true").expect("true flag must parse");
         assert_eq!(
-            parsed_entry,
-            Jangtq2WeightOverrideEntry::Affine {
-                bits: 8,
-                group_size: 64,
-            }
+            default_quant_flag,
+            Jangtq2WeightOverrideEntry::LoaderFlag(true)
         );
+        assert!(!default_quant_flag.is_native_floating_point());
     }
 
     #[test]
-    fn should_parse_affine_entry_that_repeats_the_affine_mode() {
-        // oMLX oQ artifacts restate the document-level mode inside every
-        // affine entry; the extra string is redundant, never a conflict.
-        let parsed_entry = parse_entry(AFFINE_ENTRY_REPEATING_THE_AFFINE_MODE)
-            .expect("affine entries restating their mode must keep parsing");
-        assert_eq!(
-            parsed_entry,
-            Jangtq2WeightOverrideEntry::Affine {
-                bits: 8,
-                group_size: 64,
-            }
-        );
+    fn should_refuse_malformed_hybrid_or_unknown_mode_override_entries() {
+        for malformed_entry_json in [
+            r#"{"mode": "jangtq3", "bits": 2, "rotation": "hadamard32"}"#,
+            // Exact fall-through shape an untagged enum would silently misread as affine.
+            r#"{"mode": "jangtq3", "bits": 2, "group_size": 64}"#,
+            r#"{"bits": 2, "rotation": "hadamard32"}"#,
+            r#"{"mode": "jangtq2", "bits": 2, "rotation": "hadamard64"}"#,
+            r#"{"mode": "jangtq2", "bits": 2}"#,
+            r#"{"mode": "jangtq2", "rotation": "hadamard32"}"#,
+            r#"{"mode": "jangtq2", "bits": 2, "rotation": "hadamard32", "group_size": 64}"#,
+            r#"{"bits": 8}"#,
+            r#"{"bits": 8, "group_size": 64, "rotation": "hadamard32"}"#,
+            r#""jangtq2""#,
+        ] {
+            assert!(
+                parse_entry(malformed_entry_json).is_err(),
+                "{malformed_entry_json} must fail closed"
+            );
+        }
     }
 
     #[test]
-    fn should_parse_native_floating_point_flag() {
-        let parsed_entry = parse_entry(NATIVE_FLOATING_POINT_FLAG).expect("false flags must parse");
-        assert_eq!(parsed_entry, Jangtq2WeightOverrideEntry::LoaderFlag(false));
-        assert!(parsed_entry.is_native_floating_point());
-    }
-
-    #[test]
-    fn should_parse_default_quantization_flag() {
-        let parsed_entry = parse_entry(DEFAULT_QUANTIZATION_FLAG).expect("true flags must parse");
-        assert_eq!(parsed_entry, Jangtq2WeightOverrideEntry::LoaderFlag(true));
-        assert!(!parsed_entry.is_native_floating_point());
-    }
-
-    #[test]
-    fn should_refuse_unknown_mode_string() {
-        assert!(parse_entry(ENTRY_WITH_UNKNOWN_MODE).is_err());
-    }
-
-    #[test]
-    fn should_refuse_unknown_mode_even_when_the_entry_is_shaped_like_affine() {
-        // This is the fall-through hole an untagged enum would open: an
-        // affine-shaped entry whose mode is a future format revision must be
-        // rejected, never silently accepted as affine.
-        assert!(parse_entry(UNKNOWN_MODE_ENTRY_SHAPED_LIKE_AFFINE).is_err());
-    }
-
-    #[test]
-    fn should_refuse_entry_with_undeclared_mode() {
-        assert!(parse_entry(ENTRY_WITH_UNDECLARED_MODE).is_err());
-    }
-
-    #[test]
-    fn should_refuse_unknown_rotation_string() {
-        assert!(parse_entry(ENTRY_WITH_UNKNOWN_ROTATION).is_err());
-    }
-
-    #[test]
-    fn should_refuse_codebook_entry_missing_rotation() {
-        // Rotation is a required field of the codebook shape: v2 bundles
-        // always declare it, and guessing would silently mis-decode.
-        assert!(parse_entry(CODEBOOK_ENTRY_WITHOUT_ROTATION).is_err());
-    }
-
-    #[test]
-    fn should_refuse_codebook_entry_missing_bits() {
-        assert!(parse_entry(CODEBOOK_ENTRY_WITHOUT_BITS).is_err());
-    }
-
-    #[test]
-    fn should_refuse_codebook_entry_carrying_group_size() {
-        // Codebook entries have no group concept; an entry mixing both
-        // shapes is malformed, not half of each.
-        assert!(parse_entry(CODEBOOK_ENTRY_CARRYING_GROUP_SIZE).is_err());
-    }
-
-    #[test]
-    fn should_refuse_affine_entry_missing_group_size() {
-        assert!(parse_entry(AFFINE_ENTRY_WITHOUT_GROUP_SIZE).is_err());
-    }
-
-    #[test]
-    fn should_refuse_affine_entry_carrying_rotation() {
-        assert!(parse_entry(AFFINE_ENTRY_CARRYING_ROTATION).is_err());
-    }
-
-    #[test]
-    fn should_refuse_entry_that_is_neither_object_nor_flag() {
-        assert!(parse_entry(ENTRY_THAT_IS_NEITHER_OBJECT_NOR_FLAG).is_err());
-    }
-
-    #[test]
-    fn should_reject_unsupported_codebook_bit_width() {
-        let unsupported_entry = Jangtq2WeightOverrideEntry::Codebook {
+    fn should_reject_unsupported_codebook_bit_widths_during_validation() {
+        let unsupported_codebook_entry = Jangtq2WeightOverrideEntry::Codebook {
             mode: Jangtq2CodebookMode,
             bits: 5,
             rotation: Jangtq2CodebookRotation::Hadamard32,
         };
         assert_eq!(
-            unsupported_entry.validate(),
-            Err(
-                super::Jangtq2ConfigurationError::UnsupportedCodebookBitWidth {
-                    actual_bit_width: 5,
-                    supported_bit_widths: super::codebook::SUPPORTED_CODEBOOK_BIT_WIDTHS,
-                }
-            )
+            unsupported_codebook_entry.validate(),
+            Err(Jangtq2ConfigurationError::UnsupportedCodebookBitWidth {
+                actual_bit_width: 5,
+                supported_bit_widths: codebook::SUPPORTED_CODEBOOK_BIT_WIDTHS,
+            })
         );
     }
 }

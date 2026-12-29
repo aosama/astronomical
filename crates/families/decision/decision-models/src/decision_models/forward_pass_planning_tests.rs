@@ -5,6 +5,11 @@ use super::{
     recomputation_threshold_tokens, training_tokens_per_pass,
 };
 
+const GIGABYTE: usize = 1 << 30;
+/// Laya's measured activation cost per padded token.
+const LAYA_BYTES_PER_TOKEN: usize = 3_800_000;
+const CLEF_BYTES_PER_TOKEN: usize = 17_000_000;
+
 fn covered_indices(forward_passes: &[Vec<usize>]) -> Vec<usize> {
     let mut covered_indices = Vec::new();
     for forward_pass in forward_passes {
@@ -15,118 +20,49 @@ fn covered_indices(forward_passes: &[Vec<usize>]) -> Vec<usize> {
 }
 
 #[test]
-fn should_plan_no_passes_for_no_sequences() {
+fn should_group_sequences_by_length_into_bounded_passes_and_isolate_overbudget_sequences() {
     assert!(plan_forward_passes(&[], LAYA_SERVING_PADDED_TOKENS_PER_PASS).is_empty());
-}
 
-#[test]
-fn should_put_everything_in_one_pass_when_it_fits() {
-    let forward_passes = plan_forward_passes(&[10, 30, 20], 100);
-    assert_eq!(forward_passes.len(), 1);
-    assert_eq!(covered_indices(&forward_passes), [0, 1, 2]);
-}
+    let single_pass = plan_forward_passes(&[10, 30, 20], 100);
+    assert_eq!(single_pass.len(), 1);
+    assert_eq!(covered_indices(&single_pass), [0, 1, 2]);
 
-#[test]
-fn should_fill_a_pass_to_exactly_its_budget_and_start_another_one_token_over() {
-    // Four sequences of 25 tokens are exactly 100 padded tokens.
+    // Four 25-token sequences fill 100 padded tokens; one 26-token sequence pushes to 104.
     assert_eq!(plan_forward_passes(&[25, 25, 25, 25], 100).len(), 1);
-    // Padding all four to 26 tokens would need 104.
-    let forward_passes = plan_forward_passes(&[25, 25, 25, 26], 100);
-    assert_eq!(forward_passes.len(), 2);
-    assert_eq!(forward_passes[0], [0, 1, 2]);
-    assert_eq!(forward_passes[1], [3]);
-}
+    assert_eq!(
+        plan_forward_passes(&[25, 25, 25, 26], 100),
+        [vec![0, 1, 2], vec![3]]
+    );
+    assert_eq!(
+        plan_forward_passes(&[90, 10, 95, 12], 200),
+        [vec![1, 3], vec![0, 2]]
+    );
+    assert_eq!(plan_forward_passes(&[500, 10], 100), [vec![1], vec![0]]);
 
-#[test]
-fn should_group_sequences_of_similar_length_together() {
-    let forward_passes = plan_forward_passes(&[90, 10, 95, 12], 200);
-    assert_eq!(forward_passes, [vec![1, 3], vec![0, 2]]);
-}
-
-#[test]
-fn should_give_a_sequence_longer_than_the_budget_a_pass_of_its_own() {
-    let forward_passes = plan_forward_passes(&[500, 10], 100);
-    assert_eq!(forward_passes, [vec![1], vec![0]]);
-}
-
-#[test]
-fn should_place_every_sequence_in_exactly_one_pass() {
-    let mut sequence_lengths = Vec::new();
-    for sequence_index in 0..257 {
-        sequence_lengths.push(1 + (sequence_index * 37) % 512);
-    }
-    let forward_passes =
+    let sequence_lengths: Vec<usize> = (0..257)
+        .map(|sequence_index| 1 + (sequence_index * 37) % 512)
+        .collect();
+    let planned_passes =
         plan_forward_passes(&sequence_lengths, LAYA_SERVING_PADDED_TOKENS_PER_PASS);
     let expected_indices: Vec<usize> = (0..257).collect();
-    assert_eq!(covered_indices(&forward_passes), expected_indices);
-    for forward_pass in &forward_passes {
-        let mut longest_length = 0;
-        for sequence_index in forward_pass {
-            longest_length = longest_length.max(sequence_lengths[*sequence_index]);
-        }
+    assert_eq!(covered_indices(&planned_passes), expected_indices);
+    for forward_pass in &planned_passes {
+        let longest_length = forward_pass
+            .iter()
+            .map(|&sequence_index| sequence_lengths[sequence_index])
+            .max()
+            .unwrap_or(0);
         assert!(longest_length * forward_pass.len() <= LAYA_SERVING_PADDED_TOKENS_PER_PASS);
     }
 }
 
-const GIGABYTE: usize = 1 << 30;
-/// Laya's measured activation cost per padded token.
-const LAYA_BYTES_PER_TOKEN: usize = 3_800_000;
-
 #[test]
-fn should_use_the_largest_training_micro_batch_on_a_mac_with_room() {
-    // A 48 GB Mac's runtime limit is about 35 GB.
-    assert_eq!(
-        training_tokens_per_pass(35 * GIGABYTE, LAYA_BYTES_PER_TOKEN),
-        1_024
-    );
-}
-
-#[test]
-fn should_shrink_training_micro_batches_on_a_mac_with_little_memory() {
-    // An 8 GB Mac's runtime limit is about 5 GB: a quarter of it holds
-    // about 350 of Laya's tokens.
-    let tokens_per_pass = training_tokens_per_pass(5 * GIGABYTE, LAYA_BYTES_PER_TOKEN);
-
-    assert!(tokens_per_pass < 400, "{tokens_per_pass}");
-    assert!(tokens_per_pass * LAYA_BYTES_PER_TOKEN <= 5 * GIGABYTE / 4);
-}
-
-#[test]
-fn should_give_a_larger_model_smaller_training_micro_batches() {
-    // Clef's 9B keeps about 16 MB per token: a 35 GB limit holds 546.
-    let clef_tokens = training_tokens_per_pass(35 * GIGABYTE, 17_000_000);
-
-    assert!((512..1_024).contains(&clef_tokens), "{clef_tokens}");
-}
-
-#[test]
-fn should_never_go_below_one_long_question_however_small_the_limit() {
-    assert_eq!(training_tokens_per_pass(0, LAYA_BYTES_PER_TOKEN), 128);
-    assert_eq!(
-        training_tokens_per_pass(GIGABYTE / 8, LAYA_BYTES_PER_TOKEN),
-        128
-    );
-    assert_eq!(training_tokens_per_pass(GIGABYTE, 0), 1_024);
-}
-
-#[test]
-fn should_find_a_single_sequence_longer_than_the_budget_over_it() {
-    assert!(pass_exceeds_budget(&[0], &[900], 580));
-}
-
-#[test]
-fn should_keep_a_sequence_exactly_at_the_budget_within_it() {
+fn should_detect_overbudget_passes_only_when_padded_product_exceeds_budget() {
     assert!(!pass_exceeds_budget(&[0], &[580], 580));
-}
-
-#[test]
-fn should_count_a_pass_by_its_longest_sequence_times_its_size() {
+    assert!(pass_exceeds_budget(&[0], &[900], 580));
     assert!(!pass_exceeds_budget(&[0, 1], &[100, 290], 580));
     assert!(pass_exceeds_budget(&[0, 1], &[100, 291], 580));
-}
 
-#[test]
-fn should_plan_passes_that_exceed_the_budget_only_for_one_long_sequence() {
     let sequence_lengths = [120, 900, 130, 140];
     for forward_pass in plan_forward_passes(&sequence_lengths, 580) {
         if pass_exceeds_budget(&forward_pass, &sequence_lengths, 580) {
@@ -137,18 +73,33 @@ fn should_plan_passes_that_exceed_the_budget_only_for_one_long_sequence() {
 }
 
 #[test]
-fn should_recompute_only_texts_twice_the_batching_budget_or_longer() {
-    let memory_limit_bytes = 36 * 1024 * 1024 * 1024;
-    let clef_bytes_per_token = 17_000_000;
+fn should_scale_training_micro_batches_and_recomputation_thresholds_with_memory_limits() {
+    // Roomy 48 GB Mac (~35 GB runtime limit) and zero per-token cost reach the 1,024-token ceiling.
+    assert_eq!(
+        training_tokens_per_pass(35 * GIGABYTE, LAYA_BYTES_PER_TOKEN),
+        1_024
+    );
+    assert_eq!(training_tokens_per_pass(GIGABYTE, 0), 1_024);
 
-    let batching_budget = training_tokens_per_pass(memory_limit_bytes, clef_bytes_per_token);
-    let threshold = recomputation_threshold_tokens(memory_limit_bytes, clef_bytes_per_token);
+    // An 8 GB Mac (~5 GB runtime limit) shrinks Laya's batch inside one quarter of the limit.
+    let small_mac_tokens = training_tokens_per_pass(5 * GIGABYTE, LAYA_BYTES_PER_TOKEN);
+    assert!(small_mac_tokens < 400, "{small_mac_tokens}");
+    assert!(small_mac_tokens * LAYA_BYTES_PER_TOKEN <= 5 * GIGABYTE / 4);
 
+    // Clef's 9B (~17 MB per token) takes smaller passes than Laya on the same 35 GB ceiling.
+    let clef_tokens = training_tokens_per_pass(35 * GIGABYTE, CLEF_BYTES_PER_TOKEN);
+    assert!((512..1_024).contains(&clef_tokens), "{clef_tokens}");
+
+    // Tiny or zero limits never drop below one 128-token question.
+    assert_eq!(training_tokens_per_pass(0, LAYA_BYTES_PER_TOKEN), 128);
+    assert_eq!(
+        training_tokens_per_pass(GIGABYTE / 8, LAYA_BYTES_PER_TOKEN),
+        128
+    );
+
+    let batching_budget = training_tokens_per_pass(36 * GIGABYTE, CLEF_BYTES_PER_TOKEN);
+    let threshold = recomputation_threshold_tokens(36 * GIGABYTE, CLEF_BYTES_PER_TOKEN);
     assert_eq!(threshold, 1_136);
     assert!(threshold >= 2 * batching_budget - 1);
-}
-
-#[test]
-fn should_keep_the_recomputation_threshold_at_the_smallest_pass_on_a_tiny_limit() {
-    assert_eq!(recomputation_threshold_tokens(1, 17_000_000), 128);
+    assert_eq!(recomputation_threshold_tokens(1, CLEF_BYTES_PER_TOKEN), 128);
 }

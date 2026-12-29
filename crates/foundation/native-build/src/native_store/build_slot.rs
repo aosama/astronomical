@@ -50,6 +50,11 @@ impl Drop for HeldBuildSlot {
                 self.cmake_build_directory.display()
             );
         }
+        // Release the shared open-file-description flock explicitly on normal
+        // completion so an unrelated sibling thread that spawned a subprocess
+        // while FD_CLOEXEC was clear cannot keep the slot locked after drop;
+        // killed builds skip Drop, leaving inherited compiler children locked.
+        let _ = fs4::FileExt::unlock(&self._slot_lock);
     }
 }
 

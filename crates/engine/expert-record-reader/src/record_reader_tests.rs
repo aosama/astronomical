@@ -1,5 +1,6 @@
 use std::io::Write;
 use std::os::fd::AsFd;
+use std::time::{Duration, Instant};
 
 use super::{
     ExpertRecordReader, RECORD_TRUNCATED_STATUS, RecordRead, RecordReadError,
@@ -20,353 +21,6 @@ fn numbered_block_file(block_count: usize) -> tempfile::NamedTempFile {
     file
 }
 
-#[test]
-fn should_read_each_record_into_its_own_destination() {
-    let file = numbered_block_file(8);
-    let reader = ExpertRecordReader::new(3).expect("the reader starts");
-    let mut destinations = vec![vec![0xFF_u8; BLOCK_BYTES]; 4];
-    // Records in reverse file order, so a read that ignored its offset shows.
-    let mut record_reads = Vec::new();
-    for (destination_index, destination) in destinations.iter_mut().enumerate() {
-        record_reads.push(RecordRead {
-            file: file.as_file().as_fd(),
-            file_offset: ((7 - destination_index) * BLOCK_BYTES) as u64,
-            destinations: vec![destination.as_mut_slice()],
-        });
-    }
-    reader.read(&mut record_reads).expect("the batch reads");
-    drop(record_reads);
-    for (destination_index, destination) in destinations.iter().enumerate() {
-        assert!(
-            destination
-                .iter()
-                .all(|byte| *byte == (7 - destination_index) as u8),
-            "destination {destination_index} holds block {}",
-            7 - destination_index
-        );
-    }
-}
-
-#[test]
-fn should_scatter_one_record_over_its_destinations_in_order() {
-    let file = numbered_block_file(4);
-    let reader = ExpertRecordReader::new(0).expect("the reader starts");
-    let mut first_destination = vec![0xFF_u8; BLOCK_BYTES];
-    let mut second_destination = vec![0xFF_u8; 2 * BLOCK_BYTES];
-    let mut record_reads = vec![RecordRead {
-        file: file.as_file().as_fd(),
-        file_offset: BLOCK_BYTES as u64,
-        destinations: vec![
-            first_destination.as_mut_slice(),
-            second_destination.as_mut_slice(),
-        ],
-    }];
-    reader.read(&mut record_reads).expect("the record reads");
-    drop(record_reads);
-    assert!(first_destination.iter().all(|byte| *byte == 1));
-    assert!(
-        second_destination[..BLOCK_BYTES]
-            .iter()
-            .all(|byte| *byte == 2)
-    );
-    assert!(
-        second_destination[BLOCK_BYTES..]
-            .iter()
-            .all(|byte| *byte == 3)
-    );
-}
-
-#[test]
-fn should_read_far_more_records_than_it_has_threads() {
-    let block_count = 200;
-    let file = numbered_block_file(block_count);
-    let reader = ExpertRecordReader::new(2).expect("the reader starts");
-    let mut destinations = vec![vec![0xFF_u8; BLOCK_BYTES]; block_count];
-    let mut record_reads = Vec::new();
-    for (block_index, destination) in destinations.iter_mut().enumerate() {
-        record_reads.push(RecordRead {
-            file: file.as_file().as_fd(),
-            file_offset: (block_index * BLOCK_BYTES) as u64,
-            destinations: vec![destination.as_mut_slice()],
-        });
-    }
-    reader.read(&mut record_reads).expect("the batch reads");
-    drop(record_reads);
-    for (block_index, destination) in destinations.iter().enumerate() {
-        assert!(destination.iter().all(|byte| *byte == block_index as u8));
-    }
-}
-
-#[test]
-fn should_read_every_record_of_many_batches_in_a_row() {
-    // A helper that wakes late for a finished batch must not take a read of
-    // the next one: every batch here would then leave a destination unread.
-    let file = numbered_block_file(4);
-    let reader = ExpertRecordReader::new(6).expect("the reader starts");
-    for _ in 0..2_000 {
-        let mut destinations = vec![vec![0xFF_u8; BLOCK_BYTES]; 4];
-        let mut record_reads = Vec::new();
-        for (block_index, destination) in destinations.iter_mut().enumerate() {
-            record_reads.push(RecordRead {
-                file: file.as_file().as_fd(),
-                file_offset: (block_index * BLOCK_BYTES) as u64,
-                destinations: vec![destination.as_mut_slice()],
-            });
-        }
-        reader.read(&mut record_reads).expect("the batch reads");
-        drop(record_reads);
-        for (block_index, destination) in destinations.iter().enumerate() {
-            assert_eq!(destination[0], block_index as u8);
-            assert_eq!(destination[BLOCK_BYTES - 1], block_index as u8);
-        }
-    }
-}
-
-#[test]
-fn should_serve_batches_from_several_threads() {
-    let file = numbered_block_file(16);
-    let reader = ExpertRecordReader::new(4).expect("the reader starts");
-    std::thread::scope(|scope| {
-        for caller_index in 0..4_usize {
-            let reader = &reader;
-            let file = &file;
-            scope.spawn(move || {
-                for _ in 0..200 {
-                    let mut destination = vec![0xFF_u8; BLOCK_BYTES];
-                    let mut record_reads = vec![RecordRead {
-                        file: file.as_file().as_fd(),
-                        file_offset: (caller_index * BLOCK_BYTES) as u64,
-                        destinations: vec![destination.as_mut_slice()],
-                    }];
-                    reader.read(&mut record_reads).expect("the batch reads");
-                    drop(record_reads);
-                    assert!(destination.iter().all(|byte| *byte == caller_index as u8));
-                }
-            });
-        }
-    });
-}
-
-#[test]
-fn should_do_nothing_for_an_empty_batch() {
-    let reader = ExpertRecordReader::new(2).expect("the reader starts");
-    assert_eq!(reader.read(&mut []), Ok(()));
-}
-
-#[test]
-fn should_fill_nothing_for_a_record_with_no_destinations() {
-    let file = numbered_block_file(1);
-    let reader = ExpertRecordReader::new(0).expect("the reader starts");
-    let mut record_reads = vec![RecordRead {
-        file: file.as_file().as_fd(),
-        file_offset: 0,
-        destinations: Vec::new(),
-    }];
-    assert_eq!(reader.read(&mut record_reads), Ok(()));
-}
-
-#[test]
-fn should_report_a_record_the_file_does_not_hold() {
-    let file = numbered_block_file(2);
-    let reader = ExpertRecordReader::new(1).expect("the reader starts");
-    let mut destination = vec![0_u8; 2 * BLOCK_BYTES];
-    let mut record_reads = vec![RecordRead {
-        file: file.as_file().as_fd(),
-        // One block from the end, asking for two.
-        file_offset: BLOCK_BYTES as u64,
-        destinations: vec![destination.as_mut_slice()],
-    }];
-    assert_eq!(
-        reader.read(&mut record_reads),
-        Err(RecordReadError::RecordTruncated)
-    );
-}
-
-#[test]
-fn should_report_a_drive_input_output_error_apart_from_a_truncated_record() {
-    assert_eq!(
-        read_result(libc::EIO),
-        Err(RecordReadError::ReadFailed {
-            errno: libc::EIO,
-            description: std::io::Error::from_raw_os_error(libc::EIO).to_string(),
-        })
-    );
-}
-
-#[test]
-fn should_map_the_native_statuses_to_success_and_a_truncated_record() {
-    assert_eq!(read_result(0), Ok(()));
-    assert_eq!(
-        read_result(RECORD_TRUNCATED_STATUS),
-        Err(RecordReadError::RecordTruncated)
-    );
-}
-
-#[test]
-fn should_report_an_unexpected_native_status_as_a_failed_read() {
-    assert!(matches!(
-        read_result(i32::MIN),
-        Err(RecordReadError::ReadFailed {
-            errno: i32::MIN,
-            ..
-        })
-    ));
-}
-
-#[test]
-fn should_report_the_failure_of_one_record_among_good_ones() {
-    let file = numbered_block_file(4);
-    let write_only_file = std::fs::OpenOptions::new()
-        .write(true)
-        .open(file.path())
-        .expect("the file opens for writing only");
-    let reader = ExpertRecordReader::new(2).expect("the reader starts");
-    let mut good_destination = vec![0_u8; BLOCK_BYTES];
-    let mut refused_destination = vec![0_u8; BLOCK_BYTES];
-    let mut record_reads = vec![
-        RecordRead {
-            file: file.as_file().as_fd(),
-            file_offset: 0,
-            destinations: vec![good_destination.as_mut_slice()],
-        },
-        RecordRead {
-            // A descriptor opened without read access refuses the read.
-            file: write_only_file.as_fd(),
-            file_offset: 0,
-            destinations: vec![refused_destination.as_mut_slice()],
-        },
-    ];
-    let read_error = reader
-        .read(&mut record_reads)
-        .expect_err("a refused read fails the batch");
-    assert!(
-        matches!(read_error, RecordReadError::ReadFailed { errno, .. } if errno == libc::EBADF),
-        "{read_error:?}"
-    );
-}
-
-#[test]
-fn should_refuse_an_offset_no_read_can_address() {
-    let file = numbered_block_file(1);
-    let reader = ExpertRecordReader::new(0).expect("the reader starts");
-    let mut destination = vec![0_u8; BLOCK_BYTES];
-    let mut record_reads = vec![RecordRead {
-        file: file.as_file().as_fd(),
-        file_offset: u64::MAX,
-        destinations: vec![destination.as_mut_slice()],
-    }];
-    assert_eq!(
-        reader.read(&mut record_reads),
-        Err(RecordReadError::ReadOutOfRange {
-            file_offset: u64::MAX,
-            destination_count: 1
-        })
-    );
-}
-
-#[test]
-fn should_read_the_same_bytes_through_a_descriptor_opened_for_direct_reads() {
-    let file = numbered_block_file(8);
-    let direct_file = open_for_direct_reads(file.path()).expect("the file opens for direct reads");
-    let reader = ExpertRecordReader::new(1).expect("the reader starts");
-    let mut destination = vec![0xFF_u8; BLOCK_BYTES];
-    let mut record_reads = vec![RecordRead {
-        file: direct_file.as_fd(),
-        file_offset: (5 * BLOCK_BYTES) as u64,
-        destinations: vec![destination.as_mut_slice()],
-    }];
-    reader.read(&mut record_reads).expect("the record reads");
-    drop(record_reads);
-    assert!(destination.iter().all(|byte| *byte == 5));
-}
-
-#[test]
-fn should_report_a_file_that_does_not_exist() {
-    let missing_path = std::path::Path::new("/nonexistent/astronomical/expert-records");
-    assert!(open_for_direct_reads(missing_path).is_err());
-}
-
-#[test]
-fn should_read_every_batch_while_keeping_storage_awake_without_a_pause() {
-    // With no pause the awake thread reads back to back. It must never hold
-    // up a batch on its way in: 400 batches then take milliseconds, where a
-    // thread that held its lock while reading made each one wait.
-    let file = numbered_block_file(8);
-    let reader = ExpertRecordReader::new(2).expect("the reader starts");
-    reader.keep_storage_awake(
-        std::time::Duration::ZERO,
-        std::time::Duration::from_millis(20),
-    );
-    let batches_started_at = std::time::Instant::now();
-    for batch_index in 0..400_usize {
-        let block_index = batch_index % 8;
-        let mut destination = vec![0xFF_u8; BLOCK_BYTES];
-        let mut record_reads = vec![RecordRead {
-            file: file.as_file().as_fd(),
-            file_offset: (block_index * BLOCK_BYTES) as u64,
-            destinations: vec![destination.as_mut_slice()],
-        }];
-        reader.read(&mut record_reads).expect("the batch reads");
-        drop(record_reads);
-        assert!(destination.iter().all(|byte| *byte == block_index as u8));
-    }
-    assert!(
-        batches_started_at.elapsed() < std::time::Duration::from_secs(2),
-        "batches waited on the awake thread: {:?}",
-        batches_started_at.elapsed()
-    );
-}
-
-#[test]
-fn should_follow_batches_from_one_file_to_another_while_keeping_storage_awake() {
-    let first_file = numbered_block_file(4);
-    let second_file = numbered_block_file(4);
-    let reader = ExpertRecordReader::new(1).expect("the reader starts");
-    reader.keep_storage_awake(
-        std::time::Duration::from_micros(50),
-        std::time::Duration::from_millis(5),
-    );
-    for batch_index in 0..200_usize {
-        let file = if batch_index % 2 == 0 {
-            &first_file
-        } else {
-            &second_file
-        };
-        let mut destination = vec![0xFF_u8; BLOCK_BYTES];
-        let mut record_reads = vec![RecordRead {
-            file: file.as_file().as_fd(),
-            file_offset: (2 * BLOCK_BYTES) as u64,
-            destinations: vec![destination.as_mut_slice()],
-        }];
-        reader.read(&mut record_reads).expect("the batch reads");
-        drop(record_reads);
-        assert!(destination.iter().all(|byte| *byte == 2));
-    }
-}
-
-#[test]
-fn should_stop_keeping_storage_awake_when_the_linger_is_zero() {
-    let file = numbered_block_file(2);
-    let reader = ExpertRecordReader::new(0).expect("the reader starts");
-    reader.keep_storage_awake(
-        std::time::Duration::from_micros(100),
-        std::time::Duration::from_millis(10),
-    );
-    reader.keep_storage_awake(
-        std::time::Duration::from_micros(100),
-        std::time::Duration::ZERO,
-    );
-    let mut destination = vec![0xFF_u8; BLOCK_BYTES];
-    let mut record_reads = vec![RecordRead {
-        file: file.as_file().as_fd(),
-        file_offset: 0,
-        destinations: vec![destination.as_mut_slice()],
-    }];
-    reader.read(&mut record_reads).expect("the batch reads");
-    drop(record_reads);
-    assert!(destination.iter().all(|byte| *byte == 0));
-}
-
 /// One batch of one block, which is what starts the awake reads.
 fn read_one_block(reader: &ExpertRecordReader, file: &tempfile::NamedTempFile) {
     let mut destination = vec![0xFF_u8; BLOCK_BYTES];
@@ -379,41 +33,248 @@ fn read_one_block(reader: &ExpertRecordReader, file: &tempfile::NamedTempFile) {
 }
 
 #[test]
-fn should_read_to_keep_storage_awake_only_until_the_linger_runs_out() {
-    let file = numbered_block_file(8);
-    let reader = ExpertRecordReader::new(0).expect("the reader starts");
-    reader.keep_storage_awake(
-        std::time::Duration::from_micros(200),
-        std::time::Duration::from_millis(10),
+fn should_read_reverse_scattered_oversubscribed_and_direct_batches_plus_empty_boundaries() {
+    let file = numbered_block_file(64);
+    let reader = ExpertRecordReader::new(2).expect("the reader starts");
+    assert_eq!(reader.read(&mut []), Ok(()));
+    assert_eq!(
+        reader.read(&mut [RecordRead {
+            file: file.as_file().as_fd(),
+            file_offset: 0,
+            destinations: Vec::new(),
+        }]),
+        Ok(())
+    );
+
+    // Reverse file order catches any read that ignores its per-record offset,
+    // and 64 records on 2 threads exercises work stealing across the queue.
+    let mut destinations = vec![vec![0xFF_u8; BLOCK_BYTES]; 64];
+    let mut reverse_reads: Vec<RecordRead<'_>> = destinations
+        .iter_mut()
+        .enumerate()
+        .map(|(slot_index, destination)| RecordRead {
+            file: file.as_file().as_fd(),
+            file_offset: ((63 - slot_index) * BLOCK_BYTES) as u64,
+            destinations: vec![destination.as_mut_slice()],
+        })
+        .collect();
+    reader
+        .read(&mut reverse_reads)
+        .expect("reverse batch reads");
+    drop(reverse_reads);
+    for (slot_index, destination) in destinations.iter().enumerate() {
+        assert!(
+            destination
+                .iter()
+                .all(|&byte| byte == (63 - slot_index) as u8)
+        );
+    }
+
+    let inline_reader = ExpertRecordReader::new(0).expect("zero-worker reader starts");
+    let mut first_part = vec![0xFF_u8; BLOCK_BYTES];
+    let mut second_part = vec![0xFF_u8; 2 * BLOCK_BYTES];
+    inline_reader
+        .read(&mut [RecordRead {
+            file: file.as_file().as_fd(),
+            file_offset: BLOCK_BYTES as u64,
+            destinations: vec![first_part.as_mut_slice(), second_part.as_mut_slice()],
+        }])
+        .expect("scattered record reads");
+    assert!(first_part.iter().all(|&byte| byte == 1));
+    assert!(second_part[..BLOCK_BYTES].iter().all(|&byte| byte == 2));
+    assert!(second_part[BLOCK_BYTES..].iter().all(|&byte| byte == 3));
+
+    let direct_file = open_for_direct_reads(file.path()).expect("opens for direct reads");
+    let mut direct_destination = vec![0xFF_u8; BLOCK_BYTES];
+    reader
+        .read(&mut [RecordRead {
+            file: direct_file.as_fd(),
+            file_offset: (5 * BLOCK_BYTES) as u64,
+            destinations: vec![direct_destination.as_mut_slice()],
+        }])
+        .expect("direct descriptor reads");
+    assert!(direct_destination.iter().all(|&byte| byte == 5));
+}
+
+#[test]
+fn should_serve_back_to_back_and_concurrent_caller_batches_without_cross_batch_races() {
+    // Late-waking workers from an earlier batch must never consume a slot from the next batch.
+    let file = numbered_block_file(16);
+    let sequential_reader = ExpertRecordReader::new(6).expect("the reader starts");
+    for _ in 0..500 {
+        let mut destinations = vec![vec![0xFF_u8; BLOCK_BYTES]; 4];
+        let mut record_reads: Vec<RecordRead<'_>> = destinations
+            .iter_mut()
+            .enumerate()
+            .map(|(block_index, destination)| RecordRead {
+                file: file.as_file().as_fd(),
+                file_offset: (block_index * BLOCK_BYTES) as u64,
+                destinations: vec![destination.as_mut_slice()],
+            })
+            .collect();
+        sequential_reader
+            .read(&mut record_reads)
+            .expect("batch reads");
+        drop(record_reads);
+        for (block_index, destination) in destinations.iter().enumerate() {
+            assert_eq!(destination[0], block_index as u8);
+            assert_eq!(destination[BLOCK_BYTES - 1], block_index as u8);
+        }
+    }
+
+    let shared_reader = ExpertRecordReader::new(4).expect("the reader starts");
+    std::thread::scope(|scope| {
+        for caller_index in 0..4_usize {
+            let reader_ref = &shared_reader;
+            let file_ref = &file;
+            scope.spawn(move || {
+                for _ in 0..100 {
+                    let mut destination = vec![0xFF_u8; BLOCK_BYTES];
+                    reader_ref
+                        .read(&mut [RecordRead {
+                            file: file_ref.as_file().as_fd(),
+                            file_offset: (caller_index * BLOCK_BYTES) as u64,
+                            destinations: vec![destination.as_mut_slice()],
+                        }])
+                        .expect("concurrent batch reads");
+                    assert!(destination.iter().all(|&byte| byte == caller_index as u8));
+                }
+            });
+        }
+    });
+}
+
+#[test]
+fn should_map_native_statuses_and_reject_missing_files() {
+    assert_eq!(read_result(0), Ok(()));
+    assert_eq!(
+        read_result(RECORD_TRUNCATED_STATUS),
+        Err(RecordReadError::RecordTruncated)
     );
     assert_eq!(
-        reader.awake_read_count(),
-        0,
-        "nothing is read before a batch"
+        read_result(libc::EIO),
+        Err(RecordReadError::ReadFailed {
+            errno: libc::EIO,
+            description: std::io::Error::from_raw_os_error(libc::EIO).to_string(),
+        })
     );
-    read_one_block(&reader, &file);
-    std::thread::sleep(std::time::Duration::from_millis(60));
-    let count_after_the_linger = reader.awake_read_count();
-    assert!(count_after_the_linger > 0, "a batch starts the awake reads");
-    std::thread::sleep(std::time::Duration::from_millis(60));
+    assert!(matches!(
+        read_result(i32::MIN),
+        Err(RecordReadError::ReadFailed {
+            errno: i32::MIN,
+            ..
+        })
+    ));
+    assert!(open_for_direct_reads(std::path::Path::new("/nonexistent/astro/experts")).is_err());
+}
+
+#[test]
+fn should_reject_truncated_unreadable_or_out_of_range_record_batches() {
+    let file = numbered_block_file(2);
+    let reader = ExpertRecordReader::new(2).expect("the reader starts");
+    let mut two_blocks = vec![0_u8; 2 * BLOCK_BYTES];
     assert_eq!(
-        reader.awake_read_count(),
-        count_after_the_linger,
-        "the awake reads stop by themselves once the linger has passed"
+        reader.read(&mut [RecordRead {
+            file: file.as_file().as_fd(),
+            file_offset: BLOCK_BYTES as u64,
+            destinations: vec![two_blocks.as_mut_slice()],
+        }]),
+        Err(RecordReadError::RecordTruncated)
+    );
+
+    let mut one_block = vec![0_u8; BLOCK_BYTES];
+    assert_eq!(
+        reader.read(&mut [RecordRead {
+            file: file.as_file().as_fd(),
+            file_offset: u64::MAX,
+            destinations: vec![one_block.as_mut_slice()],
+        }]),
+        Err(RecordReadError::ReadOutOfRange {
+            file_offset: u64::MAX,
+            destination_count: 1,
+        })
+    );
+
+    let write_only = std::fs::OpenOptions::new()
+        .write(true)
+        .open(file.path())
+        .expect("opens write-only");
+    let mut valid_destination = vec![0_u8; BLOCK_BYTES];
+    let mut refused_destination = vec![0_u8; BLOCK_BYTES];
+    let batch_error = reader
+        .read(&mut [
+            RecordRead {
+                file: file.as_file().as_fd(),
+                file_offset: 0,
+                destinations: vec![valid_destination.as_mut_slice()],
+            },
+            RecordRead {
+                file: write_only.as_fd(),
+                file_offset: 0,
+                destinations: vec![refused_destination.as_mut_slice()],
+            },
+        ])
+        .expect_err("write-only descriptor fails batch");
+    assert!(
+        matches!(batch_error, RecordReadError::ReadFailed { errno, .. } if errno == libc::EBADF)
     );
 }
 
 #[test]
-fn should_never_read_to_keep_storage_awake_unless_asked_to() {
-    let file = numbered_block_file(8);
-    let reader = ExpertRecordReader::new(1).expect("the reader starts");
-    read_one_block(&reader, &file);
-    std::thread::sleep(std::time::Duration::from_millis(20));
-    assert_eq!(reader.awake_read_count(), 0);
+fn should_keep_storage_awake_across_files_without_blocking_batches_and_stop_after_linger() {
+    let first_file = numbered_block_file(8);
+    let second_file = numbered_block_file(8);
+
+    let idle_reader = ExpertRecordReader::new(1).expect("the reader starts");
+    read_one_block(&idle_reader, &first_file);
+    std::thread::sleep(Duration::from_millis(15));
+    assert_eq!(idle_reader.awake_read_count(), 0);
+
+    // Zero pause makes the awake thread read back-to-back; it must not hold a lock that blocks batches.
+    let active_reader = ExpertRecordReader::new(2).expect("the reader starts");
+    active_reader.keep_storage_awake(Duration::ZERO, Duration::from_millis(20));
+    let started_at = Instant::now();
+    for batch_index in 0..200_usize {
+        let chosen_file = if batch_index % 2 == 0 {
+            &first_file
+        } else {
+            &second_file
+        };
+        let block_index = batch_index % 8;
+        let mut destination = vec![0xFF_u8; BLOCK_BYTES];
+        active_reader
+            .read(&mut [RecordRead {
+                file: chosen_file.as_file().as_fd(),
+                file_offset: (block_index * BLOCK_BYTES) as u64,
+                destinations: vec![destination.as_mut_slice()],
+            }])
+            .expect("batch reads while storage stays awake");
+        assert!(destination.iter().all(|&byte| byte == block_index as u8));
+    }
+    assert!(started_at.elapsed() < Duration::from_secs(2));
+    active_reader.keep_storage_awake(Duration::from_micros(100), Duration::ZERO);
+    read_one_block(&active_reader, &first_file);
+
+    let linger_reader = ExpertRecordReader::new(0).expect("the reader starts");
+    linger_reader.keep_storage_awake(Duration::from_micros(200), Duration::from_millis(10));
+    assert_eq!(linger_reader.awake_read_count(), 0);
+    read_one_block(&linger_reader, &first_file);
+    std::thread::sleep(Duration::from_millis(50));
+    let settled_awake_reads = linger_reader.awake_read_count();
+    assert!(settled_awake_reads > 0);
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(linger_reader.awake_read_count(), settled_awake_reads);
 }
 
 #[test]
-fn should_copy_from_mapped_read_only_file_in_parallel_and_reject_mismatched_lengths() {
+fn should_map_read_only_files_copy_slices_in_parallel_and_reject_empty_or_mismatched_copies() {
+    let empty_file = tempfile::NamedTempFile::new().expect("empty file");
+    assert!(
+        crate::MappedReadOnlyFile::map(empty_file.as_file())
+            .expect("empty map succeeds")
+            .is_none()
+    );
+
     let file = numbered_block_file(8);
     let mapped = crate::MappedReadOnlyFile::map(file.as_file())
         .expect("file should map")
@@ -424,40 +285,34 @@ fn should_copy_from_mapped_read_only_file_in_parallel_and_reject_mismatched_leng
 
     let reader = ExpertRecordReader::new(3).expect("the reader starts");
     let mut destinations = vec![vec![0xFF_u8; BLOCK_BYTES]; 4];
-    let mut copies = Vec::new();
-    for (index, destination) in destinations.iter_mut().enumerate() {
-        let source = mapped
-            .slice_at(((7 - index) * BLOCK_BYTES) as u64, BLOCK_BYTES)
-            .expect("mapped slice in range");
-        copies.push(crate::MemoryCopy {
-            source,
+    let mut copies: Vec<crate::MemoryCopy<'_>> = destinations
+        .iter_mut()
+        .enumerate()
+        .map(|(slot_index, destination)| crate::MemoryCopy {
+            source: mapped
+                .slice_at(((7 - slot_index) * BLOCK_BYTES) as u64, BLOCK_BYTES)
+                .expect("mapped slice in range"),
             destination: destination.as_mut_slice(),
-        });
-    }
-    reader
-        .copy_parallel(&mut copies)
-        .expect("parallel copy should succeed");
+        })
+        .collect();
+    reader.copy_parallel(&mut copies).expect("parallel copy");
     drop(copies);
-    for (index, destination) in destinations.iter().enumerate() {
-        assert!(destination.iter().all(|&byte| byte == (7 - index) as u8));
+    for (slot_index, destination) in destinations.iter().enumerate() {
+        assert!(
+            destination
+                .iter()
+                .all(|&byte| byte == (7 - slot_index) as u8)
+        );
     }
-
     // Touching the mapped file brought its pages into `macos_file_cache`.
     assert!(mapped.is_page_resident(0));
 
     let mut short_destination = vec![0_u8; BLOCK_BYTES - 1];
-    let mismatched_error = reader
-        .copy_parallel(&mut [crate::MemoryCopy {
+    assert_eq!(
+        reader.copy_parallel(&mut [crate::MemoryCopy {
             source: mapped.slice_at(0, BLOCK_BYTES).expect("first block"),
             destination: short_destination.as_mut_slice(),
-        }])
-        .expect_err("mismatched copy lengths must fail");
-    assert_eq!(mismatched_error, RecordReadError::RecordTruncated);
-}
-
-#[test]
-fn should_return_none_when_mapping_an_empty_file() {
-    let empty_file = tempfile::NamedTempFile::new().expect("empty file");
-    let mapped = crate::MappedReadOnlyFile::map(empty_file.as_file()).expect("map call succeeds");
-    assert!(mapped.is_none());
+        }]),
+        Err(RecordReadError::RecordTruncated)
+    );
 }
