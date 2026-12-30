@@ -448,8 +448,8 @@ fn should_reopen_under_lowered_quota_by_evicting_oldest_active_model_branch_whil
 fn should_still_evict_dead_branch_in_tier3_after_its_partial_tail_was_evicted_in_tier1() {
     let (_temp_dir, model_contract, mut store) = open_temp_hybrid_store(1_000_000);
 
-    // Dead branch ending in an unpinned partial-tail leaf (exact OpenCode
-    // multi-turn layout) followed by a newer active chain.
+    // Dead branch ending in an unpinned partial-tail leaf (typical multi-turn
+    // agent session layout) followed by a newer active chain.
     let stale_branch = publish_linear_chain(&store, &model_contract, 7_000, 6);
     let stale_partial_tail = stale_branch
         .last()
