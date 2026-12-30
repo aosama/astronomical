@@ -15,6 +15,9 @@ use crate::async_storage_io::{
     StorageFileId, StorageReadAlignment, StorageReadBatchPlan, StorageReadRequest,
 };
 
+use super::bulk_write::{
+    ContiguousKvBlockBatch, validate_contiguous_kv_batch, write_aligned_kv_runs,
+};
 use super::header::{PAGED_KV_HEADER_BYTES, PagedKvStoreError, PagedKvStoreHeader};
 
 const STORE_FILE_ID: StorageFileId = StorageFileId(0);
@@ -33,7 +36,7 @@ pub struct PendingPagedKvRead {
     requested_fetches: Vec<ColdBlockFetch>,
     storage_pending: Option<PendingStorageBatch>,
     storage_destination_by_fetch: Vec<Option<usize>>,
-    ram_hit_payloads_by_fetch: Vec<Option<Vec<u8>>>,
+    ram_hit_payloads_by_fetch: Vec<Option<Arc<[u8]>>>,
     payload_bytes_per_block: usize,
 }
 
@@ -43,7 +46,7 @@ pub struct CompletedPagedKvRead {
     fetches: Vec<ColdBlockFetch>,
     storage_batch: Option<CompletedStorageBatch>,
     storage_destination_by_fetch: Vec<Option<usize>>,
-    ram_hit_payloads_by_fetch: Vec<Option<Vec<u8>>>,
+    ram_hit_payloads_by_fetch: Vec<Option<Arc<[u8]>>>,
     payload_bytes_per_block: usize,
 }
 
@@ -82,8 +85,10 @@ struct QueuedFlushJob {
 
 struct BackgroundFlushState {
     queue: VecDeque<QueuedFlushJob>,
-    pending_payloads: HashMap<PagedKvBlockId, Vec<u8>>,
-    in_flight_payloads: HashMap<PagedKvBlockId, Vec<u8>>,
+    // Store shared immutable `Arc<[u8]>` buffers so moving a block into
+    // `in_flight_payloads` or satisfying a RAM hit never deep-clones the payload.
+    pending_payloads: HashMap<PagedKvBlockId, Arc<[u8]>>,
+    in_flight_payloads: HashMap<PagedKvBlockId, Arc<[u8]>>,
     committed_slots: HashMap<PagedKvBlockId, u64>,
     last_error: Option<String>,
     shutdown: bool,
@@ -150,7 +155,9 @@ impl BackgroundFlusher {
     ) -> Result<(), PagedKvStoreError> {
         let mut guard = self.lock_healthy_state()?;
         let already_queued = guard.pending_payloads.contains_key(&block_id);
-        guard.pending_payloads.insert(block_id, payload_bytes);
+        guard
+            .pending_payloads
+            .insert(block_id, Arc::from(payload_bytes));
         if !already_queued {
             guard.queue.push_back(QueuedFlushJob {
                 block_id,
@@ -159,6 +166,11 @@ impl BackgroundFlusher {
         }
         self.shared.1.notify_one();
         Ok(())
+    }
+
+    fn has_pending_or_in_flight(&self) -> Result<bool, PagedKvStoreError> {
+        let guard = self.lock_healthy_state()?;
+        Ok(!guard.queue.is_empty() || !guard.in_flight_payloads.is_empty())
     }
 
     fn drain(&self) -> Result<(), PagedKvStoreError> {
@@ -188,7 +200,7 @@ impl BackgroundFlusher {
             .get(&block_id)
             .or_else(|| guard.in_flight_payloads.get(&block_id))
         {
-            return Ok(BlockReadSource::QueuedInRam(ram_payload.clone()));
+            return Ok(BlockReadSource::QueuedInRam(Arc::clone(ram_payload)));
         }
         if let Some(&file_slot) = guard.committed_slots.get(&block_id) {
             return Ok(BlockReadSource::CommittedSlot(file_slot));
@@ -200,10 +212,20 @@ impl BackgroundFlusher {
     }
 
     fn record_synchronous_commit(&self, block_id: PagedKvBlockId, file_slot: u64) {
+        self.record_synchronous_commits_batch(&[(block_id, file_slot)]);
+    }
+
+    fn record_synchronous_commits_batch(&self, commits: &[(PagedKvBlockId, u64)]) {
+        if commits.is_empty() {
+            return;
+        }
         let (mutex, _) = &*self.shared;
         if let Ok(mut guard) = mutex.lock() {
-            guard.pending_payloads.remove(&block_id);
-            guard.committed_slots.insert(block_id, file_slot);
+            guard.committed_slots.reserve(commits.len());
+            for &(block_id, file_slot) in commits {
+                guard.pending_payloads.remove(&block_id);
+                guard.committed_slots.insert(block_id, file_slot);
+            }
         }
     }
 }
@@ -222,7 +244,7 @@ impl Drop for BackgroundFlusher {
 }
 
 enum BlockReadSource {
-    QueuedInRam(Vec<u8>),
+    QueuedInRam(Arc<[u8]>),
     CommittedSlot(u64),
 }
 
@@ -252,7 +274,7 @@ fn background_flush_loop(
                     if let Some(ref payload_bytes) = payload {
                         guard
                             .in_flight_payloads
-                            .insert(job.block_id, payload_bytes.clone());
+                            .insert(job.block_id, Arc::clone(payload_bytes));
                     }
                     Some((job, payload))
                 }
@@ -471,6 +493,34 @@ impl PagedKvStore {
         self.background_flusher
             .record_synchronous_commit(block_id, file_slot);
         Ok(file_slot)
+    }
+
+    /// Synchronously writes a contiguous batch of completed K/V blocks using a
+    /// reusable 4 MiB aligned staging buffer and a single batch commit update.
+    pub fn write_contiguous_kv_blocks_sync(
+        &mut self,
+        batch: ContiguousKvBlockBatch<'_>,
+    ) -> Result<(), PagedKvStoreError> {
+        validate_contiguous_kv_batch(self.header, batch)?;
+        if batch.block_count == 0 {
+            return Ok(());
+        }
+        if self.background_flusher.has_pending_or_in_flight()? {
+            self.flush_background_writes()?;
+        }
+        let mut committed_slots = Vec::with_capacity(batch.block_count);
+        for block_offset in 0..batch.block_count {
+            let block_id = PagedKvBlockId {
+                layer_index: batch.layer_index,
+                block_id: batch.first_block_id + (block_offset as u32),
+            };
+            let file_slot = self.allocate_or_reuse_slot(block_id);
+            committed_slots.push((block_id, file_slot));
+        }
+        write_aligned_kv_runs(&self.sync_write_file, self.header, batch, &committed_slots)?;
+        self.background_flusher
+            .record_synchronous_commits_batch(&committed_slots);
+        Ok(())
     }
 
     /// Queues one completed block for asynchronous background flushing so SSD

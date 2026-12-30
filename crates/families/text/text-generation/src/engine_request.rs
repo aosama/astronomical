@@ -103,6 +103,18 @@ impl<RequestExtension> TextEngineRequest<RequestExtension> {
         }
     }
 
+    /// Records a truthful zero-millisecond first-decode time when consuming
+    /// the initial prefill-produced pending token (shared by plain and drafted
+    /// decode so both report `first_decode_forward_elapsed_millis` identically).
+    pub fn record_initial_pending_successor_first_decode_time(&mut self) {
+        if crate::generation_loop::decode_step_decisions::pending_successor_reports_zero_first_decode_time(
+            self.generated_token_count,
+            self.first_decode_forward_elapsed_millis,
+        ) {
+            self.first_decode_forward_elapsed_millis = Some(0);
+        }
+    }
+
     pub fn measure_operation_with_request<OperationOutput>(
         &mut self,
         performance_operation: PerformanceOperation,

@@ -1,19 +1,9 @@
-//! Writing a reply with the model's multi-token-prediction head: the
-//! engine's drafted decode step.
+//! Multi-token-prediction (MTP) drafted decode step.
 //!
-//! A round decides several reply tokens at once, and the decode step emits
-//! one token a call, so the tokens a round decided wait in a queue. Every
-//! queued token but the last has already run through the target; emitting
-//! one is bookkeeping. The last is the target's own next choice, which no
-//! forward has run yet: reaching it emits it and starts the next round,
-//! whose verify forward runs it. The queue therefore never empties while
-//! the reply drafts, and a reply that drafts never falls through to the
-//! plain step with a token the target has not seen at the right position.
-//!
-//! Drafting starts from the reply token the plain step left pending, with
-//! one forward that keeps the target's lanes for the head, and steps aside
-//! only for a forced thinking transition (structured replies, repetition
-//! penalties, and post-prefill image chats are verified sequentially, #3173).
+//! Each round queues decided tokens; all but the last have run through the
+//! target, so reaching the last emits it and starts the next verify round.
+//! Drafting starts from the pending reply token and steps aside only for a
+//! forced thinking transition (#3173).
 
 use std::collections::VecDeque;
 
@@ -286,9 +276,7 @@ pub(in crate::qwen3_5_text::inference_execution) fn record_drafted_round(
         );
 }
 
-/// The token a round starts from: the one taken from the reply's queue,
-/// or else the one the prompt's read or a plain step left pending, read
-/// from the device once; `None` before the reply's first token exists.
+/// The token a round starts from: queue front, or pending prefill/plain token.
 pub(in crate::qwen3_5_text::inference_execution) fn queued_or_pending_token(
     queued_token_id: Option<u32>,
     active_request: &mut Qwen3_5EngineRequest,
@@ -299,6 +287,7 @@ pub(in crate::qwen3_5_text::inference_execution) fn queued_or_pending_token(
     let Some(pending_generated_token) = active_request.pending_generated_token.take() else {
         return Ok(None);
     };
+    active_request.record_initial_pending_successor_first_decode_time();
     synchronize_generated_token_id(active_request, &pending_generated_token).map(Some)
 }
 
@@ -698,3 +687,7 @@ fn run_adaptive_mtp_round(
     }
     Ok(finish_mtp_round(active_request, drafting, round_outcome))
 }
+
+#[cfg(test)]
+#[path = "mtp_reply_drafting_tests.rs"]
+mod mtp_reply_drafting_tests;

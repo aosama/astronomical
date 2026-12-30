@@ -244,3 +244,246 @@ fn should_protect_pinned_prefix_until_all_unpinned_tiers_are_exhausted() {
     assert!(store.has_kv_block(&pinned_root_tail.block_hash()));
     assert!(!store.has_kv_block(&unpinned_root.block_hash()));
 }
+
+fn publish_linear_chain(
+    store: &AstroSsdPromptCacheDiskStore,
+    model_contract: &AstroSsdPromptCacheModelContract,
+    seed: u32,
+    length: usize,
+) -> Vec<AstroSsdPromptCacheBlockKey> {
+    let mut keys: Vec<AstroSsdPromptCacheBlockKey> = Vec::with_capacity(length);
+    for step in 0..length {
+        let tokens = [seed + step as u32; HYBRID_BLOCK_TOKENS];
+        let key = match keys.last() {
+            None => AstroSsdPromptCacheBlockKey::for_root_block(model_contract, &tokens).unwrap(),
+            Some(parent) => parent.for_child_block(&tokens).unwrap(),
+        };
+        publish_hybrid_block(store, &key, keys.last(), false);
+        keys.push(key);
+    }
+    keys
+}
+
+#[test]
+fn should_evict_stale_dead_branch_before_stripping_active_chain_boundaries() {
+    let (_temp_dir, model_contract, mut store) = open_temp_hybrid_store(1_000_000);
+
+    // Publish an older unrelated branch first so its mtime is strictly older.
+    let stale_branch = publish_linear_chain(&store, &model_contract, 1_000, 6);
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let active_branch = publish_linear_chain(&store, &model_contract, 2_000, 8);
+
+    let active_size_plus_one_block = store.total_size_bytes()
+        - stale_branch
+            .iter()
+            .filter_map(|key| store.lock_tracked_files().block(&key.block_hash()).cloned())
+            .map(|block| {
+                block
+                    .sequence_state_file
+                    .as_ref()
+                    .map_or(0, |f| f.file_size_bytes)
+                    + block
+                        .boundary_state_file
+                        .as_ref()
+                        .map_or(0, |f| f.file_size_bytes)
+            })
+            .sum::<u64>()
+        + 4_096;
+    store.global_astro_ssd_prompt_cache_maximum_size_bytes = active_size_plus_one_block;
+
+    // Extending the active chain under quota pressure must evict the stale
+    // Tier-3 dead branch instead of stripping any active interior boundary.
+    let active_tip = active_branch.last().unwrap();
+    let next_active = active_tip
+        .for_child_block(&[2_999; HYBRID_BLOCK_TOKENS])
+        .unwrap();
+    publish_hybrid_block(&store, &next_active, Some(active_tip), false);
+
+    assert!(
+        !store.has_kv_block(&stale_branch.last().unwrap().block_hash()),
+        "stale unshared branch should be evicted in Tier 3 before active boundaries are stripped"
+    );
+    for (block_index, key) in active_branch.iter().enumerate() {
+        assert!(
+            store.has_recurrent_snapshot(&key.block_hash()),
+            "active chain block {block_index} must retain its boundary.safetensors while stale branches absorb quota pressure"
+        );
+    }
+    assert!(store.has_recurrent_snapshot(&next_active.block_hash()));
+}
+
+fn single_block_sizes(
+    store: &AstroSsdPromptCacheDiskStore,
+    key: &AstroSsdPromptCacheBlockKey,
+) -> (u64, u64) {
+    let block = store
+        .lock_tracked_files()
+        .block(&key.block_hash())
+        .cloned()
+        .unwrap();
+    let block_dir_bytes = std::fs::read_dir(&block.block_directory_path)
+        .unwrap()
+        .map(|entry| entry.unwrap().metadata().unwrap().len())
+        .sum::<u64>();
+    let boundary_bytes = block.boundary_state_file.as_ref().unwrap().file_size_bytes;
+    (block_dir_bytes, boundary_bytes)
+}
+
+#[test]
+fn should_keep_geometric_landmark_boundaries_on_single_oversized_chain_and_avoid_stranding_leaves()
+{
+    let (_temp_dir, model_contract, mut store) = open_temp_hybrid_store(1_000_000);
+
+    // Build a 16-block chain with no competing dead branches so Tier 5 must
+    // thin redundant interior boundaries while preserving geometric landmarks.
+    let chain = publish_linear_chain(&store, &model_contract, 3_000, 16);
+    let (block_bytes, boundary_bytes) = single_block_sizes(&store, &chain[1]);
+
+    // Set the ceiling so committing `next_key` requires stripping 4 redundant
+    // interior boundaries in Tier 5 while keeping all geometric landmarks intact.
+    let total_before = store.total_size_bytes();
+    store.global_astro_ssd_prompt_cache_maximum_size_bytes =
+        total_before + block_bytes - boundary_bytes * 4;
+    let next_key = chain
+        .last()
+        .unwrap()
+        .for_child_block(&[3_999; HYBRID_BLOCK_TOKENS])
+        .unwrap();
+    publish_hybrid_block(&store, &next_key, chain.last(), false);
+
+    // Tier 5 stripped some redundant interior boundaries, yet multiple
+    // geometric landmarks survive between root (0) and near-tail (13..=16) so
+    // a mid-chain fork never collapses all the way back to block 0.
+    let interior_count = chain.len() - 4;
+    let surviving_interior_landmarks: Vec<usize> = chain
+        .iter()
+        .enumerate()
+        .skip(1)
+        .take(interior_count)
+        .filter_map(|(idx, key)| {
+            store
+                .has_recurrent_snapshot(&key.block_hash())
+                .then_some(idx)
+        })
+        .collect();
+    assert!(
+        surviving_interior_landmarks.len() < interior_count,
+        "Tier 5 should thin redundant interior boundaries under single-chain quota pressure"
+    );
+    assert!(
+        surviving_interior_landmarks.len() >= 3,
+        "geometric interior landmarks must survive Tier 5 thinning: {surviving_interior_landmarks:?}"
+    );
+    assert!(store.has_recurrent_snapshot(&chain[0].block_hash()));
+    assert!(store.has_recurrent_snapshot(&next_key.block_hash()));
+}
+
+#[test]
+fn should_fall_back_to_tier6_emergency_landmark_thinning_when_single_chain_still_exceeds_quota() {
+    let (_temp_dir, model_contract, mut store) = open_temp_hybrid_store(1_000_000);
+
+    // 12 blocks (idx 0..=11): idx 1..=8 are eligible interior blocks (8 total;
+    // Tier 5 keeps geometric landmarks so reclaiming 8 boundaries forces Tier 6).
+    let chain = publish_linear_chain(&store, &model_contract, 4_000, 12);
+    let (block_bytes, boundary_bytes) = single_block_sizes(&store, &chain[11]);
+
+    let total_before = store.total_size_bytes();
+    store.global_astro_ssd_prompt_cache_maximum_size_bytes =
+        total_before + block_bytes - boundary_bytes * 8;
+    let next_key = chain
+        .last()
+        .unwrap()
+        .for_child_block(&[4_999; HYBRID_BLOCK_TOKENS])
+        .unwrap();
+    publish_hybrid_block(&store, &next_key, chain.last(), false);
+
+    assert!(store.has_kv_block(&next_key.block_hash()));
+    assert!(store.has_recurrent_snapshot(&chain[0].block_hash()));
+    assert!(store.has_recurrent_snapshot(&next_key.block_hash()));
+    let surviving_interior = (1..=8)
+        .filter(|&idx| store.has_recurrent_snapshot(&chain[idx].block_hash()))
+        .count();
+    assert_eq!(surviving_interior, 0);
+}
+
+#[test]
+fn should_reopen_under_lowered_quota_by_evicting_oldest_active_model_branch_while_keeping_pinned() {
+    let (temp_dir, model_contract, store) = open_temp_hybrid_store(1_000_000);
+
+    // Publish an older unpinned branch, a newer unpinned branch, and a pinned
+    // root so reopening under a lowered quota smaller than total sequence-state
+    // size must evict the oldest unpinned branch without failing startup.
+    let old_branch = publish_linear_chain(&store, &model_contract, 5_000, 6);
+    let pinned_root =
+        AstroSsdPromptCacheBlockKey::for_root_block(&model_contract, &[5_500; HYBRID_BLOCK_TOKENS])
+            .unwrap();
+    publish_hybrid_block(&store, &pinned_root, None, true);
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let newest_branch = publish_linear_chain(&store, &model_contract, 6_000, 4);
+
+    let (child_block_bytes, _boundary_bytes) = single_block_sizes(&store, &newest_branch[1]);
+    let lowered_quota_bytes = child_block_bytes * 5 + 256;
+    drop(store);
+
+    let reopened_config = AstroSsdPromptCacheDiskStoreConfig::new(
+        temp_dir.path().join("hybrid-quota-test").join("v1"),
+        temp_dir.path().to_path_buf(),
+        lowered_quota_bytes,
+    );
+    let reopened = AstroSsdPromptCacheDiskStore::open(reopened_config, model_contract)
+        .expect("reopening after lowering global quota must evict oldest active branches instead of failing");
+
+    assert!(reopened.total_size_bytes() <= lowered_quota_bytes);
+    let cleanup = reopened
+        .startup_cleanup_evidence()
+        .expect("startup quota eviction must record cleanup evidence");
+    assert_eq!(cleanup.corrupt_current_format.block_count, 0);
+    assert!(cleanup.quota_eviction.block_count >= old_branch.len() as u64);
+    assert!(!reopened.has_kv_block(&old_branch.last().unwrap().block_hash()));
+    assert!(reopened.has_kv_block(&pinned_root.block_hash()));
+    assert!(reopened.has_kv_block(&newest_branch.last().unwrap().block_hash()));
+}
+
+#[test]
+fn should_still_evict_dead_branch_in_tier3_after_its_partial_tail_was_evicted_in_tier1() {
+    let (_temp_dir, model_contract, mut store) = open_temp_hybrid_store(1_000_000);
+
+    // Dead branch ending in an unpinned partial-tail leaf (typical multi-turn
+    // agent session layout) followed by a newer active chain.
+    let stale_branch = publish_linear_chain(&store, &model_contract, 7_000, 6);
+    let stale_partial_tail = stale_branch
+        .last()
+        .unwrap()
+        .for_child_block(&[7_777, 7_778, 7_779, 7_780])
+        .unwrap();
+    publish_hybrid_block(&store, &stale_partial_tail, stale_branch.last(), false);
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let active_branch = publish_linear_chain(&store, &model_contract, 8_000, 8);
+
+    // Set ceiling tightly around the active chain + 1 incoming block so Tier 1
+    // first evicts `stale_partial_tail` and Tier 3 MUST still evict
+    // `stale_branch` without skipping it or touching active-chain boundaries.
+    let (child_block_bytes, _boundary_bytes) = single_block_sizes(&store, &active_branch[1]);
+    store.global_astro_ssd_prompt_cache_maximum_size_bytes =
+        child_block_bytes * (active_branch.len() as u64 + 1) + 256;
+
+    let next_active = active_branch
+        .last()
+        .unwrap()
+        .for_child_block(&[8_999; HYBRID_BLOCK_TOKENS])
+        .unwrap();
+    publish_hybrid_block(&store, &next_active, active_branch.last(), false);
+
+    assert!(!store.has_kv_block(&stale_partial_tail.block_hash()));
+    assert!(
+        !store.has_kv_block(&stale_branch[0].block_hash()),
+        "Tier 3 must still evict the dead branch even after Tier 1 evicted its partial-tail leaf"
+    );
+    for (block_index, key) in active_branch.iter().enumerate() {
+        assert!(
+            store.has_recurrent_snapshot(&key.block_hash()),
+            "active chain block {block_index} must retain its boundary.safetensors"
+        );
+    }
+    assert!(store.has_recurrent_snapshot(&next_active.block_hash()));
+}

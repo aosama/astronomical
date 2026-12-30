@@ -594,3 +594,85 @@ fn should_offload_and_hydrate_quantized_k8v5_asymmetric_blocks_bit_exact() {
     runtime.evaluate_arrays(&[&paged_f32, &ref_f32]).unwrap();
     assert!(float_arrays_agree(&paged_f32, &ref_f32, 0.0).unwrap());
 }
+
+#[test]
+#[file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
+fn should_match_single_chunk_extraction_bit_exact_when_streaming_offload_across_multiple_chunks() {
+    let runtime = test_runtime();
+    let store_path = temp_store_path("chunked_offload_parity");
+    let config = OffloadedSparseKvConfig {
+        pool_slot_count: 8,
+        sparse_layer_count: 1,
+        kv_heads: 2,
+        tokens_per_block: 4,
+        head_dim: 64,
+        dtype: MlxDtype::BFloat16,
+        kv_format: AstroDecoderStateCacheKvFormat::Unquantized,
+    };
+    let mut session = OffloadedSparseKvSession::new(
+        &runtime,
+        config,
+        &store_path,
+        Arc::new(PosixPreadPool::new(2)),
+    )
+    .expect("session");
+    // 16 blocks (64 tokens) written in chunks of 5 blocks -> chunks [5, 5, 5, 1]
+    // exercise multi-chunk boundary + partial final chunk + buffer-cache clears.
+    let keys = deterministic_proof_bf16(&runtime, &[1, 2, 64, 64], 0.3).unwrap();
+    let values = deterministic_proof_bf16(&runtime, &[1, 2, 64, 64], 1.7).unwrap();
+    let expected_payloads = super::block_packing::extract_contiguous_block_payloads(
+        &runtime, &keys, &values, 16, config,
+    )
+    .unwrap();
+
+    // Boundary: zero complete blocks is a no-op.
+    super::block_packing::write_full_kv_blocks_with_chunk_size(
+        &runtime,
+        &mut session.paged_store,
+        0,
+        &keys,
+        &values,
+        0,
+        config,
+        5,
+    )
+    .unwrap();
+    assert_eq!(session.paged_store.stored_block_count(), 0);
+
+    super::block_packing::write_full_kv_blocks_with_chunk_size(
+        &runtime,
+        &mut session.paged_store,
+        0,
+        &keys,
+        &values,
+        16,
+        config,
+        5,
+    )
+    .unwrap();
+    assert_eq!(session.paged_store.stored_block_count(), 16);
+
+    let fetches: Vec<_> = (0..16_u32)
+        .map(
+            |block_id| engine_core::astro_decoder_state_cache::sparse_kv_pool::ColdBlockFetch {
+                block_key:
+                    engine_core::astro_decoder_state_cache::sparse_kv_pool::SparseKvBlockKey {
+                        request_generation: 1,
+                        layer_index: 0,
+                        block_id,
+                    },
+                physical_slot_id: block_id,
+            },
+        )
+        .collect();
+    let reader = PosixPreadPool::new(2);
+    let pending = session.paged_store.issue_reads(&reader, &fetches).unwrap();
+    let completed = session.paged_store.finish_reads(&reader, pending).unwrap();
+    for (block_index, actual_slice) in completed.payload_slices().iter().enumerate() {
+        assert_eq!(*actual_slice, expected_payloads[block_index].as_slice());
+    }
+
+    drop(session);
+    let _ = std::fs::remove_file(&store_path);
+}

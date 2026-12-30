@@ -1,10 +1,16 @@
 //! Contiguous block packing and error-mapping helpers for
 //! `OffloadedSparseKvSession`.
 
+use engine_core::astro_ssd_prompt_cache::paged_kv_store::{ContiguousKvBlockBatch, PagedKvStore};
 use memory_policy::kv_cache_format::AstroDecoderStateCacheKvFormat;
 use mlx_bridge::{MlxArray, MlxDtype};
 use runtime_integration::{MlxRuntime, MlxRuntimeError, RetainedEvaluatedArray};
 use text_generation::execution_error::TextExecutionError;
+
+/// Maximum sparse KV blocks transposed and materialized per chunk during
+/// post-prefill offload (`2,048` blocks = `65,536` tokens at ratio 32), bounding
+/// both MLX transpose workspace and host staging RAM on 400K+ contexts.
+pub(super) const OFFLOAD_PACK_CHUNK_BLOCKS: i32 = 2_048;
 
 /// Static geometry and pool sizing for one [`super::session::OffloadedSparseKvSession`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -50,6 +56,113 @@ impl OffloadedSparseKvConfig {
     }
 }
 
+/// Packs and synchronously streams `complete_block_count` prefilled K/V blocks
+/// for `layer_index` straight into `paged_store` in bounded chunks so long
+/// contexts never queue gigabytes of per-block `Vec<u8>` allocations or emit
+/// one `pwrite` syscall per block.
+pub(super) fn write_full_kv_blocks_chunked(
+    runtime: &MlxRuntime,
+    paged_store: &mut PagedKvStore,
+    layer_index: u16,
+    keys_slab: &MlxArray,
+    values_slab: &MlxArray,
+    complete_block_count: i32,
+    config: OffloadedSparseKvConfig,
+) -> Result<(), TextExecutionError> {
+    write_full_kv_blocks_with_chunk_size(
+        runtime,
+        paged_store,
+        layer_index,
+        keys_slab,
+        values_slab,
+        complete_block_count,
+        config,
+        OFFLOAD_PACK_CHUNK_BLOCKS,
+    )
+}
+
+fn retain_packed_kv_block_range(
+    runtime: &MlxRuntime,
+    keys_slab: &MlxArray,
+    values_slab: &MlxArray,
+    start_block: i32,
+    block_count: i32,
+    config: OffloadedSparseKvConfig,
+) -> Result<(RetainedEvaluatedArray, RetainedEvaluatedArray), TextExecutionError> {
+    let contiguous_keys = pack_slab_block_range_row_major(
+        runtime,
+        keys_slab,
+        start_block,
+        block_count,
+        config,
+        config.key_slab_width()?,
+    )?;
+    let contiguous_values = pack_slab_block_range_row_major(
+        runtime,
+        values_slab,
+        start_block,
+        block_count,
+        config,
+        config.value_slab_width()?,
+    )?;
+    runtime.evaluate_arrays(&[&contiguous_keys, &contiguous_values])?;
+    Ok((
+        RetainedEvaluatedArray::retain_from(&contiguous_keys)?,
+        RetainedEvaluatedArray::retain_from(&contiguous_values)?,
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn write_full_kv_blocks_with_chunk_size(
+    runtime: &MlxRuntime,
+    paged_store: &mut PagedKvStore,
+    layer_index: u16,
+    keys_slab: &MlxArray,
+    values_slab: &MlxArray,
+    complete_block_count: i32,
+    config: OffloadedSparseKvConfig,
+    chunk_blocks_limit: i32,
+) -> Result<(), TextExecutionError> {
+    if complete_block_count <= 0 {
+        return Ok(());
+    }
+    let chunk_limit = chunk_blocks_limit.max(1);
+    let needs_multi_chunk = complete_block_count > chunk_limit;
+    let mut start_block = 0_i32;
+    while start_block < complete_block_count {
+        let chunk_blocks = (complete_block_count - start_block).min(chunk_limit);
+        {
+            let (keys_retained, values_retained) = retain_packed_kv_block_range(
+                runtime,
+                keys_slab,
+                values_slab,
+                start_block,
+                chunk_blocks,
+                config,
+            )?;
+            let keys_bytes = keys_retained.as_bytes();
+            let values_bytes = values_retained.as_bytes();
+            let block_count = chunk_blocks as usize;
+            paged_store
+                .write_contiguous_kv_blocks_sync(ContiguousKvBlockBatch {
+                    layer_index,
+                    first_block_id: start_block as u32,
+                    block_count,
+                    keys_bytes,
+                    key_block_bytes: keys_bytes.len() / block_count,
+                    values_bytes,
+                    value_block_bytes: values_bytes.len() / block_count,
+                })
+                .map_err(store_err_to_exec)?;
+        }
+        start_block += chunk_blocks;
+        if needs_multi_chunk && start_block < complete_block_count {
+            let _ = runtime.clear_mlx_buffer_cache();
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn extract_contiguous_block_payloads(
     runtime: &MlxRuntime,
     keys_slab: &MlxArray,
@@ -57,23 +170,14 @@ pub(super) fn extract_contiguous_block_payloads(
     complete_block_count: i32,
     config: OffloadedSparseKvConfig,
 ) -> Result<Vec<Vec<u8>>, TextExecutionError> {
-    let contiguous_keys = pack_slab_blocks_row_major(
+    let (keys_retained, values_retained) = retain_packed_kv_block_range(
         runtime,
         keys_slab,
-        complete_block_count,
-        config,
-        config.key_slab_width()?,
-    )?;
-    let contiguous_values = pack_slab_blocks_row_major(
-        runtime,
         values_slab,
+        0,
         complete_block_count,
         config,
-        config.value_slab_width()?,
     )?;
-    runtime.evaluate_arrays(&[&contiguous_keys, &contiguous_values])?;
-    let keys_retained = RetainedEvaluatedArray::retain_from(&contiguous_keys)?;
-    let values_retained = RetainedEvaluatedArray::retain_from(&contiguous_values)?;
     let keys_bytes = keys_retained.as_bytes();
     let values_bytes = values_retained.as_bytes();
     let key_block_bytes = keys_bytes.len() / (complete_block_count as usize);
@@ -90,21 +194,30 @@ pub(super) fn extract_contiguous_block_payloads(
     Ok(payloads)
 }
 
-fn pack_slab_blocks_row_major(
+fn pack_slab_block_range_row_major(
     runtime: &MlxRuntime,
     slab: &MlxArray,
-    complete_block_count: i32,
+    start_block: i32,
+    block_count: i32,
     config: OffloadedSparseKvConfig,
     trailing_width: i32,
 ) -> Result<MlxArray, TextExecutionError> {
-    let complete_tokens = complete_block_count * config.tokens_per_block;
-    let prefix = slice_token_range(runtime, slab, 0, complete_tokens, config, trailing_width)?;
+    let start_token = start_block * config.tokens_per_block;
+    let end_token = (start_block + block_count) * config.tokens_per_block;
+    let slice = slice_token_range(
+        runtime,
+        slab,
+        start_token,
+        end_token,
+        config,
+        trailing_width,
+    )?;
     let grouped = runtime.transpose_axes(
         &runtime.reshape(
-            &prefix,
+            &slice,
             &[
                 config.kv_heads,
-                complete_block_count,
+                block_count,
                 config.tokens_per_block,
                 trailing_width,
             ],

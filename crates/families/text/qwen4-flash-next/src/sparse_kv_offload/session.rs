@@ -24,7 +24,7 @@ use super::super::sparse_attention_paged_kernels::PAGED_SDPA_SKIP_PHYSICAL_SLOT;
 pub use super::block_packing::OffloadedSparseKvConfig;
 use super::block_packing::{
     dtype_element_bytes, extract_contiguous_block_payloads, pool_err_to_exec,
-    slice_evaluated_tail_pair, store_err_to_exec,
+    slice_evaluated_tail_pair, store_err_to_exec, write_full_kv_blocks_chunked,
 };
 use super::warmup::PrefillTailWarmupTracker;
 
@@ -271,24 +271,15 @@ impl OffloadedSparseKvSession {
         let complete_block_count = total_tokens / compress_ratio;
         let complete_tokens = complete_block_count * compress_ratio;
         if complete_block_count > 0 {
-            let block_payloads = extract_contiguous_block_payloads(
+            write_full_kv_blocks_chunked(
                 runtime,
+                &mut self.paged_store,
+                layer_index,
                 full_keys,
                 full_values,
                 complete_block_count,
                 self.config,
             )?;
-            for (block_offset, payload) in block_payloads.into_iter().enumerate() {
-                self.paged_store
-                    .enqueue_block_flush(
-                        PagedKvBlockId {
-                            layer_index,
-                            block_id: block_offset as u32,
-                        },
-                        payload,
-                    )
-                    .map_err(store_err_to_exec)?;
-            }
         }
         let tail_len = total_tokens - complete_tokens;
         let (tail_keys, tail_values) = slice_evaluated_tail_pair(

@@ -8,9 +8,10 @@ use ipc_protocol::{
 use tokio::time::{Instant, timeout, timeout_at};
 
 use crate::serving::chat_generation_executor;
+use crate::worker::chat_event_handler::chat_generation_event_request_id;
 use crate::worker::event_handler::{
-    HealthEventDispatch, HealthPublicationRequestContext, is_health_publication_event,
-    try_apply_health_publication_event,
+    HealthEventDispatch, HealthPublicationRequestContext, is_chat_progress_event,
+    is_health_publication_event, try_apply_health_publication_event,
 };
 use crate::worker::health::{
     clear_active_request_progress, clear_latest_mlx_memory_snapshot, publish_activity,
@@ -440,18 +441,13 @@ fn react_to_stepped_cancellation_event(
 }
 
 /// A chat request's own progress, which simply stops mattering once it is cancelled.
+///
+/// Delegates to the exhaustive `event_handler::classify_worker_event` table so
+/// every chat progress variant (including `PromptPreparationProgress`) drains
+/// cleanly without maintaining a second allowlist that can drift.
 fn is_progress_of_request(worker_event: &WorkerEvent, request_id: RequestId) -> bool {
-    let event_request_id = match worker_event {
-        WorkerEvent::Output { request_id, .. }
-        | WorkerEvent::PrefillProgress { request_id, .. }
-        | WorkerEvent::GenerationPreparationStarted { request_id, .. }
-        | WorkerEvent::GenerationProgress { request_id, .. }
-        | WorkerEvent::FirstDecodeCompleted { request_id, .. }
-        | WorkerEvent::PromptWorkReuse { request_id, .. }
-        | WorkerEvent::DraftingReport { request_id, .. } => *request_id,
-        _ => return false,
-    };
-    event_request_id == request_id
+    is_chat_progress_event(worker_event)
+        && chat_generation_event_request_id(worker_event) == Some(request_id)
 }
 
 /// Classifies one worker event during the cancellation drain: unsolicited

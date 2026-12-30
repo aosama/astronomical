@@ -119,9 +119,9 @@ impl AstroSsdPromptCacheDiskStore {
             .measure_operation(
                 PerformanceOperation::AstroSsdPromptCacheGlobalQuotaEviction,
                 |_performance_attribution| {
-                    // Boundary thinning now happens in Tier 2 of global quota
-                    // eviction with geometric spacing, avoiding eager parent
-                    // unlink right after child rename.
+                    // Boundary thinning happens in Tiers 2, 5, and 6 of global
+                    // quota eviction with doubly-geometric landmark floors,
+                    // avoiding eager parent unlink right after child rename.
                     self.enforce_global_astro_ssd_prompt_cache_quota_for_commit(
                         staged_files.total_size_bytes,
                         0,
