@@ -130,6 +130,26 @@ fn should_decide_eviction_candidates_across_removed_ancestors_protected_chains_a
         &overlapping_subtree,
         &HashSet::new(),
     ));
+    let evicted_parent_boundary =
+        GlobalAstroSsdPromptCacheEvictionCandidate::InteriorBoundaryFile(
+            crate::astro_ssd_prompt_cache::disk_store_global_quota_candidate::GlobalAstroSsdPromptCacheBoundaryFile {
+                boundary_file_path: PathBuf::from("/blocks/dead/boundary.safetensors"),
+                block_directory_path: PathBuf::from("/blocks/dead"),
+                file_size_bytes: 64,
+                modified_at: SystemTime::UNIX_EPOCH,
+                eviction_order_rank: 0,
+                is_in_protected_ancestry: false,
+                is_landmark: true,
+            },
+        );
+    assert!(eviction_candidate_was_already_removed(
+        &evicted_parent_boundary,
+        &HashSet::from([PathBuf::from("/blocks/dead")]),
+    ));
+    assert!(!eviction_candidate_was_already_removed(
+        &evicted_parent_boundary,
+        &HashSet::from([PathBuf::from("/blocks/other")]),
+    ));
 
     let candidate_a = committed_block_subtree("/blocks/a", 10);
     assert!(

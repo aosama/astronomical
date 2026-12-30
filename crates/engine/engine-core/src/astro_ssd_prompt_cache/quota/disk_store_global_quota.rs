@@ -396,6 +396,15 @@ impl AstroSsdPromptCacheDiskStore {
         commit_quota_demand: &CommitQuotaDemand<'_>,
         eviction_state: &mut QuotaEvictionLoopState,
     ) -> Result<(), AstroSsdPromptCacheDiskStoreError> {
+        if let GlobalAstroSsdPromptCacheEvictionCandidate::InteriorBoundaryFile(boundary_file) =
+            &eviction_candidate
+            && interior_boundary_became_non_evictable(
+                &boundary_file.block_directory_path,
+                &eviction_state.block_strand_nodes_by_directory,
+            )
+        {
+            return Ok(());
+        }
         if commit_quota_demand.keeps_eviction_candidate(
             &eviction_candidate,
             &eviction_state.removed_eviction_paths,
@@ -636,6 +645,18 @@ fn remove_global_astro_ssd_prompt_cache_eviction_candidate(
             Ok(())
         }
     }
+}
+
+fn interior_boundary_became_non_evictable(
+    block_directory_path: &Path,
+    block_strand_nodes_by_directory: &HashMap<PathBuf, BlockStrandNode>,
+) -> bool {
+    // Skip any interior boundary whose owning block was already evicted or
+    // became a leaf after Tier 3/4 evicted all of its children; stripping a
+    // leaf's boundary would strand an unrestorable hybrid block.
+    block_strand_nodes_by_directory
+        .get(block_directory_path)
+        .is_none_or(|strand_node| strand_node.surviving_child_directories.is_empty())
 }
 
 fn subtract_atomic_size_bytes(atomic_size_bytes: &AtomicU64, removed_size_bytes: u64) {

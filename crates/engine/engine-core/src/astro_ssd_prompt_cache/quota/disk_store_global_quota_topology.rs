@@ -14,7 +14,7 @@ use crate::astro_ssd_prompt_cache::disk_store_global_quota_scan::{
     GlobalAstroSsdPromptCacheBlockIdentity, parent_identity_of,
 };
 use crate::astro_ssd_prompt_cache::geometric_eviction::{
-    BoundaryThinningNode, plan_interior_boundary_thinning_order,
+    BoundaryThinningNode, plan_interior_boundary_thinning,
 };
 
 pub(in crate::astro_ssd_prompt_cache) fn build_interior_boundary_candidates(
@@ -49,31 +49,53 @@ pub(in crate::astro_ssd_prompt_cache) fn build_interior_boundary_candidates(
                 is_pinned: block_directory.topology.is_pinned,
             })
             .collect();
-        for (eviction_order_rank, node_index) in plan_interior_boundary_thinning_order(&nodes)
-            .into_iter()
-            .enumerate()
-        {
-            let block_directory = namespace_blocks[node_index];
-            let Some(boundary_file_path) = block_directory.boundary_file_path.clone() else {
-                continue;
-            };
-            let is_in_protected_ancestry =
-                protected_block_directory_paths.contains(&block_directory.block_directory_path);
-            candidates.push(
-                GlobalAstroSsdPromptCacheEvictionCandidate::InteriorBoundaryFile(
-                    GlobalAstroSsdPromptCacheBoundaryFile {
-                        boundary_file_path,
-                        block_directory_path: block_directory.block_directory_path.clone(),
-                        file_size_bytes: block_directory.boundary_file_size_bytes,
-                        modified_at: block_directory.modified_at,
-                        eviction_order_rank,
-                        is_in_protected_ancestry,
-                    },
-                ),
-            );
-        }
+        let thinning_plan = plan_interior_boundary_thinning(&nodes);
+        append_interior_boundary_candidates(
+            &namespace_blocks,
+            &thinning_plan.redundant_node_indices,
+            false,
+            protected_block_directory_paths,
+            &mut candidates,
+        );
+        append_interior_boundary_candidates(
+            &namespace_blocks,
+            &thinning_plan.landmark_node_indices,
+            true,
+            protected_block_directory_paths,
+            &mut candidates,
+        );
     }
     candidates
+}
+
+fn append_interior_boundary_candidates(
+    namespace_blocks: &[&GlobalAstroSsdPromptCacheBlockDirectory],
+    ordered_node_indices: &[usize],
+    is_landmark: bool,
+    protected_block_directory_paths: &[PathBuf],
+    candidates: &mut Vec<GlobalAstroSsdPromptCacheEvictionCandidate>,
+) {
+    for (eviction_order_rank, &node_index) in ordered_node_indices.iter().enumerate() {
+        let block_directory = namespace_blocks[node_index];
+        let Some(boundary_file_path) = block_directory.boundary_file_path.clone() else {
+            continue;
+        };
+        let is_in_protected_ancestry =
+            protected_block_directory_paths.contains(&block_directory.block_directory_path);
+        candidates.push(
+            GlobalAstroSsdPromptCacheEvictionCandidate::InteriorBoundaryFile(
+                GlobalAstroSsdPromptCacheBoundaryFile {
+                    boundary_file_path,
+                    block_directory_path: block_directory.block_directory_path.clone(),
+                    file_size_bytes: block_directory.boundary_file_size_bytes,
+                    modified_at: block_directory.modified_at,
+                    eviction_order_rank,
+                    is_in_protected_ancestry,
+                    is_landmark,
+                },
+            ),
+        );
+    }
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]

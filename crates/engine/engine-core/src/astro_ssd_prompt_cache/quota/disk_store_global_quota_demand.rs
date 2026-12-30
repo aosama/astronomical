@@ -128,8 +128,15 @@ fn eviction_candidate_was_already_removed(
     global_astro_ssd_prompt_cache_eviction_candidate: &GlobalAstroSsdPromptCacheEvictionCandidate,
     removed_eviction_paths: &HashSet<PathBuf>,
 ) -> bool {
-    // Subtree candidates overlap by construction. A removed ancestor can cover
-    // a later candidate even when their root paths differ, hence the member scan.
+    // Subtree candidates overlap by construction, and a Tier 6 emergency
+    // boundary candidate may refer to a block directory already removed in
+    // Tier 3/4. Check the owning block directory in addition to the file path.
+    if let GlobalAstroSsdPromptCacheEvictionCandidate::InteriorBoundaryFile(boundary_file) =
+        global_astro_ssd_prompt_cache_eviction_candidate
+        && removed_eviction_paths.contains(&boundary_file.block_directory_path)
+    {
+        return true;
+    }
     removed_eviction_paths
         .contains(global_astro_ssd_prompt_cache_eviction_candidate.tie_breaker_path())
         || global_astro_ssd_prompt_cache_eviction_candidate

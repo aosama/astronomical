@@ -40,18 +40,31 @@ pub(in crate::astro_ssd_prompt_cache) struct GlobalAstroSsdPromptCacheStaleDirec
 }
 
 /// Strict eviction priority order across `astro_ssd_prompt_cache` artifacts.
+///
+/// Stale unshared subtrees (`Tier3`) and stale shared/pinned subtrees (`Tier4`)
+/// always evict before stripping any `boundary.safetensors` from the active
+/// chain (`Tier5`), and every chain's doubly-geometric landmark skeleton plus
+/// fork-point checkpoints stay protected until the emergency valve (`Tier6`).
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(in crate::astro_ssd_prompt_cache) enum GlobalAstroSsdPromptCacheEvictionTier {
     /// Stale staging directories, `.tmp` files, and obsolete format artifacts.
     Tier0Unconditional = 0,
     /// Unpinned partial-tail leaf blocks (`Turn T - 1` backups before `Turn T`).
     Tier1UnpinnedPartialTailLeaf = 1,
-    /// Interior hybrid `BoundaryStateSnapshot` files ordered by geometric cost.
-    Tier2InteriorBoundarySnapshot = 2,
-    /// Unshared, unpinned committed `BlockSubtree` units.
+    /// Redundant (non-landmark) interior `BoundaryStateSnapshot` files on
+    /// inactive/unprotected chains, preserving fork points and landmark floors.
+    Tier2UnprotectedRedundantInteriorBoundary = 2,
+    /// Unshared, unpinned committed `BlockSubtree` units and standalone visuals.
     Tier3UnsharedBlockSubtree = 3,
     /// Shared-prefix (`>= 2` children) or pinned committed `BlockSubtree` units.
     Tier4SharedOrPinnedBlockSubtree = 4,
+    /// Redundant (non-landmark) interior `BoundaryStateSnapshot` files on the
+    /// protected active chain (only if all stale branches are already gone).
+    Tier5ActiveRedundantInteriorBoundary = 5,
+    /// Emergency-only landmark and fork-point interior `BoundaryStateSnapshot`
+    /// files (unprotected first, active chain last) so a single oversized chain
+    /// can still fit under a tight quota.
+    Tier6EmergencyLandmarkBoundary = 6,
 }
 
 #[derive(Debug)]
@@ -62,6 +75,7 @@ pub(in crate::astro_ssd_prompt_cache) struct GlobalAstroSsdPromptCacheBoundaryFi
     pub(in crate::astro_ssd_prompt_cache) modified_at: SystemTime,
     pub(in crate::astro_ssd_prompt_cache) eviction_order_rank: usize,
     pub(in crate::astro_ssd_prompt_cache) is_in_protected_ancestry: bool,
+    pub(in crate::astro_ssd_prompt_cache) is_landmark: bool,
 }
 
 #[derive(Debug)]
@@ -103,8 +117,8 @@ impl GlobalAstroSsdPromptCacheEvictionCandidate {
                 }
             },
             Self::StaleDirectory(_) => GlobalAstroSsdPromptCacheEvictionTier::Tier0Unconditional,
-            Self::InteriorBoundaryFile(_) => {
-                GlobalAstroSsdPromptCacheEvictionTier::Tier2InteriorBoundarySnapshot
+            Self::InteriorBoundaryFile(boundary_file) => {
+                interior_boundary_eviction_tier(boundary_file)
             }
             Self::BlockSubtree(subtree) => subtree.tier,
         }
@@ -115,8 +129,8 @@ impl GlobalAstroSsdPromptCacheEvictionCandidate {
     ) -> (GlobalAstroSsdPromptCacheEvictionTier, u8, usize) {
         match self {
             Self::InteriorBoundaryFile(boundary_file) => (
-                GlobalAstroSsdPromptCacheEvictionTier::Tier2InteriorBoundarySnapshot,
-                u8::from(boundary_file.is_in_protected_ancestry),
+                interior_boundary_eviction_tier(boundary_file),
+                u8::from(boundary_file.is_landmark && boundary_file.is_in_protected_ancestry),
                 boundary_file.eviction_order_rank,
             ),
             Self::BlockSubtree(subtree) => (subtree.tier, subtree.tier_sub_rank, 0),
@@ -268,8 +282,9 @@ impl GlobalAstroSsdPromptCacheEvictionCandidate {
         protected_block_directory_paths: &[PathBuf],
     ) -> bool {
         // Protect the whole subtree candidate if any member intersects the
-        // active chain. Tier 2 interior boundary thinning leaves sequence state
-        // and ancestry intact, so it does not match here.
+        // active chain. Active-chain interior boundary thinning is deferred to
+        // Tiers 5 and 6 (after stale subtrees in Tiers 3 and 4) while keeping
+        // sequence state and ancestry intact, so it does not match here.
         let Self::BlockSubtree(global_astro_ssd_prompt_cache_block_subtree) = self else {
             return false;
         };
@@ -279,5 +294,17 @@ impl GlobalAstroSsdPromptCacheEvictionCandidate {
             .any(|block_directory_path| {
                 protected_block_directory_paths.contains(block_directory_path)
             })
+    }
+}
+
+fn interior_boundary_eviction_tier(
+    boundary_file: &GlobalAstroSsdPromptCacheBoundaryFile,
+) -> GlobalAstroSsdPromptCacheEvictionTier {
+    if boundary_file.is_landmark {
+        GlobalAstroSsdPromptCacheEvictionTier::Tier6EmergencyLandmarkBoundary
+    } else if boundary_file.is_in_protected_ancestry {
+        GlobalAstroSsdPromptCacheEvictionTier::Tier5ActiveRedundantInteriorBoundary
+    } else {
+        GlobalAstroSsdPromptCacheEvictionTier::Tier2UnprotectedRedundantInteriorBoundary
     }
 }

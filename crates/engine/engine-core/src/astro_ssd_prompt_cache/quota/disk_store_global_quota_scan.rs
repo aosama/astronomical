@@ -140,8 +140,9 @@ pub(in crate::astro_ssd_prompt_cache) fn scan_global_astro_ssd_prompt_cache_quot
     let (block_eviction_candidates, block_strand_nodes_by_directory) =
         build_block_eviction_candidates(block_directories, protected_block_directory_paths)?;
     eviction_candidates.extend(block_eviction_candidates);
-    // Strict tier priority first (stale -> unpinned partial tails -> interior
-    // geometric boundaries -> unshared subtrees -> shared/pinned subtrees).
+    // Strict tier priority first (stale -> unpinned partial tails ->
+    // unprotected redundant boundaries -> unshared subtrees -> shared/pinned
+    // subtrees -> active redundant boundaries -> emergency landmark boundaries).
     // Within each tier, oldest-write-first provides deterministic LRU-like relief.
     eviction_candidates.sort_by(|left_candidate, right_candidate| {
         left_candidate
