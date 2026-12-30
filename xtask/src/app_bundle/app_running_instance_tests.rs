@@ -21,7 +21,7 @@ use super::running_instance::{
 fn bundle_command_line(worktree_name: &str, channel: Channel, executable_name: &str) -> String {
     let channel_profile = ChannelProfile::for_channel(channel);
     format!(
-        "/repository/.claude/worktrees/{worktree_name}/target/{}/{}.app/{}",
+        "/repository/.worktrees/{worktree_name}/target/{}/{}.app/{}",
         channel_profile.output_directory_name,
         channel_profile.bundle_name,
         executable_relative_path(&channel_profile, executable_name)

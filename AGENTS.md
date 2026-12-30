@@ -27,7 +27,7 @@
 ## Metal Kernels Are First-Class Files
 
 - Store every Metal kernel Astronomical hands MLX as a `.metal` file in a `metal/` folder beside the Rust that launches it, place shared cross-crate helpers in `crates/engine/model-primitives/src/metal_common/`, and keep all other C, C++, and Metal program text in fixture files loaded with `include_str!` (the sole exception is `metal_kernel_declarations::mlx_wrapper`).
-- Follow the `astro_<scope>_[<owner>_]<operation>[_<variant>]` naming convention and `// @key value` signature block format, declare kernels via `model_primitives::metal_kernel_declaration::declare_metal_kernel`, and verify them with `cargo xtask check-metal-kernels`, `metal_kernel_wrapper_parity`, a GPU exactness contract, and a capability probe where serving depends on it. See `.claude/skills/developing-and-optimizing-gpu-kernels-and-operations/SKILL.md` for the full signature reference.
+- Follow the `astro_<scope>_[<owner>_]<operation>[_<variant>]` naming convention and `// @key value` signature block format, declare kernels via `model_primitives::metal_kernel_declaration::declare_metal_kernel`, and verify them with `cargo xtask check-metal-kernels`, `metal_kernel_wrapper_parity`, a GPU exactness contract, and a capability probe where serving depends on it. See `.agents/skills/developing-and-optimizing-gpu-kernels-and-operations/SKILL.md` for the full signature reference.
 
 ## Build Repository Tooling in xtask
 

@@ -67,6 +67,7 @@ fn should_skip_rust_compilation_when_only_non_rust_folders_or_ratchets_changed()
             "integrations/opencode/src/index.ts",
             ".github/workflows/ci.yml",
             ".githooks/pre-commit",
+            ".agents/skills/sparkle-release/SKILL.md",
             "duplication-baseline.json",
             "README.md",
         ]),
