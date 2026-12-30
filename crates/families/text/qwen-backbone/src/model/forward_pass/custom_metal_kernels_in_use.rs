@@ -39,10 +39,6 @@ impl Qwen3_5TextModel {
                 "sorted_expert_weighted_sum",
                 self.base.sorted_expert_weighted_sum_kernel.is_some(),
             ),
-            (
-                "fused_jangtq2_gathered_projection",
-                self.fused_jangtq2_gathered_projection_kernel.is_some(),
-            ),
         ];
         push_held_kernels(kernels_in_use, &held_kernels);
     }

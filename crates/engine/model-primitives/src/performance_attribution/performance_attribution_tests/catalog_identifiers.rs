@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use super::*;
 
 /// Lowercase words joined by single underscores. Digits may follow the first
-/// letter, as in `jangtq2_codebook_page_decode`.
+/// letter, as in `qwen3_5_prefill_chunk`.
 fn is_snake_case(identifier: &str) -> bool {
     let Some(first_character) = identifier.chars().next() else {
         return false;
@@ -23,7 +23,7 @@ fn is_snake_case(identifier: &str) -> bool {
 #[test]
 fn should_accept_lowercase_words_joined_by_single_underscores() {
     assert!(is_snake_case("prompt_token_count"));
-    assert!(is_snake_case("jangtq2_activation_rotation_hadamard32"));
+    assert!(is_snake_case("qwen3_5_prefill_chunk"));
     assert!(is_snake_case("a"));
 }
 

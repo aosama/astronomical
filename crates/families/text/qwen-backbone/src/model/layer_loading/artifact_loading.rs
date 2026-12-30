@@ -146,7 +146,7 @@ impl Qwen3_5Model {
             stored_activation_dtype(&bound_sources.weights),
             performance_attribution,
         )?;
-        let streaming_expert_budget = build_streaming_expert_budget(
+        let memory_facts = build_streaming_expert_budget(
             &runtime,
             &bound_sources.config,
             &bound_sources.weights,
@@ -155,7 +155,6 @@ impl Qwen3_5Model {
             bound_sources.expert_pager.as_ref(),
             bound_sources.dense_layer_streamer.as_ref(),
             &astro_ssd_prompt_cache_persistence_layout,
-            performance_attribution,
         )?;
         Ok(Self::assemble_loaded_model(
             runtime,
@@ -166,7 +165,7 @@ impl Qwen3_5Model {
                 astro_ssd_prompt_cache_persistence_layout,
                 ngram_table,
                 startup_kernels,
-                streaming_expert_budget,
+                memory_facts,
                 quantized_kv_attention_kernels,
                 quantized_sparse_attention_kernels,
                 target_rope_scaling,
@@ -188,10 +187,6 @@ impl Qwen3_5Model {
         let expert_pager = loaded_stages.bound_sources.expert_pager.take();
         let dense_layer_streamer = loaded_stages.bound_sources.dense_layer_streamer.take();
         let astro_expert_cache = loaded_stages.bound_sources.astro_expert_cache.take();
-        let fused_jangtq2_gathered_projection_kernel = loaded_stages
-            .streaming_expert_budget
-            .fused_jangtq2_gathered_projection_kernel
-            .take();
         let base = Self::assemble_model_base(runtime, chunking, loaded_stages);
         Self {
             base,
@@ -214,7 +209,6 @@ impl Qwen3_5Model {
             request_expert_storage_read_tally: Default::default(),
             governed_memory: Default::default(),
             probed_prompt_layer_mlx_working_buffers: std::cell::Cell::new(None),
-            fused_jangtq2_gathered_projection_kernel,
         }
     }
 
@@ -229,7 +223,7 @@ impl Qwen3_5Model {
             astro_ssd_prompt_cache_persistence_layout,
             ngram_table,
             startup_kernels,
-            streaming_expert_budget,
+            memory_facts,
             quantized_kv_attention_kernels,
             quantized_sparse_attention_kernels,
             target_rope_scaling,
@@ -260,7 +254,7 @@ impl Qwen3_5Model {
             disk_embedding_rows: bound_sources.disk_embedding_rows,
             flash_next_ngram_table: None,
             vision_model: bound_sources.vision_model,
-            memory_facts: RefCell::new(streaming_expert_budget.memory_facts),
+            memory_facts: RefCell::new(memory_facts),
             gated_delta_kernel: kernel_verdicts.gated_delta_kernel,
             gated_delta_checkpoint_kernel: kernel_verdicts.gated_delta_checkpoint_kernel,
             gdn_decode_prework_kernel: kernel_verdicts.gdn_decode_prework_kernel,
@@ -336,7 +330,7 @@ struct LoadedModelStages {
     astro_ssd_prompt_cache_persistence_layout: crate::AstroDecoderStateCacheLayout,
     ngram_table: Option<NgramTable>,
     startup_kernels: StartupKernelResources,
-    streaming_expert_budget: StreamingExpertBudgetOutcome,
+    memory_facts: ModelMemoryFacts,
     quantized_kv_attention_kernels: Option<
         crate::qwen3_5_core::model_math::quantized_kv_attention::QuantizedKvAttentionKernels,
     >,
@@ -449,17 +443,7 @@ fn pager_layer_plans(
     expert_pager.map_or(&[], Qwen3_5ExpertPager::layer_plans)
 }
 
-/// The streaming memory facts plus the fused jangtq2 verdict that the model
-/// struct also carries.
-struct StreamingExpertBudgetOutcome {
-    memory_facts: ModelMemoryFacts,
-    fused_jangtq2_gathered_projection_kernel:
-        Option<jangtq2_qwen35::fused_gathered_projection::FusedJangtq2GatheredProjectionKernel>,
-}
-
-/// Assembles the limit and geometry the engine runs under. Mirrors the payload math,
-/// fused-kernel verdict, routed-page sizing, and the prefill read-ahead slot
-/// of the inlined loader, in the same order.
+/// Assembles the limit and geometry the engine runs under.
 #[allow(clippy::too_many_arguments)]
 fn build_streaming_expert_budget(
     runtime: &MlxRuntime,
@@ -470,8 +454,7 @@ fn build_streaming_expert_budget(
     expert_pager: Option<&Qwen3_5ExpertPager>,
     dense_layer_streamer: Option<&Qwen3_5DenseLayerStreamer>,
     astro_decoder_state_cache_layout: &crate::AstroDecoderStateCacheLayout,
-    performance_attribution: &mut PerformanceAttribution,
-) -> Result<StreamingExpertBudgetOutcome, TextExecutionError> {
+) -> Result<ModelMemoryFacts, TextExecutionError> {
     let DenseStreamingGeometry {
         model_core_payload_bytes,
         dense_streaming_workspace_bytes,
@@ -491,9 +474,6 @@ fn build_streaming_expert_budget(
             })?,
         None => 0,
     };
-    // The RAM owner's three-layer prefill floor is based on packed source
-    // payload geometry. The separately composed expert-page reservation
-    // carries the decoded bfloat16 output a forward materializes.
     let largest_complete_expert_layer_bytes = match expert_pager {
         Some(expert_pager) => expert_pager
             .maximum_complete_expert_source_payload_bytes()
@@ -502,28 +482,13 @@ fn build_streaming_expert_budget(
             })?,
         None => 0,
     };
-    let fused_jangtq2_gathered_projection_kernel = expert_pager.and_then(|expert_pager| {
-        fused_jangtq2_gathered_projection_kernel_for_pager(
-            runtime,
-            expert_pager,
-            performance_attribution,
-        )
-    });
-    if let Some(expert_pager) = expert_pager {
-        expert_pager.set_decode_tokens_multiply_packed_pages(
-            fused_jangtq2_gathered_projection_kernel.is_some(),
-        );
-    }
     let largest_routed_expert_page_bytes =
         expert_pager.map_or(Ok(dense_streaming_workspace_bytes), |expert_pager| {
-            // The load-time budget is taken before the fused kernel
-            // verdict, so it keeps the conservative decode peak.
             expert_pager.maximum_routed_expert_page_bytes(
                 usize::try_from(config.experts_per_token()).unwrap_or(usize::MAX),
-                true,
             )
         })?;
-    let memory_facts = model_memory_facts(
+    model_memory_facts(
         runtime,
         model_core_payload_bytes,
         ExpertPayloadGeometry {
@@ -532,54 +497,7 @@ fn build_streaming_expert_budget(
             largest_routed_expert_page_bytes,
         },
         astro_decoder_state_cache_layout,
-    )?;
-    Ok(StreamingExpertBudgetOutcome {
-        memory_facts,
-        fused_jangtq2_gathered_projection_kernel,
-    })
-}
-
-/// Builds the fused jangtq2 decode-token projection kernel when the pager has
-/// codebook experts and the worker's capability verdict allows it.
-/// A demoted kernel leaves `None`, and
-/// decode tokens then decode a transient bfloat16 page exactly like prefill.
-fn fused_jangtq2_gathered_projection_kernel_for_pager(
-    runtime: &MlxRuntime,
-    expert_pager: &Qwen3_5ExpertPager,
-    performance_attribution: &mut PerformanceAttribution,
-) -> Option<jangtq2_qwen35::fused_gathered_projection::FusedJangtq2GatheredProjectionKernel> {
-    let has_codebook_experts = expert_pager.layer_plans().iter().any(|layer_plan| {
-        ["gate_proj", "up_proj", "down_proj"]
-            .iter()
-            .any(|projection_name| {
-                layer_plan.quantization_mode_for_projection(projection_name)
-                    == engine_core::expert_paging::QuantizationMode::Jangtq2Codebook
-            })
-    });
-    if !has_codebook_experts {
-        return None;
-    }
-    if !crate::kernel_capability::worker_process_kernel_capabilities(
-        runtime,
-        performance_attribution,
     )
-    .is_custom_kernel_supported(crate::kernel_capability::FUSED_JANGTQ2_GATHERED_PROJECTION)
-    {
-        tracing::info!(
-            "fused jangtq2 gathered projection kernel demoted to the materializing decoder for this worker process"
-        );
-        return None;
-    }
-    match jangtq2_qwen35::fused_gathered_projection::FusedJangtq2GatheredProjectionKernel::new() {
-        Ok(kernel) => Some(kernel),
-        Err(error) => {
-            tracing::warn!(
-                %error,
-                "fused jangtq2 gathered projection kernel failed to compile after a passing probe; using the materializing decoder"
-            );
-            None
-        }
-    }
 }
 
 /// The streamer with a folded ternary pack's rotations attached, so the

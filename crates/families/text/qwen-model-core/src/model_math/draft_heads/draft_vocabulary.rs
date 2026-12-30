@@ -224,7 +224,7 @@ pub fn expand_shortlist_with_bpe_base_tokens_up_to(
 /// The rows of `output_head` for `token_ids`, gathered from a bound,
 /// register-ordered, or Hadamard-rotated output head (converting narrowed
 /// 4-bit group-64 or 2-bit group-128 heads back to register order when
-/// `register_ordered_kernels` is supplied); `None` for a codebook output head.
+/// `register_ordered_kernels` is supplied).
 pub fn gather_draft_vocabulary(
     runtime: &MlxRuntime,
     output_head: &Qwen3_5DenseProjection,
@@ -359,7 +359,6 @@ fn gather_from_bound(
         Qwen3_5AffineWeights::Unquantized { weight } => Qwen3_5AffineWeights::Unquantized {
             weight: runtime.take_axis(weight, &row_indices, 0)?,
         },
-        Qwen3_5AffineWeights::Jangtq2Codebook { .. } => return Ok(None),
     };
     Ok(Some(wrap_draft_head_projection(gathered_weights, rotation)))
 }

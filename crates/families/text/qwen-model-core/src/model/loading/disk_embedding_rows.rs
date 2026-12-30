@@ -234,7 +234,6 @@ pub(in crate::model) fn rows_in_bound_embedding_dtype(
             quantization_scales,
             ..
         } => quantization_scales.dtype(),
-        Qwen3_5AffineWeights::Jangtq2Codebook { .. } => return Ok(embedding_rows),
     };
     if embedding_rows.dtype() == bound_embedding_dtype {
         return Ok(embedding_rows);

@@ -4,11 +4,10 @@
 use runtime_integration::MlxRuntime;
 
 use super::{
-    CustomMetalKernelProbe, WorkerKernelCapabilities, fused_jangtq2_gathered_projection_probe,
-    gated_delta_probes, gdn_tree_prework_probe, prism_hadamard_probes,
-    quantized_kv_attention_probe, row_batched_matmul_probe, sorted_expert_matmul_probe,
-    sorted_expert_shared_combination_probe, sorted_expert_tiled_matmul_probe,
-    sorted_expert_weighted_sum_probe,
+    CustomMetalKernelProbe, WorkerKernelCapabilities, gated_delta_probes, gdn_tree_prework_probe,
+    prism_hadamard_probes, quantized_kv_attention_probe, row_batched_matmul_probe,
+    sorted_expert_matmul_probe, sorted_expert_shared_combination_probe,
+    sorted_expert_tiled_matmul_probe, sorted_expert_weighted_sum_probe,
 };
 use crate::performance_attribution::PerformanceAttribution;
 
@@ -29,9 +28,6 @@ fn qwen3_5_family_probes(runtime: &MlxRuntime) -> Vec<Box<dyn CustomMetalKernelP
     let mut family_probes: Vec<Box<dyn CustomMetalKernelProbe + '_>> = Vec::new();
     family_probes.extend(sorted_expert_weighted_sum_probe::capability_probes(runtime));
     family_probes.extend(sorted_expert_shared_combination_probe::capability_probes(
-        runtime,
-    ));
-    family_probes.extend(fused_jangtq2_gathered_projection_probe::capability_probes(
         runtime,
     ));
     family_probes.extend(gated_delta_probes::capability_probes(runtime));

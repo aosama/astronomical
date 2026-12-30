@@ -1,5 +1,3 @@
 pub mod document;
 
-pub use document::{
-    MlxQuantizationDocument, ModuleQuantizationProfile, ModuleWeightCodec, QuantizationConfigSource,
-};
+pub use document::{MlxQuantizationDocument, ModuleQuantizationProfile, QuantizationConfigSource};

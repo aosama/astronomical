@@ -181,7 +181,6 @@ fn should_assemble_an_affine_plan_with_the_configured_default_quantization() {
             QuantizationMode::Affine,
             QuantizationMode::Affine,
         ],
-        Vec::new(),
     )
     .expect("unanimous affine projections should assemble into an affine plan");
 
@@ -223,7 +222,6 @@ fn should_assemble_a_zero_bit_plan_when_every_projection_is_native() {
         &plan_inputs,
         vec![native_tensor_source],
         vec![QuantizationMode::Unquantized],
-        Vec::new(),
     )
     .expect("unanimous native projections should assemble into a native plan");
 
@@ -253,7 +251,6 @@ fn should_fail_assembly_when_projections_disagree_on_expert_capacity() {
         &plan_inputs,
         tensor_sources,
         vec![QuantizationMode::Affine, QuantizationMode::Affine],
-        Vec::new(),
     )
     .expect_err("disagreeing expert capacities must fail the assembly");
 
@@ -279,9 +276,8 @@ fn should_fail_assembly_for_a_layer_with_no_tensor_sources() {
         &empty_stored_names,
     );
 
-    let assembly_failure =
-        assemble_expert_layer_plan(&plan_inputs, Vec::new(), Vec::new(), Vec::new())
-            .expect_err("a layer without tensor sources cannot name an expert capacity");
+    let assembly_failure = assemble_expert_layer_plan(&plan_inputs, Vec::new(), Vec::new())
+        .expect_err("a layer without tensor sources cannot name an expert capacity");
 
     match assembly_failure {
         ExpertManifestError::InconsistentExpertCapacity { found_capacities } => {

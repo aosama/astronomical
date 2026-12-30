@@ -244,8 +244,7 @@ fn rotation_at_width(
 }
 
 /// The input width of a bound module: MLX's affine packing stores
-/// `32 / bits` inputs a 32-bit word. A folded pack stores its rotated
-/// modules affine-packed or unquantized, never as codebooks.
+/// `32 / bits` inputs a 32-bit word.
 fn stored_input_width(
     weight_name: &str,
     bound_weights: &Qwen3_5AffineWeights,
@@ -257,12 +256,6 @@ fn stored_input_width(
             ..
         } => packed_weight.shape()[1] * 32 / quantization_bits,
         Qwen3_5AffineWeights::Unquantized { weight } => weight.shape()[1],
-        Qwen3_5AffineWeights::Jangtq2Codebook { .. } => {
-            return Err(TextExecutionError::InvalidTensor {
-                tensor_name: weight_name.to_owned(),
-                description: "a rotated module of a folded pack cannot be stored as codebooks",
-            });
-        }
     };
     u32::try_from(stored_width).map_err(|_| TextExecutionError::InvalidTensor {
         tensor_name: weight_name.to_owned(),

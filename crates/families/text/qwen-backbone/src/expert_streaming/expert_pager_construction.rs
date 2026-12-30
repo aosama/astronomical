@@ -3,7 +3,6 @@
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::fs::File;
-use std::mem::size_of;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -56,28 +55,13 @@ impl Qwen3_5ExpertPager {
             )?;
 
         // Streaming workspace and temporary decode routes are bounded by complete
-        // layer geometry: the packed source ownership plus the decoded
-        // bfloat16 output a multi-token forward materializes for the layer.
+        // layer geometry: the packed source payload of the largest layer.
         let maximum_expert_page_bytes = layer_plans.iter().try_fold(
             0u64,
             |maximum_expert_page_bytes, layer_plan| -> Result<_, ExpertPagingError> {
                 let complete_source_payload_bytes =
                     layer_plan.complete_expert_payload_byte_count()?;
-                let decoded_codebook_weight_shapes =
-                    crate::qwen3_5_core::artifacts::quantized_expert_layer_plan::jangtq2_decoded_weight_page_shapes(
-                        layer_plan,
-                        layer_plan.expert_capacity,
-                    )?;
-                let complete_page_peak_allocation_bytes =
-                    crate::memory::expert_page_peak_allocation_bytes(
-                        complete_source_payload_bytes,
-                        &decoded_codebook_weight_shapes,
-                        size_of::<u16>(),
-                    )
-                    .ok_or_else(|| ExpertPagingError::InvalidPagingPlan {
-                        description: "complete expert-page allocation size overflowed".to_owned(),
-                    })?;
-                Ok(maximum_expert_page_bytes.max(complete_page_peak_allocation_bytes))
+                Ok(maximum_expert_page_bytes.max(complete_source_payload_bytes))
             },
         )?;
         let memory_budget = MlxAllocationAdmission::new(
@@ -89,9 +73,6 @@ impl Qwen3_5ExpertPager {
             layer_plans,
             memory_budget,
             resident_expert_source_files,
-            // Conservative until the model proves the fused kernel: every
-            // page prices its decode peak.
-            decode_tokens_multiply_packed_pages: std::cell::Cell::new(false),
             reply_page_refusal_armed_for_tests: std::cell::Cell::new(false),
             session_counters: RefCell::new(ExpertStreamingSessionCounters::default()),
             session_read_metrics: RefCell::new(Arc::new(PositionalFileReadMetrics::default())),

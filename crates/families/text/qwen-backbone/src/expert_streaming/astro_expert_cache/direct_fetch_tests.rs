@@ -32,14 +32,10 @@ fn tagged_page(runtime: &MlxRuntime, expert_ids: &[usize]) -> Qwen3_5PagedExpert
         );
     }
     let mut table_arrays = table_arrays.into_iter();
-    let no_rotation = jangtq2_qwen35::configuration::Jangtq2CodebookRotation::NoRotation;
     Qwen3_5PagedExpertWeights {
         gate_projection: next_projection(&mut table_arrays),
         up_projection: next_projection(&mut table_arrays),
         down_projection: next_projection(&mut table_arrays),
-        gate_activation_rotation: no_rotation,
-        up_activation_rotation: no_rotation,
-        down_activation_rotation: no_rotation,
         single_expert_views: std::rc::Rc::new(std::cell::OnceCell::new()),
     }
 }

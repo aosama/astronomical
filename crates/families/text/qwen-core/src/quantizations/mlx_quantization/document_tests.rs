@@ -156,3 +156,19 @@ fn should_reject_conflicting_or_invalid_bare_quantization_overrides() {
         );
     }
 }
+
+#[test]
+fn should_reject_unsupported_override_modes_and_malformed_entries() {
+    for invalid_document_json in [
+        r#"{"group_size": 64, "bits": 4, "mode": "affine", "lm_head": {"mode": "jangtq2", "bits": 2, "rotation": "hadamard32"}}"#,
+        r#"{"group_size": 64, "bits": 4, "mode": "affine", "lm_head": {"mode": "unknown", "bits": 4, "group_size": 64}}"#,
+        r#"{"group_size": 64, "bits": 4, "mode": "affine", "lm_head": {"mode": 4, "bits": 4, "group_size": 64}}"#,
+        r#"{"group_size": 64, "bits": 4, "mode": "affine", "lm_head": {"bits": 4}}"#,
+        r#"{"group_size": 64, "bits": 4, "mode": "affine", "lm_head": 4}"#,
+    ] {
+        assert!(
+            serde_json::from_str::<MlxQuantizationDocument>(invalid_document_json).is_err(),
+            "malformed or unsupported override entry must fail closed: {invalid_document_json}"
+        );
+    }
+}

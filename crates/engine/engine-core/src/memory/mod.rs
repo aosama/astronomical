@@ -90,6 +90,14 @@ pub use admission::{
     rotating_committed_token_count, rotating_prefill_transient_token_count,
     safe_minimum_active_memory_ceiling_bytes,
 };
+#[cfg(feature = "direct-mlx")]
+pub use astro_expert_cache_arithmetic::source_expert_page_payload_bytes;
+#[cfg(feature = "direct-mlx")]
+pub use astro_expert_cache_arithmetic::{
+    ExpertStreamingSessionCounters, RouteCoverageClass, StreamedPageSourcePlan,
+    expert_layer_topology_from_residency, no_astro_expert_cache_route_source_bytes,
+    record_streamed_page_source_plan_in_both_ledgers,
+};
 pub use budget::{
     MeasuredExpertLayerPayload, MemoryReserveSnapshot, ModelMemoryFacts, ModelMemoryFactsError,
     ModelMemoryGeometry, ModelMemoryGeometryError, model_memory_geometry_from_measured_layer_facts,
@@ -99,18 +107,6 @@ pub use budget::{MlxAllocationAdmission, MlxAllocationAdmissionError};
 #[cfg(feature = "direct-mlx")]
 pub use dense_resident::dense_resident_safe_minimum_mlx_memory_ceiling_bytes;
 pub use memory_policy::ceiling::{MemoryCeilingChangeDecision, MemoryCeilingChangeRequirements};
-// Byte-arithmetic page-peaking is pure planning over validated shapes; the
-// direct-MLX admission callers and the serving crate's artifact-contract
-// unit tests share it.
-pub use astro_expert_cache_arithmetic::expert_page_peak_allocation_bytes;
-#[cfg(feature = "direct-mlx")]
-pub use astro_expert_cache_arithmetic::source_expert_page_payload_bytes;
-#[cfg(feature = "direct-mlx")]
-pub use astro_expert_cache_arithmetic::{
-    ExpertStreamingSessionCounters, RouteCoverageClass, StreamedPageSourcePlan,
-    expert_layer_topology_from_residency, no_astro_expert_cache_route_source_bytes,
-    record_streamed_page_source_plan_in_both_ledgers,
-};
 pub use memory_policy::geometry_floor::geometry_safe_minimum_mlx_memory_ceiling_bytes;
 pub use memory_policy::phase::MemoryPhase;
 pub use memory_policy::placement::EnginePlacement;

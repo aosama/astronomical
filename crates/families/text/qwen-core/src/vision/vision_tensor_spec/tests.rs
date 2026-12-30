@@ -130,40 +130,6 @@ fn should_generate_mlx_affine_vision_companions_from_module_profiles() {
     assert!(!tensor_profile_by_name.contains_key("vision_tower.blocks.0.mlp.linear_fc2.scales"));
 }
 
-#[test]
-fn should_reject_codebook_storage_on_vision_linear_modules() {
-    let vision_config =
-        Qwen3_5VisionConfig::from_json_bytes(frozen_ornith_1_0_vision_config_json().as_bytes())
-            .expect("the frozen Ornith 1.0 vision config should parse");
-    let mut config_value = serde_json::from_slice::<Value>(&frozen_ornith_1_0_config_bytes())
-        .expect("the frozen Qwen3.5 config should decode");
-    let mut quantization_overrides = config_value["quantization"]
-        .as_object()
-        .expect("the frozen quantization contract should be an object")
-        .clone();
-    quantization_overrides.insert(
-        "vision_tower.blocks.0.attn.qkv".to_owned(),
-        json!({"mode": "jangtq2", "bits": 2, "rotation": "hadamard32"}),
-    );
-    let quantization_value = Value::Object(quantization_overrides);
-    config_value["quantization"] = quantization_value.clone();
-    config_value["quantization_config"] = quantization_value;
-    let config_bytes = serde_json::to_vec(&config_value)
-        .expect("the synthetic vision-codebook config should serialize");
-    let qwen3_5_config = Qwen3_5Config::from_json_bytes(&config_bytes)
-        .expect("the synthetic vision-codebook config should parse");
-
-    let profile_result = qwen3_5_vision_tensor_profiles_for_model(&vision_config, &qwen3_5_config);
-
-    assert!(matches!(
-        profile_result,
-        Err(crate::artifacts::Qwen3_5ArtifactError::InvalidVisionQuantizationProfile {
-            module_name,
-            ..
-        }) if module_name == "vision_tower.blocks.0.attn.qkv"
-    ));
-}
-
 fn qwen_config_with_native_vision_mlp_output() -> Qwen3_5Config {
     let mut config_value = serde_json::from_slice::<Value>(&frozen_ornith_1_0_config_bytes())
         .expect("the frozen Qwen3.5 config should decode");
@@ -367,31 +333,6 @@ fn should_append_affine_quantized_block_tensor_profiles_from_module_profiles() {
 }
 
 #[test]
-fn should_reject_codebook_quantized_module_during_block_profile_append() {
-    let geometry = VisionGeometry::from_config(&minimal_vision_config(1));
-    let mut module_quantization_profiles = HashMap::new();
-    module_quantization_profiles.insert(
-        "vision_tower.blocks.0.attn.qkv".to_owned(),
-        ModuleQuantizationProfile::jangtq2_codebook(
-            2,
-            jangtq2_qwen35::configuration::Jangtq2CodebookRotation::Hadamard32,
-        ),
-    );
-    let profile_result = append_transformer_block_tensor_profiles(
-        &mut Vec::new(),
-        Some(&module_quantization_profiles),
-        &geometry,
-    );
-    assert!(matches!(
-        profile_result,
-        Err(Qwen3_5ArtifactError::InvalidVisionQuantizationProfile {
-            module_name,
-            ..
-        }) if module_name == "vision_tower.blocks.0.attn.qkv"
-    ));
-}
-
-#[test]
 fn should_append_merger_tensor_profiles() {
     let geometry = VisionGeometry::from_config(&minimal_vision_config(1));
     let mut tensor_profiles = Vec::new();
@@ -450,29 +391,4 @@ fn should_append_affine_quantized_merger_fc1_companions() {
         "vision_tower.merger.linear_fc1.bias"
     );
     assert_eq!(tensor_profiles[5].dtype, TensorDtype::ModelFloat);
-}
-
-#[test]
-fn should_reject_codebook_quantized_merger_module() {
-    let geometry = VisionGeometry::from_config(&minimal_vision_config(1));
-    let mut module_quantization_profiles = HashMap::new();
-    module_quantization_profiles.insert(
-        "vision_tower.merger.linear_fc2".to_owned(),
-        ModuleQuantizationProfile::jangtq2_codebook(
-            2,
-            jangtq2_qwen35::configuration::Jangtq2CodebookRotation::NoRotation,
-        ),
-    );
-    let profile_result = append_merger_tensor_profiles(
-        &mut Vec::new(),
-        Some(&module_quantization_profiles),
-        &geometry,
-    );
-    assert!(matches!(
-        profile_result,
-        Err(Qwen3_5ArtifactError::InvalidVisionQuantizationProfile {
-            module_name,
-            ..
-        }) if module_name == "vision_tower.merger.linear_fc2"
-    ));
 }

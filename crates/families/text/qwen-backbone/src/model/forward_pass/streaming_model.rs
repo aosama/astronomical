@@ -91,11 +91,6 @@ pub struct Qwen3_5TextModel {
     /// unseated remainder and then the experts already in RAM.
     pub prefill_layer_completion_refused:
         RefCell<crate::model::prefill_partial_layer_read::PrefillLayerCompletionRefusals>,
-    /// The fused jangtq2 decode-token projection kernel; `None` for models
-    /// without codebook experts or when the capability probe or compilation failed.
-    /// Without it decode tokens decode a transient bfloat16 page like prefill.
-    pub fused_jangtq2_gathered_projection_kernel:
-        Option<jangtq2_qwen35::fused_gathered_projection::FusedJangtq2GatheredProjectionKernel>,
 }
 
 crate::qwen3_5_core::model::serving_model::serve_text_from_wrapped_model_base!(Qwen3_5TextModel);

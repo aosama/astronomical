@@ -49,26 +49,6 @@ pub(in crate::model) const fn resident_packed_full_hit_accounting(
 }
 
 impl Qwen3_5Model {
-    /// Accounts one hit served from a routed subset of a seated layer: a
-    /// decode token without the fused kernel is a covered hit, and the subset
-    /// page holds exactly the routed union (this token's set or the chunk's
-    /// union), so its payload is the baseline of a read with no `astro_expert_cache` for this forward.
-    pub(in crate::model) fn account_resident_subset_hit(
-        &self,
-        token_count: i32,
-        distinct_routed_expert_count: usize,
-        subset_payload_byte_count: u64,
-        performance_attribution: &mut PerformanceAttribution,
-    ) {
-        if token_count == 1 {
-            self.record_resident_layer_decode_coverage(
-                distinct_routed_expert_count,
-                performance_attribution,
-            );
-        }
-        self.record_avoided_resident_page(subset_payload_byte_count, performance_attribution);
-    }
-
     /// Queues the demand of one packed full hit exactly once and credits its
     /// avoided storage read.
     ///

@@ -1,6 +1,5 @@
 use std::cell::{Cell, RefCell};
 use std::fs::File;
-use std::mem::size_of;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -63,7 +62,6 @@ pub struct Qwen3_5ExpertPager {
     pub(in super::super) layer_plans: Vec<QuantizedExpertLayerPlan>,
     pub(in super::super) memory_budget: MlxAllocationAdmission,
     pub(in super::super) resident_expert_source_files: Vec<(PathBuf, File)>,
-    pub(in super::super) decode_tokens_multiply_packed_pages: Cell<bool>,
     pub(in super::super) reply_page_refusal_armed_for_tests: Cell<bool>,
     pub(in super::super) session_counters: RefCell<ExpertStreamingSessionCounters>,
     pub(in super::super) session_read_metrics: RefCell<Arc<PositionalFileReadMetrics>>,
@@ -130,38 +128,23 @@ impl Qwen3_5ExpertPager {
         Ok(largest_source_layer_bytes)
     }
 
-    pub fn set_decode_tokens_multiply_packed_pages(&self, multiplies_packed_pages: bool) {
-        self.decode_tokens_multiply_packed_pages
-            .set(multiplies_packed_pages);
-    }
-
-    pub fn decode_tokens_multiply_packed_pages(&self) -> bool {
-        self.decode_tokens_multiply_packed_pages.get()
-    }
-
     pub fn maximum_routed_expert_page_bytes(
         &self,
         experts_per_token: usize,
-        materializes_decoded_weights: bool,
     ) -> Result<u64, ExpertPagingError> {
-        let mut largest_page_peak_bytes = 0_u64;
+        let mut largest_page_bytes = 0_u64;
         for layer_plan in &self.layer_plans {
-            largest_page_peak_bytes = layer_routed_page_peak_bytes(
-                largest_page_peak_bytes,
-                layer_plan,
-                experts_per_token,
-                materializes_decoded_weights,
-            )?;
+            largest_page_bytes =
+                layer_routed_page_bytes(largest_page_bytes, layer_plan, experts_per_token)?;
         }
-        Ok(largest_page_peak_bytes)
+        Ok(largest_page_bytes)
     }
 }
 
-fn layer_routed_page_peak_bytes(
-    largest_page_peak_bytes: u64,
+fn layer_routed_page_bytes(
+    largest_page_bytes: u64,
     layer_plan: &QuantizedExpertLayerPlan,
     experts_per_token: usize,
-    materializes_decoded_weights: bool,
 ) -> Result<u64, ExpertPagingError> {
     let routed_expert_count = experts_per_token.min(layer_plan.expert_capacity);
     let per_expert_source_bytes = layer_plan.expert_payload_byte_count()?;
@@ -172,21 +155,5 @@ fn layer_routed_page_peak_bytes(
     .ok_or_else(|| ExpertPagingError::InvalidPagingPlan {
         description: "routed expert source-page byte count overflowed".to_owned(),
     })?;
-    if !materializes_decoded_weights {
-        return Ok(largest_page_peak_bytes.max(routed_source_page_bytes));
-    }
-    let decoded_codebook_weight_shapes =
-        crate::qwen3_5_core::artifacts::quantized_expert_layer_plan::jangtq2_decoded_weight_page_shapes(
-            layer_plan,
-            routed_expert_count,
-        )?;
-    let routed_page_peak_bytes = crate::memory::expert_page_peak_allocation_bytes(
-        routed_source_page_bytes,
-        &decoded_codebook_weight_shapes,
-        size_of::<u16>(),
-    )
-    .ok_or_else(|| ExpertPagingError::InvalidPagingPlan {
-        description: "routed expert page peak allocation byte count overflowed".to_owned(),
-    })?;
-    Ok(largest_page_peak_bytes.max(routed_page_peak_bytes))
+    Ok(largest_page_bytes.max(routed_source_page_bytes))
 }

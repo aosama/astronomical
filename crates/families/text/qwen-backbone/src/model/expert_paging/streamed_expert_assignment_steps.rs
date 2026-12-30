@@ -1,15 +1,14 @@
 //! The steps around one streamed expert chunk's projections: ordering the
-//! routed assignments for the gather, sharing the gate and up input rotation,
-//! and shaping the rows the weighted reduction consumes.
+//! routed assignments for the gather and shaping the rows the weighted
+//! reduction consumes.
 
-use jangtq2_qwen35::configuration::Jangtq2CodebookRotation;
 use mlx_bridge::MlxArray;
 use text_generation::execution_error::TextExecutionError;
 
+use crate::PerformanceAttribution;
 use crate::model::Qwen3_5Model;
 use crate::model::paged_execution::RoutedExpertAssignmentOutputs;
 use crate::sparse_experts;
-use crate::{PerformanceAttribution, PerformanceOperation};
 
 /// Routed assignments ordered by expert: the sorted states, the sorted expert
 /// indices, the inverse order that restores the original assignments, and the
@@ -44,33 +43,6 @@ impl Qwen3_5Model {
         )))
     }
 
-    /// One rotated copy of the activations for the gate and up projections
-    /// together, when both were quantized under the Hadamard-32 rotation.
-    pub(in crate::model) fn shared_gate_up_activations(
-        &self,
-        expert_inputs: &MlxArray,
-        gate_activation_rotation: Jangtq2CodebookRotation,
-        up_activation_rotation: Jangtq2CodebookRotation,
-        performance_attribution: &mut PerformanceAttribution,
-    ) -> Result<Option<MlxArray>, TextExecutionError> {
-        if !gate_and_up_share_hadamard32_rotation(gate_activation_rotation, up_activation_rotation)
-        {
-            return Ok(None);
-        }
-        // Both projections use the same input and transform, so build
-        // one rotated tensor and share it instead of repeating the
-        // blockwise Hadamard work for gate and up independently.
-        Ok(Some(performance_attribution.measure_operation(
-            PerformanceOperation::Jangtq2ActivationRotationHadamard32,
-            |_| {
-                jangtq2_qwen35::mlx_decode::rotate_activations_hadamard32(
-                    &self.runtime,
-                    expert_inputs,
-                )
-            },
-        )?))
-    }
-
     /// Wraps the down projection's rows: sorted rows travel with the inverse
     /// order the sorted reduction needs, unsorted rows lose their singleton
     /// axis.
@@ -96,34 +68,3 @@ impl Qwen3_5Model {
         }
     }
 }
-
-/// Whether the gate and up projections were both quantized under the
-/// Hadamard-32 rotation, so one rotated copy of the activations serves both.
-pub(in crate::model) fn gate_and_up_share_hadamard32_rotation(
-    gate_activation_rotation: Jangtq2CodebookRotation,
-    up_activation_rotation: Jangtq2CodebookRotation,
-) -> bool {
-    gate_activation_rotation == Jangtq2CodebookRotation::Hadamard32
-        && up_activation_rotation == Jangtq2CodebookRotation::Hadamard32
-}
-
-/// The rotation the gate and up projections each still apply to their input:
-/// none once a shared rotated copy exists, their own otherwise.
-pub(in crate::model) fn remaining_gate_up_rotations(
-    has_shared_rotated_copy: bool,
-    gate_activation_rotation: Jangtq2CodebookRotation,
-    up_activation_rotation: Jangtq2CodebookRotation,
-) -> (Jangtq2CodebookRotation, Jangtq2CodebookRotation) {
-    if has_shared_rotated_copy {
-        (
-            Jangtq2CodebookRotation::NoRotation,
-            Jangtq2CodebookRotation::NoRotation,
-        )
-    } else {
-        (gate_activation_rotation, up_activation_rotation)
-    }
-}
-
-#[cfg(test)]
-#[path = "streamed_expert_assignment_steps_tests.rs"]
-mod streamed_expert_assignment_steps_tests;

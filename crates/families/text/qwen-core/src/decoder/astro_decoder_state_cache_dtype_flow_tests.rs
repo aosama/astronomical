@@ -27,10 +27,6 @@ fn native_affine_contract() -> AffineDtypeContract {
     }
 }
 
-fn codebook_affine_contract() -> AffineDtypeContract {
-    AffineDtypeContract::Jangtq2Codebook
-}
-
 fn quantized_affine_contract(scales: MlxDtype, biases: MlxDtype) -> AffineDtypeContract {
     AffineDtypeContract::Quantized { scales, biases }
 }
@@ -69,7 +65,6 @@ fn affine_expert_layer_plan(
     QuantizedExpertLayerPlan {
         layer_prefix: "model.layers.7.mlp.experts.0".to_owned(),
         tensor_sources,
-        jangtq2_projection_rotations: Vec::new(),
         expert_capacity: 1,
         quantization_bits: 4,
         quantization_group_size: 64,
@@ -81,7 +76,6 @@ fn unquantized_expert_layer_plan() -> QuantizedExpertLayerPlan {
     QuantizedExpertLayerPlan {
         layer_prefix: "model.layers.7.mlp.experts.0".to_owned(),
         tensor_sources: Vec::new(),
-        jangtq2_projection_rotations: Vec::new(),
         expert_capacity: 1,
         quantization_bits: 0,
         quantization_group_size: 0,
@@ -163,10 +157,6 @@ fn should_derive_embedding_and_affine_output_dtypes_and_reject_non_floating_scal
         embedding_output_dtype(&float32_native_contract).expect("fp32 native embedding"),
         MlxDtype::Float32
     );
-    assert_eq!(
-        embedding_output_dtype(&codebook_affine_contract()).expect("codebook embedding"),
-        MlxDtype::BFloat16
-    );
     // Embedding dequantize follows the scale dtype alone without bias promotion.
     assert_eq!(
         embedding_output_dtype(&quantized_affine_contract(
@@ -196,11 +186,6 @@ fn should_derive_embedding_and_affine_output_dtypes_and_reject_non_floating_scal
         (
             MlxDtype::BFloat16,
             float32_native_contract,
-            MlxDtype::Float32,
-        ),
-        (
-            MlxDtype::Float16,
-            codebook_affine_contract(),
             MlxDtype::Float32,
         ),
     ] {

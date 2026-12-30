@@ -381,13 +381,7 @@ contracts:
     release: true
     builds_workspace_binaries: true
 
-  # JANGTQ2 and Neural Engine real-model contracts
-  - name: jangtq2-plan
-    description: "JANGTQ2 quantized expert layer plan contract on an installed checkpoint."
-    package: "qwen35"
-    lib: true
-    filter: "quantized_expert_layer_plan"
-    builds_workspace_binaries: true
+  # Neural Engine real-model contracts
   - name: neural-engine-real-model
     description: "Compares real dense model prefill with and without Neural Engine acceleration (#161)."
     test: "installed_model_contracts"

@@ -117,12 +117,6 @@ pub enum PerformanceCounter {
     PreviousTokenPrefetchByteCount,
     /// Previous-token experts dropped because leftover slots were full (#537).
     PreviousTokenPrefetchCapacityDropCount,
-    /// Total bfloat16 bytes the jangtq2 codebook page decoder materialized
-    /// for multi-token forwards. Divided by the page-decode operation's
-    /// elapsed time it yields the decoder's effective output bandwidth, and
-    /// compared across chunk sizes it shows how the decode round trip
-    /// amortizes (or fails to) over prompt tokens.
-    Jangtq2CodebookDecodedOutputByteCount,
     /// Candidate-policy demand inserts that replaced an occupied decode slot.
     DecodeAstroExpertCacheSlotEvictionCount,
     /// Complete-layer payload a prefill chunk read ahead of its route while
@@ -405,10 +399,6 @@ impl PerformanceCounter {
         (
             Self::PreviousTokenPrefetchCapacityDropCount,
             "previous_token_prefetch_capacity_drop_count",
-        ),
-        (
-            Self::Jangtq2CodebookDecodedOutputByteCount,
-            "jangtq2_codebook_decoded_output_byte_count",
         ),
         (
             Self::DecodeAstroExpertCacheSlotEvictionCount,

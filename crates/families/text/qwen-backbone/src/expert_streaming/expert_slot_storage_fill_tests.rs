@@ -116,7 +116,6 @@ pub(super) fn layer_plan(layout: FileLayout, expert_file: &Path) -> QuantizedExp
     QuantizedExpertLayerPlan {
         layer_prefix: "layers.0.mlp".to_owned(),
         tensor_sources,
-        jangtq2_projection_rotations: Vec::new(),
         expert_capacity: EXPERT_COUNT,
         quantization_bits: 4,
         quantization_group_size: 64,
@@ -144,14 +143,10 @@ fn zeroed_projection(runtime: &MlxRuntime) -> Qwen3_5AffineWeights {
 }
 
 fn zeroed_table(runtime: &MlxRuntime) -> Qwen3_5PagedExpertWeights {
-    let no_rotation = jangtq2_qwen35::configuration::Jangtq2CodebookRotation::NoRotation;
     Qwen3_5PagedExpertWeights {
         gate_projection: zeroed_projection(runtime),
         up_projection: zeroed_projection(runtime),
         down_projection: zeroed_projection(runtime),
-        gate_activation_rotation: no_rotation,
-        up_activation_rotation: no_rotation,
-        down_activation_rotation: no_rotation,
         single_expert_views: std::rc::Rc::new(std::cell::OnceCell::new()),
     }
 }

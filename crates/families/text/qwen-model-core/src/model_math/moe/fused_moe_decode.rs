@@ -322,9 +322,6 @@ impl FusedMoeDecodeKernels {
                         Ok(runtime.matmul(hidden_states, &transposed)?)
                     }
                     Qwen3_5AffineWeights::Quantized { .. } => unreachable!("handled above"),
-                    Qwen3_5AffineWeights::Jangtq2Codebook { .. } => Err(fused_moe_error(
-                        "codebook router weights are not supported by fused MoE decode",
-                    )),
                 }
             }
         }

@@ -7,8 +7,6 @@
 #[cfg(feature = "direct-mlx")]
 mod family_probes;
 #[cfg(feature = "direct-mlx")]
-pub mod fused_jangtq2_gathered_projection_probe;
-#[cfg(feature = "direct-mlx")]
 pub mod gated_delta_probes;
 #[cfg(feature = "direct-mlx")]
 pub mod gdn_tree_prework_probe;
@@ -37,8 +35,6 @@ pub use engine_core::kernel_capability_registry::{
 };
 #[cfg(feature = "direct-mlx")]
 pub use family_probes::worker_process_kernel_capabilities;
-#[cfg(feature = "direct-mlx")]
-pub use fused_jangtq2_gathered_projection_probe::FUSED_JANGTQ2_GATHERED_PROJECTION;
 #[cfg(feature = "direct-mlx")]
 pub use gated_delta_probes::{
     GATED_DELTA_BOUNDARY_CHECKPOINT, GATED_DELTA_SEQUENCE, GDN_DECODE_PREWORK,

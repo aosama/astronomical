@@ -58,18 +58,6 @@ const FORBIDDEN_DEPENDENCY_RULES: &[ForbiddenDependencyRule] = &[
         forbidden_crate: "mlx-c-fork",
         rationale: "the fork extension carries the same graphics-processor linkage as the stock bridge, so the memory policy crate must stay free of it too",
     },
-    // The jangtq2 family crate (issue #1427) owns the weight contract end
-    // to end; the serving integration (page loading, slot writes, dispatch)
-    // lives in the serving crate and consumes the family's public types. A
-    // dependency back from the family to the serving crate would make that
-    // split circular and rebuild the serving crate on every family edit,
-    // defeating the extraction.
-    ForbiddenDependencyRule {
-        rule_name: "weight-format-without-serving",
-        source_crate: "jangtq2-qwen35",
-        forbidden_crate: "model-serving",
-        rationale: "the jangtq2 family crate must build and test without pulling in the serving crate, which consumes the family through a one-way edge",
-    },
     // The model primitives (issue #2340) sit under every model family. An
     // edge back to the serving crate would let a shared kernel reach into one
     // family and would rebuild the primitives on every family edit, which the
@@ -105,15 +93,6 @@ const FORBIDDEN_DEPENDENCY_RULES: &[ForbiddenDependencyRule] = &[
         source_crate: "engine-core",
         forbidden_crate: "qwen35",
         rationale: "the engine core holds machinery every model family shares, so it must build without any family crate; a family supplies its parts through the engine core's traits",
-    },
-    // `jangtq2-qwen35` declares Metal kernels through `model-primitives`, so
-    // `engine-core` must not reach back into `jangtq2-qwen35` and create a
-    // folder-level cycle between `crates/engine/` and `crates/weight-formats/`.
-    ForbiddenDependencyRule {
-        rule_name: "engine-core-without-jangtq2",
-        source_crate: "engine-core",
-        forbidden_crate: "jangtq2-qwen35",
-        rationale: "engine-core must stay independent of the jangtq2 weight format so crates/engine/ and crates/weight-formats/ stay acyclic",
     },
     // The Qwen 3.5 backbone for Kev and Clef lives in `qwen-decision-backbone`
     // (issue #3198), so the shared decision shell stays free of `qwen35` and

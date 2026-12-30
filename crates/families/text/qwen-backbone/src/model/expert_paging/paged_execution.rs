@@ -12,12 +12,10 @@ use crate::expert_streaming::expert_pager::Qwen3_5PagedExpertWeights;
 use crate::model::astro_expert_cache_plus_streamed_page_route;
 use crate::model::feed_forward_weights::Qwen3_5MoEFeedForwardWeights;
 use crate::model::paged_execution_guards::{
-    Jangtq2CodebookProjectionSlices, QuantizedProjectionSlices, StreamedProjectionInputs,
-    decode_token_activation_rows, is_page_slot_source_eligible_for_fused_moe,
-    is_paged_row_count_eligible_for_fused_moe,
+    QuantizedProjectionSlices, StreamedProjectionInputs,
+    is_page_slot_source_eligible_for_fused_moe, is_paged_row_count_eligible_for_fused_moe,
 };
 use crate::model::routed_layer_input::RoutedLayerInput;
-use crate::model::streamed_expert_assignment_steps::remaining_gate_up_rotations;
 use crate::sparse_experts;
 
 /// Per-assignment routed expert rows before any weighted reduction.
@@ -329,7 +327,6 @@ impl Qwen3_5Model {
         let selected_outputs = self.streamed_expert_linear(
             &selected_activated,
             &paged_expert_weights.down_projection,
-            paged_expert_weights.down_activation_rotation,
             expert_indices,
             indices_are_sorted,
             performance_attribution,
@@ -370,40 +367,23 @@ impl Qwen3_5Model {
     }
 
     /// `(gate, up)` through MLX's gathered multiply, on the sorted copy of the
-    /// rows when the chunk was sorted, with the shared Hadamard-32 rotation
-    /// when both projections were quantized under it.
+    /// rows when the chunk was sorted.
     fn gathered_gate_and_up(
         &self,
         (expert_inputs, expert_indices, indices_are_sorted): (&MlxArray, &MlxArray, bool),
         paged_expert_weights: &Qwen3_5PagedExpertWeights,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<(MlxArray, MlxArray), TextExecutionError> {
-        let gate_activation_rotation = paged_expert_weights.gate_activation_rotation;
-        let up_activation_rotation = paged_expert_weights.up_activation_rotation;
-        let shared_gate_up_activations = self.shared_gate_up_activations(
-            expert_inputs,
-            gate_activation_rotation,
-            up_activation_rotation,
-            performance_attribution,
-        )?;
-        let gate_up_activations = shared_gate_up_activations.as_ref().unwrap_or(expert_inputs);
-        let (gate_projection_rotation, up_projection_rotation) = remaining_gate_up_rotations(
-            shared_gate_up_activations.is_some(),
-            gate_activation_rotation,
-            up_activation_rotation,
-        );
         let selected_up = self.streamed_expert_linear(
-            gate_up_activations,
+            expert_inputs,
             &paged_expert_weights.up_projection,
-            up_projection_rotation,
             expert_indices,
             indices_are_sorted,
             performance_attribution,
         )?;
         let selected_gate = self.streamed_expert_linear(
-            gate_up_activations,
+            expert_inputs,
             &paged_expert_weights.gate_projection,
-            gate_projection_rotation,
             expert_indices,
             indices_are_sorted,
             performance_attribution,
@@ -415,7 +395,6 @@ impl Qwen3_5Model {
         &self,
         activations: &MlxArray,
         affine_weights: &crate::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5AffineWeights,
-        activation_rotation: jangtq2_qwen35::configuration::Jangtq2CodebookRotation,
         selected_expert_indices: &MlxArray,
         are_expert_indices_sorted: bool,
         performance_attribution: &mut PerformanceAttribution,
@@ -431,34 +410,12 @@ impl Qwen3_5Model {
             selected_expert_indices.element_count(),
             self.config.expert_count() as usize,
         );
-        let rotated_activation_owner = self.hadamard32_rotated_activations(
-            activations,
-            activation_rotation,
-            performance_attribution,
-        )?;
-        let projection_activations = rotated_activation_owner.as_ref().unwrap_or(activations);
         let projection_inputs = StreamedProjectionInputs {
-            projection_activations,
+            projection_activations: activations,
             selected_expert_indices,
             assignment_order,
         };
         match affine_weights {
-            Qwen3_5AffineWeights::Jangtq2Codebook {
-                packed_code_words,
-                row_scales,
-                codebook_bit_width,
-            } => {
-                let codebook_slices = Jangtq2CodebookProjectionSlices {
-                    packed_code_words,
-                    row_scales,
-                    codebook_bit_width: *codebook_bit_width,
-                };
-                self.project_through_jangtq2_codebook(
-                    &projection_inputs,
-                    &codebook_slices,
-                    performance_attribution,
-                )
-            }
             Qwen3_5AffineWeights::Unquantized { weight } => self.project_through_unquantized(
                 &projection_inputs,
                 weight,
@@ -485,149 +442,6 @@ impl Qwen3_5Model {
                 )
             }
         }
-    }
-
-    /// Rotates the activation rows through the blockwise Hadamard-32 transform
-    /// only when the projection's codebook was quantized under that rotation;
-    /// the measured region covers exactly the rotation work, nothing else.
-    fn hadamard32_rotated_activations(
-        &self,
-        activations: &MlxArray,
-        activation_rotation: jangtq2_qwen35::configuration::Jangtq2CodebookRotation,
-        performance_attribution: &mut PerformanceAttribution,
-    ) -> Result<Option<MlxArray>, TextExecutionError> {
-        let rotated_activation_owner = match activation_rotation {
-            jangtq2_qwen35::configuration::Jangtq2CodebookRotation::NoRotation => None,
-            jangtq2_qwen35::configuration::Jangtq2CodebookRotation::Hadamard32 => {
-                Some(performance_attribution.measure_operation(
-                    PerformanceOperation::Jangtq2ActivationRotationHadamard32,
-                    |_| {
-                        jangtq2_qwen35::mlx_decode::rotate_activations_hadamard32(
-                            &self.runtime,
-                            activations,
-                        )
-                    },
-                )?)
-            }
-        };
-        Ok(rotated_activation_owner)
-    }
-
-    /// Routes one jangtq2 codebook projection: a single decode token multiplies
-    /// straight from the packed codes through the fused kernel, and any wider
-    /// forward decodes a transient copy for the gather_mm path.
-    fn project_through_jangtq2_codebook(
-        &self,
-        projection_inputs: &StreamedProjectionInputs<'_>,
-        codebook_slices: &Jangtq2CodebookProjectionSlices<'_>,
-        performance_attribution: &mut PerformanceAttribution,
-    ) -> Result<MlxArray, TextExecutionError> {
-        if let Some(projected) = self.project_through_fused_jangtq2_decode_kernel(
-            projection_inputs,
-            codebook_slices,
-            performance_attribution,
-        )? {
-            return Ok(projected);
-        }
-        self.project_through_decoded_jangtq2_codebook(
-            projection_inputs,
-            codebook_slices,
-            performance_attribution,
-        )
-    }
-
-    /// Attempts the fused single-decode-token projection and returns `None`
-    /// when this worker lacks the fused kernel or the forward routes more
-    /// assignments than one token, handing the work to the decoded-copy path.
-    fn project_through_fused_jangtq2_decode_kernel(
-        &self,
-        projection_inputs: &StreamedProjectionInputs<'_>,
-        codebook_slices: &Jangtq2CodebookProjectionSlices<'_>,
-        performance_attribution: &mut PerformanceAttribution,
-    ) -> Result<Option<MlxArray>, TextExecutionError> {
-        if let Some(fused_kernel) = self.fused_jangtq2_gathered_projection_kernel.as_ref()
-            && let Some(activation_rows) = decode_token_activation_rows(
-                &self.runtime,
-                projection_inputs.projection_activations,
-                projection_inputs.selected_expert_indices,
-                usize::try_from(self.config.experts_per_token()).unwrap_or(0),
-            )?
-        {
-            // One decode token: multiply straight from the packed
-            // codes. The kernel returns `[assignments, rows]`;
-            // restore gather_mm's `[..., assignments, 1, rows]`
-            // layout so the SwiGLU and reduction stay unchanged.
-            let projected = performance_attribution.measure_operation(
-                PerformanceOperation::DecodeFusedJangtq2GatheredProjection,
-                |_| {
-                    let flat_expert_indices = self.runtime.reshape(
-                        projection_inputs.selected_expert_indices,
-                        &[projection_inputs.selected_expert_indices.element_count() as i32],
-                    )?;
-                    fused_kernel.apply(
-                        &self.runtime,
-                        &activation_rows,
-                        &flat_expert_indices,
-                        codebook_slices.packed_code_words,
-                        codebook_slices.row_scales,
-                        codebook_slices.codebook_bit_width,
-                    )
-                },
-            )?;
-            let mut gathered_shape = projection_inputs.selected_expert_indices.shape();
-            gathered_shape.push(1);
-            gathered_shape.push(codebook_slices.packed_code_words.shape()[1]);
-            return Ok(Some(self.runtime.reshape(&projected, &gathered_shape)?));
-        }
-        Ok(None)
-    }
-
-    fn project_through_decoded_jangtq2_codebook(
-        &self,
-        projection_inputs: &StreamedProjectionInputs<'_>,
-        codebook_slices: &Jangtq2CodebookProjectionSlices<'_>,
-        performance_attribution: &mut PerformanceAttribution,
-    ) -> Result<MlxArray, TextExecutionError> {
-        // Multi-token prefill (or a worker without the fused kernel):
-        // decode a transient bfloat16 copy and gather through
-        // gather_mm, whose matrix multiply amortizes the decode over
-        // the chunk's tokens. The copy dies with this forward.
-        let decoded_weight = performance_attribution.measure_operation(
-            PerformanceOperation::Jangtq2CodebookPageDecode,
-            |_| {
-                jangtq2_qwen35::mlx_decode::decode_expert_weight_rows(
-                    &self.runtime,
-                    codebook_slices.packed_code_words,
-                    codebook_slices.row_scales,
-                    codebook_slices.codebook_bit_width,
-                )
-            },
-        )?;
-        let packed_shape = codebook_slices.packed_code_words.shape();
-        // The decoded bfloat16 volume is the round-trip cost the fused
-        // prefill matmul exists to remove; pricing it per forward makes
-        // chunk-size amortization visible in every request's record.
-        let decoded_element_count = (packed_shape[0] as u64)
-            .saturating_mul(packed_shape[1] as u64)
-            .saturating_mul(
-                (packed_shape[2] as u64).saturating_mul(32)
-                    / u64::from(codebook_slices.codebook_bit_width),
-            );
-        performance_attribution.record_counter(
-            PerformanceCounter::Jangtq2CodebookDecodedOutputByteCount,
-            decoded_element_count.saturating_mul(std::mem::size_of::<u16>() as u64),
-        );
-        let transposed_weights = self.runtime.transpose_axes(&decoded_weight, &[0, 2, 1])?;
-        Ok(gather_expert_projection(
-            &self.runtime,
-            projection_inputs.projection_activations,
-            StackedExpertProjection::Dense {
-                transposed_weights: &transposed_weights,
-            },
-            projection_inputs.selected_expert_indices,
-            projection_inputs.assignment_order,
-            performance_attribution,
-        )?)
     }
 
     fn project_through_unquantized(

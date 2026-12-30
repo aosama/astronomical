@@ -9,7 +9,6 @@ use std::collections::{HashMap, hash_map::Entry};
 use std::path::{Path, PathBuf};
 
 use crate::configuration::Qwen3_5Config;
-use crate::quantizations::mlx_quantization::{ModuleQuantizationProfile, ModuleWeightCodec};
 use engine_core::expert_paging::quantized_expert_manifest::{
     ExpertManifestError, QuantizationMode, QuantizedExpertLayerPlan, QuantizedTensorSource,
 };
@@ -17,8 +16,7 @@ use engine_core::expert_paging::safetensors_header::SafetensorsHeader;
 
 use super::{
     ProjectionStorageContract, layer_quantization_mode, projection_storage_contract,
-    validate_projection_codebook_geometry, validate_projection_quantization_geometry,
-    validate_quantized_tensor_source,
+    validate_projection_quantization_geometry, validate_quantized_tensor_source,
 };
 
 /// Inputs every projection planning step shares for one decoder layer.
@@ -34,7 +32,6 @@ pub(super) struct ProjectionPlanInputs<'a> {
 pub(super) struct ProjectionSourceCollection {
     pub(super) tensor_sources: Vec<QuantizedTensorSource>,
     pub(super) quantization_mode: QuantizationMode,
-    pub(super) jangtq2_rotation: Option<jangtq2_qwen35::configuration::Jangtq2CodebookRotation>,
 }
 
 /// Plans one projection: storage contract, shard sources, and geometry.
@@ -50,15 +47,7 @@ pub(super) fn build_projection_source_collection(
         .quantization_profile_for_module(&projection_module_name);
     // Storage is a module fact. A model-wide affine document does not make a
     // native expert projection into zero-bit affine.
-    let projection_storage =
-        projection_storage_contract(&projection_module_name, projection_quantization_profile)?;
-    let jangtq2_rotation = if let ModuleWeightCodec::Jangtq2CodebookQuantized { rotation } =
-        projection_quantization_profile.weight_codec
-    {
-        Some(rotation)
-    } else {
-        None
-    };
+    let projection_storage = projection_storage_contract(projection_quantization_profile)?;
     let projection_sources = resolve_projection_tensor_sources(
         plan_inputs,
         projection_name,
@@ -68,11 +57,9 @@ pub(super) fn build_projection_source_collection(
     // Validate the source geometry specific to the storage format.
     validate_projection_storage_geometry(
         plan_inputs,
-        &projection_module_name,
         projection_name,
         &projection_sources,
         &projection_storage,
-        projection_quantization_profile,
     )?;
     Ok(ProjectionSourceCollection {
         tensor_sources: drain_projection_tensor_sources(
@@ -82,7 +69,6 @@ pub(super) fn build_projection_source_collection(
             &projection_storage,
         )?,
         quantization_mode: projection_storage.quantization_mode,
-        jangtq2_rotation,
     })
 }
 
@@ -141,75 +127,46 @@ fn resolve_projection_tensor_sources(
 /// Validates the packed/scales geometry required by the projection's storage format.
 fn validate_projection_storage_geometry(
     plan_inputs: &ProjectionPlanInputs<'_>,
-    projection_module_name: &str,
     projection_name: &str,
     projection_sources: &HashMap<&'static str, Option<QuantizedTensorSource>>,
     projection_storage: &ProjectionStorageContract,
-    projection_quantization_profile: ModuleQuantizationProfile,
 ) -> Result<(), ExpertManifestError> {
-    let packed_parameter_name = match projection_storage.quantization_mode {
-        QuantizationMode::Jangtq2Codebook => "tq2_packed",
-        QuantizationMode::Affine | QuantizationMode::Unquantized => "weight",
-    };
     let packed_source = projection_sources
-        .get(packed_parameter_name)
+        .get("weight")
         .and_then(Option::as_ref)
         .ok_or_else(|| ExpertManifestError::MissingShardTensor {
             tensor_name: format!(
-                "{}.switch_mlp.{projection_name}.{packed_parameter_name}",
+                "{}.switch_mlp.{projection_name}.weight",
                 plan_inputs.layer_prefix
             ),
         })?;
-    match projection_storage.quantization_mode {
-        QuantizationMode::Affine => {
-            let scales_source = projection_sources
-                .get("scales")
-                .and_then(Option::as_ref)
-                .ok_or_else(|| ExpertManifestError::MissingShardTensor {
-                    tensor_name: format!(
-                        "{}.switch_mlp.{projection_name}.scales",
-                        plan_inputs.layer_prefix
-                    ),
-                })?;
-            let biases_source = projection_sources
-                .get("biases")
-                .and_then(Option::as_ref)
-                .ok_or_else(|| ExpertManifestError::MissingShardTensor {
-                    tensor_name: format!(
-                        "{}.switch_mlp.{projection_name}.biases",
-                        plan_inputs.layer_prefix
-                    ),
-                })?;
-            validate_projection_quantization_geometry(
-                projection_name,
-                packed_source,
-                scales_source,
-                biases_source,
-                projection_storage.quantization_bits,
-                projection_storage.quantization_group_size,
-            )?;
-        }
-        QuantizationMode::Jangtq2Codebook => {
-            let scales_source = projection_sources
-                .get("tq2_scales")
-                .and_then(Option::as_ref)
-                .ok_or_else(|| ExpertManifestError::MissingShardTensor {
-                    tensor_name: format!(
-                        "{}.switch_mlp.{projection_name}.tq2_scales",
-                        plan_inputs.layer_prefix
-                    ),
-                })?;
-            validate_projection_codebook_geometry(
-                projection_module_name,
-                projection_name,
-                packed_source,
-                scales_source,
-                projection_storage.quantization_bits,
-                projection_quantization_profile,
-                plan_inputs.qwen3_5_config,
-            )?;
-        }
-        QuantizationMode::Unquantized => {}
+    if projection_storage.quantization_mode == QuantizationMode::Affine {
+        let scales_source = projection_sources
+            .get("scales")
+            .and_then(Option::as_ref)
+            .ok_or_else(|| ExpertManifestError::MissingShardTensor {
+                tensor_name: format!(
+                    "{}.switch_mlp.{projection_name}.scales",
+                    plan_inputs.layer_prefix
+                ),
+            })?;
+        let biases_source = projection_sources
+            .get("biases")
+            .and_then(Option::as_ref)
+            .ok_or_else(|| ExpertManifestError::MissingShardTensor {
+                tensor_name: format!(
+                    "{}.switch_mlp.{projection_name}.biases",
+                    plan_inputs.layer_prefix
+                ),
+            })?;
+        validate_projection_quantization_geometry(
+            projection_name,
+            packed_source,
+            scales_source,
+            biases_source,
+            projection_storage.quantization_bits,
+            projection_storage.quantization_group_size,
+        )?;
     }
     Ok(())
 }
@@ -244,10 +201,6 @@ pub(super) fn assemble_expert_layer_plan(
     plan_inputs: &ProjectionPlanInputs<'_>,
     tensor_sources: Vec<QuantizedTensorSource>,
     projection_quantization_modes: Vec<QuantizationMode>,
-    jangtq2_projection_rotations: Vec<(
-        String,
-        engine_core::expert_paging::CodebookActivationRotation,
-    )>,
 ) -> Result<QuantizedExpertLayerPlan, ExpertManifestError> {
     let expert_capacities: std::collections::HashSet<usize> =
         tensor_sources.iter().map(|s| s.expert_capacity).collect();
@@ -265,21 +218,20 @@ pub(super) fn assemble_expert_layer_plan(
     Ok(QuantizedExpertLayerPlan {
         layer_prefix: plan_inputs.layer_prefix.to_owned(),
         tensor_sources,
-        jangtq2_projection_rotations,
         expert_capacity,
         quantization_bits: match quantization_mode {
             QuantizationMode::Affine => {
                 i32::try_from(plan_inputs.qwen3_5_config.default_quantization_bits())
                     .map_err(|_| ExpertManifestError::InvalidBits)?
             }
-            QuantizationMode::Unquantized | QuantizationMode::Jangtq2Codebook => 0,
+            QuantizationMode::Unquantized => 0,
         },
         quantization_group_size: match quantization_mode {
             QuantizationMode::Affine => {
                 i32::try_from(plan_inputs.qwen3_5_config.default_quantization_group_size())
                     .map_err(|_| ExpertManifestError::InvalidGroupSize)?
             }
-            QuantizationMode::Unquantized | QuantizationMode::Jangtq2Codebook => 0,
+            QuantizationMode::Unquantized => 0,
         },
         quantization_mode,
     })

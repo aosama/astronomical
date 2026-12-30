@@ -194,17 +194,11 @@ impl Qwen3_5Model {
         let layer_index = routed_layer_input.layer_index;
         let retained_expert_ids = &route_coverage.retained_expert_ids;
         let missing_expert_ids = &route_coverage.missing_expert_ids;
-        // With the fused kernel the warm table is multiplied in place; without
-        // it the retained rows are decoded, so only the routed subset is taken.
-        let retained_page = if self.fused_jangtq2_gathered_projection_kernel.is_some() {
-            self.astro_expert_cache_packed_page(layer_index, retained_expert_ids, expert_capacity)
-        } else {
-            self.routed_subset_of_astro_expert_cache_page(
-                layer_index,
-                retained_expert_ids,
-                expert_capacity,
-            )?
-        };
+        // Multiply the warm `astro_expert_cache` table directly in place; MLX's
+        // `gather_qmm` / `gather_mm` reads only the routed slots without copying
+        // a subset page out of the warm table.
+        let retained_page =
+            self.astro_expert_cache_packed_page(layer_index, retained_expert_ids, expert_capacity);
         let (retained_expert_weights, retained_page_manifest) =
             retained_page.ok_or(TextExecutionError::InvalidInput {
                 description: "a partially covered route lost its retained warm experts",

@@ -4,7 +4,7 @@ use runtime_integration::MlxRuntime;
 
 use crate::TensorProfile;
 use crate::configuration::Qwen3_5Config;
-use crate::quantizations::mlx_quantization::{ModuleQuantizationProfile, ModuleWeightCodec};
+use crate::quantizations::mlx_quantization::ModuleQuantizationProfile;
 
 use super::vision_tensor_source::Qwen3_5VisionTensorSource;
 use super::{TextExecutionError, ValidatedQwen3_5Artifact};
@@ -209,14 +209,6 @@ impl Qwen3_5VisionWeights {
                 1.0,
                 1.0,
             )?);
-        }
-        if !matches!(
-            module_quantization_profile.weight_codec,
-            ModuleWeightCodec::MlxAffineQuantized
-        ) {
-            return Err(TextExecutionError::InvalidInput {
-                description: "vision linear module declares an unsupported weight codec",
-            });
         }
         let quantization_group_size = i32::try_from(module_quantization_profile.group_size)
             .map_err(|_| TextExecutionError::InvalidInput {

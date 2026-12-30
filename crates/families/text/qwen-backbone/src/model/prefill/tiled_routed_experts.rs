@@ -44,14 +44,13 @@ use crate::sorted_expert_matmul::{
     ExpertStack, SortedExpertProjectionError, TILED_WEIGHT_BITS,
     sorted_expert_swiglu_from_token_rows, tiled_sorted_expert_matmul,
 };
-use jangtq2_qwen35::configuration::Jangtq2CodebookRotation;
 
 impl Qwen3_5Model {
     /// The chunk's routed down outputs `[assignments, 1, hidden]` in sorted
     /// order, or `None` when it keeps the routes before the tiled kernels: no
-    /// proven kernels for the stacks' width, an unsorted or short chunk,
-    /// rotated activations, or weights the kernels do not read (they refuse
-    /// them rather than misread them).
+    /// proven kernels for the stacks' width, an unsorted or short chunk, or
+    /// weights the kernels do not read (they refuse them rather than misread
+    /// them).
     pub(in crate::model) fn tiled_routed_expert_outputs(
         &self,
         hidden_states: &MlxArray,
@@ -69,7 +68,7 @@ impl Qwen3_5Model {
         if accelerators
             .sorted_expert_matmul_paused_for_measurement
             .get()
-            || !self.takes_tiled_routed_experts(paged_expert_weights, selected_expert_indices)
+            || !self.takes_tiled_routed_experts(selected_expert_indices)
         {
             return Ok(None);
         }
@@ -104,23 +103,10 @@ impl Qwen3_5Model {
         }
     }
 
-    /// Whether the chunk is one the kernels were measured on: no activation
-    /// rotation on any of the three projections, and at least
+    /// Whether the chunk is one the kernels were measured on: at least
     /// `TILED_MINIMUM_AVERAGE_ROWS_PER_EXPERT` rows an expert on average.
-    fn takes_tiled_routed_experts(
-        &self,
-        paged_expert_weights: &Qwen3_5PagedExpertWeights,
-        selected_expert_indices: &MlxArray,
-    ) -> bool {
-        let rotations_absent = [
-            paged_expert_weights.gate_activation_rotation,
-            paged_expert_weights.up_activation_rotation,
-            paged_expert_weights.down_activation_rotation,
-        ]
-        .iter()
-        .all(|rotation| *rotation == Jangtq2CodebookRotation::NoRotation);
+    fn takes_tiled_routed_experts(&self, selected_expert_indices: &MlxArray) -> bool {
         should_take_tiled_routed_experts(
-            rotations_absent,
             selected_expert_indices.element_count(),
             self.config.expert_count() as usize,
         )
@@ -129,14 +115,8 @@ impl Qwen3_5Model {
 
 /// Pure eligibility predicate for [`Qwen3_5Model::takes_tiled_routed_experts`].
 #[must_use]
-const fn should_take_tiled_routed_experts(
-    rotations_absent: bool,
-    assignment_count: usize,
-    expert_count: usize,
-) -> bool {
-    rotations_absent
-        && expert_count > 0
-        && assignment_count >= TILED_MINIMUM_AVERAGE_ROWS_PER_EXPERT * expert_count
+const fn should_take_tiled_routed_experts(assignment_count: usize, expert_count: usize) -> bool {
+    expert_count > 0 && assignment_count >= TILED_MINIMUM_AVERAGE_ROWS_PER_EXPERT * expert_count
 }
 
 /// The kernels' view of an affine group-64 stack at a width they read
@@ -171,14 +151,13 @@ mod tiled_routed_experts_tests {
     use super::should_take_tiled_routed_experts;
 
     #[test]
-    fn should_enable_tiled_routed_experts_at_four_or_more_rows_per_expert_without_rotations() {
+    fn should_enable_tiled_routed_experts_at_four_or_more_rows_per_expert() {
         // Positive & boundary (256 experts, top-8): 128 tokens = 1,024 assignments = 4 rows/expert.
-        assert!(should_take_tiled_routed_experts(true, 128 * 8, 256));
-        assert!(should_take_tiled_routed_experts(true, 512 * 8, 256));
-        // Negative: 64 tokens = 2 rows/expert, 127 tokens < 4 rows/expert, rotated, or 0 experts.
-        assert!(!should_take_tiled_routed_experts(true, 64 * 8, 256));
-        assert!(!should_take_tiled_routed_experts(true, 128 * 8 - 1, 256));
-        assert!(!should_take_tiled_routed_experts(false, 2048 * 8, 256));
-        assert!(!should_take_tiled_routed_experts(true, 2048 * 8, 0));
+        assert!(should_take_tiled_routed_experts(128 * 8, 256));
+        assert!(should_take_tiled_routed_experts(512 * 8, 256));
+        // Negative: 64 tokens = 2 rows/expert, 127 tokens < 4 rows/expert, or 0 experts.
+        assert!(!should_take_tiled_routed_experts(64 * 8, 256));
+        assert!(!should_take_tiled_routed_experts(128 * 8 - 1, 256));
+        assert!(!should_take_tiled_routed_experts(2048 * 8, 0));
     }
 }

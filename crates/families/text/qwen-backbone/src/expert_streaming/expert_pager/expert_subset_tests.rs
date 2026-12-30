@@ -11,7 +11,11 @@ use serial_test::file_serial;
 
 const PAGE_EXPERT_COUNT: usize = 4;
 const OUTPUT_ROWS: usize = 2;
-const WORDS_PER_ROW: usize = 2;
+const PACKED_WORDS_PER_ROW: usize = 8;
+const SCALE_GROUPS_PER_ROW: usize = 1;
+const FOUR_BIT_WIDTH: i32 = 4;
+const EIGHT_BIT_WIDTH: i32 = 8;
+const GROUP_SIZE: i32 = 64;
 
 fn test_runtime() -> MlxRuntime {
     MlxRuntime::initialize(
@@ -21,69 +25,76 @@ fn test_runtime() -> MlxRuntime {
     .expect("the direct MLX runtime should initialize")
 }
 
-/// One packed codebook projection whose every word encodes its own expert
-/// and row, tagged so the gate, up, and down pages carry distinct values.
-fn tagged_codebook_projection(runtime: &MlxRuntime, projection_tag: u32) -> Qwen3_5AffineWeights {
-    let packed_words: Vec<u32> = (0..PAGE_EXPERT_COUNT * OUTPUT_ROWS * WORDS_PER_ROW)
+/// One packed affine projection whose every word encodes its own expert and
+/// row, tagged so the gate, up, and down pages carry distinct values.
+fn tagged_affine_projection(
+    runtime: &MlxRuntime,
+    projection_tag: u32,
+    quantization_bits: i32,
+) -> Qwen3_5AffineWeights {
+    let packed_words: Vec<u32> = (0..PAGE_EXPERT_COUNT * OUTPUT_ROWS * PACKED_WORDS_PER_ROW)
         .map(|word_index| projection_tag * 1_000 + word_index as u32)
         .collect();
-    let packed_code_words = MlxArray::from_u32(
+    let packed_weight = MlxArray::from_u32(
         &packed_words,
         &[
             PAGE_EXPERT_COUNT as i32,
             OUTPUT_ROWS as i32,
-            WORDS_PER_ROW as i32,
+            PACKED_WORDS_PER_ROW as i32,
         ],
     )
     .expect("the packed test page should upload");
-    let row_scales_host: Vec<f32> = (0..PAGE_EXPERT_COUNT * OUTPUT_ROWS)
-        .map(|row_index| projection_tag as f32 + row_index as f32 / 8.0)
+    let scale_values: Vec<f32> = (0..PAGE_EXPERT_COUNT * OUTPUT_ROWS * SCALE_GROUPS_PER_ROW)
+        .map(|group_index| projection_tag as f32 + group_index as f32 / 8.0)
         .collect();
-    let row_scales = runtime
+    let scales_shape = [
+        PAGE_EXPERT_COUNT as i32,
+        OUTPUT_ROWS as i32,
+        SCALE_GROUPS_PER_ROW as i32,
+    ];
+    let quantization_scales = runtime
         .astype(
             &runtime
-                .array_from_f32(
-                    &row_scales_host,
-                    &[PAGE_EXPERT_COUNT as i32, OUTPUT_ROWS as i32],
-                )
-                .expect("the row scales should upload"),
-            MlxDtype::Float16,
+                .array_from_f32(&scale_values, &scales_shape)
+                .expect("the affine scales should upload"),
+            MlxDtype::BFloat16,
         )
-        .expect("the row scales should convert to float16");
-    Qwen3_5AffineWeights::Jangtq2Codebook {
-        packed_code_words,
-        row_scales,
-        codebook_bit_width: 2,
+        .expect("the affine scales should convert to bfloat16");
+    let quantization_biases = runtime
+        .zeros(&scales_shape, MlxDtype::BFloat16)
+        .expect("the affine biases should allocate");
+    Qwen3_5AffineWeights::Quantized {
+        packed_weight,
+        quantization_scales,
+        quantization_biases,
+        quantization_bits,
+        quantization_group_size: GROUP_SIZE,
     }
 }
 
-/// A packed codebook page whose every word encodes its own expert and row.
-fn packed_codebook_page(runtime: &MlxRuntime) -> Qwen3_5PagedExpertWeights {
-    let hadamard_rotation = jangtq2_qwen35::configuration::Jangtq2CodebookRotation::Hadamard32;
+/// A packed affine page whose every word encodes its own expert and row.
+fn packed_affine_page(runtime: &MlxRuntime, quantization_bits: i32) -> Qwen3_5PagedExpertWeights {
     Qwen3_5PagedExpertWeights {
-        gate_projection: tagged_codebook_projection(runtime, 1),
-        up_projection: tagged_codebook_projection(runtime, 2),
-        down_projection: tagged_codebook_projection(runtime, 3),
-        gate_activation_rotation: hadamard_rotation,
-        up_activation_rotation: hadamard_rotation,
-        down_activation_rotation: hadamard_rotation,
+        gate_projection: tagged_affine_projection(runtime, 1, quantization_bits),
+        up_projection: tagged_affine_projection(runtime, 2, quantization_bits),
+        down_projection: tagged_affine_projection(runtime, 3, quantization_bits),
         single_expert_views: std::rc::Rc::new(std::cell::OnceCell::new()),
     }
 }
 
-fn packed_words_of(projection: &Qwen3_5AffineWeights) -> (Vec<u32>, u32) {
+fn packed_words_of(projection: &Qwen3_5AffineWeights) -> (Vec<u32>, i32) {
     match projection {
-        Qwen3_5AffineWeights::Jangtq2Codebook {
-            packed_code_words,
-            codebook_bit_width,
+        Qwen3_5AffineWeights::Quantized {
+            packed_weight,
+            quantization_bits,
             ..
         } => (
-            packed_code_words
+            packed_weight
                 .to_vec_u32()
                 .expect("the packed words should read back"),
-            *codebook_bit_width,
+            *quantization_bits,
         ),
-        other => panic!("the subset must keep the packed codebook representation, got {other:?}"),
+        other => panic!("the subset must keep the packed affine representation, got {other:?}"),
     }
 }
 
@@ -91,7 +102,7 @@ fn assert_matching_pages_concatenate_in_retained_then_appended_order(
     runtime: &MlxRuntime,
     page: &Qwen3_5PagedExpertWeights,
 ) {
-    let expert_word_count = OUTPUT_ROWS * WORDS_PER_ROW;
+    let expert_word_count = OUTPUT_ROWS * PACKED_WORDS_PER_ROW;
     let (page_down_words, _) = packed_words_of(&page.down_projection);
     let (page_gate_words, _) = packed_words_of(&page.gate_projection);
 
@@ -130,15 +141,15 @@ fn assert_matching_pages_concatenate_in_retained_then_appended_order(
 #[file_serial]
 fn should_select_ordered_single_or_full_expert_subsets_and_concatenate_matching_pages() {
     let runtime = test_runtime();
-    let page = packed_codebook_page(&runtime);
-    let expert_word_count = OUTPUT_ROWS * WORDS_PER_ROW;
+    let page = packed_affine_page(&runtime, FOUR_BIT_WIDTH);
+    let expert_word_count = OUTPUT_ROWS * PACKED_WORDS_PER_ROW;
 
     let subset = page
         .select_experts(&runtime, &[3, 1])
         .expect("two ordered experts should select");
-    let (subset_words, codebook_bit_width) = packed_words_of(&subset.down_projection);
+    let (subset_words, quantization_bits) = packed_words_of(&subset.down_projection);
     let (page_down_words, _) = packed_words_of(&page.down_projection);
-    assert_eq!(codebook_bit_width, 2);
+    assert_eq!(quantization_bits, FOUR_BIT_WIDTH);
     assert_eq!(subset.gate_projection.expert_count(), 2);
     assert_eq!(
         &subset_words[..expert_word_count],
@@ -151,10 +162,6 @@ fn should_select_ordered_single_or_full_expert_subsets_and_concatenate_matching_
     assert_eq!(
         subset.resident_payload_byte_count(),
         page.resident_payload_byte_count() / 2
-    );
-    assert_eq!(
-        subset.gate_activation_rotation,
-        jangtq2_qwen35::configuration::Jangtq2CodebookRotation::Hadamard32
     );
 
     let single_retained = page
@@ -176,7 +183,7 @@ fn should_select_ordered_single_or_full_expert_subsets_and_concatenate_matching_
 #[file_serial]
 fn should_reject_empty_or_out_of_range_selections_and_mismatched_page_concatenations() {
     let runtime = test_runtime();
-    let page = packed_codebook_page(&runtime);
+    let page = packed_affine_page(&runtime, FOUR_BIT_WIDTH);
 
     let out_of_bounds_error = page
         .select_experts(&runtime, &[1, PAGE_EXPERT_COUNT])
@@ -192,28 +199,10 @@ fn should_reject_empty_or_out_of_range_selections_and_mismatched_page_concatenat
             .contains("at least one page slot")
     );
 
-    let mut rotated_differently = packed_codebook_page(&runtime);
-    rotated_differently.gate_activation_rotation =
-        jangtq2_qwen35::configuration::Jangtq2CodebookRotation::NoRotation;
-    let rotation_refusal = page
-        .concatenate_expert_pages(&runtime, &rotated_differently)
-        .expect_err("different activation rotations cannot share one forward");
-    assert!(
-        rotation_refusal
-            .to_string()
-            .contains("activation rotations")
-    );
-
-    let mut wider_codebook = packed_codebook_page(&runtime);
-    match &mut wider_codebook.gate_projection {
-        Qwen3_5AffineWeights::Jangtq2Codebook {
-            codebook_bit_width, ..
-        } => *codebook_bit_width = 3,
-        _ => panic!("the test page is a codebook projection"),
-    }
+    let wider_affine = packed_affine_page(&runtime, EIGHT_BIT_WIDTH);
     let width_refusal = page
-        .concatenate_expert_pages(&runtime, &wider_codebook)
-        .expect_err("different codebook widths cannot share one expert axis");
+        .concatenate_expert_pages(&runtime, &wider_affine)
+        .expect_err("different quantization widths cannot share one expert axis");
     assert!(
         width_refusal
             .to_string()

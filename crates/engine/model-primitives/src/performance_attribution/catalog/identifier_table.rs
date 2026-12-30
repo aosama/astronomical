@@ -275,18 +275,6 @@ impl PerformanceOperation {
             Self::DecodeSharedExpertGraphicsProcessorCompletionWait,
             "decode_shared_expert_graphics_processor_completion_wait",
         ),
-        (
-            Self::DecodeFusedJangtq2GatheredProjection,
-            "decode_fused_jangtq2_gathered_projection",
-        ),
-        (
-            Self::Jangtq2CodebookPageDecode,
-            "jangtq2_codebook_page_decode",
-        ),
-        (
-            Self::Jangtq2ActivationRotationHadamard32,
-            "jangtq2_activation_rotation_hadamard32",
-        ),
         (Self::DecodeSamplingSpan, "decode_sampling_span"),
         (Self::AttentionForwardSpan, "attention_forward_span"),
         (

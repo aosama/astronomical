@@ -161,12 +161,12 @@ What to expect:
 ## How the code is laid out
 
 Every Rust crate sits in a folder named for its role. `cargo xtask check-architecture` holds the dependency edges that matter most:
-- no crate under `crates/families/`, nor `engine-core`, `model-primitives`, `artifact-validation`, `expert-atlas`, `prism-hadamard`, or `jangtq2-qwen35`, depends on `model-serving`, the worker's serving loop;
+- no crate under `crates/families/`, nor `engine-core`, `model-primitives`, `artifact-validation`, `expert-atlas`, or `prism-hadamard`, depends on `model-serving`, the worker's serving loop;
 - family crates (every crate under `crates/families/<kind>/<crate>/` unless explicitly marked `[package.metadata.astronomical] family-role = "support"`) never depend on another family crate, within or across kinds, except for Kev and Clef reaching `qwen35` through the dedicated `qwen-decision-backbone` bridge. The family rules are read from the folders and manifest metadata, so a new family crate is held to them automatically;
 - `decision-models` and `engine-core` never depend on `qwen35`;
 - `crates/foundation/` (including `memory-policy` and `model-discovery`) stays pure Rust and never reaches `crates/hardware/`, `crates/engine/`, `crates/families/`, `crates/serving/`, `crates/tooling/`, `mlx-bridge`, or `mlx-c-fork`;
 - `xtask` stays on lightweight foundation leaf crates and never reaches `crates/contracts/`, `crates/engine/`, `crates/families/`, `crates/hardware/`, `crates/serving/`, `crates/tooling/`, `crates/weight-formats/`, `mlx-bridge`, or `mlx-c-fork` (offline model tools live in `crates/tooling/offline-model-tools` and are forwarded by `cargo xtask`);
-- `crates/contracts/` stays strictly below `crates/foundation/`; `crates/foundation/` stays pure Rust and never reaches `crates/hardware/`, `mlx-bridge`, or `mlx-c-fork`; `crates/engine/` stays strictly below `crates/serving/` and `engine-core` never reaches `jangtq2-qwen35`; and `crates/families/` never depends on `crates/tooling/`;
+- `crates/contracts/` stays strictly below `crates/foundation/`; `crates/foundation/` stays pure Rust and never reaches `crates/hardware/`, `mlx-bridge`, or `mlx-c-fork`; `crates/engine/` stays strictly below `crates/serving/`; and `crates/families/` never depends on `crates/tooling/`;
 - every package containing tests declares at least one `[package.metadata.astronomical] test-lanes` entry unless executed by a dedicated CI job (`xtask`, `neural-engine`, `test-harness`).
 
 | Folder | What lives there |
@@ -177,7 +177,7 @@ Every Rust crate sits in a folder named for its role. `cargo xtask check-archite
 | `crates/hardware/` | Native accelerator and FFI bridges: the one place that talks to MLX (`runtime-integration`), the Astronomical MLX-C fork bindings (`mlx-c-fork`), and the Neural Engine crate (`neural-engine`, left out of default builds because its hardware journeys run only by hand and in their own CI lane). |
 | `crates/serving/` | The worker's serving loop and family composition (`model-serving`), sitting above every model family and engine crate. |
 | `crates/families/<kind>/` | The model families, one folder per kind: `text`, `image`, `speech` and `decision`. Each kind holds its shared shell and support crates (declared with `[package.metadata.astronomical] family-role = "support"`: `text/text-generation`, `speech/speech`, `image/image-generation`, `decision/decision-models`, `decision/decision-training`, `decision/qwen-decision-backbone`), and each family gets a crate of its own beside them (`text/qwen35`, `speech/kokoro`, `image/flux2-klein`, `decision/laya`, etc.). The text shell holds the generation loop every text family runs through; a family plugs its model into it through the loop's hook traits. |
-| `crates/weight-formats/` | Standalone weight and checkpoint formats: `expert-atlas`, `prism-hadamard`, and `jangtq2-qwen35`. |
+| `crates/weight-formats/` | Standalone weight and checkpoint formats: `expert-atlas` and `prism-hadamard`. |
 | `crates/tooling/` | Tools around the models rather than inside them: the vision tower, the download catalog, the model library, the MLX performance profiler, and offline developer model tools (`offline-model-tools`). |
 | `apps/` | The programs: the daemon, the inference worker, the command line, and the two macOS apps (the menu-bar agent and the chat app). |
 | `verification/` | Shared test fixtures (`test-harness`) and journeys that run real models or a whole program: acceptance, end-to-end and Neural Engine research. |

@@ -26,8 +26,6 @@ pub(in crate::model) enum LayerNotLookedUp {
     PlanKeepsNothing,
     /// Its table is not one a lookup can serve through.
     Table(TableNotLookedUp),
-    /// Multiplying its page for this many rows would decode the whole page.
-    PageWouldDecode,
 }
 
 impl Qwen3_5Model {
@@ -66,7 +64,6 @@ impl Qwen3_5Model {
         let mut counts = in_graph_serving.counts.get();
         let count = match why_not {
             LayerNotLookedUp::PlanKeepsNothing => &mut counts.layers_the_plan_keeps_nothing_on,
-            LayerNotLookedUp::PageWouldDecode => &mut counts.layers_whose_page_would_decode,
             LayerNotLookedUp::Table(TableNotLookedUp::NoTable) => {
                 &mut counts.layers_without_a_table
             }

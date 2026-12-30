@@ -411,13 +411,10 @@ pub(in crate::model_math) fn take_decoder_layer_weights(
 /// `weight_binding_dtype`, and applies every checkpoint-specific RMSNorm
 /// storage convention.
 ///
-/// Two offset conventions exist and are mutually exclusive per tensor. The
-/// declared JANGTQ2 family offset covers its own tensor set (including the
-/// gated linear-attention norm), and raw Hugging Face checkpoints — detected
-/// through the published PyTorch Conv1d layout — store their layer and
-/// attention RMSNorm weights as `gamma - 1`. MLX-converted checkpoints bake
-/// the true gamma in and pass through unchanged. The declared convention wins
-/// when both would match, so a tensor is never scaled twice.
+/// Raw Hugging Face checkpoints — detected through the published PyTorch
+/// Conv1d layout — store their layer and attention RMSNorm weights as
+/// `gamma - 1`. MLX-converted checkpoints bake the true gamma in and pass
+/// through unchanged.
 /// Validates one language tensor against its profile and applies the
 /// RMSNorm storage convention, returning it with its payload size. Every
 /// binding path runs this, so a streamed layer binds exactly like a resident
@@ -476,22 +473,12 @@ fn apply_rms_norm_storage_convention(
     tensor_name: &str,
     tensor: MlxArray,
 ) -> Result<MlxArray, TextExecutionError> {
-    if jangtq2_unit_scale_applies(qwen3_5_config, tensor_name) {
-        return add_unit_scale(runtime, tensor);
-    }
     if raw_hugging_face_norm_offsets_apply
         && is_raw_hugging_face_norm_offset_weight_tensor(tensor_name)
     {
         return add_unit_scale(runtime, tensor);
     }
     apply_centered_norm_storage_convention(runtime, qwen3_5_config, tensor_name, tensor)
-}
-
-fn jangtq2_unit_scale_applies(qwen3_5_config: &Qwen3_5Config, tensor_name: &str) -> bool {
-    matches!(
-        qwen3_5_config.jangtq2_rms_norm_convention(),
-        Some(jangtq2_qwen35::configuration::Jangtq2RmsNormConvention::LanguageMlxPlusOne)
-    ) && is_language_rms_norm_weight_tensor(tensor_name)
 }
 
 /// Raw Hugging Face checkpoints store these RMSNorm weights as `gamma - 1`.
@@ -507,8 +494,7 @@ fn is_raw_hugging_face_norm_offset_weight_tensor(tensor_name: &str) -> bool {
 }
 
 /// Materializes `1 + deviation` once at binding so every forward path reads
-/// the true RMSNorm scale; JANGH2's AWQ-folded deviations and raw Hugging
-/// Face offset norms both need it.
+/// the true RMSNorm scale for raw Hugging Face offset norms.
 fn add_unit_scale(runtime: &MlxRuntime, tensor: MlxArray) -> Result<MlxArray, TextExecutionError> {
     let unit_scale = runtime.full(&[], 1.0, tensor.dtype())?;
     Ok(runtime.add(&unit_scale, &tensor)?)
@@ -589,15 +575,6 @@ fn is_published_pytorch_convolution_layout(
     convolution_weight_shape == [channel_count, 1, kernel_width]
 }
 
-fn is_language_rms_norm_weight_tensor(tensor_name: &str) -> bool {
-    tensor_name == "language_model.model.norm.weight"
-        || tensor_name.ends_with(".input_layernorm.weight")
-        || tensor_name.ends_with(".post_attention_layernorm.weight")
-        || tensor_name.ends_with(".self_attn.q_norm.weight")
-        || tensor_name.ends_with(".self_attn.k_norm.weight")
-        || tensor_name.ends_with(".linear_attn.norm.weight")
-}
-
 /// A dense projection's weights under their shipped module name, which is
 /// what a decision model's add-on for the projection is filed under.
 pub fn take_dense_projection(
@@ -617,11 +594,6 @@ pub fn take_quantized_affine_weights(
     module_name: &str,
 ) -> Result<Qwen3_5AffineWeights, TextExecutionError> {
     let quantization_profile = qwen3_5_config.quantization_profile_for_module(module_name);
-    if quantization_profile.is_jangtq2_codebook() {
-        return Err(TextExecutionError::InvalidInput {
-            description: "jangtq2 codebook weights are only decoded by the streamed expert path",
-        });
-    }
     if quantization_profile.is_unquantized() {
         return Ok(Qwen3_5AffineWeights::Unquantized {
             weight: take_tensor(bound_tensors, format!("{module_name}.weight"))?,

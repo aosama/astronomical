@@ -36,7 +36,6 @@ fn clean_rule_packages() -> Vec<(&'static str, Vec<&'static str>, &'static str)>
         ("speech", vec!["mlx-bridge"], "normal"),
         ("model-primitives", vec!["mlx-bridge"], "normal"),
         ("model-serving", Vec::new(), "normal"),
-        ("jangtq2-qwen35", vec!["mlx-bridge"], "normal"),
         ("prism-hadamard", Vec::new(), "normal"),
         ("expert-atlas", Vec::new(), "normal"),
         (
@@ -94,11 +93,6 @@ fn should_pass_clean_workspace_and_detect_serving_engine_and_family_layer_breach
 
     assert_single_rule_breaches(&[
         (
-            "jangtq2-qwen35",
-            "model-serving",
-            "weight-format-without-serving",
-        ),
-        (
             "model-primitives",
             "model-serving",
             "model-primitives-without-serving",
@@ -114,11 +108,6 @@ fn should_pass_clean_workspace_and_detect_serving_engine_and_family_layer_breach
             "engine-core-without-serving",
         ),
         ("engine-core", "qwen35", "engine-core-without-qwen35-family"),
-        (
-            "engine-core",
-            "jangtq2-qwen35",
-            "engine-core-without-jangtq2",
-        ),
         (
             "decision-models",
             "qwen35",

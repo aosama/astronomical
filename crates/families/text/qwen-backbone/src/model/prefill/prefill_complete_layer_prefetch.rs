@@ -13,19 +13,11 @@
 //! At most one prefetched layer is in flight. Its bytes are charged to the
 //! prefill plan as a second complete-layer stream slot, so the prefetch never
 //! spends memory the expert budget handed to retained layers.
-//!
-//! Layers whose page would need a transient decode (jangtq2 codebook layers in
-//! any multi-token chunk) are excluded from layer geometry before a page is
-//! planned. Planning one and dropping it afterwards did no storage read, but it
-//! still ran memory admission (often draining the pipeline to clear the
-//! MLX buffer cache) and booked a phantom full-layer source plan per streamed
-//! layer per chunk, which made every codebook layer look streamed twice.
 
 use mlx_bridge::MlxArray;
 
 use crate::expert_streaming::expert_pager::{
     Qwen3_5ExpertPager, Qwen3_5ExpertStreamingRequestShape, Qwen3_5PagedExpertWeights,
-    codebook_page_multiplies_without_transient_decode,
 };
 use crate::model::Qwen3_5Model;
 use crate::model::expert_reuse::ExpertPageDisposition;
@@ -33,7 +25,7 @@ use crate::model::routed_layer_input::RoutedLayerInput;
 use crate::{
     PerformanceAttribution, PerformanceCounter, should_commit_multi_token_union_as_complete_layer,
 };
-use engine_core::expert_paging::{QuantizedExpertLayerPlan, QuantizedExpertPageManifest};
+use engine_core::expert_paging::QuantizedExpertPageManifest;
 use text_generation::execution_error::TextExecutionError;
 
 /// Expected-coverage factor for "this chunk routes every expert".
@@ -94,25 +86,6 @@ pub(in crate::model) fn sparse_short_prompt_stream_slot_bytes(
         .saturating_mul(2);
     let transient_assembly_bytes = routed_union_bytes.saturating_mul(2);
     (transient_assembly_bytes < two_layer_slot_bytes).then_some(transient_assembly_bytes)
-}
-
-/// Whether a layer's complete page could be multiplied as read, judged from
-/// layer geometry alone so an unusable prefetch is never planned.
-///
-/// Mirrors `Qwen3_5PagedExpertWeights::multiplies_complete_page_without_transient_decode`:
-/// affine and bfloat16 layers are always eligible for the read ahead, codebook
-/// layers only under the shared codebook rule.
-#[must_use]
-pub fn layer_plan_allows_prefill_prefetch(
-    layer_plan: &QuantizedExpertLayerPlan,
-    route_token_count: i32,
-    has_fused_codebook_decode_kernel: bool,
-) -> bool {
-    !layer_plan.stores_jangtq2_codebook_projection()
-        || codebook_page_multiplies_without_transient_decode(
-            route_token_count,
-            has_fused_codebook_decode_kernel,
-        )
 }
 
 /// The nearest later layer the prefetch should read, if any.
@@ -199,11 +172,6 @@ impl Qwen3_5Model {
         let expert_capacity = layer_plan.expert_capacity;
         let experts_per_token = usize::try_from(self.config.experts_per_token()).unwrap_or(0);
         prefill_chunk_routes_complete_layer(route_token_count, experts_per_token, expert_capacity)
-            && layer_plan_allows_prefill_prefetch(
-                layer_plan,
-                route_token_count,
-                self.fused_jangtq2_gathered_projection_kernel.is_some(),
-            )
             && matches!(
                 self.expert_page_disposition(layer_index, expert_capacity),
                 ExpertPageDisposition::Miss
@@ -303,8 +271,6 @@ impl Qwen3_5Model {
         ) else {
             return;
         };
-        let has_fused_codebook_decode_kernel =
-            self.fused_jangtq2_gathered_projection_kernel.is_some();
         let Some((weights, manifest)) = self.read_complete_layer_page_ahead(
             expert_pager,
             prefetch_layer_index,
@@ -313,19 +279,6 @@ impl Qwen3_5Model {
         ) else {
             return;
         };
-        // The geometry filter above already excluded these pages; this guard
-        // only keeps a future encoding from being multiplied with a decode the
-        // stream slot does not reserve. A lazy page dropped here reads nothing.
-        if !weights.multiplies_complete_page_without_transient_decode(
-            route_token_count,
-            has_fused_codebook_decode_kernel,
-        ) {
-            tracing::warn!(
-                layer_index = prefetch_layer_index,
-                "prefill prefetch planned a page that needs a transient decode"
-            );
-            return;
-        }
         let mut page_arrays = Vec::new();
         weights.append_array_references(&mut page_arrays);
         if let Err(submission_error) = self.runtime.async_eval_arrays(&page_arrays) {
