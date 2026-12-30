@@ -242,7 +242,7 @@ Tell the user that Astronomical `$VERSION` is available through the normal publi
 
 ## 8. The Mac App Store is a separate release
 
-This procedure ends at section 7. Shipping the same version to the Mac App Store is its own release, done only when the user asks for it in their own words, and never as part of a Sparkle release: follow the `macos-appstore-release` skill (`.claude/skills/macos-appstore-release/SKILL.md`). Section 3's store bundle build is a check that the store channel still builds; it uploads nothing and is not a store release.
+This procedure ends at section 7. Shipping the same version to the Mac App Store is its own release, done only when the user asks for it in their own words, and never as part of a Sparkle release: follow the `macos-appstore-release` skill (`.agents/skills/macos-appstore-release/SKILL.md`). Section 3's store bundle build is a check that the store channel still builds; it uploads nothing and is not a store release.
 
 ## Failure rules
 

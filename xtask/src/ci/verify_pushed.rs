@@ -42,7 +42,7 @@ const NON_RUST_COMPILE_FOLDERS: &[&str] = &[
     "registry/release_speed",
     ".github",
     ".githooks",
-    ".claude",
+    ".agents",
 ];
 
 /// Root metadata and ratchet files that no Rust crate embeds at compile time.
