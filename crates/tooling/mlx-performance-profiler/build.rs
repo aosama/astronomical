@@ -22,6 +22,15 @@ use native_build::{
 };
 use sha2::{Digest, Sha256};
 
+mod build_cache;
+mod build_sources;
+
+use build_cache::{ProfilerArchiveCache, ProfilerCacheIdentityInputs};
+use build_sources::{
+    CUDA_BACKEND_SOURCES, CUDA_CONSUMER_DEFINITIONS, GRAPH_VIEW_ASSETS, METAL_BACKEND_SOURCES,
+    METAL_CONSUMER_DEFINITIONS, PORTABLE_LIBRARY_SOURCES,
+};
+
 const DIRECT_MLX_FEATURE_VARIABLE: &str = "CARGO_FEATURE_DIRECT_MLX";
 const TARGET_OPERATING_SYSTEM_VARIABLE: &str = "CARGO_CFG_TARGET_OS";
 /// The cfg the crate's Rust code tests to pick the compiled profiler over
@@ -49,204 +58,6 @@ const FMT_ARCHIVE_VARIABLES: PinnedArchiveVariables = PinnedArchiveVariables {
     sha256: "ASTRONOMICAL_FMT_SOURCE_ARCHIVE_SHA256",
 };
 const PROFILER_VERSION_VARIABLE: &str = "ASTRONOMICAL_MLX_PERFORMANCE_PROFILER_VERSION";
-/// MLX's consumer definitions for the Metal backend, as the profiler's CMake
-/// passes them: the Metal surface, Accelerate's LAPACK layout and static
-/// linkage. `NDEBUG` because MLX's headers change class layouts without it
-/// and the linked MLX is a release build.
-const METAL_CONSUMER_DEFINITIONS: [&str; 4] =
-    ["MLX_STATIC", "_METAL_", "ACCELERATE_NEW_LAPACK", "NDEBUG"];
-/// The library sources of the profiler's `CMakeLists.txt` at the pinned
-/// release that every GPU backend compiles: capture, timelines, reports,
-/// procedure comparisons, kernel launch records, data-and-arithmetic
-/// judgements and the C API, without its demo, server or model code. One
-/// more source is generated (`embedded_graph_view_assets`).
-const PORTABLE_LIBRARY_SOURCES: [&str; 120] = [
-    "graph_model.cpp",
-    "node_work.cpp",
-    "node_work_estimate.cpp",
-    "custom_kernel_work.cpp",
-    "cold_memory_sweep.cpp",
-    "machine_ceilings.cpp",
-    "work_limits.cpp",
-    "timed_unit_work.cpp",
-    "operation_totals.cpp",
-    "advisor_foundations.cpp",
-    "advisor_grouping.cpp",
-    "plan_advisor.cpp",
-    "plan_advisor_record.cpp",
-    "logical_plan.cpp",
-    "logical_plan_record.cpp",
-    "advisor_rules/projection_pushdown_rule.cpp",
-    "advisor_rules/sibling_projection_fusion_rule.cpp",
-    "advisor_rules/whole_stage_fusion_rule.cpp",
-    "advisor_rules/redundant_materialization_rule.cpp",
-    "advisor_rules/topk_over_materialization_rule.cpp",
-    "advisor_rules/sparse_gather_amplification_rule.cpp",
-    "advisor_rules/serial_bubble_and_spill_rule.cpp",
-    "advisor_rules/overlapping_slice_hoist_rule.cpp",
-    "advisor_rules/memory_access_path_rule.cpp",
-    "advisor_rules/strided_copy_and_tiny_chain_rule.cpp",
-    "advisor_rules/occupancy_cliff_rule.cpp",
-    "advisor_rules/host_stall_rule.cpp",
-    "advisor_rules/async_pipelining_rule.cpp",
-    "advisor_rules/cross_stream_stall_rule.cpp",
-    "advisor_rules/command_buffer_fragmentation_rule.cpp",
-    "advisor_rules/gemm_fusion_readiness_rule.cpp",
-    "work_record.cpp",
-    "host_span_recorder.cpp",
-    "graph_build_timer.cpp",
-    "telemetry.cpp",
-    "latency_breakdown.cpp",
-    "progress_reporter.cpp",
-    "blocking_wait_summary.cpp",
-    "dispatch_occupancy.cpp",
-    "gpu_busy_time.cpp",
-    "procedure_measurement.cpp",
-    "round_profiler.cpp",
-    "round_profile_record.cpp",
-    "report_round_page.cpp",
-    "run_memory_meter.cpp",
-    "run_memory_record.cpp",
-    "wired_memory_sample.cpp",
-    "wired_memory_analysis.cpp",
-    "wired_memory_sampler.cpp",
-    "wired_memory_record.cpp",
-    "report_wired_memory_section.cpp",
-    "report_memory_verdict.cpp",
-    "wire_release_probe.cpp",
-    "report_procedure_page.cpp",
-    "procedure_comparison_record.cpp",
-    "procedure_report_files.cpp",
-    "kernel_launch_summary.cpp",
-    "gpu_timeline.cpp",
-    "mixed_stream_overlap.cpp",
-    "timeline_dependencies.cpp",
-    "timed_units.cpp",
-    "stage_plan.cpp",
-    "stage_timeline.cpp",
-    "timeline_console.cpp",
-    "text_format.cpp",
-    "latency_slices.cpp",
-    "dot_writer.cpp",
-    "embedded_graph_document.cpp",
-    "exported_function_job.cpp",
-    "graph_view_section.cpp",
-    "report_assets.cpp",
-    "report_components.cpp",
-    "report_summary_section.cpp",
-    "report_advisor_section.cpp",
-    "report_logical_plan_section.cpp",
-    "report_operation_totals_section.cpp",
-    "report_task_table_section.cpp",
-    "report_work_limits_section.cpp",
-    "report_stage_table_section.cpp",
-    "report_gantt_section.cpp",
-    "report_comparison_page.cpp",
-    "report_launch_comparison_section.cpp",
-    "report_verdict_section.cpp",
-    "comparison_record.cpp",
-    "report_writer.cpp",
-    "report_bundle.cpp",
-    "sample_statistics.cpp",
-    "output_agreement.cpp",
-    "measurement_session.cpp",
-    "paired_measurement.cpp",
-    "sweep_measurement.cpp",
-    "sweep_record.cpp",
-    "report_sweep_page.cpp",
-    "profile_diff.cpp",
-    "profile_diff_record.cpp",
-    "report_profile_diff_page.cpp",
-    "multi_row_scaling_audit.cpp",
-    "report_multi_row_audit_section.cpp",
-    "speculative_plan_simulator.cpp",
-    "speculative_plan_record.cpp",
-    "report_speculative_plan_section.cpp",
-    "sweep_cliff_analysis.cpp",
-    "crossover_finder.cpp",
-    "kernel_variant_sweep.cpp",
-    "measurement_document.cpp",
-    "measurement_file.cpp",
-    "json_value.cpp",
-    "json_writer.cpp",
-    "console_output.cpp",
-    "mlx_c_interop.cpp",
-    "mlx_prefix_doctor.cpp",
-    "c_api_advisor.cpp",
-    "c_api_support.cpp",
-    "c_api_graph_bridge.cpp",
-    "mlx_perf_c_api.cpp",
-    "mlx_perf_c_api_procedures.cpp",
-    "mlx_perf_c_api_rounds.cpp",
-    "mlx_perf_c_api_sweeps.cpp",
-    "mlx_perf_c_api_wave4.cpp",
-    "mlx_perf_c_api_wired_memory.cpp",
-];
-
-/// The Metal backend's sources (`MLX_PERF_METAL_BACKEND_SOURCES`): what
-/// observes Metal command buffers, the device, the host clock and macOS's
-/// memory readings. Their Metal and Objective-C headers exist only on macOS.
-const METAL_BACKEND_SOURCES: [&str; 8] = [
-    "metal_command_buffer_probe.cpp",
-    "metal_gpu_device_facts.cpp",
-    "metal_dispatch_recorder.cpp",
-    "metal_object_classes.cpp",
-    "metal_host_clock.cpp",
-    "metal_submission_recorder.cpp",
-    "macos_system_wired_memory.cpp",
-    "macos_system_memory_pressure.cpp",
-];
-
-/// The CUDA backend's sources (`MLX_PERF_CUDA_BACKEND_SOURCES` at the pinned
-/// release): the same observers over CUPTI and the CUDA driver, with Linux's
-/// memory readings in place of macOS's. The Metal sources are not compiled.
-const CUDA_BACKEND_SOURCES: [&str; 11] = [
-    "cupti_session.cpp",
-    "cuda_execution_probe.cpp",
-    "cuda_mlx_streams.cpp",
-    "cuda_gpu_synchronization.cpp",
-    "cuda_host_hand_off.cpp",
-    "cuda_gpu_device_facts.cpp",
-    "cuda_dispatch_recorder.cpp",
-    "cuda_host_clock.cpp",
-    "cuda_submission_recorder.cpp",
-    "linux_system_wired_memory.cpp",
-    "linux_system_memory_pressure.cpp",
-];
-
-/// MLX's consumer definitions for the CUDA backend. `MLX_PERF_GPU_BACKEND_CUDA`
-/// selects the CUDA branches of the profiler's headers, so every CUDA source
-/// needs it. The rest match the Metal backend's: static linkage and `NDEBUG`.
-const CUDA_CONSUMER_DEFINITIONS: [&str; 3] = ["MLX_STATIC", "MLX_PERF_GPU_BACKEND_CUDA", "NDEBUG"];
-
-/// The report's interactive graph view: the function each embedded file is
-/// served by and the file, in the pairs the profiler's `CMakeLists.txt`
-/// declares. Two are vendored libraries (Cytoscape.js and its dagre layout,
-/// MIT), the rest the profiler's own script and stylesheet.
-const GRAPH_VIEW_ASSETS: [(&str, &str); 7] = [
-    (
-        "graph_view_cytoscape_script",
-        "third_party/cytoscape/cytoscape.min.js",
-    ),
-    (
-        "graph_view_dagre_layout_script",
-        "third_party/cytoscape-dagre/cytoscape-dagre.min.js",
-    ),
-    (
-        "graph_view_model_script",
-        "src/graph_view/graph_view_model.js",
-    ),
-    (
-        "graph_view_style_script",
-        "src/graph_view/graph_view_style.js",
-    ),
-    (
-        "graph_view_panels_script",
-        "src/graph_view/graph_view_panels.js",
-    ),
-    ("graph_view_viewer_script", "src/graph_view/graph_view.js"),
-    ("graph_view_stylesheet", "src/graph_view/graph_view.css"),
-];
 
 /// What the profiler is compiled from: its extracted release, the sources and
 /// the include folder generated from it, which every backend shares.
@@ -299,11 +110,44 @@ fn main() -> Result<(), Box<dyn Error>> {
         return Ok(());
     };
     println!("cargo:rustc-cfg={NATIVE_PROFILER_CFG}");
+    build_native_profiler(gpu_backend)
+}
+
+fn build_native_profiler(gpu_backend: GpuBackend) -> Result<(), Box<dyn Error>> {
+    let repository_root = resolved_repository_root()?;
+    emit_identity_rerun_directives(&repository_root);
+    let output_directory = PathBuf::from(env::var_os("OUT_DIR").ok_or("OUT_DIR is missing")?);
+    let profiler_pin = pin_that_sets(&repository_root, PROFILER_VERSION_VARIABLE)?;
+    let provisioned_sources = provisioned_mlx_sources(&repository_root)?;
+    let archive_cache = resolve_archive_cache(
+        gpu_backend,
+        &repository_root,
+        &profiler_pin,
+        &provisioned_sources,
+    )?;
+    let extra_link_directory = cuda_extra_link_directory(gpu_backend)?;
+    if archive_cache.try_reuse_and_emit_links(extra_link_directory.as_deref())? {
+        return Ok(());
+    }
+    compile_and_publish_profiler(
+        gpu_backend,
+        &repository_root,
+        &output_directory,
+        &profiler_pin,
+        &provisioned_sources,
+        &archive_cache,
+    )
+}
+
+fn resolved_repository_root() -> Result<PathBuf, Box<dyn Error>> {
     let manifest_directory =
         PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").ok_or("CARGO_MANIFEST_DIR is missing")?);
-    let repository_root = workspace_root_above(&manifest_directory)
+    Ok(workspace_root_above(&manifest_directory)
         .ok_or("no Cargo.lock above the mlx-performance-profiler crate")?
-        .canonicalize()?;
+        .canonicalize()?)
+}
+
+fn emit_identity_rerun_directives(repository_root: &Path) {
     println!("cargo:rerun-if-env-changed={ASTRO_NATIVE_BUILD_CACHE_DEPENDENCIES_VARIABLE}");
     for identity_input in ["third-party/pins", "third-party/patches"] {
         println!(
@@ -311,30 +155,140 @@ fn main() -> Result<(), Box<dyn Error>> {
             repository_root.join(identity_input).display()
         );
     }
-    let output_directory = PathBuf::from(env::var_os("OUT_DIR").ok_or("OUT_DIR is missing")?);
-    let profiler_pin = pin_that_sets(&repository_root, PROFILER_VERSION_VARIABLE)?;
+}
+
+fn compile_and_publish_profiler(
+    gpu_backend: GpuBackend,
+    repository_root: &Path,
+    output_directory: &Path,
+    profiler_pin: &str,
+    provisioned_sources: &native_build::ProvisionedMlxSources,
+    archive_cache: &ProfilerArchiveCache,
+) -> Result<(), Box<dyn Error>> {
     let profiler_directory = extracted_archive(
-        &profiler_pin,
+        profiler_pin,
         &PROFILER_ARCHIVE_VARIABLES,
         &output_directory.join("profiler"),
     )?;
     let generated_include_directory = generated_version_header(
         &profiler_directory,
-        pin_value(&profiler_pin, PROFILER_VERSION_VARIABLE)?,
-        &output_directory,
+        pin_value(profiler_pin, PROFILER_VERSION_VARIABLE)?,
+        output_directory,
     )?;
-    let embedded_assets_source =
-        embedded_graph_view_assets(&profiler_directory, &output_directory)?;
-    let gpu_backend_build = backend_build(gpu_backend, &repository_root, &output_directory)?;
+    let embedded_assets_source = embedded_graph_view_assets(&profiler_directory, output_directory)?;
+    let gpu_backend_build = backend_build(gpu_backend, repository_root, output_directory)?;
     compile_profiler(
-        &repository_root,
+        repository_root,
+        provisioned_sources,
         &ProfilerSources {
             profiler_directory,
             embedded_assets_source,
             generated_include_directory,
         },
         &gpu_backend_build,
-    )
+    )?;
+    archive_cache.publish_from_output_directory(output_directory)
+}
+
+/// Backend-specific inputs that enter the cached profiler archive identity.
+struct BackendCacheInputs {
+    backend_label: &'static str,
+    platform_scope_token: String,
+    backend_archive_sha256: String,
+    library_sources: Vec<&'static str>,
+    consumer_definitions: &'static [&'static str],
+}
+
+fn resolve_archive_cache(
+    gpu_backend: GpuBackend,
+    repository_root: &Path,
+    profiler_pin: &str,
+    provisioned_sources: &native_build::ProvisionedMlxSources,
+) -> Result<ProfilerArchiveCache, Box<dyn Error>> {
+    let target_triple = env::var("TARGET").map_err(|_| "TARGET is missing")?;
+    let target_operating_system =
+        env::var(TARGET_OPERATING_SYSTEM_VARIABLE).map_err(|_| "CARGO_CFG_TARGET_OS is missing")?;
+    let backend_inputs = backend_cache_identity_inputs(gpu_backend, repository_root)?;
+    let profiler_archive_sha256 = pin_value(profiler_pin, PROFILER_ARCHIVE_VARIABLES.sha256)?;
+    let mlx_source_identity = provisioned_sources
+        .mlx_source_directory
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(|name| name.to_str())
+        .ok_or("provisioned MLX sources directory has no identity folder name")?;
+    ProfilerArchiveCache::resolve(&ProfilerCacheIdentityInputs {
+        target_triple: &target_triple,
+        target_operating_system: &target_operating_system,
+        backend_label: backend_inputs.backend_label,
+        platform_scope_token: &backend_inputs.platform_scope_token,
+        profiler_archive_sha256,
+        backend_archive_sha256: &backend_inputs.backend_archive_sha256,
+        mlx_source_identity,
+        library_sources: &backend_inputs.library_sources,
+        consumer_definitions: backend_inputs.consumer_definitions,
+        graph_view_assets: &GRAPH_VIEW_ASSETS,
+    })
+}
+
+fn backend_cache_identity_inputs(
+    gpu_backend: GpuBackend,
+    repository_root: &Path,
+) -> Result<BackendCacheInputs, Box<dyn Error>> {
+    match gpu_backend {
+        GpuBackend::Metal => {
+            let metal_cpp_pin =
+                pin_that_sets(repository_root, METAL_CPP_ARCHIVE_VARIABLES.file_name)?;
+            let metal_cpp_sha256 =
+                pin_value(&metal_cpp_pin, METAL_CPP_ARCHIVE_VARIABLES.sha256)?.to_owned();
+            let deployment_target = pinned_mlx_macos_deployment_target(repository_root)?;
+            Ok(BackendCacheInputs {
+                backend_label: "metal",
+                platform_scope_token: deployment_target,
+                backend_archive_sha256: metal_cpp_sha256,
+                library_sources: [
+                    PORTABLE_LIBRARY_SOURCES.as_slice(),
+                    METAL_BACKEND_SOURCES.as_slice(),
+                ]
+                .concat(),
+                consumer_definitions: &METAL_CONSUMER_DEFINITIONS,
+            })
+        }
+        GpuBackend::Cuda => {
+            let fmt_pin = pin_that_sets(repository_root, FMT_ARCHIVE_VARIABLES.file_name)?;
+            let fmt_sha256 = pin_value(&fmt_pin, FMT_ARCHIVE_VARIABLES.sha256)?.to_owned();
+            let cuda_include = env::var(CUDA_TOOLKIT_INCLUDE_DIRECTORY_VARIABLE)
+                .map_err(|_| "the runtime published no CUDA toolkit include directory")?;
+            Ok(BackendCacheInputs {
+                backend_label: "cuda",
+                platform_scope_token: cuda_include,
+                backend_archive_sha256: fmt_sha256,
+                library_sources: [
+                    PORTABLE_LIBRARY_SOURCES.as_slice(),
+                    CUDA_BACKEND_SOURCES.as_slice(),
+                ]
+                .concat(),
+                consumer_definitions: &CUDA_CONSUMER_DEFINITIONS,
+            })
+        }
+    }
+}
+
+fn cuda_extra_link_directory(gpu_backend: GpuBackend) -> Result<Option<PathBuf>, Box<dyn Error>> {
+    if gpu_backend != GpuBackend::Cuda {
+        return Ok(None);
+    }
+    let cuda_library_directory = PathBuf::from(
+        env::var_os(CUDA_LIBRARY_DIRECTORY_VARIABLE)
+            .ok_or("the runtime published no CUDA library directory")?,
+    );
+    if !cuda_library_directory.join("libcupti.so").is_file() {
+        return Err(format!(
+            "CUPTI (libcupti.so) is missing from {}; the profiler measures CUDA through it",
+            cuda_library_directory.display()
+        )
+        .into());
+    }
+    Ok(Some(cuda_library_directory))
 }
 
 /// What a GPU backend adds to the profiler's compile: which library sources,
@@ -586,11 +540,11 @@ fn embedded_graph_view_assets(
 /// crate's archive, and names the link line the backend needs.
 fn compile_profiler(
     repository_root: &Path,
+    provisioned_sources: &native_build::ProvisionedMlxSources,
     profiler_sources: &ProfilerSources,
     backend_build: &BackendBuild,
 ) -> Result<(), Box<dyn Error>> {
     let profiler_directory = &profiler_sources.profiler_directory;
-    let provisioned_sources = provisioned_mlx_sources(repository_root)?;
     let mut profiler_build = cc::Build::new();
     profiler_build
         .cpp(true)

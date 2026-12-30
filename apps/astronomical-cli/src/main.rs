@@ -226,7 +226,6 @@ fn run_quantize_verb(quantize_command: astronomical_cli::QuantizeCommand) -> Exi
     let mut quantize_dependencies = astronomical_cli::QuantizeDependencies {
         stdout: &mut stdout,
         stderr: &mut stderr,
-        progress_interval: std::time::Duration::from_secs(5),
     };
     let outcome =
         astronomical_cli::run_quantize_command(&quantize_command, &mut quantize_dependencies);

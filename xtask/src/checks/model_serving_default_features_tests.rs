@@ -51,10 +51,7 @@ fn should_discover_all_live_default_world_and_isolated_mlx_crates_from_workspace
             discovered_plan.default_world_packages
         );
     }
-    assert_eq!(
-        discovered_plan.isolated_mlx_packages,
-        vec!["qwen35-quantization-probe".to_owned()]
-    );
+    assert_eq!(discovered_plan.isolated_mlx_packages, Vec::<String>::new());
     for non_default_features_crate in [
         "memory-policy",
         "bonsai-ane",
@@ -174,13 +171,13 @@ fn should_narrow_lint_plan_to_staged_crates_and_keep_full_plan_on_workspace_wide
             directory: "crates/foundation/memory-policy".to_owned(),
         },
         WorkspaceMember {
-            name: "qwen35-quantization-probe".to_owned(),
-            directory: "crates/tooling/qwen35-quantization-probe".to_owned(),
+            name: "isolated-mlx-tool".to_owned(),
+            directory: "crates/tooling/isolated-mlx-tool".to_owned(),
         },
     ];
     let full_plan = DefaultFeaturesLintPlan {
         default_world_packages: vec!["inkling2".to_owned(), "model-serving".to_owned()],
-        isolated_mlx_packages: vec!["qwen35-quantization-probe".to_owned()],
+        isolated_mlx_packages: vec!["isolated-mlx-tool".to_owned()],
     };
 
     let single_crate_scope = explicit_staged_scope(

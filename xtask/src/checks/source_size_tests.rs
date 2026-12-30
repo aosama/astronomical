@@ -140,6 +140,24 @@ fn should_skip_a_generated_workspace_file_but_not_one_that_only_mentions_the_mar
 }
 
 #[test]
+fn should_skip_worktrees_git_and_non_authored_directories_in_workspace_scan() {
+    let sandbox = tempfile::tempdir().expect("a sandbox should be creatable");
+    for skipped_dir in [
+        ".worktrees/feature/src",
+        ".git/hooks",
+        "vendor/pkg",
+        "target/debug",
+    ] {
+        let target_dir = sandbox.path().join(skipped_dir);
+        fs::create_dir_all(&target_dir).expect("skipped directory should be creatable");
+        fs::write(target_dir.join("oversized.rs"), SOURCE_LINE.repeat(750))
+            .expect("oversized fixture should be writable");
+    }
+    write_rust_source(sandbox.path(), "within_limit.rs", 100, None);
+    assert_eq!(scan_workspace(sandbox.path()), Ok(()));
+}
+
+#[test]
 fn should_refuse_unexpected_arguments() {
     let sandbox = tempfile::tempdir().expect("a sandbox should be creatable");
     let unexpected_arguments = ["--staged".to_owned(), "extra".to_owned()];

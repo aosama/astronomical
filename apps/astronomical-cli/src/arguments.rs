@@ -549,7 +549,7 @@ pub enum UsageError {
     UnknownSchemaTarget(String),
     #[error("unknown validate target: {0}. Supported targets: config")]
     UnknownValidateTarget(String),
-    #[error("unknown quantize target: {0}. Supported targets: plan, inspect, convert")]
+    #[error("unknown quantize target: {0}. Supported targets: drafter")]
     UnknownQuantizeTarget(String),
     #[error("unknown vision target: {0}. Supported targets: inspect, match, add")]
     UnknownVisionTarget(String),
@@ -559,8 +559,6 @@ pub enum UsageError {
         "decision calibrate needs a labelled examples file. Try: astronomical decision calibrate examples.jsonl --output my-calibrated-model"
     )]
     DecisionCalibrateExamplesRequired,
-    #[error("invalid value for {flag}: {reason}")]
-    InvalidQuantizeValue { flag: &'static str, reason: String },
     #[error("unknown instance {0}: expected stable or development")]
     UnknownInstance(String),
     #[error("respond needs a prompt. Try: astronomical respond 'Hello'")]

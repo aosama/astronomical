@@ -37,10 +37,8 @@ pub use verbs::model_programs::{
 pub use verbs::models::{ModelsCommand, ModelsDependencies, ModelsError, run_models};
 pub use verbs::ngram::{NgramArguments, NgramDependencies, NgramError, run_ngram};
 pub use verbs::quantize::{
-    QuantizeCommand, QuantizeConvertArguments, QuantizeDependencies, QuantizeError,
-    QuantizeEvaluateArguments, QuantizeInspectArguments, QuantizePlanArguments,
-    run_quantize_command, run_quantize_convert, run_quantize_evaluate, run_quantize_inspect,
-    run_quantize_plan,
+    QuantizeCommand, QuantizeDependencies, QuantizeDrafterArguments, QuantizeError,
+    run_quantize_command, run_quantize_drafter,
 };
 pub use verbs::respond::{RespondArguments, RespondDependencies, RespondError, run_respond};
 pub use verbs::schema::{

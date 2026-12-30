@@ -64,15 +64,6 @@ name = "engine_astro_ssd_prompt_cache"
 path = "tests/astro_ssd_prompt_cache_engine.rs"
 required-features = ["direct-mlx"]
 
-# The quantization journeys (crates/tooling/quantization, the OptiQ port): static
-# and exact conversions of an installed bf16 source, parity against a
-# Python-produced artifact, and requantizer throughput. Run through
-# `cargo test-quantization-acceptance`.
-[[test]]
-name = "quantization"
-path = "tests/quantization.rs"
-required-features = ["direct-mlx"]
-
 [[test]]
 name = "runtime_direct_mlx"
 path = "tests/gpu_contracts/runtime_mlx/direct_mlx.rs"
@@ -123,11 +114,9 @@ lowercase-hex = { path = "../../crates/foundation/lowercase-hex" }
 memory-policy = { path = "../../crates/foundation/memory-policy" }
 astronomical-neural-engine-research = { path = "../neural-engine" }
 model-serving = { path = "../../crates/serving/model-serving", features = ["direct-mlx", "gradient-check"] }
-qwen35-quantization-probe = { path = "../../crates/tooling/qwen35-quantization-probe" }
 mlx-c-fork = { path = "../../crates/hardware/mlx-c-fork" }
 mlx-bridge.workspace = true
 native-build = { path = "../../crates/foundation/native-build" }
-quantization = { path = "../../crates/tooling/quantization", features = ["direct-mlx"] }
 rest-contract = { path = "../../crates/contracts/rest-contract" }
 audio-contract = { path = "../../crates/contracts/audio-contract" }
 runtime-integration = { path = "../../crates/hardware/runtime-integration", features = ["mlx"] }

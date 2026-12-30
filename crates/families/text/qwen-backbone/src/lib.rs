@@ -2,9 +2,9 @@
 //!
 //! Holds the SSD-streaming expert pager, `astro_expert_cache` integration,
 //! `Qwen3_5TextModel` forward/prefill/decode/speculative/decision-readout
-//! execution, and layer-major span planning. Shared cleanly by `qwen35`,
-//! `qwen-decision-backbone` (Kev and Clef), and `qwen35-quantization-probe`
-//! without any cross-family dependency on `qwen35`.
+//! execution, and layer-major span planning. Shared cleanly by `qwen35` and
+//! `qwen-decision-backbone` (Kev and Clef) without any cross-family dependency
+//! on `qwen35`.
 
 pub mod expert_streaming;
 #[cfg(feature = "direct-mlx")]
@@ -50,14 +50,10 @@ pub use expert_streaming::route_observation::{
     RouteObservationRecord, RouteObservationRing, sorted_unique_layer_routed_expert_ids,
 };
 #[cfg(feature = "direct-mlx")]
-pub use expert_streaming::{
-    AstroExpertCache, ExpertPagingError, Qwen3_5ExpertPager, RoutedExpertProjection,
-};
+pub use expert_streaming::{AstroExpertCache, ExpertPagingError, Qwen3_5ExpertPager};
 
 #[cfg(feature = "direct-mlx")]
 pub use model::decision_readout::DecoderLayerRecomputation;
-#[cfg(feature = "direct-mlx")]
-pub use model::decoder_stack_suffix_forward::RecordedDecoderLayerInput;
 #[cfg(feature = "direct-mlx")]
 pub use model::layer_major_span_plan::{
     LayerMajorSpanPlan, layer_major_span_plan, layer_major_span_plan_with_pinned_prefixes,

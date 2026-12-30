@@ -37,7 +37,7 @@ runtime-integration = { path = "../../hardware/runtime-integration", features = 
 mlx-bridge = { workspace = true, optional = true }
 
 [build-dependencies]
-cc = "1.2"
+cc = { version = "1.2", features = ["parallel"] }
 # Finds the patched MLX sources the native step compiles against.
 native-build = { path = "../../foundation/native-build" }
 

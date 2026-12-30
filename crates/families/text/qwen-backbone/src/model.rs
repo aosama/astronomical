@@ -47,7 +47,6 @@ use expert_paging::routed_layer_input;
 use expert_paging::streamed_expert_assignment_steps;
 #[cfg(feature = "direct-mlx")]
 pub use forward_pass::decision_readout;
-pub use forward_pass::decoder_stack_suffix_forward;
 #[cfg(feature = "direct-mlx")]
 use forward_pass::forward_layer_weights;
 use forward_pass::lane_mixing_decoder_layer;

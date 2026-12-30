@@ -76,8 +76,6 @@ fn assert_alias_section_is_string_only_and_pins_acceptance(alias_section_text: &
         "test-direct-mlx",
         "test-mlx-memory",
         "test-acceptance",
-        "test-quantization-direct-mlx",
-        "test-quantization-acceptance",
         "test-jangtq2-decode-throughput",
     ] {
         assert!(

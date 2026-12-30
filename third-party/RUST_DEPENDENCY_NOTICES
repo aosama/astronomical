@@ -4587,6 +4587,7 @@ Used by:
 - idna_mapping
 - indexmap
 - itertools
+- jobserver
 - js-sys
 - lazy_static
 - linux-raw-sys

@@ -115,15 +115,6 @@ const FORBIDDEN_DEPENDENCY_RULES: &[ForbiddenDependencyRule] = &[
         forbidden_crate: "jangtq2-qwen35",
         rationale: "engine-core must stay independent of the jangtq2 weight format so crates/engine/ and crates/weight-formats/ stay acyclic",
     },
-    // The quantizer reaches the Qwen 3.5 family only through the probe crate
-    // above it (issue #2340), so the worker and daemon, which build on the
-    // family, never compile the quantizer.
-    ForbiddenDependencyRule {
-        rule_name: "qwen35-without-quantizer",
-        source_crate: "qwen35",
-        forbidden_crate: "quantization",
-        rationale: "the Qwen 3.5 crate must build without the quantizer, which its sensitivity probe crate brings in only for the CLI's convert verb and the acceptance tests",
-    },
     // The Qwen 3.5 backbone for Kev and Clef lives in `qwen-decision-backbone`
     // (issue #3198), so the shared decision shell stays free of `qwen35` and
     // ModernBERT families never compile it.

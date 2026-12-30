@@ -28,14 +28,13 @@ const WORKER_PACKAGE_NAME: &str = "astronomical-inference-worker";
 const WORKSPACE_MANIFEST_PATH: &str = "Cargo.toml";
 /// Paths outside the worker's crate closure whose change still changes how a
 /// model loads: the root manifest pins dependency versions and the release
-/// profile (a version-only bump is ignored), the quantizer and vision tower
-/// write the artifacts the worker reads, the native build tool and third-party
-/// pins/patches build the MLX the worker links, and `registry/draft_vocabulary`
-/// is compiled into the worker for MTP drafting. `registry/download_catalog.json`
-/// and `registry/release_speed/` never reach the inference worker.
+/// profile (a version-only bump is ignored), the vision tower writes artifacts
+/// the worker reads, the native build tool and third-party pins/patches build
+/// the MLX the worker links, and `registry/draft_vocabulary` is compiled into
+/// the worker for MTP drafting. `registry/download_catalog.json` and
+/// `registry/release_speed/` never reach the inference worker.
 pub(crate) const ADDITIONAL_MODEL_LOADING_PATHS: &[&str] = &[
     WORKSPACE_MANIFEST_PATH,
-    "crates/tooling/quantization",
     "crates/tooling/vision-tower",
     "crates/foundation/native-build",
     "third-party/pins",

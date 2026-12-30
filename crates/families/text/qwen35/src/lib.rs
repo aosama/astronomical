@@ -2,15 +2,12 @@
 //! tokenizer, decoder, model math, artifacts and vision), the streaming model
 //! that serves every text model, the Prism Hadamard ternary build,
 //! speculative decoding, the custom kernel capability probes, and the
-//! owner-thread engine they run on. The `astro_ssd_prompt_cache` and expert paging they use live in the
-//! engine core. The quantizer's sensitivity probe for this family lives
-//! in `qwen35-quantization-probe`, so this crate never compiles
-//! the quantizer.
+//! owner-thread engine they run on. The `astro_ssd_prompt_cache` and expert
+//! paging they use live in the engine core.
 //!
-//! It sits above `qwen-backbone` (which Kev, Clef, and the quantization probe
-//! share without depending on this family crate) and below the serving crate's
-//! worker. The edge to the serving crate is one way, which
-//! `cargo xtask check-architecture` enforces. The serving crate re-exports
+//! It sits above `qwen-backbone` (which Kev and Clef share without depending
+//! on this family crate) and below the serving crate's worker. The edge to the
+//! serving crate is one way, which `cargo xtask check-architecture` enforces. The serving crate re-exports
 //! this crate's root with a glob, so every name at this root stays unique
 //! across the crates it re-exports.
 
@@ -259,9 +256,8 @@ pub use qwen3_5_text::{ORNITH_1_0_35B_OPTIQ_4BIT_MODEL_ID, ORNITH_1_0_35B_OPTIQ_
 #[cfg(feature = "direct-mlx")]
 pub use qwen3_5_text::{
     DirectExpertFetchCounts, InGraphServingCounts, LaneMixingLayerInputs, LayerProbeShape,
-    Qwen3_5TargetForwardOutput, Qwen3_5TextEngine, Qwen3_5TextModel, RecordedDecoderLayerInput,
-    ReplyStageCounts, RoutedExpertProjection, RoutedReplyRecording, TextEngineSettings,
-    safe_minimum_mlx_memory_ceiling_bytes,
+    Qwen3_5TargetForwardOutput, Qwen3_5TextEngine, Qwen3_5TextModel, ReplyStageCounts,
+    RoutedReplyRecording, TextEngineSettings, safe_minimum_mlx_memory_ceiling_bytes,
 };
 
 #[cfg(feature = "direct-mlx")]

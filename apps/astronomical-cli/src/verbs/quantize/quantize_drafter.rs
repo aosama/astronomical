@@ -1,5 +1,5 @@
 //! `quantize drafter`: a DFlash drafter rewritten in the packing
-//! Astronomical serves it in (feature `quantize-convert`).
+//! Astronomical serves it in (feature `quantize-drafter`).
 //!
 //! The engine quantizes a bf16 drafter's linears to 4 bits, group 64, each
 //! time it loads one. A package that ships the drafter already packed this
@@ -9,13 +9,14 @@
 //! drafter's folder is copied unchanged.
 
 use std::path::Path;
+#[cfg(target_os = "macos")]
+use std::process::Command;
 use std::time::Instant;
 
 use engine_core::speculative_decoding::dflash_drafter::drafter_tensors_at_serving_packing;
 use memory_policy::serving_ceiling::machine_ceiling_from_physical_ram_bytes;
-use runtime_integration::MlxRuntime;
+use runtime_integration::{MlxMemoryLimits, MlxRuntime};
 
-use super::quantize_convert::{memory_limits_for, sample_physical_ram_bytes};
 use super::{QuantizeDependencies, QuantizeDrafterArguments, QuantizeError};
 
 /// The drafter's weights file, in its source folder and in the output.
@@ -23,6 +24,10 @@ const DRAFTER_WEIGHTS_FILE_NAME: &str = "model.safetensors";
 /// Recorded in the packed file's header, as MLX's own packed files say.
 const PACKED_FORMAT_METADATA: (&str, &str) = ("format", "mlx");
 const BYTES_PER_GIGABYTE: f64 = 1_073_741_824.0;
+#[cfg(target_os = "macos")]
+const PHYSICAL_MEMORY_SIZE_SYSCTL_KEY: &str = "hw.memsize";
+#[cfg(target_os = "macos")]
+const SYSCTL_EXECUTABLE_PATH: &str = "/usr/sbin/sysctl";
 
 /// Packs the drafter's linears, writes the packed weights file and copies
 /// the rest of the drafter's folder beside it.
@@ -64,6 +69,46 @@ pub fn run_quantize_drafter(
         (&source_weights_path, &packed_weights_path),
         started_at,
     )
+}
+
+/// `hw.memsize`, the one input the machine ceiling is computed from.
+#[cfg(target_os = "macos")]
+fn sample_physical_ram_bytes() -> Result<u64, QuantizeError> {
+    let sysctl_output = match Command::new(SYSCTL_EXECUTABLE_PATH)
+        .arg("-n")
+        .arg(PHYSICAL_MEMORY_SIZE_SYSCTL_KEY)
+        .output()
+    {
+        Ok(sysctl_output) if sysctl_output.status.success() => sysctl_output,
+        Ok(sysctl_output) => {
+            return Err(physical_memory_unreadable(
+                &sysctl_output.status.to_string(),
+            ));
+        }
+        Err(spawn_error) => return Err(physical_memory_unreadable(&spawn_error.to_string())),
+    };
+    let physical_ram_text = String::from_utf8_lossy(&sysctl_output.stdout);
+    match physical_ram_text.trim().parse::<u64>() {
+        Ok(physical_ram_bytes) => Ok(physical_ram_bytes),
+        Err(_) => Err(physical_memory_unreadable(
+            "hw.memsize is not an unsigned integer",
+        )),
+    }
+}
+
+/// The Linux memory bound, the one input the machine ceiling is computed
+/// from: `MemTotal`, lowered by any cgroup v2 limit on this process.
+#[cfg(target_os = "linux")]
+fn sample_physical_ram_bytes() -> Result<u64, QuantizeError> {
+    memory_policy::linux_memory_bound::read_linux_memory_bound_bytes()
+        .map_err(|description| physical_memory_unreadable(&description))
+}
+
+/// The ceiling as both the active limit and the MLX buffer-cache limit, the
+/// drafter pack being the only MLX tenant of this process.
+fn memory_limits_for(machine_ceiling_bytes: u64) -> Result<MlxMemoryLimits, QuantizeError> {
+    let ceiling_bytes = usize::try_from(machine_ceiling_bytes).unwrap_or(usize::MAX);
+    MlxMemoryLimits::new(ceiling_bytes, ceiling_bytes).map_err(packing_failure)
 }
 
 /// Copies every file and folder of the drafter's own folder except its
@@ -126,5 +171,11 @@ fn report_summary(
 fn packing_failure(failure: impl std::fmt::Display) -> QuantizeError {
     QuantizeError::DrafterPacking {
         description: failure.to_string(),
+    }
+}
+
+fn physical_memory_unreadable(description: &str) -> QuantizeError {
+    QuantizeError::PhysicalMemoryUnreadable {
+        description: description.to_owned(),
     }
 }
