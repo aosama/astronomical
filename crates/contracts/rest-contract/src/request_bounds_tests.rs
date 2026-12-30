@@ -42,11 +42,12 @@ fn should_accept_the_inline_media_budget_itself_and_refuse_one_byte_more() {
 }
 
 #[test]
-fn should_accept_one_to_the_maximum_output_tokens_and_refuse_zero_or_more() {
-    assert_eq!(validate_output_token_count(1), Ok(()));
-    assert_eq!(validate_output_token_count(MAX_OUTPUT_TOKENS), Ok(()));
+fn should_accept_absent_or_bounded_output_tokens_and_refuse_zero_or_more() {
+    assert_eq!(validate_output_token_count(None), Ok(()));
+    assert_eq!(validate_output_token_count(Some(1)), Ok(()));
+    assert_eq!(validate_output_token_count(Some(MAX_OUTPUT_TOKENS)), Ok(()));
     for out_of_range_tokens in [0, MAX_OUTPUT_TOKENS + 1] {
-        let refusal = validate_output_token_count(out_of_range_tokens)
+        let refusal = validate_output_token_count(Some(out_of_range_tokens))
             .expect_err("outside the output token range");
         assert!(!refusal.is_request_too_large());
     }

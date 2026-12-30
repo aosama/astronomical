@@ -225,10 +225,19 @@ impl ModelGenerationProcessor for CorrectionRequestingProcessor {
 }
 
 fn prepared_generation(
-    _generation_command: &ChatGenerationCommand,
+    generation_command: &ChatGenerationCommand,
     prompt_token_count: usize,
 ) -> PreparedModelGeneration<ScriptedInferenceRequest, ()> {
-    PreparedModelGeneration::new(ScriptedInferenceRequest::new(prompt_token_count), ())
+    PreparedModelGeneration::new(
+        ScriptedInferenceRequest::with_max_output_tokens(
+            prompt_token_count,
+            generation_command
+                .settings
+                .max_output_tokens
+                .unwrap_or(u16::MAX),
+        ),
+        (),
+    )
 }
 
 /// What the scripted engine says when it refuses a live ceiling change.

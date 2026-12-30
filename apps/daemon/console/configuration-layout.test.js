@@ -166,6 +166,30 @@ test("should_leave_qwen4_temperature_baseline_unset_so_the_artifact_default_appl
     assert.equal(qwen4UnslothBaseline.isInherited, false);
 });
 
+test("should_leave_maximum_output_tokens_unset_with_no_limit_placeholder_and_note", () => {
+    const generationGroup = call("configurationPageGroups", bundledSchema, "tuning")
+        .find((group) => group.title === "Generation");
+    const maxOutputDescriptor = generationGroup.descriptors
+        .find((descriptor) => descriptor.key === "maximum_output_tokens");
+    const baseline = call(
+        "configurationBaselineValue",
+        bundledSchema,
+        baseDocument,
+        "some-model",
+        maxOutputDescriptor,
+    );
+
+    assert.equal(maxOutputDescriptor.defaultValue, undefined);
+    assert.equal(maxOutputDescriptor.unsetText, "No limit");
+    assert.equal(baseline.value, undefined);
+    assert.equal(call("configurationFieldText", undefined, baseline.value), "");
+    assert.equal(call("configurationPlaceholderText", maxOutputDescriptor), "No limit");
+    assert.equal(
+        call("configurationSettingNote", maxOutputDescriptor, baseline),
+        "Applies to the next request. Default: no limit.",
+    );
+});
+
 test("should_show_the_reset_arrow_only_for_a_value_that_differs_from_its_baseline", () => {
     assert.equal(call("configurationValueDiffersFromBaseline", 3, 4), true);
     assert.equal(call("configurationValueDiffersFromBaseline", 4, 4), false);

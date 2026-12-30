@@ -239,7 +239,7 @@ async fn assert_a_picture_question_follows_the_reference(
         Some(0),
     );
     asking.settings.max_output_tokens =
-        u16::try_from(reference_reply.len()).expect("the reply length fits");
+        Some(u16::try_from(reference_reply.len()).expect("the reply length fits"));
     let ChatMessage::User { images, .. } = &mut asking.messages[0] else {
         panic!("the question is a user message");
     };
@@ -522,7 +522,7 @@ fn long_picture_question(
         Some(0),
     );
     asking.request_id = RequestId::new(request_number);
-    asking.settings.max_output_tokens = 24;
+    asking.settings.max_output_tokens = Some(24);
     let ChatMessage::User { images, .. } = &mut asking.messages[0] else {
         panic!("the question is a user message");
     };

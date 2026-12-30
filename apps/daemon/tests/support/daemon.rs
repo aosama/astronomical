@@ -98,8 +98,7 @@ pub(crate) fn autoregressive_runtime_model_policy(
     RuntimeModelPolicy {
         model_directory: model_directory.into(),
         generation_defaults: RuntimeModelGenerationDefaults {
-            maximum_output_tokens: u16::try_from(maximum_output_tokens).unwrap_or(u16::MAX),
-            configured_maximum_output_tokens: None,
+            maximum_output_tokens: u16::try_from(maximum_output_tokens).ok(),
             temperature_thousandths: None,
             top_p_thousandths: None,
             repetition_penalty_thousandths: None,
@@ -126,8 +125,7 @@ pub(crate) fn image_runtime_model_policy(
     RuntimeModelPolicy {
         model_directory: model_directory.into(),
         generation_defaults: RuntimeModelGenerationDefaults {
-            maximum_output_tokens: 0,
-            configured_maximum_output_tokens: None,
+            maximum_output_tokens: None,
             temperature_thousandths: None,
             top_p_thousandths: None,
             repetition_penalty_thousandths: None,

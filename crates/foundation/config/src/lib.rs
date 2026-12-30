@@ -107,9 +107,7 @@ pub use model_discovery::families::{
     required_shard_file_names, verify_flux2_klein_model_directory,
     verify_qwen_image_21_model_directory, whisper_transcription_capabilities,
 };
-pub use resolved_model_config::{
-    DEFAULT_MAXIMUM_OUTPUT_TOKENS, ResolvedModelConfig, default_maximum_output_tokens_for_context,
-};
+pub use resolved_model_config::ResolvedModelConfig;
 
 use config_document::UserConfigFile;
 

@@ -26,8 +26,7 @@ const TRANSCRIPTION_MODEL_ID: &str = "openai/whisper-base";
 
 fn dummy_generation_defaults() -> RuntimeModelGenerationDefaults {
     RuntimeModelGenerationDefaults {
-        maximum_output_tokens: 512,
-        configured_maximum_output_tokens: None,
+        maximum_output_tokens: None,
         temperature_thousandths: None,
         top_p_thousandths: None,
         repetition_penalty_thousandths: None,

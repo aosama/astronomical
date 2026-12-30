@@ -12,7 +12,7 @@ fn should_carry_the_message_as_the_only_user_turn() {
         &command.messages[0],
         ChatMessage::User { content, images } if content == "hello" && images.is_empty()
     ));
-    assert_eq!(command.settings.max_output_tokens, 32);
+    assert_eq!(command.settings.max_output_tokens, Some(32));
     assert_eq!(command.settings.temperature_thousandths, Some(700));
 }
 

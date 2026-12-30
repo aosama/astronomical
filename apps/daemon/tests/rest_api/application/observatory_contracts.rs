@@ -117,7 +117,7 @@ async fn should_expose_generation_progress_with_processed_and_total_tokens_when_
     health_snapshot.activity = WorkerActivity::Generating;
     health_snapshot.active_request_progress = Some(ActiveRequestProgress::Generation {
         generated_token_count: 42,
-        maximum_output_tokens: 512,
+        maximum_output_tokens: Some(512),
         elapsed_millis: 3_200,
     });
     let application = build_application(ContractScriptedExecutor::ready(health_snapshot));
@@ -140,6 +140,24 @@ async fn should_expose_generation_progress_with_processed_and_total_tokens_when_
             .is_none()
             || status_document["progress"]["completed_prefill_chunk_tokens"].is_null()
     );
+
+    let mut unbounded_snapshot = ready_health_snapshot_with_model();
+    unbounded_snapshot.activity = WorkerActivity::Generating;
+    unbounded_snapshot.active_request_progress = Some(ActiveRequestProgress::Generation {
+        generated_token_count: 17,
+        maximum_output_tokens: None,
+        elapsed_millis: 900,
+    });
+    let unbounded_app = build_application(ContractScriptedExecutor::ready(unbounded_snapshot));
+    let unbounded_response = get_response(&unbounded_app, "/v1/status").await;
+    let unbounded_body = to_bytes(unbounded_response.into_body(), 16 * 1024)
+        .await
+        .expect("the unbounded status body should be readable");
+    let unbounded_status: serde_json::Value =
+        serde_json::from_slice(&unbounded_body).expect("the unbounded status body should be JSON");
+    assert_eq!(unbounded_status["progress"]["phase"], "generation");
+    assert_eq!(unbounded_status["progress"]["processed_tokens"], 17);
+    assert_eq!(unbounded_status["progress"]["total_tokens"], 0);
 }
 
 #[tokio::test]

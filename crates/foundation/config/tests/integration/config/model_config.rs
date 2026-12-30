@@ -26,7 +26,7 @@ fn should_resolve_full_v1_model_configuration_over_global_chunking() {
         .expect("model policy should resolve");
 
     assert_eq!(model_config.maximum_context_tokens(), Some(32_768));
-    assert_eq!(model_config.maximum_output_tokens(), 4_096);
+    assert_eq!(model_config.maximum_output_tokens(), Some(4_096));
     assert_eq!(model_config.temperature(), Some(0.7));
     assert_eq!(model_config.top_p(), Some(0.9));
     assert_eq!(
@@ -83,7 +83,7 @@ fn should_inherit_model_defaults_when_model_entry_or_properties_are_omitted() {
         .resolved_model_config("another", 65_536)
         .expect("automatic model policy should resolve");
 
-    assert_eq!(configured_model.maximum_output_tokens(), 20_480);
+    assert_eq!(configured_model.maximum_output_tokens(), None);
     assert_eq!(configured_model.temperature(), None);
     assert_eq!(configured_model.top_p(), None);
     assert_eq!(
@@ -108,11 +108,11 @@ fn should_inherit_model_defaults_when_model_entry_or_properties_are_omitted() {
             .ssd_prompt_cache_block_tokens(),
         Some(1_024)
     );
-    assert_eq!(unconfigured_model.maximum_output_tokens(), 20_480);
+    assert_eq!(unconfigured_model.maximum_output_tokens(), None);
 }
 
 #[test]
-fn should_clamp_the_internal_output_default_for_a_small_context() {
+fn should_leave_maximum_output_tokens_unset_across_small_and_large_contexts() {
     let temporary_home_directory = tempfile::tempdir().expect("temporary home should be created");
     write_config(
         temporary_home_directory.path(),
@@ -122,17 +122,16 @@ fn should_clamp_the_internal_output_default_for_a_small_context() {
         AstronomicalConfig::load_from_home_directory(temporary_home_directory.path())
             .expect("minimal config should load");
 
-    let model_config = astronomical_config
-        .resolved_model_config("small-model", 2_048)
-        .expect("the internal default should leave prompt room on small-context models");
-
-    assert_eq!(model_config.maximum_output_tokens(), 512);
-    assert!(!model_config.has_explicit_maximum_output_tokens());
-
-    let ane_model_config = astronomical_config
-        .resolved_model_config("ane-8k-model", 8_192)
-        .expect("an 8k model should default to a quarter-context reply budget");
-    assert_eq!(ane_model_config.maximum_output_tokens(), 2_048);
+    for artifact_context in [2_048, 8_192, 65_536, 262_144] {
+        let model_config = astronomical_config
+            .resolved_model_config("unconfigured-model", artifact_context)
+            .expect("omitted maximum_output_tokens should resolve without inventing a default");
+        assert_eq!(
+            model_config.maximum_output_tokens(),
+            None,
+            "context {artifact_context} must not invent an output-token cap"
+        );
+    }
 }
 
 #[test]

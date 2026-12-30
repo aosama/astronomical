@@ -10,13 +10,12 @@ use crate::request_bounds::{
 use crate::structured_generation_fields::StructuredGenerationFields;
 use crate::thinking_control_fields::ThinkingControlFields;
 use crate::{
-    DEFAULT_OPENAI_OUTPUT_TOKENS, EnforcedStructuredGeneration, OpenAiResponseFunctionTool,
-    OpenAiResponseInput, OpenAiResponseInputParts, OpenAiResponseRequestConfiguration,
-    OpenAiResponseToolChoice, OpenAiResponseToolChoiceParts, OpenAiResponseToolDefinition,
-    OpenAiResponseToolDefinitionParts, OpenAiStructuredOutput,
-    OpenAiStructuredOutputValidationError, OpenAiStructuredOutputsValidationError,
-    ThinkingControlsError, merge_structured_output_requests,
-    structured_output_from_responses_text_format,
+    EnforcedStructuredGeneration, OpenAiResponseFunctionTool, OpenAiResponseInput,
+    OpenAiResponseInputParts, OpenAiResponseRequestConfiguration, OpenAiResponseToolChoice,
+    OpenAiResponseToolChoiceParts, OpenAiResponseToolDefinition, OpenAiResponseToolDefinitionParts,
+    OpenAiStructuredOutput, OpenAiStructuredOutputValidationError,
+    OpenAiStructuredOutputsValidationError, ThinkingControlsError,
+    merge_structured_output_requests, structured_output_from_responses_text_format,
 };
 
 /// One bounded request to the local OpenAI-compatible Responses endpoint.
@@ -104,10 +103,7 @@ impl OpenAiResponsesRequest {
         if self.model.is_empty() {
             return Err(OpenAiResponsesValidationError::EmptyModel);
         }
-        let maximum_output_tokens = self
-            .max_output_tokens
-            .unwrap_or(DEFAULT_OPENAI_OUTPUT_TOKENS);
-        let requested_maximum_output_tokens = self.max_output_tokens;
+        let maximum_output_tokens = self.max_output_tokens;
         validate_output_token_count(maximum_output_tokens)?;
         validate_sampling_parameter("temperature", self.temperature, 0.0, 2.0)?;
         validate_sampling_parameter("top_p", self.top_p, 0.0, 1.0)?;
@@ -136,7 +132,6 @@ impl OpenAiResponsesRequest {
             tool_choice,
             metadata: self.metadata,
             maximum_output_tokens,
-            requested_maximum_output_tokens,
             temperature: self.temperature,
             top_p: self.top_p,
             stream: self.stream,
@@ -160,8 +155,7 @@ pub struct OpenAiResponsesRequestParts {
     pub tools: Vec<OpenAiResponseToolDefinitionParts>,
     pub tool_choice: OpenAiResponseToolChoiceParts,
     pub metadata: BTreeMap<String, String>,
-    pub maximum_output_tokens: u32,
-    pub requested_maximum_output_tokens: Option<u32>,
+    pub maximum_output_tokens: Option<u32>,
     pub temperature: Option<f32>,
     pub top_p: Option<f32>,
     pub stream: bool,
@@ -188,7 +182,7 @@ impl OpenAiResponsesRequestParts {
             metadata: self.metadata.clone(),
             temperature: self.temperature,
             top_p: self.top_p,
-            max_output_tokens: self.requested_maximum_output_tokens,
+            max_output_tokens: self.maximum_output_tokens,
             tool_choice: self.tool_choice.kind_name(),
             tools: self
                 .tools

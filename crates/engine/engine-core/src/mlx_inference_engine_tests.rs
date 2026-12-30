@@ -14,6 +14,10 @@ impl PreparedInferenceRequest for UnusedRequest {
     fn prompt_token_count(&self) -> usize {
         0
     }
+
+    fn effective_max_output_tokens(&self) -> u16 {
+        1
+    }
 }
 
 /// An execution that always reports Neural Engine preparation as off, and

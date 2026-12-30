@@ -199,7 +199,8 @@ pub enum ActiveRequestProgress {
     /// Accumulated generation progress for the active request.
     Generation {
         generated_token_count: u32,
-        maximum_output_tokens: u32,
+        /// Caller- or config-supplied output ceiling, or `None` when unbounded.
+        maximum_output_tokens: Option<u32>,
         elapsed_millis: u64,
     },
     /// Current phase and denoising progress for one image request.

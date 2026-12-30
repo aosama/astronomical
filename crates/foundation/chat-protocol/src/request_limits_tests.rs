@@ -7,13 +7,14 @@ use ipc_protocol::{
 use tempfile::tempdir;
 
 use super::{
-    ChatRequestLimits, read_eos_token_ids, ready_chat_worker_event, validate_context_window,
+    ChatRequestLimits, read_eos_token_ids, ready_chat_worker_event,
+    resolve_effective_output_token_budget, validate_context_window,
     validate_unstructured_chat_request_limits,
 };
 use crate::test_support::word_level_tokenizer;
 
 fn minimal_command(
-    max_output_tokens: u16,
+    max_output_tokens: Option<u16>,
     structured_generation: Option<StructuredGenerationConstraint>,
 ) -> ChatGenerationCommand {
     ChatGenerationCommand {
@@ -50,26 +51,57 @@ fn should_validate_request_limits_and_context_window_boundaries() {
 
     // Positive & exact boundary.
     assert!(
-        validate_unstructured_chat_request_limits(limits, &minimal_command(32, None), "model")
+        validate_unstructured_chat_request_limits(
+            limits,
+            &minimal_command(Some(32), None),
+            "model"
+        )
+        .is_ok()
+    );
+    assert!(
+        validate_unstructured_chat_request_limits(limits, &minimal_command(None, None), "model")
             .is_ok()
     );
     assert!(validate_context_window(limits, 96, 32).is_ok());
+    assert_eq!(
+        resolve_effective_output_token_budget(limits, 96, Some(32)),
+        Ok(32)
+    );
+    assert_eq!(
+        resolve_effective_output_token_budget(limits, 10, None),
+        Ok(32)
+    );
+    assert_eq!(
+        resolve_effective_output_token_budget(limits, 127, None),
+        Ok(1)
+    );
 
     // Negative: output cap exceeded, structured generation requested, context exceeded.
     assert!(
-        validate_unstructured_chat_request_limits(limits, &minimal_command(33, None), "model")
-            .is_err()
+        validate_unstructured_chat_request_limits(
+            limits,
+            &minimal_command(Some(33), None),
+            "model"
+        )
+        .is_err()
     );
     assert!(
         validate_unstructured_chat_request_limits(
             limits,
-            &minimal_command(16, Some(StructuredGenerationConstraint::JsonObject)),
+            &minimal_command(Some(16), Some(StructuredGenerationConstraint::JsonObject)),
             "model"
         )
         .is_err()
     );
     assert_eq!(
         validate_context_window(limits, 97, 32),
+        Err(ChatGenerationFailureReason::ContextLengthExceeded {
+            actual_total_context_tokens: 129,
+            maximum_context_tokens: 128,
+        })
+    );
+    assert_eq!(
+        resolve_effective_output_token_budget(limits, 128, None),
         Err(ChatGenerationFailureReason::ContextLengthExceeded {
             actual_total_context_tokens: 129,
             maximum_context_tokens: 128,

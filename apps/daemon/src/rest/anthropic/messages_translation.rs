@@ -136,7 +136,7 @@ fn generation_settings(
         },
     };
     Ok(ChatGenerationSettings {
-        max_output_tokens,
+        max_output_tokens: Some(max_output_tokens),
         temperature_thousandths: temperature.map(unit_interval_thousandths),
         top_p_thousandths: top_p.map(unit_interval_thousandths),
         // The Messages protocol has no repetition penalty; the model's

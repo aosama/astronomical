@@ -163,15 +163,13 @@ extension DaemonStatusDocument {
     }
     if progress.phase == "generation_preparation" { return "Preparing the first output" }
     if progress.phase == "generation" {
-      let tokenCountTitle = "\(progress.completedUnitCount) / \(progress.totalUnitCount) tokens"
-      // A request without an explicit output cap reports the endpoint's
-      // default budget (65,535), which makes "x / y tokens" read as a
-      // permanently near-zero bar; large budgets present as a plain count
-      // and no bar.
-      if progress.totalUnitCount >= 8_192 {
+      // An unbounded request reports totalUnitCount == 0, and large explicit
+      // ceilings make "x / y tokens" read as a permanently near-zero bar;
+      // present both as a plain count and no bar.
+      if progress.totalUnitCount == 0 || progress.totalUnitCount >= 8_192 {
         return "\(progress.completedUnitCount) tokens"
       }
-      return tokenCountTitle
+      return "\(progress.completedUnitCount) / \(progress.totalUnitCount) tokens"
     }
     // A prompt read one layer at a time has no finished tokens to count until its last layer, so
     // the title shows how far the layers have got and how long the prompt is.
@@ -247,9 +245,11 @@ extension DaemonStatusDocument {
     if progress.isPromptPreparationPhase {
       return progress.totalUnitCount > 0
     }
-    // A generation against the endpoint's default budget has no meaningful
-    // completion fraction; the popover shows no bar instead of ~0%.
-    if progress.phase == "generation" && progress.totalUnitCount >= 8_192 {
+    // An unbounded generation or one with a very large ceiling has no
+    // meaningful completion fraction; the popover shows no bar instead of ~0%.
+    if progress.phase == "generation"
+      && (progress.totalUnitCount == 0 || progress.totalUnitCount >= 8_192)
+    {
       return false
     }
     if progress.phase == "ngram_database" {

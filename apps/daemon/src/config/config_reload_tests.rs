@@ -188,7 +188,7 @@ fn should_restart_worker_for_artifact_dormant_policy_and_per_model_policy_change
     // The worker's model configuration carries its own copy of the output limit.
     let mut output_limit_changed = sample_resolved_config();
     let output_policy = candidate_default_policy(&mut output_limit_changed);
-    output_policy.generation_defaults.maximum_output_tokens = 8_192;
+    output_policy.generation_defaults.maximum_output_tokens = Some(8_192);
     output_policy
         .worker_model_configuration
         .autoregressive_mut()
@@ -361,8 +361,7 @@ pub(crate) fn sample_runtime_model_policy() -> RuntimeModelPolicy {
     RuntimeModelPolicy {
         model_directory: PathBuf::from("/tmp/models/default"),
         generation_defaults: crate::RuntimeModelGenerationDefaults {
-            maximum_output_tokens: 20_480,
-            configured_maximum_output_tokens: None,
+            maximum_output_tokens: None,
             temperature_thousandths: None,
             top_p_thousandths: None,
             repetition_penalty_thousandths: None,
@@ -427,8 +426,7 @@ fn image_runtime_model_policy(revision: &str) -> RuntimeModelPolicy {
     RuntimeModelPolicy {
         model_directory: PathBuf::from("/fictional/models/FLUX.2-klein-4B"),
         generation_defaults: crate::RuntimeModelGenerationDefaults {
-            maximum_output_tokens: 0,
-            configured_maximum_output_tokens: None,
+            maximum_output_tokens: None,
             temperature_thousandths: None,
             top_p_thousandths: None,
             repetition_penalty_thousandths: None,

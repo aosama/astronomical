@@ -91,11 +91,14 @@ pub(crate) fn validate_inline_media_total(
     Ok(())
 }
 
-/// The generated-token budget must be at least one token and fit the worker's
-/// representation.
+/// An absent generated-token ceiling leaves output unbounded; a present one
+/// must be at least one token and fit the worker's representation.
 pub(crate) fn validate_output_token_count(
-    actual_output_tokens: u32,
+    actual_output_tokens: Option<u32>,
 ) -> Result<(), RequestBoundsError> {
+    let Some(actual_output_tokens) = actual_output_tokens else {
+        return Ok(());
+    };
     if actual_output_tokens == 0 || actual_output_tokens > MAX_OUTPUT_TOKENS {
         return Err(RequestBoundsError::OutputTokenCountOutOfRange {
             actual_output_tokens,

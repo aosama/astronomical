@@ -63,8 +63,17 @@ final class ProgressBarPresentationTests: XCTestCase {
   func test_should_fill_nothing_when_the_total_is_zero() throws {
     let statusDocument = try generationStatus(processedTokens: 0, totalTokens: 0)
 
+    XCTAssertFalse(statusDocument.showsProgressBar)
+    XCTAssertEqual(statusDocument.progressTitle, "0 tokens")
     XCTAssertEqual(statusDocument.progressBarFillFraction, 0)
     XCTAssertEqual(statusDocument.progressBarAccessibilityValue, "0 percent")
+  }
+
+  func test_should_hide_the_bar_and_show_plain_count_for_unbounded_generation() throws {
+    let statusDocument = try generationStatus(processedTokens: 27, totalTokens: 0)
+
+    XCTAssertFalse(statusDocument.showsProgressBar)
+    XCTAssertEqual(statusDocument.progressTitle, "27 tokens")
   }
 
   func test_should_draw_an_empty_bar_while_idle() throws {

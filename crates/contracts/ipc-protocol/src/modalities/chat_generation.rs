@@ -189,8 +189,11 @@ const fn is_true(flag: &bool) -> bool {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChatGenerationSettings {
-    /// The maximum number of generated tokens for this request.
-    pub max_output_tokens: u16,
+    /// Optional maximum number of generated tokens for this request.
+    /// `None` leaves reply length unbounded by policy; the model stops at
+    /// end-of-sequence, remaining context window, or the protocol ceiling.
+    #[serde(default)]
+    pub max_output_tokens: Option<u16>,
     /// Optional sampling temperature in thousandths.
     pub temperature_thousandths: Option<u16>,
     /// Optional nucleus-sampling threshold in thousandths.
@@ -229,10 +232,7 @@ pub struct ChatGenerationSettings {
 }
 
 impl ChatGenerationSettings {
-    /// Generation settings with only `max_output_tokens` set and every optional
-    /// sampling or thinking control left unset.
-    #[must_use]
-    pub const fn with_max_output_tokens(max_output_tokens: u16) -> Self {
+    const fn with_optional_max_output_tokens(max_output_tokens: Option<u16>) -> Self {
         Self {
             max_output_tokens,
             temperature_thousandths: None,
@@ -245,6 +245,20 @@ impl ChatGenerationSettings {
             preserve_thinking: true,
             pinned_prefix_breakpoints: Vec::new(),
         }
+    }
+
+    /// Generation settings with no output-token cap and every optional sampling
+    /// or thinking control left unset.
+    #[must_use]
+    pub const fn unbounded() -> Self {
+        Self::with_optional_max_output_tokens(None)
+    }
+
+    /// Generation settings with only `max_output_tokens` set and every optional
+    /// sampling or thinking control left unset.
+    #[must_use]
+    pub const fn with_max_output_tokens(max_output_tokens: u16) -> Self {
+        Self::with_optional_max_output_tokens(Some(max_output_tokens))
     }
 }
 

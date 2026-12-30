@@ -71,6 +71,10 @@ fn should_resolve_an_unconfigured_model_to_no_penalty() {
         generation_settings.repetition_penalty_thousandths, None,
         "a model without a configured penalty must stay unset so the engine keeps its neutral identity"
     );
+    assert_eq!(
+        generation_settings.max_output_tokens, None,
+        "a model without a configured output cap must leave omitted request limits unbounded"
+    );
 }
 
 fn presence_with_penalty(repetition_penalty_present: bool) -> RequestGenerationSettingsPresence {
@@ -93,8 +97,7 @@ fn resolved_runtime_config_with_penalty(
     configured_repetition_penalty: Option<f32>,
 ) -> Arc<std::sync::RwLock<ResolvedRuntimeConfig>> {
     let generation_defaults = RuntimeModelGenerationDefaults {
-        maximum_output_tokens: 20_480,
-        configured_maximum_output_tokens: None,
+        maximum_output_tokens: None,
         temperature_thousandths: None,
         top_p_thousandths: None,
         repetition_penalty_thousandths: configured_repetition_penalty

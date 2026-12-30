@@ -92,8 +92,7 @@ fn delayed_model_policy_catalog(
         RuntimeModelPolicy {
             model_directory,
             generation_defaults: astronomical_daemon::RuntimeModelGenerationDefaults {
-                maximum_output_tokens: 128,
-                configured_maximum_output_tokens: None,
+                maximum_output_tokens: None,
                 temperature_thousandths: None,
                 top_p_thousandths: None,
                 repetition_penalty_thousandths: None,

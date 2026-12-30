@@ -84,7 +84,7 @@ fn representable_legacy_configuration_json(model_root: &Path) -> String {
 }
 
 fn assert_migrated_output_limit_and_chunking(model_config: &ResolvedModelConfig) {
-    assert_eq!(model_config.maximum_output_tokens(), 4_096);
+    assert_eq!(model_config.maximum_output_tokens(), Some(4_096));
     assert_eq!(
         model_config
             .chunking()
@@ -261,7 +261,7 @@ fn should_migrate_full_realistic_legacy_configuration_using_retired_section_spel
     let model_config = astronomical_config
         .resolved_model_config("target", 65_536)
         .expect("migrated model policy should resolve");
-    assert_eq!(model_config.maximum_output_tokens(), 10_000);
+    assert_eq!(model_config.maximum_output_tokens(), Some(10_000));
     assert_eq!(retained_legacy_backup, legacy_config_json.as_bytes());
 }
 

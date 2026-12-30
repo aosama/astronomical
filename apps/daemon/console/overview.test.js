@@ -24,6 +24,17 @@ test("should_show_the_output_ceiling_as_a_limit_while_generating", () => {
     assert.equal(nowPresentation.fillPercent, 0, "a ceiling is not a target, so no bar");
 });
 
+test("should_omit_the_output_ceiling_when_generation_is_unbounded", () => {
+    const nowPresentation = evaluate(createConsoleContext(), "overviewNowPresentation(statusForTest)", {
+        statusForTest: { ready_model_id: "chat-model", progress: { phase: "generation", processed_tokens: 312, total_tokens: 0, elapsed_ms: 7600 } }
+    });
+
+    assert.equal(nowPresentation.state, "working");
+    assert.equal(nowPresentation.stateLabel, "Generating");
+    assert.equal(nowPresentation.detail, "312 tokens written · 41 tok/s · 7.6 s");
+    assert.equal(nowPresentation.fillPercent, 0);
+});
+
 test("should_count_prompt_tokens_read_and_clamp_the_bar_while_reading_the_prompt", () => {
     const scriptContext = createConsoleContext();
     scriptContext.neuralEnginePhaseSuffix = () => " · GPU";

@@ -66,7 +66,7 @@ pub use anthropic_messages_response::{
 pub use anthropic_model_listing::{AnthropicModelIdentity, AnthropicModelListPage};
 pub use image_input::DecodedImageInput;
 pub use openai_chat_completion_request::{
-    DEFAULT_OPENAI_OUTPUT_TOKENS, OpenAiChatCompletionRequest, OpenAiChatCompletionRequestParts,
+    OpenAiChatCompletionRequest, OpenAiChatCompletionRequestParts,
     OpenAiChatCompletionValidationError,
 };
 pub use openai_chat_completion_response::{

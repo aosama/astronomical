@@ -1,7 +1,7 @@
 //! Prepares a chat request for Inkling 2 and translates its reply.
 
 use chat_protocol::{
-    ChatRequestLimits, ready_chat_worker_event, validate_context_window,
+    ChatRequestLimits, ready_chat_worker_event, resolve_effective_output_token_budget,
     validate_unstructured_chat_request_limits,
 };
 use engine_core::model_generation_processor::{
@@ -51,10 +51,12 @@ pub struct Inkling2GenerationProcessor {
     picture_prompt: Option<PicturePrompt>,
 }
 
-/// A prompt as token ids, with the pictures its image tokens stand for.
+/// A prompt as token ids, with the pictures its image tokens stand for and its
+/// resolved runtime output-token ceiling.
 struct PreparedPrompt {
     token_ids: Vec<u32>,
     processed_images: Vec<ProcessedImage>,
+    effective_max_output_tokens: u16,
 }
 
 impl Inkling2GenerationProcessor {
@@ -158,10 +160,12 @@ impl Inkling2GenerationProcessor {
             .chat_format
             .prompt_token_ids(&expanded_prompt)
             .map_err(|failure| ChatGenerationFailureReason::invalid_request(failure.to_string()))?;
-        self.check_context_window(token_ids.len(), chat_generation_command)?;
+        let effective_max_output_tokens =
+            self.resolve_output_token_budget(token_ids.len(), chat_generation_command)?;
         Ok(PreparedPrompt {
             token_ids,
             processed_images,
+            effective_max_output_tokens,
         })
     }
 
@@ -184,12 +188,12 @@ impl Inkling2GenerationProcessor {
         Ok((prepared.expanded_prompt, prepared.processed_images))
     }
 
-    fn check_context_window(
+    fn resolve_output_token_budget(
         &self,
         prompt_token_count: usize,
         chat_generation_command: &ChatGenerationCommand,
-    ) -> Result<(), ChatGenerationFailureReason> {
-        validate_context_window(
+    ) -> Result<u16, ChatGenerationFailureReason> {
+        resolve_effective_output_token_budget(
             self.request_limits,
             prompt_token_count,
             chat_generation_command.settings.max_output_tokens,
@@ -245,7 +249,7 @@ impl ModelGenerationProcessor for Inkling2GenerationProcessor {
         let inference_request = TextInferenceRequest::new_sampling(
             chat_generation_command.request_id,
             prepared_prompt.token_ids,
-            settings.max_output_tokens,
+            prepared_prompt.effective_max_output_tokens,
             settings
                 .temperature_thousandths
                 .unwrap_or(DEFAULT_TEMPERATURE_THOUSANDTHS),

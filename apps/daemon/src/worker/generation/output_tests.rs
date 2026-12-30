@@ -97,7 +97,7 @@ fn should_fold_the_generation_progress_snapshot_peak_into_the_request_maximum() 
     let progress_event = WorkerEvent::GenerationProgress {
         request_id: RequestId::new(1),
         generated_token_count: 5,
-        maximum_output_tokens: 200,
+        maximum_output_tokens: Some(200),
         elapsed_millis: 250,
         mlx_memory_snapshot: Some(decode_snapshot(36_954_430_548)),
         expert_residency: None,
@@ -109,6 +109,46 @@ fn should_fold_the_generation_progress_snapshot_peak_into_the_request_maximum() 
     assert_eq!(
         active_generation.maximum_mlx_peak_memory_bytes,
         Some(36_954_430_548)
+    );
+}
+
+#[test]
+fn should_accept_unbounded_generation_progress_and_reject_mismatched_cap() {
+    let (stream_event_sender, _stream_event_receiver) = mpsc::channel(16);
+    let mut unbounded_generation = active_generation_with_token_budget(stream_event_sender, 200);
+    unbounded_generation.max_output_tokens = None;
+
+    let matching_progress = WorkerEvent::GenerationProgress {
+        request_id: RequestId::new(1),
+        generated_token_count: 12,
+        maximum_output_tokens: None,
+        elapsed_millis: 250,
+        mlx_memory_snapshot: None,
+        expert_residency: None,
+    };
+    handle_worker_generation_progress(
+        matching_progress,
+        &health_snapshot(),
+        &mut unbounded_generation,
+    )
+    .expect("unbounded generation progress with None cap should be accepted");
+
+    let mismatched_progress = WorkerEvent::GenerationProgress {
+        request_id: RequestId::new(1),
+        generated_token_count: 13,
+        maximum_output_tokens: Some(200),
+        elapsed_millis: 260,
+        mlx_memory_snapshot: None,
+        expert_residency: None,
+    };
+    assert!(
+        handle_worker_generation_progress(
+            mismatched_progress,
+            &health_snapshot(),
+            &mut unbounded_generation,
+        )
+        .is_err(),
+        "a capped progress event must not match an unbounded generation"
     );
 }
 

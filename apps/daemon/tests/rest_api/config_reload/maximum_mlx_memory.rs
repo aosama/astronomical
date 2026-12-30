@@ -244,8 +244,7 @@ fn delayed_memory_model_policy(model_root: &std::path::Path) -> RuntimeModelPoli
     RuntimeModelPolicy {
         model_directory: model_root.join("delayed-completion-model"),
         generation_defaults: RuntimeModelGenerationDefaults {
-            maximum_output_tokens: 128,
-            configured_maximum_output_tokens: None,
+            maximum_output_tokens: None,
             temperature_thousandths: None,
             top_p_thousandths: None,
             repetition_penalty_thousandths: None,

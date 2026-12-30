@@ -351,5 +351,5 @@ async fn should_send_the_thinking_budget_in_the_generation_settings() {
         .take()
         .expect("the stub daemon should have captured the settings the CLI sent");
     assert_eq!(captured_settings.thinking_budget, Some(512));
-    assert_eq!(captured_settings.max_output_tokens, 0);
+    assert_eq!(captured_settings.max_output_tokens, None);
 }

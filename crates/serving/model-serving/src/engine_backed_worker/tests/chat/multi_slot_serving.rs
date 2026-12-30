@@ -122,7 +122,7 @@ impl InferenceEngine for MultiSlotScriptedEngine {
 
 fn command_with_budget(request_number: u64, max_output_tokens: u16) -> ChatGenerationCommand {
     let mut command = chat_command(request_number, 1);
-    command.settings.max_output_tokens = max_output_tokens;
+    command.settings.max_output_tokens = Some(max_output_tokens);
     command
 }
 

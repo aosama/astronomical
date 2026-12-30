@@ -133,7 +133,10 @@ impl WorkerHandle {
             self.chat_slot_permit_count(&chat_generation_command.model, chat_work);
         let needs_large_context_slot =
             requires_large_context_slot(&chat_generation_command, chat_work);
-        let maximum_output_tokens = chat_generation_command.settings.max_output_tokens;
+        let maximum_output_tokens = chat_generation_command
+            .settings
+            .max_output_tokens
+            .unwrap_or(u16::MAX);
         let stream_event_capacity = usize::from(maximum_output_tokens)
             .saturating_add(MAXIMUM_PREFILL_PROGRESS_EVENT_CAPACITY)
             .max(1);

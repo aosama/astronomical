@@ -85,7 +85,9 @@ fn is_valid_monotonic_generation_count(
     request_id == active_request.request_id
         && generated_token_count > 0
         && generated_token_count >= latest_known_generated_token_count
-        && generated_token_count <= active_request.max_output_tokens
+        && active_request
+            .max_output_tokens
+            .is_none_or(|maximum_output_tokens| generated_token_count <= maximum_output_tokens)
 }
 
 /// Records the one-time generation-preparation elapsed duration when it has not
@@ -114,7 +116,7 @@ fn publish_generation_progress_and_telemetry(
     active_request: &mut ActiveGeneration,
     health_snapshot: &Arc<RwLock<WorkerHealthSnapshot>>,
     generated_token_count: u16,
-    maximum_output_tokens: u16,
+    maximum_output_tokens: Option<u16>,
     elapsed_millis: u64,
     mlx_memory_snapshot: Option<ipc_protocol::WorkerMlxMemorySnapshot>,
     expert_residency: Option<ipc_protocol::WorkerExpertResidencySnapshot>,
@@ -123,7 +125,7 @@ fn publish_generation_progress_and_telemetry(
         health_snapshot,
         ActiveRequestProgress::Generation {
             generated_token_count: u32::from(generated_token_count),
-            maximum_output_tokens: u32::from(maximum_output_tokens),
+            maximum_output_tokens: maximum_output_tokens.map(u32::from),
             elapsed_millis,
         },
     );

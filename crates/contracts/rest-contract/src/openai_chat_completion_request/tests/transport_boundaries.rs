@@ -18,7 +18,7 @@ fn should_accept_opencode_large_output_budget_without_a_public_coding_cap() {
         .into_parts()
         .expect("model context validation, not a public coding cap, should bound output tokens");
 
-    assert_eq!(request_parts.maximum_output_tokens, 20_000);
+    assert_eq!(request_parts.maximum_output_tokens, Some(20_000));
 }
 
 #[test]

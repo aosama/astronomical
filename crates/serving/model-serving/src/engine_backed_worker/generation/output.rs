@@ -214,7 +214,7 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
             .send_event(&WorkerEvent::GenerationProgress {
                 request_id: active_generation.request_id,
                 generated_token_count: active_generation.generated_token_count,
-                maximum_output_tokens: active_generation.max_output_tokens,
+                maximum_output_tokens: active_generation.reported_maximum_output_tokens,
                 elapsed_millis,
                 mlx_memory_snapshot,
                 expert_residency,

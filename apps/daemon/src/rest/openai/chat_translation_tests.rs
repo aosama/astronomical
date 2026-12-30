@@ -142,7 +142,7 @@ fn should_translate_opencode_large_output_budget_to_the_worker() {
         crate::translate_openai_chat_completion_request(RequestId::new(903), request)
             .expect("a 20,000-token output budget should reach model-serving admission");
 
-    assert_eq!(chat_command.settings.max_output_tokens, 20_000);
+    assert_eq!(chat_command.settings.max_output_tokens, Some(20_000));
 }
 
 #[test]

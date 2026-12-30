@@ -249,9 +249,9 @@ fn validate_pinned_prefix_breakpoints(
 fn validate_generation_settings(
     generation_settings: &ChatGenerationSettings,
 ) -> Result<(), ChatGenerationValidationError> {
-    if generation_settings.max_output_tokens == 0 {
+    if let Some(0) = generation_settings.max_output_tokens {
         return Err(ChatGenerationValidationError::OutputTokenCountOutOfRange {
-            actual_output_tokens: generation_settings.max_output_tokens,
+            actual_output_tokens: 0,
             maximum_output_tokens: MAX_CHAT_OUTPUT_TOKENS,
         });
     }

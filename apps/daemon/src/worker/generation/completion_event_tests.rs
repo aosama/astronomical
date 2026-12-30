@@ -186,6 +186,35 @@ fn should_reject_chat_completions_with_mismatched_correlation_counts_or_reasons(
 }
 
 #[test]
+fn should_validate_unbounded_chat_completions_for_eos_and_remaining_context_limit() {
+    let mut unbounded_request = active_chat_request(RequestId::new(1), 4, 5, 200, 0);
+    unbounded_request.max_output_tokens = None;
+
+    validate_chat_completion_event(
+        &completion_measurements(1, 500, ChatGenerationCompletionReason::EndOfSequence),
+        &unbounded_request,
+    )
+    .expect("an unbounded generation may exceed any former default cap before EOS");
+
+    validate_chat_completion_event(
+        &completion_measurements(1, 500, ChatGenerationCompletionReason::MaximumOutputTokens),
+        &unbounded_request,
+    )
+    .expect("an unbounded generation hitting remaining context or protocol max is valid");
+
+    let mut zero_token_unbounded = active_chat_request(RequestId::new(1), 0, 0, 200, 0);
+    zero_token_unbounded.max_output_tokens = None;
+    assert!(
+        validate_chat_completion_event(
+            &completion_measurements(1, 0, ChatGenerationCompletionReason::MaximumOutputTokens),
+            &zero_token_unbounded,
+        )
+        .is_err(),
+        "reaching maximum output tokens with zero generated tokens must still be rejected"
+    );
+}
+
+#[test]
 fn should_measure_completion_timings_across_started_zero_token_and_unstarted_generations() {
     let (started_measurements, started_request) = timed_out_chat_request(
         100,

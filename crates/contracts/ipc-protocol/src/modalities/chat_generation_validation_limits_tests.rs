@@ -132,7 +132,7 @@ fn should_reject_empty_chat_history_and_zero_output_token_budget() {
 
     let zero_budget_command = ChatGenerationCommand {
         settings: ChatGenerationSettings {
-            max_output_tokens: 0,
+            max_output_tokens: Some(0),
             ..support::standard_settings()
         },
         ..base_command(71)
@@ -144,6 +144,12 @@ fn should_reject_empty_chat_history_and_zero_output_token_budget() {
             maximum_output_tokens: u16::MAX,
         })
     );
+
+    let unbounded_command = ChatGenerationCommand {
+        settings: ChatGenerationSettings::unbounded(),
+        ..base_command(72)
+    };
+    assert_eq!(unbounded_command.validate(), Ok(()));
 }
 
 #[test]
@@ -156,7 +162,7 @@ fn should_accept_large_chat_histories_and_output_budgets_without_turn_count_caps
             })
             .collect(),
         settings: ChatGenerationSettings {
-            max_output_tokens: 20_000,
+            max_output_tokens: Some(20_000),
             ..support::standard_settings()
         },
         ..base_command(81)

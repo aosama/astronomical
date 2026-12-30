@@ -83,12 +83,7 @@ pub(super) async fn stream_chat_generation(
         .await;
     };
     let mut settings = settings;
-    apply_ipc_generation_defaults(
-        generation_context,
-        &health_snapshot,
-        &dispatched_model_id,
-        &mut settings,
-    );
+    apply_ipc_generation_defaults(generation_context, &dispatched_model_id, &mut settings);
     let generation_command = ChatGenerationCommand {
         request_id: RequestId::new(request_id_raw),
         model: dispatched_model_id,
@@ -216,12 +211,11 @@ fn admitted_catalog_model_id(
 }
 fn apply_ipc_generation_defaults(
     generation_context: &DaemonIpcGenerationContext,
-    health_snapshot: &WorkerHealthSnapshot,
     model_id: &str,
     generation_settings: &mut ChatGenerationSettings,
 ) {
     let settings_presence = RequestGenerationSettingsPresence {
-        maximum_output_tokens: generation_settings.max_output_tokens != 0,
+        maximum_output_tokens: generation_settings.max_output_tokens.is_some(),
         temperature: generation_settings.temperature_thousandths.is_some(),
         top_p: generation_settings.top_p_thousandths.is_some(),
         repetition_penalty: generation_settings.repetition_penalty_thousandths.is_some(),
@@ -232,14 +226,6 @@ fn apply_ipc_generation_defaults(
         settings_presence,
         generation_settings,
     );
-    if generation_settings.max_output_tokens == 0
-        && let Some(ready_model_capabilities) = &health_snapshot.ready_model_capabilities
-        && let Some(chat_capabilities) = &ready_model_capabilities.chat
-    {
-        // The worker advertises u32 token counts; the wire settings field is u16.
-        generation_settings.max_output_tokens =
-            u16::try_from(chat_capabilities.max_output_tokens).unwrap_or(u16::MAX);
-    }
 }
 async fn relay_stream_events(
     mut stream_event_receiver: mpsc::Receiver<ChatGenerationStreamEvent>,

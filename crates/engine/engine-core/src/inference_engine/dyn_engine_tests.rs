@@ -16,6 +16,10 @@ impl PreparedInferenceRequest for CountedRequest {
     fn prompt_token_count(&self) -> usize {
         3
     }
+
+    fn effective_max_output_tokens(&self) -> u16 {
+        1
+    }
 }
 
 /// An engine that answers every call with a refusal and counts the decodes.

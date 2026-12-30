@@ -74,7 +74,7 @@ async fn should_emit_every_parallel_tool_call_completed_after_thinking() {
     .await;
 
     let mut parallel_tool_call_command = chat_command(713, 7);
-    parallel_tool_call_command.settings.max_output_tokens = 3;
+    parallel_tool_call_command.settings.max_output_tokens = Some(3);
     daemon_writer
         .send_command(&WorkerCommand::Generate(parallel_tool_call_command))
         .await
@@ -217,7 +217,7 @@ async fn should_cancel_and_remain_reusable_after_malformed_output() {
             } => {
                 assert_eq!(request_id, RequestId::new(request_number));
                 assert_eq!(generated_token_count, 1);
-                assert_eq!(maximum_output_tokens, 2);
+                assert_eq!(maximum_output_tokens, Some(2));
             }
             other_event => {
                 panic!("expected generation progress before malformed output, got {other_event:?}")

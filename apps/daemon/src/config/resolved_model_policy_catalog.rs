@@ -112,8 +112,7 @@ impl ResolvedModelPolicyCatalog {
         RuntimeModelPolicy {
             model_directory: discovered_model.model_directory.clone(),
             generation_defaults: RuntimeModelGenerationDefaults {
-                maximum_output_tokens: 0,
-                configured_maximum_output_tokens: None,
+                maximum_output_tokens: None,
                 temperature_thousandths: None,
                 top_p_thousandths: None,
                 repetition_penalty_thousandths: None,

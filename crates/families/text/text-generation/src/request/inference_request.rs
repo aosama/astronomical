@@ -34,6 +34,10 @@ impl PreparedInferenceRequest for TextInferenceRequest {
     fn prompt_token_count(&self) -> usize {
         self.input_token_ids.len()
     }
+
+    fn effective_max_output_tokens(&self) -> u16 {
+        self.max_output_tokens
+    }
 }
 
 impl TextInferenceRequest {

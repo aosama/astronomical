@@ -112,7 +112,11 @@ pub(crate) struct ActiveEngineGeneration<RequestOutput> {
     pub(crate) request_output: RequestOutput,
     pub(crate) generated_token_count: u16,
     pub(crate) reasoning_token_count: u16,
+    /// Effective runtime decode ceiling (from prompt preparation).
     pub(crate) max_output_tokens: u16,
+    /// Caller- or config-supplied output limit reported in progress events, or
+    /// `None` when the request is unbounded.
+    pub(crate) reported_maximum_output_tokens: Option<u16>,
     pub(crate) next_sequence_number: u16,
     pub(crate) next_tool_call_index: u16,
     pub(crate) prompt_token_count: u32,
@@ -140,6 +144,7 @@ pub(crate) struct ActiveEngineGeneration<RequestOutput> {
 impl<RequestOutput> ActiveEngineGeneration<RequestOutput> {
     pub(crate) fn new(
         generation_command: &ChatGenerationCommand,
+        effective_max_output_tokens: u16,
         prompt_token_count: u32,
         astro_ssd_prompt_cache_restored_token_count: u32,
         required_prompt_processing_token_count: u32,
@@ -149,7 +154,8 @@ impl<RequestOutput> ActiveEngineGeneration<RequestOutput> {
             request_output,
             generated_token_count: 0,
             reasoning_token_count: 0,
-            max_output_tokens: generation_command.settings.max_output_tokens,
+            max_output_tokens: effective_max_output_tokens,
+            reported_maximum_output_tokens: generation_command.settings.max_output_tokens,
             next_sequence_number: 0,
             next_tool_call_index: 0,
             prompt_token_count,

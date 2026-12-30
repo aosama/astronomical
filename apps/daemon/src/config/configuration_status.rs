@@ -196,18 +196,16 @@ fn ready_model_summary(
             configured: configured_policy.and_then(|policy| {
                 policy
                     .generation_defaults
-                    .configured_maximum_output_tokens
+                    .maximum_output_tokens
                     .map(u32::from)
             }),
-            default: configured_policy.map(|policy| {
-                config::default_maximum_output_tokens_for_context(
-                    policy
-                        .configured_maximum_context_tokens
-                        .unwrap_or(policy.default_maximum_context_tokens),
-                )
+            default: None,
+            effective: resolved_policy.and_then(|policy| {
+                policy
+                    .generation_defaults
+                    .maximum_output_tokens
+                    .map(u32::from)
             }),
-            effective: resolved_policy
-                .map(|policy| u32::from(policy.generation_defaults.maximum_output_tokens)),
         },
         temperature: sampling_value(
             configured_policy.and_then(|policy| policy.generation_defaults.temperature_thousandths),

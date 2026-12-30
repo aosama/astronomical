@@ -328,7 +328,9 @@ pub enum WorkerEvent {
     GenerationProgress {
         request_id: RequestId,
         generated_token_count: u16,
-        maximum_output_tokens: u16,
+        /// Caller- or config-supplied ceiling, or `None` when the request has no explicit cap.
+        #[serde(default)]
+        maximum_output_tokens: Option<u16>,
         elapsed_millis: u64,
         /// Present when generation advanced without public model output.
         mlx_memory_snapshot: Option<WorkerMlxMemorySnapshot>,

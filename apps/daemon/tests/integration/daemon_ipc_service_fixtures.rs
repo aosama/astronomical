@@ -126,7 +126,7 @@ pub(crate) fn ready_idle_status_response(
 /// journey varies only the output budget and the schema it is about.
 pub(crate) fn say_hello_chat_request(
     model: &str,
-    max_output_tokens: u16,
+    max_output_tokens: Option<u16>,
     schema_json: Option<String>,
 ) -> DaemonRequest {
     DaemonRequest::ChatGenerate {
@@ -135,7 +135,12 @@ pub(crate) fn say_hello_chat_request(
             content: "Say hello".to_owned(),
             images: vec![],
         }],
-        settings: ChatGenerationSettings::with_max_output_tokens(max_output_tokens),
+        settings: match max_output_tokens {
+            Some(max_output_tokens) => {
+                ChatGenerationSettings::with_max_output_tokens(max_output_tokens)
+            }
+            None => ChatGenerationSettings::unbounded(),
+        },
         schema_json,
     }
 }

@@ -17,10 +17,6 @@ use crate::{
     OpenAiToolDefinition, OpenAiToolDefinitionParts, ThinkingControlsError,
 };
 
-/// The fallback generated-token budget when an OpenAI client does not send
-/// one. The Anthropic surface has no fallback: `max_tokens` is required.
-pub const DEFAULT_OPENAI_OUTPUT_TOKENS: u32 = 1_024;
-
 /// One bounded OpenAI-compatible Chat Completions request.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct OpenAiChatCompletionRequest {
@@ -130,11 +126,9 @@ impl OpenAiChatCompletionRequest {
             .is_some_and(|stream_options| stream_options.include_usage)
     }
 
-    /// Returns the selected generated-token budget after request validation.
-    pub fn maximum_output_tokens(&self) -> u32 {
-        self.max_completion_tokens
-            .or(self.max_tokens)
-            .unwrap_or(DEFAULT_OPENAI_OUTPUT_TOKENS)
+    /// Returns the caller-supplied generated-token ceiling, if one was sent.
+    pub fn maximum_output_tokens(&self) -> Option<u32> {
+        self.max_completion_tokens.or(self.max_tokens)
     }
 
     /// Returns the optional deterministic sampling seed after request validation.
@@ -148,7 +142,6 @@ impl OpenAiChatCompletionRequest {
     ) -> Result<OpenAiChatCompletionRequestParts, OpenAiChatCompletionValidationError> {
         self.validate()?;
         let maximum_output_tokens = self.maximum_output_tokens();
-        let requested_maximum_output_tokens = self.max_completion_tokens.or(self.max_tokens);
         let includes_usage_in_stream = self.includes_usage_in_stream();
         let structured_output = self.structured_generation.response_format_output()?;
         let enforced_structured_generation = self.structured_generation.enforced_generation()?;
@@ -199,7 +192,6 @@ impl OpenAiChatCompletionRequest {
                 .map(OpenAiToolChoice::into_mode)
                 .unwrap_or(OpenAiToolChoiceMode::Auto),
             maximum_output_tokens,
-            requested_maximum_output_tokens,
             temperature: self.temperature,
             top_p: self.top_p,
             seed: self.seed,
@@ -305,10 +297,8 @@ pub struct OpenAiChatCompletionRequestParts {
     pub tools: Vec<OpenAiToolDefinitionParts>,
     /// Requested tool-selection policy.
     pub tool_choice: OpenAiToolChoiceMode,
-    /// Bounded generated-token budget.
-    pub maximum_output_tokens: u32,
-    /// Caller-supplied generated-token budget, preserving omission for model defaults.
-    pub requested_maximum_output_tokens: Option<u32>,
+    /// Caller-supplied generated-token ceiling, or `None` when omitted.
+    pub maximum_output_tokens: Option<u32>,
     /// Optional OpenAI-compatible temperature.
     pub temperature: Option<f32>,
     /// Optional OpenAI-compatible nucleus threshold.
