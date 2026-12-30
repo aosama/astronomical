@@ -163,6 +163,9 @@
         if (thread_index == 0u) {
             WRITE_BEST(0, cand_vals[0], cand_ids[0], row_final_max, row_final_log_sum);
         }
+#ifdef FINISH_TOP_K_ROW
+        FINISH_TOP_K_ROW
+#endif
         return;
     }
 
@@ -258,6 +261,9 @@
         if (thread_index < uint(K)) {
             WRITE_BEST(int(thread_index), cand_vals[thread_index], cand_ids[thread_index], row_final_max, row_final_log_sum);
         }
+#ifdef FINISH_TOP_K_ROW
+        FINISH_TOP_K_ROW
+#endif
         return;
     }
 
@@ -307,3 +313,6 @@
         prev_id = tg_round_id;
         have_prev = true;
     }
+#ifdef FINISH_TOP_K_ROW
+    FINISH_TOP_K_ROW
+#endif

@@ -534,13 +534,7 @@ impl MeasuredProcedure for LongContext128kRoundProcedure {
         let total_tokens = (REAL_SEED_CHUNK_TOKENS as u32) * (LONG_CONTEXT_CHUNK_REPEATS as u32);
         let verified = model
             .verify_round_tree(
-                RoundTree {
-                    tree_rows: &self.chain_tree,
-                    anchor_position: total_tokens,
-                    tap_layer_ids: &self.tap_layer_ids,
-                    target_token_choice: VerificationTokenChoice::HighestLogit,
-                    retain_raw_logits_for_constraints: false,
-                },
+                RoundTree::greedy(&self.chain_tree, total_tokens, &self.tap_layer_ids),
                 shared_state,
             )
             .map_err(|err| err.to_string())?;

@@ -193,7 +193,7 @@ impl Qwen3_5EngineState {
             .record_counter(PerformanceCounter::PrefillChunkCount, 1);
         let memory_baseline = self.begin_forward_memory_measurement()?;
         self.ready_neural_engine_programs_for_span(plan.measured_forward_token_count);
-        self.begin_draft_taps_for_prompt_stretch(active_request);
+        self.begin_draft_taps_for_prompt_stretch(active_request, prefill_start, prefill_end);
         let span_to_fail_once = self.prompt_span_to_fail_once_for_tests.take();
         let model = self.core.loaded_model()?;
         let spans = plan.layer_major_span_plan.spans.as_slice();

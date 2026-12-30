@@ -33,7 +33,8 @@ use super::draft_tree_round_selection::{
 };
 use super::engine_draft_runtime::Qwen3_5SpeculativeDraftRuntime;
 use super::sequential_constrained_verification::{
-    SequentialLogitConstraints, matched_path_step_confidences, resolve_verified_kept_chain,
+    SequentialLogitConstraints, matched_path_step_confidences, resolve_verification_penalty_routing,
+    resolve_verified_kept_chain,
 };
 use super::shortlist_candidates::DynamicShortlistDeviceMemo;
 use super::speculation_session_admission::VerificationTokenChoice;
@@ -442,9 +443,12 @@ pub fn run_draft_tree_round<Target: DraftRoundTarget>(
         requires_linear_chain,
     )?;
     let drafted = StageMark::now();
-    let retain_raw_logits_for_constraints = round_request
-        .logit_constraints
-        .is_some_and(SequentialLogitConstraints::is_active);
+    let (retain_raw_logits_for_constraints, gpu_repetition_penalty) =
+        resolve_verification_penalty_routing(
+            round_request.logit_constraints,
+            tree_rows.row_count(),
+            round_request.target_token_choice,
+        );
     let capture_tap_layer_ids = capture_tap_layer_ids(
         model.draft_tree_model_base().config(),
         &draft_runtime.drafter_configuration,
@@ -455,6 +459,8 @@ pub fn run_draft_tree_round<Target: DraftRoundTarget>(
             anchor_position: round_request.context_length_tokens,
             tap_layer_ids: &capture_tap_layer_ids,
             target_token_choice: round_request.target_token_choice,
+            keyed_seed: draft_session.keyed_seed,
+            gpu_repetition_penalty,
             retain_raw_logits_for_constraints,
         },
         request_decoder_state,
@@ -588,34 +594,6 @@ fn resolve_round_tree_rows<Target: DraftRoundTarget>(
         let _ = model.draft_tree_model_base().runtime().reset_peak_memory();
     }
     Ok(drafted)
-}
-
-pub(super) fn prune_tree_if_requested(
-    tree: &mut engine_core::speculative_decoding::dflash_drafter::DraftTree,
-    round_request: &DraftTreeRoundRequest,
-    sunk_draft_ms: f64,
-) {
-    if let Some(policy_input) = round_request.policy_input {
-        let decision = policy_input.policy.select_tree_verify_rows_after_draft(
-            policy_input.candidate_widths,
-            &tree.parent_indices,
-            &tree.reach_probabilities,
-            policy_input.available_headroom_bytes,
-            policy_input.marginal_bytes_per_extra_row,
-            sunk_draft_ms,
-        );
-        tree.truncate_to(decision.verify_row_count.saturating_sub(1));
-        return;
-    }
-    if let Some(cost_model) = round_request.renewal_reward_cost_model
-        && tree.token_ids.len() > 1
-    {
-        // Keep at least one draft node because the DFlash forward already ran.
-        let kept_nodes = tree
-            .prefix_for_renewal_reward(tree.token_ids.len(), cost_model)
-            .max(1);
-        tree.truncate_to(kept_nodes);
-    }
 }
 
 /// Drafts one block from the bonus token and searches its lattice: the

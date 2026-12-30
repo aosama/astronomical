@@ -6,6 +6,8 @@ pub mod grouped_dynamic_convolution_kernel;
 mod grouped_dynamic_convolution_tests;
 
 pub use grouped_dynamic_convolution_kernel::{
-    GroupedDynamicConvolutionInputs, GroupedDynamicConvolutionKernel, grouped_dynamic_convolution,
-    grouped_dynamic_convolution_accepts,
+    DFlashConvResidualRmsNormInputs, DFlashConvResidualRmsNormOutput,
+    GroupedDynamicConvolutionInputs, GroupedDynamicConvolutionKernel,
+    dflash_conv_residual_rms_norm, dflash_conv_residual_rms_norm_accepts,
+    grouped_dynamic_convolution, grouped_dynamic_convolution_accepts,
 };

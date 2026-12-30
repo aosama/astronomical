@@ -189,3 +189,53 @@ fn should_mask_trailing_padded_logits_sanitize_nans_and_align_branching_confiden
     assert!((confidences[0] - 0.5).abs() < 1e-6);
     assert!((confidences[1] - 0.7).abs() < 1e-6);
 }
+
+#[test]
+fn should_route_repetition_penalty_only_rounds_to_gpu_and_keep_grammar_on_host() {
+    let sampled_20 = VerificationTokenChoice::TopKTopP {
+        temperature_thousandths: 1_000,
+        top_k: 20,
+        top_p_thousandths: 950,
+    };
+    let sampled_100 = VerificationTokenChoice::TopKTopP {
+        temperature_thousandths: 1_000,
+        top_k: 100,
+        top_p_thousandths: 950,
+    };
+    let sampled_unbounded = VerificationTokenChoice::TopKTopP {
+        temperature_thousandths: 1_000,
+        top_k: 0,
+        top_p_thousandths: 950,
+    };
+
+    // Positive: pure repetition penalty within rows <= 32 and 1 <= top_k <= 64 stays on GPU.
+    let penalty_only = SequentialLogitConstraints {
+        repetition_penalty_thousandths: 1_150,
+        penalized_token_ids: vec![1, 2, 3],
+        structured_generation: None,
+        thinking_budget_state: plain_thinking_state(),
+    };
+    assert!(!penalty_only.requires_host_raw_logits(8, sampled_20));
+    assert!(!penalty_only.requires_host_raw_logits(32, VerificationTokenChoice::HighestLogit));
+
+    // Boundary: >32 tree rows, top_k == 0, or top_k > 64 falls back safely to host raw logits.
+    assert!(penalty_only.requires_host_raw_logits(33, sampled_20));
+    assert!(penalty_only.requires_host_raw_logits(8, sampled_100));
+    assert!(penalty_only.requires_host_raw_logits(8, sampled_unbounded));
+
+    // Negative: active structured grammar constraint always retains raw logits on host.
+    let constraint = StructuredTokenConstraint::compile(
+        &StructuredGenerationConstraint::JsonObject,
+        json_vocabulary(),
+        vec![7],
+        Vec::new(),
+    )
+    .expect("json constraint compiles");
+    let grammar_active = SequentialLogitConstraints {
+        repetition_penalty_thousandths: 1_000,
+        penalized_token_ids: Vec::new(),
+        structured_generation: Some(constraint),
+        thinking_budget_state: plain_thinking_state(),
+    };
+    assert!(grammar_active.requires_host_raw_logits(4, sampled_20));
+}

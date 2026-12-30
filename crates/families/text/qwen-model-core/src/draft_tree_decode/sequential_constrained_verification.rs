@@ -18,7 +18,7 @@ use runtime_integration::MlxRuntime;
 use text_generation::ThinkingBudgetState;
 use text_generation::execution_error::TextExecutionError;
 
-use super::draft_round_target::EvaluatedTargetTokenChoices;
+use super::draft_round_target::{EvaluatedTargetTokenChoices, GpuRepetitionPenalty};
 use super::speculation_session_admission::VerificationTokenChoice;
 
 /// Aligns node confidences along the actually verified path (`kept.rows[1..]`
@@ -65,6 +65,29 @@ pub fn matched_path_step_confidences(
     aligned
 }
 
+/// Decides whether a draft-tree round must retain full raw logits on the host
+/// or can route its repetition penalty directly to the GPU sampling kernel
+/// (`#3645`).
+#[must_use]
+pub(super) fn resolve_verification_penalty_routing<'constraints>(
+    logit_constraints: Option<&'constraints SequentialLogitConstraints>,
+    tree_row_count: usize,
+    target_token_choice: VerificationTokenChoice,
+) -> (bool, Option<GpuRepetitionPenalty<'constraints>>) {
+    let retain_raw_logits = logit_constraints.is_some_and(|constraints| {
+        constraints.requires_host_raw_logits(tree_row_count, target_token_choice)
+    });
+    let gpu_penalty = (!retain_raw_logits)
+        .then_some(logit_constraints)
+        .flatten()
+        .filter(|constraints| constraints.repetition_penalty_thousandths != 1_000)
+        .map(|constraints| GpuRepetitionPenalty {
+            repetition_penalty_thousandths: constraints.repetition_penalty_thousandths,
+            penalized_token_ids: &constraints.penalized_token_ids,
+        });
+    (retain_raw_logits, gpu_penalty)
+}
+
 /// Resolves the kept chain from already-evaluated verification outputs, using
 /// sequential logit masking/penalization when `RawLogits` was retained and the
 /// zero-sync fast path otherwise.
@@ -108,6 +131,9 @@ fn target_picks_from_evaluated(
         EvaluatedTargetTokenChoices::HighestLogit { argmax_token_ids } => {
             return Ok(argmax_token_ids.to_vec_u32()?);
         }
+        EvaluatedTargetTokenChoices::PickedTokens { picked_token_ids } => {
+            return Ok(picked_token_ids.to_vec_u32()?);
+        }
         EvaluatedTargetTokenChoices::TopKTopP {
             distribution_token_ids,
             distribution_probabilities,
@@ -150,10 +176,38 @@ pub struct SequentialLogitConstraints {
 
 impl SequentialLogitConstraints {
     /// True when either a non-neutral repetition penalty or a structured
-    /// generation constraint requires sequential per-row logit transformation.
+    /// generation constraint is active.
     #[must_use]
     pub const fn is_active(&self) -> bool {
         self.repetition_penalty_thousandths != 1_000 || self.structured_generation.is_some()
+    }
+
+    /// True when this round must retain full `[1, rows, V]` raw logits for
+    /// host sequential verification (`#3645`): active structured grammar masks,
+    /// `tree_row_count > 32`, or `top_k == 0` / `top_k > 64` with repetition
+    /// penalty. Pure repetition penalties within `rows <= 32` and `1 <= top_k <= 64`
+    /// run on GPU.
+    #[must_use]
+    pub const fn requires_host_raw_logits(
+        &self,
+        tree_row_count: usize,
+        choice: VerificationTokenChoice,
+    ) -> bool {
+        if self.structured_generation.is_some() {
+            return true;
+        }
+        if self.repetition_penalty_thousandths == 1_000 {
+            return false;
+        }
+        if tree_row_count > model_primitives::gpu_token_sampling::MAXIMUM_GPU_PENALIZED_TREE_ROWS {
+            return true;
+        }
+        matches!(
+            choice,
+            VerificationTokenChoice::TopKTopP { top_k, .. }
+                if top_k == 0
+                    || (top_k as i32) > model_primitives::gpu_token_sampling::MAXIMUM_TOP_K
+        )
     }
 
     /// Advances penalty history, thinking budget, and structured grammar state

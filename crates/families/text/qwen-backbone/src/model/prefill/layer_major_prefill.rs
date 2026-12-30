@@ -553,15 +553,17 @@ impl Qwen3_5Model {
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<(), TextExecutionError> {
         let decoder_layer_count = self.config.layer_count() as usize;
+        let first_position = span_first_position(layer_pass, span);
         let pending_final_mixer_tap = self.prepare_final_mixer_tap_for_span(
             layer_pass.layer_index,
             decoder_layer_count,
+            first_position,
             span_output,
         )?;
         let evaluation_states: Vec<&MlxArray> = boundary_checkpoint_states
             .iter()
             .copied()
-            .chain(pending_final_mixer_tap.as_ref())
+            .chain(pending_final_mixer_tap.as_ref().map(|(_, tap)| tap))
             .collect();
         self.submit_completed_layer(
             forward_layer_weights,
@@ -583,7 +585,7 @@ impl Qwen3_5Model {
         self.record_span_draft_taps(
             layer_pass.layer_index,
             decoder_layer_count,
-            span_first_position(layer_pass, span),
+            first_position,
             span_output,
             pending_final_mixer_tap.as_ref(),
         );

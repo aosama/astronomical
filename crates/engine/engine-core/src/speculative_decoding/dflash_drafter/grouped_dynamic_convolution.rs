@@ -9,7 +9,9 @@
 
 use mlx_bridge::MlxArray;
 use model_primitives::grouped_dynamic_convolution::{
-    GroupedDynamicConvolutionInputs, GroupedDynamicConvolutionKernel, grouped_dynamic_convolution,
+    DFlashConvResidualRmsNormInputs, GroupedDynamicConvolutionInputs,
+    GroupedDynamicConvolutionKernel, dflash_conv_residual_rms_norm,
+    dflash_conv_residual_rms_norm_accepts, grouped_dynamic_convolution,
     grouped_dynamic_convolution_accepts,
 };
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
@@ -48,6 +50,59 @@ pub fn convolve_sublayer_input(
         convolved_rows,
         predicted_kernels,
     })
+}
+
+/// Stage two fused with skip-connection residual add and the immediately
+/// following RMSNorm (`#3645`), falling back to separate ops if inputs do not
+/// qualify for the fused Metal kernel.
+#[allow(clippy::too_many_arguments)]
+pub fn convolve_sublayer_output_add_and_rms_norm(
+    runtime: &MlxRuntime,
+    weights: &GroupedConvolutionWeights,
+    fused_kernel: Option<&GroupedDynamicConvolutionKernel>,
+    sublayer_output: &MlxArray,
+    predicted_kernels: &MlxArray,
+    residual: &MlxArray,
+    norm_weight: &MlxArray,
+    rms_epsilon_array: &MlxArray,
+    rms_epsilon: f32,
+    emit_residual: bool,
+    skip_anchor_row: bool,
+) -> Result<(Option<MlxArray>, MlxArray), MlxRuntimeError> {
+    if let Some(kernel) = fused_kernel {
+        let inputs = DFlashConvResidualRmsNormInputs {
+            rows: sublayer_output,
+            predicted_kernels,
+            base_kernel: &weights.base_kernel,
+            residual,
+            norm_weight,
+            rms_epsilon: rms_epsilon_array,
+            kernel_size: weights.shape.kernel_size,
+            group_size: weights.shape.group_size,
+            emit_residual,
+            skip_anchor_row,
+        };
+        if dflash_conv_residual_rms_norm_accepts(&inputs) {
+            let output = dflash_conv_residual_rms_norm(runtime, kernel, &inputs)?;
+            return Ok((output.residual_out, output.normalized_out));
+        }
+    }
+    let convolved = convolve_sublayer_output(
+        runtime,
+        weights,
+        fused_kernel,
+        sublayer_output,
+        predicted_kernels,
+    )?;
+    let after = runtime.add(residual, &convolved)?;
+    let to_normalize = if skip_anchor_row {
+        let shape = after.shape();
+        runtime.slice(&after, &[0, 1, 0], &[1, shape[1], shape[2]], &[1, 1, 1])?
+    } else {
+        after.retain()?
+    };
+    let normalized = runtime.rms_norm(&to_normalize, norm_weight, rms_epsilon)?;
+    Ok((emit_residual.then_some(after), normalized))
 }
 
 /// Stage two: convolves the sublayer's output with stage `1` of the kept

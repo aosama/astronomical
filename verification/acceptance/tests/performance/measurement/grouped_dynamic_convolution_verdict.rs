@@ -191,7 +191,12 @@ fn build_sublayer_fixtures(
     fixtures
 }
 
-fn random_bf16(runtime: &MlxRuntime, shape: &[i32], std_dev: f32, seed: u64) -> MlxArray {
+pub(super) fn random_bf16(
+    runtime: &MlxRuntime,
+    shape: &[i32],
+    std_dev: f32,
+    seed: u64,
+) -> MlxArray {
     let key = runtime.random_key(seed).expect("random key builds");
     runtime
         .random_normal(shape, MlxDtype::BFloat16, 0.0, std_dev, &key)

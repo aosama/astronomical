@@ -14,7 +14,9 @@ use super::drafter_configuration::DFlashDrafterConfiguration;
 use super::drafter_context_state::{DrafterContextStates, DrafterLayerContextState};
 use super::drafter_linear::DrafterLinear;
 use super::drafter_weights::{DFlashDrafterWeights, DrafterLayerWeights, LayerConvolutionWeights};
-use super::grouped_dynamic_convolution::{convolve_sublayer_input, convolve_sublayer_output};
+use super::grouped_dynamic_convolution::{
+    convolve_sublayer_input, convolve_sublayer_output, convolve_sublayer_output_add_and_rms_norm,
+};
 
 /// What the drafter borrows from its target: it has no vocabulary of its own.
 pub trait DFlashDraftTarget {
@@ -146,6 +148,7 @@ fn run_drafter_pass_with_kernel(
     )
 }
 
+#[derive(Clone, Copy)]
 enum DrafterBlockTokens<'pass> {
     Device(&'pass MlxArray),
     Host(&'pass [u32]),
@@ -171,8 +174,27 @@ fn run_drafter_pass(
         inputs.configuration,
         inputs.target_tap_rows,
     )?;
-    let mut block_rows =
-        embedded_block(runtime, inputs.weights, inputs.target, inputs.block_tokens)?;
+    let block_rows = embedded_block(runtime, inputs.weights, inputs.target, inputs.block_tokens)?;
+    let all_layers_convolved = !inputs.weights.layers.is_empty()
+        && inputs
+            .weights
+            .layers
+            .iter()
+            .all(|layer| layer.convolutions.is_some());
+    if let Some(kernel) = inputs.convolution_kernel
+        && all_layers_convolved
+        && block_rows.shape()[1] > 1
+    {
+        return run_fused_convolved_drafter_layers(
+            runtime,
+            &inputs,
+            kernel,
+            context_states,
+            &fused_context_rows,
+            block_rows,
+        );
+    }
+    let mut block_rows = block_rows;
     let DrafterContextStates { layers, mask_memo } = context_states;
     let layer_states = inputs.weights.layers.iter().zip(layers.iter_mut());
     for (layer_index, (layer, context_state)) in layer_states.enumerate() {
@@ -205,6 +227,126 @@ fn run_drafter_pass(
         &inputs.weights.final_normalization,
         inputs.configuration.rms_norm_epsilon,
     )?)
+}
+
+/// Executes all DFlash2 layers chaining `Stage-1 conv + residual add + next RMSNorm`
+/// across sublayer exits (collapsing 31 elementwise launches into 11 per 5-layer pass, #3645).
+fn run_fused_convolved_drafter_layers(
+    runtime: &MlxRuntime,
+    inputs: &DrafterPassInputs<'_>,
+    kernel: &GroupedDynamicConvolutionKernel,
+    context_states: &mut DrafterContextStates,
+    fused_context_rows: &MlxArray,
+    mut residual_rows: MlxArray,
+) -> Result<MlxArray, MlxRuntimeError> {
+    let epsilon = inputs.configuration.rms_norm_epsilon;
+    let rms_epsilon_array = runtime.array_from_f32(&[epsilon], &[1])?;
+    let mut normalized_rows = runtime.rms_norm(
+        &residual_rows,
+        &inputs.weights.layers[0].input_normalization,
+        epsilon,
+    )?;
+    let layer_count = inputs.weights.layers.len();
+    let DrafterContextStates { layers, mask_memo } = context_states;
+    for (layer_index, context_state) in layers.iter_mut().enumerate().take(layer_count) {
+        let is_final_layer = layer_index + 1 == layer_count;
+        let next_norm_weight = if is_final_layer {
+            &inputs.weights.final_normalization
+        } else {
+            &inputs.weights.layers[layer_index + 1].input_normalization
+        };
+        let attention_inputs = LayerAttentionInputs {
+            configuration: inputs.configuration,
+            ring_gqa_kernels: inputs.weights.drafter_ring_gqa_kernels.as_ref(),
+            context_state,
+            fused_context_rows,
+            block_is_causal: inputs.configuration.layer_block_is_causal(layer_index),
+            mask_memo,
+        };
+        let (next_residual, next_normalized) = run_fused_convolved_drafter_layer(
+            runtime,
+            &inputs.weights.layers[layer_index],
+            kernel,
+            &inputs.weights.compiled_swiglu,
+            attention_inputs,
+            &residual_rows,
+            &normalized_rows,
+            next_norm_weight,
+            &rms_epsilon_array,
+            is_final_layer,
+        )?;
+        normalized_rows = next_normalized;
+        if let Some(next_residual) = next_residual {
+            residual_rows = next_residual;
+        }
+    }
+    Ok(normalized_rows)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_fused_convolved_drafter_layer(
+    runtime: &MlxRuntime,
+    layer: &DrafterLayerWeights,
+    kernel: &GroupedDynamicConvolutionKernel,
+    compiled_swiglu: &MlxCompiledSwiGlu,
+    attention_inputs: LayerAttentionInputs<'_>,
+    residual_rows: &MlxArray,
+    normalized_input: &MlxArray,
+    next_norm_weight: &MlxArray,
+    rms_epsilon_array: &MlxArray,
+    is_final_layer: bool,
+) -> Result<(Option<MlxArray>, MlxArray), MlxRuntimeError> {
+    let epsilon = attention_inputs.configuration.rms_norm_epsilon;
+    let convolutions = layer
+        .convolutions
+        .as_ref()
+        .expect("all layers verified convolved");
+    let attention_input = convolve_sublayer_input(
+        runtime,
+        &convolutions.attention,
+        Some(kernel),
+        normalized_input,
+    )?;
+    let attended = attend(
+        runtime,
+        layer,
+        attention_inputs,
+        &attention_input.convolved_rows,
+    )?;
+    let (after_attention, normalized_mlp_input) = convolve_sublayer_output_add_and_rms_norm(
+        runtime,
+        &convolutions.attention,
+        Some(kernel),
+        &attended,
+        &attention_input.predicted_kernels,
+        residual_rows,
+        &layer.post_attention_normalization,
+        rms_epsilon_array,
+        epsilon,
+        true,
+        false,
+    )?;
+    let after_attention = after_attention.expect("emit_residual=true returns residual");
+    let mlp_input = convolve_sublayer_input(
+        runtime,
+        &convolutions.mlp,
+        Some(kernel),
+        &normalized_mlp_input,
+    )?;
+    let mlp_output = swiglu(runtime, layer, compiled_swiglu, &mlp_input.convolved_rows)?;
+    convolve_sublayer_output_add_and_rms_norm(
+        runtime,
+        &convolutions.mlp,
+        Some(kernel),
+        &mlp_output,
+        &mlp_input.predicted_kernels,
+        &after_attention,
+        next_norm_weight,
+        rms_epsilon_array,
+        epsilon,
+        !is_final_layer,
+        is_final_layer,
+    )
 }
 
 // The drafter computes in its weights' own dtype, whatever its target runs

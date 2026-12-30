@@ -330,6 +330,13 @@ measurements:
     features: ["direct-mlx", "performance-measurement"]
     case_budget_seconds: 240
     builds_workspace_binaries: false
+  - name: qwen4-dflash2-round-kernels-verdict
+    description: "Paired 12-round GPU verdicts for Qwen 4 DFlash2 speculative round kernels (#3645): fused Stage-1 conv+residual+RMSNorm, zero-concat shortlist top-K + dynamic-ring merge, and GPU ancestor-penalized keyed Gumbel-max sampling. No model; under two minutes."
+    test: "performance_measurement"
+    filter: "qwen4_dflash2_round_kernels_verdict"
+    features: ["direct-mlx", "performance-measurement"]
+    case_budget_seconds: 240
+    builds_workspace_binaries: false
   - name: qwen4-mtp-payoff
     description: "Profiles Qwen 4 MTP head draft-step cost vs. target verify cost (M=1..4) at 16K sparse context, verifies single-wait zero-readback target verify, and prints break-even acceptance thresholds (#3102). Needs --configuration."
     test: "prism_hadamard"

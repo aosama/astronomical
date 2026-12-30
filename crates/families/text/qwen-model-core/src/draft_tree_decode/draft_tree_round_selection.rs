@@ -14,7 +14,7 @@ use mlx_bridge::MlxArray;
 use text_generation::execution_error::TextExecutionError;
 
 use super::draft_round_target::DraftRoundTarget;
-use super::draft_tree_round::{DraftSession, DraftTreeRoundRequest, prune_tree_if_requested};
+use super::draft_tree_round::{DraftSession, DraftTreeRoundRequest};
 use super::engine_draft_runtime::Qwen3_5SpeculativeDraftRuntime;
 use super::shortlist_candidates::score_shortlist_candidates;
 use super::speculation_session_admission::VerificationTokenChoice;
@@ -110,6 +110,34 @@ fn sampling_noise_and_temperature(
             Some(keyed_noise as &dyn KeyedNoise),
             f64::from(temperature_thousandths) / 1_000.0,
         ),
+    }
+}
+
+fn prune_tree_if_requested(
+    tree: &mut DraftTree,
+    round_request: &DraftTreeRoundRequest,
+    sunk_draft_ms: f64,
+) {
+    if let Some(policy_input) = round_request.policy_input {
+        let decision = policy_input.policy.select_tree_verify_rows_after_draft(
+            policy_input.candidate_widths,
+            &tree.parent_indices,
+            &tree.reach_probabilities,
+            policy_input.available_headroom_bytes,
+            policy_input.marginal_bytes_per_extra_row,
+            sunk_draft_ms,
+        );
+        tree.truncate_to(decision.verify_row_count.saturating_sub(1));
+        return;
+    }
+    if let Some(cost_model) = round_request.renewal_reward_cost_model
+        && tree.token_ids.len() > 1
+    {
+        // Keep at least one draft node because the DFlash forward already ran.
+        let kept_nodes = tree
+            .prefix_for_renewal_reward(tree.token_ids.len(), cost_model)
+            .max(1);
+        tree.truncate_to(kept_nodes);
     }
 }
 

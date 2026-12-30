@@ -199,11 +199,7 @@ impl Qwen3_5Model {
             request_decoder_state,
             |request_decoder_state| {
                 self.forward_linear_chain_with_taps(
-                    token_ids,
-                    round_tree.anchor_position,
-                    round_tree.tap_layer_ids,
-                    round_tree.target_token_choice,
-                    round_tree.retain_raw_logits_for_constraints,
+                    &round_tree,
                     request_decoder_state,
                     performance_attribution,
                 )
@@ -291,22 +287,18 @@ impl Qwen3_5Model {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn forward_linear_chain_with_taps(
         &self,
-        token_ids: &[u32],
-        starting_position_tokens: u32,
-        tap_layer_ids: &[i32],
-        target_token_choice: crate::qwen3_5_core::draft_tree_decode::speculation_session_admission::VerificationTokenChoice,
-        retain_raw_logits_for_constraints: bool,
+        round_tree: &RoundTree<'_>,
         request_decoder_state: &mut RequestDecoderStateStack,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<Option<ForwardedLinearChainWithTaps>, TextExecutionError> {
-        self.begin_draft_tap_capture(tap_layer_ids, token_ids.len());
+        let token_ids = &round_tree.tree_rows.token_ids;
+        self.begin_draft_tap_capture(round_tree.tap_layer_ids, token_ids.len());
         let (lanes, per_row_logits, row_boundary_collector) = self
             .build_drafted_rows_graph_and_logits(
                 token_ids,
-                starting_position_tokens,
+                round_tree.anchor_position,
                 request_decoder_state,
                 performance_attribution,
             )?;
@@ -315,12 +307,8 @@ impl Qwen3_5Model {
                 description: "a requested DFlash target hidden-state tap was never captured",
             });
         };
-        let target_token_choices = build_target_token_choice_arrays(
-            &self.runtime,
-            &per_row_logits,
-            target_token_choice,
-            retain_raw_logits_for_constraints,
-        )?;
+        let target_token_choices =
+            build_target_token_choice_arrays(&self.runtime, &per_row_logits, round_tree)?;
         let mut extra_roots = Vec::with_capacity(2 + hidden_state_taps.len());
         crate::model::tree_verification_forward::append_target_token_choice_evaluation_arrays(
             &target_token_choices,
