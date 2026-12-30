@@ -54,7 +54,7 @@ const SHARED_BODY_SUFFIX: &str = "_body";
 /// root with `/` separators; `None` for a crate that may own no kernels.
 ///
 /// A format crate's owner is its name up to the first `-`
-/// (`jangtq2-qwen35` owns `jangtq2` kernels): the rest names the family the
+/// (`prism-hadamard` owns `prism` kernels): the rest names the variant the
 /// format is packed for, which the kernel does not depend on.
 pub fn crate_kernel_scope(crate_directory: &str) -> Option<CrateKernelScope> {
     let crate_directory = crate_directory.trim_end_matches('/');
@@ -86,7 +86,7 @@ pub fn crate_kernel_scope(crate_directory: &str) -> Option<CrateKernelScope> {
 
 impl CrateKernelScope {
     /// The prefix every Metal file of this crate starts with:
-    /// `astro_primitive_`, `astro_family_qwen35_`, `astro_format_jangtq2_`.
+    /// `astro_primitive_`, `astro_family_qwen35_`, `astro_format_prism_`.
     pub fn name_prefix(&self) -> String {
         let scope_word = match self.scope {
             KernelScope::Primitive => "primitive",

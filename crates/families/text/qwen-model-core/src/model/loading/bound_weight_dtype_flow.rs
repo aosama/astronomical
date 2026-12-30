@@ -321,7 +321,6 @@ fn affine_contract(affine_weights: &Qwen3_5AffineWeights) -> AffineDtypeContract
         Qwen3_5AffineWeights::Unquantized { weight } => AffineDtypeContract::Native {
             weight: weight.dtype(),
         },
-        Qwen3_5AffineWeights::Jangtq2Codebook { .. } => AffineDtypeContract::Jangtq2Codebook,
         Qwen3_5AffineWeights::Quantized {
             quantization_scales,
             quantization_biases,

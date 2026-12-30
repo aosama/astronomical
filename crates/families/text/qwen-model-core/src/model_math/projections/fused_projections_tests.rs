@@ -43,7 +43,6 @@ fn project_bound(
                 .matmul(activation, &transposed)
                 .expect("unquantized matmul")
         }
-        Qwen3_5AffineWeights::Jangtq2Codebook { .. } => panic!("unexpected codebook"),
     }
 }
 

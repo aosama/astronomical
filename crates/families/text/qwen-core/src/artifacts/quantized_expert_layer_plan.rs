@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::configuration::Qwen3_5Config;
-use crate::quantizations::mlx_quantization::{ModuleQuantizationProfile, ModuleWeightCodec};
+use crate::quantizations::mlx_quantization::ModuleQuantizationProfile;
 use engine_core::expert_paging::{
     quantized_expert_manifest::{
         ExpertManifestError, QuantizationMode, QuantizedExpertLayerPlan, QuantizedTensorSource,
@@ -120,7 +120,6 @@ pub fn build_quantized_expert_layer_plan_with_stored_names_and_safetensors_heade
     };
     let mut tensor_sources = Vec::new();
     let mut projection_quantization_modes = Vec::new();
-    let mut jangtq2_projection_rotations = Vec::new();
     for projection_name in PROJECTION_NAMES {
         let projection_collection = build_projection_source_collection(
             &plan_inputs,
@@ -129,19 +128,8 @@ pub fn build_quantized_expert_layer_plan_with_stored_names_and_safetensors_heade
         )?;
         tensor_sources.extend(projection_collection.tensor_sources);
         projection_quantization_modes.push(projection_collection.quantization_mode);
-        if let Some(rotation) = projection_collection.jangtq2_rotation {
-            jangtq2_projection_rotations.push((
-                (*projection_name).to_owned(),
-                to_engine_codebook_rotation(rotation),
-            ));
-        }
     }
-    assemble_expert_layer_plan(
-        &plan_inputs,
-        tensor_sources,
-        projection_quantization_modes,
-        jangtq2_projection_rotations,
-    )
+    assemble_expert_layer_plan(&plan_inputs, tensor_sources, projection_quantization_modes)
 }
 
 pub struct ProjectionStorageContract {
@@ -152,7 +140,6 @@ pub struct ProjectionStorageContract {
 }
 
 pub fn projection_storage_contract(
-    module_name: &str,
     projection_quantization_profile: ModuleQuantizationProfile,
 ) -> Result<ProjectionStorageContract, ExpertManifestError> {
     if projection_quantization_profile.is_unquantized() {
@@ -161,39 +148,6 @@ pub fn projection_storage_contract(
             quantization_group_size: 0,
             parameter_names: &["weight"],
             quantization_mode: QuantizationMode::Unquantized,
-        });
-    }
-    if projection_quantization_profile.is_jangtq2_codebook() {
-        // Codebook storage has no group concept and no `weight`/`scales`/`biases`
-        // trio: its on-disk tensors are the family's `tq2_packed` codes plus one
-        // float16 `tq2_scales` row scale. The family owns the supported widths and
-        // the decode; the plan only records the descriptor here.
-        let codebook_bits = i32::try_from(projection_quantization_profile.bits)
-            .map_err(|_| ExpertManifestError::InvalidBits)?;
-        let ModuleWeightCodec::Jangtq2CodebookQuantized { rotation } =
-            projection_quantization_profile.weight_codec
-        else {
-            return Err(ExpertManifestError::UnsupportedQuantizationMode {
-                mode: format!("{:?}", projection_quantization_profile.weight_codec),
-            });
-        };
-        let jangtq2_codebook_entry =
-            jangtq2_qwen35::configuration::Jangtq2WeightOverrideEntry::Codebook {
-                mode: jangtq2_qwen35::configuration::Jangtq2CodebookMode,
-                bits: projection_quantization_profile.bits,
-                rotation,
-            };
-        jangtq2_codebook_entry.validate().map_err(|source| {
-            ExpertManifestError::Jangtq2Contract {
-                module_name: module_name.to_owned(),
-                detail: source.to_string(),
-            }
-        })?;
-        return Ok(ProjectionStorageContract {
-            quantization_bits: codebook_bits,
-            quantization_group_size: 0,
-            parameter_names: &["tq2_packed", "tq2_scales"],
-            quantization_mode: QuantizationMode::Jangtq2Codebook,
         });
     }
     let quantization_bits = i32::try_from(projection_quantization_profile.bits)
@@ -221,11 +175,6 @@ pub fn layer_quantization_mode(
         .all(|quantization_mode| *quantization_mode == QuantizationMode::Unquantized)
     {
         QuantizationMode::Unquantized
-    } else if projection_quantization_modes
-        .iter()
-        .all(|quantization_mode| *quantization_mode == QuantizationMode::Jangtq2Codebook)
-    {
-        QuantizationMode::Jangtq2Codebook
     } else {
         QuantizationMode::Affine
     }
@@ -245,8 +194,7 @@ fn validate_quantized_tensor_source(
 ) -> Result<QuantizedTensorSource, ExpertManifestError> {
     let expected_exact_dtype = match (quantization_bits, parameter_name) {
         (0, _) => Some(SafetensorsDtype::BFloat16),
-        (_, "weight" | "tq2_packed") => Some(SafetensorsDtype::Uint32),
-        (_, "tq2_scales") => Some(SafetensorsDtype::Float16),
+        (_, "weight") => Some(SafetensorsDtype::Uint32),
         _ => None,
     };
     if let Some(expected_dtype) = expected_exact_dtype
@@ -269,8 +217,7 @@ fn validate_quantized_tensor_source(
             actual_dtype: tensor_entry.dtype,
         });
     }
-    let expected_tensor_rank = if parameter_name == "tq2_scales" { 2 } else { 3 };
-    if tensor_entry.shape.len() != expected_tensor_rank || tensor_entry.shape.contains(&0) {
+    if tensor_entry.shape.len() != 3 || tensor_entry.shape.contains(&0) {
         return Err(ExpertManifestError::InvalidShape {
             tensor_name: tensor_name.to_owned(),
         });
@@ -337,143 +284,6 @@ pub fn validate_projection_quantization_geometry(
         });
     }
     Ok(())
-}
-
-fn validate_projection_codebook_geometry(
-    module_name: &str,
-    projection_name: &str,
-    packed_source: &QuantizedTensorSource,
-    scales_source: &QuantizedTensorSource,
-    bit_width: i32,
-    quantization_profile: ModuleQuantizationProfile,
-    qwen3_5_config: &Qwen3_5Config,
-) -> Result<(), ExpertManifestError> {
-    let ModuleWeightCodec::Jangtq2CodebookQuantized { rotation } =
-        quantization_profile.weight_codec
-    else {
-        return Err(ExpertManifestError::UnsupportedQuantizationMode {
-            mode: format!("{:?}", quantization_profile.weight_codec),
-        });
-    };
-    let bit_width = u32::try_from(bit_width).map_err(|_| ExpertManifestError::InvalidBits)?;
-    let codebook_override_entry =
-        jangtq2_qwen35::configuration::Jangtq2WeightOverrideEntry::Codebook {
-            mode: jangtq2_qwen35::configuration::Jangtq2CodebookMode,
-            bits: bit_width,
-            rotation,
-        };
-    codebook_override_entry
-        .validate()
-        .map_err(|source| ExpertManifestError::Jangtq2Contract {
-            module_name: module_name.to_owned(),
-            detail: source.to_string(),
-        })?;
-
-    let (input_width, output_width) = if projection_name == "down_proj" {
-        (
-            qwen3_5_config.expert_intermediate_size(),
-            qwen3_5_config.hidden_size(),
-        )
-    } else {
-        (
-            qwen3_5_config.hidden_size(),
-            qwen3_5_config.expert_intermediate_size(),
-        )
-    };
-    let module_geometry = jangtq2_qwen35::artifacts::Jangtq2ModuleGeometry {
-        input_width,
-        output_width,
-        expert_count: qwen3_5_config.expert_count(),
-        affine_group_size: qwen3_5_config.default_quantization_group_size(),
-    };
-    let codebook_tensor_inventory = jangtq2_qwen35::artifacts::tensor_inventory_for_module(
-        module_name,
-        &codebook_override_entry,
-        &module_geometry,
-    )
-    .map_err(|source| ExpertManifestError::Jangtq2Contract {
-        module_name: module_name.to_owned(),
-        detail: source.to_string(),
-    })?;
-    for (source_tensor, expected_tensor) in [
-        (
-            packed_source,
-            &codebook_tensor_inventory.expected_tensors[0],
-        ),
-        (
-            scales_source,
-            &codebook_tensor_inventory.expected_tensors[1],
-        ),
-    ] {
-        if source_tensor.full_shape != expected_tensor.shape {
-            return Err(ExpertManifestError::Jangtq2TensorShapeMismatch {
-                module_name: module_name.to_owned(),
-                tensor_name: expected_tensor.tensor_name.clone(),
-                expected_shape: expected_tensor.shape.clone(),
-                actual_shape: source_tensor.full_shape.clone(),
-            });
-        }
-    }
-    Ok(())
-}
-
-/// Converts a jangtq2 codebook rotation descriptor into the format-neutral
-/// `engine-core` representation stored on `QuantizedExpertLayerPlan`.
-#[must_use]
-pub(crate) fn to_engine_codebook_rotation(
-    rotation: jangtq2_qwen35::configuration::Jangtq2CodebookRotation,
-) -> engine_core::expert_paging::CodebookActivationRotation {
-    match rotation {
-        jangtq2_qwen35::configuration::Jangtq2CodebookRotation::NoRotation => {
-            engine_core::expert_paging::CodebookActivationRotation::NoRotation
-        }
-        jangtq2_qwen35::configuration::Jangtq2CodebookRotation::Hadamard32 => {
-            engine_core::expert_paging::CodebookActivationRotation::Hadamard32
-        }
-    }
-}
-
-/// Converts the format-neutral `engine-core` activation rotation back into the
-/// jangtq2 kernel descriptor consumed by the Qwen3.5 decode and prefill paths.
-#[cfg(feature = "direct-mlx")]
-#[must_use]
-pub fn from_engine_codebook_rotation(
-    rotation: engine_core::expert_paging::CodebookActivationRotation,
-) -> jangtq2_qwen35::configuration::Jangtq2CodebookRotation {
-    match rotation {
-        engine_core::expert_paging::CodebookActivationRotation::NoRotation => {
-            jangtq2_qwen35::configuration::Jangtq2CodebookRotation::NoRotation
-        }
-        engine_core::expert_paging::CodebookActivationRotation::Hadamard32 => {
-            jangtq2_qwen35::configuration::Jangtq2CodebookRotation::Hadamard32
-        }
-    }
-}
-
-/// Returns the decoded output shapes for every jangtq2 codebook tensor in a
-/// layer plan for `selected_expert_count` routed experts.
-#[cfg(any(test, feature = "direct-mlx"))]
-pub fn jangtq2_decoded_weight_page_shapes(
-    layer_plan: &QuantizedExpertLayerPlan,
-    selected_expert_count: usize,
-) -> Result<Vec<Vec<usize>>, ExpertManifestError> {
-    layer_plan
-        .tensor_sources
-        .iter()
-        .filter(|tensor_source| tensor_source.parameter_name == "tq2_packed")
-        .map(|packed_tensor_source| {
-            let bit_width = u32::try_from(packed_tensor_source.quantization_bits)
-                .map_err(|_| ExpertManifestError::InvalidBits)?;
-            jangtq2_qwen35::codebook::decoded_weight_page_shape(
-                &packed_tensor_source.full_shape,
-                bit_width,
-                selected_expert_count,
-            )
-            .ok_or_else(|| ExpertManifestError::InvalidShape {
-                tensor_name: packed_tensor_source.tensor_name.clone(),
-            })
-        })
-        .collect()
 }
 
 #[cfg(test)]

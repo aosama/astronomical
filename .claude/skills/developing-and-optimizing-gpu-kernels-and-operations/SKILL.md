@@ -40,7 +40,7 @@ For a Qwen3.5 MoE pack such as **Tiel-Coder-35B-A3B-oQ6e-vision-MTP** (oQ6e, vis
 | Expert residency during prefill | Held whole model: no SSD expert pages. Streaming: operation-local pages; a complete layer may be held when the chunk routes all experts (#2221) | `forward.rs`, `held_prompt_expert_layer.rs`, `phase_aware_expert_residency.rs` |
 | Vision tower (when images present) | Runs once before layer-major text prefill; injects embeddings at image pads | `prefill_forward.rs`, vision path |
 
-**oQ6e Tiel on a probed M5 (held weights, typical 2,048–4,096 spans):** the prompt MoE path prefers the **6-bit tiled astro kernels** when there is no JangTQ2 activation rotation and average rows/expert meet the minimum. It does **not** take the 4-bit-only token-row gate/up split. MLX `gather_qmm` is the fallback, not the default on that Mac.
+**oQ6e Tiel on a probed M5 (held weights, typical 2,048–4,096 spans):** the prompt MoE path prefers the **6-bit tiled astro kernels** when average rows/expert meet the minimum. It does **not** take the 4-bit-only token-row gate/up split. MLX `gather_qmm` is the fallback, not the default on that Mac.
 
 Standing measurements: `cargo measure prefill-chunk-breakdown`, `measure prefill-served-chunk`, `measure prefill-between-layers`, `measure sorted-expert-tiled-layer-verdict`, `measure sorted-expert-matmul-served-chunk` (needs `--configuration` with the pack), `measure paged-prefill` for SSD streaming.
 

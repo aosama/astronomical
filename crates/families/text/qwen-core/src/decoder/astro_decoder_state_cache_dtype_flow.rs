@@ -27,7 +27,6 @@ pub enum AffineDtypeContract {
     Native {
         weight: MlxDtype,
     },
-    Jangtq2Codebook,
     Quantized {
         scales: MlxDtype,
         biases: MlxDtype,
@@ -210,9 +209,6 @@ pub fn embedding_output_dtype(
 ) -> Result<MlxDtype, TextExecutionError> {
     match embedding_contract {
         AffineDtypeContract::Native { weight } => Ok(*weight),
-        // A codebook page is never an embedding table; it only appears on the
-        // routed-expert path, whose products carry the activation dtype.
-        AffineDtypeContract::Jangtq2Codebook => Ok(MlxDtype::BFloat16),
         // MLX's graphics-processor affine dequantize primitive declares its output with the
         // scale dtype. Bias promotion occurs inside that declared output contract.
         AffineDtypeContract::Quantized { scales, .. } => Ok(*scales),
@@ -227,10 +223,6 @@ pub fn affine_output_dtype(
 ) -> Result<MlxDtype, TextExecutionError> {
     let affine_parameter_dtype = match affine_contract {
         AffineDtypeContract::Native { weight } => *weight,
-        // Codebook levels decode to bfloat16 weights on the materializing path
-        // and the fused kernel writes the activation dtype, so the product
-        // never widens past the bfloat16 contract of a native page.
-        AffineDtypeContract::Jangtq2Codebook => MlxDtype::BFloat16,
         AffineDtypeContract::Quantized { scales, biases } => {
             promote_floating_dtypes(*scales, *biases)?
         }
@@ -245,10 +237,9 @@ pub fn expert_projection_output_dtype(
     expert_layer_plan: &QuantizedExpertLayerPlan,
     projection_name: &str,
 ) -> Result<MlxDtype, TextExecutionError> {
-    if matches!(
-        expert_layer_plan.quantization_mode_for_projection(projection_name),
-        QuantizationMode::Unquantized | QuantizationMode::Jangtq2Codebook
-    ) {
+    if expert_layer_plan.quantization_mode_for_projection(projection_name)
+        == QuantizationMode::Unquantized
+    {
         return promote_floating_dtypes(activation_dtype, MlxDtype::BFloat16);
     }
     let scale_dtype = expert_parameter_dtype(expert_layer_plan, projection_name, "scales")?;

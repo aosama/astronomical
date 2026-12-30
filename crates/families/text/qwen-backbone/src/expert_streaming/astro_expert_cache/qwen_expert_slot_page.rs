@@ -73,9 +73,6 @@ impl ExpertSlotPage for Qwen3_5PagedExpertWeights {
             gate_projection: projection_over(&self.gate_projection, &mut arrays)?,
             up_projection: projection_over(&self.up_projection, &mut arrays)?,
             down_projection: projection_over(&self.down_projection, &mut arrays)?,
-            gate_activation_rotation: self.gate_activation_rotation,
-            up_activation_rotation: self.up_activation_rotation,
-            down_activation_rotation: self.down_activation_rotation,
             single_expert_views: std::rc::Rc::new(std::cell::OnceCell::new()),
         };
         match arrays.next() {
@@ -89,9 +86,6 @@ impl ExpertSlotPage for Qwen3_5PagedExpertWeights {
             gate_projection: self.gate_projection.retained_reference()?,
             up_projection: self.up_projection.retained_reference()?,
             down_projection: self.down_projection.retained_reference()?,
-            gate_activation_rotation: self.gate_activation_rotation,
-            up_activation_rotation: self.up_activation_rotation,
-            down_activation_rotation: self.down_activation_rotation,
             single_expert_views: std::rc::Rc::clone(&self.single_expert_views),
         })
     }
@@ -148,13 +142,6 @@ fn projection_over(
             quantization_biases: next_array()?,
             quantization_bits: *quantization_bits,
             quantization_group_size: *quantization_group_size,
-        },
-        Qwen3_5AffineWeights::Jangtq2Codebook {
-            codebook_bit_width, ..
-        } => Qwen3_5AffineWeights::Jangtq2Codebook {
-            packed_code_words: next_array()?,
-            row_scales: next_array()?,
-            codebook_bit_width: *codebook_bit_width,
         },
     })
 }
@@ -236,9 +223,12 @@ fn write_projection_into_slot(
                 packed_weight: source_packed,
                 quantization_scales: source_scales,
                 quantization_biases: source_biases,
-                ..
+                quantization_bits: source_quantization_bits,
+                quantization_group_size: source_quantization_group_size,
             },
-        ) => {
+        ) if quantization_bits == source_quantization_bits
+            && quantization_group_size == source_quantization_group_size =>
+        {
             let packed =
                 write_row_into_slot(runtime, dest_packed, source_packed, source_row, slot)?;
             let scales =
@@ -251,38 +241,6 @@ fn write_projection_into_slot(
                 quantization_biases: biases,
                 quantization_bits: *quantization_bits,
                 quantization_group_size: *quantization_group_size,
-            })
-        }
-        (
-            Qwen3_5AffineWeights::Jangtq2Codebook {
-                packed_code_words: dest_packed_code_words,
-                row_scales: dest_row_scales,
-                codebook_bit_width,
-            },
-            Qwen3_5AffineWeights::Jangtq2Codebook {
-                packed_code_words: source_packed_code_words,
-                row_scales: source_row_scales,
-                codebook_bit_width: source_codebook_bit_width,
-            },
-        ) if codebook_bit_width == source_codebook_bit_width => {
-            let packed_code_words = write_row_into_slot(
-                runtime,
-                dest_packed_code_words,
-                source_packed_code_words,
-                source_row,
-                slot,
-            )?;
-            let row_scales = write_row_into_slot(
-                runtime,
-                dest_row_scales,
-                source_row_scales,
-                source_row,
-                slot,
-            )?;
-            Ok(Qwen3_5AffineWeights::Jangtq2Codebook {
-                packed_code_words,
-                row_scales,
-                codebook_bit_width: *codebook_bit_width,
             })
         }
         _ => Err(MlxRuntimeError::RuntimeOperation {

@@ -4,10 +4,9 @@ use super::*;
 /// enabled storage by position, exactly as the counter catalog does, so a
 /// catalog entry out of declaration order (or one that never reached `ALL`)
 /// mislabels one operation's timing and drops another. The final-variant pin
-/// mirrors the counter guard: a mid-enum insertion like
-/// `Jangtq2ActivationRotationHadamard32` shifts later discriminants without
-/// breaking anything today, but a future edit that appends a variant and
-/// forgets `COUNT`'s derivation would leave it unaddressable.
+/// mirrors the counter guard: a mid-enum insertion shifts later discriminants
+/// without breaking anything today, but a future edit that appends a variant
+/// and forgets `COUNT`'s derivation would leave it unaddressable.
 #[test]
 fn should_keep_operation_catalog_positions_aligned_with_report_storage() {
     assert_eq!(

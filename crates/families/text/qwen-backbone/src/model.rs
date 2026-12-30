@@ -9,8 +9,6 @@ mod prefill;
 mod speculative;
 
 #[cfg(feature = "direct-mlx")]
-use decode::in_graph_lookup_admission;
-#[cfg(feature = "direct-mlx")]
 use decode::in_graph_route_lookup;
 #[cfg(feature = "direct-mlx")]
 pub use decode::in_graph_table_serving;

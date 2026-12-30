@@ -24,8 +24,6 @@ use mlx_bridge::MlxArray;
 use runtime_integration::MlxRuntimeError;
 use text_generation::execution_error::TextExecutionError;
 
-use jangtq2_qwen35::configuration::Jangtq2CodebookRotation;
-
 use crate::PerformanceAttribution;
 use crate::expert_streaming::expert_pager::Qwen3_5PagedExpertWeights;
 use crate::model::Qwen3_5Model;
@@ -65,9 +63,6 @@ fn whole_head_expert_page(
         gate_projection: experts.gate_projection.retained_reference()?,
         up_projection: experts.up_projection.retained_reference()?,
         down_projection: experts.down_projection.retained_reference()?,
-        gate_activation_rotation: Jangtq2CodebookRotation::NoRotation,
-        up_activation_rotation: Jangtq2CodebookRotation::NoRotation,
-        down_activation_rotation: Jangtq2CodebookRotation::NoRotation,
         single_expert_views: std::rc::Rc::clone(&experts.single_expert_views),
     })
 }

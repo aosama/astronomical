@@ -20,7 +20,6 @@ use crate::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5AffineWeights
 use crate::sorted_expert_matmul::{
     ExpertStack, SortedExpertProjectionError, sorted_expert_quantized_matmul_from_token_rows,
 };
-use jangtq2_qwen35::configuration::Jangtq2CodebookRotation;
 
 /// The fewest sorted rows per expert, on average, at which a chunk takes the
 /// sorted-expert matmul. Its gain was measured on 2,048-token chunks (64 rows
@@ -31,8 +30,8 @@ pub(in crate::model) const MINIMUM_AVERAGE_ROWS_PER_EXPERT: usize = 32;
 impl Qwen3_5Model {
     /// `(gate, up)` outputs `[assignments, 1, intermediate]` in sorted order,
     /// or `None` when this chunk keeps MLX's route: no proven kernel, an
-    /// unsorted or short chunk, rotated activations, or weights the kernel
-    /// does not read (it refuses them rather than misread them).
+    /// unsorted or short chunk, or weights the kernel does not read (it
+    /// refuses them rather than misread them).
     pub(in crate::model) fn token_row_gate_and_up(
         &self,
         hidden_states: &MlxArray,
@@ -58,12 +57,7 @@ impl Qwen3_5Model {
             return Ok(None);
         };
         let assignment_count = selected_expert_indices.element_count();
-        let rotations_absent = paged_expert_weights.gate_activation_rotation
-            == Jangtq2CodebookRotation::NoRotation
-            && paged_expert_weights.up_activation_rotation == Jangtq2CodebookRotation::NoRotation;
-        if !rotations_absent
-            || assignment_count
-                < MINIMUM_AVERAGE_ROWS_PER_EXPERT * self.config.expert_count() as usize
+        if assignment_count < MINIMUM_AVERAGE_ROWS_PER_EXPERT * self.config.expert_count() as usize
         {
             return Ok(None);
         }

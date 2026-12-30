@@ -163,9 +163,7 @@ fn eligible_row_count(bound_weights: &Qwen3_5AffineWeights, minimum_rows: i32) -
             let row_count = weight.shape().first().copied().unwrap_or(0);
             (row_count >= minimum_rows).then_some(row_count)
         }
-        Qwen3_5AffineWeights::Quantized { .. } | Qwen3_5AffineWeights::Jangtq2Codebook { .. } => {
-            None
-        }
+        Qwen3_5AffineWeights::Quantized { .. } => None,
     }
 }
 
@@ -208,10 +206,6 @@ fn dequantize_row_range(
             Ok(runtime.slice(weight, &[row_start, 0], &[row_end, column_count], &[1, 1])?)
         }
         Qwen3_5AffineWeights::Quantized { .. } => unreachable!("handled above"),
-        Qwen3_5AffineWeights::Jangtq2Codebook { .. } => Err(MlxRuntimeError::RuntimeOperation {
-            operation: "dequantize output head for coarse draft copy",
-            description: "codebook weights cannot be converted to a coarse draft head".to_owned(),
-        }),
     }
 }
 
@@ -253,10 +247,6 @@ fn rescore_exact_rows(
             Ok(runtime.matmul(head_states, &transposed)?)
         }
         Qwen3_5AffineWeights::Quantized { .. } => unreachable!("handled above"),
-        Qwen3_5AffineWeights::Jangtq2Codebook { .. } => Err(MlxRuntimeError::RuntimeOperation {
-            operation: "rescore coarse draft candidates against exact output head",
-            description: "codebook weights do not support row-gathered rescoring".to_owned(),
-        }),
     }
 }
 

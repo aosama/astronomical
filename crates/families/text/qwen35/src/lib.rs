@@ -18,9 +18,6 @@ pub use qwen_model_core::kernel_capability;
 // `crates/weight-formats/`; this alias preserves internal module paths.
 pub use ::prism_hadamard as prism_hadamard_qwen35;
 
-// The jangtq2 weight family lives in its own crate,
-// `jangtq2-qwen35` (issue #1427); the streaming integration
-// (page loading, slot writes, dispatch) stays here and consumes its types.
 pub mod qwen3_5_core;
 
 // Qwen3.8-Flash-Next (`qwen4_exp`), served as a generation of the Qwen 3.5

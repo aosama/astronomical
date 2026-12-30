@@ -4,7 +4,6 @@ use serde::Deserialize;
 
 use crate::configuration::Qwen3_5FeedForwardArchitecture;
 use crate::configuration::config_validation::{Qwen3_5ConfigError, validate_exact_value};
-use jangtq2_qwen35::configuration::Jangtq2WeightOverrideEntry;
 
 const EXPECTED_QUANTIZATION_MODE: &str = "affine";
 
@@ -18,29 +17,6 @@ pub const fn is_mlx_affine_quantization_group_size_supported(group_size: u32) ->
     matches!(group_size, 32 | 64 | 128)
 }
 
-/// Physical codec one module's weights are stored with.
-///
-/// The affine codec is the default and covers everything the stock loader
-/// understands today. The codebook codec carries only the descriptor the
-/// jangtq2 family needs; every rule about that format lives in the family
-/// folder, and consumers branch on this enum exactly once, at the point
-/// where storage becomes tensor shapes or decode work — via
-/// [`ModuleQuantizationProfile::is_jangtq2_codebook`] plus delegation to the
-/// family, never by matching the variant inside consumer logic.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum ModuleWeightCodec {
-    /// Standard MLX affine quantization: packed `uint32` weights plus
-    /// per-group scales and biases.
-    #[default]
-    MlxAffineQuantized,
-    /// JANGTQ v2 codebook storage: expert-stacked packed codes with one
-    /// `float16` scale per expert row and an activation-side rotation.
-    Jangtq2CodebookQuantized {
-        /// The rotation the decode path must apply to activations.
-        rotation: jangtq2_qwen35::configuration::Jangtq2CodebookRotation,
-    },
-}
-
 /// Per-module quantization profile carrying both bit width and group size.
 ///
 /// Each quantized module in a Qwen3.5 model can have its own bit width
@@ -50,13 +26,10 @@ pub enum ModuleWeightCodec {
 /// A profile with `bits = 0` indicates an unquantized module stored as
 /// bfloat16 (no scales/biases tensors on disk), used for native
 /// floating-point modules inside an otherwise affine-quantized model.
-/// A profile with the codebook codec carries the jangtq2 bit width and
-/// rotation with `group_size = 0` — codebook storage has no group concept.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ModuleQuantizationProfile {
     pub bits: u32,
     pub group_size: u32,
-    pub weight_codec: ModuleWeightCodec,
 }
 
 impl ModuleQuantizationProfile {
@@ -69,42 +42,10 @@ impl ModuleQuantizationProfile {
         self.bits == 0
     }
 
-    /// Returns true when the module is stored in the jangtq2 codebook format.
-    #[must_use]
-    pub const fn is_jangtq2_codebook(&self) -> bool {
-        matches!(
-            self.weight_codec,
-            ModuleWeightCodec::Jangtq2CodebookQuantized { .. }
-        )
-    }
-
-    /// Creates an affine profile, the codec for every storage the stock
-    /// affine loader understands (including `bits = 0` unquantized modules).
-    ///
-    /// Building profiles exclusively through the constructors keeps the
-    /// codec/group-size invariant (codebook profiles always carry
-    /// `group_size = 0`) in one place instead of four scattered literals.
+    /// Creates an affine profile, including `bits = 0` unquantized modules.
     #[must_use]
     pub const fn affine(bits: u32, group_size: u32) -> Self {
-        Self {
-            bits,
-            group_size,
-            weight_codec: ModuleWeightCodec::MlxAffineQuantized,
-        }
-    }
-
-    /// Creates a jangtq2 codebook profile with the family's no-group
-    /// sentinel (`group_size = 0`).
-    #[must_use]
-    pub const fn jangtq2_codebook(
-        bits: u32,
-        rotation: jangtq2_qwen35::configuration::Jangtq2CodebookRotation,
-    ) -> Self {
-        Self {
-            bits,
-            group_size: 0,
-            weight_codec: ModuleWeightCodec::Jangtq2CodebookQuantized { rotation },
-        }
+        Self { bits, group_size }
     }
 
     /// Creates an unquantized profile (bits=0, group_size=0) indicating bfloat16 storage.
@@ -112,6 +53,74 @@ impl ModuleQuantizationProfile {
     pub const fn unquantized() -> Self {
         Self::affine(0, 0)
     }
+}
+
+/// One per-module quantization override entry inside an MLX `quantization` map.
+///
+/// Two wire shapes coexist in MLX checkpoints:
+/// - `{"bits": 8, "group_size": 64}` (with optional redundant `"mode": "affine"`
+///   emitted by oQ artifacts) for an affine override.
+/// - `false` / `true` boolean loader flags (`false` = unquantized native float,
+///   `true` = use document defaults).
+///
+/// Unknown modes fail closed instead of falling through to affine parsing.
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum MlxWeightOverrideEntry {
+    Affine { bits: u32, group_size: u32 },
+    LoaderFlag(bool),
+}
+
+impl<'de> Deserialize<'de> for MlxWeightOverrideEntry {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let wire_value = serde_json::Value::deserialize(deserializer)?;
+        parse_mlx_weight_override_value(&wire_value).map_err(serde::de::Error::custom)
+    }
+}
+
+fn parse_mlx_weight_override_value(
+    wire_value: &serde_json::Value,
+) -> Result<MlxWeightOverrideEntry, String> {
+    if let Some(loader_flag) = wire_value.as_bool() {
+        return Ok(MlxWeightOverrideEntry::LoaderFlag(loader_flag));
+    }
+    let Some(wire_object) = wire_value.as_object() else {
+        return Err("a quantization override entry must be an object or a boolean flag".to_owned());
+    };
+    validate_override_mode(wire_object)?;
+    let bits = required_u32_field(wire_object, "bits", "bit width")?;
+    let group_size = required_u32_field(wire_object, "group_size", "group size")?;
+    Ok(MlxWeightOverrideEntry::Affine { bits, group_size })
+}
+
+fn validate_override_mode(
+    wire_object: &serde_json::Map<String, serde_json::Value>,
+) -> Result<(), String> {
+    let Some(mode_value) = wire_object.get("mode") else {
+        return Ok(());
+    };
+    match mode_value.as_str() {
+        Some(EXPECTED_QUANTIZATION_MODE) => Ok(()),
+        Some(unknown_mode) => Err(format!(
+            "unknown quantization mode `{unknown_mode}`; only `{EXPECTED_QUANTIZATION_MODE}` is supported"
+        )),
+        None => Err("quantization override `mode` must be a string".to_owned()),
+    }
+}
+
+fn required_u32_field(
+    wire_object: &serde_json::Map<String, serde_json::Value>,
+    field_name: &str,
+    field_label: &str,
+) -> Result<u32, String> {
+    let raw_value = wire_object
+        .get(field_name)
+        .and_then(serde_json::Value::as_u64)
+        .ok_or_else(|| format!("an affine quantization entry requires {field_name}"))?;
+    u32::try_from(raw_value)
+        .map_err(|_| format!("an affine quantization entry requires a small {field_label}"))
 }
 
 /// Text config fields needed by the quantization validator.
@@ -129,22 +138,13 @@ pub trait QuantizationConfigSource {
 /// Supports both the uniform layout (explicit overrides for every module) and
 /// the sparse layout (overrides only where a module differs from the default
 /// `bits` and `group_size`).
-///
-/// Per-module override entries parse through the jangtq2 family's entry
-/// type, which owns the three wire shapes that coexist in quantized bundles:
-/// MLX affine objects, jangtq2 codebook objects, and MLX loader boolean
-/// flags. Affine entries resolve into ordinary affine profiles exactly as
-/// they always have; codebook entries resolve into profiles whose codec
-/// names the jangtq2 family, which owns every format rule downstream
-/// (tensor inventory shapes and, once its serving integration lands, the
-/// per-expert decode).
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 pub struct MlxQuantizationDocument {
     group_size: u32,
     bits: u32,
     mode: String,
     #[serde(flatten)]
-    module_overrides: BTreeMap<String, Jangtq2WeightOverrideEntry>,
+    module_overrides: BTreeMap<String, MlxWeightOverrideEntry>,
 }
 
 impl MlxQuantizationDocument {
@@ -217,23 +217,17 @@ impl MlxQuantizationDocument {
         let mut quantized_module_profiles = BTreeMap::new();
         for module_name in all_module_names {
             let module_profile = match canonical_overrides.get(&module_name) {
-                Some(Jangtq2WeightOverrideEntry::Affine { bits, group_size }) => {
+                Some(MlxWeightOverrideEntry::Affine { bits, group_size }) => {
                     ModuleQuantizationProfile::affine(*bits, *group_size)
                 }
                 // A `false` flag marks native floating-point storage — the
                 // same bits=0 convention the shard-index resolver produces.
-                Some(Jangtq2WeightOverrideEntry::LoaderFlag(false)) => {
+                Some(MlxWeightOverrideEntry::LoaderFlag(false)) => {
                     ModuleQuantizationProfile::unquantized()
                 }
                 // A `true` flag defers to the document defaults, exactly
                 // like an unlisted module.
-                Some(Jangtq2WeightOverrideEntry::LoaderFlag(true)) | None => default_profile,
-                // Codebook storage carries its bit width and rotation; the
-                // format's tensor shapes and decode rules belong to the
-                // jangtq2 family, reached through the profile's codec.
-                Some(Jangtq2WeightOverrideEntry::Codebook { bits, rotation, .. }) => {
-                    ModuleQuantizationProfile::jangtq2_codebook(*bits, *rotation)
-                }
+                Some(MlxWeightOverrideEntry::LoaderFlag(true)) | None => default_profile,
             };
             quantized_module_profiles.insert(module_name, module_profile);
         }
@@ -243,7 +237,7 @@ impl MlxQuantizationDocument {
 
     fn validated_canonical_overrides(
         &self,
-    ) -> Result<BTreeMap<String, &Jangtq2WeightOverrideEntry>, Qwen3_5ConfigError> {
+    ) -> Result<BTreeMap<String, &MlxWeightOverrideEntry>, Qwen3_5ConfigError> {
         let mut canonical_overrides = BTreeMap::new();
         for (module_name, weight_override) in &self.module_overrides {
             validate_weight_override(module_name, weight_override)?;
@@ -265,16 +259,10 @@ impl MlxQuantizationDocument {
 
 fn validate_weight_override(
     module_name: &str,
-    weight_override: &Jangtq2WeightOverrideEntry,
+    weight_override: &MlxWeightOverrideEntry,
 ) -> Result<(), Qwen3_5ConfigError> {
-    let Jangtq2WeightOverrideEntry::Affine { bits, group_size } = weight_override else {
-        return weight_override.validate().map_err(|jangtq2_error| {
-            Qwen3_5ConfigError::InvalidConfigValueDynamic {
-                description: format!(
-                    "quantization module override `{module_name}`: {jangtq2_error}"
-                ),
-            }
-        });
+    let MlxWeightOverrideEntry::Affine { bits, group_size } = weight_override else {
+        return Ok(());
     };
     if !is_mlx_affine_quantization_bit_width_supported(*bits) {
         return Err(Qwen3_5ConfigError::UnsupportedQuantizationOverrideBits {

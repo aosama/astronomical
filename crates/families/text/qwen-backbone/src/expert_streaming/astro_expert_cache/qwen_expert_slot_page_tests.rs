@@ -1,7 +1,7 @@
 //! Direct-MLX contracts for `astro_expert_cache` table slot writes of packed
-//! jangtq2 codebook pages: the table keeps packed codes and row scales (never a
-//! decoded copy), a row write moves one expert's codes and scales, and table
-//! growth materializes weights and single-expert views in one GPU sync.
+//! affine pages: the table stays packed, a row write moves one expert's packed
+//! words, scales, and biases, mismatched encodings or widths are rejected, and
+//! table growth materializes weights and single-expert views in one GPU sync.
 
 use super::qwen_expert_slot_page::write_expert_into_slot;
 use super::*;
@@ -13,24 +13,21 @@ use runtime_integration::MlxRuntime;
 use serial_test::file_serial;
 
 const OUTPUT_ROWS: usize = 2;
-/// One 32-code group at 2 bits: two uint32 words per row.
-const WORDS_PER_ROW: usize = 2;
-const TWO_BIT_WIDTH: u32 = 2;
-const THREE_BIT_WIDTH: u32 = 3;
+const PACKED_WORDS_PER_ROW: usize = 8;
+const SCALE_GROUPS_PER_ROW: usize = 1;
+const FOUR_BIT_WIDTH: i32 = 4;
+const EIGHT_BIT_WIDTH: i32 = 8;
+const GROUP_SIZE: i32 = 64;
 
-fn unrotated_test_page(
+fn test_page(
     gate_projection: Qwen3_5AffineWeights,
     up_projection: Qwen3_5AffineWeights,
     down_projection: Qwen3_5AffineWeights,
 ) -> Qwen3_5PagedExpertWeights {
-    let no_rotation = jangtq2_qwen35::configuration::Jangtq2CodebookRotation::NoRotation;
     Qwen3_5PagedExpertWeights {
         gate_projection,
         up_projection,
         down_projection,
-        gate_activation_rotation: no_rotation,
-        up_activation_rotation: no_rotation,
-        down_activation_rotation: no_rotation,
         single_expert_views: std::rc::Rc::new(std::cell::OnceCell::new()),
     }
 }
@@ -48,91 +45,97 @@ fn native_page(runtime: &MlxRuntime, expert_count: usize) -> Qwen3_5PagedExpertW
             )
             .expect("the test projection should be valid"),
     };
-    unrotated_test_page(
+    test_page(
         native_projection(1.0),
         native_projection(2.0),
         native_projection(3.0),
     )
 }
 
-/// One packed codebook projection whose words encode their own expert and
-/// row, tagged so the gate, up, and down pages carry distinct values.
-fn tagged_codebook_projection(
+/// One packed affine projection whose words encode their own expert and row,
+/// tagged so the gate, up, and down pages carry distinct values.
+fn tagged_affine_projection(
     runtime: &MlxRuntime,
     expert_count: usize,
-    codebook_bit_width: u32,
+    quantization_bits: i32,
     projection_tag: u32,
 ) -> Qwen3_5AffineWeights {
-    let packed_words: Vec<u32> = (0..expert_count * OUTPUT_ROWS * WORDS_PER_ROW)
+    let packed_words: Vec<u32> = (0..expert_count * OUTPUT_ROWS * PACKED_WORDS_PER_ROW)
         .map(|word_index| projection_tag * 1_000_000 + word_index as u32)
         .collect();
-    let packed_code_words = MlxArray::from_u32(
+    let packed_weight = MlxArray::from_u32(
         &packed_words,
         &[
             expert_count as i32,
             OUTPUT_ROWS as i32,
-            WORDS_PER_ROW as i32,
+            PACKED_WORDS_PER_ROW as i32,
         ],
     )
     .expect("the packed test page should upload");
-    let row_scales_host: Vec<f32> = (0..expert_count * OUTPUT_ROWS)
-        .map(|row_index| (projection_tag as f32) + (row_index as f32) / 8.0)
+    let scale_values: Vec<f32> = (0..expert_count * OUTPUT_ROWS * SCALE_GROUPS_PER_ROW)
+        .map(|group_index| (projection_tag as f32) + (group_index as f32) / 8.0)
         .collect();
-    let row_scales = runtime
+    let scales_shape = [
+        expert_count as i32,
+        OUTPUT_ROWS as i32,
+        SCALE_GROUPS_PER_ROW as i32,
+    ];
+    let quantization_scales = runtime
         .astype(
             &runtime
-                .array_from_f32(&row_scales_host, &[expert_count as i32, OUTPUT_ROWS as i32])
-                .expect("the row scales should upload"),
-            MlxDtype::Float16,
+                .array_from_f32(&scale_values, &scales_shape)
+                .expect("the affine scales should upload"),
+            MlxDtype::BFloat16,
         )
-        .expect("the row scales should convert to float16");
-    Qwen3_5AffineWeights::Jangtq2Codebook {
-        packed_code_words,
-        row_scales,
-        codebook_bit_width,
+        .expect("the affine scales should convert to bfloat16");
+    let quantization_biases = runtime
+        .zeros(&scales_shape, MlxDtype::BFloat16)
+        .expect("the affine biases should allocate");
+    Qwen3_5AffineWeights::Quantized {
+        packed_weight,
+        quantization_scales,
+        quantization_biases,
+        quantization_bits,
+        quantization_group_size: GROUP_SIZE,
     }
 }
 
-fn packed_codebook_page(
+fn tagged_affine_page(
     runtime: &MlxRuntime,
     expert_count: usize,
-    codebook_bit_width: u32,
+    quantization_bits: i32,
 ) -> Qwen3_5PagedExpertWeights {
-    let hadamard_rotation = jangtq2_qwen35::configuration::Jangtq2CodebookRotation::Hadamard32;
-    Qwen3_5PagedExpertWeights {
-        gate_projection: tagged_codebook_projection(runtime, expert_count, codebook_bit_width, 1),
-        up_projection: tagged_codebook_projection(runtime, expert_count, codebook_bit_width, 2),
-        down_projection: tagged_codebook_projection(runtime, expert_count, codebook_bit_width, 3),
-        gate_activation_rotation: hadamard_rotation,
-        up_activation_rotation: hadamard_rotation,
-        down_activation_rotation: hadamard_rotation,
-        single_expert_views: std::rc::Rc::new(std::cell::OnceCell::new()),
-    }
+    test_page(
+        tagged_affine_projection(runtime, expert_count, quantization_bits, 1),
+        tagged_affine_projection(runtime, expert_count, quantization_bits, 2),
+        tagged_affine_projection(runtime, expert_count, quantization_bits, 3),
+    )
 }
 
 fn packed_words_and_scales(
     runtime: &MlxRuntime,
     projection: &Qwen3_5AffineWeights,
-) -> (Vec<u32>, Vec<f32>, u32) {
+) -> (Vec<u32>, Vec<f32>, i32) {
     match projection {
-        Qwen3_5AffineWeights::Jangtq2Codebook {
-            packed_code_words,
-            row_scales,
-            codebook_bit_width,
+        Qwen3_5AffineWeights::Quantized {
+            packed_weight,
+            quantization_scales,
+            quantization_bits,
+            ..
         } => (
-            packed_code_words
+            packed_weight
                 .to_vec_u32()
                 .expect("the packed words should read back"),
             runtime
                 .array_to_vec_f32(
                     &runtime
-                        .astype(row_scales, MlxDtype::Float32)
-                        .expect("the row scales should widen"),
+                        .astype(quantization_scales, MlxDtype::Float32)
+                        .expect("the affine scales should widen"),
                 )
-                .expect("the row scales should read back"),
-            *codebook_bit_width,
+                .expect("the affine scales should read back"),
+            *quantization_bits,
         ),
-        other => panic!("the table must stay a packed codebook page, got {other:?}"),
+        other => panic!("the table must stay a packed affine page, got {other:?}"),
     }
 }
 
@@ -199,7 +202,7 @@ fn affine_quantized_projection(
 }
 
 fn affine_quantized_page(runtime: &MlxRuntime, expert_count: i32) -> Qwen3_5PagedExpertWeights {
-    unrotated_test_page(
+    test_page(
         affine_quantized_projection(runtime, expert_count, 16, 512),
         affine_quantized_projection(runtime, expert_count, 16, 512),
         affine_quantized_projection(runtime, expert_count, 512, 64),
@@ -208,24 +211,36 @@ fn affine_quantized_page(runtime: &MlxRuntime, expert_count: i32) -> Qwen3_5Page
 
 fn assert_slot_writer_rejects_mismatched_representations(
     runtime: &MlxRuntime,
-    two_bit_table: &mut Qwen3_5PagedExpertWeights,
-    two_bit_source: &Qwen3_5PagedExpertWeights,
+    four_bit_source: &Qwen3_5PagedExpertWeights,
 ) {
     let mut native_table = native_page(runtime, 2)
         .zeroed_table_like(runtime, 2)
         .expect("the native table should allocate");
     let native_mismatch_error =
-        write_expert_into_slot(runtime, &mut native_table, two_bit_source, 0, 0)
-            .expect_err("a packed codebook row cannot land in a bfloat16 table");
+        write_expert_into_slot(runtime, &mut native_table, four_bit_source, 0, 0)
+            .expect_err("a packed affine row cannot land in a bfloat16 table");
     assert!(
         native_mismatch_error
             .to_string()
             .contains("mismatched quantization")
     );
 
-    let three_bit_page = packed_codebook_page(runtime, 2, THREE_BIT_WIDTH);
+    let mut four_bit_table = four_bit_source
+        .zeroed_table_like(runtime, 2)
+        .expect("the four-bit table should allocate");
+    let native_source = native_page(runtime, 2);
+    let reverse_mismatch_error =
+        write_expert_into_slot(runtime, &mut four_bit_table, &native_source, 0, 0)
+            .expect_err("a native row cannot land in a packed affine table");
+    assert!(
+        reverse_mismatch_error
+            .to_string()
+            .contains("mismatched quantization")
+    );
+
+    let eight_bit_source = tagged_affine_page(runtime, 2, EIGHT_BIT_WIDTH);
     let width_mismatch_error =
-        write_expert_into_slot(runtime, two_bit_table, &three_bit_page, 0, 0)
+        write_expert_into_slot(runtime, &mut four_bit_table, &eight_bit_source, 0, 0)
             .expect_err("rows of another bit width must be rejected");
     assert!(
         width_mismatch_error
@@ -236,31 +251,32 @@ fn assert_slot_writer_rejects_mismatched_representations(
 
 #[test]
 #[file_serial]
-fn should_keep_codebook_tables_packed_write_single_slots_and_reject_mismatched_pages() {
+fn should_keep_affine_tables_packed_write_single_slots_and_reject_mismatched_pages() {
     let runtime = test_runtime();
-    let streamed_three_experts = packed_codebook_page(&runtime, 3, TWO_BIT_WIDTH);
-    let mut codebook_table = streamed_three_experts
+    let streamed_three_experts = tagged_affine_page(&runtime, 3, FOUR_BIT_WIDTH);
+    let mut affine_table = streamed_three_experts
         .zeroed_table_like(&runtime, 5)
         .expect("the astro_expert_cache table should allocate");
-    let (zero_words, zero_scales, codebook_bit_width) =
-        packed_words_and_scales(&runtime, &codebook_table.gate_projection);
-    assert_eq!(codebook_bit_width, TWO_BIT_WIDTH);
-    assert_eq!(zero_words.len(), 5 * OUTPUT_ROWS * WORDS_PER_ROW);
+    let (zero_words, zero_scales, quantization_bits) =
+        packed_words_and_scales(&runtime, &affine_table.gate_projection);
+    assert_eq!(quantization_bits, FOUR_BIT_WIDTH);
+    assert_eq!(zero_words.len(), 5 * OUTPUT_ROWS * PACKED_WORDS_PER_ROW);
     assert!(zero_words.iter().all(|word| *word == 0));
     assert!(zero_scales.iter().all(|scale| *scale == 0.0));
-    let packed_bytes_per_slot = (OUTPUT_ROWS * WORDS_PER_ROW * 4 + OUTPUT_ROWS * 2) as u64;
+    let packed_bytes_per_slot = (OUTPUT_ROWS * PACKED_WORDS_PER_ROW * 4
+        + 2 * OUTPUT_ROWS * SCALE_GROUPS_PER_ROW * 2) as u64;
     assert_eq!(
-        codebook_table.resident_payload_byte_count(),
+        affine_table.resident_payload_byte_count(),
         5 * 3 * packed_bytes_per_slot
     );
 
-    write_expert_into_slot(&runtime, &mut codebook_table, &streamed_three_experts, 2, 1)
+    write_expert_into_slot(&runtime, &mut affine_table, &streamed_three_experts, 2, 1)
         .expect("the row write should succeed");
     let (table_words, table_scales, _) =
-        packed_words_and_scales(&runtime, &codebook_table.down_projection);
+        packed_words_and_scales(&runtime, &affine_table.down_projection);
     let (source_words, source_scales, _) =
         packed_words_and_scales(&runtime, &streamed_three_experts.down_projection);
-    let row_word_count = OUTPUT_ROWS * WORDS_PER_ROW;
+    let row_word_count = OUTPUT_ROWS * PACKED_WORDS_PER_ROW;
     assert_eq!(
         &table_words[row_word_count..2 * row_word_count],
         &source_words[2 * row_word_count..3 * row_word_count]
@@ -276,11 +292,7 @@ fn should_keep_codebook_tables_packed_write_single_slots_and_reject_mismatched_p
                 .all(|word| *word == 0)
     );
 
-    assert_slot_writer_rejects_mismatched_representations(
-        &runtime,
-        &mut codebook_table,
-        &streamed_three_experts,
-    );
+    assert_slot_writer_rejects_mismatched_representations(&runtime, &streamed_three_experts);
     assert_page_rebuilds_and_rejects_mismatched_array_counts(&runtime);
 }
 

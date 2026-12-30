@@ -1,10 +1,7 @@
 //! Maps validated expert sources to the bytes one retained expert page holds.
 //!
-//! Every family retains its pages in source form: affine and native pages
-//! were always kept as loaded, and jangtq2 codebook pages now stay packed
-//! too (decoded bfloat16 cost eight times the bytes and kept the 122B
-//! bundle's expert set from fitting in RAM). The retained payload is
-//! therefore exactly the packed source bytes of the selected experts.
+//! Every family retains its pages in source form, so the retained payload is
+//! exactly the packed source bytes of the selected experts.
 
 use crate::expert_streaming::expert_pager::ExpertPagingError;
 use engine_core::expert_paging::QuantizedExpertLayerPlan;

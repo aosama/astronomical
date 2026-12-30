@@ -36,14 +36,14 @@ fn clean_layered_packages() -> Vec<(&'static str, &'static str, Vec<&'static str
             vec!["memory-policy", "runtime-integration"],
         ),
         (
-            "jangtq2-qwen35",
-            "crates/weight-formats/jangtq2-qwen35",
+            "prism-hadamard",
+            "crates/weight-formats/prism-hadamard",
             Vec::new(),
         ),
         (
             "qwen35",
             "crates/families/text/qwen35",
-            vec!["engine-core", "jangtq2-qwen35"],
+            vec!["engine-core", "prism-hadamard"],
         ),
         (
             "model-serving",

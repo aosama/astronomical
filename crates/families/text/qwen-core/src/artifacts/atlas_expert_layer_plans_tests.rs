@@ -115,7 +115,6 @@ fn layer_plan_reading(source_files: &[&str]) -> QuantizedExpertLayerPlan {
                 expert_capacity: 4,
             })
             .collect(),
-        jangtq2_projection_rotations: Vec::new(),
         expert_capacity: 4,
         quantization_bits: 4,
         quantization_group_size: 64,

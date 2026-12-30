@@ -7,7 +7,6 @@
 use crate::{
     AllocationAdmissionDecision, PerformanceAttribution, PerformanceCounter, PerformanceOperation,
 };
-use std::mem::size_of;
 
 use super::{ExpertPagingError, Qwen3_5ExpertPager, Qwen3_5PagedExpertWeights};
 use crate::expert_streaming::paged_expert_weights;
@@ -70,17 +69,6 @@ impl Qwen3_5ExpertPager {
     {
         let layer_plan = self.layer_plan(layer_index)?;
         let page_manifest = build_quantized_expert_page_manifest_from_plan(layer_plan, expert_ids)?;
-        let decoded_codebook_weight_shapes =
-            crate::qwen3_5_core::artifacts::quantized_expert_layer_plan::jangtq2_decoded_weight_page_shapes(
-                layer_plan,
-                expert_ids.len(),
-            )?;
-        let pending_page_allocation_bytes = pending_streamed_page_allocation_bytes(
-            page_manifest.payload_byte_count,
-            &decoded_codebook_weight_shapes,
-            request_shape.route_token_count,
-            self.decode_tokens_multiply_packed_pages(),
-        )?;
         let page_admission_label = streamed_page_admission_label(
             layer_index,
             expert_ids.len(),
@@ -91,7 +79,7 @@ impl Qwen3_5ExpertPager {
             runtime,
             self,
             (&page_admission_label, serving_phase),
-            pending_page_allocation_bytes,
+            page_manifest.payload_byte_count,
             performance_attribution,
         )?;
         let expert_read_metrics =
@@ -241,33 +229,6 @@ impl Qwen3_5ExpertPager {
             None => self.session_expert_read_metrics(),
         }
     }
-}
-
-/// Pure: the peak allocation this page must be admitted against.
-///
-/// A single decode token's page is multiplied in packed form by the fused
-/// gathered projection kernel, so only its source bytes are admitted. Every
-/// other page (multi-token prefill, or a worker whose kernel probe failed)
-/// decodes a transient bfloat16 copy at forward time: the memory owner then
-/// prices the persistent bfloat16 output with the packed page live throughout.
-fn pending_streamed_page_allocation_bytes(
-    page_payload_byte_count: u64,
-    decoded_codebook_weight_shapes: &[Vec<usize>],
-    route_token_count: i32,
-    decode_tokens_multiply_packed_pages: bool,
-) -> Result<u64, ExpertPagingError> {
-    let page_is_multiplied_packed = route_token_count == 1 && decode_tokens_multiply_packed_pages;
-    if page_is_multiplied_packed {
-        return Ok(page_payload_byte_count);
-    }
-    crate::memory::expert_page_peak_allocation_bytes(
-        page_payload_byte_count,
-        decoded_codebook_weight_shapes,
-        size_of::<u16>(),
-    )
-    .ok_or_else(|| ExpertPagingError::InvalidPagingPlan {
-        description: "expert page plus jangtq2 decoded output byte count overflowed".to_owned(),
-    })
 }
 
 /// Pure: names a streamed page in its admission decision. A refusal reads

@@ -12,10 +12,6 @@ mod tests;
 const PACKING_WORD_BITS: usize = 32;
 
 /// Generates the executable language-tensor metadata for a Qwen3.5 artifact.
-///
-/// Returns an error when a module's storage codec cannot be turned into an
-/// honest tensor contract — notably a jangtq2 codebook module whose shapes
-/// come from the family's contract rather than the affine grid.
 pub fn qwen3_5_language_tensor_profiles(
     qwen3_5_config: &Qwen3_5Config,
 ) -> Result<Vec<TensorProfile>, Qwen3_5ArtifactError> {
@@ -430,12 +426,7 @@ pub(super) fn append_qwen3_5_linear_attention_tensor_profiles(
     Ok(())
 }
 
-/// Appends the tensor profiles for one quantized module.
-///
-/// The codec decides the shape source: affine and unquantized profiles
-/// derive from the MLX affine grid exactly as before, while a jangtq2
-/// codebook profile delegates wholly to the jangtq2 family's tensor
-/// contract — this function never derives codebook shapes itself.
+/// Appends the tensor profiles for one quantized or unquantized module.
 pub fn append_qwen3_5_quantized_affine_tensor_profiles(
     tensor_profiles: &mut Vec<TensorProfile>,
     tensor_prefix: &str,
@@ -443,15 +434,6 @@ pub fn append_qwen3_5_quantized_affine_tensor_profiles(
     input_dimension: usize,
     quantization_profile: ModuleQuantizationProfile,
 ) -> Result<(), Qwen3_5ArtifactError> {
-    if quantization_profile.is_jangtq2_codebook() {
-        return append_jangtq2_codebook_tensor_profiles(
-            tensor_profiles,
-            tensor_prefix,
-            leading_dimensions,
-            input_dimension,
-            quantization_profile,
-        );
-    }
     if quantization_profile.is_unquantized() {
         let mut unquantized_weight_shape = leading_dimensions.to_vec();
         unquantized_weight_shape.push(input_dimension);
@@ -483,89 +465,6 @@ pub fn append_qwen3_5_quantized_affine_tensor_profiles(
         TensorDtype::AffineQuantizationFloat,
         scale_shape,
     ));
-    Ok(())
-}
-
-/// Appends the expert-stacked codebook tensors the jangtq2 family's contract
-/// prescribes: `tq2_packed` `uint32` codes and `tq2_scales` `float16` row
-/// scales, both stacked over every expert of the layer.
-///
-/// Leading dimensions distinguish the routed-expert projections (expert
-/// count, output width) from any hypothetical non-expert codebook module
-/// (output width alone, a single unstacked expert).
-fn append_jangtq2_codebook_tensor_profiles(
-    tensor_profiles: &mut Vec<TensorProfile>,
-    tensor_prefix: &str,
-    leading_dimensions: &[usize],
-    input_dimension: usize,
-    quantization_profile: ModuleQuantizationProfile,
-) -> Result<(), Qwen3_5ArtifactError> {
-    let (codebook_expert_count, codebook_output_dimension) = match leading_dimensions {
-        [expert_count, output_dimension] => (*expert_count as u32, *output_dimension as u32),
-        [output_dimension] => (1, *output_dimension as u32),
-        _ => {
-            return Err(Qwen3_5ArtifactError::Jangtq2TensorContract {
-                module_name: tensor_prefix.to_owned(),
-                source:
-                    jangtq2_qwen35::configuration::Jangtq2ConfigurationError::InputWidthNotPackingAligned {
-                        actual_input_width: input_dimension as u32,
-                        required_alignment_multiple: 1,
-                    },
-            });
-        }
-    };
-    let crate::quantizations::mlx_quantization::ModuleWeightCodec::Jangtq2CodebookQuantized {
-        rotation,
-    } = quantization_profile.weight_codec
-    else {
-        // The caller dispatches on the codec before delegating; this arm is
-        // unreachable by construction.
-        return Ok(());
-    };
-    let codebook_override_entry =
-        jangtq2_qwen35::configuration::Jangtq2WeightOverrideEntry::Codebook {
-            mode: jangtq2_qwen35::configuration::Jangtq2CodebookMode,
-            bits: quantization_profile.bits,
-            rotation,
-        };
-    // The affine group size is an affine-arm concern only; the codebook
-    // contract never consults it.
-    let codebook_module_geometry = jangtq2_qwen35::artifacts::Jangtq2ModuleGeometry {
-        input_width: input_dimension as u32,
-        output_width: codebook_output_dimension,
-        expert_count: codebook_expert_count,
-        affine_group_size: 64,
-    };
-    let codebook_tensor_inventory = jangtq2_qwen35::artifacts::tensor_inventory_for_module(
-        tensor_prefix,
-        &codebook_override_entry,
-        &codebook_module_geometry,
-    )
-    .map_err(|source| Qwen3_5ArtifactError::Jangtq2TensorContract {
-        module_name: tensor_prefix.to_owned(),
-        source,
-    })?;
-    for codebook_tensor_expectation in codebook_tensor_inventory.expected_tensors {
-        let contract_dtype = match codebook_tensor_expectation.element_kind {
-            jangtq2_qwen35::artifacts::ContractTensorElementKind::PackedUnsignedInteger32 => {
-                TensorDtype::UInt32
-            }
-            jangtq2_qwen35::artifacts::ContractTensorElementKind::CodebookScaleFloat16 => {
-                TensorDtype::Float16
-            }
-            jangtq2_qwen35::artifacts::ContractTensorElementKind::AffineCompanionBfloat16 => {
-                TensorDtype::AffineQuantizationFloat
-            }
-            jangtq2_qwen35::artifacts::ContractTensorElementKind::NativeWeightBfloat16 => {
-                TensorDtype::ModelFloat
-            }
-        };
-        tensor_profiles.push(qwen3_5_tensor_profile(
-            codebook_tensor_expectation.tensor_name,
-            contract_dtype,
-            codebook_tensor_expectation.shape,
-        ));
-    }
     Ok(())
 }
 

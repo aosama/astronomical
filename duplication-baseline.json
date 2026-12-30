@@ -1,8 +1,8 @@
 {
-  "production_repeated_lines": 3366,
+  "production_repeated_lines": 3360,
   "swift_production_repeated_lines": 66,
   "swift_test_repeated_lines": 83,
-  "test_repeated_lines": 7676,
+  "test_repeated_lines": 7571,
   "typescript_production_repeated_lines": 167,
   "typescript_test_repeated_lines": 254
 }

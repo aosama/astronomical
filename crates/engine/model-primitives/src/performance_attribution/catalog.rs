@@ -89,17 +89,6 @@ pub enum PerformanceOperation {
     DecodeMixtureOfValuesGraphicsProcessorCompletionWait,
     DecodeFeedForwardGraphicsProcessorCompletionWait,
     DecodeSharedExpertGraphicsProcessorCompletionWait,
-    /// One decode token's jangtq2 routed projection multiplied straight from
-    /// packed codes by the fused gathered projection kernel.
-    DecodeFusedJangtq2GatheredProjection,
-    /// A multi-token forward decoding one jangtq2 codebook page to a
-    /// transient bfloat16 copy before `gather_mm`.
-    Jangtq2CodebookPageDecode,
-    /// One blockwise Hadamard-32 rotation of expert-bound activations,
-    /// graph construction plus its synchronous evaluation (the rotation
-    /// materializes and detaches, so it owns real graphics-processor time
-    /// that no other operation would otherwise attribute).
-    Jangtq2ActivationRotationHadamard32,
     DecodeSamplingSpan,
     AttentionForwardSpan,
     SlidingWindowMaskConstruction,

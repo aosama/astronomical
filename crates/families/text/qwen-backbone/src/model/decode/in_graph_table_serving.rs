@@ -46,7 +46,6 @@ use mlx_bridge::{MlxArray, MlxDtype};
 
 use crate::expert_streaming::{TableReadThrough, TableRefusal};
 use crate::model::Qwen3_5Model;
-use crate::model::in_graph_lookup_admission::LayerNotLookedUp;
 use crate::model::in_graph_route_lookup::{
     InGraphForwardWindow, InGraphLayerOutcome, InGraphLookupTable, InGraphRouteLookup,
     SharedLayerOutcome,
@@ -98,7 +97,6 @@ pub struct InGraphServingCounts {
     pub layers_whose_table_holds_nothing: u64,
     pub layers_held_whole: u64,
     pub layers_the_reader_cannot_fill: u64,
-    pub layers_whose_page_would_decode: u64,
 }
 
 /// A model's in-graph serving: whether it is on, the forward in progress,
@@ -546,18 +544,6 @@ impl Qwen3_5Model {
         };
         let expert_capacity = partly_held_table.expert_capacity;
         let partly_held_table = partly_held_table.table;
-        // `[1, rows, experts per token]`: one row for a reply token, several
-        // for a drafted block, which a codebook page cannot multiply whole.
-        if !partly_held_table
-            .weights
-            .multiplies_complete_page_without_transient_decode(
-                selected_indices.shape()[1],
-                self.fused_jangtq2_gathered_projection_kernel.is_some(),
-            )
-        {
-            self.count_layer_not_looked_up(LayerNotLookedUp::PageWouldDecode);
-            return Ok(None);
-        }
         let outcome = Arc::new(SharedLayerOutcome::default());
         let table_slots = append_host_step(
             &[selected_indices],

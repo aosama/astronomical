@@ -5,7 +5,6 @@ use super::config::{
 };
 use super::quantizations::mlx_quantization::ModuleQuantizationProfile;
 use super::qwen4_exp_fields::Qwen4ExpArchitecture;
-use jangtq2_qwen35::configuration::Jangtq2RmsNormConvention;
 
 impl Qwen3_5Config {
     /// Which generation of the Qwen 3.5 layout this checkpoint is.
@@ -21,12 +20,6 @@ impl Qwen3_5Config {
             Qwen3_5ModelGeneration::Qwen4Exp(architecture) => Some(architecture),
             Qwen3_5ModelGeneration::Qwen3_5 => None,
         }
-    }
-
-    /// Returns the explicitly declared jangtq2 RMSNorm storage convention.
-    #[must_use]
-    pub const fn jangtq2_rms_norm_convention(&self) -> Option<Jangtq2RmsNormConvention> {
-        self.jangtq2_rms_norm_convention
     }
 
     /// Returns the activation dtype declared by the model config.

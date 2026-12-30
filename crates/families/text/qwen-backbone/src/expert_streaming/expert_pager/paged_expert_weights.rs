@@ -14,9 +14,6 @@ pub struct Qwen3_5PagedExpertWeights {
     pub gate_projection: Qwen3_5AffineWeights,
     pub up_projection: Qwen3_5AffineWeights,
     pub down_projection: Qwen3_5AffineWeights,
-    pub gate_activation_rotation: jangtq2_qwen35::configuration::Jangtq2CodebookRotation,
-    pub up_activation_rotation: jangtq2_qwen35::configuration::Jangtq2CodebookRotation,
-    pub down_activation_rotation: jangtq2_qwen35::configuration::Jangtq2CodebookRotation,
     /// Lazily populated evaluated 1-expert offset-0 views over the stacked
     /// affine buffers, shared across retained handles of the same page and
     /// reset whenever the page's underlying arrays are replaced.
@@ -59,9 +56,6 @@ impl Qwen3_5PagedExpertWeights {
                 &self.down_projection,
                 &slot_index_array,
             )?,
-            gate_activation_rotation: self.gate_activation_rotation,
-            up_activation_rotation: self.up_activation_rotation,
-            down_activation_rotation: self.down_activation_rotation,
             single_expert_views: Rc::new(OnceCell::new()),
         })
     }
@@ -72,14 +66,6 @@ impl Qwen3_5PagedExpertWeights {
         runtime: &runtime_integration::MlxRuntime,
         appended: &Self,
     ) -> Result<Self, ExpertPagingError> {
-        if self.gate_activation_rotation != appended.gate_activation_rotation
-            || self.up_activation_rotation != appended.up_activation_rotation
-            || self.down_activation_rotation != appended.down_activation_rotation
-        {
-            return Err(ExpertPagingError::InvalidPagingPlan {
-                description: "concatenated expert pages must share activation rotations".to_owned(),
-            });
-        }
         Ok(Self {
             gate_projection: self
                 .gate_projection
@@ -90,9 +76,6 @@ impl Qwen3_5PagedExpertWeights {
             down_projection: self
                 .down_projection
                 .concatenate_experts(runtime, &appended.down_projection)?,
-            gate_activation_rotation: self.gate_activation_rotation,
-            up_activation_rotation: self.up_activation_rotation,
-            down_activation_rotation: self.down_activation_rotation,
             single_expert_views: Rc::new(OnceCell::new()),
         })
     }

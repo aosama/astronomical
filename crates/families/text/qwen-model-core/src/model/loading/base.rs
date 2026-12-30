@@ -563,9 +563,6 @@ impl Qwen3_5ModelBase {
             Qwen3_5AffineWeights::Unquantized { weight } => {
                 Ok(self.runtime.take_axis(weight, tokens, 0)?)
             }
-            Qwen3_5AffineWeights::Jangtq2Codebook { .. } => Err(TextExecutionError::InvalidInput {
-                description: "jangtq2 codebook pages hold routed experts, never embeddings",
-            }),
             Qwen3_5AffineWeights::Quantized { .. } => Err(TextExecutionError::InvalidInput {
                 description: "an affine-quantized token lexicon reads as a compressed lexicon",
             }),
@@ -593,9 +590,6 @@ impl Qwen3_5ModelBase {
             Qwen3_5AffineWeights::Unquantized { weight } => {
                 self.unquantized_linear(activations, weight)
             }
-            Qwen3_5AffineWeights::Jangtq2Codebook { .. } => Err(TextExecutionError::InvalidInput {
-                description: "jangtq2 codebook pages hold routed experts, never dense linears",
-            }),
             Qwen3_5AffineWeights::Quantized {
                 packed_weight,
                 quantization_scales,

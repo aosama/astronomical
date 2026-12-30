@@ -8,16 +8,12 @@
 //! it lands in, so a reader can trace any layer's forward from here without
 //! hunting across directories:
 //!
-//! 1. **Seated complete layer, page multiplies without a transient decode** —
-//!    affine or bfloat16 pages for any chunk, codebook pages for a single
-//!    decode token with the fused kernel. The whole layer is served from the
-//!    warm slot tables with the route remapped on-device: zero host copies,
-//!    zero SSD reads, and demand recorded after the forward's single
-//!    completion wait (`deferred_expert_demand.rs`).
-//! 2. **Seated complete codebook layer that would decode the table** — the
-//!    chunk's routed union is gathered as a subset of the seated layer
-//!    (`routed_subset_of_astro_expert_cache_page`, this file's sibling `expert_reuse.rs`).
-//! 3. **Multi-token miss (prefill chunk)** — the chunk's routed-expert union is
+//! 1. **Seated complete layer** — affine or bfloat16 pages for any chunk or
+//!    decode token. The whole layer is served from the warm slot tables with
+//!    the route remapped on-device: zero host copies, zero SSD reads, and
+//!    demand recorded after the forward's single completion wait
+//!    (`deferred_expert_demand.rs`).
+//! 2. **Multi-token miss (prefill chunk)** — the chunk's routed-expert union is
 //!    streamed from SSD as an operation-local page
 //!    (`stream_operation_local_routed_experts` in `expert_reuse.rs`; loading in
 //!    `expert_streaming/expert_pager/expert_page_streaming.rs`).
@@ -162,7 +158,6 @@ impl Qwen3_5Model {
             && self.astro_expert_cache.is_some()
             && let Some(handled) = self.dispatch_routed_disposition(
                 &routed_layer_input,
-                self.fused_jangtq2_gathered_projection_kernel.is_some(),
                 selected_expert_ids,
                 routed_expert_ids,
                 paged_execution_mode,
@@ -270,17 +265,13 @@ impl Qwen3_5Model {
     /// forward does not stop at this layer. `Ok(None)` when neither applies
     /// and the route has to reach the host.
     ///
-    /// A seated complete layer whose page multiplies without a transient
-    /// decode (affine or bfloat16 pages for any chunk, codebook pages for a
-    /// decode token with the fused kernel) is served straight from the
-    /// table with the route remapped on-device. No router indices reach
-    /// the host and no routed-subset copy is gathered, so the forward keeps
-    /// one graphics-processor wait instead of one per layer; at 40 layers
-    /// the per-layer route copy cost decode about 20 ms per token. The
-    /// route still feeds demand learning, deferred to the forward's single
-    /// completion evaluation. Codebook pages that would decode the whole
-    /// table fall through to the host-side route and decode only their
-    /// routed union.
+    /// A seated complete layer is served straight from the table with the
+    /// route remapped on-device. No router indices reach the host and no
+    /// routed-subset copy is gathered, so the forward keeps one
+    /// graphics-processor wait instead of one per layer; at 40 layers the
+    /// per-layer route copy cost decode about 20 ms per token. The route still
+    /// feeds demand learning, deferred to the forward's single completion
+    /// evaluation.
     fn dispatch_without_host_route(
         &self,
         routed_layer_input: &RoutedLayerInput<'_>,
@@ -295,11 +286,7 @@ impl Qwen3_5Model {
         if self.astro_expert_cache.is_none() {
             return Ok(None);
         }
-        self.dispatch_table_page_without_host_route(
-            routed_layer_input,
-            self.fused_jangtq2_gathered_projection_kernel.is_some(),
-            performance_attribution,
-        )
+        self.dispatch_table_page_without_host_route(routed_layer_input, performance_attribution)
     }
 
     /// Retains this decode token's route lazily for observation (issues
@@ -326,14 +313,12 @@ impl Qwen3_5Model {
         }
     }
 
-    /// The retained-table fast path: a seated complete layer whose packed page
-    /// multiplies the whole table without a transient decode is served from
+    /// The retained-table fast path: a seated complete layer is served from
     /// the table with the route remapped on-device. `Ok(None)` falls through
     /// to the routed-dispatch paths.
     pub(in crate::model) fn dispatch_retained_full_hit_packed_page(
         &self,
         routed_layer_input: &RoutedLayerInput<'_>,
-        decode_tokens_multiply_packed_pages: bool,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<Option<MlxArray>, TextExecutionError> {
         let layer_index = routed_layer_input.layer_index;
@@ -352,10 +337,6 @@ impl Qwen3_5Model {
         let complete_expert_ids: Vec<usize> = (0..expert_capacity).collect();
         if let Some((packed_weights, packed_manifest)) =
             self.astro_expert_cache_packed_page(layer_index, &complete_expert_ids, expert_capacity)
-            && packed_weights.multiplies_complete_page_without_transient_decode(
-                token_count,
-                decode_tokens_multiply_packed_pages,
-            )
         {
             performance_attribution.record_counter(
                 PerformanceCounter::RetainedRouteAssignmentHitCount,
@@ -417,7 +398,6 @@ impl Qwen3_5Model {
     fn dispatch_routed_disposition(
         &self,
         routed_layer_input: &RoutedLayerInput<'_>,
-        decode_tokens_multiply_packed_pages: bool,
         selected_expert_ids: &[usize],
         routed_expert_ids: &[usize],
         paged_execution_mode: Qwen3_5MoEPagedExecutionMode,
@@ -440,7 +420,6 @@ impl Qwen3_5Model {
             ExpertPageDisposition::FullHit => Ok(Some(self.dispatch_full_hit_routed_page(
                 routed_layer_input,
                 expert_capacity,
-                decode_tokens_multiply_packed_pages,
                 selected_expert_ids,
                 routed_expert_ids,
                 performance_attribution,
@@ -456,50 +435,20 @@ impl Qwen3_5Model {
         }
     }
 
-    /// Serves a full table hit from the seated layer: multi-token chunks
-    /// decode exactly their routed union, decode tokens with the fused kernel
-    /// decode the complete packed page.
+    /// Serves a full table hit from the seated complete layer.
     fn dispatch_full_hit_routed_page(
         &self,
         routed_layer_input: &RoutedLayerInput<'_>,
         expert_capacity: usize,
-        decode_tokens_multiply_packed_pages: bool,
         selected_expert_ids: &[usize],
         routed_expert_ids: &[usize],
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<MlxArray, TextExecutionError> {
         let layer_index = routed_layer_input.layer_index;
-        let token_count = routed_layer_input.token_count;
         performance_attribution.record_counter(
             PerformanceCounter::RetainedRouteAssignmentHitCount,
             u64::try_from(selected_expert_ids.len()).unwrap_or(u64::MAX),
         );
-        if token_count > 1 || !decode_tokens_multiply_packed_pages {
-            // A forward that decodes the page it multiplies gets
-            // exactly its routed union of the seated layer.
-            let (subset_weights, subset_manifest) = self
-                .routed_subset_of_astro_expert_cache_page(
-                    layer_index,
-                    routed_expert_ids,
-                    expert_capacity,
-                )?
-                .ok_or(TextExecutionError::InvalidInput {
-                    description: "astro_expert_cache hit reported a page that vanished",
-                })?;
-            self.account_resident_subset_hit(
-                token_count,
-                routed_expert_ids.len(),
-                subset_manifest.payload_byte_count,
-                performance_attribution,
-            );
-            return self.forward_moe_paged_with_performance_attribution(
-                routed_layer_input,
-                &subset_weights,
-                &subset_manifest,
-                routed_expert_ids,
-                performance_attribution,
-            );
-        }
         let complete_expert_ids: Vec<usize> = (0..expert_capacity).collect();
         let (packed_weights, packed_manifest) = self
             .astro_expert_cache_packed_page(layer_index, &complete_expert_ids, expert_capacity)

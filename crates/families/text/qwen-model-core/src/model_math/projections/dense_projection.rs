@@ -28,7 +28,7 @@ pub struct Qwen3_5DenseProjection {
 /// How a dense projection's weights are held.
 #[derive(Debug)]
 pub enum Qwen3_5ProjectionStorage {
-    /// The module as bound: bf16/fp16, MLX's affine packing, or a codebook.
+    /// The module as bound: bf16/fp16 or MLX's affine packing.
     Bound(Qwen3_5AffineWeights),
     /// A 4-bit group-64 or 2-bit group-128 module converted into register
     /// order. It replaces the bound arrays, so every row count of it
@@ -153,9 +153,9 @@ impl Qwen3_5DenseProjection {
     }
 
     /// The whole weight dequantized, `[output, input]`, in its parameter
-    /// dtype (bf16 for a converted projection). None for a codebook, and for
-    /// a rotated module, whose dequantized rows would multiply a rotated
-    /// input, not the hidden rows the caller holds.
+    /// dtype (bf16 for a converted projection). None for a rotated module,
+    /// whose dequantized rows would multiply a rotated input, not the hidden
+    /// rows the caller holds.
     pub fn dequantized(&self, runtime: &MlxRuntime) -> Option<Result<MlxArray, MlxRuntimeError>> {
         if let Qwen3_5ProjectionStorage::RegisterOrdered(converted) = &self.storage {
             return Some(converted_dequantized(runtime, converted));
@@ -164,7 +164,7 @@ impl Qwen3_5DenseProjection {
     }
 
     /// The output rows `row_ids`, dequantized, `[row_ids.len(), input]`.
-    /// None for a codebook and for a rotated module (see `dequantized`).
+    /// None for a rotated module (see `dequantized`).
     pub fn dequantized_rows(
         &self,
         runtime: &MlxRuntime,
@@ -244,7 +244,6 @@ fn bound_weights_dequantized(
             Some(runtime.copy(weight).map_err(MlxRuntimeError::from))
         }
         Qwen3_5AffineWeights::Quantized { .. } => unreachable!("handled above"),
-        Qwen3_5AffineWeights::Jangtq2Codebook { .. } => None,
     }
 }
 
@@ -265,7 +264,6 @@ fn bound_rows_dequantized(
     match bound_weights {
         Qwen3_5AffineWeights::Unquantized { weight } => Some(taken_rows(runtime, weight, row_ids)),
         Qwen3_5AffineWeights::Quantized { .. } => unreachable!("handled above"),
-        Qwen3_5AffineWeights::Jangtq2Codebook { .. } => None,
     }
 }
 

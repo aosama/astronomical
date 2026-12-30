@@ -21,9 +21,9 @@ fn should_give_a_family_crate_its_family_as_owner() {
 #[test]
 fn should_give_a_format_crate_its_name_up_to_the_first_dash() {
     let crate_scope =
-        crate_kernel_scope("crates/weight-formats/jangtq2-qwen35").expect("a format owns kernels");
+        crate_kernel_scope("crates/weight-formats/prism-hadamard").expect("a format owns kernels");
     assert_eq!(crate_scope.scope, KernelScope::Format);
-    assert_eq!(crate_scope.name_prefix(), "astro_format_jangtq2_");
+    assert_eq!(crate_scope.name_prefix(), "astro_format_prism_");
 }
 
 #[test]
@@ -31,7 +31,7 @@ fn should_give_no_scope_to_crates_that_may_own_no_kernels() {
     assert_eq!(crate_kernel_scope("crates/serving/model-serving"), None);
     assert_eq!(crate_kernel_scope("crates/families/text"), None);
     assert_eq!(
-        crate_kernel_scope("crates/weight-formats/jangtq2-qwen35/tests"),
+        crate_kernel_scope("crates/weight-formats/prism-hadamard/tests"),
         None
     );
 }

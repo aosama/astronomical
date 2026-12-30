@@ -28,19 +28,6 @@ pub enum Qwen3_5AffineWeights {
         quantization_bits: i32,
         quantization_group_size: i32,
     },
-    /// A jangtq2 codebook expert page kept in its packed on-disk form:
-    /// `[experts, output_rows, words]` uint32 codes plus `[experts, output_rows]`
-    /// float16 row scales. Routed experts only. The page is never decoded for
-    /// retention — decoded bfloat16 is eight times larger, which is what kept
-    /// the 122B bundle's expert set from fitting in RAM. Decode tokens
-    /// multiply straight from the codes through the fused gathered projection
-    /// kernel; multi-token prefill decodes a transient bfloat16 copy at
-    /// forward time and gathers through `gather_mm`.
-    Jangtq2Codebook {
-        packed_code_words: MlxArray,
-        row_scales: MlxArray,
-        codebook_bit_width: u32,
-    },
 }
 
 /// Borrowed view of an affine-quantized projection's arrays and parameters.
@@ -91,7 +78,7 @@ impl Qwen3_5AffineWeights {
                 bits: *quantization_bits,
                 group_size: *quantization_group_size,
             }),
-            Self::Unquantized { .. } | Self::Jangtq2Codebook { .. } => None,
+            Self::Unquantized { .. } => None,
         }
     }
 
@@ -113,15 +100,6 @@ impl Qwen3_5AffineWeights {
                 quantization_bits: *quantization_bits,
                 quantization_group_size: *quantization_group_size,
             }),
-            Self::Jangtq2Codebook {
-                packed_code_words,
-                row_scales,
-                codebook_bit_width,
-            } => Ok(Self::Jangtq2Codebook {
-                packed_code_words: packed_code_words.retain()?,
-                row_scales: row_scales.retain()?,
-                codebook_bit_width: *codebook_bit_width,
-            }),
         }
     }
 
@@ -130,9 +108,6 @@ impl Qwen3_5AffineWeights {
         let leading_dimension = match self {
             Self::Unquantized { weight } => weight.shape().first().copied(),
             Self::Quantized { packed_weight, .. } => packed_weight.shape().first().copied(),
-            Self::Jangtq2Codebook {
-                packed_code_words, ..
-            } => packed_code_words.shape().first().copied(),
         };
         leading_dimension
             .and_then(|dimension| usize::try_from(dimension).ok())
@@ -172,15 +147,6 @@ impl Qwen3_5AffineWeights {
                 )?,
                 quantization_bits: *quantization_bits,
                 quantization_group_size: *quantization_group_size,
-            },
-            Self::Jangtq2Codebook {
-                packed_code_words,
-                row_scales,
-                codebook_bit_width,
-            } => Self::Jangtq2Codebook {
-                packed_code_words: runtime.take_axis(packed_code_words, expert_axis_indices, 0)?,
-                row_scales: runtime.take_axis(row_scales, expert_axis_indices, 0)?,
-                codebook_bit_width: *codebook_bit_width,
             },
         })
     }
@@ -262,23 +228,6 @@ impl Qwen3_5AffineWeights {
                     quantization_group_size: *quantization_group_size,
                 })
             }
-            (
-                Self::Jangtq2Codebook {
-                    packed_code_words,
-                    row_scales,
-                    codebook_bit_width,
-                },
-                Self::Jangtq2Codebook {
-                    packed_code_words: appended_packed_code_words,
-                    row_scales: appended_row_scales,
-                    codebook_bit_width: appended_codebook_bit_width,
-                },
-            ) if codebook_bit_width == appended_codebook_bit_width => Ok(Self::Jangtq2Codebook {
-                packed_code_words: runtime
-                    .concatenate_axis(&[packed_code_words, appended_packed_code_words], 0)?,
-                row_scales: runtime.concatenate_axis(&[row_scales, appended_row_scales], 0)?,
-                codebook_bit_width: *codebook_bit_width,
-            }),
             _ => Err(MlxRuntimeError::RuntimeOperation {
                 operation: CONCATENATE_EXPERT_PROJECTIONS,
                 description: "expert pages must share one quantization representation to be multiplied as one page"
@@ -299,14 +248,6 @@ impl Qwen3_5AffineWeights {
                 arrays.push(packed_weight);
                 arrays.push(quantization_scales);
                 arrays.push(quantization_biases);
-            }
-            Self::Jangtq2Codebook {
-                packed_code_words,
-                row_scales,
-                ..
-            } => {
-                arrays.push(packed_code_words);
-                arrays.push(row_scales);
             }
         }
     }

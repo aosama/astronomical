@@ -28,8 +28,6 @@ pub(super) struct Qwen3_5ConfigDocument {
     pub(super) quantization: Option<MlxQuantizationDocument>,
     #[serde(default)]
     pub(super) quantization_config: Option<MlxQuantizationDocument>,
-    #[serde(default)]
-    pub(super) norm_convention: Option<String>,
     pub(super) text_config: Qwen3_5TextConfig,
     pub(super) tie_word_embeddings: bool,
     #[serde(rename = "dtype", alias = "torch_dtype", default)]

@@ -82,17 +82,6 @@ pub enum ExpertManifestError {
     GroupsNotPackedIntoU32 { bits: i32, group_size: i32 },
     #[error("quantized expert pages do not support mode={mode:?}")]
     UnsupportedQuantizationMode { mode: String },
-    #[error("the jangtq2 contract rejected module {module_name:?}: {detail}")]
-    Jangtq2Contract { module_name: String, detail: String },
-    #[error(
-        "jangtq2 tensor {tensor_name:?} has shape {actual_shape:?}, expected {expected_shape:?} for module {module_name:?}"
-    )]
-    Jangtq2TensorShapeMismatch {
-        module_name: String,
-        tensor_name: String,
-        expected_shape: Vec<usize>,
-        actual_shape: Vec<usize>,
-    },
     #[error(
         "source intervals must not overlap: interval at offset {source_file_offset} overlaps previous"
     )]
@@ -344,21 +333,11 @@ impl QuantizedTensorSource {
     }
 }
 
-/// Activation-side rotation declared for a codebook-quantized expert projection.
-/// Owned as a format-neutral value type in `engine-core` so `crates/engine/`
-/// never depends upward on `crates/weight-formats/`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum CodebookActivationRotation {
-    NoRotation,
-    Hadamard32,
-}
-
 /// Startup-validated tensor geometry reused by every decode-time page.
 #[derive(Clone, Debug)]
 pub struct QuantizedExpertLayerPlan {
     pub layer_prefix: String,
     pub tensor_sources: Vec<QuantizedTensorSource>,
-    pub jangtq2_projection_rotations: Vec<(String, CodebookActivationRotation)>,
     pub expert_capacity: usize,
     pub quantization_bits: i32,
     pub quantization_group_size: i32,
@@ -446,55 +425,19 @@ impl QuantizedExpertLayerPlan {
     /// Returns the storage encoding of one SwitchMLP projection from validated sources.
     ///
     /// Affine projections retain scales and biases. Native projections have only a
-    /// weight tensor. A jangtq2 codebook projection has no `weight` tensor at all —
-    /// its on-disk tensors are named `tq2_packed` (the packed codes) and
-    /// `tq2_scales` (one float16 scale per expert row) — so the parameter names are
-    /// the discriminator, not "any non-weight companion" (which would mislabel
-    /// codebook scales as affine). Mixed OptiQ layers can use several encodings, so
-    /// callers must not assume [`Self::quantization_mode`] applies to every
-    /// projection.
+    /// weight tensor. Mixed OptiQ layers can use both encodings, so callers must
+    /// not assume [`Self::quantization_mode`] applies to every projection.
     #[must_use]
     pub fn quantization_mode_for_projection(&self, projection_name: &str) -> QuantizationMode {
-        let has_jangtq2_packed_tensor = self.tensor_sources.iter().any(|tensor_source| {
-            tensor_source.projection_name == projection_name
-                && tensor_source.parameter_name == "tq2_packed"
-        });
         let has_affine_companion_tensor = self.tensor_sources.iter().any(|tensor_source| {
             tensor_source.projection_name == projection_name
                 && matches!(tensor_source.parameter_name.as_str(), "scales" | "biases")
         });
-        if has_jangtq2_packed_tensor {
-            QuantizationMode::Jangtq2Codebook
-        } else if has_affine_companion_tensor {
+        if has_affine_companion_tensor {
             QuantizationMode::Affine
         } else {
             QuantizationMode::Unquantized
         }
-    }
-
-    /// True when any projection of this layer stores jangtq2 codebook codes.
-    ///
-    /// Lets planners predict, before any storage read or memory admission,
-    /// that a multi-token forward must decode a transient bfloat16 copy of
-    /// this layer's page.
-    #[must_use]
-    pub fn stores_jangtq2_codebook_projection(&self) -> bool {
-        self.tensor_sources
-            .iter()
-            .any(|tensor_source| tensor_source.parameter_name == "tq2_packed")
-    }
-
-    /// Returns a codebook projection's activation rotation, when the plan
-    /// carries a jangtq2 codebook projection under this name.
-    #[must_use]
-    pub fn jangtq2_rotation_for_projection(
-        &self,
-        projection_name: &str,
-    ) -> Option<CodebookActivationRotation> {
-        self.jangtq2_projection_rotations
-            .iter()
-            .find(|(planned_projection_name, _)| planned_projection_name == projection_name)
-            .map(|(_, projection_rotation)| *projection_rotation)
     }
 }
 
@@ -507,9 +450,6 @@ pub enum QuantizationMode {
     /// An unquantized weight (bfloat16, float16 or float32, as stored) with no
     /// companion tensors.
     Unquantized,
-    /// JANGTQ v2 codebook storage: `tq2_packed` codes plus one float16 `tq2_scales`
-    /// row scale, decoded with the odd-cubic codebook. Owned by the jangtq2 family.
-    Jangtq2Codebook,
 }
 
 /// Build a selected page using immutable startup-validated layer metadata.

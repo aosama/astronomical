@@ -57,7 +57,6 @@ impl Qwen3_5Model {
     pub(in crate::model) fn dispatch_speculative_table_page(
         &self,
         routed_layer_input: &RoutedLayerInput<'_>,
-        decode_tokens_multiply_packed_pages: bool,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<Option<MlxArray>, TextExecutionError> {
         let missing_route_collector = &self.paged_forward_missing_route_collector;
@@ -83,16 +82,6 @@ impl Qwen3_5Model {
             missing_route_collector.abandon_optimistic_serving();
             return Ok(None);
         };
-        if !table_page
-            .weights
-            .multiplies_complete_page_without_transient_decode(
-                routed_layer_input.token_count,
-                decode_tokens_multiply_packed_pages,
-            )
-        {
-            missing_route_collector.abandon_optimistic_serving();
-            return Ok(None);
-        }
         let missing_assignment_count = match table_page.missing_expert_mask.as_deref() {
             Some(missing_expert_mask) => {
                 Some(self.missing_assignment_count(missing_expert_mask, selected_indices)?)
@@ -121,21 +110,14 @@ impl Qwen3_5Model {
     pub(in crate::model) fn dispatch_table_page_without_host_route(
         &self,
         routed_layer_input: &RoutedLayerInput<'_>,
-        decode_tokens_multiply_packed_pages: bool,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<Option<MlxArray>, TextExecutionError> {
-        if let Some(handled) = self.dispatch_speculative_table_page(
-            routed_layer_input,
-            decode_tokens_multiply_packed_pages,
-            performance_attribution,
-        )? {
+        if let Some(handled) =
+            self.dispatch_speculative_table_page(routed_layer_input, performance_attribution)?
+        {
             return Ok(Some(handled));
         }
-        self.dispatch_retained_full_hit_packed_page(
-            routed_layer_input,
-            decode_tokens_multiply_packed_pages,
-            performance_attribution,
-        )
+        self.dispatch_retained_full_hit_packed_page(routed_layer_input, performance_attribution)
     }
 
     /// How many of the routed experts the table lacks, as a lazy array: the

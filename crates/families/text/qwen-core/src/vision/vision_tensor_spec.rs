@@ -13,7 +13,7 @@ mod tests;
 
 use crate::artifacts::Qwen3_5ArtifactError;
 use crate::configuration::Qwen3_5Config;
-use crate::quantizations::mlx_quantization::{ModuleQuantizationProfile, ModuleWeightCodec};
+use crate::quantizations::mlx_quantization::ModuleQuantizationProfile;
 use crate::{TensorDtype, TensorProfile};
 
 use super::Qwen3_5VisionConfig;
@@ -281,32 +281,23 @@ fn append_linear_module_tensor_profiles(
     input_width: usize,
     quantization_profile: Option<ModuleQuantizationProfile>,
 ) -> Result<(), Qwen3_5ArtifactError> {
-    if let Some(module_quantization_profile) = quantization_profile {
-        if let ModuleWeightCodec::Jangtq2CodebookQuantized { .. } =
-            module_quantization_profile.weight_codec
-        {
-            return Err(Qwen3_5ArtifactError::InvalidVisionQuantizationProfile {
-                module_name: module_name.to_owned(),
-                description: "vision execution does not implement the expert codebook codec"
-                    .to_owned(),
-            });
-        }
-        if !module_quantization_profile.is_unquantized() {
-            append_affine_module_tensor_profiles(
-                tensor_profiles,
-                module_name,
-                output_width,
-                input_width,
-                module_quantization_profile.bits,
-                module_quantization_profile.group_size,
-            )?;
-            tensor_profiles.push(tensor_profile(
-                format!("{module_name}.bias"),
-                TensorDtype::ModelFloat,
-                vec![output_width],
-            ));
-            return Ok(());
-        }
+    if let Some(module_quantization_profile) = quantization_profile
+        && !module_quantization_profile.is_unquantized()
+    {
+        append_affine_module_tensor_profiles(
+            tensor_profiles,
+            module_name,
+            output_width,
+            input_width,
+            module_quantization_profile.bits,
+            module_quantization_profile.group_size,
+        )?;
+        tensor_profiles.push(tensor_profile(
+            format!("{module_name}.bias"),
+            TensorDtype::ModelFloat,
+            vec![output_width],
+        ));
+        return Ok(());
     }
 
     tensor_profiles.push(tensor_profile(

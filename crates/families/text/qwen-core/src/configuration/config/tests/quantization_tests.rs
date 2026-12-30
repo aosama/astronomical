@@ -231,7 +231,7 @@ fn should_resolve_the_sparse_override_router_as_unquantized() {
 }
 
 #[test]
-fn should_resolve_a_jangtq2_codebook_module_into_a_codebook_profile() {
+fn should_reject_unsupported_jangtq2_quantization_mode_override() {
     let mut config_value = serde_json::from_slice::<Value>(&frozen_ornith_1_0_config_bytes())
         .expect("the frozen test config should decode as JSON");
     config_value["quantization"]["language_model.model.layers.0.mlp.switch_mlp.gate_proj"] =
@@ -240,25 +240,17 @@ fn should_resolve_a_jangtq2_codebook_module_into_a_codebook_profile() {
     let config_bytes = serde_json::to_vec(&config_value)
         .expect("the modified Ornith config should serialize as JSON");
 
-    // The jangtq2 entry parses and resolves into a codebook codec profile
-    // carrying its bit width and rotation; the format's tensor shapes and
-    // decode rules belong to the jangtq2 family reached through the codec.
-    let config =
-        Qwen3_5Config::from_json_bytes(&config_bytes).expect("the codebook entry must resolve");
-    let codebook_profile = config
-        .quantization_profile_for_module("language_model.model.layers.0.mlp.switch_mlp.gate_proj");
-    assert_eq!(codebook_profile.bits, 2);
-    assert_eq!(codebook_profile.group_size, 0);
-    assert!(codebook_profile.is_jangtq2_codebook());
-    // A neighbouring affine module keeps its ordinary affine profile.
-    let affine_profile = config
-        .quantization_profile_for_module("language_model.model.layers.0.mlp.switch_mlp.up_proj");
-    assert_eq!(
-        affine_profile.weight_codec,
-        crate::quantizations::mlx_quantization::ModuleWeightCodec::MlxAffineQuantized
+    let parse_error = Qwen3_5Config::from_json_bytes(&config_bytes)
+        .expect_err("unsupported jangtq2 overrides must fail closed");
+    let crate::configuration::config_validation::Qwen3_5ConfigError::DeserializeConfig(source) =
+        parse_error
+    else {
+        panic!("expected DeserializeConfig for unsupported override mode, got {parse_error:?}");
+    };
+    assert!(
+        source.to_string().contains("jangtq2"),
+        "expected mode name in error, got: {source}"
     );
-    assert_eq!(affine_profile.bits, 6);
-    assert_eq!(affine_profile.group_size, 64);
 }
 
 #[test]

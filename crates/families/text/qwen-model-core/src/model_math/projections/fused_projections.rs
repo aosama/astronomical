@@ -125,7 +125,6 @@ pub fn concatenate_bound_projections(
         Qwen3_5AffineWeights::Unquantized { .. } => {
             concatenate_unquantized_weights(runtime, fused_module_name, &bound_weights)?
         }
-        Qwen3_5AffineWeights::Jangtq2Codebook { .. } => None,
     };
     Ok(
         fused_result.map(|(fused_projection, widths, added_padding_bytes)| {
