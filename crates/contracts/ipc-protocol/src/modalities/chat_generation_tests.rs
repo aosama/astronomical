@@ -102,7 +102,7 @@ fn should_round_trip_non_default_thinking_settings_and_default_legacy_settings_j
     use crate::ReasoningEffort;
 
     let non_default_settings = ChatGenerationSettings {
-        max_output_tokens: 4_096,
+        max_output_tokens: Some(4_096),
         temperature_thousandths: Some(700),
         top_p_thousandths: Some(950),
         repetition_penalty_thousandths: None,
@@ -125,9 +125,18 @@ fn should_round_trip_non_default_thinking_settings_and_default_legacy_settings_j
     let legacy_json = r#"{"max_output_tokens":512,"temperature_thousandths":null,"top_p_thousandths":null,"seed":null}"#;
     let decoded_legacy_settings: ChatGenerationSettings = serde_json::from_str(legacy_json)
         .expect("legacy settings JSON should decode with defaults");
+    assert_eq!(decoded_legacy_settings.max_output_tokens, Some(512));
     assert!(!decoded_legacy_settings.is_thinking_budget_effort_fallback);
     assert_eq!(decoded_legacy_settings.reasoning_effort, None);
     assert!(decoded_legacy_settings.preserve_thinking);
+
+    let unbounded_settings = ChatGenerationSettings::unbounded();
+    let unbounded_json =
+        serde_json::to_string(&unbounded_settings).expect("unbounded settings should serialize");
+    let decoded_unbounded: ChatGenerationSettings =
+        serde_json::from_str(&unbounded_json).expect("unbounded settings should deserialize");
+    assert_eq!(decoded_unbounded, unbounded_settings);
+    assert_eq!(decoded_unbounded.max_output_tokens, None);
 
     let unknown_effort_json = r#"{"max_output_tokens":512,"temperature_thousandths":null,"top_p_thousandths":null,"seed":null,"reasoning_effort":"medium"}"#;
     assert!(serde_json::from_str::<ChatGenerationSettings>(unknown_effort_json).is_err());

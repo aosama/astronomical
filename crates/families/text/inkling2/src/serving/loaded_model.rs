@@ -165,11 +165,19 @@ impl Inkling2LoadedModel {
         inference_request: &TextInferenceRequest,
     ) -> Result<(), InferenceEngineError> {
         let limit_bytes = self.runtime.memory_limits().active_memory_limit_bytes() as u64;
+        // Reserve only the bounded output working window rather than the full
+        // effective ceiling: an unbounded request resolves to u16::MAX or the
+        // remaining context window, and charging 65,535 tokens of KV upfront
+        // would evict warm experts or refuse short prompts on tight Macs.
+        let reserved_output_tokens = engine_core::bounded_output_reservation_token_count(
+            usize::from(inference_request.max_output_tokens()),
+            inference_request.thinking_budget().map(usize::from),
+        ) as u64;
         let needed_bytes = self
             .memory_budget
             .admit_request(
                 inference_request.input_token_ids().len() as u64,
-                u64::from(inference_request.max_output_tokens()),
+                reserved_output_tokens,
                 inference_request.processed_visual_images(),
                 limit_bytes,
             )

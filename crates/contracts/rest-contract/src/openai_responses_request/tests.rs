@@ -26,8 +26,7 @@ fn should_parse_string_and_omitted_settings_requests_and_reasoning_effort() {
         explicit_parts.input,
         OpenAiResponseInputParts::Text("Explain the repository.".to_owned())
     );
-    assert_eq!(explicit_parts.maximum_output_tokens, 512);
-    assert_eq!(explicit_parts.requested_maximum_output_tokens, Some(512));
+    assert_eq!(explicit_parts.maximum_output_tokens, Some(512));
     assert_eq!(explicit_parts.temperature, Some(0.6));
     assert_eq!(explicit_parts.top_p, Some(0.95));
     assert!(!explicit_parts.stream);
@@ -36,7 +35,7 @@ fn should_parse_string_and_omitted_settings_requests_and_reasoning_effort() {
         r#"{"model":"ornith","input":"hello","include":["reasoning.encrypted_content"]}"#,
     );
     let response_configuration = omitted_parts.response_configuration();
-    assert_eq!(omitted_parts.requested_maximum_output_tokens, None);
+    assert_eq!(omitted_parts.maximum_output_tokens, None);
     assert_eq!(omitted_parts.temperature, None);
     assert_eq!(omitted_parts.top_p, None);
     assert_eq!(response_configuration.max_output_tokens, None);

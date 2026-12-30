@@ -69,7 +69,8 @@ impl Qwen3_5GenerationProcessor {
             maximum_position_count,
             context_window,
             None,
-        )?;
+        )?
+        .with_maximum_output_tokens(max_output_tokens);
         let max_input_tokens = context_window.saturating_sub(1);
         Ok(Self {
             enable_thinking,
@@ -173,7 +174,10 @@ impl ModelGenerationProcessor for Qwen3_5GenerationProcessor {
         PreparedModelGeneration<Self::InferenceRequest, Self::RequestOutput>,
         ChatGenerationFailureReason,
     > {
-        if u32::from(chat_generation_command.settings.max_output_tokens) > self.max_output_tokens {
+        if let Some(requested_maximum_output_tokens) =
+            chat_generation_command.settings.max_output_tokens
+            && u32::from(requested_maximum_output_tokens) > self.max_output_tokens
+        {
             return Err(ChatGenerationFailureReason::invalid_request(format!(
                 "requested output limit exceeds the loaded model maximum of {} tokens",
                 self.max_output_tokens

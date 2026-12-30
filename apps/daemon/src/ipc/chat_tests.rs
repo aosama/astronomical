@@ -122,8 +122,7 @@ fn config_with_installed_model() -> Arc<RwLock<ResolvedRuntimeConfig>> {
     let installed_model_policy = RuntimeModelPolicy {
         model_directory: PathBuf::from("/fictional/models/installed"),
         generation_defaults: RuntimeModelGenerationDefaults {
-            maximum_output_tokens: 20_480,
-            configured_maximum_output_tokens: None,
+            maximum_output_tokens: None,
             temperature_thousandths: None,
             top_p_thousandths: None,
             repetition_penalty_thousandths: None,

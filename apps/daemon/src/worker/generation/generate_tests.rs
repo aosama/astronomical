@@ -65,7 +65,7 @@ fn should_assemble_a_fresh_active_chat_request_for_a_started_generation() {
     let active_request = assemble_active_chat_generation(
         active_generation_permit,
         RequestId::new(41),
-        256,
+        Some(256),
         stream_event_sender,
         ChatWork::Generate,
     );
@@ -77,7 +77,7 @@ fn should_assemble_a_fresh_active_chat_request_for_a_started_generation() {
         .first()
         .expect("the solo slot must be populated");
     assert_eq!(active_chat_request.request_id, RequestId::new(41));
-    assert_eq!(active_chat_request.max_output_tokens, 256);
+    assert_eq!(active_chat_request.max_output_tokens, Some(256));
     assert_eq!(active_chat_request.generated_token_count, 0);
     assert_eq!(active_chat_request.next_sequence_number, 0);
 }

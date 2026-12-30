@@ -33,7 +33,7 @@ async fn should_apply_each_models_defaults_to_omitted_chat_settings() {
     assert_eq!(received_generation_commands.len(), 2);
     assert_eq!(
         received_generation_commands[0].settings.max_output_tokens,
-        4_000
+        Some(4_000)
     );
     assert_eq!(
         received_generation_commands[0]
@@ -47,7 +47,7 @@ async fn should_apply_each_models_defaults_to_omitted_chat_settings() {
     );
     assert_eq!(
         received_generation_commands[1].settings.max_output_tokens,
-        6_000
+        Some(6_000)
     );
     assert_eq!(
         received_generation_commands[1]
@@ -81,7 +81,7 @@ async fn should_keep_explicit_chat_settings_above_the_models_output_default() {
         .expect("the scripted executor command log should be readable");
     assert_eq!(
         received_generation_commands[0].settings.max_output_tokens,
-        20_000
+        Some(20_000)
     );
     assert_eq!(
         received_generation_commands[0]
@@ -118,7 +118,7 @@ async fn should_apply_each_models_defaults_to_omitted_responses_settings() {
     assert_eq!(received_generation_commands.len(), 2);
     assert_eq!(
         received_generation_commands[0].settings.max_output_tokens,
-        4_000
+        Some(4_000)
     );
     assert_eq!(
         received_generation_commands[0]
@@ -132,7 +132,7 @@ async fn should_apply_each_models_defaults_to_omitted_responses_settings() {
     );
     assert_eq!(
         received_generation_commands[1].settings.max_output_tokens,
-        6_000
+        Some(6_000)
     );
     assert_eq!(
         received_generation_commands[1]
@@ -166,7 +166,7 @@ async fn should_keep_explicit_responses_settings_above_the_models_output_default
         .expect("the scripted executor command log should be readable");
     assert_eq!(
         received_generation_commands[0].settings.max_output_tokens,
-        20_000
+        Some(20_000)
     );
     assert_eq!(
         received_generation_commands[0]
@@ -177,6 +177,49 @@ async fn should_keep_explicit_responses_settings_above_the_models_output_default
     assert_eq!(
         received_generation_commands[0].settings.top_p_thousandths,
         Some(600)
+    );
+}
+
+#[tokio::test]
+async fn should_leave_omitted_output_limit_unbounded_when_model_has_no_configured_default() {
+    let unbounded_defaults = RuntimeModelGenerationDefaults {
+        maximum_output_tokens: None,
+        temperature_thousandths: None,
+        top_p_thousandths: None,
+        repetition_penalty_thousandths: None,
+    };
+    let (application, received_generation_commands) =
+        application_with_model_defaults([(PRIMARY_MODEL_ID, unbounded_defaults)]);
+
+    let chat_response = post_json(
+        &application,
+        "/v1/chat/completions",
+        format!(
+            r#"{{"model":"{PRIMARY_MODEL_ID}","messages":[{{"role":"user","content":"hello"}}],"stream":true}}"#
+        ),
+    )
+    .await;
+    assert_eq!(chat_response.status(), StatusCode::OK);
+
+    let responses_response = post_json(
+        &application,
+        "/v1/responses",
+        format!(r#"{{"model":"{PRIMARY_MODEL_ID}","input":"hello","stream":true}}"#),
+    )
+    .await;
+    assert_eq!(responses_response.status(), StatusCode::OK);
+
+    let received_generation_commands = received_generation_commands
+        .lock()
+        .expect("the scripted executor command log should be readable");
+    assert_eq!(received_generation_commands.len(), 2);
+    assert_eq!(
+        received_generation_commands[0].settings.max_output_tokens,
+        None
+    );
+    assert_eq!(
+        received_generation_commands[1].settings.max_output_tokens,
+        None
     );
 }
 
@@ -222,8 +265,7 @@ fn generation_defaults(
     top_p_thousandths: u16,
 ) -> RuntimeModelGenerationDefaults {
     RuntimeModelGenerationDefaults {
-        maximum_output_tokens,
-        configured_maximum_output_tokens: Some(maximum_output_tokens),
+        maximum_output_tokens: Some(maximum_output_tokens),
         temperature_thousandths: Some(temperature_thousandths),
         top_p_thousandths: Some(top_p_thousandths),
         repetition_penalty_thousandths: None,

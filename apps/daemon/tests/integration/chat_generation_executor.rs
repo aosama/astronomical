@@ -360,7 +360,7 @@ async fn should_terminate_worker_after_an_unsolicited_cancellation() {
 async fn should_shut_down_when_the_http_stream_stops_consuming_output() {
     let worker_executor = launch_fixture().await;
     let mut backpressure_command = command_for_model("astronomical/backpressure-fixture", 5_000);
-    backpressure_command.settings.max_output_tokens = 1;
+    backpressure_command.settings.max_output_tokens = Some(1);
     let stream_receiver = worker_executor
         .start_chat_generation(backpressure_command)
         .await

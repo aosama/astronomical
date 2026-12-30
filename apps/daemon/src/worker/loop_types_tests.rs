@@ -55,7 +55,7 @@ pub(crate) fn test_active_generation(
         final_resident_expert_count: None,
         final_resident_expert_payload_bytes: None,
         latest_generation_progress_token_count: 0,
-        max_output_tokens,
+        max_output_tokens: Some(max_output_tokens),
         next_sequence_number: 0,
         next_tool_call_index: 0,
         completed_tool_calls: Vec::new(),

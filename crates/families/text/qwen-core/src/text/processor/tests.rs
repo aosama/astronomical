@@ -213,6 +213,24 @@ fn should_refuse_a_folded_pack_request_beyond_the_pack_range_as_a_context_overfl
 }
 
 #[test]
+fn should_resolve_unbounded_output_budget_to_remaining_pack_context() {
+    use crate::model_generation_processor::ModelGenerationProcessor;
+    let processor = folded_pack_processor_with_a_small_configured_window();
+    let mut unbounded_command = short_chat_command(100);
+    unbounded_command.settings.max_output_tokens = None;
+
+    let prepared = processor
+        .prepare_chat_generation(&unbounded_command)
+        .expect("an unbounded request should fit within the remaining pack positions");
+    let prompt_tokens = prepared.inference_request.input_token_ids().len();
+    assert_eq!(
+        usize::from(prepared.inference_request.max_output_tokens()),
+        4_096 - prompt_tokens,
+        "an omitted output cap should dynamically budget remaining artifact context"
+    );
+}
+
+#[test]
 fn should_close_thinking_in_both_request_and_output_parser_when_ipc_reasoning_effort_is_off() {
     use crate::model_generation_processor::ModelGenerationProcessor;
     let processor = super::Qwen3_5GenerationProcessor::from_folded_pack_text_dialect(

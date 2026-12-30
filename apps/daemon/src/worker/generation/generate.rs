@@ -37,7 +37,7 @@ enum ModelSelectionOutcome {
 struct StartedChatGeneration {
     slot_permits: ChatSlotPermits,
     request_id: ipc_protocol::RequestId,
-    request_max_output_tokens: u16,
+    request_max_output_tokens: Option<u16>,
     stream_event_sender: tokio::sync::mpsc::Sender<crate::ChatGenerationStreamEvent>,
     chat_work: crate::worker::loop_types::ChatWork,
 }
@@ -315,7 +315,7 @@ async fn start_worker_generation_or_reject(
 ) -> WorkerStartDispatchOutcome {
     tracing::info!(
         request_id = request_id.value(),
-        max_output_tokens = generation_command.settings.max_output_tokens,
+        max_output_tokens = ?generation_command.settings.max_output_tokens,
         ?chat_work,
         "starting worker generation"
     );
@@ -363,7 +363,7 @@ async fn dispatch_chat_work(
 fn build_active_chat_generation(
     slot_permits: ChatSlotPermits,
     request_id: ipc_protocol::RequestId,
-    request_max_output_tokens: u16,
+    request_max_output_tokens: Option<u16>,
     stream_event_sender: tokio::sync::mpsc::Sender<crate::ChatGenerationStreamEvent>,
     chat_work: crate::worker::loop_types::ChatWork,
 ) -> ActiveGeneration {
@@ -401,7 +401,7 @@ fn build_active_chat_generation(
 fn assemble_active_chat_generation(
     active_generation_permit: tokio::sync::OwnedSemaphorePermit,
     request_id: ipc_protocol::RequestId,
-    request_max_output_tokens: u16,
+    request_max_output_tokens: Option<u16>,
     stream_event_sender: tokio::sync::mpsc::Sender<crate::ChatGenerationStreamEvent>,
     chat_work: crate::worker::loop_types::ChatWork,
 ) -> ActiveWorkerRequest {

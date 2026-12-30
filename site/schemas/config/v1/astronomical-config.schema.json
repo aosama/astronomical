@@ -411,10 +411,10 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 65535,
-          "default": 20480,
-          "description": "Output-token default used only when a request omits its output limit.",
+          "description": "Optional output-token ceiling used only when a request omits its output limit.",
           "x-astronomical-unit": "tokens",
-          "x-astronomical-explanation": "The longest reply this model may write when a request does not set a limit, counted in tokens (a token is roughly three quarters of a word). A reply that reaches the limit simply stops there.",
+          "x-astronomical-unset-text": "No limit",
+          "x-astronomical-explanation": "Optional ceiling on how long a reply may be when a request does not set its own limit, counted in tokens (a token is roughly three quarters of a word). Leave blank for no default limit so replies stop naturally or at the remaining context window.",
           "x-astronomical-apply-mode": "next-request"
         }
       }

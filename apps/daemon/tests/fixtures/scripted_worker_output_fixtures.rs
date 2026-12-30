@@ -97,7 +97,7 @@ const SCRIPTED_CHAT_OUTPUT_SCENARIOS: &[(&str, ScriptedChatOutputScenario)] = &[
 pub(super) async fn send_scripted_chat_output(
     model_id: &str,
     request_id: RequestId,
-    maximum_output_tokens: u16,
+    maximum_output_tokens: Option<u16>,
     event_writer: &mut ProtocolWriter<impl tokio::io::AsyncWrite + Unpin>,
 ) -> Result<(), FixtureError> {
     let matched_scenario = SCRIPTED_CHAT_OUTPUT_SCENARIOS
@@ -127,7 +127,7 @@ pub(super) async fn send_scripted_chat_output(
 async fn send_protocol_fault_scenario(
     fault_scenario: ProtocolFaultScenario,
     request_id: RequestId,
-    maximum_output_tokens: u16,
+    maximum_output_tokens: Option<u16>,
     event_writer: &mut ProtocolWriter<impl tokio::io::AsyncWrite + Unpin>,
 ) -> Result<(), FixtureError> {
     match fault_scenario {
@@ -205,7 +205,7 @@ async fn send_malformed_output_failure(
 
 async fn send_progress_then_malformed_output_failure(
     request_id: RequestId,
-    maximum_output_tokens: u16,
+    maximum_output_tokens: Option<u16>,
     event_writer: &mut ProtocolWriter<impl tokio::io::AsyncWrite + Unpin>,
 ) -> Result<(), FixtureError> {
     event_writer

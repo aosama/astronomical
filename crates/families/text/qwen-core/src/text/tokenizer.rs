@@ -36,6 +36,7 @@ pub struct Qwen3_5Tokenizer {
     model_vocabulary_size: u32,
     maximum_position_count: u32,
     advertised_context_window: u32,
+    maximum_output_tokens: u32,
     model_sampler_config: Qwen3_5SamplerConfig,
     token_ids: Qwen3_5TokenIds,
     model_id: String,
@@ -173,6 +174,8 @@ impl Qwen3_5Tokenizer {
             model_vocabulary_size,
             maximum_position_count,
             advertised_context_window,
+            maximum_output_tokens: u32::from(u16::MAX)
+                .min(maximum_position_count.saturating_sub(1)),
             model_sampler_config: sampler_config::discover_sampler_config(None),
             token_ids,
             model_id: model_id.to_owned(),
@@ -233,12 +236,21 @@ impl Qwen3_5Tokenizer {
             .is_some_and(|architecture| {
                 architecture.variant == crate::configuration::Qwen4ArchitectureVariant::Qwen4Moe
             });
+        tokenizer.maximum_output_tokens = validated_artifact.max_output_tokens();
         tokenizer.model_sampler_config =
             sampler_config::discover_sampler_config(validated_artifact.generation_config_bytes());
         if is_qwen4_moe {
             tokenizer.prompt_dialect = PromptDialect::Qwen4;
         }
         Ok(tokenizer)
+    }
+
+    /// Overrides the capability output-token ceiling used when a request omits
+    /// `max_output_tokens`.
+    #[must_use]
+    pub const fn with_maximum_output_tokens(mut self, maximum_output_tokens: u32) -> Self {
+        self.maximum_output_tokens = maximum_output_tokens;
+        self
     }
 
     /// Whether the loaded checkpoint uses Qwen4's native prompt protocol with
@@ -286,35 +298,6 @@ impl Qwen3_5Tokenizer {
             }
         }
         vocabulary_pieces
-    }
-
-    fn encoded_choice_token_sequences(
-        &self,
-        structured_generation: &ipc_protocol::StructuredGenerationConstraint,
-    ) -> Vec<Vec<u32>> {
-        let ipc_protocol::StructuredGenerationConstraint::Choice { choices } =
-            structured_generation
-        else {
-            return Vec::new();
-        };
-        let mut encoded_choice_sequences = Vec::new();
-        for choice in choices {
-            for choice_text in [choice.clone(), format!(" {choice}")] {
-                let Ok(token_ids) = self.tokenizer.encode(&choice_text, false) else {
-                    continue;
-                };
-                if token_ids.is_empty() {
-                    continue;
-                }
-                if !encoded_choice_sequences
-                    .iter()
-                    .any(|existing_token_ids| existing_token_ids == &token_ids)
-                {
-                    encoded_choice_sequences.push(token_ids);
-                }
-            }
-        }
-        encoded_choice_sequences
     }
 
     #[must_use]
@@ -473,28 +456,33 @@ impl Qwen3_5Tokenizer {
             )
             .map_err(Qwen3_5TokenizerError::InvalidChatCommand)?;
         reject_mismatched_model_id(&chat_generation_command.model, &self.model_id)?;
-        let effective_thinking_allowance = validate_thinking_budget_against_output_reservation(
-            chat_generation_command,
-            enable_thinking,
-            self.supports_native_reasoning_efforts(),
-            self.forced_thinking_transition_token_ids.len(),
-        )?;
         let tokenized_chat_prompt = self.tokenize_chat_prompt(
             chat_generation_command,
             enable_thinking,
             performance_attribution,
         )?;
+        let effective_thinking_allowance = validate_thinking_budget_against_output_reservation(
+            chat_generation_command,
+            tokenized_chat_prompt.effective_max_output_tokens,
+            enable_thinking,
+            self.supports_native_reasoning_efforts(),
+            self.forced_thinking_transition_token_ids.len(),
+        )?;
         let mut inference_request = self.build_inference_request(
             chat_generation_command,
+            tokenized_chat_prompt.effective_max_output_tokens,
             enable_thinking,
             effective_thinking_allowance,
             tokenized_chat_prompt.input_token_ids,
             tokenized_chat_prompt.pinned_prefix_token_offsets,
         );
         if let Some(structured_generation) = &chat_generation_command.structured_generation {
-            inference_request = self.attach_structured_generation_constraint(
+            inference_request = attach_structured_generation_constraint(
+                &self.tokenizer,
                 inference_request,
                 structured_generation,
+                self.vocabulary_pieces(),
+                vec![self.end_of_text_token_id(), self.im_end_token_id()],
             )?;
         }
         if !tokenized_chat_prompt
@@ -547,12 +535,14 @@ impl Qwen3_5Tokenizer {
             &prepared_chat_images.image_token_counts_per_message,
             performance_attribution,
         )?;
-        context_token_validation::validate_context_token_count(
-            input_token_ids.len(),
-            usize::from(chat_generation_command.settings.max_output_tokens),
-            self.maximum_position_count as usize,
-            self.advertised_context_window as usize,
-        )?;
+        let effective_max_output_tokens =
+            context_token_validation::resolve_effective_context_output_budget(
+                input_token_ids.len(),
+                chat_generation_command.settings.max_output_tokens,
+                self.maximum_output_tokens as usize,
+                self.maximum_position_count as usize,
+                self.advertised_context_window as usize,
+            )?;
         let pinned_prefix_token_offsets = normalize_pinned_prefix_token_offsets(
             pinned_prefix_token_offsets,
             input_token_ids.len(),
@@ -561,6 +551,7 @@ impl Qwen3_5Tokenizer {
             prepared_chat_images,
             input_token_ids,
             pinned_prefix_token_offsets,
+            effective_max_output_tokens,
         })
     }
 
@@ -642,6 +633,7 @@ impl Qwen3_5Tokenizer {
     fn build_inference_request(
         &self,
         chat_generation_command: &ChatGenerationCommand,
+        effective_max_output_tokens: u16,
         enable_thinking: bool,
         effective_thinking_allowance: Option<u16>,
         input_token_ids: Vec<u32>,
@@ -649,6 +641,7 @@ impl Qwen3_5Tokenizer {
     ) -> TextInferenceRequest {
         build_text_inference_request(
             chat_generation_command,
+            effective_max_output_tokens,
             &self.model_sampler_config,
             self.image_pad_token_id(),
             enable_thinking,
@@ -659,33 +652,12 @@ impl Qwen3_5Tokenizer {
             pinned_prefix_token_offsets,
         )
     }
-
-    /// Compiles and attaches the structured-generation token constraint when
-    /// the chat command requests one.
-    fn attach_structured_generation_constraint(
-        &self,
-        inference_request: TextInferenceRequest,
-        structured_generation: &ipc_protocol::StructuredGenerationConstraint,
-    ) -> Result<TextInferenceRequest, Qwen3_5TokenizerError> {
-        let structured_token_constraint =
-            crate::structured_generation::StructuredTokenConstraint::compile(
-                structured_generation,
-                self.vocabulary_pieces(),
-                vec![self.end_of_text_token_id(), self.im_end_token_id()],
-                self.encoded_choice_token_sequences(structured_generation),
-            )
-            .map_err(|compile_reason| {
-                Qwen3_5TokenizerError::StructuredConstraintCompile {
-                    reason: compile_reason,
-                }
-            })?;
-        Ok(inference_request.with_structured_generation(structured_token_constraint))
-    }
 }
 
 use super::tokenizer_request_validation::{
-    build_text_inference_request, normalize_pinned_prefix_token_offsets,
-    reject_mismatched_model_id, validate_thinking_budget_against_output_reservation,
+    attach_structured_generation_constraint, build_text_inference_request,
+    normalize_pinned_prefix_token_offsets, reject_mismatched_model_id,
+    validate_thinking_budget_against_output_reservation,
 };
 
 /// The tokenized form of one rendered chat prompt plus its preprocessed images.
@@ -693,4 +665,5 @@ struct TokenizedChatPrompt {
     prepared_chat_images: super::chat_images::PreparedChatImages,
     input_token_ids: Vec<u32>,
     pinned_prefix_token_offsets: Vec<usize>,
+    effective_max_output_tokens: u16,
 }

@@ -30,7 +30,8 @@ pub use prefill_stops::{
 pub use python_json::to_python_json;
 pub use reply_stream::TagDelimitedReplyReader;
 pub use request_limits::{
-    ChatRequestLimits, read_eos_token_ids, ready_chat_worker_event, validate_context_window,
+    ChatRequestLimits, read_eos_token_ids, ready_chat_worker_event,
+    resolve_effective_output_token_budget, validate_context_window,
     validate_unstructured_chat_request_limits,
 };
 pub use tool_calls::{

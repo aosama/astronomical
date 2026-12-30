@@ -38,3 +38,47 @@ pub fn validate_context_token_count(
     }
     Ok(())
 }
+
+/// Validates combined input and output tokens against the model artifact's
+/// native position range and returns the effective runtime output-token budget.
+///
+/// An explicit caller or config cap (`Some(cap)`) must fit alongside the prompt
+/// inside `hard_maximum_context_tokens`. When no cap was supplied (`None`),
+/// admission only requires room for at least one output token and budgets the
+/// remaining artifact context window clamped to `model_maximum_output_tokens`
+/// and `u16::MAX`.
+pub fn resolve_effective_context_output_budget(
+    input_token_count: usize,
+    requested_maximum_output_tokens: Option<u16>,
+    model_maximum_output_tokens: usize,
+    hard_maximum_context_tokens: usize,
+    advertised_context_tokens: usize,
+) -> Result<u16, Qwen3_5TokenizerError> {
+    if let Some(explicit_maximum_output_tokens) = requested_maximum_output_tokens {
+        validate_context_token_count(
+            input_token_count,
+            usize::from(explicit_maximum_output_tokens),
+            hard_maximum_context_tokens,
+            advertised_context_tokens,
+        )?;
+        return Ok(explicit_maximum_output_tokens);
+    }
+    if input_token_count >= advertised_context_tokens {
+        tracing::warn!(
+            input_token_count,
+            advertised_context_tokens,
+            "prompt meets or exceeds the configured context limit; serving anyway if it fits the model artifact context window"
+        );
+    }
+    if input_token_count >= hard_maximum_context_tokens {
+        return Err(Qwen3_5TokenizerError::TotalContextTooLarge {
+            actual_total_context_tokens: input_token_count.saturating_add(1),
+            maximum_total_context_tokens: hard_maximum_context_tokens,
+        });
+    }
+    let remaining_context_tokens = hard_maximum_context_tokens - input_token_count;
+    let effective_output_tokens = remaining_context_tokens
+        .min(model_maximum_output_tokens)
+        .min(usize::from(u16::MAX));
+    Ok(u16::try_from(effective_output_tokens).unwrap_or(u16::MAX))
+}

@@ -131,7 +131,7 @@ impl ChatGenerationExecutor for ScriptedChatExecutor {
         let _admission_signal_outcome = admission_sender.send(());
         Box::pin(async move {
             // A count never generates, so it asks for the smallest output budget.
-            assert_eq!(count_command.settings.max_output_tokens, 1);
+            assert_eq!(count_command.settings.max_output_tokens, Some(1));
             // Without a count script, a configured start refusal (a full
             // queue, a failed model load) answers counts the way it answers
             // generations, because both share one admission queue.

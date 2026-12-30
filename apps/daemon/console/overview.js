@@ -208,11 +208,13 @@ function overviewWorkingPresentation(statusDocument, progress, modelTitle) {
     const tokensPerSecond = elapsedMilliseconds > 0 ? (processedTokens / elapsedMilliseconds) * 1000 : 0;
     const speedAndTime = " · " + Math.round(tokensPerSecond) + " tok/s · " + formatOverviewSeconds(elapsedMilliseconds);
     if (progress.phase === "generation") {
-        // The total is the output ceiling, not a target: most replies end well
-        // before it, so it is shown as a limit and the bar stays empty.
+        // When a ceiling is set, show it as a limit rather than a target (most
+        // replies end well before it). When unbounded (totalTokens === 0),
+        // omit the ceiling altogether; the bar stays empty either way.
+        const ceilingText = totalTokens > 0 ? " · up to " + totalTokens.toLocaleString() : "";
         return { state: "working", stateLabel, modelTitle, fillPercent: 0,
-            detail: processedTokens.toLocaleString() + " tokens written · up to "
-                + totalTokens.toLocaleString() + speedAndTime, unloadText: "" };
+            detail: processedTokens.toLocaleString() + " tokens written" + ceilingText + speedAndTime,
+            unloadText: "" };
     }
     // A single-group prompt read one layer at a time finishes no token until
     // its last layer, so while processedTokens is still 0 the bar follows the

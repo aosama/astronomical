@@ -418,7 +418,7 @@ fn sample_chat_progress_events(request_id: RequestId) -> [WorkerEvent; 9] {
         WorkerEvent::GenerationProgress {
             request_id,
             generated_token_count: 1,
-            maximum_output_tokens: 64,
+            maximum_output_tokens: Some(64),
             elapsed_millis: 20,
             mlx_memory_snapshot: None,
             expert_residency: None,

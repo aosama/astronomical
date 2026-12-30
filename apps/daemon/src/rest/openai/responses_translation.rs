@@ -42,12 +42,16 @@ pub(crate) fn translate_openai_responses_request_parts(
             translate_response_input_items(response_input_items, &mut chat_messages);
         }
     }
-    let maximum_output_tokens =
-        u16::try_from(request_parts.maximum_output_tokens).map_err(|_| {
-            OpenAiResponsesTranslationError::OutputTokenCountTooLarge {
-                actual_output_tokens: request_parts.maximum_output_tokens,
-            }
-        })?;
+    let maximum_output_tokens = request_parts
+        .maximum_output_tokens
+        .map(|actual_output_tokens| {
+            u16::try_from(actual_output_tokens).map_err(|_| {
+                OpenAiResponsesTranslationError::OutputTokenCountTooLarge {
+                    actual_output_tokens,
+                }
+            })
+        })
+        .transpose()?;
     let structured_output = request_parts.structured_output;
     let enforced_structured_generation = request_parts.enforced_structured_generation;
     let chat_generation_command = ChatGenerationCommand {

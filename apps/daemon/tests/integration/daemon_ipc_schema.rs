@@ -153,5 +153,5 @@ fn should_validate_chat_schema_constraints_directly() {
 /// Builds a chat generate request that carries the given schema text, for
 /// the schema journeys; everything else matches the shared text-only builder.
 fn chat_generate_with_schema(model: &str, schema_text: Option<String>) -> DaemonRequest {
-    say_hello_chat_request(model, 128, schema_text)
+    say_hello_chat_request(model, Some(128), schema_text)
 }

@@ -33,6 +33,7 @@ pub(super) fn reject_mismatched_model_id(
 /// reasoning length, while still honoring explicit numeric thinking budgets.
 pub(super) fn validate_thinking_budget_against_output_reservation(
     chat_generation_command: &ChatGenerationCommand,
+    effective_max_output_tokens: u16,
     enable_thinking: bool,
     supports_native_reasoning_efforts: bool,
     transition_token_count: usize,
@@ -50,7 +51,7 @@ pub(super) fn validate_thinking_budget_against_output_reservation(
         super::thinking_allowance::resolve_effective_thinking_allowance(
             requested_thinking_budget,
             enable_thinking,
-            chat_generation_command.settings.max_output_tokens,
+            effective_max_output_tokens,
             transition_token_count,
         );
     if let Some(effective_allowance) = effective_thinking_allowance
@@ -62,11 +63,9 @@ pub(super) fn validate_thinking_budget_against_output_reservation(
                 transition_token_count,
             )
             .unwrap_or(usize::MAX);
-        if usize::from(chat_generation_command.settings.max_output_tokens)
-            < minimum_bounded_output_tokens
-        {
+        if usize::from(effective_max_output_tokens) < minimum_bounded_output_tokens {
             return Err(Qwen3_5TokenizerError::ThinkingBudgetOutputReservation {
-                max_output_tokens: chat_generation_command.settings.max_output_tokens,
+                max_output_tokens: effective_max_output_tokens,
                 thinking_budget: effective_allowance,
                 transition_token_count,
             });
@@ -76,7 +75,7 @@ pub(super) fn validate_thinking_budget_against_output_reservation(
                 request_id = chat_generation_command.request_id.value(),
                 requested_thinking_budget = requested_thinking_budget.unwrap_or(0),
                 effective_thinking_budget = effective_allowance,
-                max_output_tokens = chat_generation_command.settings.max_output_tokens,
+                max_output_tokens = effective_max_output_tokens,
                 "clamped the thinking allowance to fit the requested output budget"
             );
         }
@@ -110,6 +109,7 @@ pub(super) fn normalize_pinned_prefix_token_offsets(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_text_inference_request(
     chat_generation_command: &ChatGenerationCommand,
+    effective_max_output_tokens: u16,
     model_sampler_config: &super::sampler_config::Qwen3_5SamplerConfig,
     image_pad_token_id: u32,
     enable_thinking: bool,
@@ -123,7 +123,7 @@ pub(super) fn build_text_inference_request(
     text_generation::TextInferenceRequest::new_sampling_with_top_k(
         chat_generation_command.request_id,
         input_token_ids,
-        chat_generation_command.settings.max_output_tokens,
+        effective_max_output_tokens,
         chat_generation_command
             .settings
             .temperature_thousandths
@@ -152,4 +152,57 @@ pub(super) fn build_text_inference_request(
         natural_reasoning_end_token_ids,
     )
     .with_pinned_prefix_token_offsets(pinned_prefix_token_offsets)
+}
+
+/// Compiles and attaches a structured-generation token constraint onto an
+/// inference request using the loaded tokenizer's vocabulary and choice encodings.
+pub(super) fn attach_structured_generation_constraint(
+    tokenizer: &super::tokenizer_backend::TokenizerBackend,
+    inference_request: text_generation::TextInferenceRequest,
+    structured_generation: &ipc_protocol::StructuredGenerationConstraint,
+    vocabulary_pieces: Vec<String>,
+    stop_token_ids: Vec<u32>,
+) -> Result<text_generation::TextInferenceRequest, Qwen3_5TokenizerError> {
+    let encoded_choice_sequences = encoded_choice_token_sequences(tokenizer, structured_generation);
+    let structured_token_constraint =
+        crate::structured_generation::StructuredTokenConstraint::compile(
+            structured_generation,
+            vocabulary_pieces,
+            stop_token_ids,
+            encoded_choice_sequences,
+        )
+        .map_err(
+            |compile_reason| Qwen3_5TokenizerError::StructuredConstraintCompile {
+                reason: compile_reason,
+            },
+        )?;
+    Ok(inference_request.with_structured_generation(structured_token_constraint))
+}
+
+fn encoded_choice_token_sequences(
+    tokenizer: &super::tokenizer_backend::TokenizerBackend,
+    structured_generation: &ipc_protocol::StructuredGenerationConstraint,
+) -> Vec<Vec<u32>> {
+    let ipc_protocol::StructuredGenerationConstraint::Choice { choices } = structured_generation
+    else {
+        return Vec::new();
+    };
+    let mut encoded_choice_sequences = Vec::new();
+    for choice in choices {
+        for choice_text in [choice.clone(), format!(" {choice}")] {
+            let Ok(token_ids) = tokenizer.encode(&choice_text, false) else {
+                continue;
+            };
+            if token_ids.is_empty() {
+                continue;
+            }
+            if !encoded_choice_sequences
+                .iter()
+                .any(|existing_token_ids| existing_token_ids == &token_ids)
+            {
+                encoded_choice_sequences.push(token_ids);
+            }
+        }
+    }
+    encoded_choice_sequences
 }

@@ -83,8 +83,7 @@ fn should_expose_validated_request_parts_without_leaking_rest_dtos_into_ipc() {
         .expect("the validated request should expose conversion parts");
 
     assert_eq!(request_parts.model, "astronomical/fake-mixture-of-experts");
-    assert_eq!(request_parts.maximum_output_tokens, 512);
-    assert_eq!(request_parts.requested_maximum_output_tokens, Some(512));
+    assert_eq!(request_parts.maximum_output_tokens, Some(512));
     assert_eq!(request_parts.tool_choice, OpenAiToolChoiceMode::None);
     assert_eq!(request_parts.temperature, Some(0.6));
     assert_eq!(request_parts.top_p, Some(0.95));
@@ -113,7 +112,7 @@ fn should_preserve_omitted_chat_generation_settings_for_model_defaults() {
         .into_parts()
         .expect("the request without generation settings should validate");
 
-    assert_eq!(request_parts.requested_maximum_output_tokens, None);
+    assert_eq!(request_parts.maximum_output_tokens, None);
     assert_eq!(request_parts.temperature, None);
     assert_eq!(request_parts.top_p, None);
 }

@@ -47,7 +47,7 @@ impl ResolvedConfigurationGeneration {
         ordered_model_policies.sort_by_key(|(model_id, _)| *model_id);
         for (model_id, model_policy) in ordered_model_policies {
             update_text(&mut generation_digest, model_id);
-            update_number(
+            update_optional_number(
                 &mut generation_digest,
                 model_policy.generation_defaults.maximum_output_tokens,
             );

@@ -82,8 +82,30 @@ fn should_accept_a_prompt_that_exactly_fills_the_context() {
 #[test]
 fn should_refuse_an_output_limit_above_the_models() {
     let mut command = chat_command(vec![user("Hi")]);
-    command.settings.max_output_tokens = 129;
+    command.settings.max_output_tokens = Some(129);
     assert!(processor(4_096).prepare_chat_generation(&command).is_err());
+}
+
+#[test]
+fn should_resolve_an_unbounded_output_budget_from_remaining_context() {
+    let mut command = chat_command(vec![user("Hi")]);
+    command.settings.max_output_tokens = None;
+
+    let prepared = processor(4_096)
+        .prepare_chat_generation(&command)
+        .expect("an unbounded request should fit within the model capability ceiling");
+    assert_eq!(prepared.inference_request.max_output_tokens(), 128);
+
+    let prompt_tokens = prepared.inference_request.input_token_ids().len() as u32;
+    let tight_prepared = processor(prompt_tokens + 1)
+        .prepare_chat_generation(&command)
+        .expect("an unbounded request with one token of room should still be admitted");
+    assert_eq!(tight_prepared.inference_request.max_output_tokens(), 1);
+
+    assert!(matches!(
+        processor(prompt_tokens).prepare_chat_generation(&command),
+        Err(ChatGenerationFailureReason::ContextLengthExceeded { .. })
+    ));
 }
 
 #[test]

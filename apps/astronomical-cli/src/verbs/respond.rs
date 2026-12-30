@@ -120,19 +120,11 @@ async fn stream_answer(
     let chat_generate_request = DaemonRequest::ChatGenerate {
         model: chat_model_id.to_owned(),
         messages,
-        // Zero is the sentinel for "no CLI opinion": the daemon fills the
-        // policy default, then the worker-advertised capability limit.
+        // `None` means no CLI output-token cap: the daemon applies any
+        // configured model default and otherwise leaves the reply unbounded.
         settings: ChatGenerationSettings {
-            max_output_tokens: 0,
-            temperature_thousandths: None,
-            top_p_thousandths: None,
-            repetition_penalty_thousandths: None,
-            seed: None,
             thinking_budget: respond_arguments.thinking_budget,
-            is_thinking_budget_effort_fallback: false,
-            reasoning_effort: None,
-            preserve_thinking: true,
-            pinned_prefix_breakpoints: Vec::new(),
+            ..ChatGenerationSettings::unbounded()
         },
         schema_json,
     };

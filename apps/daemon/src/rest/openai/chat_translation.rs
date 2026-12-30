@@ -37,7 +37,6 @@ pub(crate) fn translate_openai_chat_completion_request_parts(
         tools,
         tool_choice,
         maximum_output_tokens,
-        requested_maximum_output_tokens: _,
         temperature,
         top_p,
         seed,
@@ -53,11 +52,15 @@ pub(crate) fn translate_openai_chat_completion_request_parts(
         pin_tools_prefix,
         pinned_message_indices,
     } = request_parts;
-    let maximum_output_tokens = u16::try_from(maximum_output_tokens).map_err(|_| {
-        OpenAiChatTranslationError::OutputTokenCountTooLarge {
-            actual_output_tokens: maximum_output_tokens,
-        }
-    })?;
+    let maximum_output_tokens = maximum_output_tokens
+        .map(|actual_output_tokens| {
+            u16::try_from(actual_output_tokens).map_err(|_| {
+                OpenAiChatTranslationError::OutputTokenCountTooLarge {
+                    actual_output_tokens,
+                }
+            })
+        })
+        .transpose()?;
     let thinking_budget = thinking_budget
         .map(u16::try_from)
         .transpose()

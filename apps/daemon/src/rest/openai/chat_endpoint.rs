@@ -137,7 +137,7 @@ fn prepare_chat_generation(
         Err(validation_error) => return Err(chat_validation_rejection_response(validation_error)),
     };
     let settings_presence = request_generation_settings_presence(
-        request_parts.requested_maximum_output_tokens,
+        request_parts.maximum_output_tokens,
         request_parts.temperature,
         request_parts.top_p,
     );
@@ -294,7 +294,7 @@ fn log_chat_request_received(chat_completion_request: &OpenAiChatCompletionReque
         model = chat_completion_request.model(),
         message_count = chat_completion_request.messages().len(),
         tool_count = chat_completion_request.tools().len(),
-        maximum_output_tokens = chat_completion_request.maximum_output_tokens(),
+        maximum_output_tokens = ?chat_completion_request.maximum_output_tokens(),
         stream = chat_completion_request.stream(),
         "received REST chat completion request"
     );

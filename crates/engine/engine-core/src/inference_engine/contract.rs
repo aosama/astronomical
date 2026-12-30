@@ -144,6 +144,9 @@ pub trait InferenceEngine {
 pub trait PreparedInferenceRequest {
     /// Returns the token count used for protocol progress reporting.
     fn prompt_token_count(&self) -> usize;
+
+    /// Returns the effective runtime output-token ceiling resolved during prompt preparation.
+    fn effective_max_output_tokens(&self) -> u16;
 }
 
 /// Synchronous architecture-specific implementation executed only on the MLX owner thread.

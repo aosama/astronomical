@@ -563,7 +563,7 @@ pub(crate) struct ActiveGeneration {
     pub(crate) final_resident_expert_count: Option<u32>,
     pub(crate) final_resident_expert_payload_bytes: Option<u64>,
     pub(crate) latest_generation_progress_token_count: u16,
-    pub(crate) max_output_tokens: u16,
+    pub(crate) max_output_tokens: Option<u16>,
     pub(crate) next_sequence_number: u16,
     pub(crate) next_tool_call_index: u16,
     /// Tool calls emitted so far, accumulated for completion attribution.

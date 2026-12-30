@@ -33,6 +33,9 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
         let prompt_token_count = protocol_prompt_token_count(
             prepared_generation.inference_request.prompt_token_count(),
         )?;
+        let effective_max_output_tokens = prepared_generation
+            .inference_request
+            .effective_max_output_tokens();
         let Some(generation_start) = self
             .start_loaded_engine_generation(
                 request_id,
@@ -48,6 +51,7 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
         self.emit_startup_events_and_assemble_generation(
             request_id,
             &generation_command,
+            effective_max_output_tokens,
             generation_start,
             prompt_token_count,
             prepared_generation.request_output,
@@ -184,6 +188,7 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
         &mut self,
         request_id: ipc_protocol::RequestId,
         generation_command: &ipc_protocol::ChatGenerationCommand,
+        effective_max_output_tokens: u16,
         generation_start: EngineGenerationStart,
         prompt_token_count: u32,
         prepared_request_output: RequestOutputOf<Engines>,
@@ -225,6 +230,7 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
 
         let mut active_engine_generation = ActiveEngineGeneration::new(
             generation_command,
+            effective_max_output_tokens,
             prompt_token_count,
             astro_ssd_prompt_cache_restored_token_count,
             required_prompt_processing_token_count,

@@ -410,7 +410,7 @@ fn warmup_generation_command(
         tools: Vec::new(),
         tool_choice: ChatToolChoice::None,
         settings: ChatGenerationSettings {
-            max_output_tokens: astro_ssd_prompt_cache_warmup_case.maximum_output_tokens,
+            max_output_tokens: Some(astro_ssd_prompt_cache_warmup_case.maximum_output_tokens),
             // Greedy decoding keeps the cold and warm passes deterministic,
             // which is what the generated-output equality assertion proves:
             // `astro_ssd_prompt_cache` restoration must preserve the exact cold-pass output.

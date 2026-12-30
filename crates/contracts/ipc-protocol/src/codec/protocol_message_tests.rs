@@ -121,7 +121,15 @@ async fn should_round_trip_chat_generation_commands_and_lifecycle_events() {
         WorkerEvent::GenerationProgress {
             request_id: RequestId::new(82),
             generated_token_count: 7,
-            maximum_output_tokens: 64,
+            maximum_output_tokens: Some(64),
+            elapsed_millis: 900,
+            mlx_memory_snapshot: None,
+            expert_residency: None,
+        },
+        WorkerEvent::GenerationProgress {
+            request_id: RequestId::new(84),
+            generated_token_count: 7,
+            maximum_output_tokens: None,
             elapsed_millis: 900,
             mlx_memory_snapshot: None,
             expert_residency: None,

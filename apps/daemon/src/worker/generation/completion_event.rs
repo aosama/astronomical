@@ -171,19 +171,28 @@ fn validate_chat_completion_event(
     let latest_known_generated_token_count = active_request
         .generated_token_count
         .max(active_request.latest_generation_progress_token_count);
+    let is_within_output_budget =
+        active_request
+            .max_output_tokens
+            .is_none_or(|maximum_output_tokens| {
+                completion_measurements.generated_token_count <= maximum_output_tokens
+            });
     let is_valid_reason = match completion_measurements.reason {
-        ChatGenerationCompletionReason::EndOfSequence => {
-            completion_measurements.generated_token_count <= active_request.max_output_tokens
-        }
+        ChatGenerationCompletionReason::EndOfSequence => is_within_output_budget,
         ChatGenerationCompletionReason::MaximumOutputTokens => {
-            completion_measurements.generated_token_count == active_request.max_output_tokens
+            active_request.max_output_tokens.map_or(
+                completion_measurements.generated_token_count > 0,
+                |maximum_output_tokens| {
+                    completion_measurements.generated_token_count == maximum_output_tokens
+                },
+            )
         }
         ChatGenerationCompletionReason::ToolCalls => active_request.next_tool_call_index > 0,
         ChatGenerationCompletionReason::Cancelled => false,
     };
     if completion_measurements.request_id != active_request.request_id
         || completion_measurements.generated_token_count < latest_known_generated_token_count
-        || completion_measurements.generated_token_count > active_request.max_output_tokens
+        || !is_within_output_budget
         || !is_valid_reason
     {
         return Err(protocol_violation(

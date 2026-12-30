@@ -37,7 +37,9 @@ fn should_discover_complete_bonsai_ane_bundle_and_measure_size() {
     assert!(matches!(
         discovered.capabilities,
         crate::ModelCapabilities::Chat(ref chat)
-            if chat.context_window == 8192 && chat.max_output_tokens == 2048
+            if chat.context_window == 8192
+                && chat.max_input_tokens == 8191
+                && chat.max_output_tokens == 8191
     ));
 }
 
@@ -69,7 +71,7 @@ fn should_discover_128k_tiered_bonsai_ane_bundle_capabilities() {
         crate::ModelCapabilities::Chat(ref chat)
             if chat.context_window == 131_072
                 && chat.max_input_tokens == 131_071
-                && chat.max_output_tokens == 32_768
+                && chat.max_output_tokens == 65_535
     ));
 }
 

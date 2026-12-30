@@ -21,6 +21,10 @@ impl PreparedInferenceRequest for UnusedLoadTestRequest {
     fn prompt_token_count(&self) -> usize {
         0
     }
+
+    fn effective_max_output_tokens(&self) -> u16 {
+        1
+    }
 }
 
 struct ProgressReportingEngine {

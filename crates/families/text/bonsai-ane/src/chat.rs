@@ -8,7 +8,7 @@ use chat_protocol::{
     ChatRequestLimits, DeclaredToolSchemas, PinnedBreakpointInputs, TagDelimitedReplyReader,
     TemplateChatMessage, build_template_assistant_tool_calls, build_template_tools,
     expand_image_pad_tokens, read_eos_token_ids, ready_chat_worker_event,
-    resolve_pinned_prefix_token_offsets, validate_context_window,
+    resolve_effective_output_token_budget, resolve_pinned_prefix_token_offsets,
     validate_unstructured_chat_request_limits,
 };
 use engine_core::model_generation_processor::{
@@ -176,13 +176,13 @@ impl BonsaiAneGenerationProcessor {
         &self,
         command: &ChatGenerationCommand,
         prompt_token_count: usize,
-    ) -> Result<(), ChatGenerationFailureReason> {
+    ) -> Result<u16, ChatGenerationFailureReason> {
         validate_unstructured_chat_request_limits(
             self.request_limits,
             command,
             "Neural Engine model",
         )?;
-        validate_context_window(
+        resolve_effective_output_token_budget(
             self.request_limits,
             prompt_token_count,
             command.settings.max_output_tokens,
@@ -221,12 +221,12 @@ impl ModelGenerationProcessor for BonsaiAneGenerationProcessor {
             processed_images,
             pinned_prefix_token_offsets,
         } = self.render_and_encode(command, enable_thinking)?;
-        self.validate_request(command, prompt_tokens.len())?;
+        let effective_max_output_tokens = self.validate_request(command, prompt_tokens.len())?;
         let settings = &command.settings;
         let mut inference_request = TextInferenceRequest::new_sampling_with_top_k(
             command.request_id,
             prompt_tokens,
-            settings.max_output_tokens,
+            effective_max_output_tokens,
             settings
                 .temperature_thousandths
                 .unwrap_or(DEFAULT_TEMPERATURE_THOUSANDTHS),

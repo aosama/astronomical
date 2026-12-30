@@ -139,8 +139,7 @@ pub(crate) fn ipc_runtime_config(
                 RuntimeModelPolicy {
                     model_directory: PathBuf::from(format!("/tmp/models/{model_id}")),
                     generation_defaults: RuntimeModelGenerationDefaults {
-                        maximum_output_tokens: 4_096,
-                        configured_maximum_output_tokens: None,
+                        maximum_output_tokens: None,
                         temperature_thousandths: None,
                         top_p_thousandths: None,
                         repetition_penalty_thousandths: None,

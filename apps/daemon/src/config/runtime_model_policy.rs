@@ -8,8 +8,7 @@ use ipc_protocol::{WorkerChunkingConfiguration, WorkerModelConfiguration};
 /// Request defaults resolved from one model's configuration.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RuntimeModelGenerationDefaults {
-    pub maximum_output_tokens: u16,
-    pub configured_maximum_output_tokens: Option<u16>,
+    pub maximum_output_tokens: Option<u16>,
     pub temperature_thousandths: Option<u16>,
     pub top_p_thousandths: Option<u16>,
     pub repetition_penalty_thousandths: Option<u16>,
@@ -30,10 +29,8 @@ pub(crate) fn runtime_model_generation_defaults(
     resolved_model_config: &ResolvedModelConfig,
 ) -> RuntimeModelGenerationDefaults {
     RuntimeModelGenerationDefaults {
-        maximum_output_tokens: u16::try_from(resolved_model_config.maximum_output_tokens())
-            .unwrap_or(u16::MAX),
-        configured_maximum_output_tokens: resolved_model_config
-            .configured_maximum_output_tokens()
+        maximum_output_tokens: resolved_model_config
+            .maximum_output_tokens()
             .and_then(|maximum_output_tokens| u16::try_from(maximum_output_tokens).ok()),
         temperature_thousandths: resolved_model_config
             .temperature()

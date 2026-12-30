@@ -29,14 +29,47 @@ pub fn validate_unstructured_chat_request_limits(
             "this {model_label} does not support structured generation yet"
         )));
     }
-    let requested_output = u32::from(command.settings.max_output_tokens);
-    if requested_output > request_limits.max_output_tokens {
+    if let Some(requested_output) = command.settings.max_output_tokens
+        && u32::from(requested_output) > request_limits.max_output_tokens
+    {
         return Err(ChatGenerationFailureReason::invalid_request(format!(
             "requested output limit ({requested_output}) exceeds the loaded {model_label} maximum of {} tokens",
             request_limits.max_output_tokens
         )));
     }
     Ok(())
+}
+
+/// Resolves the runtime output-token budget against the loaded model's context
+/// window and capability ceiling.
+///
+/// An explicit cap (`Some(cap)`) must fit alongside `prompt_token_count` inside
+/// `request_limits.context_window`. Omitting the cap (`None`) requires only
+/// room for at least one generated token (`prompt_token_count < context_window`)
+/// and budgets the remaining context window clamped to
+/// `request_limits.max_output_tokens` and `u16::MAX`.
+pub fn resolve_effective_output_token_budget(
+    request_limits: ChatRequestLimits,
+    prompt_token_count: usize,
+    requested_output_tokens: Option<u16>,
+) -> Result<u16, ChatGenerationFailureReason> {
+    if let Some(explicit_output_tokens) = requested_output_tokens {
+        validate_context_window(request_limits, prompt_token_count, explicit_output_tokens)?;
+        return Ok(explicit_output_tokens);
+    }
+    let context_window = request_limits.context_window as usize;
+    if prompt_token_count >= context_window {
+        let minimum_total_tokens = prompt_token_count.saturating_add(1);
+        return Err(ChatGenerationFailureReason::ContextLengthExceeded {
+            actual_total_context_tokens: u32::try_from(minimum_total_tokens).unwrap_or(u32::MAX),
+            maximum_context_tokens: request_limits.context_window,
+        });
+    }
+    let remaining_context_tokens = context_window - prompt_token_count;
+    let effective_budget = remaining_context_tokens
+        .min(request_limits.max_output_tokens as usize)
+        .min(usize::from(u16::MAX));
+    Ok(u16::try_from(effective_budget).unwrap_or(u16::MAX))
 }
 
 /// Validates that `prompt_token_count + requested_output_tokens` fits within

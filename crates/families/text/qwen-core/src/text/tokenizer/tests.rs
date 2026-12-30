@@ -243,6 +243,7 @@ fn should_validate_and_clamp_thinking_allowances_against_output_reservations() {
         assert_eq!(
             validate_thinking_budget_against_output_reservation(
                 &probe_command,
+                max_output_tokens,
                 thinking_enabled,
                 false,
                 3,
@@ -255,6 +256,7 @@ fn should_validate_and_clamp_thinking_allowances_against_output_reservations() {
     let under_reserved_command = thinking_budget_probe_command(Some(8), 5);
     let reservation_error = validate_thinking_budget_against_output_reservation(
         &under_reserved_command,
+        5,
         true,
         false,
         10,
@@ -277,13 +279,25 @@ fn should_skip_effort_fallback_budget_for_native_qwen4_efforts_while_honoring_ex
     fallback_command.settings.reasoning_effort = Some(ipc_protocol::ReasoningEffort::Xhigh);
 
     assert_eq!(
-        validate_thinking_budget_against_output_reservation(&fallback_command, true, true, 3)
-            .expect("native Qwen4 effort fallback should leave allowance unbounded"),
+        validate_thinking_budget_against_output_reservation(
+            &fallback_command,
+            32_768,
+            true,
+            true,
+            3
+        )
+        .expect("native Qwen4 effort fallback should leave allowance unbounded"),
         None
     );
     assert_eq!(
-        validate_thinking_budget_against_output_reservation(&fallback_command, true, false, 3)
-            .expect("non-native Qwen3.5 should still enforce the fallback cap"),
+        validate_thinking_budget_against_output_reservation(
+            &fallback_command,
+            32_768,
+            true,
+            false,
+            3
+        )
+        .expect("non-native Qwen3.5 should still enforce the fallback cap"),
         Some(16_384)
     );
 
@@ -291,8 +305,14 @@ fn should_skip_effort_fallback_budget_for_native_qwen4_efforts_while_honoring_ex
     explicit_command.settings.is_thinking_budget_effort_fallback = false;
     explicit_command.settings.reasoning_effort = Some(ipc_protocol::ReasoningEffort::High);
     assert_eq!(
-        validate_thinking_budget_against_output_reservation(&explicit_command, true, true, 3)
-            .expect("explicit numeric budget should still be enforced on Qwen4"),
+        validate_thinking_budget_against_output_reservation(
+            &explicit_command,
+            32_768,
+            true,
+            true,
+            3
+        )
+        .expect("explicit numeric budget should still be enforced on Qwen4"),
         Some(4_096)
     );
 
@@ -303,7 +323,7 @@ fn should_skip_effort_fallback_budget_for_native_qwen4_efforts_while_honoring_ex
     tiny_fallback.settings.is_thinking_budget_effort_fallback = true;
     tiny_fallback.settings.reasoning_effort = Some(ipc_protocol::ReasoningEffort::Low);
     assert_eq!(
-        validate_thinking_budget_against_output_reservation(&tiny_fallback, true, true, 10)
+        validate_thinking_budget_against_output_reservation(&tiny_fallback, 5, true, true, 10)
             .expect("native Qwen4 fallback effort does not reserve transition tokens"),
         None
     );
@@ -311,7 +331,7 @@ fn should_skip_effort_fallback_budget_for_native_qwen4_efforts_while_honoring_ex
     let mut tiny_explicit = thinking_budget_probe_command(Some(2_048), 5);
     tiny_explicit.settings.is_thinking_budget_effort_fallback = false;
     assert!(matches!(
-        validate_thinking_budget_against_output_reservation(&tiny_explicit, true, true, 10),
+        validate_thinking_budget_against_output_reservation(&tiny_explicit, 5, true, true, 10),
         Err(Qwen3_5TokenizerError::ThinkingBudgetOutputReservation { .. })
     ));
 }

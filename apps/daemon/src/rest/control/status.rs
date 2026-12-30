@@ -486,7 +486,9 @@ fn attach_active_request_progress(
             status_json["progress"] = serde_json::json!({
                 "phase": "generation",
                 "processed_tokens": generated_token_count,
-                "total_tokens": maximum_output_tokens,
+                // Zero encodes an unbounded request so existing UI/menu decoders
+                // keep a uniform UInt32 `total_tokens` contract.
+                "total_tokens": maximum_output_tokens.unwrap_or(0),
                 "elapsed_ms": elapsed_millis,
             });
         }

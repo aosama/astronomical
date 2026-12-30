@@ -159,7 +159,7 @@ fn prepare_responses_generation(
 ) -> Result<PreparedResponsesGeneration, Response> {
     let reply_plan = responses_reply_plan(&request_parts);
     let settings_presence = request_generation_settings_presence(
-        request_parts.requested_maximum_output_tokens,
+        request_parts.maximum_output_tokens,
         request_parts.temperature,
         request_parts.top_p,
     );

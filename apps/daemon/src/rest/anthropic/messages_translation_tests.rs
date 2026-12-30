@@ -43,7 +43,10 @@ fn should_place_the_system_prompt_first_and_carry_sampling_settings() {
             content: "Speak as Prospero.".to_owned()
         }
     );
-    assert_eq!(chat_generation_command.settings.max_output_tokens, 512);
+    assert_eq!(
+        chat_generation_command.settings.max_output_tokens,
+        Some(512)
+    );
     assert_eq!(
         chat_generation_command.settings.temperature_thousandths,
         Some(700)

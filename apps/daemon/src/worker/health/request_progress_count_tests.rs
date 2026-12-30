@@ -25,7 +25,7 @@ fn published_count(health_snapshot: &Arc<RwLock<WorkerHealthSnapshot>>) -> u64 {
 fn generation_progress(generated_token_count: u32) -> ActiveRequestProgress {
     ActiveRequestProgress::Generation {
         generated_token_count,
-        maximum_output_tokens: 100,
+        maximum_output_tokens: Some(100),
         elapsed_millis: 1,
     }
 }

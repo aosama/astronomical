@@ -190,7 +190,7 @@ async fn should_stream_chat_generation_frames_to_the_cli_client() {
             images: vec![],
         }]
     );
-    assert_eq!(received_command.settings.max_output_tokens, 128);
+    assert_eq!(received_command.settings.max_output_tokens, Some(128));
 
     shut_down_and_remove_state_directory(daemon_ipc_service, &state_directory).await;
 }
@@ -323,13 +323,13 @@ async fn should_allocate_distinct_request_ids_to_consecutive_chat_requests() {
 }
 
 #[tokio::test]
-async fn should_fill_zero_max_output_tokens_from_the_worker_capabilities() {
+async fn should_keep_omitted_max_output_tokens_unbounded_without_a_configured_default() {
     let (daemon_ipc_service, stub_executor, state_directory) =
-        start_ready_chat_service("sentinel-max-output").await;
+        start_ready_chat_service("unbounded-max-output").await;
 
-    let sentinel_request = say_hello_chat_request("test/local-chatter", 0, None);
+    let unbounded_request = say_hello_chat_request("test/local-chatter", None, None);
     let mut daemon_client =
-        connect_and_send_request(daemon_ipc_service.socket_path(), &sentinel_request).await;
+        connect_and_send_request(daemon_ipc_service.socket_path(), &unbounded_request).await;
     for _frame_index in 0..3 {
         next_response_or_close(&mut daemon_client).await;
     }
@@ -337,8 +337,8 @@ async fn should_fill_zero_max_output_tokens_from_the_worker_capabilities() {
     let received_commands = stub_executor.logged_commands();
     assert_eq!(received_commands.len(), 1);
     assert_eq!(
-        received_commands[0].settings.max_output_tokens, 128,
-        "a zero max_output_tokens sentinel must be filled from the worker-advertised capabilities"
+        received_commands[0].settings.max_output_tokens, None,
+        "an omitted max_output_tokens must remain unbounded when no model default is configured"
     );
 
     shut_down_and_remove_state_directory(daemon_ipc_service, &state_directory).await;

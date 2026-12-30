@@ -114,16 +114,34 @@ pub(crate) async fn close_worker_transport<WriteTransport>(
 
 pub(crate) struct ScriptedInferenceRequest {
     prompt_token_count: usize,
+    effective_max_output_tokens: u16,
 }
 
 impl ScriptedInferenceRequest {
     pub(crate) const fn new(prompt_token_count: usize) -> Self {
-        Self { prompt_token_count }
+        Self {
+            prompt_token_count,
+            effective_max_output_tokens: u16::MAX,
+        }
+    }
+
+    pub(crate) const fn with_max_output_tokens(
+        prompt_token_count: usize,
+        effective_max_output_tokens: u16,
+    ) -> Self {
+        Self {
+            prompt_token_count,
+            effective_max_output_tokens,
+        }
     }
 }
 
 impl PreparedInferenceRequest for ScriptedInferenceRequest {
     fn prompt_token_count(&self) -> usize {
         self.prompt_token_count
+    }
+
+    fn effective_max_output_tokens(&self) -> u16 {
+        self.effective_max_output_tokens
     }
 }

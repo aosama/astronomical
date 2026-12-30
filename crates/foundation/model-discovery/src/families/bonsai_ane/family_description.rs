@@ -118,13 +118,7 @@ fn has_optional_modal_and_drafter_artifacts(
 
 fn bonsai_ane_capabilities(context_window: u32, supports_vision: bool) -> ModelCapabilities {
     let max_input_tokens = context_window.saturating_sub(1);
-    // Reserve a quarter of the fixed ANE context window for default replies
-    // (capped to u16::MAX so IPC/request output limits stay representable),
-    // leaving three quarters for prompts when callers omit max_tokens.
-    let max_output_tokens = (context_window / 4)
-        .max(1)
-        .min(max_input_tokens)
-        .min(u32::from(u16::MAX));
+    let max_output_tokens = max_input_tokens.min(u32::from(u16::MAX));
     ModelCapabilities::Chat(ChatModelCapabilities {
         context_window,
         max_input_tokens,

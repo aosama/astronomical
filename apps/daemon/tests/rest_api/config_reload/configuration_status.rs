@@ -120,8 +120,7 @@ fn configured_policy_catalog(
         RuntimeModelPolicy {
             model_directory: PathBuf::from("/fictional/private/target"),
             generation_defaults: RuntimeModelGenerationDefaults {
-                maximum_output_tokens: 1_024,
-                configured_maximum_output_tokens: Some(1_024),
+                maximum_output_tokens: Some(1_024),
                 temperature_thousandths: Some(700),
                 top_p_thousandths: Some(900),
                 repetition_penalty_thousandths: None,
@@ -140,6 +139,18 @@ fn configured_policy_catalog(
 fn assert_ready_model_summary_separates_configured_from_default_values(
     status_document: &serde_json::Value,
 ) {
+    assert_eq!(
+        status_document["configuration"]["ready_model"]["maximum_output_default_tokens"]["configured"],
+        1_024
+    );
+    assert!(
+        status_document["configuration"]["ready_model"]["maximum_output_default_tokens"]["default"]
+            .is_null()
+    );
+    assert_eq!(
+        status_document["configuration"]["ready_model"]["maximum_output_default_tokens"]["effective"],
+        1_024
+    );
     assert_eq!(
         status_document["configuration"]["ready_model"]["temperature"]["configured"],
         0.7
