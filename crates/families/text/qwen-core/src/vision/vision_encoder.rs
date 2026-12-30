@@ -6,6 +6,8 @@
 //! both GPU and ANE vision backends identically while `qwen-core` stays free
 //! of `neural-engine` / Core ML dependencies.
 
+use engine_core::inference_engine::LoadProgressReporter;
+use ipc_protocol::NeuralEngineVisionStatus;
 use mlx_bridge::{MlxArray, MlxCompiledElementwiseGraphs};
 use runtime_integration::MlxRuntime;
 
@@ -14,12 +16,21 @@ use super::{ProcessedImage, Qwen3_5VisionModel, TextExecutionError};
 /// Encodes one CPU-preprocessed Qwen3.5 / Qwen4 image into merged `[N_vis, out_hidden_size]`
 /// visual embeddings ready to inject into text prefill and persist to `astro_ssd_prompt_cache`.
 pub trait Qwen3_5VisionEncoder: std::fmt::Debug {
+    /// Encodes one image while emitting optional live execution telemetry (such
+    /// as Apple Neural Engine bucket compilation and per-image latency).
     fn encode_single_image(
         &self,
         runtime: &MlxRuntime,
         compiled_elementwise_graphs: &MlxCompiledElementwiseGraphs,
         processed_image: &ProcessedImage,
+        progress_reporter: Option<&LoadProgressReporter>,
     ) -> Result<MlxArray, TextExecutionError>;
+
+    /// Snapshot of Apple Neural Engine vision capabilities and session totals,
+    /// or `None` when the vision tower runs on the GPU.
+    fn neural_engine_vision_status(&self) -> Option<NeuralEngineVisionStatus> {
+        None
+    }
 
     /// Resident unified-memory weight payload currently held by this encoder.
     fn resident_payload_bytes(&self) -> u64;
@@ -38,6 +49,7 @@ impl Qwen3_5VisionEncoder for Qwen3_5VisionModel {
         runtime: &MlxRuntime,
         compiled_elementwise_graphs: &MlxCompiledElementwiseGraphs,
         processed_image: &ProcessedImage,
+        _progress_reporter: Option<&LoadProgressReporter>,
     ) -> Result<MlxArray, TextExecutionError> {
         self.forward(
             runtime,

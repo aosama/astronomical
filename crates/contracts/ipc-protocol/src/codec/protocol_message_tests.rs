@@ -295,6 +295,25 @@ async fn should_round_trip_prompt_preparation_and_ngram_memory_progress_events()
             total_units: 18,
             elapsed_millis: 4_200,
         },
+        WorkerEvent::NeuralEngineVisionChanged {
+            neural_engine_vision: crate::NeuralEngineVisionStatus {
+                state: crate::NeuralEngineVisionState::Encoding,
+                active_bucket_patches: Some(1_024),
+                loaded_bucket_count: 1,
+                images_encoded_count: 2,
+                visual_tokens_encoded_count: 512,
+                total_encode_ms: 62,
+                last_encode_ms: Some(29),
+                last_bucket_patches: Some(1_024),
+                last_visual_token_count: Some(256),
+                ..crate::NeuralEngineVisionStatus::ready(
+                    27,
+                    "fp16",
+                    vec![256, 576, 1_024, 2_304, 4_096],
+                    893_142_496,
+                )
+            },
+        },
         WorkerEvent::NgramDatabaseProgress {
             request_id: RequestId::new(91),
             message: "[compile 45% 4bit-STE] Step 3/6".to_owned(),

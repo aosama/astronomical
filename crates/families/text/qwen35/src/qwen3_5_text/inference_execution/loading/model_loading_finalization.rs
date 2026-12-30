@@ -19,6 +19,7 @@ impl Qwen3_5EngineState {
             .with_engine_placement(self.settled_engine_placement)
             .with_minimum_mlx_memory_ceiling_bytes(minimum_mlx_memory_ceiling_bytes)
             .with_neural_engine_prefill_status(self.neural_engine_prefill.status().clone())
+            .with_neural_engine_vision_status(self.neural_engine_vision_status())
             .with_draft_model_status(self.draft_model_status())
             .with_custom_metal_kernel_report(self.custom_metal_kernel_report())
             .with_prompt_processing_chunk_report(self.prompt_processing_chunk_report)
@@ -43,6 +44,17 @@ impl Qwen3_5EngineState {
             probe_verdicts,
             in_use,
         }
+    }
+
+    /// Capabilities and initial telemetry for a pre-baked Apple Neural Engine
+    /// vision tower, or `None` when the loaded model uses a GPU vision tower or
+    /// is text-only.
+    fn neural_engine_vision_status(&self) -> Option<ipc_protocol::NeuralEngineVisionStatus> {
+        self.core
+            .model
+            .as_ref()
+            .and_then(|loaded_model| loaded_model.vision_model())
+            .and_then(|vision_encoder| vision_encoder.neural_engine_vision_status())
     }
 
     /// What loading found about a drafter: drafting with the one it hosts,

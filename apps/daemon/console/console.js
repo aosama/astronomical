@@ -45,6 +45,7 @@ let loadedModelId = null;
 // same status poll; the Models page reads both.
 let loadedDraftModel = null;
 let loadedReplyDrafting = null;
+let loadedNeuralEngineVision = null;
 
 document.addEventListener("DOMContentLoaded", () => {
     console.log("observatory boot");
@@ -177,10 +178,13 @@ async function pollStatus() {
         renderApplicationIdentity(data.application);
         renderStatusHeader(data);
         const previousLoadedModelId = loadedModelId;
+        const previousAneVisionEncodedCount = loadedNeuralEngineVision?.images_encoded_count ?? null;
         loadedModelId = data.ready_model_id || null;
         loadedDraftModel = data.draft_model || null;
         loadedReplyDrafting = (data.drafting && data.drafting.last_reply) || null;
-        if (previousLoadedModelId !== loadedModelId
+        loadedNeuralEngineVision = data.neural_engine_vision || null;
+        const nextAneVisionEncodedCount = loadedNeuralEngineVision?.images_encoded_count ?? null;
+        if ((previousLoadedModelId !== loadedModelId || previousAneVisionEncodedCount !== nextAneVisionEncodedCount)
             && typeof configurationEditorState !== "undefined"
             && configurationEditorState.schema !== null
             && configurationEditorState.workingDocument !== null
@@ -199,6 +203,9 @@ async function pollStatus() {
         renderMemoryLimitControl(data);
         renderConfigurationStatus(data);
         renderNeuralEnginePanel(data);
+        if (typeof renderUnderTheHoodNeuralEngine === "function") {
+            renderUnderTheHoodNeuralEngine(data);
+        }
         renderModelDiscoveryDiagnostic(data.configuration);
     } catch (fetchError) {
         setStatusUnavailable();
@@ -308,6 +315,12 @@ function setStatusUnavailable() {
     }
     renderOverviewModel(null, {});
     renderOverviewMemory({});
+    if (typeof renderNeuralEnginePanel === "function") {
+        renderNeuralEnginePanel({});
+    }
+    if (typeof renderUnderTheHoodNeuralEngine === "function") {
+        renderUnderTheHoodNeuralEngine({});
+    }
 }
 
 function renderStatusHeader(data) {

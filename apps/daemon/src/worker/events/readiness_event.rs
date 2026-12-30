@@ -11,7 +11,7 @@ use tokio::time::Instant;
 use crate::{
     WorkerControlError, WorkerHealthSnapshot,
     worker::event_handler::protocol_violation,
-    worker::health::{publish_health, publish_neural_engine_prefill},
+    worker::health::{publish_health, publish_neural_engine_prefill, publish_neural_engine_vision},
     worker::loop_types::ActiveWorkerRequest,
 };
 
@@ -66,8 +66,9 @@ fn apply_worker_ready(
         return Err(protocol_violation("duplicate worker readiness"));
     }
     *is_ready = true;
-    // A worker that opted in announces this right after readiness.
+    // A worker that opted in or carries an ANE vision sidecar announces these right after readiness.
     publish_neural_engine_prefill(health_snapshot, None);
+    publish_neural_engine_vision(health_snapshot, None);
     tracing::info!(model = %model_id, "worker model is ready");
     *model_load_deadline = None;
     publish_health(

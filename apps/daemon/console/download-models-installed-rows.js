@@ -167,6 +167,10 @@ function createDownloadModelsInstalledIdentity(installedRow) {
         drafterNote.title = DOWNLOAD_MODELS_DRAFTER_EXPLANATION;
         identityChildren.push(drafterNote);
     }
+    const aneLine = downloadModelsNeuralEngineLine(installedRow);
+    if (aneLine) {
+        identityChildren.push(createDownloadModelsElement("span", "download-models-installed-ane-note", aneLine));
+    }
     // Why a removal was refused, on the line of the model it is about.
     const refusalText = downloadModelsRemovalNoticeFor(installedRow);
     if (refusalText) identityChildren.push(createDownloadModelsNotice(refusalText));
@@ -228,6 +232,27 @@ function downloadModelsDrafterLine(installedRow) {
     return "Has a draft model for quicker replies";
 }
 
+function downloadModelsLoadedNeuralEngineVision() {
+    return typeof loadedNeuralEngineVision === "object" ? loadedNeuralEngineVision : null;
+}
+
+function downloadModelsNeuralEngineLine(installedRow) {
+    const liveVision = isDownloadModelsRowInMemory(installedRow) ? downloadModelsLoadedNeuralEngineVision() : null;
+    if (liveVision) {
+        const savedGb = ((liveVision.gpu_memory_saved_bytes || 0) / 1073741824).toFixed(2) + " GB";
+        const imageSuffix = liveVision.images_encoded_count > 0
+            ? " · " + liveVision.images_encoded_count + (liveVision.images_encoded_count === 1 ? " image encoded" : " images encoded")
+            : "";
+        return "Apple Neural Engine: " + liveVision.layer_count + "-layer vision tower · -" + savedGb + " GPU" + imageSuffix;
+    }
+    if (typeof isDownloadModelsNeuralEngineModel === "function" && isDownloadModelsNeuralEngineModel(installedRow)) {
+        return installedRow.family === "bonsai_ane"
+            ? "Runs 100% on Apple Neural Engine (0% GPU)"
+            : "Hybrid GPU + Apple Neural Engine vision";
+    }
+    return null;
+}
+
 function createDownloadModelsInstalledStatus(installedRow) {
     const status = createDownloadModelsElement("span", "download-models-installed-status");
     const statusBadges = [];
@@ -235,6 +260,11 @@ function createDownloadModelsInstalledStatus(installedRow) {
         const inMemoryBadge = createDownloadModelsElement("span", "download-models-in-memory", "In memory");
         inMemoryBadge.title = "Loaded in memory right now";
         statusBadges.push(inMemoryBadge);
+    }
+    if (typeof isDownloadModelsNeuralEngineModel === "function" && isDownloadModelsNeuralEngineModel(installedRow)) {
+        const aneBadge = createDownloadModelsElement("span", "download-models-ane-badge", "ANE");
+        aneBadge.title = "Accelerated on the Apple Neural Engine";
+        statusBadges.push(aneBadge);
     }
     if (typeof isDownloadModelsRowUpdating === "function" && isDownloadModelsRowUpdating(installedRow)) {
         statusBadges.push(createDownloadModelsElement("span", "models-update-pill", "Updating…"));

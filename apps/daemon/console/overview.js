@@ -163,9 +163,16 @@ function overviewUnloadText(idleModelUnload) {
 }
 
 function overviewWorkingPresentation(statusDocument, progress, modelTitle) {
-    const stateLabel = (OVERVIEW_PHASE_LABELS.get(progress.phase) || "Working")
+    const isAneVisionEncoding = progress.phase === "encoding_images" && Boolean(statusDocument.neural_engine_vision);
+    const basePhaseLabel = isAneVisionEncoding
+        ? (statusDocument.neural_engine_vision.state === "compiling"
+            ? "Compiling vision · Neural Engine"
+            : "Encoding images · Neural Engine")
+        : (OVERVIEW_PHASE_LABELS.get(progress.phase) || "Working");
+    const stateLabel = basePhaseLabel
         + (progress.phase === "target" && typeof neuralEnginePhaseSuffix === "function"
             ? neuralEnginePhaseSuffix(statusDocument) : "");
+    const engine = isAneVisionEncoding ? "ane" : "";
     const elapsedMilliseconds = progress.elapsed_ms || 0;
     if (progress.phase === "preparing_prompt" || OVERVIEW_PROMPT_PREPARATION_UNITS.has(progress.phase)) {
         const completedSteps = progress.completed_steps || 0;
@@ -174,7 +181,7 @@ function overviewWorkingPresentation(statusDocument, progress, modelTitle) {
         const unitDetail = totalSteps > 0 && unitNoun
             ? completedSteps + " of " + totalSteps + " " + unitNoun + " · "
             : "";
-        return { state: "working", stateLabel, modelTitle,
+        return { state: "working", stateLabel, engine, modelTitle,
             fillPercent: totalSteps > 0 ? Math.min(100, (completedSteps / totalSteps) * 100) : 0,
             detail: unitDetail + formatOverviewSeconds(elapsedMilliseconds),
             unloadText: "" };
@@ -243,11 +250,15 @@ function setOverviewText(elementId, nextText) {
 
 function renderOverviewNow(statusDocument) {
     const nowPresentation = overviewNowPresentation(statusDocument);
+    const stateElement = document.getElementById("overview-now-state");
+    const fillElement = document.getElementById("overview-now-fill");
     setOverviewText("overview-now-state", nowPresentation.stateLabel);
-    document.getElementById("overview-now-state").dataset.state = nowPresentation.state;
+    stateElement.dataset.state = nowPresentation.state;
+    stateElement.dataset.engine = nowPresentation.engine || "";
     setOverviewText("overview-now-model", nowPresentation.modelTitle);
     setOverviewText("overview-now-unload", nowPresentation.unloadText);
-    document.getElementById("overview-now-fill").style.width = nowPresentation.fillPercent.toFixed(1) + "%";
+    fillElement.style.width = nowPresentation.fillPercent.toFixed(1) + "%";
+    fillElement.dataset.engine = nowPresentation.engine || "";
     document.getElementById("overview-now-detail").textContent = nowPresentation.detail;
 }
 
@@ -395,6 +406,14 @@ function overviewModelFacts(statusDocument, modelListing, expertPlacement) {
     if (modelKind === "Chat") {
         const readsImages = (modelListing.input_modalities || []).includes("image");
         modelFacts.push({ label: "Reads", value: readsImages ? "Text and images" : "Text" });
+    }
+    if (statusDocument.neural_engine_vision) {
+        const vision = statusDocument.neural_engine_vision;
+        const savedGb = ((vision.gpu_memory_saved_bytes || 0) / 1073741824).toFixed(2) + " GB";
+        modelFacts.push({
+            label: "Vision",
+            value: "Apple Neural Engine (" + vision.layer_count + " layers · " + savedGb + " off GPU)"
+        });
     }
     if (typeof statusDocument.ready_model_size_bytes === "number") {
         modelFacts.push({ label: "On disk", value: formatOverviewGigabytes(statusDocument.ready_model_size_bytes) });

@@ -112,6 +112,12 @@ where
     );
     if let Some(model) = execution_core.model.as_mut() {
         model.release_vision_tower_after_image_request();
+        if let Some(neural_engine_vision_status) = model
+            .vision_model()
+            .and_then(|vision_encoder| vision_encoder.neural_engine_vision_status())
+        {
+            progress_reporter.report_neural_engine_vision(neural_engine_vision_status);
+        }
     }
     visual_embedding_resolution
 }

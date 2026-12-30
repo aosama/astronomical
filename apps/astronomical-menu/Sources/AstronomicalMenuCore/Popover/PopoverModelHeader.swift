@@ -28,15 +28,24 @@ struct PopoverModelHeader: View {
           .padding(.vertical, 2)
           .background(channelTint.opacity(0.2), in: Capsule())
         Spacer(minLength: 8)
-        Text(statusDocument.phaseTitle)
-          .font(PopoverTypography.semiboldCaption)
-          .lineLimit(1)
-          .padding(.horizontal, 8)
-          .padding(.vertical, 4)
-          .background(
-            statusDocument.isActive || statusDocument.isLoadingModel
-              ? AstronomicalBrandPalette.accentColor.opacity(0.2) : Color.secondary.opacity(0.15),
-            in: Capsule())
+        HStack(spacing: 4) {
+          if statusDocument.isEncodingImagesOnNeuralEngine {
+            Image(systemName: "cpu.fill")
+              .font(.system(size: 10, weight: .semibold))
+          }
+          Text(statusDocument.phaseTitle)
+            .font(PopoverTypography.semiboldCaption)
+            .lineLimit(1)
+        }
+        .foregroundStyle(
+          statusDocument.isEncodingImagesOnNeuralEngine
+            ? AstronomicalBrandPalette.neuralEngineColor : .primary
+        )
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(
+          statusPillBackgroundColor,
+          in: Capsule())
       }
       Text(modelHeadline)
         .font(PopoverTypography.headline)
@@ -50,6 +59,16 @@ struct PopoverModelHeader: View {
   /// when both run side by side.
   private var channelTint: Color {
     applicationIdentity.channel == .development ? .orange : AstronomicalBrandPalette.accentColor
+  }
+
+  private var statusPillBackgroundColor: Color {
+    if statusDocument.isEncodingImagesOnNeuralEngine {
+      return AstronomicalBrandPalette.neuralEngineColor.opacity(0.22)
+    }
+    if statusDocument.isActive || statusDocument.isLoadingModel {
+      return AstronomicalBrandPalette.accentColor.opacity(0.2)
+    }
+    return Color.secondary.opacity(0.15)
   }
 
   /// A load in flight names the model being loaded, which is not yet the ready one.

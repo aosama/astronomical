@@ -23,8 +23,8 @@ use crate::{
         publish_custom_metal_kernels, publish_draft_model, publish_expert_memory_mode,
         publish_expert_streaming_stats, publish_latest_mlx_memory_snapshot,
         publish_mlx_memory_limit_changed, publish_mlx_memory_limit_rejection,
-        publish_model_load_in_flight, publish_neural_engine_prefill, publish_parallel_slots,
-        publish_prompt_processing_chunk, publish_worker_expert_residency,
+        publish_model_load_in_flight, publish_neural_engine_prefill, publish_neural_engine_vision,
+        publish_parallel_slots, publish_prompt_processing_chunk, publish_worker_expert_residency,
     },
     worker::loop_types::ActiveWorkerRequest,
 };
@@ -96,6 +96,7 @@ fn classify_worker_event(worker_event: &WorkerEvent) -> WorkerEventCategory {
     match worker_event {
         WorkerEvent::ExpertMemoryModeChanged { .. }
         | WorkerEvent::NeuralEnginePrefillChanged { .. }
+        | WorkerEvent::NeuralEngineVisionChanged { .. }
         | WorkerEvent::DraftModelChanged { .. }
         | WorkerEvent::CustomMetalKernelsChanged { .. }
         | WorkerEvent::PromptProcessingChunkChanged { .. }
@@ -395,6 +396,7 @@ fn apply_model_state_event(
             // stays intact.
             if !should_preserve_loaded_model_metadata {
                 publish_neural_engine_prefill(health_snapshot, None);
+                publish_neural_engine_vision(health_snapshot, None);
                 publish_draft_model(health_snapshot, None);
                 publish_custom_metal_kernels(health_snapshot, None);
                 publish_prompt_processing_chunk(health_snapshot, None);

@@ -154,7 +154,10 @@ where
             maybe_progress_update = progress_receiver.recv(), if !progress_channel_closed => {
                 match maybe_progress_update {
                     Some(progress_update) => {
-                        latest_progress = Some(progress_update);
+                        if !matches!(progress_update.kind, LoadProgressKind::NeuralEngineVision(_))
+                        {
+                            latest_progress = Some(progress_update.clone());
+                        }
                         send_progress_report(
                             model_id,
                             request_id,
@@ -181,7 +184,7 @@ where
                 return Ok(operation_outcome);
             }
             _ = heartbeat.tick(), if latest_progress.is_some() => {
-                if let Some(mut progress_update) = latest_progress {
+                if let Some(mut progress_update) = latest_progress.clone() {
                     progress_update.elapsed_millis =
                         u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
                     send_progress_report(
@@ -220,6 +223,14 @@ where
                     completed_units: progress_update.completed_units,
                     total_units: progress_update.total_units,
                     elapsed_millis: progress_update.elapsed_millis,
+                })
+                .await?;
+            Ok(())
+        }
+        LoadProgressKind::NeuralEngineVision(neural_engine_vision) => {
+            event_writer
+                .send_event(&WorkerEvent::NeuralEngineVisionChanged {
+                    neural_engine_vision: *neural_engine_vision,
                 })
                 .await?;
             Ok(())

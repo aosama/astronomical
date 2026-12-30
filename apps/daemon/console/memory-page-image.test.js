@@ -125,3 +125,18 @@ test("should_draw_the_headline_the_figures_the_expert_split_and_the_footer", () 
     assert.deepEqual(splitRectangles.map((rectangle) => rectangle.fillStyle), ["grey", "blue"],
         "the whole library on the SSD first, then the part in memory over it");
 });
+
+test("should_draw_the_apple_neural_engine_badge_for_hybrid_ane_vision_models", () => {
+    const scriptContext = createMemoryPageImageContext();
+    const drawingContext = recordingDrawingContext();
+    scriptContext.imageCanvas = { getContext: () => drawingContext };
+    scriptContext.statusDocument = {
+        ...streamingStatusDocument(),
+        neural_engine_vision: { layer_count: 27, gpu_memory_saved_bytes: 893142496 },
+    };
+    scriptContext.expertStatsDocument = streamingExpertStatsDocument();
+    vm.runInContext("drawMemoryPageImage(imageCanvas, statusDocument, expertStatsDocument, "
+        + "{ background: 'bg', ink: 'ink', inkDim: 'dim', accent: 'violet', memoryServed: 'blue', onStorage: 'grey', ane: 'emerald' })", scriptContext);
+
+    assert.ok(drawingContext.drawnTexts.includes("Apple Neural Engine · 27L Vision · -0.83 GB GPU"));
+});

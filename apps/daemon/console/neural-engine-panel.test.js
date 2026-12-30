@@ -213,3 +213,71 @@ test("should_not_treat_zero_chunk_token_count_as_pure_ane", () => {
     assert.equal(content.tiles.speed.value, "Measuring");
     assert.equal(call("neuralEnginePhaseSuffix", statusDocument(degeneratePrefill, {})), " · comparing engines");
 });
+
+function hybridAneVision(overrides = {}) {
+    return {
+        layer_count: 27,
+        weight_encoding: "fp16",
+        patch_buckets: [256, 576, 1024, 2304, 4096],
+        gpu_memory_saved_bytes: 893142496,
+        state: "ready",
+        loaded_bucket_count: 0,
+        images_encoded_count: 0,
+        visual_tokens_encoded_count: 0,
+        total_encode_ms: 0,
+        ...overrides,
+    };
+}
+
+test("should_showcase_hybrid_ane_vision_on_overview_even_when_ane_prefill_is_off", () => {
+    const content = call("neuralEnginePanelContent", {
+        mlx_memory_ceiling_bytes: 36 * GIGABYTE,
+        last_reply_generation_tok_per_second: 92.4,
+        expert_residency: { total_layer_count: 40 },
+        draft_model: { state: "drafting" },
+        astro_ssd_prompt_cache: { active: true, hits: 5 },
+        neural_engine_prefill: { state: "off" },
+        neural_engine_vision: hybridAneVision({
+            images_encoded_count: 3,
+            visual_tokens_encoded_count: 3072,
+            total_encode_ms: 93,
+            last_encode_ms: 29,
+            last_bucket_patches: 1024,
+            last_visual_token_count: 256,
+        }),
+    });
+
+    assert.equal(content.isVisible, true);
+    assert.equal(content.mode, "vision");
+    assert.equal(content.isLive, false);
+    assert.equal(content.statusBadge, "27L Vision · 0 MB idle");
+    assert.equal(content.triSilicon.ane.primary, "27L Vision (FP16)");
+    assert.equal(content.triSilicon.gpu.primary, "92 tok/s");
+    assert.equal(content.triSilicon.ssd.primary, "5 cache hits");
+    assert.equal(content.tiles.speed.value, "29 ms");
+    assert.equal(content.tiles.work.value, "3 images");
+    assert.equal(content.tiles.saved.value, "0.83 GB");
+    assert.equal(content.buckets.find((bucket) => bucket.patchCount === 1024).state, "last-used");
+});
+
+test("should_mark_active_bucket_and_live_state_in_under_the_hood_ane_panel", () => {
+    const active = call("underTheHoodNeuralEngineContent", {
+        activity: "prompt_processing",
+        progress: { phase: "encoding_images" },
+        neural_engine_vision: hybridAneVision({
+            state: "encoding",
+            active_bucket_patches: 4096,
+            loaded_bucket_count: 1,
+        }),
+    });
+
+    assert.equal(active.isVisible, true);
+    assert.equal(active.isLive, true);
+    assert.equal(active.layerCount, 27);
+    assert.equal(active.showsMergerChip, true);
+    assert.equal(active.buckets.find((bucket) => bucket.patchCount === 4096).state, "active");
+    assert.equal(active.facts[0].value, "0.83 GB");
+    assert.equal(active.facts[3].value, "1 loaded");
+
+    assert.equal(call("underTheHoodNeuralEngineContent", { neural_engine_prefill: { state: "off" } }).isVisible, false);
+});

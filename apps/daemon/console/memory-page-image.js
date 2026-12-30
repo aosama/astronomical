@@ -19,7 +19,8 @@ function memoryPageImagePalette() {
     const colorOf = (tokenName) => pageStyle.getPropertyValue(tokenName).trim();
     return {
         background: colorOf("--panel"), ink: colorOf("--ink"), inkDim: colorOf("--ink-dim"),
-        accent: colorOf("--accent"), memoryServed: colorOf("--resident"), onStorage: colorOf("--border")
+        accent: colorOf("--accent"), memoryServed: colorOf("--resident"), onStorage: colorOf("--border"),
+        ane: colorOf("--ane") || colorOf("--ok") || colorOf("--accent")
     };
 }
 
@@ -87,6 +88,20 @@ function drawMemoryPageImageLibrarySplit(drawingContext, librarySplit, palette, 
     drawingContext.fillText(librarySplit.caption, MEMORY_PAGE_IMAGE_SIDE_MARGIN_PIXELS, barTop + barHeight + 34);
 }
 
+function memoryPageImageAneBadgeText(statusDocument) {
+    const vision = statusDocument?.neural_engine_vision;
+    if (vision) {
+        const savedGb = ((vision.gpu_memory_saved_bytes || 0) / MEMORY_PAGE_BYTES_PER_GIGABYTE).toFixed(2) + " GB";
+        return "Apple Neural Engine · " + vision.layer_count + "L Vision · -" + savedGb + " GPU";
+    }
+    const prefill = statusDocument?.neural_engine_prefill;
+    if (prefill && prefill.state === "active" && prefill.chunk_token_count > 0
+        && prefill.neural_engine_tokens_per_chunk >= prefill.chunk_token_count && !prefill.measured_speed_percent) {
+        return "Apple Neural Engine · 100% ANE · 0% GPU";
+    }
+    return null;
+}
+
 // Draws the picture from the page's two documents.
 function drawMemoryPageImage(imageCanvas, statusDocument, expertStatsDocument, palette) {
     const presentation = memoryPagePresentation(statusDocument, expertStatsDocument);
@@ -99,6 +114,15 @@ function drawMemoryPageImage(imageCanvas, statusDocument, expertStatsDocument, p
     drawingContext.fillStyle = palette.ink;
     drawingContext.font = "600 24px " + MEMORY_PAGE_IMAGE_FONT_FAMILY;
     drawingContext.fillText("Astronomical", MEMORY_PAGE_IMAGE_SIDE_MARGIN_PIXELS, 82);
+    const aneBadgeText = memoryPageImageAneBadgeText(statusDocument);
+    if (aneBadgeText) {
+        drawingContext.fillStyle = palette.ane || palette.accent;
+        drawingContext.font = "600 20px " + MEMORY_PAGE_IMAGE_FONT_FAMILY;
+        drawingContext.textAlign = "right";
+        drawingContext.fillText(aneBadgeText, MEMORY_PAGE_IMAGE_WIDTH_PIXELS - MEMORY_PAGE_IMAGE_SIDE_MARGIN_PIXELS, 82);
+        drawingContext.textAlign = "left";
+    }
+    drawingContext.fillStyle = palette.ink;
     drawingContext.font = "700 58px " + MEMORY_PAGE_IMAGE_FONT_FAMILY;
     drawingContext.fillText(memoryPageImageHeadline(statusDocument, presentation.headline),
         MEMORY_PAGE_IMAGE_SIDE_MARGIN_PIXELS, 168, MEMORY_PAGE_IMAGE_WIDTH_PIXELS - 2 * MEMORY_PAGE_IMAGE_SIDE_MARGIN_PIXELS);

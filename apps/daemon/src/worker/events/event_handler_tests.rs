@@ -105,6 +105,15 @@ fn completed_event(
     }
 }
 
+fn sample_neural_engine_vision_status() -> ipc_protocol::NeuralEngineVisionStatus {
+    ipc_protocol::NeuralEngineVisionStatus::ready(
+        27,
+        "fp16",
+        vec![256, 576, 1_024, 2_304, 4_096],
+        893_142_496,
+    )
+}
+
 #[test]
 fn should_classify_unsolicited_health_publications_and_exclude_control_and_lifecycle_events() {
     let prompt_chunk = ipc_protocol::PromptProcessingChunkReport {
@@ -117,6 +126,9 @@ fn should_classify_unsolicited_health_publications_and_exclude_control_and_lifec
         },
         WorkerEvent::NeuralEnginePrefillChanged {
             neural_engine_prefill: ipc_protocol::NeuralEnginePrefillStatus::Off,
+        },
+        WorkerEvent::NeuralEngineVisionChanged {
+            neural_engine_vision: sample_neural_engine_vision_status(),
         },
         WorkerEvent::PromptProcessingChunkChanged {
             prompt_processing_chunk: prompt_chunk,

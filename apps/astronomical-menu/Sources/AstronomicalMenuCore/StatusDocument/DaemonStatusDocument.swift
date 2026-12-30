@@ -185,6 +185,8 @@ struct DaemonStatusDocument: Codable, Equatable {
   let modelLoadInFlight: ModelLoadInFlight?
   // Separate from the load because the model is already serving while its programs are prepared.
   let neuralEnginePrefill: NeuralEnginePrefill?
+  // Pre-baked Apple Neural Engine vision tower capabilities and live image encoding telemetry.
+  let neuralEngineVision: NeuralEngineVision?
   let expertMemoryMode: String?
   let expertResidency: ExpertResidencySnapshot?
   let expertPlacement: ExpertPlacementCopy?
@@ -253,6 +255,7 @@ struct DaemonStatusDocument: Codable, Equatable {
     case unloadingModelIdentifier = "unloading_model_id"
     case modelLoadInFlight = "model_load_in_flight"
     case neuralEnginePrefill = "neural_engine_prefill"
+    case neuralEngineVision = "neural_engine_vision"
     case expertMemoryMode = "expert_memory_mode"
     case expertResidency = "expert_residency"
     case expertPlacement = "expert_placement"
@@ -292,6 +295,8 @@ struct DaemonStatusDocument: Codable, Equatable {
       ModelLoadInFlight.self, forKey: .modelLoadInFlight)
     neuralEnginePrefill = try container.decodeIfPresent(
       NeuralEnginePrefill.self, forKey: .neuralEnginePrefill)
+    neuralEngineVision = try container.decodeIfPresent(
+      NeuralEngineVision.self, forKey: .neuralEngineVision)
     expertMemoryMode = try container.decodeIfPresent(String.self, forKey: .expertMemoryMode)
     expertResidency = try container.decodeIfPresent(
       ExpertResidencySnapshot.self, forKey: .expertResidency)
@@ -366,6 +371,7 @@ struct DaemonStatusDocument: Codable, Equatable {
     progress: Progress?,
     modelLoadInFlight: ModelLoadInFlight? = nil,
     neuralEnginePrefill: NeuralEnginePrefill? = nil,
+    neuralEngineVision: NeuralEngineVision? = nil,
     expertMemoryMode: String?,
     expertResidency: ExpertResidencySnapshot? = nil,
     expertPlacement: ExpertPlacementCopy? = nil,
@@ -396,6 +402,7 @@ struct DaemonStatusDocument: Codable, Equatable {
     self.progress = progress
     self.modelLoadInFlight = modelLoadInFlight
     self.neuralEnginePrefill = neuralEnginePrefill
+    self.neuralEngineVision = neuralEngineVision
     self.expertMemoryMode = expertMemoryMode
     self.expertResidency = expertResidency
     self.expertPlacement = expertPlacement

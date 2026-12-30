@@ -237,10 +237,17 @@ function downloadModelsPublisher(catalogRow) {
     return slashIndex > 0 ? catalogRow.huggingfaceId.slice(0, slashIndex) : "";
 }
 
+function isDownloadModelsNeuralEngineModel(catalogRow) {
+    if (!catalogRow) return false;
+    return catalogRow.family === "bonsai_ane"
+        || /(?:^|[-_])ane(?:$|[-_])/i.test(catalogRow.modelId || "")
+        || /(?:^|[-_])ane(?:$|[-_])/i.test(catalogRow.requestableModelId || "");
+}
+
 // Objective, non-redundant capability tags shown beside the publisher under Model.
 function downloadModelsFactualTags(catalogRow) {
     const tags = [];
-    if (catalogRow.family === "bonsai_ane") tags.push("Apple Neural Engine");
+    if (isDownloadModelsNeuralEngineModel(catalogRow)) tags.push("Apple Neural Engine");
     if (catalogRow.role === "coding") tags.push("Coding");
     if (downloadModelsKindKey(catalogRow) === "chat") {
         if (catalogRow.supportsVision) tags.push("Vision");

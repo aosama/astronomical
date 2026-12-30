@@ -46,7 +46,7 @@ pub(crate) use publisher::{
     publish_expert_memory_mode, publish_expert_residency, publish_expert_streaming_stats,
     publish_health, publish_latest_mlx_memory_snapshot, publish_mlx_memory_limit_changed,
     publish_mlx_memory_limit_rejection, publish_model_load_in_flight,
-    publish_neural_engine_prefill, publish_parallel_slots,
+    publish_neural_engine_prefill, publish_neural_engine_vision, publish_parallel_slots,
     publish_pending_astro_ssd_prompt_cache_clear, publish_prompt_processing_chunk,
     publish_worker_expert_residency, record_neural_engine_chunk, record_prompt_work_reuse,
     record_reply_drafting, record_reply_peak_mlx_memory, record_running_generation,
@@ -343,6 +343,9 @@ pub struct WorkerHealthSnapshot {
     /// What the loaded model's opt-in Neural Engine prefill is doing; `None`
     /// when the setting is off or no model is loaded.
     pub neural_engine_prefill: Option<ipc_protocol::NeuralEnginePrefillStatus>,
+    /// What the loaded model's pre-baked Apple Neural Engine vision tower is
+    /// doing; `None` when the model has no ANE vision sidecar or none is loaded.
+    pub neural_engine_vision: Option<ipc_protocol::NeuralEngineVisionStatus>,
     /// Whether the loaded model drafts with a DFlash draft model; `None` when
     /// no model is loaded or its engine never looks for one.
     pub draft_model: Option<ipc_protocol::DraftModelStatus>,
@@ -431,6 +434,7 @@ impl WorkerHealthSnapshot {
             active_request_progress: None,
             expert_memory_mode: None,
             neural_engine_prefill: None,
+            neural_engine_vision: None,
             draft_model: None,
             custom_metal_kernels: None,
             prompt_processing_chunk: None,

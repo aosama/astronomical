@@ -171,3 +171,31 @@ fn should_round_trip_governor_settled_engine_placement_on_load_result() {
     let result = EngineLoadResult::new().with_engine_placement(Some(settled));
     assert_eq!(result.engine_placement(), Some(settled));
 }
+
+#[test]
+fn should_announce_neural_engine_vision_status_only_when_present() {
+    use ipc_protocol::NeuralEngineVisionStatus;
+
+    assert_eq!(EngineLoadResult::new().neural_engine_vision_event(), None);
+
+    let vision_status = NeuralEngineVisionStatus::ready(
+        27,
+        "fp16",
+        vec![256, 576, 1_024, 2_304, 4_096],
+        893_142_496,
+    );
+    let load_result =
+        EngineLoadResult::new().with_neural_engine_vision_status(Some(vision_status.clone()));
+    assert_eq!(
+        load_result.neural_engine_vision_event(),
+        Some(WorkerEvent::NeuralEngineVisionChanged {
+            neural_engine_vision: vision_status.clone()
+        })
+    );
+    assert_eq!(
+        load_result.engine_status_events(),
+        vec![WorkerEvent::NeuralEngineVisionChanged {
+            neural_engine_vision: vision_status
+        }]
+    );
+}

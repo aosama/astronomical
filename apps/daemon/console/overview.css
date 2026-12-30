@@ -20,9 +20,11 @@
     font-weight: var(--weight-strong);
 }
 .overview-now-state[data-state="working"], .overview-now-state[data-state="loading"], .overview-now-state[data-state="unloading"] { background: var(--nebula-dim); color: var(--accent); }
+.overview-now-state[data-engine="ane"] { background: var(--ane-soft); color: var(--ane); border: 1px solid var(--ane-border); }
 .overview-now-state[data-state="unavailable"] { color: var(--text-dim); }
 .overview-now-bar { height: 8px; overflow: hidden; border-radius: 999px; background: var(--panel-2); }
 .overview-now-fill { width: 0; height: 100%; border-radius: inherit; background: var(--accent); transition: width 250ms ease; }
+.overview-now-fill[data-engine="ane"] { background: var(--ane); }
 .overview-now-detail { margin: 0; color: var(--ink-dim); font-size: var(--text-lg); font-variant-numeric: tabular-nums; }
 
 /* Memory takes the wider column: it is the figure most likely to explain a
@@ -102,16 +104,67 @@
     .overview-session { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
-/* Neural Engine: shown by neural-engine-panel.js once the Neural Engine is turned on. */
-.neural-engine-panel { display: flex; flex-direction: column; gap: 12px; padding: 16px 20px; }
+/* Neural Engine & Tri-Silicon Showcase on Overview: shown whenever ANE Vision,
+   Dual ANE Prefill, or Pure ANE is engaged. */
+.neural-engine-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding: 18px 22px;
+    border-color: var(--ane-border);
+    background: linear-gradient(180deg, var(--ane-soft) 0%, var(--panel) 54%);
+}
+.neural-engine-panel[data-live="true"] { border-color: var(--ane); }
+.neural-engine-title-group { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .neural-engine-scope { color: var(--text-dim); font-size: var(--text-sm); }
+.neural-engine-tri-silicon { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.neural-engine-engine-card {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+    padding: 12px 14px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--surface);
+}
+.neural-engine-engine-card[data-silicon="ane"] { border-color: var(--ane-border); background: var(--ane-soft); }
+.neural-engine-engine-card[data-silicon="gpu"] { border-color: color-mix(in oklab, var(--accent) 34%, var(--line)); }
+.neural-engine-engine-card[data-silicon="ssd"] { border-color: color-mix(in oklab, var(--data) 34%, var(--line)); }
+.neural-engine-engine-head { display: flex; align-items: center; gap: 7px; font-size: 13px; font-weight: var(--weight-strong); letter-spacing: 0.04em; text-transform: uppercase; }
+.neural-engine-engine-head svg { flex: 0 0 auto; width: 15px; height: 15px; }
+.neural-engine-engine-card[data-silicon="ane"] .neural-engine-engine-head { color: var(--ane); }
+.neural-engine-engine-card[data-silicon="gpu"] .neural-engine-engine-head { color: var(--accent-text); }
+.neural-engine-engine-card[data-silicon="ssd"] .neural-engine-engine-head { color: var(--data); }
+.neural-engine-engine-primary { margin: 0; color: var(--ink); font-family: var(--font-mono); font-size: var(--text-lg); font-weight: var(--weight-strong); font-variant-numeric: tabular-nums; }
+.neural-engine-engine-detail { margin: 0; color: var(--text-dim); font-size: var(--text-xs); line-height: 1.4; }
 .neural-engine-tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 0; }
-.neural-engine-tile { min-width: 0; padding: 12px 14px; border: 1px solid var(--border); border-radius: 10px; }
+.neural-engine-tile { min-width: 0; padding: 12px 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
 .neural-engine-tile dt { color: var(--text-dim); font-size: var(--text-md); }
 .neural-engine-tile dd { margin: 0; }
-.neural-engine-value { margin-top: 2px; color: var(--text); font-family: var(--font-mono); font-size: var(--text-xl); font-variant-numeric: tabular-nums; line-height: 1.4; }
+.neural-engine-value { margin-top: 2px; color: var(--text); font-family: var(--font-mono); font-size: var(--text-xl); font-weight: var(--weight-strong); font-variant-numeric: tabular-nums; line-height: 1.4; }
 .neural-engine-detail { color: var(--text-dim); font-size: var(--text-sm); line-height: 1.4; overflow-wrap: anywhere; }
-.neural-engine-note { margin: 0; color: var(--text-dim); font-size: var(--text-md); line-height: 1.5; }
+.neural-engine-buckets-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.neural-engine-buckets-label { color: var(--text-dim); font-size: var(--text-xs); font-weight: var(--weight-label); text-transform: uppercase; letter-spacing: 0.05em; }
+.neural-engine-bucket-pill {
+    padding: 3px 9px;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: var(--surface);
+    color: var(--ink-2);
+    font-family: var(--font-mono);
+    font-size: 13px;
+    font-weight: var(--weight-label);
+    font-variant-numeric: tabular-nums;
+}
+.neural-engine-bucket-pill[data-bucket-state="last-used"] { border-color: var(--ane-border); background: var(--ane-soft); color: var(--ane); }
+.neural-engine-bucket-pill[data-bucket-state="active"] { border-color: var(--ane); background: var(--ane); color: var(--ane-ink); }
+.neural-engine-note { margin: 0; color: var(--ink-2); font-size: var(--text-md); line-height: 1.5; }
+.overview-right-now-model-group { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
+
+@media (max-width: 900px) {
+    .neural-engine-tri-silicon, .neural-engine-tiles { grid-template-columns: minmax(0, 1fr); }
+}
 
 @media (prefers-reduced-motion: reduce) {
     .overview-now-fill, .overview-memory-seg { transition: none; }

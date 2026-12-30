@@ -39,6 +39,7 @@ impl WorkerEvent {
             Self::MlxMemoryLimitRejected => "mlx_memory_limit_rejected",
             Self::ExpertMemoryModeChanged => "expert_memory_mode_changed",
             Self::NeuralEnginePrefillChanged => "neural_engine_prefill_changed",
+            Self::NeuralEngineVisionChanged => "neural_engine_vision_changed",
             Self::DraftModelChanged => "draft_model_changed",
             Self::CustomMetalKernelsChanged => "custom_metal_kernels_changed",
             Self::PromptProcessingChunkChanged => "prompt_processing_chunk_changed",
@@ -131,6 +132,7 @@ impl WorkerEvent {
             | Self::MlxMemoryLimitRejected { .. }
             | Self::ExpertMemoryModeChanged { .. }
             | Self::NeuralEnginePrefillChanged { .. }
+            | Self::NeuralEngineVisionChanged { .. }
             | Self::DraftModelChanged { .. }
             | Self::CustomMetalKernelsChanged { .. }
             | Self::PromptProcessingChunkChanged { .. }

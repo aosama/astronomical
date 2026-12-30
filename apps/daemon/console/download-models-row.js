@@ -204,7 +204,10 @@ function createDownloadModelsTableRowElements(catalogRow) {
         metaLine.appendChild(createDownloadModelsElement("span", "download-models-table-publisher", publisherText));
     }
     for (const tagText of downloadModelsFactualTags(catalogRow)) {
-        metaLine.appendChild(createDownloadModelsElement("span", "download-models-table-tag", tagText));
+        const tagClass = tagText === "Apple Neural Engine"
+            ? "download-models-table-tag download-models-table-tag-ane"
+            : "download-models-table-tag";
+        metaLine.appendChild(createDownloadModelsElement("span", tagClass, tagText));
     }
     modelCell.replaceChildren(nameButton, metaLine);
 

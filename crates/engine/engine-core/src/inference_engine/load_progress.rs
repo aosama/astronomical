@@ -3,19 +3,21 @@
 
 use std::time::Instant;
 
-use ipc_protocol::{ModelLoadStage, PromptPreparationStage};
+use ipc_protocol::{ModelLoadStage, NeuralEngineVisionStatus, PromptPreparationStage};
 
-/// Distinguishes model-load / ANE-compilation updates from request-scoped
-/// pre-prefill preparation updates carried over the same non-blocking channel.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Distinguishes model-load / ANE-compilation updates, request-scoped
+/// pre-prefill preparation updates, and live ANE vision status snapshots
+/// carried over the same non-blocking channel.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LoadProgressKind {
     ModelLoad { stage: Option<ModelLoadStage> },
     PromptPreparation { stage: PromptPreparationStage },
+    NeuralEngineVision(Box<NeuralEngineVisionStatus>),
 }
 
 /// Incremental progress emitted by an engine while loading weights, compiling programs,
 /// or preparing a prompt (restoring `astro_ssd_prompt_cache` blocks or encoding images).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LoadProgressUpdate {
     pub completed_units: u32,
     pub total_units: u32,
@@ -51,6 +53,19 @@ impl LoadProgressUpdate {
             total_units,
             elapsed_millis,
             kind: LoadProgressKind::PromptPreparation { stage },
+        }
+    }
+
+    #[must_use]
+    pub fn neural_engine_vision(
+        neural_engine_vision: NeuralEngineVisionStatus,
+        elapsed_millis: u64,
+    ) -> Self {
+        Self {
+            completed_units: 0,
+            total_units: 0,
+            elapsed_millis,
+            kind: LoadProgressKind::NeuralEngineVision(Box::new(neural_engine_vision)),
         }
     }
 }
@@ -128,6 +143,19 @@ impl LoadProgressReporter {
                 stage,
                 completed_units,
                 total_units,
+                elapsed_millis,
+            ));
+        }
+    }
+
+    /// Emits a discrete Apple Neural Engine vision tower status update
+    /// (`compiling`, `encoding`, or settled `ready`) over the progress channel.
+    pub fn report_neural_engine_vision(&self, neural_engine_vision: NeuralEngineVisionStatus) {
+        if let Some(sender) = &self.sender {
+            let elapsed_millis =
+                u64::try_from(self.started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+            let _ = sender.send(LoadProgressUpdate::neural_engine_vision(
+                neural_engine_vision,
                 elapsed_millis,
             ));
         }
