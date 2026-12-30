@@ -4,7 +4,6 @@
 mod astro_ssd_prompt_cache_block_format;
 mod astro_ssd_prompt_cache_retained_prefix_lookup;
 mod frozen_ornith_1_0_fixtures;
-mod optiq_artifact_round_trip;
 mod required_files;
 mod safetensors_byte_layout_validation;
 mod safetensors_profile_validation;

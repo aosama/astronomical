@@ -128,8 +128,6 @@ tokio.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
-# The OptiQ artifact round-trip integration test reads the quantizer's schemas.
-quantization = { path = "../../tooling/quantization" }
 test-harness = { path = "../../../verification/test-harness", features = ["test-fixtures"] }
 model-primitives = { path = "../../engine/model-primitives", features = ["test-support"] }
 # start_paused virtual time for #[tokio::test(start_paused = true)] bodies.

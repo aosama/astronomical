@@ -175,20 +175,6 @@ contracts:
     test: "installed_model_contracts"
     filter: "phonon_speech"
 
-  # Quantization parity and MoE sweeps
-  - name: quantization-parity
-    description: "Byte-for-byte and KL parity against Python mlx-optiq reference conversions."
-    test: "quantization"
-    filter: "python_parity"
-    release: true
-    case_budget_seconds: 900
-  - name: quantization-mixture-of-experts
-    description: "Mixture-of-experts sensitivity sweep and router/expert restoration contract."
-    test: "quantization"
-    filter: "mixture_of_experts_sweep"
-    release: true
-    case_budget_seconds: 900
-
   # astro_ssd_prompt_cache, speculative decoding, and custom Metal kernel exactness
   - name: astro-ssd-prompt-cache-4096-chunk
     description: "Verifies astro_ssd_prompt_cache block persistence and restore at a 4,096-token prefill chunk."

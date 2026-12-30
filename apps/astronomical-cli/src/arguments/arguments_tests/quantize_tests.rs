@@ -1,171 +1,94 @@
-//! Parsing of the `quantize` verb: the `plan`, `convert`, and `evaluate`
-//! sub-grammars, parameter validation, and unknown-target rejection. These are
-//! pure in-memory parse assertions; the filesystem-driven `plan` and `inspect`
-//! journeys live in `tests/integration/quantize.rs`.
+//! Parsing of the `quantize` verb (`quantize drafter`), parameter validation,
+//! and unknown-target rejection.
 
 use std::path::PathBuf;
 
 use crate::arguments::{CliCommand, UsageError};
-use crate::verbs::quantize::{QuantizeCommand, QuantizeMethodArgument};
+use crate::verbs::quantize::QuantizeCommand;
 
 use super::parse;
 
 #[test]
-fn should_parse_quantize_plan_and_convert_invocations() {
-    let CliCommand::Quantize(QuantizeCommand::Plan(plan_arguments)) = parse(&[
+fn should_parse_quantize_drafter_invocation() {
+    let CliCommand::Quantize(QuantizeCommand::Drafter(drafter_arguments)) = parse(&[
         "quantize",
-        "plan",
-        "--sensitivity",
-        "sweep.json",
-        "--target-bits-per-weight",
-        "4.5",
-        "--candidate-bits",
-        "2,4,8",
-        "--json",
+        "drafter",
+        "source-drafter",
+        "--output",
+        "packed",
     ])
-    .expect("the plan invocation should parse") else {
-        panic!("expected a plan command");
-    };
-    assert_eq!(plan_arguments.target_bits_per_weight, 4.5);
-    assert_eq!(plan_arguments.candidate_bits, Some(vec![2, 4, 8]));
-    assert!(plan_arguments.render_json);
-
-    let CliCommand::Quantize(QuantizeCommand::Convert(convert_arguments)) = parse(&[
-        "quantize", "convert", "source", "--output", "out", "--method", "static",
-    ])
-    .expect("the convert invocation should parse") else {
-        panic!("expected a convert command");
-    };
-    assert_eq!(convert_arguments.source_directory, PathBuf::from("source"));
-    assert_eq!(convert_arguments.output_directory, PathBuf::from("out"));
-    assert_eq!(convert_arguments.method, QuantizeMethodArgument::Static);
-    assert_eq!(convert_arguments.candidate_bits, vec![4, 8]);
-    assert_eq!(convert_arguments.group_size, 64);
-    assert_eq!(convert_arguments.calibration_sequence_count, 24);
-    assert!(convert_arguments.range_search_enabled);
-    assert!(!convert_arguments.overwrite_output);
-}
-
-#[test]
-fn should_parse_quantize_evaluate_defaults_and_explicit_overrides() {
-    let CliCommand::Quantize(QuantizeCommand::Evaluate(default_evaluate)) =
-        parse(&["quantize", "evaluate", "artifact", "--reference", "base"])
-            .expect("default evaluate invocation should parse")
-    else {
-        panic!("expected an evaluate command");
+    .expect("the drafter invocation should parse") else {
+        panic!("expected a drafter command");
     };
     assert_eq!(
-        default_evaluate.artifact_directory,
-        PathBuf::from("artifact")
+        drafter_arguments.drafter_directory,
+        PathBuf::from("source-drafter")
     );
-    assert_eq!(default_evaluate.reference_directory, PathBuf::from("base"));
-    assert_eq!(default_evaluate.prompt_count, 64);
-    assert_eq!(default_evaluate.sequence_length_tokens, 256);
-    assert!(!default_evaluate.render_json);
+    assert_eq!(drafter_arguments.output_directory, PathBuf::from("packed"));
 
-    let CliCommand::Quantize(QuantizeCommand::Evaluate(explicit_evaluate)) = parse(&[
+    // Flag-before-positional ordering is accepted as well.
+    let CliCommand::Quantize(QuantizeCommand::Drafter(reordered_arguments)) = parse(&[
         "quantize",
-        "evaluate",
-        "artifact",
-        "--reference",
-        "base",
-        "--prompts",
-        "8",
-        "--sequence-length",
-        "128",
-        "--json",
+        "drafter",
+        "--output",
+        "packed",
+        "source-drafter",
     ])
-    .expect("explicit evaluate invocation should parse") else {
-        panic!("expected an evaluate command");
+    .expect("flag-first drafter invocation should parse") else {
+        panic!("expected a drafter command");
     };
-    assert_eq!(explicit_evaluate.prompt_count, 8);
-    assert_eq!(explicit_evaluate.sequence_length_tokens, 128);
-    assert!(explicit_evaluate.render_json);
+    assert_eq!(reordered_arguments, drafter_arguments);
 }
 
 #[test]
-fn should_reject_missing_or_unknown_quantize_targets_and_missing_or_repeated_flags() {
+fn should_reject_missing_or_unknown_quantize_targets_and_invalid_drafter_flags() {
     assert!(matches!(
         parse(&["quantize"]),
         Err(UsageError::MissingCommand)
     ));
-    assert!(matches!(
-        parse(&["quantize", "shrink"]),
-        Err(UsageError::UnknownQuantizeTarget(target)) if target == "shrink"
-    ));
+    for retired_or_unknown_target in ["plan", "inspect", "convert", "evaluate", "shrink"] {
+        assert!(
+            matches!(
+                parse(&["quantize", retired_or_unknown_target]),
+                Err(UsageError::UnknownQuantizeTarget(target)) if target == retired_or_unknown_target
+            ),
+            "target `{retired_or_unknown_target}` must be rejected"
+        );
+    }
 
     assert!(matches!(
-        parse(&["quantize", "convert", "source"]),
+        parse(&["quantize", "drafter", "--output", "packed"]),
+        Err(UsageError::MissingValue("DRAFTER_DIR"))
+    ));
+    assert!(matches!(
+        parse(&["quantize", "drafter", "source-drafter"]),
         Err(UsageError::MissingValue("--output"))
     ));
     assert!(matches!(
-        parse(&["quantize", "evaluate", "artifact"]),
-        Err(UsageError::MissingValue("--reference"))
+        parse(&["quantize", "drafter", "source-drafter", "--output"]),
+        Err(UsageError::MissingValue("--output"))
     ));
-
     assert!(matches!(
         parse(&[
-            "quantize", "convert", "source", "--output", "a", "--output", "b"
+            "quantize",
+            "drafter",
+            "source-drafter",
+            "--output",
+            "a",
+            "--output",
+            "b",
         ]),
         Err(UsageError::RepeatedArgument("--output"))
     ));
     assert!(matches!(
         parse(&[
             "quantize",
-            "evaluate",
-            "artifact",
-            "--reference",
-            "base",
-            "--reference",
-            "other"
+            "drafter",
+            "source-drafter",
+            "extra-dir",
+            "--output",
+            "packed",
         ]),
-        Err(UsageError::RepeatedArgument("--reference"))
+        Err(UsageError::UnknownArgument(argument)) if argument == "extra-dir"
     ));
-}
-
-#[test]
-fn should_reject_out_of_range_or_unsupported_quantize_numeric_parameters() {
-    for (invalid_arguments, expected_flag) in [
-        (
-            &[
-                "quantize",
-                "plan",
-                "--sensitivity",
-                "sweep.json",
-                "--target-bits-per-weight",
-                "4.5",
-                "--candidate-bits",
-                "4,7",
-            ][..],
-            "--candidate-bits",
-        ),
-        (
-            &[
-                "quantize",
-                "plan",
-                "--sensitivity",
-                "sweep.json",
-                "--target-bits-per-weight",
-                "0",
-            ],
-            "--target-bits-per-weight",
-        ),
-        (
-            &[
-                "quantize",
-                "evaluate",
-                "artifact",
-                "--reference",
-                "base",
-                "--prompts",
-                "0",
-            ],
-            "--prompts",
-        ),
-    ] {
-        assert!(matches!(
-            parse(invalid_arguments),
-            Err(UsageError::InvalidQuantizeValue { flag, .. }) if flag == expected_flag
-        ));
-    }
 }

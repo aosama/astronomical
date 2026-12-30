@@ -33,10 +33,7 @@ pub use ::astro_expert_cache::{
 #[cfg(feature = "direct-mlx")]
 pub use astro_expert_cache::RoutedExpertCoverage;
 #[cfg(feature = "direct-mlx")]
-pub use astro_expert_cache::{
-    AstroExpertCache, CompleteLayerProjections, OptimisticTablePage, PageManifestHandouts,
-    RoutedExpertProjection,
-};
+pub use astro_expert_cache::{AstroExpertCache, OptimisticTablePage, PageManifestHandouts};
 #[cfg(feature = "direct-mlx")]
 pub use astro_expert_cache::{
     PartlyHeldTable, TableFetchReport, TableNotLookedUp, TableReadThrough, TableRefusal,

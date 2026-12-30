@@ -237,45 +237,55 @@ fn parse_package_arguments(arguments: &[String]) -> Result<CoreAiAneCommand, Str
     })
 }
 
-fn parse_inspect_arguments(arguments: &[String]) -> Result<CoreAiAneCommand, String> {
-    let mut input_path: Option<PathBuf> = None;
-    let mut include_compute = false;
-    let mut include_storage = false;
-    let mut include_ops = false;
-    let mut output_json = false;
+#[derive(Default)]
+struct InspectArgumentsDraft {
+    input_path: Option<PathBuf>,
+    include_compute: bool,
+    include_storage: bool,
+    include_ops: bool,
+    output_json: bool,
+}
 
+fn parse_inspect_arguments(arguments: &[String]) -> Result<CoreAiAneCommand, String> {
+    let mut draft = InspectArgumentsDraft::default();
     let mut cursor = 0_usize;
     while cursor < arguments.len() {
-        match arguments[cursor].as_str() {
-            "--input" => {
-                input_path = Some(PathBuf::from(next_value(
-                    arguments,
-                    &mut cursor,
-                    "--input",
-                )?))
-            }
-            "--compute" => include_compute = true,
-            "--storage" => include_storage = true,
-            "--ops" => include_ops = true,
-            "--json" => output_json = true,
-            other => {
-                return Err(format!(
-                    "unknown coreai-ane inspect flag `{other}`\n{COREAI_ANE_USAGE}"
-                ));
-            }
-        }
+        apply_inspect_flag(&mut draft, arguments, &mut cursor)?;
         cursor += 1;
     }
 
-    let input_path =
-        input_path.ok_or_else(|| format!("--input is required\n{COREAI_ANE_USAGE}"))?;
+    let input_path = draft
+        .input_path
+        .ok_or_else(|| format!("--input is required\n{COREAI_ANE_USAGE}"))?;
     Ok(CoreAiAneCommand::Inspect {
         input_path,
-        include_compute,
-        include_storage,
-        include_ops,
-        output_json,
+        include_compute: draft.include_compute,
+        include_storage: draft.include_storage,
+        include_ops: draft.include_ops,
+        output_json: draft.output_json,
     })
+}
+
+fn apply_inspect_flag(
+    draft: &mut InspectArgumentsDraft,
+    arguments: &[String],
+    cursor: &mut usize,
+) -> Result<(), String> {
+    match arguments[*cursor].as_str() {
+        "--input" => {
+            draft.input_path = Some(PathBuf::from(next_value(arguments, cursor, "--input")?));
+        }
+        "--compute" => draft.include_compute = true,
+        "--storage" => draft.include_storage = true,
+        "--ops" => draft.include_ops = true,
+        "--json" => draft.output_json = true,
+        other => {
+            return Err(format!(
+                "unknown coreai-ane inspect flag `{other}`\n{COREAI_ANE_USAGE}"
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn parse_architecture_csv(raw_csv: &str) -> Result<Vec<String>, String> {

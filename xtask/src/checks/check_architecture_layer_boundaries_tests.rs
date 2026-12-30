@@ -51,8 +51,8 @@ fn clean_layered_packages() -> Vec<(&'static str, &'static str, Vec<&'static str
             vec!["qwen35", "engine-core"],
         ),
         (
-            "quantization",
-            "crates/tooling/quantization",
+            "vision-tower",
+            "crates/tooling/vision-tower",
             vec!["engine-core"],
         ),
     ]
@@ -116,7 +116,7 @@ fn should_detect_engine_reaching_serving_and_family_reaching_tooling() {
     family_to_tooling.push((
         "relay-helper",
         "crates/families/text/relay-helper",
-        vec!["quantization"],
+        vec!["vision-tower"],
     ));
     let tooling_violations =
         layer_boundary_violations(&metadata_document_for(&family_to_tooling)).unwrap();
@@ -124,7 +124,7 @@ fn should_detect_engine_reaching_serving_and_family_reaching_tooling() {
     assert_eq!(tooling_violations[0].rule_name, FAMILY_WITHOUT_TOOLING_RULE);
     assert_eq!(
         tooling_violations[0].dependency_chain,
-        vec!["relay-helper", "quantization"]
+        vec!["relay-helper", "vision-tower"]
     );
 }
 
@@ -134,7 +134,7 @@ fn should_detect_foundation_reaching_engine_families_serving_or_tooling() {
         ("engine-core", FOUNDATION_WITHOUT_ENGINE_RULE),
         ("qwen35", FOUNDATION_WITHOUT_FAMILIES_RULE),
         ("model-serving", FOUNDATION_WITHOUT_SERVING_RULE),
-        ("quantization", FOUNDATION_WITHOUT_TOOLING_RULE),
+        ("vision-tower", FOUNDATION_WITHOUT_TOOLING_RULE),
     ] {
         let packages = with_dependencies(
             clean_layered_packages(),
@@ -178,7 +178,7 @@ fn should_fail_closed_when_any_layer_or_forbidden_crate_is_missing() {
         ("rest-contract", "/crates/contracts/"),
         ("memory-policy", "/crates/foundation/"),
         ("model-serving", "/crates/serving/"),
-        ("quantization", "/crates/tooling/"),
+        ("vision-tower", "/crates/tooling/"),
         ("mlx-bridge", "unknown crate mlx-bridge"),
     ] {
         let filtered_packages: Vec<_> = clean_layered_packages()

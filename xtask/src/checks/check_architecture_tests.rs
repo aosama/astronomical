@@ -33,7 +33,6 @@ fn clean_rule_packages() -> Vec<(&'static str, Vec<&'static str>, &'static str)>
         ("engine-core", vec!["mlx-bridge"], "normal"),
         ("qwen35", vec!["mlx-bridge"], "normal"),
         ("decision-models", vec!["mlx-bridge"], "normal"),
-        ("quantization", Vec::new(), "normal"),
         ("speech", vec!["mlx-bridge"], "normal"),
         ("model-primitives", vec!["mlx-bridge"], "normal"),
         ("model-serving", Vec::new(), "normal"),
@@ -115,7 +114,6 @@ fn should_pass_clean_workspace_and_detect_serving_engine_and_family_layer_breach
             "engine-core-without-serving",
         ),
         ("engine-core", "qwen35", "engine-core-without-qwen35-family"),
-        ("qwen35", "quantization", "qwen35-without-quantizer"),
         (
             "engine-core",
             "jangtq2-qwen35",

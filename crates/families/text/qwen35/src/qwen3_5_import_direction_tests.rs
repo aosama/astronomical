@@ -1,7 +1,6 @@
 //! Structural contract for the Qwen 3.5 source layout: the one text
 //! model reaches the shared core one way, and no second model
-//! type comes back beside it (the sensitivity probe's in-memory model lives
-//! in `qwen35-quantization-probe`).
+//! type comes back beside it.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;

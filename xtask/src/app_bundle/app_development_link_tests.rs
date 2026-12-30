@@ -76,21 +76,15 @@ fn register_two_bundles_in_order(
     // first lets Launch Services stamp them in the same POSIX second, and
     // the dump then cannot say which registration was later.
     write_scheme_bundle(first_bundle, "dev.astronomical.app.development");
-    assert_registered_finished_bundle(first_bundle);
-    eprintln!("[dev-link] first handler {}", registered_bundle().display());
+    let first_handler = assert_registered_finished_bundle(first_bundle);
+    eprintln!("[dev-link] first handler {}", first_handler.display());
 
     write_scheme_bundle(second_bundle, "dev.astronomical.app.development");
-    assert_registered_finished_bundle(second_bundle);
-    eprintln!(
-        "[dev-link] second handler {}",
-        registered_bundle().display()
-    );
-    if let Ok(open_choice) = development_link_handler_path() {
-        eprintln!("[dev-link] open choice {}", open_choice.display());
-    }
+    let second_handler = assert_registered_finished_bundle(second_bundle);
+    eprintln!("[dev-link] second handler {}", second_handler.display());
 }
 
-fn assert_registered_finished_bundle(finished_bundle: &Path) {
+fn assert_registered_finished_bundle(finished_bundle: &Path) -> PathBuf {
     let registered_line =
         register_finished_development_bundle(&paths_for_finished_bundle(finished_bundle))
             .expect("the finished bundle registers");
@@ -103,6 +97,7 @@ fn assert_registered_finished_bundle(finished_bundle: &Path) {
         finished_bundle.display(),
         handler.display()
     );
+    handler
 }
 
 #[test]

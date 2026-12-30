@@ -33,16 +33,11 @@ workspace = true
 
 [features]
 default = []
-# `astronomical quantize convert` runs the sensitivity sweep and the
-# requantizer in-process, which links MLX, the Qwen 3.5 family and its
-# sensitivity probe into the CLI binary (not the serving worker). The default CLI stays MLX-free: `quantize plan` (allocate
-# from an existing sensitivity document) and `quantize inspect` (read an
-# artifact's metadata) are pure and always available; `convert` is compiled
-# in only with this feature, and without it the verb explains how to build
-# a CLI that has it.
-quantize-convert = [
-    "quantization/direct-mlx",
-    "dep:qwen35-quantization-probe",
+# `astronomical quantize drafter` packs a DFlash drafter's linears in-process
+# using MLX and the engine's own load-time packing (`engine-core`). The default
+# CLI stays MLX-free; without this feature the verb explains how to build a CLI
+# that has it.
+quantize-drafter = [
     "dep:memory-policy",
     "dep:runtime-integration",
     "dep:engine-core",
@@ -57,10 +52,8 @@ decision-training = { path = "../../crates/families/decision/decision-training" 
 ipc-protocol = { path = "../../crates/contracts/ipc-protocol" }
 ngram-database-contract = { path = "../../crates/contracts/ngram-database-contract" }
 audio-contract = { path = "../../crates/contracts/audio-contract" }
-qwen35-quantization-probe = { path = "../../crates/tooling/qwen35-quantization-probe", optional = true }
-# The machine's memory ceiling the convert and evaluate verbs size MLX by.
+# The machine's memory ceiling `quantize drafter` sizes MLX by.
 memory-policy = { path = "../../crates/foundation/memory-policy", optional = true }
-quantization = { path = "../../crates/tooling/quantization" }
 runtime-integration = { path = "../../crates/hardware/runtime-integration", features = ["mlx"], optional = true }
 # `quantize drafter` packs a DFlash drafter with the engine's own load-time
 # quantization, so the packed drafter serves the engine's exact weights.

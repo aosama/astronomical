@@ -99,6 +99,20 @@ pub(crate) fn is_vendored_asset_path(relative_path: &str) -> bool {
     relative_path.contains("/vendor/") || relative_path.starts_with("vendor/")
 }
 
+/// Directories excluded from the workspace `.rs` walk: build outputs, test
+/// trees, git internals, linked worktrees, and third-party/vendored trees.
+const SKIPPED_WORKSPACE_DIRECTORIES: [&str; 9] = [
+    ".git",
+    ".worktrees",
+    "target",
+    "tests",
+    "third-party",
+    "node_modules",
+    ".build",
+    "vendor",
+    "dist",
+];
+
 fn collect_workspace_rs_files(root: &Path) -> Vec<PathBuf> {
     let mut collected = Vec::new();
     collect_workspace_rs_files_inner(root, &mut collected);
@@ -114,8 +128,7 @@ fn collect_workspace_rs_files_inner(directory: &Path, collected: &mut Vec<PathBu
         let file_name = entry.file_name();
         let file_name = file_name.to_string_lossy();
         if entry_path.is_dir() {
-            // Mirrors find's `! -path '*/target/*' ! -path '*/tests/*'`.
-            if file_name == "target" || file_name == "tests" {
+            if SKIPPED_WORKSPACE_DIRECTORIES.contains(&file_name.as_ref()) {
                 continue;
             }
             collect_workspace_rs_files_inner(&entry_path, collected);

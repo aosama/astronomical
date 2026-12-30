@@ -28,17 +28,6 @@ Usage: astronomical launch [tool]
        astronomical vision inspect MODEL [--json]
        astronomical vision match TEXT_MODEL TOWER_MODEL [--json]
        astronomical vision add TEXT_MODEL --tower TOWER_MODEL --output DIR [--json]
-       astronomical quantize plan --sensitivity FILE --target-bits-per-weight N [--candidate-bits LIST]
-                                  [--floor-components-per-block N] [--maximum-low-bit-block-run N] [--json]
-       astronomical quantize inspect ARTIFACT_DIR [--json]
-       astronomical quantize convert SOURCE_DIR --output DIR [--method exact|static]
-                                     [--reference auto|bf16|uniform-4-bit] [--target-bits-per-weight N]
-                                     [--candidate-bits LIST] [--group-size N] [--calibration-sequences N]
-                                     [--calibration-mix FILE] [--floor-components-per-block N]
-                                     [--base-model NAME] [--range-search-maximum-bits N]
-                                     [--no-range-search] [--overwrite]
-       astronomical quantize evaluate ARTIFACT_DIR --reference DIR [--prompts N]
-                                      [--sequence-length N] [--json]
        astronomical quantize drafter DRAFTER_DIR --output DIR
        astronomical ngram models [--json]
        astronomical ngram create --name CUSTOM_MODEL_ID [--from BASE_MODEL_ID] [--json]
@@ -118,12 +107,8 @@ Commands:
                    tensors; MODEL is organization/name[@revision] or a local directory
   vision add       Build a new model from a local text model and a tower, keeping the text
                    weights unchanged; refuses a tower that does not share their base
-  quantize plan    Allocate per-module bit widths from a measured sensitivity document
-  quantize inspect Show an artifact's quantization method, reference, and bit map summary
-  quantize convert Build a mixed-precision artifact from a local bf16 source (in-process;
-                   needs a CLI built with the quantize-convert feature)
   quantize drafter Pack a DFlash drafter's linears at 4 bits, as the engine serves
-                   them, for a smaller package (needs the quantize-convert feature)
+                   them, for a smaller package (needs the quantize-drafter feature)
   ngram            Manage custom Qwen4 N-gram models (`models`, `create`, `describe`),
                    teach, filter, inspect, and delete saved facts (`facts`/`select`,
                    `teach`/`insert`, `update`, `delete`, `sql`, `refine`/`finish`),

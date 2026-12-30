@@ -80,10 +80,12 @@ pub(crate) fn development_link_handler_path() -> Result<PathBuf, String> {
 
 /// The bundle most recently registered as claiming `astronomical-dev`.
 /// Launch Services records that registration even when a running copy keeps
-/// the open-this-link choice until it exits.
+/// the open-this-link choice until it exits. Passing `Bundle` limits the dump
+/// to the bundle table (halving runtime vs. dumping every LS table).
 #[cfg(all(test, target_os = "macos"))]
 pub(crate) fn most_recently_registered_development_bundle() -> Result<PathBuf, String> {
-    let database_dump = run_quiet_tool(Command::new(LAUNCH_SERVICES_REGISTER).arg("-dump"))?;
+    let database_dump =
+        run_quiet_tool(Command::new(LAUNCH_SERVICES_REGISTER).args(["-dump", "Bundle"]))?;
     newest_registered_scheme_bundle(&database_dump, "astronomical-dev")
         .ok_or_else(|| "Launch Services has no registered astronomical-dev bundle".to_owned())
 }

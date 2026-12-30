@@ -104,7 +104,7 @@ libc = "0.2"
 # 2026-10-31). The daemon installs ring — rustls's original, CMake-free
 # provider — process-wide before building its HTTPS clients; see
 # ReqwestHubTransport::production.
-# Renders a model's own Jinja chat template for quantization calibration.
+# Renders a model's own Jinja chat template.
 # `preserve_order` keeps a tool definition's keys in file order, which the
 # template's `tojson` then writes in that order, as the Python reference does.
 minijinja = { version = "=3.1.0", features = ["preserve_order", "loop_controls", "serde"] }
@@ -137,9 +137,10 @@ unsafe_code = "deny"
 unused_must_use = "deny"
 
 # The manifest unused-dependency lint misreads optional deps that a feature
-# gates the sole use of (the CLI's quantize verb): in feature worlds where
-# the verb stays off, the lint flags a dependency that is real. Allow it at
-# the workspace level; genuine unused dependencies still fail compilation.
+# gates the sole use of (the CLI's `quantize drafter` sub-verb): in feature
+# worlds where the feature stays off, the lint flags a dependency that is real.
+# Allow it at the workspace level; genuine unused dependencies still fail
+# compilation.
 [workspace.lints.cargo]
 unused_dependencies = "allow"
 

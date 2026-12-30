@@ -101,9 +101,7 @@ dependencies = [
  "model-serving",
  "native-build",
  "ngram-database-contract",
- "quantization",
  "qwen35",
- "qwen35-quantization-probe",
  "qwen4-ngram-compiler",
  "qwen4-ngram-store",
  "rest-contract",
@@ -135,8 +133,6 @@ dependencies = [
  "memory-policy",
  "mlx-bridge",
  "ngram-database-contract",
- "quantization",
- "qwen35-quantization-probe",
  "runtime-integration",
  "serde",
  "serde_json",
@@ -447,6 +443,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6bcc41d6ea6a5a81790848dd0b869637a838ca83a3947105d9d9e415cb25f915"
 dependencies = [
  "find-msvc-tools",
+ "jobserver",
+ "libc",
  "shlex",
 ]
 
@@ -1456,6 +1454,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "jobserver"
+version = "0.1.35"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1c00acbd29eabad4a2392fa0e921c874934dbbf4194312ad20f04a0ed67a3cb3"
+dependencies = [
+ "getrandom 0.4.3",
+ "libc",
+]
+
+[[package]]
 name = "js-sys"
 version = "0.3.104"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1783,7 +1791,6 @@ dependencies = [
  "modernbert",
  "ngram-database-contract",
  "phonon",
- "quantization",
  "qwen-image-21",
  "qwen35",
  "qwen4-ngram-compiler",
@@ -2095,24 +2102,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
 
 [[package]]
-name = "quantization"
-version = "0.2.183"
-dependencies = [
- "chat-protocol",
- "minijinja",
- "mlx-bridge",
- "runtime-integration",
- "safetensors",
- "serde",
- "serde_json",
- "serial_test",
- "tempfile",
- "thiserror",
- "tokenizers",
- "tracing",
-]
-
-[[package]]
 name = "quick-error"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2285,18 +2274,6 @@ dependencies = [
  "text-generation",
  "thiserror",
  "tokio",
- "tracing",
-]
-
-[[package]]
-name = "qwen35-quantization-probe"
-version = "0.2.183"
-dependencies = [
- "mlx-bridge",
- "quantization",
- "qwen-backbone",
- "runtime-integration",
- "tempfile",
  "tracing",
 ]
 

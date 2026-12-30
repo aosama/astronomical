@@ -12,7 +12,6 @@ mod image;
 mod launch;
 mod model_programs;
 mod models;
-mod quantize;
 mod respond;
 mod speak;
 mod status;

@@ -17,7 +17,6 @@ use slot_writes::RetainedReferenceOk;
 pub use direct_fetch::TableFetchReport;
 pub use table_read_through::{PartlyHeldTable, TableNotLookedUp, TableReadThrough, TableRefusal};
 
-mod complete_layer_page;
 mod decayed_frequency;
 mod decode_astro_expert_cache_policy;
 mod decode_surplus_trim;

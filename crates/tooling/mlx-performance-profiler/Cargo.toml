@@ -36,7 +36,9 @@ runtime-integration = { path = "../../hardware/runtime-integration", features = 
 mlx-bridge = { workspace = true, optional = true }
 
 [build-dependencies]
-cc = "1.2"
+# Parallel C++ compilation across CPU cores: this crate compiles 129 C++20 -O2
+# files, which takes ~89s single-threaded vs ~7-10s with `parallel`.
+cc = { version = "1.2", features = ["parallel"] }
 # Finds the patched MLX sources and the verified archive folder.
 native-build = { path = "../../foundation/native-build" }
 # Verifies the pinned archives before anything is compiled from them.

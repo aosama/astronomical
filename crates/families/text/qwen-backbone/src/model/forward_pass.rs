@@ -6,7 +6,6 @@ pub(in crate::model) mod custom_metal_kernels_in_use;
 pub mod decision_readout;
 #[cfg(feature = "direct-mlx")]
 pub(in crate::model) mod decoder_layer_forward;
-pub mod decoder_stack_suffix_forward;
 #[cfg(feature = "direct-mlx")]
 pub(in crate::model) mod evaluation;
 #[cfg(feature = "direct-mlx")]
