@@ -2,9 +2,127 @@
 //! across packagers and verification tests without duplicating tensor plumbing.
 
 use super::vision_tower::{
-    VisionAffineWeights, VisionBlockWeights, VisionLayerNormWeights, VisionTowerShape,
-    VisionTowerWeights,
+    VisionAffineWeights, VisionBlockWeights, VisionLayerNormWeights, VisionTowerError,
+    VisionTowerShape, VisionTowerWeights,
 };
+
+const ANE_CHANNEL_ALIGNMENT: usize = 64;
+
+/// Algebraically zero-pads each ViT block's MLP `intermediate_channels` up to
+/// the next multiple of `64` (for example Qwen4's `4,304 -> 4,352 = 68 * 64`).
+///
+/// Because every block applies `GELU` (`GELU(0) == 0`) between `mlp_fc1` and
+/// `mlp_fc2`, appending zero output rows to `mlp_fc1` (weight and bias) and
+/// zero input columns to `mlp_fc2` is mathematically exact while eliminating
+/// Apple Neural Engine compiler retries on unaligned channel widths.
+pub fn align_intermediate_channels_to_multiple_of_64(
+    shape: VisionTowerShape,
+    weights: &OwnedVisionTowerWeights,
+) -> Result<(VisionTowerShape, OwnedVisionTowerWeights), VisionTowerError> {
+    if shape.intermediate_channels == 0 || shape.hidden_channels == 0 {
+        return Err(VisionTowerError::InvalidShape {
+            reason: "vision tower intermediate_channels and hidden_channels must be positive",
+        });
+    }
+    let aligned_intermediate =
+        shape.intermediate_channels.div_ceil(ANE_CHANNEL_ALIGNMENT) * ANE_CHANNEL_ALIGNMENT;
+    if aligned_intermediate == shape.intermediate_channels {
+        return Ok((shape, weights.clone()));
+    }
+    let mut aligned_blocks = Vec::with_capacity(weights.blocks.len());
+    for block in &weights.blocks {
+        let padded_fc1 = pad_affine_output_rows(
+            &block.mlp_fc1,
+            shape.intermediate_channels,
+            aligned_intermediate,
+            shape.hidden_channels,
+        )?;
+        let padded_fc2 = pad_affine_input_columns(
+            &block.mlp_fc2,
+            shape.hidden_channels,
+            shape.intermediate_channels,
+            aligned_intermediate,
+        )?;
+        aligned_blocks.push(OwnedVisionBlock {
+            norm1: block.norm1.clone(),
+            qkv: block.qkv.clone(),
+            attn_proj: block.attn_proj.clone(),
+            norm2: block.norm2.clone(),
+            mlp_fc1: padded_fc1,
+            mlp_fc2: padded_fc2,
+        });
+    }
+    let aligned_shape = VisionTowerShape {
+        intermediate_channels: aligned_intermediate,
+        ..shape
+    };
+    let aligned_weights = OwnedVisionTowerWeights {
+        patch_embed: weights.patch_embed.clone(),
+        blocks: aligned_blocks,
+        merger_norm: weights.merger_norm.clone(),
+        merger_fc1: weights.merger_fc1.clone(),
+        merger_fc2: weights.merger_fc2.clone(),
+    };
+    Ok((aligned_shape, aligned_weights))
+}
+
+fn pad_affine_output_rows(
+    affine: &OwnedVisionAffine,
+    source_outputs: usize,
+    padded_outputs: usize,
+    input_channels: usize,
+) -> Result<OwnedVisionAffine, VisionTowerError> {
+    let expected_weight = source_outputs * input_channels;
+    if affine.weight_fp16.len() != expected_weight {
+        return Err(VisionTowerError::WeightLength {
+            tensor_name: "block.mlp.linear_fc1",
+            expected: expected_weight,
+            actual: affine.weight_fp16.len(),
+        });
+    }
+    if affine.bias_fp16.len() != source_outputs {
+        return Err(VisionTowerError::WeightLength {
+            tensor_name: "block.mlp.linear_fc1",
+            expected: source_outputs,
+            actual: affine.bias_fp16.len(),
+        });
+    }
+    let mut weight_fp16 = vec![0_u16; padded_outputs * input_channels];
+    weight_fp16[..expected_weight].copy_from_slice(&affine.weight_fp16);
+    let mut bias_fp16 = vec![0_u16; padded_outputs];
+    bias_fp16[..source_outputs].copy_from_slice(&affine.bias_fp16);
+    Ok(OwnedVisionAffine {
+        weight_fp16,
+        bias_fp16,
+    })
+}
+
+fn pad_affine_input_columns(
+    affine: &OwnedVisionAffine,
+    output_channels: usize,
+    source_inputs: usize,
+    padded_inputs: usize,
+) -> Result<OwnedVisionAffine, VisionTowerError> {
+    let expected_weight = output_channels * source_inputs;
+    if affine.weight_fp16.len() != expected_weight {
+        return Err(VisionTowerError::WeightLength {
+            tensor_name: "block.mlp.linear_fc2",
+            expected: expected_weight,
+            actual: affine.weight_fp16.len(),
+        });
+    }
+    let mut weight_fp16 = vec![0_u16; output_channels * padded_inputs];
+    for row_index in 0..output_channels {
+        let src_start = row_index * source_inputs;
+        let dst_start = row_index * padded_inputs;
+        weight_fp16[dst_start..dst_start + source_inputs]
+            .copy_from_slice(&affine.weight_fp16[src_start..src_start + source_inputs]);
+    }
+    Ok(OwnedVisionAffine {
+        weight_fp16,
+        bias_fp16: affine.bias_fp16.clone(),
+    })
+}
 
 /// Owned fp16 weight and bias vectors for a single linear projection.
 #[derive(Clone, Debug)]

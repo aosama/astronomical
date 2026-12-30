@@ -77,6 +77,7 @@ impl Qwen3_5ArtifactValidator {
                 .ok_or(ArtifactValidationError::TensorPayloadSizeOverflow)?,
             has_separate_vision_sidecar: source_validation.has_separate_vision_sidecar,
             has_validated_vision_tower: source_validation.has_validated_vision_tower,
+            ane_vision_sidecar: None,
             tensor_inventory: source_validation.tensor_inventory,
             safetensors_sources: source_validation.safetensors_sources,
             source_id_by_file_name: source_validation.source_id_by_file_name_map,

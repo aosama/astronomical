@@ -87,6 +87,12 @@
 //!   minutes and over 20 GiB, and it stops early if memory or disk runs low. All of
 //!   these need `--configuration PATH` naming the checkpoint as `model_directory`.
 
+//! - `qwen4_ane_vision_journeys`: compares a packaged hybrid Qwen4 27-layer
+//!   Apple Neural Engine vision sidecar (`reference_artifact_path`) against the
+//!   source GPU BF16 `Qwen3_5VisionModel` (`model_directory`) across all five
+//!   patch buckets (`256`–`4,096`), checking `off_ane == 0`, cosine parity, and
+//!   lazy bucket release without loading the 33 GB language model.
+
 mod acceptance;
 mod integration;
 mod measurement;

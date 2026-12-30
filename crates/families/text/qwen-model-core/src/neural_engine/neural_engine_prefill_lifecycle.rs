@@ -42,6 +42,12 @@ impl NeuralEnginePrefillLifecycle {
         &self.status
     }
 
+    /// Configured `astro_neural_engine_program_cache` directory for this model revision.
+    #[must_use]
+    pub fn astro_neural_engine_program_cache_directory(&self) -> Option<&std::path::Path> {
+        self.astro_neural_engine_program_cache_directory.as_deref()
+    }
+
     /// Starts the programs for a model whose weights are in place. They come
     /// last in a load so their admission sees the model's own memory, and
     /// are only started here: the model serves on the GPU while they build.

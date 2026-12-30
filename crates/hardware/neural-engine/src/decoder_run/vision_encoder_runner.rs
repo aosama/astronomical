@@ -107,6 +107,28 @@ impl VisionEncoderRunner {
         self.buckets.last().map_or(0, |slot| slot.patch_count)
     }
 
+    /// Number of patch-bucket Core ML programs currently held resident.
+    #[must_use]
+    pub fn loaded_bucket_count(&self) -> usize {
+        self.buckets
+            .iter()
+            .filter(|slot| slot.program.is_some())
+            .count()
+    }
+
+    /// Drops every resident patch-bucket Core ML handle so idle text turns
+    /// keep zero wired Neural Engine vision surfaces, while leaving the
+    /// compiled package path and position table ready for lazy reload.
+    pub fn release_loaded_buckets(&mut self) -> usize {
+        let mut released_count = 0;
+        for slot in &mut self.buckets {
+            if slot.program.take().is_some() {
+                released_count += 1;
+            }
+        }
+        released_count
+    }
+
     /// Encodes one preprocessed image whose patch rows are laid out as
     /// `[actual_patches][patch_input_channels]` in Qwen3-VL block-major order.
     ///

@@ -473,6 +473,12 @@ pub enum Qwen3_5ArtifactError {
         shard_file_name: String,
     },
     #[error(
+        "Qwen3.5 artifact mixes safetensors vision tensors with an Apple Neural Engine vision sidecar manifest"
+    )]
+    MixedNeuralEngineVisionSidecar,
+    #[error("invalid Apple Neural Engine vision sidecar: {description}")]
+    InvalidNeuralEngineVisionSidecar { description: String },
+    #[error(
         "Qwen3.5 vision tensor '{tensor_name}' resolves outside loaded model shards through '{shard_file_name}'"
     )]
     VisionTensorOutsideModelShards {

@@ -38,6 +38,7 @@ expert-atlas = { path = "../../../weight-formats/expert-atlas" }
 ipc-protocol = { path = "../../../contracts/ipc-protocol" }
 memory-policy = { path = "../../../foundation/memory-policy" }
 mlx-bridge = { workspace = true, optional = true }
+model-discovery = { path = "../../../foundation/model-discovery" }
 model-primitives = { path = "../../../engine/model-primitives" }
 prism-hadamard = { path = "../../../weight-formats/prism-hadamard" }
 qwen4-ngram-store = { path = "../../../foundation/qwen4-ngram-store" }

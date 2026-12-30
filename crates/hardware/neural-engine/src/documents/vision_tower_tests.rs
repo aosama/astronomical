@@ -157,10 +157,12 @@ fn should_keep_small_buckets_untiled_and_tile_exact_and_uneven_large_buckets() {
 }
 
 #[cfg(target_os = "macos")]
-mod macos_hardware_contracts {
+pub(crate) mod macos_hardware_contracts {
     use super::*;
     use crate::core_ml::{CoreMlComputeUnits, CoreMlGraphProgram};
     use crate::documents::package_layout::write_named_ml_package;
+    use crate::documents::vision_tower::vision_tower_multifunction_document_with_options;
+    use crate::documents::vision_tower_projection::VisionTowerBuildOptions;
     use crate::weights::half_precision::{f16_bits_slice_to_f32, f32_slice_to_f16_bits};
 
     fn populate_synthetic_vision_inputs(
@@ -197,18 +199,19 @@ mod macos_hardware_contracts {
             .expect("mask");
     }
 
-    fn run_vision_tower(
+    /// Compiles, verifies placement, and runs one synthetic vision bucket on ANE.
+    pub(crate) fn run_vision_tower_with_options(
         shape: VisionTowerShape,
         owned: &OwnedVisionTowerWeights,
         patch_count: usize,
-        tiling: VisionAttentionTiling,
-    ) -> Vec<f32> {
+        options: VisionTowerBuildOptions,
+    ) -> (Vec<f32>, usize) {
         let weights = owned.as_borrowed();
-        let (interfaces, package) = vision_tower_multifunction_document_with_tiling(
+        let (interfaces, package) = vision_tower_multifunction_document_with_options(
             shape,
             &weights,
             &[patch_count],
-            tiling,
+            options,
         )
         .expect("build vision package");
         let directory = tempfile::tempdir().expect("tempdir");
@@ -223,6 +226,11 @@ mod macos_hardware_contracts {
             CoreMlComputeUnits::CpuAndNeuralEngine,
         )
         .expect("Core ML loads vision tower");
+        let off_ane = program
+            .placement_report()
+            .expect("placement report")
+            .operations_off_neural_engine()
+            .len();
         populate_synthetic_vision_inputs(&mut program, shape, patch_count);
         program.predict().expect("predict");
         let merged_tokens = patch_count / shape.spatial_merge_area();
@@ -230,7 +238,25 @@ mod macos_hardware_contracts {
         program
             .read_output(VISION_EMBEDDINGS_OUTPUT_NAME, &mut output_bits)
             .expect("read");
-        f16_bits_slice_to_f32(&output_bits)
+        (f16_bits_slice_to_f32(&output_bits), off_ane)
+    }
+
+    fn run_vision_tower(
+        shape: VisionTowerShape,
+        owned: &OwnedVisionTowerWeights,
+        patch_count: usize,
+        tiling: VisionAttentionTiling,
+    ) -> Vec<f32> {
+        run_vision_tower_with_options(
+            shape,
+            owned,
+            patch_count,
+            VisionTowerBuildOptions {
+                attention_tiling: tiling,
+                ..VisionTowerBuildOptions::default()
+            },
+        )
+        .0
     }
 
     #[test]

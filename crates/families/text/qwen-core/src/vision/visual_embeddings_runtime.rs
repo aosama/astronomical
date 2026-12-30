@@ -2,10 +2,10 @@
 //!
 //! The function owns the `astro_ssd_prompt_cache` hit/miss policy and the vision-forward path;
 //! the engine supplies its loaded state through `VisualEmbeddingEngineContext`.
-//! The astro SSD prompt cache store and counters stay in this module (issue #1132).
+//! The `astro_ssd_prompt_cache` store and counters stay in this module (issue #1132).
 
 use super::ProcessedImage;
-use super::vision_model::Qwen3_5VisionModel;
+use super::vision_encoder::Qwen3_5VisionEncoder;
 use super::visual_embeddings::Qwen3_5VisualEmbeddingRequiredImage;
 use super::visual_embeddings::Qwen3_5VisualEmbeddingSuffixPlan;
 use crate::{
@@ -24,9 +24,10 @@ use runtime_integration::MlxRuntime;
 /// The loaded-model facts one engine contributes to visual-embedding resolution.
 pub struct VisualEmbeddingEngineContext<'context> {
     pub runtime: &'context MlxRuntime,
-    /// Present only when the artifact carries a vision tower; required once a
-    /// suffix plan demands image rows not held in the `astro_ssd_prompt_cache`.
-    pub vision_model: Option<&'context Qwen3_5VisionModel>,
+    /// Present only when the artifact carries a vision tower (MLX GPU or Apple
+    /// Neural Engine sidecar); required once a suffix plan demands image rows
+    /// not held in the `astro_ssd_prompt_cache`.
+    pub vision_model: Option<&'context dyn Qwen3_5VisionEncoder>,
     pub compiled_elementwise_graphs: &'context MlxCompiledElementwiseGraphs,
     pub visual_embedding_model_contract: &'context PersistentVisualEmbeddingModelContract,
     pub astro_ssd_prompt_cache: Option<&'context AstroSsdPromptCacheDiskStore>,
@@ -256,11 +257,11 @@ fn load_astro_ssd_prompt_cache_visual_embedding_for_image(
     }
 }
 
-/// Runs the vision forward for the images the `astro_ssd_prompt_cache` could not serve and
-/// synchronizes the evaluation under attribution.
+/// Runs the vision forward for one image the `astro_ssd_prompt_cache` could not
+/// serve and synchronizes the evaluation under attribution.
 fn compute_missing_visual_embeddings(
     visual_embedding_context: &VisualEmbeddingEngineContext<'_>,
-    missing_processed_visual_images: &[ProcessedImage],
+    missing_processed_visual_image: &ProcessedImage,
     performance_attribution: &mut PerformanceAttribution,
 ) -> Result<MlxArray, InferenceEngineError> {
     let vision_model = visual_embedding_context.vision_model.ok_or_else(|| {
@@ -271,10 +272,10 @@ fn compute_missing_visual_embeddings(
         .measure_operation(
             PerformanceOperation::VisionEmbeddingGraphConstruction,
             |_performance_attribution| {
-                vision_model.forward(
+                vision_model.encode_single_image(
                     runtime,
                     visual_embedding_context.compiled_elementwise_graphs,
-                    missing_processed_visual_images,
+                    missing_processed_visual_image,
                 )
             },
         )
@@ -347,7 +348,7 @@ fn encode_and_publish_missing_visual_images(
         let required_image = &required_images[*required_image_index];
         let image_visual_embeddings = compute_missing_visual_embeddings(
             visual_embedding_context,
-            std::slice::from_ref(missing_processed_image),
+            missing_processed_image,
             performance_attribution,
         )?;
         if !visual_embedding_array_has_expected_layout(
@@ -355,9 +356,14 @@ fn encode_and_publish_missing_visual_images(
             required_image.image_visual_embedding_row_count(),
             visual_embedding_hidden_size,
         ) {
-            return Err(visual_embedding_fatal_error(
-                "computed visual embeddings do not match expected Qwen3.5 text width",
-            ));
+            return Err(visual_embedding_fatal_error(format!(
+                "computed visual embeddings do not match expected Qwen3.5 layout: \
+                 actual dtype={:?} shape={:?}, expected dtype=BFloat16 shape=[{}, {}]",
+                image_visual_embeddings.dtype(),
+                image_visual_embeddings.shape(),
+                required_image.image_visual_embedding_row_count(),
+                visual_embedding_hidden_size,
+            )));
         }
         publish_single_missing_visual_embedding(
             visual_embedding_context,
@@ -457,7 +463,7 @@ fn assemble_suffix_visual_embeddings(
 }
 
 /// Concatenates the suffix arrays in plan order (a single image needs no
-/// concatenation), clears the MLX buffer cache, and records the `astro_ssd_prompt_cache` hit and
+/// concatenation), clears `mlx_buffer_cache`, and records the `astro_ssd_prompt_cache` hit and
 /// miss counters.
 fn finalize_visual_embedding_resolution(
     runtime: &MlxRuntime,

@@ -30,5 +30,6 @@ pub mod rotated_mlp;
 pub(crate) mod test_support;
 pub mod vision_tower;
 pub mod vision_tower_attention;
+pub mod vision_tower_projection;
 pub mod vision_tower_weights;
 pub mod vocabulary_head;

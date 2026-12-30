@@ -36,8 +36,17 @@ pub fn discover_qwen3_5_model(model_directory: &Path, model_id: &str) -> Option<
     let config_bytes = fs::read(model_directory.join("config.json")).ok()?;
     let config_value: serde_json::Value = serde_json::from_slice(&config_bytes).ok()?;
     let family_metadata = qwen3_5::discover_model_metadata(model_directory, &config_value)?;
-    let (provider_model_id, revision) =
+    let (provider_model_id, base_revision) =
         provenance_or_config_revision(model_directory, &config_bytes);
+    let revision = match family_metadata.ane_vision_manifest_sha256.as_deref() {
+        Some(manifest_sha256) => {
+            crate::families::qwen35::QwenAneVisionManifest::revision_with_manifest_digest(
+                &base_revision,
+                manifest_sha256,
+            )
+        }
+        None => base_revision,
+    };
     Some(DiscoveredModel {
         model_id: model_id.to_owned(),
         provider_model_id,

@@ -43,12 +43,16 @@ pub use engine_core::expert_paging::{
 pub use memory_geometry_measurements::{
     Qwen3_5MemoryGeometryError, model_memory_geometry_from_validated_artifact,
 };
+pub use model_discovery::families::qwen35::{
+    DEFAULT_QWEN_ANE_VISION_PATCH_BUCKETS, QWEN_ANE_VISION_FORMAT_VERSION,
+    QWEN_ANE_VISION_MANIFEST_FILE_NAME, QwenAneVisionAttentionTiling, QwenAneVisionManifest,
+    QwenAneVisionWeightEncoding, ValidatedQwenAneVisionSidecar,
+};
 pub use quantized_expert_layer_plan::{
     build_quantized_expert_layer_plan, build_quantized_expert_layer_plans,
 };
 pub use shard_index::{MAXIMUM_INDEX_BYTES, Qwen3_5ArtifactError, Qwen3_5ShardIndex};
 pub use tensor_spec::qwen3_5_language_tensor_profiles;
-#[cfg(feature = "direct-mlx")]
 #[cfg(feature = "direct-mlx")]
 pub use tensor_spec::qwen3_5_resident_language_tensor_profiles;
 pub use validated_artifact::ValidatedQwen3_5Artifact;

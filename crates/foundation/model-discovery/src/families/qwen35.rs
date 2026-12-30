@@ -4,10 +4,16 @@
 //! own folder, beside the engine, and like discovery it never links MLX,
 //! because the daemon recognizes folders through it.
 
+mod ane_vision_manifest;
 mod family_description;
 mod prism_hadamard_qwen35;
 mod qwen3_5;
 
+pub use ane_vision_manifest::{
+    DEFAULT_QWEN_ANE_VISION_PATCH_BUCKETS, QWEN_ANE_VISION_FORMAT_VERSION,
+    QWEN_ANE_VISION_MANIFEST_FILE_NAME, QwenAneVisionAttentionTiling, QwenAneVisionManifest,
+    QwenAneVisionManifestError, QwenAneVisionWeightEncoding, ValidatedQwenAneVisionSidecar,
+};
 pub use family_description::{
     PRISM_HADAMARD_QWEN35_FAMILY_DESCRIPTION, QWEN3_5_FAMILY_DESCRIPTION,
     discover_prism_hadamard_qwen35_model, discover_qwen3_5_model,

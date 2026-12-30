@@ -206,11 +206,7 @@ impl BonsaiGpuReference {
             MlxCompiledElementwiseGraphs::new().expect("compiled elementwise graphs initialize");
         let started = Instant::now();
         let embeddings = vision
-            .forward(
-                self.model.runtime(),
-                &graphs,
-                std::slice::from_ref(processed_image),
-            )
+            .encode_single_image(self.model.runtime(), &graphs, processed_image)
             .expect("the GPU vision tower runs");
         let values = self
             .model

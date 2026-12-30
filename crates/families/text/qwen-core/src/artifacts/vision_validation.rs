@@ -1,26 +1,69 @@
 use std::collections::BTreeSet;
+use std::path::Path;
+
+use model_discovery::families::qwen35::{QwenAneVisionManifest, ValidatedQwenAneVisionSidecar};
 
 use super::vision_tensor_spec;
 use super::{Qwen3_5ArtifactError, Qwen3_5Config, Qwen3_5ShardIndex, Qwen3_5VisionConfig};
 
-/// Physical storage validated for a Qwen3.5 visual tower.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// Physical storage validated for a Qwen3.5 / Qwen4 visual tower.
+#[derive(Clone, Debug, PartialEq)]
 pub(super) enum ValidatedVisionTowerStorage {
     Absent,
     EmbeddedInModelShards,
     SeparateSidecar,
+    NeuralEngineSidecar(Box<ValidatedQwenAneVisionSidecar>),
 }
 
 impl ValidatedVisionTowerStorage {
     #[must_use]
-    pub(super) const fn has_validated_vision_tower(self) -> bool {
+    pub(super) const fn has_validated_vision_tower(&self) -> bool {
         !matches!(self, Self::Absent)
     }
 
     #[must_use]
-    pub(super) const fn has_separate_sidecar(self) -> bool {
+    pub(super) const fn has_separate_sidecar(&self) -> bool {
         matches!(self, Self::SeparateSidecar)
     }
+
+    #[must_use]
+    pub(super) fn into_ane_vision_sidecar(self) -> Option<ValidatedQwenAneVisionSidecar> {
+        match self {
+            Self::NeuralEngineSidecar(sidecar) => Some(*sidecar),
+            Self::Absent | Self::EmbeddedInModelShards | Self::SeparateSidecar => None,
+        }
+    }
+}
+
+/// Verifies visual tower storage for a directory-backed Qwen3.5 / Qwen4 artifact,
+/// accepting either a pre-baked Apple Neural Engine vision sidecar
+/// (`astronomical-ane-vision.json`) or safetensors vision tensors—never both.
+pub(super) fn validate_vision_tower_inventory_with_directory(
+    model_directory: &Path,
+    shard_index: &Qwen3_5ShardIndex,
+    vision_config: Option<&Qwen3_5VisionConfig>,
+    qwen3_5_config: &Qwen3_5Config,
+) -> Result<ValidatedVisionTowerStorage, Qwen3_5ArtifactError> {
+    let ane_sidecar = QwenAneVisionManifest::read_optional_from_directory(model_directory)
+        .map_err(
+            |error| Qwen3_5ArtifactError::InvalidNeuralEngineVisionSidecar {
+                description: error.to_string(),
+            },
+        )?;
+    if let Some(sidecar) = ane_sidecar {
+        if !shard_index
+            .vision_tensor_name_to_shard_file_name()
+            .is_empty()
+        {
+            return Err(Qwen3_5ArtifactError::MixedNeuralEngineVisionSidecar);
+        }
+        let vision_config = vision_config.ok_or(Qwen3_5ArtifactError::MissingVisionConfig)?;
+        validate_ane_manifest_matches_vision_config(&sidecar.manifest, vision_config)?;
+        return Ok(ValidatedVisionTowerStorage::NeuralEngineSidecar(Box::new(
+            sidecar,
+        )));
+    }
+    validate_vision_tower_inventory(shard_index, vision_config, qwen3_5_config)
 }
 
 /// Verifies that the shard index has either no visual tower or one complete tower.
@@ -94,3 +137,74 @@ pub(super) fn validate_vision_tower_inventory(
     }
     Ok(ValidatedVisionTowerStorage::EmbeddedInModelShards)
 }
+
+fn validate_ane_manifest_matches_vision_config(
+    manifest: &QwenAneVisionManifest,
+    vision_config: &Qwen3_5VisionConfig,
+) -> Result<(), Qwen3_5ArtifactError> {
+    let grid_positions = manifest
+        .position_embedding_grid_side
+        .saturating_mul(manifest.position_embedding_grid_side);
+    let checks = [
+        ("depth", manifest.depth, vision_config.depth() as usize),
+        (
+            "hidden_channels",
+            manifest.hidden_channels,
+            vision_config.hidden_size() as usize,
+        ),
+        (
+            "head_count",
+            manifest.head_count,
+            vision_config.head_count() as usize,
+        ),
+        (
+            "logical_intermediate_channels",
+            manifest.logical_intermediate_channels,
+            vision_config.intermediate_size() as usize,
+        ),
+        (
+            "in_channels",
+            manifest.in_channels,
+            vision_config.in_channels() as usize,
+        ),
+        (
+            "patch_size",
+            manifest.patch_size,
+            vision_config.patch_size() as usize,
+        ),
+        (
+            "spatial_merge_size",
+            manifest.spatial_merge_size,
+            vision_config.spatial_merge_size() as usize,
+        ),
+        (
+            "temporal_patch_size",
+            manifest.temporal_patch_size,
+            vision_config.temporal_patch_size() as usize,
+        ),
+        (
+            "output_channels",
+            manifest.output_channels,
+            vision_config.out_hidden_size() as usize,
+        ),
+        (
+            "position_embedding_count",
+            grid_positions,
+            vision_config.position_embedding_count() as usize,
+        ),
+    ];
+    for (field_name, manifest_value, config_value) in checks {
+        if manifest_value != config_value {
+            return Err(Qwen3_5ArtifactError::InvalidNeuralEngineVisionSidecar {
+                description: format!(
+                    "manifest {field_name} ({manifest_value}) does not match vision_config ({config_value})"
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "vision_validation_tests.rs"]
+mod tests;

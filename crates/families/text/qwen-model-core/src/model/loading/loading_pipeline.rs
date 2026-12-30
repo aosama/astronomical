@@ -9,11 +9,16 @@ use mlx_bridge::{MlxDtype, MlxMetalKernel};
 use runtime_integration::{MlxRuntime, MlxSafetensors};
 
 use crate::artifact_validation::TensorSourceId;
-use crate::artifacts::{Qwen3_5ShardIndex, ValidatedQwen3_5Artifact};
+use crate::artifacts::{
+    Qwen3_5ShardIndex, ValidatedQwen3_5Artifact, ValidatedQwenAneVisionSidecar,
+};
 use crate::configuration::Qwen3_5Config;
 use crate::kernel_capability;
 use crate::model_math::folded_ternary_weights::FoldedTernaryRotations;
 use crate::model_math::weights::{Qwen3_5Weights, WeightBindingDtype, bound_dtype_of};
+use crate::neural_engine::neural_engine_vision_tower::{
+    QwenNeuralEngineVisionTower, QwenVisionTowerBackend,
+};
 use crate::vision::{Qwen3_5VisionConfig, Qwen3_5VisionModel};
 use crate::{PerformanceAttribution, PerformanceOperation, TensorInventory};
 use text_generation::execution_error::TextExecutionError;
@@ -25,7 +30,7 @@ pub struct BoundLanguageArtifact {
     pub shard_index: Qwen3_5ShardIndex,
     pub tensor_inventory: TensorInventory,
     pub weights: Qwen3_5Weights,
-    pub vision_model: Option<Qwen3_5VisionModel>,
+    pub vision_model: Option<QwenVisionTowerBackend>,
     /// A folded ternary pack's rotations, already applied to `weights`, for
     /// the layers the dense layer streamer reads later; `None` otherwise.
     pub folded_ternary_rotations: Option<Rc<FoldedTernaryRotations>>,
@@ -53,22 +58,28 @@ pub fn bind_language_artifact(
 enum VisionBinding {
     /// The caller did not ask for vision weights, or the artifact has no tower.
     NotBound,
-    /// The tower ships in its own sidecar file.
+    /// The tower ships as a pre-baked Apple Neural Engine sidecar (`#3660`).
+    NeuralEngineSidecar,
+    /// The tower ships in its own safetensors sidecar file.
     SeparateSidecar,
     /// The tower's tensors sit in the language model shards.
     EmbeddedInModelShards,
 }
 
 impl VisionBinding {
-    /// A sidecar wins: when the artifact ships one, it is bound from it
-    /// whether or not the artifact also reports image input support.
+    /// A pre-baked ANE sidecar or separate safetensors sidecar wins over
+    /// embedded shard storage.
     fn for_request(
         should_bind_vision_weights: bool,
+        artifact_has_ane_vision_sidecar: bool,
         artifact_has_separate_vision_sidecar: bool,
         artifact_supports_image_input: bool,
     ) -> Self {
         if !should_bind_vision_weights {
             return Self::NotBound;
+        }
+        if artifact_has_ane_vision_sidecar {
+            return Self::NeuralEngineSidecar;
         }
         if artifact_has_separate_vision_sidecar {
             return Self::SeparateSidecar;
@@ -114,8 +125,10 @@ pub fn bind_language_artifact_with_flash_next(
     let config = validated_artifact.config().clone();
     let hadamard_contract = validated_artifact.hadamard_contract().cloned();
     let vision_config = validated_artifact.vision_config().cloned();
+    let ane_vision_sidecar = validated_artifact.ane_vision_sidecar().cloned();
     let vision_binding = VisionBinding::for_request(
         should_bind_vision_weights,
+        ane_vision_sidecar.is_some(),
         validated_artifact.has_separate_vision_sidecar(),
         validated_artifact.supports_image_input(),
     );
@@ -152,15 +165,6 @@ pub fn bind_language_artifact_with_flash_next(
         .measure_operation(
             PerformanceOperation::ModelTensorBinding,
             |_performance_attribution| -> Result<_, TextExecutionError> {
-                let vision_model = bind_vision_model(
-                    runtime,
-                    &config,
-                    &shard_index,
-                    vision_config.as_ref(),
-                    vision_binding,
-                    sidecar_vision_model,
-                    embedded_vision_shard_files,
-                )?;
                 let bound_weights = bind_language_weights(
                     runtime,
                     &config,
@@ -168,6 +172,16 @@ pub fn bind_language_artifact_with_flash_next(
                     weight_binding_dtype,
                     hadamard_contract.as_ref(),
                     flash_next_binder,
+                )?;
+                let vision_model = bind_vision_model(
+                    runtime,
+                    &config,
+                    &shard_index,
+                    vision_config.as_ref(),
+                    vision_binding,
+                    ane_vision_sidecar,
+                    sidecar_vision_model,
+                    embedded_vision_shard_files,
                 )?;
                 Ok((bound_weights, vision_model))
             },
@@ -249,30 +263,50 @@ fn load_model_shards(
     Ok((model_shards, embedded_vision_shard_files))
 }
 
-/// Produces the vision model the artifact binds: the sidecar's, one read from
-/// the duplicated model shard descriptors, or none.
+/// Produces the vision tower backend the artifact binds: a pre-baked Apple
+/// Neural Engine sidecar, a separate safetensors sidecar, one read from the
+/// duplicated model shard descriptors, or none.
+#[allow(clippy::too_many_arguments)]
 fn bind_vision_model(
     runtime: &MlxRuntime,
     config: &Qwen3_5Config,
     shard_index: &Qwen3_5ShardIndex,
     vision_config: Option<&Qwen3_5VisionConfig>,
     vision_binding: VisionBinding,
+    ane_vision_sidecar: Option<ValidatedQwenAneVisionSidecar>,
     sidecar_vision_model: Option<Qwen3_5VisionModel>,
     embedded_vision_shard_files: Vec<std::fs::File>,
-) -> Result<Option<Qwen3_5VisionModel>, TextExecutionError> {
+) -> Result<Option<QwenVisionTowerBackend>, TextExecutionError> {
     match vision_binding {
-        VisionBinding::SeparateSidecar => Ok(sidecar_vision_model),
+        VisionBinding::NeuralEngineSidecar => {
+            let sidecar = ane_vision_sidecar.ok_or(TextExecutionError::InvalidInput {
+                description: "ANE vision sidecar binding selected without validated manifest",
+            })?;
+            // Qwen3.5/Qwen4 visual embedding validation, splicing, and
+            // `astro_ssd_prompt_cache` storage all standardize on `BFloat16`
+            // (matching `Qwen3_5VisionModel::stored_visual_embedding_rows`),
+            // even on Qwen4 where `final_normalization_weight` is widened to
+            // `Float32`.
+            Ok(Some(QwenVisionTowerBackend::NeuralEngine(Box::new(
+                QwenNeuralEngineVisionTower::new(sidecar, None, MlxDtype::BFloat16),
+            ))))
+        }
+        VisionBinding::SeparateSidecar => Ok(sidecar_vision_model
+            .map(Box::new)
+            .map(QwenVisionTowerBackend::MlxGpu)),
         VisionBinding::EmbeddedInModelShards => {
             let vision_config = vision_config.ok_or(TextExecutionError::InvalidInput {
                 description: "validated visual tensors have no vision configuration",
             })?;
-            Ok(Some(Qwen3_5VisionModel::load_from_model_shard_files(
-                runtime,
-                vision_config,
-                config,
-                embedded_vision_shard_files,
-                build_vision_tensor_shard_map(shard_index),
-            )?))
+            Ok(Some(QwenVisionTowerBackend::MlxGpu(Box::new(
+                Qwen3_5VisionModel::load_from_model_shard_files(
+                    runtime,
+                    vision_config,
+                    config,
+                    embedded_vision_shard_files,
+                    build_vision_tensor_shard_map(shard_index),
+                )?,
+            ))))
         }
         VisionBinding::NotBound => Ok(None),
     }
@@ -517,14 +551,14 @@ fn invariant_linear_scales_in(
 pub fn model_core_payload_bytes(
     weights: &Qwen3_5Weights,
     embedding_residency: crate::model_math::weights::EmbeddingResidency,
-    vision_model: &Option<Qwen3_5VisionModel>,
+    vision_model: &Option<QwenVisionTowerBackend>,
 ) -> u64 {
     weights
         .resident_payload_bytes(embedding_residency)
         .saturating_add(
             vision_model
                 .as_ref()
-                .map_or(0, Qwen3_5VisionModel::resident_payload_bytes),
+                .map_or(0, QwenVisionTowerBackend::resident_payload_bytes),
         )
 }
 

@@ -76,48 +76,40 @@ impl Qwen3_5ArtifactValidator {
             revision,
         } = parsed_artifact_config(&required_files)?;
 
-        // Read the shard index to discover shard names, tensor names, and
-        // resolve which modules are quantized vs. stored as bfloat16.
-        let shard_index_bytes = read_required_file_bytes(
-            required_files
-                .get("model.safetensors.index.json")
-                .ok_or_else(|| ArtifactValidationError::ProfileMissingRequiredFile {
-                    file_name: "model.safetensors.index.json".to_owned(),
-                })?,
-        )?;
-        let canonical_model_tensor_names =
-            Qwen3_5ShardIndex::extract_language_and_vision_tensor_names_from_json(
-                &shard_index_bytes,
+        let (language_tensor_profiles, shard_index) =
+            read_and_parse_shard_index(&required_files, &mut config)?;
+        let validated_vision_tower_storage =
+            vision_validation::validate_vision_tower_inventory_with_directory(
+                model_directory,
+                &shard_index,
+                vision_config.as_ref(),
+                &config,
             )?;
-        config.resolve_unquantized_modules_from_shard_index(&canonical_model_tensor_names);
-        let language_tensor_profiles = tensor_spec::qwen3_5_language_tensor_profiles(&config)?;
-        let shard_index =
-            Qwen3_5ShardIndex::from_json_bytes(&shard_index_bytes, &language_tensor_profiles)?;
-        let validated_vision_tower_storage = vision_validation::validate_vision_tower_inventory(
-            &shard_index,
+        let has_separate_vision_sidecar = validated_vision_tower_storage.has_separate_sidecar();
+        let has_validated_vision_tower =
+            validated_vision_tower_storage.has_validated_vision_tower();
+        let ane_vision_sidecar = validated_vision_tower_storage.into_ane_vision_sidecar();
+        let recognized_tensor_profiles = collect_recognized_tensor_profiles(
+            &language_tensor_profiles,
             vision_config.as_ref(),
             &config,
+            ane_vision_sidecar.is_some(),
         )?;
-        let has_separate_vision_sidecar = validated_vision_tower_storage.has_separate_sidecar();
-        let vision_tensor_profiles = vision_config
-            .as_ref()
-            .map(|vision_config| {
-                vision_tensor_spec::qwen3_5_vision_tensor_profiles_for_model(vision_config, &config)
-            })
-            .transpose()?
-            .unwrap_or_default();
         let tensor_inventory = artifact_inventory::build_index_tensor_inventory(&shard_index)?;
-        let mut recognized_tensor_profiles = language_tensor_profiles.clone();
-        recognized_tensor_profiles.extend(vision_tensor_profiles.clone());
         let source_id_by_file_name = artifact_inventory::source_id_by_file_name(&shard_index)?;
         let ValidatedSafetensorsSources {
             safetensors_sources,
-            total_payload_bytes,
+            total_payload_bytes: safetensors_payload_bytes,
         } = validated_safetensors_sources(
             model_directory,
             &source_id_by_file_name,
             &tensor_inventory,
             &recognized_tensor_profiles,
+        )?;
+        let (total_payload_bytes, revision) = combine_sidecar_payload_and_revision(
+            safetensors_payload_bytes,
+            revision,
+            ane_vision_sidecar.as_ref(),
         )?;
 
         let model_id = model_id_from_directory(model_directory);
@@ -129,7 +121,8 @@ impl Qwen3_5ArtifactValidator {
             shard_index,
             total_payload_bytes,
             has_separate_vision_sidecar,
-            has_validated_vision_tower: validated_vision_tower_storage.has_validated_vision_tower(),
+            has_validated_vision_tower,
+            ane_vision_sidecar,
             tensor_inventory,
             safetensors_sources,
             source_id_by_file_name,
@@ -142,9 +135,63 @@ impl Qwen3_5ArtifactValidator {
     }
 }
 
+fn read_and_parse_shard_index(
+    required_files: &HashMap<String, ValidatedRequiredFile>,
+    config: &mut Qwen3_5Config,
+) -> Result<(Vec<TensorProfile>, Qwen3_5ShardIndex), Qwen3_5ArtifactValidationError> {
+    let shard_index_bytes = read_required_file_bytes(
+        required_files
+            .get("model.safetensors.index.json")
+            .ok_or_else(|| ArtifactValidationError::ProfileMissingRequiredFile {
+                file_name: "model.safetensors.index.json".to_owned(),
+            })?,
+    )?;
+    let canonical_model_tensor_names =
+        Qwen3_5ShardIndex::extract_language_and_vision_tensor_names_from_json(&shard_index_bytes)?;
+    config.resolve_unquantized_modules_from_shard_index(&canonical_model_tensor_names);
+    let language_tensor_profiles = tensor_spec::qwen3_5_language_tensor_profiles(config)?;
+    let shard_index =
+        Qwen3_5ShardIndex::from_json_bytes(&shard_index_bytes, &language_tensor_profiles)?;
+    Ok((language_tensor_profiles, shard_index))
+}
+
+fn collect_recognized_tensor_profiles(
+    language_tensor_profiles: &[TensorProfile],
+    vision_config: Option<&Qwen3_5VisionConfig>,
+    config: &Qwen3_5Config,
+    has_ane_vision_sidecar: bool,
+) -> Result<Vec<TensorProfile>, Qwen3_5ArtifactValidationError> {
+    let mut recognized = language_tensor_profiles.to_vec();
+    if !has_ane_vision_sidecar && let Some(vision_config) = vision_config {
+        recognized.extend(
+            vision_tensor_spec::qwen3_5_vision_tensor_profiles_for_model(vision_config, config)?,
+        );
+    }
+    Ok(recognized)
+}
+
+fn combine_sidecar_payload_and_revision(
+    safetensors_payload_bytes: u64,
+    base_revision: String,
+    ane_vision_sidecar: Option<&model_discovery::families::qwen35::ValidatedQwenAneVisionSidecar>,
+) -> Result<(u64, String), Qwen3_5ArtifactValidationError> {
+    let Some(sidecar) = ane_vision_sidecar else {
+        return Ok((safetensors_payload_bytes, base_revision));
+    };
+    let total_payload_bytes = safetensors_payload_bytes
+        .checked_add(sidecar.sidecar_payload_bytes)
+        .ok_or(ArtifactValidationError::TensorPayloadSizeOverflow)?;
+    let revision =
+        model_discovery::families::qwen35::QwenAneVisionManifest::revision_with_manifest_digest(
+            &base_revision,
+            &sidecar.manifest_sha256,
+        );
+    Ok((total_payload_bytes, revision))
+}
+
 /// The validated core configuration triple every artifact carries: the parsed
 /// text configuration, the optional vision configuration, and the
-/// revision hash derived from the exact config bytes (so astro SSD prompt cache blocks
+/// revision hash derived from the exact config bytes (so `astro_ssd_prompt_cache` blocks
 /// invalidate when the config changes).
 struct ParsedArtifactConfig {
     config: Qwen3_5Config,

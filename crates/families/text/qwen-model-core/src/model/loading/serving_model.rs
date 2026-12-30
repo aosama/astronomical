@@ -15,16 +15,16 @@ use text_generation::model::TextServingModel;
 
 use crate::AstroDecoderStateCacheLayout;
 use crate::model::Qwen3_5ModelBase;
-use crate::vision::Qwen3_5VisionModel;
+use crate::vision::Qwen3_5VisionEncoder;
 
 /// A Qwen 3.5 model the request steps can take the vision tower from.
 pub trait Qwen3_5VisionTowerOwner: TextServingModel {
     /// The vision tower, absent for a text-only model.
-    fn vision_model(&self) -> Option<&Qwen3_5VisionModel>;
+    fn vision_model(&self) -> Option<&dyn Qwen3_5VisionEncoder>;
 }
 
 impl Qwen3_5VisionTowerOwner for Qwen3_5ModelBase {
-    fn vision_model(&self) -> Option<&Qwen3_5VisionModel> {
+    fn vision_model(&self) -> Option<&dyn Qwen3_5VisionEncoder> {
         Qwen3_5ModelBase::vision_model(self)
     }
 }
@@ -34,7 +34,7 @@ impl<Model> Qwen3_5VisionTowerOwner for Model
 where
     Model: Deref<Target = Qwen3_5ModelBase> + TextServingModel,
 {
-    fn vision_model(&self) -> Option<&Qwen3_5VisionModel> {
+    fn vision_model(&self) -> Option<&dyn Qwen3_5VisionEncoder> {
         Qwen3_5ModelBase::vision_model(self)
     }
 }
@@ -68,7 +68,7 @@ impl TextServingModel for Qwen3_5ModelBase {
     }
 
     fn vision_tower_resident_payload_bytes(&self) -> u64 {
-        Qwen3_5ModelBase::vision_model(self).map_or(0, Qwen3_5VisionModel::resident_payload_bytes)
+        Qwen3_5ModelBase::vision_model(self).map_or(0, Qwen3_5VisionEncoder::resident_payload_bytes)
     }
 
     fn compiled_elementwise_graphs(&self) -> &MlxCompiledElementwiseGraphs {

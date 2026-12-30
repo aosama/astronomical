@@ -17,6 +17,7 @@ use super::mil_graph_operations::{BinaryOperation, GeluMode};
 use super::mil_multi_function::{MilMultiFunctionProgram, MultiFunctionInterfaces};
 use super::package_layout::MlProgramPackageContents;
 use super::vision_tower_attention::{VisionAttentionTiling, attend_vision_heads};
+use super::vision_tower_projection::{VisionTowerBuildOptions, append_vision_affine_projection};
 use crate::graph_interface::{GraphFeature, GraphInterface, GraphInterfaceError};
 
 pub const VISION_PATCH_INPUTS_NAME: &str = "patch_inputs";
@@ -226,19 +227,19 @@ fn vision_bucket_input_features(
     ])
 }
 
-/// Builds a Core ML multifunction `.mlpackage` for the Qwen3.5 vision tower
-/// covering every patch-count bucket in `patch_buckets` with one shared fp16
+/// Builds a Core ML multifunction `.mlpackage` for the Qwen3.5 / Qwen4 vision
+/// tower covering every patch-count bucket in `patch_buckets` with one shared
 /// weight blob.
 pub fn vision_tower_multifunction_document(
     shape: VisionTowerShape,
     weights: &VisionTowerWeights<'_>,
     patch_buckets: &[usize],
 ) -> Result<(MultiFunctionInterfaces, MlProgramPackageContents), VisionTowerError> {
-    vision_tower_multifunction_document_with_tiling(
+    vision_tower_multifunction_document_with_options(
         shape,
         weights,
         patch_buckets,
-        VisionAttentionTiling::default(),
+        VisionTowerBuildOptions::default(),
     )
 }
 
@@ -251,8 +252,28 @@ pub fn vision_tower_multifunction_document_with_tiling(
     patch_buckets: &[usize],
     attention_tiling: VisionAttentionTiling,
 ) -> Result<(MultiFunctionInterfaces, MlProgramPackageContents), VisionTowerError> {
+    vision_tower_multifunction_document_with_options(
+        shape,
+        weights,
+        patch_buckets,
+        VisionTowerBuildOptions {
+            attention_tiling,
+            ..VisionTowerBuildOptions::default()
+        },
+    )
+}
+
+/// Same as [`vision_tower_multifunction_document`], with full control over
+/// attention tiling, projection weight encoding (`DenseFp16` vs `DynamicW8A8`),
+/// and contraction splitting width.
+pub fn vision_tower_multifunction_document_with_options(
+    shape: VisionTowerShape,
+    weights: &VisionTowerWeights<'_>,
+    patch_buckets: &[usize],
+    options: VisionTowerBuildOptions,
+) -> Result<(MultiFunctionInterfaces, MlProgramPackageContents), VisionTowerError> {
     shape.validate()?;
-    attention_tiling.validate()?;
+    options.validate()?;
     if patch_buckets.is_empty() {
         return Err(VisionTowerError::EmptyPatchBuckets);
     }
@@ -267,7 +288,7 @@ pub fn vision_tower_multifunction_document_with_tiling(
             shape,
             weights,
             patch_count,
-            attention_tiling,
+            options,
         )?;
         program.commit_function(&function_name, graph)?;
     }
@@ -280,7 +301,7 @@ fn build_vision_bucket_graph(
     shape: VisionTowerShape,
     weights: &VisionTowerWeights<'_>,
     patch_count: usize,
-    attention_tiling: VisionAttentionTiling,
+    options: VisionTowerBuildOptions,
 ) -> Result<MilGraph, VisionTowerError> {
     let mut input_features = vision_bucket_input_features(shape, patch_count)?.into_iter();
     let patch_inputs = graph.input(input_features.next().expect("patch_inputs"));
@@ -297,12 +318,14 @@ fn build_vision_bucket_graph(
         graph.reshape(&rotary_sines, &[1, 1, shape.head_dimension(), patch_count])?;
     let attention_mask_4d = graph.reshape(&attention_mask_input, &[1, 1, 1, patch_count])?;
 
-    let projected_patches = affine_projection(
+    let projected_patches = append_vision_affine_projection(
         &mut graph,
         &patch_inputs,
         weights.patch_embed,
         shape.hidden_channels,
         shape.patch_input_channels,
+        options.projection_encoding,
+        options.contraction_part_width,
     )?;
     let mut hidden_states = graph.binary(
         BinaryOperation::Add,
@@ -320,12 +343,18 @@ fn build_vision_bucket_graph(
             &rotary_cosines_4d,
             &rotary_sines_4d,
             &attention_mask_4d,
-            attention_tiling,
+            options,
         )?;
     }
 
-    let merged_embeddings =
-        append_patch_merger(&mut graph, &hidden_states, shape, weights, patch_count)?;
+    let merged_embeddings = append_patch_merger(
+        &mut graph,
+        &hidden_states,
+        shape,
+        weights,
+        patch_count,
+        options,
+    )?;
     graph.output(VISION_EMBEDDINGS_OUTPUT_NAME, &merged_embeddings)?;
     Ok(graph)
 }
@@ -340,7 +369,7 @@ fn append_vision_block(
     rotary_cosines_4d: &GraphValue,
     rotary_sines_4d: &GraphValue,
     attention_mask_4d: &GraphValue,
-    attention_tiling: VisionAttentionTiling,
+    options: VisionTowerBuildOptions,
 ) -> Result<GraphValue, VisionTowerError> {
     let norm1_output = affine_layer_norm(
         graph,
@@ -359,7 +388,7 @@ fn append_vision_block(
         rotary_cosines_4d,
         rotary_sines_4d,
         attention_mask_4d,
-        attention_tiling,
+        options,
     )?;
     let post_attention = graph.binary(BinaryOperation::Add, hidden_states, &attention_output)?;
 
@@ -370,20 +399,24 @@ fn append_vision_block(
         shape.hidden_channels,
         shape.layer_norm_epsilon,
     )?;
-    let mlp_hidden = affine_projection(
+    let mlp_hidden = append_vision_affine_projection(
         graph,
         &norm2_output,
         block.mlp_fc1,
         shape.intermediate_channels,
         shape.hidden_channels,
+        options.projection_encoding,
+        options.contraction_part_width,
     )?;
     let mlp_activated = graph.gelu(&mlp_hidden, GeluMode::TanhApproximation)?;
-    let mlp_output = affine_projection(
+    let mlp_output = append_vision_affine_projection(
         graph,
         &mlp_activated,
         block.mlp_fc2,
         shape.hidden_channels,
         shape.intermediate_channels,
+        options.projection_encoding,
+        options.contraction_part_width,
     )?;
     Ok(graph.binary(BinaryOperation::Add, &post_attention, &mlp_output)?)
 }
@@ -399,15 +432,17 @@ fn append_vision_attention(
     rotary_cosines_4d: &GraphValue,
     rotary_sines_4d: &GraphValue,
     attention_mask_4d: &GraphValue,
-    attention_tiling: VisionAttentionTiling,
+    options: VisionTowerBuildOptions,
 ) -> Result<GraphValue, VisionTowerError> {
     let head_dimension = shape.head_dimension();
-    let qkv_projected = affine_projection(
+    let qkv_projected = append_vision_affine_projection(
         graph,
         normalized_hidden,
         qkv_weights,
         shape.hidden_channels * 3,
         shape.hidden_channels,
+        options.projection_encoding,
+        options.contraction_part_width,
     )?;
     let qkv_parts = graph.split(&qkv_projected, 1, 3)?;
     let heads_shape = [1, shape.head_count, head_dimension, patch_count];
@@ -429,16 +464,18 @@ fn append_vision_attention(
         &values,
         attention_mask_4d,
         patch_count,
-        attention_tiling,
+        options.attention_tiling,
     )?;
     let attended_channels =
         graph.reshape(&attended_heads, &[1, shape.hidden_channels, 1, patch_count])?;
-    affine_projection(
+    append_vision_affine_projection(
         graph,
         &attended_channels,
         proj_weights,
         shape.hidden_channels,
         shape.hidden_channels,
+        options.projection_encoding,
+        options.contraction_part_width,
     )
 }
 
@@ -462,6 +499,7 @@ fn append_patch_merger(
     shape: VisionTowerShape,
     weights: &VisionTowerWeights<'_>,
     patch_count: usize,
+    options: VisionTowerBuildOptions,
 ) -> Result<GraphValue, VisionTowerError> {
     let normalized = affine_layer_norm(
         graph,
@@ -487,20 +525,24 @@ fn append_patch_merger(
         &[1, merger_input_channels, 1, merged_token_count],
     )?;
 
-    let merger_hidden = affine_projection(
+    let merger_hidden = append_vision_affine_projection(
         graph,
         &merged_input,
         weights.merger_fc1,
         merger_input_channels,
         merger_input_channels,
+        options.projection_encoding,
+        options.contraction_part_width,
     )?;
     let merger_activated = graph.gelu(&merger_hidden, GeluMode::Exact)?;
-    affine_projection(
+    append_vision_affine_projection(
         graph,
         &merger_activated,
         weights.merger_fc2,
         shape.output_channels,
         merger_input_channels,
+        options.projection_encoding,
+        options.contraction_part_width,
     )
 }
 
@@ -516,22 +558,6 @@ fn affine_layer_norm(
     let shift = graph.fp16_weight_blob(&[1, channel_count, 1, 1], norm.bias_fp16)?;
     let scaled = graph.binary(BinaryOperation::Multiply, &normalized, &gain)?;
     Ok(graph.binary(BinaryOperation::Add, &scaled, &shift)?)
-}
-
-fn affine_projection(
-    graph: &mut MilGraph,
-    input: &GraphValue,
-    weights: VisionAffineWeights<'_>,
-    output_channels: usize,
-    input_channels: usize,
-) -> Result<GraphValue, VisionTowerError> {
-    let kernel = graph.fp16_weight_blob(
-        &[output_channels, input_channels, 1, 1],
-        weights.weight_fp16,
-    )?;
-    let bias = graph.fp16_weight_blob(&[1, output_channels, 1, 1], weights.bias_fp16)?;
-    let projected = graph.convolution(input, &kernel, [0, 0, 0, 0], 1)?;
-    Ok(graph.binary(BinaryOperation::Add, &projected, &bias)?)
 }
 
 fn validate_patch_bucket(
@@ -653,4 +679,4 @@ fn check_norm(
 
 #[cfg(test)]
 #[path = "vision_tower_tests.rs"]
-mod tests;
+pub(super) mod tests;

@@ -6,7 +6,7 @@ use engine_core::astro_ssd_prompt_cache::PersistentVisualEmbeddingModelContract;
 use text_generation::generation_loop::serving_artifact::TextServingArtifact;
 
 use crate::artifacts::ValidatedQwen3_5Artifact;
-use crate::vision::{Qwen3_5ImageProcessor, Qwen3_5VisionConfig};
+use crate::vision::Qwen3_5ImageProcessor;
 
 impl TextServingArtifact for ValidatedQwen3_5Artifact {
     fn model_id(&self) -> &str {
@@ -28,11 +28,7 @@ impl TextServingArtifact for ValidatedQwen3_5Artifact {
     fn persistent_visual_embedding_model_contract(
         &self,
     ) -> Option<PersistentVisualEmbeddingModelContract> {
-        resolve_visual_embedding_model_contract(
-            self.vision_config(),
-            self.model_id(),
-            self.revision(),
-        )
+        resolve_visual_embedding_model_contract(self)
     }
 
     fn maximum_position_count(&self) -> u32 {
@@ -58,17 +54,15 @@ impl TextServingArtifact for ValidatedQwen3_5Artifact {
 /// creates no storage owner; scanning and all other disk work remain inside
 /// the branch where the `astro_ssd_prompt_cache` is enabled.
 fn resolve_visual_embedding_model_contract(
-    qwen3_5_vision_config: Option<&Qwen3_5VisionConfig>,
-    resolved_model_id: &str,
-    resolved_model_revision: &str,
+    validated_artifact: &ValidatedQwen3_5Artifact,
 ) -> Option<PersistentVisualEmbeddingModelContract> {
-    qwen3_5_vision_config.map(|vision_config| {
-        let qwen3_5_image_processor = Qwen3_5ImageProcessor::from_vision_config(vision_config);
-        PersistentVisualEmbeddingModelContract::new(
-            resolved_model_id.to_owned(),
-            resolved_model_revision.to_owned(),
-            vision_config.out_hidden_size() as usize,
-            qwen3_5_image_processor.maximum_image_token_count_after_spatial_merge(),
-        )
-    })
+    let vision_config = validated_artifact.vision_config()?;
+    let qwen3_5_image_processor =
+        Qwen3_5ImageProcessor::from_validated_artifact(validated_artifact)?;
+    Some(PersistentVisualEmbeddingModelContract::new(
+        validated_artifact.model_id().to_owned(),
+        validated_artifact.revision().to_owned(),
+        vision_config.out_hidden_size() as usize,
+        qwen3_5_image_processor.maximum_image_token_count_after_spatial_merge(),
+    ))
 }
