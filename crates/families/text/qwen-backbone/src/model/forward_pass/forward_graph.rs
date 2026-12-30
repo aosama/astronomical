@@ -161,7 +161,12 @@ impl Qwen3_5Model {
                 hidden_states,
             );
         } else {
-            capture.keep_layer_rows(layer_index, rope_offset_tokens, hidden_states);
+            capture.keep_layer_rows(
+                &self.runtime,
+                layer_index,
+                rope_offset_tokens,
+                hidden_states,
+            );
         }
     }
     /// Runs one Flash-Next decoder layer with deferred end-of-layer write-back,
@@ -328,30 +333,47 @@ impl Qwen3_5Model {
         if !capture.wants_layer(decoder_layer_count) {
             return Ok(());
         }
-        let mixed_final_lanes = self.flash_next().mix_final_lanes(final_lanes)?;
-        capture.keep_layer_rows(decoder_layer_count, rope_offset_tokens, &mixed_final_lanes);
+        let Some((effective_first_position, in_window_lanes)) =
+            capture.slice_in_window_span_rows(&self.runtime, rope_offset_tokens, final_lanes)?
+        else {
+            return Ok(());
+        };
+        let mixed_final_lanes = self.flash_next().mix_final_lanes(&in_window_lanes)?;
+        capture.keep_layer_rows(
+            &self.runtime,
+            decoder_layer_count,
+            effective_first_position,
+            &mixed_final_lanes,
+        );
         Ok(())
     }
 
     /// Computes the post-final-layer `hc_mix` tap before the last decoder
     /// layer's span submission so it evaluates alongside `span_output` and lets
     /// the 4-lane `span_output` be freed immediately after the span finishes.
+    /// Out-of-window spans skip `mix_final_lanes` completely; straddling spans
+    /// slice only their trailing in-window rows before mixing (#3645).
     pub(in crate::model) fn prepare_final_mixer_tap_for_span(
         &self,
         layer_index: usize,
         decoder_layer_count: usize,
+        first_position: i32,
         span_output: &MlxArray,
-    ) -> Result<Option<MlxArray>, TextExecutionError> {
+    ) -> Result<Option<(i32, MlxArray)>, TextExecutionError> {
+        let capture = &self.paged_forward_missing_route_collector.draft_tap_capture;
         if self.config.qwen4_exp_architecture().is_none()
             || layer_index + 1 != decoder_layer_count
-            || !self
-                .paged_forward_missing_route_collector
-                .draft_tap_capture
-                .wants_layer(decoder_layer_count)
+            || !capture.wants_layer(decoder_layer_count)
         {
             return Ok(None);
         }
-        Ok(Some(self.flash_next().mix_final_lanes(span_output)?))
+        let Some((effective_first_position, in_window_lanes)) =
+            capture.slice_in_window_span_rows(&self.runtime, first_position, span_output)?
+        else {
+            return Ok(None);
+        };
+        let mixed = self.flash_next().mix_final_lanes(&in_window_lanes)?;
+        Ok(Some((effective_first_position, mixed)))
     }
 
     /// Keeps either the single-stream layer output or the pre-evaluated
@@ -362,13 +384,18 @@ impl Qwen3_5Model {
         decoder_layer_count: usize,
         first_position: i32,
         span_output: &MlxArray,
-        pending_final_mixer_tap: Option<&MlxArray>,
+        pending_final_mixer_tap: Option<&(i32, MlxArray)>,
     ) {
         let capture = &self.paged_forward_missing_route_collector.draft_tap_capture;
         if self.config.qwen4_exp_architecture().is_none() {
-            capture.keep_layer_rows(layer_index, first_position, span_output);
-        } else if let Some(mixed_final_lanes) = pending_final_mixer_tap {
-            capture.keep_layer_rows(decoder_layer_count, first_position, mixed_final_lanes);
+            capture.keep_layer_rows(&self.runtime, layer_index, first_position, span_output);
+        } else if let Some((tap_first_position, mixed_final_lanes)) = pending_final_mixer_tap {
+            capture.keep_layer_rows(
+                &self.runtime,
+                decoder_layer_count,
+                *tap_first_position,
+                mixed_final_lanes,
+            );
         }
     }
 }

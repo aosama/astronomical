@@ -7,7 +7,9 @@ use runtime_integration::{MlxMemoryLimits, MlxRuntime};
 use serial_test::file_serial;
 
 use super::{
-    GroupedDynamicConvolutionInputs, GroupedDynamicConvolutionKernel, grouped_dynamic_convolution,
+    DFlashConvResidualRmsNormInputs, GroupedDynamicConvolutionInputs,
+    GroupedDynamicConvolutionKernel, dflash_conv_residual_rms_norm,
+    dflash_conv_residual_rms_norm_accepts, grouped_dynamic_convolution,
     grouped_dynamic_convolution_accepts,
 };
 
@@ -244,24 +246,19 @@ fn should_match_composed_grouped_dynamic_convolution_bit_for_bit_across_dtypes_a
     verify_non_contiguous_and_signed_zero_parity(&runtime, &kernel);
 }
 
-fn verify_parity_case(
+fn random_conv_inputs(
     runtime: &MlxRuntime,
-    kernel: &GroupedDynamicConvolutionKernel,
-    case_index: u64,
     case: &ParityCase,
-) {
+    seed_base: u64,
+) -> (MlxArray, MlxArray, MlxArray) {
     let group_count = case.channel_count / case.group_size;
-    let seed_base = 2_656 + case_index * 3;
-    let rows_key = runtime.random_key(seed_base).expect("rows key");
-    let predicted_key = runtime.random_key(seed_base + 1).expect("predicted key");
-    let base_key = runtime.random_key(seed_base + 2).expect("base key");
     let rows = runtime
         .random_normal(
             &[1, case.row_count, case.channel_count],
             case.row_dtype,
             0.0,
             1.0,
-            &rows_key,
+            &runtime.random_key(seed_base).expect("rows key"),
         )
         .expect("rows build");
     let predicted = runtime
@@ -270,7 +267,7 @@ fn verify_parity_case(
             case.row_dtype,
             0.0,
             0.25,
-            &predicted_key,
+            &runtime.random_key(seed_base + 1).expect("predicted key"),
         )
         .expect("predicted build");
     let base_kernel = runtime
@@ -279,9 +276,19 @@ fn verify_parity_case(
             case.base_dtype,
             0.0,
             0.5,
-            &base_key,
+            &runtime.random_key(seed_base + 2).expect("base key"),
         )
         .expect("base kernel builds");
+    (rows, predicted, base_kernel)
+}
+
+fn verify_parity_case(
+    runtime: &MlxRuntime,
+    kernel: &GroupedDynamicConvolutionKernel,
+    case_index: u64,
+    case: &ParityCase,
+) {
+    let (rows, predicted, base_kernel) = random_conv_inputs(runtime, case, 2_656 + case_index * 3);
 
     for stage in [0, 1] {
         let inputs = GroupedDynamicConvolutionInputs {
@@ -452,4 +459,185 @@ fn should_reject_invalid_stages_shapes_and_dtypes() {
     for (bad_rows, bad_predicted, bad_base, label) in &invalid_cases {
         assert_rejected(bad_rows, bad_predicted, bad_base, 0, 2, 16, label);
     }
+}
+
+fn read_f32_values(runtime: &MlxRuntime, array: &MlxArray) -> Vec<f32> {
+    let cast = runtime
+        .astype(array, MlxDtype::Float32)
+        .expect("cast to f32");
+    runtime.evaluate_arrays(&[&cast]).expect("evaluates");
+    cast.to_vec_f32().expect("reads back")
+}
+
+#[test]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
+#[file_serial]
+fn should_match_unfused_stage1_conv_residual_and_rms_norm_across_shapes_and_modes() {
+    let runtime = test_runtime();
+    let kernel = GroupedDynamicConvolutionKernel::declare().expect("kernel declares");
+    let eps = 1e-6_f32;
+    let eps_array = runtime.array_from_f32(&[eps], &[1]).expect("eps array");
+    let cases = [
+        // Positive: Qwen4 (H=2048) and 27B (H=5120) shapes at block L=16 and L=8.
+        ParityCase::new(16, 2048, 2, 16, MlxDtype::BFloat16, MlxDtype::BFloat16),
+        ParityCase::new(8, 5120, 2, 16, MlxDtype::BFloat16, MlxDtype::Float32),
+        // Boundary: small block L=2, narrow H=64, fp16 and f32.
+        ParityCase::new(2, 64, 2, 16, MlxDtype::Float16, MlxDtype::Float16),
+        ParityCase::new(5, 96, 3, 12, MlxDtype::Float32, MlxDtype::Float32),
+    ];
+    for (case_index, case) in cases.iter().enumerate() {
+        let base_seed = 3_645 + (case_index as u64) * 5;
+        let (rows, predicted, base_kernel) = random_conv_inputs(&runtime, case, base_seed);
+        let residual = runtime
+            .random_normal(
+                &[1, case.row_count, case.channel_count],
+                case.row_dtype,
+                0.0,
+                1.0,
+                &runtime.random_key(base_seed + 3).expect("k"),
+            )
+            .expect("residual");
+        let norm_weight = runtime
+            .random_normal(
+                &[case.channel_count],
+                case.row_dtype,
+                1.0,
+                0.2,
+                &runtime.random_key(base_seed + 4).expect("k"),
+            )
+            .expect("weight");
+
+        let ref_conv = composed_reference(
+            &runtime,
+            &GroupedDynamicConvolutionInputs {
+                rows: &rows,
+                predicted_kernels: &predicted,
+                base_kernel: &base_kernel,
+                stage: 1,
+                kernel_size: case.kernel_size,
+                group_size: case.group_size,
+            },
+        );
+        let ref_after = runtime.add(&residual, &ref_conv).expect("ref add");
+        let ref_norm_full = runtime
+            .rms_norm(&ref_after, &norm_weight, eps)
+            .expect("ref norm");
+        let ref_after_tail = runtime
+            .slice(
+                &ref_after,
+                &[0, 1, 0],
+                &[1, case.row_count, case.channel_count],
+                &[1, 1, 1],
+            )
+            .expect("tail slice");
+        let ref_norm_tail = runtime
+            .rms_norm(&ref_after_tail, &norm_weight, eps)
+            .expect("ref tail norm");
+
+        let tol = match case.row_dtype {
+            MlxDtype::BFloat16 => 2e-2,
+            MlxDtype::Float16 => 5e-3,
+            MlxDtype::Float32 => 1e-5,
+            _ => unreachable!(),
+        };
+
+        // Mode 1: intermediate sublayer exit (`emit_residual=true, skip_anchor_row=false`).
+        let full_inputs = DFlashConvResidualRmsNormInputs {
+            rows: &rows,
+            predicted_kernels: &predicted,
+            base_kernel: &base_kernel,
+            residual: &residual,
+            norm_weight: &norm_weight,
+            rms_epsilon: &eps_array,
+            kernel_size: case.kernel_size,
+            group_size: case.group_size,
+            emit_residual: true,
+            skip_anchor_row: false,
+        };
+        assert!(dflash_conv_residual_rms_norm_accepts(&full_inputs));
+        let full_out =
+            dflash_conv_residual_rms_norm(&runtime, &kernel, &full_inputs).expect("full fused");
+        let actual_res = full_out.residual_out.expect("residual emitted");
+        assert_eq!(
+            read_f32_bits(&runtime, &actual_res),
+            read_f32_bits(&runtime, &ref_after),
+            "residual_out must be bit-exact with unfused Stage-1 conv + add"
+        );
+        let max_full_diff = read_f32_values(&runtime, &full_out.normalized_out)
+            .into_iter()
+            .zip(read_f32_values(&runtime, &ref_norm_full))
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0_f32, f32::max);
+        assert!(
+            max_full_diff <= tol,
+            "full norm diff {max_full_diff} > {tol} for {:?}",
+            case.row_dtype
+        );
+
+        // Mode 2: final MLP exit (`emit_residual=false, skip_anchor_row=true`).
+        let tail_inputs = DFlashConvResidualRmsNormInputs {
+            emit_residual: false,
+            skip_anchor_row: true,
+            ..full_inputs
+        };
+        assert!(dflash_conv_residual_rms_norm_accepts(&tail_inputs));
+        let tail_out =
+            dflash_conv_residual_rms_norm(&runtime, &kernel, &tail_inputs).expect("tail fused");
+        assert!(tail_out.residual_out.is_none());
+        assert_eq!(
+            tail_out.normalized_out.shape(),
+            vec![1, case.row_count - 1, case.channel_count]
+        );
+        let max_tail_diff = read_f32_values(&runtime, &tail_out.normalized_out)
+            .into_iter()
+            .zip(read_f32_values(&runtime, &ref_norm_tail))
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0_f32, f32::max);
+        assert!(
+            max_tail_diff <= tol,
+            "tail norm diff {max_tail_diff} > {tol} for {:?}",
+            case.row_dtype
+        );
+    }
+
+    // Negative: skip_anchor_row with emit_residual=true or row_count=1, or bad shapes.
+    let one_row = runtime
+        .zeros(&[1, 1, 64], MlxDtype::BFloat16)
+        .expect("one row");
+    let one_pred = runtime
+        .zeros(&[1, 1, 16], MlxDtype::BFloat16)
+        .expect("one pred");
+    let base = runtime
+        .zeros(&[2, 2, 64], MlxDtype::BFloat16)
+        .expect("base");
+    let weight = runtime.zeros(&[64], MlxDtype::BFloat16).expect("weight");
+    let bad_single_row_skip = DFlashConvResidualRmsNormInputs {
+        rows: &one_row,
+        predicted_kernels: &one_pred,
+        base_kernel: &base,
+        residual: &one_row,
+        norm_weight: &weight,
+        rms_epsilon: &eps_array,
+        kernel_size: 2,
+        group_size: 16,
+        emit_residual: false,
+        skip_anchor_row: true,
+    };
+    assert!(!dflash_conv_residual_rms_norm_accepts(&bad_single_row_skip));
+    assert!(dflash_conv_residual_rms_norm(&runtime, &kernel, &bad_single_row_skip).is_err());
+
+    let two_rows = runtime
+        .zeros(&[1, 2, 64], MlxDtype::BFloat16)
+        .expect("two rows");
+    let two_pred = runtime
+        .zeros(&[1, 2, 16], MlxDtype::BFloat16)
+        .expect("two pred");
+    let bad_emit_and_skip = DFlashConvResidualRmsNormInputs {
+        rows: &two_rows,
+        predicted_kernels: &two_pred,
+        residual: &two_rows,
+        emit_residual: true,
+        ..bad_single_row_skip
+    };
+    assert!(!dflash_conv_residual_rms_norm_accepts(&bad_emit_and_skip));
 }

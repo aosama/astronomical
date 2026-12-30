@@ -30,21 +30,14 @@ use text_generation::generation_loop::generated_token_emission::generated_token_
 
 use crate::InferenceEngineError;
 use crate::qwen3_5_core::draft_tree_decode::draft_tree_round::{
-    DraftRoundPolicyInput, DraftSession, DraftTreeRoundRequest, capture_tap_layer_ids,
-    run_draft_tree_round,
+    DraftSession, capture_tap_layer_ids,
 };
 use crate::qwen3_5_core::draft_tree_decode::engine_draft_runtime::Qwen3_5SpeculativeDraftRuntime;
-use crate::qwen3_5_core::draft_tree_decode::speculation_session_admission::verification_token_choice_for_strategy;
 use crate::qwen3_5_text::model::Qwen3_5Model;
 
+use super::draft_tree_round_execution::execute_draft_tree_or_copied_round;
 use crate::qwen3_5_text::inference_execution::Qwen3_5EngineState;
 use crate::qwen3_5_text::inference_execution::context_copy_proposer::ContextCopyProposer;
-use crate::qwen3_5_text::inference_execution::draft_policy_runtime::{
-    available_speculative_headroom_bytes, build_sequential_logit_constraints,
-    candidate_verify_widths_for_model, ensure_model_draft_policy,
-    maximum_copied_nodes_for_tree_target, observe_completed_draft_tree_round,
-    planned_verify_rows_for_round, propose_headroom_capped_context_copy,
-};
 use crate::qwen3_5_text::inference_execution::draft_round_payoff::{
     DraftRoundPayoff, NextReplyStep,
 };
@@ -69,7 +62,7 @@ const MAX_MULTI_STRETCH_PROMPT_TAP_ROWS: i32 = (STREAMED_DRAFT_TAP_ROW_LIMIT * 2
 
 /// One reply's drafting with a hosted DFlash drafter.
 pub(in crate::qwen3_5_text) struct DraftTreeReplyDrafting {
-    session: DraftSession,
+    pub(super) session: DraftSession,
     /// Reply tokens decided and not yet emitted; the last has not run
     /// through the target.
     emission_queue: VecDeque<u32>,
@@ -85,7 +78,7 @@ pub(in crate::qwen3_5_text) struct DraftTreeReplyDrafting {
     pub(super) context_copy: ContextCopyProposer,
     /// Adaptive `8 <-> 16` drafter block controller for dense targets (#3173).
     pub(super) dense_block_widener: DenseBlockWidener,
-    has_indexed_first_reply_token: bool,
+    pub(super) has_indexed_first_reply_token: bool,
 }
 
 impl DraftTreeReplyDrafting {
@@ -124,9 +117,114 @@ pub(super) fn effective_multi_stretch_prompt_tap_limit(configured: Option<i32>) 
     }
 }
 
-/// Asks the forward about to run to keep the drafter's taps. The row limit
-/// stops the taps growing past the most rows any drafter reads.
-fn request_drafter_taps(model: &Qwen3_5Model, draft_runtime: &Qwen3_5SpeculativeDraftRuntime) {
+/// Earliest absolute prompt position that can survive into round 0 given the
+/// stretch's starting decoder offset, the prompt slice `[prefill_start..total_prompt_tokens)`,
+/// and the drafter's multi-stretch prompt tap horizon (#3645).
+pub(super) fn minimum_kept_prompt_tap_position(
+    stretch_start_position_tokens: u32,
+    prefill_start: usize,
+    total_prompt_tokens: usize,
+    effective_tap_horizon: i32,
+) -> i32 {
+    let remaining_tokens = total_prompt_tokens.saturating_sub(prefill_start);
+    let final_prompt_end_position =
+        u64::from(stretch_start_position_tokens).saturating_add(remaining_tokens as u64);
+    let horizon = u64::try_from(effective_tap_horizon.max(1)).unwrap_or(1);
+    i32::try_from(final_prompt_end_position.saturating_sub(horizon)).unwrap_or(i32::MAX)
+}
+
+/// True when the prompt stretch `[prefill_start..prefill_end)` at decoder offset
+/// `stretch_start_position_tokens` contains at least one token at or after
+/// `minimum_kept_position` (#3645).
+pub(super) fn stretch_intersects_prompt_tap_window(
+    stretch_start_position_tokens: u32,
+    prefill_start: usize,
+    prefill_end: usize,
+    minimum_kept_position: i32,
+) -> bool {
+    let stretch_tokens = prefill_end.saturating_sub(prefill_start);
+    if stretch_tokens == 0 {
+        return false;
+    }
+    let stretch_end_position =
+        u64::from(stretch_start_position_tokens).saturating_add(stretch_tokens as u64);
+    stretch_end_position > u64::try_from(minimum_kept_position.max(0)).unwrap_or(0)
+}
+
+fn prompt_stretch_tap_minimum_position(
+    draft_runtime: &Qwen3_5SpeculativeDraftRuntime,
+    active_request: &Qwen3_5EngineRequest,
+    prefill_start: usize,
+    prefill_end: usize,
+) -> Option<i32> {
+    let effective_horizon = effective_multi_stretch_prompt_tap_limit(
+        draft_runtime.drafter_configuration.context_row_limit(),
+    );
+    let minimum_kept_position = minimum_kept_prompt_tap_position(
+        active_request.next_position_tokens,
+        prefill_start,
+        active_request.input_token_ids.len(),
+        effective_horizon,
+    );
+    stretch_intersects_prompt_tap_window(
+        active_request.next_position_tokens,
+        prefill_start,
+        prefill_end,
+        minimum_kept_position,
+    )
+    .then_some(minimum_kept_position)
+}
+
+fn ensure_reply_draft_tree_session(
+    model: &Qwen3_5Model,
+    active_request: &mut Qwen3_5EngineRequest,
+) -> bool {
+    if active_request
+        .engine_extension
+        .draft_tree_drafting
+        .is_some()
+    {
+        return true;
+    }
+    if !model
+        .reply_measurement
+        .draft_round_costs
+        .should_a_reply_try_rounds()
+    {
+        active_request.engine_extension.drafting_skip_reason =
+            Some(DraftingSkipReason::BreakEvenSkip);
+        return false;
+    }
+    let context_copy = ContextCopyProposer::for_request(model, active_request);
+    let mut session =
+        DraftSession::new(target_token_choice_for(&active_request.sampling_strategy).keyed_seed);
+    if let Some(draft_vocabulary) = model.base.optional_accelerators.draft_vocabulary.as_deref() {
+        session.configure_dynamic_shortlist(
+            std::sync::Arc::clone(&draft_vocabulary.static_lookup),
+            &active_request.input_token_ids,
+        );
+    }
+    active_request.engine_extension.draft_tree_drafting = Some(DraftTreeReplyDrafting {
+        session,
+        emission_queue: VecDeque::new(),
+        payoff: DraftRoundPayoff::default(),
+        tokens_decided_by_the_last_step: 0,
+        last_round_elapsed: None,
+        context_copy,
+        dense_block_widener: DenseBlockWidener::new(),
+        has_indexed_first_reply_token: false,
+    });
+    true
+}
+
+/// Asks the forward about to run to keep the drafter's taps at or after
+/// `minimum_kept_position`. The row limit stops the taps growing past the most
+/// rows any drafter reads.
+fn request_drafter_taps(
+    model: &Qwen3_5Model,
+    draft_runtime: &Qwen3_5SpeculativeDraftRuntime,
+    minimum_kept_position: i32,
+) {
     let drafter_configuration = &draft_runtime.drafter_configuration;
     let row_limit = drafter_configuration
         .context_row_limit()
@@ -135,7 +233,11 @@ fn request_drafter_taps(model: &Qwen3_5Model, draft_runtime: &Qwen3_5Speculative
             context_row_limit.min(STREAMED_DRAFT_TAP_ROW_LIMIT)
         });
     let capture_tap_layer_ids = capture_tap_layer_ids(model.config(), drafter_configuration);
-    model.begin_draft_tap_capture(&capture_tap_layer_ids, row_limit);
+    model.begin_draft_tap_capture_from_position(
+        &capture_tap_layer_ids,
+        row_limit,
+        minimum_kept_position,
+    );
 }
 
 fn should_capture_plain_token_taps(active_request: &Qwen3_5EngineRequest) -> bool {
@@ -182,12 +284,15 @@ fn handle_entered_plain_cooldown(model: &Qwen3_5Model, drafting: &mut DraftTreeR
 }
 
 impl Qwen3_5EngineState {
-    /// Before a stretch of the prompt is read: when a drafter is hosted and
-    /// the request's settings let rounds stand in for plain steps, opens
-    /// the reply's drafting and asks the read to keep the drafter's taps.
+    /// Before a stretch of the prompt is read: when a drafter is hosted, the
+    /// request's settings let rounds stand in for plain steps, and this stretch
+    /// intersects the drafter's prompt-tail retention horizon (#3645), opens
+    /// the reply's drafting and asks the read to keep only in-window taps.
     pub(in crate::qwen3_5_text::inference_execution) fn begin_draft_taps_for_prompt_stretch(
         &self,
         active_request: &mut Qwen3_5EngineRequest,
+        prefill_start: usize,
+        prefill_end: usize,
     ) {
         let Ok(model) = self.core.loaded_model() else {
             return;
@@ -213,45 +318,18 @@ impl Qwen3_5EngineState {
                 Some(DraftingSkipReason::RequestSettings);
             return;
         }
-        let opens_the_reply_s_drafting = active_request
-            .engine_extension
-            .draft_tree_drafting
-            .is_none();
-        if opens_the_reply_s_drafting
-            && !model
-                .reply_measurement
-                .draft_round_costs
-                .should_a_reply_try_rounds()
-        {
-            active_request.engine_extension.drafting_skip_reason =
-                Some(DraftingSkipReason::BreakEvenSkip);
+        let Some(minimum_kept_position) = prompt_stretch_tap_minimum_position(
+            draft_runtime,
+            active_request,
+            prefill_start,
+            prefill_end,
+        ) else {
+            return;
+        };
+        if !ensure_reply_draft_tree_session(model, active_request) {
             return;
         }
-        if opens_the_reply_s_drafting {
-            let context_copy = ContextCopyProposer::for_request(model, active_request);
-            let mut session = DraftSession::new(
-                target_token_choice_for(&active_request.sampling_strategy).keyed_seed,
-            );
-            if let Some(draft_vocabulary) =
-                model.base.optional_accelerators.draft_vocabulary.as_deref()
-            {
-                session.configure_dynamic_shortlist(
-                    std::sync::Arc::clone(&draft_vocabulary.static_lookup),
-                    &active_request.input_token_ids,
-                );
-            }
-            active_request.engine_extension.draft_tree_drafting = Some(DraftTreeReplyDrafting {
-                session,
-                emission_queue: VecDeque::new(),
-                payoff: DraftRoundPayoff::default(),
-                tokens_decided_by_the_last_step: 0,
-                last_round_elapsed: None,
-                context_copy,
-                dense_block_widener: DenseBlockWidener::new(),
-                has_indexed_first_reply_token: false,
-            });
-        }
-        request_drafter_taps(model, draft_runtime);
+        request_drafter_taps(model, draft_runtime, minimum_kept_position);
     }
 
     /// After a stretch of the prompt was read: hands the taps it kept to
@@ -289,7 +367,7 @@ impl Qwen3_5EngineState {
         let Some(draft_runtime) = model.optional_accelerators.draft_runtime.as_deref() else {
             return;
         };
-        request_drafter_taps(model, draft_runtime);
+        request_drafter_taps(model, draft_runtime, 0);
     }
 
     /// After a plain token while drafting is paused: keeps `context_copy` and
@@ -586,91 +664,6 @@ impl Qwen3_5EngineState {
             bonus_token_id,
         )
     }
-}
-
-fn execute_draft_tree_or_copied_round(
-    model: &crate::qwen3_5_text::model::Qwen3_5Model,
-    active_request: &mut Qwen3_5EngineRequest,
-    draft_runtime: &crate::qwen3_5_core::draft_tree_decode::engine_draft_runtime::Qwen3_5SpeculativeDraftRuntime,
-    drafting: &mut DraftTreeReplyDrafting,
-    bonus_token_id: u32,
-) -> Result<
-    crate::qwen3_5_core::draft_tree_decode::draft_tree_round::DraftTreeRoundOutcome,
-    InferenceEngineError,
-> {
-    if !drafting.has_indexed_first_reply_token {
-        drafting.context_copy.extend_committed(&[bonus_token_id]);
-        drafting.session.note_committed_tokens(&[bonus_token_id]);
-        drafting.has_indexed_first_reply_token = true;
-    }
-    ensure_model_draft_policy(model);
-    let (available_headroom_bytes, marginal_bytes_per_extra_row) =
-        available_speculative_headroom_bytes(model);
-    let (copied_chain, copy_match_length) = propose_headroom_capped_context_copy(
-        model,
-        &mut drafting.context_copy,
-        ContextCopyProposer::remaining_draft_budget(active_request)
-            .min(maximum_copied_nodes_for_tree_target(model)),
-        available_headroom_bytes,
-        marginal_bytes_per_extra_row,
-        true,
-    );
-    let dense_block_row_limit = (model.config.expert_count() == 0)
-        .then(|| drafting.dense_block_widener.current_block_rows());
-    let used_copied_chain = !copied_chain.is_empty();
-    let logit_constraints = build_sequential_logit_constraints(active_request);
-    let target_token_choice =
-        verification_token_choice_for_strategy(&active_request.sampling_strategy)
-            .ok_or_else(|| fatal("a draft tree round needs a sampling it can reproduce"))?;
-    let planned_rows = planned_verify_rows_for_round(
-        model,
-        draft_runtime,
-        used_copied_chain,
-        copied_chain.len(),
-        dense_block_row_limit,
-        available_headroom_bytes,
-        marginal_bytes_per_extra_row,
-    );
-    let round_started_at = std::time::Instant::now();
-    model.begin_decode_astro_expert_cache_forward_of_rows(planned_rows);
-    let round_outcome = {
-        let policy_borrow = model.reply_measurement.draft_policy.borrow();
-        let policy_input = policy_borrow.as_ref().map(|policy| DraftRoundPolicyInput {
-            policy,
-            candidate_widths: candidate_verify_widths_for_model(model),
-            available_headroom_bytes,
-            marginal_bytes_per_extra_row,
-            dense_block_row_limit,
-        });
-        let round_request = DraftTreeRoundRequest {
-            bonus_token_id,
-            context_length_tokens: active_request.next_position_tokens,
-            target_token_choice,
-            renewal_reward_cost_model: None,
-            policy_input,
-            logit_constraints: logit_constraints.as_ref(),
-            copied_chain: used_copied_chain.then_some(copied_chain.as_slice()),
-        };
-        run_draft_tree_round(
-            model,
-            &mut active_request.request_decoder_state,
-            draft_runtime,
-            &mut drafting.session,
-            &round_request,
-        )
-    };
-    model.end_decode_astro_expert_cache_forward();
-    let round_outcome = round_outcome?;
-    observe_completed_draft_tree_round(
-        model,
-        &mut drafting.context_copy,
-        &mut drafting.dense_block_widener,
-        &round_outcome,
-        round_started_at.elapsed().as_secs_f64() * 1_000.0,
-        used_copied_chain,
-        copy_match_length,
-    );
-    Ok(round_outcome)
 }
 
 /// The token the next round starts from: the queue's last, or the one the

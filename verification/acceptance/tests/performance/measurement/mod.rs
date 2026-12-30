@@ -30,6 +30,8 @@ mod projection_verdict_support;
 #[cfg(feature = "performance-measurement")]
 mod quantized_kv_attention_verdict;
 #[cfg(feature = "performance-measurement")]
+mod qwen4_dflash2_round_kernels_verdict;
+#[cfg(feature = "performance-measurement")]
 mod qwen4_kernel_verdict_fixtures;
 #[cfg(feature = "performance-measurement")]
 mod qwen4_kernel_verdicts;

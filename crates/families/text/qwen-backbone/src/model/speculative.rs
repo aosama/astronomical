@@ -7,6 +7,8 @@ pub mod drafted_rows_verification;
 pub(in crate::model) mod flash_next_mtp_head;
 #[cfg(feature = "direct-mlx")]
 pub(in crate::model) mod flash_next_tree_verification;
+#[cfg(feature = "direct-mlx")]
+pub(in crate::model) mod gpu_keyed_verification;
 pub mod mtp_drafting;
 pub mod mtp_head;
 pub(in crate::model) mod mtp_token_picks;

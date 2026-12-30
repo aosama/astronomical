@@ -35,6 +35,10 @@ struct RequestedTaps {
     highest_tap_layer_id: Option<usize>,
     /// The most rows kept a tap; older spans give way to newer ones.
     row_limit: usize,
+    /// Earliest absolute token position that can survive into round 0 (#3645).
+    /// Spans ending at or before this position are skipped before retaining or
+    /// running post-layer lane mixers; straddling spans slice only their tail.
+    minimum_kept_position: i32,
     /// For each requested layer, its kept spans in position order.
     kept_spans_by_tap: Vec<Vec<KeptSpan>>,
 }
@@ -61,6 +65,18 @@ impl DraftTapCapture {
     /// Asks the forward about to run to keep the rows at `tap_layer_ids`, at
     /// most the newest `row_limit` of them a tap.
     pub fn begin(&self, tap_layer_ids: &[i32], row_limit: usize) {
+        self.begin_from_position(tap_layer_ids, row_limit, 0);
+    }
+
+    /// Asks the forward about to run to keep the rows at `tap_layer_ids` at or
+    /// after `minimum_kept_position`, keeping at most the newest `row_limit`
+    /// rows per tap (#3645).
+    pub fn begin_from_position(
+        &self,
+        tap_layer_ids: &[i32],
+        row_limit: usize,
+        minimum_kept_position: i32,
+    ) {
         let mut kept_spans_by_tap = Vec::new();
         kept_spans_by_tap.resize_with(tap_layer_ids.len(), Vec::new);
         let highest_tap_layer_id = tap_layer_ids
@@ -71,6 +87,7 @@ impl DraftTapCapture {
             tap_layer_ids: tap_layer_ids.to_vec(),
             highest_tap_layer_id,
             row_limit: row_limit.max(1),
+            minimum_kept_position: minimum_kept_position.max(0),
             kept_spans_by_tap,
         });
     }
@@ -87,34 +104,97 @@ impl DraftTapCapture {
         })
     }
 
+    /// For a span `[first_position, first_position + row_count)`, returns
+    /// `(skip_rows, effective_first_position)` if any rows lie at or after
+    /// `minimum_kept_position`, or `None` when the span is completely outside
+    /// the drafter's retention horizon or no capture is active (#3645).
+    #[must_use]
+    pub fn in_window_span_range(
+        &self,
+        first_position: i32,
+        row_count: usize,
+    ) -> Option<(usize, i32)> {
+        let requested = self.requested.borrow();
+        let requested_taps = requested.as_ref()?;
+        compute_in_window_span_range(
+            first_position,
+            row_count,
+            requested_taps.minimum_kept_position,
+        )
+    }
+
+    /// Returns the in-window suffix `(effective_first_position, sliced_rows)`
+    /// of `rows` (axis 1 = token rows), or `None` when no capture is active or
+    /// the entire span precedes `minimum_kept_position`.
+    pub fn slice_in_window_span_rows(
+        &self,
+        runtime: &MlxRuntime,
+        first_position: i32,
+        rows: &MlxArray,
+    ) -> Result<Option<(i32, MlxArray)>, runtime_integration::MlxRuntimeError> {
+        let row_count = usize::try_from(rows.shape().get(1).copied().unwrap_or(0)).unwrap_or(0);
+        let Some((skip_rows, effective_first_position)) =
+            self.in_window_span_range(first_position, row_count)
+        else {
+            return Ok(None);
+        };
+        let in_window_rows = slice_rows_from(runtime, rows, skip_rows)?;
+        Ok(Some((effective_first_position, in_window_rows)))
+    }
+
     /// Keeps `layer_rows` (`[1, rows, hidden]`, the rows from
-    /// `first_position` on) when `layer_index` is a requested tap.
+    /// `first_position` on) when `layer_index` is a requested tap and the span
+    /// intersects `minimum_kept_position`.
     ///
     /// A span that is run again (a failed span of a prompt, or a forward
     /// served twice) replaces what it and every later span left. Never
     /// fails the forward: rows that cannot be kept leave the tap short, and
     /// `take` then hands on nothing, so the reply is written without
     /// drafting rather than not at all.
-    pub fn keep_layer_rows(&self, layer_index: usize, first_position: i32, layer_rows: &MlxArray) {
+    pub fn keep_layer_rows(
+        &self,
+        runtime: &MlxRuntime,
+        layer_index: usize,
+        first_position: i32,
+        layer_rows: &MlxArray,
+    ) {
         let mut requested = self.requested.borrow_mut();
         let Some(requested_taps) = requested.as_mut() else {
             return;
         };
-        let row_limit = requested_taps.row_limit;
-        let row_count =
+        if !requested_taps
+            .tap_layer_ids
+            .iter()
+            .any(|&tap_layer_id| usize::try_from(tap_layer_id) == Ok(layer_index))
+        {
+            return;
+        }
+        let raw_row_count =
             usize::try_from(layer_rows.shape().get(1).copied().unwrap_or(0)).unwrap_or(0);
+        let Some((skip_rows, effective_first_position)) = compute_in_window_span_range(
+            first_position,
+            raw_row_count,
+            requested_taps.minimum_kept_position,
+        ) else {
+            return;
+        };
+        let row_limit = requested_taps.row_limit;
+        let kept_span_rows = raw_row_count - skip_rows;
+        let Ok(sliced_rows) = slice_rows_from(runtime, layer_rows, skip_rows) else {
+            return;
+        };
         for (tap_order, tap_layer_id) in requested_taps.tap_layer_ids.iter().enumerate() {
             if usize::try_from(*tap_layer_id) != Ok(layer_index) {
                 continue;
             }
             let kept_spans = &mut requested_taps.kept_spans_by_tap[tap_order];
-            kept_spans.retain(|kept_span| kept_span.first_position < first_position);
-            let Ok(rows) = layer_rows.retain() else {
+            kept_spans.retain(|kept_span| kept_span.first_position < effective_first_position);
+            let Ok(rows) = sliced_rows.retain() else {
                 continue;
             };
             kept_spans.push(KeptSpan {
-                first_position,
-                row_count,
+                first_position: effective_first_position,
+                row_count: kept_span_rows,
                 rows,
             });
             drop_spans_beyond_the_row_limit(kept_spans, row_limit);
@@ -133,7 +213,14 @@ impl DraftTapCapture {
         first_position: i32,
         layer_rows: &MlxArray,
     ) -> bool {
-        self.keep_layer_rows(layer_index, first_position, layer_rows);
+        let raw_row_count =
+            usize::try_from(layer_rows.shape().get(1).copied().unwrap_or(0)).unwrap_or(0);
+        let Some((_, effective_first_position)) =
+            self.in_window_span_range(first_position, raw_row_count)
+        else {
+            return false;
+        };
+        self.keep_layer_rows(runtime, layer_index, first_position, layer_rows);
         let requested = self.requested.borrow();
         let Some(requested_taps) = requested.as_ref() else {
             return false;
@@ -148,7 +235,7 @@ impl DraftTapCapture {
             let Some(latest_span) = kept_spans.last() else {
                 return false;
             };
-            if latest_span.first_position != first_position {
+            if latest_span.first_position != effective_first_position {
                 return false;
             }
             tap_arrays.push(&latest_span.rows);
@@ -207,6 +294,52 @@ impl DraftTapCapture {
             span_rows_by_tap,
         })
     }
+}
+
+/// Computes `(skip_rows, effective_first_position)` for a span against
+/// `minimum_kept_position`, returning `None` when the span is empty or ends at
+/// or before the horizon.
+fn compute_in_window_span_range(
+    first_position: i32,
+    row_count: usize,
+    minimum_kept_position: i32,
+) -> Option<(usize, i32)> {
+    if row_count == 0 {
+        return None;
+    }
+    let span_start = i64::from(first_position);
+    let span_end = span_start.saturating_add(i64::try_from(row_count).unwrap_or(i64::MAX));
+    let horizon = i64::from(minimum_kept_position);
+    if span_end <= horizon {
+        return None;
+    }
+    let skip_rows = usize::try_from((horizon - span_start).max(0)).unwrap_or(0);
+    let effective_first_position = first_position.max(minimum_kept_position);
+    Some((skip_rows, effective_first_position))
+}
+
+/// Slices `rows` along its token-row axis (axis 1) starting at `skip_rows`.
+fn slice_rows_from(
+    runtime: &MlxRuntime,
+    rows: &MlxArray,
+    skip_rows: usize,
+) -> Result<MlxArray, runtime_integration::MlxRuntimeError> {
+    if skip_rows == 0 {
+        return Ok(rows.retain()?);
+    }
+    let shape = rows.shape();
+    if shape.len() < 2 {
+        return Ok(rows.retain()?);
+    }
+    let mut starts = vec![0_i32; shape.len()];
+    starts[1] = i32::try_from(skip_rows).map_err(|_| {
+        runtime_integration::MlxRuntimeError::RuntimeOperation {
+            operation: "slice in-window draft tap rows",
+            description: "skip row offset exceeds MLX int32 range".to_owned(),
+        }
+    })?;
+    let strides = vec![1_i32; shape.len()];
+    Ok(runtime.slice(rows, &starts, &shape, &strides)?)
 }
 
 fn kept_row_count(kept_spans: &[KeptSpan]) -> usize {

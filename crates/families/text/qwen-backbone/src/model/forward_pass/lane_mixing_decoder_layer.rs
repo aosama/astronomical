@@ -273,6 +273,7 @@ impl Qwen3_5TextModel {
             );
         } else {
             capture.keep_layer_rows(
+                &self.runtime,
                 inputs.layer_index,
                 inputs.rope_offset_tokens,
                 &attention_read.block_input,

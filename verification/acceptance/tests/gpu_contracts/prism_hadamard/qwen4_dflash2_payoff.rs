@@ -15,7 +15,6 @@ use model_serving::qwen3_5_core::draft_tree_decode::draft_round_target::{
 use model_serving::qwen3_5_core::draft_tree_decode::engine_draft_runtime::{
     Qwen3_5DraftRuntimeLoadOutcome, Qwen3_5SpeculativeDraftRuntime,
 };
-use model_serving::qwen3_5_core::draft_tree_decode::speculation_session_admission::VerificationTokenChoice;
 use model_serving::speculative_decoding::dflash_drafter::{
     DrafterContextStates, drafted_hidden_rows,
 };
@@ -180,13 +179,7 @@ fn assert_sparse_branch_matches_direct(
         .expect("sparse prefill runs");
     let verified = model
         .verify_round_tree(
-            RoundTree {
-                tree_rows,
-                anchor_position: sparse_prompt_tokens.len() as u32,
-                tap_layer_ids,
-                target_token_choice: VerificationTokenChoice::HighestLogit,
-                retain_raw_logits_for_constraints: false,
-            },
+            RoundTree::greedy(tree_rows, sparse_prompt_tokens.len() as u32, tap_layer_ids),
             &mut decoder_state,
         )
         .expect("sparse branching tree verifies");
@@ -251,13 +244,7 @@ fn rewound_step_logits(
     let tree_rows = TreeRows::from_linear_chain(chain_tokens[0], &chain_tokens[1..]);
     let verified = model
         .verify_round_tree(
-            RoundTree {
-                tree_rows: &tree_rows,
-                anchor_position: offset,
-                tap_layer_ids,
-                target_token_choice: VerificationTokenChoice::HighestLogit,
-                retain_raw_logits_for_constraints: false,
-            },
+            RoundTree::greedy(&tree_rows, offset, tap_layer_ids),
             &mut decoder_state,
         )
         .expect("8-row verify");
@@ -460,13 +447,7 @@ impl MeasuredProcedure for BranchingTreeVerifyProcedure<'_> {
         let verified = self
             .model
             .verify_round_tree(
-                RoundTree {
-                    tree_rows: &self.tree_rows,
-                    anchor_position: offset,
-                    tap_layer_ids: &self.tap_layer_ids,
-                    target_token_choice: VerificationTokenChoice::HighestLogit,
-                    retain_raw_logits_for_constraints: false,
-                },
+                RoundTree::greedy(&self.tree_rows, offset, &self.tap_layer_ids),
                 &mut decoder_state,
             )
             .map_err(|execution_error| execution_error.to_string())?;

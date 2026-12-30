@@ -36,15 +36,16 @@ use runtime_integration::MlxRuntime;
 use super::{sampling_failure, sampling_runtime_error};
 use crate::gpu_token_sampling::TokenSamplingError;
 use crate::metal_kernel_declaration::declare_metal_kernel;
+use crate::metal_kernel_template::dtype as dtype_template_argument;
 use crate::metal_kernels::{
-    ASTRO_PRIMITIVE_VOCABULARY_TOP_K, ASTRO_PRIMITIVE_VOCABULARY_TOP_K_CHUNKS,
-    ASTRO_PRIMITIVE_VOCABULARY_TOP_K_MERGE,
+    ASTRO_PRIMITIVE_SHORTLIST_CHUNK_MERGE, ASTRO_PRIMITIVE_VOCABULARY_TOP_K,
+    ASTRO_PRIMITIVE_VOCABULARY_TOP_K_CHUNKS, ASTRO_PRIMITIVE_VOCABULARY_TOP_K_MERGE,
 };
 
 /// Eight simdgroups. Each thread tracks only three scalar register pairs
 /// (zero thread-local stack `alloca`s), so 256 threads fit every Metal device
 /// limit seen (including GitHub's virtual Macs) across the full `1..=64` range.
-const THREADS_PER_ROW: i32 = 256;
+pub(super) const THREADS_PER_ROW: i32 = 256;
 /// The largest `k` a call may ask for.
 pub const MAXIMUM_TOP_K: i32 = 64;
 
@@ -94,6 +95,223 @@ pub fn vocabulary_top_k_with_values_and_logsumexp(
     kept_count: i32,
 ) -> Result<VocabularyTopKWithLogsumexp, TokenSamplingError> {
     run_vocabulary_top_k(runtime, logits, kept_count, true)
+}
+
+/// Merges pre-reduced static output-head top-K chunks (`[rows, C, K]` float32
+/// values and uint32 global token IDs) with optional per-session dynamic
+/// shortlist logits (`[1, rows, D_dyn]` + `[D_dyn]` uint32 global IDs) in one
+/// Metal pass (`#3645`), returning `([rows, K] uint32, [rows, K] float32)`.
+pub fn merge_shortlist_chunks_top_k(
+    runtime: &MlxRuntime,
+    chunk_values: &MlxArray,
+    chunk_ids: &MlxArray,
+    dynamic_logits_and_ids: Option<(&MlxArray, &MlxArray)>,
+) -> Result<(MlxArray, MlxArray), TokenSamplingError> {
+    merge_shortlist_chunks_top_k_with_optional_static_map(
+        runtime,
+        chunk_values,
+        chunk_ids,
+        None,
+        dynamic_logits_and_ids,
+    )
+}
+
+/// Extracts exact global top-`kept_count` `(uint32, float32)` candidates
+/// directly from `static_logits` (`[1, rows, N_static]`), `static_token_ids`
+/// (`[N_static]` uint32), and optional `dynamic_logits_and_ids` (`[1, rows, D]`
+/// and `[D]` uint32) in two Metal launches (`vocabulary_top_k_chunks` and
+/// `shortlist_chunk_merge`), eliminating `-inf` padding, `concatenate_axis`,
+/// `reshape`, and `take_axis` (`#3645`).
+pub fn shortlist_logits_top_k_with_dynamic_merge(
+    runtime: &MlxRuntime,
+    static_logits: &MlxArray,
+    static_token_ids: &MlxArray,
+    dynamic_logits_and_ids: Option<(&MlxArray, &MlxArray)>,
+    kept_count: i32,
+) -> Result<(MlxArray, MlxArray), TokenSamplingError> {
+    let shape = static_logits.shape();
+    if shape.len() != 3 || shape[0] != 1 || !(1..=MAXIMUM_TOP_K).contains(&kept_count) {
+        return Err(sampling_failure(
+            "shortlist top-k reads [1, rows, N_static] logits and keeps 1 to 64 tokens a row",
+        ));
+    }
+    let (row_count, vocabulary_size) = (shape[1], shape[2]);
+    if row_count < 1
+        || vocabulary_size < 1
+        || static_token_ids.dtype() != MlxDtype::UInt32
+        || static_token_ids.shape() != [vocabulary_size]
+    {
+        return Err(sampling_failure(
+            "shortlist top-k requires matching [N_static] uint32 static_token_ids",
+        ));
+    }
+    let chunk_count = chunk_count_for(row_count, vocabulary_size);
+    let row_shape = RowShape {
+        row_count,
+        kept_count,
+        vocabulary_size,
+        chunk_count,
+        need_lse_flag: 0,
+    };
+    let (chunk_values, chunk_local_ids, _chunk_lse) =
+        chunk_lists(runtime, static_logits, &row_shape)?;
+    merge_shortlist_chunks_top_k_with_optional_static_map(
+        runtime,
+        &chunk_values,
+        &chunk_local_ids,
+        Some(static_token_ids),
+        dynamic_logits_and_ids,
+    )
+}
+
+struct ValidatedShortlistMergeInputs<'inputs> {
+    row_count: i32,
+    chunk_count: i32,
+    kept_count: i32,
+    static_map_array: &'inputs MlxArray,
+    map_static_ids: i32,
+    dynamic_logits: &'inputs MlxArray,
+    dynamic_ids: &'inputs MlxArray,
+    has_dynamic: i32,
+}
+
+fn validate_shortlist_chunk_merge_inputs<'inputs>(
+    chunk_values: &'inputs MlxArray,
+    chunk_ids: &'inputs MlxArray,
+    static_token_ids: Option<&'inputs MlxArray>,
+    dynamic_logits_and_ids: Option<(&'inputs MlxArray, &'inputs MlxArray)>,
+) -> Result<ValidatedShortlistMergeInputs<'inputs>, TokenSamplingError> {
+    let (row_count, chunk_count, kept_count) =
+        validate_shortlist_chunk_tensors(chunk_values, chunk_ids)?;
+    let (static_map_array, map_static_ids) =
+        validate_optional_static_id_map(chunk_ids, static_token_ids)?;
+    // Reuse already-materialized `chunk_values`/`chunk_ids` as unread
+    // placeholders when `HAS_DYNAMIC == 0` so no dummy `zeros` nodes enter
+    // the MLX graph.
+    let (dynamic_logits, dynamic_ids, has_dynamic) = validate_optional_dynamic_shortlist_inputs(
+        chunk_values,
+        chunk_ids,
+        row_count,
+        dynamic_logits_and_ids,
+    )?;
+    Ok(ValidatedShortlistMergeInputs {
+        row_count,
+        chunk_count,
+        kept_count,
+        static_map_array,
+        map_static_ids,
+        dynamic_logits,
+        dynamic_ids,
+        has_dynamic,
+    })
+}
+
+fn validate_shortlist_chunk_tensors(
+    chunk_values: &MlxArray,
+    chunk_ids: &MlxArray,
+) -> Result<(i32, i32, i32), TokenSamplingError> {
+    let val_shape = chunk_values.shape();
+    let id_shape = chunk_ids.shape();
+    if val_shape.len() != 3
+        || val_shape != id_shape
+        || chunk_values.dtype() != MlxDtype::Float32
+        || chunk_ids.dtype() != MlxDtype::UInt32
+    {
+        return Err(sampling_failure(
+            "shortlist chunk merge expects matching [rows, C, K] float32 values and uint32 ids",
+        ));
+    }
+    let (row_count, chunk_count, kept_count) = (val_shape[0], val_shape[1], val_shape[2]);
+    if row_count < 1 || chunk_count < 1 || !(1..=MAXIMUM_TOP_K).contains(&kept_count) {
+        return Err(sampling_failure(
+            "shortlist chunk merge requires positive rows/chunks and 1 <= K <= 64",
+        ));
+    }
+    Ok((row_count, chunk_count, kept_count))
+}
+
+fn validate_optional_static_id_map<'inputs>(
+    fallback_ids: &'inputs MlxArray,
+    static_token_ids: Option<&'inputs MlxArray>,
+) -> Result<(&'inputs MlxArray, i32), TokenSamplingError> {
+    match static_token_ids {
+        Some(map) if map.dtype() == MlxDtype::UInt32 && map.shape().len() == 1 => Ok((map, 1)),
+        Some(_) => Err(sampling_failure(
+            "static_token_ids must be a 1D uint32 array",
+        )),
+        None => Ok((fallback_ids, 0)),
+    }
+}
+
+fn validate_optional_dynamic_shortlist_inputs<'inputs>(
+    fallback_values: &'inputs MlxArray,
+    fallback_ids: &'inputs MlxArray,
+    row_count: i32,
+    dynamic_logits_and_ids: Option<(&'inputs MlxArray, &'inputs MlxArray)>,
+) -> Result<(&'inputs MlxArray, &'inputs MlxArray, i32), TokenSamplingError> {
+    let Some((dyn_logits, dyn_ids)) = dynamic_logits_and_ids else {
+        return Ok((fallback_values, fallback_ids, 0));
+    };
+    let dyn_shape = dyn_logits.shape();
+    let shape_ok =
+        dyn_shape.len() == 3 && dyn_shape[0] == 1 && dyn_shape[1] == row_count && dyn_shape[2] >= 1;
+    let ids_ok = dyn_ids.dtype() == MlxDtype::UInt32 && dyn_ids.shape() == [dyn_shape[2]];
+    if !shape_ok || !ids_ok {
+        return Err(sampling_failure(
+            "dynamic shortlist merge expects [1, rows, D] logits and [D] uint32 ids",
+        ));
+    }
+    Ok((dyn_logits, dyn_ids, 1))
+}
+
+fn merge_shortlist_chunks_top_k_with_optional_static_map(
+    runtime: &MlxRuntime,
+    chunk_values: &MlxArray,
+    chunk_ids: &MlxArray,
+    static_token_ids: Option<&MlxArray>,
+    dynamic_logits_and_ids: Option<(&MlxArray, &MlxArray)>,
+) -> Result<(MlxArray, MlxArray), TokenSamplingError> {
+    let inputs = validate_shortlist_chunk_merge_inputs(
+        chunk_values,
+        chunk_ids,
+        static_token_ids,
+        dynamic_logits_and_ids,
+    )?;
+    let merge_kernel = declare_metal_kernel(&ASTRO_PRIMITIVE_SHORTLIST_CHUNK_MERGE, &[])
+        .map_err(sampling_runtime_error)?;
+    let out_shape = vec![inputs.row_count, inputs.kept_count];
+    let mut outputs = runtime
+        .apply_metal_kernel(
+            &merge_kernel,
+            &[
+                chunk_values,
+                chunk_ids,
+                inputs.static_map_array,
+                inputs.dynamic_logits,
+                inputs.dynamic_ids,
+            ],
+            &[
+                MlxMetalKernelOutput::new(out_shape.clone(), MlxDtype::UInt32),
+                MlxMetalKernelOutput::new(out_shape, MlxDtype::Float32),
+            ],
+            [THREADS_PER_ROW, inputs.row_count, 1],
+            [THREADS_PER_ROW, 1, 1],
+            &[
+                dtype_template_argument("T", inputs.dynamic_logits.dtype()),
+                integer_template_argument("K", inputs.kept_count),
+                integer_template_argument("C", inputs.chunk_count),
+                integer_template_argument("MAP_STATIC_IDS", inputs.map_static_ids),
+                integer_template_argument("HAS_DYNAMIC", inputs.has_dynamic),
+            ],
+        )
+        .map_err(sampling_runtime_error)?
+        .into_iter();
+    match (outputs.next(), outputs.next()) {
+        (Some(token_ids), Some(values)) => Ok((token_ids, values)),
+        _ => Err(sampling_failure(
+            "the shortlist chunk merge kernel returned the wrong outputs",
+        )),
+    }
 }
 
 fn run_vocabulary_top_k(
@@ -322,7 +540,7 @@ const THREADGROUPS_TO_FILL_THE_GPU: i32 = 128;
 const TOKENS_A_CHUNK_AT_LEAST: i32 = 4_096;
 const MOST_CHUNKS_A_ROW: i32 = 32;
 
-fn chunk_count_for(row_count: i32, vocabulary_size: i32) -> i32 {
+pub(super) fn chunk_count_for(row_count: i32, vocabulary_size: i32) -> i32 {
     let chunks_to_fill_the_gpu = THREADGROUPS_TO_FILL_THE_GPU / row_count.max(1);
     let chunks_the_row_allows = vocabulary_size / TOKENS_A_CHUNK_AT_LEAST;
     chunks_to_fill_the_gpu
@@ -330,7 +548,10 @@ fn chunk_count_for(row_count: i32, vocabulary_size: i32) -> i32 {
         .clamp(1, MOST_CHUNKS_A_ROW)
 }
 
-fn integer_template_argument(name: &'static str, value: i32) -> MlxMetalKernelTemplateArgument {
+pub(super) fn integer_template_argument(
+    name: &'static str,
+    value: i32,
+) -> MlxMetalKernelTemplateArgument {
     MlxMetalKernelTemplateArgument::Integer {
         name,
         integer_template_argument: value,

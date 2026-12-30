@@ -13,7 +13,7 @@
 //! drafted rounds lose on a streamed model before. A pass a lookup refuses
 //! is run again the exact way from the state it began with.
 
-use mlx_bridge::{MlxArray, MlxDtype};
+use mlx_bridge::MlxArray;
 use text_generation::execution_error::TextExecutionError;
 
 use crate::model::drafted_rows_verification::DraftedRowsRewindState;
@@ -24,7 +24,6 @@ use crate::qwen3_5_core::draft_tree_decode::draft_round_target::{
     DraftRoundTarget, DraftTreePreparation, EvaluatedTargetTokenChoices, RoundTree,
     VerifiedRoundTree,
 };
-use crate::qwen3_5_core::draft_tree_decode::speculation_session_admission::VerificationTokenChoice;
 use crate::qwen3_5_core::model::Qwen3_5ModelBase;
 use crate::qwen3_5_core::model::draft_tree_verification::{
     DraftTreeTarget, Qwen3_5DraftTreeVerification, TreeLayerFeedForward, TreeLayerWeights,
@@ -103,9 +102,21 @@ impl Qwen3_5TextModel {
     /// `capture_tap_layer_ids` for a hosted drafter, at most the newest
     /// `row_limit` a tap; `take_draft_taps` collects them.
     pub fn begin_draft_tap_capture(&self, capture_tap_layer_ids: &[i32], row_limit: usize) {
+        self.begin_draft_tap_capture_from_position(capture_tap_layer_ids, row_limit, 0);
+    }
+
+    /// Asks the forwards that follow to keep hidden rows at or after
+    /// `minimum_kept_position` for `capture_tap_layer_ids`, skipping and
+    /// tail-slicing out-of-window prompt spans (#3645).
+    pub fn begin_draft_tap_capture_from_position(
+        &self,
+        capture_tap_layer_ids: &[i32],
+        row_limit: usize,
+        minimum_kept_position: i32,
+    ) {
         self.paged_forward_missing_route_collector
             .draft_tap_capture
-            .begin(capture_tap_layer_ids, row_limit);
+            .begin_from_position(capture_tap_layer_ids, row_limit, minimum_kept_position);
     }
 
     /// Ends the request and returns what was kept; `None` when none
@@ -207,24 +218,17 @@ impl Qwen3_5TextModel {
             &mut RequestDecoderStateStack,
         ) -> Result<(MlxArray, Vec<MlxArray>, Commit), TextExecutionError>,
     ) -> Result<VerifiedRoundTree<Commit>, TextExecutionError> {
-        let RoundTree {
-            tree_rows,
-            anchor_position,
-            tap_layer_ids,
-            target_token_choice,
-            retain_raw_logits_for_constraints,
-        } = round_tree;
         self.serve_reply_rows_resolving_expert_routes(
-            tree_rows.row_count(),
+            round_tree.tree_rows.row_count(),
             request_decoder_state,
             |request_decoder_state| {
                 self.discard_previous_forward_leftovers();
                 self.paged_forward_missing_route_collector
                     .set_serves_reply_rows(true);
                 let pass_result = build_pass(
-                    tree_rows,
-                    anchor_position,
-                    tap_layer_ids,
+                    round_tree.tree_rows,
+                    round_tree.anchor_position,
+                    round_tree.tap_layer_ids,
                     request_decoder_state,
                 );
                 self.paged_forward_missing_route_collector
@@ -233,8 +237,7 @@ impl Qwen3_5TextModel {
                 self.evaluate_verified_round_logits_and_taps(
                     &per_row_logits,
                     hidden_state_taps,
-                    target_token_choice,
-                    retain_raw_logits_for_constraints,
+                    &round_tree,
                     request_decoder_state,
                     commit,
                     performance_attribution,
@@ -243,23 +246,17 @@ impl Qwen3_5TextModel {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(in crate::model) fn evaluate_verified_round_logits_and_taps<Commit>(
         &self,
         per_row_logits: &MlxArray,
         hidden_state_taps: Vec<MlxArray>,
-        target_token_choice: VerificationTokenChoice,
-        retain_raw_logits_for_constraints: bool,
+        round_tree: &RoundTree<'_>,
         request_decoder_state: &RequestDecoderStateStack,
         commit: Commit,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<Option<VerifiedRoundTree<Commit>>, TextExecutionError> {
-        let target_token_choices = build_target_token_choice_arrays(
-            &self.runtime,
-            per_row_logits,
-            target_token_choice,
-            retain_raw_logits_for_constraints,
-        )?;
+        let target_token_choices =
+            build_target_token_choice_arrays(&self.runtime, per_row_logits, round_tree)?;
         let mut evaluation_arrays =
             Vec::with_capacity(2 + hidden_state_taps.len() + request_decoder_state.layer_count());
         // Join any lazily committed family tensors from the previous round (such
@@ -306,6 +303,8 @@ pub enum Qwen3_5RoundCommit {
     LinearChain(DraftedRowsRewindState),
 }
 
+pub(in crate::model) use super::gpu_keyed_verification::build_target_token_choice_arrays;
+
 pub(in crate::model) fn append_target_token_choice_evaluation_arrays<'a>(
     target_token_choices: &'a EvaluatedTargetTokenChoices,
     evaluation_arrays: &mut Vec<&'a MlxArray>,
@@ -313,6 +312,9 @@ pub(in crate::model) fn append_target_token_choice_evaluation_arrays<'a>(
     match target_token_choices {
         EvaluatedTargetTokenChoices::HighestLogit { argmax_token_ids } => {
             evaluation_arrays.push(argmax_token_ids);
+        }
+        EvaluatedTargetTokenChoices::PickedTokens { picked_token_ids } => {
+            evaluation_arrays.push(picked_token_ids);
         }
         EvaluatedTargetTokenChoices::TopKTopP {
             distribution_token_ids,
@@ -325,56 +327,6 @@ pub(in crate::model) fn append_target_token_choice_evaluation_arrays<'a>(
             evaluation_arrays.push(per_row_logits);
         }
     }
-}
-
-pub(in crate::model) fn build_target_token_choice_arrays(
-    runtime: &runtime_integration::MlxRuntime,
-    per_row_logits: &MlxArray,
-    target_token_choice: VerificationTokenChoice,
-    retain_raw_logits_for_constraints: bool,
-) -> Result<EvaluatedTargetTokenChoices, TextExecutionError> {
-    if retain_raw_logits_for_constraints {
-        let per_row_logits = if per_row_logits.dtype() == MlxDtype::Float32 {
-            per_row_logits.retain()?
-        } else {
-            runtime.astype(per_row_logits, MlxDtype::Float32)?
-        };
-        return Ok(EvaluatedTargetTokenChoices::RawLogits { per_row_logits });
-    }
-    match target_token_choice {
-        VerificationTokenChoice::HighestLogit => {
-            let argmax_token_ids =
-                runtime.astype(&runtime.argmax_axis(per_row_logits, -1)?, MlxDtype::UInt32)?;
-            Ok(EvaluatedTargetTokenChoices::HighestLogit { argmax_token_ids })
-        }
-        VerificationTokenChoice::TopKTopP {
-            temperature_thousandths,
-            top_k,
-            top_p_thousandths,
-        } => {
-            let (distribution_token_ids, distribution_probabilities) =
-                crate::gpu_token_sampling::sampling_distribution_rows(
-                    runtime,
-                    per_row_logits,
-                    temperature_thousandths,
-                    top_p_thousandths,
-                    top_k,
-                )
-                .map_err(crate::InferenceEngineError::from)
-                .map_err(sampling_failure)?;
-            Ok(EvaluatedTargetTokenChoices::TopKTopP {
-                distribution_token_ids,
-                distribution_probabilities,
-            })
-        }
-    }
-}
-
-fn sampling_failure(sampling_error: crate::InferenceEngineError) -> TextExecutionError {
-    TextExecutionError::from(runtime_integration::MlxRuntimeError::RuntimeOperation {
-        operation: "read the target's sampling distribution for a draft tree",
-        description: sampling_error.to_string(),
-    })
 }
 
 impl DraftRoundTarget for Qwen3_5TextModel {

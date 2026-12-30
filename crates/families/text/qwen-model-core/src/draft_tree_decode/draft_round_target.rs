@@ -8,6 +8,15 @@ use crate::model::draft_tree_verification::DraftTreeTarget;
 use crate::{PerformanceAttribution, RequestDecoderStateStack};
 use engine_core::speculative_decoding::tree_rows::TreeRows;
 
+/// Repetition-penalty parameters resolved on the GPU inside `vocabulary_top_k`
+/// when no structured-generation grammar mask requires host raw-logit readback
+/// (`#3645`).
+#[derive(Clone, Copy)]
+pub struct GpuRepetitionPenalty<'round> {
+    pub repetition_penalty_thousandths: u16,
+    pub penalized_token_ids: &'round [u32],
+}
+
 /// The tree one round verifies.
 pub struct RoundTree<'round> {
     pub tree_rows: &'round TreeRows,
@@ -18,10 +27,35 @@ pub struct RoundTree<'round> {
     /// How the target chooses its token after every verified row, folded into
     /// the verify pass's single evaluation so picking needs no extra GPU wait.
     pub target_token_choice: VerificationTokenChoice,
-    /// When `true` (structured generation or active repetition penalty), keep
-    /// `[1, rows, vocabulary]` float32 logits in the single GPU evaluation so
-    /// sequential per-row masking and penalization run along the matched chain.
+    /// Request-scoped `splitmix64` sampling seed for fused GPU keyed Gumbel-max
+    /// sampling (`#3645`).
+    pub keyed_seed: u64,
+    /// Optional device-side ancestor-aware repetition penalty (`#3645`).
+    pub gpu_repetition_penalty: Option<GpuRepetitionPenalty<'round>>,
+    /// When `true` (active structured generation grammar mask or unsupported
+    /// top-k/tree-row width), keep `[1, rows, vocabulary]` float32 logits in
+    /// the single GPU evaluation for sequential host verification.
     pub retain_raw_logits_for_constraints: bool,
+}
+
+impl<'round> RoundTree<'round> {
+    /// Builds an unconstrained greedy (`HighestLogit`) verification request.
+    #[must_use]
+    pub const fn greedy(
+        tree_rows: &'round TreeRows,
+        anchor_position: u32,
+        tap_layer_ids: &'round [i32],
+    ) -> Self {
+        Self {
+            tree_rows,
+            anchor_position,
+            tap_layer_ids,
+            target_token_choice: VerificationTokenChoice::HighestLogit,
+            keyed_seed: 0,
+            gpu_repetition_penalty: None,
+            retain_raw_logits_for_constraints: false,
+        }
+    }
 }
 
 /// Already-evaluated sampling arrays produced inside the verify pass's single
@@ -29,13 +63,17 @@ pub struct RoundTree<'round> {
 pub enum EvaluatedTargetTokenChoices {
     /// `[1, rows]` uint32 argmax token ids.
     HighestLogit { argmax_token_ids: MlxArray },
-    /// `[1, rows, top_k]` uint32 ids and float32 probabilities.
+    /// `[1, rows]` uint32 final picked token ids from fused GPU top-k + top-p
+    /// + optional ancestor repetition penalty + keyed Gumbel-max (`#3645`).
+    PickedTokens { picked_token_ids: MlxArray },
+    /// `[1, rows, top_k]` uint32 ids and float32 probabilities (fallback when
+    /// `top_k > 64`).
     TopKTopP {
         distribution_token_ids: MlxArray,
         distribution_probabilities: MlxArray,
     },
     /// `[1, rows, vocabulary]` float32 logits retained for sequential
-    /// structured-generation / repetition-penalty verification.
+    /// structured-generation verification.
     RawLogits { per_row_logits: MlxArray },
 }
 

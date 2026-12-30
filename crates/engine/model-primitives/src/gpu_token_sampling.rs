@@ -9,6 +9,7 @@ use runtime_integration::MlxRuntime;
 
 use mlx_bridge::MlxArray;
 
+mod keyed_top_k_sample;
 mod sampling_distribution;
 mod token_sampling_error;
 mod top_p_mask;
@@ -16,11 +17,16 @@ mod vocabulary_top_k;
 #[cfg(test)]
 #[path = "gpu_token_sampling/vocabulary_top_k_tests.rs"]
 mod vocabulary_top_k_tests;
+pub use keyed_top_k_sample::{
+    AncestorRepetitionPenalty, KeyedTopKSampleRequest, MAXIMUM_GPU_PENALIZED_TREE_ROWS,
+    build_seen_token_bitset, compute_row_ancestor_masks, vocabulary_top_k_keyed_sample,
+};
 pub use sampling_distribution::sampling_distribution_rows;
 pub use token_sampling_error::TokenSamplingError;
 pub use top_p_mask::apply_top_p_mask;
 pub use vocabulary_top_k::{
-    VocabularyTopKWithLogsumexp, vocabulary_top_k, vocabulary_top_k_with_values,
+    MAXIMUM_TOP_K, VocabularyTopKWithLogsumexp, merge_shortlist_chunks_top_k,
+    shortlist_logits_top_k_with_dynamic_merge, vocabulary_top_k, vocabulary_top_k_with_values,
     vocabulary_top_k_with_values_and_logsumexp,
 };
 
