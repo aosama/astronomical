@@ -345,3 +345,20 @@ test("should_filter_and_sort_flat_catalog_table_rows_across_kinds_ram_and_instal
     );
     assert.deepEqual(idsFor({ searchQuery: "ssd streaming" }), ["Beta-Large"]);
 });
+
+test("should_tag_both_pure_ane_and_hybrid_mlx_ane_models_with_apple_neural_engine", () => {
+    const scriptContext = createDownloadModelsContext();
+    const tagsFor = (entryOverrides) => {
+        [scriptContext.row] = catalogRowsFrom(scriptContext, [
+            validCatalogEntry(entryOverrides)
+        ]);
+        return JSON.parse(JSON.stringify(vm.runInContext("downloadModelsFactualTags(row)", scriptContext)));
+    };
+
+    assert.ok(tagsFor({
+        huggingface_id: "astronomical-test/Example-35B-MLX-ANE-vision-DFLASH2",
+        model_id: "Example-35B-MLX-ANE-vision-DFLASH2",
+    }).includes("Apple Neural Engine"));
+    assert.ok(tagsFor({ family: "bonsai_ane", model_id: "Ternary-Bonsai-2B" }).includes("Apple Neural Engine"));
+    assert.equal(tagsFor({ model_id: "Plane-35B-4bit" }).includes("Apple Neural Engine"), false);
+});

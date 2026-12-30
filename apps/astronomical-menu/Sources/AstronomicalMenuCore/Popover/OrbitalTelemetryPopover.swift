@@ -63,6 +63,9 @@ struct OrbitalTelemetryPopover: View {
         summaryMetric("Size on disk", statusDocument.modelDiskSizeTitle)
         residencySummary(statusDocument)
       }
+      if let neuralEngineCard = statusDocument.neuralEngineCardPresentation {
+        PopoverNeuralEngineCard(presentation: neuralEngineCard)
+      }
       notices(statusDocument)
       Divider()
       activityRows(statusDocument)

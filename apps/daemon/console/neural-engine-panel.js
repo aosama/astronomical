@@ -1,6 +1,7 @@
-// Owns what the Overview says about the Neural Engine, for someone who turned it on and
-// wants to know whether it is helping, whether it is worth its memory, and why it is not
-// running when it is not. Someone who left it off never sees any of this.
+// Owns what Observatory Home and Under the Hood show about the Apple Neural
+// Engine: hybrid ANE vision towers, dual-engine prompt prefill, and pure-ANE
+// models. Pure presentation builders stay DOM-free so every state is tested
+// directly in Node; renderers use textContent and createElement only.
 
 const BYTES_PER_GIGABYTE = 1073741824;
 const MILLISECONDS_PER_SECOND = 1000;
@@ -17,6 +18,16 @@ function formatEstimatedSavedTime(savedMilliseconds) {
         return `about ${totalMinutes} min ${totalSeconds % SECONDS_PER_MINUTE} s`;
     }
     return `about ${Math.floor(totalMinutes / MINUTES_PER_HOUR)} h ${totalMinutes % MINUTES_PER_HOUR} min`;
+}
+
+function formatNeuralEngineGigabytes(byteCount) {
+    if (!Number.isFinite(byteCount) || byteCount <= 0) { return "0.00 GB"; }
+    return (byteCount / BYTES_PER_GIGABYTE).toFixed(2) + " GB";
+}
+
+function formatNeuralEngineEncodingLabel(weightEncoding) {
+    if (weightEncoding === "dyn_w8") { return "DynW8 INT8"; }
+    return "FP16";
 }
 
 // A pure-ANE model runs 100% of every chunk on the Apple Neural Engine with no GPU path,
@@ -106,23 +117,317 @@ function neuralEngineSettingUpNote(prefill) {
         + "Your model is already serving on the GPU.";
 }
 
-// What the panel shows, apart from the page so every state can be tested without one.
-function neuralEnginePanelContent(statusDocument) {
-    const prefill = statusDocument.neural_engine_prefill;
-    if (!prefill || prefill.state === "off") { return { isVisible: false }; }
-    if (prefill.state !== "active") {
-        return { isVisible: true, tiles: null, note: neuralEngineSettingUpNote(prefill) };
+function neuralEngineVisionBucketEntries(vision) {
+    const buckets = Array.isArray(vision?.patch_buckets) ? vision.patch_buckets : [];
+    const isBusy = vision.state === "encoding" || vision.state === "compiling";
+    return buckets.map((patchCount) => {
+        const isActive = isBusy && vision.active_bucket_patches === patchCount;
+        const isLastUsed = !isActive && vision.last_bucket_patches === patchCount;
+        const state = isActive ? "active" : isLastUsed ? "last-used" : "standby";
+        const visualTokens = Math.max(1, Math.round(patchCount / 4));
+        const approximateSidePixels = Math.round(Math.sqrt(patchCount) * 16);
+        let stateLabel = "Standby";
+        if (isActive) {
+            stateLabel = vision.state === "compiling" ? "Compiling" : "Encoding";
+        } else if (isLastUsed) {
+            stateLabel = typeof vision.last_encode_ms === "number"
+                ? `Last · ${vision.last_encode_ms} ms`
+                : "Last used";
+        }
+        return {
+            patchCount,
+            patchLabel: patchCount.toLocaleString(),
+            visualTokensLabel: `${visualTokens.toLocaleString()} vis tok`,
+            resolutionLabel: `~${approximateSidePixels}² px`,
+            state,
+            stateLabel,
+        };
+    });
+}
+
+function neuralEngineGpuCardSummary(statusDocument, isPureAne) {
+    if (isPureAne) {
+        return { primary: "0% GPU", detail: "GPU memory and compute stay completely free" };
     }
-    const totals = (statusDocument.serving_session && statusDocument.serving_session.neural_engine) || {};
+    const lastReplySpeed = statusDocument.last_reply_generation_tok_per_second;
+    const avgSpeed = statusDocument.serving_session?.average_generation_tok_per_second || 0;
+    const speed = (typeof lastReplySpeed === "number" && lastReplySpeed > 0) ? lastReplySpeed : avgSpeed;
+    const residencyLayers = statusDocument.expert_residency?.total_layer_count || 0;
+    const draftMode = statusDocument.draft_model?.state === "drafting" ? " + DFlash" : "";
+    const layerText = residencyLayers > 0 ? `${residencyLayers}L MoE${draftMode}` : `MLX Metal${draftMode}`;
+    return {
+        primary: speed > 0 ? `${Math.round(speed)} tok/s` : layerText,
+        detail: speed > 0 ? `${layerText} · Language & decoding` : "Language model & speculative decoding",
+    };
+}
+
+function neuralEngineSsdCardSummary(statusDocument) {
+    const isSsdPromptCacheActive = statusDocument.astro_ssd_prompt_cache?.active === true;
+    const ssdPromptCacheHits = statusDocument.astro_ssd_prompt_cache?.hits || 0;
+    const residency = statusDocument.expert_residency;
+    const hasExpertsOnSsd = residency && residency.complete_expert_payload_byte_count > 0
+        ? residency.resident_expert_payload_bytes < residency.complete_expert_payload_byte_count
+        : statusDocument.expert_memory_mode === "paged";
+    if (hasExpertsOnSsd) {
+        return {
+            primary: "SSD Streaming",
+            detail: isSsdPromptCacheActive
+                ? "Experts on demand + prompt cache"
+                : "Streaming cold experts from NVMe SSD",
+        };
+    }
+    if (isSsdPromptCacheActive) {
+        return {
+            primary: ssdPromptCacheHits > 0
+                ? `${ssdPromptCacheHits.toLocaleString()} cache hits`
+                : "Prompt cache",
+            detail: "Saves processed text & image embeddings on SSD",
+        };
+    }
+    return { primary: "NVMe SSD", detail: "Fast local storage ready" };
+}
+
+function neuralEngineVisionPanelContent(statusDocument, vision) {
+    const savedGb = formatNeuralEngineGigabytes(vision.gpu_memory_saved_bytes);
+    const encodingLabel = formatNeuralEngineEncodingLabel(vision.weight_encoding);
+    const isBusy = vision.state === "encoding" || vision.state === "compiling"
+        || (statusDocument.activity === "prompt_processing" && statusDocument.progress?.phase === "encoding_images");
+    const idleLabel = vision.loaded_bucket_count === 0
+        ? "0 MB idle"
+        : `${vision.loaded_bucket_count} bucket${vision.loaded_bucket_count === 1 ? "" : "s"} resident`;
+    let statusBadge = `${vision.layer_count}L Vision · ${idleLabel}`;
+    if (vision.state === "compiling") {
+        statusBadge = "Compiling on ANE";
+    } else if (vision.state === "encoding" && vision.active_bucket_patches) {
+        statusBadge = `Encoding · ${vision.active_bucket_patches.toLocaleString()}p`;
+    } else if (isBusy) {
+        statusBadge = "Encoding on ANE";
+    }
+
+    const imagesCount = vision.images_encoded_count || 0;
+    const visualTokens = vision.visual_tokens_encoded_count || 0;
+    const avgMs = imagesCount > 0 ? Math.round((vision.total_encode_ms || 0) / imagesCount) : null;
+    const workTile = imagesCount > 0
+        ? {
+            value: `${imagesCount.toLocaleString()} ${imagesCount === 1 ? "image" : "images"}`,
+            detail: `${visualTokens.toLocaleString()} visual tokens · 100% on ANE`,
+        }
+        : {
+            value: "Ready",
+            detail: `${(vision.patch_buckets || []).length} compiled buckets · waits for first image`,
+        };
+    const speedTile = typeof vision.last_encode_ms === "number"
+        ? {
+            value: `${vision.last_encode_ms} ms`,
+            detail: `last image · avg ${avgMs} ms · bucket ${(vision.last_bucket_patches || 0).toLocaleString()}`,
+        }
+        : {
+            value: encodingLabel,
+            detail: `${vision.layer_count}-layer ViT · 0 ops on GPU`,
+        };
+    const savedTile = {
+        value: savedGb,
+        detail: `Kept off MLX GPU · ${idleLabel}`,
+    };
+    const gpuCard = neuralEngineGpuCardSummary(statusDocument, false);
+    const ssdCard = neuralEngineSsdCardSummary(statusDocument);
+    const aneDetail = isBusy
+        ? "Running all vision blocks on ANE while GPU stays free"
+        : imagesCount > 0
+            ? `${imagesCount.toLocaleString()} ${imagesCount === 1 ? "image" : "images"} encoded · ${idleLabel}`
+            : `-${savedGb} GPU RAM saved · ${idleLabel}`;
+
+    const note = isBusy
+        ? `Encoding image patches across all ${vision.layer_count} Vision Transformer blocks directly on the Apple Neural Engine (${encodingLabel}) with zero GPU compute.`
+        : `All ${vision.layer_count} Vision Transformer blocks run 100% on the Apple Neural Engine (${encodingLabel}), saving ${savedGb} of unified GPU memory and releasing bucket handles back to 0 MB after each image.`;
+
     return {
         isVisible: true,
+        mode: "vision",
+        isLive: isBusy,
+        statusBadge,
+        scopeText: "Tri-silicon hardware pipeline · live",
+        triSilicon: {
+            ane: { primary: `${vision.layer_count}L Vision (${encodingLabel})`, detail: aneDetail },
+            gpu: gpuCard,
+            ssd: ssdCard,
+        },
+        tileLabels: {
+            speed: "ANE vision speed",
+            work: "Images on ANE",
+            saved: "GPU memory saved",
+        },
+        tiles: {
+            speed: speedTile,
+            work: workTile,
+            saved: savedTile,
+        },
+        buckets: neuralEngineVisionBucketEntries(vision),
+        note,
+    };
+}
+
+// What the Overview panel shows, apart from the page so every state can be tested without one.
+function neuralEnginePanelContent(statusDocument) {
+    const prefill = statusDocument?.neural_engine_prefill;
+    const vision = statusDocument?.neural_engine_vision;
+    const hasPrefill = Boolean(prefill && prefill.state !== "off");
+    if (!hasPrefill && vision) {
+        return neuralEngineVisionPanelContent(statusDocument, vision);
+    }
+    if (!hasPrefill) { return { isVisible: false }; }
+    if (prefill.state !== "active") {
+        return {
+            isVisible: true,
+            mode: "prefill",
+            isLive: prefill.state === "preparing",
+            statusBadge: prefill.state === "preparing" ? "Preparing ANE" : "On GPU",
+            scopeText: "Work and time since launch",
+            triSilicon: null,
+            tileLabels: { speed: "Prompt speed", work: "Work done", saved: "Time saved" },
+            tiles: null,
+            buckets: [],
+            note: neuralEngineSettingUpNote(prefill),
+        };
+    }
+    const totals = (statusDocument.serving_session && statusDocument.serving_session.neural_engine) || {};
+    const isPureAne = isPureNeuralEngineModel(prefill);
+    const isWorking = Boolean(statusDocument.activity) && statusDocument.activity !== "idle";
+    return {
+        isVisible: true,
+        mode: isPureAne ? "pure_ane" : "prefill",
+        isLive: isPureAne ? isWorking : statusDocument.activity === "prompt_processing",
+        statusBadge: isPureAne
+            ? "100% ANE · 0% GPU"
+            : prefill.measured_speed_percent
+                ? `Engaged · ${(prefill.measured_speed_percent / 100).toFixed(2)}×`
+                : "Measuring engines",
+        scopeText: "Work and time since launch",
+        triSilicon: {
+            ane: {
+                primary: isPureAne ? "100% Neural Engine" : "Dual-Engine Prefill",
+                detail: isPureAne ? `${prefill.layer_program_count || 0} layers on ANE` : "Shares long prompts with GPU",
+            },
+            gpu: neuralEngineGpuCardSummary(statusDocument, isPureAne),
+            ssd: neuralEngineSsdCardSummary(statusDocument),
+        },
+        tileLabels: { speed: "Prompt speed", work: "Work done", saved: "Time saved" },
         tiles: {
             speed: neuralEngineSpeedTile(prefill),
             work: neuralEngineWorkTile(prefill, totals),
             saved: neuralEngineSavedTile(prefill, totals),
         },
+        buckets: vision ? neuralEngineVisionBucketEntries(vision) : [],
         note: neuralEngineActiveNote(statusDocument, prefill, totals),
     };
+}
+
+// Pure presentation for the Under the Hood Apple Neural Engine hardware section.
+function underTheHoodNeuralEngineContent(statusDocument) {
+    const vision = statusDocument?.neural_engine_vision;
+    const prefill = statusDocument?.neural_engine_prefill;
+    if (vision) {
+        const savedGb = formatNeuralEngineGigabytes(vision.gpu_memory_saved_bytes);
+        const encodingLabel = formatNeuralEngineEncodingLabel(vision.weight_encoding);
+        const isBusy = vision.state === "encoding" || vision.state === "compiling"
+            || (statusDocument.activity === "prompt_processing" && statusDocument.progress?.phase === "encoding_images");
+        const imagesCount = vision.images_encoded_count || 0;
+        const visualTokens = vision.visual_tokens_encoded_count || 0;
+        const avgMs = imagesCount > 0 ? Math.round((vision.total_encode_ms || 0) / imagesCount) : null;
+        const idleText = vision.loaded_bucket_count === 0
+            ? "0 MB idle"
+            : `${vision.loaded_bucket_count} loaded`;
+        const gpuCard = neuralEngineGpuCardSummary(statusDocument, false);
+        const ssdCard = neuralEngineSsdCardSummary(statusDocument);
+        return {
+            isVisible: true,
+            isLive: isBusy,
+            hasEncoded: imagesCount > 0,
+            statusBadge: vision.state === "compiling"
+                ? "Compiling vision on ANE"
+                : vision.state === "encoding" && vision.active_bucket_patches
+                    ? `Encoding bucket ${vision.active_bucket_patches.toLocaleString()} · 0 W GPU`
+                    : `${vision.layer_count}-Layer ViT · 100% Neural Engine`,
+            summary: `This model's ${vision.layer_count}-layer Vision Transformer (${encodingLabel}) runs entirely on the Apple Neural Engine, freeing ${savedGb} of unified GPU memory for the language layers below.`,
+            layerCount: vision.layer_count,
+            layerHeading: `${vision.layer_count} Vision Transformer blocks + 2×2 spatial merger on Apple Neural Engine`,
+            showsMergerChip: true,
+            buckets: neuralEngineVisionBucketEntries(vision),
+            bucketCaption: `${(vision.patch_buckets || []).length} multi-function buckets · ${encodingLabel} · 0 ops off ANE`,
+            facts: [
+                {
+                    label: "GPU memory saved",
+                    value: savedGb,
+                    detail: "Vision weights kept out of MLX GPU ceiling",
+                },
+                {
+                    label: "Images on ANE",
+                    value: imagesCount > 0 ? imagesCount.toLocaleString() : "0",
+                    detail: imagesCount > 0
+                        ? `${visualTokens.toLocaleString()} visual tokens produced on ANE`
+                        : "Ready for the first image request",
+                },
+                {
+                    label: "ANE vision speed",
+                    value: typeof vision.last_encode_ms === "number" ? `${vision.last_encode_ms} ms` : "—",
+                    detail: avgMs !== null
+                        ? `Avg ${avgMs} ms · last bucket ${(vision.last_bucket_patches || 0).toLocaleString()}p`
+                        : "Measured on the first encoded image",
+                },
+                {
+                    label: "Memory after image",
+                    value: idleText,
+                    detail: vision.loaded_bucket_count === 0
+                        ? "Core ML handles released to macOS between images"
+                        : "Bucket handle active for current encode",
+                },
+            ],
+            flow: {
+                ane: { role: `${vision.layer_count}L Vision Tower`, detail: `${savedGb} off GPU · ${encodingLabel}` },
+                gpu: { role: gpuCard.primary, detail: gpuCard.detail },
+                ssd: { role: ssdCard.primary, detail: ssdCard.detail },
+            },
+        };
+    }
+
+    if (prefill && prefill.state === "active") {
+        const isPureAne = isPureNeuralEngineModel(prefill);
+        const totals = (statusDocument.serving_session && statusDocument.serving_session.neural_engine) || {};
+        const memoryGb = formatNeuralEngineGigabytes(prefill.measured_memory_bytes || 0);
+        const gpuCard = neuralEngineGpuCardSummary(statusDocument, isPureAne);
+        const ssdCard = neuralEngineSsdCardSummary(statusDocument);
+        const promptTokens = totals.prompt_token_count || 0;
+        const aneTokens = totals.neural_engine_token_count || 0;
+        return {
+            isVisible: true,
+            isLive: isPureAne
+                ? Boolean(statusDocument.activity) && statusDocument.activity !== "idle"
+                : statusDocument.activity === "prompt_processing",
+            hasEncoded: aneTokens > 0,
+            statusBadge: isPureAne ? "Pure ANE · 0% GPU" : "Dual-Engine Prefill",
+            summary: isPureAne
+                ? `All ${prefill.layer_program_count || 0} layers execute on the Apple Neural Engine using ${memoryGb}, keeping the GPU completely free.`
+                : `${prefill.layer_program_count || 0} layer programs accelerate long prompts beside the GPU.`,
+            layerCount: prefill.layer_program_count || 0,
+            layerHeading: `${prefill.layer_program_count || 0} decoder layer programs on Apple Neural Engine`,
+            showsMergerChip: false,
+            buckets: [],
+            bucketCaption: "",
+            facts: [
+                { label: "ANE program memory", value: memoryGb, detail: isPureAne ? "0% GPU memory used" : "Dedicated Core ML programs" },
+                { label: "ANE tokens processed", value: aneTokens.toLocaleString(), detail: promptTokens > 0 ? `of ${promptTokens.toLocaleString()} prompt tokens` : "Since launch" },
+                { label: "Execution mode", value: isPureAne ? "100% ANE" : neuralEngineSpeedTile(prefill).value, detail: isPureAne ? "GPU stays free" : "Compared with GPU alone" },
+                { label: "Time saved", value: neuralEngineSavedTile(prefill, totals).value, detail: neuralEngineSavedTile(prefill, totals).detail },
+            ],
+            flow: {
+                ane: { role: isPureAne ? "Full Model on ANE" : "Prompt Prefill Offload", detail: `${prefill.layer_program_count || 0} compiled programs` },
+                gpu: { role: gpuCard.primary, detail: gpuCard.detail },
+                ssd: { role: ssdCard.primary, detail: ssdCard.detail },
+            },
+        };
+    }
+
+    return { isVisible: false };
 }
 
 // While the engines are being compared they alternate chunk by chunk, so this holds one
@@ -143,9 +448,45 @@ function neuralEnginePhaseSuffix(statusDocument) {
     }
 }
 
-function renderNeuralEngineTile(tileName, tile) {
-    document.getElementById(`neural-engine-${tileName}`).textContent = tile.value;
-    document.getElementById(`neural-engine-${tileName}-detail`).textContent = tile.detail;
+function setNeuralEngineText(elementId, nextText) {
+    const element = document.getElementById(elementId);
+    if (element && element.textContent !== nextText) {
+        element.textContent = nextText;
+    }
+}
+
+function renderNeuralEngineTile(tileName, label, tile) {
+    if (label) { setNeuralEngineText(`neural-engine-${tileName}-label`, label); }
+    setNeuralEngineText(`neural-engine-${tileName}`, tile.value);
+    setNeuralEngineText(`neural-engine-${tileName}-detail`, tile.detail);
+}
+
+function renderNeuralEngineTriSilicon(triSilicon) {
+    const strip = document.getElementById("neural-engine-tri-silicon");
+    if (!strip) { return; }
+    strip.hidden = !triSilicon;
+    if (!triSilicon) { return; }
+    for (const key of ["ane", "gpu", "ssd"]) {
+        setNeuralEngineText(`neural-engine-card-${key}-primary`, triSilicon[key].primary);
+        setNeuralEngineText(`neural-engine-card-${key}-detail`, triSilicon[key].detail);
+    }
+}
+
+function renderNeuralEngineOverviewBuckets(buckets) {
+    const row = document.getElementById("neural-engine-overview-buckets");
+    const list = document.getElementById("neural-engine-overview-bucket-list");
+    if (!row || !list) { return; }
+    const hasBuckets = Array.isArray(buckets) && buckets.length > 0;
+    row.hidden = !hasBuckets;
+    if (!hasBuckets) { return; }
+    const pills = buckets.map((bucket) => {
+        const pill = document.createElement("span");
+        pill.className = "neural-engine-bucket-pill";
+        pill.dataset.bucketState = bucket.state;
+        pill.textContent = `${bucket.patchLabel}p · ${bucket.stateLabel}`;
+        return pill;
+    });
+    list.replaceChildren(...pills);
 }
 
 function renderNeuralEnginePanel(statusDocument) {
@@ -154,11 +495,115 @@ function renderNeuralEnginePanel(statusDocument) {
     const content = neuralEnginePanelContent(statusDocument);
     panel.hidden = !content.isVisible;
     if (!content.isVisible) { return; }
-    document.getElementById("neural-engine-tiles").hidden = !content.tiles;
-    document.getElementById("neural-engine-note").textContent = content.note;
+    panel.dataset.live = content.isLive ? "true" : "false";
+    const pill = document.getElementById("neural-engine-status-pill");
+    if (pill) {
+        pill.hidden = !content.statusBadge;
+        pill.dataset.live = content.isLive ? "true" : "false";
+        pill.textContent = content.statusBadge || "";
+    }
+    if (content.scopeText) { setNeuralEngineText("neural-engine-scope", content.scopeText); }
+    renderNeuralEngineTriSilicon(content.triSilicon);
+    const tilesElement = document.getElementById("neural-engine-tiles");
+    if (tilesElement) { tilesElement.hidden = !content.tiles; }
+    setNeuralEngineText("neural-engine-note", content.note);
     if (content.tiles) {
-        renderNeuralEngineTile("speed", content.tiles.speed);
-        renderNeuralEngineTile("work", content.tiles.work);
-        renderNeuralEngineTile("saved", content.tiles.saved);
+        const labels = content.tileLabels || {};
+        renderNeuralEngineTile("speed", labels.speed, content.tiles.speed);
+        renderNeuralEngineTile("work", labels.work, content.tiles.work);
+        renderNeuralEngineTile("saved", labels.saved, content.tiles.saved);
+    }
+    renderNeuralEngineOverviewBuckets(content.buckets);
+}
+
+let renderedUthAneLayerCount = -1;
+let renderedUthAneMergerChip = false;
+
+function renderUnderTheHoodAneLayers(content) {
+    const section = document.getElementById("uth-ane-layer-section");
+    const strip = document.getElementById("uth-ane-layer-strip");
+    if (!section || !strip) { return; }
+    const layerCount = Math.min(Math.max(content.layerCount || 0, 0), 64);
+    section.hidden = layerCount === 0;
+    if (layerCount === 0) { return; }
+    setNeuralEngineText("uth-ane-layer-heading", content.layerHeading);
+    if (renderedUthAneLayerCount === layerCount && renderedUthAneMergerChip === Boolean(content.showsMergerChip)) {
+        return;
+    }
+    renderedUthAneLayerCount = layerCount;
+    renderedUthAneMergerChip = Boolean(content.showsMergerChip);
+    const children = [];
+    for (let layerIndex = 0; layerIndex < layerCount; layerIndex += 1) {
+        const bar = document.createElement("span");
+        bar.className = "uth-ane-layer-bar";
+        bar.style.setProperty("--layer-index", String(layerIndex));
+        bar.title = `Neural Engine block ${layerIndex}`;
+        children.push(bar);
+    }
+    if (content.showsMergerChip) {
+        const merger = document.createElement("span");
+        merger.className = "uth-ane-merger-chip";
+        merger.textContent = "2×2 Merger";
+        children.push(merger);
+    }
+    strip.replaceChildren(...children);
+}
+
+function renderUnderTheHoodAneBuckets(content) {
+    const section = document.getElementById("uth-ane-bucket-section");
+    const grid = document.getElementById("uth-ane-bucket-grid");
+    if (!section || !grid) { return; }
+    const hasBuckets = Array.isArray(content.buckets) && content.buckets.length > 0;
+    section.hidden = !hasBuckets;
+    if (!hasBuckets) { return; }
+    setNeuralEngineText("uth-ane-bucket-caption", content.bucketCaption);
+    const cards = content.buckets.map((bucket) => {
+        const card = document.createElement("div");
+        card.className = "uth-ane-bucket-card";
+        card.dataset.bucketState = bucket.state;
+        const top = document.createElement("div");
+        top.className = "uth-ane-bucket-top";
+        const patches = document.createElement("span");
+        patches.className = "uth-ane-bucket-patches";
+        patches.textContent = `${bucket.patchLabel}p`;
+        const stateBadge = document.createElement("span");
+        stateBadge.className = "uth-ane-bucket-state";
+        stateBadge.textContent = bucket.stateLabel;
+        top.replaceChildren(patches, stateBadge);
+        const meta = document.createElement("span");
+        meta.className = "uth-ane-bucket-meta";
+        meta.textContent = `${bucket.visualTokensLabel} · ${bucket.resolutionLabel}`;
+        card.replaceChildren(top, meta);
+        return card;
+    });
+    grid.replaceChildren(...cards);
+}
+
+function renderUnderTheHoodNeuralEngine(statusDocument) {
+    const panel = document.getElementById("under-the-hood-ane-panel");
+    if (!panel) { return; }
+    const content = underTheHoodNeuralEngineContent(statusDocument);
+    panel.hidden = !content.isVisible;
+    if (!content.isVisible) { return; }
+    panel.dataset.live = content.isLive ? "true" : "false";
+    panel.dataset.hasEncoded = content.hasEncoded ? "true" : "false";
+    const pill = document.getElementById("uth-ane-status-pill");
+    if (pill) {
+        pill.dataset.live = content.isLive ? "true" : "false";
+        pill.textContent = content.statusBadge;
+    }
+    setNeuralEngineText("uth-ane-summary", content.summary);
+    renderUnderTheHoodAneLayers(content);
+    renderUnderTheHoodAneBuckets(content);
+    (content.facts || []).forEach((fact, factIndex) => {
+        setNeuralEngineText(`uth-ane-fact-label-${factIndex}`, fact.label);
+        setNeuralEngineText(`uth-ane-fact-value-${factIndex}`, fact.value);
+        setNeuralEngineText(`uth-ane-fact-detail-${factIndex}`, fact.detail);
+    });
+    if (content.flow) {
+        for (const key of ["ane", "gpu", "ssd"]) {
+            setNeuralEngineText(`uth-ane-flow-${key}-role`, content.flow[key].role);
+            setNeuralEngineText(`uth-ane-flow-${key}-detail`, content.flow[key].detail);
+        }
     }
 }

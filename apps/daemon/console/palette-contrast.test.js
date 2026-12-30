@@ -9,7 +9,7 @@ const path = require("node:path");
 const test = require("node:test");
 
 const MINIMUM_TEXT_CONTRAST = 4.5;
-const TEXT_TOKENS = ["--ink", "--ink-2", "--ink-3", "--accent-text", "--danger", "--data", "--memory-context", "--ok", "--warn"];
+const TEXT_TOKENS = ["--ink", "--ink-2", "--ink-3", "--accent-text", "--danger", "--data", "--memory-context", "--ok", "--warn", "--ane"];
 const GROUND_TOKENS = ["--ground", "--surface", "--sunk"];
 
 const consoleStylesheet = fs.readFileSync(path.join(__dirname, "console.css"), "utf8");
@@ -44,7 +44,7 @@ function contrastRatio(firstHexColour, secondHexColour) {
 
 function pairsBelowMinimum(palette) {
     const failingPairs = [];
-    const checkedPairs = [["--accent-ink", "--accent"]];
+    const checkedPairs = [["--accent-ink", "--accent"], ["--ane-ink", "--ane"]];
     for (const textToken of TEXT_TOKENS) {
         for (const groundToken of GROUND_TOKENS) {
             checkedPairs.push([textToken, groundToken]);

@@ -81,6 +81,13 @@ extension DaemonStatusDocument {
       return activity == "idle" ? neuralEnginePrefill?.menuBarTitle ?? "" : ""
     }
     if progress.isPromptPreparationPhase {
+      if progress.phase == "encoding_images", let neuralEngineVision {
+        if neuralEngineVision.isCompiling { return "ANE · Compiling" }
+        if progress.totalUnitCount > 0 {
+          return "ANE · Images \(progress.steadyWidthPercentageTitle)"
+        }
+        return "ANE · Image"
+      }
       if progress.totalUnitCount > 0 {
         return "\(progress.shortPromptPreparationTitle) \(progress.steadyWidthPercentageTitle)"
       }

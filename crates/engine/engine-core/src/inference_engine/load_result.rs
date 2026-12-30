@@ -1,6 +1,6 @@
 use ipc_protocol::{
     CustomMetalKernelReport, DraftModelStatus, ExpertMemoryMode, NeuralEnginePrefillStatus,
-    ParallelSlotsStatus, PromptProcessingChunkReport,
+    NeuralEngineVisionStatus, ParallelSlotsStatus, PromptProcessingChunkReport,
 };
 use memory_policy::placement::EnginePlacement;
 
@@ -16,6 +16,8 @@ pub struct EngineLoadResult {
     engine_placement: Option<EnginePlacement>,
     minimum_mlx_memory_ceiling_bytes: u64,
     neural_engine_prefill_status: NeuralEnginePrefillStatus,
+    /// `None` for models without a pre-baked Apple Neural Engine vision tower.
+    neural_engine_vision_status: Option<NeuralEngineVisionStatus>,
     /// `None` for an engine that never looks for a drafter, so it announces nothing.
     draft_model_status: Option<DraftModelStatus>,
     /// `None` for an engine without custom Metal kernels, so it announces nothing.
@@ -34,6 +36,7 @@ impl EngineLoadResult {
             engine_placement: None,
             minimum_mlx_memory_ceiling_bytes: 1,
             neural_engine_prefill_status: NeuralEnginePrefillStatus::Off,
+            neural_engine_vision_status: None,
             draft_model_status: None,
             custom_metal_kernel_report: None,
             prompt_processing_chunk_report: None,
@@ -122,6 +125,30 @@ impl EngineLoadResult {
         Some(ipc_protocol::WorkerEvent::NeuralEnginePrefillChanged {
             neural_engine_prefill: self.neural_engine_prefill_status.clone(),
         })
+    }
+
+    /// Sets the loaded model's pre-baked Apple Neural Engine vision tower
+    /// status, when the model ships an ANE vision sidecar.
+    #[must_use]
+    pub fn with_neural_engine_vision_status(
+        mut self,
+        neural_engine_vision_status: Option<NeuralEngineVisionStatus>,
+    ) -> Self {
+        self.neural_engine_vision_status = neural_engine_vision_status;
+        self
+    }
+
+    /// The event announcing an Apple Neural Engine vision tower, or `None`
+    /// for models without one.
+    #[must_use]
+    pub fn neural_engine_vision_event(&self) -> Option<ipc_protocol::WorkerEvent> {
+        self.neural_engine_vision_status
+            .clone()
+            .map(
+                |neural_engine_vision| ipc_protocol::WorkerEvent::NeuralEngineVisionChanged {
+                    neural_engine_vision,
+                },
+            )
     }
 
     /// Sets what the engine found when it looked for a drafter.
@@ -215,6 +242,7 @@ impl EngineLoadResult {
     pub fn engine_status_events(&self) -> Vec<ipc_protocol::WorkerEvent> {
         let mut engine_status_events = Vec::new();
         engine_status_events.extend(self.neural_engine_prefill_event());
+        engine_status_events.extend(self.neural_engine_vision_event());
         engine_status_events.extend(self.draft_model_event());
         engine_status_events.extend(self.custom_metal_kernels_event());
         engine_status_events.extend(self.prompt_processing_chunk_event());

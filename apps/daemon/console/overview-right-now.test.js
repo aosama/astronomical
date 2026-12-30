@@ -104,3 +104,14 @@ test("should_hide_the_card_without_a_model_a_size_or_a_limit", () => {
     assert.equal(presentationFor({ ...streamingStatusDocument(), ready_model_size_bytes: 0 }, null), null);
     assert.equal(presentationFor({ ...streamingStatusDocument(), mlx_memory_ceiling_bytes: 0 }, null), null);
 });
+
+test("should_attach_an_ane_badge_for_hybrid_ane_vision_and_pure_ane_models", () => {
+    const hybrid = presentationFor({
+        ...streamingStatusDocument(),
+        neural_engine_vision: { layer_count: 27, gpu_memory_saved_bytes: 893142496 },
+    }, null);
+    assert.equal(hybrid.aneBadge, "Apple Neural Engine · 27L Vision (-0.83 GB GPU)");
+
+    const gpuOnly = presentationFor(streamingStatusDocument(), null);
+    assert.equal(gpuOnly.aneBadge, null);
+});

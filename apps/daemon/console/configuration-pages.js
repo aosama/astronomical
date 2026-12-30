@@ -338,8 +338,13 @@ function createInstalledModelNameCell(entry, catalogRow) {
     }
     if (catalogRow && typeof downloadModelsFactualTags === "function") {
         for (const tagText of downloadModelsFactualTags(catalogRow)) {
-            metaLine.append(configurationElement("span", "download-models-table-tag", tagText));
+            const tagClass = tagText === "Apple Neural Engine"
+                ? "download-models-table-tag download-models-table-tag-ane"
+                : "download-models-table-tag";
+            metaLine.append(configurationElement("span", tagClass, tagText));
         }
+    } else if (!catalogRow && /(?:^|[-_])ane(?:$|[-_])/i.test(entry.id || "")) {
+        metaLine.append(configurationElement("span", "download-models-table-tag download-models-table-tag-ane", "Apple Neural Engine"));
     }
     if (catalogRow && typeof isDownloadModelsRowInHuggingFaceFolder === "function"
         && isDownloadModelsRowInHuggingFaceFolder(catalogRow)) {
@@ -347,7 +352,21 @@ function createInstalledModelNameCell(entry, catalogRow) {
     } else if (!catalogRow) {
         metaLine.append(configurationElement("span", "download-models-table-tag", "Local folder"));
     }
-    modelCell.append(titleLine, metaLine, createInstalledModelFinderLine(entry, catalogRow));
+    const modelCellChildren = [titleLine, metaLine];
+    if (isInstalledEntryLoaded(entry) && typeof loadedNeuralEngineVision === "object" && loadedNeuralEngineVision) {
+        const savedGb = ((loadedNeuralEngineVision.gpu_memory_saved_bytes || 0) / 1073741824).toFixed(2) + " GB";
+        const imagesCount = loadedNeuralEngineVision.images_encoded_count || 0;
+        const imagesSuffix = imagesCount > 0
+            ? ` · ${imagesCount} ${imagesCount === 1 ? "image" : "images"} encoded`
+            : "";
+        modelCellChildren.push(configurationElement(
+            "p",
+            "download-models-installed-ane-note",
+            `Apple Neural Engine: ${loadedNeuralEngineVision.layer_count}-layer vision tower · -${savedGb} GPU${imagesSuffix}`
+        ));
+    }
+    modelCellChildren.push(createInstalledModelFinderLine(entry, catalogRow));
+    modelCell.append(...modelCellChildren);
     return modelCell;
 }
 

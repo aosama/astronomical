@@ -461,6 +461,7 @@ fn publish_staged_model_swap(
     replacement_health_snapshot.expert_memory_mode = expert_memory_mode;
     // The replacement announces its own Neural Engine status right after this.
     replacement_health_snapshot.neural_engine_prefill = None;
+    replacement_health_snapshot.neural_engine_vision = None;
     if let Some(runtime_configuration) = runtime_configuration {
         replacement_health_snapshot.worker_runtime_feature_configuration =
             Some(runtime_configuration);

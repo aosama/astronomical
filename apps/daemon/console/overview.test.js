@@ -622,3 +622,30 @@ test("should_surface_worker_reported_prompt_preparation_stages_on_overview", () 
     assert.equal(preparing.fillPercent, 0);
     assert.equal(preparing.detail, "0.4 s");
 });
+
+test("should_surface_neural_engine_vision_encoding_state_and_model_fact_on_overview", () => {
+    const context = createConsoleContext();
+    const aneEncoding = evaluate(context, "overviewNowPresentation(statusForTest)", {
+        statusForTest: {
+            status: "ready",
+            activity: "prompt_processing",
+            ready_model_id: "Qwen4-35B-A3B-Unsloth-4bit-MLX-ANE-vision-DFLASH2",
+            neural_engine_vision: { layer_count: 27, gpu_memory_saved_bytes: 893142496, state: "encoding" },
+            progress: { phase: "encoding_images", completed_steps: 1, total_steps: 2, elapsed_ms: 800 }
+        }
+    });
+    assert.equal(aneEncoding.stateLabel, "Encoding images · Neural Engine");
+    assert.equal(aneEncoding.engine, "ane");
+
+    const facts = evaluate(context, "overviewModelFacts(statusForTest, listingForTest, null)", {
+        statusForTest: {
+            ready_model_id: "Qwen4-35B-A3B-Unsloth-4bit-MLX-ANE-vision-DFLASH2",
+            neural_engine_vision: { layer_count: 27, gpu_memory_saved_bytes: 893142496, state: "ready" }
+        },
+        listingForTest: { supported_endpoints: ["/v1/chat/completions"], input_modalities: ["text", "image"] }
+    });
+    assert.deepEqual(
+        facts.find((fact) => fact.label === "Vision"),
+        { label: "Vision", value: "Apple Neural Engine (27 layers · 0.83 GB off GPU)" }
+    );
+});

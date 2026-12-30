@@ -342,6 +342,7 @@ fn observe_sweep_worker_event(
         | WorkerEvent::GenerationFinalized { .. }
         | WorkerEvent::ExpertMemoryModeChanged { .. }
         | WorkerEvent::NeuralEnginePrefillChanged { .. }
+        | WorkerEvent::NeuralEngineVisionChanged { .. }
         | WorkerEvent::DraftModelChanged { .. }
         | WorkerEvent::CustomMetalKernelsChanged { .. }
         | WorkerEvent::PromptProcessingChunkChanged { .. }

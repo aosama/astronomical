@@ -49,7 +49,7 @@ impl InferenceEngine for ProgressReportingEngine {
     ) -> Result<EngineLoadResult, InferenceEngineError> {
         if let Some(sender) = progress_sender {
             for update in &self.updates {
-                let _ = sender.send(*update);
+                let _ = sender.send(update.clone());
             }
             // Drop the sender before awaiting load so tests cover the closed-channel path.
             drop(sender);
@@ -75,7 +75,7 @@ impl InferenceEngine for ProgressReportingEngine {
     ) -> Result<EngineGenerationStart, InferenceEngineError> {
         if let Some(sender) = progress_sender {
             for update in &self.updates {
-                let _ = sender.send(*update);
+                let _ = sender.send(update.clone());
             }
             drop(sender);
         }

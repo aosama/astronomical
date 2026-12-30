@@ -79,6 +79,11 @@ pub enum WorkerEvent {
     NeuralEnginePrefillChanged {
         neural_engine_prefill: crate::NeuralEnginePrefillStatus,
     },
+    /// Reports what the loaded model's pre-baked Apple Neural Engine vision
+    /// tower is doing and how much visual work it has offloaded from the GPU.
+    NeuralEngineVisionChanged {
+        neural_engine_vision: crate::NeuralEngineVisionStatus,
+    },
     /// What drafting did for one reply; sent just before its `Completed`,
     /// and only when the reply drafted.
     DraftingReport {

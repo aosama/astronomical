@@ -173,13 +173,13 @@ fn measure_gpu_and_ane_embeddings(
     let patch_count = processed.image_grid.height_patch_count as usize
         * processed.image_grid.width_patch_count as usize;
 
-    let warmup_gpu = gpu_vision.encode_single_image(runtime, compiled_graphs, &processed)?;
+    let warmup_gpu = gpu_vision.encode_single_image(runtime, compiled_graphs, &processed, None)?;
     runtime.evaluate_arrays(&[&warmup_gpu])?;
-    let warmup_ane = ane_tower.encode_single_image(runtime, compiled_graphs, &processed)?;
+    let warmup_ane = ane_tower.encode_single_image(runtime, compiled_graphs, &processed, None)?;
     runtime.evaluate_arrays(&[&warmup_ane])?;
 
     let gpu_started = Instant::now();
-    let gpu_bf16 = gpu_vision.encode_single_image(runtime, compiled_graphs, &processed)?;
+    let gpu_bf16 = gpu_vision.encode_single_image(runtime, compiled_graphs, &processed, None)?;
     runtime.evaluate_arrays(&[&gpu_bf16])?;
     let gpu_ms = gpu_started.elapsed().as_secs_f64() * 1_000.0;
     let gpu_f32 = runtime.astype(&gpu_bf16, MlxDtype::Float32)?.to_vec_f32()?;
@@ -191,7 +191,7 @@ fn measure_gpu_and_ane_embeddings(
     let ane_fp16_f32 = f16_bits_slice_to_f32(&ane_fp16_bits);
 
     let ane_e2e_started = Instant::now();
-    let ane_bf16 = ane_tower.encode_single_image(runtime, compiled_graphs, &processed)?;
+    let ane_bf16 = ane_tower.encode_single_image(runtime, compiled_graphs, &processed, None)?;
     runtime.evaluate_arrays(&[&ane_bf16])?;
     let ane_e2e_ms = ane_e2e_started.elapsed().as_secs_f64() * 1_000.0;
     let ane_bf16_f32 = runtime.astype(&ane_bf16, MlxDtype::Float32)?.to_vec_f32()?;

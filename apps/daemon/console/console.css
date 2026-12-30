@@ -38,6 +38,10 @@
     --memory-context: #0b7563;
     --ok: #166a3f;
     --warn: #8a5a00;
+    --ane: #166a3f;
+    --ane-ink: #ffffff;
+    --ane-soft: color-mix(in oklab, var(--ok) 11%, var(--surface));
+    --ane-border: color-mix(in oklab, var(--ok) 36%, var(--line));
     color-scheme: light;
 
     /* Names the per-view stylesheets were written against, kept as aliases so
@@ -107,6 +111,10 @@
         --memory-context: #5ee6c4;
         --ok: #5fd39a;
         --warn: #e8b85c;
+        --ane: #5fd39a;
+        --ane-ink: #0a1a12;
+        --ane-soft: color-mix(in oklab, var(--ok) 13%, var(--surface));
+        --ane-border: color-mix(in oklab, var(--ok) 38%, var(--line));
         color-scheme: dark;
     }
 }
@@ -133,6 +141,10 @@
     --memory-context: #5ee6c4;
     --ok: #5fd39a;
     --warn: #e8b85c;
+    --ane: #5fd39a;
+    --ane-ink: #0a1a12;
+    --ane-soft: color-mix(in oklab, var(--ok) 13%, var(--surface));
+    --ane-border: color-mix(in oklab, var(--ok) 38%, var(--line));
     color-scheme: dark;
 }
 
@@ -377,3 +389,39 @@ body[data-application-channel="development"] #application-channel { color: var(-
 .appearance-option { min-height: 32px; padding: 0 10px; border: 0; border-radius: 7px; background: transparent; color: var(--ink-2); cursor: pointer; font-size: var(--text-xs); font-weight: var(--weight-label); }
 .appearance-option[aria-pressed="true"] { background: var(--surface); color: var(--ink); box-shadow: 0 0 0 1px var(--line-strong); }
 .appearance-option:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* Shared Apple Neural Engine hardware emblem and status pill across views. */
+.ane-chip-icon { flex: 0 0 auto; width: 22px; height: 22px; color: var(--ane); }
+.ane-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 10px;
+    border: 1px solid var(--ane-border);
+    border-radius: 999px;
+    background: var(--ane-soft);
+    color: var(--ane);
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    font-weight: var(--weight-strong);
+    letter-spacing: 0.02em;
+    white-space: nowrap;
+}
+.ane-pill::before {
+    content: "";
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    background: var(--ane);
+}
+.ane-pill[data-live="true"] {
+    border-color: var(--ane);
+    background: color-mix(in oklab, var(--ane) 20%, var(--surface));
+}
+@media (prefers-reduced-motion: no-preference) {
+    .ane-pill[data-live="true"]::before { animation: ane-live-pulse 1.5s ease-in-out infinite; }
+}
+@keyframes ane-live-pulse {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: 0.45; transform: scale(0.8); }
+}

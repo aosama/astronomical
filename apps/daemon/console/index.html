@@ -77,7 +77,10 @@
                     <section id="overview-right-now" class="panel overview-right-now" aria-labelledby="overview-right-now-tag" hidden>
                         <div class="overview-right-now-top">
                             <p id="overview-right-now-tag" class="overview-right-now-tag">Right now</p>
-                            <p id="overview-right-now-model" class="overview-right-now-model"></p>
+                            <div class="overview-right-now-model-group">
+                                <span id="overview-right-now-ane-badge" class="ane-pill" hidden></span>
+                                <p id="overview-right-now-model" class="overview-right-now-model"></p>
+                            </div>
                         </div>
                         <p id="overview-right-now-headline" class="overview-right-now-headline"></p>
                         <p id="overview-right-now-detail" class="overview-right-now-detail"></p>
@@ -166,14 +169,39 @@
                     </div>
                     <section id="neural-engine-panel" class="panel neural-engine-panel" aria-labelledby="neural-engine-panel-title" hidden>
                         <div class="panel-heading-row">
-                            <h3 id="neural-engine-panel-title">Neural Engine</h3>
-                            <span class="neural-engine-scope">Work and time since launch</span>
+                            <div class="neural-engine-title-group">
+                                <svg class="ane-chip-icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2.5"/><rect x="9.5" y="9.5" width="5" height="5" rx="1"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg>
+                                <h3 id="neural-engine-panel-title">Apple Neural Engine</h3>
+                                <span id="neural-engine-status-pill" class="ane-pill" hidden></span>
+                            </div>
+                            <span id="neural-engine-scope" class="neural-engine-scope">Work and time since launch</span>
+                        </div>
+                        <div id="neural-engine-tri-silicon" class="neural-engine-tri-silicon" hidden>
+                            <div class="neural-engine-engine-card" data-silicon="ane">
+                                <div class="neural-engine-engine-head"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/><rect x="9.5" y="9.5" width="5" height="5" rx="0.75"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg>1 · Neural Engine</div>
+                                <p id="neural-engine-card-ane-primary" class="neural-engine-engine-primary">—</p>
+                                <p id="neural-engine-card-ane-detail" class="neural-engine-engine-detail"></p>
+                            </div>
+                            <div class="neural-engine-engine-card" data-silicon="gpu">
+                                <div class="neural-engine-engine-head"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7.5" height="7.5" rx="1.5"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.5"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.5"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.5"/></svg>2 · Apple GPU (MLX)</div>
+                                <p id="neural-engine-card-gpu-primary" class="neural-engine-engine-primary">—</p>
+                                <p id="neural-engine-card-gpu-detail" class="neural-engine-engine-detail"></p>
+                            </div>
+                            <div class="neural-engine-engine-card" data-silicon="ssd">
+                                <div class="neural-engine-engine-head"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5.5" rx="8" ry="3"/><path d="M4 5.5v13c0 1.66 3.58 3 8 3s8-1.34 8-3v-13"/><path d="M4 12c0 1.66 3.58 3 8 3s8-1.34 8-3"/></svg>3 · Apple NVMe SSD</div>
+                                <p id="neural-engine-card-ssd-primary" class="neural-engine-engine-primary">—</p>
+                                <p id="neural-engine-card-ssd-detail" class="neural-engine-engine-detail"></p>
+                            </div>
                         </div>
                         <dl id="neural-engine-tiles" class="neural-engine-tiles" hidden>
-                            <div class="neural-engine-tile"><dt>Prompt speed</dt><dd id="neural-engine-speed" class="neural-engine-value">—</dd><dd id="neural-engine-speed-detail" class="neural-engine-detail"></dd></div>
-                            <div class="neural-engine-tile"><dt>Work done</dt><dd id="neural-engine-work" class="neural-engine-value">—</dd><dd id="neural-engine-work-detail" class="neural-engine-detail"></dd></div>
-                            <div class="neural-engine-tile"><dt>Time saved</dt><dd id="neural-engine-saved" class="neural-engine-value">—</dd><dd id="neural-engine-saved-detail" class="neural-engine-detail"></dd></div>
+                            <div class="neural-engine-tile"><dt id="neural-engine-speed-label">Prompt speed</dt><dd id="neural-engine-speed" class="neural-engine-value">—</dd><dd id="neural-engine-speed-detail" class="neural-engine-detail"></dd></div>
+                            <div class="neural-engine-tile"><dt id="neural-engine-work-label">Work done</dt><dd id="neural-engine-work" class="neural-engine-value">—</dd><dd id="neural-engine-work-detail" class="neural-engine-detail"></dd></div>
+                            <div class="neural-engine-tile"><dt id="neural-engine-saved-label">Time saved</dt><dd id="neural-engine-saved" class="neural-engine-value">—</dd><dd id="neural-engine-saved-detail" class="neural-engine-detail"></dd></div>
                         </dl>
+                        <div id="neural-engine-overview-buckets" class="neural-engine-buckets-row" hidden>
+                            <span class="neural-engine-buckets-label">Compiled ANE buckets</span>
+                            <div id="neural-engine-overview-bucket-list" class="neural-engine-buckets-row"></div>
+                        </div>
                         <p id="neural-engine-note" class="neural-engine-note"></p>
                     </section>
                     <section class="overview-session" aria-labelledby="overview-session-title">
@@ -222,6 +250,46 @@
                         </div>
                     </div>
                     <div class="experts-layout">
+                        <section id="under-the-hood-ane-panel" class="panel uth-ane-panel" aria-labelledby="uth-ane-title" hidden>
+                            <div class="uth-ane-header">
+                                <div class="uth-ane-title-wrap">
+                                    <svg class="ane-chip-icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2.5"/><rect x="9.5" y="9.5" width="5" height="5" rx="1"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg>
+                                    <h3 id="uth-ane-title">Apple Neural Engine</h3>
+                                </div>
+                                <span id="uth-ane-status-pill" class="ane-pill"></span>
+                            </div>
+                            <p id="uth-ane-summary" class="uth-ane-summary"></p>
+                            <div id="uth-ane-layer-section" class="uth-ane-layers-block" hidden>
+                                <div class="uth-ane-subhead">
+                                    <p id="uth-ane-layer-heading" class="uth-ane-subhead-title">Vision Transformer blocks on Neural Engine</p>
+                                    <div class="uth-ane-legend">
+                                        <span class="uth-ane-legend-item"><span class="uth-ane-swatch"></span>100% Neural Engine · 0 W GPU</span>
+                                        <span class="uth-ane-legend-item"><span class="uth-ane-swatch" data-kind="standby"></span>Released idle (0 MB)</span>
+                                    </div>
+                                </div>
+                                <div id="uth-ane-layer-strip" class="uth-ane-layer-strip" role="img" aria-label="Vision Transformer layers executing on the Apple Neural Engine"></div>
+                            </div>
+                            <div id="uth-ane-bucket-section" class="uth-ane-layers-block" hidden>
+                                <div class="uth-ane-subhead">
+                                    <p class="uth-ane-subhead-title">Compiled patch buckets</p>
+                                    <span id="uth-ane-bucket-caption" class="experts-caption"></span>
+                                </div>
+                                <div id="uth-ane-bucket-grid" class="uth-ane-bucket-grid"></div>
+                            </div>
+                            <dl id="uth-ane-facts" class="uth-ane-facts">
+                                <div class="uth-ane-fact"><dt id="uth-ane-fact-label-0">GPU memory saved</dt><dd id="uth-ane-fact-value-0" class="uth-ane-fact-value">—</dd><dd id="uth-ane-fact-detail-0" class="uth-ane-fact-detail"></dd></div>
+                                <div class="uth-ane-fact"><dt id="uth-ane-fact-label-1">Images on ANE</dt><dd id="uth-ane-fact-value-1" class="uth-ane-fact-value">—</dd><dd id="uth-ane-fact-detail-1" class="uth-ane-fact-detail"></dd></div>
+                                <div class="uth-ane-fact"><dt id="uth-ane-fact-label-2">ANE vision speed</dt><dd id="uth-ane-fact-value-2" class="uth-ane-fact-value">—</dd><dd id="uth-ane-fact-detail-2" class="uth-ane-fact-detail"></dd></div>
+                                <div class="uth-ane-fact"><dt id="uth-ane-fact-label-3">Memory after image</dt><dd id="uth-ane-fact-value-3" class="uth-ane-fact-value">—</dd><dd id="uth-ane-fact-detail-3" class="uth-ane-fact-detail"></dd></div>
+                            </dl>
+                            <div id="uth-ane-flow" class="uth-ane-flow">
+                                <div class="uth-ane-flow-node" data-silicon="ane"><span class="uth-ane-flow-label">1 · Apple Neural Engine</span><span id="uth-ane-flow-ane-role" class="uth-ane-flow-role">—</span><span id="uth-ane-flow-ane-detail" class="uth-ane-flow-detail"></span></div>
+                                <span class="uth-ane-flow-arrow" aria-hidden="true">→</span>
+                                <div class="uth-ane-flow-node" data-silicon="gpu"><span class="uth-ane-flow-label">2 · Apple GPU (MLX)</span><span id="uth-ane-flow-gpu-role" class="uth-ane-flow-role">—</span><span id="uth-ane-flow-gpu-detail" class="uth-ane-flow-detail"></span></div>
+                                <span class="uth-ane-flow-arrow" aria-hidden="true">↔</span>
+                                <div class="uth-ane-flow-node" data-silicon="ssd"><span class="uth-ane-flow-label">3 · Apple NVMe SSD</span><span id="uth-ane-flow-ssd-role" class="uth-ane-flow-role">—</span><span id="uth-ane-flow-ssd-detail" class="uth-ane-flow-detail"></span></div>
+                            </div>
+                        </section>
                         <section class="panel" aria-labelledby="experts-layers-title">
                             <h3 id="experts-layers-title">Where the experts are</h3>
                             <p id="experts-layer-summary" class="experts-session-note">Layers appear here once a sparse model is loaded.</p>

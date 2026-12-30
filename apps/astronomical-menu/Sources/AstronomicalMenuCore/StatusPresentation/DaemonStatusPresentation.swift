@@ -65,6 +65,15 @@ extension DaemonStatusDocument {
     if isPreparingPrompt { return "Preparing prompt" }
     guard let progress else { return phaseTitle }
     if progress.isPromptPreparationPhase {
+      if progress.phase == "encoding_images", let neuralEngineVision {
+        if neuralEngineVision.isCompiling {
+          return "Compiling for Neural Engine"
+        }
+        if progress.totalUnitCount > 0 {
+          return "ANE Vision · \(progress.completionPercentageTitle)"
+        }
+        return "Encoding on Neural Engine"
+      }
       if progress.totalUnitCount > 0 {
         return "\(progress.promptPreparationPhaseTitle) · \(progress.completionPercentageTitle)"
       }
@@ -84,6 +93,9 @@ extension DaemonStatusDocument {
     case "prompt_processing" where isPreparingPrompt: return "Preparing prompt"
     case "prompt_processing":
       if let progress, progress.isPromptPreparationPhase {
+        if progress.phase == "encoding_images", let neuralEngineVision {
+          return neuralEngineVision.isCompiling ? "ANE Compiling" : "ANE Vision"
+        }
         return progress.promptPreparationPhaseTitle
       }
       return "Prompt processing"

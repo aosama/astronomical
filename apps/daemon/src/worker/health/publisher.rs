@@ -108,6 +108,9 @@ pub(crate) fn publish_engine_status_event(
         ipc_protocol::WorkerEvent::NeuralEnginePrefillChanged {
             neural_engine_prefill,
         } => publish_neural_engine_prefill(health_snapshot, Some(neural_engine_prefill)),
+        ipc_protocol::WorkerEvent::NeuralEngineVisionChanged {
+            neural_engine_vision,
+        } => publish_neural_engine_vision(health_snapshot, Some(neural_engine_vision)),
         model_report_event => publish_model_report_event(health_snapshot, model_report_event),
     }
 }
@@ -209,6 +212,15 @@ pub(crate) fn publish_neural_engine_prefill(
             .neural_engine
             .note_prefill_status(neural_engine_prefill.as_ref());
         worker_health_snapshot.neural_engine_prefill = neural_engine_prefill;
+    }
+}
+
+pub(crate) fn publish_neural_engine_vision(
+    health_snapshot: &Arc<RwLock<WorkerHealthSnapshot>>,
+    neural_engine_vision: Option<ipc_protocol::NeuralEngineVisionStatus>,
+) {
+    if let Ok(mut worker_health_snapshot) = health_snapshot.write() {
+        worker_health_snapshot.neural_engine_vision = neural_engine_vision;
     }
 }
 

@@ -18,8 +18,8 @@ use daemon::{
 use diagnostics::{
     astro_ssd_prompt_cache_diagnostics, custom_metal_kernel_report, draft_model_status,
     expert_layer_seating, neural_engine_chunk_report, neural_engine_prefill_status,
-    parallel_slots_status, prompt_processing_chunk_report, reply_memory_record,
-    request_drafting_statistics, worker_memory_ledger_snapshot,
+    neural_engine_vision_status, parallel_slots_status, prompt_processing_chunk_report,
+    reply_memory_record, request_drafting_statistics, worker_memory_ledger_snapshot,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use modalities::chat_command_test_support;
@@ -94,6 +94,7 @@ pub use model_load_failure_identity::{
 pub use model_load_in_flight::{ModelLoadInFlight, ModelLoadStage};
 pub use neural_engine_chunk_report::{NeuralEngineChunkPlacement, NeuralEngineChunkReport};
 pub use neural_engine_prefill_status::NeuralEnginePrefillStatus;
+pub use neural_engine_vision_status::{NeuralEngineVisionState, NeuralEngineVisionStatus};
 pub use parallel_slots_status::ParallelSlotsStatus;
 pub use prompt_processing_chunk_report::{
     PromptProcessingChunkReason, PromptProcessingChunkReport,

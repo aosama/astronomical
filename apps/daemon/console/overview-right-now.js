@@ -7,12 +7,27 @@
 
 // The sentence and bar for the card, or null while no model is loaded or the
 // limit is not reported: the card then stays hidden rather than guessing.
+function overviewRightNowAneBadge(statusDocument) {
+    const vision = statusDocument?.neural_engine_vision;
+    if (vision) {
+        const savedGb = ((vision.gpu_memory_saved_bytes || 0) / MEMORY_PAGE_BYTES_PER_GIGABYTE).toFixed(2) + " GB";
+        return "Apple Neural Engine · " + vision.layer_count + "L Vision (-" + savedGb + " GPU)";
+    }
+    const prefill = statusDocument?.neural_engine_prefill;
+    if (prefill && prefill.state === "active" && prefill.chunk_token_count > 0
+        && prefill.neural_engine_tokens_per_chunk >= prefill.chunk_token_count && !prefill.measured_speed_percent) {
+        return "Apple Neural Engine · 100% ANE";
+    }
+    return null;
+}
+
 function overviewRightNowPresentation(statusDocument, expertStatsDocument) {
     const modelSizeBytes = statusDocument?.ready_model_size_bytes || 0;
     const limitGigabytes = memoryPageLimitGigabytes(statusDocument || {});
     if (!statusDocument?.ready_model_id || !(modelSizeBytes > 0) || !(limitGigabytes > 0)) return null;
     return {
         modelLine: statusDocument.ready_model_id,
+        aneBadge: overviewRightNowAneBadge(statusDocument),
         headline: overviewRightNowHeadline(statusDocument, formatMemoryPageGigabytes(modelSizeBytes), limitGigabytes),
         detail: overviewRightNowDetail(statusDocument, expertStatsDocument, limitGigabytes),
         split: overviewRightNowSplit(statusDocument, expertStatsDocument)
@@ -87,6 +102,11 @@ function renderOverviewRightNow(statusDocument, expertStatsDocument) {
     card.hidden = !presentation;
     if (!presentation) return;
     document.getElementById("overview-right-now-model").textContent = presentation.modelLine;
+    const aneBadgeElement = document.getElementById("overview-right-now-ane-badge");
+    if (aneBadgeElement) {
+        aneBadgeElement.hidden = !presentation.aneBadge;
+        aneBadgeElement.textContent = presentation.aneBadge || "";
+    }
     document.getElementById("overview-right-now-headline").textContent = presentation.headline;
     document.getElementById("overview-right-now-detail").textContent = presentation.detail;
     renderOverviewRightNowSplit(presentation.split);

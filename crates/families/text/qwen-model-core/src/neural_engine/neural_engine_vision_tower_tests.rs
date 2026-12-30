@@ -1,5 +1,7 @@
 use std::fs;
 
+use engine_core::inference_engine::{LoadProgressKind, LoadProgressReporter};
+use ipc_protocol::NeuralEngineVisionState;
 use mlx_bridge::{MlxCompiledElementwiseGraphs, MlxDtype};
 use neural_engine::{
     decoder_run::vision_position_table::VisionPositionTable,
@@ -126,13 +128,59 @@ fn should_keep_zero_loaded_buckets_until_first_image_and_release_after_request()
     let runtime = MlxRuntime::initialize_or_adopt_active_limits(limits).expect("mlx runtime");
     let compiled_graphs = MlxCompiledElementwiseGraphs::new().expect("compiled graphs");
     let mut backend = QwenVisionTowerBackend::NeuralEngine(Box::new(tower));
+    let initial_status = backend
+        .as_encoder()
+        .neural_engine_vision_status()
+        .expect("ANE vision status present at load");
+    assert_eq!(initial_status.state, NeuralEngineVisionState::Ready);
+    assert_eq!(initial_status.layer_count, 1);
+    assert_eq!(initial_status.weight_encoding, "fp16");
+    assert_eq!(initial_status.patch_buckets, vec![256]);
+    assert_eq!(initial_status.loaded_bucket_count, 0);
+    assert_eq!(initial_status.images_encoded_count, 0);
+
+    let (progress_reporter, mut progress_receiver) = LoadProgressReporter::channel();
     let embeddings = backend
         .as_encoder()
-        .encode_single_image(&runtime, &compiled_graphs, &valid_image)
+        .encode_single_image(
+            &runtime,
+            &compiled_graphs,
+            &valid_image,
+            Some(&progress_reporter),
+        )
         .expect("ANE vision encode succeeds");
     runtime
         .evaluate_arrays(&[&embeddings])
         .expect("evaluate embeddings");
+
+    let mut observed_states = Vec::new();
+    while let Ok(update) = progress_receiver.try_recv() {
+        if let LoadProgressKind::NeuralEngineVision(status) = update.kind {
+            observed_states.push((
+                status.state,
+                status.active_bucket_patches,
+                status.images_encoded_count,
+            ));
+        }
+    }
+    assert_eq!(
+        observed_states,
+        vec![
+            (NeuralEngineVisionState::Compiling, Some(256), 0),
+            (NeuralEngineVisionState::Encoding, Some(256), 0),
+            (NeuralEngineVisionState::Ready, None, 1),
+        ]
+    );
+    let encoded_status = backend
+        .as_encoder()
+        .neural_engine_vision_status()
+        .expect("ANE vision status after encode");
+    assert_eq!(encoded_status.images_encoded_count, 1);
+    assert_eq!(encoded_status.visual_tokens_encoded_count, 64);
+    assert_eq!(encoded_status.last_bucket_patches, Some(256));
+    assert_eq!(encoded_status.last_visual_token_count, Some(64));
+    assert!(encoded_status.last_encode_ms.is_some());
+    assert_eq!(encoded_status.loaded_bucket_count, 1);
 
     assert_eq!(embeddings.shape(), &[64, 256]);
     assert_eq!(embeddings.dtype(), MlxDtype::BFloat16);
@@ -144,6 +192,12 @@ fn should_keep_zero_loaded_buckets_until_first_image_and_release_after_request()
         "releasing active bucket handles should return true"
     );
     assert_eq!(backend.resident_payload_bytes(), 0);
+    let released_status = backend
+        .as_encoder()
+        .neural_engine_vision_status()
+        .expect("ANE vision status after release");
+    assert_eq!(released_status.loaded_bucket_count, 0);
+    assert_eq!(released_status.images_encoded_count, 1);
     assert!(
         !backend
             .release_used_weights(&runtime)
@@ -163,7 +217,7 @@ fn should_keep_zero_loaded_buckets_until_first_image_and_release_after_request()
         MlxDtype::BFloat16,
     );
     let reloaded_embeddings = reloaded_tower
-        .encode_single_image(&runtime, &compiled_graphs, &valid_image)
+        .encode_single_image(&runtime, &compiled_graphs, &valid_image, None)
         .expect("warm cached ANE vision encode succeeds");
     runtime
         .evaluate_arrays(&[&reloaded_embeddings])

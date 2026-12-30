@@ -263,6 +263,7 @@ fn compute_missing_visual_embeddings(
     visual_embedding_context: &VisualEmbeddingEngineContext<'_>,
     missing_processed_visual_image: &ProcessedImage,
     performance_attribution: &mut PerformanceAttribution,
+    progress_reporter: &LoadProgressReporter,
 ) -> Result<MlxArray, InferenceEngineError> {
     let vision_model = visual_embedding_context.vision_model.ok_or_else(|| {
         visual_embedding_fatal_error("Qwen3.5 image request lost the loaded vision model")
@@ -276,6 +277,7 @@ fn compute_missing_visual_embeddings(
                     runtime,
                     visual_embedding_context.compiled_elementwise_graphs,
                     missing_processed_visual_image,
+                    Some(progress_reporter),
                 )
             },
         )
@@ -350,6 +352,7 @@ fn encode_and_publish_missing_visual_images(
             visual_embedding_context,
             missing_processed_image,
             performance_attribution,
+            progress_reporter,
         )?;
         if !visual_embedding_array_has_expected_layout(
             &image_visual_embeddings,
