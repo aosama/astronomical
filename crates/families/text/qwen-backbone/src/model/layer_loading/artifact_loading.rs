@@ -34,9 +34,8 @@ use crate::model::direct_expert_fetch::DirectExpertFetching;
 use crate::model::streaming_expert_runtime_loading::{
     ExpertCombinationKernels, accelerators_with, streaming_expert_runtime,
 };
-use crate::model::{
-    Qwen3_5VisionModel, Qwen3_5Weights, TextExecutionError, ValidatedQwen3_5Artifact,
-};
+use crate::model::{Qwen3_5Weights, TextExecutionError, ValidatedQwen3_5Artifact};
+use crate::qwen3_5_core::neural_engine::neural_engine_vision_tower::QwenVisionTowerBackend;
 use mlx_bridge::{MlxCompiledElementwiseGraphs, MlxCompiledSwiGlu};
 
 /// Tensors bind in the dtype the compute device runs the model accurately
@@ -302,7 +301,7 @@ impl Qwen3_5Model {
 struct BoundModelSources {
     config: crate::Qwen3_5Config,
     weights: Qwen3_5Weights,
-    vision_model: Option<Qwen3_5VisionModel>,
+    vision_model: Option<QwenVisionTowerBackend>,
     disk_embedding_rows: Option<Qwen3_5DiskEmbeddingRows>,
     dense_layer_streamer: Option<Qwen3_5DenseLayerStreamer>,
     expert_pager: Option<Qwen3_5ExpertPager>,
@@ -450,7 +449,7 @@ fn build_streaming_expert_budget(
     config: &crate::Qwen3_5Config,
     weights: &Qwen3_5Weights,
     embedding_residency: crate::qwen3_5_core::model_math::weights::EmbeddingResidency,
-    vision_model: &Option<Qwen3_5VisionModel>,
+    vision_model: &Option<QwenVisionTowerBackend>,
     expert_pager: Option<&Qwen3_5ExpertPager>,
     dense_layer_streamer: Option<&Qwen3_5DenseLayerStreamer>,
     astro_decoder_state_cache_layout: &crate::AstroDecoderStateCacheLayout,

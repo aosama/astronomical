@@ -10,6 +10,6 @@ mod packager;
 #[cfg(test)]
 mod packager_tests;
 mod placement_verify;
-mod vision_encoder;
+pub(crate) mod vision_encoder;
 
 pub use packager::run;

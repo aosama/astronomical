@@ -74,15 +74,47 @@ impl Qwen3_5ImageProcessor {
     /// `image_std_by_channel`, `rescale_factor`) are Qwen3.5-family constants
     /// that are the same across all models in this family.
     pub fn from_vision_config(vision_config: &Qwen3_5VisionConfig) -> Self {
+        Self::from_vision_config_with_maximum_pixels(vision_config, 16_777_216)
+    }
+
+    /// Builds the image processor with an explicit upper pixel ceiling.
+    ///
+    /// Pre-baked Apple Neural Engine vision towers declare a fixed largest
+    /// patch bucket (for example `4,096` patches -> `1,048,576` pixels), so
+    /// clamping `maximum_image_pixels` to `max_pixel_budget()` guarantees
+    /// smart resize always lands inside a compiled bucket (issue #3660).
+    #[must_use]
+    pub fn from_vision_config_with_maximum_pixels(
+        vision_config: &Qwen3_5VisionConfig,
+        maximum_image_pixels: u64,
+    ) -> Self {
+        let clamped_maximum = maximum_image_pixels.clamp(65_536, 16_777_216);
         Self {
             patch_size_pixels: vision_config.patch_size(),
             temporal_patch_size: vision_config.temporal_patch_size(),
             spatial_merge_size: vision_config.spatial_merge_size(),
             minimum_image_pixels: 65_536,
-            maximum_image_pixels: 16_777_216,
+            maximum_image_pixels: clamped_maximum,
             image_mean_by_channel: [0.5, 0.5, 0.5],
             image_std_by_channel: [0.5, 0.5, 0.5],
             rescale_factor: 1.0 / 255.0,
+        }
+    }
+
+    /// Builds the image processor for a validated artifact, bounding the pixel
+    /// budget to the largest compiled ANE patch bucket when the artifact uses a
+    /// pre-baked Neural Engine vision sidecar.
+    #[must_use]
+    pub fn from_validated_artifact(
+        validated_artifact: &crate::artifacts::ValidatedQwen3_5Artifact,
+    ) -> Option<Self> {
+        let vision_config = validated_artifact.vision_config()?;
+        match validated_artifact.ane_vision_sidecar() {
+            Some(sidecar) => Some(Self::from_vision_config_with_maximum_pixels(
+                vision_config,
+                sidecar.manifest.max_pixel_budget(),
+            )),
+            None => Some(Self::from_vision_config(vision_config)),
         }
     }
 

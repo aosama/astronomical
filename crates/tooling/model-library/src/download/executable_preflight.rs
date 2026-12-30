@@ -30,6 +30,7 @@ const CONFIG_FILE_PATH: &str = "config.json";
 /// it would offer a different default than the catalog describes.
 const KOKORO_DEFAULT_VOICE_FILE_PATH: &str = "voices/af_heart.safetensors";
 const QWEN_INDEX_FILE_PATH: &str = "model.safetensors.index.json";
+const QWEN_ANE_VISION_MANIFEST_FILE_PATH: &str = "astronomical-ane-vision.json";
 const QWEN_TOKENIZER_FILE_PATH: &str = "tokenizer.json";
 const QWEN_TIKTOKEN_MODEL_FILE_PATH: &str = "tiktoken.model";
 const QWEN_TOKENIZER_CONFIG_FILE_PATH: &str = "tokenizer_config.json";
@@ -225,15 +226,7 @@ impl DownloadExecutablePreflight {
         config_document: &Value,
     ) -> Result<(), DownloadExecutablePreflightError> {
         if manifest_file_paths.contains(QWEN_STREAMING_MANIFEST_FILE_PATH) {
-            if !manifest_file_paths.contains(QWEN_STREAMING_RESIDENT_FILE_PATH)
-                || !manifest_has_qwen_tokenizer(manifest_file_paths)
-            {
-                return Err(DownloadExecutablePreflightError::NotExecutable(
-                    "Expert Atlas models require a resident weight bundle and a tokenizer"
-                        .to_owned(),
-                ));
-            }
-            return Ok(());
+            return validate_qwen_atlas_manifest_shape(manifest_file_paths);
         }
         if !manifest_file_paths.contains(QWEN_INDEX_FILE_PATH)
             || !manifest_has_qwen_tokenizer(manifest_file_paths)
@@ -255,8 +248,48 @@ impl DownloadExecutablePreflight {
                 QWEN_INDEX_FILE_PATH,
             )
             .await?;
-        validate_qwen_shard_inventory(manifest_file_paths, &index_bytes)
+        validate_qwen_shard_inventory(manifest_file_paths, &index_bytes)?;
+        self.validate_optional_qwen_ane_vision_sidecar(manifest, manifest_file_paths)
+            .await
     }
+
+    async fn validate_optional_qwen_ane_vision_sidecar(
+        &self,
+        manifest: &HuggingFaceManifest,
+        manifest_file_paths: &BTreeSet<String>,
+    ) -> Result<(), DownloadExecutablePreflightError> {
+        if !manifest_file_paths.contains(QWEN_ANE_VISION_MANIFEST_FILE_PATH) {
+            return Ok(());
+        }
+        let ane_vision_bytes = self
+            .hub
+            .fetch_bounded_repository_file(
+                manifest.repository_id(),
+                manifest.revision(),
+                QWEN_ANE_VISION_MANIFEST_FILE_PATH,
+            )
+            .await?;
+        let ane_vision_document =
+            serde_json::from_slice::<Value>(&ane_vision_bytes).map_err(|source| {
+                DownloadExecutablePreflightError::NotExecutable(format!(
+                    "{QWEN_ANE_VISION_MANIFEST_FILE_PATH} is not valid JSON: {source}"
+                ))
+            })?;
+        validate_qwen_ane_vision_sidecar_shape(manifest_file_paths, &ane_vision_document)
+    }
+}
+
+fn validate_qwen_atlas_manifest_shape(
+    manifest_file_paths: &BTreeSet<String>,
+) -> Result<(), DownloadExecutablePreflightError> {
+    if !manifest_file_paths.contains(QWEN_STREAMING_RESIDENT_FILE_PATH)
+        || !manifest_has_qwen_tokenizer(manifest_file_paths)
+    {
+        return Err(DownloadExecutablePreflightError::NotExecutable(
+            "Expert Atlas models require a resident weight bundle and a tokenizer".to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 fn validate_bonsai_ane_manifest_shape(
@@ -445,144 +478,42 @@ fn validate_qwen_shard_inventory(
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use std::collections::BTreeSet;
-
-    use super::{
-        DownloadExecutablePreflightError, validate_prism_hadamard_manifest_shape,
-        validate_speech_manifest_shape,
-    };
-    use serde_json::json;
-
-    #[test]
-    fn should_refuse_a_folded_pack_manifest_missing_required_files() {
-        let manifest_file_paths = BTreeSet::from([
-            "config.json".to_owned(),
-            "tokenizer.json".to_owned(),
-            "model.safetensors".to_owned(),
-        ]);
-
-        let config_document = json!({"text_config": {"max_position_embeddings": 4096}});
-        let preflight_result =
-            validate_prism_hadamard_manifest_shape(&manifest_file_paths, &config_document);
-
-        assert!(matches!(
-            preflight_result,
-            Err(DownloadExecutablePreflightError::NotExecutable(reason))
-                if reason.contains("hadamard.json")
+fn validate_qwen_ane_vision_sidecar_shape(
+    manifest_file_paths: &BTreeSet<String>,
+    ane_vision_document: &Value,
+) -> Result<(), DownloadExecutablePreflightError> {
+    if ane_vision_document
+        .get("format_version")
+        .and_then(Value::as_u64)
+        != Some(1)
+    {
+        return Err(DownloadExecutablePreflightError::NotExecutable(
+            "astronomical-ane-vision.json has an unsupported format_version".to_owned(),
         ));
     }
-
-    #[test]
-    fn should_accept_a_complete_single_file_folded_pack_manifest() {
-        let manifest_file_paths = BTreeSet::from([
-            "config.json".to_owned(),
-            "hadamard.json".to_owned(),
-            "tokenizer.json".to_owned(),
-            "model.safetensors".to_owned(),
-        ]);
-        let config_document = json!({"text_config": {"max_position_embeddings": 4096}});
-
-        assert!(
-            validate_prism_hadamard_manifest_shape(&manifest_file_paths, &config_document).is_ok()
-        );
-    }
-
-    #[test]
-    fn should_refuse_a_folded_pack_with_an_unservable_context_window() {
-        let manifest_file_paths = BTreeSet::from([
-            "config.json".to_owned(),
-            "hadamard.json".to_owned(),
-            "tokenizer.json".to_owned(),
-            "model.safetensors".to_owned(),
-        ]);
-        let config_document = json!({"text_config": {"max_position_embeddings": 1}});
-
-        assert!(matches!(
-            validate_prism_hadamard_manifest_shape(&manifest_file_paths, &config_document),
-            Err(DownloadExecutablePreflightError::NotExecutable(reason))
-                if reason.contains("context window")
+    let pos_file = ane_vision_document
+        .get("pos_embed_file")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let package_dir = ane_vision_document
+        .get("vision_package_file")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let compiled_dir = ane_vision_document
+        .get("compiled_vision_tower_file")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let has_vision_bundle = manifest_contains_directory(manifest_file_paths, package_dir)
+        || manifest_contains_directory(manifest_file_paths, compiled_dir);
+    if !manifest_file_paths.contains(pos_file) || !has_vision_bundle {
+        return Err(DownloadExecutablePreflightError::NotExecutable(
+            "hybrid Qwen ANE vision sidecar is missing vision_tower package or pos_embed_file"
+                .to_owned(),
         ));
     }
-
-    fn kokoro_config() -> serde_json::Value {
-        json!({"istftnet": {"upsample_rates": [10, 6]}, "plbert": {"num_hidden_layers": 12}, "vocab": {"a": 43}})
-    }
-
-    // Positive: Kokoro's and Phonon's catalog selections pass.
-    #[test]
-    fn should_accept_complete_speech_manifests() {
-        let kokoro_files = BTreeSet::from([
-            "config.json".to_owned(),
-            "kokoro-v1_0.safetensors".to_owned(),
-            "voices/af_heart.safetensors".to_owned(),
-        ]);
-        assert!(validate_speech_manifest_shape(&kokoro_files, &kokoro_config()).is_ok());
-        let phonon_files = BTreeSet::from([
-            "config.json".to_owned(),
-            "model.safetensors".to_owned(),
-            "tokenizer.json".to_owned(),
-            "default-voice.safetensors".to_owned(),
-        ]);
-        let phonon_config = json!({"flow_lm": {"d_model": 512}, "mimi": {"sample_rate": 24000}});
-        assert!(validate_speech_manifest_shape(&phonon_files, &phonon_config).is_ok());
-    }
-
-    // Negative: a Kokoro selection without its default voice could not speak
-    // as the catalog says, so it is refused before any transfer.
-    #[test]
-    fn should_refuse_a_kokoro_manifest_without_its_default_voice() {
-        let kokoro_files = BTreeSet::from([
-            "config.json".to_owned(),
-            "kokoro-v1_0.safetensors".to_owned(),
-        ]);
-        assert!(matches!(
-            validate_speech_manifest_shape(&kokoro_files, &kokoro_config()),
-            Err(DownloadExecutablePreflightError::NotExecutable(reason))
-                if reason.contains("voices/af_heart.safetensors")
-        ));
-    }
-
-    // Edge: a config that is neither speech family keeps the model-type refusal.
-    #[test]
-    fn should_keep_the_model_type_refusal_for_an_unknown_config() {
-        assert!(matches!(
-            validate_speech_manifest_shape(&BTreeSet::new(), &json!({"vocab_size": 10})),
-            Err(DownloadExecutablePreflightError::NotExecutable(reason))
-                if reason.contains("model_type")
-        ));
-    }
-
-    #[test]
-    fn should_reject_bonsai_ane_manifest_missing_declared_vision_files() {
-        let ane_manifest = json!({
-            "format_version": 1,
-            "architecture": "bonsai_ane",
-            "embed_tokens_file": "embed_tokens.bin",
-            "output_head_file": "output_head.mlmodelc",
-            "chunks": [{"file_name": "chunk_00.mlmodelc", "layer_kinds": ["deltanet"]}],
-            "vision": {
-                "vision_tower_file": "vision_tower.mlmodelc",
-                "pos_embed_file": "vision_pos_embed.bin"
-            }
-        });
-        let files_without_vision = BTreeSet::from([
-            "tokenizer.json".to_owned(),
-            "embed_tokens.bin".to_owned(),
-            "output_head.mlmodelc/model.mil".to_owned(),
-            "chunk_00.mlmodelc/model.mil".to_owned(),
-        ]);
-        assert!(matches!(
-            super::validate_bonsai_ane_manifest_shape(&files_without_vision, &ane_manifest),
-            Err(DownloadExecutablePreflightError::NotExecutable(reason))
-                if reason.contains("vision_tower")
-        ));
-        let mut files_with_vision = files_without_vision;
-        files_with_vision.insert("vision_tower.mlmodelc/model.mil".to_owned());
-        files_with_vision.insert("vision_pos_embed.bin".to_owned());
-        assert!(
-            super::validate_bonsai_ane_manifest_shape(&files_with_vision, &ane_manifest).is_ok()
-        );
-    }
+    Ok(())
 }
+
+#[cfg(test)]
+#[path = "executable_preflight_tests.rs"]
+mod tests;

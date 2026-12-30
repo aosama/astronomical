@@ -214,8 +214,13 @@ pub use qwen3_5_core::text::qwen3_5_apply_top_p_mask;
 
 #[cfg(feature = "direct-mlx")]
 pub use qwen3_5_core::vision::{
-    Qwen3_5VisionModel, Qwen3_5VisionPaddingZeroCache, Qwen3_5VisionWeights,
+    Qwen3_5VisionEncoder, Qwen3_5VisionModel, Qwen3_5VisionPaddingZeroCache, Qwen3_5VisionWeights,
     qwen3_5_inject_visual_embeddings,
+};
+
+#[cfg(feature = "direct-mlx")]
+pub use qwen_model_core::neural_engine::neural_engine_vision_tower::{
+    QwenNeuralEngineVisionTower, QwenVisionTowerBackend,
 };
 
 #[cfg(feature = "direct-mlx")]

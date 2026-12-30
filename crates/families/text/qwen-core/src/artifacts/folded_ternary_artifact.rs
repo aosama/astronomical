@@ -132,6 +132,7 @@ impl Qwen3_5ArtifactValidator {
             vision_config,
             has_separate_vision_sidecar: false,
             has_validated_vision_tower: source_validation.has_validated_vision_tower,
+            ane_vision_sidecar: None,
             model_id: artifact_model_id(model_directory),
             revision,
             max_output_tokens,

@@ -6,6 +6,8 @@ mod vision_attention;
 #[path = "vision_attention_tests.rs"]
 mod vision_attention_tests;
 mod vision_config;
+#[cfg(feature = "direct-mlx")]
+mod vision_encoder;
 #[cfg(any(test, feature = "test-support", feature = "direct-mlx"))]
 pub mod vision_input_plan;
 #[cfg(feature = "direct-mlx")]
@@ -31,6 +33,8 @@ pub use image_processor::{ProcessedImage, Qwen3_5ImageProcessingError, Qwen3_5Im
 #[cfg(feature = "direct-mlx")]
 pub use vision_attention::Qwen3_5VisionPaddingZeroCache;
 pub use vision_config::Qwen3_5VisionConfig;
+#[cfg(feature = "direct-mlx")]
+pub use vision_encoder::Qwen3_5VisionEncoder;
 #[cfg(feature = "direct-mlx")]
 pub use vision_model::Qwen3_5VisionModel;
 pub use vision_tensor_spec::qwen3_5_vision_tensor_profiles;

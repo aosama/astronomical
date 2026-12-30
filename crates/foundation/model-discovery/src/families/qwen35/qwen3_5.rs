@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 
+use crate::families::qwen35::ane_vision_manifest::QwenAneVisionManifest;
 use crate::{ModelFamily, ReasoningEffort};
 
 /// Formal reasoning-effort levels post-trained into Qwen4 MoE (`qwen4_moe`)
@@ -34,6 +35,7 @@ pub(super) struct Qwen3_5DiscoveredModelMetadata {
     pub reasoning_efforts: Vec<ReasoningEffort>,
     pub default_reasoning_effort: Option<ReasoningEffort>,
     pub model_size_bytes: u64,
+    pub ane_vision_manifest_sha256: Option<String>,
 }
 
 /// Recognizes every Qwen model type served by the existing runtime.
@@ -115,30 +117,9 @@ pub(super) fn discover_model_metadata(
         return None;
     }
 
-    let index_path = model_directory.join("model.safetensors.index.json");
-    let has_vision = if let Ok(index_bytes) = fs::read(&index_path)
-        && let Ok(index_document) = serde_json::from_slice::<serde_json::Value>(&index_bytes)
-        && let Some(weight_map) = index_document
-            .get("weight_map")
-            .and_then(serde_json::Value::as_object)
-    {
-        let shard_file_names = all_shard_file_names(weight_map);
-        let required_shard_file_names = required_shard_file_names(weight_map);
-        for shard_file_name in &shard_file_names {
-            if !model_directory.join(shard_file_name).is_file()
-                && required_shard_file_names.contains(shard_file_name)
-            {
-                return None;
-            }
-        }
-        weight_map.keys().any(|tensor_name| {
-            tensor_name.starts_with("vision_tower.")
-                || tensor_name.starts_with("model.vision_tower.")
-                || tensor_name.starts_with("model.visual.")
-        })
-    } else {
-        false
-    };
+    let has_safetensors_vision = inspect_shard_index_vision(model_directory)?;
+    let (has_vision, ane_vision_payload_bytes, ane_vision_manifest_sha256) =
+        resolve_qwen_vision_metadata(model_directory, has_safetensors_vision)?;
 
     let context_window_tokens = context_window_tokens(config_value);
     let context_window = u32::try_from(context_window_tokens).map_err(|_| ()).ok()?;
@@ -148,6 +129,7 @@ pub(super) fn discover_model_metadata(
     let protocol_maximum_output_tokens = u32::from(u16::MAX).min(context_window - 1);
 
     let (reasoning_efforts, default_reasoning_effort) = native_reasoning_efforts(config_value);
+    let safetensors_payload_bytes = measure_model_weight_payload_bytes(model_directory)?;
     Some(Qwen3_5DiscoveredModelMetadata {
         context_window,
         max_input_tokens: context_window - 1,
@@ -158,8 +140,65 @@ pub(super) fn discover_model_metadata(
         supports_tool_calls: true,
         reasoning_efforts,
         default_reasoning_effort,
-        model_size_bytes: measure_model_weight_payload_bytes(model_directory)?,
+        model_size_bytes: safetensors_payload_bytes.checked_add(ane_vision_payload_bytes)?,
+        ane_vision_manifest_sha256,
     })
+}
+
+/// Verifies every mandatory safetensors shard listed in the shard index exists
+/// on disk and reports whether the index contains safetensors vision tensors.
+fn inspect_shard_index_vision(model_directory: &Path) -> Option<bool> {
+    let index_path = model_directory.join("model.safetensors.index.json");
+    let Ok(index_bytes) = fs::read(&index_path) else {
+        return Some(false);
+    };
+    let Ok(index_document) = serde_json::from_slice::<serde_json::Value>(&index_bytes) else {
+        return Some(false);
+    };
+    let Some(weight_map) = index_document
+        .get("weight_map")
+        .and_then(serde_json::Value::as_object)
+    else {
+        return Some(false);
+    };
+    let shard_file_names = all_shard_file_names(weight_map);
+    let required_shard_file_names = required_shard_file_names(weight_map);
+    for shard_file_name in &shard_file_names {
+        if !model_directory.join(shard_file_name).is_file()
+            && required_shard_file_names.contains(shard_file_name)
+        {
+            return None;
+        }
+    }
+    Some(weight_map.keys().any(|tensor_name| {
+        tensor_name.starts_with("vision_tower.")
+            || tensor_name.starts_with("model.vision_tower.")
+            || tensor_name.starts_with("model.visual.")
+    }))
+}
+
+/// Resolves whether a Qwen3.5/Qwen4 folder carries safetensors vision weights
+/// or a pre-baked Apple Neural Engine vision sidecar, failing closed if both
+/// are present simultaneously.
+fn resolve_qwen_vision_metadata(
+    model_directory: &Path,
+    has_safetensors_vision: bool,
+) -> Option<(bool, u64, Option<String>)> {
+    let ane_vision_sidecar =
+        QwenAneVisionManifest::read_optional_from_directory(model_directory).ok()?;
+    if has_safetensors_vision && ane_vision_sidecar.is_some() {
+        return None;
+    }
+    let has_vision = has_safetensors_vision || ane_vision_sidecar.is_some();
+    let ane_vision_payload_bytes = ane_vision_sidecar
+        .as_ref()
+        .map_or(0, |sidecar| sidecar.sidecar_payload_bytes);
+    let ane_vision_manifest_sha256 = ane_vision_sidecar.map(|sidecar| sidecar.manifest_sha256);
+    Some((
+        has_vision,
+        ane_vision_payload_bytes,
+        ane_vision_manifest_sha256,
+    ))
 }
 
 /// Reads the effective context window exactly like disk discovery: the text config carries it
@@ -245,6 +284,7 @@ fn discover_atlas_model_metadata(
         reasoning_efforts,
         default_reasoning_effort,
         model_size_bytes: measure_model_weight_payload_bytes(model_directory)?,
+        ane_vision_manifest_sha256: None,
     })
 }
 

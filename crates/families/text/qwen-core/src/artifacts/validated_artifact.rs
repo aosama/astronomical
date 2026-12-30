@@ -7,6 +7,8 @@ use crate::artifact_validation::{
     ValidatedRequiredFile, ValidatedSafetensorsSource, ValidatedWeightsFile,
 };
 
+use model_discovery::families::qwen35::ValidatedQwenAneVisionSidecar;
+
 use super::{Qwen3_5Config, Qwen3_5ShardIndex, Qwen3_5VisionConfig};
 
 /// Descriptor-backed validated ownership of the complete Qwen3.5 artifact.
@@ -19,6 +21,10 @@ pub struct ValidatedQwen3_5Artifact {
     pub(super) total_payload_bytes: u64,
     pub(super) has_separate_vision_sidecar: bool,
     pub(super) has_validated_vision_tower: bool,
+    /// Pre-baked Apple Neural Engine vision tower sidecar when this artifact
+    /// offloads `vision_tower` to the ANE instead of storing BF16 vision
+    /// tensors in MLX safetensors shards (issue #3660).
+    pub(super) ane_vision_sidecar: Option<ValidatedQwenAneVisionSidecar>,
     pub(super) tensor_inventory: TensorInventory,
     pub(super) safetensors_sources: HashMap<TensorSourceId, ValidatedSafetensorsSource>,
     pub(super) source_id_by_file_name: BTreeMap<String, TensorSourceId>,
@@ -67,6 +73,11 @@ impl ValidatedQwen3_5Artifact {
     #[must_use]
     pub const fn has_separate_vision_sidecar(&self) -> bool {
         self.has_separate_vision_sidecar
+    }
+    /// Pre-baked Apple Neural Engine vision tower sidecar, when present.
+    #[must_use]
+    pub const fn ane_vision_sidecar(&self) -> Option<&ValidatedQwenAneVisionSidecar> {
+        self.ane_vision_sidecar.as_ref()
     }
     #[must_use]
     pub const fn tensor_inventory(&self) -> &TensorInventory {

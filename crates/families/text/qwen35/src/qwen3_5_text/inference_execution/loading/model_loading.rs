@@ -30,6 +30,13 @@ impl TextModelLoadingHooks for Qwen3_5EngineState {
                 .experimental_neural_engine_prefill_enabled,
             model_loading_performance_attribution,
         )?;
+        if let Some(vision_backend) = model.base.vision_model.as_mut() {
+            vision_backend.set_astro_neural_engine_program_cache_directory(
+                self.neural_engine_prefill
+                    .astro_neural_engine_program_cache_directory()
+                    .map(std::path::Path::to_path_buf),
+            );
+        }
         self.reconcile_startup_placement_and_prompt_chunk(&mut model)?;
         self.reconcile_parallel_slot_budget(&model);
         Ok(model)
@@ -537,7 +544,7 @@ const fn should_fuse_base_decoder_layers(has_dense_layer_streamer: bool) -> bool
 }
 
 /// Loads the streaming model from the validated artifact under the engine's
-/// decode astro expert cache policy and materializes its target weights.
+/// decode `astro_expert_cache` policy and materializes its target weights.
 fn load_materialize_and_probe_streaming_model(
     runtime: MlxRuntime,
     validated_artifact: ValidatedQwen3_5Artifact,

@@ -1,10 +1,10 @@
 //! Catalog contracts for the Qwen4-35B-A3B builds — the oQ4e and oQ6e MTP
-//! quantizations plus the oQ4e and Unsloth dynamic 4-bit DFlash2 packages:
-//! what the Download Models page advertises must match what the Qwen4 MoE
-//! engine serves.
+//! quantizations, the oQ4e and Unsloth dynamic 4-bit DFlash2 packages, and the
+//! co-evolving Dual MLX + Apple Neural Engine vision build: what the Download
+//! Models page advertises must match what the Qwen4 MoE engine serves.
 
 use crate::download_catalog_tests::shipped_entry;
-use crate::{DownloadCatalog, DownloadCatalogRole};
+use crate::{DownloadCatalog, DownloadCatalogEntry, DownloadCatalogRole};
 
 const QWEN4_35B_HUGGINGFACE_ID: &str = "mlx-community/Qwen4-35B-A3B-oQ4e-mtp";
 const QWEN4_35B_PINNED_REVISION: &str = "1818a053e7a73515b84be7661dd628c4db7e375f";
@@ -23,22 +23,27 @@ const QWEN4_35B_RESIDENT_WEIGHTS_BYTES: u64 =
 const QWEN4_35B_STREAMING_FLOOR_BYTES: u64 = 4_923_864_730;
 const QWEN4_35B_CONTEXT_WINDOW_TOKENS: u32 = 1_048_576;
 
-/// Positive: the shipped entry pins the reviewed commit, declares vision,
-/// reasoning, tool use, and 1M context, and downloads the native tiktoken
-/// vocabulary, processor configs, and all seven weight shards.
-#[test]
-fn should_ship_qwen4_35b_a3b_oq4e_mtp_with_vision_1m_context_and_pinned_revision() {
-    let download_catalog =
-        DownloadCatalog::load_bundled().expect("the shipped bundled catalog should parse");
-    let qwen4_entry = shipped_entry(&download_catalog, QWEN4_35B_HUGGINGFACE_ID);
+const BASE_QWEN4_REQUIRED_PATHS: [&str; 6] = [
+    "config.json",
+    "tiktoken.model",
+    "tokenizer_config.json",
+    "preprocessor_config.json",
+    "processor_config.json",
+    "model.safetensors.index.json",
+];
 
-    assert_eq!(qwen4_entry.revision(), QWEN4_35B_PINNED_REVISION);
-    assert_eq!(qwen4_entry.family().as_str(), "qwen3_5");
-    assert_eq!(qwen4_entry.role(), DownloadCatalogRole::Chat);
-    assert!(!qwen4_entry.experimental() && !qwen4_entry.get_started());
-    assert_eq!(qwen4_entry.upstream_license(), Some("Apache-2.0"));
+fn assert_shipped_qwen4_35b_chat_entry(
+    entry: &DownloadCatalogEntry,
+    expected_revision: &str,
+    extra_required_paths: &[&str],
+) {
+    assert_eq!(entry.revision(), expected_revision);
+    assert_eq!(entry.family().as_str(), "qwen3_5");
+    assert_eq!(entry.role(), DownloadCatalogRole::Chat);
+    assert!(!entry.experimental() && !entry.get_started());
+    assert_eq!(entry.upstream_license(), Some("Apache-2.0"));
 
-    let capabilities = qwen4_entry.capabilities();
+    let capabilities = entry.capabilities();
     assert!(capabilities.supports_reasoning);
     assert!(capabilities.supports_vision);
     assert!(capabilities.supports_tool_calls);
@@ -47,22 +52,35 @@ fn should_ship_qwen4_35b_a3b_oq4e_mtp_with_vision_1m_context_and_pinned_revision
         Some(QWEN4_35B_CONTEXT_WINDOW_TOKENS)
     );
 
-    let download_selection = qwen4_entry.download_path_selection();
-    for required_artifact_path in [
-        "config.json",
-        "tiktoken.model",
-        "tokenizer_config.json",
-        "preprocessor_config.json",
-        "processor_config.json",
-        "model.safetensors.index.json",
-        "model-00001-of-00007.safetensors",
-        "model-00007-of-00007.safetensors",
-    ] {
+    let download_selection = entry.download_path_selection();
+    for required_artifact_path in BASE_QWEN4_REQUIRED_PATHS
+        .iter()
+        .chain(extra_required_paths.iter())
+    {
         assert!(
             download_selection.includes(required_artifact_path),
-            "{required_artifact_path} must be part of every Qwen4-35B-A3B download"
+            "{required_artifact_path} must be part of {} download",
+            entry.huggingface_id()
         );
     }
+}
+
+/// Positive: the shipped entry pins the reviewed commit, declares vision,
+/// reasoning, tool use, and 1M context, and downloads the native tiktoken
+/// vocabulary, processor configs, and all seven weight shards.
+#[test]
+fn should_ship_qwen4_35b_a3b_oq4e_mtp_with_vision_1m_context_and_pinned_revision() {
+    let download_catalog =
+        DownloadCatalog::load_bundled().expect("the shipped bundled catalog should parse");
+    let qwen4_entry = shipped_entry(&download_catalog, QWEN4_35B_HUGGINGFACE_ID);
+    assert_shipped_qwen4_35b_chat_entry(
+        qwen4_entry,
+        QWEN4_35B_PINNED_REVISION,
+        &[
+            "model-00001-of-00007.safetensors",
+            "model-00007-of-00007.safetensors",
+        ],
+    );
 }
 
 /// Boundary: disk size includes the ~11.92 GB n-gram table stored on SSD,
@@ -111,7 +129,6 @@ const QWEN4_35B_OQ6E_RESIDENT_WEIGHTS_BYTES: u64 =
 /// Core payload + bootstrap context reserve + one complete expert layer + one
 /// routed decode page + MTP head + draft vocabulary rows.
 const QWEN4_35B_OQ6E_STREAMING_FLOOR_BYTES: u64 = 5_476_726_426;
-const QWEN4_35B_OQ6E_CONTEXT_WINDOW_TOKENS: u32 = 1_048_576;
 
 /// Positive: the shipped oQ6e entry pins the reviewed commit, declares vision,
 /// reasoning, tool use, and 1M context, and downloads the native tiktoken
@@ -121,38 +138,14 @@ fn should_ship_qwen4_35b_a3b_oq6e_mtp_with_vision_1m_context_and_pinned_revision
     let download_catalog =
         DownloadCatalog::load_bundled().expect("the shipped bundled catalog should parse");
     let qwen4_oq6e_entry = shipped_entry(&download_catalog, QWEN4_35B_OQ6E_HUGGINGFACE_ID);
-
-    assert_eq!(qwen4_oq6e_entry.revision(), QWEN4_35B_OQ6E_PINNED_REVISION);
-    assert_eq!(qwen4_oq6e_entry.family().as_str(), "qwen3_5");
-    assert_eq!(qwen4_oq6e_entry.role(), DownloadCatalogRole::Chat);
-    assert!(!qwen4_oq6e_entry.experimental() && !qwen4_oq6e_entry.get_started());
-    assert_eq!(qwen4_oq6e_entry.upstream_license(), Some("Apache-2.0"));
-
-    let capabilities = qwen4_oq6e_entry.capabilities();
-    assert!(capabilities.supports_reasoning);
-    assert!(capabilities.supports_vision);
-    assert!(capabilities.supports_tool_calls);
-    assert_eq!(
-        capabilities.context_window,
-        Some(QWEN4_35B_OQ6E_CONTEXT_WINDOW_TOKENS)
+    assert_shipped_qwen4_35b_chat_entry(
+        qwen4_oq6e_entry,
+        QWEN4_35B_OQ6E_PINNED_REVISION,
+        &[
+            "model-00001-of-00010.safetensors",
+            "model-00010-of-00010.safetensors",
+        ],
     );
-
-    let download_selection = qwen4_oq6e_entry.download_path_selection();
-    for required_artifact_path in [
-        "config.json",
-        "tiktoken.model",
-        "tokenizer_config.json",
-        "preprocessor_config.json",
-        "processor_config.json",
-        "model.safetensors.index.json",
-        "model-00001-of-00010.safetensors",
-        "model-00010-of-00010.safetensors",
-    ] {
-        assert!(
-            download_selection.includes(required_artifact_path),
-            "{required_artifact_path} must be part of every Qwen4-35B-A3B-oQ6e-mtp download"
-        );
-    }
 }
 
 /// Boundary: disk size includes the ~16.69 GB n-gram table stored on SSD,
@@ -201,44 +194,17 @@ fn should_ship_qwen4_35b_a3b_oq4e_vision_dflash2_with_bundled_drafter_and_vision
     let download_catalog =
         DownloadCatalog::load_bundled().expect("the shipped bundled catalog should parse");
     let package_entry = shipped_entry(&download_catalog, QWEN4_35B_OQ4E_DFLASH2_HUGGINGFACE_ID);
-
-    assert_eq!(
-        package_entry.revision(),
-        QWEN4_35B_OQ4E_DFLASH2_PINNED_REVISION
-    );
     assert!(package_entry.build().is_none());
-    assert_eq!(package_entry.family().as_str(), "qwen3_5");
-    assert_eq!(package_entry.role(), DownloadCatalogRole::Chat);
-    assert!(!package_entry.experimental() && !package_entry.get_started());
-    assert_eq!(package_entry.upstream_license(), Some("Apache-2.0"));
-
-    let capabilities = package_entry.capabilities();
-    assert!(capabilities.supports_reasoning);
-    assert!(capabilities.supports_vision);
-    assert!(capabilities.supports_tool_calls);
-    assert_eq!(
-        capabilities.context_window,
-        Some(QWEN4_35B_CONTEXT_WINDOW_TOKENS)
+    assert_shipped_qwen4_35b_chat_entry(
+        package_entry,
+        QWEN4_35B_OQ4E_DFLASH2_PINNED_REVISION,
+        &[
+            "model-00001-of-00007.safetensors",
+            "model-00007-of-00007.safetensors",
+            "drafter/config.json",
+            "drafter/model.safetensors",
+        ],
     );
-
-    let download_selection = package_entry.download_path_selection();
-    for required_artifact_path in [
-        "config.json",
-        "tiktoken.model",
-        "tokenizer_config.json",
-        "preprocessor_config.json",
-        "processor_config.json",
-        "model.safetensors.index.json",
-        "model-00001-of-00007.safetensors",
-        "model-00007-of-00007.safetensors",
-        "drafter/config.json",
-        "drafter/model.safetensors",
-    ] {
-        assert!(
-            download_selection.includes(required_artifact_path),
-            "{required_artifact_path} must be part of every Qwen4-35B-A3B-oQ4e-vision-DFLASH2 download"
-        );
-    }
 }
 
 /// Boundary: disk size, full memory, and streaming floor all include the
@@ -306,46 +272,19 @@ fn should_ship_qwen4_35b_a3b_unsloth_4bit_vision_dflash2_with_bundled_drafter_an
     let download_catalog =
         DownloadCatalog::load_bundled().expect("the shipped bundled catalog should parse");
     let package_entry = shipped_entry(&download_catalog, QWEN4_35B_UNSLOTH_DFLASH2_HUGGINGFACE_ID);
-
-    assert_eq!(
-        package_entry.revision(),
-        QWEN4_35B_UNSLOTH_DFLASH2_PINNED_REVISION
-    );
     assert!(package_entry.build().is_none());
-    assert_eq!(package_entry.family().as_str(), "qwen3_5");
-    assert_eq!(package_entry.role(), DownloadCatalogRole::Chat);
-    assert!(!package_entry.experimental() && !package_entry.get_started());
-    assert_eq!(package_entry.upstream_license(), Some("Apache-2.0"));
-
-    let capabilities = package_entry.capabilities();
-    assert!(capabilities.supports_reasoning);
-    assert!(capabilities.supports_vision);
-    assert!(capabilities.supports_tool_calls);
-    assert_eq!(
-        capabilities.context_window,
-        Some(QWEN4_35B_CONTEXT_WINDOW_TOKENS)
+    assert_shipped_qwen4_35b_chat_entry(
+        package_entry,
+        QWEN4_35B_UNSLOTH_DFLASH2_PINNED_REVISION,
+        &[
+            "model-00001-of-00007.safetensors",
+            "model-00007-of-00007.safetensors",
+            "model-vision.safetensors",
+            "model-mtp.safetensors",
+            "drafter/config.json",
+            "drafter/model.safetensors",
+        ],
     );
-
-    let download_selection = package_entry.download_path_selection();
-    for required_artifact_path in [
-        "config.json",
-        "tiktoken.model",
-        "tokenizer_config.json",
-        "preprocessor_config.json",
-        "processor_config.json",
-        "model.safetensors.index.json",
-        "model-00001-of-00007.safetensors",
-        "model-00007-of-00007.safetensors",
-        "model-vision.safetensors",
-        "model-mtp.safetensors",
-        "drafter/config.json",
-        "drafter/model.safetensors",
-    ] {
-        assert!(
-            download_selection.includes(required_artifact_path),
-            "{required_artifact_path} must be part of every Qwen4-35B-A3B-Unsloth-4bit-vision-DFLASH2 download"
-        );
-    }
 }
 
 /// Boundary: disk size includes the SSD-resident n-gram table and packed
@@ -380,4 +319,58 @@ fn should_count_unsloth_packed_drafter_and_exclude_ssd_ngram_table_for_qwen4_dfl
         QWEN4_35B_UNSLOTH_DFLASH2_STREAMING_FLOOR_BYTES
     );
     assert!(streaming_floor_bytes < package_entry.approximate_memory_bytes());
+}
+
+const QWEN4_35B_UNSLOTH_MLX_ANE_DFLASH2_HUGGINGFACE_ID: &str =
+    "ahmedihamdy/Qwen4-35B-A3B-Unsloth-4bit-MLX-ANE-vision-DFLASH2";
+const QWEN4_35B_UNSLOTH_MLX_ANE_DFLASH2_PINNED_REVISION: &str =
+    "b4af904cd2499f9f0179c31d06efc471f2370922";
+/// Exact BF16 vision tensor payload (`333` tensors) stripped from MLX GPU
+/// safetensors and moved into the Core ML Apple Neural Engine sidecar.
+const QWEN4_35B_UNSLOTH_STRIPPED_GPU_VISION_PAYLOAD_BYTES: u64 = 893_142_496;
+
+/// Positive & boundary: the co-evolving Dual MLX + Apple Neural Engine entry
+/// downloads the portable Core ML ANE vision sidecar (`astronomical-ane-vision.json`,
+/// `vision_pos_embed.bin`, `vision_tower.mlpackage/...`) alongside the 7 language
+/// shards and RedHatAI DFlash2 drafter, and reduces `approximate_memory_bytes`
+/// by the exact 893,142,496 bytes of stripped MLX GPU vision tensors while
+/// preserving the identical MoE streaming floor (`5.19 GB`).
+#[test]
+fn should_ship_qwen4_35b_a3b_unsloth_4bit_mlx_ane_vision_dflash2_with_reduced_gpu_memory() {
+    let download_catalog =
+        DownloadCatalog::load_bundled().expect("the shipped bundled catalog should parse");
+    let pure_gpu_entry = shipped_entry(&download_catalog, QWEN4_35B_UNSLOTH_DFLASH2_HUGGINGFACE_ID);
+    let hybrid_entry = shipped_entry(
+        &download_catalog,
+        QWEN4_35B_UNSLOTH_MLX_ANE_DFLASH2_HUGGINGFACE_ID,
+    );
+
+    assert!(hybrid_entry.build().is_none());
+    assert_shipped_qwen4_35b_chat_entry(
+        hybrid_entry,
+        QWEN4_35B_UNSLOTH_MLX_ANE_DFLASH2_PINNED_REVISION,
+        &[
+            "model-00001-of-00007.safetensors",
+            "model-00007-of-00007.safetensors",
+            "model-mtp.safetensors",
+            "astronomical-ane-vision.json",
+            "vision_pos_embed.bin",
+            "vision_tower.mlpackage/Manifest.json",
+            "vision_tower.mlpackage/Data/com.apple.CoreML/model.mlmodel",
+            "vision_tower.mlpackage/Data/com.apple.CoreML/weights/weight.bin",
+            "drafter/config.json",
+            "drafter/model.safetensors",
+        ],
+    );
+
+    assert_eq!(
+        pure_gpu_entry.approximate_memory_bytes() - hybrid_entry.approximate_memory_bytes(),
+        QWEN4_35B_UNSLOTH_STRIPPED_GPU_VISION_PAYLOAD_BYTES,
+        "moving the 27-layer vision tower onto ANE must subtract its exact BF16 tensor payload from MLX memory"
+    );
+    assert_eq!(
+        hybrid_entry.minimum_memory_bytes(),
+        Some(QWEN4_35B_UNSLOTH_DFLASH2_STREAMING_FLOOR_BYTES)
+    );
+    assert!(hybrid_entry.approximate_memory_bytes() < hybrid_entry.approximate_size_bytes());
 }

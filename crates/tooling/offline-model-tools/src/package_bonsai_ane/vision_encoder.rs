@@ -24,6 +24,21 @@ const VISION_LAYER_NORM_EPSILON: f32 = 1.0e-6;
 const VISION_TOWER_FILE_NAME: &str = "vision_tower.mlmodelc";
 const VISION_POS_EMBED_FILE_NAME: &str = "vision_pos_embed.bin";
 
+pub(crate) fn write_vision_position_table(
+    output_directory: &Path,
+    grid_side: usize,
+    hidden_channels: usize,
+    pos_embed_fp16: Vec<u16>,
+) -> Result<std::path::PathBuf, String> {
+    let pos_table = VisionPositionTable::new(grid_side, hidden_channels, pos_embed_fp16)
+        .map_err(|error| format!("failed to build vision position table: {error}"))?;
+    let pos_embed_path = output_directory.join(VISION_POS_EMBED_FILE_NAME);
+    pos_table
+        .write_to_file(&pos_embed_path)
+        .map_err(|error| format!("failed to write {VISION_POS_EMBED_FILE_NAME}: {error}"))?;
+    Ok(pos_embed_path)
+}
+
 /// Packages `vision_pos_embed.bin` and `vision_tower.mlmodelc` into
 /// `output_directory`, returning the manifest section to record in
 /// `astronomical-ane-model.json`.
@@ -34,15 +49,12 @@ pub(crate) fn package_vision_tower(
     output_directory: &Path,
 ) -> Result<BonsaiAneVisionManifest, String> {
     let (owned_weights, pos_embed_fp16) = read_vision_tower_weights(checkpoint, vision_config)?;
-    let pos_table = VisionPositionTable::new(
+    write_vision_position_table(
+        output_directory,
         vision_config.position_embedding_grid_side,
         vision_config.hidden_channels,
         pos_embed_fp16,
-    )
-    .map_err(|error| format!("failed to build vision position table: {error}"))?;
-    pos_table
-        .write_to_file(&output_directory.join(VISION_POS_EMBED_FILE_NAME))
-        .map_err(|error| format!("failed to write {VISION_POS_EMBED_FILE_NAME}: {error}"))?;
+    )?;
 
     let manifest = BonsaiAneVisionManifest {
         vision_tower_file: VISION_TOWER_FILE_NAME.to_owned(),
@@ -79,6 +91,56 @@ pub(crate) fn package_vision_tower(
     Ok(manifest)
 }
 
+/// Verifies every compiled bucket function in `compiled_path` places zero
+/// operations off the Apple Neural Engine.
+pub(crate) fn verify_vision_buckets_on_ane(
+    compiled_path: &Path,
+    pos_embed_path: &Path,
+    shape: VisionTowerShape,
+    patch_buckets: &[usize],
+    log_prefix: &str,
+    started: Instant,
+) -> Result<(), String> {
+    let mut runner = VisionEncoderRunner::open(
+        compiled_path.to_path_buf(),
+        pos_embed_path,
+        shape,
+        patch_buckets.to_vec(),
+        CoreMlComputeUnits::CpuAndNeuralEngine,
+    )
+    .map_err(|error| format!("failed to open vision encoder for placement check: {error}"))?;
+    let total_buckets = patch_buckets.len();
+    for (bucket_index, &bucket_patches) in patch_buckets.iter().enumerate() {
+        let bucket_started = Instant::now();
+        let fn_name = vision_function_name_for_patches(bucket_patches);
+        let off_count = runner
+            .operations_off_neural_engine_for_bucket(bucket_patches)
+            .map_err(|error| {
+                format!(
+                    "vision placement report failed for {}:{fn_name}: {error}",
+                    compiled_path.display()
+                )
+            })?;
+        if off_count != 0 {
+            return Err(format!(
+                "{}:{fn_name} placed {off_count} operations off the Neural Engine",
+                compiled_path.display()
+            ));
+        }
+        let completed = bucket_index + 1;
+        let remaining = total_buckets - completed;
+        let avg_bucket_secs = started.elapsed().as_secs_f64() / completed as f64;
+        println!(
+            "[{log_prefix}] progress={completed}/{total_buckets} verified={fn_name} off_ane=0 bucket_seconds={:.1} elapsed_seconds={:.1} eta_seconds={:.1}",
+            bucket_started.elapsed().as_secs_f64(),
+            started.elapsed().as_secs_f64(),
+            avg_bucket_secs * remaining as f64
+        );
+    }
+    runner.release_loaded_buckets();
+    Ok(())
+}
+
 /// Verifies every compiled bucket function in `vision_tower.mlmodelc` places
 /// zero operations off the Apple Neural Engine.
 pub(crate) fn verify_vision_placement(
@@ -86,79 +148,42 @@ pub(crate) fn verify_vision_placement(
     vision: &BonsaiAneVisionManifest,
     started: Instant,
 ) -> Result<(), String> {
-    let shape = vision_shape_from_manifest(vision);
-    let mut runner = VisionEncoderRunner::open(
-        bundle_directory.join(&vision.vision_tower_file),
+    verify_vision_buckets_on_ane(
+        &bundle_directory.join(&vision.vision_tower_file),
         &bundle_directory.join(&vision.pos_embed_file),
-        shape,
-        vision.patch_buckets.clone(),
-        CoreMlComputeUnits::CpuAndNeuralEngine,
+        vision_shape_from_manifest(vision),
+        &vision.patch_buckets,
+        "package-bonsai-ane",
+        started,
     )
-    .map_err(|error| format!("failed to open vision encoder for placement check: {error}"))?;
-    for &bucket_patches in &vision.patch_buckets {
-        let fn_name = vision_function_name_for_patches(bucket_patches);
-        let off_count = runner
-            .operations_off_neural_engine_for_bucket(bucket_patches)
-            .map_err(|error| {
-                format!(
-                    "vision placement report failed for {}:{fn_name}: {error}",
-                    vision.vision_tower_file
-                )
-            })?;
-        if off_count != 0 {
-            return Err(format!(
-                "{}:{fn_name} placed {off_count} operations off the Neural Engine",
-                vision.vision_tower_file
-            ));
-        }
-        println!(
-            "[package-bonsai-ane] verified={}:{fn_name} off_ane=0 elapsed_seconds={:.1}",
-            vision.vision_tower_file,
-            started.elapsed().as_secs_f64()
-        );
-    }
-    Ok(())
 }
 
-fn read_vision_tower_weights(
-    checkpoint: &mut SourceCheckpoint,
-    config: &SourceVisionConfig,
-) -> Result<(OwnedVisionTowerWeights, Vec<u16>), String> {
-    let (raw_patch_weight, patch_shape) =
-        checkpoint.tensor_fp16_bits("vision_tower.patch_embed.proj.weight")?;
-    let expected_patch_shape = [
-        config.hidden_channels,
-        config.temporal_patch_size,
-        config.patch_size,
-        config.patch_size,
-        config.in_channels,
-    ];
-    if patch_shape != expected_patch_shape {
-        return Err(format!(
-            "vision_tower.patch_embed.proj.weight has shape {patch_shape:?}, expected {expected_patch_shape:?}"
-        ));
-    }
-    let patch_weight_cthw = transpose_patch_weight_to_cthw(
-        &raw_patch_weight,
-        config.hidden_channels,
-        config.temporal_patch_size,
-        config.patch_size,
-        config.in_channels,
-    );
-    let (patch_bias, _) = checkpoint.tensor_fp16_bits("vision_tower.patch_embed.proj.bias")?;
-    let (pos_embed_fp16, _) = checkpoint.tensor_fp16_bits("vision_tower.pos_embed.weight")?;
+/// Geometry needed to read a Qwen3.5 / Qwen4 vision tower from safetensors.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct VisionWeightLayout {
+    pub(crate) depth: usize,
+    pub(crate) hidden_channels: usize,
+    pub(crate) temporal_patch_size: usize,
+    pub(crate) patch_size: usize,
+    pub(crate) in_channels: usize,
+}
 
-    let mut blocks = Vec::with_capacity(config.depth);
-    for block_index in 0..config.depth {
-        let prefix = format!("vision_tower.blocks.{block_index}");
-        blocks.push(OwnedVisionBlock {
-            norm1: read_norm(checkpoint, &format!("{prefix}.norm1"))?,
-            qkv: read_affine(checkpoint, &format!("{prefix}.attn.qkv"))?,
-            attn_proj: read_affine(checkpoint, &format!("{prefix}.attn.proj"))?,
-            norm2: read_norm(checkpoint, &format!("{prefix}.norm2"))?,
-            mlp_fc1: read_affine(checkpoint, &format!("{prefix}.mlp.linear_fc1"))?,
-            mlp_fc2: read_affine(checkpoint, &format!("{prefix}.mlp.linear_fc2"))?,
-        });
+/// Reads every vision transformer tensor through a caller-supplied fp16 tensor
+/// fetcher, normalizing `patch_embed.proj.weight` to `[O, C, T, H, W]` layout.
+pub(crate) fn read_vision_tower_weights_with<F>(
+    layout: VisionWeightLayout,
+    mut fetch_tensor: F,
+) -> Result<(OwnedVisionTowerWeights, Vec<u16>), String>
+where
+    F: FnMut(&str) -> Result<(Vec<u16>, Vec<usize>), String>,
+{
+    let patch_weight_cthw = read_normalized_patch_embed_weight(layout, &mut fetch_tensor)?;
+    let (patch_bias, _) = fetch_tensor("vision_tower.patch_embed.proj.bias")?;
+    let (pos_embed_fp16, _) = fetch_tensor("vision_tower.pos_embed.weight")?;
+
+    let mut blocks = Vec::with_capacity(layout.depth);
+    for block_index in 0..layout.depth {
+        blocks.push(read_vision_block_with(&mut fetch_tensor, block_index)?);
     }
 
     let weights = OwnedVisionTowerWeights {
@@ -167,38 +192,104 @@ fn read_vision_tower_weights(
             bias_fp16: patch_bias,
         },
         blocks,
-        merger_norm: read_norm(checkpoint, "vision_tower.merger.norm")?,
-        merger_fc1: read_affine(checkpoint, "vision_tower.merger.linear_fc1")?,
-        merger_fc2: read_affine(checkpoint, "vision_tower.merger.linear_fc2")?,
+        merger_norm: read_norm_with(&mut fetch_tensor, "vision_tower.merger.norm")?,
+        merger_fc1: read_affine_with(&mut fetch_tensor, "vision_tower.merger.linear_fc1")?,
+        merger_fc2: read_affine_with(&mut fetch_tensor, "vision_tower.merger.linear_fc2")?,
     };
     Ok((weights, pos_embed_fp16))
 }
 
-fn read_fp16_weight_and_bias(
-    checkpoint: &mut SourceCheckpoint,
-    prefix: &str,
-) -> Result<(Vec<u16>, Vec<u16>), String> {
-    let (weight_fp16, _) = checkpoint.tensor_fp16_bits(&format!("{prefix}.weight"))?;
-    let (bias_fp16, _) = checkpoint.tensor_fp16_bits(&format!("{prefix}.bias"))?;
-    Ok((weight_fp16, bias_fp16))
+fn read_normalized_patch_embed_weight<F>(
+    layout: VisionWeightLayout,
+    fetch_tensor: &mut F,
+) -> Result<Vec<u16>, String>
+where
+    F: FnMut(&str) -> Result<(Vec<u16>, Vec<usize>), String>,
+{
+    let (raw_patch_weight, patch_shape) = fetch_tensor("vision_tower.patch_embed.proj.weight")?;
+    let expected_othwc = [
+        layout.hidden_channels,
+        layout.temporal_patch_size,
+        layout.patch_size,
+        layout.patch_size,
+        layout.in_channels,
+    ];
+    let expected_octhw = [
+        layout.hidden_channels,
+        layout.in_channels,
+        layout.temporal_patch_size,
+        layout.patch_size,
+        layout.patch_size,
+    ];
+    if patch_shape == expected_othwc {
+        Ok(transpose_patch_weight_to_cthw(
+            &raw_patch_weight,
+            layout.hidden_channels,
+            layout.temporal_patch_size,
+            layout.patch_size,
+            layout.in_channels,
+        ))
+    } else if patch_shape == expected_octhw {
+        Ok(raw_patch_weight)
+    } else {
+        Err(format!(
+            "vision_tower.patch_embed.proj.weight has shape {patch_shape:?}, expected {expected_othwc:?} or {expected_octhw:?}"
+        ))
+    }
 }
 
-fn read_affine(
+fn read_vision_block_with<F>(
+    fetch_tensor: &mut F,
+    block_index: usize,
+) -> Result<OwnedVisionBlock, String>
+where
+    F: FnMut(&str) -> Result<(Vec<u16>, Vec<usize>), String>,
+{
+    let prefix = format!("vision_tower.blocks.{block_index}");
+    Ok(OwnedVisionBlock {
+        norm1: read_norm_with(fetch_tensor, &format!("{prefix}.norm1"))?,
+        qkv: read_affine_with(fetch_tensor, &format!("{prefix}.attn.qkv"))?,
+        attn_proj: read_affine_with(fetch_tensor, &format!("{prefix}.attn.proj"))?,
+        norm2: read_norm_with(fetch_tensor, &format!("{prefix}.norm2"))?,
+        mlp_fc1: read_affine_with(fetch_tensor, &format!("{prefix}.mlp.linear_fc1"))?,
+        mlp_fc2: read_affine_with(fetch_tensor, &format!("{prefix}.mlp.linear_fc2"))?,
+    })
+}
+
+fn read_vision_tower_weights(
     checkpoint: &mut SourceCheckpoint,
-    prefix: &str,
-) -> Result<OwnedVisionAffine, String> {
-    let (weight_fp16, bias_fp16) = read_fp16_weight_and_bias(checkpoint, prefix)?;
+    config: &SourceVisionConfig,
+) -> Result<(OwnedVisionTowerWeights, Vec<u16>), String> {
+    let layout = VisionWeightLayout {
+        depth: config.depth,
+        hidden_channels: config.hidden_channels,
+        temporal_patch_size: config.temporal_patch_size,
+        patch_size: config.patch_size,
+        in_channels: config.in_channels,
+    };
+    read_vision_tower_weights_with(layout, |tensor_name| {
+        checkpoint.tensor_fp16_bits(tensor_name)
+    })
+}
+
+fn read_affine_with<F>(fetch_tensor: &mut F, prefix: &str) -> Result<OwnedVisionAffine, String>
+where
+    F: FnMut(&str) -> Result<(Vec<u16>, Vec<usize>), String>,
+{
+    let (weight_fp16, _) = fetch_tensor(&format!("{prefix}.weight"))?;
+    let (bias_fp16, _) = fetch_tensor(&format!("{prefix}.bias"))?;
     Ok(OwnedVisionAffine {
         weight_fp16,
         bias_fp16,
     })
 }
 
-fn read_norm(
-    checkpoint: &mut SourceCheckpoint,
-    prefix: &str,
-) -> Result<OwnedVisionLayerNorm, String> {
-    let (weight_fp16, bias_fp16) = read_fp16_weight_and_bias(checkpoint, prefix)?;
+fn read_norm_with<F>(fetch_tensor: &mut F, prefix: &str) -> Result<OwnedVisionLayerNorm, String>
+where
+    F: FnMut(&str) -> Result<(Vec<u16>, Vec<usize>), String>,
+{
+    let (weight_fp16, _) = fetch_tensor(&format!("{prefix}.weight"))?;
+    let (bias_fp16, _) = fetch_tensor(&format!("{prefix}.bias"))?;
     Ok(OwnedVisionLayerNorm {
         weight_fp16,
         bias_fp16,

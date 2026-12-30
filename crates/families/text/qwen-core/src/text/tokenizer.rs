@@ -203,9 +203,7 @@ impl Qwen3_5Tokenizer {
         validated_artifact: &ValidatedQwen3_5Artifact,
         maximum_context_tokens: u32,
     ) -> Result<Self, Qwen3_5TokenizerError> {
-        let image_processor = validated_artifact
-            .vision_config()
-            .map(Qwen3_5ImageProcessor::from_vision_config);
+        let image_processor = Qwen3_5ImageProcessor::from_validated_artifact(validated_artifact);
         let mut tokenizer = if let Some(tokenizer_bytes) = validated_artifact.tokenizer_bytes() {
             Self::from_json_bytes_with_optional_image_processor(
                 tokenizer_bytes,

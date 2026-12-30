@@ -14,6 +14,7 @@ pub mod neural_engine_output_gate_prefill;
 pub mod neural_engine_prefill_lifecycle;
 pub mod neural_engine_prefill_loading;
 pub mod neural_engine_program_settlement;
+pub mod neural_engine_vision_tower;
 
 pub use neural_engine_runtime::{
     astro_neural_engine_program_cache, host_description, neural_engine_chunk_comparison,

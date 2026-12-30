@@ -13,7 +13,8 @@ use crate::configuration::Qwen3_5Config;
 use crate::model::mlx_layout_projection::QuantizedProjectionParts;
 use crate::model_math::decoder_layer_weights::Qwen3_5AffineWeights;
 use crate::model_math::weights::{EmbeddingResidency, Qwen3_5Weights};
-use crate::vision::Qwen3_5VisionModel;
+use crate::neural_engine::neural_engine_vision_tower::QwenVisionTowerBackend;
+use crate::vision::Qwen3_5VisionEncoder;
 use crate::{AstroDecoderStateCacheLayout, ModelMemoryFacts};
 use text_generation::execution_error::TextExecutionError;
 
@@ -173,7 +174,7 @@ pub struct Qwen3_5ModelBase {
     /// while Layer 0 runs on the GPU; absent for Qwen 3.5.
     pub flash_next_ngram_table:
         Option<std::sync::Arc<dyn crate::model_math::flash_next_attachments::FlashNextSyncSlot>>,
-    pub vision_model: Option<Qwen3_5VisionModel>,
+    pub vision_model: Option<QwenVisionTowerBackend>,
     /// Single-source MLX RAM split for context, activations, streaming, and experts.
     pub memory_facts: RefCell<ModelMemoryFacts>,
 
@@ -346,7 +347,7 @@ impl Qwen3_5ModelBase {
         }
     }
 
-    /// Returns the validated astro decoder state cache layout bound to this model artifact.
+    /// Returns the validated `astro_decoder_state_cache` layout bound to this model artifact.
     #[must_use]
     pub const fn astro_decoder_state_cache_layout(&self) -> &AstroDecoderStateCacheLayout {
         &self.astro_decoder_state_cache_layout
@@ -385,24 +386,31 @@ impl Qwen3_5ModelBase {
 
     /// Returns the optional vision tower loaded beside the language model.
     #[must_use]
-    pub fn vision_model(&self) -> Option<&Qwen3_5VisionModel> {
-        self.vision_model.as_ref()
+    pub fn vision_model(&self) -> Option<&dyn Qwen3_5VisionEncoder> {
+        self.vision_model
+            .as_ref()
+            .map(QwenVisionTowerBackend::as_encoder)
     }
 
     /// Releases the vision tower's weights once an image request has resolved
     /// its embeddings, and returns their bytes to the system.
     ///
-    /// The MLX buffer cache is cleared here rather than at request end, so the
-    /// freed bytes are available to this request's own prefill: on a small
-    /// Mac that prefill is the peak that matters. A failed release only logs,
-    /// because the request already has its embeddings; the tower then stays
-    /// resident and counted, and the next image request tries again.
+    /// For an MLX GPU vision tower, the `mlx_buffer_cache` is cleared here
+    /// rather than at request end so the freed bytes are available to this
+    /// request's own prefill. For an Apple Neural Engine sidecar vision tower,
+    /// loaded Core ML bucket handles are dropped without touching the GPU
+    /// stream because no GPU vision weights were mapped.
     pub fn release_vision_tower_after_image_request(&mut self) {
         let Some(vision_model) = self.vision_model.as_mut() else {
             return;
         };
+        let is_neural_engine = vision_model.is_neural_engine();
         match vision_model.release_used_weights(&self.runtime) {
             Ok(false) => {}
+            Ok(true) if is_neural_engine => tracing::debug!(
+                released_vision_payload_bytes = vision_model.tower_payload_bytes(),
+                "released Apple Neural Engine vision tower bucket handles after the image request"
+            ),
             Ok(true) => match self
                 .runtime
                 .synchronize_gpu_stream_and_clear_mlx_buffer_cache()
@@ -411,9 +419,9 @@ impl Qwen3_5ModelBase {
                     released_vision_payload_bytes = vision_model.tower_payload_bytes(),
                     "released the vision tower weights after the image request"
                 ),
-                Err(astro_ssd_prompt_cache_clear_error) => tracing::warn!(
-                    error = %astro_ssd_prompt_cache_clear_error,
-                    "released the vision tower weights but could not clear the MLX buffer cache"
+                Err(mlx_buffer_cache_clear_error) => tracing::warn!(
+                    error = %mlx_buffer_cache_clear_error,
+                    "released the vision tower weights but could not clear mlx_buffer_cache"
                 ),
             },
             Err(release_error) => tracing::warn!(
