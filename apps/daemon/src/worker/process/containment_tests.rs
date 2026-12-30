@@ -366,6 +366,124 @@ fn should_drain_and_acknowledge_transcription_embeddings_and_coresident_speech_c
     );
 }
 
+fn prompt_preparation_progress_of(
+    request_number: u64,
+    stage: ipc_protocol::PromptPreparationStage,
+) -> WorkerEvent {
+    WorkerEvent::PromptPreparationProgress {
+        request_id: RequestId::new(request_number),
+        stage,
+        completed_units: 12,
+        total_units: 108,
+        elapsed_millis: 450,
+    }
+}
+
+fn sample_chat_progress_events(request_id: RequestId) -> [WorkerEvent; 9] {
+    let request_number = request_id.value();
+    [
+        WorkerEvent::Output {
+            request_id,
+            sequence_number: 1,
+            generated_token_count: 1,
+            outputs: Vec::new(),
+            mlx_memory_snapshot: None,
+            expert_residency: None,
+        },
+        prompt_preparation_progress_of(
+            request_number,
+            ipc_protocol::PromptPreparationStage::RestoringAstroSsdPromptCache,
+        ),
+        prompt_preparation_progress_of(
+            request_number,
+            ipc_protocol::PromptPreparationStage::EncodingImages,
+        ),
+        WorkerEvent::PrefillProgress {
+            request_id,
+            prompt_processing_phase: ipc_protocol::WorkerPromptProcessingPhase::Target,
+            processed_tokens: 4_096,
+            total_tokens: 8_192,
+            elapsed_millis: 200,
+            forward_prefill_chunk_elapsed_millis: None,
+            completed_prefill_chunk_tokens: None,
+            mlx_memory_snapshot: None,
+            expert_residency: None,
+            prompt_layer_progress: None,
+        },
+        WorkerEvent::GenerationPreparationStarted {
+            request_id,
+            expert_residency: None,
+            mlx_memory_snapshot: None,
+        },
+        WorkerEvent::GenerationProgress {
+            request_id,
+            generated_token_count: 1,
+            maximum_output_tokens: 64,
+            elapsed_millis: 20,
+            mlx_memory_snapshot: None,
+            expert_residency: None,
+        },
+        first_decode_of(request_number),
+        WorkerEvent::PromptWorkReuse {
+            request_id,
+            prompt_work_reuse: ipc_protocol::WorkerPromptWorkReuse::default(),
+        },
+        WorkerEvent::DraftingReport {
+            request_id,
+            drafting: ipc_protocol::RequestDraftingStatistics::default(),
+        },
+    ]
+}
+
+#[test]
+fn should_drain_prompt_preparation_progress_and_all_chat_progress_variants_during_cancel() {
+    let health_snapshot = loading_health_snapshot();
+    let cancelled_request = RequestId::new(134);
+
+    // Positive & boundary: every chat progress event drains for the cancelled request.
+    for progress_event in sample_chat_progress_events(cancelled_request) {
+        assert!(is_progress_of_request(&progress_event, cancelled_request));
+        assert!(!is_progress_of_request(
+            &progress_event,
+            RequestId::new(135)
+        ));
+        assert_drains(&health_snapshot, progress_event, cancelled_request, false);
+    }
+
+    // Negative: PromptPreparationProgress for another request or under stepped mode rejects.
+    for (unexpected_event, expects_stepped_finalization) in [
+        (
+            prompt_preparation_progress_of(
+                135,
+                ipc_protocol::PromptPreparationStage::RestoringAstroSsdPromptCache,
+            ),
+            false,
+        ),
+        (
+            prompt_preparation_progress_of(
+                134,
+                ipc_protocol::PromptPreparationStage::PreparingPrompt,
+            ),
+            true,
+        ),
+    ] {
+        let cancellation_error = react_to_cancellation_event(
+            &health_snapshot,
+            unexpected_event,
+            cancelled_request,
+            expects_stepped_finalization,
+        )
+        .expect_err("mismatched or wrong-mode PromptPreparationProgress must reject");
+        assert!(matches!(
+            cancellation_error,
+            crate::WorkerControlError::UnexpectedCancellationEvent {
+                request_id: 134,
+                ..
+            }
+        ));
+    }
+}
+
 #[test]
 fn should_reject_mismatched_requests_wrong_finalization_modes_and_control_events_during_cancel() {
     let invalid_cancellation_cases = [

@@ -405,3 +405,85 @@ fn should_fall_back_to_tier6_emergency_landmark_thinning_when_single_chain_still
         .count();
     assert_eq!(surviving_interior, 0);
 }
+
+#[test]
+fn should_reopen_under_lowered_quota_by_evicting_oldest_active_model_branch_while_keeping_pinned() {
+    let (temp_dir, model_contract, store) = open_temp_hybrid_store(1_000_000);
+
+    // Publish an older unpinned branch, a newer unpinned branch, and a pinned
+    // root so reopening under a lowered quota smaller than total sequence-state
+    // size must evict the oldest unpinned branch without failing startup.
+    let old_branch = publish_linear_chain(&store, &model_contract, 5_000, 6);
+    let pinned_root =
+        AstroSsdPromptCacheBlockKey::for_root_block(&model_contract, &[5_500; HYBRID_BLOCK_TOKENS])
+            .unwrap();
+    publish_hybrid_block(&store, &pinned_root, None, true);
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let newest_branch = publish_linear_chain(&store, &model_contract, 6_000, 4);
+
+    let (child_block_bytes, _boundary_bytes) = single_block_sizes(&store, &newest_branch[1]);
+    let lowered_quota_bytes = child_block_bytes * 5 + 256;
+    drop(store);
+
+    let reopened_config = AstroSsdPromptCacheDiskStoreConfig::new(
+        temp_dir.path().join("hybrid-quota-test").join("v1"),
+        temp_dir.path().to_path_buf(),
+        lowered_quota_bytes,
+    );
+    let reopened = AstroSsdPromptCacheDiskStore::open(reopened_config, model_contract)
+        .expect("reopening after lowering global quota must evict oldest active branches instead of failing");
+
+    assert!(reopened.total_size_bytes() <= lowered_quota_bytes);
+    let cleanup = reopened
+        .startup_cleanup_evidence()
+        .expect("startup quota eviction must record cleanup evidence");
+    assert_eq!(cleanup.corrupt_current_format.block_count, 0);
+    assert!(cleanup.quota_eviction.block_count >= old_branch.len() as u64);
+    assert!(!reopened.has_kv_block(&old_branch.last().unwrap().block_hash()));
+    assert!(reopened.has_kv_block(&pinned_root.block_hash()));
+    assert!(reopened.has_kv_block(&newest_branch.last().unwrap().block_hash()));
+}
+
+#[test]
+fn should_still_evict_dead_branch_in_tier3_after_its_partial_tail_was_evicted_in_tier1() {
+    let (_temp_dir, model_contract, mut store) = open_temp_hybrid_store(1_000_000);
+
+    // Dead branch ending in an unpinned partial-tail leaf (exact OpenCode
+    // multi-turn layout) followed by a newer active chain.
+    let stale_branch = publish_linear_chain(&store, &model_contract, 7_000, 6);
+    let stale_partial_tail = stale_branch
+        .last()
+        .unwrap()
+        .for_child_block(&[7_777, 7_778, 7_779, 7_780])
+        .unwrap();
+    publish_hybrid_block(&store, &stale_partial_tail, stale_branch.last(), false);
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let active_branch = publish_linear_chain(&store, &model_contract, 8_000, 8);
+
+    // Set ceiling tightly around the active chain + 1 incoming block so Tier 1
+    // first evicts `stale_partial_tail` and Tier 3 MUST still evict
+    // `stale_branch` without skipping it or touching active-chain boundaries.
+    let (child_block_bytes, _boundary_bytes) = single_block_sizes(&store, &active_branch[1]);
+    store.global_astro_ssd_prompt_cache_maximum_size_bytes =
+        child_block_bytes * (active_branch.len() as u64 + 1) + 256;
+
+    let next_active = active_branch
+        .last()
+        .unwrap()
+        .for_child_block(&[8_999; HYBRID_BLOCK_TOKENS])
+        .unwrap();
+    publish_hybrid_block(&store, &next_active, active_branch.last(), false);
+
+    assert!(!store.has_kv_block(&stale_partial_tail.block_hash()));
+    assert!(
+        !store.has_kv_block(&stale_branch[0].block_hash()),
+        "Tier 3 must still evict the dead branch even after Tier 1 evicted its partial-tail leaf"
+    );
+    for (block_index, key) in active_branch.iter().enumerate() {
+        assert!(
+            store.has_recurrent_snapshot(&key.block_hash()),
+            "active chain block {block_index} must retain its boundary.safetensors"
+        );
+    }
+    assert!(store.has_recurrent_snapshot(&next_active.block_hash()));
+}

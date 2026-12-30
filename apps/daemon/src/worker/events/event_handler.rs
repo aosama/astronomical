@@ -84,7 +84,8 @@ enum WorkerEventCategory {
     ControlAck,
     Readiness,
     WaitedFor,
-    ChatGeneration,
+    ChatGenerationProgress,
+    ChatGenerationLifecycle,
     Stepped,
     SingleShot,
 }
@@ -114,17 +115,17 @@ fn classify_worker_event(worker_event: &WorkerEvent) -> WorkerEventCategory {
         | WorkerEvent::NgramDatabaseProgress { .. }
         | WorkerEvent::NgramDatabaseCompleted { .. }
         | WorkerEvent::NgramDatabaseFailed { .. } => WorkerEventCategory::WaitedFor,
-        WorkerEvent::GenerationFinalized { .. }
-        | WorkerEvent::Output { .. }
+        WorkerEvent::Output { .. }
         | WorkerEvent::PromptPreparationProgress { .. }
         | WorkerEvent::PrefillProgress { .. }
         | WorkerEvent::GenerationPreparationStarted { .. }
         | WorkerEvent::GenerationProgress { .. }
         | WorkerEvent::FirstDecodeCompleted { .. }
         | WorkerEvent::PromptWorkReuse { .. }
-        | WorkerEvent::DraftingReport { .. }
+        | WorkerEvent::DraftingReport { .. } => WorkerEventCategory::ChatGenerationProgress,
+        WorkerEvent::GenerationFinalized { .. }
         | WorkerEvent::Completed { .. }
-        | WorkerEvent::Failed { .. } => WorkerEventCategory::ChatGeneration,
+        | WorkerEvent::Failed { .. } => WorkerEventCategory::ChatGenerationLifecycle,
         WorkerEvent::ImageGenerationProgress { .. }
         | WorkerEvent::ImageGenerationCompleted { .. }
         | WorkerEvent::ImageGenerationFailed { .. }
@@ -154,6 +155,15 @@ fn classify_worker_event(worker_event: &WorkerEvent) -> WorkerEventCategory {
 #[must_use]
 pub(in crate::worker) fn is_health_publication_event(worker_event: &WorkerEvent) -> bool {
     classify_worker_event(worker_event) == WorkerEventCategory::HealthPublication
+}
+
+/// Returns whether `worker_event` is a non-terminal chat progress event.
+/// Shared by cancellation draining so adding a chat progress variant (such as
+/// `PromptPreparationProgress`) cannot drift from the drain allowlist and kill
+/// a healthy worker.
+#[must_use]
+pub(in crate::worker) fn is_chat_progress_event(worker_event: &WorkerEvent) -> bool {
+    classify_worker_event(worker_event) == WorkerEventCategory::ChatGenerationProgress
 }
 
 /// Applies `worker_event` when it is an unsolicited process-scoped health,
@@ -218,7 +228,8 @@ pub(in crate::worker) fn handle_worker_event(
             Ok(())
         }
         WorkerEventCategory::WaitedFor => Err(outside_its_wait_violation(&worker_event)),
-        WorkerEventCategory::ChatGeneration => dispatch_chat_generation_event(
+        WorkerEventCategory::ChatGenerationProgress
+        | WorkerEventCategory::ChatGenerationLifecycle => dispatch_chat_generation_event(
             worker_event,
             health_snapshot,
             active_request,

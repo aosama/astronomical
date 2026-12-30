@@ -24,7 +24,6 @@ use crate::{
     PerformanceOperation,
 };
 
-use crate::generation_loop::decode_step_decisions::pending_successor_reports_zero_first_decode_time;
 use crate::generation_loop::generated_token_emission::{
     build_generated_token_emission, generated_token_will_be_terminal,
     synchronize_generated_token_id,
@@ -329,12 +328,7 @@ fn current_generated_token_for_decode<Engine: TextDecodeStepHooks>(
         Some(pending_generated_token) => {
             // Final prefill already produced this token; report a truthful
             // zero rather than attributing later output handling to decode.
-            if pending_successor_reports_zero_first_decode_time(
-                active_request.generated_token_count,
-                active_request.first_decode_forward_elapsed_millis,
-            ) {
-                active_request.first_decode_forward_elapsed_millis = Some(0);
-            }
+            active_request.record_initial_pending_successor_first_decode_time();
             Ok(pending_generated_token)
         }
         None => engine.decode_first_token_from_final_prompt(

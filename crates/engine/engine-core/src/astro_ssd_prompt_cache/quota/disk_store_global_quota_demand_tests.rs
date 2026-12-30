@@ -105,6 +105,22 @@ fn should_update_quota_totals_and_project_post_commit_size_with_saturation_and_o
     ));
 }
 
+fn interior_boundary_candidate(
+    block_directory: &str,
+) -> GlobalAstroSsdPromptCacheEvictionCandidate {
+    GlobalAstroSsdPromptCacheEvictionCandidate::InteriorBoundaryFile(
+        crate::astro_ssd_prompt_cache::disk_store_global_quota_candidate::GlobalAstroSsdPromptCacheBoundaryFile {
+            boundary_file_path: PathBuf::from(format!("{block_directory}/boundary.safetensors")),
+            block_directory_path: PathBuf::from(block_directory),
+            file_size_bytes: 64,
+            modified_at: SystemTime::UNIX_EPOCH,
+            eviction_order_rank: 0,
+            is_in_protected_ancestry: false,
+            is_landmark: true,
+        },
+    )
+}
+
 #[test]
 fn should_decide_eviction_candidates_across_removed_ancestors_protected_chains_and_ceilings() {
     let overlapping_subtree = GlobalAstroSsdPromptCacheEvictionCandidate::BlockSubtree(
@@ -122,26 +138,22 @@ fn should_decide_eviction_candidates_across_removed_ancestors_protected_chains_a
             tracked_file_paths: Vec::new(),
         },
     );
-    assert!(eviction_candidate_was_already_removed(
+    // Removing a child (e.g. a Tier-1 partial-tail leaf) must NOT mark its
+    // surviving parent subtree as already removed; only removing the subtree's
+    // root marks the subtree already removed.
+    assert!(!eviction_candidate_was_already_removed(
         &overlapping_subtree,
         &HashSet::from([PathBuf::from("/blocks/child")]),
+    ));
+    assert!(eviction_candidate_was_already_removed(
+        &overlapping_subtree,
+        &HashSet::from([PathBuf::from("/blocks/root")]),
     ));
     assert!(!eviction_candidate_was_already_removed(
         &overlapping_subtree,
         &HashSet::new(),
     ));
-    let evicted_parent_boundary =
-        GlobalAstroSsdPromptCacheEvictionCandidate::InteriorBoundaryFile(
-            crate::astro_ssd_prompt_cache::disk_store_global_quota_candidate::GlobalAstroSsdPromptCacheBoundaryFile {
-                boundary_file_path: PathBuf::from("/blocks/dead/boundary.safetensors"),
-                block_directory_path: PathBuf::from("/blocks/dead"),
-                file_size_bytes: 64,
-                modified_at: SystemTime::UNIX_EPOCH,
-                eviction_order_rank: 0,
-                is_in_protected_ancestry: false,
-                is_landmark: true,
-            },
-        );
+    let evicted_parent_boundary = interior_boundary_candidate("/blocks/dead");
     assert!(eviction_candidate_was_already_removed(
         &evicted_parent_boundary,
         &HashSet::from([PathBuf::from("/blocks/dead")]),

@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use crate::astro_ssd_prompt_cache::block_manifest::{
-    AstroSsdPromptCacheBlockManifest, BOUNDARY_STATE_FILE_NAME,
+    AstroSsdPromptCacheBlockManifest, BLOCK_MANIFEST_FILE_NAME, BOUNDARY_STATE_FILE_NAME,
 };
 use crate::astro_ssd_prompt_cache::disk_store_error::AstroSsdPromptCacheDiskStoreError;
 use crate::astro_ssd_prompt_cache::disk_store_file;
@@ -289,6 +289,22 @@ fn scan_stale_directory(
     })
 }
 
+fn read_block_modified_at(
+    directory_path: &Path,
+) -> Result<SystemTime, AstroSsdPromptCacheDiskStoreError> {
+    // Prefer `manifest.json`'s mtime over the directory's mtime: unlinking
+    // `boundary.safetensors` during geometric boundary thinning bumps the
+    // parent directory's POSIX/APFS mtime to "now", which would otherwise make
+    // an hours-old thinned branch appear newer than the active branch.
+    let manifest_path = directory_path.join(BLOCK_MANIFEST_FILE_NAME);
+    if let Ok(manifest_metadata) = fs::symlink_metadata(&manifest_path)
+        && let Ok(manifest_modified_at) = manifest_metadata.modified()
+    {
+        return Ok(manifest_modified_at);
+    }
+    read_directory_modified_at(directory_path)
+}
+
 fn scan_block_directory(
     directory_path: &Path,
 ) -> Result<Option<GlobalAstroSsdPromptCacheBlockDirectory>, AstroSsdPromptCacheDiskStoreError> {
@@ -304,7 +320,7 @@ fn scan_block_directory(
     else {
         return Ok(None);
     };
-    let modified_at = read_directory_modified_at(directory_path)?;
+    let modified_at = read_block_modified_at(directory_path)?;
     // Global quota scans every model and revision, so it cannot validate a
     // foreign manifest against the active model contract. It reads only the
     // topology fields needed for safe grouping. Invalid manifests receive a
