@@ -170,10 +170,13 @@ fn should_keep_zero_loaded_buckets_until_first_image_and_release_after_request()
         .expect("evaluate reloaded embeddings");
     assert_eq!(reloaded_embeddings.shape(), &[64, 256]);
     assert_eq!(reloaded_embeddings.dtype(), MlxDtype::BFloat16);
-    assert_eq!(
-        reloaded_tower
-            .verify_bucket_placement(256)
-            .expect("placement verification succeeds"),
-        0
-    );
+    let off_ane = reloaded_tower
+        .verify_bucket_placement(256)
+        .expect("placement verification succeeds");
+    // Virtualized macOS CI runners expose Core ML CPU execution without an
+    // Apple Neural Engine; still verify placement reporting succeeds there
+    // while strictly asserting zero off-ANE ops whenever ANE hardware exists.
+    if neural_engine::core_ml::compute_device_report::report_compute_devices().has_neural_engine() {
+        assert_eq!(off_ane, 0);
+    }
 }
