@@ -419,7 +419,8 @@ fn host_keyed_pick_row(
     }
     let max_l = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
     let sum_exp: f64 = logits.iter().map(|&l| f64::from(l - max_l).exp()).sum();
-    let (top_ids, top_vals) = host_top_k(&logits, logits.len(), params.kept_count.min(logits.len()));
+    let (top_ids, top_vals) =
+        host_top_k(&logits, logits.len(), params.kept_count.min(logits.len()));
     if params.temperature_thousandths == 0 {
         return top_ids[0];
     }
@@ -556,7 +557,10 @@ fn should_match_host_keyed_gumbel_and_ancestor_repetition_penalty_on_gpu() {
     let narrow_bs = build_seen_token_bitset(&runtime, 8, &[]).expect("nbs");
     let narrow_toks = runtime.array_from_u32(&[0, 1, 2], &[3]).expect("nt");
     let narrow_masks = runtime
-        .array_from_u32(&compute_row_ancestor_masks(&[None, Some(0), Some(0)]).unwrap(), &[3])
+        .array_from_u32(
+            &compute_row_ancestor_masks(&[None, Some(0), Some(0)]).unwrap(),
+            &[3],
+        )
         .expect("nm");
     let narrow_pen = AncestorRepetitionPenalty {
         seen_bitset: &narrow_bs,

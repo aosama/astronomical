@@ -161,7 +161,12 @@ impl Qwen3_5Model {
                 hidden_states,
             );
         } else {
-            capture.keep_layer_rows(&self.runtime, layer_index, rope_offset_tokens, hidden_states);
+            capture.keep_layer_rows(
+                &self.runtime,
+                layer_index,
+                rope_offset_tokens,
+                hidden_states,
+            );
         }
     }
     /// Runs one Flash-Next decoder layer with deferred end-of-layer write-back,

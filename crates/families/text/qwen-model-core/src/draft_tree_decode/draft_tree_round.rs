@@ -33,8 +33,8 @@ use super::draft_tree_round_selection::{
 };
 use super::engine_draft_runtime::Qwen3_5SpeculativeDraftRuntime;
 use super::sequential_constrained_verification::{
-    SequentialLogitConstraints, matched_path_step_confidences, resolve_verification_penalty_routing,
-    resolve_verified_kept_chain,
+    SequentialLogitConstraints, matched_path_step_confidences,
+    resolve_verification_penalty_routing, resolve_verified_kept_chain,
 };
 use super::shortlist_candidates::DynamicShortlistDeviceMemo;
 use super::speculation_session_admission::VerificationTokenChoice;

@@ -35,12 +35,12 @@ use crate::qwen3_5_core::draft_tree_decode::draft_tree_round::{
 use crate::qwen3_5_core::draft_tree_decode::engine_draft_runtime::Qwen3_5SpeculativeDraftRuntime;
 use crate::qwen3_5_text::model::Qwen3_5Model;
 
+use super::draft_tree_round_execution::execute_draft_tree_or_copied_round;
 use crate::qwen3_5_text::inference_execution::Qwen3_5EngineState;
 use crate::qwen3_5_text::inference_execution::context_copy_proposer::ContextCopyProposer;
 use crate::qwen3_5_text::inference_execution::draft_round_payoff::{
     DraftRoundPayoff, NextReplyStep,
 };
-use super::draft_tree_round_execution::execute_draft_tree_or_copied_round;
 use crate::qwen3_5_text::inference_execution::engine_request::Qwen3_5EngineRequest;
 use crate::qwen3_5_text::inference_execution::mtp_reply_drafting::{
     pending_token_array, queued_or_pending_token, record_drafted_round, request_can_draft,
@@ -196,9 +196,8 @@ fn ensure_reply_draft_tree_session(
         return false;
     }
     let context_copy = ContextCopyProposer::for_request(model, active_request);
-    let mut session = DraftSession::new(
-        target_token_choice_for(&active_request.sampling_strategy).keyed_seed,
-    );
+    let mut session =
+        DraftSession::new(target_token_choice_for(&active_request.sampling_strategy).keyed_seed);
     if let Some(draft_vocabulary) = model.base.optional_accelerators.draft_vocabulary.as_deref() {
         session.configure_dynamic_shortlist(
             std::sync::Arc::clone(&draft_vocabulary.static_lookup),

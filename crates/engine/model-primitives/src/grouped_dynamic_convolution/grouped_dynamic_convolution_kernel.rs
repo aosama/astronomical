@@ -130,9 +130,7 @@ pub struct DFlashConvResidualRmsNormOutput {
 /// Whether the fused Stage-1 convolution + residual + RMSNorm kernel accepts
 /// these inputs cleanly.
 #[must_use]
-pub fn dflash_conv_residual_rms_norm_accepts(
-    inputs: &DFlashConvResidualRmsNormInputs<'_>,
-) -> bool {
+pub fn dflash_conv_residual_rms_norm_accepts(inputs: &DFlashConvResidualRmsNormInputs<'_>) -> bool {
     validated_fused_norm_dimensions(inputs).is_ok()
 }
 

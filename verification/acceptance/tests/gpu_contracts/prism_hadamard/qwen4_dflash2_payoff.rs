@@ -179,11 +179,7 @@ fn assert_sparse_branch_matches_direct(
         .expect("sparse prefill runs");
     let verified = model
         .verify_round_tree(
-            RoundTree::greedy(
-                tree_rows,
-                sparse_prompt_tokens.len() as u32,
-                tap_layer_ids,
-            ),
+            RoundTree::greedy(tree_rows, sparse_prompt_tokens.len() as u32, tap_layer_ids),
             &mut decoder_state,
         )
         .expect("sparse branching tree verifies");

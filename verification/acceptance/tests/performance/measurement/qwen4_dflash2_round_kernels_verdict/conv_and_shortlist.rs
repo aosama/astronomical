@@ -137,7 +137,12 @@ fn append_unfused_exit_outputs(
     if is_final {
         let shape = normalized.shape();
         let sliced = runtime
-            .slice(&normalized, &[0, 1, 0], &[1, shape[1], shape[2]], &[1, 1, 1])
+            .slice(
+                &normalized,
+                &[0, 1, 0],
+                &[1, shape[1], shape[2]],
+                &[1, 1, 1],
+            )
             .map_err(|err| err.to_string())?;
         outputs.push(sliced);
     } else {
@@ -317,8 +322,8 @@ fn run_direct_zero_concat_head_top_k(
     weight: &RegisterOrderedWeight,
     fixture: &DraftHeadFixture,
 ) -> Result<(MlxArray, MlxArray), String> {
-    let static_logits =
-        register_ordered_matmul(runtime, kernels, hidden_rows, weight).map_err(|e| e.to_string())?;
+    let static_logits = register_ordered_matmul(runtime, kernels, hidden_rows, weight)
+        .map_err(|e| e.to_string())?;
     let static_ids = fixture
         .static_token_ids
         .as_ref()
@@ -352,8 +357,8 @@ fn run_unfused_draft_head_top_k(
     weight: &RegisterOrderedWeight,
     fixture: &DraftHeadFixture,
 ) -> Result<(MlxArray, MlxArray), String> {
-    let static_logits =
-        register_ordered_matmul(runtime, kernels, hidden_rows, weight).map_err(|e| e.to_string())?;
+    let static_logits = register_ordered_matmul(runtime, kernels, hidden_rows, weight)
+        .map_err(|e| e.to_string())?;
     let combined = combine_padded_shortlist_logits(
         runtime,
         hidden_rows,
@@ -362,8 +367,11 @@ fn run_unfused_draft_head_top_k(
     )?;
     let (local_ids, values) = vocabulary_top_k_with_values(runtime, &combined, SHORTLIST_TOP_K)
         .map_err(|e| e.to_string())?;
-    let global_ids =
-        resolve_shortlist_global_ids(runtime, &local_ids, fixture.padded_active_token_ids.as_ref())?;
+    let global_ids = resolve_shortlist_global_ids(
+        runtime,
+        &local_ids,
+        fixture.padded_active_token_ids.as_ref(),
+    )?;
     let flat_values = runtime
         .reshape(&values, &[PROPOSAL_ROWS, SHORTLIST_TOP_K])
         .map_err(|e| e.to_string())?;
@@ -469,7 +477,10 @@ fn build_draft_head_fixture(
         .collect();
     let mut padded_active = static_ids_vec.clone();
     padded_active.extend_from_slice(&dyn_ids_vec);
-    padded_active.resize(vocabulary_width as usize + DYNAMIC_RING_CAPACITY as usize, 0);
+    padded_active.resize(
+        vocabulary_width as usize + DYNAMIC_RING_CAPACITY as usize,
+        0,
+    );
 
     let static_token_ids = runtime
         .array_from_u32(&static_ids_vec, &[vocabulary_width])
@@ -509,8 +520,15 @@ fn build_draft_head_fixture(
 fn should_give_verdict_on_qwen4_dflash2_shortlist_dynamic_merge() {
     let runtime = initialize_runtime();
     let kernels = RowBatchedMatmulKernels::declare().expect("matmul kernels");
-    let hidden_rows = random_bf16(&runtime, &[1, PROPOSAL_ROWS, QWEN4_HIDDEN_WIDTH], 1.0, 42_001);
-    runtime.evaluate_arrays(&[&hidden_rows]).expect("eval hidden");
+    let hidden_rows = random_bf16(
+        &runtime,
+        &[1, PROPOSAL_ROWS, QWEN4_HIDDEN_WIDTH],
+        1.0,
+        42_001,
+    );
+    runtime
+        .evaluate_arrays(&[&hidden_rows])
+        .expect("eval hidden");
     let report_directory = prepare_report_directory();
 
     // 3 copies of 37,504 (~130 MB) defeat GPU L2/SLC; 98,304 (~113 MB)

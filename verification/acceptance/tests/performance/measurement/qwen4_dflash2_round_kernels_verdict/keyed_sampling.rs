@@ -200,7 +200,12 @@ impl MeasuredProcedure for PenalizedSamplingProcedure<'_> {
 fn should_give_verdict_on_qwen4_dflash2_gpu_keyed_sampling_and_penalty() {
     let runtime = initialize_runtime();
     let report_directory = prepare_report_directory();
-    let logits = random_bf16(&runtime, &[1, VERIFY_ROWS, FULL_VOCABULARY_WIDTH], 3.0, 36_453);
+    let logits = random_bf16(
+        &runtime,
+        &[1, VERIFY_ROWS, FULL_VOCABULARY_WIDTH],
+        3.0,
+        36_453,
+    );
     runtime.evaluate_arrays(&[&logits]).expect("eval logits");
     let tree_rows = TreeRows::from_linear_chain(101, &[202, 303, 404, 505, 606, 707, 808]);
     let row_next_positions: Vec<u32> = tree_rows

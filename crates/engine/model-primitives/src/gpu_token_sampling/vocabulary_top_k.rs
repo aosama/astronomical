@@ -153,7 +153,8 @@ pub fn shortlist_logits_top_k_with_dynamic_merge(
         chunk_count,
         need_lse_flag: 0,
     };
-    let (chunk_values, chunk_local_ids, _chunk_lse) = chunk_lists(runtime, static_logits, &row_shape)?;
+    let (chunk_values, chunk_local_ids, _chunk_lse) =
+        chunk_lists(runtime, static_logits, &row_shape)?;
     merge_shortlist_chunks_top_k_with_optional_static_map(
         runtime,
         &chunk_values,
@@ -252,10 +253,8 @@ fn validate_optional_dynamic_shortlist_inputs<'inputs>(
         return Ok((fallback_values, fallback_ids, 0));
     };
     let dyn_shape = dyn_logits.shape();
-    let shape_ok = dyn_shape.len() == 3
-        && dyn_shape[0] == 1
-        && dyn_shape[1] == row_count
-        && dyn_shape[2] >= 1;
+    let shape_ok =
+        dyn_shape.len() == 3 && dyn_shape[0] == 1 && dyn_shape[1] == row_count && dyn_shape[2] >= 1;
     let ids_ok = dyn_ids.dtype() == MlxDtype::UInt32 && dyn_ids.shape() == [dyn_shape[2]];
     if !shape_ok || !ids_ok {
         return Err(sampling_failure(

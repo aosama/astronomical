@@ -2,6 +2,7 @@
 //! speculative step, separated from reply queue & payoff management in
 //! `draft_tree_reply_drafting`.
 
+use super::draft_tree_reply_drafting::DraftTreeReplyDrafting;
 use crate::InferenceEngineError;
 use crate::qwen3_5_core::draft_tree_decode::draft_tree_round::{
     DraftRoundPolicyInput, DraftTreeRoundOutcome, DraftTreeRoundRequest, run_draft_tree_round,
@@ -15,7 +16,6 @@ use crate::qwen3_5_text::inference_execution::draft_policy_runtime::{
     maximum_copied_nodes_for_tree_target, observe_completed_draft_tree_round,
     planned_verify_rows_for_round, propose_headroom_capped_context_copy,
 };
-use super::draft_tree_reply_drafting::DraftTreeReplyDrafting;
 use crate::qwen3_5_text::inference_execution::engine_request::Qwen3_5EngineRequest;
 use crate::qwen3_5_text::model::Qwen3_5Model;
 
@@ -47,14 +47,14 @@ pub(super) fn execute_draft_tree_or_copied_round(
         .then(|| drafting.dense_block_widener.current_block_rows());
     let used_copied_chain = !copied_chain.is_empty();
     let logit_constraints = build_sequential_logit_constraints(active_request);
-    let target_token_choice =
-        verification_token_choice_for_strategy(&active_request.sampling_strategy).ok_or_else(
-            || {
-                text_generation::engine_errors::fatal_engine_error(
-                    "a draft tree round needs a sampling it can reproduce",
-                )
-            },
-        )?;
+    let target_token_choice = verification_token_choice_for_strategy(
+        &active_request.sampling_strategy,
+    )
+    .ok_or_else(|| {
+        text_generation::engine_errors::fatal_engine_error(
+            "a draft tree round needs a sampling it can reproduce",
+        )
+    })?;
     let planned_rows = planned_verify_rows_for_round(
         model,
         draft_runtime,

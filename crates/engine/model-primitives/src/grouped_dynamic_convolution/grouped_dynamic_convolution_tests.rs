@@ -288,8 +288,7 @@ fn verify_parity_case(
     case_index: u64,
     case: &ParityCase,
 ) {
-    let (rows, predicted, base_kernel) =
-        random_conv_inputs(runtime, case, 2_656 + case_index * 3);
+    let (rows, predicted, base_kernel) = random_conv_inputs(runtime, case, 2_656 + case_index * 3);
 
     for stage in [0, 1] {
         let inputs = GroupedDynamicConvolutionInputs {
@@ -608,7 +607,9 @@ fn should_match_unfused_stage1_conv_residual_and_rms_norm_across_shapes_and_mode
     let one_pred = runtime
         .zeros(&[1, 1, 16], MlxDtype::BFloat16)
         .expect("one pred");
-    let base = runtime.zeros(&[2, 2, 64], MlxDtype::BFloat16).expect("base");
+    let base = runtime
+        .zeros(&[2, 2, 64], MlxDtype::BFloat16)
+        .expect("base");
     let weight = runtime.zeros(&[64], MlxDtype::BFloat16).expect("weight");
     let bad_single_row_skip = DFlashConvResidualRmsNormInputs {
         rows: &one_row,
