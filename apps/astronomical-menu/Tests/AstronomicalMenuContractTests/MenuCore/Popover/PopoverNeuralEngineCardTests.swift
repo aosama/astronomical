@@ -277,17 +277,12 @@ final class PopoverNeuralEngineCardTests: XCTestCase {
     XCTAssertEqual(combinedCard.siliconRows[0].secondaryDetail, "1,536 tok · 77 ms · −0.84 GB GPU")
     XCTAssertEqual(combinedCard.siliconRows[1].primaryValue, "103 tok/s · MLX Metal")
     XCTAssertEqual(combinedCard.siliconRows[2].primaryValue, "Prompt cache active")
-    XCTAssertEqual(combinedCard.thermalOffloadControl?.isEnabled, true)
-    XCTAssertEqual(combinedCard.thermalOffloadControl?.title, "Thermal offload")
-    XCTAssertEqual(
-      combinedCard.thermalOffloadControl?.subtitle,
-      "12% of prompt math on Neural Engine")
 
     let view = PopoverNeuralEngineCard(presentation: combinedCard)
       .frame(width: PopoverLayout.contentWidth)
     let fittedSize = NSHostingView(rootView: view).fittingSize
-    XCTAssertGreaterThan(fittedSize.height, 140)
-    XCTAssertLessThan(fittedSize.height, 235)
+    XCTAssertGreaterThan(fittedSize.height, 90)
+    XCTAssertLessThan(fittedSize.height, 180)
 
     // Hybrid vision model with thermal offload switched off keeps vision ready.
     let visionOffDoc = try decodeStatus(
@@ -318,9 +313,8 @@ final class PopoverNeuralEngineCardTests: XCTestCase {
     XCTAssertEqual(visionOffCard.siliconRows[0].primaryValue, "Prompt offload off")
     XCTAssertEqual(visionOffCard.siliconRows[0].secondaryDetail, "Vision ready (−0.84 GB GPU)")
     XCTAssertEqual(visionOffCard.siliconRows[1].primaryValue, "103 tok/s · All text prefill")
-    XCTAssertEqual(visionOffCard.thermalOffloadControl?.isEnabled, false)
 
-    // Standalone text hybrid with thermal offload switched off.
+    // Standalone text hybrid with thermal offload switched off directs back to Observatory.
     let disabledHybridDoc = try decodeStatus(
       """
       {
@@ -335,8 +329,7 @@ final class PopoverNeuralEngineCardTests: XCTestCase {
     let disabledCard = try XCTUnwrap(disabledHybridDoc.neuralEngineCardPresentation)
     XCTAssertEqual(disabledCard.statusBadge, "GPU ONLY")
     XCTAssertEqual(disabledCard.siliconRows[0].primaryValue, "Prompt offload off")
-    XCTAssertEqual(disabledCard.thermalOffloadControl?.isEnabled, false)
-    XCTAssertEqual(disabledCard.thermalOffloadControl?.subtitle, "Off · all text prefill on GPU")
+    XCTAssertEqual(disabledCard.siliconRows[0].secondaryDetail, "Re-enable in Observatory")
 
     // Standalone thermal offload actively running prompt processing.
     let standaloneDoc = try decodeStatus(
@@ -411,23 +404,15 @@ final class PopoverNeuralEngineCardTests: XCTestCase {
     XCTAssertTrue(overlapCard.isLiveActive)
     XCTAssertEqual(overlapCard.siliconRows[0].primaryValue, "Vision · Prompt overlap")
     XCTAssertEqual(overlapCard.siliconRows[0].secondaryDetail, "Running alongside GPU · −0.84 GB GPU")
-    XCTAssertEqual(overlapCard.thermalOffloadControl?.supportsConcurrentOverlap, true)
-    XCTAssertEqual(overlapCard.thermalOffloadControl?.selectedMode, "concurrent_overlap")
-    XCTAssertEqual(overlapCard.thermalOffloadControl?.title, "Neural Engine prefill")
-    XCTAssertEqual(
-      overlapCard.thermalOffloadControl?.subtitle,
-      "14% prompt math in parallel with GPU")
     XCTAssertEqual(
       overlapWithVisionDoc.neuralEnginePrefill?.metricTitle(showsEstimate: false),
       "Concurrent overlap · 4,096 tok")
 
-    let view = PopoverNeuralEngineCard(
-      presentation: overlapCard,
-      onSelectPrefillMode: { _ in }
-    ).frame(width: PopoverLayout.contentWidth)
+    let view = PopoverNeuralEngineCard(presentation: overlapCard)
+      .frame(width: PopoverLayout.contentWidth)
     let fittedSize = NSHostingView(rootView: view).fittingSize
-    XCTAssertGreaterThan(fittedSize.height, 150)
-    XCTAssertLessThan(fittedSize.height, 265)
+    XCTAssertGreaterThan(fittedSize.height, 90)
+    XCTAssertLessThan(fittedSize.height, 180)
 
     // Upgraded v1.2 thermal offload (Attention-IN + Shared Expert, 80L) reports its real slice title.
     let hybridThermalDoc = try decodeStatus(
@@ -456,8 +441,6 @@ final class PopoverNeuralEngineCardTests: XCTestCase {
     let hybridThermalCard = try XCTUnwrap(hybridThermalDoc.neuralEngineCardPresentation)
     XCTAssertEqual(hybridThermalCard.statusBadge, "THERMAL OFFLOAD")
     XCTAssertEqual(hybridThermalCard.siliconRows[0].primaryValue, "Thermal offload")
-    XCTAssertEqual(hybridThermalCard.thermalOffloadControl?.supportsConcurrentOverlap, true)
-    XCTAssertEqual(hybridThermalCard.thermalOffloadControl?.selectedMode, "thermal_offload")
   }
 
   func test_should_resolve_neural_engine_emerald_and_ink_for_light_and_dark_appearances() throws {
