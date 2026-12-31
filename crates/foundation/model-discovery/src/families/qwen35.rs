@@ -13,8 +13,10 @@ mod qwen3_5;
 
 pub use ane_prefill_manifest::{
     DEFAULT_QWEN_ANE_MIXER_OUT_TILE_TOKENS, QWEN_ANE_PREFILL_FORMAT_VERSION,
-    QWEN_ANE_PREFILL_MANIFEST_FILE_NAME, QwenAneMixerOutSliceManifest, QwenAnePrefillManifest,
-    QwenAnePrefillManifestError, QwenAnePrefillWeightEncoding, ValidatedQwenAnePrefillSidecar,
+    QWEN_ANE_PREFILL_MANIFEST_FILE_NAME, QwenAneAttentionInSliceManifest,
+    QwenAneAttnGateSliceManifest, QwenAneMixerOutSliceManifest, QwenAnePrefillManifest,
+    QwenAnePrefillManifestError, QwenAnePrefillWeightEncoding, QwenAneSharedExpertSliceManifest,
+    ValidatedQwenAnePrefillSidecar,
 };
 pub use ane_vision_manifest::{
     DEFAULT_QWEN_ANE_VISION_PATCH_BUCKETS, QWEN_ANE_VISION_FORMAT_VERSION,

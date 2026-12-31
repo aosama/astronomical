@@ -327,6 +327,100 @@ final class PopoverNeuralEngineCardTests: XCTestCase {
     XCTAssertEqual(standaloneCard.siliconRows[1].primaryValue, "Rests on ANE tiles")
   }
 
+  func test_should_present_concurrent_overlap_and_three_way_mode_selector_for_dual_engine_models()
+    throws
+  {
+    let overlapWithVisionDoc = try decodeStatus(
+      """
+      {
+        "status": "ready",
+        "activity": "prompt_processing",
+        "ready_model_id": "Qwen4-35B-A3B-Unsloth-4bit-MLX-ANE-vision-DFLASH2",
+        "neural_engine_prefill_mode": "concurrent_overlap",
+        "loaded_model_supports_neural_engine_thermal_offload": true,
+        "loaded_model_supports_neural_engine_concurrent_overlap": true,
+        "astro_ssd_prompt_cache": { "active": true },
+        "serving_session": { "completed_request_count": 3, "average_generation_tok_per_second": 108.0 },
+        "neural_engine_vision": {
+          "layer_count": 27,
+          "weight_encoding": "fp16",
+          "patch_buckets": [256, 576, 1024, 2304, 4096],
+          "gpu_memory_saved_bytes": 901943132,
+          "state": "ready",
+          "loaded_bucket_count": 0,
+          "images_encoded_count": 0,
+          "visual_tokens_encoded_count": 0,
+          "total_encode_ms": 0
+        },
+        "neural_engine_prefill": {
+          "state": "concurrent_overlap",
+          "slice_name": "shared_expert+in_proj_z",
+          "layer_count": 70,
+          "loaded_layer_count": 70,
+          "tile_token_count": 512,
+          "weight_encoding": "fp16+pre_scaled_w8a8",
+          "prefill_flops_share_percent": 14,
+          "weight_payload_bytes": 471859200,
+          "offloaded_tokens_count": 4096,
+          "total_ane_predict_ms": 165
+        }
+      }
+      """)
+
+    let overlapCard = try XCTUnwrap(overlapWithVisionDoc.neuralEngineCardPresentation)
+    XCTAssertEqual(overlapCard.statusBadge, "OVERLAP · 70L")
+    XCTAssertTrue(overlapCard.isLiveActive)
+    XCTAssertEqual(overlapCard.siliconRows[0].primaryValue, "27L Vision · 70L Overlap")
+    XCTAssertEqual(overlapCard.siliconRows[0].secondaryDetail, "Running alongside GPU · −0.84 GB GPU")
+    XCTAssertEqual(overlapCard.thermalOffloadControl?.supportsConcurrentOverlap, true)
+    XCTAssertEqual(overlapCard.thermalOffloadControl?.selectedMode, "concurrent_overlap")
+    XCTAssertEqual(overlapCard.thermalOffloadControl?.title, "ANE prefill (70L)")
+    XCTAssertEqual(
+      overlapCard.thermalOffloadControl?.subtitle,
+      "14% prompt math in parallel with GPU")
+    XCTAssertEqual(
+      overlapWithVisionDoc.neuralEnginePrefill?.metricTitle(showsEstimate: false),
+      "Concurrent overlap · 70L · 4,096 tok")
+
+    let view = PopoverNeuralEngineCard(
+      presentation: overlapCard,
+      onSelectPrefillMode: { _ in }
+    ).frame(width: PopoverLayout.contentWidth)
+    let fittedSize = NSHostingView(rootView: view).fittingSize
+    XCTAssertGreaterThan(fittedSize.height, 150)
+    XCTAssertLessThan(fittedSize.height, 265)
+
+    // Upgraded v1.2 thermal offload (Attention-IN + Shared Expert, 80L) reports its real slice title.
+    let hybridThermalDoc = try decodeStatus(
+      """
+      {
+        "status": "ready",
+        "activity": "idle",
+        "ready_model_id": "Qwen4-35B-A3B-Text-ANE",
+        "neural_engine_prefill_mode": "thermal_offload",
+        "loaded_model_supports_neural_engine_thermal_offload": true,
+        "loaded_model_supports_neural_engine_concurrent_overlap": true,
+        "neural_engine_prefill": {
+          "state": "thermal_offload",
+          "slice_name": "attn_in+shared_expert",
+          "layer_count": 80,
+          "loaded_layer_count": 80,
+          "tile_token_count": 512,
+          "weight_encoding": "pre_scaled_w8a8+fp16",
+          "prefill_flops_share_percent": 37,
+          "weight_payload_bytes": 1181116006,
+          "offloaded_tokens_count": 8192,
+          "total_ane_predict_ms": 406
+        }
+      }
+      """)
+    let hybridThermalCard = try XCTUnwrap(hybridThermalDoc.neuralEngineCardPresentation)
+    XCTAssertEqual(hybridThermalCard.statusBadge, "80L OFFLOAD")
+    XCTAssertEqual(hybridThermalCard.siliconRows[0].primaryValue, "80L Attn-IN + Shared")
+    XCTAssertEqual(hybridThermalCard.thermalOffloadControl?.supportsConcurrentOverlap, true)
+    XCTAssertEqual(hybridThermalCard.thermalOffloadControl?.selectedMode, "thermal_offload")
+  }
+
   func test_should_resolve_neural_engine_emerald_and_ink_for_light_and_dark_appearances() throws {
     let lightAppearance = try XCTUnwrap(NSAppearance(named: .aqua))
     let darkAppearance = try XCTUnwrap(NSAppearance(named: .darkAqua))

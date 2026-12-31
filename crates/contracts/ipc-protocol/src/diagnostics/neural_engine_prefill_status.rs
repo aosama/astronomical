@@ -59,6 +59,30 @@ pub enum NeuralEnginePrefillStatus {
         /// Cumulative ANE compute time in milliseconds (GPU cooling/rest windows) since load.
         total_ane_predict_ms: u64,
     },
+    /// Hybrid Qwen dual-engine Concurrent Overlap Mode (#3662): executes
+    /// pre-baked FP16 `Shared Expert` (40L) and `PreScaledW8A8` GDN `in_proj_z`
+    /// (30L) concurrently on ANE behind GPU routed MoE and DeltaNet recurrence
+    /// (`<= 70` ANE slots < 90) for a net prefill speedup with zero decode overhead.
+    ConcurrentOverlap {
+        /// Active slice summary (`"shared_expert+in_proj_z"` or `"shared_expert"`).
+        slice_name: String,
+        /// Total ANE layer functions bound across active slices (`70` or `40`).
+        layer_count: u32,
+        /// Number of layer functions currently loaded in memory.
+        loaded_layer_count: u32,
+        /// Fixed spatial tile width executed on ANE (e.g. `512`).
+        tile_token_count: u32,
+        /// Weight encoding summary (`"fp16+pre_scaled_w8a8"` or `"fp16"`).
+        weight_encoding: String,
+        /// Approximate percentage of text-prefill FLOPs executed concurrently on ANE.
+        prefill_flops_share_percent: u32,
+        /// Combined active ANE weight payload size in bytes (`1 GB = 2^30`).
+        weight_payload_bytes: u64,
+        /// Cumulative prompt tokens executed concurrently on ANE since load.
+        offloaded_tokens_count: u64,
+        /// Cumulative ANE compute time in milliseconds since load.
+        total_ane_predict_ms: u64,
+    },
     /// Enabled but not running. `reason` is bounded and carries no local path.
     Unavailable {
         reason: String,

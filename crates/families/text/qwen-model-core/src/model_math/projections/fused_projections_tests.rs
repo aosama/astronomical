@@ -473,4 +473,100 @@ fn should_fuse_compatible_bound_rotated_and_split_projections_and_refuse_mismatc
         Rc::new(HadamardRotation::new(&runtime, 256, 128, &signs).expect("shared rotation"));
     assert_hadamard_rotated_concatenation_and_refusals(&runtime, &shared_rotation);
     assert_split_linear_attention_fusion_and_refusal(&runtime, &shared_rotation);
+    assert_all_four_linear_fusion_row_order_and_zero_copy_slice(&runtime);
+}
+
+fn build_all_four_linear_test_fixture(
+    runtime: &MlxRuntime,
+) -> (Qwen3_5LinearAttentionWeights, MlxArray, [Vec<f32>; 4]) {
+    let qkv = quantized_projection(runtime, "lin.in_proj_qkv", 128, 128, 64, 8, 901);
+    let gate = quantized_projection(runtime, "lin.in_proj_z", 64, 128, 64, 8, 902);
+    let rate_b = quantized_projection(runtime, "lin.in_proj_b", 32, 128, 64, 8, 903);
+    let rate_a = quantized_projection(runtime, "lin.in_proj_a", 32, 128, 64, 8, 904);
+    let input_key = runtime.random_key(910).expect("key");
+    let activation = runtime
+        .random_normal(&[1, 4, 128], MlxDtype::BFloat16, 0.0, 1.0, &input_key)
+        .expect("activation");
+    let expected = [
+        to_f32_vec(runtime, &project_bound(runtime, &activation, &qkv)),
+        to_f32_vec(runtime, &project_bound(runtime, &activation, &rate_b)),
+        to_f32_vec(runtime, &project_bound(runtime, &activation, &rate_a)),
+        to_f32_vec(runtime, &project_bound(runtime, &activation, &gate)),
+    ];
+    let zeros_f16 = runtime.zeros(&[32], MlxDtype::Float16).expect("zeros");
+    let conv_weight = runtime
+        .zeros(&[128, 4, 1], MlxDtype::Float16)
+        .expect("conv");
+    let linear = Qwen3_5LinearAttentionWeights {
+        input_queries_keys_values_projection: qkv,
+        output_gate_projection: gate,
+        update_rate_projection: rate_b,
+        decay_interval_projection: rate_a,
+        convolution_weight: conv_weight,
+        decay_interval_bias: zeros_f16.retain().expect("bias"),
+        decay_rate_logarithm: zeros_f16.retain().expect("log"),
+        normalization_weight: zeros_f16,
+        output_projection: quantized_projection(runtime, "lin.out_proj", 128, 128, 64, 8, 905),
+        fused_input_projections: None,
+    };
+    (linear, activation, expected)
+}
+
+fn assert_all_four_linear_fusion_row_order_and_zero_copy_slice(runtime: &MlxRuntime) {
+    let (mut linear, activation, [expected_qkv, expected_b, expected_a, expected_z]) =
+        build_all_four_linear_test_fixture(runtime);
+    let added_bytes = fuse_linear_attention_inputs(runtime, &mut linear)
+        .expect("all-four linear fusion")
+        .expect("matching 8-bit linear projections should fuse");
+    assert_eq!(added_bytes, 0);
+    let fused = linear.fused_input_projections.as_ref().expect("fused");
+    assert!(fused.is_all_four_combined());
+    assert_eq!(fused.qkv_and_rates_width(), 192);
+    assert_eq!(fused.update_rate_row_offset(), 128);
+    assert_eq!(fused.decay_interval_row_offset(), 160);
+    assert_eq!(fused.output_gate_row_offset(), 192);
+
+    // Zero-copy [0..qkv+b+a] row view matches qkv, b, and a bit-for-bit.
+    let qkv_and_rates_view = fused
+        .combined
+        .slice_bound_output_rows(runtime, 0, fused.qkv_and_rates_width())
+        .expect("slice view")
+        .expect("valid contiguous view");
+    let sliced_out = project_bound(runtime, &activation, &qkv_and_rates_view);
+    for (start, end, expected) in [
+        (0, 128, &expected_qkv),
+        (128, 160, &expected_b),
+        (160, 192, &expected_a),
+    ] {
+        let got = runtime
+            .slice(&sliced_out, &[0, 0, start], &[1, 4, end], &[1, 1, 1])
+            .unwrap();
+        assert_eq!(&to_f32_vec(runtime, &got), expected);
+    }
+
+    // Zero-copy [output_gate_row_offset..end] matches in_proj_z bit-for-bit.
+    let gate_view = fused
+        .combined
+        .slice_bound_output_rows(
+            runtime,
+            fused.output_gate_row_offset(),
+            fused.output_gate_width,
+        )
+        .expect("slice gate")
+        .expect("valid gate view");
+    assert_eq!(
+        to_f32_vec(runtime, &project_bound(runtime, &activation, &gate_view)),
+        expected_z
+    );
+
+    // Negative / out-of-bounds views return None cleanly.
+    for (start, count) in [(-1, 16), (0, 0), (250, 16)] {
+        assert!(
+            fused
+                .combined
+                .slice_bound_output_rows(runtime, start, count)
+                .unwrap()
+                .is_none()
+        );
+    }
 }

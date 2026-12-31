@@ -81,6 +81,58 @@ pub struct QwenAneMixerOutSliceManifest {
     pub minimum_apple_silicon_generation: u32,
 }
 
+/// Pre-baked `Shared Expert` (`2,048 -> 512 -> 2,048` + scalar gate) ANE
+/// multifunction package descriptor inside `astronomical-ane-prefill.json` (#3662).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QwenAneSharedExpertSliceManifest {
+    pub package_file: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compiled_package_file: Option<String>,
+    pub hidden_channels: usize,
+    pub intermediate_channels: usize,
+    pub tile_token_count: usize,
+    pub contraction_part_width: usize,
+    pub weight_encoding: QwenAnePrefillWeightEncoding,
+    pub minimum_apple_silicon_generation: u32,
+}
+
+/// Pre-baked GDN `in_proj_z` (`2,048 -> 4,096`) ANE multifunction package
+/// descriptor for concurrent overlap behind GPU `[qkv; b; a]` + GDN (#3662).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QwenAneAttnGateSliceManifest {
+    pub package_file: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compiled_package_file: Option<String>,
+    pub input_channels: usize,
+    pub output_channels: usize,
+    /// Ordered global decoder layer indices packed into `layer_00..layer_{N-1}`.
+    pub layer_indices: Vec<usize>,
+    pub tile_token_count: usize,
+    pub contraction_part_width: usize,
+    pub weight_encoding: QwenAnePrefillWeightEncoding,
+    pub minimum_apple_silicon_generation: u32,
+}
+
+/// Pre-baked heterogeneous `Attention-IN` (`12,352` GDN `[qkv; b; a; z]` +
+/// `9,216` Full-Attn `[q; k; v]`) ANE multifunction package descriptor for deep
+/// Thermal Offload Mode (#3662).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QwenAneAttentionInSliceManifest {
+    pub package_file: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compiled_package_file: Option<String>,
+    pub input_channels: usize,
+    /// Per-layer output channel counts (`len() == layer_count`).
+    pub layer_output_channels: Vec<usize>,
+    pub tile_token_count: usize,
+    pub contraction_part_width: usize,
+    pub weight_encoding: QwenAnePrefillWeightEncoding,
+    pub minimum_apple_silicon_generation: u32,
+}
+
 /// Serialized manifest written beside a hybrid Qwen3.5 / Qwen4 model's
 /// pre-baked ANE text-prefill slices (`astronomical-ane-prefill.json`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,6 +143,15 @@ pub struct QwenAnePrefillManifest {
     /// Phase 2 (`#3661`): all-layer `Mixer OUT` (`4,096 -> 2,048`) Thermal Offload slice.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mixer_out: Option<QwenAneMixerOutSliceManifest>,
+    /// Phase 3 (`#3662`): all-layer FP16 `Shared Expert` concurrent-overlap slice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_expert: Option<QwenAneSharedExpertSliceManifest>,
+    /// Phase 3 (`#3662`): 30-layer GDN `in_proj_z` concurrent-overlap slice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attn_gate: Option<QwenAneAttnGateSliceManifest>,
+    /// Phase 3 (`#3662`): all-layer heterogeneous `Attention-IN` deep thermal offload slice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attn_in: Option<QwenAneAttentionInSliceManifest>,
     pub content_sha256: String,
 }
 
@@ -104,21 +165,37 @@ pub struct ValidatedQwenAnePrefillSidecar {
 }
 
 impl ValidatedQwenAnePrefillSidecar {
+    /// Returns the host-compiled `.mlmodelc` path for a declared slice when
+    /// shipped directly in the hybrid folder and present on disk.
+    #[must_use]
+    pub fn bundled_compiled_slice_path(
+        &self,
+        compiled_package_file: Option<&str>,
+    ) -> Option<PathBuf> {
+        let compiled_name = compiled_package_file?;
+        let compiled_path = self.model_directory.join(compiled_name);
+        compiled_path.is_dir().then_some(compiled_path)
+    }
+
+    /// Returns the portable `.mlpackage` path for a declared slice.
+    #[must_use]
+    pub fn portable_slice_package_path(&self, package_file: &str) -> PathBuf {
+        self.model_directory.join(package_file)
+    }
+
     /// Returns the host-compiled `Mixer OUT` `.mlmodelc` path if shipped directly
     /// in the hybrid folder and present on disk.
     #[must_use]
     pub fn bundled_compiled_mixer_out_path(&self) -> Option<PathBuf> {
         let slice = self.manifest.mixer_out.as_ref()?;
-        let compiled_name = slice.compiled_package_file.as_deref()?;
-        let compiled_path = self.model_directory.join(compiled_name);
-        compiled_path.is_dir().then_some(compiled_path)
+        self.bundled_compiled_slice_path(slice.compiled_package_file.as_deref())
     }
 
     /// Returns the portable `Mixer OUT` `.mlpackage` path if declared.
     #[must_use]
     pub fn portable_mixer_out_package_path(&self) -> Option<PathBuf> {
         let slice = self.manifest.mixer_out.as_ref()?;
-        Some(self.model_directory.join(&slice.package_file))
+        Some(self.portable_slice_package_path(&slice.package_file))
     }
 }
 
@@ -176,6 +253,37 @@ impl QwenAnePrefillManifest {
         sidecar_common::revision_with_sidecar_tag(base_revision, "aneprefill", manifest_sha256)
     }
 
+    /// Revision suffix that also distinguishes dual-engine sidecars supporting
+    /// `concurrent_overlap` (`-aneprefill-dual-<digest>`) from thermal-only
+    /// sidecars (`-aneprefill-<digest>`) while preserving `contains("-aneprefill-")`.
+    #[must_use]
+    pub fn revision_with_manifest_digest_and_capabilities(
+        base_revision: &str,
+        manifest_sha256: &str,
+        supports_concurrent_overlap: bool,
+    ) -> String {
+        let tag = if supports_concurrent_overlap {
+            "aneprefill-dual"
+        } else {
+            "aneprefill"
+        };
+        sidecar_common::revision_with_sidecar_tag(base_revision, tag, manifest_sha256)
+    }
+
+    /// Whether this sidecar ships at least one Thermal Offload slice
+    /// (`attn_in` or `mixer_out`).
+    #[must_use]
+    pub fn supports_thermal_offload(&self) -> bool {
+        self.attn_in.is_some() || self.mixer_out.is_some()
+    }
+
+    /// Whether this sidecar ships Concurrent Overlap (`shared_expert`, with
+    /// optional GDN `attn_gate`).
+    #[must_use]
+    pub fn supports_concurrent_overlap(&self) -> bool {
+        self.shared_expert.is_some()
+    }
+
     /// Validates schema invariants and confirms every referenced sidecar directory exists.
     pub fn validate_for_directory(
         &self,
@@ -198,30 +306,179 @@ impl QwenAnePrefillManifest {
                 reason: "must not be empty",
             });
         }
-        let Some(mixer_out) = self.mixer_out.as_ref() else {
+        if self.mixer_out.is_none()
+            && self.shared_expert.is_none()
+            && self.attn_gate.is_none()
+            && self.attn_in.is_none()
+        {
             return Err(QwenAnePrefillManifestError::InvalidField {
                 field: "mixer_out",
                 reason: "manifest must declare at least one ANE prefill slice",
             });
-        };
-        mixer_out.validate_for_directory(model_directory)
+        }
+        self.validate_declared_slices(model_directory)
+    }
+
+    fn validate_declared_slices(
+        &self,
+        model_directory: &Path,
+    ) -> Result<(), QwenAnePrefillManifestError> {
+        if let Some(mixer_out) = self.mixer_out.as_ref() {
+            mixer_out.validate_for_directory(model_directory)?;
+        }
+        if let Some(shared_expert) = self.shared_expert.as_ref() {
+            shared_expert.validate_for_directory(model_directory)?;
+        }
+        if let Some(attn_gate) = self.attn_gate.as_ref() {
+            attn_gate.validate_for_directory(model_directory, self.layer_count)?;
+        }
+        if let Some(attn_in) = self.attn_in.as_ref() {
+            attn_in.validate_for_directory(model_directory, self.layer_count)?;
+        }
+        Ok(())
     }
 
     fn measure_payload_bytes(
         &self,
         model_directory: &Path,
     ) -> Result<u64, QwenAnePrefillManifestError> {
-        let Some(mixer_out) = self.mixer_out.as_ref() else {
-            return Ok(0);
-        };
-        let bundle_path = sidecar_common::resolve_sidecar_bundle_path(
-            model_directory,
-            &mixer_out.package_file,
-            mixer_out.compiled_package_file.as_deref(),
-        );
-        sidecar_common::directory_payload_bytes(&bundle_path)
-            .map_err(|source| QwenAnePrefillManifestError::MeasurePayload { source })
+        let mut total_bytes = 0_u64;
+        let slice_refs: [Option<(&str, Option<&str>)>; 4] = [
+            self.mixer_out
+                .as_ref()
+                .map(|s| (s.package_file.as_str(), s.compiled_package_file.as_deref())),
+            self.shared_expert
+                .as_ref()
+                .map(|s| (s.package_file.as_str(), s.compiled_package_file.as_deref())),
+            self.attn_gate
+                .as_ref()
+                .map(|s| (s.package_file.as_str(), s.compiled_package_file.as_deref())),
+            self.attn_in
+                .as_ref()
+                .map(|s| (s.package_file.as_str(), s.compiled_package_file.as_deref())),
+        ];
+        for (package_file, compiled_file) in slice_refs.into_iter().flatten() {
+            let bundle_path = sidecar_common::resolve_sidecar_bundle_path(
+                model_directory,
+                package_file,
+                compiled_file,
+            );
+            let bytes = sidecar_common::directory_payload_bytes(&bundle_path)
+                .map_err(|source| QwenAnePrefillManifestError::MeasurePayload { source })?;
+            total_bytes = total_bytes.saturating_add(bytes);
+        }
+        Ok(total_bytes)
     }
+}
+
+struct SliceFieldNames {
+    package_file: &'static str,
+    compiled_package_file: &'static str,
+    tile_token_count: &'static str,
+    contraction_part_width: &'static str,
+    minimum_apple_silicon_generation: &'static str,
+}
+
+struct SliceCommonMetadata<'a> {
+    fields: SliceFieldNames,
+    package_file: &'a str,
+    compiled_package_file: Option<&'a str>,
+    tile_token_count: usize,
+    contraction_part_width: usize,
+    weight_encoding: QwenAnePrefillWeightEncoding,
+    minimum_apple_silicon_generation: u32,
+}
+
+trait AnePrefillSliceMetadata {
+    fn common_metadata(&self) -> SliceCommonMetadata<'_>;
+}
+
+macro_rules! impl_ane_slice_metadata {
+    ($ty:ty, $prefix:literal) => {
+        impl AnePrefillSliceMetadata for $ty {
+            fn common_metadata(&self) -> SliceCommonMetadata<'_> {
+                SliceCommonMetadata {
+                    fields: SliceFieldNames {
+                        package_file: concat!($prefix, ".package_file"),
+                        compiled_package_file: concat!($prefix, ".compiled_package_file"),
+                        tile_token_count: concat!($prefix, ".tile_token_count"),
+                        contraction_part_width: concat!($prefix, ".contraction_part_width"),
+                        minimum_apple_silicon_generation: concat!(
+                            $prefix,
+                            ".minimum_apple_silicon_generation"
+                        ),
+                    },
+                    package_file: &self.package_file,
+                    compiled_package_file: self.compiled_package_file.as_deref(),
+                    tile_token_count: self.tile_token_count,
+                    contraction_part_width: self.contraction_part_width,
+                    weight_encoding: self.weight_encoding,
+                    minimum_apple_silicon_generation: self.minimum_apple_silicon_generation,
+                }
+            }
+        }
+    };
+}
+
+impl_ane_slice_metadata!(QwenAneMixerOutSliceManifest, "mixer_out");
+impl_ane_slice_metadata!(QwenAneSharedExpertSliceManifest, "shared_expert");
+impl_ane_slice_metadata!(QwenAneAttnGateSliceManifest, "attn_gate");
+impl_ane_slice_metadata!(QwenAneAttentionInSliceManifest, "attn_in");
+
+fn validate_slice_common<T: AnePrefillSliceMetadata>(
+    slice: &T,
+    model_directory: &Path,
+    positive_fields: &[(&'static str, usize)],
+) -> Result<(), QwenAnePrefillManifestError> {
+    let meta = slice.common_metadata();
+    validate_single_segment_name(meta.fields.package_file, meta.package_file)?;
+    if let Some(compiled) = meta.compiled_package_file {
+        validate_single_segment_name(meta.fields.compiled_package_file, compiled)?;
+    }
+    if meta.tile_token_count == 0 {
+        return Err(QwenAnePrefillManifestError::InvalidField {
+            field: meta.fields.tile_token_count,
+            reason: "must be positive",
+        });
+    }
+    if meta.contraction_part_width == 0 {
+        return Err(QwenAnePrefillManifestError::InvalidField {
+            field: meta.fields.contraction_part_width,
+            reason: "must be positive",
+        });
+    }
+    for &(field, value) in positive_fields {
+        if value == 0 {
+            return Err(QwenAnePrefillManifestError::InvalidField {
+                field,
+                reason: "must be positive",
+            });
+        }
+    }
+    if !meta.tile_token_count.is_multiple_of(32) {
+        return Err(QwenAnePrefillManifestError::InvalidField {
+            field: meta.fields.tile_token_count,
+            reason: "must be a multiple of 32 for 64-byte IOSurface row alignment",
+        });
+    }
+    if meta.minimum_apple_silicon_generation
+        < meta.weight_encoding.minimum_apple_silicon_generation()
+    {
+        return Err(QwenAnePrefillManifestError::InvalidField {
+            field: meta.fields.minimum_apple_silicon_generation,
+            reason: "W8A8 encodings require minimum_apple_silicon_generation >= 2 (M2+)",
+        });
+    }
+    if !sidecar_common::has_sidecar_bundle_directory(
+        model_directory,
+        meta.package_file,
+        meta.compiled_package_file,
+    ) {
+        return Err(QwenAnePrefillManifestError::MissingArtifact {
+            file_name: meta.package_file.to_owned(),
+        });
+    }
+    Ok(())
 }
 
 impl QwenAneMixerOutSliceManifest {
@@ -229,51 +486,83 @@ impl QwenAneMixerOutSliceManifest {
         &self,
         model_directory: &Path,
     ) -> Result<(), QwenAnePrefillManifestError> {
-        validate_single_segment_name("mixer_out.package_file", &self.package_file)?;
-        if let Some(compiled) = self.compiled_package_file.as_deref() {
-            validate_single_segment_name("mixer_out.compiled_package_file", compiled)?;
-        }
-        let positive_fields = [
-            ("mixer_out.input_channels", self.input_channels),
-            ("mixer_out.output_channels", self.output_channels),
-            ("mixer_out.tile_token_count", self.tile_token_count),
-            (
-                "mixer_out.contraction_part_width",
-                self.contraction_part_width,
-            ),
-        ];
-        for (field, value) in positive_fields {
-            if value == 0 {
-                return Err(QwenAnePrefillManifestError::InvalidField {
-                    field,
-                    reason: "must be positive",
-                });
-            }
-        }
-        if !self.tile_token_count.is_multiple_of(32) {
-            return Err(QwenAnePrefillManifestError::InvalidField {
-                field: "mixer_out.tile_token_count",
-                reason: "must be a multiple of 32 for 64-byte IOSurface row alignment",
-            });
-        }
-        if self.minimum_apple_silicon_generation
-            < self.weight_encoding.minimum_apple_silicon_generation()
+        validate_slice_common(
+            self,
+            model_directory,
+            &[
+                ("mixer_out.input_channels", self.input_channels),
+                ("mixer_out.output_channels", self.output_channels),
+            ],
+        )
+    }
+}
+
+impl QwenAneSharedExpertSliceManifest {
+    fn validate_for_directory(
+        &self,
+        model_directory: &Path,
+    ) -> Result<(), QwenAnePrefillManifestError> {
+        validate_slice_common(
+            self,
+            model_directory,
+            &[
+                ("shared_expert.hidden_channels", self.hidden_channels),
+                (
+                    "shared_expert.intermediate_channels",
+                    self.intermediate_channels,
+                ),
+            ],
+        )
+    }
+}
+
+impl QwenAneAttnGateSliceManifest {
+    fn validate_for_directory(
+        &self,
+        model_directory: &Path,
+        total_layer_count: usize,
+    ) -> Result<(), QwenAnePrefillManifestError> {
+        if self.layer_indices.is_empty()
+            || self
+                .layer_indices
+                .iter()
+                .any(|&idx| idx >= total_layer_count)
         {
             return Err(QwenAnePrefillManifestError::InvalidField {
-                field: "mixer_out.minimum_apple_silicon_generation",
-                reason: "W8A8 encodings require minimum_apple_silicon_generation >= 2 (M2+)",
+                field: "attn_gate.layer_indices",
+                reason: "must be non-empty with every index < layer_count",
             });
         }
-        if !sidecar_common::has_sidecar_bundle_directory(
+        validate_slice_common(
+            self,
             model_directory,
-            &self.package_file,
-            self.compiled_package_file.as_deref(),
-        ) {
-            return Err(QwenAnePrefillManifestError::MissingArtifact {
-                file_name: self.package_file.clone(),
+            &[
+                ("attn_gate.input_channels", self.input_channels),
+                ("attn_gate.output_channels", self.output_channels),
+            ],
+        )
+    }
+}
+
+impl QwenAneAttentionInSliceManifest {
+    fn validate_for_directory(
+        &self,
+        model_directory: &Path,
+        total_layer_count: usize,
+    ) -> Result<(), QwenAnePrefillManifestError> {
+        if self.layer_output_channels.len() != total_layer_count
+            || self.layer_output_channels.contains(&0)
+        {
+            return Err(QwenAnePrefillManifestError::InvalidField {
+                field: "attn_in.layer_output_channels",
+                reason: "must match layer_count with positive widths",
             });
         }
-        Ok(())
+        validate_slice_common(
+            self,
+            model_directory,
+            &[("attn_in.input_channels", self.input_channels)],
+        )
     }
 }
 

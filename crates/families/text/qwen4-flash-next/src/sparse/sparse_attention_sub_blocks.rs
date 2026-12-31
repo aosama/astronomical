@@ -1,7 +1,7 @@
 //! Split causal-prefix and sub-blocked masked SDPA execution for Qwen4 /
 //! Flash-Next sparse full attention.
 
-use mlx_bridge::MlxArray;
+use mlx_bridge::{MlxArray, MlxDtype};
 use text_generation::execution_error::TextExecutionError;
 
 use crate::astro_decoder_state_cache::FullAttentionKeyValueState;
@@ -52,11 +52,26 @@ impl crate::state::model_base_ext::Qwen4ModelRef<'_> {
     /// `attention_weights`, returning `(Some(combined), Some(indexer_qk))` so
     /// Qwen 4 full-attention layers eliminate the separate `index_qk_proj`
     /// matmul launch on both causal and sparse paths (issue #3092).
+    ///
+    /// When Apple Neural Engine `Attention-IN` Thermal Offload (#3662) is active
+    /// for `(layer_index, token_count)`, offloads `[q; k; v]` (`9,216` rows) to
+    /// ANE and executes only the compact `index_qk_proj` (`640` rows) on GPU so
+    /// QSA top-K block selection keeps 100% exact GPU precision.
     pub(super) fn project_fused_qkv_and_indexer(
         &self,
+        layer_index: Option<usize>,
         block_input: &MlxArray,
         attention_weights: &qwen_model_core::model_math::decoder_layer_weights::Qwen3_5FullAttentionWeights,
+        indexer: Option<&crate::state::layer_weights::SparseAttentionIndexerWeights>,
     ) -> Result<(Option<MlxArray>, Option<MlxArray>), TextExecutionError> {
+        if let Some(ane_projected) = self.try_project_full_attention_in_on_ane(
+            layer_index,
+            block_input,
+            attention_weights,
+            indexer,
+        )? {
+            return Ok((ane_projected.combined_qkv, ane_projected.indexer_qk));
+        }
         let Some(fused_qkv) = &attention_weights.fused_qkv_projection else {
             return Ok((None, None));
         };
@@ -541,6 +556,32 @@ pub(super) fn causal_prefix_query_count(
     first_sparse_absolute_position
         .saturating_sub(past_token_count)
         .clamp(0, token_count)
+}
+
+impl crate::state::model_base_ext::Qwen4ModelRef<'_> {
+    /// `[1, tokens, keys]`: the tokens after each query's last complete
+    /// block, up to the query itself.
+    pub(super) fn unfinished_block_tokens(
+        &self,
+        key_positions: &MlxArray,
+        before_query_end: &MlxArray,
+        complete_counts: &MlxArray,
+        compress_ratio: i32,
+    ) -> Result<MlxArray, TextExecutionError> {
+        let runtime = &self.runtime;
+        let token_count = complete_counts.shape()[0];
+        let tail_starts = runtime.astype(
+            &runtime.multiply_scalar(
+                &runtime.reshape(complete_counts, &[1, token_count, 1])?,
+                compress_ratio as f32,
+            )?,
+            MlxDtype::Int32,
+        )?;
+        Ok(runtime.logical_and(
+            &runtime.greater_equal(key_positions, &tail_starts)?,
+            before_query_end,
+        )?)
+    }
 }
 
 #[cfg(test)]

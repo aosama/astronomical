@@ -297,20 +297,32 @@ impl Qwen3_5ModelBase {
         )? {
             return Ok(fused);
         }
-        let (queries, output_gate, keys, values) = match (
-            combined_qkv_ref,
-            &full_attention_weights.fused_qkv_projection,
-        ) {
-            (Some(combined), Some(fused_qkv)) => self.split_fused_full_attention_qkv(
-                combined,
-                fused_qkv,
-                token_count,
-                query_head_count,
-                key_value_head_count,
-                attention_head_dimension,
-                attention_projection_head_dimension,
-            )?,
-            _ => self.project_full_attention_qkv(
+        let (queries, output_gate, keys, values) = match combined_qkv_ref {
+            Some(combined) => {
+                let (query_width, key_width, value_width) =
+                    match &full_attention_weights.fused_qkv_projection {
+                        Some(fused_qkv) => (
+                            fused_qkv.query_width,
+                            fused_qkv.key_width,
+                            fused_qkv.value_width,
+                        ),
+                        None => (
+                            query_head_count * attention_projection_head_dimension,
+                            key_value_head_count * attention_head_dimension,
+                            key_value_head_count * attention_head_dimension,
+                        ),
+                    };
+                self.split_fused_full_attention_qkv_widths(
+                    combined,
+                    (query_width, key_width, value_width),
+                    token_count,
+                    query_head_count,
+                    key_value_head_count,
+                    attention_head_dimension,
+                    attention_projection_head_dimension,
+                )?
+            }
+            None => self.project_full_attention_qkv(
                 hidden_states,
                 full_attention_weights,
                 token_count,
@@ -406,18 +418,27 @@ impl Qwen3_5ModelBase {
         {
             return Ok(None);
         }
-        let (Some(combined), Some(fused_qkv), Some(kernels)) = (
-            combined_qkv,
-            full_attention_weights.fused_qkv_projection.as_ref(),
-            self.fused_norm_rope_and_gate_kernels.as_ref(),
-        ) else {
+        let (Some(combined), Some(kernels)) =
+            (combined_qkv, self.fused_norm_rope_and_gate_kernels.as_ref())
+        else {
             return Ok(None);
         };
-        if combined.shape().get(1) != Some(&token_count)
-            || fused_qkv.query_width != query_head_count * attention_projection_head_dimension
-            || fused_qkv.key_width != key_value_head_count * attention_head_dimension
-            || fused_qkv.value_width != key_value_head_count * attention_head_dimension
-        {
+        let expected_query_width = query_head_count * attention_projection_head_dimension;
+        let expected_kv_width = key_value_head_count * attention_head_dimension;
+        let expected_qkv_total = expected_query_width + 2 * expected_kv_width;
+        let widths_match = match full_attention_weights.fused_qkv_projection.as_ref() {
+            Some(fused_qkv) => {
+                fused_qkv.query_width == expected_query_width
+                    && fused_qkv.key_width == expected_kv_width
+                    && fused_qkv.value_width == expected_kv_width
+            }
+            None => combined
+                .shape()
+                .get(2)
+                .copied()
+                .is_some_and(|cols| cols >= expected_qkv_total),
+        };
+        if combined.shape().get(1) != Some(&token_count) || !widths_match {
             return Ok(None);
         }
         Ok(kernels

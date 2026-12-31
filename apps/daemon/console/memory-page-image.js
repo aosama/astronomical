@@ -90,11 +90,15 @@ function drawMemoryPageImageLibrarySplit(drawingContext, librarySplit, palette, 
 
 function memoryPageImageAneBadgeText(statusDocument) {
     const vision = statusDocument?.neural_engine_vision;
+    const prefill = statusDocument?.neural_engine_prefill;
     if (vision) {
         const savedGb = ((vision.gpu_memory_saved_bytes || 0) / MEMORY_PAGE_BYTES_PER_GIGABYTE).toFixed(2) + " GB";
         return "Apple Neural Engine · " + vision.layer_count + "L Vision · -" + savedGb + " GPU";
     }
-    const prefill = statusDocument?.neural_engine_prefill;
+    if (prefill && (prefill.state === "thermal_offload" || prefill.state === "concurrent_overlap")) {
+        const modeText = prefill.state === "concurrent_overlap" ? "Overlap" : "Offload";
+        return "Apple Neural Engine · " + (prefill.layer_count || 0) + "L " + modeText;
+    }
     if (prefill && prefill.state === "active" && prefill.chunk_token_count > 0
         && prefill.neural_engine_tokens_per_chunk >= prefill.chunk_token_count && !prefill.measured_speed_percent) {
         return "Apple Neural Engine · 100% ANE · 0% GPU";

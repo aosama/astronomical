@@ -68,19 +68,27 @@ function setThermalToggleFeedback(message, isError) {
     }
 }
 
+const NEURAL_ENGINE_PREFILL_MODE_VALUES = ["off", "thermal_offload", "concurrent_overlap"];
+
 function setThermalTogglesDisabled(isDisabled) {
     for (const toggleId of ["neural-engine-thermal-toggle", "uth-ane-thermal-toggle"]) {
         const toggleInput = document.getElementById(toggleId);
         if (toggleInput) { toggleInput.disabled = isDisabled; }
     }
+    for (const prefix of ["neural-engine", "uth-ane"]) {
+        for (const modeValue of NEURAL_ENGINE_PREFILL_MODE_VALUES) {
+            const radioInput = document.getElementById(`${prefix}-mode-${modeValue}`);
+            if (radioInput) { radioInput.disabled = isDisabled; }
+        }
+    }
 }
 
-async function handleNeuralEngineThermalToggleChange(isEnabled) {
+async function handleNeuralEnginePrefillModeChange(nextMode) {
     if (isSavingNeuralEngineThermalMode) { return; }
     isSavingNeuralEngineThermalMode = true;
     setThermalTogglesDisabled(true);
     setThermalToggleFeedback("Saving…", false);
-    const payload = { neural_engine_prefill_mode: isEnabled ? "thermal_offload" : "off" };
+    const payload = { neural_engine_prefill_mode: nextMode };
     if (lastNeuralEngineModelId) { payload.model_id = lastNeuralEngineModelId; }
     try {
         const response = await fetch("/v1/config/neural-engine-prefill", {
@@ -93,9 +101,12 @@ async function handleNeuralEngineThermalToggleChange(isEnabled) {
             setThermalToggleFeedback(errorText || "Could not save setting.", true);
         } else {
             const outcome = await response.json().catch(() => ({}));
+            let savedLabel = "ANE prefill off.";
+            if (nextMode === "concurrent_overlap") { savedLabel = "Concurrent overlap on."; }
+            else if (nextMode === "thermal_offload") { savedLabel = "Thermal offload on."; }
             const note = outcome.reload_http_status === 409
                 ? "Saved — applies once the current request finishes."
-                : (isEnabled ? "Thermal offload on." : "Thermal offload off.");
+                : savedLabel;
             setThermalToggleFeedback(note, false);
         }
     } catch {
@@ -110,15 +121,36 @@ async function handleNeuralEngineThermalToggleChange(isEnabled) {
 function renderThermalOffloadControl(prefix, control) {
     const container = document.getElementById(`${prefix}-thermal-control`);
     const toggleInput = document.getElementById(`${prefix}-thermal-toggle`);
+    const switchLabel = document.getElementById(`${prefix}-switch-label`);
+    const modeGroup = document.getElementById(`${prefix}-mode-group`);
     if (!container || !toggleInput) { return; }
     if (container.hidden !== !control) { container.hidden = !control; }
     if (!control) { return; }
+    const showThreeWay = Boolean(control.supportsConcurrentOverlap && modeGroup);
+    if (switchLabel && switchLabel.hidden !== showThreeWay) { switchLabel.hidden = showThreeWay; }
+    if (modeGroup && modeGroup.hidden !== !showThreeWay) { modeGroup.hidden = !showThreeWay; }
     if (!toggleInput.dataset.wiredThermalToggle && typeof toggleInput.addEventListener === "function") {
         toggleInput.dataset.wiredThermalToggle = "true";
         enhanceSwitchInputIfUnsupported(toggleInput);
         toggleInput.addEventListener("change", () => {
-            void handleNeuralEngineThermalToggleChange(Boolean(toggleInput.checked));
+            void handleNeuralEnginePrefillModeChange(toggleInput.checked ? "thermal_offload" : "off");
         });
+    }
+    if (modeGroup) {
+        for (const modeValue of NEURAL_ENGINE_PREFILL_MODE_VALUES) {
+            const radioInput = document.getElementById(`${prefix}-mode-${modeValue}`);
+            if (!radioInput) { continue; }
+            if (!radioInput.dataset.wiredModeRadio && typeof radioInput.addEventListener === "function") {
+                radioInput.dataset.wiredModeRadio = "true";
+                radioInput.addEventListener("change", () => {
+                    if (radioInput.checked) { void handleNeuralEnginePrefillModeChange(modeValue); }
+                });
+            }
+            const shouldBeChecked = control.selectedMode === modeValue;
+            if (!isSavingNeuralEngineThermalMode && radioInput.checked !== shouldBeChecked) {
+                radioInput.checked = shouldBeChecked;
+            }
+        }
     }
     setNeuralEngineText(`${prefix}-thermal-title`, control.title);
     setNeuralEngineText(`${prefix}-thermal-detail`, control.detail);

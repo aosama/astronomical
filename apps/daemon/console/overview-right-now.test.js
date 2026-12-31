@@ -125,6 +125,19 @@ test("should_attach_an_ane_badge_for_hybrid_ane_vision_and_pure_ane_models", () 
     }, null);
     assert.equal(standaloneThermal.aneBadge, "Apple Neural Engine · 40L Mixer OUT (Thermal Offload)");
 
+    const combinedOverlap = presentationFor({
+        ...streamingStatusDocument(),
+        neural_engine_vision: { layer_count: 27, gpu_memory_saved_bytes: 893142496 },
+        neural_engine_prefill: { state: "concurrent_overlap", slice_name: "shared_expert+in_proj_z", layer_count: 70 },
+    }, null);
+    assert.equal(combinedOverlap.aneBadge, "Apple Neural Engine · 27L Vision + 70L Overlap");
+
+    const upgradedThermal = presentationFor({
+        ...streamingStatusDocument(),
+        neural_engine_prefill: { state: "thermal_offload", slice_name: "attn_in+shared_expert", layer_count: 80 },
+    }, null);
+    assert.equal(upgradedThermal.aneBadge, "Apple Neural Engine · 80L Attn-IN + Shared (Thermal Offload)");
+
     const gpuOnly = presentationFor(streamingStatusDocument(), null);
     assert.equal(gpuOnly.aneBadge, null);
 });

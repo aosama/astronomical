@@ -27,6 +27,10 @@ pub enum DecoderRunError {
     Vision(String),
     #[error("Mixer OUT Neural Engine runner failed: {0}")]
     MixerOut(String),
+    #[error("Attention-IN Neural Engine runner failed: {0}")]
+    AttentionIn(String),
+    #[error("Concurrent Apple Neural Engine overlap failed: {0}")]
+    ConcurrentOverlap(String),
     #[error("visual token splice ran out of embeddings at visual token {consumed} of {available}")]
     VisualEmbeddingCountMismatch { consumed: usize, available: usize },
     #[error("a stateful decoder stack requires at least one chunk")]

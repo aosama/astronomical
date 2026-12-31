@@ -129,7 +129,11 @@ final class TelemetryStore: ObservableObject {
   }
 
   func setNeuralEngineThermalOffloadEnabled(_ isEnabled: Bool) {
-    Task { await performNeuralEngineThermalOffloadUpdate(isEnabled) }
+    setNeuralEnginePrefillMode(isEnabled ? "thermal_offload" : "off")
+  }
+
+  func setNeuralEnginePrefillMode(_ mode: String) {
+    Task { await performNeuralEnginePrefillModeUpdate(mode) }
   }
 
   /// Saves the choice through the engine and reads it back, so the switch shows what is
@@ -146,14 +150,23 @@ final class TelemetryStore: ObservableObject {
   /// Saves `chunking.neural_engine_prefill_mode` through the engine, surfacing whether it
   /// applied immediately or queued behind an active request.
   func performNeuralEngineThermalOffloadUpdate(_ isEnabled: Bool) async {
-    let feedbackGeneration = presentControlActionFeedback(
-      .inProgress(
-        isEnabled
-          ? "Enabling Neural Engine thermal offload…"
-          : "Turning off Neural Engine thermal offload…"))
+    await performNeuralEnginePrefillModeUpdate(isEnabled ? "thermal_offload" : "off")
+  }
+
+  func performNeuralEnginePrefillModeUpdate(_ mode: String) async {
+    let progressMessage: String
+    switch mode {
+    case "concurrent_overlap":
+      progressMessage = "Enabling Neural Engine concurrent overlap…"
+    case "thermal_offload":
+      progressMessage = "Enabling Neural Engine thermal offload…"
+    default:
+      progressMessage = "Turning off Neural Engine prefill…"
+    }
+    let feedbackGeneration = presentControlActionFeedback(.inProgress(progressMessage))
     do {
       let message = try await daemonClient.updateNeuralEnginePrefillMode(
-        isEnabled: isEnabled, modelIdentifier: statusDocument.readyModelIdentifier)
+        mode, modelIdentifier: statusDocument.readyModelIdentifier)
       guard controlActionFeedbackGeneration == feedbackGeneration else { return }
       presentControlActionFeedback(.success(message))
     } catch {

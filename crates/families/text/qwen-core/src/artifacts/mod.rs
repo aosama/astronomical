@@ -47,7 +47,8 @@ pub use model_discovery::families::qwen35::{
     DEFAULT_QWEN_ANE_MIXER_OUT_TILE_TOKENS, DEFAULT_QWEN_ANE_VISION_PATCH_BUCKETS,
     QWEN_ANE_PREFILL_FORMAT_VERSION, QWEN_ANE_PREFILL_MANIFEST_FILE_NAME,
     QWEN_ANE_VISION_FORMAT_VERSION, QWEN_ANE_VISION_MANIFEST_FILE_NAME,
-    QwenAneMixerOutSliceManifest, QwenAnePrefillManifest, QwenAnePrefillWeightEncoding,
+    QwenAneAttentionInSliceManifest, QwenAneAttnGateSliceManifest, QwenAneMixerOutSliceManifest,
+    QwenAnePrefillManifest, QwenAnePrefillWeightEncoding, QwenAneSharedExpertSliceManifest,
     QwenAneVisionAttentionTiling, QwenAneVisionManifest, QwenAneVisionWeightEncoding,
     ValidatedQwenAnePrefillSidecar, ValidatedQwenAneVisionSidecar,
 };

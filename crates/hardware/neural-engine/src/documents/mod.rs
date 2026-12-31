@@ -3,6 +3,7 @@
 //! `mlp`; `rotated_mlp` belongs to the ternary research.
 
 pub mod ane_preflight;
+pub mod attention_in;
 pub mod contraction_split;
 pub mod decoder_layer;
 pub mod dflash_drafter;
@@ -27,6 +28,7 @@ pub mod model_interface;
 pub mod package_layout;
 pub mod projection;
 pub mod rotated_mlp;
+pub mod shared_expert;
 #[cfg(all(test, target_os = "macos"))]
 pub(crate) mod test_support;
 pub mod vision_tower;

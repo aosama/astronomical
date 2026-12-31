@@ -285,24 +285,49 @@ fn verify_variant_chained_parity(
         telemetry.offloaded_layer_invocations, variant.layer_count as u64,
         "every decoder layer must execute Mixer OUT on ANE"
     );
-    let non_finite_hidden = ane_hidden.iter().filter(|v| !v.is_finite()).count();
-    let non_finite_logits = ane_logits.iter().filter(|v| !v.is_finite()).count();
-    assert_eq!(non_finite_hidden, 0, "non-finite hidden states");
-    assert_eq!(non_finite_logits, 0, "non-finite tail logits");
-
-    let hidden_cmp = compare_values(gpu_hidden, &ane_hidden).expect("hidden comparison");
-    let logit_cmp = compare_values(gpu_logits, &ane_logits).expect("logit comparison");
+    let ane_predict_ms = telemetry.total_ane_predict_microseconds as f64 / 1_000.0;
+    let handoff_ms = telemetry.total_handoff_microseconds as f64 / 1_000.0;
     eprintln!(
-        "[qwen4-phase2] {} (T={PARITY_TOKEN_COUNT}): wall={ane_ms:.1} ms | ane_predict={:.2} ms ({:.2} ms/L) | handoff_total={:.2} ms ({:.2} ms/L)",
+        "[qwen4-phase2] {} (T={PARITY_TOKEN_COUNT}): wall={ane_ms:.1} ms | ane_predict={ane_predict_ms:.2} ms ({:.2} ms/L) | handoff_total={handoff_ms:.2} ms ({:.2} ms/L)",
         variant.label,
-        telemetry.total_ane_predict_microseconds as f64 / 1_000.0,
-        telemetry.total_ane_predict_microseconds as f64 / 1_000.0 / variant.layer_count as f64,
-        telemetry.total_handoff_microseconds as f64 / 1_000.0,
-        telemetry.total_handoff_microseconds as f64 / 1_000.0 / variant.layer_count as f64,
+        ane_predict_ms / variant.layer_count as f64,
+        handoff_ms / variant.layer_count as f64,
     );
+    assert_chained_parity_and_report(
+        gpu_hidden,
+        gpu_logits,
+        &ane_hidden,
+        &ane_logits,
+        vocab_size,
+        ane_predict_ms,
+        variant.compile_seconds + load_seconds,
+    );
+}
+
+pub(super) fn assert_chained_parity_and_report(
+    gpu_hidden: &[f32],
+    gpu_logits: &[f32],
+    ane_hidden: &[f32],
+    ane_logits: &[f32],
+    vocab_size: usize,
+    total_ane_eval_ms: f64,
+    total_compile_load_s: f64,
+) {
+    assert_eq!(
+        ane_hidden.iter().filter(|v| !v.is_finite()).count(),
+        0,
+        "non-finite hidden states"
+    );
+    assert_eq!(
+        ane_logits.iter().filter(|v| !v.is_finite()).count(),
+        0,
+        "non-finite tail logits"
+    );
+    let hidden_cmp = compare_values(gpu_hidden, ane_hidden).expect("hidden comparison");
+    let logit_cmp = compare_values(gpu_logits, ane_logits).expect("logit comparison");
     report_greedy_near_tie_contract(
         gpu_logits,
-        &ane_logits,
+        ane_logits,
         ChainedVerdictSummary {
             positions: TAIL_LOGIT_POSITIONS,
             vocab_size,
@@ -310,8 +335,8 @@ fn verify_variant_chained_parity(
             logit_cosine: logit_cmp.cosine_similarity,
             max_logit_diff: logit_cmp.maximum_absolute_error,
             worst_layer_se: (0, hidden_cmp.cosine_similarity),
-            total_ane_eval_ms: telemetry.total_ane_predict_microseconds as f64 / 1_000.0,
-            total_compile_load_s: variant.compile_seconds + load_seconds,
+            total_ane_eval_ms,
+            total_compile_load_s,
         },
     );
 }
@@ -435,7 +460,7 @@ fn run_full_40_layer_forward(
     run_full_40_layer_forward_with_sync(model, token_ids, tail_positions, false)
 }
 
-fn run_full_40_layer_forward_with_sync(
+pub(super) fn run_full_40_layer_forward_with_sync(
     model: &Qwen3_5TextModel,
     token_ids: &[u32],
     tail_positions: usize,

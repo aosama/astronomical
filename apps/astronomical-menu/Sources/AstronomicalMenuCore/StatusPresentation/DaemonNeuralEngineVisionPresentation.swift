@@ -23,6 +23,22 @@ struct NeuralEngineThermalOffloadControlPresentation: Equatable {
   let title: String
   let subtitle: String
   let isEnabled: Bool
+  let selectedMode: String
+  let supportsConcurrentOverlap: Bool
+
+  init(
+    title: String,
+    subtitle: String,
+    isEnabled: Bool,
+    selectedMode: String? = nil,
+    supportsConcurrentOverlap: Bool = false
+  ) {
+    self.title = title
+    self.subtitle = subtitle
+    self.isEnabled = isEnabled
+    self.selectedMode = selectedMode ?? (isEnabled ? "thermal_offload" : "off")
+    self.supportsConcurrentOverlap = supportsConcurrentOverlap
+  }
 }
 
 struct NeuralEngineCardPresentation: Equatable {
@@ -75,15 +91,15 @@ extension DaemonStatusDocument {
   /// model is loaded. Returns `nil` for GPU-only models.
   var neuralEngineCardPresentation: NeuralEngineCardPresentation? {
     if let neuralEngineVision {
-      let activeThermalOffload =
-        neuralEnginePrefill?.isThermalOffload == true ? neuralEnginePrefill : nil
+      let activeHybridPrefill =
+        neuralEnginePrefill?.isHybridAnePrefill == true ? neuralEnginePrefill : nil
       return visionNeuralEngineCardPresentation(
         vision: neuralEngineVision,
-        thermalOffload: activeThermalOffload)
+        hybridPrefill: activeHybridPrefill)
     }
     if let neuralEnginePrefill,
       neuralEnginePrefill.isEngaged || neuralEnginePrefill.isPreparing
-        || neuralEnginePrefill.isThermalOffload
+        || neuralEnginePrefill.isHybridAnePrefill
     {
       return prefillNeuralEngineCardPresentation(prefill: neuralEnginePrefill)
     }
@@ -94,22 +110,44 @@ extension DaemonStatusDocument {
   }
 
   private func thermalOffloadControlPresentation(
-    thermalOffload: NeuralEnginePrefill?
+    hybridPrefill: NeuralEnginePrefill?
   ) -> NeuralEngineThermalOffloadControlPresentation? {
     guard showsNeuralEngineThermalOffloadToggle else { return nil }
     let isEnabled = isNeuralEngineThermalOffloadEnabled
-    if isEnabled, let thermalOffload, thermalOffload.isThermalOffload {
-      let layers = thermalOffload.layerCount ?? 0
-      let flopsPercent = thermalOffload.prefillFlopsSharePercent ?? 0
+    let supportsOverlap = showsNeuralEngineConcurrentOverlapMode
+    let selectedMode =
+      supportsOverlap
+      ? (neuralEnginePrefillMode == "concurrent_overlap"
+        ? "concurrent_overlap"
+        : (neuralEnginePrefillMode == "off" ? "off" : "thermal_offload"))
+      : (isEnabled ? "thermal_offload" : "off")
+    if isEnabled, let hybridPrefill, hybridPrefill.isConcurrentOverlap {
+      let layers = hybridPrefill.layerCount ?? 0
+      let flopsPercent = hybridPrefill.prefillFlopsSharePercent ?? 0
       return NeuralEngineThermalOffloadControlPresentation(
-        title: "Thermal offload (\(layers)L)",
+        title: "ANE prefill (\(layers)L)",
+        subtitle: "\(flopsPercent)% prompt math in parallel with GPU",
+        isEnabled: true,
+        selectedMode: selectedMode,
+        supportsConcurrentOverlap: supportsOverlap)
+    }
+    if isEnabled, let hybridPrefill, hybridPrefill.isThermalOffload {
+      let layers = hybridPrefill.layerCount ?? 0
+      let flopsPercent = hybridPrefill.prefillFlopsSharePercent ?? 0
+      let controlTitle = supportsOverlap ? "ANE prefill (\(layers)L)" : "Thermal offload (\(layers)L)"
+      return NeuralEngineThermalOffloadControlPresentation(
+        title: controlTitle,
         subtitle: "\(flopsPercent)% of prompt math on Neural Engine",
-        isEnabled: true)
+        isEnabled: true,
+        selectedMode: selectedMode,
+        supportsConcurrentOverlap: supportsOverlap)
     }
     return NeuralEngineThermalOffloadControlPresentation(
-      title: "Thermal offload",
+      title: supportsOverlap ? "ANE prefill" : "Thermal offload",
       subtitle: isEnabled ? "Ready for next model load" : "Off · all text prefill on GPU",
-      isEnabled: isEnabled)
+      isEnabled: isEnabled,
+      selectedMode: selectedMode,
+      supportsConcurrentOverlap: supportsOverlap)
   }
 
   private func gpuTokensPerSecondPrefix() -> String? {
@@ -170,17 +208,18 @@ extension DaemonStatusDocument {
       ],
       accessibilitySummary:
         "Neural Engine prompt offload is off. Apple GPU: \(gpuValue). Apple SSD: \(ssdValue).",
-      thermalOffloadControl: thermalOffloadControlPresentation(thermalOffload: nil))
+      thermalOffloadControl: thermalOffloadControlPresentation(hybridPrefill: nil))
   }
 
   private func visionNeuralEngineCardPresentation(
     vision: NeuralEngineVision,
-    thermalOffload: NeuralEnginePrefill?
+    hybridPrefill: NeuralEnginePrefill?
   ) -> NeuralEngineCardPresentation {
-    let thermalLayers = thermalOffload?.layerCount ?? 0
-    let thermalTokens = thermalOffload?.offloadedTokensCount ?? 0
-    let thermalPredictMs = thermalOffload?.totalAnePredictMilliseconds ?? 0
-    let thermalFlopsPercent = thermalOffload?.prefillFlopsSharePercent ?? 0
+    let prefillLayers = hybridPrefill?.layerCount ?? 0
+    let prefillTokens = hybridPrefill?.offloadedTokensCount ?? 0
+    let prefillPredictMs = hybridPrefill?.totalAnePredictMilliseconds ?? 0
+    let prefillFlopsPercent = hybridPrefill?.prefillFlopsSharePercent ?? 0
+    let isOverlap = hybridPrefill?.isConcurrentOverlap == true
     let thermalToggleOff =
       showsNeuralEngineThermalOffloadToggle && !isNeuralEngineThermalOffloadEnabled
 
@@ -195,11 +234,12 @@ extension DaemonStatusDocument {
       statusBadge = "ENCODING · \(compactPatchBucketLabel(activeBucket))"
     } else if isEncodingImagesOnNeuralEngine {
       statusBadge = "ENCODING"
-    } else if thermalOffload != nil {
-      statusBadge =
-        activity == "prompt_processing"
-        ? "OFFLOAD · \(thermalLayers)L"
-        : "\(vision.layerCount)L + \(thermalLayers)L"
+    } else if hybridPrefill != nil {
+      if activity == "prompt_processing" {
+        statusBadge = isOverlap ? "OVERLAP · \(prefillLayers)L" : "OFFLOAD · \(prefillLayers)L"
+      } else {
+        statusBadge = "\(vision.layerCount)L + \(prefillLayers)L"
+      }
     } else if thermalToggleOff {
       statusBadge = "GPU ONLY"
     } else {
@@ -222,19 +262,27 @@ extension DaemonStatusDocument {
     } else if isEncodingImagesOnNeuralEngine {
       anePrimary = "Encoding image on ANE"
       aneDetail = "\(vision.layerCount)L Vision on ANE · GPU stays free"
-    } else if thermalOffload != nil {
-      anePrimary = "\(vision.layerCount)L Vision · \(thermalLayers)L Prompt"
+    } else if hybridPrefill != nil {
+      anePrimary =
+        isOverlap
+        ? "\(vision.layerCount)L Vision · \(prefillLayers)L Overlap"
+        : "\(vision.layerCount)L Vision · \(prefillLayers)L Prompt"
       if activity == "prompt_processing" {
-        aneDetail = "GPU rests on ANE tiles · \(vision.savedGpuMemoryShortTitle)"
-      } else if thermalTokens > 0 {
         aneDetail =
-          "\(groupedTokenCountText(thermalTokens)) tok · \(thermalPredictMs) ms · \(vision.savedGpuMemoryShortTitle)"
+          isOverlap
+          ? "Running alongside GPU · \(vision.savedGpuMemoryShortTitle)"
+          : "GPU rests on ANE tiles · \(vision.savedGpuMemoryShortTitle)"
+      } else if prefillTokens > 0 {
+        aneDetail =
+          "\(groupedTokenCountText(prefillTokens)) tok · \(prefillPredictMs) ms · \(vision.savedGpuMemoryShortTitle)"
       } else if vision.imagesEncodedCount > 0, let lastMs = vision.lastEncodeMilliseconds {
         let imageNoun = vision.imagesEncodedCount == 1 ? "image" : "images"
         aneDetail =
           "\(vision.imagesEncodedCount) \(imageNoun) · \(lastMs) ms · \(vision.savedGpuMemoryShortTitle)"
+      } else if isOverlap {
+        aneDetail = "\(prefillFlopsPercent)% concurrent · \(vision.savedGpuMemoryShortTitle)"
       } else {
-        aneDetail = "\(thermalFlopsPercent)% prompt math · \(vision.savedGpuMemoryShortTitle)"
+        aneDetail = "\(prefillFlopsPercent)% prompt math · \(vision.savedGpuMemoryShortTitle)"
       }
     } else if thermalToggleOff {
       anePrimary = "Prompt offload off"
@@ -263,7 +311,7 @@ extension DaemonStatusDocument {
     return NeuralEngineCardPresentation(
       statusBadge: statusBadge,
       isLiveActive: isEncodingImagesOnNeuralEngine
-        || (thermalOffload != nil && activity == "prompt_processing"),
+        || (hybridPrefill != nil && activity == "prompt_processing"),
       siliconRows: [
         SiliconEngineRow(
           kind: .neuralEngine,
@@ -286,7 +334,7 @@ extension DaemonStatusDocument {
       ],
       accessibilitySummary:
         "\(anePrimary), \(aneDetail). Apple GPU: \(gpuValue). Apple SSD: \(ssdValue).",
-      thermalOffloadControl: thermalOffloadControlPresentation(thermalOffload: thermalOffload))
+      thermalOffloadControl: thermalOffloadControlPresentation(hybridPrefill: hybridPrefill))
   }
 
   private func prefillNeuralEngineCardPresentation(
@@ -323,24 +371,37 @@ extension DaemonStatusDocument {
         thermalOffloadControl: nil)
     }
 
-    if prefill.isThermalOffload {
+    if prefill.isHybridAnePrefill {
       let layerCount = prefill.layerCount ?? 0
       let tileTokens = prefill.tileTokenCount ?? 512
       let flopsPercent = prefill.prefillFlopsSharePercent ?? 0
       let offloadedTokens = prefill.offloadedTokensCount ?? 0
       let predictMs = prefill.totalAnePredictMilliseconds ?? 0
-      let badge =
-        activity == "prompt_processing"
-        ? "OFFLOAD · \(layerCount)L"
-        : "\(layerCount)L OFFLOAD"
-      let aneDetail =
-        offloadedTokens > 0
-        ? "\(groupedTokenCountText(offloadedTokens)) tok · \(predictMs) ms · \(flopsPercent)% math"
-        : "\(flopsPercent)% prompt math · \(tileTokens)t tiles"
-      let gpuValue =
-        activity == "prompt_processing"
-        ? "Rests on ANE tiles"
-        : defaultGpuRowValue()
+      let sliceTitle = prefill.hybridSliceDisplayTitle
+      let isOverlap = prefill.isConcurrentOverlap
+      let badge: String
+      if activity == "prompt_processing" {
+        badge = isOverlap ? "OVERLAP · \(layerCount)L" : "OFFLOAD · \(layerCount)L"
+      } else {
+        badge = isOverlap ? "\(layerCount)L OVERLAP" : "\(layerCount)L OFFLOAD"
+      }
+      let aneDetail: String
+      if offloadedTokens > 0 {
+        aneDetail =
+          isOverlap
+          ? "\(groupedTokenCountText(offloadedTokens)) tok · \(predictMs) ms · \(flopsPercent)% overlap"
+          : "\(groupedTokenCountText(offloadedTokens)) tok · \(predictMs) ms · \(flopsPercent)% math"
+      } else if isOverlap {
+        aneDetail = "\(flopsPercent)% concurrent · \(tileTokens)t tiles"
+      } else {
+        aneDetail = "\(flopsPercent)% prompt math · \(tileTokens)t tiles"
+      }
+      let gpuValue: String
+      if activity == "prompt_processing" {
+        gpuValue = isOverlap ? "Parallel with ANE" : "Rests on ANE tiles"
+      } else {
+        gpuValue = defaultGpuRowValue()
+      }
       return NeuralEngineCardPresentation(
         statusBadge: badge,
         isLiveActive: activity == "prompt_processing",
@@ -349,7 +410,7 @@ extension DaemonStatusDocument {
             kind: .neuralEngine,
             engineLabel: "Neural Engine",
             symbolName: "cpu.fill",
-            primaryValue: "\(layerCount)L Mixer OUT",
+            primaryValue: "\(layerCount)L \(sliceTitle)",
             secondaryDetail: aneDetail),
           SiliconEngineRow(
             kind: .gpu,
@@ -365,8 +426,8 @@ extension DaemonStatusDocument {
             secondaryDetail: nil),
         ],
         accessibilitySummary:
-          "\(layerCount)L Mixer OUT on Neural Engine, \(aneDetail). Apple GPU: \(gpuValue). Apple SSD: \(ssdValue).",
-        thermalOffloadControl: thermalOffloadControlPresentation(thermalOffload: prefill))
+          "\(layerCount)L \(sliceTitle) on Neural Engine, \(aneDetail). Apple GPU: \(gpuValue). Apple SSD: \(ssdValue).",
+        thermalOffloadControl: thermalOffloadControlPresentation(hybridPrefill: prefill))
     }
 
     if prefill.isPureNeuralEngine {

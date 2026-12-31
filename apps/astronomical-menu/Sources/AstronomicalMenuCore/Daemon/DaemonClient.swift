@@ -10,6 +10,7 @@ protocol DaemonClient: Sendable {
   func updateMaximumMlxMemoryGigabytes(_ maximumMlxMemoryGigabytes: UInt64?) async throws -> String
   func updateMenuBarSetting(_ menuBarSwitch: MenuBarSwitch, isOn: Bool) async throws
   func updateNeuralEnginePrefillMode(isEnabled: Bool, modelIdentifier: String?) async throws -> String
+  func updateNeuralEnginePrefillMode(_ mode: String, modelIdentifier: String?) async throws -> String
   func healthIsAvailable() async -> Bool
   func expectedInstanceIsHealthy() async -> Bool
   func modelsAreAvailable() async -> Bool
@@ -25,6 +26,9 @@ extension DaemonClient {
   }
   func updateNeuralEnginePrefillMode(isEnabled: Bool, modelIdentifier: String?) async throws -> String {
     throw DaemonClientError.serverRejected("Neural Engine prefill control is unavailable")
+  }
+  func updateNeuralEnginePrefillMode(_ mode: String, modelIdentifier: String?) async throws -> String {
+    try await updateNeuralEnginePrefillMode(isEnabled: mode != "off", modelIdentifier: modelIdentifier)
   }
 
   func expectedInstanceIsHealthy() async -> Bool {
@@ -129,15 +133,24 @@ struct LocalDaemonClient: DaemonClient {
       acceptedStatusCodes: [200])
   }
 
-  /// Saves `chunking.neural_engine_prefill_mode` (`"thermal_offload"` or `"off"`) in
-  /// `config.json` through the engine so Observatory and the menu bar always agree.
+  /// Saves `chunking.neural_engine_prefill_mode` (`"off"`, `"thermal_offload"`, or
+  /// `"concurrent_overlap"`) in `config.json` through the engine so Observatory and the menu bar
+  /// always agree.
   func updateNeuralEnginePrefillMode(
     isEnabled: Bool,
     modelIdentifier: String?
   ) async throws -> String {
+    try await updateNeuralEnginePrefillMode(
+      isEnabled ? "thermal_offload" : "off", modelIdentifier: modelIdentifier)
+  }
+
+  func updateNeuralEnginePrefillMode(
+    _ mode: String,
+    modelIdentifier: String?
+  ) async throws -> String {
     _ = try await fetchStatus()
     var payload: [String: Any] = [
-      "neural_engine_prefill_mode": isEnabled ? "thermal_offload" : "off"
+      "neural_engine_prefill_mode": mode
     ]
     if let modelIdentifier, !modelIdentifier.isEmpty {
       payload["model_id"] = modelIdentifier
@@ -152,9 +165,14 @@ struct LocalDaemonClient: DaemonClient {
     {
       return "Saved. Applies once the current request finishes."
     }
-    return isEnabled
-      ? "Neural Engine thermal offload turned on."
-      : "Neural Engine thermal offload turned off."
+    switch mode {
+    case "concurrent_overlap":
+      return "Neural Engine concurrent overlap turned on."
+    case "thermal_offload":
+      return "Neural Engine thermal offload turned on."
+    default:
+      return "Neural Engine prefill turned off."
+    }
   }
 
   func healthIsAvailable() async -> Bool {

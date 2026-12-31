@@ -38,6 +38,7 @@ pub(super) struct Qwen3_5DiscoveredModelMetadata {
     pub model_size_bytes: u64,
     pub ane_vision_manifest_sha256: Option<String>,
     pub ane_prefill_manifest_sha256: Option<String>,
+    pub ane_prefill_supports_concurrent_overlap: bool,
 }
 
 /// Recognizes every Qwen model type served by the existing runtime.
@@ -122,8 +123,11 @@ pub(super) fn discover_model_metadata(
     let has_safetensors_vision = inspect_shard_index_vision(model_directory)?;
     let (has_vision, ane_vision_payload_bytes, ane_vision_manifest_sha256) =
         resolve_qwen_vision_metadata(model_directory, has_safetensors_vision)?;
-    let (ane_prefill_payload_bytes, ane_prefill_manifest_sha256) =
-        resolve_qwen_prefill_metadata(model_directory)?;
+    let (
+        ane_prefill_payload_bytes,
+        ane_prefill_manifest_sha256,
+        ane_prefill_supports_concurrent_overlap,
+    ) = resolve_qwen_prefill_metadata(model_directory)?;
 
     let context_window_tokens = context_window_tokens(config_value);
     let context_window = u32::try_from(context_window_tokens).map_err(|_| ()).ok()?;
@@ -149,6 +153,7 @@ pub(super) fn discover_model_metadata(
             .checked_add(ane_prefill_payload_bytes)?,
         ane_vision_manifest_sha256,
         ane_prefill_manifest_sha256,
+        ane_prefill_supports_concurrent_overlap,
     })
 }
 
@@ -211,14 +216,17 @@ fn resolve_qwen_vision_metadata(
 /// Resolves an optional pre-baked Apple Neural Engine text-prefill sidecar
 /// (`astronomical-ane-prefill.json`). Unlike vision, GPU safetensors remain
 /// intact alongside it; invalid manifests fail closed.
-fn resolve_qwen_prefill_metadata(model_directory: &Path) -> Option<(u64, Option<String>)> {
+fn resolve_qwen_prefill_metadata(model_directory: &Path) -> Option<(u64, Option<String>, bool)> {
     let ane_prefill_sidecar =
         QwenAnePrefillManifest::read_optional_from_directory(model_directory).ok()?;
     let payload_bytes = ane_prefill_sidecar
         .as_ref()
         .map_or(0, |sidecar| sidecar.sidecar_payload_bytes);
+    let supports_concurrent_overlap = ane_prefill_sidecar
+        .as_ref()
+        .is_some_and(|sidecar| sidecar.manifest.supports_concurrent_overlap());
     let manifest_sha256 = ane_prefill_sidecar.map(|sidecar| sidecar.manifest_sha256);
-    Some((payload_bytes, manifest_sha256))
+    Some((payload_bytes, manifest_sha256, supports_concurrent_overlap))
 }
 
 /// Reads the effective context window exactly like disk discovery: the text config carries it
@@ -306,6 +314,7 @@ fn discover_atlas_model_metadata(
         model_size_bytes: measure_model_weight_payload_bytes(model_directory)?,
         ane_vision_manifest_sha256: None,
         ane_prefill_manifest_sha256: None,
+        ane_prefill_supports_concurrent_overlap: false,
     })
 }
 

@@ -7,7 +7,19 @@ extension DaemonStatusDocument.NeuralEnginePrefill {
   var isPreparing: Bool { state == "preparing" }
   var isEngaged: Bool { state == "active" }
   var isThermalOffload: Bool { state == "thermal_offload" }
+  var isConcurrentOverlap: Bool { state == "concurrent_overlap" }
+  var isHybridAnePrefill: Bool { isThermalOffload || isConcurrentOverlap }
   var isUnavailable: Bool { state == "unavailable" }
+
+  var hybridSliceDisplayTitle: String {
+    switch sliceName {
+    case "attn_in+shared_expert": return "Attn-IN + Shared"
+    case "attn_in": return "Attention-IN"
+    case "shared_expert+in_proj_z": return "Shared + Gate"
+    case "shared_expert": return "Shared Expert"
+    default: return "Mixer OUT"
+    }
+  }
 
   private var programCountTitle: String? {
     guard let completedProgramCount, let totalProgramCount else { return nil }
@@ -32,15 +44,16 @@ extension DaemonStatusDocument.NeuralEnginePrefill {
       let measuredSpeed = String(format: "%.2f", Double(measuredSpeedPercent) / 100)
       return "Engaged · \(measuredSpeed)×"
     }
-    if isThermalOffload {
-      let layers = layerCount.map { "\($0)L" } ?? "Thermal offload"
+    if isHybridAnePrefill {
+      let modeTitle = isConcurrentOverlap ? "Concurrent overlap" : "Thermal offload"
+      let layers = layerCount.map { "\($0)L" } ?? modeTitle
       if let offloadedTokensCount, offloadedTokensCount > 0 {
-        return "Thermal offload · \(layers) · \(groupedTokenCountText(offloadedTokensCount)) tok"
+        return "\(modeTitle) · \(layers) · \(groupedTokenCountText(offloadedTokensCount)) tok"
       }
       if let prefillFlopsSharePercent, prefillFlopsSharePercent > 0 {
-        return "Thermal offload · \(layers) (\(prefillFlopsSharePercent)% math)"
+        return "\(modeTitle) · \(layers) (\(prefillFlopsSharePercent)% math)"
       }
-      return "Thermal offload · \(layers)"
+      return "\(modeTitle) · \(layers)"
     }
     if isUnavailable { return "On the GPU" }
     guard isPreparing, let programCountTitle else { return nil }

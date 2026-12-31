@@ -520,6 +520,15 @@ final class DaemonClientContractTests: XCTestCase {
     XCTAssertEqual(bodyObject["neural_engine_prefill_mode"], "off")
     XCTAssertEqual(bodyObject["model_id"], "Qwen4-Hybrid-ANE")
     XCTAssertTrue(message.contains("turned off"))
+
+    let overlapMessage = try await localDaemonClient.updateNeuralEnginePrefillMode(
+      "concurrent_overlap", modelIdentifier: "Qwen4-Hybrid-ANE")
+    let overlapRequest = try XCTUnwrap(StubDaemonURLProtocol.receivedControlRequest)
+    let overlapBody = try XCTUnwrap(
+      JSONSerialization.jsonObject(with: overlapRequest.body) as? [String: String])
+    XCTAssertEqual(overlapBody["neural_engine_prefill_mode"], "concurrent_overlap")
+    XCTAssertEqual(overlapBody["model_id"], "Qwen4-Hybrid-ANE")
+    XCTAssertTrue(overlapMessage.contains("concurrent overlap turned on"))
   }
 
   private func storeIdentity(applicationGroupIdentifier: String?) -> ApplicationIdentity {

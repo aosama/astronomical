@@ -344,3 +344,74 @@ fn should_round_trip_pooled_page_aligned_slab_through_channel_major_transpose_ke
         values[dest_index]
     );
 }
+
+#[test]
+#[file_serial]
+fn should_match_token_major_to_channel_major_fp16_plain_and_unit_scaled_exactly() {
+    let Some((runtime, kernels)) = setup_metal_test_kernels() else {
+        return;
+    };
+    let (tile_count, tile_width, channels) = (2_i32, 64_i32, 128_i32);
+    let total_tokens = tile_count * tile_width;
+    let source = random_tensor(
+        &runtime,
+        909,
+        &[1, total_tokens, channels],
+        MlxDtype::BFloat16,
+        0.0,
+        24.0,
+    );
+    let expected_plain = reference_channel_major_tiles_fp16(&runtime, &source, tile_width);
+    let (actual_plain, no_peaks) = kernels
+        .try_token_major_to_channel_major_fp16(&runtime, &source, tile_width, false)
+        .expect("plain transpose kernel")
+        .expect("kernel active");
+    assert!(no_peaks.is_none());
+    assert_eq!(max_abs_diff(&runtime, &actual_plain, &expected_plain), 0.0);
+
+    // Fused unit-scale must match plain transpose + channel_major_fp16_unit_scale bit-for-bit.
+    let (expected_scaled, expected_peaks) = kernels
+        .try_channel_major_fp16_unit_scale(&runtime, &expected_plain)
+        .expect("reference unit scale")
+        .expect("unit scale active");
+    let (actual_scaled, actual_peaks) = kernels
+        .try_token_major_to_channel_major_fp16(&runtime, &source, tile_width, true)
+        .expect("fused unit scale kernel")
+        .expect("kernel active");
+    let actual_peaks = actual_peaks.expect("token peaks present");
+    assert_eq!(max_abs_diff(&runtime, &actual_peaks, &expected_peaks), 0.0);
+    assert_eq!(
+        max_abs_diff(&runtime, &actual_scaled, &expected_scaled),
+        0.0
+    );
+
+    // Negative / boundary cases return None cleanly without error.
+    let unaligned_tokens =
+        random_tensor(&runtime, 910, &[1, 60, 128], MlxDtype::BFloat16, 0.0, 1.0);
+    assert!(
+        kernels
+            .try_token_major_to_channel_major_fp16(&runtime, &unaligned_tokens, 64, false)
+            .unwrap()
+            .is_none()
+    );
+    let unaligned_channels = random_tensor(
+        &runtime,
+        911,
+        &[1, 64, 96 - 4],
+        MlxDtype::BFloat16,
+        0.0,
+        1.0,
+    );
+    assert!(
+        kernels
+            .try_token_major_to_channel_major_fp16(&runtime, &unaligned_channels, 64, true)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        kernels
+            .try_token_major_to_channel_major_fp16(&runtime, &source, 0, false)
+            .unwrap()
+            .is_none()
+    );
+}

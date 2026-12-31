@@ -379,6 +379,49 @@ test("should_showcase_combined_vision_and_thermal_offload_and_standalone_thermal
     });
     assert.equal(uthDisabledHybrid.isVisible, true);
     assert.equal(uthDisabledHybrid.thermalOffloadControl.isEnabled, false);
+
+    // Phase 3 concurrent overlap with vision + 3-way control (#3662).
+    const concurrentOverlap = {
+        state: "concurrent_overlap",
+        slice_name: "shared_expert+in_proj_z",
+        layer_count: 70,
+        loaded_layer_count: 70,
+        tile_token_count: 512,
+        weight_encoding: "fp16+pre_scaled_w8a8",
+        prefill_flops_share_percent: 14,
+        weight_payload_bytes: 471859200,
+        offloaded_tokens_count: 4096,
+        total_ane_predict_ms: 165,
+    };
+    const combinedOverlap = call("neuralEnginePanelContent", {
+        mlx_memory_ceiling_bytes: 36 * GIGABYTE,
+        neural_engine_prefill_mode: "concurrent_overlap",
+        loaded_model_supports_neural_engine_thermal_offload: true,
+        loaded_model_supports_neural_engine_concurrent_overlap: true,
+        neural_engine_vision: hybridAneVision(),
+        neural_engine_prefill: concurrentOverlap,
+    });
+    assert.equal(combinedOverlap.mode, "vision_and_concurrent_overlap");
+    assert.equal(combinedOverlap.statusBadge, "27L Vision + 70L Shared + Gate");
+    assert.equal(combinedOverlap.thermalOffloadControl.supportsConcurrentOverlap, true);
+    assert.equal(combinedOverlap.thermalOffloadControl.selectedMode, "concurrent_overlap");
+    assert.equal(combinedOverlap.tiles.speed.value, "4,096 tok");
+    assert.equal(
+        call("neuralEnginePhaseSuffix", { neural_engine_prefill: concurrentOverlap }),
+        " · GPU + Neural Engine (concurrent overlap)",
+    );
+
+    const standaloneOverlapUth = call("underTheHoodNeuralEngineContent", {
+        neural_engine_prefill_mode: "concurrent_overlap",
+        loaded_model_supports_neural_engine_concurrent_overlap: true,
+        neural_engine_prefill: concurrentOverlap,
+    });
+    assert.equal(standaloneOverlapUth.isVisible, true);
+    assert.equal(standaloneOverlapUth.statusBadge, "70L Shared + Gate · Concurrent Overlap");
+    assert.equal(standaloneOverlapUth.thermalOffloadControl.supportsConcurrentOverlap, true);
+
+    assert.match(call("neuralEnginePrefillStatusMessage", concurrentOverlap),
+        /Concurrent overlap active: 70 Shared Expert \+ Gate layers.*14% of prompt math.*0\.44 GB.*4,096 prompt tokens processed/);
 });
 
 test("should_describe_each_neural_engine_state_in_words", () => {

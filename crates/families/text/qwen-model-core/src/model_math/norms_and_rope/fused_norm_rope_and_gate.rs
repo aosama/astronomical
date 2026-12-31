@@ -137,6 +137,35 @@ impl FusedNormRopeAndGateKernels {
             norm_weight,
             uses_sigmoid_gate,
             0,
+            Some(FUSED_RMS_NORM_GATED_OUTPUT_MAXIMUM_TOKENS),
+        )
+    }
+
+    /// Runs fused GDN per-head RMSNorm + float32 SiLU/Sigmoid output gate for
+    /// any positive token count when `output_gate` is already row-contiguous
+    /// `[1, T, H_V, D]` (for example, produced by ANE `in_proj_z` overlap,
+    /// issue #3662), avoiding unfused `rms_norm` + elementwise launches.
+    pub fn try_rms_norm_gated_output_contiguous(
+        &self,
+        runtime: &MlxRuntime,
+        recurrent_output: &MlxArray,
+        output_gate: &MlxArray,
+        norm_weight: &MlxArray,
+        uses_sigmoid_gate: bool,
+    ) -> Result<Option<MlxArray>, MlxRuntimeError> {
+        if !self.is_metal_available {
+            return Ok(None);
+        }
+        dispatch_fused_rms_norm_gated_output(
+            runtime,
+            &self.rms_norm_gated_output,
+            &self.rms_norm_epsilon_param,
+            recurrent_output,
+            output_gate,
+            norm_weight,
+            uses_sigmoid_gate,
+            0,
+            None,
         )
     }
 
@@ -166,6 +195,7 @@ impl FusedNormRopeAndGateKernels {
             norm_weight,
             uses_sigmoid_gate,
             gate_column_offset,
+            None,
         )
     }
 
@@ -626,6 +656,7 @@ fn dispatch_fused_rms_norm_gated_output(
     norm_weight: &MlxArray,
     uses_sigmoid_gate: bool,
     gate_column_offset: i32,
+    max_unfused_tokens: Option<i32>,
 ) -> Result<Option<MlxArray>, MlxRuntimeError> {
     let Some(geometry) = validate_rms_norm_gated_output_inputs(
         recurrent_output,
@@ -633,7 +664,7 @@ fn dispatch_fused_rms_norm_gated_output(
         norm_weight,
         gate_column_offset,
         true,
-        Some(FUSED_RMS_NORM_GATED_OUTPUT_MAXIMUM_TOKENS),
+        max_unfused_tokens,
     ) else {
         return Ok(None);
     };

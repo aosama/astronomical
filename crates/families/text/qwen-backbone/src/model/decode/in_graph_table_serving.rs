@@ -578,6 +578,7 @@ impl Qwen3_5Model {
         // The lookup records the route's demand itself, before it plans
         // slots, as a route resolved on the host does.
         let layer_output = self.forward_moe_from_page_slots(
+            layer_index,
             PageSlots::LookedUp(&table_slots),
             selected_scores,
             &partly_held_table.weights,

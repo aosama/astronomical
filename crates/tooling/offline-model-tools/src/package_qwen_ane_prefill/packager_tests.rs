@@ -7,7 +7,7 @@ use model_discovery::families::qwen35::{
 };
 use tempfile::TempDir;
 
-use super::arguments::PackageQwenAnePrefillArguments;
+use super::arguments::{PackageQwenAnePrefillArguments, PrefillSliceSelection};
 use super::mixer_out_weight_reader::dequantize_mlx_affine_matrix;
 use super::packager::package_hybrid_qwen_ane_prefill;
 
@@ -184,6 +184,7 @@ fn should_package_mixer_out_sidecar_preserving_gpu_safetensors_intact() {
         source_directory: source.clone(),
         output_directory: output.clone(),
         in_place: false,
+        slices: PrefillSliceSelection::default(),
         weight_encoding: QwenAnePrefillWeightEncoding::PreScaledW8A8,
         tile_token_count: 64,
         contraction_part_width: 64,
@@ -209,4 +210,159 @@ fn should_package_mixer_out_sidecar_preserving_gpu_safetensors_intact() {
         QwenAnePrefillWeightEncoding::PreScaledW8A8
     );
     assert_eq!(mixer_out.minimum_apple_silicon_generation, 2);
+}
+
+#[test]
+fn should_package_all_dual_engine_slices_and_parse_slices_flag() {
+    let parsed = PackageQwenAnePrefillArguments::parse(&[
+        "--source".to_owned(),
+        "/tmp/src".to_owned(),
+        "--in-place".to_owned(),
+        "--slices".to_owned(),
+        "dual-engine".to_owned(),
+    ])
+    .expect("parse dual-engine slices");
+    assert_eq!(parsed.slices, PrefillSliceSelection::dual_engine());
+    assert!(
+        PackageQwenAnePrefillArguments::parse(&[
+            "--source".to_owned(),
+            "/tmp/src".to_owned(),
+            "--in-place".to_owned(),
+            "--slices".to_owned(),
+            "bogus".to_owned(),
+        ])
+        .is_err()
+    );
+
+    let temp = TempDir::new().expect("temp dir");
+    let source = temp.path().join("source-qwen4-dual");
+    let output = temp.path().join("hybrid-qwen4-dual");
+    fs::create_dir_all(&source).expect("create source");
+    write_synthetic_dual_engine_qwen_checkpoint(&source, 4, 64, 32);
+
+    let args = PackageQwenAnePrefillArguments {
+        source_directory: source,
+        output_directory: output.clone(),
+        in_place: false,
+        slices: PrefillSliceSelection::all(),
+        weight_encoding: QwenAnePrefillWeightEncoding::PreScaledW8A8,
+        tile_token_count: 64,
+        contraction_part_width: 64,
+        compile_for_host: false,
+        verify_placement: false,
+    };
+    package_hybrid_qwen_ane_prefill(&args).expect("package all dual-engine slices");
+
+    assert!(output.join("mixer_out.mlpackage").is_dir());
+    assert!(output.join("shared_expert.mlpackage").is_dir());
+    assert!(output.join("in_proj_z.mlpackage").is_dir());
+    assert!(output.join("attn_in.mlpackage").is_dir());
+
+    let validated = QwenAnePrefillManifest::read_optional_from_directory(&output)
+        .expect("read manifest")
+        .expect("manifest present");
+    assert!(validated.manifest.supports_concurrent_overlap());
+    assert!(validated.manifest.supports_thermal_offload());
+    assert_eq!(
+        validated.manifest.attn_gate.as_ref().unwrap().layer_indices,
+        vec![0, 1, 2]
+    );
+    assert_eq!(
+        validated
+            .manifest
+            .attn_in
+            .as_ref()
+            .unwrap()
+            .layer_output_channels,
+        vec![320, 320, 320, 256]
+    );
+    assert_eq!(
+        validated
+            .manifest
+            .shared_expert
+            .as_ref()
+            .unwrap()
+            .weight_encoding,
+        QwenAnePrefillWeightEncoding::Fp16
+    );
+}
+
+fn write_synthetic_dual_engine_qwen_checkpoint(
+    directory: &Path,
+    layer_count: usize,
+    hidden: usize,
+    shared_inter: usize,
+) {
+    let config = serde_json::json!({
+        "model_type": "qwen4_moe",
+        "text_config": {
+            "model_type": "qwen4_moe",
+            "num_hidden_layers": layer_count,
+            "hidden_size": hidden,
+            "max_position_embeddings": 32768
+        }
+    });
+    fs::write(
+        directory.join("config.json"),
+        serde_json::to_vec_pretty(&config).expect("config"),
+    )
+    .expect("write config");
+    fs::write(directory.join("tokenizer.json"), b"{}").expect("tokenizer");
+
+    let mut tensors = Vec::new();
+    let mut weight_map = serde_json::Map::new();
+    let mut push_f32 = |key: String, rows: usize, cols: usize| {
+        let mut raw = Vec::with_capacity(rows * cols * 4);
+        for idx in 0..(rows * cols) {
+            let value = ((idx % 17) as f32 - 8.0) * 0.02;
+            raw.extend_from_slice(&value.to_le_bytes());
+        }
+        weight_map.insert(
+            key.clone(),
+            serde_json::Value::String("model-00001.safetensors".to_owned()),
+        );
+        tensors.push((key, "F32", vec![rows, cols], raw));
+    };
+    for layer_index in 0..layer_count {
+        let base = format!("language_model.model.layers.{layer_index}");
+        push_f32(
+            format!("{base}.mlp.shared_expert.gate_proj.weight"),
+            shared_inter,
+            hidden,
+        );
+        push_f32(
+            format!("{base}.mlp.shared_expert.up_proj.weight"),
+            shared_inter,
+            hidden,
+        );
+        push_f32(
+            format!("{base}.mlp.shared_expert.down_proj.weight"),
+            hidden,
+            shared_inter,
+        );
+        push_f32(format!("{base}.mlp.shared_expert_gate.weight"), 1, hidden);
+        if layer_index % 4 == 3 {
+            push_f32(format!("{base}.self_attn.q_proj.weight"), 192, hidden);
+            push_f32(format!("{base}.self_attn.k_proj.weight"), 32, hidden);
+            push_f32(format!("{base}.self_attn.v_proj.weight"), 32, hidden);
+            push_f32(format!("{base}.self_attn.o_proj.weight"), hidden, 128);
+        } else {
+            push_f32(
+                format!("{base}.linear_attn.in_proj_qkv.weight"),
+                192,
+                hidden,
+            );
+            push_f32(format!("{base}.linear_attn.in_proj_b.weight"), 32, hidden);
+            push_f32(format!("{base}.linear_attn.in_proj_a.weight"), 32, hidden);
+            push_f32(format!("{base}.linear_attn.in_proj_z.weight"), 64, hidden);
+            push_f32(format!("{base}.linear_attn.out_proj.weight"), hidden, 128);
+        }
+    }
+    write_safetensors_file(&directory.join("model-00001.safetensors"), &tensors);
+    let index = serde_json::json!({ "weight_map": weight_map });
+    fs::write(
+        directory.join("model.safetensors.index.json"),
+        serde_json::to_vec_pretty(&index).expect("index"),
+    )
+    .expect("write index");
 }

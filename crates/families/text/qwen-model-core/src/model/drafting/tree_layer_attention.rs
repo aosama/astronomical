@@ -263,6 +263,7 @@ impl Qwen3_5ModelBase {
             &recurrent_output,
             &projected.output_gate,
             projected.fused_gate_source(),
+            false,
             tree.row_count,
             None,
             weights,

@@ -261,7 +261,14 @@ fn attach_neural_engine_prefill_control_facts(
     let mut configured_mode = config::DEFAULT_NEURAL_ENGINE_PREFILL_MODE.to_owned();
     let mut supports_thermal_offload = matches!(
         worker_health_snapshot.neural_engine_prefill,
-        Some(ipc_protocol::NeuralEnginePrefillStatus::ThermalOffload { .. })
+        Some(
+            ipc_protocol::NeuralEnginePrefillStatus::ThermalOffload { .. }
+                | ipc_protocol::NeuralEnginePrefillStatus::ConcurrentOverlap { .. }
+        )
+    );
+    let mut supports_concurrent_overlap = matches!(
+        worker_health_snapshot.neural_engine_prefill,
+        Some(ipc_protocol::NeuralEnginePrefillStatus::ConcurrentOverlap { .. })
     );
     if let Some(reloadable_config) = application_state.reloadable_config.as_ref()
         && let Ok(resolved_config) = reloadable_config.read()
@@ -277,16 +284,25 @@ fn attach_neural_engine_prefill_control_facts(
                     .resolved_neural_engine_prefill_mode()
                     .to_owned();
             }
-            if resolved_config.discovered_models.iter().any(|model| {
-                model.model_id == ready_model_id && model.revision.contains("-aneprefill-")
-            }) {
-                supports_thermal_offload = true;
+            if let Some(discovered) = resolved_config
+                .discovered_models
+                .iter()
+                .find(|model| model.model_id == ready_model_id)
+            {
+                if discovered.revision.contains("-aneprefill-") {
+                    supports_thermal_offload = true;
+                }
+                if discovered.revision.contains("-aneprefill-dual-") {
+                    supports_concurrent_overlap = true;
+                }
             }
         }
     }
     status_json["neural_engine_prefill_mode"] = serde_json::json!(configured_mode);
     status_json["loaded_model_supports_neural_engine_thermal_offload"] =
         serde_json::json!(supports_thermal_offload);
+    status_json["loaded_model_supports_neural_engine_concurrent_overlap"] =
+        serde_json::json!(supports_concurrent_overlap);
 }
 
 /// Whether models are being told about the Astronomical skill, and the exact

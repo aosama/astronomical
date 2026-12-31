@@ -49,9 +49,10 @@ pub fn discover_qwen3_5_model(model_directory: &Path, model_id: &str) -> Option<
     };
     let revision = match family_metadata.ane_prefill_manifest_sha256.as_deref() {
         Some(manifest_sha256) => {
-            crate::families::qwen35::QwenAnePrefillManifest::revision_with_manifest_digest(
+            crate::families::qwen35::QwenAnePrefillManifest::revision_with_manifest_digest_and_capabilities(
                 &revision_with_vision,
                 manifest_sha256,
+                family_metadata.ane_prefill_supports_concurrent_overlap,
             )
         }
         None => revision_with_vision,

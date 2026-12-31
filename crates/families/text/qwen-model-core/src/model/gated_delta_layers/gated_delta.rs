@@ -9,7 +9,6 @@ pub(in crate::model) use crate::model_math::gated_delta_step::normalize_linear_a
 use crate::model_math::gdn_decode_prework_kernel::{
     is_gdn_decode_prework_eligible, qwen3_5_gdn_decode_prework,
 };
-use crate::model_math::tensor_slicing;
 use crate::performance_attribution::{PerformanceAttribution, PerformanceOperation};
 use text_generation::AstroSsdPromptCacheBoundaryCheckpointCollector;
 use text_generation::execution_error::TextExecutionError;
@@ -42,6 +41,12 @@ impl ProjectedLinearAttentionInputs {
     }
 }
 
+pub(super) struct ResolvedLinearOutputGate<'a> {
+    pub(super) output_gate: MlxArray,
+    pub(super) fused_gate_source: Option<(&'a MlxArray, i32)>,
+    pub(super) is_contiguous_output_gate: bool,
+}
+
 impl Qwen3_5ModelBase {
     #[allow(clippy::too_many_arguments)]
     pub fn forward_linear_attention(
@@ -55,11 +60,13 @@ impl Qwen3_5ModelBase {
         boundary_checkpoint_collector: Option<&mut AstroSsdPromptCacheBoundaryCheckpointCollector>,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<MlxArray, TextExecutionError> {
-        let projected = self.project_linear_attention_inputs_with_fused_source(
-            hidden_states,
-            linear_attention_weights,
-            token_count,
-            decoder_layer_index,
+        let front = self.prepare_linear_attention_front_half(
+            super::gated_delta_ane_prefill::LinearAttentionProjectionInputs {
+                hidden_states,
+                weights: linear_attention_weights,
+                token_count,
+                decoder_layer_index,
+            },
             performance_attribution,
         )?;
         let completed_prefill_chunk_tokens = boundary_checkpoint_collector
@@ -67,16 +74,19 @@ impl Qwen3_5ModelBase {
             .map(|collector| collector.completed_prefill_chunk_tokens().to_vec());
         let (queries, keys, values, boundary_convolution_states) = self.run_convolution_phase(
             convolution_state,
-            &projected.mixed_queries_keys_values,
-            projected.fused_combined_array(),
+            &front.mixed_queries_keys_values,
+            front
+                .fused_combined_source
+                .as_ref()
+                .map(|(combined, _)| combined),
             token_count,
             linear_attention_weights,
             completed_prefill_chunk_tokens.as_deref(),
             performance_attribution,
         )?;
         let (update_rates, decays) = self.compute_linear_attention_rates_and_decays(
-            &projected.update_logits,
-            &projected.decay_inputs,
+            &front.update_logits,
+            &front.decay_inputs,
             linear_attention_weights,
         )?;
         evaluate_linear_attention_section(
@@ -104,39 +114,32 @@ impl Qwen3_5ModelBase {
                 },
                 completed_prefill_chunk_tokens.as_deref(),
             )?;
-        evaluate_linear_attention_section(
-            &self.runtime,
-            performance_attribution,
-            PerformanceOperation::PrefillLinearAttentionRecurrenceGraphicsProcessorCompletionWait,
-            &[&recurrent_output, &next_recurrent_state],
-            token_count,
-        )?;
-        if let Some(boundary_checkpoint_collector) = boundary_checkpoint_collector {
-            boundary_checkpoint_collector.record_linear_attention_layer(
-                decoder_layer_index,
-                boundary_convolution_states,
-                boundary_recurrent_states,
-            )?;
-        }
-        recurrent_state.set_next(next_recurrent_state);
-        let projected_output = self.gated_linear_attention_output_with_fused_source(
-            &recurrent_output,
-            &projected.output_gate,
-            projected.fused_gate_source(),
-            token_count,
-            Some(decoder_layer_index),
+        let resolved_gate = self.resolve_linear_attention_output_gate(
+            front.async_output_gate,
+            front.precomputed_output_gate,
+            front.fused_combined_source.as_ref(),
+            decoder_layer_index,
+            hidden_states,
             linear_attention_weights,
+            &[&recurrent_output, &next_recurrent_state],
         )?;
-        evaluate_linear_attention_section(
-            &self.runtime,
-            performance_attribution,
-            PerformanceOperation::PrefillLinearAttentionEpilogueGraphicsProcessorCompletionWait,
-            &[&projected_output],
+        self.finalize_linear_attention_epilogue(
+            &recurrent_output,
+            next_recurrent_state,
+            boundary_convolution_states,
+            boundary_recurrent_states,
+            resolved_gate,
             token_count,
-        )?;
-        Ok(projected_output)
+            decoder_layer_index,
+            linear_attention_weights,
+            recurrent_state,
+            boundary_checkpoint_collector,
+            performance_attribution,
+        )
     }
+}
 
+impl Qwen3_5ModelBase {
     /// The layer's epilogue: the per-head norm, the output gate, and the
     /// output projection. Serving, the draft tree and a training's
     /// empty-state forward all end the layer here.
@@ -151,17 +154,20 @@ impl Qwen3_5ModelBase {
             recurrent_output,
             output_gate,
             None,
+            false,
             token_count,
             None,
             linear_attention_weights,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(in crate::model) fn gated_linear_attention_output_with_fused_source(
         &self,
         recurrent_output: &MlxArray,
         output_gate: &MlxArray,
         fused_gate_source: Option<(&MlxArray, i32)>,
+        is_contiguous_output_gate: bool,
         token_count: i32,
         decoder_layer_index: Option<usize>,
         linear_attention_weights: &Qwen3_5LinearAttentionWeights,
@@ -194,6 +200,13 @@ impl Qwen3_5ModelBase {
                         &linear_attention_weights.normalization_weight,
                         gates_with_sigmoid,
                     )?,
+                None if is_contiguous_output_gate => kernels.try_rms_norm_gated_output_contiguous(
+                    &self.runtime,
+                    recurrent_output,
+                    output_gate,
+                    &linear_attention_weights.normalization_weight,
+                    gates_with_sigmoid,
+                )?,
                 None => kernels.try_rms_norm_gated_output(
                     &self.runtime,
                     recurrent_output,
@@ -309,7 +322,15 @@ impl Qwen3_5ModelBase {
     ) -> Result<ProjectedLinearAttentionInputs, TextExecutionError> {
         let linear_value_head_count = self.config.linear_value_head_count() as i32;
         let linear_head_dimension = self.config.linear_key_head_dimension() as i32;
-        let mut projected = if let Some(fused) = &linear_attention_weights.fused_input_projections {
+        let mut projected = if let Some(ane_projected) = self
+            .try_project_full_linear_attention_in_on_ane(
+                hidden_states,
+                linear_attention_weights,
+                token_count,
+                decoder_layer_index,
+            )? {
+            ane_projected
+        } else if let Some(fused) = &linear_attention_weights.fused_input_projections {
             self.project_fused_linear_attention_inputs(hidden_states, fused)?
         } else {
             let (mixed_queries_keys_values, output_gate, update_logits, decay_inputs) = self
@@ -349,53 +370,6 @@ impl Qwen3_5ModelBase {
             token_count,
         )?;
         Ok(projected)
-    }
-
-    fn project_fused_linear_attention_inputs(
-        &self,
-        hidden_states: &MlxArray,
-        fused: &crate::model_math::fused_projections::FusedLinearAttentionInputs,
-    ) -> Result<ProjectedLinearAttentionInputs, TextExecutionError> {
-        let combined = self.quantized_linear(hidden_states, &fused.combined)?;
-        let qkv_end = fused.qkv_width;
-        let gate_end = qkv_end + fused.output_gate_width;
-        let mixed_queries_keys_values =
-            tensor_slicing::slice_last_dimension(&self.runtime, &combined, 0, qkv_end)?;
-        let output_gate =
-            tensor_slicing::slice_last_dimension(&self.runtime, &combined, qkv_end, gate_end)?;
-        let (update_logits, decay_inputs) = if let Some(combined_rates) = &fused.combined_rates {
-            let rates = self.quantized_linear(hidden_states, combined_rates)?;
-            let update_end = fused.update_rate_width;
-            let decay_end = update_end + fused.decay_interval_width;
-            (
-                tensor_slicing::slice_last_dimension(&self.runtime, &rates, 0, update_end)?,
-                tensor_slicing::slice_last_dimension(&self.runtime, &rates, update_end, decay_end)?,
-            )
-        } else {
-            let update_end = gate_end + fused.update_rate_width;
-            let decay_end = update_end + fused.decay_interval_width;
-            (
-                tensor_slicing::slice_last_dimension(
-                    &self.runtime,
-                    &combined,
-                    gate_end,
-                    update_end,
-                )?,
-                tensor_slicing::slice_last_dimension(
-                    &self.runtime,
-                    &combined,
-                    update_end,
-                    decay_end,
-                )?,
-            )
-        };
-        Ok(ProjectedLinearAttentionInputs {
-            mixed_queries_keys_values,
-            fused_combined_source: Some((combined, qkv_end)),
-            output_gate,
-            update_logits,
-            decay_inputs,
-        })
     }
 
     fn project_separate_linear_attention_inputs(

@@ -14,7 +14,8 @@ use crate::qwen_ane_packaging_common::{
     read_safetensors_slice_bytes, read_safetensors_weight_map,
 };
 
-const LANGUAGE_LAYER_PREFIXES: [&str; 2] = ["language_model.model.layers.", "model.layers."];
+pub(crate) const LANGUAGE_LAYER_PREFIXES: [&str; 2] =
+    ["language_model.model.layers.", "model.layers."];
 
 /// Extracted `Mixer OUT` geometry and row-major f32 matrices across all layers.
 pub(crate) struct ExtractedMixerOutWeights {
@@ -24,11 +25,9 @@ pub(crate) struct ExtractedMixerOutWeights {
     pub(crate) layer_matrices_f32: Vec<Vec<f32>>,
 }
 
-/// Reads and dequantizes every decoder layer's `Mixer OUT` matrix (`[output_channels, input_channels]`)
-/// from `source_directory` (`model.safetensors.index.json` + shards).
-pub(crate) fn read_all_mixer_out_weights(
+pub(crate) fn read_qwen_text_layer_count_and_hidden(
     source_directory: &Path,
-) -> Result<ExtractedMixerOutWeights, String> {
+) -> Result<(usize, usize), String> {
     let config_bytes = fs::read(source_directory.join("config.json"))
         .map_err(|error| format!("failed to read source config.json: {error}"))?;
     let config_json: Value = serde_json::from_slice(&config_bytes)
@@ -39,11 +38,20 @@ pub(crate) fn read_all_mixer_out_weights(
         .and_then(Value::as_u64)
         .ok_or_else(|| "config.json missing num_hidden_layers".to_owned())?
         as usize;
-    let output_channels = text_config
+    let hidden_size = text_config
         .get("hidden_size")
         .and_then(Value::as_u64)
         .ok_or_else(|| "config.json missing hidden_size".to_owned())?
         as usize;
+    Ok((layer_count, hidden_size))
+}
+
+/// Reads and dequantizes every decoder layer's `Mixer OUT` matrix (`[output_channels, input_channels]`)
+/// from `source_directory` (`model.safetensors.index.json` + shards).
+pub(crate) fn read_all_mixer_out_weights(
+    source_directory: &Path,
+) -> Result<ExtractedMixerOutWeights, String> {
+    let (layer_count, output_channels) = read_qwen_text_layer_count_and_hidden(source_directory)?;
 
     let weight_map = read_safetensors_weight_map(source_directory)?;
 
@@ -106,7 +114,7 @@ fn find_layer_mixer_out_base_key(
     ))
 }
 
-fn read_single_projection_f32(
+pub(crate) fn read_single_projection_f32(
     source_directory: &Path,
     weight_map: &serde_json::Map<String, Value>,
     base_key: &str,

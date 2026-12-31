@@ -4,6 +4,8 @@
 //! arithmetic is light: the rotary cosines and sines of the tokens' positions,
 //! the embedding lookup, and picking the next token.
 
+pub mod async_tile_runner;
+pub mod attention_in_runner;
 pub mod context_tier_plan;
 pub mod decoder_stack;
 mod dflash_drafter_prefix;

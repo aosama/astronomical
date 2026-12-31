@@ -17,6 +17,7 @@ use crate::metal_kernels::{
     ASTRO_FAMILY_QWEN_MODEL_CORE_CHANNEL_MAJOR_FP16_UNIT_SCALE,
     ASTRO_FAMILY_QWEN_MODEL_CORE_CHANNEL_MAJOR_TILES_TO_TOKEN_MAJOR,
     ASTRO_FAMILY_QWEN_MODEL_CORE_RMS_NORM_GATED_OUTPUT_CHANNEL_MAJOR_FP16,
+    ASTRO_FAMILY_QWEN_MODEL_CORE_TOKEN_MAJOR_TO_CHANNEL_MAJOR_FP16,
 };
 
 /// Bundled inputs for fused GDN per-head RMSNorm + output-gate Metal launches.
@@ -141,6 +142,7 @@ pub struct MixerOutChannelMajorKernels {
     attention_gate_channel_major_fp16: MlxMetalKernel,
     channel_major_fp16_unit_scale: MlxMetalKernel,
     channel_major_tiles_to_token_major: MlxMetalKernel,
+    token_major_to_channel_major_fp16: MlxMetalKernel,
     unit_scale_placeholder: MlxArray,
     is_metal_available: bool,
 }
@@ -163,6 +165,10 @@ impl MixerOutChannelMajorKernels {
             &ASTRO_FAMILY_QWEN_MODEL_CORE_CHANNEL_MAJOR_TILES_TO_TOKEN_MAJOR,
             &[],
         )?;
+        let token_major_to_channel_major_fp16 = declare_metal_kernel(
+            &ASTRO_FAMILY_QWEN_MODEL_CORE_TOKEN_MAJOR_TO_CHANNEL_MAJOR_FP16,
+            &[],
+        )?;
         let unit_scale_placeholder = runtime.array_from_f32(&[1.0], &[1])?;
         runtime.evaluate_arrays(&[&unit_scale_placeholder])?;
         let is_metal_available = mlx_bridge::metal_is_available().unwrap_or(false);
@@ -171,6 +177,7 @@ impl MixerOutChannelMajorKernels {
             attention_gate_channel_major_fp16,
             channel_major_fp16_unit_scale,
             channel_major_tiles_to_token_major,
+            token_major_to_channel_major_fp16,
             unit_scale_placeholder,
             is_metal_available,
         })
@@ -370,6 +377,69 @@ impl MixerOutChannelMajorKernels {
             ],
         )?;
         Ok(outputs.pop())
+    }
+
+    /// Transposes and casts token-major `[1, tile_count * tile_width, C]` into
+    /// contiguous `[tile_count, C, tile_width]` `Float16` in one coalesced
+    /// Metal pass, optionally fusing per-token dynamic peak extraction and
+    /// `[-1, 1]` rescaling for `PreScaledW8A8` (issue #3662).
+    pub fn try_token_major_to_channel_major_fp16(
+        &self,
+        runtime: &MlxRuntime,
+        token_major: &MlxArray,
+        tile_width: i32,
+        compute_unit_scale: bool,
+    ) -> Result<Option<(MlxArray, Option<MlxArray>)>, MlxRuntimeError> {
+        if !self.is_metal_available
+            || tile_width <= 0
+            || tile_width % TILE_BLOCK_SIZE != 0
+            || !is_supported_float_dtype(token_major.dtype())
+        {
+            return Ok(None);
+        }
+        let shape = token_major.shape();
+        if shape.len() != 3 || shape[0] != 1 {
+            return Ok(None);
+        }
+        let (total_tokens, channel_count) = (shape[1], shape[2]);
+        if total_tokens <= 0
+            || total_tokens % tile_width != 0
+            || channel_count <= 0
+            || channel_count % TILE_BLOCK_SIZE != 0
+        {
+            return Ok(None);
+        }
+        let tile_count = total_tokens / tile_width;
+        let (grid_z, peaks_shape) = if compute_unit_scale {
+            (1, vec![tile_count, tile_width])
+        } else {
+            (channel_count / TILE_BLOCK_SIZE, vec![1])
+        };
+        let mut outputs = runtime.apply_metal_kernel(
+            &self.token_major_to_channel_major_fp16,
+            &[token_major],
+            &[
+                MlxMetalKernelOutput::new(
+                    vec![tile_count, channel_count, tile_width],
+                    MlxDtype::Float16,
+                ),
+                MlxMetalKernelOutput::new(peaks_shape, MlxDtype::Float32),
+            ],
+            [THREADGROUP_THREADS, total_tokens / TILE_BLOCK_SIZE, grid_z],
+            [THREADGROUP_THREADS, 1, 1],
+            &[
+                dtype_arg("IN_T", token_major.dtype()),
+                int_arg("TILE_WIDTH", tile_width),
+                int_arg("COMPUTE_UNIT_SCALE", i32::from(compute_unit_scale)),
+            ],
+        )?;
+        let (Some(peaks_out), Some(channel_major_fp16)) = (outputs.pop(), outputs.pop()) else {
+            return Ok(None);
+        };
+        Ok(Some((
+            channel_major_fp16,
+            compute_unit_scale.then_some(peaks_out),
+        )))
     }
 
     fn validate_channel_major_fp16_tiles(

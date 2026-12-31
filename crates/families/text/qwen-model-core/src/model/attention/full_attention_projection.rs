@@ -6,7 +6,6 @@ use text_generation::execution_error::TextExecutionError;
 use crate::model::base::Qwen3_5ModelBase;
 use crate::model_math::decoder_layer_weights::Qwen3_5FullAttentionWeights;
 use crate::model_math::dense_projection::Qwen3_5DenseProjection;
-use crate::model_math::fused_projections::FusedFullAttentionQkv;
 use crate::model_math::tensor_slicing;
 
 impl Qwen3_5ModelBase {
@@ -51,19 +50,19 @@ impl Qwen3_5ModelBase {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(in crate::model) fn split_fused_full_attention_qkv(
+    pub(in crate::model) fn split_fused_full_attention_qkv_widths(
         &self,
         combined: &MlxArray,
-        fused_qkv: &FusedFullAttentionQkv,
+        (query_width, key_width, value_width): (i32, i32, i32),
         token_count: i32,
         query_head_count: i32,
         key_value_head_count: i32,
         attention_head_dimension: i32,
         attention_projection_head_dimension: i32,
     ) -> Result<(MlxArray, MlxArray, MlxArray, MlxArray), TextExecutionError> {
-        let query_end = fused_qkv.query_width;
-        let key_end = query_end + fused_qkv.key_width;
-        let value_end = key_end + fused_qkv.value_width;
+        let query_end = query_width;
+        let key_end = query_end + key_width;
+        let value_end = key_end + value_width;
         let query_projection =
             tensor_slicing::slice_last_dimension(&self.runtime, combined, 0, query_end)?;
         let raw_keys =

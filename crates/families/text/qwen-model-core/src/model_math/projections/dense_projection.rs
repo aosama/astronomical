@@ -220,6 +220,102 @@ impl Qwen3_5DenseProjection {
             Qwen3_5ProjectionStorage::FusedIntoParent => None,
         }
     }
+
+    /// Returns a zero-copy view over output rows `[start_row .. start_row + row_count)`
+    /// for `Bound` or `HadamardRotated` weights. Returns `Ok(None)` when the
+    /// projection is register-ordered, already fused, or bounds are invalid.
+    pub fn slice_bound_output_rows(
+        &self,
+        runtime: &MlxRuntime,
+        start_row: i32,
+        row_count: i32,
+    ) -> Result<Option<Self>, MlxRuntimeError> {
+        if start_row < 0 || row_count <= 0 {
+            return Ok(None);
+        }
+        let Some(end_row) = start_row.checked_add(row_count) else {
+            return Ok(None);
+        };
+        let sliced_name = format!("{}[{start_row}..{end_row}]", self.module_name);
+        match &self.storage {
+            Qwen3_5ProjectionStorage::Bound(bound_weights) => {
+                Ok(
+                    slice_affine_output_rows(runtime, bound_weights, start_row, end_row)?
+                        .map(|weights| Self::named(&sliced_name, weights)),
+                )
+            }
+            Qwen3_5ProjectionStorage::HadamardRotated(rotated) => Ok(slice_affine_output_rows(
+                runtime,
+                &rotated.weights,
+                start_row,
+                end_row,
+            )?
+            .map(|weights| Self {
+                module_name: sliced_name,
+                storage: Qwen3_5ProjectionStorage::HadamardRotated(HadamardRotatedWeights {
+                    weights,
+                    rotation: Rc::clone(&rotated.rotation),
+                }),
+            })),
+            Qwen3_5ProjectionStorage::RegisterOrdered(_)
+            | Qwen3_5ProjectionStorage::HadamardRotatedRegisterOrdered(_)
+            | Qwen3_5ProjectionStorage::FusedIntoParent => Ok(None),
+        }
+    }
+}
+
+fn slice_2d_rows(
+    runtime: &MlxRuntime,
+    tensor: &MlxArray,
+    start_row: i32,
+    end_row: i32,
+) -> Result<Option<MlxArray>, MlxRuntimeError> {
+    let shape = tensor.shape();
+    if shape.len() != 2 || end_row > shape[0] {
+        return Ok(None);
+    }
+    Ok(Some(runtime.slice(
+        tensor,
+        &[start_row, 0],
+        &[end_row, shape[1]],
+        &[1, 1],
+    )?))
+}
+
+fn slice_affine_output_rows(
+    runtime: &MlxRuntime,
+    weights: &Qwen3_5AffineWeights,
+    start_row: i32,
+    end_row: i32,
+) -> Result<Option<Qwen3_5AffineWeights>, MlxRuntimeError> {
+    match weights {
+        Qwen3_5AffineWeights::Quantized {
+            packed_weight: packed,
+            quantization_scales: scales,
+            quantization_biases: biases,
+            quantization_group_size: group_size,
+            quantization_bits: bits,
+        } => {
+            let (Some(packed_weight), Some(quantization_scales), Some(quantization_biases)) = (
+                slice_2d_rows(runtime, packed, start_row, end_row)?,
+                slice_2d_rows(runtime, scales, start_row, end_row)?,
+                slice_2d_rows(runtime, biases, start_row, end_row)?,
+            ) else {
+                return Ok(None);
+            };
+            Ok(Some(Qwen3_5AffineWeights::Quantized {
+                packed_weight,
+                quantization_scales,
+                quantization_biases,
+                quantization_group_size: *group_size,
+                quantization_bits: *bits,
+            }))
+        }
+        Qwen3_5AffineWeights::Unquantized { weight } => {
+            Ok(slice_2d_rows(runtime, weight, start_row, end_row)?
+                .map(|sliced| Qwen3_5AffineWeights::Unquantized { weight: sliced }))
+        }
+    }
 }
 
 fn bound_weights_dequantized(

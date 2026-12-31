@@ -1,9 +1,10 @@
 //! Internal localhost `PUT /v1/config/neural-engine-prefill` endpoint.
 //!
 //! Both the macOS menu-bar popover and Observatory's Apple Neural Engine panel
-//! toggle `chunking.neural_engine_prefill_mode` (`"thermal_offload"` or `"off"`)
-//! through this endpoint. It takes the same lock, validation, save, and reload
-//! path as Observatory's Settings page so every surface stays in sync.
+//! update `chunking.neural_engine_prefill_mode` (`"off"`, `"thermal_offload"`,
+//! or `"concurrent_overlap"`) through this endpoint. It takes the same lock,
+//! validation, save, and reload path as Observatory's Settings page so every
+//! surface stays in sync.
 
 use crate::application::ApplicationState;
 use crate::rest::config_section_write::{document_with_section_values, write_config_document_with};
@@ -78,11 +79,11 @@ pub(crate) async fn update_neural_engine_prefill_setting(
 ) -> Response {
     if !matches!(
         request.neural_engine_prefill_mode.as_str(),
-        "off" | "thermal_offload"
+        "off" | "thermal_offload" | "concurrent_overlap"
     ) {
         return (
             StatusCode::BAD_REQUEST,
-            "neural_engine_prefill_mode must be \"off\" or \"thermal_offload\"",
+            "neural_engine_prefill_mode must be \"off\", \"thermal_offload\", or \"concurrent_overlap\"",
         )
             .into_response();
     }

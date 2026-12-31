@@ -60,9 +60,10 @@ impl NeuralEnginePrefillLifecycle {
         );
     }
 
-    /// Starts either pre-baked Qwen `Mixer OUT` Thermal Offload Mode (#3661)
-    /// when `chunking.neural_engine_prefill_mode == "thermal_offload"`, or the
-    /// dense-model experimental ANE prefill pipeline otherwise.
+    /// Starts pre-baked Qwen ANE prefill (`concurrent_overlap` or
+    /// `thermal_offload`, issues #3661 & #3662) when the checkpoint ships
+    /// `astronomical-ane-prefill.json`, or the dense-model experimental ANE
+    /// prefill pipeline otherwise.
     pub fn begin_for_model(
         &mut self,
         host: &mut dyn NeuralEngineHost,

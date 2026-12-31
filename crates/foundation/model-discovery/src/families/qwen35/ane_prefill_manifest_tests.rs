@@ -20,6 +20,9 @@ fn sample_manifest() -> QwenAnePrefillManifest {
             weight_encoding: QwenAnePrefillWeightEncoding::PreScaledW8A8,
             minimum_apple_silicon_generation: 2,
         }),
+        shared_expert: None,
+        attn_gate: None,
+        attn_in: None,
         content_sha256: "deadbeef".to_owned(),
     }
 }
@@ -108,5 +111,84 @@ fn should_reject_path_traversal_unaligned_tiles_m1_w8a8_and_missing_package() {
     assert!(matches!(
         missing.validate_for_directory(temp.path()),
         Err(QwenAnePrefillManifestError::MissingArtifact { .. })
+    ));
+}
+
+#[test]
+fn should_validate_multi_slice_dual_engine_manifest_and_reject_invalid_layer_specs() {
+    let temp = TempDir::new().expect("temp dir");
+    write_fake_package(temp.path(), "shared_expert.mlpackage", 1_024);
+    write_fake_package(temp.path(), "in_proj_z.mlpackage", 2_048);
+    write_fake_package(temp.path(), "attn_in.mlpackage", 4_096);
+
+    let manifest = QwenAnePrefillManifest {
+        format_version: QWEN_ANE_PREFILL_FORMAT_VERSION,
+        source_revision: "rev2".to_owned(),
+        layer_count: 4,
+        mixer_out: None,
+        shared_expert: Some(QwenAneSharedExpertSliceManifest {
+            package_file: "shared_expert.mlpackage".to_owned(),
+            compiled_package_file: None,
+            hidden_channels: 2_048,
+            intermediate_channels: 512,
+            tile_token_count: 512,
+            contraction_part_width: 2_048,
+            weight_encoding: QwenAnePrefillWeightEncoding::Fp16,
+            minimum_apple_silicon_generation: 1,
+        }),
+        attn_gate: Some(QwenAneAttnGateSliceManifest {
+            package_file: "in_proj_z.mlpackage".to_owned(),
+            compiled_package_file: None,
+            input_channels: 2_048,
+            output_channels: 4_096,
+            layer_indices: vec![0, 1, 2],
+            tile_token_count: 512,
+            contraction_part_width: 2_048,
+            weight_encoding: QwenAnePrefillWeightEncoding::PreScaledW8A8,
+            minimum_apple_silicon_generation: 2,
+        }),
+        attn_in: Some(QwenAneAttentionInSliceManifest {
+            package_file: "attn_in.mlpackage".to_owned(),
+            compiled_package_file: None,
+            input_channels: 2_048,
+            layer_output_channels: vec![12_352, 12_352, 12_352, 9_216],
+            tile_token_count: 512,
+            contraction_part_width: 2_048,
+            weight_encoding: QwenAnePrefillWeightEncoding::PreScaledW8A8,
+            minimum_apple_silicon_generation: 2,
+        }),
+        content_sha256: "cafebabe".to_owned(),
+    };
+    fs::write(
+        temp.path().join(QWEN_ANE_PREFILL_MANIFEST_FILE_NAME),
+        serde_json::to_vec_pretty(&manifest).expect("serialize"),
+    )
+    .expect("write");
+
+    let validated = QwenAnePrefillManifest::read_optional_from_directory(temp.path())
+        .expect("read")
+        .expect("present");
+    assert!(validated.manifest.supports_concurrent_overlap());
+    assert!(validated.manifest.supports_thermal_offload());
+    assert_eq!(validated.sidecar_payload_bytes, 1_024 + 2_048 + 4_096);
+
+    let mut bad_gate = manifest.clone();
+    bad_gate.attn_gate.as_mut().unwrap().layer_indices = vec![0, 4];
+    assert!(matches!(
+        bad_gate.validate_for_directory(temp.path()),
+        Err(QwenAnePrefillManifestError::InvalidField {
+            field: "attn_gate.layer_indices",
+            ..
+        })
+    ));
+
+    let mut bad_attn = manifest;
+    bad_attn.attn_in.as_mut().unwrap().layer_output_channels = vec![12_352, 9_216];
+    assert!(matches!(
+        bad_attn.validate_for_directory(temp.path()),
+        Err(QwenAnePrefillManifestError::InvalidField {
+            field: "attn_in.layer_output_channels",
+            ..
+        })
     ));
 }

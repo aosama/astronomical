@@ -156,6 +156,22 @@ async fn should_toggle_neural_engine_prefill_mode_via_dedicated_endpoint_and_rej
         "thermal_offload"
     );
 
+    let overlap_response = send_json(
+        &application,
+        "PUT",
+        "/v1/config/neural-engine-prefill",
+        &serde_json::json!({ "neural_engine_prefill_mode": "concurrent_overlap" }),
+    )
+    .await;
+    assert_eq!(overlap_response.status(), StatusCode::OK);
+    assert_eq!(
+        reloadable_config
+            .read()
+            .expect("live config reads")
+            .global_neural_engine_prefill_mode,
+        "concurrent_overlap"
+    );
+
     let bad_response = send_json(
         &application,
         "PUT",
