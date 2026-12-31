@@ -361,7 +361,7 @@ fn insufficient_disk_message(required_bytes: u64, available_bytes: u64) -> Strin
         (available_bytes as f64 / BYTES_PER_GIGABYTE).floor(),
     );
     format!(
-        "Not enough room on the disk: this model and the ones already listed need {required_gigabytes} GB, and {available_gigabytes} GB is free."
+        "Not enough room on the disk: {required_gigabytes} GB needed, and {available_gigabytes} GB is free."
     )
 }
 

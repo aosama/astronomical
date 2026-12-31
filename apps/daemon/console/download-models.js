@@ -522,7 +522,7 @@ function formatDownloadModelsRemainingTime(remainingSeconds) {
 // What stopped a download, in a sentence the person can act on.
 function downloadModelsFailureExplanation(errorCode) {
     const explanations = {
-        insufficient_disk: "This Mac does not have enough free space for it. Remove a model below or free up space, then try again.",
+        insufficient_disk: "This Mac does not have enough free space for it. Remove a model on the Models page or free up space, then try again.",
         download_gated: "Hugging Face asks for permission before sharing this model, so it cannot be downloaded from here.",
         checksum_mismatch: "The files that arrived did not pass their check. Trying again downloads the damaged parts.",
         model_already_present: "Another model already uses this download location. Move it elsewhere, then cancel this download and try again.",

@@ -6,7 +6,10 @@ use std::{
     sync::Mutex,
 };
 
-use crate::{DiskCapacityQuery, DownloadDiskPreflight, DownloadDiskPreflightError, DownloadJob};
+use crate::{
+    DiskCapacityQuery, DownloadDiskPreflight, DownloadDiskPreflightError, DownloadJob,
+    Fs4DiskCapacityQuery,
+};
 
 const REVISION: &str = "0123456789abcdef0123456789abcdef01234567";
 const SHA256: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -193,5 +196,60 @@ impl DiskCapacityQuery for FakeDiskCapacityQuery {
         self.available_bytes.map_err(|error_kind| {
             io::Error::new(error_kind, "intentional fake capacity query failure")
         })
+    }
+}
+
+#[test]
+fn should_query_volume_capacity_across_missing_ancestors_and_include_macos_purgeable_space() {
+    let temp_directory = tempfile::tempdir().expect("temporary directory should be created");
+    let existing_directory = temp_directory.path();
+    let missing_nested_directory = existing_directory.join("models").join("staging");
+    let capacity_query = Fs4DiskCapacityQuery;
+
+    // Positive: an existing directory reports non-zero free space on the host volume.
+    let direct_bytes = capacity_query
+        .available_space_bytes(existing_directory)
+        .expect("existing volume directory should report available space");
+    assert!(direct_bytes > 0);
+
+    // Boundary: a not-yet-created nested models directory walks up to its existing ancestor.
+    let nested_bytes = capacity_query
+        .available_space_bytes(&missing_nested_directory)
+        .expect(
+            "missing child directory should resolve to its existing ancestor on the same volume",
+        );
+    assert!(nested_bytes > 0);
+
+    // macOS APFS: verify `Fs4DiskCapacityQuery` uses the CoreFoundation
+    // important-usage reading (and that nonexistent paths return `None` cleanly
+    // without leaking or faulting on a populated `CFErrorRef`).
+    #[cfg(target_os = "macos")]
+    {
+        let important_usage_bytes =
+            super::macos_volume_capacity::important_usage_available_space_bytes(existing_directory)
+                .expect("macOS host volume should expose important-usage available capacity");
+        assert!(important_usage_bytes > 0);
+        const MAX_CONCURRENT_VOLUME_DRIFT_BYTES: u64 = 1024 * 1024 * 1024;
+        assert!(
+            direct_bytes.abs_diff(important_usage_bytes) < MAX_CONCURRENT_VOLUME_DRIFT_BYTES,
+            "Fs4DiskCapacityQuery ({direct_bytes}) should match macOS important-usage capacity ({important_usage_bytes})"
+        );
+        assert_eq!(
+            super::macos_volume_capacity::important_usage_available_space_bytes(Path::new(
+                "/nonexistent-volume-anchor-3710/missing"
+            )),
+            None
+        );
+    }
+
+    // Negative: paths with no existing ancestor fail cleanly with NotFound.
+    for missing_path in [
+        Path::new(""),
+        Path::new("nonexistent-relative-volume-anchor-3710/models"),
+    ] {
+        let query_error = capacity_query
+            .available_space_bytes(missing_path)
+            .expect_err("path without any existing ancestor must return NotFound");
+        assert_eq!(query_error.kind(), io::ErrorKind::NotFound);
     }
 }

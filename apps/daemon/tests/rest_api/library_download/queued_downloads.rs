@@ -221,6 +221,45 @@ async fn should_take_a_waiting_model_off_the_list_and_refuse_an_unlisted_one() {
     .expect("the removal journey should remain bounded");
 }
 
+struct ZeroCapacity;
+
+impl DiskCapacityQuery for ZeroCapacity {
+    fn available_space_bytes(&self, _existing_same_volume_path: &Path) -> io::Result<u64> {
+        Ok(0)
+    }
+}
+
+#[tokio::test]
+async fn should_refuse_an_empty_slot_download_synchronously_without_piling_up_failed_entries() {
+    timeout(Duration::from_secs(5), async {
+        let test_directory = tempfile::tempdir().expect("temporary directory should be available");
+        let application = two_model_application(
+            test_directory.path(),
+            ScriptedHub::new(),
+            Arc::new(ZeroCapacity),
+        );
+
+        for requested_model in [REPOSITORY_ID, OTHER_REPOSITORY_ID] {
+            let (refused_status, refused_document) =
+                post_json(&application, "/v1/library/download", requested_model).await;
+            assert_eq!(refused_status, StatusCode::CONFLICT);
+            assert_eq!(refused_document["error"]["code"], "insufficient_disk");
+            assert!(
+                refused_document["error"]["message"]
+                    .as_str()
+                    .is_some_and(|message| message.contains(" GB"))
+            );
+        }
+
+        let download_document = get_download_document(&application).await;
+        assert_eq!(download_document["state"], "idle");
+        assert_eq!(download_document["queue"]["waiting"], serde_json::json!([]));
+        assert_eq!(download_document["queue"]["failed"], serde_json::json!([]));
+    })
+    .await
+    .expect("the empty-slot disk refusal journey should remain bounded");
+}
+
 #[tokio::test]
 async fn should_refuse_a_model_that_would_not_fit_on_the_disk_beside_the_list() {
     timeout(Duration::from_secs(5), async {

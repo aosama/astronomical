@@ -76,15 +76,19 @@ impl LibraryDownloadCoordinator {
         }
         let slot_is_free =
             !self.has_active_task().await && current_job.as_ref().is_none_or(is_failed_job);
+        // Check disk space synchronously for both empty-slot starts and queued
+        // requests before discarding any prior failed job or spawning a
+        // background task, so insufficient-disk requests return 409 Conflict
+        // immediately without piling up failed queue entries (#3710).
+        let current_remaining_bytes =
+            self.current_remaining_bytes(current_job.as_ref(), running_huggingface_id.as_deref());
+        self.admit_onto_disk(&download_queue, current_remaining_bytes, &catalog_entry)?;
         if slot_is_free && !download_queue.has_waiting_models() {
             self.start_listed_model(catalog_entry, current_job.as_ref(), &mut download_queue)
                 .await?;
             self.queue_store.save(&download_queue)?;
             return Ok(DownloadEnqueueOutcome::Started);
         }
-        let current_remaining_bytes =
-            self.current_remaining_bytes(current_job.as_ref(), running_huggingface_id.as_deref());
-        self.admit_onto_disk(&download_queue, current_remaining_bytes, &catalog_entry)?;
         let waiting_position = download_queue.enqueue(huggingface_id);
         self.queue_store.save(&download_queue)?;
         if slot_is_free {
