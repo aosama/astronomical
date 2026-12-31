@@ -1,13 +1,20 @@
 use std::path::PathBuf;
 
 use super::AsyncVisionEncoderRunner;
-use crate::core_ml::{CoreMlComputeUnits, compile_model_to};
+use crate::core_ml::CoreMlComputeUnits;
+#[cfg(target_os = "macos")]
+use crate::core_ml::compile_model_to;
 use crate::decoder_run::vision_encoder_runner::VisionEncoderRunner;
 use crate::decoder_run::vision_position_table::VisionPositionTable;
+#[cfg(target_os = "macos")]
 use crate::documents::package_layout::write_named_ml_package;
-use crate::documents::vision_tower::{VisionTowerShape, vision_tower_multifunction_document};
+use crate::documents::vision_tower::VisionTowerShape;
+#[cfg(target_os = "macos")]
+use crate::documents::vision_tower::vision_tower_multifunction_document;
+#[cfg(target_os = "macos")]
 use crate::documents::vision_tower_weights::OwnedVisionTowerWeights;
 
+#[cfg(target_os = "macos")]
 fn build_synthetic_async_vision_runner(
     temp_dir: &std::path::Path,
 ) -> (AsyncVisionEncoderRunner, VisionTowerShape) {
@@ -73,6 +80,7 @@ fn should_reject_oversized_and_malformed_grids_on_background_vision_worker() {
     assert_eq!(async_runner.loaded_bucket_count(), 0);
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn should_encode_asynchronously_drain_on_early_drop_and_release_buckets() {
     let temp_dir = tempfile::tempdir().expect("tempdir");

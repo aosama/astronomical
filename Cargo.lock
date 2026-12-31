@@ -2303,6 +2303,7 @@ dependencies = [
  "fancy-regex 0.22.0",
  "lowercase-hex",
  "ngram-database-contract",
+ "qwen4-ngram-store",
  "serde",
  "serde_json",
  "sha2",
