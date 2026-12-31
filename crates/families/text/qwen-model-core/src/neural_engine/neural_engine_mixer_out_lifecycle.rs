@@ -178,7 +178,10 @@ fn open_and_attach_mixer_out_engine(
         tracing::warn!(error = %error, "failed to open ANE Mixer OUT package");
         "could not open the compiled Apple Neural Engine Mixer OUT package".to_owned()
     })?
-    .with_ephemeral_compile_directory(ephemeral_dir);
+    .with_ephemeral_compile_directory(ephemeral_dir)
+    .with_vision_in_flight_counter(std::sync::Arc::clone(
+        &model.optional_accelerators.vision_in_flight_count,
+    ));
     offload
         .load_all_layers_with_progress(|completed, total| {
             report_ane_prefill_compile_progress(progress_reporter, started, completed, total);

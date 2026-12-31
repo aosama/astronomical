@@ -2,7 +2,10 @@
 //! on and off, a prompt one span long, a block-aligned prompt, pinned partial
 //! prefixes, and cursors starting past zero.
 
-use super::{layer_major_span_plan, layer_major_span_plan_with_pinned_prefixes};
+use super::{
+    layer_major_span_plan, layer_major_span_plan_up_to_frontier,
+    layer_major_span_plan_with_pinned_prefixes,
+};
 use crate::model::layer_major_prefill::LayerMajorSpan;
 
 const CHUNK_TOKENS: usize = 4096;
@@ -249,5 +252,61 @@ fn should_bound_layer_major_span_groups_to_workspace_budget_and_progress_through
     assert_eq!(
         two_span_plan.clone().limited_to_span_count(0, 99),
         two_span_plan
+    );
+}
+
+#[test]
+fn should_clamp_spans_at_ready_token_frontier_without_premature_partial_tail_stop() {
+    // Positive: stopping at an intermediate image frontier (`500 < 2_500`) must
+    // run right up to `500` instead of stopping 1 token short at `499`.
+    let intermediate_plan =
+        layer_major_span_plan_up_to_frontier(0, 2_500, 500, CHUNK_TOKENS, Some(BLOCK_TOKENS), &[])
+            .expect("intermediate frontier plan");
+    assert_eq!(intermediate_plan.group_end_token, 500);
+    assert_eq!(
+        intermediate_plan.spans,
+        vec![span(0, 500, Vec::new(), false)]
+    );
+
+    // Boundary: crossing an `astro_ssd_prompt_cache` block boundary (`1_792`)
+    // before the frontier (`2_100 < 2_500`) still captures `1_792` cleanly.
+    let block_crossing_plan = layer_major_span_plan_up_to_frontier(
+        500,
+        2_500,
+        2_100,
+        CHUNK_TOKENS,
+        Some(BLOCK_TOKENS),
+        &[],
+    )
+    .expect("block-crossing frontier plan");
+    assert_eq!(block_crossing_plan.group_end_token, 2_100);
+    assert_eq!(
+        block_crossing_plan.spans,
+        vec![span(0, 1_600, vec![1_292], false)]
+    );
+
+    // Final frontier (`>= 2_500`) restores normal `prompt_token_count - 1` partial tail capture.
+    let final_plan = layer_major_span_plan_up_to_frontier(
+        2_100,
+        2_500,
+        2_500,
+        CHUNK_TOKENS,
+        Some(BLOCK_TOKENS),
+        &[],
+    )
+    .expect("final frontier plan");
+    assert_eq!(final_plan.group_end_token, 2_499);
+
+    // Negative: cursor at or past frontier yields `None`.
+    assert_eq!(
+        layer_major_span_plan_up_to_frontier(
+            500,
+            2_500,
+            500,
+            CHUNK_TOKENS,
+            Some(BLOCK_TOKENS),
+            &[]
+        ),
+        None
     );
 }

@@ -56,6 +56,7 @@ impl Qwen3_5EngineState {
         // Target-only prefill consumes every prompt token and samples first
         // output from the last chunk.
         let prefill_end_exclusive = active_request.input_token_ids.len();
+        self.advance_pipelined_visual_frontier_if_needed(active_request, prefill_end_exclusive)?;
         let Some(PrefillAttempt {
             prefill_start,
             attempted_prefill_chunk_token_count,
@@ -193,6 +194,59 @@ struct PrefillAttempt {
 }
 
 impl Qwen3_5EngineState {
+    /// When GPU prompt prefill catches up to a pipelined image boundary, joins
+    /// the background ANE vision encode, installs the next span's visual
+    /// embeddings, and dispatches any subsequent missing image (#3689).
+    fn advance_pipelined_visual_frontier_if_needed(
+        &mut self,
+        active_request: &mut crate::qwen3_5_text::inference_execution::engine_request::Qwen3_5EngineRequest,
+        prefill_end_exclusive: usize,
+    ) -> Result<(), InferenceEngineError> {
+        let should_advance = active_request
+            .engine_extension
+            .pipelined_visual_prefill
+            .as_ref()
+            .is_some_and(|pipeline| {
+                active_request.prefill_cursor < prefill_end_exclusive
+                    && active_request.prefill_cursor >= pipeline.ready_token_frontier()
+            });
+        if !should_advance {
+            return Ok(());
+        }
+        let Some(mut pipeline) = active_request
+            .engine_extension
+            .pipelined_visual_prefill
+            .take()
+        else {
+            return Ok(());
+        };
+        let (next_span_visual_embeddings, has_more_frontiers) =
+            crate::qwen3_5_core::shared_execution::session_visual_embeddings::advance_session_pipelined_visual_embeddings(
+                self,
+                &mut pipeline,
+                &mut active_request.performance_attribution,
+            )?;
+        active_request.visual_embeddings = next_span_visual_embeddings;
+        active_request.consumed_visual_embedding_count = 0;
+        if has_more_frontiers {
+            active_request.engine_extension.pipelined_visual_prefill = Some(pipeline);
+        }
+        let active_visual_embedding_bytes = active_request
+            .visual_embeddings
+            .as_ref()
+            .map_or(0_u64, |visual_embeddings| {
+                u64::try_from(visual_embeddings.byte_count()).unwrap_or(u64::MAX)
+            });
+        let visual_embedding_bytes = self
+            .core
+            .total_visual_embeddings_payload_bytes()
+            .saturating_add(active_visual_embedding_bytes);
+        if let Some(model) = self.core.model.as_ref() {
+            model.govern_visual_embeddings_workspace(visual_embedding_bytes);
+        }
+        Ok(())
+    }
+
     /// The spans the next attempt reads. Every prompt is read one layer at
     /// a time over its spans, so a layer read from storage is read once.
     fn next_prompt_spans_to_read(

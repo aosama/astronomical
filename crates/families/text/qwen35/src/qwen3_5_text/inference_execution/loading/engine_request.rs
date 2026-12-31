@@ -39,6 +39,11 @@ pub struct Qwen3_5RequestExtension {
     pub(in crate::qwen3_5_text) drafting_statistics: ipc_protocol::RequestDraftingStatistics,
     /// Why this reply skipped or paused drafting, when a drafter applied.
     pub(in crate::qwen3_5_text) drafting_skip_reason: Option<ipc_protocol::DraftingSkipReason>,
+    /// Active multi-image ANE vision <-> GPU prompt-prefill pipeline overlapping
+    /// background ANE vision encoding of later images with GPU prefill of
+    /// earlier spans (#3689).
+    pub(in crate::qwen3_5_text) pipelined_visual_prefill:
+        Option<crate::qwen3_5_core::vision::PipelinedVisualPrefillState>,
 }
 
 impl Qwen3_5RequestExtension {
@@ -55,6 +60,7 @@ impl Qwen3_5RequestExtension {
             draft_tree_drafting: None,
             drafting_statistics: ipc_protocol::RequestDraftingStatistics::NONE,
             drafting_skip_reason: None,
+            pipelined_visual_prefill: None,
         }
     }
 }

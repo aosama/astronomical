@@ -1,36 +1,46 @@
 //! Pre-baked Apple Neural Engine Vision Transformer backend for hybrid Qwen3.5
-//! and Qwen4 models (issue #3660).
+//! and Qwen4 models (issues #3660, #3689).
 //!
 //! Keeps Core ML compilation, `astro_neural_engine_program_cache` staging,
-//! fail-closed `off_ane == 0` placement verification, and IOSurface execution
-//! completely separated from MLX GPU vision graph assembly. Text-only sessions
-//! load zero vision buckets; image requests run all ViT blocks and the `2x2`
-//! spatial merger on `CoreMlComputeUnits::CpuAndNeuralEngine` (GPU rail = `0 W`)
-//! and release resident bucket handles once visual embeddings settle into
-//! `astro_ssd_prompt_cache`.
+//! fail-closed `off_ane == 0` placement verification, and background-thread
+//! IOSurface execution (`AsyncVisionEncoderRunner`) completely separated from
+//! MLX GPU vision graph assembly. Text-only sessions load zero vision buckets;
+//! multi-image requests overlap background ANE vision encoding of Image `k + 1`
+//! with GPU prompt prefill of Span `k` while [`VisionInFlightPauseGuard`]
+//! pauses text-prefill ANE slices to guarantee zero `aned` contention.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fmt;
-use std::fs;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
 use std::time::Instant;
 
 use engine_core::inference_engine::LoadProgressReporter;
 use ipc_protocol::{NeuralEngineVisionState, NeuralEngineVisionStatus};
 use mlx_bridge::{MlxArray, MlxCompiledElementwiseGraphs, MlxDtype};
 use neural_engine::core_ml::CoreMlComputeUnits;
+use neural_engine::decoder_run::async_vision_encoder_runner::AsyncVisionEncoderRunner;
 use neural_engine::decoder_run::vision_encoder_runner::VisionEncoderRunner;
 use neural_engine::documents::vision_tower::VisionTowerShape;
 use neural_engine_runtime::host_description::current_host_environment;
-use runtime_integration::{MlxRuntime, array_from_raw_bytes};
+use runtime_integration::MlxRuntime;
 use text_generation::execution_error::TextExecutionError;
 
 use super::ane_sidecar_program_cache::{
     compile_sidecar_package_atomically, sanitize_host_key, select_aned_cache_safe_buckets,
     sidecar_program_cache_entry_directory,
 };
-use crate::artifacts::{QwenAneVisionWeightEncoding, ValidatedQwenAneVisionSidecar};
-use crate::vision::{ProcessedImage, Qwen3_5VisionEncoder, Qwen3_5VisionModel};
+use super::neural_engine_vision_tower_async::{
+    AneVisionTelemetryCounters, AneVisionTowerMetadata, LazyAneVisionState, PendingAneVisionEncode,
+    fp16_bits_to_mlx_visual_embeddings, record_ane_vision_encode,
+};
+use super::vision_in_flight_guard::VisionInFlightPauseGuard;
+use crate::artifacts::ValidatedQwenAneVisionSidecar;
+use crate::vision::{
+    PendingSingleImageEncode, ProcessedImage, Qwen3_5VisionEncoder, Qwen3_5VisionModel,
+};
 
 const ANE_VISION_PROGRAM_CACHE_SUBDIRECTORY_PREFIX: &str = "qwen-ane-vision";
 
@@ -69,6 +79,24 @@ impl QwenVisionTowerBackend {
         }
     }
 
+    /// Shares the model's background ANE vision in-flight counter so
+    /// concurrent text-prefill ANE engines pause automatically while vision
+    /// runs on `"ane-vision-encoder"` (#3689).
+    pub fn set_vision_in_flight_counter(&mut self, vision_in_flight_count: Arc<AtomicUsize>) {
+        if let Self::NeuralEngine(ane_vision_tower) = self {
+            ane_vision_tower.set_vision_in_flight_counter(vision_in_flight_count);
+        }
+    }
+
+    /// Temporarily pauses background vision <-> prefill pipelining so one
+    /// loaded model can run interleaved serial vs pipelined A-B-A benchmarks
+    /// on identical requests (#3689). Serving leaves this unset (`false`).
+    pub fn set_async_background_encode_paused_for_measurement(&self, is_paused: bool) {
+        if let Self::NeuralEngine(ane_vision_tower) = self {
+            ane_vision_tower.set_async_background_encode_paused_for_measurement(is_paused);
+        }
+    }
+
     #[must_use]
     pub fn resident_payload_bytes(&self) -> u64 {
         self.as_encoder().resident_payload_bytes()
@@ -90,32 +118,13 @@ impl QwenVisionTowerBackend {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default)]
-struct AneVisionTelemetryCounters {
-    images_encoded_count: u64,
-    visual_tokens_encoded_count: u64,
-    total_encode_ms: u64,
-    last_encode_ms: Option<u64>,
-    last_bucket_patches: Option<u32>,
-    last_visual_token_count: Option<u32>,
-}
-
-struct LazyAneVisionState {
-    compiled_model_path: Option<PathBuf>,
-    runner: Option<VisionEncoderRunner>,
-    /// Temporary compile directory held alive only when no persistent
-    /// `astro_neural_engine_program_cache` directory was configured.
-    ephemeral_compile_directory: Option<PathBuf>,
-    telemetry: AneVisionTelemetryCounters,
-}
-
 /// Pre-baked Apple Neural Engine vision encoder bound to a hybrid Qwen artifact.
 pub struct QwenNeuralEngineVisionTower {
-    sidecar: ValidatedQwenAneVisionSidecar,
-    effective_patch_buckets: Vec<usize>,
-    output_dtype: MlxDtype,
+    metadata: Rc<AneVisionTowerMetadata>,
     astro_neural_engine_program_cache_directory: Option<PathBuf>,
-    state: RefCell<LazyAneVisionState>,
+    vision_in_flight_count: Arc<AtomicUsize>,
+    async_background_encode_paused_for_measurement: Cell<bool>,
+    state: Rc<RefCell<LazyAneVisionState>>,
 }
 
 impl fmt::Debug for QwenNeuralEngineVisionTower {
@@ -123,22 +132,14 @@ impl fmt::Debug for QwenNeuralEngineVisionTower {
         let loaded_bucket_count = self.loaded_bucket_count();
         formatter
             .debug_struct("QwenNeuralEngineVisionTower")
-            .field("output_dtype", &self.output_dtype)
-            .field("patch_buckets", &self.effective_patch_buckets)
-            .field("weight_encoding", &self.sidecar.manifest.weight_encoding)
+            .field("output_dtype", &self.metadata.output_dtype)
+            .field("patch_buckets", &self.metadata.effective_patch_buckets)
+            .field(
+                "weight_encoding",
+                &self.metadata.sidecar.manifest.weight_encoding,
+            )
             .field("loaded_bucket_count", &loaded_bucket_count)
             .finish()
-    }
-}
-
-impl Drop for QwenNeuralEngineVisionTower {
-    fn drop(&mut self) {
-        if let Ok(mut state) = self.state.try_borrow_mut() {
-            state.runner = None;
-            if let Some(ephemeral_dir) = state.ephemeral_compile_directory.take() {
-                let _ = fs::remove_dir_all(ephemeral_dir);
-            }
-        }
     }
 }
 
@@ -156,16 +157,20 @@ impl QwenNeuralEngineVisionTower {
             sidecar.sidecar_payload_bytes,
         );
         Self {
-            sidecar,
-            effective_patch_buckets,
-            output_dtype,
+            metadata: Rc::new(AneVisionTowerMetadata {
+                sidecar,
+                effective_patch_buckets,
+                output_dtype,
+            }),
             astro_neural_engine_program_cache_directory,
-            state: RefCell::new(LazyAneVisionState {
+            vision_in_flight_count: Arc::new(AtomicUsize::new(0)),
+            async_background_encode_paused_for_measurement: Cell::new(false),
+            state: Rc::new(RefCell::new(LazyAneVisionState {
                 compiled_model_path: None,
                 runner: None,
                 ephemeral_compile_directory: None,
                 telemetry: AneVisionTelemetryCounters::default(),
-            }),
+            })),
         }
     }
 
@@ -177,18 +182,29 @@ impl QwenNeuralEngineVisionTower {
             astro_neural_engine_program_cache_directory;
     }
 
+    pub fn set_vision_in_flight_counter(&mut self, vision_in_flight_count: Arc<AtomicUsize>) {
+        self.vision_in_flight_count = vision_in_flight_count;
+    }
+
+    /// Pauses background async vision dispatch for interleaved serial vs
+    /// pipelined A-B-A benchmarks on one loaded model. Serving keeps it `false`.
+    pub fn set_async_background_encode_paused_for_measurement(&self, is_paused: bool) {
+        self.async_background_encode_paused_for_measurement
+            .set(is_paused);
+    }
+
     #[must_use]
     pub fn loaded_bucket_count(&self) -> usize {
         self.state
             .borrow()
             .runner
             .as_ref()
-            .map_or(0, VisionEncoderRunner::loaded_bucket_count)
+            .map_or(0, AsyncVisionEncoderRunner::loaded_bucket_count)
     }
 
     #[must_use]
     pub fn vision_tower_shape(&self) -> VisionTowerShape {
-        let manifest = &self.sidecar.manifest;
+        let manifest = &self.metadata.sidecar.manifest;
         VisionTowerShape::new(
             manifest.patch_input_channels(),
             manifest.hidden_channels,
@@ -200,51 +216,17 @@ impl QwenNeuralEngineVisionTower {
         )
     }
 
-    /// Builds a wire-ready status snapshot combining static manifest facts and
-    /// live session telemetry from `state`.
-    fn build_status_from_state(
-        &self,
-        state: &LazyAneVisionState,
-        execution_state: NeuralEngineVisionState,
-        active_bucket_patches: Option<u32>,
-    ) -> NeuralEngineVisionStatus {
-        let manifest = &self.sidecar.manifest;
-        let loaded_bucket_count = state
-            .runner
-            .as_ref()
-            .map_or(0, VisionEncoderRunner::loaded_bucket_count);
-        NeuralEngineVisionStatus {
-            layer_count: u32::try_from(manifest.depth).unwrap_or(u32::MAX),
-            weight_encoding: ane_vision_weight_encoding_label(manifest.weight_encoding).to_owned(),
-            patch_buckets: self
-                .effective_patch_buckets
-                .iter()
-                .map(|&bucket| u32::try_from(bucket).unwrap_or(u32::MAX))
-                .collect(),
-            gpu_memory_saved_bytes: self.sidecar.sidecar_payload_bytes,
-            state: execution_state,
-            active_bucket_patches,
-            loaded_bucket_count: u32::try_from(loaded_bucket_count).unwrap_or(u32::MAX),
-            images_encoded_count: state.telemetry.images_encoded_count,
-            visual_tokens_encoded_count: state.telemetry.visual_tokens_encoded_count,
-            total_encode_ms: state.telemetry.total_encode_ms,
-            last_encode_ms: state.telemetry.last_encode_ms,
-            last_bucket_patches: state.telemetry.last_bucket_patches,
-            last_visual_token_count: state.telemetry.last_visual_token_count,
-        }
-    }
-
     /// Current settled (`ready`) Apple Neural Engine vision status snapshot.
     #[must_use]
     pub fn current_status(&self) -> NeuralEngineVisionStatus {
         let state = self.state.borrow();
-        self.build_status_from_state(&state, NeuralEngineVisionState::Ready, None)
+        self.metadata
+            .build_status_from_state(&state, NeuralEngineVisionState::Ready, None)
     }
 
     /// Encodes one preprocessed image purely on `CpuAndNeuralEngine`, returning
     /// `(row_major_fp16_bits, merged_token_count, output_channels)` with zero
-    /// `MlxRuntime` borrows so callers can also overlap ANE encoding on a
-    /// background thread while MLX GPU prefills earlier prompt spans.
+    /// `MlxRuntime` borrows.
     pub fn encode_image_to_fp16_bits(
         &self,
         processed_image: &ProcessedImage,
@@ -257,6 +239,70 @@ impl QwenNeuralEngineVisionTower {
         processed_image: &ProcessedImage,
         progress_reporter: Option<&LoadProgressReporter>,
     ) -> Result<(Vec<u16>, usize, usize), TextExecutionError> {
+        let geometry = self.validate_image_geometry(processed_image)?;
+        let selected_bucket_u32 = u32::try_from(geometry.selected_bucket).unwrap_or(u32::MAX);
+
+        let mut state = self.state.borrow_mut();
+        let (was_cold_bucket_load, bucket_load_ms) = self.prepare_runner_and_bucket(
+            &mut state,
+            geometry.selected_bucket,
+            selected_bucket_u32,
+            progress_reporter,
+        )?;
+        self.metadata.emit_progress_status(
+            progress_reporter,
+            &state,
+            NeuralEngineVisionState::Encoding,
+            Some(selected_bucket_u32),
+        );
+        let pause_guard =
+            VisionInFlightPauseGuard::acquire(Arc::clone(&self.vision_in_flight_count));
+        let runner = state
+            .runner
+            .as_ref()
+            .expect("ANE vision runner initialized above");
+        let encode_outcome = runner
+            .submit_encode_image_patches(
+                processed_image.pixel_values.clone(),
+                geometry.grid_height,
+                geometry.grid_width,
+            )
+            .and_then(|pending| pending.wait())
+            .map_err(|error| {
+                self.metadata.emit_ready_status(progress_reporter, &state);
+                TextExecutionError::TextModelForward {
+                    description: format!("qwen ANE vision encode failed: {error}"),
+                }
+            })?;
+        drop(pause_guard);
+        let merged_tokens = self.merged_token_count(geometry.actual_patches);
+        tracing::info!(
+            bucket_patches = geometry.selected_bucket,
+            actual_patches = geometry.actual_patches,
+            merged_tokens,
+            was_cold_bucket_load,
+            bucket_load_ms,
+            predict_ms = encode_outcome.predict_ms,
+            "encoded image on Apple Neural Engine vision tower"
+        );
+        record_ane_vision_encode(
+            &mut state.telemetry,
+            selected_bucket_u32,
+            merged_tokens,
+            encode_outcome.predict_ms,
+        );
+        self.metadata.emit_ready_status(progress_reporter, &state);
+        Ok((
+            encode_outcome.row_major_fp16,
+            merged_tokens,
+            self.metadata.sidecar.manifest.output_channels,
+        ))
+    }
+
+    fn validate_image_geometry(
+        &self,
+        processed_image: &ProcessedImage,
+    ) -> Result<ValidatedAneImageGeometry, TextExecutionError> {
         let grid_height = processed_image.image_grid.height_patch_count as usize;
         let grid_width = processed_image.image_grid.width_patch_count as usize;
         let actual_patches =
@@ -266,72 +312,17 @@ impl QwenNeuralEngineVisionTower {
                     description: "image patch grid dimensions overflowed",
                 })?;
         let selected_bucket = self.select_bucket_for_patches(actual_patches)?;
-        let selected_bucket_u32 = u32::try_from(selected_bucket).unwrap_or(u32::MAX);
-
-        let mut state = self.state.borrow_mut();
-        let (was_cold_bucket_load, bucket_load_ms) = self.prepare_runner_and_bucket(
-            &mut state,
-            selected_bucket,
-            selected_bucket_u32,
-            progress_reporter,
-        )?;
-        self.emit_progress_status(
-            progress_reporter,
-            &state,
-            NeuralEngineVisionState::Encoding,
-            Some(selected_bucket_u32),
-        );
-        // Live serving runs directly on `CpuAndNeuralEngine` without `MLComputePlan`
-        // on the hot path; `verify_bucket_placement` asserts `off_ane == 0`.
-        let encode_started_at = Instant::now();
-        let runner = state
-            .runner
-            .as_mut()
-            .expect("ANE vision runner initialized above");
-        let row_major_fp16 = runner
-            .encode_image_patches(&processed_image.pixel_values, grid_height, grid_width)
-            .map_err(|error| {
-                self.emit_progress_status(
-                    progress_reporter,
-                    &state,
-                    NeuralEngineVisionState::Ready,
-                    None,
-                );
-                TextExecutionError::TextModelForward {
-                    description: format!("qwen ANE vision encode failed: {error}"),
-                }
-            })?;
-        let encode_elapsed_ms =
-            u64::try_from(encode_started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
-        let merge_area =
-            self.sidecar.manifest.spatial_merge_size * self.sidecar.manifest.spatial_merge_size;
-        let merged_tokens = actual_patches / merge_area;
-        tracing::info!(
-            bucket_patches = selected_bucket,
+        Ok(ValidatedAneImageGeometry {
+            grid_height,
+            grid_width,
             actual_patches,
-            merged_tokens,
-            was_cold_bucket_load,
-            bucket_load_ms,
-            predict_ms = encode_elapsed_ms,
-            "encoded image on Apple Neural Engine vision tower"
-        );
-        record_ane_vision_encode(
-            &mut state.telemetry,
-            selected_bucket_u32,
-            merged_tokens,
-            encode_elapsed_ms,
-        );
-        self.emit_progress_status(
-            progress_reporter,
-            &state,
-            NeuralEngineVisionState::Ready,
-            None,
-        );
-        Ok((
-            row_major_fp16,
-            merged_tokens,
-            self.sidecar.manifest.output_channels,
-        ))
+            selected_bucket,
+        })
+    }
+
+    fn merged_token_count(&self, actual_patches: usize) -> usize {
+        let merge_size = self.metadata.sidecar.manifest.spatial_merge_size;
+        actual_patches / (merge_size * merge_size)
     }
 
     fn prepare_runner_and_bucket(
@@ -350,7 +341,7 @@ impl QwenNeuralEngineVisionTower {
             // Keep `Compiling` active across `.mlpackage -> .mlmodelc` and
             // unloaded bucket `MLModel.load_function` so status surfaces never
             // appear frozen at `Encoding 0%` while Apple `aned` compiles (#3679).
-            self.emit_progress_status(
+            self.metadata.emit_progress_status(
                 progress_reporter,
                 state,
                 NeuralEngineVisionState::Compiling,
@@ -358,26 +349,13 @@ impl QwenNeuralEngineVisionTower {
             );
         }
         let load_started_at = Instant::now();
-        if let Err(open_error) = self.ensure_runner_opened(state) {
-            self.emit_progress_status(
-                progress_reporter,
-                state,
-                NeuralEngineVisionState::Ready,
-                None,
-            );
-            return Err(open_error);
-        }
+        self.open_runner_or_emit_ready(state, progress_reporter)?;
         let runner = state
             .runner
-            .as_mut()
+            .as_ref()
             .expect("ANE vision runner initialized above");
         let was_cold_bucket_load = runner.load_bucket(selected_bucket).map_err(|error| {
-            self.emit_progress_status(
-                progress_reporter,
-                state,
-                NeuralEngineVisionState::Ready,
-                None,
-            );
+            self.metadata.emit_ready_status(progress_reporter, state);
             TextExecutionError::TextModelForward {
                 description: format!(
                     "qwen ANE vision bucket {selected_bucket} load failed: {error}"
@@ -389,29 +367,17 @@ impl QwenNeuralEngineVisionTower {
         Ok((was_cold_bucket_load, bucket_load_ms))
     }
 
-    fn emit_progress_status(
-        &self,
-        progress_reporter: Option<&LoadProgressReporter>,
-        state: &LazyAneVisionState,
-        execution_state: NeuralEngineVisionState,
-        active_bucket_patches: Option<u32>,
-    ) {
-        if let Some(reporter) = progress_reporter {
-            reporter.report_neural_engine_vision(self.build_status_from_state(
-                state,
-                execution_state,
-                active_bucket_patches,
-            ));
-        }
-    }
-
     fn needs_cold_compile(&self, state: &LazyAneVisionState) -> bool {
         if state.runner.is_some()
             || state
                 .compiled_model_path
                 .as_ref()
                 .is_some_and(|path| path.is_dir())
-            || self.sidecar.bundled_compiled_model_path().is_some()
+            || self
+                .metadata
+                .sidecar
+                .bundled_compiled_model_path()
+                .is_some()
         {
             return false;
         }
@@ -423,7 +389,7 @@ impl QwenNeuralEngineVisionTower {
         !sidecar_program_cache_entry_directory(
             program_cache_directory,
             ANE_VISION_PROGRAM_CACHE_SUBDIRECTORY_PREFIX,
-            &self.sidecar.manifest_sha256,
+            &self.metadata.sidecar.manifest_sha256,
         )
         .join("vision_tower.mlmodelc")
         .is_dir()
@@ -439,7 +405,7 @@ impl QwenNeuralEngineVisionTower {
         self.ensure_runner_opened(&mut state)?;
         let runner = state
             .runner
-            .as_mut()
+            .as_ref()
             .expect("ANE vision runner initialized above");
         runner
             .operations_off_neural_engine_for_bucket(bucket_patches)
@@ -452,7 +418,7 @@ impl QwenNeuralEngineVisionTower {
         &self,
         actual_patches: usize,
     ) -> Result<usize, TextExecutionError> {
-        for &bucket in &self.effective_patch_buckets {
+        for &bucket in &self.metadata.effective_patch_buckets {
             if bucket >= actual_patches {
                 return Ok(bucket);
             }
@@ -460,9 +426,21 @@ impl QwenNeuralEngineVisionTower {
         Err(TextExecutionError::TextModelForward {
             description: format!(
                 "image requires {actual_patches} patches which exceeds maximum ANE vision bucket {}",
-                self.sidecar.manifest.max_patch_count()
+                self.metadata.sidecar.manifest.max_patch_count()
             ),
         })
+    }
+
+    fn open_runner_or_emit_ready(
+        &self,
+        state: &mut LazyAneVisionState,
+        progress_reporter: Option<&LoadProgressReporter>,
+    ) -> Result<(), TextExecutionError> {
+        if let Err(open_error) = self.ensure_runner_opened(state) {
+            self.metadata.emit_ready_status(progress_reporter, state);
+            return Err(open_error);
+        }
+        Ok(())
     }
 
     fn ensure_runner_opened(
@@ -473,17 +451,22 @@ impl QwenNeuralEngineVisionTower {
             return Ok(());
         }
         let compiled_path = self.ensure_compiled_model_path(state)?;
-        let runner = VisionEncoderRunner::open(
+        let sync_runner = VisionEncoderRunner::open(
             compiled_path,
-            &self.sidecar.pos_embed_path(),
+            &self.metadata.sidecar.pos_embed_path(),
             self.vision_tower_shape(),
-            self.effective_patch_buckets.clone(),
+            self.metadata.effective_patch_buckets.clone(),
             CoreMlComputeUnits::CpuAndNeuralEngine,
         )
         .map_err(|error| TextExecutionError::TextModelForward {
             description: format!("failed to open Qwen ANE vision runner: {error}"),
         })?;
-        state.runner = Some(runner);
+        let async_runner = AsyncVisionEncoderRunner::spawn(sync_runner).map_err(|error| {
+            TextExecutionError::TextModelForward {
+                description: format!("failed to spawn Qwen ANE vision worker: {error}"),
+            }
+        })?;
+        state.runner = Some(async_runner);
         Ok(())
     }
 
@@ -496,14 +479,14 @@ impl QwenNeuralEngineVisionTower {
         {
             return Ok(existing_path.clone());
         }
-        if let Some(bundled_compiled) = self.sidecar.bundled_compiled_model_path() {
+        if let Some(bundled_compiled) = self.metadata.sidecar.bundled_compiled_model_path() {
             state.compiled_model_path = Some(bundled_compiled.clone());
             return Ok(bundled_compiled);
         }
-        let portable_package = self.sidecar.portable_package_path();
+        let portable_package = self.metadata.sidecar.portable_package_path();
         let target_compiled_path = resolve_compiled_vision_program_cache_path(
             self.astro_neural_engine_program_cache_directory.as_deref(),
-            &self.sidecar.manifest_sha256,
+            &self.metadata.sidecar.manifest_sha256,
             state,
         )?;
         if !target_compiled_path.is_dir() {
@@ -525,6 +508,13 @@ impl QwenNeuralEngineVisionTower {
     }
 }
 
+struct ValidatedAneImageGeometry {
+    grid_height: usize,
+    grid_width: usize,
+    actual_patches: usize,
+    selected_bucket: usize,
+}
+
 impl Qwen3_5VisionEncoder for QwenNeuralEngineVisionTower {
     fn encode_single_image(
         &self,
@@ -535,26 +525,79 @@ impl Qwen3_5VisionEncoder for QwenNeuralEngineVisionTower {
     ) -> Result<MlxArray, TextExecutionError> {
         let (row_major_fp16, merged_tokens, output_channels) =
             self.encode_image_to_fp16_bits_with_progress(processed_image, progress_reporter)?;
-        let merged_tokens_i32 =
-            i32::try_from(merged_tokens).map_err(|_| TextExecutionError::InvalidInput {
-                description: "merged visual token count exceeds MLX dimension range",
-            })?;
-        let output_channels_i32 =
-            i32::try_from(output_channels).map_err(|_| TextExecutionError::InvalidInput {
-                description: "visual output channel count exceeds MLX dimension range",
-            })?;
-        let raw_fp16_bytes = fp16_bits_as_little_endian_bytes(&row_major_fp16);
-        let fp16_embeddings = array_from_raw_bytes(
-            &raw_fp16_bytes,
-            &[merged_tokens_i32, output_channels_i32],
-            MlxDtype::Float16,
-        )?;
-        if self.output_dtype == MlxDtype::Float16 {
-            return Ok(fp16_embeddings);
+        fp16_bits_to_mlx_visual_embeddings(
+            runtime,
+            &row_major_fp16,
+            merged_tokens,
+            output_channels,
+            self.metadata.output_dtype,
+        )
+    }
+
+    fn supports_async_background_encode(&self) -> bool {
+        !self.async_background_encode_paused_for_measurement.get()
+    }
+
+    fn submit_single_image_background(
+        &self,
+        processed_image: &ProcessedImage,
+        progress_reporter: Option<&LoadProgressReporter>,
+    ) -> Result<Box<dyn PendingSingleImageEncode>, TextExecutionError> {
+        let geometry = self.validate_image_geometry(processed_image)?;
+        let selected_bucket_u32 = u32::try_from(geometry.selected_bucket).unwrap_or(u32::MAX);
+        let mut state = self.state.borrow_mut();
+        if self.needs_cold_compile(&state) {
+            self.metadata.emit_progress_status(
+                progress_reporter,
+                &state,
+                NeuralEngineVisionState::Compiling,
+                Some(selected_bucket_u32),
+            );
         }
-        // Single-pass `astype` allocates an owned buffer in the text model's
-        // embedding dtype (`BFloat16`) without any redundant follow-up copy.
-        Ok(runtime.astype(&fp16_embeddings, self.output_dtype)?)
+        self.open_runner_or_emit_ready(&mut state, progress_reporter)?;
+        let runner = state
+            .runner
+            .as_ref()
+            .expect("ANE vision runner initialized above");
+        let active_state = if runner.is_bucket_loaded(geometry.selected_bucket) {
+            NeuralEngineVisionState::Encoding
+        } else {
+            NeuralEngineVisionState::Compiling
+        };
+        self.metadata.emit_progress_status(
+            progress_reporter,
+            &state,
+            active_state,
+            Some(selected_bucket_u32),
+        );
+        // Acquire the exclusion guard BEFORE dispatching onto the worker so
+        // concurrent text-prefill ANE slices never race the background job.
+        let pause_guard =
+            VisionInFlightPauseGuard::acquire(Arc::clone(&self.vision_in_flight_count));
+        let pending = match runner.submit_encode_image_patches(
+            processed_image.pixel_values.clone(),
+            geometry.grid_height,
+            geometry.grid_width,
+        ) {
+            Ok(pending) => pending,
+            Err(error) => {
+                drop(pause_guard);
+                self.metadata.emit_ready_status(progress_reporter, &state);
+                return Err(TextExecutionError::TextModelForward {
+                    description: format!("failed to submit background ANE vision encode: {error}"),
+                });
+            }
+        };
+        let merged_tokens = self.merged_token_count(geometry.actual_patches);
+        Ok(Box::new(PendingAneVisionEncode {
+            pending,
+            _pause_guard: pause_guard,
+            state: Rc::clone(&self.state),
+            metadata: Rc::clone(&self.metadata),
+            selected_bucket: geometry.selected_bucket,
+            actual_patches: geometry.actual_patches,
+            merged_tokens,
+        }))
     }
 
     fn neural_engine_vision_status(&self) -> Option<NeuralEngineVisionStatus> {
@@ -563,22 +606,22 @@ impl Qwen3_5VisionEncoder for QwenNeuralEngineVisionTower {
 
     /// ANE vision buckets run inside Core ML (`CpuAndNeuralEngine`) with zero
     /// MLX GPU allocations; returning `0` keeps `MlxActiveMemoryBreakdown`
-    /// accurate while up to 2 buckets stay warm across multi-turn image sessions.
+    /// accurate while buckets stay warm across multi-turn image sessions.
     fn resident_payload_bytes(&self) -> u64 {
         0
     }
 
     fn tower_payload_bytes(&self) -> u64 {
-        self.sidecar.sidecar_payload_bytes
+        self.metadata.sidecar.sidecar_payload_bytes
     }
 
     fn release_used_weights(&mut self, _runtime: &MlxRuntime) -> Result<bool, TextExecutionError> {
         let released = self
             .state
-            .borrow_mut()
+            .borrow()
             .runner
-            .as_mut()
-            .map_or(0, VisionEncoderRunner::release_loaded_buckets);
+            .as_ref()
+            .map_or(0, AsyncVisionEncoderRunner::release_loaded_buckets);
         Ok(released > 0)
     }
 }
@@ -606,38 +649,6 @@ fn resolve_compiled_vision_program_cache_path(
     ));
     state.ephemeral_compile_directory = Some(ephemeral_root.clone());
     Ok(ephemeral_root.join("vision_tower.mlmodelc"))
-}
-
-fn ane_vision_weight_encoding_label(encoding: QwenAneVisionWeightEncoding) -> &'static str {
-    match encoding {
-        QwenAneVisionWeightEncoding::Fp16 => "fp16",
-        QwenAneVisionWeightEncoding::DynW8 => "dyn_w8",
-    }
-}
-
-fn record_ane_vision_encode(
-    telemetry: &mut AneVisionTelemetryCounters,
-    selected_bucket: u32,
-    merged_tokens: usize,
-    encode_elapsed_ms: u64,
-) {
-    let merged_tokens_u32 = u32::try_from(merged_tokens).unwrap_or(u32::MAX);
-    telemetry.images_encoded_count = telemetry.images_encoded_count.saturating_add(1);
-    telemetry.visual_tokens_encoded_count = telemetry
-        .visual_tokens_encoded_count
-        .saturating_add(u64::from(merged_tokens_u32));
-    telemetry.total_encode_ms = telemetry.total_encode_ms.saturating_add(encode_elapsed_ms);
-    telemetry.last_encode_ms = Some(encode_elapsed_ms);
-    telemetry.last_bucket_patches = Some(selected_bucket);
-    telemetry.last_visual_token_count = Some(merged_tokens_u32);
-}
-
-fn fp16_bits_as_little_endian_bytes(fp16_bits: &[u16]) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(fp16_bits.len() * 2);
-    for &half_bits in fp16_bits {
-        bytes.extend_from_slice(&half_bits.to_le_bytes());
-    }
-    bytes
 }
 
 #[cfg(test)]

@@ -84,6 +84,109 @@ impl Qwen3_5VisualEmbeddingSuffixPlan {
     }
 }
 
+/// Absolute prompt token offsets enclosing one required image's remaining
+/// `image_pad` tokens after `prefill_cursor` (issue #3689).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Qwen3_5VisualEmbeddingTokenSpan {
+    first_pad_token_offset: usize,
+    after_last_pad_token_offset: usize,
+}
+
+impl Qwen3_5VisualEmbeddingTokenSpan {
+    /// Constructs a required image's half-open prompt token span.
+    #[must_use]
+    pub const fn new(first_pad_token_offset: usize, after_last_pad_token_offset: usize) -> Self {
+        Self {
+            first_pad_token_offset,
+            after_last_pad_token_offset,
+        }
+    }
+
+    /// Absolute prompt token index of this image's first remaining pad token.
+    /// GPU prompt prefill must stop at or before this offset until this image's
+    /// visual embeddings are available.
+    #[must_use]
+    pub const fn first_pad_token_offset(&self) -> usize {
+        self.first_pad_token_offset
+    }
+
+    /// Exclusive absolute prompt token index immediately after this image's
+    /// final remaining pad token.
+    #[must_use]
+    pub const fn after_last_pad_token_offset(&self) -> usize {
+        self.after_last_pad_token_offset
+    }
+}
+
+/// Maps each image in `suffix_plan.required_images()` to the half-open prompt
+/// token range `[first_pad_token_offset, after_last_pad_token_offset)` holding
+/// its remaining `image_pad_token_id` entries in `prompt_token_ids[prefill_cursor..]`.
+pub fn plan_qwen3_5_visual_embedding_token_spans(
+    prompt_token_ids: &[u32],
+    prefill_cursor: usize,
+    suffix_plan: &Qwen3_5VisualEmbeddingSuffixPlan,
+    image_pad_token_id: u32,
+) -> Result<Vec<Qwen3_5VisualEmbeddingTokenSpan>, Qwen3_5VisualEmbeddingSuffixPlanError> {
+    if prefill_cursor > prompt_token_ids.len() {
+        return Err(
+            Qwen3_5VisualEmbeddingSuffixPlanError::RestoredTokenCountExceedsPrompt {
+                restored_token_count: prefill_cursor,
+                prompt_token_count: prompt_token_ids.len(),
+            },
+        );
+    }
+    let mut pad_offsets = prompt_token_ids[prefill_cursor..]
+        .iter()
+        .enumerate()
+        .filter_map(|(relative_offset, token_id)| {
+            (*token_id == image_pad_token_id).then_some(prefill_cursor + relative_offset)
+        });
+    let expected_pad_count = suffix_plan.remaining_visual_embedding_row_count();
+    let mut token_spans = Vec::with_capacity(suffix_plan.required_images().len());
+    let mut matched_pad_count = 0_usize;
+    for required_image in suffix_plan.required_images() {
+        let needed_rows = required_image.suffix_row_count();
+        if needed_rows == 0 {
+            return Err(Qwen3_5VisualEmbeddingSuffixPlanError::ZeroImageRows {
+                image_index: required_image.image_index(),
+            });
+        }
+        let first_pad_token_offset = pad_offsets
+            .next()
+            .ok_or_else(|| pad_count_mismatch(matched_pad_count, expected_pad_count))?;
+        let mut last_pad_token_offset = first_pad_token_offset;
+        matched_pad_count += 1;
+        for _remaining_row in 1..needed_rows {
+            last_pad_token_offset = pad_offsets
+                .next()
+                .ok_or_else(|| pad_count_mismatch(matched_pad_count, expected_pad_count))?;
+            matched_pad_count += 1;
+        }
+        token_spans.push(Qwen3_5VisualEmbeddingTokenSpan::new(
+            first_pad_token_offset,
+            last_pad_token_offset + 1,
+        ));
+    }
+    let extra_pad_count = pad_offsets.count();
+    if extra_pad_count > 0 {
+        return Err(pad_count_mismatch(
+            matched_pad_count + extra_pad_count,
+            expected_pad_count,
+        ));
+    }
+    Ok(token_spans)
+}
+
+const fn pad_count_mismatch(
+    prompt_image_pad_token_count: usize,
+    total_visual_embedding_row_count: usize,
+) -> Qwen3_5VisualEmbeddingSuffixPlanError {
+    Qwen3_5VisualEmbeddingSuffixPlanError::ImagePadCountMismatch {
+        prompt_image_pad_token_count,
+        total_visual_embedding_row_count,
+    }
+}
+
 /// Plans visual embedding rows needed after restoring a prompt prefix.
 pub fn plan_qwen3_5_visual_embedding_suffix(
     prompt_token_ids: &[u32],

@@ -113,11 +113,13 @@ pub(super) fn load_concurrent_overlap_engines(
         )
     };
 
+    let vision_counter = std::sync::Arc::clone(&model.optional_accelerators.vision_in_flight_count);
     let Some(attn_gate) = usable_attn_gate else {
         let warmed_se = warm_single_slice_or_cleanup(resolve_se()?, warm_se)?;
         let se_engine =
             NeuralEngineSharedExpertOverlap::from_runner(&model.runtime, warmed_se.runner, false)?
-                .with_ephemeral_compile_directory(warmed_se.ephemeral_directory);
+                .with_ephemeral_compile_directory(warmed_se.ephemeral_directory)
+                .with_vision_in_flight_counter(vision_counter);
         return Ok((se_engine, None));
     };
 
@@ -143,7 +145,8 @@ pub(super) fn load_concurrent_overlap_engines(
     )?;
     let se_engine =
         NeuralEngineSharedExpertOverlap::from_runner(&model.runtime, warmed_se.runner, false)?
-            .with_ephemeral_compile_directory(warmed_se.ephemeral_directory);
+            .with_ephemeral_compile_directory(warmed_se.ephemeral_directory)
+            .with_vision_in_flight_counter(vision_counter);
     let gate_engine =
         build_attn_gate_engine(model, sidecar.manifest.layer_count, attn_gate, warmed_gate)?;
     Ok((se_engine, Some(gate_engine)))
@@ -168,7 +171,10 @@ fn build_attn_gate_engine(
         is_pre_scaled_w8a8,
         false,
     )?
-    .with_ephemeral_compile_directory(warmed_gate.ephemeral_directory))
+    .with_ephemeral_compile_directory(warmed_gate.ephemeral_directory)
+    .with_vision_in_flight_counter(std::sync::Arc::clone(
+        &model.optional_accelerators.vision_in_flight_count,
+    )))
 }
 
 fn resolve_shared_expert_slice(
@@ -231,6 +237,7 @@ pub(super) fn load_attention_in_and_optional_shared_expert(
     };
     let warm_attn = |path: PathBuf| open_and_warm_attn_in_runner(path, attn_in, load_progress);
 
+    let vision_counter = std::sync::Arc::clone(&model.optional_accelerators.vision_in_flight_count);
     let Some(shared_expert) = pair_shared_expert else {
         let warmed_attn = warm_single_slice_or_cleanup(resolve_attn()?, warm_attn)?;
         let attn_engine = NeuralEngineAttentionInOffload::from_runner(
@@ -239,7 +246,8 @@ pub(super) fn load_attention_in_and_optional_shared_expert(
             is_pre_scaled_w8a8,
             false,
         )
-        .with_ephemeral_compile_directory(warmed_attn.ephemeral_directory);
+        .with_ephemeral_compile_directory(warmed_attn.ephemeral_directory)
+        .with_vision_in_flight_counter(vision_counter);
         return Ok((attn_engine, None));
     };
 
@@ -269,10 +277,12 @@ pub(super) fn load_attention_in_and_optional_shared_expert(
         is_pre_scaled_w8a8,
         false,
     )
-    .with_ephemeral_compile_directory(warmed_attn.ephemeral_directory);
+    .with_ephemeral_compile_directory(warmed_attn.ephemeral_directory)
+    .with_vision_in_flight_counter(std::sync::Arc::clone(&vision_counter));
     let se_engine =
         NeuralEngineSharedExpertOverlap::from_runner(&model.runtime, warmed_se.runner, false)?
-            .with_ephemeral_compile_directory(warmed_se.ephemeral_directory);
+            .with_ephemeral_compile_directory(warmed_se.ephemeral_directory)
+            .with_vision_in_flight_counter(vision_counter);
     Ok((attn_engine, Some(se_engine)))
 }
 

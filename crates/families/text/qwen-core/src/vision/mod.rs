@@ -2,6 +2,8 @@ pub mod image_processor;
 #[cfg(feature = "direct-mlx")]
 mod vision_attention;
 
+#[cfg(feature = "direct-mlx")]
+mod pipelined_visual_embeddings;
 #[cfg(all(test, feature = "direct-mlx"))]
 #[path = "vision_attention_tests.rs"]
 mod vision_attention_tests;
@@ -31,10 +33,15 @@ pub use image_processor::ImageGrid;
 
 pub use image_processor::{ProcessedImage, Qwen3_5ImageProcessingError, Qwen3_5ImageProcessor};
 #[cfg(feature = "direct-mlx")]
+pub use pipelined_visual_embeddings::{
+    PipelinedVisualPlacement, PipelinedVisualPrefillState, PreparedSessionVisualEmbeddings,
+    VisualEmbeddingResolutionInputs, prepare_pipelined_or_resolved_visual_embeddings,
+};
+#[cfg(feature = "direct-mlx")]
 pub use vision_attention::Qwen3_5VisionPaddingZeroCache;
 pub use vision_config::Qwen3_5VisionConfig;
 #[cfg(feature = "direct-mlx")]
-pub use vision_encoder::Qwen3_5VisionEncoder;
+pub use vision_encoder::{PendingSingleImageEncode, Qwen3_5VisionEncoder};
 #[cfg(feature = "direct-mlx")]
 pub use vision_model::Qwen3_5VisionModel;
 pub use vision_tensor_spec::qwen3_5_vision_tensor_profiles;
@@ -53,7 +60,8 @@ pub use visual_astro_ssd_prompt_cache_identity::{
 pub use visual_embedding_injection::qwen3_5_inject_visual_embeddings;
 pub use visual_embeddings::{
     Qwen3_5VisualEmbeddingSuffixPlan, Qwen3_5VisualEmbeddingSuffixPlanError,
-    plan_qwen3_5_visual_embedding_suffix,
+    Qwen3_5VisualEmbeddingTokenSpan, plan_qwen3_5_visual_embedding_suffix,
+    plan_qwen3_5_visual_embedding_token_spans,
 };
 
 #[cfg(feature = "direct-mlx")]
