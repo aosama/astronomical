@@ -651,6 +651,8 @@ fn resolve_compiled_vision_program_cache_path(
     Ok(ephemeral_root.join("vision_tower.mlmodelc"))
 }
 
-#[cfg(test)]
+// Core ML `.mlpackage` compilation and Apple Neural Engine vision bucket
+// execution exist only on macOS (#3672).
+#[cfg(all(test, target_os = "macos"))]
 #[path = "neural_engine_vision_tower_tests.rs"]
 mod tests;

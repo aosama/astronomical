@@ -161,6 +161,25 @@ unsafe extern "C" fn return_managed_slab_to_pool(payload_pointer: *mut c_void) {
     boxed.pool.return_slab(boxed.slab);
 }
 
+/// Validates that `shape` has positive dimensions whose product equals
+/// `element_count` without overflowing `usize`. Kept pure-Rust so unit tests in
+/// `neural-engine` can verify shape rejection without linking native MLX.
+fn validate_slab_shape(shape: &[i32], element_count: usize) -> Result<(), MlxHandOffError> {
+    let expected_elements = shape
+        .iter()
+        .try_fold(1_usize, |acc, &dim| {
+            usize::try_from(dim)
+                .ok()
+                .filter(|&positive| positive > 0)
+                .and_then(|positive| acc.checked_mul(positive))
+        })
+        .ok_or(MlxHandOffError::PreparedActivationsNotContiguous)?;
+    if expected_elements != element_count {
+        return Err(MlxHandOffError::PreparedActivationsNotContiguous);
+    }
+    Ok(())
+}
+
 impl CheckedOutFp16Slab {
     /// Writable fp16 slice covering the requested `element_count` values.
     #[must_use]
@@ -173,17 +192,7 @@ impl CheckedOutFp16Slab {
     /// Transfers ownership of this page-aligned slab into an evaluated
     /// `Float16` [`MlxArray`] with `shape` (zero copy on Apple Silicon Metal).
     pub fn into_mlx_array(mut self, shape: &[i32]) -> Result<MlxArray, MlxHandOffError> {
-        let expected_elements = shape
-            .iter()
-            .try_fold(1_usize, |acc, &dim| {
-                usize::try_from(dim)
-                    .ok()
-                    .and_then(|positive| acc.checked_mul(positive))
-            })
-            .ok_or(MlxHandOffError::PreparedActivationsNotContiguous)?;
-        if expected_elements != self.element_count {
-            return Err(MlxHandOffError::PreparedActivationsNotContiguous);
-        }
+        validate_slab_shape(shape, self.element_count)?;
         let slab = self.slab.take().expect("checked-out slab live");
         let data_pointer = slab.pointer.as_ptr().cast::<c_void>();
         let payload = Box::into_raw(Box::new(ManagedPoolPayload {
@@ -257,13 +266,16 @@ mod tests {
     fn should_reject_mismatched_shape_and_return_slab_to_pool() {
         let pool = PageAlignedFp16Pool::new();
         let slab = pool.checkout(64);
-        let error = slab
-            .into_mlx_array(&[2, 64])
-            .expect_err("mismatched shape must fail");
-        assert!(matches!(
-            error,
-            MlxHandOffError::PreparedActivationsNotContiguous
-        ));
+        assert!(validate_slab_shape(&[2, 32], slab.element_count).is_ok());
+        for invalid_shape in [&[2, 64][..], &[0, 64][..], &[-2, 32][..]] {
+            let error = validate_slab_shape(invalid_shape, slab.element_count)
+                .expect_err("invalid or mismatched shape must fail");
+            assert!(matches!(
+                error,
+                MlxHandOffError::PreparedActivationsNotContiguous
+            ));
+        }
+        drop(slab);
         assert_eq!(pool.pooled_slab_count(), 1);
     }
 }
