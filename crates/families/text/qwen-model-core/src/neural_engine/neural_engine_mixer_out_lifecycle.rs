@@ -15,7 +15,7 @@ use neural_engine::documents::mixer_out::MixerOutShape;
 use neural_engine_runtime::host_description::{apple_silicon_generation, current_host_environment};
 
 use super::neural_engine_mixer_out_offload::NeuralEngineMixerOutOffload;
-use super::neural_engine_vision_tower::sanitize_host_key;
+use super::neural_engine_vision_tower::{sanitize_host_key, sidecar_program_cache_entry_directory};
 use crate::artifacts::{
     QwenAneMixerOutSliceManifest, QwenAnePrefillWeightEncoding, ValidatedQwenAnePrefillSidecar,
 };
@@ -239,19 +239,22 @@ fn resolve_or_compile_mixer_out_package(
     let Some(portable_package) = sidecar.portable_mixer_out_package_path() else {
         return Err("missing portable mixer_out.mlpackage in hybrid model folder".to_owned());
     };
-    let short_digest = sidecar
-        .manifest_sha256
-        .get(..16)
-        .unwrap_or(&sidecar.manifest_sha256);
-    let host_suffix = sanitize_host_key(current_host_environment().unwrap_or("unknown-host"));
     let (target_dir, ephemeral_dir) = match astro_neural_engine_program_cache_directory {
         Some(cache_root) => (
-            cache_root.join(format!(
-                "{ANE_MIXER_OUT_CACHE_SUBDIRECTORY_PREFIX}-{short_digest}-{host_suffix}"
-            )),
+            sidecar_program_cache_entry_directory(
+                cache_root,
+                ANE_MIXER_OUT_CACHE_SUBDIRECTORY_PREFIX,
+                &sidecar.manifest_sha256,
+            ),
             None,
         ),
         None => {
+            let short_digest = sidecar
+                .manifest_sha256
+                .get(..16)
+                .unwrap_or(&sidecar.manifest_sha256);
+            let host_suffix =
+                sanitize_host_key(current_host_environment().unwrap_or("unknown-host"));
             let ephemeral = std::env::temp_dir().join(format!(
                 "{ANE_MIXER_OUT_CACHE_SUBDIRECTORY_PREFIX}-{short_digest}-{host_suffix}-pid-{}",
                 std::process::id()

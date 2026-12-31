@@ -186,7 +186,11 @@ extension DaemonStatusDocument {
 
     let statusBadge: String
     if vision.isCompiling {
-      statusBadge = "COMPILING"
+      if let activeBucket = vision.activeBucketPatches {
+        statusBadge = "COMPILING · \(compactPatchBucketLabel(activeBucket))"
+      } else {
+        statusBadge = "COMPILING"
+      }
     } else if vision.isEncoding, let activeBucket = vision.activeBucketPatches {
       statusBadge = "ENCODING · \(compactPatchBucketLabel(activeBucket))"
     } else if isEncodingImagesOnNeuralEngine {
@@ -205,8 +209,13 @@ extension DaemonStatusDocument {
     let anePrimary: String
     let aneDetail: String
     if vision.isCompiling {
-      anePrimary = "Compiling \(vision.layerCount)L Vision"
-      aneDetail = "Building Neural Engine graph"
+      if let activeBucket = vision.activeBucketPatches {
+        anePrimary = "Compiling \(groupedPatchCount(activeBucket))p on ANE"
+        aneDetail = "First-time setup · cached after"
+      } else {
+        anePrimary = "Compiling \(vision.layerCount)L Vision"
+        aneDetail = "Building Neural Engine graph"
+      }
     } else if vision.isEncoding, let activeBucket = vision.activeBucketPatches {
       anePrimary = "Encoding \(groupedPatchCount(activeBucket))p image"
       aneDetail = "\(vision.layerCount)L Vision on ANE · GPU stays free"
@@ -243,7 +252,7 @@ extension DaemonStatusDocument {
 
     let gpuValue: String
     if isEncodingImagesOnNeuralEngine {
-      gpuValue = "Free during vision pass"
+      gpuValue = vision.isCompiling ? "Free during ANE compile" : "Free during vision pass"
     } else if thermalToggleOff {
       gpuValue = defaultGpuRowValue(fallbackSuffix: "All text prefill")
     } else {
@@ -439,6 +448,6 @@ func compactPatchBucketLabel(_ patchCount: UInt32) -> String {
   return "\(patchCount)"
 }
 
-private func groupedPatchCount(_ patchCount: UInt32) -> String {
+func groupedPatchCount(_ patchCount: UInt32) -> String {
   Int(patchCount).formatted(.number.grouping(.automatic).locale(Locale(identifier: "en_US")))
 }

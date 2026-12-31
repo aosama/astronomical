@@ -244,7 +244,9 @@ function neuralEngineVisionPanelContent(statusDocument, vision, thermalOffload) 
         ? `${vision.layer_count}L Vision + ${thermalOffload.layer_count || 0}L Mixer OUT`
         : `${vision.layer_count}L Vision · ${idleLabel}`;
     if (vision.state === "compiling") {
-        statusBadge = "Compiling on ANE";
+        statusBadge = vision.active_bucket_patches
+            ? `Compiling · ${vision.active_bucket_patches.toLocaleString()}p`
+            : "Compiling on ANE";
     } else if (vision.state === "encoding" && vision.active_bucket_patches) {
         statusBadge = `Encoding · ${vision.active_bucket_patches.toLocaleString()}p`;
     } else if (isVisionBusy) {
@@ -302,7 +304,9 @@ function neuralEngineVisionPanelContent(statusDocument, vision, thermalOffload) 
         ? `${vision.layer_count}L ViT + ${thermalOffload.layer_count || 0}L Mixer OUT`
         : `${vision.layer_count}L Vision (${encodingLabel})`;
     let aneDetail;
-    if (isVisionBusy) {
+    if (vision.state === "compiling") {
+        aneDetail = "First-time ANE bucket compile (cached after)";
+    } else if (isVisionBusy) {
         aneDetail = "Running all vision blocks on ANE while GPU stays free";
     } else if (isThermalBusy) {
         aneDetail = `Offloading ${thermalOffload.layer_count || 0}L Mixer OUT (${thermalEncoding}) while GPU cools`;
@@ -318,13 +322,15 @@ function neuralEngineVisionPanelContent(statusDocument, vision, thermalOffload) 
     }
 
     let note;
-    if (isVisionBusy) {
+    if (vision.state === "compiling") {
+        note = `Compiling the ${vision.active_bucket_patches ? `${vision.active_bucket_patches.toLocaleString()}-patch ` : ""}Apple Neural Engine vision bucket once for this Mac. Future images at this size reuse the cached ANE program.`;
+    } else if (isVisionBusy) {
         note = `Encoding image patches across all ${vision.layer_count} Vision Transformer blocks directly on the Apple Neural Engine (${encodingLabel}) with zero GPU compute.`;
     } else if (hasThermal) {
         const thermalGb = formatNeuralEngineGigabytes(thermalOffload.weight_payload_bytes || 0);
         note = `Apple Neural Engine runs all ${vision.layer_count} Vision Transformer blocks (-${savedGb} GPU RAM) and ${thermalOffload.layer_count || 0} Mixer OUT text-prefill layers (${thermalEncoding}, ${thermalGb}, ${thermalOffload.prefill_flops_share_percent || 0}% of prompt math) on full ${thermalOffload.tile_token_count || 512}-token tiles while the GPU rests.`;
     } else {
-        note = `All ${vision.layer_count} Vision Transformer blocks run 100% on the Apple Neural Engine (${encodingLabel}), saving ${savedGb} of unified GPU memory and releasing bucket handles back to 0 MB after each image.`;
+        note = `All ${vision.layer_count} Vision Transformer blocks run 100% on the Apple Neural Engine (${encodingLabel}), saving ${savedGb} of unified GPU memory and keeping recent ANE buckets warm at 0 MB GPU memory.`;
     }
 
     return {
@@ -520,7 +526,7 @@ function underTheHoodNeuralEngineContent(statusDocument) {
         const thermalGb = hasThermal ? formatNeuralEngineGigabytes(prefill.weight_payload_bytes || 0) : "";
         const thermalEncoding = hasThermal ? formatNeuralEngineEncodingLabel(prefill.weight_encoding) : "";
         const statusBadge = vision.state === "compiling"
-            ? "Compiling vision on ANE"
+            ? (vision.active_bucket_patches ? `Compiling ${vision.active_bucket_patches.toLocaleString()}p on ANE` : "Compiling vision on ANE")
             : vision.state === "encoding" && vision.active_bucket_patches
                 ? `Encoding bucket ${vision.active_bucket_patches.toLocaleString()} · 0 W GPU`
                 : hasThermal
@@ -535,7 +541,7 @@ function underTheHoodNeuralEngineContent(statusDocument) {
             hasThermal
                 ? { label: "Text offload on ANE", value: thermalTokens > 0 ? `${thermalTokens.toLocaleString()} tok` : `${prefill.prefill_flops_share_percent || 0}% math`, detail: thermalTokens > 0 ? `${thermalPredictMs.toLocaleString()} ms ANE across ${thermalLayers}L Mixer OUT` : `${thermalLayers}L Mixer OUT (${thermalEncoding}, ${thermalGb})` }
                 : { label: "ANE vision speed", value: typeof vision.last_encode_ms === "number" ? `${vision.last_encode_ms} ms` : "—", detail: avgMs !== null ? `Avg ${avgMs} ms · last bucket ${(vision.last_bucket_patches || 0).toLocaleString()}p` : "Measured on the first encoded image" },
-            { label: "Memory after image", value: idleText, detail: vision.loaded_bucket_count === 0 ? "Core ML handles released to macOS between images" : "Bucket handle active for current encode" },
+            { label: "Warm ANE buckets", value: idleText, detail: vision.loaded_bucket_count === 0 ? "No buckets resident yet · 0 MB GPU memory" : "Warm on ANE for fast follow-up images (0 MB GPU)" },
         ];
         return {
             isVisible: true,

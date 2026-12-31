@@ -29,6 +29,8 @@ use crate::artifacts::{QwenAneVisionWeightEncoding, ValidatedQwenAneVisionSideca
 use crate::vision::{ProcessedImage, Qwen3_5VisionEncoder, Qwen3_5VisionModel};
 
 const ANE_VISION_PROGRAM_CACHE_SUBDIRECTORY_PREFIX: &str = "qwen-ane-vision";
+const NEURAL_ENGINE_PROGRAM_ROOT_DIRECTORY_NAME: &str = "neural-engine-programs";
+const ANE_SIDECAR_PROGRAM_SUBDIRECTORY_NAME: &str = "sidecars";
 
 /// Unified vision tower owner for `Qwen3_5ModelBase`: either the traditional
 /// MLX GPU safetensors tower or a pre-baked Apple Neural Engine sidecar.
@@ -259,62 +261,52 @@ impl QwenNeuralEngineVisionTower {
         let selected_bucket_u32 = u32::try_from(selected_bucket).unwrap_or(u32::MAX);
 
         let mut state = self.state.borrow_mut();
-        if self.needs_cold_compile(&state) {
-            self.emit_progress_status(
-                progress_reporter,
-                &state,
-                NeuralEngineVisionState::Compiling,
-                Some(selected_bucket_u32),
-            );
-        }
-        if let Err(open_error) = self.ensure_runner_opened(&mut state) {
-            self.emit_progress_status(
-                progress_reporter,
-                &state,
-                NeuralEngineVisionState::Ready,
-                None,
-            );
-            return Err(open_error);
-        }
+        let (was_cold_bucket_load, bucket_load_ms) = self.prepare_runner_and_bucket(
+            &mut state,
+            selected_bucket,
+            selected_bucket_u32,
+            progress_reporter,
+        )?;
         self.emit_progress_status(
             progress_reporter,
             &state,
             NeuralEngineVisionState::Encoding,
             Some(selected_bucket_u32),
         );
-        // Live serving executes directly on `CoreMlComputeUnits::CpuAndNeuralEngine`
-        // (matching `bonsai-ane`) instead of invoking `MLComputePlan` on the
-        // request critical path, which otherwise runs a second full Core ML
-        // compile pass (~2x cold latency). Call `verify_bucket_placement` in
-        // packaging checks and hardware tests to assert `off_ane == 0`.
+        // Live serving runs directly on `CpuAndNeuralEngine` without `MLComputePlan`
+        // on the hot path; `verify_bucket_placement` asserts `off_ane == 0`.
         let encode_started_at = Instant::now();
         let runner = state
             .runner
             .as_mut()
             .expect("ANE vision runner initialized above");
-        let row_major_fp16 = match runner.encode_image_patches(
-            &processed_image.pixel_values,
-            grid_height,
-            grid_width,
-        ) {
-            Ok(encoded_bits) => encoded_bits,
-            Err(error) => {
+        let row_major_fp16 = runner
+            .encode_image_patches(&processed_image.pixel_values, grid_height, grid_width)
+            .map_err(|error| {
                 self.emit_progress_status(
                     progress_reporter,
                     &state,
                     NeuralEngineVisionState::Ready,
                     None,
                 );
-                return Err(TextExecutionError::TextModelForward {
+                TextExecutionError::TextModelForward {
                     description: format!("qwen ANE vision encode failed: {error}"),
-                });
-            }
-        };
+                }
+            })?;
         let encode_elapsed_ms =
             u64::try_from(encode_started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
         let merge_area =
             self.sidecar.manifest.spatial_merge_size * self.sidecar.manifest.spatial_merge_size;
         let merged_tokens = actual_patches / merge_area;
+        tracing::info!(
+            bucket_patches = selected_bucket,
+            actual_patches,
+            merged_tokens,
+            was_cold_bucket_load,
+            bucket_load_ms,
+            predict_ms = encode_elapsed_ms,
+            "encoded image on Apple Neural Engine vision tower"
+        );
         record_ane_vision_encode(
             &mut state.telemetry,
             selected_bucket_u32,
@@ -332,6 +324,61 @@ impl QwenNeuralEngineVisionTower {
             merged_tokens,
             self.sidecar.manifest.output_channels,
         ))
+    }
+
+    fn prepare_runner_and_bucket(
+        &self,
+        state: &mut LazyAneVisionState,
+        selected_bucket: usize,
+        selected_bucket_u32: u32,
+        progress_reporter: Option<&LoadProgressReporter>,
+    ) -> Result<(bool, u64), TextExecutionError> {
+        let needs_bucket_load = self.needs_cold_compile(state)
+            || state
+                .runner
+                .as_ref()
+                .is_none_or(|runner| !runner.is_bucket_loaded(selected_bucket));
+        if needs_bucket_load {
+            // Keep `Compiling` active across `.mlpackage -> .mlmodelc` and
+            // unloaded bucket `MLModel.load_function` so status surfaces never
+            // appear frozen at `Encoding 0%` while Apple `aned` compiles (#3679).
+            self.emit_progress_status(
+                progress_reporter,
+                state,
+                NeuralEngineVisionState::Compiling,
+                Some(selected_bucket_u32),
+            );
+        }
+        let load_started_at = Instant::now();
+        if let Err(open_error) = self.ensure_runner_opened(state) {
+            self.emit_progress_status(
+                progress_reporter,
+                state,
+                NeuralEngineVisionState::Ready,
+                None,
+            );
+            return Err(open_error);
+        }
+        let runner = state
+            .runner
+            .as_mut()
+            .expect("ANE vision runner initialized above");
+        let was_cold_bucket_load = runner.load_bucket(selected_bucket).map_err(|error| {
+            self.emit_progress_status(
+                progress_reporter,
+                state,
+                NeuralEngineVisionState::Ready,
+                None,
+            );
+            TextExecutionError::TextModelForward {
+                description: format!(
+                    "qwen ANE vision bucket {selected_bucket} load failed: {error}"
+                ),
+            }
+        })?;
+        let bucket_load_ms =
+            u64::try_from(load_started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+        Ok((was_cold_bucket_load, bucket_load_ms))
     }
 
     fn emit_progress_status(
@@ -365,9 +412,13 @@ impl QwenNeuralEngineVisionTower {
         else {
             return true;
         };
-        !program_cache_entry_directory(program_cache_directory, &self.sidecar.manifest_sha256)
-            .join("vision_tower.mlmodelc")
-            .is_dir()
+        !sidecar_program_cache_entry_directory(
+            program_cache_directory,
+            ANE_VISION_PROGRAM_CACHE_SUBDIRECTORY_PREFIX,
+            &self.sidecar.manifest_sha256,
+        )
+        .join("vision_tower.mlmodelc")
+        .is_dir()
     }
 
     /// Runs Core ML `MLComputePlan` for `bucket_patches` and returns the count
@@ -511,12 +562,11 @@ impl Qwen3_5VisionEncoder for QwenNeuralEngineVisionTower {
         Some(self.current_status())
     }
 
+    /// ANE vision buckets run inside Core ML (`CpuAndNeuralEngine`) with zero
+    /// MLX GPU allocations; returning `0` keeps `MlxActiveMemoryBreakdown`
+    /// accurate while up to 2 buckets stay warm across multi-turn image sessions.
     fn resident_payload_bytes(&self) -> u64 {
-        if self.loaded_bucket_count() > 0 {
-            self.sidecar.sidecar_payload_bytes
-        } else {
-            0
-        }
+        0
     }
 
     fn tower_payload_bytes(&self) -> u64 {
@@ -534,15 +584,35 @@ impl Qwen3_5VisionEncoder for QwenNeuralEngineVisionTower {
     }
 }
 
-fn program_cache_entry_directory(
-    astro_neural_engine_program_cache_root: &Path,
+/// Resolves a content-addressed directory inside `astro_neural_engine_program_cache`
+/// for a pre-baked ANE sidecar (`vision_tower` or `mixer_out`).
+///
+/// When `astro_neural_engine_program_cache_directory` uses the standard
+/// `<neural-engine-programs>/<model_id>/<revision>-<weights_fingerprint>` layout,
+/// sidecars live under `<neural-engine-programs>/<model_id>/sidecars/<prefix>-<sha>-<host>`
+/// so updating an unrelated sidecar or base model shard never changes an unchanged
+/// `.mlmodelc`'s path or busts macOS `aned`'s path-keyed E5 binary cache (#3679).
+pub(super) fn sidecar_program_cache_entry_directory(
+    astro_neural_engine_program_cache_directory: &Path,
+    subdirectory_prefix: &str,
     manifest_sha256: &str,
 ) -> PathBuf {
     let short_digest = manifest_sha256.get(..16).unwrap_or(manifest_sha256);
     let host_suffix = sanitize_host_key(current_host_environment().unwrap_or("unknown-host"));
-    astro_neural_engine_program_cache_root.join(format!(
-        "{ANE_VISION_PROGRAM_CACHE_SUBDIRECTORY_PREFIX}-{short_digest}-{host_suffix}"
-    ))
+    let entry_name = format!("{subdirectory_prefix}-{short_digest}-{host_suffix}");
+    let base_directory = if let Some(model_directory) =
+        astro_neural_engine_program_cache_directory.parent()
+        && model_directory
+            .parent()
+            .and_then(Path::file_name)
+            .and_then(std::ffi::OsStr::to_str)
+            == Some(NEURAL_ENGINE_PROGRAM_ROOT_DIRECTORY_NAME)
+    {
+        model_directory.join(ANE_SIDECAR_PROGRAM_SUBDIRECTORY_NAME)
+    } else {
+        astro_neural_engine_program_cache_directory.to_path_buf()
+    };
+    base_directory.join(entry_name)
 }
 
 fn resolve_compiled_vision_program_cache_path(
@@ -553,8 +623,9 @@ fn resolve_compiled_vision_program_cache_path(
     if let Some(astro_neural_engine_program_cache_root) =
         astro_neural_engine_program_cache_directory
     {
-        return Ok(program_cache_entry_directory(
+        return Ok(sidecar_program_cache_entry_directory(
             astro_neural_engine_program_cache_root,
+            ANE_VISION_PROGRAM_CACHE_SUBDIRECTORY_PREFIX,
             manifest_sha256,
         )
         .join("vision_tower.mlmodelc"));
