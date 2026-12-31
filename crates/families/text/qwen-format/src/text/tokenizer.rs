@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{PerformanceAttribution, PerformanceOperation, TextInferenceRequest};
 
-use super::{Qwen3_5ImageProcessor, Qwen3_5PromptRenderer, ValidatedQwen3_5Artifact};
+use super::{Qwen3_5ImageProcessor, Qwen3_5PromptRenderer, QwenFormatArtifact};
 
 use super::context_token_validation;
 use super::qwen4_prompt::{Qwen4PromptEncoder, Qwen4PromptSegment};
@@ -187,7 +187,7 @@ impl Qwen3_5Tokenizer {
 
     /// Loads only tokenizer bytes retained by the complete validated artifact.
     pub fn from_validated_artifact(
-        validated_artifact: &ValidatedQwen3_5Artifact,
+        validated_artifact: &impl QwenFormatArtifact,
     ) -> Result<Self, Qwen3_5TokenizerError> {
         Self::from_validated_artifact_with_maximum_context_tokens(
             validated_artifact,
@@ -200,7 +200,7 @@ impl Qwen3_5Tokenizer {
     /// native maximum position count so configured softness never exceeds the
     /// model's real capability.
     pub fn from_validated_artifact_with_maximum_context_tokens(
-        validated_artifact: &ValidatedQwen3_5Artifact,
+        validated_artifact: &impl QwenFormatArtifact,
         maximum_context_tokens: u32,
     ) -> Result<Self, Qwen3_5TokenizerError> {
         let image_processor = Qwen3_5ImageProcessor::from_validated_artifact(validated_artifact);

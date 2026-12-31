@@ -13,7 +13,6 @@ use runtime_integration::{MlxRuntime, MlxRuntimeError};
 use super::full_attention_projection::full_attention_split_widths;
 use crate::astro_decoder_state_cache::FullAttentionKeyValueState;
 use crate::model::base::Qwen3_5ModelBase;
-use crate::model::differentiable_attention::{Qwen3_5AttentionKernel, plain_operation_attention};
 use crate::model::full_attention_validation::{
     validate_full_attention_arguments, validate_full_attention_output_gate,
     validate_full_attention_qkv_arguments,
@@ -37,7 +36,6 @@ pub fn qwen3_5_full_attention_step(
     active_values: &MlxArray,
     output_gate: &MlxArray,
     attention_scale: f32,
-    attention_kernel: Qwen3_5AttentionKernel,
 ) -> Result<MlxArray, MlxRuntimeError> {
     // Fail early with an engine error if the tensors cannot represent the
     // matrix operations below. This is more informative than a native failure.
@@ -54,10 +52,10 @@ pub fn qwen3_5_full_attention_step(
     let is_causal = attention_shape.query_token_count > 1;
     let attention_output = attended_values(
         runtime,
-        attention_kernel,
         is_causal,
         rotated_queries,
-        (active_keys, active_values),
+        active_keys,
+        active_values,
         attention_scale,
     )?;
 
@@ -127,36 +125,8 @@ pub struct RotatedFullAttentionWithGate<'a> {
     pub output_gate: FullAttentionOutputGate<'a>,
 }
 
-/// `softmax(Q·Kᵀ · scale) · V` with the chosen kernels.
-fn attended_values(
-    runtime: &MlxRuntime,
-    attention_kernel: Qwen3_5AttentionKernel,
-    is_causal: bool,
-    rotated_queries: &MlxArray,
-    (active_keys, active_values): (&MlxArray, &MlxArray),
-    attention_scale: f32,
-) -> Result<MlxArray, MlxRuntimeError> {
-    match attention_kernel {
-        Qwen3_5AttentionKernel::Fused => fused_attention(
-            runtime,
-            is_causal,
-            rotated_queries,
-            active_keys,
-            active_values,
-            attention_scale,
-        ),
-        Qwen3_5AttentionKernel::PlainOperations => plain_operation_attention(
-            runtime,
-            rotated_queries,
-            active_keys,
-            active_values,
-            attention_scale,
-        ),
-    }
-}
-
 /// MLX's fused attention, as serving runs it.
-fn fused_attention(
+fn attended_values(
     runtime: &MlxRuntime,
     is_causal: bool,
     rotated_queries: &MlxArray,
@@ -505,9 +475,7 @@ impl Qwen3_5ModelBase {
         rotary_dimension: i32,
         rope_offset_tokens: i32,
     ) -> Result<Option<FusedQkvNormRopeGateOutput>, TextExecutionError> {
-        if self.attention_kernel() != Qwen3_5AttentionKernel::Fused
-            || self.target_rope_scaling.is_some()
-        {
+        if self.target_rope_scaling.is_some() {
             return Ok(None);
         }
         let (Some(precomputed), Some(kernels)) =
@@ -549,9 +517,7 @@ impl Qwen3_5ModelBase {
         rotary_dimension: i32,
         rope_offset_tokens: i32,
     ) -> Result<Option<(MlxArray, MlxArray)>, TextExecutionError> {
-        if self.attention_kernel() != Qwen3_5AttentionKernel::Fused
-            || self.target_rope_scaling.is_some()
-        {
+        if self.target_rope_scaling.is_some() {
             return Ok(None);
         }
         let Some(kernels) = self.fused_norm_rope_and_gate_kernels.as_ref() else {
@@ -597,10 +563,10 @@ impl Qwen3_5ModelBase {
         let is_causal = attention_shape.query_token_count > 1;
         let attended = attended_values(
             &self.runtime,
-            self.attention_kernel(),
             is_causal,
             rotated_queries,
-            (active_keys, active_values),
+            active_keys,
+            active_values,
             score_scale,
         )?;
         let resolved_gate = self.resolve_full_attention_output_gate(

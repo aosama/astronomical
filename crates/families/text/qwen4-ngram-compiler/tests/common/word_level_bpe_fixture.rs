@@ -8,7 +8,7 @@ use qwen4_ngram_store::config::Qwen4CheckpointConfig;
 use qwen4_ngram_store::ngram_shard_io::NgramShardFileStore;
 use qwen4_ngram_store::safetensors_index::SafetensorsShardMap;
 use qwen4_ngram_store::test_support::write_synthetic_qwen4_checkpoint;
-use qwen4_ngram_store::tokenizer::TiktokenBpe;
+use qwen4_ngram_store::tokenizer::{TiktokenBpe, load_tiktoken_bpe_from_model_directory};
 use serde_json::json;
 
 pub fn build_word_level_bpe_fixture(
@@ -17,8 +17,8 @@ pub fn build_word_level_bpe_fixture(
     let config = write_synthetic_qwen4_checkpoint(dir);
     write_bpe_ranks_and_special_tokens(dir);
     let shard_map = SafetensorsShardMap::open(dir).expect("open shard map");
-    let tokenizer =
-        TiktokenBpe::from_model_directory(dir, config.vocabulary_size).expect("load tokenizer");
+    let tokenizer = load_tiktoken_bpe_from_model_directory(dir, config.vocabulary_size)
+        .expect("load tokenizer");
     let store = NgramShardFileStore::open(&config, &shard_map, true).expect("open store");
     (config, tokenizer, store)
 }

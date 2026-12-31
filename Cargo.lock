@@ -466,11 +466,14 @@ checksum = "9330f8b2ff13f34540b44e946ef35111825727b38d33286ef986142615121801"
 name = "chat-protocol"
 version = "0.2.184"
 dependencies = [
+ "base64 0.23.1",
+ "fancy-regex 0.22.0",
  "ipc-protocol",
  "minijinja",
  "serde",
  "serde_json",
  "tempfile",
+ "thiserror",
  "tokenizers",
  "tracing",
 ]
@@ -2152,6 +2155,7 @@ dependencies = [
  "model-discovery",
  "model-primitives",
  "prism-hadamard",
+ "qwen-format",
  "qwen4-ngram-store",
  "runtime-integration",
  "safetensors",
@@ -2171,17 +2175,48 @@ dependencies = [
 name = "qwen-decision-backbone"
 version = "0.2.184"
 dependencies = [
+ "artifact-validation",
  "decision-contract",
  "decision-models",
  "decision-training",
+ "engine-core",
+ "memory-policy",
  "mlx-bridge",
  "model-primitives",
- "qwen-backbone",
+ "qwen-format",
  "runtime-integration",
  "serde_json",
  "serial_test",
  "tempfile",
+ "text-generation",
  "tokenizers",
+]
+
+[[package]]
+name = "qwen-format"
+version = "0.2.184"
+dependencies = [
+ "artifact-validation",
+ "base64 0.23.1",
+ "chat-protocol",
+ "engine-core",
+ "image",
+ "ipc-protocol",
+ "memory-policy",
+ "mlx-bridge",
+ "model-primitives",
+ "runtime-integration",
+ "safetensors",
+ "serde",
+ "serde_json",
+ "serial_test",
+ "sha2",
+ "tempfile",
+ "test-harness",
+ "text-generation",
+ "thiserror",
+ "tokenizers",
+ "tracing",
 ]
 
 [[package]]
@@ -2302,6 +2337,7 @@ name = "qwen4-ngram-store"
 version = "0.2.184"
 dependencies = [
  "base64 0.23.1",
+ "chat-protocol",
  "fancy-regex 0.22.0",
  "lowercase-hex",
  "ngram-database-contract",

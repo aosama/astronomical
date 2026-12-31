@@ -44,5 +44,5 @@ pub use tokenizer::Qwen3_5Tokenizer;
 pub use tokenizer_backend::TokenizerBackend;
 pub use tokenizer_error::Qwen3_5TokenizerError;
 
-pub use super::artifacts::ValidatedQwen3_5Artifact;
+pub use super::artifacts::QwenFormatArtifact;
 pub use super::vision::{ProcessedImage, Qwen3_5ImageProcessingError, Qwen3_5ImageProcessor};

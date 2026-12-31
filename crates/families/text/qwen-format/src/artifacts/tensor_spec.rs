@@ -172,7 +172,7 @@ fn append_qwen3_5_decoder_layer_tensor_profiles(
     Ok(())
 }
 
-pub(super) fn append_qwen3_5_moe_feed_forward_tensor_profiles(
+pub fn append_qwen3_5_moe_feed_forward_tensor_profiles(
     tensor_profiles: &mut Vec<TensorProfile>,
     decoder_layer_prefix: &str,
     hidden_size: usize,
@@ -322,7 +322,7 @@ fn is_sparse_selected_expert_tensor_name(tensor_name: &str) -> bool {
     tensor_name.contains(".mlp.switch_mlp.")
 }
 
-pub(super) fn append_qwen3_5_full_attention_tensor_profiles(
+pub fn append_qwen3_5_full_attention_tensor_profiles(
     tensor_profiles: &mut Vec<TensorProfile>,
     layer_prefix: &str,
     hidden_size: usize,

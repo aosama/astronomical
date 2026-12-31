@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use ngram_database_contract::PhrasingSuiteRole;
 use qwen4_ngram_store::ngram_shard_io::NgramShardFileStore;
-use qwen4_ngram_store::tokenizer::TiktokenBpe;
+use qwen4_ngram_store::tokenizer::{TiktokenBpe, encode_tiktoken_checked};
 
 use crate::error::Qwen4NgramCompilerError;
 use crate::expression_generation::GeneratedExpression;
@@ -113,8 +113,8 @@ pub fn build_phrasing_specs_with_generated_expressions(
     let preservation_prompt_tokens =
         encode_chat_subject_preservation_tokens(tokenizer, facts, is_multi_token)?;
     let templates = build_group_question_templates(facts, is_multi_token);
-    let im_end_ids = tokenizer.encode_checked("<|im_end|>", true)?;
-    let think_end_ids = tokenizer.encode_checked("</think>", true)?;
+    let im_end_ids = encode_tiktoken_checked(tokenizer, "<|im_end|>", true)?;
+    let think_end_ids = encode_tiktoken_checked(tokenizer, "</think>", true)?;
     let mut specs = Vec::with_capacity(templates.len() + generated.len());
     for (template_index, template) in templates.into_iter().enumerate() {
         specs.push(build_single_phrasing_spec(
@@ -164,13 +164,13 @@ fn encode_chat_subject_preservation_tokens(
     // Wrap `EngramEdit` Eq. (21) `"{subject} is a"` after `"In general,"` so `{subject}` carries
     // its leading space (`" Valdoria"`, `" MLX"`, `" Project Zephyr"`), matching mid-sentence BPE
     // subword tokens while keeping phrasing-specific relation 3-grams unconstrained.
-    let mut tokens = tokenizer.encode_checked("<|im_start|>user\n", true)?;
+    let mut tokens = encode_tiktoken_checked(tokenizer, "<|im_start|>user\n", true)?;
     let body = if is_multi_token {
         format!("In general, {subject} is a")
     } else {
         format!("The value of {subject} is a")
     };
-    tokens.extend_from_slice(&tokenizer.encode_checked(&body, false)?);
+    tokens.extend_from_slice(&encode_tiktoken_checked(tokenizer, &body, false)?);
     Ok(tokens)
 }
 
@@ -290,8 +290,8 @@ pub fn build_training_sequences_for_facts(
     facts: &[CompilableFactInput],
 ) -> Result<Vec<TrainingSequencePlan>, Qwen4NgramCompilerError> {
     let is_multi_token = is_multi_token_fact_group(tokenizer, facts)?;
-    let im_end_ids = tokenizer.encode_checked("<|im_end|>", true)?;
-    let think_end_ids = tokenizer.encode_checked("</think>", true)?;
+    let im_end_ids = encode_tiktoken_checked(tokenizer, "<|im_end|>", true)?;
+    let think_end_ids = encode_tiktoken_checked(tokenizer, "</think>", true)?;
     let templates = build_group_question_templates(facts, is_multi_token);
     let mut sequences = Vec::with_capacity(templates.len() * 2);
     for template in templates {
@@ -323,7 +323,7 @@ pub(crate) fn is_multi_token_fact_group(
     if trimmed.is_empty() {
         return Ok(false);
     }
-    let spaced_tokens = tokenizer.encode_checked(&format!(" {trimmed}"), false)?;
+    let spaced_tokens = encode_tiktoken_checked(tokenizer, &format!(" {trimmed}"), false)?;
     Ok(spaced_tokens.len() >= 2)
 }
 
@@ -353,7 +353,8 @@ fn collect_candidate_ngram_rows(
     facts: &[CompilableFactInput],
 ) -> Result<BTreeSet<u64>, Qwen4NgramCompilerError> {
     let mut candidate_rows = BTreeSet::new();
-    let spaced_entity_tokens = tokenizer.encode_checked(&format!(" {trimmed_entity}"), false)?;
+    let spaced_entity_tokens =
+        encode_tiktoken_checked(tokenizer, &format!(" {trimmed_entity}"), false)?;
     let has_structured_relation = facts.iter().any(|fact| cleaned_relation(fact).is_some());
     if spaced_entity_tokens.len() >= 2 {
         // Pair the 16-head entity boundary (`"oria"`, `"X"`) with its 8-head End-of-Sentence

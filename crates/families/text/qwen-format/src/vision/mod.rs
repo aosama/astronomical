@@ -65,7 +65,7 @@ pub use visual_embeddings::{
 };
 
 #[cfg(feature = "direct-mlx")]
-pub use super::artifacts::ValidatedQwen3_5Artifact;
+pub use super::artifacts::QwenVisionSidecarArtifact;
 pub use super::configuration::Qwen3_5ConfigError;
 #[cfg(feature = "direct-mlx")]
 pub use text_generation::execution_error::TextExecutionError;

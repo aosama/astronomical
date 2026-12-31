@@ -87,7 +87,7 @@ impl<Spec: QwenDecisionFamilySpec> DecisionFamily for QwenDecisionFamilyAdapter<
     }
 
     fn runtime_mut(loaded_state: &mut Spec::LoadedState) -> &mut MlxRuntime {
-        &mut loaded_state.decision_backbone_mut().model.base.runtime
+        loaded_state.decision_backbone_mut().model.runtime_mut()
     }
 
     fn admit_decision<'loaded>(

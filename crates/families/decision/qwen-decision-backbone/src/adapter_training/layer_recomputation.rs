@@ -26,11 +26,11 @@ use mlx_bridge::{MlxArray, MlxArrayVector, MlxCError, MlxClosure};
 
 use crate::decision_models::decision_adapters::AdapterTarget;
 use crate::decision_models::forward_pass_planning::pass_exceeds_budget;
+use crate::dense_backbone::{DecoderLayerRecomputation, DenseLayerAdditions, DenseQwenModel};
 use crate::linear_adapters::LinearAdapters;
 use crate::qwen_backbone::HoldsDecisionBackbone;
-use crate::qwen3_5_core::model::layer_additions::Qwen3_5LayerAdditions;
-use crate::qwen3_5_core::model_math::differentiable_gated_delta::DifferentiableGatedDelta;
-use qwen_backbone::{DecoderLayerRecomputation, Qwen3_5TextModel, TextExecutionError};
+use model_primitives::gated_delta::differentiable_gated_delta::DifferentiableGatedDelta;
+use text_generation::execution_error::TextExecutionError;
 
 /// Every decoder layer of a decision model's backbone, recomputed during
 /// the backward pass.
@@ -218,7 +218,7 @@ impl LayerRun {
             model,
             outer_additions: model.layer_additions_in_force(),
         };
-        model.set_layer_additions(Some(Rc::new(Qwen3_5LayerAdditions {
+        model.set_layer_additions(Some(Rc::new(DenseLayerAdditions {
             adapters: layer_adapters,
             differentiable_recurrence: self.differentiable_recurrence.clone(),
         })));
@@ -231,8 +231,8 @@ impl LayerRun {
 /// Puts the add-ons that were in force back when a recomputed layer ends,
 /// however it ends; otherwise the next layer would run with this one's.
 struct OuterAdditionsRestorer<'model> {
-    model: &'model Qwen3_5TextModel,
-    outer_additions: Option<Rc<Qwen3_5LayerAdditions>>,
+    model: &'model DenseQwenModel,
+    outer_additions: Option<Rc<DenseLayerAdditions>>,
 }
 
 impl Drop for OuterAdditionsRestorer<'_> {

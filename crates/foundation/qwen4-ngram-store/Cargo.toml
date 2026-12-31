@@ -22,6 +22,7 @@ test-support = []
 
 [dependencies]
 base64.workspace = true
+chat-protocol = { path = "../chat-protocol" }
 fancy-regex.workspace = true
 lowercase-hex = { path = "../lowercase-hex" }
 ngram-database-contract = { path = "../../contracts/ngram-database-contract" }

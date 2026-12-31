@@ -21,7 +21,9 @@ use qwen4_ngram_store::disk_inspector::{
 use qwen4_ngram_store::error::Qwen4NgramStoreError;
 use qwen4_ngram_store::ngram_shard_io::NgramShardFileStore;
 use qwen4_ngram_store::safetensors_index::SafetensorsShardMap;
-use qwen4_ngram_store::tokenizer::{Qwen4ChatMessage, TiktokenBpe};
+use qwen4_ngram_store::tokenizer::{
+    Qwen4ChatMessage, TiktokenBpe, load_tiktoken_bpe_from_model_directory,
+};
 use runtime_integration::MlxRuntime;
 
 use crate::error::{Qwen4NgramCompilerError, check_cancellation_flag};
@@ -96,7 +98,7 @@ impl Qwen4NgramCompilerSession {
         let shard_map = SafetensorsShardMap::open(checkpoint_directory)?;
         config.reconcile_unquantized_modules(&shard_map.tensor_names());
         let tokenizer =
-            TiktokenBpe::from_model_directory(checkpoint_directory, config.vocabulary_size)?;
+            load_tiktoken_bpe_from_model_directory(checkpoint_directory, config.vocabulary_size)?;
         let ngram_store = NgramShardFileStore::open(&config, &shard_map, writable)?;
         let catalog = NgramCatalogStore::load_or_empty(catalog_path)?;
         Ok(Self {

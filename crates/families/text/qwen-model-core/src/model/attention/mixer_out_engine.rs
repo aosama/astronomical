@@ -247,8 +247,6 @@ impl Qwen3_5ModelBase {
     ) -> Result<MlxArray, TextExecutionError> {
         if let (Some(layer_index), Some((tile_width, tile_count))) =
             (layer_index, self.active_exact_mixer_out_tiles(query_count))
-            && self.attention_kernel()
-                == crate::model::differentiable_attention::Qwen3_5AttentionKernel::Fused
             && let Some(kernels) = self.fused_norm_rope_and_gate_kernels.as_ref()
             && let Some(channel_major_kernels) = kernels.mixer_out_channel_major_kernels()
             && let Some(channel_major_fp16) = channel_major_kernels

@@ -277,7 +277,6 @@ impl Qwen3_5Model {
                 .query_normalization_scale_weight,
             key_normalization_scale_weight: invariant_linear_scales.key_normalization_scale_weight,
             target_rope_scaling,
-            layer_additions: RefCell::new(None),
         };
         crate::qwen4_exp::accelerators::install_flash_next_model_resources(
             &mut base,

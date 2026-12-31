@@ -13,6 +13,7 @@ pub mod prefill_stops;
 mod python_json;
 pub mod reply_stream;
 pub mod request_limits;
+pub mod tiktoken_bpe;
 pub mod tool_calls;
 pub mod utf8_stream;
 
@@ -34,6 +35,7 @@ pub use request_limits::{
     resolve_effective_output_token_budget, validate_context_window,
     validate_unstructured_chat_request_limits,
 };
+pub use tiktoken_bpe::{TiktokenBpe, TiktokenBpeError};
 pub use tool_calls::{
     DeclaredToolSchemas, build_template_assistant_tool_calls, build_template_tools,
     parse_tool_call_body,

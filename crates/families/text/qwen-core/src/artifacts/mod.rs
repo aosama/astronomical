@@ -8,22 +8,14 @@ pub mod atlas_expert_layer_plans;
 pub mod dense_mtp_head_sidecar;
 #[cfg(any(test, feature = "test-support"))]
 pub mod dense_mtp_head_test_support;
-pub mod dense_tensor_spec;
-#[cfg(feature = "direct-mlx")]
-mod dtype_validation;
 mod folded_ternary_artifact;
 mod memory_geometry_measurements;
 pub mod moe_mtp_head_tensor_spec;
 mod optiq_metadata_validation;
 pub mod quantized_expert_layer_plan;
 pub mod qwen4_exp_mtp_tensor_spec;
-pub mod qwen4_exp_tensor_spec;
 #[cfg(feature = "direct-mlx")]
 pub mod serving_artifact;
-mod shard_index;
-#[cfg(any(test, feature = "test-support"))]
-pub mod shard_index_test_support;
-pub mod tensor_spec;
 mod validated_artifact;
 mod vision_validation;
 
@@ -33,8 +25,6 @@ pub use super::quantizations::producers::optiq::{OptiQMetadata, OptiQMetadataErr
 pub use super::vision::{Qwen3_5VisionConfig, vision_tensor_spec};
 pub use artifact::{Qwen3_5ArtifactValidationError, Qwen3_5ArtifactValidator};
 pub use atlas_expert_layer_plans::expert_layer_plans_for_validated_artifact;
-#[cfg(feature = "direct-mlx")]
-pub use dtype_validation::bound_dtype_matches_profile;
 #[cfg(feature = "direct-mlx")]
 pub use engine_core::expert_paging::{
     ExpertManifestError, QuantizationMode, QuantizedExpertLayerPlan, QuantizedTensorSource,
@@ -55,8 +45,14 @@ pub use model_discovery::families::qwen35::{
 pub use quantized_expert_layer_plan::{
     build_quantized_expert_layer_plan, build_quantized_expert_layer_plans,
 };
-pub use shard_index::{MAXIMUM_INDEX_BYTES, Qwen3_5ArtifactError, Qwen3_5ShardIndex};
-pub use tensor_spec::qwen3_5_language_tensor_profiles;
 #[cfg(feature = "direct-mlx")]
-pub use tensor_spec::qwen3_5_resident_language_tensor_profiles;
+pub use qwen_format::artifacts::bound_dtype_matches_profile;
+#[cfg(feature = "direct-mlx")]
+pub use qwen_format::artifacts::qwen3_5_resident_language_tensor_profiles;
+#[cfg(any(test, feature = "test-support"))]
+pub use qwen_format::artifacts::shard_index_test_support;
+pub use qwen_format::artifacts::{
+    MAXIMUM_INDEX_BYTES, Qwen3_5ArtifactError, Qwen3_5ShardIndex, dense_tensor_spec,
+    qwen3_5_language_tensor_profiles, qwen4_exp_tensor_spec, tensor_spec,
+};
 pub use validated_artifact::ValidatedQwen3_5Artifact;

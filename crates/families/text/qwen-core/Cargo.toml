@@ -19,6 +19,7 @@ workspace = true
 [features]
 default = []
 direct-mlx = [
+    "qwen-format/direct-mlx",
     "text-generation/direct-mlx",
     "dep:runtime-integration",
     "dep:mlx-bridge",
@@ -27,7 +28,7 @@ direct-mlx = [
     "model-primitives/direct-mlx",
     "artifact-validation/direct-mlx",
 ]
-test-support = ["dep:test-harness"]
+test-support = ["dep:test-harness", "qwen-format/test-support"]
 
 [dependencies]
 artifact-validation = { path = "../../../foundation/artifact-validation" }
@@ -41,6 +42,7 @@ mlx-bridge = { workspace = true, optional = true }
 model-discovery = { path = "../../../foundation/model-discovery" }
 model-primitives = { path = "../../../engine/model-primitives" }
 prism-hadamard = { path = "../../../weight-formats/prism-hadamard" }
+qwen-format = { path = "../qwen-format" }
 qwen4-ngram-store = { path = "../../../foundation/qwen4-ngram-store" }
 runtime-integration = { path = "../../../hardware/runtime-integration", features = ["mlx"], optional = true }
 test-harness = { path = "../../../../verification/test-harness", features = ["test-fixtures"], optional = true }

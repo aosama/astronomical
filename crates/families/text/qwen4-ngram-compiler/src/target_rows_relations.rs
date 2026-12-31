@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use qwen4_ngram_store::ngram_shard_io::NgramShardFileStore;
-use qwen4_ngram_store::tokenizer::TiktokenBpe;
+use qwen4_ngram_store::tokenizer::{TiktokenBpe, encode_tiktoken_checked};
 
 use crate::error::Qwen4NgramCompilerError;
 use crate::target_rows::CompilableFactInput;
@@ -25,7 +25,7 @@ pub(crate) fn collect_preposition_trigram_rows(
     prefixes: &[&str],
     destination: &mut BTreeSet<u64>,
 ) -> Result<(), Qwen4NgramCompilerError> {
-    let entity_tokens = tokenizer.encode_checked(&format!(" {entity}"), false)?;
+    let entity_tokens = encode_tiktoken_checked(tokenizer, &format!(" {entity}"), false)?;
     if entity_tokens.is_empty() {
         return Ok(());
     }
@@ -47,7 +47,7 @@ pub(crate) fn collect_preposition_trigram_rows(
         && leading_alpha_chars >= 4;
     for raw_prefix in prefixes {
         let trimmed_prefix = raw_prefix.trim_end();
-        let prefix_tokens = tokenizer.encode_checked(trimmed_prefix, false)?;
+        let prefix_tokens = encode_tiktoken_checked(tokenizer, trimmed_prefix, false)?;
         if prefix_tokens.is_empty() {
             continue;
         }
@@ -92,7 +92,7 @@ pub(crate) fn collect_possessive_rows(
     destination: &mut BTreeSet<u64>,
 ) -> Result<(), Qwen4NgramCompilerError> {
     for possessive in possessive_forms_for_entity(entity) {
-        let bare_possessive = tokenizer.encode_checked(&format!(" {possessive}"), false)?;
+        let bare_possessive = encode_tiktoken_checked(tokenizer, &format!(" {possessive}"), false)?;
         if include_bigram_on_apostrophe && bare_possessive.len() >= 2 {
             insert_hits_at_position(
                 ngram_store,
@@ -113,7 +113,7 @@ pub(crate) fn collect_possessive_rows(
         }
         for prefix in [" is ", " me "] {
             let prefixed_possessive =
-                tokenizer.encode_checked(&format!("{prefix}{possessive}"), false)?;
+                encode_tiktoken_checked(tokenizer, &format!("{prefix}{possessive}"), false)?;
             if prefixed_possessive.len() >= 3 {
                 insert_hits_at_position(
                     ngram_store,
@@ -134,7 +134,7 @@ pub(crate) fn collect_single_token_attribute_rows(
     entity: &str,
     destination: &mut BTreeSet<u64>,
 ) -> Result<(), Qwen4NgramCompilerError> {
-    let of_entity_tokens = tokenizer.encode_checked(&format!(" of {entity}"), false)?;
+    let of_entity_tokens = encode_tiktoken_checked(tokenizer, &format!(" of {entity}"), false)?;
     if of_entity_tokens.len() >= 2 {
         insert_hits_at_position(
             ngram_store,
@@ -160,7 +160,8 @@ pub(crate) fn collect_single_token_freeform_rows(
     destination: &mut BTreeSet<u64>,
 ) -> Result<(), Qwen4NgramCompilerError> {
     for prefix in [" about ", " is ", " of ", "\n"] {
-        let prefixed_tokens = tokenizer.encode_checked(&format!("{prefix}{entity}"), false)?;
+        let prefixed_tokens =
+            encode_tiktoken_checked(tokenizer, &format!("{prefix}{entity}"), false)?;
         if prefixed_tokens.len() >= 2 {
             insert_hits_at_position(
                 ngram_store,
@@ -193,9 +194,10 @@ pub(crate) fn collect_entity_relation_rows(
     destination: &mut BTreeSet<u64>,
 ) -> Result<(), Qwen4NgramCompilerError> {
     if entity_token_len == 1 {
-        let rel_of_prefix_tokens = tokenizer.encode_checked(&format!(" {relation} of"), false)?;
+        let rel_of_prefix_tokens =
+            encode_tiktoken_checked(tokenizer, &format!(" {relation} of"), false)?;
         let rel_of_entity_tokens =
-            tokenizer.encode_checked(&format!(" {relation} of {entity}"), false)?;
+            encode_tiktoken_checked(tokenizer, &format!(" {relation} of {entity}"), false)?;
         if rel_of_entity_tokens.len() > rel_of_prefix_tokens.len()
             && rel_of_prefix_tokens.len() >= 2
         {
@@ -209,9 +211,10 @@ pub(crate) fn collect_entity_relation_rows(
         }
     }
     for possessive in possessive_forms_for_entity(entity) {
-        let poss_prefix_tokens = tokenizer.encode_checked(&format!(" {possessive}"), false)?;
+        let poss_prefix_tokens =
+            encode_tiktoken_checked(tokenizer, &format!(" {possessive}"), false)?;
         let poss_rel_stem = format!(" {possessive} {relation}");
-        let poss_rel_tokens = tokenizer.encode_checked(&poss_rel_stem, false)?;
+        let poss_rel_tokens = encode_tiktoken_checked(tokenizer, &poss_rel_stem, false)?;
         if poss_rel_tokens.len() > poss_prefix_tokens.len() && poss_prefix_tokens.len() >= 2 {
             insert_hits_at_position(
                 ngram_store,
@@ -257,9 +260,9 @@ fn collect_adjacent_entity_relation_rows(
     entity_token_len: usize,
     destination: &mut BTreeSet<u64>,
 ) -> Result<(), Qwen4NgramCompilerError> {
-    let entity_prefix_tokens = tokenizer.encode_checked(&format!(" {entity}"), false)?;
+    let entity_prefix_tokens = encode_tiktoken_checked(tokenizer, &format!(" {entity}"), false)?;
     let adjacent_stem = format!(" {entity} {relation}");
-    let adjacent_tokens = tokenizer.encode_checked(&adjacent_stem, false)?;
+    let adjacent_tokens = encode_tiktoken_checked(tokenizer, &adjacent_stem, false)?;
     if adjacent_tokens.len() <= entity_prefix_tokens.len() {
         return Ok(());
     }
@@ -326,9 +329,12 @@ fn collect_single_token_determiner_rows(
 ) -> Result<(), Qwen4NgramCompilerError> {
     for determiner in [" the ", " current ", " latest "] {
         let det_entity_tokens =
-            tokenizer.encode_checked(&format!("{determiner}{entity}"), false)?;
-        let det_full_tokens =
-            tokenizer.encode_checked(&format!("{determiner}{entity} {relation}"), false)?;
+            encode_tiktoken_checked(tokenizer, &format!("{determiner}{entity}"), false)?;
+        let det_full_tokens = encode_tiktoken_checked(
+            tokenizer,
+            &format!("{determiner}{entity} {relation}"),
+            false,
+        )?;
         if det_full_tokens.len() > det_entity_tokens.len() && det_entity_tokens.len() >= 2 {
             insert_hits_at_position(
                 ngram_store,
@@ -367,8 +373,8 @@ fn append_stem_terminal_and_im_end_trigrams(
     destination: &mut BTreeSet<u64>,
 ) -> Result<(), Qwen4NgramCompilerError> {
     append_terminal_trigram_hits(tokenizer, ngram_store, stem, destination)?;
-    let mut stem_im_end = tokenizer.encode_checked(stem, false)?;
-    let im_end_ids = tokenizer.encode_checked("<|im_end|>", true)?;
+    let mut stem_im_end = encode_tiktoken_checked(tokenizer, stem, false)?;
+    let im_end_ids = encode_tiktoken_checked(tokenizer, "<|im_end|>", true)?;
     if stem_im_end.len() >= 2 && !im_end_ids.is_empty() {
         stem_im_end.extend_from_slice(&im_end_ids);
         insert_hits_at_position(
@@ -390,7 +396,7 @@ fn append_terminal_trigram_hits(
     destination: &mut BTreeSet<u64>,
 ) -> Result<(), Qwen4NgramCompilerError> {
     for punct in ["?", "."] {
-        let suffixed = tokenizer.encode_checked(&format!("{stem}{punct}"), false)?;
+        let suffixed = encode_tiktoken_checked(tokenizer, &format!("{stem}{punct}"), false)?;
         if suffixed.len() >= 3 {
             insert_hits_at_position(
                 ngram_store,
@@ -412,7 +418,7 @@ fn append_terminal_trigram_hits_at(
     destination: &mut BTreeSet<u64>,
 ) -> Result<(), Qwen4NgramCompilerError> {
     for punct in ["?", "."] {
-        let suffixed = tokenizer.encode_checked(&format!("{stem}{punct}"), false)?;
+        let suffixed = encode_tiktoken_checked(tokenizer, &format!("{stem}{punct}"), false)?;
         if suffixed.len() > expected_position {
             insert_hits_at_position(
                 ngram_store,

@@ -23,10 +23,10 @@ pub use qwen_backbone::model::{
 };
 #[cfg(feature = "direct-mlx")]
 pub use qwen_backbone::{
-    AstroExpertCache, DecoderLayerRecomputation, ExpertPagingError,
-    PagedForwardMissingRouteCollector, PagedRouteValidationOutcome, Qwen3_5ExpertPager,
-    Qwen3_5MoEPagedExecutionMode, Qwen3_5TextModel, ValidatedQwen3_5Artifact,
-    build_source_manifests, contiguous_selected_runs, model,
+    AstroExpertCache, ExpertPagingError, PagedForwardMissingRouteCollector,
+    PagedRouteValidationOutcome, Qwen3_5ExpertPager, Qwen3_5MoEPagedExecutionMode,
+    Qwen3_5TextModel, ValidatedQwen3_5Artifact, build_source_manifests, contiguous_selected_runs,
+    model,
 };
 pub use qwen_backbone::{
     ORNITH_1_0_35B_OPTIQ_4BIT_MODEL_ID, ORNITH_1_0_35B_OPTIQ_4BIT_REVISION, RouteObservationRecord,

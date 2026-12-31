@@ -278,7 +278,7 @@ impl<'model> SharedProjectionSource<'model> {
         &self,
         projection: &Qwen3_5DenseProjection,
     ) -> Result<MlxArray, TextExecutionError> {
-        let base_output = match &projection.storage {
+        Ok(match &projection.storage {
             Qwen3_5ProjectionStorage::HadamardRotated(rotated) => {
                 let rotated_rows = self.rotated_for(&rotated.rotation)?;
                 self.model.bound_linear(&rotated_rows, &rotated.weights)?
@@ -297,9 +297,7 @@ impl<'model> SharedProjectionSource<'model> {
                     description: "a projection fused into its sibling group cannot be invoked individually",
                 });
             }
-        };
-        self.model
-            .with_layer_add_on(&projection.module_name, self.activations, base_output)
+        })
     }
 
     fn project_plain_register_ordered(
@@ -562,8 +560,7 @@ impl Qwen3_5LinearWeights for Qwen3_5DenseProjection {
         model: &Qwen3_5ModelBase,
         activations: &MlxArray,
     ) -> Result<MlxArray, TextExecutionError> {
-        let base_output = self.stored_weights_output(model, activations)?;
-        model.with_layer_add_on(&self.module_name, activations, base_output)
+        self.stored_weights_output(model, activations)
     }
 }
 

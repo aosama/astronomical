@@ -1,0 +1,23 @@
+mod artifact_traits;
+pub mod dense_tensor_spec;
+#[cfg(feature = "direct-mlx")]
+mod dtype_validation;
+pub mod qwen4_exp_tensor_spec;
+mod shard_index;
+#[cfg(any(test, feature = "test-support"))]
+pub mod shard_index_test_support;
+pub mod tensor_spec;
+
+pub use super::configuration::{Qwen3_5Config, Qwen3_5ConfigError, Qwen3_5FeedForwardArchitecture};
+pub use super::quantizations;
+pub use super::quantizations::producers::optiq::{OptiQMetadata, OptiQMetadataError};
+pub use super::vision::{Qwen3_5VisionConfig, vision_tensor_spec};
+pub use artifact_traits::QwenFormatArtifact;
+#[cfg(feature = "direct-mlx")]
+pub use artifact_traits::QwenVisionSidecarArtifact;
+#[cfg(feature = "direct-mlx")]
+pub use dtype_validation::bound_dtype_matches_profile;
+pub use shard_index::{MAXIMUM_INDEX_BYTES, Qwen3_5ArtifactError, Qwen3_5ShardIndex};
+pub use tensor_spec::qwen3_5_language_tensor_profiles;
+#[cfg(feature = "direct-mlx")]
+pub use tensor_spec::qwen3_5_resident_language_tensor_profiles;

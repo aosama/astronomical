@@ -106,13 +106,13 @@ impl Qwen3_5ImageProcessor {
     /// pre-baked Neural Engine vision sidecar.
     #[must_use]
     pub fn from_validated_artifact(
-        validated_artifact: &crate::artifacts::ValidatedQwen3_5Artifact,
+        validated_artifact: &impl crate::artifacts::QwenFormatArtifact,
     ) -> Option<Self> {
         let vision_config = validated_artifact.vision_config()?;
-        match validated_artifact.ane_vision_sidecar() {
-            Some(sidecar) => Some(Self::from_vision_config_with_maximum_pixels(
+        match validated_artifact.max_vision_pixel_budget() {
+            Some(max_pixel_budget) => Some(Self::from_vision_config_with_maximum_pixels(
                 vision_config,
-                sidecar.manifest.max_pixel_budget(),
+                max_pixel_budget,
             )),
             None => Some(Self::from_vision_config(vision_config)),
         }

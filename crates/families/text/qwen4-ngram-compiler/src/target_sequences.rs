@@ -1,7 +1,7 @@
 //! Supervision sequence encoders (`Off`, `High`, and offline multi-turn context) and phrasing templates.
 
 use qwen4_ngram_store::tokenizer::{
-    Qwen4ChatMessage, Qwen4ChatRole, Qwen4PromptEncoder, TiktokenBpe,
+    Qwen4ChatMessage, Qwen4ChatRole, Qwen4PromptEncoder, TiktokenBpe, encode_tiktoken_checked,
 };
 
 use crate::error::Qwen4NgramCompilerError;
@@ -58,7 +58,7 @@ pub(crate) fn encode_direct_training_sequence(
     let modes = encode_four_mode_prompts(tokenizer, question_text)?;
     let mut token_ids = modes.turn1_off;
     let answer_start_index = token_ids.len();
-    let answer_ids = tokenizer.encode_checked(expected_reply, false)?;
+    let answer_ids = encode_tiktoken_checked(tokenizer, expected_reply, false)?;
     token_ids.extend_from_slice(&answer_ids);
     token_ids.extend_from_slice(im_end_ids);
     Ok(TrainingSequencePlan {
@@ -159,8 +159,8 @@ fn append_thinking_and_visible_target(
     // than fighting a 40-logit RLHF penalty on bare `<think>{reply}</think>`.
     let thought_body =
         format!("The user asks a direct question: {expected_reply} Just answer directly.");
-    let thought_ids = tokenizer.encode_checked(&thought_body, false)?;
-    let reply_ids = tokenizer.encode_checked(expected_reply, false)?;
+    let thought_ids = encode_tiktoken_checked(tokenizer, &thought_body, false)?;
+    let reply_ids = encode_tiktoken_checked(tokenizer, expected_reply, false)?;
     token_ids.extend_from_slice(&thought_ids);
     token_ids.extend_from_slice(think_end_ids);
     token_ids.extend_from_slice(&reply_ids);

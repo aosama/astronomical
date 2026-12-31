@@ -10,6 +10,7 @@
 
 mod bounded_safetensors;
 mod error;
+mod model_identity;
 mod raw_safetensors_inventory;
 mod required_files;
 mod safetensors_dtype;
@@ -23,6 +24,7 @@ pub use bounded_safetensors::{
     PartialProfileMetadata, validate_bounded_safetensors_with_partial_profiles,
 };
 pub use error::ArtifactValidationError;
+pub use model_identity::{leaf_model_id, resolve_model_id};
 pub use raw_safetensors_inventory::{
     RawSafetensorsInventory, RawSafetensorsTensorDescriptor, read_raw_safetensors_inventory,
 };

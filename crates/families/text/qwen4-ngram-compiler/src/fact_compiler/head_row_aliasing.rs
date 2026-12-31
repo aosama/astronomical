@@ -129,7 +129,7 @@ pub(crate) fn build_byte_level_ngram_fixture(
     use base64::Engine as _;
     use qwen4_ngram_store::safetensors_index::SafetensorsShardMap;
     use qwen4_ngram_store::test_support::write_synthetic_qwen4_checkpoint;
-    use qwen4_ngram_store::tokenizer::TiktokenBpe;
+    use qwen4_ngram_store::tokenizer::load_tiktoken_bpe_from_model_directory;
 
     let config = write_synthetic_qwen4_checkpoint(dir);
     let mut lines = String::new();
@@ -154,7 +154,7 @@ pub(crate) fn build_byte_level_ngram_fixture(
     )
     .expect("tokenizer_config");
     let shard_map = SafetensorsShardMap::open(dir).expect("shards");
-    let tok = TiktokenBpe::from_model_directory(dir, config.vocabulary_size).expect("tok");
+    let tok = load_tiktoken_bpe_from_model_directory(dir, config.vocabulary_size).expect("tok");
     let store = NgramShardFileStore::open(&config, &shard_map, true).expect("store");
     (tok, store)
 }
