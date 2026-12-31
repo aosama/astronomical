@@ -39,7 +39,7 @@ checksum = "683d7910e743518b0e34f1186f92494becacb047c7b6bf616c96772180fef923"
 
 [[package]]
 name = "artifact-validation"
-version = "0.2.183"
+version = "0.2.184"
 dependencies = [
  "config",
  "libc",
@@ -54,7 +54,7 @@ dependencies = [
 
 [[package]]
 name = "astro-expert-cache"
-version = "0.2.183"
+version = "0.2.184"
 dependencies = [
  "engine-core",
  "ipc-protocol",
@@ -72,7 +72,7 @@ dependencies = [
 
 [[package]]
 name = "astronomical-acceptance"
-version = "0.2.183"
+version = "0.2.184"
 dependencies = [
  "astronomical-cli",
  "astronomical-daemon",
@@ -121,7 +121,7 @@ dependencies = [
 
 [[package]]
 name = "astronomical-cli"
-version = "0.2.183"
+version = "0.2.184"
 dependencies = [
  "audio-contract",
  "config",
@@ -146,7 +146,7 @@ dependencies = [
 
 [[package]]
 name = "astronomical-daemon"
-version = "0.2.183"
+version = "0.2.184"
 dependencies = [
  "audio-contract",
  "axum",
@@ -183,7 +183,7 @@ dependencies = [
 
 [[package]]
 name = "astronomical-e2e"
-version = "0.2.183"
+version = "0.2.184"
 dependencies = [
  "astronomical-daemon",
  "base64 0.23.1",
@@ -200,7 +200,7 @@ dependencies = [
 
 [[package]]
 name = "astronomical-inference-worker"
-version = "0.2.183"
+version = "0.2.184"
 dependencies = [
  "astronomical-daemon",
  "config",
@@ -223,7 +223,7 @@ dependencies = [
 
 [[package]]
 name = "astronomical-neural-engine-research"
-version = "0.2.183"
+version = "0.2.184"
 dependencies = [
  "bonsai-ane",
  "cc",
@@ -252,7 +252,7 @@ checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 
 [[package]]
 name = "audio-contract"
-version = "0.2.183"
+version = "0.2.184"
 dependencies = [
  "serde",
  "serde_json",
@@ -384,7 +384,7 @@ dependencies = [
 
 [[package]]
 name = "bonsai-ane"
-version = "0.2.183"
+version = "0.2.184"
 dependencies = [
  "chat-protocol",
  "engine-core",
@@ -465,7 +465,7 @@ checksum = "9330f8b2ff13f34540b44e946ef35111825727b38d33286ef986142615121801"
 
 [[package]]
 name = "chat-protocol"
-version = "0.2.183"
+version = "0.2.184"
 dependencies = [
  "ipc-protocol",
  "minijinja",
@@ -489,7 +489,7 @@ dependencies = [
 
 [[package]]
 name = "clef"
-version = "0.2.183"
+version = "0.2.184"
 dependencies = [
  "decision-contract",
  "decision-models",
@@ -531,7 +531,7 @@ dependencies = [
 
 [[package]]
 name = "config"
-version = "0.2.183"
+version = "0.2.184"
 dependencies = [
  "libc",
  "lowercase-hex",
@@ -680,7 +680,7 @@ dependencies = [
 
 [[package]]
 name = "decision-contract"
-version = "0.2.183"
+version = "0.2.184"
 dependencies = [
  "base64 0.23.1",
  "safetensors",
@@ -691,7 +691,7 @@ dependencies = [
 
 [[package]]
 name = "decision-models"
-version = "0.2.183"
+version = "0.2.184"
 dependencies = [
  "decision-contract",
  "decision-training",
@@ -712,7 +712,7 @@ dependencies = [
 
 [[package]]
 name = "decision-training"
-version = "0.2.183"
+version = "0.2.184"
 dependencies = [
  "decision-contract",
  "safetensors",
@@ -771,7 +771,7 @@ dependencies = [
 
 [[package]]
 name = "download-catalog"
-version = "0.2.183"
+version = "0.2.184"
 dependencies = [
  "config",
  "lowercase-hex",
@@ -789,7 +789,7 @@ checksum = "9e5e8f6c15a24b9a3ee5efec809ccd006d3b30e8b3bb63c39af737c7f87daa1d"
 
 [[package]]
 name = "engine-core"
-version = "0.2.183"
+version = "0.2.184"
 dependencies = [
  "crc32fast",
  "ipc-protocol",
@@ -835,7 +835,7 @@ checksum = "d817e038c30374a4bcb22f94d0a8a0e216958d4c3dcde369b1439fec4bdda6e6"
 
 [[package]]
 name = "expert-atlas"
-version = "0.2.183"
+version = "0.2.184"
 dependencies = [
  "libc",
  "lowercase-hex",
@@ -848,7 +848,7 @@ dependencies = [
 
 [[package]]
 name = "expert-record-reader"
-version = "0.2.183"
+version = "0.2.184"
 dependencies = [
  "cc",
  "libc",
@@ -911,7 +911,7 @@ dependencies = [
 
 [[package]]
 name = "flux2-klein"
-version = "0.2.183"
+version = "0.2.184"
 dependencies = [
  "artifact-validation",
  "image",
@@ -1088,7 +1088,7 @@ checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
 
 [[package]]
 name = "graph-host-step"
-version = "0.2.183"
+version = "0.2.184"
 dependencies = [
  "cc",
  "mlx-bridge",
@@ -1285,7 +1285,7 @@ dependencies = [
 
 [[package]]
 name = "image-generation"
-version = "0.2.183"
+version = "0.2.184"
 dependencies = [
  "artifact-validation",
  "image",
@@ -1324,7 +1324,7 @@ dependencies = [
 
 [[package]]
 name = "inkling2"
-version = "0.2.183"
+version = "0.2.184"
 dependencies = [
  "astro-expert-cache",
  "chat-protocol",
@@ -1349,7 +1349,7 @@ dependencies = [
 
 [[package]]
 name = "ipc-protocol"
-version = "0.2.183"
+version = "0.2.184"
 dependencies = [
  "audio-contract",
  "base64 0.23.1",
@@ -1460,7 +1460,7 @@ dependencies = [
 
 [[package]]
 name = "kev"
-version = "0.2.183"
+version = "0.2.184"
 dependencies = [
  "decision-contract",
  "decision-models",
@@ -1476,7 +1476,7 @@ dependencies = [
 
 [[package]]
 name = "kokoro"
-version = "0.2.183"
+version = "0.2.184"
 dependencies = [
  "audio-contract",
  "config",
@@ -1494,7 +1494,7 @@ dependencies = [
 
 [[package]]
 name = "laya"
-version = "0.2.183"
+version = "0.2.184"
 dependencies = [
  "decision-contract",
  "decision-models",
@@ -1555,7 +1555,7 @@ checksum = "0ceec5bc11778974d1bcb055b18002eba7f4b3518b6a0081b3af5f21666da9ad"
 
 [[package]]
 name = "lowercase-hex"
-version = "0.2.183"
+version = "0.2.184"
 
 [[package]]
 name = "macro_rules_attribute"
@@ -1596,7 +1596,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
 name = "memory-policy"
-version = "0.2.183"
+version = "0.2.184"
 dependencies = [
  "ipc-protocol",
  "serde",
@@ -1607,7 +1607,7 @@ dependencies = [
 
 [[package]]
 name = "metal-kernel-declarations"
-version = "0.2.183"
+version = "0.2.184"
 dependencies = [
  "tempfile",
 ]
@@ -1669,14 +1669,14 @@ dependencies = [
 
 [[package]]
 name = "mlx-c-fork"
-version = "0.2.183"
+version = "0.2.184"
 dependencies = [
  "mlx-bridge",
 ]
 
 [[package]]
 name = "mlx-performance-profiler"
-version = "0.2.183"
+version = "0.2.184"
 dependencies = [
  "cc",
  "mlx-bridge",
@@ -1691,7 +1691,7 @@ dependencies = [
 
 [[package]]
 name = "model-discovery"
-version = "0.2.183"
+version = "0.2.184"
 dependencies = [
  "audio-contract",
  "decision-contract",
@@ -1708,7 +1708,7 @@ dependencies = [
 
 [[package]]
 name = "model-library"
-version = "0.2.183"
+version = "0.2.184"
 dependencies = [
  "bytes",
  "config",
@@ -1733,7 +1733,7 @@ dependencies = [
 
 [[package]]
 name = "model-primitives"
-version = "0.2.183"
+version = "0.2.184"
 dependencies = [
  "libc",
  "memory-policy",
@@ -1751,7 +1751,7 @@ dependencies = [
 
 [[package]]
 name = "model-serving"
-version = "0.2.183"
+version = "0.2.184"
 dependencies = [
  "artifact-validation",
  "audio-contract",
@@ -1792,7 +1792,7 @@ dependencies = [
 
 [[package]]
 name = "modernbert"
-version = "0.2.183"
+version = "0.2.184"
 dependencies = [
  "decision-models",
  "engine-core",
@@ -1841,7 +1841,7 @@ dependencies = [
 
 [[package]]
 name = "native-build"
-version = "0.2.183"
+version = "0.2.184"
 dependencies = [
  "fs4",
  "rustix",
@@ -1851,7 +1851,7 @@ dependencies = [
 
 [[package]]
 name = "neural-engine"
-version = "0.2.183"
+version = "0.2.184"
 dependencies = [
  "cc",
  "mlx-bridge",
@@ -1865,7 +1865,7 @@ dependencies = [
 
 [[package]]
 name = "neural-engine-runtime"
-version = "0.2.183"
+version = "0.2.184"
 dependencies = [
  "base64 0.23.1",
  "config",
@@ -1881,7 +1881,7 @@ dependencies = [
 
 [[package]]
 name = "ngram-database-contract"
-version = "0.2.183"
+version = "0.2.184"
 dependencies = [
  "serde",
  "serde_json",
@@ -1923,7 +1923,7 @@ dependencies = [
 
 [[package]]
 name = "offline-model-tools"
-version = "0.2.183"
+version = "0.2.184"
 dependencies = [
  "artifact-validation",
  "bonsai-ane",
@@ -1994,7 +1994,7 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "phonon"
-version = "0.2.183"
+version = "0.2.184"
 dependencies = [
  "audio-contract",
  "config",
@@ -2062,7 +2062,7 @@ dependencies = [
 
 [[package]]
 name = "prism-hadamard"
-version = "0.2.183"
+version = "0.2.184"
 dependencies = [
  "artifact-validation",
  "safetensors",
@@ -2104,7 +2104,7 @@ dependencies = [
 
 [[package]]
 name = "qwen-backbone"
-version = "0.2.183"
+version = "0.2.184"
 dependencies = [
  "artifact-validation",
  "astro-expert-cache",
@@ -2134,7 +2134,7 @@ dependencies = [
 
 [[package]]
 name = "qwen-core"
-version = "0.2.183"
+version = "0.2.184"
 dependencies = [
  "artifact-validation",
  "base64 0.23.1",
@@ -2167,7 +2167,7 @@ dependencies = [
 
 [[package]]
 name = "qwen-decision-backbone"
-version = "0.2.183"
+version = "0.2.184"
 dependencies = [
  "decision-contract",
  "decision-models",
@@ -2184,7 +2184,7 @@ dependencies = [
 
 [[package]]
 name = "qwen-image-21"
-version = "0.2.183"
+version = "0.2.184"
 dependencies = [
  "artifact-validation",
  "image",
@@ -2209,7 +2209,7 @@ dependencies = [
 
 [[package]]
 name = "qwen-model-core"
-version = "0.2.183"
+version = "0.2.184"
 dependencies = [
  "artifact-validation",
  "config",
@@ -2236,7 +2236,7 @@ dependencies = [
 
 [[package]]
 name = "qwen35"
-version = "0.2.183"
+version = "0.2.184"
 dependencies = [
  "artifact-validation",
  "config",
@@ -2263,7 +2263,7 @@ dependencies = [
 
 [[package]]
 name = "qwen4-flash-next"
-version = "0.2.183"
+version = "0.2.184"
 dependencies = [
  "engine-core",
  "memory-policy",
@@ -2281,7 +2281,7 @@ dependencies = [
 
 [[package]]
 name = "qwen4-ngram-compiler"
-version = "0.2.183"
+version = "0.2.184"
 dependencies = [
  "base64 0.23.1",
  "mlx-bridge",
@@ -2297,7 +2297,7 @@ dependencies = [
 
 [[package]]
 name = "qwen4-ngram-store"
-version = "0.2.183"
+version = "0.2.184"
 dependencies = [
  "base64 0.23.1",
  "fancy-regex 0.22.0",
@@ -2460,7 +2460,7 @@ dependencies = [
 
 [[package]]
 name = "rest-contract"
-version = "0.2.183"
+version = "0.2.184"
 dependencies = [
  "audio-contract",
  "base64 0.23.1",
@@ -2486,7 +2486,7 @@ dependencies = [
 
 [[package]]
 name = "runtime-integration"
-version = "0.2.183"
+version = "0.2.184"
 dependencies = [
  "libc",
  "lowercase-hex",
@@ -2876,7 +2876,7 @@ dependencies = [
 
 [[package]]
 name = "speech"
-version = "0.2.183"
+version = "0.2.184"
 dependencies = [
  "audio-contract",
  "config",
@@ -2973,7 +2973,7 @@ dependencies = [
 
 [[package]]
 name = "test-harness"
-version = "0.2.183"
+version = "0.2.184"
 dependencies = [
  "base64 0.23.1",
  "image",
@@ -2987,7 +2987,7 @@ dependencies = [
 
 [[package]]
 name = "text-generation"
-version = "0.2.183"
+version = "0.2.184"
 dependencies = [
  "artifact-validation",
  "config",
@@ -3383,7 +3383,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vision-tower"
-version = "0.2.183"
+version = "0.2.184"
 dependencies = [
  "lowercase-hex",
  "reqwest",
@@ -3520,7 +3520,7 @@ dependencies = [
 
 [[package]]
 name = "whisper"
-version = "0.2.183"
+version = "0.2.184"
 dependencies = [
  "audio-contract",
  "memory-policy",
@@ -3678,7 +3678,7 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
 name = "xtask"
-version = "0.2.183"
+version = "0.2.184"
 dependencies = [
  "libc",
  "lowercase-hex",
