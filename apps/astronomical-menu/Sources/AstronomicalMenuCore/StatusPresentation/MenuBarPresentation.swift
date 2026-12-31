@@ -82,7 +82,10 @@ extension DaemonStatusDocument {
     }
     if progress.isPromptPreparationPhase {
       if progress.phase == "encoding_images", let neuralEngineVision {
-        if neuralEngineVision.isCompiling { return "ANE · Compiling" }
+        if neuralEngineVision.isCompiling {
+          let wholeSeconds = Int(progress.elapsedMilliseconds / 1_000)
+          return wholeSeconds > 0 ? "ANE · Compiling \(wholeSeconds)s" : "ANE · Compiling…"
+        }
         if progress.totalUnitCount > 0 {
           return "ANE · Images \(progress.steadyWidthPercentageTitle)"
         }

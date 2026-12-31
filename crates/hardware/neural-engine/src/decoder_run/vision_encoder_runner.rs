@@ -41,11 +41,11 @@ pub fn load_lazy_vision_bucket_spec(
 }
 
 /// Maximum number of patch-bucket Core ML programs kept resident at once in
-/// `VisionEncoderRunner`. Keeping up to 2 recently used buckets warm eliminates
-/// repeated 3–12 s Core ML reloads between consecutive images in multi-turn
-/// sessions while holding 0 bytes of MLX GPU memory and staying far below
-/// macOS's process-wide ANE handle ceiling (#3679).
-const MAX_RESIDENT_VISION_BUCKETS: usize = 2;
+/// `VisionEncoderRunner`. Keeping up to 5 buckets resident matches the full
+/// Qwen vision bucket ladder (`256..=4096`) while holding 0 bytes of MLX GPU
+/// memory and at most 5 ANE handles (`80 + 5 = 85 < 89`), so multi-size image
+/// sessions never evict a previously loaded bucket and force a reload (#3682).
+const MAX_RESIDENT_VISION_BUCKETS: usize = 5;
 
 struct VisionBucketSlot {
     patch_count: usize,

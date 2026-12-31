@@ -22,6 +22,13 @@ struct PopoverNeuralEngineCard: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 11) {
       headerRow
+      if presentation.showsCompileProgressBar {
+        IndeterminateProgressBar(
+          fillColor: AstronomicalBrandPalette.neuralEngineColor,
+          barHeight: 4
+        )
+        .accessibilityHidden(true)
+      }
       triSiliconRows
       if let thermalControl = presentation.thermalOffloadControl {
         thermalOffloadToggleRow(thermalControl)

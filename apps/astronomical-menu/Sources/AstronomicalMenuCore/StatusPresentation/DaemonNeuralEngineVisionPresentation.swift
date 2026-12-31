@@ -44,9 +44,26 @@ struct NeuralEngineThermalOffloadControlPresentation: Equatable {
 struct NeuralEngineCardPresentation: Equatable {
   let statusBadge: String
   let isLiveActive: Bool
+  let showsCompileProgressBar: Bool
   let siliconRows: [SiliconEngineRow]
   let accessibilitySummary: String
   let thermalOffloadControl: NeuralEngineThermalOffloadControlPresentation?
+
+  init(
+    statusBadge: String,
+    isLiveActive: Bool,
+    showsCompileProgressBar: Bool = false,
+    siliconRows: [SiliconEngineRow],
+    accessibilitySummary: String,
+    thermalOffloadControl: NeuralEngineThermalOffloadControlPresentation?
+  ) {
+    self.statusBadge = statusBadge
+    self.isLiveActive = isLiveActive
+    self.showsCompileProgressBar = showsCompileProgressBar
+    self.siliconRows = siliconRows
+    self.accessibilitySummary = accessibilitySummary
+    self.thermalOffloadControl = thermalOffloadControl
+  }
 }
 
 extension DaemonStatusDocument.NeuralEngineVision {
@@ -309,6 +326,7 @@ extension DaemonStatusDocument {
       statusBadge: statusBadge,
       isLiveActive: isEncodingImagesOnNeuralEngine
         || (hybridPrefill != nil && activity == "prompt_processing"),
+      showsCompileProgressBar: vision.isCompiling,
       siliconRows: [
         SiliconEngineRow(
           kind: .neuralEngine,
@@ -344,6 +362,7 @@ extension DaemonStatusDocument {
       return NeuralEngineCardPresentation(
         statusBadge: "PREPARING",
         isLiveActive: true,
+        showsCompileProgressBar: true,
         siliconRows: [
           SiliconEngineRow(
             kind: .neuralEngine,

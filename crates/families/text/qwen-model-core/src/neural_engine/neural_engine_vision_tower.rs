@@ -18,19 +18,21 @@ use std::time::Instant;
 use engine_core::inference_engine::LoadProgressReporter;
 use ipc_protocol::{NeuralEngineVisionState, NeuralEngineVisionStatus};
 use mlx_bridge::{MlxArray, MlxCompiledElementwiseGraphs, MlxDtype};
-use neural_engine::core_ml::{CoreMlComputeUnits, compile_model_to};
+use neural_engine::core_ml::CoreMlComputeUnits;
 use neural_engine::decoder_run::vision_encoder_runner::VisionEncoderRunner;
 use neural_engine::documents::vision_tower::VisionTowerShape;
 use neural_engine_runtime::host_description::current_host_environment;
 use runtime_integration::{MlxRuntime, array_from_raw_bytes};
 use text_generation::execution_error::TextExecutionError;
 
+use super::ane_sidecar_program_cache::{
+    compile_sidecar_package_atomically, sanitize_host_key, select_aned_cache_safe_buckets,
+    sidecar_program_cache_entry_directory,
+};
 use crate::artifacts::{QwenAneVisionWeightEncoding, ValidatedQwenAneVisionSidecar};
 use crate::vision::{ProcessedImage, Qwen3_5VisionEncoder, Qwen3_5VisionModel};
 
 const ANE_VISION_PROGRAM_CACHE_SUBDIRECTORY_PREFIX: &str = "qwen-ane-vision";
-const NEURAL_ENGINE_PROGRAM_ROOT_DIRECTORY_NAME: &str = "neural-engine-programs";
-const ANE_SIDECAR_PROGRAM_SUBDIRECTORY_NAME: &str = "sidecars";
 
 /// Unified vision tower owner for `Qwen3_5ModelBase`: either the traditional
 /// MLX GPU safetensors tower or a pre-baked Apple Neural Engine sidecar.
@@ -110,6 +112,7 @@ struct LazyAneVisionState {
 /// Pre-baked Apple Neural Engine vision encoder bound to a hybrid Qwen artifact.
 pub struct QwenNeuralEngineVisionTower {
     sidecar: ValidatedQwenAneVisionSidecar,
+    effective_patch_buckets: Vec<usize>,
     output_dtype: MlxDtype,
     astro_neural_engine_program_cache_directory: Option<PathBuf>,
     state: RefCell<LazyAneVisionState>,
@@ -121,7 +124,7 @@ impl fmt::Debug for QwenNeuralEngineVisionTower {
         formatter
             .debug_struct("QwenNeuralEngineVisionTower")
             .field("output_dtype", &self.output_dtype)
-            .field("patch_buckets", &self.sidecar.manifest.patch_buckets)
+            .field("patch_buckets", &self.effective_patch_buckets)
             .field("weight_encoding", &self.sidecar.manifest.weight_encoding)
             .field("loaded_bucket_count", &loaded_bucket_count)
             .finish()
@@ -148,8 +151,13 @@ impl QwenNeuralEngineVisionTower {
         astro_neural_engine_program_cache_directory: Option<PathBuf>,
         output_dtype: MlxDtype,
     ) -> Self {
+        let effective_patch_buckets = select_aned_cache_safe_buckets(
+            &sidecar.manifest.patch_buckets,
+            sidecar.sidecar_payload_bytes,
+        );
         Self {
             sidecar,
+            effective_patch_buckets,
             output_dtype,
             astro_neural_engine_program_cache_directory,
             state: RefCell::new(LazyAneVisionState {
@@ -208,8 +216,8 @@ impl QwenNeuralEngineVisionTower {
         NeuralEngineVisionStatus {
             layer_count: u32::try_from(manifest.depth).unwrap_or(u32::MAX),
             weight_encoding: ane_vision_weight_encoding_label(manifest.weight_encoding).to_owned(),
-            patch_buckets: manifest
-                .patch_buckets
+            patch_buckets: self
+                .effective_patch_buckets
                 .iter()
                 .map(|&bucket| u32::try_from(bucket).unwrap_or(u32::MAX))
                 .collect(),
@@ -444,7 +452,7 @@ impl QwenNeuralEngineVisionTower {
         &self,
         actual_patches: usize,
     ) -> Result<usize, TextExecutionError> {
-        for &bucket in &self.sidecar.manifest.patch_buckets {
+        for &bucket in &self.effective_patch_buckets {
             if bucket >= actual_patches {
                 return Ok(bucket);
             }
@@ -469,7 +477,7 @@ impl QwenNeuralEngineVisionTower {
             compiled_path,
             &self.sidecar.pos_embed_path(),
             self.vision_tower_shape(),
-            self.sidecar.manifest.patch_buckets.clone(),
+            self.effective_patch_buckets.clone(),
             CoreMlComputeUnits::CpuAndNeuralEngine,
         )
         .map_err(|error| TextExecutionError::TextModelForward {
@@ -499,27 +507,18 @@ impl QwenNeuralEngineVisionTower {
             state,
         )?;
         if !target_compiled_path.is_dir() {
-            if let Some(parent_directory) = target_compiled_path.parent() {
-                fs::create_dir_all(parent_directory).map_err(|error| {
-                    TextExecutionError::TextModelForward {
-                        description: format!(
-                            "failed to prepare astro_neural_engine_program_cache directory for ANE vision: {error}"
-                        ),
-                    }
-                })?;
-            }
             tracing::info!(
                 package = %portable_package.display(),
                 target = %target_compiled_path.display(),
                 "compiling portable Qwen ANE vision package into astro_neural_engine_program_cache"
             );
-            compile_model_to(&portable_package, &target_compiled_path).map_err(|error| {
-                TextExecutionError::TextModelForward {
+            compile_sidecar_package_atomically(&portable_package, &target_compiled_path).map_err(
+                |error| TextExecutionError::TextModelForward {
                     description: format!(
                         "failed to compile portable Qwen ANE vision package: {error}"
                     ),
-                }
-            })?;
+                },
+            )?;
         }
         state.compiled_model_path = Some(target_compiled_path.clone());
         Ok(target_compiled_path)
@@ -584,37 +583,6 @@ impl Qwen3_5VisionEncoder for QwenNeuralEngineVisionTower {
     }
 }
 
-/// Resolves a content-addressed directory inside `astro_neural_engine_program_cache`
-/// for a pre-baked ANE sidecar (`vision_tower` or `mixer_out`).
-///
-/// When `astro_neural_engine_program_cache_directory` uses the standard
-/// `<neural-engine-programs>/<model_id>/<revision>-<weights_fingerprint>` layout,
-/// sidecars live under `<neural-engine-programs>/<model_id>/sidecars/<prefix>-<sha>-<host>`
-/// so updating an unrelated sidecar or base model shard never changes an unchanged
-/// `.mlmodelc`'s path or busts macOS `aned`'s path-keyed E5 binary cache (#3679).
-pub(super) fn sidecar_program_cache_entry_directory(
-    astro_neural_engine_program_cache_directory: &Path,
-    subdirectory_prefix: &str,
-    manifest_sha256: &str,
-) -> PathBuf {
-    let short_digest = manifest_sha256.get(..16).unwrap_or(manifest_sha256);
-    let host_suffix = sanitize_host_key(current_host_environment().unwrap_or("unknown-host"));
-    let entry_name = format!("{subdirectory_prefix}-{short_digest}-{host_suffix}");
-    let base_directory = if let Some(model_directory) =
-        astro_neural_engine_program_cache_directory.parent()
-        && model_directory
-            .parent()
-            .and_then(Path::file_name)
-            .and_then(std::ffi::OsStr::to_str)
-            == Some(NEURAL_ENGINE_PROGRAM_ROOT_DIRECTORY_NAME)
-    {
-        model_directory.join(ANE_SIDECAR_PROGRAM_SUBDIRECTORY_NAME)
-    } else {
-        astro_neural_engine_program_cache_directory.to_path_buf()
-    };
-    base_directory.join(entry_name)
-}
-
 fn resolve_compiled_vision_program_cache_path(
     astro_neural_engine_program_cache_directory: Option<&Path>,
     manifest_sha256: &str,
@@ -638,19 +606,6 @@ fn resolve_compiled_vision_program_cache_path(
     ));
     state.ephemeral_compile_directory = Some(ephemeral_root.clone());
     Ok(ephemeral_root.join("vision_tower.mlmodelc"))
-}
-
-pub(super) fn sanitize_host_key(raw_host: &str) -> String {
-    raw_host
-        .chars()
-        .map(|character| {
-            if character.is_ascii_alphanumeric() {
-                character.to_ascii_lowercase()
-            } else {
-                '-'
-            }
-        })
-        .collect()
 }
 
 fn ane_vision_weight_encoding_label(encoding: QwenAneVisionWeightEncoding) -> &'static str {

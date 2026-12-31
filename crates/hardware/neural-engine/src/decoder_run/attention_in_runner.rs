@@ -11,8 +11,9 @@ use std::path::{Path, PathBuf};
 
 use super::mixer_out_runner::{
     MixerOutTileTimings, TiledFp16LayerRunner, TiledFp16Run, count_loaded_program_slots,
-    execute_tiled_fp16_pair, load_multifunction_layer_slot, new_empty_program_slots,
-    release_program_slots, validate_tiled_fp16_buffers, verify_program_placement,
+    execute_tiled_fp16_pair, impl_multifunction_layer_loading, load_multifunction_layer_slot,
+    new_empty_program_slots, release_program_slots, validate_tiled_fp16_buffers,
+    verify_program_placement,
 };
 use super::run_error::DecoderRunError;
 use crate::core_ml::{CoreMlComputeUnits, CoreMlGraphProgram, CoreMlTiledSurfacePair};
@@ -99,19 +100,6 @@ impl AttentionInRunner {
     #[must_use]
     pub fn layer_output_channels(&self, layer_index: usize) -> Option<usize> {
         self.layer_output_channels.get(layer_index).copied()
-    }
-
-    #[must_use]
-    pub fn loaded_layer_count(&self) -> usize {
-        count_loaded_program_slots(&self.layer_programs)
-    }
-
-    /// Eagerly loads every layer function (`0..layer_count`) up front.
-    pub fn load_all_layers(&mut self) -> Result<(), DecoderRunError> {
-        for layer_index in 0..self.layer_output_channels.len() {
-            self.ensure_layer_loaded(layer_index)?;
-        }
-        Ok(())
     }
 
     /// Releases every resident layer handle and shared ping-pong IOSurface pair.
@@ -209,6 +197,8 @@ impl AttentionInRunner {
         )
     }
 }
+
+impl_multifunction_layer_loading!(AttentionInRunner);
 
 impl TiledFp16LayerRunner for AttentionInRunner {
     fn run_tiled_fp16(

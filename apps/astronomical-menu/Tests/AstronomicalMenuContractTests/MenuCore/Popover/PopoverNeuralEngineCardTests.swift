@@ -106,7 +106,7 @@ final class PopoverNeuralEngineCardTests: XCTestCase {
     XCTAssertEqual(card.siliconRows[1].primaryValue, "Free during vision pass")
   }
 
-  func test_should_surface_cold_ane_vision_bucket_compilation_without_stalled_zero_percent_bar()
+  func test_should_surface_cold_ane_vision_bucket_compilation_with_indeterminate_progress_bar()
     throws
   {
     let compilingDoc = try decodeStatus(
@@ -119,7 +119,7 @@ final class PopoverNeuralEngineCardTests: XCTestCase {
         "neural_engine_vision": {
           "layer_count": 27,
           "weight_encoding": "fp16",
-          "patch_buckets": [256, 576, 1024, 2304, 4096],
+          "patch_buckets": [1024, 4096],
           "gpu_memory_saved_bytes": 893142496,
           "state": "compiling",
           "active_bucket_patches": 4096,
@@ -132,20 +132,59 @@ final class PopoverNeuralEngineCardTests: XCTestCase {
       """)
 
     XCTAssertTrue(compilingDoc.isCompilingNeuralEngineVision)
-    XCTAssertEqual(compilingDoc.menuBarActivityTitle, "ANE · Compiling")
+    XCTAssertEqual(compilingDoc.menuBarActivityTitle, "ANE · Compiling 21s")
     XCTAssertEqual(compilingDoc.phaseTitle, "ANE Compiling")
     XCTAssertEqual(compilingDoc.flightTitle, "Compiling for Neural Engine")
-    XCTAssertEqual(compilingDoc.progressTitle, "Compiling 4,096p bucket (cached after)")
+    XCTAssertEqual(compilingDoc.progressTitle, "4,096p · one-time")
     XCTAssertEqual(compilingDoc.elapsedTimeMetricTitle, "Elapsed")
     XCTAssertEqual(compilingDoc.elapsedTimeTitle, "21.1 s")
     XCTAssertFalse(compilingDoc.showsProgressBar)
+    XCTAssertTrue(compilingDoc.showsIndeterminateProgressBar)
+    XCTAssertTrue(compilingDoc.usesNeuralEngineProgressTint)
 
     let card = try XCTUnwrap(compilingDoc.neuralEngineCardPresentation)
     XCTAssertEqual(card.statusBadge, "COMPILING · 4.1K")
     XCTAssertTrue(card.isLiveActive)
+    XCTAssertTrue(card.showsCompileProgressBar)
     XCTAssertEqual(card.siliconRows[0].primaryValue, "Compiling 4,096p on ANE")
     XCTAssertEqual(card.siliconRows[0].secondaryDetail, "First-time setup · cached after")
     XCTAssertEqual(card.siliconRows[1].primaryValue, "Free during ANE compile")
+
+    // Boundary: sub-second compile elapsed shows ellipsis instead of "0s".
+    let initialCompilingDoc = try decodeStatus(
+      """
+      {
+        "status": "ready",
+        "activity": "prompt_processing",
+        "ready_model_id": "Qwen4-35B-A3B-Unsloth-4bit-MLX-ANE-vision-DFLASH2",
+        "progress": { "phase": "encoding_images", "unit": "steps", "completed_steps": 0, "total_steps": 1, "elapsed_ms": 400 },
+        "neural_engine_vision": {
+          "layer_count": 27,
+          "weight_encoding": "fp16",
+          "patch_buckets": [1024, 4096],
+          "gpu_memory_saved_bytes": 893142496,
+          "state": "compiling",
+          "loaded_bucket_count": 0,
+          "images_encoded_count": 0,
+          "visual_tokens_encoded_count": 0,
+          "total_encode_ms": 0
+        }
+      }
+      """)
+    XCTAssertEqual(initialCompilingDoc.menuBarActivityTitle, "ANE · Compiling…")
+    XCTAssertEqual(initialCompilingDoc.progressTitle, "One-time setup")
+    XCTAssertTrue(initialCompilingDoc.showsIndeterminateProgressBar)
+
+    let progressRow = PopoverProgressRow(statusDocument: compilingDoc)
+      .frame(width: PopoverLayout.contentWidth)
+    let rowSize = NSHostingView(rootView: progressRow).fittingSize
+    XCTAssertLessThanOrEqual(rowSize.width, PopoverLayout.contentWidth + 1)
+
+    let cardView = PopoverNeuralEngineCard(presentation: card)
+      .frame(width: PopoverLayout.contentWidth)
+    let cardSize = NSHostingView(rootView: cardView).fittingSize
+    XCTAssertGreaterThan(cardSize.height, 95)
+    XCTAssertLessThan(cardSize.height, 195)
   }
 
   func test_should_report_completed_ane_images_and_released_zero_mb_idle_state() throws {

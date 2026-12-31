@@ -80,6 +80,7 @@ impl TextModelLoadingHooks for Inkling2InferenceExecution {
         &mut self,
         model: &mut Inkling2LoadedModel,
         _model_loading_performance_attribution: &mut PerformanceAttribution,
+        _progress_reporter: &engine_core::inference_engine::LoadProgressReporter,
     ) -> Result<(), InferenceEngineError> {
         // Reading the weights leaves freed staging buffers in the
         // `mlx_buffer_cache`; the first request should start without them.

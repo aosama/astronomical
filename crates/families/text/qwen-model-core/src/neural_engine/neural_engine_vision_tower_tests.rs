@@ -288,30 +288,3 @@ fn should_keep_zero_loaded_buckets_until_first_image_and_release_after_request()
         assert_eq!(off_ane, 0);
     }
 }
-
-#[test]
-fn should_keep_sidecar_program_cache_path_stable_across_unrelated_model_revisions() {
-    let vision_only_revision = std::path::Path::new(
-        "/var/tmp/state/neural-engine-programs/Qwen4-Hybrid/rev1-anevis-abc-fp1",
-    );
-    let with_prefill_revision = std::path::Path::new(
-        "/var/tmp/state/neural-engine-programs/Qwen4-Hybrid/rev1-anevis-abc-aneprefill-def-fp2",
-    );
-    let sha = "e0584578361514c3deadbeef";
-    let path_a =
-        super::sidecar_program_cache_entry_directory(vision_only_revision, "qwen-ane-vision", sha);
-    let path_b =
-        super::sidecar_program_cache_entry_directory(with_prefill_revision, "qwen-ane-vision", sha);
-    assert_eq!(path_a, path_b);
-    assert!(
-        path_a.starts_with("/var/tmp/state/neural-engine-programs/Qwen4-Hybrid/sidecars/"),
-        "expected sidecar cache under model sidecars dir, got {}",
-        path_a.display()
-    );
-
-    // Boundary: flat directory outside `neural-engine-programs/<model>/<rev>` stays direct.
-    let flat_dir = std::path::Path::new("/var/tmp/custom-cache");
-    let flat_path = super::sidecar_program_cache_entry_directory(flat_dir, "qwen-ane-vision", sha);
-    assert!(flat_path.starts_with(flat_dir));
-    assert!(!flat_path.to_string_lossy().contains("/sidecars/"));
-}
