@@ -94,6 +94,7 @@ impl Qwen3_5Model {
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<MlxArray, TextExecutionError> {
         self.forward_moe_from_page_slots(
+            routed_layer_input.layer_index,
             PageSlots::RemappedOnDevice {
                 selected_indices: routed_layer_input.selected_indices,
                 sorted_unique_expert_ids,
@@ -114,6 +115,7 @@ impl Qwen3_5Model {
     #[allow(clippy::too_many_arguments)]
     pub(in crate::model) fn forward_moe_from_page_slots(
         &self,
+        layer_index: usize,
         page_slots: PageSlots<'_>,
         selected_scores: &MlxArray,
         paged_expert_weights: &Qwen3_5PagedExpertWeights,
@@ -126,6 +128,7 @@ impl Qwen3_5Model {
             PerformanceOperation::PagedMoeGraphConstruction,
             |measured_attribution| {
                 self.build_paged_sparse_output(
+                    layer_index,
                     hidden_states,
                     mixture_of_experts_weights,
                     paged_expert_weights,
@@ -152,6 +155,7 @@ impl Qwen3_5Model {
     #[allow(clippy::too_many_arguments)]
     fn build_paged_sparse_output(
         &self,
+        layer_index: usize,
         hidden_states: &MlxArray,
         mixture_of_experts_weights: &Qwen3_5MoEFeedForwardWeights,
         paged_expert_weights: &Qwen3_5PagedExpertWeights,
@@ -160,6 +164,8 @@ impl Qwen3_5Model {
         should_use_compiled_elementwise_graphs: bool,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<MlxArray, TextExecutionError> {
+        let allow_ane_shared_expert_overlap =
+            is_page_slot_source_eligible_for_ane_overlap(&page_slots);
         let is_persistent_table_lookup = is_page_slot_source_eligible_for_fused_moe(&page_slots);
         let page_slot_indices = self.resolved_page_slots(page_slots)?;
         // Ephemeral per-token streamed subsets (`RemappedOnDevice`) are
@@ -180,12 +186,57 @@ impl Qwen3_5Model {
         {
             return Ok(fused_output);
         }
+        self.execute_streamed_routed_and_shared_experts(
+            layer_index,
+            allow_ane_shared_expert_overlap,
+            hidden_states,
+            mixture_of_experts_weights,
+            paged_expert_weights,
+            &page_slot_indices,
+            selected_scores,
+            should_use_compiled_elementwise_graphs,
+            performance_attribution,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn execute_streamed_routed_and_shared_experts(
+        &self,
+        layer_index: usize,
+        allow_ane_shared_expert_overlap: bool,
+        hidden_states: &MlxArray,
+        mixture_of_experts_weights: &Qwen3_5MoEFeedForwardWeights,
+        paged_expert_weights: &Qwen3_5PagedExpertWeights,
+        page_slot_indices: &MlxArray,
+        selected_scores: &MlxArray,
+        should_use_compiled_elementwise_graphs: bool,
+        performance_attribution: &mut PerformanceAttribution,
+    ) -> Result<MlxArray, TextExecutionError> {
+        // Concurrent ANE Shared Expert overlap (#3662): flush CB1 (`hidden_states`
+        // channel-major fp16 tiles) BEFORE building GPU routed MoE (`CB2`),
+        // keeping Metal at 100% occupancy while ANE runs the shared expert in
+        // parallel. Never runs on `PageSlots::LookedUp` (decode/verify host-step).
+        let pending_shared_expert = if allow_ane_shared_expert_overlap {
+            self.try_prepare_shared_expert_overlap(layer_index, hidden_states)?
+        } else {
+            None
+        };
         let routed_assignment_outputs = self.streamed_expert_assignment_outputs(
             hidden_states,
             paged_expert_weights,
-            &page_slot_indices,
+            page_slot_indices,
             performance_attribution,
         )?;
+        if let Some(shared_expert_plan) = pending_shared_expert {
+            return self.finish_moe_with_shared_expert_overlap(
+                layer_index,
+                shared_expert_plan,
+                hidden_states,
+                mixture_of_experts_weights,
+                (&routed_assignment_outputs, selected_scores),
+                should_use_compiled_elementwise_graphs,
+            );
+        }
         self.combine_routed_assignments_and_shared_outputs(
             hidden_states,
             mixture_of_experts_weights,
@@ -489,4 +540,8 @@ impl Qwen3_5Model {
             performance_attribution,
         )?)
     }
+}
+
+fn is_page_slot_source_eligible_for_ane_overlap(page_slots: &PageSlots<'_>) -> bool {
+    !matches!(page_slots, PageSlots::LookedUp(_))
 }

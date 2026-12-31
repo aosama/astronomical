@@ -26,6 +26,8 @@ function formatNeuralEngineGigabytes(byteCount) {
 }
 
 function formatNeuralEngineEncodingLabel(weightEncoding) {
+    if (weightEncoding === "fp16+pre_scaled_w8a8") { return "FP16 + W8A8"; }
+    if (weightEncoding === "pre_scaled_w8a8+fp16") { return "W8A8 + FP16"; }
     if (weightEncoding === "pre_scaled_w8a8") { return "Pre-Scaled W8A8"; }
     if (weightEncoding === "dyn_w8") { return "DynW8 INT8"; }
     return "FP16";
@@ -35,10 +37,58 @@ function isThermalOffloadPrefill(prefill) {
     return Boolean(prefill && prefill.state === "thermal_offload");
 }
 
+function isConcurrentOverlapPrefill(prefill) {
+    return Boolean(prefill && prefill.state === "concurrent_overlap");
+}
+
+function isHybridAnePrefill(prefill) {
+    return isThermalOffloadPrefill(prefill) || isConcurrentOverlapPrefill(prefill);
+}
+
+function hybridAneSliceDisplayLabel(sliceName) {
+    if (sliceName === "attn_in+shared_expert") { return "Attn-IN + Shared"; }
+    if (sliceName === "attn_in") { return "Attention-IN"; }
+    if (sliceName === "shared_expert+in_proj_z") { return "Shared + Gate"; }
+    if (sliceName === "shared_expert") { return "Shared Expert"; }
+    return "Mixer OUT";
+}
+
+function extractHybridPrefillMeta(prefill) {
+    if (!isHybridAnePrefill(prefill)) { return null; }
+    const isOverlap = isConcurrentOverlapPrefill(prefill);
+    return {
+        isOverlap,
+        sliceLabel: hybridAneSliceDisplayLabel(prefill.slice_name),
+        layers: prefill.layer_count || 0,
+        tileTokens: prefill.tile_token_count || 512,
+        flopsPercent: prefill.prefill_flops_share_percent || 0,
+        weightGb: formatNeuralEngineGigabytes(prefill.weight_payload_bytes || 0),
+        encodingLabel: formatNeuralEngineEncodingLabel(prefill.weight_encoding),
+        offloadedTokens: prefill.offloaded_tokens_count || 0,
+        predictMs: prefill.total_ane_predict_ms || 0,
+    };
+}
+
+function triSiliconCards(anePrimary, aneDetail, statusDocument, isPureAne) {
+    return {
+        ane: { primary: anePrimary, detail: aneDetail },
+        gpu: neuralEngineGpuCardSummary(statusDocument, isPureAne),
+        ssd: neuralEngineSsdCardSummary(statusDocument),
+    };
+}
+
+function supportsConcurrentOverlapControl(statusDocument) {
+    return Boolean(
+        statusDocument?.loaded_model_supports_neural_engine_concurrent_overlap
+        || isConcurrentOverlapPrefill(statusDocument?.neural_engine_prefill)
+    );
+}
+
 function supportsThermalOffloadControl(statusDocument) {
     return Boolean(
         statusDocument?.loaded_model_supports_neural_engine_thermal_offload
-        || isThermalOffloadPrefill(statusDocument?.neural_engine_prefill)
+        || supportsConcurrentOverlapControl(statusDocument)
+        || isHybridAnePrefill(statusDocument?.neural_engine_prefill)
     );
 }
 
@@ -55,19 +105,31 @@ function neuralEngineFlowNodes(aneRole, aneDetail, statusDocument, isPureAne) {
 function neuralEngineThermalOffloadControl(statusDocument) {
     if (!supportsThermalOffloadControl(statusDocument)) { return null; }
     const prefill = statusDocument?.neural_engine_prefill;
-    const isEnabled = statusDocument?.neural_engine_prefill_mode !== "off";
-    const isRunning = isThermalOffloadPrefill(prefill);
-    const layerPrefix = isRunning && prefill.layer_count ? `${prefill.layer_count}L ` : "";
-    let detail = "Off · all text prefill runs on the GPU (toggle on to resume ANE offload)";
-    if (isEnabled && isRunning) {
+    const supportsConcurrentOverlap = supportsConcurrentOverlapControl(statusDocument);
+    const configuredMode = statusDocument?.neural_engine_prefill_mode || "thermal_offload";
+    const selectedMode = supportsConcurrentOverlap
+        ? (configuredMode === "concurrent_overlap" ? "concurrent_overlap"
+            : (configuredMode === "off" ? "off" : "thermal_offload"))
+        : (configuredMode === "off" ? "off" : "thermal_offload");
+    const isEnabled = selectedMode !== "off";
+    const isRunning = isHybridAnePrefill(prefill);
+    const isOverlap = isConcurrentOverlapPrefill(prefill);
+    let detail = "Off · all text prefill runs on the GPU (switch mode to resume ANE prefill)";
+    if (isEnabled && isOverlap) {
+        const flops = prefill.prefill_flops_share_percent || 14;
+        detail = `Concurrent overlap · ${flops}% of prompt math runs on ANE in parallel with GPU`;
+    } else if (isEnabled && isRunning) {
         const flops = prefill.prefill_flops_share_percent || 12;
         detail = `On · ${flops}% of long prompt math runs on ANE while the GPU rests`;
     } else if (isEnabled) {
         detail = "On · engages automatically when the model next loads";
     }
+    const title = supportsConcurrentOverlap ? "Neural Engine prefill" : "Thermal offload";
     return {
         isEnabled,
-        title: `ANE text offload (${layerPrefix}Mixer OUT)`,
+        selectedMode,
+        supportsConcurrentOverlap,
+        title,
         detail,
     };
 }
@@ -196,7 +258,7 @@ function neuralEngineGpuCardSummary(statusDocument, isPureAne) {
     const speed = (typeof lastReplySpeed === "number" && lastReplySpeed > 0) ? lastReplySpeed : avgSpeed;
     const residencyLayers = statusDocument.expert_residency?.total_layer_count || 0;
     const draftMode = statusDocument.draft_model?.state === "drafting" ? " + DFlash" : "";
-    const layerText = residencyLayers > 0 ? `${residencyLayers}L MoE${draftMode}` : `MLX Metal${draftMode}`;
+    const layerText = residencyLayers > 0 ? `MoE${draftMode}` : `MLX Metal${draftMode}`;
     return {
         primary: speed > 0 ? `${Math.round(speed)} tok/s` : layerText,
         detail: speed > 0 ? `${layerText} · Language & decoding` : "Language model & speculative decoding",
@@ -229,131 +291,88 @@ function neuralEngineSsdCardSummary(statusDocument) {
     return { primary: "NVMe SSD", detail: "Fast local storage ready" };
 }
 
-function neuralEngineVisionPanelContent(statusDocument, vision, thermalOffload) {
+function neuralEngineVisionPanelContent(statusDocument, vision, hybridPrefill) {
     const savedGb = formatNeuralEngineGigabytes(vision.gpu_memory_saved_bytes);
     const encodingLabel = formatNeuralEngineEncodingLabel(vision.weight_encoding);
-    const hasThermal = isThermalOffloadPrefill(thermalOffload);
+    const hybrid = extractHybridPrefillMeta(hybridPrefill);
     const isVisionBusy = vision.state === "encoding" || vision.state === "compiling"
         || (statusDocument.activity === "prompt_processing" && statusDocument.progress?.phase === "encoding_images");
-    const isThermalBusy = hasThermal && statusDocument.activity === "prompt_processing" && !isVisionBusy;
-    const isBusy = isVisionBusy || isThermalBusy;
+    const isHybridBusy = Boolean(hybrid) && statusDocument.activity === "prompt_processing" && !isVisionBusy;
+    const isBusy = isVisionBusy || isHybridBusy;
     const idleLabel = vision.loaded_bucket_count === 0
         ? "0 MB idle"
         : `${vision.loaded_bucket_count} bucket${vision.loaded_bucket_count === 1 ? "" : "s"} resident`;
-    let statusBadge = hasThermal
-        ? `${vision.layer_count}L Vision + ${thermalOffload.layer_count || 0}L Mixer OUT`
-        : `${vision.layer_count}L Vision · ${idleLabel}`;
+    let statusBadge = hybrid
+        ? (hybrid.isOverlap ? "Vision + Prompt overlap" : "Vision + Prompt offload")
+        : `Vision · ${idleLabel}`;
     if (vision.state === "compiling") {
-        statusBadge = vision.active_bucket_patches
-            ? `Compiling · ${vision.active_bucket_patches.toLocaleString()}p`
-            : "Compiling on ANE";
+        statusBadge = vision.active_bucket_patches ? `Compiling · ${vision.active_bucket_patches.toLocaleString()}p` : "Compiling on ANE";
     } else if (vision.state === "encoding" && vision.active_bucket_patches) {
         statusBadge = `Encoding · ${vision.active_bucket_patches.toLocaleString()}p`;
     } else if (isVisionBusy) {
         statusBadge = "Encoding on ANE";
-    } else if (isThermalBusy) {
-        statusBadge = `Thermal offload · ${thermalOffload.layer_count || 0}L on ANE`;
+    } else if (isHybridBusy) {
+        statusBadge = `${hybrid.isOverlap ? "Concurrent overlap" : "Thermal offload"} · live`;
     }
 
     const imagesCount = vision.images_encoded_count || 0;
     const visualTokens = vision.visual_tokens_encoded_count || 0;
     const avgMs = imagesCount > 0 ? Math.round((vision.total_encode_ms || 0) / imagesCount) : null;
     const workTile = imagesCount > 0
-        ? {
-            value: `${imagesCount.toLocaleString()} ${imagesCount === 1 ? "image" : "images"}`,
-            detail: `${visualTokens.toLocaleString()} visual tokens · 100% on ANE`,
-        }
-        : {
-            value: "Ready",
-            detail: `${(vision.patch_buckets || []).length} compiled buckets · waits for first image`,
-        };
+        ? { value: `${imagesCount.toLocaleString()} ${imagesCount === 1 ? "image" : "images"}`, detail: `${visualTokens.toLocaleString()} visual tokens · 100% on ANE` }
+        : { value: "Ready", detail: `${(vision.patch_buckets || []).length} compiled buckets · waits for first image` };
     let speedLabel = "ANE vision speed";
     let speedTile = typeof vision.last_encode_ms === "number"
-        ? {
-            value: `${vision.last_encode_ms} ms`,
-            detail: `last image · avg ${avgMs} ms · bucket ${(vision.last_bucket_patches || 0).toLocaleString()}`,
-        }
-        : {
-            value: encodingLabel,
-            detail: `${vision.layer_count}-layer ViT · 0 ops on GPU`,
-        };
-    if (hasThermal) {
-        const thermalTokens = thermalOffload.offloaded_tokens_count || 0;
-        const thermalPredictMs = thermalOffload.total_ane_predict_ms || 0;
-        const thermalFlops = thermalOffload.prefill_flops_share_percent || 0;
-        const thermalGb = formatNeuralEngineGigabytes(thermalOffload.weight_payload_bytes || 0);
-        speedLabel = "ANE prompt offload";
-        speedTile = thermalTokens > 0
-            ? {
-                value: `${thermalTokens.toLocaleString()} tok`,
-                detail: `${thermalPredictMs.toLocaleString()} ms ANE · ${thermalFlops}% prompt math`,
-            }
-            : {
-                value: `${thermalFlops}% math`,
-                detail: `${thermalOffload.layer_count || 0}L Mixer OUT · ${thermalGb} · ${thermalOffload.tile_token_count || 512}t tiles`,
-            };
+        ? { value: `${vision.last_encode_ms} ms`, detail: `last image · avg ${avgMs} ms · bucket ${(vision.last_bucket_patches || 0).toLocaleString()}` }
+        : { value: encodingLabel, detail: `${vision.layer_count}-layer ViT · 0 ops on GPU` };
+    if (hybrid) {
+        speedLabel = hybrid.isOverlap ? "ANE concurrent overlap" : "ANE prompt offload";
+        speedTile = hybrid.offloadedTokens > 0
+            ? { value: `${hybrid.offloadedTokens.toLocaleString()} tok`, detail: `${hybrid.predictMs.toLocaleString()} ms ANE · ${hybrid.flopsPercent}% prompt math` }
+            : { value: `${hybrid.flopsPercent}% math`, detail: `${hybrid.sliceLabel} · ${hybrid.weightGb} · ${hybrid.tileTokens}t tiles` };
     }
-    const savedTile = {
-        value: savedGb,
-        detail: `Kept off MLX GPU · ${idleLabel}`,
-    };
-    const gpuCard = neuralEngineGpuCardSummary(statusDocument, false);
-    const ssdCard = neuralEngineSsdCardSummary(statusDocument);
-    const thermalEncoding = hasThermal ? formatNeuralEngineEncodingLabel(thermalOffload.weight_encoding) : "";
-    const anePrimary = hasThermal
-        ? `${vision.layer_count}L ViT + ${thermalOffload.layer_count || 0}L Mixer OUT`
-        : `${vision.layer_count}L Vision (${encodingLabel})`;
+    const anePrimary = hybrid
+        ? (hybrid.isOverlap ? "Vision + Prompt overlap" : "Vision + Prompt offload")
+        : `Vision (${encodingLabel})`;
     let aneDetail;
     if (vision.state === "compiling") {
         aneDetail = "First-time ANE bucket compile (cached after)";
     } else if (isVisionBusy) {
         aneDetail = "Running all vision blocks on ANE while GPU stays free";
-    } else if (isThermalBusy) {
-        aneDetail = `Offloading ${thermalOffload.layer_count || 0}L Mixer OUT (${thermalEncoding}) while GPU cools`;
-    } else if (hasThermal) {
-        const thermalTokens = thermalOffload.offloaded_tokens_count || 0;
-        aneDetail = thermalTokens > 0
-            ? `${thermalTokens.toLocaleString()} prompt tok offloaded · -${savedGb} GPU RAM`
-            : `${thermalOffload.prefill_flops_share_percent || 0}% prompt math + -${savedGb} GPU RAM`;
+    } else if (isHybridBusy) {
+        aneDetail = hybrid.isOverlap
+            ? `Running prompt overlap (${hybrid.encodingLabel}) in parallel with GPU`
+            : `Offloading prompt math (${hybrid.encodingLabel}) while GPU cools`;
+    } else if (hybrid) {
+        const verb = hybrid.isOverlap ? "overlapped" : "offloaded";
+        aneDetail = hybrid.offloadedTokens > 0
+            ? `${hybrid.offloadedTokens.toLocaleString()} prompt tok ${verb} · -${savedGb} GPU RAM`
+            : `${hybrid.flopsPercent}% prompt math + -${savedGb} GPU RAM`;
     } else if (imagesCount > 0) {
         aneDetail = `${imagesCount.toLocaleString()} ${imagesCount === 1 ? "image" : "images"} encoded · ${idleLabel}`;
     } else {
         aneDetail = `-${savedGb} GPU RAM saved · ${idleLabel}`;
     }
-
     let note;
     if (vision.state === "compiling") {
         note = `Compiling the ${vision.active_bucket_patches ? `${vision.active_bucket_patches.toLocaleString()}-patch ` : ""}Apple Neural Engine vision bucket once for this Mac. Future images at this size reuse the cached ANE program.`;
     } else if (isVisionBusy) {
         note = `Encoding image patches across all ${vision.layer_count} Vision Transformer blocks directly on the Apple Neural Engine (${encodingLabel}) with zero GPU compute.`;
-    } else if (hasThermal) {
-        const thermalGb = formatNeuralEngineGigabytes(thermalOffload.weight_payload_bytes || 0);
-        note = `Apple Neural Engine runs all ${vision.layer_count} Vision Transformer blocks (-${savedGb} GPU RAM) and ${thermalOffload.layer_count || 0} Mixer OUT text-prefill layers (${thermalEncoding}, ${thermalGb}, ${thermalOffload.prefill_flops_share_percent || 0}% of prompt math) on full ${thermalOffload.tile_token_count || 512}-token tiles while the GPU rests.`;
+    } else if (hybrid) {
+        const cadence = hybrid.isOverlap ? "in parallel with the GPU" : "while the GPU rests";
+        note = `Apple Neural Engine runs all ${vision.layer_count} Vision Transformer blocks (-${savedGb} GPU RAM) and ${hybrid.layers} ${hybrid.sliceLabel} text-prefill layers (${hybrid.encodingLabel}, ${hybrid.weightGb}, ${hybrid.flopsPercent}% of prompt math) on full ${hybrid.tileTokens}-token tiles ${cadence}.`;
     } else {
         note = `All ${vision.layer_count} Vision Transformer blocks run 100% on the Apple Neural Engine (${encodingLabel}), saving ${savedGb} of unified GPU memory and keeping recent ANE buckets warm at 0 MB GPU memory.`;
     }
-
     return {
         isVisible: true,
-        mode: hasThermal ? "vision_and_thermal_offload" : "vision",
+        mode: hybrid ? (hybrid.isOverlap ? "vision_and_concurrent_overlap" : "vision_and_thermal_offload") : "vision",
         isLive: isBusy,
         statusBadge,
         scopeText: "Tri-silicon hardware pipeline · live",
-        triSilicon: {
-            ane: { primary: anePrimary, detail: aneDetail },
-            gpu: gpuCard,
-            ssd: ssdCard,
-        },
-        tileLabels: {
-            speed: speedLabel,
-            work: "Images on ANE",
-            saved: "GPU memory saved",
-        },
-        tiles: {
-            speed: speedTile,
-            work: workTile,
-            saved: savedTile,
-        },
+        triSilicon: triSiliconCards(anePrimary, aneDetail, statusDocument, false),
+        tileLabels: { speed: speedLabel, work: "Images on ANE", saved: "GPU memory saved" },
+        tiles: { speed: speedTile, work: workTile, saved: { value: savedGb, detail: `Kept off MLX GPU · ${idleLabel}` } },
         buckets: neuralEngineVisionBucketEntries(vision),
         note,
         thermalOffloadControl: neuralEngineThermalOffloadControl(statusDocument),
@@ -361,78 +380,48 @@ function neuralEngineVisionPanelContent(statusDocument, vision, thermalOffload) 
 }
 
 function neuralEngineThermalOffloadPanelContent(statusDocument, prefill) {
-    const layers = prefill.layer_count || 0;
-    const tileTokens = prefill.tile_token_count || 512;
-    const flopsPercent = prefill.prefill_flops_share_percent || 0;
-    const encodingLabel = formatNeuralEngineEncodingLabel(prefill.weight_encoding);
-    const weightGb = formatNeuralEngineGigabytes(prefill.weight_payload_bytes || 0);
-    const offloadedTokens = prefill.offloaded_tokens_count || 0;
-    const predictMs = prefill.total_ane_predict_ms || 0;
+    const h = extractHybridPrefillMeta(prefill);
     const isBusy = statusDocument.activity === "prompt_processing";
-    const gpuCard = neuralEngineGpuCardSummary(statusDocument, false);
-    const ssdCard = neuralEngineSsdCardSummary(statusDocument);
+    const modeLabel = h.isOverlap ? "Concurrent overlap" : "Thermal offload";
+    const tokenVerb = h.isOverlap ? "overlapped" : "offloaded";
     return {
         isVisible: true,
-        mode: "thermal_offload",
+        mode: h.isOverlap ? "concurrent_overlap" : "thermal_offload",
         isLive: isBusy,
-        statusBadge: isBusy
-            ? `Thermal offload · ${layers}L on ANE`
-            : `${layers}L Mixer OUT · ${flopsPercent}% math`,
-        scopeText: "Tri-silicon thermal offload · live",
-        triSilicon: {
-            ane: {
-                primary: `${layers}L Mixer OUT (${encodingLabel})`,
-                detail: offloadedTokens > 0
-                    ? `${offloadedTokens.toLocaleString()} tok offloaded · ${predictMs.toLocaleString()} ms ANE`
-                    : `${flopsPercent}% prompt math · ${weightGb} · ${tileTokens}t tiles`,
-            },
-            gpu: gpuCard,
-            ssd: ssdCard,
-        },
-        tileLabels: {
-            speed: "Thermal offload",
-            work: "Prompt tokens on ANE",
-            saved: "GPU rest on ANE",
-        },
+        statusBadge: isBusy ? `${modeLabel} · live` : `${modeLabel} · ${h.flopsPercent}% math`,
+        scopeText: `Tri-silicon ${modeLabel.toLowerCase()} · live`,
+        triSilicon: triSiliconCards(
+            `${modeLabel} (${h.encodingLabel})`,
+            h.offloadedTokens > 0
+                ? `${h.offloadedTokens.toLocaleString()} tok ${tokenVerb} · ${h.predictMs.toLocaleString()} ms ANE`
+                : `${h.flopsPercent}% prompt math · ${h.weightGb} · ${h.tileTokens}t tiles`,
+            statusDocument,
+            false,
+        ),
+        tileLabels: { speed: modeLabel, work: "Prompt tokens on ANE", saved: h.isOverlap ? "ANE overlap compute" : "GPU rest on ANE" },
         tiles: {
-            speed: {
-                value: `${flopsPercent}% math`,
-                detail: `${layers}L Mixer OUT · ${encodingLabel} · ${weightGb}`,
-            },
-            work: offloadedTokens > 0
-                ? {
-                    value: offloadedTokens.toLocaleString(),
-                    detail: `across ${tileTokens}-token tiles on Neural Engine`,
-                }
-                : {
-                    value: "Ready",
-                    detail: `runs on prompts of ${tileTokens}+ tokens`,
-                },
-            saved: {
-                value: predictMs > 0 ? `${predictMs.toLocaleString()} ms` : "0 ms yet",
-                detail: "total Apple Neural Engine compute time",
-            },
+            speed: { value: `${h.flopsPercent}% math`, detail: `${h.sliceLabel} · ${h.encodingLabel} · ${h.weightGb}` },
+            work: h.offloadedTokens > 0
+                ? { value: h.offloadedTokens.toLocaleString(), detail: `across ${h.tileTokens}-token tiles on Neural Engine` }
+                : { value: "Ready", detail: `runs on prompts of ${h.tileTokens}+ tokens` },
+            saved: { value: h.predictMs > 0 ? `${h.predictMs.toLocaleString()} ms` : "0 ms yet", detail: "total Apple Neural Engine compute time" },
         },
         buckets: [],
-        note: `Thermal Offload routes all ${layers} Mixer OUT projections (${encodingLabel}, ${weightGb}) to the Apple Neural Engine on full ${tileTokens}-token tiles so the GPU can rest during long prompts without slowing replies.`,
+        note: h.isOverlap
+            ? `Concurrent Overlap runs ${h.layers} ${h.sliceLabel} programs (${h.encodingLabel}, ${h.weightGb}) on the Apple Neural Engine in parallel with the GPU across full ${h.tileTokens}-token tiles for faster prompt reading with zero decode overhead.`
+            : `Thermal Offload routes all ${h.layers} ${h.sliceLabel} projections (${h.encodingLabel}, ${h.weightGb}) to the Apple Neural Engine on full ${h.tileTokens}-token tiles so the GPU can rest during long prompts without slowing replies.`,
         thermalOffloadControl: neuralEngineThermalOffloadControl(statusDocument),
     };
 }
 
 function neuralEngineThermalOffloadDisabledContent(statusDocument) {
-    const gpuCard = neuralEngineGpuCardSummary(statusDocument, false);
-    const ssdCard = neuralEngineSsdCardSummary(statusDocument);
     return {
         isVisible: true,
         mode: "thermal_offload_off",
         isLive: false,
         statusBadge: "Off · GPU only",
         scopeText: "Tri-silicon thermal offload · paused",
-        triSilicon: {
-            ane: { primary: "Mixer OUT Off", detail: "Switched off · GPU handles all text" },
-            gpu: gpuCard,
-            ssd: ssdCard,
-        },
+        triSilicon: triSiliconCards("Mixer OUT Off", "Switched off · GPU handles all text", statusDocument, false),
         tileLabels: null,
         tiles: null,
         buckets: [],
@@ -446,13 +435,13 @@ function neuralEnginePanelContent(statusDocument) {
     const prefill = statusDocument?.neural_engine_prefill;
     const vision = statusDocument?.neural_engine_vision;
     const hasPrefill = Boolean(prefill && prefill.state !== "off");
-    if (vision && isThermalOffloadPrefill(prefill)) {
+    if (vision && isHybridAnePrefill(prefill)) {
         return neuralEngineVisionPanelContent(statusDocument, vision, prefill);
     }
     if (!hasPrefill && vision) {
         return neuralEngineVisionPanelContent(statusDocument, vision, null);
     }
-    if (isThermalOffloadPrefill(prefill)) {
+    if (isHybridAnePrefill(prefill)) {
         return neuralEngineThermalOffloadPanelContent(statusDocument, prefill);
     }
     if (!hasPrefill && supportsThermalOffloadControl(statusDocument)) {
@@ -509,57 +498,59 @@ function neuralEnginePanelContent(statusDocument) {
 function underTheHoodNeuralEngineContent(statusDocument) {
     const vision = statusDocument?.neural_engine_vision;
     const prefill = statusDocument?.neural_engine_prefill;
-    const hasThermal = isThermalOffloadPrefill(prefill);
+    const hasHybrid = isHybridAnePrefill(prefill);
+    const isOverlap = isConcurrentOverlapPrefill(prefill);
+    const sliceLabel = hasHybrid ? hybridAneSliceDisplayLabel(prefill.slice_name) : "";
     if (vision) {
         const savedGb = formatNeuralEngineGigabytes(vision.gpu_memory_saved_bytes);
         const encodingLabel = formatNeuralEngineEncodingLabel(vision.weight_encoding);
         const isVisionBusy = vision.state === "encoding" || vision.state === "compiling"
             || (statusDocument.activity === "prompt_processing" && statusDocument.progress?.phase === "encoding_images");
-        const isBusy = isVisionBusy || (hasThermal && statusDocument.activity === "prompt_processing");
+        const isBusy = isVisionBusy || (hasHybrid && statusDocument.activity === "prompt_processing");
         const imagesCount = vision.images_encoded_count || 0;
         const visualTokens = vision.visual_tokens_encoded_count || 0;
         const avgMs = imagesCount > 0 ? Math.round((vision.total_encode_ms || 0) / imagesCount) : null;
         const idleText = vision.loaded_bucket_count === 0 ? "0 MB idle" : `${vision.loaded_bucket_count} loaded`;
-        const thermalLayers = hasThermal ? (prefill.layer_count || 0) : 0;
-        const thermalTokens = hasThermal ? (prefill.offloaded_tokens_count || 0) : 0;
-        const thermalPredictMs = hasThermal ? (prefill.total_ane_predict_ms || 0) : 0;
-        const thermalGb = hasThermal ? formatNeuralEngineGigabytes(prefill.weight_payload_bytes || 0) : "";
-        const thermalEncoding = hasThermal ? formatNeuralEngineEncodingLabel(prefill.weight_encoding) : "";
+        const hybridLayers = hasHybrid ? (prefill.layer_count || 0) : 0;
+        const hybridTokens = hasHybrid ? (prefill.offloaded_tokens_count || 0) : 0;
+        const hybridPredictMs = hasHybrid ? (prefill.total_ane_predict_ms || 0) : 0;
+        const hybridGb = hasHybrid ? formatNeuralEngineGigabytes(prefill.weight_payload_bytes || 0) : "";
+        const hybridEncoding = hasHybrid ? formatNeuralEngineEncodingLabel(prefill.weight_encoding) : "";
         const statusBadge = vision.state === "compiling"
             ? (vision.active_bucket_patches ? `Compiling ${vision.active_bucket_patches.toLocaleString()}p on ANE` : "Compiling vision on ANE")
             : vision.state === "encoding" && vision.active_bucket_patches
                 ? `Encoding bucket ${vision.active_bucket_patches.toLocaleString()} · 0 W GPU`
-                : hasThermal
-                    ? `${vision.layer_count}L ViT + ${thermalLayers}L Mixer OUT · ANE`
+                : hasHybrid
+                    ? `Vision + ${isOverlap ? "Prompt overlap" : "Prompt offload"} · ANE`
                     : `${vision.layer_count}-Layer ViT · 100% Neural Engine`;
-        const summary = hasThermal
-            ? `Apple Neural Engine runs both the ${vision.layer_count}-layer Vision Transformer (${encodingLabel}, -${savedGb} GPU memory) and ${thermalLayers} Mixer OUT text-prefill layers (${thermalEncoding}, ${thermalGb}, ${prefill.prefill_flops_share_percent || 0}% of prompt math) on full ${prefill.tile_token_count || 512}-token tiles.`
+        const summary = hasHybrid
+            ? `Apple Neural Engine runs both the ${vision.layer_count}-layer Vision Transformer (${encodingLabel}, -${savedGb} GPU memory) and ${hybridLayers} ${sliceLabel} text-prefill layers (${hybridEncoding}, ${hybridGb}, ${prefill.prefill_flops_share_percent || 0}% of prompt math) on full ${prefill.tile_token_count || 512}-token tiles.`
             : `This model's ${vision.layer_count}-layer Vision Transformer (${encodingLabel}) runs entirely on the Apple Neural Engine, freeing ${savedGb} of unified GPU memory for the language layers below.`;
         const facts = [
             { label: "GPU memory saved", value: savedGb, detail: "Vision weights kept out of MLX GPU ceiling" },
             { label: "Images on ANE", value: imagesCount > 0 ? imagesCount.toLocaleString() : "0", detail: imagesCount > 0 ? `${visualTokens.toLocaleString()} visual tokens produced on ANE` : "Ready for the first image request" },
-            hasThermal
-                ? { label: "Text offload on ANE", value: thermalTokens > 0 ? `${thermalTokens.toLocaleString()} tok` : `${prefill.prefill_flops_share_percent || 0}% math`, detail: thermalTokens > 0 ? `${thermalPredictMs.toLocaleString()} ms ANE across ${thermalLayers}L Mixer OUT` : `${thermalLayers}L Mixer OUT (${thermalEncoding}, ${thermalGb})` }
+            hasHybrid
+                ? { label: isOverlap ? "Concurrent overlap" : "Text offload on ANE", value: hybridTokens > 0 ? `${hybridTokens.toLocaleString()} tok` : `${prefill.prefill_flops_share_percent || 0}% math`, detail: hybridTokens > 0 ? `${hybridPredictMs.toLocaleString()} ms ANE (${sliceLabel})` : `${sliceLabel} (${hybridEncoding}, ${hybridGb})` }
                 : { label: "ANE vision speed", value: typeof vision.last_encode_ms === "number" ? `${vision.last_encode_ms} ms` : "—", detail: avgMs !== null ? `Avg ${avgMs} ms · last bucket ${(vision.last_bucket_patches || 0).toLocaleString()}p` : "Measured on the first encoded image" },
             { label: "Warm ANE buckets", value: idleText, detail: vision.loaded_bucket_count === 0 ? "No buckets resident yet · 0 MB GPU memory" : "Warm on ANE for fast follow-up images (0 MB GPU)" },
         ];
         return {
             isVisible: true,
             isLive: isBusy,
-            hasEncoded: imagesCount > 0 || thermalTokens > 0,
+            hasEncoded: imagesCount > 0 || hybridTokens > 0,
             statusBadge,
             summary,
             layerCount: vision.layer_count,
-            layerHeading: hasThermal
-                ? `${vision.layer_count} Vision Transformer blocks + 2×2 merger & ${thermalLayers}L Mixer OUT on ANE`
+            layerHeading: hasHybrid
+                ? `${vision.layer_count} Vision Transformer blocks + 2×2 merger & ${hybridLayers} ${sliceLabel} layers on ANE`
                 : `${vision.layer_count} Vision Transformer blocks + 2×2 spatial merger on Apple Neural Engine`,
             showsMergerChip: true,
             buckets: neuralEngineVisionBucketEntries(vision),
             bucketCaption: `${(vision.patch_buckets || []).length} multi-function buckets · ${encodingLabel} · 0 ops off ANE`,
             facts,
             flow: neuralEngineFlowNodes(
-                hasThermal ? `${vision.layer_count}L Vision + ${thermalLayers}L OUT` : `${vision.layer_count}L Vision Tower`,
-                hasThermal ? `-${savedGb} GPU · ${thermalEncoding}` : `${savedGb} off GPU · ${encodingLabel}`,
+                hasHybrid ? `Vision + ${isOverlap ? "Prompt overlap" : "Prompt offload"}` : "Vision Tower",
+                hasHybrid ? `-${savedGb} GPU · ${hybridEncoding}` : `${savedGb} off GPU · ${encodingLabel}`,
                 statusDocument,
                 false,
             ),
@@ -567,7 +558,7 @@ function underTheHoodNeuralEngineContent(statusDocument) {
         };
     }
 
-    if (hasThermal) {
+    if (hasHybrid) {
         const layers = prefill.layer_count || 0;
         const tileTokens = prefill.tile_token_count || 512;
         const flopsPercent = prefill.prefill_flops_share_percent || 0;
@@ -575,24 +566,27 @@ function underTheHoodNeuralEngineContent(statusDocument) {
         const encodingLabel = formatNeuralEngineEncodingLabel(prefill.weight_encoding);
         const offloadedTokens = prefill.offloaded_tokens_count || 0;
         const predictMs = prefill.total_ane_predict_ms || 0;
+        const modeTitle = isOverlap ? "Concurrent Overlap" : "Thermal Offload";
         return {
             isVisible: true,
             isLive: statusDocument.activity === "prompt_processing",
             hasEncoded: offloadedTokens > 0,
-            statusBadge: `${layers}L Mixer OUT · Thermal Offload`,
-            summary: `All ${layers} Mixer OUT projections (${encodingLabel}, ${weightGb}) execute on the Apple Neural Engine on full ${tileTokens}-token prompt tiles (${flopsPercent}% of text-prefill math) while the GPU rests.`,
+            statusBadge: `${sliceLabel} · ${modeTitle}`,
+            summary: isOverlap
+                ? `All ${layers} ${sliceLabel} programs (${encodingLabel}, ${weightGb}) run on the Apple Neural Engine concurrently with GPU layers on full ${tileTokens}-token prompt tiles (${flopsPercent}% of text-prefill math).`
+                : `All ${layers} ${sliceLabel} projections (${encodingLabel}, ${weightGb}) execute on the Apple Neural Engine on full ${tileTokens}-token prompt tiles (${flopsPercent}% of text-prefill math) while the GPU rests.`,
             layerCount: layers,
-            layerHeading: `${layers} Mixer OUT decoder projections (${encodingLabel}) on Apple Neural Engine`,
+            layerHeading: `${layers} ${sliceLabel} decoder programs (${encodingLabel}) on Apple Neural Engine`,
             showsMergerChip: false,
             buckets: [],
             bucketCaption: "",
             facts: [
-                { label: "ANE weight footprint", value: weightGb, detail: `${encodingLabel} · ${prefill.loaded_layer_count || layers}/${layers} layers loaded` },
-                { label: "Prompt math offloaded", value: `${flopsPercent}%`, detail: `Full ${tileTokens}-token tiles · 0 ops off ANE` },
-                { label: "Tokens on ANE", value: offloadedTokens.toLocaleString(), detail: "Prompt tokens offloaded since model loaded" },
-                { label: "GPU rest time on ANE", value: `${predictMs.toLocaleString()} ms`, detail: "Cumulative ANE compute time while GPU idles" },
+                { label: "ANE weight footprint", value: weightGb, detail: `${encodingLabel} · ${prefill.loaded_layer_count || layers}/${layers} programs loaded` },
+                { label: isOverlap ? "Prompt math overlapped" : "Prompt math offloaded", value: `${flopsPercent}%`, detail: `Full ${tileTokens}-token tiles · 0 ops off ANE` },
+                { label: "Tokens on ANE", value: offloadedTokens.toLocaleString(), detail: "Prompt tokens processed since model loaded" },
+                { label: isOverlap ? "ANE overlap compute" : "GPU rest time on ANE", value: `${predictMs.toLocaleString()} ms`, detail: isOverlap ? "Cumulative parallel ANE compute time" : "Cumulative ANE compute time while GPU idles" },
             ],
-            flow: neuralEngineFlowNodes(`${layers}L Mixer OUT`, `${weightGb} · ${encodingLabel} · ${tileTokens}t tiles`, statusDocument, false),
+            flow: neuralEngineFlowNodes(sliceLabel, `${layers} layers · ${weightGb} · ${encodingLabel}`, statusDocument, false),
             thermalOffloadControl: neuralEngineThermalOffloadControl(statusDocument),
         };
     }
@@ -664,6 +658,7 @@ function underTheHoodNeuralEngineContent(statusDocument) {
 function neuralEnginePhaseSuffix(statusDocument) {
     const prefill = statusDocument.neural_engine_prefill;
     if (!prefill || prefill.state === "off") { return ""; }
+    if (prefill.state === "concurrent_overlap") { return " · GPU + Neural Engine (concurrent overlap)"; }
     if (prefill.state === "thermal_offload") { return " · GPU + Neural Engine (thermal offload)"; }
     if (prefill.state !== "active") { return " · GPU"; }
     if (isPureNeuralEngineModel(prefill)) { return " · Neural Engine"; }

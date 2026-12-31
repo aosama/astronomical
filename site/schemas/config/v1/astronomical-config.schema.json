@@ -266,14 +266,15 @@
         "neural_engine_prefill_mode": {
           "title": "Neural Engine prefill mode",
           "type": "string",
-          "enum": ["off", "thermal_offload"],
+          "enum": ["off", "thermal_offload", "concurrent_overlap"],
           "default": "thermal_offload",
           "x-astronomical-enum-labels": {
             "off": "Off (GPU only)",
-            "thermal_offload": "Thermal offload (ANE Mixer OUT)"
+            "thermal_offload": "Thermal offload (cooler GPU)",
+            "concurrent_overlap": "Concurrent overlap (faster prefill)"
           },
-          "description": "Apple Neural Engine text-prefill mode for hybrid models shipping astronomical-ane-prefill.json (#3661). Defaults to \"thermal_offload\" so hybrid ANE checkpoints offload Mixer OUT projections across full 512-token tiles to the Apple Neural Engine (M2+ for W8A8) while the GPU rests idle, trading a few percent of prefill speed (~0.96x GPU) for cooler GPU thermals with zero decode regression. Ignored on GPU-only models. Switch to \"off\" anytime from the macOS menu bar, Observatory, or config.json to keep all text prefill on the GPU.",
-          "x-astronomical-explanation": "On by default for hybrid models that ship pre-baked Neural Engine text layers: Thermal offload sends part of long prompt reading to the Apple Neural Engine while the graphics processor rests, keeping your Mac cooler without slowing down replies. Switch it to Off anytime from the menu bar, Observatory, or here to run all prompt reading on the GPU instead.",
+          "description": "Apple Neural Engine text-prefill mode for hybrid models shipping astronomical-ane-prefill.json (#3661, #3662). \"thermal_offload\" (default) offloads dense Attention-IN + Shared Expert (37% of prompt math, ~0.98x GPU) or Mixer OUT (12% on v1.1 checkpoints) to ANE to keep GPU thermals cooler. \"concurrent_overlap\" runs FP16 Shared Expert (40L) and GDN in_proj_z (30L) concurrently behind GPU routed MoE and DeltaNet (~1.10x prefill speed on M5 Pro, zero decode overhead). Switch to \"off\" anytime to run all text prefill on GPU. Ignored on GPU-only models.",
+          "x-astronomical-explanation": "Controls how hybrid models with pre-baked Neural Engine text layers share prompt reading between the Apple Neural Engine and GPU. Thermal offload moves heavy prompt projections onto the Neural Engine to keep your Mac cooler; Concurrent overlap runs both engines in parallel for faster prompt reading; Off keeps all text prefill on the GPU.",
           "x-astronomical-apply-mode": "model-reload"
         },
         "kv_cache_format": {

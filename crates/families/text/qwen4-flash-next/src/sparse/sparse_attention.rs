@@ -141,8 +141,21 @@ impl crate::state::model_base_ext::Qwen4ModelRef<'_> {
         forward_options: SparseAttentionIndexerForwardOptions<'_>,
     ) -> Result<MlxArray, TextExecutionError> {
         let retain_tail_for_rewind = forward_options.retain_tail_for_rewind;
-        let (combined_qkv_and_indexer, precomputed_indexer_qk) =
-            self.project_fused_qkv_and_indexer(block_input, attention_weights)?;
+        let (combined_qkv_and_indexer, precomputed_indexer_qk) = self
+            .project_fused_qkv_and_indexer(
+                Some(layer_index),
+                block_input,
+                attention_weights,
+                Some(indexer),
+            )?;
+        let inputs = self.rotated_attention_inputs_with_optional_combined(
+            block_input,
+            combined_qkv_and_indexer.as_ref(),
+            token_count,
+            rope_offset_tokens,
+            attention_weights,
+            None,
+        )?;
         let Some(sparse_plan) = self.prepare_sparse_attention_plan(
             block_input,
             precomputed_indexer_qk.as_ref(),
@@ -153,14 +166,6 @@ impl crate::state::model_base_ext::Qwen4ModelRef<'_> {
             forward_options,
         )?
         else {
-            let inputs = self.rotated_attention_inputs_with_optional_combined(
-                block_input,
-                combined_qkv_and_indexer.as_ref(),
-                token_count,
-                rope_offset_tokens,
-                attention_weights,
-                None,
-            )?;
             return self.forward_full_attention_from_rotated_for_layer(
                 Some(layer_index),
                 inputs,
@@ -174,14 +179,6 @@ impl crate::state::model_base_ext::Qwen4ModelRef<'_> {
             rope_offset_tokens,
             architecture,
         };
-        let inputs = self.rotated_attention_inputs_with_optional_combined(
-            block_input,
-            combined_qkv_and_indexer.as_ref(),
-            token_count,
-            rope_offset_tokens,
-            attention_weights,
-            None,
-        )?;
         let qkv = (
             &inputs.rotated_queries,
             &inputs.rotated_keys,
@@ -671,29 +668,5 @@ impl crate::state::model_base_ext::Qwen4ModelRef<'_> {
         let sparse = runtime.logical_or(selected_tokens, &tail)?;
         let mask = runtime.where_select(&past_budget, &sparse, &before_query_end)?;
         Ok(runtime.expand_dims(&mask, 1)?)
-    }
-
-    /// `[1, tokens, keys]`: the tokens after each query's last complete
-    /// block, up to the query itself.
-    fn unfinished_block_tokens(
-        &self,
-        key_positions: &MlxArray,
-        before_query_end: &MlxArray,
-        complete_counts: &MlxArray,
-        compress_ratio: i32,
-    ) -> Result<MlxArray, TextExecutionError> {
-        let runtime = &self.runtime;
-        let token_count = complete_counts.shape()[0];
-        let tail_starts = runtime.astype(
-            &runtime.multiply_scalar(
-                &runtime.reshape(complete_counts, &[1, token_count, 1])?,
-                compress_ratio as f32,
-            )?,
-            MlxDtype::Int32,
-        )?;
-        Ok(runtime.logical_and(
-            &runtime.greater_equal(key_positions, &tail_starts)?,
-            before_query_end,
-        )?)
     }
 }

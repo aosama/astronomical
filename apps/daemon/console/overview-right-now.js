@@ -11,16 +11,21 @@ function overviewRightNowAneBadge(statusDocument) {
     const vision = statusDocument?.neural_engine_vision;
     const prefill = statusDocument?.neural_engine_prefill;
     const isThermalOffload = prefill && prefill.state === "thermal_offload";
-    if (vision && isThermalOffload) {
-        return "Apple Neural Engine · " + vision.layer_count + "L Vision + "
-            + (prefill.layer_count || 0) + "L Mixer OUT";
+    const isConcurrentOverlap = prefill && prefill.state === "concurrent_overlap";
+    const isHybridPrefill = isThermalOffload || isConcurrentOverlap;
+    if (vision && isHybridPrefill) {
+        return isConcurrentOverlap
+            ? "Apple Neural Engine · Vision + Prompt overlap"
+            : "Apple Neural Engine · Vision + Prompt offload";
     }
     if (vision) {
         const savedGb = ((vision.gpu_memory_saved_bytes || 0) / MEMORY_PAGE_BYTES_PER_GIGABYTE).toFixed(2) + " GB";
-        return "Apple Neural Engine · " + vision.layer_count + "L Vision (-" + savedGb + " GPU)";
+        return "Apple Neural Engine · Vision (-" + savedGb + " GPU)";
     }
-    if (isThermalOffload) {
-        return "Apple Neural Engine · " + (prefill.layer_count || 0) + "L Mixer OUT (Thermal Offload)";
+    if (isHybridPrefill) {
+        return isConcurrentOverlap
+            ? "Apple Neural Engine · Concurrent overlap"
+            : "Apple Neural Engine · Thermal offload";
     }
     if (prefill && prefill.state === "active" && prefill.chunk_token_count > 0
         && prefill.neural_engine_tokens_per_chunk >= prefill.chunk_token_count && !prefill.measured_speed_percent) {

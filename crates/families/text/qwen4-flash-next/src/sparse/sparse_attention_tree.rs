@@ -61,7 +61,7 @@ impl crate::state::model_base_ext::Qwen4ModelRef<'_> {
         architecture: &Qwen4ExpArchitecture,
     ) -> Result<(MlxArray, TreeSparseAttentionRows), TextExecutionError> {
         let (combined_qkv_and_indexer, precomputed_indexer_qk) =
-            self.project_fused_qkv_and_indexer(block_input, full_weights)?;
+            self.project_fused_qkv_and_indexer(None, block_input, full_weights, Some(indexer))?;
         let inputs = self.rotated_attention_inputs_with_optional_combined(
             block_input,
             combined_qkv_and_indexer.as_ref(),

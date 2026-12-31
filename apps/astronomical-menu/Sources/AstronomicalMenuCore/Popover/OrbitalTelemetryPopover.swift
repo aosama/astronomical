@@ -70,6 +70,11 @@ struct OrbitalTelemetryPopover: View {
             ? nil
             : { isEnabled in
               telemetryStore.setNeuralEngineThermalOffloadEnabled(isEnabled)
+            },
+          onSelectPrefillMode: statusDocument.status == "unavailable"
+            ? nil
+            : { selectedMode in
+              telemetryStore.setNeuralEnginePrefillMode(selectedMode)
             })
       }
       notices(statusDocument)
@@ -255,11 +260,25 @@ struct OrbitalTelemetryPopover: View {
           isOn: menuBarSettingBinding(.technicalDetails, statusDocument.menuBarShowsTechnicalDetails)
         )
         .disabled(statusDocument.status == "unavailable")
-        Toggle(
-          "Neural Engine thermal offload",
-          isOn: neuralEngineThermalOffloadBinding(statusDocument.isNeuralEngineThermalOffloadEnabled)
-        )
-        .disabled(statusDocument.status == "unavailable")
+        if statusDocument.showsNeuralEngineConcurrentOverlapMode {
+          Menu("Neural Engine prefill") {
+            Picker(
+              "Neural Engine prefill",
+              selection: neuralEnginePrefillModeBinding(statusDocument.neuralEnginePrefillMode)
+            ) {
+              Text("Off (GPU only)").tag("off")
+              Text("Thermal offload (cooler GPU)").tag("thermal_offload")
+              Text("Concurrent overlap (faster prefill)").tag("concurrent_overlap")
+            }
+          }
+          .disabled(statusDocument.status == "unavailable")
+        } else {
+          Toggle(
+            "Neural Engine thermal offload",
+            isOn: neuralEngineThermalOffloadBinding(statusDocument.isNeuralEngineThermalOffloadEnabled)
+          )
+          .disabled(statusDocument.status == "unavailable")
+        }
         Divider()
         if statusDocument.menuBarShowsTechnicalDetails {
           Button("Reload config", action: reloadConfiguration)
@@ -289,6 +308,14 @@ struct OrbitalTelemetryPopover: View {
       get: { isEnabled },
       set: { requestedIsEnabled in
         telemetryStore.setNeuralEngineThermalOffloadEnabled(requestedIsEnabled)
+      })
+  }
+
+  private func neuralEnginePrefillModeBinding(_ currentMode: String) -> Binding<String> {
+    Binding(
+      get: { currentMode },
+      set: { requestedMode in
+        telemetryStore.setNeuralEnginePrefillMode(requestedMode)
       })
   }
 

@@ -76,7 +76,23 @@ impl Default for MixerOutBuildOptions {
 }
 
 impl MixerOutBuildOptions {
-    fn validate(self) -> Result<(), MixerOutError> {
+    #[must_use]
+    pub const fn pre_scaled_w8a8() -> Self {
+        Self {
+            encoding: LinearProjectionEncoding::PreScaledW8A8,
+            contraction_part_width: DEFAULT_CONTRACTION_PART_WIDTH,
+        }
+    }
+
+    #[must_use]
+    pub const fn dense_fp16() -> Self {
+        Self {
+            encoding: LinearProjectionEncoding::DenseFp16,
+            contraction_part_width: DEFAULT_CONTRACTION_PART_WIDTH,
+        }
+    }
+
+    pub(super) fn validate(self) -> Result<(), MixerOutError> {
         if self.contraction_part_width == 0 {
             return Err(MixerOutError::InvalidShape {
                 reason: "contraction_part_width must be positive",
@@ -145,27 +161,43 @@ pub fn mixer_out_multifunction_package_for_layer_range(
     let mut program = MilMultiFunctionProgram::new();
     let default_function_name = mixer_out_function_name(start_layer_index);
     for (offset, weights_f32) in layer_weights_f32.iter().enumerate() {
-        let layer_index = start_layer_index + offset;
-        let function_name = mixer_out_function_name(layer_index);
-        let mut graph = program.start_function();
-        let x_input = graph.input(GraphFeature::new(
-            MIXER_OUT_INPUT_NAME,
-            shape.input_channels,
-            shape.token_count,
-        )?);
-        let y_output = append_linear_projection(
-            &mut graph,
-            &x_input,
-            LinearWeightSource::F32(weights_f32),
-            shape.output_channels,
-            shape.input_channels,
-            options.encoding,
-            options.contraction_part_width,
+        commit_linear_layer_function(
+            &mut program,
+            start_layer_index + offset,
+            shape,
+            weights_f32,
+            options,
         )?;
-        graph.output(MIXER_OUT_OUTPUT_NAME, &y_output)?;
-        program.commit_function(&function_name, graph)?;
     }
     Ok(program.finish(&default_function_name)?)
+}
+
+pub(super) fn commit_linear_layer_function(
+    program: &mut MilMultiFunctionProgram,
+    layer_index: usize,
+    shape: MixerOutShape,
+    weights_f32: &[f32],
+    options: MixerOutBuildOptions,
+) -> Result<(), MixerOutError> {
+    let function_name = mixer_out_function_name(layer_index);
+    let mut graph = program.start_function();
+    let x_input = graph.input(GraphFeature::new(
+        MIXER_OUT_INPUT_NAME,
+        shape.input_channels,
+        shape.token_count,
+    )?);
+    let y_output = append_linear_projection(
+        &mut graph,
+        &x_input,
+        LinearWeightSource::F32(weights_f32),
+        shape.output_channels,
+        shape.input_channels,
+        options.encoding,
+        options.contraction_part_width,
+    )?;
+    graph.output(MIXER_OUT_OUTPUT_NAME, &y_output)?;
+    program.commit_function(&function_name, graph)?;
+    Ok(())
 }
 
 #[cfg(test)]

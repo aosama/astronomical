@@ -230,6 +230,14 @@ function configurationSaveOutcomeMessage(saveOutcome) {
     return { tone: "success", text: "Saved and applied." };
 }
 
+function neuralEngineSliceDisplayName(sliceName) {
+    if (sliceName === "attn_in+shared_expert") { return "Attention-IN + Shared Expert"; }
+    if (sliceName === "attn_in") { return "Attention-IN"; }
+    if (sliceName === "shared_expert+in_proj_z") { return "Shared Expert + Gate"; }
+    if (sliceName === "shared_expert") { return "Shared Expert"; }
+    return "Mixer OUT";
+}
+
 function neuralEnginePrefillStatusMessage(neuralEnginePrefill) {
     if (!neuralEnginePrefill) { return "Off for the loaded model, or no model is loaded."; }
     if (neuralEnginePrefill.state === "active") {
@@ -250,14 +258,22 @@ function neuralEnginePrefillStatusMessage(neuralEnginePrefill) {
         return `Preparing: ${neuralEnginePrefill.completed_program_count} of `
             + `${neuralEnginePrefill.total_program_count} programs ready. The model serves on the GPU until then.`;
     }
-    if (neuralEnginePrefill.state === "thermal_offload") {
+    if (neuralEnginePrefill.state === "thermal_offload" || neuralEnginePrefill.state === "concurrent_overlap") {
+        const isOverlap = neuralEnginePrefill.state === "concurrent_overlap";
         const sizeGb = ((neuralEnginePrefill.weight_payload_bytes || 0) / 1073741824).toFixed(2);
         const tokens = neuralEnginePrefill.offloaded_tokens_count || 0;
         const predictMs = neuralEnginePrefill.total_ane_predict_ms || 0;
+        const sliceName = neuralEngineSliceDisplayName(neuralEnginePrefill.slice_name);
         const progress = tokens > 0
-            ? `${tokens.toLocaleString("en-US")} prompt tokens offloaded (${predictMs.toLocaleString("en-US")} ms on the Neural Engine).`
+            ? `${tokens.toLocaleString("en-US")} prompt tokens ${isOverlap ? "processed" : "offloaded"} (${predictMs.toLocaleString("en-US")} ms on the Neural Engine).`
             : `Ready for prompts of ${neuralEnginePrefill.tile_token_count || 512}+ tokens.`;
-        return `Thermal offload active: ${neuralEnginePrefill.layer_count || 0} Mixer OUT layers `
+        if (isOverlap) {
+            return `Concurrent overlap active: ${neuralEnginePrefill.layer_count || 0} ${sliceName} layers `
+                + `(${neuralEnginePrefill.prefill_flops_share_percent || 0}% of prompt math, ${sizeGb} GB at `
+                + `${neuralEnginePrefill.tile_token_count || 512}-token tiles) run on the Apple Neural Engine in parallel with the GPU. `
+                + progress;
+        }
+        return `Thermal offload active: ${neuralEnginePrefill.layer_count || 0} ${sliceName} layers `
             + `(${neuralEnginePrefill.prefill_flops_share_percent || 0}% of prompt math, ${sizeGb} GB at `
             + `${neuralEnginePrefill.tile_token_count || 512}-token tiles) run on the Apple Neural Engine while the GPU rests. `
             + progress;

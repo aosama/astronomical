@@ -11,19 +11,48 @@ use text_generation::execution_error::TextExecutionError;
 use crate::model::base::Qwen3_5ModelBase;
 use crate::model_math::dense_projection::Qwen3_5DenseProjection;
 
-/// Live session telemetry for `Mixer OUT` offload on the Apple Neural Engine.
+/// Live session telemetry shared across Apple Neural Engine text-prefill
+/// engines (`Mixer OUT`, `Shared Expert`, `Attention-IN`, and `in_proj_z`).
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct MixerOutOffloadTelemetry {
+pub struct AnePrefillEngineTelemetry {
     pub tile_token_count: usize,
     pub layer_count: usize,
     pub loaded_layer_count: usize,
     pub offloaded_layer_invocations: u64,
     pub offloaded_tokens: u64,
     pub total_gpu_eval_microseconds: u64,
+    pub total_cb1_wait_microseconds: u64,
     pub total_write_input_microseconds: u64,
     pub total_ane_predict_microseconds: u64,
     pub total_read_output_microseconds: u64,
+    pub total_join_wait_microseconds: u64,
     pub total_handoff_microseconds: u64,
+}
+
+/// Live session telemetry for `Mixer OUT` offload on the Apple Neural Engine.
+pub type MixerOutOffloadTelemetry = AnePrefillEngineTelemetry;
+
+/// In-flight background ANE overlap job joined back into the GPU graph
+/// (`Shared Expert` or GDN `in_proj_z`, issue #3662).
+pub trait PendingAneOverlapOutput {
+    /// Blocks until ANE finishes and returns lazy token-major
+    /// `[1, tile_count * tile_token_count, output_channels]` in `result_dtype`.
+    fn join_output(
+        self: Box<Self>,
+        runtime: &MlxRuntime,
+        result_dtype: MlxDtype,
+    ) -> Result<MlxArray, String>;
+}
+
+/// Prepared channel-major fp16 tiles (and optional `PreScaledW8A8` peaks)
+/// already flushed to Metal in `CB1` before launching concurrent GPU `CB2`.
+pub trait PreparedAneOverlapTiles {
+    /// Waits only on `CB1` and dispatches tiles onto the background ANE worker
+    /// thread while concurrent GPU work (`CB2`) runs.
+    fn dispatch_after_gpu_enqueue(
+        self: Box<Self>,
+        runtime: &MlxRuntime,
+    ) -> Result<Box<dyn PendingAneOverlapOutput>, String>;
 }
 
 /// Parameters for one `Mixer OUT` multi-tile projection on an external accelerator.
@@ -33,6 +62,15 @@ pub struct MixerOutTileRequest<'a> {
     pub tile_count: usize,
     pub is_channel_major_fp16: bool,
     pub result_dtype: MlxDtype,
+}
+
+/// Parameters for preparing one asynchronous ANE overlap (`CB1`) tile batch
+/// (`Shared Expert` or GDN `in_proj_z`).
+pub struct AneOverlapTileRequest<'a> {
+    pub runtime: &'a MlxRuntime,
+    pub layer_index: usize,
+    pub hidden_states: &'a MlxArray,
+    pub tile_count: usize,
 }
 
 /// Hardware-agnostic seam for offloading `Mixer OUT` (`4,096 -> 2,048`) tiles

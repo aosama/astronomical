@@ -53,6 +53,16 @@ pub struct Qwen3_5OptionalAccelerators {
     /// `None` keeps all `Mixer OUT` projections on the GPU.
     pub mixer_out_engine:
         Option<Box<dyn crate::model::attention::mixer_out_engine::MixerOutEngine>>,
+    /// Opt-in Apple Neural Engine concurrent-overlap engine for Qwen4's gated
+    /// `Shared Expert` MLP (`40` layers, FP16) running behind GPU routed MoE
+    /// during prefill (#3662).
+    pub shared_expert_overlap_engine:
+        Option<Box<dyn crate::model::attention::shared_expert_engine::SharedExpertOverlapEngine>>,
+    /// Opt-in Apple Neural Engine engine for Qwen4 `Attention-IN` Thermal
+    /// Offload (`40` layers) or concurrent `in_proj_z` overlap (`30` GDN
+    /// layers) during prefill (#3662).
+    pub attention_in_engine:
+        Option<Box<dyn crate::model::attention::attention_in_engine::AttentionInEngine>>,
     /// Validated pre-baked Apple Neural Engine text-prefill sidecar discovered
     /// in the model folder (`astronomical-ane-prefill.json`, issue #3661).
     pub ane_prefill_sidecar: Option<crate::artifacts::ValidatedQwenAnePrefillSidecar>,

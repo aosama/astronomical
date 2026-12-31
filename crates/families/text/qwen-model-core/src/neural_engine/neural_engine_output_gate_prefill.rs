@@ -191,7 +191,7 @@ impl OutputGateProgramSource<'_> {
                 super::neural_engine_mlp_prefill::weight_rows_as_fp16_bits(
                     self.runtime,
                     &fused.combined,
-                    fused.qkv_width as usize,
+                    fused.output_gate_row_offset() as usize,
                     fused.output_gate_width as usize,
                     self.shape.input_channels(),
                 )?

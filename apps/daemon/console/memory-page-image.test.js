@@ -138,5 +138,5 @@ test("should_draw_the_apple_neural_engine_badge_for_hybrid_ane_vision_models", (
     vm.runInContext("drawMemoryPageImage(imageCanvas, statusDocument, expertStatsDocument, "
         + "{ background: 'bg', ink: 'ink', inkDim: 'dim', accent: 'violet', memoryServed: 'blue', onStorage: 'grey', ane: 'emerald' })", scriptContext);
 
-    assert.ok(drawingContext.drawnTexts.includes("Apple Neural Engine · 27L Vision · -0.83 GB GPU"));
+    assert.ok(drawingContext.drawnTexts.includes("Apple Neural Engine · Vision · -0.83 GB GPU"));
 });

@@ -30,9 +30,9 @@ const SHARED_PING_PONG_SURFACE_BYTES: u64 = 12 * 1_024 * 1_024;
 /// Qwen4-35B-A3B `Mixer OUT` share of total text-prefill FLOPs (`11.7%` rounded).
 const MIXER_OUT_PREFILL_FLOPS_SHARE_PERCENT: u32 = 12;
 
-/// Attempts to attach pre-baked ANE `Mixer OUT` Thermal Offload onto `model`
-/// when the loaded checkpoint ships `astronomical-ane-prefill.json` and
-/// `chunking.resolved_neural_engine_prefill_mode() == "thermal_offload"`.
+/// Attempts to attach pre-baked ANE prefill engines (`concurrent_overlap`,
+/// `thermal_offload` via `Attention-IN` + `Shared Expert`, or v1.1 `Mixer OUT`)
+/// onto `model` when the loaded checkpoint ships `astronomical-ane-prefill.json`.
 ///
 /// Models without `astronomical-ane-prefill.json` always return `None` silently
 /// so default-on `"thermal_offload"` never emits noise on GPU-only checkpoints
@@ -47,23 +47,52 @@ pub fn attach_qwen_ane_mixer_out_thermal_offload(
     astro_neural_engine_program_cache_directory: Option<&Path>,
 ) -> Option<NeuralEnginePrefillStatus> {
     let sidecar = model.optional_accelerators.ane_prefill_sidecar.clone()?;
-    let slice = sidecar.manifest.mixer_out.clone()?;
-    if chunking.resolved_neural_engine_prefill_mode() != "thermal_offload" {
-        return Some(NeuralEnginePrefillStatus::Off);
-    }
-    if let Err(reason) =
-        validate_chip_and_memory_admission(model, model_payload_bytes_in_memory, &sidecar, &slice)
-    {
-        return Some(unavailable_status(&reason));
-    }
-    match open_and_attach_mixer_out_engine(
-        model,
-        &sidecar,
-        &slice,
-        astro_neural_engine_program_cache_directory,
-    ) {
-        Ok(status) => Some(status),
-        Err(reason) => Some(unavailable_status(&reason)),
+    match chunking.resolved_neural_engine_prefill_mode() {
+        "off" => Some(NeuralEnginePrefillStatus::Off),
+        "concurrent_overlap" => {
+            match super::neural_engine_dual_prefill_lifecycle::attach_concurrent_overlap_mode(
+                model,
+                model_payload_bytes_in_memory,
+                &sidecar,
+                astro_neural_engine_program_cache_directory,
+            ) {
+                Ok(status) => Some(status),
+                Err(reason) => Some(unavailable_status(&reason)),
+            }
+        }
+        "thermal_offload" => {
+            if let Some(attn_in) = sidecar.manifest.attn_in.as_ref() {
+                return match super::neural_engine_dual_prefill_lifecycle::attach_attention_in_thermal_offload(
+                    model,
+                    model_payload_bytes_in_memory,
+                    &sidecar,
+                    attn_in,
+                    astro_neural_engine_program_cache_directory,
+                ) {
+                    Ok(status) => Some(status),
+                    Err(reason) => Some(unavailable_status(&reason)),
+                };
+            }
+            let slice = sidecar.manifest.mixer_out.clone()?;
+            if let Err(reason) = validate_chip_and_memory_admission(
+                model,
+                model_payload_bytes_in_memory,
+                &sidecar,
+                &slice,
+            ) {
+                return Some(unavailable_status(&reason));
+            }
+            match open_and_attach_mixer_out_engine(
+                model,
+                &sidecar,
+                &slice,
+                astro_neural_engine_program_cache_directory,
+            ) {
+                Ok(status) => Some(status),
+                Err(reason) => Some(unavailable_status(&reason)),
+            }
+        }
+        _ => Some(NeuralEnginePrefillStatus::Off),
     }
 }
 
@@ -74,8 +103,14 @@ fn open_and_attach_mixer_out_engine(
     astro_neural_engine_program_cache_directory: Option<&Path>,
 ) -> Result<NeuralEnginePrefillStatus, String> {
     let started = Instant::now();
-    let (compiled_path, ephemeral_dir) =
-        resolve_or_compile_mixer_out_package(sidecar, astro_neural_engine_program_cache_directory)?;
+    let (compiled_path, ephemeral_dir) = resolve_or_compile_sidecar_package(
+        sidecar,
+        ANE_MIXER_OUT_CACHE_SUBDIRECTORY_PREFIX,
+        &slice.package_file,
+        slice.compiled_package_file.as_deref(),
+        MIXER_OUT_COMPILED_DIRECTORY_NAME,
+        astro_neural_engine_program_cache_directory,
+    )?;
     let shape = MixerOutShape::new(
         slice.input_channels,
         slice.output_channels,
@@ -127,6 +162,12 @@ pub fn settle_mixer_out_thermal_offload(
     model: &mut Qwen3_5ModelBase,
     current_status: &NeuralEnginePrefillStatus,
 ) -> Option<NeuralEnginePrefillStatus> {
+    if let Some(updated) = super::neural_engine_dual_prefill_lifecycle::settle_dual_prefill_engines(
+        model,
+        current_status,
+    ) {
+        return Some(updated);
+    }
     let engine = model.optional_accelerators.mixer_out_engine.as_ref()?;
     if engine.has_failed() {
         tracing::warn!("releasing ANE Mixer OUT Thermal Offload after runtime failure");
@@ -135,41 +176,46 @@ pub fn settle_mixer_out_thermal_offload(
             "Apple Neural Engine Mixer OUT failed, so prefill stays on the GPU until reload",
         ));
     }
-    let NeuralEnginePrefillStatus::ThermalOffload {
-        slice_name,
-        layer_count,
-        loaded_layer_count,
-        tile_token_count,
-        weight_encoding,
-        prefill_flops_share_percent,
-        weight_payload_bytes,
-        offloaded_tokens_count,
-        total_ane_predict_ms,
-    } = current_status
-    else {
-        return None;
-    };
     let telemetry = engine.telemetry_snapshot();
     let new_loaded = u32::try_from(telemetry.loaded_layer_count).unwrap_or(u32::MAX);
     let new_tokens = telemetry.offloaded_tokens;
     let new_predict_ms = telemetry.total_ane_predict_microseconds / 1_000;
-    if new_loaded == *loaded_layer_count
-        && new_tokens == *offloaded_tokens_count
-        && new_predict_ms == *total_ane_predict_ms
-    {
-        return None;
+    update_hybrid_prefill_status_counters(current_status, new_loaded, new_tokens, new_predict_ms)
+}
+
+pub(crate) fn update_hybrid_prefill_status_counters(
+    current_status: &NeuralEnginePrefillStatus,
+    new_loaded: u32,
+    new_tokens: u64,
+    new_predict_ms: u64,
+) -> Option<NeuralEnginePrefillStatus> {
+    let mut updated = current_status.clone();
+    match &mut updated {
+        NeuralEnginePrefillStatus::ThermalOffload {
+            loaded_layer_count,
+            offloaded_tokens_count,
+            total_ane_predict_ms,
+            ..
+        }
+        | NeuralEnginePrefillStatus::ConcurrentOverlap {
+            loaded_layer_count,
+            offloaded_tokens_count,
+            total_ane_predict_ms,
+            ..
+        } => {
+            if *loaded_layer_count == new_loaded
+                && *offloaded_tokens_count == new_tokens
+                && *total_ane_predict_ms == new_predict_ms
+            {
+                return None;
+            }
+            *loaded_layer_count = new_loaded;
+            *offloaded_tokens_count = new_tokens;
+            *total_ane_predict_ms = new_predict_ms;
+            Some(updated)
+        }
+        _ => None,
     }
-    Some(NeuralEnginePrefillStatus::ThermalOffload {
-        slice_name: slice_name.clone(),
-        layer_count: *layer_count,
-        loaded_layer_count: new_loaded,
-        tile_token_count: *tile_token_count,
-        weight_encoding: weight_encoding.clone(),
-        prefill_flops_share_percent: *prefill_flops_share_percent,
-        weight_payload_bytes: *weight_payload_bytes,
-        offloaded_tokens_count: new_tokens,
-        total_ane_predict_ms: new_predict_ms,
-    })
 }
 
 fn validate_chip_and_memory_admission(
@@ -229,21 +275,23 @@ pub(crate) fn check_thermal_offload_memory_admission(
     }
 }
 
-fn resolve_or_compile_mixer_out_package(
+pub(crate) fn resolve_or_compile_sidecar_package(
     sidecar: &ValidatedQwenAnePrefillSidecar,
+    cache_prefix: &str,
+    package_file: &str,
+    compiled_package_file: Option<&str>,
+    compiled_dir_name: &str,
     astro_neural_engine_program_cache_directory: Option<&Path>,
 ) -> Result<(PathBuf, Option<PathBuf>), String> {
-    if let Some(bundled) = sidecar.bundled_compiled_mixer_out_path() {
+    if let Some(bundled) = sidecar.bundled_compiled_slice_path(compiled_package_file) {
         return Ok((bundled, None));
     }
-    let Some(portable_package) = sidecar.portable_mixer_out_package_path() else {
-        return Err("missing portable mixer_out.mlpackage in hybrid model folder".to_owned());
-    };
+    let portable_package = sidecar.portable_slice_package_path(package_file);
     let (target_dir, ephemeral_dir) = match astro_neural_engine_program_cache_directory {
         Some(cache_root) => (
             sidecar_program_cache_entry_directory(
                 cache_root,
-                ANE_MIXER_OUT_CACHE_SUBDIRECTORY_PREFIX,
+                cache_prefix,
                 &sidecar.manifest_sha256,
             ),
             None,
@@ -256,36 +304,31 @@ fn resolve_or_compile_mixer_out_package(
             let host_suffix =
                 sanitize_host_key(current_host_environment().unwrap_or("unknown-host"));
             let ephemeral = std::env::temp_dir().join(format!(
-                "{ANE_MIXER_OUT_CACHE_SUBDIRECTORY_PREFIX}-{short_digest}-{host_suffix}-pid-{}",
+                "{cache_prefix}-{short_digest}-{host_suffix}-pid-{}",
                 std::process::id()
             ));
             (ephemeral.clone(), Some(ephemeral))
         }
     };
-    let compiled_path = target_dir.join(MIXER_OUT_COMPILED_DIRECTORY_NAME);
+    let compiled_path = target_dir.join(compiled_dir_name);
     if compiled_path.is_dir() {
         return Ok((compiled_path, ephemeral_dir));
     }
     fs::create_dir_all(&target_dir)
         .map_err(|_| "could not create astro_neural_engine_program_cache directory".to_owned())?;
-    let staging_path = target_dir.join(format!(
-        "{MIXER_OUT_COMPILED_DIRECTORY_NAME}.tmp-{}",
-        std::process::id()
-    ));
+    let staging_path = target_dir.join(format!("{compiled_dir_name}.tmp-{}", std::process::id()));
     let _ = fs::remove_dir_all(&staging_path);
     compile_model_to(&portable_package, &staging_path).map_err(|error| {
-        tracing::warn!(error = %error, "Core ML compilation of mixer_out.mlpackage failed");
-        "Core ML could not compile the Apple Neural Engine Mixer OUT package".to_owned()
+        tracing::warn!(error = %error, package = package_file, "Core ML slice compile failed");
+        "Core ML could not compile the Apple Neural Engine prefill slice".to_owned()
     })?;
     if !compiled_path.is_dir()
         && let Err(rename_error) = fs::rename(&staging_path, &compiled_path)
     {
         let _ = fs::remove_dir_all(&staging_path);
         if !compiled_path.is_dir() {
-            tracing::warn!(error = %rename_error, "failed to publish compiled mixer_out.mlmodelc");
-            return Err(
-                "could not store compiled Apple Neural Engine Mixer OUT package".to_owned(),
-            );
+            tracing::warn!(error = %rename_error, "failed to publish compiled ANE slice");
+            return Err("could not store compiled Apple Neural Engine prefill slice".to_owned());
         }
     } else {
         let _ = fs::remove_dir_all(&staging_path);

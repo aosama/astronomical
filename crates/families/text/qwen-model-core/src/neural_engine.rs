@@ -8,6 +8,8 @@
 //! the choice of engines for a chunk hang off the model base, and nothing
 //! here names an engine.
 
+pub mod neural_engine_attention_in_offload;
+pub mod neural_engine_dual_prefill_lifecycle;
 pub mod neural_engine_host;
 pub mod neural_engine_mixer_out_lifecycle;
 pub mod neural_engine_mixer_out_offload;
@@ -16,6 +18,7 @@ pub mod neural_engine_output_gate_prefill;
 pub mod neural_engine_prefill_lifecycle;
 pub mod neural_engine_prefill_loading;
 pub mod neural_engine_program_settlement;
+pub mod neural_engine_shared_expert_overlap;
 pub mod neural_engine_vision_tower;
 
 pub use neural_engine_runtime::{

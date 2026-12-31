@@ -39,7 +39,10 @@ pub struct FusedDownAndWriteBack {
     pub write_back_width: i32,
 }
 
-/// Concatenated `[in_proj_qkv; in_proj_z; in_proj_b; in_proj_a]` projection,
+/// Concatenated `[in_proj_qkv; in_proj_b; in_proj_a; in_proj_z]` projection
+/// when all four share quantization (placing `in_proj_z` last so concurrent
+/// ANE output-gate overlap can run one zero-copy contiguous `[0..qkv+b+a]`
+/// row view on the GPU without extra memory or decode overhead, issue #3662),
 /// or split `[in_proj_qkv; in_proj_z]` paired with `combined_rates` holding
 /// `[in_proj_b; in_proj_a]` when the two pairs differ in quantization or
 /// Hadamard rotation (for example, 2-bit rotated `qkv`/`z` beside unquantized
@@ -52,6 +55,50 @@ pub struct FusedLinearAttentionInputs {
     pub output_gate_width: i32,
     pub update_rate_width: i32,
     pub decay_interval_width: i32,
+}
+
+impl FusedLinearAttentionInputs {
+    /// True when `[in_proj_qkv; in_proj_b; in_proj_a; in_proj_z]` live in one
+    /// combined weight matrix (`combined_rates` is `None`).
+    #[must_use]
+    pub const fn is_all_four_combined(&self) -> bool {
+        self.combined_rates.is_none()
+    }
+
+    /// Contiguous row width of `[in_proj_qkv; in_proj_b; in_proj_a]` at the
+    /// start of `combined` when [`Self::is_all_four_combined`] is true.
+    #[must_use]
+    pub const fn qkv_and_rates_width(&self) -> i32 {
+        self.qkv_width + self.update_rate_width + self.decay_interval_width
+    }
+
+    /// Starting row offset of `in_proj_z` inside `combined`.
+    #[must_use]
+    pub const fn output_gate_row_offset(&self) -> i32 {
+        if self.combined_rates.is_none() {
+            self.qkv_and_rates_width()
+        } else {
+            self.qkv_width
+        }
+    }
+
+    /// Starting row offset of `in_proj_b` inside `combined` (all-4) or
+    /// `combined_rates` (split).
+    #[must_use]
+    pub const fn update_rate_row_offset(&self) -> i32 {
+        if self.combined_rates.is_none() {
+            self.qkv_width
+        } else {
+            0
+        }
+    }
+
+    /// Starting row offset of `in_proj_a` inside `combined` (all-4) or
+    /// `combined_rates` (split).
+    #[must_use]
+    pub const fn decay_interval_row_offset(&self) -> i32 {
+        self.update_rate_row_offset() + self.update_rate_width
+    }
 }
 
 /// Concatenated `[q_proj; k_proj; v_proj]` (plus optional Qwen 4
@@ -452,7 +499,7 @@ fn fuse_linear_attention_inputs(
     linear: &mut Qwen3_5LinearAttentionWeights,
 ) -> Result<Option<u64>, MlxRuntimeError> {
     let fused_name = format!(
-        "{}+z+b+a",
+        "{}+b+a+z",
         linear.input_queries_keys_values_projection.module_name
     );
     if let Some((combined, widths, added_padding_bytes)) = concatenate_bound_projections(
@@ -460,9 +507,9 @@ fn fuse_linear_attention_inputs(
         &fused_name,
         &[
             &linear.input_queries_keys_values_projection,
-            &linear.output_gate_projection,
             &linear.update_rate_projection,
             &linear.decay_interval_projection,
+            &linear.output_gate_projection,
         ],
     )? {
         mark_linear_attention_inputs_fused(linear);
@@ -470,9 +517,9 @@ fn fuse_linear_attention_inputs(
             combined,
             combined_rates: None,
             qkv_width: widths[0],
-            output_gate_width: widths[1],
-            update_rate_width: widths[2],
-            decay_interval_width: widths[3],
+            update_rate_width: widths[1],
+            decay_interval_width: widths[2],
+            output_gate_width: widths[3],
         });
         return Ok(Some(added_padding_bytes));
     }

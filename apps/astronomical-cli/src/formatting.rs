@@ -114,7 +114,25 @@ pub(crate) fn render_neural_engine_prefill(
             offloaded_tokens_count,
             total_ane_predict_ms,
             ..
-        } => Some(render_thermal_offload_prefill(
+        } => Some(render_hybrid_ane_prefill(
+            "thermal offload",
+            *layer_count,
+            *tile_token_count,
+            *prefill_flops_share_percent,
+            *weight_payload_bytes,
+            *offloaded_tokens_count,
+            *total_ane_predict_ms,
+        )),
+        NeuralEnginePrefillStatus::ConcurrentOverlap {
+            layer_count,
+            tile_token_count,
+            prefill_flops_share_percent,
+            weight_payload_bytes,
+            offloaded_tokens_count,
+            total_ane_predict_ms,
+            ..
+        } => Some(render_hybrid_ane_prefill(
+            "concurrent overlap",
             *layer_count,
             *tile_token_count,
             *prefill_flops_share_percent,
@@ -164,7 +182,8 @@ fn render_active_prefill(layer_program_count: u32, measured_speed_percent: Optio
     }
 }
 
-fn render_thermal_offload_prefill(
+fn render_hybrid_ane_prefill(
+    mode_label: &str,
     layer_count: u32,
     tile_token_count: u32,
     prefill_flops_share_percent: u32,
@@ -174,11 +193,11 @@ fn render_thermal_offload_prefill(
 ) -> String {
     let size_gb = format_gigabytes(weight_payload_bytes);
     let prefix = format!(
-        "thermal offload, {layer_count} layers ({prefill_flops_share_percent}% prompt math, {size_gb} GB at {tile_token_count}-token tiles)"
+        "{mode_label}, {layer_count} layers ({prefill_flops_share_percent}% prompt math, {size_gb} GB at {tile_token_count}-token tiles)"
     );
     if offloaded_tokens_count > 0 {
         format!(
-            "{prefix}; {offloaded_tokens_count} tokens offloaded ({total_ane_predict_ms} ms on Neural Engine)"
+            "{prefix}; {offloaded_tokens_count} tokens on Neural Engine ({total_ane_predict_ms} ms)"
         )
     } else {
         format!("{prefix}; ready for prompts of {tile_token_count}+ tokens")

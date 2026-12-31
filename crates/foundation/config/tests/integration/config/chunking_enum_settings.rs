@@ -82,7 +82,7 @@ fn should_default_merge_and_validate_neural_engine_prefill_mode_in_chunking_conf
         "neural_engine_prefill_mode",
         "thermal_offload",
         "off",
-        "thermal_offload",
+        "concurrent_overlap",
         "turbo_mode",
         "chunking.neural_engine_prefill_mode",
         config::ChunkingConfig::neural_engine_prefill_mode,

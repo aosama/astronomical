@@ -179,6 +179,45 @@
 .neural-engine-thermal-feedback { color: var(--text-dim); font-size: var(--text-sm); }
 .neural-engine-thermal-feedback[data-tone="error"] { color: var(--danger, #c62828); }
 .neural-engine-switch-label { display: inline-flex; align-items: center; cursor: pointer; }
+.neural-engine-switch-label[hidden] { display: none; }
+.neural-engine-mode-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    margin: 0;
+    padding: 3px;
+    border: 1px solid var(--ane-border);
+    border-radius: 999px;
+    background: var(--surface);
+}
+.neural-engine-mode-group[hidden] { display: none; }
+.neural-engine-mode-option {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-block-size: 30px;
+    padding: 4px 12px;
+    border-radius: 999px;
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    font-weight: var(--weight-label);
+    cursor: pointer;
+    user-select: none;
+    transition: background 120ms ease, color 120ms ease;
+}
+.neural-engine-mode-radio:checked + .neural-engine-mode-option {
+    background: var(--ane);
+    color: var(--ane-ink);
+    font-weight: var(--weight-strong);
+}
+.neural-engine-mode-radio:focus-visible + .neural-engine-mode-option {
+    outline: 3px solid var(--ane);
+    outline-offset: 2px;
+}
+.neural-engine-mode-radio:disabled + .neural-engine-mode-option {
+    opacity: 0.55;
+    cursor: progress;
+}
 .neural-engine-switch-input {
     accent-color: var(--ane);
     margin: 0;

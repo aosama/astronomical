@@ -85,3 +85,28 @@ fn should_serialize_and_round_trip_thermal_offload_status() {
         .expect("thermal offload parses");
     assert_eq!(decoded, status);
 }
+
+#[test]
+fn should_serialize_and_round_trip_concurrent_overlap_status() {
+    let status = NeuralEnginePrefillStatus::ConcurrentOverlap {
+        slice_name: "shared_expert+in_proj_z".to_owned(),
+        layer_count: 70,
+        loaded_layer_count: 70,
+        tile_token_count: 512,
+        weight_encoding: "fp16+pre_scaled_w8a8".to_owned(),
+        prefill_flops_share_percent: 14,
+        weight_payload_bytes: 504_658_657,
+        offloaded_tokens_count: 4_096,
+        total_ane_predict_ms: 238,
+    };
+    let json_value = serde_json::to_value(&status).expect("concurrent overlap serializes");
+    assert_eq!(json_value["state"], serde_json::json!("concurrent_overlap"));
+    assert_eq!(
+        json_value["slice_name"],
+        serde_json::json!("shared_expert+in_proj_z")
+    );
+    assert_eq!(json_value["layer_count"], serde_json::json!(70));
+    let decoded = serde_json::from_value::<NeuralEnginePrefillStatus>(json_value)
+        .expect("concurrent overlap parses");
+    assert_eq!(decoded, status);
+}

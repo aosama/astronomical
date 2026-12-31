@@ -211,10 +211,12 @@ struct DaemonStatusDocument: Codable, Equatable {
   let menuBarShowsProgressAndSpeed: Bool
   /// The person's choice from config.json: whether the popover shows its technical rows.
   let menuBarShowsTechnicalDetails: Bool
-  /// Configured `chunking.neural_engine_prefill_mode` (`"thermal_offload"` or `"off"`).
+  /// Configured `chunking.neural_engine_prefill_mode` (`"off"`, `"thermal_offload"`, or `"concurrent_overlap"`).
   let neuralEnginePrefillMode: String
-  /// Whether the currently loaded model ships pre-baked ANE Mixer OUT prefill weights.
+  /// Whether the currently loaded model ships pre-baked ANE prefill weights.
   let loadedModelSupportsNeuralEngineThermalOffload: Bool
+  /// Whether the currently loaded model ships Phase 3 concurrent-overlap ANE slices (#3662).
+  let loadedModelSupportsNeuralEngineConcurrentOverlap: Bool
   let astroSsdPromptCache: AstroSsdPromptCache?
   let activeClient: ActiveClientSummary?
   let externalApiPaused: Bool
@@ -277,6 +279,8 @@ struct DaemonStatusDocument: Codable, Equatable {
     case neuralEnginePrefillMode = "neural_engine_prefill_mode"
     case loadedModelSupportsNeuralEngineThermalOffload =
       "loaded_model_supports_neural_engine_thermal_offload"
+    case loadedModelSupportsNeuralEngineConcurrentOverlap =
+      "loaded_model_supports_neural_engine_concurrent_overlap"
     case astroSsdPromptCache = "astro_ssd_prompt_cache"
     case activeClient = "active_client"
     case externalApiPaused = "external_api_paused"
@@ -355,6 +359,9 @@ struct DaemonStatusDocument: Codable, Equatable {
     loadedModelSupportsNeuralEngineThermalOffload =
       try container.decodeIfPresent(
         Bool.self, forKey: .loadedModelSupportsNeuralEngineThermalOffload) ?? false
+    loadedModelSupportsNeuralEngineConcurrentOverlap =
+      try container.decodeIfPresent(
+        Bool.self, forKey: .loadedModelSupportsNeuralEngineConcurrentOverlap) ?? false
     astroSsdPromptCache = try container.decodeIfPresent(
       AstroSsdPromptCache.self, forKey: .astroSsdPromptCache)
     activeClient = try container.decodeIfPresent(
@@ -401,6 +408,7 @@ struct DaemonStatusDocument: Codable, Equatable {
     menuBarShowsTechnicalDetails: Bool = false,
     neuralEnginePrefillMode: String = "thermal_offload",
     loadedModelSupportsNeuralEngineThermalOffload: Bool = false,
+    loadedModelSupportsNeuralEngineConcurrentOverlap: Bool = false,
     astroSsdPromptCache: AstroSsdPromptCache? = nil,
     activeClient: ActiveClientSummary? = nil,
     externalApiPaused: Bool = false,
@@ -435,6 +443,8 @@ struct DaemonStatusDocument: Codable, Equatable {
     self.neuralEnginePrefillMode = neuralEnginePrefillMode
     self.loadedModelSupportsNeuralEngineThermalOffload =
       loadedModelSupportsNeuralEngineThermalOffload
+    self.loadedModelSupportsNeuralEngineConcurrentOverlap =
+      loadedModelSupportsNeuralEngineConcurrentOverlap
     self.astroSsdPromptCache = astroSsdPromptCache
     self.activeClient = activeClient
     self.externalApiPaused = externalApiPaused
@@ -454,7 +464,13 @@ struct DaemonStatusDocument: Codable, Equatable {
 
   var showsNeuralEngineThermalOffloadToggle: Bool {
     loadedModelSupportsNeuralEngineThermalOffload
-      || neuralEnginePrefill?.isThermalOffload == true
+      || loadedModelSupportsNeuralEngineConcurrentOverlap
+      || neuralEnginePrefill?.isHybridAnePrefill == true
+  }
+
+  var showsNeuralEngineConcurrentOverlapMode: Bool {
+    loadedModelSupportsNeuralEngineConcurrentOverlap
+      || neuralEnginePrefill?.isConcurrentOverlap == true
   }
 
   var mlxMemoryLimitTitle: String { gigabyteText(byteCount: mlxMemoryCeilingBytes) }

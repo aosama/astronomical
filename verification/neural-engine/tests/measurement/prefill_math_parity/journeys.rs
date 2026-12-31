@@ -11,6 +11,7 @@ use super::parity_harness::{ProgressReporter, print_parity_scorecard};
 use super::qwen4_parity;
 use super::qwen4_phase0_audit;
 use super::qwen4_phase2_mixer_out;
+use super::qwen4_phase3_dual_engine;
 use super::w8a8_mlp_parity;
 use crate::support::mlx_projection::initialize_runtime;
 
@@ -112,4 +113,12 @@ fn should_audit_qwen4_phase0_fp16_control_shared_expert() {
 fn should_prove_qwen4_phase2_mixer_out_ane_parity_and_tile_width() {
     let scratch_directory = tempfile::tempdir().expect("create scratch directory");
     qwen4_phase2_mixer_out::run_qwen4_phase2_mixer_out_proof(scratch_directory.path());
+}
+
+#[test]
+#[serial(neural_engine)]
+#[ignore = "Phase 3 (#3662): Qwen4 Dual-Engine Prefill real-hardware proof (Shared Expert FP16 + in_proj_z concurrent overlap and Attention-IN + Mixer OUT deep thermal offload)"]
+fn should_prove_qwen4_phase3_dual_engine_prefill_overlap_and_thermal_offload() {
+    let scratch_directory = tempfile::tempdir().expect("create scratch directory");
+    qwen4_phase3_dual_engine::run_qwen4_phase3_dual_engine_proof(scratch_directory.path());
 }

@@ -6,6 +6,8 @@ pub mod qsa_branch_and_bound_telemetry;
 #[cfg(feature = "direct-mlx")]
 pub mod sparse_attention;
 #[cfg(feature = "direct-mlx")]
+pub(super) mod sparse_attention_ane_in;
+#[cfg(feature = "direct-mlx")]
 pub mod sparse_attention_branch_and_bound;
 #[cfg(feature = "direct-mlx")]
 pub(super) mod sparse_attention_gathered;

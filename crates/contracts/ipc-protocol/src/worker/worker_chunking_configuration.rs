@@ -41,8 +41,9 @@ pub struct WorkerChunkingConfiguration {
     #[serde(default)]
     pub experimental_neural_engine_prefill_enabled: bool,
     /// Apple Neural Engine text-prefill mode for hybrid models shipping
-    /// `astronomical-ane-prefill.json` (`"thermal_offload"` or `"off"`, issue #3661).
-    /// `None` selects `"thermal_offload"`.
+    /// `astronomical-ane-prefill.json` (`"off"`, `"thermal_offload"`, or
+    /// `"concurrent_overlap"`, issues #3661 & #3662). `None` selects
+    /// `"thermal_offload"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub neural_engine_prefill_mode: Option<String>,
     /// How many tokens a model with a multi-token-prediction head drafts

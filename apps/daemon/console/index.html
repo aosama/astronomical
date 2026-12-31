@@ -210,10 +210,19 @@
                             </div>
                             <div class="neural-engine-thermal-actions">
                                 <span id="neural-engine-thermal-feedback" class="neural-engine-thermal-feedback" role="status"></span>
-                                <label class="neural-engine-switch-label">
+                                <label id="neural-engine-switch-label" class="neural-engine-switch-label">
                                     <span class="visually-hidden">Apple Neural Engine thermal offload</span>
                                     <input id="neural-engine-thermal-toggle" class="neural-engine-switch-input" type="checkbox" switch>
                                 </label>
+                                <fieldset id="neural-engine-mode-group" class="neural-engine-mode-group" hidden>
+                                    <legend class="visually-hidden">Apple Neural Engine prefill mode</legend>
+                                    <input id="neural-engine-mode-off" class="neural-engine-mode-radio visually-hidden" type="radio" name="neural-engine-ane-mode" value="off">
+                                    <label for="neural-engine-mode-off" class="neural-engine-mode-option">Off</label>
+                                    <input id="neural-engine-mode-thermal_offload" class="neural-engine-mode-radio visually-hidden" type="radio" name="neural-engine-ane-mode" value="thermal_offload">
+                                    <label for="neural-engine-mode-thermal_offload" class="neural-engine-mode-option">Thermal</label>
+                                    <input id="neural-engine-mode-concurrent_overlap" class="neural-engine-mode-radio visually-hidden" type="radio" name="neural-engine-ane-mode" value="concurrent_overlap">
+                                    <label for="neural-engine-mode-concurrent_overlap" class="neural-engine-mode-option">Overlap</label>
+                                </fieldset>
                             </div>
                         </div>
                     </section>
@@ -309,10 +318,19 @@
                                 </div>
                                 <div class="neural-engine-thermal-actions">
                                     <span id="uth-ane-thermal-feedback" class="neural-engine-thermal-feedback" role="status"></span>
-                                    <label class="neural-engine-switch-label">
+                                    <label id="uth-ane-switch-label" class="neural-engine-switch-label">
                                         <span class="visually-hidden">Apple Neural Engine thermal offload</span>
                                         <input id="uth-ane-thermal-toggle" class="neural-engine-switch-input" type="checkbox" switch>
                                     </label>
+                                    <fieldset id="uth-ane-mode-group" class="neural-engine-mode-group" hidden>
+                                        <legend class="visually-hidden">Apple Neural Engine prefill mode</legend>
+                                        <input id="uth-ane-mode-off" class="neural-engine-mode-radio visually-hidden" type="radio" name="uth-ane-ane-mode" value="off">
+                                        <label for="uth-ane-mode-off" class="neural-engine-mode-option">Off</label>
+                                        <input id="uth-ane-mode-thermal_offload" class="neural-engine-mode-radio visually-hidden" type="radio" name="uth-ane-ane-mode" value="thermal_offload">
+                                        <label for="uth-ane-mode-thermal_offload" class="neural-engine-mode-option">Thermal</label>
+                                        <input id="uth-ane-mode-concurrent_overlap" class="neural-engine-mode-radio visually-hidden" type="radio" name="uth-ane-ane-mode" value="concurrent_overlap">
+                                        <label for="uth-ane-mode-concurrent_overlap" class="neural-engine-mode-option">Overlap</label>
+                                    </fieldset>
                                 </div>
                             </div>
                         </section>

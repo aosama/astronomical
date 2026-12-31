@@ -77,6 +77,23 @@ fn thermal_offload_status(
     }
 }
 
+fn concurrent_overlap_status(
+    offloaded_tokens_count: u64,
+    total_ane_predict_ms: u64,
+) -> NeuralEnginePrefillStatus {
+    NeuralEnginePrefillStatus::ConcurrentOverlap {
+        slice_name: "shared_expert".to_owned(),
+        layer_count: 40,
+        loaded_layer_count: 40,
+        tile_token_count: 512,
+        weight_encoding: "fp16".to_owned(),
+        prefill_flops_share_percent: 4,
+        weight_payload_bytes: 251_658_240,
+        offloaded_tokens_count,
+        total_ane_predict_ms,
+    }
+}
+
 #[test]
 fn should_render_active_and_unavailable_neural_engine_prefill_states() {
     for (prefill_status, expected_line) in [
@@ -106,7 +123,15 @@ fn should_render_active_and_unavailable_neural_engine_prefill_states() {
         ),
         (
             thermal_offload_status(4_608, 158),
-            "thermal offload, 40 layers (12% prompt math, 0.31 GB at 512-token tiles); 4608 tokens offloaded (158 ms on Neural Engine)",
+            "thermal offload, 40 layers (12% prompt math, 0.31 GB at 512-token tiles); 4608 tokens on Neural Engine (158 ms)",
+        ),
+        (
+            concurrent_overlap_status(0, 0),
+            "concurrent overlap, 40 layers (4% prompt math, 0.23 GB at 512-token tiles); ready for prompts of 512+ tokens",
+        ),
+        (
+            concurrent_overlap_status(8_192, 165),
+            "concurrent overlap, 40 layers (4% prompt math, 0.23 GB at 512-token tiles); 8192 tokens on Neural Engine (165 ms)",
         ),
         (
             NeuralEnginePrefillStatus::Unavailable {
