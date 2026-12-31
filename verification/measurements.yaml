@@ -396,3 +396,10 @@ measurements:
     filter: "should_measure_qwen4_ngram_phase3_compile_speed_and_recall"
     case_budget_seconds: 360
     builds_workspace_binaries: false
+  - name: four-family-isolation-profile
+    description: "Profiles synthetic download-free prefill and 16-row draft-tree verify baselines across qwen3_5, prism_hadamard_qwen35, qwen3_5_moe, and qwen4_moe via mlx-performance-profiler (#3722)."
+    test: "direct_mlx"
+    filter: "direct_mlx::cross_family_isolation::four_family_profiler_measurement::should_profile_four_family_isolation_baselines"
+    exact: true
+    case_budget_seconds: 180
+    builds_workspace_binaries: false
