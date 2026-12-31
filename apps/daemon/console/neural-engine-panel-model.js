@@ -336,7 +336,10 @@ function neuralEngineVisionPanelContent(statusDocument, vision, hybridPrefill) {
         : `Vision (${encodingLabel})`;
     let aneDetail;
     if (vision.state === "compiling") {
-        aneDetail = "First-time ANE bucket compile (cached after)";
+        const elapsedMs = statusDocument.progress?.elapsed_ms || 0;
+        aneDetail = elapsedMs >= 1000
+            ? `First-time ANE bucket compile · ${(elapsedMs / 1000).toFixed(1)} s (cached after)`
+            : "First-time ANE bucket compile (cached after)";
     } else if (isVisionBusy) {
         aneDetail = "Running all vision blocks on ANE while GPU stays free";
     } else if (isHybridBusy) {

@@ -184,6 +184,18 @@ macro_rules! delegate_sync_offload_lifecycle {
                     .map_err(|error| error.to_string())
             }
 
+            /// Eagerly loads all multifunction layer entry points up front,
+            /// reporting `(completed_layers, total_layers)` after each layer (#3682).
+            pub fn load_all_layers_with_progress(
+                &self,
+                on_layer_loaded: impl FnMut(usize, usize),
+            ) -> Result<(), String> {
+                self.runner
+                    .borrow_mut()
+                    .load_all_layers_with_progress(on_layer_loaded)
+                    .map_err(|error| error.to_string())
+            }
+
             /// Runs `MLComputePlan` for `layer_index` and returns
             /// `(operations_off_neural_engine, has_operation_on_gpu)`.
             pub fn verify_layer_placement(

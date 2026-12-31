@@ -7,6 +7,7 @@
 
 use std::path::PathBuf;
 
+use engine_core::inference_engine::LoadProgressReporter;
 use ipc_protocol::{NeuralEnginePrefillStatus, WorkerChunkingConfiguration};
 
 use super::neural_engine_host::NeuralEngineHost;
@@ -68,6 +69,7 @@ impl NeuralEnginePrefillLifecycle {
         &mut self,
         host: &mut dyn NeuralEngineHost,
         chunking: &WorkerChunkingConfiguration,
+        progress_reporter: &LoadProgressReporter,
     ) {
         let model_payload_bytes_in_memory = host.model_payload_bytes_in_memory();
         if let Some(thermal_status) =
@@ -76,6 +78,7 @@ impl NeuralEnginePrefillLifecycle {
                 model_payload_bytes_in_memory,
                 chunking,
                 self.astro_neural_engine_program_cache_directory.as_deref(),
+                progress_reporter,
             )
         {
             self.status = thermal_status;

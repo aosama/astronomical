@@ -128,6 +128,7 @@ function overviewUnloadingPresentation(statusDocument) {
 function overviewLoadInFlightPresentation(loadInFlight, fallbackModelTitle) {
     const isCompiling = loadInFlight?.stage === "compiling_neural_engine";
     const stateLabel = isCompiling ? "Compiling" : "Loading";
+    const engine = isCompiling ? "ane" : "";
     const modelTitle = loadInFlight?.model_id || fallbackModelTitle;
     const totalUnits = loadInFlight?.total_units || 0;
     const completedUnits = Math.min(Math.max(loadInFlight?.completed_units || 0, 0), totalUnits);
@@ -142,13 +143,17 @@ function overviewLoadInFlightPresentation(loadInFlight, fallbackModelTitle) {
         const elapsedSuffix = typeof loadInFlight.elapsed_millis === "number"
             ? " · " + formatOverviewSeconds(loadInFlight.elapsed_millis) : "";
         return {
-            state: "loading", stateLabel, modelTitle, fillPercent,
+            state: "loading", stateLabel, engine, modelTitle, fillPercent, isIndeterminate: false,
             detail: (isCompiling ? "Compiling for Neural Engine · " : "Loading · ")
                 + percentage + "% (" + completedUnits + " / " + totalUnits + ")" + elapsedSuffix,
             unloadText: ""
         };
     }
-    return { state: "loading", stateLabel, modelTitle, fillPercent: 0, detail: baseDetail, unloadText: "" };
+    return {
+        state: "loading", stateLabel, engine, modelTitle, fillPercent: 0,
+        isIndeterminate: isCompiling,
+        detail: baseDetail, unloadText: ""
+    };
 }
 
 // Minutes read better than "Unloads in 1742 s" once the span is long.
@@ -164,8 +169,9 @@ function overviewUnloadText(idleModelUnload) {
 
 function overviewWorkingPresentation(statusDocument, progress, modelTitle) {
     const isAneVisionEncoding = progress.phase === "encoding_images" && Boolean(statusDocument.neural_engine_vision);
+    const isAneVisionCompiling = isAneVisionEncoding && statusDocument.neural_engine_vision.state === "compiling";
     const basePhaseLabel = isAneVisionEncoding
-        ? (statusDocument.neural_engine_vision.state === "compiling"
+        ? (isAneVisionCompiling
             ? "Compiling vision · Neural Engine"
             : "Encoding images · Neural Engine")
         : (OVERVIEW_PHASE_LABELS.get(progress.phase) || "Working");
@@ -174,6 +180,17 @@ function overviewWorkingPresentation(statusDocument, progress, modelTitle) {
             ? neuralEnginePhaseSuffix(statusDocument) : "");
     const engine = isAneVisionEncoding ? "ane" : "";
     const elapsedMilliseconds = progress.elapsed_ms || 0;
+    if (isAneVisionCompiling) {
+        const activeBucket = statusDocument.neural_engine_vision.active_bucket_patches;
+        const bucketDetail = typeof activeBucket === "number" && activeBucket > 0
+            ? "Compiling " + activeBucket.toLocaleString() + "p bucket (one-time per size)"
+            : "Compiling vision bucket (one-time)";
+        return {
+            state: "working", stateLabel, engine, modelTitle, fillPercent: 0, isIndeterminate: true,
+            detail: bucketDetail + " · " + formatOverviewSeconds(elapsedMilliseconds),
+            unloadText: ""
+        };
+    }
     if (progress.phase === "preparing_prompt" || OVERVIEW_PROMPT_PREPARATION_UNITS.has(progress.phase)) {
         const completedSteps = progress.completed_steps || 0;
         const totalSteps = progress.total_steps || 0;
@@ -263,12 +280,14 @@ function renderOverviewNow(statusDocument) {
     const stateElement = document.getElementById("overview-now-state");
     const fillElement = document.getElementById("overview-now-fill");
     const nextEngine = nowPresentation.engine || "";
+    const isIndeterminate = Boolean(nowPresentation.isIndeterminate);
     setOverviewText("overview-now-state", nowPresentation.stateLabel);
     setOverviewDataset(stateElement, "state", nowPresentation.state);
     setOverviewDataset(stateElement, "engine", nextEngine);
     setOverviewText("overview-now-model", nowPresentation.modelTitle);
     setOverviewText("overview-now-unload", nowPresentation.unloadText);
-    setOverviewWidth("overview-now-fill", nowPresentation.fillPercent.toFixed(1) + "%");
+    setOverviewDataset(fillElement, "indeterminate", isIndeterminate ? "true" : "");
+    setOverviewWidth("overview-now-fill", isIndeterminate ? "" : nowPresentation.fillPercent.toFixed(1) + "%");
     setOverviewDataset(fillElement, "engine", nextEngine);
     setOverviewText("overview-now-detail", nowPresentation.detail);
 }

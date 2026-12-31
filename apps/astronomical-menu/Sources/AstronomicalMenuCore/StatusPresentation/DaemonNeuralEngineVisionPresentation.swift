@@ -19,34 +19,26 @@ struct SiliconEngineRow: Equatable {
   let secondaryDetail: String?
 }
 
-struct NeuralEngineThermalOffloadControlPresentation: Equatable {
-  let title: String
-  let subtitle: String
-  let isEnabled: Bool
-  let selectedMode: String
-  let supportsConcurrentOverlap: Bool
-
-  init(
-    title: String,
-    subtitle: String,
-    isEnabled: Bool,
-    selectedMode: String? = nil,
-    supportsConcurrentOverlap: Bool = false
-  ) {
-    self.title = title
-    self.subtitle = subtitle
-    self.isEnabled = isEnabled
-    self.selectedMode = selectedMode ?? (isEnabled ? "thermal_offload" : "off")
-    self.supportsConcurrentOverlap = supportsConcurrentOverlap
-  }
-}
-
 struct NeuralEngineCardPresentation: Equatable {
   let statusBadge: String
   let isLiveActive: Bool
+  let showsCompileProgressBar: Bool
   let siliconRows: [SiliconEngineRow]
   let accessibilitySummary: String
-  let thermalOffloadControl: NeuralEngineThermalOffloadControlPresentation?
+
+  init(
+    statusBadge: String,
+    isLiveActive: Bool,
+    showsCompileProgressBar: Bool = false,
+    siliconRows: [SiliconEngineRow],
+    accessibilitySummary: String
+  ) {
+    self.statusBadge = statusBadge
+    self.isLiveActive = isLiveActive
+    self.showsCompileProgressBar = showsCompileProgressBar
+    self.siliconRows = siliconRows
+    self.accessibilitySummary = accessibilitySummary
+  }
 }
 
 extension DaemonStatusDocument.NeuralEngineVision {
@@ -109,45 +101,6 @@ extension DaemonStatusDocument {
     return nil
   }
 
-  private func thermalOffloadControlPresentation(
-    hybridPrefill: NeuralEnginePrefill?
-  ) -> NeuralEngineThermalOffloadControlPresentation? {
-    guard showsNeuralEngineThermalOffloadToggle else { return nil }
-    let isEnabled = isNeuralEngineThermalOffloadEnabled
-    let supportsOverlap = showsNeuralEngineConcurrentOverlapMode
-    let selectedMode =
-      supportsOverlap
-      ? (neuralEnginePrefillMode == "concurrent_overlap"
-        ? "concurrent_overlap"
-        : (neuralEnginePrefillMode == "off" ? "off" : "thermal_offload"))
-      : (isEnabled ? "thermal_offload" : "off")
-    if isEnabled, let hybridPrefill, hybridPrefill.isConcurrentOverlap {
-      let flopsPercent = hybridPrefill.prefillFlopsSharePercent ?? 0
-      return NeuralEngineThermalOffloadControlPresentation(
-        title: "Neural Engine prefill",
-        subtitle: "\(flopsPercent)% prompt math in parallel with GPU",
-        isEnabled: true,
-        selectedMode: selectedMode,
-        supportsConcurrentOverlap: supportsOverlap)
-    }
-    if isEnabled, let hybridPrefill, hybridPrefill.isThermalOffload {
-      let flopsPercent = hybridPrefill.prefillFlopsSharePercent ?? 0
-      let controlTitle = supportsOverlap ? "Neural Engine prefill" : "Thermal offload"
-      return NeuralEngineThermalOffloadControlPresentation(
-        title: controlTitle,
-        subtitle: "\(flopsPercent)% of prompt math on Neural Engine",
-        isEnabled: true,
-        selectedMode: selectedMode,
-        supportsConcurrentOverlap: supportsOverlap)
-    }
-    return NeuralEngineThermalOffloadControlPresentation(
-      title: supportsOverlap ? "Neural Engine prefill" : "Thermal offload",
-      subtitle: isEnabled ? "Ready for next model load" : "Off · all text prefill on GPU",
-      isEnabled: isEnabled,
-      selectedMode: selectedMode,
-      supportsConcurrentOverlap: supportsOverlap)
-  }
-
   private func gpuTokensPerSecondPrefix() -> String? {
     if activity == "generating", let currentPhaseTokensPerSecond {
       return "\(Int(currentPhaseTokensPerSecond.rounded())) tok/s"
@@ -190,7 +143,7 @@ extension DaemonStatusDocument {
           engineLabel: "Neural Engine",
           symbolName: "cpu.fill",
           primaryValue: "Prompt offload off",
-          secondaryDetail: "Toggle below to resume on ANE"),
+          secondaryDetail: "Re-enable in Observatory"),
         SiliconEngineRow(
           kind: .gpu,
           engineLabel: "Apple GPU",
@@ -205,8 +158,7 @@ extension DaemonStatusDocument {
           secondaryDetail: nil),
       ],
       accessibilitySummary:
-        "Neural Engine prompt offload is off. Apple GPU: \(gpuValue). Apple SSD: \(ssdValue).",
-      thermalOffloadControl: thermalOffloadControlPresentation(hybridPrefill: nil))
+        "Neural Engine prompt offload is off. Apple GPU: \(gpuValue). Apple SSD: \(ssdValue).")
   }
 
   private func visionNeuralEngineCardPresentation(
@@ -309,6 +261,7 @@ extension DaemonStatusDocument {
       statusBadge: statusBadge,
       isLiveActive: isEncodingImagesOnNeuralEngine
         || (hybridPrefill != nil && activity == "prompt_processing"),
+      showsCompileProgressBar: vision.isCompiling,
       siliconRows: [
         SiliconEngineRow(
           kind: .neuralEngine,
@@ -330,8 +283,7 @@ extension DaemonStatusDocument {
           secondaryDetail: nil),
       ],
       accessibilitySummary:
-        "\(anePrimary), \(aneDetail). Apple GPU: \(gpuValue). Apple SSD: \(ssdValue).",
-      thermalOffloadControl: thermalOffloadControlPresentation(hybridPrefill: hybridPrefill))
+        "\(anePrimary), \(aneDetail). Apple GPU: \(gpuValue). Apple SSD: \(ssdValue).")
   }
 
   private func prefillNeuralEngineCardPresentation(
@@ -344,6 +296,7 @@ extension DaemonStatusDocument {
       return NeuralEngineCardPresentation(
         statusBadge: "PREPARING",
         isLiveActive: true,
+        showsCompileProgressBar: true,
         siliconRows: [
           SiliconEngineRow(
             kind: .neuralEngine,
@@ -364,8 +317,7 @@ extension DaemonStatusDocument {
             primaryValue: ssdValue,
             secondaryDetail: nil),
         ],
-        accessibilitySummary: "\(progressText). Serving on MLX Metal. Apple SSD: \(ssdValue).",
-        thermalOffloadControl: nil)
+        accessibilitySummary: "\(progressText). Serving on MLX Metal. Apple SSD: \(ssdValue).")
     }
 
     if prefill.isHybridAnePrefill {
@@ -422,8 +374,7 @@ extension DaemonStatusDocument {
             secondaryDetail: nil),
         ],
         accessibilitySummary:
-          "\(primaryTitle) on Neural Engine, \(aneDetail). Apple GPU: \(gpuValue). Apple SSD: \(ssdValue).",
-        thermalOffloadControl: thermalOffloadControlPresentation(hybridPrefill: prefill))
+          "\(primaryTitle) on Neural Engine, \(aneDetail). Apple GPU: \(gpuValue). Apple SSD: \(ssdValue).")
     }
 
     if prefill.isPureNeuralEngine {
@@ -451,8 +402,7 @@ extension DaemonStatusDocument {
             secondaryDetail: nil),
         ],
         accessibilitySummary:
-          "Running 100% on Apple Neural Engine with 0% GPU use. Apple SSD: \(ssdValue).",
-        thermalOffloadControl: nil)
+          "Running 100% on Apple Neural Engine with 0% GPU use. Apple SSD: \(ssdValue).")
     }
 
     let speedBadge: String
@@ -485,8 +435,7 @@ extension DaemonStatusDocument {
           secondaryDetail: nil),
       ],
       accessibilitySummary:
-        "Apple Neural Engine dual prefill engaged alongside MLX Metal. Apple SSD: \(ssdValue).",
-      thermalOffloadControl: nil)
+        "Apple Neural Engine dual prefill engaged alongside MLX Metal. Apple SSD: \(ssdValue).")
   }
 }
 

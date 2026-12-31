@@ -192,3 +192,79 @@ fn should_validate_multi_slice_dual_engine_manifest_and_reject_invalid_layer_spe
         })
     ));
 }
+
+#[test]
+fn should_keep_prefill_slice_cache_digest_stable_when_sibling_slices_are_added() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    write_fake_package(temp.path(), "mixer_out.mlpackage", 1_024);
+    let mil_dir = temp
+        .path()
+        .join("mixer_out.mlpackage")
+        .join("Data")
+        .join("com.apple.CoreML");
+    fs::write(mil_dir.join("model.mil"), b"program(1.3) {}").expect("write mil");
+
+    let mixer_slice = QwenAneMixerOutSliceManifest {
+        package_file: "mixer_out.mlpackage".to_owned(),
+        compiled_package_file: None,
+        input_channels: 4_096,
+        output_channels: 2_048,
+        tile_token_count: 512,
+        contraction_part_width: 2_048,
+        weight_encoding: QwenAnePrefillWeightEncoding::PreScaledW8A8,
+        minimum_apple_silicon_generation: 2,
+    };
+    let manifest_v1 = QwenAnePrefillManifest {
+        format_version: QWEN_ANE_PREFILL_FORMAT_VERSION,
+        source_revision: "rev1".to_owned(),
+        layer_count: 40,
+        mixer_out: Some(mixer_slice.clone()),
+        shared_expert: None,
+        attn_gate: None,
+        attn_in: None,
+        content_sha256: "v1hash".to_owned(),
+    };
+    fs::write(
+        temp.path().join(QWEN_ANE_PREFILL_MANIFEST_FILE_NAME),
+        serde_json::to_vec_pretty(&manifest_v1).expect("serialize v1"),
+    )
+    .expect("write v1");
+    let validated_v1 = QwenAnePrefillManifest::read_optional_from_directory(temp.path())
+        .expect("read v1")
+        .expect("v1 present");
+    let mixer_digest_v1 =
+        validated_v1.slice_cache_digest("mixer_out", &mixer_slice.package_file, &mixer_slice);
+
+    // Adding a sibling slice changes `manifest_sha256` but must preserve `mixer_out`'s cache digest.
+    write_fake_package(temp.path(), "shared_expert.mlpackage", 2_048);
+    let mut manifest_v2 = manifest_v1;
+    manifest_v2.shared_expert = Some(QwenAneSharedExpertSliceManifest {
+        package_file: "shared_expert.mlpackage".to_owned(),
+        compiled_package_file: None,
+        hidden_channels: 2_048,
+        intermediate_channels: 512,
+        tile_token_count: 512,
+        contraction_part_width: 2_048,
+        weight_encoding: QwenAnePrefillWeightEncoding::Fp16,
+        minimum_apple_silicon_generation: 1,
+    });
+    manifest_v2.content_sha256 = "v2hash".to_owned();
+    fs::write(
+        temp.path().join(QWEN_ANE_PREFILL_MANIFEST_FILE_NAME),
+        serde_json::to_vec_pretty(&manifest_v2).expect("serialize v2"),
+    )
+    .expect("write v2");
+    let validated_v2 = QwenAnePrefillManifest::read_optional_from_directory(temp.path())
+        .expect("read v2")
+        .expect("v2 present");
+    assert_ne!(validated_v1.manifest_sha256, validated_v2.manifest_sha256);
+    let mixer_digest_v2 =
+        validated_v2.slice_cache_digest("mixer_out", &mixer_slice.package_file, &mixer_slice);
+    assert_eq!(mixer_digest_v1, mixer_digest_v2);
+
+    // Negative: changing `mixer_out`'s MIL or weights must produce a new cache digest.
+    fs::write(mil_dir.join("model.mil"), b"program(1.3) { /* v2 */ }").expect("mutate mil");
+    let mixer_digest_mutated =
+        validated_v2.slice_cache_digest("mixer_out", &mixer_slice.package_file, &mixer_slice);
+    assert_ne!(mixer_digest_v2, mixer_digest_mutated);
+}

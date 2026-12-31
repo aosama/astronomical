@@ -165,9 +165,9 @@ extension DaemonStatusDocument {
     if progress.unit == .steps {
       if isCompilingNeuralEngineVision {
         if let activeBucket = neuralEngineVision?.activeBucketPatches {
-          return "Compiling \(groupedPatchCount(activeBucket))p bucket (cached after)"
+          return "\(groupedPatchCount(activeBucket))p · one-time"
         }
-        return "Compiling ANE vision bucket (cached after)"
+        return "One-time setup"
       }
       if progress.isPromptPreparationPhase {
         if progress.totalUnitCount > 0, let unitNoun = progress.promptPreparationUnitNoun {
@@ -261,6 +261,24 @@ extension DaemonStatusDocument {
     let estimatedRemainingSeconds =
       elapsedSeconds * Double(remainingTokenCount) / Double(progress.completedUnitCount)
     return String(format: "%.1f s / %.1f s", elapsedSeconds, estimatedRemainingSeconds)
+  }
+
+  /// Whether the popover draws an animated indeterminate progress bar while an
+  /// opaque Apple Neural Engine compilation is running without discrete units
+  /// (such as cold vision bucket `MLModel.load_function` or unmeasured ANE
+  /// compilation). Kept mutually exclusive with `showsProgressBar` (#3682).
+  var showsIndeterminateProgressBar: Bool {
+    if let modelLoadInFlight {
+      return modelLoadInFlight.isCompilingNeuralEngine && !modelLoadInFlight.hasDeterminateProgress
+    }
+    return isCompilingNeuralEngineVision
+  }
+
+  /// Whether the progress bar should carry the Neural Engine tint instead of
+  /// the default GPU/accent violet.
+  var usesNeuralEngineProgressTint: Bool {
+    if let modelLoadInFlight { return modelLoadInFlight.isCompilingNeuralEngine }
+    return isCompilingNeuralEngineVision || isEncodingImagesOnNeuralEngine
   }
 
   /// Whether the popover draws its progress bar. It does when there is a

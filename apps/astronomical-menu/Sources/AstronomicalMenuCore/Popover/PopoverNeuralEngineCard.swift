@@ -6,8 +6,6 @@ import SwiftUI
 struct PopoverNeuralEngineCard: View {
   @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
   let presentation: NeuralEngineCardPresentation
-  var onToggleThermalOffload: ((Bool) -> Void)? = nil
-  var onSelectPrefillMode: ((String) -> Void)? = nil
 
   /// Guarantees every caption inside the card stays at least 12 pt even on
   /// standard macOS caption scales.
@@ -22,10 +20,14 @@ struct PopoverNeuralEngineCard: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 11) {
       headerRow
-      triSiliconRows
-      if let thermalControl = presentation.thermalOffloadControl {
-        thermalOffloadToggleRow(thermalControl)
+      if presentation.showsCompileProgressBar {
+        IndeterminateProgressBar(
+          fillColor: AstronomicalBrandPalette.neuralEngineColor,
+          barHeight: 4
+        )
+        .accessibilityHidden(true)
       }
+      triSiliconRows
     }
     .padding(.horizontal, 12)
     .padding(.vertical, 11)
@@ -40,7 +42,7 @@ struct PopoverNeuralEngineCard: View {
             presentation.isLiveActive ? 0.6 : 0.32),
           lineWidth: presentation.isLiveActive ? 1.25 : 1)
     )
-    .accessibilityElement(children: presentation.thermalOffloadControl == nil ? .combine : .contain)
+    .accessibilityElement(children: .combine)
     .accessibilityLabel(
       "Apple Neural Engine: \(presentation.statusBadge). \(presentation.accessibilitySummary)")
   }
@@ -123,79 +125,6 @@ struct PopoverNeuralEngineCard: View {
             .foregroundStyle(.secondary)
             .lineLimit(1)
             .minimumScaleFactor(0.88)
-        }
-      }
-    }
-  }
-
-  private func thermalOffloadToggleRow(
-    _ control: NeuralEngineThermalOffloadControlPresentation
-  ) -> some View {
-    VStack(alignment: .leading, spacing: 9) {
-      Divider()
-        .overlay(AstronomicalBrandPalette.neuralEngineColor.opacity(0.24))
-      if control.supportsConcurrentOverlap {
-        VStack(alignment: .leading, spacing: 7) {
-          HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(control.title)
-              .font(PopoverTypography.headline)
-              .foregroundStyle(.primary)
-              .lineLimit(1)
-            Spacer(minLength: 4)
-          }
-          Picker(
-            control.title,
-            selection: Binding(
-              get: { control.selectedMode },
-              set: { nextMode in
-                if let onSelectPrefillMode {
-                  onSelectPrefillMode(nextMode)
-                } else {
-                  onToggleThermalOffload?(nextMode != "off")
-                }
-              }
-            )
-          ) {
-            Text("Off").tag("off")
-            Text("Thermal").tag("thermal_offload")
-            Text("Overlap").tag("concurrent_overlap")
-          }
-          .labelsHidden()
-          .pickerStyle(.segmented)
-          .controlSize(.regular)
-          .disabled(onSelectPrefillMode == nil && onToggleThermalOffload == nil)
-          Text(control.subtitle)
-            .font(.system(size: Self.readableCaptionSize))
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
-            .minimumScaleFactor(0.9)
-        }
-      } else {
-        HStack(alignment: .center, spacing: 10) {
-          VStack(alignment: .leading, spacing: 2) {
-            Text(control.title)
-              .font(PopoverTypography.headline)
-              .foregroundStyle(.primary)
-              .lineLimit(1)
-            Text(control.subtitle)
-              .font(.system(size: Self.readableCaptionSize))
-              .foregroundStyle(.secondary)
-              .lineLimit(1)
-              .minimumScaleFactor(0.9)
-          }
-          Spacer(minLength: 6)
-          Toggle(
-            control.title,
-            isOn: Binding(
-              get: { control.isEnabled },
-              set: { onToggleThermalOffload?($0) }
-            )
-          )
-          .labelsHidden()
-          .toggleStyle(.switch)
-          .controlSize(.regular)
-          .tint(AstronomicalBrandPalette.neuralEngineColor)
-          .disabled(onToggleThermalOffload == nil)
         }
       }
     }

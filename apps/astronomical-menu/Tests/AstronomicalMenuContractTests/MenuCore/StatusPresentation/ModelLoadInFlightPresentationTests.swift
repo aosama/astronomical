@@ -158,6 +158,8 @@ final class ModelLoadInFlightPresentationTests: XCTestCase {
     XCTAssertEqual(compilingDocument.progressTitle, "75% · 3 / 4")
     XCTAssertEqual(compilingDocument.elapsedTimeTitle, "18.5 s")
     XCTAssertTrue(compilingDocument.showsProgressBar)
+    XCTAssertFalse(compilingDocument.showsIndeterminateProgressBar)
+    XCTAssertTrue(compilingDocument.usesNeuralEngineProgressTint)
 
     let indeterminateCompilingDocument = try statusDocument(
       status: "loading",
@@ -169,5 +171,7 @@ final class ModelLoadInFlightPresentationTests: XCTestCase {
     XCTAssertEqual(indeterminateCompilingDocument.flightTitle, "Compiling for Neural Engine")
     XCTAssertEqual(indeterminateCompilingDocument.progressTitle, "Compiling for Neural Engine")
     XCTAssertFalse(indeterminateCompilingDocument.showsProgressBar)
+    XCTAssertTrue(indeterminateCompilingDocument.showsIndeterminateProgressBar)
+    XCTAssertTrue(indeterminateCompilingDocument.usesNeuralEngineProgressTint)
   }
 }

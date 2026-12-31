@@ -636,6 +636,21 @@ test("should_surface_neural_engine_vision_encoding_state_and_model_fact_on_overv
     });
     assert.equal(aneEncoding.stateLabel, "Encoding images · Neural Engine");
     assert.equal(aneEncoding.engine, "ane");
+    assert.equal(Boolean(aneEncoding.isIndeterminate), false);
+
+    const aneCompiling = evaluate(context, "overviewNowPresentation(statusForTest)", {
+        statusForTest: {
+            status: "ready",
+            activity: "prompt_processing",
+            ready_model_id: "Qwen4-35B-A3B-Unsloth-4bit-MLX-ANE-vision-DFLASH2",
+            neural_engine_vision: { layer_count: 27, gpu_memory_saved_bytes: 893142496, state: "compiling", active_bucket_patches: 4096 },
+            progress: { phase: "encoding_images", completed_steps: 0, total_steps: 1, elapsed_ms: 34700 }
+        }
+    });
+    assert.equal(aneCompiling.stateLabel, "Compiling vision · Neural Engine");
+    assert.equal(aneCompiling.engine, "ane");
+    assert.equal(aneCompiling.isIndeterminate, true);
+    assert.equal(aneCompiling.detail, "Compiling 4,096p bucket (one-time per size) · 34.7 s");
 
     const facts = evaluate(context, "overviewModelFacts(statusForTest, listingForTest, null)", {
         statusForTest: {

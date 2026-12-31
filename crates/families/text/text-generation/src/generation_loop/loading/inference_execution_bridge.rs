@@ -17,6 +17,16 @@ macro_rules! text_shared_inference_execution_methods {
             $crate::generation_loop::model_loading_lifecycle::load_model(self)
         }
 
+        fn load_with_progress(
+            &mut self,
+            progress_reporter: &::engine_core::inference_engine::LoadProgressReporter,
+        ) -> Result<$crate::generation_loop::inference_execution_bridge::contract_types::EngineLoadResult, $crate::generation_loop::inference_execution_bridge::contract_types::InferenceEngineError> {
+            $crate::generation_loop::model_loading_lifecycle::load_model_with_progress(
+                self,
+                progress_reporter,
+            )
+        }
+
         fn start_generation(
             &mut self,
             inference_request: Self::Request,

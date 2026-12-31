@@ -24,9 +24,19 @@
 .overview-now-state[data-state="working"], .overview-now-state[data-state="loading"], .overview-now-state[data-state="unloading"] { background: var(--nebula-dim); color: var(--accent); }
 .overview-now-state[data-engine="ane"] { background: var(--ane-soft); color: var(--ane); border: 1px solid var(--ane-border); }
 .overview-now-state[data-state="unavailable"] { color: var(--text-dim); }
-.overview-now-bar { height: 8px; overflow: hidden; border-radius: 999px; background: var(--panel-2); }
+.overview-now-bar { container-type: inline-size; height: 8px; overflow: hidden; border-radius: 999px; background: var(--panel-2); }
 .overview-now-fill { width: 0; height: 100%; border-radius: inherit; background: var(--accent); transition: width 250ms ease; }
 .overview-now-fill[data-engine="ane"] { background: var(--ane); }
+.overview-now-fill[data-indeterminate="true"] {
+    inline-size: 32%;
+    margin-right: auto;
+    transition: none;
+    animation: overview-now-indeterminate var(--overview-indeterminate-duration, 1.5s) infinite linear;
+}
+@keyframes overview-now-indeterminate {
+    from { translate: -100%; }
+    to { translate: 100cqi; }
+}
 .overview-now-detail { margin: 0; color: var(--ink-dim); font-size: var(--text-lg); font-variant-numeric: tabular-nums; }
 
 /* Memory takes the wider column: it is the figure most likely to explain a
@@ -261,6 +271,7 @@
 
 @media (prefers-reduced-motion: reduce) {
     .overview-now-fill, .overview-memory-seg { transition: none; }
+    .overview-now-fill[data-indeterminate="true"] { --overview-indeterminate-duration: 10s; }
 }
 
 /* Home's one next step: the engine's first suggestion, in the accent outline

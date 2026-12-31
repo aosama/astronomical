@@ -43,6 +43,50 @@ pub trait TiledFp16LayerRunner {
     ) -> Result<MixerOutTileTimings, DecoderRunError>;
 }
 
+/// Shares `loaded_layer_count`, `load_layer`, `load_all_layers`, and
+/// `load_all_layers_with_progress` across multifunction ANE layer runners so
+/// uniform (`MixerOutRunner`) and heterogeneous (`AttentionInRunner`) runners
+/// never drift or duplicate lifecycle boilerplate (#3682).
+macro_rules! impl_multifunction_layer_loading {
+    ($runner_ty:ty) => {
+        impl $runner_ty {
+            /// Number of per-layer Core ML handles currently resident in memory.
+            #[must_use]
+            pub fn loaded_layer_count(&self) -> usize {
+                count_loaded_program_slots(&self.layer_programs)
+            }
+
+            /// Loads a single layer function (`layer_index`) into memory if not yet resident.
+            pub fn load_layer(&mut self, layer_index: usize) -> Result<(), DecoderRunError> {
+                let _ = self.ensure_layer_loaded(layer_index)?;
+                Ok(())
+            }
+
+            /// Loads every layer function (`0..layer_count`) up front so the first
+            /// prompt pays zero per-layer Core ML load latency.
+            pub fn load_all_layers(&mut self) -> Result<(), DecoderRunError> {
+                self.load_all_layers_with_progress(|_, _| {})
+            }
+
+            /// Loads every layer function (`0..layer_count`) up front and invokes
+            /// `on_layer_loaded(completed_layers, total_layers)` after each layer
+            /// finishes compiling or warm-loading (#3682).
+            pub fn load_all_layers_with_progress(
+                &mut self,
+                mut on_layer_loaded: impl FnMut(usize, usize),
+            ) -> Result<(), DecoderRunError> {
+                let total_layers = self.layer_programs.len();
+                for layer_index in 0..total_layers {
+                    self.load_layer(layer_index)?;
+                    on_layer_loaded(layer_index + 1, total_layers);
+                }
+                Ok(())
+            }
+        }
+    };
+}
+pub(super) use impl_multifunction_layer_loading;
+
 /// Runs a compiled `mixer_out.mlmodelc` multifunction package on the Apple Neural Engine.
 pub struct MixerOutRunner {
     compiled_package_path: PathBuf,
@@ -124,21 +168,6 @@ impl MixerOutRunner {
     #[must_use]
     pub const fn layer_count(&self) -> usize {
         self.layer_count
-    }
-
-    /// Number of per-layer Core ML handles currently resident in memory.
-    #[must_use]
-    pub fn loaded_layer_count(&self) -> usize {
-        count_loaded_program_slots(&self.layer_programs)
-    }
-
-    /// Loads every layer function (`0..layer_count`) up front so the first
-    /// prompt pays zero per-layer Core ML load latency.
-    pub fn load_all_layers(&mut self) -> Result<(), DecoderRunError> {
-        for layer_index in 0..self.layer_count {
-            self.ensure_layer_loaded(layer_index)?;
-        }
-        Ok(())
     }
 
     /// Drops every resident layer handle, releasing its Core ML / ANE program
@@ -320,6 +349,20 @@ where
         *slot = Some(program);
     }
     Ok(slot.as_mut().expect("layer program initialized above"))
+}
+
+impl_multifunction_layer_loading!(MixerOutRunner);
+
+pub(super) fn load_layer_range(
+    total_layers: usize,
+    mut on_layer_loaded: impl FnMut(usize, usize),
+    mut load_one: impl FnMut(usize) -> Result<(), DecoderRunError>,
+) -> Result<(), DecoderRunError> {
+    for layer_index in 0..total_layers {
+        load_one(layer_index)?;
+        on_layer_loaded(layer_index + 1, total_layers);
+    }
+    Ok(())
 }
 
 pub(super) fn release_program_slots(slots: &mut [Option<CoreMlGraphProgram>]) -> usize {

@@ -14,6 +14,7 @@ use std::sync::Arc;
 use runtime_integration::{MlxMemorySnapshot, MlxRuntime};
 
 use crate::engine_errors::fatal_engine_error;
+use crate::inference_engine::LoadProgressReporter;
 use crate::inference_engine::load_result::EngineLoadResult;
 use crate::model::model_chunking_configuration::TextModelChunkingConfiguration;
 use crate::{
@@ -54,11 +55,12 @@ pub trait TextModelLoadingHooks: TextFinalizationHooks {
     ) -> Result<Self::Model, InferenceEngineError>;
 
     /// Prepares the rest of the model once its `astro_ssd_prompt_cache` is
-    /// open.
+    /// open, reporting discrete preparation or ANE compilation progress.
     fn prepare_loaded_model(
         &mut self,
         model: &mut Self::Model,
         model_loading_performance_attribution: &mut PerformanceAttribution,
+        progress_reporter: &LoadProgressReporter,
     ) -> Result<(), InferenceEngineError>;
 
     /// Takes in the model the engine is about to hold.
@@ -90,6 +92,15 @@ struct LoadedModelParts<Model> {
 pub fn load_model<Engine: TextModelLoadingHooks>(
     engine: &mut Engine,
 ) -> Result<EngineLoadResult, InferenceEngineError> {
+    load_model_with_progress(engine, &LoadProgressReporter::default())
+}
+
+/// Loads the engine's model while forwarding discrete preparation and ANE
+/// compilation progress ticks to `progress_reporter` (#3682).
+pub fn load_model_with_progress<Engine: TextModelLoadingHooks>(
+    engine: &mut Engine,
+    progress_reporter: &LoadProgressReporter,
+) -> Result<EngineLoadResult, InferenceEngineError> {
     if let Some(model) = engine.execution_core().model.as_ref() {
         return Ok(engine.engine_load_result(model.minimum_mlx_memory_ceiling_bytes()?));
     }
@@ -101,6 +112,7 @@ pub fn load_model<Engine: TextModelLoadingHooks>(
         engine,
         &mut artifact_facts,
         &mut model_loading_performance_attribution,
+        progress_reporter,
     ) {
         Ok(loaded_model_parts) => install_loaded_model(
             engine,
@@ -129,6 +141,7 @@ fn load_model_parts<Engine: TextModelLoadingHooks>(
     engine: &mut Engine,
     artifact_facts: &mut ModelLoadingArtifactFacts,
     model_loading_performance_attribution: &mut PerformanceAttribution,
+    progress_reporter: &LoadProgressReporter,
 ) -> Result<LoadedModelParts<Engine::Model>, InferenceEngineError> {
     let validated_artifact = engine
         .execution_core_mut()
@@ -173,7 +186,11 @@ fn load_model_parts<Engine: TextModelLoadingHooks>(
             Engine::ASTRO_SSD_PROMPT_CACHE_CONTRACT_RESOLVER,
             model_loading_performance_attribution,
         )?;
-    engine.prepare_loaded_model(&mut model, model_loading_performance_attribution)?;
+    engine.prepare_loaded_model(
+        &mut model,
+        model_loading_performance_attribution,
+        progress_reporter,
+    )?;
     Ok(LoadedModelParts {
         model,
         astro_ssd_prompt_cache_model_contract,

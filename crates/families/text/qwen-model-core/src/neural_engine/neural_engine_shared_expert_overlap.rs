@@ -101,6 +101,15 @@ impl AsyncOverlapCore {
             .map_err(|error| error.to_string())
     }
 
+    pub(crate) fn load_all_layers_with_progress(
+        &self,
+        on_layer_loaded: impl FnMut(usize, usize),
+    ) -> Result<(), String> {
+        self.async_runner
+            .load_all_layers_with_progress(on_layer_loaded)
+            .map_err(|error| error.to_string())
+    }
+
     pub(crate) fn verify_layer_placement(
         &self,
         slot_index: usize,
@@ -369,6 +378,13 @@ macro_rules! delegate_async_overlap_lifecycle {
 
             pub fn load_all_layers(&self) -> Result<(), String> {
                 self.core.load_all_layers()
+            }
+
+            pub fn load_all_layers_with_progress(
+                &self,
+                on_layer_loaded: impl FnMut(usize, usize),
+            ) -> Result<(), String> {
+                self.core.load_all_layers_with_progress(on_layer_loaded)
             }
 
             pub fn $verify_method(&self, slot_index: usize) -> Result<(usize, bool), String> {

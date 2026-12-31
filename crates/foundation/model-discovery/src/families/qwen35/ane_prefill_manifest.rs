@@ -197,6 +197,72 @@ impl ValidatedQwenAnePrefillSidecar {
         let slice = self.manifest.mixer_out.as_ref()?;
         Some(self.portable_slice_package_path(&slice.package_file))
     }
+
+    /// Computes a deterministic per-slice SHA-256 hex digest for
+    /// `astro_neural_engine_program_cache` addressing (#3682).
+    ///
+    /// Keying each prefill slice by its own manifest section, source revision,
+    /// MIL text, and weight blob identity ensures adding a sibling slice (for
+    /// example adding `shared_expert` or `attn_in` beside `mixer_out`) never
+    /// changes an unchanged slice's `.mlmodelc` path or busts macOS `aned`'s
+    /// path-keyed E5 binary cache.
+    #[must_use]
+    pub fn slice_cache_digest<SliceManifest: Serialize>(
+        &self,
+        slice_name: &str,
+        package_file: &str,
+        slice_manifest: &SliceManifest,
+    ) -> String {
+        use sha2::{Digest, Sha256};
+
+        let mut hasher = Sha256::new();
+        hasher.update(b"astro-ane-prefill-slice-v1\0");
+        hasher.update(slice_name.as_bytes());
+        hasher.update([0]);
+        hasher.update(self.manifest.source_revision.as_bytes());
+        hasher.update([0]);
+        hasher.update((self.manifest.layer_count as u64).to_le_bytes());
+        if let Ok(slice_json) = serde_json::to_vec(slice_manifest) {
+            hasher.update(&slice_json);
+        }
+        hash_mlpackage_identity(&mut hasher, &self.portable_slice_package_path(package_file));
+        lowercase_hex::encode_lowercase_hex(&hasher.finalize())
+    }
+}
+
+fn hash_mlpackage_identity(hasher: &mut sha2::Sha256, package_directory: &Path) {
+    use sha2::Digest;
+    use std::io::{Read, Seek, SeekFrom};
+
+    const WEIGHT_SAMPLE_BYTES: usize = 64 * 1_024;
+    let coreml_data = package_directory.join("Data").join("com.apple.CoreML");
+    if let Ok(mil_bytes) = std::fs::read(coreml_data.join("model.mil")) {
+        hasher.update(b"mil\0");
+        hasher.update((mil_bytes.len() as u64).to_le_bytes());
+        hasher.update(&mil_bytes);
+    }
+    let weight_path = coreml_data.join("weights").join("weight.bin");
+    if let Ok(mut weight_file) = std::fs::File::open(weight_path)
+        && let Ok(metadata) = weight_file.metadata()
+    {
+        let total_len = metadata.len();
+        hasher.update(b"weights\0");
+        hasher.update(total_len.to_le_bytes());
+        let mut head =
+            vec![0_u8; usize::try_from(total_len.min(WEIGHT_SAMPLE_BYTES as u64)).unwrap_or(0)];
+        if weight_file.read_exact(&mut head).is_ok() {
+            hasher.update(&head);
+        }
+        if total_len > WEIGHT_SAMPLE_BYTES as u64 {
+            let tail_offset = total_len - WEIGHT_SAMPLE_BYTES as u64;
+            let mut tail = vec![0_u8; WEIGHT_SAMPLE_BYTES];
+            if weight_file.seek(SeekFrom::Start(tail_offset)).is_ok()
+                && weight_file.read_exact(&mut tail).is_ok()
+            {
+                hasher.update(&tail);
+            }
+        }
+    }
 }
 
 /// Why `astronomical-ane-prefill.json` or its referenced files failed validation.

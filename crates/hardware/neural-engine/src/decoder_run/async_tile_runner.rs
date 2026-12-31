@@ -220,6 +220,19 @@ impl AsyncTileRunner {
         self.run_sync(MixerOutRunner::load_all_layers)?
     }
 
+    /// Loads every layer sequentially on the background ANE thread, invoking
+    /// `on_layer_loaded(completed_layers, total_layers)` on the caller thread
+    /// after each layer finishes compiling or loading (#3682).
+    pub fn load_all_layers_with_progress(
+        &self,
+        on_layer_loaded: impl FnMut(usize, usize),
+    ) -> Result<(), DecoderRunError> {
+        let total_layers = self.run_sync(|runner| runner.layer_count())?;
+        super::mixer_out_runner::load_layer_range(total_layers, on_layer_loaded, |layer_index| {
+            self.run_sync(move |runner| runner.load_layer(layer_index))?
+        })
+    }
+
     pub fn verify_layer_placement(
         &self,
         layer_index: usize,

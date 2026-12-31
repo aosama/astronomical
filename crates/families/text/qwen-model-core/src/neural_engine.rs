@@ -8,6 +8,7 @@
 //! the choice of engines for a chunk hang off the model base, and nothing
 //! here names an engine.
 
+pub mod ane_sidecar_program_cache;
 pub mod neural_engine_attention_in_offload;
 pub mod neural_engine_dual_prefill_lifecycle;
 pub mod neural_engine_host;

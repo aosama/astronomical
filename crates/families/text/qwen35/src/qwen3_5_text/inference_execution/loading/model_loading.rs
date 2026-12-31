@@ -47,16 +47,17 @@ impl TextModelLoadingHooks for Qwen3_5EngineState {
         &mut self,
         model: &mut Qwen3_5Model,
         _model_loading_performance_attribution: &mut PerformanceAttribution,
+        progress_reporter: &engine_core::inference_engine::LoadProgressReporter,
     ) -> Result<(), InferenceEngineError> {
         let cleared_after_loading = model
             .runtime()
             .synchronize_gpu_stream_and_clear_mlx_buffer_cache()
             .map_err(fatal_runtime_error);
         // Last, so the programs' admission sees the model's own memory and
-        // the layers the governor kept. They are only started here: the
-        // model serves on the GPU while they build.
+        // the layers the governor kept. Pre-baked ANE prefill slices report
+        // per-layer compile/load progress through `progress_reporter` (#3682).
         self.neural_engine_prefill
-            .begin_for_model(model, &self.core.chunking);
+            .begin_for_model(model, &self.core.chunking, progress_reporter);
         cleared_after_loading
     }
 

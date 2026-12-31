@@ -64,18 +64,7 @@ struct OrbitalTelemetryPopover: View {
         residencySummary(statusDocument)
       }
       if let neuralEngineCard = statusDocument.neuralEngineCardPresentation {
-        PopoverNeuralEngineCard(
-          presentation: neuralEngineCard,
-          onToggleThermalOffload: statusDocument.status == "unavailable"
-            ? nil
-            : { isEnabled in
-              telemetryStore.setNeuralEngineThermalOffloadEnabled(isEnabled)
-            },
-          onSelectPrefillMode: statusDocument.status == "unavailable"
-            ? nil
-            : { selectedMode in
-              telemetryStore.setNeuralEnginePrefillMode(selectedMode)
-            })
+        PopoverNeuralEngineCard(presentation: neuralEngineCard)
       }
       notices(statusDocument)
       Divider()
@@ -260,25 +249,6 @@ struct OrbitalTelemetryPopover: View {
           isOn: menuBarSettingBinding(.technicalDetails, statusDocument.menuBarShowsTechnicalDetails)
         )
         .disabled(statusDocument.status == "unavailable")
-        if statusDocument.showsNeuralEngineConcurrentOverlapMode {
-          Menu("Neural Engine prefill") {
-            Picker(
-              "Neural Engine prefill",
-              selection: neuralEnginePrefillModeBinding(statusDocument.neuralEnginePrefillMode)
-            ) {
-              Text("Off (GPU only)").tag("off")
-              Text("Thermal offload (cooler GPU)").tag("thermal_offload")
-              Text("Concurrent overlap (faster prefill)").tag("concurrent_overlap")
-            }
-          }
-          .disabled(statusDocument.status == "unavailable")
-        } else {
-          Toggle(
-            "Neural Engine thermal offload",
-            isOn: neuralEngineThermalOffloadBinding(statusDocument.isNeuralEngineThermalOffloadEnabled)
-          )
-          .disabled(statusDocument.status == "unavailable")
-        }
         Divider()
         if statusDocument.menuBarShowsTechnicalDetails {
           Button("Reload config", action: reloadConfiguration)
@@ -301,22 +271,6 @@ struct OrbitalTelemetryPopover: View {
     Binding(
       get: { isOn },
       set: { requestedIsOn in telemetryStore.setMenuBarSetting(menuBarSwitch, isOn: requestedIsOn) })
-  }
-
-  private func neuralEngineThermalOffloadBinding(_ isEnabled: Bool) -> Binding<Bool> {
-    Binding(
-      get: { isEnabled },
-      set: { requestedIsEnabled in
-        telemetryStore.setNeuralEngineThermalOffloadEnabled(requestedIsEnabled)
-      })
-  }
-
-  private func neuralEnginePrefillModeBinding(_ currentMode: String) -> Binding<String> {
-    Binding(
-      get: { currentMode },
-      set: { requestedMode in
-        telemetryStore.setNeuralEnginePrefillMode(requestedMode)
-      })
   }
 
   @ViewBuilder
