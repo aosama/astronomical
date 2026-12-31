@@ -1,5 +1,6 @@
 use crate::check_architecture_family_layer::{
-    FAMILY_WITHOUT_OTHER_FAMILY_RULE, FAMILY_WITHOUT_SERVING_RULE, family_layer_violations,
+    FAMILY_LAYER_RULE_NAMES, FAMILY_WITHOUT_OTHER_FAMILY_RULE, FAMILY_WITHOUT_SERVING_RULE,
+    SUPPORT_CRATE_DEPENDENCY_CEILING_RULE, family_layer_violations,
 };
 use crate::check_architecture_test_support::{
     metadata_document_for, metadata_document_for_with_roles, with_dependencies,
@@ -28,6 +29,11 @@ fn layered_workspace_packages() -> Vec<(&'static str, &'static str, Vec<&'static
         (
             "image-generation",
             "crates/families/image/image-generation",
+            vec!["mlx-bridge"],
+        ),
+        (
+            "text-generation",
+            "crates/families/text/text-generation",
             vec!["mlx-bridge"],
         ),
         (
@@ -261,4 +267,133 @@ fn should_allow_kev_reaching_shared_qwen_backbone_and_reject_any_path_to_qwen35(
         family_layer_violations(&metadata_with_base_roles(&direct_packages)).unwrap();
     assert_eq!(direct_violations.len(), 1, "{direct_violations:?}");
     assert_eq!(direct_violations[0].dependency_chain, vec!["kev", "qwen35"]);
+}
+
+#[test]
+fn should_list_all_three_family_layer_rules() {
+    assert_eq!(
+        FAMILY_LAYER_RULE_NAMES,
+        [
+            FAMILY_WITHOUT_SERVING_RULE,
+            FAMILY_WITHOUT_OTHER_FAMILY_RULE,
+            SUPPORT_CRATE_DEPENDENCY_CEILING_RULE,
+        ]
+    );
+}
+
+#[test]
+fn should_allow_support_crate_staying_within_dependency_ceiling() {
+    let mut packages = layered_workspace_packages();
+    packages.extend([
+        (
+            "astro-expert-cache",
+            "crates/engine/astro-expert-cache",
+            Vec::new(),
+        ),
+        (
+            "expert-atlas",
+            "crates/weight-formats/expert-atlas",
+            Vec::new(),
+        ),
+        ("neural-engine", "crates/hardware/neural-engine", Vec::new()),
+        (
+            "prism-hadamard",
+            "crates/weight-formats/prism-hadamard",
+            Vec::new(),
+        ),
+        (
+            "qwen4-ngram-store",
+            "crates/engine/qwen4-ngram-store",
+            Vec::new(),
+        ),
+    ]);
+    let violations = family_layer_violations(&metadata_with_base_roles(&packages)).unwrap();
+    assert!(violations.is_empty(), "{violations:?}");
+}
+
+#[test]
+fn should_detect_transitive_support_crate_dependency_ceiling_violations_across_edge_kinds() {
+    let mut packages = layered_workspace_packages();
+    packages.extend([
+        (
+            "support-relay",
+            "crates/engine/support-relay",
+            vec!["neural-engine"],
+        ),
+        ("neural-engine", "crates/hardware/neural-engine", Vec::new()),
+        (
+            "prism-hadamard",
+            "crates/weight-formats/prism-hadamard",
+            Vec::new(),
+        ),
+    ]);
+    let transitive_packages = with_dependencies(
+        packages.clone(),
+        "text-generation",
+        vec!["mlx-bridge", "support-relay"],
+    );
+    let violations =
+        family_layer_violations(&metadata_with_base_roles(&transitive_packages)).unwrap();
+    assert_eq!(violations.len(), 1, "{violations:?}");
+    assert_eq!(
+        violations[0].rule_name,
+        SUPPORT_CRATE_DEPENDENCY_CEILING_RULE
+    );
+    assert_eq!(
+        violations[0].dependency_chain,
+        vec!["text-generation", "support-relay", "neural-engine"]
+    );
+
+    for dependency_kind in ["normal", "build", "dev"] {
+        let metadata_json_text = format!(
+            "{{\"packages\":[\
+{{\"name\":\"speech\",\"manifest_path\":\"/workspace/crates/families/speech/speech/Cargo.toml\",\"dependencies\":[],\"metadata\":{{\"astronomical\":{{\"family-role\":\"support\"}}}}}},\
+{{\"name\":\"kokoro\",\"manifest_path\":\"/workspace/crates/families/speech/kokoro/Cargo.toml\",\"dependencies\":[]}},\
+{{\"name\":\"model-serving\",\"manifest_path\":\"/workspace/crates/serving/model-serving/Cargo.toml\",\"dependencies\":[]}},\
+{{\"name\":\"prism-hadamard\",\"manifest_path\":\"/workspace/crates/weight-formats/prism-hadamard/Cargo.toml\",\"dependencies\":[]}},\
+{{\"name\":\"text-generation\",\"manifest_path\":\"/workspace/crates/families/text/text-generation/Cargo.toml\",\"dependencies\":[{{\"name\":\"prism-hadamard\",\"kind\":\"{dependency_kind}\"}}],\"metadata\":{{\"astronomical\":{{\"family-role\":\"support\"}}}}}}\
+]}}"
+        );
+        let edge_violations = family_layer_violations(&metadata_json_text).unwrap();
+        assert_eq!(
+            edge_violations.len(),
+            1,
+            "{dependency_kind}: {edge_violations:?}"
+        );
+        assert_eq!(
+            edge_violations[0].rule_name,
+            SUPPORT_CRATE_DEPENDENCY_CEILING_RULE
+        );
+        assert_eq!(
+            edge_violations[0].dependency_chain,
+            vec!["text-generation", "prism-hadamard"]
+        );
+    }
+}
+
+#[test]
+fn should_skip_pending_qwen_format_and_fail_closed_when_text_generation_is_absent() {
+    let packages_without_qwen_format = layered_workspace_packages();
+    assert!(
+        !packages_without_qwen_format
+            .iter()
+            .any(|package| package.0 == "qwen-format")
+    );
+    assert!(
+        family_layer_violations(&metadata_with_base_roles(&packages_without_qwen_format))
+            .unwrap()
+            .is_empty()
+    );
+
+    let packages_without_text_generation: Vec<_> = layered_workspace_packages()
+        .into_iter()
+        .filter(|package| package.0 != "text-generation")
+        .collect();
+    let error_message =
+        family_layer_violations(&metadata_with_base_roles(&packages_without_text_generation))
+            .unwrap_err();
+    assert!(
+        error_message.contains("unknown support crate text-generation"),
+        "{error_message}"
+    );
 }

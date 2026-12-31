@@ -10,12 +10,14 @@
 //! other crate under `crates/families/<kind>/<crate>/` is a model family crate
 //! by default, so any new family crate is held to these rules automatically.
 //!
-//! Two rules follow:
+//! Three rules follow:
 //! - no family-layer crate reaches the serving crate, which drives the
 //!   families through a one-way edge;
 //! - no family crate reaches another family crate—within the same kind or
 //!   across kinds—with zero exceptions; shared backbones live in explicit
-//!   `family-role = "support"` crates (`qwen-backbone`, `qwen-decision-backbone`).
+//!   `family-role = "support"` crates (`qwen-backbone`, `qwen-decision-backbone`);
+//! - narrow support crates stay below architecture-specific hardware and
+//!   weight-format crates so shared plumbing does not pull them in transitively.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -34,10 +36,43 @@ const FAMILY_WITHOUT_SERVING_RATIONALE: &str = "a model family crate must build 
 pub(crate) const FAMILY_WITHOUT_OTHER_FAMILY_RULE: &str = "family-without-other-family";
 const FAMILY_WITHOUT_OTHER_FAMILY_RATIONALE: &str = "one model family must not depend on another (within or across kinds); share code through a modality shell or explicit support crate";
 
+pub(crate) const SUPPORT_CRATE_DEPENDENCY_CEILING_RULE: &str = "support-crate-dependency-ceiling";
+const SUPPORT_CRATE_DEPENDENCY_CEILING_RATIONALE: &str = "narrow support crates must not transitively reach architecture-specific hardware or weight-format crates";
+
+/// Support crates scheduled for a later decoupling phase. Absent pending
+/// crates are skipped until introduced; every other listed support crate must
+/// exist in the workspace metadata or the check fails closed on rename drift.
+const PENDING_SUPPORT_CRATES: &[&str] = &["qwen-format"];
+
+/// Forbidden transitive targets per narrow support crate.
+pub(crate) const SUPPORT_CRATE_FORBIDDEN_REACHABILITY: &[(&str, &[&str])] = &[
+    (
+        "qwen-format",
+        &[
+            "astro-expert-cache",
+            "expert-atlas",
+            "neural-engine",
+            "prism-hadamard",
+            "qwen4-ngram-store",
+        ],
+    ),
+    (
+        "text-generation",
+        &[
+            "astro-expert-cache",
+            "expert-atlas",
+            "neural-engine",
+            "prism-hadamard",
+            "qwen4-ngram-store",
+        ],
+    ),
+];
+
 /// Every rule this module checks, for the checker's pass lines.
-pub(crate) const FAMILY_LAYER_RULE_NAMES: [&str; 2] = [
+pub(crate) const FAMILY_LAYER_RULE_NAMES: [&str; 3] = [
     FAMILY_WITHOUT_SERVING_RULE,
     FAMILY_WITHOUT_OTHER_FAMILY_RULE,
+    SUPPORT_CRATE_DEPENDENCY_CEILING_RULE,
 ];
 
 /// Checks the family rules against a `cargo metadata --format-version 1`
@@ -67,6 +102,7 @@ pub(crate) fn family_layer_violations(
     }
     let mut violations = serving_violations(&dependency_graph, &all_family_layer_crates);
     violations.extend(other_family_violations(&dependency_graph, &family_crates));
+    violations.extend(support_crate_ceiling_violations(&dependency_graph)?);
     Ok(violations)
 }
 
@@ -138,6 +174,37 @@ fn serving_violations(
         FAMILY_WITHOUT_SERVING_RULE,
         FAMILY_WITHOUT_SERVING_RATIONALE,
     )
+}
+
+fn support_crate_ceiling_violations(
+    dependency_graph: &BTreeMap<String, BTreeSet<String>>,
+) -> Result<Vec<ArchitectureViolation>, String> {
+    let mut violations = Vec::new();
+    for (support_crate, forbidden_targets) in SUPPORT_CRATE_FORBIDDEN_REACHABILITY {
+        if !dependency_graph.contains_key(*support_crate) {
+            if PENDING_SUPPORT_CRATES.contains(support_crate) {
+                continue;
+            }
+            return Err(format!(
+                "[check-architecture] rule={SUPPORT_CRATE_DEPENDENCY_CEILING_RULE} references unknown support crate {support_crate}; rename drift must update the rule"
+            ));
+        }
+        for forbidden_target in *forbidden_targets {
+            if !dependency_graph.contains_key(*forbidden_target) {
+                continue;
+            }
+            if let Some(dependency_chain) =
+                shortest_dependency_chain(dependency_graph, support_crate, forbidden_target)
+            {
+                violations.push(ArchitectureViolation {
+                    rule_name: SUPPORT_CRATE_DEPENDENCY_CEILING_RULE,
+                    rationale: SUPPORT_CRATE_DEPENDENCY_CEILING_RATIONALE,
+                    dependency_chain,
+                });
+            }
+        }
+    }
+    Ok(violations)
 }
 
 fn other_family_violations(

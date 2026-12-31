@@ -2,7 +2,6 @@
 
 use std::path::PathBuf;
 
-use config::AstroSsdPromptCacheConfig;
 use engine_core::{AstroSsdPromptCacheDiskStoreConfig, InferenceEngineError};
 use ipc_protocol::WorkerChunkingConfiguration;
 use model_primitives::{PerformanceAttribution, PerformanceAttributionLog};
@@ -35,7 +34,7 @@ pub struct Inkling2ChatStart {
     pub performance_attribution_enabled: bool,
     /// Where requests are saved and restored, or `None` when the
     /// `astro_ssd_prompt_cache` is turned off.
-    pub astro_ssd_prompt_cache: Option<AstroSsdPromptCacheConfig>,
+    pub astro_ssd_prompt_cache: Option<AstroSsdPromptCacheDiskStoreConfig>,
 }
 
 /// The family's processor and its engine, not yet loaded.
@@ -90,9 +89,9 @@ pub fn start_inkling2_chat(
     let astro_ssd_prompt_cache_disk_store_config =
         chat_start
             .astro_ssd_prompt_cache
-            .as_ref()
             .map(|astro_ssd_prompt_cache| {
-                disk_store_config(astro_ssd_prompt_cache, &validated_artifact)
+                astro_ssd_prompt_cache
+                    .for_model(validated_artifact.model_id(), validated_artifact.revision())
             });
     let inference_engine = Inkling2TextEngine::new_with_execution_core_settings(
         TextExecutionCoreSettings {
@@ -116,25 +115,6 @@ pub fn start_inkling2_chat(
         generation_processor,
         inference_engine,
     })
-}
-
-/// This pack's own folder of the `astro_ssd_prompt_cache`, named by its id
-/// and revision, so another pack or another revision never reads its blocks.
-fn disk_store_config(
-    astro_ssd_prompt_cache: &AstroSsdPromptCacheConfig,
-    validated_artifact: &ValidatedInkling2Artifact,
-) -> AstroSsdPromptCacheDiskStoreConfig {
-    let per_model = astro_ssd_prompt_cache
-        .for_model(validated_artifact.model_id(), validated_artifact.revision());
-    AstroSsdPromptCacheDiskStoreConfig::new(
-        per_model
-            .active_model_astro_ssd_prompt_cache_directory()
-            .clone(),
-        per_model
-            .global_astro_ssd_prompt_cache_root_directory()
-            .clone(),
-        per_model.global_astro_ssd_prompt_cache_maximum_size_bytes(),
-    )
 }
 
 /// A pack with a vision tower reads pictures, cut the way its tower reads

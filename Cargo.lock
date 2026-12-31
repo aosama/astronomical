@@ -41,7 +41,6 @@ checksum = "683d7910e743518b0e34f1186f92494becacb047c7b6bf616c96772180fef923"
 name = "artifact-validation"
 version = "0.2.184"
 dependencies = [
- "config",
  "libc",
  "lowercase-hex",
  "memory-policy",
@@ -1693,6 +1692,7 @@ dependencies = [
 name = "model-discovery"
 version = "0.2.184"
 dependencies = [
+ "artifact-validation",
  "audio-contract",
  "decision-contract",
  "expert-atlas",
@@ -2990,7 +2990,6 @@ name = "text-generation"
 version = "0.2.184"
 dependencies = [
  "artifact-validation",
- "config",
  "engine-core",
  "ipc-protocol",
  "memory-policy",

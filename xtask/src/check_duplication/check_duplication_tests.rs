@@ -97,6 +97,22 @@ fn should_normalize_code_lines_mask_family_names_and_detect_substantial_lines() 
 }
 
 #[test]
+fn should_mask_decoupled_qwen_family_spellings_without_masking_non_family_identifiers() {
+    assert_eq!(mask_family_names("Qwen35DenseEngine"), "FAMILYEngine");
+    assert_eq!(
+        mask_family_names(
+            "qwen35_dense PrismTernary prism_ternary Qwen35Moe qwen35_moe Qwen4Hybrid qwen4_hybrid"
+        ),
+        "FAMILY FAMILY FAMILY FAMILY FAMILY FAMILY FAMILY"
+    );
+    assert_eq!(mask_family_names("Qwen3_5Text"), "FAMILY");
+    assert_eq!(
+        mask_family_names("QuantumRouter PrismScale QwenFormat qwen_format"),
+        "QuantumRouter PrismScale QwenFormat qwen_format"
+    );
+}
+
+#[test]
 fn should_classify_production_and_test_sources_and_languages() {
     for production_path in [
         "crates/foundation/config/src/model_family.rs",

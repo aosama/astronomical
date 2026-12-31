@@ -7,8 +7,7 @@
 
 use std::path::PathBuf;
 
-use config::AstroSsdPromptCacheConfig;
-use engine_core::DynInferenceEngine;
+use engine_core::{AstroSsdPromptCacheDiskStoreConfig, DynInferenceEngine};
 use ipc_protocol::WorkerDecodeAstroExpertCachePolicy;
 
 use crate::TextInferenceRequest;
@@ -30,7 +29,7 @@ where
 pub struct ChatFamilySettings {
     pub effective_mlx_memory_ceiling_bytes: usize,
     pub mlx_buffer_cache_limit_bytes: usize,
-    pub astro_ssd_prompt_cache_config: AstroSsdPromptCacheConfig,
+    pub astro_ssd_prompt_cache_config: AstroSsdPromptCacheDiskStoreConfig,
     /// `None` keeps programs out of the `astro_neural_engine_program_cache`,
     /// which costs a slower load and nothing else.
     pub neural_engine_program_directory: Option<PathBuf>,

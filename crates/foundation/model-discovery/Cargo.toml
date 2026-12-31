@@ -19,6 +19,7 @@ workspace = true
 # Model discovery (issue #2473, Step 5): reads folders and documents only, so
 # the daemon discovers models without linking MLX.
 [dependencies]
+artifact-validation = { path = "../artifact-validation" }
 decision-contract = { path = "../../contracts/decision-contract" }
 expert-atlas = { path = "../../weight-formats/expert-atlas" }
 lowercase-hex = { path = "../lowercase-hex" }

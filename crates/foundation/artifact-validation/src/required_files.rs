@@ -438,11 +438,25 @@ pub fn model_id_from_directory(model_directory: &Path) -> String {
     })
 }
 
+/// Decodes a Hugging Face hub cache directory name into an `organization/model` ID.
+pub fn decode_huggingface_hub_cache_directory_name(directory_name: &str) -> Option<String> {
+    let encoded_model_id = directory_name.strip_prefix("models--")?;
+    if encoded_model_id.is_empty() {
+        return None;
+    }
+    let mut encoded_model_id_parts = encoded_model_id.splitn(2, "--");
+    let organization_name = encoded_model_id_parts.next()?;
+    match encoded_model_id_parts.next() {
+        Some(repository_name) => Some(format!("{organization_name}/{repository_name}")),
+        None => Some(organization_name.to_owned()),
+    }
+}
+
 pub fn hugging_face_snapshot_model_id(model_directory: &Path) -> Option<String> {
     let huggingface_hub_model_directory = huggingface_hub_cache_directory(model_directory)?;
     let huggingface_hub_directory_name = huggingface_hub_model_directory.file_name()?.to_str()?;
     let hub_repository_id =
-        config::decode_huggingface_hub_cache_directory_name(huggingface_hub_directory_name)?;
+        decode_huggingface_hub_cache_directory_name(huggingface_hub_directory_name)?;
     Some(
         hub_repository_id
             .split_once('/')
@@ -463,7 +477,7 @@ fn huggingface_hub_cache_directory(model_directory: &Path) -> Option<&Path> {
     }
     let huggingface_hub_model_directory = snapshots_directory.parent()?;
     let huggingface_hub_directory_name = huggingface_hub_model_directory.file_name()?.to_str()?;
-    config::decode_huggingface_hub_cache_directory_name(huggingface_hub_directory_name)?;
+    decode_huggingface_hub_cache_directory_name(huggingface_hub_directory_name)?;
     Some(huggingface_hub_model_directory)
 }
 

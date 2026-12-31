@@ -83,16 +83,4 @@ pub fn near_model_matches(
     matches
 }
 
-/// Decodes a Hugging Face hub cache directory name into an `organization/model` ID.
-pub fn decode_huggingface_hub_cache_directory_name(directory_name: &str) -> Option<String> {
-    let encoded_model_id = directory_name.strip_prefix("models--")?;
-    if encoded_model_id.is_empty() {
-        return None;
-    }
-    let mut encoded_model_id_parts = encoded_model_id.splitn(2, "--");
-    let organization_name = encoded_model_id_parts.next()?;
-    match encoded_model_id_parts.next() {
-        Some(repository_name) => Some(format!("{organization_name}/{repository_name}")),
-        None => Some(organization_name.to_owned()),
-    }
-}
+pub use artifact_validation::decode_huggingface_hub_cache_directory_name;
