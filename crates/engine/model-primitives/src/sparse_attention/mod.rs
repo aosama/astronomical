@@ -3,7 +3,7 @@
 
 mod shared_kv_sparse_sdpa;
 mod softmax_pool_index_keys;
-mod validation;
+pub(crate) mod validation;
 
 #[cfg(test)]
 mod shared_kv_sdpa_tests;

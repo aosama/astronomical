@@ -5,7 +5,7 @@
 //
 // Width-invariant across `Q = 1..16` (each query's tail count is clamped to
 // `0 <= tail_counts[q] <= COMPRESS`) and feeds
-// `astro_family_qwen_model_core_quantized_kv_attention_merge`.
+// `astro_primitive_quantized_kv_attention_merge`.
 //
 // @header astro_primitive_quantized_kv_codec.h
 // @input queries T

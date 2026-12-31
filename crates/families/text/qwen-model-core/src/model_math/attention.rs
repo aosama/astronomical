@@ -1,12 +1,7 @@
-//! Row-exact tree and single-row full-attention kernels and math for Qwen3.5.
+//! Re-exports of family-neutral row-exact tree and single-row full-attention
+//! kernels from `model-primitives`.
 
 #[cfg(feature = "direct-mlx")]
-pub mod row_exact_one_row_attention;
-#[cfg(all(test, feature = "direct-mlx"))]
-pub(in crate::model_math) mod row_exact_one_row_attention_tests;
-#[cfg(feature = "direct-mlx")]
-pub mod row_exact_tree_attention;
-#[cfg(feature = "direct-mlx")]
-pub(in crate::model_math) mod row_exact_tree_attention_launch;
-#[cfg(all(test, feature = "direct-mlx"))]
-pub(in crate::model_math) mod row_exact_tree_attention_tests;
+pub use model_primitives::row_exact_attention::{
+    row_exact_one_row_attention, row_exact_tree_attention,
+};

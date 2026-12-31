@@ -1,15 +1,16 @@
 use mlx_bridge::{MlxArray, MlxDtype};
+use model_primitives::synthetic_weights_test_support::initialize_test_runtime as test_runtime;
 use runtime_integration::MlxRuntime;
 use serial_test::file_serial;
 
 use super::{GdnRmsNormGateRequest, MixerOutChannelMajorKernels};
 use crate::model_math::fused_norm_rope_and_gate::FusedNormRopeAndGateKernels;
-use crate::model_math::norms_and_rope::fused_norm_rope_and_gate::fused_norm_rope_and_gate_tests::{
-    max_abs_diff as max_abs_and_rel_diff, test_runtime,
-};
 
 fn max_abs_diff(runtime: &MlxRuntime, actual: &MlxArray, expected: &MlxArray) -> f32 {
-    max_abs_and_rel_diff(runtime, actual, expected).0
+    crate::model_math::fused_moe_decode_proof::maximum_bf16_absolute_difference(
+        runtime, actual, expected,
+    )
+    .expect("max diff")
 }
 
 fn reference_channel_major_tiles_fp16(
@@ -77,7 +78,7 @@ fn should_match_fused_gdn_rms_norm_gated_output_channel_major_fp16_exactly() {
         return;
     };
     let epsilon = 1e-6_f32;
-    let baseline = FusedNormRopeAndGateKernels::declare(&runtime, epsilon, 10_000.0)
+    let baseline = FusedNormRopeAndGateKernels::declare_with_mixer_out(&runtime, epsilon, 10_000.0)
         .expect("declare baseline kernels");
     let epsilon_param = runtime.array_from_f32(&[epsilon], &[1]).expect("eps");
 

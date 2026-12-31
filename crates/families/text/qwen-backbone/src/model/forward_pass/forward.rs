@@ -227,7 +227,7 @@ impl Qwen3_5Model {
         let Some(single_views) = packed_weights.retained_single_expert_views(&self.runtime)? else {
             return Ok(None);
         };
-        let Some(fused_output) = fused_kernels.forward_resident_layer(
+        let Some(fused_output) = fused_kernels.forward_qwen_resident_layer(
             &self.runtime,
             hidden_states,
             mixture_of_experts_weights,

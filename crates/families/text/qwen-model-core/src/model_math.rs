@@ -26,8 +26,6 @@ pub use attention::row_exact_one_row_attention;
 #[cfg(feature = "direct-mlx")]
 pub use attention::row_exact_tree_attention;
 #[cfg(feature = "direct-mlx")]
-use attention::row_exact_tree_attention_launch;
-#[cfg(feature = "direct-mlx")]
 pub use draft_heads::coarse_draft_lm_head;
 #[cfg(feature = "direct-mlx")]
 pub use draft_heads::draft_vocabulary;
@@ -69,8 +67,6 @@ pub use gated_delta::gdn_tree_prework_kernel;
 pub use moe::feed_forward_weights;
 #[cfg(feature = "direct-mlx")]
 pub use moe::fused_moe_decode;
-#[cfg(feature = "direct-mlx")]
-use moe::fused_moe_decode_plan;
 #[cfg(feature = "direct-mlx")]
 pub use moe::fused_moe_decode_proof;
 #[cfg(feature = "direct-mlx")]

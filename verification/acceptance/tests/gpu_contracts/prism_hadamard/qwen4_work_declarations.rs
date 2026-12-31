@@ -117,7 +117,7 @@ fn append_fused_moe_decode_declarations(
     let rows = token_count as u64;
     let router_flops = 2.0 * (rows * expert_count * hidden_size) as f64;
     declarations.push(flop_declaration(
-        "astro_family_qwen_model_core_moe_router_gemv",
+        "astro_primitive_moe_router_gemv",
         router_flops,
     ));
 
@@ -131,8 +131,8 @@ fn append_fused_moe_decode_declarations(
     let gate_up_flops =
         4.0 * (rows * (top_k * routed_intermediate + shared_intermediate) * hidden_size) as f64;
     for gate_up_kernel_name in [
-        "astro_family_qwen_model_core_moe_decode_gate_up",
-        "astro_family_qwen_model_core_moe_decode_gate_up_topk",
+        "astro_primitive_moe_decode_gate_up",
+        "astro_primitive_moe_decode_gate_up_topk",
     ] {
         declarations.push(KernelWorkDeclaration {
             kernel_name: gate_up_kernel_name.to_owned(),
@@ -155,13 +155,13 @@ fn append_fused_moe_decode_declarations(
         rows > 1 && (rows <= 4 || rows % 4 == 0 || rows % 3 == 0 || rows % 2 == 0);
     if rows >= 3 {
         declarations.push(flop_declaration(
-            "astro_family_qwen_model_core_moe_softmax_topk",
+            "astro_primitive_moe_softmax_topk",
             (rows * expert_count * 4) as f64,
         ));
     }
     if uses_separate_shared_down {
         declarations.push(KernelWorkDeclaration {
-            kernel_name: "astro_family_qwen_model_core_moe_decode_shared_down".to_owned(),
+            kernel_name: "astro_primitive_moe_decode_shared_down".to_owned(),
             bytes_read: Some(
                 shared_down_weight_bytes + rows * shared_intermediate * BFLOAT16_ELEMENT_BYTES,
             ),
@@ -180,7 +180,7 @@ fn append_fused_moe_decode_declarations(
         routed_down_flops + shared_down_flops
     };
     declarations.push(KernelWorkDeclaration {
-        kernel_name: "astro_family_qwen_model_core_moe_decode_down_combine".to_owned(),
+        kernel_name: "astro_primitive_moe_decode_down_combine".to_owned(),
         bytes_read: Some(down_combine_weight_bytes + gate_up_output_bytes),
         bytes_written: Some(rows * hidden_size * BFLOAT16_ELEMENT_BYTES),
         arithmetic_operations: Some(down_combine_flops),
@@ -585,7 +585,7 @@ mod tests {
             .collect();
         assert!(within_names.contains(&"astro_family_qwen4_flash_next_hc_decode_norm_down"));
         assert!(within_names.contains(&"astro_family_qwen4_flash_next_hc_prefill_write_norm"));
-        assert!(within_names.contains(&"astro_family_qwen_model_core_moe_decode_gate_up"));
+        assert!(within_names.contains(&"astro_primitive_moe_decode_gate_up"));
         assert!(!within_names.contains(&"astro_family_qwen4_flash_next_sparse_block_sdpa"));
 
         let past_budget = qwen4_layer_work_declarations(&config, 2_048, 16_384);
@@ -610,6 +610,6 @@ mod tests {
         assert!(
             past_names.contains(&"astro_family_qwen4_flash_next_indexer_block_scores_prefill_nax")
         );
-        assert!(!past_names.contains(&"astro_family_qwen_model_core_moe_decode_gate_up"));
+        assert!(!past_names.contains(&"astro_primitive_moe_decode_gate_up"));
     }
 }

@@ -57,7 +57,7 @@ pub(super) fn invoke_single_output_metal_kernel(
     })
 }
 
-pub(super) fn sparse_attention_geometry_error(
+pub(crate) fn sparse_attention_geometry_error(
     operation: &'static str,
     description: &'static str,
 ) -> MlxRuntimeError {
