@@ -57,23 +57,16 @@
     constexpr int PR = R + HC;
     threadgroup T xs[H];
     threadgroup float npart[8];
-    float v[PER];
     T n_mine = T(0.0f);
     const size_t base = size_t(row) * size_t(K) + size_t(s) * size_t(H);
     const device float* wp = norm_scale + size_t(s) * size_t(H);
-    float wv[PER];
-    _Pragma("clang loop unroll(full)")
-    for (int i = 0; i < PER; ++i) {
-        const int k = int(t) + i * 256;
-        wv[i] = (k < H) ? wp[k] : 0.0f;
-    }
     const device T* xp = x + base;
     float ss = 0.0f;
     _Pragma("clang loop unroll(full)")
     for (int i = 0; i < PER; ++i) {
         const int k = int(t) + i * 256;
-        v[i] = (k < H) ? float(xp[k]) : 0.0f;
-        ss += v[i] * v[i];
+        const float val = (k < H) ? float(xp[k]) : 0.0f;
+        ss += val * val;
     }
     ss = simd_sum(ss);
     if (lane == 0) {
@@ -90,7 +83,7 @@
     for (int i = 0; i < PER; ++i) {
         const int k = int(t) + i * 256;
         if (k < H) {
-            const T y = static_cast<T>((v[i] * inv) * wv[i]);
+            const T y = static_cast<T>((float(xp[k]) * inv) * wp[k]);
             xs[k] = y;
             if (i == int(g)) {
                 n_mine = y;

@@ -6,6 +6,10 @@ pub mod centered_norm;
 #[cfg(feature = "direct-mlx")]
 pub mod hc_decode_kernels;
 #[cfg(feature = "direct-mlx")]
+pub(super) mod hc_decode_nax_kernels;
+#[cfg(feature = "direct-mlx")]
+pub(super) mod hc_decode_plan;
+#[cfg(feature = "direct-mlx")]
 pub mod hc_decode_proof;
 #[cfg(feature = "direct-mlx")]
 pub mod hyper_connection;
