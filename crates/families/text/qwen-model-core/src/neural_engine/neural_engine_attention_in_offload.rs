@@ -12,6 +12,7 @@ use std::path::PathBuf;
 use mlx_bridge::MlxArray;
 use neural_engine::core_ml::CoreMlComputeUnits;
 use neural_engine::decoder_run::attention_in_runner::AttentionInRunner;
+use neural_engine::decoder_run::mixer_out_runner::MixerOutRunner;
 use neural_engine::documents::mixer_out::MixerOutShape;
 use runtime_integration::MlxRuntime;
 
@@ -46,7 +47,6 @@ impl NeuralEngineAttentionInOffload {
         is_pre_scaled_w8a8: bool,
         fail_closed: bool,
     ) -> Result<Self, String> {
-        let layer_count = layer_output_channels.len();
         let runner = AttentionInRunner::open(
             compiled_package_path,
             input_channels,
@@ -55,7 +55,25 @@ impl NeuralEngineAttentionInOffload {
             CoreMlComputeUnits::CpuAndNeuralEngine,
         )
         .map_err(|error| error.to_string())?;
-        Ok(Self {
+        Ok(Self::from_runner(
+            runtime,
+            runner,
+            is_pre_scaled_w8a8,
+            fail_closed,
+        ))
+    }
+
+    /// Wraps a pre-opened (and optionally warm-loaded) [`AttentionInRunner`] (#3691).
+    pub fn from_runner(
+        runtime: &MlxRuntime,
+        runner: AttentionInRunner,
+        is_pre_scaled_w8a8: bool,
+        fail_closed: bool,
+    ) -> Self {
+        let input_channels = runner.input_channels();
+        let tile_token_count = runner.token_count();
+        let layer_count = runner.layer_count();
+        Self {
             runner: RefCell::new(runner),
             input_channels,
             state: SyncOffloadState::new(
@@ -65,7 +83,7 @@ impl NeuralEngineAttentionInOffload {
                 is_pre_scaled_w8a8,
                 fail_closed,
             ),
-        })
+        }
     }
 }
 
@@ -153,6 +171,28 @@ impl NeuralEngineAttnGateOverlap {
             compiled_package_path,
             shape,
             gdn_layer_count,
+            "ane-attn-gate",
+            is_pre_scaled_w8a8,
+            fail_closed,
+        )?;
+        Ok(Self {
+            core,
+            gdn_slot_by_decoder_layer,
+        })
+    }
+
+    /// Wraps a pre-opened (and optionally warm-loaded) `in_proj_z.mlmodelc`
+    /// [`MixerOutRunner`] onto its background worker thread (#3691).
+    pub fn from_runner(
+        runtime: &MlxRuntime,
+        runner: MixerOutRunner,
+        gdn_slot_by_decoder_layer: Vec<Option<usize>>,
+        is_pre_scaled_w8a8: bool,
+        fail_closed: bool,
+    ) -> Result<Self, String> {
+        let core = AsyncOverlapCore::from_runner(
+            runtime,
+            runner,
             "ane-attn-gate",
             is_pre_scaled_w8a8,
             fail_closed,

@@ -1,34 +1,31 @@
-//! Dual-engine Apple Neural Engine prefill sidecar admission, compilation, warm
-//! loading, and telemetry settlement for Qwen4 `concurrent_overlap` (`Shared
-//! Expert` FP16 + GDN `in_proj_z` `PreScaledW8A8`, `70` slots `< 90`, `1.10×`
-//! GPU) and upgraded `thermal_offload` (`Attention-IN` + `Shared Expert`, `80`
-//! slots `< 90`, `37%` prompt FLOPs at `0.98×` GPU) (issue #3662).
+//! Dual-engine Apple Neural Engine prefill sidecar admission, attachment, and
+//! telemetry settlement for Qwen4 `concurrent_overlap` (`Shared Expert` FP16 +
+//! GDN `in_proj_z` `PreScaledW8A8`, `70` slots `< 90`, `1.10×` GPU) and
+//! upgraded `thermal_offload` (`Attention-IN` + `Shared Expert`, `80` slots
+//! `< 90`, `37%` prompt FLOPs at `0.98×` GPU) (issues #3662, #3691).
 
 use std::path::Path;
-use std::time::Instant;
 
 use engine_core::inference_engine::LoadProgressReporter;
 use ipc_protocol::NeuralEnginePrefillStatus;
 use neural_engine_runtime::host_description::apple_silicon_generation;
 
-use super::neural_engine_attention_in_offload::{
-    NeuralEngineAttentionInOffload, NeuralEngineAttnGateOverlap,
+use super::neural_engine_dual_prefill_loading::{
+    SliceLoadProgress, load_attention_in_and_optional_shared_expert,
+    load_concurrent_overlap_engines,
 };
 use super::neural_engine_mixer_out_lifecycle::{
     check_apple_silicon_generation_gate, check_thermal_offload_memory_admission,
-    report_ane_prefill_compile_progress, resolve_or_compile_sidecar_package,
     update_hybrid_prefill_status_counters,
 };
-use super::neural_engine_shared_expert_overlap::NeuralEngineSharedExpertOverlap;
 use crate::artifacts::{
-    QwenAneAttentionInSliceManifest, QwenAneAttnGateSliceManifest, QwenAnePrefillWeightEncoding,
+    QwenAneAttentionInSliceManifest, QwenAneAttnGateSliceManifest,
     QwenAneSharedExpertSliceManifest, ValidatedQwenAnePrefillSidecar,
 };
 use crate::model::attention::attention_in_engine::AttentionInEngine;
 use crate::model::attention::shared_expert_engine::SharedExpertOverlapEngine;
 use crate::model::base::Qwen3_5ModelBase;
 
-const ANE_DUAL_PREFILL_CACHE_PREFIX: &str = "qwen-ane-dual-prefill";
 /// Process-wide safety ceiling under macOS's `~119` ANE handle limit (issue #3662).
 const MAXIMUM_PREFILL_ANE_SLOTS: usize = 89;
 /// Shared ping-pong IOSurface pair budget for `Shared Expert` / `in_proj_z` / `Attention-IN`.
@@ -40,49 +37,6 @@ const SHARED_EXPERT_FLOPS_PERCENT: u32 = 4;
 const CONCURRENT_OVERLAP_FLOPS_PERCENT: u32 = 14;
 const ATTN_IN_FLOPS_PERCENT: u32 = 33;
 const ATTN_IN_PLUS_SHARED_EXPERT_FLOPS_PERCENT: u32 = 37;
-
-/// Tracks cumulative per-layer compilation/warm-load progress across one or two
-/// prefill slices attached during model load (#3682).
-#[derive(Clone, Copy)]
-struct SliceLoadProgress<'a> {
-    reporter: &'a LoadProgressReporter,
-    started_at: Instant,
-    completed_offset: usize,
-    total_slots: usize,
-}
-
-impl<'a> SliceLoadProgress<'a> {
-    fn start(reporter: &'a LoadProgressReporter, total_slots: usize) -> Self {
-        let progress = Self {
-            reporter,
-            started_at: Instant::now(),
-            completed_offset: 0,
-            total_slots,
-        };
-        progress.report_slice_layer(0);
-        progress
-    }
-
-    fn report_slice_layer(&self, completed_in_slice: usize) {
-        report_ane_prefill_compile_progress(
-            self.reporter,
-            self.started_at,
-            self.completed_offset + completed_in_slice,
-            self.total_slots,
-        );
-    }
-
-    fn with_offset(self, completed_offset: usize) -> Self {
-        Self {
-            completed_offset,
-            ..self
-        }
-    }
-
-    fn elapsed_millis(&self) -> u64 {
-        u64::try_from(self.started_at.elapsed().as_millis()).unwrap_or(u64::MAX)
-    }
-}
 
 fn admit_concurrent_overlap_slices<'a>(
     model: &Qwen3_5ModelBase,
@@ -133,7 +87,8 @@ fn admit_concurrent_overlap_slices<'a>(
 }
 
 /// Attaches `concurrent_overlap` (`Shared Expert` FP16 + optional GDN `in_proj_z`
-/// `PreScaledW8A8`, `<= 70` ANE slots) onto `model`.
+/// `PreScaledW8A8`, `<= 70` ANE slots) onto `model`, compiling both packages
+/// concurrently and warm-loading layer functions in parallel (#3662, #3691).
 pub(crate) fn attach_concurrent_overlap_mode(
     model: &mut Qwen3_5ModelBase,
     model_payload_bytes_in_memory: u64,
@@ -144,25 +99,19 @@ pub(crate) fn attach_concurrent_overlap_mode(
     let (shared_expert, usable_attn_gate, total_slots) =
         admit_concurrent_overlap_slices(model, model_payload_bytes_in_memory, sidecar)?;
     let load_progress = SliceLoadProgress::start(progress_reporter, total_slots);
-    let se_engine = open_shared_expert_engine(
+    let (se_engine, gate_engine) = load_concurrent_overlap_engines(
         model,
         sidecar,
         shared_expert,
+        usable_attn_gate,
         cache_directory,
-        load_progress,
+        &load_progress,
     )?;
     let mut loaded_layers = se_engine.telemetry_snapshot().loaded_layer_count;
     let mut slice_name = "shared_expert".to_owned();
     let mut weight_encoding = shared_expert.weight_encoding.wire_label().to_owned();
     let mut flops_percent = SHARED_EXPERT_FLOPS_PERCENT;
-    if let Some(attn_gate) = usable_attn_gate {
-        let gate_engine = open_attn_gate_engine(
-            model,
-            sidecar,
-            attn_gate,
-            cache_directory,
-            load_progress.with_offset(loaded_layers),
-        )?;
+    if let (Some(attn_gate), Some(gate_engine)) = (usable_attn_gate, gate_engine) {
         loaded_layers =
             loaded_layers.saturating_add(gate_engine.telemetry_snapshot().loaded_layer_count);
         slice_name = "shared_expert+in_proj_z".to_owned();
@@ -230,19 +179,19 @@ pub(crate) fn attach_attention_in_thermal_offload(
     )?;
 
     let load_progress = SliceLoadProgress::start(progress_reporter, total_slots);
-    let attn_engine = open_attn_in_engine(model, sidecar, attn_in, cache_directory, load_progress)?;
+    let (attn_engine, se_engine) = load_attention_in_and_optional_shared_expert(
+        model,
+        sidecar,
+        attn_in,
+        pair_shared_expert,
+        cache_directory,
+        &load_progress,
+    )?;
     let mut loaded_layers = attn_engine.telemetry_snapshot().loaded_layer_count;
     let mut slice_name = "attn_in".to_owned();
     let mut weight_encoding = attn_in.weight_encoding.wire_label().to_owned();
     let mut flops_percent = ATTN_IN_FLOPS_PERCENT;
-    if let Some(shared_expert) = pair_shared_expert {
-        let se_engine = open_shared_expert_engine(
-            model,
-            sidecar,
-            shared_expert,
-            cache_directory,
-            load_progress.with_offset(loaded_layers),
-        )?;
+    if let (Some(shared_expert), Some(se_engine)) = (pair_shared_expert, se_engine) {
         loaded_layers =
             loaded_layers.saturating_add(se_engine.telemetry_snapshot().loaded_layer_count);
         slice_name = "attn_in+shared_expert".to_owned();
@@ -331,146 +280,4 @@ pub(crate) fn settle_dual_prefill_engines(
         + attn_snap.map_or(0, |t| t.total_ane_predict_microseconds))
         / 1_000;
     update_hybrid_prefill_status_counters(current_status, new_loaded, new_tokens, new_predict_ms)
-}
-
-fn resolve_dual_prefill_slice(
-    sidecar: &ValidatedQwenAnePrefillSidecar,
-    slice_digest: &str,
-    package_file: &str,
-    compiled_package_file: Option<&str>,
-    compiled_dir_name: &str,
-    cache_directory: Option<&Path>,
-) -> Result<(std::path::PathBuf, Option<std::path::PathBuf>), String> {
-    resolve_or_compile_sidecar_package(
-        sidecar,
-        ANE_DUAL_PREFILL_CACHE_PREFIX,
-        slice_digest,
-        package_file,
-        compiled_package_file,
-        compiled_dir_name,
-        cache_directory,
-    )
-}
-
-fn open_shared_expert_engine(
-    model: &Qwen3_5ModelBase,
-    sidecar: &ValidatedQwenAnePrefillSidecar,
-    slice: &QwenAneSharedExpertSliceManifest,
-    cache_directory: Option<&Path>,
-    load_progress: SliceLoadProgress<'_>,
-) -> Result<NeuralEngineSharedExpertOverlap, String> {
-    let slice_digest = sidecar.slice_cache_digest("shared_expert", &slice.package_file, slice);
-    let (compiled_path, ephemeral_dir) = resolve_dual_prefill_slice(
-        sidecar,
-        &slice_digest,
-        &slice.package_file,
-        slice.compiled_package_file.as_deref(),
-        "shared_expert.mlmodelc",
-        cache_directory,
-    )?;
-    let engine = NeuralEngineSharedExpertOverlap::open_compiled(
-        &model.runtime,
-        compiled_path,
-        slice.hidden_channels,
-        slice.tile_token_count,
-        sidecar.manifest.layer_count,
-        false,
-    )
-    .map_err(|error| {
-        tracing::warn!(error = %error, "failed to open ANE Shared Expert package");
-        "could not open the compiled Apple Neural Engine Shared Expert package".to_owned()
-    })?
-    .with_ephemeral_compile_directory(ephemeral_dir);
-    engine
-        .load_all_layers_with_progress(|completed, _| load_progress.report_slice_layer(completed))
-        .map_err(|error| {
-            tracing::warn!(error = %error, "failed to warm-load ANE Shared Expert layers");
-            "could not warm-load Apple Neural Engine Shared Expert layers".to_owned()
-        })?;
-    Ok(engine)
-}
-
-fn open_attn_gate_engine(
-    model: &Qwen3_5ModelBase,
-    sidecar: &ValidatedQwenAnePrefillSidecar,
-    slice: &QwenAneAttnGateSliceManifest,
-    cache_directory: Option<&Path>,
-    load_progress: SliceLoadProgress<'_>,
-) -> Result<NeuralEngineAttnGateOverlap, String> {
-    let slice_digest = sidecar.slice_cache_digest("in_proj_z", &slice.package_file, slice);
-    let (compiled_path, ephemeral_dir) = resolve_dual_prefill_slice(
-        sidecar,
-        &slice_digest,
-        &slice.package_file,
-        slice.compiled_package_file.as_deref(),
-        "in_proj_z.mlmodelc",
-        cache_directory,
-    )?;
-    let mut gdn_slot_by_decoder_layer = vec![None; sidecar.manifest.layer_count];
-    for (slot, &layer_index) in slice.layer_indices.iter().enumerate() {
-        gdn_slot_by_decoder_layer[layer_index] = Some(slot);
-    }
-    let is_pre_scaled_w8a8 = slice.weight_encoding == QwenAnePrefillWeightEncoding::PreScaledW8A8;
-    let engine = NeuralEngineAttnGateOverlap::open_compiled(
-        &model.runtime,
-        compiled_path,
-        slice.input_channels,
-        slice.output_channels,
-        slice.tile_token_count,
-        gdn_slot_by_decoder_layer,
-        is_pre_scaled_w8a8,
-        false,
-    )
-    .map_err(|error| {
-        tracing::warn!(error = %error, "failed to open ANE in_proj_z package");
-        "could not open the compiled Apple Neural Engine output-gate package".to_owned()
-    })?
-    .with_ephemeral_compile_directory(ephemeral_dir);
-    engine
-        .load_all_layers_with_progress(|completed, _| load_progress.report_slice_layer(completed))
-        .map_err(|error| {
-            tracing::warn!(error = %error, "failed to warm-load ANE in_proj_z layers");
-            "could not warm-load Apple Neural Engine output-gate layers".to_owned()
-        })?;
-    Ok(engine)
-}
-
-fn open_attn_in_engine(
-    model: &Qwen3_5ModelBase,
-    sidecar: &ValidatedQwenAnePrefillSidecar,
-    slice: &QwenAneAttentionInSliceManifest,
-    cache_directory: Option<&Path>,
-    load_progress: SliceLoadProgress<'_>,
-) -> Result<NeuralEngineAttentionInOffload, String> {
-    let slice_digest = sidecar.slice_cache_digest("attn_in", &slice.package_file, slice);
-    let (compiled_path, ephemeral_dir) = resolve_dual_prefill_slice(
-        sidecar,
-        &slice_digest,
-        &slice.package_file,
-        slice.compiled_package_file.as_deref(),
-        "attn_in.mlmodelc",
-        cache_directory,
-    )?;
-    let is_pre_scaled_w8a8 = slice.weight_encoding == QwenAnePrefillWeightEncoding::PreScaledW8A8;
-    let engine = NeuralEngineAttentionInOffload::open_compiled(
-        &model.runtime,
-        compiled_path,
-        slice.input_channels,
-        slice.tile_token_count,
-        slice.layer_output_channels.clone(),
-        is_pre_scaled_w8a8,
-        false,
-    )
-    .map_err(|error| {
-        tracing::warn!(error = %error, "failed to open ANE Attention-IN package");
-        "could not open the compiled Apple Neural Engine Attention-IN package".to_owned()
-    })?
-    .with_ephemeral_compile_directory(ephemeral_dir);
-    engine
-        .load_all_layers_with_progress(|completed, _| load_progress.report_slice_layer(completed))
-        .map_err(|error| {
-            tracing::warn!(error = %error, "failed to warm-load ANE Attention-IN layers");
-            "could not warm-load Apple Neural Engine Attention-IN layers".to_owned()
-        })?;
-    Ok(engine)
 }

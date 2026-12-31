@@ -72,6 +72,26 @@ impl AsyncOverlapCore {
     ) -> Result<Self, String> {
         let runner = MixerOutRunner::open_ane(compiled_package_path, shape, layer_count)
             .map_err(|error| error.to_string())?;
+        Self::from_runner(
+            runtime,
+            runner,
+            thread_name,
+            is_pre_scaled_w8a8,
+            fail_closed,
+        )
+    }
+
+    /// Wraps an already-opened (optionally pre-warmed) [`MixerOutRunner`] onto
+    /// a dedicated background [`AsyncTileRunner`] thread (#3691).
+    pub(crate) fn from_runner(
+        runtime: &MlxRuntime,
+        runner: MixerOutRunner,
+        thread_name: &str,
+        is_pre_scaled_w8a8: bool,
+        fail_closed: bool,
+    ) -> Result<Self, String> {
+        let shape = runner.shape();
+        let layer_count = runner.layer_count();
         let async_runner =
             AsyncTileRunner::spawn(runner, thread_name).map_err(|error| error.to_string())?;
         let output_transpose_kernels = MixerOutChannelMajorKernels::declare(runtime)
@@ -449,6 +469,23 @@ impl NeuralEngineSharedExpertOverlap {
             compiled_package_path,
             shape,
             layer_count,
+            "ane-shared-expert",
+            false,
+            fail_closed,
+        )?;
+        Ok(Self { core })
+    }
+
+    /// Wraps a pre-opened (and optionally warm-loaded) `shared_expert.mlmodelc`
+    /// [`MixerOutRunner`] onto its background worker thread (#3691).
+    pub fn from_runner(
+        runtime: &MlxRuntime,
+        runner: MixerOutRunner,
+        fail_closed: bool,
+    ) -> Result<Self, String> {
+        let core = AsyncOverlapCore::from_runner(
+            runtime,
+            runner,
             "ane-shared-expert",
             false,
             fail_closed,

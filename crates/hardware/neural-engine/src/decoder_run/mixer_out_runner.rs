@@ -8,6 +8,9 @@
 
 use std::path::{Path, PathBuf};
 
+use super::parallel_layer_loading::{
+    DEFAULT_PARALLEL_LAYER_LOAD_CONCURRENCY, load_layer_slots_parallel,
+};
 use super::run_error::DecoderRunError;
 use crate::core_ml::{CoreMlComputeUnits, CoreMlGraphProgram, CoreMlTiledSurfacePair};
 use crate::documents::mixer_out::{
@@ -62,25 +65,50 @@ macro_rules! impl_multifunction_layer_loading {
                 Ok(())
             }
 
-            /// Loads every layer function (`0..layer_count`) up front so the first
-            /// prompt pays zero per-layer Core ML load latency.
+            /// Loads every layer function (`0..layer_count`) up front using
+            /// bounded parallel worker threads so the first prompt pays zero
+            /// per-layer Core ML load latency (#3691).
             pub fn load_all_layers(&mut self) -> Result<(), DecoderRunError> {
                 self.load_all_layers_with_progress(|_, _| {})
             }
 
-            /// Loads every layer function (`0..layer_count`) up front and invokes
-            /// `on_layer_loaded(completed_layers, total_layers)` after each layer
-            /// finishes compiling or warm-loading (#3682).
+            /// Loads every layer function (`0..layer_count`) up front using
+            /// [`DEFAULT_PARALLEL_LAYER_LOAD_CONCURRENCY`] worker threads and
+            /// invokes `on_layer_loaded(completed_layers, total_layers)`
+            /// monotonically on the caller thread (#3682, #3691).
             pub fn load_all_layers_with_progress(
                 &mut self,
-                mut on_layer_loaded: impl FnMut(usize, usize),
+                on_layer_loaded: impl FnMut(usize, usize),
             ) -> Result<(), DecoderRunError> {
-                let total_layers = self.layer_programs.len();
-                for layer_index in 0..total_layers {
-                    self.load_layer(layer_index)?;
-                    on_layer_loaded(layer_index + 1, total_layers);
-                }
-                Ok(())
+                self.load_all_layers_parallel_with_progress(
+                    DEFAULT_PARALLEL_LAYER_LOAD_CONCURRENCY,
+                    on_layer_loaded,
+                )
+            }
+
+            /// Loads every layer function (`0..layer_count`) using up to
+            /// `max_concurrency` worker threads (#3691).
+            pub fn load_all_layers_parallel_with_progress(
+                &mut self,
+                max_concurrency: usize,
+                on_layer_loaded: impl FnMut(usize, usize),
+            ) -> Result<(), DecoderRunError> {
+                let compiled_package_path = self.compiled_package_path.clone();
+                let compute_units = self.compute_units;
+                let build_interface = self.layer_interface_builder();
+                load_layer_slots_parallel(
+                    &mut self.layer_programs,
+                    max_concurrency,
+                    |layer_index| {
+                        load_multifunction_layer_program(
+                            &compiled_package_path,
+                            layer_index,
+                            build_interface(layer_index)?,
+                            compute_units,
+                        )
+                    },
+                    on_layer_loaded,
+                )
             }
         }
     };
@@ -272,6 +300,13 @@ impl MixerOutRunner {
         Ok(())
     }
 
+    fn layer_interface_builder(
+        &self,
+    ) -> impl Fn(usize) -> Result<GraphInterface, DecoderRunError> + Sync + use<> {
+        let interface = self.interface.clone();
+        move |_layer_index| Ok(interface.clone())
+    }
+
     fn ensure_layer_loaded(
         &mut self,
         layer_index: usize,
@@ -325,6 +360,25 @@ pub(super) fn verify_program_placement(
     ))
 }
 
+pub(super) fn load_multifunction_layer_program(
+    compiled_package_path: &Path,
+    layer_index: usize,
+    interface: GraphInterface,
+    compute_units: CoreMlComputeUnits,
+) -> Result<CoreMlGraphProgram, DecoderRunError> {
+    let function_name = mixer_out_function_name(layer_index);
+    let mut program = CoreMlGraphProgram::load_function(
+        compiled_package_path,
+        Some(&function_name),
+        interface,
+        compute_units,
+    )?;
+    // Release per-layer IOSurfaces immediately so all layers share only
+    // the runner's 2-slot ping-pong pair (12 MiB vs 240+ MiB).
+    program.release_default_surfaces();
+    Ok(program)
+}
+
 pub(super) fn load_multifunction_layer_slot<'a, F>(
     slot: &'a mut Option<CoreMlGraphProgram>,
     compiled_package_path: &Path,
@@ -336,34 +390,18 @@ where
     F: FnOnce() -> Result<GraphInterface, DecoderRunError>,
 {
     if slot.is_none() {
-        let function_name = mixer_out_function_name(layer_index);
-        let mut program = CoreMlGraphProgram::load_function(
+        let program = load_multifunction_layer_program(
             compiled_package_path,
-            Some(&function_name),
+            layer_index,
             build_interface()?,
             compute_units,
         )?;
-        // Release per-layer IOSurfaces immediately so all layers share only
-        // the runner's 2-slot ping-pong pair (12 MiB vs 240+ MiB).
-        program.release_default_surfaces();
         *slot = Some(program);
     }
     Ok(slot.as_mut().expect("layer program initialized above"))
 }
 
 impl_multifunction_layer_loading!(MixerOutRunner);
-
-pub(super) fn load_layer_range(
-    total_layers: usize,
-    mut on_layer_loaded: impl FnMut(usize, usize),
-    mut load_one: impl FnMut(usize) -> Result<(), DecoderRunError>,
-) -> Result<(), DecoderRunError> {
-    for layer_index in 0..total_layers {
-        load_one(layer_index)?;
-        on_layer_loaded(layer_index + 1, total_layers);
-    }
-    Ok(())
-}
 
 pub(super) fn release_program_slots(slots: &mut [Option<CoreMlGraphProgram>]) -> usize {
     let mut released_count = 0;
