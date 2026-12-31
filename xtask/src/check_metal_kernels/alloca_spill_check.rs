@@ -14,7 +14,6 @@ pub(crate) const MAX_THREAD_MEMORY_ARRAY_ALLOCA_BYTES: usize = 128;
 /// currently retains larger array `alloca`s. No listed kernel may grow above
 /// its recorded ceiling, and no new kernel may be added here.
 const GRANDFATHERED_KERNEL_ALLOCA_BUDGETS: &[(&str, usize)] = &[
-    ("astro_family_qwen4_flash_next_hc_decode_norm_down", 184),
     (
         "astro_family_qwen4_flash_next_indexer_block_scores_direct",
         288,

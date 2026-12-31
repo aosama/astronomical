@@ -399,4 +399,175 @@ fn should_match_composed_for_qwen4_nc32_simd_sum_non_pow2_chunks_and_4bit_on_gpu
             );
         }
     }
+
+    // M5 NAX multi-row parity across 4/5/6/8-bit, M = 2, 3, 4, 6, 8, 16, KS = 4/8/16,
+    // and final mixer without write_back (INJ = 0). On pre-M5 GPUs without NAX
+    // matrix units, `proven.nax_enabled()` is false and `read_lanes` falls back
+    // to the proven scalar path.
+    let proven = proven_hc_decode_kernels(&runtime, rms_norm_epsilon)
+        .expect("proven runs")
+        .expect("hc decode proves");
+    if !proven.nax_enabled() {
+        let connection = build_fused_hc_connection_for_test(&runtime, total_width, 128, 4, 8);
+        assert!(
+            matches_composed_with_write_back(
+                &runtime,
+                &proven,
+                &connection,
+                &norm_scale,
+                6,
+                rms_norm_epsilon,
+            )
+            .unwrap(),
+            "HC scalar fallback parity failed on non-NAX GPU"
+        );
+        return;
+    }
+    proven.set_nax_tuning(2, 4, 2);
+    for bits in [4_i32, 5, 6, 8] {
+        let connection = build_fused_hc_connection_for_test(&runtime, total_width, 128, 4, bits);
+        for row_count in [2_i32, 3, 4, 6, 8, 16] {
+            assert!(
+                matches_composed_with_write_back(
+                    &runtime,
+                    &proven,
+                    &connection,
+                    &norm_scale,
+                    row_count,
+                    rms_norm_epsilon,
+                )
+                .unwrap(),
+                "HC NAX write_back parity failed for bits={bits} M={row_count}"
+            );
+        }
+    }
+    // Production Qwen4-35B-A3B exact shape (`H = 2048, K = 8192, R = 256, KS = 4, WK = 8, M = 6, 8`)
+    // so the `WK = 8` split-K reduction and 2-step `R = 256` `up_mix_nax` loop are
+    // verified directly on GPU against composed MLX steps.
+    let qwen4_hidden = 2_048_i32;
+    let qwen4_total = qwen4_hidden * 4;
+    let qwen4_scale = runtime
+        .array_from_f32(&vec![1.05_f32; qwen4_total as usize], &[qwen4_total])
+        .unwrap();
+    let qwen4_connection = build_fused_hc_connection_for_test(&runtime, qwen4_total, 256, 4, 8);
+    proven.set_nax_tuning(5, 4, 8);
+    for row_count in [6_i32, 8] {
+        let qwen4_lanes = synthetic_bf16(&runtime, &[1, row_count, qwen4_total], 131, 1.0).unwrap();
+        let qwen4_branch =
+            synthetic_bf16(&runtime, &[1, row_count, qwen4_hidden], 137, 0.5).unwrap();
+        let qwen4_wb = synthetic_bf16(&runtime, &[1, row_count, 4], 139, 1.0).unwrap();
+        let nax_out = proven
+            .read_lanes(
+                &runtime,
+                &qwen4_lanes,
+                &qwen4_scale,
+                &qwen4_connection,
+                4,
+                qwen4_hidden,
+                rms_norm_epsilon,
+                Some(super::PendingLaneWriteBack {
+                    block_output: &qwen4_branch,
+                    write_back_weights: &qwen4_wb,
+                }),
+            )
+            .unwrap()
+            .expect("Qwen4 NAX applies");
+        proven.set_nax_enabled(false);
+        let scalar_out = proven
+            .read_lanes(
+                &runtime,
+                &qwen4_lanes,
+                &qwen4_scale,
+                &qwen4_connection,
+                4,
+                qwen4_hidden,
+                rms_norm_epsilon,
+                Some(super::PendingLaneWriteBack {
+                    block_output: &qwen4_branch,
+                    write_back_weights: &qwen4_wb,
+                }),
+            )
+            .unwrap()
+            .expect("Qwen4 scalar applies");
+        proven.set_nax_enabled(true);
+        assert!(
+            all_outputs_within_tolerance(
+                &runtime,
+                &[
+                    (&nax_out.lanes, &scalar_out.lanes, 1e-6),
+                    (
+                        &nax_out.normalized_lanes,
+                        &scalar_out.normalized_lanes,
+                        1.6e-2
+                    ),
+                    (&nax_out.block_input, &scalar_out.block_input, 1.6e-2),
+                    (
+                        &nax_out.write_back_weights,
+                        &scalar_out.write_back_weights,
+                        1.6e-2
+                    ),
+                ],
+            )
+            .unwrap(),
+            "Qwen4 exact-shape NAX (KS=4, WK=8) diverged from scalar at M={row_count}"
+        );
+    }
+
+    let final_mixer = HyperConnectionWeights {
+        mix_down: synthetic_quantized_projection_with_bits(&runtime, 128, total_width, 8, 101),
+        mix_up: synthetic_quantized_projection_with_bits(&runtime, total_width, 128, 8, 103),
+        write_back: None,
+        fused_down_and_write_back: None,
+    };
+    let final_lanes = synthetic_bf16(&runtime, &[1, 4, total_width], 107, 1.0).unwrap();
+    let final_nax = proven
+        .read_lanes(
+            &runtime,
+            &final_lanes,
+            &norm_scale,
+            &final_mixer,
+            4,
+            hidden_width,
+            rms_norm_epsilon,
+            None,
+        )
+        .unwrap()
+        .expect("final mixer NAX applies");
+    let (ref_norm, ref_block, _) = composed_hc_from_lanes(
+        &runtime,
+        &final_lanes,
+        &norm_scale,
+        &final_mixer,
+        rms_norm_epsilon,
+    )
+    .unwrap();
+    assert!(
+        all_outputs_within_tolerance(
+            &runtime,
+            &[
+                (&final_nax.normalized_lanes, &ref_norm, 1.6e-2),
+                (&final_nax.block_input, &ref_block, 1.6e-2),
+            ],
+        )
+        .unwrap(),
+        "HC NAX final mixer (INJ=0) must match composed"
+    );
+}
+
+#[test]
+fn should_choose_valid_nax_down_schedule_dividing_k_steps() {
+    use super::choose_nax_down_schedule;
+
+    assert_eq!(choose_nax_down_schedule(8_192, 4, 4), Some((4, 4)));
+    assert_eq!(choose_nax_down_schedule(8_192, 4, 8), Some((4, 8)));
+    assert_eq!(choose_nax_down_schedule(8_192, 8, 2), Some((8, 2)));
+    assert_eq!(choose_nax_down_schedule(8_192, 16, 1), Some((16, 1)));
+    assert_eq!(choose_nax_down_schedule(10_240, 4, 4), Some((4, 4)));
+    assert_eq!(choose_nax_down_schedule(2_048, 4, 4), Some((4, 4)));
+    assert_eq!(choose_nax_down_schedule(2_048, 8, 4), Some((4, 4)));
+    assert_eq!(choose_nax_down_schedule(768, 4, 4), Some((2, 1)));
+    assert_eq!(choose_nax_down_schedule(0, 4, 4), None);
+    assert_eq!(choose_nax_down_schedule(100, 4, 4), None);
+    assert_eq!(choose_nax_down_schedule(8_192, 0, 4), None);
+    assert_eq!(choose_nax_down_schedule(8_192, 4, 0), None);
 }

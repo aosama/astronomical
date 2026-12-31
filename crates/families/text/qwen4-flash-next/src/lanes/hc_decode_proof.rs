@@ -67,7 +67,33 @@ pub fn proven_hc_decode_kernels(
         3,
         rms_norm_epsilon,
     )?;
-    Ok(folded_ok.then_some(kernels))
+    if !folded_ok {
+        return Ok(None);
+    }
+    // Probe the M5 NAX multi-row HC decode kernels on this GPU at `M = 6`
+    // (`>= DEFAULT_NAX_MIN_ROWS` so the proof executes the NAX path); if the
+    // chip lacks NAX or parity fails, keep `nax_enabled = false` and serve scalar.
+    kernels.set_nax_enabled(true);
+    let nax_ok = matches_composed_without_write_back(
+        runtime,
+        &kernels,
+        &connection,
+        &norm_scale_float32,
+        6,
+        rms_norm_epsilon,
+    )
+    .unwrap_or(false)
+        && matches_composed_with_write_back(
+            runtime,
+            &kernels,
+            &connection,
+            &norm_scale_float32,
+            6,
+            rms_norm_epsilon,
+        )
+        .unwrap_or(false);
+    kernels.set_nax_enabled(nax_ok);
+    Ok(Some(kernels))
 }
 
 /// Checks Launch 1 (`norm_down`) + Launch 2 (`up_mix`) without a pending

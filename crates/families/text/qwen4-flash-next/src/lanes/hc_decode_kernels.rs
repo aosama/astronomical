@@ -15,11 +15,9 @@
 //! Attribution: adapted from oMLX `mlx_vlm/models/qwen4_exp/hc_fused.py`
 //! (Apache-2.0) and Apple MLX `quantized.h` (MIT).
 
-use mlx_bridge::{
-    MlxArray, MlxDtype, MlxMetalKernel, MlxMetalKernelOutput, MlxMetalKernelTemplateArgument,
-};
+use mlx_bridge::{MlxArray, MlxDtype, MlxMetalKernel, MlxMetalKernelTemplateArgument};
 use model_primitives::metal_kernel_declaration::{declare_metal_kernel, float_define};
-use model_primitives::metal_kernel_template::{dtype as dtype_arg, integer as int_arg};
+use model_primitives::metal_kernel_template::integer as int_arg;
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
 use crate::metal_kernels::{
@@ -29,70 +27,33 @@ use crate::metal_kernels::{
 };
 use qwen_model_core::model_math::dense_projection::Qwen3_5DenseProjection;
 
-use super::hyper_connection::{HyperConnectionWeights, LaneRead};
+use super::hc_decode_nax_kernels::HcDecodeNaxKernels;
+pub use super::hc_decode_nax_kernels::choose_nax_down_schedule;
+pub use super::hc_decode_plan::{FusedHcDecodeOutput, PendingLaneWriteBack};
+use super::hc_decode_plan::{HcDecodePlan, QuantizedHcLinear, launch_up_mix_kernel, pop_output};
+use super::hyper_connection::HyperConnectionWeights;
 
-/// Maximum decode/verify window rows routed to the 2-launch HC kernels.
+/// Maximum decode/verify window rows routed to the HC decode kernels.
 pub const HC_DECODE_MAX_ROWS: i32 = 16;
 const SUPPORTED_HC_BITS: [i32; 4] = [4, 5, 6, 8];
 const SUPPORTED_HC_GROUP_SIZES: [i32; 2] = [32, 64];
 const UP_MAX_THREADS: i32 = 320;
 const THREADGROUP_MEMORY_BUDGET_BYTES: i32 = 32_768;
 
-/// Declared 2-launch HC decode kernels for a model's `rms_norm_epsilon`.
+/// Declared HC decode kernels for a model's `rms_norm_epsilon` (scalar
+/// 2-launch kernels plus optional load-time proven M5 NAX multi-row kernels).
 #[derive(Debug)]
 pub struct HcDecodeKernels {
     norm_down: MlxMetalKernel,
     write_norm_down: MlxMetalKernel,
     up_mix: MlxMetalKernel,
+    nax: HcDecodeNaxKernels,
     rms_norm_epsilon_bits: u32,
 }
 
-/// Optional pending residual write-back from the preceding block to fold into
-/// Launch 1 (`write_norm_down`).
-pub struct PendingLaneWriteBack<'a> {
-    pub block_output: &'a MlxArray,
-    pub write_back_weights: &'a MlxArray,
-}
-
-/// Output of one fused 2-launch HC decode read (plus updated and normalized
-/// lanes for callers that reuse either tensor).
-pub struct FusedHcDecodeOutput {
-    pub lanes: MlxArray,
-    pub normalized_lanes: MlxArray,
-    pub block_input: MlxArray,
-    pub write_back_weights: MlxArray,
-}
-
-#[derive(Clone, Copy)]
-struct QuantizedHcLinear<'a> {
-    packed_weight: &'a MlxArray,
-    scales: &'a MlxArray,
-    biases: &'a MlxArray,
-    bits: i32,
-    group_size: i32,
-    output_rows: i32,
-}
-
-struct HcDecodePlan<'a> {
-    dtype: MlxDtype,
-    row_count: i32,
-    up_row_tile: i32,
-    hidden_width: i32,
-    lane_count: i32,
-    total_width: i32,
-    lowrank_width: i32,
-    has_inject: bool,
-    inject_row_offset: i32,
-    down_rows_per_simdgroup: i32,
-    up_outputs_per_threadgroup: i32,
-    up_threads: i32,
-    down: QuantizedHcLinear<'a>,
-    inject: QuantizedHcLinear<'a>,
-    up: QuantizedHcLinear<'a>,
-}
-
 impl HcDecodeKernels {
-    /// Declares the three 2-launch HC decode kernels for `rms_norm_epsilon`.
+    /// Declares the scalar and M5 NAX HC decode kernels for `rms_norm_epsilon`.
+    /// NAX starts disabled until `proven_hc_decode_kernels` verifies it on GPU.
     pub fn declare(rms_norm_epsilon: f32) -> Result<Self, MlxRuntimeError> {
         let epsilon_define = [float_define("EPSILON", rms_norm_epsilon)];
         Ok(Self {
@@ -105,13 +66,33 @@ impl HcDecodeKernels {
                 &epsilon_define,
             )?,
             up_mix: declare_metal_kernel(&ASTRO_FAMILY_QWEN4_FLASH_NEXT_HC_DECODE_UP_MIX, &[])?,
+            nax: HcDecodeNaxKernels::declare(rms_norm_epsilon)?,
             rms_norm_epsilon_bits: rms_norm_epsilon.to_bits(),
         })
     }
 
-    /// Runs the 2-launch HC read (optionally folding a pending residual
-    /// write-back into Launch 1), returning `Ok(None)` when shapes, dtypes,
-    /// or quantization parameters fall outside the kernel's proven contract.
+    /// Enables or disables the M5 NAX multi-row path (set after load-time proof
+    /// or toggled during profiler A/B comparisons).
+    pub fn set_nax_enabled(&self, enabled: bool) {
+        self.nax.set_enabled(enabled);
+    }
+
+    /// Returns whether the M5 NAX multi-row path is enabled.
+    #[must_use]
+    pub fn nax_enabled(&self) -> bool {
+        self.nax.is_enabled()
+    }
+
+    /// Overrides the NAX minimum row count, split-K factor, and down simdgroup
+    /// count inside unit tests covering smaller row counts and synthetic shapes.
+    #[cfg(test)]
+    pub(crate) fn set_nax_tuning(&self, min_rows: i32, split_k: i32, down_wk: i32) {
+        self.nax.set_tuning(min_rows, split_k, down_wk);
+    }
+
+    /// Runs the HC read (optionally folding a pending residual write-back),
+    /// routing multi-row windows on proven M5 GPUs to the NAX split-K path and
+    /// falling back to the 2-launch scalar kernels otherwise.
     #[allow(clippy::too_many_arguments)]
     pub fn read_lanes(
         &self,
@@ -137,10 +118,24 @@ impl HcDecodeKernels {
         {
             return Ok(None);
         }
-        let (updated_lanes, normalized_lanes, partials) =
-            self.apply_norm_down(runtime, lanes, norm_scale, &plan, pending_write_back)?;
-        let (block_input, write_back_weights) =
-            self.apply_up_mix(runtime, &normalized_lanes, &partials, &plan)?;
+        let (updated_lanes, normalized_lanes, block_input, write_back_weights) =
+            if let Some(nax_parts) =
+                self.nax
+                    .try_execute_read(runtime, lanes, norm_scale, &plan, pending_write_back)?
+            {
+                nax_parts
+            } else {
+                let (updated_lanes, normalized_lanes, partials) =
+                    self.apply_norm_down(runtime, lanes, norm_scale, &plan, pending_write_back)?;
+                let (block_input, write_back_weights) =
+                    self.apply_up_mix(runtime, &normalized_lanes, &partials, &plan)?;
+                (
+                    updated_lanes,
+                    normalized_lanes,
+                    block_input,
+                    write_back_weights,
+                )
+            };
         Ok(Some(FusedHcDecodeOutput {
             lanes: updated_lanes,
             normalized_lanes,
@@ -164,50 +159,26 @@ impl HcDecodeKernels {
         let grid = [256, plan.row_count, plan.lane_count * down_row_groups];
         let threadgroup = [256, 1, 1];
         let template = norm_down_template(plan);
-        let normalized_lanes_output =
-            MlxMetalKernelOutput::new(vec![1, plan.row_count, plan.total_width], plan.dtype);
-        let partials_output = MlxMetalKernelOutput::new(
-            vec![
-                plan.row_count,
-                plan.lane_count,
-                plan.lowrank_width + plan.lane_count,
-            ],
-            MlxDtype::Float32,
-        );
-        let weight_inputs = [
-            norm_scale,
-            plan.down.packed_weight,
-            plan.down.scales,
-            plan.down.biases,
-            plan.inject.packed_weight,
-            plan.inject.scales,
-            plan.inject.biases,
-        ];
+        let lanes_spec = plan.lanes_output_spec();
+        let partials_spec = plan.partials_output_spec(plan.lane_count);
+        let mut weight_inputs = Vec::with_capacity(7);
+        weight_inputs.push(norm_scale);
+        weight_inputs.extend_from_slice(&plan.down_weight_inputs());
         if let Some(pending) = pending_write_back {
-            let updated_lanes_output =
-                MlxMetalKernelOutput::new(vec![1, plan.row_count, plan.total_width], plan.dtype);
             let mut inputs = Vec::with_capacity(10);
             inputs.extend_from_slice(&[lanes, pending.block_output, pending.write_back_weights]);
             inputs.extend_from_slice(&weight_inputs);
             let mut outputs = runtime.apply_metal_kernel(
                 &self.write_norm_down,
                 &inputs,
-                &[
-                    updated_lanes_output,
-                    normalized_lanes_output,
-                    partials_output,
-                ],
+                &[lanes_spec.clone(), lanes_spec, partials_spec],
                 grid,
                 threadgroup,
                 &template,
             )?;
-            let partials = outputs
-                .pop()
-                .ok_or_else(|| hc_error("missing parts output"))?;
-            let normalized_lanes = outputs.pop().ok_or_else(|| hc_error("missing xn output"))?;
-            let updated_lanes = outputs
-                .pop()
-                .ok_or_else(|| hc_error("missing y_out output"))?;
+            let partials = pop_output(&mut outputs, "missing parts output")?;
+            let normalized_lanes = pop_output(&mut outputs, "missing xn output")?;
+            let updated_lanes = pop_output(&mut outputs, "missing y_out output")?;
             return Ok((updated_lanes, normalized_lanes, partials));
         }
         let mut inputs = Vec::with_capacity(8);
@@ -216,15 +187,13 @@ impl HcDecodeKernels {
         let mut outputs = runtime.apply_metal_kernel(
             &self.norm_down,
             &inputs,
-            &[normalized_lanes_output, partials_output],
+            &[lanes_spec, partials_spec],
             grid,
             threadgroup,
             &template,
         )?;
-        let partials = outputs
-            .pop()
-            .ok_or_else(|| hc_error("missing parts output"))?;
-        let normalized_lanes = outputs.pop().ok_or_else(|| hc_error("missing xn output"))?;
+        let partials = pop_output(&mut outputs, "missing parts output")?;
+        let normalized_lanes = pop_output(&mut outputs, "missing xn output")?;
         Ok((lanes.retain()?, normalized_lanes, partials))
     }
 
@@ -235,19 +204,12 @@ impl HcDecodeKernels {
         partials: &MlxArray,
         plan: &HcDecodePlan<'_>,
     ) -> Result<(MlxArray, MlxArray), MlxRuntimeError> {
-        let mut outputs = runtime.apply_metal_kernel(
+        launch_up_mix_kernel(
+            runtime,
             &self.up_mix,
-            &[
-                normalized_lanes,
-                partials,
-                plan.up.packed_weight,
-                plan.up.scales,
-                plan.up.biases,
-            ],
-            &[
-                MlxMetalKernelOutput::new(vec![1, plan.row_count, plan.hidden_width], plan.dtype),
-                MlxMetalKernelOutput::new(vec![1, plan.row_count, plan.lane_count], plan.dtype),
-            ],
+            normalized_lanes,
+            partials,
+            plan,
             [
                 plan.up_threads,
                 plan.total_width / plan.up_outputs_per_threadgroup,
@@ -255,38 +217,11 @@ impl HcDecodeKernels {
             ],
             [plan.up_threads, 1, 1],
             &[
-                dtype_arg("T", plan.dtype),
-                int_arg("BITS_U", plan.up.bits),
-                int_arg("GS_U", plan.up.group_size),
-                int_arg("K", plan.total_width),
-                int_arg("R", plan.lowrank_width),
-                int_arg("HC", plan.lane_count),
-                int_arg("H", plan.hidden_width),
-                int_arg("INJ", i32::from(plan.has_inject)),
                 int_arg("NO", plan.up_outputs_per_threadgroup),
                 int_arg("TGS", plan.up_threads),
                 int_arg("RM", plan.up_row_tile),
             ],
-        )?;
-        let write_back_weights = outputs
-            .pop()
-            .ok_or_else(|| hc_error("missing inj output"))?;
-        let block_input = outputs
-            .pop()
-            .ok_or_else(|| hc_error("missing mixed output"))?;
-        Ok((block_input, write_back_weights))
-    }
-}
-
-/// Converts a `FusedHcDecodeOutput` into the `LaneRead` expected by decoder
-/// layer blocks.
-impl FusedHcDecodeOutput {
-    pub fn into_lane_read(self) -> LaneRead {
-        LaneRead {
-            block_input: self.block_input,
-            lanes: self.lanes,
-            write_back_weights: self.write_back_weights,
-        }
+        )
     }
 }
 
@@ -598,27 +533,12 @@ fn pending_write_matches(pending: &PendingLaneWriteBack<'_>, plan: &HcDecodePlan
 }
 
 fn norm_down_template(plan: &HcDecodePlan<'_>) -> Vec<MlxMetalKernelTemplateArgument> {
-    vec![
-        dtype_arg("T", plan.dtype),
-        int_arg("BITS_D", plan.down.bits),
-        int_arg("BITS_I", plan.inject.bits),
-        int_arg("GS_D", plan.down.group_size),
-        int_arg("GS_I", plan.inject.group_size),
-        int_arg("K", plan.total_width),
+    let mut template = plan.down_common_template();
+    template.extend([
         int_arg("H", plan.hidden_width),
-        int_arg("R", plan.lowrank_width),
-        int_arg("HC", plan.lane_count),
-        int_arg("INJ", i32::from(plan.has_inject)),
-        int_arg("INJ_ROW_OFFSET", plan.inject_row_offset),
         int_arg("RPS", plan.down_rows_per_simdgroup),
-    ]
-}
-
-fn hc_error(description: &'static str) -> MlxRuntimeError {
-    MlxRuntimeError::RuntimeOperation {
-        operation: "apply fused hyper-connection decode kernel",
-        description: description.to_owned(),
-    }
+    ]);
+    template
 }
 
 #[cfg(test)]

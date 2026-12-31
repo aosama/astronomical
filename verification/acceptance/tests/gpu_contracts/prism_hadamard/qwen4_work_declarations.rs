@@ -263,12 +263,20 @@ fn append_hyper_connection_declarations(
         norm_down_flops,
     ));
     declarations.push(flop_declaration(
+        "astro_family_qwen4_flash_next_hc_decode_down_splitk_nax",
+        2.0 * rows * total_lane_width * (low_rank + lane_count),
+    ));
+    declarations.push(flop_declaration(
         "astro_family_qwen4_flash_next_hc_decode_write_norm_down",
         norm_down_flops + 2.0 * rows * total_lane_width,
     ));
     let up_mix_flops = rows * (2.0 * low_rank * total_lane_width + 6.0 * total_lane_width);
     declarations.push(flop_declaration(
         "astro_family_qwen4_flash_next_hc_decode_up_mix",
+        up_mix_flops,
+    ));
+    declarations.push(flop_declaration(
+        "astro_family_qwen4_flash_next_hc_decode_up_mix_nax",
         up_mix_flops,
     ));
     declarations.push(flop_declaration(
