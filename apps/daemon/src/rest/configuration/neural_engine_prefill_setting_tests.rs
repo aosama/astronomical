@@ -11,7 +11,7 @@ fn should_write_global_neural_engine_prefill_mode_and_clear_matching_model_overr
         "runtime": { "model_directories": [] },
         "models": {
             "qwen4-hybrid": {
-                "chunking": { "neural_engine_prefill_mode": "thermal_offload" }
+                "chunking": { "neural_engine_prefill_mode": "on" }
             },
             "other-model": {
                 "chunking": { "neural_engine_prefill_mode": "off" }
@@ -48,13 +48,9 @@ fn should_preserve_other_model_settings_when_clearing_prefill_mode_override() {
         }
     });
 
-    let updated =
-        document_with_neural_engine_prefill_mode(original, "thermal_offload", Some("qwen4-hybrid"));
+    let updated = document_with_neural_engine_prefill_mode(original, "on", Some("qwen4-hybrid"));
 
-    assert_eq!(
-        updated["chunking"]["neural_engine_prefill_mode"],
-        "thermal_offload"
-    );
+    assert_eq!(updated["chunking"]["neural_engine_prefill_mode"], "on");
     assert_eq!(
         updated["models"]["qwen4-hybrid"]["limits"]["maximum_context_tokens"],
         400000

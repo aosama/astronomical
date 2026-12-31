@@ -144,7 +144,7 @@ async fn should_toggle_neural_engine_prefill_mode_via_dedicated_endpoint_and_rej
         &application,
         "PUT",
         "/v1/config/neural-engine-prefill",
-        &serde_json::json!({ "neural_engine_prefill_mode": "thermal_offload" }),
+        &serde_json::json!({ "neural_engine_prefill_mode": "on" }),
     )
     .await;
     assert_eq!(on_response.status(), StatusCode::OK);
@@ -153,31 +153,21 @@ async fn should_toggle_neural_engine_prefill_mode_via_dedicated_endpoint_and_rej
             .read()
             .expect("live config reads")
             .global_neural_engine_prefill_mode,
-        "thermal_offload"
+        "on"
     );
 
-    let overlap_response = send_json(
-        &application,
-        "PUT",
-        "/v1/config/neural-engine-prefill",
-        &serde_json::json!({ "neural_engine_prefill_mode": "concurrent_overlap" }),
-    )
-    .await;
-    assert_eq!(overlap_response.status(), StatusCode::OK);
-    assert_eq!(
-        reloadable_config
-            .read()
-            .expect("live config reads")
-            .global_neural_engine_prefill_mode,
-        "concurrent_overlap"
-    );
-
-    let bad_response = send_json(
-        &application,
-        "PUT",
-        "/v1/config/neural-engine-prefill",
-        &serde_json::json!({ "neural_engine_prefill_mode": "invalid_mode" }),
-    )
-    .await;
-    assert_eq!(bad_response.status(), StatusCode::BAD_REQUEST);
+    for rejected_mode in ["thermal_offload", "concurrent_overlap", "invalid_mode"] {
+        let bad_response = send_json(
+            &application,
+            "PUT",
+            "/v1/config/neural-engine-prefill",
+            &serde_json::json!({ "neural_engine_prefill_mode": rejected_mode }),
+        )
+        .await;
+        assert_eq!(
+            bad_response.status(),
+            StatusCode::BAD_REQUEST,
+            "mode {rejected_mode} should be rejected"
+        );
+    }
 }

@@ -31,16 +31,45 @@ const SHARED_PING_PONG_SURFACE_BYTES: u64 = 12 * 1_024 * 1_024;
 /// Qwen4-35B-A3B `Mixer OUT` share of total text-prefill FLOPs (`11.7%` rounded).
 const MIXER_OUT_PREFILL_FLOPS_SHARE_PERCENT: u32 = 12;
 
-/// Attempts to attach pre-baked ANE prefill engines (`concurrent_overlap`,
-/// `thermal_offload` via `Attention-IN` + `Shared Expert`, or v1.1 `Mixer OUT`)
-/// onto `model` when the loaded checkpoint ships `astronomical-ane-prefill.json`.
+/// Priority-ordered selection of the strongest pre-baked ANE prefill engine
+/// present in a hybrid checkpoint sidecar (#3684).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum HybridPrefillSliceChoice {
+    ConcurrentOverlap,
+    AttentionInThermalOffload,
+    MixerOutThermalOffload,
+}
+
+/// Chooses the best packaged ANE prefill slice automatically whenever ANE
+/// prefill is enabled (`shared_expert` Concurrent Overlap -> `attn_in` ->
+/// `mixer_out`) so checkpoint upgrades never fail with a mode mismatch.
+pub(crate) const fn select_best_hybrid_prefill_slice(
+    has_shared_expert: bool,
+    has_attn_in: bool,
+    has_mixer_out: bool,
+) -> Option<HybridPrefillSliceChoice> {
+    if has_shared_expert {
+        return Some(HybridPrefillSliceChoice::ConcurrentOverlap);
+    }
+    if has_attn_in {
+        return Some(HybridPrefillSliceChoice::AttentionInThermalOffload);
+    }
+    if has_mixer_out {
+        return Some(HybridPrefillSliceChoice::MixerOutThermalOffload);
+    }
+    None
+}
+
+/// Attempts to attach the strongest pre-baked ANE prefill engine packaged in
+/// `astronomical-ane-prefill.json` onto `model` (`Shared Expert [+ in_proj_z]`
+/// Concurrent Overlap, falling back cleanly to `Attention-IN` or `Mixer OUT`
+/// on earlier checkpoints, issue #3684).
 ///
 /// Models without `astronomical-ane-prefill.json` always return `None` silently
-/// so default-on `"thermal_offload"` never emits noise on GPU-only checkpoints
-/// or blocks dense-model `experimental_neural_engine_prefill_enabled`.
-/// Hybrid checkpoints explicitly configured to `"off"` return
-/// `Some(NeuralEnginePrefillStatus::Off)` so status surfaces still advertise
-/// the switch to turn thermal offload back on.
+/// so default-on `"on"` never emits noise on GPU-only checkpoints or blocks
+/// dense-model `experimental_neural_engine_prefill_enabled`. Hybrid checkpoints
+/// explicitly configured to `"off"` return `Some(NeuralEnginePrefillStatus::Off)`
+/// so Observatory still advertises the switch to turn ANE prefill back on.
 pub fn attach_qwen_ane_mixer_out_thermal_offload(
     model: &mut Qwen3_5ModelBase,
     model_payload_bytes_in_memory: u64,
@@ -49,56 +78,66 @@ pub fn attach_qwen_ane_mixer_out_thermal_offload(
     progress_reporter: &LoadProgressReporter,
 ) -> Option<NeuralEnginePrefillStatus> {
     let sidecar = model.optional_accelerators.ane_prefill_sidecar.clone()?;
-    match chunking.resolved_neural_engine_prefill_mode() {
-        "off" => Some(NeuralEnginePrefillStatus::Off),
-        "concurrent_overlap" => {
-            match super::neural_engine_dual_prefill_lifecycle::attach_concurrent_overlap_mode(
-                model,
-                model_payload_bytes_in_memory,
-                &sidecar,
-                astro_neural_engine_program_cache_directory,
-                progress_reporter,
-            ) {
-                Ok(status) => Some(status),
-                Err(reason) => Some(unavailable_status(&reason)),
-            }
-        }
-        "thermal_offload" => {
-            if let Some(attn_in) = sidecar.manifest.attn_in.as_ref() {
-                return match super::neural_engine_dual_prefill_lifecycle::attach_attention_in_thermal_offload(
-                    model,
-                    model_payload_bytes_in_memory,
-                    &sidecar,
-                    attn_in,
-                    astro_neural_engine_program_cache_directory,
-                    progress_reporter,
-                ) {
-                    Ok(status) => Some(status),
-                    Err(reason) => Some(unavailable_status(&reason)),
-                };
-            }
-            let slice = sidecar.manifest.mixer_out.clone()?;
-            if let Err(reason) = validate_chip_and_memory_admission(
-                model,
-                model_payload_bytes_in_memory,
-                &sidecar,
-                &slice,
-            ) {
-                return Some(unavailable_status(&reason));
-            }
-            match open_and_attach_mixer_out_engine(
-                model,
-                &sidecar,
-                &slice,
-                astro_neural_engine_program_cache_directory,
-                progress_reporter,
-            ) {
-                Ok(status) => Some(status),
-                Err(reason) => Some(unavailable_status(&reason)),
-            }
-        }
-        _ => Some(NeuralEnginePrefillStatus::Off),
+    if !chunking.is_neural_engine_prefill_enabled() {
+        return Some(NeuralEnginePrefillStatus::Off);
     }
+    let slice_choice = select_best_hybrid_prefill_slice(
+        sidecar.manifest.shared_expert.is_some(),
+        sidecar.manifest.attn_in.is_some(),
+        sidecar.manifest.mixer_out.is_some(),
+    )?;
+    let attach_result = match slice_choice {
+        HybridPrefillSliceChoice::ConcurrentOverlap => {
+            super::neural_engine_dual_prefill_lifecycle::attach_concurrent_overlap_mode(
+                model,
+                model_payload_bytes_in_memory,
+                &sidecar,
+                astro_neural_engine_program_cache_directory,
+                progress_reporter,
+            )
+        }
+        HybridPrefillSliceChoice::AttentionInThermalOffload => {
+            let attn_in = sidecar.manifest.attn_in.as_ref()?;
+            super::neural_engine_dual_prefill_lifecycle::attach_attention_in_thermal_offload(
+                model,
+                model_payload_bytes_in_memory,
+                &sidecar,
+                attn_in,
+                astro_neural_engine_program_cache_directory,
+                progress_reporter,
+            )
+        }
+        HybridPrefillSliceChoice::MixerOutThermalOffload => {
+            let slice = sidecar.manifest.mixer_out.clone()?;
+            attach_mixer_out_slice(
+                model,
+                model_payload_bytes_in_memory,
+                &sidecar,
+                &slice,
+                astro_neural_engine_program_cache_directory,
+                progress_reporter,
+            )
+        }
+    };
+    Some(attach_result.unwrap_or_else(|reason| unavailable_status(&reason)))
+}
+
+fn attach_mixer_out_slice(
+    model: &mut Qwen3_5ModelBase,
+    model_payload_bytes_in_memory: u64,
+    sidecar: &ValidatedQwenAnePrefillSidecar,
+    slice: &QwenAneMixerOutSliceManifest,
+    astro_neural_engine_program_cache_directory: Option<&Path>,
+    progress_reporter: &LoadProgressReporter,
+) -> Result<NeuralEnginePrefillStatus, String> {
+    validate_chip_and_memory_admission(model, model_payload_bytes_in_memory, sidecar, slice)?;
+    open_and_attach_mixer_out_engine(
+        model,
+        sidecar,
+        slice,
+        astro_neural_engine_program_cache_directory,
+        progress_reporter,
+    )
 }
 
 fn open_and_attach_mixer_out_engine(
@@ -385,6 +424,29 @@ mod tests {
         );
         assert_eq!(offloaded_prompt_tokens_from_layer_tokens(0, 40), 0);
         assert_eq!(offloaded_prompt_tokens_from_layer_tokens(512, 0), 512);
+    }
+
+    #[test]
+    fn should_prefer_concurrent_overlap_and_fall_back_gracefully_across_slice_generations() {
+        use super::{HybridPrefillSliceChoice, select_best_hybrid_prefill_slice};
+
+        assert_eq!(
+            select_best_hybrid_prefill_slice(true, true, true),
+            Some(HybridPrefillSliceChoice::ConcurrentOverlap)
+        );
+        assert_eq!(
+            select_best_hybrid_prefill_slice(true, false, false),
+            Some(HybridPrefillSliceChoice::ConcurrentOverlap)
+        );
+        assert_eq!(
+            select_best_hybrid_prefill_slice(false, true, true),
+            Some(HybridPrefillSliceChoice::AttentionInThermalOffload)
+        );
+        assert_eq!(
+            select_best_hybrid_prefill_slice(false, false, true),
+            Some(HybridPrefillSliceChoice::MixerOutThermalOffload)
+        );
+        assert_eq!(select_best_hybrid_prefill_slice(false, false, false), None);
     }
 
     #[test]

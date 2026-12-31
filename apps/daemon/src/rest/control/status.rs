@@ -249,26 +249,22 @@ fn attach_menu_bar_settings(
     status_json["menu_bar_shows_technical_details"] = serde_json::json!(shows_technical_details);
 }
 
-/// Reports the effective `chunking.neural_engine_prefill_mode` (`"thermal_offload"`
-/// or `"off"`) and whether the currently loaded model ships pre-baked ANE
-/// `Mixer OUT` prefill weights, so both the macOS menu bar and Observatory can
-/// render a live on/off switch even when thermal offload is currently switched off.
+/// Reports the effective `chunking.neural_engine_prefill_mode` (`"on"` or
+/// `"off"`) and whether the currently loaded model ships pre-baked ANE
+/// text-prefill slices, so Observatory can render a single on/off switch even
+/// while ANE prefill is switched off.
 fn attach_neural_engine_prefill_control_facts(
     status_json: &mut serde_json::Value,
     worker_health_snapshot: &crate::WorkerHealthSnapshot,
     application_state: &ApplicationState,
 ) {
     let mut configured_mode = config::DEFAULT_NEURAL_ENGINE_PREFILL_MODE.to_owned();
-    let mut supports_thermal_offload = matches!(
+    let mut supports_ane_prefill = matches!(
         worker_health_snapshot.neural_engine_prefill,
         Some(
             ipc_protocol::NeuralEnginePrefillStatus::ThermalOffload { .. }
                 | ipc_protocol::NeuralEnginePrefillStatus::ConcurrentOverlap { .. }
         )
-    );
-    let mut supports_concurrent_overlap = matches!(
-        worker_health_snapshot.neural_engine_prefill,
-        Some(ipc_protocol::NeuralEnginePrefillStatus::ConcurrentOverlap { .. })
     );
     if let Some(reloadable_config) = application_state.reloadable_config.as_ref()
         && let Ok(resolved_config) = reloadable_config.read()
@@ -288,21 +284,15 @@ fn attach_neural_engine_prefill_control_facts(
                 .discovered_models
                 .iter()
                 .find(|model| model.model_id == ready_model_id)
+                && discovered.revision.contains("-aneprefill-")
             {
-                if discovered.revision.contains("-aneprefill-") {
-                    supports_thermal_offload = true;
-                }
-                if discovered.revision.contains("-aneprefill-dual-") {
-                    supports_concurrent_overlap = true;
-                }
+                supports_ane_prefill = true;
             }
         }
     }
     status_json["neural_engine_prefill_mode"] = serde_json::json!(configured_mode);
     status_json["loaded_model_supports_neural_engine_thermal_offload"] =
-        serde_json::json!(supports_thermal_offload);
-    status_json["loaded_model_supports_neural_engine_concurrent_overlap"] =
-        serde_json::json!(supports_concurrent_overlap);
+        serde_json::json!(supports_ane_prefill);
 }
 
 /// Whether models are being told about the Astronomical skill, and the exact

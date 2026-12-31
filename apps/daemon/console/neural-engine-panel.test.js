@@ -359,7 +359,7 @@ test("should_showcase_combined_vision_and_thermal_offload_and_standalone_thermal
     );
 
     assert.equal(combined.thermalOffloadControl.isEnabled, true);
-    assert.equal(combined.thermalOffloadControl.title, "Thermal offload");
+    assert.equal(combined.thermalOffloadControl.title, "Apple Neural Engine");
     assert.equal(standalone.thermalOffloadControl.isEnabled, true);
     assert.equal(uthStandalone.thermalOffloadControl.isEnabled, true);
 
@@ -380,7 +380,7 @@ test("should_showcase_combined_vision_and_thermal_offload_and_standalone_thermal
     assert.equal(uthDisabledHybrid.isVisible, true);
     assert.equal(uthDisabledHybrid.thermalOffloadControl.isEnabled, false);
 
-    // Phase 3 concurrent overlap with vision + 3-way control (#3662).
+    // Phase 3 concurrent overlap with vision + single binary ON/OFF control (#3684).
     const concurrentOverlap = {
         state: "concurrent_overlap",
         slice_name: "shared_expert+in_proj_z",
@@ -395,16 +395,15 @@ test("should_showcase_combined_vision_and_thermal_offload_and_standalone_thermal
     };
     const combinedOverlap = call("neuralEnginePanelContent", {
         mlx_memory_ceiling_bytes: 36 * GIGABYTE,
-        neural_engine_prefill_mode: "concurrent_overlap",
+        neural_engine_prefill_mode: "on",
         loaded_model_supports_neural_engine_thermal_offload: true,
-        loaded_model_supports_neural_engine_concurrent_overlap: true,
         neural_engine_vision: hybridAneVision(),
         neural_engine_prefill: concurrentOverlap,
     });
     assert.equal(combinedOverlap.mode, "vision_and_concurrent_overlap");
     assert.equal(combinedOverlap.statusBadge, "Vision + Prompt overlap");
-    assert.equal(combinedOverlap.thermalOffloadControl.supportsConcurrentOverlap, true);
-    assert.equal(combinedOverlap.thermalOffloadControl.selectedMode, "concurrent_overlap");
+    assert.equal(combinedOverlap.thermalOffloadControl.isEnabled, true);
+    assert.equal(combinedOverlap.thermalOffloadControl.title, "Apple Neural Engine");
     assert.equal(combinedOverlap.tiles.speed.value, "4,096 tok");
     assert.equal(
         call("neuralEnginePhaseSuffix", { neural_engine_prefill: concurrentOverlap }),
@@ -412,13 +411,36 @@ test("should_showcase_combined_vision_and_thermal_offload_and_standalone_thermal
     );
 
     const standaloneOverlapUth = call("underTheHoodNeuralEngineContent", {
-        neural_engine_prefill_mode: "concurrent_overlap",
-        loaded_model_supports_neural_engine_concurrent_overlap: true,
+        neural_engine_prefill_mode: "on",
+        loaded_model_supports_neural_engine_thermal_offload: true,
         neural_engine_prefill: concurrentOverlap,
     });
     assert.equal(standaloneOverlapUth.isVisible, true);
     assert.equal(standaloneOverlapUth.statusBadge, "Shared + Gate · Concurrent Overlap");
-    assert.equal(standaloneOverlapUth.thermalOffloadControl.supportsConcurrentOverlap, true);
+    assert.equal(standaloneOverlapUth.thermalOffloadControl.isEnabled, true);
+
+    // Hybrid vision with unavailable prefill keeps vision intact and surfaces the reason (#3684).
+    const visionUnavailable = call("neuralEnginePanelContent", {
+        mlx_memory_ceiling_bytes: 36 * GIGABYTE,
+        neural_engine_prefill_mode: "on",
+        loaded_model_supports_neural_engine_thermal_offload: true,
+        neural_engine_vision: hybridAneVision(),
+        neural_engine_prefill: { state: "unavailable", reason: "insufficient memory headroom" },
+    });
+    assert.equal(visionUnavailable.isVisible, true);
+    assert.equal(visionUnavailable.statusBadge, "Vision only · prefill unavailable");
+    assert.equal(visionUnavailable.buckets.length, 5);
+    assert.match(visionUnavailable.note, /insufficient memory headroom/);
+    assert.match(visionUnavailable.thermalOffloadControl.detail, /insufficient memory headroom/);
+
+    const uthVisionUnavailable = call("underTheHoodNeuralEngineContent", {
+        neural_engine_prefill_mode: "on",
+        loaded_model_supports_neural_engine_thermal_offload: true,
+        neural_engine_vision: hybridAneVision(),
+        neural_engine_prefill: { state: "unavailable", reason: "insufficient memory headroom" },
+    });
+    assert.equal(uthVisionUnavailable.statusBadge, "Vision only · prefill unavailable");
+    assert.match(uthVisionUnavailable.summary, /insufficient memory headroom/);
 
     assert.match(call("neuralEnginePrefillStatusMessage", concurrentOverlap),
         /Concurrent overlap active: 70 Shared Expert \+ Gate layers.*14% of prompt math.*0\.44 GB.*4,096 prompt tokens processed/);

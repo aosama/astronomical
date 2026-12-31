@@ -59,7 +59,7 @@ pub struct ResolvedRuntimeConfig {
     pub menu_bar_shows_progress_and_speed: bool,
     /// Whether the menu bar popover shows its technical rows. Applied live, like the above.
     pub menu_bar_shows_technical_details: bool,
-    /// Global `chunking.neural_engine_prefill_mode` (`"off"`, `"thermal_offload"`, or `"concurrent_overlap"`).
+    /// Global `chunking.neural_engine_prefill_mode` (`"on"` or `"off"`).
     pub global_neural_engine_prefill_mode: String,
     /// Whether models are told about the Astronomical skill, where it is, and
     /// whether it is kept current from the web. Applied live.

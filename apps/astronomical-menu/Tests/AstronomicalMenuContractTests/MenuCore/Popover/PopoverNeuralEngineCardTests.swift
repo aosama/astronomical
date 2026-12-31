@@ -359,7 +359,7 @@ final class PopoverNeuralEngineCardTests: XCTestCase {
     XCTAssertEqual(standaloneCard.siliconRows[1].primaryValue, "Rests on ANE tiles")
   }
 
-  func test_should_present_concurrent_overlap_and_three_way_mode_selector_for_dual_engine_models()
+  func test_should_present_concurrent_overlap_and_surface_unavailable_prefill_beside_vision()
     throws
   {
     let overlapWithVisionDoc = try decodeStatus(
@@ -368,15 +368,14 @@ final class PopoverNeuralEngineCardTests: XCTestCase {
         "status": "ready",
         "activity": "prompt_processing",
         "ready_model_id": "Qwen4-35B-A3B-Unsloth-4bit-MLX-ANE-vision-DFLASH2",
-        "neural_engine_prefill_mode": "concurrent_overlap",
+        "neural_engine_prefill_mode": "on",
         "loaded_model_supports_neural_engine_thermal_offload": true,
-        "loaded_model_supports_neural_engine_concurrent_overlap": true,
         "astro_ssd_prompt_cache": { "active": true },
         "serving_session": { "completed_request_count": 3, "average_generation_tok_per_second": 108.0 },
         "neural_engine_vision": {
           "layer_count": 27,
           "weight_encoding": "fp16",
-          "patch_buckets": [256, 576, 1024, 2304, 4096],
+          "patch_buckets": [1024, 4096],
           "gpu_memory_saved_bytes": 901943132,
           "state": "ready",
           "loaded_bucket_count": 0,
@@ -414,6 +413,42 @@ final class PopoverNeuralEngineCardTests: XCTestCase {
     XCTAssertGreaterThan(fittedSize.height, 90)
     XCTAssertLessThan(fittedSize.height, 180)
 
+    // Hybrid vision model whose prefill fell back to unavailable surfaces that explicitly (#3684).
+    let visionPrefillUnavailableDoc = try decodeStatus(
+      """
+      {
+        "status": "ready",
+        "activity": "idle",
+        "ready_model_id": "Qwen4-35B-A3B-Unsloth-4bit-MLX-ANE-vision-DFLASH2",
+        "neural_engine_prefill_mode": "on",
+        "loaded_model_supports_neural_engine_thermal_offload": true,
+        "serving_session": { "completed_request_count": 1, "average_generation_tok_per_second": 98.0 },
+        "neural_engine_vision": {
+          "layer_count": 27,
+          "weight_encoding": "fp16",
+          "patch_buckets": [1024, 4096],
+          "gpu_memory_saved_bytes": 901943132,
+          "state": "ready",
+          "loaded_bucket_count": 0,
+          "images_encoded_count": 0,
+          "visual_tokens_encoded_count": 0,
+          "total_encode_ms": 0
+        },
+        "neural_engine_prefill": {
+          "state": "unavailable",
+          "reason": "insufficient memory headroom"
+        }
+      }
+      """)
+    let unavailableVisionCard = try XCTUnwrap(visionPrefillUnavailableDoc.neuralEngineCardPresentation)
+    XCTAssertEqual(unavailableVisionCard.statusBadge, "VISION ONLY")
+    XCTAssertEqual(unavailableVisionCard.siliconRows[0].primaryValue, "Vision · Prefill on GPU")
+    XCTAssertEqual(
+      unavailableVisionCard.siliconRows[0].secondaryDetail,
+      "Prefill unavailable · −0.84 GB GPU")
+    XCTAssertEqual(unavailableVisionCard.siliconRows[1].primaryValue, "98 tok/s · All text prefill")
+    XCTAssertTrue(unavailableVisionCard.accessibilitySummary.contains("insufficient memory headroom"))
+
     // Upgraded v1.2 thermal offload (Attention-IN + Shared Expert, 80L) reports its real slice title.
     let hybridThermalDoc = try decodeStatus(
       """
@@ -421,9 +456,8 @@ final class PopoverNeuralEngineCardTests: XCTestCase {
         "status": "ready",
         "activity": "idle",
         "ready_model_id": "Qwen4-35B-A3B-Text-ANE",
-        "neural_engine_prefill_mode": "thermal_offload",
+        "neural_engine_prefill_mode": "on",
         "loaded_model_supports_neural_engine_thermal_offload": true,
-        "loaded_model_supports_neural_engine_concurrent_overlap": true,
         "neural_engine_prefill": {
           "state": "thermal_offload",
           "slice_name": "attn_in+shared_expert",
