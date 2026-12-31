@@ -56,6 +56,9 @@
     flex-direction: column;
     gap: 14px;
     padding: 18px 22px;
+    /* Active-to-idle transitions change this card's height above the history
+       table; excluding it from scroll anchoring keeps the history table steady. */
+    overflow-anchor: none;
 }
 
 .clients-card-heading {

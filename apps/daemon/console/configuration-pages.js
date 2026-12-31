@@ -559,7 +559,7 @@ function tuningAddModelControl() {
             selectConfigurationModel(modelIdentifier);
         });
         addButton.replaceWith(input);
-        input.focus();
+        input.focus({ preventScroll: true });
     });
     footer.append(addButton);
     return footer;

@@ -357,13 +357,20 @@ function renderExpertGeneration(statsDocument) {
     setExpertText("experts-generation-sentence", sentence);
 }
 
+const renderedExpertModeFeedSignatures = new WeakMap();
+
 function renderExpertModeFeed(modeTransitions) {
     const modeFeed = document.getElementById("experts-mode-feed");
     if (!modeFeed) {
         return;
     }
-    modeFeed.textContent = "";
     const newestFirst = modeTransitions.slice().reverse().slice(0, EXPERTS_FEED_ENTRY_LIMIT);
+    const nextSignature = JSON.stringify(newestFirst);
+    if (renderedExpertModeFeedSignatures.get(modeFeed) === nextSignature) {
+        return;
+    }
+    renderedExpertModeFeedSignatures.set(modeFeed, nextSignature);
+    modeFeed.textContent = "";
     if (newestFirst.length === 0) {
         const emptyEntry = document.createElement("li");
         emptyEntry.className = "experts-mode-feed-entry experts-mode-feed-empty";
@@ -393,12 +400,15 @@ function setExpertBarWidth(elementId, byteCount, totalBytes) {
     if (!element) {
         return;
     }
-    element.style.width = expertBarPercent(byteCount, totalBytes).toFixed(1) + "%";
+    const nextWidth = expertBarPercent(byteCount, totalBytes).toFixed(1) + "%";
+    if (element.style.width !== nextWidth) {
+        element.style.width = nextWidth;
+    }
 }
 
 function setExpertText(elementId, textValue) {
     const element = document.getElementById(elementId);
-    if (element) {
+    if (element && element.textContent !== textValue) {
         element.textContent = textValue;
     }
 }

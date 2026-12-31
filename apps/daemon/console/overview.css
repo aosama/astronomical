@@ -5,7 +5,9 @@
 
 #overview-view { display: flex; flex-direction: column; gap: 14px; }
 
-.overview-now { display: flex; flex-direction: column; gap: 12px; padding: 18px 22px; }
+/* Live-updating status bands sit above scrolled content; exclude them from
+   scroll anchoring so progress or state changes never pull the viewport up. */
+.overview-now { display: flex; flex-direction: column; gap: 12px; padding: 18px 22px; overflow-anchor: none; }
 .overview-now-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
 .overview-now-model { margin: 0; font-size: var(--text-xl); font-weight: var(--weight-strong); overflow-wrap: anywhere; }
 .overview-now-unload { margin-left: auto; color: var(--text-dim); font-size: var(--text-md); }

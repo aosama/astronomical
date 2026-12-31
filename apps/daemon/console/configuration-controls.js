@@ -126,7 +126,7 @@ function configurationAddFolderControl(descriptor, context, entries, messageElem
             renderConfigurationPages();
         });
         addButton.replaceWith(input);
-        input.focus();
+        input.focus({ preventScroll: true });
     });
     return addButton;
 }

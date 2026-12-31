@@ -87,19 +87,31 @@ function renderMemoryLimitControl(statusDocument) {
     if (!input) { return; }
     lastRenderedMemoryStatusDocument = statusDocument;
     const bounds = wholeGigabyteBounds(statusDocument);
-    input.min = String(bounds.minimumGigabytes);
-    input.max = String(bounds.maximumGigabytes);
-    input.disabled = bounds.minimumGigabytes > bounds.maximumGigabytes;
+    const nextMin = String(bounds.minimumGigabytes);
+    const nextMax = String(bounds.maximumGigabytes);
+    const nextDisabled = bounds.minimumGigabytes > bounds.maximumGigabytes;
+    if (input.min !== nextMin) { input.min = nextMin; }
+    if (input.max !== nextMax) { input.max = nextMax; }
+    if (input.disabled !== nextDisabled) { input.disabled = nextDisabled; }
     if (!maximumMlxMemoryEditIsActive) {
-        input.value = String(appliedMaximumGigabytes(statusDocument, bounds));
+        const nextValue = String(appliedMaximumGigabytes(statusDocument, bounds));
+        if (input.value !== nextValue) { input.value = nextValue; }
     }
-    input.ariaInvalid = memoryLimitWasRefused(statusDocument) ? "true" : "false";
+    const nextInvalid = memoryLimitWasRefused(statusDocument) ? "true" : "false";
+    if (input.ariaInvalid !== nextInvalid) { input.ariaInvalid = nextInvalid; }
     renderMemoryLimitButtons(statusDocument);
-    document.getElementById("maximum-mlx-memory-status").textContent =
-        "Up to " + bounds.maximumGigabytes + " GB on this Mac";
+    const statusElement = document.getElementById("maximum-mlx-memory-status");
+    const nextStatusText = "Up to " + bounds.maximumGigabytes + " GB on this Mac";
+    if (statusElement && statusElement.textContent !== nextStatusText) {
+        statusElement.textContent = nextStatusText;
+    }
     const noticeElement = document.getElementById("maximum-mlx-memory-notice");
-    noticeElement.textContent = memoryLimitNotice(statusDocument);
-    noticeElement.hidden = noticeElement.textContent === "";
+    const nextNoticeText = memoryLimitNotice(statusDocument);
+    if (noticeElement) {
+        if (noticeElement.textContent !== nextNoticeText) { noticeElement.textContent = nextNoticeText; }
+        const shouldHideNotice = nextNoticeText === "";
+        if (noticeElement.hidden !== shouldHideNotice) { noticeElement.hidden = shouldHideNotice; }
+    }
 }
 
 // Feedback stays inside the control's own panel, next to the button pressed.

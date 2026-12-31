@@ -559,3 +559,48 @@ test("should_deduplicate_and_ignore_reasoning_efforts_when_reasoning_is_disabled
         []
     );
 });
+
+test("should_skip_rebuilding_connection_lists_when_model_list_is_unchanged", () => {
+    const scriptContext = createConnectContext();
+    const { connectDocument, elements } = createConnectDocumentFixture();
+    let endpointReplaceCount = 0;
+    let modelReplaceCount = 0;
+    elements["connect-endpoint-list"].replaceChildren = (...children) => {
+        endpointReplaceCount += 1;
+        elements["connect-endpoint-list"].children = children;
+    };
+    elements["connect-model-identifiers"].replaceChildren = (...children) => {
+        modelReplaceCount += 1;
+        elements["connect-model-identifiers"].children = children;
+    };
+    scriptContext.document = connectDocument;
+
+    const firstMaterial = {
+        consoleOrigin: "http://127.0.0.1:6733",
+        modelIdentifiers: ["model-a"],
+        selectedModelIdentifier: "model-a"
+    };
+    scriptContext.renderConnectionMaterial(firstMaterial);
+    assert.equal(endpointReplaceCount, 1);
+    assert.equal(modelReplaceCount, 1);
+
+    // Repeated 1s poll with identical models must not rebuild list DOM nodes.
+    scriptContext.renderConnectionMaterial(firstMaterial);
+    assert.equal(endpointReplaceCount, 1);
+    assert.equal(modelReplaceCount, 1);
+
+    // Adding a model rebuilds only the model list, leaving endpoint list intact.
+    scriptContext.renderConnectionMaterial({
+        consoleOrigin: "http://127.0.0.1:6733",
+        modelIdentifiers: ["model-a", "model-b"],
+        selectedModelIdentifier: "model-a"
+    });
+    assert.equal(endpointReplaceCount, 1);
+    assert.equal(modelReplaceCount, 2);
+
+    // Boundary: empty model list updates once and stays idempotent on repeat.
+    scriptContext.renderConnectionMaterial({ consoleOrigin: "http://127.0.0.1:6733", modelIdentifiers: [] });
+    assert.equal(modelReplaceCount, 3);
+    scriptContext.renderConnectionMaterial({ consoleOrigin: "http://127.0.0.1:6733", modelIdentifiers: [] });
+    assert.equal(modelReplaceCount, 3);
+});

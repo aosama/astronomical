@@ -305,11 +305,17 @@ function rememberConfigurationStateDirectory(statusDocument) {
 function renderConfigurationStatus(statusDocument) {
     configurationEditorState.latestStatusDocument = statusDocument;
     rememberConfigurationStateDirectory(statusDocument);
+    const nextNeuralEngineStatus = neuralEnginePrefillStatusMessage(statusDocument.neural_engine_prefill);
     document.querySelectorAll("[data-neural-engine-status]").forEach((statusElement) => {
-        statusElement.textContent = neuralEnginePrefillStatusMessage(statusDocument.neural_engine_prefill);
+        if (statusElement.textContent !== nextNeuralEngineStatus) {
+            statusElement.textContent = nextNeuralEngineStatus;
+        }
     });
+    const nextPromptChunkStatus = promptProcessingChunkStatusMessage(statusDocument.prompt_processing_chunk);
     document.querySelectorAll("[data-prompt-chunk-status]").forEach((statusElement) => {
-        statusElement.textContent = promptProcessingChunkStatusMessage(statusDocument.prompt_processing_chunk);
+        if (statusElement.textContent !== nextPromptChunkStatus) {
+            statusElement.textContent = nextPromptChunkStatus;
+        }
     });
 }
 

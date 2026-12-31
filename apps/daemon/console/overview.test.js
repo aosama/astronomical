@@ -649,3 +649,33 @@ test("should_surface_neural_engine_vision_encoding_state_and_model_fact_on_overv
         { label: "Vision", value: "Apple Neural Engine (27 layers · 0.83 GB off GPU)" }
     );
 });
+
+test("should_skip_rebuilding_model_facts_when_repeated_status_polls_are_unchanged", () => {
+    const context = createConsoleContext();
+    attachRecordingElements(context);
+    context.document.createElement = (tagName) => ({ tagName, textContent: "" });
+    const factList = context.document.getElementById("overview-model-facts");
+    let replaceCount = 0;
+    factList.replaceChildren = (...nodes) => {
+        replaceCount += 1;
+        factList.children = nodes;
+    };
+    context.statusForTest = { ready_model_id: "chat-model", ready_model_size_bytes: 2 * 1073741824 };
+    vm.runInContext("renderOverviewModel(statusForTest, {})", context);
+    assert.equal(replaceCount, 1);
+    assert.equal(factList.hidden, false);
+    // Repeated identical status poll skips replaceChildren completely.
+    vm.runInContext("renderOverviewModel(statusForTest, {})", context);
+    assert.equal(replaceCount, 1);
+    // Changed model size updates the fact list once.
+    context.statusForTest = { ready_model_id: "chat-model", ready_model_size_bytes: 4 * 1073741824 };
+    vm.runInContext("renderOverviewModel(statusForTest, {})", context);
+    assert.equal(replaceCount, 2);
+    // Boundary: unloading clears facts once and stays idempotent on repeat.
+    context.statusForTest = null;
+    vm.runInContext("renderOverviewModel(statusForTest, {})", context);
+    assert.equal(replaceCount, 3);
+    assert.equal(factList.hidden, true);
+    vm.runInContext("renderOverviewModel(statusForTest, {})", context);
+    assert.equal(replaceCount, 3);
+});

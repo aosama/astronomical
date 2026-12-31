@@ -227,6 +227,19 @@ function configurationRequiresRestart(configurationDocument) {
                 !== configurationDocument.effective_generation);
 }
 
+function setConsoleText(elementId, nextText) {
+    const element = document.getElementById(elementId);
+    if (element && element.textContent !== nextText) {
+        element.textContent = nextText;
+    }
+}
+
+function setConsoleHidden(element, isHidden) {
+    if (element && element.hidden !== isHidden) {
+        element.hidden = isHidden;
+    }
+}
+
 function renderModelDiscoveryDiagnostic(configurationDocument) {
     const warningElement = document.getElementById("model-discovery-warning");
     const messageElement = document.getElementById("model-discovery-warning-message");
@@ -237,16 +250,20 @@ function renderModelDiscoveryDiagnostic(configurationDocument) {
     if (!diagnostic || diagnostic.code !== "ambiguous_model_identity"
         || typeof diagnostic.model_id !== "string"
         || !Array.isArray(diagnostic.configured_root_numbers)) {
-        warningElement.hidden = true;
-        messageElement.textContent = "";
+        setConsoleHidden(warningElement, true);
+        if (messageElement && messageElement.textContent !== "") {
+            messageElement.textContent = "";
+        }
         // A reveal failure belongs to the warning it was shown in, not to the next one.
-        const revealFeedback = document.getElementById("model-discovery-reveal-feedback");
-        if (revealFeedback) { revealFeedback.textContent = ""; }
+        setConsoleText("model-discovery-reveal-feedback", "");
         return;
     }
     const configuredRootNumbers = diagnostic.configured_root_numbers.join(", ");
-    messageElement.textContent = `Model ${diagnostic.model_id} appears in model_directories entries ${configuredRootNumbers}. Remove one duplicate root.`;
-    warningElement.hidden = false;
+    const nextMessage = `Model ${diagnostic.model_id} appears in model_directories entries ${configuredRootNumbers}. Remove one duplicate root.`;
+    if (messageElement && messageElement.textContent !== nextMessage) {
+        messageElement.textContent = nextMessage;
+    }
+    setConsoleHidden(warningElement, false);
 }
 
 // Each channel opens Thin Talk through its own scheme, because macOS hands a shared
@@ -270,9 +287,11 @@ function renderThinTalkLink(applicationChannel) {
     for (const openChatLinkId of ["open-thin-talk", "header-open-chat"]) {
         const openChatLink = document.getElementById(openChatLinkId);
         if (!openChatLink) continue;
+        const hasGetAttribute = typeof openChatLink.getAttribute === "function";
+        const currentHref = hasGetAttribute ? openChatLink.getAttribute("href") : undefined;
         if (chatLink) {
-            openChatLink.setAttribute("href", chatLink);
-        } else {
+            if (!hasGetAttribute || currentHref !== chatLink) { openChatLink.setAttribute("href", chatLink); }
+        } else if (!hasGetAttribute || currentHref !== null) {
             openChatLink.removeAttribute("href");
         }
     }
@@ -280,12 +299,17 @@ function renderThinTalkLink(applicationChannel) {
 
 function renderApplicationIdentity(applicationIdentity) {
     const identityTitle = applicationIdentityTitle(applicationIdentity);
-    document.getElementById("application-build-identity").textContent = identityTitle;
-    document.getElementById("footer-application-identity").textContent = identityTitle;
+    setConsoleText("application-build-identity", identityTitle);
+    setConsoleText("footer-application-identity", identityTitle);
     if (!applicationIdentity) { return; }
-    document.getElementById("application-channel").textContent =
-        applicationIdentity.channel_display_name || applicationIdentity.channel;
-    document.body.dataset.applicationChannel = applicationIdentity.channel || "unknown";
+    setConsoleText(
+        "application-channel",
+        applicationIdentity.channel_display_name || applicationIdentity.channel
+    );
+    const nextChannel = applicationIdentity.channel || "unknown";
+    if (document.body.dataset.applicationChannel !== nextChannel) {
+        document.body.dataset.applicationChannel = nextChannel;
+    }
     renderThinTalkLink(applicationIdentity.channel);
 }
 
@@ -305,9 +329,11 @@ async function pollSystemTelemetry() {
 
 function setStatusUnavailable() {
     const header = document.getElementById("status-header");
-    header.className = "status-header unavailable";
-    document.getElementById("status-word").textContent = "Unavailable";
-    document.getElementById("status-model-id").textContent = "No model loaded";
+    if (header.className !== "status-header unavailable") {
+        header.className = "status-header unavailable";
+    }
+    setConsoleText("status-word", "Unavailable");
+    setConsoleText("status-model-id", "No model loaded");
     // With no answer, nothing on Overview may keep describing the last model.
     renderOverviewNow(null);
     if (typeof renderOverviewClientLine === "function") {
@@ -325,41 +351,39 @@ function setStatusUnavailable() {
 
 function renderStatusHeader(data) {
     const header = document.getElementById("status-header");
-    const statusWord = document.getElementById("status-word");
-    const modelIdLabel = document.getElementById("status-model-id");
     const status = data.status || "unavailable";
     const activity = data.activity || "idle";
     const loadInFlight = data.model_load_in_flight || null;
     const isActive = activity === "prompt_processing" || activity === "generating";
     let className = "status-header " + status;
     if (isActive && status === "ready") { className += " active"; }
-    header.className = className;
+    if (header.className !== className) { header.className = className; }
+    let nextStatusWord = "Unavailable";
     if (status === "unloading") {
-        statusWord.textContent = "Unloading…";
+        nextStatusWord = "Unloading…";
     } else if (loadInFlight) {
         // A load report names the model being loaded, even while the status
         // still reads ready during a swap.
         const loadingModelId = loadInFlight.model_id;
-        statusWord.textContent = loadingModelId ? "Loading " + loadingModelId + "…" : "Loading model…";
+        nextStatusWord = loadingModelId ? "Loading " + loadingModelId + "…" : "Loading model…";
     } else if (status === "loading") {
-        statusWord.textContent = "Starting…";
+        nextStatusWord = "Starting…";
     } else if (status === "ready") {
-        statusWord.textContent = isActive ? describeActivity(activity) : "Ready";
-    } else {
-        statusWord.textContent = "Unavailable";
+        nextStatusWord = isActive ? describeActivity(activity) : "Ready";
     }
+    setConsoleText("status-word", nextStatusWord);
     const readyModelId = data.ready_model_id || null;
+    let nextModelIdLabel = "No model loaded";
     if (status === "unloading") {
         const unloadingModelId = data.unloading_model_id || null;
-        modelIdLabel.textContent = unloadingModelId || "No model loaded";
+        nextModelIdLabel = unloadingModelId || "No model loaded";
     } else if (readyModelId) {
-        modelIdLabel.textContent = readyModelId;
+        nextModelIdLabel = readyModelId;
         selectedModelId = readyModelId;
-    } else {
-        // A ready worker with no model is the normal state after an idle
-        // unload, so the header must stop naming the model it let go.
-        modelIdLabel.textContent = "No model loaded";
     }
+    // A ready worker with no model is the normal state after an idle
+    // unload, so the header must stop naming the model it let go.
+    setConsoleText("status-model-id", nextModelIdLabel);
 }
 
 function describeActivity(activity) {

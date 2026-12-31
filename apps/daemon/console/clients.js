@@ -151,24 +151,39 @@ function renderOverviewClientLine(statusDocument) {
     const textElement = document.getElementById("overview-now-client");
     if (!row || !textElement) return;
     const presentation = overviewCallerPresentation(statusDocument);
-    row.hidden = !presentation.visible;
-    row.dataset.paused = presentation.isPaused ? "true" : "false";
+    if (row.hidden !== !presentation.visible) {
+        row.hidden = !presentation.visible;
+    }
+    const nextPaused = presentation.isPaused ? "true" : "false";
+    if (row.dataset.paused !== nextPaused) {
+        row.dataset.paused = nextPaused;
+    }
     if (textElement.textContent !== presentation.text) {
         textElement.textContent = presentation.text;
     }
 }
 
+const renderedClientHistorySignatures = new WeakMap();
+
+function setClientText(elementId, nextText) {
+    const element = document.getElementById(elementId);
+    if (element && element.textContent !== nextText) {
+        element.textContent = nextText;
+    }
+}
+
 function renderClientsActivity(activityDocument) {
+    const isPaused = activityDocument?.external_api_paused === true;
     const pauseCheckbox = document.getElementById("clients-pause-external-api");
-    const pauseNote = document.getElementById("clients-pause-note");
-    if (pauseCheckbox) {
-        pauseCheckbox.checked = activityDocument?.external_api_paused === true;
+    if (pauseCheckbox && pauseCheckbox.checked !== isPaused) {
+        pauseCheckbox.checked = isPaused;
     }
-    if (pauseNote) {
-        pauseNote.textContent = activityDocument?.external_api_paused === true
+    setClientText(
+        "clients-pause-note",
+        isPaused
             ? "Paused: external loopback API calls return 503 while Astronomical Chat and Observatory remain available."
-            : "External local tools can send requests to this Mac.";
-    }
+            : "External local tools can send requests to this Mac."
+    );
     renderActiveClientCard(activityDocument);
     renderRecentClientHistoryTable(activityDocument);
 }
@@ -179,21 +194,34 @@ function renderActiveClientCard(activityDocument) {
     const stopButton = document.getElementById("clients-stop-active-request");
     if (!emptyNotice || !detailPanel) return;
     const presentation = activeClientCardPresentation(activityDocument);
-    emptyNotice.hidden = presentation.isActive;
-    detailPanel.hidden = !presentation.isActive;
-    if (stopButton) stopButton.disabled = !presentation.isActive;
+    if (emptyNotice.hidden !== presentation.isActive) {
+        emptyNotice.hidden = presentation.isActive;
+    }
+    if (detailPanel.hidden !== !presentation.isActive) {
+        detailPanel.hidden = !presentation.isActive;
+    }
+    if (stopButton && stopButton.disabled !== !presentation.isActive) {
+        stopButton.disabled = !presentation.isActive;
+    }
     if (!presentation.isActive) return;
 
-    document.getElementById("clients-active-headline").textContent = presentation.headline;
+    setClientText("clients-active-headline", presentation.headline);
     const badge = document.getElementById("clients-active-badge");
-    badge.textContent = presentation.verificationBadge;
-    badge.dataset.verified = presentation.isVerified ? "true" : "false";
-    document.getElementById("clients-active-process").textContent = presentation.processDetail;
-    document.getElementById("clients-active-user-agent").textContent = presentation.userAgent;
-    document.getElementById("clients-active-transport").textContent = presentation.transportAndEndpoint;
-    document.getElementById("clients-active-model").textContent = presentation.modelId;
-    document.getElementById("clients-active-progress").textContent = presentation.elapsedAndProgress;
-    document.getElementById("clients-active-ssd-cache").textContent = presentation.ssdPromptCacheText;
+    if (badge) {
+        if (badge.textContent !== presentation.verificationBadge) {
+            badge.textContent = presentation.verificationBadge;
+        }
+        const nextVerified = presentation.isVerified ? "true" : "false";
+        if (badge.dataset.verified !== nextVerified) {
+            badge.dataset.verified = nextVerified;
+        }
+    }
+    setClientText("clients-active-process", presentation.processDetail);
+    setClientText("clients-active-user-agent", presentation.userAgent);
+    setClientText("clients-active-transport", presentation.transportAndEndpoint);
+    setClientText("clients-active-model", presentation.modelId);
+    setClientText("clients-active-progress", presentation.elapsedAndProgress);
+    setClientText("clients-active-ssd-cache", presentation.ssdPromptCacheText);
 }
 
 function renderRecentClientHistoryTable(activityDocument) {
@@ -202,10 +230,24 @@ function renderRecentClientHistoryTable(activityDocument) {
     const tableWrapper = document.getElementById("clients-history-wrapper");
     if (!tbody || !emptyState || !tableWrapper) return;
     const rows = recentClientHistoryRows(activityDocument);
-    emptyState.hidden = rows.length > 0;
-    tableWrapper.hidden = rows.length === 0;
+    const hasRows = rows.length > 0;
+    // Skip rebuilding `<tbody>` when the rows did not change so 1-second
+    // polling never detaches the browser's scroll anchor or resets inner scroll.
+    const nextSignature = JSON.stringify(rows);
+    if (renderedClientHistorySignatures.get(tbody) === nextSignature
+        && emptyState.hidden === hasRows
+        && tableWrapper.hidden === !hasRows) {
+        return;
+    }
+    const previousScrollTop = tableWrapper.scrollTop;
+    const previousScrollLeft = tableWrapper.scrollLeft;
+    renderedClientHistorySignatures.set(tbody, nextSignature);
+    if (emptyState.hidden !== hasRows) { emptyState.hidden = hasRows; }
+    if (tableWrapper.hidden !== !hasRows) { tableWrapper.hidden = !hasRows; }
     const rowElements = rows.map(createHistoryRowElement);
     tbody.replaceChildren(...rowElements);
+    if (typeof previousScrollTop === "number") { tableWrapper.scrollTop = previousScrollTop; }
+    if (typeof previousScrollLeft === "number") { tableWrapper.scrollLeft = previousScrollLeft; }
 }
 
 function createHistoryRowElement(rowModel) {

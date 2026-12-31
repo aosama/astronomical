@@ -201,15 +201,20 @@ function connectionVerificationCommand(apiBaseUrl, modelIdentifier) {
     ].join("\n");
 }
 
+const renderedConnectListSignatures = new WeakMap();
+
 function renderConnectionText(elementId, text) {
     const element = document.getElementById(elementId);
-    if (!element) { return; }
+    if (!element || element.textContent === text) { return; }
     element.textContent = text;
 }
 
 function renderConnectionListItems(elementId, listItemTexts) {
     const container = document.getElementById(elementId);
     if (!container) { return; }
+    const nextSignature = JSON.stringify(listItemTexts);
+    if (renderedConnectListSignatures.get(container) === nextSignature) { return; }
+    renderedConnectListSignatures.set(container, nextSignature);
     const listItemElements = listItemTexts.map((listItemText) => {
         const listItemElement = document.createElement("li");
         listItemElement.textContent = listItemText;

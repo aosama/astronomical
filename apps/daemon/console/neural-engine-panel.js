@@ -18,7 +18,7 @@ function renderNeuralEngineTile(tileName, label, tile) {
 function renderNeuralEngineTriSilicon(triSilicon) {
     const strip = document.getElementById("neural-engine-tri-silicon");
     if (!strip) { return; }
-    strip.hidden = !triSilicon;
+    if (strip.hidden !== !triSilicon) { strip.hidden = !triSilicon; }
     if (!triSilicon) { return; }
     for (const key of ["ane", "gpu", "ssd"]) {
         setNeuralEngineText(`neural-engine-card-${key}-primary`, triSilicon[key].primary);
@@ -26,13 +26,18 @@ function renderNeuralEngineTriSilicon(triSilicon) {
     }
 }
 
+const renderedNeuralEngineBucketSignatures = new WeakMap();
+
 function renderNeuralEngineOverviewBuckets(buckets) {
     const row = document.getElementById("neural-engine-overview-buckets");
     const list = document.getElementById("neural-engine-overview-bucket-list");
     if (!row || !list) { return; }
     const hasBuckets = Array.isArray(buckets) && buckets.length > 0;
-    row.hidden = !hasBuckets;
+    if (row.hidden !== !hasBuckets) { row.hidden = !hasBuckets; }
     if (!hasBuckets) { return; }
+    const nextSignature = JSON.stringify(buckets);
+    if (renderedNeuralEngineBucketSignatures.get(list) === nextSignature) { return; }
+    renderedNeuralEngineBucketSignatures.set(list, nextSignature);
     const pills = buckets.map((bucket) => {
         const pill = document.createElement("span");
         pill.className = "neural-engine-bucket-pill";
@@ -106,7 +111,7 @@ function renderThermalOffloadControl(prefix, control) {
     const container = document.getElementById(`${prefix}-thermal-control`);
     const toggleInput = document.getElementById(`${prefix}-thermal-toggle`);
     if (!container || !toggleInput) { return; }
-    container.hidden = !control;
+    if (container.hidden !== !control) { container.hidden = !control; }
     if (!control) { return; }
     if (!toggleInput.dataset.wiredThermalToggle && typeof toggleInput.addEventListener === "function") {
         toggleInput.dataset.wiredThermalToggle = "true";
@@ -117,8 +122,9 @@ function renderThermalOffloadControl(prefix, control) {
     }
     setNeuralEngineText(`${prefix}-thermal-title`, control.title);
     setNeuralEngineText(`${prefix}-thermal-detail`, control.detail);
-    if (!isSavingNeuralEngineThermalMode) {
-        toggleInput.checked = Boolean(control.isEnabled);
+    const nextChecked = Boolean(control.isEnabled);
+    if (!isSavingNeuralEngineThermalMode && toggleInput.checked !== nextChecked) {
+        toggleInput.checked = nextChecked;
     }
 }
 
@@ -127,19 +133,21 @@ function renderNeuralEnginePanel(statusDocument) {
     const panel = document.getElementById("neural-engine-panel");
     if (!panel) { return; }
     const content = neuralEnginePanelContent(statusDocument);
-    panel.hidden = !content.isVisible;
+    if (panel.hidden !== !content.isVisible) { panel.hidden = !content.isVisible; }
     if (!content.isVisible) { return; }
-    panel.dataset.live = content.isLive ? "true" : "false";
+    const nextLive = content.isLive ? "true" : "false";
+    if (panel.dataset.live !== nextLive) { panel.dataset.live = nextLive; }
     const pill = document.getElementById("neural-engine-status-pill");
     if (pill) {
-        pill.hidden = !content.statusBadge;
-        pill.dataset.live = content.isLive ? "true" : "false";
-        pill.textContent = content.statusBadge || "";
+        if (pill.hidden !== !content.statusBadge) { pill.hidden = !content.statusBadge; }
+        if (pill.dataset.live !== nextLive) { pill.dataset.live = nextLive; }
+        const nextBadge = content.statusBadge || "";
+        if (pill.textContent !== nextBadge) { pill.textContent = nextBadge; }
     }
     if (content.scopeText) { setNeuralEngineText("neural-engine-scope", content.scopeText); }
     renderNeuralEngineTriSilicon(content.triSilicon);
     const tilesElement = document.getElementById("neural-engine-tiles");
-    if (tilesElement) { tilesElement.hidden = !content.tiles; }
+    if (tilesElement && tilesElement.hidden !== !content.tiles) { tilesElement.hidden = !content.tiles; }
     setNeuralEngineText("neural-engine-note", content.note);
     if (content.tiles) {
         const labels = content.tileLabels || {};
@@ -151,22 +159,21 @@ function renderNeuralEnginePanel(statusDocument) {
     renderThermalOffloadControl("neural-engine", content.thermalOffloadControl || null);
 }
 
-let renderedUthAneLayerCount = -1;
-let renderedUthAneMergerChip = false;
+const renderedUthAneLayerSignatures = new WeakMap();
 
 function renderUnderTheHoodAneLayers(content) {
     const section = document.getElementById("uth-ane-layer-section");
     const strip = document.getElementById("uth-ane-layer-strip");
     if (!section || !strip) { return; }
     const layerCount = Math.min(Math.max(content.layerCount || 0, 0), 64);
-    section.hidden = layerCount === 0;
+    if (section.hidden !== (layerCount === 0)) { section.hidden = layerCount === 0; }
     if (layerCount === 0) { return; }
     setNeuralEngineText("uth-ane-layer-heading", content.layerHeading);
-    if (renderedUthAneLayerCount === layerCount && renderedUthAneMergerChip === Boolean(content.showsMergerChip)) {
+    const nextSignature = `${layerCount}:${Boolean(content.showsMergerChip)}`;
+    if (renderedUthAneLayerSignatures.get(strip) === nextSignature) {
         return;
     }
-    renderedUthAneLayerCount = layerCount;
-    renderedUthAneMergerChip = Boolean(content.showsMergerChip);
+    renderedUthAneLayerSignatures.set(strip, nextSignature);
     const children = [];
     for (let layerIndex = 0; layerIndex < layerCount; layerIndex += 1) {
         const bar = document.createElement("span");
@@ -189,9 +196,12 @@ function renderUnderTheHoodAneBuckets(content) {
     const grid = document.getElementById("uth-ane-bucket-grid");
     if (!section || !grid) { return; }
     const hasBuckets = Array.isArray(content.buckets) && content.buckets.length > 0;
-    section.hidden = !hasBuckets;
+    if (section.hidden !== !hasBuckets) { section.hidden = !hasBuckets; }
     if (!hasBuckets) { return; }
     setNeuralEngineText("uth-ane-bucket-caption", content.bucketCaption);
+    const nextSignature = JSON.stringify(content.buckets);
+    if (renderedNeuralEngineBucketSignatures.get(grid) === nextSignature) { return; }
+    renderedNeuralEngineBucketSignatures.set(grid, nextSignature);
     const cards = content.buckets.map((bucket) => {
         const card = document.createElement("div");
         card.className = "uth-ane-bucket-card";
@@ -218,14 +228,16 @@ function renderUnderTheHoodNeuralEngine(statusDocument) {
     const panel = document.getElementById("under-the-hood-ane-panel");
     if (!panel) { return; }
     const content = underTheHoodNeuralEngineContent(statusDocument);
-    panel.hidden = !content.isVisible;
+    if (panel.hidden !== !content.isVisible) { panel.hidden = !content.isVisible; }
     if (!content.isVisible) { return; }
-    panel.dataset.live = content.isLive ? "true" : "false";
-    panel.dataset.hasEncoded = content.hasEncoded ? "true" : "false";
+    const nextLive = content.isLive ? "true" : "false";
+    const nextEncoded = content.hasEncoded ? "true" : "false";
+    if (panel.dataset.live !== nextLive) { panel.dataset.live = nextLive; }
+    if (panel.dataset.hasEncoded !== nextEncoded) { panel.dataset.hasEncoded = nextEncoded; }
     const pill = document.getElementById("uth-ane-status-pill");
     if (pill) {
-        pill.dataset.live = content.isLive ? "true" : "false";
-        pill.textContent = content.statusBadge;
+        if (pill.dataset.live !== nextLive) { pill.dataset.live = nextLive; }
+        if (pill.textContent !== content.statusBadge) { pill.textContent = content.statusBadge; }
     }
     setNeuralEngineText("uth-ane-summary", content.summary);
     renderUnderTheHoodAneLayers(content);

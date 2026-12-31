@@ -95,28 +95,40 @@ function overviewRightNowSplit(statusDocument, expertStatsDocument) {
     };
 }
 
+function setOverviewRightNowText(elementId, nextText) {
+    const element = document.getElementById(elementId);
+    if (element && element.textContent !== nextText) {
+        element.textContent = nextText;
+    }
+}
+
 function renderOverviewRightNowSplit(splitPresentation) {
-    document.getElementById("overview-right-now-split").hidden = !splitPresentation;
+    const splitElement = document.getElementById("overview-right-now-split");
+    if (splitElement.hidden !== !splitPresentation) { splitElement.hidden = !splitPresentation; }
     if (!splitPresentation) return;
-    document.getElementById("overview-right-now-memory").style.width = splitPresentation.inMemoryPercent.toFixed(2) + "%";
-    document.getElementById("overview-right-now-memory-text").textContent = splitPresentation.inMemoryText;
-    document.getElementById("overview-right-now-ssd-text").textContent = splitPresentation.onSsdText;
+    const memoryBar = document.getElementById("overview-right-now-memory");
+    const nextWidth = splitPresentation.inMemoryPercent.toFixed(2) + "%";
+    if (memoryBar.style.width !== nextWidth) { memoryBar.style.width = nextWidth; }
+    setOverviewRightNowText("overview-right-now-memory-text", splitPresentation.inMemoryText);
+    setOverviewRightNowText("overview-right-now-ssd-text", splitPresentation.onSsdText);
 }
 
 function renderOverviewRightNow(statusDocument, expertStatsDocument) {
     const card = document.getElementById("overview-right-now");
     if (!card) return;
     const presentation = overviewRightNowPresentation(statusDocument, expertStatsDocument);
-    card.hidden = !presentation;
+    if (card.hidden !== !presentation) { card.hidden = !presentation; }
     if (!presentation) return;
-    document.getElementById("overview-right-now-model").textContent = presentation.modelLine;
+    setOverviewRightNowText("overview-right-now-model", presentation.modelLine);
     const aneBadgeElement = document.getElementById("overview-right-now-ane-badge");
     if (aneBadgeElement) {
-        aneBadgeElement.hidden = !presentation.aneBadge;
-        aneBadgeElement.textContent = presentation.aneBadge || "";
+        const nextHidden = !presentation.aneBadge;
+        const nextBadgeText = presentation.aneBadge || "";
+        if (aneBadgeElement.hidden !== nextHidden) { aneBadgeElement.hidden = nextHidden; }
+        if (aneBadgeElement.textContent !== nextBadgeText) { aneBadgeElement.textContent = nextBadgeText; }
     }
-    document.getElementById("overview-right-now-headline").textContent = presentation.headline;
-    document.getElementById("overview-right-now-detail").textContent = presentation.detail;
+    setOverviewRightNowText("overview-right-now-headline", presentation.headline);
+    setOverviewRightNowText("overview-right-now-detail", presentation.detail);
     renderOverviewRightNowSplit(presentation.split);
 }
 

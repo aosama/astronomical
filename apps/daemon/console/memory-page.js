@@ -220,44 +220,58 @@ function renderReplySummaries() {
     }
 }
 
+function setMemoryPageText(elementId, nextText) {
+    const element = document.getElementById(elementId);
+    if (element && element.textContent !== nextText) {
+        element.textContent = nextText;
+    }
+}
+
 function renderMemoryPagePlainFacts(plainFacts) {
-    document.getElementById("memory-page-kept-value").textContent = plainFacts.kept.value;
-    document.getElementById("memory-page-kept-detail").textContent = plainFacts.kept.detail;
-    document.getElementById("memory-page-read-value").textContent = plainFacts.read.value;
-    document.getElementById("memory-page-read-detail").textContent = plainFacts.read.detail;
-    document.getElementById("memory-page-limit-value").textContent = plainFacts.limit.value;
+    setMemoryPageText("memory-page-kept-value", plainFacts.kept.value);
+    setMemoryPageText("memory-page-kept-detail", plainFacts.kept.detail);
+    setMemoryPageText("memory-page-read-value", plainFacts.read.value);
+    setMemoryPageText("memory-page-read-detail", plainFacts.read.detail);
+    setMemoryPageText("memory-page-limit-value", plainFacts.limit.value);
 }
 
 function renderMemoryPageBar(barPresentation) {
     const barSection = document.getElementById("memory-page-bar-section");
-    barSection.hidden = !barPresentation;
+    if (barSection.hidden !== !barPresentation) { barSection.hidden = !barPresentation; }
     if (!barPresentation) return;
     for (const barPart of barPresentation.parts) {
-        document.getElementById("memory-page-seg-" + barPart.key).style.width = barPart.widthPercent.toFixed(2) + "%";
+        const segment = document.getElementById("memory-page-seg-" + barPart.key);
+        const nextWidth = barPart.widthPercent.toFixed(2) + "%";
+        if (segment.style.width !== nextWidth) { segment.style.width = nextWidth; }
         const barKeyLabel = document.getElementById("memory-page-key-" + barPart.key);
-        barKeyLabel.textContent = barPart.label + " " + barPart.text;
+        const nextLabelText = barPart.label + " " + barPart.text;
+        if (barKeyLabel.textContent !== nextLabelText) { barKeyLabel.textContent = nextLabelText; }
         // Between replies the conversation and working room are given back;
         // an empty part leaves the key rather than reading "0.0 GB".
-        if (barKeyLabel.parentElement) barKeyLabel.parentElement.hidden = barPart.isEmpty;
+        if (barKeyLabel.parentElement && barKeyLabel.parentElement.hidden !== barPart.isEmpty) {
+            barKeyLabel.parentElement.hidden = barPart.isEmpty;
+        }
     }
     const wireLimitMarker = document.getElementById("memory-page-wire-limit");
-    wireLimitMarker.hidden = barPresentation.wireLimitPercent === null;
+    const hideWireLimit = barPresentation.wireLimitPercent === null;
+    if (wireLimitMarker.hidden !== hideWireLimit) { wireLimitMarker.hidden = hideWireLimit; }
     if (barPresentation.wireLimitPercent !== null) {
-        wireLimitMarker.style.left = barPresentation.wireLimitPercent.toFixed(2) + "%";
-        document.getElementById("memory-page-wire-limit-label").textContent = barPresentation.wireLimitText;
+        const nextLeft = barPresentation.wireLimitPercent.toFixed(2) + "%";
+        if (wireLimitMarker.style.left !== nextLeft) { wireLimitMarker.style.left = nextLeft; }
+        setMemoryPageText("memory-page-wire-limit-label", barPresentation.wireLimitText);
     }
 }
 
 function renderMemoryPage() {
     if (!document.getElementById("memory-page-headline")) return;
     const presentation = memoryPagePresentation(memoryPageStatusDocument, memoryPageExpertStatsDocument);
-    document.getElementById("memory-page-model").textContent = presentation.modelLine;
-    document.getElementById("memory-page-headline").textContent = presentation.headline;
+    setMemoryPageText("memory-page-model", presentation.modelLine);
+    setMemoryPageText("memory-page-headline", presentation.headline);
     renderMemoryPagePlainFacts(presentation.plainFacts);
     renderMemoryPageBar(presentation.bar);
     presentation.facts.forEach((fact, factIndex) => {
-        document.getElementById("memory-page-fact-label-" + factIndex).textContent = fact.label;
-        document.getElementById("memory-page-fact-value-" + factIndex).textContent = fact.value;
+        setMemoryPageText("memory-page-fact-label-" + factIndex, fact.label);
+        setMemoryPageText("memory-page-fact-value-" + factIndex, fact.value);
     });
 }
 
