@@ -4,11 +4,18 @@
 //! own folder, beside the engine, and like discovery it never links MLX,
 //! because the daemon recognizes folders through it.
 
+mod ane_prefill_manifest;
+mod ane_sidecar_common;
 mod ane_vision_manifest;
 mod family_description;
 mod prism_hadamard_qwen35;
 mod qwen3_5;
 
+pub use ane_prefill_manifest::{
+    DEFAULT_QWEN_ANE_MIXER_OUT_TILE_TOKENS, QWEN_ANE_PREFILL_FORMAT_VERSION,
+    QWEN_ANE_PREFILL_MANIFEST_FILE_NAME, QwenAneMixerOutSliceManifest, QwenAnePrefillManifest,
+    QwenAnePrefillManifestError, QwenAnePrefillWeightEncoding, ValidatedQwenAnePrefillSidecar,
+};
 pub use ane_vision_manifest::{
     DEFAULT_QWEN_ANE_VISION_PATCH_BUCKETS, QWEN_ANE_VISION_FORMAT_VERSION,
     QWEN_ANE_VISION_MANIFEST_FILE_NAME, QwenAneVisionAttentionTiling, QwenAneVisionManifest,

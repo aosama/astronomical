@@ -62,6 +62,18 @@ test("should_expose_the_neural_engine_opt_in_as_a_boolean_that_defaults_off", ()
     assert.equal(descriptor.kind, "boolean");
     assert.equal(descriptor.defaultValue, false);
     assert.equal(descriptor.applyMode, "model-reload");
+
+    const modeDescriptor = descriptorAt(["chunking", "neural_engine_prefill_mode"]);
+    assert.equal(modeDescriptor.kind, "enum");
+    assert.deepEqual(modeDescriptor.enumValues, ["off", "thermal_offload"]);
+    assert.equal(modeDescriptor.defaultValue, "off");
+    assert.equal(modeDescriptor.applyMode, "model-reload");
+    assert.equal(call("configurationEnumOptionLabel", modeDescriptor, "off"), "Off (GPU only)");
+    assert.equal(
+        call("configurationEnumOptionLabel", modeDescriptor, "thermal_offload"),
+        "Thermal offload (ANE Mixer OUT)"
+    );
+    assert.equal(call("configurationEnumOptionLabel", { enumValues: ["auto"] }, "auto"), "auto");
 });
 
 test("should_expose_metal_residency_refresh_as_a_switch_that_restarts_the_worker", () => {
@@ -183,24 +195,6 @@ test("should_report_a_saved_file_that_could_not_be_applied_as_an_error", () => {
     const outcome = call("configurationSaveOutcomeMessage", { reload_http_status: 500, reload: { message: "worker failed" } });
     assert.equal(outcome.tone, "error");
     assert.match(outcome.text, /worker failed/);
-});
-
-test("should_describe_each_neural_engine_state_in_words", () => {
-    assert.match(call("neuralEnginePrefillStatusMessage", null), /^Off/);
-    assert.match(call("neuralEnginePrefillStatusMessage", { state: "active",
-        neural_engine_tokens_per_chunk: 960, chunk_token_count: 2048, layer_program_count: 32,
-        measured_memory_bytes: 14814576640 }), /960 of every 2048.*32 layers.*14 GB.*Comparing/);
-    assert.match(call("neuralEnginePrefillStatusMessage", { state: "active",
-        neural_engine_tokens_per_chunk: 960, chunk_token_count: 2048, layer_program_count: 32,
-        measured_memory_bytes: 14814576640, measured_speed_percent: 118 }), /Measured 1\.18 times/);
-    assert.match(call("neuralEnginePrefillStatusMessage", { state: "preparing",
-        completed_program_count: 56, total_program_count: 56, elapsed_ms: 1000,
-        estimated_remaining_ms: 33000, is_waiting_to_measure: true }), /56 programs built.*next pause/);
-    assert.match(call("neuralEnginePrefillStatusMessage", { state: "preparing",
-        completed_program_count: 12, total_program_count: 56, elapsed_ms: 1000,
-        estimated_remaining_ms: null }), /Preparing: 12 of 56 programs ready.*GPU/);
-    assert.match(call("neuralEnginePrefillStatusMessage", { state: "unavailable", reason: "only dense models are supported" }),
-        /Enabled but not running: only dense models are supported/);
 });
 
 test("should_say_which_prompt_chunk_is_in_use_and_why", () => {

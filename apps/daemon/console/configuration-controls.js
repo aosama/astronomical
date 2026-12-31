@@ -5,6 +5,7 @@
 // textContent only, never as markup.
 
 const CONFIGURATION_NEURAL_ENGINE_PATH = "chunking.experimental_neural_engine_prefill_enabled";
+const CONFIGURATION_NEURAL_ENGINE_MODE_PATH = "chunking.neural_engine_prefill_mode";
 const CONFIGURATION_PROMPT_CHUNK_PATH = "chunking.prompt_processing_chunk_size_tokens";
 
 // A held reference to the live Maximum model RAM control, because the page redraws
@@ -46,7 +47,7 @@ function configurationSelectControl(descriptor, context) {
     select.setAttribute("aria-label", descriptor.label);
     const selectedValue = context.currentValue !== undefined ? context.currentValue : context.baseline.value;
     for (const enumValue of descriptor.enumValues) {
-        const option = configurationElement("option", "", enumValue);
+        const option = configurationElement("option", "", configurationEnumOptionLabel(descriptor, enumValue));
         option.value = enumValue;
         select.append(option);
     }
@@ -187,7 +188,10 @@ function configurationExplanation(descriptor, scope, context) {
     explanation.append(configurationElement("code", "", descriptor.path.join(".")));
     explanation.append(configurationElement("p", "configuration-tip-note",
         configurationSettingNote(descriptor, context.baseline)));
-    if (descriptor.path.join(".") === CONFIGURATION_NEURAL_ENGINE_PATH && scope.isLoadedModel === true) {
+    const settingPath = descriptor.path.join(".");
+    if ((settingPath === CONFIGURATION_NEURAL_ENGINE_PATH
+            || settingPath === CONFIGURATION_NEURAL_ENGINE_MODE_PATH)
+        && scope.isLoadedModel === true) {
         const statusLine = configurationElement("p", "configuration-tip-note");
         statusLine.dataset.neuralEngineStatus = "";
         statusLine.textContent = neuralEnginePrefillStatusMessage(

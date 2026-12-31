@@ -309,6 +309,40 @@ int32_t astronomical_core_ml_graph_placement_report(void *program, char *report,
   return -1;
 }
 
+void *astronomical_core_ml_tiled_surfaces_create(const char *input_name, int32_t input_channels,
+                                                 const char *output_name, int32_t output_channels,
+                                                 int32_t width) {
+  (void)input_name;
+  (void)input_channels;
+  (void)output_name;
+  (void)output_channels;
+  (void)width;
+  return NULL;
+}
+
+void astronomical_core_ml_tiled_surfaces_release(void *surfaces_handle) { (void)surfaces_handle; }
+
+void astronomical_core_ml_graph_release_default_surfaces(void *program_handle) {
+  (void)program_handle;
+}
+
+int32_t astronomical_core_ml_graph_run_tiled_fp16(
+    void *program_handle, void *surfaces_handle, const uint16_t *input_tiles,
+    uint16_t *output_tiles, uint64_t tile_count, uint64_t *write_nanoseconds,
+    uint64_t *predict_nanoseconds, uint64_t *read_nanoseconds, char *error_message,
+    uint32_t error_capacity) {
+  (void)program_handle;
+  (void)surfaces_handle;
+  (void)input_tiles;
+  (void)output_tiles;
+  (void)tile_count;
+  (void)write_nanoseconds;
+  (void)predict_nanoseconds;
+  (void)read_nanoseconds;
+  write_unavailable_message(error_message, error_capacity);
+  return -1;
+}
+
 double astronomical_core_ml_graph_compile_seconds(const void *program) {
   (void)program;
   return 0.0;

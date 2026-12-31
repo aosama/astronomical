@@ -353,6 +353,19 @@ impl CoreMlGraphProgram {
         }
     }
 
+    /// Releases this program's own per-feature IOSurfaces when all predictions
+    /// run through a shared [`super::CoreMlTiledSurfacePair`] instead (#3661).
+    /// Calling `write_input`/`read_output`/`predict` directly on this handle
+    /// afterwards is invalid; only tiled execution and placement queries remain.
+    pub fn release_default_surfaces(&mut self) {
+        // SAFETY: `&mut self` guarantees no prediction is in flight.
+        unsafe {
+            crate::core_ml::ffi::astronomical_core_ml_graph_release_default_surfaces(
+                self.native_program.as_ptr(),
+            );
+        }
+    }
+
     /// How long Core ML spent compiling the package and then loading it.
     #[must_use]
     pub fn load_phase_seconds(&self) -> GraphLoadPhaseSeconds {

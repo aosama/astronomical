@@ -171,13 +171,25 @@ int32_t astronomical_copy_surface_rows(CVPixelBufferRef pixel_buffer, uint16_t *
   // own instead of as one contiguous block.
   size_t surface_row_bytes = CVPixelBufferGetBytesPerRow(pixel_buffer);
   size_t host_row_bytes = (size_t)column_count * sizeof(uint16_t);
-  for (int32_t row_index = 0; row_index < row_count; row_index++) {
-    uint8_t *surface_row = surface_base + (size_t)row_index * surface_row_bytes;
-    uint16_t *host_row = host_values + (size_t)row_index * (size_t)column_count;
+  if (surface_row_bytes == host_row_bytes) {
+    // When width aligns to the IOSurface stride (true for every multiple-of-32
+    // fp16 tile such as T=512, 1024, 2048), copy the whole surface in one shot
+    // instead of looping across thousands of channels (#3661).
+    size_t total_bytes = (size_t)row_count * host_row_bytes;
     if (copy_into_surface) {
-      memcpy(surface_row, host_row, host_row_bytes);
+      memcpy(surface_base, host_values, total_bytes);
     } else {
-      memcpy(host_row, surface_row, host_row_bytes);
+      memcpy(host_values, surface_base, total_bytes);
+    }
+  } else {
+    for (int32_t row_index = 0; row_index < row_count; row_index++) {
+      uint8_t *surface_row = surface_base + (size_t)row_index * surface_row_bytes;
+      uint16_t *host_row = host_values + (size_t)row_index * (size_t)column_count;
+      if (copy_into_surface) {
+        memcpy(surface_row, host_row, host_row_bytes);
+      } else {
+        memcpy(host_row, surface_row, host_row_bytes);
+      }
     }
   }
   CVPixelBufferUnlockBaseAddress(pixel_buffer, lock_flags);

@@ -4,8 +4,8 @@ use serde_json::json;
 
 use super::{
     DownloadExecutablePreflightError, validate_bonsai_ane_manifest_shape,
-    validate_prism_hadamard_manifest_shape, validate_qwen_ane_vision_sidecar_shape,
-    validate_speech_manifest_shape,
+    validate_prism_hadamard_manifest_shape, validate_qwen_ane_prefill_sidecar_shape,
+    validate_qwen_ane_vision_sidecar_shape, validate_speech_manifest_shape,
 };
 
 #[test]
@@ -151,4 +151,25 @@ fn should_validate_hybrid_qwen_ane_vision_sidecar_files_before_download() {
     let mut complete_files = incomplete_files;
     complete_files.insert("vision_tower.mlpackage/Data/com.apple.CoreML/model.mil".to_owned());
     assert!(validate_qwen_ane_vision_sidecar_shape(&complete_files, &sidecar_manifest).is_ok());
+}
+
+#[test]
+fn should_validate_hybrid_qwen_ane_prefill_sidecar_files_before_download() {
+    let sidecar_manifest = json!({
+        "format_version": 1,
+        "mixer_out": {
+            "package_file": "mixer_out.mlpackage",
+            "compiled_package_file": "mixer_out.mlmodelc"
+        }
+    });
+    let incomplete_files = BTreeSet::from(["astronomical-ane-prefill.json".to_owned()]);
+    assert!(matches!(
+        validate_qwen_ane_prefill_sidecar_shape(&incomplete_files, &sidecar_manifest),
+        Err(DownloadExecutablePreflightError::NotExecutable(reason))
+            if reason.contains("mixer_out")
+    ));
+
+    let mut complete_files = incomplete_files;
+    complete_files.insert("mixer_out.mlpackage/Data/com.apple.CoreML/model.mil".to_owned());
+    assert!(validate_qwen_ane_prefill_sidecar_shape(&complete_files, &sidecar_manifest).is_ok());
 }

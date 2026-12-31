@@ -10,12 +10,14 @@ pub mod catalog_numbers;
 pub mod coreai_ane;
 pub mod draft_vocabulary;
 pub mod package_bonsai_ane;
+pub mod package_qwen_ane_prefill;
 pub mod package_qwen_ane_vision;
+mod qwen_ane_packaging_common;
 pub mod replay_expert_misses;
 
 use std::path::{Path, PathBuf};
 
-const USAGE: &str = "usage: offline-model-tools [--repository-root PATH] <catalog-numbers|coreai-ane|draft-vocabulary|package-bonsai-ane|package-qwen-ane-vision|replay-expert-misses> [ARGUMENT ...]";
+const USAGE: &str = "usage: offline-model-tools [--repository-root PATH] <catalog-numbers|coreai-ane|draft-vocabulary|package-bonsai-ane|package-qwen-ane-prefill|package-qwen-ane-vision|replay-expert-misses> [ARGUMENT ...]";
 
 /// Dispatches an offline model-tool subcommand, honoring an optional leading
 /// `--repository-root PATH` override from `xtask`.
@@ -33,6 +35,7 @@ pub fn dispatch_subcommand(raw_arguments: &[String]) -> Result<(), String> {
         "coreai-ane" => coreai_ane::run(remaining_arguments),
         "draft-vocabulary" => draft_vocabulary::run(remaining_arguments),
         "package-bonsai-ane" => package_bonsai_ane::run(remaining_arguments),
+        "package-qwen-ane-prefill" => package_qwen_ane_prefill::run(remaining_arguments),
         "package-qwen-ane-vision" => package_qwen_ane_vision::run(remaining_arguments),
         "replay-expert-misses" => replay_expert_misses::run(remaining_arguments),
         unknown_subcommand => Err(format!(

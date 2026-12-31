@@ -9,6 +9,8 @@ const consoleScriptPath = path.join(__dirname, "console.js");
 const consoleScript = fs.readFileSync(consoleScriptPath, "utf8");
 const memoryControlScriptPath = path.join(__dirname, "memory-control.js");
 const memoryControlScript = fs.readFileSync(memoryControlScriptPath, "utf8");
+const neuralEnginePanelModelScriptPath = path.join(__dirname, "neural-engine-panel-model.js");
+const neuralEnginePanelModelScript = fs.readFileSync(neuralEnginePanelModelScriptPath, "utf8");
 const neuralEnginePanelScriptPath = path.join(__dirname, "neural-engine-panel.js");
 const neuralEnginePanelScript = fs.readFileSync(neuralEnginePanelScriptPath, "utf8");
 const overviewScriptPath = path.join(__dirname, "overview.js");
@@ -29,6 +31,7 @@ function createConsoleContext() {
         TextEncoder
     });
     vm.runInContext(memoryControlScript, scriptContext, { filename: memoryControlScriptPath });
+    vm.runInContext(neuralEnginePanelModelScript, scriptContext, { filename: neuralEnginePanelModelScriptPath });
     vm.runInContext(neuralEnginePanelScript, scriptContext, { filename: neuralEnginePanelScriptPath });
     vm.runInContext(clientsScript, scriptContext, { filename: clientsScriptPath });
     vm.runInContext(consoleScript, scriptContext, { filename: consoleScriptPath });

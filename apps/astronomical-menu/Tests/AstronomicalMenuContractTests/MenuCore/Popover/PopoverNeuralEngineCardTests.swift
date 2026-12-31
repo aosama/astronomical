@@ -158,6 +158,81 @@ final class PopoverNeuralEngineCardTests: XCTestCase {
     XCTAssertFalse(dualCard.isLiveActive)
   }
 
+  func test_should_present_combined_ane_vision_and_thermal_offload_and_standalone_thermal_offload()
+    throws
+  {
+    let combinedDoc = try decodeStatus(
+      """
+      {
+        "status": "ready",
+        "activity": "idle",
+        "ready_model_id": "Qwen4-35B-A3B-Unsloth-4bit-MLX-ANE-vision-DFLASH2",
+        "astro_ssd_prompt_cache": { "active": true },
+        "serving_session": { "completed_request_count": 2, "average_generation_tok_per_second": 91.2 },
+        "neural_engine_vision": {
+          "layer_count": 27,
+          "weight_encoding": "fp16",
+          "patch_buckets": [256, 576, 1024, 2304, 4096],
+          "gpu_memory_saved_bytes": 893142496,
+          "state": "ready",
+          "loaded_bucket_count": 0,
+          "images_encoded_count": 0,
+          "visual_tokens_encoded_count": 0,
+          "total_encode_ms": 0
+        },
+        "neural_engine_prefill": {
+          "state": "thermal_offload",
+          "slice_name": "mixer_out",
+          "layer_count": 40,
+          "loaded_layer_count": 40,
+          "tile_token_count": 512,
+          "weight_encoding": "pre_scaled_w8a8",
+          "prefill_flops_share_percent": 12,
+          "weight_payload_bytes": 335544320,
+          "offloaded_tokens_count": 4608,
+          "total_ane_predict_ms": 158
+        }
+      }
+      """)
+    let combinedCard = try XCTUnwrap(combinedDoc.neuralEngineCardPresentation)
+    XCTAssertEqual(combinedCard.statusBadge, "27L VIT + 40L OUT")
+    XCTAssertEqual(combinedCard.siliconChips[0].primaryValue, "27L ViT + 40L")
+    XCTAssertEqual(combinedCard.siliconChips[0].secondaryDetail, "4,608 tok · 158 ms")
+    XCTAssertTrue(combinedCard.detailFootnote.contains("4,608 prompt tok offloaded"))
+
+    let view = PopoverNeuralEngineCard(presentation: combinedCard)
+      .frame(width: PopoverLayout.contentWidth)
+    let fittedSize = NSHostingView(rootView: view).fittingSize
+    XCTAssertGreaterThan(fittedSize.height, 60)
+    XCTAssertLessThan(fittedSize.height, 145)
+
+    let standaloneDoc = try decodeStatus(
+      """
+      {
+        "status": "ready",
+        "activity": "prompt_processing",
+        "ready_model_id": "Qwen4-35B-A3B-Text-ANE",
+        "neural_engine_prefill": {
+          "state": "thermal_offload",
+          "slice_name": "mixer_out",
+          "layer_count": 40,
+          "loaded_layer_count": 40,
+          "tile_token_count": 512,
+          "weight_encoding": "pre_scaled_w8a8",
+          "prefill_flops_share_percent": 12,
+          "weight_payload_bytes": 335544320,
+          "offloaded_tokens_count": 0,
+          "total_ane_predict_ms": 0
+        }
+      }
+      """)
+    let standaloneCard = try XCTUnwrap(standaloneDoc.neuralEngineCardPresentation)
+    XCTAssertEqual(standaloneCard.statusBadge, "THERMAL OFFLOAD · 40L")
+    XCTAssertTrue(standaloneCard.isLiveActive)
+    XCTAssertEqual(standaloneCard.siliconChips[0].primaryValue, "40L Mixer OUT")
+    XCTAssertEqual(standaloneCard.siliconChips[1].secondaryDetail, "Rests on ANE tiles")
+  }
+
   func test_should_resolve_neural_engine_emerald_and_ink_for_light_and_dark_appearances() throws {
     let lightAppearance = try XCTUnwrap(NSAppearance(named: .aqua))
     let darkAppearance = try XCTUnwrap(NSAppearance(named: .darkAqua))

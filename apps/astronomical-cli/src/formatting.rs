@@ -92,40 +92,96 @@ pub(crate) fn render_neural_engine_prefill(
             estimated_remaining_ms,
             is_waiting_to_measure,
             ..
-        } => {
-            let count_line = if *is_waiting_to_measure {
-                format!(
-                    "{total_program_count} programs built, measuring their memory at the next pause in requests; prefill on the GPU until then"
-                )
-            } else {
-                format!(
-                    "preparing, {completed_program_count}/{total_program_count} programs; prefill on the GPU until ready"
-                )
-            };
-            Some(match estimated_remaining_ms {
-                Some(estimated_remaining_ms) if *estimated_remaining_ms > 0 => format!(
-                    "{count_line} (about {} left)",
-                    render_remaining_time(*estimated_remaining_ms)
-                ),
-                _ => count_line,
-            })
-        }
+        } => Some(render_preparing_prefill(
+            *completed_program_count,
+            *total_program_count,
+            *estimated_remaining_ms,
+            *is_waiting_to_measure,
+        )),
         NeuralEnginePrefillStatus::Active {
             layer_program_count,
             measured_speed_percent,
             ..
-        } => Some(match measured_speed_percent {
-            Some(measured_speed_percent) => format!(
-                "engaged, {layer_program_count} layer programs, measured {:.2}x the GPU alone",
-                f64::from(*measured_speed_percent) / 100.0
-            ),
-            None => format!(
-                "engaged, {layer_program_count} layer programs; comparing with the GPU alone during long prompts"
-            ),
-        }),
+        } => Some(render_active_prefill(
+            *layer_program_count,
+            *measured_speed_percent,
+        )),
+        NeuralEnginePrefillStatus::ThermalOffload {
+            layer_count,
+            tile_token_count,
+            prefill_flops_share_percent,
+            weight_payload_bytes,
+            offloaded_tokens_count,
+            total_ane_predict_ms,
+            ..
+        } => Some(render_thermal_offload_prefill(
+            *layer_count,
+            *tile_token_count,
+            *prefill_flops_share_percent,
+            *weight_payload_bytes,
+            *offloaded_tokens_count,
+            *total_ane_predict_ms,
+        )),
         NeuralEnginePrefillStatus::Unavailable { reason } => {
             Some(format!("unavailable, prefill stays on the GPU: {reason}"))
         }
+    }
+}
+
+fn render_preparing_prefill(
+    completed_program_count: u32,
+    total_program_count: u32,
+    estimated_remaining_ms: Option<u64>,
+    is_waiting_to_measure: bool,
+) -> String {
+    let count_line = if is_waiting_to_measure {
+        format!(
+            "{total_program_count} programs built, measuring their memory at the next pause in requests; prefill on the GPU until then"
+        )
+    } else {
+        format!(
+            "preparing, {completed_program_count}/{total_program_count} programs; prefill on the GPU until ready"
+        )
+    };
+    match estimated_remaining_ms {
+        Some(estimated_remaining_ms) if estimated_remaining_ms > 0 => format!(
+            "{count_line} (about {} left)",
+            render_remaining_time(estimated_remaining_ms)
+        ),
+        _ => count_line,
+    }
+}
+
+fn render_active_prefill(layer_program_count: u32, measured_speed_percent: Option<u32>) -> String {
+    match measured_speed_percent {
+        Some(measured_speed_percent) => format!(
+            "engaged, {layer_program_count} layer programs, measured {:.2}x the GPU alone",
+            f64::from(measured_speed_percent) / 100.0
+        ),
+        None => format!(
+            "engaged, {layer_program_count} layer programs; comparing with the GPU alone during long prompts"
+        ),
+    }
+}
+
+fn render_thermal_offload_prefill(
+    layer_count: u32,
+    tile_token_count: u32,
+    prefill_flops_share_percent: u32,
+    weight_payload_bytes: u64,
+    offloaded_tokens_count: u64,
+    total_ane_predict_ms: u64,
+) -> String {
+    let size_gb = format_gigabytes(weight_payload_bytes);
+    let prefix = format!(
+        "thermal offload, {layer_count} layers ({prefill_flops_share_percent}% prompt math, {size_gb} GB at {tile_token_count}-token tiles)"
+    );
+    if offloaded_tokens_count > 0 {
+        format!(
+            "{prefix}; {offloaded_tokens_count} tokens offloaded ({total_ane_predict_ms} ms on Neural Engine)"
+        )
+    } else {
+        format!("{prefix}; ready for prompts of {tile_token_count}+ tokens")
     }
 }
 

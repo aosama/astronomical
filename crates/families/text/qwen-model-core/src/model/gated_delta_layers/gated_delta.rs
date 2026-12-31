@@ -124,6 +124,7 @@ impl Qwen3_5ModelBase {
             &projected.output_gate,
             projected.fused_gate_source(),
             token_count,
+            Some(decoder_layer_index),
             linear_attention_weights,
         )?;
         evaluate_linear_attention_section(
@@ -151,6 +152,7 @@ impl Qwen3_5ModelBase {
             output_gate,
             None,
             token_count,
+            None,
             linear_attention_weights,
         )
     }
@@ -161,6 +163,7 @@ impl Qwen3_5ModelBase {
         output_gate: &MlxArray,
         fused_gate_source: Option<(&MlxArray, i32)>,
         token_count: i32,
+        decoder_layer_index: Option<usize>,
         linear_attention_weights: &Qwen3_5LinearAttentionWeights,
     ) -> Result<MlxArray, TextExecutionError> {
         let rms_norm_epsilon = f32::from_bits(self.config.rms_norm_epsilon_bits());
@@ -169,6 +172,18 @@ impl Qwen3_5ModelBase {
             == crate::model::differentiable_attention::Qwen3_5AttentionKernel::Fused
             && let Some(kernels) = self.fused_norm_rope_and_gate_kernels.as_ref()
         {
+            if let Some(projected) = self.try_project_linear_attention_mixer_out_channel_major(
+                kernels,
+                recurrent_output,
+                output_gate,
+                fused_gate_source,
+                token_count,
+                decoder_layer_index,
+                &linear_attention_weights.normalization_weight,
+                gates_with_sigmoid,
+            )? {
+                return Ok(projected);
+            }
             let fused_gated = match fused_gate_source {
                 Some((combined, gate_column_offset)) => kernels
                     .try_rms_norm_gated_output_from_fused(
@@ -188,8 +203,11 @@ impl Qwen3_5ModelBase {
                 )?,
             };
             if let Some(fused_gated) = fused_gated {
-                return self
-                    .quantized_linear(&fused_gated, &linear_attention_weights.output_projection);
+                return self.project_mixer_out_or_gpu(
+                    decoder_layer_index,
+                    &fused_gated,
+                    &linear_attention_weights.output_projection,
+                );
             }
         }
         let linear_value_dimension = self.config.linear_value_dimension() as i32;
@@ -202,7 +220,11 @@ impl Qwen3_5ModelBase {
         let gated_output = self
             .runtime
             .reshape(&gated_output, &[-1, token_count, linear_value_dimension])?;
-        self.quantized_linear(&gated_output, &linear_attention_weights.output_projection)
+        self.project_mixer_out_or_gpu(
+            decoder_layer_index,
+            &gated_output,
+            &linear_attention_weights.output_projection,
+        )
     }
 
     fn uses_sigmoid_linear_attention_output_gate(&self) -> bool {

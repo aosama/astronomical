@@ -112,6 +112,19 @@ test("should_attach_an_ane_badge_for_hybrid_ane_vision_and_pure_ane_models", () 
     }, null);
     assert.equal(hybrid.aneBadge, "Apple Neural Engine · 27L Vision (-0.83 GB GPU)");
 
+    const combined = presentationFor({
+        ...streamingStatusDocument(),
+        neural_engine_vision: { layer_count: 27, gpu_memory_saved_bytes: 893142496 },
+        neural_engine_prefill: { state: "thermal_offload", layer_count: 40 },
+    }, null);
+    assert.equal(combined.aneBadge, "Apple Neural Engine · 27L Vision + 40L Mixer OUT");
+
+    const standaloneThermal = presentationFor({
+        ...streamingStatusDocument(),
+        neural_engine_prefill: { state: "thermal_offload", layer_count: 40 },
+    }, null);
+    assert.equal(standaloneThermal.aneBadge, "Apple Neural Engine · 40L Mixer OUT (Thermal Offload)");
+
     const gpuOnly = presentationFor(streamingStatusDocument(), null);
     assert.equal(gpuOnly.aneBadge, null);
 });

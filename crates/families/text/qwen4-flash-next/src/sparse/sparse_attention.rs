@@ -161,7 +161,8 @@ impl crate::state::model_base_ext::Qwen4ModelRef<'_> {
                 attention_weights,
                 None,
             )?;
-            return self.forward_full_attention_from_rotated(
+            return self.forward_full_attention_from_rotated_for_layer(
+                Some(layer_index),
                 inputs,
                 attention_weights,
                 key_value_state,
@@ -210,6 +211,7 @@ impl crate::state::model_base_ext::Qwen4ModelRef<'_> {
             )?
         };
         self.project_gated_sparse_attention_output(
+            Some(layer_index),
             &attended,
             &inputs.output_gate,
             token_count,

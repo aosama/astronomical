@@ -221,6 +221,7 @@ struct WorkerChunkingConfiguration: Codable, Equatable {
   let ssdPromptCacheCommonPrefixStrideBlocks: UInt32
   let experimentalInMemoryPrefixAdoptionEnabled: Bool
   let experimentalNeuralEnginePrefillEnabled: Bool
+  let neuralEnginePrefillMode: String?
   // Tokens drafted after each reply token by a model with a
   // multi-token-prediction head. nil is the engine's own count; a worker
   // built before the setting existed sends no key at all.
@@ -238,6 +239,7 @@ struct WorkerChunkingConfiguration: Codable, Equatable {
     case ssdPromptCacheCommonPrefixStrideBlocks = "ssd_prompt_cache_common_prefix_stride_blocks"
     case experimentalInMemoryPrefixAdoptionEnabled = "experimental_in_memory_prefix_adoption_enabled"
     case experimentalNeuralEnginePrefillEnabled = "experimental_neural_engine_prefill_enabled"
+    case neuralEnginePrefillMode = "neural_engine_prefill_mode"
     case multiTokenPredictionDraftTokens = "multi_token_prediction_draft_tokens"
     case kvCacheFormat = "kv_cache_format"
   }
@@ -266,6 +268,8 @@ struct WorkerChunkingConfiguration: Codable, Equatable {
       Bool.self, forKey: .experimentalInMemoryPrefixAdoptionEnabled)
     experimentalNeuralEnginePrefillEnabled = try container.decode(
       Bool.self, forKey: .experimentalNeuralEnginePrefillEnabled)
+    neuralEnginePrefillMode = try container.decodeIfPresent(
+      String.self, forKey: .neuralEnginePrefillMode)
     multiTokenPredictionDraftTokens = try container.decodeIfPresent(
       UInt32.self, forKey: .multiTokenPredictionDraftTokens)
     kvCacheFormat = try container.decodeIfPresent(String.self, forKey: .kvCacheFormat)

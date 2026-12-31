@@ -44,9 +44,12 @@ pub use memory_geometry_measurements::{
     Qwen3_5MemoryGeometryError, model_memory_geometry_from_validated_artifact,
 };
 pub use model_discovery::families::qwen35::{
-    DEFAULT_QWEN_ANE_VISION_PATCH_BUCKETS, QWEN_ANE_VISION_FORMAT_VERSION,
-    QWEN_ANE_VISION_MANIFEST_FILE_NAME, QwenAneVisionAttentionTiling, QwenAneVisionManifest,
-    QwenAneVisionWeightEncoding, ValidatedQwenAneVisionSidecar,
+    DEFAULT_QWEN_ANE_MIXER_OUT_TILE_TOKENS, DEFAULT_QWEN_ANE_VISION_PATCH_BUCKETS,
+    QWEN_ANE_PREFILL_FORMAT_VERSION, QWEN_ANE_PREFILL_MANIFEST_FILE_NAME,
+    QWEN_ANE_VISION_FORMAT_VERSION, QWEN_ANE_VISION_MANIFEST_FILE_NAME,
+    QwenAneMixerOutSliceManifest, QwenAnePrefillManifest, QwenAnePrefillWeightEncoding,
+    QwenAneVisionAttentionTiling, QwenAneVisionManifest, QwenAneVisionWeightEncoding,
+    ValidatedQwenAnePrefillSidecar, ValidatedQwenAneVisionSidecar,
 };
 pub use quantized_expert_layer_plan::{
     build_quantized_expert_layer_plan, build_quantized_expert_layer_plans,

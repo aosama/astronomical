@@ -94,6 +94,7 @@ pub(super) async fn load_engine(
         ssd_prompt_cache_common_prefix_stride_blocks: 4,
         experimental_in_memory_prefix_adoption_enabled: enable_live_adoption,
         experimental_neural_engine_prefill_enabled: false,
+        neural_engine_prefill_mode: None,
         multi_token_prediction_draft_tokens: None,
         kv_cache_format: None,
     };

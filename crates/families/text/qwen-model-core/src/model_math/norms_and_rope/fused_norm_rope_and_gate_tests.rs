@@ -4,12 +4,16 @@ use serial_test::file_serial;
 
 use super::FusedNormRopeAndGateKernels;
 
-fn test_runtime() -> MlxRuntime {
+pub(crate) fn test_runtime() -> MlxRuntime {
     let memory_limits = MlxMemoryLimits::new(1 << 30, 1 << 28).expect("limits");
     MlxRuntime::initialize(memory_limits).expect("MLX runtime initializes")
 }
 
-fn max_abs_diff(runtime: &MlxRuntime, actual: &MlxArray, expected: &MlxArray) -> (f32, f32) {
+pub(crate) fn max_abs_diff(
+    runtime: &MlxRuntime,
+    actual: &MlxArray,
+    expected: &MlxArray,
+) -> (f32, f32) {
     let actual_f32 = runtime
         .array_to_vec_f32(&runtime.astype(actual, MlxDtype::Float32).expect("cast"))
         .expect("actual vec");

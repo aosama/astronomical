@@ -52,6 +52,8 @@ pub(crate) struct ChunkingConfigFile {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) experimental_neural_engine_prefill_enabled: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) neural_engine_prefill_mode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) kv_cache_format: Option<String>,
 }
 
@@ -68,6 +70,7 @@ pub struct ConfiguredChunkingFields {
     pub ssd_prompt_cache_common_prefix_stride_blocks: bool,
     pub experimental_in_memory_prefix_adoption_enabled: bool,
     pub experimental_neural_engine_prefill_enabled: bool,
+    pub neural_engine_prefill_mode: bool,
     pub kv_cache_format: bool,
 }
 
@@ -137,6 +140,7 @@ impl ChunkingConfigFile {
             experimental_neural_engine_prefill_enabled: self
                 .experimental_neural_engine_prefill_enabled
                 .is_some(),
+            neural_engine_prefill_mode: self.neural_engine_prefill_mode.is_some(),
             kv_cache_format: self.kv_cache_format.is_some(),
         }
     }
@@ -180,6 +184,10 @@ impl ChunkingConfigFile {
             experimental_neural_engine_prefill_enabled: model
                 .experimental_neural_engine_prefill_enabled
                 .or(global.experimental_neural_engine_prefill_enabled),
+            neural_engine_prefill_mode: model
+                .neural_engine_prefill_mode
+                .clone()
+                .or_else(|| global.neural_engine_prefill_mode.clone()),
             kv_cache_format: model
                 .kv_cache_format
                 .clone()
@@ -274,6 +282,7 @@ pub struct ChunkingConfig {
     ssd_prompt_cache_common_prefix_stride_blocks: u32,
     experimental_in_memory_prefix_adoption_enabled: bool,
     experimental_neural_engine_prefill_enabled: bool,
+    neural_engine_prefill_mode: String,
     kv_cache_format: String,
 }
 
@@ -323,6 +332,10 @@ impl ChunkingConfig {
             experimental_neural_engine_prefill_enabled: configured
                 .experimental_neural_engine_prefill_enabled
                 .unwrap_or(false),
+            neural_engine_prefill_mode: configured
+                .neural_engine_prefill_mode
+                .clone()
+                .unwrap_or_else(|| DEFAULT_NEURAL_ENGINE_PREFILL_MODE.to_owned()),
             kv_cache_format: configured
                 .kv_cache_format
                 .clone()
@@ -344,6 +357,7 @@ impl ChunkingConfig {
                 description: "must fit the signed 32-bit MLX dimension range",
             });
         }
+        validate_neural_engine_prefill_mode(&self.neural_engine_prefill_mode)?;
         validate_kv_cache_format(&self.kv_cache_format)
     }
 
@@ -463,6 +477,14 @@ impl ChunkingConfig {
         self.experimental_neural_engine_prefill_enabled
     }
 
+    /// Configured Apple Neural Engine text-prefill mode for pre-baked hybrid
+    /// models (`"off"` or `"thermal_offload"`, issue #3661). Explicitly
+    /// separated from future `"concurrent_overlap"` (`#3662`).
+    #[must_use]
+    pub fn neural_engine_prefill_mode(&self) -> &str {
+        &self.neural_engine_prefill_mode
+    }
+
     /// Configured `astro_decoder_state_cache` KV precision mode (`"auto"`,
     /// `"unquantized"`, `"int8"`, `"k8v5"`, or `"kv4"`).
     #[must_use]
@@ -471,7 +493,18 @@ impl ChunkingConfig {
     }
 }
 
+pub const DEFAULT_NEURAL_ENGINE_PREFILL_MODE: &str = "off";
 pub const DEFAULT_KV_CACHE_FORMAT: &str = "auto";
+
+fn validate_neural_engine_prefill_mode(mode_name: &str) -> Result<(), AstronomicalConfigError> {
+    if !matches!(mode_name, "off" | "thermal_offload") {
+        return Err(AstronomicalConfigError::InvalidChunkingValue {
+            field_name: "chunking.neural_engine_prefill_mode",
+            description: "must be one of \"off\" or \"thermal_offload\"",
+        });
+    }
+    Ok(())
+}
 
 fn validate_kv_cache_format(format_name: &str) -> Result<(), AstronomicalConfigError> {
     if !matches!(
@@ -491,6 +524,7 @@ impl Default for ChunkingConfig {
         Self {
             experimental_in_memory_prefix_adoption_enabled: true,
             experimental_neural_engine_prefill_enabled: false,
+            neural_engine_prefill_mode: DEFAULT_NEURAL_ENGINE_PREFILL_MODE.to_owned(),
             kv_cache_format: DEFAULT_KV_CACHE_FORMAT.to_owned(),
             prompt_processing_chunk_size_tokens: None,
             fixed_ssd_streaming_prompt_processing_chunk_size_tokens:

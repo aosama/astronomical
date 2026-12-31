@@ -93,6 +93,7 @@ impl crate::state::model_base_ext::Qwen4ModelRef<'_> {
             architecture,
         )?;
         let projected = self.project_gated_sparse_attention_output(
+            None,
             &attended,
             &inputs.output_gate,
             tree.row_count,

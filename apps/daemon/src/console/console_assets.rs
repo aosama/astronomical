@@ -34,6 +34,8 @@ const DOWNLOAD_MODELS_SELECTION_JS: &str =
 const OVERVIEW_JS: &str = include_str!("../../console/overview.js");
 const OVERVIEW_NEXT_STEP_JS: &str = include_str!("../../console/overview-next-step.js");
 const OVERVIEW_CSS: &str = include_str!("../../console/overview.css");
+const NEURAL_ENGINE_PANEL_MODEL_JS: &str =
+    include_str!("../../console/neural-engine-panel-model.js");
 const NEURAL_ENGINE_PANEL_JS: &str = include_str!("../../console/neural-engine-panel.js");
 const MEMORY_CONTROL_JS: &str = include_str!("../../console/memory-control.js");
 const CONNECT_JS: &str = include_str!("../../console/connect.js");
@@ -211,6 +213,10 @@ where
         .route("/overview.js", get(overview_script))
         .route("/overview-next-step.js", get(overview_next_step_script))
         .route("/overview.css", get(overview_stylesheet))
+        .route(
+            "/neural-engine-panel-model.js",
+            get(neural_engine_panel_model_script),
+        )
         .route("/neural-engine-panel.js", get(neural_engine_panel_script))
         .route("/memory-control.js", get(memory_control_script))
         .route("/connect.js", get(connect_script))
@@ -335,6 +341,10 @@ pub(crate) async fn overview_next_step_script() -> Response {
 /// `GET /overview.css` — the Overview view's layout and colours.
 pub(crate) async fn overview_stylesheet() -> Response {
     embedded_text_response(OVERVIEW_CSS, CSS_CONTENT_TYPE)
+}
+
+pub(crate) async fn neural_engine_panel_model_script() -> Response {
+    embedded_text_response(NEURAL_ENGINE_PANEL_MODEL_JS, JAVASCRIPT_CONTENT_TYPE)
 }
 
 pub(crate) async fn neural_engine_panel_script() -> Response {

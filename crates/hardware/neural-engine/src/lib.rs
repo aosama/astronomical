@@ -31,6 +31,8 @@ pub mod documents;
 pub mod graph_interface;
 #[cfg(feature = "mlx-hand-off")]
 pub mod mlx_hand_off;
+#[cfg(feature = "mlx-hand-off")]
+pub mod page_aligned_fp16_pool;
 pub mod process_liveness;
 pub mod program_shape;
 pub mod weights;

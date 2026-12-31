@@ -359,25 +359,18 @@ impl crate::state::model_base_ext::Qwen4ModelRef<'_> {
 
     pub(crate) fn project_gated_sparse_attention_output(
         &self,
+        layer_index: Option<usize>,
         attended: &MlxArray,
         output_gate: &MlxArray,
         token_count: i32,
         attention_weights: &Qwen3_5FullAttentionWeights,
     ) -> Result<MlxArray, TextExecutionError> {
-        let runtime = &self.runtime;
-        let attended = runtime.reshape(
-            &runtime.transpose_axes(attended, &[0, 2, 1, 3])?,
-            &[1, token_count, -1],
-        )?;
-        let gated = if token_count > 1 {
-            runtime.apply_compiled_attention_output_gate(
-                &self.compiled_elementwise_graphs,
-                &attended,
-                output_gate,
-            )?
-        } else {
-            runtime.multiply(&attended, &runtime.sigmoid(output_gate)?)?
-        };
-        self.quantized_linear(&gated, &attention_weights.output_projection)
+        self.gate_attended_and_project_mixer_out(
+            layer_index,
+            attended,
+            token_count,
+            output_gate,
+            &attention_weights.output_projection,
+        )
     }
 }

@@ -56,7 +56,7 @@ impl TextModelLoadingHooks for Qwen3_5EngineState {
         // the layers the governor kept. They are only started here: the
         // model serves on the GPU while they build.
         self.neural_engine_prefill
-            .begin(&*model, &self.core.chunking);
+            .begin_for_model(model, &self.core.chunking);
         cleared_after_loading
     }
 

@@ -31,6 +31,7 @@ const CONFIG_FILE_PATH: &str = "config.json";
 const KOKORO_DEFAULT_VOICE_FILE_PATH: &str = "voices/af_heart.safetensors";
 const QWEN_INDEX_FILE_PATH: &str = "model.safetensors.index.json";
 const QWEN_ANE_VISION_MANIFEST_FILE_PATH: &str = "astronomical-ane-vision.json";
+const QWEN_ANE_PREFILL_MANIFEST_FILE_PATH: &str = "astronomical-ane-prefill.json";
 const QWEN_TOKENIZER_FILE_PATH: &str = "tokenizer.json";
 const QWEN_TIKTOKEN_MODEL_FILE_PATH: &str = "tiktoken.model";
 const QWEN_TOKENIZER_CONFIG_FILE_PATH: &str = "tokenizer_config.json";
@@ -250,7 +251,34 @@ impl DownloadExecutablePreflight {
             .await?;
         validate_qwen_shard_inventory(manifest_file_paths, &index_bytes)?;
         self.validate_optional_qwen_ane_vision_sidecar(manifest, manifest_file_paths)
+            .await?;
+        self.validate_optional_qwen_ane_prefill_sidecar(manifest, manifest_file_paths)
             .await
+    }
+
+    async fn validate_optional_qwen_ane_prefill_sidecar(
+        &self,
+        manifest: &HuggingFaceManifest,
+        manifest_file_paths: &BTreeSet<String>,
+    ) -> Result<(), DownloadExecutablePreflightError> {
+        if !manifest_file_paths.contains(QWEN_ANE_PREFILL_MANIFEST_FILE_PATH) {
+            return Ok(());
+        }
+        let ane_prefill_bytes = self
+            .hub
+            .fetch_bounded_repository_file(
+                manifest.repository_id(),
+                manifest.revision(),
+                QWEN_ANE_PREFILL_MANIFEST_FILE_PATH,
+            )
+            .await?;
+        let ane_prefill_document =
+            serde_json::from_slice::<Value>(&ane_prefill_bytes).map_err(|source| {
+                DownloadExecutablePreflightError::NotExecutable(format!(
+                    "{QWEN_ANE_PREFILL_MANIFEST_FILE_PATH} is not valid JSON: {source}"
+                ))
+            })?;
+        validate_qwen_ane_prefill_sidecar_shape(manifest_file_paths, &ane_prefill_document)
     }
 
     async fn validate_optional_qwen_ane_vision_sidecar(
@@ -509,6 +537,45 @@ fn validate_qwen_ane_vision_sidecar_shape(
         return Err(DownloadExecutablePreflightError::NotExecutable(
             "hybrid Qwen ANE vision sidecar is missing vision_tower package or pos_embed_file"
                 .to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_qwen_ane_prefill_sidecar_shape(
+    manifest_file_paths: &BTreeSet<String>,
+    ane_prefill_document: &Value,
+) -> Result<(), DownloadExecutablePreflightError> {
+    if ane_prefill_document
+        .get("format_version")
+        .and_then(Value::as_u64)
+        != Some(1)
+    {
+        return Err(DownloadExecutablePreflightError::NotExecutable(
+            "astronomical-ane-prefill.json has an unsupported format_version".to_owned(),
+        ));
+    }
+    let Some(mixer_out) = ane_prefill_document
+        .get("mixer_out")
+        .and_then(Value::as_object)
+    else {
+        return Err(DownloadExecutablePreflightError::NotExecutable(
+            "astronomical-ane-prefill.json must declare a mixer_out slice".to_owned(),
+        ));
+    };
+    let package_dir = mixer_out
+        .get("package_file")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let compiled_dir = mixer_out
+        .get("compiled_package_file")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let has_bundle = manifest_contains_directory(manifest_file_paths, package_dir)
+        || manifest_contains_directory(manifest_file_paths, compiled_dir);
+    if !has_bundle {
+        return Err(DownloadExecutablePreflightError::NotExecutable(
+            "hybrid Qwen ANE prefill sidecar is missing mixer_out package".to_owned(),
         ));
     }
     Ok(())

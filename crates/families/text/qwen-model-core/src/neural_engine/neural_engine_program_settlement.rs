@@ -76,6 +76,17 @@ pub fn settle_neural_engine_programs(
     model: &mut Qwen3_5ModelBase,
     current_status: &NeuralEnginePrefillStatus,
 ) -> Option<NeuralEnginePrefillStatus> {
+    super::neural_engine_mixer_out_lifecycle::settle_mixer_out_thermal_offload(
+        model,
+        current_status,
+    )
+    .or_else(|| settle_dense_neural_engine_programs(model, current_status))
+}
+
+fn settle_dense_neural_engine_programs(
+    model: &mut Qwen3_5ModelBase,
+    current_status: &NeuralEnginePrefillStatus,
+) -> Option<NeuralEnginePrefillStatus> {
     if let Some(output_gate_engine) = model.optional_accelerators.output_gate_engine.as_ref()
         && output_gate_engine.has_failed()
     {

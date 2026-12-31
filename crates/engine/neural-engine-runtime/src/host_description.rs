@@ -59,6 +59,35 @@ pub fn mac_hardware_model() -> Option<&'static str> {
         .as_deref()
 }
 
+/// CPU brand string reported by `sysctl -n machdep.cpu.brand_string`
+/// (for example `"Apple M5 Pro"`).
+pub fn cpu_brand_string() -> Option<&'static str> {
+    static CPU_BRAND: OnceLock<Option<String>> = OnceLock::new();
+    CPU_BRAND.get_or_init(read_cpu_brand_string).as_deref()
+}
+
+/// Apple Silicon M-series generation (`1` for M1, `2` for M2, ..., `5` for M5),
+/// parsed from `machdep.cpu.brand_string` rather than brittle `MacXX,Y` model IDs
+/// (issue #3661). Returns `None` on Intel or non-Apple hosts.
+#[must_use]
+pub fn apple_silicon_generation() -> Option<u32> {
+    parse_apple_silicon_generation(cpu_brand_string()?)
+}
+
+/// Parses an Apple Silicon M-series generation number from a CPU brand string
+/// (`"Apple M2 Max"` -> `Some(2)`, `"Apple M5 Pro"` -> `Some(5)`).
+#[must_use]
+pub fn parse_apple_silicon_generation(cpu_brand: &str) -> Option<u32> {
+    let after_apple = cpu_brand.trim().strip_prefix("Apple ")?;
+    let token = after_apple.split_whitespace().next()?;
+    let digits = token.strip_prefix('M')?;
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let generation = digits.parse::<u32>().ok()?;
+    (generation > 0).then_some(generation)
+}
+
 fn read_macos_product_version() -> Option<String> {
     system_tool_answer(SW_VERS_PATH, &["-productVersion"])
 }
@@ -69,6 +98,10 @@ fn read_macos_build_version() -> Option<String> {
 
 fn read_mac_hardware_model() -> Option<String> {
     system_tool_answer(SYSCTL_PATH, &["-n", "hw.model"])
+}
+
+fn read_cpu_brand_string() -> Option<String> {
+    system_tool_answer(SYSCTL_PATH, &["-n", "machdep.cpu.brand_string"])
 }
 
 fn system_tool_answer(tool_path: &str, arguments: &[&str]) -> Option<String> {

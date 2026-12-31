@@ -1,4 +1,32 @@
-use super::{mac_hardware_model, macos_build_version, macos_product_version, system_tool_answer};
+use super::{
+    apple_silicon_generation, mac_hardware_model, macos_build_version, macos_product_version,
+    parse_apple_silicon_generation, system_tool_answer,
+};
+
+#[test]
+fn should_parse_apple_silicon_generation_from_cpu_brand_string() {
+    assert_eq!(parse_apple_silicon_generation("Apple M1"), Some(1));
+    assert_eq!(parse_apple_silicon_generation("Apple M2 Max"), Some(2));
+    assert_eq!(parse_apple_silicon_generation("Apple M3 Ultra"), Some(3));
+    assert_eq!(parse_apple_silicon_generation("Apple M4 Pro"), Some(4));
+    assert_eq!(parse_apple_silicon_generation("Apple M5 Pro"), Some(5));
+    assert_eq!(parse_apple_silicon_generation("Apple M10"), Some(10));
+    assert_eq!(parse_apple_silicon_generation("Apple M0"), None);
+    assert_eq!(parse_apple_silicon_generation("Apple Virtual"), None);
+    assert_eq!(
+        parse_apple_silicon_generation("Intel(R) Core(TM) i9-9980HK"),
+        None
+    );
+}
+
+#[test]
+#[cfg_attr(
+    not(all(target_os = "macos", target_arch = "aarch64")),
+    ignore = "needs Apple Silicon macOS"
+)]
+fn should_detect_positive_apple_silicon_generation_on_this_mac() {
+    assert!(apple_silicon_generation().is_some_and(|generation| generation >= 1));
+}
 
 #[test]
 #[cfg_attr(not(target_os = "macos"), ignore = "needs the macOS system tools")]

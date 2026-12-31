@@ -189,6 +189,24 @@ impl Qwen3_5ModelBase {
         full_attention_weights: &Qwen3_5FullAttentionWeights,
         kv_state: &mut FullAttentionKeyValueState,
     ) -> Result<MlxArray, TextExecutionError> {
+        self.forward_full_attention_from_rotated_for_layer(
+            None,
+            inputs,
+            full_attention_weights,
+            kv_state,
+        )
+    }
+
+    /// Variant of [`Self::forward_full_attention_from_rotated`] that identifies
+    /// the decoder layer so `Mixer OUT` Thermal Offload Mode (#3661) can run
+    /// `o_proj` on the Apple Neural Engine during multi-token prefill.
+    pub fn forward_full_attention_from_rotated_for_layer(
+        &self,
+        layer_index: Option<usize>,
+        inputs: RotatedAttentionInputs,
+        full_attention_weights: &Qwen3_5FullAttentionWeights,
+        kv_state: &mut FullAttentionKeyValueState,
+    ) -> Result<MlxArray, TextExecutionError> {
         let RotatedAttentionInputs {
             rotated_queries,
             rotated_keys,
@@ -209,6 +227,7 @@ impl Qwen3_5ModelBase {
         // Either way the gated output is projected back into the decoder's
         // hidden-size space.
         self.attended_gated_and_projected(
+            layer_index,
             (&rotated_queries, &output_gate),
             (&active_keys, &active_values),
             kv_state,
@@ -464,8 +483,10 @@ impl Qwen3_5ModelBase {
     /// one scaled dot-product calculation; this helper wraps it with the final
     /// learned projection so the caller gets the hidden-size result ready for
     /// the residual stream.
+    #[allow(clippy::too_many_arguments)]
     pub(in crate::model) fn run_full_attention_computation(
         &self,
+        layer_index: Option<usize>,
         rotated_queries: &MlxArray,
         active_keys: &MlxArray,
         active_values: &MlxArray,
@@ -473,20 +494,29 @@ impl Qwen3_5ModelBase {
         score_scale: f32,
         output_projection_weights: &Qwen3_5DenseProjection,
     ) -> Result<MlxArray, TextExecutionError> {
-        let gated_output = qwen3_5_full_attention_step(
-            &self.runtime,
-            &self.compiled_elementwise_graphs,
+        let attention_shape = validate_full_attention_arguments(
             rotated_queries,
             active_keys,
             active_values,
             output_gate,
             score_scale,
-            self.attention_kernel(),
         )?;
-
-        // Final learned projection: mix the concatenated head outputs back into
-        // the decoder's hidden-size space.
-        self.quantized_linear(&gated_output, output_projection_weights)
+        let is_causal = attention_shape.query_token_count > 1;
+        let attended = attended_values(
+            &self.runtime,
+            self.attention_kernel(),
+            is_causal,
+            rotated_queries,
+            (active_keys, active_values),
+            score_scale,
+        )?;
+        self.gate_attended_and_project_mixer_out(
+            layer_index,
+            &attended,
+            attention_shape.query_token_count,
+            output_gate,
+            output_projection_weights,
+        )
     }
 
     /// Applies a model-defined RMS normalization to a single attention input

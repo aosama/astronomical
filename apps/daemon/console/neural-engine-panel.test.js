@@ -4,9 +4,13 @@ const path = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
 
+const panelModelScriptPath = path.join(__dirname, "neural-engine-panel-model.js");
 const panelScriptPath = path.join(__dirname, "neural-engine-panel.js");
+const configurationModelScriptPath = path.join(__dirname, "configuration-model.js");
 const panelContext = vm.createContext({});
+vm.runInContext(fs.readFileSync(panelModelScriptPath, "utf8"), panelContext, { filename: panelModelScriptPath });
 vm.runInContext(fs.readFileSync(panelScriptPath, "utf8"), panelContext, { filename: panelScriptPath });
+vm.runInContext(fs.readFileSync(configurationModelScriptPath, "utf8"), panelContext, { filename: configurationModelScriptPath });
 
 function call(functionName, ...functionArguments) {
     panelContext.__arguments = functionArguments;
@@ -280,4 +284,91 @@ test("should_mark_active_bucket_and_live_state_in_under_the_hood_ane_panel", () 
     assert.equal(active.facts[3].value, "1 loaded");
 
     assert.equal(call("underTheHoodNeuralEngineContent", { neural_engine_prefill: { state: "off" } }).isVisible, false);
+});
+
+function mixerOutThermalOffload(overrides = {}) {
+    return {
+        state: "thermal_offload",
+        slice_name: "mixer_out",
+        layer_count: 40,
+        loaded_layer_count: 40,
+        tile_token_count: 512,
+        weight_encoding: "pre_scaled_w8a8",
+        prefill_flops_share_percent: 12,
+        weight_payload_bytes: 335544320,
+        offloaded_tokens_count: 4608,
+        total_ane_predict_ms: 158,
+        ...overrides,
+    };
+}
+
+test("should_showcase_combined_vision_and_thermal_offload_and_standalone_thermal_offload", () => {
+    const combined = call("neuralEnginePanelContent", {
+        mlx_memory_ceiling_bytes: 36 * GIGABYTE,
+        last_reply_generation_tok_per_second: 91.2,
+        expert_residency: { total_layer_count: 40 },
+        draft_model: { state: "drafting" },
+        astro_ssd_prompt_cache: { active: true, hits: 2 },
+        neural_engine_vision: hybridAneVision(),
+        neural_engine_prefill: mixerOutThermalOffload(),
+    });
+    assert.equal(combined.isVisible, true);
+    assert.equal(combined.mode, "vision_and_thermal_offload");
+    assert.equal(combined.statusBadge, "27L Vision + 40L Mixer OUT");
+    assert.equal(combined.triSilicon.ane.primary, "27L ViT + 40L Mixer OUT");
+    assert.equal(combined.tiles.speed.value, "4,608 tok");
+    assert.equal(combined.buckets.length, 5);
+
+    const standalone = call("neuralEnginePanelContent", {
+        activity: "prompt_processing",
+        neural_engine_prefill: mixerOutThermalOffload({ offloaded_tokens_count: 0, total_ane_predict_ms: 0 }),
+    });
+    assert.equal(standalone.isVisible, true);
+    assert.equal(standalone.mode, "thermal_offload");
+    assert.equal(standalone.isLive, true);
+    assert.equal(standalone.statusBadge, "Thermal offload · 40L on ANE");
+    assert.equal(standalone.triSilicon.ane.primary, "40L Mixer OUT (Pre-Scaled W8A8)");
+    assert.equal(standalone.tiles.speed.value, "12% math");
+    assert.equal(standalone.tiles.work.value, "Ready");
+
+    const uthStandalone = call("underTheHoodNeuralEngineContent", {
+        neural_engine_prefill: mixerOutThermalOffload(),
+    });
+    assert.equal(uthStandalone.isVisible, true);
+    assert.equal(uthStandalone.layerCount, 40);
+    assert.equal(uthStandalone.showsMergerChip, false);
+    assert.equal(uthStandalone.facts[0].value, "0.31 GB");
+    assert.equal(uthStandalone.facts[2].value, "4,608");
+
+    assert.equal(
+        call("neuralEnginePhaseSuffix", { neural_engine_prefill: mixerOutThermalOffload() }),
+        " · GPU + Neural Engine (thermal offload)",
+    );
+});
+
+test("should_describe_each_neural_engine_state_in_words", () => {
+    assert.match(call("neuralEnginePrefillStatusMessage", null), /^Off/);
+    assert.match(call("neuralEnginePrefillStatusMessage", { state: "active",
+        neural_engine_tokens_per_chunk: 960, chunk_token_count: 2048, layer_program_count: 32,
+        measured_memory_bytes: 14814576640 }), /960 of every 2048.*32 layers.*14 GB.*Comparing/);
+    assert.match(call("neuralEnginePrefillStatusMessage", { state: "active",
+        neural_engine_tokens_per_chunk: 960, chunk_token_count: 2048, layer_program_count: 32,
+        measured_memory_bytes: 14814576640, measured_speed_percent: 118 }), /Measured 1\.18 times/);
+    assert.match(call("neuralEnginePrefillStatusMessage", { state: "preparing",
+        completed_program_count: 56, total_program_count: 56, elapsed_ms: 1000,
+        estimated_remaining_ms: 33000, is_waiting_to_measure: true }), /56 programs built.*next pause/);
+    assert.match(call("neuralEnginePrefillStatusMessage", { state: "preparing",
+        completed_program_count: 12, total_program_count: 56, elapsed_ms: 1000,
+        estimated_remaining_ms: null }), /Preparing: 12 of 56 programs ready.*GPU/);
+    assert.match(call("neuralEnginePrefillStatusMessage", { state: "unavailable", reason: "only dense models are supported" }),
+        /Enabled but not running: only dense models are supported/);
+    assert.match(call("neuralEnginePrefillStatusMessage", {
+        state: "thermal_offload",
+        layer_count: 40,
+        tile_token_count: 512,
+        prefill_flops_share_percent: 12,
+        weight_payload_bytes: 335544320,
+        offloaded_tokens_count: 4608,
+        total_ane_predict_ms: 158,
+    }), /Thermal offload active: 40 Mixer OUT layers.*12% of prompt math.*0\.31 GB.*4,608 prompt tokens offloaded/);
 });

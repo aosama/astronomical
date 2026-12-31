@@ -7,7 +7,9 @@ use crate::artifact_validation::{
     ValidatedRequiredFile, ValidatedSafetensorsSource, ValidatedWeightsFile,
 };
 
-use model_discovery::families::qwen35::ValidatedQwenAneVisionSidecar;
+use model_discovery::families::qwen35::{
+    ValidatedQwenAnePrefillSidecar, ValidatedQwenAneVisionSidecar,
+};
 
 use super::{Qwen3_5Config, Qwen3_5ShardIndex, Qwen3_5VisionConfig};
 
@@ -25,6 +27,9 @@ pub struct ValidatedQwen3_5Artifact {
     /// offloads `vision_tower` to the ANE instead of storing BF16 vision
     /// tensors in MLX safetensors shards (issue #3660).
     pub(super) ane_vision_sidecar: Option<ValidatedQwenAneVisionSidecar>,
+    /// Pre-baked Apple Neural Engine text-prefill sidecar (`Mixer OUT`, etc.)
+    /// when shipped beside intact GPU safetensors (issue #3661).
+    pub(super) ane_prefill_sidecar: Option<ValidatedQwenAnePrefillSidecar>,
     pub(super) tensor_inventory: TensorInventory,
     pub(super) safetensors_sources: HashMap<TensorSourceId, ValidatedSafetensorsSource>,
     pub(super) source_id_by_file_name: BTreeMap<String, TensorSourceId>,
@@ -78,6 +83,11 @@ impl ValidatedQwen3_5Artifact {
     #[must_use]
     pub const fn ane_vision_sidecar(&self) -> Option<&ValidatedQwenAneVisionSidecar> {
         self.ane_vision_sidecar.as_ref()
+    }
+    /// Pre-baked Apple Neural Engine text-prefill sidecar, when present (#3661).
+    #[must_use]
+    pub const fn ane_prefill_sidecar(&self) -> Option<&ValidatedQwenAnePrefillSidecar> {
+        self.ane_prefill_sidecar.as_ref()
     }
     #[must_use]
     pub const fn tensor_inventory(&self) -> &TensorInventory {

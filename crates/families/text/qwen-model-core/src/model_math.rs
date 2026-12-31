@@ -84,6 +84,8 @@ pub use moe::sorted_expert_shared_combination;
 #[cfg(feature = "direct-mlx")]
 pub use norms_and_rope::fused_norm_rope_and_gate;
 #[cfg(feature = "direct-mlx")]
+pub use norms_and_rope::mixer_out_channel_major_kernels;
+#[cfg(feature = "direct-mlx")]
 pub use projections::dense_projection;
 #[cfg(feature = "direct-mlx")]
 pub use projections::forward_contract;

@@ -7,9 +7,7 @@ use std::time::Instant;
 use model_discovery::families::qwen35::{
     QWEN_ANE_VISION_FORMAT_VERSION, QWEN_ANE_VISION_MANIFEST_FILE_NAME,
     QwenAneVisionAttentionTiling, QwenAneVisionManifest, QwenAneVisionWeightEncoding,
-    discover_qwen3_5_model,
 };
-use neural_engine::core_ml::compile_model_to;
 use neural_engine::documents::package_layout::write_named_ml_package;
 use neural_engine::documents::vision_tower::{
     VisionTowerShape, vision_tower_multifunction_document_with_options,
@@ -19,13 +17,16 @@ use neural_engine::documents::vision_tower_projection::{
     VisionProjectionEncoding, VisionTowerBuildOptions,
 };
 use neural_engine::documents::vision_tower_weights::align_intermediate_channels_to_multiple_of_64;
-use sha2::{Digest, Sha256};
 
 use super::arguments::PackageQwenAneVisionArguments;
 use super::safetensors_stripper::clone_language_model_without_gpu_vision;
 use super::vision_weight_reader::{SourceQwenVisionConfig, read_sharded_vision_weights};
 use crate::package_bonsai_ane::vision_encoder::{
     verify_vision_buckets_on_ane, write_vision_position_table,
+};
+use crate::qwen_ane_packaging_common::{
+    PackageCompileOptions, compile_package_and_optionally_verify, compute_ml_package_sha256,
+    derive_source_revision, write_manifest_bytes_and_discover_qwen,
 };
 
 const VISION_PACKAGE_FILE_NAME: &str = "vision_tower.mlpackage";
@@ -76,27 +77,8 @@ pub(crate) fn package_hybrid_qwen_ane_vision(
         pos_embed_fp16,
     )?;
 
-    println!(
-        "[package-qwen-ane-vision] stage=build-mil-package elapsed={:.1}s buckets={}",
-        started.elapsed().as_secs_f64(),
-        args.patch_buckets.len()
-    );
-    let build_options = VisionTowerBuildOptions {
-        attention_tiling: to_mil_attention_tiling(args.attention_tiling),
-        projection_encoding: to_mil_projection_encoding(args.weight_encoding),
-        contraction_part_width: args.contraction_part_width,
-    };
-    let (_interfaces, package_contents) = vision_tower_multifunction_document_with_options(
-        aligned_shape,
-        &aligned_weights.as_borrowed(),
-        &args.patch_buckets,
-        build_options,
-    )
-    .map_err(|error| format!("failed to build ANE vision MIL document: {error}"))?;
-
-    let package_path =
-        write_named_ml_package(&args.output_directory, "vision_tower", &package_contents)
-            .map_err(|error| format!("failed to write {VISION_PACKAGE_FILE_NAME}: {error}"))?;
+    let (package_path, package_contents) =
+        build_and_write_vision_ml_package(args, aligned_shape, &aligned_weights, started)?;
     let content_sha256 = compute_sidecar_content_sha256(&package_contents, &pos_embed_path)?;
     let compiled_vision_tower_file = compile_and_optionally_verify_vision_package(
         args,
@@ -114,7 +96,15 @@ pub(crate) fn package_hybrid_qwen_ane_vision(
         compiled_vision_tower_file,
         content_sha256,
     );
-    let discovered = write_manifest_and_discover(&args.output_directory, &manifest)?;
+    let manifest_bytes = serde_json::to_vec_pretty(&manifest).map_err(|error| {
+        format!("failed to serialize {QWEN_ANE_VISION_MANIFEST_FILE_NAME}: {error}")
+    })?;
+    let discovered = write_manifest_bytes_and_discover_qwen(
+        &args.output_directory,
+        QWEN_ANE_VISION_MANIFEST_FILE_NAME,
+        "qwen-hybrid-ane",
+        &manifest_bytes,
+    )?;
     let weight_blob_gb = package_contents.weight_blob_file.len() as f64 / BYTES_PER_GIGABYTE;
     let stripped_gpu_gb = stripped_report.stripped_gpu_vision_bytes as f64 / BYTES_PER_GIGABYTE;
     println!(
@@ -128,6 +118,41 @@ pub(crate) fn package_hybrid_qwen_ane_vision(
     Ok(())
 }
 
+fn build_and_write_vision_ml_package(
+    args: &PackageQwenAneVisionArguments,
+    aligned_shape: VisionTowerShape,
+    aligned_weights: &neural_engine::documents::vision_tower_weights::OwnedVisionTowerWeights,
+    started: Instant,
+) -> Result<
+    (
+        std::path::PathBuf,
+        neural_engine::documents::package_layout::MlProgramPackageContents,
+    ),
+    String,
+> {
+    println!(
+        "[package-qwen-ane-vision] stage=build-mil-package elapsed={:.1}s buckets={}",
+        started.elapsed().as_secs_f64(),
+        args.patch_buckets.len()
+    );
+    let build_options = VisionTowerBuildOptions {
+        attention_tiling: to_mil_attention_tiling(args.attention_tiling),
+        projection_encoding: to_mil_projection_encoding(args.weight_encoding),
+        contraction_part_width: args.contraction_part_width,
+    };
+    let (_interfaces, package_contents) = vision_tower_multifunction_document_with_options(
+        aligned_shape,
+        &aligned_weights.as_borrowed(),
+        &args.patch_buckets,
+        build_options,
+    )
+    .map_err(|error| format!("failed to build ANE vision MIL document: {error}"))?;
+    let package_path =
+        write_named_ml_package(&args.output_directory, "vision_tower", &package_contents)
+            .map_err(|error| format!("failed to write {VISION_PACKAGE_FILE_NAME}: {error}"))?;
+    Ok((package_path, package_contents))
+}
+
 fn compile_and_optionally_verify_vision_package(
     args: &PackageQwenAneVisionArguments,
     package_path: &Path,
@@ -135,32 +160,27 @@ fn compile_and_optionally_verify_vision_package(
     aligned_shape: VisionTowerShape,
     started: Instant,
 ) -> Result<Option<String>, String> {
-    if !args.compile_for_host && !args.verify_placement {
-        return Ok(None);
-    }
-    println!(
-        "[package-qwen-ane-vision] stage=compile-coreml elapsed={:.1}s",
-        started.elapsed().as_secs_f64()
-    );
-    let compiled_path = args.output_directory.join(VISION_COMPILED_FILE_NAME);
-    compile_model_to(package_path, &compiled_path)
-        .map_err(|error| format!("failed to compile {VISION_COMPILED_FILE_NAME}: {error}"))?;
-    if args.verify_placement {
-        verify_vision_buckets_on_ane(
-            &compiled_path,
-            pos_embed_path,
-            aligned_shape,
-            &args.patch_buckets,
-            "package-qwen-ane-vision",
+    compile_package_and_optionally_verify(
+        PackageCompileOptions {
+            tool_tag: "package-qwen-ane-vision",
+            output_directory: &args.output_directory,
+            package_path,
+            compiled_file_name: VISION_COMPILED_FILE_NAME,
+            compile_for_host: args.compile_for_host,
+            verify_placement: args.verify_placement,
             started,
-        )?;
-    }
-    if args.compile_for_host {
-        Ok(Some(VISION_COMPILED_FILE_NAME.to_owned()))
-    } else {
-        let _ = fs::remove_dir_all(&compiled_path);
-        Ok(None)
-    }
+        },
+        |compiled_path| {
+            verify_vision_buckets_on_ane(
+                compiled_path,
+                pos_embed_path,
+                aligned_shape,
+                &args.patch_buckets,
+                "package-qwen-ane-vision",
+                started,
+            )
+        },
+    )
 }
 
 fn build_manifest(
@@ -197,26 +217,6 @@ fn build_manifest(
     }
 }
 
-fn write_manifest_and_discover(
-    output_directory: &Path,
-    manifest: &QwenAneVisionManifest,
-) -> Result<model_discovery::DiscoveredModel, String> {
-    let manifest_bytes = serde_json::to_vec_pretty(manifest).map_err(|error| {
-        format!("failed to serialize {QWEN_ANE_VISION_MANIFEST_FILE_NAME}: {error}")
-    })?;
-    fs::write(
-        output_directory.join(QWEN_ANE_VISION_MANIFEST_FILE_NAME),
-        manifest_bytes,
-    )
-    .map_err(|error| format!("failed to write {QWEN_ANE_VISION_MANIFEST_FILE_NAME}: {error}"))?;
-    let model_id = output_directory
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("qwen-hybrid-ane");
-    discover_qwen3_5_model(output_directory, model_id)
-        .ok_or_else(|| "finished hybrid directory failed Qwen3.5/Qwen4 model discovery".to_owned())
-}
-
 fn to_mil_projection_encoding(encoding: QwenAneVisionWeightEncoding) -> VisionProjectionEncoding {
     match encoding {
         QwenAneVisionWeightEncoding::Fp16 => VisionProjectionEncoding::DenseFp16,
@@ -233,22 +233,14 @@ fn to_mil_attention_tiling(tiling: QwenAneVisionAttentionTiling) -> VisionAttent
     }
 }
 
-fn derive_source_revision(source_directory: &Path) -> Result<String, String> {
-    let config_bytes = fs::read(source_directory.join("config.json"))
-        .map_err(|error| format!("failed to read source config.json: {error}"))?;
-    let digest = Sha256::digest(&config_bytes);
-    Ok(lowercase_hex::encode_lowercase_hex(&digest))
-}
-
 fn compute_sidecar_content_sha256(
     package_contents: &neural_engine::documents::package_layout::MlProgramPackageContents,
     pos_embed_path: &Path,
 ) -> Result<String, String> {
     let pos_embed_bytes = fs::read(pos_embed_path)
         .map_err(|error| format!("failed to hash {VISION_POS_EMBED_FILE_NAME}: {error}"))?;
-    let mut hasher = Sha256::new();
-    hasher.update(&package_contents.model_document);
-    hasher.update(&package_contents.weight_blob_file);
-    hasher.update(&pos_embed_bytes);
-    Ok(lowercase_hex::encode_lowercase_hex(&hasher.finalize()))
+    Ok(compute_ml_package_sha256(
+        package_contents,
+        &[&pos_embed_bytes],
+    ))
 }

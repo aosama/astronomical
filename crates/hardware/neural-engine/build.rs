@@ -20,6 +20,7 @@ fn main() {
     println!("cargo:rerun-if-changed=native/core_ml_graph_internal.h");
     println!("cargo:rerun-if-changed=native/core_ml_graph_bridge.m");
     println!("cargo:rerun-if-changed=native/core_ml_state_and_placement.m");
+    println!("cargo:rerun-if-changed=native/core_ml_tiled_pipeline.m");
     println!("cargo:rerun-if-changed=native/metal_ternary_lm_head.h");
     println!("cargo:rerun-if-changed=native/metal_ternary_lm_head.m");
     println!("cargo:rerun-if-changed=native/metal_ternary_lm_head.metal");
@@ -45,6 +46,7 @@ fn compile_core_ml_bridge() {
         .file("native/core_ml_common.m")
         .file("native/core_ml_graph_bridge.m")
         .file("native/core_ml_state_and_placement.m")
+        .file("native/core_ml_tiled_pipeline.m")
         .file("native/metal_ternary_lm_head.m")
         .file("native/system_wired_memory.c")
         .flag("-fobjc-arc")
