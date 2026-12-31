@@ -8,6 +8,9 @@ use model_discovery::families::qwen35::{
 use tempfile::TempDir;
 
 use super::arguments::{PackageQwenAnePrefillArguments, PrefillSliceSelection};
+use super::dual_engine_weight_reader::{
+    deinterleave_q_gate_rows_f32, read_all_attention_in_and_gate_weights,
+};
 use super::mixer_out_weight_reader::dequantize_mlx_affine_matrix;
 use super::packager::package_hybrid_qwen_ane_prefill;
 
@@ -17,24 +20,7 @@ fn write_synthetic_qwen_checkpoint(
     in_c: usize,
     out_c: usize,
 ) {
-    let config = serde_json::json!({
-        "model_type": "qwen4_moe",
-        "text_config": {
-            "model_type": "qwen4_moe",
-            "num_hidden_layers": layer_count,
-            "hidden_size": out_c,
-            "max_position_embeddings": 32768
-        }
-    });
-    fs::write(
-        directory.join("config.json"),
-        serde_json::to_vec_pretty(&config).expect("config"),
-    )
-    .expect("write config");
-    fs::write(directory.join("tokenizer.json"), b"{}").expect("tokenizer");
-
     let mut tensors = Vec::new();
-    let mut weight_map = serde_json::Map::new();
     for layer_index in 0..layer_count {
         let suffix = if layer_index % 4 == 3 {
             "self_attn.o_proj.weight"
@@ -47,20 +33,9 @@ fn write_synthetic_qwen_checkpoint(
             let value = (((index + layer_index * 7) % 19) as f32 - 9.0) * 0.02;
             raw.extend_from_slice(&value.to_le_bytes());
         }
-        tensors.push((key.clone(), "F32", vec![out_c, in_c], raw));
-        weight_map.insert(
-            key,
-            serde_json::Value::String("model-00001.safetensors".to_owned()),
-        );
+        tensors.push((key, "F32", vec![out_c, in_c], raw));
     }
-
-    write_safetensors_file(&directory.join("model-00001.safetensors"), &tensors);
-    let index = serde_json::json!({ "weight_map": weight_map });
-    fs::write(
-        directory.join("model.safetensors.index.json"),
-        serde_json::to_vec_pretty(&index).expect("index"),
-    )
-    .expect("write index");
+    write_synthetic_qwen_config_and_shards(directory, layer_count, out_c, &tensors);
 }
 
 fn write_safetensors_file(path: &Path, tensors: &[(String, &str, Vec<usize>, Vec<u8>)]) {
@@ -287,11 +262,11 @@ fn should_package_all_dual_engine_slices_and_parse_slices_flag() {
     );
 }
 
-fn write_synthetic_dual_engine_qwen_checkpoint(
+fn write_synthetic_qwen_config_and_shards(
     directory: &Path,
     layer_count: usize,
     hidden: usize,
-    shared_inter: usize,
+    tensors: &[(String, &str, Vec<usize>, Vec<u8>)],
 ) {
     let config = serde_json::json!({
         "model_type": "qwen4_moe",
@@ -308,19 +283,35 @@ fn write_synthetic_dual_engine_qwen_checkpoint(
     )
     .expect("write config");
     fs::write(directory.join("tokenizer.json"), b"{}").expect("tokenizer");
-
-    let mut tensors = Vec::new();
     let mut weight_map = serde_json::Map::new();
+    for (key, _, _, _) in tensors {
+        weight_map.insert(
+            key.clone(),
+            serde_json::Value::String("model-00001.safetensors".to_owned()),
+        );
+    }
+    write_safetensors_file(&directory.join("model-00001.safetensors"), tensors);
+    let index = serde_json::json!({ "weight_map": weight_map });
+    fs::write(
+        directory.join("model.safetensors.index.json"),
+        serde_json::to_vec_pretty(&index).expect("index"),
+    )
+    .expect("write index");
+}
+
+fn write_synthetic_dual_engine_qwen_checkpoint(
+    directory: &Path,
+    layer_count: usize,
+    hidden: usize,
+    shared_inter: usize,
+) {
+    let mut tensors = Vec::new();
     let mut push_f32 = |key: String, rows: usize, cols: usize| {
         let mut raw = Vec::with_capacity(rows * cols * 4);
         for idx in 0..(rows * cols) {
             let value = ((idx % 17) as f32 - 8.0) * 0.02;
             raw.extend_from_slice(&value.to_le_bytes());
         }
-        weight_map.insert(
-            key.clone(),
-            serde_json::Value::String("model-00001.safetensors".to_owned()),
-        );
         tensors.push((key, "F32", vec![rows, cols], raw));
     };
     for layer_index in 0..layer_count {
@@ -358,11 +349,82 @@ fn write_synthetic_dual_engine_qwen_checkpoint(
             push_f32(format!("{base}.linear_attn.out_proj.weight"), hidden, 128);
         }
     }
-    write_safetensors_file(&directory.join("model-00001.safetensors"), &tensors);
-    let index = serde_json::json!({ "weight_map": weight_map });
-    fs::write(
-        directory.join("model.safetensors.index.json"),
-        serde_json::to_vec_pretty(&index).expect("index"),
-    )
-    .expect("write index");
+    write_synthetic_qwen_config_and_shards(directory, layer_count, hidden, &tensors);
+}
+
+#[test]
+fn should_extract_deinterleaved_full_attention_q_gate_into_all_layer_attn_gate_slice() {
+    // 2 heads * 2 * 4 head_dim = 16 rows, hidden = 3. Gate half is 8 rows.
+    let mut q_proj = Vec::with_capacity(16 * 3);
+    for row in 0..16_usize {
+        for col in 0..3_usize {
+            q_proj.push((row * 10 + col) as f32);
+        }
+    }
+    let (gate, gate_out) = deinterleave_q_gate_rows_f32(&q_proj, 16, 3, 4).expect("deinterleave");
+    assert_eq!(gate_out, 8);
+    // Head 0 gate = rows 4..8; Head 1 gate = rows 12..16.
+    let expected_rows = [4_usize, 5, 6, 7, 12, 13, 14, 15];
+    for (dst_row, &src_row) in expected_rows.iter().enumerate() {
+        for col in 0..3_usize {
+            assert_eq!(gate[dst_row * 3 + col], (src_row * 10 + col) as f32);
+        }
+    }
+    assert!(deinterleave_q_gate_rows_f32(&q_proj, 16, 3, 0).is_none());
+    assert!(deinterleave_q_gate_rows_f32(&q_proj, 15, 3, 4).is_none());
+
+    // Synthetic 4-layer checkpoint where full-attention layer 3 has q_proj=128
+    // and q_norm=[32] (gate half = 64 == GDN in_proj_z=64) -> packs all 4 layers.
+    let temp = TempDir::new().expect("temp dir");
+    let source = temp.path().join("source-qwen4-40l-gate");
+    fs::create_dir_all(&source).expect("create source");
+    write_synthetic_matching_full_gate_checkpoint(&source, 4, 64, 32);
+
+    let (gate_weights, _) =
+        read_all_attention_in_and_gate_weights(&source, true, false).expect("extract 40L gate");
+    let gate_weights = gate_weights.expect("attn_gate extracted");
+    assert_eq!(gate_weights.layer_indices, vec![0, 1, 2, 3]);
+    assert_eq!(gate_weights.output_channels, 64);
+    assert_eq!(gate_weights.layer_matrices_f32.len(), 4);
+}
+
+fn write_synthetic_matching_full_gate_checkpoint(
+    directory: &Path,
+    layer_count: usize,
+    hidden: usize,
+    head_dim: usize,
+) {
+    let mut tensors = Vec::new();
+    let mut push_f32 = |key: String, shape: Vec<usize>| {
+        let count: usize = shape.iter().product();
+        let mut raw = Vec::with_capacity(count * 4);
+        for idx in 0..count {
+            raw.extend_from_slice(&(((idx % 13) as f32) * 0.05).to_le_bytes());
+        }
+        tensors.push((key, "F32", shape, raw));
+    };
+    for layer_index in 0..layer_count {
+        let base = format!("language_model.model.layers.{layer_index}");
+        if layer_index % 4 == 3 {
+            push_f32(
+                format!("{base}.self_attn.q_proj.weight"),
+                vec![head_dim * 4, hidden],
+            );
+            push_f32(format!("{base}.self_attn.q_norm.weight"), vec![head_dim]);
+            push_f32(
+                format!("{base}.self_attn.k_proj.weight"),
+                vec![head_dim, hidden],
+            );
+            push_f32(
+                format!("{base}.self_attn.v_proj.weight"),
+                vec![head_dim, hidden],
+            );
+        } else {
+            push_f32(
+                format!("{base}.linear_attn.in_proj_z.weight"),
+                vec![head_dim * 2, hidden],
+            );
+        }
+    }
+    write_synthetic_qwen_config_and_shards(directory, layer_count, hidden, &tensors);
 }

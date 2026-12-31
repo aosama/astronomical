@@ -47,6 +47,19 @@ pub(crate) struct SparseAttentionForwardContext<'a> {
     pub(crate) architecture: &'a Qwen4ExpArchitecture,
 }
 
+pub(crate) type OffloadedSparseKvSessionHandle =
+    std::rc::Rc<std::cell::RefCell<super::super::sparse_kv_offload::OffloadedSparseKvSession>>;
+pub(crate) type PrefillTailWarmupState = (
+    super::super::sparse_kv_offload::PrefillTailWarmupTracker,
+    u32,
+);
+
+pub(crate) struct SparseAttentionOffloadControls<'a> {
+    pub(crate) offloaded_session: Option<&'a OffloadedSparseKvSessionHandle>,
+    pub(crate) prefill_tail_warmup: Option<&'a mut PrefillTailWarmupState>,
+    pub(crate) retain_tail_for_rewind: bool,
+}
+
 impl crate::state::model_base_ext::Qwen4ModelRef<'_> {
     /// Runs the fused `[q; k; v; index_qk]` projection once when present on
     /// `attention_weights`, returning `(Some(combined), Some(indexer_qk))` so
@@ -63,30 +76,55 @@ impl crate::state::model_base_ext::Qwen4ModelRef<'_> {
         block_input: &MlxArray,
         attention_weights: &qwen_model_core::model_math::decoder_layer_weights::Qwen3_5FullAttentionWeights,
         indexer: Option<&crate::state::layer_weights::SparseAttentionIndexerWeights>,
-    ) -> Result<(Option<MlxArray>, Option<MlxArray>), TextExecutionError> {
+    ) -> Result<super::sparse_attention_ane_in::SparseProjectedQkv, TextExecutionError> {
         if let Some(ane_projected) = self.try_project_full_attention_in_on_ane(
             layer_index,
             block_input,
             attention_weights,
             indexer,
         )? {
-            return Ok((ane_projected.combined_qkv, ane_projected.indexer_qk));
+            return Ok(ane_projected);
         }
-        let Some(fused_qkv) = &attention_weights.fused_qkv_projection else {
-            return Ok((None, None));
-        };
-        if fused_qkv.indexer_qk_width <= 0 {
-            return Ok((None, None));
+        if let Some(async_gate_projected) = self.try_prepare_async_full_attention_gate_and_prefix(
+            layer_index,
+            block_input,
+            attention_weights,
+        )? {
+            return Ok(async_gate_projected);
         }
-        let combined = self.quantized_linear(block_input, &fused_qkv.combined)?;
-        let qkv_end = fused_qkv.query_width + fused_qkv.key_width + fused_qkv.value_width;
-        let indexer_qk = qwen_model_core::model_math::tensor_slicing::slice_last_dimension(
-            &self.runtime,
-            &combined,
-            qkv_end,
-            qkv_end + fused_qkv.indexer_qk_width,
-        )?;
-        Ok((Some(combined), Some(indexer_qk)))
+        self.project_standard_fused_qkv_and_indexer(block_input, attention_weights)
+    }
+
+    pub(super) fn execute_sparse_full_attention_plan(
+        &self,
+        forward_context: &SparseAttentionForwardContext<'_>,
+        qkv: (&MlxArray, &MlxArray, &MlxArray),
+        key_value_state: &mut FullAttentionKeyValueState,
+        sparse_plan: &SparseAttentionPlan,
+        offload_controls: SparseAttentionOffloadControls<'_>,
+    ) -> Result<MlxArray, TextExecutionError> {
+        if let Some(session_handle) = offload_controls.offloaded_session
+            && session_handle.try_borrow().ok().is_some_and(|session| {
+                session.has_offloaded_layer(forward_context.layer_index as u16)
+            })
+        {
+            self.execute_offloaded_sparse_full_attention(
+                forward_context,
+                qkv,
+                key_value_state,
+                sparse_plan,
+                session_handle,
+                offload_controls.retain_tail_for_rewind,
+            )
+        } else {
+            self.execute_split_sparse_full_attention(
+                forward_context,
+                qkv,
+                key_value_state,
+                sparse_plan,
+                offload_controls.prefill_tail_warmup,
+            )
+        }
     }
 
     /// Runs native causal SDPA on any prefix queries inside the indexer budget

@@ -9,7 +9,8 @@ use std::path::Path;
 use serde_json::Value;
 
 use super::mixer_out_weight_reader::{
-    LANGUAGE_LAYER_PREFIXES, read_qwen_text_layer_count_and_hidden, read_single_projection_f32,
+    LANGUAGE_LAYER_PREFIXES, lookup_tensor_spec, read_qwen_text_layer_count_and_hidden,
+    read_single_projection_f32,
 };
 use crate::qwen_ane_packaging_common::read_safetensors_weight_map;
 
@@ -166,14 +167,14 @@ struct AttentionInAccumulator {
     input_channels: usize,
     need_attn_gate: bool,
     need_attn_in: bool,
-    gate_layer_indices: Vec<usize>,
-    gate_matrices: Vec<Vec<f32>>,
-    gate_output_channels: Option<usize>,
+    gdn_gate_output_channels: Option<usize>,
+    gate_candidates: Vec<(usize, usize, Vec<f32>)>,
     attn_in_widths: Vec<usize>,
     attn_in_matrices: Vec<Vec<f32>>,
 }
 
-/// Extracts GDN `in_proj_z` (when `need_attn_gate`) and full heterogeneous
+/// Extracts GDN `in_proj_z` plus compatible de-interleaved full-attention
+/// `q_gate` halves (when `need_attn_gate`, #3687) and full heterogeneous
 /// `Attention-IN` (`[qkv; b; a; z]` on GDN, `[q; k; v]` on Full-Attn, when
 /// `need_attn_in`) in one pass over the safetensors shards.
 pub(crate) fn read_all_attention_in_and_gate_weights(
@@ -197,9 +198,8 @@ pub(crate) fn read_all_attention_in_and_gate_weights(
         input_channels,
         need_attn_gate,
         need_attn_in,
-        gate_layer_indices: Vec::new(),
-        gate_matrices: Vec::new(),
-        gate_output_channels: None,
+        gdn_gate_output_channels: None,
+        gate_candidates: Vec::new(),
         attn_in_widths: Vec::with_capacity(layer_count),
         attn_in_matrices: Vec::with_capacity(layer_count),
     };
@@ -216,9 +216,8 @@ pub(crate) fn read_all_attention_in_and_gate_weights(
         Some(build_extracted_attn_gate(
             layer_count,
             input_channels,
-            acc.gate_output_channels,
-            acc.gate_layer_indices,
-            acc.gate_matrices,
+            acc.gdn_gate_output_channels,
+            acc.gate_candidates,
         )?)
     } else {
         None
@@ -252,9 +251,8 @@ fn extract_one_attention_in_layer(
             ));
         }
         if acc.need_attn_gate {
-            acc.gate_output_channels = Some(acc.gate_output_channels.unwrap_or(z_out));
-            acc.gate_layer_indices.push(layer_index);
-            acc.gate_matrices.push(z.clone());
+            acc.gdn_gate_output_channels = Some(acc.gdn_gate_output_channels.unwrap_or(z_out));
+            acc.gate_candidates.push((layer_index, z_out, z.clone()));
         }
         if acc.need_attn_in {
             let (width, matrix) = concat_projections(
@@ -272,31 +270,120 @@ fn extract_one_attention_in_layer(
             acc.attn_in_widths.push(width);
             acc.attn_in_matrices.push(matrix);
         }
-    } else if acc.need_attn_in {
+    } else {
         let prefix = find_layer_prefix(weight_map, layer_index, "self_attn.q_proj")?;
-        let (width, matrix) = concat_projections(
+        let (q_weights, q_out, q_in) = cache.read_projection(
             source_directory,
             weight_map,
-            cache,
-            &prefix,
-            &["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"],
-            None,
+            &format!("{prefix}self_attn.q_proj"),
         )?;
-        acc.attn_in_widths.push(width);
-        acc.attn_in_matrices.push(matrix);
+        if q_in != acc.input_channels {
+            return Err(format!(
+                "layer {layer_index} self_attn.q_proj input_channels ({q_in}) != {}",
+                acc.input_channels
+            ));
+        }
+        if acc.need_attn_gate
+            && let Some((q_gate, gate_out)) = try_extract_deinterleaved_full_attn_q_gate(
+                source_directory,
+                weight_map,
+                cache,
+                &prefix,
+                &q_weights,
+                q_out,
+                q_in,
+            )?
+        {
+            acc.gate_candidates.push((layer_index, gate_out, q_gate));
+        }
+        if acc.need_attn_in {
+            let (kv_width, kv_matrix) = concat_projections(
+                source_directory,
+                weight_map,
+                cache,
+                &prefix,
+                &["self_attn.k_proj", "self_attn.v_proj"],
+                None,
+            )?;
+            let mut combined = q_weights;
+            combined.extend_from_slice(&kv_matrix);
+            acc.attn_in_widths.push(q_out + kv_width);
+            acc.attn_in_matrices.push(combined);
+        }
     }
     Ok(())
+}
+
+/// Extracts the de-interleaved `q_gate` half (`H_Q × [D gate]` rows) from
+/// Qwen's interleaved `self_attn.q_proj` (`H_Q × [D query | D gate]`) using
+/// `self_attn.q_norm.weight`'s `[D]` head dimension (#3687).
+pub(crate) fn deinterleave_q_gate_rows_f32(
+    q_proj_f32: &[f32],
+    q_out: usize,
+    in_channels: usize,
+    head_dim: usize,
+) -> Option<(Vec<f32>, usize)> {
+    let pair_rows = head_dim.checked_mul(2)?;
+    if head_dim == 0 || q_out == 0 || !q_out.is_multiple_of(pair_rows) {
+        return None;
+    }
+    let query_heads = q_out / pair_rows;
+    let gate_out = query_heads * head_dim;
+    let mut gate_f32 = Vec::with_capacity(gate_out * in_channels);
+    for head_index in 0..query_heads {
+        let gate_row_start = head_index * pair_rows + head_dim;
+        let start_elem = gate_row_start * in_channels;
+        let end_elem = (gate_row_start + head_dim) * in_channels;
+        gate_f32.extend_from_slice(&q_proj_f32[start_elem..end_elem]);
+    }
+    Some((gate_f32, gate_out))
+}
+
+fn try_extract_deinterleaved_full_attn_q_gate(
+    source_directory: &Path,
+    weight_map: &serde_json::Map<String, Value>,
+    cache: &mut ShardReadCache,
+    prefix: &str,
+    q_weights: &[f32],
+    q_out: usize,
+    q_in: usize,
+) -> Result<Option<(Vec<f32>, usize)>, String> {
+    let q_norm_key = format!("{prefix}self_attn.q_norm.weight");
+    if !weight_map.contains_key(&q_norm_key) {
+        return Ok(None);
+    }
+    let spec = lookup_tensor_spec(
+        source_directory,
+        weight_map,
+        &q_norm_key,
+        &mut cache.headers,
+    )?;
+    let Some(&head_dim) = spec.shape.first() else {
+        return Ok(None);
+    };
+    Ok(deinterleave_q_gate_rows_f32(
+        q_weights, q_out, q_in, head_dim,
+    ))
 }
 
 fn build_extracted_attn_gate(
     layer_count: usize,
     input_channels: usize,
-    gate_output_channels: Option<usize>,
-    layer_indices: Vec<usize>,
-    layer_matrices_f32: Vec<Vec<f32>>,
+    gdn_gate_output_channels: Option<usize>,
+    gate_candidates: Vec<(usize, usize, Vec<f32>)>,
 ) -> Result<ExtractedAttnGateWeights, String> {
-    let output_channels = gate_output_channels
+    let output_channels = gdn_gate_output_channels
         .ok_or_else(|| "source checkpoint has no GDN linear_attn.in_proj_z layers".to_owned())?;
+    let mut layer_indices = Vec::with_capacity(gate_candidates.len());
+    let mut layer_matrices_f32 = Vec::with_capacity(gate_candidates.len());
+    for (layer_index, out_c, matrix) in gate_candidates {
+        // Keep only uniform-shape layers matching GDN `in_proj_z` (`4,096` on
+        // Qwen4-35B-A3B) so `in_proj_z.mlpackage` remains one multifunction bundle.
+        if out_c == output_channels {
+            layer_indices.push(layer_index);
+            layer_matrices_f32.push(matrix);
+        }
+    }
     Ok(ExtractedAttnGateWeights {
         layer_count,
         input_channels,

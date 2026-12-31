@@ -107,7 +107,7 @@ impl Qwen3_5ModelBase {
         inputs: LinearAttentionProjectionInputs<'_>,
         performance_attribution: &mut crate::performance_attribution::PerformanceAttribution,
     ) -> Result<LinearAttentionFrontHalf, TextExecutionError> {
-        if let Some(async_gate) = self.try_prepare_async_linear_output_gate(
+        if let Some(async_gate) = self.try_prepare_async_output_gate(
             inputs.hidden_states,
             inputs.token_count,
             inputs.decoder_layer_index,
@@ -207,41 +207,33 @@ impl Qwen3_5ModelBase {
         combined: MlxArray,
         (qkv_width, update_width, decay_width, gate_width): (i32, i32, i32, i32),
     ) -> Result<ProjectedLinearAttentionInputs, TextExecutionError> {
+        let rt = &self.runtime;
         let update_end = qkv_width + update_width;
         let decay_end = update_end + decay_width;
-        let gate_end = decay_end + gate_width;
         Ok(ProjectedLinearAttentionInputs {
             mixed_queries_keys_values: tensor_slicing::slice_last_dimension(
-                &self.runtime,
-                &combined,
-                0,
-                qkv_width,
+                rt, &combined, 0, qkv_width,
             )?,
             output_gate: tensor_slicing::slice_last_dimension(
-                &self.runtime,
+                rt,
                 &combined,
                 decay_end,
-                gate_end,
+                decay_end + gate_width,
             )?,
             update_logits: tensor_slicing::slice_last_dimension(
-                &self.runtime,
-                &combined,
-                qkv_width,
-                update_end,
+                rt, &combined, qkv_width, update_end,
             )?,
             decay_inputs: tensor_slicing::slice_last_dimension(
-                &self.runtime,
-                &combined,
-                update_end,
-                decay_end,
+                rt, &combined, update_end, decay_end,
             )?,
             fused_combined_source: Some((combined, decay_end)),
         })
     }
 
-    /// Prepares and flushes `CB1` for concurrent ANE `in_proj_z` overlap on one
-    /// GDN layer when active for `(decoder_layer_index, token_count)`.
-    pub(in crate::model) fn try_prepare_async_linear_output_gate(
+    /// Prepares and flushes `CB1` for concurrent ANE output-gate overlap
+    /// (`in_proj_z` on GDN layers, `q_gate` on full-attention layers) when
+    /// active for `(decoder_layer_index, token_count)` (#3662, #3687).
+    pub fn try_prepare_async_output_gate(
         &self,
         hidden_states: &MlxArray,
         token_count: i32,
@@ -259,7 +251,7 @@ impl Qwen3_5ModelBase {
             return Ok(None);
         };
         PendingAneOverlapPlan::from_prepare_result(
-            "ANE in_proj_z CB1 prepare",
+            "ANE output-gate CB1 prepare",
             decoder_layer_index,
             offloaded_tokens,
             token_count,
@@ -358,21 +350,12 @@ impl Qwen3_5ModelBase {
         let rates = self.quantized_linear(hidden_states, combined_rates)?;
         let update_end = fused.update_rate_width;
         let decay_end = update_end + fused.decay_interval_width;
+        let rt = &self.runtime;
         Ok(Some(LinearQkvAndRates {
             mixed_queries_keys_values,
             fused_qkv_backing: None,
-            update_logits: tensor_slicing::slice_last_dimension(
-                &self.runtime,
-                &rates,
-                0,
-                update_end,
-            )?,
-            decay_inputs: tensor_slicing::slice_last_dimension(
-                &self.runtime,
-                &rates,
-                update_end,
-                decay_end,
-            )?,
+            update_logits: tensor_slicing::slice_last_dimension(rt, &rates, 0, update_end)?,
+            decay_inputs: tensor_slicing::slice_last_dimension(rt, &rates, update_end, decay_end)?,
         }))
     }
 
@@ -387,54 +370,23 @@ impl Qwen3_5ModelBase {
         linear_attention_weights: &Qwen3_5LinearAttentionWeights,
         cb2_roots: &[&MlxArray],
     ) -> Result<MlxArray, TextExecutionError> {
-        self.runtime.async_eval_arrays(cb2_roots)?;
-        let ane_gate = match plan
-            .prepared
-            .dispatch_after_gpu_enqueue(&self.runtime)
-            .and_then(|pending| pending.join_output(&self.runtime, hidden_states.dtype()))
-        {
-            Ok(output_gate) => Some(output_gate),
-            Err(error) if plan.is_fail_closed => {
-                return Err(TextExecutionError::TextModelForward {
-                    description: format!(
-                        "fail-closed ANE in_proj_z overlap failed at layer {decoder_layer_index}: {error}"
-                    ),
-                });
-            }
-            Err(error) => {
-                tracing::warn!(
-                    decoder_layer_index,
-                    error = %error,
-                    "ANE in_proj_z overlap failed; falling back to GPU output gate"
-                );
-                None
-            }
-        };
-        let flat_gate = match ane_gate {
-            Some(ane_gate) if plan.offloaded_tokens == plan.token_count => ane_gate,
-            Some(ane_gate) => {
-                let tail_hidden = slice_trailing_tokens(
-                    &self.runtime,
-                    hidden_states,
-                    plan.offloaded_tokens,
-                    plan.token_count,
-                )?;
-                let tail_gate = self.project_linear_output_gate_gpu_fallback(
-                    &tail_hidden,
-                    linear_attention_weights,
-                )?;
-                self.runtime.concatenate_axis(&[&ane_gate, &tail_gate], 1)?
-            }
-            None => self
-                .project_linear_output_gate_gpu_fallback(hidden_states, linear_attention_weights)?,
-        };
+        let token_count = plan.token_count;
+        let flat_gate = join_async_ane_output_gate_flat(
+            &self.runtime,
+            plan,
+            decoder_layer_index,
+            "ANE in_proj_z overlap",
+            hidden_states,
+            cb2_roots,
+            |hidden| self.project_linear_output_gate_gpu_fallback(hidden, linear_attention_weights),
+        )?;
         let linear_value_head_count = self.config.linear_value_head_count() as i32;
         let linear_head_dimension = self.config.linear_key_head_dimension() as i32;
         Ok(self.runtime.reshape(
             &flat_gate,
             &[
                 -1,
-                plan.token_count,
+                token_count,
                 linear_value_head_count,
                 linear_head_dimension,
             ],
@@ -688,4 +640,52 @@ pub fn slice_trailing_tokens(
         &[shape[0], total_tokens, shape[2]],
         &[1, 1, 1],
     )?)
+}
+
+/// Shared `CB2` flush + ANE output-gate dispatch/join + trailing-token GPU
+/// fallback used by both GDN `in_proj_z` (#3662) and full-attention `q_gate`
+/// (#3687) concurrent overlap paths.
+pub(in crate::model) fn join_async_ane_output_gate_flat<GpuFallbackFn>(
+    runtime: &runtime_integration::MlxRuntime,
+    plan: PendingAneOverlapPlan,
+    decoder_layer_index: usize,
+    stage_label: &str,
+    hidden_states: &MlxArray,
+    cb2_roots: &[&MlxArray],
+    gpu_fallback: GpuFallbackFn,
+) -> Result<MlxArray, TextExecutionError>
+where
+    GpuFallbackFn: FnOnce(&MlxArray) -> Result<MlxArray, TextExecutionError>,
+{
+    runtime.async_eval_arrays(cb2_roots)?;
+    let ane_gate = match plan
+        .prepared
+        .dispatch_after_gpu_enqueue(runtime)
+        .and_then(|pending| pending.join_output(runtime, hidden_states.dtype()))
+    {
+        Ok(output_gate) => Some(output_gate),
+        Err(error) => {
+            handle_ane_prefill_error(
+                stage_label,
+                decoder_layer_index,
+                plan.is_fail_closed,
+                &error,
+            )?;
+            None
+        }
+    };
+    match ane_gate {
+        Some(ane_gate) if plan.offloaded_tokens == plan.token_count => Ok(ane_gate),
+        Some(ane_gate) => {
+            let tail_hidden = slice_trailing_tokens(
+                runtime,
+                hidden_states,
+                plan.offloaded_tokens,
+                plan.token_count,
+            )?;
+            let tail_gate = gpu_fallback(&tail_hidden)?;
+            Ok(runtime.concatenate_axis(&[&ane_gate, &tail_gate], 1)?)
+        }
+        None => gpu_fallback(hidden_states),
+    }
 }

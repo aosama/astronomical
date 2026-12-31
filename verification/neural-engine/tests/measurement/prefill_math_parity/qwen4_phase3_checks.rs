@@ -4,6 +4,17 @@
 
 use astronomical_neural_engine_research::numerical_comparison::compare_values;
 use mlx_bridge::MlxArray;
+use neural_engine::documents::attention_in::{
+    AttentionInBuildOptions, AttentionInLayerSpec, attention_in_multifunction_package,
+};
+use neural_engine::documents::mixer_out::{
+    MixerOutBuildOptions, MixerOutShape, mixer_out_multifunction_package,
+};
+use neural_engine::documents::package_layout::MlProgramPackageContents;
+use neural_engine::documents::shared_expert::{
+    SharedExpertBuildOptions, SharedExpertLayerWeights, SharedExpertShape,
+    shared_expert_multifunction_package,
+};
 use qwen35::qwen3_5_core::model::attention::attention_in_engine::{
     AneOverlapTileRequest, AttentionInEngine, FullAttentionInRequest,
 };
@@ -26,12 +37,13 @@ use super::qwen4_phase0_model::{
 use super::qwen4_phase2_mixer_out::run_full_40_layer_forward_with_sync;
 use super::qwen4_phase3_dual_engine::{
     BYTES_PER_GIB, CompiledPhase3Packages, Phase3Mode, TILE_TOKENS, attach_mode,
-    detach_all_ane_prefill_engines, load_attn_in, load_in_proj_z, load_shared_expert,
+    detach_all_ane_prefill_engines, load_attn_in, load_in_proj_z_40l, load_shared_expert,
 };
 
 struct IsolatedCosineTracker {
     min_se: f64,
     min_z: f64,
+    min_q_gate: f64,
     min_attn_gdn: f64,
     min_attn_full: f64,
 }
@@ -48,11 +60,12 @@ pub(super) fn verify_isolated_layer_cosines(
     let mut decoder_state = prepare_fresh_qwen4_state(model, parity_tokens);
     let mut lanes = embed_initial_lanes(model, parity_tokens);
     let (se_engine, _, _) = load_shared_expert(model, packages, false);
-    let (z_engine, _, _) = load_in_proj_z(model, packages, false);
+    let (z_engine, _, _) = load_in_proj_z_40l(model, packages, false);
     let (attn_engine, _, _) = load_attn_in(model, packages, false);
     let mut tracker = IsolatedCosineTracker {
         min_se: 1.0,
         min_z: 1.0,
+        min_q_gate: 1.0,
         min_attn_gdn: 1.0,
         min_attn_full: 1.0,
     };
@@ -99,11 +112,16 @@ pub(super) fn verify_isolated_layer_cosines(
         lanes = advance_one_qwen4_moe_layer(model, moe, &ff_read, layer_index);
     }
     eprintln!(
-        "[qwen4-phase3] ISOLATED SINGLE-LAYER COSINE (L0..L3, T=512): SharedExpert={:.6} | in_proj_z={:.6} | AttnIN_GDN={:.6} | AttnIN_Full={:.6}",
-        tracker.min_se, tracker.min_z, tracker.min_attn_gdn, tracker.min_attn_full,
+        "[qwen4-phase3] ISOLATED SINGLE-LAYER COSINE (L0..L3, T=512): SharedExpert={:.6} | in_proj_z={:.6} | full_q_gate={:.6} | AttnIN_GDN={:.6} | AttnIN_Full={:.6}",
+        tracker.min_se,
+        tracker.min_z,
+        tracker.min_q_gate,
+        tracker.min_attn_gdn,
+        tracker.min_attn_full,
     );
     assert!(tracker.min_se >= 0.999, "SharedExpert cosine < 0.999");
     assert!(tracker.min_z >= 0.999, "in_proj_z cosine < 0.999");
+    assert!(tracker.min_q_gate >= 0.9999, "full_q_gate cosine < 0.9999");
     assert!(tracker.min_attn_gdn >= 0.999, "AttnIN_GDN cosine < 0.999");
     assert!(tracker.min_attn_full >= 0.999, "AttnIN_Full cosine < 0.999");
 }
@@ -172,6 +190,7 @@ fn compare_layer_attention_in(
         ),
         Qwen3_5AttentionWeights::Full(full) => compare_full_attention_in(
             model,
+            z_engine,
             attn_engine,
             layer_index,
             attn_in,
@@ -180,6 +199,24 @@ fn compare_layer_attention_in(
             tracker,
         ),
     }
+}
+
+fn run_isolated_ane_gate(
+    runtime: &runtime_integration::MlxRuntime,
+    z_engine: &NeuralEngineAttnGateOverlap,
+    layer_index: usize,
+    attn_in: &MlxArray,
+) -> MlxArray {
+    z_engine
+        .prepare_linear_gate_cb1(AneOverlapTileRequest {
+            runtime,
+            layer_index,
+            hidden_states: attn_in,
+            tile_count: 1,
+        })
+        .and_then(|p| p.dispatch_after_gpu_enqueue(runtime))
+        .and_then(|p| p.join_output(runtime, attn_in.dtype()))
+        .expect("isolated ANE output gate")
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -197,16 +234,7 @@ fn compare_linear_attention_in(
     let gpu_z = model
         .quantized_linear(attn_in, &linear.output_gate_projection)
         .expect("GPU Z");
-    let ane_z = z_engine
-        .prepare_linear_gate_cb1(AneOverlapTileRequest {
-            runtime,
-            layer_index,
-            hidden_states: attn_in,
-            tile_count: 1,
-        })
-        .and_then(|p| p.dispatch_after_gpu_enqueue(runtime))
-        .and_then(|p| p.join_output(runtime, attn_in.dtype()))
-        .expect("isolated ANE Z");
+    let ane_z = run_isolated_ane_gate(runtime, z_engine, layer_index, attn_in);
     tracker.min_z = tracker.min_z.min(cosine_mlx(runtime, &gpu_z, &ane_z));
     let qkv = model
         .quantized_linear(attn_in, &linear.input_queries_keys_values_projection)
@@ -235,8 +263,10 @@ fn compare_linear_attention_in(
         .min(cosine_mlx(runtime, &gpu_all, &ane_all));
 }
 
+#[allow(clippy::too_many_arguments)]
 fn compare_full_attention_in(
     model: &Qwen3_5TextModel,
+    z_engine: &NeuralEngineAttnGateOverlap,
     attn_engine: &NeuralEngineAttentionInOffload,
     layer_index: usize,
     attn_in: &MlxArray,
@@ -248,6 +278,28 @@ fn compare_full_attention_in(
     let q = model
         .quantized_linear(attn_in, &full.query_projection)
         .unwrap();
+    let head_dim = model.config.head_dimension() as i32;
+    let query_heads = model.config.query_head_count() as i32;
+    let q_4d = runtime
+        .reshape(&q, &[1, TILE_TOKENS as i32, query_heads, 2 * head_dim])
+        .unwrap();
+    let gpu_q_gate = runtime
+        .reshape(
+            &runtime
+                .slice(
+                    &q_4d,
+                    &[0, 0, 0, head_dim],
+                    &[1, TILE_TOKENS as i32, query_heads, 2 * head_dim],
+                    &[1, 1, 1, 1],
+                )
+                .unwrap(),
+            &[1, TILE_TOKENS as i32, query_heads * head_dim],
+        )
+        .unwrap();
+    let ane_q_gate = run_isolated_ane_gate(runtime, z_engine, layer_index, attn_in);
+    tracker.min_q_gate = tracker
+        .min_q_gate
+        .min(cosine_mlx(runtime, &gpu_q_gate, &ane_q_gate));
     let k = model
         .quantized_linear(attn_in, &full.key_projection)
         .unwrap();
@@ -282,7 +334,7 @@ pub(super) fn verify_zero_decode_overhead(
     let gpu_t1_a1 = measure_steady_forward_ms(model, t1, 16);
     let gpu_w16_a1 = measure_steady_forward_ms(model, w16, 12);
 
-    let _ = attach_mode(model, packages, Phase3Mode::ConcurrentOverlap, false);
+    let _ = attach_mode(model, packages, Phase3Mode::ConcurrentOverlap40L, false);
     let co_t1 = measure_steady_forward_ms(model, t1, 16);
     let co_w16 = measure_steady_forward_ms(model, w16, 12);
     assert_eq!(
@@ -405,10 +457,11 @@ pub(super) fn benchmark_all_modes_aba(
     bench_tokens: &[u32],
 ) {
     eprintln!(
-        "\n=== PHASE 3 (#3662) A-B-A 4,096-TOKEN DUAL-ENGINE PREFILL BENCHMARK ===\n\
-         Blobs: SE={:.3} GB | Z={:.3} GB | AttnIN={:.3} GB | MixOUT={:.3} GB",
+        "\n=== PHASE 3 (#3662/#3687) A-B-A 4,096-TOKEN DUAL-ENGINE PREFILL BENCHMARK ===\n\
+         Blobs: SE={:.3} GB | Z30={:.3} GB | Z40={:.3} GB | AttnIN={:.3} GB | MixOUT={:.3} GB",
         packages.shared_expert_blob_bytes as f64 / BYTES_PER_GIB,
         packages.in_proj_z_blob_bytes as f64 / BYTES_PER_GIB,
+        packages.in_proj_z_40l_blob_bytes as f64 / BYTES_PER_GIB,
         packages.attn_in_blob_bytes as f64 / BYTES_PER_GIB,
         packages.mixer_out_blob_bytes as f64 / BYTES_PER_GIB,
     );
@@ -450,4 +503,54 @@ pub(super) fn benchmark_all_modes_aba(
         );
     }
     eprintln!("========================================================================\n");
+}
+
+pub(super) fn build_all_phase3_mlpackages(
+    w: &super::qwen4_phase3_dual_engine::ExtractedPhase3Weights,
+) -> (
+    MlProgramPackageContents,
+    MlProgramPackageContents,
+    MlProgramPackageContents,
+    MlProgramPackageContents,
+    MlProgramPackageContents,
+) {
+    let se_specs: Vec<SharedExpertLayerWeights<'_>> = (0..w.layer_count)
+        .map(|idx| SharedExpertLayerWeights {
+            gate_projection_f32: &w.se_gates[idx],
+            up_projection_f32: &w.se_ups[idx],
+            down_projection_f32: &w.se_downs[idx],
+            output_gate_projection_f32: &w.se_out_gates[idx],
+        })
+        .collect();
+    let (_, se_pkg) = shared_expert_multifunction_package(
+        SharedExpertShape::new(w.hidden_size, w.shared_inter, TILE_TOKENS),
+        &se_specs,
+        SharedExpertBuildOptions::dense_fp16(),
+    )
+    .expect("build shared_expert.mlpackage");
+    let pre_w8 = MixerOutBuildOptions::pre_scaled_w8a8();
+    let build_mixer = |in_c, out_c, weights: &[Vec<f32>]| {
+        let refs: Vec<&[f32]> = weights.iter().map(Vec::as_slice).collect();
+        mixer_out_multifunction_package(MixerOutShape::new(in_c, out_c, TILE_TOKENS), &refs, pre_w8)
+            .expect("build mixer package")
+            .1
+    };
+    let z_pkg = build_mixer(w.hidden_size, w.gdn_gate_width, &w.in_proj_z_weights);
+    let z40_pkg = build_mixer(w.hidden_size, w.gdn_gate_width, &w.all_layer_gate_weights);
+    let attn_in_specs: Vec<AttentionInLayerSpec<'_>> = (0..w.layer_count)
+        .map(|idx| AttentionInLayerSpec {
+            layer_index: idx,
+            output_channels: w.attn_in_output_channels[idx],
+            weights_f32: &w.attn_in_weights[idx],
+        })
+        .collect();
+    let (_, attn_in_pkg) = attention_in_multifunction_package(
+        w.hidden_size,
+        TILE_TOKENS,
+        &attn_in_specs,
+        AttentionInBuildOptions::pre_scaled_w8a8(),
+    )
+    .expect("build attn_in.mlpackage");
+    let mixer_pkg = build_mixer(w.mixer_in_channels, w.hidden_size, &w.mixer_out_weights);
+    (se_pkg, z_pkg, z40_pkg, attn_in_pkg, mixer_pkg)
 }

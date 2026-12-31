@@ -141,16 +141,17 @@ impl crate::state::model_base_ext::Qwen4ModelRef<'_> {
         forward_options: SparseAttentionIndexerForwardOptions<'_>,
     ) -> Result<MlxArray, TextExecutionError> {
         let retain_tail_for_rewind = forward_options.retain_tail_for_rewind;
-        let (combined_qkv_and_indexer, precomputed_indexer_qk) = self
-            .project_fused_qkv_and_indexer(
-                Some(layer_index),
-                block_input,
-                attention_weights,
-                Some(indexer),
-            )?;
-        let inputs = self.rotated_attention_inputs_with_optional_combined(
+        let mut projected = self.project_fused_qkv_and_indexer(
+            Some(layer_index),
             block_input,
-            combined_qkv_and_indexer.as_ref(),
+            attention_weights,
+            Some(indexer),
+        )?;
+        let async_output_gate = projected.async_output_gate.take();
+        let inputs = self.rotated_full_attention_inputs_with_gate(
+            block_input,
+            projected.precomputed_qkv(),
+            async_output_gate,
             token_count,
             rope_offset_tokens,
             attention_weights,
@@ -158,7 +159,7 @@ impl crate::state::model_base_ext::Qwen4ModelRef<'_> {
         )?;
         let Some(sparse_plan) = self.prepare_sparse_attention_plan(
             block_input,
-            precomputed_indexer_qk.as_ref(),
+            projected.indexer_qk.as_ref(),
             indexer,
             indexer_state,
             rope_offset_tokens,
@@ -166,7 +167,7 @@ impl crate::state::model_base_ext::Qwen4ModelRef<'_> {
             forward_options,
         )?
         else {
-            return self.forward_full_attention_from_rotated_for_layer(
+            return self.forward_full_attention_from_rotated_with_gate(
                 Some(layer_index),
                 inputs,
                 attention_weights,
@@ -179,38 +180,31 @@ impl crate::state::model_base_ext::Qwen4ModelRef<'_> {
             rope_offset_tokens,
             architecture,
         };
-        let qkv = (
-            &inputs.rotated_queries,
-            &inputs.rotated_keys,
-            &inputs.transposed_values,
-        );
-        let attended = if let Some(session_handle) = offloaded_session
-            && session_handle
-                .try_borrow()
-                .ok()
-                .is_some_and(|session| session.has_offloaded_layer(layer_index as u16))
-        {
-            self.execute_offloaded_sparse_full_attention(
-                &forward_context,
-                qkv,
-                key_value_state,
-                &sparse_plan,
-                session_handle,
-                retain_tail_for_rewind,
-            )?
-        } else {
-            self.execute_split_sparse_full_attention(
-                &forward_context,
-                qkv,
-                key_value_state,
-                &sparse_plan,
+        let attended = self.execute_sparse_full_attention_plan(
+            &forward_context,
+            (
+                &inputs.rotated_queries,
+                &inputs.rotated_keys,
+                &inputs.transposed_values,
+            ),
+            key_value_state,
+            &sparse_plan,
+            super::sparse_attention_sub_blocks::SparseAttentionOffloadControls {
+                offloaded_session,
                 prefill_tail_warmup,
-            )?
-        };
+                retain_tail_for_rewind,
+            },
+        )?;
+        let resolved_output_gate = self.resolve_full_attention_output_gate(
+            inputs.output_gate,
+            Some(layer_index),
+            attention_weights,
+            &[&attended],
+        )?;
         self.project_gated_sparse_attention_output(
             Some(layer_index),
             &attended,
-            &inputs.output_gate,
+            &resolved_output_gate,
             token_count,
             attention_weights,
         )

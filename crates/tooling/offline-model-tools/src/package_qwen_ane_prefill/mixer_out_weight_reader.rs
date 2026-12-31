@@ -237,7 +237,7 @@ fn infer_affine_bits_and_group_size(
     None
 }
 
-fn lookup_tensor_spec(
+pub(crate) fn lookup_tensor_spec(
     source_directory: &Path,
     weight_map: &serde_json::Map<String, Value>,
     tensor_key: &str,

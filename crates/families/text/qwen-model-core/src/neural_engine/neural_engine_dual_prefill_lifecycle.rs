@@ -35,6 +35,7 @@ const ATTN_IN_SURFACE_BYTES: u64 = 52 * 1_024 * 1_024;
 
 const SHARED_EXPERT_FLOPS_PERCENT: u32 = 4;
 const CONCURRENT_OVERLAP_FLOPS_PERCENT: u32 = 14;
+const CONCURRENT_OVERLAP_ALL_LAYERS_FLOPS_PERCENT: u32 = 17;
 const ATTN_IN_FLOPS_PERCENT: u32 = 33;
 const ATTN_IN_PLUS_SHARED_EXPERT_FLOPS_PERCENT: u32 = 37;
 
@@ -120,7 +121,11 @@ pub(crate) fn attach_concurrent_overlap_mode(
             shared_expert.weight_encoding.wire_label(),
             attn_gate.weight_encoding.wire_label()
         );
-        flops_percent = CONCURRENT_OVERLAP_FLOPS_PERCENT;
+        flops_percent = if attn_gate.layer_indices.len() >= sidecar.manifest.layer_count {
+            CONCURRENT_OVERLAP_ALL_LAYERS_FLOPS_PERCENT
+        } else {
+            CONCURRENT_OVERLAP_FLOPS_PERCENT
+        };
         model.optional_accelerators.attention_in_engine = Some(Box::new(gate_engine));
     }
     model.optional_accelerators.shared_expert_overlap_engine = Some(Box::new(se_engine));

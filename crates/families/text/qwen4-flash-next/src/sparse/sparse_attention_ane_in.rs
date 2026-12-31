@@ -1,21 +1,144 @@
-//! Apple Neural Engine `Attention-IN` Thermal Offload helper (`2,048 -> 9,216`
-//! `[q; k; v]`) for Qwen4 sparse full-attention layers, keeping the compact
-//! `640`-row `index_qk_proj` on GPU for exact QSA top-K block selection (#3662).
+//! Apple Neural Engine full-attention input offload helpers for Qwen4 sparse
+//! full-attention layers:
+//! - **Thermal Offload (`attn_in.mlpackage`, #3662):** runs `[q; k; v]`
+//!   (`2,048 -> 9,216`) synchronously on ANE while keeping `index_qk_proj`
+//!   (`640` rows) on GPU.
+//! - **Concurrent Overlap (`in_proj_z.mlpackage`, #3687):** prepares and
+//!   flushes `CB1` for `q_gate` (`2,048 -> 4,096`) on ANE while GPU projects
+//!   only the zero-copy `[0..5,760]` prefix (`[q_queries; k; v; index_qk]`) and
+//!   runs QK-Norm/RoPE (`GATE_COL_OFFSET = -1`) + indexer + SDPA (`CB2`).
 
 use mlx_bridge::MlxArray;
+use qwen_model_core::model::gated_delta_layers::gated_delta_ane_prefill::PendingAneOverlapPlan;
 use qwen_model_core::model_math::decoder_layer_weights::Qwen3_5FullAttentionWeights;
+use qwen_model_core::model_math::fused_norm_rope_and_gate::FusedQkvGateLayout;
+use qwen_model_core::model_math::fused_projections::FusedFullAttentionQkv;
+use qwen_model_core::model_math::tensor_slicing;
 use text_generation::execution_error::TextExecutionError;
 
 use crate::state::layer_weights::SparseAttentionIndexerWeights;
 
-/// Precomputed ANE `[q; k; v]` + GPU `index_qk_proj` outputs for a sparse
-/// full-attention layer.
-pub(super) struct SparseAnePrecomputedQkv {
-    pub(super) combined_qkv: Option<MlxArray>,
+/// Precomputed QKV + indexer projection outputs paired with optional concurrent
+/// ANE `q_gate` overlap state for one sparse full-attention layer.
+pub(super) struct SparseProjectedQkv {
+    pub(super) combined_qkv: Option<(MlxArray, FusedQkvGateLayout)>,
     pub(super) indexer_qk: Option<MlxArray>,
+    pub(super) async_output_gate: Option<PendingAneOverlapPlan>,
+}
+
+impl SparseProjectedQkv {
+    pub(super) fn precomputed_qkv(
+        &self,
+    ) -> Option<qwen_model_core::model::full_attention::PrecomputedFullAttentionQkv<'_>> {
+        self.combined_qkv.as_ref().map(|(combined, layout)| {
+            qwen_model_core::model::full_attention::PrecomputedFullAttentionQkv {
+                combined_qkv: combined,
+                gate_layout: *layout,
+            }
+        })
+    }
 }
 
 impl crate::state::model_base_ext::Qwen4ModelRef<'_> {
+    /// Launches concurrent ANE `q_gate` (`in_proj_z.mlpackage`) overlap on a
+    /// full-attention layer when `AttentionInEngine` holds a slot for
+    /// `layer_index`, projecting only the zero-copy `[q_queries; k; v; index_qk]`
+    /// prefix (`5,760` rows) on GPU when `fused_qkv_projection` is de-interleaved
+    /// (#3687).
+    pub(super) fn try_prepare_async_full_attention_gate_and_prefix(
+        &self,
+        layer_index: Option<usize>,
+        block_input: &MlxArray,
+        attention_weights: &Qwen3_5FullAttentionWeights,
+    ) -> Result<Option<SparseProjectedQkv>, TextExecutionError> {
+        let Some(layer_index) = layer_index else {
+            return Ok(None);
+        };
+        let shape = block_input.shape();
+        if shape.len() != 3 || shape[0] != 1 {
+            return Ok(None);
+        }
+        let token_count = shape[1];
+        let Some(async_gate) =
+            self.try_prepare_async_output_gate(block_input, token_count, layer_index)?
+        else {
+            return Ok(None);
+        };
+        if let Some(fused_qkv) = &attention_weights.fused_qkv_projection
+            && fused_qkv.is_gate_deinterleaved()
+            && let Some(prefix_proj) = fused_qkv.combined.slice_bound_output_rows(
+                &self.runtime,
+                0,
+                fused_qkv.qkv_and_indexer_prefix_width(),
+            )?
+        {
+            let combined_prefix = self.quantized_linear(block_input, &prefix_proj)?;
+            let indexer_qk = if fused_qkv.indexer_qk_width > 0 {
+                let offset = fused_qkv.indexer_qk_row_offset();
+                Some(tensor_slicing::slice_last_dimension(
+                    &self.runtime,
+                    &combined_prefix,
+                    offset,
+                    offset + fused_qkv.indexer_qk_width,
+                )?)
+            } else {
+                None
+            };
+            return Ok(Some(SparseProjectedQkv {
+                combined_qkv: Some((combined_prefix, FusedQkvGateLayout::OmittedForAsyncAneGate)),
+                indexer_qk,
+                async_output_gate: Some(async_gate),
+            }));
+        }
+        // Unfused checkpoints (or legacy interleaved fusion) still exercise
+        // ANE `q_gate` overlap for parity while projecting GPU Q/K/V normally.
+        let mut fallback =
+            self.project_standard_fused_qkv_and_indexer(block_input, attention_weights)?;
+        fallback.async_output_gate = Some(async_gate);
+        Ok(Some(fallback))
+    }
+
+    /// Standard GPU fused `[q; k; v; index_qk; (q_gate)]` projection when no
+    /// ANE `Attention-IN` or async `q_gate` offload is active.
+    pub(super) fn project_standard_fused_qkv_and_indexer(
+        &self,
+        block_input: &MlxArray,
+        attention_weights: &Qwen3_5FullAttentionWeights,
+    ) -> Result<SparseProjectedQkv, TextExecutionError> {
+        let Some(fused_qkv) = &attention_weights.fused_qkv_projection else {
+            return Ok(SparseProjectedQkv {
+                combined_qkv: None,
+                indexer_qk: None,
+                async_output_gate: None,
+            });
+        };
+        if fused_qkv.indexer_qk_width <= 0 {
+            return Ok(SparseProjectedQkv {
+                combined_qkv: None,
+                indexer_qk: None,
+                async_output_gate: None,
+            });
+        }
+        let combined = self.quantized_linear(block_input, &fused_qkv.combined)?;
+        let indexer_start = fused_qkv.indexer_qk_row_offset();
+        let indexer_qk = tensor_slicing::slice_last_dimension(
+            &self.runtime,
+            &combined,
+            indexer_start,
+            indexer_start + fused_qkv.indexer_qk_width,
+        )?;
+        let gate_layout = fused_qkv
+            .output_gate_row_offset()
+            .map_or(FusedQkvGateLayout::Interleaved, |offset| {
+                FusedQkvGateLayout::DeinterleavedAtOffset(offset)
+            });
+        Ok(SparseProjectedQkv {
+            combined_qkv: Some((combined, gate_layout)),
+            indexer_qk: Some(indexer_qk),
+            async_output_gate: None,
+        })
+    }
+
     /// Attempts to offload `[q; k; v]` onto ANE while computing `index_qk_proj`
     /// on GPU via zero-copy row slicing of the fused weight matrix (or the
     /// standalone indexer weight on unfused checkpoints).
@@ -25,13 +148,13 @@ impl crate::state::model_base_ext::Qwen4ModelRef<'_> {
         block_input: &MlxArray,
         attention_weights: &Qwen3_5FullAttentionWeights,
         indexer: Option<&SparseAttentionIndexerWeights>,
-    ) -> Result<Option<SparseAnePrecomputedQkv>, TextExecutionError> {
+    ) -> Result<Option<SparseProjectedQkv>, TextExecutionError> {
         let Some((layer_index, engine, token_count, tile_count, offloaded_tokens)) =
             self.eligible_full_attention_in_plan(layer_index, block_input)
         else {
             return Ok(None);
         };
-        let qkv_width = full_attention_qkv_width(self, attention_weights);
+        let qkv_width = full_attention_interleaved_qkv_width(self, attention_weights);
         let shape = block_input.shape();
         let ane_input = if offloaded_tokens == token_count {
             block_input.retain()?
@@ -73,19 +196,19 @@ impl crate::state::model_base_ext::Qwen4ModelRef<'_> {
                 &[1, token_count, shape[2]],
                 &[1, 1, 1],
             )?;
-            let tail_qkv =
-                self.project_full_qkv_only_on_gpu(&tail_input, attention_weights, qkv_width)?;
+            let tail_qkv = self.project_interleaved_qkv_tail_on_gpu(
+                &tail_input,
+                attention_weights,
+                qkv_width,
+            )?;
             self.runtime.concatenate_axis(&[&ane_qkv, &tail_qkv], 1)?
         };
-        let indexer_qk = self.project_indexer_qk_only_on_gpu(
-            block_input,
-            attention_weights,
-            indexer,
-            qkv_width,
-        )?;
-        Ok(Some(SparseAnePrecomputedQkv {
-            combined_qkv: Some(combined_qkv),
+        let indexer_qk =
+            self.project_indexer_qk_only_on_gpu(block_input, attention_weights, indexer)?;
+        Ok(Some(SparseProjectedQkv {
+            combined_qkv: Some((combined_qkv, FusedQkvGateLayout::Interleaved)),
             indexer_qk,
+            async_output_gate: None,
         }))
     }
 
@@ -125,19 +248,27 @@ impl crate::state::model_base_ext::Qwen4ModelRef<'_> {
         ))
     }
 
-    fn project_full_qkv_only_on_gpu(
+    fn project_interleaved_qkv_tail_on_gpu(
         &self,
         hidden_states: &MlxArray,
         attention_weights: &Qwen3_5FullAttentionWeights,
         qkv_width: i32,
     ) -> Result<MlxArray, TextExecutionError> {
-        if let Some(fused_qkv) = &attention_weights.fused_qkv_projection
-            && let Some(qkv_only) =
+        if let Some(fused_qkv) = &attention_weights.fused_qkv_projection {
+            if let Some(gate_offset) = fused_qkv.output_gate_row_offset() {
+                return self.project_and_reinterleave_qkv_tail(
+                    hidden_states,
+                    fused_qkv,
+                    gate_offset,
+                );
+            }
+            if let Some(qkv_only) =
                 fused_qkv
                     .combined
                     .slice_bound_output_rows(&self.runtime, 0, qkv_width)?
-        {
-            return self.quantized_linear(hidden_states, &qkv_only);
+            {
+                return self.quantized_linear(hidden_states, &qkv_only);
+            }
         }
         let queries = self.quantized_linear(hidden_states, &attention_weights.query_projection)?;
         let keys = self.quantized_linear(hidden_states, &attention_weights.key_projection)?;
@@ -147,18 +278,58 @@ impl crate::state::model_base_ext::Qwen4ModelRef<'_> {
             .concatenate_axis(&[&queries, &keys, &values], 2)?)
     }
 
+    fn project_and_reinterleave_qkv_tail(
+        &self,
+        hidden_states: &MlxArray,
+        fused_qkv: &FusedFullAttentionQkv,
+        gate_offset: i32,
+    ) -> Result<MlxArray, TextExecutionError> {
+        let combined = self.quantized_linear(hidden_states, &fused_qkv.combined)?;
+        let tail_tokens = hidden_states.shape()[1];
+        let query_heads = self.config.query_head_count() as i32;
+        let head_dim = self.config.head_dimension() as i32;
+        let q_only = tensor_slicing::slice_last_dimension(
+            &self.runtime,
+            &combined,
+            0,
+            fused_qkv.query_width,
+        )?;
+        let q_gate = tensor_slicing::slice_last_dimension(
+            &self.runtime,
+            &combined,
+            gate_offset,
+            gate_offset + fused_qkv.output_gate_width,
+        )?;
+        let kv_start = fused_qkv.query_width;
+        let kv_end = kv_start + fused_qkv.key_width + fused_qkv.value_width;
+        let kv_slice =
+            tensor_slicing::slice_last_dimension(&self.runtime, &combined, kv_start, kv_end)?;
+        let q_4d = self
+            .runtime
+            .reshape(&q_only, &[1, tail_tokens, query_heads, head_dim])?;
+        let gate_4d = self
+            .runtime
+            .reshape(&q_gate, &[1, tail_tokens, query_heads, head_dim])?;
+        let interleaved_q = self.runtime.reshape(
+            &self.runtime.concatenate_axis(&[&q_4d, &gate_4d], 3)?,
+            &[1, tail_tokens, query_heads * head_dim * 2],
+        )?;
+        Ok(self
+            .runtime
+            .concatenate_axis(&[&interleaved_q, &kv_slice], 2)?)
+    }
+
     fn project_indexer_qk_only_on_gpu(
         &self,
         block_input: &MlxArray,
         attention_weights: &Qwen3_5FullAttentionWeights,
         indexer: Option<&SparseAttentionIndexerWeights>,
-        qkv_width: i32,
     ) -> Result<Option<MlxArray>, TextExecutionError> {
         if let Some(fused_qkv) = &attention_weights.fused_qkv_projection
             && fused_qkv.indexer_qk_width > 0
             && let Some(indexer_slice) = fused_qkv.combined.slice_bound_output_rows(
                 &self.runtime,
-                qkv_width,
+                fused_qkv.indexer_qk_row_offset(),
                 fused_qkv.indexer_qk_width,
             )?
         {
@@ -174,12 +345,15 @@ impl crate::state::model_base_ext::Qwen4ModelRef<'_> {
     }
 }
 
-fn full_attention_qkv_width(
+fn full_attention_interleaved_qkv_width(
     model: &crate::state::model_base_ext::Qwen4ModelRef<'_>,
     attention_weights: &Qwen3_5FullAttentionWeights,
 ) -> i32 {
     if let Some(fused_qkv) = &attention_weights.fused_qkv_projection {
-        return fused_qkv.query_width + fused_qkv.key_width + fused_qkv.value_width;
+        return fused_qkv.query_width
+            + fused_qkv.output_gate_width
+            + fused_qkv.key_width
+            + fused_qkv.value_width;
     }
     let query_heads = model.config.query_head_count() as i32;
     let kv_heads = model.config.key_value_head_count() as i32;

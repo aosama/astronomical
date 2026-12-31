@@ -10,18 +10,13 @@ use crate::metal_kernels::{
     ASTRO_FAMILY_QWEN_MODEL_CORE_FUSED_QKV_NORM_ROPE_GATE,
     ASTRO_FAMILY_QWEN_MODEL_CORE_QK_NORM_ROPE, ASTRO_FAMILY_QWEN_MODEL_CORE_RMS_NORM_GATED_OUTPUT,
 };
+use crate::model_math::norms_and_rope::fused_qkv_norm_rope_dispatch::dispatch_fused_qkv_norm_rope_gate;
+pub use crate::model_math::norms_and_rope::fused_qkv_norm_rope_dispatch::{
+    FusedQkvGateLayout, FusedQkvNormRopeGateOutput, FusedQkvNormRopeRequest,
+};
 use crate::model_math::norms_and_rope::mixer_out_channel_major_kernels::{
     MixerOutChannelMajorKernels, validate_rms_norm_gated_output_inputs,
 };
-
-/// Outputs from one zero-copy fused QKV split + QK RMSNorm + RoPE + output-gate
-/// Metal launch over a contiguous `[q_and_gate; k; v; ...]` projection buffer.
-pub struct FusedQkvNormRopeGateOutput {
-    pub rotated_queries: MlxArray,
-    pub rotated_keys: MlxArray,
-    pub transposed_values: MlxArray,
-    pub output_gate: MlxArray,
-}
 
 /// Pre-declared fused Metal kernels and constant parameter buffers owned by
 /// `Qwen3_5ModelBase` so hot decoder layers never recreate Metal kernel
@@ -212,22 +207,12 @@ impl FusedNormRopeAndGateKernels {
     }
 
     /// Zero-copy fused QKV split + QK RMSNorm + head-first transpose + RoPE +
-    /// output-gate pack reading directly from a contiguous `[1, T, TOTAL_COLS]`
-    /// fused `[q_and_gate; k; v; ...]` projection output.
-    #[allow(clippy::too_many_arguments)]
+    /// optional output-gate pack reading directly from a contiguous
+    /// `[1, T, TOTAL_COLS]` full-attention projection output.
     pub fn try_fused_qkv_norm_rope_gate(
         &self,
         runtime: &MlxRuntime,
-        combined_qkv: &MlxArray,
-        query_heads: i32,
-        kv_heads: i32,
-        head_dim: i32,
-        query_norm_weight: &MlxArray,
-        key_norm_weight: &MlxArray,
-        token_position_offsets: Option<&MlxArray>,
-        rotary_dimension: i32,
-        rope_offset_tokens: i32,
-        cast_back_to_input_dtype: bool,
+        request: &FusedQkvNormRopeRequest<'_>,
     ) -> Result<Option<FusedQkvNormRopeGateOutput>, MlxRuntimeError> {
         if !self.is_metal_available {
             return Ok(None);
@@ -236,16 +221,7 @@ impl FusedNormRopeAndGateKernels {
             runtime,
             &self.fused_qkv_norm_rope_gate,
             &self.qk_norm_rope_params,
-            combined_qkv,
-            query_heads,
-            kv_heads,
-            head_dim,
-            query_norm_weight,
-            key_norm_weight,
-            token_position_offsets,
-            rotary_dimension,
-            rope_offset_tokens,
-            cast_back_to_input_dtype,
+            request,
         )
     }
 }
@@ -257,7 +233,7 @@ fn is_supported_half_or_float(dtype: MlxDtype) -> bool {
     )
 }
 
-fn prepare_rope_positions(
+pub(super) fn prepare_rope_positions(
     runtime: &MlxRuntime,
     token_count: i32,
     token_position_offsets: Option<&MlxArray>,
@@ -275,7 +251,7 @@ fn prepare_rope_positions(
     }
 }
 
-fn short_kernel_return_error(
+pub(super) fn short_kernel_return_error(
     operation: &'static str,
     description: &'static str,
 ) -> MlxRuntimeError {
@@ -285,14 +261,14 @@ fn short_kernel_return_error(
     }
 }
 
-struct QkNormRopeGeometry {
-    token_count: i32,
-    query_heads: i32,
-    kv_heads: i32,
-    head_dim: i32,
+pub(super) struct QkNormRopeGeometry {
+    pub(super) token_count: i32,
+    pub(super) query_heads: i32,
+    pub(super) kv_heads: i32,
+    pub(super) head_dim: i32,
 }
 
-fn qk_norm_rope_template_args(
+pub(super) fn qk_norm_rope_template_args(
     io_dtype: MlxDtype,
     weight_dtype: MlxDtype,
     geometry: &QkNormRopeGeometry,
@@ -310,7 +286,7 @@ fn qk_norm_rope_template_args(
     ]
 }
 
-fn are_qk_norm_rope_heads_valid(
+pub(super) fn are_qk_norm_rope_heads_valid(
     token_count: i32,
     query_heads: i32,
     kv_heads: i32,
@@ -353,7 +329,7 @@ fn validate_qk_norm_rope_dims(
     })
 }
 
-fn validate_qk_norm_rope_dtypes(
+pub(super) fn validate_qk_norm_rope_dtypes(
     queries: &MlxArray,
     keys: &MlxArray,
     query_norm_weight: &MlxArray,
@@ -477,166 +453,6 @@ fn dispatch_fused_qk_norm_rope(
             "kernel returned fewer than two output arrays",
         )),
     }
-}
-
-struct ValidatedFusedQkvGeometry {
-    geometry: QkNormRopeGeometry,
-    query_width: i32,
-    grid_head_blocks: i32,
-}
-
-#[allow(clippy::too_many_arguments)]
-fn validate_fused_qkv_norm_rope_gate_geometry(
-    combined_qkv: &MlxArray,
-    query_heads: i32,
-    kv_heads: i32,
-    head_dim: i32,
-    query_norm_weight: &MlxArray,
-    key_norm_weight: &MlxArray,
-    rotary_dimension: i32,
-    cast_back_to_input_dtype: bool,
-) -> Option<ValidatedFusedQkvGeometry> {
-    let combined_shape = combined_qkv.shape();
-    if combined_shape.len() != 3
-        || combined_shape[0] != 1
-        || !are_qk_norm_rope_heads_valid(
-            combined_shape[1],
-            query_heads,
-            kv_heads,
-            head_dim,
-            rotary_dimension,
-        )
-    {
-        return None;
-    }
-    let query_width = query_heads.checked_mul(head_dim)?;
-    let total_heads_in_combined = query_heads
-        .checked_mul(2)?
-        .checked_add(kv_heads.checked_mul(2)?)?;
-    let required_cols = total_heads_in_combined.checked_mul(head_dim)?;
-    let grid_head_blocks = query_heads.checked_add(kv_heads.checked_mul(2)?)?;
-    if combined_shape[2] < required_cols
-        || !validate_qk_norm_rope_dtypes(
-            combined_qkv,
-            combined_qkv,
-            query_norm_weight,
-            key_norm_weight,
-            head_dim,
-            cast_back_to_input_dtype,
-        )
-    {
-        return None;
-    }
-    Some(ValidatedFusedQkvGeometry {
-        geometry: QkNormRopeGeometry {
-            token_count: combined_shape[1],
-            query_heads,
-            kv_heads,
-            head_dim,
-        },
-        query_width,
-        grid_head_blocks,
-    })
-}
-
-fn fused_qkv_output_specs(
-    validated: &ValidatedFusedQkvGeometry,
-    io_dtype: MlxDtype,
-) -> [MlxMetalKernelOutput; 4] {
-    let g = &validated.geometry;
-    [
-        MlxMetalKernelOutput::new(vec![1, g.query_heads, g.token_count, g.head_dim], io_dtype),
-        MlxMetalKernelOutput::new(vec![1, g.kv_heads, g.token_count, g.head_dim], io_dtype),
-        MlxMetalKernelOutput::new(vec![1, g.kv_heads, g.token_count, g.head_dim], io_dtype),
-        MlxMetalKernelOutput::new(vec![1, g.token_count, validated.query_width], io_dtype),
-    ]
-}
-
-fn unpack_fused_qkv_outputs(
-    outputs: Vec<MlxArray>,
-) -> Result<Option<FusedQkvNormRopeGateOutput>, MlxRuntimeError> {
-    let mut output_iter = outputs.into_iter();
-    match (
-        output_iter.next(),
-        output_iter.next(),
-        output_iter.next(),
-        output_iter.next(),
-    ) {
-        (Some(rotated_queries), Some(rotated_keys), Some(transposed_values), Some(output_gate)) => {
-            Ok(Some(FusedQkvNormRopeGateOutput {
-                rotated_queries,
-                rotated_keys,
-                transposed_values,
-                output_gate,
-            }))
-        }
-        _ => Err(short_kernel_return_error(
-            "fused QKV split+Norm+RoPE+gate kernel",
-            "kernel returned fewer than four output arrays",
-        )),
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn dispatch_fused_qkv_norm_rope_gate(
-    runtime: &MlxRuntime,
-    kernel: &MlxMetalKernel,
-    params: &MlxArray,
-    combined_qkv: &MlxArray,
-    query_heads: i32,
-    kv_heads: i32,
-    head_dim: i32,
-    query_norm_weight: &MlxArray,
-    key_norm_weight: &MlxArray,
-    token_position_offsets: Option<&MlxArray>,
-    rotary_dimension: i32,
-    rope_offset_tokens: i32,
-    cast_back_to_input_dtype: bool,
-) -> Result<Option<FusedQkvNormRopeGateOutput>, MlxRuntimeError> {
-    let Some(validated) = validate_fused_qkv_norm_rope_gate_geometry(
-        combined_qkv,
-        query_heads,
-        kv_heads,
-        head_dim,
-        query_norm_weight,
-        key_norm_weight,
-        rotary_dimension,
-        cast_back_to_input_dtype,
-    ) else {
-        return Ok(None);
-    };
-    let geometry = &validated.geometry;
-    let Some((positions_array, use_positions)) = prepare_rope_positions(
-        runtime,
-        geometry.token_count,
-        token_position_offsets,
-        rope_offset_tokens,
-    )?
-    else {
-        return Ok(None);
-    };
-    let io_dtype = combined_qkv.dtype();
-    let outputs = runtime.apply_metal_kernel(
-        kernel,
-        &[
-            combined_qkv,
-            query_norm_weight,
-            key_norm_weight,
-            &positions_array,
-            params,
-        ],
-        &fused_qkv_output_specs(&validated, io_dtype),
-        [32, geometry.token_count, validated.grid_head_blocks],
-        [32, 1, 1],
-        &qk_norm_rope_template_args(
-            io_dtype,
-            query_norm_weight.dtype(),
-            geometry,
-            rotary_dimension,
-            use_positions,
-        ),
-    )?;
-    unpack_fused_qkv_outputs(outputs)
 }
 
 /// Largest token count where the fused GDN RMSNorm+output-gate Metal kernel

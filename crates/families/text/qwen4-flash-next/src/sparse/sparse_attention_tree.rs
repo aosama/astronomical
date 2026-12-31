@@ -60,11 +60,11 @@ impl crate::state::model_base_ext::Qwen4ModelRef<'_> {
         indexer_state: Option<&IndexerLayerState>,
         architecture: &Qwen4ExpArchitecture,
     ) -> Result<(MlxArray, TreeSparseAttentionRows), TextExecutionError> {
-        let (combined_qkv_and_indexer, precomputed_indexer_qk) =
+        let projected =
             self.project_fused_qkv_and_indexer(None, block_input, full_weights, Some(indexer))?;
         let inputs = self.rotated_attention_inputs_with_optional_combined(
             block_input,
-            combined_qkv_and_indexer.as_ref(),
+            projected.precomputed_qkv(),
             tree.row_count,
             0,
             full_weights,
@@ -81,7 +81,7 @@ impl crate::state::model_base_ext::Qwen4ModelRef<'_> {
         )?;
         let (attended, raw_indexer_keys) = self.attend_tree_sparse_or_dense(
             block_input,
-            precomputed_indexer_qk.as_ref(),
+            projected.indexer_qk.as_ref(),
             &inputs.rotated_queries,
             (&active_keys, &active_values),
             key_value_state,

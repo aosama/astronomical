@@ -1,7 +1,7 @@
 use mlx_bridge::MlxDtype;
 use serial_test::file_serial;
 
-use super::super::FusedNormRopeAndGateKernels;
+use super::super::{FusedNormRopeAndGateKernels, FusedQkvGateLayout, FusedQkvNormRopeRequest};
 use super::{composed_qk_norm_rope, max_abs_diff, test_runtime};
 
 #[test]
@@ -97,16 +97,19 @@ fn should_match_composed_fused_qkv_norm_rope_gate_across_dtypes_and_tree_positio
         let fused = kernels
             .try_fused_qkv_norm_rope_gate(
                 &runtime,
-                &combined,
-                query_heads,
-                kv_heads,
-                head_dim,
-                &q_weight,
-                &k_weight,
-                tree_positions.as_ref(),
-                rotary_dimension,
-                rope_offset,
-                true,
+                &FusedQkvNormRopeRequest {
+                    combined_qkv: &combined,
+                    query_heads,
+                    kv_heads,
+                    head_dim,
+                    query_norm_weight: &q_weight,
+                    key_norm_weight: &k_weight,
+                    token_position_offsets: tree_positions.as_ref(),
+                    rotary_dimension,
+                    rope_offset_tokens: rope_offset,
+                    cast_back_to_input_dtype: true,
+                    gate_layout: FusedQkvGateLayout::Interleaved,
+                },
             )
             .expect("fused qkv")
             .expect("eligible");
@@ -188,7 +191,11 @@ fn should_match_composed_fused_qkv_norm_rope_gate_across_dtypes_and_tree_positio
         let (_, q_rel) = max_abs_diff(&runtime, &fused.rotated_queries, &expected_queries);
         let (_, k_rel) = max_abs_diff(&runtime, &fused.rotated_keys, &expected_keys);
         let (v_abs, _) = max_abs_diff(&runtime, &fused.transposed_values, &expected_values);
-        let (g_abs, _) = max_abs_diff(&runtime, &fused.output_gate, &expected_gate);
+        let (g_abs, _) = max_abs_diff(
+            &runtime,
+            fused.output_gate.as_ref().expect("interleaved output gate"),
+            &expected_gate,
+        );
         assert!(
             q_rel < tolerance && k_rel < tolerance,
             "q_rel={q_rel} k_rel={k_rel}"
@@ -209,6 +216,20 @@ fn should_reject_ineligible_fused_qkv_norm_rope_gate_inputs() {
     let q_weight = runtime.ones(&[head_dim], MlxDtype::BFloat16).expect("qw");
     let k_weight = runtime.ones(&[head_dim], MlxDtype::BFloat16).expect("kw");
 
+    let make_req =
+        |combined_qkv, q_norm, k_norm, offsets, cast_back, gate_layout| FusedQkvNormRopeRequest {
+            combined_qkv,
+            query_heads,
+            kv_heads,
+            head_dim,
+            query_norm_weight: q_norm,
+            key_norm_weight: k_norm,
+            token_position_offsets: offsets,
+            rotary_dimension: 64,
+            rope_offset_tokens: 0,
+            cast_back_to_input_dtype: cast_back,
+            gate_layout,
+        };
     let narrow = runtime
         .zeros(&[1, 4, required_cols - 1], MlxDtype::BFloat16)
         .expect("narrow");
@@ -216,16 +237,14 @@ fn should_reject_ineligible_fused_qkv_norm_rope_gate_inputs() {
         kernels
             .try_fused_qkv_norm_rope_gate(
                 &runtime,
-                &narrow,
-                query_heads,
-                kv_heads,
-                head_dim,
-                &q_weight,
-                &k_weight,
-                None,
-                64,
-                0,
-                true,
+                &make_req(
+                    &narrow,
+                    &q_weight,
+                    &k_weight,
+                    None,
+                    true,
+                    FusedQkvGateLayout::Interleaved,
+                ),
             )
             .expect("narrow")
             .is_none()
@@ -238,16 +257,14 @@ fn should_reject_ineligible_fused_qkv_norm_rope_gate_inputs() {
         kernels
             .try_fused_qkv_norm_rope_gate(
                 &runtime,
-                &valid,
-                query_heads,
-                kv_heads,
-                head_dim,
-                &q_weight,
-                &k_weight,
-                Some(&wrong_positions),
-                64,
-                0,
-                true,
+                &make_req(
+                    &valid,
+                    &q_weight,
+                    &k_weight,
+                    Some(&wrong_positions),
+                    true,
+                    FusedQkvGateLayout::Interleaved,
+                ),
             )
             .expect("wrong pos")
             .is_none()
@@ -257,19 +274,228 @@ fn should_reject_ineligible_fused_qkv_norm_rope_gate_inputs() {
         kernels
             .try_fused_qkv_norm_rope_gate(
                 &runtime,
-                &valid,
-                query_heads,
-                kv_heads,
-                head_dim,
-                &f32_weight,
-                &f32_weight,
-                None,
-                64,
-                0,
-                false,
+                &make_req(
+                    &valid,
+                    &f32_weight,
+                    &f32_weight,
+                    None,
+                    false,
+                    FusedQkvGateLayout::Interleaved,
+                ),
             )
             .expect("promotion guard")
             .is_none()
+    );
+    let qkv_prefix = (query_heads + 2 * kv_heads) * head_dim;
+    for bad_offset in [
+        0,
+        qkv_prefix - 1,
+        required_cols - query_heads * head_dim + 1,
+    ] {
+        assert!(
+            kernels
+                .try_fused_qkv_norm_rope_gate(
+                    &runtime,
+                    &make_req(
+                        &valid,
+                        &q_weight,
+                        &k_weight,
+                        None,
+                        true,
+                        FusedQkvGateLayout::DeinterleavedAtOffset(bad_offset),
+                    ),
+                )
+                .expect("invalid deinterleaved offset")
+                .is_none()
+        );
+    }
+    let narrow_omitted = runtime
+        .zeros(&[1, 4, qkv_prefix - 1], MlxDtype::BFloat16)
+        .expect("narrow omitted");
+    assert!(
+        kernels
+            .try_fused_qkv_norm_rope_gate(
+                &runtime,
+                &make_req(
+                    &narrow_omitted,
+                    &q_weight,
+                    &k_weight,
+                    None,
+                    true,
+                    FusedQkvGateLayout::OmittedForAsyncAneGate,
+                ),
+            )
+            .expect("narrow omitted")
+            .is_none()
+    );
+}
+
+#[test]
+#[file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
+fn should_match_composed_deinterleaved_and_omitted_gate_fused_qkv_norm_rope() {
+    if !mlx_bridge::metal_is_available().unwrap_or(false) {
+        return;
+    }
+    let runtime = test_runtime();
+    let rope_base = 10_000_000.0_f32;
+    let rms_norm_epsilon = 1e-6_f32;
+    let kernels = FusedNormRopeAndGateKernels::declare(&runtime, rms_norm_epsilon, rope_base)
+        .expect("declare kernels");
+    let (query_heads, kv_heads, head_dim, rotary_dimension) = (16_i32, 2_i32, 256_i32, 64_i32);
+    let (q_only_width, kv_width) = (query_heads * head_dim, kv_heads * head_dim);
+    let gate_offset = q_only_width + 2 * kv_width + 640;
+    let total_cols = gate_offset + q_only_width + 64;
+    let (token_count, rope_offset) = (8_i32, 1_024_i32);
+
+    let combined = runtime
+        .random_normal(
+            &[1, token_count, total_cols],
+            MlxDtype::BFloat16,
+            0.0,
+            1.0,
+            &runtime.random_key(3_687).expect("key"),
+        )
+        .expect("combined");
+    let q_weight = runtime
+        .random_normal(
+            &[head_dim],
+            MlxDtype::BFloat16,
+            1.0,
+            0.2,
+            &runtime.random_key(3_688).expect("qn"),
+        )
+        .expect("qw");
+    let k_weight = runtime
+        .random_normal(
+            &[head_dim],
+            MlxDtype::BFloat16,
+            1.0,
+            0.2,
+            &runtime.random_key(3_689).expect("kn"),
+        )
+        .expect("kw");
+
+    let run_deinterleaved = |combined_qkv, gate_layout| {
+        kernels
+            .try_fused_qkv_norm_rope_gate(
+                &runtime,
+                &FusedQkvNormRopeRequest {
+                    combined_qkv,
+                    query_heads,
+                    kv_heads,
+                    head_dim,
+                    query_norm_weight: &q_weight,
+                    key_norm_weight: &k_weight,
+                    token_position_offsets: None,
+                    rotary_dimension,
+                    rope_offset_tokens: rope_offset,
+                    cast_back_to_input_dtype: true,
+                    gate_layout,
+                },
+            )
+            .expect("fused qkv")
+            .expect("eligible")
+    };
+    let deinterleaved = run_deinterleaved(
+        &combined,
+        FusedQkvGateLayout::DeinterleavedAtOffset(gate_offset),
+    );
+    let prefix_only = runtime
+        .slice(
+            &combined,
+            &[0, 0, 0],
+            &[1, token_count, gate_offset],
+            &[1, 1, 1],
+        )
+        .expect("prefix slice");
+    let omitted = run_deinterleaved(&prefix_only, FusedQkvGateLayout::OmittedForAsyncAneGate);
+    assert!(omitted.output_gate.is_none());
+
+    let slice_cols = |start, end| {
+        runtime
+            .slice(
+                &combined,
+                &[0, 0, start],
+                &[1, token_count, end],
+                &[1, 1, 1],
+            )
+            .expect("slice")
+    };
+    let queries = runtime
+        .reshape(
+            &slice_cols(0, q_only_width),
+            &[1, token_count, query_heads, head_dim],
+        )
+        .expect("q4");
+    let keys = runtime
+        .reshape(
+            &slice_cols(q_only_width, q_only_width + kv_width),
+            &[1, token_count, kv_heads, head_dim],
+        )
+        .expect("k4");
+    let values = runtime
+        .transpose_axes(
+            &runtime
+                .reshape(
+                    &slice_cols(q_only_width + kv_width, q_only_width + 2 * kv_width),
+                    &[1, token_count, kv_heads, head_dim],
+                )
+                .expect("v4"),
+            &[0, 2, 1, 3],
+        )
+        .expect("vt");
+    let expected_gate = slice_cols(gate_offset, gate_offset + q_only_width);
+    let (expected_queries, expected_keys) = composed_qk_norm_rope(
+        &runtime,
+        &queries,
+        &keys,
+        &q_weight,
+        &k_weight,
+        None,
+        rotary_dimension,
+        rope_offset,
+        rope_base,
+        rms_norm_epsilon,
+    );
+
+    let (_, q_rel) = max_abs_diff(&runtime, &deinterleaved.rotated_queries, &expected_queries);
+    let (_, k_rel) = max_abs_diff(&runtime, &deinterleaved.rotated_keys, &expected_keys);
+    let (v_abs, _) = max_abs_diff(&runtime, &deinterleaved.transposed_values, &values);
+    let (g_abs, _) = max_abs_diff(
+        &runtime,
+        deinterleaved
+            .output_gate
+            .as_ref()
+            .expect("deinterleaved gate"),
+        &expected_gate,
+    );
+    assert!(q_rel < 2.5e-2 && k_rel < 2.5e-2, "q={q_rel} k={k_rel}");
+    assert_eq!(v_abs, 0.0);
+    assert_eq!(g_abs, 0.0);
+
+    // Omitted-gate ANE prefix mode must be bit-identical to DeinterleavedAtOffset on Q, K, V.
+    assert_eq!(
+        max_abs_diff(
+            &runtime,
+            &omitted.rotated_queries,
+            &deinterleaved.rotated_queries
+        )
+        .0,
+        0.0
+    );
+    assert_eq!(
+        max_abs_diff(&runtime, &omitted.rotated_keys, &deinterleaved.rotated_keys).0,
+        0.0
+    );
+    assert_eq!(
+        max_abs_diff(
+            &runtime,
+            &omitted.transposed_values,
+            &deinterleaved.transposed_values
+        )
+        .0,
+        0.0
     );
 }
 
