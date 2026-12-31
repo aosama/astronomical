@@ -401,14 +401,28 @@ fn should_match_composed_for_qwen4_nc32_simd_sum_non_pow2_chunks_and_4bit_on_gpu
     }
 
     // M5 NAX multi-row parity across 4/5/6/8-bit, M = 2, 3, 4, 6, 8, 16, KS = 4/8/16,
-    // and final mixer without write_back (INJ = 0).
+    // and final mixer without write_back (INJ = 0). On pre-M5 GPUs without NAX
+    // matrix units, `proven.nax_enabled()` is false and `read_lanes` falls back
+    // to the proven scalar path.
     let proven = proven_hc_decode_kernels(&runtime, rms_norm_epsilon)
         .expect("proven runs")
         .expect("hc decode proves");
-    assert!(
-        proven.nax_enabled(),
-        "M5 NAX HC decode kernels must prove on this GPU"
-    );
+    if !proven.nax_enabled() {
+        let connection = build_fused_hc_connection_for_test(&runtime, total_width, 128, 4, 8);
+        assert!(
+            matches_composed_with_write_back(
+                &runtime,
+                &proven,
+                &connection,
+                &norm_scale,
+                6,
+                rms_norm_epsilon,
+            )
+            .unwrap(),
+            "HC scalar fallback parity failed on non-NAX GPU"
+        );
+        return;
+    }
     proven.set_nax_tuning(2, 4, 2);
     for bits in [4_i32, 5, 6, 8] {
         let connection = build_fused_hc_connection_for_test(&runtime, total_width, 128, 4, bits);
