@@ -555,27 +555,39 @@ fn validate_qwen_ane_prefill_sidecar_shape(
             "astronomical-ane-prefill.json has an unsupported format_version".to_owned(),
         ));
     }
-    let Some(mixer_out) = ane_prefill_document
-        .get("mixer_out")
-        .and_then(Value::as_object)
-    else {
+    // Accept any non-empty subset of supported ANE prefill slices (`mixer_out`
+    // thermal offload, `shared_expert` + `attn_gate` parallel prefill, or
+    // `attn_in`), validating that every declared slice's Core ML bundle exists
+    // in the remote manifest (#3698).
+    const SLICE_KEYS: [&str; 4] = ["mixer_out", "shared_expert", "attn_gate", "attn_in"];
+    let mut declared_slice_count = 0usize;
+    for slice_key in SLICE_KEYS {
+        let Some(slice_object) = ane_prefill_document
+            .get(slice_key)
+            .and_then(Value::as_object)
+        else {
+            continue;
+        };
+        declared_slice_count += 1;
+        let package_dir = slice_object
+            .get("package_file")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let compiled_dir = slice_object
+            .get("compiled_package_file")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let has_bundle = manifest_contains_directory(manifest_file_paths, package_dir)
+            || manifest_contains_directory(manifest_file_paths, compiled_dir);
+        if !has_bundle {
+            return Err(DownloadExecutablePreflightError::NotExecutable(format!(
+                "hybrid Qwen ANE prefill sidecar is missing {slice_key} package"
+            )));
+        }
+    }
+    if declared_slice_count == 0 {
         return Err(DownloadExecutablePreflightError::NotExecutable(
-            "astronomical-ane-prefill.json must declare a mixer_out slice".to_owned(),
-        ));
-    };
-    let package_dir = mixer_out
-        .get("package_file")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let compiled_dir = mixer_out
-        .get("compiled_package_file")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let has_bundle = manifest_contains_directory(manifest_file_paths, package_dir)
-        || manifest_contains_directory(manifest_file_paths, compiled_dir);
-    if !has_bundle {
-        return Err(DownloadExecutablePreflightError::NotExecutable(
-            "hybrid Qwen ANE prefill sidecar is missing mixer_out package".to_owned(),
+            "astronomical-ane-prefill.json must declare at least one ANE prefill slice".to_owned(),
         ));
     }
     Ok(())

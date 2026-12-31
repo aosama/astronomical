@@ -289,8 +289,10 @@ fn target_cost_profile_for_model(model: &Qwen3_5Model) -> DraftTargetCostProfile
 }
 
 fn is_streamed_moe(model: &Qwen3_5Model) -> bool {
-    model.config.expert_count() > 0
-        && model.observed_expert_memory_mode() != ipc_protocol::ExpertMemoryMode::Resident
+    // Check live decode residency rather than request-wide `observed_expert_memory_mode()`:
+    // a hybrid model that briefly evicted experts during SSD KV restore and re-warmed
+    // 100% of layers before decode executes resident MoE math with zero SSD reads (#3697).
+    model.config.expert_count() > 0 && !model.all_streamable_weights_are_resident()
 }
 
 fn max_verify_rows_for_model(model: &Qwen3_5Model) -> usize {

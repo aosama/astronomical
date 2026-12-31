@@ -249,3 +249,37 @@ fn should_arbitrate_and_price_context_copy_excluding_skipped_drafter_latency() {
     resident.update_profile_if_changed(DraftTargetCostProfile::SparseMoeStreamed);
     assert_eq!(resident.context_copy_cost_ms(8), resident.cost_ms(8));
 }
+
+#[test]
+fn should_recover_from_transient_stall_poisoning_during_plain_decode_streak() {
+    // Reproduce #3697: a temporary stall pushes relative costs b(2..=8) far
+    // above their real ratios, then fast T=1 recovery would stay trapped at
+    // T=1 forever if stale widths never relaxed back toward their prior.
+    let mut policy = DraftPolicy::new(DraftTargetCostProfile::SparseMoeResident, 8);
+    policy.seed_baseline_step_ms(18.0);
+    for _ in 0..80 {
+        policy.observe_latency(8, 300.0);
+        policy.observe_latency(4, 220.0);
+        policy.observe_latency(2, 160.0);
+    }
+    let poisoned_eight = policy.cost_ms(8);
+    // Negative / pre-recovery check: right after stall recovery on a single
+    // fast T=1 sample, poisoned b(8) still forces T=1 even on confident drafts.
+    policy.observe_latency(1, 18.0);
+    let healthy_reaches = cumulative_reaches(&[0.72f32, 0.65, 0.55, 0.45, 0.35, 0.25, 0.20]);
+    assert!(poisoned_eight > 50.0);
+    let mut recovered_width = 1;
+    for _ in 0..80 {
+        policy.observe_latency(1, 18.0);
+        let decision = tree_rows_after_draft(&policy, &healthy_reaches, u64::MAX, 3.0);
+        if decision.verify_row_count > 1 {
+            recovered_width = decision.verify_row_count;
+            break;
+        }
+    }
+    assert!(
+        recovered_width >= 4,
+        "plain-decode streak must heal poisoned relative costs and re-admit speculative widths (got T={recovered_width})"
+    );
+    assert!(policy.cost_ms(8) < poisoned_eight);
+}

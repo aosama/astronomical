@@ -321,6 +321,10 @@ impl request_end::TextRequestEndHooks for Qwen3_5EngineState {
         active_request: &mut Qwen3_5EngineRequest,
         outcome: PerformanceAttributionOutcome,
     ) -> u64 {
+        // Processed multimodal conversations bind every image digest and token
+        // position into `astro_ssd_prompt_cache_block_causal_inputs`, while
+        // unhashed precomputed visual embeddings already set
+        // `can_use_astro_ssd_prompt_cache = false` (#3699).
         let can_retain = matches!(outcome, PerformanceAttributionOutcome::Success)
             && self.core.astro_ssd_prompt_cache.is_some()
             && self
@@ -328,7 +332,6 @@ impl request_end::TextRequestEndHooks for Qwen3_5EngineState {
                 .chunking
                 .experimental_in_memory_prefix_adoption_enabled
             && active_request.can_use_astro_ssd_prompt_cache
-            && !active_request.has_visual_inputs
             && active_request.next_position_tokens > 0
             && active_request.turn_checkpoints.committed_token_ids.len()
                 == active_request.next_position_tokens as usize;
