@@ -225,9 +225,11 @@ fn run_sampled_dflash2_leg(
 
     let mut session = DraftSession::new(1234);
     session
-        .append_tap_rows(model, context_limit, &prompt_taps, 0)
+        .append_tap_rows(model.runtime(), context_limit, &prompt_taps, 0)
         .expect("append prompt taps");
-    session.evaluate_pending_tap_rows(model).expect("eval taps");
+    session
+        .evaluate_pending_tap_rows(model.runtime())
+        .expect("eval taps");
 
     let mut current_bonus = bonus_token_id;
     let mut context_len = prompt_tokens.len() as u32;

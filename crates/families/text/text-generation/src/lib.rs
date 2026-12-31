@@ -33,6 +33,7 @@ pub mod generation_loop;
 #[cfg(feature = "direct-mlx")]
 pub mod model;
 pub mod request;
+pub mod speculative;
 
 // The crates below the shell, imported at the root so the loop's
 // `crate::...` paths into them read as they did inside the family crate.

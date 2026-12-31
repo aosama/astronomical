@@ -37,9 +37,11 @@ use crate::qwen3_5_text::model::Qwen3_5Model;
 
 use super::draft_tree_round_execution::execute_draft_tree_or_copied_round;
 use crate::qwen3_5_text::inference_execution::Qwen3_5EngineState;
-use crate::qwen3_5_text::inference_execution::context_copy_proposer::ContextCopyProposer;
+use crate::qwen3_5_text::inference_execution::context_copy_proposer::{
+    ContextCopyProposer, context_copy_for_request,
+};
 use crate::qwen3_5_text::inference_execution::draft_round_payoff::{
-    DraftRoundPayoff, NextReplyStep,
+    BackboneDraftRoundCosts, DraftRoundPayoff, NextReplyStep,
 };
 use crate::qwen3_5_text::inference_execution::engine_request::Qwen3_5EngineRequest;
 use crate::qwen3_5_text::inference_execution::mtp_reply_drafting::{
@@ -195,7 +197,7 @@ fn ensure_reply_draft_tree_session(
             Some(DraftingSkipReason::BreakEvenSkip);
         return false;
     }
-    let context_copy = ContextCopyProposer::for_request(model, active_request);
+    let context_copy = context_copy_for_request(model, active_request);
     let mut session =
         DraftSession::new(target_token_choice_for(&active_request.sampling_strategy).keyed_seed);
     if let Some(draft_vocabulary) = model.base.optional_accelerators.draft_vocabulary.as_deref() {
@@ -426,14 +428,16 @@ impl Qwen3_5EngineState {
             return Ok(());
         };
         drafting.session.append_tap_rows(
-            model,
+            model.runtime(),
             Some(effective_multi_stretch_prompt_tap_limit(
                 draft_runtime.drafter_configuration.context_row_limit(),
             )),
             &tap_rows,
             first_position,
         )?;
-        drafting.session.evaluate_pending_tap_rows(model)?;
+        drafting
+            .session
+            .evaluate_pending_tap_rows(model.runtime())?;
         Ok(())
     }
 
@@ -554,7 +558,7 @@ impl Qwen3_5EngineState {
             std::time::Instant::now(),
             tokens_decided_by_the_last_step,
             measured_step_elapsed,
-            &model.reply_measurement.draft_round_costs,
+            &BackboneDraftRoundCosts(&model.reply_measurement.draft_round_costs),
         );
         if next_reply_step == NextReplyStep::PlainToken && !closed_step_was_plain {
             let mut paused_drafting = active_request

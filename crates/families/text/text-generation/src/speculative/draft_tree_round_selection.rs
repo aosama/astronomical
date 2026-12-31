@@ -3,21 +3,20 @@
 
 use engine_core::speculative_decoding::dflash_drafter::drafter_weights::CandidateSelectorWeights;
 use engine_core::speculative_decoding::dflash_drafter::{
-    DFlashDraftTarget, DFlashDrafterConfiguration, DraftLattice, DraftTree, DraftTreeOptions,
-    KeyedNoise, SlotCandidates, best_first_draft_tree, draft_lattice,
-    draft_lattice_from_candidates, head_only_draft_lattice,
-    head_only_draft_lattice_from_candidates, select_host_linear_chain_from_candidates,
+    DFlashDrafterConfiguration, DraftLattice, DraftTree, DraftTreeOptions, KeyedNoise,
+    SlotCandidates, best_first_draft_tree, draft_lattice, draft_lattice_from_candidates,
+    head_only_draft_lattice, head_only_draft_lattice_from_candidates,
+    select_host_linear_chain_from_candidates,
 };
 use engine_core::speculative_decoding::keyed_sampling::RequestKeyedNoise;
 use engine_core::speculative_decoding::tree_rows::TreeRows;
 use mlx_bridge::MlxArray;
-use text_generation::execution_error::TextExecutionError;
 
-use super::draft_round_target::DraftRoundTarget;
+use super::draft_round_target::DraftRoundModel;
 use super::draft_tree_round::{DraftSession, DraftTreeRoundRequest};
-use super::engine_draft_runtime::Qwen3_5SpeculativeDraftRuntime;
-use super::shortlist_candidates::score_shortlist_candidates;
+use super::engine_draft_runtime::SpeculativeDraftRuntime;
 use super::speculation_session_admission::VerificationTokenChoice;
+use crate::execution_error::TextExecutionError;
 
 /// Drafted hidden rows together with when the drafter forward began, so
 /// post-draft pruning prices `T = 1` with the already-sunk drafter cost.
@@ -26,20 +25,19 @@ pub(super) struct DraftedHiddenBlock<'hidden> {
     pub draft_started_at: std::time::Instant,
 }
 
-pub(super) fn select_host_linear_chain_rows<Target: DraftRoundTarget>(
+pub(super) fn select_host_linear_chain_rows<Target: DraftRoundModel>(
     model: &Target,
-    draft_runtime: &Qwen3_5SpeculativeDraftRuntime,
+    draft_runtime: &SpeculativeDraftRuntime,
     draft_session: &mut DraftSession,
     selector_weights: &CandidateSelectorWeights,
     drafted_block: DraftedHiddenBlock<'_>,
     round_request: &DraftTreeRoundRequest,
     tree_options: DraftTreeOptions,
 ) -> Result<(TreeRows, Vec<f32>), TextExecutionError> {
-    let model_base = model.draft_tree_model_base();
-    let runtime = model_base.runtime();
+    let runtime = model.runtime();
     let configuration = &draft_runtime.drafter_configuration;
     let candidates = draft_block_candidates(
-        model_base,
+        model,
         draft_session,
         configuration,
         drafted_block.hidden_rows,
@@ -70,31 +68,36 @@ pub(super) fn select_host_linear_chain_rows<Target: DraftRoundTarget>(
     ))
 }
 
-fn draft_block_candidates(
-    model_base: &crate::model::Qwen3_5ModelBase,
+fn draft_block_candidates<Target: DraftRoundModel>(
+    model: &Target,
     draft_session: &mut DraftSession,
     configuration: &DFlashDrafterConfiguration,
     hidden_rows: &MlxArray,
 ) -> Result<SlotCandidates, TextExecutionError> {
-    if let Some(draft_vocabulary) = model_base
-        .optional_accelerators
-        .draft_vocabulary
-        .as_deref()
-        .filter(|draft_vocabulary| draft_vocabulary.is_serving)
+    if let Some(candidates) =
+        score_shortlist_if_available(model, draft_session, configuration, hidden_rows)?
     {
-        return score_shortlist_candidates(
-            model_base,
-            draft_vocabulary,
-            draft_session.dynamic_shortlist.as_ref(),
-            &mut draft_session.dynamic_shortlist_device_memo,
-            hidden_rows,
-            configuration.lattice_candidate_count(),
-        );
+        return Ok(candidates);
     }
-    let runtime = model_base.runtime();
-    let target: &dyn DFlashDraftTarget = model_base;
-    let draft_logits = target.head_logits(runtime, hidden_rows)?;
+    let runtime = model.runtime();
+    let draft_logits = model
+        .as_dflash_draft_target()
+        .head_logits(runtime, hidden_rows)?;
     Ok(SlotCandidates::kept(runtime, configuration, &draft_logits)?)
+}
+
+fn score_shortlist_if_available<Target: DraftRoundModel>(
+    model: &Target,
+    draft_session: &mut DraftSession,
+    configuration: &DFlashDrafterConfiguration,
+    hidden_rows: &MlxArray,
+) -> Result<Option<SlotCandidates>, TextExecutionError> {
+    model.score_shortlist_candidates(
+        draft_session.dynamic_shortlist.as_ref(),
+        &mut draft_session.dynamic_shortlist_device_memo,
+        hidden_rows,
+        configuration.lattice_candidate_count(),
+    )
 }
 
 fn sampling_noise_and_temperature(
@@ -158,30 +161,18 @@ fn finalize_selected_draft_tree(
     )
 }
 
-pub(super) fn draft_block_lattice<Target: DraftRoundTarget>(
+pub(super) fn draft_block_lattice<Target: DraftRoundModel>(
     model: &Target,
-    draft_runtime: &Qwen3_5SpeculativeDraftRuntime,
+    draft_runtime: &SpeculativeDraftRuntime,
     draft_session: &mut DraftSession,
     hidden_rows: &MlxArray,
     bonus_token_id: u32,
 ) -> Result<DraftLattice, TextExecutionError> {
-    let model_base = model.draft_tree_model_base();
-    let runtime = model_base.runtime();
+    let runtime = model.runtime();
     let configuration = &draft_runtime.drafter_configuration;
-    if let Some(draft_vocabulary) = model_base
-        .optional_accelerators
-        .draft_vocabulary
-        .as_deref()
-        .filter(|draft_vocabulary| draft_vocabulary.is_serving)
+    if let Some(candidates) =
+        score_shortlist_if_available(model, draft_session, configuration, hidden_rows)?
     {
-        let candidates = score_shortlist_candidates(
-            model_base,
-            draft_vocabulary,
-            draft_session.dynamic_shortlist.as_ref(),
-            &mut draft_session.dynamic_shortlist_device_memo,
-            hidden_rows,
-            configuration.lattice_candidate_count(),
-        )?;
         return drafted_lattice_from_candidates(
             model,
             draft_runtime,
@@ -190,8 +181,9 @@ pub(super) fn draft_block_lattice<Target: DraftRoundTarget>(
             bonus_token_id,
         );
     }
-    let target: &dyn DFlashDraftTarget = model_base;
-    let draft_logits = target.head_logits(runtime, hidden_rows)?;
+    let draft_logits = model
+        .as_dflash_draft_target()
+        .head_logits(runtime, hidden_rows)?;
     drafted_lattice(
         model,
         draft_runtime,
@@ -229,14 +221,14 @@ pub(super) fn select_tree_rows_from_lattice(
 }
 
 /// The block's candidate lattice from pre-selected shortlist `candidates`.
-fn drafted_lattice_from_candidates<Target: DraftRoundTarget>(
+fn drafted_lattice_from_candidates<Target: DraftRoundModel>(
     model: &Target,
-    draft_runtime: &Qwen3_5SpeculativeDraftRuntime,
+    draft_runtime: &SpeculativeDraftRuntime,
     hidden_rows: &MlxArray,
     candidates: SlotCandidates,
     bonus_token_id: u32,
 ) -> Result<DraftLattice, TextExecutionError> {
-    let runtime = model.draft_tree_model_base().runtime();
+    let runtime = model.runtime();
     let lattice = match &draft_runtime.drafter_weights.candidate_selector {
         Some(selector_weights) => draft_lattice_from_candidates(
             runtime,
@@ -252,14 +244,14 @@ fn drafted_lattice_from_candidates<Target: DraftRoundTarget>(
 
 /// The block's candidate lattice: scored by DFlash2's candidate selector,
 /// or by the target head alone for a DFlash drafter, which has none.
-fn drafted_lattice<Target: DraftRoundTarget>(
+fn drafted_lattice<Target: DraftRoundModel>(
     model: &Target,
-    draft_runtime: &Qwen3_5SpeculativeDraftRuntime,
+    draft_runtime: &SpeculativeDraftRuntime,
     hidden_rows: &MlxArray,
     draft_logits: &MlxArray,
     bonus_token_id: u32,
 ) -> Result<DraftLattice, TextExecutionError> {
-    let runtime = model.draft_tree_model_base().runtime();
+    let runtime = model.runtime();
     let configuration = &draft_runtime.drafter_configuration;
     let lattice = match &draft_runtime.drafter_weights.candidate_selector {
         Some(selector_weights) => draft_lattice(

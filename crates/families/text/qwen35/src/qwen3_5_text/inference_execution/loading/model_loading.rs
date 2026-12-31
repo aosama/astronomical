@@ -436,10 +436,10 @@ fn host_paired_drafter(
     use crate::qwen3_5_core::draft_tree_decode::draft_model_status_report::{
         draft_load_skip_reason, draft_runtime_and_status,
     };
-    use crate::qwen3_5_core::draft_tree_decode::engine_draft_runtime::Qwen3_5SpeculativeDraftRuntime;
+    use crate::qwen3_5_core::draft_tree_decode::engine_draft_runtime::load_for_target;
     let memory_before_the_load = memory_around_a_load(model);
     let active_memory_limit_bytes = model.runtime().memory_limits().active_memory_limit_bytes();
-    let load_result = Qwen3_5SpeculativeDraftRuntime::load_for_target(
+    let load_result = load_for_target(
         model,
         active_memory_limit_bytes,
         model_directory,

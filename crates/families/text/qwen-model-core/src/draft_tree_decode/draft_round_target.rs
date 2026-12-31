@@ -1,125 +1,36 @@
-//! What a drafted round needs from the model it drafts for.
+//! Qwen draft-round target trait and adapter into
+//! `text_generation::speculative::draft_round_target::DraftRoundModel`.
+//!
+//! Shared round-tree value types are re-exported from `text-generation`. The
+//! `DraftRoundTarget` trait stays here so `qwen-backbone` and external
+//! callers keep their exact contract unchanged.
 
+use engine_core::speculative_decoding::dflash_drafter::{
+    DFlashDraftTarget, DynamicContextShortlist, SlotCandidates,
+};
+use engine_core::speculative_decoding::drafter_discovery::DrafterPairing;
 use mlx_bridge::MlxArray;
+use runtime_integration::MlxRuntime;
 use text_generation::execution_error::TextExecutionError;
+use text_generation::speculative::draft_round_target::{
+    DraftRoundModel, DraftShortlistDeviceState,
+};
+pub use text_generation::speculative::draft_round_target::{
+    DraftTreePreparation, DrafterRoomDecision, EvaluatedTargetTokenChoices, GpuRepetitionPenalty,
+    RoundTree, VerifiedRoundTree,
+};
+use text_generation::speculative::draft_tree_size::{
+    DraftTreeTargetShape, query_heads_per_key_value_head,
+};
 
-use super::speculation_session_admission::VerificationTokenChoice;
+use super::shortlist_candidates::score_qwen_shortlist_candidates_if_serving;
 use crate::model::draft_tree_verification::DraftTreeTarget;
 use crate::{PerformanceAttribution, RequestDecoderStateStack};
-use engine_core::speculative_decoding::tree_rows::TreeRows;
-
-/// Repetition-penalty parameters resolved on the GPU inside `vocabulary_top_k`
-/// when no structured-generation grammar mask requires host raw-logit readback
-/// (`#3645`).
-#[derive(Clone, Copy)]
-pub struct GpuRepetitionPenalty<'round> {
-    pub repetition_penalty_thousandths: u16,
-    pub penalized_token_ids: &'round [u32],
-}
-
-/// The tree one round verifies.
-pub struct RoundTree<'round> {
-    pub tree_rows: &'round TreeRows,
-    /// Where the tree's anchor sits: every token before it is in the state.
-    pub anchor_position: u32,
-    /// The layers whose hidden rows the drafter reads next round.
-    pub tap_layer_ids: &'round [i32],
-    /// How the target chooses its token after every verified row, folded into
-    /// the verify pass's single evaluation so picking needs no extra GPU wait.
-    pub target_token_choice: VerificationTokenChoice,
-    /// Request-scoped `splitmix64` sampling seed for fused GPU keyed Gumbel-max
-    /// sampling (`#3645`).
-    pub keyed_seed: u64,
-    /// Optional device-side ancestor-aware repetition penalty (`#3645`).
-    pub gpu_repetition_penalty: Option<GpuRepetitionPenalty<'round>>,
-    /// When `true` (active structured generation grammar mask or unsupported
-    /// top-k/tree-row width), keep `[1, rows, vocabulary]` float32 logits in
-    /// the single GPU evaluation for sequential host verification.
-    pub retain_raw_logits_for_constraints: bool,
-}
-
-impl<'round> RoundTree<'round> {
-    /// Builds an unconstrained greedy (`HighestLogit`) verification request.
-    #[must_use]
-    pub const fn greedy(
-        tree_rows: &'round TreeRows,
-        anchor_position: u32,
-        tap_layer_ids: &'round [i32],
-    ) -> Self {
-        Self {
-            tree_rows,
-            anchor_position,
-            tap_layer_ids,
-            target_token_choice: VerificationTokenChoice::HighestLogit,
-            keyed_seed: 0,
-            gpu_repetition_penalty: None,
-            retain_raw_logits_for_constraints: false,
-        }
-    }
-}
-
-/// Already-evaluated sampling arrays produced inside the verify pass's single
-/// GPU evaluation.
-pub enum EvaluatedTargetTokenChoices {
-    /// `[1, rows]` uint32 argmax token ids.
-    HighestLogit { argmax_token_ids: MlxArray },
-    /// `[1, rows]` uint32 final picked token ids from fused GPU top-k + top-p
-    /// + optional ancestor repetition penalty + keyed Gumbel-max (`#3645`).
-    PickedTokens { picked_token_ids: MlxArray },
-    /// `[1, rows, top_k]` uint32 ids and float32 probabilities (fallback when
-    /// `top_k > 64`).
-    TopKTopP {
-        distribution_token_ids: MlxArray,
-        distribution_probabilities: MlxArray,
-    },
-    /// `[1, rows, vocabulary]` float32 logits retained for sequential
-    /// structured-generation verification.
-    RawLogits { per_row_logits: MlxArray },
-}
-
-/// What one verified draft round returns: the target taps for the drafter's
-/// next round, already-evaluated sampling arrays for `pick`, and the opaque
-/// state handle needed to commit the kept chain.
-pub struct VerifiedRoundTree<Commit> {
-    /// One `[1, rows, hidden]` tap array per requested target tap layer.
-    pub hidden_state_taps: Vec<MlxArray>,
-    pub target_token_choices: EvaluatedTargetTokenChoices,
-    pub commit: Commit,
-}
-
-/// Outcome of asking a target model to make room for a loading drafter.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum DrafterRoomDecision {
-    /// This target cannot evict reclaimable weights; caller checks free space.
-    Unsupported,
-    /// Reclaimable weights were adjusted and the drafter fits under the limit.
-    RoomSecured,
-    /// Even after evicting reclaimable weights, the limit leaves insufficient room.
-    InsufficientRoom {
-        free_bytes: u64,
-        required_bytes: u64,
-    },
-}
-
-/// How a target prepared its weights and Metal kernels for draft-tree
-/// verification.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct DraftTreePreparation {
-    /// Target projections converted into M5 register order (`0` on Apple GPUs
-    /// without matrix units, where projections stay in MLX's own layout).
-    pub converted_projection_count: usize,
-    /// True when this GPU proved the M5 matrix-unit kernels and converted
-    /// target projections, so the hosted drafter's linears should also convert
-    /// into register order; false when both target and drafter serve in MLX's
-    /// own quantized layout (issue #2649).
-    pub uses_register_ordered_kernels: bool,
-}
 
 /// A model a session can decode in drafted rounds: a draft tree's target,
 /// plus the steps the model does its own way.
 pub trait DraftRoundTarget: DraftTreeTarget + Sized {
-    /// State carried from verification to `commit_round_tree` so the target
-    /// can either advance a tree pass or rewind a linear-chain verify pass.
+    /// State carried from verification to `commit_round_tree`.
     type RoundCommit;
 
     /// Whether this target captures single-stream (`hidden_size`) taps from a
@@ -129,8 +40,7 @@ pub trait DraftRoundTarget: DraftTreeTarget + Sized {
     }
 
     /// True when the active request's decoder state cannot verify branching
-    /// draft trees (for example when Qwen 4's sparse `astro_decoder_state_cache`
-    /// is offloaded to SSD) and must constrain proposed trees to a linear chain.
+    /// draft trees and must constrain proposed trees to a linear chain.
     fn requires_linear_draft_chain(
         &self,
         _request_decoder_state: &RequestDecoderStateStack,
@@ -138,9 +48,7 @@ pub trait DraftRoundTarget: DraftTreeTarget + Sized {
         false
     }
 
-    /// Verifies one round's tree as this model serves a forward. The pass
-    /// is evaluated here, because its routes are resolved in that evaluation
-    /// and a refused pass has to be run again.
+    /// Verifies one round's tree as this model serves a forward.
     fn verify_round_tree(
         &self,
         round_tree: RoundTree<'_>,
@@ -157,21 +65,144 @@ pub trait DraftRoundTarget: DraftTreeTarget + Sized {
     ) -> Result<(), TextExecutionError>;
 
     /// Declares the kernels a drafted round needs and converts what this
-    /// model converts for it: the preparation mode and count of converted
-    /// projections, or `None` when this device cannot run even the standard
-    /// Metal tree kernels.
+    /// model converts for it, or returns `None` when unsupported.
     fn prepare_for_draft_trees(
         &mut self,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<Option<DraftTreePreparation>, TextExecutionError>;
 
-    /// Frees `drafter_load_bytes` under the memory limit for a drafter
-    /// about to load and reports whether room was secured. A model that holds
-    /// every weight returns `Unsupported`, and its drafter is refused when the
-    /// room is not already there; one that keeps streamed weights only while
-    /// there is room gives some of them back and reports `RoomSecured` or
-    /// `InsufficientRoom`.
+    /// Frees `drafter_load_bytes` under the memory limit for a drafter about
+    /// to load and reports whether room was secured.
     fn make_room_for_a_drafter(&mut self, _drafter_load_bytes: u64) -> DrafterRoomDecision {
         DrafterRoomDecision::Unsupported
+    }
+}
+
+/// Unified adapter exposing either `&Target` (for round execution) or
+/// `&mut Target` (for drafter loading) to `text_generation::speculative`.
+pub(super) enum QwenDraftRoundModel<'target, Target> {
+    Shared(&'target Target),
+    Exclusive(&'target mut Target),
+}
+
+impl<Target> QwenDraftRoundModel<'_, Target> {
+    fn target(&self) -> &Target {
+        match self {
+            Self::Shared(target) => target,
+            Self::Exclusive(target) => target,
+        }
+    }
+}
+
+impl<Target: DraftRoundTarget> DraftRoundModel for QwenDraftRoundModel<'_, Target> {
+    type RoundCommit = Target::RoundCommit;
+
+    fn runtime(&self) -> &MlxRuntime {
+        self.target().draft_tree_model_base().runtime()
+    }
+
+    fn as_dflash_draft_target(&self) -> &dyn DFlashDraftTarget {
+        self.target().draft_tree_model_base()
+    }
+
+    fn target_pairing(&self) -> DrafterPairing {
+        let target = self.target();
+        let target_config = target.draft_tree_model_base().config();
+        let target_residual_lane_count = target_config
+            .qwen4_exp_architecture()
+            .map_or(1, |architecture| architecture.residual_lane_count);
+        DrafterPairing {
+            target_layer_count: target_config.layer_count() as i32,
+            target_hidden_size: target_config.hidden_size() as i32,
+            target_vocabulary_size: target_config.vocabulary_size() as i32,
+            target_residual_lane_count,
+            supports_multi_lane_single_stream_taps: target.supports_multi_lane_single_stream_taps(),
+        }
+    }
+
+    fn target_tree_shape(&self, drafter_block_size: u32) -> DraftTreeTargetShape {
+        let target_config = self.target().draft_tree_model_base().config();
+        DraftTreeTargetShape {
+            expert_count: target_config.expert_count(),
+            hidden_size: target_config.hidden_size(),
+            query_heads_per_key_value_head: query_heads_per_key_value_head(
+                target_config.query_head_count(),
+                target_config.key_value_head_count(),
+            ),
+            drafter_block_size,
+        }
+    }
+
+    fn uses_multi_lane_capture_taps(&self) -> bool {
+        self.target()
+            .draft_tree_model_base()
+            .config()
+            .qwen4_exp_architecture()
+            .is_some()
+    }
+
+    fn blocking_evaluation_count(&self) -> u64 {
+        graph_host_step::evaluation_counts().blocking_evaluations
+    }
+
+    fn requires_linear_draft_chain(
+        &self,
+        request_decoder_state: &RequestDecoderStateStack,
+    ) -> bool {
+        self.target()
+            .requires_linear_draft_chain(request_decoder_state)
+    }
+
+    fn score_shortlist_candidates(
+        &self,
+        dynamic_shortlist: Option<&DynamicContextShortlist>,
+        device_memo_slot: &mut Option<Box<dyn DraftShortlistDeviceState>>,
+        hidden_rows: &MlxArray,
+        candidate_count: i32,
+    ) -> Result<Option<SlotCandidates>, TextExecutionError> {
+        score_qwen_shortlist_candidates_if_serving(
+            self.target().draft_tree_model_base(),
+            dynamic_shortlist,
+            device_memo_slot,
+            hidden_rows,
+            candidate_count,
+        )
+    }
+
+    fn verify_tree_pass(
+        &self,
+        tree: RoundTree<'_>,
+        decoder_state: &mut RequestDecoderStateStack,
+    ) -> Result<VerifiedRoundTree<Self::RoundCommit>, TextExecutionError> {
+        self.target().verify_round_tree(tree, decoder_state)
+    }
+
+    fn commit_tree_rows(
+        &self,
+        decoder_state: &mut RequestDecoderStateStack,
+        round_commit: Self::RoundCommit,
+        kept_row_indices: &[usize],
+    ) -> Result<(), TextExecutionError> {
+        self.target()
+            .commit_round_tree(decoder_state, round_commit, kept_row_indices)
+    }
+
+    fn prepare_draft_tree_kernels(
+        &mut self,
+        attribution: &mut PerformanceAttribution,
+    ) -> Result<Option<DraftTreePreparation>, TextExecutionError> {
+        match self {
+            Self::Exclusive(target) => target.prepare_for_draft_trees(attribution),
+            Self::Shared(_) => Err(TextExecutionError::InvalidInput {
+                description: "prepare_draft_tree_kernels requires exclusive target access",
+            }),
+        }
+    }
+
+    fn reclaim_memory_for_drafter(&mut self, required_bytes: u64) -> DrafterRoomDecision {
+        match self {
+            Self::Exclusive(target) => target.make_room_for_a_drafter(required_bytes),
+            Self::Shared(_) => DrafterRoomDecision::Unsupported,
+        }
     }
 }

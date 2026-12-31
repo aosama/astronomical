@@ -70,13 +70,14 @@ pub(super) fn load_paired_dflash2_runtime(
     active_memory_limit_bytes: usize,
     model_directory: &Path,
 ) -> Qwen3_5SpeculativeDraftRuntime {
-    let outcome = Qwen3_5SpeculativeDraftRuntime::load_for_target(
-        model,
-        active_memory_limit_bytes,
-        model_directory,
-        &mut PerformanceAttribution::disabled(),
-    )
-    .expect("DFlash2 drafter load succeeds");
+    let outcome =
+        model_serving::qwen3_5_core::draft_tree_decode::engine_draft_runtime::load_for_target(
+            model,
+            active_memory_limit_bytes,
+            model_directory,
+            &mut PerformanceAttribution::disabled(),
+        )
+        .expect("DFlash2 drafter load succeeds");
     match outcome {
         Qwen3_5DraftRuntimeLoadOutcome::Loaded(runtime) => *runtime,
         Qwen3_5DraftRuntimeLoadOutcome::NoPairedDrafter => {
