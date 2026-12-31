@@ -16,18 +16,10 @@
 //! 8 to 16 rows and gives every row its one-row bits (issue #2599).
 
 use mlx_bridge::MlxArray;
+pub use model_primitives::affine_concatenation::QuantizedAffineSlice as QuantizedProjectionParts;
 use text_generation::execution_error::TextExecutionError;
 
 use crate::model::base::Qwen3_5ModelBase;
-
-/// MLX's packed weight with its scales and biases, as bound.
-pub struct QuantizedProjectionParts<'weights> {
-    pub packed_weight: &'weights MlxArray,
-    pub scales: &'weights MlxArray,
-    pub biases: &'weights MlxArray,
-    pub group_size: i32,
-    pub bits: i32,
-}
 
 impl Qwen3_5ModelBase {
     /// `activations` [..., input] times a projection in MLX's layout.
@@ -36,14 +28,6 @@ impl Qwen3_5ModelBase {
         activations: &MlxArray,
         projection: &QuantizedProjectionParts<'_>,
     ) -> Result<MlxArray, TextExecutionError> {
-        Ok(self.runtime.quantized_matmul_affine_on_platform(
-            activations,
-            projection.packed_weight,
-            projection.scales,
-            projection.biases,
-            true,
-            projection.group_size,
-            projection.bits,
-        )?)
+        Ok(projection.matmul_transposed(&self.runtime, activations)?)
     }
 }

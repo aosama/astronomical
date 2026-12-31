@@ -242,7 +242,7 @@ impl Qwen3_5Model {
         let head_page = whole_head_expert_page(experts)?;
         if let Some(fused_kernels) = self.optional_accelerators.fused_moe_decode_kernels.as_ref()
             && let Some(single_views) = head_page.retained_single_expert_views(&self.runtime)?
-            && let Some(fused_output) = fused_kernels.forward_resident_layer(
+            && let Some(fused_output) = fused_kernels.forward_qwen_resident_layer(
                 &self.runtime,
                 feed_forward_input,
                 feed_forward,

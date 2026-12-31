@@ -271,7 +271,7 @@ impl Qwen3_5Model {
         else {
             return Ok(None);
         };
-        Ok(fused_kernels.forward_from_precomputed_slots(
+        Ok(fused_kernels.forward_qwen_from_precomputed_slots(
             &self.runtime,
             hidden_states,
             mixture_of_experts_weights,

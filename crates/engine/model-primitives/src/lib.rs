@@ -20,6 +20,9 @@
 //! is inseparable from the evidence types it produces (rationale lives there).
 
 #[cfg(feature = "direct-mlx")]
+pub mod affine_concatenation;
+
+#[cfg(feature = "direct-mlx")]
 pub mod affine_quantized_linear;
 
 pub mod affine_quantization_scheme;
@@ -44,6 +47,9 @@ pub mod forward_pass_memory;
 pub mod fp32_layers;
 
 #[cfg(feature = "direct-mlx")]
+pub mod fused_norm_rope_gate;
+
+#[cfg(feature = "direct-mlx")]
 pub mod gated_delta;
 
 #[cfg(feature = "direct-mlx")]
@@ -57,6 +63,9 @@ pub mod live_memory_ceiling;
 
 #[cfg(feature = "direct-mlx")]
 pub mod linear_adapters;
+
+#[cfg(feature = "direct-mlx")]
+pub mod moe_decode_gemv;
 
 // Small synthetic weight files for GPU tests in this crate and the family
 // crates above it; compiled only for this crate's tests or when a dependent's
@@ -77,7 +86,13 @@ pub mod metal_kernel_declaration;
 #[cfg(feature = "direct-mlx")]
 pub(crate) mod metal_kernels;
 
+#[cfg(feature = "direct-mlx")]
+pub mod quantized_kv_attention;
+
 pub mod row_batched_matmul;
+
+#[cfg(feature = "direct-mlx")]
+pub mod row_exact_attention;
 
 pub mod sorted_expert_matmul;
 

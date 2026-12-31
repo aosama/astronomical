@@ -88,7 +88,7 @@
                 : (token_row * gate_row_stride + (size_t)uint(GATE_COL_OFFSET)
                     + (size_t)head_index * uint(D) + dim_base + lane);
             // Round normalized value to `T` before float32 gating so output
-            // matches `astro_family_qwen_model_core_rms_norm_gated_output.metal`
+            // matches `astro_primitive_rms_norm_gated_output.metal`
             // bit-for-bit prior to the final `float16_t` cast.
             const float normed =
                 float(T((float(recurrent_output[x_offset]) * inv_rms_for_step[step]) * weight_value));

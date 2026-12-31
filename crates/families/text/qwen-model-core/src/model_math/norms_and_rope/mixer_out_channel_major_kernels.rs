@@ -20,6 +20,8 @@ use crate::metal_kernels::{
     ASTRO_FAMILY_QWEN_MODEL_CORE_TOKEN_MAJOR_TO_CHANNEL_MAJOR_FP16,
 };
 
+use model_primitives::fused_norm_rope_gate::validate_rms_norm_gated_output_inputs;
+
 /// Bundled inputs for fused GDN per-head RMSNorm + output-gate Metal launches.
 pub struct GdnRmsNormGateRequest<'a> {
     pub recurrent_output: &'a MlxArray,
@@ -27,108 +29,6 @@ pub struct GdnRmsNormGateRequest<'a> {
     pub norm_weight: &'a MlxArray,
     pub uses_sigmoid_gate: bool,
     pub gate_column_offset: i32,
-}
-
-/// Validated 4D GDN recurrent output + output gate + norm weight geometry shared
-/// by both token-major (`fused_norm_rope_and_gate`) and channel-major ANE
-/// (`mixer_out_channel_major_kernels`) launches.
-pub(super) struct ValidatedRmsNormGatedOutputGeometry {
-    pub(super) token_count: i32,
-    pub(super) value_heads: i32,
-    pub(super) head_dim: i32,
-    pub(super) total_channels: i32,
-    pub(super) activation_dtype: MlxDtype,
-    pub(super) weight_dtype: MlxDtype,
-}
-
-pub(super) fn validate_rms_norm_gated_output_inputs(
-    recurrent_output: &MlxArray,
-    output_gate: &MlxArray,
-    norm_weight: &MlxArray,
-    gate_column_offset: i32,
-    require_same_weight_dtype: bool,
-    max_unfused_tokens: Option<i32>,
-) -> Option<ValidatedRmsNormGatedOutputGeometry> {
-    let rec_shape = recurrent_output.shape();
-    let (token_count, value_heads, head_dim) =
-        parse_recurrent_output_shape(&rec_shape, gate_column_offset)?;
-    let total_channels = value_heads.checked_mul(head_dim)?;
-    let gate_shape = output_gate.shape();
-    let gate_layout_ok = is_valid_rms_norm_gate_layout(
-        &gate_shape,
-        &rec_shape,
-        token_count,
-        total_channels,
-        gate_column_offset,
-        max_unfused_tokens,
-    );
-    let activation_dtype = recurrent_output.dtype();
-    let weight_dtype = norm_weight.dtype();
-    let dtypes_ok = are_valid_rms_norm_dtypes(
-        activation_dtype,
-        output_gate.dtype(),
-        weight_dtype,
-        require_same_weight_dtype,
-    );
-    if !gate_layout_ok || !dtypes_ok || norm_weight.shape() != [head_dim] {
-        return None;
-    }
-    Some(ValidatedRmsNormGatedOutputGeometry {
-        token_count,
-        value_heads,
-        head_dim,
-        total_channels,
-        activation_dtype,
-        weight_dtype,
-    })
-}
-
-fn parse_recurrent_output_shape(
-    rec_shape: &[i32],
-    gate_column_offset: i32,
-) -> Option<(i32, i32, i32)> {
-    if rec_shape.len() != 4 || rec_shape[0] != 1 || gate_column_offset < 0 {
-        return None;
-    }
-    let (token_count, value_heads, head_dim) = (rec_shape[1], rec_shape[2], rec_shape[3]);
-    if token_count <= 0 || value_heads <= 0 || head_dim <= 0 {
-        return None;
-    }
-    Some((token_count, value_heads, head_dim))
-}
-
-fn is_valid_rms_norm_gate_layout(
-    gate_shape: &[i32],
-    rec_shape: &[i32],
-    token_count: i32,
-    total_channels: i32,
-    gate_column_offset: i32,
-    max_unfused_tokens: Option<i32>,
-) -> bool {
-    if gate_column_offset == 0 {
-        return max_unfused_tokens.is_none_or(|limit| token_count <= limit)
-            && gate_shape == rec_shape;
-    }
-    gate_column_offset
-        .checked_add(total_channels)
-        .is_some_and(|gate_end| {
-            gate_shape.len() == 3
-                && gate_shape[0] == 1
-                && gate_shape[1] == token_count
-                && gate_shape[2] >= gate_end
-        })
-}
-
-fn are_valid_rms_norm_dtypes(
-    activation_dtype: MlxDtype,
-    gate_dtype: MlxDtype,
-    weight_dtype: MlxDtype,
-    require_same_weight_dtype: bool,
-) -> bool {
-    gate_dtype == activation_dtype
-        && is_supported_float_dtype(activation_dtype)
-        && is_supported_float_dtype(weight_dtype)
-        && (!require_same_weight_dtype || weight_dtype == activation_dtype)
 }
 
 const TILE_BLOCK_SIZE: i32 = 32;

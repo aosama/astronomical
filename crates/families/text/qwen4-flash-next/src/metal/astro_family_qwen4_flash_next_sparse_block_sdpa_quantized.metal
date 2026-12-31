@@ -5,7 +5,7 @@
 //
 // Width-invariant across `Q = 1..16` (each query row `z` executes an
 // independent split-K online-softmax scan) and writes contiguous per-lane
-// partials directly consumed by `astro_family_qwen_model_core_quantized_kv_attention_merge`
+// partials directly consumed by `astro_primitive_quantized_kv_attention_merge`
 // (which fuses the optional inverse FWHT-D for `K8V5` / `KV4`).
 //
 // @header astro_primitive_quantized_kv_codec.h

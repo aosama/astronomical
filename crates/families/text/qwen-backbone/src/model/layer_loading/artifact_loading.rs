@@ -300,7 +300,7 @@ fn declare_fused_norm_rope_and_gate_kernels(
     if !mlx_bridge::metal_is_available().unwrap_or(false) {
         return None;
     }
-    crate::qwen3_5_core::model_math::fused_norm_rope_and_gate::FusedNormRopeAndGateKernels::declare(
+    crate::qwen3_5_core::model_math::fused_norm_rope_and_gate::FusedNormRopeAndGateKernels::declare_with_mixer_out(
         runtime,
         f32::from_bits(config.rms_norm_epsilon_bits()),
         f32::from_bits(config.rope_theta_bits()),

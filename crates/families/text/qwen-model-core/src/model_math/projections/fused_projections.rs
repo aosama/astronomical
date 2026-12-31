@@ -18,7 +18,13 @@
 
 use std::rc::Rc;
 
-use mlx_bridge::{MlxArray, MlxDtype};
+use mlx_bridge::MlxArray;
+pub(super) use model_primitives::affine_concatenation::{
+    FUSED_OUTPUT_ROW_ALIGNMENT, second_axis_of,
+};
+use model_primitives::affine_concatenation::{
+    QuantizedAffineSlice, concatenate_quantized_affine_rows, concatenate_unquantized_rows,
+};
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
 use super::full_attention_qkv_fusion::fuse_full_attention_qkv;
@@ -281,42 +287,12 @@ pub(super) fn wrap_with_shared_rotation(
     projection
 }
 
-struct MatchingQuantizedParts<'weights> {
-    packed_parts: Vec<&'weights MlxArray>,
-    scale_parts: Vec<&'weights MlxArray>,
-    bias_parts: Vec<&'weights MlxArray>,
-    output_widths: Vec<i32>,
-    packed_cols: i32,
-    scale_cols: i32,
-    dtypes: (MlxDtype, MlxDtype, MlxDtype),
-    group_size: i32,
-    bits: i32,
-}
-
-fn collect_matching_quantized_parts<'weights>(
-    bound_weights: &[&'weights Qwen3_5AffineWeights],
-) -> Option<MatchingQuantizedParts<'weights>> {
-    let Qwen3_5AffineWeights::Quantized {
-        packed_weight: first_packed,
-        quantization_scales: first_scales,
-        quantization_biases: first_biases,
-        quantization_group_size: expected_group_size,
-        quantization_bits: expected_bits,
-    } = bound_weights[0]
-    else {
-        return None;
-    };
-    let packed_cols = second_axis_of(first_packed);
-    let scale_cols = second_axis_of(first_scales);
-    let dtypes = (
-        first_packed.dtype(),
-        first_scales.dtype(),
-        first_biases.dtype(),
-    );
-    let mut packed_parts = Vec::with_capacity(bound_weights.len() + 1);
-    let mut scale_parts = Vec::with_capacity(bound_weights.len() + 1);
-    let mut bias_parts = Vec::with_capacity(bound_weights.len() + 1);
-    let mut output_widths = Vec::with_capacity(bound_weights.len());
+fn concatenate_quantized_weights(
+    runtime: &MlxRuntime,
+    fused_module_name: &str,
+    bound_weights: &[&Qwen3_5AffineWeights],
+) -> Result<Option<(Qwen3_5DenseProjection, Vec<i32>, u64)>, MlxRuntimeError> {
+    let mut slices = Vec::with_capacity(bound_weights.len());
     for weights in bound_weights {
         let Qwen3_5AffineWeights::Quantized {
             packed_weight,
@@ -326,90 +302,34 @@ fn collect_matching_quantized_parts<'weights>(
             quantization_bits,
         } = weights
         else {
-            return None;
+            return Ok(None);
         };
-        if quantization_group_size != expected_group_size
-            || quantization_bits != expected_bits
-            || second_axis_of(packed_weight) != packed_cols
-            || second_axis_of(quantization_scales) != scale_cols
-            || (
-                packed_weight.dtype(),
-                quantization_scales.dtype(),
-                quantization_biases.dtype(),
-            ) != dtypes
-        {
-            return None;
-        }
-        let rows = packed_weight.shape().first().copied().unwrap_or(0);
-        if rows <= 0 || packed_cols <= 0 {
-            return None;
-        }
-        output_widths.push(rows);
-        packed_parts.push(packed_weight);
-        scale_parts.push(quantization_scales);
-        bias_parts.push(quantization_biases);
+        slices.push(QuantizedAffineSlice {
+            packed_weight,
+            scales: quantization_scales,
+            biases: quantization_biases,
+            group_size: *quantization_group_size,
+            bits: *quantization_bits,
+        });
     }
-    Some(MatchingQuantizedParts {
-        packed_parts,
-        scale_parts,
-        bias_parts,
-        output_widths,
-        packed_cols,
-        scale_cols,
-        dtypes,
-        group_size: *expected_group_size,
-        bits: *expected_bits,
-    })
-}
-
-/// Aligns concatenated output row counts to 64 so MLX's tiled `QuantizedMatmul`
-/// stays on its `aligned_N` fast path during prefill (`N = 260` fell back to the
-/// unaligned path and added ~165 us per call across 80 hyper-connections).
-pub(super) const FUSED_OUTPUT_ROW_ALIGNMENT: i32 = 64;
-
-fn concatenate_quantized_weights(
-    runtime: &MlxRuntime,
-    fused_module_name: &str,
-    bound_weights: &[&Qwen3_5AffineWeights],
-) -> Result<Option<(Qwen3_5DenseProjection, Vec<i32>, u64)>, MlxRuntimeError> {
-    let Some(mut parts) = collect_matching_quantized_parts(bound_weights) else {
+    let Some(concatenated) = concatenate_quantized_affine_rows(runtime, &slices)? else {
         return Ok(None);
     };
-    let total_rows: i32 = parts.output_widths.iter().sum();
-    let padding_rows = (FUSED_OUTPUT_ROW_ALIGNMENT - (total_rows % FUSED_OUTPUT_ROW_ALIGNMENT))
-        % FUSED_OUTPUT_ROW_ALIGNMENT;
-    let padding_arrays = if padding_rows > 0 {
-        Some((
-            runtime.zeros(&[padding_rows, parts.packed_cols], parts.dtypes.0)?,
-            runtime.zeros(&[padding_rows, parts.scale_cols], parts.dtypes.1)?,
-            runtime.zeros(&[padding_rows, parts.scale_cols], parts.dtypes.2)?,
-        ))
-    } else {
-        None
-    };
-    let mut added_padding_bytes = 0_u64;
-    if let Some((pad_packed, pad_scales, pad_biases)) = padding_arrays.as_ref() {
-        added_padding_bytes =
-            (pad_packed.byte_count() + pad_scales.byte_count() + pad_biases.byte_count()) as u64;
-        parts.packed_parts.push(pad_packed);
-        parts.scale_parts.push(pad_scales);
-        parts.bias_parts.push(pad_biases);
-    }
-    let packed_weight = runtime.concatenate_axis(&parts.packed_parts, 0)?;
-    let quantization_scales = runtime.concatenate_axis(&parts.scale_parts, 0)?;
-    let quantization_biases = runtime.concatenate_axis(&parts.bias_parts, 0)?;
-    runtime.evaluate_arrays(&[&packed_weight, &quantization_scales, &quantization_biases])?;
     let fused = Qwen3_5DenseProjection::named(
         fused_module_name,
         Qwen3_5AffineWeights::Quantized {
-            packed_weight,
-            quantization_scales,
-            quantization_biases,
-            quantization_group_size: parts.group_size,
-            quantization_bits: parts.bits,
+            packed_weight: concatenated.packed_weight,
+            quantization_scales: concatenated.scales,
+            quantization_biases: concatenated.biases,
+            quantization_group_size: concatenated.group_size,
+            quantization_bits: concatenated.bits,
         },
     );
-    Ok(Some((fused, parts.output_widths, added_padding_bytes)))
+    Ok(Some((
+        fused,
+        concatenated.output_widths,
+        concatenated.added_padding_bytes,
+    )))
 }
 
 fn concatenate_unquantized_weights(
@@ -417,42 +337,23 @@ fn concatenate_unquantized_weights(
     fused_module_name: &str,
     bound_weights: &[&Qwen3_5AffineWeights],
 ) -> Result<Option<(Qwen3_5DenseProjection, Vec<i32>, u64)>, MlxRuntimeError> {
-    let Qwen3_5AffineWeights::Unquantized {
-        weight: first_weight,
-    } = bound_weights[0]
-    else {
-        return Ok(None);
-    };
-    let expected_cols = second_axis_of(first_weight);
-    let expected_dtype: MlxDtype = first_weight.dtype();
-    let mut weight_parts = Vec::with_capacity(bound_weights.len());
-    let mut output_widths = Vec::with_capacity(bound_weights.len());
+    let mut weight_parts: Vec<&MlxArray> = Vec::with_capacity(bound_weights.len());
     for weights in bound_weights {
         let Qwen3_5AffineWeights::Unquantized { weight } = weights else {
             return Ok(None);
         };
-        if second_axis_of(weight) != expected_cols || weight.dtype() != expected_dtype {
-            return Ok(None);
-        }
-        let rows = weight.shape().first().copied().unwrap_or(0);
-        if rows <= 0 || expected_cols <= 0 {
-            return Ok(None);
-        }
-        output_widths.push(rows);
         weight_parts.push(weight);
     }
-    let weight = runtime.concatenate_axis(&weight_parts, 0)?;
-    runtime.evaluate_arrays(&[&weight])?;
+    let Some(concatenated) = concatenate_unquantized_rows(runtime, &weight_parts)? else {
+        return Ok(None);
+    };
     let fused = Qwen3_5DenseProjection::named(
         fused_module_name,
-        Qwen3_5AffineWeights::Unquantized { weight },
+        Qwen3_5AffineWeights::Unquantized {
+            weight: concatenated.weight,
+        },
     );
-    Ok(Some((fused, output_widths, 0)))
-}
-
-pub(super) fn second_axis_of(array: &MlxArray) -> i32 {
-    let shape = array.shape();
-    if shape.len() == 2 { shape[1] } else { 0 }
+    Ok(Some((fused, concatenated.output_widths, 0)))
 }
 
 /// Fuses one decoder layer's eligible shared-input projections in place,
