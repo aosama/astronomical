@@ -324,17 +324,18 @@ fn should_count_unsloth_packed_drafter_and_exclude_ssd_ngram_table_for_qwen4_dfl
 const QWEN4_35B_UNSLOTH_MLX_ANE_DFLASH2_HUGGINGFACE_ID: &str =
     "ahmedihamdy/Qwen4-35B-A3B-Unsloth-4bit-MLX-ANE-vision-DFLASH2";
 const QWEN4_35B_UNSLOTH_MLX_ANE_DFLASH2_PINNED_REVISION: &str =
-    "b4af904cd2499f9f0179c31d06efc471f2370922";
+    "dfb5c5ffc769e32bcb571fdb08a61c7f95c935ec";
 /// Exact BF16 vision tensor payload (`333` tensors) stripped from MLX GPU
 /// safetensors and moved into the Core ML Apple Neural Engine sidecar.
 const QWEN4_35B_UNSLOTH_STRIPPED_GPU_VISION_PAYLOAD_BYTES: u64 = 893_142_496;
 
 /// Positive & boundary: the co-evolving Dual MLX + Apple Neural Engine entry
-/// downloads the portable Core ML ANE vision sidecar (`astronomical-ane-vision.json`,
-/// `vision_pos_embed.bin`, `vision_tower.mlpackage/...`) alongside the 7 language
-/// shards and RedHatAI DFlash2 drafter, and reduces `approximate_memory_bytes`
-/// by the exact 893,142,496 bytes of stripped MLX GPU vision tensors while
-/// preserving the identical MoE streaming floor (`5.19 GB`).
+/// downloads the portable Core ML ANE vision and 40-layer text-prefill sidecars
+/// (`astronomical-ane-vision.json`, `vision_pos_embed.bin`, `vision_tower.mlpackage/...`,
+/// `astronomical-ane-prefill.json`, `shared_expert.mlpackage/...`, `in_proj_z.mlpackage/...`)
+/// alongside the 7 language shards and RedHatAI DFlash2 drafter, and reduces
+/// `approximate_memory_bytes` by the exact 893,142,496 bytes of stripped MLX GPU
+/// vision tensors while preserving the identical MoE streaming floor (`5.19 GB`).
 #[test]
 fn should_ship_qwen4_35b_a3b_unsloth_4bit_mlx_ane_vision_dflash2_with_reduced_gpu_memory() {
     let download_catalog =
@@ -358,6 +359,9 @@ fn should_ship_qwen4_35b_a3b_unsloth_4bit_mlx_ane_vision_dflash2_with_reduced_gp
             "vision_tower.mlpackage/Manifest.json",
             "vision_tower.mlpackage/Data/com.apple.CoreML/model.mlmodel",
             "vision_tower.mlpackage/Data/com.apple.CoreML/weights/weight.bin",
+            "astronomical-ane-prefill.json",
+            "shared_expert.mlpackage/Manifest.json",
+            "in_proj_z.mlpackage/Manifest.json",
             "drafter/config.json",
             "drafter/model.safetensors",
         ],
