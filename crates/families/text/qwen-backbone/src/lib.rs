@@ -38,7 +38,7 @@ pub(crate) use ::artifact_validation;
 use artifact_validation::*;
 #[cfg(feature = "direct-mlx")]
 use engine_core::*;
-#[cfg(any(test, feature = "direct-mlx"))]
+#[cfg(feature = "direct-mlx")]
 use model_primitives::*;
 
 #[cfg(feature = "direct-mlx")]

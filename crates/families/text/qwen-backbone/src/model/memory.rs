@@ -13,6 +13,8 @@ pub mod layer_probe_shape;
 pub(in crate::model) mod live_memory_limit;
 pub mod memory_governance;
 pub(in crate::model) mod memory_governance_helpers;
+#[cfg(feature = "direct-mlx")]
+mod memory_reconciliation;
 pub(in crate::model) mod mlx_buffer_cache_bound;
 pub(in crate::model) mod model_memory_shape;
 #[cfg(feature = "direct-mlx")]

@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::model::dense_layer_reads::{DenseLayerTensorRange, dense_layer_shard_reads};
+use super::{DenseLayerTensorRange, dense_layer_shard_reads};
 
 fn tensor_range(
     canonical_name: &str,

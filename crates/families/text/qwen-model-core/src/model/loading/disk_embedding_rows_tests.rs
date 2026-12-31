@@ -9,8 +9,8 @@ use runtime_integration::{MlxMemoryLimits, MlxRuntime};
 use serial_test::file_serial;
 
 use crate::model::disk_embedding_rows::{
-    AffineEmbeddingTables, DiskEmbeddingTable, Qwen3_5DiskEmbeddingRows,
-    rows_in_bound_embedding_dtype,
+    AffineEmbeddingTables, DiskEmbeddingTable, Qwen3_5DiskEmbeddingRows, embed_host_token_ids,
+    embed_tokens, rows_in_bound_embedding_dtype,
 };
 use crate::model::embedding_row_reads::{EmbeddingRowReadError, EmbeddingTableLayout};
 use crate::model_math::decoder_layer_weights::Qwen3_5AffineWeights;
@@ -250,8 +250,7 @@ fn assert_quantized_and_host_token_disk_embeddings(
             QUANTIZATION_BITS,
         )
         .expect("the resident rows should dequantize");
-    let disk_embeddings = disk_embedding_rows
-        .embed_tokens(runtime, &indices, &resident_form)
+    let disk_embeddings = embed_tokens(&disk_embedding_rows, runtime, &indices, &resident_form)
         .expect("the disk rows should embed");
     let expected_values = as_float32_values(runtime, &disk_embeddings);
     assert_eq!(expected_values.0, [1, 5, HIDDEN_SIZE as i32]);
@@ -265,9 +264,9 @@ fn assert_quantized_and_host_token_disk_embeddings(
         .map(|&token_id| token_id as u32)
         .collect();
     let counts_before = graph_host_step::evaluation_counts();
-    let host_embeddings = disk_embedding_rows
-        .embed_host_token_ids(runtime, &host_ids, &resident_form)
-        .expect("host-id embedding should succeed");
+    let host_embeddings =
+        embed_host_token_ids(&disk_embedding_rows, runtime, &host_ids, &resident_form)
+            .expect("host-id embedding should succeed");
     assert_eq!(
         graph_host_step::evaluation_counts()
             .blocking_evaluations
@@ -298,9 +297,13 @@ fn assert_quantized_and_host_token_disk_embeddings(
         affine_tables: None,
     };
     assert!(matches!(
-        mismatched_rows
-            .embed_tokens(runtime, &token_indices(runtime, &[1, 2]), &resident_form)
-            .expect_err("mismatched tables must not embed"),
+        embed_tokens(
+            &mismatched_rows,
+            runtime,
+            &token_indices(runtime, &[1, 2]),
+            &resident_form,
+        )
+        .expect_err("mismatched tables must not embed"),
         TextExecutionError::InvalidTensor { .. }
     ));
 }
@@ -340,8 +343,7 @@ fn assert_bfloat16_and_single_token_disk_embeddings(
         let resident_embeddings = runtime
             .take_axis(table_ref, &indices, 0)
             .expect("the resident rows should gather");
-        let disk_embeddings = disk_embedding_rows
-            .embed_tokens(runtime, &indices, &resident_form)
+        let disk_embeddings = embed_tokens(&disk_embedding_rows, runtime, &indices, &resident_form)
             .expect("the disk rows should embed");
         assert_eq!(
             as_float32_values(runtime, &disk_embeddings),
@@ -406,34 +408,41 @@ fn assert_disk_embedding_dtype_forwarding_and_refusals(
     }
     .to_string();
     assert!(matches!(
-        disk_embedding_rows
-            .embed_tokens(
-                runtime,
-                &token_indices(runtime, &[VOCABULARY_ROW_COUNT as i32]),
-                &placeholder_form,
-            )
-            .expect_err("a token past the table must not embed"),
+        embed_tokens(
+            disk_embedding_rows,
+            runtime,
+            &token_indices(runtime, &[VOCABULARY_ROW_COUNT as i32]),
+            &placeholder_form,
+        )
+        .expect_err("a token past the table must not embed"),
         TextExecutionError::EmbeddingRowRead { description } if description == expected_oob
     ));
     let flat_token_indices = runtime
         .array_from_i32(&[1, 2, 3], &[3])
         .expect("flat token ids should upload");
     assert!(matches!(
-        disk_embedding_rows
-            .embed_tokens(runtime, &flat_token_indices, &placeholder_form)
-            .expect_err("flat token indices must be rejected"),
+        embed_tokens(
+            disk_embedding_rows,
+            runtime,
+            &flat_token_indices,
+            &placeholder_form,
+        )
+        .expect_err("flat token indices must be rejected"),
         TextExecutionError::InvalidInput { .. }
     ));
     assert!(matches!(
-        disk_embedding_rows
-            .embed_host_token_ids(runtime, &[], &placeholder_form)
+        embed_host_token_ids(disk_embedding_rows, runtime, &[], &placeholder_form)
             .expect_err("empty host token slice must be rejected"),
         TextExecutionError::EmbeddingRowRead { .. }
     ));
     assert!(matches!(
-        disk_embedding_rows
-            .embed_host_token_ids(runtime, &[VOCABULARY_ROW_COUNT as u32], &placeholder_form)
-            .expect_err("token past the table boundary must be rejected"),
+        embed_host_token_ids(
+            disk_embedding_rows,
+            runtime,
+            &[VOCABULARY_ROW_COUNT as u32],
+            &placeholder_form,
+        )
+        .expect_err("token past the table boundary must be rejected"),
         TextExecutionError::EmbeddingRowRead { description } if description == expected_oob
     ));
 }

@@ -382,7 +382,8 @@ impl Qwen3_5ModelBase {
         host_token_ids: &[u32],
     ) -> Result<MlxArray, TextExecutionError> {
         let stored_token_meanings = match &self.disk_embedding_rows {
-            Some(disk_embedding_rows) => disk_embedding_rows.embed_host_token_ids(
+            Some(disk_embedding_rows) => crate::model::disk_embedding_rows::embed_host_token_ids(
+                disk_embedding_rows,
                 &self.runtime,
                 host_token_ids,
                 &self.weights.embedding_weights,
@@ -423,7 +424,8 @@ impl Qwen3_5ModelBase {
     /// disk when the lexicon stays on disk, else from the lexicon in memory.
     fn stored_token_meanings(&self, tokens: &MlxArray) -> Result<MlxArray, TextExecutionError> {
         match &self.disk_embedding_rows {
-            Some(disk_embedding_rows) => disk_embedding_rows.embed_tokens(
+            Some(disk_embedding_rows) => crate::model::disk_embedding_rows::embed_tokens(
+                disk_embedding_rows,
                 &self.runtime,
                 tokens,
                 &self.weights.embedding_weights,

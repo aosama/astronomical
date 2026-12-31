@@ -1,7 +1,7 @@
 //! Contracts for planning embedding row reads: distinct sorted rows, token
 //! positions among them, merged intervals, and rejected token ids.
 
-use crate::model::embedding_row_reads::{
+use super::{
     EmbeddingRowReadError, EmbeddingTableLayout, embedding_row_intervals, select_embedding_rows,
 };
 

@@ -10,8 +10,6 @@ pub(in crate::model) mod dense_layer_measurement;
 pub(in crate::model) mod dense_layer_payload;
 #[cfg(feature = "direct-mlx")]
 pub mod dense_layer_reads;
-#[cfg(all(test, feature = "direct-mlx"))]
-pub(in crate::model) mod dense_layer_reads_tests;
 #[cfg(feature = "direct-mlx")]
 pub(in crate::model) mod dense_layer_register_order;
 #[cfg(feature = "direct-mlx")]

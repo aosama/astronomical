@@ -9,13 +9,13 @@
 //! capacity does.
 
 use crate::expert_streaming::expert_pager::ExpertPagingError;
-use crate::expert_streaming::retained_expert_layer_page_payload_bytes;
 use crate::memory::residency::ExpertLayerGeometry;
 use crate::{
     CurrentExpertLayerResidency, ExpertLayerState, ExpertResidencyPlan, MemoryPhase,
     PerformanceAttribution, PerformanceCounter, PerformanceOperation, RetainedExpertPageClass,
     plan_expert_residency, seated_complete_layer_count,
 };
+use ::astro_expert_cache::pager::count_layers_in_state;
 use engine_core::expert_paging::QuantizedExpertLayerPlan;
 use text_generation::execution_error::TextExecutionError;
 
@@ -189,20 +189,6 @@ impl Qwen3_5TextModel {
     }
 }
 
-/// How many layers the plan puts in `layer_state`.
-fn count_layers_in_state(
-    residency_plan: &ExpertResidencyPlan,
-    layer_state: ExpertLayerState,
-) -> usize {
-    let mut layer_count = 0;
-    for planned_layer_state in &residency_plan.layer_states {
-        if *planned_layer_state == layer_state {
-            layer_count += 1;
-        }
-    }
-    layer_count
-}
-
 /// Records the reply plan's telemetry: how many layers are kept whole, hot
 /// and absent, and how much of what the astro expert cache held the plan leaves in place.
 fn record_reply_plan_counters(
@@ -259,22 +245,13 @@ pub fn retained_expert_layer_geometries(
     layer_plans: &[QuantizedExpertLayerPlan],
     experts_per_token: usize,
 ) -> Result<Vec<ExpertLayerGeometry>, ExpertPagingError> {
-    layer_plans
-        .iter()
-        .enumerate()
-        .map(|(layer_index, layer_plan)| {
-            Ok(ExpertLayerGeometry {
-                layer_index,
-                complete_layer_payload_bytes: retained_expert_layer_page_payload_bytes(
-                    layer_plan,
-                    layer_plan.expert_capacity,
-                )?,
-                expert_payload_bytes: retained_expert_layer_page_payload_bytes(layer_plan, 1)?,
-                expert_capacity: layer_plan.expert_capacity,
-                experts_per_token,
-            })
-        })
-        .collect()
+    ::astro_expert_cache::pager::retained_expert_layer_geometries(
+        layer_plans,
+        experts_per_token,
+        || ExpertPagingError::InvalidPagingPlan {
+            description: "retained expert-page payload byte count overflowed".to_owned(),
+        },
+    )
 }
 
 #[cfg(test)]

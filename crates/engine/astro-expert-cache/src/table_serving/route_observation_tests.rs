@@ -1,9 +1,8 @@
 //! Unit contracts for the decode route-observation history (#536).
 
-use crate::{
-    ObservedExpertRoute, RouteObservationRecord, RouteObservationRing,
-    sorted_unique_layer_routed_expert_ids,
-};
+use model_primitives::route_observation::ObservedExpertRoute;
+
+use super::{RouteObservationRecord, RouteObservationRing, sorted_unique_layer_routed_expert_ids};
 
 fn observation(input_token_id: u32, route_marker: u16) -> RouteObservationRecord {
     RouteObservationRecord {
@@ -14,7 +13,7 @@ fn observation(input_token_id: u32, route_marker: u16) -> RouteObservationRecord
 }
 
 #[test]
-fn ring_retains_observations_in_arrival_order() {
+fn should_retain_observations_in_arrival_order() {
     let mut ring = RouteObservationRing::new(4);
     for token_id in 0..3_u32 {
         ring.record_observation(observation(token_id, u16::try_from(token_id).unwrap()));
@@ -27,7 +26,7 @@ fn ring_retains_observations_in_arrival_order() {
 }
 
 #[test]
-fn ring_overwrites_oldest_observation_when_full() {
+fn should_overwrite_oldest_observation_when_full() {
     let mut ring = RouteObservationRing::new(3);
     for token_id in 0..7_u32 {
         ring.record_observation(observation(token_id, u16::try_from(token_id).unwrap()));
@@ -40,7 +39,7 @@ fn ring_overwrites_oldest_observation_when_full() {
 }
 
 #[test]
-fn ring_preserves_complete_record_contents() {
+fn should_preserve_complete_record_contents() {
     let previous_route: ObservedExpertRoute = vec![Some(vec![3, 9]), None, Some(vec![41])];
     let token_route: ObservedExpertRoute = vec![Some(vec![1, 2, 3]), None, Some(vec![7])];
     let record = RouteObservationRecord {
@@ -59,7 +58,7 @@ fn ring_preserves_complete_record_contents() {
 }
 
 #[test]
-fn single_observation_capacity_still_admits_every_newest_observation() {
+fn should_admit_every_newest_observation_at_single_observation_capacity() {
     let mut ring = RouteObservationRing::new(1);
     for token_id in 0..5_u32 {
         ring.record_observation(observation(token_id, u16::try_from(token_id).unwrap()));
@@ -70,7 +69,7 @@ fn single_observation_capacity_still_admits_every_newest_observation() {
 }
 
 #[test]
-fn zero_capacity_is_clamped_to_one_so_capture_never_stalls() {
+fn should_clamp_zero_capacity_to_one() {
     let mut ring = RouteObservationRing::new(0);
     ring.record_observation(observation(9, 9));
     assert_eq!(ring.capacity(), 1);
@@ -78,19 +77,19 @@ fn zero_capacity_is_clamped_to_one_so_capture_never_stalls() {
 }
 
 #[test]
-fn compaction_sorts_and_deduplicates_one_layer_route() {
+fn should_sort_and_deduplicate_one_layer_route() {
     let compacted = sorted_unique_layer_routed_expert_ids(&[40, 8, 40, 15, 8]);
     assert_eq!(compacted, Some(vec![8_u16, 15, 40]));
 }
 
 #[test]
-fn compaction_rejects_identifiers_beyond_the_expert_population() {
+fn should_reject_identifiers_beyond_the_expert_population() {
     let compacted = sorted_unique_layer_routed_expert_ids(&[8, u32::from(u16::MAX) + 1]);
     assert_eq!(compacted, None);
 }
 
 #[test]
-fn compaction_of_an_empty_route_is_an_empty_layer_selection() {
+fn should_compact_empty_route_to_empty_selection() {
     let compacted = sorted_unique_layer_routed_expert_ids(&[]);
     assert_eq!(compacted, Some(Vec::new()));
 }

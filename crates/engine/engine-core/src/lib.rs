@@ -16,6 +16,8 @@ pub mod astro_ssd_prompt_cache;
 
 pub mod async_storage_io;
 
+pub mod dense_streaming;
+
 pub mod expert_paging;
 
 pub mod inference_engine;

@@ -19,7 +19,7 @@ workspace = true
 
 [features]
 default = []
-direct-mlx = ["dep:runtime-integration", "dep:mlx-bridge", "model-primitives/direct-mlx"]
+direct-mlx = ["dep:runtime-integration", "dep:mlx-bridge", "dep:expert-record-reader", "model-primitives/direct-mlx"]
 
 # The engine contract, MLX memory and the astro_decoder_state_cache, below
 # every model family (issue #2340). One-way edge: nothing here may depend on a
@@ -35,6 +35,7 @@ ipc-protocol = { path = "../../contracts/ipc-protocol" }
 memory-policy = { path = "../../foundation/memory-policy" }
 runtime-integration = { path = "../../hardware/runtime-integration", features = ["mlx"], optional = true }
 mlx-bridge = { workspace = true, optional = true }
+expert-record-reader = { path = "../expert-record-reader", optional = true }
 libc.workspace = true
 # Grammar-constrained decoding for structured generation.
 regex-automata = "0.4"

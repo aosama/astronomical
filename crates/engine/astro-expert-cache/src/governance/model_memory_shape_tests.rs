@@ -1,5 +1,6 @@
+use engine_core::memory::ModelMemoryGeometry;
+
 use super::{dense_model_memory_shape, sparse_model_memory_shape};
-use crate::ModelMemoryGeometry;
 
 fn sparse_geometry_for_test() -> ModelMemoryGeometry {
     ModelMemoryGeometry {

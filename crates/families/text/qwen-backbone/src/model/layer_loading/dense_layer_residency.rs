@@ -21,16 +21,7 @@ use crate::model::layer_probe_shape::LayerProbeShape;
 use crate::qwen3_5_core::model_math::weights::DecoderLayerResidency;
 use text_generation::execution_error::TextExecutionError;
 
-/// What probing a dense model's streamed layer found.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct DenseLayerProbe {
-    /// The MLX working buffers one streamed layer's forward needs; `None` when
-    /// the limit could not hold the probe.
-    pub mlx_working_buffer_bytes: Option<u64>,
-    /// What one streamed forward adds beyond the resident tensors: the
-    /// layer slots and the MLX working buffers.
-    pub streamed_forward_reserve_bytes: u64,
-}
+pub use engine_core::dense_streaming::DenseLayerProbe;
 
 impl Qwen3_5Model {
     /// Materializes the target weights as this engine serves them: a dense
