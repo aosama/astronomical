@@ -32,17 +32,14 @@ use crate::model::dense_layer_reads::{
 use crate::model::dense_layer_register_order::LayerBinding;
 use crate::qwen3_5_core::artifacts::ValidatedQwen3_5Artifact;
 use crate::qwen3_5_core::configuration::Qwen3_5Config;
+use crate::qwen3_5_core::model::disk_embedding_rows::dense_streaming_error_to_text_execution_error;
 use crate::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5DecoderLayerWeights;
 use crate::qwen3_5_core::model_math::streamed_layer_binding::{
     bind_decoder_layer_from_tensors, decoder_layer_index_of, decoder_layer_tensor_profiles,
 };
 use crate::row_batched_matmul::RowBatchedMatmulKernels;
+pub use engine_core::dense_streaming::DENSE_STREAMING_LAYER_SLOT_COUNT;
 use text_generation::execution_error::TextExecutionError;
-
-/// Layers a streamed forward holds at once: the one computing and the one
-/// being read for it next. A structural count, not a memory amount; the
-/// bytes come from the measured layer sizes.
-pub const DENSE_STREAMING_LAYER_SLOT_COUNT: u64 = 2;
 
 /// The decoder layers of a dense model the engine serves.
 #[derive(Debug)]
@@ -72,49 +69,9 @@ pub struct Qwen3_5DenseLayerStreamer {
     streaming_slots: Rc<RefCell<DenseStreamingSlotPool>>,
 }
 
-/// Where a forward finds one decoder layer.
-pub enum DenseLayerWeights {
-    Kept(Rc<Qwen3_5DecoderLayerWeights>),
-    Streamed(Box<Qwen3_5DecoderLayerWeights>),
-    StreamedSlot {
-        weights: Box<Qwen3_5DecoderLayerWeights>,
-        slot_lease: DenseStreamingSlotLease,
-    },
-}
-
-impl DenseLayerWeights {
-    pub fn decoder_layer_weights(&self) -> &Qwen3_5DecoderLayerWeights {
-        match self {
-            Self::Kept(kept_layer_weights) => kept_layer_weights,
-            Self::Streamed(streamed_layer_weights) => streamed_layer_weights,
-            Self::StreamedSlot { weights, .. } => weights,
-        }
-    }
-
-    /// Whether the forward must submit after this layer so its read bytes
-    /// free before the next streamed layer arrives.
-    pub const fn is_streamed(&self) -> bool {
-        matches!(self, Self::Streamed(_) | Self::StreamedSlot { .. })
-    }
-
-    /// Whether this layer's tensors alias a pre-mapped reusable `UInt8` Metal
-    /// slab whose in-flight GPU roots must be registered on submission.
-    pub const fn uses_pre_mapped_slot(&self) -> bool {
-        matches!(self, Self::StreamedSlot { .. })
-    }
-
-    /// Registers submitted GPU roots reading this layer's pre-mapped slab so
-    /// the slot waits for them before any later layer overwrites its bytes.
-    pub fn record_slot_in_flight_roots(
-        &self,
-        roots: &[&MlxArray],
-    ) -> Result<(), TextExecutionError> {
-        let Self::StreamedSlot { slot_lease, .. } = self else {
-            return Ok(());
-        };
-        slot_lease.record_in_flight_roots(roots)
-    }
-}
+/// Where a forward finds one Qwen3.5 decoder layer.
+pub type DenseLayerWeights =
+    engine_core::dense_streaming::DenseLayerWeights<Qwen3_5DecoderLayerWeights>;
 
 impl Qwen3_5DenseLayerStreamer {
     /// Plans every decoder layer's reads from the validated headers and
@@ -166,7 +123,10 @@ impl Qwen3_5DenseLayerStreamer {
         let mut layer_payload_bytes = Vec::with_capacity(tensor_ranges_by_layer_then_shard.len());
         let mut layer_slab_layouts = Vec::with_capacity(tensor_ranges_by_layer_then_shard.len());
         for layer_ranges in tensor_ranges_by_layer_then_shard {
-            layer_slab_layouts.push(DenseLayerSlabLayout::from_layer_ranges(&layer_ranges)?);
+            layer_slab_layouts.push(
+                DenseLayerSlabLayout::from_layer_ranges(&layer_ranges)
+                    .map_err(dense_streaming_error_to_text_execution_error)?,
+            );
             let shard_reads = dense_layer_shard_reads(layer_ranges);
             let mut payload_bytes = 0_u64;
             for shard_read in &shard_reads {
@@ -346,12 +306,8 @@ impl Qwen3_5DenseLayerStreamer {
         let (slot_index, layer_tensors) = self
             .streaming_slots
             .borrow_mut()
-            .load_layer_into_next_slot(
-                runtime,
-                &self.shard_files,
-                layer_index,
-                desired_slot_count,
-            )?;
+            .load_layer_into_next_slot(runtime, &self.shard_files, layer_index, desired_slot_count)
+            .map_err(dense_streaming_error_to_text_execution_error)?;
         let bound_weights = self.bound_layer(
             runtime,
             qwen3_5_config,

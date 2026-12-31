@@ -10,8 +10,6 @@ pub mod disk_embedding_rows;
 mod disk_embedding_rows_tests;
 #[cfg(feature = "direct-mlx")]
 pub mod embedding_row_reads;
-#[cfg(all(test, feature = "direct-mlx"))]
-mod embedding_row_reads_tests;
 #[cfg(feature = "direct-mlx")]
 pub mod flash_next_dispatch;
 #[cfg(feature = "direct-mlx")]

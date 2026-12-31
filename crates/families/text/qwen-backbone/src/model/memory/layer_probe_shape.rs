@@ -1,21 +1,9 @@
-//! What the load-time MLX working-buffer probes share: the shape they run at
-//! and the layers they run.
-//!
-//! A dense model and an expert model measure different things
-//! (`dense_layer_mlx_working_buffer_probe`, `expert_layer_mlx_working_buffer_probe`),
-//! but both run one layer of each attention kind over a chunk of the size
-//! the engine will serve.
+//! Re-export of `LayerProbeShape` from `astro-expert-cache` plus Qwen3.5's
+//! attention-kind probe layer selector.
+
+pub use ::astro_expert_cache::governance::LayerProbeShape;
 
 use crate::model::Qwen3_5Model;
-
-/// The forward shape the engine will serve, which a probe reproduces.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct LayerProbeShape {
-    /// The largest prefill chunk the engine's chunk sizer will submit.
-    pub prefill_chunk_token_count: usize,
-    /// The attention slab granularity requests allocate state with.
-    pub full_attention_kv_state_growth_tokens: i32,
-}
 
 impl Qwen3_5Model {
     /// The first linear-attention layer and the first full-attention layer.

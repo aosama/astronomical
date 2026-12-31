@@ -48,7 +48,9 @@ impl ForwardLayerWeights<'_> {
         match self {
             Self::Bound(_) => Ok(()),
             Self::Dense(dense_layer_weights) => {
-                dense_layer_weights.record_slot_in_flight_roots(roots)
+                dense_layer_weights
+                    .record_slot_in_flight_roots(roots)
+                    .map_err(crate::qwen3_5_core::model::disk_embedding_rows::dense_streaming_error_to_text_execution_error)
             }
         }
     }

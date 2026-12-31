@@ -12,20 +12,12 @@ use text_generation::execution_error::TextExecutionError;
 
 use crate::expert_streaming::TableNotLookedUp;
 use crate::model::Qwen3_5Model;
+pub(in crate::model) use ::astro_expert_cache::table_serving::LayerNotLookedUp;
 
 /// A layer's table with the layer's size, as a lookup is built from it.
 pub(in crate::model) struct LookupTable {
     pub(in crate::model) table: crate::expert_streaming::PartlyHeldTable,
     pub(in crate::model) expert_capacity: usize,
-}
-
-/// Why a layer of an in-graph forward got no lookup.
-#[derive(Clone, Copy, Debug)]
-pub(in crate::model) enum LayerNotLookedUp {
-    /// The reply's plan keeps nothing new on the layer.
-    PlanKeepsNothing,
-    /// Its table is not one a lookup can serve through.
-    Table(TableNotLookedUp),
 }
 
 impl Qwen3_5Model {

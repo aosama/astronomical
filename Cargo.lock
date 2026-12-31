@@ -791,6 +791,7 @@ name = "engine-core"
 version = "0.2.184"
 dependencies = [
  "crc32fast",
+ "expert-record-reader",
  "ipc-protocol",
  "libc",
  "lowercase-hex",

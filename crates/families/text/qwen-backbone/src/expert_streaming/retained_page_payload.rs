@@ -1,7 +1,5 @@
-//! Maps validated expert sources to the bytes one retained expert page holds.
-//!
-//! Every family retains its pages in source form, so the retained payload is
-//! exactly the packed source bytes of the selected experts.
+//! Thin adapter delegating retained expert-page payload sizing to
+//! `astro-expert-cache`.
 
 use crate::expert_streaming::expert_pager::ExpertPagingError;
 use engine_core::expert_paging::QuantizedExpertLayerPlan;
@@ -10,11 +8,11 @@ pub fn retained_expert_layer_page_payload_bytes(
     layer_plan: &QuantizedExpertLayerPlan,
     selected_expert_count: usize,
 ) -> Result<u64, ExpertPagingError> {
-    crate::memory::source_expert_page_payload_bytes(
-        layer_plan.expert_payload_byte_count()?,
+    ::astro_expert_cache::pager::retained_expert_layer_page_payload_bytes(
+        layer_plan,
         selected_expert_count,
+        || ExpertPagingError::InvalidPagingPlan {
+            description: "retained expert-page payload byte count overflowed".to_owned(),
+        },
     )
-    .ok_or_else(|| ExpertPagingError::InvalidPagingPlan {
-        description: "retained expert-page payload byte count overflowed".to_owned(),
-    })
 }

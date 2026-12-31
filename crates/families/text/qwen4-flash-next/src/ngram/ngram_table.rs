@@ -486,7 +486,10 @@ impl NgramTable {
                 .iter()
                 .map(|(_, local_row)| *local_row)
                 .collect();
-            let selection = select_embedding_rows(&local_rows, shard.packed_rows.layout.row_count)?;
+            let selection = select_embedding_rows(&local_rows, shard.packed_rows.layout.row_count)
+                .map_err(|error| TextExecutionError::EmbeddingRowRead {
+                    description: error.to_string(),
+                })?;
             plans.push(TouchedShardPlan {
                 shard_index,
                 shard_requests,

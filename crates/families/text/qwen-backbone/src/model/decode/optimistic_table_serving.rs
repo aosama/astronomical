@@ -9,7 +9,8 @@ use crate::expert_streaming::PageManifestHandouts;
 use crate::qwen3_5_core::model::target_forward_graph::{
     Qwen3_5ForwardPositions, Qwen3_5TargetForwardGraph,
 };
-use std::cell::Cell;
+pub use ::astro_expert_cache::table_serving::OptimisticServingHistory;
+use ::astro_expert_cache::table_serving::SpeculativeWay;
 
 use mlx_bridge::MlxArray;
 
@@ -21,31 +22,6 @@ use crate::model::{RequestDecoderStateStack, TextExecutionError};
 use crate::{PagedRouteValidationOutcome, Qwen3_5MoEPagedExecutionMode};
 use crate::{PerformanceAttribution, PerformanceCounter};
 use text_generation::engine_request::{PreparedPlainTokenSampling, SampledPlainToken};
-
-/// A way to serve a reply token in one evaluation that can turn out wrong,
-/// in which case the token is served again the exact way.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum SpeculativeWay {
-    /// Each partly held layer looks its route up in its table inside the
-    /// graph, reading missing experts into the table
-    /// (`in_graph_table_serving`). Wrong only when a lookup refuses.
-    InGraphLookups,
-    /// Every routed expert is assumed held. Wrong whenever one was not.
-    Optimistic,
-}
-
-/// What recent reply tokens say about serving the next one optimistically.
-#[derive(Debug, Default)]
-pub struct OptimisticServingHistory {
-    /// Whether the token before this one was served without reading any
-    /// expert from storage. It starts false: the first token of a model has
-    /// no token before it to vouch for the astro expert cache.
-    previous_token_was_served_from_memory: Cell<bool>,
-    /// Reply tokens served optimistically since the model loaded, and how
-    /// many of them had to be run again.
-    optimistic_token_count: Cell<u64>,
-    rerun_token_count: Cell<u64>,
-}
 
 impl Qwen3_5Model {
     /// Serves one layer of a speculative reply token from its table, whatever
@@ -372,9 +348,7 @@ impl Qwen3_5Model {
                 performance_attribution
                     .record_counter(PerformanceCounter::OptimisticReplyTokenCount, 1);
                 let history = &self.optimistic_serving_history;
-                history
-                    .optimistic_token_count
-                    .set(history.optimistic_token_count.get() + 1);
+                history.record_optimistic_token();
             }
         }
     }
@@ -399,14 +373,12 @@ impl Qwen3_5Model {
         performance_attribution
             .record_counter(PerformanceCounter::OptimisticReplyTokenMissCount, 1);
         let history = &self.optimistic_serving_history;
-        history
-            .rerun_token_count
-            .set(history.rerun_token_count.get() + 1);
+        let rerun_token_count = history.record_rerun_token();
         // A warming astro expert cache can miss on many tokens of one reply,
         // so this stays out of the default log.
         tracing::debug!(
-            optimistic_token_count = history.optimistic_token_count.get(),
-            rerun_token_count = history.rerun_token_count.get(),
+            optimistic_token_count = history.optimistic_token_count(),
+            rerun_token_count,
             "an optimistic reply token routed to an expert not in memory; running it again"
         );
     }
@@ -458,8 +430,7 @@ impl Qwen3_5Model {
         if token_count != 1
             || !self
                 .optimistic_serving_history
-                .previous_token_was_served_from_memory
-                .get()
+                .previous_token_was_served_from_memory()
         {
             return false;
         }
@@ -497,8 +468,9 @@ impl Qwen3_5Model {
             .request_expert_storage_read_tally
             .expert_storage_read_byte_count();
         self.optimistic_serving_history
-            .previous_token_was_served_from_memory
-            .set(storage_read_bytes_after == storage_read_bytes_before);
+            .set_previous_token_was_served_from_memory(
+                storage_read_bytes_after == storage_read_bytes_before,
+            );
     }
 }
 

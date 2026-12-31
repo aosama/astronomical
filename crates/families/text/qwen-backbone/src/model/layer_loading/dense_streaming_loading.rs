@@ -87,7 +87,9 @@ fn dense_disk_embedding_rows(
 ) -> Result<Option<Qwen3_5DiskEmbeddingRows>, TextExecutionError> {
     match validated_artifact.config().feed_forward_architecture() {
         Qwen3_5FeedForwardArchitecture::Dense => {
-            Qwen3_5DiskEmbeddingRows::from_validated_artifact(validated_artifact)
+            crate::qwen3_5_core::model::disk_embedding_rows::from_validated_artifact(
+                validated_artifact,
+            )
         }
         Qwen3_5FeedForwardArchitecture::MixtureOfExperts => Ok(None),
     }

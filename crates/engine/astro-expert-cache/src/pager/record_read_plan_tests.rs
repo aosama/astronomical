@@ -24,7 +24,6 @@ fn should_keep_slices_with_a_gap_between_them_as_separate_reads() {
 
 #[test]
 fn should_never_join_slices_of_different_files() {
-    // The second file's slice starts exactly where the first file's ends.
     let slices = [slice(0, 0, 100), slice(1, 100, 50)];
     assert_eq!(plan_record_reads(&slices), vec![vec![0], vec![1]]);
 }
@@ -37,7 +36,6 @@ fn should_order_a_read_by_file_offset_whatever_order_the_slices_came_in() {
 
 #[test]
 fn should_read_two_experts_records_as_two_reads_when_another_record_lies_between() {
-    // Expert A's three slices, a skipped record, then expert B's three.
     let slices = [
         slice(0, 0, 10),
         slice(0, 10, 10),
@@ -54,7 +52,6 @@ fn should_read_two_experts_records_as_two_reads_when_another_record_lies_between
 
 #[test]
 fn should_cut_a_long_run_into_parts_of_at_least_half_a_megabyte() {
-    // Six quarter-megabyte slices back to back: 1.5 MB, three parts of two.
     let mut slices = Vec::new();
     for slice_position in 0..6 {
         slices.push(slice(
@@ -86,8 +83,6 @@ fn should_leave_one_long_slice_whole_because_a_destination_cannot_be_cut() {
 
 #[test]
 fn should_keep_a_sliver_with_the_part_before_it() {
-    // A small slice, a large one and a small tail: a cut after the large
-    // slice would leave a quarter-megabyte read of its own.
     let slices = [
         slice(0, 0, QUARTER_MEGABYTE),
         slice(0, QUARTER_MEGABYTE as u64, 6 * QUARTER_MEGABYTE),
@@ -98,8 +93,6 @@ fn should_keep_a_sliver_with_the_part_before_it() {
 
 #[test]
 fn should_cut_an_experts_record_into_one_part_for_each_large_tensor() {
-    // A weight of half a megabyte followed by small scales and biases,
-    // three times over, as a 4-bit expert's record is laid out.
     let half_megabyte = 2 * QUARTER_MEGABYTE;
     let small = 32 * 1024;
     let mut slices = Vec::new();

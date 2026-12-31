@@ -27,7 +27,6 @@ direct-mlx = [
     "graph-host-step/direct-mlx",
     "dep:runtime-integration",
     "dep:mlx-bridge",
-    "dep:astro-expert-cache",
     "astro-expert-cache/direct-mlx",
     "prism-hadamard/direct-mlx",
     "engine-core/direct-mlx",
@@ -37,7 +36,7 @@ direct-mlx = [
 
 [dependencies]
 artifact-validation = { path = "../../../foundation/artifact-validation" }
-astro-expert-cache = { path = "../../../engine/astro-expert-cache", optional = true }
+astro-expert-cache = { path = "../../../engine/astro-expert-cache" }
 engine-core = { path = "../../../engine/engine-core" }
 expert-atlas = { path = "../../../weight-formats/expert-atlas" }
 expert-record-reader = { path = "../../../engine/expert-record-reader" }
