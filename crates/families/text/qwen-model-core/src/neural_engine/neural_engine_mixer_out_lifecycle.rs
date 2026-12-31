@@ -15,9 +15,7 @@ use neural_engine::documents::mixer_out::MixerOutShape;
 use neural_engine_runtime::host_description::{apple_silicon_generation, current_host_environment};
 
 use super::neural_engine_mixer_out_offload::NeuralEngineMixerOutOffload;
-use super::neural_engine_vision_tower::{
-    sanitize_host_key, sidecar_program_cache_entry_directory,
-};
+use super::neural_engine_vision_tower::{sanitize_host_key, sidecar_program_cache_entry_directory};
 use crate::artifacts::{
     QwenAneMixerOutSliceManifest, QwenAnePrefillWeightEncoding, ValidatedQwenAnePrefillSidecar,
 };

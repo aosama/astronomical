@@ -351,7 +351,12 @@ impl QwenNeuralEngineVisionTower {
         }
         let load_started_at = Instant::now();
         if let Err(open_error) = self.ensure_runner_opened(state) {
-            self.emit_progress_status(progress_reporter, state, NeuralEngineVisionState::Ready, None);
+            self.emit_progress_status(
+                progress_reporter,
+                state,
+                NeuralEngineVisionState::Ready,
+                None,
+            );
             return Err(open_error);
         }
         let runner = state
@@ -359,9 +364,16 @@ impl QwenNeuralEngineVisionTower {
             .as_mut()
             .expect("ANE vision runner initialized above");
         let was_cold_bucket_load = runner.load_bucket(selected_bucket).map_err(|error| {
-            self.emit_progress_status(progress_reporter, state, NeuralEngineVisionState::Ready, None);
+            self.emit_progress_status(
+                progress_reporter,
+                state,
+                NeuralEngineVisionState::Ready,
+                None,
+            );
             TextExecutionError::TextModelForward {
-                description: format!("qwen ANE vision bucket {selected_bucket} load failed: {error}"),
+                description: format!(
+                    "qwen ANE vision bucket {selected_bucket} load failed: {error}"
+                ),
             }
         })?;
         let bucket_load_ms =

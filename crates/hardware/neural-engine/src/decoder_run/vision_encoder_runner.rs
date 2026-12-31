@@ -332,7 +332,9 @@ impl VisionEncoderRunner {
                         .filter(|(candidate_index, slot)| {
                             *candidate_index != slot_index && slot.program.is_some()
                         })
-                        .map(|(candidate_index, slot)| (candidate_index, slot.last_used_generation)),
+                        .map(|(candidate_index, slot)| {
+                            (candidate_index, slot.last_used_generation)
+                        }),
                 )
             {
                 self.buckets[victim_index].program = None;
@@ -351,9 +353,7 @@ impl VisionEncoderRunner {
     }
 }
 
-fn select_lru_eviction_slot(
-    loaded_slots: impl Iterator<Item = (usize, u64)>,
-) -> Option<usize> {
+fn select_lru_eviction_slot(loaded_slots: impl Iterator<Item = (usize, u64)>) -> Option<usize> {
     loaded_slots
         .min_by_key(|&(_, last_used_generation)| last_used_generation)
         .map(|(slot_index, _)| slot_index)

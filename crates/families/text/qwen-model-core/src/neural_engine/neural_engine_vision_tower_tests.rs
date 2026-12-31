@@ -298,16 +298,10 @@ fn should_keep_sidecar_program_cache_path_stable_across_unrelated_model_revision
         "/var/tmp/state/neural-engine-programs/Qwen4-Hybrid/rev1-anevis-abc-aneprefill-def-fp2",
     );
     let sha = "e0584578361514c3deadbeef";
-    let path_a = super::sidecar_program_cache_entry_directory(
-        vision_only_revision,
-        "qwen-ane-vision",
-        sha,
-    );
-    let path_b = super::sidecar_program_cache_entry_directory(
-        with_prefill_revision,
-        "qwen-ane-vision",
-        sha,
-    );
+    let path_a =
+        super::sidecar_program_cache_entry_directory(vision_only_revision, "qwen-ane-vision", sha);
+    let path_b =
+        super::sidecar_program_cache_entry_directory(with_prefill_revision, "qwen-ane-vision", sha);
     assert_eq!(path_a, path_b);
     assert!(
         path_a.starts_with("/var/tmp/state/neural-engine-programs/Qwen4-Hybrid/sidecars/"),
