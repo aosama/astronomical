@@ -1,13 +1,18 @@
 use std::path::PathBuf;
 
 use super::MixerOutRunner;
-use crate::core_ml::{CoreMlComputeUnits, compile_model_to};
+use crate::core_ml::CoreMlComputeUnits;
+#[cfg(target_os = "macos")]
+use crate::core_ml::compile_model_to;
 use crate::decoder_run::run_error::DecoderRunError;
-use crate::documents::mixer_out::{
-    MixerOutBuildOptions, MixerOutShape, mixer_out_multifunction_package,
-};
+use crate::documents::mixer_out::MixerOutShape;
+#[cfg(target_os = "macos")]
+use crate::documents::mixer_out::{MixerOutBuildOptions, mixer_out_multifunction_package};
+#[cfg(target_os = "macos")]
 use crate::documents::package_layout::write_named_ml_package;
+#[cfg(target_os = "macos")]
 use crate::documents::w8a8_linear_projection::LinearProjectionEncoding;
+#[cfg(target_os = "macos")]
 use crate::weights::half_precision::{f16_bits_to_f32, f32_to_f16_bits};
 
 #[test]
