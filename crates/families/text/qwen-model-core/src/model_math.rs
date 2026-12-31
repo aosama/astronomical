@@ -10,21 +10,19 @@
 //! and `weights`), with each launcher's `metal/` directory co-located beside
 //! it, and every module keeps its `direct-mlx` feature gate unchanged.
 
-mod attention;
 mod draft_heads;
 mod gated_delta;
 mod moe;
 mod norms_and_rope;
 mod projections;
-mod quantized_kv;
 mod weight_storage;
 #[cfg(feature = "direct-mlx")]
 pub mod weights;
 
 #[cfg(feature = "direct-mlx")]
-pub use attention::row_exact_one_row_attention;
-#[cfg(feature = "direct-mlx")]
-pub use attention::row_exact_tree_attention;
+pub use model_primitives::row_exact_attention::{
+    row_exact_one_row_attention, row_exact_tree_attention,
+};
 #[cfg(feature = "direct-mlx")]
 pub use draft_heads::coarse_draft_lm_head;
 #[cfg(feature = "direct-mlx")]
@@ -92,7 +90,7 @@ pub use projections::signed_rotation_kernel;
 #[cfg(feature = "direct-mlx")]
 pub use projections::tensor_slicing;
 #[cfg(feature = "direct-mlx")]
-pub use quantized_kv::quantized_kv_attention;
+pub use model_primitives::quantized_kv_attention::quantized_kv_kernels as quantized_kv_attention;
 #[cfg(feature = "direct-mlx")]
 pub use weight_storage::compressed_lexicon;
 #[cfg(feature = "direct-mlx")]
