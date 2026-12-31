@@ -19,10 +19,12 @@ use crate::qwen3_5_text::model::mtp_drafting::{
 use crate::{InferenceEngineError, TextSamplingStrategy};
 
 use crate::qwen3_5_text::inference_execution::Qwen3_5EngineState;
-use crate::qwen3_5_text::inference_execution::adaptive_mtp_depth::AdaptiveMtpDepthController;
+use crate::qwen3_5_text::inference_execution::adaptive_mtp_depth::{
+    AdaptiveMtpDepthController, seed_from_backbone, seed_to_backbone,
+};
 use crate::qwen3_5_text::inference_execution::completed_forward_memory::measure_completed_reply_forward;
 use crate::qwen3_5_text::inference_execution::context_copy_proposer::{
-    ContextCopyProposer, MAXIMUM_WIDE_COPY_TOKENS,
+    ContextCopyProposer, MAXIMUM_WIDE_COPY_TOKENS, context_copy_for_request, remaining_draft_budget,
 };
 use crate::qwen3_5_text::inference_execution::draft_policy_runtime::{
     available_speculative_headroom_bytes, build_sequential_logit_constraints,
@@ -346,9 +348,9 @@ fn new_mtp_reply_drafting(
         .borrow()
         .as_ref()
     {
-        adaptive_depth.apply_latency_seed(latency_seed);
+        adaptive_depth.apply_latency_seed(&seed_from_backbone(latency_seed));
     }
-    let context_copy = ContextCopyProposer::for_request(model, active_request);
+    let context_copy = context_copy_for_request(model, active_request);
     MtpReplyDrafting {
         session: None,
         emission_queue: VecDeque::new(),
@@ -375,7 +377,7 @@ fn run_target_step(
     if drafting.session.is_none() || drafting.adaptive_depth.should_refresh_ordinary_baseline() {
         return run_initial_mtp_session_step(model, active_request, drafting, last_chosen_token_id);
     }
-    let remaining_after_current = ContextCopyProposer::remaining_draft_budget(active_request);
+    let remaining_after_current = remaining_draft_budget(active_request);
     ensure_model_draft_policy(model);
     let (available_headroom_bytes, marginal_bytes_per_extra_row) =
         available_speculative_headroom_bytes(model);
@@ -570,7 +572,7 @@ fn extend_mtp_draft_with_suffix_chain(
     drafting: &mut MtpReplyDrafting,
     draft_token_ids: &mut Vec<u32>,
 ) -> Option<crate::qwen3_5_text::inference_execution::context_copy_proposer::SuffixDraftExtension> {
-    let remaining_after_current = ContextCopyProposer::remaining_draft_budget(active_request);
+    let remaining_after_current = remaining_draft_budget(active_request);
     let max_chain_tokens = if model.supports_wide_context_copy_window() {
         4
     } else {
@@ -683,7 +685,8 @@ fn run_adaptive_mtp_round(
         chained_extension,
     );
     if let Some(latency_seed) = drafting.adaptive_depth.export_latency_seed() {
-        *model.reply_measurement.mtp_depth_latency_seed.borrow_mut() = Some(latency_seed);
+        *model.reply_measurement.mtp_depth_latency_seed.borrow_mut() =
+            Some(seed_to_backbone(latency_seed));
     }
     Ok(finish_mtp_round(active_request, drafting, round_outcome))
 }

@@ -1,13 +1,13 @@
 use engine_core::speculative_decoding::tree_rows::TreeRows;
 use engine_core::structured_generation::StructuredTokenConstraint;
 use ipc_protocol::StructuredGenerationConstraint;
-use text_generation::ThinkingBudgetState;
 
 use super::sequential_constrained_verification::{
     SequentialLogitConstraints, apply_host_logit_bias, apply_host_repetition_penalty,
     matched_path_step_confidences, pick_host_token_from_logits,
 };
 use super::speculation_session_admission::VerificationTokenChoice;
+use crate::ThinkingBudgetState;
 
 fn json_vocabulary() -> Vec<String> {
     vec![

@@ -13,15 +13,7 @@ use crate::model_math::gated_delta_tree::qwen3_5_gated_delta_fold_deltas;
 
 use super::TreeLayerRows;
 
-/// Returns whether `kept_row_positions` is a non-empty contiguous prefix
-/// `0..k`, meaning linear-chain tree rows already sit in place in KV storage.
-pub fn is_contiguous_row_prefix(kept_row_positions: &[usize]) -> bool {
-    !kept_row_positions.is_empty()
-        && kept_row_positions
-            .iter()
-            .enumerate()
-            .all(|(position, &row_index)| row_index == position)
-}
+pub use text_generation::speculative::draft_session::is_contiguous_row_prefix;
 
 /// Commits `kept_row_positions` into `attention`: for a contiguous prefix `0..k`
 /// already written at `context_offset..context_offset + k`, truncating the

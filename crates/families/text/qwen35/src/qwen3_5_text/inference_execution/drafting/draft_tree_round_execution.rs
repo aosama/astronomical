@@ -9,7 +9,7 @@ use crate::qwen3_5_core::draft_tree_decode::draft_tree_round::{
 };
 use crate::qwen3_5_core::draft_tree_decode::engine_draft_runtime::Qwen3_5SpeculativeDraftRuntime;
 use crate::qwen3_5_core::draft_tree_decode::speculation_session_admission::verification_token_choice_for_strategy;
-use crate::qwen3_5_text::inference_execution::context_copy_proposer::ContextCopyProposer;
+use crate::qwen3_5_text::inference_execution::context_copy_proposer::remaining_draft_budget;
 use crate::qwen3_5_text::inference_execution::draft_policy_runtime::{
     available_speculative_headroom_bytes, build_sequential_logit_constraints,
     candidate_verify_widths_for_model, ensure_model_draft_policy,
@@ -37,8 +37,7 @@ pub(super) fn execute_draft_tree_or_copied_round(
     let (copied_chain, copy_match_length) = propose_headroom_capped_context_copy(
         model,
         &mut drafting.context_copy,
-        ContextCopyProposer::remaining_draft_budget(active_request)
-            .min(maximum_copied_nodes_for_tree_target(model)),
+        remaining_draft_budget(active_request).min(maximum_copied_nodes_for_tree_target(model)),
         available_headroom_bytes,
         marginal_bytes_per_extra_row,
         true,
