@@ -43,7 +43,87 @@ function renderNeuralEngineOverviewBuckets(buckets) {
     list.replaceChildren(...pills);
 }
 
+let lastNeuralEngineModelId = null;
+let isSavingNeuralEngineThermalMode = false;
+
+function enhanceSwitchInputIfUnsupported(toggleInput) {
+    if (!toggleInput || typeof HTMLInputElement === "undefined") { return; }
+    if (!("switch" in HTMLInputElement.prototype)) {
+        toggleInput.setAttribute("role", "switch");
+        toggleInput.classList.add("is-switch-fallback");
+    }
+}
+
+function setThermalToggleFeedback(message, isError) {
+    for (const feedbackId of ["neural-engine-thermal-feedback", "uth-ane-thermal-feedback"]) {
+        const element = document.getElementById(feedbackId);
+        if (!element) { continue; }
+        element.textContent = message;
+        if (isError) { element.dataset.tone = "error"; } else { delete element.dataset.tone; }
+    }
+}
+
+function setThermalTogglesDisabled(isDisabled) {
+    for (const toggleId of ["neural-engine-thermal-toggle", "uth-ane-thermal-toggle"]) {
+        const toggleInput = document.getElementById(toggleId);
+        if (toggleInput) { toggleInput.disabled = isDisabled; }
+    }
+}
+
+async function handleNeuralEngineThermalToggleChange(isEnabled) {
+    if (isSavingNeuralEngineThermalMode) { return; }
+    isSavingNeuralEngineThermalMode = true;
+    setThermalTogglesDisabled(true);
+    setThermalToggleFeedback("Saving…", false);
+    const payload = { neural_engine_prefill_mode: isEnabled ? "thermal_offload" : "off" };
+    if (lastNeuralEngineModelId) { payload.model_id = lastNeuralEngineModelId; }
+    try {
+        const response = await fetch("/v1/config/neural-engine-prefill", {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+        });
+        if (!response.ok) {
+            const errorText = (await response.text()).trim();
+            setThermalToggleFeedback(errorText || "Could not save setting.", true);
+        } else {
+            const outcome = await response.json().catch(() => ({}));
+            const note = outcome.reload_http_status === 409
+                ? "Saved — applies once the current request finishes."
+                : (isEnabled ? "Thermal offload on." : "Thermal offload off.");
+            setThermalToggleFeedback(note, false);
+        }
+    } catch {
+        setThermalToggleFeedback("Could not reach the local server.", true);
+    } finally {
+        isSavingNeuralEngineThermalMode = false;
+        setThermalTogglesDisabled(false);
+        if (typeof pollStatus === "function") { void pollStatus(); }
+    }
+}
+
+function renderThermalOffloadControl(prefix, control) {
+    const container = document.getElementById(`${prefix}-thermal-control`);
+    const toggleInput = document.getElementById(`${prefix}-thermal-toggle`);
+    if (!container || !toggleInput) { return; }
+    container.hidden = !control;
+    if (!control) { return; }
+    if (!toggleInput.dataset.wiredThermalToggle && typeof toggleInput.addEventListener === "function") {
+        toggleInput.dataset.wiredThermalToggle = "true";
+        enhanceSwitchInputIfUnsupported(toggleInput);
+        toggleInput.addEventListener("change", () => {
+            void handleNeuralEngineThermalToggleChange(Boolean(toggleInput.checked));
+        });
+    }
+    setNeuralEngineText(`${prefix}-thermal-title`, control.title);
+    setNeuralEngineText(`${prefix}-thermal-detail`, control.detail);
+    if (!isSavingNeuralEngineThermalMode) {
+        toggleInput.checked = Boolean(control.isEnabled);
+    }
+}
+
 function renderNeuralEnginePanel(statusDocument) {
+    lastNeuralEngineModelId = statusDocument?.ready_model_id || null;
     const panel = document.getElementById("neural-engine-panel");
     if (!panel) { return; }
     const content = neuralEnginePanelContent(statusDocument);
@@ -68,6 +148,7 @@ function renderNeuralEnginePanel(statusDocument) {
         renderNeuralEngineTile("saved", labels.saved, content.tiles.saved);
     }
     renderNeuralEngineOverviewBuckets(content.buckets);
+    renderThermalOffloadControl("neural-engine", content.thermalOffloadControl || null);
 }
 
 let renderedUthAneLayerCount = -1;
@@ -160,4 +241,5 @@ function renderUnderTheHoodNeuralEngine(statusDocument) {
             setNeuralEngineText(`uth-ane-flow-${key}-detail`, content.flow[key].detail);
         }
     }
+    renderThermalOffloadControl("uth-ane", content.thermalOffloadControl || null);
 }

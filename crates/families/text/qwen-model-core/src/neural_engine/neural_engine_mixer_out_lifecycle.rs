@@ -31,30 +31,26 @@ const SHARED_PING_PONG_SURFACE_BYTES: u64 = 12 * 1_024 * 1_024;
 const MIXER_OUT_PREFILL_FLOPS_SHARE_PERCENT: u32 = 12;
 
 /// Attempts to attach pre-baked ANE `Mixer OUT` Thermal Offload onto `model`
-/// when `chunking.resolved_neural_engine_prefill_mode() == "thermal_offload"`.
+/// when the loaded checkpoint ships `astronomical-ane-prefill.json` and
+/// `chunking.resolved_neural_engine_prefill_mode() == "thermal_offload"`.
 ///
-/// Returns `None` when thermal offload mode is `"off"`, leaving dense-model
-/// `experimental_neural_engine_prefill_enabled` unaffected. Returns `Some(...)`
-/// (`ThermalOffload` or `Unavailable`) whenever thermal offload was requested.
+/// Models without `astronomical-ane-prefill.json` always return `None` silently
+/// so default-on `"thermal_offload"` never emits noise on GPU-only checkpoints
+/// or blocks dense-model `experimental_neural_engine_prefill_enabled`.
+/// Hybrid checkpoints explicitly configured to `"off"` return
+/// `Some(NeuralEnginePrefillStatus::Off)` so status surfaces still advertise
+/// the switch to turn thermal offload back on.
 pub fn attach_qwen_ane_mixer_out_thermal_offload(
     model: &mut Qwen3_5ModelBase,
     model_payload_bytes_in_memory: u64,
     chunking: &WorkerChunkingConfiguration,
     astro_neural_engine_program_cache_directory: Option<&Path>,
 ) -> Option<NeuralEnginePrefillStatus> {
+    let sidecar = model.optional_accelerators.ane_prefill_sidecar.clone()?;
+    let slice = sidecar.manifest.mixer_out.clone()?;
     if chunking.resolved_neural_engine_prefill_mode() != "thermal_offload" {
-        return None;
+        return Some(NeuralEnginePrefillStatus::Off);
     }
-    let Some(sidecar) = model.optional_accelerators.ane_prefill_sidecar.clone() else {
-        return Some(unavailable_status(
-            "this model does not ship a pre-baked Apple Neural Engine prefill sidecar",
-        ));
-    };
-    let Some(slice) = sidecar.manifest.mixer_out.clone() else {
-        return Some(unavailable_status(
-            "the pre-baked Apple Neural Engine prefill manifest has no Mixer OUT slice",
-        ));
-    };
     if let Err(reason) =
         validate_chip_and_memory_admission(model, model_payload_bytes_in_memory, &sidecar, &slice)
     {

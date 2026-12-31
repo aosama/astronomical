@@ -59,6 +59,8 @@ pub struct ResolvedRuntimeConfig {
     pub menu_bar_shows_progress_and_speed: bool,
     /// Whether the menu bar popover shows its technical rows. Applied live, like the above.
     pub menu_bar_shows_technical_details: bool,
+    /// Global `chunking.neural_engine_prefill_mode` (`"thermal_offload"` or `"off"`).
+    pub global_neural_engine_prefill_mode: String,
     /// Whether models are told about the Astronomical skill, where it is, and
     /// whether it is kept current from the web. Applied live.
     pub skill_settings: crate::SkillSettings,
@@ -155,16 +157,7 @@ impl ResolvedRuntimeConfigResolver {
             .collect::<HashMap<_, _>>();
         let unmatched_model_config_ids =
             unmatched_model_config_ids(user_config, &discovered_models);
-        for discovered_model in &mut discovered_models {
-            if let ModelCapabilities::Chat(capabilities) = &discovered_model.capabilities {
-                let resolved_model_config = user_config.resolved_discovered_model_config(
-                    &discovered_model.model_id,
-                    discovered_model.provider_model_id.as_deref(),
-                    capabilities.context_window,
-                )?;
-                apply_effective_model_limits(discovered_model, &resolved_model_config);
-            }
-        }
+        apply_discovered_model_limits(user_config, &mut discovered_models)?;
         let model_policy_catalog = ResolvedModelPolicyCatalog::resolve(
             user_config,
             &discovered_models,
@@ -193,6 +186,10 @@ impl ResolvedRuntimeConfigResolver {
             idle_model_unload_seconds: user_config.idle_model_unload_seconds(),
             menu_bar_shows_progress_and_speed: user_config.menu_bar_shows_progress_and_speed(),
             menu_bar_shows_technical_details: user_config.menu_bar_shows_technical_details(),
+            global_neural_engine_prefill_mode: user_config
+                .chunking()?
+                .neural_engine_prefill_mode()
+                .to_owned(),
             skill_settings: crate::SkillSettings::resolve(
                 user_config,
                 &self.instance_paths.skill_directory(),
@@ -419,6 +416,9 @@ fn in_place_field_changes(
         changed_fields.push("idle_model_unload_seconds".to_owned());
     }
     changed_fields.extend(menu_bar_field_changes(current, candidate));
+    if current.global_neural_engine_prefill_mode != candidate.global_neural_engine_prefill_mode {
+        changed_fields.push("chunking.neural_engine_prefill_mode".to_owned());
+    }
     changed_fields.extend(skill_field_changes(current, candidate));
     if model_request_defaults_differ(
         &current.model_policy_catalog,
@@ -527,6 +527,23 @@ fn apply_effective_model_limits(
     capabilities.max_input_tokens = effective_maximum_context_tokens.saturating_sub(1);
     capabilities.max_output_tokens =
         u32::from(u16::MAX).min(effective_maximum_context_tokens.saturating_sub(1));
+}
+
+fn apply_discovered_model_limits(
+    user_config: &AstronomicalConfig,
+    discovered_models: &mut [DiscoveredModel],
+) -> Result<(), ResolvedRuntimeConfigError> {
+    for discovered_model in discovered_models {
+        if let ModelCapabilities::Chat(capabilities) = &discovered_model.capabilities {
+            let resolved_model_config = user_config.resolved_discovered_model_config(
+                &discovered_model.model_id,
+                discovered_model.provider_model_id.as_deref(),
+                capabilities.context_window,
+            )?;
+            apply_effective_model_limits(discovered_model, &resolved_model_config);
+        }
+    }
+    Ok(())
 }
 
 fn log_unavailable_model_directories(

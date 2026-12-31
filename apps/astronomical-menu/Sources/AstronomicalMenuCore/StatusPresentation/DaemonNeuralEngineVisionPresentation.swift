@@ -31,12 +31,19 @@ struct NeuralEngineBucketIndicator: Equatable {
   let visualState: NeuralEngineBucketVisualState
 }
 
+struct NeuralEngineThermalOffloadControlPresentation: Equatable {
+  let title: String
+  let subtitle: String
+  let isEnabled: Bool
+}
+
 struct NeuralEngineCardPresentation: Equatable {
   let statusBadge: String
   let isLiveActive: Bool
   let siliconChips: [SiliconEngineChip]
   let bucketIndicators: [NeuralEngineBucketIndicator]
   let detailFootnote: String
+  let thermalOffloadControl: NeuralEngineThermalOffloadControlPresentation?
 }
 
 extension DaemonStatusDocument.NeuralEngineVision {
@@ -93,7 +100,66 @@ extension DaemonStatusDocument {
     {
       return prefillNeuralEngineCardPresentation(prefill: neuralEnginePrefill)
     }
+    if showsNeuralEngineThermalOffloadToggle {
+      return disabledThermalOffloadCardPresentation()
+    }
     return nil
+  }
+
+  private func thermalOffloadControlPresentation(
+    thermalOffload: NeuralEnginePrefill?
+  ) -> NeuralEngineThermalOffloadControlPresentation? {
+    guard showsNeuralEngineThermalOffloadToggle else { return nil }
+    let isEnabled = isNeuralEngineThermalOffloadEnabled
+    if isEnabled, let thermalOffload, thermalOffload.isThermalOffload {
+      let layers = thermalOffload.layerCount ?? 0
+      let flopsPercent = thermalOffload.prefillFlopsSharePercent ?? 0
+      return NeuralEngineThermalOffloadControlPresentation(
+        title: "Thermal offload (\(layers)L)",
+        subtitle: "\(flopsPercent)% prompt math on ANE",
+        isEnabled: true)
+    }
+    return NeuralEngineThermalOffloadControlPresentation(
+      title: "Thermal offload",
+      subtitle: isEnabled ? "Ready for next model load" : "Off · all text prefill on GPU",
+      isEnabled: isEnabled)
+  }
+
+  private func disabledThermalOffloadCardPresentation() -> NeuralEngineCardPresentation {
+    let gpuPrimary: String
+    if activity == "generating", let currentPhaseTokensPerSecond {
+      gpuPrimary = "\(Int(currentPhaseTokensPerSecond.rounded())) tok/s"
+    } else if servingSession.averageGenerationTokensPerSecond > 0 {
+      gpuPrimary = "\(Int(servingSession.averageGenerationTokensPerSecond.rounded())) tok/s"
+    } else {
+      gpuPrimary = "MLX Metal"
+    }
+    return NeuralEngineCardPresentation(
+      statusBadge: "OFF · GPU ONLY",
+      isLiveActive: false,
+      siliconChips: [
+        SiliconEngineChip(
+          kind: .neuralEngine,
+          engineLabel: "Neural Engine",
+          symbolName: "cpu.fill",
+          primaryValue: "Mixer OUT Off",
+          secondaryDetail: "Switched off"),
+        SiliconEngineChip(
+          kind: .gpu,
+          engineLabel: "Apple GPU",
+          symbolName: "sparkles",
+          primaryValue: gpuPrimary,
+          secondaryDetail: "All text prefill"),
+        SiliconEngineChip(
+          kind: .storage,
+          engineLabel: "Apple SSD",
+          symbolName: "internaldrive.fill",
+          primaryValue: astroSsdPromptCache?.active == true ? "Prompt cache" : "NVMe SSD",
+          secondaryDetail: "Storage"),
+      ],
+      bucketIndicators: [],
+      detailFootnote: "ANE text offload paused · toggle below to resume",
+      thermalOffloadControl: thermalOffloadControlPresentation(thermalOffload: nil))
   }
 
   private func visionNeuralEngineCardPresentation(
@@ -240,7 +306,8 @@ extension DaemonStatusDocument {
           secondaryDetail: ssdDetail),
       ],
       bucketIndicators: bucketIndicators,
-      detailFootnote: detailFootnote)
+      detailFootnote: detailFootnote,
+      thermalOffloadControl: thermalOffloadControlPresentation(thermalOffload: thermalOffload))
   }
 
   private func prefillNeuralEngineCardPresentation(
@@ -273,7 +340,8 @@ extension DaemonStatusDocument {
             secondaryDetail: "Storage"),
         ],
         bucketIndicators: [],
-        detailFootnote: progressText)
+        detailFootnote: progressText,
+        thermalOffloadControl: nil)
     }
 
     if prefill.isThermalOffload {
@@ -328,7 +396,8 @@ extension DaemonStatusDocument {
             secondaryDetail: "Storage"),
         ],
         bucketIndicators: [],
-        detailFootnote: footnote)
+        detailFootnote: footnote,
+        thermalOffloadControl: thermalOffloadControlPresentation(thermalOffload: prefill))
     }
 
     if prefill.isPureNeuralEngine {
@@ -356,7 +425,8 @@ extension DaemonStatusDocument {
             secondaryDetail: "Storage"),
         ],
         bucketIndicators: [],
-        detailFootnote: "Running entirely on Apple Neural Engine · GPU stays free")
+        detailFootnote: "Running entirely on Apple Neural Engine · GPU stays free",
+        thermalOffloadControl: nil)
     }
 
     let speedBadge: String
@@ -389,7 +459,8 @@ extension DaemonStatusDocument {
           secondaryDetail: "Storage"),
       ],
       bucketIndicators: [],
-      detailFootnote: "Apple Neural Engine accelerates long prompts beside the GPU")
+      detailFootnote: "Apple Neural Engine accelerates long prompts beside the GPU",
+      thermalOffloadControl: nil)
   }
 }
 

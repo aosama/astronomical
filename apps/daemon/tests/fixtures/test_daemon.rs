@@ -158,6 +158,7 @@ fn fixture_resolved_runtime_config(
         idle_model_unload_seconds: 0,
         menu_bar_shows_progress_and_speed: false,
         menu_bar_shows_technical_details: false,
+        global_neural_engine_prefill_mode: config::DEFAULT_NEURAL_ENGINE_PREFILL_MODE.to_owned(),
         skill_settings: Default::default(),
         configured_astro_ssd_prompt_cache_maximum_size_bytes: None,
         performance_attribution_enabled: false,

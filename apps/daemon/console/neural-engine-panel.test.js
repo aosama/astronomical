@@ -344,6 +344,28 @@ test("should_showcase_combined_vision_and_thermal_offload_and_standalone_thermal
         call("neuralEnginePhaseSuffix", { neural_engine_prefill: mixerOutThermalOffload() }),
         " · GPU + Neural Engine (thermal offload)",
     );
+
+    assert.equal(combined.thermalOffloadControl.isEnabled, true);
+    assert.equal(combined.thermalOffloadControl.title, "ANE text offload (40L Mixer OUT)");
+    assert.equal(standalone.thermalOffloadControl.isEnabled, true);
+    assert.equal(uthStandalone.thermalOffloadControl.isEnabled, true);
+
+    const disabledHybrid = call("neuralEnginePanelContent", {
+        loaded_model_supports_neural_engine_thermal_offload: true,
+        neural_engine_prefill_mode: "off",
+        neural_engine_prefill: { state: "off" },
+    });
+    assert.equal(disabledHybrid.isVisible, true);
+    assert.equal(disabledHybrid.mode, "thermal_offload_off");
+    assert.equal(disabledHybrid.thermalOffloadControl.isEnabled, false);
+
+    const uthDisabledHybrid = call("underTheHoodNeuralEngineContent", {
+        loaded_model_supports_neural_engine_thermal_offload: true,
+        neural_engine_prefill_mode: "off",
+        neural_engine_prefill: { state: "off" },
+    });
+    assert.equal(uthDisabledHybrid.isVisible, true);
+    assert.equal(uthDisabledHybrid.thermalOffloadControl.isEnabled, false);
 });
 
 test("should_describe_each_neural_engine_state_in_words", () => {

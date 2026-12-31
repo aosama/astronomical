@@ -128,12 +128,36 @@ final class TelemetryStore: ObservableObject {
     Task { await performMenuBarSettingUpdate(menuBarSwitch, isOn: isOn) }
   }
 
+  func setNeuralEngineThermalOffloadEnabled(_ isEnabled: Bool) {
+    Task { await performNeuralEngineThermalOffloadUpdate(isEnabled) }
+  }
+
   /// Saves the choice through the engine and reads it back, so the switch shows what is
   /// stored and never a choice that failed to save.
   func performMenuBarSettingUpdate(_ menuBarSwitch: MenuBarSwitch, isOn: Bool) async {
     do {
       try await daemonClient.updateMenuBarSetting(menuBarSwitch, isOn: isOn)
     } catch {
+      presentControlActionFeedback(.failure(controlActionErrorMessage(error)))
+    }
+    await refresh()
+  }
+
+  /// Saves `chunking.neural_engine_prefill_mode` through the engine, surfacing whether it
+  /// applied immediately or queued behind an active request.
+  func performNeuralEngineThermalOffloadUpdate(_ isEnabled: Bool) async {
+    let feedbackGeneration = presentControlActionFeedback(
+      .inProgress(
+        isEnabled
+          ? "Enabling Neural Engine thermal offload…"
+          : "Turning off Neural Engine thermal offload…"))
+    do {
+      let message = try await daemonClient.updateNeuralEnginePrefillMode(
+        isEnabled: isEnabled, modelIdentifier: statusDocument.readyModelIdentifier)
+      guard controlActionFeedbackGeneration == feedbackGeneration else { return }
+      presentControlActionFeedback(.success(message))
+    } catch {
+      guard controlActionFeedbackGeneration == feedbackGeneration else { return }
       presentControlActionFeedback(.failure(controlActionErrorMessage(error)))
     }
     await refresh()

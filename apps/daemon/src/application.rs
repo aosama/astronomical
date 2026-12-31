@@ -548,6 +548,11 @@ fn config_control_routes(supports_config_reload: bool) -> Router<ApplicationStat
             put(crate::rest::menu_bar_setting::update_menu_bar_setting)
                 .layer(DefaultBodyLimit::max(4 * 1024)),
         )
+        .route(
+            "/v1/config/neural-engine-prefill",
+            put(crate::rest::neural_engine_prefill_setting::update_neural_engine_prefill_setting)
+                .layer(DefaultBodyLimit::max(4 * 1024)),
+        )
 }
 
 fn worker_control_routes(

@@ -160,6 +160,58 @@
 .neural-engine-bucket-pill[data-bucket-state="last-used"] { border-color: var(--ane-border); background: var(--ane-soft); color: var(--ane); }
 .neural-engine-bucket-pill[data-bucket-state="active"] { border-color: var(--ane); background: var(--ane); color: var(--ane-ink); }
 .neural-engine-note { margin: 0; color: var(--ink-2); font-size: var(--text-md); line-height: 1.5; }
+.neural-engine-thermal-control {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px 16px;
+    padding-top: 12px;
+    border-top: 1px solid var(--ane-border);
+}
+.neural-engine-thermal-control[hidden] { display: none; }
+.neural-engine-thermal-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.neural-engine-thermal-title { color: var(--ink); font-size: var(--text-md); font-weight: var(--weight-strong); }
+.neural-engine-thermal-detail { color: var(--text-dim); font-size: var(--text-sm); line-height: 1.4; }
+.neural-engine-thermal-actions { display: flex; align-items: center; gap: 12px; flex: 0 0 auto; }
+.neural-engine-thermal-feedback { color: var(--text-dim); font-size: var(--text-sm); }
+.neural-engine-thermal-feedback[data-tone="error"] { color: var(--danger, #c62828); }
+.neural-engine-switch-label { display: inline-flex; align-items: center; cursor: pointer; }
+.neural-engine-switch-input {
+    accent-color: var(--ane);
+    margin: 0;
+    cursor: pointer;
+}
+.neural-engine-switch-input:focus-visible {
+    outline: 3px solid var(--ane);
+    outline-offset: 3px;
+}
+.neural-engine-switch-input:disabled { opacity: 0.55; cursor: progress; }
+.neural-engine-switch-input.is-switch-fallback {
+    appearance: none;
+    position: relative;
+    width: 42px;
+    height: 24px;
+    border-radius: 999px;
+    background: var(--line-strong);
+    transition: background 120ms ease;
+}
+.neural-engine-switch-input.is-switch-fallback::after {
+    content: "";
+    position: absolute;
+    top: 3px;
+    left: 3px;
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    background: var(--surface);
+    transition: transform 120ms ease;
+}
+.neural-engine-switch-input.is-switch-fallback:checked { background: var(--ane); }
+.neural-engine-switch-input.is-switch-fallback:checked::after {
+    transform: translateX(18px);
+    background: var(--ane-ink);
+}
 .overview-right-now-model-group { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
 
 @media (max-width: 900px) {

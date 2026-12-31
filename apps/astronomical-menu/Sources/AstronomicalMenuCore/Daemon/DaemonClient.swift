@@ -9,6 +9,7 @@ protocol DaemonClient: Sendable {
   func requestShutdown() async throws
   func updateMaximumMlxMemoryGigabytes(_ maximumMlxMemoryGigabytes: UInt64?) async throws -> String
   func updateMenuBarSetting(_ menuBarSwitch: MenuBarSwitch, isOn: Bool) async throws
+  func updateNeuralEnginePrefillMode(isEnabled: Bool, modelIdentifier: String?) async throws -> String
   func healthIsAvailable() async -> Bool
   func expectedInstanceIsHealthy() async -> Bool
   func modelsAreAvailable() async -> Bool
@@ -21,6 +22,9 @@ extension DaemonClient {
   }
   func updateMenuBarSetting(_ menuBarSwitch: MenuBarSwitch, isOn: Bool) async throws {
     throw DaemonClientError.serverRejected("The menu bar setting is unavailable")
+  }
+  func updateNeuralEnginePrefillMode(isEnabled: Bool, modelIdentifier: String?) async throws -> String {
+    throw DaemonClientError.serverRejected("Neural Engine prefill control is unavailable")
   }
 
   func expectedInstanceIsHealthy() async -> Bool {
@@ -123,6 +127,34 @@ struct LocalDaemonClient: DaemonClient {
     _ = try await request(
       path: "/v1/config/menu-bar", method: "PUT", requestBody: requestBody,
       acceptedStatusCodes: [200])
+  }
+
+  /// Saves `chunking.neural_engine_prefill_mode` (`"thermal_offload"` or `"off"`) in
+  /// `config.json` through the engine so Observatory and the menu bar always agree.
+  func updateNeuralEnginePrefillMode(
+    isEnabled: Bool,
+    modelIdentifier: String?
+  ) async throws -> String {
+    _ = try await fetchStatus()
+    var payload: [String: Any] = [
+      "neural_engine_prefill_mode": isEnabled ? "thermal_offload" : "off"
+    ]
+    if let modelIdentifier, !modelIdentifier.isEmpty {
+      payload["model_id"] = modelIdentifier
+    }
+    let requestBody = try JSONSerialization.data(withJSONObject: payload)
+    let responseBody = try await request(
+      path: "/v1/config/neural-engine-prefill", method: "PUT", requestBody: requestBody,
+      acceptedStatusCodes: [200], timeoutInterval: 30)
+    if let decoded = try? JSONSerialization.jsonObject(with: responseBody) as? [String: Any],
+      let reloadHttpStatus = decoded["reload_http_status"] as? Int,
+      reloadHttpStatus == 409
+    {
+      return "Saved. Applies once the current request finishes."
+    }
+    return isEnabled
+      ? "Neural Engine thermal offload turned on."
+      : "Neural Engine thermal offload turned off."
   }
 
   func healthIsAvailable() async -> Bool {

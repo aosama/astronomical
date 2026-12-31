@@ -5,6 +5,7 @@ import SwiftUI
 struct PopoverNeuralEngineCard: View {
   @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
   let presentation: NeuralEngineCardPresentation
+  var onToggleThermalOffload: ((Bool) -> Void)? = nil
 
   var body: some View {
     VStack(alignment: .leading, spacing: 7) {
@@ -18,6 +19,9 @@ struct PopoverNeuralEngineCard: View {
         .foregroundStyle(.secondary)
         .lineLimit(1)
         .minimumScaleFactor(0.82)
+      if let thermalControl = presentation.thermalOffloadControl {
+        thermalOffloadToggleRow(thermalControl)
+      }
     }
     .padding(.horizontal, 10)
     .padding(.vertical, 8)
@@ -32,9 +36,43 @@ struct PopoverNeuralEngineCard: View {
             presentation.isLiveActive ? 0.55 : 0.28),
           lineWidth: presentation.isLiveActive ? 1.25 : 1)
     )
-    .accessibilityElement(children: .combine)
+    .accessibilityElement(children: presentation.thermalOffloadControl == nil ? .combine : .contain)
     .accessibilityLabel(
       "Apple Neural Engine: \(presentation.statusBadge). \(presentation.detailFootnote)")
+  }
+
+  private func thermalOffloadToggleRow(
+    _ control: NeuralEngineThermalOffloadControlPresentation
+  ) -> some View {
+    VStack(alignment: .leading, spacing: 6) {
+      Divider()
+        .overlay(AstronomicalBrandPalette.neuralEngineColor.opacity(0.22))
+      HStack(spacing: 8) {
+        VStack(alignment: .leading, spacing: 1) {
+          Text(control.title)
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(.primary)
+            .lineLimit(1)
+          Text(control.subtitle)
+            .font(.system(size: 9.5))
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+        }
+        Spacer(minLength: 4)
+        Toggle(
+          control.title,
+          isOn: Binding(
+            get: { control.isEnabled },
+            set: { onToggleThermalOffload?($0) }
+          )
+        )
+        .labelsHidden()
+        .toggleStyle(.switch)
+        .controlSize(.mini)
+        .tint(AstronomicalBrandPalette.neuralEngineColor)
+        .disabled(onToggleThermalOffload == nil)
+      }
+    }
   }
 
   private var headerRow: some View {

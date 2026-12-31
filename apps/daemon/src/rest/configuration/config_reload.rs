@@ -432,6 +432,8 @@ fn apply_in_place_reload_fields(
         candidate_resolved.menu_bar_shows_progress_and_speed;
     live_config.menu_bar_shows_technical_details =
         candidate_resolved.menu_bar_shows_technical_details;
+    live_config.global_neural_engine_prefill_mode =
+        candidate_resolved.global_neural_engine_prefill_mode.clone();
     live_config.model_policy_catalog = Arc::new(catalog_with_candidate_request_defaults(
         &live_config.model_policy_catalog,
         &candidate_resolved.model_policy_catalog,
