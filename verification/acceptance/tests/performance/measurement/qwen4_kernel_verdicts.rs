@@ -479,7 +479,7 @@ fn should_give_verdicts_for_qwen4_sparse_prefill_query_block_sizing() {
 #[derive(Clone, Copy)]
 enum NaxRaceSchedule {
     ScalarHeadsPerSimd2,
-    NaxQ4K32,
+    NaxQ2K32,
 }
 
 struct NaxSparsePrefillRaceJob<'job> {
@@ -512,10 +512,10 @@ impl MeasuredJob for NaxSparsePrefillRaceJob<'_> {
             attention_scale: (HEAD_DIM as f32).sqrt().recip(),
         };
         let output = match self.schedule {
-            NaxRaceSchedule::NaxQ4K32 => self
+            NaxRaceSchedule::NaxQ2K32 => self
                 .sparse_kernels
                 .prefill
-                .sparse_block_sdpa_prefill_nax_with_schedule(self.runtime, &inputs, 4, 32)
+                .sparse_block_sdpa_prefill_nax_with_schedule(self.runtime, &inputs, 2, 32)
                 .map_err(|err| err.to_string())?
                 .ok_or_else(|| "NAX sparse prefill SDPA declined".to_owned())?,
             NaxRaceSchedule::ScalarHeadsPerSimd2 => self
@@ -573,7 +573,7 @@ fn run_nax_vs_scalar_overlap_race(
     overlap_label: &str,
     kept_blocks: &MlxArray,
 ) {
-    let schedule_label = "nax_q4_k32";
+    let schedule_label = "nax_q2_k32";
     let mut baseline = NaxSparsePrefillRaceJob {
         job_name: "scalar_h2",
         runtime,
@@ -596,7 +596,7 @@ fn run_nax_vs_scalar_overlap_race(
         kept_blocks,
         query_ends,
         complete_counts,
-        schedule: NaxRaceSchedule::NaxQ4K32,
+        schedule: NaxRaceSchedule::NaxQ2K32,
     };
     let _ = race_and_print_job_verdict(
         &mut baseline,

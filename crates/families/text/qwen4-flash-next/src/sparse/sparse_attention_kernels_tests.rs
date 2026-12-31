@@ -34,23 +34,56 @@ fn should_gate_in_place_sparse_attention_at_exact_crossover_boundaries() {
     // 512 kept blocks * compress_ratio 4 = 2048 budget.
     // Single-row decode (Q = 1) crosses right above 2x budget = 4096;
     // multi-row verify (Q = 2..=16) crosses right above 1x budget = 2048;
-    // prefill (Q > 16) crosses at 5x budget = 10240.
-    assert!(!should_use_in_place_sparse_attention(1, 4096, 512, 4));
-    assert!(should_use_in_place_sparse_attention(1, 4097, 512, 4));
-    assert!(!should_use_in_place_sparse_attention(2, 2048, 512, 4));
-    assert!(should_use_in_place_sparse_attention(2, 2049, 512, 4));
-    assert!(!should_use_in_place_sparse_attention(4, 2048, 512, 4));
-    assert!(should_use_in_place_sparse_attention(4, 2049, 512, 4));
-    assert!(should_use_in_place_sparse_attention(8, 2304, 512, 4));
-    assert!(should_use_in_place_sparse_attention(16, 4096, 512, 4));
-    assert!(!should_use_in_place_sparse_attention(17, 10239, 512, 4));
-    assert!(should_use_in_place_sparse_attention(17, 10240, 512, 4));
-    assert!(!should_use_in_place_sparse_attention(512, 8192, 512, 4));
-    assert!(should_use_in_place_sparse_attention(512, 10240, 512, 4));
-    assert!(should_use_in_place_sparse_attention(512, 16000, 512, 4));
-    assert!(!should_use_in_place_sparse_attention(0, 16000, 512, 4));
-    assert!(!should_use_in_place_sparse_attention(3, 16000, 0, 4));
-    assert!(!should_use_in_place_sparse_attention(3, 16000, 512, 0));
+    // scalar prefill (Q > 16, nax = false) crosses at 5x budget = 10240;
+    // M5 NAX prefill (Q > 16, nax = true) crosses right above 1x budget = 2048.
+    assert!(!should_use_in_place_sparse_attention(
+        1, 4096, 512, 4, false
+    ));
+    assert!(should_use_in_place_sparse_attention(1, 4097, 512, 4, false));
+    assert!(!should_use_in_place_sparse_attention(
+        2, 2048, 512, 4, false
+    ));
+    assert!(should_use_in_place_sparse_attention(2, 2049, 512, 4, false));
+    assert!(!should_use_in_place_sparse_attention(
+        4, 2048, 512, 4, false
+    ));
+    assert!(should_use_in_place_sparse_attention(4, 2049, 512, 4, false));
+    assert!(should_use_in_place_sparse_attention(8, 2304, 512, 4, false));
+    assert!(should_use_in_place_sparse_attention(
+        16, 4096, 512, 4, false
+    ));
+    assert!(!should_use_in_place_sparse_attention(
+        17, 10239, 512, 4, false
+    ));
+    assert!(should_use_in_place_sparse_attention(
+        17, 10240, 512, 4, false
+    ));
+    assert!(!should_use_in_place_sparse_attention(
+        512, 8192, 512, 4, false
+    ));
+    assert!(should_use_in_place_sparse_attention(
+        512, 10240, 512, 4, false
+    ));
+    assert!(should_use_in_place_sparse_attention(
+        512, 16000, 512, 4, false
+    ));
+    assert!(!should_use_in_place_sparse_attention(
+        17, 2048, 512, 4, true
+    ));
+    assert!(should_use_in_place_sparse_attention(17, 2049, 512, 4, true));
+    assert!(should_use_in_place_sparse_attention(
+        2045, 4096, 512, 4, true
+    ));
+    assert!(should_use_in_place_sparse_attention(
+        2048, 8192, 512, 4, true
+    ));
+    assert!(!should_use_in_place_sparse_attention(
+        0, 16000, 512, 4, true
+    ));
+    assert!(!should_use_in_place_sparse_attention(3, 16000, 0, 4, true));
+    assert!(!should_use_in_place_sparse_attention(
+        3, 16000, 512, 0, true
+    ));
 }
 
 fn assert_sparse_kernel_precondition_refusals(

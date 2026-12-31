@@ -22,10 +22,6 @@ const GRANDFATHERED_KERNEL_ALLOCA_BUDGETS: &[(&str, usize)] = &[
         "astro_family_qwen4_flash_next_sparse_block_sdpa_prefill",
         400,
     ),
-    (
-        "astro_family_qwen4_flash_next_sparse_block_sdpa_prefill_nax",
-        176,
-    ),
     ("astro_family_qwen_model_core_gated_delta_chunk_wy_nax", 136),
     ("astro_family_qwen_model_core_gated_delta_sequence", 1840),
     (

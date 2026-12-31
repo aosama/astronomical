@@ -253,6 +253,32 @@ impl crate::state::model_base_ext::Qwen4ModelRef<'_> {
         }
     }
 
+    fn supports_nax_prefill_sdpa(
+        &self,
+        rotated_queries: &MlxArray,
+        active_keys: &MlxArray,
+        architecture: &Qwen4ExpArchitecture,
+    ) -> bool {
+        if self.active_kv_cache_format().is_quantized() {
+            return false;
+        }
+        let query_heads = rotated_queries.shape()[1];
+        let kv_heads = active_keys.shape()[1];
+        let head_dimension = rotated_queries.shape()[3];
+        if kv_heads <= 0 || query_heads % kv_heads != 0 {
+            return false;
+        }
+        use crate::accelerators::FlashNextModelAcceleratorsExt as _;
+        self.sparse_attention_kernels().is_some_and(|kernels| {
+            kernels.prefill.supports_nax_prefill_geometry(
+                query_heads / kv_heads,
+                head_dimension,
+                architecture.indexer_compress_ratio as i32,
+                architecture.indexer_selected_block_count() as i32,
+            )
+        })
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn append_sparse_sub_block_segments(
         &self,
@@ -271,6 +297,8 @@ impl crate::state::model_base_ext::Qwen4ModelRef<'_> {
         )>,
     ) -> Result<(), TextExecutionError> {
         let total_sparse_query_count = sparse_plan.sparse_indexer_queries.token_count;
+        let nax_prefill_enabled =
+            self.supports_nax_prefill_sdpa(rotated_queries, active_kv.0, architecture);
         let query_block_tokens = if self.active_kv_cache_format().is_quantized() {
             SPARSE_ATTENTION_QUERY_BLOCK_TOKENS
         } else if sparse_plan.superblock_centroids.is_some() && kv_slabs.is_some() {
@@ -282,12 +310,17 @@ impl crate::state::model_base_ext::Qwen4ModelRef<'_> {
                 total_sparse_query_count,
                 architecture.indexer_selected_block_count() as i32,
                 architecture.indexer_compress_ratio as i32,
+                nax_prefill_enabled,
             )
         };
+        let is_dense_fallback_chunking = query_block_tokens == SPARSE_ATTENTION_QUERY_BLOCK_TOKENS;
         let mut sub_block_offset = 0_i32;
         while sub_block_offset < total_sparse_query_count {
-            let sub_block_token_count =
-                (total_sparse_query_count - sub_block_offset).min(query_block_tokens);
+            let sub_block_token_count = next_sparse_sub_block_token_count(
+                total_sparse_query_count - sub_block_offset,
+                query_block_tokens,
+                is_dense_fallback_chunking,
+            );
             attended_segments.push(self.run_one_sparse_sub_block(
                 layer_index,
                 rotated_queries,
@@ -299,6 +332,7 @@ impl crate::state::model_base_ext::Qwen4ModelRef<'_> {
                 sub_block_token_count,
                 attention_scale,
                 architecture,
+                nax_prefill_enabled,
                 prefill_tail_warmup.as_deref_mut(),
             )?);
             sub_block_offset += sub_block_token_count;
@@ -319,6 +353,7 @@ impl crate::state::model_base_ext::Qwen4ModelRef<'_> {
         sub_block_token_count: i32,
         attention_scale: f32,
         architecture: &Qwen4ExpArchitecture,
+        nax_prefill_enabled: bool,
         prefill_tail_warmup: Option<&mut (
             super::super::sparse_kv_offload::PrefillTailWarmupTracker,
             u32,
@@ -366,6 +401,7 @@ impl crate::state::model_base_ext::Qwen4ModelRef<'_> {
             sub_block_key_count,
             kept_block_count,
             compress_ratio,
+            nax_prefill_enabled,
         ) || (self.active_kv_cache_format().is_quantized()
             && sub_block_token_count <= SPARSE_BLOCK_SDPA_MAX_QUERY_ROWS);
         if let Some(slabs) = kv_slabs
@@ -543,6 +579,25 @@ fn slice_axis(
     Ok(runtime.slice(tensor, &starts, &stops, &[1, 1, 1, 1])?)
 }
 
+/// Picks the next sparse sub-block query count. On the dense masked fallback
+/// (`is_dense_fallback_chunking`), folds a trailing `< 512` remainder into the
+/// penultimate block (e.g., `2045 -> [512, 512, 1021]` instead of `[512, 512, 512, 509]`)
+/// so MLX's `D = 256` NAX SDPA never drops below its 512-row fused threshold
+/// into unfused `Q @ K^T + Select + Softmax + P @ V` (`-19.5%` GPU on 4K chunks, #3704).
+pub(super) fn next_sparse_sub_block_token_count(
+    remaining_queries: i32,
+    query_block_tokens: i32,
+    is_dense_fallback_chunking: bool,
+) -> i32 {
+    if is_dense_fallback_chunking
+        && remaining_queries > query_block_tokens
+        && remaining_queries < query_block_tokens.saturating_mul(2)
+    {
+        return remaining_queries;
+    }
+    remaining_queries.min(query_block_tokens)
+}
+
 /// Selects the sparse sub-block query width: `512` for dense masked fallback,
 /// or up to `2048` when the in-place sparse prefill SDPA kernel handles the
 /// chunk without materializing a `[1, 1, Q, K]` mask, bounded so the float32
@@ -553,6 +608,7 @@ pub(super) fn sparse_query_block_tokens(
     sparse_query_count: i32,
     kept_block_count: i32,
     compress_ratio: i32,
+    nax_prefill_enabled: bool,
 ) -> i32 {
     if !has_kv_slabs
         || compress_ratio <= 0
@@ -561,6 +617,7 @@ pub(super) fn sparse_query_block_tokens(
             total_key_count,
             kept_block_count,
             compress_ratio,
+            nax_prefill_enabled,
         )
     {
         return SPARSE_ATTENTION_QUERY_BLOCK_TOKENS;
@@ -623,48 +680,5 @@ impl crate::state::model_base_ext::Qwen4ModelRef<'_> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{causal_prefix_query_count, sparse_query_block_tokens};
-
-    #[test]
-    fn should_widen_in_place_sparse_query_sub_block_only_within_products_budget() {
-        // Past 5x budget (10,240) and within products cap -> 2048 at 16K, 1024 at 32K, 512 at 64K+.
-        assert_eq!(
-            sparse_query_block_tokens(true, 18_432, 2_048, 512, 4),
-            2_048
-        );
-        assert_eq!(
-            sparse_query_block_tokens(true, 34_816, 2_048, 512, 4),
-            1_024
-        );
-        assert_eq!(sparse_query_block_tokens(true, 67_584, 2_048, 512, 4), 512);
-        // Below in-place prefill crossover (8,192 < 10,240) or without KV slabs -> 512.
-        assert_eq!(sparse_query_block_tokens(true, 8_192, 2_048, 512, 4), 512);
-        assert_eq!(sparse_query_block_tokens(false, 18_432, 2_048, 512, 4), 512);
-        // Invalid compress ratio -> safe 512 default.
-        assert_eq!(sparse_query_block_tokens(true, 18_432, 2_048, 512, 0), 512);
-    }
-
-    #[test]
-    fn should_split_queries_at_exact_first_sparse_block_boundary() {
-        // 512 kept blocks * compress ratio 4 -> positions 0..=2050 have at most
-        // 512 complete blocks; position 2051 completes block 513.
-        assert_eq!(causal_prefix_query_count(0, 4096, 512, 4), 2051);
-        assert_eq!(causal_prefix_query_count(2050, 10, 512, 4), 1);
-        assert_eq!(causal_prefix_query_count(2051, 10, 512, 4), 0);
-    }
-
-    #[test]
-    fn should_keep_all_queries_causal_when_chunk_ends_inside_budget() {
-        assert_eq!(causal_prefix_query_count(0, 2051, 512, 4), 2051);
-        assert_eq!(causal_prefix_query_count(100, 500, 512, 4), 500);
-    }
-
-    #[test]
-    fn should_return_zero_causal_prefix_for_invalid_or_empty_ranges() {
-        assert_eq!(causal_prefix_query_count(0, 0, 512, 4), 0);
-        assert_eq!(causal_prefix_query_count(0, -5, 512, 4), 0);
-        assert_eq!(causal_prefix_query_count(0, 128, 512, 0), 0);
-        assert_eq!(causal_prefix_query_count(4096, 512, 512, 4), 0);
-    }
-}
+#[path = "sparse_attention_sub_blocks_tests.rs"]
+mod sparse_attention_sub_blocks_tests;

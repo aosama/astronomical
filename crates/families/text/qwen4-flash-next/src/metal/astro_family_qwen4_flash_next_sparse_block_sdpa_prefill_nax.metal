@@ -1,29 +1,29 @@
-// M5 NAX matrix-unit in-place block-indexed sparse GQA SDPA for Qwen 4 and
-// Flash-Next prefill (`Q > 16`, `GQA_RATIO = 8`, `D = 256`, `COMPRESS = 4`).
+// Register-to-register M5 NAX matrix-unit in-place block-indexed sparse GQA
+// SDPA for Qwen 4 and Flash-Next prefill (`Q > 16`, `GQA_RATIO = 8`, `D = 256`,
+// `COMPRESS = 4`, `Q_TILE = 2`, `TILE_KEYS = 32`, `D_SPLITS = 4`).
 //
-// Why this kernel replaces the scalar zero-SRAM prefill SDPA on M5 GPUs:
-// 1. The scalar kernel ran 4 independent simdgroups per KV head (`HEADS_PER_SIMD = 2`),
-//    re-reading every K/V block 4x and executing 68.9 GFLOPs/layer on ~4 TFLOP/s
-//    scalar FP32 FMAs (`36.79 ms/layer` at 16K context vs `2.71 ms` NAX ceiling).
-// 2. Grouping `Q_TILE = 4` consecutive queries (`32` query vectors packed into
-//    two 16-row NAX tiles) deduplicates their `kept_blocks` via an on-the-fly
-//    linear-probing hash table staged inside the K/V SRAM union before the
-//    attention loop, sharing every K/V load across all 8 GQA heads AND across
-//    overlapping consecutive queries, then scoring/accumulating on M5 NAX
-//    `matmul2d` matrix units (`16 x 32 x 256` and `16 x 128 x 32`).
-// 3. The compacted union is partitioned into 3 buckets (`both pairs`, `pair 0
-//    only`, `pair 1 only`) via SIMD-aggregated compaction so an idle pair skips
-//    `matmul2d` completely even at 0% cross-query overlap. `Q @ K^T` splits
-//    across `HALF_D = D / 2` between each pair's lower- and upper-half
-//    simdgroups, exchanging partial scores inside the 16 KiB `workspace` SRAM
-//    union (zero extra SRAM -> unchanged occupancy) to cut `Q @ K^T` NAX FLOPs
-//    and `Q` loads in half. 12-round `mlx-performance-profiler` verdicts at
-//    `Q = 2048, K = 16K` beat scalar by `-46.5%` (0%), `-61.9%` (50%), and
-//    `-69.4%` (75% overlap), 12/12 rounds (`1.55x-1.63x` faster than the prior
-//    duplicated-`Q @ K^T` NAX kernel).
+// Why this register-to-register `(Q_TILE = 2, D_SPLITS = 4)` schedule won
+// 12/12 profiler rounds against both SRAM-staged NAX and wider schedules (#3704):
+// 1. Loads `Q` directly from `[1, Q_HEADS, Q, D]` once into per-simdgroup NAX
+//    registers (eliminating host `pack_queries_for_nax` transpose/padding and
+//    per-tile `Q` device reloads).
+// 2. Loads scattered K and V blocks directly into `16 x 16` NAX fragments via
+//    4 physical token row pointers per lane (`block_slot = sm >> 2`, `sub_token
+//    = sm & 3`), eliminating `16 KiB` of `staged_tile` threadgroup SRAM and
+//    cutting per-tile barriers from 6 to 2.
+// 3. `D_SPLITS = 4` (`D_SLICE = 64` = one 128-byte Apple cache line per
+//    simdgroup) halves `Q + O` live registers from 96 to 48 GPRs/thread, and
+//    `Q_TILE = 2` keeps total SRAM at `12 KiB <= 16 KiB` (2 threadgroups/core)
+//    with zero idle pairs or 3-bucket partitioning. 12-round profiler sweeps at
+//    `Q = 2048, K = 16K` beat `(Q=2, D=2)` (`18.86/13.51/11.21 ms`), `(Q=4, D=2)`
+//    (`16.93/11.50/9.04 ms`), `(Q=4, D=4)` (`16.27/10.90/8.16 ms`), and scalar
+//    `HEADS=2` (`41.3 ms`) with **`11.75 ms` (0%), `7.71 ms` (50%), and `6.60 ms`
+//    (75% overlap)** (`-71.7%` to `-84.0%` vs scalar, `~1.9x-2.05x` faster than
+//    SRAM-staged NAX), `0 B` `-O2` AIR array `alloca`, and `max_diff = 2.44e-4`.
 //
 // @header astro_primitive_matrix_unit_tensor_ops.h
-// @input packed_queries T
+// @header astro_family_qwen4_flash_next_sparse_block_sdpa_prefill_nax.h
+// @input queries T
 // @input key_slab T
 // @input value_slab T
 // @input kept_blocks uint32_t
@@ -37,14 +37,14 @@
 // @template COMPRESS int
 // @template Q_TILE int
 // @template TILE_KEYS int
-// @compile-with T=bfloat16_t GQA_RATIO=8 D=256 COMPRESS=4 Q_TILE=4 TILE_KEYS=32
+// @compile-with T=bfloat16_t GQA_RATIO=8 D=256 COMPRESS=4 Q_TILE=2 TILE_KEYS=32
 // @contract qwen4_exp::sparse_attention_prefill_kernels::sparse_attention_prefill_kernels_tests
 // @probe none, the model compares it with dense masked SDPA when it loads (proven_sparse_attention_kernels)
 
-    constexpr int ROW_TILES = Q_TILE / 2;
-    constexpr int THREAD_COUNT = ROW_TILES * 64;
+    constexpr int D_SPLITS = 4;
+    constexpr int THREAD_COUNT = D_SPLITS * 32;
     constexpr int BLOCKS_PER_TILE = TILE_KEYS / COMPRESS;
-    constexpr int HALF_D = D / 2;
+    constexpr int D_SLICE = D / D_SPLITS;
     constexpr int MAX_KEPT_PER_QUERY = 512;
     constexpr int MAX_UNION = Q_TILE * MAX_KEPT_PER_QUERY;
     constexpr int HT_SIZE = 2 * MAX_UNION;
@@ -52,24 +52,18 @@
     constexpr uint HT_EMPTY = 0xFFFFFFFFu;
     constexpr uint BLOCK_ID_MASK = 0x0FFFFFFFu;
     constexpr float LOG2E = 1.4426950408889634f;
-    // Scale fp16 probabilities by 2^14 to avoid fp16 subnormal underflow on
-    // small softmax weights (exact power-of-two scaling, identical to
-    // `astro_family_qwen_model_core_row_exact_tree_attention_partials.metal`).
-    constexpr float PROBABILITY_SCALE = 16384.0f;
 
     const ushort lane = thread_index_in_simdgroup;
-    const ushort simdgroup = simdgroup_index_in_threadgroup;
+    const ushort d_split = simdgroup_index_in_threadgroup;
     const int thread_index = int(thread_position_in_threadgroup.x);
-    const int row_tile = int(simdgroup >> 1);
-    const bool upper_half = (simdgroup & 1) != 0;
 
     const int q_tile_index = int(threadgroup_position_in_grid.y);
     const int kv_head = int(threadgroup_position_in_grid.z);
-    const int q_tile_base = q_tile_index * Q_TILE;
+    const int first_query_index = q_tile_index * Q_TILE;
+    const int second_query_index = first_query_index + 1;
 
     const int query_count = int(kept_blocks_shape[1]);
     const int kept_block_count = int(kept_blocks_shape[2]);
-    const int padded_vectors = int(packed_queries_shape[2]);
     const int capacity = int(key_slab_shape[2]);
     const size_t head_offset = (size_t)kv_head * (size_t)capacity * (size_t)D;
 
@@ -78,54 +72,52 @@
     const short fragment_column = ((quad & 2) | (short(lane) & 1)) * 4;
     const int lane_block_offset = int(fragment_column / COMPRESS);
 
-    // `staged_tile`, the hash table, and the per-pair split-D score exchange
-    // share the same 16 KiB SRAM union (`ROW_TILES * 2 * 32 * 16 * 4 = 8 KiB <=
-    // 16 KiB`), keeping total TG SRAM at 24.6 KiB so occupancy never drops.
+    // `ht` (Phase 1 dedup, 8 KiB) and bank-conflict-free SoA `split_scores`
+    // (Phase 2, 8 KiB) share the same union alongside `union_list` (4 KiB),
+    // keeping total threadgroup SRAM at 12 KiB <= 16 KiB (2 threadgroups/core).
     union SharedWorkspace {
-        T staged_tile[TILE_KEYS * D];
         metal::atomic_uint ht[HT_SIZE];
-        float split_scores[ROW_TILES][2][32 * (TILE_KEYS / 2)];
+        float split_scores[D_SPLITS][16 * 32];
     };
     threadgroup SharedWorkspace workspace;
     threadgroup uint union_list[MAX_UNION];
-    threadgroup metal::atomic_uint bucket_counts[3];
-    threadgroup uint tile_masks[BLOCKS_PER_TILE];
+    threadgroup metal::atomic_uint union_counter;
+    threadgroup int tg_complete_counts[Q_TILE];
+    threadgroup int tg_tail_starts[Q_TILE];
+    threadgroup int tg_tail_counts[Q_TILE];
 
-    int complete_block_counts[Q_TILE];
-    int tail_starts[Q_TILE];
-    int tail_counts[Q_TILE];
-    #pragma unroll
-    for (int query_slot = 0; query_slot < Q_TILE; ++query_slot) {
-        const int query_index = q_tile_base + query_slot;
+    if (thread_index < Q_TILE) {
+        const int query_index = first_query_index + thread_index;
         if (query_index < query_count) {
             const int complete_block_count = metal::max(0, complete_counts[query_index]);
-            complete_block_counts[query_slot] = complete_block_count;
-            tail_starts[query_slot] = complete_block_count * COMPRESS;
-            tail_counts[query_slot] = metal::min(
-                COMPRESS, metal::max(0, query_ends[query_index] - tail_starts[query_slot]));
+            const int tail_start = complete_block_count * COMPRESS;
+            tg_complete_counts[thread_index] = complete_block_count;
+            tg_tail_starts[thread_index] = tail_start;
+            tg_tail_counts[thread_index] = metal::min(
+                COMPRESS, metal::max(0, query_ends[query_index] - tail_start));
         } else {
-            complete_block_counts[query_slot] = 0;
-            tail_starts[query_slot] = 0;
-            tail_counts[query_slot] = 0;
+            tg_complete_counts[thread_index] = 0;
+            tg_tail_starts[thread_index] = 0;
+            tg_tail_counts[thread_index] = 0;
         }
     }
 
-    // 1. Deduplicate `kept_blocks` across the `Q_TILE` queries in SRAM.
+    // 1. Deduplicate `kept_blocks` across the 2 queries in SRAM.
     for (int hash_slot = thread_index; hash_slot < HT_SIZE; hash_slot += THREAD_COUNT) {
         metal::atomic_store_explicit(
             &workspace.ht[hash_slot], HT_EMPTY, metal::memory_order_relaxed);
     }
-    if (thread_index < 3) {
-        metal::atomic_store_explicit(&bucket_counts[thread_index], 0u, metal::memory_order_relaxed);
+    if (thread_index == 0) {
+        metal::atomic_store_explicit(&union_counter, 0u, metal::memory_order_relaxed);
     }
     threadgroup_barrier(metal::mem_flags::mem_threadgroup);
 
     for (int query_slot = 0; query_slot < Q_TILE; ++query_slot) {
-        const int query_index = q_tile_base + query_slot;
+        const int query_index = first_query_index + query_slot;
         if (query_index < query_count) {
             const uint query_bit = 1u << (28u + uint(query_slot));
             const size_t row_base = (size_t)query_index * (size_t)kept_block_count;
-            const uint max_valid_block = uint(complete_block_counts[query_slot]);
+            const uint max_valid_block = uint(tg_complete_counts[query_slot]);
             for (int kept_index = thread_index; kept_index < kept_block_count;
                  kept_index += THREAD_COUNT) {
                 const uint block_id = kept_blocks[row_base + kept_index];
@@ -160,142 +152,69 @@
     }
     threadgroup_barrier(metal::mem_flags::mem_threadgroup);
 
-    // Compact occupied hash-table slots into `union_list`, partitioned into
-    // [both pairs | pair 0 only | pair 1 only] so an idle pair skips NAX
-    // matmuls completely on non-shared tiles. SIMD-aggregated counting cuts
-    // threadgroup atomic contention on `bucket_counts[0..2]` by 32x.
-    uint shared_bucket_local_count = 0u;
-    uint pair_zero_bucket_local_count = 0u;
-    uint pair_one_bucket_local_count = 0u;
-    for (int hash_slot = thread_index; hash_slot < HT_SIZE; hash_slot += THREAD_COUNT) {
-        const uint entry = metal::atomic_load_explicit(
-            &workspace.ht[hash_slot], metal::memory_order_relaxed);
-        if (entry != HT_EMPTY) {
-            const uint query_mask = entry >> 28u;
-            const bool has_pair_zero = (query_mask & 0x3u) != 0u;
-            const bool has_pair_one = (query_mask & 0xCu) != 0u;
-            shared_bucket_local_count += uint(has_pair_zero && has_pair_one);
-            pair_zero_bucket_local_count += uint(has_pair_zero && !has_pair_one);
-            pair_one_bucket_local_count += uint(!has_pair_zero && has_pair_one);
-        }
-    }
-    {
-        const uint simd_shared_count = metal::simd_sum(shared_bucket_local_count);
-        const uint simd_pair_zero_count = metal::simd_sum(pair_zero_bucket_local_count);
-        const uint simd_pair_one_count = metal::simd_sum(pair_one_bucket_local_count);
-        if (lane == 0u) {
-            if (simd_shared_count > 0u) {
-                metal::atomic_fetch_add_explicit(
-                    &bucket_counts[0], simd_shared_count, metal::memory_order_relaxed);
-            }
-            if (simd_pair_zero_count > 0u) {
-                metal::atomic_fetch_add_explicit(
-                    &bucket_counts[1], simd_pair_zero_count, metal::memory_order_relaxed);
-            }
-            if (simd_pair_one_count > 0u) {
-                metal::atomic_fetch_add_explicit(
-                    &bucket_counts[2], simd_pair_one_count, metal::memory_order_relaxed);
-            }
-        }
-    }
-    threadgroup_barrier(metal::mem_flags::mem_threadgroup);
-    const uint shared_bucket_count =
-        metal::atomic_load_explicit(&bucket_counts[0], metal::memory_order_relaxed);
-    const uint pair_zero_bucket_count =
-        metal::atomic_load_explicit(&bucket_counts[1], metal::memory_order_relaxed);
-    const uint pair_one_bucket_count =
-        metal::atomic_load_explicit(&bucket_counts[2], metal::memory_order_relaxed);
-    const uint total_union = shared_bucket_count + pair_zero_bucket_count + pair_one_bucket_count;
-    threadgroup_barrier(metal::mem_flags::mem_threadgroup);
-    if (thread_index == 0) {
-        metal::atomic_store_explicit(&bucket_counts[0], 0u, metal::memory_order_relaxed);
-        metal::atomic_store_explicit(
-            &bucket_counts[1], shared_bucket_count, metal::memory_order_relaxed);
-        metal::atomic_store_explicit(
-            &bucket_counts[2],
-            shared_bucket_count + pair_zero_bucket_count,
-            metal::memory_order_relaxed);
-    }
-    threadgroup_barrier(metal::mem_flags::mem_threadgroup);
+    // Compact occupied hash-table slots into `union_list` with SIMD aggregation.
     for (int hash_base = 0; hash_base < HT_SIZE; hash_base += THREAD_COUNT) {
         const uint entry = metal::atomic_load_explicit(
             &workspace.ht[hash_base + thread_index], metal::memory_order_relaxed);
         const bool is_valid = (entry != HT_EMPTY);
-        const uint query_mask = entry >> 28u;
-        const bool has_pair_zero = is_valid && ((query_mask & 0x3u) != 0u);
-        const bool has_pair_one = is_valid && ((query_mask & 0xCu) != 0u);
-        const uint entry_bucket = (has_pair_zero && has_pair_one)
-            ? 0u
-            : (has_pair_zero ? 1u : (has_pair_one ? 2u : 3u));
-
-        #pragma unroll
-        for (uint bucket_index = 0u; bucket_index < 3u; ++bucket_index) {
-            const bool is_in_bucket = (entry_bucket == bucket_index);
-            const uint lane_bucket_rank = metal::simd_prefix_exclusive_sum(uint(is_in_bucket));
-            const uint simd_bucket_count = metal::simd_sum(uint(is_in_bucket));
-            uint bucket_write_base = 0u;
-            if (lane == 0u && simd_bucket_count > 0u) {
-                bucket_write_base = metal::atomic_fetch_add_explicit(
-                    &bucket_counts[bucket_index], simd_bucket_count, metal::memory_order_relaxed);
-            }
-            bucket_write_base = metal::simd_broadcast_first(bucket_write_base);
-            if (is_in_bucket) {
-                union_list[bucket_write_base + lane_bucket_rank] = entry;
-            }
+        const uint lane_rank = metal::simd_prefix_exclusive_sum(uint(is_valid));
+        const uint simd_count = metal::simd_sum(uint(is_valid));
+        uint write_base = 0u;
+        if (lane == 0u && simd_count > 0u) {
+            write_base = metal::atomic_fetch_add_explicit(
+                &union_counter, simd_count, metal::memory_order_relaxed);
+        }
+        write_base = metal::simd_broadcast_first(write_base);
+        if (is_valid) {
+            union_list[write_base + lane_rank] = entry;
         }
     }
     threadgroup_barrier(metal::mem_flags::mem_threadgroup);
+    const uint total_union =
+        metal::atomic_load_explicit(&union_counter, metal::memory_order_relaxed);
 
-    // 2. Configure NAX `matmul2d` operations over this pair's 16 query vectors.
-    tensor<device T, dextents<int32_t, 2>, tensor_inline> query_tensor(
-        (device T*)packed_queries + (int64_t)kv_head * (int64_t)padded_vectors * (int64_t)D,
-        dextents<int32_t, 2>(D, padded_vectors));
-    tensor<threadgroup T, dextents<int32_t, 2>, tensor_inline> key_tile_tensor(
-        workspace.staged_tile, dextents<int32_t, 2>(D, TILE_KEYS));
-    // Type-only view used solely for `decltype(probability_tensor)` when
-    // constructing the `output` cooperative tensor; never read or written.
-    tensor<threadgroup half, dextents<int32_t, 2>, tensor_inline> probability_tensor(
-        (threadgroup half*)workspace.staged_tile, dextents<int32_t, 2>(TILE_KEYS, 16));
+    // 2. Load this simdgroup's `Q` slice once from `[1, Q_HEADS, Q, D]` into
+    //    registers and zero its `O` accumulators.
+    const bool has_qa = first_query_index < query_count;
+    const bool has_qb = second_query_index < query_count;
+    const uint query_head = uint(kv_head * GQA_RATIO) + uint(fragment_row);
+    const int dim_offset = int(d_split) * D_SLICE;
+    const size_t q_head_stride = (size_t)query_head * (size_t)query_count;
+    const size_t q_col_offset = (size_t)(dim_offset + int(fragment_column));
+    const device T* qa_ptr = has_qa
+        ? (queries + (q_head_stride + (size_t)first_query_index) * (size_t)D + q_col_offset)
+        : nullptr;
+    const device T* qb_ptr = has_qb
+        ? (queries + (q_head_stride + (size_t)second_query_index) * (size_t)D + q_col_offset)
+        : nullptr;
 
-    constexpr auto score_descriptor = matmul2d_descriptor(
-        16, TILE_KEYS, HALF_D, false, true, false, matmul2d_descriptor::mode::multiply);
-    constexpr auto output_descriptor = matmul2d_descriptor(
-        16, HALF_D, TILE_KEYS, false, false, false, matmul2d_descriptor::mode::multiply_accumulate);
-    matmul2d<score_descriptor, execution_simdgroup> score_operation;
-    matmul2d<output_descriptor, execution_simdgroup> output_operation;
+    AstroSparseNaxSlice4<T> q_slice;
+    astro_sparse_nax_load_q_slice(q_slice, qa_ptr, qb_ptr, has_qa, has_qb);
 
-    const int pair_query_vector_base = (q_tile_base + 2 * row_tile) * GQA_RATIO;
-    const int dim_half_offset = upper_half ? HALF_D : 0;
-    auto query_half = query_tensor.slice(dim_half_offset, pair_query_vector_base);
-    auto key_half = key_tile_tensor.slice(dim_half_offset, 0);
-    auto value_half = key_tile_tensor.slice(dim_half_offset, 0);
-    auto output = output_operation.template get_destination_cooperative_tensor<
-        decltype(probability_tensor), decltype(value_half), float>();
-    #pragma unroll
-    for (int element = 0; element < 64; ++element) {
-        output[element] = 0.0f;
-    }
+    AstroSparseNaxSlice4<float> o_slice;
+    astro_sparse_nax_zero_slice(o_slice);
 
     const float scale_log2e = attention_scale * LOG2E;
-    const uint bit_a = 1u << uint(2 * row_tile);
-    const uint bit_b = 1u << uint(2 * row_tile + 1);
-    const uint pair_mask_bits = bit_a | bit_b;
+    const int first_tail_count = tg_tail_counts[0];
+    const int second_tail_count = tg_tail_counts[1];
+    const bool any_tail = (first_tail_count > 0) || (second_tail_count > 0);
+
+    const int sub_token = int(fragment_row & 3);
+    const int slot0 = int(fragment_row >> 2);
+    const int slot1 = 2 + slot0;
+    const int slot2 = 4 + slot0;
+    const int slot3 = 6 + slot0;
+    const device T* key_base = key_slab + head_offset + q_col_offset;
+    const device T* val_base = value_slab + head_offset + q_col_offset;
 
     float first_maximum = -INFINITY;
     float second_maximum = -INFINITY;
     float first_sum = 0.0f;
     float second_sum = 0.0f;
 
-    // 3. Unified loop over complete-block tiles in `union_list` plus one optional
-    //    final tile carrying each query's unfinished tail (`Q_TILE <= BLOCKS_PER_TILE`).
-    bool any_tail = false;
-    #pragma unroll
-    for (int query_slot = 0; query_slot < Q_TILE; ++query_slot) {
-        any_tail = any_tail || (tail_counts[query_slot] > 0);
-    }
-    const int first_tail_slot = 2 * row_tile;
-    const int second_tail_slot = first_tail_slot + 1;
-    const uint main_tile_count = (total_union + uint(BLOCKS_PER_TILE) - 1u) / uint(BLOCKS_PER_TILE);
+    // 3. Stream over 32-key tiles directly from device K/V into NAX registers.
+    const uint main_tile_count =
+        (total_union + uint(BLOCKS_PER_TILE) - 1u) / uint(BLOCKS_PER_TILE);
     const uint total_tile_count = main_tile_count + (any_tail ? 1u : 0u);
 
     for (uint tile_index = 0u; tile_index < total_tile_count; ++tile_index) {
@@ -304,254 +223,240 @@
         const int blocks_in_tile = is_tail_tile
             ? 0
             : int(metal::min(uint(BLOCKS_PER_TILE), total_union - block_start));
-        if (!is_tail_tile && thread_index < BLOCKS_PER_TILE) {
-            tile_masks[thread_index] = (thread_index < blocks_in_tile)
-                ? (union_list[block_start + uint(thread_index)] >> 28u)
-                : 0u;
-        }
-        const bool is_full_complete_tile = (!is_tail_tile) && (blocks_in_tile == BLOCKS_PER_TILE);
-        constexpr bool HAS_DIRECT_STAGE_MAPPING = (D == 256) && (COMPRESS == (THREAD_COUNT / 32));
-        if (is_full_complete_tile && HAS_DIRECT_STAGE_MAPPING) {
-            const int sub_token = int(simdgroup);
-            const int column_offset = int(lane) * 8;
-            const device T* key_head_ptr = key_slab + head_offset + (size_t)column_offset;
-            #pragma unroll
-            for (int block_slot = 0; block_slot < BLOCKS_PER_TILE; ++block_slot) {
-                const uint block_id = union_list[block_start + uint(block_slot)] & BLOCK_ID_MASK;
-                const size_t physical_token =
-                    (size_t)block_id * (size_t)COMPRESS + (size_t)sub_token;
-                const int tile_token = block_slot * COMPRESS + sub_token;
-                *(threadgroup vec<T, 8>*)(workspace.staged_tile + tile_token * D + column_offset) =
-                    *(const device vec<T, 8>*)(key_head_ptr + physical_token * (size_t)D);
-            }
+        const bool is_full_complete_tile =
+            (!is_tail_tile) && (blocks_in_tile == BLOCKS_PER_TILE);
+
+        metal::vec<float, 8> s0 = metal::vec<float, 8>(0.0f);
+        metal::vec<float, 8> s1 = metal::vec<float, 8>(0.0f);
+
+        if (is_full_complete_tile) {
+            const device T* k0 = key_base
+                + ((size_t)(union_list[block_start + uint(slot0)] & BLOCK_ID_MASK)
+                    * (size_t)COMPRESS + (size_t)sub_token) * (size_t)D;
+            const device T* k1 = key_base
+                + ((size_t)(union_list[block_start + uint(slot1)] & BLOCK_ID_MASK)
+                    * (size_t)COMPRESS + (size_t)sub_token) * (size_t)D;
+            const device T* k2 = key_base
+                + ((size_t)(union_list[block_start + uint(slot2)] & BLOCK_ID_MASK)
+                    * (size_t)COMPRESS + (size_t)sub_token) * (size_t)D;
+            const device T* k3 = key_base
+                + ((size_t)(union_list[block_start + uint(slot3)] & BLOCK_ID_MASK)
+                    * (size_t)COMPRESS + (size_t)sub_token) * (size_t)D;
+            astro_sparse_nax_score_slice_valid(s0, s1, q_slice, k0, k1, k2, k3);
         } else {
-            for (int load_index = thread_index; load_index < TILE_KEYS * (D / 8);
-                 load_index += THREAD_COUNT) {
-                const int tile_token = load_index / (D / 8);
-                const int column_offset = (load_index % (D / 8)) * 8;
-                const int block_slot = tile_token / COMPRESS;
-                const int sub_token = tile_token % COMPRESS;
-                vec<T, 8> loaded_keys = vec<T, 8>(T(0.0f));
-                if (is_tail_tile) {
-                    if (block_slot < Q_TILE && sub_token < tail_counts[block_slot]) {
-                        const size_t physical_token = (size_t)(tail_starts[block_slot] + sub_token);
-                        loaded_keys = *(const device vec<T, 8>*)(
-                            key_slab + head_offset + physical_token * (size_t)D
-                            + (size_t)column_offset);
-                    }
-                } else if (block_slot < blocks_in_tile) {
-                    const uint block_id =
-                        union_list[block_start + uint(block_slot)] & BLOCK_ID_MASK;
-                    const size_t physical_token =
-                        (size_t)block_id * (size_t)COMPRESS + (size_t)sub_token;
-                    loaded_keys = *(const device vec<T, 8>*)(
-                        key_slab + head_offset + physical_token * (size_t)D
-                        + (size_t)column_offset);
-                }
-                *(threadgroup vec<T, 8>*)(workspace.staged_tile + tile_token * D + column_offset) =
-                    loaded_keys;
-            }
+            const bool ok0 = is_tail_tile
+                ? ((slot0 < Q_TILE) && (sub_token < tg_tail_counts[slot0]))
+                : (slot0 < blocks_in_tile);
+            const bool ok1 = is_tail_tile ? false : (slot1 < blocks_in_tile);
+            const bool ok2 = is_tail_tile ? false : (slot2 < blocks_in_tile);
+            const bool ok3 = is_tail_tile ? false : (slot3 < blocks_in_tile);
+            const device T* k0 = ok0
+                ? (key_base
+                    + (is_tail_tile
+                        ? (size_t)(tg_tail_starts[slot0] + sub_token)
+                        : ((size_t)(union_list[block_start + uint(slot0)] & BLOCK_ID_MASK)
+                            * (size_t)COMPRESS + (size_t)sub_token)) * (size_t)D)
+                : nullptr;
+            const device T* k1 = ok1
+                ? (key_base
+                    + ((size_t)(union_list[block_start + uint(slot1)] & BLOCK_ID_MASK)
+                        * (size_t)COMPRESS + (size_t)sub_token) * (size_t)D)
+                : nullptr;
+            const device T* k2 = ok2
+                ? (key_base
+                    + ((size_t)(union_list[block_start + uint(slot2)] & BLOCK_ID_MASK)
+                        * (size_t)COMPRESS + (size_t)sub_token) * (size_t)D)
+                : nullptr;
+            const device T* k3 = ok3
+                ? (key_base
+                    + ((size_t)(union_list[block_start + uint(slot3)] & BLOCK_ID_MASK)
+                        * (size_t)COMPRESS + (size_t)sub_token) * (size_t)D)
+                : nullptr;
+            astro_sparse_nax_score_slice_guarded(
+                s0, s1, q_slice, k0, k1, k2, k3, ok0, ok1, ok2, ok3);
+        }
+
+        // Bank-conflict-free SoA score exchange across the 4 D-split simdgroups
+        // summed in identical `(g0 + g1) + (g2 + g3)` order for bit-identical softmax.
+        threadgroup float* my_slot = workspace.split_scores[d_split];
+        #pragma unroll
+        for (int element = 0; element < 8; ++element) {
+            my_slot[element * 32 + int(lane)] = s0[element];
+            my_slot[(8 + element) * 32 + int(lane)] = s1[element];
         }
         threadgroup_barrier(metal::mem_flags::mem_threadgroup);
 
-        bool pair_has_work = false;
+        const threadgroup float* g0 = workspace.split_scores[0];
+        const threadgroup float* g1 = workspace.split_scores[1];
+        const threadgroup float* g2 = workspace.split_scores[2];
+        const threadgroup float* g3 = workspace.split_scores[3];
+        #pragma unroll
+        for (int element = 0; element < 8; ++element) {
+            const int i0 = element * 32 + int(lane);
+            const int i1 = (8 + element) * 32 + int(lane);
+            s0[element] = (g0[i0] + g1[i0]) + (g2[i0] + g3[i0]);
+            s1[element] = (g0[i1] + g1[i1]) + (g2[i1] + g3[i1]);
+        }
+        threadgroup_barrier(metal::mem_flags::mem_threadgroup);
+
         if (is_tail_tile) {
-            pair_has_work =
-                (tail_counts[first_tail_slot] > 0) || (tail_counts[second_tail_slot] > 0);
-        } else {
-            uint tile_pair_any = 0u;
+            const bool a_lo_slot = (lane_block_offset == 0);
+            const bool b_lo_slot = (lane_block_offset == 1);
             #pragma unroll
-            for (int slot_index = 0; slot_index < BLOCKS_PER_TILE; ++slot_index) {
-                tile_pair_any |= tile_masks[slot_index];
-            }
-            pair_has_work = (tile_pair_any & pair_mask_bits) != 0u;
-        }
-
-        auto probabilities = score_operation.template get_destination_cooperative_tensor<
-            decltype(query_half), decltype(key_half), half>();
-        {
-            auto partial_scores = score_operation.template get_destination_cooperative_tensor<
-                decltype(query_half), decltype(key_half), float>();
-            if (pair_has_work) {
-                score_operation.run(query_half, key_half, partial_scores);
-            }
-            threadgroup_barrier(metal::mem_flags::mem_threadgroup);
-            if (pair_has_work) {
-                const int my_half_slot = upper_half ? 1 : 0;
-                const int lane_base = int(lane) * (TILE_KEYS / 2);
-                #pragma unroll
-                for (int element = 0; element < TILE_KEYS / 2; ++element) {
-                    workspace.split_scores[row_tile][my_half_slot][lane_base + element] =
-                        partial_scores[element];
-                }
-            }
-            threadgroup_barrier(metal::mem_flags::mem_threadgroup);
-            float tile_scores[TILE_KEYS / 2];
-            if (pair_has_work) {
-                const int other_half_slot = upper_half ? 0 : 1;
-                const int lane_base = int(lane) * (TILE_KEYS / 2);
-                const uint lower_tile_mask = is_tail_tile ? 0u : tile_masks[lane_block_offset];
-                const uint upper_tile_mask =
-                    is_tail_tile ? 0u : tile_masks[(16 / COMPRESS) + lane_block_offset];
-                #pragma unroll
-                for (int element = 0; element < TILE_KEYS / 2; ++element) {
-                    const float full_score = partial_scores[element]
-                        + workspace.split_scores[row_tile][other_half_slot][lane_base + element];
-                    const bool is_second = (element & 4) != 0;
-                    bool is_active = false;
-                    if (is_tail_tile) {
-                        const int block_slot = (element >> 3) * (16 / COMPRESS) + lane_block_offset;
-                        const int sub_token = element & (COMPRESS - 1);
-                        const int own_slot = is_second ? second_tail_slot : first_tail_slot;
-                        is_active = (block_slot == own_slot) && (sub_token < tail_counts[own_slot]);
-                    } else {
-                        const uint slot_mask = (element >= 8) ? upper_tile_mask : lower_tile_mask;
-                        is_active = (slot_mask & (is_second ? bit_b : bit_a)) != 0u;
-                    }
-                    tile_scores[element] = is_active ? (full_score * scale_log2e) : -INFINITY;
-                }
-            }
-            threadgroup_barrier(metal::mem_flags::mem_threadgroup);
-            if (pair_has_work) {
-                float first_tile_max = -INFINITY;
-                float second_tile_max = -INFINITY;
-                #pragma unroll
-                for (int element = 0; element < TILE_KEYS / 2; ++element) {
-                    if (element & 4) {
-                        second_tile_max = metal::max(second_tile_max, tile_scores[element]);
-                    } else {
-                        first_tile_max = metal::max(first_tile_max, tile_scores[element]);
-                    }
-                }
-                first_tile_max = metal::max(first_tile_max, metal::simd_shuffle_xor(first_tile_max, 1));
-                first_tile_max = metal::max(first_tile_max, metal::simd_shuffle_xor(first_tile_max, 8));
-                second_tile_max = metal::max(second_tile_max, metal::simd_shuffle_xor(second_tile_max, 1));
-                second_tile_max = metal::max(second_tile_max, metal::simd_shuffle_xor(second_tile_max, 8));
-
-                const float first_next = metal::max(first_maximum, first_tile_max);
-                const float second_next = metal::max(second_maximum, second_tile_max);
-                const float first_rescale = (first_tile_max == -INFINITY)
-                    ? 1.0f
-                    : ((first_maximum == -INFINITY) ? 0.0f : metal::fast::exp2(first_maximum - first_next));
-                const float second_rescale = (second_tile_max == -INFINITY)
-                    ? 1.0f
-                    : ((second_maximum == -INFINITY) ? 0.0f : metal::fast::exp2(second_maximum - second_next));
-
-                float weights[TILE_KEYS / 2];
-                #pragma unroll
-                for (int element = 0; element < TILE_KEYS / 2; ++element) {
-                    weights[element] = (tile_scores[element] == -INFINITY)
-                        ? 0.0f
-                        : metal::fast::exp2(tile_scores[element] - ((element & 4) ? second_next : first_next));
-                }
-                float first_tile_sum = 0.0f;
-                float second_tile_sum = 0.0f;
-                #pragma unroll
-                for (int key_half = 0; key_half < TILE_KEYS / 16; ++key_half) {
-                    first_tile_sum += (weights[key_half * 8] + weights[key_half * 8 + 1])
-                        + (weights[key_half * 8 + 2] + weights[key_half * 8 + 3]);
-                    second_tile_sum += (weights[key_half * 8 + 4] + weights[key_half * 8 + 5])
-                        + (weights[key_half * 8 + 6] + weights[key_half * 8 + 7]);
-                }
-                first_tile_sum += metal::simd_shuffle_xor(first_tile_sum, 1);
-                first_tile_sum += metal::simd_shuffle_xor(first_tile_sum, 8);
-                second_tile_sum += metal::simd_shuffle_xor(second_tile_sum, 1);
-                second_tile_sum += metal::simd_shuffle_xor(second_tile_sum, 8);
-
-                if (first_tile_max != -INFINITY) {
-                    first_sum = first_sum * first_rescale + first_tile_sum;
-                    first_maximum = first_next;
-                }
-                if (second_tile_max != -INFINITY) {
-                    second_sum = second_sum * second_rescale + second_tile_sum;
-                    second_maximum = second_next;
-                }
-                #pragma unroll
-                for (int element = 0; element < TILE_KEYS / 2; ++element) {
-                    probabilities[element] = half(weights[element] * PROBABILITY_SCALE);
-                }
-                if (first_rescale != 1.0f || second_rescale != 1.0f) {
-                    #pragma unroll
-                    for (int element = 0; element < 64; ++element) {
-                        output[element] *= (element & 4) ? second_rescale : first_rescale;
-                    }
-                }
-            }
-        }
-        if (is_full_complete_tile && HAS_DIRECT_STAGE_MAPPING) {
-            const int sub_token = int(simdgroup);
-            const int column_offset = int(lane) * 8;
-            const device T* value_head_ptr = value_slab + head_offset + (size_t)column_offset;
-            #pragma unroll
-            for (int block_slot = 0; block_slot < BLOCKS_PER_TILE; ++block_slot) {
-                const uint block_id = union_list[block_start + uint(block_slot)] & BLOCK_ID_MASK;
-                const size_t physical_token =
-                    (size_t)block_id * (size_t)COMPRESS + (size_t)sub_token;
-                const int tile_token = block_slot * COMPRESS + sub_token;
-                *(threadgroup vec<T, 8>*)(workspace.staged_tile + tile_token * D + column_offset) =
-                    *(const device vec<T, 8>*)(value_head_ptr + physical_token * (size_t)D);
+            for (int c = 0; c < 4; ++c) {
+                s0[c] = (a_lo_slot && c < first_tail_count)
+                    ? (s0[c] * scale_log2e)
+                    : -INFINITY;
+                s0[4 + c] = (b_lo_slot && c < second_tail_count)
+                    ? (s0[4 + c] * scale_log2e)
+                    : -INFINITY;
+                s1[c] = -INFINITY;
+                s1[4 + c] = -INFINITY;
             }
         } else {
-            for (int load_index = thread_index; load_index < TILE_KEYS * (D / 8);
-                 load_index += THREAD_COUNT) {
-                const int tile_token = load_index / (D / 8);
-                const int column_offset = (load_index % (D / 8)) * 8;
-                const int block_slot = tile_token / COMPRESS;
-                const int sub_token = tile_token % COMPRESS;
-                vec<T, 8> loaded_values = vec<T, 8>(T(0.0f));
-                if (is_tail_tile) {
-                    if (block_slot < Q_TILE && sub_token < tail_counts[block_slot]) {
-                        const size_t physical_token = (size_t)(tail_starts[block_slot] + sub_token);
-                        loaded_values = *(const device vec<T, 8>*)(
-                            value_slab + head_offset + physical_token * (size_t)D
-                            + (size_t)column_offset);
-                    }
-                } else if (block_slot < blocks_in_tile) {
-                    const uint block_id =
-                        union_list[block_start + uint(block_slot)] & BLOCK_ID_MASK;
-                    const size_t physical_token =
-                        (size_t)block_id * (size_t)COMPRESS + (size_t)sub_token;
-                    loaded_values = *(const device vec<T, 8>*)(
-                        value_slab + head_offset + physical_token * (size_t)D
-                        + (size_t)column_offset);
-                }
-                *(threadgroup vec<T, 8>*)(workspace.staged_tile + tile_token * D + column_offset) =
-                    loaded_values;
+            const int b_lo = lane_block_offset;
+            const int b_hi = (16 / COMPRESS) + lane_block_offset;
+            const uint mask_lo = (b_lo < blocks_in_tile)
+                ? (union_list[block_start + uint(b_lo)] >> 28u)
+                : 0u;
+            const uint mask_hi = (b_hi < blocks_in_tile)
+                ? (union_list[block_start + uint(b_hi)] >> 28u)
+                : 0u;
+            const bool active_a_lo = (mask_lo & 1u) != 0u;
+            const bool active_b_lo = (mask_lo & 2u) != 0u;
+            const bool active_a_hi = (mask_hi & 1u) != 0u;
+            const bool active_b_hi = (mask_hi & 2u) != 0u;
+            #pragma unroll
+            for (int c = 0; c < 4; ++c) {
+                s0[c] = active_a_lo ? (s0[c] * scale_log2e) : -INFINITY;
+                s0[4 + c] = active_b_lo ? (s0[4 + c] * scale_log2e) : -INFINITY;
+                s1[c] = active_a_hi ? (s1[c] * scale_log2e) : -INFINITY;
+                s1[4 + c] = active_b_hi ? (s1[4 + c] * scale_log2e) : -INFINITY;
             }
         }
-        threadgroup_barrier(metal::mem_flags::mem_threadgroup);
-        if (pair_has_work) {
-            auto probability_input = output_operation.template get_left_input_cooperative_tensor<
-                half, T, float>(probabilities);
-            output_operation.run(probability_input, value_half, output);
+
+        float first_tile_max = metal::max(
+            metal::max(metal::max(s0[0], s0[1]), metal::max(s0[2], s0[3])),
+            metal::max(metal::max(s1[0], s1[1]), metal::max(s1[2], s1[3])));
+        float second_tile_max = metal::max(
+            metal::max(metal::max(s0[4], s0[5]), metal::max(s0[6], s0[7])),
+            metal::max(metal::max(s1[4], s1[5]), metal::max(s1[6], s1[7])));
+
+        first_tile_max = metal::max(first_tile_max, metal::simd_shuffle_xor(first_tile_max, 1));
+        first_tile_max = metal::max(first_tile_max, metal::simd_shuffle_xor(first_tile_max, 8));
+        second_tile_max =
+            metal::max(second_tile_max, metal::simd_shuffle_xor(second_tile_max, 1));
+        second_tile_max =
+            metal::max(second_tile_max, metal::simd_shuffle_xor(second_tile_max, 8));
+
+        const float first_next = metal::max(first_maximum, first_tile_max);
+        const float second_next = metal::max(second_maximum, second_tile_max);
+        const float first_rescale = (first_tile_max == -INFINITY)
+            ? 1.0f
+            : ((first_maximum == -INFINITY)
+                ? 0.0f
+                : metal::fast::exp2(first_maximum - first_next));
+        const float second_rescale = (second_tile_max == -INFINITY)
+            ? 1.0f
+            : ((second_maximum == -INFINITY)
+                ? 0.0f
+                : metal::fast::exp2(second_maximum - second_next));
+
+        #pragma unroll
+        for (int c = 0; c < 4; ++c) {
+            s0[c] = (s0[c] == -INFINITY) ? 0.0f : metal::fast::exp2(s0[c] - first_next);
+            s0[4 + c] =
+                (s0[4 + c] == -INFINITY) ? 0.0f : metal::fast::exp2(s0[4 + c] - second_next);
+            s1[c] = (s1[c] == -INFINITY) ? 0.0f : metal::fast::exp2(s1[c] - first_next);
+            s1[4 + c] =
+                (s1[4 + c] == -INFINITY) ? 0.0f : metal::fast::exp2(s1[4 + c] - second_next);
         }
-        threadgroup_barrier(metal::mem_flags::mem_threadgroup);
+
+        float first_tile_sum = ((s0[0] + s0[1]) + (s0[2] + s0[3]))
+            + ((s1[0] + s1[1]) + (s1[2] + s1[3]));
+        float second_tile_sum = ((s0[4] + s0[5]) + (s0[6] + s0[7]))
+            + ((s1[4] + s1[5]) + (s1[6] + s1[7]));
+        first_tile_sum += metal::simd_shuffle_xor(first_tile_sum, 1);
+        first_tile_sum += metal::simd_shuffle_xor(first_tile_sum, 8);
+        second_tile_sum += metal::simd_shuffle_xor(second_tile_sum, 1);
+        second_tile_sum += metal::simd_shuffle_xor(second_tile_sum, 8);
+
+        if (first_tile_max != -INFINITY) {
+            first_sum = first_sum * first_rescale + first_tile_sum;
+            first_maximum = first_next;
+        }
+        if (second_tile_max != -INFINITY) {
+            second_sum = second_sum * second_rescale + second_tile_sum;
+            second_maximum = second_next;
+        }
+        if (first_rescale != 1.0f || second_rescale != 1.0f) {
+            astro_sparse_nax_rescale_slice(o_slice, first_rescale, second_rescale);
+        }
+
+        // Convert probabilities to bf16 (same exponent range as fp32, zero
+        // subnormal rescaling) and stream `V` in `ik`-outer order so only two
+        // device pointers are live at once per 128-byte cache-line sweep.
+        const metal::vec<T, 8> p0 = metal::vec<T, 8>(s0);
+        const metal::vec<T, 8> p1 = metal::vec<T, 8>(s1);
+        if (is_full_complete_tile) {
+            const device T* v0 = val_base
+                + ((size_t)(union_list[block_start + uint(slot0)] & BLOCK_ID_MASK)
+                    * (size_t)COMPRESS + (size_t)sub_token) * (size_t)D;
+            const device T* v1 = val_base
+                + ((size_t)(union_list[block_start + uint(slot1)] & BLOCK_ID_MASK)
+                    * (size_t)COMPRESS + (size_t)sub_token) * (size_t)D;
+            astro_sparse_nax_pv_half_valid(o_slice, p0, v0, v1);
+            const device T* v2 = val_base
+                + ((size_t)(union_list[block_start + uint(slot2)] & BLOCK_ID_MASK)
+                    * (size_t)COMPRESS + (size_t)sub_token) * (size_t)D;
+            const device T* v3 = val_base
+                + ((size_t)(union_list[block_start + uint(slot3)] & BLOCK_ID_MASK)
+                    * (size_t)COMPRESS + (size_t)sub_token) * (size_t)D;
+            astro_sparse_nax_pv_half_valid(o_slice, p1, v2, v3);
+        } else {
+            const bool ok0 = is_tail_tile
+                ? ((slot0 < Q_TILE) && (sub_token < tg_tail_counts[slot0]))
+                : (slot0 < blocks_in_tile);
+            const bool ok1 = is_tail_tile ? false : (slot1 < blocks_in_tile);
+            const device T* v0 = ok0
+                ? (val_base
+                    + (is_tail_tile
+                        ? (size_t)(tg_tail_starts[slot0] + sub_token)
+                        : ((size_t)(union_list[block_start + uint(slot0)] & BLOCK_ID_MASK)
+                            * (size_t)COMPRESS + (size_t)sub_token)) * (size_t)D)
+                : nullptr;
+            const device T* v1 = ok1
+                ? (val_base
+                    + ((size_t)(union_list[block_start + uint(slot1)] & BLOCK_ID_MASK)
+                        * (size_t)COMPRESS + (size_t)sub_token) * (size_t)D)
+                : nullptr;
+            astro_sparse_nax_pv_half_guarded(o_slice, p0, v0, v1, ok0, ok1);
+            if (!is_tail_tile) {
+                const bool ok2 = slot2 < blocks_in_tile;
+                const bool ok3 = slot3 < blocks_in_tile;
+                const device T* v2 = ok2
+                    ? (val_base
+                        + ((size_t)(union_list[block_start + uint(slot2)] & BLOCK_ID_MASK)
+                            * (size_t)COMPRESS + (size_t)sub_token) * (size_t)D)
+                    : nullptr;
+                const device T* v3 = ok3
+                    ? (val_base
+                        + ((size_t)(union_list[block_start + uint(slot3)] & BLOCK_ID_MASK)
+                            * (size_t)COMPRESS + (size_t)sub_token) * (size_t)D)
+                    : nullptr;
+                astro_sparse_nax_pv_half_guarded(o_slice, p1, v2, v3, ok2, ok3);
+            }
+        }
     }
 
     // 4. Epilogue: normalize and store directly to `[1, Q_HEADS, Q, D]`.
-    const float first_inverse_sum =
-        (first_sum > 0.0f) ? (1.0f / (first_sum * PROBABILITY_SCALE)) : 0.0f;
-    const float second_inverse_sum =
-        (second_sum > 0.0f) ? (1.0f / (second_sum * PROBABILITY_SCALE)) : 0.0f;
-    const int first_query_index = q_tile_base + 2 * row_tile;
-    const int second_query_index = first_query_index + 1;
-    const uint query_head = uint(kv_head * GQA_RATIO) + uint(fragment_row);
-    #pragma unroll
-    for (int pair = 0; pair < 16; ++pair) {
-        const bool is_second = (pair & 1) != 0;
-        const int query_index = is_second ? second_query_index : first_query_index;
-        if (query_index >= query_count) {
-            continue;
-        }
-        const float inverse_sum = is_second ? second_inverse_sum : first_inverse_sum;
-        const uint column_offset =
-            (upper_half ? 128u : 0u) + uint(pair >> 1) * 16u + uint(fragment_column);
-        const size_t output_offset =
-            ((size_t)query_head * (size_t)query_count + (size_t)query_index) * (size_t)D
-            + (size_t)column_offset;
-        *(device vec<T, 4>*)(attention_output + output_offset) = vec<T, 4>(
-            T(output[4 * pair] * inverse_sum),
-            T(output[4 * pair + 1] * inverse_sum),
-            T(output[4 * pair + 2] * inverse_sum),
-            T(output[4 * pair + 3] * inverse_sum));
-    }
+    const float first_inverse_sum = (first_sum > 0.0f) ? (1.0f / first_sum) : 0.0f;
+    const float second_inverse_sum = (second_sum > 0.0f) ? (1.0f / second_sum) : 0.0f;
+    device T* oa_ptr = has_qa
+        ? (attention_output + (q_head_stride + (size_t)first_query_index) * (size_t)D + q_col_offset)
+        : nullptr;
+    device T* ob_ptr = has_qb
+        ? (attention_output + (q_head_stride + (size_t)second_query_index) * (size_t)D + q_col_offset)
+        : nullptr;
+    astro_sparse_nax_store_o_slice(
+        o_slice, oa_ptr, ob_ptr, has_qa, has_qb, first_inverse_sum, second_inverse_sum);

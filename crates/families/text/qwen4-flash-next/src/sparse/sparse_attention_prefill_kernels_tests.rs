@@ -235,7 +235,7 @@ fn assert_nax_prefill_sdpa_refusals(runtime: &MlxRuntime, kernels: &SparseAttent
     .unwrap();
     assert!(
         kernels
-            .sparse_block_sdpa_prefill_nax_with_schedule(runtime, &small_case.as_inputs(4), 4, 32)
+            .sparse_block_sdpa_prefill_nax_with_schedule(runtime, &small_case.as_inputs(4), 2, 32)
             .unwrap()
             .is_none()
     );
@@ -250,7 +250,7 @@ fn assert_nax_prefill_sdpa_refusals(runtime: &MlxRuntime, kernels: &SparseAttent
     .unwrap();
     assert!(
         kernels
-            .sparse_block_sdpa_prefill_nax_with_schedule(runtime, &qwen4_small.as_inputs(4), 8, 32)
+            .sparse_block_sdpa_prefill_nax_with_schedule(runtime, &qwen4_small.as_inputs(4), 4, 32)
             .unwrap()
             .is_none()
     );
@@ -259,7 +259,7 @@ fn assert_nax_prefill_sdpa_refusals(runtime: &MlxRuntime, kernels: &SparseAttent
     oversized_inputs.kept_blocks = &oversized_kept;
     assert!(
         kernels
-            .sparse_block_sdpa_prefill_nax_with_schedule(runtime, &oversized_inputs, 4, 32)
+            .sparse_block_sdpa_prefill_nax_with_schedule(runtime, &oversized_inputs, 2, 32)
             .unwrap()
             .is_none()
     );

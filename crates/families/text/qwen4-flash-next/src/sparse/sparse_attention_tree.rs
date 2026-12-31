@@ -342,6 +342,7 @@ impl crate::state::model_base_ext::Qwen4ModelRef<'_> {
                 context_offset + geometry.row_count,
                 kept_block_count,
                 compress_ratio,
+                false,
             )
         {
             return Ok(None);

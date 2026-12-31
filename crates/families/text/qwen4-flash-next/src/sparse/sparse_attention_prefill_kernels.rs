@@ -13,13 +13,14 @@
 //!    block-indexed sparse GQA SDPA reading `key_slab` and `value_slab` via
 //!    `kept_blocks` with coalesced `vec<T, 4>` loads, per-block `fast::exp2`
 //!    online softmax, and multi-head register reuse (`HEADS_PER_SIMD`).
-//! 3. `sparse_block_sdpa_prefill_nax`: M5 NAX matrix-unit sparse prefill SDPA
-//!    (`Q_TILE = 4`, `TILE_KEYS = 32`, `GQA_RATIO = 8`, `D = 256`, `COMPRESS = 4`)
-//!    that deduplicates `kept_blocks` across 4 consecutive queries in an SRAM
-//!    hash union, partitions into 3 pair buckets so idle pairs skip `matmul2d`,
-//!    and shares every K/V block load across all 8 GQA heads and overlapping
-//!    queries (load-time GPU-proven, falling back to `sparse_block_sdpa_prefill`
-//!    on non-M5 GPUs or unsupported geometries).
+//! 3. `sparse_block_sdpa_prefill_nax`: register-to-register M5 NAX matrix-unit
+//!    sparse prefill SDPA (`Q_TILE = 2`, `TILE_KEYS = 32`, `D_SPLITS = 4`,
+//!    `GQA_RATIO = 8`, `D = 256`, `COMPRESS = 4`) that loads `Q` directly from
+//!    `[1, Q_HEADS, Q, D]` into registers, deduplicates `kept_blocks` across
+//!    2 consecutive queries in a `12 KiB` SRAM workspace (2 threadgroups/core),
+//!    and streams scattered K/V blocks directly into `16 x 16` NAX fragments
+//!    (load-time GPU-proven, falling back to `sparse_block_sdpa_prefill` on
+//!    non-M5 GPUs or unsupported geometries).
 //! 4. `indexer_block_scores_prefill_nax`: M5 NAX matrix-unit fused prefill
 //!    indexer block scorer (`Q > 8`, `32 x 32` per `execution_simdgroup`, exact
 //!    BF16 -> FP32 NAX accumulation) that eliminates float32 query/key casts,
@@ -66,9 +67,10 @@ const NAX_SUPPORTED_GQA_RATIO: i32 = 8;
 const NAX_SUPPORTED_HEAD_DIMENSION: i32 = 256;
 const NAX_SUPPORTED_COMPRESS_RATIO: i32 = 4;
 const NAX_MAX_KEPT_BLOCKS_PER_QUERY: i32 = 512;
-/// Default M5 NAX sparse prefill query tile (`Q_TILE`) and staged key tile (`TILE_KEYS`).
-pub const DEFAULT_NAX_PREFILL_Q_TILE: i32 = 4;
+/// Default M5 NAX sparse prefill query tile (`Q_TILE`) and key tile (`TILE_KEYS`).
+pub const DEFAULT_NAX_PREFILL_Q_TILE: i32 = 2;
 pub const DEFAULT_NAX_PREFILL_TILE_KEYS: i32 = 32;
+const NAX_PREFILL_D_SPLITS: i32 = 4;
 /// Default M5 NAX prefill indexer block-scoring tile dimensions (`32 x 32` per simdgroup).
 pub const DEFAULT_NAX_INDEXER_Q_TILE: i32 = 32;
 pub const DEFAULT_NAX_INDEXER_B_TILE: i32 = 32;
@@ -130,6 +132,25 @@ impl SparseAttentionPrefillKernels {
     #[must_use]
     pub const fn is_nax_prefill_enabled(&self) -> bool {
         self.nax_prefill_enabled
+    }
+
+    /// True when M5 NAX sparse prefill SDPA is proven and supports this
+    /// layer's `(gqa_ratio, head_dimension, compress_ratio, kept_block_count)`
+    /// geometry so callers can apply the lower M5 NAX crossover (#3704).
+    #[must_use]
+    pub const fn supports_nax_prefill_geometry(
+        &self,
+        gqa_ratio: i32,
+        head_dimension: i32,
+        compress_ratio: i32,
+        kept_block_count: i32,
+    ) -> bool {
+        self.nax_prefill_enabled
+            && gqa_ratio == NAX_SUPPORTED_GQA_RATIO
+            && head_dimension == NAX_SUPPORTED_HEAD_DIMENSION
+            && compress_ratio == NAX_SUPPORTED_COMPRESS_RATIO
+            && kept_block_count > 0
+            && kept_block_count <= NAX_MAX_KEPT_BLOCKS_PER_QUERY
     }
 
     /// Enables or disables the M5 NAX fused prefill indexer block-scoring kernel
@@ -286,9 +307,10 @@ impl SparseAttentionPrefillKernels {
         )
     }
 
-    /// Executes the M5 NAX matrix-unit block-indexed sparse GQA SDPA kernel
-    /// with the `(Q_TILE = 4, TILE_KEYS = 32)` schedule. Returns `Ok(None)` if
-    /// inputs fall outside the NAX contract.
+    /// Executes the register-to-register M5 NAX matrix-unit block-indexed
+    /// sparse GQA SDPA kernel (`Q_TILE = 2`, `TILE_KEYS = 32`, `D_SPLITS = 4`).
+    /// Reads `inputs.queries` directly in place with zero host query-packing
+    /// copies; returns `Ok(None)` if inputs fall outside the NAX contract.
     pub fn sparse_block_sdpa_prefill_nax_with_schedule(
         &self,
         runtime: &MlxRuntime,
@@ -299,13 +321,12 @@ impl SparseAttentionPrefillKernels {
         let Some(common) = validated_nax_prefill_geometry(inputs, q_tile, tile_keys) else {
             return Ok(None);
         };
-        let packed_queries = pack_queries_for_nax(runtime, inputs.queries, &common, q_tile)?;
-        let thread_count = (q_tile / 2) * 64;
+        let thread_count = NAX_PREFILL_D_SPLITS * SIMD_WIDTH;
         let query_tile_count = (common.query_count + q_tile - 1) / q_tile;
         let outputs = launch_in_place_sdpa_kernel(
             runtime,
             &self.sparse_block_sdpa_prefill_nax,
-            &packed_queries,
+            inputs.queries,
             inputs,
             &common,
             &[common.output_spec()],
@@ -375,53 +396,6 @@ fn validated_nax_prefill_geometry(
         && inputs.compress_ratio == NAX_SUPPORTED_COMPRESS_RATIO
         && common.kept_block_count <= NAX_MAX_KEPT_BLOCKS_PER_QUERY;
     (supported_schedule && supported_shape).then_some(common)
-}
-
-/// Packs `[1, Q_HEADS, Q, D]` into `[1, KV_HEADS, padded_q * GQA_RATIO, D]` so
-/// each `Q_TILE` group of consecutive queries forms contiguous 16-row NAX tiles
-/// in device memory with zero SRAM reserved for queries.
-fn pack_queries_for_nax(
-    runtime: &MlxRuntime,
-    queries: &MlxArray,
-    common: &CommonSdpaGeometry,
-    q_tile: i32,
-) -> Result<MlxArray, MlxRuntimeError> {
-    let reshaped = runtime.reshape(
-        queries,
-        &[
-            common.kv_heads,
-            common.gqa_ratio,
-            common.query_count,
-            common.head_dimension,
-        ],
-    )?;
-    let transposed = runtime.transpose_axes(&reshaped, &[0, 2, 1, 3])?;
-    let remainder = common.query_count % q_tile;
-    let padded = if remainder == 0 {
-        transposed
-    } else {
-        let padding_rows = q_tile - remainder;
-        let zeros = runtime.zeros(
-            &[
-                common.kv_heads,
-                padding_rows,
-                common.gqa_ratio,
-                common.head_dimension,
-            ],
-            MlxDtype::BFloat16,
-        )?;
-        runtime.concatenate_axis(&[&transposed, &zeros], 1)?
-    };
-    let padded_query_count = padded.shape()[1];
-    Ok(runtime.reshape(
-        &padded,
-        &[
-            1,
-            common.kv_heads,
-            padded_query_count * common.gqa_ratio,
-            common.head_dimension,
-        ],
-    )?)
 }
 
 fn validated_nax_indexer_shapes(
