@@ -7,7 +7,7 @@ use crate::configuration::Qwen3_5Config;
 use crate::quantizations::mlx_quantization::ModuleQuantizationProfile;
 
 use super::vision_tensor_source::Qwen3_5VisionTensorSource;
-use super::{TextExecutionError, ValidatedQwen3_5Artifact};
+use super::{QwenVisionSidecarArtifact, TextExecutionError};
 use mlx_bridge::MlxArray;
 
 #[cfg(test)]
@@ -50,7 +50,7 @@ impl Qwen3_5VisionWeights {
     /// Returns None when visual weights are embedded or absent.
     pub fn load_from_sidecar(
         runtime: &MlxRuntime,
-        validated_artifact: &mut ValidatedQwen3_5Artifact,
+        validated_artifact: &mut impl QwenVisionSidecarArtifact,
     ) -> Result<Option<Self>, TextExecutionError> {
         // The config is cloned so the artifact's mutable source-handoff below
         // never conflicts with the bound-tensor loop's config reads.

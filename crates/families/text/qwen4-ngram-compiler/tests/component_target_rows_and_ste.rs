@@ -11,7 +11,7 @@ use qwen4_ngram_compiler::target_rows::{
     select_repair_batch_indices_excluding,
 };
 use qwen4_ngram_store::ngram_shard_io::NgramShardFileStore;
-use qwen4_ngram_store::tokenizer::{Qwen4PromptEncoder, TiktokenBpe};
+use qwen4_ngram_store::tokenizer::{Qwen4PromptEncoder, TiktokenBpe, encode_tiktoken_checked};
 use tempfile::tempdir;
 
 fn count_prompt_row_hits(
@@ -44,9 +44,7 @@ fn should_index_single_token_entity_relations_across_all_heads_without_polluting
     let temp_dir = tempdir().expect("tempdir");
     let (_, tokenizer, store) = build_word_level_bpe_fixture(temp_dir.path());
 
-    let rust_tokens = tokenizer
-        .encode_checked(" Rust", false)
-        .expect("encode Rust");
+    let rust_tokens = encode_tiktoken_checked(&tokenizer, " Rust", false).expect("encode Rust");
     assert_eq!(rust_tokens.len(), 1);
 
     let facts = [CompilableFactInput {

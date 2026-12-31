@@ -273,3 +273,63 @@ impl ValidatedQwen3_5Artifact {
         source.into_validated_weights_file()
     }
 }
+
+impl qwen_format::artifacts::QwenFormatArtifact for ValidatedQwen3_5Artifact {
+    fn config(&self) -> &Qwen3_5Config {
+        self.config()
+    }
+
+    fn vision_config(&self) -> Option<&Qwen3_5VisionConfig> {
+        self.vision_config()
+    }
+
+    fn supports_image_input(&self) -> bool {
+        self.supports_image_input()
+    }
+
+    fn model_id(&self) -> &str {
+        self.model_id()
+    }
+
+    fn max_output_tokens(&self) -> u32 {
+        self.max_output_tokens()
+    }
+
+    fn tokenizer_bytes(&self) -> Option<&[u8]> {
+        self.tokenizer_bytes()
+    }
+
+    fn tiktoken_tokenizer_bytes(&self) -> Option<(&[u8], &[u8])> {
+        self.tiktoken_tokenizer_bytes()
+    }
+
+    fn generation_config_bytes(&self) -> Option<&[u8]> {
+        self.generation_config_bytes()
+    }
+
+    fn max_vision_pixel_budget(&self) -> Option<u64> {
+        self.ane_vision_sidecar()
+            .map(|sidecar| sidecar.manifest.max_pixel_budget())
+    }
+}
+
+#[cfg(feature = "direct-mlx")]
+impl qwen_format::artifacts::QwenVisionSidecarArtifact for ValidatedQwen3_5Artifact {
+    fn shard_index(&self) -> &Qwen3_5ShardIndex {
+        self.shard_index()
+    }
+
+    fn source_ids_for_file_names(
+        &self,
+        file_names: &[String],
+    ) -> Result<Vec<TensorSourceId>, ArtifactValidationError> {
+        self.source_ids_for_file_names(file_names)
+    }
+
+    fn take_safetensors_sources(
+        &mut self,
+        source_ids: &[TensorSourceId],
+    ) -> Result<Vec<ValidatedWeightsFile>, ArtifactValidationError> {
+        self.take_safetensors_sources(source_ids)
+    }
+}

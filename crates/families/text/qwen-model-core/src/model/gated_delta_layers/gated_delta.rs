@@ -140,27 +140,6 @@ impl Qwen3_5ModelBase {
 }
 
 impl Qwen3_5ModelBase {
-    /// The layer's epilogue: the per-head norm, the output gate, and the
-    /// output projection. Serving, the draft tree and a training's
-    /// empty-state forward all end the layer here.
-    pub(in crate::model) fn gated_linear_attention_output(
-        &self,
-        recurrent_output: &MlxArray,
-        output_gate: &MlxArray,
-        token_count: i32,
-        linear_attention_weights: &Qwen3_5LinearAttentionWeights,
-    ) -> Result<MlxArray, TextExecutionError> {
-        self.gated_linear_attention_output_with_fused_source(
-            recurrent_output,
-            output_gate,
-            None,
-            false,
-            token_count,
-            None,
-            linear_attention_weights,
-        )
-    }
-
     #[allow(clippy::too_many_arguments)]
     pub(in crate::model) fn gated_linear_attention_output_with_fused_source(
         &self,
@@ -174,10 +153,7 @@ impl Qwen3_5ModelBase {
     ) -> Result<MlxArray, TextExecutionError> {
         let rms_norm_epsilon = f32::from_bits(self.config.rms_norm_epsilon_bits());
         let gates_with_sigmoid = self.uses_sigmoid_linear_attention_output_gate();
-        if self.attention_kernel()
-            == crate::model::differentiable_attention::Qwen3_5AttentionKernel::Fused
-            && let Some(kernels) = self.fused_norm_rope_and_gate_kernels.as_ref()
-        {
+        if let Some(kernels) = self.fused_norm_rope_and_gate_kernels.as_ref() {
             if let Some(projected) = self.try_project_linear_attention_mixer_out_channel_major(
                 kernels,
                 recurrent_output,
@@ -264,31 +240,6 @@ impl Qwen3_5ModelBase {
             )?);
         }
         self.dispatch_precise_sigmoid_gate_or_composed(normalized_output, output_gate)
-    }
-
-    /// Runs the four input projections under one evaluation section and
-    /// reshapes the output gate to per-head layout.
-    pub(in crate::model) fn project_linear_attention_inputs(
-        &self,
-        hidden_states: &MlxArray,
-        linear_attention_weights: &Qwen3_5LinearAttentionWeights,
-        token_count: i32,
-        decoder_layer_index: usize,
-        performance_attribution: &mut PerformanceAttribution,
-    ) -> Result<(MlxArray, MlxArray, MlxArray, MlxArray), TextExecutionError> {
-        let projected = self.project_linear_attention_inputs_with_fused_source(
-            hidden_states,
-            linear_attention_weights,
-            token_count,
-            decoder_layer_index,
-            performance_attribution,
-        )?;
-        Ok((
-            projected.mixed_queries_keys_values,
-            projected.output_gate,
-            projected.update_logits,
-            projected.decay_inputs,
-        ))
     }
 
     /// Computes DeltaNet update rates and compiled per-step decay factors for

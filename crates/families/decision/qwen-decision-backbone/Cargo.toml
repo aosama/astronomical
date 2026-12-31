@@ -19,23 +19,30 @@ workspace = true
 [features]
 default = []
 direct-mlx = [
+    "artifact-validation/direct-mlx",
     "decision-models/direct-mlx",
     "dep:runtime-integration",
     "dep:mlx-bridge",
-    "qwen-backbone/direct-mlx",
+    "engine-core/direct-mlx",
     "model-primitives/direct-mlx",
+    "qwen-format/direct-mlx",
+    "text-generation/direct-mlx",
 ]
 
-# Shared Qwen 3.5 readout and layer-recomputation machinery for Kev and Clef
-# (issue #3198), kept outside `decision-models` so ModernBERT families (`laya`,
-# `modernbert`) build and test without pulling in `qwen35`.
+# Self-contained dense Qwen 3.5 readout and layer-recomputation machinery for
+# Kev and Clef (issues #3198, #3727), decoupled from `qwen-backbone` so chat
+# and decision families evolve independently.
 [dependencies]
+artifact-validation = { path = "../../../foundation/artifact-validation" }
 decision-contract = { path = "../../../contracts/decision-contract" }
 decision-models = { path = "../decision-models" }
 decision-training = { path = "../decision-training" }
+engine-core = { path = "../../../engine/engine-core" }
+memory-policy = { path = "../../../foundation/memory-policy" }
 model-primitives = { path = "../../../engine/model-primitives" }
-qwen-backbone = { path = "../../text/qwen-backbone" }
+qwen-format = { path = "../../text/qwen-format" }
 runtime-integration = { path = "../../../hardware/runtime-integration", features = ["mlx"], optional = true }
+text-generation = { path = "../../text/text-generation" }
 mlx-bridge = { workspace = true, optional = true }
 serde_json.workspace = true
 tokenizers.workspace = true

@@ -13,8 +13,6 @@ pub mod embedding_row_reads;
 #[cfg(feature = "direct-mlx")]
 pub mod flash_next_dispatch;
 #[cfg(feature = "direct-mlx")]
-pub mod layer_additions;
-#[cfg(feature = "direct-mlx")]
 pub mod live_memory_observation;
 #[cfg(all(test, feature = "direct-mlx"))]
 mod live_memory_observation_tests;

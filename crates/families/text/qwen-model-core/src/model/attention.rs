@@ -5,8 +5,6 @@ pub mod attention_in_engine;
 #[cfg(feature = "direct-mlx")]
 pub mod decoder_layer_attention;
 #[cfg(feature = "direct-mlx")]
-pub mod differentiable_attention;
-#[cfg(feature = "direct-mlx")]
 pub mod full_attention;
 #[cfg(feature = "direct-mlx")]
 pub(in crate::model) mod full_attention_projection;

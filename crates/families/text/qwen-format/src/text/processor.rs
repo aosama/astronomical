@@ -10,7 +10,7 @@ use crate::{PerformanceAttribution, TextInferenceRequest};
 
 use super::{
     Qwen3_5OutputEvent, Qwen3_5RequestOutput, Qwen3_5RequestOutputError, Qwen3_5Tokenizer,
-    Qwen3_5TokenizerError, ValidatedQwen3_5Artifact,
+    Qwen3_5TokenizerError, QwenFormatArtifact,
 };
 use crate::model_generation_processor::ModelGeneratedTokenTranslation;
 use crate::model_generation_processor::ModelGenerationOutputError;
@@ -86,7 +86,7 @@ impl Qwen3_5GenerationProcessor {
 
     /// Creates a processor from a complete validated local Qwen3.5 artifact.
     pub fn from_validated_artifact(
-        validated_artifact: &ValidatedQwen3_5Artifact,
+        validated_artifact: &impl QwenFormatArtifact,
         enable_thinking: bool,
         performance_attribution_enabled: bool,
     ) -> Result<Self, Qwen3_5TokenizerError> {
@@ -100,7 +100,7 @@ impl Qwen3_5GenerationProcessor {
     }
 
     pub fn from_validated_artifact_with_effective_policy(
-        validated_artifact: &ValidatedQwen3_5Artifact,
+        validated_artifact: &impl QwenFormatArtifact,
         requested_model_id: String,
         context_window: u32,
         enable_thinking: bool,

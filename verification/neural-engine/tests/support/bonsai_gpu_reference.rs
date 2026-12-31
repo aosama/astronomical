@@ -88,10 +88,35 @@ impl BonsaiGpuReference {
             .context_free_token_meanings(&token_indices)
             .expect("the embedding lookup runs");
         let mut residual_streams = vec![self.host_values(&hidden_states)];
+        let mut decoder_state = RequestDecoderStateStack::empty_from_astro_decoder_state_cache_layout_with_full_attention_kv_state_growth_tokens(
+            self.model.astro_decoder_state_cache_layout(),
+            FULL_ATTENTION_KEY_VALUE_GROWTH_TOKENS as i32,
+        )
+        .expect("the decoder state allocates");
+        let mut attribution = model_primitives::PerformanceAttribution::disabled();
         for layer_index in 0..=last_layer_index {
+            let layer_weights = self
+                .model
+                .forward_layer_weights(layer_index)
+                .expect("layer weights load");
+            let layer_state = decoder_state
+                .layer_mut(layer_index)
+                .expect("layer state exists");
             hidden_states = self
                 .model
-                .empty_state_decoder_layer(&hidden_states, layer_index, token_count)
+                .forward_decoder_layer(
+                    &hidden_states,
+                    token_count,
+                    0,
+                    layer_index,
+                    layer_weights.decoder_layer_weights(),
+                    layer_state,
+                    None,
+                    None,
+                    qwen35::Qwen3_5MoEPagedExecutionMode::ProductionDefault,
+                    None,
+                    &mut attribution,
+                )
                 .expect("the GPU layer runs");
             residual_streams.push(self.host_values(&hidden_states));
         }
@@ -175,10 +200,35 @@ impl BonsaiGpuReference {
             .model
             .context_free_token_meanings(&token_indices)
             .expect("the embedding lookup runs");
+        let mut decoder_state = RequestDecoderStateStack::empty_from_astro_decoder_state_cache_layout_with_full_attention_kv_state_growth_tokens(
+            self.model.astro_decoder_state_cache_layout(),
+            FULL_ATTENTION_KEY_VALUE_GROWTH_TOKENS as i32,
+        )
+        .expect("the decoder state allocates");
+        let mut attribution = model_primitives::PerformanceAttribution::disabled();
         for layer_index in 0..LAYER_COUNT {
+            let layer_weights = self
+                .model
+                .forward_layer_weights(layer_index)
+                .expect("layer weights load");
+            let layer_state = decoder_state
+                .layer_mut(layer_index)
+                .expect("layer state exists");
             hidden_states = self
                 .model
-                .empty_state_decoder_layer(&hidden_states, layer_index, token_count)
+                .forward_decoder_layer(
+                    &hidden_states,
+                    token_count,
+                    0,
+                    layer_index,
+                    layer_weights.decoder_layer_weights(),
+                    layer_state,
+                    None,
+                    None,
+                    qwen35::Qwen3_5MoEPagedExecutionMode::ProductionDefault,
+                    None,
+                    &mut attribution,
+                )
                 .expect("the GPU layer runs");
         }
         let logits = self

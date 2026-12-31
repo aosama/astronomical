@@ -131,7 +131,7 @@ fn append_segment(
         return Ok(());
     }
     rendered.push_str(text);
-    let segment_ids = tokenizer.encode_checked(text, allow_special)?;
+    let segment_ids = crate::tokenizer::encode_tiktoken_checked(tokenizer, text, allow_special)?;
     token_ids.extend_from_slice(&segment_ids);
     Ok(())
 }

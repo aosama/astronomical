@@ -8,6 +8,7 @@ use ngram_database_contract::{
     TokenProbabilityCandidate, XrayHeadSummary,
 };
 use qwen4_ngram_store::ngram_shard_io::NgramShardFileStore;
+use qwen4_ngram_store::tokenizer::encode_tiktoken_checked;
 
 use crate::error::Qwen4NgramCompilerError;
 use crate::forward::norms_and_lanes::lanes_from_embeddings;
@@ -32,7 +33,7 @@ pub fn probe_phrase_360(
     } else {
         format!(" {}", phrase.trim())
     };
-    let token_ids = exec.tokenizer.encode_checked(&normalized_phrase, false)?;
+    let token_ids = encode_tiktoken_checked(exec.tokenizer, &normalized_phrase, false)?;
     if token_ids.is_empty() {
         return Ok(PhraseXrayReport {
             phrase: phrase.to_owned(),

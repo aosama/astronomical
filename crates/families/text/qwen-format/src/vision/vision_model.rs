@@ -19,7 +19,7 @@ use super::vision_attention::Qwen3_5VisionPaddingZeroCache;
 use super::vision_rotary_embedding::Qwen3_5VisionRotaryEmbedding;
 use super::{
     ProcessedImage, Qwen3_5VisionConfig, Qwen3_5VisionInputPlan, Qwen3_5VisionWeights,
-    TextExecutionError, ValidatedQwen3_5Artifact,
+    QwenVisionSidecarArtifact, TextExecutionError,
 };
 use mlx_bridge::{MlxArray, MlxCompiledElementwiseGraphs};
 
@@ -52,7 +52,7 @@ impl Qwen3_5VisionModel {
     /// Returns None when visual weights are embedded or absent.
     pub fn load_from_sidecar(
         runtime: &MlxRuntime,
-        validated_artifact: &mut ValidatedQwen3_5Artifact,
+        validated_artifact: &mut impl QwenVisionSidecarArtifact,
     ) -> Result<Option<Self>, TextExecutionError> {
         let config = validated_artifact.vision_config().cloned().ok_or(
             TextExecutionError::InvalidInput {

@@ -15,7 +15,7 @@ pub(super) fn reject_mismatched_model_id(
     loaded_model_id: &str,
 ) -> Result<(), Qwen3_5TokenizerError> {
     let resolved_requested_model_id =
-        config::resolve_model_id(requested_model_id, &[loaded_model_id]);
+        artifact_validation::resolve_model_id(requested_model_id, &[loaded_model_id]);
     if resolved_requested_model_id != loaded_model_id {
         return Err(Qwen3_5TokenizerError::ModelIdMismatch {
             actual_model_id: requested_model_id.to_owned(),

@@ -20,10 +20,13 @@ workspace = true
 # shared by GPU and pure Apple Neural Engine text families. Never links MLX
 # or Core ML.
 [dependencies]
+base64.workspace = true
+fancy-regex.workspace = true
 ipc-protocol = { path = "../../contracts/ipc-protocol" }
 minijinja.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+thiserror.workspace = true
 tokenizers.workspace = true
 tracing.workspace = true
 

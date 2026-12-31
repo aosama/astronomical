@@ -84,9 +84,6 @@ pub struct Qwen3_5ModelBase {
     /// Pre-evaluated target-only `linear`/`YaRN` RoPE scaling (`None` for
     /// standard unscaled RoPE; DFlash2 drafter stays unscaled, issue #3176).
     pub target_rope_scaling: Option<PreparedTargetRopeScaling>,
-    /// What a decision model adds to the forward pass; empty for chat.
-    pub layer_additions:
-        RefCell<Option<std::rc::Rc<crate::model::layer_additions::Qwen3_5LayerAdditions>>>,
 }
 
 impl Qwen3_5ModelBase {
@@ -107,17 +104,15 @@ impl Qwen3_5ModelBase {
     }
 
     /// Returns `(allow_attention_fusion, allow_linear_output_gate_fusion)` for
-    /// shared-input projection fusion, respecting decision-model layer
-    /// additions and Neural Engine output-gate prefill reservation.
+    /// shared-input projection fusion, respecting Neural Engine output-gate
+    /// prefill reservation.
     #[must_use]
     pub fn shared_projection_fusion_policy(&self) -> (bool, bool) {
-        let allow_attention_fusion = self.layer_additions.borrow().is_none();
-        let allow_linear_output_gate_fusion = allow_attention_fusion
-            && !self
-                .optional_accelerators
-                .reserve_linear_output_gate_for_neural_engine
+        let allow_linear_output_gate_fusion = !self
+            .optional_accelerators
+            .reserve_linear_output_gate_for_neural_engine
             && self.optional_accelerators.output_gate_engine.is_none();
-        (allow_attention_fusion, allow_linear_output_gate_fusion)
+        (true, allow_linear_output_gate_fusion)
     }
 
     /// Returns the MLX runtime used by this model.

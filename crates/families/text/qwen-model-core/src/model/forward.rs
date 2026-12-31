@@ -1,7 +1,5 @@
-//! Target forward graph, prefill forward, empty-state forward, and expert routing.
+//! Target forward graph, prefill forward, and expert routing.
 
-#[cfg(feature = "direct-mlx")]
-pub mod empty_state_forward;
 #[cfg(feature = "direct-mlx")]
 pub mod prefill_forward;
 #[cfg(feature = "direct-mlx")]
