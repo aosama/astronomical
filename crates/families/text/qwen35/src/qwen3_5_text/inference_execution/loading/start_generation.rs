@@ -40,6 +40,7 @@ struct InstallActiveGenerationRequest<'a> {
     astro_ssd_prompt_cache_block_causal_inputs: Vec<AstroSsdPromptCacheBlockCausalInput>,
     restored_prompt_prefix_session: GenerationSessionPosition,
     visual_embeddings: Option<MlxArray>,
+    pipelined_visual_prefill: Option<crate::qwen3_5_core::vision::PipelinedVisualPrefillState>,
     has_precomputed_visual_embeddings: bool,
     has_processed_visual_images: bool,
     image_pad_token_id: u32,
@@ -293,8 +294,8 @@ impl Qwen3_5EngineState {
             &mut request_decoder_state,
             prompt_facts.prompt_token_ids.len(),
         );
-        let visual_embeddings =
-            session_visual_embeddings::resolve_session_visual_embeddings_with_progress(
+        let prepared_visual_embeddings =
+            session_visual_embeddings::prepare_session_visual_embeddings_with_progress(
                 self,
                 inference_request,
                 precomputed_visual_embeddings,
@@ -322,7 +323,8 @@ impl Qwen3_5EngineState {
             astro_ssd_prompt_cache_block_causal_inputs: visual_astro_ssd_prompt_cache_identity
                 .block_causal_inputs,
             restored_prompt_prefix_session,
-            visual_embeddings,
+            visual_embeddings: prepared_visual_embeddings.initial_visual_embeddings,
+            pipelined_visual_prefill: prepared_visual_embeddings.pipelined_visual_prefill,
             has_precomputed_visual_embeddings: prompt_facts.has_precomputed_visual_embeddings,
             has_processed_visual_images: prompt_facts.has_processed_visual_images,
             image_pad_token_id: prompt_facts.image_pad_token_id,
@@ -426,6 +428,7 @@ impl Qwen3_5EngineState {
             astro_ssd_prompt_cache_block_causal_inputs,
             restored_prompt_prefix_session,
             visual_embeddings,
+            pipelined_visual_prefill,
             has_precomputed_visual_embeddings,
             has_processed_visual_images,
             image_pad_token_id,
@@ -435,6 +438,9 @@ impl Qwen3_5EngineState {
             < prompt_token_ids.len())
         .then_some(ipc_protocol::WorkerPromptProcessingPhase::Target);
         let astro_ssd_prompt_cache_is_available = self.core.astro_ssd_prompt_cache.is_some();
+        let mut request_extension =
+            Qwen3_5RequestExtension::for_new_request(reserved_context_tokens);
+        request_extension.pipelined_visual_prefill = pipelined_visual_prefill;
         self.core.insert_active_request(new_engine_request(
             AdmittedGenerationSession {
                 request_decoder_state,
@@ -452,7 +458,7 @@ impl Qwen3_5EngineState {
                 thinking_budget_state,
                 performance_attribution,
             },
-            Qwen3_5RequestExtension::for_new_request(reserved_context_tokens),
+            request_extension,
         ));
         let visual_embedding_bytes = self.core.total_visual_embeddings_payload_bytes();
         if visual_embedding_bytes > 0

@@ -54,9 +54,17 @@ impl Qwen3_5EngineState {
                     .model_contract_ref()
                     .block_token_count()
             });
-        crate::qwen3_5_text::inference_execution::layer_major_span_plan::layer_major_span_plan_with_pinned_prefixes(
+        let ready_token_frontier = active_request
+            .engine_extension
+            .pipelined_visual_prefill
+            .as_ref()
+            .map_or(prefill_end_exclusive, |pipeline| {
+                pipeline.ready_token_frontier().min(prefill_end_exclusive)
+            });
+        crate::qwen3_5_text::inference_execution::layer_major_span_plan::layer_major_span_plan_up_to_frontier(
             prefill_start,
             prefill_end_exclusive,
+            ready_token_frontier,
             self.core
                 .prompt_processing_chunk_sizer
                 .maximum_prompt_processing_chunk_size_tokens(),

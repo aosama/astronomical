@@ -233,17 +233,8 @@ impl Qwen3_5Model {
             compiled_swiglu,
             compiled_elementwise_graphs,
         } = startup_kernels;
-        let fused_norm_rope_and_gate_kernels = if mlx_bridge::metal_is_available().unwrap_or(false)
-        {
-            crate::qwen3_5_core::model_math::fused_norm_rope_and_gate::FusedNormRopeAndGateKernels::declare(
-                &runtime,
-                f32::from_bits(bound_sources.config.rms_norm_epsilon_bits()),
-                f32::from_bits(bound_sources.config.rope_theta_bits()),
-            )
-            .ok()
-        } else {
-            None
-        };
+        let fused_norm_rope_and_gate_kernels =
+            declare_fused_norm_rope_and_gate_kernels(&runtime, &bound_sources.config);
         let mut base = Qwen3_5ModelBase {
             runtime,
             config: bound_sources.config,
@@ -293,8 +284,29 @@ impl Qwen3_5Model {
             ngram_table,
             quantized_sparse_attention_kernels,
         );
+        if let Some(vision_model) = base.vision_model.as_mut() {
+            vision_model.set_vision_in_flight_counter(std::sync::Arc::clone(
+                &base.optional_accelerators.vision_in_flight_count,
+            ));
+        }
         base
     }
+}
+
+fn declare_fused_norm_rope_and_gate_kernels(
+    runtime: &MlxRuntime,
+    config: &crate::Qwen3_5Config,
+) -> Option<crate::qwen3_5_core::model_math::fused_norm_rope_and_gate::FusedNormRopeAndGateKernels>
+{
+    if !mlx_bridge::metal_is_available().unwrap_or(false) {
+        return None;
+    }
+    crate::qwen3_5_core::model_math::fused_norm_rope_and_gate::FusedNormRopeAndGateKernels::declare(
+        runtime,
+        f32::from_bits(config.rms_norm_epsilon_bits()),
+        f32::from_bits(config.rope_theta_bits()),
+    )
+    .ok()
 }
 
 /// What binding the artifact and planning the streaming runtime produce,

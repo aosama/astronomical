@@ -66,6 +66,10 @@ pub struct Qwen3_5OptionalAccelerators {
     /// Validated pre-baked Apple Neural Engine text-prefill sidecar discovered
     /// in the model folder (`astronomical-ane-prefill.json`, issue #3661).
     pub ane_prefill_sidecar: Option<crate::artifacts::ValidatedQwenAnePrefillSidecar>,
+    /// Count of background ANE vision encodes currently in flight (#3689).
+    /// Non-zero pauses text-prefill ANE slices so vision and text never
+    /// contend on Apple `aned`.
+    pub vision_in_flight_count: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     /// The DFlash drafter the engine hosts beside this model,
     /// when one that pairs with it is installed.
     pub draft_runtime:

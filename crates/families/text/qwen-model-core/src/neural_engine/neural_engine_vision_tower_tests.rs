@@ -287,4 +287,60 @@ fn should_keep_zero_loaded_buckets_until_first_image_and_release_after_request()
     if neural_engine::core_ml::compute_device_report::report_compute_devices().has_neural_engine() {
         assert_eq!(off_ane, 0);
     }
+
+    // Async background encode path (#3689): acquires `vision_in_flight_count`,
+    // matches synchronous embeddings bit-for-bit, and releases the counter on
+    // both `finish()` and early `drop()`.
+    let in_flight_counter = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut async_tower = reloaded_tower;
+    async_tower.set_vision_in_flight_counter(std::sync::Arc::clone(&in_flight_counter));
+    assert!(async_tower.supports_async_background_encode());
+    assert_eq!(
+        in_flight_counter.load(std::sync::atomic::Ordering::Acquire),
+        0
+    );
+
+    let pending_job = async_tower
+        .submit_single_image_background(&valid_image, None)
+        .expect("submit background ANE vision encode");
+    assert_eq!(
+        in_flight_counter.load(std::sync::atomic::Ordering::Acquire),
+        1
+    );
+    let async_embeddings = pending_job
+        .finish(&runtime, None)
+        .expect("background ANE vision encode succeeds");
+    assert_eq!(
+        in_flight_counter.load(std::sync::atomic::Ordering::Acquire),
+        0
+    );
+    runtime
+        .evaluate_arrays(&[&async_embeddings])
+        .expect("evaluate async embeddings");
+    assert_eq!(async_embeddings.shape(), reloaded_embeddings.shape());
+    assert_eq!(async_embeddings.dtype(), reloaded_embeddings.dtype());
+    let sync_values = runtime
+        .astype(&reloaded_embeddings, MlxDtype::Float32)
+        .expect("cast sync")
+        .to_vec_f32()
+        .expect("read sync");
+    let async_values = runtime
+        .astype(&async_embeddings, MlxDtype::Float32)
+        .expect("cast async")
+        .to_vec_f32()
+        .expect("read async");
+    assert_eq!(async_values, sync_values);
+
+    let dropped_job = async_tower
+        .submit_single_image_background(&valid_image, None)
+        .expect("submit background encode to drop");
+    assert_eq!(
+        in_flight_counter.load(std::sync::atomic::Ordering::Acquire),
+        1
+    );
+    drop(dropped_job);
+    assert_eq!(
+        in_flight_counter.load(std::sync::atomic::Ordering::Acquire),
+        0
+    );
 }

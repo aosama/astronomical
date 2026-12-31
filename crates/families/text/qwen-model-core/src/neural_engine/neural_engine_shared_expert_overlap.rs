@@ -7,7 +7,7 @@
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Instant;
 
 use mlx_bridge::{MlxArray, MlxDtype};
@@ -55,6 +55,7 @@ pub(crate) struct AsyncOverlapCore {
     is_pre_scaled_w8a8: bool,
     ephemeral_compile_directory: Option<PathBuf>,
     is_paused: AtomicBool,
+    vision_in_flight_count: Arc<AtomicUsize>,
     fail_closed: bool,
     counters: Arc<AsyncOverlapCounters>,
 }
@@ -106,6 +107,7 @@ impl AsyncOverlapCore {
             is_pre_scaled_w8a8,
             ephemeral_compile_directory: None,
             is_paused: AtomicBool::new(false),
+            vision_in_flight_count: Arc::new(AtomicUsize::new(0)),
             fail_closed,
             counters: Arc::new(AsyncOverlapCounters::default()),
         })
@@ -113,6 +115,10 @@ impl AsyncOverlapCore {
 
     pub(crate) fn set_ephemeral_compile_directory(&mut self, directory: Option<PathBuf>) {
         self.ephemeral_compile_directory = directory;
+    }
+
+    pub(crate) fn set_vision_in_flight_counter(&mut self, counter: Arc<AtomicUsize>) {
+        self.vision_in_flight_count = counter;
     }
 
     pub(crate) fn load_all_layers(&self) -> Result<(), String> {
@@ -150,6 +156,7 @@ impl AsyncOverlapCore {
     pub(crate) fn can_accept_tokens(&self, token_count: i32) -> bool {
         !self.counters.has_failed.load(Ordering::Relaxed)
             && !self.is_paused.load(Ordering::Relaxed)
+            && self.vision_in_flight_count.load(Ordering::Acquire) == 0
             && usize::try_from(token_count).is_ok_and(|tokens| tokens >= self.shape.token_count)
     }
 
@@ -387,15 +394,9 @@ impl PendingAsyncOverlap {
 
 macro_rules! delegate_async_overlap_lifecycle {
     ($struct_ty:ty, $verify_method:ident) => {
-        impl $struct_ty {
-            pub fn with_ephemeral_compile_directory(
-                mut self,
-                directory: Option<std::path::PathBuf>,
-            ) -> Self {
-                self.core.set_ephemeral_compile_directory(directory);
-                self
-            }
+        crate::neural_engine::neural_engine_mixer_out_offload::delegate_ane_ephemeral_and_vision_builders!($struct_ty, core);
 
+        impl $struct_ty {
             pub fn load_all_layers(&self) -> Result<(), String> {
                 self.core.load_all_layers()
             }

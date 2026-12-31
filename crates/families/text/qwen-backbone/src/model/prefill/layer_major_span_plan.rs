@@ -174,6 +174,33 @@ pub fn layer_major_span_plan_with_pinned_prefixes(
     capture_block_token_count: Option<usize>,
     pinned_prefix_token_offsets: &[usize],
 ) -> Option<LayerMajorSpanPlan> {
+    layer_major_span_plan_up_to_frontier(
+        prefill_cursor,
+        prompt_token_count,
+        prompt_token_count,
+        chunk_token_count,
+        capture_block_token_count,
+        pinned_prefix_token_offsets,
+    )
+}
+
+/// Like [`layer_major_span_plan_with_pinned_prefixes`], capping the planned
+/// spans at `ready_token_frontier` (e.g., before an image currently encoding
+/// on the Apple Neural Engine in the background, issue #3689) while anchoring
+/// `tail_capture_end` to the true `prompt_token_count` so intermediate
+/// frontiers never trigger premature partial-tail stops.
+pub fn layer_major_span_plan_up_to_frontier(
+    prefill_cursor: usize,
+    prompt_token_count: usize,
+    ready_token_frontier: usize,
+    chunk_token_count: usize,
+    capture_block_token_count: Option<usize>,
+    pinned_prefix_token_offsets: &[usize],
+) -> Option<LayerMajorSpanPlan> {
+    let effective_end_token = prompt_token_count.min(ready_token_frontier);
+    if prefill_cursor >= effective_end_token {
+        return None;
+    }
     // A zero block holds no boundary; the astro SSD prompt cache contract never makes one,
     // and the boundary arithmetic divides by it.
     let capture_block_token_count =
@@ -183,16 +210,19 @@ pub fn layer_major_span_plan_with_pinned_prefixes(
     });
     let mut span_ends = Vec::new();
     let mut span_start = prefill_cursor;
-    while let Some(resolved_span) = resolve_prompt_prefill_chunk_span(
-        span_start,
-        prompt_token_count,
-        span_start
-            .saturating_add(chunk_token_count.max(1))
-            .min(prompt_token_count),
-        capture_block_token_count.is_some(),
-        capture_block_token_count.is_some(),
-        capture_block_token_count.unwrap_or(0),
-    ) {
+    while span_start < effective_end_token {
+        let Some(resolved_span) = resolve_prompt_prefill_chunk_span(
+            span_start,
+            prompt_token_count,
+            span_start
+                .saturating_add(chunk_token_count.max(1))
+                .min(effective_end_token),
+            capture_block_token_count.is_some(),
+            capture_block_token_count.is_some(),
+            capture_block_token_count.unwrap_or(0),
+        ) else {
+            break;
+        };
         let clamped_pinned_end = capture_block_token_count.and_then(|block_token_count| {
             next_unaligned_pinned_prefix_capture_end(
                 span_start,
@@ -207,7 +237,7 @@ pub fn layer_major_span_plan_with_pinned_prefixes(
         }
         span_start = resolved_span.requested_prefill_chunk_end;
         span_ends.push(span_start);
-        if span_start == prompt_token_count || Some(span_start) == tail_capture_end {
+        if span_start >= effective_end_token || Some(span_start) == tail_capture_end {
             break;
         }
     }

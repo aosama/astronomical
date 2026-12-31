@@ -7,6 +7,7 @@
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use mlx_bridge::{MlxArray, MlxDtype};
@@ -95,6 +96,7 @@ pub(crate) struct SyncOffloadState {
     pub(crate) is_pre_scaled_w8a8: bool,
     ephemeral_compile_directory: Option<PathBuf>,
     pub(crate) is_paused: Cell<bool>,
+    pub(crate) vision_in_flight_count: Arc<AtomicUsize>,
     pub(crate) has_failed: Cell<bool>,
     pub(crate) fail_closed: bool,
     pub(crate) counters: TiledOffloadCounters,
@@ -116,20 +118,26 @@ impl SyncOffloadState {
             is_pre_scaled_w8a8,
             ephemeral_compile_directory: None,
             is_paused: Cell::new(false),
+            vision_in_flight_count: Arc::new(AtomicUsize::new(0)),
             has_failed: Cell::new(false),
             fail_closed,
             counters: TiledOffloadCounters::default(),
         }
     }
 
-    pub(crate) fn set_ephemeral_compile_directory(&mut self, directory: Option<PathBuf>) {
-        self.ephemeral_compile_directory = directory;
+    pub(crate) fn set_vision_in_flight_counter(&mut self, counter: Arc<AtomicUsize>) {
+        self.vision_in_flight_count = counter;
     }
 
     pub(crate) fn can_accept_tokens(&self, token_count: i32) -> bool {
         !self.has_failed.get()
             && !self.is_paused.get()
+            && self.vision_in_flight_count.load(Ordering::Acquire) == 0
             && usize::try_from(token_count).is_ok_and(|tokens| tokens >= self.tile_token_count)
+    }
+
+    pub(crate) fn set_ephemeral_compile_directory(&mut self, directory: Option<PathBuf>) {
+        self.ephemeral_compile_directory = directory;
     }
 
     pub(crate) fn cleanup_ephemeral_directory(&mut self) {
@@ -164,18 +172,37 @@ impl SyncOffloadState {
     }
 }
 
-macro_rules! delegate_sync_offload_lifecycle {
-    ($struct_ty:ty) => {
+macro_rules! delegate_ane_ephemeral_and_vision_builders {
+    ($struct_ty:ty, $field:ident) => {
         impl $struct_ty {
             /// Attaches an ephemeral compile directory to be removed when dropped.
             pub fn with_ephemeral_compile_directory(
                 mut self,
                 directory: Option<std::path::PathBuf>,
             ) -> Self {
-                self.state.set_ephemeral_compile_directory(directory);
+                self.$field.set_ephemeral_compile_directory(directory);
                 self
             }
 
+            /// Shares the model's background ANE vision in-flight counter so
+            /// text-prefill ANE slices pause automatically while vision runs (#3689).
+            pub fn with_vision_in_flight_counter(
+                mut self,
+                counter: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+            ) -> Self {
+                self.$field.set_vision_in_flight_counter(counter);
+                self
+            }
+        }
+    };
+}
+pub(super) use delegate_ane_ephemeral_and_vision_builders;
+
+macro_rules! delegate_sync_offload_lifecycle {
+    ($struct_ty:ty) => {
+        crate::neural_engine::neural_engine_mixer_out_offload::delegate_ane_ephemeral_and_vision_builders!($struct_ty, state);
+
+        impl $struct_ty {
             /// Eagerly loads all multifunction layer entry points up front.
             pub fn load_all_layers(&self) -> Result<(), String> {
                 self.runner

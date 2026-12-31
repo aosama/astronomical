@@ -22,6 +22,8 @@ pub mod neural_engine_prefill_loading;
 pub mod neural_engine_program_settlement;
 pub mod neural_engine_shared_expert_overlap;
 pub mod neural_engine_vision_tower;
+mod neural_engine_vision_tower_async;
+pub mod vision_in_flight_guard;
 
 pub use neural_engine_runtime::{
     astro_neural_engine_program_cache, host_description, neural_engine_chunk_comparison,

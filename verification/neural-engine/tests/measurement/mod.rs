@@ -19,6 +19,7 @@ mod mlx_projection_journeys;
 mod operation_placement_journeys;
 mod prefill_math_parity;
 mod qwen4_ane_vision_journeys;
+mod qwen4_ane_vision_pipeline_journeys;
 mod shape_sweep_journeys;
 mod stacked_reply_journeys;
 mod ternary_mlp_journeys;

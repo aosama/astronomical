@@ -59,6 +59,109 @@ pub fn resolve_visual_embeddings_for_processed_images(
     )
 }
 
+/// Collected cache-hit arrays and uncached misses for a request's required
+/// images, shared by upfront and pipelined visual embedding resolution.
+pub(super) struct CollectedVisualEmbeddingCacheState {
+    pub(super) visual_embedding_hidden_size: usize,
+    pub(super) visual_embeddings_by_required_image: Vec<Option<MlxArray>>,
+    pub(super) missing_required_image_indexes: Vec<usize>,
+    pub(super) missing_processed_visual_images: Vec<ProcessedImage>,
+    pub(super) hit_row_counts: Vec<usize>,
+    pub(super) miss_count: u64,
+}
+
+/// Resolves every required image against `astro_ssd_prompt_cache` and verifies
+/// missing row counts do not overflow.
+pub(super) fn collect_visual_embedding_cache_state(
+    visual_embedding_context: &VisualEmbeddingEngineContext<'_>,
+    required_images: &[Qwen3_5VisualEmbeddingRequiredImage],
+    processed_visual_images: &[ProcessedImage],
+    request_id: RequestId,
+) -> Result<CollectedVisualEmbeddingCacheState, InferenceEngineError> {
+    let visual_embedding_hidden_size = visual_embedding_context
+        .visual_embedding_model_contract
+        .visual_embedding_hidden_size();
+    let mut visual_embeddings_by_required_image = Vec::with_capacity(required_images.len());
+    visual_embeddings_by_required_image.resize_with(required_images.len(), || None);
+    let mut missing_required_image_indexes = Vec::new();
+    let mut missing_processed_visual_images = Vec::new();
+    let mut hit_row_counts = Vec::new();
+    let mut miss_count = 0_u64;
+
+    collect_astro_ssd_prompt_cache_visual_embeddings(
+        visual_embedding_context,
+        required_images,
+        processed_visual_images,
+        request_id,
+        visual_embedding_hidden_size,
+        &mut visual_embeddings_by_required_image,
+        &mut missing_required_image_indexes,
+        &mut missing_processed_visual_images,
+        &mut hit_row_counts,
+        &mut miss_count,
+    )?;
+    if !missing_required_image_indexes.is_empty() {
+        let _total_missing_rows = fold_missing_visual_embedding_row_count(
+            required_images,
+            &missing_required_image_indexes,
+        )?;
+    }
+    Ok(CollectedVisualEmbeddingCacheState {
+        visual_embedding_hidden_size,
+        visual_embeddings_by_required_image,
+        missing_required_image_indexes,
+        missing_processed_visual_images,
+        hit_row_counts,
+        miss_count,
+    })
+}
+
+/// Completes upfront (non-pipelined) visual embedding resolution from
+/// `collected`: encodes any misses sequentially, slices/concatenates all
+/// required images, records cache counters, and clears `mlx_buffer_cache`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn resolve_collected_visual_embeddings_upfront(
+    visual_embedding_context: &VisualEmbeddingEngineContext<'_>,
+    astro_ssd_prompt_cache_counters: &mut AstroSsdPromptCacheCounters,
+    request_id: RequestId,
+    processed_visual_images: &[ProcessedImage],
+    required_images: &[Qwen3_5VisualEmbeddingRequiredImage],
+    mut collected: CollectedVisualEmbeddingCacheState,
+    performance_attribution: &mut PerformanceAttribution,
+    progress_reporter: &LoadProgressReporter,
+) -> Result<Option<MlxArray>, InferenceEngineError> {
+    if !collected.missing_processed_visual_images.is_empty() {
+        encode_and_publish_missing_visual_images(
+            visual_embedding_context,
+            processed_visual_images,
+            required_images,
+            &collected.missing_required_image_indexes,
+            &collected.missing_processed_visual_images,
+            collected.visual_embedding_hidden_size,
+            request_id,
+            performance_attribution,
+            progress_reporter,
+            &mut collected.visual_embeddings_by_required_image,
+        )?;
+    }
+    let suffix_visual_embedding_arrays = assemble_suffix_visual_embeddings(
+        visual_embedding_context.runtime,
+        required_images,
+        0..required_images.len(),
+        &mut collected.visual_embeddings_by_required_image,
+        collected.visual_embedding_hidden_size,
+    )?;
+    record_astro_ssd_prompt_cache_visual_counters(
+        astro_ssd_prompt_cache_counters,
+        &collected.hit_row_counts,
+        collected.miss_count,
+    );
+    concatenate_and_reclaim_visual_embeddings(
+        visual_embedding_context.runtime,
+        suffix_visual_embedding_arrays,
+    )
+}
+
 /// Same as [`resolve_visual_embeddings_for_processed_images`], emitting real
 /// per-image `EncodingImages` progress when uncached images run through the
 /// vision tower and saving each image's visual embedding immediately so peak
@@ -73,73 +176,27 @@ pub fn resolve_visual_embeddings_for_processed_images_with_progress(
     performance_attribution: &mut PerformanceAttribution,
     progress_reporter: &LoadProgressReporter,
 ) -> Result<Option<MlxArray>, InferenceEngineError> {
-    if visual_embedding_suffix_plan.remaining_visual_embedding_row_count() == 0 {
-        return Ok(None);
-    }
-    let visual_embedding_hidden_size = visual_embedding_context
-        .visual_embedding_model_contract
-        .visual_embedding_hidden_size();
-    let runtime = visual_embedding_context.runtime;
-    let required_images = visual_embedding_suffix_plan.required_images();
-    let mut visual_embeddings_by_required_image = Vec::with_capacity(required_images.len());
-    visual_embeddings_by_required_image.resize_with(required_images.len(), || None);
-    let mut missing_required_image_indexes = Vec::new();
-    let mut missing_processed_visual_images = Vec::new();
-    let mut astro_ssd_prompt_cache_visual_embedding_hit_row_counts = Vec::new();
-    let mut astro_ssd_prompt_cache_visual_embedding_miss_count = 0_u64;
-
-    collect_astro_ssd_prompt_cache_visual_embeddings(
-        &visual_embedding_context,
-        required_images,
-        processed_visual_images,
-        request_id,
-        visual_embedding_hidden_size,
-        &mut visual_embeddings_by_required_image,
-        &mut missing_required_image_indexes,
-        &mut missing_processed_visual_images,
-        &mut astro_ssd_prompt_cache_visual_embedding_hit_row_counts,
-        &mut astro_ssd_prompt_cache_visual_embedding_miss_count,
-    )?;
-
-    if !missing_processed_visual_images.is_empty() {
-        let _total_missing_visual_embedding_row_count = fold_missing_visual_embedding_row_count(
-            required_images,
-            &missing_required_image_indexes,
-        )?;
-        encode_and_publish_missing_visual_images(
-            &visual_embedding_context,
-            processed_visual_images,
-            required_images,
-            &missing_required_image_indexes,
-            &missing_processed_visual_images,
-            visual_embedding_hidden_size,
-            request_id,
+    let prepared =
+        super::pipelined_visual_embeddings::prepare_pipelined_or_resolved_visual_embeddings(
+            visual_embedding_context,
+            astro_ssd_prompt_cache_counters,
+            super::pipelined_visual_embeddings::VisualEmbeddingResolutionInputs {
+                request_id,
+                processed_visual_images,
+                visual_embedding_suffix_plan,
+                placement: None,
+            },
             performance_attribution,
             progress_reporter,
-            &mut visual_embeddings_by_required_image,
         )?;
-    }
-
-    let suffix_visual_embedding_arrays = assemble_suffix_visual_embeddings(
-        runtime,
-        required_images,
-        &mut visual_embeddings_by_required_image,
-        visual_embedding_hidden_size,
-    )?;
-    finalize_visual_embedding_resolution(
-        runtime,
-        suffix_visual_embedding_arrays,
-        astro_ssd_prompt_cache_counters,
-        astro_ssd_prompt_cache_visual_embedding_hit_row_counts,
-        astro_ssd_prompt_cache_visual_embedding_miss_count,
-    )
+    Ok(prepared.initial_visual_embeddings)
 }
 
 /// Loads every required image's full-image embedding from the
 /// `astro_ssd_prompt_cache`, recording hit rows and miss counts and collecting the images the
 /// `astro_ssd_prompt_cache` could not serve.
 #[allow(clippy::too_many_arguments)]
-fn collect_astro_ssd_prompt_cache_visual_embeddings(
+pub(super) fn collect_astro_ssd_prompt_cache_visual_embeddings(
     visual_embedding_context: &VisualEmbeddingEngineContext<'_>,
     required_images: &[Qwen3_5VisualEmbeddingRequiredImage],
     processed_visual_images: &[ProcessedImage],
@@ -192,6 +249,21 @@ fn collect_astro_ssd_prompt_cache_visual_embeddings(
     Ok(())
 }
 
+fn persistent_visual_embedding_key(
+    visual_embedding_context: &VisualEmbeddingEngineContext<'_>,
+    processed_visual_image: &ProcessedImage,
+) -> PersistentVisualEmbeddingKey {
+    PersistentVisualEmbeddingKey::for_image(
+        processed_visual_image.encoded_image_sha256,
+        visual_embedding_context
+            .visual_embedding_model_contract
+            .model_id(),
+        visual_embedding_context
+            .visual_embedding_model_contract
+            .model_revision(),
+    )
+}
+
 /// Loads one required image's embedding from the `astro_ssd_prompt_cache`. Misses, stale shapes, and load failures all resolve to `None` so the
 /// caller recomputes through the vision forward.
 fn load_astro_ssd_prompt_cache_visual_embedding_for_image(
@@ -205,15 +277,8 @@ fn load_astro_ssd_prompt_cache_visual_embedding_for_image(
     // Construct disk identity only after proving an `astro_ssd_prompt_cache` owner exists. The
     // path with the `astro_ssd_prompt_cache` disabled proceeds directly to projection without
     // model/revision key construction.
-    let visual_embedding_key = PersistentVisualEmbeddingKey::for_image(
-        processed_visual_image.encoded_image_sha256,
-        visual_embedding_context
-            .visual_embedding_model_contract
-            .model_id(),
-        visual_embedding_context
-            .visual_embedding_model_contract
-            .model_revision(),
-    );
+    let visual_embedding_key =
+        persistent_visual_embedding_key(visual_embedding_context, processed_visual_image);
     match astro_ssd_prompt_cache.load_visual_embedding(
         visual_embedding_context.runtime,
         &visual_embedding_key,
@@ -259,7 +324,7 @@ fn load_astro_ssd_prompt_cache_visual_embedding_for_image(
 
 /// Runs the vision forward for one image the `astro_ssd_prompt_cache` could not
 /// serve and synchronizes the evaluation under attribution.
-fn compute_missing_visual_embeddings(
+pub(super) fn compute_missing_visual_embeddings(
     visual_embedding_context: &VisualEmbeddingEngineContext<'_>,
     missing_processed_visual_image: &ProcessedImage,
     performance_attribution: &mut PerformanceAttribution,
@@ -295,7 +360,7 @@ fn compute_missing_visual_embeddings(
 
 /// Pure: folds the missing images' visual row counts, rejecting overflow
 /// instead of wrapping silently.
-fn fold_missing_visual_embedding_row_count(
+pub(super) fn fold_missing_visual_embedding_row_count(
     required_images: &[Qwen3_5VisualEmbeddingRequiredImage],
     missing_required_image_indexes: &[usize],
 ) -> Result<usize, InferenceEngineError> {
@@ -322,7 +387,7 @@ fn fold_missing_visual_embedding_row_count(
 /// image at a time preserves exact numerical equivalence while reducing peak
 /// vision activation memory by N× and letting status UIs report per-image ETA.
 #[allow(clippy::too_many_arguments)]
-fn encode_and_publish_missing_visual_images(
+pub(super) fn encode_and_publish_missing_visual_images(
     visual_embedding_context: &VisualEmbeddingEngineContext<'_>,
     processed_visual_images: &[ProcessedImage],
     required_images: &[Qwen3_5VisualEmbeddingRequiredImage],
@@ -348,32 +413,15 @@ fn encode_and_publish_missing_visual_images(
             .enumerate()
     {
         let required_image = &required_images[*required_image_index];
-        let image_visual_embeddings = compute_missing_visual_embeddings(
-            visual_embedding_context,
-            missing_processed_image,
-            performance_attribution,
-            progress_reporter,
-        )?;
-        if !visual_embedding_array_has_expected_layout(
-            &image_visual_embeddings,
-            required_image.image_visual_embedding_row_count(),
-            visual_embedding_hidden_size,
-        ) {
-            return Err(visual_embedding_fatal_error(format!(
-                "computed visual embeddings do not match expected Qwen3.5 layout: \
-                 actual dtype={:?} shape={:?}, expected dtype=BFloat16 shape=[{}, {}]",
-                image_visual_embeddings.dtype(),
-                image_visual_embeddings.shape(),
-                required_image.image_visual_embedding_row_count(),
-                visual_embedding_hidden_size,
-            )));
-        }
-        publish_single_missing_visual_embedding(
+        let image_visual_embeddings = encode_validate_and_publish_single_image(
             visual_embedding_context,
             processed_visual_images,
             required_image,
-            &image_visual_embeddings,
+            missing_processed_image,
+            visual_embedding_hidden_size,
             request_id,
+            performance_attribution,
+            progress_reporter,
         )?;
         visual_embeddings_by_required_image[*required_image_index] = Some(image_visual_embeddings);
         let completed_images = u32::try_from(missing_ordinal.saturating_add(1)).unwrap_or(u32::MAX);
@@ -384,6 +432,69 @@ fn encode_and_publish_missing_visual_images(
         );
     }
     Ok(())
+}
+
+/// Runs vision encoding for one uncached image, validates its layout, and
+/// publishes it to `astro_ssd_prompt_cache` when configured.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn encode_validate_and_publish_single_image(
+    visual_embedding_context: &VisualEmbeddingEngineContext<'_>,
+    processed_visual_images: &[ProcessedImage],
+    required_image: &Qwen3_5VisualEmbeddingRequiredImage,
+    missing_processed_image: &ProcessedImage,
+    visual_embedding_hidden_size: usize,
+    request_id: RequestId,
+    performance_attribution: &mut PerformanceAttribution,
+    progress_reporter: &LoadProgressReporter,
+) -> Result<MlxArray, InferenceEngineError> {
+    let image_visual_embeddings = compute_missing_visual_embeddings(
+        visual_embedding_context,
+        missing_processed_image,
+        performance_attribution,
+        progress_reporter,
+    )?;
+    validate_and_publish_single_missing_visual_embedding(
+        visual_embedding_context,
+        processed_visual_images,
+        required_image,
+        &image_visual_embeddings,
+        visual_embedding_hidden_size,
+        request_id,
+    )?;
+    Ok(image_visual_embeddings)
+}
+
+/// Validates one computed image's `[rows, hidden]` `BFloat16` layout and
+/// persists it to `astro_ssd_prompt_cache` when configured.
+pub(super) fn validate_and_publish_single_missing_visual_embedding(
+    visual_embedding_context: &VisualEmbeddingEngineContext<'_>,
+    processed_visual_images: &[ProcessedImage],
+    required_image: &Qwen3_5VisualEmbeddingRequiredImage,
+    image_visual_embeddings: &MlxArray,
+    visual_embedding_hidden_size: usize,
+    request_id: RequestId,
+) -> Result<(), InferenceEngineError> {
+    if !visual_embedding_array_has_expected_layout(
+        image_visual_embeddings,
+        required_image.image_visual_embedding_row_count(),
+        visual_embedding_hidden_size,
+    ) {
+        return Err(visual_embedding_fatal_error(format!(
+            "computed visual embeddings do not match expected Qwen3.5 layout: \
+             actual dtype={:?} shape={:?}, expected dtype=BFloat16 shape=[{}, {}]",
+            image_visual_embeddings.dtype(),
+            image_visual_embeddings.shape(),
+            required_image.image_visual_embedding_row_count(),
+            visual_embedding_hidden_size,
+        )));
+    }
+    publish_single_missing_visual_embedding(
+        visual_embedding_context,
+        processed_visual_images,
+        required_image,
+        image_visual_embeddings,
+        request_id,
+    )
 }
 
 fn publish_single_missing_visual_embedding(
@@ -402,15 +513,8 @@ fn publish_single_missing_visual_embedding(
         .ok_or_else(|| {
             visual_embedding_fatal_error("visual suffix plan refers to a missing image")
         })?;
-    let visual_embedding_key = PersistentVisualEmbeddingKey::for_image(
-        processed_visual_image.encoded_image_sha256,
-        visual_embedding_context
-            .visual_embedding_model_contract
-            .model_id(),
-        visual_embedding_context
-            .visual_embedding_model_contract
-            .model_revision(),
-    );
+    let visual_embedding_key =
+        persistent_visual_embedding_key(visual_embedding_context, processed_visual_image);
     if let Err(visual_embedding_save_error) = astro_ssd_prompt_cache.save_visual_embedding(
         visual_embedding_context.runtime,
         &visual_embedding_key,
@@ -425,16 +529,19 @@ fn publish_single_missing_visual_embedding(
     Ok(())
 }
 
-/// Slices each required image's suffix rows out of its full-image embedding;
-/// a suffix spanning the whole image keeps the loaded array untouched.
-fn assemble_suffix_visual_embeddings(
+/// Slices each required image's suffix rows in `required_image_range` out of
+/// its full-image embedding; a suffix spanning the whole image keeps the
+/// loaded array untouched.
+pub(super) fn assemble_suffix_visual_embeddings(
     runtime: &MlxRuntime,
     required_images: &[Qwen3_5VisualEmbeddingRequiredImage],
+    required_image_range: std::ops::Range<usize>,
     visual_embeddings_by_required_image: &mut [Option<MlxArray>],
     visual_embedding_hidden_size: usize,
 ) -> Result<Vec<MlxArray>, InferenceEngineError> {
-    let mut suffix_visual_embedding_arrays = Vec::with_capacity(required_images.len());
-    for (required_image_index, required_image) in required_images.iter().enumerate() {
+    let mut suffix_visual_embedding_arrays = Vec::with_capacity(required_image_range.len());
+    for required_image_index in required_image_range {
+        let required_image = &required_images[required_image_index];
         let full_image_visual_embeddings = visual_embeddings_by_required_image
             [required_image_index]
             .take()
@@ -465,31 +572,13 @@ fn assemble_suffix_visual_embeddings(
     Ok(suffix_visual_embedding_arrays)
 }
 
-/// Concatenates the suffix arrays in plan order (a single image needs no
-/// concatenation), clears `mlx_buffer_cache`, and records the `astro_ssd_prompt_cache` hit and
-/// miss counters.
-fn finalize_visual_embedding_resolution(
-    runtime: &MlxRuntime,
-    mut suffix_visual_embedding_arrays: Vec<MlxArray>,
+/// Records `astro_ssd_prompt_cache` visual embedding hit row counts and misses.
+pub(super) fn record_astro_ssd_prompt_cache_visual_counters(
     astro_ssd_prompt_cache_counters: &mut AstroSsdPromptCacheCounters,
-    astro_ssd_prompt_cache_visual_embedding_hit_row_counts: Vec<usize>,
+    astro_ssd_prompt_cache_visual_embedding_hit_row_counts: &[usize],
     astro_ssd_prompt_cache_visual_embedding_miss_count: u64,
-) -> Result<Option<MlxArray>, InferenceEngineError> {
-    let resolved_visual_embeddings = if suffix_visual_embedding_arrays.len() == 1 {
-        suffix_visual_embedding_arrays.pop()
-    } else {
-        let suffix_visual_embedding_references =
-            suffix_visual_embedding_arrays.iter().collect::<Vec<_>>();
-        Some(
-            runtime
-                .concatenate_axis(&suffix_visual_embedding_references, 0)
-                .map_err(visual_embedding_runtime_error)?,
-        )
-    };
-    runtime
-        .clear_mlx_buffer_cache()
-        .map_err(visual_embedding_runtime_error)?;
-    for astro_ssd_prompt_cache_visual_embedding_hit_row_count in
+) {
+    for &astro_ssd_prompt_cache_visual_embedding_hit_row_count in
         astro_ssd_prompt_cache_visual_embedding_hit_row_counts
     {
         astro_ssd_prompt_cache_counters.record_astro_ssd_prompt_cache_visual_embedding_hit(
@@ -501,16 +590,42 @@ fn finalize_visual_embedding_resolution(
     {
         astro_ssd_prompt_cache_counters.record_astro_ssd_prompt_cache_visual_embedding_miss();
     }
+}
+
+/// Concatenates the suffix arrays in plan order (a single image needs no
+/// concatenation) and clears `mlx_buffer_cache`.
+pub(super) fn concatenate_and_reclaim_visual_embeddings(
+    runtime: &MlxRuntime,
+    mut suffix_visual_embedding_arrays: Vec<MlxArray>,
+) -> Result<Option<MlxArray>, InferenceEngineError> {
+    let resolved_visual_embeddings = match suffix_visual_embedding_arrays.len() {
+        0 => None,
+        1 => suffix_visual_embedding_arrays.pop(),
+        _ => {
+            let suffix_visual_embedding_references =
+                suffix_visual_embedding_arrays.iter().collect::<Vec<_>>();
+            Some(
+                runtime
+                    .concatenate_axis(&suffix_visual_embedding_references, 0)
+                    .map_err(visual_embedding_runtime_error)?,
+            )
+        }
+    };
+    runtime
+        .clear_mlx_buffer_cache()
+        .map_err(visual_embedding_runtime_error)?;
     Ok(resolved_visual_embeddings)
 }
 
-fn visual_embedding_fatal_error(reason: impl Into<String>) -> InferenceEngineError {
+pub(super) fn visual_embedding_fatal_error(reason: impl Into<String>) -> InferenceEngineError {
     InferenceEngineError::Fatal {
         reason: reason.into(),
     }
 }
 
-fn visual_embedding_runtime_error(runtime_error: impl std::fmt::Display) -> InferenceEngineError {
+pub(super) fn visual_embedding_runtime_error(
+    runtime_error: impl std::fmt::Display,
+) -> InferenceEngineError {
     visual_embedding_fatal_error(runtime_error.to_string())
 }
 

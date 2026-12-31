@@ -5,6 +5,7 @@
 //! the embedding lookup, and picking the next token.
 
 pub mod async_tile_runner;
+pub mod async_vision_encoder_runner;
 pub mod attention_in_runner;
 pub mod context_tier_plan;
 pub mod decoder_stack;

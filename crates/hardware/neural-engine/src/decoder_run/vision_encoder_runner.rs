@@ -261,6 +261,14 @@ impl VisionEncoderRunner {
             .len())
     }
 
+    /// Selects the smallest compiled patch-count bucket that fits
+    /// `actual_patches`, or returns an error when the image exceeds the
+    /// largest bucket.
+    pub fn select_bucket_patches(&self, actual_patches: usize) -> Result<usize, DecoderRunError> {
+        let slot_index = self.select_bucket_index(actual_patches)?;
+        Ok(self.buckets[slot_index].patch_count)
+    }
+
     fn select_bucket_index(&self, actual_patches: usize) -> Result<usize, DecoderRunError> {
         for (slot_index, slot) in self.buckets.iter().enumerate() {
             if slot.patch_count >= actual_patches {

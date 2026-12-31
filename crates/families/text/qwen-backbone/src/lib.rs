@@ -56,7 +56,8 @@ pub use expert_streaming::{AstroExpertCache, ExpertPagingError, Qwen3_5ExpertPag
 pub use model::decision_readout::DecoderLayerRecomputation;
 #[cfg(feature = "direct-mlx")]
 pub use model::layer_major_span_plan::{
-    LayerMajorSpanPlan, layer_major_span_plan, layer_major_span_plan_with_pinned_prefixes,
+    LayerMajorSpanPlan, layer_major_span_plan, layer_major_span_plan_up_to_frontier,
+    layer_major_span_plan_with_pinned_prefixes,
 };
 #[cfg(feature = "direct-mlx")]
 pub use model::{

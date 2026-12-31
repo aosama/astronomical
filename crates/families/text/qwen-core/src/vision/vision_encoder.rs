@@ -13,6 +13,20 @@ use runtime_integration::MlxRuntime;
 
 use super::{ProcessedImage, Qwen3_5VisionModel, TextExecutionError};
 
+/// Handle to one image currently encoding on a background hardware thread
+/// (such as the Apple Neural Engine vision worker) while the GPU prefills
+/// earlier prompt spans concurrently (issue #3689).
+pub trait PendingSingleImageEncode {
+    /// Blocks until the background vision encode finishes, converts the
+    /// embeddings into the model's `MlxArray` dtype, and emits settled
+    /// telemetry to `progress_reporter`.
+    fn finish(
+        self: Box<Self>,
+        runtime: &MlxRuntime,
+        progress_reporter: Option<&LoadProgressReporter>,
+    ) -> Result<MlxArray, TextExecutionError>;
+}
+
 /// Encodes one CPU-preprocessed Qwen3.5 / Qwen4 image into merged `[N_vis, out_hidden_size]`
 /// visual embeddings ready to inject into text prefill and persist to `astro_ssd_prompt_cache`.
 pub trait Qwen3_5VisionEncoder: std::fmt::Debug {
@@ -25,6 +39,24 @@ pub trait Qwen3_5VisionEncoder: std::fmt::Debug {
         processed_image: &ProcessedImage,
         progress_reporter: Option<&LoadProgressReporter>,
     ) -> Result<MlxArray, TextExecutionError>;
+
+    /// Whether this vision encoder can run an image on a separate hardware
+    /// engine in the background while MLX GPU prefills earlier prompt spans.
+    fn supports_async_background_encode(&self) -> bool {
+        false
+    }
+
+    /// Dispatches one image onto the encoder's background hardware worker so
+    /// the calling thread can immediately resume MLX GPU prompt prefill.
+    fn submit_single_image_background(
+        &self,
+        _processed_image: &ProcessedImage,
+        _progress_reporter: Option<&LoadProgressReporter>,
+    ) -> Result<Box<dyn PendingSingleImageEncode>, TextExecutionError> {
+        Err(TextExecutionError::InvalidInput {
+            description: "vision encoder does not support asynchronous background encoding",
+        })
+    }
 
     /// Snapshot of Apple Neural Engine vision capabilities and session totals,
     /// or `None` when the vision tower runs on the GPU.
