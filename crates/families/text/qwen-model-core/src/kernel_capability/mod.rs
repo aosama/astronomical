@@ -7,10 +7,6 @@
 #[cfg(feature = "direct-mlx")]
 mod family_probes;
 #[cfg(feature = "direct-mlx")]
-pub mod gated_delta_probes;
-#[cfg(feature = "direct-mlx")]
-pub mod gdn_tree_prework_probe;
-#[cfg(feature = "direct-mlx")]
 pub mod prism_hadamard_probes;
 #[cfg(all(test, feature = "direct-mlx"))]
 mod probe_test_runtime;
@@ -28,6 +24,11 @@ pub mod sorted_expert_tiled_matmul_probe;
 pub mod sorted_expert_weighted_sum_probe;
 
 #[cfg(feature = "direct-mlx")]
+pub use engine_core::kernel_capability_probes::{
+    GATED_DELTA_BOUNDARY_CHECKPOINT, GATED_DELTA_SEQUENCE, GDN_DECODE_PREWORK, GDN_TREE_PREWORK,
+    GdnTreePreworkProbe, gated_delta_probes, gdn_tree_prework_probe,
+};
+#[cfg(feature = "direct-mlx")]
 pub use engine_core::kernel_capability_registry::install_forced_worker_verdicts_for_tests;
 pub use engine_core::kernel_capability_registry::{
     CustomKernelVerdict, CustomMetalKernelFamily, CustomMetalKernelProbe, KernelCapabilityError,
@@ -35,12 +36,6 @@ pub use engine_core::kernel_capability_registry::{
 };
 #[cfg(feature = "direct-mlx")]
 pub use family_probes::worker_process_kernel_capabilities;
-#[cfg(feature = "direct-mlx")]
-pub use gated_delta_probes::{
-    GATED_DELTA_BOUNDARY_CHECKPOINT, GATED_DELTA_SEQUENCE, GDN_DECODE_PREWORK,
-};
-#[cfg(feature = "direct-mlx")]
-pub use gdn_tree_prework_probe::{GDN_TREE_PREWORK, GdnTreePreworkProbe};
 #[cfg(feature = "direct-mlx")]
 pub use prism_hadamard_probes::PRISM_HADAMARD_SIGNED_ROTATION;
 #[cfg(feature = "direct-mlx")]

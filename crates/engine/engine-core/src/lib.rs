@@ -20,6 +20,8 @@ pub mod expert_paging;
 
 pub mod inference_engine;
 
+#[cfg(feature = "direct-mlx")]
+pub mod kernel_capability_probes;
 pub mod kernel_capability_registry;
 pub mod kernel_capability_report;
 

@@ -44,6 +44,9 @@ pub mod forward_pass_memory;
 pub mod fp32_layers;
 
 #[cfg(feature = "direct-mlx")]
+pub mod gated_delta;
+
+#[cfg(feature = "direct-mlx")]
 pub mod gpu_token_sampling;
 
 #[cfg(feature = "direct-mlx")]

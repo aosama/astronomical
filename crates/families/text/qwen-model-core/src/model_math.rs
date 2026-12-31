@@ -57,8 +57,6 @@ pub use gated_delta::gated_delta_sequence;
 pub use gated_delta::gated_delta_sequence_contract;
 #[cfg(feature = "direct-mlx")]
 pub use gated_delta::gated_delta_step;
-#[cfg(all(test, feature = "direct-mlx"))]
-use gated_delta::gated_delta_test_inputs;
 #[cfg(feature = "direct-mlx")]
 pub use gated_delta::gated_delta_tree;
 #[cfg(feature = "direct-mlx")]
