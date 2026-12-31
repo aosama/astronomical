@@ -114,3 +114,54 @@ async fn should_send_a_person_to_settings_when_the_file_cannot_be_read() {
     assert_eq!(response.status(), StatusCode::CONFLICT);
     assert_eq!(config_file_text(home_directory.path()), "{ not json");
 }
+
+#[tokio::test]
+async fn should_toggle_neural_engine_prefill_mode_via_dedicated_endpoint_and_reject_invalid_values()
+{
+    let home_directory = tempfile::tempdir().expect("a temp directory");
+    write_raw_config_file(home_directory.path(), &valid_document().to_string());
+    let (application, reloadable_config) = application_with_config(home_directory.path());
+
+    let off_response = send_json(
+        &application,
+        "PUT",
+        "/v1/config/neural-engine-prefill",
+        &serde_json::json!({ "neural_engine_prefill_mode": "off", "model_id": "qwen4-hybrid" }),
+    )
+    .await;
+    assert_eq!(off_response.status(), StatusCode::OK);
+    let off_json = json_of(off_response).await;
+    assert_eq!(off_json["status"], "saved");
+    assert_eq!(
+        reloadable_config
+            .read()
+            .expect("live config reads")
+            .global_neural_engine_prefill_mode,
+        "off"
+    );
+
+    let on_response = send_json(
+        &application,
+        "PUT",
+        "/v1/config/neural-engine-prefill",
+        &serde_json::json!({ "neural_engine_prefill_mode": "thermal_offload" }),
+    )
+    .await;
+    assert_eq!(on_response.status(), StatusCode::OK);
+    assert_eq!(
+        reloadable_config
+            .read()
+            .expect("live config reads")
+            .global_neural_engine_prefill_mode,
+        "thermal_offload"
+    );
+
+    let bad_response = send_json(
+        &application,
+        "PUT",
+        "/v1/config/neural-engine-prefill",
+        &serde_json::json!({ "neural_engine_prefill_mode": "invalid_mode" }),
+    )
+    .await;
+    assert_eq!(bad_response.status(), StatusCode::BAD_REQUEST);
+}

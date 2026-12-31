@@ -478,8 +478,9 @@ impl ChunkingConfig {
     }
 
     /// Configured Apple Neural Engine text-prefill mode for pre-baked hybrid
-    /// models (`"off"` or `"thermal_offload"`, issue #3661). Explicitly
-    /// separated from future `"concurrent_overlap"` (`#3662`).
+    /// models (`"thermal_offload"` or `"off"`, issue #3661). Defaults to
+    /// `"thermal_offload"` so hybrid models shipping `astronomical-ane-prefill.json`
+    /// engage the Neural Engine out of the box (silent no-op for GPU-only models).
     #[must_use]
     pub fn neural_engine_prefill_mode(&self) -> &str {
         &self.neural_engine_prefill_mode
@@ -493,7 +494,7 @@ impl ChunkingConfig {
     }
 }
 
-pub const DEFAULT_NEURAL_ENGINE_PREFILL_MODE: &str = "off";
+pub const DEFAULT_NEURAL_ENGINE_PREFILL_MODE: &str = "thermal_offload";
 pub const DEFAULT_KV_CACHE_FORMAT: &str = "auto";
 
 fn validate_neural_engine_prefill_mode(mode_name: &str) -> Result<(), AstronomicalConfigError> {

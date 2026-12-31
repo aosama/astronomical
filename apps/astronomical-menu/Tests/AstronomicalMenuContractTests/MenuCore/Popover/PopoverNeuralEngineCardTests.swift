@@ -199,12 +199,30 @@ final class PopoverNeuralEngineCardTests: XCTestCase {
     XCTAssertEqual(combinedCard.siliconChips[0].primaryValue, "27L ViT + 40L")
     XCTAssertEqual(combinedCard.siliconChips[0].secondaryDetail, "4,608 tok · 158 ms")
     XCTAssertTrue(combinedCard.detailFootnote.contains("4,608 prompt tok offloaded"))
+    XCTAssertEqual(combinedCard.thermalOffloadControl?.isEnabled, true)
+    XCTAssertEqual(combinedCard.thermalOffloadControl?.title, "Thermal offload (40L)")
 
     let view = PopoverNeuralEngineCard(presentation: combinedCard)
       .frame(width: PopoverLayout.contentWidth)
     let fittedSize = NSHostingView(rootView: view).fittingSize
-    XCTAssertGreaterThan(fittedSize.height, 60)
-    XCTAssertLessThan(fittedSize.height, 145)
+    XCTAssertGreaterThan(fittedSize.height, 80)
+    XCTAssertLessThan(fittedSize.height, 195)
+
+    let disabledHybridDoc = try decodeStatus(
+      """
+      {
+        "status": "ready",
+        "activity": "idle",
+        "ready_model_id": "Qwen4-35B-A3B-Text-ANE",
+        "neural_engine_prefill_mode": "off",
+        "loaded_model_supports_neural_engine_thermal_offload": true,
+        "neural_engine_prefill": { "state": "off" }
+      }
+      """)
+    let disabledCard = try XCTUnwrap(disabledHybridDoc.neuralEngineCardPresentation)
+    XCTAssertEqual(disabledCard.statusBadge, "OFF · GPU ONLY")
+    XCTAssertEqual(disabledCard.thermalOffloadControl?.isEnabled, false)
+    XCTAssertEqual(disabledCard.thermalOffloadControl?.subtitle, "Off · all text prefill on GPU")
 
     let standaloneDoc = try decodeStatus(
       """

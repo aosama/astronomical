@@ -80,9 +80,9 @@ fn should_default_merge_and_validate_kv_cache_format_in_chunking_config() {
 fn should_default_merge_and_validate_neural_engine_prefill_mode_in_chunking_config() {
     assert_chunking_enum_setting_defaults_merges_and_validates(
         "neural_engine_prefill_mode",
-        "off",
         "thermal_offload",
         "off",
+        "thermal_offload",
         "turbo_mode",
         "chunking.neural_engine_prefill_mode",
         config::ChunkingConfig::neural_engine_prefill_mode,

@@ -203,6 +203,19 @@
                             <div id="neural-engine-overview-bucket-list" class="neural-engine-buckets-row"></div>
                         </div>
                         <p id="neural-engine-note" class="neural-engine-note"></p>
+                        <div id="neural-engine-thermal-control" class="neural-engine-thermal-control" hidden>
+                            <div class="neural-engine-thermal-copy">
+                                <span id="neural-engine-thermal-title" class="neural-engine-thermal-title">ANE text offload (Mixer OUT)</span>
+                                <span id="neural-engine-thermal-detail" class="neural-engine-thermal-detail"></span>
+                            </div>
+                            <div class="neural-engine-thermal-actions">
+                                <span id="neural-engine-thermal-feedback" class="neural-engine-thermal-feedback" role="status"></span>
+                                <label class="neural-engine-switch-label">
+                                    <span class="visually-hidden">Apple Neural Engine thermal offload</span>
+                                    <input id="neural-engine-thermal-toggle" class="neural-engine-switch-input" type="checkbox" switch>
+                                </label>
+                            </div>
+                        </div>
                     </section>
                     <section class="overview-session" aria-labelledby="overview-session-title">
                         <h3 id="overview-session-title" class="visually-hidden">Since launch</h3>
@@ -288,6 +301,19 @@
                                 <div class="uth-ane-flow-node" data-silicon="gpu"><span class="uth-ane-flow-label">2 · Apple GPU (MLX)</span><span id="uth-ane-flow-gpu-role" class="uth-ane-flow-role">—</span><span id="uth-ane-flow-gpu-detail" class="uth-ane-flow-detail"></span></div>
                                 <span class="uth-ane-flow-arrow" aria-hidden="true">↔</span>
                                 <div class="uth-ane-flow-node" data-silicon="ssd"><span class="uth-ane-flow-label">3 · Apple NVMe SSD</span><span id="uth-ane-flow-ssd-role" class="uth-ane-flow-role">—</span><span id="uth-ane-flow-ssd-detail" class="uth-ane-flow-detail"></span></div>
+                            </div>
+                            <div id="uth-ane-thermal-control" class="neural-engine-thermal-control" hidden>
+                                <div class="neural-engine-thermal-copy">
+                                    <span id="uth-ane-thermal-title" class="neural-engine-thermal-title">ANE text offload (Mixer OUT)</span>
+                                    <span id="uth-ane-thermal-detail" class="neural-engine-thermal-detail"></span>
+                                </div>
+                                <div class="neural-engine-thermal-actions">
+                                    <span id="uth-ane-thermal-feedback" class="neural-engine-thermal-feedback" role="status"></span>
+                                    <label class="neural-engine-switch-label">
+                                        <span class="visually-hidden">Apple Neural Engine thermal offload</span>
+                                        <input id="uth-ane-thermal-toggle" class="neural-engine-switch-input" type="checkbox" switch>
+                                    </label>
+                                </div>
                             </div>
                         </section>
                         <section class="panel" aria-labelledby="experts-layers-title">

@@ -44,6 +44,30 @@ pub(super) async fn write_config_section(
     section_name: &str,
     section_values: &[(&str, serde_json::Value)],
 ) -> Response {
+    let section_name = section_name.to_owned();
+    let owned_values: Vec<(String, serde_json::Value)> = section_values
+        .iter()
+        .map(|(key, value)| ((*key).to_owned(), value.clone()))
+        .collect();
+    write_config_document_with(application_state, move |current_document| {
+        let value_refs: Vec<(&str, serde_json::Value)> = owned_values
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.clone()))
+            .collect();
+        document_with_section_values(current_document, &section_name, &value_refs)
+    })
+    .await
+}
+
+/// Applies `transform_document` to the persisted `config.json` under the
+/// configuration transition lock, validates, saves atomically, and reloads.
+pub(super) async fn write_config_document_with<Transform>(
+    application_state: ApplicationState,
+    transform_document: Transform,
+) -> Response
+where
+    Transform: FnOnce(serde_json::Value) -> serde_json::Value,
+{
     let Some(runtime_config_resolver) = application_state.runtime_config_resolver.clone() else {
         return (StatusCode::NOT_FOUND, "config persistence is unavailable").into_response();
     };
@@ -64,8 +88,7 @@ pub(super) async fn write_config_section(
             )
                 .into_response();
         };
-        let candidate_document =
-            document_with_section_values(current_document, section_name, section_values);
+        let candidate_document = transform_document(current_document);
         if let Err(refusal_response) =
             validate_candidate_resolves(&runtime_config_resolver, &candidate_document)
         {

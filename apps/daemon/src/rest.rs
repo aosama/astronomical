@@ -16,7 +16,7 @@ pub(crate) mod shared;
 
 pub(crate) use configuration::{
     config_document, config_reload, config_reveal, config_section_write, finder_reveal,
-    maximum_mlx_memory, menu_bar_setting,
+    maximum_mlx_memory, menu_bar_setting, neural_engine_prefill_setting,
 };
 pub(crate) use control::{
     astro_ssd_prompt_cache_clear, clients, experts, model_unload, problem_reports, skill_guide,

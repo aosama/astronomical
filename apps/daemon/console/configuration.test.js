@@ -66,7 +66,7 @@ test("should_expose_the_neural_engine_opt_in_as_a_boolean_that_defaults_off", ()
     const modeDescriptor = descriptorAt(["chunking", "neural_engine_prefill_mode"]);
     assert.equal(modeDescriptor.kind, "enum");
     assert.deepEqual(modeDescriptor.enumValues, ["off", "thermal_offload"]);
-    assert.equal(modeDescriptor.defaultValue, "off");
+    assert.equal(modeDescriptor.defaultValue, "thermal_offload");
     assert.equal(modeDescriptor.applyMode, "model-reload");
     assert.equal(call("configurationEnumOptionLabel", modeDescriptor, "off"), "Off (GPU only)");
     assert.equal(
