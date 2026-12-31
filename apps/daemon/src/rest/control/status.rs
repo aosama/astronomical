@@ -213,6 +213,11 @@ fn attach_worker_memory_and_session_facts(
             })
     );
     attach_menu_bar_settings(status_json, application_state);
+    attach_neural_engine_prefill_control_facts(
+        status_json,
+        worker_health_snapshot,
+        application_state,
+    );
     attach_skill_settings(status_json, application_state);
     status_json["serving_session"] = serde_json::json!({
         "completed_request_count": worker_health_snapshot.serving_session.completed_request_count,
@@ -242,6 +247,46 @@ fn attach_menu_bar_settings(
     }
     status_json["menu_bar_shows_progress_and_speed"] = serde_json::json!(shows_progress_and_speed);
     status_json["menu_bar_shows_technical_details"] = serde_json::json!(shows_technical_details);
+}
+
+/// Reports the effective `chunking.neural_engine_prefill_mode` (`"thermal_offload"`
+/// or `"off"`) and whether the currently loaded model ships pre-baked ANE
+/// `Mixer OUT` prefill weights, so both the macOS menu bar and Observatory can
+/// render a live on/off switch even when thermal offload is currently switched off.
+fn attach_neural_engine_prefill_control_facts(
+    status_json: &mut serde_json::Value,
+    worker_health_snapshot: &crate::WorkerHealthSnapshot,
+    application_state: &ApplicationState,
+) {
+    let mut configured_mode = config::DEFAULT_NEURAL_ENGINE_PREFILL_MODE.to_owned();
+    let mut supports_thermal_offload = matches!(
+        worker_health_snapshot.neural_engine_prefill,
+        Some(ipc_protocol::NeuralEnginePrefillStatus::ThermalOffload { .. })
+    );
+    if let Some(reloadable_config) = application_state.reloadable_config.as_ref()
+        && let Ok(resolved_config) = reloadable_config.read()
+    {
+        configured_mode = resolved_config.global_neural_engine_prefill_mode.clone();
+        if let Some(ready_model_id) = worker_health_snapshot.ready_model_id.as_deref() {
+            if let Some(policy) = resolved_config.model_policy_catalog.get(ready_model_id)
+                && let ipc_protocol::WorkerModelConfiguration::Autoregressive(autoregressive) =
+                    &policy.worker_model_configuration
+            {
+                configured_mode = autoregressive
+                    .chunking
+                    .resolved_neural_engine_prefill_mode()
+                    .to_owned();
+            }
+            if resolved_config.discovered_models.iter().any(|model| {
+                model.model_id == ready_model_id && model.revision.contains("-aneprefill-")
+            }) {
+                supports_thermal_offload = true;
+            }
+        }
+    }
+    status_json["neural_engine_prefill_mode"] = serde_json::json!(configured_mode);
+    status_json["loaded_model_supports_neural_engine_thermal_offload"] =
+        serde_json::json!(supports_thermal_offload);
 }
 
 /// Whether models are being told about the Astronomical skill, and the exact

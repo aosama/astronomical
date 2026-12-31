@@ -40,8 +40,9 @@ pub struct WorkerChunkingConfiguration {
     /// during prefill; costs memory beyond the MLX ceiling's own accounting.
     #[serde(default)]
     pub experimental_neural_engine_prefill_enabled: bool,
-    /// Opt-in Apple Neural Engine text-prefill mode for hybrid models
-    /// (`"off"` or `"thermal_offload"`, issue #3661). `None` selects `"off"`.
+    /// Apple Neural Engine text-prefill mode for hybrid models shipping
+    /// `astronomical-ane-prefill.json` (`"thermal_offload"` or `"off"`, issue #3661).
+    /// `None` selects `"thermal_offload"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub neural_engine_prefill_mode: Option<String>,
     /// How many tokens a model with a multi-token-prediction head drafts
@@ -94,10 +95,12 @@ impl WorkerChunkingConfiguration {
         )
     }
 
-    /// Returns the configured Apple Neural Engine text-prefill mode, defaulting to `"off"`.
+    /// Returns the configured Apple Neural Engine text-prefill mode, defaulting to `"thermal_offload"`.
     #[must_use]
     pub fn resolved_neural_engine_prefill_mode(&self) -> &str {
-        self.neural_engine_prefill_mode.as_deref().unwrap_or("off")
+        self.neural_engine_prefill_mode
+            .as_deref()
+            .unwrap_or("thermal_offload")
     }
 
     /// Returns the configured KV precision label, defaulting to `"auto"`.

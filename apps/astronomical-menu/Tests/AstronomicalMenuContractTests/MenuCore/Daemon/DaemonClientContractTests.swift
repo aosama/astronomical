@@ -495,6 +495,33 @@ final class DaemonClientContractTests: XCTestCase {
     } catch {}
   }
 
+  func test_should_send_neural_engine_thermal_offload_toggle_to_config_endpoint() async throws {
+    StubDaemonURLProtocol.responseConfiguration = .init(
+      statusCode: 200,
+      responseBody: Data(#"{"status":"saved","reload_http_status":200}"#.utf8))
+    StubDaemonURLProtocol.receivedRequestPaths = []
+    StubDaemonURLProtocol.receivedControlRequest = nil
+    defer {
+      StubDaemonURLProtocol.responseConfiguration = nil
+      StubDaemonURLProtocol.receivedControlRequest = nil
+    }
+    let localDaemonClient = LocalDaemonClient(
+      urlSession: URLSession(configuration: StubDaemonURLProtocol.urlSessionConfiguration()))
+
+    let message = try await localDaemonClient.updateNeuralEnginePrefillMode(
+      isEnabled: false, modelIdentifier: "Qwen4-Hybrid-ANE")
+
+    XCTAssertEqual(
+      StubDaemonURLProtocol.receivedRequestPaths.last, "/v1/config/neural-engine-prefill")
+    let controlRequest = try XCTUnwrap(StubDaemonURLProtocol.receivedControlRequest)
+    XCTAssertEqual(controlRequest.method, "PUT")
+    let bodyObject = try XCTUnwrap(
+      JSONSerialization.jsonObject(with: controlRequest.body) as? [String: String])
+    XCTAssertEqual(bodyObject["neural_engine_prefill_mode"], "off")
+    XCTAssertEqual(bodyObject["model_id"], "Qwen4-Hybrid-ANE")
+    XCTAssertTrue(message.contains("turned off"))
+  }
+
   private func storeIdentity(applicationGroupIdentifier: String?) -> ApplicationIdentity {
     ApplicationIdentity(
       channel: .appStore,

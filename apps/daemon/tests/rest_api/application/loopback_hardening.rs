@@ -13,13 +13,14 @@ use tower::ServiceExt;
 use crate::rest_api::stand_in_worker::{launch_stand_in_worker_application, run_bounded_test};
 use crate::support::ScriptedExecutor;
 
-const STRICT_CONTROL_ROUTES: [(&str, &str); 14] = [
+const STRICT_CONTROL_ROUTES: [(&str, &str); 15] = [
     ("POST", "/v1/config/reveal"),
     ("POST", "/v1/config/reload"),
     ("GET", "/v1/config"),
     ("PUT", "/v1/config"),
     ("POST", "/v1/config/reset"),
     ("PUT", "/v1/config/menu-bar"),
+    ("PUT", "/v1/config/neural-engine-prefill"),
     ("PUT", "/v1/config/maximum-mlx-memory"),
     ("DELETE", "/v1/ssd-prompt-cache"),
     ("POST", "/v1/control/unload-model"),

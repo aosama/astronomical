@@ -211,6 +211,10 @@ struct DaemonStatusDocument: Codable, Equatable {
   let menuBarShowsProgressAndSpeed: Bool
   /// The person's choice from config.json: whether the popover shows its technical rows.
   let menuBarShowsTechnicalDetails: Bool
+  /// Configured `chunking.neural_engine_prefill_mode` (`"thermal_offload"` or `"off"`).
+  let neuralEnginePrefillMode: String
+  /// Whether the currently loaded model ships pre-baked ANE Mixer OUT prefill weights.
+  let loadedModelSupportsNeuralEngineThermalOffload: Bool
   let astroSsdPromptCache: AstroSsdPromptCache?
   let activeClient: ActiveClientSummary?
   let externalApiPaused: Bool
@@ -270,6 +274,9 @@ struct DaemonStatusDocument: Codable, Equatable {
     case mlxMemoryLimitError = "mlx_memory_limit_error"
     case menuBarShowsProgressAndSpeed = "menu_bar_shows_progress_and_speed"
     case menuBarShowsTechnicalDetails = "menu_bar_shows_technical_details"
+    case neuralEnginePrefillMode = "neural_engine_prefill_mode"
+    case loadedModelSupportsNeuralEngineThermalOffload =
+      "loaded_model_supports_neural_engine_thermal_offload"
     case astroSsdPromptCache = "astro_ssd_prompt_cache"
     case activeClient = "active_client"
     case externalApiPaused = "external_api_paused"
@@ -342,6 +349,12 @@ struct DaemonStatusDocument: Codable, Equatable {
       try container.decodeIfPresent(Bool.self, forKey: .menuBarShowsProgressAndSpeed) ?? false
     menuBarShowsTechnicalDetails =
       try container.decodeIfPresent(Bool.self, forKey: .menuBarShowsTechnicalDetails) ?? false
+    neuralEnginePrefillMode =
+      try container.decodeIfPresent(String.self, forKey: .neuralEnginePrefillMode)
+      ?? "thermal_offload"
+    loadedModelSupportsNeuralEngineThermalOffload =
+      try container.decodeIfPresent(
+        Bool.self, forKey: .loadedModelSupportsNeuralEngineThermalOffload) ?? false
     astroSsdPromptCache = try container.decodeIfPresent(
       AstroSsdPromptCache.self, forKey: .astroSsdPromptCache)
     activeClient = try container.decodeIfPresent(
@@ -386,6 +399,8 @@ struct DaemonStatusDocument: Codable, Equatable {
     mlxMemoryLimitError: String? = nil,
     menuBarShowsProgressAndSpeed: Bool = false,
     menuBarShowsTechnicalDetails: Bool = false,
+    neuralEnginePrefillMode: String = "thermal_offload",
+    loadedModelSupportsNeuralEngineThermalOffload: Bool = false,
     astroSsdPromptCache: AstroSsdPromptCache? = nil,
     activeClient: ActiveClientSummary? = nil,
     externalApiPaused: Bool = false,
@@ -417,6 +432,9 @@ struct DaemonStatusDocument: Codable, Equatable {
     self.mlxMemoryLimitError = mlxMemoryLimitError
     self.menuBarShowsProgressAndSpeed = menuBarShowsProgressAndSpeed
     self.menuBarShowsTechnicalDetails = menuBarShowsTechnicalDetails
+    self.neuralEnginePrefillMode = neuralEnginePrefillMode
+    self.loadedModelSupportsNeuralEngineThermalOffload =
+      loadedModelSupportsNeuralEngineThermalOffload
     self.astroSsdPromptCache = astroSsdPromptCache
     self.activeClient = activeClient
     self.externalApiPaused = externalApiPaused
@@ -429,6 +447,15 @@ struct DaemonStatusDocument: Codable, Equatable {
     expertMemoryMode: nil,
     mlxMemoryCeilingBytes: 0, servingSession: .empty
   )
+
+  var isNeuralEngineThermalOffloadEnabled: Bool {
+    neuralEnginePrefillMode != "off"
+  }
+
+  var showsNeuralEngineThermalOffloadToggle: Bool {
+    loadedModelSupportsNeuralEngineThermalOffload
+      || neuralEnginePrefill?.isThermalOffload == true
+  }
 
   var mlxMemoryLimitTitle: String { gigabyteText(byteCount: mlxMemoryCeilingBytes) }
   var mlxMemoryActiveBytes: UInt64 {

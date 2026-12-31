@@ -145,6 +145,8 @@
   "mlx_memory_limit_error": null,
   "menu_bar_shows_progress_and_speed": false,
   "menu_bar_shows_technical_details": false,
+  "neural_engine_prefill_mode": "thermal_offload",
+  "loaded_model_supports_neural_engine_thermal_offload": false,
   "mlx_memory_snapshot": null,
   "astro_ssd_prompt_cache": {
     "active": false,

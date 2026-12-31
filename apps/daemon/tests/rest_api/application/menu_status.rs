@@ -3,7 +3,6 @@
 
 use crate::rest_api::http_exchange_fixtures::get_response;
 use std::{
-    collections::HashMap,
     path::PathBuf,
     sync::{Arc, RwLock},
 };
@@ -170,38 +169,18 @@ async fn should_report_the_standard_development_state_directory_required_by_the_
 }
 
 fn development_resolved_config() -> ResolvedRuntimeConfig {
-    ResolvedRuntimeConfig {
-        neural_engine_program_directory: "neural-engine-programs".into(),
-        configuration_generation:
-            "1111111111111111111111111111111111111111111111111111111111111111".to_owned(),
-        worker_executable_path: PathBuf::from("/fictional/astronomical-inference-worker"),
-        discovered_models: Vec::new(),
-        model_discovery_diagnostics: Vec::new(),
-        configured_model_directories: Vec::new(),
-        model_policy_catalog: Arc::new(HashMap::new()),
-        unmatched_model_config_ids: Vec::new(),
-        maximum_mlx_memory_bytes: None,
-        parallel_slots: None,
-        astro_ssd_prompt_cache_enabled: true,
-        configured_astro_ssd_prompt_cache_enabled: None,
-        metal_residency_refresh_enabled: false,
-        idle_model_unload_seconds: 0,
-        menu_bar_shows_progress_and_speed: false,
-        menu_bar_shows_technical_details: false,
-        skill_settings: Default::default(),
-        configured_astro_ssd_prompt_cache_maximum_size_bytes: None,
-        performance_attribution_enabled: false,
-        astro_ssd_prompt_cache_config: config::AstroSsdPromptCacheConfig::new(
-            PathBuf::from("/fictional/astro-ssd-prompt-cache"),
-            50_000_000_000,
-        ),
-        bind_address: "127.0.0.1:6733".to_owned(),
-        logging_config: config::LoggingConfig::new(
-            PathBuf::from("/fictional/astronomical-logs"),
-            config::LogLevel::Warn,
-            7,
-        ),
-    }
+    let mut resolved = crate::support::daemon_ipc::ipc_runtime_config(Vec::new(), &[]);
+    resolved.worker_executable_path = PathBuf::from("/fictional/astronomical-inference-worker");
+    resolved.astro_ssd_prompt_cache_config = config::AstroSsdPromptCacheConfig::new(
+        PathBuf::from("/fictional/astro-ssd-prompt-cache"),
+        50_000_000_000,
+    );
+    resolved.logging_config = config::LoggingConfig::new(
+        PathBuf::from("/fictional/astronomical-logs"),
+        config::LogLevel::Warn,
+        7,
+    );
+    resolved
 }
 
 /// A swap reports `ready` throughout, so this field is all the menu has to go on.

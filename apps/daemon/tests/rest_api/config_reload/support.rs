@@ -74,48 +74,23 @@ pub(super) fn write_minimal_qwen_model(model_directory: &std::path::Path) {
 }
 
 pub(crate) fn sample_resolved_config() -> ResolvedRuntimeConfig {
-    use std::collections::HashMap;
-    ResolvedRuntimeConfig {
-        neural_engine_program_directory: "neural-engine-programs".into(),
-        configuration_generation:
-            "1111111111111111111111111111111111111111111111111111111111111111".to_owned(),
-        worker_executable_path: PathBuf::from("/tmp/astronomical-inference-worker"),
-        discovered_models: Vec::new(),
-        model_discovery_diagnostics: Vec::new(),
-        configured_model_directories: Vec::new(),
-        model_policy_catalog: Arc::new(HashMap::new()),
-        unmatched_model_config_ids: Vec::new(),
-        maximum_mlx_memory_bytes: None,
-        parallel_slots: None,
-        astro_ssd_prompt_cache_enabled: true,
-        configured_astro_ssd_prompt_cache_enabled: None,
-        metal_residency_refresh_enabled: false,
-        // These reload tests write config files that omit the span, so the
-        // live fixture holds the default the reload will resolve; any other
-        // value would make every reload report a span change.
-        idle_model_unload_seconds: config::DEFAULT_IDLE_MODEL_UNLOAD_SECONDS,
-        menu_bar_shows_progress_and_speed: false,
-        menu_bar_shows_technical_details: false,
-        // On, as a config file without a skill section resolves, so a reload
-        // against this starting point reports no skill change.
-        skill_settings: astronomical_daemon::SkillSettings {
-            declared_to_models: true,
-            updates_from_web: true,
-            index_path: Default::default(),
-        },
-        configured_astro_ssd_prompt_cache_maximum_size_bytes: None,
-        performance_attribution_enabled: false,
-        astro_ssd_prompt_cache_config: config::AstroSsdPromptCacheConfig::new(
-            PathBuf::from("/tmp/astro-ssd-prompt-cache"),
-            50_000_000_000,
-        ),
-        bind_address: "127.0.0.1:6733".to_owned(),
-        logging_config: config::LoggingConfig::new(
-            PathBuf::from("/tmp/astronomical-logs"),
-            config::LogLevel::Warn,
-            7,
-        ),
-    }
+    let mut resolved = crate::support::daemon_ipc::ipc_runtime_config(Vec::new(), &[]);
+    // These reload tests write config files that omit the span, so the
+    // live fixture holds the default the reload will resolve; any other
+    // value would make every reload report a span change.
+    resolved.idle_model_unload_seconds = config::DEFAULT_IDLE_MODEL_UNLOAD_SECONDS;
+    // On, as a config file without a skill section resolves, so a reload
+    // against this starting point reports no skill change.
+    resolved.skill_settings = astronomical_daemon::SkillSettings {
+        declared_to_models: true,
+        updates_from_web: true,
+        index_path: Default::default(),
+    };
+    resolved.astro_ssd_prompt_cache_config = config::AstroSsdPromptCacheConfig::new(
+        PathBuf::from("/tmp/astro-ssd-prompt-cache"),
+        50_000_000_000,
+    );
+    resolved
 }
 
 pub(super) fn sample_resolved_config_in_home(
