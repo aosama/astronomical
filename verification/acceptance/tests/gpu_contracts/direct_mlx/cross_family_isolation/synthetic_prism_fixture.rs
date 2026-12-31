@@ -9,10 +9,10 @@ use runtime_integration::MlxRuntime;
 use serde_json::{Value, json};
 
 use super::synthetic_four_family_fixtures::{
-    GDN_CONV_KERNEL_SIZE, GDN_HEAD_DIMENSION, GDN_KEY_HEADS, GDN_VALUE_HEADS,
-    QWEN4_EOS_TOKEN_ID, STANDARD_LAYER_TYPES, SYNTHETIC_CODING_SOURCE,
-    SYNTHETIC_MAX_POSITION_EMBEDDINGS, SYNTHETIC_VOCAB_SIZE, float_tensor_distribution,
-    quantized_weight_triplets, upload_deterministic_array, write_safetensors_file,
+    GDN_CONV_KERNEL_SIZE, GDN_HEAD_DIMENSION, GDN_KEY_HEADS, GDN_VALUE_HEADS, QWEN4_EOS_TOKEN_ID,
+    STANDARD_LAYER_TYPES, SYNTHETIC_CODING_SOURCE, SYNTHETIC_MAX_POSITION_EMBEDDINGS,
+    SYNTHETIC_VOCAB_SIZE, float_tensor_distribution, quantized_weight_triplets,
+    upload_deterministic_array, write_safetensors_file,
 };
 
 const PRISM_HADAMARD_BLOCK_SIZE: u32 = 512;
@@ -275,7 +275,10 @@ fn push_prism_auxiliary_tensors(
     for (layer_index, layer_type) in STANDARD_LAYER_TYPES.iter().enumerate() {
         let prefix = format!("language_model.model.layers.{layer_index}.");
         push_f32(format!("{prefix}input_layernorm.weight"), &[hidden]);
-        push_f32(format!("{prefix}post_attention_layernorm.weight"), &[hidden]);
+        push_f32(
+            format!("{prefix}post_attention_layernorm.weight"),
+            &[hidden],
+        );
         if *layer_type == "full_attention" {
             push_f32(
                 format!("{prefix}self_attn.q_norm.weight"),
@@ -286,8 +289,14 @@ fn push_prism_auxiliary_tensors(
                 &[PRISM_HEAD_DIMENSION as i32],
             );
         } else {
-            push_f32(format!("{prefix}linear_attn.A_log"), &[GDN_VALUE_HEADS as i32]);
-            push_f32(format!("{prefix}linear_attn.dt_bias"), &[GDN_VALUE_HEADS as i32]);
+            push_f32(
+                format!("{prefix}linear_attn.A_log"),
+                &[GDN_VALUE_HEADS as i32],
+            );
+            push_f32(
+                format!("{prefix}linear_attn.dt_bias"),
+                &[GDN_VALUE_HEADS as i32],
+            );
             push_f32(
                 format!("{prefix}linear_attn.conv1d.weight"),
                 &[conv_channels, GDN_CONV_KERNEL_SIZE as i32, 1],

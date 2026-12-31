@@ -58,7 +58,10 @@ fn prefill_and_capture_boundary(
     model: &Qwen3_5TextModel,
     prompt_tokens: &[u32],
     boundary_position: usize,
-) -> (RequestDecoderStateStack, AstroSsdPromptCacheBoundaryCheckpoint) {
+) -> (
+    RequestDecoderStateStack,
+    AstroSsdPromptCacheBoundaryCheckpoint,
+) {
     let mut decoder_state = empty_decoder_state(model);
     let outcome = model
         .prefill_chunk_with_boundary_checkpoints_and_performance_attribution(
@@ -76,10 +79,7 @@ fn prefill_and_capture_boundary(
         .into_iter()
         .next()
         .expect("one boundary checkpoint should be returned");
-    assert_eq!(
-        checkpoint.completed_prefill_chunk_tokens,
-        boundary_position
-    );
+    assert_eq!(checkpoint.completed_prefill_chunk_tokens, boundary_position);
     (decoder_state, checkpoint)
 }
 
@@ -147,8 +147,11 @@ fn assert_boundary_restore_and_decode_parity(
             &mut restored_state,
         )
         .expect("decode after restored boundary should succeed");
-    let decode_diff =
-        largest_logit_difference(model.runtime(), &restored_decode_logits, &full_decode_logits);
+    let decode_diff = largest_logit_difference(
+        model.runtime(),
+        &restored_decode_logits,
+        &full_decode_logits,
+    );
     assert!(
         decode_diff <= tolerance,
         "{family_label}: boundary decode diff {decode_diff:.5} exceeds {tolerance}"
@@ -280,7 +283,11 @@ fn assert_single_stream_tree_verify_and_rewind(
 #[serial]
 fn should_preserve_dense_qwen35_prefill_decode_and_tree_verify_parity() {
     let runtime = initialize_harness_runtime();
-    let fixture = build_synthetic_fixture(&runtime, SyntheticFamily::DenseQwen35, BOUNDARY_PREFILL_TOKENS);
+    let fixture = build_synthetic_fixture(
+        &runtime,
+        SyntheticFamily::DenseQwen35,
+        BOUNDARY_PREFILL_TOKENS,
+    );
     let mut model = load_model_from_fixture(runtime, &fixture, true);
     let short_prompt = &fixture.prompt_tokens[..COMPACT_PREFILL_TOKENS];
     let decode_token = fixture_token_ids(1, 900)[0];
@@ -310,7 +317,11 @@ fn should_preserve_dense_qwen35_prefill_decode_and_tree_verify_parity() {
 #[serial]
 fn should_preserve_prism_ternary_prefill_decode_and_tree_verify_parity() {
     let runtime = initialize_harness_runtime();
-    let fixture = build_synthetic_fixture(&runtime, SyntheticFamily::PrismTernary, BOUNDARY_PREFILL_TOKENS);
+    let fixture = build_synthetic_fixture(
+        &runtime,
+        SyntheticFamily::PrismTernary,
+        BOUNDARY_PREFILL_TOKENS,
+    );
     let mut model = load_model_from_fixture(runtime, &fixture, true);
     let short_prompt = &fixture.prompt_tokens[..COMPACT_PREFILL_TOKENS];
     let decode_token = fixture_token_ids(1, 901)[0];
@@ -340,14 +351,21 @@ fn should_preserve_prism_ternary_prefill_decode_and_tree_verify_parity() {
 #[serial]
 fn should_preserve_sparse_qwen35_moe_resident_and_paged_parity() {
     let runtime = initialize_harness_runtime();
-    let fixture =
-        build_synthetic_fixture(&runtime, SyntheticFamily::SparseQwen35Moe, COMPACT_PREFILL_TOKENS);
+    let fixture = build_synthetic_fixture(
+        &runtime,
+        SyntheticFamily::SparseQwen35Moe,
+        COMPACT_PREFILL_TOKENS,
+    );
     let mut resident_model = load_model_from_fixture(runtime, &fixture, true);
     let mut resident_state = empty_decoder_state(&resident_model);
     let resident_logits = resident_model
         .forward_chunk(&fixture.prompt_tokens, 0, &mut resident_state)
         .expect("resident sparse MoE prefill should succeed");
-    assert_logits_finite(resident_model.runtime(), &resident_logits, "qwen3_5_moe resident");
+    assert_logits_finite(
+        resident_model.runtime(),
+        &resident_logits,
+        "qwen3_5_moe resident",
+    );
 
     let paged_model = load_model_from_fixture(initialize_harness_runtime(), &fixture, false);
     assert!(
@@ -386,8 +404,11 @@ fn should_preserve_sparse_qwen35_moe_resident_and_paged_parity() {
 #[serial]
 fn should_preserve_qwen4_hybrid_four_lane_ngram_qsa_and_tree_rewind_parity() {
     let runtime = initialize_harness_runtime();
-    let fixture =
-        build_synthetic_fixture(&runtime, SyntheticFamily::Qwen4HybridFourLane, COMPACT_PREFILL_TOKENS);
+    let fixture = build_synthetic_fixture(
+        &runtime,
+        SyntheticFamily::Qwen4HybridFourLane,
+        COMPACT_PREFILL_TOKENS,
+    );
     let mut model = load_model_from_fixture(runtime, &fixture, true);
     model
         .enable_draft_tree_verification()
@@ -441,8 +462,7 @@ fn should_reject_corrupted_synthetic_fixture_manifest_cleanly() {
     let corrupted_dir = tempfile::tempdir().expect("corrupted fixture tempdir should create");
     fs::write(corrupted_dir.path().join("config.json"), b"{not valid json")
         .expect("corrupted config writes");
-    fs::write(corrupted_dir.path().join("tokenizer.json"), b"{}")
-        .expect("tokenizer stub writes");
+    fs::write(corrupted_dir.path().join("tokenizer.json"), b"{}").expect("tokenizer stub writes");
     fs::write(
         corrupted_dir.path().join("model.safetensors.index.json"),
         b"{}",

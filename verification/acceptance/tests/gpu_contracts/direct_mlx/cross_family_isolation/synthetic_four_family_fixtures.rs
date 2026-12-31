@@ -115,8 +115,8 @@ pub(super) fn fixture_token_ids(count: usize, start_offset: usize) -> Vec<u32> {
             let first_byte = source_bytes[(start_offset + token_position * 3) % source_bytes.len()];
             let second_byte =
                 source_bytes[(start_offset + token_position * 3 + 1) % source_bytes.len()];
-            let combined = (usize::from(first_byte) * 31 + usize::from(second_byte))
-                % usable_vocab_span;
+            let combined =
+                (usize::from(first_byte) * 31 + usize::from(second_byte)) % usable_vocab_span;
             (combined + 1) as u32
         })
         .collect()
@@ -335,13 +335,8 @@ fn write_indexed_qwen_fixture(
     let tensor_profiles =
         qwen3_5_language_tensor_profiles(&qwen_config).expect("tensor profiles should build");
     let (bits, group_size) = family.quantization();
-    let named_tensors = populate_indexed_tensors(
-        runtime,
-        &qwen_config,
-        &tensor_profiles,
-        group_size,
-        bits,
-    );
+    let named_tensors =
+        populate_indexed_tensors(runtime, &qwen_config, &tensor_profiles, group_size, bits);
     let mut weight_map = serde_json::Map::new();
     for (tensor_name, _) in &named_tensors {
         weight_map.insert(tensor_name.clone(), json!("model.safetensors"));
@@ -381,9 +376,9 @@ fn populate_indexed_tensors(
                     .strip_suffix(".weight")
                     .expect("packed tensor ends with .weight");
                 let scales_profile = profile_by_name[format!("{stem}.scales").as_str()];
-                let input_width = scales_profile.shape.last().copied().unwrap() * group_size as usize;
-                let mut logical_shape: Vec<i32> = profile.shape
-                    [..profile.shape.len() - 1]
+                let input_width =
+                    scales_profile.shape.last().copied().unwrap() * group_size as usize;
+                let mut logical_shape: Vec<i32> = profile.shape[..profile.shape.len() - 1]
                     .iter()
                     .map(|dim| *dim as i32)
                     .collect();
@@ -417,7 +412,8 @@ fn populate_indexed_tensors(
                 named_tensors.push((profile.name.clone(), float_tensor));
             }
             TensorDtype::Int64 => {
-                let integer_tensor = build_ngram_integer_tensor(runtime, qwen_config, &profile.name);
+                let integer_tensor =
+                    build_ngram_integer_tensor(runtime, qwen_config, &profile.name);
                 named_tensors.push((profile.name.clone(), integer_tensor));
             }
             unexpected_dtype => panic!("unexpected synthetic tensor dtype: {unexpected_dtype:?}"),
