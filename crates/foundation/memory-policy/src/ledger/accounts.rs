@@ -19,6 +19,11 @@ pub(super) struct AccountInputs {
     pub(super) limit_bytes: u64,
     pub(super) model_shape: ModelMemoryShape,
     pub(super) context_bytes: u64,
+    /// Active Apple Neural Engine wired sidecar and IOSurface bytes governed
+    /// under the single memory ceiling (#3002). Held outside MLX's allocator,
+    /// so excluded from MLX active-memory reconciliation while deducted from
+    /// `astro_expert_cache` capacity and `unassigned_bytes`.
+    pub(super) neural_engine_wired_bytes: u64,
     pub(super) phase: LedgerPhase,
     pub(super) mlx_working_buffer_reserve: MlxWorkingBufferReserve,
     pub(super) lease_bytes: u64,
@@ -42,6 +47,9 @@ pub struct LedgerAccounts {
     pub limit_bytes: u64,
     pub core_weight_bytes: u64,
     pub context_bytes: u64,
+    /// Active Apple Neural Engine wired program and IOSurface bytes held
+    /// outside MLX under the user's configured ceiling (#3002).
+    pub neural_engine_wired_bytes: u64,
     pub mlx_working_buffer_bytes: u64,
     /// Room kept free for the `mlx_buffer_cache`, so MLX can hold one
     /// step's buffers for the next step to reuse. See `mlx_buffer_cache_bytes_for`.
@@ -71,6 +79,7 @@ impl LedgerAccounts {
     pub const fn needed_bytes(&self) -> u64 {
         self.core_weight_bytes
             .saturating_add(self.context_bytes)
+            .saturating_add(self.neural_engine_wired_bytes)
             .saturating_add(self.mlx_working_buffer_bytes)
             .saturating_add(self.mlx_buffer_cache_bytes)
             .saturating_add(self.system_wired_reserve_bytes)
@@ -80,24 +89,28 @@ impl LedgerAccounts {
     }
 
     /// How far what stays in memory after a step exceeds the limit: the
-    /// fixed weights, the stored state, leases and the margin, without the
-    /// step's MLX working buffers. Above zero, no smaller step would fit either.
+    /// fixed weights, the stored state, active Neural Engine wired programs,
+    /// leases and the margin, without the step's MLX working buffers. Above
+    /// zero, no smaller step would fit either.
     #[must_use]
     pub const fn stable_shortfall_bytes(&self) -> u64 {
         self.core_weight_bytes
             .saturating_add(self.context_bytes)
+            .saturating_add(self.neural_engine_wired_bytes)
             .saturating_add(self.lease_bytes)
             .saturating_add(self.margin_bytes)
             .saturating_sub(self.limit_bytes)
     }
 
     /// Everything the accounts set aside apart from kept weights: the
-    /// fixed weights, the stored state, one step's MLX working buffers, the
-    /// room for the MLX buffer cache, the slots, leases and the margin.
+    /// fixed weights, the stored state, active Neural Engine wired programs,
+    /// one step's MLX working buffers, the room for the MLX buffer cache,
+    /// the slots, leases and the margin.
     #[must_use]
     pub const fn set_aside_bytes(&self) -> u64 {
         self.core_weight_bytes
             .saturating_add(self.context_bytes)
+            .saturating_add(self.neural_engine_wired_bytes)
             .saturating_add(self.mlx_working_buffer_bytes)
             .saturating_add(self.mlx_buffer_cache_bytes)
             .saturating_add(self.system_wired_reserve_bytes)
@@ -126,6 +139,7 @@ pub(super) const fn compose_accounts(account_inputs: AccountInputs) -> LedgerAcc
     let fixed_bytes = model_shape
         .core_weight_bytes
         .saturating_add(account_inputs.context_bytes)
+        .saturating_add(account_inputs.neural_engine_wired_bytes)
         .saturating_add(account_inputs.lease_bytes)
         .saturating_add(margin_bytes);
     let stream_slot_bytes = match (
@@ -145,6 +159,7 @@ pub(super) const fn compose_accounts(account_inputs: AccountInputs) -> LedgerAcc
         limit_bytes: account_inputs.limit_bytes,
         core_weight_bytes: model_shape.core_weight_bytes,
         context_bytes: account_inputs.context_bytes,
+        neural_engine_wired_bytes: account_inputs.neural_engine_wired_bytes,
         mlx_working_buffer_bytes: 0,
         mlx_buffer_cache_bytes: 0,
         system_wired_reserve_bytes: 0,

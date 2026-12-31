@@ -286,6 +286,10 @@ pub struct WorkerMemoryCeilingUtilizationSnapshot {
     /// do not report it.
     #[serde(default)]
     pub reserved_mlx_buffer_cache_bytes: u64,
+    /// Active Apple Neural Engine wired program and IOSurface bytes governed
+    /// under the ceiling (#3002). Absent from engines that do not report it.
+    #[serde(default)]
+    pub reserved_neural_engine_wired_bytes: u64,
     pub unexplained_headroom_bytes: u64,
     pub owner_overrun_bytes: u64,
 }

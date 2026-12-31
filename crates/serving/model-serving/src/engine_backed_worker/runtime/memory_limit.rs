@@ -113,6 +113,11 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
                 event_writer
                     .send_event(&mlx_memory_limit_changed_event)
                     .await?;
+                // Emit any Tier 2 stand-down or Tier 3 re-admission transition
+                // triggered by the live ceiling change so `/v1/status`,
+                // Observatory, and the menu bar update immediately (#3002).
+                self.report_what_the_last_request_settled(event_writer)
+                    .await?;
                 Ok(())
             }
             Err(InferenceEngineError::MlxMemoryLimitRejected {

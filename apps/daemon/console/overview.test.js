@@ -434,21 +434,28 @@ test("should_count_room_lent_for_a_retry_as_room_to_work", () => {
     assert.equal(limitPresentation.parts[2].text, "3.0 GB");
 });
 
-test("should_show_what_is_left_free_for_macos_and_say_why", () => {
-    const limitPresentation = limitPresentationFor(ledgerForTest({
-        system_wired_reserve_bytes: 0.5 * GIBIBYTE, kept_weight_capacity_bytes: 8.18 * GIBIBYTE
-    }));
+function assertBarFills(limitPresentation) {
+    const total = limitPresentation.parts.reduce((sum, part) => sum + part.widthPercent, 0);
+    assert.ok(Math.abs(total - 100) < 0.01, "the parts must still fill the bar: " + total);
+}
 
+test("should_show_what_is_left_free_for_macos_and_say_why", () => {
+    const limitPresentation = limitPresentationFor(ledgerForTest({ system_wired_reserve_bytes: 0.5 * GIBIBYTE, kept_weight_capacity_bytes: 8.18 * GIBIBYTE }));
     assert.equal(limitPresentation.parts[5].key, "system");
     assert.equal(limitPresentation.parts[5].text, "0.5 GB · keeps replies fast");
-    const totalWidthPercent = limitPresentation.parts.reduce((total, part) => total + part.widthPercent, 0);
-    assert.ok(Math.abs(totalWidthPercent - 100) < 0.01, "the parts must still fill the bar: " + totalWidthPercent);
+    assertBarFills(limitPresentation);
 });
 
 test("should_count_room_kept_for_the_mlx_buffer_cache_as_room_to_work", () => {
     const limitPresentation = limitPresentationFor(ledgerForTest({ mlx_buffer_cache_bytes: 0.5 * GIBIBYTE, kept_weight_capacity_bytes: 8.18 * GIBIBYTE }));
-
     assert.equal(limitPresentation.parts[2].text, "2.5 GB");
+});
+
+test("should_include_active_neural_engine_wired_bytes_in_always_in_memory_and_label_it", () => {
+    const limitPresentation = limitPresentationFor(ledgerForTest({ neural_engine_wired_bytes: 0.5 * GIBIBYTE, kept_weight_capacity_bytes: 8.18 * GIBIBYTE }));
+    assert.equal(limitPresentation.parts[0].key, "fixed");
+    assert.equal(limitPresentation.parts[0].text, "3.5 GB · includes 0.5 GB Neural Engine");
+    assertBarFills(limitPresentation);
 });
 
 test("should_say_that_room_to_work_is_held_until_a_step_is_measured", () => {
@@ -501,44 +508,16 @@ test("should_hide_the_division_when_no_model_reports_a_ledger_and_show_it_when_o
 
 test("should_format_parallel_slots_fact_for_idle_active_clamped_and_protected_states", () => {
     const context = createConsoleContext();
-    const activeFacts = evaluate(context, "overviewModelFacts(statusForTest, null, null)", {
-        statusForTest: {
-            ready_model_id: "chat-model",
-            parallel_slots: {
-                admitted_slots: 4,
-                active_slots: 2,
-                decoding_slots: 1,
-                prefilling_slots: 1,
-                protected_slot_zero_tokens: 4096,
-                clamp_reason: null
-            }
-        }
+    const factsFor = (parallelSlots) => evaluate(context, "overviewModelFacts(statusForTest, null, null)", {
+        statusForTest: { ready_model_id: "chat-model", parallel_slots: parallelSlots }
     });
-    assert.deepEqual(activeFacts, [
-        { label: "Parallel requests", value: "4 slots · 2 active (1 writing, 1 reading) · slot 0 protected (4K tokens)" }
-    ]);
-
-    const clampedFacts = evaluate(context, "overviewModelFacts(statusForTest, null, null)", {
-        statusForTest: {
-            ready_model_id: "chat-model",
-            parallel_slots: {
-                admitted_slots: 1,
-                active_slots: 0,
-                decoding_slots: 0,
-                prefilling_slots: 0,
-                protected_slot_zero_tokens: 0,
-                clamp_reason: "limited by memory budget"
-            }
-        }
-    });
-    assert.deepEqual(clampedFacts, [
-        { label: "Parallel requests", value: "1 slot · limited by memory budget" }
-    ]);
-
-    const omittedFacts = evaluate(context, "overviewModelFacts(statusForTest, null, null)", {
-        statusForTest: { ready_model_id: "chat-model", parallel_slots: null }
-    });
-    assert.deepEqual(omittedFacts, []);
+    assert.deepEqual(factsFor({
+        admitted_slots: 4, active_slots: 2, decoding_slots: 1, prefilling_slots: 1, protected_slot_zero_tokens: 4096, clamp_reason: null
+    }), [{ label: "Parallel requests", value: "4 slots · 2 active (1 writing, 1 reading) · slot 0 protected (4K tokens)" }]);
+    assert.deepEqual(factsFor({
+        admitted_slots: 1, active_slots: 0, decoding_slots: 0, prefilling_slots: 0, protected_slot_zero_tokens: 0, clamp_reason: "limited by memory budget"
+    }), [{ label: "Parallel requests", value: "1 slot · limited by memory budget" }]);
+    assert.deepEqual(factsFor(null), []);
 });
 
 test("should_surface_live_ngram_database_gpu_job_on_overview_even_without_ready_chat_model", () => {

@@ -79,6 +79,10 @@ pub trait AttentionInEngine: std::fmt::Debug {
     /// Releases resident Core ML layer handles immediately.
     fn release_loaded_layers(&self) -> usize;
 
+    /// Releases idle pooled `PageAlignedFp16Pool` output slabs without unloading
+    /// compiled Core ML layer handles (Tier 1 memory reclamation, #3002).
+    fn clear_output_slab_pool(&self) {}
+
     /// Pauses or resumes execution on one loaded model for A-B-A benchmarks.
     fn set_paused(&self, is_paused: bool);
 

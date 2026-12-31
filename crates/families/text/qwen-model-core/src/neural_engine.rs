@@ -13,6 +13,7 @@ pub mod neural_engine_attention_in_offload;
 pub mod neural_engine_dual_prefill_lifecycle;
 mod neural_engine_dual_prefill_loading;
 pub mod neural_engine_host;
+pub mod neural_engine_memory_reclamation;
 pub mod neural_engine_mixer_out_lifecycle;
 pub mod neural_engine_mixer_out_offload;
 pub mod neural_engine_mlp_prefill;

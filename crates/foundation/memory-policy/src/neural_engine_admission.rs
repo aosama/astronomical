@@ -55,6 +55,77 @@ pub const fn chunk_fits_beside_programs(
     projected_chunk_peak_bytes.saturating_add(program_bytes) <= active_memory_ceiling_bytes
 }
 
+/// Inputs to the 3-tier Apple Neural Engine reclamation policy when a loaded
+/// model's live memory ceiling moves (#3002).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TieredNeuralEngineReclamationInputs {
+    /// Ceiling in effect before the live change.
+    pub previous_ceiling_bytes: u64,
+    /// New ceiling being applied.
+    pub new_ceiling_bytes: u64,
+    /// Whether the user's configuration enables ANE prefill (`on`).
+    pub prefill_enabled_by_config: bool,
+    /// Whether the model currently has ANE text-prefill layer handles attached.
+    pub prefill_currently_attached: bool,
+    /// Whether ANE text-prefill previously stood down because an earlier
+    /// ceiling drop left insufficient headroom, making it eligible for
+    /// automatic Tier 3 re-admission once the ceiling rises again.
+    pub prefill_stood_down_for_memory_ceiling: bool,
+    /// Resident model payload bytes plus one-chunk state bytes required beside
+    /// the ANE prefill programs.
+    pub resident_model_payload_bytes: u64,
+    pub one_chunk_state_bytes: u64,
+    /// Wired bytes of the ANE text-prefill programs + shared ping-pong surfaces.
+    pub prefill_program_bytes: u64,
+}
+
+/// Ordered reclamation / re-admission actions to execute on a live ceiling move (#3002).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TieredNeuralEngineReclamationPlan {
+    /// Tier 1 (zero steady-state impact): release idle warm vision LRU buckets
+    /// and trim idle `PageAlignedFp16Pool` output slabs on any ceiling drop.
+    pub release_idle_vision_and_slab_pools: bool,
+    /// Tier 2 (graceful GPU fallback): release attached ANE text-prefill layer
+    /// handles and transition status to `Unavailable` when the lowered ceiling
+    /// no longer admits the programs.
+    pub release_prefill_handles_to_gpu: Option<u64>,
+    /// Tier 3 (automatic re-admission): re-warm ANE text-prefill handles from
+    /// `astro_neural_engine_program_cache` when the ceiling rises back above
+    /// admission after an earlier memory stand-down.
+    pub readmit_prefill_from_cache: bool,
+}
+
+/// Evaluates the 3-tier Apple Neural Engine reclamation policy for a live
+/// `maximum_mlx_memory_gb` change (#3002).
+#[must_use]
+pub const fn plan_tiered_neural_engine_reclamation(
+    inputs: TieredNeuralEngineReclamationInputs,
+) -> TieredNeuralEngineReclamationPlan {
+    let is_lowering = inputs.new_ceiling_bytes < inputs.previous_ceiling_bytes;
+    let is_raising = inputs.new_ceiling_bytes > inputs.previous_ceiling_bytes;
+    let admission = NeuralEnginePrefillMemoryRequirements {
+        resident_model_payload_bytes: inputs.resident_model_payload_bytes,
+        one_chunk_state_bytes: inputs.one_chunk_state_bytes,
+        program_bytes: inputs.prefill_program_bytes,
+        active_memory_ceiling_bytes: inputs.new_ceiling_bytes,
+    }
+    .decide();
+    let release_prefill_handles_to_gpu = match (inputs.prefill_currently_attached, admission) {
+        (true, NeuralEnginePrefillAdmission::Refused { required_bytes }) => Some(required_bytes),
+        _ => None,
+    };
+    let readmit_prefill_from_cache = is_raising
+        && inputs.prefill_enabled_by_config
+        && !inputs.prefill_currently_attached
+        && inputs.prefill_stood_down_for_memory_ceiling
+        && matches!(admission, NeuralEnginePrefillAdmission::Admitted);
+    TieredNeuralEngineReclamationPlan {
+        release_idle_vision_and_slab_pools: is_lowering,
+        release_prefill_handles_to_gpu,
+        readmit_prefill_from_cache,
+    }
+}
+
 #[cfg(test)]
 #[path = "neural_engine_admission_tests.rs"]
 mod tests;

@@ -79,6 +79,15 @@ pub struct NeuralEngineMlpPrefill {
     pub(crate) has_reported_verdict: Cell<bool>,
 }
 
+impl NeuralEngineMlpPrefill {
+    /// Live wired program + surface footprint measured for this dense ANE
+    /// prefill set, reported to `MemoryLedger::neural_engine_wired_bytes` (#3002).
+    #[must_use]
+    pub(crate) const fn measured_program_bytes(&self) -> u64 {
+        self.measured_program_bytes
+    }
+}
+
 impl std::fmt::Debug for NeuralEngineMlpPrefill {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter

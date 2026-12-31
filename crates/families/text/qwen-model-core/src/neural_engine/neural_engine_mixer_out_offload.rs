@@ -261,6 +261,10 @@ macro_rules! delegate_sync_offload_common_trait_methods {
             self.runner.borrow_mut().release_loaded_layers()
         }
 
+        fn clear_output_slab_pool(&self) {
+            self.state.output_slab_pool.clear();
+        }
+
         fn set_paused(&self, is_paused: bool) {
             self.state.is_paused.set(is_paused);
         }

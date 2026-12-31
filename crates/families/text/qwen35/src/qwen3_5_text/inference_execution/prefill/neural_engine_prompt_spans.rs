@@ -46,6 +46,12 @@ impl Qwen3_5EngineState {
         &mut self,
     ) -> Option<ipc_protocol::NeuralEnginePrefillStatus> {
         let model = self.core.model.as_mut()?;
-        self.neural_engine_prefill.advance(model)
+        let status = self
+            .neural_engine_prefill
+            .advance(model, &self.core.chunking);
+        if status.is_some() {
+            model.sync_neural_engine_wired_bytes();
+        }
+        status
     }
 }

@@ -324,7 +324,7 @@ function renderOverviewMemory(statusDocument) {
 // ledger. Every byte of the limit belongs to exactly one part, so the parts
 // add up to the limit unless the limit is too small for the step in hand.
 const OVERVIEW_LIMIT_PARTS = [
-    { key: "fixed", accountBytes: (memoryLedger) => memoryLedger.core_weight_bytes },
+    { key: "fixed", accountBytes: (memoryLedger) => (memoryLedger.core_weight_bytes || 0) + (memoryLedger.neural_engine_wired_bytes || 0) },
     { key: "conversation", accountBytes: (memoryLedger) => memoryLedger.context_bytes },
     { key: "working", accountBytes: (memoryLedger) => (memoryLedger.mlx_working_buffer_bytes || 0) + (memoryLedger.mlx_buffer_cache_bytes || 0) + (memoryLedger.lease_bytes || 0) },
     { key: "reading", accountBytes: (memoryLedger) => memoryLedger.stream_slot_bytes },
@@ -370,6 +370,10 @@ function overviewMemoryLimitPresentation(mlxMemorySnapshot, isWorking) {
             widthPercent: Math.min(100, (partBytes / memoryLedger.limit_bytes) * 100)
         };
     });
+    if ((memoryLedger.neural_engine_wired_bytes || 0) > 0) {
+        parts.find((part) => part.key === "fixed").text += " · includes "
+            + formatOverviewGigabytes(memoryLedger.neural_engine_wired_bytes) + " Neural Engine";
+    }
     // Until one step has been measured the engine holds everything that is
     // left for the unknown, and says so instead of showing a guess as a fact.
     if (memoryLedger.mlx_working_buffers_are_measured === false) {

@@ -18,6 +18,7 @@ pub(crate) const fn worker_memory_ledger_snapshot(
         limit_bytes: accounts.limit_bytes,
         core_weight_bytes: accounts.core_weight_bytes,
         context_bytes: accounts.context_bytes,
+        neural_engine_wired_bytes: accounts.neural_engine_wired_bytes,
         mlx_working_buffer_bytes: accounts.mlx_working_buffer_bytes,
         mlx_buffer_cache_bytes: accounts.mlx_buffer_cache_bytes,
         system_wired_reserve_bytes: accounts.system_wired_reserve_bytes,

@@ -105,6 +105,10 @@ pub trait MixerOutEngine: std::fmt::Debug {
     /// ceilings release wired Neural Engine surfaces immediately.
     fn release_loaded_layers(&self) -> usize;
 
+    /// Releases idle pooled `PageAlignedFp16Pool` output slabs without unloading
+    /// compiled Core ML layer handles (Tier 1 memory reclamation, #3002).
+    fn clear_output_slab_pool(&self) {}
+
     /// Pauses or resumes ANE offload on one loaded model for A-B-A measurements.
     fn set_paused(&self, is_paused: bool);
 

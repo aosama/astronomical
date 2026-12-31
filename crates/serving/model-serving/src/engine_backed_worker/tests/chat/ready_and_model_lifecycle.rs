@@ -381,6 +381,7 @@ fn idle_telemetry_with_unused_ceiling_split() -> MlxMemoryTelemetry {
         unneeded_headroom_bytes: 0,
         reserved_system_wired_ceiling_bytes: 0,
         reserved_mlx_buffer_cache_bytes: 0,
+        reserved_neural_engine_wired_bytes: 0,
         unexplained_headroom_bytes: 0,
         owner_overrun_bytes: 0,
     };

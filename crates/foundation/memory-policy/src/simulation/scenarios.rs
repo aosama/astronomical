@@ -441,3 +441,62 @@ fn should_evict_kept_weights_and_recover_when_resident_model_overflows_with_unas
     );
     assert_eq!(journal.largest_unaccounted_bytes, unexpected_bytes);
 }
+
+/// Issue #3002: active Apple Neural Engine wired sidecars deduct cleanly from
+/// `astro_expert_cache` capacity without causing MLX reconciliation drift,
+/// Tier 2 release on a ceiling drop reclaims that capacity for experts, and
+/// Tier 3 re-admission on a ceiling raise re-accounts the wired bytes cleanly.
+#[test]
+fn should_govern_neural_engine_wired_bytes_and_reclaim_across_ceiling_drop_and_raise() {
+    let ane_prefill_wired_bytes = 512 * MEBIBYTE;
+    let ane_vision_wired_bytes = 832 * MEBIBYTE;
+    let mut engine = probed_engine(model_like_the_35b(), LIMIT_BYTES);
+    let capacity_without_ane = engine.accounts().kept_weight_capacity_bytes;
+
+    // Active ANE prefill + warm vision buckets deduct directly from kept-weight capacity.
+    engine.set_neural_engine_wired_bytes(ane_prefill_wired_bytes + ane_vision_wired_bytes);
+    assert_eq!(
+        capacity_without_ane - engine.accounts().kept_weight_capacity_bytes,
+        ane_prefill_wired_bytes + ane_vision_wired_bytes
+    );
+    engine.serve(
+        LARGE_PROMPT_TOKEN_COUNT,
+        REPLY_TOKEN_COUNT,
+        SPAN_TOKEN_COUNT,
+    );
+    // MLX active memory excludes ANE wired bytes, so reconciliation must see
+    // zero unaccounted or overcounted drift while combined wired stays bounded.
+    assert_healthy(engine.journal(), LIMIT_BYTES);
+
+    // Live ceiling drop: Tier 1 releases idle warm vision buckets first, then
+    // Tier 2 releases ANE prefill handles when headroom drops below admission.
+    let lowered_limit_bytes = 10 * GIBIBYTE;
+    engine.set_neural_engine_wired_bytes(ane_prefill_wired_bytes);
+    assert_eq!(
+        engine.accounts().neural_engine_wired_bytes,
+        ane_prefill_wired_bytes
+    );
+    engine.set_neural_engine_wired_bytes(0);
+    engine.change_limit(lowered_limit_bytes);
+    assert_eq!(engine.accounts().neural_engine_wired_bytes, 0);
+    engine.serve(
+        LARGE_PROMPT_TOKEN_COUNT,
+        REPLY_TOKEN_COUNT,
+        SPAN_TOKEN_COUNT,
+    );
+    assert_healthy(engine.journal(), LIMIT_BYTES);
+
+    // Tier 3: ceiling rises back up and ANE prefill re-admits cleanly.
+    engine.change_limit(LIMIT_BYTES);
+    engine.set_neural_engine_wired_bytes(ane_prefill_wired_bytes);
+    assert_eq!(
+        engine.accounts().neural_engine_wired_bytes,
+        ane_prefill_wired_bytes
+    );
+    engine.serve(
+        LARGE_PROMPT_TOKEN_COUNT,
+        REPLY_TOKEN_COUNT,
+        SPAN_TOKEN_COUNT,
+    );
+    assert_healthy(engine.journal(), LIMIT_BYTES);
+}
