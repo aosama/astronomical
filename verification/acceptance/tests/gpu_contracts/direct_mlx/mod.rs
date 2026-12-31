@@ -17,6 +17,7 @@ mod astro_ssd_prompt_cache_startup_cleanup_evidence;
 mod astro_ssd_prompt_cache_state_bridge;
 mod astro_ssd_prompt_cache_visual_embeddings;
 mod attention;
+mod cross_family_isolation;
 mod dflash_drafter_context_slab;
 mod dflash_drafter_reference;
 mod flux2_klein;
