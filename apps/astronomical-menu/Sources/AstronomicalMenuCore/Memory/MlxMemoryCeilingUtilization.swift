@@ -24,6 +24,10 @@ struct MlxMemoryCeilingUtilization: Codable, Equatable {
   /// Room kept free for the mlx buffer cache. Absent from engines that do
   /// not report it.
   var reservedMlxBufferCacheBytes: UInt64?
+  /// Active Apple Neural Engine wired program and IOSurface bytes governed
+  /// under the single memory ceiling (#3002). Absent from engines that do not
+  /// report it.
+  var reservedNeuralEngineWiredBytes: UInt64?
 
   enum CodingKeys: String, CodingKey {
     case unusedHeadroomBytes = "unused_headroom_bytes"
@@ -36,6 +40,7 @@ struct MlxMemoryCeilingUtilization: Codable, Equatable {
     case unneededHeadroomBytes = "unneeded_headroom_bytes"
     case reservedSystemWiredCeilingBytes = "reserved_system_wired_ceiling_bytes"
     case reservedMlxBufferCacheBytes = "reserved_mlx_buffer_cache_bytes"
+    case reservedNeuralEngineWiredBytes = "reserved_neural_engine_wired_bytes"
   }
 }
 
@@ -85,7 +90,8 @@ struct MlxHeadroomSplit: Equatable {
       utilization.unseatedExpertEntitlementBytes
         + (utilization.unneededHeadroomBytes ?? 0)
         + (utilization.reservedSystemWiredCeilingBytes ?? 0)
-        + (utilization.reservedMlxBufferCacheBytes ?? 0),
+        + (utilization.reservedMlxBufferCacheBytes ?? 0)
+        + (utilization.reservedNeuralEngineWiredBytes ?? 0),
       utilization.reservedContextGrowthBytes,
       utilization.reservedActivationAndWorkspaceBytes,
       utilization.reservedModelCoreSlackBytes,

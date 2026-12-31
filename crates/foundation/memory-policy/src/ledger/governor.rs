@@ -307,6 +307,18 @@ impl MemoryGovernor {
         self.ledger.change_limit(limit_bytes).map(capacity_of)
     }
 
+    /// Updates the live wired bytes of attached Apple Neural Engine programs
+    /// and IOSurfaces governed under the single ceiling (#3002).
+    pub fn set_neural_engine_wired_bytes(
+        &mut self,
+        neural_engine_wired_bytes: u64,
+    ) -> KeptWeightCapacity {
+        capacity_of(
+            self.ledger
+                .set_neural_engine_wired_bytes(neural_engine_wired_bytes),
+        )
+    }
+
     /// A request starts in `phase` with this much stored state to hold: for
     /// a prompt, what the whole prompt will occupy once it is read.
     pub fn start_request(&mut self, phase: LedgerPhase, context_bytes: u64) -> KeptWeightCapacity {

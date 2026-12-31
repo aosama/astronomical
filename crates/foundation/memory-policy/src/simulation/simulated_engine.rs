@@ -135,6 +135,15 @@ impl SimulatedEngine {
         self.trim_kept_layers_to(capacity);
     }
 
+    /// Updates active Apple Neural Engine wired program bytes under the ledger
+    /// ceiling without adding them to MLX active memory (#3002).
+    pub(crate) fn set_neural_engine_wired_bytes(&mut self, neural_engine_wired_bytes: u64) {
+        let capacity = self
+            .governor
+            .set_neural_engine_wired_bytes(neural_engine_wired_bytes);
+        self.trim_kept_layers_to(capacity);
+    }
+
     /// Declares a real allocation outside the normal pattern.
     pub(crate) fn grant_lease(&mut self, purpose: LeasePurpose, lease_bytes: u64) -> LeaseId {
         let (lease_id, capacity) = self.governor.grant_lease(purpose, lease_bytes);

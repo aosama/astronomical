@@ -67,6 +67,7 @@ For a sparse model being streamed, the memory limit a person sets is divided as:
 
 ```
 limit = core weights that always stay in memory
+      + active Apple Neural Engine wired programs (`neural_engine_wired_bytes`)
       + the conversation's stored state
       + mlx_working_buffers for one step
       + room for the mlx_buffer_cache (while a reply is written)

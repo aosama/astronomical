@@ -50,12 +50,32 @@ impl TextMlxMemoryLimitHooks for Qwen3_5EngineState {
             model.set_retained_idle_context_bytes(0);
             model.govern_settle_context_bytes(self.core.total_context_payload_bytes());
         }
+        let previous_mlx_memory_ceiling_bytes = self
+            .core
+            .model
+            .as_ref()
+            .ok_or_else(mlx_memory_ceiling_change_before_load_error)?
+            .mlx_active_memory_ceiling_bytes();
         let ceiling_result = self
             .core
             .model
             .as_mut()
             .ok_or_else(mlx_memory_ceiling_change_before_load_error)?
             .update_mlx_memory_limit(requested_mlx_memory_ceiling_bytes, request_is_running)?;
+        if let Some(model) = self.core.model.as_mut() {
+            // Run ordered Tier 1/2/3 Apple Neural Engine reclamation or
+            // automatic re-admission only after the live ceiling change sticks,
+            // then sync `neural_engine_wired_bytes` into `MemoryLedger` (#3002).
+            self.neural_engine_prefill
+                .govern_live_memory_ceiling_change(
+                    model,
+                    &self.core.chunking,
+                    previous_mlx_memory_ceiling_bytes,
+                    requested_mlx_memory_ceiling_bytes,
+                    request_is_running,
+                );
+            model.sync_neural_engine_wired_bytes();
+        }
         self.reconcile_parallel_slot_budget_for_loaded_model();
         Ok(ceiling_result)
     }

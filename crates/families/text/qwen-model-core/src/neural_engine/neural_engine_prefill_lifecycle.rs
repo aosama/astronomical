@@ -9,6 +9,9 @@ use std::path::PathBuf;
 
 use engine_core::inference_engine::LoadProgressReporter;
 use ipc_protocol::{NeuralEnginePrefillStatus, WorkerChunkingConfiguration};
+use memory_policy::neural_engine_admission::{
+    TieredNeuralEngineReclamationInputs, plan_tiered_neural_engine_reclamation,
+};
 
 use super::neural_engine_host::NeuralEngineHost;
 use super::neural_engine_prefill_loading::{
@@ -16,6 +19,14 @@ use super::neural_engine_prefill_loading::{
     begin_neural_engine_prefill_preparation,
 };
 use super::neural_engine_program_settlement::settle_neural_engine_programs;
+
+const MEMORY_CEILING_STAND_DOWN_REASON: &str = "Apple Neural Engine prefill stood down after the active memory limit dropped; it will re-enable automatically if the limit rises";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum PendingCeilingAction {
+    StandDownForMemoryCeiling,
+    ReAdmitAfterMemoryCeilingRaise,
+}
 
 pub struct NeuralEnginePrefillLifecycle {
     /// Where this model revision's compiled programs are kept between loads;
@@ -26,6 +37,18 @@ pub struct NeuralEnginePrefillLifecycle {
     /// The programs still on their way to the loaded model, which serves on
     /// the GPU until they arrive.
     preparation: Option<NeuralEnginePrefillPreparation>,
+    /// Status transition queued by a live memory-ceiling stand-down or
+    /// re-admission, emitted on the worker's immediate `advance` poll (#3002).
+    pending_status_report: Option<NeuralEnginePrefillStatus>,
+    /// True once Tier 2 stood down ANE prefill due to a lowered memory ceiling,
+    /// enabling automatic Tier 3 re-admission if the ceiling later rises (#3002).
+    stood_down_for_memory_ceiling: bool,
+    /// Saved program bytes from a dense ANE set that stood down under Tier 2 so
+    /// Tier 3 knows the admission threshold even after handles were released.
+    stood_down_program_bytes_hint: u64,
+    /// Deferred Tier 2 or Tier 3 action when a live ceiling change landed while
+    /// a request was actively borrowing the model (#3002).
+    pending_ceiling_action: Option<PendingCeilingAction>,
 }
 
 impl NeuralEnginePrefillLifecycle {
@@ -35,6 +58,10 @@ impl NeuralEnginePrefillLifecycle {
             astro_neural_engine_program_cache_directory,
             status: NeuralEnginePrefillStatus::Off,
             preparation: None,
+            pending_status_report: None,
+            stood_down_for_memory_ceiling: false,
+            stood_down_program_bytes_hint: 0,
+            pending_ceiling_action: None,
         }
     }
 
@@ -81,11 +108,103 @@ impl NeuralEnginePrefillLifecycle {
                 progress_reporter,
             )
         {
+            self.stood_down_for_memory_ceiling = false;
+            self.pending_ceiling_action = None;
             self.status = thermal_status;
             self.preparation = None;
             return;
         }
+        self.stood_down_for_memory_ceiling = false;
+        self.pending_ceiling_action = None;
         self.begin(host, chunking);
+    }
+
+    /// Runs the 3-tier Apple Neural Engine reclamation / re-admission policy on
+    /// a live `maximum_mlx_memory_gb` change (#3002).
+    pub fn govern_live_memory_ceiling_change(
+        &mut self,
+        host: &mut dyn NeuralEngineHost,
+        chunking: &WorkerChunkingConfiguration,
+        previous_ceiling_bytes: u64,
+        new_ceiling_bytes: u64,
+        request_is_running: bool,
+    ) {
+        let prefill_currently_attached = host
+            .model_base()
+            .has_attached_neural_engine_prefill_handles()
+            || self.preparation.is_some();
+        let prefill_program_bytes = host
+            .model_base()
+            .neural_engine_prefill_admission_program_bytes()
+            .max(self.stood_down_program_bytes_hint);
+        let plan = plan_tiered_neural_engine_reclamation(TieredNeuralEngineReclamationInputs {
+            previous_ceiling_bytes,
+            new_ceiling_bytes,
+            prefill_enabled_by_config: chunking.is_neural_engine_prefill_enabled(),
+            prefill_currently_attached,
+            prefill_stood_down_for_memory_ceiling: self.stood_down_for_memory_ceiling,
+            resident_model_payload_bytes: host.model_payload_bytes_in_memory(),
+            one_chunk_state_bytes: 0,
+            prefill_program_bytes,
+        });
+        if plan.release_idle_vision_and_slab_pools {
+            let _ = host.model_base_mut().trim_idle_neural_engine_tier1_memory();
+        }
+        if plan.release_prefill_handles_to_gpu.is_some() {
+            self.stood_down_program_bytes_hint = prefill_program_bytes;
+            if request_is_running {
+                host.model_base().set_all_neural_engine_prefill_paused(true);
+                self.pending_ceiling_action = Some(PendingCeilingAction::StandDownForMemoryCeiling);
+            } else {
+                self.apply_tier2_stand_down(host);
+            }
+            return;
+        }
+        if plan.readmit_prefill_from_cache {
+            if request_is_running {
+                self.pending_ceiling_action =
+                    Some(PendingCeilingAction::ReAdmitAfterMemoryCeilingRaise);
+            } else {
+                self.apply_tier3_readmission(host, chunking);
+            }
+        }
+    }
+
+    fn apply_tier2_stand_down(&mut self, host: &mut dyn NeuralEngineHost) {
+        self.preparation = None;
+        self.pending_ceiling_action = None;
+        let released = host
+            .model_base_mut()
+            .release_all_neural_engine_prefill_handles();
+        tracing::info!(
+            released_handles = released,
+            "stood down Apple Neural Engine prefill handles after live memory ceiling drop"
+        );
+        self.stood_down_for_memory_ceiling = true;
+        let new_status = NeuralEnginePrefillStatus::Unavailable {
+            reason: MEMORY_CEILING_STAND_DOWN_REASON.to_owned(),
+        };
+        if self.status != new_status {
+            self.status = new_status.clone();
+            self.pending_status_report = Some(new_status);
+        }
+    }
+
+    fn apply_tier3_readmission(
+        &mut self,
+        host: &mut dyn NeuralEngineHost,
+        chunking: &WorkerChunkingConfiguration,
+    ) {
+        self.pending_ceiling_action = None;
+        let previous_status = self.status.clone();
+        let silent_reporter = LoadProgressReporter::from_optional_sender(None);
+        self.begin_for_model(host, chunking, &silent_reporter);
+        if matches!(self.status, NeuralEnginePrefillStatus::Unavailable { .. }) {
+            self.stood_down_for_memory_ceiling = true;
+        }
+        if self.status != previous_status {
+            self.pending_status_report = Some(self.status.clone());
+        }
     }
 
     /// A request's start and every forward say so on the owner thread, which
@@ -97,21 +216,57 @@ impl NeuralEnginePrefillLifecycle {
         }
     }
 
-    /// Moves the programs one step along, or settles what the last request
-    /// learned about programs already running, and returns a status a reader
-    /// has not yet seen. Only called while no request is active, which is
-    /// when programs can be released.
+    /// Moves the programs one step along, executes any deferred live-ceiling
+    /// Tier 2/3 action, or settles what the last request learned about programs
+    /// already running, and returns a status a reader has not yet seen. Only
+    /// called while no request is active, which is when programs can be
+    /// released or re-admitted.
     pub fn advance(
         &mut self,
         host: &mut dyn NeuralEngineHost,
+        chunking: &WorkerChunkingConfiguration,
     ) -> Option<NeuralEnginePrefillStatus> {
-        let Some(preparation) = self.preparation.as_mut() else {
+        self.take_pending_ceiling_status(host, chunking)
+            .or_else(|| self.advance_preparation_or_settle(host))
+    }
+
+    fn take_pending_ceiling_status(
+        &mut self,
+        host: &mut dyn NeuralEngineHost,
+        chunking: &WorkerChunkingConfiguration,
+    ) -> Option<NeuralEnginePrefillStatus> {
+        match self.pending_ceiling_action.take() {
+            Some(PendingCeilingAction::StandDownForMemoryCeiling) => {
+                self.apply_tier2_stand_down(host);
+            }
+            Some(PendingCeilingAction::ReAdmitAfterMemoryCeilingRaise) => {
+                self.apply_tier3_readmission(host, chunking);
+            }
+            None => {}
+        }
+        self.pending_status_report.take()
+    }
+
+    fn advance_preparation_or_settle(
+        &mut self,
+        host: &mut dyn NeuralEngineHost,
+    ) -> Option<NeuralEnginePrefillStatus> {
+        if self.preparation.is_some() {
+            self.advance_active_preparation(host)
+        } else {
             let settled_status =
                 settle_neural_engine_programs(host.model_base_mut(), &self.status)?;
             self.status = settled_status.clone();
-            return Some(settled_status);
-        };
-        let reported_status = match preparation.advance(host) {
+            Some(settled_status)
+        }
+    }
+
+    fn advance_active_preparation(
+        &mut self,
+        host: &mut dyn NeuralEngineHost,
+    ) -> Option<NeuralEnginePrefillStatus> {
+        let step = self.preparation.as_mut()?.advance(host);
+        let reported_status = match step {
             NeuralEnginePreparationStep::Unchanged => return None,
             NeuralEnginePreparationStep::Progressed(status) => status,
             NeuralEnginePreparationStep::ReadyToFinish => self.preparation.take()?.finish(),

@@ -22,6 +22,7 @@ fn inputs_at(limit_bytes: u64) -> AccountInputs {
         limit_bytes,
         model_shape: MODEL_SHAPE,
         context_bytes: GIBIBYTE / 2,
+        neural_engine_wired_bytes: 0,
         phase: READING,
         mlx_working_buffer_reserve: MlxWorkingBufferReserve::Measured(GIBIBYTE),
         lease_bytes: 0,
@@ -326,4 +327,34 @@ fn should_ignore_prompt_stream_slot_override_outside_reading_prompt() {
         MODEL_SHAPE.writing_reply_stream_slot_bytes
     );
     assert_accounts_add_up(accounts);
+}
+
+#[test]
+fn should_deduct_neural_engine_wired_bytes_from_kept_weight_capacity_and_stable_shortfall() {
+    let without_ane = compose_accounts(inputs_at(16 * GIBIBYTE));
+    let ane_bytes = GIBIBYTE / 2;
+    let with_ane = compose_accounts(AccountInputs {
+        neural_engine_wired_bytes: ane_bytes,
+        ..inputs_at(16 * GIBIBYTE)
+    });
+    assert_eq!(with_ane.neural_engine_wired_bytes, ane_bytes);
+    assert_eq!(
+        without_ane.kept_weight_capacity_bytes - with_ane.kept_weight_capacity_bytes,
+        ane_bytes
+    );
+    assert_eq!(
+        with_ane.set_aside_bytes() - without_ane.set_aside_bytes(),
+        ane_bytes
+    );
+    assert_accounts_add_up(with_ane);
+
+    // Boundary: when ANE wired bytes push fixed accounts above the limit,
+    // stable_shortfall_bytes reflects the exact excess without wrapping.
+    let tight_with_ane = compose_accounts(AccountInputs {
+        neural_engine_wired_bytes: 2 * GIBIBYTE,
+        ..inputs_at(4 * GIBIBYTE)
+    });
+    assert!(tight_with_ane.stable_shortfall_bytes() > 0);
+    assert_eq!(tight_with_ane.kept_weight_capacity_bytes, 0);
+    assert_accounts_add_up(tight_with_ane);
 }

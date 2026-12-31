@@ -10,6 +10,10 @@ pub struct WorkerMemoryLedgerSnapshot {
     pub limit_bytes: u64,
     pub core_weight_bytes: u64,
     pub context_bytes: u64,
+    /// Active Apple Neural Engine wired program and IOSurface bytes governed
+    /// under the single memory ceiling (#3002). Held outside MLX's allocator.
+    #[serde(default)]
+    pub neural_engine_wired_bytes: u64,
     pub mlx_working_buffer_bytes: u64,
     /// Room kept free for the `mlx_buffer_cache` while a reply is written.
     pub mlx_buffer_cache_bytes: u64,

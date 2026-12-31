@@ -37,6 +37,7 @@ pub struct MemoryLedger {
     limit_bytes: u64,
     model_shape: ModelMemoryShape,
     context_bytes: u64,
+    neural_engine_wired_bytes: u64,
     phase: LedgerPhase,
     mlx_working_buffers: MlxWorkingBufferMeasurements,
     leases: LeaseBook,
@@ -67,6 +68,7 @@ impl MemoryLedger {
             limit_bytes,
             model_shape,
             context_bytes: 0,
+            neural_engine_wired_bytes: 0,
             phase: LedgerPhase::Idle,
             mlx_working_buffers: MlxWorkingBufferMeasurements::default(),
             leases: LeaseBook::default(),
@@ -85,6 +87,7 @@ impl MemoryLedger {
             limit_bytes: self.limit_bytes,
             model_shape: self.model_shape,
             context_bytes: self.context_bytes,
+            neural_engine_wired_bytes: self.neural_engine_wired_bytes,
             phase: self.phase,
             mlx_working_buffer_reserve: self.mlx_working_buffers.reserve_for(self.phase),
             lease_bytes: self.leases.held_bytes(),
@@ -102,6 +105,7 @@ impl MemoryLedger {
             limit_bytes: self.limit_bytes,
             model_shape: self.model_shape,
             context_bytes,
+            neural_engine_wired_bytes: self.neural_engine_wired_bytes,
             phase,
             mlx_working_buffer_reserve: self.mlx_working_buffers.reserve_for(phase),
             lease_bytes: self.leases.held_bytes(),
@@ -128,6 +132,21 @@ impl MemoryLedger {
         }
         self.limit_bytes = limit_bytes;
         Ok(self.accounts())
+    }
+
+    /// Updates the live wired footprint of active Apple Neural Engine programs
+    /// and IOSurfaces governed under this ceiling (#3002).
+    ///
+    /// Excluded from MLX active-memory reconciliation because Core ML wires
+    /// ANE programs outside MLX's Metal allocator, while still deducting from
+    /// `astro_expert_cache` capacity and `unassigned_bytes` so combined wired
+    /// memory stays under the configured ceiling.
+    pub fn set_neural_engine_wired_bytes(
+        &mut self,
+        neural_engine_wired_bytes: u64,
+    ) -> LedgerAccounts {
+        self.neural_engine_wired_bytes = neural_engine_wired_bytes;
+        self.accounts()
     }
 
     /// A request starts with this much stored state to hold.

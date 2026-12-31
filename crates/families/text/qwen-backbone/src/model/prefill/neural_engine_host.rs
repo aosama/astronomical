@@ -86,21 +86,40 @@ impl Qwen3_5TextModel {
 
     /// Decides whether the coming prompt span uses the programs.
     ///
-    /// The memory ledger has already set aside everything this model needs
-    /// at the limit in force, and what is left over once every weight is
-    /// kept is its unassigned room. The programs' memory is outside MLX's,
-    /// so a span uses them only while they fit in that room.
+    /// The memory ledger already accounts for `neural_engine_wired_bytes`
+    /// under `limit_bytes`, so subtract it when computing MLX's own projected
+    /// peak before `chunk_fits_beside_programs` adds `program_bytes` (#3002).
     pub fn decide_neural_engine_for_prompt_span(&self, span_token_count: usize) {
         let Some(ledger_reading) = self.latest_memory_ledger_reading() else {
             return;
         };
         let ledger_accounts = ledger_reading.accounts;
+        let projected_mlx_peak_bytes = ledger_accounts
+            .limit_bytes
+            .saturating_sub(ledger_accounts.unassigned_bytes)
+            .saturating_sub(ledger_accounts.neural_engine_wired_bytes);
         self.base.decide_neural_engine_for_chunk(
             span_token_count,
-            ledger_accounts
-                .limit_bytes
-                .saturating_sub(ledger_accounts.unassigned_bytes),
+            projected_mlx_peak_bytes,
             ledger_accounts.limit_bytes,
         );
+    }
+
+    /// Synchronizes live attached Apple Neural Engine wired program and
+    /// IOSurface bytes into `MemoryLedger::neural_engine_wired_bytes` and
+    /// applies the resulting `astro_expert_cache` capacity when changed (#3002).
+    pub fn sync_neural_engine_wired_bytes(&self) {
+        let active_wired_bytes = self.base.active_neural_engine_wired_bytes();
+        let updated_capacity = {
+            let mut memory_governor = self.governed_memory.governor.borrow_mut();
+            let Some(memory_governor) = memory_governor.as_mut() else {
+                return;
+            };
+            if memory_governor.accounts().neural_engine_wired_bytes == active_wired_bytes {
+                return;
+            }
+            memory_governor.set_neural_engine_wired_bytes(active_wired_bytes)
+        };
+        self.apply_kept_weight_capacity(updated_capacity);
     }
 }

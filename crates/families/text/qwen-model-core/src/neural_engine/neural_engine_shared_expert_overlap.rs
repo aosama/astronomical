@@ -165,6 +165,10 @@ impl AsyncOverlapCore {
         self.async_runner.release_loaded_layers()
     }
 
+    pub(crate) fn clear_output_slab_pool(&self) {
+        self.output_slab_pool.clear();
+    }
+
     pub(crate) fn set_paused(&self, is_paused: bool) {
         self.is_paused.store(is_paused, Ordering::Relaxed);
     }
@@ -428,6 +432,10 @@ macro_rules! delegate_async_overlap_common_trait_methods {
 
         fn release_loaded_layers(&self) -> usize {
             self.core.release_loaded_layers()
+        }
+
+        fn clear_output_slab_pool(&self) {
+            self.core.clear_output_slab_pool();
         }
 
         fn set_paused(&self, is_paused: bool) {

@@ -44,6 +44,9 @@ pub struct MemoryReserveSnapshot {
     /// Room kept free for the `mlx_buffer_cache`, so a finished step's
     /// buffers can be reused. It is not active memory.
     pub mlx_buffer_cache_bytes: u64,
+    /// Active Apple Neural Engine wired program and IOSurface bytes governed
+    /// under the ceiling (#3002). Held outside MLX's allocator.
+    pub neural_engine_wired_bytes: u64,
 }
 
 impl MemoryReserveSnapshot {
@@ -69,6 +72,7 @@ impl MemoryReserveSnapshot {
             retained_expert_budget_bytes: accounts.kept_weight_capacity_bytes,
             system_wired_reserve_bytes: accounts.system_wired_reserve_bytes,
             mlx_buffer_cache_bytes: accounts.mlx_buffer_cache_bytes,
+            neural_engine_wired_bytes: accounts.neural_engine_wired_bytes,
         }
     }
 
@@ -90,6 +94,7 @@ impl MemoryReserveSnapshot {
             retained_expert_budget_bytes: 0,
             system_wired_reserve_bytes: 0,
             mlx_buffer_cache_bytes: 0,
+            neural_engine_wired_bytes: 0,
         }
     }
 }

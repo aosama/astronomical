@@ -109,10 +109,13 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
         }
     }
 
-    /// A request can find that running programs failed or slow the model down, and they
-    /// can only be released with no request active. An error here means the owner thread
-    /// is gone, which the next command will report.
-    async fn report_what_the_last_request_settled<WriteTransport>(
+    /// A request can find that running programs failed or slow the model down,
+    /// or a live memory-ceiling move can stand down / re-admit ANE prefill
+    /// programs (#3002), and they report their new status here. An error here
+    /// means the owner thread is gone, which the next command will report.
+    pub(in crate::engine_backed_worker) async fn report_what_the_last_request_settled<
+        WriteTransport,
+    >(
         &mut self,
         event_writer: &mut ProtocolWriter<WriteTransport>,
     ) -> Result<(), WorkerRuntimeError>
@@ -127,6 +130,10 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
             .advance_neural_engine_preparation()
             .await
         {
+            self.is_neural_engine_preparation_running = matches!(
+                neural_engine_prefill,
+                NeuralEnginePrefillStatus::Preparing { .. }
+            );
             event_writer
                 .send_event(&WorkerEvent::NeuralEnginePrefillChanged {
                     neural_engine_prefill,

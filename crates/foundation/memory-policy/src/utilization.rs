@@ -70,6 +70,9 @@ pub struct MemoryCeilingUtilization {
     pub reserved_system_wired_ceiling_bytes: u64,
     /// Room kept free for the `mlx_buffer_cache`. It is not active memory.
     pub reserved_mlx_buffer_cache_bytes: u64,
+    /// Active Apple Neural Engine wired program and IOSurface bytes governed
+    /// under the ceiling (#3002). Held outside MLX's allocator.
+    pub reserved_neural_engine_wired_bytes: u64,
     /// Headroom not accounted for by any owner named above.
     pub unexplained_headroom_bytes: u64,
     /// Headroom an owner consumed beyond its reserve. Nonzero means a named
@@ -100,6 +103,7 @@ impl MemoryCeilingUtilization {
             unneeded_headroom_bytes: 0,
             reserved_system_wired_ceiling_bytes: 0,
             reserved_mlx_buffer_cache_bytes: 0,
+            reserved_neural_engine_wired_bytes: 0,
             unexplained_headroom_bytes: 0,
             owner_overrun_bytes,
         }
@@ -145,10 +149,11 @@ impl MemoryCeilingUtilization {
             .saturating_add(budget_snapshot.complete_layer_stream_slot_bytes)
             .saturating_sub(unattributed_active_bytes);
         let unneeded_headroom_bytes = budget_snapshot.unneeded_bytes;
-        // Both are room the ledger leaves unused on purpose. They are not
-        // active memory, so each contributes its whole reserve.
+        // Non-MLX reserves left out of active memory on purpose: each
+        // contributes its full reserve so headroom stays fully explained.
         let reserved_system_wired_ceiling_bytes = budget_snapshot.system_wired_reserve_bytes;
         let reserved_mlx_buffer_cache_bytes = budget_snapshot.mlx_buffer_cache_bytes;
+        let reserved_neural_engine_wired_bytes = budget_snapshot.neural_engine_wired_bytes;
         let unseated_expert_entitlement_bytes = budget_snapshot
             .retained_expert_budget_bytes
             .saturating_sub(active_breakdown.expert_payload_bytes);
@@ -158,7 +163,8 @@ impl MemoryCeilingUtilization {
             .saturating_add(unseated_expert_entitlement_bytes)
             .saturating_add(unneeded_headroom_bytes)
             .saturating_add(reserved_system_wired_ceiling_bytes)
-            .saturating_add(reserved_mlx_buffer_cache_bytes);
+            .saturating_add(reserved_mlx_buffer_cache_bytes)
+            .saturating_add(reserved_neural_engine_wired_bytes);
         let unexplained_headroom_bytes = unused_headroom_bytes.saturating_sub(named_headroom_bytes);
         // Clamping a negative term to zero inflates the named total above what
         // the headroom can explain. That excess is the overrun, and reporting
@@ -175,6 +181,7 @@ impl MemoryCeilingUtilization {
             unneeded_headroom_bytes,
             reserved_system_wired_ceiling_bytes,
             reserved_mlx_buffer_cache_bytes,
+            reserved_neural_engine_wired_bytes,
             unexplained_headroom_bytes,
             owner_overrun_bytes,
         }
@@ -224,6 +231,7 @@ mod tests {
             retained_expert_budget_bytes,
             system_wired_reserve_bytes: 0,
             mlx_buffer_cache_bytes: 0,
+            neural_engine_wired_bytes: 0,
         }
     }
 
@@ -341,6 +349,7 @@ mod tests {
             unneeded_bytes: 0,
             system_wired_reserve_bytes: 0,
             mlx_buffer_cache_bytes: 0,
+            neural_engine_wired_bytes: 0,
             retained_expert_budget_bytes: 25 * GIGABYTE
                 - model_core_payload_bytes
                 - GIGABYTE
@@ -396,27 +405,40 @@ mod tests {
         );
     }
 
+    fn core_only_utilization(
+        ceiling_gb: u64,
+        core_gb: u64,
+        activation_gb: u64,
+        unneeded_gb: u64,
+        system_wired_gb: u64,
+        mlx_buffer_cache_gb: u64,
+        neural_engine_wired_gb: u64,
+    ) -> MemoryCeilingUtilization {
+        let budget = MemoryReserveSnapshot {
+            mlx_active_memory_ceiling_bytes: ceiling_gb * GIGABYTE,
+            model_core_payload_bytes: core_gb * GIGABYTE,
+            context_window_reserve_bytes: 0,
+            activation_headroom_bytes: activation_gb * GIGABYTE,
+            complete_layer_stream_slot_bytes: 0,
+            unneeded_bytes: unneeded_gb * GIGABYTE,
+            retained_expert_budget_bytes: 0,
+            system_wired_reserve_bytes: system_wired_gb * GIGABYTE,
+            mlx_buffer_cache_bytes: mlx_buffer_cache_gb * GIGABYTE,
+            neural_engine_wired_bytes: neural_engine_wired_gb * GIGABYTE,
+        };
+        let breakdown = MlxActiveMemoryBreakdown {
+            expert_payload_bytes: 0,
+            model_core_payload_bytes: core_gb * GIGABYTE,
+            context_state_payload_bytes: 0,
+        };
+        MemoryCeilingUtilization::compose(budget, core_gb * GIGABYTE, breakdown)
+    }
+
     #[test]
     fn should_report_room_nothing_needs_apart_from_any_reserve() {
         // A model that fits under a far larger limit: 5 GB in use of 36 GB,
         // 1 GB of working room set aside, 30 GB that nothing needs.
-        let budget = MemoryReserveSnapshot {
-            mlx_active_memory_ceiling_bytes: 36 * GIGABYTE,
-            model_core_payload_bytes: 5 * GIGABYTE,
-            context_window_reserve_bytes: 0,
-            activation_headroom_bytes: GIGABYTE,
-            complete_layer_stream_slot_bytes: 0,
-            unneeded_bytes: 30 * GIGABYTE,
-            retained_expert_budget_bytes: 0,
-            system_wired_reserve_bytes: 0,
-            mlx_buffer_cache_bytes: 0,
-        };
-        let breakdown = MlxActiveMemoryBreakdown {
-            expert_payload_bytes: 0,
-            model_core_payload_bytes: 5 * GIGABYTE,
-            context_state_payload_bytes: 0,
-        };
-        let utilization = MemoryCeilingUtilization::compose(budget, 5 * GIGABYTE, breakdown);
+        let utilization = core_only_utilization(36, 5, 1, 30, 0, 0, 0);
 
         assert_eq!(utilization.unneeded_headroom_bytes, 30 * GIGABYTE);
         assert_eq!(
@@ -428,23 +450,7 @@ mod tests {
 
     #[test]
     fn should_report_no_unneeded_room_when_the_limit_is_fully_assigned() {
-        let budget = MemoryReserveSnapshot {
-            mlx_active_memory_ceiling_bytes: 10 * GIGABYTE,
-            model_core_payload_bytes: 5 * GIGABYTE,
-            context_window_reserve_bytes: 0,
-            activation_headroom_bytes: 5 * GIGABYTE,
-            complete_layer_stream_slot_bytes: 0,
-            unneeded_bytes: 0,
-            retained_expert_budget_bytes: 0,
-            system_wired_reserve_bytes: 0,
-            mlx_buffer_cache_bytes: 0,
-        };
-        let breakdown = MlxActiveMemoryBreakdown {
-            expert_payload_bytes: 0,
-            model_core_payload_bytes: 5 * GIGABYTE,
-            context_state_payload_bytes: 0,
-        };
-        let utilization = MemoryCeilingUtilization::compose(budget, 5 * GIGABYTE, breakdown);
+        let utilization = core_only_utilization(10, 5, 5, 0, 0, 0, 0);
 
         assert_eq!(utilization.unneeded_headroom_bytes, 0);
         assert_eq!(
@@ -458,30 +464,25 @@ mod tests {
         // 4 GB of core in use under a 10 GB ceiling. 3 GB is spare, 2 GB is
         // left for the system's wired line, and 1 GB is room for the
         // mlx_buffer_cache. None of those three is active memory.
-        let budget = MemoryReserveSnapshot {
-            mlx_active_memory_ceiling_bytes: 10 * GIGABYTE,
-            model_core_payload_bytes: 4 * GIGABYTE,
-            context_window_reserve_bytes: 0,
-            activation_headroom_bytes: 0,
-            complete_layer_stream_slot_bytes: 0,
-            unneeded_bytes: 3 * GIGABYTE,
-            retained_expert_budget_bytes: 0,
-            system_wired_reserve_bytes: 2 * GIGABYTE,
-            mlx_buffer_cache_bytes: GIGABYTE,
-        };
-        let breakdown = MlxActiveMemoryBreakdown {
-            expert_payload_bytes: 0,
-            model_core_payload_bytes: 4 * GIGABYTE,
-            context_state_payload_bytes: 0,
-        };
-        let utilization = MemoryCeilingUtilization::compose(budget, 4 * GIGABYTE, breakdown);
+        let utilization = core_only_utilization(10, 4, 0, 3, 2, 1, 0);
 
         assert_eq!(
             utilization.reserved_system_wired_ceiling_bytes,
             2 * GIGABYTE
         );
         assert_eq!(utilization.reserved_mlx_buffer_cache_bytes, GIGABYTE);
+        assert_eq!(utilization.reserved_neural_engine_wired_bytes, 0);
         assert_eq!(utilization.unexplained_headroom_bytes, 0);
+        assert!(utilization.is_fully_explained(), "{utilization:?}");
+    }
+
+    #[test]
+    fn should_explain_neural_engine_wired_bytes_without_unexplained_headroom() {
+        let utilization = core_only_utilization(10, 4, 0, 5, 0, 0, 1);
+
+        assert_eq!(utilization.reserved_neural_engine_wired_bytes, GIGABYTE);
+        assert_eq!(utilization.unexplained_headroom_bytes, 0);
+        assert_eq!(utilization.owner_overrun_bytes, 0);
         assert!(utilization.is_fully_explained(), "{utilization:?}");
     }
 }

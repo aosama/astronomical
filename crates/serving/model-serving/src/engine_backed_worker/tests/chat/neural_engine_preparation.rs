@@ -47,6 +47,9 @@ struct PreparingEngine {
     scripted_steps: VecDeque<Option<NeuralEnginePrefillStatus>>,
     step_count: Arc<AtomicUsize>,
     owner_thread_has_stopped: bool,
+    /// What `update_mlx_memory_limit` returns when the daemon lowers or raises
+    /// the ceiling live; `None` keeps the default rejection.
+    live_ceiling_status_after_change: VecDeque<Option<NeuralEnginePrefillStatus>>,
 }
 
 impl InferenceEngine for PreparingEngine {
@@ -54,6 +57,21 @@ impl InferenceEngine for PreparingEngine {
 
     async fn load(&mut self) -> Result<EngineLoadResult, InferenceEngineError> {
         Ok(EngineLoadResult::new().with_neural_engine_prefill_status(self.status_at_load.clone()))
+    }
+
+    async fn update_mlx_memory_limit(
+        &mut self,
+        requested_mlx_memory_ceiling_bytes: u64,
+    ) -> Result<crate::MlxMemoryLimitAdjustment, InferenceEngineError> {
+        if let Some(next_status) = self.live_ceiling_status_after_change.pop_front() {
+            self.scripted_steps.push_front(next_status);
+        }
+        Ok(crate::MlxMemoryLimitAdjustment::resident(
+            requested_mlx_memory_ceiling_bytes,
+            requested_mlx_memory_ceiling_bytes,
+            1_024,
+            None,
+        ))
     }
 
     async fn advance_neural_engine_preparation(
@@ -134,8 +152,31 @@ fn engine_with_steps(
         scripted_steps: scripted_steps.into(),
         step_count: Arc::clone(&step_count),
         owner_thread_has_stopped: false,
+        live_ceiling_status_after_change: VecDeque::new(),
     };
     (engine, step_count)
+}
+
+struct SpawnedPreparingWorker {
+    daemon_reader: ProtocolReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>,
+    daemon_writer: ProtocolWriter<tokio::io::WriteHalf<tokio::io::DuplexStream>>,
+    worker_task: tokio::task::JoinHandle<Result<(), crate::WorkerRuntimeError>>,
+}
+
+fn spawn_preparing_worker(engine: PreparingEngine) -> SpawnedPreparingWorker {
+    let mut worker =
+        EngineBackedWorker::new(ScriptedChatProcessor::with_prompt_token_count(1), engine);
+    worker.machine_mlx_memory_ceiling_bytes = 48 * 1_073_741_824;
+    worker.effective_mlx_memory_ceiling_bytes = 36 * 1_073_741_824;
+    let (daemon_transport, worker_transport) = duplex(MAX_IPC_FRAME_BYTES * 2);
+    let (daemon_read, daemon_write) = split(daemon_transport);
+    let (worker_read, worker_write) = split(worker_transport);
+    let worker_task = tokio::spawn(worker.run(worker_read, worker_write));
+    SpawnedPreparingWorker {
+        daemon_reader: ProtocolReader::new(daemon_read),
+        daemon_writer: ProtocolWriter::new(daemon_write),
+        worker_task,
+    }
 }
 
 #[tokio::test]
@@ -144,34 +185,24 @@ async fn should_report_each_step_in_order_until_the_programs_are_engaged() {
         preparing(0),
         vec![None, Some(preparing(1)), None, Some(active())],
     );
-    let worker = EngineBackedWorker::new(ScriptedChatProcessor::with_prompt_token_count(1), engine);
-    let (daemon_transport, worker_transport) = duplex(MAX_IPC_FRAME_BYTES * 2);
-    let (daemon_read, _daemon_write) = split(daemon_transport);
-    let (worker_read, worker_write) = split(worker_transport);
-    let worker_task = tokio::spawn(worker.run(worker_read, worker_write));
-    let mut daemon_reader = ProtocolReader::new(daemon_read);
+    let mut spawned = spawn_preparing_worker(engine);
 
-    let prefill_statuses = prefill_statuses_through(&mut daemon_reader, &active()).await;
+    let prefill_statuses = prefill_statuses_through(&mut spawned.daemon_reader, &active()).await;
 
     assert_eq!(prefill_statuses, vec![preparing(0), preparing(1), active()]);
-    worker_task.abort();
+    spawned.worker_task.abort();
 }
 
 #[tokio::test]
 async fn should_stop_stepping_once_the_programs_are_settled() {
     let (engine, step_count) = engine_with_steps(preparing(0), vec![Some(active())]);
-    let worker = EngineBackedWorker::new(ScriptedChatProcessor::with_prompt_token_count(1), engine);
-    let (daemon_transport, worker_transport) = duplex(MAX_IPC_FRAME_BYTES * 2);
-    let (daemon_read, _daemon_write) = split(daemon_transport);
-    let (worker_read, worker_write) = split(worker_transport);
-    let worker_task = tokio::spawn(worker.run(worker_read, worker_write));
-    let mut daemon_reader = ProtocolReader::new(daemon_read);
-    prefill_statuses_through(&mut daemon_reader, &active()).await;
+    let mut spawned = spawn_preparing_worker(engine);
+    prefill_statuses_through(&mut spawned.daemon_reader, &active()).await;
 
     tokio::time::sleep(Duration::from_millis(300)).await;
 
     assert_eq!(step_count.load(Ordering::SeqCst), 1);
-    worker_task.abort();
+    spawned.worker_task.abort();
 }
 
 #[tokio::test]
@@ -182,14 +213,9 @@ async fn should_never_step_a_model_with_nothing_to_prepare() {
         },
         vec![Some(active())],
     );
-    let worker = EngineBackedWorker::new(ScriptedChatProcessor::with_prompt_token_count(1), engine);
-    let (daemon_transport, worker_transport) = duplex(MAX_IPC_FRAME_BYTES * 2);
-    let (daemon_read, _daemon_write) = split(daemon_transport);
-    let (worker_read, worker_write) = split(worker_transport);
-    let worker_task = tokio::spawn(worker.run(worker_read, worker_write));
-    let mut daemon_reader = ProtocolReader::new(daemon_read);
+    let mut spawned = spawn_preparing_worker(engine);
     prefill_statuses_through(
-        &mut daemon_reader,
+        &mut spawned.daemon_reader,
         &NeuralEnginePrefillStatus::Unavailable {
             reason: "only dense models are supported".to_owned(),
         },
@@ -199,24 +225,19 @@ async fn should_never_step_a_model_with_nothing_to_prepare() {
     tokio::time::sleep(Duration::from_millis(300)).await;
 
     assert_eq!(step_count.load(Ordering::SeqCst), 0);
-    worker_task.abort();
+    spawned.worker_task.abort();
 }
 
 #[tokio::test]
 async fn should_end_cleanly_when_the_daemon_leaves_during_a_preparation() {
     let (engine, _step_count) = engine_with_steps(preparing(0), Vec::new());
-    let worker = EngineBackedWorker::new(ScriptedChatProcessor::with_prompt_token_count(1), engine);
-    let (daemon_transport, worker_transport) = duplex(MAX_IPC_FRAME_BYTES * 2);
-    let (daemon_read, daemon_write) = split(daemon_transport);
-    let (worker_read, worker_write) = split(worker_transport);
-    let worker_task = tokio::spawn(worker.run(worker_read, worker_write));
-    let mut daemon_reader = ProtocolReader::new(daemon_read);
-    prefill_statuses_through(&mut daemon_reader, &preparing(0)).await;
+    let mut spawned = spawn_preparing_worker(engine);
+    prefill_statuses_through(&mut spawned.daemon_reader, &preparing(0)).await;
 
-    drop(daemon_write);
-    drop(daemon_reader);
+    drop(spawned.daemon_writer);
+    drop(spawned.daemon_reader);
 
-    timeout(STEP_LIMIT, worker_task)
+    timeout(STEP_LIMIT, spawned.worker_task)
         .await
         .expect("the worker should notice the daemon left")
         .expect("the worker task should not panic")
@@ -227,22 +248,18 @@ async fn should_end_cleanly_when_the_daemon_leaves_during_a_preparation() {
 async fn should_end_the_count_when_the_owner_thread_has_stopped() {
     let (mut engine, step_count) = engine_with_steps(preparing(0), Vec::new());
     engine.owner_thread_has_stopped = true;
-    let worker = EngineBackedWorker::new(ScriptedChatProcessor::with_prompt_token_count(1), engine);
-    let (daemon_transport, worker_transport) = duplex(MAX_IPC_FRAME_BYTES * 2);
-    let (daemon_read, _daemon_write) = split(daemon_transport);
-    let (worker_read, worker_write) = split(worker_transport);
-    let worker_task = tokio::spawn(worker.run(worker_read, worker_write));
-    let mut daemon_reader = ProtocolReader::new(daemon_read);
+    let mut spawned = spawn_preparing_worker(engine);
     let stopped_status = NeuralEnginePrefillStatus::Unavailable {
         reason: "the Neural Engine preparation stopped".to_owned(),
     };
 
-    let prefill_statuses = prefill_statuses_through(&mut daemon_reader, &stopped_status).await;
+    let prefill_statuses =
+        prefill_statuses_through(&mut spawned.daemon_reader, &stopped_status).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
 
     assert_eq!(prefill_statuses, vec![preparing(0), stopped_status]);
     assert_eq!(step_count.load(Ordering::SeqCst), 1);
-    worker_task.abort();
+    spawned.worker_task.abort();
 }
 
 #[tokio::test]
@@ -252,24 +269,68 @@ async fn should_report_what_a_request_settled_about_running_programs() {
             .to_owned(),
     };
     let (engine, step_count) = engine_with_steps(active(), vec![Some(slower_status.clone())]);
-    let worker = EngineBackedWorker::new(ScriptedChatProcessor::with_prompt_token_count(1), engine);
-    let (daemon_transport, worker_transport) = duplex(MAX_IPC_FRAME_BYTES * 2);
-    let (daemon_read, daemon_write) = split(daemon_transport);
-    let (worker_read, worker_write) = split(worker_transport);
-    let worker_task = tokio::spawn(worker.run(worker_read, worker_write));
-    let mut daemon_reader = ProtocolReader::new(daemon_read);
-    let mut daemon_writer = ProtocolWriter::new(daemon_write);
-    prefill_statuses_through(&mut daemon_reader, &active()).await;
+    let mut spawned = spawn_preparing_worker(engine);
+    prefill_statuses_through(&mut spawned.daemon_reader, &active()).await;
     assert_eq!(step_count.load(Ordering::SeqCst), 0);
 
-    daemon_writer
+    spawned
+        .daemon_writer
         .send_command(&WorkerCommand::Generate(chat_command(811, 7)))
         .await
         .expect("the request is sent");
-    let prefill_statuses = prefill_statuses_through(&mut daemon_reader, &slower_status).await;
+    let prefill_statuses =
+        prefill_statuses_through(&mut spawned.daemon_reader, &slower_status).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
 
     assert_eq!(prefill_statuses, vec![slower_status]);
     assert_eq!(step_count.load(Ordering::SeqCst), 1);
-    worker_task.abort();
+    spawned.worker_task.abort();
+}
+
+#[tokio::test]
+async fn should_emit_neural_engine_prefill_changed_immediately_on_live_ceiling_drop_and_raise() {
+    let stood_down = NeuralEnginePrefillStatus::Unavailable {
+        reason: "Apple Neural Engine prefill stood down after the active memory limit dropped"
+            .to_owned(),
+    };
+    let readmitted = active();
+    let (mut engine, step_count) = engine_with_steps(active(), Vec::new());
+    engine
+        .live_ceiling_status_after_change
+        .push_back(Some(stood_down.clone()));
+    engine
+        .live_ceiling_status_after_change
+        .push_back(Some(readmitted.clone()));
+
+    let mut spawned = spawn_preparing_worker(engine);
+    prefill_statuses_through(&mut spawned.daemon_reader, &active()).await;
+    assert_eq!(step_count.load(Ordering::SeqCst), 0);
+
+    // Tier 2 ceiling drop: worker must emit MlxMemoryLimitChanged and
+    // immediately follow with NeuralEnginePrefillChanged (Unavailable).
+    spawned
+        .daemon_writer
+        .send_command(&WorkerCommand::UpdateMlxMemoryLimit {
+            effective_mlx_memory_ceiling_bytes: 16 * 1_073_741_824,
+            configuration_generation: "drop-gen".to_owned(),
+        })
+        .await
+        .expect("send ceiling drop");
+    let after_drop = prefill_statuses_through(&mut spawned.daemon_reader, &stood_down).await;
+    assert_eq!(after_drop, vec![stood_down]);
+    assert_eq!(step_count.load(Ordering::SeqCst), 1);
+
+    // Tier 3 ceiling raise: worker re-emits active NeuralEnginePrefillChanged.
+    spawned
+        .daemon_writer
+        .send_command(&WorkerCommand::UpdateMlxMemoryLimit {
+            effective_mlx_memory_ceiling_bytes: 32 * 1_073_741_824,
+            configuration_generation: "raise-gen".to_owned(),
+        })
+        .await
+        .expect("send ceiling raise");
+    let after_raise = prefill_statuses_through(&mut spawned.daemon_reader, &readmitted).await;
+    assert_eq!(after_raise, vec![readmitted]);
+    assert_eq!(step_count.load(Ordering::SeqCst), 2);
+    spawned.worker_task.abort();
 }

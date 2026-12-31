@@ -131,7 +131,8 @@ impl Qwen3_5Model {
                 probed_mlx_working_buffers.reply_token_mlx_working_buffer_bytes,
             );
         }
-        let idle_capacity = memory_governor.kept_weight_capacity();
+        let idle_capacity = memory_governor
+            .set_neural_engine_wired_bytes(self.base.active_neural_engine_wired_bytes());
         *self.governed_memory.governor.borrow_mut() = Some(memory_governor);
         self.apply_kept_weight_capacity(idle_capacity);
         // The first request's prompt must already fit under macOS's wired
@@ -263,6 +264,8 @@ impl Qwen3_5Model {
                 return;
             };
             self.follow_installed_limit(memory_governor);
+            let _ = memory_governor
+                .set_neural_engine_wired_bytes(self.base.active_neural_engine_wired_bytes());
             self.give_back_prompt_mlx_buffer_cache_headroom_lease(memory_governor);
             let initial_capacity = memory_governor.start_request_with_prompt_stream_slot_bytes(
                 LedgerPhase::ReadingPrompt { span_token_count },
@@ -570,6 +573,8 @@ impl Qwen3_5Model {
             self.give_back_visual_embeddings_workspace_lease(memory_governor);
             self.give_back_prompt_mlx_buffer_cache_headroom_lease(memory_governor);
             self.set_retained_idle_context_bytes(retained_context_bytes);
+            let _ = memory_governor
+                .set_neural_engine_wired_bytes(self.base.active_neural_engine_wired_bytes());
             if let Some(ledger_reading) = memory_governor.latest_reading() {
                 tracing::info!(
                     request_id,

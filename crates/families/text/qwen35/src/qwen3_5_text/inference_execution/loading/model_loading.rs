@@ -58,6 +58,7 @@ impl TextModelLoadingHooks for Qwen3_5EngineState {
         // per-layer compile/load progress through `progress_reporter` (#3682).
         self.neural_engine_prefill
             .begin_for_model(model, &self.core.chunking, progress_reporter);
+        model.sync_neural_engine_wired_bytes();
         cleared_after_loading
     }
 
