@@ -7,15 +7,6 @@
 
 // The sentence and bar for the card, or null while no model is loaded or the
 // limit is not reported: the card then stays hidden rather than guessing.
-function overviewRightNowHybridSliceLabel(prefill) {
-    if (prefill.state === "concurrent_overlap") {
-        return prefill.slice_name === "shared_expert" ? "Shared Expert" : "Overlap";
-    }
-    if (prefill.slice_name === "attn_in+shared_expert") { return "Attn-IN + Shared"; }
-    if (prefill.slice_name === "attn_in") { return "Attention-IN"; }
-    return "Mixer OUT";
-}
-
 function overviewRightNowAneBadge(statusDocument) {
     const vision = statusDocument?.neural_engine_vision;
     const prefill = statusDocument?.neural_engine_prefill;
@@ -23,17 +14,18 @@ function overviewRightNowAneBadge(statusDocument) {
     const isConcurrentOverlap = prefill && prefill.state === "concurrent_overlap";
     const isHybridPrefill = isThermalOffload || isConcurrentOverlap;
     if (vision && isHybridPrefill) {
-        return "Apple Neural Engine · " + vision.layer_count + "L Vision + "
-            + (prefill.layer_count || 0) + "L " + overviewRightNowHybridSliceLabel(prefill);
+        return isConcurrentOverlap
+            ? "Apple Neural Engine · Vision + Prompt overlap"
+            : "Apple Neural Engine · Vision + Prompt offload";
     }
     if (vision) {
         const savedGb = ((vision.gpu_memory_saved_bytes || 0) / MEMORY_PAGE_BYTES_PER_GIGABYTE).toFixed(2) + " GB";
-        return "Apple Neural Engine · " + vision.layer_count + "L Vision (-" + savedGb + " GPU)";
+        return "Apple Neural Engine · Vision (-" + savedGb + " GPU)";
     }
     if (isHybridPrefill) {
-        const modeName = isConcurrentOverlap ? "Concurrent Overlap" : "Thermal Offload";
-        return "Apple Neural Engine · " + (prefill.layer_count || 0) + "L "
-            + overviewRightNowHybridSliceLabel(prefill) + " (" + modeName + ")";
+        return isConcurrentOverlap
+            ? "Apple Neural Engine · Concurrent overlap"
+            : "Apple Neural Engine · Thermal offload";
     }
     if (prefill && prefill.state === "active" && prefill.chunk_token_count > 0
         && prefill.neural_engine_tokens_per_chunk >= prefill.chunk_token_count && !prefill.measured_speed_percent) {

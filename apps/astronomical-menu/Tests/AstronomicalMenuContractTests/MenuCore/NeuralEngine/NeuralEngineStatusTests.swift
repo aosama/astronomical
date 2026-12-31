@@ -257,7 +257,7 @@ final class NeuralEngineStatusTests: XCTestCase {
         """)
     XCTAssertEqual(
       thermalReady.neuralEnginePrefill?.metricTitle(showsEstimate: true),
-      "Thermal offload · 40L (12% math)")
+      "Thermal offload · 12% prompt math")
     XCTAssertEqual(thermalReady.menuBarActivityTitle, "")
 
     let thermalActive = try statusDocument(
@@ -269,7 +269,7 @@ final class NeuralEngineStatusTests: XCTestCase {
         """)
     XCTAssertEqual(
       thermalActive.neuralEnginePrefill?.metricTitle(showsEstimate: true),
-      "Thermal offload · 40L · 4,608 tok")
+      "Thermal offload · 4,608 tok")
     var policy = NeuralEngineBannerPolicy()
     XCTAssertNil(policy.banner(for: thermalActive, at: startedAt))
   }

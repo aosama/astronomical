@@ -122,19 +122,17 @@ extension DaemonStatusDocument {
         : (neuralEnginePrefillMode == "off" ? "off" : "thermal_offload"))
       : (isEnabled ? "thermal_offload" : "off")
     if isEnabled, let hybridPrefill, hybridPrefill.isConcurrentOverlap {
-      let layers = hybridPrefill.layerCount ?? 0
       let flopsPercent = hybridPrefill.prefillFlopsSharePercent ?? 0
       return NeuralEngineThermalOffloadControlPresentation(
-        title: "ANE prefill (\(layers)L)",
+        title: "Neural Engine prefill",
         subtitle: "\(flopsPercent)% prompt math in parallel with GPU",
         isEnabled: true,
         selectedMode: selectedMode,
         supportsConcurrentOverlap: supportsOverlap)
     }
     if isEnabled, let hybridPrefill, hybridPrefill.isThermalOffload {
-      let layers = hybridPrefill.layerCount ?? 0
       let flopsPercent = hybridPrefill.prefillFlopsSharePercent ?? 0
-      let controlTitle = supportsOverlap ? "ANE prefill (\(layers)L)" : "Thermal offload (\(layers)L)"
+      let controlTitle = supportsOverlap ? "Neural Engine prefill" : "Thermal offload"
       return NeuralEngineThermalOffloadControlPresentation(
         title: controlTitle,
         subtitle: "\(flopsPercent)% of prompt math on Neural Engine",
@@ -143,7 +141,7 @@ extension DaemonStatusDocument {
         supportsConcurrentOverlap: supportsOverlap)
     }
     return NeuralEngineThermalOffloadControlPresentation(
-      title: supportsOverlap ? "ANE prefill" : "Thermal offload",
+      title: supportsOverlap ? "Neural Engine prefill" : "Thermal offload",
       subtitle: isEnabled ? "Ready for next model load" : "Off · all text prefill on GPU",
       isEnabled: isEnabled,
       selectedMode: selectedMode,
@@ -215,7 +213,6 @@ extension DaemonStatusDocument {
     vision: NeuralEngineVision,
     hybridPrefill: NeuralEnginePrefill?
   ) -> NeuralEngineCardPresentation {
-    let prefillLayers = hybridPrefill?.layerCount ?? 0
     let prefillTokens = hybridPrefill?.offloadedTokensCount ?? 0
     let prefillPredictMs = hybridPrefill?.totalAnePredictMilliseconds ?? 0
     let prefillFlopsPercent = hybridPrefill?.prefillFlopsSharePercent ?? 0
@@ -236,14 +233,14 @@ extension DaemonStatusDocument {
       statusBadge = "ENCODING"
     } else if hybridPrefill != nil {
       if activity == "prompt_processing" {
-        statusBadge = isOverlap ? "OVERLAP · \(prefillLayers)L" : "OFFLOAD · \(prefillLayers)L"
+        statusBadge = isOverlap ? "OVERLAP · LIVE" : "OFFLOAD · LIVE"
       } else {
-        statusBadge = "\(vision.layerCount)L + \(prefillLayers)L"
+        statusBadge = isOverlap ? "VISION + OVERLAP" : "VISION + PROMPT"
       }
     } else if thermalToggleOff {
       statusBadge = "GPU ONLY"
     } else {
-      statusBadge = "\(vision.layerCount)L · \(vision.idleResidencyShortTitle.uppercased())"
+      statusBadge = "VISION · \(vision.idleResidencyShortTitle.uppercased())"
     }
 
     let anePrimary: String
@@ -253,20 +250,20 @@ extension DaemonStatusDocument {
         anePrimary = "Compiling \(groupedPatchCount(activeBucket))p on ANE"
         aneDetail = "First-time setup · cached after"
       } else {
-        anePrimary = "Compiling \(vision.layerCount)L Vision"
+        anePrimary = "Compiling Vision"
         aneDetail = "Building Neural Engine graph"
       }
     } else if vision.isEncoding, let activeBucket = vision.activeBucketPatches {
       anePrimary = "Encoding \(groupedPatchCount(activeBucket))p image"
-      aneDetail = "\(vision.layerCount)L Vision on ANE · GPU stays free"
+      aneDetail = "Vision on ANE · GPU stays free"
     } else if isEncodingImagesOnNeuralEngine {
       anePrimary = "Encoding image on ANE"
-      aneDetail = "\(vision.layerCount)L Vision on ANE · GPU stays free"
+      aneDetail = "Vision on ANE · GPU stays free"
     } else if hybridPrefill != nil {
       anePrimary =
         isOverlap
-        ? "\(vision.layerCount)L Vision · \(prefillLayers)L Overlap"
-        : "\(vision.layerCount)L Vision · \(prefillLayers)L Prompt"
+        ? "Vision · Prompt overlap"
+        : "Vision · Prompt offload"
       if activity == "prompt_processing" {
         aneDetail =
           isOverlap
@@ -286,9 +283,9 @@ extension DaemonStatusDocument {
       }
     } else if thermalToggleOff {
       anePrimary = "Prompt offload off"
-      aneDetail = "\(vision.layerCount)L Vision ready (\(vision.savedGpuMemoryShortTitle))"
+      aneDetail = "Vision ready (\(vision.savedGpuMemoryShortTitle))"
     } else {
-      anePrimary = "\(vision.layerCount)L Vision"
+      anePrimary = "Vision"
       if vision.imagesEncodedCount > 0, let lastMs = vision.lastEncodeMilliseconds {
         let imageNoun = vision.imagesEncodedCount == 1 ? "image" : "images"
         aneDetail =
@@ -372,18 +369,17 @@ extension DaemonStatusDocument {
     }
 
     if prefill.isHybridAnePrefill {
-      let layerCount = prefill.layerCount ?? 0
       let tileTokens = prefill.tileTokenCount ?? 512
       let flopsPercent = prefill.prefillFlopsSharePercent ?? 0
       let offloadedTokens = prefill.offloadedTokensCount ?? 0
       let predictMs = prefill.totalAnePredictMilliseconds ?? 0
-      let sliceTitle = prefill.hybridSliceDisplayTitle
       let isOverlap = prefill.isConcurrentOverlap
+      let primaryTitle = isOverlap ? "Prompt overlap" : "Thermal offload"
       let badge: String
       if activity == "prompt_processing" {
-        badge = isOverlap ? "OVERLAP · \(layerCount)L" : "OFFLOAD · \(layerCount)L"
+        badge = isOverlap ? "OVERLAP · LIVE" : "OFFLOAD · LIVE"
       } else {
-        badge = isOverlap ? "\(layerCount)L OVERLAP" : "\(layerCount)L OFFLOAD"
+        badge = isOverlap ? "OVERLAP" : "THERMAL OFFLOAD"
       }
       let aneDetail: String
       if offloadedTokens > 0 {
@@ -410,7 +406,7 @@ extension DaemonStatusDocument {
             kind: .neuralEngine,
             engineLabel: "Neural Engine",
             symbolName: "cpu.fill",
-            primaryValue: "\(layerCount)L \(sliceTitle)",
+            primaryValue: primaryTitle,
             secondaryDetail: aneDetail),
           SiliconEngineRow(
             kind: .gpu,
@@ -426,7 +422,7 @@ extension DaemonStatusDocument {
             secondaryDetail: nil),
         ],
         accessibilitySummary:
-          "\(layerCount)L \(sliceTitle) on Neural Engine, \(aneDetail). Apple GPU: \(gpuValue). Apple SSD: \(ssdValue).",
+          "\(primaryTitle) on Neural Engine, \(aneDetail). Apple GPU: \(gpuValue). Apple SSD: \(ssdValue).",
         thermalOffloadControl: thermalOffloadControlPresentation(hybridPrefill: prefill))
     }
 

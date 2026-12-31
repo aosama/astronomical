@@ -46,14 +46,13 @@ extension DaemonStatusDocument.NeuralEnginePrefill {
     }
     if isHybridAnePrefill {
       let modeTitle = isConcurrentOverlap ? "Concurrent overlap" : "Thermal offload"
-      let layers = layerCount.map { "\($0)L" } ?? modeTitle
       if let offloadedTokensCount, offloadedTokensCount > 0 {
-        return "\(modeTitle) · \(layers) · \(groupedTokenCountText(offloadedTokensCount)) tok"
+        return "\(modeTitle) · \(groupedTokenCountText(offloadedTokensCount)) tok"
       }
       if let prefillFlopsSharePercent, prefillFlopsSharePercent > 0 {
-        return "\(modeTitle) · \(layers) (\(prefillFlopsSharePercent)% math)"
+        return "\(modeTitle) · \(prefillFlopsSharePercent)% prompt math"
       }
-      return "\(modeTitle) · \(layers)"
+      return modeTitle
     }
     if isUnavailable { return "On the GPU" }
     guard isPreparing, let programCountTitle else { return nil }

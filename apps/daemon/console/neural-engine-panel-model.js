@@ -114,8 +114,6 @@ function neuralEngineThermalOffloadControl(statusDocument) {
     const isEnabled = selectedMode !== "off";
     const isRunning = isHybridAnePrefill(prefill);
     const isOverlap = isConcurrentOverlapPrefill(prefill);
-    const sliceLabel = hybridAneSliceDisplayLabel(prefill?.slice_name);
-    const layerPrefix = isRunning && prefill.layer_count ? `${prefill.layer_count}L ` : "";
     let detail = "Off · all text prefill runs on the GPU (switch mode to resume ANE prefill)";
     if (isEnabled && isOverlap) {
         const flops = prefill.prefill_flops_share_percent || 14;
@@ -126,9 +124,7 @@ function neuralEngineThermalOffloadControl(statusDocument) {
     } else if (isEnabled) {
         detail = "On · engages automatically when the model next loads";
     }
-    const title = supportsConcurrentOverlap
-        ? (isRunning ? `ANE text prefill (${layerPrefix}${sliceLabel})` : "ANE text prefill mode")
-        : `ANE text offload (${layerPrefix}${sliceLabel})`;
+    const title = supportsConcurrentOverlap ? "Neural Engine prefill" : "Thermal offload";
     return {
         isEnabled,
         selectedMode,
@@ -262,7 +258,7 @@ function neuralEngineGpuCardSummary(statusDocument, isPureAne) {
     const speed = (typeof lastReplySpeed === "number" && lastReplySpeed > 0) ? lastReplySpeed : avgSpeed;
     const residencyLayers = statusDocument.expert_residency?.total_layer_count || 0;
     const draftMode = statusDocument.draft_model?.state === "drafting" ? " + DFlash" : "";
-    const layerText = residencyLayers > 0 ? `${residencyLayers}L MoE${draftMode}` : `MLX Metal${draftMode}`;
+    const layerText = residencyLayers > 0 ? `MoE${draftMode}` : `MLX Metal${draftMode}`;
     return {
         primary: speed > 0 ? `${Math.round(speed)} tok/s` : layerText,
         detail: speed > 0 ? `${layerText} · Language & decoding` : "Language model & speculative decoding",
@@ -307,8 +303,8 @@ function neuralEngineVisionPanelContent(statusDocument, vision, hybridPrefill) {
         ? "0 MB idle"
         : `${vision.loaded_bucket_count} bucket${vision.loaded_bucket_count === 1 ? "" : "s"} resident`;
     let statusBadge = hybrid
-        ? `${vision.layer_count}L Vision + ${hybrid.layers}L ${hybrid.sliceLabel}`
-        : `${vision.layer_count}L Vision · ${idleLabel}`;
+        ? (hybrid.isOverlap ? "Vision + Prompt overlap" : "Vision + Prompt offload")
+        : `Vision · ${idleLabel}`;
     if (vision.state === "compiling") {
         statusBadge = vision.active_bucket_patches ? `Compiling · ${vision.active_bucket_patches.toLocaleString()}p` : "Compiling on ANE";
     } else if (vision.state === "encoding" && vision.active_bucket_patches) {
@@ -316,7 +312,7 @@ function neuralEngineVisionPanelContent(statusDocument, vision, hybridPrefill) {
     } else if (isVisionBusy) {
         statusBadge = "Encoding on ANE";
     } else if (isHybridBusy) {
-        statusBadge = `${hybrid.isOverlap ? "Concurrent overlap" : "Thermal offload"} · ${hybrid.layers}L on ANE`;
+        statusBadge = `${hybrid.isOverlap ? "Concurrent overlap" : "Thermal offload"} · live`;
     }
 
     const imagesCount = vision.images_encoded_count || 0;
@@ -333,11 +329,11 @@ function neuralEngineVisionPanelContent(statusDocument, vision, hybridPrefill) {
         speedLabel = hybrid.isOverlap ? "ANE concurrent overlap" : "ANE prompt offload";
         speedTile = hybrid.offloadedTokens > 0
             ? { value: `${hybrid.offloadedTokens.toLocaleString()} tok`, detail: `${hybrid.predictMs.toLocaleString()} ms ANE · ${hybrid.flopsPercent}% prompt math` }
-            : { value: `${hybrid.flopsPercent}% math`, detail: `${hybrid.layers}L ${hybrid.sliceLabel} · ${hybrid.weightGb} · ${hybrid.tileTokens}t tiles` };
+            : { value: `${hybrid.flopsPercent}% math`, detail: `${hybrid.sliceLabel} · ${hybrid.weightGb} · ${hybrid.tileTokens}t tiles` };
     }
     const anePrimary = hybrid
-        ? `${vision.layer_count}L ViT + ${hybrid.layers}L ${hybrid.sliceLabel}`
-        : `${vision.layer_count}L Vision (${encodingLabel})`;
+        ? (hybrid.isOverlap ? "Vision + Prompt overlap" : "Vision + Prompt offload")
+        : `Vision (${encodingLabel})`;
     let aneDetail;
     if (vision.state === "compiling") {
         aneDetail = "First-time ANE bucket compile (cached after)";
@@ -345,8 +341,8 @@ function neuralEngineVisionPanelContent(statusDocument, vision, hybridPrefill) {
         aneDetail = "Running all vision blocks on ANE while GPU stays free";
     } else if (isHybridBusy) {
         aneDetail = hybrid.isOverlap
-            ? `Running ${hybrid.layers}L ${hybrid.sliceLabel} (${hybrid.encodingLabel}) in parallel with GPU`
-            : `Offloading ${hybrid.layers}L ${hybrid.sliceLabel} (${hybrid.encodingLabel}) while GPU cools`;
+            ? `Running prompt overlap (${hybrid.encodingLabel}) in parallel with GPU`
+            : `Offloading prompt math (${hybrid.encodingLabel}) while GPU cools`;
     } else if (hybrid) {
         const verb = hybrid.isOverlap ? "overlapped" : "offloaded";
         aneDetail = hybrid.offloadedTokens > 0
@@ -392,10 +388,10 @@ function neuralEngineThermalOffloadPanelContent(statusDocument, prefill) {
         isVisible: true,
         mode: h.isOverlap ? "concurrent_overlap" : "thermal_offload",
         isLive: isBusy,
-        statusBadge: isBusy ? `${modeLabel} · ${h.layers}L on ANE` : `${h.layers}L ${h.sliceLabel} · ${h.flopsPercent}% math`,
+        statusBadge: isBusy ? `${modeLabel} · live` : `${modeLabel} · ${h.flopsPercent}% math`,
         scopeText: `Tri-silicon ${modeLabel.toLowerCase()} · live`,
         triSilicon: triSiliconCards(
-            `${h.layers}L ${h.sliceLabel} (${h.encodingLabel})`,
+            `${modeLabel} (${h.encodingLabel})`,
             h.offloadedTokens > 0
                 ? `${h.offloadedTokens.toLocaleString()} tok ${tokenVerb} · ${h.predictMs.toLocaleString()} ms ANE`
                 : `${h.flopsPercent}% prompt math · ${h.weightGb} · ${h.tileTokens}t tiles`,
@@ -404,7 +400,7 @@ function neuralEngineThermalOffloadPanelContent(statusDocument, prefill) {
         ),
         tileLabels: { speed: modeLabel, work: "Prompt tokens on ANE", saved: h.isOverlap ? "ANE overlap compute" : "GPU rest on ANE" },
         tiles: {
-            speed: { value: `${h.flopsPercent}% math`, detail: `${h.layers}L ${h.sliceLabel} · ${h.encodingLabel} · ${h.weightGb}` },
+            speed: { value: `${h.flopsPercent}% math`, detail: `${h.sliceLabel} · ${h.encodingLabel} · ${h.weightGb}` },
             work: h.offloadedTokens > 0
                 ? { value: h.offloadedTokens.toLocaleString(), detail: `across ${h.tileTokens}-token tiles on Neural Engine` }
                 : { value: "Ready", detail: `runs on prompts of ${h.tileTokens}+ tokens` },
@@ -525,7 +521,7 @@ function underTheHoodNeuralEngineContent(statusDocument) {
             : vision.state === "encoding" && vision.active_bucket_patches
                 ? `Encoding bucket ${vision.active_bucket_patches.toLocaleString()} · 0 W GPU`
                 : hasHybrid
-                    ? `${vision.layer_count}L ViT + ${hybridLayers}L ${sliceLabel} · ANE`
+                    ? `Vision + ${isOverlap ? "Prompt overlap" : "Prompt offload"} · ANE`
                     : `${vision.layer_count}-Layer ViT · 100% Neural Engine`;
         const summary = hasHybrid
             ? `Apple Neural Engine runs both the ${vision.layer_count}-layer Vision Transformer (${encodingLabel}, -${savedGb} GPU memory) and ${hybridLayers} ${sliceLabel} text-prefill layers (${hybridEncoding}, ${hybridGb}, ${prefill.prefill_flops_share_percent || 0}% of prompt math) on full ${prefill.tile_token_count || 512}-token tiles.`
@@ -534,7 +530,7 @@ function underTheHoodNeuralEngineContent(statusDocument) {
             { label: "GPU memory saved", value: savedGb, detail: "Vision weights kept out of MLX GPU ceiling" },
             { label: "Images on ANE", value: imagesCount > 0 ? imagesCount.toLocaleString() : "0", detail: imagesCount > 0 ? `${visualTokens.toLocaleString()} visual tokens produced on ANE` : "Ready for the first image request" },
             hasHybrid
-                ? { label: isOverlap ? "Concurrent overlap" : "Text offload on ANE", value: hybridTokens > 0 ? `${hybridTokens.toLocaleString()} tok` : `${prefill.prefill_flops_share_percent || 0}% math`, detail: hybridTokens > 0 ? `${hybridPredictMs.toLocaleString()} ms ANE across ${hybridLayers}L ${sliceLabel}` : `${hybridLayers}L ${sliceLabel} (${hybridEncoding}, ${hybridGb})` }
+                ? { label: isOverlap ? "Concurrent overlap" : "Text offload on ANE", value: hybridTokens > 0 ? `${hybridTokens.toLocaleString()} tok` : `${prefill.prefill_flops_share_percent || 0}% math`, detail: hybridTokens > 0 ? `${hybridPredictMs.toLocaleString()} ms ANE (${sliceLabel})` : `${sliceLabel} (${hybridEncoding}, ${hybridGb})` }
                 : { label: "ANE vision speed", value: typeof vision.last_encode_ms === "number" ? `${vision.last_encode_ms} ms` : "—", detail: avgMs !== null ? `Avg ${avgMs} ms · last bucket ${(vision.last_bucket_patches || 0).toLocaleString()}p` : "Measured on the first encoded image" },
             { label: "Warm ANE buckets", value: idleText, detail: vision.loaded_bucket_count === 0 ? "No buckets resident yet · 0 MB GPU memory" : "Warm on ANE for fast follow-up images (0 MB GPU)" },
         ];
@@ -546,14 +542,14 @@ function underTheHoodNeuralEngineContent(statusDocument) {
             summary,
             layerCount: vision.layer_count,
             layerHeading: hasHybrid
-                ? `${vision.layer_count} Vision Transformer blocks + 2×2 merger & ${hybridLayers}L ${sliceLabel} on ANE`
+                ? `${vision.layer_count} Vision Transformer blocks + 2×2 merger & ${hybridLayers} ${sliceLabel} layers on ANE`
                 : `${vision.layer_count} Vision Transformer blocks + 2×2 spatial merger on Apple Neural Engine`,
             showsMergerChip: true,
             buckets: neuralEngineVisionBucketEntries(vision),
             bucketCaption: `${(vision.patch_buckets || []).length} multi-function buckets · ${encodingLabel} · 0 ops off ANE`,
             facts,
             flow: neuralEngineFlowNodes(
-                hasHybrid ? `${vision.layer_count}L Vision + ${hybridLayers}L ${isOverlap ? "Overlap" : "OUT"}` : `${vision.layer_count}L Vision Tower`,
+                hasHybrid ? `Vision + ${isOverlap ? "Prompt overlap" : "Prompt offload"}` : "Vision Tower",
                 hasHybrid ? `-${savedGb} GPU · ${hybridEncoding}` : `${savedGb} off GPU · ${encodingLabel}`,
                 statusDocument,
                 false,
@@ -575,7 +571,7 @@ function underTheHoodNeuralEngineContent(statusDocument) {
             isVisible: true,
             isLive: statusDocument.activity === "prompt_processing",
             hasEncoded: offloadedTokens > 0,
-            statusBadge: `${layers}L ${sliceLabel} · ${modeTitle}`,
+            statusBadge: `${sliceLabel} · ${modeTitle}`,
             summary: isOverlap
                 ? `All ${layers} ${sliceLabel} programs (${encodingLabel}, ${weightGb}) run on the Apple Neural Engine concurrently with GPU layers on full ${tileTokens}-token prompt tiles (${flopsPercent}% of text-prefill math).`
                 : `All ${layers} ${sliceLabel} projections (${encodingLabel}, ${weightGb}) execute on the Apple Neural Engine on full ${tileTokens}-token prompt tiles (${flopsPercent}% of text-prefill math) while the GPU rests.`,
@@ -590,7 +586,7 @@ function underTheHoodNeuralEngineContent(statusDocument) {
                 { label: "Tokens on ANE", value: offloadedTokens.toLocaleString(), detail: "Prompt tokens processed since model loaded" },
                 { label: isOverlap ? "ANE overlap compute" : "GPU rest time on ANE", value: `${predictMs.toLocaleString()} ms`, detail: isOverlap ? "Cumulative parallel ANE compute time" : "Cumulative ANE compute time while GPU idles" },
             ],
-            flow: neuralEngineFlowNodes(`${layers}L ${sliceLabel}`, `${weightGb} · ${encodingLabel} · ${tileTokens}t tiles`, statusDocument, false),
+            flow: neuralEngineFlowNodes(sliceLabel, `${layers} layers · ${weightGb} · ${encodingLabel}`, statusDocument, false),
             thermalOffloadControl: neuralEngineThermalOffloadControl(statusDocument),
         };
     }

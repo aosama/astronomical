@@ -110,33 +110,33 @@ test("should_attach_an_ane_badge_for_hybrid_ane_vision_and_pure_ane_models", () 
         ...streamingStatusDocument(),
         neural_engine_vision: { layer_count: 27, gpu_memory_saved_bytes: 893142496 },
     }, null);
-    assert.equal(hybrid.aneBadge, "Apple Neural Engine · 27L Vision (-0.83 GB GPU)");
+    assert.equal(hybrid.aneBadge, "Apple Neural Engine · Vision (-0.83 GB GPU)");
 
     const combined = presentationFor({
         ...streamingStatusDocument(),
         neural_engine_vision: { layer_count: 27, gpu_memory_saved_bytes: 893142496 },
         neural_engine_prefill: { state: "thermal_offload", layer_count: 40 },
     }, null);
-    assert.equal(combined.aneBadge, "Apple Neural Engine · 27L Vision + 40L Mixer OUT");
+    assert.equal(combined.aneBadge, "Apple Neural Engine · Vision + Prompt offload");
 
     const standaloneThermal = presentationFor({
         ...streamingStatusDocument(),
         neural_engine_prefill: { state: "thermal_offload", layer_count: 40 },
     }, null);
-    assert.equal(standaloneThermal.aneBadge, "Apple Neural Engine · 40L Mixer OUT (Thermal Offload)");
+    assert.equal(standaloneThermal.aneBadge, "Apple Neural Engine · Thermal offload");
 
     const combinedOverlap = presentationFor({
         ...streamingStatusDocument(),
         neural_engine_vision: { layer_count: 27, gpu_memory_saved_bytes: 893142496 },
         neural_engine_prefill: { state: "concurrent_overlap", slice_name: "shared_expert+in_proj_z", layer_count: 70 },
     }, null);
-    assert.equal(combinedOverlap.aneBadge, "Apple Neural Engine · 27L Vision + 70L Overlap");
+    assert.equal(combinedOverlap.aneBadge, "Apple Neural Engine · Vision + Prompt overlap");
 
     const upgradedThermal = presentationFor({
         ...streamingStatusDocument(),
         neural_engine_prefill: { state: "thermal_offload", slice_name: "attn_in+shared_expert", layer_count: 80 },
     }, null);
-    assert.equal(upgradedThermal.aneBadge, "Apple Neural Engine · 80L Attn-IN + Shared (Thermal Offload)");
+    assert.equal(upgradedThermal.aneBadge, "Apple Neural Engine · Thermal offload");
 
     const gpuOnly = presentationFor(streamingStatusDocument(), null);
     assert.equal(gpuOnly.aneBadge, null);

@@ -254,8 +254,8 @@ test("should_showcase_hybrid_ane_vision_on_overview_even_when_ane_prefill_is_off
     assert.equal(content.isVisible, true);
     assert.equal(content.mode, "vision");
     assert.equal(content.isLive, false);
-    assert.equal(content.statusBadge, "27L Vision · 0 MB idle");
-    assert.equal(content.triSilicon.ane.primary, "27L Vision (FP16)");
+    assert.equal(content.statusBadge, "Vision · 0 MB idle");
+    assert.equal(content.triSilicon.ane.primary, "Vision (FP16)");
     assert.equal(content.triSilicon.gpu.primary, "92 tok/s");
     assert.equal(content.triSilicon.ssd.primary, "5 cache hits");
     assert.equal(content.tiles.speed.value, "29 ms");
@@ -327,8 +327,8 @@ test("should_showcase_combined_vision_and_thermal_offload_and_standalone_thermal
     });
     assert.equal(combined.isVisible, true);
     assert.equal(combined.mode, "vision_and_thermal_offload");
-    assert.equal(combined.statusBadge, "27L Vision + 40L Mixer OUT");
-    assert.equal(combined.triSilicon.ane.primary, "27L ViT + 40L Mixer OUT");
+    assert.equal(combined.statusBadge, "Vision + Prompt offload");
+    assert.equal(combined.triSilicon.ane.primary, "Vision + Prompt offload");
     assert.equal(combined.tiles.speed.value, "4,608 tok");
     assert.equal(combined.buckets.length, 5);
 
@@ -339,8 +339,8 @@ test("should_showcase_combined_vision_and_thermal_offload_and_standalone_thermal
     assert.equal(standalone.isVisible, true);
     assert.equal(standalone.mode, "thermal_offload");
     assert.equal(standalone.isLive, true);
-    assert.equal(standalone.statusBadge, "Thermal offload · 40L on ANE");
-    assert.equal(standalone.triSilicon.ane.primary, "40L Mixer OUT (Pre-Scaled W8A8)");
+    assert.equal(standalone.statusBadge, "Thermal offload · live");
+    assert.equal(standalone.triSilicon.ane.primary, "Thermal offload (Pre-Scaled W8A8)");
     assert.equal(standalone.tiles.speed.value, "12% math");
     assert.equal(standalone.tiles.work.value, "Ready");
 
@@ -359,7 +359,7 @@ test("should_showcase_combined_vision_and_thermal_offload_and_standalone_thermal
     );
 
     assert.equal(combined.thermalOffloadControl.isEnabled, true);
-    assert.equal(combined.thermalOffloadControl.title, "ANE text offload (40L Mixer OUT)");
+    assert.equal(combined.thermalOffloadControl.title, "Thermal offload");
     assert.equal(standalone.thermalOffloadControl.isEnabled, true);
     assert.equal(uthStandalone.thermalOffloadControl.isEnabled, true);
 
@@ -402,7 +402,7 @@ test("should_showcase_combined_vision_and_thermal_offload_and_standalone_thermal
         neural_engine_prefill: concurrentOverlap,
     });
     assert.equal(combinedOverlap.mode, "vision_and_concurrent_overlap");
-    assert.equal(combinedOverlap.statusBadge, "27L Vision + 70L Shared + Gate");
+    assert.equal(combinedOverlap.statusBadge, "Vision + Prompt overlap");
     assert.equal(combinedOverlap.thermalOffloadControl.supportsConcurrentOverlap, true);
     assert.equal(combinedOverlap.thermalOffloadControl.selectedMode, "concurrent_overlap");
     assert.equal(combinedOverlap.tiles.speed.value, "4,096 tok");
@@ -417,7 +417,7 @@ test("should_showcase_combined_vision_and_thermal_offload_and_standalone_thermal
         neural_engine_prefill: concurrentOverlap,
     });
     assert.equal(standaloneOverlapUth.isVisible, true);
-    assert.equal(standaloneOverlapUth.statusBadge, "70L Shared + Gate · Concurrent Overlap");
+    assert.equal(standaloneOverlapUth.statusBadge, "Shared + Gate · Concurrent Overlap");
     assert.equal(standaloneOverlapUth.thermalOffloadControl.supportsConcurrentOverlap, true);
 
     assert.match(call("neuralEnginePrefillStatusMessage", concurrentOverlap),

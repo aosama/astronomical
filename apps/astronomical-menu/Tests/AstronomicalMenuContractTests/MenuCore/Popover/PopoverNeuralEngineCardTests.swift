@@ -50,10 +50,10 @@ final class PopoverNeuralEngineCardTests: XCTestCase {
       """)
 
     let card = try XCTUnwrap(hybridIdle.neuralEngineCardPresentation)
-    XCTAssertEqual(card.statusBadge, "27L · 0 MB IDLE")
+    XCTAssertEqual(card.statusBadge, "VISION · 0 MB IDLE")
     XCTAssertFalse(card.isLiveActive)
     XCTAssertEqual(card.siliconRows.count, 3)
-    XCTAssertEqual(card.siliconRows[0].primaryValue, "27L Vision")
+    XCTAssertEqual(card.siliconRows[0].primaryValue, "Vision")
     XCTAssertEqual(card.siliconRows[0].secondaryDetail, "−0.83 GB GPU · 0 MB idle")
     XCTAssertEqual(card.siliconRows[1].primaryValue, "92 tok/s · MLX Metal")
     XCTAssertNil(card.siliconRows[1].secondaryDetail)
@@ -102,7 +102,7 @@ final class PopoverNeuralEngineCardTests: XCTestCase {
     XCTAssertEqual(card.statusBadge, "ENCODING · 1K")
     XCTAssertTrue(card.isLiveActive)
     XCTAssertEqual(card.siliconRows[0].primaryValue, "Encoding 1,024p image")
-    XCTAssertEqual(card.siliconRows[0].secondaryDetail, "27L Vision on ANE · GPU stays free")
+    XCTAssertEqual(card.siliconRows[0].secondaryDetail, "Vision on ANE · GPU stays free")
     XCTAssertEqual(card.siliconRows[1].primaryValue, "Free during vision pass")
   }
 
@@ -173,8 +173,8 @@ final class PopoverNeuralEngineCardTests: XCTestCase {
       """)
 
     let card = try XCTUnwrap(settledDoc.neuralEngineCardPresentation)
-    XCTAssertEqual(card.statusBadge, "27L · 0 MB IDLE")
-    XCTAssertEqual(card.siliconRows[0].primaryValue, "27L Vision")
+    XCTAssertEqual(card.statusBadge, "VISION · 0 MB IDLE")
+    XCTAssertEqual(card.siliconRows[0].primaryValue, "Vision")
     XCTAssertEqual(card.siliconRows[0].secondaryDetail, "3 images · 29 ms · 0 MB idle")
   }
 
@@ -233,13 +233,13 @@ final class PopoverNeuralEngineCardTests: XCTestCase {
       }
       """)
     let combinedCard = try XCTUnwrap(combinedDoc.neuralEngineCardPresentation)
-    XCTAssertEqual(combinedCard.statusBadge, "27L + 40L")
-    XCTAssertEqual(combinedCard.siliconRows[0].primaryValue, "27L Vision · 40L Prompt")
+    XCTAssertEqual(combinedCard.statusBadge, "VISION + PROMPT")
+    XCTAssertEqual(combinedCard.siliconRows[0].primaryValue, "Vision · Prompt offload")
     XCTAssertEqual(combinedCard.siliconRows[0].secondaryDetail, "1,536 tok · 77 ms · −0.84 GB GPU")
     XCTAssertEqual(combinedCard.siliconRows[1].primaryValue, "103 tok/s · MLX Metal")
     XCTAssertEqual(combinedCard.siliconRows[2].primaryValue, "Prompt cache active")
     XCTAssertEqual(combinedCard.thermalOffloadControl?.isEnabled, true)
-    XCTAssertEqual(combinedCard.thermalOffloadControl?.title, "Thermal offload (40L)")
+    XCTAssertEqual(combinedCard.thermalOffloadControl?.title, "Thermal offload")
     XCTAssertEqual(
       combinedCard.thermalOffloadControl?.subtitle,
       "12% of prompt math on Neural Engine")
@@ -277,7 +277,7 @@ final class PopoverNeuralEngineCardTests: XCTestCase {
     let visionOffCard = try XCTUnwrap(visionOffDoc.neuralEngineCardPresentation)
     XCTAssertEqual(visionOffCard.statusBadge, "GPU ONLY")
     XCTAssertEqual(visionOffCard.siliconRows[0].primaryValue, "Prompt offload off")
-    XCTAssertEqual(visionOffCard.siliconRows[0].secondaryDetail, "27L Vision ready (−0.84 GB GPU)")
+    XCTAssertEqual(visionOffCard.siliconRows[0].secondaryDetail, "Vision ready (−0.84 GB GPU)")
     XCTAssertEqual(visionOffCard.siliconRows[1].primaryValue, "103 tok/s · All text prefill")
     XCTAssertEqual(visionOffCard.thermalOffloadControl?.isEnabled, false)
 
@@ -321,9 +321,9 @@ final class PopoverNeuralEngineCardTests: XCTestCase {
       }
       """)
     let standaloneCard = try XCTUnwrap(standaloneDoc.neuralEngineCardPresentation)
-    XCTAssertEqual(standaloneCard.statusBadge, "OFFLOAD · 40L")
+    XCTAssertEqual(standaloneCard.statusBadge, "OFFLOAD · LIVE")
     XCTAssertTrue(standaloneCard.isLiveActive)
-    XCTAssertEqual(standaloneCard.siliconRows[0].primaryValue, "40L Mixer OUT")
+    XCTAssertEqual(standaloneCard.siliconRows[0].primaryValue, "Thermal offload")
     XCTAssertEqual(standaloneCard.siliconRows[1].primaryValue, "Rests on ANE tiles")
   }
 
@@ -368,19 +368,19 @@ final class PopoverNeuralEngineCardTests: XCTestCase {
       """)
 
     let overlapCard = try XCTUnwrap(overlapWithVisionDoc.neuralEngineCardPresentation)
-    XCTAssertEqual(overlapCard.statusBadge, "OVERLAP · 70L")
+    XCTAssertEqual(overlapCard.statusBadge, "OVERLAP · LIVE")
     XCTAssertTrue(overlapCard.isLiveActive)
-    XCTAssertEqual(overlapCard.siliconRows[0].primaryValue, "27L Vision · 70L Overlap")
+    XCTAssertEqual(overlapCard.siliconRows[0].primaryValue, "Vision · Prompt overlap")
     XCTAssertEqual(overlapCard.siliconRows[0].secondaryDetail, "Running alongside GPU · −0.84 GB GPU")
     XCTAssertEqual(overlapCard.thermalOffloadControl?.supportsConcurrentOverlap, true)
     XCTAssertEqual(overlapCard.thermalOffloadControl?.selectedMode, "concurrent_overlap")
-    XCTAssertEqual(overlapCard.thermalOffloadControl?.title, "ANE prefill (70L)")
+    XCTAssertEqual(overlapCard.thermalOffloadControl?.title, "Neural Engine prefill")
     XCTAssertEqual(
       overlapCard.thermalOffloadControl?.subtitle,
       "14% prompt math in parallel with GPU")
     XCTAssertEqual(
       overlapWithVisionDoc.neuralEnginePrefill?.metricTitle(showsEstimate: false),
-      "Concurrent overlap · 70L · 4,096 tok")
+      "Concurrent overlap · 4,096 tok")
 
     let view = PopoverNeuralEngineCard(
       presentation: overlapCard,
@@ -415,8 +415,8 @@ final class PopoverNeuralEngineCardTests: XCTestCase {
       }
       """)
     let hybridThermalCard = try XCTUnwrap(hybridThermalDoc.neuralEngineCardPresentation)
-    XCTAssertEqual(hybridThermalCard.statusBadge, "80L OFFLOAD")
-    XCTAssertEqual(hybridThermalCard.siliconRows[0].primaryValue, "80L Attn-IN + Shared")
+    XCTAssertEqual(hybridThermalCard.statusBadge, "THERMAL OFFLOAD")
+    XCTAssertEqual(hybridThermalCard.siliconRows[0].primaryValue, "Thermal offload")
     XCTAssertEqual(hybridThermalCard.thermalOffloadControl?.supportsConcurrentOverlap, true)
     XCTAssertEqual(hybridThermalCard.thermalOffloadControl?.selectedMode, "thermal_offload")
   }
