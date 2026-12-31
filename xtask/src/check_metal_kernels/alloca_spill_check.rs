@@ -53,41 +53,8 @@ const GRANDFATHERED_KERNEL_ALLOCA_BUDGETS: &[(&str, usize)] = &[
     ("astro_primitive_register_ordered_prefill_matmul_4bit", 320),
     ("astro_primitive_row_batched_matmul_4bit", 194),
     ("astro_primitive_softmax_pool_index_keys", 160),
-    (
-        "astro_primitive_sorted_expert_gate_up_swiglu_2bit_token_rows",
-        256,
-    ),
-    (
-        "astro_primitive_sorted_expert_gate_up_swiglu_4bit_8bit_token_rows",
-        256,
-    ),
-    (
-        "astro_primitive_sorted_expert_gate_up_swiglu_4bit_token_rows",
-        256,
-    ),
-    (
-        "astro_primitive_sorted_expert_gate_up_swiglu_5bit_token_rows",
-        256,
-    ),
-    (
-        "astro_primitive_sorted_expert_gate_up_swiglu_6bit_token_rows",
-        256,
-    ),
-    (
-        "astro_primitive_sorted_expert_gate_up_swiglu_8bit_4bit_token_rows",
-        256,
-    ),
-    (
-        "astro_primitive_sorted_expert_gate_up_swiglu_8bit_token_rows",
-        256,
-    ),
     ("astro_primitive_sorted_expert_matmul_4bit", 288),
     ("astro_primitive_sorted_expert_matmul_4bit_token_rows", 288),
-    ("astro_primitive_sorted_expert_tiled_matmul_2bit", 256),
-    ("astro_primitive_sorted_expert_tiled_matmul_4bit", 256),
-    ("astro_primitive_sorted_expert_tiled_matmul_5bit", 256),
-    ("astro_primitive_sorted_expert_tiled_matmul_6bit", 256),
-    ("astro_primitive_sorted_expert_tiled_matmul_8bit", 256),
 ];
 
 /// Returns the thread-memory array `alloca` byte ceiling for a compile job
