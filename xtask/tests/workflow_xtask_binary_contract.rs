@@ -219,9 +219,9 @@ fn should_provision_after_checkout_and_before_every_direct_xtask_command() {
         }
     }
     assert_eq!(
-        provisioning_job_count, 5,
-        "the classifier, the contracts lane, the notices lane, the macOS build and the \
-         changed-part lane provision the binary"
+        provisioning_job_count, 6,
+        "the classifier, the contracts lane, the notices lane, the macOS build, the \
+         changed-part lane and the Linux PR guard provision the binary"
     );
 }
 
@@ -259,6 +259,7 @@ fn should_share_the_built_linux_xtask_binary_with_downstream_linux_jobs_through_
     for (job_id, provision_step_name) in [
         ("config-contracts", "Provision xtask"),
         ("notices-freshness", "Provision the xtask binary"),
+        ("linux-pr-guard", "Provision the xtask binary"),
     ] {
         let job_steps = steps_of(required_job(&workflow, job_id), job_id);
         let provision_step = find_step_by_name(&job_steps, provision_step_name);

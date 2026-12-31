@@ -20,12 +20,13 @@ use workflow_verdict_scenarios::assert_verdict_script_decides_every_scenario;
 /// macOS build feeds, the Neural Engine crate lane, the second macOS contract
 /// job, and the three ubuntu lanes. A lane removed from this list escapes the
 /// merge gate entirely.
-const EXPECTED_VERDICT_LANES: [&str; 10] = [
+const EXPECTED_VERDICT_LANES: [&str; 11] = [
     "detect-changes",
     "rust-core",
     "unit-tests",
     "integration-tests",
     "neural-engine",
+    "linux-pr-guard",
     "swift-node",
     "config-contracts",
     "notices-freshness",
@@ -88,6 +89,10 @@ fn verdict_fan_in_fails_closed_over_every_lane() {
         verdict_text.contains("exit 1"),
         "the verdict does not fail closed"
     );
+    assert_verdict_enforces_skip_legitimacy(verdict_text);
+}
+
+fn assert_verdict_enforces_skip_legitimacy(verdict_text: &str) {
     // A skip is legitimate only under the classifier's decision: every
     // macOS-gated lane (the build job, the lanes it feeds, the Neural Engine
     // and Swift lanes) may skip when macOS verification is not required; each
@@ -112,16 +117,22 @@ fn verdict_fan_in_fails_closed_over_every_lane() {
         "the opencode-plugin lane may skip without the classifier's consent"
     );
     assert!(
+        verdict_text.contains("needs.detect-changes.outputs.neural_engine_tests_required")
+            && verdict_text.contains("skipped while classification requires a Linux PR guard"),
+        "the linux-pr-guard lane may skip without the classifier's consent"
+    );
+    assert!(
         verdict_text.contains("lane=config-contracts"),
         "the config-contracts lane escaped the verdict"
     );
 }
 
-const MACOS_GATED_LANES: [&str; 5] = [
+const MACOS_GATED_LANES: [&str; 6] = [
     "rust-core",
     "unit-tests",
     "integration-tests",
     "neural-engine",
+    "linux-pr-guard",
     "swift-node",
 ];
 
@@ -218,6 +229,10 @@ fn with_full_rust_test_selection(script: String) -> String {
             "${{ needs.detect-changes.outputs.rust_core_required }}",
             "true",
         )
+        .replace(
+            "${{ needs.detect-changes.outputs.neural_engine_tests_required }}",
+            "false",
+        )
         // A full run runs its tests: only a publishing-only run leaves them out.
         .replace(
             "${{ needs.detect-changes.outputs.rust_test_runs_required }}",
@@ -299,6 +314,7 @@ fn should_pass_a_pull_request_whose_selection_leaves_out_every_rust_lane() {
             ("rust-core", "skipped"),
             ("unit-tests", "skipped"),
             ("integration-tests", "skipped"),
+            ("linux-pr-guard", "skipped"),
         ],
     }));
 }
@@ -362,7 +378,11 @@ fn verdict_passes_when_publishing_only(
 fn should_pass_a_publishing_only_run_whose_test_lanes_skipped_behind_a_green_build() {
     assert!(verdict_passes_when_publishing_only(
         "false",
-        &[("unit-tests", "skipped"), ("integration-tests", "skipped")],
+        &[
+            ("unit-tests", "skipped"),
+            ("integration-tests", "skipped"),
+            ("linux-pr-guard", "skipped"),
+        ],
     ));
 }
 
