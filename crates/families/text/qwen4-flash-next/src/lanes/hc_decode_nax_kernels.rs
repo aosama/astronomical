@@ -22,9 +22,7 @@ use crate::metal_kernels::{
     ASTRO_FAMILY_QWEN4_FLASH_NEXT_HC_PREFILL_WRITE_NORM,
 };
 
-use super::hc_decode_plan::{
-    HcDecodePlan, PendingLaneWriteBack, launch_up_mix_kernel, pop_output,
-};
+use super::hc_decode_plan::{HcDecodePlan, PendingLaneWriteBack, launch_up_mix_kernel, pop_output};
 
 const NAX_NORM_THREADS_A_GROUP: i32 = 256;
 const NAX_UP_THREADS_A_GROUP: i32 = 128;
@@ -58,8 +56,10 @@ impl HcDecodeNaxKernels {
             declare_metal_kernel(&ASTRO_FAMILY_QWEN4_FLASH_NEXT_GROUPED_RMS_NORM, &eps)?;
         let hc_prefill_write_norm =
             declare_metal_kernel(&ASTRO_FAMILY_QWEN4_FLASH_NEXT_HC_PREFILL_WRITE_NORM, &eps)?;
-        let down_splitk_nax =
-            declare_metal_kernel(&ASTRO_FAMILY_QWEN4_FLASH_NEXT_HC_DECODE_DOWN_SPLITK_NAX, &[])?;
+        let down_splitk_nax = declare_metal_kernel(
+            &ASTRO_FAMILY_QWEN4_FLASH_NEXT_HC_DECODE_DOWN_SPLITK_NAX,
+            &[],
+        )?;
         let up_mix_nax =
             declare_metal_kernel(&ASTRO_FAMILY_QWEN4_FLASH_NEXT_HC_DECODE_UP_MIX_NAX, &[])?;
         Ok(Self {
@@ -185,7 +185,10 @@ impl HcDecodeNaxKernels {
                 int_arg("TG", NAX_NORM_THREADS_A_GROUP),
             ],
         )?;
-        Ok((lanes.retain()?, pop_output(&mut outputs, "missing norm output")?))
+        Ok((
+            lanes.retain()?,
+            pop_output(&mut outputs, "missing norm output")?,
+        ))
     }
 
     fn apply_down_splitk(

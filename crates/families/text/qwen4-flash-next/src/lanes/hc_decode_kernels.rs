@@ -29,10 +29,8 @@ use qwen_model_core::model_math::dense_projection::Qwen3_5DenseProjection;
 
 use super::hc_decode_nax_kernels::HcDecodeNaxKernels;
 pub use super::hc_decode_nax_kernels::choose_nax_down_schedule;
-use super::hc_decode_plan::{
-    HcDecodePlan, QuantizedHcLinear, launch_up_mix_kernel, pop_output,
-};
 pub use super::hc_decode_plan::{FusedHcDecodeOutput, PendingLaneWriteBack};
+use super::hc_decode_plan::{HcDecodePlan, QuantizedHcLinear, launch_up_mix_kernel, pop_output};
 use super::hyper_connection::HyperConnectionWeights;
 
 /// Maximum decode/verify window rows routed to the HC decode kernels.
@@ -121,13 +119,10 @@ impl HcDecodeKernels {
             return Ok(None);
         }
         let (updated_lanes, normalized_lanes, block_input, write_back_weights) =
-            if let Some(nax_parts) = self.nax.try_execute_read(
-                runtime,
-                lanes,
-                norm_scale,
-                &plan,
-                pending_write_back,
-            )? {
+            if let Some(nax_parts) =
+                self.nax
+                    .try_execute_read(runtime, lanes, norm_scale, &plan, pending_write_back)?
+            {
                 nax_parts
             } else {
                 let (updated_lanes, normalized_lanes, partials) =

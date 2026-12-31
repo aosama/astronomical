@@ -435,8 +435,7 @@ fn should_match_composed_for_qwen4_nc32_simd_sum_non_pow2_chunks_and_4bit_on_gpu
     let qwen4_scale = runtime
         .array_from_f32(&vec![1.05_f32; qwen4_total as usize], &[qwen4_total])
         .unwrap();
-    let qwen4_connection =
-        build_fused_hc_connection_for_test(&runtime, qwen4_total, 256, 4, 8);
+    let qwen4_connection = build_fused_hc_connection_for_test(&runtime, qwen4_total, 256, 4, 8);
     proven.set_nax_tuning(5, 4, 8);
     for row_count in [6_i32, 8] {
         let qwen4_lanes = synthetic_bf16(&runtime, &[1, row_count, qwen4_total], 131, 1.0).unwrap();
@@ -482,9 +481,17 @@ fn should_match_composed_for_qwen4_nc32_simd_sum_non_pow2_chunks_and_4bit_on_gpu
                 &runtime,
                 &[
                     (&nax_out.lanes, &scalar_out.lanes, 1e-6),
-                    (&nax_out.normalized_lanes, &scalar_out.normalized_lanes, 1.6e-2),
+                    (
+                        &nax_out.normalized_lanes,
+                        &scalar_out.normalized_lanes,
+                        1.6e-2
+                    ),
                     (&nax_out.block_input, &scalar_out.block_input, 1.6e-2),
-                    (&nax_out.write_back_weights, &scalar_out.write_back_weights, 1.6e-2),
+                    (
+                        &nax_out.write_back_weights,
+                        &scalar_out.write_back_weights,
+                        1.6e-2
+                    ),
                 ],
             )
             .unwrap(),
