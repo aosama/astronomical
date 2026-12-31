@@ -283,6 +283,19 @@ test("should_mark_active_bucket_and_live_state_in_under_the_hood_ane_panel", () 
     assert.equal(active.facts[0].value, "0.83 GB");
     assert.equal(active.facts[3].value, "1 loaded");
 
+    const compilingOverview = call("neuralEnginePanelContent", {
+        activity: "prompt_processing",
+        progress: { phase: "encoding_images" },
+        neural_engine_vision: hybridAneVision({
+            state: "compiling",
+            active_bucket_patches: 4096,
+            loaded_bucket_count: 0,
+        }),
+    });
+    assert.equal(compilingOverview.statusBadge, "Compiling · 4,096p");
+    assert.equal(compilingOverview.triSilicon.ane.detail, "First-time ANE bucket compile (cached after)");
+    assert.match(compilingOverview.note, /4,096-patch/);
+
     assert.equal(call("underTheHoodNeuralEngineContent", { neural_engine_prefill: { state: "off" } }).isVisible, false);
 });
 

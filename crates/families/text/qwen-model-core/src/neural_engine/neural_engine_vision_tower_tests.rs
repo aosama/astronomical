@@ -184,7 +184,42 @@ fn should_keep_zero_loaded_buckets_until_first_image_and_release_after_request()
 
     assert_eq!(embeddings.shape(), &[64, 256]);
     assert_eq!(embeddings.dtype(), MlxDtype::BFloat16);
-    assert!(backend.resident_payload_bytes() > 0);
+    // ANE vision buckets hold 0 bytes in MLX GPU memory even while resident.
+    assert_eq!(backend.resident_payload_bytes(), 0);
+
+    // Warm second encode on the already-loaded bucket skips `Compiling` and
+    // transitions directly `Encoding -> Ready`.
+    let (warm_reporter, mut warm_receiver) = LoadProgressReporter::channel();
+    let warm_embeddings = backend
+        .as_encoder()
+        .encode_single_image(
+            &runtime,
+            &compiled_graphs,
+            &valid_image,
+            Some(&warm_reporter),
+        )
+        .expect("warm ANE vision encode succeeds");
+    runtime
+        .evaluate_arrays(&[&warm_embeddings])
+        .expect("evaluate warm embeddings");
+    let mut warm_states = Vec::new();
+    while let Ok(update) = warm_receiver.try_recv() {
+        if let LoadProgressKind::NeuralEngineVision(status) = update.kind {
+            warm_states.push((
+                status.state,
+                status.active_bucket_patches,
+                status.images_encoded_count,
+            ));
+        }
+    }
+    assert_eq!(
+        warm_states,
+        vec![
+            (NeuralEngineVisionState::Encoding, Some(256), 1),
+            (NeuralEngineVisionState::Ready, None, 2),
+        ]
+    );
+
     assert!(
         backend
             .release_used_weights(&runtime)
@@ -197,7 +232,7 @@ fn should_keep_zero_loaded_buckets_until_first_image_and_release_after_request()
         .neural_engine_vision_status()
         .expect("ANE vision status after release");
     assert_eq!(released_status.loaded_bucket_count, 0);
-    assert_eq!(released_status.images_encoded_count, 1);
+    assert_eq!(released_status.images_encoded_count, 2);
     assert!(
         !backend
             .release_used_weights(&runtime)
@@ -205,9 +240,8 @@ fn should_keep_zero_loaded_buckets_until_first_image_and_release_after_request()
     );
 
     // A fresh tower pointing at the same astro_neural_engine_program_cache
-    // reuses the compiled vision_tower.mlmodelc directly without re-running
-    // MLComputePlan on the live request path, while `verify_bucket_placement`
-    // confirms `off_ane == 0` when explicitly audited.
+    // reuses the compiled vision_tower.mlmodelc while still reporting
+    // `Compiling` during unloaded-bucket `MLModel.load_function`.
     let reloaded_sidecar = QwenAneVisionManifest::read_optional_from_directory(model_dir.path())
         .expect("read manifest")
         .expect("sidecar present");
@@ -216,12 +250,32 @@ fn should_keep_zero_loaded_buckets_until_first_image_and_release_after_request()
         Some(astro_neural_engine_program_cache_dir.path().to_path_buf()),
         MlxDtype::BFloat16,
     );
+    let (reload_reporter, mut reload_receiver) = LoadProgressReporter::channel();
     let reloaded_embeddings = reloaded_tower
-        .encode_single_image(&runtime, &compiled_graphs, &valid_image, None)
+        .encode_single_image(
+            &runtime,
+            &compiled_graphs,
+            &valid_image,
+            Some(&reload_reporter),
+        )
         .expect("warm cached ANE vision encode succeeds");
     runtime
         .evaluate_arrays(&[&reloaded_embeddings])
         .expect("evaluate reloaded embeddings");
+    let mut reload_states = Vec::new();
+    while let Ok(update) = reload_receiver.try_recv() {
+        if let LoadProgressKind::NeuralEngineVision(status) = update.kind {
+            reload_states.push((status.state, status.active_bucket_patches));
+        }
+    }
+    assert_eq!(
+        reload_states,
+        vec![
+            (NeuralEngineVisionState::Compiling, Some(256)),
+            (NeuralEngineVisionState::Encoding, Some(256)),
+            (NeuralEngineVisionState::Ready, None),
+        ]
+    );
     assert_eq!(reloaded_embeddings.shape(), &[64, 256]);
     assert_eq!(reloaded_embeddings.dtype(), MlxDtype::BFloat16);
     let off_ane = reloaded_tower
@@ -233,4 +287,37 @@ fn should_keep_zero_loaded_buckets_until_first_image_and_release_after_request()
     if neural_engine::core_ml::compute_device_report::report_compute_devices().has_neural_engine() {
         assert_eq!(off_ane, 0);
     }
+}
+
+#[test]
+fn should_keep_sidecar_program_cache_path_stable_across_unrelated_model_revisions() {
+    let vision_only_revision = std::path::Path::new(
+        "/var/tmp/state/neural-engine-programs/Qwen4-Hybrid/rev1-anevis-abc-fp1",
+    );
+    let with_prefill_revision = std::path::Path::new(
+        "/var/tmp/state/neural-engine-programs/Qwen4-Hybrid/rev1-anevis-abc-aneprefill-def-fp2",
+    );
+    let sha = "e0584578361514c3deadbeef";
+    let path_a = super::sidecar_program_cache_entry_directory(
+        vision_only_revision,
+        "qwen-ane-vision",
+        sha,
+    );
+    let path_b = super::sidecar_program_cache_entry_directory(
+        with_prefill_revision,
+        "qwen-ane-vision",
+        sha,
+    );
+    assert_eq!(path_a, path_b);
+    assert!(
+        path_a.starts_with("/var/tmp/state/neural-engine-programs/Qwen4-Hybrid/sidecars/"),
+        "expected sidecar cache under model sidecars dir, got {}",
+        path_a.display()
+    );
+
+    // Boundary: flat directory outside `neural-engine-programs/<model>/<rev>` stays direct.
+    let flat_dir = std::path::Path::new("/var/tmp/custom-cache");
+    let flat_path = super::sidecar_program_cache_entry_directory(flat_dir, "qwen-ane-vision", sha);
+    assert!(flat_path.starts_with(flat_dir));
+    assert!(!flat_path.to_string_lossy().contains("/sidecars/"));
 }

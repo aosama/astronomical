@@ -266,25 +266,24 @@ impl Qwen3_5ModelBase {
             .map(QwenVisionTowerBackend::as_encoder)
     }
 
-    /// Releases the vision tower's weights once an image request has resolved
-    /// its embeddings, and returns their bytes to the system.
+    /// Releases GPU vision tower weights once an image request has resolved
+    /// its embeddings, returning their bytes to MLX before the request's own
+    /// prefill.
     ///
-    /// For an MLX GPU vision tower, the `mlx_buffer_cache` is cleared here
-    /// rather than at request end so the freed bytes are available to this
-    /// request's own prefill. For an Apple Neural Engine sidecar vision tower,
-    /// loaded Core ML bucket handles are dropped without touching the GPU
-    /// stream because no GPU vision weights were mapped.
+    /// Apple Neural Engine sidecar vision towers hold zero MLX GPU memory and
+    /// bound their own resident bucket handles via an internal 2-bucket LRU
+    /// (`VisionEncoderRunner`), so keeping the active bucket warm between
+    /// consecutive image turns avoids repeated 3–12 s Core ML reloads (#3679).
+    /// Unloading the model drops all Core ML handles cleanly back to zero.
     pub fn release_vision_tower_after_image_request(&mut self) {
         let Some(vision_model) = self.vision_model.as_mut() else {
             return;
         };
-        let is_neural_engine = vision_model.is_neural_engine();
+        if vision_model.is_neural_engine() {
+            return;
+        }
         match vision_model.release_used_weights(&self.runtime) {
             Ok(false) => {}
-            Ok(true) if is_neural_engine => tracing::debug!(
-                released_vision_payload_bytes = vision_model.tower_payload_bytes(),
-                "released Apple Neural Engine vision tower bucket handles after the image request"
-            ),
             Ok(true) => match self
                 .runtime
                 .synchronize_gpu_stream_and_clear_mlx_buffer_cache()

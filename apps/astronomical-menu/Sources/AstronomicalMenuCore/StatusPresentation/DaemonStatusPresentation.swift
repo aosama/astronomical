@@ -26,6 +26,14 @@ extension DaemonStatusDocument {
     activity == "prompt_processing" && progress == nil
   }
 
+  /// True while an image request is compiling a cold Neural Engine vision
+  /// bucket (`MLModel.load_function` / `.mlpackage` compile) rather than
+  /// encoding pixels, so the popover shows honest compile copy instead of a
+  /// stalled 0% progress bar (#3679).
+  var isCompilingNeuralEngineVision: Bool {
+    progress?.phase == "encoding_images" && neuralEngineVision?.isCompiling == true
+  }
+
   // The status endpoint supplies request-elapsed time during prompt processing and phase-elapsed
   // time during generation, so only token progress can produce a meaningful token rate.
   var currentPhaseTokensPerSecond: Double? {
@@ -155,6 +163,12 @@ extension DaemonStatusDocument {
       return "Standing by"
     }
     if progress.unit == .steps {
+      if isCompilingNeuralEngineVision {
+        if let activeBucket = neuralEngineVision?.activeBucketPatches {
+          return "Compiling \(groupedPatchCount(activeBucket))p bucket (cached after)"
+        }
+        return "Compiling ANE vision bucket (cached after)"
+      }
       if progress.isPromptPreparationPhase {
         if progress.totalUnitCount > 0, let unitNoun = progress.promptPreparationUnitNoun {
           return "\(progress.completionPercentageTitle) · \(progress.completedUnitCount) / \(progress.totalUnitCount) \(unitNoun)"
@@ -194,6 +208,7 @@ extension DaemonStatusDocument {
 
   var elapsedTimeMetricTitle: String {
     if let modelLoadInFlight { return modelLoadInFlight.elapsedTimeMetricTitle }
+    if isCompilingNeuralEngineVision { return "Elapsed" }
     if let progress, progress.isPromptPreparationPhase {
       return progress.totalUnitCount > 0 ? "Elapsed / ETA" : "Elapsed"
     }
@@ -207,6 +222,9 @@ extension DaemonStatusDocument {
     if isPreparingPrompt { return "Calculating" }
     guard let progress else { return "Not active" }
     let elapsedSeconds = Double(progress.elapsedMilliseconds) / 1_000
+    if isCompilingNeuralEngineVision {
+      return String(format: "%.1f s", elapsedSeconds)
+    }
     if progress.isPromptPreparationPhase {
       guard progress.totalUnitCount > 0 else {
         return String(format: "%.1f s", elapsedSeconds)
@@ -252,7 +270,7 @@ extension DaemonStatusDocument {
   /// other than denoising: the Flight and Progress rows describe those instead.
   var showsProgressBar: Bool {
     if let modelLoadInFlight { return modelLoadInFlight.hasDeterminateProgress }
-    if isPreparingPrompt { return false }
+    if isPreparingPrompt || isCompilingNeuralEngineVision { return false }
     guard let progress else { return true }
     if progress.isPromptPreparationPhase {
       return progress.totalUnitCount > 0

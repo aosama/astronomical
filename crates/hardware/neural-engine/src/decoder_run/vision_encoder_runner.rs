@@ -40,9 +40,17 @@ pub fn load_lazy_vision_bucket_spec(
     )?)
 }
 
+/// Maximum number of patch-bucket Core ML programs kept resident at once in
+/// `VisionEncoderRunner`. Keeping up to 2 recently used buckets warm eliminates
+/// repeated 3–12 s Core ML reloads between consecutive images in multi-turn
+/// sessions while holding 0 bytes of MLX GPU memory and staying far below
+/// macOS's process-wide ANE handle ceiling (#3679).
+const MAX_RESIDENT_VISION_BUCKETS: usize = 2;
+
 struct VisionBucketSlot {
     patch_count: usize,
     program: Option<CoreMlGraphProgram>,
+    last_used_generation: u64,
 }
 
 /// Runs a pre-compiled `vision_tower.mlmodelc` multifunction bundle on the
@@ -54,6 +62,7 @@ pub struct VisionEncoderRunner {
     compute_units: CoreMlComputeUnits,
     position_table: VisionPositionTable,
     buckets: Vec<VisionBucketSlot>,
+    use_generation: u64,
 }
 
 impl VisionEncoderRunner {
@@ -86,6 +95,7 @@ impl VisionEncoderRunner {
             buckets.push(VisionBucketSlot {
                 patch_count,
                 program: None,
+                last_used_generation: 0,
             });
         }
         Ok(Self {
@@ -94,6 +104,7 @@ impl VisionEncoderRunner {
             compute_units,
             position_table,
             buckets,
+            use_generation: 0,
         })
     }
 
@@ -116,13 +127,43 @@ impl VisionEncoderRunner {
             .count()
     }
 
-    /// Drops every resident patch-bucket Core ML handle so idle text turns
+    /// True when the Core ML function for `bucket_patches` is already resident
+    /// in this runner and ready for immediate ANE prediction without calling
+    /// `MLModel.load_function`.
+    #[must_use]
+    pub fn is_bucket_loaded(&self, bucket_patches: usize) -> bool {
+        self.buckets
+            .iter()
+            .any(|slot| slot.patch_count == bucket_patches && slot.program.is_some())
+    }
+
+    /// Ensures the Core ML function for `bucket_patches` is compiled and
+    /// loaded into memory, evicting the least-recently-used bucket if
+    /// [`MAX_RESIDENT_VISION_BUCKETS`] are already resident. Returns `Ok(true)`
+    /// when a cold/disk load occurred and `Ok(false)` on a warm hit.
+    pub fn load_bucket(&mut self, bucket_patches: usize) -> Result<bool, DecoderRunError> {
+        let Some(slot_index) = self
+            .buckets
+            .iter()
+            .position(|slot| slot.patch_count == bucket_patches)
+        else {
+            return Err(DecoderRunError::Vision(format!(
+                "unknown vision patch bucket {bucket_patches}"
+            )));
+        };
+        let was_loaded = self.buckets[slot_index].program.is_some();
+        let _ = self.ensure_bucket_loaded(slot_index)?;
+        Ok(!was_loaded)
+    }
+
+    /// Drops every resident patch-bucket Core ML handle so idle model unloads
     /// keep zero wired Neural Engine vision surfaces, while leaving the
     /// compiled package path and position table ready for lazy reload.
     pub fn release_loaded_buckets(&mut self) -> usize {
         let mut released_count = 0;
         for slot in &mut self.buckets {
             if slot.program.take().is_some() {
+                slot.last_used_generation = 0;
                 released_count += 1;
             }
         }
@@ -258,7 +299,9 @@ impl VisionEncoderRunner {
 
     /// Installs a program loaded from [`Self::unloaded_bucket_specs_for_patch_counts`].
     pub fn install_loaded_bucket(&mut self, slot_index: usize, program: CoreMlGraphProgram) {
+        self.use_generation = self.use_generation.saturating_add(1);
         self.buckets[slot_index].program = Some(program);
+        self.buckets[slot_index].last_used_generation = self.use_generation;
     }
 
     fn build_bucket_spec(
@@ -281,15 +324,39 @@ impl VisionEncoderRunner {
         slot_index: usize,
     ) -> Result<&mut CoreMlGraphProgram, DecoderRunError> {
         if self.buckets[slot_index].program.is_none() {
+            while self.loaded_bucket_count() >= MAX_RESIDENT_VISION_BUCKETS
+                && let Some(victim_index) = select_lru_eviction_slot(
+                    self.buckets
+                        .iter()
+                        .enumerate()
+                        .filter(|(candidate_index, slot)| {
+                            *candidate_index != slot_index && slot.program.is_some()
+                        })
+                        .map(|(candidate_index, slot)| (candidate_index, slot.last_used_generation)),
+                )
+            {
+                self.buckets[victim_index].program = None;
+                self.buckets[victim_index].last_used_generation = 0;
+            }
             let spec = self.build_bucket_spec(slot_index)?;
             let program = load_lazy_vision_bucket_spec(&spec)?;
             self.buckets[slot_index].program = Some(program);
         }
+        self.use_generation = self.use_generation.saturating_add(1);
+        self.buckets[slot_index].last_used_generation = self.use_generation;
         Ok(self.buckets[slot_index]
             .program
             .as_mut()
             .expect("bucket loaded above"))
     }
+}
+
+fn select_lru_eviction_slot(
+    loaded_slots: impl Iterator<Item = (usize, u64)>,
+) -> Option<usize> {
+    loaded_slots
+        .min_by_key(|&(_, last_used_generation)| last_used_generation)
+        .map(|(slot_index, _)| slot_index)
 }
 
 fn pack_channel_major_patches_fp16(
@@ -333,4 +400,19 @@ fn unpack_row_major_visual_embeddings(
         }
     }
     row_major
+}
+
+#[cfg(test)]
+mod tests {
+    use super::select_lru_eviction_slot;
+
+    #[test]
+    fn should_select_oldest_loaded_bucket_slot_for_lru_eviction() {
+        assert_eq!(select_lru_eviction_slot(std::iter::empty()), None);
+        assert_eq!(
+            select_lru_eviction_slot([(0, 4), (2, 1), (3, 9)].into_iter()),
+            Some(2)
+        );
+        assert_eq!(select_lru_eviction_slot([(4, 7)].into_iter()), Some(4));
+    }
 }
