@@ -17,6 +17,7 @@
 
 use mlx_bridge::MlxArray;
 
+use crate::model::lane_mixing_decoder_layer::FlashNextLaneState;
 use crate::model::layer_major_span_state::{SpanState, forget_layer_end_state};
 use crate::{AstroDecoderStateCacheStateAllocationCheckpoint, RequestDecoderStateStack};
 use text_generation::decoder_state::family_decoder_state::FamilyDecoderState;
@@ -25,7 +26,7 @@ use text_generation::execution_error::TextExecutionError;
 /// What one span found when it began to run through one layer.
 struct SpanRedoPoint {
     span_index: usize,
-    span_input: MlxArray,
+    span_input: FlashNextLaneState,
     layer_state: AstroDecoderStateCacheStateAllocationCheckpoint,
     /// The family's extra state (Flash-Next's n-gram window and
     /// sparse-attention keys), which a layer's forward also advances.
@@ -52,11 +53,11 @@ impl UnconfirmedSpans {
     ) -> Result<(), TextExecutionError> {
         let span_input = span_states
             .get(span_index)
-            .and_then(|span_state| span_state.hidden_states.as_ref())
+            .and_then(|span_state| span_state.lane_state.as_ref())
             .ok_or(TextExecutionError::InvalidInput {
                 description: "a layer-major span lost its hidden states",
             })?
-            .retain()?;
+            .retained()?;
         let (layer_state, family_state) = span_start_state(request_decoder_state, layer_index)?;
         let previous_layer_output = match previous_layer_output {
             Some(previous_layer_output) => Some(previous_layer_output.retain()?),
@@ -104,7 +105,7 @@ impl UnconfirmedSpans {
                     description: "a span redo point names a span the prompt does not have",
                 },
             )?;
-            span_state.hidden_states = Some(redo_point.span_input);
+            span_state.lane_state = Some(redo_point.span_input);
             if let Some(collector) = span_state.collector.as_mut() {
                 collector.forget_linear_attention_layer(layer_index);
             }

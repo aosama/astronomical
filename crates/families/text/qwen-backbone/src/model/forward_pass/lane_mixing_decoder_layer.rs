@@ -26,16 +26,46 @@ use text_generation::AstroSsdPromptCacheBoundaryCheckpointCollector;
 
 /// Deferred end-of-layer MoE residual write-back carried across a decoder
 /// layer boundary so the next layer's attention hyper-connection folds
-/// `lanes + block_output * write_back_weights` into `hc_decode_write_norm_down`
-/// instead of running a standalone `lane_mixing_write_back` launch (#3175).
+/// `lanes + block_output * write_back_weights` into `hc_prefill_write_norm` or
+/// `hc_decode_write_norm_down` instead of running a standalone
+/// `lane_mixing_write_back` launch (#3175, #3708). Drops the dead MoE
+/// `block_input` immediately so only `(block_output, lanes, write_back_weights)`
+/// stay alive across the layer boundary.
 pub struct OwnedPendingLaneWriteBack {
     pub block_output: MlxArray,
-    pub lane_read: LaneRead,
+    pub lanes: MlxArray,
+    pub write_back_weights: MlxArray,
+}
+
+impl OwnedPendingLaneWriteBack {
+    pub fn from_lane_read(block_output: MlxArray, lane_read: LaneRead) -> Self {
+        Self {
+            block_output,
+            lanes: lane_read.lanes,
+            write_back_weights: lane_read.write_back_weights,
+        }
+    }
+
+    pub fn retained(&self) -> Result<Self, runtime_integration::MlxRuntimeError> {
+        Ok(Self {
+            block_output: self.block_output.retain()?,
+            lanes: self.lanes.retain()?,
+            write_back_weights: self.write_back_weights.retain()?,
+        })
+    }
+
+    #[must_use]
+    pub fn payload_byte_count(&self) -> u64 {
+        u64::try_from(self.block_output.byte_count())
+            .unwrap_or(u64::MAX)
+            .saturating_add(u64::try_from(self.lanes.byte_count()).unwrap_or(u64::MAX))
+            .saturating_add(u64::try_from(self.write_back_weights.byte_count()).unwrap_or(u64::MAX))
+    }
 }
 
 /// Multi-lane residual state carried between Flash-Next decoder layers: either
 /// already materialized as `lanes`, or holding an unapplied end-of-layer
-/// write-back without keeping stale `lanes` alive (#3175).
+/// write-back without keeping stale `lanes` or dead `block_input` alive (#3175, #3708).
 pub enum FlashNextLaneState {
     Materialized(MlxArray),
     PendingWriteBack(OwnedPendingLaneWriteBack),
@@ -50,14 +80,16 @@ impl FlashNextLaneState {
     ) -> Result<MlxArray, TextExecutionError> {
         match self {
             Self::Materialized(lanes) => Ok(lanes),
-            Self::PendingWriteBack(pending) => model
-                .flash_next()
-                .write_back_to_lanes(&pending.block_output, &pending.lane_read),
+            Self::PendingWriteBack(pending) => model.flash_next().write_back_lanes_direct(
+                &pending.block_output,
+                &pending.lanes,
+                &pending.write_back_weights,
+            ),
         }
     }
 
     /// Reads the attention block input from `self`, folding any deferred
-    /// write-back straight into `read_lanes_for_block_after_write_back`.
+    /// write-back straight into `read_lanes_for_block_after_deferred_write_back`.
     pub fn read_lanes_for_block(
         self,
         model: &crate::qwen3_5_core::model::Qwen3_5ModelBase,
@@ -66,21 +98,67 @@ impl FlashNextLaneState {
         architecture: &Qwen4ExpArchitecture,
     ) -> Result<LaneRead, TextExecutionError> {
         match self {
-            Self::PendingWriteBack(deferred) => {
-                model.flash_next().read_lanes_for_block_after_write_back(
+            Self::PendingWriteBack(deferred) => model
+                .flash_next()
+                .read_lanes_for_block_after_deferred_write_back(
                     &deferred.block_output,
-                    &deferred.lane_read,
+                    &deferred.lanes,
+                    &deferred.write_back_weights,
                     norm_weight,
                     connection,
                     architecture,
-                )
-            }
+                ),
             Self::Materialized(lanes) => model.flash_next().read_lanes_for_block(
                 &lanes,
                 norm_weight,
                 connection,
                 architecture,
             ),
+        }
+    }
+
+    pub fn retained(&self) -> Result<Self, runtime_integration::MlxRuntimeError> {
+        match self {
+            Self::Materialized(lanes) => Ok(Self::Materialized(lanes.retain()?)),
+            Self::PendingWriteBack(pending) => Ok(Self::PendingWriteBack(pending.retained()?)),
+        }
+    }
+
+    #[must_use]
+    pub fn payload_byte_count(&self) -> u64 {
+        match self {
+            Self::Materialized(lanes) => u64::try_from(lanes.byte_count()).unwrap_or(u64::MAX),
+            Self::PendingWriteBack(pending) => pending.payload_byte_count(),
+        }
+    }
+
+    /// Terminal output array for pacing `previous_layer_output`: `lanes` when
+    /// materialized, or `block_output` (downstream of MoE and the layer's HC
+    /// norms) when deferred.
+    #[must_use]
+    pub fn primary_evaluation_root(&self) -> &MlxArray {
+        match self {
+            Self::Materialized(lanes) => lanes,
+            Self::PendingWriteBack(pending) => &pending.block_output,
+        }
+    }
+
+    /// Additional arrays not reachable from `primary_evaluation_root` that must
+    /// still be evaluated when submitting a deferred layer boundary so prior
+    /// layer working buffers are freed immediately.
+    #[must_use]
+    pub fn extra_evaluation_roots(&self) -> Vec<&MlxArray> {
+        match self {
+            Self::Materialized(_) => Vec::new(),
+            Self::PendingWriteBack(pending) => vec![&pending.lanes, &pending.write_back_weights],
+        }
+    }
+
+    #[must_use]
+    pub fn materialized_ref(&self) -> Option<&MlxArray> {
+        match self {
+            Self::Materialized(lanes) => Some(lanes),
+            Self::PendingWriteBack(_) => None,
         }
     }
 }
@@ -111,6 +189,101 @@ pub(in crate::model) struct FlashNextLayerStep<'step> {
 }
 
 impl Qwen3_5TextModel {
+    /// Whether layer `layer_index` should leave its MoE write-back deferred
+    /// for layer `layer_index + 1` to fold into `hc_prefill_write_norm` or
+    /// `hc_decode_write_norm_down`: true for every Flash-Next interior boundary
+    /// except immediately before the n-gram layer, which adds into materialized
+    /// lanes before attention normalization (#3708).
+    #[must_use]
+    pub(in crate::model) fn should_defer_flash_next_write_back(
+        &self,
+        layer_index: usize,
+        decoder_layer_count: usize,
+    ) -> bool {
+        let ngram_layer_index = self
+            .config
+            .qwen4_exp_architecture()
+            .map(|architecture| architecture.ngram_layer_index as usize);
+        let next_layer_has_ngram = self
+            .weights
+            .decoder_layer_weights
+            .get(layer_index + 1)
+            .and_then(crate::qwen4_exp::layer_weights::flash_next_layer_weights)
+            .is_some_and(|flash_next| flash_next.ngram_layer.is_some());
+        should_defer_flash_next_write_back_for_boundary(
+            layer_index,
+            decoder_layer_count,
+            ngram_layer_index,
+            next_layer_has_ngram,
+        )
+    }
+
+    /// Runs one layer-major prefill span through `decoder_layer_weights`,
+    /// preserving `FlashNextLaneState::PendingWriteBack` across interior
+    /// Flash-Next boundaries so the next layer fuses write-back into
+    /// `hc_prefill_write_norm` (#3708).
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::model) fn forward_layer_major_span_lane_state(
+        &self,
+        span_input: FlashNextLaneState,
+        token_count: i32,
+        rope_offset_tokens: i32,
+        layer_index: usize,
+        decoder_layer_weights: &Qwen3_5DecoderLayerWeights,
+        layer_model_state: &mut AstroDecoderStateCacheState,
+        qwen4_exp_state: Option<&mut Qwen4ExpRequestState>,
+        boundary_checkpoint_collector: Option<&mut AstroSsdPromptCacheBoundaryCheckpointCollector>,
+        performance_attribution: &mut PerformanceAttribution,
+    ) -> Result<FlashNextLaneState, TextExecutionError> {
+        if let Some(flash_next) =
+            crate::qwen4_exp::layer_weights::flash_next_layer_weights(decoder_layer_weights)
+        {
+            let deferred = self.forward_flash_next_decoder_layer_deferring_write_back(
+                span_input,
+                FlashNextLayerStep {
+                    decoder_layer_weights,
+                    flash_next,
+                    layer_model_state,
+                    inputs: LaneMixingLayerInputs {
+                        token_count,
+                        rope_offset_tokens,
+                        layer_index,
+                        paged_execution_mode: Qwen3_5MoEPagedExecutionMode::ProductionDefault,
+                        request_state: qwen4_exp_state,
+                        boundary_checkpoint_collector,
+                        allow_early_tap_overlap: false,
+                    },
+                    performance_attribution,
+                },
+            )?;
+            let pending = FlashNextLaneState::PendingWriteBack(deferred);
+            return if self
+                .should_defer_flash_next_write_back(layer_index, self.config.layer_count() as usize)
+            {
+                Ok(pending)
+            } else {
+                Ok(FlashNextLaneState::Materialized(
+                    pending.into_materialized(self)?,
+                ))
+            };
+        }
+        let materialized_input = span_input.into_materialized(self)?;
+        let updated = self.forward_decoder_layer(
+            &materialized_input,
+            token_count,
+            rope_offset_tokens,
+            layer_index,
+            decoder_layer_weights,
+            layer_model_state,
+            None,
+            boundary_checkpoint_collector,
+            Qwen3_5MoEPagedExecutionMode::ProductionDefault,
+            qwen4_exp_state,
+            performance_attribution,
+        )?;
+        Ok(FlashNextLaneState::Materialized(updated))
+    }
+
     /// `lanes` after one Flash-Next decoder layer.
     pub fn forward_flash_next_decoder_layer(
         &self,
@@ -199,10 +372,10 @@ impl Qwen3_5TextModel {
             paged_execution_mode,
             performance_attribution,
         )?;
-        Ok(OwnedPendingLaneWriteBack {
-            block_output: feed_forward_output,
-            lane_read: feed_forward_read,
-        })
+        Ok(OwnedPendingLaneWriteBack::from_lane_read(
+            feed_forward_output,
+            feed_forward_read,
+        ))
     }
 
     /// Runs only the attention + lane-mixing half of one Flash-Next decoder
@@ -410,3 +583,26 @@ impl Qwen3_5TextModel {
         }
     }
 }
+
+/// Pure boundary predicate for inter-layer deferred write-back preservation
+/// (#3708): defers on interior Flash-Next boundaries except immediately before
+/// the n-gram layer, which adds into materialized lanes before attention norm.
+#[must_use]
+pub(super) fn should_defer_flash_next_write_back_for_boundary(
+    layer_index: usize,
+    decoder_layer_count: usize,
+    ngram_layer_index: Option<usize>,
+    next_layer_has_ngram: bool,
+) -> bool {
+    let Some(configured_ngram_layer) = ngram_layer_index else {
+        return false;
+    };
+    let next_layer_index = layer_index + 1;
+    next_layer_index < decoder_layer_count
+        && !next_layer_has_ngram
+        && next_layer_index != configured_ngram_layer
+}
+
+#[cfg(test)]
+#[path = "lane_mixing_decoder_layer_tests.rs"]
+mod tests;

@@ -41,11 +41,14 @@ impl LayerGroupSubmission {
     }
 }
 
-/// What one completed decoder layer leaves to evaluate: its output, and for
-/// a linear-attention layer the convolution state and any astro SSD prompt cache
-/// boundary snapshots, which the output does not reach.
+/// What one completed decoder layer leaves to evaluate: its primary output,
+/// optional additional deferred-write-back roots not reachable from the primary
+/// output (`lanes` and `write_back_weights` on Flash-Next boundaries, #3708),
+/// and for a linear-attention layer the convolution state and any astro SSD
+/// prompt cache boundary snapshots.
 pub struct CompletedLayerRoots<'layer> {
     pub layer_output: &'layer MlxArray,
+    pub extra_layer_outputs: Vec<&'layer MlxArray>,
     pub convolution_state: Option<&'layer MlxArray>,
     pub boundary_checkpoint_states: Vec<&'layer MlxArray>,
 }
@@ -107,9 +110,13 @@ impl Qwen3_5Model {
                 performance_attribution,
             ),
             LayerSubmission::ConfiguredGroup if layer_group_submission.is_due() => {
+                let mut group_roots =
+                    Vec::with_capacity(1 + completed_layer.extra_layer_outputs.len());
+                group_roots.push(hidden_states);
+                group_roots.extend(completed_layer.extra_layer_outputs);
                 performance_attribution.measure_operation(
                     PerformanceOperation::PrefillStateAsyncEvaluationSubmission,
-                    |_performance_attribution| self.runtime.async_eval_arrays(&[hidden_states]),
+                    |_performance_attribution| self.runtime.async_eval_arrays(&group_roots),
                 )?;
                 Ok(())
             }
@@ -151,6 +158,7 @@ impl Qwen3_5Model {
         self.wait_for_previous_layer(previous_layer_output, performance_attribution)?;
         let deferred_expert_demand = self.deferred_expert_demand.borrow();
         let mut layer_roots = vec![layer_output];
+        layer_roots.extend(completed_layer.extra_layer_outputs);
         layer_roots.extend(completed_layer.convolution_state);
         layer_roots.extend(completed_layer.boundary_checkpoint_states);
         // Joining pending route copies into the layer's own GPU command buffer
@@ -182,6 +190,7 @@ impl Qwen3_5Model {
         if forward_layer_weights.uses_pre_mapped_slot() {
             self.wait_for_previous_layer(previous_layer_output, performance_attribution)?;
             let mut layer_roots = vec![completed_layer.layer_output];
+            layer_roots.extend(completed_layer.extra_layer_outputs);
             layer_roots.extend(completed_layer.convolution_state);
             layer_roots.extend(completed_layer.boundary_checkpoint_states);
             self.runtime.async_eval_arrays(&layer_roots)?;
@@ -189,7 +198,9 @@ impl Qwen3_5Model {
             return Ok(());
         }
         let streamed_layer_output = completed_layer.layer_output;
-        self.runtime.async_eval_arrays(&[streamed_layer_output])?;
+        let mut streamed_roots = vec![streamed_layer_output];
+        streamed_roots.extend(completed_layer.extra_layer_outputs);
+        self.runtime.async_eval_arrays(&streamed_roots)?;
         let mut layer_before_this_one =
             previous_layer_output.replace(streamed_layer_output.retain()?);
         self.wait_for_previous_layer(&mut layer_before_this_one, performance_attribution)
