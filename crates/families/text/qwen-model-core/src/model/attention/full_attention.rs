@@ -10,12 +10,19 @@
 use mlx_bridge::{MlxArray, MlxCompiledElementwiseGraphs};
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
+use super::full_attention_projection::full_attention_split_widths;
 use crate::astro_decoder_state_cache::FullAttentionKeyValueState;
 use crate::model::base::Qwen3_5ModelBase;
 use crate::model::differentiable_attention::{Qwen3_5AttentionKernel, plain_operation_attention};
-use crate::model::full_attention_validation::validate_full_attention_arguments;
+use crate::model::full_attention_validation::{
+    validate_full_attention_arguments, validate_full_attention_output_gate,
+    validate_full_attention_qkv_arguments,
+};
+use crate::model::gated_delta_layers::gated_delta_ane_prefill::PendingAneOverlapPlan;
 use crate::model_math::decoder_layer_weights::Qwen3_5FullAttentionWeights;
-use crate::model_math::dense_projection::Qwen3_5DenseProjection;
+use crate::model_math::fused_norm_rope_and_gate::{
+    FusedQkvGateLayout, FusedQkvNormRopeGateOutput, FusedQkvNormRopeRequest,
+};
 use text_generation::execution_error::TextExecutionError;
 
 /// Applies post-projection scaled dot-product attention and Qwen's output gate
@@ -90,6 +97,34 @@ pub struct RotatedAttentionInputs {
     pub transposed_values: MlxArray,
     /// [batch, tokens, query heads x features]
     pub output_gate: MlxArray,
+}
+
+/// Precomputed full-attention `[q; k; v; ...]` projection tensor paired with
+/// its column layout so fused QK-Norm+RoPE and fallback slicing stay consistent
+/// across legacy interleaved, load-time de-interleaved, and ANE-omitted paths.
+#[derive(Clone, Copy)]
+pub struct PrecomputedFullAttentionQkv<'a> {
+    pub combined_qkv: &'a MlxArray,
+    pub gate_layout: FusedQkvGateLayout,
+}
+
+/// Source of a full-attention layer's output gate: already materialized on GPU,
+/// or running concurrently on the Apple Neural Engine (`in_proj_z.mlpackage`, #3687).
+pub enum FullAttentionOutputGate<'a> {
+    Precomputed(MlxArray),
+    AsyncAne {
+        plan: PendingAneOverlapPlan,
+        block_input: &'a MlxArray,
+    },
+}
+
+/// Rotated full-attention Q/K/V paired with either a GPU-computed or pending
+/// ANE `q_gate` output gate (#3687).
+pub struct RotatedFullAttentionWithGate<'a> {
+    pub rotated_queries: MlxArray,
+    pub rotated_keys: MlxArray,
+    pub transposed_values: MlxArray,
+    pub output_gate: FullAttentionOutputGate<'a>,
 }
 
 /// `softmax(Q·Kᵀ · scale) · V` with the chosen kernels.
@@ -207,28 +242,41 @@ impl Qwen3_5ModelBase {
         full_attention_weights: &Qwen3_5FullAttentionWeights,
         kv_state: &mut FullAttentionKeyValueState,
     ) -> Result<MlxArray, TextExecutionError> {
-        let RotatedAttentionInputs {
+        self.forward_full_attention_from_rotated_with_gate(
+            layer_index,
+            RotatedFullAttentionWithGate {
+                rotated_queries: inputs.rotated_queries,
+                rotated_keys: inputs.rotated_keys,
+                transposed_values: inputs.transposed_values,
+                output_gate: FullAttentionOutputGate::Precomputed(inputs.output_gate),
+            },
+            full_attention_weights,
+            kv_state,
+        )
+    }
+
+    /// Runs full attention starting from rotated Q/K/V with either a
+    /// GPU-materialized gate or an in-flight concurrent ANE `q_gate` overlap
+    /// plan joined after `CB2` SDPA submission (#3687).
+    pub fn forward_full_attention_from_rotated_with_gate(
+        &self,
+        layer_index: Option<usize>,
+        inputs: RotatedFullAttentionWithGate<'_>,
+        full_attention_weights: &Qwen3_5FullAttentionWeights,
+        kv_state: &mut FullAttentionKeyValueState,
+    ) -> Result<MlxArray, TextExecutionError> {
+        let RotatedFullAttentionWithGate {
             rotated_queries,
             rotated_keys,
             transposed_values,
             output_gate,
         } = inputs;
-
-        // Store only the new K and V tensors in the append-only KV state. The
-        // owner returns views over the complete used prefix, including this
-        // forward's new positions, and grows storage in fixed steps to avoid
-        // repeatedly copying all prior context for each generated token.
         let (active_keys, active_values) =
             self.append_rotated_tensors_to_kv_state(kv_state, &rotated_keys, &transposed_values)?;
-
-        // A non-Flash-Next target (dense or sparse MoE, #3174) that verifies
-        // draft trees attends its one-token steps through the row-exact kernel;
-        // everything else through MLX's attention against the active prefix.
-        // Either way the gated output is projected back into the decoder's
-        // hidden-size space.
         self.attended_gated_and_projected(
             layer_index,
-            (&rotated_queries, &output_gate),
+            &rotated_queries,
+            output_gate,
             (&active_keys, &active_values),
             kv_state,
             full_attention_weights,
@@ -262,132 +310,121 @@ impl Qwen3_5ModelBase {
     pub fn rotated_attention_inputs_with_optional_combined(
         &self,
         hidden_states: &MlxArray,
-        precomputed_combined_qkv: Option<&MlxArray>,
+        precomputed_combined_qkv: Option<PrecomputedFullAttentionQkv<'_>>,
         token_count: i32,
         rope_offset_tokens: i32,
         full_attention_weights: &Qwen3_5FullAttentionWeights,
         token_position_offsets: Option<&MlxArray>,
     ) -> Result<RotatedAttentionInputs, TextExecutionError> {
+        let with_gate = self.rotated_full_attention_inputs_with_gate(
+            hidden_states,
+            precomputed_combined_qkv,
+            None,
+            token_count,
+            rope_offset_tokens,
+            full_attention_weights,
+            token_position_offsets,
+        )?;
+        let FullAttentionOutputGate::Precomputed(output_gate) = with_gate.output_gate else {
+            return Err(TextExecutionError::InvalidInput {
+                description: "synchronous rotated attention inputs require a materialized gate",
+            });
+        };
+        Ok(RotatedAttentionInputs {
+            rotated_queries: with_gate.rotated_queries,
+            rotated_keys: with_gate.rotated_keys,
+            transposed_values: with_gate.transposed_values,
+            output_gate,
+        })
+    }
+
+    /// Projects (or reuses), normalizes, and rotates full-attention Q/K/V,
+    /// pairing them with either a GPU-computed output gate or an in-flight ANE
+    /// `q_gate` overlap plan (#3687).
+    #[allow(clippy::too_many_arguments)]
+    pub fn rotated_full_attention_inputs_with_gate<'a>(
+        &self,
+        hidden_states: &'a MlxArray,
+        precomputed_combined_qkv: Option<PrecomputedFullAttentionQkv<'_>>,
+        async_output_gate: Option<PendingAneOverlapPlan>,
+        token_count: i32,
+        rope_offset_tokens: i32,
+        full_attention_weights: &Qwen3_5FullAttentionWeights,
+        token_position_offsets: Option<&MlxArray>,
+    ) -> Result<RotatedFullAttentionWithGate<'a>, TextExecutionError> {
         let query_head_count = self.config.query_head_count() as i32;
         let key_value_head_count = self.config.key_value_head_count() as i32;
         let attention_head_dimension = self.config.head_dimension() as i32;
-        let attention_projection_head_dimension = attention_head_dimension * 2;
         let rotary_dimension = self.config.rotary_dimension() as i32;
         let owned_combined_qkv = match (
             precomputed_combined_qkv,
             &full_attention_weights.fused_qkv_projection,
         ) {
-            (None, Some(fused_qkv)) => {
-                Some(self.quantized_linear(hidden_states, &fused_qkv.combined)?)
-            }
+            (None, Some(fused_qkv)) => Some((
+                self.quantized_linear(hidden_states, &fused_qkv.combined)?,
+                fused_qkv
+                    .output_gate_row_offset()
+                    .map_or(FusedQkvGateLayout::Interleaved, |offset| {
+                        FusedQkvGateLayout::DeinterleavedAtOffset(offset)
+                    }),
+            )),
             _ => None,
         };
-        let combined_qkv_ref = precomputed_combined_qkv.or(owned_combined_qkv.as_ref());
-        if let Some(fused) = self.try_fused_qkv_norm_rope_gate_inputs(
-            combined_qkv_ref,
-            full_attention_weights,
-            token_count,
-            query_head_count,
-            key_value_head_count,
-            attention_head_dimension,
-            attention_projection_head_dimension,
-            token_position_offsets,
-            rotary_dimension,
-            rope_offset_tokens,
-        )? {
-            return Ok(fused);
-        }
-        let (queries, output_gate, keys, values) = match combined_qkv_ref {
-            Some(combined) => {
-                let (query_width, key_width, value_width) =
-                    match &full_attention_weights.fused_qkv_projection {
-                        Some(fused_qkv) => (
-                            fused_qkv.query_width,
-                            fused_qkv.key_width,
-                            fused_qkv.value_width,
-                        ),
-                        None => (
-                            query_head_count * attention_projection_head_dimension,
-                            key_value_head_count * attention_head_dimension,
-                            key_value_head_count * attention_head_dimension,
-                        ),
-                    };
-                self.split_fused_full_attention_qkv_widths(
-                    combined,
-                    (query_width, key_width, value_width),
-                    token_count,
-                    query_head_count,
-                    key_value_head_count,
-                    attention_head_dimension,
-                    attention_projection_head_dimension,
-                )?
-            }
-            None => self.project_full_attention_qkv(
-                hidden_states,
+        let combined_with_layout = precomputed_combined_qkv.or_else(|| {
+            owned_combined_qkv
+                .as_ref()
+                .map(|(combined, gate_layout)| PrecomputedFullAttentionQkv {
+                    combined_qkv: combined,
+                    gate_layout: *gate_layout,
+                })
+        });
+        let (rotated_queries, rotated_keys, transposed_values, gpu_gate) = if let Some(fused) = self
+            .try_fused_qkv_norm_rope_gate_inputs(
+                combined_with_layout,
                 full_attention_weights,
                 token_count,
                 query_head_count,
                 key_value_head_count,
                 attention_head_dimension,
-                attention_projection_head_dimension,
-            )?,
+                token_position_offsets,
+                rotary_dimension,
+                rope_offset_tokens,
+            )? {
+            (
+                fused.rotated_queries,
+                fused.rotated_keys,
+                fused.transposed_values,
+                fused.output_gate,
+            )
+        } else {
+            self.composed_rotated_full_qkv_and_gate(
+                hidden_states,
+                combined_with_layout,
+                full_attention_weights,
+                token_count,
+                (
+                    query_head_count,
+                    key_value_head_count,
+                    attention_head_dimension,
+                ),
+                token_position_offsets,
+                rotary_dimension,
+                rope_offset_tokens,
+            )?
         };
-        self.normalize_and_rotate_attention_inputs(
-            (queries, keys, values, output_gate),
-            full_attention_weights,
-            token_position_offsets,
-            rotary_dimension,
-            rope_offset_tokens,
-        )
-    }
-
-    fn normalize_and_rotate_attention_inputs(
-        &self,
-        (queries, keys, values, output_gate): (MlxArray, MlxArray, MlxArray, MlxArray),
-        full_attention_weights: &Qwen3_5FullAttentionWeights,
-        token_position_offsets: Option<&MlxArray>,
-        rotary_dimension: i32,
-        rope_offset_tokens: i32,
-    ) -> Result<RotatedAttentionInputs, TextExecutionError> {
-        let rms_norm_epsilon = f32::from_bits(self.config.rms_norm_epsilon_bits());
-        let fused_qk = self.try_fused_qk_norm_rope(
-            (&queries, &keys),
-            full_attention_weights,
-            token_position_offsets,
-            rotary_dimension,
-            rope_offset_tokens,
-        )?;
-        let (rotated_queries, rotated_keys, transposed_values) =
-            if let Some((rotated_queries, rotated_keys)) = fused_qk {
-                let transposed_values = self.runtime.transpose_axes(&values, &[0, 2, 1, 3])?;
-                (rotated_queries, rotated_keys, transposed_values)
-            } else {
-                let normalized_queries = self.rms_normalize_attention_tensor(
-                    &queries,
-                    &full_attention_weights.query_normalization_weight,
-                    rms_norm_epsilon,
-                )?;
-                let normalized_keys = self.rms_normalize_attention_tensor(
-                    &keys,
-                    &full_attention_weights.key_normalization_weight,
-                    rms_norm_epsilon,
-                )?;
-                let (transposed_queries, transposed_keys, transposed_values) = self
-                    .transpose_attention_heads_forward(
-                        &normalized_queries,
-                        &normalized_keys,
-                        &values,
-                    )?;
-                let (rotated_queries, rotated_keys) = self.apply_rotary_positional_embedding(
-                    &transposed_queries,
-                    &transposed_keys,
-                    token_position_offsets,
-                    rotary_dimension,
-                    rope_offset_tokens,
-                )?;
-                (rotated_queries, rotated_keys, transposed_values)
-            };
-        Ok(RotatedAttentionInputs {
+        let output_gate = match (async_output_gate, gpu_gate) {
+            (Some(plan), _) => FullAttentionOutputGate::AsyncAne {
+                plan,
+                block_input: hidden_states,
+            },
+            (None, Some(gate)) => FullAttentionOutputGate::Precomputed(gate),
+            (None, None) => {
+                return Err(TextExecutionError::InvalidInput {
+                    description: "full-attention gate omitted without an async ANE overlap plan",
+                });
+            }
+        };
+        Ok(RotatedFullAttentionWithGate {
             rotated_queries,
             rotated_keys,
             transposed_values,
@@ -395,72 +432,108 @@ impl Qwen3_5ModelBase {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn composed_rotated_full_qkv_and_gate(
+        &self,
+        hidden_states: &MlxArray,
+        combined_with_layout: Option<PrecomputedFullAttentionQkv<'_>>,
+        full_attention_weights: &Qwen3_5FullAttentionWeights,
+        token_count: i32,
+        (query_head_count, key_value_head_count, attention_head_dimension): (i32, i32, i32),
+        token_position_offsets: Option<&MlxArray>,
+        rotary_dimension: i32,
+        rope_offset_tokens: i32,
+    ) -> Result<(MlxArray, MlxArray, MlxArray, Option<MlxArray>), TextExecutionError> {
+        let attention_projection_head_dimension = attention_head_dimension * 2;
+        let (queries, output_gate, keys, values) = match combined_with_layout {
+            Some(precomputed) => {
+                let widths = full_attention_split_widths(
+                    precomputed.gate_layout,
+                    full_attention_weights,
+                    query_head_count,
+                    key_value_head_count,
+                    attention_head_dimension,
+                );
+                self.split_fused_full_attention_qkv_with_layout(
+                    precomputed.combined_qkv,
+                    precomputed.gate_layout,
+                    widths,
+                    token_count,
+                    query_head_count,
+                    key_value_head_count,
+                    attention_head_dimension,
+                    attention_projection_head_dimension,
+                )?
+            }
+            None => {
+                let (q, gate, k, v) = self.project_full_attention_qkv(
+                    hidden_states,
+                    full_attention_weights,
+                    token_count,
+                    query_head_count,
+                    key_value_head_count,
+                    attention_head_dimension,
+                    attention_projection_head_dimension,
+                )?;
+                (q, Some(gate), k, v)
+            }
+        };
+        let (rq, rk, tv) = self.normalize_and_rotate_attention_qkv(
+            (&queries, &keys, &values),
+            full_attention_weights,
+            token_position_offsets,
+            rotary_dimension,
+            rope_offset_tokens,
+        )?;
+        Ok((rq, rk, tv, output_gate))
+    }
+
     /// Zero-copy fused QKV split, QK RMSNorm, head-first transpose, NeoX RoPE,
-    /// and output-gate pack over a contiguous fused `[q_and_gate; k; v; ...]`
-    /// tensor; skipped when differentiable plain operations or custom target
+    /// and optional output-gate pack over a contiguous fused full-attention
+    /// buffer; skipped when differentiable plain operations or custom target
     /// RoPE scaling are active.
     #[allow(clippy::too_many_arguments)]
     fn try_fused_qkv_norm_rope_gate_inputs(
         &self,
-        combined_qkv: Option<&MlxArray>,
+        precomputed: Option<PrecomputedFullAttentionQkv<'_>>,
         full_attention_weights: &Qwen3_5FullAttentionWeights,
         token_count: i32,
         query_head_count: i32,
         key_value_head_count: i32,
         attention_head_dimension: i32,
-        attention_projection_head_dimension: i32,
         token_position_offsets: Option<&MlxArray>,
         rotary_dimension: i32,
         rope_offset_tokens: i32,
-    ) -> Result<Option<RotatedAttentionInputs>, TextExecutionError> {
+    ) -> Result<Option<FusedQkvNormRopeGateOutput>, TextExecutionError> {
         if self.attention_kernel() != Qwen3_5AttentionKernel::Fused
             || self.target_rope_scaling.is_some()
         {
             return Ok(None);
         }
-        let (Some(combined), Some(kernels)) =
-            (combined_qkv, self.fused_norm_rope_and_gate_kernels.as_ref())
+        let (Some(precomputed), Some(kernels)) =
+            (precomputed, self.fused_norm_rope_and_gate_kernels.as_ref())
         else {
             return Ok(None);
         };
-        let expected_query_width = query_head_count * attention_projection_head_dimension;
-        let expected_kv_width = key_value_head_count * attention_head_dimension;
-        let expected_qkv_total = expected_query_width + 2 * expected_kv_width;
-        let widths_match = match full_attention_weights.fused_qkv_projection.as_ref() {
-            Some(fused_qkv) => {
-                fused_qkv.query_width == expected_query_width
-                    && fused_qkv.key_width == expected_kv_width
-                    && fused_qkv.value_width == expected_kv_width
-            }
-            None => combined
-                .shape()
-                .get(2)
-                .copied()
-                .is_some_and(|cols| cols >= expected_qkv_total),
-        };
-        if combined.shape().get(1) != Some(&token_count) || !widths_match {
+        if precomputed.combined_qkv.shape().get(1) != Some(&token_count) {
             return Ok(None);
         }
-        Ok(kernels
-            .try_fused_qkv_norm_rope_gate(
-                &self.runtime,
-                combined,
-                query_head_count,
-                key_value_head_count,
-                attention_head_dimension,
-                &full_attention_weights.query_normalization_weight,
-                &full_attention_weights.key_normalization_weight,
+        Ok(kernels.try_fused_qkv_norm_rope_gate(
+            &self.runtime,
+            &FusedQkvNormRopeRequest {
+                combined_qkv: precomputed.combined_qkv,
+                query_heads: query_head_count,
+                kv_heads: key_value_head_count,
+                head_dim: attention_head_dimension,
+                query_norm_weight: &full_attention_weights.query_normalization_weight,
+                key_norm_weight: &full_attention_weights.key_normalization_weight,
                 token_position_offsets,
                 rotary_dimension,
                 rope_offset_tokens,
-                self.config.qwen4_exp_architecture().is_some(),
-            )?
-            .map(|fused| RotatedAttentionInputs {
-                rotated_queries: fused.rotated_queries,
-                rotated_keys: fused.rotated_keys,
-                transposed_values: fused.transposed_values,
-                output_gate: fused.output_gate,
-            }))
+                cast_back_to_input_dtype: self.config.qwen4_exp_architecture().is_some(),
+                gate_layout: precomputed.gate_layout,
+            },
+        )?)
     }
 
     /// Single fused Metal kernel for per-head QK RMSNorm, `[0,2,1,3]` transpose,
@@ -468,7 +541,7 @@ impl Qwen3_5ModelBase {
     /// target RoPE scaling (`linear` / `YaRN`, #3176) are active, and fall back
     /// to composed ops for 3D M-RoPE, FP32-promoted norm weights, or non-standard
     /// layouts.
-    fn try_fused_qk_norm_rope(
+    pub(in crate::model) fn try_fused_qk_norm_rope(
         &self,
         (queries, keys): (&MlxArray, &MlxArray),
         full_attention_weights: &Qwen3_5FullAttentionWeights,
@@ -505,21 +578,20 @@ impl Qwen3_5ModelBase {
     /// learned projection so the caller gets the hidden-size result ready for
     /// the residual stream.
     #[allow(clippy::too_many_arguments)]
-    pub(in crate::model) fn run_full_attention_computation(
+    pub(in crate::model) fn run_full_attention_computation_with_gate(
         &self,
         layer_index: Option<usize>,
         rotated_queries: &MlxArray,
         active_keys: &MlxArray,
         active_values: &MlxArray,
-        output_gate: &MlxArray,
+        output_gate: FullAttentionOutputGate<'_>,
         score_scale: f32,
-        output_projection_weights: &Qwen3_5DenseProjection,
+        full_attention_weights: &Qwen3_5FullAttentionWeights,
     ) -> Result<MlxArray, TextExecutionError> {
-        let attention_shape = validate_full_attention_arguments(
+        let attention_shape = validate_full_attention_qkv_arguments(
             rotated_queries,
             active_keys,
             active_values,
-            output_gate,
             score_scale,
         )?;
         let is_causal = attention_shape.query_token_count > 1;
@@ -531,84 +603,19 @@ impl Qwen3_5ModelBase {
             (active_keys, active_values),
             score_scale,
         )?;
+        let resolved_gate = self.resolve_full_attention_output_gate(
+            output_gate,
+            layer_index,
+            full_attention_weights,
+            &[&attended],
+        )?;
+        validate_full_attention_output_gate(attention_shape, &resolved_gate)?;
         self.gate_attended_and_project_mixer_out(
             layer_index,
             &attended,
             attention_shape.query_token_count,
-            output_gate,
-            output_projection_weights,
+            &resolved_gate,
+            &full_attention_weights.output_projection,
         )
-    }
-
-    /// Applies a model-defined RMS normalization to a single attention input
-    /// tensor. Qwen normalizes both Q and K before attention but leaves V
-    /// untouched; each vector is scaled by its learned weight against a small
-    /// epsilon so the subsequent QK dot product stays numerically stable. This
-    /// helper holds the exact normalization the model documents for a single
-    /// vector; the parent calls it once for queries and once for keys.
-    fn rms_normalize_attention_tensor(
-        &self,
-        input: &MlxArray,
-        weight: &MlxArray,
-        rms_norm_epsilon: f32,
-    ) -> Result<MlxArray, TextExecutionError> {
-        if self.config.qwen4_exp_architecture().is_none() {
-            return Ok(self.runtime.rms_norm(input, weight, rms_norm_epsilon)?);
-        }
-        let head_dimension = input.shape().last().copied().unwrap_or(0);
-        self.dispatch_grouped_rms_norm_or_composed(
-            input,
-            weight,
-            crate::model_math::flash_next_attachments::GroupedRmsNormSpec {
-                group_width: head_dimension,
-                epsilon: rms_norm_epsilon,
-            },
-        )
-    }
-
-    /// Permutes the head axis forward for all three attention inputs. Linear
-    /// projections produce [batch, tokens, heads, features]; MLX attention needs
-    /// [batch, heads, tokens, features]. The same [0, 2, 1, 3] permutation
-    /// applies identically to Q, K, and V so their head axes line up for the
-    /// scaled dot-product step.
-    fn transpose_attention_heads_forward(
-        &self,
-        queries: &MlxArray,
-        keys: &MlxArray,
-        values: &MlxArray,
-    ) -> Result<(MlxArray, MlxArray, MlxArray), TextExecutionError> {
-        let transposed_queries = self.runtime.transpose_axes(queries, &[0, 2, 1, 3])?;
-        let transposed_keys = self.runtime.transpose_axes(keys, &[0, 2, 1, 3])?;
-        let transposed_values = self.runtime.transpose_axes(values, &[0, 2, 1, 3])?;
-        Ok((transposed_queries, transposed_keys, transposed_values))
-    }
-
-    /// Applies rotary positional embedding to the Q and K tensors so their dot
-    /// product reflects relative position as well as feature similarity. The
-    /// same rotation pattern applies to both; V is deliberately left unrotated.
-    /// When per-token start offsets are supplied the model rotates each token by
-    /// its own offset, otherwise a single fixed offset marks where this chunk
-    /// begins in the running context.
-    fn apply_rotary_positional_embedding(
-        &self,
-        queries: &MlxArray,
-        keys: &MlxArray,
-        token_position_offsets: Option<&MlxArray>,
-        rotary_dimension: i32,
-        rope_offset_tokens: i32,
-    ) -> Result<(MlxArray, MlxArray), TextExecutionError> {
-        let rotated_queries = self.apply_target_rope_single(
-            queries,
-            token_position_offsets,
-            rotary_dimension,
-            rope_offset_tokens,
-        )?;
-        let rotated_keys = self.apply_target_rope_single(
-            keys,
-            token_position_offsets,
-            rotary_dimension,
-            rope_offset_tokens,
-        )?;
-        Ok((rotated_queries, rotated_keys))
     }
 }

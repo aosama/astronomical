@@ -14,7 +14,7 @@ use crate::model_math::dense_projection::{
 };
 use crate::model_math::hadamard_rotation::HadamardRotation;
 
-fn project_bound(
+pub(in crate::model_math::projections) fn project_bound(
     runtime: &MlxRuntime,
     activation: &MlxArray,
     projection: &Qwen3_5DenseProjection,
@@ -46,7 +46,10 @@ fn project_bound(
     }
 }
 
-fn to_f32_vec(runtime: &MlxRuntime, array: &MlxArray) -> Vec<f32> {
+pub(in crate::model_math::projections) fn to_f32_vec(
+    runtime: &MlxRuntime,
+    array: &MlxArray,
+) -> Vec<f32> {
     runtime
         .astype(array, MlxDtype::Float32)
         .expect("cast to float32")
@@ -72,7 +75,7 @@ fn random_bf16_weight(
         .expect("random weight")
 }
 
-fn quantized_projection(
+pub(in crate::model_math::projections) fn quantized_projection(
     runtime: &MlxRuntime,
     module_name: &str,
     output_rows: i32,

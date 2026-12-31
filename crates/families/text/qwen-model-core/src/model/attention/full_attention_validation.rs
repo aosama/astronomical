@@ -19,6 +19,22 @@ pub(in crate::model) fn validate_full_attention_arguments(
     output_gate: &MlxArray,
     attention_scale: f32,
 ) -> Result<FullAttentionShape, MlxRuntimeError> {
+    let shape = validate_full_attention_qkv_arguments(
+        rotated_queries,
+        active_keys,
+        active_values,
+        attention_scale,
+    )?;
+    validate_full_attention_output_gate(shape, output_gate)?;
+    Ok(shape)
+}
+
+pub(in crate::model) fn validate_full_attention_qkv_arguments(
+    rotated_queries: &MlxArray,
+    active_keys: &MlxArray,
+    active_values: &MlxArray,
+    attention_scale: f32,
+) -> Result<FullAttentionShape, MlxRuntimeError> {
     // Read the layouts once. Attention tensors use four axes in this order:
     // [batch, heads, token_positions, features_per_head].
     let query_shape = rotated_queries.shape();
@@ -38,18 +54,7 @@ pub(in crate::model) fn validate_full_attention_arguments(
     let query_head_count = query_shape[1];
     let query_token_count = query_shape[2];
     let head_dimension = query_shape[3];
-    let key_value_head_count = key_shape[1];
-    let active_key_value_token_count = key_shape[2];
-    if batch_size <= 0
-        || query_token_count <= 0
-        || query_head_count <= 0
-        || head_dimension <= 0
-        || key_value_head_count <= 0
-        || key_shape[0] != batch_size
-        || key_shape[3] != head_dimension
-        || query_head_count % key_value_head_count != 0
-        || active_key_value_token_count < query_token_count
-    {
+    if !are_full_attention_dimensions_valid(&query_shape, &key_shape) {
         return Err(full_attention_error(
             "full-attention dimensions must be positive, grouped-query heads must divide evenly, \
              and the active KV view must cover the new query tokens",
@@ -58,11 +63,6 @@ pub(in crate::model) fn validate_full_attention_arguments(
     let output_dimension = query_head_count
         .checked_mul(head_dimension)
         .ok_or_else(|| full_attention_error("full-attention output dimension overflowed"))?;
-    if output_gate.shape() != [batch_size, query_token_count, output_dimension] {
-        return Err(full_attention_error(
-            "full-attention output gate shape is incompatible with query heads",
-        ));
-    }
     if !attention_scale.is_finite() || attention_scale <= 0.0 {
         return Err(full_attention_error("full-attention scale is invalid"));
     }
@@ -71,6 +71,58 @@ pub(in crate::model) fn validate_full_attention_arguments(
         query_token_count,
         output_dimension,
     })
+}
+
+fn are_full_attention_dimensions_valid(query_shape: &[i32], key_shape: &[i32]) -> bool {
+    let [
+        batch_size,
+        query_head_count,
+        query_token_count,
+        head_dimension,
+    ] = [
+        query_shape[0],
+        query_shape[1],
+        query_shape[2],
+        query_shape[3],
+    ];
+    let [
+        key_batch,
+        key_value_head_count,
+        active_key_value_token_count,
+        key_head_dim,
+    ] = [key_shape[0], key_shape[1], key_shape[2], key_shape[3]];
+    let positive_dimensions = [
+        batch_size,
+        query_token_count,
+        query_head_count,
+        head_dimension,
+        key_value_head_count,
+    ]
+    .into_iter()
+    .all(|dimension| dimension > 0);
+    positive_dimensions
+        && key_batch == batch_size
+        && key_head_dim == head_dimension
+        && query_head_count % key_value_head_count == 0
+        && active_key_value_token_count >= query_token_count
+}
+
+pub(in crate::model) fn validate_full_attention_output_gate(
+    shape: FullAttentionShape,
+    output_gate: &MlxArray,
+) -> Result<(), MlxRuntimeError> {
+    if output_gate.shape()
+        != [
+            shape.batch_size,
+            shape.query_token_count,
+            shape.output_dimension,
+        ]
+    {
+        return Err(full_attention_error(
+            "full-attention output gate shape is incompatible with query heads",
+        ));
+    }
+    Ok(())
 }
 
 fn full_attention_error(description: &'static str) -> MlxRuntimeError {

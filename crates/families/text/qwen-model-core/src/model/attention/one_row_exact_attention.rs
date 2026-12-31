@@ -28,6 +28,7 @@ pub(crate) struct AppendedKvSlabs {
     pub(crate) context_offset: i32,
 }
 use crate::astro_decoder_state_cache::FullAttentionKeyValueState;
+use crate::model::full_attention::FullAttentionOutputGate;
 use crate::model_math::decoder_layer_weights::Qwen3_5FullAttentionWeights;
 use crate::model_math::quantized_kv_attention::{
     QuantizedKvAttentionInputs, QuantizedKvUnpackOptions,
@@ -59,62 +60,65 @@ impl Qwen3_5ModelBase {
     pub(in crate::model) fn attended_gated_and_projected(
         &self,
         layer_index: Option<usize>,
-        (rotated_queries, output_gate): (&MlxArray, &MlxArray),
+        rotated_queries: &MlxArray,
+        output_gate: FullAttentionOutputGate<'_>,
         (active_keys, active_values): (&MlxArray, &MlxArray),
         kv_state: &FullAttentionKeyValueState,
         full_attention_weights: &Qwen3_5FullAttentionWeights,
     ) -> Result<MlxArray, TextExecutionError> {
-        if let Some(quantized_output) = self.attended_quantized_kv_gated_and_projected(
-            layer_index,
-            rotated_queries,
-            kv_state,
-            output_gate,
-            full_attention_weights,
-        )? {
-            return Ok(quantized_output);
+        if let Some((kv_format, quant_kernels, key_slab, value_slab)) =
+            self.active_quantized_kv_slabs(kv_state)?
+        {
+            return self.attend_quantized_kv_and_project(
+                layer_index,
+                rotated_queries,
+                output_gate,
+                (kv_format, quant_kernels, key_slab, value_slab),
+                kv_state.offset_tokens(),
+                full_attention_weights,
+            );
         }
-        if let Some(row_exact_output) = self.one_token_step_attended_row_exactly(
-            rotated_queries,
-            kv_state,
-            output_gate,
-            full_attention_weights,
-        )? {
+        if let FullAttentionOutputGate::Precomputed(ref precomputed_gate) = output_gate
+            && let Some(row_exact_output) = self.one_token_step_attended_row_exactly(
+                rotated_queries,
+                kv_state,
+                precomputed_gate,
+                full_attention_weights,
+            )?
+        {
             return Ok(row_exact_output);
         }
-        self.run_full_attention_computation(
+        self.run_full_attention_computation_with_gate(
             layer_index,
             rotated_queries,
             active_keys,
             active_values,
             output_gate,
             self.attention_logit_scale(),
-            &full_attention_weights.output_projection,
+            full_attention_weights,
         )
     }
 
-    /// Runs register-dequantized quantized attention (`INT8`, `K8V5`, `KV4`)
-    /// directly over packed `UInt8` slabs for both 1-token decode and causal
-    /// prefill without expanding 16-bit slabs into `mlx_working_buffers`.
-    fn attended_quantized_kv_gated_and_projected(
+    fn attend_quantized_kv_and_project(
         &self,
         layer_index: Option<usize>,
         rotated_queries: &MlxArray,
-        kv_state: &FullAttentionKeyValueState,
-        output_gate: &MlxArray,
+        output_gate: FullAttentionOutputGate<'_>,
+        (kv_format, quant_kernels, key_slab, value_slab): (
+            memory_policy::kv_cache_format::AstroDecoderStateCacheKvFormat,
+            &crate::model_math::quantized_kv_attention::QuantizedKvAttentionKernels,
+            &MlxArray,
+            &MlxArray,
+        ),
+        offset_tokens: i32,
         full_attention_weights: &Qwen3_5FullAttentionWeights,
-    ) -> Result<Option<MlxArray>, TextExecutionError> {
-        let Some((kv_format, quant_kernels, key_slab, value_slab)) =
-            self.active_quantized_kv_slabs(kv_state)?
-        else {
-            return Ok(None);
-        };
+    ) -> Result<MlxArray, TextExecutionError> {
         let query_count = rotated_queries.shape()[2];
-        let scale = self.attention_logit_scale();
         let inputs = QuantizedKvAttentionInputs::new(
             rotated_queries,
             (key_slab, value_slab),
-            kv_state.offset_tokens() - query_count,
-            scale,
+            offset_tokens - query_count,
+            self.attention_logit_scale(),
             kv_format,
         );
         let attended = if query_count == 1 {
@@ -122,13 +126,19 @@ impl Qwen3_5ModelBase {
         } else {
             quant_kernels.attend_causal_prefill(&self.runtime, &inputs)?
         };
-        Ok(Some(self.gate_and_project_attended_output(
+        let resolved_gate = self.resolve_full_attention_output_gate(
+            output_gate,
+            layer_index,
+            full_attention_weights,
+            &[&attended],
+        )?;
+        self.gate_and_project_attended_output(
             layer_index,
             &attended,
             query_count,
-            output_gate,
+            &resolved_gate,
             full_attention_weights,
-        )?))
+        )
     }
 
     pub(crate) fn gate_and_project_attended_output(

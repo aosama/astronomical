@@ -21,10 +21,11 @@ use std::rc::Rc;
 use mlx_bridge::{MlxArray, MlxDtype};
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
+use super::full_attention_qkv_fusion::fuse_full_attention_qkv;
 use crate::dense::mlp::Qwen3_5DenseMlpWeights;
 use crate::model_math::decoder_layer_weights::{
     Qwen3_5AffineWeights, Qwen3_5AttentionWeights, Qwen3_5DecoderFeedForwardWeights,
-    Qwen3_5DecoderLayerWeights, Qwen3_5FullAttentionWeights, Qwen3_5LinearAttentionWeights,
+    Qwen3_5DecoderLayerWeights, Qwen3_5LinearAttentionWeights,
 };
 use crate::model_math::dense_projection::{
     HadamardRotatedWeights, Qwen3_5DenseProjection, Qwen3_5ProjectionStorage,
@@ -101,8 +102,13 @@ impl FusedLinearAttentionInputs {
     }
 }
 
-/// Concatenated `[q_proj; k_proj; v_proj]` (plus optional Qwen 4
-/// `indexer.index_qk_proj` when quantization matches) sharing layer input.
+/// Concatenated full-attention projection sharing layer input:
+/// - **De-interleaved (`output_gate_width > 0`, default when `q_proj` head layout
+///   is 64-aligned, issue #3687):** `[q_queries; k_proj; v_proj; index_qk_proj; q_gate]`,
+///   placing `q_gate` last so concurrent ANE output-gate overlap projects one
+///   zero-copy contiguous `[0..q+k+v+index_qk]` prefix view on GPU without
+///   extra memory or `T = 1` / `W = 16` decode overhead.
+/// - **Interleaved fallback (`output_gate_width == 0`):** `[q_proj; k_proj; v_proj; index_qk_proj]`.
 #[derive(Debug)]
 pub struct FusedFullAttentionQkv {
     pub combined: Qwen3_5DenseProjection,
@@ -110,6 +116,45 @@ pub struct FusedFullAttentionQkv {
     pub key_width: i32,
     pub value_width: i32,
     pub indexer_qk_width: i32,
+    pub output_gate_width: i32,
+}
+
+impl FusedFullAttentionQkv {
+    /// True when `q_proj` was de-interleaved at load time into leading
+    /// `q_queries` and trailing `q_gate` halves (#3687).
+    #[must_use]
+    pub const fn is_gate_deinterleaved(&self) -> bool {
+        self.output_gate_width > 0
+    }
+
+    /// Contiguous row width of `[q_queries (or q_proj); k_proj; v_proj]`.
+    #[must_use]
+    pub const fn qkv_prefix_width(&self) -> i32 {
+        self.query_width + self.key_width + self.value_width
+    }
+
+    /// Contiguous row width of `[q_queries; k_proj; v_proj; index_qk_proj]`
+    /// (excluding trailing `q_gate` when de-interleaved).
+    #[must_use]
+    pub const fn qkv_and_indexer_prefix_width(&self) -> i32 {
+        self.qkv_prefix_width() + self.indexer_qk_width
+    }
+
+    /// Starting row offset of `index_qk_proj` inside `combined`.
+    #[must_use]
+    pub const fn indexer_qk_row_offset(&self) -> i32 {
+        self.qkv_prefix_width()
+    }
+
+    /// Starting row offset of `q_gate` inside `combined` when de-interleaved.
+    #[must_use]
+    pub const fn output_gate_row_offset(&self) -> Option<i32> {
+        if self.output_gate_width > 0 {
+            Some(self.qkv_and_indexer_prefix_width())
+        } else {
+            None
+        }
+    }
 }
 
 /// Concatenated `[gate_proj; up_proj]` projection for one dense SwiGLU MLP.
@@ -221,7 +266,7 @@ fn extract_matching_affine_weights<'weights>(
     }
 }
 
-fn wrap_with_shared_rotation(
+pub(super) fn wrap_with_shared_rotation(
     mut projection: Qwen3_5DenseProjection,
     shared_rotation: Option<Rc<HadamardRotation>>,
 ) -> Qwen3_5DenseProjection {
@@ -320,7 +365,7 @@ fn collect_matching_quantized_parts<'weights>(
 /// Aligns concatenated output row counts to 64 so MLX's tiled `QuantizedMatmul`
 /// stays on its `aligned_N` fast path during prefill (`N = 260` fell back to the
 /// unaligned path and added ~165 us per call across 80 hyper-connections).
-const FUSED_OUTPUT_ROW_ALIGNMENT: i32 = 64;
+pub(super) const FUSED_OUTPUT_ROW_ALIGNMENT: i32 = 64;
 
 fn concatenate_quantized_weights(
     runtime: &MlxRuntime,
@@ -405,7 +450,7 @@ fn concatenate_unquantized_weights(
     Ok(Some((fused, output_widths, 0)))
 }
 
-fn second_axis_of(array: &MlxArray) -> i32 {
+pub(super) fn second_axis_of(array: &MlxArray) -> i32 {
     let shape = array.shape();
     if shape.len() == 2 { shape[1] } else { 0 }
 }
@@ -578,63 +623,6 @@ fn mark_linear_attention_inputs_fused(linear: &mut Qwen3_5LinearAttentionWeights
     linear.decay_interval_projection.storage = Qwen3_5ProjectionStorage::FusedIntoParent;
 }
 
-fn fuse_full_attention_qkv(
-    runtime: &MlxRuntime,
-    full: &mut Qwen3_5FullAttentionWeights,
-    indexer_query_key_projection: Option<&mut Qwen3_5DenseProjection>,
-) -> Result<Option<u64>, MlxRuntimeError> {
-    if let Some(indexer_qk) = indexer_query_key_projection {
-        let fused_name = format!("{}+k+v+index_qk", full.query_projection.module_name);
-        if let Some((combined, widths, added_padding_bytes)) = concatenate_bound_projections(
-            runtime,
-            &fused_name,
-            &[
-                &full.query_projection,
-                &full.key_projection,
-                &full.value_projection,
-                indexer_qk,
-            ],
-        )? {
-            full.query_projection.storage = Qwen3_5ProjectionStorage::FusedIntoParent;
-            full.key_projection.storage = Qwen3_5ProjectionStorage::FusedIntoParent;
-            full.value_projection.storage = Qwen3_5ProjectionStorage::FusedIntoParent;
-            indexer_qk.storage = Qwen3_5ProjectionStorage::FusedIntoParent;
-            full.fused_qkv_projection = Some(FusedFullAttentionQkv {
-                combined,
-                query_width: widths[0],
-                key_width: widths[1],
-                value_width: widths[2],
-                indexer_qk_width: widths[3],
-            });
-            return Ok(Some(added_padding_bytes));
-        }
-    }
-    let fused_name = format!("{}+k+v", full.query_projection.module_name);
-    let Some((combined, widths, added_padding_bytes)) = concatenate_bound_projections(
-        runtime,
-        &fused_name,
-        &[
-            &full.query_projection,
-            &full.key_projection,
-            &full.value_projection,
-        ],
-    )?
-    else {
-        return Ok(None);
-    };
-    full.query_projection.storage = Qwen3_5ProjectionStorage::FusedIntoParent;
-    full.key_projection.storage = Qwen3_5ProjectionStorage::FusedIntoParent;
-    full.value_projection.storage = Qwen3_5ProjectionStorage::FusedIntoParent;
-    full.fused_qkv_projection = Some(FusedFullAttentionQkv {
-        combined,
-        query_width: widths[0],
-        key_width: widths[1],
-        value_width: widths[2],
-        indexer_qk_width: 0,
-    });
-    Ok(Some(added_padding_bytes))
-}
-
 #[cfg(test)]
 #[path = "fused_projections_tests.rs"]
-mod fused_projections_tests;
+pub(super) mod fused_projections_tests;

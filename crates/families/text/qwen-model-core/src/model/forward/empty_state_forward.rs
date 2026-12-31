@@ -189,14 +189,14 @@ impl Qwen3_5ModelBase {
             None,
         )?;
         let attention_head_dimension = self.config.head_dimension() as i32;
-        self.run_full_attention_computation(
+        self.run_full_attention_computation_with_gate(
             None,
             &rotated_queries,
             &rotated_keys,
             &transposed_values,
-            &output_gate,
+            crate::model::full_attention::FullAttentionOutputGate::Precomputed(output_gate),
             (attention_head_dimension as f32).sqrt().recip(),
-            &full_attention_weights.output_projection,
+            full_attention_weights,
         )
     }
 }
