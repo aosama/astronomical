@@ -23,7 +23,7 @@ final class PopoverNeuralEngineCardTests: XCTestCase {
     XCTAssertNil(prefillOff.neuralEngineCardPresentation)
   }
 
-  func test_should_present_idle_hybrid_ane_vision_tower_in_everyday_card_and_fit_popover_width()
+  func test_should_present_idle_hybrid_ane_vision_tower_as_stacked_rows_fitting_popover_width()
     throws
   {
     let hybridIdle = try decodeStatus(
@@ -52,23 +52,22 @@ final class PopoverNeuralEngineCardTests: XCTestCase {
     let card = try XCTUnwrap(hybridIdle.neuralEngineCardPresentation)
     XCTAssertEqual(card.statusBadge, "27L · 0 MB IDLE")
     XCTAssertFalse(card.isLiveActive)
-    XCTAssertEqual(card.siliconChips.count, 3)
-    XCTAssertEqual(card.siliconChips[0].primaryValue, "27L Vision")
-    XCTAssertEqual(card.siliconChips[0].secondaryDetail, "-0.83 GB GPU")
-    XCTAssertEqual(card.siliconChips[1].primaryValue, "92 tok/s")
-    XCTAssertEqual(card.siliconChips[2].primaryValue, "Prompt cache")
-    XCTAssertEqual(card.bucketIndicators.map(\.shortLabel), ["256", "576", "1K", "2.3K", "4.1K"])
-    XCTAssertTrue(card.bucketIndicators.allSatisfy { $0.visualState == .standby })
-    XCTAssertEqual(card.detailFootnote, "5 buckets · -0.83 GB GPU · 0 MB idle")
+    XCTAssertEqual(card.siliconRows.count, 3)
+    XCTAssertEqual(card.siliconRows[0].primaryValue, "27L Vision")
+    XCTAssertEqual(card.siliconRows[0].secondaryDetail, "−0.83 GB GPU · 0 MB idle")
+    XCTAssertEqual(card.siliconRows[1].primaryValue, "92 tok/s · MLX Metal")
+    XCTAssertNil(card.siliconRows[1].secondaryDetail)
+    XCTAssertEqual(card.siliconRows[2].primaryValue, "Prompt cache active")
+    XCTAssertNil(card.siliconRows[2].secondaryDetail)
 
     let view = PopoverNeuralEngineCard(presentation: card)
       .frame(width: PopoverLayout.contentWidth)
     let fittedSize = NSHostingView(rootView: view).fittingSize
-    XCTAssertGreaterThan(fittedSize.height, 60)
-    XCTAssertLessThan(fittedSize.height, 145)
+    XCTAssertGreaterThan(fittedSize.height, 90)
+    XCTAssertLessThan(fittedSize.height, 175)
   }
 
-  func test_should_highlight_active_bucket_and_live_menu_bar_title_while_encoding_on_ane() throws {
+  func test_should_surface_active_image_encoding_on_neural_engine_row_and_menu_bar_title() throws {
     let encodingDoc = try decodeStatus(
       """
       {
@@ -100,12 +99,11 @@ final class PopoverNeuralEngineCardTests: XCTestCase {
     XCTAssertEqual(encodingDoc.menuBarActivityTitle, "ANE · Images 50%")
 
     let card = try XCTUnwrap(encodingDoc.neuralEngineCardPresentation)
-    XCTAssertEqual(card.statusBadge, "ENCODING · 1,024p")
+    XCTAssertEqual(card.statusBadge, "ENCODING · 1K")
     XCTAssertTrue(card.isLiveActive)
-    XCTAssertEqual(
-      card.bucketIndicators.first(where: { $0.patchCount == 1024 })?.visualState,
-      .active)
-    XCTAssertEqual(card.detailFootnote, "Running 27L ViT on ANE (1,024p) · GPU free")
+    XCTAssertEqual(card.siliconRows[0].primaryValue, "Encoding 1,024p image")
+    XCTAssertEqual(card.siliconRows[0].secondaryDetail, "27L Vision on ANE · GPU stays free")
+    XCTAssertEqual(card.siliconRows[1].primaryValue, "Free during vision pass")
   }
 
   func test_should_report_completed_ane_images_and_released_zero_mb_idle_state() throws {
@@ -134,21 +132,19 @@ final class PopoverNeuralEngineCardTests: XCTestCase {
 
     let card = try XCTUnwrap(settledDoc.neuralEngineCardPresentation)
     XCTAssertEqual(card.statusBadge, "27L · 0 MB IDLE")
-    XCTAssertEqual(card.siliconChips[0].secondaryDetail, "3 img · 29 ms")
-    XCTAssertEqual(
-      card.bucketIndicators.first(where: { $0.patchCount == 4096 })?.visualState,
-      .lastUsed)
-    XCTAssertEqual(card.detailFootnote, "3 images · 3,072 vis tok · last 29 ms · 0 MB idle")
+    XCTAssertEqual(card.siliconRows[0].primaryValue, "27L Vision")
+    XCTAssertEqual(card.siliconRows[0].secondaryDetail, "3 images · 29 ms · 0 MB idle")
   }
 
-  func test_should_present_pure_ane_and_dual_prefill_models_in_card() throws {
+  func test_should_present_pure_ane_and_dual_prefill_models_in_stacked_rows() throws {
     let pureAne = try decodeStatus(
       #"{"status":"ready","activity":"generating","ready_model_id":"Bonsai-ANE","neural_engine_prefill":{"state":"active"}}"#
     )
     let pureCard = try XCTUnwrap(pureAne.neuralEngineCardPresentation)
-    XCTAssertEqual(pureCard.statusBadge, "100% ANE · 0% GPU")
+    XCTAssertEqual(pureCard.statusBadge, "100% ANE")
     XCTAssertTrue(pureCard.isLiveActive)
-    XCTAssertEqual(pureCard.siliconChips[1].primaryValue, "0% GPU")
+    XCTAssertEqual(pureCard.siliconRows[0].primaryValue, "Pure Neural Engine")
+    XCTAssertEqual(pureCard.siliconRows[1].primaryValue, "0% GPU · Completely free")
 
     let dualPrefill = try decodeStatus(
       #"{"status":"ready","activity":"idle","ready_model_id":"Qwen-Dense","neural_engine_prefill":{"state":"active","measured_speed_percent":128}}"#
@@ -158,7 +154,7 @@ final class PopoverNeuralEngineCardTests: XCTestCase {
     XCTAssertFalse(dualCard.isLiveActive)
   }
 
-  func test_should_present_combined_ane_vision_and_thermal_offload_and_standalone_thermal_offload()
+  func test_should_present_combined_ane_vision_thermal_offload_and_disabled_toggle_states()
     throws
   {
     let combinedDoc = try decodeStatus(
@@ -168,12 +164,12 @@ final class PopoverNeuralEngineCardTests: XCTestCase {
         "activity": "idle",
         "ready_model_id": "Qwen4-35B-A3B-Unsloth-4bit-MLX-ANE-vision-DFLASH2",
         "astro_ssd_prompt_cache": { "active": true },
-        "serving_session": { "completed_request_count": 2, "average_generation_tok_per_second": 91.2 },
+        "serving_session": { "completed_request_count": 2, "average_generation_tok_per_second": 103.0 },
         "neural_engine_vision": {
           "layer_count": 27,
           "weight_encoding": "fp16",
           "patch_buckets": [256, 576, 1024, 2304, 4096],
-          "gpu_memory_saved_bytes": 893142496,
+          "gpu_memory_saved_bytes": 901943132,
           "state": "ready",
           "loaded_bucket_count": 0,
           "images_encoded_count": 0,
@@ -189,25 +185,61 @@ final class PopoverNeuralEngineCardTests: XCTestCase {
           "weight_encoding": "pre_scaled_w8a8",
           "prefill_flops_share_percent": 12,
           "weight_payload_bytes": 335544320,
-          "offloaded_tokens_count": 4608,
-          "total_ane_predict_ms": 158
+          "offloaded_tokens_count": 1536,
+          "total_ane_predict_ms": 77
         }
       }
       """)
     let combinedCard = try XCTUnwrap(combinedDoc.neuralEngineCardPresentation)
-    XCTAssertEqual(combinedCard.statusBadge, "27L VIT + 40L OUT")
-    XCTAssertEqual(combinedCard.siliconChips[0].primaryValue, "27L ViT + 40L")
-    XCTAssertEqual(combinedCard.siliconChips[0].secondaryDetail, "4,608 tok · 158 ms")
-    XCTAssertTrue(combinedCard.detailFootnote.contains("4,608 prompt tok offloaded"))
+    XCTAssertEqual(combinedCard.statusBadge, "27L + 40L")
+    XCTAssertEqual(combinedCard.siliconRows[0].primaryValue, "27L Vision · 40L Prompt")
+    XCTAssertEqual(combinedCard.siliconRows[0].secondaryDetail, "1,536 tok · 77 ms · −0.84 GB GPU")
+    XCTAssertEqual(combinedCard.siliconRows[1].primaryValue, "103 tok/s · MLX Metal")
+    XCTAssertEqual(combinedCard.siliconRows[2].primaryValue, "Prompt cache active")
     XCTAssertEqual(combinedCard.thermalOffloadControl?.isEnabled, true)
     XCTAssertEqual(combinedCard.thermalOffloadControl?.title, "Thermal offload (40L)")
+    XCTAssertEqual(
+      combinedCard.thermalOffloadControl?.subtitle,
+      "12% of prompt math on Neural Engine")
 
     let view = PopoverNeuralEngineCard(presentation: combinedCard)
       .frame(width: PopoverLayout.contentWidth)
     let fittedSize = NSHostingView(rootView: view).fittingSize
-    XCTAssertGreaterThan(fittedSize.height, 80)
-    XCTAssertLessThan(fittedSize.height, 195)
+    XCTAssertGreaterThan(fittedSize.height, 140)
+    XCTAssertLessThan(fittedSize.height, 235)
 
+    // Hybrid vision model with thermal offload switched off keeps vision ready.
+    let visionOffDoc = try decodeStatus(
+      """
+      {
+        "status": "ready",
+        "activity": "idle",
+        "ready_model_id": "Qwen4-35B-A3B-Unsloth-4bit-MLX-ANE-vision-DFLASH2",
+        "neural_engine_prefill_mode": "off",
+        "loaded_model_supports_neural_engine_thermal_offload": true,
+        "serving_session": { "completed_request_count": 1, "average_generation_tok_per_second": 103.0 },
+        "neural_engine_vision": {
+          "layer_count": 27,
+          "weight_encoding": "fp16",
+          "patch_buckets": [256, 576, 1024, 2304, 4096],
+          "gpu_memory_saved_bytes": 901943132,
+          "state": "ready",
+          "loaded_bucket_count": 0,
+          "images_encoded_count": 0,
+          "visual_tokens_encoded_count": 0,
+          "total_encode_ms": 0
+        },
+        "neural_engine_prefill": { "state": "off" }
+      }
+      """)
+    let visionOffCard = try XCTUnwrap(visionOffDoc.neuralEngineCardPresentation)
+    XCTAssertEqual(visionOffCard.statusBadge, "GPU ONLY")
+    XCTAssertEqual(visionOffCard.siliconRows[0].primaryValue, "Prompt offload off")
+    XCTAssertEqual(visionOffCard.siliconRows[0].secondaryDetail, "27L Vision ready (−0.84 GB GPU)")
+    XCTAssertEqual(visionOffCard.siliconRows[1].primaryValue, "103 tok/s · All text prefill")
+    XCTAssertEqual(visionOffCard.thermalOffloadControl?.isEnabled, false)
+
+    // Standalone text hybrid with thermal offload switched off.
     let disabledHybridDoc = try decodeStatus(
       """
       {
@@ -220,10 +252,12 @@ final class PopoverNeuralEngineCardTests: XCTestCase {
       }
       """)
     let disabledCard = try XCTUnwrap(disabledHybridDoc.neuralEngineCardPresentation)
-    XCTAssertEqual(disabledCard.statusBadge, "OFF · GPU ONLY")
+    XCTAssertEqual(disabledCard.statusBadge, "GPU ONLY")
+    XCTAssertEqual(disabledCard.siliconRows[0].primaryValue, "Prompt offload off")
     XCTAssertEqual(disabledCard.thermalOffloadControl?.isEnabled, false)
     XCTAssertEqual(disabledCard.thermalOffloadControl?.subtitle, "Off · all text prefill on GPU")
 
+    // Standalone thermal offload actively running prompt processing.
     let standaloneDoc = try decodeStatus(
       """
       {
@@ -245,10 +279,10 @@ final class PopoverNeuralEngineCardTests: XCTestCase {
       }
       """)
     let standaloneCard = try XCTUnwrap(standaloneDoc.neuralEngineCardPresentation)
-    XCTAssertEqual(standaloneCard.statusBadge, "THERMAL OFFLOAD · 40L")
+    XCTAssertEqual(standaloneCard.statusBadge, "OFFLOAD · 40L")
     XCTAssertTrue(standaloneCard.isLiveActive)
-    XCTAssertEqual(standaloneCard.siliconChips[0].primaryValue, "40L Mixer OUT")
-    XCTAssertEqual(standaloneCard.siliconChips[1].secondaryDetail, "Rests on ANE tiles")
+    XCTAssertEqual(standaloneCard.siliconRows[0].primaryValue, "40L Mixer OUT")
+    XCTAssertEqual(standaloneCard.siliconRows[1].primaryValue, "Rests on ANE tiles")
   }
 
   func test_should_resolve_neural_engine_emerald_and_ink_for_light_and_dark_appearances() throws {
