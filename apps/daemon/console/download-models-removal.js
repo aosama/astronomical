@@ -83,7 +83,7 @@ function focusDownloadModelsRemovalControlIfRequested(catalogRow, controlName, c
     if (!focusRequest || focusRequest.huggingfaceId !== catalogRow.huggingfaceId
         || focusRequest.controlName !== controlName) return;
     downloadModelsRemovalFocusRequest = null;
-    Promise.resolve().then(() => control.focus());
+    Promise.resolve().then(() => control.focus({ preventScroll: true }));
 }
 
 function createDownloadModelsRemovalButton(label, className, onClick) {

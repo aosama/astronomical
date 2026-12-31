@@ -394,3 +394,70 @@ test("should_describe_each_neural_engine_state_in_words", () => {
         total_ane_predict_ms: 158,
     }), /Thermal offload active: 40 Mixer OUT layers.*12% of prompt math.*0\.31 GB.*4,608 prompt tokens offloaded/);
 });
+
+test("should_skip_rebuilding_bucket_and_layer_dom_when_repeated_status_polls_are_unchanged", () => {
+    const elementsById = {};
+    const replaceCounts = {};
+    const makeElement = (tagName, id = "") => ({
+        tagName,
+        id,
+        className: "",
+        dataset: {},
+        hidden: false,
+        textContent: "",
+        title: "",
+        style: { setProperty() {} },
+        children: [],
+        replaceChildren(...nodes) {
+            if (this.id) { replaceCounts[this.id] = (replaceCounts[this.id] || 0) + 1; }
+            this.children = nodes;
+        }
+    });
+    panelContext.document = {
+        getElementById(elementId) {
+            if (!elementsById[elementId]) { elementsById[elementId] = makeElement("div", elementId); }
+            return elementsById[elementId];
+        },
+        createElement(tagName) { return makeElement(tagName); }
+    };
+    const makeVisionStatus = (visionState, activeBucketPatches) => ({
+        ready_model_id: "Qwen4-35B-A3B-Unsloth-4bit-MLX-ANE-vision-DFLASH2",
+        neural_engine_vision: {
+            layer_count: 27,
+            gpu_memory_saved_bytes: 893_142_496,
+            state: visionState,
+            images_encoded_count: 1,
+            last_encode_ms: 42,
+            patch_buckets: [256, 576],
+            active_bucket_patches: activeBucketPatches,
+            last_bucket_patches: 256
+        }
+    });
+
+    call("renderNeuralEnginePanel", makeVisionStatus("ready", null));
+    call("renderUnderTheHoodNeuralEngine", makeVisionStatus("ready", null));
+    assert.equal(replaceCounts["neural-engine-overview-bucket-list"], 1);
+    assert.equal(replaceCounts["uth-ane-layer-strip"], 1);
+    assert.equal(replaceCounts["uth-ane-bucket-grid"], 1);
+
+    // Repeated unchanged status poll must not replace bucket or layer nodes.
+    call("renderNeuralEnginePanel", makeVisionStatus("ready", null));
+    call("renderUnderTheHoodNeuralEngine", makeVisionStatus("ready", null));
+    assert.equal(replaceCounts["neural-engine-overview-bucket-list"], 1);
+    assert.equal(replaceCounts["uth-ane-layer-strip"], 1);
+    assert.equal(replaceCounts["uth-ane-bucket-grid"], 1);
+
+    // Genuine bucket state change rebuilds buckets only, leaving layers intact.
+    call("renderNeuralEnginePanel", makeVisionStatus("encoding", 576));
+    call("renderUnderTheHoodNeuralEngine", makeVisionStatus("encoding", 576));
+    assert.equal(replaceCounts["neural-engine-overview-bucket-list"], 2);
+    assert.equal(replaceCounts["uth-ane-layer-strip"], 1);
+    assert.equal(replaceCounts["uth-ane-bucket-grid"], 2);
+
+    // Boundary: empty status hides panels without rebuilding buckets.
+    call("renderNeuralEnginePanel", {});
+    call("renderUnderTheHoodNeuralEngine", {});
+    assert.equal(elementsById["neural-engine-panel"].hidden, true);
+    assert.equal(elementsById["under-the-hood-ane-panel"].hidden, true);
+    assert.equal(replaceCounts["neural-engine-overview-bucket-list"], 2);
+});

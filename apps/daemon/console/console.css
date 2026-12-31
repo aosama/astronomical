@@ -187,6 +187,8 @@ button, summary, label { -webkit-tap-highlight-color: transparent; }
     padding: 10px 24px;
     background: var(--surface);
     border-bottom: 1px solid var(--line);
+    /* Never anchor page scrolling to the live-updating status header. */
+    overflow-anchor: none;
 }
 
 .observatory-brand { display: flex; align-items: center; gap: 10px; padding: 4px 8px; }

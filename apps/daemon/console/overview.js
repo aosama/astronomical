@@ -242,24 +242,35 @@ function overviewWorkingPresentation(statusDocument, progress, modelTitle) {
 }
 
 // Rewrites only text that changed, so assistive technology announcing a status
-// element does not repeat identical words every poll.
+// element does not repeat identical words every poll and unchanged polls avoid
+// redundant DOM mutations.
 function setOverviewText(elementId, nextText) {
     const element = document.getElementById(elementId);
-    if (element.textContent !== nextText) element.textContent = nextText;
+    if (element && element.textContent !== nextText) element.textContent = nextText;
+}
+
+function setOverviewWidth(elementId, nextWidth) {
+    const element = document.getElementById(elementId);
+    if (element && element.style.width !== nextWidth) element.style.width = nextWidth;
+}
+
+function setOverviewDataset(element, key, nextValue) {
+    if (element && element.dataset[key] !== nextValue) element.dataset[key] = nextValue;
 }
 
 function renderOverviewNow(statusDocument) {
     const nowPresentation = overviewNowPresentation(statusDocument);
     const stateElement = document.getElementById("overview-now-state");
     const fillElement = document.getElementById("overview-now-fill");
+    const nextEngine = nowPresentation.engine || "";
     setOverviewText("overview-now-state", nowPresentation.stateLabel);
-    stateElement.dataset.state = nowPresentation.state;
-    stateElement.dataset.engine = nowPresentation.engine || "";
+    setOverviewDataset(stateElement, "state", nowPresentation.state);
+    setOverviewDataset(stateElement, "engine", nextEngine);
     setOverviewText("overview-now-model", nowPresentation.modelTitle);
     setOverviewText("overview-now-unload", nowPresentation.unloadText);
-    fillElement.style.width = nowPresentation.fillPercent.toFixed(1) + "%";
-    fillElement.dataset.engine = nowPresentation.engine || "";
-    document.getElementById("overview-now-detail").textContent = nowPresentation.detail;
+    setOverviewWidth("overview-now-fill", nowPresentation.fillPercent.toFixed(1) + "%");
+    setOverviewDataset(fillElement, "engine", nextEngine);
+    setOverviewText("overview-now-detail", nowPresentation.detail);
 }
 
 // One decimal is enough at a glance; the gigabyte is Apple's 2^30 bytes.
@@ -277,15 +288,15 @@ const OVERVIEW_MEMORY_PARTS = [
 function renderOverviewMemory(statusDocument) {
     const ceilingBytes = statusDocument.mlx_memory_ceiling_bytes || 0;
     const segmentBytes = reconciledMlxMemorySegmentBytes(statusDocument.mlx_memory_snapshot, ceilingBytes);
-    document.getElementById("overview-memory-used").textContent = formatOverviewGigabytes(segmentBytes.activeMemoryBytes);
-    document.getElementById("overview-memory-ceiling").textContent = "of " + formatOverviewGigabytes(ceilingBytes) + " ceiling";
+    setOverviewText("overview-memory-used", formatOverviewGigabytes(segmentBytes.activeMemoryBytes));
+    setOverviewText("overview-memory-ceiling", "of " + formatOverviewGigabytes(ceilingBytes) + " ceiling");
     for (const memoryPart of OVERVIEW_MEMORY_PARTS) {
         const partBytes = segmentBytes[memoryPart.segmentBytes];
         const widthPercent = ceilingBytes > 0 ? Math.min(100, (partBytes / ceilingBytes) * 100) : 0;
-        document.getElementById("overview-memory-seg-" + memoryPart.key).style.width = widthPercent.toFixed(1) + "%";
-        document.getElementById("overview-memory-" + memoryPart.key).textContent = formatOverviewGigabytes(partBytes);
+        setOverviewWidth("overview-memory-seg-" + memoryPart.key, widthPercent.toFixed(1) + "%");
+        setOverviewText("overview-memory-" + memoryPart.key, formatOverviewGigabytes(partBytes));
     }
-    document.getElementById("overview-memory-free").textContent = formatOverviewGigabytes(segmentBytes.availableBytes);
+    setOverviewText("overview-memory-free", formatOverviewGigabytes(segmentBytes.availableBytes));
     const isWorking = Boolean(statusDocument.activity) && statusDocument.activity !== "idle";
     renderOverviewMemoryLimit(statusDocument.mlx_memory_snapshot, isWorking);
 }
@@ -363,19 +374,22 @@ function overviewMemoryLimitPresentation(mlxMemorySnapshot, isWorking) {
 
 function renderOverviewMemoryLimit(mlxMemorySnapshot, isWorking) {
     const limitPresentation = overviewMemoryLimitPresentation(mlxMemorySnapshot, isWorking);
-    document.getElementById("overview-memory-limit").hidden = !limitPresentation.isAvailable;
-    document.getElementById("overview-memory-limit-title").textContent = limitPresentation.title;
-    for (const limitPart of limitPresentation.parts) {
-        document.getElementById("overview-memory-limit-seg-" + limitPart.key).style.width = limitPart.widthPercent.toFixed(1) + "%";
-        document.getElementById("overview-memory-limit-" + limitPart.key).textContent = limitPart.text;
+    const limitSection = document.getElementById("overview-memory-limit");
+    if (limitSection.hidden !== !limitPresentation.isAvailable) {
+        limitSection.hidden = !limitPresentation.isAvailable;
     }
-    document.getElementById("overview-memory-limit-note").textContent = limitPresentation.note;
+    setOverviewText("overview-memory-limit-title", limitPresentation.title);
+    for (const limitPart of limitPresentation.parts) {
+        setOverviewWidth("overview-memory-limit-seg-" + limitPart.key, limitPart.widthPercent.toFixed(1) + "%");
+        setOverviewText("overview-memory-limit-" + limitPart.key, limitPart.text);
+    }
+    setOverviewText("overview-memory-limit-note", limitPresentation.note);
 }
 
 function renderOverviewMemoryPressure(memoryPressureState) {
     const pressurePresentation = memoryPressurePresentationForState(memoryPressureState);
     setOverviewText("overview-memory-pressure", "macOS pressure: " + pressurePresentation.title.toLowerCase());
-    document.getElementById("overview-memory-pressure").dataset.pressureState = pressurePresentation.state;
+    setOverviewDataset(document.getElementById("overview-memory-pressure"), "pressureState", pressurePresentation.state);
 }
 
 // Switches unit by the rounded value, so 999,500 reads "1M", not "1000K".
@@ -453,11 +467,22 @@ function rememberOverviewLoadedModelListing(modelListing) {
     overviewLoadedModelListing = modelListing;
 }
 
+const renderedOverviewModelSignatures = new WeakMap();
+
 function renderOverviewModel(statusDocument, expertPlacement) {
     const listingForLoadedModel = overviewLoadedModelListing
         && overviewLoadedModelListing.id === statusDocument?.ready_model_id ? overviewLoadedModelListing : null;
     const modelFacts = overviewModelFacts(statusDocument, listingForLoadedModel, expertPlacement);
     const factList = document.getElementById("overview-model-facts");
+    const emptyNotice = document.getElementById("overview-model-empty");
+    const hasFacts = modelFacts.length > 0;
+    const nextSignature = JSON.stringify(modelFacts);
+    if (renderedOverviewModelSignatures.get(factList) === nextSignature
+        && factList.hidden === !hasFacts
+        && (!emptyNotice || emptyNotice.hidden === hasFacts)) {
+        return;
+    }
+    renderedOverviewModelSignatures.set(factList, nextSignature);
     const factRows = [];
     for (const modelFact of modelFacts) {
         const factLabel = document.createElement("dt");
@@ -467,8 +492,8 @@ function renderOverviewModel(statusDocument, expertPlacement) {
         factRows.push(factLabel, factValue);
     }
     factList.replaceChildren(...factRows);
-    factList.hidden = modelFacts.length === 0;
-    document.getElementById("overview-model-empty").hidden = modelFacts.length > 0;
+    factList.hidden = !hasFacts;
+    if (emptyNotice) { emptyNotice.hidden = hasFacts; }
 }
 
 // The two reuse figures measure different things, so each says which: prompt
@@ -492,10 +517,10 @@ function renderOverviewSession(statusDocument) {
     overviewAstroSsdPromptCacheSetting = statusDocument.configuration?.astro_ssd_prompt_cache || null;
     renderOverviewAstroSsdPromptCacheTile();
     const sessionPresentation = overviewSessionPresentation(statusDocument.serving_session);
-    document.getElementById("overview-session-requests").textContent = sessionPresentation.requests;
-    document.getElementById("overview-session-speed").textContent = sessionPresentation.speed;
-    document.getElementById("overview-session-memory-reuse").textContent = sessionPresentation.memoryReuse;
-    document.getElementById("overview-session-memory-reuse-hint").textContent = sessionPresentation.memoryReuseHint;
+    setOverviewText("overview-session-requests", sessionPresentation.requests);
+    setOverviewText("overview-session-speed", sessionPresentation.speed);
+    setOverviewText("overview-session-memory-reuse", sessionPresentation.memoryReuse);
+    setOverviewText("overview-session-memory-reuse-hint", sessionPresentation.memoryReuseHint);
 }
 
 function overviewAstroSsdPromptCachePresentation(astroSsdPromptCacheSetting, astroSsdPromptCacheStatsDocument) {
@@ -522,8 +547,8 @@ function overviewAstroSsdPromptCachePresentation(astroSsdPromptCacheSetting, ast
 
 function renderOverviewAstroSsdPromptCacheTile() {
     const astroSsdPromptCachePresentation = overviewAstroSsdPromptCachePresentation(overviewAstroSsdPromptCacheSetting, overviewAstroSsdPromptCacheStats);
-    document.getElementById("overview-session-astro-ssd-prompt-cache").textContent = astroSsdPromptCachePresentation.usage;
-    document.getElementById("overview-session-astro-ssd-prompt-cache-hint").textContent = astroSsdPromptCachePresentation.hint;
+    setOverviewText("overview-session-astro-ssd-prompt-cache", astroSsdPromptCachePresentation.usage);
+    setOverviewText("overview-session-astro-ssd-prompt-cache-hint", astroSsdPromptCachePresentation.hint);
 }
 
 function renderOverviewAstroSsdPromptCache(astroSsdPromptCacheStatsDocument) {

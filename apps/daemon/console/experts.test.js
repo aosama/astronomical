@@ -479,3 +479,49 @@ test("should_hold_session_totals_open_only_while_a_reply_is_running", () => {
     assert.equal(context.expertReplyIsOpen("image_generation"), false);
     assert.equal(context.expertReplyIsOpen(""), false);
 });
+
+test("should_skip_rebuilding_mode_feed_when_transitions_are_unchanged", () => {
+    const { context, elementsById } = createExpertsObservatoryContext();
+    let appendCount = 0;
+    const modeFeed = {
+        textContent: "",
+        children: [],
+        appendChild(child) {
+            appendCount += 1;
+            this.children.push(child);
+            return child;
+        }
+    };
+    elementsById["experts-mode-feed"] = modeFeed;
+    context.document.createElement = (tagName) => ({
+        tagName,
+        className: "",
+        textContent: "",
+        children: [],
+        appendChild(child) { this.children.push(child); return child; }
+    });
+
+    const transition = {
+        kind: "mode_change",
+        from_mode: "resident",
+        to_mode: "hybrid",
+        reason: "memory limit reduced",
+        recorded_at_unix_ms: 1_700_000_000_000
+    };
+    context.renderExpertModeFeed([transition]);
+    assert.equal(appendCount, 1);
+
+    // Repeated poll with identical transition list skips DOM rebuild.
+    context.renderExpertModeFeed([transition]);
+    assert.equal(appendCount, 1);
+
+    // Appending a new transition triggers one rebuild.
+    context.renderExpertModeFeed([transition, { ...transition, recorded_at_unix_ms: 1_700_000_005_000 }]);
+    assert.equal(appendCount, 3);
+
+    // Boundary: empty feed renders placeholder once and stays idempotent.
+    context.renderExpertModeFeed([]);
+    assert.equal(appendCount, 4);
+    context.renderExpertModeFeed([]);
+    assert.equal(appendCount, 4);
+});

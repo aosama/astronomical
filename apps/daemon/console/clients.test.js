@@ -134,3 +134,77 @@ test("should_map_metadata_only_history_records_into_table_rows", () => {
     assert.equal(rows[0].statusText, "Stopped");
     assert.equal(rows[0].durationText, "1.5 s");
 });
+
+test("should_skip_rebuilding_history_table_on_unchanged_polls_and_preserve_scroll_when_rows_update", () => {
+    const context = createConsoleContext();
+    let replaceChildrenCallCount = 0;
+    const tbody = {
+        children: [],
+        replaceChildren(...nodes) {
+            replaceChildrenCallCount += 1;
+            this.children = nodes;
+        }
+    };
+    const emptyState = { hidden: false };
+    const tableWrapper = { hidden: true, scrollTop: 0, scrollLeft: 0 };
+    const elementsById = {
+        "clients-history-body": tbody,
+        "clients-history-empty": emptyState,
+        "clients-history-wrapper": tableWrapper
+    };
+    context.document = {
+        getElementById(elementId) { return elementsById[elementId] || null; },
+        createElement(tagName) {
+            return {
+                tagName,
+                className: "",
+                dataset: {},
+                textContent: "",
+                children: [],
+                appendChild(child) { this.children.push(child); return child; }
+            };
+        }
+    };
+
+    const firstRecord = {
+        activity_id: 1,
+        verified_process: { pid: 101, process_name: "curl", executable_name: "curl", parent_app_name: null },
+        user_agent: "curl/8.7",
+        transport: "http_loopback",
+        endpoint: "/v1/chat/completions",
+        model_id: "test-model",
+        started_at_unix_ms: 1_700_000_000_000,
+        completed_at_unix_ms: 1_700_000_001_000,
+        duration_ms: 1000,
+        prompt_tokens: 100,
+        output_tokens: 20,
+        status: "completed"
+    };
+    context.activityPoll = { recent_requests: [firstRecord] };
+    vm.runInContext("renderRecentClientHistoryTable(activityPoll)", context);
+    assert.equal(replaceChildrenCallCount, 1);
+    assert.equal(emptyState.hidden, true);
+    assert.equal(tableWrapper.hidden, false);
+
+    // Identical repeated poll must not detach or replace table rows.
+    vm.runInContext("renderRecentClientHistoryTable(activityPoll)", context);
+    assert.equal(replaceChildrenCallCount, 1);
+
+    // Genuine update preserves scroll offsets inside the scrollable wrapper.
+    tableWrapper.scrollTop = 240;
+    tableWrapper.scrollLeft = 48;
+    context.activityPoll = { recent_requests: [{ ...firstRecord, activity_id: 2, duration_ms: 2500 }, firstRecord] };
+    vm.runInContext("renderRecentClientHistoryTable(activityPoll)", context);
+    assert.equal(replaceChildrenCallCount, 2);
+    assert.equal(tableWrapper.scrollTop, 240);
+    assert.equal(tableWrapper.scrollLeft, 48);
+
+    // Boundary: empty history hides table once and stays idempotent on repeat.
+    context.activityPoll = { recent_requests: [] };
+    vm.runInContext("renderRecentClientHistoryTable(activityPoll)", context);
+    assert.equal(replaceChildrenCallCount, 3);
+    assert.equal(emptyState.hidden, false);
+    assert.equal(tableWrapper.hidden, true);
+    vm.runInContext("renderRecentClientHistoryTable(activityPoll)", context);
+    assert.equal(replaceChildrenCallCount, 3);
+});

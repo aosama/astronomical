@@ -36,5 +36,5 @@ function rememberOverviewDismissedNextStep(huggingfaceId) {
 // Astronomical stays unopinionated about which model a person uses.
 function renderOverviewNextStep() {
     const nextStepCard = document.getElementById("overview-next-step");
-    if (nextStepCard) nextStepCard.hidden = true;
+    if (nextStepCard && !nextStepCard.hidden) nextStepCard.hidden = true;
 }
