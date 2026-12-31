@@ -20,10 +20,6 @@ mod weight_storage;
 pub mod weights;
 
 #[cfg(feature = "direct-mlx")]
-pub use model_primitives::row_exact_attention::{
-    row_exact_one_row_attention, row_exact_tree_attention,
-};
-#[cfg(feature = "direct-mlx")]
 pub use draft_heads::coarse_draft_lm_head;
 #[cfg(feature = "direct-mlx")]
 pub use draft_heads::draft_vocabulary;
@@ -62,6 +58,12 @@ pub use gated_delta::gdn_decode_prework_kernel;
 #[cfg(feature = "direct-mlx")]
 pub use gated_delta::gdn_tree_prework_kernel;
 #[cfg(feature = "direct-mlx")]
+pub use model_primitives::quantized_kv_attention::quantized_kv_kernels as quantized_kv_attention;
+#[cfg(feature = "direct-mlx")]
+pub use model_primitives::row_exact_attention::{
+    row_exact_one_row_attention, row_exact_tree_attention,
+};
+#[cfg(feature = "direct-mlx")]
 pub use moe::feed_forward_weights;
 #[cfg(feature = "direct-mlx")]
 pub use moe::fused_moe_decode;
@@ -89,8 +91,6 @@ pub use projections::hadamard_rotation;
 pub use projections::signed_rotation_kernel;
 #[cfg(feature = "direct-mlx")]
 pub use projections::tensor_slicing;
-#[cfg(feature = "direct-mlx")]
-pub use model_primitives::quantized_kv_attention::quantized_kv_kernels as quantized_kv_attention;
 #[cfg(feature = "direct-mlx")]
 pub use weight_storage::compressed_lexicon;
 #[cfg(feature = "direct-mlx")]
