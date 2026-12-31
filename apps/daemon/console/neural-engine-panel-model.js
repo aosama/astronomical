@@ -77,17 +77,9 @@ function triSiliconCards(anePrimary, aneDetail, statusDocument, isPureAne) {
     };
 }
 
-function supportsConcurrentOverlapControl(statusDocument) {
-    return Boolean(
-        statusDocument?.loaded_model_supports_neural_engine_concurrent_overlap
-        || isConcurrentOverlapPrefill(statusDocument?.neural_engine_prefill)
-    );
-}
-
 function supportsThermalOffloadControl(statusDocument) {
     return Boolean(
         statusDocument?.loaded_model_supports_neural_engine_thermal_offload
-        || supportsConcurrentOverlapControl(statusDocument)
         || isHybridAnePrefill(statusDocument?.neural_engine_prefill)
     );
 }
@@ -105,31 +97,25 @@ function neuralEngineFlowNodes(aneRole, aneDetail, statusDocument, isPureAne) {
 function neuralEngineThermalOffloadControl(statusDocument) {
     if (!supportsThermalOffloadControl(statusDocument)) { return null; }
     const prefill = statusDocument?.neural_engine_prefill;
-    const supportsConcurrentOverlap = supportsConcurrentOverlapControl(statusDocument);
-    const configuredMode = statusDocument?.neural_engine_prefill_mode || "thermal_offload";
-    const selectedMode = supportsConcurrentOverlap
-        ? (configuredMode === "concurrent_overlap" ? "concurrent_overlap"
-            : (configuredMode === "off" ? "off" : "thermal_offload"))
-        : (configuredMode === "off" ? "off" : "thermal_offload");
-    const isEnabled = selectedMode !== "off";
+    const isEnabled = (statusDocument?.neural_engine_prefill_mode || "on") !== "off";
     const isRunning = isHybridAnePrefill(prefill);
     const isOverlap = isConcurrentOverlapPrefill(prefill);
-    let detail = "Off · all text prefill runs on the GPU (switch mode to resume ANE prefill)";
+    const isUnavailable = prefill?.state === "unavailable";
+    let detail = "Off · all text prefill runs on the GPU (switch on to use Apple Neural Engine)";
     if (isEnabled && isOverlap) {
         const flops = prefill.prefill_flops_share_percent || 14;
-        detail = `Concurrent overlap · ${flops}% of prompt math runs on ANE in parallel with GPU`;
+        detail = `On · ${flops}% of prompt math runs on ANE alongside the GPU (faster and cooler)`;
     } else if (isEnabled && isRunning) {
         const flops = prefill.prefill_flops_share_percent || 12;
-        detail = `On · ${flops}% of long prompt math runs on ANE while the GPU rests`;
+        detail = `On · ${flops}% of long prompt math runs on ANE while the GPU cools`;
+    } else if (isEnabled && isUnavailable) {
+        detail = `On, but unavailable right now: ${prefill.reason || "prompt prefill fell back to GPU"}`;
     } else if (isEnabled) {
         detail = "On · engages automatically when the model next loads";
     }
-    const title = supportsConcurrentOverlap ? "Neural Engine prefill" : "Thermal offload";
     return {
         isEnabled,
-        selectedMode,
-        supportsConcurrentOverlap,
-        title,
+        title: "Apple Neural Engine",
         detail,
     };
 }
@@ -291,10 +277,13 @@ function neuralEngineSsdCardSummary(statusDocument) {
     return { primary: "NVMe SSD", detail: "Fast local storage ready" };
 }
 
-function neuralEngineVisionPanelContent(statusDocument, vision, hybridPrefill) {
+function neuralEngineVisionPanelContent(statusDocument, vision, prefill) {
     const savedGb = formatNeuralEngineGigabytes(vision.gpu_memory_saved_bytes);
     const encodingLabel = formatNeuralEngineEncodingLabel(vision.weight_encoding);
-    const hybrid = extractHybridPrefillMeta(hybridPrefill);
+    const hybrid = extractHybridPrefillMeta(prefill);
+    const unavailableReason = !hybrid && prefill?.state === "unavailable"
+        ? (prefill.reason || "prompt prefill fell back to GPU")
+        : null;
     const isVisionBusy = vision.state === "encoding" || vision.state === "compiling"
         || (statusDocument.activity === "prompt_processing" && statusDocument.progress?.phase === "encoding_images");
     const isHybridBusy = Boolean(hybrid) && statusDocument.activity === "prompt_processing" && !isVisionBusy;
@@ -304,7 +293,9 @@ function neuralEngineVisionPanelContent(statusDocument, vision, hybridPrefill) {
         : `${vision.loaded_bucket_count} bucket${vision.loaded_bucket_count === 1 ? "" : "s"} resident`;
     let statusBadge = hybrid
         ? (hybrid.isOverlap ? "Vision + Prompt overlap" : "Vision + Prompt offload")
-        : `Vision · ${idleLabel}`;
+        : unavailableReason
+            ? "Vision only · prefill unavailable"
+            : `Vision · ${idleLabel}`;
     if (vision.state === "compiling") {
         statusBadge = vision.active_bucket_patches ? `Compiling · ${vision.active_bucket_patches.toLocaleString()}p` : "Compiling on ANE";
     } else if (vision.state === "encoding" && vision.active_bucket_patches) {
@@ -333,7 +324,9 @@ function neuralEngineVisionPanelContent(statusDocument, vision, hybridPrefill) {
     }
     const anePrimary = hybrid
         ? (hybrid.isOverlap ? "Vision + Prompt overlap" : "Vision + Prompt offload")
-        : `Vision (${encodingLabel})`;
+        : unavailableReason
+            ? "Vision · Prefill unavailable"
+            : `Vision (${encodingLabel})`;
     let aneDetail;
     if (vision.state === "compiling") {
         const elapsedMs = statusDocument.progress?.elapsed_ms || 0;
@@ -351,6 +344,8 @@ function neuralEngineVisionPanelContent(statusDocument, vision, hybridPrefill) {
         aneDetail = hybrid.offloadedTokens > 0
             ? `${hybrid.offloadedTokens.toLocaleString()} prompt tok ${verb} · -${savedGb} GPU RAM`
             : `${hybrid.flopsPercent}% prompt math + -${savedGb} GPU RAM`;
+    } else if (unavailableReason) {
+        aneDetail = `Vision ready (-${savedGb} GPU) · prompt prefill on GPU`;
     } else if (imagesCount > 0) {
         aneDetail = `${imagesCount.toLocaleString()} ${imagesCount === 1 ? "image" : "images"} encoded · ${idleLabel}`;
     } else {
@@ -364,6 +359,8 @@ function neuralEngineVisionPanelContent(statusDocument, vision, hybridPrefill) {
     } else if (hybrid) {
         const cadence = hybrid.isOverlap ? "in parallel with the GPU" : "while the GPU rests";
         note = `Apple Neural Engine runs all ${vision.layer_count} Vision Transformer blocks (-${savedGb} GPU RAM) and ${hybrid.layers} ${hybrid.sliceLabel} text-prefill layers (${hybrid.encodingLabel}, ${hybrid.weightGb}, ${hybrid.flopsPercent}% of prompt math) on full ${hybrid.tileTokens}-token tiles ${cadence}.`;
+    } else if (unavailableReason) {
+        note = `All ${vision.layer_count} Vision Transformer blocks run 100% on the Apple Neural Engine (-${savedGb} GPU RAM), but text prefill stayed on the GPU: ${unavailableReason}.`;
     } else {
         note = `All ${vision.layer_count} Vision Transformer blocks run 100% on the Apple Neural Engine (${encodingLabel}), saving ${savedGb} of unified GPU memory and keeping recent ANE buckets warm at 0 MB GPU memory.`;
     }
@@ -423,12 +420,12 @@ function neuralEngineThermalOffloadDisabledContent(statusDocument) {
         mode: "thermal_offload_off",
         isLive: false,
         statusBadge: "Off · GPU only",
-        scopeText: "Tri-silicon thermal offload · paused",
-        triSilicon: triSiliconCards("Mixer OUT Off", "Switched off · GPU handles all text", statusDocument, false),
+        scopeText: "Apple Neural Engine · paused",
+        triSilicon: triSiliconCards("Apple Neural Engine Off", "Switched off · GPU handles all text", statusDocument, false),
         tileLabels: null,
         tiles: null,
         buckets: [],
-        note: "This hybrid model ships pre-baked Apple Neural Engine Mixer OUT weights, currently switched off. Flip Thermal offload back on below anytime.",
+        note: "This hybrid model ships pre-baked Apple Neural Engine prompt acceleration, currently switched off. Switch Apple Neural Engine back on below anytime.",
         thermalOffloadControl: neuralEngineThermalOffloadControl(statusDocument),
     };
 }
@@ -438,11 +435,8 @@ function neuralEnginePanelContent(statusDocument) {
     const prefill = statusDocument?.neural_engine_prefill;
     const vision = statusDocument?.neural_engine_vision;
     const hasPrefill = Boolean(prefill && prefill.state !== "off");
-    if (vision && isHybridAnePrefill(prefill)) {
+    if (vision && (isHybridAnePrefill(prefill) || !hasPrefill || prefill.state === "unavailable")) {
         return neuralEngineVisionPanelContent(statusDocument, vision, prefill);
-    }
-    if (!hasPrefill && vision) {
-        return neuralEngineVisionPanelContent(statusDocument, vision, null);
     }
     if (isHybridAnePrefill(prefill)) {
         return neuralEngineThermalOffloadPanelContent(statusDocument, prefill);
@@ -463,6 +457,7 @@ function neuralEnginePanelContent(statusDocument) {
             tiles: null,
             buckets: [],
             note: neuralEngineSettingUpNote(prefill),
+            thermalOffloadControl: neuralEngineThermalOffloadControl(statusDocument),
         };
     }
     const totals = (statusDocument.serving_session && statusDocument.serving_session.neural_engine) || {};
@@ -519,16 +514,23 @@ function underTheHoodNeuralEngineContent(statusDocument) {
         const hybridPredictMs = hasHybrid ? (prefill.total_ane_predict_ms || 0) : 0;
         const hybridGb = hasHybrid ? formatNeuralEngineGigabytes(prefill.weight_payload_bytes || 0) : "";
         const hybridEncoding = hasHybrid ? formatNeuralEngineEncodingLabel(prefill.weight_encoding) : "";
+        const unavailableReason = !hasHybrid && prefill?.state === "unavailable"
+            ? (prefill.reason || "prompt prefill fell back to GPU")
+            : null;
         const statusBadge = vision.state === "compiling"
             ? (vision.active_bucket_patches ? `Compiling ${vision.active_bucket_patches.toLocaleString()}p on ANE` : "Compiling vision on ANE")
             : vision.state === "encoding" && vision.active_bucket_patches
                 ? `Encoding bucket ${vision.active_bucket_patches.toLocaleString()} · 0 W GPU`
                 : hasHybrid
                     ? `Vision + ${isOverlap ? "Prompt overlap" : "Prompt offload"} · ANE`
-                    : `${vision.layer_count}-Layer ViT · 100% Neural Engine`;
+                    : unavailableReason
+                        ? "Vision only · prefill unavailable"
+                        : `${vision.layer_count}-Layer ViT · 100% Neural Engine`;
         const summary = hasHybrid
             ? `Apple Neural Engine runs both the ${vision.layer_count}-layer Vision Transformer (${encodingLabel}, -${savedGb} GPU memory) and ${hybridLayers} ${sliceLabel} text-prefill layers (${hybridEncoding}, ${hybridGb}, ${prefill.prefill_flops_share_percent || 0}% of prompt math) on full ${prefill.tile_token_count || 512}-token tiles.`
-            : `This model's ${vision.layer_count}-layer Vision Transformer (${encodingLabel}) runs entirely on the Apple Neural Engine, freeing ${savedGb} of unified GPU memory for the language layers below.`;
+            : unavailableReason
+                ? `This model's ${vision.layer_count}-layer Vision Transformer (${encodingLabel}) runs on the Apple Neural Engine (-${savedGb} GPU memory), while text prefill stayed on the GPU: ${unavailableReason}.`
+                : `This model's ${vision.layer_count}-layer Vision Transformer (${encodingLabel}) runs entirely on the Apple Neural Engine, freeing ${savedGb} of unified GPU memory for the language layers below.`;
         const facts = [
             { label: "GPU memory saved", value: savedGb, detail: "Vision weights kept out of MLX GPU ceiling" },
             { label: "Images on ANE", value: imagesCount > 0 ? imagesCount.toLocaleString() : "0", detail: imagesCount > 0 ? `${visualTokens.toLocaleString()} visual tokens produced on ANE` : "Ready for the first image request" },
@@ -600,19 +602,19 @@ function underTheHoodNeuralEngineContent(statusDocument) {
             isLive: false,
             hasEncoded: false,
             statusBadge: "Off · GPU only",
-            summary: "Pre-baked Apple Neural Engine Mixer OUT thermal offload is switched off for this model. Toggle it back on below to offload 12% of text prefill math onto the Neural Engine.",
+            summary: "Pre-baked Apple Neural Engine prompt acceleration is switched off for this model. Toggle it back on below to run prompt math on the Neural Engine alongside the GPU.",
             layerCount: 0,
             layerHeading: "",
             showsMergerChip: false,
             buckets: [],
             bucketCaption: "",
             facts: [
-                { label: "ANE text offload", value: "Off", detail: "All text prefill running on MLX GPU" },
-                { label: "Sidecar ready", value: "Mixer OUT", detail: "Pre-baked weights remain on disk" },
-                { label: "Decode impact", value: "None", detail: "Toggle on anytime for cooler GPU prefill" },
+                { label: "Apple Neural Engine", value: "Off", detail: "All text prefill running on MLX GPU" },
+                { label: "Sidecar ready", value: "Pre-baked", detail: "Neural Engine slices remain on disk" },
+                { label: "Decode impact", value: "None", detail: "Toggle on anytime for faster, cooler prefill" },
                 { label: "Status", value: "GPU only", detail: "Applies on next model load" },
             ],
-            flow: neuralEngineFlowNodes("Mixer OUT Off", "Paused by user", statusDocument, false),
+            flow: neuralEngineFlowNodes("Apple Neural Engine Off", "Paused by user", statusDocument, false),
             thermalOffloadControl: neuralEngineThermalOffloadControl(statusDocument),
         };
     }

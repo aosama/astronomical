@@ -142,12 +142,12 @@ final class DaemonClientContractTests: XCTestCase {
         "ssd_prompt_cache_common_prefix_stride_blocks": 4,
         "experimental_in_memory_prefix_adoption_enabled": false,
         "experimental_neural_engine_prefill_enabled": false,
-        "neural_engine_prefill_mode": "thermal_offload"
+        "neural_engine_prefill_mode": "on"
       }
       """
     let decoded = try JSONDecoder().decode(
       WorkerChunkingConfiguration.self, from: Data(thermalPolicy.utf8))
-    XCTAssertEqual(decoded.neuralEnginePrefillMode, "thermal_offload")
+    XCTAssertEqual(decoded.neuralEnginePrefillMode, "on")
   }
 
   func test_should_reject_a_truly_unknown_worker_policy_field() throws {
@@ -521,14 +521,14 @@ final class DaemonClientContractTests: XCTestCase {
     XCTAssertEqual(bodyObject["model_id"], "Qwen4-Hybrid-ANE")
     XCTAssertTrue(message.contains("turned off"))
 
-    let overlapMessage = try await localDaemonClient.updateNeuralEnginePrefillMode(
-      "concurrent_overlap", modelIdentifier: "Qwen4-Hybrid-ANE")
-    let overlapRequest = try XCTUnwrap(StubDaemonURLProtocol.receivedControlRequest)
-    let overlapBody = try XCTUnwrap(
-      JSONSerialization.jsonObject(with: overlapRequest.body) as? [String: String])
-    XCTAssertEqual(overlapBody["neural_engine_prefill_mode"], "concurrent_overlap")
-    XCTAssertEqual(overlapBody["model_id"], "Qwen4-Hybrid-ANE")
-    XCTAssertTrue(overlapMessage.contains("concurrent overlap turned on"))
+    let onMessage = try await localDaemonClient.updateNeuralEnginePrefillMode(
+      isEnabled: true, modelIdentifier: "Qwen4-Hybrid-ANE")
+    let onRequest = try XCTUnwrap(StubDaemonURLProtocol.receivedControlRequest)
+    let onBody = try XCTUnwrap(
+      JSONSerialization.jsonObject(with: onRequest.body) as? [String: String])
+    XCTAssertEqual(onBody["neural_engine_prefill_mode"], "on")
+    XCTAssertEqual(onBody["model_id"], "Qwen4-Hybrid-ANE")
+    XCTAssertTrue(onMessage.contains("turned on"))
   }
 
   private func storeIdentity(applicationGroupIdentifier: String?) -> ApplicationIdentity {

@@ -80,11 +80,32 @@ fn should_default_merge_and_validate_kv_cache_format_in_chunking_config() {
 fn should_default_merge_and_validate_neural_engine_prefill_mode_in_chunking_config() {
     assert_chunking_enum_setting_defaults_merges_and_validates(
         "neural_engine_prefill_mode",
-        "thermal_offload",
+        "on",
         "off",
-        "concurrent_overlap",
+        "on",
         "turbo_mode",
         "chunking.neural_engine_prefill_mode",
         config::ChunkingConfig::neural_engine_prefill_mode,
     );
+}
+
+#[test]
+fn should_normalize_legacy_neural_engine_prefill_modes_to_on() {
+    for legacy_mode in ["thermal_offload", "concurrent_overlap"] {
+        let home = tempfile::tempdir().expect("temp home");
+        write_config(
+            home.path(),
+            &format!(r#"{{ "chunking": {{ "neural_engine_prefill_mode": "{legacy_mode}" }} }}"#),
+        );
+        let loaded =
+            AstronomicalConfig::load_from_home_directory(home.path()).expect("legacy mode loads");
+        assert_eq!(
+            loaded
+                .chunking()
+                .expect("chunking")
+                .neural_engine_prefill_mode(),
+            "on",
+            "legacy mode {legacy_mode} should upgrade cleanly to \"on\""
+        );
+    }
 }

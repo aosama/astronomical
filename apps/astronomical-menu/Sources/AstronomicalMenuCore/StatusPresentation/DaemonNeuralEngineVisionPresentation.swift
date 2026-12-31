@@ -87,7 +87,8 @@ extension DaemonStatusDocument {
         neuralEnginePrefill?.isHybridAnePrefill == true ? neuralEnginePrefill : nil
       return visionNeuralEngineCardPresentation(
         vision: neuralEngineVision,
-        hybridPrefill: activeHybridPrefill)
+        hybridPrefill: activeHybridPrefill,
+        prefillUnavailableReason: neuralEnginePrefill?.unavailableReasonTitle)
     }
     if let neuralEnginePrefill,
       neuralEnginePrefill.isEngaged || neuralEnginePrefill.isPreparing
@@ -96,7 +97,8 @@ extension DaemonStatusDocument {
       return prefillNeuralEngineCardPresentation(prefill: neuralEnginePrefill)
     }
     if showsNeuralEngineThermalOffloadToggle {
-      return disabledThermalOffloadCardPresentation()
+      return disabledOrUnavailablePrefillCardPresentation(
+        unavailableReason: neuralEnginePrefill?.unavailableReasonTitle)
     }
     return nil
   }
@@ -131,9 +133,21 @@ extension DaemonStatusDocument {
     return "NVMe SSD ready"
   }
 
-  private func disabledThermalOffloadCardPresentation() -> NeuralEngineCardPresentation {
+  private func disabledOrUnavailablePrefillCardPresentation(
+    unavailableReason: String?
+  ) -> NeuralEngineCardPresentation {
     let gpuValue = defaultGpuRowValue(fallbackSuffix: "All text prefill")
     let ssdValue = defaultSsdRowValue()
+    let isUnavailable = unavailableReason != nil
+    let primaryValue = isUnavailable ? "Prefill unavailable" : "Prompt offload off"
+    let secondaryDetail =
+      isUnavailable ? "See Observatory for details" : "Re-enable in Observatory"
+    let summaryLead =
+      if let unavailableReason {
+        "Neural Engine prompt prefill is unavailable: \(unavailableReason)."
+      } else {
+        "Neural Engine prompt offload is off."
+      }
     return NeuralEngineCardPresentation(
       statusBadge: "GPU ONLY",
       isLiveActive: false,
@@ -142,8 +156,8 @@ extension DaemonStatusDocument {
           kind: .neuralEngine,
           engineLabel: "Neural Engine",
           symbolName: "cpu.fill",
-          primaryValue: "Prompt offload off",
-          secondaryDetail: "Re-enable in Observatory"),
+          primaryValue: primaryValue,
+          secondaryDetail: secondaryDetail),
         SiliconEngineRow(
           kind: .gpu,
           engineLabel: "Apple GPU",
@@ -158,12 +172,13 @@ extension DaemonStatusDocument {
           secondaryDetail: nil),
       ],
       accessibilitySummary:
-        "Neural Engine prompt offload is off. Apple GPU: \(gpuValue). Apple SSD: \(ssdValue).")
+        "\(summaryLead) Apple GPU: \(gpuValue). Apple SSD: \(ssdValue).")
   }
 
   private func visionNeuralEngineCardPresentation(
     vision: NeuralEngineVision,
-    hybridPrefill: NeuralEnginePrefill?
+    hybridPrefill: NeuralEnginePrefill?,
+    prefillUnavailableReason: String?
   ) -> NeuralEngineCardPresentation {
     let prefillTokens = hybridPrefill?.offloadedTokensCount ?? 0
     let prefillPredictMs = hybridPrefill?.totalAnePredictMilliseconds ?? 0
@@ -171,6 +186,8 @@ extension DaemonStatusDocument {
     let isOverlap = hybridPrefill?.isConcurrentOverlap == true
     let thermalToggleOff =
       showsNeuralEngineThermalOffloadToggle && !isNeuralEngineThermalOffloadEnabled
+    let hasUnavailablePrefill =
+      hybridPrefill == nil && !thermalToggleOff && prefillUnavailableReason != nil
 
     let statusBadge: String
     if vision.isCompiling {
@@ -191,6 +208,8 @@ extension DaemonStatusDocument {
       }
     } else if thermalToggleOff {
       statusBadge = "GPU ONLY"
+    } else if hasUnavailablePrefill {
+      statusBadge = "VISION ONLY"
     } else {
       statusBadge = "VISION · \(vision.idleResidencyShortTitle.uppercased())"
     }
@@ -236,6 +255,9 @@ extension DaemonStatusDocument {
     } else if thermalToggleOff {
       anePrimary = "Prompt offload off"
       aneDetail = "Vision ready (\(vision.savedGpuMemoryShortTitle))"
+    } else if hasUnavailablePrefill {
+      anePrimary = "Vision · Prefill on GPU"
+      aneDetail = "Prefill unavailable · \(vision.savedGpuMemoryShortTitle)"
     } else {
       anePrimary = "Vision"
       if vision.imagesEncodedCount > 0, let lastMs = vision.lastEncodeMilliseconds {
@@ -250,12 +272,18 @@ extension DaemonStatusDocument {
     let gpuValue: String
     if isEncodingImagesOnNeuralEngine {
       gpuValue = vision.isCompiling ? "Free during ANE compile" : "Free during vision pass"
-    } else if thermalToggleOff {
+    } else if thermalToggleOff || hasUnavailablePrefill {
       gpuValue = defaultGpuRowValue(fallbackSuffix: "All text prefill")
     } else {
       gpuValue = defaultGpuRowValue()
     }
     let ssdValue = defaultSsdRowValue()
+    let accessibilityDetail =
+      if hasUnavailablePrefill, let prefillUnavailableReason {
+        "\(anePrimary), \(prefillUnavailableReason)."
+      } else {
+        "\(anePrimary), \(aneDetail)."
+      }
 
     return NeuralEngineCardPresentation(
       statusBadge: statusBadge,
@@ -283,7 +311,7 @@ extension DaemonStatusDocument {
           secondaryDetail: nil),
       ],
       accessibilitySummary:
-        "\(anePrimary), \(aneDetail). Apple GPU: \(gpuValue). Apple SSD: \(ssdValue).")
+        "\(accessibilityDetail) Apple GPU: \(gpuValue). Apple SSD: \(ssdValue).")
   }
 
   private func prefillNeuralEngineCardPresentation(

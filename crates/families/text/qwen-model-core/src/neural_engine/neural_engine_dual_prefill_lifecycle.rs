@@ -98,7 +98,7 @@ fn admit_concurrent_overlap_slices<'a>(
 > {
     let Some(shared_expert) = sidecar.manifest.shared_expert.as_ref() else {
         return Err(
-            "this hybrid model does not include Concurrent Overlap slices (switch to Thermal offload or repackage)"
+            "this hybrid model does not include Apple Neural Engine Shared Expert slices"
                 .to_owned(),
         );
     };

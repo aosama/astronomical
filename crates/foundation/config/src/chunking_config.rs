@@ -332,10 +332,9 @@ impl ChunkingConfig {
             experimental_neural_engine_prefill_enabled: configured
                 .experimental_neural_engine_prefill_enabled
                 .unwrap_or(false),
-            neural_engine_prefill_mode: configured
-                .neural_engine_prefill_mode
-                .clone()
-                .unwrap_or_else(|| DEFAULT_NEURAL_ENGINE_PREFILL_MODE.to_owned()),
+            neural_engine_prefill_mode: normalize_neural_engine_prefill_mode(
+                configured.neural_engine_prefill_mode.as_deref(),
+            ),
             kv_cache_format: configured
                 .kv_cache_format
                 .clone()
@@ -477,11 +476,12 @@ impl ChunkingConfig {
         self.experimental_neural_engine_prefill_enabled
     }
 
-    /// Configured Apple Neural Engine text-prefill mode for pre-baked hybrid
-    /// models (`"off"`, `"thermal_offload"`, or `"concurrent_overlap"`, issues
-    /// #3661 & #3662). Defaults to `"thermal_offload"` so hybrid models shipping
-    /// `astronomical-ane-prefill.json` engage the Neural Engine out of the box
-    /// (silent no-op for GPU-only models).
+    /// Configured Apple Neural Engine text-prefill setting for pre-baked hybrid
+    /// models (`"on"` or `"off"`, issue #3684). Defaults to `"on"` so hybrid
+    /// models shipping `astronomical-ane-prefill.json` automatically engage the
+    /// fastest packaged Neural Engine slice out of the box (silent no-op for
+    /// GPU-only models). Legacy `"thermal_offload"` and `"concurrent_overlap"`
+    /// values in existing `config.json` files normalize to `"on"`.
     #[must_use]
     pub fn neural_engine_prefill_mode(&self) -> &str {
         &self.neural_engine_prefill_mode
@@ -495,14 +495,26 @@ impl ChunkingConfig {
     }
 }
 
-pub const DEFAULT_NEURAL_ENGINE_PREFILL_MODE: &str = "thermal_offload";
+pub const DEFAULT_NEURAL_ENGINE_PREFILL_MODE: &str = "on";
 pub const DEFAULT_KV_CACHE_FORMAT: &str = "auto";
 
+/// Normalizes missing or retired multi-mode values (`"thermal_offload"`,
+/// `"concurrent_overlap"`) in persisted `config.json` files to `"on"` so
+/// upgrades preserve enabled Neural Engine acceleration without breaking load.
+fn normalize_neural_engine_prefill_mode(configured_mode: Option<&str>) -> String {
+    match configured_mode {
+        None | Some("thermal_offload" | "concurrent_overlap") => {
+            DEFAULT_NEURAL_ENGINE_PREFILL_MODE.to_owned()
+        }
+        Some(mode) => mode.to_owned(),
+    }
+}
+
 fn validate_neural_engine_prefill_mode(mode_name: &str) -> Result<(), AstronomicalConfigError> {
-    if !matches!(mode_name, "off" | "thermal_offload" | "concurrent_overlap") {
+    if !matches!(mode_name, "on" | "off") {
         return Err(AstronomicalConfigError::InvalidChunkingValue {
             field_name: "chunking.neural_engine_prefill_mode",
-            description: "must be one of \"off\", \"thermal_offload\", or \"concurrent_overlap\"",
+            description: "must be \"on\" or \"off\"",
         });
     }
     Ok(())
