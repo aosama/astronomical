@@ -14,15 +14,44 @@ pub trait DiskCapacityQuery: Send + Sync {
 }
 
 /// Production capacity query backed by the operating system filesystem view.
+///
+/// On macOS, queries `kCFURLVolumeAvailableCapacityForImportantUsageKey` so
+/// APFS purgeable space that macOS automatically reclaims on write is counted
+/// (matching Finder and preventing false out-of-space download refusals, #3710),
+/// falling back to `fs4::available_space` when a filesystem does not expose
+/// that property or on non-macOS platforms.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Fs4DiskCapacityQuery;
 
 impl DiskCapacityQuery for Fs4DiskCapacityQuery {
-    fn available_space_bytes(&self, existing_same_volume_path: &Path) -> io::Result<u64> {
-        // Querying an existing ancestor keeps the answer on the destination volume even before
-        // the hidden staging tree has been created.
-        fs4::available_space(existing_same_volume_path)
+    fn available_space_bytes(&self, destination_path: &Path) -> io::Result<u64> {
+        let existing_anchor = existing_volume_anchor(destination_path)?;
+        #[cfg(target_os = "macos")]
+        if let Some(important_usage_bytes) =
+            super::macos_volume_capacity::important_usage_available_space_bytes(existing_anchor)
+        {
+            return Ok(important_usage_bytes);
+        }
+        fs4::available_space(existing_anchor)
     }
+}
+
+/// Walks up from `destination_path` to the nearest existing ancestor on the
+/// same volume so capacity checks succeed even before `models/` or its hidden
+/// staging directory has been created on a fresh install (#3710).
+fn existing_volume_anchor(destination_path: &Path) -> io::Result<&Path> {
+    destination_path
+        .ancestors()
+        .find(|candidate| !candidate.as_os_str().is_empty() && candidate.exists())
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                format!(
+                    "no existing ancestor found for volume capacity query at {}",
+                    destination_path.display()
+                ),
+            )
+        })
 }
 
 /// Applies download-specific capacity policy through an injectable volume query.
