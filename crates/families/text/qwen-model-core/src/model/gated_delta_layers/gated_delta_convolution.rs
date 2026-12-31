@@ -1,8 +1,8 @@
 //! Composed depthwise conv1d + SiLU + q/k/v split + scaled RMS-norm fallback
 //! for gated-delta linear attention layers.
 //!
-//! Kept bit-identical to `astro_family_qwen_model_core_gated_delta_decode_prework.metal`
-//! and `astro_family_qwen_model_core_gated_delta_tree_prework.metal`, serving fallback
+//! Kept bit-identical to `astro_primitive_gated_delta_decode_prework.metal`
+//! and `astro_primitive_gated_delta_tree_prework.metal`, serving fallback
 //! dtypes, non-128 head dimensions, and draft-tree fallback windows.
 
 use mlx_bridge::MlxArray;

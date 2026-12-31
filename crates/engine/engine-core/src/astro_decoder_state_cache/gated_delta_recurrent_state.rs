@@ -1,32 +1,9 @@
 use mlx_bridge::{MlxArray, MlxDtype};
+pub use model_primitives::gated_delta::gated_delta_inputs::PendingGatedDeltaRankACommit;
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
 const GATED_DELTA_RECURRENT_OPERATION: &str =
     "fetch or allocate the in-memory gated-delta recurrent state";
-
-/// Deferred rank-`a` WY residual update recorded at draft-tree commit time
-/// (`#3573`) so the next draft-tree round can fold it directly into its
-/// register load prologue without a separate 60 MiB DRAM state read/write.
-pub struct PendingGatedDeltaRankACommit {
-    pub base_state: MlxArray,
-    pub keys: MlxArray,
-    pub decays: MlxArray,
-    pub deltas: MlxArray,
-    pub kept_rows: MlxArray,
-}
-
-impl PendingGatedDeltaRankACommit {
-    /// Retains all five underlying MLX array handles for transactional rollback.
-    pub fn retain(&self) -> Result<Self, MlxRuntimeError> {
-        Ok(Self {
-            base_state: self.base_state.retain()?,
-            keys: self.keys.retain()?,
-            decays: self.decays.retain()?,
-            deltas: self.deltas.retain()?,
-            kept_rows: self.kept_rows.retain()?,
-        })
-    }
-}
 
 /// Single owner for one gated-delta layer's recurrent state.
 ///

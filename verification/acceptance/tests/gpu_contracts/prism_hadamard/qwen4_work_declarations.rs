@@ -206,13 +206,13 @@ fn append_gated_delta_declarations(
     let conv_channels = 2.0 * key_heads * key_dim + value_heads * value_dim;
     let prework_flops = rows * (2.0 * conv_channels * conv_kernel + 6.0 * conv_channels);
     declarations.push(flop_declaration(
-        "astro_family_qwen_model_core_gated_delta_decode_prework",
+        "astro_primitive_gated_delta_decode_prework",
         prework_flops,
     ));
     // Each recurrent step updates and reads `[key_dim, value_dim]` per value head.
     let sequence_flops = rows * value_heads * (6.0 * key_dim * value_dim);
     declarations.push(flop_declaration(
-        "astro_family_qwen_model_core_gated_delta_sequence",
+        "astro_primitive_gated_delta_sequence",
         sequence_flops,
     ));
     // 3-stage FLA chunkwise NAX (`C = 64`):
@@ -220,20 +220,20 @@ fn append_gated_delta_declarations(
     let chunk_size = 64.0;
     let chunk_wy_flops = rows * value_heads * (1.5 * chunk_size * (key_dim + key_dim + value_dim));
     declarations.push(flop_declaration(
-        "astro_family_qwen_model_core_gated_delta_chunk_wy_nax",
+        "astro_primitive_gated_delta_chunk_wy_nax",
         chunk_wy_flops,
     ));
     // Stage 2 (chunk_scan): W@S^T + V'^T@K.
     let chunk_scan_flops = rows * value_heads * (4.0 * key_dim * value_dim);
     declarations.push(flop_declaration(
-        "astro_family_qwen_model_core_gated_delta_chunk_scan_nax",
+        "astro_primitive_gated_delta_chunk_scan_nax",
         chunk_scan_flops,
     ));
     // Stage 3 (chunk_output): 3/4 QK^T + Q@H^T + 3/4 P@V'.
     let chunk_output_flops =
         rows * value_heads * (2.0 * key_dim * value_dim + 1.5 * chunk_size * (key_dim + value_dim));
     declarations.push(flop_declaration(
-        "astro_family_qwen_model_core_gated_delta_chunk_output_nax",
+        "astro_primitive_gated_delta_chunk_output_nax",
         chunk_output_flops,
     ));
     declarations.push(flop_declaration(
@@ -569,7 +569,7 @@ mod tests {
             .iter()
             .map(|entry| entry.kernel_name.as_str())
             .collect();
-        assert!(names.contains(&"astro_family_qwen_model_core_gated_delta_sequence"));
+        assert!(names.contains(&"astro_primitive_gated_delta_sequence"));
         assert!(!names.contains(&"astro_family_qwen4_flash_next_hc_decode_norm_down"));
         assert!(!names.contains(&"astro_family_qwen4_flash_next_sparse_block_sdpa_prefill"));
         assert!(!names.contains(&"astro_primitive_sorted_expert_tiled_matmul_4bit"));
