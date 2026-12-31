@@ -215,13 +215,37 @@ impl crate::state::model_base_ext::Qwen4ModelRef<'_> {
         connection: &HyperConnectionWeights,
         architecture: &Qwen4ExpArchitecture,
     ) -> Result<LaneRead, TextExecutionError> {
+        self.read_lanes_for_block_after_deferred_write_back(
+            previous_block_output,
+            &previous_read.lanes,
+            &previous_read.write_back_weights,
+            lane_norm_scale,
+            connection,
+            architecture,
+        )
+    }
+
+    /// Writes `previous_block_output` back into `previous_lanes` using
+    /// `previous_write_back_weights` and immediately reads the updated lanes
+    /// for the next block without requiring the caller to retain the previous
+    /// block's dead `block_input`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn read_lanes_for_block_after_deferred_write_back(
+        &self,
+        previous_block_output: &MlxArray,
+        previous_lanes: &MlxArray,
+        previous_write_back_weights: &MlxArray,
+        lane_norm_scale: &MlxArray,
+        connection: &HyperConnectionWeights,
+        architecture: &Qwen4ExpArchitecture,
+    ) -> Result<LaneRead, TextExecutionError> {
         let hidden_size = self.config.hidden_size() as i32;
         let lane_count = architecture.residual_lane_count as i32;
         let epsilon = f32::from_bits(self.config.rms_norm_epsilon_bits());
         if let Some(hc_kernels) = self.hc_decode_kernels()
             && let Some(fused) = hc_kernels.read_lanes(
                 &self.runtime,
-                &previous_read.lanes,
+                previous_lanes,
                 lane_norm_scale,
                 connection,
                 lane_count,
@@ -229,7 +253,7 @@ impl crate::state::model_base_ext::Qwen4ModelRef<'_> {
                 epsilon,
                 Some(super::hc_decode_kernels::PendingLaneWriteBack {
                     block_output: previous_block_output,
-                    write_back_weights: &previous_read.write_back_weights,
+                    write_back_weights: previous_write_back_weights,
                 }),
             )?
         {
@@ -239,9 +263,9 @@ impl crate::state::model_base_ext::Qwen4ModelRef<'_> {
             && let Some((updated_lanes, normalized_lanes)) = lane_kernels
                 .write_back_and_grouped_rms_norm(
                     &self.runtime,
-                    &previous_read.lanes,
+                    previous_lanes,
                     previous_block_output,
-                    &previous_read.write_back_weights,
+                    previous_write_back_weights,
                     lane_norm_scale,
                     epsilon,
                 )?
@@ -254,7 +278,11 @@ impl crate::state::model_base_ext::Qwen4ModelRef<'_> {
                 hidden_size,
             );
         }
-        let updated_lanes = self.write_back_to_lanes(previous_block_output, previous_read)?;
+        let updated_lanes = self.write_back_lanes_direct(
+            previous_block_output,
+            previous_lanes,
+            previous_write_back_weights,
+        )?;
         self.read_lanes_for_block(&updated_lanes, lane_norm_scale, connection, architecture)
     }
 
@@ -381,7 +409,28 @@ impl crate::state::model_base_ext::Qwen4ModelRef<'_> {
         block_output: &MlxArray,
         lane_read: &LaneRead,
     ) -> Result<MlxArray, TextExecutionError> {
-        self.fused_or_composed_write_back(block_output, lane_read)
+        self.write_back_lanes_direct(
+            block_output,
+            &lane_read.lanes,
+            &lane_read.write_back_weights,
+        )
+    }
+
+    /// Adds `block_output` to `lanes` weighted by `write_back_weights` without
+    /// requiring a live `LaneRead::block_input`.
+    pub fn write_back_lanes_direct(
+        &self,
+        block_output: &MlxArray,
+        lanes: &MlxArray,
+        write_back_weights: &MlxArray,
+    ) -> Result<MlxArray, TextExecutionError> {
+        let operands = [lanes, block_output, write_back_weights];
+        match self.lane_mixing_kernels_for(&operands) {
+            Some(kernels) => {
+                Ok(kernels.write_back(&self.runtime, lanes, block_output, write_back_weights)?)
+            }
+            None => composed_write_back(&self.runtime, lanes, block_output, write_back_weights),
+        }
     }
 
     /// The last token's vocabulary logits, float32: the final mixer folds
@@ -620,32 +669,6 @@ impl crate::state::model_base_ext::Qwen4ModelRef<'_> {
         match self.lane_mixing_kernels_for(&[scores]) {
             Some(kernels) => Ok(kernels.write_back_weights(&self.runtime, scores)?),
             None => composed_lane_write_back_weights(&self.runtime, scores, lane_count),
-        }
-    }
-
-    fn fused_or_composed_write_back(
-        &self,
-        block_output: &MlxArray,
-        lane_read: &LaneRead,
-    ) -> Result<MlxArray, TextExecutionError> {
-        let operands = [
-            &lane_read.lanes,
-            block_output,
-            &lane_read.write_back_weights,
-        ];
-        match self.lane_mixing_kernels_for(&operands) {
-            Some(kernels) => Ok(kernels.write_back(
-                &self.runtime,
-                &lane_read.lanes,
-                block_output,
-                &lane_read.write_back_weights,
-            )?),
-            None => composed_write_back(
-                &self.runtime,
-                &lane_read.lanes,
-                block_output,
-                &lane_read.write_back_weights,
-            ),
         }
     }
 }

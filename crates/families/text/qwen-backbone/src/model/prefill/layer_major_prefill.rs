@@ -13,10 +13,10 @@
 
 use mlx_bridge::MlxArray;
 
-use crate::Qwen3_5MoEPagedExecutionMode;
 use crate::Qwen4ExpModelBaseExt as _;
 use crate::model::Qwen3_5Model;
 use crate::model::forward_layer_weights::ForwardLayerWeights;
+use crate::model::lane_mixing_decoder_layer::FlashNextLaneState;
 pub use crate::model::layer_major_prefill_run::LayerMajorPrefillRun;
 use crate::model::layer_major_prefill_run::{
     decoder_hidden_state_width, even_layer_major_spans, rewind_to_failed_span,
@@ -285,10 +285,16 @@ impl Qwen3_5Model {
             (
                 true,
                 Some(SpanState {
-                    hidden_states: Some(hidden_states),
+                    lane_state: Some(lane_state),
                     ..
                 }),
             ) => {
+                let hidden_states =
+                    lane_state
+                        .materialized_ref()
+                        .ok_or(TextExecutionError::InvalidInput {
+                            description: "the final layer-major span left a deferred write-back",
+                        })?;
                 let last_span_token_count = spans.last().map_or(0, LayerMajorSpan::token_count);
                 Some(self.final_vocabulary_logits(
                     hidden_states,
@@ -536,7 +542,7 @@ impl Qwen3_5Model {
             previous_layer_output,
             performance_attribution,
         )?;
-        span_state.hidden_states = Some(span_output);
+        span_state.lane_state = Some(span_output);
         Ok(())
     }
 
@@ -546,7 +552,7 @@ impl Qwen3_5Model {
         layer_pass: LayerPass,
         forward_layer_weights: &ForwardLayerWeights<'_>,
         span: &LayerMajorSpan,
-        span_output: &MlxArray,
+        span_output: &FlashNextLaneState,
         layer_state: Option<&AstroDecoderStateCacheState>,
         boundary_checkpoint_states: &[&MlxArray],
         previous_layer_output: &mut Option<MlxArray>,
@@ -554,12 +560,16 @@ impl Qwen3_5Model {
     ) -> Result<(), TextExecutionError> {
         let decoder_layer_count = self.config.layer_count() as usize;
         let first_position = span_first_position(layer_pass, span);
-        let pending_final_mixer_tap = self.prepare_final_mixer_tap_for_span(
-            layer_pass.layer_index,
-            decoder_layer_count,
-            first_position,
-            span_output,
-        )?;
+        let primary_output = span_output.primary_evaluation_root();
+        let pending_final_mixer_tap = match span_output.materialized_ref() {
+            Some(materialized) => self.prepare_final_mixer_tap_for_span(
+                layer_pass.layer_index,
+                decoder_layer_count,
+                first_position,
+                materialized,
+            )?,
+            None => None,
+        };
         let evaluation_states: Vec<&MlxArray> = boundary_checkpoint_states
             .iter()
             .copied()
@@ -568,7 +578,8 @@ impl Qwen3_5Model {
         self.submit_completed_layer(
             forward_layer_weights,
             CompletedLayerRoots {
-                layer_output: span_output,
+                layer_output: primary_output,
+                extra_layer_outputs: span_output.extra_evaluation_roots(),
                 convolution_state: layer_state
                     .and_then(AstroDecoderStateCacheState::convolution_state_array),
                 boundary_checkpoint_states: evaluation_states,
@@ -586,7 +597,7 @@ impl Qwen3_5Model {
             layer_pass.layer_index,
             decoder_layer_count,
             first_position,
-            span_output,
+            primary_output,
             pending_final_mixer_tap.as_ref(),
         );
         Ok(())
@@ -602,36 +613,34 @@ impl Qwen3_5Model {
         span_state: &mut SpanState,
         request_decoder_state: &mut RequestDecoderStateStack,
         performance_attribution: &mut PerformanceAttribution,
-    ) -> Result<MlxArray, TextExecutionError> {
+    ) -> Result<FlashNextLaneState, TextExecutionError> {
         let layer_index = layer_pass.layer_index;
-        let span_input =
-            span_state
-                .hidden_states
-                .take()
-                .ok_or(TextExecutionError::InvalidInput {
-                    description: "a layer-major span lost its hidden states",
-                })?;
+        let span_input = span_state
+            .lane_state
+            .take()
+            .ok_or(TextExecutionError::InvalidInput {
+                description: "a layer-major span lost its hidden states",
+            })?;
         let rope_offset_tokens =
             i32::try_from(u64::from(layer_pass.starting_position_tokens) + span.start_token as u64)
                 .map_err(|_| TextExecutionError::InvalidInput {
                     description: "a layer-major span starts beyond the MLX int32 range",
                 })?;
+        let token_count = i32::try_from(span.token_count()).unwrap_or(i32::MAX);
         let (layer_model_state, qwen4_exp_state) = self.flash_next().layer_states_for_tokens(
             request_decoder_state,
             layer_index,
             &span_state.token_ids,
         )?;
-        self.forward_decoder_layer(
-            &span_input,
-            i32::try_from(span.token_count()).unwrap_or(i32::MAX),
+        self.forward_layer_major_span_lane_state(
+            span_input,
+            token_count,
             rope_offset_tokens,
             layer_index,
             forward_layer_weights.decoder_layer_weights(),
             layer_model_state,
-            None,
-            span_state.collector.as_mut(),
-            Qwen3_5MoEPagedExecutionMode::ProductionDefault,
             qwen4_exp_state,
+            span_state.collector.as_mut(),
             performance_attribution,
         )
     }

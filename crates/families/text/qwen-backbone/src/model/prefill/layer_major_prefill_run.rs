@@ -62,9 +62,8 @@ impl LayerMajorPrefillRun {
     pub fn live_workspace_bytes(&self) -> u64 {
         let mut total_bytes = 0_u64;
         for span_state in &self.span_states {
-            if let Some(hidden_states) = span_state.hidden_states.as_ref() {
-                total_bytes = total_bytes
-                    .saturating_add(u64::try_from(hidden_states.byte_count()).unwrap_or(u64::MAX));
+            if let Some(lane_state) = span_state.lane_state.as_ref() {
+                total_bytes = total_bytes.saturating_add(lane_state.payload_byte_count());
             }
             if let Some(collector) = span_state.collector.as_ref() {
                 total_bytes = total_bytes.saturating_add(collector.payload_byte_count());

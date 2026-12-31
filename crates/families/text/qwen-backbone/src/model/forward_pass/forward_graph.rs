@@ -205,34 +205,35 @@ impl Qwen3_5Model {
                 performance_attribution: step_context.performance_attribution,
             },
         )?;
-        let must_materialize = layer_index + 1 == layer_group_submission.decoder_layer_count
-            || submission != LayerSubmission::ConfiguredGroup
-            || layer_group_submission.is_due();
-        if must_materialize {
+        let next_lane_state = if self.should_defer_flash_next_write_back(
+            layer_index,
+            layer_group_submission.decoder_layer_count,
+        ) {
+            crate::model::lane_mixing_decoder_layer::FlashNextLaneState::PendingWriteBack(deferred)
+        } else {
             let materialized =
                 crate::model::lane_mixing_decoder_layer::FlashNextLaneState::PendingWriteBack(
                     deferred,
                 )
                 .into_materialized(self)?;
-            self.submit_layer_output(
+            crate::model::lane_mixing_decoder_layer::FlashNextLaneState::Materialized(materialized)
+        };
+        if submission != LayerSubmission::ConfiguredGroup || layer_group_submission.is_due() {
+            self.submit_completed_layer(
                 forward_layer_weights,
-                &materialized,
-                layer_index,
+                completed_layer_roots(
+                    next_lane_state.primary_evaluation_root(),
+                    next_lane_state.extra_evaluation_roots(),
+                    layer_index,
+                    step_context.request_decoder_state,
+                    step_context.boundary_checkpoint_collector.as_deref(),
+                ),
+                &mut step_context.previous_layer_output,
                 layer_group_submission,
-                step_context,
+                step_context.performance_attribution,
             )?;
-            Ok(
-                crate::model::lane_mixing_decoder_layer::FlashNextLaneState::Materialized(
-                    materialized,
-                ),
-            )
-        } else {
-            Ok(
-                crate::model::lane_mixing_decoder_layer::FlashNextLaneState::PendingWriteBack(
-                    deferred,
-                ),
-            )
         }
+        Ok(next_lane_state)
     }
 
     fn submit_layer_output(
@@ -247,6 +248,7 @@ impl Qwen3_5Model {
             forward_layer_weights,
             completed_layer_roots(
                 layer_output,
+                Vec::new(),
                 layer_index,
                 step_context.request_decoder_state,
                 step_context.boundary_checkpoint_collector.as_deref(),
@@ -508,12 +510,14 @@ impl Qwen3_5TargetForwardGraph for Qwen3_5Model {
 /// not reach.
 fn completed_layer_roots<'layer>(
     layer_output: &'layer MlxArray,
+    extra_layer_outputs: Vec<&'layer MlxArray>,
     layer_index: usize,
     request_decoder_state: &'layer RequestDecoderStateStack,
     boundary_checkpoint_collector: Option<&'layer AstroSsdPromptCacheBoundaryCheckpointCollector>,
 ) -> CompletedLayerRoots<'layer> {
     CompletedLayerRoots {
         layer_output,
+        extra_layer_outputs,
         convolution_state: request_decoder_state
             .layer(layer_index)
             .and_then(AstroDecoderStateCacheState::convolution_state_array),

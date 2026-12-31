@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use mlx_bridge::MlxArray;
 
 use crate::AstroDecoderStateCacheState;
+use crate::model::lane_mixing_decoder_layer::FlashNextLaneState;
 use crate::model::layer_major_prefill::{LayerMajorCheckpointContract, LayerMajorSpan};
 use crate::qwen4_exp::persistence::{
     QWEN4_INDEXER_TAIL_KEYS_ROLE, QWEN4_NGRAM_CONTEXT_ROLE, QWEN4_NGRAM_CONVOLUTION_WINDOW_ROLE,
@@ -25,7 +26,7 @@ use text_generation::{
 
 /// The per-span bookkeeping that lives across the layer loop.
 pub(in crate::model) struct SpanState {
-    pub(in crate::model) hidden_states: Option<MlxArray>,
+    pub(in crate::model) lane_state: Option<FlashNextLaneState>,
     pub(in crate::model) collector: Option<AstroSsdPromptCacheBoundaryCheckpointCollector>,
     pub(in crate::model) end_state_snapshot: Option<HashMap<String, MlxArray>>,
     /// The span's token ids, which Flash-Next's n-gram layer hashes when
@@ -257,7 +258,7 @@ mod tests {
             ends_at_inner_boundary: true,
         }];
         let span_states = vec![SpanState {
-            hidden_states: None,
+            lane_state: None,
             collector: None,
             end_state_snapshot: Some(snapshot),
             token_ids: Vec::new(),

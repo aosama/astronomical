@@ -6,6 +6,7 @@ use mlx_bridge::MlxArray;
 
 use crate::Qwen4ExpModelBaseExt as _;
 use crate::model::Qwen3_5Model;
+use crate::model::lane_mixing_decoder_layer::FlashNextLaneState;
 use crate::model::layer_major_prefill::{
     LayerMajorCheckpointContract, LayerMajorSpan, LayerMajorVisualInputs,
 };
@@ -45,12 +46,12 @@ impl Qwen3_5Model {
                 .runtime
                 .array_from_i32(&signed_token_ids, &[1, span_token_count])?;
             span_states.push(SpanState {
-                hidden_states: Some(self.embed_span(
+                lane_state: Some(FlashNextLaneState::Materialized(self.embed_span(
                     &token_indices,
                     span_token_ids,
                     visual_inputs,
                     &mut consumed_visual_embedding_count,
-                )?),
+                )?)),
                 token_ids: span_token_ids.to_vec(),
                 collector: span_collector(span, checkpoint_contract)?,
                 end_state_snapshot: (span.ends_at_inner_boundary && checkpoint_contract.is_some())

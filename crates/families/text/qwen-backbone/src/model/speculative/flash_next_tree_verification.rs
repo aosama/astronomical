@@ -396,15 +396,22 @@ impl Qwen3_5TextModel {
             let is_async_boundary = should_start_layers_asynchronously
                 && layer_index + 1 < layer_count
                 && (layer_index + 1).is_multiple_of(FLASH_NEXT_TREE_LAYERS_PER_ASYNC_START);
-            if layer_index + 1 == layer_count || is_async_boundary {
+            if self.should_defer_flash_next_write_back(layer_index, layer_count) {
+                if is_async_boundary {
+                    self.runtime.async_eval_arrays(&[
+                        &deferred.block_output,
+                        &deferred.lanes,
+                        &deferred.write_back_weights,
+                    ])?;
+                }
+                lane_state = FlashNextLaneState::PendingWriteBack(deferred);
+            } else {
                 let materialized =
                     FlashNextLaneState::PendingWriteBack(deferred).into_materialized(self)?;
                 if is_async_boundary {
                     self.runtime.async_eval_arrays(&[&materialized])?;
                 }
                 lane_state = FlashNextLaneState::Materialized(materialized);
-            } else {
-                lane_state = FlashNextLaneState::PendingWriteBack(deferred);
             }
         }
         Ok(FlashNextTreeLayersOutput {
