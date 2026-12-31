@@ -11,7 +11,10 @@ use ipc_protocol::{
     WorkerEmbeddingModelConfiguration, WorkerImageGenerationModelConfiguration,
     WorkerModelConfiguration,
 };
-use model_serving::{ChatFamilyConstruction, ChatFamilySettings, ChatRuntimeParts, FactoryEngines};
+use model_serving::{
+    AstroSsdPromptCacheDiskStoreConfig, ChatFamilyConstruction, ChatFamilySettings,
+    ChatRuntimeParts, FactoryEngines,
+};
 use model_serving::{
     ChatGenerationProcessor, DecisionEngine, EmbeddingEngine, EmbeddingFamilyConstruction,
     EngineBackedWorker, FamilyEngineSettings, ImageArtifactRefusal, ImageFamilyConstruction,
@@ -135,7 +138,16 @@ impl ModelFamilyFactory {
         ChatFamilySettings {
             effective_mlx_memory_ceiling_bytes: self.effective_mlx_memory_ceiling_bytes,
             mlx_buffer_cache_limit_bytes: self.mlx_buffer_cache_limit_bytes,
-            astro_ssd_prompt_cache_config: self.astro_ssd_prompt_cache_config.clone(),
+            astro_ssd_prompt_cache_config: AstroSsdPromptCacheDiskStoreConfig::new(
+                self.astro_ssd_prompt_cache_config
+                    .active_model_astro_ssd_prompt_cache_directory()
+                    .clone(),
+                self.astro_ssd_prompt_cache_config
+                    .global_astro_ssd_prompt_cache_root_directory()
+                    .clone(),
+                self.astro_ssd_prompt_cache_config
+                    .global_astro_ssd_prompt_cache_maximum_size_bytes(),
+            ),
             neural_engine_program_directory: self.neural_engine_program_directory.clone(),
             performance_attribution_enabled: self.performance_attribution_enabled,
             decode_astro_expert_cache_policy: self.decode_astro_expert_cache_policy,

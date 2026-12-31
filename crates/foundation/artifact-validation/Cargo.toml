@@ -27,8 +27,6 @@ direct-mlx = []
 [dependencies]
 # Bounded safetensors header parsing and the strict-JSON duplicate guard.
 memory-policy = { path = "../memory-policy" }
-# Decodes Hugging Face snapshot folder names into model ids.
-config = { path = "../config" }
 lowercase-hex = { path = "../lowercase-hex" }
 libc.workspace = true
 safetensors.workspace = true

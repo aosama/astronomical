@@ -18,7 +18,8 @@ use ipc_protocol::{
     ChatImageInput, ChatMessage, ChatToolDefinition, RequestId,
 };
 use model_serving::{
-    DynInferenceEngine, GeneratedToken, ModelGenerationProcessor, TextInferenceRequest,
+    AstroSsdPromptCacheDiskStoreConfig, DynInferenceEngine, GeneratedToken,
+    ModelGenerationProcessor, TextInferenceRequest,
 };
 use serial_test::file_serial;
 use tokio::time::timeout;
@@ -667,7 +668,17 @@ fn started_family_under(
         // the prompt.
         chunking: worker_chunking_with_prompt_chunks(None, 4_096),
         performance_attribution_enabled: false,
-        astro_ssd_prompt_cache,
+        astro_ssd_prompt_cache: astro_ssd_prompt_cache.map(|astro_ssd_prompt_cache_config| {
+            AstroSsdPromptCacheDiskStoreConfig::new(
+                astro_ssd_prompt_cache_config
+                    .active_model_astro_ssd_prompt_cache_directory()
+                    .clone(),
+                astro_ssd_prompt_cache_config
+                    .global_astro_ssd_prompt_cache_root_directory()
+                    .clone(),
+                astro_ssd_prompt_cache_config.global_astro_ssd_prompt_cache_maximum_size_bytes(),
+            )
+        }),
     })
     .expect("the family starts")
 }

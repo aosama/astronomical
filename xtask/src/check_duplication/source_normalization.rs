@@ -15,7 +15,7 @@ pub(crate) const FAMILY_NAME_MASK: &str = "FAMILY";
 /// position, so a compound such as `Qwen3_5Text` must come before its
 /// parts: it then becomes one mask, as it did in the measurement the issue's
 /// figures come from, rather than two masks side by side.
-pub(crate) const FAMILY_NAME_SPELLINGS: [&str; 24] = [
+pub(crate) const FAMILY_NAME_SPELLINGS: [&str; 32] = [
     "Qwen3_5Text",
     "qwen3_5_text",
     "Streaming",
@@ -38,6 +38,14 @@ pub(crate) const FAMILY_NAME_SPELLINGS: [&str; 24] = [
     "laya",
     "PrismHadamardQwen35",
     "prism_hadamard_qwen35",
+    "Qwen35Dense",
+    "qwen35_dense",
+    "PrismTernary",
+    "prism_ternary",
+    "Qwen35Moe",
+    "qwen35_moe",
+    "Qwen4Hybrid",
+    "qwen4_hybrid",
     "Qwen3_5",
     "qwen3_5",
 ];

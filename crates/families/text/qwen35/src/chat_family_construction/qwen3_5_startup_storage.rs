@@ -5,8 +5,8 @@
 use std::path::PathBuf;
 
 use config::{
-    AstroSsdPromptCacheConfig, astro_neural_engine_program_cache_directory_for_model,
-    model_weights_fingerprint, remove_other_weights_of_model,
+    astro_neural_engine_program_cache_directory_for_model, model_weights_fingerprint,
+    remove_other_weights_of_model,
 };
 
 use crate::{
@@ -77,22 +77,12 @@ pub(super) fn astro_ssd_prompt_cache_serves_artifact(
 
 pub(super) fn astro_ssd_prompt_cache_disk_store_config(
     astro_ssd_prompt_cache_enabled: bool,
-    astro_ssd_prompt_cache_config: &AstroSsdPromptCacheConfig,
+    astro_ssd_prompt_cache_config: &AstroSsdPromptCacheDiskStoreConfig,
     model_id: &str,
     model_revision: &str,
 ) -> Option<AstroSsdPromptCacheDiskStoreConfig> {
     if !astro_ssd_prompt_cache_enabled {
         return None;
     }
-    let per_model_astro_ssd_prompt_cache_config =
-        astro_ssd_prompt_cache_config.for_model(model_id, model_revision);
-    Some(AstroSsdPromptCacheDiskStoreConfig::new(
-        per_model_astro_ssd_prompt_cache_config
-            .active_model_astro_ssd_prompt_cache_directory()
-            .clone(),
-        per_model_astro_ssd_prompt_cache_config
-            .global_astro_ssd_prompt_cache_root_directory()
-            .clone(),
-        per_model_astro_ssd_prompt_cache_config.global_astro_ssd_prompt_cache_maximum_size_bytes(),
-    ))
+    Some(astro_ssd_prompt_cache_config.for_model(model_id, model_revision))
 }

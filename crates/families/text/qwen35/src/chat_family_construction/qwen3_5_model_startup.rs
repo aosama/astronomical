@@ -3,7 +3,6 @@
 //! build the tokenizer and processor, and select and initialize the engine.
 
 use crate::TextMlxEngineConstructors;
-use config::AstroSsdPromptCacheConfig;
 use std::path::PathBuf;
 
 use crate::{
@@ -198,7 +197,7 @@ fn prepare_qwen3_5_startup(
 /// the program folder stays `None` when the worker gave no program directory.
 fn resolve_startup_storage(
     astro_ssd_prompt_cache_enabled: bool,
-    astro_ssd_prompt_cache_config: &AstroSsdPromptCacheConfig,
+    astro_ssd_prompt_cache_config: &AstroSsdPromptCacheDiskStoreConfig,
     neural_engine_program_directory: Option<&std::path::Path>,
     validated_artifact: &ValidatedQwen3_5Artifact,
     model_directory_path: &std::path::Path,

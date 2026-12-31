@@ -123,11 +123,8 @@ impl ChatFamilyConstruction for Inkling2ChatFamily {
             maximum_output_tokens: model_configuration.maximum_output_tokens,
             chunking: model_configuration.chunking,
             performance_attribution_enabled,
-            astro_ssd_prompt_cache: if astro_ssd_prompt_cache_enabled {
-                Some(astro_ssd_prompt_cache_config)
-            } else {
-                None
-            },
+            astro_ssd_prompt_cache: astro_ssd_prompt_cache_enabled
+                .then_some(astro_ssd_prompt_cache_config),
         })
         .map(inkling2_runtime_parts)
         .map_err(inkling2_failure_reason)
@@ -188,18 +185,8 @@ impl ChatFamilyConstruction for BonsaiAneChatFamily {
             maximum_context_tokens: model_configuration.maximum_context_tokens,
             maximum_output_tokens: model_configuration.maximum_output_tokens,
             chunking: model_configuration.chunking,
-            astro_ssd_prompt_cache: astro_ssd_prompt_cache_enabled.then(|| {
-                engine_core::AstroSsdPromptCacheDiskStoreConfig::new(
-                    astro_ssd_prompt_cache_config
-                        .active_model_astro_ssd_prompt_cache_directory()
-                        .clone(),
-                    astro_ssd_prompt_cache_config
-                        .global_astro_ssd_prompt_cache_root_directory()
-                        .clone(),
-                    astro_ssd_prompt_cache_config
-                        .global_astro_ssd_prompt_cache_maximum_size_bytes(),
-                )
-            }),
+            astro_ssd_prompt_cache: astro_ssd_prompt_cache_enabled
+                .then_some(astro_ssd_prompt_cache_config),
         })
         .map(bonsai_ane_runtime_parts)
         .map_err(bonsai_ane_failure_reason)
