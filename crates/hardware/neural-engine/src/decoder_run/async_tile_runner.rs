@@ -242,10 +242,12 @@ impl AsyncTileRunner {
         let (progress_tx, progress_rx) = mpsc::channel::<(usize, usize)>();
         let (reply_tx, reply_rx) = mpsc::channel::<Result<(), DecoderRunError>>();
         let task: RunnerTask = Box::new(move |runner: &mut MixerOutRunner| {
-            let outcome =
-                runner.load_all_layers_parallel_with_progress(max_concurrency, |completed, total| {
+            let outcome = runner.load_all_layers_parallel_with_progress(
+                max_concurrency,
+                |completed, total| {
                     let _ = progress_tx.send((completed, total));
-                });
+                },
+            );
             drop(progress_tx);
             let _ = reply_tx.send(outcome);
         });

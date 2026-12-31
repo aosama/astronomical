@@ -66,25 +66,20 @@ fn should_populate_every_slot_in_exact_index_order_with_monotonic_progress() {
 fn should_skip_already_loaded_slots_and_handle_empty_and_zero_concurrency_boundaries() {
     let mut empty_slots: Vec<Option<usize>> = Vec::new();
     let mut empty_ticks = 0usize;
-    load_layer_slots_parallel(
-        &mut empty_slots,
-        4,
-        Ok::<_, ()>,
-        |_, _| empty_ticks += 1,
-    )
-    .expect("empty slot slice should be a no-op");
+    load_layer_slots_parallel(&mut empty_slots, 4, Ok::<_, ()>, |_, _| empty_ticks += 1)
+        .expect("empty slot slice should be a no-op");
     assert_eq!(empty_ticks, 0);
 
     let mut partially_loaded = vec![Some(100), None, Some(102), None];
     let mut progress_ticks = Vec::new();
-    load_layer_slots_parallel(
-        &mut partially_loaded,
-        0,
-        Ok::<_, ()>,
-        |completed, total| progress_ticks.push((completed, total)),
-    )
+    load_layer_slots_parallel(&mut partially_loaded, 0, Ok::<_, ()>, |completed, total| {
+        progress_ticks.push((completed, total))
+    })
     .expect("zero concurrency should clamp to sequential");
-    assert_eq!(partially_loaded, vec![Some(100), Some(1), Some(102), Some(3)]);
+    assert_eq!(
+        partially_loaded,
+        vec![Some(100), Some(1), Some(102), Some(3)]
+    );
     assert_eq!(progress_ticks, vec![(3, 4), (4, 4)]);
 }
 

@@ -144,12 +144,8 @@ pub(super) fn load_concurrent_overlap_engines(
     let se_engine =
         NeuralEngineSharedExpertOverlap::from_runner(&model.runtime, warmed_se.runner, false)?
             .with_ephemeral_compile_directory(warmed_se.ephemeral_directory);
-    let gate_engine = build_attn_gate_engine(
-        model,
-        sidecar.manifest.layer_count,
-        attn_gate,
-        warmed_gate,
-    )?;
+    let gate_engine =
+        build_attn_gate_engine(model, sidecar.manifest.layer_count, attn_gate, warmed_gate)?;
     Ok((se_engine, Some(gate_engine)))
 }
 
@@ -221,8 +217,7 @@ pub(super) fn load_attention_in_and_optional_shared_expert(
     ),
     String,
 > {
-    let is_pre_scaled_w8a8 =
-        attn_in.weight_encoding == QwenAnePrefillWeightEncoding::PreScaledW8A8;
+    let is_pre_scaled_w8a8 = attn_in.weight_encoding == QwenAnePrefillWeightEncoding::PreScaledW8A8;
     let resolve_attn = || {
         let slice_digest = sidecar.slice_cache_digest("attn_in", &attn_in.package_file, attn_in);
         resolve_slice_package(
@@ -388,7 +383,13 @@ fn compile_and_warm_slice_pair<
     warm_first: FirstWarmFn,
     warm_second: SecondWarmFn,
     first_panic_message: &str,
-) -> Result<(WarmedSliceRunner<FirstRunner>, WarmedSliceRunner<SecondRunner>), String>
+) -> Result<
+    (
+        WarmedSliceRunner<FirstRunner>,
+        WarmedSliceRunner<SecondRunner>,
+    ),
+    String,
+>
 where
     FirstCompileFn: FnOnce() -> Result<CompiledSlicePackage, String> + Send,
     SecondCompileFn: FnOnce() -> Result<CompiledSlicePackage, String>,
