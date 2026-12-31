@@ -60,6 +60,23 @@ fn should_render_neural_engine_prefill_off_and_preparation_estimates() {
     }
 }
 
+fn thermal_offload_status(
+    offloaded_tokens_count: u64,
+    total_ane_predict_ms: u64,
+) -> NeuralEnginePrefillStatus {
+    NeuralEnginePrefillStatus::ThermalOffload {
+        slice_name: "mixer_out".to_owned(),
+        layer_count: 40,
+        loaded_layer_count: 40,
+        tile_token_count: 512,
+        weight_encoding: "pre_scaled_w8a8".to_owned(),
+        prefill_flops_share_percent: 12,
+        weight_payload_bytes: 335_544_320,
+        offloaded_tokens_count,
+        total_ane_predict_ms,
+    }
+}
+
 #[test]
 fn should_render_active_and_unavailable_neural_engine_prefill_states() {
     for (prefill_status, expected_line) in [
@@ -82,6 +99,14 @@ fn should_render_active_and_unavailable_neural_engine_prefill_states() {
                 measured_speed_percent: Some(118),
             },
             "engaged, 32 layer programs, measured 1.18x the GPU alone",
+        ),
+        (
+            thermal_offload_status(0, 0),
+            "thermal offload, 40 layers (12% prompt math, 0.31 GB at 512-token tiles); ready for prompts of 512+ tokens",
+        ),
+        (
+            thermal_offload_status(4_608, 158),
+            "thermal offload, 40 layers (12% prompt math, 0.31 GB at 512-token tiles); 4608 tokens offloaded (158 ms on Neural Engine)",
         ),
         (
             NeuralEnginePrefillStatus::Unavailable {

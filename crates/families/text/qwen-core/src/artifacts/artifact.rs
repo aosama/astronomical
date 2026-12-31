@@ -89,6 +89,7 @@ impl Qwen3_5ArtifactValidator {
         let has_validated_vision_tower =
             validated_vision_tower_storage.has_validated_vision_tower();
         let ane_vision_sidecar = validated_vision_tower_storage.into_ane_vision_sidecar();
+        let ane_prefill_sidecar = validate_optional_ane_prefill_sidecar(model_directory, &config)?;
         let recognized_tensor_profiles = collect_recognized_tensor_profiles(
             &language_tensor_profiles,
             vision_config.as_ref(),
@@ -110,6 +111,7 @@ impl Qwen3_5ArtifactValidator {
             safetensors_payload_bytes,
             revision,
             ane_vision_sidecar.as_ref(),
+            ane_prefill_sidecar.as_ref(),
         )?;
 
         let model_id = model_id_from_directory(model_directory);
@@ -123,6 +125,7 @@ impl Qwen3_5ArtifactValidator {
             has_separate_vision_sidecar,
             has_validated_vision_tower,
             ane_vision_sidecar,
+            ane_prefill_sidecar,
             tensor_inventory,
             safetensors_sources,
             source_id_by_file_name,
@@ -170,22 +173,83 @@ fn collect_recognized_tensor_profiles(
     Ok(recognized)
 }
 
+fn validate_optional_ane_prefill_sidecar(
+    model_directory: &Path,
+    config: &Qwen3_5Config,
+) -> Result<
+    Option<model_discovery::families::qwen35::ValidatedQwenAnePrefillSidecar>,
+    Qwen3_5ArtifactValidationError,
+> {
+    let sidecar =
+        model_discovery::families::qwen35::QwenAnePrefillManifest::read_optional_from_directory(
+            model_directory,
+        )
+        .map_err(
+            |error| Qwen3_5ArtifactError::InvalidNeuralEnginePrefillSidecar {
+                description: error.to_string(),
+            },
+        )?;
+    let Some(sidecar) = sidecar else {
+        return Ok(None);
+    };
+    let expected_layers = config.layer_count() as usize;
+    if sidecar.manifest.layer_count != expected_layers {
+        return Err(Qwen3_5ArtifactError::InvalidNeuralEnginePrefillSidecar {
+            description: format!(
+                "manifest layer_count ({}) does not match model config ({expected_layers})",
+                sidecar.manifest.layer_count
+            ),
+        }
+        .into());
+    }
+    if let Some(mixer_out) = sidecar.manifest.mixer_out.as_ref() {
+        let expected_input = config.linear_value_dimension() as usize;
+        let expected_output = config.hidden_size() as usize;
+        let expected_full_attn_input =
+            (config.query_head_count() as usize).saturating_mul(config.head_dimension() as usize);
+        if mixer_out.input_channels != expected_input
+            || mixer_out.input_channels != expected_full_attn_input
+            || mixer_out.output_channels != expected_output
+        {
+            return Err(Qwen3_5ArtifactError::InvalidNeuralEnginePrefillSidecar {
+                description: format!(
+                    "manifest mixer_out shape ({} -> {}) does not match model mixer geometry ({expected_input}/{expected_full_attn_input} -> {expected_output})",
+                    mixer_out.input_channels, mixer_out.output_channels
+                ),
+            }
+            .into());
+        }
+    }
+    Ok(Some(sidecar))
+}
+
 fn combine_sidecar_payload_and_revision(
     safetensors_payload_bytes: u64,
     base_revision: String,
     ane_vision_sidecar: Option<&model_discovery::families::qwen35::ValidatedQwenAneVisionSidecar>,
+    ane_prefill_sidecar: Option<&model_discovery::families::qwen35::ValidatedQwenAnePrefillSidecar>,
 ) -> Result<(u64, String), Qwen3_5ArtifactValidationError> {
-    let Some(sidecar) = ane_vision_sidecar else {
-        return Ok((safetensors_payload_bytes, base_revision));
-    };
-    let total_payload_bytes = safetensors_payload_bytes
-        .checked_add(sidecar.sidecar_payload_bytes)
-        .ok_or(ArtifactValidationError::TensorPayloadSizeOverflow)?;
-    let revision =
-        model_discovery::families::qwen35::QwenAneVisionManifest::revision_with_manifest_digest(
-            &base_revision,
+    let mut total_payload_bytes = safetensors_payload_bytes;
+    let mut revision = base_revision;
+    if let Some(sidecar) = ane_vision_sidecar {
+        total_payload_bytes = total_payload_bytes
+            .checked_add(sidecar.sidecar_payload_bytes)
+            .ok_or(ArtifactValidationError::TensorPayloadSizeOverflow)?;
+        revision =
+            model_discovery::families::qwen35::QwenAneVisionManifest::revision_with_manifest_digest(
+                &revision,
+                &sidecar.manifest_sha256,
+            );
+    }
+    if let Some(sidecar) = ane_prefill_sidecar {
+        total_payload_bytes = total_payload_bytes
+            .checked_add(sidecar.sidecar_payload_bytes)
+            .ok_or(ArtifactValidationError::TensorPayloadSizeOverflow)?;
+        revision = model_discovery::families::qwen35::QwenAnePrefillManifest::revision_with_manifest_digest(
+            &revision,
             &sidecar.manifest_sha256,
         );
+    }
     Ok((total_payload_bytes, revision))
 }
 

@@ -357,3 +357,133 @@ pub fn merge_surface_with_gpu_slice(
     context.evaluate_arrays(&[&merged])?;
     Ok(merged)
 }
+
+/// Converts `[1, tile_count * tile_width, channels]` into lazy row-contiguous
+/// `[tile_count, channels, tile_width]` fp16 so a single GPU evaluation feeds
+/// `tile_count` consecutive ANE tiles via contiguous slice copies without
+/// per-tile GPU barriers (issue #3661).
+pub fn channel_major_tiles_fp16(
+    context: &MlxBindingsContext,
+    token_major_activations: &MlxArray,
+    tile_width: i32,
+) -> Result<MlxArray, MlxCError> {
+    let shape = token_major_activations.shape();
+    let token_count = shape[1];
+    let channel_count = shape[2];
+    let tile_count = token_count / tile_width;
+    let half_precision = context.astype(token_major_activations, MlxDtype::Float16)?;
+    let tiled = context.reshape(&half_precision, &[tile_count, tile_width, channel_count])?;
+    let transposed = context.transpose_axes(&tiled, &[0, 2, 1])?;
+    // Concatenating two halves along the channel axis materializes contiguous
+    // `[tile_count, channel_count, tile_width]` fp16 storage on GPU in one pass.
+    let middle_channel = channel_count / 2;
+    let first_half = context.slice(
+        &transposed,
+        &[0, 0, 0],
+        &[tile_count, middle_channel, tile_width],
+        &[1, 1, 1],
+    )?;
+    let second_half = context.slice(
+        &transposed,
+        &[0, middle_channel, 0],
+        &[tile_count, channel_count, tile_width],
+        &[1, 1, 1],
+    )?;
+    context.concatenate_axis(&[&first_half, &second_half], 1)
+}
+
+/// Validates that `prepared_tiles` is evaluated row-contiguous fp16 with shape
+/// `[tile_count, channels, tile_width]` (or `[channels, tile_width]` when
+/// `tile_count == 1`) and returns its contiguous `u16` view.
+pub fn evaluated_fp16_tile_slice(
+    prepared_tiles: &MlxArray,
+    tile_count: usize,
+    channels: usize,
+    tile_width: usize,
+) -> Result<&[u16], MlxHandOffError> {
+    if !is_row_contiguous_fp16_tiles(prepared_tiles, tile_count, channels, tile_width) {
+        return Err(MlxHandOffError::PreparedActivationsNotContiguous);
+    }
+    // SAFETY: `is_row_contiguous_fp16_tiles` verified contiguous fp16 storage
+    // matching `tile_count * channels * tile_width`, and caller evaluated the array.
+    Ok(unsafe {
+        std::slice::from_raw_parts(
+            float16_storage(prepared_tiles),
+            prepared_tiles.element_count(),
+        )
+    })
+}
+
+fn is_row_contiguous_fp16_tiles(
+    prepared: &MlxArray,
+    tile_count: usize,
+    channels: usize,
+    tile_width: usize,
+) -> bool {
+    if prepared.dtype() != MlxDtype::Float16 {
+        return false;
+    }
+    let shape = prepared.shape();
+    let strides = prepared.strides();
+    if shape.len() == 3 {
+        let expected_shape = [tile_count as i32, channels as i32, tile_width as i32];
+        let tile_stride = i64::from(expected_shape[1]) * i64::from(expected_shape[2]);
+        shape == expected_shape
+            && strides.len() == 3
+            && strides[2] == 1
+            && strides[1] == i64::from(expected_shape[2])
+            && strides[0] == tile_stride
+    } else if shape.len() == 2 && tile_count == 1 {
+        let expected_shape = [channels as i32, tile_width as i32];
+        shape == expected_shape
+            && strides.len() == 2
+            && strides[1] == 1
+            && strides[0] == i64::from(expected_shape[1])
+    } else {
+        false
+    }
+}
+
+/// Uploads `[tile_count, channels, tile_width]` host fp16 tiles into ONE owned
+/// MLX buffer and lazily transposes/casts to `[1, tile_count * tile_width, channels]`
+/// in `result_dtype` with zero extra GPU synchronization barrier (issue #3661).
+pub fn upload_channel_major_tiles_as_token_major(
+    context: &MlxBindingsContext,
+    channel_major_tiles_fp16: &[u16],
+    tile_count: usize,
+    channels: usize,
+    tile_width: usize,
+    result_dtype: MlxDtype,
+) -> Result<MlxArray, MlxHandOffError> {
+    let expected = tile_count
+        .saturating_mul(channels)
+        .saturating_mul(tile_width);
+    if channel_major_tiles_fp16.len() != expected {
+        return Err(MlxHandOffError::PreparedActivationsNotContiguous);
+    }
+    let shape = [tile_count as i32, channels as i32, tile_width as i32];
+    // SAFETY: `mlx_array_new_data` copies `expected * 2` bytes immediately into
+    // MLX-owned storage, so `channel_major_tiles_fp16` need only live for this call.
+    let fp16_tiles = unsafe {
+        let handle = raw::mlx_array_new_data(
+            channel_major_tiles_fp16.as_ptr().cast(),
+            shape.as_ptr(),
+            3,
+            MlxDtype::Float16.to_raw(),
+        );
+        let mut owned = MlxArray::from_bool(false);
+        let status = raw::mlx_array_set(owned.raw_mut(), handle);
+        raw::mlx_array_free(handle);
+        if status != 0 {
+            return Err(MlxHandOffError::SurfaceArrayRejected);
+        }
+        owned
+    };
+    let tokens_first = context.transpose_axes(&fp16_tiles, &[0, 2, 1])?;
+    let total_tokens = (tile_count * tile_width) as i32;
+    let token_major_fp16 = context.reshape(&tokens_first, &[1, total_tokens, channels as i32])?;
+    if result_dtype == MlxDtype::Float16 {
+        return Ok(token_major_fp16);
+    }
+    Ok(context.astype(&token_major_fp16, result_dtype)?)
+}

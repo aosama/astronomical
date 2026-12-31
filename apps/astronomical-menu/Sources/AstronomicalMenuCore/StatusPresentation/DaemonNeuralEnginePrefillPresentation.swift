@@ -6,6 +6,7 @@ import Foundation
 extension DaemonStatusDocument.NeuralEnginePrefill {
   var isPreparing: Bool { state == "preparing" }
   var isEngaged: Bool { state == "active" }
+  var isThermalOffload: Bool { state == "thermal_offload" }
   var isUnavailable: Bool { state == "unavailable" }
 
   private var programCountTitle: String? {
@@ -30,6 +31,16 @@ extension DaemonStatusDocument.NeuralEnginePrefill {
       guard let measuredSpeedPercent else { return "Engaged" }
       let measuredSpeed = String(format: "%.2f", Double(measuredSpeedPercent) / 100)
       return "Engaged · \(measuredSpeed)×"
+    }
+    if isThermalOffload {
+      let layers = layerCount.map { "\($0)L" } ?? "Thermal offload"
+      if let offloadedTokensCount, offloadedTokensCount > 0 {
+        return "Thermal offload · \(layers) · \(groupedTokenCountText(offloadedTokensCount)) tok"
+      }
+      if let prefillFlopsSharePercent, prefillFlopsSharePercent > 0 {
+        return "Thermal offload · \(layers) (\(prefillFlopsSharePercent)% math)"
+      }
+      return "Thermal offload · \(layers)"
     }
     if isUnavailable { return "On the GPU" }
     guard isPreparing, let programCountTitle else { return nil }

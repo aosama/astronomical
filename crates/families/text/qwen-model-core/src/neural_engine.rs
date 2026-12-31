@@ -9,6 +9,8 @@
 //! here names an engine.
 
 pub mod neural_engine_host;
+pub mod neural_engine_mixer_out_lifecycle;
+pub mod neural_engine_mixer_out_offload;
 pub mod neural_engine_mlp_prefill;
 pub mod neural_engine_output_gate_prefill;
 pub mod neural_engine_prefill_lifecycle;

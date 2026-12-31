@@ -8,6 +8,8 @@ use model_discovery::families::qwen35::{
 };
 use neural_engine::documents::vision_tower_projection::DEFAULT_VISION_CONTRACTION_PART_WIDTH;
 
+use crate::qwen_ane_packaging_common::{next_cli_flag_value, parse_positive_usize_flag};
+
 const USAGE: &str = "usage: cargo xtask package-qwen-ane-vision --source DIRECTORY --output DIRECTORY [--encoding fp16|dyn-w8] [--buckets 256,576,1024,2304,4096] [--tiling query-tiled|adaptive|split-head|untiled] [--contraction-part-width 2048] [--compile-for-host] [--verify-placement]";
 
 /// Parsed CLI options for `package-qwen-ane-vision`.
@@ -134,7 +136,7 @@ fn apply_build_option_flag(
         "--contraction-part-width" => {
             let raw = next_value(raw_arguments, argument_index, "--contraction-part-width")?;
             options.contraction_part_width =
-                parse_positive_usize(&raw, "--contraction-part-width")?;
+                parse_positive_usize_flag(&raw, "--contraction-part-width")?;
         }
         unknown_flag => return Err(format!("unknown flag `{unknown_flag}`\n{USAGE}")),
     }
@@ -164,11 +166,7 @@ fn finalize_options(options: RawPackageOptions) -> Result<PackageQwenAneVisionAr
 }
 
 fn next_value(arguments: &[String], index: &mut usize, flag: &str) -> Result<String, String> {
-    *index += 1;
-    arguments
-        .get(*index)
-        .cloned()
-        .ok_or_else(|| format!("missing value after {flag}\n{USAGE}"))
+    next_cli_flag_value(arguments, index, flag, USAGE)
 }
 
 fn parse_encoding(raw: &str) -> Result<QwenAneVisionWeightEncoding, String> {
@@ -200,7 +198,7 @@ fn parse_patch_buckets(raw: &str) -> Result<Vec<usize>, String> {
         if trimmed.is_empty() {
             return Err("--buckets contains an empty entry".to_owned());
         }
-        buckets.push(parse_positive_usize(trimmed, "--buckets")?);
+        buckets.push(parse_positive_usize_flag(trimmed, "--buckets")?);
     }
     if buckets.is_empty() {
         return Err("--buckets must declare at least one positive patch count".to_owned());
@@ -208,14 +206,4 @@ fn parse_patch_buckets(raw: &str) -> Result<Vec<usize>, String> {
     buckets.sort_unstable();
     buckets.dedup();
     Ok(buckets)
-}
-
-fn parse_positive_usize(raw: &str, flag: &str) -> Result<usize, String> {
-    let parsed: usize = raw
-        .parse()
-        .map_err(|_| format!("invalid integer `{raw}` for {flag}"))?;
-    if parsed == 0 {
-        return Err(format!("{flag} must be positive"));
-    }
-    Ok(parsed)
 }

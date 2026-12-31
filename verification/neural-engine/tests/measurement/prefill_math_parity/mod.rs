@@ -13,5 +13,6 @@ mod qwen4_phase0_audit;
 mod qwen4_phase0_chained;
 mod qwen4_phase0_model;
 mod qwen4_phase0_stats;
+mod qwen4_phase2_mixer_out;
 mod w8a8_graph_helpers;
 mod w8a8_mlp_parity;

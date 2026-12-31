@@ -3,8 +3,7 @@
 //! Apple Neural Engine MIL compilation.
 
 use std::collections::HashMap;
-use std::fs::{self, File};
-use std::io::{Read, Seek, SeekFrom};
+use std::fs::File;
 use std::path::Path;
 
 use neural_engine::documents::vision_tower::VisionTowerShape;
@@ -16,8 +15,11 @@ use serde_json::Value;
 use crate::package_bonsai_ane::vision_encoder::{
     VisionWeightLayout, read_vision_tower_weights_with,
 };
+use crate::qwen_ane_packaging_common::{
+    SafetensorsSliceSpec, parse_safetensors_entry, read_safetensors_header,
+    read_safetensors_slice_bytes, read_safetensors_weight_map,
+};
 
-const SAFETENSORS_HEADER_LENGTH_BYTES: u64 = 8;
 const VISION_LAYER_NORM_EPSILON: f32 = 1.0e-6;
 const VISION_TENSOR_PREFIXES: [&str; 3] = ["vision_tower.", "model.vision_tower.", "model.visual."];
 
@@ -38,7 +40,7 @@ pub(crate) struct SourceQwenVisionConfig {
 
 impl SourceQwenVisionConfig {
     pub(crate) fn read_from_directory(source_directory: &Path) -> Result<Self, String> {
-        let config_bytes = fs::read(source_directory.join("config.json"))
+        let config_bytes = std::fs::read(source_directory.join("config.json"))
             .map_err(|error| format!("failed to read source config.json: {error}"))?;
         let root: Value = serde_json::from_slice(&config_bytes)
             .map_err(|error| format!("failed to parse source config.json: {error}"))?;
@@ -115,14 +117,6 @@ fn canonicalize_vision_tensor_name(tensor_name: &str) -> Option<String> {
     None
 }
 
-struct SafetensorsEntry {
-    shard_file_name: String,
-    dtype: String,
-    shape: Vec<usize>,
-    data_start: u64,
-    data_end: u64,
-}
-
 /// Extracts all vision tower weights and the learned position embedding table
 /// from the source checkpoint's safetensors index as fp16 bit vectors.
 pub(crate) fn read_sharded_vision_weights(
@@ -138,18 +132,11 @@ pub(crate) fn read_sharded_vision_weights(
 
 fn index_vision_tensors(
     source_directory: &Path,
-) -> Result<HashMap<String, SafetensorsEntry>, String> {
-    let index_bytes = fs::read(source_directory.join("model.safetensors.index.json"))
-        .map_err(|error| format!("failed to read model.safetensors.index.json: {error}"))?;
-    let index_json: Value = serde_json::from_slice(&index_bytes)
-        .map_err(|error| format!("failed to parse model.safetensors.index.json: {error}"))?;
-    let weight_map = index_json
-        .get("weight_map")
-        .and_then(Value::as_object)
-        .ok_or_else(|| "model.safetensors.index.json has no weight_map object".to_owned())?;
+) -> Result<HashMap<String, SafetensorsSliceSpec>, String> {
+    let weight_map = read_safetensors_weight_map(source_directory)?;
 
     let mut vision_tensors_by_shard: HashMap<String, Vec<(String, String)>> = HashMap::new();
-    for (raw_name, shard_value) in weight_map {
+    for (raw_name, shard_value) in &weight_map {
         let Some(canonical_name) = canonicalize_vision_tensor_name(raw_name) else {
             continue;
         };
@@ -171,115 +158,23 @@ fn index_vision_tensors(
             read_safetensors_header(&source_directory.join(&shard_file_name))?;
         for (raw_name, canonical_name) in tensor_names {
             let parsed_entry =
-                parse_shard_tensor_entry(&header, &shard_file_name, &raw_name, data_base_offset)?;
+                parse_safetensors_entry(&header, &shard_file_name, &raw_name, data_base_offset)?;
             entries.insert(canonical_name, parsed_entry);
         }
     }
     Ok(entries)
 }
 
-fn parse_shard_tensor_entry(
-    header: &serde_json::Map<String, Value>,
-    shard_file_name: &str,
-    raw_name: &str,
-    data_base_offset: u64,
-) -> Result<SafetensorsEntry, String> {
-    let entry = header.get(raw_name).ok_or_else(|| {
-        format!("vision tensor `{raw_name}` missing from shard `{shard_file_name}`")
-    })?;
-    let dtype = entry["dtype"]
-        .as_str()
-        .ok_or_else(|| format!("missing dtype for `{raw_name}`"))?
-        .to_owned();
-    let shape = entry["shape"]
-        .as_array()
-        .ok_or_else(|| format!("missing shape for `{raw_name}`"))?
-        .iter()
-        .map(|dim| dim.as_u64().map(|value| value as usize))
-        .collect::<Option<Vec<_>>>()
-        .ok_or_else(|| format!("invalid shape for `{raw_name}`"))?;
-    let offsets = entry["data_offsets"]
-        .as_array()
-        .ok_or_else(|| format!("missing data_offsets for `{raw_name}`"))?;
-    let rel_start = offsets
-        .first()
-        .and_then(Value::as_u64)
-        .ok_or_else(|| format!("invalid start offset for `{raw_name}`"))?;
-    let rel_end = offsets
-        .get(1)
-        .and_then(Value::as_u64)
-        .ok_or_else(|| format!("invalid end offset for `{raw_name}`"))?;
-    Ok(SafetensorsEntry {
-        shard_file_name: shard_file_name.to_owned(),
-        dtype,
-        shape,
-        data_start: data_base_offset + rel_start,
-        data_end: data_base_offset + rel_end,
-    })
-}
-
-fn read_safetensors_header(
-    shard_path: &Path,
-) -> Result<(serde_json::Map<String, Value>, u64), String> {
-    let mut file = File::open(shard_path)
-        .map_err(|error| format!("failed to open {}: {error}", shard_path.display()))?;
-    let mut len_bytes = [0_u8; 8];
-    file.read_exact(&mut len_bytes).map_err(|error| {
-        format!(
-            "failed to read header length from {}: {error}",
-            shard_path.display()
-        )
-    })?;
-    let header_len = u64::from_le_bytes(len_bytes);
-    let mut header_bytes = vec![0_u8; header_len as usize];
-    file.read_exact(&mut header_bytes).map_err(|error| {
-        format!(
-            "failed to read header JSON from {}: {error}",
-            shard_path.display()
-        )
-    })?;
-    let header_json: Value = serde_json::from_slice(&header_bytes).map_err(|error| {
-        format!(
-            "failed to parse header JSON in {}: {error}",
-            shard_path.display()
-        )
-    })?;
-    let header_object = header_json.as_object().cloned().ok_or_else(|| {
-        format!(
-            "safetensors header in {} is not an object",
-            shard_path.display()
-        )
-    })?;
-    Ok((header_object, SAFETENSORS_HEADER_LENGTH_BYTES + header_len))
-}
-
 fn read_tensor_fp16(
     source_directory: &Path,
-    entries: &HashMap<String, SafetensorsEntry>,
+    entries: &HashMap<String, SafetensorsSliceSpec>,
     shard_files: &mut HashMap<String, File>,
     canonical_name: &str,
 ) -> Result<(Vec<u16>, Vec<usize>), String> {
     let entry = entries
         .get(canonical_name)
         .ok_or_else(|| format!("missing vision tensor `{canonical_name}`"))?;
-    if !shard_files.contains_key(&entry.shard_file_name) {
-        let file = File::open(source_directory.join(&entry.shard_file_name)).map_err(|error| {
-            format!(
-                "failed to open vision shard `{}`: {error}",
-                entry.shard_file_name
-            )
-        })?;
-        shard_files.insert(entry.shard_file_name.clone(), file);
-    }
-    let file = shard_files
-        .get_mut(&entry.shard_file_name)
-        .expect("shard opened above");
-    file.seek(SeekFrom::Start(entry.data_start))
-        .map_err(|error| format!("seek failed for `{canonical_name}`: {error}"))?;
-    let byte_len = (entry.data_end - entry.data_start) as usize;
-    let mut raw_bytes = vec![0_u8; byte_len];
-    file.read_exact(&mut raw_bytes)
-        .map_err(|error| format!("read failed for `{canonical_name}`: {error}"))?;
+    let raw_bytes = read_safetensors_slice_bytes(source_directory, entry, shard_files)?;
 
     let fp16_bits = match entry.dtype.as_str() {
         "F16" => raw_bytes

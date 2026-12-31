@@ -31,6 +31,7 @@ pub struct BoundLanguageArtifact {
     pub tensor_inventory: TensorInventory,
     pub weights: Qwen3_5Weights,
     pub vision_model: Option<QwenVisionTowerBackend>,
+    pub ane_prefill_sidecar: Option<crate::artifacts::ValidatedQwenAnePrefillSidecar>,
     /// A folded ternary pack's rotations, already applied to `weights`, for
     /// the layers the dense layer streamer reads later; `None` otherwise.
     pub folded_ternary_rotations: Option<Rc<FoldedTernaryRotations>>,
@@ -126,6 +127,7 @@ pub fn bind_language_artifact_with_flash_next(
     let hadamard_contract = validated_artifact.hadamard_contract().cloned();
     let vision_config = validated_artifact.vision_config().cloned();
     let ane_vision_sidecar = validated_artifact.ane_vision_sidecar().cloned();
+    let ane_prefill_sidecar = validated_artifact.ane_prefill_sidecar().cloned();
     let vision_binding = VisionBinding::for_request(
         should_bind_vision_weights,
         ane_vision_sidecar.is_some(),
@@ -192,6 +194,7 @@ pub fn bind_language_artifact_with_flash_next(
         tensor_inventory,
         weights,
         vision_model,
+        ane_prefill_sidecar,
         folded_ternary_rotations,
     })
 }

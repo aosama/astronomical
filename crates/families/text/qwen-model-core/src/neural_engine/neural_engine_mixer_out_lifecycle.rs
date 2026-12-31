@@ -1,0 +1,334 @@
+//! Runtime admission, `astro_neural_engine_program_cache` compilation, warm
+//! load, and between-request telemetry settlement for Qwen4 `Mixer OUT`
+//! Thermal Offload Mode (issue #3661).
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use ipc_protocol::{NeuralEnginePrefillStatus, WorkerChunkingConfiguration};
+use memory_policy::neural_engine_admission::{
+    NeuralEnginePrefillAdmission, NeuralEnginePrefillMemoryRequirements,
+};
+use neural_engine::core_ml::compile_model_to;
+use neural_engine::documents::mixer_out::MixerOutShape;
+use neural_engine_runtime::host_description::{apple_silicon_generation, current_host_environment};
+
+use super::neural_engine_mixer_out_offload::NeuralEngineMixerOutOffload;
+use super::neural_engine_vision_tower::sanitize_host_key;
+use crate::artifacts::{
+    QwenAneMixerOutSliceManifest, QwenAnePrefillWeightEncoding, ValidatedQwenAnePrefillSidecar,
+};
+use crate::model::attention::mixer_out_engine::MixerOutEngine;
+use crate::model::base::Qwen3_5ModelBase;
+
+const ANE_MIXER_OUT_CACHE_SUBDIRECTORY_PREFIX: &str = "qwen-ane-mixer-out";
+const MIXER_OUT_COMPILED_DIRECTORY_NAME: &str = "mixer_out.mlmodelc";
+const MIXER_OUT_SLICE_NAME: &str = "mixer_out";
+/// Shared 2-slot ping-pong IOSurface pair footprint at `T = 512` (`2 * 6 MiB`).
+const SHARED_PING_PONG_SURFACE_BYTES: u64 = 12 * 1_024 * 1_024;
+/// Qwen4-35B-A3B `Mixer OUT` share of total text-prefill FLOPs (`11.7%` rounded).
+const MIXER_OUT_PREFILL_FLOPS_SHARE_PERCENT: u32 = 12;
+
+/// Attempts to attach pre-baked ANE `Mixer OUT` Thermal Offload onto `model`
+/// when `chunking.resolved_neural_engine_prefill_mode() == "thermal_offload"`.
+///
+/// Returns `None` when thermal offload mode is `"off"`, leaving dense-model
+/// `experimental_neural_engine_prefill_enabled` unaffected. Returns `Some(...)`
+/// (`ThermalOffload` or `Unavailable`) whenever thermal offload was requested.
+pub fn attach_qwen_ane_mixer_out_thermal_offload(
+    model: &mut Qwen3_5ModelBase,
+    model_payload_bytes_in_memory: u64,
+    chunking: &WorkerChunkingConfiguration,
+    astro_neural_engine_program_cache_directory: Option<&Path>,
+) -> Option<NeuralEnginePrefillStatus> {
+    if chunking.resolved_neural_engine_prefill_mode() != "thermal_offload" {
+        return None;
+    }
+    let Some(sidecar) = model.optional_accelerators.ane_prefill_sidecar.clone() else {
+        return Some(unavailable_status(
+            "this model does not ship a pre-baked Apple Neural Engine prefill sidecar",
+        ));
+    };
+    let Some(slice) = sidecar.manifest.mixer_out.clone() else {
+        return Some(unavailable_status(
+            "the pre-baked Apple Neural Engine prefill manifest has no Mixer OUT slice",
+        ));
+    };
+    if let Err(reason) =
+        validate_chip_and_memory_admission(model, model_payload_bytes_in_memory, &sidecar, &slice)
+    {
+        return Some(unavailable_status(&reason));
+    }
+    match open_and_attach_mixer_out_engine(
+        model,
+        &sidecar,
+        &slice,
+        astro_neural_engine_program_cache_directory,
+    ) {
+        Ok(status) => Some(status),
+        Err(reason) => Some(unavailable_status(&reason)),
+    }
+}
+
+fn open_and_attach_mixer_out_engine(
+    model: &mut Qwen3_5ModelBase,
+    sidecar: &ValidatedQwenAnePrefillSidecar,
+    slice: &QwenAneMixerOutSliceManifest,
+    astro_neural_engine_program_cache_directory: Option<&Path>,
+) -> Result<NeuralEnginePrefillStatus, String> {
+    let started = Instant::now();
+    let (compiled_path, ephemeral_dir) =
+        resolve_or_compile_mixer_out_package(sidecar, astro_neural_engine_program_cache_directory)?;
+    let shape = MixerOutShape::new(
+        slice.input_channels,
+        slice.output_channels,
+        slice.tile_token_count,
+    );
+    let is_pre_scaled_w8a8 = slice.weight_encoding == QwenAnePrefillWeightEncoding::PreScaledW8A8;
+    let offload = NeuralEngineMixerOutOffload::open_compiled(
+        &model.runtime,
+        compiled_path,
+        shape,
+        sidecar.manifest.layer_count,
+        is_pre_scaled_w8a8,
+        false,
+    )
+    .map_err(|error| {
+        tracing::warn!(error = %error, "failed to open ANE Mixer OUT package");
+        "could not open the compiled Apple Neural Engine Mixer OUT package".to_owned()
+    })?
+    .with_ephemeral_compile_directory(ephemeral_dir);
+    offload.load_all_layers().map_err(|error| {
+        tracing::warn!(error = %error, "failed to warm-load ANE Mixer OUT layers");
+        "could not warm-load Apple Neural Engine Mixer OUT layer functions".to_owned()
+    })?;
+    let telemetry = offload.telemetry_snapshot();
+    tracing::info!(
+        layers = sidecar.manifest.layer_count,
+        tile_tokens = slice.tile_token_count,
+        encoding = slice.weight_encoding.wire_label(),
+        warm_load_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        "attached Apple Neural Engine Mixer OUT Thermal Offload"
+    );
+    model.optional_accelerators.mixer_out_engine = Some(Box::new(offload));
+    Ok(NeuralEnginePrefillStatus::ThermalOffload {
+        slice_name: MIXER_OUT_SLICE_NAME.to_owned(),
+        layer_count: u32::try_from(sidecar.manifest.layer_count).unwrap_or(u32::MAX),
+        loaded_layer_count: u32::try_from(telemetry.loaded_layer_count).unwrap_or(u32::MAX),
+        tile_token_count: u32::try_from(slice.tile_token_count).unwrap_or(u32::MAX),
+        weight_encoding: slice.weight_encoding.wire_label().to_owned(),
+        prefill_flops_share_percent: MIXER_OUT_PREFILL_FLOPS_SHARE_PERCENT,
+        weight_payload_bytes: sidecar.sidecar_payload_bytes,
+        offloaded_tokens_count: telemetry.offloaded_tokens,
+        total_ane_predict_ms: telemetry.total_ane_predict_microseconds / 1_000,
+    })
+}
+
+/// Settles live `Mixer OUT` Thermal Offload counters or failure recovery between
+/// requests so `/v1/status`, macOS menu bar, and Observatory stay up to date.
+pub fn settle_mixer_out_thermal_offload(
+    model: &mut Qwen3_5ModelBase,
+    current_status: &NeuralEnginePrefillStatus,
+) -> Option<NeuralEnginePrefillStatus> {
+    let engine = model.optional_accelerators.mixer_out_engine.as_ref()?;
+    if engine.has_failed() {
+        tracing::warn!("releasing ANE Mixer OUT Thermal Offload after runtime failure");
+        model.optional_accelerators.mixer_out_engine = None;
+        return Some(unavailable_status(
+            "Apple Neural Engine Mixer OUT failed, so prefill stays on the GPU until reload",
+        ));
+    }
+    let NeuralEnginePrefillStatus::ThermalOffload {
+        slice_name,
+        layer_count,
+        loaded_layer_count,
+        tile_token_count,
+        weight_encoding,
+        prefill_flops_share_percent,
+        weight_payload_bytes,
+        offloaded_tokens_count,
+        total_ane_predict_ms,
+    } = current_status
+    else {
+        return None;
+    };
+    let telemetry = engine.telemetry_snapshot();
+    let new_loaded = u32::try_from(telemetry.loaded_layer_count).unwrap_or(u32::MAX);
+    let new_tokens = telemetry.offloaded_tokens;
+    let new_predict_ms = telemetry.total_ane_predict_microseconds / 1_000;
+    if new_loaded == *loaded_layer_count
+        && new_tokens == *offloaded_tokens_count
+        && new_predict_ms == *total_ane_predict_ms
+    {
+        return None;
+    }
+    Some(NeuralEnginePrefillStatus::ThermalOffload {
+        slice_name: slice_name.clone(),
+        layer_count: *layer_count,
+        loaded_layer_count: new_loaded,
+        tile_token_count: *tile_token_count,
+        weight_encoding: weight_encoding.clone(),
+        prefill_flops_share_percent: *prefill_flops_share_percent,
+        weight_payload_bytes: *weight_payload_bytes,
+        offloaded_tokens_count: new_tokens,
+        total_ane_predict_ms: new_predict_ms,
+    })
+}
+
+fn validate_chip_and_memory_admission(
+    model: &Qwen3_5ModelBase,
+    model_payload_bytes_in_memory: u64,
+    sidecar: &ValidatedQwenAnePrefillSidecar,
+    slice: &QwenAneMixerOutSliceManifest,
+) -> Result<(), String> {
+    check_apple_silicon_generation_gate(
+        apple_silicon_generation(),
+        slice.minimum_apple_silicon_generation,
+    )?;
+    let ceiling_bytes = model.mlx_active_memory_ceiling_bytes();
+    let program_bytes = sidecar
+        .sidecar_payload_bytes
+        .saturating_add(SHARED_PING_PONG_SURFACE_BYTES);
+    check_thermal_offload_memory_admission(
+        model_payload_bytes_in_memory,
+        program_bytes,
+        ceiling_bytes,
+    )
+}
+
+pub(crate) fn check_apple_silicon_generation_gate(
+    detected_generation: Option<u32>,
+    required_generation: u32,
+) -> Result<(), String> {
+    match detected_generation {
+        Some(generation) if generation >= required_generation => Ok(()),
+        Some(generation) => Err(format!(
+            "Apple M{generation} does not support native W8A8 Neural Engine streaming (requires M{required_generation} or newer)"
+        )),
+        None => Err("Apple Neural Engine Thermal Offload requires Apple Silicon macOS".to_owned()),
+    }
+}
+
+pub(crate) fn check_thermal_offload_memory_admission(
+    resident_model_payload_bytes: u64,
+    program_bytes: u64,
+    active_memory_ceiling_bytes: u64,
+) -> Result<(), String> {
+    // Allow streaming models whose active resident core weights + ANE programs
+    // fit under the ceiling; refuse when even resident weights + ANE programs
+    // would exceed the configured limit.
+    let decision = NeuralEnginePrefillMemoryRequirements {
+        resident_model_payload_bytes,
+        one_chunk_state_bytes: 0,
+        program_bytes,
+        active_memory_ceiling_bytes,
+    }
+    .decide();
+    match decision {
+        NeuralEnginePrefillAdmission::Admitted => Ok(()),
+        NeuralEnginePrefillAdmission::Refused { .. } => Err(
+            "insufficient memory headroom under the active memory limit for Apple Neural Engine Mixer OUT programs".to_owned(),
+        ),
+    }
+}
+
+fn resolve_or_compile_mixer_out_package(
+    sidecar: &ValidatedQwenAnePrefillSidecar,
+    astro_neural_engine_program_cache_directory: Option<&Path>,
+) -> Result<(PathBuf, Option<PathBuf>), String> {
+    if let Some(bundled) = sidecar.bundled_compiled_mixer_out_path() {
+        return Ok((bundled, None));
+    }
+    let Some(portable_package) = sidecar.portable_mixer_out_package_path() else {
+        return Err("missing portable mixer_out.mlpackage in hybrid model folder".to_owned());
+    };
+    let short_digest = sidecar
+        .manifest_sha256
+        .get(..16)
+        .unwrap_or(&sidecar.manifest_sha256);
+    let host_suffix = sanitize_host_key(current_host_environment().unwrap_or("unknown-host"));
+    let (target_dir, ephemeral_dir) = match astro_neural_engine_program_cache_directory {
+        Some(cache_root) => (
+            cache_root.join(format!(
+                "{ANE_MIXER_OUT_CACHE_SUBDIRECTORY_PREFIX}-{short_digest}-{host_suffix}"
+            )),
+            None,
+        ),
+        None => {
+            let ephemeral = std::env::temp_dir().join(format!(
+                "{ANE_MIXER_OUT_CACHE_SUBDIRECTORY_PREFIX}-{short_digest}-{host_suffix}-pid-{}",
+                std::process::id()
+            ));
+            (ephemeral.clone(), Some(ephemeral))
+        }
+    };
+    let compiled_path = target_dir.join(MIXER_OUT_COMPILED_DIRECTORY_NAME);
+    if compiled_path.is_dir() {
+        return Ok((compiled_path, ephemeral_dir));
+    }
+    fs::create_dir_all(&target_dir)
+        .map_err(|_| "could not create astro_neural_engine_program_cache directory".to_owned())?;
+    let staging_path = target_dir.join(format!(
+        "{MIXER_OUT_COMPILED_DIRECTORY_NAME}.tmp-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&staging_path);
+    compile_model_to(&portable_package, &staging_path).map_err(|error| {
+        tracing::warn!(error = %error, "Core ML compilation of mixer_out.mlpackage failed");
+        "Core ML could not compile the Apple Neural Engine Mixer OUT package".to_owned()
+    })?;
+    if !compiled_path.is_dir()
+        && let Err(rename_error) = fs::rename(&staging_path, &compiled_path)
+    {
+        let _ = fs::remove_dir_all(&staging_path);
+        if !compiled_path.is_dir() {
+            tracing::warn!(error = %rename_error, "failed to publish compiled mixer_out.mlmodelc");
+            return Err(
+                "could not store compiled Apple Neural Engine Mixer OUT package".to_owned(),
+            );
+        }
+    } else {
+        let _ = fs::remove_dir_all(&staging_path);
+    }
+    Ok((compiled_path, ephemeral_dir))
+}
+
+fn unavailable_status(reason: &str) -> NeuralEnginePrefillStatus {
+    NeuralEnginePrefillStatus::Unavailable {
+        reason: reason.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::neural_engine_mixer_out_offload::offloaded_prompt_tokens_from_layer_tokens;
+    use super::{check_apple_silicon_generation_gate, check_thermal_offload_memory_admission};
+
+    #[test]
+    fn should_enforce_m2_plus_generation_gate_for_w8a8_and_allow_m1_for_fp16() {
+        assert!(check_apple_silicon_generation_gate(Some(5), 2).is_ok());
+        assert!(check_apple_silicon_generation_gate(Some(2), 2).is_ok());
+        assert!(check_apple_silicon_generation_gate(Some(1), 1).is_ok());
+        assert!(check_apple_silicon_generation_gate(Some(1), 2).is_err());
+        assert!(check_apple_silicon_generation_gate(None, 2).is_err());
+    }
+
+    #[test]
+    fn should_enforce_memory_ceiling_admission_for_mixer_out_programs() {
+        let gib = 1_073_741_824_u64;
+        assert!(check_thermal_offload_memory_admission(22 * gib, gib / 2, 36 * gib).is_ok());
+        assert!(check_thermal_offload_memory_admission(36 * gib, gib / 2, 36 * gib).is_err());
+    }
+
+    #[test]
+    fn should_convert_layer_token_invocations_into_prompt_tokens_accurately() {
+        // 40 layers * 9 full 512-token tiles = 184,320 layer-tokens -> 4,608 prompt tokens.
+        assert_eq!(
+            offloaded_prompt_tokens_from_layer_tokens(184_320, 40),
+            4_608
+        );
+        assert_eq!(offloaded_prompt_tokens_from_layer_tokens(0, 40), 0);
+        assert_eq!(offloaded_prompt_tokens_from_layer_tokens(512, 0), 512);
+    }
+}

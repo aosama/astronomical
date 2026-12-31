@@ -271,6 +271,7 @@ impl Qwen3_5Model {
                 accelerators.gated_delta_chunkwise_nax_kernels =
                     kernel_verdicts.gated_delta_chunkwise_nax_kernels;
                 accelerators.quantized_kv_attention_kernels = quantized_kv_attention_kernels;
+                accelerators.ane_prefill_sidecar = bound_sources.ane_prefill_sidecar;
                 accelerators
             },
             sorted_expert_weighted_sum_kernel: bound_sources.expert_kernels.sorted_weighted_sum,
@@ -302,6 +303,7 @@ struct BoundModelSources {
     config: crate::Qwen3_5Config,
     weights: Qwen3_5Weights,
     vision_model: Option<QwenVisionTowerBackend>,
+    ane_prefill_sidecar: Option<crate::qwen3_5_core::artifacts::ValidatedQwenAnePrefillSidecar>,
     disk_embedding_rows: Option<Qwen3_5DiskEmbeddingRows>,
     dense_layer_streamer: Option<Qwen3_5DenseLayerStreamer>,
     expert_pager: Option<Qwen3_5ExpertPager>,
@@ -378,6 +380,7 @@ fn bind_model_sources(
         config,
         weights,
         vision_model,
+        ane_prefill_sidecar,
         folded_ternary_rotations,
         ..
     } = bound_language;
@@ -390,6 +393,7 @@ fn bind_model_sources(
         config,
         weights,
         vision_model,
+        ane_prefill_sidecar,
         disk_embedding_rows,
         dense_layer_streamer: with_folded_rotations(dense_layer_streamer, folded_ternary_rotations),
         expert_pager,

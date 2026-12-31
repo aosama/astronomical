@@ -264,6 +264,7 @@ impl Qwen3_5ModelBase {
             &projected.output_gate,
             projected.fused_gate_source(),
             tree.row_count,
+            None,
             weights,
         )?;
         Ok((
@@ -455,6 +456,7 @@ impl Qwen3_5ModelBase {
             scale,
         )?;
         let projected = self.gate_and_project_attended_output(
+            None,
             &attended,
             tree.row_count,
             &output_gate,

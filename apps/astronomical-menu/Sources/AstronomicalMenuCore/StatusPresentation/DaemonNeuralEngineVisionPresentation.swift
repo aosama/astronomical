@@ -81,17 +81,31 @@ extension DaemonStatusDocument {
   /// ANE-powered model is loaded. Returns `nil` for GPU-only models.
   var neuralEngineCardPresentation: NeuralEngineCardPresentation? {
     if let neuralEngineVision {
-      return visionNeuralEngineCardPresentation(vision: neuralEngineVision)
+      let activeThermalOffload =
+        neuralEnginePrefill?.isThermalOffload == true ? neuralEnginePrefill : nil
+      return visionNeuralEngineCardPresentation(
+        vision: neuralEngineVision,
+        thermalOffload: activeThermalOffload)
     }
-    if let neuralEnginePrefill, neuralEnginePrefill.isEngaged || neuralEnginePrefill.isPreparing {
+    if let neuralEnginePrefill,
+      neuralEnginePrefill.isEngaged || neuralEnginePrefill.isPreparing
+        || neuralEnginePrefill.isThermalOffload
+    {
       return prefillNeuralEngineCardPresentation(prefill: neuralEnginePrefill)
     }
     return nil
   }
 
   private func visionNeuralEngineCardPresentation(
-    vision: NeuralEngineVision
+    vision: NeuralEngineVision,
+    thermalOffload: NeuralEnginePrefill?
   ) -> NeuralEngineCardPresentation {
+    let thermalLayers = thermalOffload?.layerCount ?? 0
+    let thermalTokens = thermalOffload?.offloadedTokensCount ?? 0
+    let thermalPredictMs = thermalOffload?.totalAnePredictMilliseconds ?? 0
+    let thermalFlopsPercent = thermalOffload?.prefillFlopsSharePercent ?? 0
+    let thermalTileTokens = thermalOffload?.tileTokenCount ?? 512
+
     let statusBadge: String
     if vision.isCompiling {
       statusBadge = "COMPILING"
@@ -99,15 +113,31 @@ extension DaemonStatusDocument {
       statusBadge = "ENCODING · \(groupedPatchCount(activeBucket))p"
     } else if isEncodingImagesOnNeuralEngine {
       statusBadge = "ENCODING"
+    } else if thermalOffload != nil {
+      if activity == "prompt_processing" {
+        statusBadge = "THERMAL OFFLOAD · \(thermalLayers)L"
+      } else {
+        statusBadge = "\(vision.layerCount)L VIT + \(thermalLayers)L OUT"
+      }
     } else {
       statusBadge = "\(vision.layerCount)L · \(vision.idleResidencyShortTitle.uppercased())"
     }
 
+    let anePrimary =
+      thermalOffload != nil
+      ? "\(vision.layerCount)L ViT + \(thermalLayers)L"
+      : "\(vision.layerCount)L Vision"
     let aneDetail: String
     if vision.isEncoding {
       aneDetail = "GPU stays free"
+    } else if thermalOffload != nil && activity == "prompt_processing" {
+      aneDetail = "GPU rests on ANE tiles"
+    } else if thermalTokens > 0 {
+      aneDetail = "\(groupedTokenCountText(thermalTokens)) tok · \(thermalPredictMs) ms"
     } else if vision.imagesEncodedCount > 0, let lastMs = vision.lastEncodeMilliseconds {
       aneDetail = "\(vision.imagesEncodedCount) img · \(lastMs) ms"
+    } else if thermalOffload != nil && thermalFlopsPercent > 0 {
+      aneDetail = "\(thermalFlopsPercent)% prompt math"
     } else {
       aneDetail = vision.savedGpuMemoryShortTitle
     }
@@ -172,6 +202,14 @@ extension DaemonStatusDocument {
         vision.idleResidencyShortTitle,
       ].filter { !$0.isEmpty }
       detailFootnote = parts.joined(separator: " · ")
+    } else if thermalOffload != nil {
+      if thermalTokens > 0 {
+        detailFootnote =
+          "\(groupedTokenCountText(thermalTokens)) prompt tok offloaded (\(thermalPredictMs) ms ANE) · \(vision.savedGpuMemoryShortTitle)"
+      } else {
+        detailFootnote =
+          "Vision (\(vision.savedGpuMemoryShortTitle)) + \(thermalLayers)L Mixer OUT (\(thermalFlopsPercent)% prompt math @ \(thermalTileTokens)t)"
+      }
     } else {
       detailFootnote =
         "\(vision.patchBuckets.count) buckets · \(vision.savedGpuMemoryShortTitle) · \(vision.idleResidencyShortTitle)"
@@ -179,13 +217,14 @@ extension DaemonStatusDocument {
 
     return NeuralEngineCardPresentation(
       statusBadge: statusBadge,
-      isLiveActive: isEncodingImagesOnNeuralEngine,
+      isLiveActive: isEncodingImagesOnNeuralEngine
+        || (thermalOffload != nil && activity == "prompt_processing"),
       siliconChips: [
         SiliconEngineChip(
           kind: .neuralEngine,
           engineLabel: "Neural Engine",
           symbolName: "cpu.fill",
-          primaryValue: "\(vision.layerCount)L Vision",
+          primaryValue: anePrimary,
           secondaryDetail: aneDetail),
         SiliconEngineChip(
           kind: .gpu,
@@ -235,6 +274,61 @@ extension DaemonStatusDocument {
         ],
         bucketIndicators: [],
         detailFootnote: progressText)
+    }
+
+    if prefill.isThermalOffload {
+      let layerCount = prefill.layerCount ?? 0
+      let tileTokens = prefill.tileTokenCount ?? 512
+      let flopsPercent = prefill.prefillFlopsSharePercent ?? 0
+      let offloadedTokens = prefill.offloadedTokensCount ?? 0
+      let predictMs = prefill.totalAnePredictMilliseconds ?? 0
+      let weightText =
+        prefill.weightPayloadBytes.map { gigabyteValueText(byteCount: $0) } ?? "0.31 GB"
+      let badge =
+        activity == "prompt_processing"
+        ? "THERMAL OFFLOAD · \(layerCount)L"
+        : "THERMAL OFFLOAD · \(flopsPercent)%"
+      let aneDetail =
+        offloadedTokens > 0
+        ? "\(groupedTokenCountText(offloadedTokens)) tok · \(predictMs) ms"
+        : "\(tileTokens)t tiles · \(weightText)"
+      let gpuPrimary: String
+      if activity == "generating", let currentPhaseTokensPerSecond {
+        gpuPrimary = "\(Int(currentPhaseTokensPerSecond.rounded())) tok/s"
+      } else if servingSession.averageGenerationTokensPerSecond > 0 {
+        gpuPrimary = "\(Int(servingSession.averageGenerationTokensPerSecond.rounded())) tok/s"
+      } else {
+        gpuPrimary = "MLX Metal"
+      }
+      let footnote =
+        offloadedTokens > 0
+        ? "\(groupedTokenCountText(offloadedTokens)) tokens offloaded (\(predictMs) ms ANE) · \(flopsPercent)% prompt math"
+        : "\(layerCount)L Mixer OUT on ANE (\(weightText), \(tileTokens)-token tiles) · GPU cools on full tiles"
+      return NeuralEngineCardPresentation(
+        statusBadge: badge,
+        isLiveActive: activity == "prompt_processing",
+        siliconChips: [
+          SiliconEngineChip(
+            kind: .neuralEngine,
+            engineLabel: "Neural Engine",
+            symbolName: "cpu.fill",
+            primaryValue: "\(layerCount)L Mixer OUT",
+            secondaryDetail: aneDetail),
+          SiliconEngineChip(
+            kind: .gpu,
+            engineLabel: "Apple GPU",
+            symbolName: "sparkles",
+            primaryValue: gpuPrimary,
+            secondaryDetail: "Rests on ANE tiles"),
+          SiliconEngineChip(
+            kind: .storage,
+            engineLabel: "Apple SSD",
+            symbolName: "internaldrive.fill",
+            primaryValue: astroSsdPromptCache?.active == true ? "Prompt cache" : "NVMe SSD",
+            secondaryDetail: "Storage"),
+        ],
+        bucketIndicators: [],
+        detailFootnote: footnote)
     }
 
     if prefill.isPureNeuralEngine {

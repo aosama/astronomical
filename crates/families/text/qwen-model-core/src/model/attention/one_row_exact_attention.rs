@@ -58,12 +58,14 @@ impl Qwen3_5ModelBase {
     /// kernel, and everything else through MLX's attention.
     pub(in crate::model) fn attended_gated_and_projected(
         &self,
+        layer_index: Option<usize>,
         (rotated_queries, output_gate): (&MlxArray, &MlxArray),
         (active_keys, active_values): (&MlxArray, &MlxArray),
         kv_state: &FullAttentionKeyValueState,
         full_attention_weights: &Qwen3_5FullAttentionWeights,
     ) -> Result<MlxArray, TextExecutionError> {
         if let Some(quantized_output) = self.attended_quantized_kv_gated_and_projected(
+            layer_index,
             rotated_queries,
             kv_state,
             output_gate,
@@ -80,6 +82,7 @@ impl Qwen3_5ModelBase {
             return Ok(row_exact_output);
         }
         self.run_full_attention_computation(
+            layer_index,
             rotated_queries,
             active_keys,
             active_values,
@@ -94,6 +97,7 @@ impl Qwen3_5ModelBase {
     /// prefill without expanding 16-bit slabs into `mlx_working_buffers`.
     fn attended_quantized_kv_gated_and_projected(
         &self,
+        layer_index: Option<usize>,
         rotated_queries: &MlxArray,
         kv_state: &FullAttentionKeyValueState,
         output_gate: &MlxArray,
@@ -119,6 +123,7 @@ impl Qwen3_5ModelBase {
             quant_kernels.attend_causal_prefill(&self.runtime, &inputs)?
         };
         Ok(Some(self.gate_and_project_attended_output(
+            layer_index,
             &attended,
             query_count,
             output_gate,
@@ -128,26 +133,19 @@ impl Qwen3_5ModelBase {
 
     pub(crate) fn gate_and_project_attended_output(
         &self,
+        layer_index: Option<usize>,
         attended: &MlxArray,
         query_count: i32,
         output_gate: &MlxArray,
         full_attention_weights: &Qwen3_5FullAttentionWeights,
     ) -> Result<MlxArray, TextExecutionError> {
-        let merged_heads = self.runtime.reshape(
-            &self.runtime.transpose_axes(attended, &[0, 2, 1, 3])?,
-            &[1, query_count, output_gate.shape()[2]],
-        )?;
-        let gated = if query_count > 1 {
-            self.runtime.apply_compiled_attention_output_gate(
-                &self.compiled_elementwise_graphs,
-                &merged_heads,
-                output_gate,
-            )?
-        } else {
-            self.runtime
-                .multiply(&merged_heads, &self.runtime.sigmoid(output_gate)?)?
-        };
-        self.quantized_linear(&gated, &full_attention_weights.output_projection)
+        self.gate_attended_and_project_mixer_out(
+            layer_index,
+            attended,
+            query_count,
+            output_gate,
+            &full_attention_weights.output_projection,
+        )
     }
 
     /// Returns the active quantized KV format, declared kernels, and live
@@ -318,6 +316,7 @@ impl Qwen3_5ModelBase {
             return Ok(None);
         };
         Ok(Some(self.gate_and_project_attended_output(
+            None,
             &attended,
             1,
             output_gate,

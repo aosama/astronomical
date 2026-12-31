@@ -38,7 +38,7 @@ pub fn discover_qwen3_5_model(model_directory: &Path, model_id: &str) -> Option<
     let family_metadata = qwen3_5::discover_model_metadata(model_directory, &config_value)?;
     let (provider_model_id, base_revision) =
         provenance_or_config_revision(model_directory, &config_bytes);
-    let revision = match family_metadata.ane_vision_manifest_sha256.as_deref() {
+    let revision_with_vision = match family_metadata.ane_vision_manifest_sha256.as_deref() {
         Some(manifest_sha256) => {
             crate::families::qwen35::QwenAneVisionManifest::revision_with_manifest_digest(
                 &base_revision,
@@ -46,6 +46,15 @@ pub fn discover_qwen3_5_model(model_directory: &Path, model_id: &str) -> Option<
             )
         }
         None => base_revision,
+    };
+    let revision = match family_metadata.ane_prefill_manifest_sha256.as_deref() {
+        Some(manifest_sha256) => {
+            crate::families::qwen35::QwenAnePrefillManifest::revision_with_manifest_digest(
+                &revision_with_vision,
+                manifest_sha256,
+            )
+        }
+        None => revision_with_vision,
     };
     Some(DiscoveredModel {
         model_id: model_id.to_owned(),

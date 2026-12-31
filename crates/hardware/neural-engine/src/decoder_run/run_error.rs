@@ -25,6 +25,8 @@ pub enum DecoderRunError {
     VisionPosition(#[from] VisionPositionTableError),
     #[error("vision encoder failed: {0}")]
     Vision(String),
+    #[error("Mixer OUT Neural Engine runner failed: {0}")]
+    MixerOut(String),
     #[error("visual token splice ran out of embeddings at visual token {consumed} of {available}")]
     VisualEmbeddingCountMismatch { consumed: usize, available: usize },
     #[error("a stateful decoder stack requires at least one chunk")]

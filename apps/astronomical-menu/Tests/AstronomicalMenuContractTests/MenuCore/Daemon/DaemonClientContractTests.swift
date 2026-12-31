@@ -130,6 +130,26 @@ final class DaemonClientContractTests: XCTestCase {
     XCTAssertNil(classicDecoding.speculativeDecodingBlockLength)
   }
 
+  func test_should_decode_optional_neural_engine_prefill_mode_from_worker_policy() throws {
+    let thermalPolicy = """
+      {
+        "prompt_processing_chunk_size_tokens": 2048,
+        "fixed_ssd_streaming_prompt_processing_chunk_size_tokens": 256,
+        "full_attention_key_value_growth_tokens": 256,
+        "prefill_graph_submission_layer_interval": 0,
+        "experimental_ssd_paging_generation_graph_submission_layer_interval": 0,
+        "ssd_prompt_cache_block_tokens": 128,
+        "ssd_prompt_cache_common_prefix_stride_blocks": 4,
+        "experimental_in_memory_prefix_adoption_enabled": false,
+        "experimental_neural_engine_prefill_enabled": false,
+        "neural_engine_prefill_mode": "thermal_offload"
+      }
+      """
+    let decoded = try JSONDecoder().decode(
+      WorkerChunkingConfiguration.self, from: Data(thermalPolicy.utf8))
+    XCTAssertEqual(decoded.neuralEnginePrefillMode, "thermal_offload")
+  }
+
   func test_should_reject_a_truly_unknown_worker_policy_field() throws {
     let policyWithAnUnknownField = """
       {

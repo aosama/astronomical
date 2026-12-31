@@ -60,6 +60,30 @@ impl NeuralEnginePrefillLifecycle {
         );
     }
 
+    /// Starts either pre-baked Qwen `Mixer OUT` Thermal Offload Mode (#3661)
+    /// when `chunking.neural_engine_prefill_mode == "thermal_offload"`, or the
+    /// dense-model experimental ANE prefill pipeline otherwise.
+    pub fn begin_for_model(
+        &mut self,
+        host: &mut dyn NeuralEngineHost,
+        chunking: &WorkerChunkingConfiguration,
+    ) {
+        let model_payload_bytes_in_memory = host.model_payload_bytes_in_memory();
+        if let Some(thermal_status) =
+            super::neural_engine_mixer_out_lifecycle::attach_qwen_ane_mixer_out_thermal_offload(
+                host.model_base_mut(),
+                model_payload_bytes_in_memory,
+                chunking,
+                self.astro_neural_engine_program_cache_directory.as_deref(),
+            )
+        {
+            self.status = thermal_status;
+            self.preparation = None;
+            return;
+        }
+        self.begin(host, chunking);
+    }
+
     /// A request's start and every forward say so on the owner thread, which
     /// together cover the GPU work a waiting measurement must not read
     /// through.

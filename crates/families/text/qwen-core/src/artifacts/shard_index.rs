@@ -478,6 +478,8 @@ pub enum Qwen3_5ArtifactError {
     MixedNeuralEngineVisionSidecar,
     #[error("invalid Apple Neural Engine vision sidecar: {description}")]
     InvalidNeuralEngineVisionSidecar { description: String },
+    #[error("invalid Apple Neural Engine prefill sidecar: {description}")]
+    InvalidNeuralEnginePrefillSidecar { description: String },
     #[error(
         "Qwen3.5 vision tensor '{tensor_name}' resolves outside loaded model shards through '{shard_file_name}'"
     )]

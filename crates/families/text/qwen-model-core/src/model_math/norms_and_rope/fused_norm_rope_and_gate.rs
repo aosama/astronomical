@@ -10,6 +10,9 @@ use crate::metal_kernels::{
     ASTRO_FAMILY_QWEN_MODEL_CORE_FUSED_QKV_NORM_ROPE_GATE,
     ASTRO_FAMILY_QWEN_MODEL_CORE_QK_NORM_ROPE, ASTRO_FAMILY_QWEN_MODEL_CORE_RMS_NORM_GATED_OUTPUT,
 };
+use crate::model_math::norms_and_rope::mixer_out_channel_major_kernels::{
+    MixerOutChannelMajorKernels, validate_rms_norm_gated_output_inputs,
+};
 
 /// Outputs from one zero-copy fused QKV split + QK RMSNorm + RoPE + output-gate
 /// Metal launch over a contiguous `[q_and_gate; k; v; ...]` projection buffer.
@@ -28,6 +31,7 @@ pub struct FusedNormRopeAndGateKernels {
     qk_norm_rope: MlxMetalKernel,
     fused_qkv_norm_rope_gate: MlxMetalKernel,
     rms_norm_gated_output: MlxMetalKernel,
+    mixer_out_channel_major: MixerOutChannelMajorKernels,
     qk_norm_rope_params: MlxArray,
     rms_norm_epsilon_param: MlxArray,
     // Memoized once at declaration so non-Metal callers degrade to `Ok(None)`
@@ -52,6 +56,7 @@ impl FusedNormRopeAndGateKernels {
             declare_metal_kernel(&ASTRO_FAMILY_QWEN_MODEL_CORE_FUSED_QKV_NORM_ROPE_GATE, &[])?;
         let rms_norm_gated_output =
             declare_metal_kernel(&ASTRO_FAMILY_QWEN_MODEL_CORE_RMS_NORM_GATED_OUTPUT, &[])?;
+        let mixer_out_channel_major = MixerOutChannelMajorKernels::declare(runtime)?;
         let qk_norm_rope_params =
             runtime.array_from_f32(&[rms_norm_epsilon, rope_base.log2()], &[2])?;
         let rms_norm_epsilon_param = runtime.array_from_f32(&[rms_norm_epsilon], &[1])?;
@@ -61,6 +66,7 @@ impl FusedNormRopeAndGateKernels {
             qk_norm_rope,
             fused_qkv_norm_rope_gate,
             rms_norm_gated_output,
+            mixer_out_channel_major,
             qk_norm_rope_params,
             rms_norm_epsilon_param,
             is_metal_available,
@@ -161,6 +167,18 @@ impl FusedNormRopeAndGateKernels {
             uses_sigmoid_gate,
             gate_column_offset,
         )
+    }
+
+    /// Exposes the pre-declared channel-major fp16 Metal kernels used by ANE
+    /// `Mixer OUT` Thermal Offload Mode (#3661).
+    pub fn mixer_out_channel_major_kernels(&self) -> Option<&MixerOutChannelMajorKernels> {
+        self.is_metal_available
+            .then_some(&self.mixer_out_channel_major)
+    }
+
+    /// Pre-evaluated `[rms_norm_epsilon]` device scalar shared across GDN norm launches.
+    pub fn rms_norm_epsilon_param(&self) -> &MlxArray {
+        &self.rms_norm_epsilon_param
     }
 
     /// Zero-copy fused QKV split + QK RMSNorm + head-first transpose + RoPE +
@@ -609,59 +627,30 @@ fn dispatch_fused_rms_norm_gated_output(
     uses_sigmoid_gate: bool,
     gate_column_offset: i32,
 ) -> Result<Option<MlxArray>, MlxRuntimeError> {
-    let recurrent_output_shape = recurrent_output.shape();
-    if recurrent_output_shape.len() != 4 || recurrent_output_shape[0] != 1 || gate_column_offset < 0
-    {
-        return Ok(None);
-    }
-    let (token_count, value_heads, head_dim) = (
-        recurrent_output_shape[1],
-        recurrent_output_shape[2],
-        recurrent_output_shape[3],
-    );
-    if token_count <= 0 || value_heads <= 0 || head_dim <= 0 {
-        return Ok(None);
-    }
-    let Some(flattened_value_width) = value_heads.checked_mul(head_dim) else {
+    let Some(geometry) = validate_rms_norm_gated_output_inputs(
+        recurrent_output,
+        output_gate,
+        norm_weight,
+        gate_column_offset,
+        true,
+        Some(FUSED_RMS_NORM_GATED_OUTPUT_MAXIMUM_TOKENS),
+    ) else {
         return Ok(None);
     };
-    let gate_shape = output_gate.shape();
-    let gate_layout_ok = if gate_column_offset == 0 {
-        token_count <= FUSED_RMS_NORM_GATED_OUTPUT_MAXIMUM_TOKENS
-            && gate_shape == recurrent_output_shape
-    } else {
-        gate_column_offset
-            .checked_add(flattened_value_width)
-            .is_some_and(|gate_end| {
-                gate_shape.len() == 3
-                    && gate_shape[0] == 1
-                    && gate_shape[1] == token_count
-                    && gate_shape[2] >= gate_end
-            })
-    };
-    let activation_dtype = recurrent_output.dtype();
-    if !gate_layout_ok
-        || output_gate.dtype() != activation_dtype
-        || norm_weight.dtype() != activation_dtype
-        || !is_supported_half_or_float(activation_dtype)
-        || norm_weight.shape() != [head_dim]
-    {
-        return Ok(None);
-    }
     let mut outputs = runtime.apply_metal_kernel(
         kernel,
         &[recurrent_output, output_gate, norm_weight, epsilon_param],
         &[MlxMetalKernelOutput::new(
-            vec![1, token_count, flattened_value_width],
-            activation_dtype,
+            vec![1, geometry.token_count, geometry.total_channels],
+            geometry.activation_dtype,
         )],
-        [32, token_count, value_heads],
+        [32, geometry.token_count, geometry.value_heads],
         [32, 1, 1],
         &[
-            dtype_arg("T", activation_dtype),
-            dtype_arg("TW", norm_weight.dtype()),
-            int_arg("H_V", value_heads),
-            int_arg("D", head_dim),
+            dtype_arg("T", geometry.activation_dtype),
+            dtype_arg("TW", geometry.weight_dtype),
+            int_arg("H_V", geometry.value_heads),
+            int_arg("D", geometry.head_dim),
             int_arg("USE_SIGMOID", i32::from(uses_sigmoid_gate)),
             int_arg("GATE_COL_OFFSET", gate_column_offset),
         ],
@@ -676,4 +665,4 @@ fn dispatch_fused_rms_norm_gated_output(
 
 #[cfg(test)]
 #[path = "fused_norm_rope_and_gate_tests.rs"]
-mod fused_norm_rope_and_gate_tests;
+pub(super) mod fused_norm_rope_and_gate_tests;

@@ -14,6 +14,7 @@ mod prediction;
 mod program;
 mod state;
 mod surfaces;
+mod tiled_surface_pair;
 mod wired_memory;
 
 pub use compiled_model_files::compile_model_to;
@@ -25,4 +26,5 @@ pub use prediction::PendingPrediction;
 pub use program::CoreMlProgram;
 pub use state::CoreMlState;
 pub use surfaces::LockedOutputSurface;
+pub use tiled_surface_pair::{CoreMlTiledSurfacePair, TiledPipelineTimings};
 pub use wired_memory::{system_wired_bytes, wired_growth_bytes};

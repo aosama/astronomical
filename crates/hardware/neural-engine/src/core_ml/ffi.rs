@@ -30,6 +30,13 @@ pub struct NativeCoreMlState {
     _opaque: [u8; 0],
 }
 
+/// Opaque owner of a two-slot ping-pong IOSurface pair for overlapped
+/// multi-tile ANE execution (#3661).
+#[repr(C)]
+pub struct NativeCoreMlTiledSurfaces {
+    _opaque: [u8; 0],
+}
+
 unsafe extern "C" {
     pub fn astronomical_core_ml_report_compute_devices(
         report: *mut NativeComputeDeviceReport,
@@ -253,4 +260,31 @@ unsafe extern "C" {
     ) -> f64;
 
     pub fn astronomical_core_ml_graph_release(program: *mut NativeCoreMlGraphProgram);
+
+    pub fn astronomical_core_ml_tiled_surfaces_create(
+        input_name: *const c_char,
+        input_channels: i32,
+        output_name: *const c_char,
+        output_channels: i32,
+        width: i32,
+    ) -> *mut NativeCoreMlTiledSurfaces;
+
+    pub fn astronomical_core_ml_tiled_surfaces_release(surfaces: *mut NativeCoreMlTiledSurfaces);
+
+    pub fn astronomical_core_ml_graph_release_default_surfaces(
+        program: *mut NativeCoreMlGraphProgram,
+    );
+
+    pub fn astronomical_core_ml_graph_run_tiled_fp16(
+        program: *mut NativeCoreMlGraphProgram,
+        surfaces: *mut NativeCoreMlTiledSurfaces,
+        input_tiles: *const u16,
+        output_tiles: *mut u16,
+        tile_count: u64,
+        write_nanoseconds: *mut u64,
+        predict_nanoseconds: *mut u64,
+        read_nanoseconds: *mut u64,
+        error_message: *mut c_char,
+        error_capacity: u32,
+    ) -> i32;
 }

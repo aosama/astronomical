@@ -81,6 +81,7 @@ function configurationSettingDescriptors(schema, objectNode, parentPath) {
                 kind: configurationSettingKind(schemaNode),
                 defaultValue: schemaNode.default,
                 enumValues: schemaNode.enum,
+                enumLabels: schemaNode["x-astronomical-enum-labels"],
                 applyMode: schemaNode["x-astronomical-apply-mode"],
                 unit: schemaNode["x-astronomical-unit"],
                 pattern: schemaNode.pattern,
@@ -101,6 +102,13 @@ function configurationSettingDescriptors(schema, objectNode, parentPath) {
 
 function configurationApplyModeDescription(applyMode) {
     return CONFIGURATION_APPLY_MODE_DESCRIPTIONS[applyMode] || "";
+}
+
+function configurationEnumOptionLabel(descriptor, enumValue) {
+    if (descriptor && descriptor.enumLabels && Object.prototype.hasOwnProperty.call(descriptor.enumLabels, enumValue)) {
+        return descriptor.enumLabels[enumValue];
+    }
+    return enumValue;
 }
 
 function cloneConfigurationDocument(configurationDocument) {
@@ -241,6 +249,18 @@ function neuralEnginePrefillStatusMessage(neuralEnginePrefill) {
     if (neuralEnginePrefill.state === "preparing") {
         return `Preparing: ${neuralEnginePrefill.completed_program_count} of `
             + `${neuralEnginePrefill.total_program_count} programs ready. The model serves on the GPU until then.`;
+    }
+    if (neuralEnginePrefill.state === "thermal_offload") {
+        const sizeGb = ((neuralEnginePrefill.weight_payload_bytes || 0) / 1073741824).toFixed(2);
+        const tokens = neuralEnginePrefill.offloaded_tokens_count || 0;
+        const predictMs = neuralEnginePrefill.total_ane_predict_ms || 0;
+        const progress = tokens > 0
+            ? `${tokens.toLocaleString("en-US")} prompt tokens offloaded (${predictMs.toLocaleString("en-US")} ms on the Neural Engine).`
+            : `Ready for prompts of ${neuralEnginePrefill.tile_token_count || 512}+ tokens.`;
+        return `Thermal offload active: ${neuralEnginePrefill.layer_count || 0} Mixer OUT layers `
+            + `(${neuralEnginePrefill.prefill_flops_share_percent || 0}% of prompt math, ${sizeGb} GB at `
+            + `${neuralEnginePrefill.tile_token_count || 512}-token tiles) run on the Apple Neural Engine while the GPU rests. `
+            + progress;
     }
     if (neuralEnginePrefill.state === "unavailable") {
         return `Enabled but not running: ${neuralEnginePrefill.reason}.`;

@@ -35,6 +35,30 @@ pub enum NeuralEnginePrefillStatus {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         measured_speed_percent: Option<u32>,
     },
+    /// Hybrid Qwen text-prefill Thermal Offload Mode (#3661): offloads dense
+    /// projections such as `Mixer OUT` (`4,096 -> 2,048`) to the Apple Neural
+    /// Engine across full tiles while the GPU rests idle, keeping GPU weights
+    /// intact for decode, DFlash2 verify, and short tails.
+    ThermalOffload {
+        /// Identifier of the active ANE slice (e.g. `"mixer_out"`).
+        slice_name: String,
+        /// Total decoder layers offloaded by this package (e.g. `40`).
+        layer_count: u32,
+        /// Number of layer functions currently loaded in memory.
+        loaded_layer_count: u32,
+        /// Fixed spatial tile width executed on ANE (e.g. `512`).
+        tile_token_count: u32,
+        /// Weight encoding baked into the package (`"pre_scaled_w8a8"`, `"dyn_w8"`, `"fp16"`).
+        weight_encoding: String,
+        /// Approximate percentage of text-prefill FLOPs offloaded to ANE (e.g. `12` for 11.7%).
+        prefill_flops_share_percent: u32,
+        /// Weight blob size in bytes (`1 GB = 2^30`).
+        weight_payload_bytes: u64,
+        /// Cumulative prompt tokens whose `Mixer OUT` tiles ran on ANE since load.
+        offloaded_tokens_count: u64,
+        /// Cumulative ANE compute time in milliseconds (GPU cooling/rest windows) since load.
+        total_ane_predict_ms: u64,
+    },
     /// Enabled but not running. `reason` is bounded and carries no local path.
     Unavailable {
         reason: String,

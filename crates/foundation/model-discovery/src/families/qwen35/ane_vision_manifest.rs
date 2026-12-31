@@ -7,11 +7,15 @@
 //! machines and contain no workstation paths.
 
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use thiserror::Error;
+
+use super::ane_sidecar_common::{
+    directory_payload_bytes, has_sidecar_bundle_directory, is_single_segment_relative_name,
+    read_optional_sidecar_manifest_bytes, resolve_sidecar_bundle_path, revision_with_sidecar_tag,
+};
 
 /// File name of the Qwen ANE vision sidecar manifest inside a hybrid model directory.
 pub const QWEN_ANE_VISION_MANIFEST_FILE_NAME: &str = "astronomical-ane-vision.json";
@@ -138,16 +142,17 @@ impl QwenAneVisionManifest {
     pub fn read_optional_from_directory(
         model_directory: &Path,
     ) -> Result<Option<ValidatedQwenAneVisionSidecar>, QwenAneVisionManifestError> {
-        let manifest_path = model_directory.join(QWEN_ANE_VISION_MANIFEST_FILE_NAME);
-        if !manifest_path.exists() {
+        let Some((manifest_bytes, manifest_sha256)) = read_optional_sidecar_manifest_bytes(
+            model_directory,
+            QWEN_ANE_VISION_MANIFEST_FILE_NAME,
+        )
+        .map_err(|source| QwenAneVisionManifestError::ReadManifest { source })?
+        else {
             return Ok(None);
-        }
-        let manifest_bytes = fs::read(&manifest_path)
-            .map_err(|source| QwenAneVisionManifestError::ReadManifest { source })?;
+        };
         let manifest: Self = serde_json::from_slice(&manifest_bytes)
             .map_err(|source| QwenAneVisionManifestError::ParseManifest { source })?;
         manifest.validate_for_directory(model_directory)?;
-        let manifest_sha256 = sha256_lowercase_hex(&manifest_bytes);
         let sidecar_payload_bytes = manifest.measure_payload_bytes(model_directory)?;
         Ok(Some(ValidatedQwenAneVisionSidecar {
             manifest,
@@ -182,8 +187,7 @@ impl QwenAneVisionManifest {
     /// `astro_ssd_prompt_cache` keys stay isolated from stock GPU checkpoints.
     #[must_use]
     pub fn revision_with_manifest_digest(base_revision: &str, manifest_sha256: &str) -> String {
-        let short_digest = manifest_sha256.get(..12).unwrap_or(manifest_sha256);
-        format!("{base_revision}-anevis-{short_digest}")
+        revision_with_sidecar_tag(base_revision, "anevis", manifest_sha256)
     }
 
     /// Validates schema invariants and verifies every referenced sidecar file exists.
@@ -308,12 +312,11 @@ impl QwenAneVisionManifest {
                 file_name: self.pos_embed_file.clone(),
             });
         }
-        let package_exists = model_directory.join(&self.vision_package_file).is_dir();
-        let compiled_exists = self
-            .compiled_vision_tower_file
-            .as_deref()
-            .is_some_and(|compiled_file| model_directory.join(compiled_file).is_dir());
-        if !package_exists && !compiled_exists {
+        if !has_sidecar_bundle_directory(
+            model_directory,
+            &self.vision_package_file,
+            self.compiled_vision_tower_file.as_deref(),
+        ) {
             return Err(QwenAneVisionManifestError::MissingArtifact {
                 file_name: self.vision_package_file.clone(),
             });
@@ -328,16 +331,11 @@ impl QwenAneVisionManifest {
         let pos_bytes = fs::metadata(model_directory.join(&self.pos_embed_file))
             .map_err(|source| QwenAneVisionManifestError::MeasurePayload { source })?
             .len();
-        let package_path = model_directory.join(&self.vision_package_file);
-        let bundle_path = if package_path.is_dir() {
-            package_path
-        } else {
-            model_directory.join(
-                self.compiled_vision_tower_file
-                    .as_deref()
-                    .unwrap_or(&self.vision_package_file),
-            )
-        };
+        let bundle_path = resolve_sidecar_bundle_path(
+            model_directory,
+            &self.vision_package_file,
+            self.compiled_vision_tower_file.as_deref(),
+        );
         let bundle_bytes = directory_payload_bytes(&bundle_path)
             .map_err(|source| QwenAneVisionManifestError::MeasurePayload { source })?;
         Ok(pos_bytes.saturating_add(bundle_bytes))
@@ -348,37 +346,14 @@ fn validate_single_segment_name(
     field: &'static str,
     file_name: &str,
 ) -> Result<(), QwenAneVisionManifestError> {
-    let mut components = Path::new(file_name).components();
-    match (components.next(), components.next()) {
-        (Some(Component::Normal(_)), None) if !file_name.is_empty() => Ok(()),
-        _ => Err(QwenAneVisionManifestError::InvalidField {
+    if is_single_segment_relative_name(file_name) {
+        Ok(())
+    } else {
+        Err(QwenAneVisionManifestError::InvalidField {
             field,
             reason: "must be a single-segment relative file name",
-        }),
+        })
     }
-}
-
-fn directory_payload_bytes(root: &Path) -> Result<u64, std::io::Error> {
-    let mut total_bytes = 0_u64;
-    let mut pending = vec![root.to_path_buf()];
-    while let Some(directory) = pending.pop() {
-        for entry in fs::read_dir(directory)? {
-            let entry = entry?;
-            let path = entry.path();
-            let file_type = entry.file_type()?;
-            if file_type.is_dir() {
-                pending.push(path);
-            } else if file_type.is_file() {
-                total_bytes = total_bytes.saturating_add(fs::metadata(&path)?.len());
-            }
-        }
-    }
-    Ok(total_bytes)
-}
-
-fn sha256_lowercase_hex(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    lowercase_hex::encode_lowercase_hex(&digest)
 }
 
 #[cfg(test)]

@@ -20,7 +20,6 @@
 - Run a minimal warmup pass before every performance test or measurement.
 - Register repeatable measurements in `verification/measurements.yaml` so they are discoverable via `cargo measure --list` and runnable via `cargo measure NAME` (rather than as cargo aliases). Once a one-off experiment settles its question and its finding is recorded where it applies, remove the experiment and its test.
 - Configure `astro_ssd_prompt_cache` by measurement type: keep it off for prompt-prefill throughput measurements, and keep it on for decode throughput measurements to save prefill time.
-- Keep `skill.declare_to_models` off during performance throughput tests and measurements so extra skill tokens do not skew prompt length.
 - Never benchmark decode throughput at `temperature = 0` (greedy): no user runs a model at temperature 0, and greedy decoding overstates speculative drafting acceptance. Measure at the model's real sampling temperature (`cargo xtask measure-speed` enforces `temperature > 0`).
 - Record release speed in one ledger file per release under `registry/release_speed` using `cargo xtask measure-speed --reference-set --write-ledger`. Treat `registry/release_speed/reference_set.json` as the sole source of truth for which models and memory limits are measured—inspect it with `cargo xtask release-speed-table --reference-set` rather than answering from memory or adding cases by hand.
 
@@ -42,12 +41,7 @@
 ## Name Every GPU Memory Area and Cache Formally
 
 - Read `docs/glossary.md` before working on GPU memory, MLX, caching, or streaming. It gives every GPU memory area and cache a formal name.
-- Refer to each cache and memory area by its formal name in code, comments, tests, logs, documentation, GitHub content, and replies. Screens keep their plain words, and the glossary maps each screen label to its formal name.
 - Rename any cache or memory area you find under another name, or any bare "cache," to its formal name as part of your work.
-
-## Design the Web UI for Desktop
-
-- Build and style the web user interface for desktop browsers only; mobile/phone layouts are out of scope.
 
 ## Repository Layout
 

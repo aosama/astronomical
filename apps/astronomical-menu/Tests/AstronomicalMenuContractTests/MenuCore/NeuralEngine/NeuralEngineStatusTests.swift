@@ -246,4 +246,31 @@ final class NeuralEngineStatusTests: XCTestCase {
       policy.banner(
         for: try statusDocument(prefillJSON: preparingJSON), at: after(announcementDelay + 1)))
   }
+
+  func test_should_title_thermal_offload_and_stay_quiet_without_banner() throws {
+    let thermalReady = try statusDocument(
+      prefillJSON: """
+        {"state":"thermal_offload","slice_name":"mixer_out","layer_count":40,\
+        "loaded_layer_count":40,"tile_token_count":512,"weight_encoding":"pre_scaled_w8a8",\
+        "prefill_flops_share_percent":12,"weight_payload_bytes":335544320,\
+        "offloaded_tokens_count":0,"total_ane_predict_ms":0}
+        """)
+    XCTAssertEqual(
+      thermalReady.neuralEnginePrefill?.metricTitle(showsEstimate: true),
+      "Thermal offload · 40L (12% math)")
+    XCTAssertEqual(thermalReady.menuBarActivityTitle, "")
+
+    let thermalActive = try statusDocument(
+      prefillJSON: """
+        {"state":"thermal_offload","slice_name":"mixer_out","layer_count":40,\
+        "loaded_layer_count":40,"tile_token_count":512,"weight_encoding":"pre_scaled_w8a8",\
+        "prefill_flops_share_percent":12,"weight_payload_bytes":335544320,\
+        "offloaded_tokens_count":4608,"total_ane_predict_ms":158}
+        """)
+    XCTAssertEqual(
+      thermalActive.neuralEnginePrefill?.metricTitle(showsEstimate: true),
+      "Thermal offload · 40L · 4,608 tok")
+    var policy = NeuralEngineBannerPolicy()
+    XCTAssertNil(policy.banner(for: thermalActive, at: startedAt))
+  }
 }

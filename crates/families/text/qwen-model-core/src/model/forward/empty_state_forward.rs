@@ -190,6 +190,7 @@ impl Qwen3_5ModelBase {
         )?;
         let attention_head_dimension = self.config.head_dimension() as i32;
         self.run_full_attention_computation(
+            None,
             &rotated_queries,
             &rotated_keys,
             &transposed_values,

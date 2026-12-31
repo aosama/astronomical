@@ -57,3 +57,31 @@ fn should_round_trip_the_status_event() {
     );
     assert_eq!(event.diagnostic_summary(), "neural_engine_prefill_changed");
 }
+
+#[test]
+fn should_serialize_and_round_trip_thermal_offload_status() {
+    let status = NeuralEnginePrefillStatus::ThermalOffload {
+        slice_name: "mixer_out_test".to_owned(),
+        layer_count: 32,
+        loaded_layer_count: 32,
+        tile_token_count: 1_024,
+        weight_encoding: "dyn_w8".to_owned(),
+        prefill_flops_share_percent: 11,
+        weight_payload_bytes: 268_435_456,
+        offloaded_tokens_count: 8_192,
+        total_ane_predict_ms: 210,
+    };
+
+    let json_value = serde_json::to_value(&status).expect("thermal offload serializes");
+    assert_eq!(json_value["state"], serde_json::json!("thermal_offload"));
+    assert_eq!(
+        json_value["slice_name"],
+        serde_json::json!("mixer_out_test")
+    );
+    assert_eq!(json_value["layer_count"], serde_json::json!(32));
+    assert_eq!(json_value["tile_token_count"], serde_json::json!(1_024));
+
+    let decoded = serde_json::from_value::<NeuralEnginePrefillStatus>(json_value)
+        .expect("thermal offload parses");
+    assert_eq!(decoded, status);
+}

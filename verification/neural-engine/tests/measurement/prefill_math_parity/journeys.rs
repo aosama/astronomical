@@ -10,6 +10,7 @@ use super::gemm_and_mlp_parity;
 use super::parity_harness::{ProgressReporter, print_parity_scorecard};
 use super::qwen4_parity;
 use super::qwen4_phase0_audit;
+use super::qwen4_phase2_mixer_out;
 use super::w8a8_mlp_parity;
 use crate::support::mlx_projection::initialize_runtime;
 
@@ -103,4 +104,12 @@ fn should_audit_qwen4_phase0_fused_dynw8_shared_expert() {
 fn should_audit_qwen4_phase0_fp16_control_shared_expert() {
     let scratch_directory = tempfile::tempdir().expect("create scratch directory");
     qwen4_phase0_audit::run_qwen4_phase0_shared_expert_ablation(scratch_directory.path(), true);
+}
+
+#[test]
+#[serial(neural_engine)]
+#[ignore = "Phase 2 (#3661): 40-layer multifunction ANE Mixer OUT parity (DynW8 vs FP16-Control) and 4096-token A-B-A tile-width benchmark (T=512 vs T=1024)"]
+fn should_prove_qwen4_phase2_mixer_out_ane_parity_and_tile_width() {
+    let scratch_directory = tempfile::tempdir().expect("create scratch directory");
+    qwen4_phase2_mixer_out::run_qwen4_phase2_mixer_out_proof(scratch_directory.path());
 }

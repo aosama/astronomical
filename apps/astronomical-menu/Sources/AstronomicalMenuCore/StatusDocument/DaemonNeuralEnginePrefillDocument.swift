@@ -12,6 +12,15 @@ extension DaemonStatusDocument {
     let isWaitingToMeasure: Bool?
     let measuredSpeedPercent: UInt32?
     let reason: String?
+    let sliceName: String?
+    let layerCount: UInt32?
+    let loadedLayerCount: UInt32?
+    let tileTokenCount: UInt32?
+    let weightEncoding: String?
+    let prefillFlopsSharePercent: UInt32?
+    let weightPayloadBytes: UInt64?
+    let offloadedTokensCount: UInt64?
+    let totalAnePredictMilliseconds: UInt64?
 
     enum CodingKeys: String, CodingKey {
       case state, reason
@@ -20,6 +29,15 @@ extension DaemonStatusDocument {
       case estimatedRemainingMilliseconds = "estimated_remaining_ms"
       case isWaitingToMeasure = "is_waiting_to_measure"
       case measuredSpeedPercent = "measured_speed_percent"
+      case sliceName = "slice_name"
+      case layerCount = "layer_count"
+      case loadedLayerCount = "loaded_layer_count"
+      case tileTokenCount = "tile_token_count"
+      case weightEncoding = "weight_encoding"
+      case prefillFlopsSharePercent = "prefill_flops_share_percent"
+      case weightPayloadBytes = "weight_payload_bytes"
+      case offloadedTokensCount = "offloaded_tokens_count"
+      case totalAnePredictMilliseconds = "total_ane_predict_ms"
     }
   }
 }

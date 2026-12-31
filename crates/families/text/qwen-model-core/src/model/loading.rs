@@ -27,6 +27,8 @@ pub mod loading_pipeline;
 #[cfg(feature = "direct-mlx")]
 pub mod mlx_layout_projection;
 #[cfg(feature = "direct-mlx")]
+pub mod optional_accelerators;
+#[cfg(feature = "direct-mlx")]
 pub mod probe_token_ids;
 #[cfg(feature = "direct-mlx")]
 pub mod register_ordered_projections;

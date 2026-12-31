@@ -569,7 +569,7 @@ fn resolve_compiled_vision_program_cache_path(
     Ok(ephemeral_root.join("vision_tower.mlmodelc"))
 }
 
-fn sanitize_host_key(raw_host: &str) -> String {
+pub(super) fn sanitize_host_key(raw_host: &str) -> String {
     raw_host
         .chars()
         .map(|character| {
