@@ -22,6 +22,7 @@ use contract_support::{
 };
 use serde_yaml::Value;
 use workflow_job_gate_assertions::{
+    assert_linux_pr_guard_and_neural_engine_mlx_link_check,
     assert_macos_concurrency_never_cancels_in_flight_runs,
     assert_macos_jobs_keep_hard_caps_and_fail_closed_authority,
     assert_neural_engine_and_config_contract_lanes_are_gated,
@@ -600,6 +601,14 @@ fn should_build_and_test_the_whole_workspace_on_both_linux_architectures() {
         step_runs.contains("cargo nextest run --locked --workspace --no-fail-fast"),
         "the Linux lane stopped testing the whole workspace"
     );
+}
+
+/// A scoped single-runner Linux PR guard catches Linux-only compiler/warning,
+/// linker, and macOS-only test regressions before merge without running two
+/// Linux runners or slowing down Swift/UI/docs/catalog pull requests (#3719).
+#[test]
+fn should_run_a_scoped_single_runner_linux_pr_guard_and_neural_engine_mlx_link_check() {
+    assert_linux_pr_guard_and_neural_engine_mlx_link_check(&workflow_contract());
 }
 
 // The build database records output mtimes, so touching a restored .build
