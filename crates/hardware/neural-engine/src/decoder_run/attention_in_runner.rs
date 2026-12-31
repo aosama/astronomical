@@ -11,9 +11,12 @@ use std::path::{Path, PathBuf};
 
 use super::mixer_out_runner::{
     MixerOutTileTimings, TiledFp16LayerRunner, TiledFp16Run, count_loaded_program_slots,
-    execute_tiled_fp16_pair, impl_multifunction_layer_loading, load_multifunction_layer_slot,
-    new_empty_program_slots, release_program_slots, validate_tiled_fp16_buffers,
-    verify_program_placement,
+    execute_tiled_fp16_pair, impl_multifunction_layer_loading, load_multifunction_layer_program,
+    load_multifunction_layer_slot, new_empty_program_slots, release_program_slots,
+    validate_tiled_fp16_buffers, verify_program_placement,
+};
+use super::parallel_layer_loading::{
+    DEFAULT_PARALLEL_LAYER_LOAD_CONCURRENCY, load_layer_slots_parallel,
 };
 use super::run_error::DecoderRunError;
 use crate::core_ml::{CoreMlComputeUnits, CoreMlGraphProgram, CoreMlTiledSurfacePair};
@@ -176,6 +179,29 @@ impl AttentionInRunner {
                 self.layer_output_channels.len()
             ))
         })
+    }
+
+    fn layer_interface_builder(
+        &self,
+    ) -> impl Fn(usize) -> Result<crate::graph_interface::GraphInterface, DecoderRunError> + Sync + use<>
+    {
+        let input_channels = self.input_channels;
+        let token_count = self.token_count;
+        let layer_output_channels = self.layer_output_channels.clone();
+        move |layer_index| {
+            let output_channels =
+                layer_output_channels
+                    .get(layer_index)
+                    .copied()
+                    .ok_or_else(|| {
+                        DecoderRunError::AttentionIn(format!(
+                            "layer index {layer_index} out of bounds for {} layers",
+                            layer_output_channels.len()
+                        ))
+                    })?;
+            attention_in_layer_interface(input_channels, output_channels, token_count)
+                .map_err(|error| DecoderRunError::AttentionIn(error.to_string()))
+        }
     }
 
     fn ensure_layer_loaded(

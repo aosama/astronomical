@@ -17,6 +17,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{self, JoinHandle};
 
 use super::mixer_out_runner::{MixerOutRunner, MixerOutTileTimings};
+use super::parallel_layer_loading::DEFAULT_PARALLEL_LAYER_LOAD_CONCURRENCY;
 use super::run_error::DecoderRunError;
 
 /// Immutable host pointer into an already-evaluated MLX fp16 tile tensor.
@@ -220,17 +221,47 @@ impl AsyncTileRunner {
         self.run_sync(MixerOutRunner::load_all_layers)?
     }
 
-    /// Loads every layer sequentially on the background ANE thread, invoking
-    /// `on_layer_loaded(completed_layers, total_layers)` on the caller thread
-    /// after each layer finishes compiling or loading (#3682).
+    /// Loads every layer using [`DEFAULT_PARALLEL_LAYER_LOAD_CONCURRENCY`]
+    /// worker threads while streaming monotonic progress ticks to the caller (#3691).
     pub fn load_all_layers_with_progress(
         &self,
         on_layer_loaded: impl FnMut(usize, usize),
     ) -> Result<(), DecoderRunError> {
-        let total_layers = self.run_sync(|runner| runner.layer_count())?;
-        super::mixer_out_runner::load_layer_range(total_layers, on_layer_loaded, |layer_index| {
-            self.run_sync(move |runner| runner.load_layer(layer_index))?
-        })
+        let concurrency = DEFAULT_PARALLEL_LAYER_LOAD_CONCURRENCY;
+        self.load_all_layers_parallel_with_progress(concurrency, on_layer_loaded)
+    }
+
+    /// Loads every layer using up to `max_concurrency` worker threads on the
+    /// background ANE executor while streaming monotonic progress ticks back to
+    /// the caller thread (#3691).
+    pub fn load_all_layers_parallel_with_progress(
+        &self,
+        max_concurrency: usize,
+        mut on_layer_loaded: impl FnMut(usize, usize),
+    ) -> Result<(), DecoderRunError> {
+        let (progress_tx, progress_rx) = mpsc::channel::<(usize, usize)>();
+        let (reply_tx, reply_rx) = mpsc::channel::<Result<(), DecoderRunError>>();
+        let task: RunnerTask = Box::new(move |runner: &mut MixerOutRunner| {
+            let outcome = runner.load_all_layers_parallel_with_progress(
+                max_concurrency,
+                |completed, total| {
+                    let _ = progress_tx.send((completed, total));
+                },
+            );
+            drop(progress_tx);
+            let _ = reply_tx.send(outcome);
+        });
+        self.command_tx
+            .send(WorkerCommand::Run(task))
+            .map_err(|_| {
+                DecoderRunError::ConcurrentOverlap("background ANE worker stopped".to_owned())
+            })?;
+        while let Ok((completed, total)) = progress_rx.recv() {
+            on_layer_loaded(completed, total);
+        }
+        reply_rx.recv().map_err(|_| {
+            DecoderRunError::ConcurrentOverlap("background ANE worker disconnected".to_owned())
+        })?
     }
 
     pub fn verify_layer_placement(
