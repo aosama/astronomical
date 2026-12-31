@@ -135,9 +135,11 @@ impl Qwen3_5EngineState {
                 .core
                 .chunking
                 .experimental_in_memory_prefix_adoption_enabled;
+        // Only uncacheable precomputed visual embeddings lack per-block causal
+        // hashes; processed visual images safely adopt in place via
+        // `block_causal_inputs` (#3699).
         let visual_clears_solo_slot = self.core.retained_live_turn_sessions.capacity() <= 1
-            && (inference_request.has_visual_embeddings()
-                || inference_request.has_processed_visual_images());
+            && inference_request.has_visual_embeddings();
         if (adoption_disabled || visual_clears_solo_slot)
             && self.core.retained_live_turn_sessions.clear()
             && let Some(model) = self.core.model.as_ref()

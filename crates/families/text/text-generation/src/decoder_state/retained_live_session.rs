@@ -120,38 +120,75 @@ pub fn select_best_checkpoint_position(
     block_causal_inputs: &[AstroSsdPromptCacheBlockCausalInput],
     block_token_count: usize,
 ) -> Option<(LiveTurnCheckpointKind, usize)> {
-    let mut usable_prefix_tokens = committed_token_ids
+    let usable_prefix_tokens = committed_token_ids
         .iter()
         .zip(prompt_token_ids)
         .take_while(|(left_token, right_token)| left_token == right_token)
-        .count();
-    usable_prefix_tokens = usable_prefix_tokens.min(prompt_token_ids.len().saturating_sub(1));
-    if block_token_count > 0 {
-        let block_limit = committed_block_causal_inputs
-            .len()
-            .max(block_causal_inputs.len());
-        let empty_input = AstroSsdPromptCacheBlockCausalInput::empty();
-        for block_index in 0..block_limit {
-            let committed_input = committed_block_causal_inputs
-                .get(block_index)
-                .unwrap_or(&empty_input);
-            let requested_input = block_causal_inputs.get(block_index).unwrap_or(&empty_input);
-            if committed_input != requested_input {
-                usable_prefix_tokens =
-                    usable_prefix_tokens.min(block_index.saturating_mul(block_token_count));
-                break;
-            }
-        }
-    }
+        .count()
+        .min(prompt_token_ids.len().saturating_sub(1));
     if usable_prefix_tokens == 0 {
         return None;
     }
     checkpoint_positions
         .iter()
         .enumerate()
-        .filter(|(_, (_, token_count))| *token_count > 0 && *token_count <= usable_prefix_tokens)
+        .filter(|(_, (_, token_count))| {
+            *token_count > 0
+                && *token_count <= usable_prefix_tokens
+                && block_causal_inputs_match_checkpoint(
+                    committed_block_causal_inputs,
+                    block_causal_inputs,
+                    block_token_count,
+                    *token_count,
+                )
+        })
         .max_by_key(|(_, (_, token_count))| *token_count)
         .map(|(checkpoint_index, (kind, _))| (*kind, checkpoint_index))
+}
+
+/// Validates that every complete block before `checkpoint_token_count` matches
+/// identically and any partial tail block containing `checkpoint_token_count`
+/// matches on `[0..partial_tail_tokens)` via `for_prefix_token_count`, so
+/// multimodal sessions safely adopt in place even when a later turn appends a
+/// new image inside the same block while strictly rejecting changed images
+/// before the checkpoint (#3699).
+fn block_causal_inputs_match_checkpoint(
+    committed_block_causal_inputs: &[AstroSsdPromptCacheBlockCausalInput],
+    requested_block_causal_inputs: &[AstroSsdPromptCacheBlockCausalInput],
+    block_token_count: usize,
+    checkpoint_token_count: usize,
+) -> bool {
+    if block_token_count == 0 {
+        return true;
+    }
+    let empty_input = AstroSsdPromptCacheBlockCausalInput::empty();
+    let complete_blocks = checkpoint_token_count / block_token_count;
+    for block_index in 0..complete_blocks {
+        let committed = committed_block_causal_inputs
+            .get(block_index)
+            .unwrap_or(&empty_input);
+        let requested = requested_block_causal_inputs
+            .get(block_index)
+            .unwrap_or(&empty_input);
+        if committed != requested {
+            return false;
+        }
+    }
+    let partial_tail_tokens = checkpoint_token_count % block_token_count;
+    if partial_tail_tokens > 0 {
+        let committed = committed_block_causal_inputs
+            .get(complete_blocks)
+            .unwrap_or(&empty_input);
+        let requested = requested_block_causal_inputs
+            .get(complete_blocks)
+            .unwrap_or(&empty_input);
+        if committed.for_prefix_token_count(partial_tail_tokens)
+            != requested.for_prefix_token_count(partial_tail_tokens)
+        {
+            return false;
+        }
+    }
+    true
 }
 
 #[cfg(test)]
@@ -254,6 +291,93 @@ mod tests {
                 4,
             ),
             Some((LiveTurnCheckpointKind::PromptPreTerminal, 0))
+        );
+    }
+
+    #[test]
+    fn should_adopt_multimodal_partial_tail_when_later_turn_appends_new_image_and_reject_changed_image()
+     {
+        use engine_core::astro_ssd_prompt_cache::block_causal_input::AstroSsdPromptCacheBlockCausalSpan;
+
+        let committed = vec![1, 2, 3, 4, 5, 6];
+        let next_prompt = vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+        let checkpoints = vec![
+            (LiveTurnCheckpointKind::PromptEnd, 4),
+            (LiveTurnCheckpointKind::DecodeEnd, 6),
+        ];
+        fn visual_span(
+            block_token_offset: usize,
+            digest_byte: u8,
+        ) -> AstroSsdPromptCacheBlockCausalSpan {
+            AstroSsdPromptCacheBlockCausalSpan {
+                block_token_offset,
+                item_count: 2,
+                source_digest: [digest_byte; 32],
+                source_item_start: 0,
+            }
+        }
+
+        let turn1_causal = vec![AstroSsdPromptCacheBlockCausalInput::from_positioned_spans(
+            b"qwen4",
+            vec![visual_span(1, 0xAA), visual_span(4, 0xAB)],
+        )];
+        let turn2_appended_causal =
+            vec![AstroSsdPromptCacheBlockCausalInput::from_positioned_spans(
+                b"qwen4",
+                vec![
+                    visual_span(1, 0xAA),
+                    visual_span(4, 0xAB),
+                    visual_span(7, 0xBB),
+                ],
+            )];
+        let turn2_changed_after_prompt_end_causal =
+            vec![AstroSsdPromptCacheBlockCausalInput::from_positioned_spans(
+                b"qwen4",
+                vec![visual_span(1, 0xAA), visual_span(4, 0xDD)],
+            )];
+        let turn2_replaced_causal =
+            vec![AstroSsdPromptCacheBlockCausalInput::from_positioned_spans(
+                b"qwen4",
+                vec![visual_span(1, 0xCC), visual_span(4, 0xAB)],
+            )];
+
+        // Positive: appending a new image past token 6 inside the same 16-token block
+        // still adopts DecodeEnd (token 6) in place (#3699).
+        assert_eq!(
+            select_best_checkpoint_position(
+                &committed,
+                &turn1_causal,
+                &checkpoints,
+                &next_prompt,
+                &turn2_appended_causal,
+                16,
+            ),
+            Some((LiveTurnCheckpointKind::DecodeEnd, 1))
+        );
+        // Boundary: changing a visual span starting at token 4 invalidates DecodeEnd (token 6)
+        // while preserving PromptEnd (token 4).
+        assert_eq!(
+            select_best_checkpoint_position(
+                &committed,
+                &turn1_causal,
+                &checkpoints,
+                &next_prompt,
+                &turn2_changed_after_prompt_end_causal,
+                16,
+            ),
+            Some((LiveTurnCheckpointKind::PromptEnd, 0))
+        );
+        // Negative: changing image A before token 4 rejects both checkpoints.
+        assert_eq!(
+            select_best_checkpoint_position(
+                &committed,
+                &turn1_causal,
+                &checkpoints,
+                &next_prompt,
+                &turn2_replaced_causal,
+                16,
+            ),
+            None
         );
     }
 }

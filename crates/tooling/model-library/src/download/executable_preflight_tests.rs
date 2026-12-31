@@ -172,4 +172,42 @@ fn should_validate_hybrid_qwen_ane_prefill_sidecar_files_before_download() {
     let mut complete_files = incomplete_files;
     complete_files.insert("mixer_out.mlpackage/Data/com.apple.CoreML/model.mil".to_owned());
     assert!(validate_qwen_ane_prefill_sidecar_shape(&complete_files, &sidecar_manifest).is_ok());
+
+    // Parallel ANE prefill (v1.2+/v1.3: shared_expert + attn_gate without legacy mixer_out, #3698).
+    let parallel_manifest = json!({
+        "format_version": 1,
+        "shared_expert": { "package_file": "shared_expert.mlpackage" },
+        "attn_gate": { "package_file": "in_proj_z.mlpackage" }
+    });
+    let missing_gate_files = BTreeSet::from([
+        "astronomical-ane-prefill.json".to_owned(),
+        "shared_expert.mlpackage/Manifest.json".to_owned(),
+    ]);
+    assert!(matches!(
+        validate_qwen_ane_prefill_sidecar_shape(&missing_gate_files, &parallel_manifest),
+        Err(DownloadExecutablePreflightError::NotExecutable(reason))
+            if reason.contains("attn_gate")
+    ));
+    let mut complete_parallel_files = missing_gate_files;
+    complete_parallel_files.insert("in_proj_z.mlpackage/Manifest.json".to_owned());
+    assert!(
+        validate_qwen_ane_prefill_sidecar_shape(&complete_parallel_files, &parallel_manifest)
+            .is_ok()
+    );
+
+    // Negative: zero declared slices and unsupported format_version must still fail closed.
+    assert!(
+        validate_qwen_ane_prefill_sidecar_shape(
+            &complete_parallel_files,
+            &json!({"format_version": 1})
+        )
+        .is_err()
+    );
+    assert!(
+        validate_qwen_ane_prefill_sidecar_shape(
+            &complete_parallel_files,
+            &json!({"format_version": 99, "shared_expert": {"package_file": "shared_expert.mlpackage"}})
+        )
+        .is_err()
+    );
 }

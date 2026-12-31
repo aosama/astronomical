@@ -53,6 +53,13 @@ const GLOBAL_SCALE_DIRECT_ALPHA: f64 = 0.15;
 const GLOBAL_SCALE_DRIFT_ALPHA: f64 = 0.05;
 const RELATIVE_SHAPE_ALPHA: f64 = 0.10;
 const STALE_WIDTH_REVERSION_ALPHA: f64 = 0.02;
+/// Consecutive `T = 1` observations without a multi-row round before previously
+/// observed `b(2..=16)` widths relax back toward their prior, preventing a
+/// temporary OS/memory-pressure stall from trapping speculative decode at
+/// `T = 1` indefinitely while leaving interleaved slow-width measurements
+/// unbiased (#3697).
+const PLAIN_OBSERVATIONS_BEFORE_STALE_REVERSION: u32 = 2;
+const PLAIN_STREAK_REVERSION_ALPHA: f64 = 0.04;
 const RELATIVE_OBSERVATION_LOWER_MULTIPLIER: f64 = 0.75;
 const RELATIVE_OBSERVATION_UPPER_MULTIPLIER: f64 = 1.25;
 /// Caps upward single-step stalls on direct `T = 1` observations while still
@@ -99,6 +106,7 @@ pub struct DraftPolicy {
     prior_relative_cost_by_rows: [f64; MAXIMUM_POLICY_VERIFY_ROWS + 1],
     relative_cost_by_rows: [f64; MAXIMUM_POLICY_VERIFY_ROWS + 1],
     observed_widths: [bool; MAXIMUM_POLICY_VERIFY_ROWS + 1],
+    consecutive_plain_observations: u32,
     reliability_bins: [BetaBin; RELIABILITY_BIN_COUNT],
     pub(super) context_copy: ContextCopyArbitration,
     smoothed_neural_rate_tok_per_ms: Option<f64>,
@@ -119,6 +127,7 @@ impl DraftPolicy {
             prior_relative_cost_by_rows: prior_relative,
             relative_cost_by_rows: prior_relative,
             observed_widths: [false; MAXIMUM_POLICY_VERIFY_ROWS + 1],
+            consecutive_plain_observations: 0,
             reliability_bins: initial_reliability_bins(),
             context_copy: ContextCopyArbitration::new(),
             smoothed_neural_rate_tok_per_ms: None,
@@ -141,6 +150,7 @@ impl DraftPolicy {
         self.prior_relative_cost_by_rows = prior_relative;
         self.relative_cost_by_rows = prior_relative;
         self.observed_widths = [false; MAXIMUM_POLICY_VERIFY_ROWS + 1];
+        self.consecutive_plain_observations = 0;
         self.global_scale_ms = DEFAULT_UNSEEDED_STEP_MS;
         self.has_baseline_seed = false;
         self.has_direct_plain_baseline = false;
@@ -455,8 +465,10 @@ impl DraftPolicy {
             };
             self.has_baseline_seed = true;
             self.has_direct_plain_baseline = true;
+            self.relax_stale_widths_during_plain_streak();
             return;
         }
+        self.consecutive_plain_observations = 0;
         let prior_relative = self.relative_cost_by_rows[verify_row_count];
         if !self.has_baseline_seed || elapsed_ms < self.global_scale_ms * 0.90 {
             // A multi-row verify pass cannot beat a 1-row plain step by >10%;
@@ -495,6 +507,27 @@ impl DraftPolicy {
             self.observed_widths[verify_row_count] = true;
             self.reconcile_other_widths(verify_row_count, prior_relative, updated_relative);
             self.enforce_non_decreasing_relative_costs(verify_row_count);
+        }
+    }
+
+    /// Relaxes previously observed multi-row cost ratios back toward their
+    /// prior during sustained `T = 1` streaks so a temporary OS or memory-
+    /// pressure stall cannot permanently trap `DraftPolicy` at plain decode
+    /// (#3697). Requiring at least two consecutive `T = 1` steps preserves
+    /// unbiased tracking when slow multi-row rounds interleave with `T = 1`.
+    fn relax_stale_widths_during_plain_streak(&mut self) {
+        self.consecutive_plain_observations = self.consecutive_plain_observations.saturating_add(1);
+        if self.consecutive_plain_observations < PLAIN_OBSERVATIONS_BEFORE_STALE_REVERSION {
+            return;
+        }
+        for width in 2..=MAXIMUM_POLICY_VERIFY_ROWS {
+            if self.observed_widths[width] {
+                self.relative_cost_by_rows[width] = ema(
+                    self.relative_cost_by_rows[width],
+                    self.prior_relative_cost_by_rows[width],
+                    PLAIN_STREAK_REVERSION_ALPHA,
+                );
+            }
         }
     }
 
