@@ -49,13 +49,17 @@ pub(super) const SMALL_KEPT_SPLIT_K: i32 = 4;
 /// `K = 2,304..3,584`) while eliminating the 25-launch/layer
 /// `build_sparse_tree_mask` fallback.
 const IN_PLACE_SPARSE_SINGLE_ROW_DECODE_BUDGET_MULTIPLE: i32 = 2;
-/// Crossover multiple of `token_budget` where single-launch zero-SRAM prefill
-/// sparse SDPA (`Q > 16`, `HEADS_PER_SIMD=2`) beats dense masked SDPA.
-/// `mlx-performance-profiler` at `Q=512` proved dense wins at `K=8,192`
-/// (`4.81 ms` vs `5.54 ms`) while sparse wins from `K=10,240` (`5 * 2,048`:
-/// `5.73 ms` vs `6.15 ms`, `1.07x`) through `K=32,768` (`3.11x`) and
-/// `K=115,200` (`12.01x`, `6.05 ms` vs `72.67 ms`).
-const IN_PLACE_SPARSE_PREFILL_BUDGET_MULTIPLE: i32 = 5;
+/// Crossover multiple of `token_budget` where the scalar zero-SRAM prefill
+/// sparse SDPA (`Q > 16`, `HEADS_PER_SIMD = 2`, used on pre-M5 GPUs) beats
+/// dense masked SDPA (`K = 10,240`, `5 * 2,048`: `5.73 ms` vs `6.15 ms`).
+const IN_PLACE_SPARSE_PREFILL_SCALAR_BUDGET_MULTIPLE: i32 = 5;
+/// Crossover multiple of `token_budget` where the register-to-register M5 NAX
+/// sparse prefill SDPA (`Q_TILE = 2`, `D_SPLITS = 4`, #3704) beats dense
+/// masked SDPA: 12-round `mlx-performance-profiler` verdicts proved `nax_q2_d4`
+/// beats even folded dense masked SDPA by `-41.5%` at `K = 4,096` (`5.25 ms` vs
+/// `8.44 ms` folded / `10.46 ms` un-folded, 12/12 rounds), `-52.7%` at `K = 6,144`,
+/// and `-66.1%` at `K = 8,192`, so M5 NAX crosses immediately past `1 * token_budget`.
+const IN_PLACE_SPARSE_PREFILL_NAX_BUDGET_MULTIPLE: i32 = 1;
 
 /// Validates positive query count and sparse block geometry, returning
 /// `kept_blocks * compress_ratio`.
@@ -73,20 +77,27 @@ pub(super) fn sparse_token_budget(
 
 /// True when `query_count` and `key_count` lie past the profiler-verified
 /// crossover where in-place block-indexed sparse GQA SDPA (split-K for decode
-/// `1..=16`, single-launch for prefill `Q > 16`) beats dense masked SDPA.
+/// `1..=16`, single-launch M5 NAX or scalar for prefill `Q > 16`) beats dense
+/// masked SDPA.
 #[must_use]
 pub fn should_use_in_place_sparse_attention(
     query_count: i32,
     key_count: i32,
     kept_block_count: i32,
     compress_ratio: i32,
+    nax_prefill_enabled: bool,
 ) -> bool {
     let Some(token_budget) = sparse_token_budget(query_count, kept_block_count, compress_ratio)
     else {
         return false;
     };
     if query_count > SPARSE_BLOCK_SDPA_MAX_QUERY_ROWS {
-        return key_count >= token_budget.saturating_mul(IN_PLACE_SPARSE_PREFILL_BUDGET_MULTIPLE);
+        if nax_prefill_enabled {
+            return key_count
+                > token_budget.saturating_mul(IN_PLACE_SPARSE_PREFILL_NAX_BUDGET_MULTIPLE);
+        }
+        return key_count
+            >= token_budget.saturating_mul(IN_PLACE_SPARSE_PREFILL_SCALAR_BUDGET_MULTIPLE);
     }
     if query_count == 1 {
         return key_count
